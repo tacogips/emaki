@@ -1,165 +1,260 @@
-# P03 `vim-p03-adapter`: `vim()` public API, attach, cursor marks, prompt editing, clipboard isolation
+# P03 `vim-p03-adapter`: `vim()` public API, attach, cursor marks, prompt, clipboard isolation, keymaps, production timer
 
 - **Wave:** 2
-- **dependsOn:** `vim-p01-engine`
-- **Design:** `design-vim.md` §4, §5.1, §5.2 (including DR-05 clipboard isolation), §6 (integration test), §9 D1/D1a/D2/D3
-- **Contracts:** overview C1 (consumer), C2 (owner), C3 (`emaki-vim`)
+- **dependsOn:** `vim-p08-engine-keymap-contract`, `vim-p09-keymap-store` (p01 and p02 are landed)
+- **Design:** `design-docs/specs/design-vim.md` rev 4:
+  - §4, §5.1, §5.2 (including DR-05 clipboard isolation and cmdline maps)
+  - §5.5 (keymap construction and `setKeymap`)
+  - §5.6 (production timer wiring, DR-06)
+  - §6 (integration, keymap and keymap-timing cases, public-api test)
+  - §9 D1/D1a/D2/D3/D10/D13/D15
+- **Contracts:** overview C1 rev 4 (consumer), C2 rev 4 (owner), C3 (`emaki-vim`), C7 (re-export)
 - **writePaths:**
   - `src/vim/index.ts`
   - `src/vim/adapter.ts`
   - `src/vim/cursor.ts`
   - `src/vim/prompt.ts`
   - `test/vim/editor-integration.test.ts`
+  - `test/vim/public-api.test.ts`
   - `tmp/vim-20261111/vim-p03-adapter` (artifact)
   - `impl-plans/progress/vim-p03-adapter.md`
 - **sharedPaths:** none
 
 ## Intent
 
-Turn p01's engine into the public, opt-in `emaki/vim` API, with **zero core changes**:
+Turn the landed engine into the public, opt-in `emaki/vim` API. There are **zero core changes**.
 
 ```ts
-const v = vim({ ex });
+const v = vim({ ex, keymap });                // keymap: JSON text | object; or preset
 const editor = createEditor(host, { modalKeys: v });
-v.attach(editor, host);
+const detach = v.attach(editor, host);
+v.setKeymap(text);                             // runtime, no remount
 ```
 
-Design §3 places the adapter in `host.ts`. Because p01 owns `host.ts` (the type contract), the adapter lives in `src/vim/adapter.ts` instead. This is file-level placement only, with no behavior difference.
+`package.json` already exports `./vim` → `./src/vim/index.ts`, and `scripts/bundle-size.mjs` already lists it. This plan creates the missing file.
+
+## Repository context to imitate
+
+- **Hook contract:** `src/types.ts` `ModalKeyHook`/`ModalKeyInput`, wired in `src/editor.ts` → `InputController.setModalHook`.
+- **Plugins:** `src/plugin/runtime.ts`. Check that `add` calls `plugin.attach` synchronously. If it does not, create the controller lazily on the first `attach` callback. `PluginHost` provides `marks(owner)`, `viewport`, `coordsAtPos` and `theme.palette.cursor`.
+- **Engine:** `src/vim/controller.ts:createVimController(host, options)`, and C1 in `src/vim/host.ts`, including p08's `setKeymap` and `cmdline`.
+- **Keymaps:** `src/vim/keymap-schema.ts:compileKeymap`, `KEYMAP_MAX_BYTES`; `src/vim/presets/index.ts:KEYMAP_PRESETS`; `src/vim/keys.ts:normalizeKey(input, true)`.
+- **jsdom editor setup:** `test/editor.test.ts:setup` (fake `frameHost`, `recordingGL`, `rasterizer`). The environment is already jsdom (`vitest.config.ts`).
 
 ## Non-goals
 
-- Do not edit `src/vim/host.ts`, `controller.ts` or any other p01 file. A p01 defect is recorded as a blocker in the progress log, with a failing case.
-- Do not touch core `src/**` outside `src/vim`.
+- Do not edit `src/vim/host.ts`, `controller.ts`, `keymap-*.ts`, `mapper.ts` or `keymap-store.ts`. A defect in any of them is recorded as a blocker with a failing case.
+- No core `src/**` edits outside `src/vim`.
 - No new `EditorOptions` or `ModalKeyHook` members.
-- No native cursor shape, which is pending user-qa #1.
-- No `copy` interception.
-- No IME support inside prompts.
+- No public `timer` option.
+- No native cursor shape (user-qa #1), no `copy` interception, and no IME support in prompts.
 
 ## Changes
 
 ### `src/vim/adapter.ts`
 
-Export `createVimHost(editor: EditorHandle, plugin: PluginHost): VimHost`, which maps C1 onto:
-- `editor`: `state`, `dispatch`, `undo`, `redo`, `scrollTop`, `scrollTo`, `lineTop`, `lineAtHeight`
-- `plugin`: `viewport`, `coordsAtPos`, `marks`
+Export `createVimHost(editor: EditorHandle, plugin: PluginHost): VimHost`, mapping C1 onto:
+- **`editor`:** `state`, `dispatch`, `undo`, `redo`, `scrollTop`, `scrollTo`, `lineTop`, `lineAtHeight`
+- **`plugin`:** `viewport`, `coordsAtPos`, `marks`
 
-Use `import type` only for `EditorHandle` and `PluginHost`.
+Use `import type` only.
+
+Also export `createScheduler()`, which returns `{ timer(ms, cb): () => void; cancelAll(): void }` (DR-06, design §5.6):
+- **`ms > 0`:** `setTimeout`. The returned cancel calls `clearTimeout`.
+- **`ms <= 0`:** `queueMicrotask`, guarded by an `active` flag.
+- Live handles are tracked in a `Set`. A callback first removes its own handle, then runs `cb` only if it is still active and `cancelAll` has not run.
+- `cancelAll()` cancels every live handle and blocks future callbacks.
 
 ### `src/vim/cursor.ts`
 
-- Export `cursorShapeFor(mode: VimMode): 'bar' | 'block' | 'underline'`:
-  - `insert` → `bar`
-  - `replace` → `underline`
-  - everything else → `block`
-- Export `cursorMarks(host: VimHost, shape, color: Rgba): Mark[]`:
-  - **block, on a character:** `{from: head, to: nextGraphemeEnd, style: {background: [r, g, b, 0.6]}}`. Use `findClusterBreak` from `@codemirror/state` for the grapheme end.
-  - **block, at end of line or on an empty line:** an empty range with `minWidth` equal to the cell width. Width is `coordsAtPos(head + 1).left - coordsAtPos(head).left` when both are on the same line and positive; otherwise 8.
-  - **underline:** `style.underline: {color, thickness: 2}` over the same range.
-  - **bar:** `[]`.
+- `cursorShapeFor(mode)`: `insert` → `bar`, `replace` → `underline`, everything else → `block`.
+- `cursorMarks(host, shape, color)` returns:
+  - **block on a character:** `{from: head, to: findClusterBreak end, style: {background: [r, g, b, 0.6]}}`
+  - **block at end of line or on an empty line:** an empty range with `minWidth` equal to the cell width. Width is `coordsAtPos(head + 1).left - coordsAtPos(head).left` when both positions are on the same line and the result is positive; otherwise 8.
+  - **underline:** `style.underline {color, thickness: 2}`
+  - **bar:** `[]`
 - The color is `plugin.theme.palette.cursor`.
 
 ### `src/vim/prompt.ts`
 
-A small `PromptLine` class or object. It owns `text`, the editing rules, and the key → action decision:
+`PromptLine`:
 - `open(kind, initial)`
-- `key(input) -> 'consumed' | 'submit' | 'cancel'`:
-  - a printable key (`key.length === 1`, no ctrl, alt or meta) appends
-  - `Backspace` removes the last code point (surrogate-pair safe); on empty text it returns `cancel`
-  - `Ctrl-U` clears
-  - `Enter` → `submit`
-  - `Escape`, `Ctrl-C` or `Ctrl-[` → `cancel`
-  - other keys → `consumed`
-- `paste(text)` appends the first line: cut at the first `\n` and remove `\r`.
+- `key(input, cmdline: ReadonlyMap<VimKey, VimKey>) → 'consumed' | 'submit' | 'cancel'`
+- `paste(text)`
+- `text`, `kind`
+
+`key` steps:
+1. `k = normalizeKey(input, true)`.
+2. If `cmdline.has(k)`, use the mapped key **once**, with no recursion. A mapped `<Esc>` cancels, `<CR>` submits, `<BS>` deletes, a printable key appends, and `<Home>`/`<End>`/`<Left>`/`<Right>`/`<Del>` are consumed with no effect.
+3. Otherwise apply the rev 3 rules:
+   - a printable key (`key.length === 1` with no ctrl, alt or meta) appends
+   - `Backspace` removes one code point, surrogate-pair safe; on empty text it cancels
+   - `Ctrl-U` clears
+   - `Enter` submits
+   - `Escape`, `Ctrl-C` and `Ctrl-[` cancel
+   - anything else is consumed
+
+`paste(text)` appends the first line: cut at `\n` and drop `\r`.
 
 ### `src/vim/index.ts`
 
-Exports `vim(options?)` returning a `Vim` that matches C2, plus the C2 type re-exports (`export type`).
+**Exports (C2 rev 4).**
+- `vim`
+- types `Vim`, `VimOptions`, `VimState`, `VimPrompt`, `KeymapApplyResult`, plus `ModalKeyHook`, `ModalKeyInput`, `VimMode`, `VimPromptKind` and `VimExCommand`
+- re-exports `compileKeymap`, `KEYMAP_MAX_BYTES`, type `CompiledKeymap`, type `KeymapIssue`, `KEYMAP_PRESETS`, types `KeymapPreset` and `KeymapPresetId`, `LocalKeymapStore`, and types `KeymapStore` and `KeymapStoreSaveResult`
+
+Nothing else is exported.
+
+**`VimOptions`:** `{ ex?; clipboard?; keymap?: string | object; preset?: KeymapPresetId }`.
+
+**Construction (`vim(options)`).**
+- Compile `source = options.keymap ?? presetText(options.preset)`. An object is turned into text with `JSON.stringify`.
+- An unknown preset produces the issue `{path: 'preset', severity: 'error', message: 'unknown preset: <id>'}`.
+- Store `keymapIssues`, and `pendingKeymap = compiled.keymap` (`null` when there are errors or no source).
+- No controller exists yet. `attach` creates it.
 
 **Before `attach`:**
 - `handleKey` → `false`
 - `allowsTextInput` → `true`
 - `overwriteRange` → `null`
 - the other hook methods are no-ops
+- `setKeymap` updates `pendingKeymap` and `keymapIssues` only
 
 **`attach(editor, host)`:**
-- Throws if already attached.
-- Calls `editor.addPlugin({ name: 'emaki-vim', attach(ph) { … } })` and captures the `PluginHost`. Verify in `src/plugin/runtime.ts` that `add` calls `attach` synchronously. If it does not, create the controller lazily on the first plugin `attach` call.
-- Creates the controller with `createVimController(createVimHost(editor, ph), options)` and subscribes to it.
-- Subscribes to `editor.onUpdate(u => { controller.noteUpdate(u); refreshCursor(); })`.
-- Adds capture-phase `paste` and `cut` listeners on `host` (`addEventListener(type, fn, true)`).
-- Returns a `detach` function that runs once and is idempotent. It removes the listeners, unsubscribes, calls `controller.dispose()`, and calls the plugin remover (which clears the marks).
+1. Throw if already attached.
+2. `editor.addPlugin({ name: 'emaki-vim', attach(ph) {…} })`.
+3. Create a new scheduler, then call `createVimController(createVimHost(editor, ph), { ex, clipboard, timer: scheduler.timer })`. Do **not** pass `keymap` or `preset`.
+4. `if (pendingKeymap) controller.setKeymap(pendingKeymap)`.
+5. Subscribe to the controller. Subscribe to `editor.onUpdate(u => { controller.noteUpdate(u); refreshCursor(); })`.
+6. Add capture-phase `paste` and `cut` listeners on `host`.
+
+It returns an idempotent `detach` that runs, in order:
+1. `scheduler.cancelAll()`
+2. set the detached flag
+3. remove the listeners and unsubscribe
+4. `controller.dispose()`
+5. remove the plugin, which clears the marks
+
+**`setKeymap(input)` after attach.** Validate the input type:
+- not a string, object or `null` → issue `{path: '$', severity: 'error', message: 'keymap must be JSON text or an object'}` and `applied: false`
+- `null` → `controller.setKeymap(null)` and `{applied: true, issues: []}`
+- otherwise compile. On `keymap === null`, the previous keymap stays and the result is `{applied: false, issues}`. Otherwise call `controller.setKeymap(compiled)` and return `{applied: true, issues}` (warnings only).
+
+`keymapIssues` is set to the returned issues. Then run a notify-if-changed, because `pending` may have changed. `setKeymap` never throws.
 
 **`handleKey(input)`:**
-1. `metaKey` → return `false`.
-2. If a prompt line is open: route through `PromptLine.key`:
-   - `submit` → `controller.submitPrompt(text)`
-   - `cancel` → `controller.cancelPrompt()`
+1. `metaKey` → `false`.
+2. If the prompt is open, use `PromptLine.key(input, controller.cmdline)`: `submit` → `controller.submitPrompt(text)`, `cancel` → `controller.cancelPrompt()`. Return `true`.
+3. Otherwise `controller.handleKey`. If `controller.prompt` became non-null, call `PromptLine.open(kind, initial)`.
 
-   Then return `true`.
-3. Otherwise delegate to `controller.handleKey`. Afterwards, if `controller.prompt` became non-null, call `PromptLine.open(kind, initial)`.
+**`allowsTextInput`:** `false` while the prompt is open; otherwise the controller's value.
 
-**`allowsTextInput()`:** `false` while a prompt is open; otherwise the controller's value.
+**`state`:** `{mode, pending, message}` from the controller, plus `prompt` from the `PromptLine`.
 
-**`state`:** combines `mode`, `pending` and `message` from the controller with `prompt: {kind, text}` from the `PromptLine`.
+**`onChange`:** fires once per change of `mode`, `pending`, `prompt.kind`, `prompt.text` or `message`, compared against the previous snapshot. It never fires after detach.
 
-**`onChange`:** notifies once per change of any of `mode`, `pending`, `prompt.kind`, `prompt.text` or `message`. Compare with the previous snapshot so the callback does not fire twice.
+**`cursorShape`:** `cursorShapeFor(mode)`. The marks (`ph.marks('emaki-vim')`) are refreshed on mode and selection changes.
 
-**`cursorShape`:** `cursorShapeFor(mode)`. On mode or selection change, refresh `ph.marks('emaki-vim').set(cursorMarks(…))`.
-
-**Clipboard listener** (only while a prompt is open, otherwise return immediately without touching the event):
-- `paste` → `preventDefault()`, `stopPropagation()`, then `PromptLine.paste(e.clipboardData?.getData('text/plain') ?? '')` and notify.
-- `cut` → `preventDefault()` and `stopPropagation()` only.
+**Clipboard listeners.** They act only while the prompt is open; otherwise they return without touching the event.
+- `paste` → `preventDefault`, `stopPropagation`, then `PromptLine.paste(clipboardData?.getData('text/plain') ?? '')` and notify.
+- `cut` → `preventDefault` and `stopPropagation`.
 
 ## Pitfalls
 
-- **Event targets.** The core clipboard listeners are on the bridge textarea (`src/input/input.ts:82-84`). A **capture** listener on `host` runs first, which a bubble-phase listener would not. Never use `stopImmediatePropagation` on the textarea.
-- **Prompt keys never reach the controller.** While the prompt is open, never forward keys to `controller.handleKey`. The document must not change.
-- **Cmd shortcuts during a prompt** (`Mod+S`) must return `false`, so the app's shortcuts work.
-- **No core value imports.** Do not import values from core modules. Only `import type` from `../editor`, `../types` and `../plugin/*`. This keeps the `./vim` bundle free of core and the core bundle unchanged.
-- **Detach** must leave the editor exactly as if no vim had attached: no marks and no listeners.
-- **No forbidden strings** (`vactr`, `/editor/`).
+- **DR-06.** Without the scheduler, positive `timeoutlen` delays never fire, because the fallback in `controller.ts:899-903` only runs `ms === 0`. Always pass `timer`. Never "fix" this in `controller.ts`, and never add a public `timer` option.
+- **Stale callbacks.** `cancelAll` must run *before* `controller.dispose()`, and callbacks must check the detached flag. A fired timer must never touch a destroyed editor.
+- **Clipboard capture.** The listeners are capture-phase on `host`; the core listeners are on the bridge textarea (`src/input/input.ts:82-84`). Never use `stopImmediatePropagation` on the textarea.
+- **Prompt keys.** They never reach `controller.handleKey`.
+- **`Meta+…`.** Always `false`, even while the prompt is open, so app shortcuts work.
+- **Keymap compile ownership.** Do not pass `keymap` or `preset` to `createVimController`. That would compile twice and drop the issues.
+- **Imports.** Only `import type` from `../types`, `../editor` and `../plugin/*`. Value imports are allowed only from `src/vim/**` and `@codemirror/*`.
+- **Forbidden strings.** No `vactr`, `solid-js` or `/editor/`.
 
-## Tests (`test/vim/editor-integration.test.ts`, jsdom)
+## Tests
 
-Imitate `test/editor.test.ts` for jsdom `createEditor` setup (fake `frameHost`/`gl` patterns as used there). Dispatch `KeyboardEvent('keydown', …)` and `InputEvent('beforeinput', {inputType: 'insertText', data, cancelable: true})` on `host.querySelector('textarea')`.
+### `test/vim/editor-integration.test.ts` (jsdom)
+
+Use real `KeyboardEvent('keydown')` and `InputEvent('beforeinput', {inputType: 'insertText', data, cancelable: true})` on `host.querySelector('textarea')`. For mapped keys, dispatch keydown only.
+
+**Rev 3 rows (keep all):**
 
 | situation | expected |
 |---|---|
-| `i`, beforeinput `x`, `Esc`, `dd`, `u` | document text after each step; `state.mode` `normal` → `insert` → `normal`; `cursorShape` `block` → `bar` → `block` |
-| `:s/a/b/` + Enter | document changed; `prompt === null` |
-| `:foo` + Enter | `message` starts with `E492`; document unchanged |
-| `:w` + Enter with an `ex` spy | spy called with `name: 'w'`, `bang: false` |
-| `/pat` + Enter | cursor moves to the next match |
-| `?pat` + Enter | cursor moves to the previous match |
+| `i`, beforeinput `x`, `Esc`, `dd`, `u` | the text at each step; mode `normal` → `insert` → `normal`; `cursorShape` `block` → `bar` → `block` |
+| `:s/a/b/` + Enter | the document changes; `prompt === null` |
+| `:foo` + Enter | `message` starts with `E492`; the document is unchanged |
+| `:w` + Enter with an `ex` spy | spy gets `{name: 'w', bang: false}` |
+| `/pat` + Enter | the cursor moves to the next match |
+| `?pat` + Enter | the cursor moves to the previous match |
 | `n` | repeats the search |
 | `/pat` + Esc | cursor, selection and document unchanged; `prompt === null` |
-| `:` + Backspace | prompt cancelled |
-| beforeinput insertText while prompt open | document unchanged |
-| **DR-05:** document `abc`, `/`, then `paste` (`Event` plus a `clipboardData` stub `{getData: () => 'ZZ\nyy', setData}`) with no keydown | document `abc`; selection unchanged; `state.prompt.text === 'ZZ'`; `defaultPrevented`. Then Enter → `E486…`, and the document is still `abc` |
-| **DR-05:** `vl` then `:` (text `'<,'>`), then a `cut` event | document, selection and prompt text unchanged. Then Esc → `prompt === null` |
-| insert mode, `paste` `QQ` | document contains `QQ` at the cursor (core path, not prevented) |
-| insert mode with a selection, `cut` | the selection is removed and `setData` is called |
-| `detach()`, then `paste` | core path applies |
+| `:` + Backspace | cancelled |
+| beforeinput while the prompt is open | the document is unchanged |
+| DR-05: `abc`, `/`, then `paste` (`Event` + `clipboardData` stub returning `'ZZ\nyy'`) | document `abc`; `prompt.text === 'ZZ'`; `defaultPrevented`. Then Enter → `E486…`, and the document is still `abc` |
+| DR-05: `vl`, `:` (prompt `'<,'>`), then `cut` | document, selection and prompt text unchanged. Then Esc → `prompt === null` |
+| insert-mode paste `QQ` | the core path inserts it |
+| insert-mode `cut` with a selection | the selection is removed and `setData` is called |
+| `detach()`, then `paste` | the core path applies |
 | `Meta+s` | `handleKey` returns `false` |
-| typing before `attach` | inserts text as with no hook |
+| typing before `attach` | text is inserted |
 | `attach` twice | throws |
-| normal mode | `marks('emaki-vim')` is non-empty and covers the head. Assert through the decoration store if it is reachable, otherwise via `editor.stats`/plugin behavior. Prefer a spy plugin host if simpler |
+| normal mode | an `emaki-vim` mark covers the head (a spy plugin host or the decoration store) |
+
+**Keymap rows (design §6):**
+
+| situation | expected |
+|---|---|
+| `vim({keymap: {version: 1, maps: {i: [{lhs: 'jj', rhs: '<Esc>'}]}}})` on `abc`: `i`, `j`, `j` | mode `normal`; document `abc`; `keymapIssues` `[]` |
+| leader `<Space>`, `<leader>d` → `dd` on `a\nb`: Space, `d` | document `b` |
+| no keymap: `i`, `jj` inserts `jj`; then `Esc` and `setKeymap(<jj text>)` → `applied: true`; then `i`, `jj` | mode `normal`, and the editor handle is the same object |
+| `setKeymap(null)`, then `i`, `jj` | inserts again |
+| `vim({keymap: '{"version":2}'})` | issue `path: 'version'`, error; base vim still works (`i`, type, `Esc`, `dd`) |
+| jj active, `setKeymap('not json')` | `{applied: false}` with an `invalid JSON` issue; `jj` still escapes |
+| `setKeymap(42 as never)` | `applied: false`, path `$` |
+| `vim({preset: 'nope' as never})` | `path: 'preset'` error; `vim({preset: 'default'})` has no error issues |
+| empty document, jj active, insert: `j`, then `setKeymap(null)` | document `j`; `pending ''`; mode `insert` |
+| cmdline map `<C-g>`→`<Esc>`: `:abc`, `Ctrl-G` | `prompt === null`; document unchanged |
+| `:q!` + Enter | `ex` gets `{name: 'q', bang: true}` |
+
+**Keymap timing rows (DR-06).** Use `vi.useFakeTimers()`, **no scheduler injection**, `timeoutlen: 50`, and an insert map `jj`→`<Esc>`, on an empty document. Call `vi.useRealTimers()` in `afterEach`.
+
+| situation | expected |
+|---|---|
+| `i`, `j`, `advanceTimersByTime(49)` | document `''`; `pending 'j'` |
+| then `advanceTimersByTime(1)` | document `'j'`; `pending ''`; mode `insert` |
+| `i`, `j`, `advance(20)`, `j`, then `advance(1000)` | mode `normal`; document `''` after the advance; `vi.getTimerCount() === 0` |
+| `i`, `j`, `advance(60)`, `j`, `advance(60)` | mode `insert`; document `'jj'` |
+| `i`, `j`, `setKeymap(null)`, `advance(1000)` | document `'j'` (no duplicate); timer count `0` |
+| `i`, `j`, `detach()`, `advance(1000)` | no throw; document unchanged since the detach; no `onChange` after detach; timer count `0` |
+
+`createScheduler` unit cases can live in the same file:
+- `ms = 0` runs on a microtask
+- a cancelled handle never runs
+- `cancelAll` blocks pending and future callbacks
+
+### `test/vim/public-api.test.ts`
+
+Import `* as api` from `../../src/vim/index`.
+- `vim`, `compileKeymap`, `KEYMAP_MAX_BYTES`, `KEYMAP_PRESETS` and `LocalKeymapStore` are defined.
+- The `KEYMAP_PRESETS` ids are `['default', 'mise-darwin']`.
+- `Object.keys(api).sort()` equals exactly the value exports listed above.
 
 ## Verification
 
-Write each log to `tmp/vim-20261111/vim-p03-adapter/`.
+Run from the repository root. Write each log to `tmp/vim-20261111/vim-p03-adapter/`.
 
 | command | log | must show |
 |---|---|---|
-| `npx vitest run test/vim` | `vitest.log` | exit 0; the integration test and all p01 suites pass |
-| `npx tsc --noEmit` | `tsc.log` | exit 0, or errors only in sibling files that are still in progress, which are recorded |
-| `npx vitest run test/boundary.test.ts` | `boundary.log` | exit 0 |
-| `node scripts/bundle-size.mjs --out tmp/vim-20261111/vim-p03-adapter/all.json` | `bundle.log` | `./vim` is listed in `entries` |
-| `rg -n 'vactr\|/editor/' src/vim/index.ts src/vim/adapter.ts src/vim/cursor.ts src/vim/prompt.ts test/vim/editor-integration.test.ts` | `forbidden.log` | no matches |
+| `npx vitest run test/vim/editor-integration.test.ts test/vim/public-api.test.ts test/vim/keymap-controller.test.ts test/vim/mapper.test.ts` | `focused.log` | exit 0, including every DR-06 timing row |
+| `npx vitest run test/vim test/boundary.test.ts` | `vitest.log` | exit 0 |
+| `npx tsc --noEmit` | `tsc.log` | exit 0 |
+| `node scripts/bundle-size.mjs --out tmp/vim-20261111/vim-p03-adapter/all.json` | `bundle.log` | exit 0; `entries` has `./vim` |
+| `git diff --name-only f204032 -- src ':!src/vim'` | `core-diff.log` | empty |
+| `rg -n 'vactr\|solid-js\|/editor/' src/vim/index.ts src/vim/adapter.ts src/vim/cursor.ts src/vim/prompt.ts test/vim/editor-integration.test.ts test/vim/public-api.test.ts` | `forbidden.log` | no matches |
 
 ## Done criteria
 
-- The C2 API is exported.
-- Every row of the test table passes.
-- `git diff --name-only 283d6bc -- src ':!src/vim'` returns nothing (no core edits).
-- The progress log records the exit codes.
+- C2 rev 4 is exported, and nothing more.
+- Every test row passes.
+- All six verification rows meet their expectation.
+- The progress log records the commands, exit codes, log paths and per-edit hashes.

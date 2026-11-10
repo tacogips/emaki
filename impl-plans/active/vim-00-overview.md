@@ -1,6 +1,40 @@
 # emaki/vim and Tauri dirty fix: overview and shared contracts
 
-- **Design (source of truth).** `design-docs/specs/design-vim.md`, revision 3. Step 3 accepted it, with DR-01 through DR-05 resolved. Related documents:
+> **Revision 4 dispatch (2026-11-11, session 829).**
+> - **Design:** `design-vim.md` rev 4, accepted with DR-06 resolved.
+> - **Already landed at `f204032`:** p01, p02, p04 and p05.
+> - **Remaining plans:**
+>
+>   | planId | wave | dependsOn | summary |
+>   |---|---|---|---|
+>   | `vim-p08-engine-keymap-contract` | 1 | none | additive C1 `setKeymap`/`cmdline`, `:q!` bang fix |
+>   | `vim-p09-keymap-store` | 1 | none | C7 `KeymapStore` + `LocalKeymapStore` |
+>   | `vim-p03-adapter` | 2 | p08, p09 | C2 rev 4, DR-06 scheduler, keymap and timing tests |
+>   | `vim-p06-tauri-vim` | 3 | p03 | toggle, ex, `:e`, user keymap, smoke |
+>   | `vim-p10-readme` | 3 | p03 | README |
+>   | `vim-p07-docs-verify` | 4 | p03, p06, p08, p09, p10 | root-cause note, gates V0–V9 |
+>
+> - **Base commit for rev 4 diffs:** `f204032b695104f402d3217542d7fb06f56feeed`.
+> - **Superseded:** `vim-20261111-dispatch.json` records the rev 3 dispatch only. For p03, p06 and p07, the plan files are authoritative.
+>
+> **C1 rev 4 (p08), added to `VimController`:**
+> - `setKeymap(keymap: CompiledKeymap | null): void`
+> - `readonly cmdline: ReadonlyMap<VimKey, VimKey>`
+>
+> **C2 rev 4 (p03), added to `Vim`:**
+> - `setKeymap(keymap: string | object | null): { applied: boolean; issues: readonly KeymapIssue[] }`
+> - `readonly keymapIssues: readonly KeymapIssue[]`
+> - `VimOptions.keymap?: string | object` and `preset?: KeymapPresetId`
+> - re-exports: `compileKeymap`, `KEYMAP_MAX_BYTES`, `KEYMAP_PRESETS`, `LocalKeymapStore`, and their types
+>
+> **C6 rev 4 (p06):**
+> - DOM: `#vim-keymap`, `#vim-keymap-clear`
+> - storage: `emaki-tauri-editor.vim.keymap`
+> - mock: `confirmOpen`
+>
+> **C7 (p09).** `KeymapStore { load(): Promise<string|null>; save(text): Promise<{ok:true}|{ok:false;reason:'too-large'|'unavailable'}>; clear(): Promise<void> }`, and `LocalKeymapStore({key?, storage?})` with the default key `emaki.vim.keymap`.
+
+- **Design (source of truth).** `design-docs/specs/design-vim.md`, revision 3 (now revision 4; see above). Step 3 accepted it, with DR-01 through DR-05 resolved. Related documents:
   - `design-docs/specs/design-tauri-editor.md`: its §7 dirty rule is superseded.
   - `design-docs/user-qa/vim-qa.md`: item #1 is a PENDING, unapproved scope amendment. Do not implement it.
 - **Issue.** There is none. This is a local workflowInput request (dispatch comm-018940, session opus-terra-design-and-implement-review-loop-session-825).

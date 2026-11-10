@@ -1,6 +1,6 @@
 # User Q&A: emaki/vim and the Tauri vim toggle
 
-Items 2–4 have defaults that implementation proceeds with. Answer only if you want something different.
+Items 2–5 have defaults that implementation proceeds with. Answer only if you want something different.
 
 Item 1 is **pending and unapproved**. Implementation follows the accepted criterion until you explicitly approve a change.
 
@@ -21,3 +21,7 @@ Item 1 is **pending and unapproved**. Implementation follows the accepted criter
 4. **Vim hints.**
    - **Default:** keep them only if they can be expressed through emaki marks, otherwise strip them.
    - The commit message states which was done.
+5. **Tauri user keymap source (revision 4).**
+   - **Default:** a status-bar "keymap…" button opens the native file dialog. It uses the existing grant-checked `pick_open_path`/`read_text_file`, and the text is persisted in `localStorage` through `LocalKeymapStore` (`design-vim.md` §7.1, D11).
+   - **Alternative:** also auto-load `<app config dir>/vim-keymap.json`. That needs a new Rust command (or a granted path) and widens the IPC surface.
+   - Answer only if you want the config-dir path in addition.

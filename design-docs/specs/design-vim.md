@@ -1,6 +1,16 @@
 # Design: opt-in vim modal editing (`emaki/vim`), Tauri example vim toggle, dirty-on-launch fix
 
-**Status.** Accepted for implementation (revision 3: addresses Step 3 findings DR-01 through DR-05).
+**Status.** Accepted for implementation.
+- Revision 3 addressed Step 3 findings DR-01 through DR-05.
+- **Revision 4 (2026-11-11)** adds the keymap-customization scope from the `emaki-vim-adapter-keymap-tauri` intake. The changes are:
+  - public keymap exports and runtime `setKeymap` (§5.5)
+  - a generic `KeymapStore` with `LocalKeymapStore` (§5.5)
+  - cmdline maps inside the prompt (§5.2)
+  - two engine bugs fixed during integration, plus the production timer wiring the adapter owns (§5.6, DR-06)
+  - the user keymap in the Tauri example (§7.1)
+  - matching tests, README and verification rows
+
+  All revision 3 decisions stand unless a section says otherwise.
 
 **Scope.**
 
@@ -44,6 +54,24 @@
 - Line 15: `title()` fires an unordered `void setTitle(...)`.
 - Lines 31-34: `openPath` has no guard. Only `openFile` and `newFile` call `guard()`.
 
+### 1.1 Baseline update (HEAD f204032, revision 4)
+
+**Landed.** Plans `vim-p01` (engine), `vim-p02` (packaging), `vim-p04` (dirty fix) and `vim-p05` (Rust `confirm_open_path`) are done.
+- `src/vim/` holds the engine: `host.ts` (C1 `VimHost`/`VimController`/`VimEngineOptions`), `controller.ts` (`createVimController`), `keymap-schema.ts` (`compileKeymap`, `KeymapIssue`, `CompiledKeymap`, `KEYMAP_MAX_BYTES`), `keymap-runtime.ts`, `mapper.ts` and `presets/` (`KEYMAP_PRESETS`: `default` and `mise-darwin`).
+- There are 34 suites in `test/vim`.
+- `package.json` already exports `"./vim": "./src/vim/index.ts"`, and `scripts/bundle-size.mjs` already lists `./vim` under `all`. `src/vim/index.ts` does **not** exist yet.
+- The boundary test already has the vim-isolation assertion.
+- No core file outside `src/vim` changed after 283d6bc.
+
+**Not done.** p03 (adapter), p06 (Tauri vim) and p07 (docs and verification).
+
+**Facts relevant to keymaps:**
+- `ReferenceController.setKeymap(CompiledKeymap | null)` exists internally (`controller.ts:93`). It flushes the pending mapper sequence, closes hints and hop, then swaps the runtime. It is **not** on the public C1 `VimController` facade.
+- `createVimController` compiles `options.keymap ?? preset text` and **drops the issues** (`controller.ts:907-912`).
+- `CompiledKeymap.cmdline` (the `c`-mode maps, for example `<C-g>` → `<Esc>` in `mise-darwin`) is compiled but consumed nowhere in `src/vim`.
+
+**Ex quirk.** `parseEx` classifies `w`, `q`, `wq`, `x`, `q!`, `w!` and `wq!` as `noop-write`. `applyEx` then forwards `{name: 'q!', bang: false}` to `options.ex` (`controller.ts:655`), so the bang is never split out. Other unknown commands such as `e path` and `saveas path` reach `options.ex` through the E492 branch with `name`, `bang` and `args` parsed correctly (`controller.ts:637-639`).
+
 ## 2. Goals and non-goals
 
 **Goals.** These come from the intake acceptance signals. `vim()` from `emaki/vim` is passed to `createEditor` as `modalKeys` and then attached. It provides:
@@ -58,12 +86,19 @@ The rest of the goals:
 - The core bundle is unchanged.
 - The Tauri toggle, mode indicator and ex mapping work, and the smoke test is extended.
 - The dirty-on-launch fix ships with its root cause documented.
+- **Keymap customization (revision 4):**
+  - Custom keymap JSON is applied through `vim({keymap | preset})` and replaced at runtime with `setKeymap`, without re-creating the editor.
+  - Invalid keymaps report issues without breaking the editor.
+  - The compile API and presets are public.
+  - A generic `KeymapStore` and `LocalKeymapStore` are provided.
+  - The Tauri example loads, persists and clears a user keymap.
 - All gates stay green.
 
 **Non-goals.**
 
-- A runtime `setModalKeys` (toggling remounts instead).
-- Persisting vim settings or keymaps.
+- A runtime `setModalKeys` (toggling vim on or off remounts instead; *keymap* replacement does not remount).
+- Persisting the vim on/off setting inside `emaki/vim`. That stays app-owned, as in §7.
+- Keymap persistence beyond the generic `KeymapStore` interface and its `localStorage` implementation. There is no file- or config-dir-backed store in `emaki/vim` and no keymap editor UI.
 - vactr UI: the status component, transport and settings store.
 - `isFileBoundary` semantics.
 - IME composition inside the `:`/`/`/`?` prompt (composition is discarded there).
@@ -77,6 +112,8 @@ src/vim/
   host.ts           VimHost (engine's editor surface) built from EditorHandle + an internal plugin (§4)
   cursor.ts         block/underline cursor + hop labels as marks (§4)
   prompt.ts         engine-owned prompt line editing (§5.2)
+  adapter.ts        createVimHost(editor, pluginHost) (file placement per vim-p03; host.ts stays the C1 type contract)
+  keymap-store.ts   KeymapStore interface + LocalKeymapStore (§5.5, revision 4)
   <ported modules>  actions controller ex execute extended keys keymap-runtime keymap-schema mapper marks motions
                     notation operators parser record registers search session surround textobjects types undo words
                     hop, hints (hints only under the §5.4 rule), presets/*
@@ -139,15 +176,27 @@ export interface VimState { mode: VimMode; pending: string; prompt: VimPrompt | 
 export interface VimOptions {
   ex?: (command: { name: string; args: string; bang: boolean; line: string }) => boolean; // app ex; true = handled
   clipboard?: { read(): string | Promise<string>; write(text: string): void };            // '+'/'*' registers
-  keymap?: unknown /* ported keymap-schema data */; preset?: string;                       // plain data, no persistence
+  keymap?: string | object; preset?: KeymapPresetId;                                      // §5.5; keymap wins over preset
 }
+export interface KeymapApplyResult { applied: boolean; issues: readonly KeymapIssue[] }
 export interface Vim extends ModalKeyHook {
   attach(editor: EditorHandle, host: HTMLElement): () => void;
   readonly state: VimState; readonly cursorShape: 'bar' | 'block' | 'underline';
   onChange(cb: (state: VimState) => void): () => void;   // fires once per change of mode/pending/prompt/message
+  setKeymap(keymap: string | object | null): KeymapApplyResult;   // §5.5 (revision 4)
+  readonly keymapIssues: readonly KeymapIssue[];                    // issues of the last compile (construction or setKeymap)
 }
 export function vim(options?: VimOptions): Vim;
+// revision 4 re-exports from src/vim/index.ts:
+export { compileKeymap, KEYMAP_MAX_BYTES } from './keymap-schema';
+export type { CompiledKeymap, KeymapIssue } from './keymap-schema';
+export { KEYMAP_PRESETS } from './presets';
+export type { KeymapPreset, KeymapPresetId } from './presets';
+export { LocalKeymapStore } from './keymap-store';
+export type { KeymapStore, KeymapStoreSaveResult } from './keymap-store';
 ```
+
+`index.ts` re-exports only the names above plus the C2 types. Engine internals such as the parser, mapper and runtime classes stay private.
 
 Cursor shape is derived from the mode:
 - `block` for normal, visual (all three) and operator-pending
@@ -181,6 +230,12 @@ Data flow: keydown on the input bridge → `InputController` → `vim.handleKey(
      - `/` and `?` run a forward or backward search, set the last-search register for `n`/`N`, and set `message` on no match (`E486: Pattern not found: …`).
      - Afterwards `prompt = null` and the mode returns to normal (or visual is left, as in the source).
    - `Escape`, `Ctrl-C` and `Ctrl-[` → `cancelPrompt()`: `prompt = null`, and the cursor, selection and document are unchanged.
+   - **Cmdline maps (revision 4).** If the active compiled keymap has `cmdline` entries, the prompt does one lookup per key, before the rules above:
+     - The input is normalized to vim key notation with `normalizeKey(input, true)` from `src/vim/keys.ts`.
+     - If the normalized key has an entry, the rule runs for the mapped key instead. `<Esc>` cancels, `<CR>` submits, `<BS>` deletes, and a printable key appends.
+     - `<Home>`, `<End>`, `<Left>`, `<Right>` and `<Del>` are consumed with no effect, because the prompt is append-only and has no caret.
+     - Mapping is single-step: a mapped key is never looked up again.
+   - **No cmdline map applies to paste.**
 3. `message` is cleared by the next key that starts a command.
 
 ### 5.3 Ex commands
@@ -194,7 +249,91 @@ Data flow: keydown on the input bridge → `InputController` → `vim.handleKey(
 - **`isFileBoundary`** (controller.ts:2) is dropped. Callers treat it as always `false`. This is an authorized test exclusion; see user-qa #2.
 - **`hop`** is kept, with labels drawn as marks.
 - **`hints`** is kept only if it can be expressed through `marks(owner)`. Otherwise it is stripped, which is an authorized exclusion stated in the commit message.
-- **vactr UI, settings and keymap persistence, and transport** are stripped. The `clipboard` option replaces the vactr clipboard bridge.
+- **vactr UI, settings and transport** are stripped. The `clipboard` option replaces the vactr clipboard bridge.
+- **Keymap persistence** (revision 4) is no longer stripped. It is ported as the generic §5.5 store, without the app- and Tauri-specific parts.
+
+### 5.5 Keymap customization (revision 4)
+
+**Input forms.** `keymap` is either JSON text or a plain object. An object is serialized with `JSON.stringify` and compiled. `compileKeymap(text)` is the single validator; it is reused unchanged. It returns `{keymap: CompiledKeymap | null, issues}`, where each issue has `{path, severity: 'error' | 'warning', message}`. It enforces `KEYMAP_MAX_BYTES` (262,144 UTF-8 bytes) and `KEYMAP_MAX_ENTRIES`.
+
+**Construction (`vim(options)`).**
+- `source = options.keymap ?? presetText(options.preset)`.
+  - An unknown `preset` id yields `keymapIssues = [{path: 'preset', severity: 'error', message: 'unknown preset: <id>'}]` and no keymap.
+  - With neither option, there is no keymap: the base engine runs and `keymapIssues` is `[]`.
+- The adapter compiles `source` itself, in `index.ts`, and stores the issues in `keymapIssues`. It does **not** pass `keymap` or `preset` through to `createVimController`. This avoids a double compile and makes sure the issues are never dropped.
+- The compiled keymap is applied with the C1 `setKeymap` (§5.6) when `attach` creates the controller.
+- If the result has `keymap === null` (any error), nothing is applied, and the editor still works with the base bindings.
+- Issues are available right after `vim()` returns, before `attach`.
+
+**Runtime replacement (`v.setKeymap(input)`).**
+
+| input | outcome |
+|---|---|
+| `null` | Clears the custom keymap: the engine goes back to the base bindings. Returns `{applied: true, issues: []}`. |
+| compiles with no errors (warnings allowed) | Replaces the active keymap. Returns `{applied: true, issues: <warnings>}`. |
+| compile errors | The **previous keymap stays active**. Returns `{applied: false, issues}`. |
+
+- In every case `keymapIssues` is set to the returned issues.
+- **Before `attach`,** the latest successful keymap (or `null`) is kept and applied by `attach`.
+- **After `attach`,** the keymap is applied immediately through the C1 `setKeymap`.
+- **Mid-sequence semantics.** The keys of a pending mapped sequence are flushed as if `timeoutlen` had expired: the unmapped keys run, for example a pending `j` in insert mode inserts `j`. Then hints and hop close and the runtime is swapped. This is the existing `ReferenceController.setKeymap` behavior.
+- If the swap changes `pending`, `onChange` fires once.
+- An open prompt is unaffected: its text is kept, and later prompt keys use the new `cmdline` map.
+- Mode, registers, marks, undo history and the document are unchanged by the swap itself.
+- `setKeymap` never throws for bad input. A non-string, non-object, non-null input yields `{applied: false, issues: [{path: '$', severity: 'error', message: 'keymap must be JSON text or an object'}]}`.
+
+**`KeymapStore` (generic persistence).**
+
+```ts
+export type KeymapStoreSaveResult = { ok: true } | { ok: false; reason: 'too-large' | 'unavailable' };
+export interface KeymapStore {
+  load(): Promise<string | null>;               // raw keymap JSON text, or null when absent/unreadable
+  save(text: string): Promise<KeymapStoreSaveResult>;
+  clear(): Promise<void>;
+}
+export class LocalKeymapStore implements KeymapStore {
+  constructor(options?: { key?: string; storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> });
+}
+```
+
+- **Why the interface is async.** Apps can back it with a file or IPC store; the Tauri example could later use a config-dir store. `LocalKeymapStore` resolves synchronously-computed values.
+- **Defaults.** `key` defaults to `'emaki.vim.keymap'`. `storage` defaults to `globalThis.localStorage`, and that property is read **inside** the `try`, because access throws in some sandboxed contexts.
+- **`load`.**
+  - Returns `null` on a missing value, a thrown exception, or a stored value over `KEYMAP_MAX_BYTES` UTF-8 bytes. An oversized value is treated as absent and is not deleted.
+  - It does not compile. The caller passes the text to `vim({keymap})` or `setKeymap` and gets the issues from there.
+- **`save`.**
+  - Returns `{ok: false, reason: 'too-large'}` when `text` exceeds `KEYMAP_MAX_BYTES` UTF-8 bytes, without writing.
+  - Returns `{ok: false, reason: 'unavailable'}` when `setItem` throws (quota, privacy mode, no storage).
+  - Otherwise stores the text verbatim and returns `{ok: true}`.
+  - It stores JSON **text**; it does not re-serialize. Callers are expected to save only text that compiled without errors (the Tauri flow in §7.1 does). The store itself stays validation-free so it can hold any keymap version.
+- **`clear`.** Calls `removeItem` and swallows exceptions.
+- **Ownership.** No `emaki/vim` code calls a store implicitly. `vim()` never reads storage; the app connects store → `vim({keymap})` / `setKeymap`.
+
+### 5.6 C1 additive change and integration bug fixes (revision 4)
+
+**Additive C1 change (`src/vim/host.ts`).** `VimController` gains `setKeymap(keymap: CompiledKeymap | null): void`, plus `readonly cmdline: ReadonlyMap<VimKey, VimKey>` (empty when no keymap) for the prompt lookup in §5.2. The facade in `createVimController` forwards `setKeymap` to `ReferenceController.setKeymap`. The existing `VimEngineOptions.keymap` and `preset` stay for compatibility; existing suites use them. No other C1 member changes.
+
+**Engine bug found during integration (fix in `src/vim/controller.ts` `applyEx`).** A `noop-write` command reaches `options.ex` as `{name: <name without trailing '!'>, bang: <name ends with '!'>, args: '', line: <original command text>}`. With this fix, `:q!` arrives as `{name: 'q', bang: true}`, and `:w!` and `:wq!` likewise. Without it, the §7 `:q!` mapping cannot work.
+
+**Regression coverage.** A case is added to the existing `test/vim/search-ex.test.ts`, or to `controller-io.test.ts` if that is where ex callbacks are already asserted. No other engine suite changes.
+
+**Production timer wiring (DR-06; owned by `vim-p03-adapter`).**
+
+*Defect.* `createVimController`'s fallback `timer` (`controller.ts:899-903`) schedules only `ms === 0` callbacks; positive delays never fire. `KeyMapper.startTimer` (`mapper.ts:119-125`) requests `timeoutlen` (a positive delay) to resolve a pending mapped prefix. Without an `options.timer`, two things go wrong:
+- A lone `j` under an insert `jj` map stays pending forever and is never inserted.
+- A second `j` typed after any delay still triggers `<Esc>`.
+
+The existing engine suites inject their own scheduler, so they hide this.
+
+*Fix.* No C1 or public API change is needed. In `attach`, the adapter always passes a real, cancelable scheduler through the existing `VimEngineOptions.timer` when it calls `createVimController`:
+- **`ms > 0`:** `const id = setTimeout(run, ms)`. The returned cancel calls `clearTimeout(id)`.
+- **`ms <= 0`:** `queueMicrotask(run)`, guarded by an `active` flag that cancel clears. This keeps the current zero-delay ordering.
+- **`run`** first removes its handle from the adapter's live set and then calls `cb` only if the handle is still active and the adapter is still attached.
+- **Live set.** The adapter tracks the outstanding cancel functions. `detach()` cancels them all and marks the adapter detached *before* `controller.dispose()`, so no callback ever runs against a disposed controller or a destroyed editor.
+
+*Cancellation contract.* The mapper already cancels its pending timer when a sequence resolves (`takeBuffer` → `cancelPendingTimer`), when it restarts a sequence, and on replay. `setKeymap` flushes and disposes the runtime. The adapter scheduler must honor those cancels, so that a cancelled callback never resolves a buffer or inserts a duplicate character.
+
+*Scope.* `VimOptions` gains no `timer` option. The scheduler is internal; tests use fake global timers (`vi.useFakeTimers()`, which also fakes `queueMicrotask`) instead of injecting one. The engine's fallback `timer` in `controller.ts` stays as it is, because direct `createVimController` users (the engine suites) keep injecting their own.
 
 ## 6. Tests
 
@@ -246,6 +385,40 @@ No assertion may be weakened. Expected values change only where the emaki fixtur
 - **Cmd passthrough.** `Meta+s` returns `false` from `handleKey`.
 - **Before attach.** Typing before `attach` inserts text as with no hook.
 - **Cursor mark.** In normal mode, a block mark with owner `emaki-vim` covers the head.
+- **Keymap (revision 4).** Mapped keys are sent as keydown events only. A consumed keydown in the real browser produces no `beforeinput`, so the test fires none. Each case:
+  - **Insert-mode remap.** `vim({keymap: {version: 1, maps: {i: [{lhs: 'jj', rhs: '<Esc>'}]}}})` on `abc`: `i`, `j`, `j` → mode `normal`, document `abc`, `keymapIssues` is `[]`.
+  - **Leader mapping.** `{version: 1, leader: '<Space>', maps: {n: [{lhs: '<leader>d', rhs: 'dd'}]}}` on `a\nb`: `Space`, `d` → document `b`.
+  - **Runtime `setKeymap` without re-creating the editor.** Start with no keymap: `i`, `j`, `j` inserts `jj`. After `Esc` and `v.setKeymap(<jj JSON text>)`, which returns `applied: true`, `i`, `j`, `j` → `normal`, and the `EditorHandle` is the same object.
+  - **`setKeymap(null)`** restores the base bindings: `jj` in insert inserts again.
+  - **Invalid keymap at construction.** `vim({keymap: '{"version":2}'})` gives a `keymapIssues[0]` with `path: 'version'` and `severity: 'error'`. Base vim still works (`i`, typing, `Esc`, `dd`).
+  - **Invalid keymap at runtime.** With the jj keymap active, `setKeymap('not json')` returns `{applied: false}` with an `invalid JSON` issue, and `jj` still escapes.
+  - **Unknown preset.** `vim({preset: 'nope' as never})` gives a `path: 'preset'` error. The `default` preset compiles with no errors.
+  - **Mid-sequence swap.** In insert mode on an empty document with the jj keymap, press `j` (pending), then `setKeymap(null)`. The document is `j`, `state.pending` is `''`, and the mode is still `insert`.
+  - **Cmdline map.** With `{version: 1, maps: {c: [{lhs: '<C-g>', rhs: '<Esc>'}]}}`, `:abc` then `Ctrl-G` gives `prompt === null` and an unchanged document.
+  - **Ex bang (§5.6).** `:q!` then Enter calls `ex` with `{name: 'q', bang: true}`.
+- **Keymap timing (DR-06, §5.6 production timer).**
+  - **Setup.** Use `vi.useFakeTimers()` and pass **no** scheduler: the `vim()` options carry no timer, and nothing is injected into the controller. Run on an empty document with `vim({keymap: {version: 1, timeoutlen: 50, maps: {i: [{lhs: 'jj', rhs: '<Esc>'}]}}})` attached to `createEditor`. Keys are keydown only.
+  - **Lone prefix times out.** `i`, `j`, then `vi.advanceTimersByTime(49)`: document `''`, `state.pending` `'j'`. Then `advanceTimersByTime(1)`: document `'j'`, `pending` `''`, mode `insert`.
+    - This case fails on the current fallback timer (it would stay `''` with `'j'` pending), so it is the regression for the confirmed defect.
+  - **Rapid `jj`.** `i`, `j`, `advanceTimersByTime(20)`, `j`: mode `normal`, document `''`. Then `advanceTimersByTime(1000)`: the document is still `''` (the cancelled timer does not fire), and `vi.getTimerCount()` is `0`.
+  - **Timeout-separated keys.** `i`, `j`, `advanceTimersByTime(60)`, `j`, `advanceTimersByTime(60)`: mode `insert`, document `'jj'`. The second `j` starts a new sequence and does not escape.
+  - **Replacement cancels.** `i`, `j` (pending), then `v.setKeymap(null)`: the document is `'j'` from the §5.5 flush. Then `advanceTimersByTime(1000)`: the document is still `'j'` (no duplicate insert), and `vi.getTimerCount()` is `0`.
+  - **Detach cancels.** `i`, `j` (pending), then `detach()`. Then `advanceTimersByTime(1000)`: no exception, the document is unchanged from its value at detach, no `onChange` callback fires after detach, and `vi.getTimerCount()` is `0`.
+  - **Timer assertions.** A timer assertion that fails must not be weakened by passing a scheduler.
+  - **Location.** These cases live in `test/vim/editor-integration.test.ts`. Engine suites (`keymap-controller`, `mapper`) are unchanged.
+
+**New `test/vim/keymap-store.test.ts` cases (revision 4).** They are added to the existing file, which keeps its current cases. They use an in-memory `storage` stub and cover:
+- a `save` → `load` round trip of the exact text
+- `load` → `null` when the key is absent
+- `getItem` throwing → `load` resolves `null`
+- `setItem` throwing → `{ok: false, reason: 'unavailable'}`
+- text over `KEYMAP_MAX_BYTES` → `{ok: false, reason: 'too-large'}`, with no write
+- a stored oversized value → `load` resolves `null`
+- `clear` → a later `load` resolves `null`, and `clear` with a throwing `removeItem` does not reject
+- a custom `key` option isolates two stores on one storage
+- the default storage being inaccessible (`globalThis.localStorage` getter throws) → `load` resolves `null`
+
+**Public-export test.** `test/vim/public-api.test.ts` imports from `../../src/vim/index`. It asserts that `vim`, `compileKeymap`, `KEYMAP_MAX_BYTES`, `KEYMAP_PRESETS` and `LocalKeymapStore` are exported, and that `KEYMAP_PRESETS` ids are `default` and `mise-darwin`.
 
 **Unchanged tests.** All existing editor tests pass unmodified, and the boundary test adds the vim-isolation assertion from section 3.
 
@@ -265,7 +438,7 @@ No assertion may be weakened. Expected values change only where the emaki fixtur
 
 **Persistence.** The value is stored in `localStorage['emaki-tauri-editor.vim']` as `'1'` or `'0'`. Reads and writes are each wrapped in `try/catch`; a failure reads as off, and a failed write is skipped.
 
-**Toggle.** `mount()` builds `v = vimOn ? vim({ ex }) : undefined` and passes `modalKeys: v`. After `createEditor`, it calls `v.attach(handle, host)` and subscribes to `onChange`. Toggling remounts through the existing live-remount path, which keeps:
+**Toggle.** `mount()` builds `v = vimOn ? vim({ ex, keymap: userKeymap ?? undefined }) : undefined` (where `userKeymap` comes from §7.1) and passes `modalKeys: v`. After `createEditor`, it calls `v.attach(handle, host)` and subscribes to `onChange`. Toggling remounts through the existing live-remount path, which keeps:
 - the text
 - the clamped selection
 - `dirty`
@@ -347,6 +520,54 @@ Undo history is lost on remount, an accepted non-goal of `design-tauri-editor.md
    3. **Success.** With `discard = true` and `confirmOpen = true`, repeat. `#lang` is `plaintext`, the title is `other.txt — emaki` with no `•`, and the text is the seeded content.
 5. **Persistence.** Reload the page; `#vim` is still checked. Uncheck it; `#vim-mode` is hidden.
 6. All existing smoke checks are unchanged.
+7. **`:q!` (§5.6).** Make the document dirty and set `discard = false`. Run `:q!` and Enter. `calls` gains `plugin:window|destroy` and **no** `confirm_discard`. The mock already records every command name and answers `plugin:window|*` with `null`, so the page survives the call.
+8. **User keymap.** See §7.1 for the steps.
+
+### 7.1 User keymap in the Tauri example (revision 4)
+
+**Source.** The keymap is loaded through a status-bar button and the native file dialog. It reuses the existing grant-checked `pick_open_path` and `read_text_file` commands, so there is **no new Rust command, capability or config-dir IO** (decision D11). The intake allows "dialog *or* app config dir"; the dialog alone meets it without widening the Rust permission surface.
+
+**UI.** The footer gains two elements:
+- `<button id="vim-keymap" type="button">keymap…</button>`
+- `<button id="vim-keymap-clear" type="button">reset keymap</button>`
+
+Both are `hidden` while vim is off. Issues and results are shown in `#status-msg` with `textContent`.
+
+**Persistence.**
+- `const keymapStore = new LocalKeymapStore({ key: 'emaki-tauri-editor.vim.keymap' })`, imported from `emaki/vim`.
+- At startup, before the first `mount`: `userKeymap = await keymapStore.load()`.
+
+**Load flow (`#vim-keymap` click).** It runs under the shared `run()` busy helper. It does **not** call `guard()`: the document is not replaced. The steps:
+1. `p = await invoke('pick_open_path')`. If `!p`, return with nothing changed.
+2. `text = await invoke('read_text_file', {path: p})`.
+3. `r = compileKeymap(text)`.
+4. **If `r.keymap === null`:** show the issues and return. `userKeymap`, the store and the active vim keymap are unchanged.
+5. **Otherwise:** `s = await keymapStore.save(text)`, then `userKeymap = text`, then `currentVim?.setKeymap(text)`. The keymap is applied to the live editor without a remount. The status is `Keymap loaded` plus the warnings. If `!s.ok`, it also shows `(not persisted: <reason>)`, and the keymap still stays active for this session.
+
+**Clear flow (`#vim-keymap-clear`).** `await keymapStore.clear()`, then `userKeymap = null`, then `currentVim?.setKeymap(null)`, then the status `Keymap reset`.
+
+**Issue display.**
+- The format is `keymap: <n> error(s)/warning(s): <path>: <message>; …`, with at most 3 issues, then `…`.
+- At startup and on each vim mount, if `v.keymapIssues` is non-empty (for example a stored keymap that no longer compiles), the same format is shown. The editor still runs with base bindings.
+
+**Persisted invalid text.** The load flow never stores a keymap that fails to compile. A pre-existing invalid stored value is only reported; it is not deleted automatically. "reset keymap" removes it.
+
+**Pick grant side effect.** `pick_open_path` grants the chosen keymap path for read and write. This is the existing boundary semantics of `design-tauri-editor.md` §5, and is recorded as a risk.
+
+**Mock.** No new IPC command is needed. The smoke test seeds the keymap file in `files` and sets `nextOpen` to its path.
+
+**Smoke additions (keymap).** These run on a fresh page with vim on and storage cleared. Seed `/mock/keymap.json` = `{"version":1,"maps":{"i":[{"lhs":"jj","rhs":"<Esc>"}]}}` and `/mock/bad.json` = `{"version":2}`.
+1. **Load.**
+   1. Set `nextOpen = '/mock/keymap.json'` and click `#vim-keymap`.
+   2. `#status-msg` contains `Keymap loaded`, and `localStorage['emaki-tauri-editor.vim.keymap']` equals the file text.
+   3. Press `i`, then type `jj`. `#vim-mode` reads `NORMAL`, and `text()` does not contain `jj`.
+2. **Persisted.** Reload the page. `i`, `jj` gives `NORMAL` without loading the keymap again.
+3. **Invalid.**
+   1. Set `nextOpen = '/mock/bad.json'` and click `#vim-keymap`.
+   2. `#status-msg` contains `version must be the integer 1`.
+   3. The stored value is still the `keymap.json` text, and `i`, `jj` still gives `NORMAL`.
+4. **Reset.** Click `#vim-keymap-clear`. The storage key is absent, and `i`, `jj` leaves `#vim-mode` at `INSERT`, with `text()` containing `jj`.
+5. **Cancelled pick.** Set `nextOpen = null` and click `#vim-keymap`. The storage and status are unchanged, and there is no `read_text_file` call.
 
 ## 8. README
 
@@ -356,7 +577,17 @@ Undo history is lost on remount, an accepted non-goal of `design-tauri-editor.md
   - `ex` delegation.
   - Opt-in, with zero core-bundle impact.
   - The known limitation that the bar caret stays visible behind the block cursor.
-- **Tauri section.** It covers the vim toggle and its persistence, the ex mapping (including the guarded and confirmed `:e path`), and the dirty-on-launch root cause together with its observation status.
+  - **Keymap customization (revision 4):**
+    - the JSON schema outline (`version`, `leader`, `timeoutlen`, `maps.{n,i,x,v,o,c}`, `hints`, `hop`) with the `jj` and leader examples
+    - `vim({keymap | preset})`, `setKeymap` and its `{applied, issues}` result, and `keymapIssues`
+    - `compileKeymap` and `KEYMAP_PRESETS`
+    - `KeymapStore` / `LocalKeymapStore` with its size limit and failure semantics
+    - the fact that `vim()` never reads storage on its own
+- **Tauri section.** It covers:
+  - the vim toggle and its persistence
+  - the ex mapping, including `:q!` and the guarded and confirmed `:e path`
+  - the keymap button, reset, persistence key and issue display (§7.1)
+  - the dirty-on-launch root cause together with its observation status
 
 ## 9. Decisions
 
@@ -373,6 +604,12 @@ Undo history is lost on remount, an accepted non-goal of `design-tauri-editor.md
    - No core source files change, apart from the conditional input fix in section 7, which is also held to V2.
    - Using the renderer's native cursor shape would need core bytes. It is recorded only as an **unapproved, pending scope-amendment proposal** in user-qa #1, and is not implemented unless explicitly approved.
 9. **D9 — dirty means content differs from the clean baseline.**
+10. **D10 — keymaps are compiled in the adapter, applied through an additive C1 `setKeymap`, and failed compiles keep the previous keymap** (§5.5, §5.6). Issues are always surfaced through `keymapIssues` and the `setKeymap` result, never dropped.
+11. **D11 — the Tauri user keymap uses the dialog only,** through the existing grant-checked `pick_open_path` and `read_text_file`, and is persisted with `LocalKeymapStore`. There is no app-config-dir path and no Rust or capability change (user-qa #5 records the alternative).
+12. **D12 — `KeymapStore` is async and validation-free;** `LocalKeymapStore` enforces only the byte limit and exception safety. The app decides what to save, and the Tauri example saves only error-free compiles.
+13. **D13 — the prompt applies the `cmdline` (`c`) maps** as a single-step key translation (§5.2), so compiled `c` maps are not silently ignored.
+14. **D14 — the `noop-write` ex forwarding splits the trailing `!` into `bang`** (§5.6). This is an engine bug fixed during integration.
+15. **D15 — the adapter owns a real, cancelable `setTimeout`/`queueMicrotask` scheduler** and passes it through the existing `VimEngineOptions.timer`. Every pending callback is cancelled on detach. There is no public timer option. This fixes DR-06, where mapped-prefix timeouts never fired.
 
 ## 10. Verification
 
@@ -380,14 +617,16 @@ Logs go under `tmp/vim-20261111/`, with each command's exit status recorded.
 
 | # | command | expected |
 |---|---|---|
-| V0 | before any change: `node scripts/bundle-size.mjs --entries core --out tmp/vim-20261111/core-before.json` | exit 0 |
-| V1 | `npm run check && npm test && npm run build && node scripts/bundle-size.mjs` | exit 0. `test/vim/*` (including `editor-integration`) and boundary pass. The `./vim` entry is reported |
+| V0 | before any revision 4 change (at HEAD f204032; the core is unchanged since 283d6bc): `node scripts/bundle-size.mjs --entries core --out tmp/vim-20261111/core-before.json` | exit 0. No `core-before.json` exists yet under `tmp/vim-20261111/` |
+| V1 | `npm run check && npm test && npm run build && node scripts/bundle-size.mjs` | exit 0. `test/vim/*` (including `editor-integration`, the keymap cases, `keymap-store` and `public-api`) and boundary pass. The `./vim` entry is reported |
+| V1a | `git diff --name-only f204032 -- src ':!src/vim'` | empty, unless the conditional §7 input fix happened |
 | V2 | `node scripts/bundle-size.mjs --entries core --out tmp/vim-20261111/core-after.json`, then compare with V0 | `.`, `./engine`, `./json` and `./diff` raw and gzip bytes are identical |
 | V3 | `npm run perf` | same verdicts as on `main` |
-| V4 | `cd examples/tauri-editor && npm run check && npm run build && npm run smoke` | exit 0. The smoke JSON shows the launch-regression, vim, `:q` and the three `:e` checks `ok` |
-| V5 | `cd examples/tauri-editor/src-tauri && ~/.cargo/bin/cargo test` | exit 0, including the absolutize test |
+| V4 | `cd examples/tauri-editor && npm run check && npm run build && npm run smoke` | exit 0. The smoke JSON shows the launch-regression, vim, `:q`, `:q!`, the three `:e` checks and the five keymap checks (§7.1) `ok` |
+| V5 | `cd examples/tauri-editor/src-tauri && PATH="$HOME/.cargo/bin:$PATH" ~/.cargo/bin/cargo test` | exit 0, including the absolutize test. Never use the mise cargo shim |
 | V6 | `cd examples/tauri-editor && PATH=$HOME/.cargo/bin:$PATH npx tauri build --debug --no-bundle` | exit 0 |
 | V7 | native: launch the debug binary with a file argument and the trace on | title has no `•`. The trace is recorded, or reported "not observed" |
+| V8 | `ls impl-plans/active \| grep '^vim-'` after archiving | empty. All 9 `vim-*` files (overview, dispatch JSON, p01–p07) are in `impl-plans/completed/` |
 
 ## 11. Risks
 
@@ -395,3 +634,8 @@ Logs go under `tmp/vim-20261111/`, with each command's exit status recorded.
 - **Visual fidelity.** The block cursor drawn as a mark still shows emaki's bar caret. This is documented, and the clean fix is the pending amendment (user-qa #1).
 - **Native root cause.** It is unproven without a GUI session (V7). The mitigation is independent of the cause.
 - **Boundary text.** Ported text containing `vactr` or `/editor/` fails the boundary test.
+- **Mid-sequence keymap swap** (revision 4). The flush-then-swap can run unmapped pending keys, for example inserting a pending `j`. This matches vim's timeout semantics and is pinned by a test (§6).
+- **Keymap pick grant.** Choosing a keymap file through `pick_open_path` also grants it for `write_text_file`. This is existing boundary behavior and needs no new Rust surface; it is documented in the README.
+- **Stale stored keymap.** A stored keymap that later fails to compile is reported at mount, and the editor runs with base bindings until it is reset or replaced.
+- **Smoke timing.** Smoke `jj` checks rely on the default `timeoutlen` of 1000 ms, with the real adapter scheduler from §5.6. Playwright `keyboard.type` sends both keys well inside that window. Exact timeout boundaries are proven only by the fake-timer integration cases in §6.
+- **Stale timer callbacks.** A callback that fires after detach or after a keymap swap could touch a destroyed editor. The §5.6 live-set cancellation and the `vi.getTimerCount() === 0` assertions in §6 guard against this.
