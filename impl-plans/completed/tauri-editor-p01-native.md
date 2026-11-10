@@ -148,3 +148,13 @@ The first compile is slow, so use a foreground timeout of at least 20 minutes an
   - the resolved versions
   - the log paths and exit codes
   - any blockers
+
+## Implementation status (Step 6)
+
+- Implementation complete: six async commands, strict CSP and four permissions, six original generated icons, Cargo.lock and six unit tests.
+- Final-source checks pass: cargo fmt --check, cargo check, cargo clippy -- -D warnings, cargo test (6 passed); forbidden-pattern scan returned 1 with no matches. Logs and source hashes are recorded in `impl-plans/progress/tauri-editor-p01-native.md`.
+- Formal review, downstream integration, version alignment, staging and commit remain pending.
+
+## Completion (Step 8)
+
+This plan is complete and was accepted by the serial integration review. On the combined tree, cargo fmt, clippy -D warnings and test (6 passed) all exited 0 (`tmp/tauri-editor-20261110/reconcile-wave-002/`). P05 aligned the versions at 2.12. This plan is archived to `impl-plans/completed/`.

@@ -178,6 +178,31 @@ Block widgets anchor above or below a line with a chosen height. End-of-line wid
 
 `perf.onPresent` reports frame start/end, work time, revision and whether visible highlighting is complete. `perf.onInput` reports the event `type` (`keydown` or `beforeinput`), event timestamp, capture-to-bubble work, and the revision before and after each event; a keydown and the beforeinput it produces share `revisionBefore`, so their work can be combined. First paint measures `setDoc` to the first complete visible frame. Scroll measures frame work p95; keystroke metrics record raw keydown-to-present and gate input plus frame work and next-frame presentation. Diff latency measures keydown to both sides presenting the revision. Scaling compares the 1k, 10k and 100k fixtures; rAF intervals are informational.
 
+## Tauri standalone editor
+
+`examples/tauri-editor` runs emaki in a native Tauri 2 window with lazy language detection.
+
+Install dependencies at the repository root with `npm install` first. Install rustup stable and the [Tauri 2 system prerequisites](https://v2.tauri.app/start/prerequisites/). The Tauri CLI runs `cargo` from `PATH`, so put `~/.cargo/bin` ahead of any version-manager shim (for example `PATH="$HOME/.cargo/bin:$PATH"`).
+
+```sh
+cd examples/tauri-editor
+npm install
+npm run tauri dev
+# To open a file on launch:
+npm run tauri dev -- -- path/to/file
+```
+
+| Shortcut | Action |
+| --- | --- |
+| Cmd/Ctrl+N | New |
+| Cmd/Ctrl+O | Open |
+| Cmd/Ctrl+S | Save |
+| Cmd/Ctrl+Shift+S | Save As |
+
+From `examples/tauri-editor`, run `npm run check`, `npm run build`, and `npm run smoke` (browser smoke with mocked IPC). Run Rust tests with `cd src-tauri && ~/.cargo/bin/cargo test`; from the example directory, build the native binary with `npx tauri build --debug --no-bundle`.
+
+Dialogs run in Rust. `read_text_file` and `write_text_file` accept only paths granted by a CLI argument or dialog. The app uses no fs plugin, minimal capabilities, and a strict CSP. Files must be UTF-8; line endings are saved as LF.
+
 ## License
 
 MIT.

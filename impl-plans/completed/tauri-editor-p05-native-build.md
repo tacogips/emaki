@@ -63,3 +63,11 @@ Run in `examples/tauri-editor` with `L=../../tmp/tauri-editor-20261110/tauri-edi
 - Root dependencies are unchanged.
 - The ignore rules are confirmed.
 - The progress log records versions, any `Cargo.lock` hash change, the launch result (including the GUI-not-observed limitation) and blockers.
+
+## Step 6 implementation handoff
+
+Native debug build, production bundle scan, controlled eight-second launch, and repository hygiene checks completed; see `impl-plans/progress/tauri-editor-p05-native-build.md` and `tmp/tauri-editor-20261110/tauri-editor-p05-native-build/`. GUI and `tauri dev` were not observed. Formal review and serial integration remain downstream.
+
+## Completion (Step 8)
+
+This plan is complete and was accepted by the serial integration review. The combined-tree `tauri build --debug --no-bundle` exited 0 (`tmp/tauri-editor-20261110/reconcile-wave-002/tauri-build.log`). The mise cargo shim attempt failed with exit 1 (`tauri-build-mise-shim-attempt.log`), so the build needs `~/.cargo/bin` first on `PATH`; the README states this. The GUI was not observed. This plan is archived to `impl-plans/completed/`.

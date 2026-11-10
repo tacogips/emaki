@@ -83,3 +83,7 @@ The asset hashes in `dist` file names may differ only if inputs changed. If name
 
 - All the commands above pass.
 - The progress log records the intent snapshot, pre and post sha256 for the 4 files, log paths, exit codes and blockers.
+
+## Completion (Step 8)
+
+This plan is complete and was accepted by the serial integration review. On the combined tree, root check, test and build all exited 0, and the root dist list is unchanged (`tmp/tauri-editor-20261110/reconcile-wave-002/`). Step 8 updated the README prerequisites: the Tauri CLI resolves `cargo` from `PATH`, so `~/.cargo/bin` must come ahead of any shim. This plan is archived to `impl-plans/completed/`.

@@ -72,3 +72,11 @@ lsof -nP -iTCP -sTCP:LISTEN | rg node || true  > $L/ports-after.log   # no lefto
 
 - `npm run smoke` exits 0 with every check passing, covering steps 3-9.
 - The progress log records the intent snapshot, the pre and post hash of `smoke.mjs`, the log paths, the exit codes, and any P02 blockers with precise repro steps.
+
+## Step 6 implementation status
+
+Implemented the assigned smoke and verified 12 checks with zero failures. See `impl-plans/progress/tauri-editor-p04-smoke.md` and `tmp/tauri-editor-20261110/tauri-editor-p04-smoke/`. Formal review remains downstream.
+
+## Completion (Step 8)
+
+This plan is complete and was accepted by the serial integration review. The combined-tree smoke exited 0 with 12 passed and 0 failed (`tmp/tauri-editor-20261110/reconcile-wave-002/smoke.log`); `smoke.mjs` sha256 is f1f21b80…264ab. This plan is archived to `impl-plans/completed/`.

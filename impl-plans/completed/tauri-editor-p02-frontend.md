@@ -170,3 +170,11 @@ git diff --stat -- ../../package.json ../../package-lock.json   # empty
 - All the commands above give the stated results, with complete logs.
 - `package.json` has the exact pins and the C3 scripts.
 - The progress log records the intent snapshot, pre and post hashes, the resolved Tauri npm versions, logs, exit codes and blockers.
+
+## Implementation status
+
+P02 implementation and its assigned frontend checks are complete; see `impl-plans/progress/tauri-editor-p02-frontend.md` and plan-local evidence. Formal review, P04 smoke and serial integration remain downstream.
+
+## Completion (Step 8)
+
+This plan is complete and was accepted by the serial integration review. On the combined tree, the subproject check and the P04 smoke (12 passed, 0 failed) both exited 0 (`tmp/tauri-editor-20261110/reconcile-wave-002/`). The production dist mock scan found no matches. This plan is archived to `impl-plans/completed/`.

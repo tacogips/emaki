@@ -46,6 +46,7 @@ describe('package boundary', () => {
       for (const entry of fs.readdirSync(`${root}/${relative}`, { withFileTypes: true })) {
         if (entry.name === 'node_modules' || entry.name === 'dist') continue;
         const path = relative ? `${relative}/${entry.name}` : entry.name;
+        if (path === 'examples/tauri-editor') continue; // standalone subproject with its own package.json
         if (entry.isDirectory()) walk(path);
         else if (entry.isFile() && /\.(?:ts|mjs|html)$/.test(entry.name)) {
           for (const issue of classify(path, fs.readFileSync(`${root}/${path}`, 'utf8'))) violations.push(`${path}: ${issue}`);

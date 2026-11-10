@@ -124,3 +124,7 @@ Serial repair happens after the wave joins.
 4. `cd examples/tauri-editor && npx tauri build --debug --no-bundle`
 5. `git diff --stat origin/main -- package.json package-lock.json` must be empty.
 6. `git status --porcelain --ignored examples/tauri-editor`: `target/` and `gen/` must appear only as ignored, and `src-tauri/Cargo.lock` and `package-lock.json` must be untracked-but-not-ignored, so they get committed.
+
+## Completion (Step 8)
+
+All of P01–P05 are complete and were accepted by the serial integration review on the combined tree. The combined-tree gate logs are in `tmp/tauri-editor-20261110/reconcile-wave-002/`, and every gate exited 0: root check, test and build; subproject check; smoke (12 passed, 0 failed); cargo fmt, clippy and test (6 passed); and `tauri build --debug --no-bundle` with `~/.cargo/bin` first on `PATH`. The native GUI window and `npm run tauri dev` were not observed. This overview and P01–P05 are archived to `impl-plans/completed/`.
