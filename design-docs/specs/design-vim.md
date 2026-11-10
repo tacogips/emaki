@@ -122,6 +122,7 @@ test/vim/*.test.ts  ported suites (§6) + test/support/vim-host.ts (pure EditorS
 
 - **Imports.** `src/vim/**` imports only `@codemirror/state`, `@codemirror/commands`, and emaki **types** by relative path (`import type` from `../types` and `../editor`). It has no value imports from core modules, so the vim bundle does not duplicate core.
 - **Isolation from core.** No file outside `src/vim/` may import `src/vim`. A new `test/boundary.test.ts` assertion enforces this: it fails if a non-`src/vim/` file under `src/` has a relative import that resolves into `src/vim`.
+- **Purity gate (clarification, 2026-11-11, UF-1).** `test/vim/purity.test.ts` exempts exactly the adapter and persistence files `src/vim/index.ts`, `adapter.ts` and `keymap-store.ts` from its DOM-global and timer-global checks. Those files need host globals by design (C2 `HTMLElement`, D15 timers, C7 `localStorage`). Every other `src/vim` file, including `cursor.ts` and `prompt.ts`, keeps the full checks, and the `@codemirror/view` check applies to all files.
 - **Package export.** `package.json` `exports` gains `"./vim": "./src/vim/index.ts"`. Peers are unchanged.
 - **Bundle-size script.** `scripts/bundle-size.mjs` adds `'./vim': 'src/vim/index.ts'` to the `all` selection only. The `--entries core` output set is unchanged.
 

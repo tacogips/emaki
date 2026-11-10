@@ -160,3 +160,7 @@ p06 adds:
 ## Serial reconciliation (after every plan joins)
 
 Logs go to `tmp/vim-20261111/reconcile/`. The reconciler runs p07's gate list again. Any drift repair is serial.
+
+## Amendment 2026-11-11 (integration-paths-outside-writePaths, round 1)
+
+UF-1 adds `test/vim/purity.test.ts` to the `vim-p09-keymap-store` writePaths (in the plan file and the dispatch manifest). The purity gate exempts exactly `src/vim/index.ts`, `src/vim/adapter.ts` and `src/vim/keymap-store.ts` from the DOM-global and timer-global checks; this is the adapter and persistence layer of design §3. Every other `src/vim` file keeps the full checks, and the `@codemirror/view` check still applies to all files. The DAG is unchanged.

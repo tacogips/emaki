@@ -47,7 +47,8 @@
       {"decision": "D13: the prompt applies compiled cmdline (c) maps as a single-step key translation.", "rationale": "Compiled c maps are not silently ignored."},
       {"decision": "D14: noop-write ex forwarding splits a trailing ! into bang.", "rationale": "Engine bug (controller.ts:655 forwarded bang:false for q!) fixed during integration so :q! can skip the guard."},
       {"decision": "D15 / DR-06: the adapter owns a cancelable setTimeout/queueMicrotask scheduler passed through VimEngineOptions.timer and cancelled on detach; no public timer option.", "rationale": "The controller fallback timer only runs ms===0, so mapped-prefix timeouts (timeoutlen) never fired."},
-      {"decision": "Waves [p08, p09] -> [p03] -> [p06, p10] -> [p07]; README.md is written by p10 and only appended by p07 as a sharedPath.", "rationale": "Disjoint writePaths per wave; tightly coupled example files stay in one plan."}
+      {"decision": "Waves [p08, p09] -> [p03] -> [p06, p10] -> [p07]; README.md is written by p10 and only appended by p07 as a sharedPath.", "rationale": "Disjoint writePaths per wave; tightly coupled example files stay in one plan."},
+      {"decision": "Amendment 2026-11-11 round 1: integration-paths-outside-writePaths UF-1; test/vim/purity.test.ts is added to vim-p09-keymap-store writePaths (sole owner) and exempts exactly src/vim/index.ts, src/vim/adapter.ts and src/vim/keymap-store.ts from the DOM-global and timer-global checks only.", "rationale": "Blocked plans vim-p08-engine-keymap-contract and vim-p09-keymap-store: npx vitest run test/vim failed purity on src/vim/keymap-store.ts (localStorage, C7/D12); adapter.ts (D15 timers) and index.ts (C2 HTMLElement) would fail likewise. Regexes stay unchanged, @codemirror/view check applies to all files, cursor.ts/prompt.ts not exempt; plan IDs, DAG and waves unchanged; design-vim.md §3 clarification only."}
     ],
     "intentionalTradeoffs": [
       "Toggling vim remounts the editor and loses undo history.",
@@ -141,6 +142,7 @@
       "writePaths": [
         "src/vim/keymap-store.ts",
         "test/vim/keymap-store.test.ts",
+        "test/vim/purity.test.ts",
         "tmp/vim-20261111/vim-p09-keymap-store",
         "impl-plans/progress/vim-p09-keymap-store.md"
       ],
@@ -149,10 +151,13 @@
       "acceptanceCriteria": [
         "src/vim/keymap-store.ts exports KeymapStoreSaveResult, KeymapStore and LocalKeymapStore({key?, storage?}) exactly as C7, default key emaki.vim.keymap.",
         "UTF-8 byte limit KEYMAP_MAX_BYTES enforced on save (too-large, no setItem) and load (null, value kept); missing or throwing storage yields null/unavailable; methods never reject; text stored verbatim with no parsing.",
-        "Existing keymap-store cases unchanged; every new LocalKeymapStore row passes; no forbidden strings."
+        "Existing keymap-store cases unchanged; every new LocalKeymapStore row passes; no forbidden strings.",
+        "Amendment UF-1: test/vim/purity.test.ts exempts exactly src/vim/index.ts, src/vim/adapter.ts and src/vim/keymap-store.ts from the DOM-global and timer-global checks only (the @codemirror/view check still applies to every file; all other src/vim files keep every check; regexes unchanged); npx vitest run test/vim exits 0."
       ],
       "verification": [
-        "npx vitest run test/vim/keymap-store.test.ts",
+        "npx vitest run test/vim",
+        "npx vitest run test/vim/keymap-store.test.ts test/vim/purity.test.ts",
+        "git diff -U0 2eeb0c8edd16b781e2365ebfc23bca2f08f14335 -- test/vim/purity.test.ts",
         "npx tsc --noEmit",
         "! rg -n 'vactr|solid-js|/editor/' src/vim/keymap-store.ts test/vim/keymap-store.test.ts"
       ]
@@ -183,6 +188,7 @@
       "verification": [
         "npx vitest run test/vim/editor-integration.test.ts test/vim/public-api.test.ts test/vim/keymap-controller.test.ts test/vim/mapper.test.ts",
         "npx vitest run test/vim test/boundary.test.ts",
+        "npx vitest run test/vim/purity.test.ts",
         "npx tsc --noEmit",
         "node scripts/bundle-size.mjs --out tmp/vim-20261111/vim-p03-adapter/all.json",
         "git diff --name-only f204032b695104f402d3217542d7fb06f56feeed -- src ':!src/vim'",

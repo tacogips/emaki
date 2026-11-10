@@ -258,3 +258,11 @@ Run from the repository root. Write each log to `tmp/vim-20261111/vim-p03-adapte
 - Every test row passes.
 - All six verification rows meet their expectation.
 - The progress log records the commands, exit codes, log paths and per-edit hashes.
+
+## Amendment 2026-11-11 (integration-paths-outside-writePaths, round 1)
+
+UF-1 changes `test/vim/purity.test.ts`. It is owned by `vim-p09-keymap-store` (wave 1), not by this plan. After that amendment:
+- **Exempt from the DOM-global and timer-global checks:** exactly `src/vim/index.ts`, `src/vim/adapter.ts` and `src/vim/keymap-store.ts`.
+- **Not exempt:** `src/vim/cursor.ts` and `src/vim/prompt.ts`. They must stay free of `document`, `window`, `navigator`, `localStorage`, `HTMLElement` and timer globals, so put all `setTimeout`/`queueMicrotask` and DOM listener code in `adapter.ts` or `index.ts`.
+- Do not edit `test/vim/purity.test.ts`. Do not obfuscate global names.
+- Add `npx vitest run test/vim/purity.test.ts` to this plan's focused verification. It must exit 0.

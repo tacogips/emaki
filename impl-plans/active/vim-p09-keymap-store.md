@@ -7,6 +7,7 @@
 - **writePaths:**
   - `src/vim/keymap-store.ts`
   - `test/vim/keymap-store.test.ts`
+  - `test/vim/purity.test.ts` (added by the 2026-11-11 amendment, UF-1)
   - `tmp/vim-20261111/vim-p09-keymap-store` (artifact)
   - `impl-plans/progress/vim-p09-keymap-store.md`
 - **sharedPaths:** none
@@ -90,3 +91,44 @@ Run from the repository root. Write each log to `tmp/vim-20261111/vim-p09-keymap
 - The C7 contract is exported from `src/vim/keymap-store.ts` exactly as pinned.
 - Every test row passes.
 - The progress log records the commands, exit codes, log paths and per-edit hashes.
+
+## Implementation status
+
+C7 implementation and focused verification are complete on the shared working tree; see `impl-plans/progress/vim-p09-keymap-store.md`. Formal review and downstream integration remain pending.
+
+## Amendment 2026-11-11 (integration-paths-outside-writePaths, round 1)
+
+**Trigger.** Integration-review finding UF-1 (high). The ported `test/vim/purity.test.ts` scans every `src/vim/**/*.ts` file and rejects `document`, `window`, `navigator`, `localStorage`, `HTMLElement` and the timer globals. Accepted rev 4 deliberately places host-global use in three adapter and persistence files:
+- `src/vim/keymap-store.ts`: the `globalThis.localStorage` default (§5.5, C7, D12)
+- `src/vim/adapter.ts`: the `setTimeout`/`clearTimeout` scheduler (§5.6, D15)
+- `src/vim/index.ts`: `attach(editor, host: HTMLElement)` and the capture listeners (§5.1, C2)
+
+**Current failure.** `npx vitest run test/vim` exits 1 (1 failed, 1151 passed, 1152 total), with `src/vim/keymap-store.ts: DOM global`. The evidence is `tmp/vim-20261111/serial-reconcile-wave-001/session-829/vitest-vim-before.log`.
+
+**Decision.** `test/vim/purity.test.ts` is added to this plan's writePaths, and this plan is its only owner. p03 depends on p09, so the exemption lands before p03 adds `index.ts` and `adapter.ts`.
+
+**Changes (`test/vim/purity.test.ts`).**
+1. Add a fixed exemption set of exact paths relative to `src/vim`: `index.ts`, `adapter.ts`, `keymap-store.ts`. Compare by exact path equality; no globs, prefixes or directories.
+2. For exempt files, skip only the DOM-global regex and the timer-global regex. The `@codemirror/view` import check still runs for **every** file.
+3. Leave the three regexes, `withoutComments`, the recursive visit and `files.length >= 3` byte-identical.
+4. Add one assertion that the full-check set still contains engine files: `controller.ts`, `keymap-runtime.ts` and `mapper.ts` are scanned with all three checks. `cursor.ts` and `prompt.ts` are deliberately **not** exempt.
+5. Record the pre and post sha256 and the intent in `tmp/vim-20261111/vim-p09-keymap-store/`, and in the progress log.
+
+**Forbidden.**
+- Do not rename, alias, split or obfuscate `localStorage`, `setTimeout` or `HTMLElement` anywhere (for example `globalThis['local' + 'Storage']`).
+- `src/vim/keymap-store.ts` stays at sha256 `b6a6aa6e…` and keeps its C7 behavior.
+- Do not edit p08 files (`src/vim/host.ts`, `controller.ts`, `test/vim/search-ex.test.ts`).
+- Do not loosen any check for non-exempt files.
+
+**Additional verification.** Run from the repository root; write each log to `tmp/vim-20261111/vim-p09-keymap-store/`.
+
+| command | log | must show |
+|---|---|---|
+| `npx vitest run test/vim` | `vitest-vim.log` | exit 0; positive test count; purity passes |
+| `npx vitest run test/vim/keymap-store.test.ts test/vim/purity.test.ts` | `focused.log` | exit 0 |
+| `npx tsc --noEmit` | `tsc.log` | exit 0 |
+| `git diff -U0 2eeb0c8edd16b781e2365ebfc23bca2f08f14335 -- test/vim/purity.test.ts` | `purity-diff.log` | only the exemption set, guarded checks and the new assertion; the regex lines are unchanged |
+
+**Added done criteria.**
+- The full `test/vim` suite is green on the combined tree.
+- A DOM or timer token added to any non-exempt `src/vim` file would still fail the test.
