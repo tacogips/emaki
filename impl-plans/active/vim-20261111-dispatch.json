@@ -1,0 +1,378 @@
+{
+  "taskId": "vim-20261111",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "main",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "283d6bc32cc5c35544a1c7498bc4e307d8e0a160",
+  "designDocPaths": [
+    "design-docs/specs/design-vim.md",
+    "design-docs/specs/design-tauri-editor.md",
+    "design-docs/user-qa/vim-qa.md"
+  ],
+  "overviewPlanPath": "impl-plans/active/vim-00-overview.md",
+  "evidenceRoot": "tmp/vim-20261111",
+  "gitPolicy": "No push. Workers make no branches, worktrees, stashes or commits. Finalization makes one local commit. Evidence goes under tmp/vim-20261111/<planId>/<attempt>/ and stays untracked.",
+  "reviewContext": {
+    "issueReference": "none; local workflowInput request: dispatch comm-018940; intake comm-018941; accepted design comm-018946; design review accept comm-018947; plan comm-018948; plan review comm-018949 (needs_revision F1); revised plan comm-018950; plan review accept comm-018951",
+    "userProblem": "emaki has no vim modal editing. The vactr vim engine exists only inside vactr. The Tauri standalone editor example shows a dirty marker in the native macOS window title right after launching with a CLI file argument, without any edit.",
+    "requiredOutcomes": [
+      "Opt-in subpath export emaki/vim, ported from the read-only vactr engine and attached through EditorOptions.modalKeys / ModalKeyHook, with modes, motions, operators, text objects, registers, counts, dot repeat, undo/redo, search, marks and ex, plus the ported tests.",
+      "Mode indicator state and cursor shape are exposed through the public API (state, onChange, cursorShape).",
+      "Core bundle size is byte-identical for users who do not import emaki/vim.",
+      "Tauri example: vim toggle persisted in localStorage, mode indicator, ex mapping (:w, :wq, :q, :q!, :e, :e path), Cmd+N/O/S/Shift+S work in all modes, and the smoke test is extended.",
+      "Dirty-on-launch fixed with a clean-baseline comparison and a latest-wins native title; root cause documented.",
+      "README documents emaki/vim and the Tauri vim toggle."
+    ],
+    "nonGoals": [
+      "Modifying vactr or chilla, or migrating vactr to consume emaki/vim.",
+      "user-qa #1 (native cursor shape, core cursor wiring), which is pending and unapproved.",
+      "New EditorOptions or ModalKeyHook members; core src edits outside src/vim, except p07's conditional input fix.",
+      "Undo preservation across a vim toggle; runtime hook swap.",
+      "Pushing."
+    ],
+    "constraints": [
+      "vactr is read-only; no file under src/, test/ or scripts/ may contain vactr, solid-js or /editor/.",
+      "@codemirror/state and @codemirror/commands remain the only peers; the core entry never imports vim.",
+      "No npm install; package-lock.json and Cargo.lock unchanged.",
+      "Rust uses ~/.cargo/bin/cargo with PATH=\"$HOME/.cargo/bin:$PATH\".",
+      "Terse emaki TypeScript style.",
+      "Commit in emaki; gitPush=false."
+    ],
+    "designDecisionsAndRationale": [
+      {"decision": "The engine reaches the editor only through the VimHost contract (src/vim/host.ts, C1); the adapter lives in src/vim/adapter.ts.", "rationale": "Keeps the engine framework-independent and DOM-free, testable through test/support/vim-host.ts, and keeps the ./vim bundle free of core values."},
+      {"decision": "Overlays (search, hop, hints, block cursor) are emaki marks under owners emaki-vim*, and hints are stripped if not expressible.", "rationale": "Drops vactr UI dependencies while keeping features that emaki marks/plugins can express."},
+      {"decision": "isFileBoundary is removed; callers behave as if it returned false.", "rationale": "vactr-specific concept forbidden by the constraints."},
+      {"decision": "Prompt line editing lives in src/vim/prompt.ts, and paste/cut during a prompt is intercepted by capture listeners on the host (DR-05).", "rationale": "Keeps prompt keys and clipboard events from mutating the document."},
+      {"decision": "Dirty means the document is not equal to the last loaded or saved doc (clean baseline), set in mount() before onUpdate and focus() for non-live mounts (F1).", "rationale": "A docChanged emitted during mount (suspected: the focus flush at src/input/input.ts:85 on WKWebView) or an identity change no longer marks dirty; unordered native setTitle calls are serialized latest-wins."},
+      {"decision": ":e path uses a new async Rust command confirm_open_path that asks natively and grants only after Yes (DR-01).", "rationale": "Preserves the granted-path boundary of design-tauri-editor.md §5."},
+      {"decision": "Waves [p01,p02,p04,p05] → [p03] → [p06] → [p07]; p06 edits p04's files as sharedPaths serially.", "rationale": "Tightly coupled example files are edited in successive waves; p06, p07 and serial reconciliation re-run p04's smoke checks."}
+    ],
+    "intentionalTradeoffs": [
+      "Toggling vim remounts the editor and loses undo history.",
+      "The bar caret stays visible behind the mark-based block cursor until user-qa #1 is decided.",
+      "The native root cause may stay 'analyzed, not natively observed' (V7); the fix is a mitigation that is independent of the exact event.",
+      "Per-plan workspace-wide npx tsc --noEmit may surface sibling-plan errors; these are recorded and re-checked in serial reconciliation."
+    ],
+    "supportedEdgeCases": [
+      "Edits during a deferred write keep the dirty marker; an undone edit reads clean.",
+      "Language-override, Save As and vim-toggle live remounts keep the clean baseline and dirty state.",
+      "Meta-modified keys return false from handleKey, so app shortcuts work in every mode, including during a prompt.",
+      ":e path with a declined discard or a declined native confirmation leaves the text, title and position unchanged; a read error leaves the document intact.",
+      "Unknown ex command → E492; search miss → E486; Backspace on an empty prompt cancels it.",
+      "localStorage access failures are caught; vim then defaults to off."
+    ],
+    "outOfScopeEdgeCases": [
+      "IME inside prompts.",
+      "copy interception.",
+      "Native cursor shape (user-qa #1).",
+      "vactr persistence, settings/keymap stores, transport and UI components."
+    ],
+    "sourcePaths": [
+      "design-docs/specs/design-vim.md",
+      "design-docs/specs/design-tauri-editor.md",
+      "design-docs/user-qa/vim-qa.md",
+      "impl-plans/active/vim-00-overview.md",
+      "src/input/input.ts",
+      "src/types.ts",
+      "examples/tauri-editor/src/main.ts",
+      "examples/tauri-editor/src/mock-ipc.ts",
+      "examples/tauri-editor/src-tauri/src/lib.rs",
+      "scripts/bundle-size.mjs",
+      "test/boundary.test.ts"
+    ]
+  },
+  "waves": [
+    ["vim-p01-engine", "vim-p02-packaging", "vim-p04-tauri-dirty", "vim-p05-rust-confirm-open"],
+    ["vim-p03-adapter"],
+    ["vim-p06-tauri-vim"],
+    ["vim-p07-docs-verify"]
+  ],
+  "plans": [
+    {
+      "planId": "vim-p01-engine",
+      "planPath": "impl-plans/active/vim-p01-engine.md",
+      "dependsOn": [],
+      "writePaths": [
+        "src/vim/host.ts",
+        "src/vim/actions.ts",
+        "src/vim/controller.ts",
+        "src/vim/ex.ts",
+        "src/vim/execute.ts",
+        "src/vim/extended.ts",
+        "src/vim/hints.ts",
+        "src/vim/hop.ts",
+        "src/vim/keymap-runtime.ts",
+        "src/vim/keymap-schema.ts",
+        "src/vim/keys.ts",
+        "src/vim/mapper.ts",
+        "src/vim/marks.ts",
+        "src/vim/motions.ts",
+        "src/vim/notation.ts",
+        "src/vim/operators.ts",
+        "src/vim/parser.ts",
+        "src/vim/record.ts",
+        "src/vim/registers.ts",
+        "src/vim/search.ts",
+        "src/vim/session.ts",
+        "src/vim/surround.ts",
+        "src/vim/textobjects.ts",
+        "src/vim/types.ts",
+        "src/vim/undo.ts",
+        "src/vim/words.ts",
+        "src/vim/presets",
+        "test/support/vim-host.ts",
+        "test/vim/actions.test.ts",
+        "test/vim/controller.test.ts",
+        "test/vim/controller-io.test.ts",
+        "test/vim/extended.test.ts",
+        "test/vim/extended-controller.test.ts",
+        "test/vim/hints.test.ts",
+        "test/vim/hop.test.ts",
+        "test/vim/host-keymap.test.ts",
+        "test/vim/keymap-controller.test.ts",
+        "test/vim/keymap-parity.test.ts",
+        "test/vim/keymap-schema.test.ts",
+        "test/vim/keys.test.ts",
+        "test/vim/keys-extended.test.ts",
+        "test/vim/macro-marks.test.ts",
+        "test/vim/mapper.test.ts",
+        "test/vim/marks.test.ts",
+        "test/vim/motions.test.ts",
+        "test/vim/notation.test.ts",
+        "test/vim/operators.test.ts",
+        "test/vim/parser.test.ts",
+        "test/vim/parser-extended.test.ts",
+        "test/vim/presets.test.ts",
+        "test/vim/purity.test.ts",
+        "test/vim/record.test.ts",
+        "test/vim/registers.test.ts",
+        "test/vim/search-ex.test.ts",
+        "test/vim/surround.test.ts",
+        "test/vim/textobjects.test.ts",
+        "test/vim/undo.test.ts",
+        "test/vim/undo-repeat.test.ts",
+        "test/vim/words.test.ts",
+        "test/vim/clipboard.test.ts",
+        "test/vim/settings.test.ts",
+        "test/vim/keymap-store.test.ts",
+        "tmp/vim-20261111/vim-p01-engine",
+        "impl-plans/progress/vim-p01-engine.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-20261111/vim-p01-engine"],
+      "acceptanceCriteria": [
+        "Every owned file exists (hints.ts / hints.test.ts may be stripped, recorded in the progress log).",
+        "createVimController and the C1 types are exported from src/vim; host.ts is type-only.",
+        "All portable reference cases pass; :foo → E492 with the document unchanged; /zz → E486; cancelPrompt leaves the selection and document unchanged; a meta key → handleKey false.",
+        "No vactr, /editor/ or solid-js strings in src/vim, test/vim or test/support/vim-host.ts.",
+        "The progress log has the module list, surface mapping, per-suite port table with exclusion classes, the hints decision and the exit codes."
+      ],
+      "verification": [
+        "npx vitest run test/vim",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts",
+        "! rg -n 'vactr|/editor/|solid-js' src/vim test/vim test/support/vim-host.ts"
+      ]
+    },
+    {
+      "planId": "vim-p02-packaging",
+      "planPath": "impl-plans/active/vim-p02-packaging.md",
+      "dependsOn": [],
+      "writePaths": [
+        "package.json",
+        "scripts/bundle-size.mjs",
+        "test/boundary.test.ts",
+        "tmp/vim-20261111/vim-p02-packaging",
+        "impl-plans/progress/vim-p02-packaging.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-20261111/vim-p02-packaging"],
+      "acceptanceCriteria": [
+        "package.json exports './vim': './src/vim/index.ts' and nothing else changes; package-lock.json unchanged.",
+        "bundle-size.mjs lists ./vim in the 'all' selection (or under skipped while index.ts is missing); the --entries core set stays exactly ., ./engine, ./json, ./diff.",
+        "boundary.test.ts asserts that no file outside src/vim imports src/vim, with unit cases for importsVim."
+      ],
+      "verification": [
+        "npx vitest run test/boundary.test.ts",
+        "node scripts/bundle-size.mjs --entries core --out tmp/vim-20261111/vim-p02-packaging/core.json",
+        "node scripts/bundle-size.mjs --out tmp/vim-20261111/vim-p02-packaging/all.json",
+        "node -e \"const p=require('./package.json');if(p.exports['./vim']!=='./src/vim/index.ts')process.exit(1)\"",
+        "git diff --stat -- package-lock.json"
+      ]
+    },
+    {
+      "planId": "vim-p04-tauri-dirty",
+      "planPath": "impl-plans/active/vim-p04-tauri-dirty.md",
+      "dependsOn": [],
+      "writePaths": [
+        "examples/tauri-editor/src/main.ts",
+        "examples/tauri-editor/src/mock-ipc.ts",
+        "examples/tauri-editor/scripts/smoke.mjs",
+        "examples/tauri-editor/dist",
+        "tmp/vim-20261111/vim-p04-tauri-dirty",
+        "impl-plans/progress/vim-p04-tauri-dirty.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["examples/tauri-editor/dist", "tmp/vim-20261111/vim-p04-tauri-dirty"],
+      "acceptanceCriteria": [
+        "Dirty equals !doc.eq(clean); for non-live mounts mount() sets clean after createEditor and the selection dispatch, before onUpdate registration and focus(); live remounts keep clean; there are no post-mount clean assignments.",
+        "Save updates clean to the saved snapshot when docId is unchanged; existing status messages are kept.",
+        "Native setTitle runs as a latest-wins chain with at most one call in flight.",
+        "The opt-in [dirty-trace] console.debug is behind localStorage emaki-tauri-editor.traceDirty='1' (try/catch).",
+        "Mock seed, dispatchIdentity and dirtyAtFocus are mock-only and absent from dist.",
+        "Smoke: the launch page shows a clean title, dirtyAtFocus === false, identity dispatch and focus/selectionchange/input events stay clean, and an undone edit reads clean; all old checks pass.",
+        "The progress log has the root-cause hypothesis paragraph."
+      ],
+      "verification": [
+        "cd examples/tauri-editor && npm run check",
+        "cd examples/tauri-editor && npm run build",
+        "cd examples/tauri-editor && ! rg -n 'mockIPC|dispatchIdentity|dirtyAtFocus' dist",
+        "cd examples/tauri-editor && npm run smoke"
+      ]
+    },
+    {
+      "planId": "vim-p05-rust-confirm-open",
+      "planPath": "impl-plans/active/vim-p05-rust-confirm-open.md",
+      "dependsOn": [],
+      "writePaths": [
+        "examples/tauri-editor/src-tauri/src/lib.rs",
+        "examples/tauri-editor/src-tauri/target",
+        "tmp/vim-20261111/vim-p05-rust-confirm-open",
+        "impl-plans/progress/vim-p05-rust-confirm-open.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["examples/tauri-editor/src-tauri/target", "tmp/vim-20261111/vim-p05-rust-confirm-open"],
+      "acceptanceCriteria": [
+        "async confirm_open_path(path) absolutizes the path, asks with a native OkCancel dialog, grants only after Yes, returns Some(absolute) or None, and is registered in generate_handler.",
+        "The absolutize helper has 2 new unit tests; the existing 6 tests still pass.",
+        "Existing commands and error prefixes are unchanged; Cargo.lock, Cargo.toml, tauri.conf.json and capabilities are unchanged."
+      ],
+      "verification": [
+        "cd examples/tauri-editor/src-tauri && PATH=\"$HOME/.cargo/bin:$PATH\" ~/.cargo/bin/cargo test",
+        "cd examples/tauri-editor/src-tauri && PATH=\"$HOME/.cargo/bin:$PATH\" ~/.cargo/bin/cargo clippy -- -D warnings",
+        "cd examples/tauri-editor/src-tauri && git diff --stat -- Cargo.lock"
+      ]
+    },
+    {
+      "planId": "vim-p03-adapter",
+      "planPath": "impl-plans/active/vim-p03-adapter.md",
+      "dependsOn": ["vim-p01-engine"],
+      "writePaths": [
+        "src/vim/index.ts",
+        "src/vim/adapter.ts",
+        "src/vim/cursor.ts",
+        "src/vim/prompt.ts",
+        "test/vim/editor-integration.test.ts",
+        "tmp/vim-20261111/vim-p03-adapter",
+        "impl-plans/progress/vim-p03-adapter.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-20261111/vim-p03-adapter"],
+      "acceptanceCriteria": [
+        "The C2 API is exported: vim(options) returns a Vim with ModalKeyHook, attach, state, cursorShape and onChange, plus the type re-exports.",
+        "Only type imports from core modules; no core edits (git diff --name-only 283d6bc -- src ':!src/vim' is empty).",
+        "Every row of the editor-integration test table passes, including the DR-05 paste/cut isolation during a prompt, detach restoring core behavior, attach twice throwing, and Meta keys returning false.",
+        "bundle-size lists ./vim in entries."
+      ],
+      "verification": [
+        "npx vitest run test/vim",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts",
+        "node scripts/bundle-size.mjs --out tmp/vim-20261111/vim-p03-adapter/all.json",
+        "! rg -n 'vactr|/editor/' src/vim/index.ts src/vim/adapter.ts src/vim/cursor.ts src/vim/prompt.ts test/vim/editor-integration.test.ts",
+        "git diff --name-only 283d6bc32cc5c35544a1c7498bc4e307d8e0a160 -- src ':!src/vim'"
+      ]
+    },
+    {
+      "planId": "vim-p06-tauri-vim",
+      "planPath": "impl-plans/active/vim-p06-tauri-vim.md",
+      "dependsOn": ["vim-p03-adapter", "vim-p04-tauri-dirty", "vim-p05-rust-confirm-open"],
+      "writePaths": [
+        "examples/tauri-editor/index.html",
+        "examples/tauri-editor/style.css",
+        "examples/tauri-editor/vite.config.ts",
+        "examples/tauri-editor/tsconfig.json",
+        "examples/tauri-editor/dist",
+        "tmp/vim-20261111/vim-p06-tauri-vim",
+        "impl-plans/progress/vim-p06-tauri-vim.md"
+      ],
+      "sharedPaths": [
+        "examples/tauri-editor/src/main.ts",
+        "examples/tauri-editor/src/mock-ipc.ts",
+        "examples/tauri-editor/scripts/smoke.mjs"
+      ],
+      "sharedPathNotes": [
+        {"path": "examples/tauri-editor/src/main.ts", "intendedEdit": "p04 (wave 1) rewrote the dirty, title and trace logic. Add only the vim wiring, ex mapping, openNamed and the busy run() helper; keep every p04 behavior, including the F1 baseline ordering."},
+        {"path": "examples/tauri-editor/src/mock-ipc.ts", "intendedEdit": "Add confirmOpen (default true) and confirm_open_path; keep p04's seed, dispatchIdentity and dirtyAtFocus."},
+        {"path": "examples/tauri-editor/scripts/smoke.mjs", "intendedEdit": "Append the vim basics, :q guard, :e path, clipboard-during-prompt and persistence scenarios; keep all existing checks and p04's launch-regression page; clear localStorage in addInitScript for existing pages."}
+      ],
+      "artifactRoots": ["examples/tauri-editor/dist", "tmp/vim-20261111/vim-p06-tauri-vim"],
+      "acceptanceCriteria": [
+        "Status-bar #vim checkbox persisted under emaki-tauri-editor.vim (try/catch); toggling live-remounts and keeps dirty and clean; a new vim() per mount, detached before destroy.",
+        "#vim-mode shows NORMAL/INSERT/VISUAL/VISUAL LINE/VISUAL BLOCK/REPLACE or the prompt text, and is hidden when vim is off; messages go to #status-msg.",
+        "Ex mapping: :w, :w path, :wq/:x, :q (guarded), :q!, :e, :e path via openNamed (guard → confirm_open_path → openPath).",
+        "Cmd+N/O/S/Shift+S work in all modes, including during a prompt; a shared busy run() helper.",
+        "Smoke has every old, p04 and new vim/:q/:e/clipboard/persistence check ok; dist has no mock code."
+      ],
+      "verification": [
+        "cd examples/tauri-editor && npm run check",
+        "cd examples/tauri-editor && npm run build",
+        "cd examples/tauri-editor && ! rg -n 'mockIPC|dispatchIdentity' dist",
+        "cd examples/tauri-editor && npm run smoke"
+      ]
+    },
+    {
+      "planId": "vim-p07-docs-verify",
+      "planPath": "impl-plans/active/vim-p07-docs-verify.md",
+      "dependsOn": ["vim-p01-engine", "vim-p02-packaging", "vim-p03-adapter", "vim-p04-tauri-dirty", "vim-p05-rust-confirm-open", "vim-p06-tauri-vim"],
+      "writePaths": [
+        "README.md",
+        "src/input/input.ts",
+        "test/input/native-dirty-sequence.test.ts",
+        "dist",
+        "perf-results",
+        "examples/tauri-editor/dist",
+        "examples/tauri-editor/src-tauri/target",
+        "tmp/vim-20261111/vim-p07-docs-verify",
+        "impl-plans/progress/vim-p07-docs-verify.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [
+        "dist",
+        "perf-results",
+        "examples/tauri-editor/dist",
+        "examples/tauri-editor/src-tauri/target",
+        "tmp/vim-20261111/vim-p07-docs-verify"
+      ],
+      "acceptanceCriteria": [
+        "README has an emaki/vim section (usage, state/onChange/cursorShape, features, ex/clipboard options, opt-in with zero core impact, bar caret limitation) and Tauri additions (toggle and key, ex table, dirty-on-launch root cause with V7 status).",
+        "src/input/input.ts and test/input/native-dirty-sequence.test.ts are edited only if V7 is natively observed and shows an emaki input-path docChanged.",
+        "V0–V6, V8 and V9 pass; V2 core bundle bytes are identical to 283d6bc; V7 is recorded honestly ('not observed (no GUI session)' when unavailable)."
+      ],
+      "verification": [
+        "mkdir -p tmp/vim-20261111/vim-p07-docs-verify/base && git archive 283d6bc32cc5c35544a1c7498bc4e307d8e0a160 | tar -x -C tmp/vim-20261111/vim-p07-docs-verify/base && node scripts/bundle-size.mjs --root tmp/vim-20261111/vim-p07-docs-verify/base --entries core --out tmp/vim-20261111/vim-p07-docs-verify/core-before.json",
+        "npm run check && npm test && npm run build && node scripts/bundle-size.mjs --out tmp/vim-20261111/vim-p07-docs-verify/all.json",
+        "node scripts/bundle-size.mjs --entries core --out tmp/vim-20261111/vim-p07-docs-verify/core-after.json",
+        "node -e \"const a=require('./tmp/vim-20261111/vim-p07-docs-verify/core-before.json').entries,b=require('./tmp/vim-20261111/vim-p07-docs-verify/core-after.json').entries;for(const k of ['.','./engine','./json','./diff'])if(!a[k]||!b[k]||a[k].raw!==b[k].raw||a[k].gzip!==b[k].gzip)process.exit(1)\"",
+        "git diff --name-only 283d6bc32cc5c35544a1c7498bc4e307d8e0a160 -- src ':!src/vim'",
+        "npm run perf",
+        "cd examples/tauri-editor && npm run check && npm run build && npm run smoke",
+        "cd examples/tauri-editor/src-tauri && PATH=\"$HOME/.cargo/bin:$PATH\" ~/.cargo/bin/cargo test && PATH=\"$HOME/.cargo/bin:$PATH\" ~/.cargo/bin/cargo clippy -- -D warnings",
+        "cd examples/tauri-editor && PATH=\"$HOME/.cargo/bin:$PATH\" npx tauri build --debug --no-bundle",
+        "! rg -n 'vactr|/editor/' src test scripts",
+        "git status --porcelain"
+      ]
+    }
+  ],
+  "serialReconciliation": {
+    "logs": "tmp/vim-20261111/reconcile",
+    "commands": [
+      "npm run check && npm test && npm run build && node scripts/bundle-size.mjs",
+      "node scripts/bundle-size.mjs --entries core --out tmp/vim-20261111/reconcile/core-after.json",
+      "cd examples/tauri-editor && npm run check && npm run build && npm run smoke",
+      "cd examples/tauri-editor/src-tauri && PATH=\"$HOME/.cargo/bin:$PATH\" ~/.cargo/bin/cargo test",
+      "cd examples/tauri-editor && PATH=\"$HOME/.cargo/bin:$PATH\" npx tauri build --debug --no-bundle"
+    ]
+  }
+}

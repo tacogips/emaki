@@ -166,6 +166,7 @@ There is no `core:default`, no fs plugin and no `dialog:*`. If a native run show
 - **Stale loads.** A monotonically increasing token discards stale loads: a slow `loadLanguage` for an earlier open must not replace a newer mount.
 - **Load failure.** If `loadLanguage` fails, mount `plaintext` and show the error.
 - **After mounting.** Subscribe `onUpdate` so that `docChanged` sets `dirty = true` and refreshes the title, and `selectionSet` or `docChanged` refreshes `#pos`. Then focus the editor.
+  - **Superseded by `design-vim.md` §7.** `dirty` is now `!doc.eq(clean)`, measured against the clean baseline as last loaded or saved, and the native `setTitle` calls are serialized. This fixes the native dirty-on-launch bug. The same section adds the vim toggle, the ex mapping and `confirm_open_path`.
 
 **Language detection.**
 
