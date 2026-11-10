@@ -165,3 +165,7 @@ Write each log to `tmp/vim-20261111/vim-p01-engine/`.
   - a **per-suite table**: reference file → target file, reference case count, ported count, and each excluded case with its exclusion class (1–3)
   - the hints keep/strip decision
   - the logs above with their exit codes
+
+## Implementation checkpoint
+
+Incomplete: see `impl-plans/progress/vim-p01-engine.md` for current files, failing purity gate, and outstanding controller and test work. Done criteria above remain open.

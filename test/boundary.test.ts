@@ -9,11 +9,29 @@ const forbidden = ['solid' + '-js', 'vac' + 'tr', '/' + 'editor/'];
 const commonPackages = ['@codemirror/state', '@codemirror/commands'];
 const testPackages = [...commonPackages, 'vitest', 'jsdom', 'playwright'];
 
+const importPattern = () => /\b(?:import\s*(?:[^'";]*?\sfrom\s*)?|export\s+[^'";]*?\sfrom\s*|import\s*\(\s*)['"]([^'"]+)['"]/g;
+
+function importsVim(file: string, source: string): string[] {
+  if (file.startsWith('src/vim/')) return [];
+  const issues: string[] = [];
+  for (const match of source.matchAll(importPattern())) {
+    const spec = match[1];
+    if (!spec.startsWith('.')) continue;
+    const parts = file.split('/').slice(0, -1);
+    for (const component of spec.split('/')) {
+      if (component === '..') parts.pop();
+      else if (component !== '.' && component !== '') parts.push(component);
+    }
+    const path = parts.join('/');
+    if (path === 'src/vim' || path.startsWith('src/vim/')) issues.push(`vim import: ${spec}`);
+  }
+  return issues;
+}
+
 function classify(file: string, source: string): string[] {
   const issues: string[] = [];
   for (const text of forbidden) if (source.includes(text)) issues.push(`forbidden text: ${text}`);
-  const imports = /\b(?:import\s*(?:[^'";]*?\sfrom\s*)?|export\s+[^'";]*?\sfrom\s*|import\s*\(\s*)['"]([^'"]+)['"]/g;
-  for (const match of source.matchAll(imports)) {
+  for (const match of source.matchAll(importPattern())) {
     const spec = match[1];
     if (spec.startsWith('.')) {
       const parts = file.split('/').slice(0, -1);
@@ -35,6 +53,32 @@ describe('package boundary', () => {
     expect(classify('src/a.ts', "const x = 'solid" + "-js'")).not.toEqual([]);
     expect(classify('src/a.ts', "im" + "port x from '@codemirror/" + "view'")).not.toEqual([]);
     expect(classify('src/a.ts', "im" + "port x from './ok'")).toEqual([]);
+  });
+
+  it('classifies vim imports', () => {
+    expect(importsVim('src/editor.ts', "import { vim } from './vim/index'")).toEqual(['vim import: ./vim/index']);
+    expect(importsVim('src/input/a.ts', "export { vim } from '../vim'")).toEqual(['vim import: ../vim']);
+    expect(importsVim('src/a.ts', "import('./vim/index')")).toEqual(['vim import: ./vim/index']);
+    expect(importsVim('src/vim/a.ts', "import x from './b'")).toEqual([]);
+    expect(importsVim('src/a.ts', "import x from './vimish'")).toEqual([]);
+  });
+
+  it('keeps vim out of core', async () => {
+    const spec: string = 'node:fs';
+    const fs = await import(/* @vite-ignore */ spec) as NodeFs;
+    const root = processApi.cwd();
+    const violations: string[] = [];
+    const walk = (relative: string): void => {
+      for (const entry of fs.readdirSync(`${root}/${relative}`, { withFileTypes: true })) {
+        const path = `${relative}/${entry.name}`;
+        if (entry.isDirectory()) walk(path);
+        else if (entry.isFile() && /\.(?:ts|mjs|html)$/.test(entry.name)) {
+          for (const issue of importsVim(path, fs.readFileSync(`${root}/${path}`, 'utf8'))) violations.push(`${path}: ${issue}`);
+        }
+      }
+    };
+    walk('src');
+    expect(violations, violations.join('\n')).toEqual([]);
   });
 
   it('keeps the package independent', async () => {

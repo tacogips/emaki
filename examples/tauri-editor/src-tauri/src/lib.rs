@@ -11,6 +11,9 @@ fn cli_path(args: impl Iterator<Item = String>) -> Option<PathBuf> {
         .find(|arg| !arg.starts_with('-'))
         .and_then(|path| std::path::absolute(path).ok())
 }
+fn absolutize(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path).map_err(|err| format!("invalid path: {}: {err}", path.display()))
+}
 fn is_granted(set: &HashSet<PathBuf>, path: &Path) -> bool {
     set.contains(path)
 }
@@ -93,6 +96,29 @@ async fn pick_save_path(
     grant(dialog.blocking_save_file(), &state)
 }
 #[tauri::command]
+async fn confirm_open_path(
+    path: String,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let abs = absolutize(Path::new(&path))?;
+    if !app
+        .dialog()
+        .message(format!("Open {}?", abs.display()))
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancel)
+        .blocking_show()
+    {
+        return Ok(None);
+    }
+    state
+        .granted
+        .lock()
+        .map_err(|err| err.to_string())?
+        .insert(abs.clone());
+    Ok(Some(abs.to_string_lossy().into_owned()))
+}
+#[tauri::command]
 async fn confirm_discard(app: tauri::AppHandle) -> Result<bool, String> {
     Ok(app
         .dialog()
@@ -121,6 +147,7 @@ pub fn run() {
             initial_path,
             pick_open_path,
             pick_save_path,
+            confirm_open_path,
             confirm_discard,
             read_text_file,
             write_text_file
@@ -132,6 +159,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn absolutize_relative() {
+        assert_eq!(
+            absolutize(Path::new("rel/x.txt")).unwrap(),
+            std::env::current_dir().unwrap().join("rel/x.txt")
+        );
+    }
+    #[test]
+    fn absolutize_absolute() {
+        let p = std::env::temp_dir().join("a.txt");
+        assert_eq!(absolutize(&p).unwrap(), p);
+    }
     fn path(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("emaki-tauri-editor-{}-{name}", std::process::id()))
     }

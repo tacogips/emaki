@@ -112,3 +112,7 @@ Run from `examples/tauri-editor`. Write each log to `tmp/vim-20261111/vim-p04-ta
 
 - All four commands meet their expected results.
 - The progress log contains a short root-cause hypothesis paragraph (taken from design §7) for p07 to use, plus the exit codes.
+
+## Implementation status
+
+Implementation-phase criteria completed on the moving shared tree: check, build, production mock-symbol exclusion and smoke passed; see `impl-plans/progress/vim-p04-tauri-dirty.md` and plan-local logs. Formal reviews and serial reconciliation remain downstream.

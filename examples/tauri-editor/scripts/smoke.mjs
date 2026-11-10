@@ -77,6 +77,30 @@ try {
   check('unknown extension plaintext', after.lang === 'plaintext' && after.text === 'x');
   const count = await page.locator('#lang option').count();
   check('registry option count', count === languages.length, { actual: count, expected: languages.length });
+  const launch = await browser.newPage();
+  launch.on('pageerror', error => errors.push(error.message));
+  launch.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  await launch.addInitScript(() => { window.__tauriEditorMockSeed = { initialPath: '/mock/hello.rs', files: { '/mock/hello.rs': 'fn main() {}\n' } }; });
+  await launch.goto(server.resolvedUrls.local[0]);
+  await launch.waitForFunction(() => document.title === 'hello.rs — emaki');
+  check('launch title clean', !(await launch.title()).includes('•'));
+  check('launch baseline set before focus', await launch.evaluate(() => window.__tauriEditorMock.dirtyAtFocus === false));
+  await launch.evaluate(() => {
+    const input = document.querySelector('#editor textarea');
+    input.dispatchEvent(new FocusEvent('focus'));
+    document.dispatchEvent(new Event('selectionchange'));
+    input.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: null, bubbles: true }));
+    window.__tauriEditorMock.dispatchIdentity();
+  });
+  await launch.waitForTimeout(200);
+  check('identity and focus events stay clean', !(await launch.title()).includes('•'));
+  await launch.locator('#editor canvas').click();
+  await launch.keyboard.type('x');
+  await launch.waitForFunction(() => document.title.includes('•'));
+  await launch.keyboard.press('Backspace');
+  await launch.waitForFunction(() => !document.title.includes('•'));
+  check('reverted edit reads clean', true);
+  await launch.close();
 } catch (error) {
   check('smoke execution', false, String(error.stack || error));
 } finally {
