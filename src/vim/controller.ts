@@ -267,20 +267,19 @@ class ReferenceController implements VimInputHook {
 
   private runMappedAction(id: ActionId): void {
     if (isHopAction(id)) { this.startHop(id.slice(4) as HopKind); return; }
-    switch (id) {
-      case 'emaki.evaluate': this.host.actions.evalAtCursor(); break;
-      case 'emaki.evaluateAll': this.host.actions.evalAll(); break;
-      case 'emaki.hush': this.host.actions.hush(); break;
-      case 'emaki.format': this.host.actions.format(); break;
-      case 'emaki.completion': this.host.actions.openCompletion(); break;
-      case 'emaki.diagnostic.next': this.moveToDiagnostic(this.host.actions.diagnosticNext(this.cursor())); break;
-      case 'emaki.diagnostic.prev': this.moveToDiagnostic(this.host.actions.diagnosticPrev(this.cursor())); break;
-    }
+    this.runHostAction(id);
+  }
+
+  private runHostAction(id: string): void {
+    const handler = Object.prototype.hasOwnProperty.call(this.host.actions, id) ? this.host.actions[id] : undefined;
+    if (!handler) return;
+    const result = handler({ id, mode: this.mode, cursor: this.cursor(), state: this.host.state() });
+    if (typeof result === 'number' && Number.isFinite(result)) this.moveToDiagnostic(Math.max(0, Math.min(this.host.state().doc.length, result)));
+    else if (result === null && (id === 'emaki.diagnostic.next' || id === 'emaki.diagnostic.prev')) this.message('no diagnostics', 'info');
     this.refresh();
   }
 
-  private moveToDiagnostic(pos: number | null): void {
-    if (pos === null) { this.message('no diagnostics', 'info'); return; }
+  private moveToDiagnostic(pos: number): void {
     if (this.visual) {
       this.visual.head = clampNormal(this.host.state().doc, pos);
       this.dispatch({ selection: selectionForVisual(this.host.state(), visualRange(this.host.state(), this.visual.anchor, this.visual.head, this.mode)), ...isolated('select.vim') });
@@ -653,7 +652,10 @@ class ReferenceController implements VimInputHook {
     }
     if (command.kind === 'noh') { this.snapshotValue.search = null; return; }
     if (command.kind === 'noop-write') { if (this.externalEx?.({ name: command.name.replace(/!$/, ''), bang: command.name.endsWith('!'), args: '', line: command.name })) return; this.message(`E492: Not an editor command: ${command.name}`, 'error'); return; }
-    if (command.kind === 'action') { this.host.actions[command.action](); return; }
+    if (command.kind === 'action') {
+      const ids = { evalAtCursor: 'emaki.evaluate', evalAll: 'emaki.evaluateAll', hush: 'emaki.hush', format: 'emaki.format' } as const;
+      this.runHostAction(ids[command.action]); return;
+    }
     if (command.kind === 'substitute') {
       const pattern = command.pattern || this.lastSearch?.regex.source;
       if (!pattern) { this.message('E35 No previous regular expression', 'error'); return; }
@@ -864,6 +866,8 @@ import type { VimController as PublicController, VimEngineOptions, VimHost as Pu
 
 export function createVimController(host: PublicHost, options: VimEngineOptions = {}): PublicController {
   const listeners = new Set<(update: import('./types').VimUpdate) => void>();
+  const hooks = options.hooks ?? {};
+  const announce = hooks.announce;
   let clip = '';
   let dispatching = false;
   const update = (value: import('./types').VimUpdate) => { for (const cb of [...listeners]) cb(value); };
@@ -877,15 +881,15 @@ export function createVimController(host: PublicHost, options: VimEngineOptions 
       update({ state: host.state, changes: tr.changes, docChanged: tr.docChanged, selectionSet: tr.selection !== undefined, userEvent: tr.annotation(Transaction.userEvent) ?? null });
     },
     subscribe(cb) { listeners.add(cb); return () => listeners.delete(cb); },
-    undo: () => host.undo(), redo: () => host.redo(), historyReduced: () => false,
+    undo: () => host.undo(), redo: () => host.redo(), historyReduced: hooks.historyReduced ?? (() => false),
     viewport: () => ({ topLine: host.viewport.fromLine, rows: Math.max(1, host.viewport.toLine - host.viewport.fromLine + 1) }),
-    scrollLines: (lines) => host.scrollTo({ top: host.lineTop(Math.max(1, host.viewport.fromLine + lines)) }),
-    scrollCaret: () => host.scrollTo({ pos: host.state.selection.main.head }),
+    scrollLines: hooks.scrollLines ?? ((lines) => host.scrollTo({ top: host.lineTop(Math.max(1, host.viewport.fromLine + lines)) })),
+    scrollCaret: hooks.scrollCaret ?? (() => host.scrollTo({ pos: host.state.selection.main.head })),
     clipboard: { read: async () => options.clipboard ? await options.clipboard.read() : clip, write: async (text) => { clip = text; if (options.clipboard) await options.clipboard.write(text); } },
-    actions: { evalAtCursor() {}, evalAll() {}, hush() {}, format() {}, diagnosticNext: () => null, diagnosticPrev: () => null, openCompletion() {} },
-    closePopupWithEscape: () => false, announce() {}, platform: 'other', matchesDefaultKeymap: () => false, compositionActive: () => false,
-    typeText(text) { const { from, to } = host.state.selection.main; shim.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.type' }); },
-    defaultKey(key) {
+    actions: options.actions ?? {},
+    closePopupWithEscape: hooks.closePopupWithEscape ?? (() => false), announce: (message, assertive) => announce?.(message, assertive === true), platform: hooks.platform ?? 'other', matchesDefaultKeymap: hooks.matchesDefaultKeymap ?? (() => false), compositionActive: hooks.compositionActive ?? (() => false),
+    typeText: hooks.typeText ?? ((text) => { const { from, to } = host.state.selection.main; shim.dispatch({ changes: { from, to, insert: text }, selection: { anchor: from + text.length }, userEvent: 'input.type' }); }),
+    defaultKey: hooks.defaultKey ?? ((key) => {
       if (key === '<CR>') return insertNewlineAndIndent({ state: host.state, dispatch: tr => shim.dispatch({ changes: tr.changes, selection: tr.selection, effects: tr.effects, annotations: tr.annotation(Transaction.userEvent) ? Transaction.userEvent.of(tr.annotation(Transaction.userEvent)!) : undefined }) });
       if (key !== '<BS>' && key !== '<Del>') return false;
       const { from, to, empty } = host.state.selection.main, doc = host.state.doc;
@@ -894,8 +898,8 @@ export function createVimController(host: PublicHost, options: VimEngineOptions 
       if (start === end) return false;
       shim.dispatch({ changes: { from: start, to: end }, userEvent: 'delete' });
       return true;
-    },
-    isVisible: (pos) => !!host.coordsAtPos(pos),
+    }),
+    isVisible: hooks.isVisible ?? ((pos) => !!host.coordsAtPos(pos)),
     timer(ms, cb) {
       if (options.timer) return options.timer(ms, cb);
       let active = true;
@@ -912,11 +916,12 @@ export function createVimController(host: PublicHost, options: VimEngineOptions 
     const compiled = compileKeymap(text);
     if (compiled.keymap) { engine.setKeymap(compiled.keymap); activeCmdline = compiled.keymap.cmdline; }
   }
-  const searchMarks = host.marks('emaki-vim-search'), hopMarks = host.marks('emaki-vim-hop'), hintMarks = host.marks('emaki-vim-hints');
+  const render = { search: true, hints: true, hop: true, ...options.render };
+  const searchMarks = render.search ? host.marks('emaki-vim-search') : null, hopMarks = render.hop ? host.marks('emaki-vim-hop') : null, hintMarks = render.hints ? host.marks('emaki-vim-hints') : null;
   engine.subscribe(snapshot => {
     const marks: Mark[] = [];
     const pattern = snapshot.search && engine.searchPattern;
-    if (pattern) {
+    if (searchMarks && pattern) {
       const scan = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`), text = host.state.doc.toString();
       let match: RegExpExecArray | null;
       while ((match = scan.exec(text)) !== null) {
@@ -925,28 +930,40 @@ export function createVimController(host: PublicHost, options: VimEngineOptions 
         else break;
       }
     }
-    searchMarks.set(marks);
-    hopMarks.set((snapshot.hop?.labels ?? []).map(label => ({ from: label.pos, to: label.pos, style: { label: { text: label.text }, minWidth: 8 } })));
-    hintMarks.set(snapshot.hints ? [{ from: snapshot.displayCursor, to: snapshot.displayCursor, style: { label: { text: `${snapshot.hints.summary} ${snapshot.hints.entries.map(entry => `${entry.key}: ${entry.desc}`).join('  ')}` }, minWidth: 8 } }] : []);
+    searchMarks?.set(marks);
+    hopMarks?.set((snapshot.hop?.labels ?? []).map(label => ({ from: label.pos, to: label.pos, style: { label: { text: label.text }, minWidth: 8 } })));
+    hintMarks?.set(snapshot.hints ? [{ from: snapshot.displayCursor, to: snapshot.displayCursor, style: { label: { text: `${snapshot.hints.summary} ${snapshot.hints.entries.map(entry => `${entry.key}: ${entry.desc}`).join('  ')}` }, minWidth: 8 } }] : []);
   });
+  const toPublic = (snapshot: VimSnapshot): import('./host').VimSnapshot => ({
+    ...snapshot, prompt: snapshot.prompt ? { kind: snapshot.prompt.kind, text: snapshot.prompt.initial } : null,
+    hints: snapshot.hints ?? null, hop: snapshot.hop ?? null,
+  });
+  const subscribers = new Set<(snapshot: import('./host').VimSnapshot) => void>();
+  let depth = 0;
+  let lastDelivered = JSON.stringify(toPublic(engine.snapshot));
+  const deliver = () => {
+    const snapshot = toPublic(engine.snapshot), current = JSON.stringify(snapshot);
+    if (current === lastDelivered) return;
+    lastDelivered = current;
+    for (const cb of [...subscribers]) cb(snapshot);
+  };
+  engine.subscribe(() => { if (depth === 0) deliver(); });
+  const wrapped = <T>(call: () => T): T => {
+    depth++;
+    try { return call(); } finally { depth--; if (depth === 0) deliver(); }
+  };
   const facade: PublicController = {
-    setKeymap: (keymap) => { engine.setKeymap(keymap); activeCmdline = keymap?.cmdline ?? emptyCmdline; },
+    setKeymap: (keymap) => wrapped(() => { engine.setKeymap(keymap); activeCmdline = keymap?.cmdline ?? emptyCmdline; }),
     get cmdline() { return activeCmdline; },
-    handleKey: (input) => engine.handleKey(input), allowsTextInput: () => engine.allowsTextInput(), overwriteRange: (text) => engine.overwriteRange(text),
-    noteCompositionDiscarded: () => engine.noteCompositionDiscarded(), flushPendingInput: () => engine.flushPendingInput(),
-    noteUpdate: (value) => { if (!dispatching) update({ ...value, userEvent: value.docChanged && engine.allowsTextInput() ? 'input.type' : null }); },
+    handleKey: (input) => wrapped(() => engine.handleKey(input)), allowsTextInput: () => engine.allowsTextInput(), overwriteRange: (text) => engine.overwriteRange(text),
+    noteCompositionDiscarded: () => engine.noteCompositionDiscarded(), flushPendingInput: () => wrapped(() => engine.flushPendingInput()),
+    noteUpdate: (value) => wrapped(() => { if (!dispatching) update({ ...value, userEvent: 'userEvent' in value ? value.userEvent ?? null : value.docChanged && engine.allowsTextInput() ? 'input.type' : null }); }),
+    get snapshot() { return toPublic(engine.snapshot); }, tapMode: () => wrapped(() => engine.tapMode()),
+    blur: () => wrapped(() => engine.blur()),
     get mode() { return engine.snapshot.mode; }, get pending() { return engine.snapshot.pending; }, get message() { return engine.snapshot.message; }, get prompt() { return engine.snapshot.prompt; },
-    submitPrompt: (text) => engine.submitPrompt(text), cancelPrompt: () => engine.cancelPrompt(),
-    subscribe(cb) {
-      let previous = '';
-      return engine.subscribe(snapshot => {
-        const current = JSON.stringify([snapshot.mode, snapshot.pending, snapshot.message, snapshot.prompt]);
-        const changed = !!previous && current !== previous;
-        previous = current;
-        if (changed) cb();
-      });
-    },
-    dispose: () => { engine.dispose(); searchMarks.clear(); hopMarks.clear(); hintMarks.clear(); },
+    submitPrompt: (text) => wrapped(() => engine.submitPrompt(text)), cancelPrompt: () => wrapped(() => engine.cancelPrompt()),
+    subscribe(cb) { subscribers.add(cb); return () => subscribers.delete(cb); },
+    dispose: () => { engine.dispose(); subscribers.clear(); searchMarks?.clear(); hopMarks?.clear(); hintMarks?.clear(); },
   };
   return facade;
 }

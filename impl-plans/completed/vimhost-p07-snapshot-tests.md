@@ -69,7 +69,7 @@ Enumerate the reference cases asserting hints and hop data and status-snapshot f
 
 - Snapshot, delivery, hints, hop and renderer-switch tests implemented; reference UI-data mapping recorded in `impl-plans/progress/vimhost-p07-snapshot-tests.md`.
 - Implementation verification is recorded in the plan-local evidence directory; formal review and serial integration are downstream.
-- Continuation added character-hop, operator-hop, mark-argument, disabled-hop and input-flush snapshot cases. Reference blur coverage remains blocked on a public blur seam outside this plan's write scope; see the progress table.
+- Continuation added character-hop, operator-hop, mark-argument, disabled-hop and input-flush snapshot cases. Amendment round 1 adds the public hop and operator-pending blur cases; see the progress table.
 
 ## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 1)
 

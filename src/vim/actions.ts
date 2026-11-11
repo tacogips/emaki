@@ -1,8 +1,10 @@
-export type ActionId = 'emaki.evaluate' | 'emaki.evaluateAll' | 'emaki.hush' | 'emaki.format'
+export type BuiltinActionId = 'emaki.evaluate' | 'emaki.evaluateAll' | 'emaki.hush' | 'emaki.format'
   | 'emaki.diagnostic.next' | 'emaki.diagnostic.prev' | 'emaki.completion'
   | 'hop.char1' | 'hop.char1Line' | 'hop.word' | 'hop.line';
 
-export const ACTION_MODES: Readonly<Record<ActionId, readonly ('n' | 'i' | 'x' | 'o')[]>> = {
+export type ActionId = string;
+
+export const ACTION_MODES: Readonly<Record<BuiltinActionId, readonly ('n' | 'i' | 'x' | 'o')[]>> = {
   'emaki.evaluate': ['n', 'x', 'i'],
   'emaki.evaluateAll': ['n', 'x', 'i'],
   'emaki.hush': ['n', 'x', 'i'],
@@ -16,8 +18,13 @@ export const ACTION_MODES: Readonly<Record<ActionId, readonly ('n' | 'i' | 'x' |
   'hop.line': ['n', 'x', 'o'],
 };
 
-export function isActionId(value: string): value is ActionId {
+export function isActionId(value: string): value is BuiltinActionId {
   return Object.prototype.hasOwnProperty.call(ACTION_MODES, value);
 }
 
-export const isHopAction = (id: ActionId): boolean => id.startsWith('hop.');
+export function isHostActionId(value: string): boolean {
+  return value.length <= 128 && /^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$/.test(value)
+    && !value.startsWith('hop.') && !isActionId(value);
+}
+
+export const isHopAction = (id: string): boolean => id.startsWith('hop.');

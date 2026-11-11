@@ -1,4 +1,4 @@
-import { ACTION_MODES, isActionId, isHopAction, type ActionId } from './actions';
+import { ACTION_MODES, isActionId, isHopAction, isHostActionId, type ActionId } from './actions';
 import { parseNotation } from './notation';
 import type { VimKey } from './types';
 
@@ -168,9 +168,13 @@ export function compileKeymap(text: string): { keymap: CompiledKeymap | null; is
           }
           if (hasAction) {
             if (raw.remap !== undefined) { fail(`${path}.remap`, 'remap is only valid with a key-sequence rhs'); continue; }
-            if (typeof raw.action !== 'string' || !isActionId(raw.action)) { fail(`${path}.action`, `unknown action id ${String(raw.action)}`); continue; }
-            if (!ACTION_MODES[raw.action].includes(mode)) { fail(`${path}.action`, `action ${raw.action} is not allowed in mode ${mode}`); continue; }
-            if (isHopAction(raw.action) && !hopEnabled) continue;
+            if (typeof raw.action !== 'string') { fail(`${path}.action`, `unknown action id ${String(raw.action)}`); continue; }
+            if (isActionId(raw.action)) {
+              if (!ACTION_MODES[raw.action].includes(mode)) { fail(`${path}.action`, `action ${raw.action} is not allowed in mode ${mode}`); continue; }
+              if (isHopAction(raw.action) && !hopEnabled) continue;
+            } else if (isHostActionId(raw.action)) {
+              if (mode === 'o') { fail(`${path}.action`, `action ${raw.action} is not allowed in mode ${mode}`); continue; }
+            } else { fail(`${path}.action`, `unknown action id ${raw.action}`); continue; }
             const entry: CompiledMapping = { mode, lhs: lhsResult.keys, target: { kind: 'action', id: raw.action }, desc, path };
             replaceMapping(compiled[mode], entry);
             continue;

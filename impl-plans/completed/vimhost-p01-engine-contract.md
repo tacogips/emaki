@@ -119,7 +119,7 @@ No new test files. They come in p05–p09, and p01 must not create them. Verific
 
 ## Redispatch progress
 
-IR-W3-2 exposes the wrapped `blur()` facade operation; hashes and checks are recorded in the progress log. The shared-tree Vim aggregate currently fails the sibling-owned host-action exception regression; rerun it after IR-W3-1 lands. The p07 blur regression and formal reviews remain downstream.
+IR-W3-2 exposes the wrapped `blur()` facade operation; hashes and renewed checks are recorded in the progress log. The amended, narrowed Vim aggregate passes. The unfiltered aggregate is a serial reconciliation gate after p05; the p07 blur regression and formal reviews remain downstream.
 
 ## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 1)
 

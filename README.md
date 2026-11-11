@@ -185,6 +185,71 @@ editor.destroy();
 
 The adapter supports normal, insert, replace, visual, visual-line, visual-block and operator-pending modes; motions, operators, text objects, registers, counts, dot repeat, undo/redo, search, marks, hop and hints. Built-in ex commands include `:s`, `:noh` and `:{n}`; `:`, `/` and `?` open editable prompts. The mark-based block cursor still shows emaki's bar caret at its left edge.
 
+### Host extension points
+
+Pass `actions`, `hooks`, and `render` to `vim()` to adapt the engine to your host. Actions are a registry of `(context: { id, mode, cursor, state }) => number | null | void` handlers. A number moves the cursor (clamped to a normal-mode position, extending the visual selection when applicable); `null` means no target and shows `no diagnostics` only for the diagnostic actions; `void` does nothing. Unregistered actions and aliases are no-ops. A handler exception from a key mapping is swallowed and pending input is reset; one from an ex alias propagates out of `submitPrompt`.
+
+```ts
+const v = vim({
+  actions: { 'app.evaluate': ({ state, cursor }) => { evaluate(state, cursor); } },
+  keymap: { version: 1, leader: ' ', maps: { n: [{ lhs: '<leader>e', action: 'app.evaluate' }] } },
+});
+```
+
+The ordinary registry keys `emaki.evaluate`, `emaki.evaluateAll`, `emaki.hush`, `emaki.format`, `emaki.completion`, `emaki.diagnostic.next`, and `emaki.diagnostic.prev` are available. Ex aliases dispatch `:eval` to `emaki.evaluate`, `:evalall` and `:run` to `emaki.evaluateAll`, `:hush` to `emaki.hush`, and `:format` to `emaki.format`. Other host IDs must match `^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$`, be at most 128 characters, and are allowed in `n`, `x`, and `i`; `hop.*` is reserved for the engine. Keymap validation does not check registration.
+
+Each provided `hooks` member replaces its default and is read at construction or attach; close over host state for dynamic behavior.
+
+| Hook | Default |
+|---|---|
+| `announce(message, assertive)` | No-op. |
+| `closePopupWithEscape()` | Returns `false`. |
+| `platform` | Detects Apple platforms from `navigator`, otherwise `'other'`. |
+| `matchesDefaultKeymap(input)` | Returns `false`. |
+| `compositionActive()` | Returns `false`. |
+| `isVisible(pos)` | Checks whether `host.coordsAtPos(pos)` is non-null. |
+| `historyReduced()` | Returns `false`. |
+| `scrollCaret()` | Scrolls to the selection head. |
+| `scrollLines(lines)` | Scrolls by lines from the viewport's first line. |
+| `typeText(text)` | Replaces the selection with an `input.type` update. |
+| `defaultKey(key)` | Handles newline and indent, and grapheme-aware backspace/delete. |
+
+`v.state` and `v.onChange` expose a `VimSnapshot`; the low-level controller exposes the same data through `snapshot` and `subscribe`.
+
+| Snapshot fields | Meaning |
+|---|---|
+| `mode`, `label`, `pending` | Current mode, display label, and pending keys. |
+| `recording`, `search` | Recording register and search text, or `null`. |
+| `message`, `messageKind` | Message and its `info`/`error` kind, or `null`. |
+| `prompt` | `{ kind, text }` or `null`. |
+| `cursorShape` | `bar`, `block`, or `underline`. |
+| `displayCursor`, `displayCursorEnd` | Display cursor range. |
+| `hints` | Hint prefix, entries, and summary, or `null`. |
+| `hop` | Hop labels and revision, or `null`. |
+
+Subscriptions do not fire on registration. Changes are deduplicated over the full snapshot and coalesced to at most one delivery per public call; timer changes are delivered immediately. The snapshot uses `underline` in operator-pending mode, while `v.cursorShape` and its cursor marks use `block`.
+
+`render: { search: false, hints: false, hop: false }` disables the respective default marks independently (each defaults to `true`). Render your own hints and hop UI from `snapshot.hints` and `snapshot.hop`; no renderer callbacks are needed.
+
+For a custom surface, implement `VimHost` and drive the low-level controller:
+
+```ts
+import { createVimController, type VimHost } from 'emaki/vim';
+
+// Supply state, dispatch, undo/redo, scrolling, viewport, coordinates and marks.
+const host: VimHost = makeHost();
+const controller = createVimController(host, { render: { search: false, hints: false, hop: false } });
+const unsubscribe = controller.subscribe(snapshot => renderStatus(snapshot));
+// For each external transaction, including selection changes:
+controller.noteUpdate({ state, changes, docChanged, selectionSet, userEvent });
+// Your prompt UI submits its edited text or cancels:
+controller.submitPrompt(text); // alternatively: controller.cancelPrompt()
+```
+
+Forward the transaction's `userEvent`, including explicit `null`, to `noteUpdate` for repeat, macro, and undo classification. If the property is omitted, the legacy heuristic uses `'input.type'` for a document change while text input is allowed, otherwise `null`. A custom `typeText` or `defaultKey` that dispatches updates must forward their event classifications too. The low-level `snapshot.prompt.text` is initial prompt text (`''` or `'<,'>`); the host owns subsequent editing. With all renderers disabled, `marks` may be a no-op. The exported controller supplies a scheduler and detects platform by default.
+
+Call `v.tapMode()` or `controller.tapMode()` from a mode-toggle control: it flushes pending input and toggles between insert and normal behavior. `v.tapMode()` does nothing before attach or while a prompt is open. Call `controller.blur()` when a custom surface loses focus; it clears hop and pending input and returns operator-pending to normal.
+
 ### Keymaps
 
 A keymap is JSON with `version: 1`, optional `leader` and `timeoutlen`, mode arrays `maps.{n,i,x,v,o,c}`, and optional `hints` and `hop` settings. Each mapping has `lhs` and exactly one of `rhs` or `action`, with optional `remap` and `desc`. For example:

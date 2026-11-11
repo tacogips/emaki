@@ -68,7 +68,7 @@
 
 ## Implementation progress
 
-Host-action regression coverage and reference mapping are recorded in `impl-plans/progress/vimhost-p05-actions-tests.md`. The focused suite currently fails on exception propagation; source repair is outside this plan's write scope. Completion remains pending that repair and a fresh passing verification run.
+Host-action regression coverage and reference mapping are recorded in `impl-plans/progress/vimhost-p05-actions-tests.md`. Amendment IR-W3-1 parity cases and all three assigned verification gates pass on the shared working tree. Formal review and combined-tree verification follow downstream.
 
 ## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 1)
 

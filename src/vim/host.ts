@@ -2,11 +2,28 @@ import type { ChangeSet, EditorState, TransactionSpec } from '@codemirror/state'
 import type { Mark, ModalKeyInput, PluginViewport, Range, Rect } from '../types';
 import type { CompiledKeymap } from './keymap-schema';
 import type { VimKey } from './types';
+import type { HintView, HopView } from './types';
+export type { HintEntry, HintView, HopLabel, HopView } from './types';
 
 export type VimMode = 'normal' | 'insert' | 'replace' | 'visual' | 'visual-line' | 'visual-block' | 'operator-pending';
 export type VimPromptKind = ':' | '/' | '?';
 export interface VimExCommand { name: string; args: string; bang: boolean; line: string }
+export type VimPlatform = 'apple' | 'other';
+export interface VimActionContext { id: string; mode: VimMode; cursor: number; state: EditorState }
+export type VimActionHandler = (context: VimActionContext) => number | null | void;
+export interface VimHooks {
+  announce?(message: string, assertive: boolean): void; closePopupWithEscape?(): boolean; platform?: VimPlatform;
+  matchesDefaultKeymap?(input: ModalKeyInput): boolean; compositionActive?(): boolean; isVisible?(pos: number): boolean; historyReduced?(): boolean;
+  scrollCaret?(): void; scrollLines?(lines: number): void; typeText?(text: string): void; defaultKey?(key: string): boolean;
+}
+export interface VimRenderOptions { search?: boolean; hints?: boolean; hop?: boolean }
+export interface VimSnapshot {
+  mode: VimMode; label: string; pending: string; recording: string | null; search: string | null;
+  message: string | null; messageKind: 'info' | 'error' | null; prompt: { kind: VimPromptKind; text: string } | null;
+  cursorShape: 'bar' | 'block' | 'underline'; displayCursor: number; displayCursorEnd: number; hints: HintView | null; hop: HopView | null;
+}
 export interface VimEngineOptions {
+  actions?: Readonly<Record<string, VimActionHandler>>; hooks?: VimHooks; render?: VimRenderOptions;
   ex?: (command: VimExCommand) => boolean;
   clipboard?: { read(): string | Promise<string>; write(text: string): void };
   timer?: (ms: number, cb: () => void) => () => void;
@@ -24,9 +41,11 @@ export interface VimController {
   readonly cmdline: ReadonlyMap<VimKey, VimKey>;
   handleKey(input: ModalKeyInput): boolean; allowsTextInput(): boolean; overwriteRange(text: string): Range | null;
   noteCompositionDiscarded(): void; flushPendingInput(): void;
-  noteUpdate(update: { state: EditorState; changes: ChangeSet; docChanged: boolean; selectionSet: boolean }): void;
+  noteUpdate(update: { state: EditorState; changes: ChangeSet; docChanged: boolean; selectionSet: boolean; userEvent?: string | null }): void;
   readonly mode: VimMode; readonly pending: string; readonly message: string | null;
   readonly prompt: { kind: VimPromptKind; initial: string } | null;
   submitPrompt(text: string): void; cancelPrompt(): void;
-  subscribe(cb: () => void): () => void; dispose(): void;
+  readonly snapshot: VimSnapshot; tapMode(): void;
+  blur(): void;
+  subscribe(cb: (snapshot: VimSnapshot) => void): () => void; dispose(): void;
 }

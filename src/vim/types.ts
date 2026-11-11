@@ -1,4 +1,5 @@
 import type { ChangeSet, EditorState, TransactionSpec } from '@codemirror/state';
+import type { VimActionHandler } from './host';
 
 export type VimMode = 'normal' | 'insert' | 'replace' | 'visual' | 'visual-line' | 'operator-pending';
 export type CursorShape = 'bar' | 'block' | 'underline';
@@ -23,7 +24,6 @@ export interface TextRange { from: number; to: number; linewise: boolean }
 export interface Register { text: string; linewise: boolean; tokens?: readonly RecordToken[] }
 export type RecordToken = { kind: 'key'; key: VimKey } | { kind: 'edit'; deleteBefore: number; deleteAfter: number; insert: string } | { kind: 'move'; motion: MotionKind };
 export interface ClipboardAdapter { read(): Promise<string>; write(text: string): Promise<void> }
-export interface VimActions { evalAtCursor(): void; evalAll(): void; hush(): void; format(): void; diagnosticNext(from: number): number | null; diagnosticPrev(from: number): number | null; openCompletion(): void }
 export interface VimUpdate { state: EditorState; changes: ChangeSet; docChanged: boolean; selectionSet: boolean; userEvent: string | null }
 export interface VimHost {
   state(): EditorState;
@@ -36,7 +36,7 @@ export interface VimHost {
   scrollLines(lines: number): void;
   scrollCaret(): void;
   clipboard: ClipboardAdapter;
-  actions: VimActions;
+  actions: Readonly<Record<string, VimActionHandler>>;
   closePopupWithEscape(): boolean;
   announce(message: string, assertive?: boolean): void;
   platform: Platform;

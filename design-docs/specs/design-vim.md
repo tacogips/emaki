@@ -720,7 +720,7 @@ actions?: Readonly<Record<string, VimActionHandler>>;
   - **`null`:** "no target". The info message is `no diagnostics` for `emaki.diagnostic.next` and `emaki.diagnostic.prev`, which keeps parity. Every other id gets no message.
   - **`undefined` (void):** nothing more happens.
   - Either way the snapshot refreshes once.
-- **Exceptions** thrown by a handler propagate to the caller of `handleKey`, as in the reference. The engine catches nothing.
+- **Exceptions** thrown by a handler follow the reference (amendment round 1, IR-W3-1). On the keymap path the existing mapper catch-all (`src/vim/mapper.ts:78-82`) swallows the exception and resets, so pending is cleared and the next key works. On the ex-alias path the exception propagates to the caller of `submitPrompt`.
 
 **Built-in ids.** The registry keys are the existing ids: `emaki.evaluate`, `emaki.evaluateAll`, `emaki.hush`, `emaki.format`, `emaki.completion`, `emaki.diagnostic.next` and `emaki.diagnostic.prev`. The ex aliases dispatch to them:
 
@@ -847,6 +847,7 @@ The engine suites keep importing `controller.ts` directly, with their injected t
   3. In any other mode, it executes the `insert` action exactly as `i` does. That opens a session and starts the dot record with `i`.
 
   The same operation is exposed on `Vim` as `tapMode()`, a no-op before `attach` and while a prompt is open. It is the operation a host's mode indicator or toggle control calls. It is not remappable and not a key sequence. It joins the §12.4 coalescing list.
+- **`blur(): void`** (amendment round 1, IR-W3-2) is added to `VimController` and delegated through `wrapped()` to the existing engine `blur`, unchanged. It clears hop and pending input (operator-pending returns to normal) with one coalesced delivery. A host with its own surface calls it when the surface loses focus.
 - **`noteUpdate` userEvent forwarding.** The parameter becomes `{state, changes, docChanged, selectionSet, userEvent?: string | null}`.
   - **`userEvent` property present,** including an explicit `null`: the value is forwarded verbatim to the engine's `onUpdate`, which drives `isTextEvent` session recording, dot-repeat and macro tokens, and the undo ledger's `undo`/`redo` classification. For example, `'input.format'` is not recorded, `'undo'` and `'redo'` reach `ledger.noteChange(true)`, and `null` is a non-text change.
   - **Property absent** (legacy callers that build the object without it): today's heuristic is kept. That heuristic is `docChanged && allowsTextInput() ? 'input.type' : null` (`controller.ts:937`).
