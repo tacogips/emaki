@@ -76,3 +76,7 @@ Cover the announce, popup-escape, platform-shortcut and default-keymap-passthrou
 - Every hook has a provided case and a default case.
 - The class-2 table is in the progress log.
 - The `keys.ts` decision is recorded.
+
+## Implementation progress
+
+Hook tests and reference-case mapping are recorded in `impl-plans/progress/vimhost-p06-hooks-tests.md`. Required scoped checks passed on the shared working tree; formal review and serial integration remain downstream.

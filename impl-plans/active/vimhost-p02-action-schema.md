@@ -70,3 +70,5 @@ The action branch is decided in this order:
 
 - The commands above pass.
 - The progress log records hashes and exit codes.
+
+Implementation-phase criteria met; source hashes and verification evidence are in `impl-plans/progress/vimhost-p02-action-schema.md`. Independent review and serial integration remain pending.

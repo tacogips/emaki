@@ -65,3 +65,34 @@
 
 - Every case above is present and passing.
 - The class-2 table is in the progress log.
+
+## Implementation progress
+
+Host-action regression coverage and reference mapping are recorded in `impl-plans/progress/vimhost-p05-actions-tests.md`. The focused suite currently fails on exception propagation; source repair is outside this plan's write scope. Completion remains pending that repair and a fresh passing verification run.
+
+## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 1)
+
+**Decision for IR-W3-1** (integration review, reference parity).
+- `src/vim/mapper.ts` is **not** edited. Its catch-all matches the reference mapper.
+- design-vim.md §12.2 says exceptions propagate "as in the reference". In the reference, that holds only on non-mapper paths.
+
+**Replace** the single case `propagates handler exceptions` (around line 57) with two cases. Use neutral names, and do not weaken any other case.
+
+1. **`swallows a keymap-bound handler exception like the reference mapper`.** Bind `Q` → `app.x` with a handler that throws `Error('host failure')`.
+   - Pressing `Q` does not throw.
+   - The handler was called once.
+   - The document is unchanged.
+   - `snapshot.pending === ''`.
+   - A following `l` on `abc` moves the head from 0 to 1, which proves the mapper reset.
+2. **`propagates a handler exception from an ex alias`.** Create `createVimController(host, { actions: { 'emaki.evaluate': () => { throw new Error('host failure') } } })`.
+   - After `handleKey(':')`, `expect(() => v.submitPrompt('eval')).toThrow('host failure')`.
+   - A later read of `v.snapshot` does not throw.
+
+**Progress log.** Record the disposition with reference evidence (`tmp/vim-host-20261111/reconcile-wave-003/mapper-vs-reference.diff`).
+
+**writePaths are unchanged.** `src/vim/mapper.ts` stays forbidden.
+
+**Verification is unchanged.**
+- `npx vitest run test/vim/host-actions.test.ts` → exit 0, with all cases passing.
+- `npx tsc --noEmit` → exit 0.
+- `npx vitest run test/boundary.test.ts` → exit 0.

@@ -58,3 +58,8 @@ On a custom host containing `abc`:
 
 - All cases pass.
 - The progress log has hashes and exit codes.
+
+## Implementation progress
+
+- Assigned custom-host and update-classification tests implemented; required checks passed on the shared working tree. See `impl-plans/progress/vimhost-p08-surface-host-tests.md`.
+- Formal review and final integration remain downstream.

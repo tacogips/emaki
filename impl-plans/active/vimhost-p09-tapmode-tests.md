@@ -48,3 +48,8 @@ Enumerate the tapMode cases, for example `rg -n 'tapMode' /Users/taco/gits/tacog
 
 - All cases pass.
 - The table is logged.
+
+## Implementation progress
+
+- Implemented the public tapMode regression cases on both surfaces; the class-2 mapping and verification are recorded in `impl-plans/progress/vimhost-p09-tapmode-tests.md`.
+- Implementation checks pass on the shared working tree; formal review and serial integration remain downstream.

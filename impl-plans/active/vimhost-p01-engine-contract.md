@@ -116,3 +116,30 @@ No new test files. They come in p05–p09, and p01 must not create them. Verific
 - `core-before.json` exists.
 - All verification commands meet their expected results.
 - The progress log lists pre/post hashes for each file and the exit status of each command.
+
+## Redispatch progress
+
+IR-W3-2 exposes the wrapped `blur()` facade operation; hashes and checks are recorded in the progress log. The shared-tree Vim aggregate currently fails the sibling-owned host-action exception regression; rerun it after IR-W3-1 lands. The p07 blur regression and formal reviews remain downstream.
+
+## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 1)
+
+**Blocker.** The `npx vitest run test/vim` aggregate fails only on `test/vim/host-actions.test.ts › propagates handler exceptions`. Integration review identified this as IR-W3-1. The listed paths are `src/vim/mapper.ts` and `test/vim/host-actions.test.ts`.
+
+**Decision.**
+- **`src/vim/mapper.ts` is not authorized for any plan.** Its catch-all in `KeyMapper.feed` (around line 78) matches the reference mapper byte for byte (`tmp/vim-host-20261111/reconcile-wave-003/mapper-vs-reference.diff` is empty). Integration review ruled that reference parity governs, so on the keymap path a host action handler's exception is swallowed and the mapper resets.
+- **The failing case belongs to `vimhost-p05-actions-tests`** (`test/vim/host-actions.test.ts`). That plan rewrites it as two parity cases; see the p05 amendment.
+- **p01 does not change any code for IR-W3-1.**
+
+**p01 verification is narrowed to exclude the sibling-owned suite.** This replaces the `npx vitest run test/vim` row:
+- `npx vitest run test/vim --exclude test/vim/host-actions.test.ts` → exit 0. The log must show zero failures and a positive test count.
+
+All other verification rows are unchanged. The unfiltered aggregate stays a serial reconciliation gate, run after p05 lands.
+
+**IR-W3-2 contract (already implemented; it stays an acceptance criterion).**
+- `VimController` gains `blur(): void` in `src/vim/host.ts`. The change is additive: exactly one added line.
+- The facade adds `blur: () => wrapped(() => engine.blur())` in `src/vim/controller.ts`.
+- `ReferenceController.blur` semantics are unchanged.
+
+**Resume criteria.**
+- Both narrowed aggregate and `npx tsc --noEmit` exit 0 on the current tree.
+- The progress log records the exit codes and the current hashes of `src/vim/host.ts` and `src/vim/controller.ts`.

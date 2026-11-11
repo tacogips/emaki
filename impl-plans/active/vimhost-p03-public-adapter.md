@@ -80,3 +80,7 @@ export function createVimController(host: VimHost, options?: VimEngineOptions): 
 - All of the above pass.
 - `rg -n 'navigator' src/vim` matches only `src/vim/index.ts`.
 - The progress log has hashes and exit codes.
+
+## Implementation progress
+
+- Source and plan-local verification complete; see `impl-plans/progress/vimhost-p03-public-adapter.md`. Formal review and integration remain downstream.

@@ -64,3 +64,31 @@ Enumerate the reference cases asserting hints and hop data and status-snapshot f
 
 - All cases pass.
 - The table is logged.
+
+## Implementation progress
+
+- Snapshot, delivery, hints, hop and renderer-switch tests implemented; reference UI-data mapping recorded in `impl-plans/progress/vimhost-p07-snapshot-tests.md`.
+- Implementation verification is recorded in the plan-local evidence directory; formal review and serial integration are downstream.
+- Continuation added character-hop, operator-hop, mark-argument, disabled-hop and input-flush snapshot cases. Reference blur coverage remains blocked on a public blur seam outside this plan's write scope; see the progress table.
+
+## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 1)
+
+**The blur seam (IR-W3-2) is provided by `vimhost-p01-engine-contract`.**
+- `VimController.blur(): void` exists in `src/vim/host.ts`.
+- It is delegated through the coalescing `wrapped()` in `src/vim/controller.ts`.
+- The exported `createVimController` from `src/vim/index.ts` returns the facade, so `blur` is available with no `index.ts` change.
+- p07 still does **not** edit any `src` file.
+
+**Add the reference blur snapshot cases** to `test/vim/snapshot.test.ts`, using the exported `createVimController` and `TestVimHost`:
+1. **Hop.** Keymap `{version: 1, hop: {enabled: true, keys: 'ab'}, maps: {n: [{lhs: 'Q', action: 'hop.word'}]}}`.
+   - Press `Q`: `snapshot.hop` is non-null.
+   - `blur()`: `snapshot.hop === null` and `snapshot.pending === ''`.
+   - Exactly one `subscribe` delivery happens for the `blur()` call.
+2. **Operator-pending.** Press `d` (operator-pending), then `blur()`: `snapshot.mode === 'normal'` and `snapshot.pending === ''`. The document is unchanged.
+
+**Update the class-2 table** in the progress log to mark the blur case as ported.
+
+**Verification is unchanged.**
+- `npx vitest run test/vim/snapshot.test.ts` → exit 0.
+- `npx tsc --noEmit` → exit 0.
+- `npx vitest run test/boundary.test.ts` → exit 0.

@@ -51,3 +51,7 @@ Add one subsection, "Host extension points", inside the existing `emaki/vim` REA
 
 - All six topics are present.
 - The progress log records the hash before and after.
+
+## Implementation progress
+
+- The six documentation topics and before/after hashes are recorded in `impl-plans/progress/vimhost-p04-readme.md`; formal review remains pending.
