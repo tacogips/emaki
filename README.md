@@ -156,6 +156,70 @@ createEditor(el, {
 });
 ```
 
+## emaki/vim
+
+Vim editing is opt-in through the separate `emaki/vim` entry; importing the core alone does not import vim, and core bundle bytes are unchanged.
+
+```ts
+import { createEditor } from 'emaki';
+import { vim } from 'emaki/vim';
+
+const v = vim({
+  ex: ({ name, args, bang, line }) => {
+    // Handle application commands here; return true if handled.
+    return false;
+  },
+  clipboard: { read: () => navigator.clipboard.readText(), write: text => { void navigator.clipboard.writeText(text); } },
+});
+const editor = createEditor(host, { modalKeys: v });
+const detach = v.attach(editor, host);
+const unsubscribe = v.onChange(state => console.log(state.mode, state.pending, state.prompt, state.message));
+console.log(v.state, v.cursorShape); // cursorShape: 'bar', 'block', or 'underline'
+// Before destroying the editor:
+unsubscribe();
+detach();
+editor.destroy();
+```
+
+`state` exposes `mode`, `pending`, `prompt` (`kind` and `text`, or null), and `message`. `onChange` returns an unsubscribe function. The optional `ex` callback receives `{name, args, bang, line}` and returns true when handled; vim itself has no file semantics. The optional `clipboard` supplies `read` and `write` for the `+` and `*` registers.
+
+The adapter supports normal, insert, replace, visual, visual-line, visual-block and operator-pending modes; motions, operators, text objects, registers, counts, dot repeat, undo/redo, search, marks, hop and hints. Built-in ex commands include `:s`, `:noh` and `:{n}`; `:`, `/` and `?` open editable prompts. The mark-based block cursor still shows emaki's bar caret at its left edge.
+
+### Keymaps
+
+A keymap is JSON with `version: 1`, optional `leader` and `timeoutlen`, mode arrays `maps.{n,i,x,v,o,c}`, and optional `hints` and `hop` settings. Each mapping has `lhs` and exactly one of `rhs` or `action`, with optional `remap` and `desc`. For example:
+
+```json
+{
+  "version": 1,
+  "leader": " ",
+  "timeoutlen": 1000,
+  "maps": {
+    "i": [{ "lhs": "jj", "rhs": "<Esc>", "desc": "Leave insert mode" }],
+    "n": [{ "lhs": "<leader>w", "rhs": ":w<CR>", "remap": false }]
+  },
+  "hints": { "enabled": true },
+  "hop": { "enabled": true }
+}
+```
+
+Pass JSON text or an object as `vim({ keymap })`, or choose `vim({ preset: 'default' })` or `vim({ preset: 'mise-darwin' })`; `KEYMAP_PRESETS` lists the bundled presets. An explicit keymap takes precedence over a preset. A mapped prefix resolves after `timeoutlen` milliseconds.
+
+`v.setKeymap(textOrObjectOrNull)` replaces the keymap without remounting and returns `{applied, issues}`. A failed compile leaves the previous keymap in place; `null` resets to base bindings. `v.keymapIssues` contains the latest compile issues. `compileKeymap(text)` returns `{keymap, issues}` for validation; `KEYMAP_MAX_BYTES` limits the UTF-8 size.
+
+### Keymap persistence
+
+`KeymapStore` is an async interface with `load`, `save`, and `clear`. `new LocalKeymapStore({ key?, storage? })` uses localStorage by default, with key `emaki.vim.keymap`. It does not validate JSON: it enforces the byte limit and handles storage errors. `save` returns `{ok: false, reason: 'too-large' | 'unavailable'}` on failure, `load` returns `null` on failure, and its methods never reject. `vim()` never reads storage itself:
+
+```ts
+import { LocalKeymapStore, vim } from 'emaki/vim';
+const store = new LocalKeymapStore();
+const saved = await store.load();
+const v = vim({ keymap: saved ?? undefined });
+// After validating a user's JSON: await store.save(jsonText);
+// To remove it: await store.clear();
+```
+
 ## Decorations and precedence
 
 Plugins set marks by owner with ranges and styles: color, background, font weight/style, underline, strike, opacity and glow. Animated marks support only quad-based styles (background, glow, underline, strike and labels), keeping text shaping unchanged. Line formats provide background, color, weight/style, opacity, a left bar and gutter marker/background. Both map through edits.
@@ -199,9 +263,25 @@ npm run tauri dev -- -- path/to/file
 | Cmd/Ctrl+S | Save |
 | Cmd/Ctrl+Shift+S | Save As |
 
+The **vim** checkbox (`#vim`) persists its on/off state under `emaki-tauri-editor.vim`; `#vim-mode` displays the mode or active prompt. Toggling remounts the editor and loses undo history. Cmd/Ctrl+N, O and S (and Shift+S) work in every mode, including prompts.
+
+| Vim command | Action |
+| --- | --- |
+| `:w` | Save |
+| `:w path`, `:saveas path` | Save As, with the picker preselected to the basename |
+| `:wq`, `:x` | Save and close once clean |
+| `:q` | Close after the unsaved-changes guard |
+| `:q!` | Close without the guard |
+| `:e` | Guard, then open with the picker |
+| `:e path` | Guard, then native “Open {path}?” confirmation, then open |
+
+The **keymap…** button selects a JSON file in a native dialog, validates it, applies a valid keymap live and persists it under `emaki-tauri-editor.vim.keymap`. Issues appear in the status bar; an invalid file leaves the current keymap and saved value unchanged. **reset keymap** clears the saved keymap and restores base bindings. A picked keymap file is granted for reading and writing like any opened file.
+
 From `examples/tauri-editor`, run `npm run check`, `npm run build`, and `npm run smoke` (browser smoke with mocked IPC). Run Rust tests with `cd src-tauri && ~/.cargo/bin/cargo test`; from the example directory, build the native binary with `npx tauri build --debug --no-bundle`.
 
 Dialogs run in Rust. `read_text_file` and `write_text_file` accept only paths granted by a CLI argument or dialog. The app uses no fs plugin, minimal capabilities, and a strict CSP. Files must be UTF-8; line endings are saved as LF.
+
+The analyzed dirty-on-launch cause is that any `docChanged` update previously marked the document dirty without comparing its content. The editor now compares against a clean baseline captured on load or save. The native event sequence was not observed (no GUI session), so the precise native trigger remains unconfirmed.
 
 ## License
 

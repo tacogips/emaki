@@ -1,5 +1,7 @@
 import type { ChangeSet, EditorState, TransactionSpec } from '@codemirror/state';
 import type { Mark, ModalKeyInput, PluginViewport, Range, Rect } from '../types';
+import type { CompiledKeymap } from './keymap-schema';
+import type { VimKey } from './types';
 
 export type VimMode = 'normal' | 'insert' | 'replace' | 'visual' | 'visual-line' | 'visual-block' | 'operator-pending';
 export type VimPromptKind = ':' | '/' | '?';
@@ -18,6 +20,8 @@ export interface VimHost {
   marks(owner: string): { set(marks: readonly Mark[]): void; clear(): void };
 }
 export interface VimController {
+  setKeymap(keymap: CompiledKeymap | null): void;
+  readonly cmdline: ReadonlyMap<VimKey, VimKey>;
   handleKey(input: ModalKeyInput): boolean; allowsTextInput(): boolean; overwriteRange(text: string): Range | null;
   noteCompositionDiscarded(): void; flushPendingInput(): void;
   noteUpdate(update: { state: EditorState; changes: ChangeSet; docChanged: boolean; selectionSet: boolean }): void;

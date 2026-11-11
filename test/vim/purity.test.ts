@@ -26,13 +26,21 @@ describe('Vim core purity', () => {
     };
     visit(root);
     expect(files.length).toBeGreaterThanOrEqual(3);
+    const hostGlobalExemptions = new Set(['index.ts', 'adapter.ts', 'keymap-store.ts'].map(path => `${root}/${path}`));
+    const fullCheckFiles = files.filter(file => !hostGlobalExemptions.has(file));
+    expect(fullCheckFiles).toEqual(expect.arrayContaining(['controller.ts', 'keymap-runtime.ts', 'mapper.ts'].map(path => `${root}/${path}`)));
     const violations: string[] = [];
+    const viewCheckedFiles: string[] = [];
     for (const file of files) {
       const source = withoutComments(fs.readFileSync(file, 'utf8'));
-      if (/\b(?:document|window|navigator|localStorage|HTMLElement)\b/.test(source)) violations.push(`${file}: DOM global`);
-      if (/\b(?:setTimeout|clearTimeout|setInterval|clearInterval)\b/.test(source)) violations.push(`${file}: timer global`);
+      if (!hostGlobalExemptions.has(file)) {
+        if (/\b(?:document|window|navigator|localStorage|HTMLElement)\b/.test(source)) violations.push(`${file}: DOM global`);
+        if (/\b(?:setTimeout|clearTimeout|setInterval|clearInterval)\b/.test(source)) violations.push(`${file}: timer global`);
+      }
       if (/from\s+['"]@codemirror\/view['"]/.test(source)) violations.push(`${file}: @codemirror/view import`);
+      viewCheckedFiles.push(file);
     }
+    expect(viewCheckedFiles).toEqual(expect.arrayContaining(files.filter(file => hostGlobalExemptions.has(file))));
     expect(violations, violations.join('\n')).toEqual([]);
   });
 });

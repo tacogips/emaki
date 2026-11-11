@@ -1,5 +1,8 @@
 import { Text } from '@codemirror/state';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createVimController } from '../../src/vim/controller';
+import { compileKeymap } from '../../src/vim/keymap-schema';
+import { createVimHost } from '../support/vim-host';
 import { parseEx } from '../../src/vim/ex';
 import { compilePattern, findMatch, substitute, wordPattern, wordUnderCursor } from '../../src/vim/search';
 
@@ -106,4 +109,52 @@ describe('Ex command parser', () => {
   it('reports unknown commands', () => expect(parseEx('foo', ctx())).toEqual({ error: 'E492 Not an editor command: foo' }));
   it('rejects substitute ranges past the document', () => expect(parseEx('20s/a/b/', ctx())).toEqual({ error: 'E16 Invalid range' }));
   it('accepts leading whitespace and colon', () => expect(parseEx('  :  2  ', ctx())).toEqual({ kind: 'goto', line: 2 }));
+});
+
+
+describe('controller ex and keymap contract', () => {
+  const input = (key: string) => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false });
+  it.each([
+    ['q!', { name: 'q', bang: true, args: '', line: 'q!' }],
+    ['w', { name: 'w', bang: false, args: '', line: 'w' }],
+    ['wq!', { name: 'wq', bang: true, args: '', line: 'wq!' }],
+  ])('forwards %s with its bang', (line, expected) => {
+    const ex = vi.fn(() => true), controller = createVimController(createVimHost('a'), { ex });
+    controller.handleKey(input(':')); controller.submitPrompt(line);
+    expect(ex).toHaveBeenCalledWith(expected);
+    controller.dispose();
+  });
+  it('retains E492 when a forwarded command is declined', () => {
+    const controller = createVimController(createVimHost('a'), { ex: () => false });
+    controller.handleKey(input(':')); controller.submitPrompt('q!');
+    expect(controller.message).toBe('E492: Not an editor command: q!');
+    controller.dispose();
+  });
+  it('flushes a pending mapped prefix once when resetting the keymap', () => {
+    const host = createVimHost('');
+    const controller = createVimController(host, { keymap: { version: 1, maps: { i: [{ lhs: 'jj', rhs: '<Esc>' }] } } });
+    controller.handleKey(input('i')); controller.handleKey(input('j'));
+    controller.setKeymap(null);
+    expect(host.state.doc.toString()).toBe('j');
+    expect(controller.pending).toBe('');
+    expect(controller.mode).toBe('insert');
+    controller.dispose();
+  });
+  it('exposes construction and replacement cmdline maps and resets to base bindings', () => {
+    const source = { version: 1, maps: { c: [{ lhs: '<C-g>', rhs: '<Esc>' }], i: [{ lhs: 'jj', rhs: '<Esc>' }] } };
+    const compiled = compileKeymap(JSON.stringify(source)).keymap;
+    expect(compiled).not.toBeNull();
+    const controller = createVimController(createVimHost('a'), { keymap: source });
+    expect(controller.cmdline.get('<C-g>')).toBe('<Esc>');
+    controller.setKeymap(null);
+    expect(controller.cmdline.size).toBe(0);
+    controller.setKeymap(compiled);
+    expect(controller.cmdline.get('<C-g>')).toBe('<Esc>');
+    for (const key of ['i', 'j', 'j']) controller.handleKey(input(key));
+    expect(controller.mode).toBe('normal');
+    controller.setKeymap(null);
+    controller.handleKey(input('i')); controller.handleKey(input('j')); controller.handleKey(input('j'));
+    expect(controller.mode).toBe('insert');
+    controller.dispose();
+  });
 });

@@ -266,3 +266,7 @@ UF-1 changes `test/vim/purity.test.ts`. It is owned by `vim-p09-keymap-store` (w
 - **Not exempt:** `src/vim/cursor.ts` and `src/vim/prompt.ts`. They must stay free of `document`, `window`, `navigator`, `localStorage`, `HTMLElement` and timer globals, so put all `setTimeout`/`queueMicrotask` and DOM listener code in `adapter.ts` or `index.ts`.
 - Do not edit `test/vim/purity.test.ts`. Do not obfuscate global names.
 - Add `npx vitest run test/vim/purity.test.ts` to this plan's focused verification. It must exit 0.
+
+## Implementation phase (2026-11-11)
+
+C2 adapter, prompt, cursor, scheduler and integration tests are implemented. Assigned verification passed on the shared tree; see `impl-plans/progress/vim-p03-adapter.md` for counts, logs and hashes. Formal integrity and adversarial review, serial reconciliation, and workflow finalization remain downstream.

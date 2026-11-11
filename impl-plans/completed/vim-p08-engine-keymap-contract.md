@@ -92,3 +92,7 @@ Run from the repository root. Write each log to `tmp/vim-20261111/vim-p08-engine
 - `:q!` reaches `ex` with `bang: true`.
 - All four verification rows meet their expectation.
 - `impl-plans/progress/vim-p08-engine-keymap-contract.md` records each command, its exit code and its log path, plus the per-edit pre/post hashes (see overview "Per-edit safety").
+
+## Implementation status
+
+C1 additions, bang forwarding, and regression cases are implemented. Focused tests and TypeScript pass; the full Vim suite is pending resolution of the sibling-owned `src/vim/keymap-store.ts` purity failure. See `impl-plans/progress/vim-p08-engine-keymap-contract.md`. Formal review and finalization remain downstream.

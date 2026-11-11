@@ -652,7 +652,7 @@ class ReferenceController implements VimInputHook {
       this.dispatch({ selection: { anchor: pos }, ...isolated('select.vim') }); this.host.scrollCaret(); return;
     }
     if (command.kind === 'noh') { this.snapshotValue.search = null; return; }
-    if (command.kind === 'noop-write') { if (this.externalEx?.({ name: command.name, bang: false, args: '', line: command.name })) return; this.message(`E492: Not an editor command: ${command.name}`, 'error'); return; }
+    if (command.kind === 'noop-write') { if (this.externalEx?.({ name: command.name.replace(/!$/, ''), bang: command.name.endsWith('!'), args: '', line: command.name })) return; this.message(`E492: Not an editor command: ${command.name}`, 'error'); return; }
     if (command.kind === 'action') { this.host.actions[command.action](); return; }
     if (command.kind === 'substitute') {
       const pattern = command.pattern || this.lastSearch?.regex.source;
@@ -904,11 +904,13 @@ export function createVimController(host: PublicHost, options: VimEngineOptions 
     },
   };
   const engine = new ReferenceController(shim, options.ex, !!options.clipboard);
+  const emptyCmdline: ReadonlyMap<VimKey, VimKey> = Object.freeze(new Map<VimKey, VimKey>());
+  let activeCmdline = emptyCmdline;
   const keymap = options.keymap ?? KEYMAP_PRESETS.find(preset => preset.id === options.preset)?.text;
   if (keymap !== undefined) {
     const text = typeof keymap === 'string' ? keymap : JSON.stringify(keymap);
     const compiled = compileKeymap(text);
-    if (compiled.keymap) engine.setKeymap(compiled.keymap);
+    if (compiled.keymap) { engine.setKeymap(compiled.keymap); activeCmdline = compiled.keymap.cmdline; }
   }
   const searchMarks = host.marks('emaki-vim-search'), hopMarks = host.marks('emaki-vim-hop'), hintMarks = host.marks('emaki-vim-hints');
   engine.subscribe(snapshot => {
@@ -928,6 +930,8 @@ export function createVimController(host: PublicHost, options: VimEngineOptions 
     hintMarks.set(snapshot.hints ? [{ from: snapshot.displayCursor, to: snapshot.displayCursor, style: { label: { text: `${snapshot.hints.summary} ${snapshot.hints.entries.map(entry => `${entry.key}: ${entry.desc}`).join('  ')}` }, minWidth: 8 } }] : []);
   });
   const facade: PublicController = {
+    setKeymap: (keymap) => { engine.setKeymap(keymap); activeCmdline = keymap?.cmdline ?? emptyCmdline; },
+    get cmdline() { return activeCmdline; },
     handleKey: (input) => engine.handleKey(input), allowsTextInput: () => engine.allowsTextInput(), overwriteRange: (text) => engine.overwriteRange(text),
     noteCompositionDiscarded: () => engine.noteCompositionDiscarded(), flushPendingInput: () => engine.flushPendingInput(),
     noteUpdate: (value) => { if (!dispatching) update({ ...value, userEvent: value.docChanged && engine.allowsTextInput() ? 'input.type' : null }); },

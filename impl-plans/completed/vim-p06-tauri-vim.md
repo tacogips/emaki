@@ -221,3 +221,7 @@ Run from `examples/tauri-editor`. Write each log to `../../tmp/vim-20261111/vim-
 
 - All five verification rows meet their expectation.
 - The progress log maps each design §7 / §7.1 smoke step to its check name, and records the exit codes, log paths and per-edit hashes.
+
+## Implementation status
+
+Implemented the p06 scope; required example gates passed on the shared tree. See `impl-plans/progress/vim-p06-tauri-vim.md` for evidence and smoke mapping. Formal reviews and serial integration remain downstream.

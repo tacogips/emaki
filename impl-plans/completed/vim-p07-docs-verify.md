@@ -86,7 +86,7 @@ Run from the repository root unless noted. Each log goes to `tmp/vim-20261111/vi
 
 ## Implementation status
 
-V0 passed. V1 is blocked by the boundary test scanning the required V0 archive; the remaining gates are pending. See `impl-plans/progress/vim-p07-docs-verify.md` for evidence and the resume criterion.
+The archive blocker is resolved and V1, V1t, V2, V2b, V4–V6, V8 and V9 passed. V7 was not observed (no GUI session). V3 exited 1 again on six WebKit thresholds; its cause is unclassified and the required gate remains incomplete. See `impl-plans/progress/vim-p07-docs-verify.md` for evidence and reconciliation.
 
 ## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 2)
 
