@@ -1,0 +1,313 @@
+{
+  "taskId": "vim-host-20261111",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "main",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "6351463a6ef64c9c73bf5216e23a3943f438e79c",
+  "designDocPaths": [
+    "design-docs/specs/design-vim.md",
+    "design-docs/user-qa/vim-qa.md"
+  ],
+  "overviewPlanPath": "impl-plans/active/vimhost-00-overview.md",
+  "evidenceRoot": "tmp/vim-host-20261111",
+  "gitPolicy": "No push. Workers make no branches, worktrees, stashes or commits. Serial finalization makes one local commit. Evidence goes under tmp/vim-host-20261111/<planId>/ as .log/.txt/.json files only, because the boundary test scans .ts/.mjs/.html files repository-wide.",
+  "reviewContext": {
+    "issueReference": "none supplied; workflowInput.requestedOutcome is authoritative (session opus-terra-design-and-implement-review-loop-session-836; design accepted comm-019227)",
+    "userProblem": "emaki/vim flattens the host extension points a downstream host needs: application actions, announce/popup/platform/keymap/composition/visibility/history hooks, scroll/type hooks, the full snapshot, tapMode and userEvent-classified external updates. The downstream host therefore cannot replace its private engine without behavior loss.",
+    "requiredOutcomes": [
+      "Host action registry with emaki.* ids and namespaced host ids; unregistered ids do nothing (D16).",
+      "Optional VimHooks with today's defaults (D17).",
+      "VimSnapshot through vim().state, onChange, controller.snapshot and subscribe, with coalesced delivery (D18, D21).",
+      "Exported createVimController wrapper plus the VimHost/VimSnapshot and related types (D19).",
+      "Render switches for the search, hints and hop marks (D20).",
+      "Public tapMode (D23) and noteUpdate userEvent forwarding (D24).",
+      "Class-2 reference tests ported; README documented; core bytes unchanged; Tauri check and smoke green."
+    ],
+    "constraints": [
+      "No core src edits outside src/vim.",
+      "No vactr/solid-js//editor/ text in src, test or scripts.",
+      "Purity exemptions unchanged.",
+      "Peers unchanged.",
+      "vactr and chilla are read-only.",
+      "One local commit, no push."
+    ],
+    "nonGoals": [
+      "No vactr migration.",
+      "No native cursor (user-qa #1).",
+      "No renderer callbacks.",
+      "No registry-validated keymaps (user-qa #6 default).",
+      "No core EditorHandle changes."
+    ],
+    "designDecisionsAndRationale": [
+      {"decision": "D16: one host action registry keyed by action id; emaki.* ids are ordinary keys; unregistered ids are no-ops; hop.* stays engine-owned; namespaced host ids are allowed in n/x/i (design-vim.md §12.2).", "rationale": "Removes the downstream-specific action names while keeping the existing emaki.* ids and ex aliases working. The schema stays registry-independent because compileKeymap runs before or without a registry."},
+      {"decision": "D17: optional VimHooks (announce, closePopupWithEscape, platform, matchesDefaultKeymap, compositionActive, isVisible, historyReduced, scrollCaret, scrollLines, typeText, defaultKey). Each provided member fully replaces today's default (§12.3).", "rationale": "Plain vim() usage is unchanged, and a host with its own surface can supply every reference behavior."},
+      {"decision": "D18/D21: VimSnapshot extends VimState and is the payload of vim().state, onChange, controller.snapshot and subscribe. Delivery is coalesced per public call and deduplicated over the full snapshot (§12.4).", "rationale": "One additive type for both paths. Coalescing keeps the existing controller.test.ts 'notifies once' case passing unedited."},
+      {"decision": "D19: export createVimController through an index.ts wrapper over the existing C1 VimHost contract. The wrapper adds the default scheduler and platform (§12.5).", "rationale": "No second host contract. Purity is preserved because navigator and timers stay in index.ts and adapter.ts."},
+      {"decision": "D20: the search, hints and hop mark renderers can be switched off one by one through render; there are no renderer callbacks (§12.6).", "rationale": "A host keeps its own framework views and renders them from the snapshot."},
+      {"decision": "D22: no extension point touches core; core bundle bytes stay identical to 6351463.", "rationale": "Core boundary and peer constraints."},
+      {"decision": "D23/D24: tapMode is public, and noteUpdate forwards userEvent verbatim when the property is present and otherwise falls back to the legacy heuristic.", "rationale": "Needed for parity with the reference mode toggle and with dot-repeat and macro recording of host-dispatched edits."}
+    ],
+    "intentionalTradeoffs": [
+      "The snapshot cursorShape is the engine value (underline for operator-pending), while the Vim.cursorShape getter and the cursor marks keep block (§12.4).",
+      "onChange now also fires on cursor, hint and hop changes (D21).",
+      "Keymap validation cannot check that a host id is registered.",
+      "The platform hook may stay inert if no class-2 case needs a platform-dependent pass-through (user-qa #7)."
+    ],
+    "supportedEdgeCases": [
+      "A handler returning null reports 'no diagnostics' only for the diagnostic ids.",
+      "A numeric return is clamped and extends the selection in visual mode.",
+      "Handler exceptions propagate to the handleKey caller.",
+      "Unregistered ex aliases do nothing.",
+      "hop.* unknowns and undotted ids are rejected with 'unknown action id'; host ids are rejected in o and c.",
+      "An explicit null userEvent is forwarded; an omitted userEvent uses the heuristic.",
+      "tapMode is a no-op before attach and while a prompt is open.",
+      "With every renderer off, a host can pass a no-op marks implementation."
+    ],
+    "outOfScopeEdgeCases": [
+      "Native block cursor (user-qa #1).",
+      "Registry-validated keymaps (user-qa #6).",
+      "Renderer callbacks.",
+      "The downstream migration itself."
+    ],
+    "sourcePaths": [
+      "src/vim/host.ts",
+      "src/vim/types.ts",
+      "src/vim/controller.ts",
+      "src/vim/actions.ts",
+      "src/vim/keymap-schema.ts",
+      "src/vim/index.ts",
+      "src/vim/keys.ts",
+      "README.md"
+    ]
+  },
+  "acceptedDependencies": [],
+  "plans": [
+    {
+      "planId": "vimhost-p01-engine-contract",
+      "planPath": "impl-plans/active/vimhost-p01-engine-contract.md",
+      "dependsOn": [],
+      "writePaths": [
+        "src/vim/host.ts",
+        "src/vim/types.ts",
+        "src/vim/controller.ts",
+        "tmp/vim-host-20261111/vimhost-p01-engine-contract",
+        "impl-plans/progress/vimhost-p01-engine-contract.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p01-engine-contract"],
+      "acceptanceCriteria": [
+        "core-before.json is written before any source edit.",
+        "The C-R5-1 types are added additively in host.ts.",
+        "The shim uses hooks, actions and render with today's defaults.",
+        "runHostAction follows the §12.2 return contract.",
+        "The ex aliases dispatch through the registry.",
+        "The facade exposes snapshot, coalesced subscribe, tapMode and noteUpdate userEvent forwarding (present including null is forwarded verbatim; absent uses the heuristic).",
+        "All existing test/vim suites pass unedited."
+      ],
+      "verification": [
+        "node scripts/bundle-size.mjs --entries core --out tmp/vim-host-20261111/vimhost-p01-engine-contract/core-before.json",
+        "npx tsc --noEmit",
+        "npx vitest run test/vim",
+        "npx vitest run test/boundary.test.ts test/vim/purity.test.ts",
+        "git diff --name-only 6351463 -- src ':!src/vim'"
+      ]
+    },
+    {
+      "planId": "vimhost-p02-action-schema",
+      "planPath": "impl-plans/active/vimhost-p02-action-schema.md",
+      "dependsOn": [],
+      "writePaths": [
+        "src/vim/actions.ts",
+        "src/vim/keymap-schema.ts",
+        "test/vim/actions.test.ts",
+        "tmp/vim-host-20261111/vimhost-p02-action-schema",
+        "impl-plans/progress/vimhost-p02-action-schema.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p02-action-schema"],
+      "acceptanceCriteria": [
+        "The C-R5-2 exports exist: BuiltinActionId, ActionId = string, and isHostActionId.",
+        "The schema accepts namespaced host ids in n, x and i, rejects them in o and c, and rejects hop.* unknowns and undotted ids with 'unknown action id'.",
+        "The existing keymap-schema and actions assertions are unedited and pass."
+      ],
+      "verification": [
+        "npx tsc --noEmit",
+        "npx vitest run test/vim/actions.test.ts test/vim/keymap-schema.test.ts test/vim/hints.test.ts test/vim/keymap-controller.test.ts test/vim/hop.test.ts"
+      ]
+    },
+    {
+      "planId": "vimhost-p03-public-adapter",
+      "planPath": "impl-plans/active/vimhost-p03-public-adapter.md",
+      "dependsOn": ["vimhost-p01-engine-contract"],
+      "writePaths": [
+        "src/vim/index.ts",
+        "test/vim/public-api.test.ts",
+        "tmp/vim-host-20261111/vimhost-p03-public-adapter",
+        "impl-plans/progress/vimhost-p03-public-adapter.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p03-public-adapter"],
+      "acceptanceCriteria": [
+        "VimOptions gains actions, hooks and render.",
+        "Vim.state is a VimSnapshot, and onChange carries a VimSnapshot.",
+        "Vim.tapMode exists.",
+        "The createVimController wrapper defaults the scheduler and platform and keeps getters live.",
+        "The type exports listed in C-R5-3 exist.",
+        "public-api.test.ts lists createVimController.",
+        "editor-integration passes unedited.",
+        "navigator appears only in index.ts."
+      ],
+      "verification": [
+        "npx tsc --noEmit",
+        "npx vitest run test/vim",
+        "npx vitest run test/boundary.test.ts test/vim/purity.test.ts",
+        "cd examples/tauri-editor && npm run check"
+      ]
+    },
+    {
+      "planId": "vimhost-p04-readme",
+      "planPath": "impl-plans/active/vimhost-p04-readme.md",
+      "dependsOn": ["vimhost-p01-engine-contract", "vimhost-p02-action-schema"],
+      "writePaths": [
+        "README.md",
+        "tmp/vim-host-20261111/vimhost-p04-readme",
+        "impl-plans/progress/vimhost-p04-readme.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p04-readme"],
+      "acceptanceCriteria": [
+        "The README has a 'Host extension points' subsection covering actions, hooks, snapshot, render, low-level createVimController with noteUpdate/userEvent, and tapMode."
+      ],
+      "verification": [
+        "rg -n 'Host extension points|createVimController|tapMode|noteUpdate|userEvent|render|hooks' README.md"
+      ]
+    },
+    {
+      "planId": "vimhost-p05-actions-tests",
+      "planPath": "impl-plans/active/vimhost-p05-actions-tests.md",
+      "dependsOn": ["vimhost-p01-engine-contract", "vimhost-p02-action-schema", "vimhost-p03-public-adapter"],
+      "writePaths": [
+        "test/vim/host-actions.test.ts",
+        "tmp/vim-host-20261111/vimhost-p05-actions-tests",
+        "impl-plans/progress/vimhost-p05-actions-tests.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p05-actions-tests"],
+      "acceptanceCriteria": [
+        "The <leader>e host action, diagnostic move/clamp/visual/null, unregistered no-op, ex aliases, schema rules and exception propagation are tested.",
+        "The class-2 application-actions table is logged."
+      ],
+      "verification": [
+        "npx vitest run test/vim/host-actions.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "vimhost-p06-hooks-tests",
+      "planPath": "impl-plans/active/vimhost-p06-hooks-tests.md",
+      "dependsOn": ["vimhost-p01-engine-contract", "vimhost-p03-public-adapter"],
+      "writePaths": [
+        "test/vim/host-hooks.test.ts",
+        "src/vim/keys.ts",
+        "tmp/vim-host-20261111/vimhost-p06-hooks-tests",
+        "impl-plans/progress/vimhost-p06-hooks-tests.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p06-hooks-tests"],
+      "acceptanceCriteria": [
+        "Every hook has a provided case and a default case.",
+        "keys.ts is changed only if the reference platform pass-through requires it, and the decision is logged.",
+        "The class-2 announce, popup-escape, platform and default-keymap table is logged."
+      ],
+      "verification": [
+        "npx vitest run test/vim/host-hooks.test.ts test/vim/keys.test.ts test/vim/keys-extended.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts test/vim/purity.test.ts"
+      ]
+    },
+    {
+      "planId": "vimhost-p07-snapshot-tests",
+      "planPath": "impl-plans/active/vimhost-p07-snapshot-tests.md",
+      "dependsOn": ["vimhost-p01-engine-contract", "vimhost-p03-public-adapter"],
+      "writePaths": [
+        "test/vim/snapshot.test.ts",
+        "tmp/vim-host-20261111/vimhost-p07-snapshot-tests",
+        "impl-plans/progress/vimhost-p07-snapshot-tests.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p07-snapshot-tests"],
+      "acceptanceCriteria": [
+        "All snapshot fields, hints after the delay, hop labels, the delivery rule and the render switches are tested.",
+        "The class-2 hints/hop UI-data table is logged."
+      ],
+      "verification": [
+        "npx vitest run test/vim/snapshot.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "vimhost-p08-surface-host-tests",
+      "planPath": "impl-plans/active/vimhost-p08-surface-host-tests.md",
+      "dependsOn": ["vimhost-p01-engine-contract", "vimhost-p03-public-adapter"],
+      "writePaths": [
+        "test/vim/surface-host.test.ts",
+        "test/vim/note-update.test.ts",
+        "tmp/vim-host-20261111/vimhost-p08-surface-host-tests",
+        "impl-plans/progress/vimhost-p08-surface-host-tests.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p08-surface-host-tests"],
+      "acceptanceCriteria": [
+        "A custom host drives the exported createVimController: keys, host prompt, external updates, subscribe payloads, default timer and dispose timer count 0.",
+        "noteUpdate classification is tested for input.type, input.format, undo/redo, explicit null, the omitted key and the typeText hook."
+      ],
+      "verification": [
+        "npx vitest run test/vim/surface-host.test.ts test/vim/note-update.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "vimhost-p09-tapmode-tests",
+      "planPath": "impl-plans/active/vimhost-p09-tapmode-tests.md",
+      "dependsOn": ["vimhost-p01-engine-contract", "vimhost-p03-public-adapter"],
+      "writePaths": [
+        "test/vim/tap-mode.test.ts",
+        "tmp/vim-host-20261111/vimhost-p09-tapmode-tests",
+        "impl-plans/progress/vimhost-p09-tapmode-tests.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/vim-host-20261111/vimhost-p09-tapmode-tests"],
+      "acceptanceCriteria": [
+        "The public tapMode toggle, flush, xxabc dot-repeat, grouping, macro replay and the vim() guards are tested.",
+        "The class-2 tapMode table is logged.",
+        "undo-repeat.test.ts is unedited."
+      ],
+      "verification": [
+        "npx vitest run test/vim/tap-mode.test.ts test/vim/undo-repeat.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    }
+  ],
+  "waves": [
+    ["vimhost-p01-engine-contract", "vimhost-p02-action-schema"],
+    ["vimhost-p03-public-adapter", "vimhost-p04-readme"],
+    ["vimhost-p05-actions-tests", "vimhost-p06-hooks-tests", "vimhost-p07-snapshot-tests", "vimhost-p08-surface-host-tests", "vimhost-p09-tapmode-tests"]
+  ],
+  "serialReconciliation": {
+    "logs": "tmp/vim-host-20261111/reconcile",
+    "commands": [
+      "npm run check && npm test && npm run build && node scripts/bundle-size.mjs",
+      "node scripts/bundle-size.mjs --entries core --out tmp/vim-host-20261111/reconcile/core-after.json",
+      "git diff --name-only 6351463 -- src ':!src/vim'",
+      "cd examples/tauri-editor && npm run check && npm run smoke",
+      "npm run perf (optional; on failure compare with 6351463 under the same load)"
+    ],
+    "comparison": "Raw and gzip bytes of '.', './engine', './json' and './diff' in core-after.json must equal tmp/vim-host-20261111/vimhost-p01-engine-contract/core-before.json.",
+    "commit": "One local commit including the class-2 per-case table assembled from the p05–p09 progress logs. No push."
+  }
+}

@@ -11,6 +11,7 @@
   - matching tests, README and verification rows
 
   All revision 3 decisions stand unless a section says otherwise.
+- **Revision 5 (2026-11-11, HEAD 6351463)** adds host extension points so a host with its own surface and UI can replace a private vim engine with `emaki/vim` without behavior loss. These are a host action registry, optional host hooks, the full snapshot, the exported low-level `createVimController`, and switchable default renderers. Section 12 holds the whole delta; §9 adds D16–D22, §10 adds V9–V12, and §11 adds the new risks. All revision 4 decisions stand unless §12 says otherwise.
 
 **Scope.**
 
@@ -183,7 +184,7 @@ export interface KeymapApplyResult { applied: boolean; issues: readonly KeymapIs
 export interface Vim extends ModalKeyHook {
   attach(editor: EditorHandle, host: HTMLElement): () => void;
   readonly state: VimState; readonly cursorShape: 'bar' | 'block' | 'underline';
-  onChange(cb: (state: VimState) => void): () => void;   // fires once per change of mode/pending/prompt/message
+  onChange(cb: (state: VimState) => void): () => void;   // fires once per change of mode/pending/prompt/message (revision 5: payload is VimSnapshot, firing rule per §12.4)
   setKeymap(keymap: string | object | null): KeymapApplyResult;   // §5.5 (revision 4)
   readonly keymapIssues: readonly KeymapIssue[];                    // issues of the last compile (construction or setKeymap)
 }
@@ -589,6 +590,13 @@ Both are `hidden` while vim is off. Issues and results are shown in `#status-msg
   - the ex mapping, including `:q!` and the guarded and confirmed `:e path`
   - the keymap button, reset, persistence key and issue display (§7.1)
   - the dirty-on-launch root cause together with its observation status
+- **Host extension points (revision 5).** A new `emaki/vim` subsection covers:
+  - `actions`: the handler signature, the context, the return contract, the `emaki.*` ids, the ex aliases and the action-id rule
+  - every `hooks` member with its default
+  - the `VimSnapshot` field table, plus the `onChange` and `subscribe` firing rule
+  - `render` switches, and how to render hints and hop yourself
+  - the low-level `createVimController` example with a custom host and prompt UI, including the `noteUpdate` duty (forward `userEvent`, and the fallback when it is omitted) and the `prompt.text` meaning on that path
+  - `tapMode()` on `Vim` and `VimController` for mode-toggle controls
 
 ## 9. Decisions
 
@@ -611,6 +619,15 @@ Both are `hidden` while vim is off. Issues and results are shown in `#status-msg
 13. **D13 — the prompt applies the `cmdline` (`c`) maps** as a single-step key translation (§5.2), so compiled `c` maps are not silently ignored.
 14. **D14 — the `noop-write` ex forwarding splits the trailing `!` into `bang`** (§5.6). This is an engine bug fixed during integration.
 15. **D15 — the adapter owns a real, cancelable `setTimeout`/`queueMicrotask` scheduler** and passes it through the existing `VimEngineOptions.timer`. Every pending callback is cancelled on detach. There is no public timer option. This fixes DR-06, where mapped-prefix timeouts never fired.
+16. **D16 — application actions go through one host action registry keyed by action id** (§12.2). Built-in `emaki.*` ids are ordinary registry keys. Unregistered ids do nothing. The keymap schema accepts namespaced host ids without knowing the registry.
+17. **D17 — the other host hooks are optional `hooks` members.** Each one replaces its default entirely, and the defaults reproduce today's behavior from the C1 host (§12.3).
+18. **D18 — `VimSnapshot` extends `VimState`.** `vim().state`, the `onChange` payload and the low-level `snapshot`/`subscribe` payload are the same snapshot type (§12.4).
+19. **D19 — the low-level path is the existing C1 contract.** `createVimController(host: VimHost, options)` is exported through an `index.ts` wrapper that adds the real scheduler and the platform default. There is no second host contract (§12.5).
+20. **D20 — default renderers stay as marks inside the vim entry and can be switched off one by one** through `render` (§12.6).
+21. **D21 — notifications are coalesced per call and deduplicated over the full snapshot** (§12.4).
+22. **D22 — no extension point touches core.** Every change is under `src/vim`, the tests, the README and the plan files. Core bytes stay identical to 6351463 (V10).
+23. **D23 — `tapMode()` is public on `VimController` and `Vim`** and delegates to the existing engine operation unchanged (§12.5, DR-HOST-01).
+24. **D24 — `noteUpdate` accepts an optional `userEvent`.** A present value, including `null`, is forwarded verbatim. When it is absent, the legacy heuristic applies (§12.5, DR-HOST-02).
 
 ## 10. Verification
 
@@ -629,6 +646,16 @@ Logs go under `tmp/vim-20261111/`, with each command's exit status recorded.
 | V7 | native: launch the debug binary with a file argument and the trace on | title has no `•`. The trace is recorded, or reported "not observed" |
 | V8 | `ls impl-plans/active \| grep '^vim-'` after archiving | empty. All 9 `vim-*` files (overview, dispatch JSON, p01–p07) are in `impl-plans/completed/` |
 
+**Revision 5 rows.** Logs go under `tmp/vim-host-20261111/`, with each command's exit status recorded.
+
+| # | command | expected |
+|---|---|---|
+| V9 | before any revision 5 source change, at HEAD 6351463: `node scripts/bundle-size.mjs --entries core --out tmp/vim-host-20261111/core-before.json` | exit 0 |
+| V10 | `npm run check && npm test && npm run build && node scripts/bundle-size.mjs`, then `node scripts/bundle-size.mjs --entries core --out tmp/vim-host-20261111/core-after.json` and compare with V9 | exit 0. All §12.8 suites, `test/boundary.test.ts` and `test/vim/purity.test.ts` pass. `.`, `./engine`, `./json` and `./diff` raw and gzip bytes are identical |
+| V10a | `git diff --name-only 6351463 -- src ':!src/vim'` | empty |
+| V11 | `cd examples/tauri-editor && npm run check && npm run smoke` | exit 0, and every existing smoke check is `ok` |
+| V12 | `npm run perf` (optional) | same verdicts as 6351463. If it fails, re-run at 6351463 under the same load before drawing any conclusion |
+
 ## 11. Risks
 
 - **Vim surface mapping.** The mapping from the vactr surface to `VimHost` is confirmed only during implementation. Section 4 fixes the member list and requires in-vim shims or a recorded drop.
@@ -640,3 +667,267 @@ Logs go under `tmp/vim-20261111/`, with each command's exit status recorded.
 - **Stale stored keymap.** A stored keymap that later fails to compile is reported at mount, and the editor runs with base bindings until it is reset or replaced.
 - **Smoke timing.** Smoke `jj` checks rely on the default `timeoutlen` of 1000 ms, with the real adapter scheduler from §5.6. Playwright `keyboard.type` sends both keys well inside that window. Exact timeout boundaries are proven only by the fake-timer integration cases in §6.
 - **Stale timer callbacks.** A callback that fires after detach or after a keymap swap could touch a destroyed editor. The §5.6 live-set cancellation and the `vi.getTimerCount() === 0` assertions in §6 guard against this.
+- **Behavior parity is only as good as the class-2 port (revision 5).** Hook, hint and hop details could diverge subtly from the reference. The class-2 port (§12.8), with every reference case accounted for in the commit evidence table, is the guard. Any case that cannot be expressed is reported, not silently dropped.
+- **userEvent forwarding in `vim()` (revision 5, D24).** Real core userEvents now replace the insert-mode heuristic. A core edit path whose event `isTextEvent` does not accept would stop being dot-recorded. The existing `editor-integration` suite and the Tauri smoke guard this. If they fail, the event is mapped in `index.ts`.
+- **`platform` may be inert (revision 5).** See §12.3 and user-qa #7.
+- **More frequent `onChange` (revision 5).** `onChange` now also fires on cursor moves (D21). The Tauri example re-renders its mode label on each call, which is cheap. V11 confirms it.
+- **Public API surface (revision 5).** The exported C1 contract now binds the later migration. Every change is additive, and the existing `public-api` suite is updated in the same commit.
+- **Forbidden strings in ported tests (revision 5).** Ported test text containing `vactr`, `solid-js` or `/editor/` fails the boundary test. Ported names use neutral wording.
+
+## 12. Host extension points (revision 5)
+
+### 12.1 Baseline (HEAD 6351463) and the gap
+
+**The engine already has the full surface.** `ReferenceController` in `src/vim/controller.ts` is written against the internal engine host in `src/vim/types.ts`. That host calls:
+- `actions.*`
+- `announce`, `closePopupWithEscape`, `platform`, `matchesDefaultKeymap`, `compositionActive`
+- `isVisible`, `historyReduced`
+- `scrollCaret`, `scrollLines`, `typeText` and `defaultKey`
+
+It also keeps an internal `VimSnapshot` with these fields: `mode`, `label`, `pending`, `recording`, `search`, `message`, `messageKind`, `prompt {kind, initial}`, `cursorShape`, `displayCursor`, `displayCursorEnd`, `hints` and `hop`.
+
+**The public layer flattens it.**
+- `createVimController(host: C1 VimHost, options)` (`controller.ts:865`) builds a shim that hard-codes most of these members:
+  - `actions` are all no-ops, and `diagnosticNext`/`Prev` return `null`. The engine therefore shows `no diagnostics` today.
+  - `announce` does nothing.
+  - `closePopupWithEscape`, `matchesDefaultKeymap`, `compositionActive` and `historyReduced` always return `false`.
+  - `platform` is always `'other'`.
+- The C1 facade exposes only `mode`, `pending`, `message` and `prompt`. Its `subscribe(cb)` passes no payload and fires only when those four change.
+- `vim().state` is `VimState {mode, pending, message, prompt}`.
+- `actions.ts` fixes `ActionId` to seven `emaki.*` ids and four `hop.*` ids. `compileKeymap` rejects any other action id (`unknown action id`).
+- `parseEx` maps `:eval`, `:evalall`, `:run`, `:hush` and `:format` to `host.actions[...]` (`controller.ts:656`).
+- `isPassThrough(input, _platform, …)` (`keys.ts`) currently ignores `platform`.
+- `index.ts` exports only `vim`, `compileKeymap`, `KEYMAP_MAX_BYTES`, `KEYMAP_PRESETS` and `LocalKeymapStore` as values. `test/vim/public-api.test.ts` pins that list.
+
+**The change.** Revision 5 replaces the hard-coded shim members with host-supplied values and keeps today's values as the defaults. It publishes the snapshot the engine already computes. The engine algorithms do not change, except for the action dispatch (§12.2) and notification coalescing (§12.4).
+
+### 12.2 Host action registry
+
+```ts
+export interface VimActionContext { id: string; mode: VimMode; cursor: number; state: EditorState }
+export type VimActionHandler = (context: VimActionContext) => number | null | void;
+// VimOptions.actions and VimEngineOptions.actions:
+actions?: Readonly<Record<string, VimActionHandler>>;
+```
+
+**Dispatch.** A keymap entry `{lhs, action: id}` and the ex aliases both go through one dispatcher:
+- A `hop.*` id stays engine-owned and starts hop. It never consults the registry.
+- Any other id is looked up with an own-property check on `actions`.
+  - **No handler:** nothing happens. There is no message, the cursor does not move, and the snapshot is unchanged.
+  - **Handler:** it is called once with `{id, mode, cursor, state}`, where `cursor` is the engine cursor (normal-clamped outside insert and replace).
+- **The handler's return value:**
+  - **`number`:** the cursor moves there with the existing `moveToDiagnostic` behavior. The position is clamped to a normal-mode position. In visual mode the visual head is extended. Otherwise the jump context is set first. `scrollCaret` follows.
+  - **`null`:** "no target". The info message is `no diagnostics` for `emaki.diagnostic.next` and `emaki.diagnostic.prev`, which keeps parity. Every other id gets no message.
+  - **`undefined` (void):** nothing more happens.
+  - Either way the snapshot refreshes once.
+- **Exceptions** thrown by a handler propagate to the caller of `handleKey`, as in the reference. The engine catches nothing.
+
+**Built-in ids.** The registry keys are the existing ids: `emaki.evaluate`, `emaki.evaluateAll`, `emaki.hush`, `emaki.format`, `emaki.completion`, `emaki.diagnostic.next` and `emaki.diagnostic.prev`. The ex aliases dispatch to them:
+
+| ex | id |
+|---|---|
+| `:eval` | `emaki.evaluate` |
+| `:evalall`, `:run` | `emaki.evaluateAll` |
+| `:hush` | `emaki.hush` |
+| `:format` | `emaki.format` |
+
+An unregistered alias is a no-op, which is the current observable behavior.
+
+**Keymap schema (`keymap-schema.ts`, `actions.ts`).**
+- **Built-in ids** keep their `ACTION_MODES` mode restrictions and their messages.
+- **`hop.*`** is reserved. Unknown `hop.*` ids still fail with `unknown action id`, and hop ids are still dropped while hop is disabled.
+- **Host ids.** Any other id matching `^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$` (namespaced, at least one dot, at most 128 characters) is accepted in modes `n`, `x` and `i`.
+  - `o` is rejected with the existing `not allowed in mode` message, because only hop is a valid operator target.
+  - `c` stays rejected for all actions.
+- An id that matches none of these rules fails with `unknown action id <id>`.
+
+These rules keep the existing `keymap-schema` and `actions` suites unchanged: `missing` has no dot, and `isActionId('nope')` is still false. `isActionId` stays the built-in check. A new `isHostActionId` implements the pattern, and `ActionId` widens to `string` at the mapper and runtime boundary. Hints already describe an action mapping by its `desc`, or by its id when `desc` is missing.
+
+**Validation is registry-independent.** Keymaps are compiled before or without a registry (`compileKeymap` is public, and `vim()` compiles at construction), so the schema cannot check registration.
+
+### 12.3 Optional host hooks
+
+```ts
+export type VimPlatform = 'apple' | 'other';
+export interface VimHooks {
+  announce?(message: string, assertive: boolean): void;
+  closePopupWithEscape?(): boolean;
+  platform?: VimPlatform;
+  matchesDefaultKeymap?(input: ModalKeyInput): boolean;
+  compositionActive?(): boolean;
+  isVisible?(pos: number): boolean;
+  historyReduced?(): boolean;
+  scrollCaret?(): void;
+  scrollLines?(lines: number): void;
+  typeText?(text: string): void;
+  defaultKey?(key: string): boolean;
+}
+// VimOptions.hooks and VimEngineOptions.hooks:
+hooks?: VimHooks;
+```
+
+**How hooks apply.** Each provided member fully replaces its default, and the engine calls it at the existing reference call sites. Hooks are read once, at construction or `attach`. Hosts that need dynamic behavior close over their own state.
+
+| hook | engine use (unchanged) | default (today's behavior, from the C1 host or EditorHandle) |
+|---|---|---|
+| `announce` | mode changes (label), messages (`assertive` = error), hop prompt | no-op |
+| `closePopupWithEscape` | `Ctrl-[`/`Ctrl+Esc` consumed when it returns `true` | `() => false` |
+| `platform` | passed to `isPassThrough` | `vim()` and the exported `createVimController`: detected in `index.ts` from `globalThis.navigator` (`/Mac\|iPhone\|iPad\|iPod/` on `platform` or `userAgent` → `'apple'`), inside `try`, else `'other'`. Engine-internal `controller.ts` callers: `'other'` |
+| `matchesDefaultKeymap` | `true` → `handleKey` returns `false` (the core default keymap runs) | `() => false` |
+| `compositionActive` | `true` → `handleKey` returns `false` | `() => false` |
+| `isVisible` | hop target filtering | `pos => host.coordsAtPos(pos) !== null` |
+| `historyReduced` | a false→true edge clears the undo ledger | `() => false` |
+| `scrollCaret` | after jumps, search, hop and actions | `host.scrollTo({pos: head})` |
+| `scrollLines` | `Ctrl-E/Y`, `zz`, `Ctrl-D/U/F/B` | `host.scrollTo({top: host.lineTop(max(1, viewport.fromLine + lines))})` |
+| `typeText` | unmapped printable keys replayed from mappings | the current shim: replace the selection, `userEvent: 'input.type'` |
+| `defaultKey` | `<CR>`, `<BS>` and `<Del>` replayed from mappings | the current shim: `insertNewlineAndIndent`, and grapheme-aware delete |
+
+**Wrapping rule.** A host `typeText` or `defaultKey` that dispatches through the C1 host is observed through `noteUpdate` like any other external change. The host must forward the transaction's userEvent (`'input.type'` or `'delete'`) so the text is recorded for dot-repeat and macros (§12.5). The defaults keep dispatching through the shim, so self-dispatch tracking is unchanged.
+
+**`platform` effect.** The current `isPassThrough` ignores the platform. The class-2 platform-shortcut cases (§12.8) define the expected behavior. If a reference case requires a platform-dependent pass-through, that branch is restored inside the pure `keys.ts`. Otherwise the hook is plumbed through and covered by a test showing that the value reaches `isPassThrough`. user-qa #7 records this.
+
+**Purity.** No hook default touches DOM or timer globals outside `index.ts`. The `navigator` probe lives only in `index.ts`, so `test/vim/purity.test.ts` and its exemption list stay unchanged.
+
+### 12.4 Full snapshot
+
+```ts
+export interface HintEntry { key: string; desc: string; group: boolean }
+export interface HintView { prefix: string; entries: readonly HintEntry[]; summary: string }
+export interface HopLabel { pos: number; text: string }
+export interface HopView { labels: readonly HopLabel[]; revision: number }
+export interface VimSnapshot extends VimState {        // VimState = {mode, pending, message, prompt: {kind, text} | null}
+  label: string; recording: string | null; search: string | null;
+  messageKind: 'info' | 'error' | null;
+  cursorShape: 'bar' | 'block' | 'underline';
+  displayCursor: number; displayCursorEnd: number;
+  hints: HintView | null; hop: HopView | null;
+}
+```
+
+**Values.** All values come from the engine snapshot as it is computed today (`refresh()`), with two exceptions:
+- `hints` and `hop` are always present: `null`, never `undefined`.
+- `prompt` is `{kind, text}`:
+  - In `vim()`, `text` is the live `PromptLine` text, as in §5.2.
+  - On the low-level controller, `text` is the engine's initial text, `''` or `'<,'>`. The host owns prompt editing and calls `submitPrompt(text)`.
+
+**`cursorShape`.** The snapshot uses the engine's value, which is `underline` for operator-pending. The existing `Vim.cursorShape` getter and the cursor marks keep the §5.1 mapping, which is `block` for operator-pending, so current consumers are unchanged. This difference is listed under intentional divergences.
+
+**Getters.**
+- `vim().state` returns `VimSnapshot`. The return type is widened, so this is additive.
+- `onChange(cb: (state: VimSnapshot) => void)`. Existing callbacks typed with `VimState` still type-check.
+- The C1 facade gains `readonly snapshot: VimSnapshot`, and `subscribe(cb: (snapshot: VimSnapshot) => void)`. The existing zero-argument callers are unaffected.
+
+**Firing rule (D21).** Both `onChange` and `subscribe` fire when the structurally compared full snapshot differs from the last delivered one. They never fire on subscription. They are coalesced:
+- **During a call** to `handleKey`, `submitPrompt`, `cancelPrompt`, `setKeymap`, `noteUpdate`, `flushPendingInput` or `tapMode`, delivery is deferred to the end of the call, so there is at most one delivery per call.
+- **Changes from timers** are delivered immediately. These are the hint delay, the mapping timeout and the external-change flush.
+
+As a result, the existing `controller.test.ts` "notifies once for each public state change" case stays unmodified and passing. `onChange` now also fires on cursor moves (`displayCursor`) and on hint and hop changes.
+
+**`VimState`** stays exported unchanged as the compatible subset.
+
+### 12.5 Low-level path: exported `createVimController`
+
+`emaki/vim` exports:
+- the value `createVimController`
+- the types `VimHost` (the C1 host in `host.ts`, unchanged: `state`, `dispatch`, `undo`, `redo`, `scrollTop`, `scrollTo`, `lineTop`, `lineAtHeight`, `viewport`, `coordsAtPos` and `marks`), `VimController`, `VimEngineOptions`, `VimSnapshot`, `VimHooks`, `VimActionHandler`, `VimActionContext`, `VimRenderOptions`, `VimPlatform`, `HintView`, `HintEntry`, `HopView` and `HopLabel`
+
+**`VimEngineOptions` gains** `actions`, `hooks` and `render`. `keymap`, `preset`, `ex`, `clipboard` and `timer` are unchanged.
+
+**The exported function is a wrapper in `index.ts`,** not the raw `controller.ts` function:
+- When `options.timer` is absent, it injects `createScheduler()` from `adapter.ts`, so positive mapping delays fire (the DR-06 fix). It also wraps `dispose` to call `cancelAll()` first.
+- When `hooks.platform` is absent, it applies the `navigator` platform default (§12.3).
+
+The engine suites keep importing `controller.ts` directly, with their injected timers.
+
+**Additive facade operations (DR-HOST-01, DR-HOST-02).**
+
+- **`tapMode(): void`** is added to `VimController` and forwarded to the existing `ReferenceController.tapMode` (`controller.ts:190`), unchanged:
+  1. It calls `flushPendingInput()`, so pending mapped keys resolve as on a timeout.
+  2. In insert or replace mode, `exitSession(false)` ends the insert session. That closes the insert undo group, finishes the dot-repeat record, closes the macro token run and returns to normal.
+  3. In any other mode, it executes the `insert` action exactly as `i` does. That opens a session and starts the dot record with `i`.
+
+  The same operation is exposed on `Vim` as `tapMode()`, a no-op before `attach` and while a prompt is open. It is the operation a host's mode indicator or toggle control calls. It is not remappable and not a key sequence. It joins the §12.4 coalescing list.
+- **`noteUpdate` userEvent forwarding.** The parameter becomes `{state, changes, docChanged, selectionSet, userEvent?: string | null}`.
+  - **`userEvent` property present,** including an explicit `null`: the value is forwarded verbatim to the engine's `onUpdate`, which drives `isTextEvent` session recording, dot-repeat and macro tokens, and the undo ledger's `undo`/`redo` classification. For example, `'input.format'` is not recorded, `'undo'` and `'redo'` reach `ledger.noteChange(true)`, and `null` is a non-text change.
+  - **Property absent** (legacy callers that build the object without it): today's heuristic is kept. That heuristic is `docChanged && allowsTextInput() ? 'input.type' : null` (`controller.ts:937`).
+  - **The `vim()` adapter's own bridge** (`index.ts:122`) already passes the core `EditorUpdate`, which carries `userEvent: string | null` (`src/core/editor-core.ts:13`). Under the new rule, that value is forwarded verbatim, with no core change. Core text input reports `input.type*`, `delete*` and `input.paste`, all of which `isTextEvent` accepts, so plain `vim()` typing, dot-repeat and macro recording are unchanged. The existing `editor-integration` suite and the Tauri smoke (V10/V11) must pass without assertion edits. If either regresses, the fix is to map the specific core event inside `index.ts`, never to drop forwarding.
+  - Self-dispatched updates stay suppressed by the `dispatching` guard as today.
+
+**The host's duties.** A host with its own surface:
+- implements `VimHost`
+- reports external document and selection changes with `controller.noteUpdate(...)`, forwarding each transaction's `Transaction.userEvent` annotation (or `null`) as `userEvent`
+- renders `snapshot`, and edits the prompt and calls `submitPrompt` or `cancelPrompt`
+- may pass a no-op `marks` with every renderer off
+
+This is the equivalent of a host-built surface adapter feeding the engine.
+
+### 12.6 Default renderers
+
+**Today's marks.** `createVimController` draws three sets of marks:
+- search matches (`emaki-vim-search`)
+- hop labels (`emaki-vim-hop`)
+- the which-key summary label at `displayCursor` (`emaki-vim-hints`)
+
+`vim()` additionally draws the cursor (`emaki-vim`).
+
+**`render` option.** `render?: { search?: boolean; hints?: boolean; hop?: boolean }`, on both `VimOptions` and `VimEngineOptions`. Each switch defaults to `true`. With a switch set to `false`, its mark owner is never acquired or set, and the data stays available in the snapshot for the host's own view.
+
+**Overriding a renderer** means turning it off and rendering from the snapshot. There are no renderer callbacks. The cursor mark in `vim()` is not switchable; it belongs to the `vim()` editor integration.
+
+### 12.7 Wiring in `vim()`
+
+`vim(options)` passes `actions`, `hooks` (with the platform default filled in) and `render` to the engine on `attach`. It keeps the C1 host from `createVimHost(editor, pluginHost)`, so plain `vim()` and `vim({ex, clipboard, keymap, preset})` behave exactly as before, apart from the `onChange` firing rule. The Tauri example needs no change and must stay green (V11).
+
+### 12.8 Tests (revision 5)
+
+Each case runs against the public `src/vim/index` exports unless it says otherwise.
+
+- **`test/vim/host-actions.test.ts`:**
+  - `vim({keymap: {version: 1, leader: '<Space>', maps: {n: [{lhs: '<leader>e', action: 'app.explore'}]}}, actions: {'app.explore': spy}})` attached to `createEditor`. `Space`, `e` calls `spy` once with `{id: 'app.explore', mode: 'normal', cursor, state}`.
+  - `emaki.diagnostic.next` returning `5` moves the cursor to the clamped `5`.
+  - In visual mode, the same return extends the selection.
+  - `null` gives `message === 'no diagnostics'` with `messageKind: 'info'`.
+  - An unregistered `emaki.diagnostic.next` or `app.x` changes nothing and sets no message.
+  - `:eval` calls `actions['emaki.evaluate']`.
+  - Schema:
+    - `app.x` compiles in `n`, `x` and `i`.
+    - `app.x` in `o` and in `c` is an error.
+    - `hop.nope` is `unknown action id`.
+    - `nodot` is `unknown action id`.
+- **`test/vim/host-hooks.test.ts`.** One `describe` per hook, each with a provided case and a default case:
+  - `announce`: mode label, an error with `assertive: true`, and the hop prompt
+  - `closePopupWithEscape`: `true` consumes, the default does not
+  - `platform`: the provided value reaches the pass-through, and the default is `'other'` without `navigator`
+  - `matchesDefaultKeymap` and `compositionActive`: `true` makes `handleKey` return `false`
+  - `isVisible`: it filters hop targets
+  - `historyReduced`: the false→true edge clears the ledger, so `u` does not undo across it
+  - `scrollCaret` and `scrollLines`: called on `n`/`zz`/`Ctrl-E`; the defaults move `scrollTop`
+  - `typeText` and `defaultKey`: called on mapped-rhs replay, and the defaults edit the document
+- **`test/vim/snapshot.test.ts`:**
+  - every field after `qa` (`recording: 'a'`), `/foo<CR>` (`search: '/foo'`), an E486 (`messageKind: 'error'`), `i` (`cursorShape: 'bar'`, `displayCursorEnd === displayCursor`) and `v` (`label: 'VISUAL'`)
+  - `hints` filled after a which-key prefix with `hints.enabled` and the delay advanced on fake timers
+  - `hop.labels` filled in hop mode, and `null` after the jump
+  - the `onChange` payload deep-equals `state`
+  - one delivery per `handleKey`
+  - `render: {hints: false, hop: false, search: false}` leaves those mark owners unset while the snapshot data is still present
+- **`test/vim/surface-host.test.ts`.** A custom `VimHost` over a plain `EditorState` with no `createEditor`, passing every hook, the actions and all renderers off, drives the exported `createVimController`. The test checks:
+  - keys, a prompt opened and submitted by the host, and `noteUpdate` for an external edit
+  - `snapshot`/`subscribe` payloads
+  - that a mapping timeout fires with real (fake-timer) delays and no injected timer
+  - that `dispose` leaves `vi.getTimerCount() === 0`
+- **`test/vim/tap-mode.test.ts` (DR-HOST-01).** The public `tapMode` regressions, each driven through the exported `createVimController` and `vim().tapMode()`. The reference tapMode cases from the controller-io, undo-repeat and macro-marks suites map here and keep their names in neutral wording:
+  - **controller-io:** `tapMode` from normal enters insert, from insert returns to normal, and flushes a pending mapped prefix first (with the `jj` map, `i`, `j`, `tapMode` gives document `j` and mode `normal`). One delivery happens per call.
+  - **undo-repeat:** on `|abc`, `tapMode`, type `x` (forwarded `userEvent: 'input.type'`), `tapMode`, `.` gives `xxabc` in `normal`. A single `u` after the insert removes the whole insert group.
+  - **macro-marks:** `qa`, `tapMode`, type `y`, `tapMode`, `q`, `@a` replays the insert and ends in `normal`.
+
+  The existing engine case `undo-repeat.test.ts` "tapMode ends an insert redo record with normal mode" (a key-sequence substitute) stays unchanged. The public test adds the real operation; it does not replace that case.
+- **`test/vim/note-update.test.ts` (DR-HOST-02).** A custom-host `noteUpdate` with:
+  - `userEvent: 'input.type'` in insert: the edit is recorded and `.` repeats it.
+  - `userEvent: 'input.format'` in insert (insert `Z` externally): after `Esc`, `.` does not replay `Z`.
+  - `userEvent: 'undo'`/`'redo'`: classified as history, so the ledger state matches the engine-internal undo path. `u` after an external undo does not double-undo.
+  - explicit `userEvent: null` while in insert: not recorded.
+  - property omitted: the legacy heuristic, so an insert-mode change is recorded as typed, which is the existing behavior pinned for compatibility.
+  - a `typeText` hook that dispatches via the host and forwards `'input.type'`: the text is recorded for dot-repeat.
+- **Class-2 port.** The reference cases excluded in revision 3 as application actions, announce, popup escape, tapMode/hints/hop UI data, platform shortcuts and default-keymap pass-through are re-expressed in the four files above, keeping their case names in neutral wording. The commit message gets a table row per reference case: target file, ported or excluded, and the reason. An exclusion is allowed only when it asserts UI framework rendering, which stays out of scope (§2). No assertion is weakened.
+- **`test/vim/public-api.test.ts`.** The value list becomes `KEYMAP_MAX_BYTES`, `KEYMAP_PRESETS`, `LocalKeymapStore`, `compileKeymap`, `createVimController` and `vim`.
+- **Unchanged.** `test/boundary.test.ts`, `test/vim/purity.test.ts` (same exemption list), and all existing suites without assertion edits.
