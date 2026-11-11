@@ -62,7 +62,7 @@ Run from the repository root unless noted. Each log goes to `tmp/vim-20261111/vi
 
 | # | command | must show |
 |---|---|---|
-| V0 | `mkdir -p tmp/vim-20261111/vim-p07-docs-verify/base && git archive f204032b695104f402d3217542d7fb06f56feeed \| tar -x -C tmp/vim-20261111/vim-p07-docs-verify/base`, then `node scripts/bundle-size.mjs --root tmp/vim-20261111/vim-p07-docs-verify/base --entries core --out tmp/vim-20261111/vim-p07-docs-verify/core-before.json`. If `--root` is unsupported, run the script from inside `base` with a symlinked `node_modules`, and record the method used | exit 0 |
+| V0 | `mkdir -p tmp/vim-20261111/vim-p07-docs-verify/base && git archive f204032b695104f402d3217542d7fb06f56feeed \| tar -x -C tmp/vim-20261111/vim-p07-docs-verify/base`, then `node scripts/bundle-size.mjs --root tmp/vim-20261111/vim-p07-docs-verify/base --entries core --out tmp/vim-20261111/vim-p07-docs-verify/core-before.json`. If `--root` is unsupported, run the script from inside `base` with a symlinked `node_modules`, and record the method used. **Then** `rm -rf tmp/vim-20261111/vim-p07-docs-verify/base && test ! -e tmp/vim-20261111/vim-p07-docs-verify/base` (see Amendment, round 2) | exit 0; `core-before.json` exists; `base` is removed |
 | V1 | `npm run check && npm test && npm run build && node scripts/bundle-size.mjs --out tmp/vim-20261111/vim-p07-docs-verify/all.json` | exit 0. `test/vim/*` (including `editor-integration`, `public-api` and `keymap-store`) and `test/boundary.test.ts` pass. `all.json` has `./vim` |
 | V1t | `npx vitest run test/vim/editor-integration.test.ts test/vim/keymap-controller.test.ts test/vim/mapper.test.ts` | exit 0, and the DR-06 timing cases are listed as passed |
 | V2 | `node scripts/bundle-size.mjs --entries core --out tmp/vim-20261111/vim-p07-docs-verify/core-after.json`, then a `node -e` comparison of `entries[k].raw` and `.gzip` for `.`, `./engine`, `./json` and `./diff`, exiting 1 on any difference | exit 0, with identical bytes |
@@ -83,3 +83,27 @@ Run from the repository root unless noted. Each log goes to `tmp/vim-20261111/vi
   - the V2 byte table
   - the root-cause statement for the commit message
   - a short summary of the rev 4 features: the C1 additions, the bang fix, the DR-06 scheduler, the KeymapStore, and the Tauri keymap
+
+## Implementation status
+
+V0 passed. V1 is blocked by the boundary test scanning the required V0 archive; the remaining gates are pending. See `impl-plans/progress/vim-p07-docs-verify.md` for evidence and the resume criterion.
+
+## Amendment 2026-11-11 (blocked-wave-scope-or-contract, round 2)
+
+**Blocker (wave-006).** V1 exited 1: `test/boundary.test.ts` > "keeps the package independent" failed with 1 of 1505 tests failing (log `tmp/vim-20261111/vim-p07-docs-verify/v1.log`). The six violations are all inside the V0 archive, under `tmp/vim-20261111/vim-p07-docs-verify/base/examples/tauri-editor/...`.
+
+**Root cause (confirmed).** The package-independence walk (`test/boundary.test.ts:89-100`, `walk('')`) scans the whole repository. It skips only `node_modules`, `dist` and the live `examples/tauri-editor` path, so a full checkout extracted under `tmp/` is scanned as package source.
+
+**Decision.** No boundary-test change and no extra paths; the fix stays inside p07's own artifact root. The V0 base archive is **transient**:
+1. Extract it.
+2. Write `core-before.json`.
+3. Delete `tmp/vim-20261111/vim-p07-docs-verify/base` before any later gate.
+
+`core-before.json`, the commit id `f204032b695104f402d3217542d7fb06f56feeed` and `v0.log` are the retained V0 evidence. The base directory itself is not evidence.
+
+**Resume steps.**
+1. If `tmp/vim-20261111/vim-p07-docs-verify/core-before.json` exists from the earlier run and `v0.log` shows exit 0, keep it. Otherwise rerun V0.
+2. `rm -rf tmp/vim-20261111/vim-p07-docs-verify/base`, then `test ! -e tmp/vim-20261111/vim-p07-docs-verify/base`. Log to `cleanup-base.log`.
+3. Rerun V1, then V1t through V9 in order, as specified above. The README append and V7 "not observed" note already made in wave-006 stay as they are. Do not duplicate the README paragraph.
+
+**Forbidden.** Editing `test/boundary.test.ts`. Moving the archive elsewhere inside the repository. Skipping V1. Weakening any gate.
