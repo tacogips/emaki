@@ -15,7 +15,12 @@ export interface VimHooks {
   announce?(message: string, assertive: boolean): void; closePopupWithEscape?(): boolean; platform?: VimPlatform;
   matchesDefaultKeymap?(input: ModalKeyInput): boolean; compositionActive?(): boolean; isVisible?(pos: number): boolean; historyReduced?(): boolean;
   scrollCaret?(): void; scrollLines?(lines: number): void; typeText?(text: string): void; defaultKey?(key: string): boolean;
+  /** Returns true when a transaction userEvent replaces or loads a whole document; the engine then drops undo, insert, dot-repeat and visual state. */
+  isDocumentBoundary?(userEvent: string | null): boolean;
+  /** Route Cmd/Meta-modified keys through the engine instead of returning them unhandled. */
+  routeMetaKeys?: boolean;
 }
+export type VimExResult = boolean | { message: string; kind?: 'info' | 'error' };
 export interface VimRenderOptions { search?: boolean; hints?: boolean; hop?: boolean }
 export interface VimSnapshot {
   mode: VimMode; label: string; pending: string; recording: string | null; search: string | null;
@@ -24,7 +29,7 @@ export interface VimSnapshot {
 }
 export interface VimEngineOptions {
   actions?: Readonly<Record<string, VimActionHandler>>; hooks?: VimHooks; render?: VimRenderOptions;
-  ex?: (command: VimExCommand) => boolean;
+  ex?: (command: VimExCommand) => VimExResult;
   clipboard?: { read(): string | Promise<string>; write(text: string): void };
   timer?: (ms: number, cb: () => void) => () => void;
   keymap?: unknown; preset?: string;

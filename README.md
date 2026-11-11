@@ -181,7 +181,7 @@ detach();
 editor.destroy();
 ```
 
-`state` exposes `mode`, `pending`, `prompt` (`kind` and `text`, or null), and `message`. `onChange` returns an unsubscribe function. The optional `ex` callback receives `{name, args, bang, line}` and returns true when handled; vim itself has no file semantics. The optional `clipboard` supplies `read` and `write` for the `+` and `*` registers.
+`state` exposes `mode`, `pending`, `prompt` (`kind` and `text`, or null), and `message`. `onChange` returns an unsubscribe function. The optional `ex` callback receives `{name, args, bang, line}` and returns true when handled, or `{ message, kind? }` to handle it and show a status message (`kind` is `'info'` by default or `'error'`); vim itself has no file semantics. The optional `clipboard` supplies `read` and `write` for the `+` and `*` registers.
 
 The adapter supports normal, insert, replace, visual, visual-line, visual-block and operator-pending modes; motions, operators, text objects, registers, counts, dot repeat, undo/redo, search, marks, hop and hints. Built-in ex commands include `:s`, `:noh` and `:{n}`; `:`, `/` and `?` open editable prompts. The mark-based block cursor still shows emaki's bar caret at its left edge.
 
@@ -198,7 +198,7 @@ const v = vim({
 
 The ordinary registry keys `emaki.evaluate`, `emaki.evaluateAll`, `emaki.hush`, `emaki.format`, `emaki.completion`, `emaki.diagnostic.next`, and `emaki.diagnostic.prev` are available. Ex aliases dispatch `:eval` to `emaki.evaluate`, `:evalall` and `:run` to `emaki.evaluateAll`, `:hush` to `emaki.hush`, and `:format` to `emaki.format`. Other host IDs must match `^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+$`, be at most 128 characters, and are allowed in `n`, `x`, and `i`; `hop.*` is reserved for the engine. Keymap validation does not check registration.
 
-Each provided `hooks` member replaces its default and is read at construction or attach; close over host state for dynamic behavior.
+Each provided `hooks` member replaces its default and is read at construction or attach; close over host state for dynamic behavior. `hooks.isDocumentBoundary(userEvent)` marks transactions that load or replace a whole document; on such a transaction the engine returns to normal mode and drops its undo ledger, insert session, dot-repeat record and visual selection (the host's own history reset stays the host's job). `hooks.routeMetaKeys: true` sends Cmd/Meta-modified keys through the engine, so non-shortcut Meta chords are consumed in normal mode instead of reaching the default keymap; by default they are returned unhandled. `normalizeKey(input, extended?)` is exported for hosts that apply `cmdline` remaps in their own prompt input.
 
 | Hook | Default |
 |---|---|

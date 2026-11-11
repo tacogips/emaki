@@ -45,6 +45,8 @@ export interface VimHost {
   typeText(text: string): void;
   defaultKey(key: VimKey): boolean;
   isVisible(pos: number): boolean;
+  isDocumentBoundary(userEvent: string | null): boolean;
+  routeMetaKeys: boolean;
   timer(ms: number, cb: () => void): () => void;
 }
 export type PromptKind = ':' | '/' | '?';

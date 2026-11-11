@@ -58,7 +58,7 @@ class ReferenceController implements VimInputHook {
   private pendingExternalFlush: (() => void) | null = null;
   private hopPrompt: string | null = null;
 
-  constructor(private readonly host: VimHost, private readonly externalEx?: (command: import('./host').VimExCommand) => boolean, private readonly externalClipboard = true) {
+  constructor(private readonly host: VimHost, private readonly externalEx?: (command: import('./host').VimExCommand) => import('./host').VimExResult, private readonly externalClipboard = true) {
     const state = host.state(), cursor = clampNormal(state.doc, state.selection.main.head);
     this.snapshotValue = { mode: this.mode, label: labels[this.mode], pending: '', recording: null, search: null, message: null, messageKind: null, prompt: null, cursorShape: 'block', displayCursor: cursor, displayCursorEnd: nextGrapheme(state.doc, cursor) };
     this.unsubscribe = host.subscribe((update) => this.onUpdate(update));
@@ -75,7 +75,7 @@ class ReferenceController implements VimInputHook {
   }
 
   handleKey(input: VimKeyInput): boolean {
-    if (input.metaKey || this.disposed || this.host.compositionActive()) return false;
+    if ((input.metaKey && !this.host.routeMetaKeys) || this.disposed || this.host.compositionActive()) return false;
     if (isPassThrough(input, this.host.platform, this.host.matchesDefaultKeymap)) return false;
     const key = normalizeKey(input, this.extended);
     if (key === null) return false;
@@ -629,13 +629,20 @@ class ReferenceController implements VimInputHook {
     this.refresh();
   }
 
+  private runExternalEx(command: import('./host').VimExCommand): boolean {
+    const result = this.externalEx?.(command);
+    if (typeof result !== 'object' || result === null) return !!result;
+    this.message(result.message, result.kind ?? 'info');
+    return true;
+  }
+
   private executeEx(text: string): void {
     const state = this.host.state(), currentLine = state.doc.lineAt(this.cursor()).number;
     const parsed = parseEx(text, { currentLine, lastLine: state.doc.lines, visual: this.lastVisual });
     if ('error' in parsed) {
       if (parsed.error.startsWith('E492')) {
         const match = /^\s*([\w-]+)(!)?\s*(.*)$/.exec(text);
-        if (match && this.externalEx?.({ name: match[1], bang: !!match[2], args: match[3], line: text })) return;
+        if (match && this.runExternalEx({ name: match[1], bang: !!match[2], args: match[3], line: text })) return;
         this.message(`E492: Not an editor command: ${text}`, 'error');
       } else this.message(parsed.error, 'error');
       return;
@@ -651,7 +658,7 @@ class ReferenceController implements VimInputHook {
       this.dispatch({ selection: { anchor: pos }, ...isolated('select.vim') }); this.host.scrollCaret(); return;
     }
     if (command.kind === 'noh') { this.snapshotValue.search = null; return; }
-    if (command.kind === 'noop-write') { if (this.externalEx?.({ name: command.name.replace(/!$/, ''), bang: command.name.endsWith('!'), args: '', line: command.name })) return; this.message(`E492: Not an editor command: ${command.name}`, 'error'); return; }
+    if (command.kind === 'noop-write') { if (this.runExternalEx({ name: command.name.replace(/!$/, ''), bang: command.name.endsWith('!'), args: '', line: command.name })) return; this.message(`E492: Not an editor command: ${command.name}`, 'error'); return; }
     if (command.kind === 'action') {
       const ids = { evalAtCursor: 'emaki.evaluate', evalAll: 'emaki.evaluateAll', hush: 'emaki.hush', format: 'emaki.format' } as const;
       this.runHostAction(ids[command.action]); return;
@@ -797,6 +804,14 @@ class ReferenceController implements VimInputHook {
   }
 
   private onUpdate(update: import('./types').VimUpdate): void {
+    if (this.host.isDocumentBoundary(update.userEvent)) {
+      this.ledger.clear();
+      this.session.clear();
+      this.redo = new RedoRecorder();
+      this.visual = null;
+      this.parser.reset();
+      this.mode = 'normal';
+    }
     if (update.docChanged) {
       this.marks.map(update.changes);
       this.changes.record(update.changes, update.state.doc);
@@ -900,6 +915,8 @@ export function createVimController(host: PublicHost, options: VimEngineOptions 
       return true;
     }),
     isVisible: hooks.isVisible ?? ((pos) => !!host.coordsAtPos(pos)),
+    isDocumentBoundary: hooks.isDocumentBoundary ?? (() => false),
+    routeMetaKeys: hooks.routeMetaKeys ?? false,
     timer(ms, cb) {
       if (options.timer) return options.timer(ms, cb);
       let active = true;

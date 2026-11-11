@@ -3,7 +3,7 @@ import type { ModalKeyHook, ModalKeyInput, PluginHost } from '../types';
 import { createVimHost, createScheduler } from './adapter';
 import { createVimController as createEngineController } from './controller';
 import { cursorMarks, cursorShapeFor } from './cursor';
-import type { VimActionHandler, VimController, VimEngineOptions, VimExCommand, VimHooks, VimHost, VimMode, VimPlatform, VimPromptKind, VimRenderOptions, VimSnapshot } from './host';
+import type { VimActionHandler, VimController, VimEngineOptions, VimExCommand, VimExResult, VimHooks, VimHost, VimMode, VimPlatform, VimPromptKind, VimRenderOptions, VimSnapshot } from './host';
 import { compileKeymap, type CompiledKeymap, type KeymapIssue } from './keymap-schema';
 import { KEYMAP_PRESETS, type KeymapPresetId } from './presets';
 import { PromptLine } from './prompt';
@@ -15,7 +15,9 @@ export type { KeymapPreset, KeymapPresetId } from './presets';
 export { LocalKeymapStore } from './keymap-store';
 export type { KeymapStore, KeymapStoreSaveResult } from './keymap-store';
 export type { ModalKeyHook, ModalKeyInput } from '../types';
-export type { VimMode, VimPromptKind, VimExCommand, VimHost, VimController, VimEngineOptions, VimSnapshot, VimHooks, VimActionHandler, VimActionContext, VimRenderOptions, VimPlatform, HintView, HintEntry, HopView, HopLabel } from './host';
+export type { VimMode, VimPromptKind, VimExCommand, VimHost, VimController, VimEngineOptions, VimSnapshot, VimHooks, VimActionHandler, VimActionContext, VimRenderOptions, VimPlatform, VimExResult, HintView, HintEntry, HopView, HopLabel } from './host';
+export { normalizeKey } from './keys';
+export type { VimKey, VimKeyInput } from './types';
 
 export interface VimPrompt { kind: VimPromptKind; text: string }
 export interface VimState { mode: VimMode; pending: string; message: string | null; prompt: VimPrompt | null }
@@ -23,7 +25,7 @@ export interface VimOptions {
   actions?: Readonly<Record<string, VimActionHandler>>;
   hooks?: VimHooks;
   render?: VimRenderOptions;
-  ex?: (command: VimExCommand) => boolean;
+  ex?: (command: VimExCommand) => VimExResult;
   clipboard?: { read(): string | Promise<string>; write(text: string): void };
   keymap?: string | object;
   preset?: KeymapPresetId;
@@ -121,7 +123,7 @@ export function vim(options: VimOptions = {}): Vim {
       pendingKeymap = result.keymap; controller?.setKeymap(result.keymap); notify(); return { applied: true, issues };
     },
     handleKey(input: ModalKeyInput) {
-      if (input.metaKey || !controller) return false;
+      if ((input.metaKey && !options.hooks?.routeMetaKeys) || !controller) return false;
       if (promptOpen) {
         const result = prompt.key(input, controller.cmdline);
         if (result === 'submit') controller.submitPrompt(prompt.text);
