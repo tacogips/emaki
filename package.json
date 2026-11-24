@@ -18,6 +18,7 @@
     "./engine": "./src/engine.ts",
     "./diff": "./src/diff/index.ts",
     "./vim": "./src/vim/index.ts",
+    "./board": "./src/board/index.ts",
     "./json": "./src/language/json.ts",
     "./languages": "./src/language/registry.ts",
     "./languages/*": "./src/language/langs/*.ts"

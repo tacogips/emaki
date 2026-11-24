@@ -20,9 +20,9 @@ const editor = createEditor(document.getElementById('editor')!, {
 // Later: editor.destroy();
 ```
 
-Give the host a defined width and height. `createEditor` accepts `doc`, `language`, `plugins`, `theme` (palette and token colors), `font` (family, size, lineHeight, baseline), `readOnly`, `lineNumbers` (default true), CodeMirror `extensions`, and `modalKeys`. `gl`, `frameHost`, and `createCanvas` allow test injection. The default font is 13px monospace, with 18px line height and 14px baseline.
+Give the host a defined width and height. `createEditor` accepts `doc`, `language`, `plugins`, `theme` (palette and token colors), `font` (family, size, lineHeight, baseline), `readOnly`, `lineNumbers` (default true), CodeMirror `extensions`, and `modalKeys`. `sharedGl`, `scale` and `inputAnchor` are for editors on zoomable surfaces (see [emaki/board](#emakiboard)). `gl`, `frameHost`, and `createCanvas` allow test injection. The default font is 13px monospace, with 18px line height and 14px baseline.
 
-The returned handle exposes `state`, `dispatch`, `undo`, `redo`, `setDoc`, `onUpdate`, `onScroll`, `scrollTop`, `scrollTo({top})` or `scrollTo({pos})`, `lineTop`, `lineAtHeight`, `addPlugin`, `focus`, `requestFrame`, `revision`, `stats`, `perf`, and `destroy`. Subscriptions and `addPlugin` return removers. `destroy` is idempotent.
+The returned handle exposes `state`, `dispatch`, `undo`, `redo`, `setDoc`, `onUpdate`, `onScroll`, `scrollTop`, `scrollTo({top})` or `scrollTo({pos})`, `lineTop`, `lineAtHeight`, `addPlugin`, `focus`, `requestFrame`, `scale`, `setScale`, `notifyMoved`, `revision`, `stats`, `perf`, and `destroy`. Subscriptions and `addPlugin` return removers. `destroy` is idempotent.
 
 ## Document and history
 
@@ -285,6 +285,67 @@ const v = vim({ keymap: saved ?? undefined });
 // To remove it: await store.clear();
 ```
 
+## emaki/board
+
+`emaki/board` is an infinite, pannable and zoomable board of notes, each of which is an emaki editor. An `editor` note is editable and a `viewer` note is read-only. It is a separate entry: importing the core alone does not import it.
+
+```ts
+import { createBoard } from 'emaki/board';
+
+const board = createBoard(document.getElementById('board')!, {
+  notes: [
+    { id: 'main', title: 'main.ts', x: 0, y: 0, width: 460, height: 280, doc: 'export {};', editor: { language } },
+    { kind: 'viewer', title: 'output', x: 520, y: 40, doc: 'read-only text' },
+  ],
+});
+const note = board.addNote({ title: 'scratch', x: 80, y: 360 });
+note.editor.dispatch({ changes: { from: 0, insert: 'hello' } });
+board.fit();
+// Later: board.destroy();
+```
+
+Give the host a defined size. Note positions and sizes are world pixels; `viewport` is `{ x, y, zoom }`, where `x` and `y` are the world coordinates at the board's top-left corner.
+
+| Gesture | Action |
+| --- | --- |
+| Drag the background, or swipe with one finger | Pan. A touch swipe may start on a note; it keeps moving briefly after release. |
+| Wheel or two-finger trackpad scroll | Pan. Over the focused note it scrolls that note instead. |
+| Pinch, or Ctrl/Cmd+wheel | Zoom around the pointer. |
+| Middle-button drag | Pan from anywhere, including over a note. |
+| Drag a note's header | Move the note. |
+| Drag a note's bottom-right corner | Resize the note. |
+| Click or tap a note | Activate it, raise it and focus its editor. |
+| Long-press in a note (touch) | Select text, as in a plain editor. |
+
+`BoardOptions` accepts `notes`, `viewport`, `minZoom` (0.2), `maxZoom` (3), `grid` (dot spacing in world pixels, default 24, or `false`), `editor` (editor options applied to every note; the objects are shared, so give stateful ones such as a span language with `dispose` per note instead), `sharedGl`, `inertia` (default true) and `minNoteSize`. A note spec has `id`, `kind`, `title`, `x`, `y`, `width` (420), `height` (280), `doc` and per-note `editor` options (language, plugins, `modalKeys`, theme, and so on).
+
+The handle exposes `element`, `notes`, `active`, `viewport`, `addNote`, `getNote`, `removeNote`, `setViewport`, `panBy(dx, dy)` in screen pixels, `zoomTo(zoom, clientPoint?)`, `fit({ padding?, ids?, maxZoom? })`, `toWorld`, `toClient`, `onChange`, `snapshot` and `destroy`. Each note exposes `id`, `kind`, `element`, `editor` (the full `EditorHandle`), `rect`, `title`, `setTitle`, `moveTo`, `resize`, `focus`, `bringToFront` and `remove`. A note handle does nothing once its note has been removed. `onChange` reports `viewport`, `add`, `remove`, `move`, `resize` and `active` events. `snapshot()` returns the viewport and every note's rectangle, title, kind and text as plain JSON; pass its `notes` and `viewport` back to `createBoard` to restore a board (languages and plugins are yours to reattach).
+
+Browsers allow only about 16 live WebGL contexts per page, so the board renders all notes through one shared context by default. The notes also share one glyph atlas, so text that several notes show is rasterized once. Pass `sharedGl: false` to give each note its own context, or a `createSharedGl()` instance to share one context across several boards (you then dispose it yourself).
+
+While the zoom is changing, notes are scaled by CSS; about 140ms after it settles, the visible notes re-rasterize their glyphs at the new zoom, six notes per frame starting with the active one, so text stays sharp. Notes that are off screen re-rasterize when they come into view.
+
+The board styles itself with inline styles (no stylesheet, so it works under a strict CSP). Override the colors with CSS custom properties on the host: `--emaki-board-bg`, `--emaki-board-grid`, `--emaki-board-note-bg`, `--emaki-board-note-header`, `--emaki-board-note-border`, `--emaki-board-note-radius`, `--emaki-board-note-shadow`, `--emaki-board-accent`, `--emaki-board-viewer`, `--emaki-board-text`, `--emaki-board-muted` and `--emaki-board-font`. The elements carry `emaki-board`, `emaki-board-note`, `emaki-board-note-header`, `emaki-board-note-body` and related class names.
+
+Not included: connectors between notes, multi-selection, minimap, and keyboard shortcuts for moving notes. A board mounts every note's editor, so memory grows with the number of notes.
+
+### Editors on transformed surfaces
+
+The board is built on three editor features that you can use directly when embedding editors in your own zoomable or transformed surface:
+
+```ts
+import { createEditor } from 'emaki';
+import { createSharedGl } from 'emaki/board';
+
+const shared = createSharedGl();
+const editor = createEditor(host, { sharedGl: shared, scale: 1.5, inputAnchor: 'host' });
+// During a zoom gesture: geometry only. When it settles: re-rasterize.
+editor.setScale(zoom, { rasterize: false });
+editor.setScale(zoom);
+```
+
+`scale` and `setScale` tell the editor the CSS scale its ancestors apply to the host (`transform: scale()`); pointer hit testing, reported coordinates and wheel distances follow it, and the viewport stays in unscaled layout pixels. Call `notifyMoved()` when a transform moves the host without a scroll or resize event, so `coordsAtPos` reports the new position. `inputAnchor: 'host'` positions the hidden input element inside the host instead of with fixed positioning, which is required when an ancestor has a transform (the IME candidate window follows this element). `sharedGl` renders through a shared context and glyph atlas: frames are handed to the editor's canvas as bitmaps without a copy where `OffscreenCanvas` supports it, and copied through a 2D canvas otherwise.
+
 ## Decorations and precedence
 
 Plugins set marks by owner with ranges and styles: color, background, font weight/style, underline, strike, opacity and glow. Animated marks support only quad-based styles (background, glow, underline, strike and labels), keeping text shaping unchanged. Line formats provide background, color, weight/style, opacity, a left bar and gutter marker/background. Both map through edits.
@@ -303,7 +364,7 @@ Block widgets anchor above or below a line with a chosen height. End-of-line wid
 
 ## Scripts and metrics
 
-`npm run dev` serves the demo pages. `npm run check`, `npm test`, `npm run build`, `npm run perf`, and `npm run e2e` check types, tests, demos, performance and browser behavior respectively.
+`npm run dev` serves the demo pages; `examples/board` is the note board. `npm run check`, `npm test`, `npm run build`, `npm run perf`, and `npm run e2e` check types, tests, demos, performance and browser behavior respectively.
 
 `perf.onPresent` reports frame start/end, work time, revision and whether visible highlighting is complete. `perf.onInput` reports the event `type` (`keydown` or `beforeinput`), event timestamp, capture-to-bubble work, and the revision before and after each event; a keydown and the beforeinput it produces share `revisionBefore`, so their work can be combined. First paint measures `setDoc` to the first complete visible frame. Scroll measures frame work p95; keystroke metrics record raw keydown-to-present and gate input plus frame work and next-frame presentation. Diff latency measures keydown to both sides presenting the revision. Scaling compares the 1k, 10k and 100k fixtures; rAF intervals are informational.
 

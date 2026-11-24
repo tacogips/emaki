@@ -118,7 +118,9 @@ export class FrameScheduler {
   readonly perf: PerfRecorder | null;
   readonly stats = { frames: 0, textFrames: 0 };
   constructor(private host: FrameHost, private doc: Document, private element: HTMLElement,
-    private opts: { onFrame(ctx: FrameContext): void; onViewport(v: ViewportInfo): void; perf?: boolean; revision?: () => number }) {
+    private opts: { onFrame(ctx: FrameContext): void; onViewport(v: ViewportInfo): void; perf?: boolean; revision?: () => number;
+      /** CSS scale applied to the element by its ancestors; the viewport is reported in unscaled layout pixels. */
+      scale?: () => number }) {
     this.perf = opts.perf ? new PerfRecorder() : null;
     this.viewportValue = this.readViewport(); this.hiddenValue = doc.visibilityState === 'hidden';
     this.listen(doc, 'visibilitychange', () => this.visibilityChanged());
@@ -179,7 +181,9 @@ export class FrameScheduler {
   private markViewportDirty(): void { this.viewportDirty = true; this.request(); }
   private readViewport(): ViewportInfo {
     const rect = this.element.getBoundingClientRect(); const vv = this.host.visualViewport;
-    return { width: rect.width, height: rect.height, dpr: this.host.devicePixelRatio,
+    const scale = this.opts.scale?.() ?? 1;
+    const unscale = (value: number) => scale === 1 ? value : Math.round(value / scale * 1000) / 1000;
+    return { width: unscale(rect.width), height: unscale(rect.height), dpr: this.host.devicePixelRatio,
       keyboardInset: vv ? Math.max(0, this.host.innerHeight - (vv.height + vv.offsetTop)) : 0 };
   }
   private sameViewport(a: ViewportInfo, b: ViewportInfo): boolean { return a.width === b.width && a.height === b.height && a.dpr === b.dpr && a.keyboardInset === b.keyboardInset; }

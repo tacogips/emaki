@@ -32,6 +32,8 @@ export class PointerController {
     this.listen(element, 'pointerup', (event) => this.up(event as PointerEvent));
     this.listen(element, 'pointercancel', () => this.cancel());
     this.listen(element, 'lostpointercapture', () => this.cancel());
+    // After a touch tap the compatibility mousedown would move focus from the input element to the page.
+    this.listen(element, 'mousedown', (event) => event.preventDefault());
     this.listen(window, 'blur', () => this.cancel());
     this.listen(window, 'resize', () => this.handles());
     this.listen(window, 'orientationchange', () => this.handles());

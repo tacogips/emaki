@@ -5,6 +5,7 @@ export type { Palette } from './palette';
 export * from './cursor-shape';
 export * from './resources';
 export * from './renderer';
+export * from './shared-gl';
 export * from './types';
 export * from './geometry';
 export { SegmentCache, SEGMENT_CLUSTERS, TEXT_BLOCK_INSTANCES } from './segments';

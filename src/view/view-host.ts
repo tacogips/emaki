@@ -10,6 +10,7 @@ export class ViewHost {
   private width = 1;
   private height = 1;
   private inset = 0;
+  private scale = 1;
   private focusInput: () => void = () => {};
   private readonly cleanups: (() => void)[] = [];
   private readonly detachBridge: () => void;
@@ -24,15 +25,24 @@ export class ViewHost {
     private readonly onViewportChange: () => void, private readonly lineNumbers = true) {
     this.detachBridge = surface.attachBridge({
       focus: () => this.focusInput(),
-      posAtCoords: (coords) => layout.posAtCoords(coords, this.viewport),
-      coordsAtPos: (pos) => layout.coordsAtPos(pos, this.viewport),
+      posAtCoords: (coords) => {
+        const view = this.viewport;
+        return layout.posAtCoords({ x: this.rescale(coords.x, view.left, 1 / this.scale), y: this.rescale(coords.y, view.top, 1 / this.scale) }, view);
+      },
+      coordsAtPos: (pos) => {
+        const view = this.viewport, rect = layout.coordsAtPos(pos, view);
+        if (!rect || this.scale === 1) return rect;
+        return { left: this.rescale(rect.left, view.left, this.scale), right: this.rescale(rect.right, view.left, this.scale),
+          top: this.rescale(rect.top, view.top, this.scale), bottom: this.rescale(rect.bottom, view.top, this.scale) };
+      },
     });
     this.listen(element, 'wheel', (event) => {
       const wheel = event as WheelEvent;
       if (wheel.deltaX === 0 && wheel.deltaY === 0) return;
-      wheel.preventDefault(); this.scrollBy(wheel.deltaX, wheel.deltaY);
+      wheel.preventDefault(); this.scrollBy(wheel.deltaX / this.scale, wheel.deltaY / this.scale);
     }, { passive: false });
-    this.listen(element, 'pointerdown', () => this.invalidateRect());
+    // Capture phase: the rectangle must be fresh before the canvas's own pointerdown handler hit-tests.
+    this.listen(element, 'pointerdown', () => this.invalidateRect(), { capture: true });
     this.listen(window, 'scroll', () => this.invalidateRect(), { capture: true, passive: true });
     this.listen(window, 'resize', () => this.invalidateRect());
     this.cleanups.push(surface.subscribe((update) => {
@@ -49,6 +59,21 @@ export class ViewHost {
   get scrollPosition(): { left: number; top: number } { return { left: this.scrollLeft, top: this.scrollTop }; }
   setPhases(phases: PhaseTimer | null): void { this.phases = phases; }
   setFocus(focus: () => void): void { this.focusInput = focus; }
+  /** Scale a client coordinate about the host's corner: by `1 / scale` into layout space, by `scale` back out. */
+  private rescale(value: number, origin = 0, factor: number): number { return factor === 1 ? value : origin + (value - origin) * factor; }
+  /** CSS scale applied to the host by its ancestors (for example a zoomed board). Client coordinates are converted through it. */
+  setScale(scale: number): void {
+    if (!Number.isFinite(scale) || scale <= 0) throw new RangeError('Invalid scale');
+    this.scale = scale; this.invalidateRect();
+  }
+  /** Caret box in unscaled host-local pixels, clamped into the viewport; for input elements positioned inside the host. */
+  localCaret(): { left: number; top: number; height: number } | null {
+    const view = this.viewport, rect = this.layout.coordsAtPos(this.surface.state.selection.main.head, view);
+    if (!rect) return null;
+    const height = rect.bottom - rect.top;
+    return { left: Math.max(0, Math.min(view.width - 1, rect.left - (view.left ?? 0))),
+      top: Math.max(0, Math.min(Math.max(0, view.height - height), rect.top - (view.top ?? 0))), height };
+  }
 
   setViewport(info: ViewportInfo): void {
     this.width = Math.max(1, info.width); this.height = Math.max(1, info.height); this.inset = Math.max(0, info.keyboardInset);

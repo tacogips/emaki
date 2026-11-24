@@ -12,6 +12,7 @@ import { FrameScheduler, type FrameHost } from './render/frame';
 import { FALLBACK_PALETTE, type Palette } from './render/palette';
 import { CanvasRenderer } from './render/renderer';
 import { ResourceLedger } from './render/resources';
+import type { SharedGl } from './render/shared-gl';
 import { ViewHost } from './view/view-host';
 import { WidgetLayer } from './view/widget-layer';
 import { renderEditorFrame } from './editor-frame';
@@ -23,6 +24,15 @@ export interface EditorOptions {
   font?: { family: string; size: number; lineHeight: number; baseline: number };
   readOnly?: boolean; lineNumbers?: boolean; extensions?: Extension; modalKeys?: ModalKeyHook;
   gl?: WebGL2RenderingContext; frameHost?: FrameHost; createCanvas?: () => HTMLCanvasElement;
+  /** Render through a context shared with other editors (`createSharedGl`), avoiding the per-page WebGL context cap. */
+  sharedGl?: SharedGl;
+  /** Initial CSS scale applied to the host by its ancestors; see `EditorHandle.setScale`. */
+  scale?: number;
+  /**
+   * Where the hidden input element is positioned. `'viewport'` (default) uses fixed positioning; use `'host'`
+   * when an ancestor has a CSS transform, because fixed positioning is then relative to that ancestor.
+   */
+  inputAnchor?: 'viewport' | 'host';
 }
 export interface PresentSample { frameStart: number; frameEnd: number; workMs: number; revision: number; visibleComplete: boolean }
 /**
@@ -35,7 +45,16 @@ export interface EditorHandle {
   onUpdate(cb: (update: EditorUpdate) => void): () => void; onScroll(cb: (top: number) => void): () => void;
   readonly scrollTop: number; scrollTo(target: { top: number } | { pos: number }): void;
   lineTop(line: number): number; lineAtHeight(y: number): number; addPlugin(plugin: EmakiPlugin): () => void;
-  focus(): void; requestFrame(): void; readonly revision: number; readonly stats: Readonly<Record<string, number>>;
+  focus(): void; requestFrame(): void;
+  /**
+   * Tell the editor that its host is displayed at this CSS scale (an ancestor `transform: scale()`, as on a
+   * zoomable board). Pointer hit testing and reported coordinates follow immediately. Glyphs are re-rasterized
+   * at the new scale unless `rasterize` is false; pass false during a zoom gesture and call again when it settles.
+   */
+  readonly scale: number; setScale(scale: number, options?: { rasterize?: boolean }): void;
+  /** Tell the editor that its host moved on screen without a scroll or resize event (for example by a CSS transform). */
+  notifyMoved(): void;
+  readonly revision: number; readonly stats: Readonly<Record<string, number>>;
   readonly perf: { onPresent(cb: (sample: PresentSample) => void): () => void; onInput(cb: (sample: InputSample) => void): () => void };
   destroy(): void;
 }
@@ -57,15 +76,23 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   const metrics = createMeasureContext(doc) ?? { font: '', measureText: (text: string) => ({ width: text.length * 8 }) };
   const layout = new TextLayout(metrics, { font: `${font.size}px ${font.family}`, lineHeight: font.lineHeight, baseline: font.baseline });
   layout.setText(core.state.doc);
+  let requestGpuFrame: (() => void) | undefined; let gpuKind: string | undefined;
   const ledger = new ResourceLedger(); const renderer = new CanvasRenderer(canvas, layout, { ledger, palette,
+    ...(options.sharedGl ? { shared: options.sharedGl } : {}),
+    // A restored context has nothing on screen until the next frame; idle editors would otherwise stay blank.
+    // Only a change of kind matters: the effective DPR also changes the status, during a frame that is already drawing.
+    onStatus: status => { if (status.kind !== gpuKind) { gpuKind = status.kind; requestGpuFrame?.(); } },
     ...(options.gl ? { gl: options.gl } : {}), ...(options.createCanvas ? { createCanvas: options.createCanvas } : {}) });
   const widgets = new WidgetSet(core.state.doc.length); const store = new DecorationStore(() => core.state.doc.length);
   const layer = new WidgetLayer(host, layout, ledger);
   let scheduler: FrameScheduler | undefined; let revision = 0; let presentationRevision = 0; let disposed = false; let widgetRevision = -1; let dpr = 1;
+  let scale = 1, renderScale = 1;
   let handles: readonly SelectionHandle[] = []; const updates = new Set<(u: EditorUpdate) => void>(); const scrolls = new Set<(top: number) => void>();
   const presents = new Set<(s: PresentSample) => void>(); const inputs = new Set<(s: InputSample) => void>();
   const view = new ViewHost(host, core, layout, frameHost, () => { scheduler?.invalidateText('view'); for (const cb of scrolls) cb(view.scrollPosition.top); }, options.lineNumbers !== false);
-  const input = new InputController(core, bridge, { scrollCaret: () => view.scrollCaret(), onPresentation: p => {
+  if (options.scale !== undefined) { view.setScale(options.scale); scale = renderScale = options.scale; }
+  const input = new InputController(core, bridge, { scrollCaret: () => view.scrollCaret(),
+    ...(options.inputAnchor === 'host' ? { caretBox: () => view.localCaret() } : {}), onPresentation: p => {
     layout.setText(p.doc, p.changes); presentationRevision++; scheduler?.invalidateText('doc');
   } });
   input.setModalHook(options.modalKeys ?? null); view.setFocus(() => input.focus());
@@ -84,12 +111,13 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     scheduler?.invalidateText(update.docChanged ? 'doc' : 'selection'); for (const cb of updates) cb(update);
   });
   language?.kind === 'spans' && language.setInvalidate?.(() => scheduler?.invalidateText('syntax'));
-  scheduler = new FrameScheduler(frameHost, doc, host, { onViewport(info) { dpr = info.dpr; view.setViewport(info); }, onFrame(ctx) {
+  scheduler = new FrameScheduler(frameHost, doc, host, { scale: () => scale, onViewport(info) { dpr = info.dpr; view.setViewport(info); }, onFrame(ctx) {
     const start = performance.now(); const result = renderEditorFrame({ core, layout, renderer, view, input, widgets, layer, store, runtime,
-      ...(language ? { language } : {}), ...(highlighter ? { highlighter } : {}), scheduler: scheduler!, handles, revision: presentationRevision, frameMs: ctx.frameMs, dpr, widgetRevision });
+      ...(language ? { language } : {}), ...(highlighter ? { highlighter } : {}), scheduler: scheduler!, handles, revision: presentationRevision, frameMs: ctx.frameMs, dpr: dpr * renderScale, widgetRevision });
     widgetRevision = result.widgetRevision; const end = performance.now();
     if (result.rendered) for (const cb of presents) cb({ frameStart: start, frameEnd: end, workMs: end - start, revision, visibleComplete: result.visibleComplete });
   } });
+  requestGpuFrame = () => scheduler?.invalidateText('gpu');
   const starts = new WeakMap<Event, { start: number; revision: number }>();
   const capture = (event: Event) => { starts.set(event, { start: performance.now(), revision }); };
   const bubble = (event: Event) => { const end = performance.now(), begun = starts.get(event) ?? { start: end, revision };
@@ -105,6 +133,13 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     get scrollTop() { return view.scrollPosition.top; }, scrollTo: target => { const top = 'top' in target ? target.top : layout.heightmap.lineTop(core.state.doc.lineAt(target.pos).number - 1); view.scrollBy(0, top - view.scrollPosition.top); },
     lineTop: line => layout.heightmap.lineTop(line), lineAtHeight: y => layout.heightmap.lineAtHeight(y).line,
     addPlugin: plugin => runtime.add(plugin), focus: () => input.focus(), requestFrame: () => scheduler?.request(),
+    get scale() { return scale; },
+    notifyMoved() { view.invalidateRect(); input.accessibility.markPositionDirty(); },
+    setScale(next, opts) {
+      if (disposed) return;
+      if (next !== scale) { view.setScale(next); scale = next; input.accessibility.markPositionDirty(); }
+      if (opts?.rasterize !== false && renderScale !== next) { renderScale = next; scheduler?.invalidateText('gpu'); }
+    },
     get revision() { return revision; }, get stats() { return renderer.stats; },
     perf: { onPresent: cb => { presents.add(cb); return () => { presents.delete(cb); }; }, onInput: cb => { inputs.add(cb); return () => { inputs.delete(cb); }; } },
     destroy() { if (disposed) return; disposed = true; scheduler?.dispose(); runtime.destroy(); stopUpdate(); pointer.dispose(); input.dispose(); layer.dispose(); renderer.dispose(); view.dispose(); core.dispose();

@@ -9,6 +9,8 @@ import type { PhaseTimer } from '../render/frame';
 export interface InputPresentation { doc: Text; changes?: ChangeSetType; changesBase?: Text; readonly text: string; cursor: number; annotations: readonly CompositionAnnotation[] }
 export interface InputOptions extends KeyboardOptions {
   label?: string;
+  /** Host-local caret box; when given the input element is positioned inside the host rather than the viewport. */
+  caretBox?: () => { left: number; top: number; height: number } | null;
   onPresentation?: (presentation: InputPresentation) => void;
   onError?: (message: string) => void;
 }
@@ -32,7 +34,7 @@ export class InputController {
   private disposed = false;
   constructor(readonly surface: EditorCore, container: HTMLElement, private options: InputOptions = {}) {
     this.lastStateDoc = surface.state.doc;
-    this.accessibility = new AccessibilityBridge(surface, container, options.label);
+    this.accessibility = new AccessibilityBridge(surface, container, options.label, options.caretBox);
     this.keyboard = new KeyboardController(surface, { ...options, composing: () => this.composing });
     const el = this.accessibility.textarea;
     this.listen(el, 'compositionstart', () => this.withInput(() => {

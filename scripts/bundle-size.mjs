@@ -32,6 +32,7 @@ const entries = {
 };
 if (selection === 'all') {
   entries['./vim'] = 'src/vim/index.ts';
+  entries['./board'] = 'src/board/index.ts';
   entries['./languages'] = 'src/language/registry.ts';
   const languages = resolve(root, 'src/language/langs');
   if (existsSync(languages)) {

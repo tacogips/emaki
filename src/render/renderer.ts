@@ -10,10 +10,13 @@ import type { PhaseTimer } from './frame';
 import { FALLBACK_PALETTE, type Palette } from './palette';
 import { InstanceWriter, LayerBuffer, VERTEX_SOURCE, FRAGMENT_SOURCE, type GeometryLayer } from './geometry';
 import { SegmentCache, MAX_TEXT_BLOCKS } from './segments';
+import type { SharedGl } from './shared-gl';
 
 export interface RendererOptions {
   ledger?: ResourceLedger; gl?: WebGL2RenderingContext; createCanvas?: CanvasFactory;
   palette?: Palette;
+  /** Render through a shared context and hand each frame to `canvas` (a bitmap or 2D canvas in this mode). */
+  shared?: SharedGl;
   onStatus?: (status: GpuStatus) => void;
 }
 const LAYERS: readonly GeometryLayer[] = ['background', 'text', 'overlay', 'overlayText'];
@@ -22,6 +25,8 @@ export class CanvasRenderer {
   readonly ledger: ResourceLedger;
   readonly stats = { frames: 0, textBuilds: 0, gutterBuilds: 0, bufferUploads: 0, geometryBytes: 0, slotTableBytes: 0, compactions: 0, drawCalls: 0, lastFrameDraws: 0, decodedTextInstances: 0 };
   private gl: WebGL2RenderingContext | null;
+  private readonly glCanvas: HTMLCanvasElement | OffscreenCanvas;
+  private readonly present: (() => void) | null = null;
   private atlas: GlyphAtlas | null = null;
   private program: WebGLProgram | null = null;
   private buffer: WebGLBuffer | null = null;
@@ -98,9 +103,16 @@ export class CanvasRenderer {
     this.ledger = options.ledger ?? new ResourceLedger();
     this.palette = options.palette ?? FALLBACK_PALETTE;
     this.createCanvas = options.createCanvas ?? (() => document.createElement('canvas'));
-    this.gl = options.gl ?? canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false });
+    const shared = options.shared;
+    this.glCanvas = shared?.canvas ?? canvas;
+    if (shared) {
+      // Without a way to show the frame on this canvas the editor reports the GPU as unavailable.
+      this.present = shared.gl ? shared.presenter(canvas) : null;
+      this.gl = this.present ? shared.gl : null;
+    }
+    else this.gl = options.gl ?? canvas.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false });
     this.statusValue = { kind: 'unavailable', message: 'GPU not initialized', effectiveDpr: 1, saveText: () => this.layout.document };
-    canvas.addEventListener('webglcontextlost', this.loss); canvas.addEventListener('webglcontextrestored', this.restore);
+    this.glCanvas.addEventListener('webglcontextlost', this.loss); this.glCanvas.addEventListener('webglcontextrestored', this.restore);
     document.fonts?.addEventListener('loadingdone', this.fontsChanged);
     try { this.initialize(); this.reportReady(); } catch (e) { this.fail(e); }
   }
@@ -166,7 +178,7 @@ export class CanvasRenderer {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
       for (const name of ['u_view', 'u_device', 'u_texture']) this.locations[name] = gl.getUniformLocation(this.program, name);
       if (gl.getError() !== gl.NO_ERROR) throw new Error('GPU initialization failed');
-      this.atlas = new GlyphAtlas(gl, this.ledger, this.createCanvas);
+      this.atlas = this.options.shared ? this.options.shared.atlas(this.createCanvas) : new GlyphAtlas(gl, this.ledger, this.createCanvas);
     } finally { for (const shader of shaders) gl.deleteShader(shader); }
   }
   private resize(dpr: number): void {
@@ -174,7 +186,7 @@ export class CanvasRenderer {
     // Reserve old + new simultaneously. Reuse equal dimensions without a replacement.
     let size = effectiveSize(this.view.width, this.view.height, dpr, this.maxTextureSize, RESOURCE_LIMITS.canvasPixels / 2);
     if (this.target && this.canvas.width === size.width && this.canvas.height === size.height) {
-      if (this.scale !== size.dpr) { this.textureGeneration++; this.atlas?.invalidate(); this.layout.invalidate(); }
+      if (this.scale !== size.dpr) this.rasterScaleChanged();
       this.scale = size.dpr; return;
     }
     const freePixels = RESOURCE_LIMITS.canvasPixels - this.ledger.counters.pixels;
@@ -184,11 +196,19 @@ export class CanvasRenderer {
     if (!allocation) throw new Error('Canvas replacement budget exhausted');
     try {
       this.canvas.width = size.width; this.canvas.height = size.height;
-      if (gl.isContextLost() || gl.getError() !== gl.NO_ERROR) throw new Error('Canvas allocation failed');
+      // A shared context's drawing buffer is not resized here, so there is no GL allocation to verify
+      // (and `getError` would stall on every editor's pending work).
+      if (!this.options.shared && (gl.isContextLost() || gl.getError() !== gl.NO_ERROR)) throw new Error('Canvas allocation failed');
     } catch (e) { allocation.release(); throw e; }
     this.target?.release(); this.target = allocation;
-    if (this.scale !== size.dpr) { this.textureGeneration++; this.atlas?.invalidate(); this.layout.invalidate(); }
+    if (this.scale !== size.dpr) this.rasterScaleChanged();
     this.scale = size.dpr;
+  }
+  private rasterScaleChanged(): void {
+    this.textureGeneration++; this.layout.invalidate();
+    // Atlas cells are keyed by raster scale. A private atlas drops the old scale at once; a shared one keeps
+    // serving the editors still at that scale and reclaims the space when it next fills up.
+    if (!this.options.shared) this.atlas?.invalidate();
   }
   render(feedback: RenderInput = {}): boolean {
     if (this.disposed || this.lost || !this.gl || !this.program || !this.atlas) return false;
@@ -201,7 +221,12 @@ export class CanvasRenderer {
         this.segments.clear(); this.pendingSegments.clear(); this.textHighWaterBlocks = 0; this.uploadedText = new Uint8Array(); this.textLayerDirty = true;
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindVertexArray(this.vao); gl.useProgram(this.program);
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      const shared = this.options.shared;
+      if (shared) {
+        const bottom = shared.begin(this.canvas.width, this.canvas.height);
+        gl.viewport(0, bottom, this.canvas.width, this.canvas.height);
+        gl.enable(gl.SCISSOR_TEST); gl.scissor(0, bottom, this.canvas.width, this.canvas.height);
+      } else gl.viewport(0, 0, this.canvas.width, this.canvas.height);
       gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform2f(this.locations.u_view, this.view.width, this.view.height); gl.uniform2f(this.locations.u_device, this.canvas.width / this.view.width, this.canvas.height / this.view.height); gl.uniform1i(this.locations.u_texture, 0); gl.uniform1i(this.locations.u_slots, 1); gl.activeTexture(gl.TEXTURE0);
@@ -247,6 +272,7 @@ export class CanvasRenderer {
       if (backgroundStaticDirty) this.backgroundKey = backgroundKey;
       if (overlayDirty) this.overlayKey = overlayKey;
       this.collecting = null; this.flushLayers(backgroundStaticDirty, overlayDirty);
+      if (shared) { gl.disable(gl.SCISSOR_TEST); this.present?.(); }
       this.stats.frames++;
       if (this.visibleLines.some(line => line.rtlUnsupported)) this.report('degraded', 'Mixed RTL hit testing is unsupported'); else this.reportReady();
       this.atlas.endFrame();
@@ -353,7 +379,8 @@ export class CanvasRenderer {
   private releaseGpu(lost: boolean): void {
     this.clearDrawCache();
     const gl = this.gl;
-    if (lost) this.atlas?.contextLost(); else this.atlas?.dispose(); this.atlas = null;
+    if (!this.options.shared) { if (lost) this.atlas?.contextLost(); else this.atlas?.dispose(); }
+    this.atlas = null;
     for (const layer of this.layerBuffers.values()) {
       layer.dispose();
       if (gl && !lost) gl.deleteBuffer(layer.buffer);
@@ -374,7 +401,7 @@ export class CanvasRenderer {
   dispose(): void {
     if (this.disposed) return; this.disposed = true;
     this.textureGeneration++;
-    this.canvas.removeEventListener('webglcontextlost', this.loss); this.canvas.removeEventListener('webglcontextrestored', this.restore);
+    this.glCanvas.removeEventListener('webglcontextlost', this.loss); this.glCanvas.removeEventListener('webglcontextrestored', this.restore);
     document.fonts?.removeEventListener('loadingdone', this.fontsChanged);
     this.releaseGpu(this.lost); this.labels.clear(); this.layout.invalidate();
   }

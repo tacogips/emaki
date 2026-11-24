@@ -70,3 +70,37 @@ describe('createEditor', () => {
     const b = setup({ lineNumbers: false }); b.frameHost.step(); expect(b.editor.stats.gutterBuilds).toBe(0); b.editor.destroy();
   });
 });
+describe('scaled hosts', () => {
+  it('reports the unscaled viewport and hit-tests through the scale', () => {
+    const { host, editor, frameHost } = setup({ doc: 'abcdef\nghijkl\nmnopqr', scale: 2 });
+    // The host is laid out at 250 by 150 and displayed at twice that size, with its corner at (40, 20).
+    host.getBoundingClientRect = () => ({ x: 40, y: 20, left: 40, top: 20, right: 540, bottom: 320, width: 500, height: 300, toJSON() {} });
+    const viewports: { width: number; height: number }[] = [];
+    const setViewport = CanvasRenderer.prototype.setViewport;
+    vi.spyOn(CanvasRenderer.prototype, 'setViewport').mockImplementation(function (this: CanvasRenderer, view, dpr) { viewports.push({ width: view.width, height: view.height }); (viewports as unknown as { dpr?: number }).dpr = dpr; return setViewport.call(this, view, dpr); });
+    frameHost.step();
+    expect(viewports.at(-1)).toEqual({ width: 250, height: 150 }); expect((viewports as unknown as { dpr?: number }).dpr).toBe(2);
+    // Line 2 (index 1) starts 18 layout pixels down; glyphs are 8 wide after a 48 pixel gutter.
+    const canvas = host.querySelector('canvas')!;
+    const down = (x: number, y: number) => canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', button: 0, isPrimary: true, clientX: x, clientY: y }));
+    down(40 + (48 + 3 * 8) * 2, 20 + (18 + 9) * 2);
+    expect(editor.state.selection.main.head).toBe(7 + 3);
+    canvas.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1 }));
+    // Without re-rasterizing, geometry follows the new scale while glyphs keep the old one.
+    editor.setScale(1, { rasterize: false }); expect(editor.scale).toBe(1);
+    host.getBoundingClientRect = () => ({ x: 40, y: 20, left: 40, top: 20, right: 290, bottom: 170, width: 250, height: 150, toJSON() {} });
+    down(40 + 48 + 5 * 8, 20 + 9);
+    expect(editor.state.selection.main.head).toBe(5);
+    editor.dispatch({ selection: { anchor: 0 } }); frameHost.step(); expect((viewports as unknown as { dpr?: number }).dpr).toBe(2);
+    editor.setScale(1); frameHost.step(); expect((viewports as unknown as { dpr?: number }).dpr).toBe(1);
+    expect(() => editor.setScale(0)).toThrow(RangeError);
+    editor.destroy();
+  });
+  it('positions the input element inside the host when anchored to it', () => {
+    const { host, editor, frameHost } = setup({ doc: 'abc\ndef', inputAnchor: 'host' });
+    editor.dispatch({ selection: { anchor: 5 } }); frameHost.step();
+    const textarea = host.querySelector('textarea')!;
+    expect(textarea.style.position).toBe('absolute'); expect(textarea.style.left).toBe('56px'); expect(textarea.style.top).toBe('18px');
+    editor.destroy();
+  });
+});

@@ -41,13 +41,14 @@ export class AccessibilityBridge {
   private projected = { start: 0, end: 0, direction: 'none' as string };
   private dirty = false;
   private positionDirty = true;
-  constructor(private surface: EditorCore, container: HTMLElement, label = 'Code editor') {
+  /** `caretBox` positions the textarea inside its (positioned) host instead of the viewport; required under transformed ancestors. */
+  constructor(private surface: EditorCore, container: HTMLElement, label = 'Code editor', private caretBox?: () => { left: number; top: number; height: number } | null) {
     this.textarea = document.createElement('textarea');
     this.textarea.setAttribute('aria-label', label);
     this.textarea.setAttribute('aria-multiline', 'true');
     this.textarea.setAttribute('autocapitalize', 'off'); this.textarea.spellcheck = false;
     this.textarea.wrap = 'off'; this.textarea.autocomplete = 'off';
-    Object.assign(this.textarea.style, { position: 'fixed', opacity: '0', color: 'transparent',
+    Object.assign(this.textarea.style, { position: caretBox ? 'absolute' : 'fixed', opacity: '0', color: 'transparent',
       background: 'transparent', caretColor: 'transparent', width: '1px', height: '20px',
       padding: '0', border: '0', resize: 'none', overflow: 'hidden' });
     this.status = document.createElement('div'); this.status.setAttribute('role', 'status');
@@ -94,6 +95,12 @@ export class AccessibilityBridge {
     this.markDirty(); this.flush({ position: true });
   }
   position(): void {
+    if (this.caretBox) {
+      const box = this.caretBox(); if (!box) return;
+      this.textarea.style.left = `${box.left}px`; this.textarea.style.top = `${box.top}px`;
+      this.textarea.style.height = `${Math.max(1, box.height)}px`;
+      return;
+    }
     const rect = this.surface.coordsAtPos(this.surface.state.selection.main.head);
     if (!rect) return;
     const view = window.visualViewport;

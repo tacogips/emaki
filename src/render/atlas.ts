@@ -48,7 +48,9 @@ export class GlyphAtlas {
     this.textureReservation = textureReservation;
     this.canvasReservation = canvasReservation;
     this.canvas = createCanvas(); this.canvas.width = this.width; this.canvas.height = 1;
-    const context = this.canvas.getContext('2d');
+    // Every new cell is uploaded from this canvas. A CPU-backed canvas uploads from memory; a GPU-backed one
+    // forces a readback per cell, which stalls for tens of milliseconds when many cells are new at once.
+    const context = this.canvas.getContext('2d', { willReadFrequently: true });
     if (!context) { textureReservation.release(); canvasReservation.release(); throw new Error('Font rasterizer unavailable'); }
     this.context = context;
     const texture = gl.createTexture();
@@ -91,7 +93,7 @@ export class GlyphAtlas {
     const width = Math.max(1, Math.ceil(request.width * dpr) + pad * 2);
     const height = Math.max(1, Math.ceil(font.lineHeight * dpr));
     const exact = text.length <= 256 ? `:${text}` : '';
-    const key = `${request.kind}|${font.font}|${font.fallback ?? ''}|${font.generation ?? 0}|${dpr}|${text.length}:${hashText(text)}${exact}|${request.piece?.from ?? 0}|${request.piece?.to ?? text.length}|${request.chunkX ?? 0}|w${width}|p${phase}|a${request.opacity ?? 1}`;
+    const key = `${request.kind}|${font.font}|${font.fallback ?? ''}|${font.generation ?? 0}|${font.lineHeight}|${font.baseline}|${dpr}|${text.length}:${hashText(text)}${exact}|${request.piece?.from ?? 0}|${request.piece?.to ?? text.length}|${request.chunkX ?? 0}|w${width}|p${phase}|a${request.opacity ?? 1}`;
     const hit = this.cells.get(key);
     if (hit) { this.stats.hits++; return hit.cell; }
     const bytes = width * height * 4;

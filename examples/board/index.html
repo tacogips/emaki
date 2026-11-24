@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><title>Board</title><link rel="stylesheet" href="../shared/demo.css"><style>
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
+#board { position: fixed; inset: 0; }
+#toolbar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 10; display: flex; align-items: center; gap: 4px; padding: 6px;
+  background: rgba(24, 32, 44, 0.92); border: 1px solid #2b3646; border-radius: 12px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45); }
+#toolbar button { min-width: 36px; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; background: transparent; color: var(--emaki-text); font: 13px system-ui, sans-serif; cursor: pointer; }
+#toolbar button:hover { background: rgba(113, 180, 255, 0.16); }
+#toolbar button:focus-visible { outline: 2px solid var(--emaki-accent); outline-offset: 1px; }
+#toolbar .sep { width: 1px; height: 20px; background: #2b3646; margin: 0 4px; }
+#zoom { min-width: 56px; font-variant-numeric: tabular-nums; }
+#hint { position: fixed; left: 16px; top: 12px; z-index: 10; margin: 0; color: var(--emaki-muted); font: 12px/1.5 system-ui, sans-serif; pointer-events: none; }
+@media (max-width: 600px) { #hint { display: none; } }
+</style></head><body>
+<div id="board" aria-label="Note board"></div>
+<p id="hint">Drag the background or swipe to pan · scroll to pan · pinch or Ctrl/Cmd+scroll to zoom<br>Drag a header to move a note · drag its corner to resize · double-click the background for a new note</p>
+<div id="toolbar" role="toolbar" aria-label="Board controls">
+  <button id="add-editor" type="button">+ Editor</button>
+  <button id="add-viewer" type="button">+ Viewer</button>
+  <span class="sep"></span>
+  <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+  <button id="zoom" type="button" aria-label="Reset zoom">100%</button>
+  <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+  <span class="sep"></span>
+  <button id="fit" type="button">Fit</button>
+</div>
+<script type="module" src="./main.ts"></script></body></html>
