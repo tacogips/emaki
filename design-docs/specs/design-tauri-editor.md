@@ -2,6 +2,8 @@
 
 **Status.** Accepted for implementation.
 
+**See also.** `design-wails-editor.md` describes the Wails/Go counterpart. Its §11 records the core-independence audit, and its §12 lists the boundary-test rules. Rule B4 also limits `examples/tauri-editor/src` to public emaki entry points plus `@tauri-apps/api`. This example is otherwise unchanged.
+
 **Scope.** A new self-contained subproject at `examples/tauri-editor/`, plus minimal root wiring: the README, the root `tsconfig.json`, the root `vite.config.ts` and `.gitignore`. emaki library sources (`src/`) and the root `package.json`/`package-lock.json` do not change. vactr and chilla are not modified. `chilla/src-tauri` is a read-only reference for Tauri 2 conventions.
 
 ## 1. Baseline (HEAD 1d1ac81)

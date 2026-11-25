@@ -1,0 +1,271 @@
+{
+  "taskId": "wails-editor-20261125",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "main",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "4ce559bff5d76f6715e08d807394bc7851979777",
+  "designDocPaths": [
+    "design-docs/specs/design-wails-editor.md",
+    "design-docs/user-qa/wails-editor-qa.md",
+    "design-docs/specs/design-tauri-editor.md"
+  ],
+  "overviewPlanPath": "impl-plans/active/wails-editor-00-overview.md",
+  "evidenceRoot": "tmp/wails-editor-20261125",
+  "gitPolicy": "No push. Plan workers make no branches, worktrees, stashes or commits. Workflow finalization makes one local commit. Never commit node_modules, dist, examples/wails-editor/build, examples/wails-editor/wailsjs or examples/wails-editor/package.json.md5. Ignore origin/main.",
+  "serialReconciliation": {
+    "gate": "After all plans join, reconcile serially re-runs every gate, with logs under tmp/wails-editor-20261125/reconcile. Drift recorded by a worker is repaired here, one file at a time.",
+    "gateExpectations": {
+      "V1": "Root npm run check && npm test && npm run build exits 0; total tests >= the p02 V0 baseline (intake 1906) plus the new boundary cases, with 0 failed; ls dist shows no wails-editor or tauri-editor.",
+      "V1b": "The command -v part prints nothing for go, cargo, wails and rustc; the Node-only PATH run exits 0."
+    },
+    "commands": [
+      "npm run check && npm test && npm run build",
+      "env PATH=\"$(dirname \"$(command -v node)\"):/usr/bin:/bin\" sh -c 'command -v go cargo wails rustc; npm run check && npm test && npm run build'",
+      "cd examples/wails-editor && npm run check && npm run build && npm run smoke",
+      "cd examples/wails-editor && mise x go@1.27.3 -- go vet ./... && mise x go@1.27.3 -- go test -count=1 ./...",
+      "cd examples/tauri-editor && npm run check && npm run build && npm run smoke",
+      "git diff 4ce559b --stat -- src package.json package-lock.json vite.config.ts vitest.config.ts scripts .gitignore examples/tauri-editor",
+      "git status --porcelain --ignored examples/wails-editor"
+    ]
+  },
+  "reviewContext": {
+    "issueReference": "none (local workflowInput request; workflow execution opus-terra-design-and-implement-review-loop-session-919); design accepted at revision 3 (comm-021644)",
+    "userProblem": "Add a native desktop example of emaki built with Wails v2 and a Go backend (examples/wails-editor), equivalent to examples/tauri-editor, and guarantee by audit and test that emaki core is independent of Rust, Go, Tauri and Wails.",
+    "requiredOutcomes": [
+      "examples/wails-editor has a Go backend and a frontend that uses only public emaki APIs, with the Tauri feature set: new/open/save/save-as via native dialogs, a CLI path, language detection, a vim toggle with persistence, keymap load/validate/persist/reset and a status bar.",
+      "go vet and go test pass, covering the file, keymap and path logic (G1-G12).",
+      "npm check/build/smoke pass with mocked Go bindings.",
+      "A native macOS binary builds, or the exact blocker is reported with evidence.",
+      "The design doc audit plus test/boundary.test.ts B1-B5 guard core independence.",
+      "The README Wails section and core-independence statement.",
+      "Root check/test/build pass with no regression from the baseline (1906); tauri-editor check/build/smoke still pass."
+    ],
+    "nonGoals": [
+      "Wails v3; @wailsio/runtime; generated wailsjs imports.",
+      "Refactoring tauri-editor or creating examples/shared.",
+      "CSP, installers, signing, atomic writes, CRLF preservation, non-UTF-8 files.",
+      "Any change to src/, the root package.json/package-lock.json, vite.config.ts, vitest.config.ts, scripts/ or the root .gitignore."
+    ],
+    "constraints": [
+      "Work on local main at 4ce559b; do not push or merge.",
+      "Run Go only as mise x go@1.27.3 -- go; the Wails CLI is installed by go install and invoked by path; no global config changes.",
+      "npm only.",
+      "All Go code and Wails config live under examples/wails-editor."
+    ],
+    "designDecisionsAndRationale": [
+      {"decision": "Wails v2 latest stable, pinned in go.mod.", "rationale": "Stable; no npm runtime package (design D1)."},
+      {"decision": "No shared module; a thin src/backend.ts adapter.", "rationale": "Avoids root coupling and a tauri regression (D2)."},
+      {"decision": "The close guard is Go OnBeforeClose fed by epoch/seq-ordered SetDirty; Quit() bypass.", "rationale": "No vetoable frontend close event; Wails runs each bound call on its own goroutine (D4, WAILS-DESIGN-01)."},
+      {"decision": "Exact path spelling, never lexically cleaned.", "rationale": "Symlink-correct CLI open and save (D9, WAILS-DESIGN-02)."},
+      {"decision": "B2 exemptions are limited to the tsconfig exclude array and the full vite server.watch literal.", "rationale": "No false negatives for root scripts or relocated literals (D8, WAILS-DESIGN-03)."},
+      {"decision": "The mock epoch is kept in sessionStorage.", "rationale": "Models Go outliving a webview reload (D10, WAILS-DESIGN-04)."},
+      {"decision": "Asset embed under the production tag only.", "rationale": "go vet/test need no dist (D6)."},
+      {"decision": "V0 baseline is measured by p02 before any file creation.", "rationale": "Once the subproject src exists, the existing boundary walk would fail until p03 lands."},
+      {"decision": "p06 runs wails build -s -skipbindings after npm run build.", "rationale": "Avoids a concurrent npm install while p04 smoke runs, and avoids generating wailsjs."}
+    ],
+    "intentionalTradeoffs": [
+      "A native GUI launch is not observed; the build artifact is the native evidence (user-QA #5).",
+      "Frontend code is duplicated from tauri-editor rather than shared (D2).",
+      "Exact-spelling path matching rejects equivalent spellings the frontend never received from Go."
+    ],
+    "supportedEdgeCases": [
+      "Reordered SetDirty delivery and stale epochs (G11).",
+      "Symlink-then-.. CLI paths (G12).",
+      "Edits during a pending write stay dirty; a write error preserves state; Save As cancel changes nothing.",
+      "Missing file / invalid UTF-8 / ungranted path errors.",
+      "Unknown extension falls back to plaintext."
+    ],
+    "outOfScopeEdgeCases": [
+      "A close requested before the newest SetDirty reaches Go (at most one IPC round trip).",
+      "CRLF preservation, non-UTF-8, very large files, atomic writes."
+    ],
+    "sourcePaths": [
+      "design-docs/specs/design-wails-editor.md",
+      "design-docs/user-qa/wails-editor-qa.md",
+      "impl-plans/active/wails-editor-00-overview.md",
+      "impl-plans/active/wails-p01-go-backend.md",
+      "impl-plans/active/wails-p02-frontend.md",
+      "impl-plans/active/wails-p03-boundary.md",
+      "impl-plans/active/wails-p04-smoke.md",
+      "impl-plans/active/wails-p05-readme.md",
+      "impl-plans/active/wails-p06-native-build.md"
+    ],
+    "residualRisks": [
+      "Network, cgo or Xcode CLT may block the Wails CLI install or the native build; p06 then reports a blocker with evidence.",
+      "Wails v2 with go@1.27.3 compatibility is unverified until p01.",
+      "Native localStorage persistence and WindowSetTitle are verified only in the mock."
+    ]
+  },
+  "plans": [
+    {
+      "planId": "wails-p01-go-backend",
+      "planPath": "impl-plans/active/wails-p01-go-backend.md",
+      "dependsOn": [],
+      "writePaths": [
+        "examples/wails-editor/go.mod",
+        "examples/wails-editor/go.sum",
+        "examples/wails-editor/main.go",
+        "examples/wails-editor/app.go",
+        "examples/wails-editor/fileio.go",
+        "examples/wails-editor/dialogs.go",
+        "examples/wails-editor/assets_production.go",
+        "examples/wails-editor/assets_dev.go",
+        "examples/wails-editor/fileio_test.go",
+        "examples/wails-editor/app_test.go",
+        "examples/wails-editor/wails.json",
+        "examples/wails-editor/.gitignore",
+        "tmp/wails-editor-20261125/wails-p01-go-backend",
+        "impl-plans/progress/wails-p01-go-backend.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/wails-editor-20261125/wails-p01-go-backend"],
+      "acceptanceCriteria": [
+        "The C1 methods have exact signatures; the error prefixes match Rust.",
+        "No filepath.Abs/Clean/Join on user paths; G1-G12 pass.",
+        "go.mod pins wails/v2 and has 'ignore ./node_modules'; go.sum exists.",
+        "wails.json matches C2; .gitignore lists build/, wailsjs/ and package.json.md5."
+      ],
+      "verification": [
+        "cd examples/wails-editor && mise x go@1.27.3 -- gofmt -l . && mise x go@1.27.3 -- go vet ./... && mise x go@1.27.3 -- go test -count=1 -v ./..."
+      ]
+    },
+    {
+      "planId": "wails-p02-frontend",
+      "planPath": "impl-plans/active/wails-p02-frontend.md",
+      "dependsOn": [],
+      "writePaths": [
+        "examples/wails-editor/package.json",
+        "examples/wails-editor/package-lock.json",
+        "examples/wails-editor/tsconfig.json",
+        "examples/wails-editor/vite.config.ts",
+        "examples/wails-editor/index.html",
+        "examples/wails-editor/style.css",
+        "examples/wails-editor/src/env.d.ts",
+        "examples/wails-editor/src/backend.ts",
+        "examples/wails-editor/src/main.ts",
+        "examples/wails-editor/src/mock-bindings.ts",
+        "examples/wails-editor/node_modules",
+        "examples/wails-editor/dist",
+        "tmp/wails-editor-20261125/wails-p02-frontend",
+        "impl-plans/progress/wails-p02-frontend.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [
+        "examples/wails-editor/node_modules",
+        "examples/wails-editor/dist",
+        "tmp/wails-editor-20261125/wails-p02-frontend"
+      ],
+      "acceptanceCriteria": [
+        "The V0 root npm test baseline is recorded before any file is created.",
+        "npm install, check and build exit 0; dist has no __wailsEditorMock or mock.dirtyEpoch.",
+        "Only backend.ts (and the mock) touch window.go/runtime; imports are limited to emaki, emaki/vim, emaki/languages and ./ modules.",
+        "Dirty sync uses startDirtySession plus a monotonic seq; the C4 ids, C5 mock and C6 keys are present."
+      ],
+      "verification": [
+        "npm test",
+        "cd examples/wails-editor && npm install && npm run check && npm run build && ! grep -rE '__wailsEditorMock|mock\\.dirtyEpoch' dist"
+      ]
+    },
+    {
+      "planId": "wails-p03-boundary",
+      "planPath": "impl-plans/active/wails-p03-boundary.md",
+      "dependsOn": ["wails-p02-frontend"],
+      "writePaths": [
+        "tsconfig.json",
+        "test/boundary.test.ts",
+        "node_modules/.vite",
+        "tmp/wails-editor-20261125/wails-p03-boundary",
+        "impl-plans/progress/wails-p03-boundary.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["node_modules/.vite", "tmp/wails-editor-20261125/wails-p03-boundary"],
+      "acceptanceCriteria": [
+        "tsconfig exclude has exactly the three entries.",
+        "The B1-B5 functions and cases pass in the targeted vitest run, including the relocation and root-script false-negative cases; existing tests are unchanged apart from the wails-editor skip.",
+        "npx tsc --noEmit exits 0; the protected-path diff is empty. V1, V1b and the V0 count comparison are serialReconciliation responsibilities, not p03 acceptance."
+      ],
+      "verification": [
+        "npx vitest run test/boundary.test.ts",
+        "npx tsc --noEmit",
+        "git diff --stat -- src package.json package-lock.json vite.config.ts vitest.config.ts scripts .gitignore"
+      ]
+    },
+    {
+      "planId": "wails-p04-smoke",
+      "planPath": "impl-plans/active/wails-p04-smoke.md",
+      "dependsOn": ["wails-p02-frontend"],
+      "writePaths": [
+        "examples/wails-editor/scripts/smoke.mjs",
+        "examples/wails-editor/node_modules/.vite",
+        "tmp/wails-editor-20261125/wails-p04-smoke",
+        "impl-plans/progress/wails-p04-smoke.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["examples/wails-editor/node_modules/.vite", "tmp/wails-editor-20261125/wails-p04-smoke"],
+      "acceptanceCriteria": [
+        "npm run smoke exits 0 with failed=0, covering every ported tauri check plus close-guard dirty sync, reload epoch and titles mirror.",
+        "The script owns and closes its server and browser."
+      ],
+      "verification": ["cd examples/wails-editor && node --check scripts/smoke.mjs && npm run smoke"]
+    },
+    {
+      "planId": "wails-p05-readme",
+      "planPath": "impl-plans/active/wails-p05-readme.md",
+      "dependsOn": ["wails-p01-go-backend"],
+      "writePaths": [
+        "README.md",
+        "tmp/wails-editor-20261125/wails-p05-readme",
+        "impl-plans/progress/wails-p05-readme.md"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/wails-editor-20261125/wails-p05-readme"],
+      "acceptanceCriteria": [
+        "'## Wails standalone editor' comes right after the Tauri section and before License, with items 1-8.",
+        "The Wails version matches go.mod; no other section changed."
+      ],
+      "verification": ["grep -n '^## ' README.md && grep -n 'boundary.test.ts' README.md && git diff --stat -- README.md"]
+    },
+    {
+      "planId": "wails-p06-native-build",
+      "planPath": "impl-plans/active/wails-p06-native-build.md",
+      "dependsOn": ["wails-p01-go-backend", "wails-p02-frontend"],
+      "writePaths": [
+        "examples/wails-editor/build",
+        "examples/wails-editor/dist",
+        "examples/wails-editor/wailsjs",
+        "examples/wails-editor/package.json.md5",
+        "tmp/wails-editor-20261125/wails-p06-native-build",
+        "impl-plans/progress/wails-p06-native-build.toolchain.json",
+        "impl-plans/progress/wails-p06-native-build.md"
+      ],
+      "sharedPaths": [
+        "examples/wails-editor/wails.json",
+        "examples/wails-editor/go.mod",
+        "examples/wails-editor/go.sum"
+      ],
+      "sharedPathNotes": [
+        {"path": "examples/wails-editor/wails.json", "intendedEdit": "No change expected. If the Wails CLI rewrites it, record the before and after sha256 and the diff, and restore p01's content byte-for-byte."},
+        {"path": "examples/wails-editor/go.mod", "intendedEdit": "No change expected; never change the wails/v2 version."},
+        {"path": "examples/wails-editor/go.sum", "intendedEdit": "Change only if the production-tag build reports a missing go.sum entry, and then only through mise x go@1.27.3 -- go mod download <module>, with before and after sha256 recorded."}
+      ],
+      "artifactRoots": [
+        "examples/wails-editor/build",
+        "examples/wails-editor/dist",
+        "examples/wails-editor/wailsjs",
+        "examples/wails-editor/package.json.md5",
+        "tmp/wails-editor-20261125/wails-p06-native-build"
+      ],
+      "acceptanceCriteria": [
+        "The Wails CLI is installed at the go.mod version via mise x go@1.27.3 -- go install and invoked by path.",
+        "wails build -s -skipbindings (or the go build -tags desktop,production fallback) exits 0 and the binary is Mach-O, or a blocker is recorded with full evidence.",
+        "impl-plans/progress/wails-p06-native-build.toolchain.json (a tracked, non-artifact writePath) is complete: Go/Wails versions, CLI path, every step's command, exit status and tmp log path, binary path and sha256, primary or fallback path, and guiLaunch 'not observed'. The ignore/tracking expectations (V7) hold."
+      ],
+      "verification": [
+        "cd examples/wails-editor && npm run build && mise x go@1.27.3 -- \"$(mise x go@1.27.3 -- go env GOPATH)/bin/wails\" build -s -skipbindings",
+        "cd examples/wails-editor && CGO_ENABLED=1 mise x go@1.27.3 -- go build -tags desktop,production -ldflags \"-w -s\" -o build/bin/emaki-wails-editor . (fallback only)",
+        "git status --porcelain --ignored examples/wails-editor"
+      ]
+    }
+  ]
+}
