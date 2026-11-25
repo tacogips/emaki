@@ -161,6 +161,7 @@ export function rebuildTextSegments(this: TextPassContext, styles: readonly Toke
       const previousNumber = this.lineNumbersByRuns.get(identity);
       this.lineNumbersByRuns.set(identity, line.number);
       const chunks = this.layout.geometrySegments(line).filter(chunk => {
+        if (this.layout.rich) return true;
         const first = chunk.runs[0], last = chunk.runs[chunk.runs.length - 1];
         const from = first?.x ?? 0, to = last ? last.x + last.width : 0;
         return to >= Math.max(0, this.view.scrollLeft - this.view.width) && from <= this.view.scrollLeft + this.view.width * 2;
@@ -219,7 +220,7 @@ export function rebuildTextSegments(this: TextPassContext, styles: readonly Toke
           const from = chunk.runs[0]?.from ?? line.from, last = chunk.runs[chunk.runs.length - 1];
           const to = last?.to ?? line.to;
           const chunkStyles = styles.filter(style => style.from < to && style.to > from);
-          for (const run of chunk.runs) this.drawRun(run, (this.view.gutter ?? 48) + run.x, 0, chunkStyles, undefined, false, decorations);
+          for (const run of chunk.runs) this.drawRun(run, (this.view.gutter ?? 48) + (line.rows?.[run.row ?? 0]?.x ?? 0) + run.x, 0, chunkStyles, undefined, false, decorations);
           this.view.width = oldWidth;
           const built = this.segments.set(textKey, this.collecting, 0);
           this.collecting = null;
@@ -290,6 +291,8 @@ export function rebuildTextSegments(this: TextPassContext, styles: readonly Toke
     if (!this.pendingText) this.textLayerDirty = false;
   }
 export function drawRun(this: TextPassContext, run: ShapedRun, x: number, y: number, styles: readonly TokenSpan[], color?: string, gutter = false, decorations: readonly TextDecoration[] = []): void {
+    if (run.element) return;
+    y += run.y ?? 0;
     const atlas = this.atlas!; const pad = Math.ceil(2 * this.scale); const step = (atlas.maxCellWidth - 2 * pad) / this.scale;
     const left = gutter ? 0 : this.view.gutter ?? 48; const right = gutter ? this.view.gutter ?? 48 : this.view.width;
     if (!this.layout.isRunLine(run)) {
@@ -300,9 +303,9 @@ export function drawRun(this: TextPassContext, run: ShapedRun, x: number, y: num
         const style = styles.find(a => a.from < to && a.to > from);
         const tint = color ?? (style ? rgbaCss(this.palette.token[style.tag] ?? this.palette.text) : rgbaCss(this.palette.text));
         const emoji = /\p{Extended_Pictographic}/u.test(cluster.text);
-        const resolvedTint = tintAt(parseCssColor(tint), decorations, from, to);
+        const resolvedTint = tintAt(run.style?.color ?? parseCssColor(tint), decorations, from, to);
         const { devicePixel, phase } = glyphPhase(glyphX, this.scale);
-        const font = run.variant && run.variant !== 'normal' ? { ...this.layout.font, font: `${run.variant} ${this.layout.font.font}` } : this.layout.font;
+        const font = run.font ? { ...this.layout.font, font: run.font, lineHeight: run.box!, baseline: run.baseline! } : run.variant && run.variant !== 'normal' ? { ...this.layout.font, font: `${run.variant} ${this.layout.font.font}` } : this.layout.font;
         const cell = atlas.cell({ kind: emoji ? 'color' : 'mask', text: cluster.text, font, dpr: this.scale, width: cluster.width, phase, ...(emoji ? { opacity: resolvedTint[3] } : {}) });
         if (!cell) {
           if (!this.pendingText) this.pendingStartLine = (this.currentLineIndex + 1) % Math.max(1, this.visibleLines.length);
@@ -341,12 +344,12 @@ export function drawRun(this: TextPassContext, run: ShapedRun, x: number, y: num
         const width = Math.min(step, segmentTo - offset, visibleTo - offset);
         if (width <= 0) break;
         const { devicePixel, phase } = glyphPhase(x + offset, this.scale);
-        const font = run.variant && run.variant !== 'normal' ? { ...this.layout.font, font: `${run.variant} ${this.layout.font.font}` } : this.layout.font;
+        const font = run.font ? { ...this.layout.font, font: run.font, lineHeight: run.box!, baseline: run.baseline! } : run.variant && run.variant !== 'normal' ? { ...this.layout.font, font: `${run.variant} ${this.layout.font.font}` } : this.layout.font;
         const cell = atlas.cell({ kind: 'run', text: run.text, run, piece: { from: offset, to: offset + width }, chunkX: offset, font, dpr: this.scale, width, phase });
         if (!cell) { if (!this.pendingText) this.pendingStartLine = (this.currentLineIndex + 1) % Math.max(1, this.visibleLines.length); this.pendingText = true; this.currentSegmentPending = true; offset += width; continue; }
         const flags = (gutter ? 0 : CLIP_GUTTER) | SNAP_GLYPH;
         const quad = glyphQuad(devicePixel, this.scale, cell);
-        this.quad({ left: quad.left, right: quad.left + quad.width, top: y, bottom: y + quad.height }, tintAt(parseCssColor(tint), decorations, at, at + 1), atlas.texture,
+        this.quad({ left: quad.left, right: quad.left + quad.width, top: y, bottom: y + quad.height }, tintAt(run.style?.color ?? parseCssColor(tint), decorations, at, at + 1), atlas.texture,
           [cell.u0, cell.v0, cell.u1, cell.v1], flags);
         offset += width;
       }

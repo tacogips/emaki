@@ -1,3 +1,4 @@
+import { EditorSelection } from '@codemirror/state';
 import type { Rect } from '../types';
 import { markDragGesture } from './drag-gesture';
 import type { EditorCore } from '../core/editor-core';
@@ -12,10 +13,11 @@ export interface PointerOptions {
   /** Return a gesture only after checking the current semantic numeric site. */
   numericDrag?: (event: PointerEvent, position: number) => NumericGesture | null;
   composing?: () => boolean;
+  intercept?(type: 'pointerdown' | 'dblclick' | 'contextmenu', event: MouseEvent, hit: { pos: number | null; side: -1 | 1 }): boolean;
 }
 interface Gesture {
   id: number; touch: boolean; startX: number; startY: number; x: number; y: number;
-  position: number; anchor: number; selecting: boolean; scrolling: boolean;
+  position: number; side: -1 | 1; anchor: number; selecting: boolean; scrolling: boolean;
   numeric?: NumericGesture; handle?: 'anchor' | 'head';
 }
 /** GPU selection geometry; native touch pan remains available until a long press/handle drag. */
@@ -28,6 +30,10 @@ export class PointerController {
   private listeners: (() => void)[] = [];
   constructor(private surface: EditorCore, private element: HTMLElement, private options: PointerOptions = {}) {
     this.listen(element, 'pointerdown', (event) => this.down(event as PointerEvent));
+    for (const type of ['dblclick', 'contextmenu'] as const) this.listen(element, type, event => {
+      const mouse = event as MouseEvent, hit = this.surface.hitAt({ x: mouse.clientX, y: mouse.clientY });
+      if (this.options.intercept?.(type, mouse, hit ?? { pos: null, side: 1 })) event.preventDefault();
+    });
     this.listen(element, 'pointermove', (event) => this.move(event as PointerEvent));
     this.listen(element, 'pointerup', (event) => this.up(event as PointerEvent));
     this.listen(element, 'pointercancel', () => this.cancel());
@@ -58,12 +64,14 @@ export class PointerController {
   private capture(id: number): void { try { this.element.setPointerCapture(id); } catch { /* unavailable after platform cancellation */ } }
   private down(event: PointerEvent): void {
     if (event.button !== 0 || event.isPrimary === false || this.surface.compositionRange || this.options.composing?.()) return;
+    const hit = this.surface.hitAt({ x: event.clientX, y: event.clientY });
+    if (this.options.intercept?.('pointerdown', event, hit ?? { pos: null, side: 1 })) { event.preventDefault(); return; }
+    if (!hit) return;
     this.cancel();
-    const position = this.surface.posAtCoords({ x: event.clientX, y: event.clientY });
-    if (position == null) return;
+    const { pos: position, side } = hit;
     const touch = event.pointerType === 'touch', s = this.surface.state.selection.main;
     const g: Gesture = { id: event.pointerId, touch, startX: event.clientX, startY: event.clientY, x: event.clientX, y: event.clientY,
-      position, anchor: event.shiftKey ? s.anchor : position, selecting: !touch, scrolling: false };
+      position, side, anchor: event.shiftKey ? s.anchor : position, selecting: !touch, scrolling: false };
     this.gesture = g;
     let clicks = 1;
     if (event.pointerType === 'mouse') {
@@ -96,7 +104,7 @@ export class PointerController {
     } else if (clicks === 2) {
       const range = wordRangeAt(this.surface.state.doc, position);
       this.surface.dispatch({ selection: { anchor: range.from, head: range.to } }); g.anchor = range.from;
-    } else this.surface.dispatch({ selection: { anchor: g.anchor, head: position } });
+    } else this.surface.dispatch({ selection: EditorSelection.create([event.shiftKey ? EditorSelection.range(g.anchor, position) : EditorSelection.cursor(position, side)]) });
   }
   private move(event: PointerEvent): void {
     const g = this.gesture; if (!g || g.id !== event.pointerId) return;
@@ -109,8 +117,9 @@ export class PointerController {
     event.preventDefault(); this.select(g); this.autoscroll();
   }
   private select(g: Gesture): void {
-    const pos = this.surface.posAtCoords({ x: g.x, y: g.y }); if (pos == null) return;
-    const head = boundaryAt(this.surface.state.doc, pos);
+    const hit = this.surface.hitAt({ x: g.x, y: g.y }); if (!hit) return;
+    const doc = this.surface.state.doc, line = doc.lineAt(hit.pos);
+    const head = boundaryAt(doc, hit.pos, -1, this.surface.elementEdges(line.from, line.to));
     const s = this.surface.state.selection.main;
     this.surface.dispatch({ selection: g.handle === 'anchor' ? { anchor: head, head: s.head }
       : { anchor: g.handle === 'head' ? s.anchor : g.anchor, head } });
@@ -133,7 +142,7 @@ export class PointerController {
   private up(event: PointerEvent): void {
     const g = this.gesture; if (!g || g.id !== event.pointerId) return;
     if (g.touch && !g.selecting && !g.scrolling) {
-      this.surface.dispatch({ selection: { anchor: g.position } }); this.options.focus?.();
+      this.surface.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(g.position, g.side)]) }); this.options.focus?.();
     }
     this.release(false);
   }

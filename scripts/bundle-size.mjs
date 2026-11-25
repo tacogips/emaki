@@ -31,6 +31,7 @@ const entries = {
   './diff': 'src/diff/index.ts',
 };
 if (selection === 'all') {
+  entries['./rich'] = 'src/rich/index.ts';
   entries['./vim'] = 'src/vim/index.ts';
   entries['./board'] = 'src/board/index.ts';
   entries['./languages'] = 'src/language/registry.ts';

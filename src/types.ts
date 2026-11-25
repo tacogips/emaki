@@ -1,4 +1,5 @@
 import type { ChangeSet, EditorState } from '@codemirror/state';
+import type { Extension, Text, Transaction, TransactionSpec } from '@codemirror/state';
 import type { Palette } from './render/palette';
 
 export type Rgba = [number, number, number, number];
@@ -47,5 +48,38 @@ export interface PluginHost {
   coordsAtPos(pos: number): Rect | null; lineTop(line: number): number;
   readonly viewport: PluginViewport; readonly theme: { palette: Palette; tokens: Readonly<Record<string, Rgba>> };
   reportError(error: unknown): void;
+  command(id: string, run: CommandHandler): () => void; runCommand(id: string, args?: unknown): boolean;
+  keymap(bindings: readonly KeyBindingSpec[], precedence?: 'highest' | 'default'): () => void;
+  on<K extends keyof EditorEventMap>(type: K, listener: (event: EditorEventMap[K]) => boolean | void): () => void;
+  renderLayer(spec: RenderLayerSpec): () => void; lineHeight(line: number): number;
 }
 export interface EmakiPlugin { name: string; attach(host: PluginHost): PluginInstance | void }
+
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
+export interface RichInlineStyle { fontFamily?: string; fontSize?: number; fontWeight?: number | 'normal' | 'bold'; fontStyle?: 'normal' | 'italic'; color?: Rgba; highlight?: Rgba; underline?: { color?: Rgba }; strike?: { color?: Rgba }; baselineShift?: number }
+export interface RichBlockLayout { text?: RichInlineStyle; align?: 'left' | 'center' | 'right' | 'justify'; indent?: number; spaceBefore?: number; spaceAfter?: number; lineSpacing?: number; background?: Rgba }
+export interface RichStyleSpan { from: number; to: number; style: RichInlineStyle }
+export interface RichElementInput { id: number; type: string; pos: number; display: 'inline' | 'block'; measure(maxWidth: number): { width: number; height: number; ascent: number } }
+export interface RichLineInput { block: RichBlockLayout | null; spans: readonly RichStyleSpan[]; elements: readonly RichElementInput[] }
+export interface RichMarker { line: number; text: string; style?: RichInlineStyle }
+export interface RichElementContent { type: string; pos: number; value: JsonValue; content: WidgetContent; interactive: boolean; label?: string }
+export type ElementEdges = (from: number, to: number) => readonly number[];
+export interface LineStyler {
+  line(line: number, doc: Text): RichLineInput; block(line: number, doc: Text): RichBlockLayout | null;
+  markers(fromLine: number, toLine: number, doc: Text): readonly RichMarker[]; elementContent(id: number): RichElementContent | null;
+}
+export interface RichBridge {
+  readonly state: EditorState; dispatch(spec: TransactionSpec): void; onTransaction(cb: (tr: Transaction) => void): () => void;
+  resetHistory(): void; compositionRange(): Range | null; requestFrame(): void; setStyler(styler: LineStyler | null): void;
+  setElementEdges(fn: ElementEdges | null): void; invalidateLines(fromLine: number, toLine: number): void;
+  readOnly<T>(fn: () => T): T; reportError(error: unknown): void;
+}
+export interface RichAttachment { readonly extension: Extension; readonly wrap: boolean | number; attach(bridge: RichBridge): void; flushInvalidations(doc: Text): void; detach(): void }
+export interface CommandContext { readonly state: EditorState; dispatch(spec: TransactionSpec): void; focus(): void }
+export type CommandHandler = (ctx: CommandContext, args?: unknown) => boolean;
+export interface KeyBindingSpec { key: string; command: string; args?: unknown }
+export interface ElementHit { id: number; type: string; pos: number; value: JsonValue; box: { left: number; top: number; width: number; height: number }; x: number; y: number }
+export interface PointerHit { event: MouseEvent; pos: number | null; side: -1 | 1; element?: ElementHit }
+export interface EditorEventMap { pointerdown: PointerHit; dblclick: PointerHit; contextmenu: PointerHit; focus: Record<string, never>; blur: Record<string, never> }
+export interface RenderLayerInfo { width: number; height: number; dpr: number; frameMs: number; scrollTop: number; scrollLeft: number; gutter: number; contentHeight: number; fromLine: number; toLine: number; lineTop(line: number): number; lineHeight(line: number): number }
+export interface RenderLayerSpec { draw(ctx: CanvasRenderingContext2D, info: RenderLayerInfo): boolean | void; version?(): unknown }

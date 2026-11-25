@@ -346,25 +346,51 @@ editor.setScale(zoom);
 
 `scale` and `setScale` tell the editor the CSS scale its ancestors apply to the host (`transform: scale()`); pointer hit testing, reported coordinates and wheel distances follow it, and the viewport stays in unscaled layout pixels. Call `notifyMoved()` when a transform moves the host without a scroll or resize event, so `coordsAtPos` reports the new position. `inputAnchor: 'host'` positions the hidden input element inside the host instead of with fixed positioning, which is required when an ancestor has a transform (the IME candidate window follows this element). `sharedGl` renders through a shared context and glyph atlas: frames are handed to the editor's canvas as bitmaps without a copy where `OffscreenCanvas` supports it, and copied through a 2D canvas otherwise.
 
+## emaki/rich
+
+`emaki/rich` provides opt-in formatting primitives; define formats and editing commands in the host.
+
+```ts
+import { createEditor } from 'emaki';
+import { richText } from 'emaki/rich';
+
+const rich = richText({ wrap: true });
+const editor = createEditor(host, { rich });
+```
+
+`defineInline(type, { style, inclusive? })`, `defineBlock(type, { layout?, marker? })` and `defineElement(type, spec)` register host resolvers and return disposers; duplicate active types throw. `InlineStyle` supports `fontFamily`, `fontSize` (1–400), `fontWeight` (1–1000, `normal` or `bold`), `fontStyle` (`normal` or `italic`), `color`, `highlight`, `underline`, `strike` and `baselineShift` (positive raises text). Colors are RGBA tuples; underline and strike accept an optional color. Inline formats are inclusive by default.
+
+`BlockLayout` supports `text` (an `InlineStyle`), `align` (`left`, `center`, `right`, `justify`), `indent`, `spaceBefore`, `spaceAfter`, `lineSpacing` and `background`. Indent and spacing are 0–4000; line spacing is a multiplier clamped to at least 0.5. A `BlockMarker` has `text` and optional `style`; its resolver receives the line and state. An `ElementSpec` supplies `display` (`inline` or `block`), `measure(value, { maxWidth })`, `content(value)`, optional `interactive` and `label(value)`. Measurements require width > 0 and ≤ 4000, height > 0 and ≤ 10000, and ascent between 0 and height (default height). Interactive content applies to DOM; canvas content uses pointer listeners. Resolvers for styles, layout and measurement should be pure; call `rich.invalidate(from, to)` when external measurements change.
+
+Use `rich.effects.inline`, `rich.effects.element` and `rich.effects.block` in transactions, or `rich.set`, `rich.setElement` and `rich.setBlock` to dispatch changes. Elements occupy U+FFFC placeholders in the document. Format data maps through edits and participates in undo/redo; later edits excluded from history win over historical restoration. `rich.toJSON(state)` serializes formats and `rich.load(json)` restores them and resets history. Unknown types round-trip until registered.
+
+`wrap` defaults to `true` (viewport width); supply a positive pixel width for fixed wrapping or `false` for no wrapping. Content wider than the available width can overflow. Without the `rich` option, the existing plain path remains unchanged and does not create rich styling or variable text heights. An overlay canvas is created only when a render layer is registered. Paging, rich clipboard, tables, stored marks and the toolbar are host responsibilities; clipboard text remains plain.
+
 ## Decorations and precedence
 
 Plugins set marks by owner with ranges and styles: color, background, font weight/style, underline, strike, opacity and glow. Animated marks support only quad-based styles (background, glow, underline, strike and labels), keeping text shaping unchanged. Line formats provide background, color, weight/style, opacity, a left bar and gutter marker/background. Both map through edits.
 
 Within a category later entries win. Text color precedence is default, syntax, line, then mark; font weight/style is default, line, then mark. Line and mark opacity multiply. Background order is editor, line, static mark, selection, animated mark, glow. Overlay order is static underline/strike, composition, cursor, static labels, hop labels, touch handles, animated labels. Gutter order is background, line numbers, markers; the left bar sits at the text edge.
 
+In rich mode, font precedence is base font, block text, inline formats in definition order, then plugin marks. Color precedence is default, syntax, block text, inline formats, plugin line formats, then marks. Backgrounds add block background before plugin line backgrounds and inline highlight before static marks; inline underline/strike precede the existing overlays. Opacity still multiplies.
+
 ## Plugins and widgets
 
-A plugin has `name` and `attach(host)`, returning optional `docChanged`, `viewportChanged`, `frame`, and `destroy` hooks. Hooks run in registration order. A thrown hook is isolated and the plugin is removed with its owners and animated providers. The read-only host supplies `state`, `marks`, `lineFormats`, `animatedMarks`, `widgets`, `requestFrame`, `setActive`, `coordsAtPos`, `lineTop`, `viewport`, `theme`, and `reportError`; it cannot edit the document.
+A plugin has `name` and `attach(host)`, returning optional `docChanged`, `viewportChanged`, `frame`, and `destroy` hooks. Hooks run in registration order. A thrown hook is isolated and the plugin is removed with its owners and animated providers. The host supplies `state`, `marks`, `lineFormats`, `animatedMarks`, `widgets`, `requestFrame`, `setActive`, `coordsAtPos`, `lineTop`, `viewport`, `theme`, and `reportError`; it edits only through commands.
+
+`command(id, handler)` registers a command; the handler receives a synchronous context with `state`, `dispatch` and `focus`. `runCommand(id, args?)` invokes it and returns a boolean; `keymap(bindings, precedence?)` binds keys to command IDs with `highest` or `default` precedence. `on` registers `pointerdown`, `dblclick`, `contextmenu`, `focus` or `blur` listeners. Pointer listeners receive a `PointerHit` with the event, position, side and optional `ElementHit`; its box is in viewport-local CSS pixels after scroll and scale conversion, and x/y are relative to the box. Returning true consumes a pointer event. Interactive DOM content receives native events.
+
+`renderLayer({ draw, version? })` registers a 2D overlay; its draw info includes viewport, scroll and line geometry. The overlay is created lazily and a draw returning true requests animation. `lineHeight(line)` returns text height excluding block widgets. `EditorHandle` also exposes `runCommand` and `lineHeight`. Commands invoked during update, frame, render or resolver read-only phases are rejected and reported; command contexts expire when their handler returns.
 
 Block widgets anchor above or below a line with a chosen height. End-of-line widgets have a width and do not change line height. Content is either DOM (`mount` returns cleanup) or canvas (`draw` returns whether animation should continue). A canvas widget may also supply `version()`; while it animates, it repaints only when that value changes (`Object.is`), so content that updates less often than the display does not repaint every frame. Anchors map through changes; deleted anchors and removed owners unmount. Widgets mount near the viewport and unmount farther away with hysteresis; canvas draws occur only while visible. Interactive widgets receive pointer events; other widgets let editor hit testing pass through. Caret movement skips block space.
 
 ## Composition and diff
 
-`emaki/engine` exposes the core, layout, render, input, view, decoration, plugin and language building blocks for custom hosts. `emaki/diff` exports reusable line and word diff and split-alignment functions. `emaki/languages` exports the registry and lazy loader; `emaki/languages/<id>` exports individual languages.
+`emaki/engine` exposes the core, layout, render, input, view, decoration, plugin and language building blocks for custom hosts. `emaki/rich` exports opt-in format and element primitives. `emaki/diff` exports reusable line and word diff and split-alignment functions. `emaki/languages` exports the registry and lazy loader; `emaki/languages/<id>` exports individual languages.
 
 ## Scripts and metrics
 
-`npm run dev` serves the demo pages; `examples/board` is the note board. `npm run check`, `npm test`, `npm run build`, `npm run perf`, and `npm run e2e` check types, tests, demos, performance and browser behavior respectively.
+`npm run dev` serves the demo pages; `examples/board` is the note board and `examples/rich-text` demonstrates host-defined rich formats and plugins. `npm run check`, `npm test`, `npm run build`, `npm run perf`, and `npm run e2e` check types, tests, demos, performance and browser behavior respectively.
 
 `perf.onPresent` reports frame start/end, work time, revision and whether visible highlighting is complete. `perf.onInput` reports the event `type` (`keydown` or `beforeinput`), event timestamp, capture-to-bubble work, and the revision before and after each event; a keydown and the beforeinput it produces share `revisionBefore`, so their work can be combined. First paint measures `setDoc` to the first complete visible frame. Scroll measures frame work p95; keystroke metrics record raw keydown-to-present and gate input plus frame work and next-frame presentation. Diff latency measures keydown to both sides presenting the revision. Scaling compares the 1k, 10k and 100k fixtures; rAF intervals are informational.
 

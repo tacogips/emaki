@@ -1,5 +1,5 @@
 import { isolateHistory } from '@codemirror/commands';
-import type { Text } from '@codemirror/state';
+import { EditorSelection, type Text } from '@codemirror/state';
 import type { EditorCore } from '../core/editor-core';
 import { boundary } from './accessibility';
 import type { PhaseTimer } from '../render/frame';
@@ -28,17 +28,17 @@ export function wordMove(text: string, position: number, direction: -1 | 1): num
   for (const s of words.segment(text)) if (s.isWordLike && s.index + s.segment.length > position) return s.index + s.segment.length;
   return text.length;
 }
-export function lineBoundary(doc: Text, position: number, bias: -1 | 1): number {
+export function lineBoundary(doc: Text, position: number, bias: -1 | 1, edges?: readonly number[]): number {
   const line = doc.lineAt(Math.max(0, Math.min(doc.length, position)));
   const first = Math.max(1, Math.min(doc.lines, line.number));
   const last = position > line.to ? Math.min(doc.lines, first + 1) : first;
   const from = doc.line(first).from, to = doc.line(last).to;
   const local = doc.sliceString(from, to);
-  return from + boundary(local, position - from, bias);
+  return from + boundary(local, position - from, bias, edges?.map(edge => edge - from));
 }
-export function boundaryAt(doc: Text, position: number, bias: -1 | 1 = -1): number {
+export function boundaryAt(doc: Text, position: number, bias: -1 | 1 = -1, edges?: readonly number[]): number {
   const line = doc.lineAt(Math.max(0, Math.min(doc.length, Math.floor(position))));
-  return line.from + boundary(line.text, Math.max(0, Math.min(line.length, position - line.from)), bias);
+  return line.from + boundary(line.text, Math.max(0, Math.min(line.length, position - line.from)), bias, edges?.map(edge => edge - line.from));
 }
 function wordMoveAt(doc: Text, position: number, direction: -1 | 1): number {
   const line = doc.lineAt(Math.max(0, Math.min(doc.length, position))), local = position - line.from;
@@ -109,9 +109,16 @@ export class KeyboardController {
       } else if (left || right) {
         position = event.metaKey ? (left ? this.surface.state.doc.lineAt(position).from : this.surface.state.doc.lineAt(position).to)
           : event.ctrlKey || event.altKey ? wordMoveAt(doc, position, left ? -1 : 1)
-          : lineBoundary(doc, position + (left ? -1 : 1), left ? -1 : 1);
+          : lineBoundary(doc, position + (left ? -1 : 1), left ? -1 : 1, this.surface.elementEdges(doc.lineAt(position).from, doc.lineAt(position).to));
       } else if (mod) position = backward ? 0 : doc.length;
       else {
+        const target = this.surface.verticalTarget(s.head, s.assoc < 0 ? -1 : 1, backward ? -1 : 1);
+        if (target !== undefined) {
+          const selection = target === null ? s : event.shiftKey ? EditorSelection.range(s.anchor, target.pos) : EditorSelection.cursor(target.pos, target.side);
+          this.surface.dispatch({ selection: EditorSelection.create([selection]) });
+          event.preventDefault(); this.options.scrollCaret?.();
+          return true;
+        }
         const rect = this.surface.coordsAtPos(position);
         const line = doc.lineAt(position), n = Math.max(1, Math.min(doc.lines, line.number + (backward ? -1 : 1)));
         const targetRect = this.surface.coordsAtPos(doc.line(n).from);
@@ -132,7 +139,8 @@ export class KeyboardController {
   delete(direction: -1 | 1, word = false): void {
     if (this.options.composing?.() || this.surface.compositionRange) return;
     const s = this.surface.state.selection.main, doc = this.surface.state.doc;
-    const end = word ? wordMoveAt(doc, s.head, direction) : lineBoundary(doc, s.head + direction, direction);
+    const line = doc.lineAt(s.head);
+    const end = word ? wordMoveAt(doc, s.head, direction) : lineBoundary(doc, s.head + direction, direction, this.surface.elementEdges(line.from, line.to));
     const from = s.empty ? Math.min(s.head, end) : s.from, to = s.empty ? Math.max(s.head, end) : s.to;
     if (from === to) return;
     this.surface.dispatch({ changes: { from, to }, selection: { anchor: from }, userEvent: direction < 0 ? 'delete.backward' : 'delete.forward',

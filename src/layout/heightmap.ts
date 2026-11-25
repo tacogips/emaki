@@ -2,6 +2,7 @@ interface BlockEntry {
   line: number;
   above: number;
   below: number;
+  height?: number;
 }
 
 /** Sparse block heights around fixed-height text rows. Lines are zero-based. */
@@ -9,6 +10,7 @@ export class Heightmap {
   private lineHeight: number;
   private lineCount = 0;
   private blocks: BlockEntry[] = [];
+  private blocksCount = 0;
   private prefix = new Float64Array(1);
   private version = 0;
 
@@ -18,12 +20,13 @@ export class Heightmap {
   }
 
   get revision(): number { return this.version; }
-  get blockCount(): number { return this.blocks.length; }
+  get blockCount(): number { return this.blocksCount; }
 
   setLineHeight(px: number): void {
     this.validateLineHeight(px);
     if (px !== this.lineHeight) {
       this.lineHeight = px;
+      if (this.blocks.some((entry) => entry.height !== undefined)) this.rebuildPrefix();
       this.version++;
     }
   }
@@ -37,6 +40,7 @@ export class Heightmap {
     // on it stay valid across plain edits).
     const hadBlocks = this.blocks.length > 0;
     this.blocks = this.blocks.filter((entry) => entry.line < count);
+    this.blocksCount = this.blocks.filter((entry) => entry.above !== 0 || entry.below !== 0).length;
     this.rebuildPrefix();
     if (hadBlocks) this.version++;
   }
@@ -56,15 +60,55 @@ export class Heightmap {
       if (!Number.isFinite(above) || !Number.isFinite(below)) throw new RangeError('Invalid block height');
       merged.set(entry.line, { line: entry.line, above, below });
     }
-    const next = [...merged.values()].filter((entry) => entry.above !== 0 || entry.below !== 0)
+    for (const entry of this.blocks) {
+      if (entry.height === undefined) continue;
+      const block = merged.get(entry.line);
+      merged.set(entry.line, { line: entry.line, above: block?.above ?? 0, below: block?.below ?? 0, height: entry.height });
+    }
+    const next = [...merged.values()].filter((entry) => entry.above !== 0 || entry.below !== 0 || entry.height !== undefined)
       .sort((a, b) => a.line - b.line);
     if (next.length === this.blocks.length && next.every((entry, i) => {
       const old = this.blocks[i];
-      return entry.line === old.line && entry.above === old.above && entry.below === old.below;
+      return entry.line === old.line && entry.above === old.above && entry.below === old.below && entry.height === old.height;
+    })) return;
+    this.blocks = next;
+    this.blocksCount = next.filter((entry) => entry.above !== 0 || entry.below !== 0).length;
+    this.rebuildPrefix();
+    this.version++;
+  }
+
+  setTextHeights(entries: readonly { line: number; height: number }[]): void {
+    const heights = new Map<number, number>();
+    for (const entry of entries) {
+      if (!Number.isInteger(entry.line) || entry.line < 0 || !Number.isFinite(entry.height) || entry.height <= 0) {
+        throw new RangeError('Invalid text height');
+      }
+      if (entry.line < this.lineCount) heights.set(entry.line, entry.height);
+    }
+    const merged = new Map<number, BlockEntry>();
+    for (const entry of this.blocks) {
+      if (entry.above !== 0 || entry.below !== 0) {
+        merged.set(entry.line, { line: entry.line, above: entry.above, below: entry.below });
+      }
+    }
+    for (const [line, height] of heights) {
+      if (height === this.lineHeight) continue;
+      const block = merged.get(line);
+      merged.set(line, { line, above: block?.above ?? 0, below: block?.below ?? 0, height });
+    }
+    const next = [...merged.values()].sort((a, b) => a.line - b.line);
+    if (next.length === this.blocks.length && next.every((entry, i) => {
+      const old = this.blocks[i];
+      return entry.line === old.line && entry.above === old.above && entry.below === old.below && entry.height === old.height;
     })) return;
     this.blocks = next;
     this.rebuildPrefix();
     this.version++;
+  }
+
+  textHeight(line: number): number {
+    const entry = this.blocks[this.lowerBound(line)];
+    return entry?.line === line ? entry.height ?? this.lineHeight : this.lineHeight;
   }
 
   lineTop(line: number): number {
@@ -106,8 +150,9 @@ export class Heightmap {
       const entry = this.blocks[index];
       const start = entry.line * this.lineHeight + this.prefix[index];
       if (y < start + entry.above) return { line: entry.line, region: 'above' };
-      if (y < start + entry.above + this.lineHeight) return { line: entry.line, region: 'text' };
-      if (y < start + entry.above + this.lineHeight + entry.below) return { line: entry.line, region: 'below' };
+      const height = entry.height ?? this.lineHeight;
+      if (y < start + entry.above + height) return { line: entry.line, region: 'text' };
+      if (y < start + entry.above + height + entry.below) return { line: entry.line, region: 'below' };
     }
     return { line: Math.floor((y - this.prefix[low]) / this.lineHeight), region: 'text' };
   }
@@ -126,7 +171,8 @@ export class Heightmap {
   private rebuildPrefix(): void {
     this.prefix = new Float64Array(this.blocks.length + 1);
     for (let i = 0; i < this.blocks.length; i++) {
-      this.prefix[i + 1] = this.prefix[i] + this.blocks[i].above + this.blocks[i].below;
+      const entry = this.blocks[i];
+      this.prefix[i + 1] = this.prefix[i] + entry.above + entry.below + (entry.height === undefined ? 0 : entry.height - this.lineHeight);
     }
   }
 

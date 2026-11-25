@@ -296,7 +296,8 @@ export class InputController {
     while (from < old.value.length && from < value.length && old.value[from] === value[from]) from++;
     let a = old.value.length, b = value.length;
     while (a > from && b > from && old.value[a - 1] === value[b - 1]) { a--; b--; }
-    const localFrom = boundary(old.value, from, -1), localTo = boundary(old.value, a, 1);
+    const edges = this.surface.elementEdges(old.start, old.end).map(edge => edge - old.start);
+    const localFrom = boundary(old.value, from, -1, edges), localTo = boundary(old.value, a, 1, edges);
     const extraLeft = from - localFrom, extraRight = localTo - a;
     const insert = this.surface.state.toText(value.slice(Math.max(0, from - extraLeft), Math.min(value.length, b + extraRight)));
     this.surface.dispatch({ changes: { from: old.start + localFrom, to: old.start + localTo, insert },

@@ -236,12 +236,12 @@ export class CanvasRenderer {
         this.decorationIndex = indexTextDecorations(feedback.marks ?? [], feedback.lineFormats ?? []);
         this.decorationIndexKey = feedback.decorationsKey;
       }
-      const viewportKey = `${this.view.width},${this.view.height},${this.view.scrollLeft},${this.view.scrollTop},${this.view.left ?? 0},${this.view.top ?? 0},${this.view.gutter ?? 48}|${this.scale}|${this.layout.font.generation ?? 0}|${this.atlas.stats.generation}|${this.layout.heightmap.revision}`;
+      const viewportKey = `${this.view.width},${this.view.height},${this.view.scrollLeft},${this.view.scrollTop},${this.view.left ?? 0},${this.view.top ?? 0},${this.view.gutter ?? 48}|${this.scale}|${this.layout.font.generation ?? 0}|${this.atlas.stats.generation}|${this.layout.heightmap.revision}|${this.layout.styleRevision}`;
       const key = `${feedback.textRevision ?? this.textRevisionCounter}|${viewportKey}|${tokenKey(tokens)}|${this.decorationIndex.key}`;
       const selectionKey = (feedback.selection ?? []).map(a => `${a.from}:${a.to}`).join(';');
       const backgroundKey = `${viewportKey}|${feedback.textRevision ?? this.textRevisionCounter}|${feedback.decorationsKey ?? ''}|${selectionKey}`;
       const handlesKey = (feedback.handles ?? []).map(handle => `${handle.pos}:${handle.end ? 1 : 0}`).join(',');
-      const overlayKey = `${backgroundKey}|${feedback.cursor ?? ''}|${feedback.cursorVisible !== false}|${handlesKey}|${feedback.cursorShape ?? 'bar'}|${feedback.cursorEnd ?? ''}|${feedback.hopRevision ?? ''}`;
+      const overlayKey = `${backgroundKey}|${feedback.cursor ?? ''}|${feedback.cursorSide ?? 1}|${JSON.stringify(feedback.markers ?? [])}|${feedback.cursorVisible !== false}|${handlesKey}|${feedback.cursorShape ?? 'bar'}|${feedback.cursorEnd ?? ''}|${feedback.hopRevision ?? ''}`;
       const backgroundStaticDirty = this.backgroundKey !== backgroundKey;
       const overlayDirty = this.overlayKey !== overlayKey;
       for (const [layer, writer] of this.writers) {

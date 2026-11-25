@@ -8,17 +8,20 @@ import type { PluginRuntime } from './plugin/runtime';
 import type { WidgetSet } from './plugin/widgets';
 import type { FrameScheduler } from './render/frame';
 import type { CanvasRenderer } from './render/renderer';
-import type { LanguageProvider } from './types';
+import type { LanguageProvider, RichAttachment, LineStyler } from './types';
+import type { LayerCanvas } from './view/layer-canvas';
 import type { ViewHost } from './view/view-host';
 import type { WidgetLayer } from './view/widget-layer';
 
 export interface FrameParts {
   core: EditorCore; layout: TextLayout; renderer: CanvasRenderer; view: ViewHost; input: InputController;
-  widgets: WidgetSet; layer: WidgetLayer; store: DecorationStore; runtime: PluginRuntime;
+  widgets: WidgetSet; layer: WidgetLayer; layers: LayerCanvas; rich?: RichAttachment; styler?: LineStyler | null; store: DecorationStore; runtime: PluginRuntime;
   language?: LanguageProvider; highlighter?: IncrementalHighlighter<unknown>; scheduler: FrameScheduler;
   handles: readonly SelectionHandle[]; revision: number; frameMs: number; dpr: number; widgetRevision: number;
 }
 export function renderEditorFrame(p: FrameParts): { rendered: boolean; visibleComplete: boolean; widgetRevision: number } {
+  p.rich?.flushInvalidations(p.input.presentation.doc);
+  p.view.applyHeightCorrections(p.layout.takeHeightCorrections());
   p.input.flushBridge();
   const doc = p.core.state.doc;
   if (p.widgetRevision !== p.widgets.revision) {
@@ -44,8 +47,20 @@ export function renderEditorFrame(p: FrameParts): { rendered: boolean; visibleCo
   const rendered = p.renderer.render({ textRevision: p.revision, decorationsKey: `${decor.key}:${selection.anchor}:${selection.head}:${p.revision}`,
     tokens, selection: selection.empty ? [] : [{ from: selection.from, to: selection.to }],
     composition: presentation.annotations, marks: decor.marks, animatedMarks: decor.animatedMarks,
-    lineFormats: decor.lineFormats, cursor: presentation.cursor, cursorVisible: true, handles: p.handles });
-  const activeWidgets = p.layer.update({ view, dpr: p.dpr, frameMs: p.frameMs, blocks: p.widgets.blocks(doc), eols: p.widgets.eols(doc) }).animating;
+    lineFormats: decor.lineFormats, cursor: presentation.cursor, cursorVisible: true, handles: p.handles,
+    ...(p.styler ? { markers: p.styler.markers(first, last - 1, presentation.doc), cursorSide: selection.assoc < 0 ? -1 as const : 1 as const } : {}) });
+  const inlines = p.styler ? p.layout.elementBoxes(first, last - 1, { ...view, left: 0, top: 0 }).flatMap(box => {
+    const content = p.styler!.elementContent(box.id); if (!content) return [];
+    return [{ id: `rich:${box.id}`, box, content: content.content, interactive: content.interactive, label: content.label,
+      selected: !selection.empty && selection.from <= box.pos && box.pos + 1 <= selection.to }];
+  }) : [];
+  const activeWidgets = p.layer.update({ view, dpr: p.dpr, frameMs: p.frameMs, blocks: p.widgets.blocks(doc), eols: p.widgets.eols(doc), inlines, guard: fn => p.runtime.readOnly(fn) }).animating;
+  const info = { width: view.width, height: view.height, dpr: p.dpr, frameMs: p.frameMs, scrollTop: view.scrollTop, scrollLeft: view.scrollLeft, gutter: view.gutter ?? 0,
+    contentHeight: p.layout.heightmap.totalHeight(), fromLine: first, toLine: last, lineTop: (line: number) => p.layout.heightmap.lineTop(line) - view.scrollTop,
+    lineHeight: (line: number) => p.layout.lineHeight(line) };
+  const activeLayers = p.layers.update({ view, dpr: p.dpr, key: `${p.revision}:${p.layout.heightmap.revision}:${view.scrollTop}:${view.scrollLeft}:${p.runtime.layerRevision}`,
+    count: p.runtime.layerCount, versions: p.runtime.layerVersions(), draw: ctx => p.runtime.drawLayers(ctx, info) }).animating;
+  p.scheduler.setActive('layers', activeLayers);
   const catchingUp = p.highlighter?.catchUp() ?? false;
   p.scheduler.setActive('plugins', activePlugins); p.scheduler.setActive('widgets', activeWidgets); p.scheduler.setActive('highlighter', catchingUp);
   if (p.renderer.textPending || (p.highlighter && !visibleComplete && !catchingUp)) p.scheduler.request();

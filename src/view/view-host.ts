@@ -5,6 +5,7 @@ import type { PhaseTimer } from '../render/frame';
 
 /** Scroll state and coordinate bridge for the canvas; it owns no document text. */
 export class ViewHost {
+  private caretPending = false;
   private scrollLeft = 0;
   private scrollTop = 0;
   private width = 1;
@@ -29,8 +30,22 @@ export class ViewHost {
         const view = this.viewport;
         return layout.posAtCoords({ x: this.rescale(coords.x, view.left, 1 / this.scale), y: this.rescale(coords.y, view.top, 1 / this.scale) }, view);
       },
-      coordsAtPos: (pos) => {
-        const view = this.viewport, rect = layout.coordsAtPos(pos, view);
+      hitAt: (coords) => {
+        const view = this.viewport;
+        const point = { x: this.rescale(coords.x, view.left, 1 / this.scale), y: this.rescale(coords.y, view.top, 1 / this.scale) };
+        if (layout.rich) return layout.hitAt(point, view);
+        const pos = layout.posAtCoords(point, view); return pos == null ? null : { pos, side: 1 };
+      },
+      verticalTarget: (head, assoc, dir) => {
+        if (!layout.rich) return undefined;
+        const target = layout.adjacentRow(head, assoc, dir);
+        if (!target) return null;
+        const view = this.viewport, rect = layout.coordsAtPos(head, view, assoc);
+        // hitInRow converts the client x to layout coordinates using the viewport.
+        return rect ? layout.hitInRow(target, rect.left, view) : null;
+      },
+      coordsAtPos: (pos, side) => {
+        const view = this.viewport, rect = layout.coordsAtPos(pos, view, side);
         if (!rect || this.scale === 1) return rect;
         return { left: this.rescale(rect.left, view.left, this.scale), right: this.rescale(rect.right, view.left, this.scale),
           top: this.rescale(rect.top, view.top, this.scale), bottom: this.rescale(rect.bottom, view.top, this.scale) };
@@ -46,7 +61,7 @@ export class ViewHost {
     this.listen(window, 'scroll', () => this.invalidateRect(), { capture: true, passive: true });
     this.listen(window, 'resize', () => this.invalidateRect());
     this.cleanups.push(surface.subscribe((update) => {
-      if (update.selectionSet) this.keepCaretVisible();
+      if (update.selectionSet) { if (this.layout.rich) this.caretPending = true; else this.keepCaretVisible(); }
     }));
   }
 
@@ -68,7 +83,7 @@ export class ViewHost {
   }
   /** Caret box in unscaled host-local pixels, clamped into the viewport; for input elements positioned inside the host. */
   localCaret(): { left: number; top: number; height: number } | null {
-    const view = this.viewport, rect = this.layout.coordsAtPos(this.surface.state.selection.main.head, view);
+    const view = this.viewport, rect = this.layout.coordsAtPos(this.surface.state.selection.main.head, view, this.surface.state.selection.main.assoc < 0 ? -1 : 1);
     if (!rect) return null;
     const height = rect.bottom - rect.top;
     return { left: Math.max(0, Math.min(view.width - 1, rect.left - (view.left ?? 0))),
@@ -87,6 +102,13 @@ export class ViewHost {
   }
 
   scrollCaret(): void { this.keepCaretVisible(); }
+  flushCaret(): void { if (this.caretPending) { this.caretPending = false; this.keepCaretVisible(); } }
+  applyHeightCorrections(corrections: readonly { line: number; delta: number }[]): void {
+    const first = this.layout.heightmap.lineAtHeight(this.scrollTop).line, before = this.scrollTop;
+    for (const correction of corrections) if (correction.line < first) this.scrollTop += correction.delta;
+    this.scrollTop = Math.max(0, this.scrollTop); this.clampScroll();
+    if (this.scrollTop !== before) this.onViewportChange();
+  }
 
   invalidateRect(): void { this.rectStale = true; }
   refreshRect(): void { this.readRect(); }
@@ -102,7 +124,11 @@ export class ViewHost {
     if (previous?.state === state && previous.scrollTop === this.scrollTop && previous.height === this.height && previous.inset === this.inset && previous.heightmapRevision === this.layout.heightmap.revision) return;
     this.stats.caretEvaluations++;
     const line = state.doc.lineAt(state.selection.main.head).number - 1;
-    const top = this.layout.heightmap.lineTop(line), bottom = top + this.layout.font.lineHeight;
+    let top = this.layout.heightmap.lineTop(line), bottom = top + this.layout.font.lineHeight;
+    if (this.layout.rich) {
+      const view = this.viewport, rect = this.layout.coordsAtPos(state.selection.main.head, view, state.selection.main.assoc < 0 ? -1 : 1);
+      if (rect) { top = rect.top + this.scrollTop - (view.top ?? 0); bottom = rect.bottom + this.scrollTop - (view.top ?? 0); }
+    }
     if (top < this.scrollTop) this.scrollTop = top;
     else if (bottom > this.scrollTop + height) this.scrollTop = bottom - height;
     this.clampScroll();

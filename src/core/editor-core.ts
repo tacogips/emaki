@@ -7,7 +7,9 @@ import type { NumericGesture } from '../input/pointer';
 export interface SurfaceBridge {
   focus(): void;
   posAtCoords(coords: { x: number; y: number }): number | null;
-  coordsAtPos(pos: number): Rect | null;
+  coordsAtPos(pos: number, side?: -1 | 1): Rect | null;
+  hitAt?(coords: { x: number; y: number }): { pos: number; side: -1 | 1 } | null;
+  verticalTarget?(head: number, assoc: -1 | 1, dir: -1 | 1): { pos: number; side: -1 | 1 } | null | undefined;
 }
 export interface ExternalHistoryBudget { readonly retainedBytes: number; readonly reducedDepth: boolean; trimToBytes(bytes: number): void }
 export interface EditorUpdate { state: EditorState; changes: ChangeSet; docChanged: boolean; selectionSet: boolean; userEvent: string | null }
@@ -32,6 +34,7 @@ export class EditorCore {
   private readonly highestKeymaps: { key: string; run(): boolean }[][] = [];
   private readonly defaultKeymaps: { key: string; run(): boolean }[][] = [];
   private bridge: SurfaceBridge | null = null;
+  private edges: ((from: number, to: number) => readonly number[]) | null = null;
   private composing: Range | null = null;
   private deferred: (() => void)[] = [];
   private disposed = false;
@@ -47,6 +50,7 @@ export class EditorCore {
     this.current = EditorState.create({ doc: options.doc, extensions: [this.undoSlot.of(history()), options.extensions ?? []] });
   }
   get state(): EditorState { return this.current; }
+  get isDispatching(): boolean { return this.dispatching; }
   get compositionRange(): Range | null { return this.composing; }
   get retentionStatus(): { historyBytes: number; undoBytes: number; reducedDepth: boolean; undoDepth: number; redoDepth: number } {
     return { historyBytes: (this.externalHistory?.retainedBytes ?? 0), undoBytes: this.undoBytes,
@@ -107,7 +111,18 @@ export class EditorCore {
   }
   focus(): void { this.bridge?.focus(); }
   posAtCoords(coords: { x: number; y: number }): number | null { return this.bridge?.posAtCoords(coords) ?? null; }
-  coordsAtPos(pos: number): Rect | null { return this.bridge?.coordsAtPos(pos) ?? null; }
+  coordsAtPos(pos: number, side?: -1 | 1): Rect | null { return this.bridge?.coordsAtPos(pos, side) ?? null; }
+  hitAt(coords: { x: number; y: number }): { pos: number; side: -1 | 1 } | null {
+    if (this.bridge?.hitAt) return this.bridge.hitAt(coords);
+    const pos = this.posAtCoords(coords); return pos == null ? null : { pos, side: 1 };
+  }
+  verticalTarget(head: number, assoc: -1 | 1, dir: -1 | 1): { pos: number; side: -1 | 1 } | null | undefined {
+    return this.bridge?.verticalTarget?.(head, assoc, dir);
+  }
+  setElementEdges(fn: ((from: number, to: number) => readonly number[]) | null): void { this.edges = fn; }
+  elementEdges(from: number, to: number): readonly number[] {
+    return this.edges ? this.edges(from, to).map(pos => Math.max(0, Math.min(this.state.doc.length, pos))) : [];
+  }
   onPointer(cb: (event: PointerEvent) => void): () => void { this.pointers.add(cb); return () => this.pointers.delete(cb); }
   notifyPointer(event: PointerEvent): void { if (!this.disposed) for (const cb of [...this.pointers]) cb(event); }
   notifyBlur(): void { if (!this.disposed) for (const cb of [...this.blurListeners]) cb(); }
@@ -153,7 +168,7 @@ export class EditorCore {
     this.listeners.clear(); this.pointers.clear(); this.blurListeners.clear(); this.compositionListeners.clear();
     this.numericDragProviders.clear(); this.transactionListeners.clear(); this.highestKeymaps.length = 0; this.defaultKeymaps.length = 0;
     this.deferred = [];
-    this.composing = null; this.bridge = null;
+    this.composing = null; this.bridge = null; this.edges = null;
   }
 }
 

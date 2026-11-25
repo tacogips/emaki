@@ -80,3 +80,81 @@ describe('Heightmap', () => {
     expect(map.blockCount).toBe(0);
   });
 });
+
+describe('Heightmap text heights', () => {
+  it('includes text heights in geometry and hit testing', () => {
+    const map = new Heightmap(20);
+    map.setLineCount(5);
+    map.setTextHeights([{ line: 1, height: 50 }]);
+    expect(map.lineTop(1)).toBe(20);
+    expect(map.textHeight(1)).toBe(50);
+    expect(map.lineTop(2)).toBe(70);
+    expect(map.totalHeight()).toBe(130);
+    expect(map.lineAtHeight(40)).toEqual({ line: 1, region: 'text' });
+    expect(map.lineAtHeight(69.9)).toEqual({ line: 1, region: 'text' });
+    expect(map.lineAtHeight(70)).toEqual({ line: 2, region: 'text' });
+  });
+
+  it('preserves blocks and heights in either replacement order', () => {
+    for (const heightsFirst of [false, true]) {
+      const map = new Heightmap(20);
+      map.setLineCount(5);
+      const blocks = () => map.setBlocks([{ line: 1, above: 10, below: 5 }]);
+      const heights = () => map.setTextHeights([{ line: 1, height: 50 }]);
+      if (heightsFirst) { heights(); blocks(); } else { blocks(); heights(); }
+      expect(map.blockCount).toBe(1);
+      expect(map.lineTop(1)).toBe(30);
+      expect(map.lineTop(2)).toBe(85);
+      expect(map.lineAtHeight(80)).toEqual({ line: 1, region: 'below' });
+      map.setBlocks([]);
+      expect(map.textHeight(1)).toBe(50);
+      expect(map.blockCount).toBe(0);
+      blocks();
+      map.setTextHeights([]);
+      expect(map.blockAbove(1)).toBe(10);
+      expect(map.textHeight(1)).toBe(20);
+    }
+  });
+
+  it('tracks effective replacements and validates entries', () => {
+    const map = new Heightmap(20);
+    map.setLineCount(5);
+    const initial = map.revision;
+    map.setTextHeights([{ line: 1, height: 20 }, { line: 99, height: 50 }]);
+    expect(map.revision).toBe(initial);
+    map.setTextHeights([{ line: 1, height: 50 }]);
+    const changed = map.revision;
+    map.setTextHeights([{ line: 1, height: 50 }]);
+    expect(map.revision).toBe(changed);
+    for (const entry of [{ line: 1, height: -1 }, { line: 1, height: NaN }, { line: 1.5, height: 30 }, { line: -1, height: 30 }]) {
+      expect(() => map.setTextHeights([entry])).toThrow(RangeError);
+    }
+    expect(map.textHeight(1)).toBe(50);
+  });
+
+  it('drops truncated heights and retains fixed-path revision behavior', () => {
+    const map = new Heightmap(20);
+    map.setLineCount(5);
+    const initial = map.revision;
+    map.setLineCount(4);
+    expect(map.revision).toBe(initial);
+    map.setTextHeights([{ line: 3, height: 50 }]);
+    map.setLineCount(2);
+    map.setLineCount(4);
+    expect(map.textHeight(3)).toBe(20);
+  });
+
+  it('keeps absolute heights across line-height changes and handles shorter rows', () => {
+    const map = new Heightmap(20);
+    map.setLineCount(5);
+    map.setTextHeights([{ line: 1, height: 10 }, { line: 3, height: 30 }]);
+    expect(map.lineAtHeight(29.9)).toEqual({ line: 1, region: 'text' });
+    expect(map.lineAtHeight(30)).toEqual({ line: 2, region: 'text' });
+    map.setLineHeight(10);
+    expect(map.textHeight(1)).toBe(10);
+    expect(map.lineTop(4)).toBe(60);
+    map.setLineHeight(15);
+    expect(map.textHeight(1)).toBe(10);
+    expect(map.lineTop(4)).toBe(70);
+  });
+});

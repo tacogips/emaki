@@ -16,6 +16,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./engine": "./src/engine.ts",
+    "./rich": "./src/rich/index.ts",
     "./diff": "./src/diff/index.ts",
     "./vim": "./src/vim/index.ts",
     "./board": "./src/board/index.ts",

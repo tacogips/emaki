@@ -2,8 +2,9 @@ import type { EditorCore } from '../core/editor-core';
 
 export const INPUT_WINDOW_LIMIT = 8192;
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-export function boundary(text: string, pos: number, bias: -1 | 1 = -1): number {
+export function boundary(text: string, pos: number, bias: -1 | 1 = -1, edges?: readonly number[]): number {
   pos = Math.max(0, Math.min(text.length, pos));
+  if (edges?.includes(pos)) return pos;
   // Segment only the containing line; CRLF is one navigation unit.
   if (text[pos - 1] === '\r' && text[pos] === '\n') return pos + (bias < 0 ? -1 : 1);
   let start = pos;
@@ -12,7 +13,11 @@ export function boundary(text: string, pos: number, bias: -1 | 1 = -1): number {
   while (end < text.length && text[end] !== '\n' && text[end] !== '\r') end++;
   for (const s of graphemes.segment(text.slice(start, end))) {
     const a = start + s.index, b = a + s.segment.length;
-    if (a < pos && pos < b) return bias < 0 ? a : b;
+    if (a < pos && pos < b) {
+      if (!edges?.length) return bias < 0 ? a : b;
+      const candidates = edges.filter(e => e > a && e < b && (bias < 0 ? e <= pos : e >= pos));
+      return bias < 0 ? Math.max(a, ...candidates) : Math.min(b, ...candidates);
+    }
     if (a >= pos) break;
   }
   return pos;
@@ -23,7 +28,8 @@ export function surroundingWindow(surface: EditorCore): InputWindow {
   const from = Math.max(0, selection.head - INPUT_WINDOW_LIMIT - 4);
   const to = Math.min(doc.length, selection.head + INPUT_WINDOW_LIMIT + 4);
   const local = doc.sliceString(from, to);
-  const snap = (position: number, bias: -1 | 1): number => from + boundary(local, position - from, bias);
+  const edges = surface.elementEdges(from, to).map(edge => edge - from);
+  const snap = (position: number, bias: -1 | 1): number => from + boundary(local, position - from, bias, edges);
   let start = snap(Math.max(0, selection.head - INPUT_WINDOW_LIMIT / 2), 1);
   let end = snap(Math.min(doc.length, start + INPUT_WINDOW_LIMIT), -1);
   if (end === doc.length) start = snap(Math.max(0, end - INPUT_WINDOW_LIMIT), 1);
@@ -106,7 +112,8 @@ export class AccessibilityBridge {
       this.textarea.style.height = `${Math.max(1, box.height)}px`;
       return;
     }
-    const rect = this.surface.coordsAtPos(this.surface.state.selection.main.head);
+    const selection = this.surface.state.selection.main;
+    const rect = this.surface.coordsAtPos(selection.head, selection.assoc < 0 ? -1 : 1);
     if (!rect) return;
     const view = window.visualViewport;
     // Geometry is viewport CSS coordinates. Clamp into the visible keyboard viewport.
@@ -124,8 +131,9 @@ export class AccessibilityBridge {
     const head = this.window.start + (backward ? el.selectionStart : el.selectionEnd);
     const from = Math.max(0, Math.min(anchor, head) - 4), to = Math.min(doc.length, Math.max(anchor, head) + 4);
     const local = doc.sliceString(from, to);
-    return { anchor: from + boundary(local, anchor - from, backward ? 1 : -1),
-      head: from + boundary(local, head - from, backward ? -1 : 1) };
+    const edges = this.surface.elementEdges(from, to).map(edge => edge - from);
+    return { anchor: from + boundary(local, anchor - from, backward ? 1 : -1, edges),
+      head: from + boundary(local, head - from, backward ? -1 : 1, edges) };
   }
   announce(message: string, visible = false): void {
     this.status.textContent = message.slice(0, 256);

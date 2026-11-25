@@ -1,5 +1,6 @@
 import { Text, type ChangeSet } from '@codemirror/state';
-import type { Rect as CodeRect, Range as CodeRange } from '../types';
+import type { Rect as CodeRect, Range as CodeRange, LineStyler, ElementEdges, RichInlineStyle, Rgba } from '../types';
+import { layoutRichLine } from './rich-flow';
 import { Heightmap } from './heightmap';
 import { RESOURCE_LIMITS } from '../render/resources';
 import type { PhaseTimer } from '../render/frame';
@@ -8,9 +9,10 @@ import { AdvanceTable } from './advances';
 export interface TextMetricsSource { font: string; measureText(text: string): { width: number } }
 export interface LayoutFont { font: string; fallback?: string; generation?: number; lineHeight: number; baseline: number }
 export interface LayoutViewport { width: number; height: number; scrollLeft: number; scrollTop: number; left?: number; top?: number; gutter?: number }
-export interface ShapedRun { text: string; from: number; to: number; x: number; width: number; variant?: string }
+export interface ShapedRun { text: string; from: number; to: number; x: number; width: number; variant?: string; font?: string; box?: number; baseline?: number; y?: number; row?: number; element?: { id: number; type: string }; style?: RichInlineStyle }
+export interface ShapedRow { from: number; to: number; top: number; height: number; baseline: number; x: number; width: number }
 export interface FontVariantRange { from: number; to: number; variant: string }
-export interface ShapedLine { number: number; from: number; to: number; runs: readonly ShapedRun[]; width: number; rtlUnsupported: boolean }
+export interface ShapedLine { number: number; from: number; to: number; runs: readonly ShapedRun[]; width: number; rtlUnsupported: boolean; rows?: readonly ShapedRow[]; height?: number; background?: Rgba }
 export interface GeometrySegment { chunk: number; runs: ShapedRun[] }
 interface LineIndex { from: number; to: number; next: number }
 interface RunWidthChunk {
@@ -32,6 +34,52 @@ function splitsSurrogatePair(text: string, index: number): boolean {
 /** No per-character geometry arrays: huge lines are measured lazily, drawn as cropped run tiles. */
 export class TextLayout {
   readonly heightmap: Heightmap;
+  private styler: LineStyler | null = null;
+  private wrapWidth: number | null = null;
+  private edges: ElementEdges | null = null;
+  private heights = new Map<number, number>();
+  private heightsDirty = false;
+  private previousHeights = new Map<number, number>();
+  private visibleTop = 0;
+  private corrections: { line: number; delta: number }[] = [];
+  styleRevision = 0;
+  get rich(): boolean { return this.styler !== null; }
+  private richDoc(): Text { return this.text ?? Text.of(this.source.split(/\r\n|\r|\n/)); }
+  private estimate(number: number): number {
+    if (!this.styler) return this.font.lineHeight;
+    const block = this.styler.block(number, this.richDoc());
+    const size = Number.parseFloat(/([\d.]+)px/.exec(this.font.font)?.[1] ?? '16');
+    const ratio = (block?.text?.fontSize ?? size) / size;
+    this.selectVariant();
+    const space = this.measureDirect(' ');
+    const avail = this.wrapWidth === null ? Infinity : Math.max(1, this.wrapWidth - (block?.indent ?? 0));
+    const index = this.lineIndex(number)!;
+    const rows = Math.max(1, Math.ceil((index.to - index.from) * space * ratio / avail));
+    return (block?.spaceBefore ?? 0) + (block?.spaceAfter ?? 0) + rows * this.font.lineHeight * ratio * (block?.lineSpacing ?? 1);
+  }
+  private resetEstimates(): void {
+    this.heights.clear();
+    if (this.styler) for (let i = 0; i < this.lineCount; i++) this.heights.set(i, this.estimate(i));
+    this.heightsDirty = true;
+  }
+  private flushHeights(): void {
+    if (!this.heightsDirty) return;
+    this.heightmap.setTextHeights([...this.heights].map(([line, height]) => ({ line, height })));
+    this.heightsDirty = false;
+  }
+  setStyler(styler: LineStyler | null): void { if (this.styler === styler) return; this.styler = styler; this.styleRevision++; this.invalidate(); this.resetEstimates(); }
+  setWrapWidth(px: number | null): void { if (px !== null && (!Number.isFinite(px) || px <= 0)) throw new RangeError('Invalid wrap width'); if (px === this.wrapWidth) return; this.wrapWidth = px; this.styleRevision++; if (this.styler) { this.invalidate(); this.resetEstimates(); } }
+  setElementEdges(fn: ElementEdges | null): void { if (this.edges === fn) return; this.edges = fn; this.styleRevision++; if (this.styler) { this.invalidate(); this.resetEstimates(); } }
+  invalidateLines(fromLine: number, toLine: number): void {
+    this.styleRevision++;
+    if (this.styler) for (let n = Math.max(0, fromLine); n <= Math.min(this.lineCount - 1, toLine); n++) {
+      const entry = this.cache.get(n); if (entry) { this.bytes -= entry.bytes; this.cache.delete(n); }
+      if (!this.previousHeights.has(n)) this.previousHeights.set(n, this.heights.get(n) ?? this.font.lineHeight);
+      this.heights.set(n, this.estimate(n)); this.heightsDirty = true;
+    }
+  }
+  takeHeightCorrections(): { line: number; delta: number }[] { return this.corrections.splice(0); }
+  lineHeight(line: number): number { if (this.styler) { this.flushHeights(); return this.heightmap.textHeight(line); } return this.font.lineHeight; }
   private source = '';
   private text: Text | null = null;
   private documentCache: { doc: Text; value: string } | null = null;
@@ -105,6 +153,7 @@ export class TextLayout {
     }
     this.lines.push({ from, to: text.length, next: text.length });
     this.heightmap.setLineCount(this.lines.length);
+    if (this.styler) this.resetEstimates();
     // Keep unchanged shaped runs by identity; edits invalidate only changed lines.
     for (const [n, entry] of this.cache) {
       const before = previousLines[n], after = this.lines[n];
@@ -121,6 +170,7 @@ export class TextLayout {
       this.stringDocumentMode = false;
       this.text = doc; this.source = ''; this.documentCache = null;
       this.invalidate();
+      if (this.styler) this.resetEstimates();
       return;
     }
     this.stringDocumentMode = false;
@@ -144,13 +194,35 @@ export class TextLayout {
       const delta = after.from - entry.line.from;
       if (delta !== 0 || lineNumber !== number) {
         const runs = entry.line.runs;
-        for (const run of runs) { run.from += delta; run.to += delta; }
-        entry.line = { ...entry.line, number: lineNumber, from: after.from, to: after.to, runs };
+        for (const run of runs) { run.from += delta; run.to += delta; const metadata = this.runClusters.get(run); if (metadata) metadata.lineFrom += delta; }
+        const rows = entry.line.rows?.map(row => ({ ...row, from: row.from + delta, to: row.to + delta }));
+        entry.line = { ...entry.line, number: lineNumber, from: after.from, to: after.to, runs, rows };
       }
       this.cache.delete(number);
       moved.set(lineNumber, entry);
     }
     for (const [number, entry] of moved) this.cache.set(number, entry);
+    if (this.styler) {
+      const remapHeights = (entries: Map<number, number>): Map<number, number> => {
+        const result = new Map<number, number>();
+        for (const [number, height] of entries) {
+          if (number >= previous.lines || changed.some(range => number >= range.from && number <= range.to)) continue;
+          const before = previous.line(number + 1);
+          const from = changes.mapPos(before.from, 1);
+          const to = changes.mapPos(before.to, -1);
+          if (from > to || from > doc.length) continue;
+          const after = doc.lineAt(from);
+          if (after.to - after.from !== before.to - before.from) continue;
+          result.set(after.number - 1, height);
+        }
+        return result;
+      };
+      this.heights = remapHeights(this.heights);
+      this.previousHeights = remapHeights(this.previousHeights);
+      for (let number = 0; number < doc.lines; number++) if (!this.heights.has(number)) this.heights.set(number, this.estimate(number));
+      for (const [number, entry] of this.cache) if (entry.line.height !== undefined) this.heights.set(number, entry.line.height);
+      this.heightsDirty = true;
+    }
   }
   private lineIndex(number: number): LineIndex | null {
     if (!this.text) return this.lines[number] ?? null;
@@ -167,8 +239,8 @@ export class TextLayout {
     this.advances = null;
     this.measuredSpace = null;
   }
-  private selectVariant(variant = 'normal'): void {
-    const name = variant === 'normal' ? this.font.font : `${variant} ${this.font.font}`;
+  private selectVariant(variant = 'normal', font?: string): void {
+    const name = font ?? (variant === 'normal' ? this.font.font : `${variant} ${this.font.font}`);
     this.setMetricsFont(name);
     this.advances = this.advanceTables.get(name) ?? null;
   }
@@ -220,7 +292,7 @@ export class TextLayout {
   private runWidthIndex(run: ShapedRun, measured?: readonly MeasuredChunk[], additive = false): RunWidthIndex {
     const cached = this.runWidths.get(run);
     if (cached) return cached;
-    this.selectVariant(run.variant);
+    this.selectVariant(run.variant, run.font);
     const metadata = this.runClusters.get(run);
     const clusterRanges: Array<[number, number]> = [];
     if (metadata?.clusters) {
@@ -281,7 +353,7 @@ export class TextLayout {
     return boundaries;
   }
   private widthAt(run: ShapedRun, index: RunWidthIndex, offset: number): number {
-    this.selectVariant(run.variant);
+    this.selectVariant(run.variant, run.font);
     let lo = 0, hi = index.chunks.length;
     while (lo < hi) { const mid = Math.floor((lo + hi) / 2); if (index.chunks[mid]!.end < offset) lo = mid + 1; else hi = mid; }
     const chunk = index.chunks[Math.min(lo, index.chunks.length - 1)]!;
@@ -316,6 +388,7 @@ export class TextLayout {
     if (JSON.stringify(font) === JSON.stringify(this.font)) return;
     this.heightmap.setLineHeight(font.lineHeight);
     this.font = font; this.advanceTables.clear(); this.setMetricsFont(font.font); this.invalidate();
+    if (this.styler) this.resetEstimates();
   }
   invalidate(): void { this.cache.clear(); this.bytes = 0; this.widest = 0; this.advances = null; }
   private validateFont(font: LayoutFont): void {
@@ -336,8 +409,20 @@ export class TextLayout {
         if (clusters.length / 2 > MAX_CLUSTERS_PER_LINE) return null;
       }
     }
+    if (this.styler && this.edges) {
+      const lineFrom = this.lineIndex(this.lineAt(this.clusterLineFrom))?.from ?? this.clusterLineFrom;
+      const edges = this.edges(lineFrom, lineFrom + lineText.length);
+      const split: number[] = [];
+      for (let i = 0; i < clusters.length; i += 2) {
+        let start = clusters[i]!, end = clusters[i + 1]!;
+        for (const edge of edges) { const at = edge - lineFrom; if (at > start && at < end) { if (at - start > 1) split.push(start, at); start = at; } }
+        if (end - start > 1) split.push(start, end);
+      }
+      return split;
+    }
     return clusters;
   }
+  private clusterLineFrom = 0;
   shape(number: number): ShapedLine {
     const hit = this.cache.get(number);
     if (hit) { this.cache.delete(number); this.cache.set(number, hit); this.widest = Math.max(this.widest, hit.line.width); return hit.line; }
@@ -349,6 +434,23 @@ export class TextLayout {
     if (!this.stringDocumentMode && !this.advances) { this.advances = new AdvanceTable(text => this.measureDirect(text)); this.advanceTables.set(this.metricsFont, this.advances); }
     const regularAdvances = this.advances;
     const lineText = this.slice(index.from, index.to);
+    if (this.styler) {
+      const shaped = layoutRichLine({ text: lineText, from: index.from, input: this.styler.line(number, this.richDoc()),
+        measure: (text, font) => { this.setMetricsFont(font); return this.measureDirect(text); }, font: this.font,
+        avail: this.wrapWidth ?? Infinity, isEdge: pos => (this.edges?.(pos, pos) ?? []).includes(pos), variants: this.fontVariants.get(number) ?? [] });
+      this.clusterLineFrom = index.from;
+      const clusters = this.clustersForLine(lineText);
+      for (const run of shaped.runs) { this.runClusters.set(run, { lineFrom: index.from, clusters }); if (!run.element) this.runWidthIndex(run); }
+      const line: ShapedLine = { number, from: index.from, to: index.to, rtlUnsupported: rtl.test(lineText), ...shaped };
+      const bytes = 128 + shaped.runs.reduce((n, r) => n + 64 + r.text.length * 2, 0);
+      while (this.bytes + bytes > this.cacheLimit && this.cache.size) { const first = this.cache.keys().next().value!; this.bytes -= this.cache.get(first)!.bytes; this.cache.delete(first); this.stats.evictions++; }
+      if (bytes <= this.cacheLimit) { this.cache.set(number, { line, bytes, clusters }); this.bytes += bytes; }
+      const old = this.previousHeights.get(number) ?? this.heights.get(number) ?? this.font.lineHeight;
+      this.previousHeights.delete(number);
+      if (old !== shaped.height && number < this.visibleTop) this.corrections.push({ line: number, delta: shaped.height - old });
+      if (this.heights.get(number) !== shaped.height) { this.heights.set(number, shaped.height); this.heightsDirty = true; }
+      this.stats.builds++; this.widest = Math.max(this.widest, line.width); return line;
+    }
     const clusters = this.clustersForLine(lineText);
     const runs: ShapedRun[] = [];
     const space = regularAdvances?.ascii[0x20] ?? (this.measuredSpace ??= this.measureDirect(' '));
@@ -404,12 +506,13 @@ export class TextLayout {
     } finally { this.phases?.end('shaping'); }
   }
   visible(view: LayoutViewport): ShapedLine[] {
+    if (this.styler) { this.flushHeights(); this.visibleTop = this.heightmap.lineAtHeight(view.scrollTop).line; }
     const first = Math.max(0, this.heightmap.lineAtHeight(view.scrollTop).line);
     const last = Math.min(this.lineCount, (this.heightmap.lineAtHeight(view.scrollTop + view.height).line + 1));
     const out: ShapedLine[] = [];
     for (let i = first; i < last; i++) {
       const top = this.heightmap.lineTop(i);
-      if (top < view.scrollTop + view.height && top + this.font.lineHeight > view.scrollTop) out.push(this.shape(i));
+      if (top < view.scrollTop + view.height && top + (this.styler ? this.lineHeight(i) : this.font.lineHeight) > view.scrollTop) out.push(this.shape(i));
     }
     return out;
   }
@@ -449,7 +552,7 @@ export class TextLayout {
       const parent = line.runs[part.run]!;
       const from = parent.from + part.from, to = parent.from + part.to;
       const left = this.runOffset(parent, part.from), right = this.runOffset(parent, part.to);
-      const derived = { text: parent.text.slice(part.from, part.to), from, to, x: parent.x + left, width: right - left, variant: parent.variant };
+      const derived = { ...parent, text: parent.text.slice(part.from, part.to), from, to, x: parent.x + left, width: right - left, variant: parent.variant };
       const metadata = this.runClusters.get(parent);
       if (metadata) this.runClusters.set(derived, { lineFrom: line.from, clusters: metadata.clusters });
       this.runWidthIndex(derived, undefined, this.runWidthIndex(parent).additive);
@@ -466,6 +569,7 @@ export class TextLayout {
     pos = Math.max(0, Math.min(this.length, pos));
     const lineNumber = this.lineAt(pos), index = this.lineIndex(lineNumber)!;
     if (pos > index.to) return bias < 0 ? index.to : index.next;
+    if (this.styler && this.edges?.(pos, pos).includes(pos)) return pos;
     const relative = pos - index.from;
     const cached = this.cache.get(lineNumber)?.clusters;
     if (cached !== undefined && cached !== null) {
@@ -522,14 +626,76 @@ export class TextLayout {
   runOffset(run: ShapedRun, offset: number): number {
     return this.widthAt(run, this.runWidthIndex(run), Math.max(0, Math.min(run.text.length, offset)));
   }
-  coordsAtPos(pos: number, view: LayoutViewport): CodeRect | null {
+  rowAt(pos: number, side: -1 | 1 = 1): { line: number; row: number } | null {
+    if (!Number.isInteger(pos) || pos < 0 || pos > this.length) return null;
+    const line = this.lineAt(pos), rows = this.shape(line).rows;
+    if (!rows) return { line, row: 0 };
+    let row = rows.findIndex((r, i) => pos < r.to || (pos === r.to && (side < 0 || i === rows.length - 1)));
+    if (row < 0) row = rows.length - 1;
+    return { line, row };
+  }
+  adjacentRow(pos: number, side: -1 | 1, dir: -1 | 1): { line: number; row: number } | null {
+    const target = this.rowAt(pos, side); if (!target) return null;
+    const rows = this.shape(target.line).rows; const next = target.row + dir;
+    if (next >= 0 && next < (rows?.length ?? 1)) return { line: target.line, row: next };
+    const line = target.line + dir; if (line < 0 || line >= this.lineCount) return null;
+    return { line, row: dir > 0 ? 0 : (this.shape(line).rows?.length ?? 1) - 1 };
+  }
+  private richAdvance(line: ShapedLine, row: ShapedRow, pos: number): number {
+    for (const run of line.runs) {
+      if (run.row !== line.rows!.indexOf(row)) continue;
+      if (pos <= run.from) return row.x + run.x;
+      if (pos <= run.to) return row.x + run.x + (run.element ? (pos === run.to ? run.width : 0) : this.runOffset(run, pos - run.from));
+    }
+    return row.x + row.width;
+  }
+  coordsAtPos(pos: number, view: LayoutViewport, side: -1 | 1 = 1): CodeRect | null {
+    if (this.styler) {
+      this.flushHeights(); const target = this.rowAt(pos, side); if (!target) return null;
+      const line = this.shape(target.line), row = line.rows![target.row]!; this.flushHeights();
+      const left = (view.left ?? 0) + (view.gutter ?? 48) + this.richAdvance(line, row, pos) - view.scrollLeft;
+      const top = (view.top ?? 0) + this.heightmap.lineTop(target.line) + row.top - view.scrollTop;
+      return { left, right: left + 1, top, bottom: top + row.height };
+    }
     if (!Number.isInteger(pos) || pos < 0 || pos > this.length) return null;
     const number = this.lineAt(pos); const line = this.shape(number);
     const left = (view.left ?? 0) + (view.gutter ?? 48) + this.advance(line, pos) - view.scrollLeft;
     const top = (view.top ?? 0) + this.heightmap.lineTop(number) - view.scrollTop;
     return { left, right: left + 1, top, bottom: top + this.font.lineHeight };
   }
+  hitInRow(target: { line: number; row: number }, x: number, view: LayoutViewport): { pos: number; side: -1 | 1 } {
+    const line = this.shape(target.line), row = line.rows?.[target.row];
+    if (!row) return { pos: this.posAtCoords({ x, y: (view.top ?? 0) + this.heightmap.lineTop(target.line) - view.scrollTop }, view) ?? line.from, side: 1 };
+    const local = x - (view.left ?? 0) - (view.gutter ?? 48) + view.scrollLeft;
+    for (const run of line.runs) {
+      if (run.row !== target.row || run.element || !/^\s+$/u.test(run.text)) continue;
+      this.selectVariant(run.variant, run.font);
+      if (run.width > this.measureDirect(run.text) && local > row.x + run.x && local < row.x + run.x + run.width) {
+        return { pos: run.to, side: run.to === row.to && target.row < line.rows!.length - 1 ? -1 : 1 };
+      }
+    }
+    let best = row.from, distance = Infinity;
+    for (let p = row.from; p <= row.to; p++) { if (this.boundary(p, -1) !== p) continue; const d = Math.abs(this.richAdvance(line, row, p) - local); if (d < distance) { best = p; distance = d; } }
+    const trailingElement = line.runs.some(run => run.row === target.row && run.element && run.to === best);
+    return { pos: best, side: best === row.to && (target.row < line.rows!.length - 1 || trailingElement) ? -1 : 1 };
+  }
+  hitAt(coords: { x: number; y: number }, view: LayoutViewport): { pos: number; side: -1 | 1 } | null {
+    if (!this.styler) { const pos = this.posAtCoords(coords, view); return pos === null ? null : { pos, side: 1 }; }
+    if (!Number.isFinite(coords.x) || !Number.isFinite(coords.y)) return null;
+    this.flushHeights(); const line = this.heightmap.lineAtHeight(coords.y - (view.top ?? 0) + view.scrollTop).line;
+    const shaped = this.shape(line); if (shaped.rtlUnsupported) return null; this.flushHeights();
+    const y = coords.y - (view.top ?? 0) + view.scrollTop - this.heightmap.lineTop(line);
+    let row = shaped.rows!.findIndex(r => y < r.top + r.height); if (row < 0) row = shaped.rows!.length - 1;
+    return this.hitInRow({ line, row }, coords.x, view);
+  }
+  elementBoxes(fromLine: number, toLine: number, view: LayoutViewport): { id: number; type: string; pos: number; left: number; top: number; width: number; height: number }[] {
+    if (!this.styler) return [];
+    this.flushHeights(); const out: { id: number; type: string; pos: number; left: number; top: number; width: number; height: number }[] = [];
+    for (let n = Math.max(0, fromLine); n <= Math.min(toLine, this.lineCount - 1); n++) { const line = this.shape(n); this.flushHeights(); for (const run of line.runs) if (run.element) { const row = line.rows![run.row!]!; out.push({ ...run.element, pos: run.from, left: (view.left ?? 0) + (view.gutter ?? 48) + row.x + run.x - view.scrollLeft, top: (view.top ?? 0) + this.heightmap.lineTop(n) + (run.y ?? 0) - view.scrollTop, width: run.width, height: run.box! }); } }
+    return out;
+  }
   posAtCoords(coords: { x: number; y: number }, view: LayoutViewport): number | null {
+    if (this.styler) return this.hitAt(coords, view)?.pos ?? null;
     if (!Number.isFinite(coords.x) || !Number.isFinite(coords.y)) return null;
     const n = Math.max(0, Math.min(this.lineCount - 1, this.heightmap.lineAtHeight(coords.y - (view.top ?? 0) + view.scrollTop).line));
     const line = this.shape(n); if (line.rtlUnsupported) return null;
@@ -543,6 +709,25 @@ export class TextLayout {
     return Math.abs(this.advance(line, before) - x) <= Math.abs(this.advance(line, after) - x) ? before : after;
   }
   rangeRects(range: CodeRange, view: LayoutViewport): CodeRect[] {
+    if (this.styler) {
+      this.flushHeights(); const out: CodeRect[] = [];
+      const first = Math.max(this.lineAt(range.from), this.heightmap.lineAtHeight(view.scrollTop).line, 0);
+      const last = Math.min(this.lineAt(range.to), this.heightmap.lineAtHeight(view.scrollTop + view.height).line + 1, this.lineCount - 1);
+      for (let n = first; n <= last; n++) {
+        const line = this.shape(n); this.flushHeights();
+        for (const row of line.rows!) {
+          const from = Math.max(range.from, row.from), to = Math.min(range.to, row.to);
+          if (to <= from) continue;
+          const origin = (view.left ?? 0) + (view.gutter ?? 48) - view.scrollLeft;
+          const left = Math.max((view.left ?? 0) + (view.gutter ?? 48), origin + this.richAdvance(line, row, from));
+          const right = Math.min((view.left ?? 0) + view.width, origin + this.richAdvance(line, row, to) + (range.to > line.to && row === line.rows![line.rows!.length - 1] ? 8 : 0));
+          const top = (view.top ?? 0) + this.heightmap.lineTop(n) + row.top - view.scrollTop;
+          if (top > (view.top ?? 0) + view.height || top + row.height < (view.top ?? 0)) continue;
+          if (right >= left) out.push({ left, right: Math.max(left + 1, right), top, bottom: top + row.height });
+        }
+      }
+      return out;
+    }
     const from = this.boundary(range.from); const to = this.boundary(range.to, 1);
     if (to < from) return [];
     const first = Math.max(this.lineAt(from), this.heightmap.lineAtHeight(view.scrollTop).line, 0);

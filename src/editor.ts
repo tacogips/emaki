@@ -15,11 +15,12 @@ import { ResourceLedger } from './render/resources';
 import type { SharedGl } from './render/shared-gl';
 import { ViewHost } from './view/view-host';
 import { WidgetLayer } from './view/widget-layer';
+import { LayerCanvas } from './view/layer-canvas';
 import { renderEditorFrame } from './editor-frame';
-import type { EmakiPlugin, LanguageProvider, ModalKeyHook, Rgba } from './types';
+import type { EmakiPlugin, LanguageProvider, ModalKeyHook, Rgba, RichAttachment, LineStyler, PointerHit } from './types';
 
 export interface EditorOptions {
-  doc?: string; language?: LanguageProvider; plugins?: readonly EmakiPlugin[];
+  doc?: string; language?: LanguageProvider; plugins?: readonly EmakiPlugin[]; rich?: RichAttachment;
   theme?: { palette?: Partial<Palette>; tokens?: Record<string, Rgba> };
   font?: { family: string; size: number; lineHeight: number; baseline: number };
   readOnly?: boolean; lineNumbers?: boolean; extensions?: Extension; modalKeys?: ModalKeyHook;
@@ -45,7 +46,7 @@ export interface EditorHandle {
   onUpdate(cb: (update: EditorUpdate) => void): () => void; onScroll(cb: (top: number) => void): () => void;
   readonly scrollTop: number; scrollTo(target: { top: number } | { pos: number }): void;
   lineTop(line: number): number; lineAtHeight(y: number): number; addPlugin(plugin: EmakiPlugin): () => void;
-  focus(): void; requestFrame(): void;
+  focus(): void; requestFrame(): void; runCommand(id: string, args?: unknown): boolean; lineHeight(line: number): number;
   /**
    * Tell the editor that its host is displayed at this CSS scale (an ancestor `transform: scale()`, as on a
    * zoomable board). Pointer hit testing and reported coordinates follow immediately. Glyphs are re-rasterized
@@ -61,11 +62,13 @@ export interface EditorHandle {
 export function createEditor(host: HTMLElement, options: EditorOptions = {}): EditorHandle {
   const doc = host.ownerDocument; const win = doc.defaultView;
   if (!win) throw new Error('Editor requires a window');
+  const reportError = (error: unknown) => { if (typeof win.reportError === 'function') win.reportError(error); else console.error(error); };
+  const rich = options.rich; let richAttached = false; let styler: LineStyler | null = null;
   const frameHost = options.frameHost ?? win as unknown as FrameHost;
   const font = options.font ?? { family: 'ui-monospace, SFMono-Regular, Menlo, monospace', size: 13, lineHeight: 18, baseline: 14 };
   const palette: Palette = { ...FALLBACK_PALETTE, ...options.theme?.palette,
     token: { ...FALLBACK_PALETTE.token, ...options.theme?.palette?.token, ...options.theme?.tokens } };
-  const core = new EditorCore({ doc: options.doc ?? '', extensions: [options.extensions ?? [], ...(options.readOnly ? [
+  const core = new EditorCore({ doc: options.doc ?? '', extensions: [options.extensions ?? [], ...(rich ? [rich.extension] : []), ...(options.readOnly ? [
     EditorState.readOnly.of(true), EditorState.transactionFilter.of(tr => tr.docChanged && /^(input|delete)(\.|$)/.test(tr.annotation(Transaction.userEvent) ?? '') ? [] : tr),
   ] : [])] });
   const previousPosition = host.style.position;
@@ -84,7 +87,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     onStatus: status => { if (status.kind !== gpuKind) { gpuKind = status.kind; requestGpuFrame?.(); } },
     ...(options.gl ? { gl: options.gl } : {}), ...(options.createCanvas ? { createCanvas: options.createCanvas } : {}) });
   const widgets = new WidgetSet(core.state.doc.length); const store = new DecorationStore(() => core.state.doc.length);
-  const layer = new WidgetLayer(host, layout, ledger);
+  const layer = new WidgetLayer(host, layout, ledger); const layers = new LayerCanvas(host, ledger, layer.container);
   let scheduler: FrameScheduler | undefined; let revision = 0; let presentationRevision = 0; let disposed = false; let widgetRevision = -1; let dpr = 1;
   let scale = 1, renderScale = 1;
   let handles: readonly SelectionHandle[] = []; const updates = new Set<(u: EditorUpdate) => void>(); const scrolls = new Set<(top: number) => void>();
@@ -93,10 +96,21 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   if (options.scale !== undefined) { view.setScale(options.scale); scale = renderScale = options.scale; }
   const input = new InputController(core, bridge, { scrollCaret: () => view.scrollCaret(),
     ...(options.inputAnchor === 'host' ? { caretBox: () => view.localCaret() } : {}), onPresentation: p => {
-    layout.setText(p.doc, p.changes); presentationRevision++; scheduler?.invalidateText('doc');
+    layout.setText(p.doc, p.changes); if (rich && richAttached) { rich.flushInvalidations(p.doc); view.flushCaret(); } presentationRevision++; scheduler?.invalidateText('doc');
   } });
   input.setModalHook(options.modalKeys ?? null); view.setFocus(() => input.focus());
   const pointer = new PointerController(core, canvas, { focus: () => input.focus(), scrollBy: (x, y) => view.scrollBy(x, y),
+    intercept: (type, event, hit) => {
+      if (!runtime.hasListeners(type)) return false;
+      const payload: PointerHit = { event, ...hit };
+      if (rich && styler && hit.pos !== null) {
+        const v = view.viewport, line = input.presentation.doc.lineAt(hit.pos).number - 1;
+        const x = (event.clientX - (v.left ?? 0)) / scale, y = (event.clientY - (v.top ?? 0)) / scale;
+        const box = layout.elementBoxes(line, line, { ...v, left: 0, top: 0 }).find(b => x >= b.left && x < b.left + b.width && y >= b.top && y < b.top + b.height);
+        if (box) { const content = styler.elementContent(box.id); if (content) payload.element = { id: box.id, type: content.type, pos: content.pos, value: content.value, box, x: x - box.left, y: y - box.top }; }
+      }
+      return runtime.emit(type, payload);
+    },
     onHandles: next => { handles = next; scheduler?.invalidateText('selection'); }, composing: () => input.isComposing });
   const language = options.language; const highlighter = language?.kind === 'lines' ? new IncrementalHighlighter(language) : undefined;
   highlighter?.setDoc(core.state.doc);
@@ -104,15 +118,26 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     coordsAtPos: pos => core.coordsAtPos(pos), lineTop: line => layout.heightmap.lineTop(line),
     viewport: () => { const v = view.viewport; return { fromLine: layout.heightmap.lineAtHeight(v.scrollTop).line,
       toLine: layout.heightmap.lineAtHeight(v.scrollTop + v.height).line + 1, top: v.scrollTop, height: v.height }; },
-    theme: () => ({ palette, tokens: palette.token }) });
+    theme: () => ({ palette, tokens: palette.token }), onError: (_, error) => reportError(error),
+    dispatch: spec => core.dispatch(spec), focus: () => input.focus(), isDispatching: () => core.isDispatching,
+    addKeymap: (bindings, precedence) => core.addKeymap(bindings, precedence), lineHeight: line => layout.lineHeight(line) });
+  if (rich) rich.attach({ get state() { return core.state; }, dispatch: spec => core.dispatch(spec),
+    onTransaction: cb => core.onTransaction(cb), resetHistory: () => core.resetHistory(), compositionRange: () => core.compositionRange,
+    requestFrame: () => scheduler?.invalidateText('annotations'), setStyler: value => { styler = value; layout.setStyler(value); },
+    setElementEdges: fn => { core.setElementEdges(fn); layout.setElementEdges(fn); },
+    invalidateLines: (from, to) => layout.invalidateLines(from, to), readOnly: fn => runtime.readOnly(fn), reportError });
+  richAttached = Boolean(rich);
+  const onFocus = () => { if (runtime.hasListeners('focus')) runtime.emit('focus', {}); };
+  const onBlur = () => { if (runtime.hasListeners('blur')) runtime.emit('blur', {}); };
+  input.accessibility.textarea.addEventListener('focus', onFocus); input.accessibility.textarea.addEventListener('blur', onBlur);
   const stopUpdate = core.subscribe(update => {
     if (update.docChanged) { revision++; runtime.docChanged(update); layout.setText(update.state.doc, update.changes);
       highlighter?.applyChanges(update.changes, update.state.doc); if (language?.kind === 'spans') language.noteChanges?.(update.changes, update.state); }
     scheduler?.invalidateText(update.docChanged ? 'doc' : 'selection'); for (const cb of updates) cb(update);
   });
   language?.kind === 'spans' && language.setInvalidate?.(() => scheduler?.invalidateText('syntax'));
-  scheduler = new FrameScheduler(frameHost, doc, host, { scale: () => scale, onViewport(info) { dpr = info.dpr; view.setViewport(info); }, onFrame(ctx) {
-    const start = performance.now(); const result = renderEditorFrame({ core, layout, renderer, view, input, widgets, layer, store, runtime,
+  scheduler = new FrameScheduler(frameHost, doc, host, { scale: () => scale, onViewport(info) { dpr = info.dpr; view.setViewport(info); if (rich) layout.setWrapWidth(rich.wrap === true ? Math.max(1, info.width - (view.viewport.gutter ?? 0)) : typeof rich.wrap === 'number' ? rich.wrap : null); }, onFrame(ctx) {
+    const start = performance.now(); const result = renderEditorFrame({ core, layout, renderer, view, input, widgets, layer, layers, store, runtime, ...(rich ? { rich, styler } : {}),
       ...(language ? { language } : {}), ...(highlighter ? { highlighter } : {}), scheduler: scheduler!, handles, revision: presentationRevision, frameMs: ctx.frameMs, dpr: dpr * renderScale, widgetRevision });
     widgetRevision = result.widgetRevision; const end = performance.now();
     if (result.rendered) for (const cb of presents) cb({ frameStart: start, frameEnd: end, workMs: end - start, revision, visibleComplete: result.visibleComplete });
@@ -132,6 +157,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     onUpdate: cb => { updates.add(cb); return () => { updates.delete(cb); }; }, onScroll: cb => { scrolls.add(cb); return () => { scrolls.delete(cb); }; },
     get scrollTop() { return view.scrollPosition.top; }, scrollTo: target => { const top = 'top' in target ? target.top : layout.heightmap.lineTop(core.state.doc.lineAt(target.pos).number - 1); view.scrollBy(0, top - view.scrollPosition.top); },
     lineTop: line => layout.heightmap.lineTop(line), lineAtHeight: y => layout.heightmap.lineAtHeight(y).line,
+    runCommand: (id, args) => runtime.runCommand(id, args), lineHeight: line => layout.lineHeight(line),
     addPlugin: plugin => runtime.add(plugin), focus: () => input.focus(), requestFrame: () => scheduler?.request(),
     get scale() { return scale; },
     notifyMoved() { view.invalidateRect(); input.accessibility.markPositionDirty(); },
@@ -142,7 +168,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     },
     get revision() { return revision; }, get stats() { return renderer.stats; },
     perf: { onPresent: cb => { presents.add(cb); return () => { presents.delete(cb); }; }, onInput: cb => { inputs.add(cb); return () => { inputs.delete(cb); }; } },
-    destroy() { if (disposed) return; disposed = true; scheduler?.dispose(); runtime.destroy(); stopUpdate(); pointer.dispose(); input.dispose(); layer.dispose(); renderer.dispose(); view.dispose(); core.dispose();
+    destroy() { if (disposed) return; disposed = true; scheduler?.dispose(); rich?.detach(); layers.dispose(); input.accessibility.textarea.removeEventListener('focus', onFocus); input.accessibility.textarea.removeEventListener('blur', onBlur); runtime.destroy(); stopUpdate(); pointer.dispose(); input.dispose(); layer.dispose(); renderer.dispose(); view.dispose(); core.dispose();
       if (language?.kind === 'spans') language.dispose?.(); for (const name of ['keydown', 'beforeinput']) { host.removeEventListener(name, capture, true); host.removeEventListener(name, bubble); }
       canvas.remove(); bridge.remove(); host.style.position = previousPosition; updates.clear(); scrolls.clear(); presents.clear(); inputs.clear(); },
   };
