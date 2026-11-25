@@ -46,7 +46,8 @@
       {"decision": "D11: stack order from pairwise front/back depth with a precision-based tie; pick follows the stack and is bounded by the root.", "rationale": "Display, native targeting and pick always agree (SPACE-D01, D10)."},
       {"decision": "D12: shared GL state reset to WebGL defaults after every layer and in finally.", "rationale": "Host layers cannot break editors that share the context (SPACE-D02)."},
       {"decision": "D13: a whole-element [near, far] rule with depth-culled, side-culled and hidden states.", "rationale": "Coherent DOM, pick, mapper, project and connector behavior (SPACE-D03, D09)."},
-      {"decision": "Amendment 2026-11-25 round 1: clarify the p06 plain-wheel acceptance criterion. Over the active element body without Ctrl or Meta, the space leaves the event untouched (no space-side preventDefault or stopPropagation, camera unchanged) and the editor scrolls (editor.scrollTop increases). Ctrl/Cmd+wheel always dollies, and editor.scrollTop stays unchanged.", "rationale": "Blocked plan space-p06-space-core (blocked-wave-scope-or-contract). The earlier test required the event to stay unprevented, which conflicts with the accepted editor wheel handler in src/view/view-host.ts. That file stays out of p06 scope. writePaths, plan IDs, DAG and waves are unchanged. All other unverified p06 cases remain required (impl-plans/active/space-p06-space-core.md, Amendment 2026-11-25)."}
+      {"decision": "Amendment 2026-11-25 round 1: clarify the p06 plain-wheel acceptance criterion. Over the active element body without Ctrl or Meta, the space leaves the event untouched (no space-side preventDefault or stopPropagation, camera unchanged) and the editor scrolls (editor.scrollTop increases). Ctrl/Cmd+wheel always dollies, and editor.scrollTop stays unchanged.", "rationale": "Blocked plan space-p06-space-core (blocked-wave-scope-or-contract). The earlier test required the event to stay unprevented, which conflicts with the accepted editor wheel handler in src/view/view-host.ts. That file stays out of p06 scope. writePaths, plan IDs, DAG and waves are unchanged. All other unverified p06 cases remain required (impl-plans/active/space-p06-space-core.md, Amendment 2026-11-25)."},
+      {"decision": "Amendment 2026-11-25 round 2: authorize the generated vite build output dist as a space-p09-e2e writePath and artifact root, so the exact gate npm run build (which empties and rewrites dist/) followed by the Chromium e2e rerun can run. vite.config.ts, package.json and examples/** stay out of p09 scope, and nothing is written under dist/ by hand.", "rationale": "Blocked plan space-p09-e2e (blocked-wave-scope-or-contract, wave-006). dist/ is gitignored (.gitignore:2) with 0 tracked files. p09 is alone in wave 5 and no other plan writes dist. Serial reconciliation rebuilds dist afterwards. Prior evidence: the isolated build matched dist byte for byte, and Chromium e2e passed 8/8. Design, plan IDs, DAG and waves are unchanged (impl-plans/active/space-p09-e2e.md, Amendment 2026-11-25 round 2)."}
     ],
     "intentionalTradeoffs": [
       "Intersecting planes and cyclic overlaps get a deterministic stack, not a physically correct one (QA #3).",
@@ -280,12 +281,13 @@
       "planPath": "impl-plans/active/space-p09-e2e.md",
       "wave": 5,
       "dependsOn": ["space-p08-example"],
-      "writePaths": ["scripts/e2e.mjs", "impl-plans/progress/space-p09-e2e.md", "tmp/space-3d-20261125/space-p09-e2e"],
+      "writePaths": ["scripts/e2e.mjs", "impl-plans/progress/space-p09-e2e.md", "tmp/space-3d-20261125/space-p09-e2e", "dist"],
       "sharedPaths": [],
-      "artifactRoots": ["tmp/space-3d-20261125/space-p09-e2e"],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p09-e2e", "dist"],
       "acceptanceCriteria": [
         "Optional Chromium mind-map step added, gated by dist and WebGL availability; existing diff checks unchanged.",
-        "The run result is recorded as passed, failed or unavailable; unavailable is reported as unverified."
+        "The run result is recorded as passed, failed or unavailable; unavailable is reported as unverified.",
+        "Amendment round 2: dist is an authorized artifact root (generated, gitignored vite output). The exact gate npm run build exits 0 with dist/mind-map-3d/index.html present, followed by the Chromium e2e rerun. vite.config.ts, package.json and examples/** are not edited."
       ],
       "verification": [
         "node --check scripts/e2e.mjs",

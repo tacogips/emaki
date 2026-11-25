@@ -7,6 +7,7 @@
   - `scripts/e2e.mjs`
   - `impl-plans/progress/space-p09-e2e.md`
   - `tmp/space-3d-20261125/space-p09-e2e` (artifact root)
+  - `dist` (artifact root; generated vite build output, gitignored; added by amendment round 2)
 - **sharedPaths:** none
 
 ## Intent and context
@@ -59,3 +60,21 @@ Write logs to `tmp/space-3d-20261125/space-p09-e2e/`.
 - [ ] The run result is recorded as passed, failed or unavailable, with the log path.
 - [ ] The existing diff e2e checks are unchanged (record `git diff a78c21f -- scripts/e2e.mjs`).
 - [ ] The progress log is complete.
+
+## Amendment 2026-11-25 (blocked-wave-scope-or-contract, round 2)
+
+**Blocker** (checkpointAmendment round 1 → this round, wave-006, path `dist/`). The required gate `npm run build` (vite, `emptyOutDir: true`, `outDir: ../dist`) empties and rewrites `dist/`, which was outside p09's writePaths. An isolated build to `tmp/space-3d-20261125/space-p09-e2e/dist` succeeded and matched `dist/` byte for byte (`diff -qr`, exit 0). The Chromium e2e then passed 8/8 against the existing `dist/`, but the exact required gate was not run.
+
+**Decision.** Authorize the build output only. This is not a design change, and plan IDs, DAG and waves are unchanged.
+
+- Add `dist` to p09 `writePaths` and declare it as an **artifact root**. `dist/` is gitignored, generated vite output (`.gitignore: dist/`), so it is recorded as a digest/count manifest, not as source content.
+- p09 is the only plan in wave 5, and every other plan is accepted. No sibling writes `dist/` concurrently. Serial reconciliation also runs `npm run build`, which is ordered after this wave.
+- Do not edit `vite.config.ts`, `package.json` or any `examples/**` file. Those belong to the accepted p07 and p08 plans. Write nothing under `dist/` by hand; only `npm run build` may write there.
+- The source path `scripts/e2e.mjs` is unchanged in scope. Keep the already-implemented step and do not re-edit it unless a rerun shows a defect.
+
+**Resume steps** (logs go to `tmp/space-3d-20261125/space-p09-e2e/`):
+
+1. `npm run build > build.log 2>&1`. It must exit 0, and `test -f dist/mind-map-3d/index.html` must exit 0.
+2. `node scripts/e2e.mjs --browser chromium --out tmp/space-3d-20261125/space-p09-e2e/e2e > e2e.log 2>&1`. Record the exit code and `e2e/result.json`. If Chromium or WebGL is unavailable, record the result as unverified (QA #7), not as passed.
+3. `node --check scripts/e2e.mjs > syntax.log 2>&1`. It must exit 0.
+4. In the progress log, record the dist file count and digest (for example `find dist -type f | wc -l` and a sorted shasum listing) and replace the isolated-build workaround with these exact-gate results.
