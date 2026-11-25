@@ -1,0 +1,295 @@
+{
+  "taskId": "space-3d-20261125",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "main",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "a78c21f6ce4b5f1b60c2eb917003555dd19c4f7d",
+  "designDocPaths": [
+    "design-docs/specs/design-space.md",
+    "design-docs/user-qa/space-qa.md"
+  ],
+  "overviewPlanPath": "impl-plans/active/space-00-overview.md",
+  "evidenceRoot": "tmp/space-3d-20261125",
+  "gitPolicy": "No push. Workers do not create branches, worktrees, stashes or commits. Serial finalization makes one local commit. Evidence goes under tmp/space-3d-20261125/<planId>/ as .log, .txt or .json files only.",
+  "reviewContext": {
+    "issueReference": "none (inline workflowInput); design accepted at revision 4 (comm-021285, step3-design-review)",
+    "userProblem": "A host must be able to build an interactive 3D mind map on emaki using only public APIs. emaki has a 2D board on a shared WebGL context and atlas but no camera, world-space elements, 3D hit testing, connectors, 3D render layers or scene serialization.",
+    "requiredOutcomes": [
+      "Design doc lists the generic primitives, why each is general, and what is left to the host (design §3).",
+      "Editable emaki elements at 3D world positions with a perspective/orthographic orbit camera; orbit/pan/zoom by pointer, wheel and touch, plus programmatic camera control and animated flyTo.",
+      "Shared-atlas text stays crisp (LOD); elements are depth-ordered by a stack consistent with pick; clicking through the camera focuses an element and places the caret; typing, IME and selection work (ClientMapper).",
+      "Host-styled connectors with correct occlusion; custom WebGL render layers with a shared GL state contract; per-frame hooks.",
+      "Snapshot and restore of camera, elements and connectors as JSON.",
+      "examples/mind-map-3d: tree, 3D layout, links, editable text, add child/sibling, delete, collapse, shortcuts, orbit and focus-on-node, save/load JSON; linked from examples/index.html and built by vite.",
+      "Tests for camera math, ray-cast picking, depth ordering, connector geometry, pointer-to-caret under 3D, serialization, and an example-level test.",
+      "npm run check, npm test and npm run build pass with at least 1814 tests; README documents the primitives and the example."
+    ],
+    "nonGoals": [
+      "No mind-map model, layout or commands in src/.",
+      "No change to emaki/board or src/render/shared-gl.ts.",
+      "No built-in element drag, multi-selection, plane splitting, inertia or 3D engine features.",
+      "No new runtime dependencies."
+    ],
+    "constraints": [
+      "Work on local main at a78c21f only; do not integrate origin/main; do not push.",
+      "Without clientMapper every editor path is unchanged; emaki/space is a separate entry that nothing else imports.",
+      "Existing tests pass unmodified; only test/support/recording-gl.ts may change (additive, p05).",
+      "src/ imports only relative paths, @codemirror/state and @codemirror/commands; boundary-forbidden strings must not appear.",
+      "Workers edit only their writePaths, record sha256 before and after each edit, and never edit design-docs/**, impl-plans/active/** or other plans' progress files.",
+      "Use npm, not bun."
+    ],
+    "designDecisionsAndRationale": [
+      {"decision": "D1: DOM editors projected by per-element matrix3d with an explicit z-index; connectors and layers in a depth-tested overlay.", "rationale": "Keeps widgets, rich content, IME and native targeting; deterministic and testable in jsdom."},
+      {"decision": "D2: sibling entry emaki/space; board unchanged.", "rationale": "No regression risk to the 2D board."},
+      {"decision": "D3: generic ClientMapper is the only core change.", "rationale": "Exact client/local mapping for any non-scale transform; null-guarded."},
+      {"decision": "D11: stack order from pairwise front/back depth with a precision-based tie; pick follows the stack and is bounded by the root.", "rationale": "Display, native targeting and pick always agree (SPACE-D01, D10)."},
+      {"decision": "D12: shared GL state reset to WebGL defaults after every layer and in finally.", "rationale": "Host layers cannot break editors that share the context (SPACE-D02)."},
+      {"decision": "D13: a whole-element [near, far] rule with depth-culled, side-culled and hidden states.", "rationale": "Coherent DOM, pick, mapper, project and connector behavior (SPACE-D03, D09)."}
+    ],
+    "intentionalTradeoffs": [
+      "Intersecting planes and cyclic overlaps get a deterministic stack, not a physically correct one (QA #3).",
+      "For rotated elements, coordsAtPos returns a bounding box; clicks, caret and handles stay exact.",
+      "A culled or hidden active element loses focus (HTML focus fixup).",
+      "The e2e smoke step is optional and reports unavailable without Chromium or WebGL (QA #7)."
+    ],
+    "supportedEdgeCases": [
+      "Element partly outside [near, far]: depth culled (hidden, not picked, mapper null, its connectors not drawn); side-culled elements keep anchors and their connectors are clipped at the viewport (design §7.5).",
+      "Active element culled or hidden: the space calls focus(null) and the root keeps the keyboard (§7.5, §10.4).",
+      "Ray parallel to an element plane (|dir·n| < 1e-6) or hit outside [near, far]: toLocal returns null (§7.3).",
+      "pick outside the root client rect returns null; captured drag selections that leave the scene keep mapping (§10.2).",
+      "Coplanar or tied overlap: the stack falls back to centre depth, then insertion order, and pick matches the displayed and targeted element (§7.4).",
+      "Two-finger touch starting on an element or the background: the space takes over, sends pointercancel to editors, then pinch-dollies and pans (§10.1).",
+      "Plain wheel over the active element body goes to its editor; Ctrl/Cmd+wheel always dollies (§10.1).",
+      "Connector anchored to an unknown element id throws RangeError; removing an element drops its connectors (§8).",
+      "Snapshot restore with non-finite numbers, duplicate ids, unknown connector ids, bad camera values or version != 1 throws RangeError and rolls back construction (§11).",
+      "WebGL context loss: the overlay drops its resources and redraws after restore (contextGeneration increments); a null sharedGl.gl skips only connectors and layers (§9.1, §9.2).",
+      "A throwing host render layer is reported through window.reportError and skipped; shared GL state is reset after every layer and in finally (§9.2, §9.4).",
+      "An editor without a clientMapper behaves exactly as before; attaching or detaching a mapper invalidates the viewport (§5, SPACE-P-01)."
+    ],
+    "outOfScopeEdgeCases": [
+      "Physically correct ordering of intersecting planes and cyclic overlaps (deterministic stack only, QA #3).",
+      "Exact coordsAtPos geometry for rotated elements (a bounding box is returned; clicks, caret and handles stay exact).",
+      "Built-in element drag/move/resize, multi-selection, inertia, meshes, lighting and textures.",
+      "Mind-map model, layout and commands in src/ (example only).",
+      "Touches beyond two (stopped); serialization of languages and plugins (hosts reattach them).",
+      "Guaranteed native matrix3d hit-test and IME verification without Chromium/WebGL (the optional p09 step reports unavailable)."
+    ],
+    "sourcePaths": [
+      "design-docs/specs/design-space.md",
+      "design-docs/user-qa/space-qa.md",
+      "impl-plans/active/space-00-overview.md",
+      "src/editor.ts",
+      "src/view/view-host.ts",
+      "src/render/frame.ts",
+      "src/input/pointer.ts",
+      "src/core/editor-core.ts",
+      "src/render/shared-gl.ts",
+      "src/render/renderer.ts",
+      "src/board/board.ts",
+      "test/support/recording-gl.ts",
+      "test/board/board.test.ts",
+      "test/editor.test.ts",
+      "scripts/e2e.mjs",
+      "scripts/bundle-size.mjs",
+      "README.md"
+    ]
+  },
+  "plans": [
+    {
+      "planId": "space-p01-client-mapper",
+      "planPath": "impl-plans/active/space-p01-client-mapper.md",
+      "wave": 1,
+      "dependsOn": [],
+      "writePaths": ["src/types.ts", "src/core/editor-core.ts", "src/view/view-host.ts", "src/render/frame.ts", "src/input/pointer.ts", "src/editor.ts", "src/index.ts", "test/view/client-mapper.test.ts", "impl-plans/progress/space-p01-client-mapper.md", "tmp/space-3d-20261125/space-p01-client-mapper"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p01-client-mapper"],
+      "acceptanceCriteria": [
+        "C1 symbols exist with exact names.",
+        "All test/view/client-mapper.test.ts cases pass, including attach/detach without resize with distinguishing fixtures (offsetWidth 300 vs rect 675 / scale 1.5 = 450: attached 300, detached 450), scale retention, rotated touch handles and the rich element hit.",
+        "Existing editor, input, view, board and rich tests are unmodified and green.",
+        "The progress log records hashes and exit codes."
+      ],
+      "verification": [
+        "npx vitest run test/view/client-mapper.test.ts",
+        "npx vitest run test/editor.test.ts test/input test/view test/board test/rich",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p02-math-camera",
+      "planPath": "impl-plans/active/space-p02-math-camera.md",
+      "wave": 1,
+      "dependsOn": [],
+      "writePaths": ["src/space/math.ts", "src/space/camera.ts", "test/space/camera.test.ts", "impl-plans/progress/space-p02-math-camera.md", "tmp/space-3d-20261125/space-p02-math-camera"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p02-math-camera"],
+      "acceptanceCriteria": [
+        "C2 names exported with pinned signatures.",
+        "Camera test cases pass, including the near/far bounds in both projections and shorter-arc yaw.",
+        "No DOM access."
+      ],
+      "verification": [
+        "npx vitest run test/space/camera.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p03-connectors",
+      "planPath": "impl-plans/active/space-p03-connectors.md",
+      "wave": 1,
+      "dependsOn": [],
+      "writePaths": ["src/space/connectors.ts", "test/space/connectors.test.ts", "impl-plans/progress/space-p03-connectors.md", "tmp/space-3d-20261125/space-p03-connectors"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p03-connectors"],
+      "acceptanceCriteria": [
+        "C3 names exported.",
+        "Normalization, anchor and tessellation cases pass.",
+        "No import from ./math."
+      ],
+      "verification": [
+        "npx vitest run test/space/connectors.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p04-depth",
+      "planPath": "impl-plans/active/space-p04-depth.md",
+      "wave": 1,
+      "dependsOn": [],
+      "writePaths": ["src/space/depth.ts", "test/space/depth.test.ts", "impl-plans/progress/space-p04-depth.md", "tmp/space-3d-20261125/space-p04-depth"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p04-depth"],
+      "acceptanceCriteria": [
+        "C4 names exported.",
+        "The counterexample, tie, cycle, reversal and pickTop cases pass; the order is independent of input order.",
+        "depthsTie takes no near/far parameter."
+      ],
+      "verification": [
+        "npx vitest run test/space/depth.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p05-overlay",
+      "planPath": "impl-plans/active/space-p05-overlay.md",
+      "wave": 2,
+      "dependsOn": ["space-p02-math-camera", "space-p03-connectors"],
+      "writePaths": ["src/space/overlay.ts", "src/space/gl-state.ts", "test/space/overlay.test.ts", "test/support/recording-gl.ts", "impl-plans/progress/space-p05-overlay.md", "tmp/space-3d-20261125/space-p05-overlay"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p05-overlay"],
+      "acceptanceCriteria": [
+        "C5 names exported; resetSharedGlState covers every §9.4 item.",
+        "The pass order, layer error, context loss and layer-then-editor regression cases pass.",
+        "The recording-gl change is additive; existing render, board, editor and example tests are green.",
+        "shared-gl.ts and renderer.ts are untouched."
+      ],
+      "verification": [
+        "npx vitest run test/space/overlay.test.ts",
+        "npx vitest run test/render test/board test/editor.test.ts test/examples",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p06-space-core",
+      "planPath": "impl-plans/active/space-p06-space-core.md",
+      "wave": 3,
+      "dependsOn": ["space-p01-client-mapper", "space-p02-math-camera", "space-p03-connectors", "space-p04-depth", "space-p05-overlay"],
+      "writePaths": ["src/space/element.ts", "src/space/space.ts", "src/space/index.ts", "test/space/space.test.ts", "test/space/picking.test.ts", "test/space/serialize.test.ts", "impl-plans/progress/space-p06-space-core.md", "tmp/space-3d-20261125/space-p06-space-core"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p06-space-core"],
+      "acceptanceCriteria": [
+        "src/space/index.ts exports every §12 and C6 name.",
+        "All space, picking and serialize cases pass, with SPACE-D01..D10 fixtures named in test titles, including removal-drops-connectors (removeElement and handle.remove) and prepass membership (only displayed elements; side-culled, depth-culled and hidden excluded).",
+        "Zero overlay and zero GL work without connectors or layers; an idle space schedules no frames.",
+        "Board, editor and view regressions are green."
+      ],
+      "verification": [
+        "npx vitest run test/space",
+        "npx vitest run test/board test/editor.test.ts test/view",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p07-packaging",
+      "planPath": "impl-plans/active/space-p07-packaging.md",
+      "wave": 4,
+      "dependsOn": ["space-p06-space-core"],
+      "writePaths": ["package.json", "scripts/bundle-size.mjs", "impl-plans/progress/space-p07-packaging.md", "tmp/space-3d-20261125/space-p07-packaging"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p07-packaging"],
+      "acceptanceCriteria": [
+        "package.json gains exactly one line: the ./space export.",
+        "bundle-size includes ./space for --entries all only."
+      ],
+      "verification": [
+        "node -e \"const p=require('./package.json'); if(p.exports['./space']!=='./src/space/index.ts') process.exit(1)\"",
+        "node scripts/bundle-size.mjs --entries all --out tmp/space-3d-20261125/space-p07-packaging/bundle-all.json",
+        "node scripts/bundle-size.mjs --entries core --out tmp/space-3d-20261125/space-p07-packaging/bundle-core.json",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p08-example",
+      "planPath": "impl-plans/active/space-p08-example.md",
+      "wave": 4,
+      "dependsOn": ["space-p06-space-core"],
+      "writePaths": ["examples/mind-map-3d", "examples/index.html", "vite.config.ts", "test/examples/mind-map-3d.test.ts", "impl-plans/progress/space-p08-example.md", "tmp/space-3d-20261125/space-p08-example"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p08-example"],
+      "acceptanceCriteria": [
+        "Every §13 feature is present and tested using only public entry imports (enforced by the test).",
+        "Linked from examples/index.html and listed in vite.config.ts inputs (grep check); the vite build emitting dist/mind-map-3d/index.html is verified at serial reconciliation steps 1 and 3, not per plan.",
+        "No src/ diff."
+      ],
+      "verification": [
+        "npx vitest run test/examples/mind-map-3d.test.ts",
+        "npx vitest run test/examples",
+        "grep -n \"mind-map-3d\" vite.config.ts examples/index.html",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p10-readme",
+      "planPath": "impl-plans/active/space-p10-readme.md",
+      "wave": 4,
+      "dependsOn": ["space-p01-client-mapper", "space-p06-space-core"],
+      "writePaths": ["README.md", "impl-plans/progress/space-p10-readme.md", "tmp/space-3d-20261125/space-p10-readme"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p10-readme"],
+      "acceptanceCriteria": [
+        "README documents clientMapper, the emaki/space section (including the §9.4 layer contract and limitations) and the example.",
+        "api-check.log shows no misnamed symbols."
+      ],
+      "verification": [
+        "grep -n \"emaki/space\\|clientMapper\\|setClientMapper\\|renderLayer\\|flyTo\\|mind-map-3d\" README.md",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "space-p09-e2e",
+      "planPath": "impl-plans/active/space-p09-e2e.md",
+      "wave": 5,
+      "dependsOn": ["space-p08-example"],
+      "writePaths": ["scripts/e2e.mjs", "impl-plans/progress/space-p09-e2e.md", "tmp/space-3d-20261125/space-p09-e2e"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/space-3d-20261125/space-p09-e2e"],
+      "acceptanceCriteria": [
+        "Optional Chromium mind-map step added, gated by dist and WebGL availability; existing diff checks unchanged.",
+        "The run result is recorded as passed, failed or unavailable; unavailable is reported as unverified."
+      ],
+      "verification": [
+        "node --check scripts/e2e.mjs",
+        "npm run build",
+        "node scripts/e2e.mjs --browser chromium --out tmp/space-3d-20261125/space-p09-e2e/e2e"
+      ]
+    }
+  ]
+}
