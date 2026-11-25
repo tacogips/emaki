@@ -103,4 +103,17 @@ describe('scaled hosts', () => {
     expect(textarea.style.position).toBe('absolute'); expect(textarea.style.left).toBe('56px'); expect(textarea.style.top).toBe('18px');
     editor.destroy();
   });
+  it('repositions the input element even when an input handler flushed it first', () => {
+    const { host, editor, frameHost } = setup({ doc: 'abc\ndef', inputAnchor: 'host' }); frameHost.step();
+    const textarea = host.querySelector('textarea')!;
+    // Firefox fires `select` right after the first focus; that flush must not swallow the pending reposition.
+    editor.dispatch({ selection: { anchor: 5 } }); textarea.dispatchEvent(new Event('select')); frameHost.step();
+    expect(textarea.style.left).toBe('56px'); expect(textarea.style.top).toBe('18px');
+    editor.destroy();
+  });
+  it('lets clicks at the caret through the input element', () => {
+    const { host, editor } = setup();
+    expect(host.querySelector('textarea')!.style.pointerEvents).toBe('none');
+    editor.destroy();
+  });
 });

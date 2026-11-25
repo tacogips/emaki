@@ -50,7 +50,9 @@ export class AccessibilityBridge {
     this.textarea.wrap = 'off'; this.textarea.autocomplete = 'off';
     Object.assign(this.textarea.style, { position: caretBox ? 'absolute' : 'fixed', opacity: '0', color: 'transparent',
       background: 'transparent', caretColor: 'transparent', width: '1px', height: '20px',
-      padding: '0', border: '0', resize: 'none', overflow: 'hidden' });
+      padding: '0', border: '0', resize: 'none', overflow: 'hidden',
+      // It sits on the caret; a click exactly there must reach the canvas, not place a native caret in this element.
+      pointerEvents: 'none' });
     this.status = document.createElement('div'); this.status.setAttribute('role', 'status');
     this.status.setAttribute('aria-live', 'polite');
     Object.assign(this.status.style, { position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clipPath: 'inset(50%)' });
@@ -64,6 +66,9 @@ export class AccessibilityBridge {
   get isPositionDirty(): boolean { return this.positionDirty; }
   flush(opts: { position?: boolean } = {}): void {
     if (this.dirty) {
+      // The caret may have moved. A flush from an input handler does not reposition, so the next frame must:
+      // Firefox fires `select` right after the first focus, which would otherwise consume the only dirty flag.
+      if (!opts.position) this.positionDirty = true;
       const previous = this.window;
       const next = surroundingWindow(this.surface);
       const actual = this.textarea.value;

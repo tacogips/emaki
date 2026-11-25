@@ -87,5 +87,14 @@ A read-only review of the working tree reported 15 findings. All were checked ag
 ## 6. Verification
 
 - Unit tests: `test/board/board.test.ts`, `test/render/shared-gl.test.ts`, and the `scaled hosts` cases in `test/editor.test.ts`.
-- Browser (headless Chromium against `examples/board`): hit testing at zoom 0.5, 0.9 and 1.6; typing; wheel pan, wheel over focused and unfocused notes; Ctrl+wheel zoom; header drag; corner resize; touch swipe over a note body, pinch and tap; 35 notes painted in both shared modes. With `?shared=0` the same 35 notes lose contexts, as expected.
-- Not verified: Safari and Firefox, a physical touch device, and IME candidate placement on a zoomed board.
+- Browsers: headless Chromium, WebKit and Firefox (Playwright) against `examples/board`, all passing:
+  - hit testing and typing at zoom 0.5, 1, 1.6 and 2.5;
+  - the hidden input element (which anchors the IME candidate window) sits on the caret at each of those zooms, within one character width, with its height scaled;
+  - wheel pan, Ctrl+wheel zoom, background drag, header drag, corner resize;
+  - a touch tap focuses the note and typing follows;
+  - 35 notes painted through one context. With `?shared=0` the same 35 notes lose contexts in Chromium, as expected.
+- Chromium only (CDP touch injection): swipe over a note body with inertia, and two-finger pinch.
+- Two defects found by the cross-browser run, both also present in plain editors, are fixed:
+  - Firefox: after the first click the input element stayed at its initial position, because the `select` event that follows the first focus consumed the dirty flag before the frame repositioned it.
+  - All browsers: a click exactly on the caret landed on the hidden input element instead of the canvas and reset the selection. The element no longer takes pointer events.
+- Not verified: a physical touch device, Safari's trackpad pinch (`gesturechange`), multi-touch outside Chromium, and the IME candidate window itself (only the element that positions it).
