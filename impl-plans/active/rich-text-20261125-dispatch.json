@@ -1,0 +1,315 @@
+{
+  "taskId": "rich-text-20261125",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "main",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "1af490a4899036f037c27d260a62e5d800ca8830",
+  "designDocPaths": [
+    "design-docs/specs/design-rich-text-extension-points.md",
+    "design-docs/user-qa/rich-text-qa.md"
+  ],
+  "overviewPlanPath": "impl-plans/active/richtext-00-overview.md",
+  "evidenceRoot": "tmp/rich-text-20261125",
+  "gitPolicy": "No push. Workers do not create branches, worktrees, stashes or commits. Serial finalization makes one local commit. Evidence goes under tmp/rich-text-20261125/<planId>/ as .log, .txt or .json files only.",
+  "reviewContext": {
+    "issueReference": "workflowInput:opus-terra-design-and-implement-review-loop-session-906/comm-021004; design accepted at revision 7 (comm-021019); plans accepted on re-review of comm-021022 (step5-impl-plan-review, comm-021023)",
+    "userProblem": "A host application must be able to build a canvas-editor-like rich text editor (https://github.com/Hufe921/canvas-editor, used as a feature reference only) on top of emaki purely through plugins and host-defined formats. Today emaki has one monospace font per editor, fixed line heights, no soft wrap, presentation-only marks and line formats that are not undoable or serializable, no inline elements, and a read-only plugin host.",
+    "requiredOutcomes": [
+      "A design doc maps each canvas-editor feature category to emaki extension points and lists what is left to the host (design §3).",
+      "Host-registered inline formats change font family, size, weight, italic, color, highlight, underline, strike and baseline shift, with correct layout, caret, selection, hit testing and wrapping across mixed-size runs.",
+      "Host-registered block formats set heading base style, alignment (including justify), indent, spacing and list markers.",
+      "Inline and block custom elements with host-defined measure, content, interactivity and hit handling.",
+      "Format data maps through edits, follows undo/redo and round-trips through rich.toJSON / rich.load.",
+      "PluginHost gains command, runCommand, keymap, on (pointerdown/dblclick/contextmenu/focus/blur), renderLayer and lineHeight without core changes per host.",
+      "examples/rich-text plus test/examples/rich-text.test.ts prove the primitives using only public APIs, with formats and plugins outside src/: bold/italic/underline/color/font-size, headings, alignment, lists, an image element, a separator element and a host-defined command.",
+      "npm run check and npm test pass with no test-count regression; README documents the new extension points."
+    ],
+    "nonGoals": [
+      "No rich-text document model, toolbar, or built-in bold/italic/table/list commands in emaki.",
+      "No pagination in core (user-QA #2).",
+      "No rich clipboard; copy/paste stay plain text and elements copy as U+FFFC (user-QA #1).",
+      "No LaTeX or table engine; tables are host-defined block elements and the example uses a separator instead (user-QA #3).",
+      "No vim, diff or board support claimed in rich mode (user-QA #4).",
+      "No stored-marks / rich.pending API (user-QA #7)."
+    ],
+    "constraints": [
+      "Work on local main at 1af490a only; do not reset to, rebase onto or merge origin/main; do not push.",
+      "Every addition is a generic, opt-in extension point; rich mode is enabled only via createEditor(host, { rich: richText(...) }).",
+      "Without rich the plain monospace path is unchanged: no styler, no text heights, no overlay canvas, unchanged arithmetic; all existing tests pass unmodified (only test/layout/heightmap.test.ts may be edited, additively).",
+      "No new runtime dependencies; package.json changes only in p09 by adding the ./rich export.",
+      "src/ imports only relative paths, @codemirror/state and @codemirror/commands; test/boundary.test.ts forbidden strings must not appear.",
+      "Workers edit only their writePaths, record sha256 before/after each edit, and never edit design-docs/**, impl-plans/active/** or other plans' progress files."
+    ],
+    "designDecisionsAndRationale": [
+      {"decision": "R1: core owns geometry (src/layout, src/render, src/view, src/input); new src/rich owns format data and is exported as emaki/rich.", "rationale": "Row breaking, per-run metrics, variable heights and hit testing need layout width indexes and caches; format state, registries, styling and serialization are separable and opt-in."},
+      {"decision": "R2: a single opt-in `rich` option; every new consumer accessor starts with one plain-path branch.", "rationale": "Guarantees zero behavioral and measurable cost when unused, as the constraints require."},
+      {"decision": "R3: an internal RichAttachment/RichBridge/LineStyler seam exported from emaki/engine only.", "rationale": "Keeps core independent of the rich store while letting layout pull resolved per-line input."},
+      {"decision": "Format data lives in a CodeMirror StateField with invertedEffects and a history adapter (design §5.4, revision 7 conditional restore).", "rationale": "Makes formats undoable and serializable inside existing history and undo budget; revision 7 limits unconditional block restoration to lines the historical action removed (RT-D02 follow-ups)."},
+      {"decision": "Plugin host additions (commands, keymap, events, render layers) live in core and are lazily costed.", "rationale": "General-purpose hooks; the overlay canvas is created on first renderLayer and pointer listeners check listener counts first."},
+      {"decision": "Pinned cross-plan contracts C1-C9 in the overview, with an 11-plan, 5-wave DAG and disjoint writePaths.", "rationale": "Allows maximum parallel Terra fanout without shared-file edits; contract defects are logged and repaired serially."},
+      {"decision": "User-QA defaults #1-#7 adopted as written.", "rationale": "Answer-only-if-different QA; no user override was received."}
+    ],
+    "intentionalTradeoffs": [
+      "Run boxes use proportional base-font lineHeight/size and baseline/size ratios rather than measured font bounding boxes, which is deterministic across browsers and jsdom (user-QA #5).",
+      "Unknown format types in load are kept and round-trip but are not rendered until defined (user-QA #6).",
+      "emaki never splits rows of one document line across pages; hosts paginate with render layers and block-widget spacers.",
+      "p04 and p09 are the largest slices; K10 relies on pinned @codemirror/commands 6.11.1 history internals.",
+      "The V0 baseline is recorded under tmp/rich-text-20261125/preflight (serial preflight) with a p02 fallback, instead of in the first plan's progress file."
+    ],
+    "supportedEdgeCases": [
+      "Mixed-size runs and baseline shift within one wrapped row; caret side (assoc) at row boundaries and element edges.",
+      "Center/right/justify alignment with horizontal scroll: hitAt at leading/trailing edges returns {pos, side:1} / {pos+1, side:-1}.",
+      "Fixed-width wrap (setWrapWidth) scroll-range clamping across viewport resize.",
+      "runCommand re-entrancy from onUpdate is rejected and reported without changing the doc; later calls succeed.",
+      "Interactive DOM elements receive native clicks; interactive canvas elements fall back with a single error report.",
+      "Format-only transactions are isolated in history; undo/redo restore formats, including edits excluded from history (revision 7 conditional restore).",
+      "IME composition in rich mode maps presentation formats transiently (design §11, test/input/rich-ime.test.ts).",
+      "Align-only changes with no doc or selection change still move row x."
+    ],
+    "outOfScopeEdgeCases": [
+      "Rich clipboard MIME round-trips.",
+      "Row-level page breaks and splitting one line across pages.",
+      "Row-aware vim j/k and vim/diff/board behavior in rich mode.",
+      "Per-family measured ascent/descent accuracy.",
+      "Pending formats at a collapsed caret beyond end-inclusive defaults and host transaction extenders."
+    ],
+    "sourcePaths": [
+      "design-docs/specs/design-rich-text-extension-points.md",
+      "design-docs/user-qa/rich-text-qa.md",
+      "impl-plans/active/richtext-00-overview.md",
+      "src/types.ts",
+      "src/plugin/runtime.ts",
+      "src/layout/heightmap.ts",
+      "src/layout/layout.ts",
+      "src/core/editor-core.ts",
+      "src/input",
+      "src/render",
+      "src/view",
+      "src/editor.ts",
+      "src/editor-frame.ts",
+      "src/index.ts",
+      "package.json",
+      "scripts/bundle-size.mjs",
+      "README.md"
+    ]
+  },
+  "plans": [
+    {
+      "planId": "richtext-p01-core-contracts-plugin",
+      "planPath": "impl-plans/active/richtext-p01-core-contracts-plugin.md",
+      "wave": 1,
+      "dependsOn": [],
+      "writePaths": ["src/types.ts", "src/plugin/runtime.ts", "test/plugin/commands.test.ts", "impl-plans/progress/richtext-p01-core-contracts-plugin.md", "tmp/rich-text-20261125/richtext-p01-core-contracts-plugin"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p01-core-contracts-plugin"],
+      "acceptanceCriteria": [
+        "All C1 types are exported from src/types.ts.",
+        "C2 PluginRuntime methods exist with the exact signatures.",
+        "Every test case in test/plugin/commands.test.ts passes; runtime.test.ts and widgets.test.ts stay green and unmodified.",
+        "git diff 1af490a -- src/types.ts is purely additive except for the new PluginHost members.",
+        "The progress log records hashes and command exit codes, with logs under the artifact root."
+      ],
+      "verification": [
+        "npx vitest run test/plugin",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "richtext-p02-heightmap",
+      "planPath": "impl-plans/active/richtext-p02-heightmap.md",
+      "wave": 1,
+      "dependsOn": [],
+      "writePaths": ["src/layout/heightmap.ts", "test/layout/heightmap.test.ts", "impl-plans/progress/richtext-p02-heightmap.md", "tmp/rich-text-20261125/richtext-p02-heightmap"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p02-heightmap"],
+      "acceptanceCriteria": [
+        "C3 setTextHeights/textHeight implemented; lineTop, totalHeight and lineAtHeight include text heights.",
+        "All new heightmap cases pass.",
+        "Existing heightmap cases are unmodified (git diff 1af490a -- test/layout/heightmap.test.ts shows additions only).",
+        "The progress log records hashes and exit codes (and the baseline test log if preflight did not run)."
+      ],
+      "verification": [
+        "npx vitest run test/layout/heightmap.test.ts test/render/heightmap-geometry.test.ts test/input/vertical-motion.test.ts",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "planId": "richtext-p05-input-edges",
+      "planPath": "impl-plans/active/richtext-p05-input-edges.md",
+      "wave": 1,
+      "dependsOn": [],
+      "writePaths": ["src/core/editor-core.ts", "src/input/keyboard.ts", "src/input/accessibility.ts", "src/input/input.ts", "src/input/pointer.ts", "test/input/rich-edges.test.ts", "test/input/rich-fallback.test.ts", "impl-plans/progress/richtext-p05-input-edges.md", "tmp/rich-text-20261125/richtext-p05-input-edges"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p05-input-edges"],
+      "acceptanceCriteria": [
+        "All rich-edges and rich-fallback cases pass and every existing input, editor and vim test passes unmodified.",
+        "The C4 signatures are exact.",
+        "git diff 1af490a -- src/vim is empty.",
+        "The progress log records hashes and exit codes."
+      ],
+      "verification": [
+        "npx vitest run test/input test/editor.test.ts test/vim",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "richtext-p03-rich-store",
+      "planPath": "impl-plans/active/richtext-p03-rich-store.md",
+      "wave": 2,
+      "dependsOn": ["richtext-p01-core-contracts-plugin"],
+      "writePaths": ["src/rich/types.ts", "src/rich/store.ts", "src/rich/history-adapter.ts", "test/rich/store.test.ts", "impl-plans/progress/richtext-p03-rich-store.md", "tmp/rich-text-20261125/richtext-p03-rich-store"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p03-rich-store"],
+      "acceptanceCriteria": [
+        "C8 RichStore surface implemented (field, extension, effects, queries, loadSpec, mapForPresentation, invalidationRanges, noteTransaction).",
+        "All store cases pass, each present by name.",
+        "No file outside writePaths changed.",
+        "The progress log maps each design §11 store case to its test name, with hashes and exit codes."
+      ],
+      "verification": [
+        "npx vitest run test/rich/store.test.ts",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "richtext-p04-rich-layout",
+      "planPath": "impl-plans/active/richtext-p04-rich-layout.md",
+      "wave": 2,
+      "dependsOn": ["richtext-p01-core-contracts-plugin", "richtext-p02-heightmap"],
+      "writePaths": ["src/layout/layout.ts", "src/layout/rich-flow.ts", "test/layout/rich-layout.test.ts", "impl-plans/progress/richtext-p04-rich-layout.md", "tmp/rich-text-20261125/richtext-p04-rich-layout"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p04-rich-layout"],
+      "acceptanceCriteria": [
+        "C5 TextLayout additions implemented; plain path untouched.",
+        "All rich-layout cases pass; no legacy test modified.",
+        "The progress log records hashes, exit codes and every new if (this.styler) branch point."
+      ],
+      "verification": [
+        "npx vitest run test/layout test/render test/input/vertical-motion.test.ts",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "planId": "richtext-p06-render",
+      "planPath": "impl-plans/active/richtext-p06-render.md",
+      "wave": 3,
+      "dependsOn": ["richtext-p01-core-contracts-plugin", "richtext-p04-rich-layout"],
+      "writePaths": ["src/render/text-pass.ts", "src/render/decoration-pass.ts", "src/render/renderer.ts", "src/render/types.ts", "test/render/rich-glyphs.test.ts", "impl-plans/progress/richtext-p06-render.md", "tmp/rich-text-20261125/richtext-p06-render"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p06-render"],
+      "acceptanceCriteria": [
+        "C6 RenderInput additions implemented.",
+        "All rich-glyphs cases pass; existing render tests unmodified.",
+        "grep -n \"font.lineHeight\" src/render shows only plain-path uses, each justified in the progress log.",
+        "Hashes and exit codes are logged."
+      ],
+      "verification": [
+        "npx vitest run test/render",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "planId": "richtext-p07-view",
+      "planPath": "impl-plans/active/richtext-p07-view.md",
+      "wave": 3,
+      "dependsOn": ["richtext-p01-core-contracts-plugin", "richtext-p04-rich-layout", "richtext-p05-input-edges"],
+      "writePaths": ["src/view/view-host.ts", "src/view/widget-layer.ts", "src/view/layer-canvas.ts", "src/view/index.ts", "test/view/rich-view.test.ts", "impl-plans/progress/richtext-p07-view.md", "tmp/rich-text-20261125/richtext-p07-view"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p07-view"],
+      "acceptanceCriteria": [
+        "C7 ViewHost, WidgetLayer and LayerCanvas additions implemented.",
+        "All rich-view cases pass.",
+        "Plain-mode behavior is unchanged, proven by the existing view, editor and input suites passing unmodified.",
+        "Hashes and exit codes are logged."
+      ],
+      "verification": [
+        "npx vitest run test/view test/editor.test.ts test/input",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "planId": "richtext-p08-rich-api-styler",
+      "planPath": "impl-plans/active/richtext-p08-rich-api-styler.md",
+      "wave": 3,
+      "dependsOn": ["richtext-p01-core-contracts-plugin", "richtext-p03-rich-store"],
+      "writePaths": ["src/rich/styles.ts", "src/rich/styler.ts", "src/rich/invalidation.ts", "src/rich/index.ts", "test/rich/styler.test.ts", "test/rich/invalidation.test.ts", "test/rich/rich-text-api.test.ts", "impl-plans/progress/richtext-p08-rich-api-styler.md", "tmp/rich-text-20261125/richtext-p08-rich-api-styler"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p08-rich-api-styler"],
+      "acceptanceCriteria": [
+        "The C9 richText() surface is exact.",
+        "All styler, invalidation and rich-text-api cases pass, including p03's store.test.ts.",
+        "Hashes and exit codes are logged."
+      ],
+      "verification": [
+        "npx vitest run test/rich",
+        "npx tsc --noEmit",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    },
+    {
+      "planId": "richtext-p09-editor-wiring",
+      "planPath": "impl-plans/active/richtext-p09-editor-wiring.md",
+      "wave": 4,
+      "dependsOn": ["richtext-p01-core-contracts-plugin", "richtext-p02-heightmap", "richtext-p03-rich-store", "richtext-p04-rich-layout", "richtext-p05-input-edges", "richtext-p06-render", "richtext-p07-view", "richtext-p08-rich-api-styler"],
+      "writePaths": ["src/editor.ts", "src/editor-frame.ts", "src/index.ts", "package.json", "scripts/bundle-size.mjs", "test/rich/editor-integration.test.ts", "test/input/rich-ime.test.ts", "impl-plans/progress/richtext-p09-editor-wiring.md", "tmp/rich-text-20261125/richtext-p09-editor-wiring"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p09-editor-wiring"],
+      "acceptanceCriteria": [
+        "createEditor rich option, bridge, frame ordering, plugin command/event/layer wiring and exports are implemented.",
+        "All editor-integration and rich-ime cases pass and the full suite is green with a total count at or above the preflight count.",
+        "git diff 1af490a -- package.json adds only the ./rich export line.",
+        "bundle-size output lists ./rich.",
+        "Hashes and exit codes are logged."
+      ],
+      "verification": [
+        "npx vitest run test/rich test/input test/editor.test.ts test/examples test/board test/vim test/diff",
+        "npm run check",
+        "npx vitest run",
+        "node scripts/bundle-size.mjs --out tmp/rich-text-20261125/richtext-p09-editor-wiring/bundle.json"
+      ]
+    },
+    {
+      "planId": "richtext-p10-example",
+      "planPath": "impl-plans/active/richtext-p10-example.md",
+      "wave": 5,
+      "dependsOn": ["richtext-p09-editor-wiring"],
+      "writePaths": ["examples/rich-text", "examples/index.html", "vite.config.ts", "test/examples/rich-text.test.ts", "impl-plans/progress/richtext-p10-example.md", "tmp/rich-text-20261125/richtext-p10-example"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p10-example"],
+      "acceptanceCriteria": [
+        "examples/rich-text demonstrates bold/italic/underline/color/font-size, headings, alignment, lists, an image element, a separator element and a host-defined command using only public APIs.",
+        "All rich-text example cases pass and npm run build succeeds with rich-text/index.html in the output.",
+        "No src/ diff from this plan.",
+        "Hashes and exit codes are logged."
+      ],
+      "verification": [
+        "npx vitest run test/examples",
+        "npm run build",
+        "npx vitest run test/boundary.test.ts",
+        "npx tsc --noEmit"
+      ]
+    },
+    {
+      "planId": "richtext-p11-readme",
+      "planPath": "impl-plans/active/richtext-p11-readme.md",
+      "wave": 5,
+      "dependsOn": ["richtext-p09-editor-wiring"],
+      "writePaths": ["README.md", "impl-plans/progress/richtext-p11-readme.md", "tmp/rich-text-20261125/richtext-p11-readme"],
+      "sharedPaths": [],
+      "artifactRoots": ["tmp/rich-text-20261125/richtext-p11-readme"],
+      "acceptanceCriteria": [
+        "All five README changes are present.",
+        "The API check log (tmp/rich-text-20261125/richtext-p11-readme/api-check.log) shows no undocumented or misnamed symbol.",
+        "Hashes are logged."
+      ],
+      "verification": [
+        "grep -n \"emaki/rich\\|runCommand\\|renderLayer\\|defineInline\\|toJSON\" README.md",
+        "npx vitest run test/boundary.test.ts"
+      ]
+    }
+  ]
+}
