@@ -129,3 +129,8 @@ Both are listed in the dispatch `serialReconciliation`.
 - The tsconfig exclude has exactly three entries.
 - All B1–B5 cases exist and pass in the targeted vitest run, and `npx tsc --noEmit` exits 0. The existing boundary tests are unchanged apart from the extra skip.
 - The progress log records the boundary test count and notes that V1/V1b (with the V0 comparison) are reconciliation's responsibility.
+
+## Implementation progress
+
+- Implemented the three-entry exclude and B1–B5 boundary checks; targeted Vitest passed 9 tests, root `npx tsc --noEmit` passed, and the protected-path diff was empty. Evidence is in `tmp/wails-editor-20261125/wails-p03-boundary/`.
+- V1, V1b and the V0 count comparison remain assigned to serial reconciliation. Formal review and completion records follow implementation.

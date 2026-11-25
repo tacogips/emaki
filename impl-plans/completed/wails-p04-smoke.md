@@ -95,3 +95,8 @@ The checks to port, in tauri order:
 - Every ported tauri check plus the three new checks appear in the summary, all `ok: true`.
 - The script owns and closes its server and browser.
 - No file outside `writePaths` changed.
+
+## Implementation status
+
+- Implemented the port and Wails-specific checks. On the shared working tree, `node --check scripts/smoke.mjs` exited 0 and `npm run smoke` exited 0 with 33 passed, 0 failed. Logs: `tmp/wails-editor-20261125/wails-p04-smoke/`.
+- Implementation acceptance criteria are met; formal review and combined-tree verification remain downstream.

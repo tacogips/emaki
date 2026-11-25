@@ -78,3 +78,7 @@ Satisfy the acceptance criterion that a native binary builds on this Mac, or rep
 - Residual note (WAILS-PLAN-L2): the Wails CLI may fail to parse the `ignore` directive in `go.mod`. In that case the CLI build fails and the `go build -tags desktop,production` fallback is the expected path. Record the parse error in the manifest.
 - The `wails.json`, `go.mod` and `go.sum` hashes are unchanged, or their changes are justified per `sharedPathNotes`.
 - The GUI launch is reported as "not observed".
+
+## Implementation status
+
+Primary native build succeeded; the arm64 Mach-O, toolchain, command logs and hashes are recorded in `impl-plans/progress/wails-p06-native-build.toolchain.json`. GUI launch was not observed. V7 and shared-file hashes were checked; formal review and final staging remain downstream.

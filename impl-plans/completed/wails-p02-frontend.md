@@ -159,3 +159,7 @@ This is a port of the tauri `main.ts`. Apply these substitutions; everything els
 - The C4 ids, C5 mock API and C6 keys are present.
 - The verification table holds, and the V0 baseline is recorded in the progress log.
 - No file outside `writePaths` changed (hashes are recorded).
+
+## Implementation progress
+
+Frontend implementation and plan-local checks completed; V0 passed 1,906/1,906 before frontend creation. See `impl-plans/progress/wails-p02-frontend.md` for hashes and logs. Formal review and dependent smoke/integration work remain downstream.

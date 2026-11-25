@@ -468,6 +468,37 @@ Dialogs run in Rust. `read_text_file` and `write_text_file` accept only paths gr
 
 The analyzed dirty-on-launch cause is that any `docChanged` update previously marked the document dirty without comparing its content. The editor now compares against a clean baseline captured on load or save. The native event sequence was not observed (no GUI session), so the precise native trigger remains unconfirmed.
 
+## Wails standalone editor
+
+`examples/wails-editor` runs emaki in a native Wails v2 window with a Go backend and lazy language detection.
+
+Install dependencies at the repository root with `npm install` first. Go is run through `mise x go@1.27.3`; macOS also needs Xcode Command Line Tools. Install the Wails CLI at the version pinned by the example and invoke it by its absolute path:
+
+```sh
+mise x go@1.27.3 -- go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+GOBIN_DIR="$(mise x go@1.27.3 -- go env GOBIN)"; WAILS="${GOBIN_DIR:-$(mise x go@1.27.3 -- go env GOPATH)/bin}/wails"
+cd examples/wails-editor
+npm install
+mise x go@1.27.3 -- "$WAILS" dev
+# To open a file on launch:
+mise x go@1.27.3 -- "$WAILS" dev -appargs path/to/file
+```
+
+Build the app with `mise x go@1.27.3 -- "$WAILS" build`; it produces `build/bin/emaki-wails-editor.app`. Alternatively, build without the CLI:
+
+```sh
+npm run build
+CGO_ENABLED=1 CGO_LDFLAGS="-framework UniformTypeIdentifiers" mise x go@1.27.3 -- go build -tags desktop,production -ldflags "-w -s" -o build/bin/emaki-wails-editor .
+```
+
+Cmd/Ctrl+N, O, S and Shift+S perform New, Open, Save and Save As. The **vim** toggle persists under `emaki-wails-editor.vim`; the vim commands work as in the Tauri example. The **keymap…** button loads and validates a JSON keymap, applies and persists a valid one under `emaki-wails-editor.vim.keymap`, and reports issues in the status bar. An invalid keymap leaves the current and saved values unchanged; **reset keymap** restores base bindings and clears the saved value. The close guard asks before discarding unsaved changes.
+
+From `examples/wails-editor`, run `npm run check`, `npm run build`, and `npm run smoke` (browser smoke with mocked Go bindings). Run backend checks with `mise x go@1.27.3 -- go vet ./...` and `mise x go@1.27.3 -- go test ./...`.
+
+Dialogs run in Go. Reads and writes are limited to paths granted by a CLI argument, a dialog, or an `:e` confirmation; paths are used exactly as granted.
+
+emaki core (`src/` and the root `package.json`) is a pure TypeScript/web library with no knowledge of Tauri, Wails, Rust or Go. Each native example owns its backend and a thin host adapter; `test/boundary.test.ts` enforces this boundary.
+
 ## License
 
 MIT.

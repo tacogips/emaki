@@ -176,3 +176,7 @@ Three lines: `build/`, `wailsjs/` and `package.json.md5`. Do not edit the root `
 - `go.mod` contains `ignore ./node_modules` and a pinned `github.com/wailsapp/wails/v2` version, and `go.sum` exists.
 - `wails.json` holds the C2 values. `.gitignore` holds exactly the three entries.
 - Every verification command exits 0 with a complete log. The progress log records the Wails version and the file hashes.
+
+## Implementation progress
+
+- Implementation complete; G1–G12, gofmt, vet and module version checks passed. See `impl-plans/progress/wails-p01-go-backend.md`. Formal review and serial integration remain downstream.

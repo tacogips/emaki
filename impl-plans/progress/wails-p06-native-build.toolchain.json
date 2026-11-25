@@ -1,0 +1,67 @@
+{
+  "go": "go version go1.27.3 darwin/arm64",
+  "wailsModule": "v2.17.1",
+  "wailsCli": "/Users/taco/.local/share/mise/installs/go/1.27.3/bin/wails v2.17.1",
+  "wailsCliSha256": "83e1feaa62b97ba7744c9041b2a1cd5b4614a93f576324c7277ae0e79a6fd6f8",
+  "steps": [
+    {
+      "cmd": "mise x go@1.27.3 -- go version",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/go-version.log"
+    },
+    {
+      "cmd": "mise x go@1.27.3 -- go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/module.log"
+    },
+    {
+      "cmd": "mise x go@1.27.3 -- go env GOPATH GOBIN",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/go-env.log"
+    },
+    {
+      "cmd": "mise x go@1.27.3 -- go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/install.log"
+    },
+    {
+      "cmd": "mise x go@1.27.3 -- /Users/taco/.local/share/mise/installs/go/1.27.3/bin/wails version",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/cli-version.log"
+    },
+    {
+      "cmd": "mise x go@1.27.3 -- /Users/taco/.local/share/mise/installs/go/1.27.3/bin/wails doctor",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/doctor.log"
+    },
+    {
+      "cmd": "npm run build",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/npm-build.log"
+    },
+    {
+      "cmd": "mise x go@1.27.3 -- /Users/taco/.local/share/mise/installs/go/1.27.3/bin/wails build -s -skipbindings",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/wails-build.log"
+    },
+    {
+      "cmd": "file examples/wails-editor/build/bin/emaki-wails-editor.app/Contents/MacOS/emaki-wails-editor",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/binary-file.log"
+    },
+    {
+      "cmd": "shasum -a 256 examples/wails-editor/build/bin/emaki-wails-editor.app/Contents/MacOS/emaki-wails-editor /Users/taco/.local/share/mise/installs/go/1.27.3/bin/wails",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/digests.log"
+    },
+    {
+      "cmd": "git status --porcelain --ignored --untracked-files=all examples/wails-editor",
+      "exit": 0,
+      "log": "tmp/wails-editor-20261125/wails-p06-native-build/status.log"
+    }
+  ],
+  "binary": "examples/wails-editor/build/bin/emaki-wails-editor.app/Contents/MacOS/emaki-wails-editor",
+  "binarySha256": "e94427e981f3f324f8d8f46114e0a82034059df55e77ba89f19e1c36971892dd",
+  "path": "primary",
+  "guiLaunch": "not observed"
+}

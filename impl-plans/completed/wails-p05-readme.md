@@ -67,3 +67,8 @@ Insert `## Wails standalone editor` immediately after the Tauri section and befo
 
 - The new section contains items 1–8. No other section changed.
 - The Wails version string matches `go.mod`.
+
+## Implementation status
+
+- Implemented the README section and core-independence statement; the documented Wails CLI version is v2.17.1, matching `examples/wails-editor/go.mod`.
+- Plan verification passed; see `impl-plans/progress/wails-p05-readme.md` and its plan-local log. Formal review remains downstream.
