@@ -45,7 +45,8 @@
       {"decision": "D3: generic ClientMapper is the only core change.", "rationale": "Exact client/local mapping for any non-scale transform; null-guarded."},
       {"decision": "D11: stack order from pairwise front/back depth with a precision-based tie; pick follows the stack and is bounded by the root.", "rationale": "Display, native targeting and pick always agree (SPACE-D01, D10)."},
       {"decision": "D12: shared GL state reset to WebGL defaults after every layer and in finally.", "rationale": "Host layers cannot break editors that share the context (SPACE-D02)."},
-      {"decision": "D13: a whole-element [near, far] rule with depth-culled, side-culled and hidden states.", "rationale": "Coherent DOM, pick, mapper, project and connector behavior (SPACE-D03, D09)."}
+      {"decision": "D13: a whole-element [near, far] rule with depth-culled, side-culled and hidden states.", "rationale": "Coherent DOM, pick, mapper, project and connector behavior (SPACE-D03, D09)."},
+      {"decision": "Amendment 2026-11-25 round 1: clarify the p06 plain-wheel acceptance criterion. Over the active element body without Ctrl or Meta, the space leaves the event untouched (no space-side preventDefault or stopPropagation, camera unchanged) and the editor scrolls (editor.scrollTop increases). Ctrl/Cmd+wheel always dollies, and editor.scrollTop stays unchanged.", "rationale": "Blocked plan space-p06-space-core (blocked-wave-scope-or-contract). The earlier test required the event to stay unprevented, which conflicts with the accepted editor wheel handler in src/view/view-host.ts. That file stays out of p06 scope. writePaths, plan IDs, DAG and waves are unchanged. All other unverified p06 cases remain required (impl-plans/active/space-p06-space-core.md, Amendment 2026-11-25)."}
     ],
     "intentionalTradeoffs": [
       "Intersecting planes and cyclic overlaps get a deterministic stack, not a physically correct one (QA #3).",
@@ -207,6 +208,7 @@
         "src/space/index.ts exports every §12 and C6 name.",
         "All space, picking and serialize cases pass, with SPACE-D01..D10 fixtures named in test titles, including removal-drops-connectors (removeElement and handle.remove) and prepass membership (only displayed elements; side-culled, depth-culled and hidden excluded).",
         "Zero overlay and zero GL work without connectors or layers; an idle space schedules no frames.",
+        "Amendment round 1: a plain wheel over the active element body is not consumed by the space (camera unchanged, no space-side preventDefault or stopPropagation), so the editor scrolls (editor.scrollTop increases). The editor's own preventDefault in src/view/view-host.ts is expected, and that file stays out of p06 scope.",
         "Board, editor and view regressions are green."
       ],
       "verification": [

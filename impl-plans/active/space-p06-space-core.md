@@ -220,8 +220,8 @@ The setup follows `test/board/board.test.ts:5-15`:
   - background mouse drag of 40px → yaw changes by 10
   - Shift+drag → target changes and yaw does not
   - wheel on the background → distance changes and the event is `defaultPrevented`
-  - plain wheel over the active element's body → camera unchanged and the event is not prevented
-  - Ctrl+wheel over the active element's body → dolly
+  - Plain wheel over the active element's body (doc taller than the element, e.g. 40 lines) → `space.camera.distance` is unchanged. The space neither calls `preventDefault` nor stops propagation, so the editor's own wheel handler runs and `editor.scrollTop` increases. The editor's handler calling `preventDefault` itself is existing behavior (`src/view/view-host.ts` wheel listener) and is expected; see the amendment below.
+  - Ctrl+wheel over the active element's body → the space dollies and stops propagation, so `editor.scrollTop` is unchanged.
 - **Pinch takeover, order 1.** Touch A on an element body, then touch B on the background. The editor canvas receives `pointercancel` for A; moving B pans or zooms; releasing both causes no selection change and no focus.
 - **Pinch takeover, order 2.** B on the background first, then A on an element → same outcome. A single touch tap on an element still places the caret.
 
@@ -286,3 +286,29 @@ Write logs to `tmp/space-3d-20261125/space-p06-space-core/`.
 - [ ] Every test case above passes. The SPACE-D01 to D10 fixtures are named in test titles, for example `'SPACE-D06 pinch takeover: element then background'`.
 - [ ] No edits outside the writePaths. `git status --porcelain` is recorded.
 - [ ] The progress log is complete.
+
+## Amendment 2026-11-25 (blocked-wave-scope-or-contract, round 1)
+
+**Blocker** (checkpointAmendment, wave-003, paths `src/view/view-host.ts` and `test/space/space.test.ts`). The previous test bullet required a plain wheel over the active editor body to stay "not prevented". The editor's existing wheel handler in `src/view/view-host.ts` (accepted p01 code, unchanged since a78c21f in this respect) always calls `preventDefault` when it scrolls. So that assertion contradicted existing behavior that is outside p06 scope.
+
+**Decision.** This clarifies the acceptance criterion only. There is no ownership change and no design change.
+
+- **Intended behavior.** Design §10.1 says "a plain wheel over the active element's body is left to its editor". That means the *space* must not consume the event: no space-side `preventDefault`, no `stopPropagation`, no camera change. It does not mean the event must stay unprevented after the editor handles it. The editor scrolling and preventing default is the intended result.
+- **Contract for `src/space/space.ts`.** On a capture-phase wheel at the root, when the target is inside the active element's body and neither Ctrl nor Meta is held, return immediately without touching the event. In every other case, dolly, then call `preventDefault` and `stopPropagation`.
+- **Required test** (replaces the old bullet in `test/space/space.test.ts`): see the two wheel bullets above. Assert that the camera is unchanged and `editor.scrollTop` increased. Do not assert `defaultPrevented === false`. The Ctrl+wheel case must show a dolly and an unchanged `editor.scrollTop`.
+- **Paths.** `src/view/view-host.ts` stays **out of scope** for p06 and must not be edited. Its wheel behavior is correct and accepted. No extra paths are authorized; p06 `writePaths` are unchanged.
+- **Remaining work is still required.** The resumed worker must still complete and verify every other case in the test list above. Its earlier progress log named these as unverified:
+  - matrix3d equivalence
+  - reverse-orbit stacking
+  - near/far culling
+  - LOD batching
+  - caret and textarea mapping
+  - the remaining gestures
+  - settled idle
+  - persistent-connector layer membership
+  - mapper round trips
+  - cycle picking
+  - owned-GL disposal
+
+  The removal-drops-connectors and prepass-membership cases are also still required. None of these are relaxed by this amendment.
+- **Resume criterion.** `npx vitest run test/space > tmp/space-3d-20261125/space-p06-space-core/space-all.log 2>&1` exits 0 with every listed case present. The regression, tsc and boundary gates stay green.
