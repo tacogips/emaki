@@ -23,7 +23,7 @@ The overlay is the only WebGL code `emaki/space` adds. It is a transparent canva
 
 Editors that share the context assume WebGL defaults for any state they do not set themselves (`src/render/renderer.ts:223-233`). So `resetSharedGlState` restores the §9.4 list after every layer and in the pass's `finally`.
 
-Export exactly the C5 names from `impl-plans/active/space-00-overview.md`. p06 decides when to create the overlay, when it is dirty, and what to pass in a frame (planes and polylines). This plan only renders what it is given.
+Export exactly the C5 names from `impl-plans/completed/space-00-overview.md`. p06 decides when to create the overlay, when it is dirty, and what to pass in a frame (planes and polylines). This plan only renders what it is given.
 
 ## Non-goals
 

@@ -17,7 +17,7 @@ import { ViewHost } from './view/view-host';
 import { WidgetLayer } from './view/widget-layer';
 import { LayerCanvas } from './view/layer-canvas';
 import { renderEditorFrame } from './editor-frame';
-import type { EmakiPlugin, LanguageProvider, ModalKeyHook, Rgba, RichAttachment, LineStyler, PointerHit } from './types';
+import type { EmakiPlugin, LanguageProvider, ModalKeyHook, Rgba, RichAttachment, LineStyler, PointerHit, ClientMapper } from './types';
 
 export interface EditorOptions {
   doc?: string; language?: LanguageProvider; plugins?: readonly EmakiPlugin[]; rich?: RichAttachment;
@@ -29,6 +29,8 @@ export interface EditorOptions {
   sharedGl?: SharedGl;
   /** Initial CSS scale applied to the host by its ancestors; see `EditorHandle.setScale`. */
   scale?: number;
+  /** Map between viewport coordinates and untransformed host-local coordinates. */
+  clientMapper?: ClientMapper;
   /**
    * Where the hidden input element is positioned. `'viewport'` (default) uses fixed positioning; use `'host'`
    * when an ancestor has a CSS transform, because fixed positioning is then relative to that ancestor.
@@ -55,6 +57,7 @@ export interface EditorHandle {
   readonly scale: number; setScale(scale: number, options?: { rasterize?: boolean }): void;
   /** Tell the editor that its host moved on screen without a scroll or resize event (for example by a CSS transform). */
   notifyMoved(): void;
+  setClientMapper(mapper: ClientMapper | null): void;
   readonly revision: number; readonly stats: Readonly<Record<string, number>>;
   readonly perf: { onPresent(cb: (sample: PresentSample) => void): () => void; onInput(cb: (sample: InputSample) => void): () => void };
   destroy(): void;
@@ -90,9 +93,11 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   const layer = new WidgetLayer(host, layout, ledger); const layers = new LayerCanvas(host, ledger, layer.container);
   let scheduler: FrameScheduler | undefined; let revision = 0; let presentationRevision = 0; let disposed = false; let widgetRevision = -1; let dpr = 1;
   let scale = 1, renderScale = 1;
+  let mapper = options.clientMapper ?? null;
   let handles: readonly SelectionHandle[] = []; const updates = new Set<(u: EditorUpdate) => void>(); const scrolls = new Set<(top: number) => void>();
   const presents = new Set<(s: PresentSample) => void>(); const inputs = new Set<(s: InputSample) => void>();
   const view = new ViewHost(host, core, layout, frameHost, () => { scheduler?.invalidateText('view'); for (const cb of scrolls) cb(view.scrollPosition.top); }, options.lineNumbers !== false);
+  view.setClientMapper(mapper);
   if (options.scale !== undefined) { view.setScale(options.scale); scale = renderScale = options.scale; }
   const input = new InputController(core, bridge, { scrollCaret: () => view.scrollCaret(),
     ...(options.inputAnchor === 'host' ? { caretBox: () => view.localCaret() } : {}), onPresentation: p => {
@@ -100,12 +105,15 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   } });
   input.setModalHook(options.modalKeys ?? null); view.setFocus(() => input.focus());
   const pointer = new PointerController(core, canvas, { focus: () => input.focus(), scrollBy: (x, y) => view.scrollBy(x, y),
+    localBounds: () => mapper ? { toLocal: p => view.toLocal(p), width: view.viewport.width, height: view.viewport.height } : null,
     intercept: (type, event, hit) => {
       if (!runtime.hasListeners(type)) return false;
       const payload: PointerHit = { event, ...hit };
       if (rich && styler && hit.pos !== null) {
         const v = view.viewport, line = input.presentation.doc.lineAt(hit.pos).number - 1;
-        const x = (event.clientX - (v.left ?? 0)) / scale, y = (event.clientY - (v.top ?? 0)) / scale;
+        const local = view.toLocal({ x: event.clientX, y: event.clientY });
+        if (!local) return runtime.emit(type, payload);
+        const { x, y } = local;
         const box = layout.elementBoxes(line, line, { ...v, left: 0, top: 0 }).find(b => x >= b.left && x < b.left + b.width && y >= b.top && y < b.top + b.height);
         if (box) { const content = styler.elementContent(box.id); if (content) payload.element = { id: box.id, type: content.type, pos: content.pos, value: content.value, box, x: x - box.left, y: y - box.top }; }
       }
@@ -136,7 +144,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     scheduler?.invalidateText(update.docChanged ? 'doc' : 'selection'); for (const cb of updates) cb(update);
   });
   language?.kind === 'spans' && language.setInvalidate?.(() => scheduler?.invalidateText('syntax'));
-  scheduler = new FrameScheduler(frameHost, doc, host, { scale: () => scale, onViewport(info) { dpr = info.dpr; view.setViewport(info); if (rich) layout.setWrapWidth(rich.wrap === true ? Math.max(1, info.width - (view.viewport.gutter ?? 0)) : typeof rich.wrap === 'number' ? rich.wrap : null); }, onFrame(ctx) {
+  scheduler = new FrameScheduler(frameHost, doc, host, { scale: () => scale, mapped: () => mapper !== null, onViewport(info) { dpr = info.dpr; view.setViewport(info); if (rich) layout.setWrapWidth(rich.wrap === true ? Math.max(1, info.width - (view.viewport.gutter ?? 0)) : typeof rich.wrap === 'number' ? rich.wrap : null); }, onFrame(ctx) {
     const start = performance.now(); const result = renderEditorFrame({ core, layout, renderer, view, input, widgets, layer, layers, store, runtime, ...(rich ? { rich, styler } : {}),
       ...(language ? { language } : {}), ...(highlighter ? { highlighter } : {}), scheduler: scheduler!, handles, revision: presentationRevision, frameMs: ctx.frameMs, dpr: dpr * renderScale, widgetRevision });
     widgetRevision = result.widgetRevision; const end = performance.now();
@@ -161,8 +169,16 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
     addPlugin: plugin => runtime.add(plugin), focus: () => input.focus(), requestFrame: () => scheduler?.request(),
     get scale() { return scale; },
     notifyMoved() { view.invalidateRect(); input.accessibility.markPositionDirty(); },
+    setClientMapper(next) {
+      if (disposed) return;
+      const previous = mapper; mapper = next; view.setClientMapper(next);
+      input.accessibility.markPositionDirty(); scheduler?.invalidateViewport(); scheduler?.invalidateText('view');
+      if (previous && !next) { renderScale = scale; scheduler?.invalidateText('gpu'); }
+    },
     setScale(next, opts) {
       if (disposed) return;
+      if (!Number.isFinite(next) || next <= 0) throw new RangeError('Invalid scale');
+      if (mapper) { if (opts?.rasterize !== false && renderScale !== next) { renderScale = next; scheduler?.invalidateText('gpu'); } return; }
       if (next !== scale) { view.setScale(next); scale = next; input.accessibility.markPositionDirty(); }
       if (opts?.rasterize !== false && renderScale !== next) { renderScale = next; scheduler?.invalidateText('gpu'); }
     },

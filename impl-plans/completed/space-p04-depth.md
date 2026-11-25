@@ -22,7 +22,7 @@ The space core (p06) builds a `DepthItem` for each displayed element:
 
 p06 also handles the root-rect bound for `pick` (§10.2) and the culling states.
 
-Export exactly the C4 names from `impl-plans/active/space-00-overview.md`, with structural inputs only (no imports from `./math` or `./camera`).
+Export exactly the C4 names from `impl-plans/completed/space-00-overview.md`, with structural inputs only (no imports from `./math` or `./camera`).
 
 ## Non-goals
 

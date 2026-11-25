@@ -1,10 +1,11 @@
 import { Compartment, EditorState, Transaction, type ChangeSet, type Text, type Extension, type TransactionSpec } from '@codemirror/state';
 import { history, historyField, undo, redo, undoDepth, redoDepth } from '@codemirror/commands';
-import type { Range, Rect } from '../types';
+import type { Range, Rect, ClientPoint } from '../types';
 import { HISTORY_UNDO_BYTES, trimUndoHistory } from './undo-budget';
 import type { NumericGesture } from '../input/pointer';
 
 export interface SurfaceBridge {
+  handlePoint?(pos: number, end: boolean): ClientPoint | null;
   focus(): void;
   posAtCoords(coords: { x: number; y: number }): number | null;
   coordsAtPos(pos: number, side?: -1 | 1): Rect | null;
@@ -112,6 +113,10 @@ export class EditorCore {
   focus(): void { this.bridge?.focus(); }
   posAtCoords(coords: { x: number; y: number }): number | null { return this.bridge?.posAtCoords(coords) ?? null; }
   coordsAtPos(pos: number, side?: -1 | 1): Rect | null { return this.bridge?.coordsAtPos(pos, side) ?? null; }
+  handlePoint(pos: number, end: boolean): ClientPoint | null {
+    if (this.bridge?.handlePoint) return this.bridge.handlePoint(pos, end);
+    const r = this.coordsAtPos(pos); return r ? { x: r.left, y: end ? r.bottom : r.top } : null;
+  }
   hitAt(coords: { x: number; y: number }): { pos: number; side: -1 | 1 } | null {
     if (this.bridge?.hitAt) return this.bridge.hitAt(coords);
     const pos = this.posAtCoords(coords); return pos == null ? null : { pos, side: 1 };

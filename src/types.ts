@@ -2,6 +2,9 @@ import type { ChangeSet, EditorState } from '@codemirror/state';
 import type { Extension, Text, Transaction, TransactionSpec } from '@codemirror/state';
 import type { Palette } from './render/palette';
 
+export interface ClientPoint { x: number; y: number }
+export interface ClientMapper { toLocal(client: ClientPoint): ClientPoint | null; toClient(local: ClientPoint): ClientPoint | null }
+
 export type Rgba = [number, number, number, number];
 export interface Rect { left: number; right: number; top: number; bottom: number }
 export interface Range { from: number; to: number }

@@ -34,6 +34,12 @@ export function recordingGL(maxTexture = 1024) {
   const draws: { rect: number[]; color: number[]; texture: object | null; textureLiveAtDraw: boolean; scissor: boolean; layer: string; flags: number; uv: number[]; slot: number; absLeft: number; absTop: number }[] = [];
   const gl: Record<string, unknown> = {};
   ['MAX_TEXTURE_SIZE', 'TEXTURE_2D', 'TEXTURE_MIN_FILTER', 'TEXTURE_MAG_FILTER', 'LINEAR', 'NEAREST', 'TEXTURE_WRAP_S', 'TEXTURE_WRAP_T', 'CLAMP_TO_EDGE', 'UNPACK_PREMULTIPLY_ALPHA_WEBGL', 'UNPACK_SKIP_PIXELS', 'UNPACK_SKIP_ROWS', 'UNPACK_ROW_LENGTH', 'RGBA', 'RG', 'RG32F', 'FLOAT', 'UNSIGNED_SHORT', 'UNSIGNED_BYTE', 'VERTEX_SHADER', 'FRAGMENT_SHADER', 'COMPILE_STATUS', 'LINK_STATUS', 'ARRAY_BUFFER', 'STATIC_DRAW', 'DYNAMIC_DRAW', 'FRAMEBUFFER', 'BLEND', 'ONE', 'ONE_MINUS_SRC_ALPHA', 'COLOR_BUFFER_BIT', 'TEXTURE0', 'TEXTURE1', 'TRIANGLES'].forEach((name, i) => gl[name] = i + 1);
+  // Keep the original constants stable for existing recording fixtures.
+  ['DEPTH_TEST', 'CULL_FACE', 'POLYGON_OFFSET_FILL', 'RASTERIZER_DISCARD', 'SAMPLE_ALPHA_TO_COVERAGE', 'SAMPLE_COVERAGE', 'SCISSOR_TEST', 'STENCIL_TEST', 'DITHER', 'PIXEL_PACK_BUFFER', 'PIXEL_UNPACK_BUFFER', 'COPY_READ_BUFFER', 'COPY_WRITE_BUFFER', 'UNIFORM_BUFFER', 'RENDERBUFFER', 'DRAW_FRAMEBUFFER', 'READ_FRAMEBUFFER', 'DEPTH_COMPONENT24', 'RGBA8', 'COLOR_ATTACHMENT0', 'DEPTH_ATTACHMENT', 'DEPTH_BUFFER_BIT', 'LESS', 'FUNC_ADD', 'ZERO', 'BACK', 'CCW', 'PACK_ALIGNMENT', 'UNPACK_ALIGNMENT', 'UNPACK_FLIP_Y_WEBGL', 'UNPACK_COLORSPACE_CONVERSION_WEBGL', 'BROWSER_DEFAULT_WEBGL', 'UNPACK_IMAGE_HEIGHT', 'UNPACK_SKIP_IMAGES', 'PACK_ROW_LENGTH', 'PACK_SKIP_PIXELS', 'PACK_SKIP_ROWS', 'TEXTURE2', 'TEXTURE3', 'TEXTURE_2D_ARRAY', 'TEXTURE_3D', 'TEXTURE_CUBE_MAP'].forEach((name, i) => gl[name] = 1000 + i);
+  for (const kind of ['Framebuffer', 'Renderbuffer', 'Sampler']) {
+    gl[`create${kind}`] = () => { const object = { id: next++ }; live.set(object, kind); return object; };
+    gl[`delete${kind}`] = (obj: object) => { expect(live.get(obj)).toBe(kind); live.delete(obj); deleted.push(kind); };
+  }
   gl.NO_ERROR = 0;
   for (const kind of ['Texture', 'Shader', 'Program', 'Buffer', 'VertexArray']) {
     gl[`create${kind}`] = () => { const object = { id: next++ }; live.set(object, kind); return object; };
@@ -85,6 +91,35 @@ export function recordingGL(maxTexture = 1024) {
     if (name === 'texImage2D' && failAllocation) { failAllocation = false; error = 1285; }
     if (name === 'texSubImage2D' && failUpload) { failUpload = false; throw new Error('refused upload'); }
   };
+  const createProgram = gl.createProgram as () => object;
+  gl.createProgram = () => { const program = createProgram(); calls.push({ name: 'createProgram', args: [] }); return program; };
+  // Track state separately so the established calls and draws retain their shapes.
+  const state = {
+    enabled: new Set<number>(), pixelStore: new Map<number, unknown>(), buffers: new Map<number, object | null>(),
+    framebuffers: new Map<number, object | null>(), colorMask: [true, true, true, true], depthMask: true,
+    blendFunc: [gl.ONE as number, gl.ZERO as number], activeTexture: gl.TEXTURE0 as number,
+  };
+  const drawStates: { name: string; discard: boolean; unpackBuffer: object | null }[] = [];
+  for (const name of ['renderbufferStorage', 'framebufferRenderbuffer', 'blitFramebuffer', 'colorMask', 'depthMask', 'depthFunc', 'stencilMask', 'blendEquation', 'cullFace', 'frontFace', 'polygonOffset', 'bindRenderbuffer', 'bindSampler', 'clearDepth', 'drawArrays', 'uniformMatrix4fv', 'uniform4fv', 'uniform2fv']) {
+    gl[name] = (...args: unknown[]) => { calls.push({ name, args }); };
+  }
+  gl.uniform3fv = (...args: unknown[]) => { calls.push({ name: 'uniform3fv', args }); };
+  const track = (name: string, record: (...args: any[]) => void) => {
+    const original = gl[name] as (...args: any[]) => void;
+    gl[name] = (...args: any[]) => { record(...args); original(...args); };
+  };
+  track('enable', (cap: number) => { state.enabled.add(cap); });
+  track('disable', (cap: number) => { state.enabled.delete(cap); });
+  track('pixelStorei', (parameter: number, value: unknown) => { state.pixelStore.set(parameter, value); });
+  track('bindBuffer', (target: number, buffer: object | null) => { state.buffers.set(target, buffer); });
+  track('bindFramebuffer', (target: number, framebuffer: object | null) => { state.framebuffers.set(target, framebuffer); });
+  track('colorMask', (...mask: boolean[]) => { state.colorMask = mask; });
+  track('depthMask', (mask: boolean) => { state.depthMask = mask; });
+  track('blendFunc', (source: number, destination: number) => { state.blendFunc = [source, destination]; });
+  track('activeTexture', (unit: number) => { state.activeTexture = unit; });
+  for (const name of ['drawArrays', 'drawArraysInstanced', 'texImage2D', 'texSubImage2D']) {
+    track(name, () => { drawStates.push({ name, discard: state.enabled.has(gl.RASTERIZER_DISCARD as number), unpackBuffer: state.buffers.get(gl.PIXEL_UNPACK_BUFFER as number) ?? null }); });
+  }
   gl.getError = () => { const result = error; error = 0; return result; };
-  return { gl: gl as unknown as WebGL2RenderingContext, live, deleted, calls, draws, failNextUpload: () => { failUpload = true; }, failNextAllocation: () => { failAllocation = true; }, lose: () => live.clear() };
+  return { state, drawStates, gl: gl as unknown as WebGL2RenderingContext, live, deleted, calls, draws, failNextUpload: () => { failUpload = true; }, failNextAllocation: () => { failAllocation = true; }, lose: () => live.clear() };
 }

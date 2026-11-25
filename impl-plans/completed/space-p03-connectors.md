@@ -24,7 +24,7 @@ The overlay (p05) draws the polylines. The space core (p06):
 - builds each element's `ElementFrame`, with the billboard basis taken from the camera
 - decides which connectors are eligible: a hidden or depth-culled endpoint suppresses the connector, while a side-culled endpoint still resolves
 
-Export exactly the C3 names from `impl-plans/active/space-00-overview.md`. To stay independent of p02 in wave 1, use structural tuples and small local vector helpers, with no import from `./math`. Import only `type Rgba` from `../types`.
+Export exactly the C3 names from `impl-plans/completed/space-00-overview.md`. To stay independent of p02 in wave 1, use structural tuples and small local vector helpers, with no import from `./math`. Import only `type Rgba` from `../types`.
 
 ## Non-goals
 

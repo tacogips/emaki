@@ -133,7 +133,7 @@ Write logs to `tmp/space-3d-20261125/space-p08-example/`.
 - `npx vitest run test/examples/mind-map-3d.test.ts > example.log 2>&1` → exit 0.
 - `npx vitest run test/examples > examples-all.log 2>&1` → exit 0. Existing example tests are unchanged.
 - `grep -n "mind-map-3d" vite.config.ts examples/index.html > wiring.log 2>&1` → exit 0, with one match in each file.
-- Do **not** run `npm run build` as a per-plan gate. Sibling plans p07 and p10 are editing in the same wave. Build output (`npm run build` plus `test -f dist/mind-map-3d/index.html`) is verified in serial reconciliation, steps 1 and 3 of `impl-plans/active/space-00-overview.md`.
+- Do **not** run `npm run build` as a per-plan gate. Sibling plans p07 and p10 are editing in the same wave. Build output (`npm run build` plus `test -f dist/mind-map-3d/index.html`) is verified in serial reconciliation, steps 1 and 3 of `impl-plans/completed/space-00-overview.md`.
 - `npx tsc --noEmit > tsc.log 2>&1` → exit 0.
 - `npx vitest run test/boundary.test.ts > boundary.log 2>&1` → exit 0.
 

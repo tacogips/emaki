@@ -15,7 +15,7 @@
 
 This plan provides pure math for `emaki/space`. The CSS `matrix3d` per element, the overlay's WebGL matrices, `project`, `ray` and the element mappers all come from these functions, so DOM and WebGL line up exactly (design §4.1, §17).
 
-The functions do no DOM access and hold no state. Export exactly the C2 names in `impl-plans/active/space-00-overview.md`.
+The functions do no DOM access and hold no state. Export exactly the C2 names in `impl-plans/completed/space-00-overview.md`.
 
 ## Non-goals
 

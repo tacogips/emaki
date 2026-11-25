@@ -8,6 +8,7 @@ const inputs = [
   new URL('./examples/diff/index.html', import.meta.url).pathname,
   new URL('./examples/languages/index.html', import.meta.url).pathname,
   new URL('./examples/board/index.html', import.meta.url).pathname,
+  new URL('./examples/mind-map-3d/index.html', import.meta.url).pathname,
 ];
 
 export default defineConfig({

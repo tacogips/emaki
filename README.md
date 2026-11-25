@@ -346,6 +346,39 @@ editor.setScale(zoom);
 
 `scale` and `setScale` tell the editor the CSS scale its ancestors apply to the host (`transform: scale()`); pointer hit testing, reported coordinates and wheel distances follow it, and the viewport stays in unscaled layout pixels. Call `notifyMoved()` when a transform moves the host without a scroll or resize event, so `coordsAtPos` reports the new position. `inputAnchor: 'host'` positions the hidden input element inside the host instead of with fixed positioning, which is required when an ancestor has a transform (the IME candidate window follows this element). `sharedGl` renders through a shared context and glyph atlas: frames are handed to the editor's canvas as bitmaps without a copy where `OffscreenCanvas` supports it, and copied through a 2D canvas otherwise.
 
+
+For rotation, perspective or other non-uniform transforms, provide `clientMapper` when creating an editor or call `setClientMapper` later. Its `toLocal` and `toClient` map between client points and unscaled host-local points and may return null. While mapped, coordinate scale is ignored and `setScale` changes only raster scale; `coordsAtPos` returns an axis-aligned bounding box for rotated content. Keep `inputAnchor: 'host'` for IME placement.
+
+## emaki/space
+
+`emaki/space` is a separate entry for editable text planes in a 3D scene. Give the host a defined size and keep the space root outside CSS transforms.
+
+```ts
+import { createSpace } from 'emaki/space';
+
+const space = createSpace(document.getElementById('space')!);
+space.addElement({ id: 'a', position: [0, 0, 0], doc: 'Hello' });
+space.addElement({ id: 'b', position: [350, 0, 0], doc: 'World' });
+space.setConnectors([{ from: { element: 'a' }, to: { element: 'b' } }]);
+await space.flyTo({ element: 'b' });
+const saved = space.snapshot();
+// Later: space.destroy();
+```
+
+The orbit camera uses world coordinates and angles in degrees. It supports perspective and orthographic projection, with a target, distance, yaw, pitch, field of view and near/far planes. `SpaceOptions` accepts `camera`, `elements`, `connectors`, `minDistance`, `maxDistance`, `editor`, `sharedGl` and snapshot `version`. A supplied shared context remains host-owned; the default shares a context and atlas between editors. Text is re-rasterized after camera movement settles.
+
+The `SpaceHandle` exposes `element`, `elements`, `active`, `camera`, `connectors`, `addElement`, `getElement`, `removeElement`, `setCamera`, `orbit`, `pan`, `dolly`, `flyTo`, `project`, `ray`, `pick`, `setConnectors`, `renderLayer`, `onFrame`, `requestFrame`, `focus`, `onChange`, `snapshot` and `destroy`. `flyTo` returns a promise indicating whether the flight completed. `project` maps a world point to client coordinates, `ray` constructs a world ray from a client point, and `pick` returns the top displayed element and its local and world hit coordinates; picking is bounded by the root.
+
+A `SpaceElementSpec` has an optional `id`, required `position`, optional billboard or quaternion `orientation`, `width`, `height`, world `scale`, `hidden`, `readOnly`, `doc` and per-element `editor` options. The element handle exposes these geometry properties, its `element` and `editor`, plus `update`, `focus` and `remove`. Connectors have `from` and `to` anchors: an element ID with normalized `at` coordinates (default center), or a world `point`. Their `curve` is straight or cubic with two host-supplied tangents; `color` is RGBA and `width` is in pixels. Removing an element removes its connectors.
+
+Use `renderLayer` to register a WebGL layer and call its returned disposer to remove it. Its draw context includes camera matrices, viewport dimensions, frame time and `contextGeneration`; recreate layer resources when the generation changes after context restoration. A layer may change the shared state covered by the WebGL-default reset, including capabilities, masks, functions, pixel-store settings and bindings. Use only texture units 0–3; do not change the default VAO attribute state, leave transform feedback or queries active, or delete or modify resources owned by the editor or overlay. State is reset after every layer, including a throwing layer, and in the pass's finally block. Elements act as opaque connector occluders. `onFrame` registers a callback and returns a disposer; return true to continue animation, or call `requestFrame` to redraw an idle layer.
+
+Background primary drag orbits; Shift-primary or secondary background drag pans, as does middle drag anywhere. Wheel dollies except that a plain wheel over the active editor goes to that editor; Ctrl/Cmd+wheel always dollies. One touch on the background orbits and one on an element edits; two touches take over for pinch and pan. `focus` selects an editor or, with null, returns focus to the root. `onChange` reports camera, add, remove, update and active events. The space binds no keyboard shortcuts.
+
+`snapshot` returns JSON-compatible camera, elements and connectors; pass the snapshot to `createSpace` to restore it. Languages and plugins must be reattached through editor options. Styling uses `--emaki-space-bg`, `--emaki-space-element-bg`, `--emaki-space-element-border`, `--emaki-space-element-radius`, `--emaki-space-accent` and `--emaki-space-text`; class names include `emaki-space`, `emaki-space-elements`, `emaki-space-element` and `emaki-space-element-body`.
+
+Intersecting planes and cyclic overlaps use a deterministic stack rather than physically correct splitting. Rotated editor coordinate rectangles are bounding boxes; a hidden or culled active element loses focus. Elements partly outside the near/far range are culled as a whole. Element dragging, moving and resizing gestures are host responsibilities.
+
 ## emaki/rich
 
 `emaki/rich` provides opt-in formatting primitives; define formats and editing commands in the host.
@@ -390,7 +423,7 @@ Block widgets anchor above or below a line with a chosen height. End-of-line wid
 
 ## Scripts and metrics
 
-`npm run dev` serves the demo pages; `examples/board` is the note board and `examples/rich-text` demonstrates host-defined rich formats and plugins. `npm run check`, `npm test`, `npm run build`, `npm run perf`, and `npm run e2e` check types, tests, demos, performance and browser behavior respectively.
+`npm run dev` serves the demo pages; `examples/board` is the note board and `examples/rich-text` demonstrates host-defined rich formats and plugins, and `examples/mind-map-3d` demonstrates a 3D mind map with all model, layout and commands in the example. `npm run check`, `npm test`, `npm run build`, `npm run perf`, and `npm run e2e` check types, tests, demos, performance and browser behavior respectively. After `npm run build`, `node scripts/e2e.mjs --browser chromium` also runs an optional mind-map smoke step (editing, IME anchor, no console or page errors). It needs `dist/mind-map-3d` and WebGL2, and its result is reported as `mindMap.status` (`passed`, `failed` or `unavailable`) in `result.json`. An unavailable step does not change the exit code, so read `mindMap.status` as well.
 
 `perf.onPresent` reports frame start/end, work time, revision and whether visible highlighting is complete. `perf.onInput` reports the event `type` (`keydown` or `beforeinput`), event timestamp, capture-to-bubble work, and the revision before and after each event; a keydown and the beforeinput it produces share `revisionBefore`, so their work can be combined. First paint measures `setDoc` to the first complete visible frame. Scroll measures frame work p95; keystroke metrics record raw keydown-to-present and gate input plus frame work and next-frame presentation. Diff latency measures keydown to both sides presenting the revision. Scaling compares the 1k, 10k and 100k fixtures; rAF intervals are informational.
 

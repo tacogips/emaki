@@ -120,7 +120,7 @@ export class FrameScheduler {
   constructor(private host: FrameHost, private doc: Document, private element: HTMLElement,
     private opts: { onFrame(ctx: FrameContext): void; onViewport(v: ViewportInfo): void; perf?: boolean; revision?: () => number;
       /** CSS scale applied to the element by its ancestors; the viewport is reported in unscaled layout pixels. */
-      scale?: () => number }) {
+      scale?: () => number; mapped?: () => boolean }) {
     this.perf = opts.perf ? new PerfRecorder() : null;
     this.viewportValue = this.readViewport(); this.hiddenValue = doc.visibilityState === 'hidden';
     this.listen(doc, 'visibilitychange', () => this.visibilityChanged());
@@ -178,9 +178,12 @@ export class FrameScheduler {
     if (this.disposed) return;
     this.hiddenValue = false; this.viewportDirty = true; this.invalidateText();
   }
+  invalidateViewport(): void { this.markViewportDirty(); }
   private markViewportDirty(): void { this.viewportDirty = true; this.request(); }
   private readViewport(): ViewportInfo {
-    const rect = this.element.getBoundingClientRect(); const vv = this.host.visualViewport;
+    const vv = this.host.visualViewport;
+    if (this.opts.mapped?.()) return { width: this.element.offsetWidth, height: this.element.offsetHeight, dpr: this.host.devicePixelRatio, keyboardInset: vv ? Math.max(0, this.host.innerHeight - (vv.height + vv.offsetTop)) : 0 };
+    const rect = this.element.getBoundingClientRect();
     const scale = this.opts.scale?.() ?? 1;
     const unscale = (value: number) => scale === 1 ? value : Math.round(value / scale * 1000) / 1000;
     return { width: unscale(rect.width), height: unscale(rect.height), dpr: this.host.devicePixelRatio,

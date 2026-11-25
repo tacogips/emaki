@@ -84,8 +84,81 @@ for (const name of browser === 'all' ? ['chromium', 'webkit'] : [browser]) {
   const testsPassed = checks.filter(item => item.ok).length;
   results.push({ browser: name, checks, testsRun: checks.length, testsPassed, failureCount: checks.length - testsPassed });
 }
+// Keep the optional smoke result separate from the existing diff checks.
+let mindMap;
+if (browser === 'all' || browser === 'chromium') {
+  const checks = [];
+  const check = (name, ok, detail = '') => checks.push({ name, ok, detail });
+  let status = 'passed';
+  let instance;
+  if (!distReady('dist/mind-map-3d')) {
+    status = 'unavailable';
+    check('mind-map-3d dist', false, 'unavailable: dist/mind-map-3d/index.html is missing');
+  } else {
+    try {
+      instance = await chromium.launch({ args: ['--mute-audio'] });
+    } catch (error) {
+      status = 'unavailable';
+      check('mind-map-3d browser', false, `unavailable: ${error}`);
+    }
+    if (instance) {
+      const errors = [];
+      try {
+        const context = await instance.newContext();
+        await routeDist(context, 'dist');
+        const page = await context.newPage();
+        page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+        page.on('pageerror', error => errors.push(String(error)));
+        const response = await page.goto(ORIGIN + '/mind-map-3d/index.html', { timeout: 10000 });
+        if (!response?.ok()) throw new Error(`HTTP ${response?.status() ?? 'no response'}`);
+        const webgl = await page.evaluate(() => !!document.createElement('canvas').getContext('webgl2'));
+        if (!webgl) {
+          status = 'unavailable';
+          check('mind-map-3d webgl', false, 'unavailable');
+        } else {
+          await page.waitForFunction(() => window.__emakiMindMap, null, { timeout: 10000 });
+          const center = await page.evaluate(() => {
+            const hook = window.__emakiMindMap;
+            return hook.nodeClientCenter(hook.scene.map.rootId);
+          });
+          if (!center) throw new Error('Root node has no projected center');
+          await page.mouse.click(center.x, center.y);
+          await page.keyboard.press('End');
+          await page.keyboard.type(' smoke');
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+          const result = await page.evaluate(() => {
+            const hook = window.__emakiMindMap;
+            const text = hook.scene.map.nodes.get(hook.scene.map.rootId)?.text;
+            const textarea = document.activeElement;
+            const element = textarea?.closest('.emaki-space-element');
+            if (!(textarea instanceof HTMLTextAreaElement) || !element) return { text, anchor: null };
+            const rect = textarea.getBoundingClientRect();
+            const bounds = element.getBoundingClientRect();
+            const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || rect.height;
+            return { text, anchor: { x: (rect.left + rect.right) / 2, y: (rect.top + rect.bottom) / 2, left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, lineHeight } };
+          });
+          check('mind-map-3d editing', result.text?.endsWith(' smoke') === true, JSON.stringify(result.text));
+          const a = result.anchor;
+          check('mind-map-3d IME anchor', !!a && a.x >= a.left && a.x <= a.right && a.y >= a.top && a.y <= a.bottom && a.x > center.x && Math.abs(a.y - center.y) < a.lineHeight + 8, JSON.stringify({ center, anchor: a }));
+          check('mind-map-3d no console or page errors', errors.length === 0, errors.join('\n'));
+          if (checks.some(item => !item.ok)) status = 'failed';
+        }
+        await context.close();
+      } catch (error) {
+        status = 'failed';
+        check('mind-map-3d execution', false, String(error));
+      } finally { await instance.close(); }
+    }
+  }
+  mindMap = { status, checks };
+}
 const totals = results.reduce((sum, item) => ({ testsRun: sum.testsRun + item.testsRun, testsPassed: sum.testsPassed + item.testsPassed, failureCount: sum.failureCount + item.failureCount }), { testsRun: 0, testsPassed: 0, failureCount: 0 });
+if (mindMap?.status !== 'unavailable' && mindMap) {
+  totals.testsRun += mindMap.checks.length;
+  totals.testsPassed += mindMap.checks.filter(item => item.ok).length;
+  totals.failureCount += mindMap.checks.filter(item => !item.ok).length;
+}
 mkdirSync(resolve(out), { recursive: true });
-writeFileSync(resolve(out, 'result.json'), JSON.stringify({ browsers: results, ...totals }, null, 2) + '\n');
-console.log(JSON.stringify({ browsers: results, ...totals }, null, 2));
+writeFileSync(resolve(out, 'result.json'), JSON.stringify({ browsers: results, mindMap, ...totals }, null, 2) + '\n');
+console.log(JSON.stringify({ browsers: results, mindMap, ...totals }, null, 2));
 process.exit(unavailable ? 2 : totals.failureCount ? 1 : 0);

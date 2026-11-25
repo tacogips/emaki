@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><title>3D mind map</title><link rel="stylesheet" href="../shared/demo.css"><style>
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
+#scene { position: fixed; inset: 0; }
+#toolbar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 10; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 6px; background: rgba(24,32,44,.92); border: 1px solid #2b3646; border-radius: 12px; }
+#toolbar button { height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--emaki-text); font: 13px system-ui, sans-serif; cursor: pointer; }
+#toolbar button:hover { background: rgba(113,180,255,.16); }
+#toolbar button:focus-visible { outline: 2px solid var(--emaki-accent); }
+#hint { position: fixed; left: 16px; top: 12px; z-index: 10; margin: 0; color: var(--emaki-muted); font: 12px/1.5 system-ui, sans-serif; pointer-events: none; }
+@media (max-width: 600px) { #hint { display: none; } }
+</style></head><body>
+<div id="scene" aria-label="3D mind map"></div>
+<p id="hint">Drag the background to orbit · Shift-drag to pan · wheel to zoom · pinch to pan and zoom<br>Tab: child · Enter: sibling · Ctrl/Cmd+Backspace: delete · Ctrl/Cmd+.: collapse · Alt+Enter: focus · Alt+arrows: navigate</p>
+<div id="toolbar" role="toolbar" aria-label="Mind map controls">
+<button id="child" type="button">Add child</button><button id="sibling" type="button">Add sibling</button><button id="delete" type="button">Delete</button><button id="collapse" type="button">Collapse</button><button id="focus" type="button">Focus</button><button id="save" type="button">Save</button><button id="load" type="button">Load</button><button id="reset" type="button">Reset view</button>
+<input id="file" type="file" accept="application/json,.json" hidden>
+</div><script type="module" src="./main.ts"></script></body></html>

@@ -1,3 +1,4 @@
+import type { ClientMapper, ClientPoint } from '../types';
 import type { EditorCore } from '../core/editor-core';
 import type { FrameHost, ViewportInfo } from '../render/frame';
 import type { LayoutViewport, TextLayout } from '../layout/layout';
@@ -12,6 +13,7 @@ export class ViewHost {
   private height = 1;
   private inset = 0;
   private scale = 1;
+  private mapper: ClientMapper | null = null;
   private focusInput: () => void = () => {};
   private readonly cleanups: (() => void)[] = [];
   private readonly detachBridge: () => void;
@@ -28,13 +30,20 @@ export class ViewHost {
       focus: () => this.focusInput(),
       posAtCoords: (coords) => {
         const view = this.viewport;
-        return layout.posAtCoords({ x: this.rescale(coords.x, view.left, 1 / this.scale), y: this.rescale(coords.y, view.top, 1 / this.scale) }, view);
+        const point = this.mapper ? this.mapper.toLocal(coords) : { x: this.rescale(coords.x, view.left, 1 / this.scale), y: this.rescale(coords.y, view.top, 1 / this.scale) };
+        return point ? layout.posAtCoords(point, view) : null;
       },
       hitAt: (coords) => {
         const view = this.viewport;
-        const point = { x: this.rescale(coords.x, view.left, 1 / this.scale), y: this.rescale(coords.y, view.top, 1 / this.scale) };
+        const point = this.mapper ? this.mapper.toLocal(coords) : { x: this.rescale(coords.x, view.left, 1 / this.scale), y: this.rescale(coords.y, view.top, 1 / this.scale) };
+        if (!point) return null;
         if (layout.rich) return layout.hitAt(point, view);
         const pos = layout.posAtCoords(point, view); return pos == null ? null : { pos, side: 1 };
+      },
+      handlePoint: (pos, end) => {
+        if (!this.mapper) { const r = this.surface.coordsAtPos(pos); return r ? { x: r.left, y: end ? r.bottom : r.top } : null; }
+        const r = layout.coordsAtPos(pos, this.viewport);
+        return r ? this.mapper.toClient({ x: r.left, y: end ? r.bottom : r.top }) : null;
       },
       verticalTarget: (head, assoc, dir) => {
         if (!layout.rich) return undefined;
@@ -46,7 +55,14 @@ export class ViewHost {
       },
       coordsAtPos: (pos, side) => {
         const view = this.viewport, rect = layout.coordsAtPos(pos, view, side);
-        if (!rect || this.scale === 1) return rect;
+        if (!rect) return null;
+        if (this.mapper) {
+          const points = [{ x: rect.left, y: rect.top }, { x: rect.right, y: rect.top }, { x: rect.left, y: rect.bottom }, { x: rect.right, y: rect.bottom }].map(p => this.mapper!.toClient(p));
+          if (points.some(p => !p)) return null;
+          const xs = points.map(p => p!.x), ys = points.map(p => p!.y);
+          return { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+        }
+        if (this.scale === 1) return rect;
         return { left: this.rescale(rect.left, view.left, this.scale), right: this.rescale(rect.right, view.left, this.scale),
           top: this.rescale(rect.top, view.top, this.scale), bottom: this.rescale(rect.bottom, view.top, this.scale) };
       },
@@ -54,7 +70,7 @@ export class ViewHost {
     this.listen(element, 'wheel', (event) => {
       const wheel = event as WheelEvent;
       if (wheel.deltaX === 0 && wheel.deltaY === 0) return;
-      wheel.preventDefault(); this.scrollBy(wheel.deltaX / this.scale, wheel.deltaY / this.scale);
+      wheel.preventDefault(); this.scrollBy(wheel.deltaX / (this.mapper ? 1 : this.scale), wheel.deltaY / (this.mapper ? 1 : this.scale));
     }, { passive: false });
     // Capture phase: the rectangle must be fresh before the canvas's own pointerdown handler hit-tests.
     this.listen(element, 'pointerdown', () => this.invalidateRect(), { capture: true });
@@ -72,6 +88,11 @@ export class ViewHost {
   }
 
   get scrollPosition(): { left: number; top: number } { return { left: this.scrollLeft, top: this.scrollTop }; }
+  setClientMapper(mapper: ClientMapper | null): void { this.mapper = mapper; this.invalidateRect(); }
+  toLocal(point: ClientPoint): ClientPoint | null {
+    if (this.mapper) return this.mapper.toLocal(point);
+    const rect = this.readRect(); return { x: (point.x - rect.left) / this.scale, y: (point.y - rect.top) / this.scale };
+  }
   setPhases(phases: PhaseTimer | null): void { this.phases = phases; }
   setFocus(focus: () => void): void { this.focusInput = focus; }
   /** Scale a client coordinate about the host's corner: by `1 / scale` into layout space, by `scale` back out. */
@@ -143,6 +164,7 @@ export class ViewHost {
   }
 
   private readRect(): { left: number; top: number } {
+    if (this.mapper) return { left: 0, top: 0 };
     if (this.rectStale || !this.rect) {
       const rect = this.element.getBoundingClientRect();
       this.stats.rectReads++; this.rect = { left: rect.left, top: rect.top }; this.rectStale = false;

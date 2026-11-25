@@ -34,6 +34,7 @@ if (selection === 'all') {
   entries['./rich'] = 'src/rich/index.ts';
   entries['./vim'] = 'src/vim/index.ts';
   entries['./board'] = 'src/board/index.ts';
+  entries['./space'] = 'src/space/index.ts';
   entries['./languages'] = 'src/language/registry.ts';
   const languages = resolve(root, 'src/language/langs');
   if (existsSync(languages)) {

@@ -1,5 +1,5 @@
 import { EditorSelection } from '@codemirror/state';
-import type { Rect } from '../types';
+import type { Rect, ClientPoint } from '../types';
 import { markDragGesture } from './drag-gesture';
 import type { EditorCore } from '../core/editor-core';
 import { boundaryAt, wordRangeAt } from './keyboard';
@@ -7,6 +7,7 @@ import { boundaryAt, wordRangeAt } from './keyboard';
 export interface SelectionHandle { pos: number; end: boolean }
 export interface NumericGesture { move(event: PointerEvent): void; end(cancelled: boolean): void }
 export interface PointerOptions {
+  localBounds?: () => { toLocal(p: ClientPoint): ClientPoint | null; width: number; height: number } | null;
   focus?: () => void;
   scrollBy?: (x: number, y: number) => void;
   onHandles?: (handles: readonly SelectionHandle[]) => void;
@@ -57,8 +58,8 @@ export class PointerController {
     const s = this.surface.state.selection.main;
     if (s.empty) return;
     for (const end of ['head', 'anchor'] as const) {
-      const r = this.surface.coordsAtPos(s[end]);
-      if (r && Math.abs(x - r.left) <= 14 && Math.abs(y - (end === 'head' ? r.bottom : r.top)) <= 14) return end;
+      const p = this.surface.handlePoint(s[end], end === 'head');
+      if (p && Math.abs(x - p.x) <= 14 && Math.abs(y - p.y) <= 14) return end;
     }
   }
   private capture(id: number): void { try { this.element.setPointerCapture(id); } catch { /* unavailable after platform cancellation */ } }
@@ -124,18 +125,21 @@ export class PointerController {
     this.surface.dispatch({ selection: g.handle === 'anchor' ? { anchor: head, head: s.head }
       : { anchor: g.handle === 'head' ? s.anchor : g.anchor, head } });
   }
-  private overflow(g: Gesture, r: Rect): { x: number; y: number } {
+  private overflow(g: Gesture, r?: Rect): { x: number; y: number } {
+    const bounds = this.options.localBounds?.();
+    if (bounds) { const p = bounds.toLocal({ x: g.x, y: g.y }); return p ? { x: p.x < 0 ? -12 : p.x > bounds.width ? 12 : 0, y: p.y < 0 ? -12 : p.y > bounds.height ? 12 : 0 } : { x: 0, y: 0 }; }
+    r ??= this.element.getBoundingClientRect();
     return { x: g.x < r.left ? -12 : g.x > r.right ? 12 : 0, y: g.y < r.top ? -12 : g.y > r.bottom ? 12 : 0 };
   }
   private autoscroll(): void {
     if (this.frame != null || !this.options.scrollBy) return;
     const g = this.gesture; if (!g || !g.selecting || g.numeric) return;
-    const delta = this.overflow(g, this.element.getBoundingClientRect());
+    const delta = this.overflow(g);
     if (!delta.x && !delta.y) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = null;
       if (this.gesture !== g) return;
-      const d = this.overflow(g, this.element.getBoundingClientRect());
+      const d = this.overflow(g);
       this.options.scrollBy?.(d.x, d.y); this.select(g); this.autoscroll();
     });
   }
