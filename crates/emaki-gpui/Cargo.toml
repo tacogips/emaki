@@ -1,0 +1,28 @@
+[package]
+name = "emaki-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "GPUI Kit native editor, rich media/canvas, and terminal frontend for emaki."
+
+[dependencies]
+emaki-core = { path = "../emaki-core" }
+# Match gpui-component 0.11.0's gpui-pre 0.3.14 while disabling unused Linux/Windows features on macOS.
+gpui = { package = "gpui-pre", version = "0.3.14", default-features = false }
+# GPUI Kit (gpui-component) with minimal tree-sitter languages for fast builds.
+gpui-component = { version = "0.11.0", default-features = false, features = [
+    "tree-sitter",
+    "tree-sitter-rust",
+    "tree-sitter-typescript",
+    "tree-sitter-markdown",
+] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { package = "gpui-pre", version = "0.3.14", default-features = false, features = ["wayland", "x11", "font-kit"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { package = "gpui-pre", version = "0.3.14", default-features = false, features = ["windows-manifest", "font-kit"] }
+
+[[bin]]
+name = "emaki-gpui"
+path = "src/main.rs"

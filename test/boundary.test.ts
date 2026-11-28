@@ -149,7 +149,11 @@ function misplacedNativeFile(path: string): string | null {
   if (path === 'test/fixtures/languages/go.go' || path === 'test/fixtures/languages/rust.rs') return null;
   const name = path.split('/').pop() ?? '';
   if ((name.endsWith('.go') || ['go.mod', 'go.sum', 'wails.json'].includes(name)) && !path.startsWith('examples/wails-editor/') && !path.startsWith('examples/wails-terminal/')) return path;
-  if ((name.endsWith('.rs') || ['Cargo.toml', 'Cargo.lock', 'tauri.conf.json'].includes(name)) && !path.startsWith('examples/tauri-editor/src-tauri/')) return path;
+  if ((name.endsWith('.rs') || ['Cargo.toml', 'Cargo.lock', 'tauri.conf.json'].includes(name))
+    && !path.startsWith('examples/tauri-editor/src-tauri/')
+    && !path.startsWith('crates/')
+    && path !== 'Cargo.toml'
+    && path !== 'Cargo.lock') return path;
   return null;
 }
 
@@ -193,7 +197,7 @@ describe('native toolchain boundary', () => {
       for (const entry of fs.readdirSync(dir ? `${root}/${dir}` : root, { withFileTypes: true })) {
         const path = dir ? `${dir}/${entry.name}` : entry.name;
         // These ignored build outputs are inside their permitted roots and may change concurrently.
-        if (['.git', 'node_modules', 'dist'].includes(entry.name) || ['tmp', 'examples/wails-editor/build', 'examples/wails-terminal/build', 'examples/tauri-editor/src-tauri/target'].includes(path)) continue;
+        if (['.git', '.mise', 'node_modules', 'dist', 'target'].includes(entry.name) || ['tmp', 'examples/wails-editor/build', 'examples/wails-terminal/build', 'examples/tauri-editor/src-tauri/target'].includes(path)) continue;
         if (entry.isDirectory()) walk(path);
         else if (entry.isFile()) { const issue = misplacedNativeFile(path); if (issue) issues.push(issue); }
       }

@@ -9,3 +9,5 @@ test-results/
 playwright-report/
 examples/tauri-editor/src-tauri/target/
 examples/tauri-editor/src-tauri/gen/
+target/
+.mise/

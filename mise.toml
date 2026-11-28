@@ -1,0 +1,109 @@
+min_version = "2026.8.3"
+
+[vars]
+project_tool_cache = "{{ config_root }}/.mise/cache"
+
+[env]
+CARGO_HOME = "${CARGO_HOME:-{{ vars.project_tool_cache }}/cargo}"
+SCCACHE_DIR = "${SCCACHE_DIR:-{{ vars.project_tool_cache }}/sccache}"
+RUSTC_WRAPPER = "sccache"
+CARGO_TERM_QUIET = "true"
+
+[tools]
+rust = "1.100.0"
+sccache = "latest"
+"cargo:cargo-nextest" = "latest"
+
+[tools."github:leanprover/lean4"]
+version = "4.36.0"
+strip_components = 1
+bin_path = "bin"
+filter_bins = ["lean", "lake"]
+
+[tools."github:leanprover/lean4".platforms]
+macos-x64 = { asset_pattern = "lean-*-darwin.tar.zst" }
+macos-arm64 = { asset_pattern = "lean-*-darwin_aarch64.tar.zst" }
+linux-x64 = { asset_pattern = "lean-*-linux.tar.zst" }
+linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
+windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
+
+[tasks.default]
+description = "Show available tasks"
+run = "mise tasks ls"
+
+[tasks."formal:build"]
+description = "Build all Lean 4 specifications and proofs under proofs/"
+dir = "{{ config_root }}/proofs"
+run = "lake build Emaki oracle"
+
+[tasks."formal:verify"]
+description = "Build all Lean 4 specs and verify zero sorry/admit/axiom/native_decide placeholders"
+dir = "{{ config_root }}/proofs"
+run = '''
+lake build Emaki oracle
+if grep -rnE '\b(sorry|admit|native_decide)\b|^axiom\b' Emaki Emaki.lean; then
+  echo "ERROR: sorry/admit/axiom/native_decide found in Lean 4 specifications"
+  exit 1
+fi
+'''
+
+[tasks.build]
+description = "Build workspace binaries"
+run = "cargo build"
+
+[tasks.build-release]
+description = "Build release binaries"
+run = "cargo build --release"
+
+[tasks.run]
+description = "Run the GPUI editor binary"
+run = "cargo run -p emaki-gpui"
+
+[tasks.test]
+description = "Run all workspace tests with nextest"
+run = "NEXTEST_STATUS_LEVEL=fail NEXTEST_FAILURE_OUTPUT=immediate-final NEXTEST_HIDE_PROGRESS_BAR=1 cargo nextest run"
+
+[tasks.test-core]
+description = "Run zero-dependency emaki-core tests (sub-second)"
+run = "NEXTEST_STATUS_LEVEL=fail NEXTEST_FAILURE_OUTPUT=immediate-final NEXTEST_HIDE_PROGRESS_BAR=1 cargo nextest run -p emaki-core"
+
+[tasks.test-cargo]
+description = "Run tests with cargo test"
+run = "cargo test"
+
+[tasks.check]
+description = "Run cargo check across workspace"
+run = "cargo check"
+
+[tasks.check-pkg]
+description = "Fast type-check for a single workspace package (skips codegen and linking)"
+usage = 'arg "<pkg>" help="Workspace package name"'
+run = 'cargo check -p "$usage_pkg"'
+
+[tasks.timings]
+description = "Build with Cargo HTML timing report to diagnose rebuild bottlenecks"
+run = "cargo build --timings"
+
+[tasks.sccache-stats]
+description = "Show sccache build cache statistics"
+run = "sccache --show-stats"
+
+[tasks.clippy]
+description = "Run clippy across all targets"
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks.fmt]
+description = "Format Rust code"
+run = "cargo fmt --all"
+
+[tasks.fmt-check]
+description = "Check Rust formatting"
+run = "cargo fmt --all -- --check"
+
+[tasks.lint]
+description = "Run all Rust lints"
+run = "mise run fmt-check && mise run clippy"
+
+[tasks.ci]
+description = "Run Lean verification, Rust lints, tests, and build"
+run = "mise run formal:verify && mise run lint && mise run test && mise run build"
