@@ -21,6 +21,7 @@
     "./vim": "./src/vim/index.ts",
     "./board": "./src/board/index.ts",
     "./space": "./src/space/index.ts",
+    "./term": "./src/term/index.ts",
     "./json": "./src/language/json.ts",
     "./languages": "./src/language/registry.ts",
     "./languages/*": "./src/language/langs/*.ts"
@@ -31,7 +32,8 @@
     "build": "vite build",
     "dev": "vite",
     "perf": "node scripts/perf.mjs",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "conformance": "node scripts/gpu-conformance.mjs"
   },
   "peerDependencies": {
     "@codemirror/state": "6.7.6",

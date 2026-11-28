@@ -1,0 +1,109 @@
+# Proofs for emaki
+
+Lean 4 models with machine-checked proofs, for the terminal in `src/term` and for the renderer's GPU
+bookkeeping in `src/render`. For the terminal the models are the source of truth: the TypeScript is a
+port of them, takes its tables from them, and is compared with them on every test run. For the
+renderer the models describe code that already existed and are compared with it the same way.
+
+## What is proved
+
+| Theorem | File | Statement |
+| --- | --- | --- |
+| `Session.write_wf`, `Session.resize_wf` | `Emaki/Term.lean` | Whatever input arrives and however the terminal is resized, the grid stays `rows × cols`, the cursor and the scroll region stay inside it, and the scrollback stays within its limit. |
+| `Session.write_append` | `Emaki/Term.lean` | Splitting the input into chunks anywhere does not change the result. |
+| `Parser.step_bounded` | `Emaki/Parser.lean` | Parameters, collected bytes and the OSC string never exceed their fixed sizes. |
+| `Parser.ground_fast_path`, `Parser.step_print_printable` | `Emaki/Parser.lean` | The interpreter's printable-run fast path agrees with the table, and a printed character is never a control. |
+| `Parser.Clean.ground` | `Emaki/Parser.lean` | Between sequences the parser equals its initial value. |
+| `Snapshot.decode_encode` | `Emaki/Snapshot.lean` | Decoding an encoded terminal returns that terminal. |
+| `Snapshot.check_iff`, `Snapshot.load_wf` | `Emaki/Snapshot.lean` | A snapshot that passes the check satisfies the invariant, wherever the bytes came from. |
+| `Snapshot.resume` | `Emaki/Snapshot.lean` | Loading a checkpoint taken between sequences and feeding the later output gives the state the original session reaches. |
+| `Render.apply_diff` | `Emaki/Render.lean` | Applying a frame's edit to the previous frame gives the new frame. |
+| `Render.runs_total`, `Render.merge_distinct` | `Emaki/Render.lean` | Style runs cover a row's text exactly, and neighbouring runs differ. |
+| `Render.offsetOfCol_mono` | `Emaki/Render.lean` | Columns map to text offsets monotonically. |
+| `Flow.send_inv`, `Flow.ack_inv`, `Flow.ack_all_resumes` | `Emaki/Flow.lean` | Unacknowledged output stays below `high + chunk`, and the reader resumes once everything is acknowledged. |
+| `Width.zeroRanges_sorted`, `Width.wideRanges_sorted` | `Emaki/Width.lean` | The width tables are ascending and disjoint. |
+| `Gpu.Atlas.place_inv`, `Gpu.Frames.cell_inv`, `Gpu.Frames.beginFrame_inv` | `Emaki/Gpu.lean` | A glyph cell placed in the atlas lies inside the texture and overlaps no other cell of its generation, nor the white texels; this survives growth and reset. |
+| `Gpu.Blocks.alloc_inv`, `Gpu.Blocks.release_inv` | `Emaki/Gpu.lean` | A geometry block handed to a text segment is below the limit and owned by no other segment; free and owned blocks account for every block below the high-water mark exactly once. |
+| `Gpu.Blocks.alloc_isSome` | `Emaki/Gpu.lean` | Once the up-front count check passes, block allocation cannot fail half way. |
+| `Gpu.blocks_disjoint`, `Gpu.instance_in_buffer` | `Emaki/Gpu.lean` | Instances of different blocks occupy disjoint bytes, inside a buffer sized for the block limit. |
+| `Gpu.padToBlock_ge`, `_lt`, `_aligned` | `Emaki/Gpu.lean` | Padding rounds the instance count up to the next whole block. |
+| `Shader.decode_encode`, `Shader.encode_bytes` | `Emaki/Shader.lean` | The 32 instance bytes decode to the values written: the attribute fields do not overlap and every value is a byte. |
+| `Shader.window_clip`, `Shader.clip_visible`, `Shader.vertex_corners` | `Emaki/Shader.lean` | The vertex shader puts a quad's corners exactly on the layout pixels of its rectangle plus slot, and a position is in the clip volume exactly when it is in the view. |
+| `Shader.triangles_partition` | `Emaki/Shader.lean` | A covered pixel centre belongs to exactly one of the quad's two triangles, so nothing is blended twice. |
+| `Shader.draw_gutter`, `Shader.draw_outside`, `Shader.pixel_untouched` | `Emaki/Shader.lean` | Gutter-clipped text leaves gutter pixels alone; an instance changes only pixels its rectangle covers. |
+| `Shader.blendChannel_opaque`, `_transparent`, `_le`, `_between`, `Shader.premultiplied` | `Emaki/Shader.lean` | Blending: an opaque source replaces, a transparent one changes nothing, results stay 8-bit and between source and destination, and the written colour is validly premultiplied. |
+| `Gpu.no_growth_to_full_size` | `Emaki/Gpu.lean` | With the ledger's 16 MiB atlas limit a 2048×1024 atlas cannot grow to 2048×2048 (see below). |
+
+The proofs use Lean's standard axioms only (`propext`, `Quot.sound`, `Classical.choice`); there is no
+`sorry` and no `native_decide`.
+
+## How the TypeScript is tied to the model
+
+1. **Generated data.** `lake exe oracle gen ../src/term/generated` writes the parser transition table,
+   the width ranges and the DEC graphics table. A test fails when the checked-in files differ.
+2. **Ported functions.** Each definition has a counterpart of the same name:
+
+   | Lean | TypeScript |
+   | --- | --- |
+   | `Emaki.Parser.step` | `VtParser.feed` in `src/term/parser.ts` |
+   | `Emaki.Screen.*` | `Screen` and `Row` in `src/term/screen.ts` |
+   | `Emaki.Sgr.apply` | `applySgr` in `src/term/sgr.ts` |
+   | `Emaki.Width.width` | `charWidth` in `src/term/width.ts` |
+   | `Emaki.Term.*` | `Terminal` in `src/term/terminal.ts` |
+   | `Emaki.Snapshot.encode`, `decode`, `check` | `encodeModel`, `decodeModel`, `check` in `src/term/snapshot.ts` |
+   | `Emaki.Render.*` | `src/term/render.ts` |
+   | `Emaki.Flow.*` | `examples/wails-terminal/flow.go` |
+   | `Emaki.Gpu.Atlas`, `Frames` | placement, frame budget, growth and reset in `GlyphAtlas` (`src/render/atlas.ts`) |
+   | `Emaki.Gpu.Blocks` | `SegmentCache` block allocation (`src/render/segments.ts`) |
+   | `Emaki.Gpu.padToBlock`, `instanceOffset` | `InstanceWriter` and the block layout (`src/render/geometry.ts`) |
+
+3. **Differential test.** `test/term/oracle.test.ts` generates thousands of random inputs (text, controls,
+   valid and malformed sequences, resizes), runs them through the compiled model and through the
+   TypeScript, split at random byte offsets, and compares the complete state: grid, cursor, modes,
+   scrollback, both buffers, the snapshot encoding and each row's render runs.
+   `test/render/gpu-oracle.test.ts` does the same for the renderer: it drives the real `GlyphAtlas`,
+   `SegmentCache` and `InstanceWriter` and compares cell positions, texture generations and sizes, and
+   block numbers with the model.
+4. **GPU conformance.** GLSL has no semantics in Lean, so `Emaki/Shader.lean` transcribes the vertex and
+   fragment shaders by hand. `npm run conformance` (`scripts/gpu-conformance.mjs`) then draws random
+   scenes with the renderer's real shader sources and instance writer on a real WebGL2 context, in
+   Chromium and in WebKit, reads the framebuffer back and compares every pixel with the model. On the
+   machine this was written on, all 230,400 pixels of 300 scenes were identical in both engines.
+
+## What is not proved
+
+- The TypeScript itself. Lean does not verify TypeScript; the port is checked by the differential test,
+  which is testing, not proof. A divergence on an input the test never generates would go unnoticed.
+- That a double-width character always keeps both halves. The operations repair split characters
+  (`severAt`, `fixTail`), and the differential test compares the result, but the pairing invariant has
+  no proof yet.
+- The GPU itself. The shader model is a transcription, and its agreement with a real GPU is measured by
+  the conformance run for the scenes it generates (whole-pixel rectangles at device scale 1, nearest
+  sampling, up to five overlapping instances), not proved. Fractional positions, glyph snapping
+  (`glyphPhase`, `glyphQuad`, the `SNAP_GLYPH` path), other device scales and the scissor are not
+  modelled, and another driver could differ in rounding.
+- UTF-8 decoding, key encoding, host-only modes (cursor visibility, mouse, paste bracketing), the title,
+  and the WebSocket framing. They are covered by ordinary tests.
+- Combining characters: the model drops zero-width characters; the TypeScript attaches them to a cell.
+
+## A finding from the atlas model
+
+`GlyphAtlas.grow` allows textures up to 16 MiB (2048×2048), but it reserves the new texture in the
+resource ledger before releasing the old one, and the ledger limits atlas textures to 16 MiB in total.
+Growing from 2048×1024 (8 MiB) therefore always fails and the atlas resets instead. The model states
+this (`no_growth_to_full_size`) and the differential test observes it in the real code. Whether the
+intended ceiling is 2048×1024 or 2048×2048 is a decision for the renderer; nothing was changed.
+
+## Building
+
+Lean is installed through mise (`mise.toml` pins the version):
+
+```sh
+cd proofs
+mise install
+mise x -- lake build Emaki oracle     # checks every proof and builds the oracle
+mise x -- lake exe oracle gen ../src/term/generated
+```
+
+The repository's own build and tests do not need Lean: the generated tables are checked in, and the
+differential test is skipped when `proofs/.lake/build/bin/oracle` does not exist.

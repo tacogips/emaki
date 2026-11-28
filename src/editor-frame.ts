@@ -18,6 +18,7 @@ export interface FrameParts {
   widgets: WidgetSet; layer: WidgetLayer; layers: LayerCanvas; rich?: RichAttachment; styler?: LineStyler | null; store: DecorationStore; runtime: PluginRuntime;
   language?: LanguageProvider; highlighter?: IncrementalHighlighter<unknown>; scheduler: FrameScheduler;
   handles: readonly SelectionHandle[]; revision: number; frameMs: number; dpr: number; widgetRevision: number;
+  cursor?: { visible: boolean; shape?: import('./types').CursorShape };
 }
 export function renderEditorFrame(p: FrameParts): { rendered: boolean; visibleComplete: boolean; widgetRevision: number } {
   p.rich?.flushInvalidations(p.input.presentation.doc);
@@ -47,7 +48,7 @@ export function renderEditorFrame(p: FrameParts): { rendered: boolean; visibleCo
   const rendered = p.renderer.render({ textRevision: p.revision, decorationsKey: `${decor.key}:${selection.anchor}:${selection.head}:${p.revision}`,
     tokens, selection: selection.empty ? [] : [{ from: selection.from, to: selection.to }],
     composition: presentation.annotations, marks: decor.marks, animatedMarks: decor.animatedMarks,
-    lineFormats: decor.lineFormats, cursor: presentation.cursor, cursorVisible: true, handles: p.handles,
+    lineFormats: decor.lineFormats, cursor: presentation.cursor, cursorVisible: p.cursor?.visible ?? true, ...(p.cursor?.shape ? { cursorShape: p.cursor.shape } : {}), handles: p.handles,
     ...(p.styler ? { markers: p.styler.markers(first, last - 1, presentation.doc), cursorSide: selection.assoc < 0 ? -1 as const : 1 as const } : {}) });
   const inlines = p.styler ? p.layout.elementBoxes(first, last - 1, { ...view, left: 0, top: 0 }).flatMap(box => {
     const content = p.styler!.elementContent(box.id); if (!content) return [];

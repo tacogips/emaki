@@ -17,7 +17,7 @@ import { ViewHost } from './view/view-host';
 import { WidgetLayer } from './view/widget-layer';
 import { LayerCanvas } from './view/layer-canvas';
 import { renderEditorFrame } from './editor-frame';
-import type { EmakiPlugin, LanguageProvider, ModalKeyHook, Rgba, RichAttachment, LineStyler, PointerHit, ClientMapper } from './types';
+import type { EmakiPlugin, LanguageProvider, ModalKeyHook, Rgba, RichAttachment, LineStyler, PointerHit, ClientMapper, CursorShape } from './types';
 
 export interface EditorOptions {
   doc?: string; language?: LanguageProvider; plugins?: readonly EmakiPlugin[]; rich?: RichAttachment;
@@ -58,6 +58,8 @@ export interface EditorHandle {
   /** Tell the editor that its host moved on screen without a scroll or resize event (for example by a CSS transform). */
   notifyMoved(): void;
   setClientMapper(mapper: ClientMapper | null): void;
+  /** Show or hide the text cursor and choose its shape (default: visible bar). Selection and editing are unaffected. */
+  setCursorStyle(style: { visible?: boolean; shape?: CursorShape }): void;
   readonly revision: number; readonly stats: Readonly<Record<string, number>>;
   readonly perf: { onPresent(cb: (sample: PresentSample) => void): () => void; onInput(cb: (sample: InputSample) => void): () => void };
   destroy(): void;
@@ -94,6 +96,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   let scheduler: FrameScheduler | undefined; let revision = 0; let presentationRevision = 0; let disposed = false; let widgetRevision = -1; let dpr = 1;
   let scale = 1, renderScale = 1;
   let mapper = options.clientMapper ?? null;
+  const cursorStyle: { visible: boolean; shape?: CursorShape } = { visible: true };
   let handles: readonly SelectionHandle[] = []; const updates = new Set<(u: EditorUpdate) => void>(); const scrolls = new Set<(top: number) => void>();
   const presents = new Set<(s: PresentSample) => void>(); const inputs = new Set<(s: InputSample) => void>();
   const view = new ViewHost(host, core, layout, frameHost, () => { scheduler?.invalidateText('view'); for (const cb of scrolls) cb(view.scrollPosition.top); }, options.lineNumbers !== false);
@@ -146,7 +149,7 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
   language?.kind === 'spans' && language.setInvalidate?.(() => scheduler?.invalidateText('syntax'));
   scheduler = new FrameScheduler(frameHost, doc, host, { scale: () => scale, mapped: () => mapper !== null, onViewport(info) { dpr = info.dpr; view.setViewport(info); if (rich) layout.setWrapWidth(rich.wrap === true ? Math.max(1, info.width - (view.viewport.gutter ?? 0)) : typeof rich.wrap === 'number' ? rich.wrap : null); }, onFrame(ctx) {
     const start = performance.now(); const result = renderEditorFrame({ core, layout, renderer, view, input, widgets, layer, layers, store, runtime, ...(rich ? { rich, styler } : {}),
-      ...(language ? { language } : {}), ...(highlighter ? { highlighter } : {}), scheduler: scheduler!, handles, revision: presentationRevision, frameMs: ctx.frameMs, dpr: dpr * renderScale, widgetRevision });
+      ...(language ? { language } : {}), ...(highlighter ? { highlighter } : {}), scheduler: scheduler!, handles, revision: presentationRevision, frameMs: ctx.frameMs, dpr: dpr * renderScale, widgetRevision, cursor: cursorStyle });
     widgetRevision = result.widgetRevision; const end = performance.now();
     if (result.rendered) for (const cb of presents) cb({ frameStart: start, frameEnd: end, workMs: end - start, revision, visibleComplete: result.visibleComplete });
   } });
@@ -181,6 +184,12 @@ export function createEditor(host: HTMLElement, options: EditorOptions = {}): Ed
       if (mapper) { if (opts?.rasterize !== false && renderScale !== next) { renderScale = next; scheduler?.invalidateText('gpu'); } return; }
       if (next !== scale) { view.setScale(next); scale = next; input.accessibility.markPositionDirty(); }
       if (opts?.rasterize !== false && renderScale !== next) { renderScale = next; scheduler?.invalidateText('gpu'); }
+    },
+    setCursorStyle(style) {
+      if (disposed) return;
+      if (style.visible !== undefined) cursorStyle.visible = style.visible;
+      if (style.shape !== undefined) cursorStyle.shape = style.shape;
+      scheduler?.invalidateText('selection');
     },
     get revision() { return revision; }, get stats() { return renderer.stats; },
     perf: { onPresent: cb => { presents.add(cb); return () => { presents.delete(cb); }; }, onInput: cb => { inputs.add(cb); return () => { inputs.delete(cb); }; } },

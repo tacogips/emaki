@@ -90,7 +90,7 @@ describe('package boundary', () => {
       for (const entry of fs.readdirSync(`${root}/${relative}`, { withFileTypes: true })) {
         if (entry.name === 'node_modules' || entry.name === 'dist') continue;
         const path = relative ? `${relative}/${entry.name}` : entry.name;
-        if (path === 'examples/tauri-editor' || path === 'examples/wails-editor') continue; // standalone subproject with its own package.json
+        if (path === 'examples/tauri-editor' || path === 'examples/wails-editor' || path === 'examples/wails-terminal') continue; // standalone subproject with its own package.json
         if (entry.isDirectory()) walk(path);
         else if (entry.isFile() && /\.(?:ts|mjs|html)$/.test(entry.name)) {
           for (const issue of classify(path, fs.readFileSync(`${root}/${path}`, 'utf8'))) violations.push(`${path}: ${issue}`);
@@ -127,7 +127,7 @@ function rootToolchainIssues(name: string, source: string): string[] {
   const banned = /tauri|wails|cargo|rustup|rustc|\bgo\s+(?:build|run|test|vet|install|mod)\b|mise\s+x/i;
   if (name === 'tsconfig.json') {
     const config = JSON.parse(source);
-    const allowed = ['test/fixtures/languages', 'examples/tauri-editor', 'examples/wails-editor'];
+    const allowed = ['test/fixtures/languages', 'examples/tauri-editor', 'examples/wails-editor', 'examples/wails-terminal'];
     if (!Array.isArray(config.exclude) || config.exclude.some((entry: string) => !allowed.includes(entry))) issues.push('invalid exclude');
     delete config.exclude;
     source = JSON.stringify(config);
@@ -148,12 +148,12 @@ function rootToolchainIssues(name: string, source: string): string[] {
 function misplacedNativeFile(path: string): string | null {
   if (path === 'test/fixtures/languages/go.go' || path === 'test/fixtures/languages/rust.rs') return null;
   const name = path.split('/').pop() ?? '';
-  if ((name.endsWith('.go') || ['go.mod', 'go.sum', 'wails.json'].includes(name)) && !path.startsWith('examples/wails-editor/')) return path;
+  if ((name.endsWith('.go') || ['go.mod', 'go.sum', 'wails.json'].includes(name)) && !path.startsWith('examples/wails-editor/') && !path.startsWith('examples/wails-terminal/')) return path;
   if ((name.endsWith('.rs') || ['Cargo.toml', 'Cargo.lock', 'tauri.conf.json'].includes(name)) && !path.startsWith('examples/tauri-editor/src-tauri/')) return path;
   return null;
 }
 
-function nativeExampleImportIssues(example: 'tauri-editor' | 'wails-editor', file: string, source: string, exportKeys: string[]): string[] {
+function nativeExampleImportIssues(example: 'tauri-editor' | 'wails-editor' | 'wails-terminal', file: string, source: string, exportKeys: string[]): string[] {
   const issues: string[] = [];
   for (const match of source.matchAll(importPattern())) {
     const spec = match[1];
@@ -193,7 +193,7 @@ describe('native toolchain boundary', () => {
       for (const entry of fs.readdirSync(dir ? `${root}/${dir}` : root, { withFileTypes: true })) {
         const path = dir ? `${dir}/${entry.name}` : entry.name;
         // These ignored build outputs are inside their permitted roots and may change concurrently.
-        if (['.git', 'node_modules', 'dist'].includes(entry.name) || ['tmp', 'examples/wails-editor/build', 'examples/tauri-editor/src-tauri/target'].includes(path)) continue;
+        if (['.git', 'node_modules', 'dist'].includes(entry.name) || ['tmp', 'examples/wails-editor/build', 'examples/wails-terminal/build', 'examples/tauri-editor/src-tauri/target'].includes(path)) continue;
         if (entry.isDirectory()) walk(path);
         else if (entry.isFile()) { const issue = misplacedNativeFile(path); if (issue) issues.push(issue); }
       }
@@ -203,7 +203,7 @@ describe('native toolchain boundary', () => {
   it('B4: uses public imports in native examples', async () => {
     const fs = await readFs(); const root = processApi.cwd(); const issues: string[] = [];
     const keys = Object.keys(JSON.parse(fs.readFileSync(`${root}/package.json`, 'utf8')).exports);
-    for (const example of ['tauri-editor', 'wails-editor'] as const) {
+    for (const example of ['tauri-editor', 'wails-editor', 'wails-terminal'] as const) {
       const walk = (dir: string): void => {
         for (const entry of fs.readdirSync(`${root}/${dir}`, { withFileTypes: true })) {
           const path = `${dir}/${entry.name}`;
@@ -232,6 +232,7 @@ describe('native toolchain boundary', () => {
     expect(rootToolchainIssues('package.json', JSON.stringify({ devDependencies: { '@tauri-apps/cli': '1' } }))).not.toEqual([]);
     expect(misplacedNativeFile('src/x.go')).not.toBeNull();
     expect(misplacedNativeFile('examples/wails-editor/app.go')).toBeNull();
+    expect(misplacedNativeFile('examples/wails-terminal/session.go')).toBeNull();
     expect(misplacedNativeFile('test/fixtures/languages/rust.rs')).toBeNull();
     expect(misplacedNativeFile('examples/tauri-editor/src-tauri/src/lib.rs')).toBeNull();
     expect(misplacedNativeFile('examples/wails-editor/x.rs')).not.toBeNull();

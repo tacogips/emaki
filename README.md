@@ -499,6 +499,43 @@ Dialogs run in Go. Reads and writes are limited to paths granted by a CLI argume
 
 emaki core (`src/` and the root `package.json`) is a pure TypeScript/web library with no knowledge of Tauri, Wails, Rust or Go. Each native example owns its backend and a thin host adapter; `test/boundary.test.ts` enforces this boundary.
 
+## emaki/term
+
+A terminal emulator drawn by an emaki editor. The parser and the screen buffer are ports of Lean models in [`proofs/`](proofs/README.md), which prove among other things that no input can put the cursor or the scroll region outside the grid, that chunk boundaries do not matter, and that a session resumed from a checkpoint reaches the same state as one that never disconnected.
+
+```ts
+import { createTerminal, WebSocketBackend } from 'emaki/term';
+
+const terminal = createTerminal(document.getElementById('terminal')!, {
+  backend: new WebSocketBackend({ url }), // or any TerminalBackend
+  sessionId: savedId,                     // reattach when the backend still has the session
+  onTitle: title => { document.title = title; },
+});
+await terminal.ready;
+```
+
+Give the host a defined size; columns and rows follow it. Options: `backend`, `sessionId`, `scrollback` (default 5000), `font`, `theme` (`palette`, and `colors` to override entries of the 256-colour palette), `onTitle`, `onBell`, `onExit`, `onResize`, and `editor` for the editor options that concern embedding and tests. The handle exposes `terminal`, `editor`, `session`, `cols`, `rows`, `ready`, `focus`, `input`, `paste`, `fit`, `flush`, `detach` and `destroy`.
+
+A `TerminalBackend` moves bytes: `attach`, `write`, `resize`, `ack`, `onData`, `onExit`, `detach`, `kill`, and optionally `checkpoint`. A backend with `checkpoint` keeps sessions alive without a view: it stores the snapshot the terminal hands it and replays the output produced since. `WebSocketBackend` speaks the binary protocol documented in `src/term/ws-backend.ts`; `MemoryBackend` is for tests and demos. `Terminal`, `TerminalSession`, `encodeSnapshot` and `loadSnapshot` work without a DOM.
+
+Output is written into the document at most once per frame and only for rows that changed; scrolling moves existing lines. Supported: the xterm control set used by shells and full-screen programs (cursor movement, erase, insert and delete, scroll regions, the alternate buffer, 256 and direct colours, DEC line drawing, bracketed paste, synchronized output, status reports). Not supported: reflow on resize, mouse reporting, and a fixed two-cell advance for double-width glyphs. The design is in `design-docs/specs/design-terminal.md`.
+
+## Wails terminal
+
+`examples/wails-terminal` is a terminal in a native Wails v2 window. The Go backend runs a login shell on a pseudo-terminal and serves it on a loopback WebSocket guarded by a per-launch token. Sessions are persistent: closing the window hides it, the shell keeps running, and the terminal reattaches from its last checkpoint when the window returns. Set `EMAKI_TERM_EPHEMERAL=1` to end a session with its window.
+
+Tooling is as for the Wails editor above. From `examples/wails-terminal`:
+
+```sh
+npm install
+mise x go@1.27.3 -- "$WAILS" dev
+# Or build without the CLI:
+npm run build
+CGO_ENABLED=1 CGO_LDFLAGS="-framework UniformTypeIdentifiers" mise x go@1.27.3 -- go build -tags desktop,production -ldflags "-w -s" -o build/bin/emaki-wails-terminal .
+```
+
+Checks: `npm run check`, `npm run build`, `npm run smoke` (browser smoke with mocked Go bindings), `mise x go@1.27.3 -- go vet ./...` and `mise x go@1.27.3 -- go test -race ./...`. `node scripts/e2e.mjs <binary>` drives a built backend headless (`<binary> -headless`) with the TypeScript terminal against a real shell, including detach and reattach. `EMAKI_TERM_SELFTEST=1 build/bin/emaki-wails-terminal` opens the window, types a command, hides and shows the window, prints what it observed and exits.
+
 ## License
 
 MIT.

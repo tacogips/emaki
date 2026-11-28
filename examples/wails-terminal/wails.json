@@ -1,0 +1,10 @@
+{
+  "name": "emaki-wails-terminal",
+  "outputfilename": "emaki-wails-terminal",
+  "frontend:dir": ".",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "http://localhost:1422",
+  "wailsjsdir": "./wailsjs"
+}

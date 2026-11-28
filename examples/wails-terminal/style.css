@@ -1,0 +1,5 @@
+html, body { margin: 0; height: 100%; background: #0c0f15; color: #d8dee9; }
+body { display: flex; flex-direction: column; }
+#terminal { flex: 1; min-height: 0; margin: 4px 6px 0; }
+footer { display: flex; align-items: center; gap: 1em; padding: 3px 8px; font: 11px sans-serif; color: #7a7f87; }
+#status-msg { flex: 1; }

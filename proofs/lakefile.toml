@@ -1,0 +1,9 @@
+name = "emaki-proofs"
+defaultTargets = ["Emaki"]
+
+[[lean_lib]]
+name = "Emaki"
+
+[[lean_exe]]
+name = "oracle"
+root = "Main"
