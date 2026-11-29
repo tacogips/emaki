@@ -33,7 +33,7 @@
   - Configure `sccache`, `CARGO_TERM_QUIET=true`, `cargo-nextest` (with `cargo test` fallback), `formal:verify` (with axiom audit), `test-core`, `timings`, `ci`.
   - Keep `emaki-core` at **zero external dependencies** and `wasm32-unknown-unknown` compatible.
   - Pin `gpui-component = 0.11.0` (`default-features = false`, minimal `tree-sitter` subset) and `gpui-pre = 0.3.14`; measure clean vs incremental macOS build timings via `cargo build --timings`.
-  - Spike-verify: (a) GPUI Kit `EditorState` undo-preserving edit APIs (`replace_text_in_range` / `InputEditsEvent`) for Format & Vim, (b) cross-block rich selection / delete+undo / image loading / video playback & seek, (c) two independent Kit part instances + browser/WASM dispatch trace.
+  - Spike-verify: (a) GPUI Kit `EditorState` undo-preserving edit APIs (`replace_text_in_range` / `InputEditsEvent`) for Format & Vim, (b) read-only prepaint geometry adapter for `LassoOverlay` returning clipped word/run rects + UTF-8 ranges + layout revision across wraps/folds/tabs/gutter/scroll/IME (since `gpui-component 0.11` keeps `LastLayout` `pub(super)`; define a narrow Kit hook if public API falls short), (c) cross-block rich selection / delete+undo / image loading / video playback & seek, (d) two independent Kit part instances + browser/WASM dispatch trace.
 
 ### TASK-003b: Lean-to-Rust Differential Oracle & Parity Fixtures (Gates Phase 2)
 - **Parallelizable**: Yes (depends on TASK-003)
@@ -47,10 +47,13 @@
 - **Deliverables**: `crates/emaki-core/src/{doc,history,heightmap,palette,decor,highlight,diff,editor}.rs`
 - **Verification**: Exact CodeMirror `map_pos` parity; unit tests < 0.2s with 0 external deps.
 
-### TASK-005: Vim, Hop, & Semantic-Preserving Syntax Formatters
+### TASK-005: Vim, Hop, Shared Freehand Lasso, & Semantic-Preserving Syntax Formatters
 - **Parallelizable**: Yes (depends on TASK-004)
-- **Deliverables**: `crates/emaki-core/src/{vim,hop,format}.rs`
-- **Verification**: Prefix-free Hop labels; Vim cursor-shape & operator parity; strict JSON parser/formatter rejecting `1 2`, fence-aware Markdown & literal-aware Rust/TS formatters.
+- **Deliverables**: `crates/emaki-core/src/{vim,hop,lasso,format}.rs`
+- **Verification**:
+  - Prefix-free Hop labels; Vim cursor-shape & operator parity.
+  - Shared freehand lasso (`Emaki/Lasso.lean`): even-odd fill, vertex-in-box, edge-intersection, degenerate `< 3` guard, block-scoped Latin+Japanese sentence expansion (`"One. Two." [0,4) -> [0,4)`), media element ID extraction.
+  - Strict JSON parser/formatter rejecting `1 2`, fence-aware Markdown & literal-aware Rust/TS formatters.
 
 ### TASK-006: Flexible Rich Document, Media/Custom Elements, Nodetto-Style Canvas, Stream & Protocol
 - **Parallelizable**: Yes (depends on TASK-004, TASK-005)
@@ -66,7 +69,8 @@
 - **Parallelizable**: No (depends on Phase 2)
 - **Deliverables**: `crates/emaki-gpui/src/{kit/mod.rs, kit/document_view.rs, kit/code_editor.rs, app.rs, color.rs, lib.rs, main.rs}`
 - **Requirements**:
-  - Export standalone composable GPUI Kit parts (`DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, `DrawCanvasPart`, `StreamComposer`) callable from external Rust crates.
+  - Export standalone composable GPUI Kit parts (`DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, `DrawCanvasPart`, `LassoOverlay`, `StreamComposer`) callable from external Rust crates.
+  - `LassoOverlay`: reusable freehand lasso overlay (`PathBuilder::stroke` + real-time sentence & media highlight preview + `SelectionExtracted` callback) attachable to `DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, and `emaki-pdf-gpui` views.
   - `DocumentViewPart`: flexible read-only viewer for Code, Markdown, Rich Text, Images, Videos, Drawing Canvases, and host-registered custom block/inline formats, with selection, copy, search, and Vim/Hop navigation.
   - `CodeEditorPart`: GPUI Kit `Editor` + Zed-style Tree-sitter per-language syntax (`LanguageRegistry` + `input::language_config`), undo-preserving `Format` (`Cmd+Shift+F` / `:format`), and Hop jump overlay.
 

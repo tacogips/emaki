@@ -10,7 +10,7 @@
    - **Pluggable Format & Element Model**:
      - **Source Code**: GPUI Kit `Editor` + Zed-style Tree-sitter per-language syntax (`LanguageRegistry`, `highlights.scm`, `injections.scm`, `locals.scm`, `language_config`) + semantic-preserving syntax formatters (`Emaki/Format.lean`).
      - **Rich Text & Markdown**: Inline styles (`bold`, `italic`, `underline`, `strike`, `fontSize 1..400`, `color`, `highlight`), block layouts (`align`, `indent/spacing 0..4000`, headings `0..6`, markers/callouts), and `U+FFFC`-anchored embedded elements (`Emaki/Rich.lean`).
-     - **Embedded Media & Interactive Elements**: Built-in **Image**, **Video** (poster, play/pause, timeline scrubber, seek), and **Nodetto-style Drawing Canvas** (`Emaki/Canvas.lean`), plus a **custom element extension point** so host apps can render domain-specific formats (diagrams, tables, math, diff blocks, chat message cards) inside any view/editor.
+     - **Embedded Media & Interactive Elements**: Built-in **Image**, **Video** (poster, play/pause, timeline scrubber, seek), **PDF Page / PDF Book** (with 1-based page or page-range specification, e.g. `#page=12`, `#pages=10-25&view=catalog`, via `emaki-pdf-gpui`), and **Nodetto-style Drawing Canvas** (`Emaki/Canvas.lean`), plus a **custom element extension point** so host apps can render domain-specific formats inside any view/editor.
 2. **Lean 4 Specifications First (`proofs/Emaki/`)**:
    - All core invariants are machine-checked in Lean 4 (zero `sorry`/`admit`/`native_decide`/custom `axiom`, standard axioms only) and reviewed via `riela` (`gpt-6.1-terra`), Codex (`gpt-6.2-sol`), and Gemini 4 Neon before implementation.
 3. **Strict Frontend / Backend Separation (`emaki-core` + `emaki-gpui` + `emaki-wasm`)**:
@@ -41,6 +41,8 @@
 | `Emaki/Format.lean` | `trimTrailingWs_length_le`, `trimTrailingWs_idempotent`, `trimTrailingWs_preserves_nonWs`, `PreservesSemantics` | `emaki-core::format` |
 | `Emaki/Chat.lean` | `editComposer_preserves_history`, `submitComposer_wf`, `appendStreamById_preserves_composer_and_finalized`, `appendStreamById_wf`, `navigateHistory_readOnly` (reusable streaming document-feed pattern) | `emaki-core::stream` |
 | `Emaki/Protocol.lean` | `wire_eq_direct`, `wire_snapshot_eq_direct`, `runDirect_append` | `emaki-core::protocol` / `emaki-wasm` |
+| `Emaki/Lasso.lean` | `filterHits_degenerate_empty`, `extractMediaIds_mem`, `expandBlockHit_sound` (shared freehand lasso + sentence expansion across Text/Markdown/Rich/PDF) | `emaki-core::lasso` |
+| `Emaki/PageView.lean` | `NormRect.toPx_in_bounds`, `expandToSentence_exact_sentence`, `expandToSentence_contains`, `scanned_with_ocr_enables_text_selection` | `emaki-page-core` |
 | Existing `Parser`, `Screen`, `ScreenProofs`, `Sgr`, `Term`, `Width`, `Snapshot`, `Render`, `Flow`, `Gpu`, `Shader` | Retained intact for existing `src/term` / future standalone `emaki-term` crate (81 total Lake jobs) | separate `emaki-term` / TS oracle |
 
 ## 3. Architectural Decisions (Resolved via Riela & Codex Reviews)
@@ -70,6 +72,15 @@
 - **Video**: Native macOS `AVFoundation` / frame-decoder spike with explicit poster + timeline scrubber fallback.
 - **Persistence**: Versioned JSON document envelope (`emaki-doc-v1`) storing format metadata, text/rich spans, block layouts, media references (image/video), custom element payloads, and `CanvasDoc` shapes/camera.
 
+### 3.6 Shared Freehand Lasso Selection (Text Editor / Markdown Viewer / Rich Editor / PDF Viewer)
+Freehand lasso selection is implemented **once** in `emaki-core::lasso` (`Emaki/Lasso.lean`) + `emaki-gpui::kit::LassoOverlay` and shared across every Emaki surface (`CodeEditorPart`, `DocumentViewPart`, `RichEditorPart`, `PageCatalogView`, `PageReaderView`):
+- **Unified `LassoSurface` Adapter**: Each surface exports its visible `Vec<LassoTarget>` in viewport-local coordinates:
+  - **Text / Markdown / Rich surfaces**: Shaped word/run bounding boxes grouped by `blockId` (paragraph / Markdown block / code block) as `TargetKind::TextSpan`, plus embedded `Image`, `Video`, `DrawCanvas`, and `PdfPage`/`PdfBook` layout rects as `TargetKind::MediaElement`.
+  - **PDF / Scanned-Image surfaces**: Projected `WordBox`es and `ImageRegion`s via `NormRect::to_px`.
+- **Exact Polygon-Box Hit Test**: Matches a `HitBox` if (a) its center/corners lie inside the even-odd polygon, (b) any lasso vertex lies inside the `HitBox` (handles small lassos wholly inside a large image or paragraph), or (c) any polygon edge intersects a box edge. Degenerate polygons (`< 3` vertices) cancel cleanly.
+- **Block-Scoped Sentence Expansion**: Disjoint hits are grouped by `blockId` so multi-column/multi-paragraph selections never pull in unrelated text between blocks. Within each touched block, `[minFrom, maxTo)` expands via `expand_to_sentence` (`Emaki/PageView.lean`: Latin `. ! ? \n` + Japanese `。！？\n`; optional `LineOrStatement` mode for source code).
+- **Host-Agnostic Output (No Persistence in Lib)**: Emits `SelectionExtracted { text_ranges, expanded_text, media_elements, crop_box }` so the host app can save to notes, quote into chat, or feed back saved-region highlights (`Mark` / `PageHighlight`).
+
 ## 4. Workspace & Composable Kit Architecture
 
 ```
@@ -93,3 +104,9 @@ emaki (Cargo Workspace)
 ## 5. Boundary & Compatibility Guarantees
 - TypeScript core (`src/`, `package.json`) remains completely untouched and independent of Rust/GPUI.
 - `test/boundary.test.ts` continues to enforce core independence while allowing `Cargo.toml`, `Cargo.lock`, `crates/`, and ignoring `target/` and `.mise/`.
+
+## 6. Future Design Candidates (Just Idea / Non-Committed)
+- **Vello 2D Vector Backend for `DrawCanvasPart`**:
+  - Keep `emaki-core::canvas` renderer-agnostic so future high-complexity vector scenes (SVG, gradients, blend modes, crisp AA) can optionally plug in Vello without changing the document model.
+  - **Candidate A (`vello_cpu` → `RenderImage` / `Window::paint_image`)**: Multi-threaded SIMD software rasterizer with no `wgpu` dependency; preserves minimal builds and can be shared with `wasm32`.
+  - **Candidate B (opt-in `vello-gpu` feature → `Window::paint_surface`)**: Zero-copy `wgpu`/Metal `IOSurface`/`CVPixelBuffer` compositing for very large Nodetto-scale canvases, gated behind a Cargo feature flag so default builds stay minimal.

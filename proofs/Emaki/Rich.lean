@@ -6,11 +6,13 @@
 
 import Emaki.Doc
 import Emaki.Decor
+import Emaki.PageView
 
 namespace Emaki.Rich
 
 open Emaki.Doc
 open Emaki.Decor
+open Emaki.PageView
 
 /-- Placeholder character U+FFFC for embedded rich elements. -/
 def objectReplacementChar : Char := Char.ofNat 0xFFFC
@@ -21,12 +23,54 @@ inductive ElementDisplay where
   | block
   deriving Repr, DecidableEq
 
+/-- Initial display mode when embedding a multi-page PDF book inside a document/Markdown view. -/
+inductive PdfEmbedView where
+  | reader
+  | catalog
+  deriving Repr, DecidableEq
+
+/-- Page selection for embedded PDFs (1-based inclusive page numbers). -/
+inductive PdfPageSpec where
+  | single (page : Nat)
+  | range  (fromPage toPage : Nat)
+  | all
+  deriving Repr, DecidableEq
+
+def PdfPageSpec.Wf : PdfPageSpec → Prop
+  | .single p     => 1 ≤ p
+  | .range lo hi  => 1 ≤ lo ∧ lo ≤ hi
+  | .all          => True
+
+def clampPdfPageSpec : PdfPageSpec → PdfPageSpec
+  | .single p     => .single (max 1 p)
+  | .range lo hi  =>
+    let lo' := max 1 lo
+    .range lo' (max lo' hi)
+  | .all          => .all
+
+theorem clampPdfPageSpec_wf (spec : PdfPageSpec) : (clampPdfPageSpec spec).Wf := by
+  cases spec with
+  | single p => unfold clampPdfPageSpec PdfPageSpec.Wf; omega
+  | range lo hi => unfold clampPdfPageSpec PdfPageSpec.Wf; dsimp only; omega
+  | all => trivial
+
 /-- Kind of embedded rich media/interactive element. -/
 inductive MediaKind where
-  | image  (src : String) (alt : String)
-  | video  (src : String) (poster : Option String) (durationMs : Nat)
-  | canvas (canvasId : Nat)
+  | image   (src : String) (alt : String)
+  | video   (src : String) (poster : Option String) (durationMs : Nat)
+  | canvas  (canvasId : Nat)
+  | pdfPage (src : String) (page : Nat) (crop : Option NormRect)
+  | pdfBook (src : String) (pages : PdfPageSpec) (view : PdfEmbedView)
   deriving Repr, DecidableEq
+
+/-- Well-formedness of embedded media payloads (e.g. 1-based PDF pages, positive-area crop). -/
+def MediaKind.Wf : MediaKind → Prop
+  | .image _ _           => True
+  | .video _ _ _         => True
+  | .canvas _            => True
+  | .pdfPage _ page crop =>
+    1 ≤ page ∧ match crop with | some r => r.PosArea | none => True
+  | .pdfBook _ pages _   => pages.Wf
 
 /-- Measurement bounds for an embedded element (`README.md` §emaki/rich):
     `0 < width ≤ 4000`, `0 < height ≤ 10000`, `ascent ≤ height`. -/
@@ -157,7 +201,7 @@ structure RichElement where
   deriving Repr, DecidableEq
 
 def RichElement.Wf (el : RichElement) (docLen : Nat) : Prop :=
-  el.pos < docLen ∧ el.metrics.Wf
+  el.pos < docLen ∧ el.metrics.Wf ∧ el.media.Wf
 
 /-- Document-level invariant (`src/rich/store.ts:251`):
     every rich element is well-formed, anchored at a U+FFFC placeholder,
@@ -178,7 +222,7 @@ theorem mapRichElement_wf (doc : List Char) (e : Edit) (el el' : RichElement)
     (he : e.Wf doc.length) (hel : el.Wf doc.length)
     (hmap : mapRichElement e el = some el') :
     el'.Wf (applyEdit doc e).length := by
-  rcases hel with ⟨hpos, hm⟩
+  rcases hel with ⟨hpos, hm, hmed⟩
   rcases he with ⟨hft, htl⟩
   dsimp only [mapRichElement] at hmap
   split at hmap
@@ -186,7 +230,7 @@ theorem mapRichElement_wf (doc : List Char) (e : Edit) (el el' : RichElement)
   · next hnot =>
     injection hmap with heq
     subst heq
-    refine ⟨?_, hm⟩
+    refine ⟨?_, hm, hmed⟩
     rw [applyEdit_length doc e ⟨hft, htl⟩]
     dsimp only [mapPos]
     repeat (split <;> try omega)

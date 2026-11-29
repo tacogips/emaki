@@ -11,6 +11,8 @@ import Emaki.Hop
 import Emaki.Format
 import Emaki.Chat
 import Emaki.Protocol
+import Emaki.PageView
+import Emaki.Lasso
 import Emaki.Parser
 import Emaki.Screen
 import Emaki.ScreenProofs
