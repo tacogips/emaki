@@ -8,7 +8,6 @@ import Emaki.Vim
 import Emaki.Rich
 import Emaki.Canvas
 import Emaki.Hop
-import Emaki.TermShell
 import Emaki.Format
 import Emaki.Chat
 import Emaki.Protocol
