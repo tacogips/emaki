@@ -1,7 +1,7 @@
 # gpui-port-13-rich-editor-part
 
 - **planId**: `gpui-port-13-rich-editor-part` · **planPath**: `impl-plans/active/gpui-port-13-rich-editor-part.md`
-- **Wave**: 2 (continuation session-995) · **dependsOn**: `gpui-port-03-core-rich-media`, `gpui-port-07-gpui-text-foundation`, `gpui-port-08-gpui-media`, `gpui-port-09-draw-canvas-part`
+- **Wave (continuation run 2, session-996)**: 2, together with plan 12, after plan 08's A1 split (plans 03, 07 and 09 are accepted at 3871ea2). Import media types only through `crate::kit::media::*`. Previous header: **Wave**: 2 (continuation session-995) · **dependsOn**: `gpui-port-03-core-rich-media`, `gpui-port-07-gpui-text-foundation`, `gpui-port-08-gpui-media`, `gpui-port-09-draw-canvas-part`
 - **Design**: §3.1, §3.5 (image/video/persistence), §3.7 row `RichEditorPart`, §3.7.1; TASK-003 spike (c): cross-block selection, delete + undo, image load, and video play/pause/seek with poster fallback.
 
 ## Intent & Context

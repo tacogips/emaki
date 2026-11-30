@@ -1,7 +1,7 @@
 # gpui-port-08-gpui-media
 
 - **planId**: `gpui-port-08-gpui-media` · **planPath**: `impl-plans/active/gpui-port-08-gpui-media.md`
-- **Wave**: 1 (continuation session-995) · **dependsOn**: none pending (accepted: `gpui-port-04-gpui-kit-skeleton`). Builds on the frozen `MediaPlayback` API from `gpui-port-03-core-rich-media` as landed at 3b54ea2; plan 03 is review-only this run.
+- **Wave (continuation run 2, session-996)**: 1, together with plan 06. Plans 12 and 13 wait for this plan, so do the A1 split first, keep `kit::media::*` paths stable, and leave the tree compiling. Previous header for history: **Wave**: 1 (continuation session-995) · **dependsOn**: none pending (accepted: `gpui-port-04-gpui-kit-skeleton`). Builds on the frozen `MediaPlayback` API from `gpui-port-03-core-rich-media` as landed at 3b54ea2; plan 03 is review-only this run.
 - **Design**: §3.5 Video in full: provider contract, resample-then-trim decode, `-map 0:v:0 -an`, video-stream duration, `last_slot` estimate, final-frame recovery, error/empty paths, end state, presentation clock, fallback, tests (i)–(vi). User-QA Q1 (ffmpeg runtime; default applied).
 
 ## Intent & Context
@@ -81,8 +81,8 @@ Gated integration test (runs only when `EMAKI_FFMPEG_TESTS=1`; otherwise prints 
 - `mise run check-gpui`
 - `mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)'`
 - `EMAKI_FFMPEG_TESTS=1 mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)' --no-capture` (if ffmpeg is installed; log the outcome and the log path. If ffmpeg is absent, record "gated tests not run: ffmpeg missing" — do not claim them as passed).
-- `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/media.rs` → no diff (blocking).
-- `mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings` → **advisory**. It blocks only on diagnostics in `kit/media.rs`. Diagnostics in other files are recorded as sibling drift in the Progress Log and are not edited. The serial post-wave gate (overview Execution Protocol item 8) enforces the crate-wide result.
+- `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/media/mod.rs` → no diff (blocking). After the Amendment A1 split the module root is `kit/media/mod.rs`, and rustfmt follows its `mod` declarations, so this checks the whole `kit/media/` tree. `kit/media.rs` must no longer exist, because a file and a directory module with the same name would conflict.
+- `mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings` → **advisory**. It blocks only on diagnostics in any Rust file under `kit/media/`. Diagnostics in other files are recorded as sibling drift in the Progress Log and are not edited. The serial post-wave gate (overview Execution Protocol item 8) enforces the crate-wide result.
 
 ## Done criteria
 - Pinned API present. Pure tests pass. Gated tests pass where ffmpeg is available, or are explicitly recorded as not run. The progress log has hashes.

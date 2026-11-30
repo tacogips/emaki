@@ -1,7 +1,7 @@
 # gpui-port-15-demo-integration
 
 - **planId**: `gpui-port-15-demo-integration` · **planPath**: `impl-plans/active/gpui-port-15-demo-integration.md`
-- **Wave**: 4 (continuation session-995; serial finalization) · **dependsOn**: `gpui-port-05-core-protocol`, `gpui-port-06-lean-oracle`, `gpui-port-10-lasso-overlay`, `gpui-port-14-stream-composer`. Transitively this covers all of 01–14.
+- **Wave (continuation run 2, session-996)**: 4, serial finalization (plans 05 and 10 are accepted at 3871ea2). Previous header: **Wave**: 4 (continuation session-995; serial finalization) · **dependsOn**: `gpui-port-05-core-protocol`, `gpui-port-06-lean-oracle`, `gpui-port-10-lasso-overlay`, `gpui-port-14-stream-composer`. Transitively this covers all of 01–14.
 - **Design**: §3.10 (remove `gpui-component`), §3.7 (public API shape; demo uses only public exports; two independent `CodeEditorPart` instances = spike d native half), §4, §5 (`THIRD_PARTY_NOTICES.md`), §6 (gates V1, V3, V4).
 
 ## Intent & Context

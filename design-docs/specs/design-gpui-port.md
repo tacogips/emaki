@@ -423,6 +423,11 @@ and is unit-tested. Interactive behaviour is checked through the demo (`mise run
   only if that command exits 0 **and** the log contains one `lean_oracle: COMPARED family=<f> … mismatches=0`
   line for every family in {doc, history, heightmap, decor, diff, vim, hop, format, rich, canvas, stream, lasso},
   **and** it contains no `SKIPPED` line. An absent binary cannot satisfy V3: required mode turns it into a test failure.
+- **Coverage beyond the 12 families** (plan 06 Amendment A1): extra oracle cases are added only for operations
+  that the Lean model defines (doc selection/range mapping, diff application, Vim escape/blur, rich span mapping,
+  and canvas camera projection/clamping where modeled). An operation with no Lean definition is recorded as
+  *tested-only* (the §2 "Rust-only" column), never as oracle-compared, and it does not block. In particular, `format`
+  compares only `trimTrailingWs`. The JSON/Markdown/Rust/TS formatters are tested-only, and no Lean formatter is added.
 
 ### 3.9 Stream and Protocol (TASK-006)
 - **`stream`** ports `Chat.lean` one-to-one under domain-neutral names: `StreamState { entries, composer, next_id, … }`,
@@ -466,10 +471,13 @@ emaki (Cargo workspace)
 │   └── tests/lean_oracle.rs         # new (V3)
 └── crates/emaki-gpui/               # deps: emaki-core, gpui, gpui_platform, image (=0.25.10, for RenderImage frames)
     ├── src/lib.rs                   # pub mod kit; re-exports
-    ├── src/kit/{mod,text_element,input,widgets,media,document_view,code_editor,rich_editor,draw_canvas,lasso_overlay,stream_composer}.rs
-    ├── src/{main,app}.rs            # demo composing the kit parts only
+    ├── src/kit/{mod,text_element,input,widgets,layout,custom_element,lasso_surface,document_view,code_editor,rich_editor,draw_canvas,lasso_overlay,stream_composer}.rs
+    ├── src/kit/media/               # split from kit/media.rs (plan 08 A1); `kit::media::*` public path unchanged
+    ├── src/{main,app}.rs            # demo composing `emaki_gpui::kit` public items only (plan 15)
     └── src/{color,term_view}.rs     # existing; term_view out of scope
 ```
+The pre-kit modules `src/rich_view.rs` and `src/draw_canvas.rs` (the last `gpui_component` users, together with
+`app.rs`/`main.rs`) are deleted in plan 15, and `lib.rs` stops exporting them. That is the wave that removes `gpui-component` (§3.10).
 `crates/emaki-wasm` is **not created** (deferred).
 
 ## 5. Boundary & Compatibility Guarantees
@@ -512,6 +520,7 @@ emaki (Cargo workspace)
 11. `LayoutSnapshot` is defined as revisioned, viewport-clipped visual rows and word/run rects with UTF-8 ranges (§3.7.1).
 12. Lasso freshness: layout-input mutations invalidate the snapshot synchronously. `lasso_frame` returns `None` until a matching snapshot is republished, and `block_text` is revision-gated. Release before prepaint defers extraction, or cancels it after 2 overlay UI frames, counted independently of surface publications (§3.7.1).
 13. Review corrections from session-995 design review S3 (2026-11-30). In the design: the ffmpeg grid uses `fps=<R>:round=up`, with off-grid test (vii) (§3.5); the lasso pending deadline is counted in overlay UI frames (§3.7.1); and V1/V3 evidence capture is tightened (§6). In the plans only: A1 boolean semantics (plan 07), and, in plan 13, one ordered, bounded `RichHistory` over text and formatting. Its `Text` entries pair with known core history pushes (no aggregate-counter detection), and its `Format` entries undo and redo inline style and block alignment without touching text.
+14. Continuation run 2 (session-996, 2026-11-30): §4 now shows the `kit/media/` split (plan 08 A1), the existing `layout`, `custom_element` and `lasso_surface` kit modules, and the plan 15 deletion of the legacy `rich_view`/`draw_canvas` root modules. §3.8 records the plan 06 A1 coverage rule: oracle cases only for Lean-defined operations, and everything else is tested-only.
 
 ## 8. Future Design Candidates (non-committed)
 - Vello backend for `DrawCanvasPart` (`vello_cpu` → `paint_image`, or an opt-in GPU surface feature). Keep `emaki-core::canvas` renderer-agnostic.
