@@ -3,15 +3,18 @@
 //! gpui-component 0.11.0 `src/text` as an approach, with no code adapted.
 
 mod blocks;
+mod caret_rules;
 mod commands;
-#[cfg(test)]
 mod font_rules;
 #[cfg(test)]
 mod history_tests;
 mod layout_rules;
 mod rich_text_element;
+mod row_geometry;
 mod row_map;
+mod sized_shape;
 mod stack_rules;
+mod text_rows;
 mod view;
 
 pub use commands::InlineStyle;

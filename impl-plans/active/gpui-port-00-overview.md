@@ -3,7 +3,7 @@
 - **Design Reference**: `design-docs/specs/design-gpui-port.md` (Revision 2, accepted). Open non-blocking question: `design-docs/user-qa/gpui-port-qa.md` Q1 (runtime ffmpeg).
 - **Scope**: the native GPUI Editor & Document View kit. That covers Phase 1 (TASK-003 spikes re-targeted to elements we implement ourselves, plus TASK-003b oracle), Phase 2 (TASK-004..006 `emaki-core`) and Phase 3 (TASK-007, TASK-008 and the StreamComposer half of TASK-009). Gates are V1, V3 and V4.
 - **Deferred (out of scope for this run)**: `crates/emaki-wasm`, the wasm half of TASK-009, the V2 wasm32 check, and the browser/WASM dispatch trace in TASK-003 spike (d). V5 (TS boundary) is not re-run because no TypeScript changes.
-- **Status**: Phase 0 complete. Phases 1–3 are planned in sub-plans `gpui-port-01` … `gpui-port-15` (below). As of 3b54ea2 (session-994), plans 01, 02 and 04 are accepted. Plans 03 and 09 are implemented and await test-integrity/adversarial review. Plan 07 is partial. Plans 05, 06, 08 and 10–15 have not started. Completion Criteria below are still unticked.
+- **Status**: Native scope complete (session-998, 2026-11-30). Sub-plans `gpui-port-01` … `gpui-port-15` are accepted and archived under `impl-plans/completed/`. The Completion Criteria below are ticked from the evidence in gpui-port-15's Progress Log. This overview stays in `active/` because the WASM items are still deferred.
 
 ### Continuation waves (session-995; manifest `gpui-port-20261130-dispatch.json` `continuation`)
 | Wave | Plans | Post-wave serial gate |
@@ -19,21 +19,21 @@ Plans 05 and 08 build on plan 03's public API as landed; it is frozen while 03 i
 
 | Wave | Plan | Covers | Depends on |
 | --- | --- | --- | --- |
-| 1 | [gpui-port-01-core-file-splits](./gpui-port-01-core-file-splits.md) | §3.11 file splits; §3.2 highlight convergence test (TASK-004) | — |
-| 1 | [gpui-port-02-core-lasso-stream](./gpui-port-02-core-lasso-stream.md) | `lasso`, `stream`, `lib.rs` registration (TASK-005/006) | — |
-| 1 | [gpui-port-03-core-rich-media](./gpui-port-03-core-rich-media.md) | `MediaPlayback` slot model, `emaki-doc-v1` persistence (TASK-006) | — |
-| 1 | [gpui-port-04-gpui-kit-skeleton](./gpui-port-04-gpui-kit-skeleton.md) | `kit/` module skeleton, `widgets`, `image` pin | — |
-| 2 | [gpui-port-05-core-protocol](./gpui-port-05-core-protocol.md) | `protocol` command/frame/wire codec (TASK-006) | 02, 03 |
-| 2 | [gpui-port-06-lean-oracle](./gpui-port-06-lean-oracle.md) | TASK-003b oracle (V3) and parity fixes (TASK-004/005) | 01, 02, 03 |
-| 2 | [gpui-port-07-gpui-text-foundation](./gpui-port-07-gpui-text-foundation.md) | `LayoutSnapshot`, `TextElement`, IME input, `LassoSurface` (spikes a, b) | 02, 04 |
-| 2 | [gpui-port-08-gpui-media](./gpui-port-08-gpui-media.md) | `VideoFrameSource`, `FfmpegFrameSource`, `VideoBlockView` (spike c, video) | 03, 04 |
-| 2 | [gpui-port-09-draw-canvas-part](./gpui-port-09-draw-canvas-part.md) | `DrawCanvasPart` (TASK-008) | 04 |
-| 3 | [gpui-port-10-lasso-overlay](./gpui-port-10-lasso-overlay.md) | `LassoOverlay` (TASK-007) | 07 |
-| 3 | [gpui-port-11-code-editor-part](./gpui-port-11-code-editor-part.md) | `CodeEditorPart` (TASK-007) | 01, 07 |
-| 3 | [gpui-port-12-document-view-part](./gpui-port-12-document-view-part.md) | `DocumentViewPart` (TASK-007) | 03, 07, 08, 09 |
-| 3 | [gpui-port-13-rich-editor-part](./gpui-port-13-rich-editor-part.md) | `RichEditorPart` (TASK-008, spike c) | 03, 07, 08, 09 |
-| 4 | [gpui-port-14-stream-composer](./gpui-port-14-stream-composer.md) | `StreamComposer` (TASK-009 native half) | 02, 11, 12, 13 |
-| 5 | [gpui-port-15-demo-integration](./gpui-port-15-demo-integration.md) | demo, re-exports, `gpui-component` removal, notices, gates V1/V3/V4, spike d (native) | all of 01–14 |
+| 1 | [gpui-port-01-core-file-splits](../completed/gpui-port-01-core-file-splits.md) | §3.11 file splits; §3.2 highlight convergence test (TASK-004) | — |
+| 1 | [gpui-port-02-core-lasso-stream](../completed/gpui-port-02-core-lasso-stream.md) | `lasso`, `stream`, `lib.rs` registration (TASK-005/006) | — |
+| 1 | [gpui-port-03-core-rich-media](../completed/gpui-port-03-core-rich-media.md) | `MediaPlayback` slot model, `emaki-doc-v1` persistence (TASK-006) | — |
+| 1 | [gpui-port-04-gpui-kit-skeleton](../completed/gpui-port-04-gpui-kit-skeleton.md) | `kit/` module skeleton, `widgets`, `image` pin | — |
+| 2 | [gpui-port-05-core-protocol](../completed/gpui-port-05-core-protocol.md) | `protocol` command/frame/wire codec (TASK-006) | 02, 03 |
+| 2 | [gpui-port-06-lean-oracle](../completed/gpui-port-06-lean-oracle.md) | TASK-003b oracle (V3) and parity fixes (TASK-004/005) | 01, 02, 03 |
+| 2 | [gpui-port-07-gpui-text-foundation](../completed/gpui-port-07-gpui-text-foundation.md) | `LayoutSnapshot`, `TextElement`, IME input, `LassoSurface` (spikes a, b) | 02, 04 |
+| 2 | [gpui-port-08-gpui-media](../completed/gpui-port-08-gpui-media.md) | `VideoFrameSource`, `FfmpegFrameSource`, `VideoBlockView` (spike c, video) | 03, 04 |
+| 2 | [gpui-port-09-draw-canvas-part](../completed/gpui-port-09-draw-canvas-part.md) | `DrawCanvasPart` (TASK-008) | 04 |
+| 3 | [gpui-port-10-lasso-overlay](../completed/gpui-port-10-lasso-overlay.md) | `LassoOverlay` (TASK-007) | 07 |
+| 3 | [gpui-port-11-code-editor-part](../completed/gpui-port-11-code-editor-part.md) | `CodeEditorPart` (TASK-007) | 01, 07 |
+| 3 | [gpui-port-12-document-view-part](../completed/gpui-port-12-document-view-part.md) | `DocumentViewPart` (TASK-007) | 03, 07, 08, 09 |
+| 3 | [gpui-port-13-rich-editor-part](../completed/gpui-port-13-rich-editor-part.md) | `RichEditorPart` (TASK-008, spike c) | 03, 07, 08, 09 |
+| 4 | [gpui-port-14-stream-composer](../completed/gpui-port-14-stream-composer.md) | `StreamComposer` (TASK-009 native half) | 02, 11, 12, 13 |
+| 5 | [gpui-port-15-demo-integration](../completed/gpui-port-15-demo-integration.md) | demo, re-exports, `gpui-component` removal, notices, gates V1/V3/V4, spike d (native) | all of 01–14 |
 
 ## Execution Protocol (applies to every sub-plan)
 
@@ -75,17 +75,22 @@ Plans 05 and 08 build on plan 03's public API as landed; it is frozen while 03 i
 
 ## Completion Criteria (ticked by workflow finalization only from evidence in gpui-port-15's Progress Log)
 
-- [ ] Sub-plans 01–14 report done in their progress logs.
-- [ ] V1 passes.
-- [ ] V3 passes with affirmative `COMPARED` evidence for all 12 families.
-- [ ] V4 passes.
-- [ ] `gpui-component` is removed from `Cargo.toml`, `crates/emaki-gpui/Cargo.toml` and `Cargo.lock`, and `grep -rn gpui_component crates/` is empty.
-- [ ] `emaki_gpui::kit` exports `DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, `DrawCanvasPart`, `LassoOverlay` and `StreamComposer`, and the demo composes them.
-- [ ] `THIRD_PARTY_NOTICES.md` records every adapted snippet (or states that none were adapted).
-- [ ] WASM items remain marked deferred.
+Evidence logs are under `tmp/gpui-port-20261130/gpui-port-15-demo-integration/` and each has a matching `.exit` file.
+
+- [x] Sub-plans 01–14 report done in their progress logs. All are accepted dependencies of plan 15 (session-998).
+- [x] V1 passes: `mise run formal:verify` exits 0 (`final-v1.log`). The placeholder scan finds no matches and exits 1 (`final-placeholder.log`).
+- [x] V3 passes with affirmative `COMPARED` evidence for all 12 families: `EMAKI_REQUIRE_ORACLE=1 mise run test-verbose` exits 0 with 154/154 passing (`final-v3.log`), and `final-v3-counts.log` shows 12 COMPARED and 0 SKIPPED.
+- [x] V4 passes: `mise run verify` exits 0 with 154/154 passing (`final-verify.log`), and `mise run build` exits 0 (`final-build.log`).
+- [x] `gpui-component` is removed from `Cargo.toml`, `crates/emaki-gpui/Cargo.toml` and `Cargo.lock`, and `grep -rn gpui_component crates/` is empty (`final-dependency.log`, exit 0).
+- [x] `emaki_gpui::kit` exports `DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, `DrawCanvasPart`, `LassoOverlay` and `StreamComposer`, and the demo composes them (`crates/emaki-gpui/src/kit/mod.rs`, `crates/emaki-gpui/src/app.rs`).
+- [x] `THIRD_PARTY_NOTICES.md` records every adapted snippet, or states that none were adapted (section "GPUI kit references").
+- [x] WASM items remain marked deferred.
+
+Residual (observation only, not a criterion): the interactive demo has not been observed in a native window. That covers editor independence, lasso extraction and video play, pause and seek (`continuation-manual-observations.log`). Run `mise run run` manually in a GUI session to check these.
 
 ### Companion Plans (out of scope; `LassoOverlay` stays attachable through `LassoSurface`)
 - [pdf-viewer-00-overview.md](./pdf-viewer-00-overview.md), [carousel-strip-00-overview.md](./carousel-strip-00-overview.md).
 
 ## Progress Log
 - 2026-11-30: Overview revised for the GPUI-only, self-implemented scope (Revision 2 design). Sub-plans 01–15 created. No implementation yet.
+- 2026-11-30 (session-998, Step 8): plans 13, 14 and 15 accepted, so all of sub-plans 01–15 are now accepted. Sub-plans are archived to `impl-plans/completed/` and the links above are repointed. Completion Criteria are ticked from gpui-port-15's evidence. WASM stays deferred.

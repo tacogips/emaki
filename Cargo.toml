@@ -27,17 +27,10 @@ all = { level = "deny", priority = -1 }
 # RenderImage frames for kit::media; same version gpui-pre resolves.
 image = { version = "=0.25.10", default-features = false }
 emaki-core = { path = "crates/emaki-core" }
-# Match gpui-component 0.11.0's gpui-pre 0.3.14 while disabling unused Linux/Windows features on macOS.
+# Disable unused Linux/Windows features on macOS.
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 # Platform bootstrap (`Application::with_platform(gpui_platform::current_platform(false))`).
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
-# GPUI Kit (gpui-component) with minimal tree-sitter languages for fast builds.
-gpui-component = { version = "=0.11.0", default-features = false, features = [
-  "tree-sitter",
-  "tree-sitter-rust",
-  "tree-sitter-typescript",
-  "tree-sitter-markdown",
-] }
 
 [profile.dev]
 # Keep line numbers for backtraces while cutting debug info size and link time.

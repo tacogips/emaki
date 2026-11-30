@@ -536,6 +536,32 @@ CGO_ENABLED=1 CGO_LDFLAGS="-framework UniformTypeIdentifiers" mise x go@1.27.3 -
 
 Checks: `npm run check`, `npm run build`, `npm run smoke` (browser smoke with mocked Go bindings), `mise x go@1.27.3 -- go vet ./...` and `mise x go@1.27.3 -- go test -race ./...`. `node scripts/e2e.mjs <binary>` drives a built backend headless (`<binary> -headless`) with the TypeScript terminal against a real shell, including detach and reattach. `EMAKI_TERM_SELFTEST=1 build/bin/emaki-wails-terminal` opens the window, types a command, hides and shows the window, prints what it observed and exits.
 
+## Native GPUI kit (Rust)
+
+The Rust workspace is a native Editor & Document View kit built directly on GPUI (`gpui-pre` 0.3.14). `crates/emaki-core` is the dependency-free engine (doc, history, heightmap, decor, highlight, diff, editor, vim, hop, lasso, format, rich, canvas, stream, protocol). Its pure logic is specified in Lean under `proofs/`. `crates/emaki-gpui` adapts the engine to GPUI as composable parts that other crates can use. They are re-exported from `emaki_gpui::kit`:
+
+- `CodeEditorPart`: a code editor with highlighting, Vim and formatting. Each instance is independent.
+- `DocumentViewPart`: a read-only view of a plain or rich document (`DocumentSource`).
+- `RichEditorPart`: rich text with anchored image, video and canvas blocks, justified rows and mixed font sizes.
+- `DrawCanvasPart`: a drawing canvas.
+- `LassoOverlay`: wraps any `LassoSurface` and emits the text it selects.
+- `StreamComposer`: a streaming transcript with a composer that emits `Submitted { id, text }`.
+- `FfmpegFrameSource` / `VideoFrameSource`: video frames for media blocks.
+
+The kit does not depend on `gpui-component`. Third-party references are listed in `THIRD_PARTY_NOTICES.md`. Video playback runs the `ffmpeg` binary at runtime; if `ffmpeg` is missing, video blocks show as unavailable. The WASM/web bridge is deferred.
+
+Run every Rust command through mise (see `AGENTS.md`):
+
+```sh
+mise run run            # demo: two code editors, document view and rich editor with lasso, canvas, stream composer
+mise run verify         # fmt-check, workspace clippy -D warnings, all nextest tests
+mise run formal:verify  # Lean proofs (V1)
+EMAKI_REQUIRE_ORACLE=1 mise run test-verbose  # Lean differential oracle, 12 families (V3)
+mise run build          # link the demo binary (V4)
+```
+
+The design is in `design-docs/specs/design-gpui-port.md`, and the plan is in `impl-plans/active/gpui-port-00-overview.md`.
+
 ## License
 
 MIT.

@@ -67,3 +67,7 @@ Implement `kit::stream_composer::StreamComposer`, a composition helper for chat 
 
 ## Progress Log
 (worker appends here)
+
+- 2026-11-30, continuation run 4: implemented `stream_composer.rs` with independent history/editor entities, code/rich submit subscriptions, focused editor forwarding, and ID-addressed host operations via `DocumentViewPart::update_stream`. Submit emits the user ID; the response gets its own ID. Pure orchestration tests cover empty submit, separate states, ID separation, and finished/unknown append. Two live composers in one window are structurally independent; a display-based integration test was not run. No Lean model was changed; orchestration is tested, not proved.
+- Source and plan pre/post SHA-256 records: `tmp/gpui-port-20261130/gpui-port-14-stream-composer/run4-pre.sha256`, `run4-plan-pre.sha256`, `run4-post.sha256`. Per-edit intent is recorded alongside them. Plan 15 owns re-exports and demo integration; formal review remains downstream.
+- Verification (all exit 0; complete `.log` and `.exit` files under `tmp/gpui-port-20261130/gpui-port-14-stream-composer/`): `mise run check-gpui` (`run4-check`); `mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::stream_composer/)'` (`run4-nextest`, 2 passed); `mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings` (`run4-clippy`); `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/stream_composer.rs` (`run4-rustfmt`); `wc -l crates/emaki-gpui/src/kit/stream_composer.rs` (`run4-lines`, below 1000); `mise run verify` (`run4-verify`, 154 passed).

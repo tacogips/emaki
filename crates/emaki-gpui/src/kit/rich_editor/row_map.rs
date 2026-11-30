@@ -1,5 +1,6 @@
 //! Byte-to-pixel mapping for a single justified visual row.
 
+#[derive(Clone)]
 pub(super) struct RowXMap {
     stops: Vec<(usize, f32)>,
 }

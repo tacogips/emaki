@@ -12,7 +12,6 @@ image.workspace = true
 emaki-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
-gpui-component.workspace = true
 
 # Compile Metal shaders at runtime: no Xcode Metal Toolchain needed and no
 # build-script shader compile on every clean/worktree build.

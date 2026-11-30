@@ -25,6 +25,22 @@ use gpui::{
     ScrollEvent, UTF16Selection, Window, canvas, div, prelude::*, px,
 };
 
+fn media_byte_for_point(
+    media: &[(u64, IRect)],
+    x: f32,
+    y: f32,
+    position: impl Fn(u64) -> Option<usize>,
+) -> Option<usize> {
+    media.iter().find_map(|(id, rect)| {
+        (x >= rect.x as f32
+            && x < (rect.x + rect.w) as f32
+            && y >= rect.y as f32
+            && y < (rect.y + rect.h) as f32)
+            .then(|| position(*id))
+            .flatten()
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RichEditorEvent {
     Changed,
@@ -230,20 +246,15 @@ impl RichEditorPart {
         if !self.surface.is_current(snapshot.revision, &live) {
             return None;
         }
-        for (id, rect) in &snapshot.media {
-            if x >= rect.x as f32
-                && x < (rect.x + rect.w) as f32
-                && y >= rect.y as f32
-                && y < (rect.y + rect.h) as f32
-                && let Some(element) = self
-                    .commands
-                    .store
-                    .elements()
-                    .iter()
-                    .find(|element| element.id == *id)
-            {
-                return Some(element.pos);
-            }
+        if let Some(byte) = media_byte_for_point(&snapshot.media, x, y, |id| {
+            self.commands
+                .store
+                .elements()
+                .iter()
+                .find(|element| element.id == id)
+                .map(|element| element.pos)
+        }) {
+            return Some(byte);
         }
         let text = self.commands.engine.doc().as_str();
         let mut best: Option<(f32, usize)> = None;
@@ -631,5 +642,45 @@ impl EntityInputHandler for RichEditorPart {
     ) -> Option<usize> {
         self.byte_for_point(point)
             .map(|b| input::byte_to_utf16(self.commands.engine.doc().as_str(), b))
+    }
+}
+
+#[cfg(test)]
+mod media_hit_tests {
+    use super::*;
+
+    #[test]
+    fn block_hits_return_marker_starts() {
+        let media = [
+            (
+                1,
+                IRect {
+                    x: 0,
+                    y: 20,
+                    w: 300,
+                    h: 100,
+                },
+            ),
+            (
+                2,
+                IRect {
+                    x: 0,
+                    y: 120,
+                    w: 300,
+                    h: 100,
+                },
+            ),
+        ];
+        let positions = |id| match id {
+            1 => Some(1),
+            2 => Some(4),
+            _ => None,
+        };
+        assert_eq!(media_byte_for_point(&media, 20.0, 30.0, positions), Some(1));
+        assert_eq!(
+            media_byte_for_point(&media, 20.0, 120.0, positions),
+            Some(4)
+        );
+        assert_eq!(media_byte_for_point(&media, 300.0, 120.0, positions), None);
     }
 }

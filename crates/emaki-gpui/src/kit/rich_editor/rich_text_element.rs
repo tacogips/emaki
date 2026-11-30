@@ -3,11 +3,17 @@
 //! split is informed by Zed `crates/editor/src/element.rs`, and wrap mapping by
 //! gpui-base 0.11.0 `input/editor/display_map`. No code is adapted from them.
 
+use super::caret_rules::{CaretOwner, Edge, caret_owner, marker_caret_rect, marker_ime_row};
 use super::layout_rules::{Segment, segment_paragraph};
+use super::row_geometry::{RowInput, build_row_geometry};
 use super::row_map::justify_row;
+use super::sized_shape::{row_height, shape_sized_runs, size_ranges_for_segment, wrap_breaks};
 use super::stack_rules::ParagraphStack;
+use super::text_rows::{ExpandedTabs, colored_runs, display_range_for_row};
 use crate::kit::text_element::TextHost;
-use emaki_core::rich::{BlockAlign, RichSpan, RichStore};
+#[cfg(test)]
+use emaki_core::rich::RichSpan;
+use emaki_core::rich::{BlockAlign, RichStore};
 
 /// Rich state used by the text layout adapter.
 pub(super) trait RichTextHost: TextHost {
@@ -15,24 +21,14 @@ pub(super) trait RichTextHost: TextHost {
     fn set_rich_media(&mut self, revision: u64, media: Vec<(u64, IRect)>);
 }
 
-use crate::kit::layout::{
-    GeomRun, IRect, ImeGlyph, ImeRow, LayoutInputs, VisualRow, clip_rows, split_runs,
-};
-use emaki_core::{
-    decor::{FontStyle, FontWeight, LineFormatStyle, Mark},
-    highlight::LineToken,
-    palette::Rgba as CoreRgba,
-    vim::CursorShape,
-};
+use crate::kit::layout::{IRect, LayoutInputs, VisualRow, clip_rows};
+use emaki_core::{highlight::LineToken, palette::Rgba as CoreRgba, vim::CursorShape};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
     LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
     Window, WrappedLine, fill, point, px, relative, size,
 };
-use std::{
-    hash::{Hash, Hasher},
-    ops::Range,
-};
+use std::hash::{Hash, Hasher};
 
 /// A GPUI element which lays out and paints a host's core editor state.
 pub(super) struct RichTextElement<H: RichTextHost> {
@@ -52,7 +48,7 @@ struct PaintedLine {
 
 pub struct TextPrepaint {
     lines: Vec<PaintedLine>,
-    justified: Vec<(ShapedLine, Point<Pixels>)>,
+    justified: Vec<(ShapedLine, Point<Pixels>, Pixels)>,
     backgrounds: Vec<PaintQuad>,
     foregrounds: Vec<PaintQuad>,
     line_height: Pixels,
@@ -62,47 +58,7 @@ pub struct TextPrepaint {
     gutter_lines: Vec<(ShapedLine, Point<Pixels>)>,
 }
 
-/// Maps document byte boundaries to the text passed to the shaper.
-struct ExpandedTabs {
-    text: String,
-    boundaries: Vec<(usize, usize)>,
-}
-
-impl ExpandedTabs {
-    fn new(source: &str) -> Self {
-        let mut text = String::new();
-        let mut boundaries = vec![(0, 0)];
-        let mut column = 0usize;
-        for (index, ch) in source.char_indices() {
-            if ch == '\t' {
-                let count = 4 - column % 4;
-                text.extend(std::iter::repeat_n(' ', count));
-                column += count;
-            } else {
-                text.push(ch);
-                column += 1;
-            }
-            boundaries.push((index + ch.len_utf8(), text.len()));
-        }
-        Self { text, boundaries }
-    }
-    fn display(&self, source: usize) -> usize {
-        let index = self
-            .boundaries
-            .partition_point(|&(s, _)| s <= source)
-            .saturating_sub(1);
-        self.boundaries[index].1
-    }
-    fn source(&self, display: usize) -> usize {
-        let index = self
-            .boundaries
-            .partition_point(|&(_, d)| d <= display)
-            .saturating_sub(1);
-        self.boundaries[index].0
-    }
-}
-
-fn color(c: CoreRgba) -> gpui::Hsla {
+pub(super) fn color(c: CoreRgba) -> gpui::Hsla {
     gpui::Rgba {
         r: c.r,
         g: c.g,
@@ -110,10 +66,6 @@ fn color(c: CoreRgba) -> gpui::Hsla {
         a: c.a,
     }
     .into()
-}
-
-fn integer(v: Pixels) -> i32 {
-    f32::from(v).floor() as i32
 }
 
 fn wrap_metrics_changed(
@@ -129,9 +81,9 @@ fn wrap_metrics_changed(
 fn alignment_offset(align: BlockAlign, width: f32, natural_width: f32) -> f32 {
     let available = (width - natural_width).max(0.0);
     match align {
-        BlockAlign::Left | BlockAlign::Justify => 0.0,
         BlockAlign::Center => available / 2.0,
         BlockAlign::Right => available,
+        _ => 0.0,
     }
 }
 
@@ -146,189 +98,6 @@ fn clipped_media(rect: IRect, viewport: IRect) -> Option<IRect> {
         w: right - left,
         h: bottom - top,
     })
-}
-
-fn colored_runs(
-    text: &ExpandedTabs,
-    tokens: &[LineToken],
-    palette: &emaki_core::palette::Palette,
-    style: &gpui::TextStyle,
-    line_start: usize,
-    line_style: Option<&LineFormatStyle>,
-    decorations: (&[&Mark], &[RichSpan]),
-) -> Vec<TextRun> {
-    let (marks, spans) = decorations;
-    let mut out = Vec::new();
-    let source_len = text.boundaries.last().map_or(0, |b| b.0);
-    let mut boundaries = vec![0, source_len];
-    for token in tokens {
-        boundaries.extend([token.from.min(source_len), token.to.min(source_len)]);
-    }
-    for mark in marks {
-        boundaries.extend([
-            mark.from.saturating_sub(line_start).min(source_len),
-            mark.to.saturating_sub(line_start).min(source_len),
-        ]);
-    }
-    for span in spans {
-        boundaries.extend([
-            span.from.saturating_sub(line_start).min(source_len),
-            span.to.saturating_sub(line_start).min(source_len),
-        ]);
-    }
-    boundaries.sort_unstable();
-    boundaries.dedup();
-    for pair in boundaries.windows(2) {
-        let start = pair[0];
-        let end = pair[1];
-        let len = text.display(end).saturating_sub(text.display(start));
-        if len == 0 {
-            continue;
-        }
-        let syntax = tokens
-            .iter()
-            .find(|t| t.from <= start && start < t.to)
-            .and_then(|t| palette.tokens.get(t.tag))
-            .copied();
-        let mut foreground = line_style
-            .and_then(|s| s.color)
-            .or(syntax)
-            .unwrap_or(palette.text);
-        let mut font = style.font();
-        if let Some(weight) = line_style.and_then(|s| s.font_weight) {
-            font.weight = match weight {
-                FontWeight::Normal => gpui::FontWeight::NORMAL,
-                FontWeight::Bold => gpui::FontWeight::BOLD,
-            };
-        }
-        if let Some(font_style) = line_style.and_then(|s| s.font_style) {
-            font.style = match font_style {
-                FontStyle::Normal => gpui::FontStyle::Normal,
-                FontStyle::Italic => gpui::FontStyle::Italic,
-            };
-        }
-        let mut underline = None;
-        let mut strikethrough = None;
-        for mark in marks
-            .iter()
-            .filter(|m| m.from < line_start + end && line_start + start < m.to)
-        {
-            if let Some(c) = mark.style.color {
-                foreground = c;
-            }
-            if let Some(opacity) = mark.style.opacity {
-                foreground = foreground.mul_alpha(opacity);
-            }
-            if let Some(weight) = mark.style.font_weight {
-                font.weight = match weight {
-                    FontWeight::Normal => gpui::FontWeight::NORMAL,
-                    FontWeight::Bold => gpui::FontWeight::BOLD,
-                };
-            }
-            if let Some(font_style) = mark.style.font_style {
-                font.style = match font_style {
-                    FontStyle::Normal => gpui::FontStyle::Normal,
-                    FontStyle::Italic => gpui::FontStyle::Italic,
-                };
-            }
-            if let Some(u) = mark.style.underline {
-                underline = Some(gpui::UnderlineStyle {
-                    color: Some(color(u.color)),
-                    thickness: px(f32::from(u.thickness)),
-                    wavy: false,
-                });
-            }
-            if let Some(c) = mark.style.strike {
-                strikethrough = Some(gpui::StrikethroughStyle {
-                    color: Some(color(c)),
-                    thickness: px(1.),
-                });
-            }
-        }
-        for span in spans
-            .iter()
-            .filter(|span| span.from < line_start + end && line_start + start < span.to)
-        {
-            if let Some(bold) = span.bold {
-                font.weight = if bold {
-                    gpui::FontWeight::BOLD
-                } else {
-                    gpui::FontWeight::NORMAL
-                };
-            }
-            if let Some(italic) = span.italic {
-                font.style = if italic {
-                    gpui::FontStyle::Italic
-                } else {
-                    gpui::FontStyle::Normal
-                };
-            }
-            if let Some(c) = span.color {
-                foreground = c;
-            }
-            if let Some(enabled) = span.underline {
-                underline = enabled.then(|| gpui::UnderlineStyle {
-                    color: Some(color(foreground)),
-                    thickness: px(1.0),
-                    wavy: false,
-                });
-            }
-            if let Some(enabled) = span.strike {
-                strikethrough = enabled.then(|| gpui::StrikethroughStyle {
-                    color: Some(color(foreground)),
-                    thickness: px(1.0),
-                });
-            }
-        }
-        if let Some(opacity) = line_style.and_then(|s| s.opacity) {
-            foreground = foreground.mul_alpha(opacity);
-        }
-        out.push(TextRun {
-            len,
-            font,
-            color: color(foreground),
-            background_color: None,
-            underline,
-            strikethrough,
-        });
-    }
-    out
-}
-
-fn row_intersection(range: &Range<usize>, row: &Range<usize>) -> Option<Range<usize>> {
-    let start = range.start.max(row.start);
-    let end = range.end.min(row.end);
-    (start < end).then_some(start..end)
-}
-
-fn display_range_for_row(
-    text: &ExpandedTabs,
-    line_start: usize,
-    source: &Range<usize>,
-    row: &Range<usize>,
-) -> Option<Range<usize>> {
-    let line_end = line_start + text.boundaries.last().map_or(0, |b| b.0);
-    let clipped = row_intersection(source, &(line_start..line_end))?;
-    row_intersection(
-        &(text.display(clipped.start - line_start)..text.display(clipped.end - line_start)),
-        row,
-    )
-}
-
-fn caret_in_row(
-    text: &ExpandedTabs,
-    line_start: usize,
-    caret: usize,
-    row: &Range<usize>,
-    last_row: bool,
-) -> Option<usize> {
-    let line_end = line_start + text.boundaries.last().map_or(0, |b| b.0);
-    if caret < line_start || caret > line_end {
-        return None;
-    }
-    let display = text.display(caret - line_start);
-    (row.start <= display && (display < row.end || (last_row && display == row.end)))
-        .then_some(display)
 }
 
 impl<H: RichTextHost> Element for RichTextElement<H> {
@@ -440,6 +209,18 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
             if segments.is_empty() {
                 segments.push(Segment::Text(line_range.from..line_range.to));
             }
+            let markers: Vec<_> = segments
+                .iter()
+                .filter_map(|segment| match segment {
+                    Segment::Block { marker, .. } => Some(marker.clone()),
+                    Segment::Text(_) => None,
+                })
+                .collect();
+            let owner = caret_owner(selection.head, &markers);
+            let stroke_w = match engine.cursor_shape() {
+                CursorShape::Bar => 2.0,
+                CursorShape::Block | CursorShape::Underline => f32::from(font_size) * 0.6,
+            };
             let mut stack = ParagraphStack::new(paragraph_y);
             let mut row_index = 0u32;
             for segment in segments {
@@ -469,15 +250,10 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                             rect,
                             runs: vec![],
                         });
-                        ime_rows.push(ImeRow {
-                            rect,
-                            stops: vec![(marker.start, rect.x), (marker.end, rect.x + rect.w)],
-                            glyphs: vec![ImeGlyph {
-                                bytes: marker.clone(),
-                                x0: rect.x,
-                                x1: rect.x + rect.w,
-                            }],
-                        });
+                        let Some(marker_index) = markers.iter().position(|m| m == marker) else {
+                            continue;
+                        };
+                        ime_rows.push(marker_ime_row(rect, marker_index, &markers, stroke_w));
                         if selection_range.start < marker.end && marker.start < selection_range.end
                         {
                             backgrounds.push(fill(
@@ -491,14 +267,17 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                                 color(engine.palette().selection),
                             ));
                         }
-                        if selection.is_empty() && selection.head == marker.start {
+                        let edge = match owner {
+                            CaretOwner::MarkerStart(i) if i == marker_index => Some(Edge::Start),
+                            CaretOwner::MarkerEnd(i) if i == marker_index => Some(Edge::End),
+                            _ => None,
+                        };
+                        if let Some(edge) = edge.filter(|_| selection.is_empty()) {
+                            let (x, y, w, h) = marker_caret_rect(rect, edge, stroke_w);
                             foregrounds.push(fill(
                                 Bounds::new(
-                                    point(
-                                        bounds.left() + px(rect.x as f32),
-                                        bounds.top() + px(rect.y as f32),
-                                    ),
-                                    size(px(2.0), px(rect.h as f32)),
+                                    point(bounds.left() + px(x), bounds.top() + px(y)),
+                                    size(px(w), px(h)),
                                 ),
                                 color(engine.palette().cursor),
                             ));
@@ -541,6 +320,18 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                     line_style,
                     (&marks, store.spans()),
                 );
+                let sizes = size_ranges_for_segment(
+                    engine.doc().as_str(),
+                    range.clone(),
+                    &expanded,
+                    store.spans(),
+                    f32::from(font_size),
+                );
+                let sized = if sizes.is_empty() {
+                    None
+                } else {
+                    shape_sized_runs(window, &expanded.text, &runs, &sizes, f32::from(font_size))
+                };
                 let Ok(shaped) = window.text_system().shape_text(
                     SharedString::from(expanded.text.clone()),
                     font_size,
@@ -560,12 +351,6 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                     bounds.left() + px(gutter_width + offset),
                     bounds.top() + px(y),
                 );
-                if let Some(bg) = line_style.and_then(|s| s.background) {
-                    backgrounds.push(fill(
-                        Bounds::new(origin, size(px(width), layout.size(line_height).height)),
-                        color(bg),
-                    ));
-                }
                 if gutter && row_index == 0 {
                     let label = (line_ix + 1).to_string();
                     let run = TextRun {
@@ -589,6 +374,38 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                     breaks.push(glyph.index);
                 }
                 breaks.push(expanded.text.len());
+                let mut cumulative = Vec::new();
+                let mut advance = 0.0;
+                if let Some(fragments) = &sized {
+                    for fragment in fragments {
+                        for (index, _) in fragment.line.text.char_indices() {
+                            cumulative.push((
+                                fragment.range.start + index,
+                                advance + f32::from(fragment.line.x_for_index(index)),
+                            ));
+                        }
+                        advance += f32::from(fragment.line.width());
+                    }
+                    cumulative.push((expanded.text.len(), advance));
+                    if wrap {
+                        let whitespace: Vec<_> = expanded
+                            .text
+                            .char_indices()
+                            .filter_map(|(i, ch)| ch.is_whitespace().then_some(i))
+                            .collect();
+                        breaks = wrap_breaks(&cumulative, &whitespace, width.max(1.0));
+                    } else {
+                        breaks = vec![0, expanded.text.len()];
+                    }
+                }
+                let fragment_sizes: Vec<_> = sized.as_ref().map_or_else(Vec::new, |fragments| {
+                    fragments
+                        .iter()
+                        .map(|f| (f.range.clone(), f32::from(f.font_size)))
+                        .collect()
+                });
+                let background_index = backgrounds.len();
+                let mut segment_height = 0.0;
                 let shaped_line = &layout.unwrapped_layout;
                 let paint_line = window.text_system().shape_line(
                     SharedString::from(expanded.text.clone()),
@@ -606,15 +423,34 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                     let local = expanded.source(pair[0])..expanded.source(pair[1]);
                     let abs = line_start + local.start..line_start + local.end;
                     let baseline_x = shaped_line.x_for_index(pair[0]);
-                    let row_y = y + wrap_ix as f32 * f32::from(line_height);
-                    let natural_stops: Vec<_> = expanded
-                        .text
-                        .char_indices()
-                        .map(|(i, _)| i)
-                        .chain(std::iter::once(expanded.text.len()))
-                        .filter(|i| pair[0] <= *i && *i <= pair[1])
-                        .map(|i| (i, f32::from(shaped_line.x_for_index(i) - baseline_x)))
-                        .collect();
+                    let row_y = y + segment_height;
+                    let row_h = row_height(
+                        pair[0]..pair[1],
+                        &fragment_sizes,
+                        f32::from(font_size),
+                        f32::from(line_height),
+                    );
+                    segment_height += row_h;
+                    let natural_stops: Vec<_> = if sized.is_some() {
+                        let row_start_x = cumulative
+                            .iter()
+                            .find(|(i, _)| *i == pair[0])
+                            .map_or(0.0, |(_, x)| *x);
+                        cumulative
+                            .iter()
+                            .filter(|(i, _)| pair[0] <= *i && *i <= pair[1])
+                            .map(|(i, x)| (*i, *x - row_start_x))
+                            .collect()
+                    } else {
+                        expanded
+                            .text
+                            .char_indices()
+                            .map(|(i, _)| i)
+                            .chain(std::iter::once(expanded.text.len()))
+                            .filter(|i| pair[0] <= *i && *i <= pair[1])
+                            .map(|i| (i, f32::from(shaped_line.x_for_index(i) - baseline_x)))
+                            .collect()
+                    };
                     let row_text = expanded.text.get(pair[0]..pair[1]).unwrap_or("");
                     let mut gaps = Vec::new();
                     let mut in_word = false;
@@ -631,7 +467,21 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                             in_word = true;
                         }
                     }
-                    let row_width = f32::from(shaped_line.x_for_index(pair[1]) - baseline_x);
+                    let visible_end =
+                        pair[0] + row_text.trim_end_matches(char::is_whitespace).len();
+                    let row_width = natural_stops
+                        .iter()
+                        .find(|(i, _)| *i == visible_end)
+                        .map_or(0.0, |(_, x)| *x);
+                    let row_offset = if sized.is_some() {
+                        alignment_offset(store.block(line_ix).align, width, row_width)
+                    } else {
+                        offset
+                    };
+                    let origin = point(
+                        bounds.left() + px(gutter_width + row_offset),
+                        bounds.top() + px(y),
+                    );
                     let xmap = justify_row(
                         &natural_stops,
                         &gaps,
@@ -639,91 +489,70 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                         width,
                         is_justify && wrap_ix + 2 < breaks.len(),
                     );
-                    let mapped = |byte| px(xmap.x_for_byte(byte));
-                    if is_justify {
-                        let mut piece_start = pair[0];
-                        for end in gaps
-                            .iter()
-                            .map(|gap| {
-                                gap + expanded.text[*gap..]
-                                    .chars()
-                                    .next()
-                                    .map_or(0, char::len_utf8)
-                            })
-                            .chain(std::iter::once(pair[1]))
-                        {
+                    let marker_edges: Vec<_> =
+                        markers.iter().flat_map(|m| [m.start, m.end]).collect();
+                    let fragment_edges: Vec<_> = fragment_sizes
+                        .iter()
+                        .flat_map(|(r, _)| [r.start, r.end])
+                        .collect();
+                    let geometry = build_row_geometry(
+                        &RowInput {
+                            source: text,
+                            expanded: &expanded,
+                            display_range: pair[0]..pair[1],
+                            gaps: &gaps,
+                            fragment_edges: &fragment_edges,
+                            line_start,
+                            origin_x: gutter_width + row_offset,
+                            row_y,
+                            row_height: row_h,
+                            row_width: width,
+                            last_row: wrap_ix + 2 == breaks.len(),
+                            selection: &selection_range,
+                            caret: (selection.is_empty() && owner == CaretOwner::Text)
+                                .then_some(selection.head),
+                            composition: composition.as_ref(),
+                            boundaries: &boundaries,
+                            marker_edges: &marker_edges,
+                        },
+                        &xmap,
+                    );
+                    if let Some(fragments) = &sized {
+                        for (index, &(start, x)) in geometry.piece_xs.iter().enumerate() {
+                            let end = geometry
+                                .piece_xs
+                                .get(index + 1)
+                                .map_or(pair[1], |(byte, _)| *byte);
+                            if let Some(fragment) = fragments
+                                .iter()
+                                .find(|f| f.range.start <= start && end <= f.range.end)
+                            {
+                                let mut cursor = fragment.line.cursor();
+                                let _ = cursor.take_until(start - fragment.range.start);
+                                let piece = cursor.take_until(end - fragment.range.start);
+                                justified.push((
+                                    piece,
+                                    point(origin.x + px(x), bounds.top() + px(row_y)),
+                                    px(row_h),
+                                ));
+                            }
+                        }
+                    } else if is_justify {
+                        for (index, &(start, x)) in geometry.piece_xs.iter().enumerate() {
+                            let end = geometry
+                                .piece_xs
+                                .get(index + 1)
+                                .map_or(pair[1], |(byte, _)| *byte);
                             let piece = paint_cursor.take_until(end);
+                            let _ = start;
                             justified.push((
                                 piece,
-                                point(origin.x + mapped(piece_start), bounds.top() + px(row_y)),
-                            ));
-                            piece_start = end;
-                        }
-                    }
-                    let mut geom = Vec::new();
-                    for bytes in
-                        split_runs(&text[local.clone()], line_start + local.start, &boundaries)
-                    {
-                        let x0 = mapped(expanded.display(bytes.start - line_start));
-                        let x1 = mapped(expanded.display(bytes.end - line_start));
-                        geom.push(GeomRun {
-                            composing: composition
-                                .as_ref()
-                                .is_some_and(|c| c.start < bytes.end && bytes.start < c.end),
-                            byte_range: bytes,
-                            rect: IRect {
-                                x: (gutter_width + offset) as i32 + integer(x0),
-                                y: row_y.floor() as i32,
-                                w: integer(x1 - x0).max(1),
-                                h: integer(line_height).max(1),
-                            },
-                        });
-                    }
-                    let row_rect = IRect {
-                        x: (gutter_width + offset) as i32,
-                        y: row_y.floor() as i32,
-                        w: width as i32,
-                        h: integer(line_height).max(1),
-                    };
-                    let mut stops = Vec::new();
-                    let mut glyphs = Vec::new();
-                    for pair_offsets in expanded.boundaries.windows(2) {
-                        let (source_start, display_start) = pair_offsets[0];
-                        let (source_end, display_end) = pair_offsets[1];
-                        if display_start >= pair[0]
-                            && (display_start < pair[1]
-                                || (wrap_ix + 2 == breaks.len() && display_start == pair[1]))
-                        {
-                            let x = mapped(display_start);
-                            stops.push((
-                                line_start + source_start,
-                                (gutter_width + offset) as i32 + integer(x),
+                                point(origin.x + px(x), bounds.top() + px(row_y)),
+                                px(row_h),
                             ));
                         }
-                        let start = display_start.max(pair[0]);
-                        let end = display_end.min(pair[1]);
-                        if start < end {
-                            let x0 = mapped(start);
-                            let x1 = mapped(end);
-                            glyphs.push(ImeGlyph {
-                                bytes: line_start + source_start..line_start + source_end,
-                                x0: (gutter_width + offset) as i32 + integer(x0),
-                                x1: (gutter_width + offset) as i32 + integer(x1),
-                            });
-                        }
                     }
-                    if wrap_ix + 2 == breaks.len() {
-                        let x = mapped(pair[1]);
-                        stops.push((
-                            line_start + text.len(),
-                            (gutter_width + offset) as i32 + integer(x),
-                        ));
-                    }
-                    ime_rows.push(ImeRow {
-                        rect: row_rect,
-                        stops,
-                        glyphs,
-                    });
+                    let row_rect = geometry.ime.rect;
                     for span in store.spans() {
                         if let (Some(bg), Some(range)) = (
                             span.highlight,
@@ -734,12 +563,12 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                                 &(pair[0]..pair[1]),
                             ),
                         ) {
-                            let x0 = mapped(range.start);
-                            let x1 = mapped(range.end);
+                            let x0 = px(geometry.x_for_byte(range.start));
+                            let x1 = px(geometry.x_for_byte(range.end));
                             backgrounds.push(fill(
                                 Bounds::new(
                                     point(origin.x + x0, bounds.top() + px(row_y)),
-                                    size(x1 - x0, line_height),
+                                    size(x1 - x0, px(row_h)),
                                 ),
                                 color(bg),
                             ));
@@ -755,57 +584,34 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                                 &(pair[0]..pair[1]),
                             ),
                         ) {
-                            let x0 = mapped(range.start);
-                            let x1 = mapped(range.end);
+                            let x0 = px(geometry.x_for_byte(range.start));
+                            let x1 = px(geometry.x_for_byte(range.end));
                             backgrounds.push(fill(
                                 Bounds::new(
                                     point(origin.x + x0, bounds.top() + px(row_y)),
-                                    size(x1 - x0, line_height),
+                                    size(x1 - x0, px(row_h)),
                                 ),
                                 color(bg),
                             ));
                         }
                     }
-                    if let Some(selected) = display_range_for_row(
-                        &expanded,
-                        line_start,
-                        &selection_range,
-                        &(pair[0]..pair[1]),
-                    ) {
-                        let x0 = mapped(selected.start);
-                        let x1 = mapped(selected.end);
+                    if let Some((x0, x1)) = geometry.selection {
                         backgrounds.push(fill(
                             Bounds::new(
-                                point(origin.x + x0, bounds.top() + px(row_y)),
-                                size(x1 - x0, line_height),
+                                point(origin.x + px(x0), bounds.top() + px(row_y)),
+                                size(px(x1 - x0), px(row_h)),
                             ),
                             color(engine.palette().selection),
                         ));
                     }
-                    if let Some(caret) = selection
-                        .is_empty()
-                        .then(|| {
-                            caret_in_row(
-                                &expanded,
-                                line_start,
-                                selection.head,
-                                &(pair[0]..pair[1]),
-                                wrap_ix + 2 == breaks.len(),
-                            )
-                        })
-                        .flatten()
-                    {
-                        let x = mapped(caret);
+                    if let Some(caret_x) = geometry.caret_x {
+                        let x = px(caret_x);
                         let (w, h, dy) = match engine.cursor_shape() {
-                            CursorShape::Bar => (2.0, f32::from(line_height), 0.0),
-                            CursorShape::Block => {
-                                (f32::from(font_size) * 0.6, f32::from(line_height), 0.0)
+                            CursorShape::Bar => (2.0, row_h, 0.0),
+                            CursorShape::Block => (f32::from(font_size) * 0.6, row_h, 0.0),
+                            CursorShape::Underline => {
+                                (f32::from(font_size) * 0.6, 2.0, row_h - 2.0)
                             }
-                            CursorShape::Underline => (
-                                f32::from(font_size) * 0.6,
-                                2.0,
-                                f32::from(line_height) - 2.0,
-                            ),
                         };
                         foregrounds.push(fill(
                             Bounds::new(
@@ -815,18 +621,28 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                             color(engine.palette().cursor),
                         ));
                     }
+                    ime_rows.push(geometry.ime);
                     rows.push(VisualRow {
                         line: line_ix,
                         wrap_index: row_index + wrap_ix as u32,
                         byte_range: abs,
                         rect: row_rect,
-                        runs: geom,
+                        runs: geometry.runs,
                     });
                 }
                 let text_rows = breaks.len().saturating_sub(1);
-                stack.push_text(text_rows as f32 * f32::from(line_height));
+                if let Some(bg) = line_style.and_then(|s| s.background) {
+                    backgrounds.insert(
+                        background_index,
+                        fill(
+                            Bounds::new(origin, size(px(width), px(segment_height))),
+                            color(bg),
+                        ),
+                    );
+                }
+                stack.push_text(segment_height);
                 row_index += text_rows as u32;
-                if !is_justify {
+                if !is_justify && sized.is_none() {
                     lines.push(PaintedLine { layout, origin });
                 }
             }
@@ -929,15 +745,8 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                         cx,
                     );
                 }
-                for (line, origin) in &state.justified {
-                    let _ = line.paint(
-                        *origin,
-                        state.line_height,
-                        TextAlign::Left,
-                        None,
-                        window,
-                        cx,
-                    );
+                for (line, origin, height) in &state.justified {
+                    let _ = line.paint(*origin, *height, TextAlign::Left, None, window, cx);
                 }
                 for quad in state.foregrounds.drain(..) {
                     window.paint_quad(quad);
