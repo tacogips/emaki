@@ -47,3 +47,9 @@ Migrate the existing `crates/emaki-gpui/src/draw_canvas.rs:DrawCanvasView` (499 
 
 ## Progress Log
 (worker appends here)
+
+- 2026-11-30: Implemented the pinned part and gesture helper with tools, editable gating, middle-button pan, zoom, preview, focus and change events. Focused nextest: 1 passed; check-gpui, scoped rustfmt and no-component check passed. Legacy canvas SHA-256 remains `323248800cf452c2b7b80ea046e1229f4505b5cf9d903db265b19bd21f3f7827`; kit source SHA-256 `3f0fad5dc6c9558617ac3ab512d0b11bf3606f4483762de90054331383f63252`. Logs and pre-hashes: `tmp/gpui-port-20261130/gpui-port-09-draw-canvas-part/`.
+- Shared-tree clippy found a sibling `kit/layout.rs:84` diagnostic; workspace `mise run verify` stopped on formatting in sibling `emaki-core/src/rich/persist.rs`. Both require serial reconciliation; neither file is owned by this plan. Formal review and final integration remain downstream.
+- Continuation: workspace formatting passed, but `mise run verify` and advisory GPUI clippy both stopped on the sibling `kit/layout.rs:84` collapsible-if diagnostic. Fresh logs: `continuation-verify.log`, `continuation-clippy.log`. The plan-owned canvas and legacy hashes remain unchanged; serial reconciliation must repair the sibling diagnostic and rerun the workspace gate.
+
+- 2026-11-30 operator reconciliation after session-994: the sibling `kit/layout.rs:84` clippy diagnostic was fixed by plan 07 continuation 1. The combined working tree now passes `mise run verify` (fmt-check, workspace clippy -D warnings, 33/33 nextest) and `mise run formal:verify`. This plan's implementation is complete; only its formal test-integrity/adversarial review remains.

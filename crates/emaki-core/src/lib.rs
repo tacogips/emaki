@@ -10,8 +10,11 @@ pub mod heightmap;
 pub mod highlight;
 pub mod history;
 pub mod hop;
+pub mod lasso;
 pub mod palette;
+pub mod protocol;
 pub mod rich;
+pub mod stream;
 pub mod term;
 pub mod vim;
 
@@ -27,10 +30,12 @@ pub use heightmap::{BlockEntry, Heightmap, LineRegion};
 pub use highlight::{IncrementalHighlighter, LanguageId, LineToken, TokenSpan};
 pub use history::{DEFAULT_HISTORY_BYTES, History, HistoryEntry};
 pub use hop::{HopKind, HopLabel, HopSession, HopStep, assign_labels, collect_hop_targets};
+pub use lasso::{HitBox, LassoTarget, SelectionExtracted, SurfacePt, TargetKind};
 pub use palette::{Palette, Rgba, default_token_colors};
 pub use rich::{
     BlockAlign, BlockLayout, ElementDisplay, ElementMetrics, MediaKind, OBJECT_REPLACEMENT_CHAR,
     RichElement, RichSpan, RichStore,
 };
+pub use stream::{StreamEntry, StreamRole, StreamState};
 pub use term::{AnsiSpan, TermShell};
 pub use vim::{CursorShape, PromptKind, VimController, VimEffect, VimMode, VimSnapshot};

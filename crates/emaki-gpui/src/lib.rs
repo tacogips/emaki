@@ -3,6 +3,7 @@
 pub mod app;
 pub mod color;
 pub mod draw_canvas;
+pub mod kit;
 pub mod rich_view;
 pub mod term_view;
 

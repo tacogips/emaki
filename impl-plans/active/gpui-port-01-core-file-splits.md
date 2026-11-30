@@ -43,3 +43,16 @@
 
 ## Progress Log
 (worker appends here)
+
+- Implementation: split language tokenizers and Vim word motions into private feature modules; public roots retained. Added `highlight_converges_after_offscreen_edit`, covering insertion/removal above viewport and a fresh scroll jump against full tokenization. Concrete convergence is tested; Lean proves the abstract lexer properties.
+- Pre-edit SHA-256: highlight.rs `70f603f9c9a69d2e0b89e8784fde9a3eca8351c93c80829ab67435e29adbfd35`; vim.rs `b025457eb5f50edb4724a4658ed5efb35b2812eaac9fae1a5e747914ee6ec0ee`.
+- Post-edit SHA-256:
+  - `crates/emaki-core/src/highlight.rs`: `ee3473c5f5c0fd127307d917f6b5a7dee297e777eb82748efb398d36cee2441c`
+  - `crates/emaki-core/src/highlight/json.rs`: `353450d05b6554803405d9c57d51f9f418375b8feb197f3e1f768ec48eeb7282`
+  - `crates/emaki-core/src/highlight/markdown.rs`: `9422c685460e3d7931bfe5cdd948f7c972f9e989c26299178e11490180aa3556`
+  - `crates/emaki-core/src/highlight/rust.rs`: `c01c8fab0f8c4f6e71269abdab46f41b11a236d87b5c911da5dff6a7957ef527`
+  - `crates/emaki-core/src/highlight/typescript.rs`: `271cd7707da17a8adeedf4748677a629a4009d66a6d4e730d7b932139f6759d0`
+  - `crates/emaki-core/src/vim.rs`: `47066aa29fd5c309fe3eb5be8fcc7956b1468b90e941331c607f9b409ab8cf67`
+  - `crates/emaki-core/src/vim/motions.rs`: `b87b0d7af4c3681c84a8fe8730d66f03b76e443eb33e139a602d758a766ee4ba`
+- Verification on moving shared tree: check, scoped rustfmt, scoped nextest (6 passed, 0 failed), clippy-core, verify:fast (20 passed), workspace verify (20 passed), and line counts passed. Logs: `tmp/gpui-port-20261130/gpui-port-01-core-file-splits/`. All touched Rust files are below 1000 lines.
+- `lib.rs` was not edited by this plan; its SHA-256 changed from `64b4f4e868c16722dc9c514dc8d6d4a59bb95f445b941091f3be7f29dc886e9d` to `2e637ccdcfa043fdbe9041ca02067bdcedf6e84b1efb06d69076513158741229` during fanout. Serial integration must reconcile sibling changes and verify the final tree. Formal reviews and commit remain downstream.

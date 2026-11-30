@@ -7,6 +7,11 @@ use std::collections::BTreeMap;
 use crate::doc::{Assoc, Document, Edit};
 use crate::palette::Rgba;
 
+mod persist;
+mod playback;
+pub use persist::{DocEnvelope, PersistError, from_json, to_json};
+pub use playback::{MediaPlayback, PlaybackState};
+
 /// Object Replacement Character U+FFFC used as anchor for embedded rich elements.
 pub const OBJECT_REPLACEMENT_CHAR: char = '\u{FFFC}';
 
@@ -32,6 +37,10 @@ pub enum MediaKind {
     Canvas {
         canvas_id: u64,
         title: String,
+    },
+    Custom {
+        kind: String,
+        payload: String,
     },
 }
 
@@ -164,6 +173,7 @@ pub struct RichStore {
     blocks: BTreeMap<usize, BlockLayout>,
     elements: Vec<RichElement>,
     next_id: u64,
+    playback: BTreeMap<u64, MediaPlayback>,
 }
 
 impl RichStore {
@@ -173,6 +183,7 @@ impl RichStore {
             blocks: BTreeMap::new(),
             elements: Vec::new(),
             next_id: 1,
+            playback: BTreeMap::new(),
         }
     }
 
@@ -186,6 +197,14 @@ impl RichStore {
 
     pub fn elements(&self) -> &[RichElement] {
         &self.elements
+    }
+
+    pub fn playback(&self, id: u64) -> Option<&MediaPlayback> {
+        self.playback.get(&id)
+    }
+
+    pub fn playback_mut(&mut self, id: u64) -> Option<&mut MediaPlayback> {
+        self.playback.get_mut(&id)
     }
 
     pub fn elements_mut(&mut self) -> &mut Vec<RichElement> {
@@ -221,6 +240,9 @@ impl RichStore {
         self.map_through_edit(&edit);
         let id = self.next_id;
         self.next_id += 1;
+        if matches!(media, MediaKind::Video { .. }) {
+            self.playback.insert(id, MediaPlayback::default());
+        }
         self.elements.push(RichElement {
             id,
             pos,
@@ -242,6 +264,8 @@ impl RichStore {
             .iter()
             .filter_map(|el| el.map_through(edit))
             .collect();
+        self.playback
+            .retain(|id, _| self.elements.iter().any(|el| el.id == *id));
     }
 
     /// Toggle play/pause on an embedded video element.
@@ -276,6 +300,33 @@ impl RichStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rich_video_playback_side_table_tracks_removal() {
+        let mut store = RichStore::new();
+        let mut doc = Document::new("");
+        let id = store.insert_element(
+            &mut doc,
+            0,
+            ElementDisplay::Inline,
+            MediaKind::Video {
+                src: "v".into(),
+                poster: None,
+                duration_ms: 100,
+                playing: false,
+                position_ms: 0,
+            },
+            ElementMetrics::clamped(10.0, 10.0, 5.0),
+        );
+        assert_eq!(store.playback(id).unwrap().state, PlaybackState::Unloaded);
+        store.playback_mut(id).unwrap().loaded(100, 10);
+        store.map_through_edit(&Edit::new(
+            0,
+            OBJECT_REPLACEMENT_CHAR.len_utf8(),
+            String::new(),
+        ));
+        assert!(store.playback(id).is_none());
+    }
 
     #[test]
     fn rich_elements_anchor_at_ufffc_and_map_through_edits() {

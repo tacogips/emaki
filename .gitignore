@@ -17,3 +17,4 @@ target/
 mise.local.toml
 **/*.private*
 .riela/sessions/
+.riela/retention/

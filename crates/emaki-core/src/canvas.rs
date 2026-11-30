@@ -166,7 +166,39 @@ pub struct CanvasDoc {
     next_shape_id: u64,
 }
 
+/// A persisted canvas has invalid or exhausted shape IDs.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RestoreError {
+    DuplicateId(u64),
+    IdSpaceExhausted,
+}
+
 impl CanvasDoc {
+    pub fn restore(
+        id: u64,
+        title: String,
+        camera: CanvasCamera,
+        shapes: Vec<Shape>,
+    ) -> Result<Self, RestoreError> {
+        let mut ids = std::collections::BTreeSet::new();
+        for shape in &shapes {
+            if !ids.insert(shape.id) {
+                return Err(RestoreError::DuplicateId(shape.id));
+            }
+        }
+        let next_shape_id = ids
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(RestoreError::IdSpaceExhausted)?;
+        let mut doc = Self::new(id, title);
+        doc.camera = camera;
+        doc.shapes = shapes;
+        doc.next_shape_id = next_shape_id;
+        Ok(doc)
+    }
+
     pub fn new(id: u64, title: impl Into<String>) -> Self {
         Self {
             id,
@@ -254,6 +286,36 @@ impl CanvasDoc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_restore_ids() {
+        let mut source = CanvasDoc::new(1, "source");
+        for _ in 0..7 {
+            source.add_shape(ShapeKind::Freehand(vec![]), None);
+        }
+        let shapes = vec![source.shapes()[2].clone(), source.shapes()[6].clone()];
+        let mut restored =
+            CanvasDoc::restore(1, "restored".into(), source.camera, shapes.clone()).unwrap();
+        assert_eq!(restored.add_shape(ShapeKind::Freehand(vec![]), None), 8);
+        assert_eq!(
+            CanvasDoc::restore(
+                1,
+                String::new(),
+                source.camera,
+                vec![shapes[0].clone(), shapes[0].clone()]
+            )
+            .unwrap_err(),
+            RestoreError::DuplicateId(3)
+        );
+        let mut max_shape = shapes[0].clone();
+        max_shape.id = u64::MAX;
+        assert_eq!(
+            CanvasDoc::restore(1, String::new(), source.camera, vec![max_shape]).unwrap_err(),
+            RestoreError::IdSpaceExhausted
+        );
+        let mut empty = CanvasDoc::restore(1, String::new(), source.camera, vec![]).unwrap();
+        assert_eq!(empty.add_shape(ShapeKind::Freehand(vec![]), None), 1);
+    }
 
     #[test]
     fn canvas_add_hit_test_and_undo_redo() {

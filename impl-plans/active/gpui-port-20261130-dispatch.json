@@ -313,7 +313,7 @@
         "crates/emaki-core/src/editor.rs"
       ],
       "sharedPathNotes": [
-        {"path": "crates/emaki-core/src/editor.rs", "intendedEdit": "Additive EditorEngine methods needed by the IME glue only (e.g. replace_range as one undo entry, line_text if missing), each with a unit test; no existing signature changes."}
+        {"path": "crates/emaki-core/src/editor.rs", "intendedEdit": "Additive EditorEngine methods needed by the IME glue only (e.g. replace_range as one undo entry, line_text if missing), each with a unit test; no existing signature changes. Amendment A1: also additive `highlight_is_approximate(&self) -> bool` and `catch_up_highlight(&mut self) -> bool` for TextElement, each with a unit test."}
       ],
       "artifactRoots": [],
       "acceptanceCriteria": [

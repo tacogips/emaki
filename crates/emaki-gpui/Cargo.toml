@@ -8,6 +8,7 @@ repository.workspace = true
 description = "GPUI Kit native editor, rich media/canvas, and terminal frontend for emaki."
 
 [dependencies]
+image.workspace = true
 emaki-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true

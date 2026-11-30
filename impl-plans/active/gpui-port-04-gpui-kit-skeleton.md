@@ -71,3 +71,24 @@ Create the shared GPUI registry files once, so that wave 2–4 part plans can wo
 - Moving shared tree: `mise run check-gpui`, scoped rustfmt, taplo, image version count and advisory GPUI clippy passed. An initial check encountered an absent sibling `stream` module; the final rerun passed after that module appeared. Logs are in the plan evidence directory. Serial post-wave verification and review remain downstream.
 - `mise run verify` also passed on the moving shared tree: 25 tests passed; see `verify.log`.
 - Review P04-TI-01: removed all module-level rustfmt skips, restoring traversal of all 14 kit files. `check-gpui` passes, but scoped rustfmt and `mise run verify` fail because rustfmt sorts the pinned declarations; the review explicitly forbids reordering. Resolution requires reconciling those instructions. Current hashes and complete logs: `tmp/gpui-port-20261130/gpui-port-04-gpui-kit-skeleton/ti01-*`.
+
+- Integration review SR1-P04-ORDER: rustfmt alphabetical order accepted as satisfying step 5. Fresh check-gpui, scoped rustfmt, taplo, advisory clippy and workspace verify passed (25/25 tests); 14 kit files, one image version and retained gpui-component confirmed. Logs: `tmp/gpui-port-20261130/gpui-port-04-gpui-kit-skeleton/sr1-*.log`; post-edit source and plan hashes: `sr1-post-hashes-final.txt` in that directory. Formal test-integrity and adversarial reviews remain downstream.
+- Source writePath SHA-256 hashes at verification:
+  - `Cargo.toml`: `592e3f3505ff7f6dc2ef52b2e71f847d582e7d7c1b07e43e6553c129dc236ff3`
+  - `Cargo.lock`: `eabca86e904887077e4b87e352735078d52a1bff174c7d4b377b0830dd74fd9e`
+  - `crates/emaki-gpui/Cargo.toml`: `24334239515ea678432c0aeffe66ee91e60dfe214611caeb2bfd2fde668d29c0`
+  - `crates/emaki-gpui/src/lib.rs`: `d8531fa3dedcf3e1d9f65dbbfc4466a7f3b34a7459c896c6cf4496295f03836c`
+  - `crates/emaki-gpui/src/kit/code_editor.rs`: `0e15cc0fee0b2004a1294e9b062e37817ab9793f50dd7bca951ce82ef8fafbf9`
+  - `crates/emaki-gpui/src/kit/custom_element.rs`: `10863c37af6f30b8d88c91d271e57ba5529a667d5c2644fd870161bd6751fc3d`
+  - `crates/emaki-gpui/src/kit/document_view.rs`: `41b7861027aaea34251e678e0df28d6c0c6d706dcd6ca1265b144a5fbb931e92`
+  - `crates/emaki-gpui/src/kit/draw_canvas.rs`: `511ec1fd5b99cbfa55643aa4e54a4889c58c87bde48173d5375e835979cffec0`
+  - `crates/emaki-gpui/src/kit/input.rs`: `10863c37af6f30b8d88c91d271e57ba5529a667d5c2644fd870161bd6751fc3d`
+  - `crates/emaki-gpui/src/kit/lasso_overlay.rs`: `eab945417e6198667251ed07293255e0f00a6ffe5dcc72e5eddcc6eaf5d6efb5`
+  - `crates/emaki-gpui/src/kit/lasso_surface.rs`: `10863c37af6f30b8d88c91d271e57ba5529a667d5c2644fd870161bd6751fc3d`
+  - `crates/emaki-gpui/src/kit/layout.rs`: `10863c37af6f30b8d88c91d271e57ba5529a667d5c2644fd870161bd6751fc3d`
+  - `crates/emaki-gpui/src/kit/media.rs`: `c4d80164d737a563ea56140fe668b4264adf32f33d6f6c10f5e7a42d258a04cd`
+  - `crates/emaki-gpui/src/kit/mod.rs`: `d20fce31a5ca75ae00dd6d9cb6c75e3ee0b3af6a62cc764f9677dabddb99ba1f`
+  - `crates/emaki-gpui/src/kit/rich_editor.rs`: `7ed62bfa9f41311f671b3224b195443bc7f564cf396d87aaa2a500e30245c028`
+  - `crates/emaki-gpui/src/kit/stream_composer.rs`: `55f6f98ca3e0615b85c5493579cd1b4e16603e7e67b1f5bb1281e8d760005dc8`
+  - `crates/emaki-gpui/src/kit/text_element.rs`: `10863c37af6f30b8d88c91d271e57ba5529a667d5c2644fd870161bd6751fc3d`
+  - `crates/emaki-gpui/src/kit/widgets.rs`: `f1309368d81531e1ac674285d6d2b6bf893de5d18b9e0cc264dce9ffb2832dc1`

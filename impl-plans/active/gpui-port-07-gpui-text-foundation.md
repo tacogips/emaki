@@ -15,7 +15,7 @@ Build the shared text infrastructure that every text part (plans 11–13) compos
 This replaces `gpui_component::input::Editor` with code we own.
 
 ## Non-goals
-- No concrete parts (plans 11–13), no overlay (plan 10), no `gpui-component` use, no Tree-sitter. Core changes are limited to the additive `EditorEngine` methods listed below.
+- No concrete parts (plans 11–13), no overlay (plan 10), no `gpui-component` use, no Tree-sitter. Core changes are limited to the additive `EditorEngine` methods listed below (IME glue plus the Amendment A1 highlighter status/catch-up methods).
 
 ## Pinned contracts
 **`kit/layout.rs` (pure Rust, no gpui types, so it is unit-testable):**
@@ -63,6 +63,7 @@ This replaces `gpui_component::input::Editor` with code we own.
 
 **`crates/emaki-core/src/editor.rs` (sharedPath, additive only):**
 - Add only what the IME glue needs, for example `pub fn replace_range(&mut self, range: Range, text: &str, event: UserEvent) -> bool` (one undo entry) and `pub fn line_text(&self, line: usize) -> &str` if it is missing. Each addition gets a unit test. Do not change existing signatures.
+- **Amendment A1 (2026-11-30, operator):** additionally authorized for `TextElement`: `pub fn highlight_is_approximate(&self) -> bool` (reads `IncrementalHighlighter::approximate`) and `pub fn catch_up_highlight(&mut self) -> bool` (calls `IncrementalHighlighter::catch_up(&self.doc)`; returns whether highlighting is now exact). Tests: after a large off-screen edit `highlight_is_approximate()` may be true and repeated `catch_up_highlight()` converges to `false`; on a fresh engine it is `false`. Still additive only, no existing signature changes.
 
 ## File-level changes
 - `kit/layout.rs`, `kit/lasso_surface.rs`, `kit/input.rs`, `kit/text_element.rs`, `kit/custom_element.rs` (replacing the plan-04 placeholders), plus additive `editor.rs` methods.
@@ -106,3 +107,12 @@ This replaces `gpui_component::input::Editor` with code we own.
 
 ## Progress Log
 (worker appends here)
+
+- Partial implementation: pure layout types, clipping, target projection, surface freshness, `LassoSurface`, UTF-16 conversion helpers and custom renderer registry. No snippets adapted. References: design §3.6–3.7.1; gpui-base 0.11.0 `input/editor/display_map` (wrap mapping); gpui-pre 0.3.14 `examples/input.rs` (IME boundary). Source hashes: `tmp/gpui-port-20261130/gpui-port-07-gpui-text-foundation/{pre-hashes,post-hashes-final}.txt`.
+- Incomplete: `TextElement`/`TextHost`, command mapping/application and IME glue, editor additions and tests, and spike (b) assertions 1–8. Existing focused GPUI test covers only UTF-16; it does not establish the missing acceptance criteria. Review and integration are pending.
+- Partial-tree checks: `check-gpui`, focused GPUI nextest (1 passed), rustfmt, `check`, focused core editor nextest (1 passed) exit 0; complete logs are under the plan evidence directory. These checks do not verify the missing functionality.
+
+- Continuation 1: added initial command mapping/application and UTF-16 IME helper functions in `kit/input.rs`; these are incomplete pending surface invalidation, clipboard handling, geometry accuracy and behavioral tests. Fixed a layout clippy diagnostic. `continuation-final-hashes.txt` and `c1-*.log` record current source and checks; focused GPUI nextest still runs only one test.
+- Blocked contract: `TextElement` must detect approximate highlighting and call `catch_up`, but `EditorEngine.highlighter` is private and its public API exposes neither status nor catch-up. This plan restricts additive `editor.rs` methods to IME needs. Resume after a plan amendment authorizes additive highlighter status/catch-up methods (with tests), then implement TextElement, complete IME and command semantics, and run spike assertions 1–8 and all required gates. References: `crates/emaki-core/src/editor.rs`, `crates/emaki-core/src/highlight.rs`, design §3.2 and §3.7.1. No Zed code adapted.
+
+- 2026-11-30 operator: Amendment A1 authorizes additive `EditorEngine::highlight_is_approximate` / `catch_up_highlight` (see editor.rs section). Resume: implement TextElement/TextHost, complete IME and command semantics, spike (b) assertions 1-8, and all gates.

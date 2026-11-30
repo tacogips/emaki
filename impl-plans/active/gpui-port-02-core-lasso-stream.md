@@ -65,3 +65,7 @@ Add the two missing pure modules to zero-dependency `emaki-core`, plus the modul
 
 ## Progress Log
 (worker appends here)
+
+- 2026-11-30: Implemented the pinned lasso and stream APIs, module exports, and protocol placeholder. Existing Lean models specify filtering, expansion, and stream behavior; Rust tests exercise the ports and Rust-only geometry. Exact cross products use i128 intermediates because i32 coordinate differences can overflow i64 products.
+- Scoped checks on the shared moving tree: `mise run check`, scoped rustfmt check, and focused nextest (5 passed) succeeded; `mise run verify:fast` passed (25 tests). Logs and pre-edit hashes are under `tmp/gpui-port-20261130/gpui-port-02-core-lasso-stream/`. Formal review and serial post-wave verification remain downstream.
+- Source SHA-256: `lib.rs` 2e637ccdcfa043fdbe9041ca02067bdcedf6e84b1efb06d69076513158741229; `lasso.rs` 3dbb7974be22d3f5d93264345e3e1d0dd65eb0a8d65040cd3f98907fad0fbf8f; `stream.rs` 1ac1c80ea6008296588958c577509c133c65a770d12de7eedd6f6707448cd4dd; `protocol.rs` 75905c47a734abb4d233ea49d272de730a6d69e2760d3ddc8e98f4bc391b16e5.

@@ -369,6 +369,7 @@ impl Render for RichMediaView {
                                     .children(view)
                                     .into_any_element()
                             }
+                            MediaKind::Custom { kind, .. } => div().child(kind).into_any_element(),
                         }
                     })),
             )
