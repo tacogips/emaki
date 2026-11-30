@@ -1,7 +1,7 @@
 # Implementation Plan: Emaki GPUI PDF & Page-Image Viewer (`pdf-viewer-00-overview`)
 
 - **Design Reference**: `design-docs/specs/design-pdf-viewer.md`
-- **Status**: Phase 0 Complete (Lean 4 `PageView.lean` + Design Spec + Plan Ready for Review)
+- **Status**: Native scope accepted (session-999, 2026-11-30; integration-review comm-026299, 0 blocking findings). Sub-plans `pdfstrip-01` … `pdfstrip-15` are archived under `impl-plans/completed/`. This overview stays in `active/` because the WASM items are deferred and the native interactive checks were not observed.
 - **Executable plan set (2026-11-30)**: `impl-plans/active/pdfstrip-00-index.md` (plans `pdfstrip-01..15`; TASK-PDF-002 → 05, 003 → 03, 004 → 07, 005 → 08, 006 → 09, 007 → 12, 008 → 13, 009 → 06 + 14; demo and final gates → 15). The bare-cargo commands in V2/V3 below are superseded by the mise gates in design §16. WASM is deferred.
 - **Non-Goal**: No note saving/persistence inside the viewer crate; hosts own storage and interact via `PageHighlight` inputs and `SelectionExtracted` callbacks.
 
@@ -91,3 +91,7 @@
 - **V2 (Core & OCR Tests)**: `cargo nextest run -p emaki-page-core -p emaki-page-images` passes in < 0.5s.
 - **V3 (PDF Backend & GPUI)**: `cargo clippy --workspace --all-targets -- -D warnings`, `cargo nextest run`, and `cargo build` pass.
 - **V4 (Memory & Perf)**: 500-page catalog scroll keeps GPU atlas memory bounded via `drop_image` eviction.
+
+## Native integration progress (2026-11-30)
+
+Plans 01–14 supply the native page model, backends, cache, viewer and embed components; plan 15 integrates the demo. `mise run verify` passed 214/214 tests, `mise run formal:verify` passed, the required oracle compared pageview (260 cases, zero mismatches), and `mise run build` passed. Native interactive behavior remains unobserved; see [plan 15 progress](../progress/pdfstrip-15-demo-integration.md). WASM work is deferred. Integration review accepted the native scope (comm-026299).

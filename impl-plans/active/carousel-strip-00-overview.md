@@ -1,6 +1,6 @@
 # Implementation Plan: Niri-Style Horizontal Carousel Strip (`emaki-strip`)
 
-> **Status**: Design & Lean 4 Specification complete (implementation not yet started).
+> **Status**: Native scope accepted (session-999, 2026-11-30; integration-review comm-026299, 0 blocking findings). Sub-plans `pdfstrip-01` … `pdfstrip-15` are archived under `impl-plans/completed/`. This overview stays in `active/` because the interactive observations in §7 are outstanding and the V-STRIP-2 wasm32 check is deferred.
 > **Executable plan set (2026-11-30)**: `impl-plans/active/pdfstrip-00-index.md`. TASK-STRIP-001 maps to `pdfstrip-02` (Lean) + `pdfstrip-04` (Rust core), TASK-STRIP-002 to `pdfstrip-10` + `pdfstrip-11`, and TASK-STRIP-003 to `pdfstrip-11`. The demo is `pdfstrip-15`. The V-STRIP-2 wasm32 check and the serde feature are **deferred or dropped** (design Revision 2).
 > **Companion Specs**:
 > - [design-carousel-strip.md](../../design-docs/specs/design-carousel-strip.md)
@@ -42,5 +42,9 @@
 ## Phase 3: Verification Gates
 
 - **V-STRIP-1 (Lean)**: `mise run formal:verify` passes with `Emaki.CarouselStrip` included and 0 `sorry`/`admit`/`native_decide`/custom `axiom`.
-- **V-STRIP-2 (Core & WASM)**: `mise run test-core` and `cargo check --target wasm32-unknown-unknown -p emaki-core` pass.
+- **V-STRIP-2 (Core & WASM)**: Native core tests passed within `mise run verify` (214 workspace tests); the wasm32 check is **deferred**.
 - **V-STRIP-3 (Interactive Demo)**: Thin demo binary hosts Text Editor + Markdown Viewer + PDF Reader/Catalog + Draw Canvas simultaneously on a `CarouselStripView` and verifies smooth sliding, width cycling (`1/3 → 1/2 → 2/3 → 1.0`), consume/expel, Overview zoom, and off-screen virtualization.
+
+## Native integration progress (2026-11-30)
+
+`mise run formal:verify` passed, the strip oracle compared 247 cases with zero mismatches, `mise run verify` passed 214/214 tests, and `mise run build` passed. The demo is composed on the strip. The manual checks in §7 are all **not observed**; see [plan 15 progress](../progress/pdfstrip-15-demo-integration.md). WASM is deferred. Integration review accepted the native scope (comm-026299).

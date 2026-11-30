@@ -29,3 +29,11 @@ The following Apache-2.0 sources were studied, not copied; no snippets were adap
 - Stream composer: gpui-pre entity and event APIs in `src/`.
 
 Zed `crates/editor/src/element.rs`, gutter and cursor were studied as design references only; no Zed code was adapted.
+
+## Runtime dependencies (PDF viewer)
+
+- `hayro` 0.9.0 and `hayro-interpret` 0.9.0 — Apache-2.0 OR MIT
+- `image` 0.25.10 (png/jpeg/webp) — MIT OR Apache-2.0
+- `serde` 1.0.229 and `serde_json` 1.0.154 — MIT OR Apache-2.0
+
+Test and demo PDFs are generated at runtime by `emaki_pdf_hayro::sample`; no font programs or third-party PDFs are bundled.

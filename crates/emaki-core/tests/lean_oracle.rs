@@ -391,3 +391,5 @@ mod history_heightmap;
 mod hop_decor;
 #[path = "lean_oracle/stream_lasso.rs"]
 mod stream_lasso;
+#[path = "lean_oracle/strip.rs"]
+mod strip;

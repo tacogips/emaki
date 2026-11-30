@@ -10,6 +10,10 @@ description = "GPUI Kit native editor, rich media/canvas, and terminal frontend 
 [dependencies]
 image.workspace = true
 emaki-core.workspace = true
+emaki-page-core.workspace = true
+emaki-page-images.workspace = true
+emaki-pdf-hayro.workspace = true
+emaki-pdf-gpui.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 

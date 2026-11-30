@@ -1,0 +1,16 @@
+[package]
+name = "emaki-pdf-hayro"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+emaki-core.workspace = true
+emaki-page-core.workspace = true
+hayro.workspace = true
+hayro-interpret.workspace = true
+
+[lints]
+workspace = true

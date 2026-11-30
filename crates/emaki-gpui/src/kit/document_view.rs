@@ -6,7 +6,7 @@
 use emaki_core::{
     canvas::CanvasDoc,
     highlight::LanguageId,
-    rich::{DocEnvelope, RichStore},
+    rich::{DocEnvelope, MediaKind, RichStore},
     stream::StreamState,
 };
 
@@ -78,10 +78,11 @@ use gpui::{
 use model::BlockTable;
 
 use super::{
-    custom_element::CustomElementRegistry,
+    custom_element::{CustomElementRegistry, HostDocument},
     lasso_surface::{LassoFrame, LassoSurface},
     layout::{IRect, SurfaceState},
     media::VideoFrameSource,
+    pdf_embed::host_embeds::EmbedKey,
     text_element::{TextElement, TextHost},
 };
 
@@ -95,6 +96,7 @@ pub enum DocumentViewEvent {
 /// Read-only text, rich media, or streamed history view.
 pub struct DocumentViewPart {
     source: DocumentSource,
+    document_rev: u64,
     engine: EditorEngine,
     focus: FocusHandle,
     surface: SurfaceState,
@@ -136,6 +138,7 @@ impl DocumentViewPart {
         );
         let mut result = Self {
             source,
+            document_rev: 0,
             engine,
             focus: cx.focus_handle(),
             surface: SurfaceState::default(),
@@ -152,7 +155,39 @@ impl DocumentViewPart {
         };
         result.layout_blocks();
         result.apply_rich_styles();
+        result.notify_document(cx);
+        let host = cx.entity_id();
+        cx.on_release(move |this, cx| this.customs.release_host(host, cx))
+            .detach();
         result
+    }
+    fn notify_document(&self, cx: &mut Context<Self>) {
+        let live = match &self.source {
+            DocumentSource::Rich { store, .. } => store
+                .elements()
+                .iter()
+                .filter_map(|element| {
+                    if let MediaKind::Custom { kind, payload } = &element.media {
+                        Some(EmbedKey {
+                            element_id: element.id,
+                            kind: kind.clone(),
+                            payload: payload.clone(),
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.customs.notify_host_document(
+            &HostDocument {
+                host: cx.entity_id(),
+                document_rev: self.document_rev,
+                live,
+            },
+            cx,
+        );
     }
     fn source_text(source: &DocumentSource) -> (String, LanguageId, BlockTable) {
         match source {
@@ -205,6 +240,7 @@ impl DocumentViewPart {
     pub fn set_source(&mut self, source: DocumentSource, cx: &mut Context<Self>) {
         let (text, language, table) = Self::source_text(&source);
         self.source = source;
+        self.document_rev = self.document_rev.saturating_add(1);
         self.table = table;
         self.engine.set_language(language);
         self.engine.set_doc(text);
@@ -215,6 +251,7 @@ impl DocumentViewPart {
         self.apply_rich_styles();
         self.pending_anchor = None;
         self.surface.invalidate();
+        self.notify_document(cx);
         cx.notify();
     }
     pub fn stream(&self) -> Option<&StreamState> {
@@ -399,9 +436,14 @@ impl Render for DocumentViewPart {
             store, canvases, ..
         } = &self.source
         {
-            let blocks =
-                self.blocks
-                    .render(store, &self.media, &self.customs, canvases, window, cx);
+            let blocks = self.blocks.render(
+                store,
+                &self.media,
+                &self.customs,
+                (canvases, self.document_rev),
+                window,
+                cx,
+            );
             for ((_, child), (_, rect)) in blocks.into_iter().zip(rects) {
                 root = root.child(
                     div()

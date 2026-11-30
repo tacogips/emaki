@@ -15,6 +15,7 @@ pub mod palette;
 pub mod protocol;
 pub mod rich;
 pub mod stream;
+pub mod strip;
 pub mod term;
 pub mod vim;
 
@@ -37,5 +38,6 @@ pub use rich::{
     RichElement, RichSpan, RichStore,
 };
 pub use stream::{StreamEntry, StreamRole, StreamState};
+pub use strip::{StripCommand, StripEvent, StripState};
 pub use term::{AnsiSpan, TermShell};
 pub use vim::{CursorShape, PromptKind, VimController, VimEffect, VimMode, VimSnapshot};

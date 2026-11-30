@@ -12,7 +12,7 @@ use gpui::{
 
 use super::RichEditorPart;
 use crate::kit::{
-    custom_element::CustomElementRegistry,
+    custom_element::{CustomElementCtx, CustomElementRegistry},
     draw_canvas::{DrawCanvasEvent, DrawCanvasPart},
     media::{VideoBlockView, VideoFrameSource},
 };
@@ -29,7 +29,7 @@ impl Blocks {
         store: &RichStore,
         source: &Arc<dyn VideoFrameSource>,
         customs: &CustomElementRegistry,
-        canvases: &[CanvasDoc],
+        (canvases, document_rev): (&[CanvasDoc], u64),
         window: &mut Window,
         cx: &mut Context<RichEditorPart>,
     ) -> Vec<(u64, gpui::AnyElement)> {
@@ -130,7 +130,17 @@ impl Blocks {
                 }
                 MediaKind::Custom { kind, payload } => result.push((
                     element.id,
-                    customs.render_or_placeholder(kind, payload, window, cx),
+                    customs.render_element_or_placeholder(
+                        CustomElementCtx {
+                            host: cx.entity_id(),
+                            document_rev,
+                            element_id: element.id,
+                        },
+                        kind,
+                        payload,
+                        window,
+                        cx,
+                    ),
                 )),
             }
         }

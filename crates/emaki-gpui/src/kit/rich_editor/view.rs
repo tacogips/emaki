@@ -6,11 +6,12 @@ use super::{
     rich_text_element::{RichTextElement, RichTextHost},
 };
 use crate::kit::{
-    custom_element::CustomElementRegistry,
+    custom_element::{CustomElementRegistry, HostDocument},
     input::{self, EditCommand, KeyMods},
     lasso_surface::{LassoFrame, LassoSurface},
     layout::{IRect, LayoutInputs, SurfaceState},
     media::VideoFrameSource,
+    pdf_embed::host_embeds::EmbedKey,
     text_element::TextHost,
     widgets,
 };
@@ -49,6 +50,7 @@ pub enum RichEditorEvent {
 
 pub struct RichEditorPart {
     commands: RichCommands,
+    document_rev: u64,
     focus: FocusHandle,
     surface: SurfaceState,
     bounds: Option<Bounds<Pixels>>,
@@ -73,8 +75,9 @@ impl RichEditorPart {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let result = Self {
             commands: RichCommands::new(text, store),
+            document_rev: 0,
             focus: cx.focus_handle(),
             surface: SurfaceState::default(),
             bounds: None,
@@ -83,7 +86,12 @@ impl RichEditorPart {
             customs,
             blocks: Blocks::default(),
             rich_media: None,
-        }
+        };
+        result.notify_document(cx);
+        let host = cx.entity_id();
+        cx.on_release(move |this, cx| this.customs.release_host(host, cx))
+            .detach();
+        result
     }
     pub(super) fn canvas_changed(
         &mut self,
@@ -103,12 +111,44 @@ impl RichEditorPart {
     pub fn store(&self) -> &RichStore {
         &self.commands.store
     }
+    fn notify_document(&self, cx: &mut Context<Self>) {
+        let live = self
+            .commands
+            .store
+            .elements()
+            .iter()
+            .filter_map(|element| {
+                if let MediaKind::Custom { kind, payload } = &element.media {
+                    Some(EmbedKey {
+                        element_id: element.id,
+                        kind: kind.clone(),
+                        payload: payload.clone(),
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.customs.notify_host_document(
+            &HostDocument {
+                host: cx.entity_id(),
+                document_rev: self.document_rev,
+                live,
+            },
+            cx,
+        );
+    }
     fn changed(&mut self, changed: bool, cx: &mut Context<Self>) {
         if changed {
+            self.notify_document(cx);
             self.surface.invalidate();
             cx.emit(RichEditorEvent::Changed);
             cx.notify();
         }
+    }
+    pub fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        let changed = self.commands.insert(text);
+        self.changed(changed, cx);
     }
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         let len = self.commands.engine.doc().len();
@@ -192,6 +232,7 @@ impl RichEditorPart {
     }
     pub fn load_json(&mut self, s: &str, cx: &mut Context<Self>) -> Result<(), PersistError> {
         self.commands.load_json(s)?;
+        self.document_rev = self.document_rev.saturating_add(1);
         self.blocks = Blocks::default();
         self.rich_media = None;
         self.changed(true, cx);
@@ -480,7 +521,7 @@ impl Render for RichEditorPart {
             &self.commands.store,
             &self.media,
             &self.customs,
-            &self.commands.canvases,
+            (&self.commands.canvases, self.document_rev),
             window,
             cx,
         );

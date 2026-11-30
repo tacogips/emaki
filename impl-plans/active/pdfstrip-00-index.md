@@ -5,6 +5,8 @@
 - **Implementer**: GPT-6.1 Terra, one plan per native fanout branch. All dependency-ready plans in a wave start together on the same branch and working directory.
 - **Out of scope**: `emaki-wasm`, the web frontend, legacy TypeScript (`src/`, `test/`, `examples/`), terminal emulation, wasm32 gates, and a serde feature on the strip.
 
+- **Completion (2026-11-30, session-999)**: integration-review accepted all 15 plans (comm-026299, 0 blocking findings). Plan files moved to `impl-plans/completed/pdfstrip-NN-*.md`, and progress logs stay in `impl-plans/progress/`. This index and `pdfstrip-20261130-dispatch.json` stay in `active/` as the run record that the dispatch manifest and the two overviews reference.
+
 ## Waves (DAG)
 
 | Wave | Plan | dependsOn |

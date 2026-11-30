@@ -17,6 +17,10 @@ Key invariants proved:
    valid focused column) preserved by `insertColumnAfter`, `focusStep`,
    `swapColumns`, `consumeRightIntoFocused`, and `expelActiveFromFocused`.
 4. Sound viewport culling (`visibleColumns_sound`) for GPUI virtualization.
+5. New operation preservation (`closePane_wf`, `focusColumn_wf`, `focusPaneStep_wf`,
+   `cycleWidthPreset_wf`, `toggleMaximize_wf`, `setCenterMode_wf`, `toggleOverview_wf`,
+   `setCameraX_wf`, `openAdjacent_wf`, `recenter_wf`) and reducer preservation
+   and visibility (`step_wf`, `step_focused_visible`).
 -/
 
 /-- Kind of Emaki view hosted inside a strip pane. -/
@@ -554,5 +558,358 @@ theorem visibleColumns_sound (cols : List Column) (viewportW minW gap camStart c
   rcases hi with ⟨hlt, hpred⟩
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hpred
   exact ⟨hlt, hpred.1, hpred.2⟩
+
+/-! ## 5. Camera recentering -/
+
+/-- Recenter using the normal viewport; an empty strip is unchanged. -/
+def recenter (st : StripState) (vw : Nat) : StripState :=
+  if st.columns.isEmpty then st
+  else
+    let camera := targetCameraX st.centerMode
+      (colLeft st.columns vw st.minColW st.gap st.focusedCol)
+      (colRight st.columns vw st.minColW st.gap st.focusedCol) vw st.cameraX
+    { st with cameraX := camera }
+
+theorem recenter_wf (st : StripState) (vw : Nat) (hwf : st.Wf) :
+    (recenter st vw).Wf := by
+  unfold recenter
+  split <;> exact hwf
+
+/-! ## 6. Additional strip operations -/
+
+def widthPresets : List WidthSpec :=
+  [.proportion 1 3, .proportion 1 2, .proportion 2 3, .proportion 1 1]
+
+def focusColumn (st : StripState) (i : Nat) : StripState :=
+  if st.columns.isEmpty then st
+  else { st with focusedCol := min i (st.columns.length - 1) }
+
+theorem focusColumn_wf (st : StripState) (i : Nat) (h : st.Wf) :
+    (focusColumn st i).Wf := by
+  rcases h with ⟨hmin, hcols, hfocus⟩
+  unfold focusColumn
+  split
+  · exact ⟨hmin, hcols, hfocus⟩
+  · rename_i hn
+    have hp : 0 < st.columns.length := by
+      cases hc : st.columns with
+      | nil => simp [hc] at hn
+      | cons _ _ => simp
+    refine ⟨hmin, hcols, ?_⟩
+    intro _
+    dsimp only
+    exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) (by omega)
+
+def setCenterMode (st : StripState) (m : CenterMode) : StripState :=
+  { st with centerMode := m }
+
+theorem setCenterMode_wf (st : StripState) (m : CenterMode) (h : st.Wf) :
+    (setCenterMode st m).Wf := h
+
+def toggleOverview (st : StripState) (z : Nat) : StripState :=
+  { st with mode := match st.mode with
+      | .normal => .overview (min 100 (max 20 z))
+      | .overview _ => .normal }
+
+theorem toggleOverview_wf (st : StripState) (z : Nat) (h : st.Wf) :
+    (toggleOverview st z).Wf := h
+
+def setCameraX (st : StripState) (x vw : Nat) : StripState :=
+  { st with cameraX := min x (stripWidth st.columns vw st.minColW st.gap - vw) }
+
+theorem setCameraX_wf (st : StripState) (x vw : Nat) (h : st.Wf) :
+    (setCameraX st x vw).Wf := h
+
+/-- Update an existing column while keeping the rest of the strip intact. -/
+def updateColumn (st : StripState) (i : Nat) (f : Column → Column) : StripState :=
+  match st.columns[i]? with
+  | none => st
+  | some c => { st with columns := st.columns.set i (f c) }
+
+theorem updateColumn_wf (st : StripState) (i : Nat) (f : Column → Column)
+    (hf : ∀ c, c.Wf → (f c).Wf) (h : st.Wf) : (updateColumn st i f).Wf := by
+  rcases h with ⟨hm, hc, hi⟩
+  unfold updateColumn
+  cases he : st.columns[i]? with
+  | none => exact ⟨hm, hc, hi⟩
+  | some c =>
+    refine ⟨hm, ?_, ?_⟩
+    · intro d hd
+      rcases List.mem_or_eq_of_mem_set hd with hd | rfl
+      · exact hc d hd
+      · exact hf c (hc c (List.mem_of_getElem? he))
+    · intro hn
+      dsimp only
+      rw [List.length_set]
+      apply hi
+      intro hz
+      simp [hz] at he
+
+def focusPaneStep (st : StripState) (delta : Int) : StripState :=
+  updateColumn st st.focusedCol fun c =>
+    let next := Int.ofNat c.activePane + delta
+    let active := if next < 0 then 0 else min next.toNat (c.panes.length - 1)
+    { c with activePane := active }
+
+theorem focusPaneStep_wf (st : StripState) (delta : Int) (h : st.Wf) :
+    (focusPaneStep st delta).Wf := by
+  apply updateColumn_wf _ _ _ ?_ h
+  intro c hc
+  have hp : 0 < c.panes.length := by
+    cases he : c.panes with
+    | nil => exact False.elim (hc.1 he)
+    | cons _ _ => simp
+  refine ⟨hc.1, ?_⟩
+  dsimp only
+  split
+  · exact hp
+  · exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) (by omega)
+
+def toggleMaximize (st : StripState) : StripState :=
+  updateColumn st st.focusedCol fun c => { c with maximized := !c.maximized }
+
+theorem toggleMaximize_wf (st : StripState) (h : st.Wf) :
+    (toggleMaximize st).Wf := by
+  apply updateColumn_wf _ _ _ ?_ h
+  intro c hc
+  exact hc
+
+
+def nextWidth (w : WidthSpec) : WidthSpec :=
+  match w with
+  | .fixed _ => .proportion 1 3
+  | .proportion n d =>
+    if d = 0 then .proportion 1 3
+    else if n * 3 = d then .proportion 1 2
+    else if n * 2 = d then .proportion 2 3
+    else if n * 3 = 2 * d then .proportion 1 1
+    else .proportion 1 3
+
+def cycleWidthPreset (st : StripState) : StripState :=
+  updateColumn st st.focusedCol fun c =>
+    { c with width := nextWidth c.width, maximized := false }
+
+theorem cycleWidthPreset_wf (st : StripState) (h : st.Wf) :
+    (cycleWidthPreset st).Wf := by
+  apply updateColumn_wf _ _ _ ?_ h
+  intro c hc
+  exact hc
+
+/-- Close the first occurrence of a pane and repair column and pane focus. -/
+def closePane (st : StripState) (p : PaneId) : StripState :=
+  let i := st.columns.findIdx fun c => c.panes.contains p
+  match st.columns[i]? with
+  | none => st
+  | some c =>
+    let j := c.panes.idxOf p
+    let remaining := c.panes.eraseIdx j
+    let prefixCols := st.columns.take i
+    let suffix := st.columns.drop (i + 1)
+    if remaining.isEmpty then
+      let cols := prefixCols ++ suffix
+      let focus := if i < st.focusedCol ∨ (i = st.focusedCol ∧ i + 1 = st.columns.length)
+        then st.focusedCol - 1 else st.focusedCol
+      { st with columns := cols, focusedCol := min focus (cols.length - 1) }
+    else
+      let active := min (c.activePane - if j < c.activePane then 1 else 0) (remaining.length - 1)
+      let updated : Column :=
+        { c with
+          panes := remaining
+          activePane := active }
+      { st with columns := prefixCols ++ [updated] ++ suffix }
+
+theorem closePane_wf (st : StripState) (p : PaneId) (h : st.Wf) :
+    (closePane st p).Wf := by
+  rcases h with ⟨hm, hc, hi⟩
+  unfold closePane
+  dsimp only
+  cases he : st.columns[st.columns.findIdx (fun c => c.panes.contains p)]? with
+  | none => exact ⟨hm, hc, hi⟩
+  | some c =>
+    have hidx : st.columns.findIdx (fun c => c.panes.contains p) < st.columns.length := by
+      apply List.getElem?_eq_some_iff.mp he |>.1
+    simp only
+    split
+    · refine ⟨hm, ?_, ?_⟩
+      · intro col hcol
+        simp only [List.mem_append] at hcol
+        rcases hcol with hl | hr
+        · exact hc col (List.mem_of_mem_take hl)
+        · exact hc col (List.mem_of_mem_drop hr)
+      · intro hn
+        have hp : 0 < (st.columns.take (st.columns.findIdx (fun c => c.panes.contains p)) ++
+            st.columns.drop (st.columns.findIdx (fun c => c.panes.contains p) + 1)).length := by
+          cases hs : st.columns.take (st.columns.findIdx (fun c => c.panes.contains p)) ++
+              st.columns.drop (st.columns.findIdx (fun c => c.panes.contains p) + 1) with
+          | nil => exact False.elim (hn hs)
+          | cons _ _ => simp
+        dsimp only
+        exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) (by omega)
+    · rename_i hn
+      have hp : 0 < (c.panes.eraseIdx (c.panes.idxOf p)).length := by
+        cases hs : c.panes.eraseIdx (c.panes.idxOf p) with
+        | nil => simp [hs] at hn
+        | cons _ _ => simp
+      have hne : c.panes.eraseIdx (c.panes.idxOf p) ≠ [] := by
+        intro he
+        rw [he] at hp
+        simp at hp
+      refine ⟨hm, ?_, ?_⟩
+      · intro col hcol
+        simp only [List.mem_append, List.mem_singleton] at hcol
+        rcases hcol with (hl | rfl) | hr
+        · exact hc col (List.mem_of_mem_take hl)
+        · refine ⟨hne, ?_⟩
+          dsimp only
+          exact Nat.lt_of_le_of_lt (Nat.min_le_right _ _) (by omega)
+        · exact hc col (List.mem_of_mem_drop hr)
+      · intro _
+        have hfocus := hi (by intro hz; simp [hz] at he)
+        dsimp only
+        simp only [List.length_append, List.length_singleton, List.length_take, List.length_drop]
+        omega
+
+
+def openAdjacent (st : StripState) (p : PaneId) (w : WidthSpec) : StripState :=
+  let i := st.columns.findIdx fun c => c.panes.contains p
+  match st.columns[i]? with
+  | none => insertColumnAfter st p w
+  | some c =>
+    if p ∈ c.panes then
+      let focused := { st with focusedCol := i }
+      updateColumn focused i fun col =>
+        if p ∈ col.panes then { col with activePane := col.panes.idxOf p } else col
+    else insertColumnAfter st p w
+
+theorem openAdjacent_wf (st : StripState) (p : PaneId) (w : WidthSpec) (h : st.Wf) :
+    (openAdjacent st p w).Wf := by
+  unfold openAdjacent
+  dsimp only
+  cases he : st.columns[st.columns.findIdx (fun c => c.panes.contains p)]? with
+  | none => exact insertColumnAfter_wf st p w h
+  | some c =>
+    simp only
+    split
+    · apply updateColumn_wf
+      · intro col hc
+        split
+        · rename_i hp
+          exact ⟨hc.1, List.idxOf_lt_length_of_mem hp⟩
+        · exact hc
+      · refine ⟨h.1, h.2.1, ?_⟩
+        intro _
+        exact (List.getElem?_eq_some_iff.mp he).1
+    · exact insertColumnAfter_wf st p w h
+
+inductive StripCommand where
+  | insertColumnAfter (p : PaneId) (w : WidthSpec)
+  | closePane (p : PaneId)
+  | focusStep (d : Int)
+  | focusColumn (i : Nat)
+  | focusPaneStep (d : Int)
+  | swapColumns (right : Bool)
+  | cycleWidthPreset
+  | toggleMaximize
+  | consumeRightIntoFocused
+  | expelActiveFromFocused
+  | setCenterMode (m : CenterMode)
+  | toggleOverview (z : Nat)
+  | setCameraX (x : Nat)
+  | openAdjacent (p : PaneId) (w : WidthSpec)
+  deriving DecidableEq, Repr
+
+def step (st : StripState) (cmd : StripCommand) (vw : Nat) : StripState :=
+  match cmd with
+  | .insertColumnAfter p w => recenter (insertColumnAfter st p w) vw
+  | .closePane p => recenter (closePane st p) vw
+  | .focusStep d => recenter (focusStep st d) vw
+  | .focusColumn i => recenter (focusColumn st i) vw
+  | .focusPaneStep d => recenter (focusPaneStep st d) vw
+  | .swapColumns right => recenter (swapColumns st right) vw
+  | .cycleWidthPreset => recenter (cycleWidthPreset st) vw
+  | .toggleMaximize => recenter (toggleMaximize st) vw
+  | .consumeRightIntoFocused => recenter (consumeRightIntoFocused st) vw
+  | .expelActiveFromFocused => recenter (expelActiveFromFocused st) vw
+  | .setCenterMode m => recenter (setCenterMode st m) vw
+  | .toggleOverview z => toggleOverview st z
+  | .setCameraX x => setCameraX st x vw
+  | .openAdjacent p w => recenter (openAdjacent st p w) vw
+
+theorem step_wf (st : StripState) (cmd : StripCommand) (vw : Nat) (h : st.Wf) :
+    (step st cmd vw).Wf := by
+  cases cmd <;> simp only [step]
+  all_goals first
+    | exact recenter_wf _ _ (insertColumnAfter_wf _ _ _ h)
+    | exact recenter_wf _ _ (closePane_wf _ _ h)
+    | exact recenter_wf _ _ (focusStep_wf _ _ h)
+    | exact recenter_wf _ _ (focusColumn_wf _ _ h)
+    | exact recenter_wf _ _ (focusPaneStep_wf _ _ h)
+    | exact recenter_wf _ _ (swapColumns_wf _ _ h)
+    | exact recenter_wf _ _ (cycleWidthPreset_wf _ h)
+    | exact recenter_wf _ _ (toggleMaximize_wf _ h)
+    | exact recenter_wf _ _ (consumeRightIntoFocused_wf _ h)
+    | exact recenter_wf _ _ (expelActiveFromFocused_wf _ h)
+    | exact recenter_wf _ _ (setCenterMode_wf _ _ h)
+    | exact toggleOverview_wf _ _ h
+    | exact setCameraX_wf _ _ _ h
+    | exact recenter_wf _ _ (openAdjacent_wf _ _ _ h)
+
+theorem recenter_visible (st : StripState) (vw : Nat)
+    (hne : st.columns ≠ [])
+    (hfit : colRight st.columns vw st.minColW st.gap st.focusedCol -
+      colLeft st.columns vw st.minColW st.gap st.focusedCol ≤ vw) :
+    (recenter st vw).cameraX ≤ colLeft st.columns vw st.minColW st.gap st.focusedCol ∧
+    colRight st.columns vw st.minColW st.gap st.focusedCol ≤ (recenter st vw).cameraX + vw := by
+  have hle : colLeft st.columns vw st.minColW st.gap st.focusedCol ≤
+      colRight st.columns vw st.minColW st.gap st.focusedCol := by
+    unfold colRight
+    cases st.columns[st.focusedCol]? <;> simp <;> omega
+  unfold recenter
+  have hempty : st.columns.isEmpty = false := by
+    cases hs : st.columns with
+    | nil => exact False.elim (hne hs)
+    | cons _ _ => rfl
+  simp only [hempty, Bool.false_eq_true, ↓reduceIte]
+  cases st.centerMode with
+  | never => exact targetCameraX_never_visible _ _ _ _ hle hfit
+  | always => exact targetCameraX_always_visible _ _ _ _ hle hfit
+  | onOverflow => exact targetCameraX_onOverflow_visible _ _ _ _ hle hfit
+
+@[simp] theorem recenter_columns (st : StripState) (vw : Nat) :
+    (recenter st vw).columns = st.columns := by
+  unfold recenter
+  split <;> rfl
+
+@[simp] theorem recenter_focus (st : StripState) (vw : Nat) :
+    (recenter st vw).focusedCol = st.focusedCol := by
+  unfold recenter
+  split <;> rfl
+
+@[simp] theorem recenter_min (st : StripState) (vw : Nat) :
+    (recenter st vw).minColW = st.minColW := by
+  unfold recenter
+  split <;> rfl
+
+@[simp] theorem recenter_gap (st : StripState) (vw : Nat) :
+    (recenter st vw).gap = st.gap := by
+  unfold recenter
+  split <;> rfl
+
+theorem step_focused_visible (st : StripState) (cmd : StripCommand) (vw : Nat)
+    (hcmd : (∀ z, cmd ≠ .toggleOverview z) ∧ (∀ x, cmd ≠ .setCameraX x))
+    (hne : (step st cmd vw).columns ≠ [])
+    (hfit : colRight (step st cmd vw).columns vw (step st cmd vw).minColW
+      (step st cmd vw).gap (step st cmd vw).focusedCol -
+      colLeft (step st cmd vw).columns vw (step st cmd vw).minColW
+      (step st cmd vw).gap (step st cmd vw).focusedCol ≤ vw) :
+    (step st cmd vw).cameraX ≤ colLeft (step st cmd vw).columns vw (step st cmd vw).minColW
+      (step st cmd vw).gap (step st cmd vw).focusedCol ∧
+    colRight (step st cmd vw).columns vw (step st cmd vw).minColW
+      (step st cmd vw).gap (step st cmd vw).focusedCol ≤ (step st cmd vw).cameraX + vw := by
+  cases cmd <;> simp only [step, recenter_columns, recenter_focus, recenter_min, recenter_gap] at *
+  all_goals first
+    | exact recenter_visible _ _ hne hfit
+    | exact False.elim (hcmd.1 _ rfl)
+    | exact False.elim (hcmd.2 _ rfl)
 
 end Emaki.CarouselStrip

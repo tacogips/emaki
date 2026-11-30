@@ -405,6 +405,128 @@ def runLasso (line : String) : String :=
     " ".intercalate (([hits.length, ids.length] ++ ids ++ [expanded.1, expanded.2]).map toString)
   | _ => ""
 
+/-- Input: `x0 y0 x1 y1 w h`; output: `px0 py0 px1 py1`. -/
+def runPageview (line : String) : String :=
+  match (line.splitOn " ").mapM String.toNat? with
+  | some [x0, y0, x1, y1, w, h] =>
+    let rect : PageView.NormRect := { x0, y0, x1, y1 }
+    let p := rect.toPx w h
+    s!"{p.x0} {p.y0} {p.x1} {p.y1}"
+  | _ => ""
+
+/-! Strip grammar: `vw gap minW cm ncols <col>* focused cam mt zoom ncmds <cmd>*`.
+`cm` is never/always/onOverflow = 0/1/2; `mt` is normal/overview = 0/1.
+Each column is `np pane... active wt a b mx`; wt=0 is proportion a/b,
+wt=1 is fixed a (b ignored), and mx is 0/1. Each command is `op x y z w`:
+0 insert pane x, width (y,z,w); 1 close x; 2 focusStep (x-y);
+3 focusColumn x; 4 focusPaneStep (x-y); 5 swap (x≠0); 6 cycle width;
+7 toggle maximize; 8 consume; 9 expel; 10 set center mode x;
+11 toggle overview zoom x; 12 set camera x; 13 open pane x, width (y,z,w).
+Unused tokens are zero; unknown opcodes leave the state unchanged.
+Each resulting dump is `F C CM MT Z N <col>* V K <visible-index>*`, joined by ` ; `;
+Z is 0 in normal mode, and visibility uses [C,C+vw). Malformed records produce
+an empty line. All numeric tokens are naturals. -/
+open CarouselStrip
+
+def stripWidthSpec (tag a b : Nat) : WidthSpec :=
+  if tag = 1 then .fixed a else .proportion a b
+
+def stripCenter (n : Nat) : CenterMode :=
+  match n with | 1 => .always | 2 => .onOverflow | _ => .never
+
+def readStripColumns : Nat → List Nat → Option (List Column × List Nat)
+  | 0, xs => some ([], xs)
+  | n + 1, np :: xs => do
+    if xs.length < np then none else
+      let panes := xs.take np
+      match xs.drop np with
+      | active :: wt :: a :: b :: mx :: rest => do
+        let (cols, remaining) ← readStripColumns n rest
+        let col : Column := { panes, activePane := active, width := stripWidthSpec wt a b,
+                              maximized := mx != 0 }
+        some (col :: cols, remaining)
+      | _ => none
+  | _, _ => none
+
+structure StripOp where
+  op : Nat
+  x : Nat
+  y : Nat
+  z : Nat
+  w : Nat
+
+def readStripOps : Nat → List Nat → Option (List StripOp)
+  | 0, [] => some []
+  | n + 1, op :: x :: y :: z :: w :: rest => do
+    let ops ← readStripOps n rest
+    some ({ op, x, y, z, w } :: ops)
+  | _, _ => none
+
+def applyStripOp (st : StripState) (vw : Nat) (o : StripOp) : StripState :=
+  let width := stripWidthSpec o.y o.z o.w
+  let cmd : Option StripCommand := match o.op with
+    | 0 => some (.insertColumnAfter o.x width)
+    | 1 => some (.closePane o.x)
+    | 2 => some (.focusStep (Int.ofNat o.x - Int.ofNat o.y))
+    | 3 => some (.focusColumn o.x)
+    | 4 => some (.focusPaneStep (Int.ofNat o.x - Int.ofNat o.y))
+    | 5 => some (.swapColumns (o.x != 0))
+    | 6 => some .cycleWidthPreset
+    | 7 => some .toggleMaximize
+    | 8 => some .consumeRightIntoFocused
+    | 9 => some .expelActiveFromFocused
+    | 10 => some (.setCenterMode (stripCenter o.x))
+    | 11 => some (.toggleOverview o.x)
+    | 12 => some (.setCameraX o.x)
+    | 13 => some (.openAdjacent o.x width)
+    | _ => none
+  match cmd with | none => st | some c => CarouselStrip.step st c vw
+
+def dumpStripColumn (c : Column) : List Nat :=
+  let width := match c.width with
+    | .proportion a b => [0, a, b]
+    | .fixed a => [1, a, 0]
+  [c.panes.length] ++ c.panes ++ [c.activePane] ++ width ++ [if c.maximized then 1 else 0]
+
+def dumpStrip (st : StripState) (vw : Nat) : String :=
+  let cm := match st.centerMode with | .never => 0 | .always => 1 | .onOverflow => 2
+  let (mt, z) := match st.mode with | .normal => (0, 0) | .overview z => (1, z)
+  let visible := visibleColumns st.columns vw st.minColW st.gap st.cameraX (st.cameraX + vw)
+  let values := [st.focusedCol, st.cameraX, cm, mt, z, st.columns.length] ++
+    st.columns.flatMap dumpStripColumn
+  " ".intercalate (values.map toString) ++ " V " ++
+    " ".intercalate ((visible.length :: visible).map toString)
+
+def stripCase (xs : List Nat) : Option String := do
+  match xs with
+  | vw :: gap :: minW :: cm :: ncols :: rest => do
+    let (cols, rest) ← readStripColumns ncols rest
+    match rest with
+    | focused :: cam :: mt :: zoom :: ncmds :: rest => do
+      let ops ← readStripOps ncmds rest
+      let mode := if mt = 1 then StripMode.overview zoom else StripMode.normal
+      let initial : StripState :=
+        { columns := cols, focusedCol := focused, cameraX := cam, gap := gap,
+          minColW := minW, centerMode := stripCenter cm, mode := mode }
+      let result := ops.foldl (fun (acc : StripState × List String) op =>
+        let next := applyStripOp acc.1 vw op
+        (next, dumpStrip next vw :: acc.2)) (initial, [])
+      some (" ; ".intercalate result.2.reverse)
+    | _ => none
+  | _ => none
+
+def runStrip (line : String) : String :=
+  match (line.splitOn " ").mapM String.toNat? with
+  | none => ""
+  | some xs => (stripCase xs).getD ""
+
+/-- Unlike the legacy families, these grammars emit a result even for a blank line. -/
+partial def runProjectionLines (f : String → String) (stdin stdout : IO.FS.Stream) : IO Unit := do
+  let line ← stdin.getLine
+  if line.isEmpty then return
+  stdout.putStrLn (f line.trimAscii.toString)
+  runProjectionLines f stdin stdout
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["gen", dir] => gen dir; return 0
@@ -418,6 +540,8 @@ def main (args : List String) : IO UInt32 := do
   | ["decor"] => runLines runDecor (← IO.getStdin) (← IO.getStdout); return 0
   | ["hop"] => runLines runHop (← IO.getStdin) (← IO.getStdout); return 0
   | ["stream"] => runLines runStream (← IO.getStdin) (← IO.getStdout); return 0
+  | ["strip"] => runProjectionLines runStrip (← IO.getStdin) (← IO.getStdout); return 0
+  | ["pageview"] => runProjectionLines runPageview (← IO.getStdin) (← IO.getStdout); return 0
   | ["lasso"] => runLines runLasso (← IO.getStdin) (← IO.getStdout); return 0
   | ["canvas"] => runLines runCanvas (← IO.getStdin) (← IO.getStdout); return 0
   | ["doc"] => runLines runDoc (← IO.getStdin) (← IO.getStdout); return 0
@@ -426,4 +550,4 @@ def main (args : List String) : IO UInt32 := do
   | ["vim"] => runLines runVim (← IO.getStdin) (← IO.getStdout); return 0
   | ["format"] => runLines runFormat (← IO.getStdin) (← IO.getStdout); return 0
   | ["pad"] => runLines (fun line => toString (Gpu.padToBlock line.toNat!)) (← IO.getStdin) (← IO.getStdout); return 0
-  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire | oracle format | oracle vim | oracle diff | oracle rich | oracle doc | oracle canvas | oracle history | oracle heightmap | oracle decor | oracle hop | oracle stream | oracle lasso"; return 1
+  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire | oracle format | oracle vim | oracle diff | oracle rich | oracle doc | oracle canvas | oracle history | oracle heightmap | oracle decor | oracle hop | oracle stream | oracle lasso | oracle pageview | oracle strip"; return 1

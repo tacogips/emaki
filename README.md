@@ -547,20 +547,33 @@ The Rust workspace is a native Editor & Document View kit built directly on GPUI
 - `LassoOverlay`: wraps any `LassoSurface` and emits the text it selects.
 - `StreamComposer`: a streaming transcript with a composer that emits `Submitted { id, text }`.
 - `FfmpegFrameSource` / `VideoFrameSource`: video frames for media blocks.
+- `CarouselStripView`: a horizontal carousel strip (Niri-style) that hosts different kinds of panes side by side (`StripPaneEntry`, `PaneKind`). It virtualizes panes by visibility tier, moves its camera with a spring, and supports pane stacks, gestures, an Overview mode and default key bindings (`bind_default_keys`). Its state changes go through the pure `emaki_core::strip` reducer (`StripCommand`).
+- `PdfEmbedRenderer` / `markdown_document`: render `PdfPageEmbed` / `PdfBookEmbed` blocks inside `DocumentViewPart` and `RichEditorPart`. Page specifiers are validated, and an invalid or unavailable source shows a fallback.
+
+### PDF and scanned page images
+
+These crates sit beside the kit:
+
+- `emaki-page-core`: a dependency-free page model with normalized coordinates (`NormRect`), text and image layers, lasso and sentence selection, text search and embed specifiers (`PdfEmbedSpec`).
+- `emaki-page-images`: scanned page images (`ImagePageSource`) with a versioned OCR sidecar (version 1).
+- `emaki-pdf-hayro`: a PDF backend on `hayro` 0.9 (`HayroPdfSource`). It renders a thumbnail tier and a HiDPI level-of-detail tier, can cancel rendering, and extracts glyph and image boxes.
+- `emaki-pdf-gpui`: GPUI views `PageCatalogView` (a page grid) and `PageReaderView` (a single-page reader with selection overlay), the embeds `PdfPageEmbed` and `PdfBookEmbed`, and `PageBitmapCache`, a bounded LRU image cache that releases GPU images when it evicts them.
 
 The kit does not depend on `gpui-component`. Third-party references are listed in `THIRD_PARTY_NOTICES.md`. Video playback runs the `ffmpeg` binary at runtime; if `ffmpeg` is missing, video blocks show as unavailable. The WASM/web bridge is deferred.
 
 Run every Rust command through mise (see `AGENTS.md`):
 
 ```sh
-mise run run            # demo: two code editors, document view and rich editor with lasso, canvas, stream composer
+mise run run            # demo: a carousel strip with a code editor, document view, rich editor with lasso, PDF reader and catalog, canvas, stream composer
 mise run verify         # fmt-check, workspace clippy -D warnings, all nextest tests
 mise run formal:verify  # Lean proofs (V1)
-EMAKI_REQUIRE_ORACLE=1 mise run test-verbose  # Lean differential oracle, 12 families (V3)
+EMAKI_REQUIRE_ORACLE=1 mise run test-verbose  # Lean differential oracle, 14 families including strip and pageview (V3)
 mise run build          # link the demo binary (V4)
 ```
 
-The design is in `design-docs/specs/design-gpui-port.md`, and the plan is in `impl-plans/active/gpui-port-00-overview.md`.
+If the demo's sample PDF cannot be opened, the demo leaves out the PDF reader and catalog panes and does not report an error.
+
+The designs are in `design-docs/specs/design-gpui-port.md`, `design-docs/specs/design-pdf-viewer.md` and `design-docs/specs/design-carousel-strip.md`. The plans are in `impl-plans/active/gpui-port-00-overview.md`, `impl-plans/active/pdf-viewer-00-overview.md` and `impl-plans/active/carousel-strip-00-overview.md`.
 
 ## License
 

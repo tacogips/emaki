@@ -9,7 +9,7 @@ use gpui::{Context, Entity, StyledImage, Window, div, img, prelude::*, px};
 
 use super::DocumentViewPart;
 use crate::kit::{
-    custom_element::CustomElementRegistry,
+    custom_element::{CustomElementCtx, CustomElementRegistry},
     draw_canvas::DrawCanvasPart,
     media::{VideoBlockView, VideoFrameSource},
 };
@@ -42,7 +42,7 @@ impl Blocks {
         store: &RichStore,
         source: &Arc<dyn VideoFrameSource>,
         customs: &CustomElementRegistry,
-        canvases: &[CanvasDoc],
+        (canvases, document_rev): (&[CanvasDoc], u64),
         window: &mut Window,
         cx: &mut Context<DocumentViewPart>,
     ) -> Vec<(u64, gpui::AnyElement)> {
@@ -92,9 +92,17 @@ impl Blocks {
                         .child(view.clone())
                         .into_any_element()
                 }
-                MediaKind::Custom { kind, payload } => {
-                    customs.render_or_placeholder(kind, payload, window, cx)
-                }
+                MediaKind::Custom { kind, payload } => customs.render_element_or_placeholder(
+                    CustomElementCtx {
+                        host: cx.entity_id(),
+                        document_rev,
+                        element_id: element.id,
+                    },
+                    kind,
+                    payload,
+                    window,
+                    cx,
+                ),
             };
             result.push((element.id, child));
         }

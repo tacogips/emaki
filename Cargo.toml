@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/emaki-core", "crates/emaki-gpui"]
+members = [
+  "crates/emaki-core",
+  "crates/emaki-gpui",
+  "crates/emaki-page-core",
+  "crates/emaki-page-images",
+  "crates/emaki-pdf-hayro",
+  "crates/emaki-pdf-gpui",
+]
 # Plain `cargo check` / `cargo nextest run` stay on the zero-dependency core
 # (sub-second inner loop). GPUI crates are opted in with `--workspace` or `-p`
 # (see `mise run check-all`, `mise run check-gpui`).
@@ -25,8 +32,20 @@ all = { level = "deny", priority = -1 }
 # and switching between `-p emaki-gpui` and `--workspace` never rebuilds GPUI.
 [workspace.dependencies]
 # RenderImage frames for kit::media; same version gpui-pre resolves.
-image = { version = "=0.25.10", default-features = false }
+image = { version = "=0.25.10", default-features = false, features = [
+  "png",
+  "jpeg",
+  "webp",
+] }
+hayro = "=0.9.0"
+hayro-interpret = "=0.9.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
 emaki-core = { path = "crates/emaki-core" }
+emaki-page-core = { path = "crates/emaki-page-core" }
+emaki-page-images = { path = "crates/emaki-page-images" }
+emaki-pdf-hayro = { path = "crates/emaki-pdf-hayro" }
+emaki-pdf-gpui = { path = "crates/emaki-pdf-gpui" }
 # Disable unused Linux/Windows features on macOS.
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
 # Platform bootstrap (`Application::with_platform(gpui_platform::current_platform(false))`).

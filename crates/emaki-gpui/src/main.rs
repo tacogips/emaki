@@ -22,6 +22,7 @@ fn main() {
         .unwrap_or_else(|| "// Welcome to emaki\nfn main() {}\n".to_owned());
     let language = language_for_path(file.as_ref());
     Application::with_platform(gpui_platform::current_platform(false)).run(move |cx| {
+        emaki_gpui::kit::bind_default_keys(cx);
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         cx.open_window(
             WindowOptions {
