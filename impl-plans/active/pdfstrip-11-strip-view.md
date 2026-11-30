@@ -71,3 +71,18 @@ These are the commands above. Record the exit codes and test counts.
 
 ## Progress log
 `impl-plans/progress/pdfstrip-11-strip-view.md`
+
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 1)
+- **Blocker:** wave-007, `implementation-dependency`. The worker read `pdfstrip-10-strip-helpers` as not admitted.
+- **Decision:** there is no scope or path change. `pdfstrip-10-strip-helpers` is an **accepted dependency**. The wave-006 integration review accepted it after test-integrity and adversarial review (comm-026244). Its accepted hashes are recorded in `tmp/pdfstrip-20261130/pdfstrip-10-strip-helpers/hashes-redispatch.txt`:
+  - overview 6ec006d5…
+  - spring 54e84c23…
+  - stack c8718b5f…
+  - tiers 19cdc7f1…
+
+  The wave-007 dispatch item for this plan already lists it in `acceptedPlanIds`, so both `dependsOn` entries are satisfied.
+- **Resume:**
+  - Implement this plan exactly as written above.
+  - Consume the plan 10 helpers read-only, through the `overview`, `spring`, `stack` and `tiers` submodules.
+  - Do not edit those four files. Record any need for changes under `## Needs reconciliation`.
+- **Build output:** cargo/mise build output goes to the gitignored `target/` (or an external `/tmp` `CARGO_TARGET_DIR`). The repo-local CARGO_HOME and sccache are tool caches, not writePaths. This applies to this plan, as it does to every accepted plan.

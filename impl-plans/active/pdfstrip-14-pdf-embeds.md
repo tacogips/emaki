@@ -68,3 +68,47 @@ These are the commands above. Record the exit codes and test counts.
 
 ## Progress log
 `impl-plans/progress/pdfstrip-14-pdf-embeds.md`
+
+## Implementation status
+Partial implementation; blocked on catalog nested scrolling. `PageCatalogView` does not expose directional scroll state, and `catalog_view.rs` is outside this plan's write paths. Reconcile ownership and implement the directional propagation contract before completion and review.
+
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 1)
+- **Blocker:** wave-007, `implementation-dependency`.
+  - `PageCatalogView` keeps its `UniformListScrollHandle` private and has no directional scroll query.
+  - In gpui-pre 0.3.14 the list's scroll listener (`div.rs` `paint_scroll_listener`) never calls `stop_propagation`, so a wheel event inside a catalog book embed also scrolls the host. That violates the design §12.2 nested-scroll rule.
+  - `catalog_view.rs` was outside this plan's write paths.
+- **Decision (ownership):** add `crates/emaki-pdf-gpui/src/catalog_view.rs` to this plan's `writePaths`.
+  - Plan 12 is an accepted predecessor of this plan, and plan 11 (concurrent) never touches the file, so there is a single writer.
+  - `catalog_grid.rs`, `cache.rs`, `reader_view.rs` and `lib.rs` stay out of scope.
+- **Additive contract for `catalog_view.rs`:** existing APIs and behaviour are unchanged.
+  1. Add `pub fn can_scroll(&self, dir: ScrollDir) -> bool` on `PageCatalogView`.
+     - Reuse `crate::reader_view::ScrollDir`; do not add a new enum.
+     - Read `base_handle.offset().y` and `base_handle.max_offset().y` from the scroll handle state. gpui offsets are ≤ 0 while scrolled.
+     - `Up` is `offset_y < 0`. `Down` is `-offset_y < max_offset_y`.
+     - If `max_offset_y <= 0`, both directions return false.
+  2. Add a private pure helper `wheel_consumes(offset_y: f32, max_offset_y: f32, delta_y: f32) -> bool` and use it from `can_scroll`.
+     - `delta_y > 0` means Up and `delta_y < 0` means Down.
+     - `delta_y == 0` returns false.
+  3. Wheel propagation:
+     - Decide from the **pre-event** offset, captured in the Capture phase. A `canvas` paint closure registers `window.on_mouse_event` for `ScrollWheelEvent`. When `phase == DispatchPhase::Capture` and the catalog hitbox is hovered, it stores the decision in an `Rc<Cell<bool>>`.
+     - The root div's `.on_scroll_wheel` (Bubble) calls `cx.stop_propagation()` only when that cell is true.
+     - Change nothing else in scrolling, demand, flush, `set_visible`, lasso or activation.
+  4. In `embed.rs`, add `PdfBookEmbed::can_scroll(&self, dir: ScrollDir, cx: &App) -> bool`, delegating to the inner reader or catalog.
+     - Add no extra wheel listener. Both inner views now consume the event exactly when they can scroll; otherwise it bubbles to the host.
+- **Pitfalls:**
+  - Never stop propagation unconditionally, because that traps the host scroll at the edges.
+  - Never decide from the post-scroll offset, because a stale "can scroll" swallows host scrolling at an edge.
+  - Keep the change additive. Diff it against the accepted plan 12 hash `a623792b…` (from plan 12's `final-hashes.txt`) and record the pre and post hashes under `tmp/pdfstrip-20261130/pdfstrip-14-pdf-embeds/`.
+- **Added tests:** add `#[cfg(test)] mod catalog_scroll_tests` in `catalog_view.rs`, so the `catalog` filter selects it.
+  - `wheel_consumes(0, 500, +40)` → false
+  - `wheel_consumes(0, 500, -40)` → true
+  - `wheel_consumes(-500, 500, -40)` → false
+  - `wheel_consumes(-200, 500, +40)` → true
+  - `wheel_consumes(-100, 0, -40)` → false
+  - `wheel_consumes(-200, 500, 0)` → false
+- **Added acceptance and verification:**
+  - `mise x -- cargo nextest run -p emaki-pdf-gpui catalog` passes, covering the new tests plus the existing plan 05/12 catalog tests.
+  - `mise x -- cargo nextest run -p emaki-pdf-gpui --test spike_residency` passes.
+  - `catalog_view.rs` stays under 1000 lines.
+- **Native observation:** native nested-scroll behaviour is recorded as observed or not observed by plan 15. It is not a CI gate.
+- **Build output:** cargo/mise output goes to the gitignored `target/` or a `/tmp` target, never to the writePaths.
