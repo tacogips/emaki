@@ -5,8 +5,13 @@
 mod blocks;
 mod commands;
 #[cfg(test)]
+mod font_rules;
+#[cfg(test)]
 mod history_tests;
+mod layout_rules;
 mod rich_text_element;
+mod row_map;
+mod stack_rules;
 mod view;
 
 pub use commands::InlineStyle;

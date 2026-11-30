@@ -230,28 +230,49 @@ impl RichEditorPart {
         if !self.surface.is_current(snapshot.revision, &live) {
             return None;
         }
+        for (id, rect) in &snapshot.media {
+            if x >= rect.x as f32
+                && x < (rect.x + rect.w) as f32
+                && y >= rect.y as f32
+                && y < (rect.y + rect.h) as f32
+                && let Some(element) = self
+                    .commands
+                    .store
+                    .elements()
+                    .iter()
+                    .find(|element| element.id == *id)
+            {
+                return Some(element.pos);
+            }
+        }
         let text = self.commands.engine.doc().as_str();
         let mut best: Option<(f32, usize)> = None;
         for row in &snapshot.rows {
             let start = row.byte_range.start.min(text.len());
             let end = row.byte_range.end.min(text.len());
-            for byte in text
+            let stops: Vec<_> = text
                 .get(start..end)?
                 .char_indices()
                 .map(|(i, _)| start + i)
                 .chain(std::iter::once(end))
-            {
-                if let Some(rect) = self.surface.ime_bounds(&live, byte..byte) {
-                    let dx = (x - rect.x as f32).abs();
-                    let dy = if y < rect.y as f32 {
-                        rect.y as f32 - y
-                    } else {
-                        (y - (rect.y + rect.h) as f32).max(0.0)
-                    };
-                    let distance = dy * 1000.0 + dx;
-                    if best.is_none_or(|(d, _)| distance < d) {
-                        best = Some((distance, byte));
-                    }
+                .filter_map(|byte| {
+                    self.surface
+                        .ime_bounds(&live, byte..byte)
+                        .map(|rect| (byte, rect.x as f32))
+                })
+                .collect();
+            if !stops.is_empty() {
+                let map = super::row_map::justify_row(&stops, &[], 0.0, 0.0, false);
+                let byte = map.byte_for_x(x);
+                let dx = (x - map.x_for_byte(byte)).abs();
+                let dy = if y < row.rect.y as f32 {
+                    row.rect.y as f32 - y
+                } else {
+                    (y - (row.rect.y + row.rect.h) as f32).max(0.0)
+                };
+                let distance = dy * 1000.0 + dx;
+                if best.is_none_or(|(d, _)| distance < d) {
+                    best = Some((distance, byte));
                 }
             }
         }

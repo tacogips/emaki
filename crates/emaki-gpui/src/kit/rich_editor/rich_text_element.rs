@@ -3,6 +3,9 @@
 //! split is informed by Zed `crates/editor/src/element.rs`, and wrap mapping by
 //! gpui-base 0.11.0 `input/editor/display_map`. No code is adapted from them.
 
+use super::layout_rules::{Segment, segment_paragraph};
+use super::row_map::justify_row;
+use super::stack_rules::ParagraphStack;
 use crate::kit::text_element::TextHost;
 use emaki_core::rich::{BlockAlign, RichSpan, RichStore};
 
@@ -49,6 +52,7 @@ struct PaintedLine {
 
 pub struct TextPrepaint {
     lines: Vec<PaintedLine>,
+    justified: Vec<(ShapedLine, Point<Pixels>)>,
     backgrounds: Vec<PaintQuad>,
     foregrounds: Vec<PaintQuad>,
     line_height: Pixels,
@@ -405,6 +409,7 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
         let mut raw_media = Vec::new();
         let mut ime_rows = Vec::new();
         let mut lines = Vec::new();
+        let mut justified = Vec::new();
         let mut backgrounds = Vec::new();
         let mut foregrounds = Vec::new();
         let mut gutter_lines = Vec::new();
@@ -424,267 +429,409 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
         let mut extra_height = 0.0;
         for (offset, line_tokens) in tokens.iter().enumerate() {
             let line_ix = first + offset;
-            let text = engine.doc().line_text(line_ix);
-            let line_start = engine.doc().line_range(line_ix).from;
-            let expanded = ExpandedTabs::new(text);
-            let line_style = line_formats
-                .iter()
-                .find(|format| format.line == line_ix)
-                .map(|format| &format.style);
-            let runs = colored_runs(
-                &expanded,
-                line_tokens,
-                engine.palette(),
-                &style,
-                line_start,
-                line_style,
-                (&marks, store.spans()),
+            let line_range = engine.doc().line_range(line_ix);
+            let paragraph_y = engine.heightmap().line_top(line_ix) - scroll + extra_height;
+            let positions: Vec<_> = store.elements().iter().map(|e| (e.id, e.pos)).collect();
+            let mut segments = segment_paragraph(
+                engine.doc().as_str(),
+                line_range.from..line_range.to,
+                &positions,
             );
-            let Ok(shaped) = window.text_system().shape_text(
-                SharedString::from(expanded.text.clone()),
-                font_size,
-                &runs,
-                wrap.then_some(px(width.max(1.))),
-                None,
-            ) else {
-                continue;
-            };
-            let Some(layout) = shaped.into_iter().next() else {
-                continue;
-            };
-            let y = engine.heightmap().line_top(line_ix) - scroll + extra_height;
-            let natural_width = f32::from(layout.size(line_height).width).min(width);
-            let offset = alignment_offset(store.block(line_ix).align, width, natural_width);
-            let origin = point(
-                bounds.left() + px(gutter_width + offset),
-                bounds.top() + px(y),
-            );
-            if let Some(bg) = line_style.and_then(|s| s.background) {
-                backgrounds.push(fill(
-                    Bounds::new(origin, size(px(width), layout.size(line_height).height)),
-                    color(bg),
-                ));
+            if segments.is_empty() {
+                segments.push(Segment::Text(line_range.from..line_range.to));
             }
-            if gutter {
-                let label = (line_ix + 1).to_string();
-                let run = TextRun {
-                    len: label.len(),
-                    font: style.font(),
-                    color: color(engine.palette().gutter),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
+            let mut stack = ParagraphStack::new(paragraph_y);
+            let mut row_index = 0u32;
+            for segment in segments {
+                let line_start = match segment {
+                    Segment::Text(ref range) => range.start,
+                    Segment::Block {
+                        element_id,
+                        ref marker,
+                    } => {
+                        let Some(element) = store.elements().iter().find(|e| e.id == element_id)
+                        else {
+                            continue;
+                        };
+                        let rect = stack.push_block(
+                            gutter_width as i32,
+                            width as i32,
+                            element.metrics.height,
+                        );
+                        if let Some(clipped) = clipped_media(rect, viewport) {
+                            media.push((element.id, clipped));
+                            raw_media.push((element.id, rect));
+                        }
+                        rows.push(VisualRow {
+                            line: line_ix,
+                            wrap_index: row_index,
+                            byte_range: marker.clone(),
+                            rect,
+                            runs: vec![],
+                        });
+                        ime_rows.push(ImeRow {
+                            rect,
+                            stops: vec![(marker.start, rect.x), (marker.end, rect.x + rect.w)],
+                            glyphs: vec![ImeGlyph {
+                                bytes: marker.clone(),
+                                x0: rect.x,
+                                x1: rect.x + rect.w,
+                            }],
+                        });
+                        if selection_range.start < marker.end && marker.start < selection_range.end
+                        {
+                            backgrounds.push(fill(
+                                Bounds::new(
+                                    point(
+                                        bounds.left() + px(rect.x as f32),
+                                        bounds.top() + px(rect.y as f32),
+                                    ),
+                                    size(px(rect.w as f32), px(rect.h as f32)),
+                                ),
+                                color(engine.palette().selection),
+                            ));
+                        }
+                        if selection.is_empty() && selection.head == marker.start {
+                            foregrounds.push(fill(
+                                Bounds::new(
+                                    point(
+                                        bounds.left() + px(rect.x as f32),
+                                        bounds.top() + px(rect.y as f32),
+                                    ),
+                                    size(px(2.0), px(rect.h as f32)),
+                                ),
+                                color(engine.palette().cursor),
+                            ));
+                        }
+                        row_index += 1;
+                        continue;
+                    }
                 };
-                let shaped = window
-                    .text_system()
-                    .shape_line(label.into(), font_size, &[run], None);
-                let x = (gutter_width - f32::from(shaped.width()) - 5.).max(0.);
-                gutter_lines.push((shaped, point(bounds.left() + px(x), bounds.top() + px(y))));
-            }
-            let mut breaks = vec![0];
-            for boundary in layout.wrap_boundaries() {
-                let glyph = &layout.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
-                breaks.push(glyph.index);
-            }
-            breaks.push(expanded.text.len());
-            let shaped_line = &layout.unwrapped_layout;
-            let boundaries: Vec<usize> = line_tokens
-                .iter()
-                .flat_map(|t| [line_start + t.from, line_start + t.to])
-                .collect();
-            for (wrap_ix, pair) in breaks.windows(2).enumerate() {
-                let local = expanded.source(pair[0])..expanded.source(pair[1]);
-                let abs = line_start + local.start..line_start + local.end;
-                let baseline_x = shaped_line.x_for_index(pair[0]);
-                let row_y = y + wrap_ix as f32 * f32::from(line_height);
-                let mut geom = Vec::new();
-                for bytes in split_runs(&text[local.clone()], line_start + local.start, &boundaries)
-                {
-                    let x0 = shaped_line.x_for_index(expanded.display(bytes.start - line_start))
-                        - baseline_x;
-                    let x1 = shaped_line.x_for_index(expanded.display(bytes.end - line_start))
-                        - baseline_x;
-                    geom.push(GeomRun {
-                        composing: composition
-                            .as_ref()
-                            .is_some_and(|c| c.start < bytes.end && bytes.start < c.end),
-                        byte_range: bytes,
-                        rect: IRect {
-                            x: (gutter_width + offset) as i32 + integer(x0),
-                            y: row_y.floor() as i32,
-                            w: integer(x1 - x0).max(1),
-                            h: integer(line_height).max(1),
-                        },
-                    });
+                let Segment::Text(range) = segment else {
+                    unreachable!()
+                };
+                let Some(text) = engine.doc().as_str().get(range.clone()) else {
+                    continue;
+                };
+                let segment_offset = range.start - line_range.from;
+                let segment_tokens: Vec<_> = line_tokens
+                    .iter()
+                    .filter_map(|token| {
+                        let from = token.from.max(segment_offset);
+                        let to = token.to.min(segment_offset + text.len());
+                        (from < to).then(|| LineToken {
+                            from: from - segment_offset,
+                            to: to - segment_offset,
+                            tag: token.tag,
+                        })
+                    })
+                    .collect();
+                let line_tokens = &segment_tokens;
+                let expanded = ExpandedTabs::new(text);
+                let line_style = line_formats
+                    .iter()
+                    .find(|format| format.line == line_ix)
+                    .map(|format| &format.style);
+                let runs = colored_runs(
+                    &expanded,
+                    line_tokens,
+                    engine.palette(),
+                    &style,
+                    line_start,
+                    line_style,
+                    (&marks, store.spans()),
+                );
+                let Ok(shaped) = window.text_system().shape_text(
+                    SharedString::from(expanded.text.clone()),
+                    font_size,
+                    &runs,
+                    wrap.then_some(px(width.max(1.))),
+                    None,
+                ) else {
+                    continue;
+                };
+                let Some(layout) = shaped.into_iter().next() else {
+                    continue;
+                };
+                let y = stack.y();
+                let natural_width = f32::from(layout.size(line_height).width).min(width);
+                let offset = alignment_offset(store.block(line_ix).align, width, natural_width);
+                let origin = point(
+                    bounds.left() + px(gutter_width + offset),
+                    bounds.top() + px(y),
+                );
+                if let Some(bg) = line_style.and_then(|s| s.background) {
+                    backgrounds.push(fill(
+                        Bounds::new(origin, size(px(width), layout.size(line_height).height)),
+                        color(bg),
+                    ));
                 }
-                let row_rect = IRect {
-                    x: (gutter_width + offset) as i32,
-                    y: row_y.floor() as i32,
-                    w: width as i32,
-                    h: integer(line_height).max(1),
-                };
-                let mut stops = Vec::new();
-                let mut glyphs = Vec::new();
-                for pair_offsets in expanded.boundaries.windows(2) {
-                    let (source_start, display_start) = pair_offsets[0];
-                    let (source_end, display_end) = pair_offsets[1];
-                    if display_start >= pair[0]
-                        && (display_start < pair[1]
-                            || (wrap_ix + 2 == breaks.len() && display_start == pair[1]))
+                if gutter && row_index == 0 {
+                    let label = (line_ix + 1).to_string();
+                    let run = TextRun {
+                        len: label.len(),
+                        font: style.font(),
+                        color: color(engine.palette().gutter),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped =
+                        window
+                            .text_system()
+                            .shape_line(label.into(), font_size, &[run], None);
+                    let x = (gutter_width - f32::from(shaped.width()) - 5.).max(0.);
+                    gutter_lines.push((shaped, point(bounds.left() + px(x), bounds.top() + px(y))));
+                }
+                let mut breaks = vec![0];
+                for boundary in layout.wrap_boundaries() {
+                    let glyph = &layout.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
+                    breaks.push(glyph.index);
+                }
+                breaks.push(expanded.text.len());
+                let shaped_line = &layout.unwrapped_layout;
+                let paint_line = window.text_system().shape_line(
+                    SharedString::from(expanded.text.clone()),
+                    font_size,
+                    &runs,
+                    None,
+                );
+                let mut paint_cursor = paint_line.cursor();
+                let is_justify = store.block(line_ix).align == BlockAlign::Justify;
+                let boundaries: Vec<usize> = line_tokens
+                    .iter()
+                    .flat_map(|t| [line_start + t.from, line_start + t.to])
+                    .collect();
+                for (wrap_ix, pair) in breaks.windows(2).enumerate() {
+                    let local = expanded.source(pair[0])..expanded.source(pair[1]);
+                    let abs = line_start + local.start..line_start + local.end;
+                    let baseline_x = shaped_line.x_for_index(pair[0]);
+                    let row_y = y + wrap_ix as f32 * f32::from(line_height);
+                    let natural_stops: Vec<_> = expanded
+                        .text
+                        .char_indices()
+                        .map(|(i, _)| i)
+                        .chain(std::iter::once(expanded.text.len()))
+                        .filter(|i| pair[0] <= *i && *i <= pair[1])
+                        .map(|i| (i, f32::from(shaped_line.x_for_index(i) - baseline_x)))
+                        .collect();
+                    let row_text = expanded.text.get(pair[0]..pair[1]).unwrap_or("");
+                    let mut gaps = Vec::new();
+                    let mut in_word = false;
+                    let mut gap = None;
+                    for (index, ch) in row_text.char_indices() {
+                        if ch.is_whitespace() {
+                            if in_word {
+                                gap = Some(pair[0] + index);
+                            }
+                        } else {
+                            if let Some(gap) = gap.take() {
+                                gaps.push(gap);
+                            }
+                            in_word = true;
+                        }
+                    }
+                    let row_width = f32::from(shaped_line.x_for_index(pair[1]) - baseline_x);
+                    let xmap = justify_row(
+                        &natural_stops,
+                        &gaps,
+                        row_width,
+                        width,
+                        is_justify && wrap_ix + 2 < breaks.len(),
+                    );
+                    let mapped = |byte| px(xmap.x_for_byte(byte));
+                    if is_justify {
+                        let mut piece_start = pair[0];
+                        for end in gaps
+                            .iter()
+                            .map(|gap| {
+                                gap + expanded.text[*gap..]
+                                    .chars()
+                                    .next()
+                                    .map_or(0, char::len_utf8)
+                            })
+                            .chain(std::iter::once(pair[1]))
+                        {
+                            let piece = paint_cursor.take_until(end);
+                            justified.push((
+                                piece,
+                                point(origin.x + mapped(piece_start), bounds.top() + px(row_y)),
+                            ));
+                            piece_start = end;
+                        }
+                    }
+                    let mut geom = Vec::new();
+                    for bytes in
+                        split_runs(&text[local.clone()], line_start + local.start, &boundaries)
                     {
-                        let x = shaped_line.x_for_index(display_start) - baseline_x;
+                        let x0 = mapped(expanded.display(bytes.start - line_start));
+                        let x1 = mapped(expanded.display(bytes.end - line_start));
+                        geom.push(GeomRun {
+                            composing: composition
+                                .as_ref()
+                                .is_some_and(|c| c.start < bytes.end && bytes.start < c.end),
+                            byte_range: bytes,
+                            rect: IRect {
+                                x: (gutter_width + offset) as i32 + integer(x0),
+                                y: row_y.floor() as i32,
+                                w: integer(x1 - x0).max(1),
+                                h: integer(line_height).max(1),
+                            },
+                        });
+                    }
+                    let row_rect = IRect {
+                        x: (gutter_width + offset) as i32,
+                        y: row_y.floor() as i32,
+                        w: width as i32,
+                        h: integer(line_height).max(1),
+                    };
+                    let mut stops = Vec::new();
+                    let mut glyphs = Vec::new();
+                    for pair_offsets in expanded.boundaries.windows(2) {
+                        let (source_start, display_start) = pair_offsets[0];
+                        let (source_end, display_end) = pair_offsets[1];
+                        if display_start >= pair[0]
+                            && (display_start < pair[1]
+                                || (wrap_ix + 2 == breaks.len() && display_start == pair[1]))
+                        {
+                            let x = mapped(display_start);
+                            stops.push((
+                                line_start + source_start,
+                                (gutter_width + offset) as i32 + integer(x),
+                            ));
+                        }
+                        let start = display_start.max(pair[0]);
+                        let end = display_end.min(pair[1]);
+                        if start < end {
+                            let x0 = mapped(start);
+                            let x1 = mapped(end);
+                            glyphs.push(ImeGlyph {
+                                bytes: line_start + source_start..line_start + source_end,
+                                x0: (gutter_width + offset) as i32 + integer(x0),
+                                x1: (gutter_width + offset) as i32 + integer(x1),
+                            });
+                        }
+                    }
+                    if wrap_ix + 2 == breaks.len() {
+                        let x = mapped(pair[1]);
                         stops.push((
-                            line_start + source_start,
+                            line_start + text.len(),
                             (gutter_width + offset) as i32 + integer(x),
                         ));
                     }
-                    let start = display_start.max(pair[0]);
-                    let end = display_end.min(pair[1]);
-                    if start < end {
-                        let x0 = shaped_line.x_for_index(start) - baseline_x;
-                        let x1 = shaped_line.x_for_index(end) - baseline_x;
-                        glyphs.push(ImeGlyph {
-                            bytes: line_start + source_start..line_start + source_end,
-                            x0: (gutter_width + offset) as i32 + integer(x0),
-                            x1: (gutter_width + offset) as i32 + integer(x1),
-                        });
-                    }
-                }
-                if wrap_ix + 2 == breaks.len() {
-                    let x = shaped_line.x_for_index(pair[1]) - baseline_x;
-                    stops.push((
-                        line_start + text.len(),
-                        (gutter_width + offset) as i32 + integer(x),
-                    ));
-                }
-                ime_rows.push(ImeRow {
-                    rect: row_rect,
-                    stops,
-                    glyphs,
-                });
-                for span in store.spans() {
-                    if let (Some(bg), Some(range)) = (
-                        span.highlight,
-                        display_range_for_row(
-                            &expanded,
-                            line_start,
-                            &(span.from..span.to),
-                            &(pair[0]..pair[1]),
-                        ),
-                    ) {
-                        let x0 = shaped_line.x_for_index(range.start) - baseline_x;
-                        let x1 = shaped_line.x_for_index(range.end) - baseline_x;
-                        backgrounds.push(fill(
-                            Bounds::new(
-                                point(origin.x + x0, bounds.top() + px(row_y)),
-                                size(x1 - x0, line_height),
+                    ime_rows.push(ImeRow {
+                        rect: row_rect,
+                        stops,
+                        glyphs,
+                    });
+                    for span in store.spans() {
+                        if let (Some(bg), Some(range)) = (
+                            span.highlight,
+                            display_range_for_row(
+                                &expanded,
+                                line_start,
+                                &(span.from..span.to),
+                                &(pair[0]..pair[1]),
                             ),
-                            color(bg),
-                        ));
-                    }
-                }
-                for mark in engine.decor().all_marks() {
-                    if let (Some(bg), Some(range)) = (
-                        mark.style.background,
-                        display_range_for_row(
-                            &expanded,
-                            line_start,
-                            &(mark.from..mark.to),
-                            &(pair[0]..pair[1]),
-                        ),
-                    ) {
-                        let x0 = shaped_line.x_for_index(range.start) - baseline_x;
-                        let x1 = shaped_line.x_for_index(range.end) - baseline_x;
-                        backgrounds.push(fill(
-                            Bounds::new(
-                                point(origin.x + x0, bounds.top() + px(row_y)),
-                                size(x1 - x0, line_height),
-                            ),
-                            color(bg),
-                        ));
-                    }
-                }
-                if let Some(selected) = display_range_for_row(
-                    &expanded,
-                    line_start,
-                    &selection_range,
-                    &(pair[0]..pair[1]),
-                ) {
-                    let x0 = shaped_line.x_for_index(selected.start) - baseline_x;
-                    let x1 = shaped_line.x_for_index(selected.end) - baseline_x;
-                    backgrounds.push(fill(
-                        Bounds::new(
-                            point(origin.x + x0, bounds.top() + px(row_y)),
-                            size(x1 - x0, line_height),
-                        ),
-                        color(engine.palette().selection),
-                    ));
-                }
-                if let Some(caret) = selection
-                    .is_empty()
-                    .then(|| {
-                        caret_in_row(
-                            &expanded,
-                            line_start,
-                            selection.head,
-                            &(pair[0]..pair[1]),
-                            wrap_ix + 2 == breaks.len(),
-                        )
-                    })
-                    .flatten()
-                {
-                    let x = shaped_line.x_for_index(caret) - baseline_x;
-                    let (w, h, dy) = match engine.cursor_shape() {
-                        CursorShape::Bar => (2.0, f32::from(line_height), 0.0),
-                        CursorShape::Block => {
-                            (f32::from(font_size) * 0.6, f32::from(line_height), 0.0)
+                        ) {
+                            let x0 = mapped(range.start);
+                            let x1 = mapped(range.end);
+                            backgrounds.push(fill(
+                                Bounds::new(
+                                    point(origin.x + x0, bounds.top() + px(row_y)),
+                                    size(x1 - x0, line_height),
+                                ),
+                                color(bg),
+                            ));
                         }
-                        CursorShape::Underline => (
-                            f32::from(font_size) * 0.6,
-                            2.0,
-                            f32::from(line_height) - 2.0,
-                        ),
-                    };
-                    foregrounds.push(fill(
-                        Bounds::new(
-                            point(origin.x + x, bounds.top() + px(row_y + dy)),
-                            size(px(w), px(h)),
-                        ),
-                        color(engine.palette().cursor),
-                    ));
+                    }
+                    for mark in engine.decor().all_marks() {
+                        if let (Some(bg), Some(range)) = (
+                            mark.style.background,
+                            display_range_for_row(
+                                &expanded,
+                                line_start,
+                                &(mark.from..mark.to),
+                                &(pair[0]..pair[1]),
+                            ),
+                        ) {
+                            let x0 = mapped(range.start);
+                            let x1 = mapped(range.end);
+                            backgrounds.push(fill(
+                                Bounds::new(
+                                    point(origin.x + x0, bounds.top() + px(row_y)),
+                                    size(x1 - x0, line_height),
+                                ),
+                                color(bg),
+                            ));
+                        }
+                    }
+                    if let Some(selected) = display_range_for_row(
+                        &expanded,
+                        line_start,
+                        &selection_range,
+                        &(pair[0]..pair[1]),
+                    ) {
+                        let x0 = mapped(selected.start);
+                        let x1 = mapped(selected.end);
+                        backgrounds.push(fill(
+                            Bounds::new(
+                                point(origin.x + x0, bounds.top() + px(row_y)),
+                                size(x1 - x0, line_height),
+                            ),
+                            color(engine.palette().selection),
+                        ));
+                    }
+                    if let Some(caret) = selection
+                        .is_empty()
+                        .then(|| {
+                            caret_in_row(
+                                &expanded,
+                                line_start,
+                                selection.head,
+                                &(pair[0]..pair[1]),
+                                wrap_ix + 2 == breaks.len(),
+                            )
+                        })
+                        .flatten()
+                    {
+                        let x = mapped(caret);
+                        let (w, h, dy) = match engine.cursor_shape() {
+                            CursorShape::Bar => (2.0, f32::from(line_height), 0.0),
+                            CursorShape::Block => {
+                                (f32::from(font_size) * 0.6, f32::from(line_height), 0.0)
+                            }
+                            CursorShape::Underline => (
+                                f32::from(font_size) * 0.6,
+                                2.0,
+                                f32::from(line_height) - 2.0,
+                            ),
+                        };
+                        foregrounds.push(fill(
+                            Bounds::new(
+                                point(origin.x + x, bounds.top() + px(row_y + dy)),
+                                size(px(w), px(h)),
+                            ),
+                            color(engine.palette().cursor),
+                        ));
+                    }
+                    rows.push(VisualRow {
+                        line: line_ix,
+                        wrap_index: row_index + wrap_ix as u32,
+                        byte_range: abs,
+                        rect: row_rect,
+                        runs: geom,
+                    });
                 }
-                rows.push(VisualRow {
-                    line: line_ix,
-                    wrap_index: wrap_ix as u32,
-                    byte_range: abs,
-                    rect: row_rect,
-                    runs: geom,
-                });
-            }
-            let text_height = (breaks.len().saturating_sub(1) as f32) * f32::from(line_height);
-            let line_range = engine.doc().line_range(line_ix);
-            let mut media_height = 0.0;
-            for element in store
-                .elements()
-                .iter()
-                .filter(|e| e.pos >= line_range.from && e.pos < line_range.to)
-            {
-                let rect = IRect {
-                    x: gutter_width as i32,
-                    y: (y + text_height + media_height).floor() as i32,
-                    w: element.metrics.width.min(width).ceil() as i32,
-                    h: element.metrics.height.ceil() as i32,
-                };
-                if let Some(clipped) = clipped_media(rect, viewport) {
-                    media.push((element.id, clipped));
-                    raw_media.push((element.id, rect));
+                let text_rows = breaks.len().saturating_sub(1);
+                stack.push_text(text_rows as f32 * f32::from(line_height));
+                row_index += text_rows as u32;
+                if !is_justify {
+                    lines.push(PaintedLine { layout, origin });
                 }
-                media_height += element.metrics.height;
             }
-            let measured_height = text_height + media_height;
-            extra_height += measured_height - engine.heightmap().text_height(line_ix);
-            heights[line_ix].1 = measured_height;
-            lines.push(PaintedLine { layout, origin });
+            extra_height += stack.height() - engine.heightmap().text_height(line_ix);
+            heights[line_ix].1 = stack.height();
         }
         let inputs = LayoutInputs {
             doc_version: engine.revision(),
@@ -720,6 +867,7 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
         });
         TextPrepaint {
             lines,
+            justified,
             backgrounds,
             foregrounds,
             line_height,
@@ -781,6 +929,16 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                         cx,
                     );
                 }
+                for (line, origin) in &state.justified {
+                    let _ = line.paint(
+                        *origin,
+                        state.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
                 for quad in state.foregrounds.drain(..) {
                     window.paint_quad(quad);
                 }
@@ -790,88 +948,5 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use emaki_core::palette::Palette;
-
-    fn span(from: usize, to: usize) -> RichSpan {
-        RichSpan {
-            from,
-            to,
-            inclusive: false,
-            bold: Some(true),
-            italic: None,
-            underline: Some(true),
-            strike: None,
-            font_size: None,
-            color: None,
-            highlight: None,
-        }
-    }
-    #[test]
-    fn spans_style_utf8_and_tab_boundaries_and_override() {
-        let text = ExpandedTabs::new("猫\tX");
-        let mut off = span(3, 4);
-        off.bold = Some(false);
-        off.underline = Some(false);
-        let spans = [span(0, 4), off];
-        let runs = colored_runs(
-            &text,
-            &[],
-            &Palette::fallback(),
-            &gpui::TextStyle::default(),
-            0,
-            None,
-            (&[], &spans),
-        );
-        assert_eq!(
-            runs.iter().map(|run| run.len).collect::<Vec<_>>(),
-            vec![3, 3, 1]
-        );
-        assert_eq!(runs[0].font.weight, gpui::FontWeight::BOLD);
-        assert!(runs[0].underline.is_some());
-        assert_eq!(runs[1].font.weight, gpui::FontWeight::NORMAL);
-        assert!(runs[1].underline.is_none());
-    }
-    #[test]
-    fn alignment_and_media_clipping() {
-        assert_eq!(alignment_offset(BlockAlign::Center, 100.0, 40.0), 30.0);
-        assert_eq!(alignment_offset(BlockAlign::Right, 100.0, 40.0), 60.0);
-        assert_eq!(alignment_offset(BlockAlign::Right, 10.0, 40.0), 0.0);
-        let viewport = IRect {
-            x: 0,
-            y: 0,
-            w: 100,
-            h: 50,
-        };
-        assert_eq!(
-            clipped_media(
-                IRect {
-                    x: 10,
-                    y: 40,
-                    w: 30,
-                    h: 20
-                },
-                viewport
-            ),
-            Some(IRect {
-                x: 10,
-                y: 40,
-                w: 30,
-                h: 10
-            })
-        );
-        assert_eq!(
-            clipped_media(
-                IRect {
-                    x: 10,
-                    y: 50,
-                    w: 30,
-                    h: 20
-                },
-                viewport
-            ),
-            None
-        );
-    }
-}
+#[path = "rich_text_tests.rs"]
+mod tests;
