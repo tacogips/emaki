@@ -1,0 +1,269 @@
+{
+  "taskId": "strippan-20261130",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "feat/gpui-migration",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "5dbd45eba6ce94232d416e509e0d9299ac44e078",
+  "designDocPaths": [
+    "design-docs/specs/design-carousel-strip.md",
+    "design-docs/user-qa/carousel-strip-drag-pan-qa.md"
+  ],
+  "overviewPlanPaths": [
+    "impl-plans/active/strippan-00-index.md"
+  ],
+  "acceptedPlanPaths": [
+    "impl-plans/active/strippan-00-index.md",
+    "impl-plans/active/strippan-01-config-contract.md",
+    "impl-plans/active/strippan-02-gesture-machine.md",
+    "impl-plans/active/strippan-03-gesture-placement.md",
+    "impl-plans/active/strippan-04-readme.md",
+    "impl-plans/active/strippan-05-view-integration.md"
+  ],
+  "evidenceRoot": "tmp/strippan-20261130",
+  "gitPolicy": "No push. Workers make no commits, branches, worktrees or stashes (strippan-00-index.md protocol item 5). One branch (feat/gpui-migration) and one working directory. Evidence is data only (.log/.txt/.json) under tmp/strippan-20261130/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo. The isolated occlusion fixture (design §7) lives only in a scratch worktree removed with mise run worktree-clean and is never committed.",
+  "waves": [
+    ["strippan-01-config-contract"],
+    ["strippan-02-gesture-machine", "strippan-03-gesture-placement", "strippan-04-readme"],
+    ["strippan-05-view-integration"]
+  ],
+  "serialReconciliation": {
+    "postWaveGates": {
+      "1": ["mise run verify"],
+      "2": ["mise run verify"],
+      "3": ["mise run verify"]
+    },
+    "finalGate": [
+      "mise run formal:verify",
+      "EMAKI_REQUIRE_ORACLE=1 NEXTEST_SUCCESS_OUTPUT=immediate mise run verify",
+      "mise run build",
+      "git diff --exit-code 5dbd45e -- crates/emaki-gpui/src/app.rs proofs crates/emaki-core",
+      "wc -l crates/emaki-gpui/src/kit/carousel_strip.rs crates/emaki-gpui/src/kit/carousel_strip/input.rs crates/emaki-gpui/src/kit/carousel_strip/view.rs crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs crates/emaki-gpui/src/kit/carousel_strip/gesture.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/machine/tests.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/placement/tests.rs"
+    ],
+    "failureRouting": "A post-wave gate failure is routed to the plan that owns the failing file; sibling-owned diagnostics recorded under '## Needs reconciliation' in per-plan progress logs are fixed by the serial reconcile step before the next wave (strippan-00-index.md protocol items 2 and 8). The final gate requires a lean_oracle COMPARED line with mismatches=0 for every registered family including strip, no SKIPPED oracle line, and every carousel_strip .rs file under 1000 lines.",
+    "placeholderHandoff": "Plan strippan-01 creates gesture/machine.rs and gesture/placement.rs as one-line //! placeholders; plans strippan-02 and strippan-03 (which dependsOn strippan-01) replace them in the next wave. These are sequential, dependency-ordered single-writer handoffs, not same-wave shared edits."
+  },
+  "reviewContext": {
+    "issueReference": "workflowInput:carousel-strip-drag-pan (user request 2026-11-30; no GitHub issue; local workflowInput opus-terra-design-and-implement-review-loop-session-1001; resolved QA design-docs/user-qa/carousel-strip-drag-pan-qa.md Q1=A, Q2=A; design accepted comm-026342; plans accepted by step5-impl-plan-review comm-026344)",
+    "userProblem": "The Niri-style CarouselStripView (emaki_gpui::kit::carousel_strip, HEAD 5dbd45e) can only be panned by wheel/trackpad and keyboard. The user wants a continuous iPhone-direction pointer drag-swipe ('niri carouselのswipeも同じdirectionで… right clickでもいいし、alt + left dragでも'; 'swipeしている間連続して移動する。1つだけ送る動作とは異なる') with host-configurable triggers and a configurable wheel direction.",
+    "requiredOutcomes": [
+      "Right-button drag and Alt+Left drag (defaults) pan the strip continuously in iPhone direction: content tracks the pointer 1:1 during the drag (dragging left reveals columns to the right); release glides with momentum and rests freely by default (PanRelease::Free); SnapToColumn is opt-in for drag-pan only; no one-column-step action exists.",
+      "StripConfig gains pan_triggers (default [Right, Alt+Left]), pan_threshold (default 4.0), pan_release (default Free) and wheel_direction (default System, alternative Inverted); an empty trigger list disables drag-pan; the wheel SnapMode default is unchanged.",
+      "Sub-threshold trigger clicks are claimed at press and replayed to the pane as a complete click on release unless the strip moved, animated, changed mode/layout or the pane under the pointer changed (QA Q2=A); an active pan is not also handled by the child pane.",
+      "Pure, display-free gesture module (gesture::machine, gesture::placement) with unit tests for natural sign, threshold click-vs-pan, trigger matching incl. modifiers and empty list, clamp at both ends, 1:1 tracking without quantization, Free glide, opt-in SnapToColumn, Overview pan, cancel on up-out, velocity, concurrency/ownership, rebase, deactivation, fractional placement and replay validity.",
+      "mise run verify, mise run formal:verify and mise run build exit 0; EMAKI_REQUIRE_ORACLE=1 verify shows every oracle family COMPARED with mismatches=0 and no SKIPPED.",
+      "design-carousel-strip.md and README (Native GPUI kit section) document the gesture, its configuration, defaults and direction semantics."
+    ],
+    "nonGoals": [
+      "Any change to emaki-core::strip reducer semantics, proofs/ or Lean oracle families (drag-pan only emits existing SetCameraX/FocusColumn).",
+      "Changes to crates/emaki-gpui/src/app.rs (demo keeps StripConfig::default(); byte-identical to 5dbd45e).",
+      "A discrete click-to-advance-one-column action.",
+      "WASM/web bridge and the legacy TypeScript tree (src/, test/, examples/).",
+      "New third-party dependencies; changes to spring.rs, tiers.rs, overview.rs, stack.rs (reused read-only)."
+    ],
+    "constraints": [
+      "Only mise run / mise x -- commands; never bare cargo (AGENTS.md).",
+      "Self-implemented on gpui; GPUI Kit / Zed / other gpui OSS are references only; no new dependencies.",
+      "Strict lints: clippy::all deny, unsafe_code deny; no blanket allows; every .rs file under 1000 lines (view.rs ~710 lines, so drag-pan plumbing goes to view/pan.rs).",
+      "Public kit APIs stay source-compatible: StripConfig gains Default-valued fields; existing constructors keep working; the narrow exception for exhaustive StripConfig literals is authorized by QA Q1=A (none exist in the repo).",
+      "Existing keyboard bindings, pinch-to-overview, wheel panning, header/divider drags and visibility tiers must not regress.",
+      "GPUI tests must not require a display; gesture logic is tested only (not Lean-modelled).",
+      "No push; commits stay local on feat/gpui-migration; no AI attribution; workers make no git operations; SHA-256 drift protocol per strippan-00-index.md."
+    ],
+    "designDecisionsAndRationale": [
+      {
+        "decision": "Drag-pan config is added directly to StripConfig as pan_triggers/pan_threshold/pan_release/wheel_direction with Default values (QA Q1=A).",
+        "rationale": "Additive and Default-compatible; app.rs:235 StripConfig::default() and struct-update literals compile unchanged (design §6.1, strippan-01)."
+      },
+      {
+        "decision": "Trigger presses are claimed at press time through a window-wide capture-phase listener gated by a prepaint-inserted sentinel hitbox; a sub-threshold press is replayed as a full down+up via window.defer/dispatch_event on release, and dropped when click_still_valid is false (QA Q2=A).",
+        "rationale": "The hover-gated root capture hook misses presses over occluding panes; claiming at press prevents children (editor selection, canvas, lasso) from also reacting, while replay preserves context-menu/click delivery (design §6.6 Event ownership, Click replay, GPUI adaptation)."
+      },
+      {
+        "decision": "Pure logic is split into gesture::machine (plan 02: triggers, eligibility, claim gate, state machine, velocity, glide, release ownership) and gesture::placement (plan 03: fractional display placement, basis conversion, hit-testing, replay validity); plan 01 creates the module skeleton so wave 2 writes disjoint files.",
+        "rationale": "Display-free unit tests for every gesture decision; disjoint same-wave ownership; view.rs/view/pan.rs only adapt GPUI events (strippan-00-index.md)."
+      },
+      {
+        "decision": "Camera follows the pointer from a fixed anchor (cam = clamp(anchor_cam + (anchor_x - x)*scale, 0, max)) with rebase at threshold crossing and on clamp; release estimates velocity from a 100 ms move-sample window and glides with exponential decay (k=4); Free commits the rest via SetCameraX, SnapToColumn maps projected_rest through tiers::snap_target to FocusColumn; Overview pans overview_pos and never commits.",
+        "rationale": "1:1 continuous tracking without quantization or spring lag, momentum glide, and reuse of already-proved reducer commands (design §6.6, §6.5)."
+      },
+      {
+        "decision": "overview_cam: u64 becomes overview_pos: f32 and rendering uses one unrounded per-frame display_x in a camera-independent basis applied after transition interpolation, with convert_basis at mode changes.",
+        "rationale": "Makes 1:1 sub-pixel tracking visible in Normal and Overview and fixes the Revision 3 frac-only bug (PAN-DESIGN-02; design §6.2, §6.5, §6.6 Fractional placement)."
+      },
+      {
+        "decision": "Wheel direction is a separate StripConfig::wheel_direction (System default, Inverted); drag-pan is always natural regardless of OS setting.",
+        "rationale": "macOS deltas already honour natural scrolling; explicit user request for configurable wheel direction (design §6.4)."
+      }
+    ],
+    "intentionalTradeoffs": [
+      "Plan signatures vary slightly from design wording (match_trigger returns Option<PanTrigger>; CommitSnap { projected_rest } mapped by the view via tiers::snap_target) with identical behaviour (review finding, low).",
+      "GPUI integration behaviour (sentinel claim over occluders, overlay precedence, replay, activation edge, first debug frame) is verified only by manual observation and an uncommitted scratch-worktree occlusion fixture; AGENTS.md rule 6 forbids display-dependent tests.",
+      "Release-time click delivery for trigger buttons (plain Right, Alt+Left) delays the pane's click until mouse up; a host that configures plain Left as a trigger turns plain-Left drags over pane content into pans (headers/dividers unaffected).",
+      "Per-plan verification is owner-scoped; workspace-wide verify is enforced at the serial post-wave gate."
+    ],
+    "supportedEdgeCases": [
+      "Sub-threshold click vs pan, including release-only displacement at exactly the threshold.",
+      "Clamp at both ends with immediate reverse response after clamping.",
+      "Many small moves summing exactly to one large move (no column quantization).",
+      "Paused release (no glide), velocity cap and minimum speed.",
+      "Cancel on mouse_up_out, window deactivation, missed release and concurrent other-button down; release ownership in both button release orders.",
+      "Camera change before threshold crossing (rebase) and Overview scale/bound at crossing.",
+      "Glide interrupted by a wheel event or a press over the strip.",
+      "Replay dropped on mode/layout/camera/viewport/origin change, animation, sticky placement_moved, or pane change at press/release position.",
+      "Normal<->Overview basis conversion during a running width transition."
+    ],
+    "outOfScopeEdgeCases": [
+      "Touchscreen / multi-touch pointer events beyond existing pinch.",
+      "Vertical drag-pan (only x pans).",
+      "WASM/web pointer handling.",
+      "Automated display-dependent GPUI tests."
+    ],
+    "sourcePaths": [
+      "AGENTS.md",
+      "design-docs/specs/design-carousel-strip.md",
+      "design-docs/user-qa/carousel-strip-drag-pan-qa.md",
+      "impl-plans/active/strippan-00-index.md",
+      "crates/emaki-gpui/src/kit/carousel_strip.rs",
+      "crates/emaki-gpui/src/kit/carousel_strip/view.rs",
+      "crates/emaki-gpui/src/kit/carousel_strip/input.rs",
+      "crates/emaki-gpui/src/kit/carousel_strip/spring.rs",
+      "crates/emaki-gpui/src/kit/carousel_strip/tiers.rs",
+      "crates/emaki-gpui/src/kit/carousel_strip/overview.rs",
+      "crates/emaki-gpui/src/kit/carousel_strip/stack.rs",
+      "crates/emaki-gpui/src/app.rs",
+      "README.md",
+      "mise.toml",
+      ".config/nextest.toml"
+    ]
+  },
+  "acceptedDependencies": [],
+  "plans": [
+    {
+      "planId": "strippan-01-config-contract",
+      "planPath": "impl-plans/active/strippan-01-config-contract.md",
+      "dependsOn": [],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/carousel_strip.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/gesture.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs",
+        "impl-plans/progress/strippan-01-config-contract.md",
+        "tmp/strippan-20261130/strippan-01-config-contract"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "PanButton, PanModifiers, PanTrigger, PanRelease and WheelDirection exist with the exact derives; StripConfig gains pan_triggers (default [Right none, Left alt]), pan_threshold 4.0, pan_release Free, wheel_direction System; existing five defaults unchanged.",
+        "gesture.rs declares exactly pub mod machine; pub mod placement; and both placeholder files exist with only a //! doc.",
+        "Default tests in carousel_strip.rs pass; app.rs StripConfig::default() still compiles.",
+        "git diff --stat lists only this plan's writePaths and its progress log."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/carousel_strip::tests/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/carousel_strip.rs crates/emaki-gpui/src/kit/carousel_strip/gesture.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs",
+        "mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings"
+      ]
+    },
+    {
+      "planId": "strippan-02-gesture-machine",
+      "planPath": "impl-plans/active/strippan-02-gesture-machine.md",
+      "dependsOn": ["strippan-01-config-contract"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/gesture/machine/tests.rs",
+        "impl-plans/progress/strippan-02-gesture-machine.md",
+        "tmp/strippan-20261130/strippan-02-gesture-machine"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Every pinned machine.rs item (constants, match_trigger, press_eligible, claim_gate, PanAxis, PanOutcome, Phase, Glide, estimate_velocity, DragPan, UpOwnership) exists with the exact signature in the plan.",
+        "Tests 1-10, 12, 14 and 15 exist in gesture/machine/tests.rs and pass.",
+        "machine.rs has no use gpui; both files under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/gesture::machine/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/machine/tests.rs",
+        "mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings",
+        "! grep -q 'use gpui' crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs"
+      ]
+    },
+    {
+      "planId": "strippan-03-gesture-placement",
+      "planPath": "impl-plans/active/strippan-03-gesture-placement.md",
+      "dependsOn": ["strippan-01-config-contract"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/gesture/placement/tests.rs",
+        "impl-plans/progress/strippan-03-gesture-placement.md",
+        "tmp/strippan-20261130/strippan-03-gesture-placement"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned placement.rs API (normal_display_x, overview_basis_x, overview_display_x, BasisMode, convert_basis, pane_at, hits_chrome, PlacementSnapshot, click_still_valid, placement_moved_step) exists exactly.",
+        "All placement tests pass (Normal regression, Overview 45% static and interpolated, mode switch both directions, half-open hit tests, replay validity test 13, sticky placement_moved, overview_geometry regression).",
+        "placement.rs has no use gpui; both files under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/gesture::placement/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs crates/emaki-gpui/src/kit/carousel_strip/gesture/placement/tests.rs",
+        "mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings",
+        "! grep -q 'use gpui' crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs"
+      ]
+    },
+    {
+      "planId": "strippan-04-readme",
+      "planPath": "impl-plans/active/strippan-04-readme.md",
+      "dependsOn": ["strippan-01-config-contract"],
+      "writePaths": [
+        "README.md",
+        "impl-plans/progress/strippan-04-readme.md",
+        "tmp/strippan-20261130/strippan-04-readme"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "The Native GPUI kit (Rust) section documents the four StripConfig field names and defaults, the empty-list rule, natural drag-pan versus System/Inverted wheel, release-time click replay, and the plain-Left trade-off.",
+        "git diff README.md touches only lines inside the ## Native GPUI kit (Rust) section."
+      ],
+      "verification": [
+        "grep -n 'pan_triggers\\|pan_threshold\\|pan_release\\|wheel_direction' README.md",
+        "git diff --stat -- README.md"
+      ]
+    },
+    {
+      "planId": "strippan-05-view-integration",
+      "planPath": "impl-plans/active/strippan-05-view-integration.md",
+      "dependsOn": ["strippan-02-gesture-machine", "strippan-03-gesture-placement"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/carousel_strip/view.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/input.rs",
+        "impl-plans/progress/strippan-05-view-integration.md",
+        "tmp/strippan-20261130/strippan-05-view-integration"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Every listed view.rs, view/pan.rs and input.rs change is present (fields, dispatch/apply_command split, basis and placement, prepaint sentinel hitbox, glide frames, activation observer, capture-phase down/move/up listeners in a paint closure, wheel_delta and wheel-path changes).",
+        "grep -c 'camera.position.round()' view.rs <= 2; insert_hitbox only in the measuring canvas prepaint closure; on_mouse_event registrations only in view/pan.rs inside a paint closure.",
+        "Wheel behaviour under StripConfig::default() unchanged; all carousel_strip tests pass; view.rs and view/pan.rs each under 1000 lines.",
+        "git diff --exit-code 5dbd45e -- crates/emaki-gpui/src/app.rs exits 0; mise run build exits 0."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/carousel_strip/)'",
+        "mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/carousel_strip/view.rs crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs crates/emaki-gpui/src/kit/carousel_strip/input.rs",
+        "wc -l crates/emaki-gpui/src/kit/carousel_strip/view.rs crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs",
+        "mise run build",
+        "git diff --exit-code 5dbd45e -- crates/emaki-gpui/src/app.rs"
+      ]
+    }
+  ]
+}
