@@ -83,3 +83,15 @@ Implement `kit::rich_editor::RichEditorPart`, a rich prose editor whose state is
 
 ## Progress Log
 (worker appends here)
+
+- Partial implementation: added ordered bounded `RichHistory` and edit-push detection in `kit/rich_editor.rs` (SHA-256 `a58fb400ccbd258670cfa36851bd727be6f604b95bc2dd15a61f266c87002bde`); module cites gpui-component 0.11.0 `src/text` as a layout reference, with no adapted code. Mixed format/text ordering and push detection have one focused test.
+- Scoped check-gpui, nextest (1 test), rustfmt check, and advisory clippy exited 0; complete logs are under `tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/`. These checks ran on the shared tree and do not establish completion.
+- Remaining: implement the pinned `RichEditorPart` and event APIs, text and IME command integration, rich formatting and element operations, persistence, media and lasso rendering, and all remaining specified regression tests. Done criteria remain open; formal review and integration remain downstream.
+
+- Continuation: added a pure command layer, GPUI view/input adapter, media blocks, canvas change subscriptions, and history/IME/round-trip regression tests. Source hashes are in `tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/continuation-final-sha256.txt`.
+- Current-source scoped check-gpui, nextest (7 passed), rustfmt and advisory clippy exited 0; logs are in the plan evidence directory. The tree was shared during these checks.
+- Still incomplete: rich formatting and alignment are not painted by `TextElement`; media blocks render after text rather than at anchors; lasso frames omit media geometry; insertion toolbar controls are missing. Canvas document snapshots are not part of the rich history. These require implementation and verification before the done criteria can be met.
+
+- Second continuation: added rich span styling and center/right alignment, revision-gated media geometry and unclipped positioning, image/video file pickers, canvas/alignment toolbar actions, and canvas persistence filtered to anchored documents. Source hashes: `tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/second-continuation-final-sha256.txt`.
+- Scoped check-gpui, nextest (10 passed), rustfmt and advisory clippy exited 0 on the shared tree; complete logs are under the plan evidence directory. The initial clippy diagnostic in `clippy-second-01.log` was fixed and rerun successfully in `clippy-second-raw.log`.
+- Still incomplete: embedded blocks are placed after their containing paragraph instead of at a mid-paragraph anchor; justify is painted as left alignment; persisted rich font sizes are not applied during shaping. These remain material rich-layout gaps; completion criteria remain open.

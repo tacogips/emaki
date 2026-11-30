@@ -240,7 +240,7 @@ def runFormat (line : String) : String :=
   let result := Format.trimTrailingWs chars
   " ".intercalate ((result.length :: result.map Char.toNat).map toString)
 
-/-- Input: `mode col lineLen` (modes normal, insert, replace, visual, visualLine, operatorPending = 0..5); output: `shape clampedCol` (bar, block, underline = 0..2). -/
+/-- Input: `mode col lineLen` (modes normal, insert, replace, visual, visualLine, operatorPending = 0..5); output: `shape clampedCol escapeMode escapePending blurMode blurPending` (shape bar, block, underline = 0..2; pending is 0/1). Replace uses normal as transition input because it is not publicly reachable. -/
 def runVim (line : String) : String :=
   match (line.splitOn " ").map String.toNat! with
   | [m, col, len] =>
@@ -249,45 +249,65 @@ def runVim (line : String) : String :=
       | 5 => .operatorPending | _ => .normal
     let shape := match Vim.cursorShapeOf mode with
       | .bar => 0 | .block => 1 | .underline => 2
-    s!"{shape} {Vim.clampNormalCol col len}"
+    let state : Vim.VimState := { Vim.VimState.initial with mode := if m == 2 then .normal else mode, pending := if m == 5 then ["d"] else [] }
+    let esc := Vim.handleEscape state
+    let blur := Vim.handleBlur state
+    let modeCode (v : Vim.VimMode) : Nat := match v with
+      | .normal => 0 | .insert => 1 | .replace => 2 | .visual => 3 | .visualLine => 4 | .operatorPending => 5
+    s!"{shape} {Vim.clampNormalCol col len} {modeCode esc.mode} {bit (!esc.pending.isEmpty)} {modeCode blur.mode} {bit (!blur.pending.isEmpty)}"
   | _ => ""
 
-/-- Input: `aFrom aTo bFrom bTo`; output: `paired removed added aFillers bFillers`. -/
+/-- Input: `aFrom aTo bFrom bTo`; output: `paired removed added aFillers bFillers` and `applyDiff` result (`0` for failure, or `1 length values...`). The script equals aFrom, deletes aTo, inserts bFrom; source is bTo then aTo. -/
 def runDiff (line : String) : String :=
   match (line.splitOn " ").map String.toNat! with
   | [af, aEnd, bf, bt] =>
     let a := Diff.alignHunk { aFrom := af, aTo := aEnd, bFrom := bf, bTo := bt }
-    s!"{a.paired} {a.removed} {a.added} {a.aFillers} {a.bFillers}"
+    let result := Diff.applyDiff [.equal af, .delete aEnd, .insert bf] [bt, aEnd]
+    let encoded := match result with
+      | none => "0"
+      | some xs => " ".intercalate ((1 :: xs.length :: xs).map toString)
+    s!"{a.paired} {a.removed} {a.added} {a.aFillers} {a.bFillers} {encoded}"
   | _ => ""
 
-/-- Input: `width height ascent indent before after heading`; output: the seven clamped values, in that order (left alignment). -/
+/-- Input: `width height ascent indent before after heading`; output: seven clamped values (left alignment), followed by span mapping: `0` for none or `1 from to`. Span and edit offsets derive from the first five inputs modulo 5; heading parity selects inclusivity. -/
 def runRich (line : String) : String :=
   match (line.splitOn " ").map String.toNat! with
   | [w, h, a, i, b, c, level] =>
     let m := Rich.clampMetrics w h a
     let l := Rich.clampBlockLayout { align := .left, indent := i, spaceBefore := b, spaceAfter := c, headingLevel := level }
-    s!"{m.width} {m.height} {m.ascent} {l.indent} {l.spaceBefore} {l.spaceAfter} {l.headingLevel}"
+    let e : Doc.Edit := { fromPos := min (w % 5) (h % 5), toPos := max (w % 5) (h % 5), insert := ['x'] }
+    let span : Rich.RichSpan := { fromPos := min (a % 5) (i % 5), toPos := max (a % 5) (i % 5), inclusive := level % 2 == 1, bold := none, italic := none, underline := none, strike := none, fontSize := none, color := none, highlight := none }
+    let mapped := match Rich.mapRichSpan e span with
+      | none => "0"
+      | some s => s!"1 {s.fromPos} {s.toPos}"
+    s!"{m.width} {m.height} {m.ascent} {l.indent} {l.spaceBefore} {l.spaceAfter} {l.headingLevel} {mapped}"
   | _ => ""
 
-/-- Input: `from to pos scalar`, offsets in the fixed document `a漢😀b`; output: `before after length scalar...` after replacing `[from,to)` with scalar. -/
+/-- Input: `from to pos scalar`, offsets in the fixed document `a漢😀b`; output: `before after anchor head rangeFrom rangeTo length scalar...`, including selection clamp and range mapping. -/
 def runDoc (line : String) : String :=
   match (line.splitOn " ").map String.toNat! with
   | [f, t, pos, scalar] =>
     let e : Doc.Edit := { fromPos := f, toPos := t, insert := [Char.ofNat scalar] }
     let result := Doc.applyEdit ['a', '漢', '😀', 'b'] e
-    " ".intercalate (([Doc.mapPos e .before pos, Doc.mapPos e .after pos, result.length] ++ result.map Char.toNat).map toString)
+    let selection := (Doc.Selection.mk (pos + 2) pos).clamp 4
+    let range := (Doc.Range.mk (min f pos) (max t pos)).mapThrough e
+    " ".intercalate (([Doc.mapPos e .before pos, Doc.mapPos e .after pos, selection.anchor, selection.head, range.fromPos, range.toPos, result.length] ++ result.map Char.toNat).map toString)
   | _ => ""
 
-/-- Input: signed `ax ay bx by px py`; output: `minX minY maxX maxY hit` (hit is 0 or rectangle ID 1). -/
+/-- Input: signed `ax ay bx by px py zoomPct`; output: `minX minY maxX maxY hit clampedZoom worldX worldY screenX screenY`. Projections use unit zoom, pan `(ax,ay)`, and point `(px,py)`. -/
 def runCanvas (line : String) : String :=
   match (line.splitOn " ").map String.toInt! with
-  | [ax, ay, bx, y2, px, py] =>
+  | [ax, ay, bx, y2, px, py, zoom] =>
     let a : Canvas.Pt := { x := ax, y := ay }
     let b : Canvas.Pt := { x := bx, y := y2 }
     let box := Canvas.BBox.fromCorners a b
     let shape : Canvas.Shape := { id := 1, kind := .rect a b, strokeWidth := 1 }
     let hit := (Canvas.hitTest [shape] { x := px, y := py }).getD 0
-    s!"{box.minX} {box.minY} {box.maxX} {box.maxY} {hit}"
+    let camera : Canvas.Camera := { panX := ax, panY := ay, zoomPct := 100 }
+    let clamped := ({ camera with zoomPct := zoom.toNat } : Canvas.Camera).clamp
+    let world := camera.screenToWorld { x := px, y := py }
+    let screen := camera.worldToScreen { x := px, y := py }
+    s!"{box.minX} {box.minY} {box.maxX} {box.maxY} {hit} {clamped.zoomPct} {world.x} {world.y} {screen.x} {screen.y}"
   | _ => ""
 
 /-- Input: `budget op...`, where 0 is undo, 1 redo, and any other natural pushes an entry of that byte size. Output: `undoDepth redoDepth bytes reduced`. -/

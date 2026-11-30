@@ -11,7 +11,7 @@ Implement `kit::document_view::DocumentViewPart`, a flexible **read-only** viewe
 - No editing. No Markdown → rich conversion beyond the existing highlighter's Markdown tokens. No networking. No core edits.
 
 ## Pinned contract (plan 14 depends on the stream API)
-- `pub enum DocumentSource { Text { text: String, language: LanguageId }, Rich { text: String, store: RichStore }, Stream(StreamState) }`
+- `pub enum DocumentSource { Text { text: String, language: LanguageId }, Rich { text: String, store: RichStore, canvases: Vec<CanvasDoc> }, Stream(StreamState) }` (Amendment A1)
 - `pub struct DocumentViewPart`: implements `Render + Focusable + EventEmitter<DocumentViewEvent> + TextHost + LassoSurface`.
 - `pub fn new(source: DocumentSource, media: Arc<dyn VideoFrameSource>, customs: CustomElementRegistry, window, cx) -> Self`
 - `pub fn set_source(&mut self, source, cx)`
@@ -64,3 +64,5 @@ Implement `kit::document_view::DocumentViewPart`, a flexible **read-only** viewe
 
 ## Progress Log
 (worker appends here)
+
+- 2026-11-30 operator Amendment A1 (canvas delivery contract): `DocumentSource::Rich` carries `canvases: Vec<CanvasDoc>` exactly like `DocEnvelope.canvases` (add `impl From<DocEnvelope> for DocumentSource` in `document_view.rs`). `MediaKind::Canvas { canvas_id, title }` resolves by `CanvasDoc` id; a missing id falls back to `CanvasDoc::new(canvas_id, title)`, mirroring plan 13 `rich_editor/blocks.rs`. Canvases render through a read-only (non-editable) `DrawCanvasPart`. All changes stay inside plan 12's existing writePaths; add tests for resolved and missing canvas ids.
