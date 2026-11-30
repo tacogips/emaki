@@ -78,7 +78,7 @@ Existing state: `crates/emaki-core/src/rich.rs` (311 lines) has `MediaKind::{Ima
 
 ## Amendment 2026-11-30 (integration-paths-outside-writePaths / blocked-wave-scope-or-contract, round 1)
 - **Trigger**: integration-review finding `SR1-P03-CANVAS` (high). `CanvasDoc` keeps `shapes` and `next_shape_id` private (`crates/emaki-core/src/canvas.rs:163,166`), so persisted shape IDs cannot be restored. Evidence: `tmp/gpui-port-20261130/gpui-port-03-core-rich-media/canvas-prerequisite.log`.
-- **Scope decision**: `crates/emaki-core/src/canvas.rs` is added to this plan's **sharedPaths** for additive changes only. There is no clash: plan 06 (the only other canvas.rs owner) depends on this plan, and plan 09 only reads canvas.rs.
+- **Scope decision**: `crates/emaki-core/src/canvas.rs` is added to this plan's ownership for additive changes only. It was in sharedPaths in round 1 and moved to **writePaths** in round 2. There is no clash: plan 06 (the only other canvas.rs owner) depends on this plan, and plan 09 only reads canvas.rs.
 - **Additive contract (pinned)**:
   - `pub fn restore(id: u64, title: String, camera: CanvasCamera, shapes: Vec<Shape>) -> Result<CanvasDoc, RestoreError>`
   - `pub struct RestoreError { pub duplicate_id: u64 }` (`Debug`, `PartialEq`)
@@ -95,6 +95,11 @@ Existing state: `crates/emaki-core/src/rich.rs` (311 lines) has `MediaKind::{Ima
 - **Added verification**:
   - `mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/canvas.rs`
   - `mise x -- cargo nextest run -p emaki-core -E 'test(/rich|canvas/)'` → all pass, including the existing canvas tests.
+
+## Amendment 2026-11-30 (integration-paths-outside-writePaths, round 2)
+- **Trigger**: dispatch-plans (checkpoint `eeee8ce`, amendmentRound 1) still reports `crates/emaki-core/src/canvas.rs` as outside manifest **writePaths**, because round 1 listed it only in sharedPaths.
+- **Decision**: move `crates/emaki-core/src/canvas.rs` from this plan's sharedPaths to its **writePaths**. The round-1 additive contract, forbidden changes, tests and verification are unchanged.
+- **Ownership ordering**: plan 06 keeps canvas.rs in its sharedPaths for parity fixes only. Plan 06 dependsOn this plan, so the two never write in the same wave. Plan 09 only reads canvas.rs.
 
 ## Progress Log
 (worker appends here)

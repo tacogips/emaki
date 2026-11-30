@@ -88,7 +88,8 @@
       {"decision": "Plan 04 pre-creates the kit module tree with placeholders and plan 02 registers an empty protocol module, so later waves own disjoint files and never touch shared registries.", "rationale": "Keeps writePaths disjoint within each wave; shared registries are edited once (wave 1) and again only in serial plan 15."},
       {"decision": "Per-plan blocking gates are owner-scoped; crate-wide clippy/fmt are advisory per plan and enforced by a serial post-wave gate.", "rationale": "Plan review S5-F1 (verified-fixed): parallel workers must not block on, or edit, sibling files."},
       {"decision": "No sub-plan writes the overview; plan 15 records evidence in its own Progress Log and workflow finalization ticks the overview.", "rationale": "Plan review S5-F2 (verified-fixed): avoids a shared write on the overview."},
-      {"decision": "Amendment 2026-11-30 round 1: crates/emaki-core/src/canvas.rs is added to gpui-port-03 sharedPaths for the additive CanvasDoc::restore(id, title, camera, shapes) -> Result<CanvasDoc, RestoreError> contract; rustfmt's alphabetical pub mod order in kit/mod.rs satisfies gpui-port-04 change 5; accepted plans 01 and 02 become acceptedDependencies and are not redispatched.", "rationale": "Blocked plans gpui-port-03-core-rich-media (SR1-P03-CANVAS: CanvasDoc shapes/next_shape_id private, canvas round trip impossible inside writePaths) and gpui-port-04-gpui-kit-skeleton (SR1-P04-ORDER: pinned declaration order conflicted with rustfmt and no-suppression rule). Accepted in step5-impl-plan-review comm-025795; plan amendments at gpui-port-03-core-rich-media.md:79-97 and gpui-port-04-gpui-kit-skeleton.md:58-65."}
+      {"decision": "Amendment 2026-11-30 round 1: crates/emaki-core/src/canvas.rs is added to gpui-port-03 sharedPaths for the additive CanvasDoc::restore(id, title, camera, shapes) -> Result<CanvasDoc, RestoreError> contract; rustfmt's alphabetical pub mod order in kit/mod.rs satisfies gpui-port-04 change 5; accepted plans 01 and 02 become acceptedDependencies and are not redispatched.", "rationale": "Blocked plans gpui-port-03-core-rich-media (SR1-P03-CANVAS: CanvasDoc shapes/next_shape_id private, canvas round trip impossible inside writePaths) and gpui-port-04-gpui-kit-skeleton (SR1-P04-ORDER: pinned declaration order conflicted with rustfmt and no-suppression rule). Accepted in step5-impl-plan-review comm-025795; plan amendments at gpui-port-03-core-rich-media.md:79-97 and gpui-port-04-gpui-kit-skeleton.md:58-65."},
+      {"decision": "Amendment 2026-11-30 round 2: crates/emaki-core/src/canvas.rs moves from gpui-port-03 sharedPaths to gpui-port-03 writePaths (additive CanvasDoc::restore/RestoreError contract, tests and verification unchanged from round 1); plan 06 keeps canvas.rs in sharedPaths for parity-only edits after plan 03.", "rationale": "Blocked plan gpui-port-03-core-rich-media: dispatch at checkpoint eeee8ce still reported canvas.rs outside manifest writePaths (SR1-P03-CANVAS, integration-paths-outside-writePaths). Accepted in step5-impl-plan-review comm-025802; plan amendment at gpui-port-03-core-rich-media.md:99-102. Same-wave peer gpui-port-04 does not touch canvas.rs."}
     ],
     "intentionalTradeoffs": [
       "Advisory per-plan clippy moves crate-wide lint failures to the post-wave gate, which may add repair round-trips.",
@@ -148,16 +149,15 @@
       "writePaths": [
         "crates/emaki-core/src/rich.rs",
         "crates/emaki-core/src/rich",
+        "crates/emaki-core/src/canvas.rs",
         "impl-plans/active/gpui-port-03-core-rich-media.md",
         "tmp/gpui-port-20261130/gpui-port-03-core-rich-media"
       ],
       "sharedPaths": [
-        "crates/emaki-gpui/src/rich_view.rs",
-        "crates/emaki-core/src/canvas.rs"
+        "crates/emaki-gpui/src/rich_view.rs"
       ],
       "sharedPathNotes": [
-        {"path": "crates/emaki-gpui/src/rich_view.rs", "intendedEdit": "Only add the MediaKind::Custom { .. } match arm(s) rendering a placeholder div() with the kind text so the legacy view compiles; no other edits. Plan 15 later deletes this file."},
-        {"path": "crates/emaki-core/src/canvas.rs", "intendedEdit": "Amendment 2026-11-30 round 1: additive only. Add pub fn CanvasDoc::restore(id: u64, title: String, camera: CanvasCamera, shapes: Vec<Shape>) -> Result<CanvasDoc, RestoreError> and pub struct RestoreError { pub duplicate_id: u64 } (Debug, PartialEq); duplicate shape IDs -> Err (Canvas.lean UniqueIds); next_shape_id = max id + 1 or 1 if empty; empty undo/redo; read accessors only if missing; plus the four restore tests. No existing signature or behaviour change; shapes/next_shape_id stay private; lib.rs untouched. Plan 06 later preserves this API."}
+        {"path": "crates/emaki-gpui/src/rich_view.rs", "intendedEdit": "Only add the MediaKind::Custom { .. } match arm(s) rendering a placeholder div() with the kind text so the legacy view compiles; no other edits. Plan 15 later deletes this file."}
       ],
       "artifactRoots": [],
       "acceptanceCriteria": [
