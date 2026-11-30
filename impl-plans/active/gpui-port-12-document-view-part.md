@@ -1,7 +1,7 @@
 # gpui-port-12-document-view-part
 
 - **planId**: `gpui-port-12-document-view-part` · **planPath**: `impl-plans/active/gpui-port-12-document-view-part.md`
-- **Wave**: 3 · **dependsOn**: `gpui-port-03-core-rich-media`, `gpui-port-07-gpui-text-foundation`, `gpui-port-08-gpui-media`, `gpui-port-09-draw-canvas-part`
+- **Wave**: 2 (continuation session-995) · **dependsOn**: `gpui-port-03-core-rich-media`, `gpui-port-07-gpui-text-foundation`, `gpui-port-08-gpui-media`, `gpui-port-09-draw-canvas-part`
 - **Design**: §3.1 (read-only `EditorEngine` with `readonly_rejects_user_edit`, or `RichStore`/`StreamState`), §3.7 row `DocumentViewPart`, §3.7.1 (`LassoSurface`).
 
 ## Intent & Context

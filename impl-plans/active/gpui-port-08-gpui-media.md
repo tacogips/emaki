@@ -1,7 +1,7 @@
 # gpui-port-08-gpui-media
 
 - **planId**: `gpui-port-08-gpui-media` · **planPath**: `impl-plans/active/gpui-port-08-gpui-media.md`
-- **Wave**: 2 · **dependsOn**: `gpui-port-03-core-rich-media`, `gpui-port-04-gpui-kit-skeleton`
+- **Wave**: 1 (continuation session-995) · **dependsOn**: none pending (accepted: `gpui-port-04-gpui-kit-skeleton`). Builds on the frozen `MediaPlayback` API from `gpui-port-03-core-rich-media` as landed at 3b54ea2; plan 03 is review-only this run.
 - **Design**: §3.5 Video in full: provider contract, resample-then-trim decode, `-map 0:v:0 -an`, video-stream duration, `last_slot` estimate, final-frame recovery, error/empty paths, end state, presentation clock, fallback, tests (i)–(vi). User-QA Q1 (ffmpeg runtime; default applied).
 
 ## Intent & Context
@@ -24,7 +24,8 @@ The state model is `emaki_core::rich::MediaPlayback` (plan 03).
 - `pub struct FfmpegFrameSource { pub ffmpeg: PathBuf, pub ffprobe: PathBuf, pub output_rate: Option<u32> }`. `Default` looks the binaries up on PATH.
   - Rate: `R = output_rate.unwrap_or(clamp(round(avg_frame_rate), 1, 30))`, or 30 if unknown.
   - Probe: `ffprobe -v error -select_streams v:0 -show_entries stream=width,height,avg_frame_rate,duration:format=duration -of json <src>`, parsed by a small hand-written reader. The stream duration is preferred; the format duration is used only if the stream has none.
-  - Open: `ffmpeg -nostdin -v error -i <src> -map 0:v:0 -an -vf "fps=<R>,trim=start_frame=<k>,setpts=PTS-STARTPTS,scale=<w>:<h>" -fps_mode cfr -f rawvideo -pix_fmt rgba pipe:1`.
+  - Open: `ffmpeg -nostdin -v error -i <src> -map 0:v:0 -an -vf "fps=<R>:round=up,trim=start_frame=<k>,setpts=PTS-STARTPTS,scale=<w>:<h>" -fps_mode cfr -f rawvideo -pix_fmt rgba pipe:1`.
+  - `round=up` is mandatory and is used identically for playback, seek and `recover_final_frame` (design §3.5, review S3-P08-VFR-GRID). The default `near` rounding shows a later source frame in an earlier slot.
   - Frames are fixed `w*h*4` reads with `slot = k + i` and `pts_ms = slot*1000/R`.
   - A short final read → `Truncated`. A non-zero exit → `DecodeFailed`.
 - `pub fn recover_final_frame(src: &dyn VideoFrameSource, path, rate, out) -> Result<Option<RgbaFrame>, MediaError>`: `open(…, 0, …)` and keep only the last complete frame.
@@ -73,6 +74,8 @@ Gated integration test (runs only when `EMAKI_FFMPEG_TESTS=1`; otherwise prints 
   - (a) `seek(2200)` → slot 9, Ended, `last_slot == 9` exact;
   - (b) an injected probe reporting only the container duration (estimate slot 21) → recovery reaches slot 9;
   - (c) a second `seek(2200)` → no recovery decode (count `open` calls through a wrapping source).
+- (vii) Off-grid VFR (design §3.5 (vii)): ffv1 `.mkv` keeping source frames 0, 14 and 90 of `testsrc=size=16x16:rate=100:duration=1` (pts 0, 140 and 900 ms), with `R = 10`. Generate reference pixels for the 0 ms and 140 ms source frames separately (single-frame decodes). Continuous playback: slot 1 (pts 100) pixels == the 0 ms source frame, slot 2 (pts 200) pixels == the 140 ms source frame. `seek(100)` → the first frame is slot 1 with pixels equal to continuous slot 1, and the next frame equals continuous slot 2. All existing assertions (i)–(vi) stay unchanged.
+- Unit test: the argument-vector test for `k = 5`, `R = 10` asserts that the filter string contains `fps=10:round=up`, for both `open` and `recover_final_frame`.
 
 ## Verification (each must exit 0)
 - `mise run check-gpui`

@@ -1,7 +1,7 @@
 # gpui-port-05-core-protocol
 
 - **planId**: `gpui-port-05-core-protocol` · **planPath**: `impl-plans/active/gpui-port-05-core-protocol.md`
-- **Wave**: 2 · **dependsOn**: `gpui-port-02-core-lasso-stream`, `gpui-port-03-core-rich-media`
+- **Wave**: 1 (continuation session-995) · **dependsOn**: none pending. Accepted dependency: `gpui-port-02-core-lasso-stream`. It builds on the frozen public API of `gpui-port-03-core-rich-media` as landed at 3b54ea2; plan 03 is review-only this run and must not change that API.
 - **Design**: §3.1 (protocol is the lossless boundary; native parts are not required to use it), §3.9 (protocol), §2 (Protocol row: `wire_eq_direct` is proved generically; the concrete codec is tested only). Lean: `proofs/Emaki/Protocol.lean` (`Backend`, `WireCodec`, `runDirect`, `runViaWire`).
 
 ## Intent & Context

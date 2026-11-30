@@ -1,7 +1,7 @@
 # gpui-port-14-stream-composer
 
 - **planId**: `gpui-port-14-stream-composer` · **planPath**: `impl-plans/active/gpui-port-14-stream-composer.md`
-- **Wave**: 4 · **dependsOn**: `gpui-port-02-core-lasso-stream`, `gpui-port-11-code-editor-part`, `gpui-port-12-document-view-part`, `gpui-port-13-rich-editor-part`
+- **Wave**: 3 (continuation session-995) · **dependsOn**: `gpui-port-11-code-editor-part`, `gpui-port-12-document-view-part`, `gpui-port-13-rich-editor-part`
 - **Design**: §3.7 row `StreamComposer`, §3.9 (`stream` semantics); TASK-009 native half (the WASM half is deferred).
 
 ## Intent & Context

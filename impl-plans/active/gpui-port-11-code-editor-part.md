@@ -1,7 +1,7 @@
 # gpui-port-11-code-editor-part
 
 - **planId**: `gpui-port-11-code-editor-part` · **planPath**: `impl-plans/active/gpui-port-11-code-editor-part.md`
-- **Wave**: 3 · **dependsOn**: `gpui-port-01-core-file-splits`, `gpui-port-07-gpui-text-foundation`
+- **Wave**: 2 (continuation session-995) · **dependsOn**: `gpui-port-07-gpui-text-foundation` (accepted dependency: `gpui-port-01-core-file-splits`). Use the A1 caller loop exactly as pinned in plan 07 (`catch_up_highlight()` returns true when done; re-request visible tokens after it makes progress).
 - **Design**: §3.1 (single state owner; Format/Vim edits keep undo = spike a), §3.2 (highlighting), §3.4 (format contract), §3.7 row `CodeEditorPart`, §3.7.1 (`LassoSurface` implementation).
 
 ## Intent & Context

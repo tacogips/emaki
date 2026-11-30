@@ -1,7 +1,7 @@
 # gpui-port-06-lean-oracle
 
 - **planId**: `gpui-port-06-lean-oracle` · **planPath**: `impl-plans/active/gpui-port-06-lean-oracle.md`
-- **Wave**: 2 · **dependsOn**: `gpui-port-01-core-file-splits`, `gpui-port-02-core-lasso-stream`, `gpui-port-03-core-rich-media`
+- **Wave**: 2 (continuation session-995) · **dependsOn**: `gpui-port-03-core-rich-media`, because it shares `rich.rs`, `rich/` and `canvas.rs`, so it never writes in the same wave as plan 03. Accepted dependencies: `gpui-port-01-core-file-splits`, `gpui-port-02-core-lasso-stream`. It runs in parallel with plans 10–13, none of which write `emaki-core` files in this plan's sharedPaths. **Plan 15's V1 gate also scans `proofs/Main.lean` for placeholders** (design §6), so do not leave `sorry`/`admit`/`native_decide`/`axiom` in `Main.lean`.
 - **Design**: §2 (Oracle-compared column), §3.3 (byte ↔ char conversion), §3.8 (oracle protocol, COMPARED/SKIPPED lines, `EMAKI_REQUIRE_ORACLE`, minimum cases), §6 V1/V3. Lean-first rule: AGENTS.md.
 
 ## Intent & Context

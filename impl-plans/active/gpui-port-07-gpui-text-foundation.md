@@ -1,7 +1,7 @@
 # gpui-port-07-gpui-text-foundation
 
 - **planId**: `gpui-port-07-gpui-text-foundation` · **planPath**: `impl-plans/active/gpui-port-07-gpui-text-foundation.md`
-- **Wave**: 2 · **dependsOn**: `gpui-port-02-core-lasso-stream`, `gpui-port-04-gpui-kit-skeleton`
+- **Wave**: 1 (continuation session-995, **resume**) · **dependsOn**: none pending (accepted: `gpui-port-02-core-lasso-stream`, `gpui-port-04-gpui-kit-skeleton`). Resume from the Progress Log "Incomplete" list under Amendment A1 and its S3 clarification. Already-landed `layout.rs`, `lasso_surface.rs`, `custom_element.rs` and the UTF-16/IME helpers in `input.rs` keep their public signatures, because plans 10–13 depend on them, and `replace_text_in_range`/`replace_and_mark_text_in_range` must keep passing `record_history = true` (plan 13 relies on it).
 - **Design**: §3.1 (core is the state owner), §3.2 (visible-first highlight refresh), §3.3 (UTF-16 only at the IME boundary), §3.6 (`LassoSurface`), §3.7 (`TextElement`, `kit::input`, `CustomElementRenderer`), §3.7.1 (the entire `LayoutSnapshot` contract and spike (b) assertions 1–8).
 
 ## Intent & Context
@@ -63,7 +63,12 @@ This replaces `gpui_component::input::Editor` with code we own.
 
 **`crates/emaki-core/src/editor.rs` (sharedPath, additive only):**
 - Add only what the IME glue needs, for example `pub fn replace_range(&mut self, range: Range, text: &str, event: UserEvent) -> bool` (one undo entry) and `pub fn line_text(&self, line: usize) -> &str` if it is missing. Each addition gets a unit test. Do not change existing signatures.
-- **Amendment A1 (2026-11-30, operator):** additionally authorized for `TextElement`: `pub fn highlight_is_approximate(&self) -> bool` (reads `IncrementalHighlighter::approximate`) and `pub fn catch_up_highlight(&mut self) -> bool` (calls `IncrementalHighlighter::catch_up(&self.doc)`; returns whether highlighting is now exact). Tests: after a large off-screen edit `highlight_is_approximate()` may be true and repeated `catch_up_highlight()` converges to `false`; on a fresh engine it is `false`. Still additive only, no existing signature changes.
+- **Amendment A1 (2026-11-30, operator):** additionally authorized for `TextElement`: `pub fn highlight_is_approximate(&self) -> bool` (reads `IncrementalHighlighter::approximate`) and `pub fn catch_up_highlight(&mut self) -> bool` (calls `IncrementalHighlighter::catch_up(&self.doc)`). Still additive only, no existing signature changes.
+  - **A1 boolean semantics (clarified after design review S3-P07-A1-RETURN).** The two booleans have opposite polarity and come from different calls:
+    - `catch_up_highlight()` returns `true` when catch-up has reached its target (no work remains) and `false` while work remains. It is the **negation** of `IncrementalHighlighter::catch_up`, which returns `cursor < target`, i.e. "work remains" (`crates/emaki-core/src/highlight.rs`, `catch_up`). The highlighter API stays unchanged.
+    - `highlight_is_approximate()` reports the `approximate` flag set by the **last** `tokens_for_lines` call. `catch_up` does not update it. It therefore turns `false` only after the visible tokens are requested again.
+  - **Caller loop (`TextElement`, design §3.2 step 3).** Each frame: request visible tokens. If `highlight_is_approximate()` is true, call `catch_up_highlight()`, then `cx.notify()` so the next frame re-requests visible tokens. The re-request is mandatory whenever catch-up made progress, including the call that returns `true`. Stop scheduling extra frames only when a fresh visible-token request reports `highlight_is_approximate() == false`.
+  - **A1 tests (separate assertions, in `editor.rs`):** (1) on a fresh engine, `highlight_is_approximate()` is `false`; (2) after an offscreen multiline edit (e.g. inserting `/*` far above the viewport), requesting visible tokens beyond the per-frame budget yields `highlight_is_approximate() == true`, and `catch_up_highlight()` returns `false` while work remains; (3) repeated `catch_up_highlight()` eventually returns `true`, and after that a fresh visible-token request reports `highlight_is_approximate() == false`, with tokens equal to full tokenisation of the document.
 
 ## File-level changes
 - `kit/layout.rs`, `kit/lasso_surface.rs`, `kit/input.rs`, `kit/text_element.rs`, `kit/custom_element.rs` (replacing the plan-04 placeholders), plus additive `editor.rs` methods.

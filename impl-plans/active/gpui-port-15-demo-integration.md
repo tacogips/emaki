@@ -1,7 +1,7 @@
 # gpui-port-15-demo-integration
 
 - **planId**: `gpui-port-15-demo-integration` · **planPath**: `impl-plans/active/gpui-port-15-demo-integration.md`
-- **Wave**: 5 (serial finalization) · **dependsOn**: `gpui-port-05-core-protocol`, `gpui-port-06-lean-oracle`, `gpui-port-10-lasso-overlay`, `gpui-port-14-stream-composer`. Transitively this covers all of 01–14.
+- **Wave**: 4 (continuation session-995; serial finalization) · **dependsOn**: `gpui-port-05-core-protocol`, `gpui-port-06-lean-oracle`, `gpui-port-10-lasso-overlay`, `gpui-port-14-stream-composer`. Transitively this covers all of 01–14.
 - **Design**: §3.10 (remove `gpui-component`), §3.7 (public API shape; demo uses only public exports; two independent `CodeEditorPart` instances = spike d native half), §4, §5 (`THIRD_PARTY_NOTICES.md`), §6 (gates V1, V3, V4).
 
 ## Intent & Context
@@ -38,8 +38,10 @@ This is the serial reconciliation plan. It:
 - Do not claim V3 from a plain `mise run verify`. V3 needs the required-oracle command and 12 COMPARED lines.
 
 ## Verification (each must exit 0 unless noted; save complete log paths in the progress log)
-1. `mise run formal:verify` (V1)
-2. `EMAKI_REQUIRE_ORACLE=1 mise run test-verbose 2>&1 | tee <log>`, then `grep -c 'lean_oracle: COMPARED family=.* mismatches=0' <log>` → 12, and `grep -c SKIPPED <log>` → 0 (V3)
+1. V1 (design §6): `mise run formal:verify > <v1-log> 2>&1; echo $? > <v1-log>.exit` → 0. Then
+   `rg -n '(^[[:space:]]*(private[[:space:]]+)?axiom\b|\b(sorry|admit|native_decide)\b)' proofs/Main.lean proofs/Emaki.lean proofs/Emaki`
+   must exit **1** (no matches). This covers `proofs/Main.lean`, which plan 06 edits and which the `formal:verify` scan does not cover. Exit 0 (a match) or exit 2 (a scan error) fails V1.
+2. V3 (design §3.8, §6): `EMAKI_REQUIRE_ORACLE=1 mise run test-verbose > <v3-log> 2>&1; echo $? > <v3-log>.exit`. Use direct redirection, not a `| tee` pipe, so the recorded status is the test command's own status, which must be 0. Only after that, check the log: for **each** family in `doc history heightmap decor diff vim hop format rich canvas stream lasso`, `grep -c "lean_oracle: COMPARED family=<f> cases=[0-9]* mismatches=0" <v3-log>` → exactly 1, and `grep -c SKIPPED <v3-log>` → 0. A nonzero status, a missing or duplicated family, or any SKIPPED line fails V3. Record the command, the status file and the complete log path.
 3. `mise run verify` (V4: fmt-check, workspace clippy `-D warnings`, all nextest)
 4. `mise run build` (V4: links the `emaki-gpui` binary on macOS)
 5. `EMAKI_FFMPEG_TESTS=1 mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)' --no-capture` if ffmpeg is installed. Otherwise record "not run: ffmpeg missing".

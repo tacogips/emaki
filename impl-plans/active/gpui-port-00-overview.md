@@ -3,7 +3,17 @@
 - **Design Reference**: `design-docs/specs/design-gpui-port.md` (Revision 2, accepted). Open non-blocking question: `design-docs/user-qa/gpui-port-qa.md` Q1 (runtime ffmpeg).
 - **Scope**: the native GPUI Editor & Document View kit. That covers Phase 1 (TASK-003 spikes re-targeted to elements we implement ourselves, plus TASK-003b oracle), Phase 2 (TASK-004..006 `emaki-core`) and Phase 3 (TASK-007, TASK-008 and the StreamComposer half of TASK-009). Gates are V1, V3 and V4.
 - **Deferred (out of scope for this run)**: `crates/emaki-wasm`, the wasm half of TASK-009, the V2 wasm32 check, and the browser/WASM dispatch trace in TASK-003 spike (d). V5 (TS boundary) is not re-run because no TypeScript changes.
-- **Status**: Phase 0 complete. Phases 1–3 are planned in sub-plans `gpui-port-01` … `gpui-port-15` (below); implementation has not started.
+- **Status**: Phase 0 complete. Phases 1–3 are planned in sub-plans `gpui-port-01` … `gpui-port-15` (below). As of 3b54ea2 (session-994), plans 01, 02 and 04 are accepted. Plans 03 and 09 are implemented and await test-integrity/adversarial review. Plan 07 is partial. Plans 05, 06, 08 and 10–15 have not started. Completion Criteria below are still unticked.
+
+### Continuation waves (session-995; manifest `gpui-port-20261130-dispatch.json` `continuation`)
+| Wave | Plans | Post-wave serial gate |
+| --- | --- | --- |
+| 1 | 03 (review-only), 05, 07 (resume, A1), 08, 09 (review-only) | `mise run verify` |
+| 2 | 06 (after 03; shares rich/canvas), 10, 11, 12, 13 | `mise run verify` |
+| 3 | 14 | `mise run verify` |
+| 4 | 15 (serial finalization; V1/V3/V4) | plan 15 gates |
+
+Plans 05 and 08 build on plan 03's public API as landed; it is frozen while 03 is reviewed. The original 5-wave table below records the first dispatch.
 
 ## Sub-Plan Index (dependency DAG, 5 waves)
 

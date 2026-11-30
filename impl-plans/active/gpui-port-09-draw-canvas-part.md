@@ -1,7 +1,7 @@
 # gpui-port-09-draw-canvas-part
 
 - **planId**: `gpui-port-09-draw-canvas-part` · **planPath**: `impl-plans/active/gpui-port-09-draw-canvas-part.md`
-- **Wave**: 2 · **dependsOn**: `gpui-port-04-gpui-kit-skeleton`
+- **Wave**: 1 (continuation session-995, **review-only**) · **dependsOn**: none (accepted dependency `gpui-port-04-gpui-kit-skeleton`). See "Continuation session-995 scope" below.
 - **Design**: §3.1 (`CanvasDoc` is the state owner), §3.7 row `DrawCanvasPart`; TASK-008 requirements in `impl-plans/active/gpui-port-00-overview.md`.
 
 ## Intent & Context
@@ -44,6 +44,20 @@ Migrate the existing `crates/emaki-gpui/src/draw_canvas.rs:DrawCanvasView` (499 
 
 ## Done criteria
 - Pinned API present. Tests pass. No `gpui_component` in the kit file. The progress log has hashes.
+
+## Continuation session-995 scope (review-only, wave 1)
+- **Intent**: `kit::draw_canvas::DrawCanvasPart` landed at 3b54ea2. The Progress Log shows only **1** focused test, but the two test bullets above need more. This run audits test integrity, adds the missing tests and fixes findings. The independent Opus review then records the decision.
+- **Frozen contract (invariant)**: the pinned API above (`DrawCanvasPart::new(doc, editable, cx)`, `doc`, `set_editable`, `DrawCanvasEvent::Changed`, `gesture_to_shape`) must not change, because plans 12 and 13 embed it in wave 2. Do not edit the legacy `src/draw_canvas.rs` or `canvas.rs` (owned by plan 03).
+- **Required tests** (each a named `#[test]` in `kit/draw_canvas.rs` or `kit/draw_canvas/*.rs`, no display):
+  - `gesture_to_shape(Rect, (0,0), (10,5), [])` → `Some(Rect)` whose bbox equals (0,0)-(10,5). Reversed drag (10,5)→(0,0) → the same normalised bbox.
+  - Same start and end for Rect and for Ellipse → `None`. Pen with 0 or 1 points → `None`. Pen with ≥2 points → `Some` with all points preserved in order.
+  - Line and Arrow with distinct endpoints → `Some` with those endpoints. `Select` → `None` (no shape).
+  - Undo grouping through `CanvasDoc`: one completed gesture → shape count +1; one undo → the count is back to its prior value; redo → +1 again.
+  - Read-only gating, through a pure helper if needed (e.g. `fn accepts_edit(editable: bool, tool) -> bool`; a private helper is fine): `editable == false` rejects shape-creating tools, and pan/zoom are still accepted.
+  - Camera: a `screen_to_world` → `world_to_screen` round trip at a non-default zoom and pan returns the original point within 1e-6. Tests must use the camera's own functions; do not reimplement the formula in the test.
+- Each assertion checks concrete values, not `is_some()` alone.
+- **Verification (each must exit 0; logs under `tmp/gpui-port-20261130/gpui-port-09-draw-canvas-part/s995-*.log`)**: `mise run check-gpui`; `mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::draw_canvas/)'` (≥ 7 tests pass; record the count); `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/draw_canvas.rs` (plus `kit/draw_canvas/*.rs` if any); `grep -n gpui_component crates/emaki-gpui/src/kit/draw_canvas.rs` → exit 1; `wc -l` of the kit files → each < 1000.
+- **Done**: the required tests exist and pass, the public API is unchanged, and the Progress Log has pre/post hashes and the audit result.
 
 ## Progress Log
 (worker appends here)

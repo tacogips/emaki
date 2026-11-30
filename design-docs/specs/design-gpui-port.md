@@ -158,12 +158,17 @@ the fix goes into Rust unless the Lean model is wrong. A Lean change is spec-fir
       rate `R = clamp(round(avg_frame_rate from ffprobe), 1, 30)`, or `R = 30` when ffprobe reports none.
       **Resample first, then trim.** There is no input-side `-ss`: an input seek drops the source frame
       that covers a target sitting inside a variable-rate gap. Decoding runs
-      `ffmpeg -nostdin -i <src> -map 0:v:0 -an -vf "fps=<R>,trim=start_frame=<k>,setpts=PTS-STARTPTS,scale=<w>:<h>" -fps_mode cfr -f rawvideo -pix_fmt rgba pipe:1`.
+      `ffmpeg -nostdin -i <src> -map 0:v:0 -an -vf "fps=<R>:round=up,trim=start_frame=<k>,setpts=PTS-STARTPTS,scale=<w>:<h>" -fps_mode cfr -f rawvideo -pix_fmt rgba pipe:1`.
       Only the first video stream (`0:v:0`) is decoded, and every probe value refers to that same stream.
       The `fps` filter first maps the whole source onto the constant grid of slots `n·1000/R` ms. Each
       slot shows the latest source frame whose pts is at or before the slot time, so frames are duplicated
       across gaps and dropped when they come too densely. Only then does `trim` discard the slots before `k`.
       Slot `k` therefore shows exactly what continuous playback shows at that slot.
+      **`round=up` is mandatory.** Playback, seek and final-frame recovery all use the same `fps=<R>:round=up`
+      filter. With its default `near` rounding, the `fps` filter puts an off-grid source frame in the *nearest*
+      slot, so a source frame at 140 ms would be shown in the 100 ms slot, which means pixels from the future.
+      Rounding up puts it in the 200 ms slot, and the 0 ms frame keeps covering the 100 ms slot. This was
+      verified with FFmpeg 9.0.2 in design review S3-P08-VFR-GRID.
     - **Slot range (an estimate, then corrected)**: `duration_ms` is the duration of the selected video
       stream (`ffprobe -select_streams v:0 -show_entries stream=duration`). The container `format=duration`
       is used only when the stream has no duration, so an audio tail does not count. Then
@@ -177,7 +182,7 @@ the fix goes into Rust unless the Lean model is wrong. A Lean change is spec-fir
       shows the slot actually presented.
     - **Immediate EOF at the requested slot** (clean exit with status 0 and zero frames, for `k > 0`): the
       estimate overshot by some unknown number of slots. The provider runs **final-frame recovery**, a
-      sequential decode of the same command without `trim` (`fps=<R>` from slot 0). It keeps only the most
+      sequential decode of the same command without `trim` (`fps=<R>:round=up` from slot 0). It keeps only the most
       recent complete `w*h*4` frame and its slot index `s`, discarding the rest, until EOF. It then presents
       that frame as slot `s`, sets `last_slot = s` with `last_slot_exact = true`, and enters `Ended` with
       `position_slot = s`. Recovery costs one full decode, and the exact `last_slot` is cached for the
@@ -245,7 +250,7 @@ the fix goes into Rust unless the Lean model is wrong. A Lean change is spec-fir
     `seek(550)` maps to slot 5 (`origin_ms == 500`) with the same pixels. The same assertions are run through
     the paused-seek path (seek while `Paused`, then read one frame) and the playing-seek path.
     (iii) **Nonzero seek, CFR**: `seek(500)` (slot 5) on a temp CFR `testsrc` file (rate 10, 1 s, ffv1). Assert the first frame has
-    `pts_ms == 500` and its pixels equal a reference decode from continuous playback (`fps=10`, no trim) frame 5; the next
+    `pts_ms == 500` and its pixels equal a reference decode from continuous playback (`fps=10:round=up`, no trim) frame 5; the next
     frame has `pts_ms == 600`.
     (iv) **Seek to the end**: on the 1 s VFR fixture (and the CFR fixture) with `R = 10`, `seek(1000)`.
     Assert slot 9 is selected (or reached through final-frame recovery if probing overshoots), one
@@ -262,6 +267,11 @@ the fix goes into Rust unless the Lean model is wrong. A Lean change is spec-fir
     (b) An injected probe that reports only the container duration (estimate slot 21, which is more than
     two slots past the real end) still reaches slot 9 through final-frame recovery, with the same assertions.
     (c) A second `seek(2200)` uses the cached exact `last_slot` and needs no recovery decode.
+    (vii) **Off-grid VFR (rounding)**: a temp ffv1 `.mkv` that keeps source frames 0, 14 and 90 of
+    `testsrc=size=16x16:rate=100:duration=1` (pts 0, 140 and 900 ms), with `R = 10`. In continuous playback,
+    the pixels of slot 1 (100 ms) equal the 0 ms source frame and the pixels of slot 2 (200 ms) equal the
+    140 ms source frame. `seek(100)` (slot 1) presents pixels equal to continuous slot 1, and the next frame
+    equals continuous slot 2. The test fails under the default `near` rounding, so it guards against regression.
     Observable playback and seek are evidenced by a manual demo
     run on macOS after `mise run build`, with a local sample passed to the demo (`--video <path>`; no media is committed).
 - **Persistence**: `emaki-doc-v1` JSON envelope written and read by a hand-written zero-dependency codec
@@ -339,10 +349,16 @@ Every part is built directly on `gpui-pre 0.3.14` primitives (`Element`, `Render
   1. At stroke start, the overlay records `start_revision` from `lasso_frame` (or `None`). The stroke
      polygon is kept in surface-local px.
   2. On mouse-up, the overlay calls `lasso_frame`.
-     - If it is `None`, the overlay enters `PendingExtraction`. It keeps the polygon, emits nothing, and
-       observes the surface entity (`cx.observe`). On each notification it retries once a valid frame is
-       published. If no valid frame arrives within 2 published frames, or a new stroke starts, it emits
-       `LassoEvent::Cancelled(StaleLayout)`.
+     - If it is `None`, the overlay enters `PendingExtraction`. It keeps the polygon and emits nothing.
+       **The deadline is counted in overlay UI frames, not in surface publications.** When it enters
+       pending, the overlay requests its own next frames (`window.on_next_frame` /
+       `request_animation_frame`). On frame 1 and frame 2 after release it retries step 2 (`lasso_frame`,
+       then the revision-gated `block_text` of step 3). A surface notification (`cx.observe`) may trigger an
+       extra retry early, but it never advances or resets the frame counter. The overlay emits
+       `LassoEvent::Cancelled(StaleLayout)` exactly once if frame 2's retry still has no valid frame (or a
+       `block_text` read misses), or if a new stroke starts. After it emits, cancels or the stroke is
+       replaced, retries stop and the frame request and observation are dropped, so a later publication
+       cannot emit for that stroke.
      - If a frame is available, the overlay hit-tests the polygon against **that frame's** targets. This
        holds whether or not the revision equals `start_revision`, so stale targets are never used.
   3. For each touched block it calls `block_text(block_id, frame.revision)`. Any `None` (the layout
@@ -360,8 +376,9 @@ Every part is built directly on `gpui-pre 0.3.14` primitives (`Element`, `Render
   emitted; (5) composing runs are excluded; (6) **edit, then mouse-up before the next prepaint**: insert
   multi-byte text before the target, then release. `lasso_frame` is `None`, nothing is emitted, and the
   overlay is `PendingExtraction`. After the rebuilt snapshot is published, extraction yields byte offsets
-  that match the edited text. If no valid frame arrives within 2 frames, the result is
-  `Cancelled(StaleLayout)`. (7) `block_text` called with an old revision returns `None`, and same-revision
+  that match the edited text. If no valid frame arrives within 2 overlay UI frames, the result is
+  `Cancelled(StaleLayout)`. This holds even when the surface publishes nothing and sends no notification,
+  and a later valid publication does not emit for the cancelled stroke. (7) `block_text` called with an old revision returns `None`, and same-revision
   extraction succeeds. (8) A snapshot whose `LayoutInputs` differ from the live inputs is rejected even
   if `snapshot_valid` was not cleared (backstop). These freshness rules are tested on a pure
   `SurfaceState` model (snapshot, live inputs, validity) and the overlay state machine, with no display.
@@ -464,9 +481,15 @@ emaki (Cargo workspace)
 
 ## 6. Verification Gates (this scope)
 - **V1 (Lean)**: `mise run formal:verify` exits 0 (builds `Emaki` + `oracle`; placeholder grep is clean).
+  The `formal:verify` scan covers only `proofs/Emaki` and `proofs/Emaki.lean`, so V1 also requires
+  `rg -n '(^[[:space:]]*(private[[:space:]]+)?axiom\b|\b(sorry|admit|native_decide)\b)' proofs/Main.lean proofs/Emaki.lean proofs/Emaki`
+  to exit 1 (no matches). Exit 0 (a match) or exit 2 (a scan error) fails V1.
 - **V3 (Oracle parity)**: `mise run formal:verify && EMAKI_REQUIRE_ORACLE=1 mise run test-verbose`
-  exits 0. Its complete log contains a `lean_oracle: COMPARED family=<f> cases=<n≥min> mismatches=0`
-  line for all 12 families and no `SKIPPED` line (§3.8). A plain `mise run verify` does not count as V3 evidence.
+  exits 0. The test command is captured by direct redirection (`> <log> 2>&1`, never a pipe), and its own
+  exit status is recorded. The log is examined only after that status is 0. The complete log contains exactly one
+  `lean_oracle: COMPARED family=<f> cases=<n≥min> mismatches=0` line for **each** of the 12 named families
+  (doc, history, heightmap, decor, diff, vim, hop, format, rich, canvas, stream, lasso) and no `SKIPPED`
+  line (§3.8). A total line count alone is not evidence. A plain `mise run verify` does not count as V3 evidence.
 - **V4 (Lint, test & build)**: `mise run verify` (fmt-check + `clippy --workspace --all-targets -D warnings`
   + all nextest) and `mise run build` (links the `emaki-gpui` binary on macOS) both exit 0.
 - Inner loop: `mise run check`, `check-gpui`, `verify:fast`.
@@ -480,14 +503,15 @@ emaki (Cargo workspace)
    (b) the lasso geometry adapter reads our own revisioned, viewport-clipped visual-row `LayoutSnapshot` (§3.7.1; the `LastLayout` `pub(super)` blocker no longer applies);
    (c) rich cross-block selection, delete + undo, image load, and video play/pause/seek with poster fallback run in `RichEditorPart`;
    (d) two independent part instances in the demo; the WASM trace is deferred.
-5. Video decoding uses a safe `std::process` ffmpeg provider behind a `VideoFrameSource` trait, not AVFoundation FFI (which would conflict with `unsafe_code = deny`). Playback and seek stay in scope (§3.5). The provider derives timestamps from a constant output rate (`fps=R`, then `trim=start_frame=k`, with no input seek; `pts = floor((k+i)·1000/R)`). Variable-rate input is resampled onto that grid before trimming, so a seek into a gap shows the covering source frame, and the scrubber shows the slot that is actually presented. Position is stored as a slot index, so resume is exact. Seeks clamp to `last_slot`, estimated from the video-stream duration and corrected by a one-time sequential final-frame recovery on clean immediate EOF, and the end state is `Ended` holding the last presented frame. Audio is not covered.
+5. Video decoding uses a safe `std::process` ffmpeg provider behind a `VideoFrameSource` trait, not AVFoundation FFI (which would conflict with `unsafe_code = deny`). Playback and seek stay in scope (§3.5). The provider derives timestamps from a constant output rate (`fps=R:round=up`, then `trim=start_frame=k`, with no input seek; `pts = floor((k+i)·1000/R)`). Variable-rate input is resampled onto that grid before trimming, so a seek into a gap shows the covering source frame, and the scrubber shows the slot that is actually presented. Position is stored as a slot index, so resume is exact. Seeks clamp to `last_slot`, estimated from the video-stream duration and corrected by a one-time sequential final-frame recovery on clean immediate EOF, and the end state is `Ended` holding the last presented frame. Audio is not covered.
 6. `stream` is mapped explicitly to `Chat.lean`, and `protocol`'s concrete codec is tested rather than proved.
 7. The lasso overlap predicate is documented as Rust-only (Lean's `filterHits` is generic over it).
 8. `gpui-component` is removed (§3.10).
 9. Highlighting is visible-first, with offscreen checkpoint propagation and refresh after catch-up (§3.2).
 10. V3 evidence is affirmative: `COMPARED` lines under required-oracle mode (`EMAKI_REQUIRE_ORACLE=1 mise run test-verbose`). An absent-binary skip is diagnostic only (§3.8).
 11. `LayoutSnapshot` is defined as revisioned, viewport-clipped visual rows and word/run rects with UTF-8 ranges (§3.7.1).
-12. Lasso freshness: layout-input mutations invalidate the snapshot synchronously. `lasso_frame` returns `None` until a matching snapshot is republished, and `block_text` is revision-gated. Release before prepaint defers extraction, or cancels it after 2 frames (§3.7.1).
+12. Lasso freshness: layout-input mutations invalidate the snapshot synchronously. `lasso_frame` returns `None` until a matching snapshot is republished, and `block_text` is revision-gated. Release before prepaint defers extraction, or cancels it after 2 overlay UI frames, counted independently of surface publications (§3.7.1).
+13. Review corrections from session-995 design review S3 (2026-11-30). In the design: the ffmpeg grid uses `fps=<R>:round=up`, with off-grid test (vii) (§3.5); the lasso pending deadline is counted in overlay UI frames (§3.7.1); and V1/V3 evidence capture is tightened (§6). In the plans only: A1 boolean semantics (plan 07), and, in plan 13, one ordered, bounded `RichHistory` over text and formatting. Its `Text` entries pair with known core history pushes (no aggregate-counter detection), and its `Format` entries undo and redo inline style and block alignment without touching text.
 
 ## 8. Future Design Candidates (non-committed)
 - Vello backend for `DrawCanvasPart` (`vello_cpu` → `paint_image`, or an opt-in GPU surface feature). Keep `emaki-core::canvas` renderer-agnostic.

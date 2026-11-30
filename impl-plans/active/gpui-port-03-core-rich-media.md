@@ -1,7 +1,7 @@
 # gpui-port-03-core-rich-media
 
 - **planId**: `gpui-port-03-core-rich-media` · **planPath**: `impl-plans/active/gpui-port-03-core-rich-media.md`
-- **Wave**: 1 · **dependsOn**: none
+- **Wave**: 1 · **dependsOn**: none · **Continuation (session-995) wave 1: review-only**. See "Continuation session-995 scope" below.
 - **Design**: §3.5 (Video core model `MediaPlayback`: slot-authoritative, `last_slot` estimate/exact, transitions; `emaki-doc-v1` persistence), §3.7 (custom elements), §2 matrix row Rich (round trip is tested only).
 
 ## Intent & Context
@@ -100,6 +100,18 @@ Existing state: `crates/emaki-core/src/rich.rs` (311 lines) has `MediaKind::{Ima
 - **Trigger**: dispatch-plans (checkpoint `eeee8ce`, amendmentRound 1) still reports `crates/emaki-core/src/canvas.rs` as outside manifest **writePaths**, because round 1 listed it only in sharedPaths.
 - **Decision**: move `crates/emaki-core/src/canvas.rs` from this plan's sharedPaths to its **writePaths**. The round-1 additive contract, forbidden changes, tests and verification are unchanged.
 - **Ownership ordering**: plan 06 keeps canvas.rs in its sharedPaths for parity fixes only. Plan 06 dependsOn this plan, so the two never write in the same wave. Plan 09 only reads canvas.rs.
+
+## Continuation session-995 scope (review-only, wave 1)
+- **Intent**: the implementation landed at 3b54ea2 and passes the combined gate. This run only does a test-integrity / adversarial self-audit of the tests listed in "Tests (input → expected)" above and in the Amendments, then fixes the findings. The independent Opus review then records the decision.
+- **Frozen contract (invariant)**: do not change any public item in `crates/emaki-core/src/rich.rs`, `rich/*.rs` or `canvas.rs`: `MediaPlayback`, `PlaybackState`, `DocEnvelope`, `to_json`, `from_json`, `PersistError`, `MediaKind::Custom`, `CanvasDoc::restore`, `RestoreError`. Plans 05, 08, 12 and 13 build against them in this same run. Fixes are limited to test code, plus minimal behaviour fixes when a strengthened test exposes a real defect against design §3.5. Record such a fix explicitly in the Progress Log.
+- **Audit checklist** (record each item as `pass`/`fixed: <what>` in the Progress Log):
+  1. Every bullet in "Tests (input → expected)" and the Amendment restore cases (duplicate IDs → `Err(DuplicateId)`, {3,7} then `add_shape` → 8, empty then `add_shape` → 1, `u64::MAX` → `IdSpaceExhausted`) maps to a named `#[test]`. List the names.
+  2. Each test asserts the concrete expected value (slot numbers, `last_slot_exact`, `Err` variant and offset, IDs), not just `is_ok()`, `!is_empty()` or a value compared with itself. A round-trip test must compare the full structure (`PartialEq`) **and** at least one hand-written expected JSON fragment (e.g. `"format":"emaki-doc-v1"`), so an encoder/decoder pair that is symmetric but wrong cannot pass.
+  3. Negative cases are present: malformed JSON → `Err` with the byte offset, wrong `format` → `Err`, unknown key ignored, and `controls_enabled == false` in `Loading` and `Unavailable`.
+  4. No test is `#[ignore]`d and no test is cfg-gated away.
+- **Non-goals**: no new features, no refactors, no edits to `rich_view.rs` beyond the existing `Custom` arm, no edits outside writePaths.
+- **Verification (each must exit 0; save complete logs under `tmp/gpui-port-20261130/gpui-port-03-core-rich-media/s995-*.log`)**: `mise run check`; `mise x -- cargo nextest run -p emaki-core -E 'test(/rich|canvas/)'` (record the pass count, which must be ≥ the pre-audit count); `mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs crates/emaki-core/src/canvas.rs`; `mise run check-gpui`; `git diff --stat -- crates/emaki-core/src/rich.rs crates/emaki-core/src/rich crates/emaki-core/src/canvas.rs`, which must show only test-module or recorded-fix hunks.
+- **Done**: the checklist is recorded with test names, all commands exit 0, there are no public-signature changes, and pre/post hashes are logged.
 
 ## Progress Log
 (worker appends here)
