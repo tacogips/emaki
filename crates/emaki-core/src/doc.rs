@@ -37,6 +37,10 @@ impl Edit {
             pos
         } else if pos > self.to {
             pos - (self.to - self.from) + self.insert.len()
+        } else if self.from < self.to && pos == self.from {
+            self.from
+        } else if self.from < self.to && pos == self.to {
+            self.from + self.insert.len()
         } else {
             match assoc {
                 Assoc::Before => self.from,
@@ -291,10 +295,19 @@ mod tests {
         assert_eq!(edit.map_pos(Assoc::Before, 3), 3);
         assert_eq!(edit.map_pos(Assoc::Before, 7), 5);
         assert_eq!(edit.map_pos(Assoc::After, 7), 11);
-        assert_eq!(edit.map_pos(Assoc::Before, 11), 5);
+        assert_eq!(edit.map_pos(Assoc::Before, 11), 11);
         assert_eq!(edit.map_pos(Assoc::After, 11), 11);
         assert!(doc.apply_edit(&edit));
         assert_eq!(doc.as_str(), "hello emaki");
+    }
+
+    #[test]
+    fn replacement_endpoints_ignore_association() {
+        let edit = Edit::new(1, 4, "😀");
+        for assoc in [Assoc::Before, Assoc::After] {
+            assert_eq!(edit.map_pos(assoc, 1), 1);
+            assert_eq!(edit.map_pos(assoc, 4), 5);
+        }
     }
 
     #[test]

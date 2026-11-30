@@ -277,8 +277,7 @@ impl CanvasDoc {
     pub fn hit_test(&self, pt: Pt) -> Option<u64> {
         self.shapes.iter().rev().find_map(|s| {
             let b = s.kind.bbox()?;
-            let pad = (s.stroke_width * 0.5).max(4.0);
-            b.contains(pt, pad).then_some(s.id)
+            b.contains(pt, 0.0).then_some(s.id)
         })
     }
 }
@@ -315,6 +314,20 @@ mod tests {
         );
         let mut empty = CanvasDoc::restore(1, String::new(), source.camera, vec![]).unwrap();
         assert_eq!(empty.add_shape(ShapeKind::Freehand(vec![]), None), 1);
+    }
+
+    #[test]
+    fn hit_test_excludes_outside_bbox() {
+        let mut doc = CanvasDoc::new(1, "test");
+        let id = doc.add_shape(
+            ShapeKind::Rect {
+                a: Pt::new(0.0, 0.0),
+                b: Pt::new(10.0, 10.0),
+            },
+            None,
+        );
+        assert_eq!(doc.hit_test(Pt::new(10.0, 5.0)), Some(id));
+        assert_eq!(doc.hit_test(Pt::new(12.0, 5.0)), None);
     }
 
     #[test]

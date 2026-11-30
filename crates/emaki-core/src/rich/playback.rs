@@ -135,9 +135,13 @@ mod tests {
         p.presented(1);
         assert_eq!(p.state, PlaybackState::Playing);
         p.stream_ended(Some(9));
+        assert_eq!(p.state, PlaybackState::Ended);
+        assert_eq!(p.position_slot, 9);
+        assert_eq!(p.last_slot, 9);
         assert!(p.last_slot_exact);
         p.play();
         assert_eq!(p.position_slot, 0);
+        assert_eq!(p.state, PlaybackState::Playing);
         p.stream_ended(None);
         assert_eq!(
             p.state,

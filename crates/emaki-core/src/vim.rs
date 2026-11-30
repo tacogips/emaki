@@ -31,8 +31,8 @@ impl VimMode {
     pub const fn cursor_shape(self) -> CursorShape {
         match self {
             Self::Insert => CursorShape::Bar,
-            Self::OperatorPending => CursorShape::Underline,
-            Self::Normal | Self::Replace | Self::Visual | Self::VisualLine => CursorShape::Block,
+            Self::Replace | Self::OperatorPending => CursorShape::Underline,
+            Self::Normal | Self::Visual | Self::VisualLine => CursorShape::Block,
         }
     }
 
@@ -739,6 +739,11 @@ impl VimController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replace_mode_uses_underline_cursor() {
+        assert_eq!(VimMode::Replace.cursor_shape(), CursorShape::Underline);
+    }
 
     #[test]
     fn escape_blur_and_tap_mode_invariants() {

@@ -463,6 +463,8 @@ mod tests {
             }
         ));
         let encoded = to_json(&env);
+        assert!(encoded.contains(r#""format":"emaki-doc-v1""#));
+        assert!(encoded.contains(r#""kind":"custom""#));
         let decoded = from_json(&encoded).unwrap();
         assert_eq!(decoded, env);
         assert_eq!(
@@ -477,6 +479,6 @@ mod tests {
         assert_eq!(from_json(&unknown).unwrap(), env);
         assert!(from_json(&encoded.replacen("emaki-doc-v1", "wrong", 1)).is_err());
         let e = from_json("{\"format\": ").unwrap_err();
-        assert!(e.offset > 0);
+        assert_eq!(e.offset, 11);
     }
 }

@@ -118,3 +118,20 @@ Gated integration test (runs only when `EMAKI_FFMPEG_TESTS=1`; otherwise prints 
 ### 2026-11-30 continuation 3 (incomplete)
 - Added VFR-gap continuous and seek assertions and a CFR end-slot assertion through `MediaPlayback`. Both focused test commands passed 7/7, including the gated ffmpeg command; `check-gpui`, scoped rustfmt and advisory clippy passed. Logs are `tmp/gpui-port-20261130/gpui-port-08-gpui-media/cont3-*.log`.
 - `media.rs` SHA-256: `a795ad4abf8b88efe65295594c849e86cd7ddac6efd9c1a01d8a79fb726b78d9`. `VideoBlockView`, cancellation, playback decision tree, rate-3 resume, audio-tail recovery and view-level seek tests remain incomplete. The end-slot assertion exercises core state and provider directly, not the missing view. Checks ran on the shared tree.
+
+### 2026-11-30 amendment continuation (incomplete)
+- Added an independent ffmpeg stream cancellation handle that kills and waits for the child, including while frame reading or EOF waiting is in progress. Added a cancellation regression test. `media.rs` SHA-256: `658ac16de941d931e1502eb8ba8a5c4a4e12424b45cae9fde2552045d04d3a49`.
+- On the moving shared tree, `check-gpui`, scoped rustfmt and advisory clippy passed; focused media tests passed 8/8 with and without `EMAKI_FFMPEG_TESTS=1`. Complete logs are `tmp/gpui-port-20261130/gpui-port-08-gpui-media/amend1-final-*.log`.
+- `VideoBlockView`, its integration with cancellation and playback decision tree, fake-stream decision tests, rate-3 resume, audio-tail recovery and view-level seek tests remain incomplete. Formal review and serial integration remain downstream.
+
+### 2026-11-30 playback-view continuation (incomplete)
+- Added a `VideoBlockView` with asynchronous probe/decode, slot-based open, generation-guarded cancellation, poster/error rendering and EOF recovery. GPUI image data is converted to BGRA. `media.rs` SHA-256: `60d6ceaf8c51bc0fe6a67c8c2768f8a4bd7a59d4742deb202a6d83920fdff121`.
+- On the moving shared tree, `check-gpui`, scoped rustfmt and advisory clippy passed; existing media tests passed 8/8 with and without `EMAKI_FFMPEG_TESTS=1`. Logs: `tmp/gpui-port-20261130/gpui-port-08-gpui-media/cont4-final-*.log`. They do not exercise the new view.
+- The view remains incomplete: presentation does not drop late frames, paused seek to the final slot does not confirm EOF, and loading hides the pause control. Fake-stream decision-tree, view-level seek, rate-3 resume and audio-tail recovery tests remain outstanding. Formal review and serial integration remain downstream.
+
+### 2026-11-30 playback continuation (blocked, incomplete)
+- Started the presentation clock at the playback request, retained Pause during loading, checked EOF after paused seek to the estimated end, restored the displayed slot when pausing a pending seek, and prevented invalid frames from being overwritten by EOF. These view changes lack the required behavioral tests. `media.rs` is 985 lines, SHA-256 `c65c8e5a81b9b34de7fbb6f7ef454216c26d0ad0f129c2bdb149df9d052ca7a8`.
+- On the moving shared tree, check-gpui, scoped rustfmt and advisory clippy passed; existing media tests passed 8/8 with and without ffmpeg. Logs: `tmp/gpui-port-20261130/gpui-port-08-gpui-media/cont5-rerun-*.log`. Earlier compile and clippy failures were fixed; logs are retained as `cont5-check-attempt.log` and `cont5-final-clippy.log`.
+- Remaining: late-frame dropping, fake-stream decision-tree and view-level seek, rate-3 resume and audio-tail tests. The single authorized Rust source file has only 14 lines before the strict under-1000 limit; a checkpoint amendment must authorize `crates/emaki-gpui/src/kit/media/` for a split and required tests. Formal review and serial integration remain downstream.
+
+- 2026-11-30 operator Amendment A1: `crates/emaki-gpui/src/kit/media/` is authorized as a writePath. Split `kit/media.rs` into a `kit/media/` module (keep the public API and `kit::media` path stable via `mod`/`pub use`), keep every file under 1000 lines, then add late-frame dropping and the fake-stream decision-tree, view-level seek, rate-3 resume and audio-tail tests.

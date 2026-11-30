@@ -14,6 +14,180 @@ pub fn format_document(lang: LanguageId, text: &str) -> String {
     }
 }
 
+/// A strict JSON syntax error, with a UTF-8 byte offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormatDiagnostic {
+    pub message: String,
+    pub offset: usize,
+}
+
+/// Validate JSON before formatting. This concrete validator is tested, not proved.
+pub fn format_document_checked(lang: LanguageId, text: &str) -> Result<String, FormatDiagnostic> {
+    if lang == LanguageId::Json {
+        validate_json_strict(text)?;
+    }
+    Ok(format_document(lang, text))
+}
+
+fn validate_json_strict(text: &str) -> Result<(), FormatDiagnostic> {
+    let mut parser = JsonValidator {
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
+    parser.value()?;
+    parser.ws();
+    if parser.pos != parser.bytes.len() {
+        return parser.error("trailing input");
+    }
+    Ok(())
+}
+
+struct JsonValidator<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl JsonValidator<'_> {
+    fn error<T>(&self, message: &str) -> Result<T, FormatDiagnostic> {
+        Err(FormatDiagnostic {
+            message: message.into(),
+            offset: self.pos,
+        })
+    }
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+    fn take(&mut self, byte: u8) -> bool {
+        if self.peek() == Some(byte) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+    fn value(&mut self) -> Result<(), FormatDiagnostic> {
+        self.ws();
+        match self.peek() {
+            Some(b'"') => self.string(),
+            Some(b'[') => self.sequence(b']', false),
+            Some(b'{') => self.sequence(b'}', true),
+            Some(b'-' | b'0'..=b'9') => self.number(),
+            Some(b't') => self.literal(b"true"),
+            Some(b'f') => self.literal(b"false"),
+            Some(b'n') => self.literal(b"null"),
+            _ => self.error("expected JSON value"),
+        }
+    }
+    fn literal(&mut self, word: &[u8]) -> Result<(), FormatDiagnostic> {
+        for &b in word {
+            if !self.take(b) {
+                return self.error("invalid literal");
+            }
+        }
+        Ok(())
+    }
+    fn string(&mut self) -> Result<(), FormatDiagnostic> {
+        if !self.take(b'"') {
+            return self.error("expected string");
+        }
+        loop {
+            match self.peek() {
+                Some(b'"') => {
+                    self.pos += 1;
+                    return Ok(());
+                }
+                Some(b'\\') => {
+                    self.pos += 1;
+                    match self.peek() {
+                        Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
+                            self.pos += 1
+                        }
+                        Some(b'u') => {
+                            self.pos += 1;
+                            for _ in 0..4 {
+                                if !self.peek().is_some_and(|b| b.is_ascii_hexdigit()) {
+                                    return self.error("invalid Unicode escape");
+                                }
+                                self.pos += 1;
+                            }
+                        }
+                        _ => return self.error("invalid escape"),
+                    }
+                }
+                Some(0..=0x1f) => return self.error("unescaped control character"),
+                Some(_) => self.pos += 1,
+                None => return self.error("unterminated string"),
+            }
+        }
+    }
+    fn number(&mut self) -> Result<(), FormatDiagnostic> {
+        self.take(b'-');
+        if self.take(b'0') {
+            if matches!(self.peek(), Some(b'0'..=b'9')) {
+                return self.error("leading zero");
+            }
+        } else {
+            if !matches!(self.peek(), Some(b'1'..=b'9')) {
+                return self.error("expected digit");
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if self.take(b'.') {
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return self.error("expected fractional digit");
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.peek(), Some(b'0'..=b'9')) {
+                return self.error("expected exponent digit");
+            }
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        Ok(())
+    }
+    fn sequence(&mut self, close: u8, object: bool) -> Result<(), FormatDiagnostic> {
+        self.pos += 1;
+        self.ws();
+        if self.take(close) {
+            return Ok(());
+        }
+        loop {
+            if object {
+                self.ws();
+                self.string()?;
+                self.ws();
+                if !self.take(b':') {
+                    return self.error("expected colon");
+                }
+            }
+            self.value()?;
+            self.ws();
+            if self.take(close) {
+                return Ok(());
+            }
+            if !self.take(b',') {
+                return self.error("expected comma or closing delimiter");
+            }
+        }
+    }
+}
+
 /// Trim trailing spaces and tabs on every line (`Emaki.Format.trimTrailingWs`).
 pub fn trim_trailing_whitespace_lines(text: &str) -> String {
     let had_trailing_nl = text.ends_with('\n');
@@ -233,5 +407,49 @@ mod tests {
         assert_eq!(once, twice);
         assert!(once.contains("    let x = 1;"));
         assert!(once.contains("        println!(\"hi\");"));
+    }
+}
+
+#[cfg(test)]
+mod checked_tests {
+    use super::*;
+    #[test]
+    fn trailing_input_offset() {
+        assert_eq!(
+            format_document_checked(LanguageId::Json, "1 2")
+                .unwrap_err()
+                .offset,
+            2
+        );
+    }
+    #[test]
+    fn trailing_comma() {
+        assert!(format_document_checked(LanguageId::Json, "{\"a\":1,}").is_err());
+    }
+    #[test]
+    fn unterminated() {
+        assert!(format_document_checked(LanguageId::Json, "\"abc").is_err());
+    }
+    #[test]
+    fn valid_json() {
+        let s = " {\"a\":[1,true,null,\"x\\n\"]} ";
+        assert_eq!(
+            format_document_checked(LanguageId::Json, s).unwrap(),
+            format_json(s)
+        );
+    }
+    #[test]
+    fn other_language() {
+        let s = "fn a(){}\n";
+        assert_eq!(
+            format_document_checked(LanguageId::Rust, s).unwrap(),
+            format_document(LanguageId::Rust, s)
+        );
+    }
+    #[test]
+    fn invalid_numbers_and_escapes() {
+        for s in ["01", "1.", "1e+", "[1,]", "\"\\q\"", "falsex"] {
+            assert!(format_document_checked(LanguageId::Json, s).is_err(), "{s}");
+        }
     }
 }

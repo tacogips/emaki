@@ -233,6 +233,158 @@ def runWire (line : String) : String :=
       " ".intercalate ((Shader.encode { rect := values.take 16, u0, v0, u1, v1, r, g, b, a, slot, flags }).map toString)
     | _ => ""
 
+/-- Input: `length scalar...`; output: `length scalar...` after trailing space/tab trim. -/
+def runFormat (line : String) : String :=
+  let values := (line.splitOn " ").map String.toNat!
+  let chars := (values.drop 1).take (values.headD 0) |>.map Char.ofNat
+  let result := Format.trimTrailingWs chars
+  " ".intercalate ((result.length :: result.map Char.toNat).map toString)
+
+/-- Input: `mode col lineLen` (modes normal, insert, replace, visual, visualLine, operatorPending = 0..5); output: `shape clampedCol` (bar, block, underline = 0..2). -/
+def runVim (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [m, col, len] =>
+    let mode : Vim.VimMode := match m with
+      | 1 => .insert | 2 => .replace | 3 => .visual | 4 => .visualLine
+      | 5 => .operatorPending | _ => .normal
+    let shape := match Vim.cursorShapeOf mode with
+      | .bar => 0 | .block => 1 | .underline => 2
+    s!"{shape} {Vim.clampNormalCol col len}"
+  | _ => ""
+
+/-- Input: `aFrom aTo bFrom bTo`; output: `paired removed added aFillers bFillers`. -/
+def runDiff (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [af, aEnd, bf, bt] =>
+    let a := Diff.alignHunk { aFrom := af, aTo := aEnd, bFrom := bf, bTo := bt }
+    s!"{a.paired} {a.removed} {a.added} {a.aFillers} {a.bFillers}"
+  | _ => ""
+
+/-- Input: `width height ascent indent before after heading`; output: the seven clamped values, in that order (left alignment). -/
+def runRich (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [w, h, a, i, b, c, level] =>
+    let m := Rich.clampMetrics w h a
+    let l := Rich.clampBlockLayout { align := .left, indent := i, spaceBefore := b, spaceAfter := c, headingLevel := level }
+    s!"{m.width} {m.height} {m.ascent} {l.indent} {l.spaceBefore} {l.spaceAfter} {l.headingLevel}"
+  | _ => ""
+
+/-- Input: `from to pos scalar`, offsets in the fixed document `a漢😀b`; output: `before after length scalar...` after replacing `[from,to)` with scalar. -/
+def runDoc (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [f, t, pos, scalar] =>
+    let e : Doc.Edit := { fromPos := f, toPos := t, insert := [Char.ofNat scalar] }
+    let result := Doc.applyEdit ['a', '漢', '😀', 'b'] e
+    " ".intercalate (([Doc.mapPos e .before pos, Doc.mapPos e .after pos, result.length] ++ result.map Char.toNat).map toString)
+  | _ => ""
+
+/-- Input: signed `ax ay bx by px py`; output: `minX minY maxX maxY hit` (hit is 0 or rectangle ID 1). -/
+def runCanvas (line : String) : String :=
+  match (line.splitOn " ").map String.toInt! with
+  | [ax, ay, bx, y2, px, py] =>
+    let a : Canvas.Pt := { x := ax, y := ay }
+    let b : Canvas.Pt := { x := bx, y := y2 }
+    let box := Canvas.BBox.fromCorners a b
+    let shape : Canvas.Shape := { id := 1, kind := .rect a b, strokeWidth := 1 }
+    let hit := (Canvas.hitTest [shape] { x := px, y := py }).getD 0
+    s!"{box.minX} {box.minY} {box.maxX} {box.maxY} {hit}"
+  | _ => ""
+
+/-- Input: `budget op...`, where 0 is undo, 1 redo, and any other natural pushes an entry of that byte size. Output: `undoDepth redoDepth bytes reduced`. -/
+def runHistory (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | budget :: ops =>
+    let step (h : History.History) (op : Nat) : History.History :=
+      if op == 0 then (h.undo.map Prod.snd).getD h
+      else if op == 1 then (h.redo.map Prod.snd).getD h
+      else h.push { beforeDoc := [], afterDoc := [], beforeSel := {anchor := 0, head := 0}, afterSel := {anchor := 0, head := 0}, bytes := op }
+    let h := ops.foldl step (History.History.empty budget)
+    s!"{h.done.length} {h.undone.length} {h.totalBytes} {bit h.reduced}"
+  | _ => ""
+
+/-- Input: `lineHeight count blockLine above below textHeight queryLine y scroll viewport`; output: `lineTop totalHeight line region visibleFrom visibleTo clampedScroll`, regions above/text/below = 0/1/2. -/
+def runHeightmap (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [lh, count, block, above, below, th, query, y, scroll, viewport] =>
+    let hm : Heightmap.Heightmap := { lineHeight := lh, lineCount := count, blocks := [{line := block, above, below, textHeight := some th}] }
+    let (l, region) := hm.lineAtHeight y
+    let r := match region with | .above => 0 | .text => 1 | .below => 2
+    let (first, last) := hm.visibleRange scroll viewport
+    s!"{hm.lineTop query} {hm.totalHeight} {l} {r} {first} {last} {Heightmap.clampScroll hm.totalHeight viewport scroll}"
+  | _ => ""
+
+/-- Input: `editFrom editTo markFrom markTo minWidth alpha beta`, character offsets into `a漢😀bc￼de`, replacement `漢`, opacities in 0..1000. Output: `0 opacity` if dropped, or `1 from to opacity`. -/
+def runDecor (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [f, t, mf, mt, keep, alpha, beta] =>
+    let e : Doc.Edit := { fromPos := f, toPos := t, insert := ['漢'] }
+    let m : Decor.Mark := { fromPos := mf, toPos := mt, hasMinWidth := (keep != 0), color := none, background := none, fontWeight := none, fontStyle := none, opacity := 1000 }
+    let opacity := Decor.combineOpacity alpha beta
+    match Decor.mapMark e m with
+    | none => s!"0 {opacity}"
+    | some mapped => s!"1 {mapped.fromPos} {mapped.toPos} {opacity}"
+  | _ => ""
+
+/-- Parse n pairs of character-position and length-prefixed scalar labels. -/
+def readHopLabels : Nat → List Nat → List Hop.HopLabel × List Nat
+  | 0, xs => ([], xs)
+  | n + 1, pos :: len :: xs =>
+    let label := (xs.take len).map Char.ofNat
+    let (rest, remaining) := readHopLabels n (xs.drop len)
+    ({ pos := pos, label := label } :: rest, remaining)
+  | _, xs => ([], xs)
+
+/-- Input: `count (position labelLength labelScalar...)... keyLength keyScalar...`; output: `2` cancel, `1 position` jump, or `0 count (position labelLength labelScalar...)...` pending. Positions are character offsets. -/
+def runHop (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | n :: xs =>
+    let (labels, rest) := readHopLabels n xs
+    let keys := (rest.drop 1 |>.take (rest.headD 0)).map Char.ofNat
+    let out : List Nat := match Hop.feedKeys labels keys with
+      | .cancel => [2]
+      | .jump pos => [1, pos]
+      | .pending rem => [0, rem.length] ++ rem.flatMap (fun l => [l.pos, l.label.length] ++ l.label.map Char.toNat)
+    " ".intercalate (out.map toString)
+  | _ => ""
+
+/-- Input: `scalar chunk finish nav empty` with boolean flags as 0/1. Runs an empty submit, optional composer edit/submit, stream start, append, optional finish, append, unknown-id append and navigation. Output: `nextId entryCount (id role streaming length scalar...)* composerLength anchor head navPlusOne normal`. -/
+def runStream (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [scalar, chunk, finish, nav, empty] =>
+    let s := Chat.submitComposer Chat.ChatState.empty
+    let s := if empty = 0 then
+      Chat.editComposer s { fromPos := 0, toPos := 0, insert := [Char.ofNat scalar] } { anchor := 1, head := 1 }
+      else s
+    let s := Chat.submitComposer s
+    let (s, id) := Chat.startAssistantStream s
+    let s := Chat.appendStreamById s id [Char.ofNat chunk]
+    let s := if finish = 0 then s else Chat.finishStreamById s id
+    let s := Chat.appendStreamById s id [Char.ofNat scalar]
+    let s := Chat.appendStreamById s 999 ['x']
+    let s := Chat.navigateHistory s nav
+    let entry (m : Chat.ChatMessage) : List Nat :=
+      let role := match m.role with | .system => 0 | .user => 1 | .assistant => 2
+      [m.id, role, if m.streaming then 1 else 0, m.content.length] ++ m.content.map Char.toNat
+    let navOut := match s.navMsgIdx with | none => 0 | some n => n + 1
+    let normal := if s.vimMode == Vim.VimMode.normal then 1 else 0
+    " ".intercalate (([s.nextId, s.history.length] ++ s.history.flatMap entry ++
+      [s.composer.length, s.sel.anchor, s.sel.head, navOut, normal]).map toString)
+  | _ => ""
+
+/-- Input: `polygonLength overlapMask from to` for four fixed targets and text `猫。 a!😀`, with character offsets. Bit i selects overlap for target i. Output: `hitCount mediaCount mediaIds... expandedFrom expandedTo`. -/
+def runLasso (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [n, mask, f, t] =>
+    let poly : List Lasso.SurfacePt := List.replicate n { x := 0, y := 0 }
+    let targets : List Lasso.LassoTarget := (List.range 4).map fun (i : Nat) =>
+      { box := { x0 := Int.ofNat i, y0 := 0, x1 := Int.ofNat i, y1 := 0 }
+        kind := if i % 2 = 0 then .mediaElement (i + 10) else .textSpan i 0 1 }
+    let hits := Lasso.filterHits (fun _ b => (mask / 2 ^ b.x0.toNat) % 2 == 1) poly targets
+    let ids := Lasso.extractMediaIds hits
+    let expanded := Lasso.expandBlockHit ['猫', '。', ' ', 'a', '!', '😀'] f t
+    " ".intercalate (([hits.length, ids.length] ++ ids ++ [expanded.1, expanded.2]).map toString)
+  | _ => ""
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["gen", dir] => gen dir; return 0
@@ -241,5 +393,17 @@ def main (args : List String) : IO UInt32 := do
   | ["segments"] => runLines runSegments (← IO.getStdin) (← IO.getStdout); return 0
   | ["shade"] => runLines runShade (← IO.getStdin) (← IO.getStdout); return 0
   | ["wire"] => runLines runWire (← IO.getStdin) (← IO.getStdout); return 0
+  | ["history"] => runLines runHistory (← IO.getStdin) (← IO.getStdout); return 0
+  | ["heightmap"] => runLines runHeightmap (← IO.getStdin) (← IO.getStdout); return 0
+  | ["decor"] => runLines runDecor (← IO.getStdin) (← IO.getStdout); return 0
+  | ["hop"] => runLines runHop (← IO.getStdin) (← IO.getStdout); return 0
+  | ["stream"] => runLines runStream (← IO.getStdin) (← IO.getStdout); return 0
+  | ["lasso"] => runLines runLasso (← IO.getStdin) (← IO.getStdout); return 0
+  | ["canvas"] => runLines runCanvas (← IO.getStdin) (← IO.getStdout); return 0
+  | ["doc"] => runLines runDoc (← IO.getStdin) (← IO.getStdout); return 0
+  | ["rich"] => runLines runRich (← IO.getStdin) (← IO.getStdout); return 0
+  | ["diff"] => runLines runDiff (← IO.getStdin) (← IO.getStdout); return 0
+  | ["vim"] => runLines runVim (← IO.getStdin) (← IO.getStdout); return 0
+  | ["format"] => runLines runFormat (← IO.getStdin) (← IO.getStdout); return 0
   | ["pad"] => runLines (fun line => toString (Gpu.padToBlock line.toNat!)) (← IO.getStdin) (← IO.getStdout); return 0
-  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire"; return 1
+  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire | oracle format | oracle vim | oracle diff | oracle rich | oracle doc | oracle canvas | oracle history | oracle heightmap | oracle decor | oracle hop | oracle stream | oracle lasso"; return 1

@@ -242,6 +242,16 @@ impl EditorEngine {
             .tokens_for_lines(&self.doc, from_line, to_line)
     }
 
+    /// Whether the most recent visible-token request used approximate lexer state.
+    pub fn highlight_is_approximate(&self) -> bool {
+        self.highlighter.approximate
+    }
+
+    /// Advance highlighting and return whether its current target has been reached.
+    pub fn catch_up_highlight(&mut self) -> bool {
+        !self.highlighter.catch_up(&self.doc)
+    }
+
     /// Replace the entire document without pushing to history (`EditorHandle.setDoc`).
     pub fn set_doc(&mut self, text: impl Into<String>) {
         let text = text.into();
@@ -531,6 +541,39 @@ impl EditorEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_status_and_catch_up_converge_after_offscreen_edit() {
+        use crate::highlight::{start_state, tokenize_line};
+
+        let text = vec!["let value = 1;"; 7000].join("\n");
+        let mut ed = EditorEngine::new(
+            text,
+            EditorConfig {
+                language: LanguageId::Rust,
+                ..Default::default()
+            },
+        );
+        assert!(!ed.highlight_is_approximate());
+        assert!(ed.insert_text("/*"));
+        ed.tokens_for_lines(6500, 6501);
+        assert!(ed.highlight_is_approximate());
+        assert!(!ed.catch_up_highlight());
+        while !ed.catch_up_highlight() {}
+        assert!(ed.highlight_is_approximate());
+        let actual = ed.tokens_for_lines(6500, 6501);
+        assert!(!ed.highlight_is_approximate());
+        let mut state = start_state(LanguageId::Rust);
+        let mut expected = Vec::new();
+        for line in 0..=6500 {
+            let (tokens, next) = tokenize_line(LanguageId::Rust, ed.doc().line_text(line), &state);
+            state = next;
+            if line == 6500 {
+                expected = tokens;
+            }
+        }
+        assert_eq!(actual, vec![expected]);
+    }
 
     #[test]
     fn editor_engine_edit_undo_redo_and_vim() {

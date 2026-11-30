@@ -277,7 +277,7 @@
       "artifactRoots": ["proofs/.lake/build"],
       "acceptanceCriteria": [
         "proofs/Main.lean adds doc, history, heightmap, decor, diff, vim, hop, format, rich, canvas, stream and lasso oracle subcommands with documented grammars; existing terminal subcommands unchanged.",
-        "lean_oracle.rs prints 12 'lean_oracle: COMPARED family=<f> cases=<n> mismatches=0' lines under EMAKI_REQUIRE_ORACLE=1 with no SKIPPED line; absent-binary behaviour (SKIPPED vs failure) works via EMAKI_ORACLE_PATH override.",
+        "lean_oracle.rs prints 12 'lean_oracle: COMPARED family=<f> cases=<n> mismatches=0' lines under EMAKI_REQUIRE_ORACLE=1 with no SKIPPED line; absent-binary behaviour (SKIPPED vs failure) works via EMAKI_ORACLE_PATH override. Amendment A1: within each family, differential cases are required only for operations the Lean model defines (doc selection/range mapping, diff application, Vim escape/blur, rich span mapping, canvas camera projection/clamping where present in proofs/Emaki); format compares only the modeled trimTrailingWs, and JSON/Markdown/Rust/TS formatting stays tested-only in Rust (stated in the plan, no new Lean formatter required).",
         "mise run formal:verify (V1) green; each parity fix has a regression test and is logged as family / Lean def / Rust fn / cause / fix; editor.rs and protocol.rs untouched."
       ],
       "verification": [
@@ -326,6 +326,7 @@
       "dependsOn": [],
       "writePaths": [
         "crates/emaki-gpui/src/kit/media.rs",
+        "crates/emaki-gpui/src/kit/media",
         "impl-plans/active/gpui-port-08-gpui-media.md",
         "tmp/gpui-port-20261130/gpui-port-08-gpui-media",
         "target"

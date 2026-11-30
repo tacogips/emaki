@@ -12,6 +12,17 @@ pub enum DrawCanvasEvent {
     Changed,
 }
 
+#[derive(Clone, Copy)]
+enum CanvasAction {
+    Edit,
+    Pan,
+    Zoom,
+}
+
+fn accepts_action(editable: bool, action: CanvasAction) -> bool {
+    editable || !matches!(action, CanvasAction::Edit)
+}
+
 pub fn gesture_to_shape(tool: DrawTool, start: Pt, end: Pt, path: &[Pt]) -> Option<ShapeKind> {
     match tool {
         DrawTool::Pen if path.len() >= 2 => Some(ShapeKind::Freehand(path.to_vec())),
@@ -76,7 +87,7 @@ impl DrawCanvasPart {
     }
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        if !self.editable {
+        if !accepts_action(self.editable, CanvasAction::Edit) {
             return;
         }
         let Some(p) = self.world(e.position) else {
@@ -120,7 +131,7 @@ impl DrawCanvasPart {
         if self.doc.tool == DrawTool::Pen && self.path.last().copied() != Some(end) {
             self.path.push(end);
         }
-        if self.editable
+        if accepts_action(self.editable, CanvasAction::Edit)
             && let Some(shape) = gesture_to_shape(self.doc.tool, start, end, &self.path)
         {
             let fill = matches!(shape, ShapeKind::Rect { .. } | ShapeKind::Ellipse { .. })
@@ -205,8 +216,10 @@ impl Render for DrawCanvasPart {
         for (id, label, delta) in [("zoom-out", "−", -0.2_f32), ("zoom-in", "+", 0.2_f32)] {
             bar = bar.child(widgets::button(id, label).on_click(cx.listener(
                 move |this, _, _, cx| {
-                    this.doc.camera.set_zoom(this.doc.camera.zoom + delta);
-                    cx.notify();
+                    if accepts_action(this.editable, CanvasAction::Zoom) {
+                        this.doc.camera.set_zoom(this.doc.camera.zoom + delta);
+                        cx.notify();
+                    }
                 },
             )));
         }
@@ -224,7 +237,9 @@ impl Render for DrawCanvasPart {
                     .on_mouse_down(
                         MouseButton::Middle,
                         cx.listener(|this, e: &MouseDownEvent, _, _| {
-                            this.pan = Some(e.position);
+                            if accepts_action(this.editable, CanvasAction::Pan) {
+                                this.pan = Some(e.position);
+                            }
                         }),
                     )
                     .on_mouse_move(cx.listener(Self::moved))
@@ -411,22 +426,99 @@ fn paint_rect_outline(
 mod tests {
     use super::*;
     #[test]
-    fn gestures_and_undo_grouping() {
+    fn rectangle_bounds_normalize_both_drag_directions() {
+        let a = Pt::new(0.0, 0.0);
+        let b = Pt::new(10.0, 5.0);
+        for (start, end) in [(a, b), (b, a)] {
+            let shape = gesture_to_shape(DrawTool::Rect, start, end, &[]).unwrap();
+            assert_eq!(shape, ShapeKind::Rect { a: start, b: end });
+            assert_eq!(
+                shape.bbox(),
+                Some(emaki_core::canvas::BBox::from_corners(a, b))
+            );
+        }
+    }
+
+    #[test]
+    fn zero_size_rect_and_ellipse_are_rejected() {
+        let a = Pt::new(0.0, 0.0);
+        assert!(gesture_to_shape(DrawTool::Rect, a, a, &[]).is_none());
+        assert!(gesture_to_shape(DrawTool::Ellipse, a, a, &[]).is_none());
+    }
+
+    #[test]
+    fn pen_requires_two_points() {
+        let a = Pt::new(0.0, 0.0);
+        let b = Pt::new(10.0, 5.0);
+        assert!(gesture_to_shape(DrawTool::Pen, a, b, &[]).is_none());
+        assert!(gesture_to_shape(DrawTool::Pen, a, b, &[a]).is_none());
+    }
+
+    #[test]
+    fn pen_preserves_points_in_order() {
+        let points = [Pt::new(0.0, 0.0), Pt::new(4.0, 3.0), Pt::new(10.0, 5.0)];
+        assert_eq!(
+            gesture_to_shape(DrawTool::Pen, points[0], points[2], &points),
+            Some(ShapeKind::Freehand(points.to_vec()))
+        );
+    }
+
+    #[test]
+    fn line_and_arrow_preserve_endpoints() {
+        let a = Pt::new(0.0, 0.0);
+        let b = Pt::new(10.0, 5.0);
+        assert_eq!(
+            gesture_to_shape(DrawTool::Line, a, b, &[]),
+            Some(ShapeKind::Line { a, b })
+        );
+        assert_eq!(
+            gesture_to_shape(DrawTool::Arrow, a, b, &[]),
+            Some(ShapeKind::Arrow { a, b })
+        );
+    }
+
+    #[test]
+    fn select_creates_no_shape() {
+        assert_eq!(
+            gesture_to_shape(DrawTool::Select, Pt::new(0.0, 0.0), Pt::new(10.0, 5.0), &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn one_gesture_is_one_undo_and_redo() {
         let a = Pt::new(0.0, 0.0);
         let b = Pt::new(10.0, 5.0);
         let shape = gesture_to_shape(DrawTool::Rect, a, b, &[]).unwrap();
-        assert_eq!(
-            shape.bbox(),
-            Some(emaki_core::canvas::BBox::from_corners(a, b))
-        );
-        assert!(gesture_to_shape(DrawTool::Rect, a, a, &[]).is_none());
-        assert!(gesture_to_shape(DrawTool::Ellipse, a, a, &[]).is_none());
-        assert!(gesture_to_shape(DrawTool::Pen, a, b, &[a]).is_none());
         let mut doc = CanvasDoc::new(1, "test");
+        let before = doc.shapes().len();
         doc.add_shape(shape, None);
-        assert_eq!(doc.shapes().len(), 1);
+        assert_eq!(doc.shapes().len(), before + 1);
         assert!(doc.undo());
-        assert!(doc.shapes().is_empty());
+        assert_eq!(doc.shapes().len(), before);
         assert!(!doc.undo());
+        assert!(doc.redo());
+        assert_eq!(doc.shapes().len(), before + 1);
+    }
+
+    #[test]
+    fn read_only_rejects_edits_but_accepts_pan_and_zoom() {
+        assert!(!accepts_action(false, CanvasAction::Edit));
+        assert!(accepts_action(true, CanvasAction::Edit));
+        assert!(accepts_action(false, CanvasAction::Pan));
+        assert!(accepts_action(false, CanvasAction::Zoom));
+    }
+
+    #[test]
+    fn camera_round_trip_with_pan_and_zoom() {
+        let camera = emaki_core::canvas::CanvasCamera {
+            pan_x: 3.0,
+            pan_y: -5.0,
+            zoom: 2.0,
+        };
+        let screen = Pt::new(12.5, -8.0);
+        let round_trip = camera.world_to_screen(camera.screen_to_world(screen));
+        assert!((round_trip.x - screen.x).abs() < 1e-6);
+        assert!((round_trip.y - screen.y).abs() < 1e-6);
     }
 }
