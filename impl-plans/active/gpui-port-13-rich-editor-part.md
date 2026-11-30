@@ -75,5 +75,11 @@ Implement `kit::rich_editor::RichEditorPart`, a rich prose editor whose state is
 ## Done criteria
 - Pinned API present. Tests pass. No `gpui_component`. The progress log has hashes and references.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 2)
+- Blocker: the Cargo build output had no authorized location (artifactRoots was empty, and target/ is outside this plan's writePaths).
+- Decision: this plan owns the scratch directory `tmp/cargo-target/gpui-port-13-rich-editor-part`, listed in both writePaths and artifactRoots. It is gitignored under `tmp/`. Run **every** cargo, nextest and clippy command with `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part` as a prefix. For example: `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise run check-gpui` and `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::rich_editor/)'`. rustfmt needs no prefix.
+- Do not write to the repository `target/`, because the same-wave plan 12 also builds and serial reconciliation owns `target/`. Do not edit mise.toml.
+- Scope, contract, tests and done criteria are unchanged. Plan 08 is accepted, so `crate::kit::media::*` is available.
+
 ## Progress Log
 (worker appends here)

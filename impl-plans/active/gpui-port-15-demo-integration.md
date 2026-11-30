@@ -52,5 +52,8 @@ This is the serial reconciliation plan. It:
 ## Done criteria
 - Commands 1–4, 6 and 7 pass. 5 passes or is recorded as not run. The Progress Log contains the "Overview criteria evidence" section, hashes and complete log paths.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 2)
+- Preventive, for the same root cause as the plan 12/13 blocker. This plan runs alone in its wave and owns the shared, gitignored Cargo directory `target`, listed in both writePaths and artifactRoots. It may write there only through the mise tasks in its verification (verify, test-verbose, build), and must not set CARGO_TARGET_DIR. Its V1/V3/V4 gates are unchanged. No other change.
+
 ## Progress Log
 (worker appends here)

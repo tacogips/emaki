@@ -97,13 +97,27 @@
           "decision": "Plan 11 gets crates/emaki-core/src/format.rs as a sharedPath for one additive, Rust-only (tested, not proved) API: `pub struct FormatDiagnostic { pub message: String, pub offset: usize }` and `pub fn format_document_checked(lang: LanguageId, text: &str) -> Result<String, FormatDiagnostic>`. For Json it runs a private strict validator first: Err means the input is invalid and the caller leaves the text unchanged (design §3.4); Ok returns format_document(lang, text). Other languages return Ok(format_document(..)). format_document and format_json keep their signatures and behaviour, so the Lean model (Format.lean, abstract PreservesSemantics over parse : Option AST) is unaffected."
         }
       ]
+    },
+    {
+      "round": 1,
+      "session": "opus-terra-design-and-implement-review-loop-session-996",
+      "reason": "blocked-wave-scope-or-contract",
+      "previousCheckpointCommit": "b9888e1838e54b082adc992e626a0cd0d2041078",
+      "blockedPlanIds": [
+        "gpui-port-12-document-view-part",
+        "gpui-port-13-rich-editor-part"
+      ],
+      "decisions": [
+        "Plan 12 adds tmp/cargo-target/gpui-port-12-document-view-part to writePaths and artifactRoots. Its cargo, nextest and clippy commands run with CARGO_TARGET_DIR set to that directory.",
+        "Plan 13 adds tmp/cargo-target/gpui-port-13-rich-editor-part to writePaths and artifactRoots. Its cargo, nextest and clippy commands run with CARGO_TARGET_DIR set to that directory.",
+        "Plans 12 and 13 share a wave, so each gets its own gitignored scratch target. This keeps one owner per path instead of both owning the shared target/. sccache (the RUSTC_WRAPPER mise sets) keeps dependency rebuilds cheap.",
+        "Preventive change for the same root cause: plans 14 and 15 each run alone in their wave, so each adds the shared gitignored target/ to writePaths and artifactRoots. It is written only through mise tasks, with no CARGO_TARGET_DIR, following the accepted plan 08 precedent.",
+        "Serial reconciliation keeps using target/ and may delete tmp/cargo-target/ after wave 1 is joined.",
+        "Plans 06 and 08, accepted by integration review, become acceptedDependencies. Remaining waves: [[12,13],[14],[15]]."
+      ]
     }
   ],
   "waves": [
-    [
-      "gpui-port-06-lean-oracle",
-      "gpui-port-08-gpui-media"
-    ],
     [
       "gpui-port-12-document-view-part",
       "gpui-port-13-rich-editor-part"
@@ -121,9 +135,6 @@
         "mise run verify"
       ],
       "2": [
-        "mise run verify"
-      ],
-      "3": [
         "mise run verify"
       ]
     },
@@ -220,6 +231,10 @@
       {
         "decision": "Continuation session-996 checkpoint: originalHead re-based to 3871ea2 (HEAD at session-996 intake); plans 03, 05, 07, 09, 10 and 11 join 01, 02 and 04 as acceptedDependencies and are not redispatched; plan 06 resumes under Amendment A1 (oracle coverage beyond the 12 families only for Lean-defined operations) and plan 08 under Amendment A1 (kit/media.rs split into kit/media/); remaining waves [[06,08],[12,13],[14],[15]] with a serial mise run verify gate after waves 1-3.",
         "rationale": "workflowInput requestedOutcome (continuation run 2, no redesign or re-split); plan review accepted by step5-impl-plan-review comm-025960 with no findings. The previous originalHead 3b54ea2 predates commit 3871ea2 already on the branch."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 2: plans 12 and 13 each add a per-plan gitignored scratch Cargo target directory (tmp/cargo-target/gpui-port-12-document-view-part, tmp/cargo-target/gpui-port-13-rich-editor-part) to writePaths and artifactRoots and prefix every cargo/nextest verification command with the matching CARGO_TARGET_DIR (mise.toml sets no CARGO_TARGET_DIR); plans 14 and 15 preventively add the gitignored target directory to writePaths/artifactRoots following the plan 08 round-1 precedent (written only through mise tasks, no CARGO_TARGET_DIR, serialized by the cargo lock); plans 06 and 08 join acceptedDependencies; waves re-sequenced to [[12,13],[14],[15]] with a serial mise run verify gate after waves 1 and 2. No plan scope, contract, test or design change.",
+        "rationale": "Blocked plans gpui-port-12-document-view-part and gpui-port-13-rich-editor-part (no authorized Cargo build-output location; artifactRoots empty) from implementation-wave-outcome wave-003 (reason blocked-wave-scope-or-contract, previousCheckpointCommit b9888e1). Amendment accepted by step5-impl-plan-review comm-025998 with only low residual risks; dated round-2 amendment sections in plans 12, 13, 14 and 15. This round uses the final amendment budget (maxAmendmentRounds 2)."
       }
     ],
     "intentionalTradeoffs": [
@@ -312,150 +327,21 @@
       "planPath": "impl-plans/active/gpui-port-11-code-editor-part.md",
       "commit": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
       "provides": "Accepted at 3871ea2 (session-995 waves 1-2); public API frozen. Not redispatched in continuation run 2 unless integration review finds a defect."
-    }
-  ],
-  "plans": [
+    },
     {
       "planId": "gpui-port-06-lean-oracle",
       "planPath": "impl-plans/active/gpui-port-06-lean-oracle.md",
-      "dependsOn": [
-        "gpui-port-03-core-rich-media",
-        "gpui-port-11-code-editor-part"
-      ],
-      "writePaths": [
-        "proofs/Main.lean",
-        "crates/emaki-core/tests/lean_oracle.rs",
-        "crates/emaki-core/tests/lean_oracle",
-        "impl-plans/active/gpui-port-06-lean-oracle.md",
-        "tmp/gpui-port-20261130/gpui-port-06-lean-oracle",
-        "proofs/.lake/build"
-      ],
-      "sharedPaths": [
-        "crates/emaki-core/src/doc.rs",
-        "crates/emaki-core/src/history.rs",
-        "crates/emaki-core/src/heightmap.rs",
-        "crates/emaki-core/src/decor.rs",
-        "crates/emaki-core/src/diff.rs",
-        "crates/emaki-core/src/vim.rs",
-        "crates/emaki-core/src/vim",
-        "crates/emaki-core/src/hop.rs",
-        "crates/emaki-core/src/format.rs",
-        "crates/emaki-core/src/rich.rs",
-        "crates/emaki-core/src/rich",
-        "crates/emaki-core/src/canvas.rs",
-        "crates/emaki-core/src/stream.rs",
-        "crates/emaki-core/src/lasso.rs",
-        "crates/emaki-core/src/lasso",
-        "proofs/Emaki"
-      ],
-      "sharedPathNotes": [
-        {
-          "path": "crates/emaki-core/src/doc.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the doc family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/history.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the history family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/heightmap.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the heightmap family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/decor.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the decor family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/diff.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the diff family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/vim.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the vim family diverges (after plan 01's split); no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/vim",
-          "intendedEdit": "Lean-parity behaviour fix in plan 01's vim submodules, only if the vim family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/hop.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the hop family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/format.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the format family diverges; no public signature change. Must preserve plan 11's additive FormatDiagnostic / format_document_checked API (amendment round 1)."
-        },
-        {
-          "path": "crates/emaki-core/src/rich.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the rich family diverges; must not change public signatures that plans 05/07 compile against."
-        },
-        {
-          "path": "crates/emaki-core/src/rich",
-          "intendedEdit": "Lean-parity behaviour fix in plan 03's rich submodules, only if the rich family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/canvas.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the canvas family diverges; no public signature change."
-        },
-        {
-          "path": "crates/emaki-core/src/stream.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the stream family diverges; must not change public signatures that plan 05 compiles against."
-        },
-        {
-          "path": "crates/emaki-core/src/lasso.rs",
-          "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the lasso family diverges; must not change public signatures that plans 05/07 compile against."
-        },
-        {
-          "path": "crates/emaki-core/src/lasso",
-          "intendedEdit": "Lean-parity behaviour fix in plan 02's lasso submodules (if any), only if the lasso family diverges; no public signature change."
-        },
-        {
-          "path": "proofs/Emaki",
-          "intendedEdit": "Lean-first spec correction only if a Lean definition is demonstrably wrong, followed by mise run formal:verify; no new theorems and no sorry/admit/native_decide/axiom."
-        }
-      ],
-      "artifactRoots": [
-        "proofs/.lake/build"
-      ],
-      "acceptanceCriteria": [
-        "proofs/Main.lean adds doc, history, heightmap, decor, diff, vim, hop, format, rich, canvas, stream and lasso oracle subcommands with documented grammars; existing terminal subcommands unchanged.",
-        "lean_oracle.rs prints 12 'lean_oracle: COMPARED family=<f> cases=<n> mismatches=0' lines under EMAKI_REQUIRE_ORACLE=1 with no SKIPPED line; absent-binary behaviour (SKIPPED vs failure) works via EMAKI_ORACLE_PATH override. Amendment A1: within each family, differential cases are required only for operations the Lean model defines (doc selection/range mapping, diff application, Vim escape/blur, rich span mapping, canvas camera projection/clamping where present in proofs/Emaki); format compares only the modeled trimTrailingWs, and JSON/Markdown/Rust/TS formatting stays tested-only in Rust (stated in the plan, no new Lean formatter required).",
-        "mise run formal:verify (V1) green; each parity fix has a regression test and is logged as family / Lean def / Rust fn / cause / fix; editor.rs and protocol.rs untouched."
-      ],
-      "verification": [
-        "mise run formal:verify",
-        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-core --test lean_oracle --no-capture",
-        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/tests/lean_oracle.rs",
-        "mise x -- cargo nextest run -p emaki-core -E 'test(/doc|history|heightmap|decor|diff|hop|format|canvas|vim|lasso|stream|rich/)'"
-      ]
+      "commit": "b9888e1838e54b082adc992e626a0cd0d2041078",
+      "provides": "Accepted by integration review in session-996 (wave-001 plan 06; wave-002 plan 08 incl. IR1-P08-VIEW-DRIVER); sources live in the working tree on top of b9888e1. Not redispatched."
     },
     {
       "planId": "gpui-port-08-gpui-media",
       "planPath": "impl-plans/active/gpui-port-08-gpui-media.md",
-      "dependsOn": [],
-      "writePaths": [
-        "crates/emaki-gpui/src/kit/media.rs",
-        "crates/emaki-gpui/src/kit/media",
-        "impl-plans/active/gpui-port-08-gpui-media.md",
-        "tmp/gpui-port-20261130/gpui-port-08-gpui-media",
-        "target"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [
-        "target"
-      ],
-      "acceptanceCriteria": [
-        "Pinned VideoInfo, RgbaFrame, FrameStream, VideoFrameSource, MediaError, FfmpegFrameSource, recover_final_frame, VideoBlockView and present_decision APIs present; behaviour matches design §3.5.",
-        "Pure tests pass (argv, rate choice, ffprobe parsing, slot/pts, present_decision, fake-stream decision tree).",
-        "Gated EMAKI_FFMPEG_TESTS=1 tests pass where ffmpeg exists, or are recorded as 'gated tests not run: ffmpeg missing'; no zombie processes; no unsafe."
-      ],
-      "verification": [
-        "mise run check-gpui",
-        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)'",
-        "EMAKI_FFMPEG_TESTS=1 mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)' --no-capture",
-        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/media/mod.rs"
-      ]
-    },
+      "commit": "b9888e1838e54b082adc992e626a0cd0d2041078",
+      "provides": "Accepted by integration review in session-996 (wave-001 plan 06; wave-002 plan 08 incl. IR1-P08-VIEW-DRIVER); sources live in the working tree on top of b9888e1. Not redispatched."
+    }
+  ],
+  "plans": [
     {
       "planId": "gpui-port-12-document-view-part",
       "planPath": "impl-plans/active/gpui-port-12-document-view-part.md",
@@ -469,18 +355,21 @@
         "crates/emaki-gpui/src/kit/document_view.rs",
         "crates/emaki-gpui/src/kit/document_view",
         "impl-plans/active/gpui-port-12-document-view-part.md",
-        "tmp/gpui-port-20261130/gpui-port-12-document-view-part"
+        "tmp/gpui-port-20261130/gpui-port-12-document-view-part",
+        "tmp/cargo-target/gpui-port-12-document-view-part"
       ],
       "sharedPaths": [],
-      "artifactRoots": [],
+      "artifactRoots": [
+        "tmp/cargo-target/gpui-port-12-document-view-part"
+      ],
       "acceptanceCriteria": [
         "Pinned DocumentSource, DocumentViewPart (stream API, search, selected_text) and DocumentViewEvent API present; read-only rejects edits.",
         "Block offset table, scroll-anchor, search count and stale block_text tests pass.",
         "No gpui_component."
       ],
       "verification": [
-        "mise run check-gpui",
-        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::document_view/)'",
+        "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise run check-gpui",
+        "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::document_view/)'",
         "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/document_view.rs"
       ]
     },
@@ -497,18 +386,21 @@
         "crates/emaki-gpui/src/kit/rich_editor.rs",
         "crates/emaki-gpui/src/kit/rich_editor",
         "impl-plans/active/gpui-port-13-rich-editor-part.md",
-        "tmp/gpui-port-20261130/gpui-port-13-rich-editor-part"
+        "tmp/gpui-port-20261130/gpui-port-13-rich-editor-part",
+        "tmp/cargo-target/gpui-port-13-rich-editor-part"
       ],
       "sharedPaths": [],
-      "artifactRoots": [],
+      "artifactRoots": [
+        "tmp/cargo-target/gpui-port-13-rich-editor-part"
+      ],
       "acceptanceCriteria": [
         "Pinned RichEditorPart (formatting, element insertion, to_json/load_json, clear) and RichEditorEvent API present; RichStore snapshot stack bounded with history.",
         "Cross-block delete + undo (spike c), insert_image + undo, style span shifting and JSON round-trip tests pass.",
         "No gpui_component; references cited."
       ],
       "verification": [
-        "mise run check-gpui",
-        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::rich_editor/)'",
+        "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise run check-gpui",
+        "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::rich_editor/)'",
         "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/rich_editor.rs"
       ]
     },
@@ -523,10 +415,13 @@
       "writePaths": [
         "crates/emaki-gpui/src/kit/stream_composer.rs",
         "impl-plans/active/gpui-port-14-stream-composer.md",
-        "tmp/gpui-port-20261130/gpui-port-14-stream-composer"
+        "tmp/gpui-port-20261130/gpui-port-14-stream-composer",
+        "target"
       ],
       "sharedPaths": [],
-      "artifactRoots": [],
+      "artifactRoots": [
+        "target"
+      ],
       "acceptanceCriteria": [
         "Pinned ComposerKind, StreamComposer host API and StreamComposerEvent present; all history mutations go through DocumentViewPart::update_stream.",
         "submit helper tests pass ('hi' -> Some(0), '' -> None, append after finish ignored).",
@@ -559,10 +454,13 @@
         "Cargo.lock",
         "THIRD_PARTY_NOTICES.md",
         "impl-plans/active/gpui-port-15-demo-integration.md",
-        "tmp/gpui-port-20261130/gpui-port-15-demo-integration"
+        "tmp/gpui-port-20261130/gpui-port-15-demo-integration",
+        "target"
       ],
       "sharedPaths": [],
-      "artifactRoots": [],
+      "artifactRoots": [
+        "target"
+      ],
       "acceptanceCriteria": [
         "kit/mod.rs re-exports all part types; lib.rs drops app/draw_canvas/rich_view modules; demo composes only public kit parts (two independent CodeEditorParts, DocumentView and RichEditor with LassoOverlay, DrawCanvas, StreamComposer echo host); legacy rich_view.rs and draw_canvas.rs deleted.",
         "gpui-component removed from Cargo.toml, crates/emaki-gpui/Cargo.toml and Cargo.lock; grep -rn gpui_component crates/ Cargo.toml is empty; THIRD_PARTY_NOTICES.md has 'GPUI kit references'.",

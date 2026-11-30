@@ -52,5 +52,8 @@ Implement `kit::stream_composer::StreamComposer`, a composition helper for chat 
 ## Done criteria
 - Pinned API present. Tests pass. The progress log has hashes.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 2)
+- Preventive, for the same root cause as the plan 12/13 blocker. This plan runs alone in its wave and owns the shared, gitignored Cargo directory `target`, listed in both writePaths and artifactRoots. It may write there only through the mise and `mise x --` cargo tasks in its verification, and must not set CARGO_TARGET_DIR. This follows the accepted plan 08 precedent. No other change.
+
 ## Progress Log
 (worker appends here)

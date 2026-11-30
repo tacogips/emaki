@@ -56,5 +56,11 @@ Implement `kit::document_view::DocumentViewPart`, a flexible **read-only** viewe
 ## Done criteria
 - Pinned API present. Tests pass. No `gpui_component`. The progress log has hashes.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 2)
+- Blocker: the Cargo build output had no authorized location (artifactRoots was empty, and target/ is outside this plan's writePaths).
+- Decision: this plan owns the scratch directory `tmp/cargo-target/gpui-port-12-document-view-part`, listed in both writePaths and artifactRoots. It is gitignored under `tmp/`. Run **every** cargo, nextest and clippy command with `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part` as a prefix. For example: `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise run check-gpui` and `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::document_view/)'`. rustfmt needs no prefix.
+- Do not write to the repository `target/`, because the same-wave plan 13 also builds and serial reconciliation owns `target/`. Do not edit mise.toml. The first build in the scratch directory may take longer; sccache serves the cached dependencies.
+- Scope, contract, tests and done criteria are unchanged. Plan 08 is accepted, so `crate::kit::media::*` (VideoBlockView, VideoFrameSource) is available.
+
 ## Progress Log
 (worker appends here)
