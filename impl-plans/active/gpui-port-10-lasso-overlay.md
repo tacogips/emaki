@@ -1,0 +1,55 @@
+# gpui-port-10-lasso-overlay
+
+- **planId**: `gpui-port-10-lasso-overlay` · **planPath**: `impl-plans/active/gpui-port-10-lasso-overlay.md`
+- **Wave**: 3 · **dependsOn**: `gpui-port-07-gpui-text-foundation`
+- **Design**: §3.6 (overlay contract), §3.7.1 "Overlay extraction protocol" steps 1–4 (`PendingExtraction`, 2-frame cancel, revision-gated `block_text`).
+
+## Intent & Context
+Implement `kit::lasso_overlay::LassoOverlay`, a generic overlay entity attachable to **any** `LassoSurface` (`DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, and later PDF/carousel views). It draws the freehand stroke, previews hits, and emits `SelectionExtracted` only when geometry and text come from one revision.
+
+## Non-goals
+- No persistence. No surface-specific code. No edits to the parts or to core.
+
+## Pinned contract
+- `pub struct LassoOverlay<S: LassoSurface + 'static>`, or an `AnyEntity`-based variant holding `Entity<S>`. Choose one and document it; plans 12/13/15 attach via `LassoOverlay::new(surface: Entity<S>, cx)`.
+- `pub enum LassoEvent { SelectionExtracted(emaki_core::lasso::SelectionExtracted), Cancelled(CancelReason) }` with `pub enum CancelReason { StaleLayout, InvalidPolygon, Escape }`.
+- A pure state machine for tests: `pub struct ExtractionMachine` with:
+  - `on_stroke_start(start_revision: Option<u64>)`
+  - `on_release(frame: Option<LassoFrame>) -> Step`
+  - `on_surface_published(frame: Option<LassoFrame>) -> Step`
+  - `on_block_text_missing() -> Step`
+  - `enum Step { Emit(SelectionExtracted), Pending, Cancel(CancelReason) }`
+  - It counts published frames while pending and cancels after 2. A new stroke start cancels any pending extraction.
+- The overlay calls `emaki_core::lasso::select(poly, &frame.targets, |id| surface.block_text(id, frame.revision, cx))`. A `None` from `select` → `on_block_text_missing` (restart step 2 under the same pending rule).
+- Live preview: on pointer move, highlight boxes from `filter_hits` against the current frame (if any) using a translucent fill. Draw the stroke with `PathBuilder::stroke`.
+
+## File-level changes
+- `crates/emaki-gpui/src/kit/lasso_overlay.rs` only.
+
+## Patterns to imitate
+- `gpui-pre-0.3.14/examples/painting.rs` (pointer path + `PathBuilder`); `cx.observe(&surface, ...)` for retry after a publish.
+
+## Pitfalls
+- Never emit using targets from a revision other than the frame in hand. Never pair a frame revision with `block_text` from another revision.
+- The polygon stays in surface-local px. Convert window coordinates using the surface bounds captured at paint.
+- Escape cancels. Fewer than 3 points → `Cancelled(InvalidPolygon)`.
+- Unsubscribe the observation when idle so that it does not leak.
+
+## Tests (pure `ExtractionMachine`) (input → expected)
+- Release with a valid frame and all `block_text` Some → `Emit` with the expected ranges.
+- Release with `None` (edit before prepaint) → `Pending`. Then publish a valid frame → `Emit` with offsets from the new revision.
+- `Pending`, then two publishes with `None` → `Cancel(StaleLayout)`.
+- `block_text` missing once, then a valid publish → `Emit`.
+- A new stroke while pending → the old extraction is cancelled.
+
+## Verification (each must exit 0)
+- `mise run check-gpui`
+- `mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::lasso_overlay/)'`
+- `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/lasso_overlay.rs` → no diff (blocking).
+- `mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings` → **advisory**. It blocks only on diagnostics in `kit/lasso_overlay.rs`. Other files' diagnostics are recorded as sibling drift and are not edited. The serial post-wave gate enforces the crate-wide result.
+
+## Done criteria
+- Pinned API present. The 5 machine tests pass. The progress log has hashes.
+
+## Progress Log
+(worker appends here)

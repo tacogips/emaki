@@ -1,0 +1,54 @@
+# gpui-port-15-demo-integration
+
+- **planId**: `gpui-port-15-demo-integration` · **planPath**: `impl-plans/active/gpui-port-15-demo-integration.md`
+- **Wave**: 5 (serial finalization) · **dependsOn**: `gpui-port-05-core-protocol`, `gpui-port-06-lean-oracle`, `gpui-port-10-lasso-overlay`, `gpui-port-14-stream-composer`. Transitively this covers all of 01–14.
+- **Design**: §3.10 (remove `gpui-component`), §3.7 (public API shape; demo uses only public exports; two independent `CodeEditorPart` instances = spike d native half), §4, §5 (`THIRD_PARTY_NOTICES.md`), §6 (gates V1, V3, V4).
+
+## Intent & Context
+This is the serial reconciliation plan. It:
+- adds the public re-exports,
+- rewrites the demo binary to compose only the public kit parts,
+- deletes the legacy `gpui_component`-based views,
+- removes `gpui-component` from the workspace,
+- records attributions,
+- runs the full gates,
+- updates the overview plan's completion criteria truthfully.
+
+## Non-goals
+- No new part features. No WASM. No TypeScript changes. Do not touch `term.rs`; keep `term_view.rs` and `color.rs` unless they import `gpui_component` (they do not today).
+
+## File-level changes
+1. `crates/emaki-gpui/src/kit/mod.rs`: add `pub use` for `DocumentViewPart, DocumentSource, DocumentViewEvent, CodeEditorPart, CodeEditorConfig, CodeEditorEvent, RichEditorPart, RichEditorEvent, DrawCanvasPart, DrawCanvasEvent, LassoOverlay, LassoEvent, StreamComposer, ComposerKind, StreamComposerEvent, LassoSurface, LassoFrame, CustomElementRenderer, CustomElementRegistry, VideoFrameSource, FfmpegFrameSource`.
+2. `crates/emaki-gpui/src/lib.rs`: remove `pub mod app; pub mod draw_canvas; pub mod rich_view;` and their re-exports. Keep `pub mod color; pub mod kit; pub mod term_view;`. Add `pub use kit::*;` only if it causes no name clashes; otherwise re-export the part types explicitly.
+3. `crates/emaki-gpui/src/app.rs`: rewrite it as a thin demo workspace that uses only `emaki_gpui::kit` public items:
+   - a mode switcher (`Cmd+1..5`) between Code (**two independent `CodeEditorPart`s side by side**), Document view (with `LassoOverlay` attached), Rich editor (with `LassoOverlay`), Draw canvas, and a Stream composer whose echo host demonstrates `start_stream`/`append_stream`/`finish_stream` on a timer;
+   - keep `language_for_path`.
+   - Delete `crates/emaki-gpui/src/rich_view.rs` and `crates/emaki-gpui/src/draw_canvas.rs` (legacy).
+4. `crates/emaki-gpui/src/main.rs`: drop `gpui_component::{Root, init}`. Open the window with the workspace entity directly. Add an optional `--video <path>` argument for the manual playback demo.
+5. Root `Cargo.toml`: remove the `gpui-component` workspace dependency and its comment.
+   `crates/emaki-gpui/Cargo.toml`: remove `gpui-component.workspace = true`.
+   `Cargo.lock`: updated by the next `mise run check-gpui` (do not run `cargo update`). Confirm `grep -c 'name = "gpui-component"' Cargo.lock` → 0.
+6. `THIRD_PARTY_NOTICES.md`: add a section "GPUI kit references". List the files consulted per part (from plans 07–14 progress logs) and record every adapted snippet with source, license (Apache-2.0 for gpui-pre, gpui-component and gpui-base) and target file. If nothing was adapted, state "studied, not copied". Never adapt Zed GPL code.
+7. **Do not edit `impl-plans/active/gpui-port-00-overview.md`.** In this plan's own `## Progress Log`, add a section "Overview criteria evidence". For each overview Completion Criterion, record the command, exit status and complete log path (or "not met" with the reason). The workflow finalization step transfers these ticks into the overview, keeping the WASM items deferred (overview Execution Protocol item 9).
+
+## Pitfalls
+- The demo must compile without any `gpui_component` symbol. `grep -rn gpui_component crates/` must be empty, including comments.
+- Removing `gpui-component` may drop transitive features that gpui relied on (e.g. `font-kit`). If the build breaks, re-add only the specific `gpui`/`gpui_platform` features needed, in the existing per-target sections of `crates/emaki-gpui/Cargo.toml`, and log the reason.
+- Format your own files with `mise x -- rustfmt --edition 2024 <files>`, then run `mise run fmt-check`. If it reports files outside this plan's paths, do not reformat them. Record them as a reconciliation blocker naming the file and its owning plan.
+- Do not claim V3 from a plain `mise run verify`. V3 needs the required-oracle command and 12 COMPARED lines.
+
+## Verification (each must exit 0 unless noted; save complete log paths in the progress log)
+1. `mise run formal:verify` (V1)
+2. `EMAKI_REQUIRE_ORACLE=1 mise run test-verbose 2>&1 | tee <log>`, then `grep -c 'lean_oracle: COMPARED family=.* mismatches=0' <log>` → 12, and `grep -c SKIPPED <log>` → 0 (V3)
+3. `mise run verify` (V4: fmt-check, workspace clippy `-D warnings`, all nextest)
+4. `mise run build` (V4: links the `emaki-gpui` binary on macOS)
+5. `EMAKI_FFMPEG_TESTS=1 mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)' --no-capture` if ffmpeg is installed. Otherwise record "not run: ffmpeg missing".
+6. `grep -rn gpui_component crates/ Cargo.toml` → no output; `grep -c 'name = "gpui-component"' Cargo.lock` → 0
+7. `find crates -name '*.rs' -exec wc -l {} + | awk '$1>=1000 && $2!="total"'` → no output
+8. Manual demo (record observations, not pass/fail claims): `mise run run`, or run the built binary. Check that the two code editors edit independently, that a lasso in the document view emits a selection, and that `--video <path>` plays, pauses and seeks.
+
+## Done criteria
+- Commands 1–4, 6 and 7 pass. 5 passes or is recorded as not run. The Progress Log contains the "Overview criteria evidence" section, hashes and complete log paths.
+
+## Progress Log
+(worker appends here)

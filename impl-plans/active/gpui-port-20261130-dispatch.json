@@ -1,0 +1,562 @@
+{
+  "taskId": "gpui-port-20261130",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "feat/gpui-migration",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "e5c0e9e3679a62195c030a0d318bcedb06d11b22",
+  "designDocPaths": [
+    "design-docs/specs/design-gpui-port.md",
+    "design-docs/user-qa/gpui-port-qa.md"
+  ],
+  "overviewPlanPath": "impl-plans/active/gpui-port-00-overview.md",
+  "acceptedPlanPaths": [
+    "impl-plans/active/gpui-port-00-overview.md",
+    "impl-plans/active/gpui-port-01-core-file-splits.md",
+    "impl-plans/active/gpui-port-02-core-lasso-stream.md",
+    "impl-plans/active/gpui-port-03-core-rich-media.md",
+    "impl-plans/active/gpui-port-04-gpui-kit-skeleton.md",
+    "impl-plans/active/gpui-port-05-core-protocol.md",
+    "impl-plans/active/gpui-port-06-lean-oracle.md",
+    "impl-plans/active/gpui-port-07-gpui-text-foundation.md",
+    "impl-plans/active/gpui-port-08-gpui-media.md",
+    "impl-plans/active/gpui-port-09-draw-canvas-part.md",
+    "impl-plans/active/gpui-port-10-lasso-overlay.md",
+    "impl-plans/active/gpui-port-11-code-editor-part.md",
+    "impl-plans/active/gpui-port-12-document-view-part.md",
+    "impl-plans/active/gpui-port-13-rich-editor-part.md",
+    "impl-plans/active/gpui-port-14-stream-composer.md",
+    "impl-plans/active/gpui-port-15-demo-integration.md"
+  ],
+  "evidenceRoot": "tmp/gpui-port-20261130",
+  "gitPolicy": "No push. Workers make no commits, branches, worktrees or stashes (overview Execution Protocol item 5). One branch (feat/gpui-migration) and one working directory. Evidence is data only (.log/.txt/.json) under tmp/gpui-port-20261130/<planId>/<attempt>/, which is gitignored (tmp/). Only mise run / mise x -- commands; never bare cargo.",
+  "waves": [
+    ["gpui-port-01-core-file-splits", "gpui-port-02-core-lasso-stream", "gpui-port-03-core-rich-media", "gpui-port-04-gpui-kit-skeleton"],
+    ["gpui-port-05-core-protocol", "gpui-port-06-lean-oracle", "gpui-port-07-gpui-text-foundation", "gpui-port-08-gpui-media", "gpui-port-09-draw-canvas-part"],
+    ["gpui-port-10-lasso-overlay", "gpui-port-11-code-editor-part", "gpui-port-12-document-view-part", "gpui-port-13-rich-editor-part"],
+    ["gpui-port-14-stream-composer"],
+    ["gpui-port-15-demo-integration"]
+  ],
+  "serialReconciliation": {
+    "postWaveGates": {
+      "1": ["mise run verify:fast"],
+      "2": ["mise run verify"],
+      "3": ["mise run verify"],
+      "4": ["mise run verify"]
+    },
+    "failureRouting": "A post-wave gate failure is routed to the plan that owns the failing file (overview Execution Protocol item 8).",
+    "overviewTicks": "Workflow finalization transfers the per-criterion evidence from gpui-port-15's Progress Log into impl-plans/active/gpui-port-00-overview.md and keeps the WASM items deferred (overview Execution Protocol item 9). No sub-plan writes the overview."
+  },
+  "reviewContext": {
+    "issueReference": "local-workflowInput:opus-terra-design-and-implement-review-loop-session-994 (no GitHub issue); plan review accepted in comm-025767 (step5-impl-plan-review)",
+    "userProblem": "emaki is moving from TypeScript to a Rust/GPUI Editor & Document View kit. emaki-core lacks the lasso, stream and protocol modules, the rich media playback/persistence model and the Lean differential oracle. emaki-gpui still depends on gpui-component and has no composable kit parts that external crates can use.",
+    "requiredOutcomes": [
+      "mise run verify passes (fmt-check, workspace clippy -D warnings, all nextest tests).",
+      "mise run formal:verify passes with zero placeholders (V1).",
+      "mise run build links the emaki-gpui binary on macOS (V4).",
+      "crates/emaki-core/tests/lean_oracle.rs differential tests pass against proofs/.lake/build/bin/oracle, with 12 COMPARED lines under EMAKI_REQUIRE_ORACLE=1 (V3).",
+      "emaki-core implements doc, history, heightmap, decor, highlight, diff, editor, vim, hop, lasso, format, rich, canvas, stream and protocol with unit tests matching the Lean specs.",
+      "emaki-gpui exports self-implemented DocumentViewPart, CodeEditorPart, RichEditorPart, DrawCanvasPart, LassoOverlay and StreamComposer, and the demo binary composes them.",
+      "gpui-component is removed from the workspace; THIRD_PARTY_NOTICES.md records adapted snippets or states that none were adapted.",
+      "impl-plans/active/gpui-port-00-overview.md progress and completion criteria are updated truthfully, with WASM items kept deferred."
+    ],
+    "nonGoals": [
+      "crates/emaki-wasm, wasm bindings, the wasm half of TASK-009, the V2 wasm32 check and the browser dispatch trace in spike (d).",
+      "PDF viewer and carousel strip companion plans (LassoOverlay stays attachable via LassoSurface).",
+      "Full VT/PTY terminal emulation; emaki-core::term and emaki-gpui::term_view stay untouched.",
+      "Legacy TypeScript (src/, test/, examples/); V5 is not re-run.",
+      "Tree-sitter, LSP, audio playback, networking/LLM transports, AVFoundation FFI."
+    ],
+    "constraints": [
+      "Only mise tasks (mise run check, check-pkg, verify:fast, check-gpui, clippy, verify, formal:verify) or mise x --; never bare cargo.",
+      "Third-party crates only via root [workspace.dependencies] with exact =x.y.z pins and dep.workspace = true (only image =0.25.10 is added, by plan 04).",
+      "Strict lints: clippy::all deny, unsafe_code deny; no blanket allows; every .rs file under 1000 lines.",
+      "Lean-first: behaviour with a Lean model is specified/proved in proofs/Emaki first; no sorry/admit/native_decide/custom axiom.",
+      "emaki-core stays zero third-party dependencies.",
+      "Self-implement on gpui-pre 0.3.14; gpui-component, gpui-base and Zed are references only, cited in module docs; no large verbatim copies; never adapt Zed GPL code.",
+      "No push; commits stay local on feat/gpui-migration; workers make no git operations.",
+      "Workers edit only their writePaths/sharedPaths plus their own plan file's Progress Log; drift detection via pre/post shasum -a 256 hashes."
+    ],
+    "designDecisionsAndRationale": [
+      {"decision": "Design Revision 2: native GPUI only; emaki-wasm deferred.", "rationale": "design-gpui-port.md §0 and §7.1; workflowInput requestedOutcome defers WASM."},
+      {"decision": "emaki-core is the single state owner for every part.", "rationale": "design §3.1 withdraws Revision 1's GPUI Kit EditorState exception so behaviour stays Lean-backed and testable without a display."},
+      {"decision": "Remove gpui-component entirely; replace Button/Root/Editor with kit::widgets, plain Application/open_window and TextElement/CodeEditorPart.", "rationale": "design §3.10: no piece meets the 'self-implementation brings no benefit' bar; removal happens in plan 15 when the last use disappears so the build stays green."},
+      {"decision": "Highlighting uses emaki-core::highlight, visible-first with catch_up refresh; Tree-sitter dropped.", "rationale": "design §3.2 and §7.3/§7.9."},
+      {"decision": "Lasso geometry comes from our own revisioned, viewport-clipped LayoutSnapshot; frames are revision-gated and invalidated synchronously.", "rationale": "design §3.7.1 and §7.11/§7.12; this removes the Revision 1 LastLayout blocker."},
+      {"decision": "Video uses a safe std::process ffmpeg provider behind VideoFrameSource with slot-authoritative MediaPlayback.", "rationale": "design §3.5 and §7.5; AVFoundation FFI would conflict with unsafe_code = deny; user-qa Q1 default applied."},
+      {"decision": "V3 evidence must be affirmative COMPARED lines under EMAKI_REQUIRE_ORACLE=1; absent-binary SKIPPED is diagnostic only.", "rationale": "design §3.8 and §7.10."},
+      {"decision": "Plan 04 pre-creates the kit module tree with placeholders and plan 02 registers an empty protocol module, so later waves own disjoint files and never touch shared registries.", "rationale": "Keeps writePaths disjoint within each wave; shared registries are edited once (wave 1) and again only in serial plan 15."},
+      {"decision": "Per-plan blocking gates are owner-scoped; crate-wide clippy/fmt are advisory per plan and enforced by a serial post-wave gate.", "rationale": "Plan review S5-F1 (verified-fixed): parallel workers must not block on, or edit, sibling files."},
+      {"decision": "No sub-plan writes the overview; plan 15 records evidence in its own Progress Log and workflow finalization ticks the overview.", "rationale": "Plan review S5-F2 (verified-fixed): avoids a shared write on the overview."}
+    ],
+    "intentionalTradeoffs": [
+      "Advisory per-plan clippy moves crate-wide lint failures to the post-wave gate, which may add repair round-trips.",
+      "Plan 06 makes Lean-parity edits to core modules (e.g. lasso.rs, rich.rs) in the same wave as plans 05 and 07; bounded by the no-public-signature-change rule and the serial post-wave verify.",
+      "The protocol wire codec is tested (round-trip property, run_via_wire == run_direct), not proved; Lean proves wire_eq_direct generically.",
+      "The lasso overlap predicate is Rust-only; Lean filterHits is generic over it.",
+      "Gated ffmpeg integration tests run only with EMAKI_FFMPEG_TESTS=1; when ffmpeg is absent they are recorded as not run, never as passed."
+    ],
+    "supportedEdgeCases": [
+      "UTF-8 byte vs Lean char indices (CJK, emoji, U+FFFC) in lasso, oracle and persistence.",
+      "UTF-16 only at the IME boundary, with mid-surrogate snapping.",
+      "Lasso release before prepaint defers extraction; cancels after 2 stale frames; block_text revision-gated.",
+      "Video: VFR resample-then-trim, seek clamp to last_slot, clean immediate EOF final-frame recovery (once per source), missing binaries -> Unavailable, rate == 0 guards.",
+      "Stream append to finished/unknown ids is a no-op; empty composer submit follows Lean submitComposer.",
+      "Format and Vim edits are single undo entries (spike a); rich cross-block delete + undo restores text and elements (spike c); two independent part instances (spike d native)."
+    ],
+    "outOfScopeEdgeCases": [
+      "Audio playback and A/V sync.",
+      "Browser/WASM dispatch traces and wasm32 build compatibility as a gate.",
+      "Rich clipboard formats, collaborative editing, Markdown import, folding UI, multi-cursor.",
+      "PDF/carousel host integrations beyond the LassoSurface contract."
+    ],
+    "sourcePaths": [
+      "AGENTS.md",
+      "design-docs/specs/design-gpui-port.md",
+      "design-docs/user-qa/gpui-port-qa.md",
+      "impl-plans/active/gpui-port-00-overview.md",
+      "proofs/Main.lean",
+      "proofs/lakefile.toml",
+      "proofs/Emaki",
+      "Cargo.toml",
+      "crates/emaki-core",
+      "crates/emaki-gpui",
+      "mise.toml",
+      ".config/nextest.toml"
+    ]
+  },
+  "plans": [
+    {
+      "planId": "gpui-port-01-core-file-splits",
+      "planPath": "impl-plans/active/gpui-port-01-core-file-splits.md",
+      "dependsOn": [],
+      "writePaths": [
+        "crates/emaki-core/src/highlight.rs",
+        "crates/emaki-core/src/highlight",
+        "crates/emaki-core/src/vim.rs",
+        "crates/emaki-core/src/vim",
+        "impl-plans/active/gpui-port-01-core-file-splits.md",
+        "tmp/gpui-port-20261130/gpui-port-01-core-file-splits"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "highlight.rs and vim.rs are split into feature submodules with unchanged behaviour and public paths; lib.rs diff is empty.",
+        "highlight_converges_after_offscreen_edit test passes; all existing highlight and vim tests pass.",
+        "Every touched .rs file is under 1000 lines; Progress Log records hashes and the convergence result."
+      ],
+      "verification": [
+        "mise run check",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/highlight.rs crates/emaki-core/src/highlight/*.rs crates/emaki-core/src/vim.rs crates/emaki-core/src/vim/*.rs",
+        "mise x -- cargo nextest run -p emaki-core -E 'test(/highlight|vim/)'",
+        "wc -l crates/emaki-core/src/highlight.rs crates/emaki-core/src/highlight/*.rs crates/emaki-core/src/vim.rs crates/emaki-core/src/vim/*.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-02-core-lasso-stream",
+      "planPath": "impl-plans/active/gpui-port-02-core-lasso-stream.md",
+      "dependsOn": [],
+      "writePaths": [
+        "crates/emaki-core/src/lib.rs",
+        "crates/emaki-core/src/lasso.rs",
+        "crates/emaki-core/src/lasso",
+        "crates/emaki-core/src/stream.rs",
+        "crates/emaki-core/src/protocol.rs",
+        "impl-plans/active/gpui-port-02-core-lasso-stream.md",
+        "tmp/gpui-port-20261130/gpui-port-02-core-lasso-stream"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "lib.rs registers lasso, protocol and stream with the pinned re-exports and nothing else.",
+        "The pinned lasso and stream APIs exist exactly as written; protocol.rs is the placeholder only.",
+        "Lasso overlap, expand_to_sentence (CJK/emoji), select None-propagation and stream well-formedness tests pass."
+      ],
+      "verification": [
+        "mise run check",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/lib.rs crates/emaki-core/src/lasso.rs crates/emaki-core/src/stream.rs crates/emaki-core/src/protocol.rs",
+        "mise x -- cargo nextest run -p emaki-core -E 'test(/lasso|stream/)'",
+        "wc -l crates/emaki-core/src/lasso.rs crates/emaki-core/src/stream.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-03-core-rich-media",
+      "planPath": "impl-plans/active/gpui-port-03-core-rich-media.md",
+      "dependsOn": [],
+      "writePaths": [
+        "crates/emaki-core/src/rich.rs",
+        "crates/emaki-core/src/rich",
+        "impl-plans/active/gpui-port-03-core-rich-media.md",
+        "tmp/gpui-port-20261130/gpui-port-03-core-rich-media"
+      ],
+      "sharedPaths": [
+        "crates/emaki-gpui/src/rich_view.rs"
+      ],
+      "sharedPathNotes": [
+        {"path": "crates/emaki-gpui/src/rich_view.rs", "intendedEdit": "Only add the MediaKind::Custom { .. } match arm(s) rendering a placeholder div() with the kind text so the legacy view compiles; no other edits. Plan 15 later deletes this file."}
+      ],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned MediaPlayback/PlaybackState and DocEnvelope/to_json/from_json/PersistError APIs exist; MediaKind::Custom added; RichStore playback side table works.",
+        "Playback transition and emaki-doc-v1 round-trip tests pass; existing seek_video/toggle_video_playback behaviour unchanged.",
+        "rich_view.rs diff limited to Custom arms; canvas.rs unchanged; check-gpui passes."
+      ],
+      "verification": [
+        "mise run check",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs crates/emaki-gpui/src/rich_view.rs",
+        "mise x -- cargo nextest run -p emaki-core -E 'test(/rich/)'",
+        "mise run check-gpui",
+        "wc -l crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-04-gpui-kit-skeleton",
+      "planPath": "impl-plans/active/gpui-port-04-gpui-kit-skeleton.md",
+      "dependsOn": [],
+      "writePaths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "crates/emaki-gpui/Cargo.toml",
+        "crates/emaki-gpui/src/lib.rs",
+        "crates/emaki-gpui/src/kit/mod.rs",
+        "crates/emaki-gpui/src/kit/layout.rs",
+        "crates/emaki-gpui/src/kit/lasso_surface.rs",
+        "crates/emaki-gpui/src/kit/custom_element.rs",
+        "crates/emaki-gpui/src/kit/text_element.rs",
+        "crates/emaki-gpui/src/kit/input.rs",
+        "crates/emaki-gpui/src/kit/widgets.rs",
+        "crates/emaki-gpui/src/kit/media.rs",
+        "crates/emaki-gpui/src/kit/draw_canvas.rs",
+        "crates/emaki-gpui/src/kit/lasso_overlay.rs",
+        "crates/emaki-gpui/src/kit/code_editor.rs",
+        "crates/emaki-gpui/src/kit/document_view.rs",
+        "crates/emaki-gpui/src/kit/rich_editor.rs",
+        "crates/emaki-gpui/src/kit/stream_composer.rs",
+        "impl-plans/active/gpui-port-04-gpui-kit-skeleton.md",
+        "tmp/gpui-port-20261130/gpui-port-04-gpui-kit-skeleton"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "All 14 kit files exist (mod.rs plus 13 modules); placeholders compile without warnings.",
+        "widgets.rs provides button, toggle_button, toolbar and disabled with the pinned signatures.",
+        "image =0.25.10 (default-features = false) pinned in root [workspace.dependencies] and referenced by emaki-gpui; Cargo.lock has a single image version; gpui-component not yet removed."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/lib.rs crates/emaki-gpui/src/kit/*.rs",
+        "mise x -- taplo fmt --check Cargo.toml crates/emaki-gpui/Cargo.toml",
+        "grep -c 'name = \"image\"' Cargo.lock"
+      ]
+    },
+    {
+      "planId": "gpui-port-05-core-protocol",
+      "planPath": "impl-plans/active/gpui-port-05-core-protocol.md",
+      "dependsOn": ["gpui-port-02-core-lasso-stream", "gpui-port-03-core-rich-media"],
+      "writePaths": [
+        "crates/emaki-core/src/protocol.rs",
+        "crates/emaki-core/src/protocol",
+        "impl-plans/active/gpui-port-05-core-protocol.md",
+        "tmp/gpui-port-20261130/gpui-port-05-core-protocol"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned FrontendCommand, BackendEngine, StatePatch, RenderFrame, encode/decode, run_direct/run_via_wire API present; lib.rs untouched.",
+        "Round trip holds for every variant and 500 fixed-seed random commands; run_via_wire equals run_direct with equal final snapshots.",
+        "Malformed input decodes to None without panics."
+      ],
+      "verification": [
+        "mise run check",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/protocol.rs",
+        "mise x -- cargo nextest run -p emaki-core -E 'test(/protocol/)'"
+      ]
+    },
+    {
+      "planId": "gpui-port-06-lean-oracle",
+      "planPath": "impl-plans/active/gpui-port-06-lean-oracle.md",
+      "dependsOn": ["gpui-port-01-core-file-splits", "gpui-port-02-core-lasso-stream", "gpui-port-03-core-rich-media"],
+      "writePaths": [
+        "proofs/Main.lean",
+        "crates/emaki-core/tests/lean_oracle.rs",
+        "crates/emaki-core/tests/lean_oracle",
+        "impl-plans/active/gpui-port-06-lean-oracle.md",
+        "tmp/gpui-port-20261130/gpui-port-06-lean-oracle"
+      ],
+      "sharedPaths": [
+        "crates/emaki-core/src/doc.rs",
+        "crates/emaki-core/src/history.rs",
+        "crates/emaki-core/src/heightmap.rs",
+        "crates/emaki-core/src/decor.rs",
+        "crates/emaki-core/src/diff.rs",
+        "crates/emaki-core/src/vim.rs",
+        "crates/emaki-core/src/vim",
+        "crates/emaki-core/src/hop.rs",
+        "crates/emaki-core/src/format.rs",
+        "crates/emaki-core/src/rich.rs",
+        "crates/emaki-core/src/rich",
+        "crates/emaki-core/src/canvas.rs",
+        "crates/emaki-core/src/stream.rs",
+        "crates/emaki-core/src/lasso.rs",
+        "crates/emaki-core/src/lasso",
+        "proofs/Emaki"
+      ],
+      "sharedPathNotes": [
+        {"path": "crates/emaki-core/src/doc.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the doc family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/history.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the history family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/heightmap.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the heightmap family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/decor.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the decor family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/diff.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the diff family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/vim.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the vim family diverges (after plan 01's split); no public signature change."},
+        {"path": "crates/emaki-core/src/vim", "intendedEdit": "Lean-parity behaviour fix in plan 01's vim submodules, only if the vim family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/hop.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the hop family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/format.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the format family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/rich.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the rich family diverges; must not change public signatures that plans 05/07 compile against."},
+        {"path": "crates/emaki-core/src/rich", "intendedEdit": "Lean-parity behaviour fix in plan 03's rich submodules, only if the rich family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/canvas.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the canvas family diverges; no public signature change."},
+        {"path": "crates/emaki-core/src/stream.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the stream family diverges; must not change public signatures that plan 05 compiles against."},
+        {"path": "crates/emaki-core/src/lasso.rs", "intendedEdit": "Lean-parity behaviour fix plus regression unit test, only if the lasso family diverges; must not change public signatures that plans 05/07 compile against."},
+        {"path": "crates/emaki-core/src/lasso", "intendedEdit": "Lean-parity behaviour fix in plan 02's lasso submodules (if any), only if the lasso family diverges; no public signature change."},
+        {"path": "proofs/Emaki", "intendedEdit": "Lean-first spec correction only if a Lean definition is demonstrably wrong, followed by mise run formal:verify; no new theorems and no sorry/admit/native_decide/axiom."}
+      ],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "proofs/Main.lean adds doc, history, heightmap, decor, diff, vim, hop, format, rich, canvas, stream and lasso oracle subcommands with documented grammars; existing terminal subcommands unchanged.",
+        "lean_oracle.rs prints 12 'lean_oracle: COMPARED family=<f> cases=<n> mismatches=0' lines under EMAKI_REQUIRE_ORACLE=1 with no SKIPPED line; absent-binary behaviour (SKIPPED vs failure) works via EMAKI_ORACLE_PATH override.",
+        "mise run formal:verify (V1) green; each parity fix has a regression test and is logged as family / Lean def / Rust fn / cause / fix; editor.rs and protocol.rs untouched."
+      ],
+      "verification": [
+        "mise run formal:verify",
+        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-core --test lean_oracle --no-capture",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/tests/lean_oracle.rs",
+        "mise x -- cargo nextest run -p emaki-core -E 'test(/doc|history|heightmap|decor|diff|hop|format|canvas|vim|lasso|stream|rich/)'"
+      ]
+    },
+    {
+      "planId": "gpui-port-07-gpui-text-foundation",
+      "planPath": "impl-plans/active/gpui-port-07-gpui-text-foundation.md",
+      "dependsOn": ["gpui-port-02-core-lasso-stream", "gpui-port-04-gpui-kit-skeleton"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/layout.rs",
+        "crates/emaki-gpui/src/kit/lasso_surface.rs",
+        "crates/emaki-gpui/src/kit/input.rs",
+        "crates/emaki-gpui/src/kit/text_element.rs",
+        "crates/emaki-gpui/src/kit/custom_element.rs",
+        "impl-plans/active/gpui-port-07-gpui-text-foundation.md",
+        "tmp/gpui-port-20261130/gpui-port-07-gpui-text-foundation"
+      ],
+      "sharedPaths": [
+        "crates/emaki-core/src/editor.rs"
+      ],
+      "sharedPathNotes": [
+        {"path": "crates/emaki-core/src/editor.rs", "intendedEdit": "Additive EditorEngine methods needed by the IME glue only (e.g. replace_range as one undo entry, line_text if missing), each with a unit test; no existing signature changes."}
+      ],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned layout (IRect, GeomRun, VisualRow, LayoutInputs, LayoutSnapshot, split_runs, clip_rows, snapshot_to_targets, SurfaceState), LassoSurface/LassoFrame, input (UTF-16 helpers, EditCommand, map_keystroke, apply_command, EntityInputHandler glue), TextElement/TextHost and CustomElementRenderer/Registry APIs present.",
+        "Spike (b) assertions 1-8, UTF-16 and keystroke tests pass without a display; additive editor.rs methods tested.",
+        "No gpui_component use; every file under 1000 lines; references cited in module docs and logged."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::(layout|input)/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/layout.rs crates/emaki-gpui/src/kit/lasso_surface.rs crates/emaki-gpui/src/kit/input.rs crates/emaki-gpui/src/kit/text_element.rs crates/emaki-gpui/src/kit/custom_element.rs crates/emaki-core/src/editor.rs",
+        "mise run check",
+        "mise x -- cargo nextest run -p emaki-core -E 'test(/editor/)'"
+      ]
+    },
+    {
+      "planId": "gpui-port-08-gpui-media",
+      "planPath": "impl-plans/active/gpui-port-08-gpui-media.md",
+      "dependsOn": ["gpui-port-03-core-rich-media", "gpui-port-04-gpui-kit-skeleton"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/media.rs",
+        "impl-plans/active/gpui-port-08-gpui-media.md",
+        "tmp/gpui-port-20261130/gpui-port-08-gpui-media"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned VideoInfo, RgbaFrame, FrameStream, VideoFrameSource, MediaError, FfmpegFrameSource, recover_final_frame, VideoBlockView and present_decision APIs present; behaviour matches design §3.5.",
+        "Pure tests pass (argv, rate choice, ffprobe parsing, slot/pts, present_decision, fake-stream decision tree).",
+        "Gated EMAKI_FFMPEG_TESTS=1 tests pass where ffmpeg exists, or are recorded as 'gated tests not run: ffmpeg missing'; no zombie processes; no unsafe."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/media.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-09-draw-canvas-part",
+      "planPath": "impl-plans/active/gpui-port-09-draw-canvas-part.md",
+      "dependsOn": ["gpui-port-04-gpui-kit-skeleton"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/draw_canvas.rs",
+        "crates/emaki-gpui/src/kit/draw_canvas",
+        "impl-plans/active/gpui-port-09-draw-canvas-part.md",
+        "tmp/gpui-port-20261130/gpui-port-09-draw-canvas-part"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned DrawCanvasPart, DrawCanvasEvent and gesture_to_shape API present with all tools, pan/zoom, read-only mode and one gesture = one undo entry.",
+        "gesture_to_shape and undo grouping tests pass.",
+        "No gpui_component in the kit file; legacy src/draw_canvas.rs untouched."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::draw_canvas/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/draw_canvas.rs",
+        "! grep -n gpui_component crates/emaki-gpui/src/kit/draw_canvas.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-10-lasso-overlay",
+      "planPath": "impl-plans/active/gpui-port-10-lasso-overlay.md",
+      "dependsOn": ["gpui-port-07-gpui-text-foundation"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/lasso_overlay.rs",
+        "impl-plans/active/gpui-port-10-lasso-overlay.md",
+        "tmp/gpui-port-20261130/gpui-port-10-lasso-overlay"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned LassoOverlay (attachable to any LassoSurface), LassoEvent, CancelReason and ExtractionMachine/Step API present.",
+        "The 5 ExtractionMachine tests pass (emit, pending then emit, 2-frame stale cancel, block_text retry, new-stroke cancel).",
+        "Targets and block_text always come from the same revision."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::lasso_overlay/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/lasso_overlay.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-11-code-editor-part",
+      "planPath": "impl-plans/active/gpui-port-11-code-editor-part.md",
+      "dependsOn": ["gpui-port-01-core-file-splits", "gpui-port-07-gpui-text-foundation"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/code_editor.rs",
+        "crates/emaki-gpui/src/kit/code_editor",
+        "impl-plans/active/gpui-port-11-code-editor-part.md",
+        "tmp/gpui-port-20261130/gpui-port-11-code-editor-part"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned CodeEditorConfig, CodeEditorPart (Render, Focusable, EventEmitter, EntityInputHandler, TextHost, LassoSurface) and CodeEditorEvent API present.",
+        "Format and Vim dd are single undo entries (spike a); invalid JSON emits FormatDiagnostic; stale-revision block_text returns None.",
+        "No gpui_component import; no statics shared between instances."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::code_editor/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/code_editor.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-12-document-view-part",
+      "planPath": "impl-plans/active/gpui-port-12-document-view-part.md",
+      "dependsOn": ["gpui-port-03-core-rich-media", "gpui-port-07-gpui-text-foundation", "gpui-port-08-gpui-media", "gpui-port-09-draw-canvas-part"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/document_view.rs",
+        "crates/emaki-gpui/src/kit/document_view",
+        "impl-plans/active/gpui-port-12-document-view-part.md",
+        "tmp/gpui-port-20261130/gpui-port-12-document-view-part"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned DocumentSource, DocumentViewPart (stream API, search, selected_text) and DocumentViewEvent API present; read-only rejects edits.",
+        "Block offset table, scroll-anchor, search count and stale block_text tests pass.",
+        "No gpui_component."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::document_view/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/document_view.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-13-rich-editor-part",
+      "planPath": "impl-plans/active/gpui-port-13-rich-editor-part.md",
+      "dependsOn": ["gpui-port-03-core-rich-media", "gpui-port-07-gpui-text-foundation", "gpui-port-08-gpui-media", "gpui-port-09-draw-canvas-part"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/rich_editor.rs",
+        "crates/emaki-gpui/src/kit/rich_editor",
+        "impl-plans/active/gpui-port-13-rich-editor-part.md",
+        "tmp/gpui-port-20261130/gpui-port-13-rich-editor-part"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned RichEditorPart (formatting, element insertion, to_json/load_json, clear) and RichEditorEvent API present; RichStore snapshot stack bounded with history.",
+        "Cross-block delete + undo (spike c), insert_image + undo, style span shifting and JSON round-trip tests pass.",
+        "No gpui_component; references cited."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::rich_editor/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/rich_editor.rs"
+      ]
+    },
+    {
+      "planId": "gpui-port-14-stream-composer",
+      "planPath": "impl-plans/active/gpui-port-14-stream-composer.md",
+      "dependsOn": ["gpui-port-02-core-lasso-stream", "gpui-port-11-code-editor-part", "gpui-port-12-document-view-part", "gpui-port-13-rich-editor-part"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/stream_composer.rs",
+        "impl-plans/active/gpui-port-14-stream-composer.md",
+        "tmp/gpui-port-20261130/gpui-port-14-stream-composer"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Pinned ComposerKind, StreamComposer host API and StreamComposerEvent present; all history mutations go through DocumentViewPart::update_stream.",
+        "submit helper tests pass ('hi' -> Some(0), '' -> None, append after finish ignored).",
+        "Two composers in one window are independent."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::stream_composer/)'",
+        "mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings"
+      ]
+    },
+    {
+      "planId": "gpui-port-15-demo-integration",
+      "planPath": "impl-plans/active/gpui-port-15-demo-integration.md",
+      "dependsOn": ["gpui-port-05-core-protocol", "gpui-port-06-lean-oracle", "gpui-port-10-lasso-overlay", "gpui-port-14-stream-composer"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/mod.rs",
+        "crates/emaki-gpui/src/lib.rs",
+        "crates/emaki-gpui/src/app.rs",
+        "crates/emaki-gpui/src/main.rs",
+        "crates/emaki-gpui/src/rich_view.rs",
+        "crates/emaki-gpui/src/draw_canvas.rs",
+        "Cargo.toml",
+        "crates/emaki-gpui/Cargo.toml",
+        "Cargo.lock",
+        "THIRD_PARTY_NOTICES.md",
+        "impl-plans/active/gpui-port-15-demo-integration.md",
+        "tmp/gpui-port-20261130/gpui-port-15-demo-integration"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "kit/mod.rs re-exports all part types; lib.rs drops app/draw_canvas/rich_view modules; demo composes only public kit parts (two independent CodeEditorParts, DocumentView and RichEditor with LassoOverlay, DrawCanvas, StreamComposer echo host); legacy rich_view.rs and draw_canvas.rs deleted.",
+        "gpui-component removed from Cargo.toml, crates/emaki-gpui/Cargo.toml and Cargo.lock; grep -rn gpui_component crates/ Cargo.toml is empty; THIRD_PARTY_NOTICES.md has 'GPUI kit references'.",
+        "V1, V3 (12 COMPARED, 0 SKIPPED), V4 (verify + build) pass; no .rs file >= 1000 lines; Progress Log has 'Overview criteria evidence' with command, exit status and complete log path per criterion; overview file not edited."
+      ],
+      "verification": [
+        "mise run formal:verify",
+        "EMAKI_REQUIRE_ORACLE=1 mise run test-verbose",
+        "mise run verify",
+        "mise run build",
+        "! grep -rn gpui_component crates/ Cargo.toml",
+        "test \"$(grep -c 'name = \"gpui-component\"' Cargo.lock)\" = 0"
+      ]
+    }
+  ]
+}

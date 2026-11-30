@@ -1,0 +1,56 @@
+# gpui-port-14-stream-composer
+
+- **planId**: `gpui-port-14-stream-composer` · **planPath**: `impl-plans/active/gpui-port-14-stream-composer.md`
+- **Wave**: 4 · **dependsOn**: `gpui-port-02-core-lasso-stream`, `gpui-port-11-code-editor-part`, `gpui-port-12-document-view-part`, `gpui-port-13-rich-editor-part`
+- **Design**: §3.7 row `StreamComposer`, §3.9 (`stream` semantics); TASK-009 native half (the WASM half is deferred).
+
+## Intent & Context
+Implement `kit::stream_composer::StreamComposer`, a composition helper for chat or log host apps. It contains no networking. It stacks a `DocumentViewPart` (history, `DocumentSource::Stream`) above a composer that is either a `CodeEditorPart` or a `RichEditorPart`. Submitting emits the text, and the host streams responses back by id.
+
+## Non-goals
+- No LLM or transport code. No persistence. No WASM. No core edits.
+
+## Pinned contract
+- `pub enum ComposerKind { Code(CodeEditorConfig), Rich }`
+- `pub struct StreamComposer`: implements `Render + Focusable + EventEmitter<StreamComposerEvent>`.
+- `pub fn new(kind: ComposerKind, media: Arc<dyn VideoFrameSource>, customs: CustomElementRegistry, window, cx) -> Self`
+- `pub enum StreamComposerEvent { Submitted { id: u64, text: String } }`
+- Host API:
+  - `pub fn start_stream(&mut self, cx) -> u64`
+  - `pub fn append_stream(&mut self, id: u64, chunk: &str, cx)`
+  - `pub fn finish_stream(&mut self, id: u64, cx)`
+  - `pub fn history(&self, cx: &App) -> StreamState` (a clone)
+  - `pub fn history_view(&self) -> &Entity<DocumentViewPart>`
+  - `pub fn composer_text(&self, cx: &App) -> String`
+- Submit flow:
+  1. On the composer's `Submitted` event, read the composer text.
+  2. Mirror it into `StreamState::composer` (as one `edit_composer` replacing the whole composer) and call `submit_composer()`.
+  3. If it returns `Some(id)`: clear the composer part through its API, call `DocumentViewPart::update_stream`, and emit `Submitted { id, text }`.
+  4. Empty text → no-op (Lean `submitComposer` semantics).
+
+## File-level changes
+- `crates/emaki-gpui/src/kit/stream_composer.rs` only.
+
+## Patterns to imitate
+- `cx.subscribe(&entity, ...)` event wiring between entities in gpui. `DocumentViewPart::update_stream` (plan 12).
+
+## Pitfalls
+- All history mutations go through `DocumentViewPart::update_stream`, so the scroll anchor and lasso invalidation are handled there. Do not keep a second `StreamState` copy that can diverge.
+- An append to an unknown or finished id is a no-op.
+- Two composers in one window must be independent.
+
+## Tests (pure orchestration helper `fn submit(state: &mut StreamState, text: &str) -> Option<u64>`) (input → expected)
+- `"hi"` → `Some(0)`, one User entry, composer empty.
+- `""` → `None`, state unchanged.
+- `start_stream` while a user message exists, append "a", finish, append "b" → content "a".
+
+## Verification (each must exit 0)
+- `mise run check-gpui`
+- `mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::stream_composer/)'`
+- `mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings`
+
+## Done criteria
+- Pinned API present. Tests pass. The progress log has hashes.
+
+## Progress Log
+(worker appends here)

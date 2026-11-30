@@ -1,0 +1,60 @@
+# gpui-port-12-document-view-part
+
+- **planId**: `gpui-port-12-document-view-part` · **planPath**: `impl-plans/active/gpui-port-12-document-view-part.md`
+- **Wave**: 3 · **dependsOn**: `gpui-port-03-core-rich-media`, `gpui-port-07-gpui-text-foundation`, `gpui-port-08-gpui-media`, `gpui-port-09-draw-canvas-part`
+- **Design**: §3.1 (read-only `EditorEngine` with `readonly_rejects_user_edit`, or `RichStore`/`StreamState`), §3.7 row `DocumentViewPart`, §3.7.1 (`LassoSurface`).
+
+## Intent & Context
+Implement `kit::document_view::DocumentViewPart`, a flexible **read-only** viewer for code, Markdown, plain and rich text with image, video, canvas and custom blocks. It supports selection, copy, search highlighting and Vim/Hop navigation. It also provides **ID-addressed streaming append** for `StreamComposer` (plan 14), which must keep the scroll anchor.
+
+## Non-goals
+- No editing. No Markdown → rich conversion beyond the existing highlighter's Markdown tokens. No networking. No core edits.
+
+## Pinned contract (plan 14 depends on the stream API)
+- `pub enum DocumentSource { Text { text: String, language: LanguageId }, Rich { text: String, store: RichStore }, Stream(StreamState) }`
+- `pub struct DocumentViewPart`: implements `Render + Focusable + EventEmitter<DocumentViewEvent> + TextHost + LassoSurface`.
+- `pub fn new(source: DocumentSource, media: Arc<dyn VideoFrameSource>, customs: CustomElementRegistry, window, cx) -> Self`
+- `pub fn set_source(&mut self, source, cx)`
+- Stream API:
+  - `pub fn stream(&self) -> Option<&StreamState>`
+  - `pub fn update_stream<R>(&mut self, f: impl FnOnce(&mut StreamState) -> R, cx) -> R`: re-renders entries; if the view was at the bottom it stays at the bottom, otherwise the top-visible anchor is preserved.
+- Search and selection:
+  - `pub fn search(&mut self, query: &str, cx) -> usize` (match count; highlights through `DecorationStore` marks)
+  - `pub fn selected_text(&self) -> String`
+- `pub enum DocumentViewEvent { SelectionChanged, Copied(String) }`
+- Stream rendering: each entry is a block (`block_id = entry.id`). Its text is laid out through `TextElement` over a read-only `EditorEngine` whose doc is the concatenation of the entries, with a block-offset table. Streaming entries show a trailing indicator.
+- Media blocks: Image → `img(..)` with a missing-asset fallback card. Video → `VideoBlockView` (plan 08). Canvas → `DrawCanvasPart::new(doc, editable = false)` (plan 09). Custom → `CustomElementRegistry::render_or_placeholder`.
+- `LassoSurface`:
+  - Text runs map to blocks: paragraph/line for text, entry for stream, block line for rich.
+  - Media rects go into the snapshot `media` list.
+  - `block_text` is revision-gated.
+
+## File-level changes
+- `crates/emaki-gpui/src/kit/document_view.rs` (split to `kit/document_view/blocks.rs` if it nears 1000 lines).
+
+## Patterns to imitate
+- `crates/emaki-gpui/src/rich_view.rs` (legacy layout of media blocks; port the layout ideas only, without `gpui_component`); `TextHost` usage per plan 07.
+
+## Pitfalls
+- Read-only: user edit events must be rejected (`EditorEngine::set_read_only(true)`); Vim insert keys are no-ops.
+- Every append or source change calls `SurfaceState::invalidate()` synchronously.
+- The block-offset table must be rebuilt on each stream update. Byte offsets passed to lasso targets are **block-relative**.
+- Appending to a finished or unknown stream id is a no-op (core semantics).
+
+## Tests (pure helpers) (input → expected)
+- Block offset table: entries ["ab", "😀c"] → block 2 starts at byte 3 (with a "\n" separator). `block_of(line)` maps correctly.
+- `update_stream` (append to entry 1) at the bottom → stays at the bottom. Not at the bottom → the anchor line is unchanged (test the pure anchor helper).
+- `search("a")` on "aXa" → 2.
+- `block_text` with a stale revision → `None`.
+
+## Verification (each must exit 0)
+- `mise run check-gpui`
+- `mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::document_view/)'`
+- `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/document_view.rs` (plus any `kit/document_view/*.rs`) → no diff (blocking).
+- `mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings` → **advisory**. It blocks only on diagnostics in this plan's own writePaths. Other files' diagnostics are recorded as sibling drift and are not edited. The serial post-wave gate enforces the crate-wide result.
+
+## Done criteria
+- Pinned API present. Tests pass. No `gpui_component`. The progress log has hashes.
+
+## Progress Log
+(worker appends here)

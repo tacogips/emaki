@@ -1,102 +1,81 @@
 # Implementation Plan: Emaki GPUI Port (`gpui-port-00-overview`)
 
-- **Design Reference**: `design-docs/specs/design-gpui-port.md`
-- **Scope**: Dedicated **Editor & Document View** engine + composable GPUI Kit (`Code`, `Rich + Media + Canvas`, flexible custom formats, read-only `DocumentView`, plus `emaki-wasm` Canvas backend). Full VT/PTY terminal emulation is intentionally out of scope.
-- **Status**: Phase 0 Complete (Lean + Plan Reviewed by Riela `gpt-6.1-terra`, Codex `gpt-6.2-sol`, and Gemini 4 Neon)
-- **Review Gate**: Phase 1 validation spikes approved; Phase 2+ gated on Phase 1 spike outcomes and Lean oracle fixtures.
+- **Design Reference**: `design-docs/specs/design-gpui-port.md` (Revision 2, accepted). Open non-blocking question: `design-docs/user-qa/gpui-port-qa.md` Q1 (runtime ffmpeg).
+- **Scope**: the native GPUI Editor & Document View kit. That covers Phase 1 (TASK-003 spikes re-targeted to elements we implement ourselves, plus TASK-003b oracle), Phase 2 (TASK-004..006 `emaki-core`) and Phase 3 (TASK-007, TASK-008 and the StreamComposer half of TASK-009). Gates are V1, V3 and V4.
+- **Deferred (out of scope for this run)**: `crates/emaki-wasm`, the wasm half of TASK-009, the V2 wasm32 check, and the browser/WASM dispatch trace in TASK-003 spike (d). V5 (TS boundary) is not re-run because no TypeScript changes.
+- **Status**: Phase 0 complete. Phases 1–3 are planned in sub-plans `gpui-port-01` … `gpui-port-15` (below); implementation has not started.
+
+## Sub-Plan Index (dependency DAG, 5 waves)
+
+| Wave | Plan | Covers | Depends on |
+| --- | --- | --- | --- |
+| 1 | [gpui-port-01-core-file-splits](./gpui-port-01-core-file-splits.md) | §3.11 file splits; §3.2 highlight convergence test (TASK-004) | — |
+| 1 | [gpui-port-02-core-lasso-stream](./gpui-port-02-core-lasso-stream.md) | `lasso`, `stream`, `lib.rs` registration (TASK-005/006) | — |
+| 1 | [gpui-port-03-core-rich-media](./gpui-port-03-core-rich-media.md) | `MediaPlayback` slot model, `emaki-doc-v1` persistence (TASK-006) | — |
+| 1 | [gpui-port-04-gpui-kit-skeleton](./gpui-port-04-gpui-kit-skeleton.md) | `kit/` module skeleton, `widgets`, `image` pin | — |
+| 2 | [gpui-port-05-core-protocol](./gpui-port-05-core-protocol.md) | `protocol` command/frame/wire codec (TASK-006) | 02, 03 |
+| 2 | [gpui-port-06-lean-oracle](./gpui-port-06-lean-oracle.md) | TASK-003b oracle (V3) and parity fixes (TASK-004/005) | 01, 02, 03 |
+| 2 | [gpui-port-07-gpui-text-foundation](./gpui-port-07-gpui-text-foundation.md) | `LayoutSnapshot`, `TextElement`, IME input, `LassoSurface` (spikes a, b) | 02, 04 |
+| 2 | [gpui-port-08-gpui-media](./gpui-port-08-gpui-media.md) | `VideoFrameSource`, `FfmpegFrameSource`, `VideoBlockView` (spike c, video) | 03, 04 |
+| 2 | [gpui-port-09-draw-canvas-part](./gpui-port-09-draw-canvas-part.md) | `DrawCanvasPart` (TASK-008) | 04 |
+| 3 | [gpui-port-10-lasso-overlay](./gpui-port-10-lasso-overlay.md) | `LassoOverlay` (TASK-007) | 07 |
+| 3 | [gpui-port-11-code-editor-part](./gpui-port-11-code-editor-part.md) | `CodeEditorPart` (TASK-007) | 01, 07 |
+| 3 | [gpui-port-12-document-view-part](./gpui-port-12-document-view-part.md) | `DocumentViewPart` (TASK-007) | 03, 07, 08, 09 |
+| 3 | [gpui-port-13-rich-editor-part](./gpui-port-13-rich-editor-part.md) | `RichEditorPart` (TASK-008, spike c) | 03, 07, 08, 09 |
+| 4 | [gpui-port-14-stream-composer](./gpui-port-14-stream-composer.md) | `StreamComposer` (TASK-009 native half) | 02, 11, 12, 13 |
+| 5 | [gpui-port-15-demo-integration](./gpui-port-15-demo-integration.md) | demo, re-exports, `gpui-component` removal, notices, gates V1/V3/V4, spike d (native) | all of 01–14 |
+
+## Execution Protocol (applies to every sub-plan)
+
+1. **Intent snapshot**: before editing, copy the plan's "File-level changes" list verbatim into the plan's own `## Progress Log` as the immutable intent snapshot.
+2. **Fresh read and hashes**: before each edit, re-read the target file and record `shasum -a 256 <file>` (pre). After the edit, record the post hash. Log both.
+3. **Drift detection**: if a file's pre-hash differs from the last post-hash you recorded, another worker changed it. Stop editing that file, re-read it, and re-apply only your own intent. Never revert or reformat changes you did not make. A conflict in a file you do not own is logged as a blocker for serial repair, never "fixed".
+4. **Ownership**: edit only your plan's `writePaths`/`sharedPaths`, plus your own plan file's `## Progress Log` section. Workspace-wide `cargo fmt`, lockfile regeneration beyond what your plan states, and plan archiving belong to reconciliation and finalization (`gpui-port-15` and the workflow), not to wave workers. Format only your own files: `mise x -- rustfmt --edition 2024 <your files>`.
+5. **No git operations by workers**: no commits, branches or worktrees. One branch (`feat/gpui-migration`) and one working directory.
+6. **Commands**: only `mise run <task>` or `mise x -- <tool>`; never bare `cargo`.
+7. **Line cap**: every `*.rs` file stays under 1000 lines. Split by feature submodule before crossing it.
+8. **Owner-scoped per-plan gates, plus a serial post-wave gate**:
+   - Per-plan blocking gates are owner-scoped: `rustfmt --check` on the plan's own files, `mise run check` / `mise run check-gpui`, and filtered `nextest` for the plan's modules.
+   - Workspace `fmt-check`/`taplo`, `clippy-core` and crate-wide `clippy -p emaki-gpui` are **advisory** per plan. A worker blocks only on diagnostics in its own paths, logs everything else as sibling drift, and never edits non-owned files.
+   - After **all** plans of a wave finish, reconciliation runs one serial gate before the next wave starts: `mise run verify:fast` after wave 1, and `mise run verify` after waves 2, 3 and 4.
+   - A failure is routed back to the plan that owns the failing file.
+   - Plan 15 (wave 5) runs the final V1/V3/V4 gates.
+9. **Overview ownership**: no sub-plan writes this overview file. Plan 15 records the evidence for each Completion Criterion (command, exit status, complete log path) in its own Progress Log. The workflow's finalization step transfers those ticks into this file and keeps the WASM items deferred.
 
 ## Phase 0: Lean 4 Formal Specifications & Review (Completed)
 
-### TASK-001: Core Editor & Document View Lean 4 Specs
-- **Parallelizable**: Yes
-- **Deliverables**: `proofs/Emaki/Doc.lean`, `History.lean`, `Heightmap.lean`, `Decor.lean`, `Highlight.lean`, `Diff.lean`, `Vim.lean`
-- **Completion Criteria**:
-  - [x] All 7 core modules compile cleanly with `mise run formal:verify`
-  - [x] Zero `sorry` / `admit` / `native_decide` / custom `axiom`
+### TASK-001 / TASK-002 (Completed)
+- [x] Core, format, rich, canvas, hop, chat, protocol and lasso specs compile under `mise run formal:verify` with no placeholders.
 
-### TASK-002: Flexible Format, Media, Canvas, Hop & Protocol Lean 4 Specs
-- **Parallelizable**: Yes
-- **Deliverables**: `proofs/Emaki/Rich.lean`, `Canvas.lean`, `Hop.lean`, `Format.lean`, `Chat.lean` (streaming feed), `Protocol.lean`, `proofs/Emaki.lean`, `proofs/README.md`
-- **Completion Criteria**:
-  - [x] All 81 Lake jobs compile cleanly with zero warnings
-  - [x] Reviewed via `riela` (`gpt-6.1-terra`), Codex (`gpt-6.2-sol`), and Gemini 4 Neon
-  - [x] P0/P1 findings fixed in Lean (`Doc.mapPos` 40,404-case CodeMirror parity, `RichDocWf` uniqueness, `Format.PreservesSemantics`, `Vim.replace -> underline`, `Hop.PairwisePrefixFree`, `History.live_undo_redo_roundtrip`, `Canvas.UniqueIds`, `Chat.appendStreamById_wf`)
-  - [x] Terminal emulator mode decoupled; `emaki` focused exclusively on Editor & Document View
+## Phase 1–3 Task → Sub-Plan Mapping
 
-## Phase 1: Validation Spikes, Oracle Protocol & Minimal Build Baseline (Next)
-
-### TASK-003: Cargo Workspace, `mise.toml`, & GPUI Kit Capability Spike
-- **Parallelizable**: No (foundation for Phase 2+)
-- **Deliverables**: `Cargo.toml`, `mise.toml`, `crates/emaki-core/Cargo.toml`, `crates/emaki-gpui/Cargo.toml`, `.gitignore`, `test/boundary.test.ts`
-- **Requirements**:
-  - Mirror `../noko` and `../ign-template/rust-v1` profiles (`debug = "line-tables-only"`, `split-debuginfo = "unpacked"`, `[profile.dev.package."*"] debug = 0`, release `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`).
-  - Configure `sccache`, `CARGO_TERM_QUIET=true`, `cargo-nextest` (with `cargo test` fallback), `formal:verify` (with axiom audit), `test-core`, `timings`, `ci`.
-  - Keep `emaki-core` at **zero external dependencies** and `wasm32-unknown-unknown` compatible.
-  - Pin `gpui-component = 0.11.0` (`default-features = false`, minimal `tree-sitter` subset) and `gpui-pre = 0.3.14`; measure clean vs incremental macOS build timings via `cargo build --timings`.
-  - Spike-verify: (a) GPUI Kit `EditorState` undo-preserving edit APIs (`replace_text_in_range` / `InputEditsEvent`) for Format & Vim, (b) read-only prepaint geometry adapter for `LassoOverlay` returning clipped word/run rects + UTF-8 ranges + layout revision across wraps/folds/tabs/gutter/scroll/IME (since `gpui-component 0.11` keeps `LastLayout` `pub(super)`; define a narrow Kit hook if public API falls short), (c) cross-block rich selection / delete+undo / image loading / video playback & seek, (d) two independent Kit part instances + browser/WASM dispatch trace.
-
-### TASK-003b: Lean-to-Rust Differential Oracle & Parity Fixtures (Gates Phase 2)
-- **Parallelizable**: Yes (depends on TASK-003)
-- **Deliverables**: `proofs/Main.lean` oracle subcommands + `crates/emaki-core/tests/lean_oracle.rs`
-- **Verification**: Randomized differential tests comparing `emaki-core` against `proofs/.lake/build/bin/oracle` on Unicode/emoji/grapheme/U+FFFC/streaming-feed/formatter semantic-preservation fixtures (invalid JSON `1 2`, Markdown fences & hard breaks, Rust raw strings, TS template literals).
-
-## Phase 2: Pure-Rust Backend Engine (`crates/emaki-core`)
-
-### TASK-004: Core Document, History, Heightmap, Decorations, Highlighter, Diff
-- **Parallelizable**: Yes (depends on TASK-003)
-- **Deliverables**: `crates/emaki-core/src/{doc,history,heightmap,palette,decor,highlight,diff,editor}.rs`
-- **Verification**: Exact CodeMirror `map_pos` parity; unit tests < 0.2s with 0 external deps.
-
-### TASK-005: Vim, Hop, Shared Freehand Lasso, & Semantic-Preserving Syntax Formatters
-- **Parallelizable**: Yes (depends on TASK-004)
-- **Deliverables**: `crates/emaki-core/src/{vim,hop,lasso,format}.rs`
-- **Verification**:
-  - Prefix-free Hop labels; Vim cursor-shape & operator parity.
-  - Shared freehand lasso (`Emaki/Lasso.lean`): even-odd fill, vertex-in-box, edge-intersection, degenerate `< 3` guard, block-scoped Latin+Japanese sentence expansion (`"One. Two." [0,4) -> [0,4)`), media element ID extraction.
-  - Strict JSON parser/formatter rejecting `1 2`, fence-aware Markdown & literal-aware Rust/TS formatters.
-
-### TASK-006: Flexible Rich Document, Media/Custom Elements, Nodetto-Style Canvas, Stream & Protocol
-- **Parallelizable**: Yes (depends on TASK-004, TASK-005)
-- **Deliverables**: `crates/emaki-core/src/{rich,canvas,stream,protocol}.rs`
-- **Verification**:
-  - `U+FFFC` anchor uniqueness & preservation across edits/undo; Image/Video/Canvas/Custom element metrics clamping; `emaki-doc-v1` JSON save/load round-trip.
-  - Canvas shape hit-testing, unique IDs, camera zoom/inverse mapping, 1-gesture 1-undo.
-  - Streaming feed (`appendStreamById`) + lossless wire codec (`wire_eq_direct`); `cargo check --target wasm32-unknown-unknown -p emaki-core` passes.
-
-## Phase 3: Reusable GPUI Editor & Document View Kit (`crates/emaki-gpui`) & WASM Bridge (`crates/emaki-wasm`)
-
-### TASK-007: Composable Kit API, `DocumentViewPart`, & `CodeEditorPart`
-- **Parallelizable**: No (depends on Phase 2)
-- **Deliverables**: `crates/emaki-gpui/src/{kit/mod.rs, kit/document_view.rs, kit/code_editor.rs, app.rs, color.rs, lib.rs, main.rs}`
-- **Requirements**:
-  - Export standalone composable GPUI Kit parts (`DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, `DrawCanvasPart`, `LassoOverlay`, `StreamComposer`) callable from external Rust crates.
-  - `LassoOverlay`: reusable freehand lasso overlay (`PathBuilder::stroke` + real-time sentence & media highlight preview + `SelectionExtracted` callback) attachable to `DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, and `emaki-pdf-gpui` views.
-  - `DocumentViewPart`: flexible read-only viewer for Code, Markdown, Rich Text, Images, Videos, Drawing Canvases, and host-registered custom block/inline formats, with selection, copy, search, and Vim/Hop navigation.
-  - `CodeEditorPart`: GPUI Kit `Editor` + Zed-style Tree-sitter per-language syntax (`LanguageRegistry` + `input::language_config`), undo-preserving `Format` (`Cmd+Shift+F` / `:format`), and Hop jump overlay.
-
-### TASK-008: `RichEditorPart` (Image / Video / Custom Elements) & `DrawCanvasPart`
-- **Parallelizable**: Yes (depends on TASK-006)
-- **Deliverables**: `crates/emaki-gpui/src/kit/{rich_editor.rs, draw_canvas.rs}`
-- **Requirements**:
-  - Rich prose editing + inline/block formatting toolbar + media/custom element insertion (`+ Image`, `+ Video`, `+ Drawing Canvas`, host-defined elements).
-  - Image block via GPUI `img(...)` + missing-asset fallback; Video block with Play/Pause, seek/scrubber, poster fallback.
-  - Nodetto-style interactive drawing canvas (`Pen`, `Rect`, `Ellipse`, `Line`, `Arrow`, `Select`, colors, stroke width, undo/redo, pan/zoom, dot grid, live drag preview).
-
-### TASK-009: `StreamComposer` (Chat / Log Composition Helper) & Thin WASM Canvas Bridge (`crates/emaki-wasm`)
-- **Parallelizable**: Yes (depends on TASK-006, TASK-007)
-- **Deliverables**: `crates/emaki-gpui/src/kit/stream_composer.rs`, `crates/emaki-wasm/{Cargo.toml, src/lib.rs}`
-- **Requirements**:
-  - `StreamComposer`: demonstrates composing `DocumentViewPart` (ID-addressed streaming history) + `RichEditorPart`/`CodeEditorPart` (composer) for Chat/Log host apps without hardcoding app-specific networking.
-  - `emaki-wasm`: exports `FrontendCommand` batch dispatch & `RenderFrame` snapshot over `wasm32-unknown-unknown` so HTML Canvas frontends share 100% of `emaki-core`.
-
-### Companion Plans
-- **PDF & Scanned Page-Image Viewer Kit**: See [pdf-viewer-00-overview.md](./pdf-viewer-00-overview.md) (`TASK-PDF-001`..`TASK-PDF-006`).
-- **Niri-Style Horizontal Carousel Strip**: See [carousel-strip-00-overview.md](./carousel-strip-00-overview.md) (`TASK-STRIP-001`..`TASK-STRIP-003`).
+- **TASK-003 (spikes, re-targeted)**: (a) undo-preserving Format/Vim edits through `EditorEngine` → 11; (b) lasso geometry from our own `LayoutSnapshot` → 07 + 10; (c) rich cross-block selection, delete + undo, image load and video play/pause/seek → 08 + 13; (d) two independent part instances in the native demo → 15 (the WASM trace is deferred).
+- **TASK-003b (oracle)** → 06.
+- **TASK-004** → 01 (splits, highlight convergence), 06 (parity fixes).
+- **TASK-005** → 02 (lasso), 06 (vim/hop/format parity).
+- **TASK-006** → 02 (stream), 03 (rich media/persist), 05 (protocol).
+- **TASK-007** → 07, 10, 11, 12. **TASK-008** → 09, 13. **TASK-009 (native)** → 14. **WASM half: deferred.**
 
 ## Phase 4: Verification Gates
 
-- **V1 (Lean)**: `mise run formal:verify` passes with 0 warnings, 0 `sorry`/`admit`/`native_decide`/custom `axiom`.
-- **V2 (Core Tests & WASM)**: `mise run test-core` passes in < 0.5s (0 external deps) and `cargo check --target wasm32-unknown-unknown -p emaki-core` passes.
-- **V3 (Oracle Parity)**: `crates/emaki-core/tests/lean_oracle.rs` passes differential tests against `proofs/.lake/build/bin/oracle`.
-- **V4 (Lint & Build)**: `mise run lint` (`cargo fmt --check` + `cargo clippy --workspace --all-targets -- -D warnings`), `mise run test`, and `mise run build` pass.
-- **V5 (TS Boundary)**: `npm test -- test/boundary.test.ts` passes 9/9.
+- **V1 (Lean)**: `mise run formal:verify` exits 0.
+- **V3 (Oracle parity)**: `mise run formal:verify && EMAKI_REQUIRE_ORACLE=1 mise run test-verbose` exits 0. The log has a `lean_oracle: COMPARED family=<f> cases=<n> mismatches=0` line for each of the 12 families and no `SKIPPED` line.
+- **V4 (Lint, test & build)**: `mise run verify` and `mise run build` exit 0.
+- **V2 (wasm32)**: deferred. **V5 (TS boundary)**: not re-run (no TS changes).
+
+## Completion Criteria (ticked by workflow finalization only from evidence in gpui-port-15's Progress Log)
+
+- [ ] Sub-plans 01–14 report done in their progress logs.
+- [ ] V1 passes.
+- [ ] V3 passes with affirmative `COMPARED` evidence for all 12 families.
+- [ ] V4 passes.
+- [ ] `gpui-component` is removed from `Cargo.toml`, `crates/emaki-gpui/Cargo.toml` and `Cargo.lock`, and `grep -rn gpui_component crates/` is empty.
+- [ ] `emaki_gpui::kit` exports `DocumentViewPart`, `CodeEditorPart`, `RichEditorPart`, `DrawCanvasPart`, `LassoOverlay` and `StreamComposer`, and the demo composes them.
+- [ ] `THIRD_PARTY_NOTICES.md` records every adapted snippet (or states that none were adapted).
+- [ ] WASM items remain marked deferred.
+
+### Companion Plans (out of scope; `LassoOverlay` stays attachable through `LassoSurface`)
+- [pdf-viewer-00-overview.md](./pdf-viewer-00-overview.md), [carousel-strip-00-overview.md](./carousel-strip-00-overview.md).
+
+## Progress Log
+- 2026-11-30: Overview revised for the GPUI-only, self-implemented scope (Revision 2 design). Sub-plans 01–15 created. No implementation yet.

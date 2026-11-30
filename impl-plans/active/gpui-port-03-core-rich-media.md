@@ -1,0 +1,80 @@
+# gpui-port-03-core-rich-media
+
+- **planId**: `gpui-port-03-core-rich-media` · **planPath**: `impl-plans/active/gpui-port-03-core-rich-media.md`
+- **Wave**: 1 · **dependsOn**: none
+- **Design**: §3.5 (Video core model `MediaPlayback`: slot-authoritative, `last_slot` estimate/exact, transitions; `emaki-doc-v1` persistence), §3.7 (custom elements), §2 matrix row Rich (round trip is tested only).
+
+## Intent & Context
+`emaki-core::rich` needs three additions:
+- the pure **video playback state machine** that the GPUI media provider (plan 08) drives,
+- a **custom element** media kind for host-defined elements,
+- the zero-dependency **`emaki-doc-v1` JSON envelope** codec.
+
+Existing state: `crates/emaki-core/src/rich.rs` (311 lines) has `MediaKind::{Image, Video{src, poster, duration_ms, playing, position_ms}, Canvas}`, `RichStore::{toggle_video_playback, seek_video}`. The legacy GPUI view `crates/emaki-gpui/src/rich_view.rs` matches on `MediaKind`, and it must keep compiling until plan 15 deletes it.
+
+## Non-goals
+- No ffmpeg or process code (plan 08). No GPUI code beyond the single compile-fix arm described below. No Lean changes. Do not change the existing `MediaKind::Video` fields or the existing `RichStore` method signatures.
+
+## File-level changes and pinned contracts
+1. `crates/emaki-core/src/rich.rs`: declare `mod playback; mod persist;` and re-export `pub use playback::{MediaPlayback, PlaybackState};` and `pub use persist::{DocEnvelope, PersistError, from_json, to_json};`. Add `MediaKind::Custom { kind: String, payload: String }`. Update every internal `match` accordingly.
+   - Add the side table `RichStore` → `playback: BTreeMap<u64, MediaPlayback>` with `pub fn playback(&self, id: u64) -> Option<&MediaPlayback>` and `pub fn playback_mut(&mut self, id: u64) -> Option<&mut MediaPlayback>`.
+   - `insert_element` for a `Video` creates an `Unloaded` entry. Element removal through `map_through_edit` drops it.
+   - Keep `toggle_video_playback`/`seek_video` working with their current semantics (the legacy view uses them).
+2. New `crates/emaki-core/src/rich/playback.rs`. **Pinned API, used by plans 08, 12 and 13:**
+   - `pub enum PlaybackState { Unloaded, Loading, Ready, Playing, Paused, Ended, Unavailable(String) }`
+   - `pub struct MediaPlayback { pub state: PlaybackState, pub position_slot: u64, pub rate: u32, pub last_slot: u64, pub last_slot_exact: bool, pub duration_ms: u64 }`
+   - `pub fn position_ms(&self) -> u64` = `position_slot * 1000 / rate` (floor; 0 if rate == 0). This is derived only and never converted back into a slot.
+   - `pub fn slot_for_ms(&self, t_ms: u64) -> u64` = `min(floor(t*rate/1000), last_slot)`.
+   - Transitions:
+     - `loaded(&mut self, duration_ms: u64, rate: u32)`: sets `last_slot = max(0, ceil(duration_ms*rate/1000) - 1)`, `last_slot_exact = false`, state `Ready`.
+     - `play()`: from Ready or Paused → Playing; from Ended → Playing with `position_slot = 0`.
+     - `pause()`: Playing → Paused.
+     - `seek(t_ms) -> u64`: sets `position_slot = slot_for_ms(t)` and returns the slot. The state is unchanged except Ended → Paused.
+     - `begin_loading()`: → Loading, keeping the slot.
+     - `presented(slot: u64)`: sets `position_slot`. Loading → back to the state before loading (store `resume_state`).
+     - `stream_ended(last_presented: Option<u64>)`: Some(s) → Ended, `position_slot = s`, `last_slot = s`, `last_slot_exact = true`; None → `Unavailable("no video frames")`.
+     - `failed(reason: String)`: → Unavailable.
+   - `pub fn controls_enabled(&self) -> bool`: false for Unloaded, Loading and Unavailable.
+3. New `crates/emaki-core/src/rich/persist.rs`: a hand-written JSON writer plus a recursive-descent reader (zero dependencies). The pinned envelope (field order fixed on write; the reader accepts any order and ignores unknown keys):
+   ```json
+   {"format":"emaki-doc-v1","docFormat":"plain|markdown|rich|code","language":"rust|...","text":"...",
+    "spans":[{"from":0,"to":3,"bold":true,...}],"blocks":[{"line":0,"align":"left",...}],
+    "elements":[{"id":1,"anchor":5,"display":"block","metrics":{...},"media":{"kind":"image","src":"..","alt":".."}}],
+    "canvases":[{"id":7,"title":"..","camera":{...},"shapes":[...]}]}
+   ```
+   - `pub struct DocEnvelope { pub doc_format: String, pub language: Option<String>, pub text: String, pub store: RichStore, pub canvases: Vec<crate::canvas::CanvasDoc> }`
+   - `pub fn to_json(env: &DocEnvelope) -> String` and `pub fn from_json(s: &str) -> Result<DocEnvelope, PersistError>`.
+   - `PersistError { pub offset: usize, pub message: String }`.
+   - Canvas serialisation reads `CanvasDoc`'s public API. If a needed field is private, **do not edit `canvas.rs`**; log a blocker instead. The canvas round trip is then limited to public data.
+4. `crates/emaki-gpui/src/rich_view.rs` (sharedPath): **only** add the `MediaKind::Custom { .. }` arm(s) needed for exhaustive matches, rendering a plain placeholder `div()` with the `kind` text. No other edits.
+
+## Patterns to imitate
+- `crates/emaki-core/src/rich.rs:ElementMetrics::clamped` and `BlockLayout::clamped` style; tests in the `rich.rs` tests module.
+
+## Pitfalls
+- JSON strings: escape `"` `\\` control chars and handle `\uXXXX` including surrogate pairs on read. Text containing `U+FFFC` must round-trip byte-exactly.
+- Floats (metrics, canvas points): write with Rust `{}` formatting of `f32`/`f64`, which round-trips. Reject NaN/inf on write by clamping to 0, and document this.
+- `ceil(duration_ms*rate/1000)` must use integer arithmetic (`(d*r + 999)/1000`) in `u64`. A duration of 0 → `last_slot = 0`.
+- The `rate == 0` guard everywhere; never divide by zero.
+- Do not break `seek_video`/`toggle_video_playback` behaviour; there are existing tests and the legacy view.
+
+## Tests (input → expected)
+- `loaded(1000, 10)` → `last_slot == 9`. `seek(1000)` → 9. `seek(550)` → 5. `loaded(1001, 10)` → `last_slot == 10` (an estimate, exact = false).
+- R=3: `presented(1)` → `position_ms() == 333`. Pause, then resume through `play()` → `position_slot` is still 1 (never reconstructed from ms).
+- `stream_ended(Some(9))` → Ended, `last_slot == 9`, exact. `play()` from Ended → slot 0, Playing. `stream_ended(None)` → `Unavailable("no video frames")`.
+- `controls_enabled` is false in Loading and Unavailable.
+- Persist: an envelope with a CJK/emoji/`U+FFFC` text, an image, a video, a custom element and a canvas with 2 shapes → `from_json(to_json(x)) == x` (derive or implement `PartialEq` where needed). Malformed JSON → `Err` with the offset. An unknown key is ignored. A wrong `format` value → `Err`.
+
+## Verification (each must exit 0)
+- `mise run check`
+- `mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs crates/emaki-gpui/src/rich_view.rs` → no diff (blocking).
+- `mise x -- cargo nextest run -p emaki-core -E 'test(/rich/)'` → pass (blocking).
+- `mise run clippy-core` → **advisory**. It blocks only on diagnostics in this plan's own paths. Other files' diagnostics are recorded as sibling drift and are not edited. The serial post-wave gate enforces the crate-wide `verify:fast`.
+- `mise run check-gpui` → the legacy `rich_view.rs` still compiles with the new variant.
+- `wc -l crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs` → each < 1000.
+
+## Done criteria
+- The pinned API exists. Tests pass. The `rich_view.rs` diff is limited to `Custom` arms. `canvas.rs` is unchanged. The progress log has hashes.
+
+## Progress Log
+(worker appends here)

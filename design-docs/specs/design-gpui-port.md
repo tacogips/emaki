@@ -1,114 +1,496 @@
 # Design Specification: Emaki GPUI Port (`emaki-gpui`)
 
+> **Revision 2 (2026-11-30)**: Narrowed to the **native GPUI version only** and switched the kit to
+> **self-implemented gpui elements** (no `gpui-component` dependency). §0 records the scope and §7 lists
+> the corrections to Revision 1. Sections that Revision 1 wrote around `emaki-wasm` or the GPUI Kit
+> `EditorState` are now marked *deferred* or *superseded*. They are kept only so the history stays readable.
+
+## 0. Current Scope (Revision 2)
+
+- **In scope**: `proofs/` (oracle subcommands, plus any spec deltas that the work needs), `crates/emaki-core`
+  (the full engine, including the new `lasso`, `stream` and `protocol` modules), and `crates/emaki-gpui`
+  (the composable kit parts and the demo binary).
+- **Deferred**: `crates/emaki-wasm`, any browser/HTML Canvas frontend, the wasm half of TASK-009, the
+  `wasm32-unknown-unknown` check (V2 wasm half), and the browser dispatch trace in TASK-003 spike (d).
+  Nothing in `emaki-core` may *require* wasm32, and nothing may break it on purpose. wasm32 is simply not a gate.
+- **Out of scope**: full VT/PTY terminal emulation (`emaki-core::term` and `emaki-gpui::term_view` stay
+  untouched unless lints force a change), the PDF viewer and carousel strip companion plans (but
+  `LassoOverlay` must stay attachable to them, see §3.6), and the legacy TypeScript (`src/`, `test/`, `examples/`).
+- **Gates for this scope**: V1, V3 and V4 (§6). V2 is reduced to "core tests pass inside `mise run verify`".
+  V5 (TS boundary) is not re-run because nothing in TS changes.
+
 ## 1. Core Mission & Focus
 
-**`emaki` specializes exclusively in being a flexible Editor & Document View engine and composable UI Kit** — supporting both **editing (`Editor`)** and **read-only viewing (`DocumentView`)** across arbitrary formats (source code, Markdown, rich text, structured documents) with native **image, video, interactive drawing canvas, and host-defined custom element** embedding.
+**`emaki` is a flexible Editor & Document View engine and composable UI kit.** It supports both
+**editing (`Editor`)** and **read-only viewing (`DocumentView`)** of source code, Markdown and rich text,
+and lets a host embed images, videos, an interactive drawing canvas and its own custom elements.
 
 ### Core Pillars
 1. **Flexible Format View & Editor (`DocumentView` + `Editor`)**:
-   - Unified engine serving both **read-only Document View** (selection, copy, search, Vim/Hop navigation, embedded media/canvas, streaming append) and **interactive Editor** (full editing, IME, undo/redo, syntax highlighting, syntax formatting).
-   - **Pluggable Format & Element Model**:
-     - **Source Code**: GPUI Kit `Editor` + Zed-style Tree-sitter per-language syntax (`LanguageRegistry`, `highlights.scm`, `injections.scm`, `locals.scm`, `language_config`) + semantic-preserving syntax formatters (`Emaki/Format.lean`).
-     - **Rich Text & Markdown**: Inline styles (`bold`, `italic`, `underline`, `strike`, `fontSize 1..400`, `color`, `highlight`), block layouts (`align`, `indent/spacing 0..4000`, headings `0..6`, markers/callouts), and `U+FFFC`-anchored embedded elements (`Emaki/Rich.lean`).
-     - **Embedded Media & Interactive Elements**: Built-in **Image**, **Video** (poster, play/pause, timeline scrubber, seek), **PDF Page / PDF Book** (with 1-based page or page-range specification, e.g. `#page=12`, `#pages=10-25&view=catalog`, via `emaki-pdf-gpui`), and **Nodetto-style Drawing Canvas** (`Emaki/Canvas.lean`), plus a **custom element extension point** so host apps can render domain-specific formats inside any view/editor.
-2. **Lean 4 Specifications First (`proofs/Emaki/`)**:
-   - All core invariants are machine-checked in Lean 4 (zero `sorry`/`admit`/`native_decide`/custom `axiom`, standard axioms only) and reviewed via `riela` (`gpt-6.1-terra`), Codex (`gpt-6.2-sol`), and Gemini 4 Neon before implementation.
-3. **Strict Frontend / Backend Separation (`emaki-core` + `emaki-gpui` + `emaki-wasm`)**:
-   - `emaki-core` is a **zero-dependency, `wasm32-unknown-unknown`-ready Rust backend** owning document/view state, heightmap, decorations, Vim/Hop, formatters, rich/media/canvas models, stream history, and the deterministic `FrontendCommand → RenderFrame / StatePatch` protocol (`Emaki/Protocol.lean`).
-   - `emaki-gpui` is a **reusable GPUI Kit library** whose parts external Rust apps can compose directly (including building Chat screens by combining `DocumentViewPart` + `RichEditorPart`/`CodeEditorPart`).
-   - `emaki-wasm` is a thin `wasm32` bridge so browser HTML Canvas frontends delegate domain logic to `emaki-core` and only paint returned frames.
-4. **Minimal Rust Build (`Cargo.toml`, `mise.toml`)**:
-   - Modeled on `../noko` and `../ign-template/rust-v1`: workspace split (`emaki-core` = 0 deps, sub-second tests), `debug = "line-tables-only"`, `split-debuginfo = "unpacked"`, `[profile.dev.package."*"] debug = 0`, release `lto = true` / `strip = true`, `sccache`, `CARGO_TERM_QUIET = "true"`, `cargo-nextest` (with `cargo test` fallback), selective `tree-sitter-*` features.
+   - One engine serves both the **read-only Document View** (selection, copy, search, Vim/Hop navigation,
+     embedded media/canvas, streaming append) and the **interactive Editor** (editing, IME, undo/redo,
+     syntax highlighting, syntax formatting).
+   - **Format & element model**:
+     - **Source code**: `emaki-core::highlight` (our own incremental highlighter, `Emaki/Highlight.lean`)
+       for `PlainText/Json/Rust/Markdown/TypeScript`, plus formatters that preserve semantics
+       (`Emaki/Format.lean`). *Revision 1's Tree-sitter / `LanguageRegistry` path is superseded (see §3.2).*
+     - **Rich text & Markdown**: inline styles, block layouts, and embedded elements anchored on `U+FFFC` (`Emaki/Rich.lean`).
+     - **Embedded media & interactive elements**: Image, Video (playback + seek through a provider, with a poster fallback; see §3.5),
+       Drawing Canvas (`Emaki/Canvas.lean`), and host-defined custom elements. PDF embedding belongs to the companion plan.
+2. **Lean 4 specifications first (`proofs/Emaki/`)**: invariants are machine-checked (no
+   `sorry`/`admit`/`native_decide`/custom `axiom`). A differential oracle (§3.8) checks Rust against the
+   executable Lean definitions.
+3. **Frontend/backend separation (`emaki-core` + `emaki-gpui`)**: `emaki-core` is zero-dependency `std`
+   Rust and owns every piece of document and view state. `emaki-gpui` only does layout, paint and input,
+   and adapts them to the core.
+4. **Minimal Rust build**: the AGENTS.md mise tiers (L0–L4), `sccache`, nextest, and exact pins in root
+   `[workspace.dependencies]`. Removing `gpui-component` (and with it `tree-sitter-*`) shrinks the dependency graph.
 
-### Explicit Non-Goals (Out of Scope)
-- **Full VT/PTY Terminal Emulation**: Decoupled from `emaki`. Host GPUI apps that need a terminal should compose an independent terminal emulator (e.g., `alacritty_terminal`, `libghostty-vt`, or a standalone `emaki-term` crate built on `proofs/Emaki/{Parser,Screen,Term}.lean`) and optionally attach `emaki-core::{hop, vim}` as a read-only Copy/Jump overlay.
-- **Application-Specific Networking / Business Logic**: LLM API clients, chat transports, file-tree explorers, and app chrome belong to host applications that embed `emaki`'s Kit parts.
+### Explicit Non-Goals
+- Full VT/PTY terminal emulation (hosts compose their own terminal and may attach `emaki-core::{hop, vim}` as an overlay).
+- App-specific networking or business logic (LLM clients, chat transports, file trees, app chrome).
 
-## 2. Formal Specification Matrix (`proofs/Emaki/`)
+## 2. Formal Specification Matrix
 
-| Module | Key Invariants Proved | Target Rust Module |
-| --- | --- | --- |
-| `Emaki/Doc.lean` | `applyEdit_length`, `mapPos_replace_endpoints` (40,404-case CodeMirror parity), `mapPos_le_newLen`, `mapPos_mono`, `Selection.clamp_wf`, `readonly_rejects_user_edit`, `Range.mapThrough_wf` | `emaki-core::doc` |
-| `Emaki/History.lean` | `trim_le_budget`, `push_le_budget`, `undo_redo_roundtrip`, `live_undo_redo_roundtrip`, `reset_empty` | `emaki-core::history` |
-| `Emaki/Heightmap.lean` | `lineStart_strict_mono`, `lineTop_strict_mono`, `lineAtHeight_lineTop`, `lineAtHeight_lt`, `visibleRange_wf` | `emaki-core::heightmap` |
-| `Emaki/Decor.lean` | `mapMark_wf`, `resolvePlainColor_mark_wins`, `resolveRichColor_mark_wins`, `combineOpacity_le` | `emaki-core::decor` |
-| `Emaki/Highlight.lean` | `invalidateFrom_valid`, `advanceFrom_eq_full`, `incremental_tokens_eq_full`, `converge_checkpoint` | `emaki-core::highlight` |
-| `Emaki/Diff.lean` | `applyDiff_sound`, `alignHunk_balanced` | `emaki-core::diff` |
-| `Emaki/Vim.lean` | `escape_returns_normal`, `docBoundary_returns_normal`, `blur_clears_operator_pending`, `cursorShape_replace_underline`, `clampNormalCol_wf` | `emaki-core::vim` |
-| `Emaki/Rich.lean` | `clampMetrics_wf`, `mapRichSpan_wf`, `clampBlockLayout_wf`, `mapRichElement_wf`, `RichDocWf` (unique IDs & U+FFFC anchors), `resolveOptBool_explicit_false` | `emaki-core::rich` |
-| `Emaki/Canvas.lean` | `BBox.fromCorners_wf`, `ShapeKind.bbox_wf`, `Camera.clamp_wf`, `Camera.screenToWorld`, `hitTest_mem`, `CanvasDoc.UniqueIds`, `addShape_undo_roundtrip`, `deleteShape_undo_roundtrip` | `emaki-core::canvas` |
-| `Emaki/Hop.lean` | `PairwisePrefixFree`, `narrowLabels_preserves_prefixFree`, `feedChar_jump_in_bounds`, `feedChar_pending_wf`, `feedKeys_jump_in_bounds` | `emaki-core::hop` |
-| `Emaki/Format.lean` | `trimTrailingWs_length_le`, `trimTrailingWs_idempotent`, `trimTrailingWs_preserves_nonWs`, `PreservesSemantics` | `emaki-core::format` |
-| `Emaki/Chat.lean` | `editComposer_preserves_history`, `submitComposer_wf`, `appendStreamById_preserves_composer_and_finalized`, `appendStreamById_wf`, `navigateHistory_readOnly` (reusable streaming document-feed pattern) | `emaki-core::stream` |
-| `Emaki/Protocol.lean` | `wire_eq_direct`, `wire_snapshot_eq_direct`, `runDirect_append` | `emaki-core::protocol` / `emaki-wasm` |
-| `Emaki/Lasso.lean` | `filterHits_degenerate_empty`, `extractMediaIds_mem`, `expandBlockHit_sound` (shared freehand lasso + sentence expansion across Text/Markdown/Rich/PDF) | `emaki-core::lasso` |
-| `Emaki/PageView.lean` | `NormRect.toPx_in_bounds`, `NormRect.toPx_pos_area`, `expandToSentence_exact_sentence`, `expandToSentence_contains`, `scanned_with_ocr_enables_text_selection` | `emaki-page-core` |
-| `Emaki/CarouselStrip.lean` | `colLeft_strict_mono`, `targetCameraX_never_visible`, `targetCameraX_always_visible`, `insertColumnAfter_wf`, `consumeRightIntoFocused_wf`, `expelActiveFromFocused_wf`, `visibleColumns_sound` | `emaki-core::strip` / `emaki-gpui::kit::CarouselStripView` |
-| Existing `Parser`, `Screen`, `ScreenProofs`, `Sgr`, `Term`, `Width`, `Snapshot`, `Render`, `Flow`, `Gpu`, `Shader` | Retained intact for existing `src/term` / future standalone `emaki-term` crate (81 total Lake jobs) | separate `emaki-term` / TS oracle |
+The "Proved in Lean" column lists what is machine-checked. The "Oracle-compared" column lists what
+`lean_oracle.rs` checks against the Lean executable (§3.8). Anything outside both columns is **only
+unit-tested in Rust**, and the docs must say so plainly.
 
-## 3. Architectural Decisions (Resolved via Riela & Codex Reviews)
+| Lean module | Proved in Lean | Oracle-compared (V3) | Rust module | Rust-only (tested, not proved) |
+| --- | --- | --- | --- | --- |
+| `Doc.lean` | `applyEdit_length`, `mapPos_*`, `Selection.clamp_wf`, `readonly_rejects_user_edit`, `Range.mapThrough_wf` | `applyEdit`, `mapPos`, `Selection.clamp`, `Range.mapThrough` | `doc` | UTF-8 byte ↔ char mapping, grapheme boundaries |
+| `History.lean` | `trim_le_budget`, `push_le_budget`, `undo_redo_roundtrip`, `live_undo_redo_roundtrip` | push/undo/redo/trim sequences | `history` | — |
+| `Heightmap.lean` | `lineTop_strict_mono`, `lineAtHeight_*`, `visibleRange_wf` | `lineTop`, `lineAtHeight`, `visibleRange`, `clampScroll` | `heightmap` | — |
+| `Decor.lean` | `mapMark_wf`, `resolve*Color_mark_wins`, `combineOpacity_le` | `mapMark`, `combineOpacity` | `decor` | — |
+| `Highlight.lean` | `incremental_tokens_eq_full`, `converge_checkpoint` | — (the proof is abstract over the lexer) | `highlight` | concrete per-language lexers |
+| `Diff.lean` | `applyDiff_sound`, `alignHunk_balanced` | `applyDiff`, `alignHunk` | `diff` | Myers diff optimality |
+| `Vim.lean` | `escape_returns_normal`, `blur_clears_operator_pending`, `cursorShape_replace_underline`, `clampNormalCol_wf` | `cursorShapeOf`, `clampNormalCol`, escape/blur transitions | `vim` | motions/operators beyond the model |
+| `Hop.lean` | `narrowLabels_preserves_prefixFree`, `feedChar_*`, `feedKeys_jump_in_bounds` | `feedKeys` on label sets | `hop` | label assignment ordering |
+| `Format.lean` | `trimTrailingWs_*`, `PreservesSemantics` (abstract) | `trimTrailingWs` | `format` | strict JSON parser, fence/literal-aware Markdown/Rust/TS normalisers |
+| `Rich.lean` | `clampMetrics_wf`, `mapRichSpan_wf`, `clampBlockLayout_wf`, `RichDocWf` | `clampMetrics`, `clampBlockLayout`, `mapRichSpan` | `rich` | `emaki-doc-v1` JSON round-trip |
+| `Canvas.lean` | `BBox.fromCorners_wf`, `Camera.clamp_wf`, `hitTest_mem`, `UniqueIds`, `add/deleteShape_undo_roundtrip` | `fromCorners`, `Camera.clamp`, `screenToWorld`, `hitTest` | `canvas` | live gesture preview |
+| `Chat.lean` | `editComposer_preserves_history`, `submitComposer_wf`, `appendStreamById_*`, `navigateHistory_readOnly` | command sequences over `ChatState` | **`stream`** (§3.9) | — |
+| `Protocol.lean` | `wire_eq_direct`, `wire_snapshot_eq_direct`, `runDirect_append` (generic over backend/codec) | — (generic theorem; Rust instantiates it) | **`protocol`** (§3.9) | concrete codec `decode ∘ encode = id` (property test) |
+| `Lasso.lean` + `PageView.expandToSentence` | `filterHits_degenerate_empty`, `filterHits_subset`, `extractMediaIds_mem`, `expandBlockHit_sound` | `filterHits` (with the Rust overlap predicate's decisions fed in), `extractMediaIds`, `expandBlockHit` | **`lasso`** | polygon/box overlap predicate (even-odd, vertex-in-box, edge intersection) |
+| `PageView`, `CarouselStrip` | (unchanged) | — | companion plans | — |
+| Terminal modules (`Parser`, `Screen`, `Term`, …) | unchanged | the existing `run/atlas/segments/shade/wire/pad/gen` subcommands are kept byte-for-byte | out of scope | — |
 
-### 3.1 Single State Owner per Mode (Explicit Ownership Boundary)
-- **Native GPUI Code Mode (`kit::CodeEditorPart` — GPUI Kit Adapter Exception)**: GPUI Kit's `EditorState` is the sole authoritative owner of the interactive rope, selection, undo stack, tree-sitter highlighting, and IME state. `emaki-core` supplies pure stateless services (`format_document`, `HopSession`, `VimController` command translation, `Diff`) that apply edits through GPUI Kit's undo-recording APIs (`replace_text_in_range` / `InputEditsEvent`), NEVER `EditorState::set_value`.
-- **Shared Backend Modes (`DocumentView`, `RichEditor`, `DrawCanvas`, `StreamFeed`, and `Canvas/WASM` Code Mode)**: `emaki-core` is the sole authoritative state owner, driven through the deterministic `FrontendCommand → BackendEngine::dispatch → RenderFrame / StatePatch` protocol (`Emaki/Protocol.lean`).
+**Lean deltas this scope needs**: none in the theorems. The only Lean change is new oracle subcommands
+in `proofs/Main.lean` (§3.8). If porting turns up a disagreement between Lean and the existing Rust,
+the fix goes into Rust unless the Lean model is wrong. A Lean change is spec-first: edit, run
+`mise run formal:verify`, then port.
 
-### 3.2 Per-Language Syntax Architecture (Zed & GPUI Kit Model)
-1. **`LanguageRegistry` + `LanguageConfig`**: Maps file extensions / filenames / fence info to `tree_sitter::Language` + `highlights.scm` / `injections.scm` / `locals.scm` (`highlighter::LanguageRegistry`) and separate per-language editing rules (`input::language_config::set_language_config` for `AutoClosingPair`, `BracketPair`, `IndentationRules`).
-2. **Incremental `Rope` + `Tree`**: `tree_sitter::InputEdit` incrementally updates the CST; only visible byte ranges are queried.
-3. **Nested Language Injections**: Handled by `gpui_component::highlighter` and verified through its public capture/style APIs.
-4. **Minimal-Build Language Strategy**: `gpui-component = "0.11.0"` with `default-features = false` and curated core features (`tree-sitter`, `tree-sitter-rust`, `tree-sitter-typescript`, `tree-sitter-markdown`, `tree-sitter-json`), plus optional `all-languages`. Note that `gpui-component` transitively unifies `gpui-pre` defaults (`wayland`, `x11`, `windows-manifest`); Phase 1 measures actual macOS clean/incremental build times via `cargo build --timings`.
+## 3. Architectural Decisions
 
-### 3.3 Coordinate Unit Contract
-- **Lean 4 specs**: Unicode scalar (`Char`) indices (`List Char`) with exact CodeMirror replacement-endpoint `mapPos` semantics.
-- **`emaki-core` (Rust)**: UTF-8 byte offsets with char-boundary and grapheme-cluster invariants (for Vim motions and Hop targets).
-- **GPUI / macOS IME**: UTF-16 code units converted at the `EntityInputHandler` boundary.
+### 3.1 Single State Owner: `emaki-core` for Every Part (supersedes Revision 1's "GPUI Kit Adapter Exception")
+- **Every kit part, `CodeEditorPart` included, keeps its authoritative state in `emaki-core`**:
+  `EditorEngine` (doc + selection + `History` + `IncrementalHighlighter` + `DecorationStore` +
+  `Heightmap`) for text parts, `RichStore` for rich, `CanvasDoc` for canvas, and `StreamState` for stream feeds.
+- The GPUI side holds only derived, rebuildable view state: shaped lines, the layout snapshot, scroll
+  pixels, the focus handle, and the IME marked range mirror.
+- Every mutation (typing, IME commit, paste, Vim/Hop/Format commands, undo/redo) goes through a core API
+  that records history. Format and Vim edits therefore preserve undo by construction. This closes TASK-003 spike (a).
+- Parts drive the core directly through Rust method calls, with no in-process wire hop. `protocol` (§3.9) is
+  the lossless command/frame boundary. Its in-tree consumer is the `StreamComposer`/demo test path, and
+  external hosts can use it too. Native parts are not required to go through it.
 
-### 3.4 Syntax Formatter Semantic Contract
-- **JSON**: Strict structural parser + pretty-printer; invalid JSON returns unchanged input + diagnostic (never silently merges tokens like `1 2 -> 12`).
-- **Rust / TypeScript**: String-, raw-string-, template-literal-, and comment-aware indentation & whitespace normalization; optional external formatter hook (`rustfmt` / `biome`).
-- **Markdown**: Fence-aware normalization preserving fenced code blocks and intentional 2-space hard line breaks.
+### 3.2 Syntax Highlighting (supersedes Revision 1's Tree-sitter/`gpui-component::highlighter` plan)
+- `CodeEditorPart` and `DocumentViewPart` use `emaki-core::highlight::IncrementalHighlighter`
+  (`LanguageId::{PlainText, Json, Rust, Markdown, TypeScript}`).
+- **Painting is visible-first and the lexer state is propagated across the whole document**. Painting is
+  limited to the viewport, but tokenisation is not limited to visible lines:
+  1. Each frame calls `tokens_for_lines(doc, first_visible, last_visible)`. That call resumes from the
+     nearest valid checkpoint at or before `first_visible` and advances lexer state through the preceding
+     offscreen lines, up to `max_lines_per_frame` lines per frame.
+  2. If the advance does not reach `first_visible` within that budget, the call returns *approximate* tokens
+     (`approximate == true`). These are painted, but no checkpoints are recorded from them.
+  3. While the result is approximate, or `catch_up(doc)` reports remaining work, the part calls `catch_up`
+     on later frames (one `cx.notify()`-driven pass per frame) and re-requests the visible tokens. It keeps
+     doing this until the result is exact. Final visible tokens must equal full tokenisation.
+  4. An edit at line `L` invalidates every checkpoint after `L` (`invalidate_from`). This holds even when
+     `L` is above the viewport, so a block-comment opener inserted or removed offscreen recolours
+     unchanged visible text after catch-up.
+- Proof versus test: `Highlight.lean` proves `incremental_tokens_eq_full` / `converge_checkpoint` over an
+  abstract lexer. The concrete lexers and the catch-up loop are **tested only**. TASK-004 adds a
+  `verify:fast` test in which an offscreen multiline edit (inserting and then removing `/*` above a
+  viewport) and a scroll jump past the last checkpoint both converge to the full-tokenisation result.
+- Token colours come from `emaki-core::palette`. No Tree-sitter, `LanguageRegistry`, injections or
+  `language_config` in this scope. Auto-closing pairs and indentation rules are limited to what
+  `EditorEngine` already offers.
+- Rationale: it removes the only reason for `gpui-component` and `tree-sitter-*`, keeps the highlighting
+  invariant Lean-backed, and stays within the accepted language set.
 
-### 3.5 Media Backends & Document Persistence
-- **Images**: GPUI built-in `img(...)` decoding (PNG/JPEG/WebP/SVG) with missing-asset fallback card.
-- **Video**: Native macOS `AVFoundation` / frame-decoder spike with explicit poster + timeline scrubber fallback.
-- **Persistence**: Versioned JSON document envelope (`emaki-doc-v1`) storing format metadata, text/rich spans, block layouts, media references (image/video), custom element payloads, and `CanvasDoc` shapes/camera.
+### 3.3 Coordinate Unit Contract (unchanged; boundary made explicit)
+- **Lean**: Unicode scalar (`Char`) indices.
+- **`emaki-core`**: UTF-8 byte offsets on char boundaries.
+- **GPUI IME (`EntityInputHandler`)**: UTF-16 code units, converted only in `emaki-gpui::kit::input`.
+- **Oracle**: `lean_oracle.rs` converts byte ↔ char indices before it compares. The test generators
+  include multi-byte, emoji and `U+FFFC` text so that this conversion is exercised.
+- **Lasso geometry**: integer viewport-local logical pixels (`i32`), matching `SurfacePt : Int`. The GPUI adapter rounds `Pixels` to integers.
 
-### 3.6 Shared Freehand Lasso Selection (Text Editor / Markdown Viewer / Rich Editor / PDF Viewer)
-Freehand lasso selection is implemented **once** in `emaki-core::lasso` (`Emaki/Lasso.lean`) + `emaki-gpui::kit::LassoOverlay` and shared across every Emaki surface (`CodeEditorPart`, `DocumentViewPart`, `RichEditorPart`, `PageCatalogView`, `PageReaderView`):
-- **Unified `LassoSurface` Adapter**: Each surface exports its visible `Vec<LassoTarget>` in viewport-local coordinates:
-  - **Text / Markdown / Rich surfaces**: Shaped word/run bounding boxes grouped by `blockId` (paragraph / Markdown block / code block) as `TargetKind::TextSpan`, plus embedded `Image`, `Video`, `DrawCanvas`, and `PdfPage`/`PdfBook` layout rects as `TargetKind::MediaElement`.
-  - **PDF / Scanned-Image surfaces**: Projected `WordBox`es and `ImageRegion`s via `NormRect::to_px`.
-- **Exact Polygon-Box Hit Test**: Matches a `HitBox` if (a) its center/corners lie inside the even-odd polygon, (b) any lasso vertex lies inside the `HitBox` (handles small lassos wholly inside a large image or paragraph), or (c) any polygon edge intersects a box edge. Degenerate polygons (`< 3` vertices) cancel cleanly.
-- **Block-Scoped Sentence Expansion**: Disjoint hits are grouped by `blockId` so multi-column/multi-paragraph selections never pull in unrelated text between blocks. Within each touched block, `[minFrom, maxTo)` expands via `expand_to_sentence` (`Emaki/PageView.lean`: Latin `. ! ? \n` + Japanese `。！？\n`; optional `LineOrStatement` mode for source code).
-- **Host-Agnostic Output (No Persistence in Lib)**: Emits `SelectionExtracted { text_ranges, expanded_text, media_elements, crop_box }` so the host app can save to notes, quote into chat, or feed back saved-region highlights (`Mark` / `PageHighlight`).
+### 3.4 Syntax Formatter Semantic Contract (unchanged)
+- JSON uses a strict parser plus pretty printer. Invalid input (such as `1 2`) is returned unchanged with a diagnostic.
+- Rust/TS normalisation is aware of strings, raw strings, template literals and comments.
+- Markdown normalisation is fence-aware and keeps 2-space hard breaks.
+- Applied through `EditorEngine` as one undoable transaction (`Cmd+Shift+F` / `:format`).
 
-## 4. Workspace & Composable Kit Architecture
+### 3.5 Media & Persistence (narrowed)
+- **Images**: gpui `img(...)` with a fallback card for a missing asset.
+- **Video (real playback and seek, with a poster fallback)**:
+  - **Core model** (`emaki-core::rich`, pure): `MediaPlayback { state: Unloaded|Loading|Ready|Playing|Paused|Ended|Unavailable(reason), position_slot: u64, rate: u32, last_slot: u64, position_ms, duration_ms }`.
+    `position_slot` is the authoritative position. `position_ms = floor(position_slot * 1000 / rate)` is
+    derived from it for display only, and is never converted back into a slot.
+    Its transitions are `play`, `pause`, `seek(ms)` (mapped to a slot and clamped to `0..=last_slot`, see below), `presented(slot)`
+    (sets `position_slot`), `stream_ended` (sets `Ended` and keeps the last presented slot), `loaded(duration, rate)`
+    (computes `last_slot`) and `failed(reason)`.
+    All of these are unit-tested; none has a Lean model.
+  - **Playback provider** (`emaki-gpui::kit::media`): the trait
+    `VideoFrameSource { fn probe(&self, src) -> Result<VideoInfo{w,h,rate,duration_ms}>; fn open(&self, src, start_slot: u64, out_size) -> Result<Box<dyn FrameStream>> }`
+    with `FrameStream::next_frame() -> Option<Result<RgbaFrame{w,h,bytes,slot,pts_ms}>>`. Hosts can supply their own.
+    **Contract**: positions are addressed by slot on the provider's constant grid (`rate` slots per second).
+    The first frame after `open(src, start_slot, ..)` has `slot == start_slot`, and each later frame
+    increments the slot by 1. `pts_ms = floor(slot * 1000 / rate)` is derived for display only.
+    Callers convert a millisecond target to a slot exactly once, at `seek(t)`.
+  - **Default provider `FfmpegFrameSource`**: uses `std::process::Command` only, so it needs no `unsafe`
+    and no FFI crate. `ffprobe` (JSON output, parsed by a small hand-written reader) gives `VideoInfo`.
+    The binaries are looked up on `PATH`, and a host can override the path.
+    - **Timing policy (constant output rate, because the rawvideo pipe carries no timestamps)**: output
+      rate `R = clamp(round(avg_frame_rate from ffprobe), 1, 30)`, or `R = 30` when ffprobe reports none.
+      **Resample first, then trim.** There is no input-side `-ss`: an input seek drops the source frame
+      that covers a target sitting inside a variable-rate gap. Decoding runs
+      `ffmpeg -nostdin -i <src> -map 0:v:0 -an -vf "fps=<R>,trim=start_frame=<k>,setpts=PTS-STARTPTS,scale=<w>:<h>" -fps_mode cfr -f rawvideo -pix_fmt rgba pipe:1`.
+      Only the first video stream (`0:v:0`) is decoded, and every probe value refers to that same stream.
+      The `fps` filter first maps the whole source onto the constant grid of slots `n·1000/R` ms. Each
+      slot shows the latest source frame whose pts is at or before the slot time, so frames are duplicated
+      across gaps and dropped when they come too densely. Only then does `trim` discard the slots before `k`.
+      Slot `k` therefore shows exactly what continuous playback shows at that slot.
+    - **Slot range (an estimate, then corrected)**: `duration_ms` is the duration of the selected video
+      stream (`ffprobe -select_streams v:0 -show_entries stream=duration`). The container `format=duration`
+      is used only when the stream has no duration, so an audio tail does not count. Then
+      `last_slot = max(0, ceil(duration_ms * R / 1000) - 1)`, so a 1 s clip at `R = 10` gives 9. This is
+      treated as an **estimate**, flagged `last_slot_exact = false`, until a decode actually observes the
+      end of the stream (below). After that it becomes exact.
+    - **Seek origin = presented grid slot**: for a target `t`, `k = min(floor(t * R / 1000), last_slot)`
+      and `origin_ms = floor(k * 1000 / R)`. That is the start of the slot that contains `t`, which also
+      covers targets between slots, and it is the slot whose pixels arrive first. A seek to (or past) the
+      duration selects `last_slot`. The core `seek(t)` sets `position_slot = k`, not `t`, so the scrubber
+      shows the slot actually presented.
+    - **Immediate EOF at the requested slot** (clean exit with status 0 and zero frames, for `k > 0`): the
+      estimate overshot by some unknown number of slots. The provider runs **final-frame recovery**, a
+      sequential decode of the same command without `trim` (`fps=<R>` from slot 0). It keeps only the most
+      recent complete `w*h*4` frame and its slot index `s`, discarding the rest, until EOF. It then presents
+      that frame as slot `s`, sets `last_slot = s` with `last_slot_exact = true`, and enters `Ended` with
+      `position_slot = s`. Recovery costs one full decode, and the exact `last_slot` is cached for the
+      session so it runs at most once per source. During recovery the state is `Loading` and the
+      previous frame or poster stays visible.
+    - **Error and empty cases are kept separate**: a non-zero ffmpeg exit (decode failure) or a truncated
+      final chunk goes to the existing `Unavailable(reason)` path, which keeps the poster and disables the
+      controls. If recovery finds no video frame at all, the result is `Unavailable("no video frames")`
+      with the poster.
+    - Any normal decode that reaches EOF after presenting slot `s` also sets `last_slot = s` and marks it exact.
+    - **End state**: when the stream ends after the frame at slot `s` was presented (whether through
+      playback or a seek to the end), the state becomes `Ended` with `position_slot = s`. That frame stays
+      on screen. `play` from `Ended` restarts at slot 0.
+    - **Derived timestamps**: frames are read as fixed `w*h*4` chunks and counted from `i = 0`. Each frame
+      gets `pts_ms = floor((k + i) * 1000 / R)`, so `i = 0` gives `pts_ms == origin_ms`.
+      `timing_resolution_ms = ceil(1000 / R)`. The first frame after any seek reports its own slot time and
+      shows the source frame visible at that slot. A short read at EOF ends the stream.
+    - **Seek** kills the child process and reopens it with the new `k`. **Pause** stops presenting, keeps
+      the last frame and kills the child. Each presented frame carries its slot index (`k + i`), and
+      `position_slot` is set from that index. **Resume** reopens at `k = position_slot`, the exact slot of
+      the frame on screen. It is never reconstructed from milliseconds. (At `R = 3`, slot 1 shows as
+      333 ms, and reconstructing from 333 ms would give slot 0.) Resuming re-presents the paused frame as
+      `i = 0`, so playback does not rewind or skip.
+    - **Cost (accepted trade-off)**: without an input seek, ffmpeg decodes from the start of the file up to
+      slot `k`, so seek latency grows with the target position. The fallback states still apply while it
+      decodes: the previous frame or the poster stays visible and the state is `Loading`. A faster
+      keyframe pre-roll is not designed here, because a correct pre-roll needs the pts of the covering
+      source frame, which a variable-rate gap makes unbounded.
+  - **Data flow**: RichEditorPart Play, Pause and scrubber controls go to the core `MediaPlayback`
+    transition and then to the provider. A gpui background task (`cx.background_spawn`) reads frames and
+    hands each one back through `entity.update`. The frame is wrapped as `Arc<gpui::RenderImage>`
+    (`RenderImage::new(vec![image::Frame::new(rgba_buffer)])`) and painted with `img(ImageSource::Render(..))`.
+    **Presentation clock**: on play, resume or seek the part records a monotonic `Instant` `t0` and the
+    stream origin `origin_ms`. A decoded frame is shown when `now - t0 >= pts_ms - origin_ms`. A frame
+    that is more than one `timing_resolution_ms` late is dropped unless it is the newest one available.
+    `MediaPlayback.position_slot` is set to the shown frame's slot index (never derived from wall-clock
+    time), so the scrubber and the displayed image always agree. When the stream ends, the End-state
+    rule above applies.
+  - **Fallback**: the poster (or a placeholder card) is shown in `Unloaded`/`Loading`/`Unavailable`. A
+    missing `ffmpeg`/`ffprobe`, a probe failure or a decode error gives
+    `Unavailable(reason)`: the poster stays, a reason label is shown, and the controls are disabled.
+    Nothing panics.
+  - **Dependency**: `RenderImage::new` takes `image::Frame`, and gpui-pre does not re-export `image`. Add
+    `image = { version = "=0.25.10", default-features = false }` to root `[workspace.dependencies]`.
+    That is the version already resolved in `Cargo.lock` through gpui-pre, so nothing new is built.
+    Audio is out of scope (video frames only). The default provider needs `ffmpeg` at runtime, recorded
+    as a non-blocking confirmation in `design-docs/user-qa/gpui-port-qa.md` Q1.
+  - **Tests**: argument construction, choice of `R`, the slot and `pts_ms` derivation (`k = min(floor(t*R/1000), last_slot)`, `pts_ms = floor((k+i)*1000/R)`, including between-slot targets),
+    `last_slot` computation, **resume from slot 1 at `R = 3` reopens at slot 1** (and never slot 0), the
+    choosing the video-stream duration over the container duration, the decision tree for clean-EOF recovery,
+    decode errors and no-frame sources (using a fake `FrameStream`), keeping the last frame during recovery,
+    the End state and play-from-Ended,
+    frame-size arithmetic, ffprobe parsing, presentation-clock decisions (with an injected clock) and state
+    transitions are all unit-tested without a display or ffmpeg.
+    A provider integration test runs only when `EMAKI_FFMPEG_TESTS=1` is set; without it the test prints
+    a diagnostic and passes. Fixtures are generated into a temporary directory with ffmpeg from lavfi, so no media is committed:
+    (i) **VFR**: a temp file made from `testsrc=size=2x2:rate=10:duration=1` with `select` keeping source
+    frames 0, 1 and 9 (pts 0, 100 and 900 ms), written with `-fps_mode passthrough -c:v ffv1` to `.mkv`.
+    It is opened through the provider with `R` forced to 10 (a host override of the rate cap). Assert 10 frames with `pts_ms` 0, 100, …, 900, where frames 2–8
+    duplicate the source frame at 100 ms (pixel-equal) and frame 9 differs.
+    (ii) **Seek into the VFR gap**: on the same VFR fixture with `R = 10`, `seek(500)` (→ `open(.., start_slot = 5)`).
+    Assert the first frame has `pts_ms == 500` and its pixels equal continuous-playback frame 5 from test
+    (i), which is the 100 ms source frame and not the 900 ms frame. Subsequent frames have `pts_ms` 600,
+    700, 800 and 900, and the frame at 900 equals the 900 ms source frame. A between-slot target of
+    `seek(550)` maps to slot 5 (`origin_ms == 500`) with the same pixels. The same assertions are run through
+    the paused-seek path (seek while `Paused`, then read one frame) and the playing-seek path.
+    (iii) **Nonzero seek, CFR**: `seek(500)` (slot 5) on a temp CFR `testsrc` file (rate 10, 1 s, ffv1). Assert the first frame has
+    `pts_ms == 500` and its pixels equal a reference decode from continuous playback (`fps=10`, no trim) frame 5; the next
+    frame has `pts_ms == 600`.
+    (iv) **Seek to the end**: on the 1 s VFR fixture (and the CFR fixture) with `R = 10`, `seek(1000)`.
+    Assert slot 9 is selected (or reached through final-frame recovery if probing overshoots), one
+    frame is presented with `pts_ms == 900` and pixels equal to continuous frame 9, and the state is then
+    `Ended` with `position_slot == 9` and that frame still shown.
+    (v) **Exact resume**: on a temp CFR fixture at rate 3 (2 s) with `R = 3`, play until slot 1 is
+    presented, pause, then resume. Assert the first frame after resume is slot 1 (`pts_ms == 333`, pixels
+    equal continuous frame 1) and the next is slot 2.
+    (vi) **Audio tail longer than the video**: a temp `.mkv` made from `testsrc=size=16x16:rate=10:duration=1`
+    (`-c:v ffv1`) plus `sine=frequency=440:duration=2.2` (`-c:a pcm_s16le`), so the container duration
+    is about 2.2 s and the video lasts 1.0 s. With `R = 10`:
+    (a) `seek(2200)` presents video slot 9 (pixels equal continuous frame 9), the state is `Ended` with
+    `position_slot == 9`, and `last_slot == 9` is exact.
+    (b) An injected probe that reports only the container duration (estimate slot 21, which is more than
+    two slots past the real end) still reaches slot 9 through final-frame recovery, with the same assertions.
+    (c) A second `seek(2200)` uses the cached exact `last_slot` and needs no recovery decode.
+    Observable playback and seek are evidenced by a manual demo
+    run on macOS after `mise run build`, with a local sample passed to the demo (`--video <path>`; no media is committed).
+- **Persistence**: `emaki-doc-v1` JSON envelope written and read by a hand-written zero-dependency codec
+  in `emaki-core::rich` (split into a `rich/persist.rs` submodule). It carries format metadata, spans,
+  block layouts, media refs, custom element payloads, and `CanvasDoc`. Round-trip tests only; there is no Lean model.
+
+### 3.6 Shared Freehand Lasso (unchanged contract; adapter concretised)
+- **`emaki-core::lasso`** ports `Lasso.lean`: `HitBox`, `LassoTarget { kind: TextSpan{block_id, from, to} | MediaElement{id} }`,
+  `is_valid_polygon` (`< 3` vertices ⇒ no hits), `overlaps(poly, box)` (box corner/centre in the even-odd
+  polygon, ∨ polygon vertex in box, ∨ edge crossing), `filter_hits`, `extract_media_ids`, block-grouped
+  `expand_block_hit` through a Rust port of `PageView.expandToSentence` (Latin `. ! ? \n`, Japanese `。！？\n`),
+  and a `select(poly, targets, block_text) -> SelectionExtracted { text_ranges, expanded_text, media_elements, crop_box }`.
+- **`emaki-gpui::kit::LassoSurface` trait** (the only attachment contract):
+  `fn lasso_frame(&self, cx) -> Option<LassoFrame>`, where `LassoFrame { revision: u64, targets: Vec<LassoTarget> }`
+  holds clipped, surface-local integer px (§3.7.1). It returns `None` while the published geometry is
+  invalid, meaning a relayout is pending. The trait also has
+  `fn block_text(&self, block_id, revision, cx) -> Option<String>`, which returns `None` unless `revision`
+  is the surface's currently valid revision. Geometry and text therefore always come from the same
+  document state. `DocumentViewPart`, `CodeEditorPart` and
+  `RichEditorPart` implement it from their layout snapshot (§3.7). PDF and carousel views can implement it
+  later without changing `LassoOverlay`.
+- **`LassoOverlay`** is a generic overlay entity. It owns the stroke (`PathBuilder::stroke`), shows a live
+  hit preview, and emits `LassoEvent::SelectionExtracted`. The kit persists nothing.
+
+### 3.7 Self-Implemented GPUI Architecture (new)
+Every part is built directly on `gpui-pre 0.3.14` primitives (`Element`, `Render`, `EntityInputHandler`,
+`Window::text_system`, `PathBuilder`, `img`, `uniform_list`-style virtualised painting through `Heightmap`).
+
+| Part (public, `emaki_gpui::kit::*`) | Core state | GPUI responsibilities | Primary references (approach only, no bulk copying) |
+| --- | --- | --- | --- |
+| `TextElement` (internal, shared) | `EditorEngine` / read-only `Document` | Shapes visible lines (`TextSystem::shape_line` with highlight runs), paints selection, cursor and decorations, and records the `LayoutSnapshot` (§3.7.1) during prepaint for hit-testing, lasso and IME bounds | `gpui-pre/examples/input.rs`, `text_layout.rs`, `text_wrapper.rs`; Zed `crates/editor/src/element.rs` (layout/paint split); `gpui-base/src/input/editor/display_map` (wrap mapping) |
+| `kit::input` (internal) | — | `EntityInputHandler` impl: UTF-16 ↔ UTF-8, marked (IME) text, `bounds_for_range` from the `LayoutSnapshot`, key → core command mapping | `gpui-pre/examples/input.rs`; Zed `crates/editor` `EntityInputHandler` |
+| `CodeEditorPart` | `EditorEngine` + `VimController` + `HopSession` | `TextElement` + gutter + Vim cursor shape + Hop label overlay + format command; emits `CodeEditorEvent::{Changed, Saved?}` | Zed editor gutter/cursor approach; `gpui-base/src/input/editor/mod.rs` |
+| `DocumentViewPart` | read-only `EditorEngine` (`readonly_rejects_user_edit`) or `RichStore`, and for streams `StreamState` | selection, copy, search highlight, Vim/Hop navigation, append without losing scroll anchor, image/video/canvas/custom blocks | same as above |
+| `RichEditorPart` | `RichStore` | block layout of spans and `U+FFFC` elements, inline toolbar (own `kit::widgets::button`), cross-block selection/delete + undo, Image/Video/Canvas/Custom insertion | `gpui-component/src/text` (rich text layout approach) |
+| `DrawCanvasPart` | `CanvasDoc` | tools (Pen/Rect/Ellipse/Line/Arrow/Select), dot grid, pan/zoom, live preview, 1-gesture-1-undo (migrated from the current `draw_canvas.rs`) | `gpui-pre/examples/painting.rs` |
+| `LassoOverlay` | `lasso` | §3.6 | `gpui-pre/examples/painting.rs` |
+| `StreamComposer` | `StreamState` | composes `DocumentViewPart` (history, ID-addressed streaming append) and a `CodeEditorPart`/`RichEditorPart` composer; emits `Submitted { text }`; the host feeds `append_stream(id, chunk)` / `finish_stream(id)`; no networking | — |
+| `kit::widgets` (internal) | — | small button, toolbar row and scrollbar built on `div()`, which replace `gpui_component::{Button, Root}` | `gpui-component/src/button` (styling idea only) |
+| `CustomElementRenderer` (public trait) | element payload in `RichStore` | host registers a `kind → fn(&payload, window, cx) -> AnyElement` | — |
+
+#### 3.7.1 `LayoutSnapshot` Contract (lasso, hit-testing, IME geometry)
+- **Ownership and revision**: `TextElement` rebuilds the snapshot in every prepaint and stores it on the
+  part entity. `LayoutSnapshot { revision: u64, doc_version: u64, scroll_y: i32, viewport: IRect, text_origin_x: i32, rows: Vec<VisualRow> }`.
+  `revision` increases whenever any input to the painted geometry changes: doc version, scroll offset,
+  viewport size, wrap width, font metrics, the fold set, or the IME marked range.
+- **Visual rows, not logical lines**: `VisualRow { line, wrap_index, byte_range, rect: IRect, runs: Vec<GeomRun> }`.
+  A logical line that wraps into N rows produces N `VisualRow`s, each holding the UTF-8 `byte_range` of
+  its own row segment (on char boundaries). Lines hidden by a fold or a collapsed block produce no rows.
+- **Runs**: `GeomRun { byte_range, rect: IRect }`. Each run is one word, or one maximal whitespace-free
+  run, bounded by Unicode whitespace and by highlight-run boundaries. Its x-extent comes from the shaped
+  glyph positions (`ShapedLine::x_for_index`). Each tab is measured as its expanded width, and its bytes
+  belong to no word run.
+- **Coordinates and clipping**: all rects are integer px, local to the surface and the viewport. The
+  gutter width is already subtracted through `text_origin_x`, so gutter pixels never belong to a run.
+  `scroll_y` is already applied. Rows and runs are **clipped to the text viewport rect**: a run that is
+  fully outside is dropped; a run that is partly outside keeps its full `byte_range` but its `rect` is
+  intersected with the viewport. Hidden text is therefore never selectable by its geometry.
+- **IME**: while a marked (composing) range exists, the rows are laid out over the displayed text,
+  composition included. Runs that overlap the marked range are flagged `composing` and excluded from
+  `lasso_frame` targets. Any IME change invalidates the snapshot as described below.
+- **Freshness and invalidation between prepaints**:
+  - The snapshot records `LayoutInputs { doc_version, scroll_y, viewport, wrap_width, fold_version, font_key, ime_marked_range }`.
+    These are the values it was built from.
+  - Every part mutation that changes a layout input clears `snapshot_valid` **synchronously, inside the
+    same input handler**, before it returns, and then calls `cx.notify()`. Such mutations are an edit, IME
+    update or commit, scroll, resize, fold toggle or font change.
+  - The next prepaint rebuilds the snapshot, sets `snapshot_valid = true` and assigns a new `revision`.
+  - `lasso_frame` returns `None` unless `snapshot_valid` holds **and** the snapshot's `LayoutInputs`
+    equal the part's live inputs. The second check is a backstop against any missed invalidation site.
+  - `block_text(block_id, revision)` reads the live document only when `revision` is the current valid
+    revision, which implies `doc_version` matches. Otherwise it returns `None`.
+- **Overlay extraction protocol** (unchanged for host surfaces; PDF and carousel views implement the same
+  validity rule with their own revision and inputs):
+  1. At stroke start, the overlay records `start_revision` from `lasso_frame` (or `None`). The stroke
+     polygon is kept in surface-local px.
+  2. On mouse-up, the overlay calls `lasso_frame`.
+     - If it is `None`, the overlay enters `PendingExtraction`. It keeps the polygon, emits nothing, and
+       observes the surface entity (`cx.observe`). On each notification it retries once a valid frame is
+       published. If no valid frame arrives within 2 published frames, or a new stroke starts, it emits
+       `LassoEvent::Cancelled(StaleLayout)`.
+     - If a frame is available, the overlay hit-tests the polygon against **that frame's** targets. This
+       holds whether or not the revision equals `start_revision`, so stale targets are never used.
+  3. For each touched block it calls `block_text(block_id, frame.revision)`. Any `None` (the layout
+     changed in the meantime) restarts step 2 under the same pending and cancel rule.
+  4. Only when all reads succeed for one revision does it run `select(..)` and emit `SelectionExtracted`.
+- **Projection**: `snapshot_to_targets(&LayoutSnapshot, block_of(line)) -> Vec<LassoTarget>` is a pure
+  function. Each non-composing `GeomRun` becomes `TextSpan { block_id, from, to }` with block-relative
+  byte offsets plus its clipped `HitBox`. Embedded element rects become `MediaElement { id }`.
+- **Spike (b) assertions** (unit tests under `mise run verify`, no display, with hand-built snapshots
+  that use fixed advance widths): (1) a long multi-byte line (CJK + emoji) containing a tab and drawn
+  with a gutter wraps into 2 rows; a lasso around a word on row 2 returns exactly that word's UTF-8 range;
+  (2) with row 1 scrolled partly above the viewport, a lasso over the clipped area returns only runs that
+  are visible; (3) a lasso over the gutter returns nothing; (4) when a replacement snapshot has already
+  been published by stroke end, the hit test runs against the new frame and stale targets are not
+  emitted; (5) composing runs are excluded; (6) **edit, then mouse-up before the next prepaint**: insert
+  multi-byte text before the target, then release. `lasso_frame` is `None`, nothing is emitted, and the
+  overlay is `PendingExtraction`. After the rebuilt snapshot is published, extraction yields byte offsets
+  that match the edited text. If no valid frame arrives within 2 frames, the result is
+  `Cancelled(StaleLayout)`. (7) `block_text` called with an old revision returns `None`, and same-revision
+  extraction succeeds. (8) A snapshot whose `LayoutInputs` differ from the live inputs is rejected even
+  if `snapshot_valid` was not cleared (backstop). These freshness rules are tested on a pure
+  `SurfaceState` model (snapshot, live inputs, validity) and the overlay state machine, with no display.
+
+**Public API shape**: each part is an `Entity<XPart>` built with `XPart::new(config, window, cx)`. It
+implements `Render + Focusable + EventEmitter<XEvent>` and exposes its core state through `read_state`/`update_state` closures.
+`lib.rs` re-exports `kit::*` so external crates can compose the parts. The demo binary (`main.rs` + `app.rs`)
+uses *only* these public exports and puts two independent `CodeEditorPart` instances in one window
+(TASK-003 spike (d), native half).
+
+**Display tests**: GPUI part tests must not need a display. Logic that can be tested (UTF-16 mapping,
+key → command mapping, `LayoutSnapshot` → `LassoTarget` projection, hit-testing) lives in pure functions
+and is unit-tested. Interactive behaviour is checked through the demo (`mise run build`, then a manual run).
+
+### 3.8 Lean-to-Rust Differential Oracle (TASK-003b)
+- **Executable**: extend the existing `lean_exe oracle` (`proofs/lakefile.toml`, root `Main`). It is built by
+  `mise run formal:verify` and `formal:build` (`lake build Emaki oracle`) at `proofs/.lake/build/bin/oracle`.
+  The existing terminal subcommands stay unchanged, because `test/term/oracle.test.ts` depends on them.
+- **Protocol**: one subcommand per module family. They follow the existing `runLines` convention, which
+  reads one case per stdin line as space-separated naturals/integers (text encoded as Unicode scalar values)
+  and prints one result line per case. New subcommands: `doc`, `history`, `heightmap`, `decor`, `diff`,
+  `vim`, `hop`, `format`, `rich`, `canvas`, `stream`, `lasso`. The exact line grammar of each is fixed in
+  the implementation plan, and each is documented in a comment next to its Lean handler.
+- **Rust test** (`crates/emaki-core/tests/lean_oracle.rs`, still zero dependencies): it finds the binary
+  relative to `CARGO_MANIFEST_DIR` (`../../proofs/.lake/build/bin/oracle`).
+  - **Binary present**: it generates cases with a fixed-seed xorshift generator (deterministic and
+    reproducible; the seed is reported on failure), adds hand-picked fixtures (emoji, CJK, `U+FFFC`,
+    empty doc, boundary positions), sends them in one batch per subcommand, and checks the output for an
+    exact match. Each family test then prints one affirmative line to stdout:
+    `lean_oracle: COMPARED family=<name> cases=<n> mismatches=0`. Each family has a minimum case count
+    (at least 200 generated cases plus its fixtures), and the test fails if fewer cases are compared.
+  - **Binary absent, ordinary run** (`mise run verify` / `test`): each test prints
+    `lean_oracle: SKIPPED family=<name> — proofs/.lake/build/bin/oracle not found; run 'mise run formal:verify'`
+    to stderr and returns successfully, so the inner loop never needs Lean. Under the default nextest
+    profile this line is hidden (`success-output = "never"`). It is a diagnostic only and **never counts as V3 evidence**.
+  - **Required-oracle mode**: when the environment variable `EMAKI_REQUIRE_ORACLE=1` is set, an absent
+    or non-executable binary makes every oracle test **fail**. A subcommand that exits non-zero or
+    returns the wrong number of result lines also fails (in both modes).
+- **V3 evidence command** (an exact sequence; no changes to `mise.toml` or nextest config are needed):
+  `mise run formal:verify && EMAKI_REQUIRE_ORACLE=1 mise run test-verbose`. `test-verbose` runs
+  `cargo nextest run --workspace --no-capture`, so the `COMPARED` lines show up in the log. V3 passes
+  only if that command exits 0 **and** the log contains one `lean_oracle: COMPARED family=<f> … mismatches=0`
+  line for every family in {doc, history, heightmap, decor, diff, vim, hop, format, rich, canvas, stream, lasso},
+  **and** it contains no `SKIPPED` line. An absent binary cannot satisfy V3: required mode turns it into a test failure.
+
+### 3.9 Stream and Protocol (TASK-006)
+- **`stream`** ports `Chat.lean` one-to-one under domain-neutral names: `StreamState { entries, composer, next_id, … }`,
+  `edit_composer`, `submit_composer`, `start_stream`, `append_stream_by_id`, `finish_stream_by_id`, `navigate_history`.
+  The invariants (unique IDs; appends touch only their target entry and never the composer or finalized
+  entries) are proved in Lean and oracle-compared. No new Lean model is needed.
+- **`protocol`**: `FrontendCommand` (a closed enum over the editor/rich/canvas/stream/lasso operations the parts
+  use), `BackendEngine::dispatch(&mut self, FrontendCommand) -> StatePatch`, `snapshot() -> RenderFrame`,
+  and a line-oriented text wire codec (`encode`/`decode`, zero dependencies). Lean proves `wire_eq_direct`
+  for any codec with `decode ∘ encode = some`. Rust provides that premise as a round-trip property test
+  over generated commands, and adds a test that `run_via_wire == run_direct`. This is tested, not proved, for the concrete codec.
+
+### 3.10 `gpui-component` Disposition (new)
+- **Decision: remove `gpui-component` from the workspace entirely.** No piece is kept.
+- Usage today is `Button`/`ButtonVariants`/`Sizable` (replaced by `kit::widgets`), `Root` + `gpui_component::init`
+  (replaced by plain `Application` + `open_window`; the theme comes from `emaki-core::palette`), and
+  `input::{Editor, EditorState, Position}` (replaced by `TextElement`/`CodeEditorPart`).
+- Per-piece review: the code editor is self-implemented by policy. The highlighter goes with Tree-sitter
+  (§3.2). Button, Root and theme are trivial on `div()`. Scrollbar is a small custom element. **No piece
+  meets the "self-implementation brings no benefit" bar**, so there is no justification to record for keeping one.
+- **Rollout**: remove the root `[workspace.dependencies]` entry and the `emaki-gpui` dependency in the
+  same wave in which the last `gpui_component::` use disappears, so the build stays green at every commit.
+  `gpui`/`gpui_platform` pins (`=0.3.14`, `default-features = false`) stay as they are.
+
+### 3.11 File-Size Rule
+- Split `highlight.rs` (979 lines) into `highlight/{mod.rs, <lexer modules>}` and `vim.rs` (868 lines) into
+  `vim/{mod.rs, motions.rs, …}` **before** any feature edits to them. Public paths (`emaki_core::highlight::*`,
+  `emaki_core::vim::*`) do not change. New modules split by feature as soon as they near 1000 lines.
+
+## 4. Workspace & Composable Kit Layout (Revision 2)
 
 ```
-emaki (Cargo Workspace)
-├── proofs/                    # Lean 4 source of truth (zero sorry/admit/axiom)
-├── crates/emaki-core/         # Pure std, ZERO deps, native + wasm32 backend
-│   ├── doc, history, heightmap, palette, decor, highlight, diff, vim, hop, format
-│   ├── rich                   # Flexible rich/structured document + Image/Video/Canvas/Custom elements
-│   ├── canvas                 # Nodetto-style vector drawing canvas model
-│   ├── stream                 # Append-only streaming document feed (ID-addressed chunks + composer)
-│   └── protocol               # FrontendCommand, RenderFrame, StatePatch, lossless wire codec
-├── crates/emaki-wasm/         # Thin wasm32 bridge for browser HTML Canvas frontend
-└── crates/emaki-gpui/         # Reusable GPUI Editor & Document View Kit + thin demo bin
-    ├── kit::DocumentViewPart  # Flexible read-only viewer (Code/MD/Rich/Image/Video/Canvas/Custom + Vim/Hop)
-    ├── kit::CodeEditorPart    # GPUI Kit code editor + per-language syntax + format + Vim/Hop
-    ├── kit::RichEditorPart    # Rich document editor + Image/Video/Canvas/Custom element embedding
-    ├── kit::DrawCanvasPart    # Embeddable Nodetto-style vector drawing canvas
-    ├── kit::CarouselStripView # Niri-style horizontal sliding carousel strip for Text/MD/Rich/PDF/Canvas panes (see design-carousel-strip.md)
-    └── kit::StreamComposer    # Optional composition helper (DocumentViewPart + EditorPart for Chat/Log UIs)
+emaki (Cargo workspace)
+├── proofs/                          # Lean 4 source of truth; Main.lean = oracle (terminal + new editor subcommands)
+├── crates/emaki-core/               # std only, zero deps
+│   ├── src/{doc,history,heightmap,palette,decor,diff,editor,hop,format,canvas}.rs
+│   ├── src/highlight/  src/vim/     # split per §3.11
+│   ├── src/rich.rs (+ rich/persist.rs)
+│   ├── src/{lasso,stream,protocol}.rs   # new
+│   ├── src/term.rs                  # out of scope, untouched
+│   └── tests/lean_oracle.rs         # new (V3)
+└── crates/emaki-gpui/               # deps: emaki-core, gpui, gpui_platform, image (=0.25.10, for RenderImage frames)
+    ├── src/lib.rs                   # pub mod kit; re-exports
+    ├── src/kit/{mod,text_element,input,widgets,media,document_view,code_editor,rich_editor,draw_canvas,lasso_overlay,stream_composer}.rs
+    ├── src/{main,app}.rs            # demo composing the kit parts only
+    └── src/{color,term_view}.rs     # existing; term_view out of scope
 ```
+`crates/emaki-wasm` is **not created** (deferred).
 
 ## 5. Boundary & Compatibility Guarantees
-- TypeScript core (`src/`, `package.json`) remains completely untouched and independent of Rust/GPUI.
-- `test/boundary.test.ts` continues to enforce core independence while allowing `Cargo.toml`, `Cargo.lock`, `crates/`, and ignoring `target/` and `.mise/`.
+- TypeScript (`src/`, `test/`, `examples/`) is untouched. `test/boundary.test.ts` already allows `Cargo.toml`, `crates/` and `target/`.
+- Existing oracle subcommands keep byte-identical behaviour.
+- `THIRD_PARTY_NOTICES.md` gains an entry for any function adapted from gpui-pre examples (Apache-2.0),
+  gpui-component/gpui-base (Apache-2.0) or Zed (crate-specific GPL-3.0/Apache-2.0; **GPL code must not be
+  adapted**, only studied). Module docs cite the referenced file whenever an approach is followed.
 
-## 6. Future Design Candidates (Just Idea / Non-Committed)
-- **Vello 2D Vector Backend for `DrawCanvasPart`**:
-  - Keep `emaki-core::canvas` renderer-agnostic so future high-complexity vector scenes (SVG, gradients, blend modes, crisp AA) can optionally plug in Vello without changing the document model.
-  - **Candidate A (`vello_cpu` → `RenderImage` / `Window::paint_image`)**: Multi-threaded SIMD software rasterizer with no `wgpu` dependency; preserves minimal builds and can be shared with `wasm32`.
-  - **Candidate B (opt-in `vello-gpu` feature → `Window::paint_surface`)**: Zero-copy `wgpu`/Metal `IOSurface`/`CVPixelBuffer` compositing for very large Nodetto-scale canvases, gated behind a Cargo feature flag so default builds stay minimal.
+## 6. Verification Gates (this scope)
+- **V1 (Lean)**: `mise run formal:verify` exits 0 (builds `Emaki` + `oracle`; placeholder grep is clean).
+- **V3 (Oracle parity)**: `mise run formal:verify && EMAKI_REQUIRE_ORACLE=1 mise run test-verbose`
+  exits 0. Its complete log contains a `lean_oracle: COMPARED family=<f> cases=<n≥min> mismatches=0`
+  line for all 12 families and no `SKIPPED` line (§3.8). A plain `mise run verify` does not count as V3 evidence.
+- **V4 (Lint, test & build)**: `mise run verify` (fmt-check + `clippy --workspace --all-targets -D warnings`
+  + all nextest) and `mise run build` (links the `emaki-gpui` binary on macOS) both exit 0.
+- Inner loop: `mise run check`, `check-gpui`, `verify:fast`.
+- Deferred: the V2 wasm32 check. Not re-run: V5 (no TS changes).
+
+## 7. Design Corrections vs Revision 1
+1. Scope is native GPUI only. `emaki-wasm`, the wasm32 gate and the browser dispatch trace are deferred.
+2. §3.1: the "GPUI Kit `EditorState` owns code mode" exception is withdrawn. `emaki-core` owns all state.
+3. §3.2: Tree-sitter, `LanguageRegistry` and `gpui-component::highlighter` are dropped in favour of the Lean-backed `emaki-core::highlight`.
+4. TASK-003 spikes are re-targeted: (a) undo-preserving Format/Vim edits are now a property of `EditorEngine`;
+   (b) the lasso geometry adapter reads our own revisioned, viewport-clipped visual-row `LayoutSnapshot` (§3.7.1; the `LastLayout` `pub(super)` blocker no longer applies);
+   (c) rich cross-block selection, delete + undo, image load, and video play/pause/seek with poster fallback run in `RichEditorPart`;
+   (d) two independent part instances in the demo; the WASM trace is deferred.
+5. Video decoding uses a safe `std::process` ffmpeg provider behind a `VideoFrameSource` trait, not AVFoundation FFI (which would conflict with `unsafe_code = deny`). Playback and seek stay in scope (§3.5). The provider derives timestamps from a constant output rate (`fps=R`, then `trim=start_frame=k`, with no input seek; `pts = floor((k+i)·1000/R)`). Variable-rate input is resampled onto that grid before trimming, so a seek into a gap shows the covering source frame, and the scrubber shows the slot that is actually presented. Position is stored as a slot index, so resume is exact. Seeks clamp to `last_slot`, estimated from the video-stream duration and corrected by a one-time sequential final-frame recovery on clean immediate EOF, and the end state is `Ended` holding the last presented frame. Audio is not covered.
+6. `stream` is mapped explicitly to `Chat.lean`, and `protocol`'s concrete codec is tested rather than proved.
+7. The lasso overlap predicate is documented as Rust-only (Lean's `filterHits` is generic over it).
+8. `gpui-component` is removed (§3.10).
+9. Highlighting is visible-first, with offscreen checkpoint propagation and refresh after catch-up (§3.2).
+10. V3 evidence is affirmative: `COMPARED` lines under required-oracle mode (`EMAKI_REQUIRE_ORACLE=1 mise run test-verbose`). An absent-binary skip is diagnostic only (§3.8).
+11. `LayoutSnapshot` is defined as revisioned, viewport-clipped visual rows and word/run rects with UTF-8 ranges (§3.7.1).
+12. Lasso freshness: layout-input mutations invalidate the snapshot synchronously. `lasso_frame` returns `None` until a matching snapshot is republished, and `block_text` is revision-gated. Release before prepaint defers extraction, or cancels it after 2 frames (§3.7.1).
+
+## 8. Future Design Candidates (non-committed)
+- Vello backend for `DrawCanvasPart` (`vello_cpu` → `paint_image`, or an opt-in GPU surface feature). Keep `emaki-core::canvas` renderer-agnostic.
+- Tree-sitter languages, behind an opt-in feature, if per-language needs ever exceed `emaki-core::highlight`.
+- `emaki-wasm` bridge over `protocol` once the native kit is stable.
+- An in-process native (AVFoundation) `VideoFrameSource`, plus audio playback.
