@@ -2,6 +2,7 @@
 
 - **Design Reference**: `design-docs/specs/design-pdf-viewer.md`
 - **Status**: Phase 0 Complete (Lean 4 `PageView.lean` + Design Spec + Plan Ready for Review)
+- **Executable plan set (2026-11-30)**: `impl-plans/active/pdfstrip-00-index.md` (plans `pdfstrip-01..15`; TASK-PDF-002 → 05, 003 → 03, 004 → 07, 005 → 08, 006 → 09, 007 → 12, 008 → 13, 009 → 06 + 14; demo and final gates → 15). The bare-cargo commands in V2/V3 below are superseded by the mise gates in design §16. WASM is deferred.
 - **Non-Goal**: No note saving/persistence inside the viewer crate; hosts own storage and interact via `PageHighlight` inputs and `SelectionExtracted` callbacks.
 
 ## Phase 0: Lean 4 Specification & Design (Completed)

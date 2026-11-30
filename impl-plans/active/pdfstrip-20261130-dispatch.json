@@ -1,0 +1,588 @@
+{
+  "taskId": "pdfstrip-20261130",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "feat/gpui-migration",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "7141e36bd0cd854af82f6fb40382925660846a00",
+  "designDocPaths": [
+    "design-docs/specs/design-pdf-viewer.md",
+    "design-docs/specs/design-carousel-strip.md",
+    "design-docs/user-qa/pdf-strip-qa.md"
+  ],
+  "overviewPlanPaths": [
+    "impl-plans/active/pdf-viewer-00-overview.md",
+    "impl-plans/active/carousel-strip-00-overview.md",
+    "impl-plans/active/pdfstrip-00-index.md"
+  ],
+  "acceptedPlanPaths": [
+    "impl-plans/active/pdf-viewer-00-overview.md",
+    "impl-plans/active/carousel-strip-00-overview.md",
+    "impl-plans/active/pdfstrip-00-index.md",
+    "impl-plans/active/pdfstrip-01-workspace-scaffold.md",
+    "impl-plans/active/pdfstrip-02-lean-strip-oracle.md",
+    "impl-plans/active/pdfstrip-03-page-core.md",
+    "impl-plans/active/pdfstrip-04-strip-core.md",
+    "impl-plans/active/pdfstrip-05-hayro-spike.md",
+    "impl-plans/active/pdfstrip-06-kit-hooks.md",
+    "impl-plans/active/pdfstrip-07-page-images.md",
+    "impl-plans/active/pdfstrip-08-pdf-hayro.md",
+    "impl-plans/active/pdfstrip-09-pdf-cache-overlay.md",
+    "impl-plans/active/pdfstrip-10-strip-helpers.md",
+    "impl-plans/active/pdfstrip-11-strip-view.md",
+    "impl-plans/active/pdfstrip-12-catalog-view.md",
+    "impl-plans/active/pdfstrip-13-reader-view.md",
+    "impl-plans/active/pdfstrip-14-pdf-embeds.md",
+    "impl-plans/active/pdfstrip-15-demo-integration.md"
+  ],
+  "evidenceRoot": "tmp/pdfstrip-20261130",
+  "gitPolicy": "No push. Workers make no commits, branches, worktrees or stashes (pdfstrip-00-index.md protocol item 5). One branch (feat/gpui-migration) and one working directory. Evidence is data only (.log/.txt/.json) under tmp/pdfstrip-20261130/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo.",
+  "waves": [
+    ["pdfstrip-01-workspace-scaffold", "pdfstrip-02-lean-strip-oracle"],
+    ["pdfstrip-03-page-core", "pdfstrip-04-strip-core", "pdfstrip-05-hayro-spike", "pdfstrip-06-kit-hooks"],
+    ["pdfstrip-07-page-images", "pdfstrip-08-pdf-hayro", "pdfstrip-09-pdf-cache-overlay", "pdfstrip-10-strip-helpers"],
+    ["pdfstrip-11-strip-view", "pdfstrip-12-catalog-view", "pdfstrip-13-reader-view"],
+    ["pdfstrip-14-pdf-embeds"],
+    ["pdfstrip-15-demo-integration"]
+  ],
+  "serialReconciliation": {
+    "postWaveGates": {
+      "1": ["mise run verify"],
+      "2": ["mise run verify"],
+      "3": ["mise run verify"],
+      "4": ["mise run verify"],
+      "5": ["mise run verify"]
+    },
+    "failureRouting": "A post-wave gate failure is routed to the plan that owns the failing file; sibling-owned diagnostics recorded under '## Needs reconciliation' in per-plan progress logs are fixed by the serial reconcile step before the next wave (pdfstrip-00-index.md items 2 and 7).",
+    "overviewTicks": "Plan pdfstrip-15 is the single writer of pdf-viewer-00-overview.md and carousel-strip-00-overview.md, ticking only evidenced criteria and marking WASM items deferred."
+  },
+  "reviewContext": {
+    "issueReference": "TASK-PDF-002..009 (impl-plans/active/pdf-viewer-00-overview.md) + TASK-STRIP-001..003 (impl-plans/active/carousel-strip-00-overview.md); local workflowInput opus-terra-design-and-implement-review-loop-session-999; plans accepted by step5-impl-plan-review comm-026136; no external issue",
+    "userProblem": "The native GPUI kit (HEAD 7141e36, gpui-port-01..15 accepted) has no PDF/scanned page-image viewer and no Niri-style horizontal carousel strip to host kit parts; the demo binary cannot show them.",
+    "requiredOutcomes": [
+      "mise run verify passes (fmt-check, workspace clippy -D warnings, all nextest tests) and mise run build links the demo on macOS.",
+      "mise run formal:verify passes; Lean oracle covers strip and pageview families with zero mismatches and no SKIPPED under EMAKI_REQUIRE_ORACLE=1.",
+      "emaki-page-core / emaki-page-images tests pass (NormRect projection 120px..4000px, lasso + sentence selection on 2-column and OCR fixtures, OCR sidecar version 1 round-trip).",
+      "emaki-pdf-hayro renders thumbnail and HiDPI LOD rasters with cancellation and extracts glyph and image boxes from generated English and Japanese fixtures.",
+      "emaki-pdf-gpui exports PageCatalogView, PageReaderView, PdfPageEmbed, PdfBookEmbed with a bounded LRU cache calling drop_image on eviction (bounded-residency test), and embeds work in DocumentViewPart/RichEditorPart with page specifier validation and fallback UI.",
+      "emaki-core::strip implements the full StripCommand reducer with exhaustive tests; emaki_gpui::kit exports CarouselStripView with virtualization tiers, spring camera, keyboard actions, gestures and Overview mode.",
+      "The demo binary hosts editor, document view, PDF reader/catalog and draw canvas panes on a CarouselStripView.",
+      "pdf-viewer-00-overview.md and carousel-strip-00-overview.md progress updated truthfully; WASM items deferred."
+    ],
+    "nonGoals": [
+      "emaki-wasm, any web frontend and the wasm32 check in V-STRIP-2.",
+      "Legacy TypeScript (src/, test/, examples/) and terminal emulation.",
+      "A serde feature on emaki-core::strip.",
+      "OCR execution, file watching, search UI, committed PDF binaries."
+    ],
+    "constraints": [
+      "Only mise tasks or mise x --; never bare cargo (AGENTS.md).",
+      "emaki-core and emaki-page-core stay zero third-party dependencies.",
+      "Third-party crates (hayro =0.9.0, hayro-interpret =0.9.0, serde, serde_json, image =0.25.10 png/jpeg/webp) only via root [workspace.dependencies] exact pins with dep.workspace = true; only plan 01 edits Cargo manifests; licenses in THIRD_PARTY_NOTICES.md.",
+      "Strict lints: clippy::all deny, unsafe_code deny; no blanket allows; every .rs file under 1000 lines.",
+      "Lean-first: strip and pageview behaviour follows proofs/Emaki/CarouselStrip.lean and PageView.lean; no sorry/admit/native_decide/custom axiom; Lean builds only in plans 02 and 15.",
+      "Existing kit APIs stay compatible; mise run verify green after every wave via serial reconciliation.",
+      "Fixtures small, generated or hand-authored; no copyrighted PDFs.",
+      "No push; commits local on feat/gpui-migration; workers make no git operations; SHA-256 drift protocol per pdfstrip-00-index.md."
+    ],
+    "designDecisionsAndRationale": [
+      {
+        "decision": "Four new crates (emaki-page-core, emaki-page-images, emaki-pdf-hayro, emaki-pdf-gpui) scaffolded once by plan 01 with all dependency edges and stub modules; later plans only fill owned files.",
+        "rationale": "Keeps manifests, lockfile and module registries single-owner so same-wave writePaths stay disjoint (pdfstrip-00-index.md, design-pdf-viewer.md §2/§7)."
+      },
+      {
+        "decision": "emaki-pdf-gpui depends on emaki-core, emaki-page-core, gpui and image only; PdfEmbedRenderer lives in emaki-gpui::kit::pdf_embed.",
+        "rationale": "No crate cycle; gpui-pre 0.3.14 does not re-export image, needed for image::Frame (PS5-F1 verified-fixed; crates/emaki-gpui/src/kit/media/view.rs:192)."
+      },
+      {
+        "decision": "Strip reducer modelled and proved in Lean (plan 02: step, step_wf, step_focused_visible) before the Rust port; strip and pageview oracle subcommands with a fixed line grammar.",
+        "rationale": "Lean-first rule (AGENTS.md); design-carousel-strip.md §4, design-pdf-viewer.md §14."
+      },
+      {
+        "decision": "step does not recenter for ToggleOverview/SetCameraX; the reducer always receives the Normal viewport width; Overview math lives in display-only f32 helpers.",
+        "rationale": "Fixes the Overview-exit 2666px bug; regression fixture C=600 (design-carousel-strip.md §6.5)."
+      },
+      {
+        "decision": "hayro 0.9 spike (plan 05) records S1-S6 confirmed/unresolved with fallbacks before backend, cache and catalog freeze.",
+        "rationale": "TASK-PDF-002; hayro has no cancellation API, so cancellation is per job (design-pdf-viewer.md §9)."
+      },
+      {
+        "decision": "Per-window PageBitmapCache with a pure CacheCore policy and AtlasEvictor drop_image delivery; deferred retries only on triggers (a)-(c).",
+        "rationale": "Bounded residency testable headless (design-pdf-viewer.md §10)."
+      },
+      {
+        "decision": "Additive kit hooks (CustomElementCtx, HostDocument, document_rev, render_element, HostEmbeds) without changing existing render/render_or_placeholder.",
+        "rationale": "Per-(host, rev, element_id, kind, payload) embed state identity with tombstones (design-pdf-viewer.md §12.2) while keeping accepted kit APIs compatible."
+      }
+    ],
+    "intentionalTradeoffs": [
+      "Per-plan verification is owner-scoped; workspace-wide verify is enforced at the serial post-wave gate, which may add repair round-trips.",
+      "Strip view helpers (spring, stack, tiers, overview geometry) are f32 and tested only, not proved.",
+      "Native gesture, transition and embed behaviour is recorded as observed/not observed; not a CI gate.",
+      "Spike fallbacks may change plan 08 internals without changing public contracts."
+    ],
+    "supportedEdgeCases": [
+      "UTF-8 byte ranges with CJK and emoji in selection and OCR word mapping.",
+      "NormRect from_unit validation before snapping; exhaustive 0..=10000 decimal round-trip.",
+      "Rotated PDF pages with CropBox; Japanese CID runs without ToUnicode contribute no text.",
+      "Wrapped sentence selection across lines without leaking into column 2.",
+      "Invalid embed specs (page=0, out-of-range, bad crop, empty fragment, duplicate keys) render a fallback card, never clamped.",
+      "Embed delete/undo revives the same entity; last-anchor delete with empty live set hides.",
+      "closePane focus repair, half-open visibility edges, Fixed width cycling to 1/3."
+    ],
+    "outOfScopeEdgeCases": [
+      "wasm32 build compatibility.",
+      "Mid-render cancellation inside hayro.",
+      "Raster pixel assertions for CJK runs.",
+      "OCR language detection and live sidecar reload."
+    ],
+    "sourcePaths": [
+      "AGENTS.md",
+      "design-docs/specs/design-pdf-viewer.md",
+      "design-docs/specs/design-carousel-strip.md",
+      "design-docs/user-qa/pdf-strip-qa.md",
+      "impl-plans/active/pdfstrip-00-index.md",
+      "proofs/Emaki/CarouselStrip.lean",
+      "proofs/Emaki/PageView.lean",
+      "proofs/Main.lean",
+      "Cargo.toml",
+      "crates/emaki-core",
+      "crates/emaki-gpui",
+      "mise.toml",
+      ".config/nextest.toml"
+    ]
+  },
+  "plans": [
+    {
+      "planId": "pdfstrip-01-workspace-scaffold",
+      "planPath": "impl-plans/active/pdfstrip-01-workspace-scaffold.md",
+      "dependsOn": [],
+      "writePaths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "THIRD_PARTY_NOTICES.md",
+        "crates/emaki-page-core/Cargo.toml",
+        "crates/emaki-page-core/src/lib.rs",
+        "crates/emaki-page-images/Cargo.toml",
+        "crates/emaki-page-images/src/lib.rs",
+        "crates/emaki-pdf-hayro/Cargo.toml",
+        "crates/emaki-pdf-hayro/src/lib.rs",
+        "crates/emaki-pdf-hayro/src/sample.rs",
+        "crates/emaki-pdf-gpui/Cargo.toml",
+        "crates/emaki-pdf-gpui/src/lib.rs",
+        "crates/emaki-pdf-gpui/src/cache.rs",
+        "crates/emaki-pdf-gpui/src/catalog_grid.rs",
+        "crates/emaki-pdf-gpui/src/catalog_view.rs",
+        "crates/emaki-pdf-gpui/src/embed.rs",
+        "crates/emaki-pdf-gpui/src/overlay.rs",
+        "crates/emaki-pdf-gpui/src/reader_view.rs",
+        "crates/emaki-gpui/Cargo.toml",
+        "crates/emaki-gpui/src/kit/mod.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/overview.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/spring.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/stack.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/tiers.rs",
+        "crates/emaki-gpui/src/kit/pdf_embed.rs",
+        "crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs",
+        "crates/emaki-gpui/src/kit/pdf_embed/markdown.rs",
+        "crates/emaki-gpui/src/kit/pdf_embed/renderer.rs",
+        "impl-plans/progress/pdfstrip-01-workspace-scaffold.md",
+        "tmp/pdfstrip-20261130/pdfstrip-01-workspace-scaffold"
+      ],
+      "sharedPaths": [],
+      "sharedPathNotes": [
+        {
+          "path": "crates/emaki-pdf-gpui/Cargo.toml",
+          "intendedEdit": "Deps emaki-core, emaki-page-core, gpui, image (all .workspace = true); no gpui_platform, emaki-gpui or hayro."
+        }
+      ],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-all exits 0 and Cargo.lock contains hayro 0.9.0.",
+        "mise run clippy exits 0 (stubs only).",
+        "rg -n 'hayro|serde' crates/emaki-core/Cargo.toml crates/emaki-page-core/Cargo.toml prints nothing.",
+        "mise run fmt-check exits 0.",
+        "Every writePaths path exists.",
+        "crates/emaki-pdf-gpui/Cargo.toml has image.workspace = true and no emaki-gpui|hayro."
+      ],
+      "verification": [
+        "mise run check-all",
+        "mise run clippy",
+        "mise run fmt-check",
+        "rg -n '^name = \"hayro\"' -A1 Cargo.lock",
+        "rg -n '^image' crates/emaki-pdf-gpui/Cargo.toml",
+        "! rg -n 'emaki-gpui|hayro' crates/emaki-pdf-gpui/Cargo.toml",
+        "! rg -n 'hayro|serde' crates/emaki-core/Cargo.toml crates/emaki-page-core/Cargo.toml"
+      ]
+    },
+    {
+      "planId": "pdfstrip-02-lean-strip-oracle",
+      "planPath": "impl-plans/active/pdfstrip-02-lean-strip-oracle.md",
+      "dependsOn": [],
+      "writePaths": [
+        "proofs/Emaki/CarouselStrip.lean",
+        "proofs/Main.lean",
+        "proofs/.lake/build",
+        "impl-plans/progress/pdfstrip-02-lean-strip-oracle.md",
+        "tmp/pdfstrip-20261130/pdfstrip-02-lean-strip-oracle"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [
+        "proofs/.lake/build"
+      ],
+      "acceptanceCriteria": [
+        "mise run formal:verify exits 0 with the oracle built and no placeholder.",
+        "pageview probe '0 0 10000 10000 120 160' prints '0 0 120 160'.",
+        "Overview-exit fixture yields C = 600 in the last dump with column 2 in the V list.",
+        "All 12 required theorem names exist in proofs/Emaki/CarouselStrip.lean."
+      ],
+      "verification": [
+        "mise run formal:verify",
+        "printf '0 0 10000 10000 120 160\\n' | proofs/.lake/build/bin/oracle pageview",
+        "rg -n 'theorem (closePane_wf|focusColumn_wf|focusPaneStep_wf|cycleWidthPreset_wf|toggleMaximize_wf|setCenterMode_wf|toggleOverview_wf|setCameraX_wf|openAdjacent_wf|recenter_wf|step_wf|step_focused_visible)' proofs/Emaki/CarouselStrip.lean"
+      ]
+    },
+    {
+      "planId": "pdfstrip-03-page-core",
+      "planPath": "impl-plans/active/pdfstrip-03-page-core.md",
+      "dependsOn": ["pdfstrip-01-workspace-scaffold"],
+      "writePaths": [
+        "crates/emaki-page-core/src/lib.rs",
+        "crates/emaki-page-core/src/coords.rs",
+        "crates/emaki-page-core/src/embed_spec.rs",
+        "crates/emaki-page-core/src/model.rs",
+        "crates/emaki-page-core/src/search.rs",
+        "crates/emaki-page-core/src/selection.rs",
+        "crates/emaki-page-core/tests/lean_oracle.rs",
+        "impl-plans/progress/pdfstrip-03-page-core.md",
+        "tmp/pdfstrip-20261130/pdfstrip-03-page-core"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-page-core exits 0.",
+        "mise x -- cargo nextest run -p emaki-page-core passes.",
+        "EMAKI_REQUIRE_ORACLE=1 run logs 'lean_oracle: COMPARED family=pageview' with mismatches=0 and no SKIPPED, using plan 02's binary (no formal:verify).",
+        "crates/emaki-page-core/Cargo.toml still depends only on emaki-core.",
+        "Every .rs file under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-page-core",
+        "mise x -- cargo nextest run -p emaki-page-core",
+        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-page-core --no-capture"
+      ]
+    },
+    {
+      "planId": "pdfstrip-04-strip-core",
+      "planPath": "impl-plans/active/pdfstrip-04-strip-core.md",
+      "dependsOn": ["pdfstrip-02-lean-strip-oracle"],
+      "writePaths": [
+        "crates/emaki-core/src/lib.rs",
+        "crates/emaki-core/src/strip.rs",
+        "crates/emaki-core/src/strip",
+        "crates/emaki-core/tests/lean_oracle.rs",
+        "crates/emaki-core/tests/lean_oracle/strip.rs",
+        "impl-plans/progress/pdfstrip-04-strip-core.md",
+        "tmp/pdfstrip-20261130/pdfstrip-04-strip-core"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run verify:fast exits 0.",
+        "EMAKI_REQUIRE_ORACLE=1 run logs 'lean_oracle: COMPARED family=strip cases=<n>=200+fixtures> mismatches=0', no SKIPPED, existing families still COMPARED (no formal:verify).",
+        "crates/emaki-core/Cargo.toml unchanged.",
+        "Every .rs file under 1000 lines."
+      ],
+      "verification": [
+        "mise run verify:fast",
+        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-core --no-capture",
+        "git diff --exit-code -- crates/emaki-core/Cargo.toml"
+      ]
+    },
+    {
+      "planId": "pdfstrip-05-hayro-spike",
+      "planPath": "impl-plans/active/pdfstrip-05-hayro-spike.md",
+      "dependsOn": ["pdfstrip-01-workspace-scaffold"],
+      "writePaths": [
+        "crates/emaki-pdf-hayro/src/sample.rs",
+        "crates/emaki-pdf-hayro/tests/spike.rs",
+        "crates/emaki-pdf-gpui/src/catalog_grid.rs",
+        "crates/emaki-pdf-gpui/tests/spike_residency.rs",
+        "impl-plans/progress/pdfstrip-05-hayro-spike.md",
+        "tmp/pdfstrip-20261130/pdfstrip-05-hayro-spike"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-pdf-hayro and mise run check-pkg emaki-pdf-gpui exit 0.",
+        "mise x -- cargo nextest run -p emaki-pdf-hayro -p emaki-pdf-gpui passes.",
+        "Progress log has '## Spike Record' with exactly six entries S1..S6, each confirmed or unresolved with a fallback.",
+        "No *.pdf file added to the repository."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-pdf-hayro",
+        "mise run check-pkg emaki-pdf-gpui",
+        "mise x -- cargo nextest run -p emaki-pdf-hayro -p emaki-pdf-gpui",
+        "! git status --short | rg '\\.pdf$'"
+      ]
+    },
+    {
+      "planId": "pdfstrip-06-kit-hooks",
+      "planPath": "impl-plans/active/pdfstrip-06-kit-hooks.md",
+      "dependsOn": ["pdfstrip-01-workspace-scaffold"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/custom_element.rs",
+        "crates/emaki-gpui/src/kit/document_view.rs",
+        "crates/emaki-gpui/src/kit/document_view/blocks.rs",
+        "crates/emaki-gpui/src/kit/rich_editor/view.rs",
+        "crates/emaki-gpui/src/kit/rich_editor/blocks.rs",
+        "crates/emaki-gpui/src/kit/pdf_embed/markdown.rs",
+        "crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs",
+        "impl-plans/progress/pdfstrip-06-kit-hooks.md",
+        "tmp/pdfstrip-20261130/pdfstrip-06-kit-hooks"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-gpui exits 0.",
+        "mise x -- cargo nextest run -p emaki-gpui host_embeds markdown custom_element passes and the full emaki-gpui nextest exits 0.",
+        "Existing callers of render_or_placeholder and CustomElementRenderer::render compile unchanged.",
+        "rich_editor/view.rs and document_view.rs under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui host_embeds markdown custom_element",
+        "mise x -- cargo nextest run -p emaki-gpui"
+      ]
+    },
+    {
+      "planId": "pdfstrip-07-page-images",
+      "planPath": "impl-plans/active/pdfstrip-07-page-images.md",
+      "dependsOn": ["pdfstrip-03-page-core"],
+      "writePaths": [
+        "crates/emaki-page-images/src/lib.rs",
+        "crates/emaki-page-images/src/ocr.rs",
+        "crates/emaki-page-images/src/deck.rs",
+        "crates/emaki-page-images/tests/deck_ocr.rs",
+        "crates/emaki-page-images/tests/fixtures/two_column.ocr.json",
+        "crates/emaki-page-images/tests/fixtures/repeated_words.ocr.json",
+        "impl-plans/progress/pdfstrip-07-page-images.md",
+        "tmp/pdfstrip-20261130/pdfstrip-07-page-images"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-page-images exits 0.",
+        "mise x -- cargo nextest run -p emaki-page-images passes, including the exhaustive round-trip test.",
+        "No binary fixtures committed (only the two .ocr.json files)."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-page-images",
+        "mise x -- cargo nextest run -p emaki-page-images"
+      ]
+    },
+    {
+      "planId": "pdfstrip-08-pdf-hayro",
+      "planPath": "impl-plans/active/pdfstrip-08-pdf-hayro.md",
+      "dependsOn": ["pdfstrip-03-page-core", "pdfstrip-05-hayro-spike"],
+      "writePaths": [
+        "crates/emaki-pdf-hayro/src/lib.rs",
+        "crates/emaki-pdf-hayro/src/document.rs",
+        "crates/emaki-pdf-hayro/src/raster.rs",
+        "crates/emaki-pdf-hayro/src/extract.rs",
+        "crates/emaki-pdf-hayro/tests/backend.rs",
+        "impl-plans/progress/pdfstrip-08-pdf-hayro.md",
+        "tmp/pdfstrip-20261130/pdfstrip-08-pdf-hayro"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-pdf-hayro exits 0.",
+        "mise x -- cargo nextest run -p emaki-pdf-hayro passes, including plan 05 spike tests.",
+        "Every .rs file under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-pdf-hayro",
+        "mise x -- cargo nextest run -p emaki-pdf-hayro"
+      ]
+    },
+    {
+      "planId": "pdfstrip-09-pdf-cache-overlay",
+      "planPath": "impl-plans/active/pdfstrip-09-pdf-cache-overlay.md",
+      "dependsOn": ["pdfstrip-03-page-core", "pdfstrip-05-hayro-spike"],
+      "writePaths": [
+        "crates/emaki-pdf-gpui/src/cache.rs",
+        "crates/emaki-pdf-gpui/src/cache",
+        "crates/emaki-pdf-gpui/src/overlay.rs",
+        "crates/emaki-pdf-gpui/tests/cache_residency.rs",
+        "impl-plans/progress/pdfstrip-09-pdf-cache-overlay.md",
+        "tmp/pdfstrip-20261130/pdfstrip-09-pdf-cache-overlay"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-pdf-gpui exits 0.",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui cache overlay passes and plan 05 spike tests still pass.",
+        "cache.rs under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-pdf-gpui",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui cache overlay",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui spike"
+      ]
+    },
+    {
+      "planId": "pdfstrip-10-strip-helpers",
+      "planPath": "impl-plans/active/pdfstrip-10-strip-helpers.md",
+      "dependsOn": ["pdfstrip-01-workspace-scaffold", "pdfstrip-04-strip-core"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/carousel_strip/spring.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/overview.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/stack.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/tiers.rs",
+        "impl-plans/progress/pdfstrip-10-strip-helpers.md",
+        "tmp/pdfstrip-20261130/pdfstrip-10-strip-helpers"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-gpui exits 0.",
+        "mise x -- cargo nextest run -p emaki-gpui carousel_strip passes.",
+        "Helper files under 1000 lines with no gpui imports except optionally Pixels."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui carousel_strip"
+      ]
+    },
+    {
+      "planId": "pdfstrip-11-strip-view",
+      "planPath": "impl-plans/active/pdfstrip-11-strip-view.md",
+      "dependsOn": ["pdfstrip-04-strip-core", "pdfstrip-10-strip-helpers"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/carousel_strip.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/view.rs",
+        "crates/emaki-gpui/src/kit/carousel_strip/input.rs",
+        "impl-plans/progress/pdfstrip-11-strip-view.md",
+        "tmp/pdfstrip-20261130/pdfstrip-11-strip-view"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-gpui exits 0.",
+        "mise x -- cargo nextest run -p emaki-gpui carousel_strip passes.",
+        "Every file under 1000 lines.",
+        "No emaki_pdf imports in kit/carousel_strip*."
+      ],
+      "verification": [
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-gpui carousel_strip",
+        "! rg -n emaki_pdf crates/emaki-gpui/src/kit/carousel_strip.rs crates/emaki-gpui/src/kit/carousel_strip"
+      ]
+    },
+    {
+      "planId": "pdfstrip-12-catalog-view",
+      "planPath": "impl-plans/active/pdfstrip-12-catalog-view.md",
+      "dependsOn": ["pdfstrip-09-pdf-cache-overlay"],
+      "writePaths": [
+        "crates/emaki-pdf-gpui/src/catalog_grid.rs",
+        "crates/emaki-pdf-gpui/src/catalog_view.rs",
+        "impl-plans/progress/pdfstrip-12-catalog-view.md",
+        "tmp/pdfstrip-20261130/pdfstrip-12-catalog-view"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-pdf-gpui exits 0.",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui catalog passes.",
+        "Every file under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-pdf-gpui",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui catalog"
+      ]
+    },
+    {
+      "planId": "pdfstrip-13-reader-view",
+      "planPath": "impl-plans/active/pdfstrip-13-reader-view.md",
+      "dependsOn": ["pdfstrip-09-pdf-cache-overlay"],
+      "writePaths": [
+        "crates/emaki-pdf-gpui/src/reader_view.rs",
+        "impl-plans/progress/pdfstrip-13-reader-view.md",
+        "tmp/pdfstrip-20261130/pdfstrip-13-reader-view"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-pdf-gpui exits 0.",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui reader passes.",
+        "reader_view.rs under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-pdf-gpui",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui reader"
+      ]
+    },
+    {
+      "planId": "pdfstrip-14-pdf-embeds",
+      "planPath": "impl-plans/active/pdfstrip-14-pdf-embeds.md",
+      "dependsOn": ["pdfstrip-06-kit-hooks", "pdfstrip-12-catalog-view", "pdfstrip-13-reader-view"],
+      "writePaths": [
+        "crates/emaki-pdf-gpui/src/embed.rs",
+        "crates/emaki-gpui/src/kit/pdf_embed/renderer.rs",
+        "impl-plans/progress/pdfstrip-14-pdf-embeds.md",
+        "tmp/pdfstrip-20261130/pdfstrip-14-pdf-embeds"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "mise run check-pkg emaki-pdf-gpui and mise run check-gpui exit 0.",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui embed and mise x -- cargo nextest run -p emaki-gpui pdf_embed pass.",
+        "Every file under 1000 lines."
+      ],
+      "verification": [
+        "mise run check-pkg emaki-pdf-gpui",
+        "mise run check-gpui",
+        "mise x -- cargo nextest run -p emaki-pdf-gpui embed",
+        "mise x -- cargo nextest run -p emaki-gpui pdf_embed"
+      ]
+    },
+    {
+      "planId": "pdfstrip-15-demo-integration",
+      "planPath": "impl-plans/active/pdfstrip-15-demo-integration.md",
+      "dependsOn": ["pdfstrip-07-page-images", "pdfstrip-08-pdf-hayro", "pdfstrip-11-strip-view", "pdfstrip-14-pdf-embeds"],
+      "writePaths": [
+        "crates/emaki-gpui/src/app.rs",
+        "crates/emaki-gpui/src/app_panes.rs",
+        "crates/emaki-gpui/src/main.rs",
+        "crates/emaki-gpui/src/kit/mod.rs",
+        "crates/emaki-pdf-gpui/src/lib.rs",
+        "impl-plans/active/pdf-viewer-00-overview.md",
+        "impl-plans/active/carousel-strip-00-overview.md",
+        "impl-plans/progress/pdfstrip-15-demo-integration.md",
+        "impl-plans/progress/pdfstrip-15-logs",
+        "proofs/.lake/build",
+        "tmp/pdfstrip-20261130/pdfstrip-15-demo-integration"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [
+        "proofs/.lake/build"
+      ],
+      "acceptanceCriteria": [
+        "mise run verify exits 0.",
+        "mise run formal:verify exits 0.",
+        "mise run formal:verify && EMAKI_REQUIRE_ORACLE=1 mise run test-verbose exits 0 with COMPARED family=strip and family=pageview mismatches=0 and no SKIPPED.",
+        "mise run build exits 0 (demo links on macOS).",
+        "Both overview files updated truthfully with WASM items deferred.",
+        "Manual observation list (strip §7) recorded in the progress log as observed / not observed."
+      ],
+      "verification": [
+        "mise run verify",
+        "mise run formal:verify",
+        "mise run formal:verify && EMAKI_REQUIRE_ORACLE=1 mise run test-verbose",
+        "mise run build"
+      ]
+    }
+  ]
+}

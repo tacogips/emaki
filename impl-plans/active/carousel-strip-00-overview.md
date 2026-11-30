@@ -1,6 +1,7 @@
 # Implementation Plan: Niri-Style Horizontal Carousel Strip (`emaki-strip`)
 
 > **Status**: Design & Lean 4 Specification complete (implementation not yet started).
+> **Executable plan set (2026-11-30)**: `impl-plans/active/pdfstrip-00-index.md`. TASK-STRIP-001 maps to `pdfstrip-02` (Lean) + `pdfstrip-04` (Rust core), TASK-STRIP-002 to `pdfstrip-10` + `pdfstrip-11`, and TASK-STRIP-003 to `pdfstrip-11`. The demo is `pdfstrip-15`. The V-STRIP-2 wasm32 check and the serde feature are **deferred or dropped** (design Revision 2).
 > **Companion Specs**:
 > - [design-carousel-strip.md](../../design-docs/specs/design-carousel-strip.md)
 > - [CarouselStrip.lean](../../proofs/Emaki/CarouselStrip.lean)
