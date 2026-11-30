@@ -12,6 +12,7 @@ use emaki_gpui::kit::{
     VisibilityTier, markdown_document, widgets,
 };
 use emaki_page_core::PageSource;
+use emaki_page_images::{ImagePageSource, ocr::parse_ocr_sidecar};
 use emaki_pdf_gpui::reader_view::ReaderTool;
 use emaki_pdf_gpui::{
     CacheConfig, PageBitmapCache, PageCatalogEvent, PageCatalogView, PageReaderEvent,
@@ -19,7 +20,12 @@ use emaki_pdf_gpui::{
 };
 use emaki_pdf_hayro::{HayroPdfSource, sample::demo_pdf};
 use gpui::{Context, Entity, Render, Subscription, Window, div, prelude::*};
-use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
 const DEMO_MD: &str = "# PDF embeds\n\n![[demo.pdf#page=1&crop=0.1,0.1,0.9,0.5]]\n\n![[demo.pdf#pages=2-3&view=catalog]]\n\n![[demo.pdf#page=1&crop=-0.2,0.1,0.5,0.8]]\n\n![[demo.pdf#page=99]]\n\n```\n![[demo.pdf#page=1]]\n```\n";
 struct DemoResolver(Option<Arc<dyn PageSource>>);
@@ -97,6 +103,48 @@ impl Render for ReaderPane {
     }
 }
 
+/// Opens a scanned-page deck from an image directory (png/jpg/jpeg/webp, sorted by
+/// file name). An `<image stem>.ocr.json` sidecar next to an image is attached as
+/// that page's text layer; unreadable sidecars are skipped with a warning.
+fn open_scans(dir: &Path) -> Option<Arc<dyn PageSource>> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(
+                    e.to_ascii_lowercase().as_str(),
+                    "png" | "jpg" | "jpeg" | "webp"
+                )
+            })
+        })
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        eprintln!("emaki: no page images found in {}", dir.display());
+        return None;
+    }
+    let sidecars: Vec<PathBuf> = paths.iter().map(|p| p.with_extension("ocr.json")).collect();
+    let mut deck = match ImagePageSource::from_paths(paths) {
+        Ok(deck) => deck,
+        Err(err) => {
+            eprintln!("emaki: cannot open page images: {err}");
+            return None;
+        }
+    };
+    for (page, sidecar) in (0u32..).zip(sidecars) {
+        let Ok(json) = std::fs::read_to_string(&sidecar) else {
+            continue;
+        };
+        let attached = parse_ocr_sidecar(&json)
+            .map_err(|e| e.to_string())
+            .and_then(|layer| deck.attach_ocr(page, layer).map_err(|e| e.to_string()));
+        if let Err(err) = attached {
+            eprintln!("emaki: skipping OCR sidecar {}: {err}", sidecar.display());
+        }
+    }
+    Some(Arc::new(deck))
+}
 pub struct EmakiWorkspace {
     strip: Entity<CarouselStripView>,
     _subscriptions: Vec<Subscription>,
@@ -106,6 +154,7 @@ impl EmakiWorkspace {
         text: String,
         language: LanguageId,
         video: Option<String>,
+        images: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -181,6 +230,8 @@ impl EmakiWorkspace {
                 cx,
             )
         });
+        let scans = images.as_deref().and_then(open_scans);
+        let scan_cache = cache.clone();
         let strip = cx.new(|cx| CarouselStripView::new(StripConfig::default(), cx));
         let width = WidthSpec::Proportion { num: 1, den: 2 };
         let mut subscriptions = Vec::new();
@@ -318,6 +369,31 @@ impl EmakiWorkspace {
                         }
                     },
                 ));
+            }
+            if let Some(scans) = scans {
+                let reader = cx.new(|cx| PageReaderView::new(scans, scan_cache, window, cx));
+                let pane = cx.new(|_| ReaderPane {
+                    reader: reader.clone(),
+                    tool: ReaderTool::Browse,
+                });
+                let weak_reader = reader.downgrade();
+                s.add_pane(
+                    StripPaneEntry {
+                        kind: PaneKind::PageImages,
+                        title: "Scans".into(),
+                        view: pane.into(),
+                        on_visibility: Some(Box::new(move |tier, _, cx| {
+                            if let Some(view) = weak_reader.upgrade() {
+                                view.update(cx, |v, cx| {
+                                    v.set_visible(tier != VisibilityTier::Offscreen, cx)
+                                });
+                            }
+                        })),
+                    },
+                    width,
+                    window,
+                    cx,
+                );
             }
             s.add_pane(
                 StripPaneEntry {

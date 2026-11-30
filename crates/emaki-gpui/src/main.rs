@@ -9,9 +9,12 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let mut file = None;
     let mut video = None;
+    let mut images = None;
     while let Some(arg) = args.next() {
         if arg == "--video" {
             video = args.next();
+        } else if arg == "--images" {
+            images = args.next().map(PathBuf::from);
         } else {
             file = Some(PathBuf::from(arg));
         }
@@ -30,7 +33,16 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                cx.new(|cx| EmakiWorkspace::new(text.clone(), language, video.clone(), window, cx))
+                cx.new(|cx| {
+                    EmakiWorkspace::new(
+                        text.clone(),
+                        language,
+                        video.clone(),
+                        images.clone(),
+                        window,
+                        cx,
+                    )
+                })
             },
         )
         .expect("failed to open emaki-gpui window");
