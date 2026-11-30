@@ -42,7 +42,8 @@
 | `Emaki/Chat.lean` | `editComposer_preserves_history`, `submitComposer_wf`, `appendStreamById_preserves_composer_and_finalized`, `appendStreamById_wf`, `navigateHistory_readOnly` (reusable streaming document-feed pattern) | `emaki-core::stream` |
 | `Emaki/Protocol.lean` | `wire_eq_direct`, `wire_snapshot_eq_direct`, `runDirect_append` | `emaki-core::protocol` / `emaki-wasm` |
 | `Emaki/Lasso.lean` | `filterHits_degenerate_empty`, `extractMediaIds_mem`, `expandBlockHit_sound` (shared freehand lasso + sentence expansion across Text/Markdown/Rich/PDF) | `emaki-core::lasso` |
-| `Emaki/PageView.lean` | `NormRect.toPx_in_bounds`, `expandToSentence_exact_sentence`, `expandToSentence_contains`, `scanned_with_ocr_enables_text_selection` | `emaki-page-core` |
+| `Emaki/PageView.lean` | `NormRect.toPx_in_bounds`, `NormRect.toPx_pos_area`, `expandToSentence_exact_sentence`, `expandToSentence_contains`, `scanned_with_ocr_enables_text_selection` | `emaki-page-core` |
+| `Emaki/CarouselStrip.lean` | `colLeft_strict_mono`, `targetCameraX_never_visible`, `targetCameraX_always_visible`, `insertColumnAfter_wf`, `consumeRightIntoFocused_wf`, `expelActiveFromFocused_wf`, `visibleColumns_sound` | `emaki-core::strip` / `emaki-gpui::kit::CarouselStripView` |
 | Existing `Parser`, `Screen`, `ScreenProofs`, `Sgr`, `Term`, `Width`, `Snapshot`, `Render`, `Flow`, `Gpu`, `Shader` | Retained intact for existing `src/term` / future standalone `emaki-term` crate (81 total Lake jobs) | separate `emaki-term` / TS oracle |
 
 ## 3. Architectural Decisions (Resolved via Riela & Codex Reviews)
@@ -98,6 +99,7 @@ emaki (Cargo Workspace)
     ├── kit::CodeEditorPart    # GPUI Kit code editor + per-language syntax + format + Vim/Hop
     ├── kit::RichEditorPart    # Rich document editor + Image/Video/Canvas/Custom element embedding
     ├── kit::DrawCanvasPart    # Embeddable Nodetto-style vector drawing canvas
+    ├── kit::CarouselStripView # Niri-style horizontal sliding carousel strip for Text/MD/Rich/PDF/Canvas panes (see design-carousel-strip.md)
     └── kit::StreamComposer    # Optional composition helper (DocumentViewPart + EditorPart for Chat/Log UIs)
 ```
 

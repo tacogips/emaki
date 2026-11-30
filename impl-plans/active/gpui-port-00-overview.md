@@ -89,6 +89,10 @@
   - `StreamComposer`: demonstrates composing `DocumentViewPart` (ID-addressed streaming history) + `RichEditorPart`/`CodeEditorPart` (composer) for Chat/Log host apps without hardcoding app-specific networking.
   - `emaki-wasm`: exports `FrontendCommand` batch dispatch & `RenderFrame` snapshot over `wasm32-unknown-unknown` so HTML Canvas frontends share 100% of `emaki-core`.
 
+### Companion Plans
+- **PDF & Scanned Page-Image Viewer Kit**: See [pdf-viewer-00-overview.md](./pdf-viewer-00-overview.md) (`TASK-PDF-001`..`TASK-PDF-006`).
+- **Niri-Style Horizontal Carousel Strip**: See [carousel-strip-00-overview.md](./carousel-strip-00-overview.md) (`TASK-STRIP-001`..`TASK-STRIP-003`).
+
 ## Phase 4: Verification Gates
 
 - **V1 (Lean)**: `mise run formal:verify` passes with 0 warnings, 0 `sorry`/`admit`/`native_decide`/custom `axiom`.
