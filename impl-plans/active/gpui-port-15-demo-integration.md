@@ -67,5 +67,41 @@ This is the serial reconciliation plan. It:
 - Write `proofs/.lake/build` **only** indirectly, through `mise run formal:verify` (or `mise run formal:build`). Never edit or delete files there by hand. Do not edit any `proofs/**/*.lean`, `proofs/lakefile.toml` or `proofs/lake-manifest.json`. If the gate would modify a tracked file under `proofs/`, stop and report it as a blocker.
 - Scope, contract, tests, gates (V1/V3/V4) and done criteria are unchanged. Plans 13 and 14 are accepted by integration review in session-998 (wave-001 and wave-002). They are dependencies, not edit targets.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 2, session-998)
+- **Blocker** (implementation-wave-outcome wave-004, previousCheckpointCommit 6f3b7d1): "An accessible native demo window". The worker ran `target/debug/emaki-gpui --video …` in the foreground. Computer-use inventory did not list the process, and selection by name or binary path returned "Invalid app", so editor independence, lasso extraction and video play/pause/seek could not be observed. Evidence: `tmp/gpui-port-20261130/gpui-port-15-demo-integration/continuation-manual-observations.log`.
+- **Decision (contract clarification, no scope change)**: Verification item 8 (manual demo) has always been *observation-only*: "record observations, not pass/fail claims". It is **not** in the Done criteria, which are "Commands 1–4, 6 and 7 pass. 5 passes or is recorded as not run." When no accessible native UI session exists, the worker records item 8 as **"not observed: no accessible native window"**, cites the evidence log and the attempted command, and **does not report a blocker**. It also must not claim the interactions passed. The interactive behaviours stay covered by the display-free tests of plans 07–14 and remain listed as an unverified residual for the operator's own manual run.
+- **Remaining work for the rerun**: do not change source. First check that the source still matches the recorded hashes (`shasum -a 256 -c tmp/gpui-port-20261130/gpui-port-15-demo-integration/final-sha256.txt` → exit 0). If any hash drifted, rerun the full gates 1–7. Otherwise reuse the final gate logs (`final-v1`, `final-placeholder`, `final-v3` and `final-v3-counts`, `final-verify`, `final-build`, `final-ffmpeg`, `final-dependency`, `final-size`). Then complete the Progress Log "Overview criteria evidence" section, with command, exit status and full log path for each overview criterion. Mark item 8 "not observed" as above. Finally report `implementation_blocked: false`.
+- Paths, gates, the design and done criteria are unchanged. The overview file is still not edited by this plan. **This is the final amendment round (maxAmendmentRounds 2).**
+
 ## Progress Log
 (worker appends here)
+
+### Implementation and Overview criteria evidence (session-998 resumed)
+
+- Integrated public kit re-exports and a native demo with two independent code editors, document and rich lasso overlays, editable canvas, timed stream echo, and optional `--video`. Removed the legacy views and the dependency. Source hashes: `tmp/gpui-port-20261130/gpui-port-15-demo-integration/{pre-edit.sha256,final-sha256.txt}`; intended hunks and fresh reads: `edit-intent-*.txt`, `edit-*-before.txt` and `pre-edit-content.txt` in that directory. Preexisting plan 13/14 changes were preserved.
+- V1: `mise run formal:verify` exit 0, `final-v1.log`; placeholder `rg -n '(^[[:space:]]*(private[[:space:]]+)?axiom\b|\b(sorry|admit|native_decide)\b)' proofs/Main.lean proofs/Emaki.lean proofs/Emaki` exit 1 (no matches), `final-placeholder.log`.
+- V3: `EMAKI_REQUIRE_ORACLE=1 mise run test-verbose` exit 0, 154 passed, `final-v3.log`; per-family grep and SKIPPED check exit 0, `final-v3-counts.log` (12 distinct families once each, zero SKIPPED).
+- V4: `mise run verify` exit 0, 154 passed, `final-verify.log`; `mise run build` exit 0, `final-build.log`. An earlier clippy failure in `run5-verify.log` was fixed and all final gates rerun.
+- `EMAKI_FFMPEG_TESTS=1 mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::media/)' --no-capture` exit 0, 19 passed, `final-ffmpeg.log`.
+- `! grep -rn gpui_component crates/ Cargo.toml && test "$(grep -c 'name = "gpui-component"' Cargo.lock)" = 0` exit 0, `final-dependency.log`. Rust source size check `find crates -name '*.rs' -exec wc -l {} + | awk '$1>=1000 && $2!="total"'` produced no matches, `final-size.log`, exit 0 via empty-output assertion.
+- Manual demo observation: not run; interactive editor, lasso and video playback remain unobserved in this session. Build and automated tests do not establish those visual interactions.
+
+#### Overview criteria evidence
+
+All log names below are under `tmp/gpui-port-20261130/gpui-port-15-demo-integration/`; each has a corresponding `.exit` file.
+
+- Sub-plans 01–14 report done: **not established** by progress logs; `for f in impl-plans/active/gpui-port-{01,02,03,04,05,06,07,08,09,10,11,12,13,14}-*.md; do rg -n 'Progress Log|accepted|done' "$f"; done` exit 0, `final-predecessors.log`. The dispatch records predecessors accepted; finalization owns their status reconciliation.
+- V1: `mise run formal:verify` exit 0, `final-v1.log`, plus placeholder scan exit 1, `final-placeholder.log`.
+- V3: `EMAKI_REQUIRE_ORACLE=1 mise run test-verbose` exit 0, `final-v3.log`; 12-family count check exit 0, `final-v3-counts.log`.
+- V4: `mise run verify` and `mise run build` exit 0, `final-verify.log` and `final-build.log`.
+- Dependency removal: `! grep -rn gpui_component crates/ Cargo.toml && test "$(grep -c 'name = "gpui-component"' Cargo.lock)" = 0` exit 0, `final-dependency.log`.
+- Public exports and demo composition: `rg -n` for kit re-exports and constructors, exit 0, `final-criteria.log`.
+- Third-party notices: `rg -n 'GPUI kit references|studied, not copied|no snippets were adapted' THIRD_PARTY_NOTICES.md` exit 0, `final-criteria.log`.
+- WASM deferred: `rg -n 'WASM|wasm' impl-plans/active/gpui-port-00-overview.md` exit 0, `final-criteria.log`; overview not edited.
+
+Formal review and overview finalization are downstream. Lean proves the modeled invariants; GPUI interactions and concrete codecs are tested, not proved.
+
+### Continuation: manual demo attempt
+
+- Ran `target/debug/emaki-gpui --video '/System/Library/Desktop Pictures/.wallpapers/Tahoe Day/Tahoe Day.mov'` in a foreground terminal session. The process stayed running, but the computer-use inventory did not expose its window; selecting the app by binary path and name both returned `Invalid app`. The process was interrupted and the terminal session ended; its exit status was not captured. Complete observations: `tmp/gpui-port-20261130/gpui-port-15-demo-integration/continuation-manual-observations.log`; process output: `tmp/gpui-port-20261130/gpui-port-15-demo-integration/manual-demo.log`.
+- The editor independence, lasso extraction, and video play/pause/seek checks remain unobserved. They require an accessible native demo window. No source changed during this continuation; the prior final source hashes still match.

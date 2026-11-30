@@ -181,6 +181,41 @@
         "proofs/.lake/build is written only indirectly, through mise run formal:verify or formal:build. Plan 15 makes no hand edits there and does not edit proofs/**/*.lean, lakefile.toml or lake-manifest.json.",
         "Integration review in session-998 accepted plans 13 (wave-001) and 14 (wave-002), so they become acceptedDependencies. The remaining wave is [[15]]. There is no change to scope, contract, tests, gates or design."
       ]
+    },
+    {
+      "round": 2,
+      "session": "opus-terra-design-and-implement-review-loop-session-998",
+      "date": "2026-11-30",
+      "reason": "blocked-wave-scope-or-contract",
+      "previousCheckpointCommit": "6f3b7d16bc024fabec7346b147da91327c049a78",
+      "blockedPlanIds": [
+        "gpui-port-15-demo-integration"
+      ],
+      "checkpointAmendment": {
+        "amendmentRound": 1,
+        "blockedPlanIds": [
+          "gpui-port-15-demo-integration"
+        ],
+        "blockers": [
+          {
+            "dependency": "An accessible native demo window",
+            "evidence": "The foreground demo process remained running, but computer-use inventory did not list it and selection by name and binary path returned Invalid app. The process was interrupted and its exit status was not captured.",
+            "planId": "gpui-port-15-demo-integration",
+            "resumeCriterion": "Run the built demo in an accessible native UI session and record the requested observations."
+          }
+        ],
+        "manifestPath": "impl-plans/active/gpui-port-20261130-dispatch.json",
+        "maxAmendmentRounds": 2,
+        "previousCheckpointCommit": "6f3b7d16bc024fabec7346b147da91327c049a78",
+        "rawJoinPath": "tmp/opus-terra-waves/opus-terra-design-and-implement-review-loop-session-998/wave-004/fanout-join.json",
+        "reason": "blocked-wave-scope-or-contract",
+        "summaryPath": "tmp/opus-terra-waves/opus-terra-design-and-implement-review-loop-session-998/wave-004/wave-summary.json"
+      },
+      "decisions": [
+        "Contract clarification for plan 15 with no scope or path change. Verification item 8 (manual demo) is observation-only and not a done criterion; the done criteria are commands 1-4, 6 and 7 passing, and command 5 passing or being recorded as not run. If no accessible native UI session exists, the worker records item 8 as 'not observed: no accessible native window' with the evidence log continuation-manual-observations.log. It does not report a blocker and does not claim the interactions passed.",
+        "Rerun scope: no source edits. First run shasum -a 256 -c tmp/gpui-port-20261130/gpui-port-15-demo-integration/final-sha256.txt. On drift, rerun gates 1-7; otherwise reuse the final-* gate logs. Then complete the Progress Log 'Overview criteria evidence' and report implementation_blocked false.",
+        "This is the final amendment round (maxAmendmentRounds 2). Any further blocker ends at implementation-blocked-output."
+      ]
     }
   ],
   "waves": [
@@ -303,6 +338,10 @@
       {
         "decision": "Amendment 2026-11-30 round 1 (session-998): plan gpui-port-15-demo-integration adds the gitignored Lean build output proofs/.lake/build to writePaths and artifactRoots. It is written only through mise run formal:verify or formal:build; no hand edits, and no edits to proofs/**/*.lean, lakefile.toml or lake-manifest.json; plan 15 stops and reports if any tracked proofs/ file would change. Plans 13 and 14 join acceptedDependencies; waves [[gpui-port-15-demo-integration]]. Scope, contract, tests, gates V1/V3/V4, done criteria and design are unchanged.",
         "rationale": "Blocked plan gpui-port-15-demo-integration (implementation-wave-outcome wave-003, reason blocked-wave-scope-or-contract, previousCheckpointCommit ed793d6): the required V1 gate mise run formal:verify runs lake build Emaki oracle (mise.toml:59-63), which writes proofs/.lake/build outside the plan scope (evidence tmp/gpui-port-20261130/gpui-port-15-demo-integration/run4-readiness.log). Follows the accepted plan 06 round-1 precedent. Accepted by step5-impl-plan-review comm-026091 with only low residual risks; plan amendment at gpui-port-15-demo-integration.md:64-68."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 2 (session-998): contract clarification for plan gpui-port-15-demo-integration with no scope, path, gate or design change. Verification item 8 (manual demo) is observation-only and not a Done criterion; without an accessible native UI session the worker records it as 'not observed: no accessible native window' citing tmp/gpui-port-20261130/gpui-port-15-demo-integration/continuation-manual-observations.log, raises no blocker and claims no pass. The rerun makes no source edits: shasum -a 256 -c tmp/gpui-port-20261130/gpui-port-15-demo-integration/final-sha256.txt first; on drift rerun gates 1-7, otherwise reuse the final-* logs; then complete the Progress Log 'Overview criteria evidence' and report implementation_blocked false. artifactRoots [target, proofs/.lake/build] and waves [[gpui-port-15-demo-integration]] are unchanged. This is the final amendment round (maxAmendmentRounds 2).",
+        "rationale": "Blocked plan gpui-port-15-demo-integration (implementation-wave-outcome wave-004, reason blocked-wave-scope-or-contract, previousCheckpointCommit 6f3b7d1): the demo window was not accessible to computer-use (Invalid app), so editor independence, lasso extraction and video play/pause/seek were unobserved, while all automated gates passed (final-v1 0, final-placeholder 1 as expected, final-v3 0 with 12 COMPARED / 0 SKIPPED, final-verify 0, final-build 0, final-dependency 0, final-size 0, final-ffmpeg 0). design-gpui-port.md:519 assigns interactive checks to a manual run, so an observation-only residual is consistent with the design. Accepted by step5-impl-plan-review comm-026103 with only low residual risks; plan amendment at gpui-port-15-demo-integration.md:70-74."
       }
     ],
     "intentionalTradeoffs": [
