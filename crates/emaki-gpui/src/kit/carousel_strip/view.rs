@@ -1,5 +1,10 @@
 //! GPUI host for carousel panes.
+mod pan;
 use super::{
+    gesture::{
+        machine::{DragPan, Phase, UpOwnership},
+        placement::{self, BasisMode, PlacementSnapshot, Pos},
+    },
     input::{self, Action},
     overview,
     spring::SpringCamera,
@@ -12,11 +17,13 @@ use emaki_core::strip::{
     strip_width,
 };
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, MouseButton, Render, ScrollEvent, Window,
-    canvas, div, prelude::*, px,
+    App, Context, EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, MouseButton,
+    MouseDownEvent, Render, ScrollEvent, Subscription, Window, canvas, div, prelude::*, px,
 };
 use std::{
+    cell::RefCell,
     collections::HashMap,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -32,7 +39,23 @@ pub struct CarouselStripView {
     applied_vw: Option<u64>,
     height: f32,
     camera: SpringCamera,
-    overview_cam: u64,
+    overview_pos: f32,
+    drag: DragPan,
+    owned_up: UpOwnership,
+    buttons_down: Vec<MouseButton>,
+    replaying: bool,
+    stored_down: Option<MouseDownEvent>,
+    press: Option<(PlacementSnapshot, Pos)>,
+    placement_moved: bool,
+    layout_epoch: u64,
+    origin: Pos,
+    sentinel: Rc<RefCell<Option<Hitbox>>>,
+    basis_mode: BasisMode,
+    rendered_rects: Vec<(PaneId, RectF)>,
+    chrome_rects: Vec<RectF>,
+    activation_sub: Option<Subscription>,
+    pan_start: Instant,
+    wheel_pending: bool,
     previous_tiers: HashMap<PaneId, VisibilityTier>,
     bounds: HashMap<PaneId, RectF>,
     transitions: HashMap<PaneId, (RectF, RectF)>,
@@ -74,6 +97,7 @@ fn notify_plan(
 }
 impl CarouselStripView {
     pub fn new(config: StripConfig, cx: &mut Context<Self>) -> Self {
+        let drag = DragPan::new(config.pan_threshold);
         Self {
             state: StripState {
                 columns: vec![],
@@ -98,7 +122,23 @@ impl CarouselStripView {
                 velocity: 0.0,
                 target: 0.0,
             },
-            overview_cam: 0,
+            overview_pos: 0.0,
+            drag,
+            owned_up: UpOwnership::default(),
+            buttons_down: Vec::new(),
+            replaying: false,
+            stored_down: None,
+            press: None,
+            placement_moved: false,
+            layout_epoch: 0,
+            origin: (0.0, 0.0),
+            sentinel: Rc::new(RefCell::new(None)),
+            basis_mode: BasisMode::Normal,
+            rendered_rects: Vec::new(),
+            chrome_rects: Vec::new(),
+            activation_sub: None,
+            pan_start: Instant::now(),
+            wheel_pending: false,
             previous_tiers: HashMap::new(),
             bounds: HashMap::new(),
             transitions: HashMap::new(),
@@ -143,7 +183,14 @@ impl CarouselStripView {
         self.weights.remove(&id);
         self.previous_tiers.remove(&id);
     }
-    pub fn dispatch(&mut self, cmd: StripCommand, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn dispatch(&mut self, cmd: StripCommand, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.drag.phase(), Phase::Panning | Phase::Gliding) {
+            let outcome = self.drag.cancel();
+            self.apply_pan_outcome(outcome, window, cx);
+        }
+        self.apply_command(cmd, window, cx);
+    }
+    fn apply_command(&mut self, cmd: StripCommand, _: &mut Window, cx: &mut Context<Self>) {
         if cmd == StripCommand::ConsumeRightIntoFocused {
             let i = self.state.focused_col;
             if let (Some(col), Some(right)) =
@@ -159,7 +206,11 @@ impl CarouselStripView {
             }
         }
         let old_mode = self.state.mode;
-        for event in self.state.apply(cmd, self.vw) {
+        let events = self.state.apply(cmd, self.vw);
+        if !events.is_empty() {
+            self.layout_epoch = self.layout_epoch.wrapping_add(1);
+        }
+        for event in events {
             if matches!(event, StripEvent::LayoutChanged) {
                 self.layout_changed = true;
             }
@@ -167,7 +218,7 @@ impl CarouselStripView {
         }
         if let (StripMode::Normal, StripMode::Overview { zoom_pct }) = (old_mode, self.state.mode) {
             let extent = self.vw.saturating_mul(100) / u64::from(zoom_pct);
-            self.overview_cam = overview::initial_overview_cam(
+            self.overview_pos = overview::initial_overview_cam(
                 self.state.camera_x,
                 self.vw,
                 extent,
@@ -177,13 +228,16 @@ impl CarouselStripView {
                     self.state.min_col_w,
                     self.state.gap,
                 ),
-            );
+            ) as f32;
         }
         self.camera.retarget(self.state.camera_x as f32);
         cx.notify();
     }
     fn scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.left_down {
+            return;
+        }
+        if matches!(self.drag.phase(), Phase::Pending | Phase::Panning) {
             return;
         }
         let delta = event.delta.pixel_delta(px(40.0));
@@ -196,6 +250,10 @@ impl CarouselStripView {
         } else {
             return;
         };
+        let d = input::wheel_delta(d, self.config.wheel_direction);
+        if self.drag.phase() == Phase::Gliding {
+            self.drag.abandon_glide_for_wheel();
+        }
         let width = strip_width(
             &self.state.columns,
             self.vw,
@@ -209,10 +267,12 @@ impl CarouselStripView {
                 );
                 if event.touch_phase == gpui::TouchPhase::Ended {
                     self.wheel_serial += 1;
+                    self.wheel_pending = false;
                     self.commit_scroll(window, cx);
                 } else {
                     self.wheel_serial += 1;
                     let serial = self.wheel_serial;
+                    self.wheel_pending = true;
                     cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor()
                             .timer(Duration::from_millis(150))
@@ -221,6 +281,7 @@ impl CarouselStripView {
                             if this.wheel_serial == serial
                                 && matches!(this.state.mode, StripMode::Normal)
                             {
+                                this.wheel_pending = false;
                                 this.commit_scroll(window, cx);
                             }
                         });
@@ -230,11 +291,11 @@ impl CarouselStripView {
             }
             StripMode::Overview { zoom_pct } => {
                 let extent = self.vw.saturating_mul(100) / u64::from(zoom_pct);
-                self.overview_cam = overview::clamp_overview_cam(
-                    (self.overview_cam as f32 - d * 100.0 / zoom_pct as f32).max(0.0) as u64,
+                self.overview_pos = overview::clamp_overview_cam(
+                    (self.overview_pos - d * 100.0 / zoom_pct as f32).max(0.0) as u64,
                     extent,
                     width,
-                );
+                ) as f32;
             }
         }
         cx.stop_propagation();
@@ -243,7 +304,9 @@ impl CarouselStripView {
     fn exit_overview(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let StripMode::Overview { zoom_pct } = self.state.mode {
             let extent = self.vw.saturating_mul(100) / u64::from(zoom_pct);
-            let start = overview::exit_spring_start(self.overview_cam, self.vw, extent);
+            let start =
+                overview::exit_spring_start(self.overview_pos.floor() as u64, self.vw, extent)
+                    + self.overview_pos.fract();
             for cmd in overview::click_exit_commands(i) {
                 self.dispatch(cmd, window, cx);
             }
@@ -267,6 +330,13 @@ impl CarouselStripView {
 }
 impl Render for CarouselStripView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.activation_sub.is_none() {
+            self.activation_sub = Some(cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.on_deactivate(window, cx);
+                }
+            }));
+        }
         if self.measured && self.applied_vw != Some(self.vw) {
             let first_measurement = self.applied_vw.is_none();
             self.applied_vw = Some(self.vw);
@@ -282,8 +352,13 @@ impl Render for CarouselStripView {
             }
         }
         let now = Instant::now();
-        self.camera
-            .step(now.duration_since(self.last_frame).as_secs_f32());
+        let dt = now.duration_since(self.last_frame).as_secs_f32();
+        if self.drag.phase() == Phase::Gliding {
+            let outcome = self.drag.step_glide(dt);
+            self.apply_pan_outcome(outcome, window, cx);
+        } else if self.drag.phase() != Phase::Panning {
+            self.camera.step(dt);
+        }
         self.last_frame = now;
         let cam = self.camera.position.round().max(0.0) as u64;
         let overview_geometry = match self.state.mode {
@@ -291,7 +366,7 @@ impl Render for CarouselStripView {
                 &self.state,
                 self.vw,
                 zoom_pct,
-                self.overview_cam,
+                self.overview_pos.floor() as u64,
             )),
             StripMode::Normal => None,
         };
@@ -329,10 +404,31 @@ impl Render for CarouselStripView {
                 callback(tier, window, cx);
             }
         }
+        let mode = match self.state.mode {
+            StripMode::Normal => BasisMode::Normal,
+            StripMode::Overview { zoom_pct } => BasisMode::Overview { zoom_pct },
+        };
+        if self.basis_mode != mode {
+            for rect in self.bounds.values_mut() {
+                *rect = placement::convert_basis(*rect, self.basis_mode, mode);
+            }
+            for (from, to) in self.transitions.values_mut() {
+                *from = placement::convert_basis(*from, self.basis_mode, mode);
+                *to = placement::convert_basis(*to, self.basis_mode, mode);
+            }
+            self.basis_mode = mode;
+        }
         let mut rects = HashMap::new();
         for (i, col) in self.state.columns.iter().enumerate() {
             let (x, w) = if let Some(g) = &overview_geometry {
-                g.columns[i]
+                let (x, w) = g.columns[i];
+                let StripMode::Overview { zoom_pct } = self.state.mode else {
+                    unreachable!()
+                };
+                (
+                    placement::overview_basis_x(x, self.overview_pos.floor() as u64, zoom_pct),
+                    w,
+                )
             } else {
                 (
                     col_left(
@@ -371,6 +467,9 @@ impl Render for CarouselStripView {
                 .map(|(id, from, to)| (id, (from, to)))
                 .collect();
             self.transition_start = (!self.transitions.is_empty()).then_some(now);
+            if self.transition_start.is_some() {
+                self.layout_epoch = self.layout_epoch.wrapping_add(1);
+            }
             self.layout_changed = false;
         }
         let t = self.transition_start.map_or(1.0, |start| {
@@ -381,6 +480,26 @@ impl Render for CarouselStripView {
             self.transition_start = None;
         }
         self.bounds = rects.clone();
+        if let Some((snapshot, pos)) = &self.press {
+            let current = self.pan_snapshot(*pos);
+            self.placement_moved = placement::placement_moved_step(
+                self.placement_moved,
+                snapshot,
+                &current,
+                self.transition_start.is_some(),
+                !self.camera.is_settled(),
+                self.drag.phase() == Phase::Gliding,
+            );
+        }
+        let display_x = |x| match mode {
+            BasisMode::Normal => placement::normal_display_x(x, self.camera.position),
+            BasisMode::Overview { zoom_pct } => {
+                placement::overview_display_x(x, self.overview_pos, zoom_pct)
+            }
+        };
+        let origin = self.origin;
+        let mut rendered_rects = Vec::new();
+        let mut chrome_rects = Vec::new();
         let mut root = div()
             .relative()
             .size_full()
@@ -498,6 +617,7 @@ impl Render for CarouselStripView {
             .on_action(cx.listener(|this, _: &ToggleOverview, w, cx| {
                 this.dispatch(input::command(Action::ToggleOverview), w, cx)
             }));
+        root = root.child(Self::pan_listener(cx));
         for (i, col) in self.state.columns.iter().enumerate() {
             let mounted = col
                 .panes
@@ -516,9 +636,15 @@ impl Render for CarouselStripView {
                 if let Some((from, to)) = self.transitions.get(id) {
                     rect = stack::interpolate_rect(*from, *to, t);
                 }
-                if overview_geometry.is_none() {
-                    rect.x -= self.camera.position.round();
-                }
+                rect.x = display_x(rect.x);
+                rendered_rects.push((
+                    *id,
+                    RectF {
+                        x: rect.x + origin.0,
+                        y: rect.y + origin.1,
+                        ..rect
+                    },
+                ));
                 let border = if i == self.state.focused_col && j == col.active_pane {
                     gpui::rgb(0x5288ff)
                 } else {
@@ -543,16 +669,22 @@ impl Render for CarouselStripView {
                 .take(col.panes.len().saturating_sub(1))
             {
                 if let Some(rect) = rects.get(id) {
+                    let rect = self
+                        .transitions
+                        .get(id)
+                        .map_or(*rect, |(from, to)| stack::interpolate_rect(*from, *to, t));
+                    let x = display_x(rect.x);
+                    chrome_rects.push(RectF {
+                        x: x + origin.0,
+                        y: rect.y + rect.h + origin.1,
+                        w: rect.w,
+                        h: stack::DIVIDER,
+                    });
                     root = root.child(
                         div()
                             .id(("strip-divider", *id))
                             .absolute()
-                            .left(px(rect.x
-                                - if overview_geometry.is_none() {
-                                    self.camera.position.round()
-                                } else {
-                                    0.0
-                                }))
+                            .left(px(x))
                             .top(px(rect.y + rect.h))
                             .w(px(rect.w))
                             .h(px(stack::DIVIDER))
@@ -571,13 +703,18 @@ impl Render for CarouselStripView {
                 && let (Some(entry), Some(rect)) = (self.panes.get(id), rects.get(id))
             {
                 let title = entry.title.clone();
-                let x = rect.x
-                    - if overview_geometry.is_none() {
-                        self.camera.position.round()
-                    } else {
-                        0.0
-                    };
+                let rect = self
+                    .transitions
+                    .get(id)
+                    .map_or(*rect, |(from, to)| stack::interpolate_rect(*from, *to, t));
+                let x = display_x(rect.x);
                 let w = rect.w;
+                chrome_rects.push(RectF {
+                    x: x + origin.0,
+                    y: origin.1,
+                    w,
+                    h: 24.0,
+                });
                 root = root.child(
                     div()
                         .id(("strip-header", i))
@@ -615,11 +752,15 @@ impl Render for CarouselStripView {
                 );
             }
         }
+        self.rendered_rects = rendered_rects;
+        self.chrome_rects = chrome_rects;
         let entity = cx.entity();
+        let sentinel = self.sentinel.clone();
         root = root.child(
             canvas(
-                move |bounds, _, cx| {
+                move |bounds, window, cx| {
                     entity.update(cx, |this, cx| {
+                        this.origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
                         let vw = f32::from(bounds.size.width).max(1.0) as u64;
                         let h = f32::from(bounds.size.height);
                         if !this.measured || this.vw != vw || this.height != h {
@@ -629,13 +770,19 @@ impl Render for CarouselStripView {
                             cx.notify();
                         }
                     });
+                    window.insert_hitbox(bounds, HitboxBehavior::Normal)
                 },
-                |_, (), _, _| {},
+                move |_, hitbox, _, _| {
+                    *sentinel.borrow_mut() = Some(hitbox);
+                },
             )
             .absolute()
             .size_full(),
         );
-        if !self.camera.is_settled() || self.transition_start.is_some() {
+        if !self.camera.is_settled()
+            || self.transition_start.is_some()
+            || self.drag.phase() == Phase::Gliding
+        {
             window.request_animation_frame();
         }
         root

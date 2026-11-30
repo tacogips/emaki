@@ -548,6 +548,11 @@ The Rust workspace is a native Editor & Document View kit built directly on GPUI
 - `StreamComposer`: a streaming transcript with a composer that emits `Submitted { id, text }`.
 - `FfmpegFrameSource` / `VideoFrameSource`: video frames for media blocks.
 - `CarouselStripView`: a horizontal carousel strip (Niri-style) that hosts different kinds of panes side by side (`StripPaneEntry`, `PaneKind`). It virtualizes panes by visibility tier, moves its camera with a spring, and supports pane stacks, gestures, an Overview mode and default key bindings (`bind_default_keys`). Its state changes go through the pure `emaki_core::strip` reducer (`StripCommand`).
+  - Drag-pan continuously follows the pointer 1:1: dragging left reveals columns to the right. It is always natural regardless of OS settings, glides with momentum and rests freely by default; there is no one-column step action. In Overview it pans the Overview camera.
+  - `StripConfig::pan_triggers` defaults to Right drag and Alt+Left drag. Each trigger matches a Left, Right or Middle button and its exact alt, shift, control and platform modifiers; an empty list disables drag-pan.
+  - `pan_threshold` defaults to `4.0` logical px; `pan_release` defaults to `Free`, with `SnapToColumn` opt-in for drag-pan only. The wheel `snap` setting is unchanged.
+  - `wheel_direction` defaults to `System`, which uses OS-provided wheel and trackpad deltas (on macOS these already honor natural scrolling); `Inverted` reverses them.
+  - Trigger presses are claimed; a below-threshold click is replayed to the pane as down and up on release, unless the strip moved, animated, changed mode or layout, or the pane under the pointer changed. Plain Left is not a default trigger. If configured as one, plain-Left drags over pane content become pans; headers and dividers keep their behavior.
 - `PdfEmbedRenderer` / `markdown_document`: render `PdfPageEmbed` / `PdfBookEmbed` blocks inside `DocumentViewPart` and `RichEditorPart`. Page specifiers are validated, and an invalid or unavailable source shows a fallback.
 
 ### PDF and scanned page images

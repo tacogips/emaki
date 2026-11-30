@@ -11,6 +11,7 @@
   - WASM, the legacy TypeScript tree (`src/`, `test/`, `examples/`);
   - new dependencies;
   - `spring.rs`, `tiers.rs`, `overview.rs` and `stack.rs`, which are reused read-only.
+- **Completion (2026-11-30, session-1001)**: the integration review accepted all 5 plans (comm-026389). The final gate in `tmp/strippan-20261130/reconcile-wave-003/` passed: `EMAKI_REQUIRE_ORACLE=1 mise run verify` 238/238 with 14/14 oracle families COMPARED, 0 mismatches and 0 SKIPPED; `mise run formal:verify` exit 0; `mise run build` exit 0. Plan files move to `impl-plans/completed/strippan-NN-*.md`, and progress logs stay in `impl-plans/progress/`. This index and `strippan-20261130-dispatch.json` stay in `active/` as the run record. Manual GPUI observation (sentinel over occluding panes, click and context-menu replay, activation cancel, glide, Overview pan, wheel direction) has no automated coverage and is still open (AGENTS.md rule 6).
 
 ## Waves (DAG)
 

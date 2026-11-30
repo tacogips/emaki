@@ -5,7 +5,15 @@ use gpui::{App, KeyBinding};
 use super::{
     ConsumeIntoColumn, CycleColumnWidth, ExpelFromColumn, FocusLeft, FocusPaneDown, FocusPaneUp,
     FocusRight, MoveColumnLeft, MoveColumnRight, ToggleMaximizeColumn, ToggleOverview,
+    WheelDirection,
 };
+
+pub(super) fn wheel_delta(d: f32, direction: WheelDirection) -> f32 {
+    match direction {
+        WheelDirection::System => d,
+        WheelDirection::Inverted => -d,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Action {
@@ -60,6 +68,19 @@ pub(super) fn bind_default_keys(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_delta_table() {
+        let cases = [
+            (3.0, WheelDirection::System, 3.0),
+            (-3.0, WheelDirection::System, -3.0),
+            (3.0, WheelDirection::Inverted, -3.0),
+            (-3.0, WheelDirection::Inverted, 3.0),
+        ];
+        for (delta, direction, expected) in cases {
+            assert_eq!(wheel_delta(delta, direction), expected);
+        }
+    }
 
     #[test]
     fn action_command_table() {
