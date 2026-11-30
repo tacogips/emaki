@@ -4,10 +4,10 @@ Guidance for coding agents (Claude, Codex/Terra, Cursor, Riela workflow nodes) w
 
 ## Scope
 
-emaki is moving from TypeScript to a Rust/GPUI **Editor & Document View kit**:
+emaki is moving from TypeScript to a Rust/GPUI **Editor & Document View kit**. Current focus is the native GPUI version only; the WASM/web bridge (`emaki-wasm`) is deferred.
 
 - `proofs/` — Lean 4 specifications (source of truth for pure logic). Run Lean only through mise: `mise run formal:verify`.
-- `crates/emaki-core` — zero-dependency, `wasm32-unknown-unknown`-compatible pure engine ported from Lean. Never add third-party dependencies here.
+- `crates/emaki-core` — zero-dependency pure engine ported from Lean. Never add third-party dependencies here.
 - `crates/emaki-gpui` — GPUI Kit (`gpui-component` / `gpui-pre`) parts and the demo binary.
 - Design: `design-docs/specs/design-gpui-port.md` (+ `design-pdf-viewer.md`, `design-carousel-strip.md`).
 - Plans: `impl-plans/active/gpui-port-00-overview.md` (+ `pdf-viewer-00-overview.md`, `carousel-strip-00-overview.md`).
@@ -23,9 +23,9 @@ All cargo commands run through mise, which sets `RUSTC_WRAPPER=sccache`, a workt
 |------|---------|------|-----------|
 | L0 | `mise run check` | type-check `emaki-core` (workspace `default-members`) | < 1s |
 | L0 | `mise run check-pkg <crate>` | type-check one crate, no codegen/link | ~1s |
-| L1 | `mise run verify:fast` | fmt-check + clippy-core + test-core + wasm32 check | ~2s |
+| L1 | `mise run verify:fast` | fmt-check + clippy-core + test-core | ~2s |
 | L2 | `mise run check-gpui` | type-check `emaki-gpui` | ~1s |
-| L3 | `mise run verify` | fmt-check + workspace clippy `-D warnings` + all nextest + wasm32 check | |
+| L3 | `mise run verify` | fmt-check + workspace clippy `-D warnings` + all nextest | |
 | L4 | `mise run ci` | `formal:verify` + `verify` + `build` | |
 
 Rules:

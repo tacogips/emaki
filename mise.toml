@@ -70,9 +70,9 @@ fi
 # ---------------------------------------------------------------------------
 # Rust dev flow (tiered, fastest first)
 #   L0  check            core only, < 1s warm          (inner loop)
-#   L1  verify:fast      fmt-check + clippy-core + test-core + check-wasm
+#   L1  verify:fast      fmt-check + clippy-core + test-core
 #   L2  check-gpui       GPUI crates type-check, no codegen/link
-#   L3  verify           L1 + clippy --workspace + full tests
+#   L3  verify           fmt-check + clippy --workspace + full tests
 #   L4  ci               formal:verify + verify + build
 # ---------------------------------------------------------------------------
 
@@ -94,7 +94,7 @@ description = "Type-check every workspace member and target"
 run = "cargo check --workspace --all-targets"
 
 [tasks.check-wasm]
-description = "Ensure emaki-core still compiles for wasm32-unknown-unknown"
+description = "Optional (not gated): check emaki-core for wasm32-unknown-unknown"
 run = "cargo check -p emaki-core --target wasm32-unknown-unknown"
 
 [tasks.test-core]
@@ -130,16 +130,16 @@ description = "Check Rust and TOML formatting"
 run = "cargo fmt --all -- --check && RUST_LOG=warn taplo fmt --check Cargo.toml crates/*/Cargo.toml .config/*.toml"
 
 [tasks."verify:fast"]
-description = "L1: fast gate for core changes (fmt, clippy-core, test-core, wasm check)"
-run = "mise run fmt-check && mise run clippy-core && mise run test-core && mise run check-wasm"
+description = "L1: fast gate for core changes (fmt, clippy-core, test-core)"
+run = "mise run fmt-check && mise run clippy-core && mise run test-core"
 
 [tasks.lint]
 description = "Run all Rust lints (fmt + workspace clippy)"
 run = "mise run fmt-check && mise run clippy"
 
 [tasks.verify]
-description = "L3: full Rust gate (fmt, workspace clippy, all tests, wasm check)"
-run = "mise run lint && mise run test && mise run check-wasm"
+description = "L3: full Rust gate (fmt, workspace clippy, all tests)"
+run = "mise run lint && mise run test"
 
 [tasks.build]
 description = "Build workspace binaries"
