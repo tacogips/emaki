@@ -45,7 +45,7 @@ Existing state: `crates/emaki-core/src/rich.rs` (311 lines) has `MediaKind::{Ima
    - `pub struct DocEnvelope { pub doc_format: String, pub language: Option<String>, pub text: String, pub store: RichStore, pub canvases: Vec<crate::canvas::CanvasDoc> }`
    - `pub fn to_json(env: &DocEnvelope) -> String` and `pub fn from_json(s: &str) -> Result<DocEnvelope, PersistError>`.
    - `PersistError { pub offset: usize, pub message: String }`.
-   - Canvas serialisation reads `CanvasDoc`'s public API. If a needed field is private, **do not edit `canvas.rs`**; log a blocker instead. The canvas round trip is then limited to public data.
+   - Canvas serialisation reads `CanvasDoc` through its public API. Deserialisation rebuilds canvases **only** through the additive `CanvasDoc::restore` described in the Amendment below (superseding the earlier "do not edit canvas.rs" rule).
 4. `crates/emaki-gpui/src/rich_view.rs` (sharedPath): **only** add the `MediaKind::Custom { .. }` arm(s) needed for exhaustive matches, rendering a plain placeholder `div()` with the `kind` text. No other edits.
 
 ## Patterns to imitate
@@ -74,7 +74,27 @@ Existing state: `crates/emaki-core/src/rich.rs` (311 lines) has `MediaKind::{Ima
 - `wc -l crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs` → each < 1000.
 
 ## Done criteria
-- The pinned API exists. Tests pass. The `rich_view.rs` diff is limited to `Custom` arms. `canvas.rs` is unchanged. The progress log has hashes.
+- The pinned API exists. Tests pass. The `rich_view.rs` diff is limited to `Custom` arms. The `canvas.rs` diff is limited to the additive restore API, accessors and tests from the Amendment. The progress log has hashes and references the amendment.
+
+## Amendment 2026-11-30 (integration-paths-outside-writePaths / blocked-wave-scope-or-contract, round 1)
+- **Trigger**: integration-review finding `SR1-P03-CANVAS` (high). `CanvasDoc` keeps `shapes` and `next_shape_id` private (`crates/emaki-core/src/canvas.rs:163,166`), so persisted shape IDs cannot be restored. Evidence: `tmp/gpui-port-20261130/gpui-port-03-core-rich-media/canvas-prerequisite.log`.
+- **Scope decision**: `crates/emaki-core/src/canvas.rs` is added to this plan's **sharedPaths** for additive changes only. There is no clash: plan 06 (the only other canvas.rs owner) depends on this plan, and plan 09 only reads canvas.rs.
+- **Additive contract (pinned)**:
+  - `pub fn restore(id: u64, title: String, camera: CanvasCamera, shapes: Vec<Shape>) -> Result<CanvasDoc, RestoreError>`
+  - `pub struct RestoreError { pub duplicate_id: u64 }` (`Debug`, `PartialEq`)
+  - Duplicate shape IDs → `Err` (Canvas.lean `UniqueIds`).
+  - `next_shape_id = max(shape ids) + 1`, or 1 when `shapes` is empty.
+  - Undo/redo stacks are empty after restore.
+  - Add read accessors (`id()`, `title()`, `camera()`) only if they are missing, and only as needed for serialisation.
+- **Forbidden**: changing any existing `CanvasDoc`/`Shape`/`CanvasCamera` signature or behaviour; making `shapes`/`next_shape_id` public fields; editing `lib.rs`; narrowing the round-trip test to non-ID data.
+- **Added tests**:
+  - Restore with duplicate IDs → `Err`.
+  - Restore of shapes with IDs {3,7}, then `add_shape` → ID 8.
+  - Restore of empty shapes, then `add_shape` → ID 1.
+  - `from_json(to_json(env))` with a canvas whose shapes have IDs {3,7} (after deletions) → equal IDs, shapes, camera and title.
+- **Added verification**:
+  - `mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/canvas.rs`
+  - `mise x -- cargo nextest run -p emaki-core -E 'test(/rich|canvas/)'` → all pass, including the existing canvas tests.
 
 ## Progress Log
 (worker appends here)

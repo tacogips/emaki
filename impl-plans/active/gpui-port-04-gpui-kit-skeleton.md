@@ -55,5 +55,19 @@ Create the shared GPUI registry files once, so that wave 2–4 part plans can wo
 ## Done criteria
 - All 14 kit files exist (`mod.rs` plus 13 modules). `widgets.rs` compiles with the pinned functions. The `image` pin is present with a single lock version. The progress log has hashes.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 1)
+- **Trigger**: integration-review finding `SR1-P04-ORDER` (mid). The declaration order pinned in change 5 conflicts with rustfmt, and suppression attributes are forbidden (review comm-025784).
+- **Decision**: rustfmt's alphabetical `pub mod` order in `crates/emaki-gpui/src/kit/mod.rs` **satisfies change 5**. Module declaration order has no semantic effect. The intent is that all 13 modules are declared, so later waves own disjoint files. `#[rustfmt::skip]` or any other suppression stays forbidden.
+- **Remaining work (evidence only; no source change expected)**:
+  1. Re-run this plan's verification on the current tree and save fresh logs under `tmp/gpui-port-20261130/gpui-port-04-gpui-kit-skeleton/`. They must be newer than the mod.rs mtime.
+  2. Record current sha256 for every writePath in the Progress Log.
+  3. Report status completed when all blocking gates pass.
+- No change to writePaths.
+
 ## Progress Log
 (worker appends here)
+
+- 2026-11-30: Created all 14 kit files, implemented the four widget helpers, registered the module and pinned image 0.25.10 while retaining gpui-component. Source SHA-256 hashes: `tmp/gpui-port-20261130/gpui-port-04-gpui-kit-skeleton/source-sha256.txt`; per-edit preimages and intentions are alongside them.
+- Moving shared tree: `mise run check-gpui`, scoped rustfmt, taplo, image version count and advisory GPUI clippy passed. An initial check encountered an absent sibling `stream` module; the final rerun passed after that module appeared. Logs are in the plan evidence directory. Serial post-wave verification and review remain downstream.
+- `mise run verify` also passed on the moving shared tree: 25 tests passed; see `verify.log`.
+- Review P04-TI-01: removed all module-level rustfmt skips, restoring traversal of all 14 kit files. `check-gpui` passes, but scoped rustfmt and `mise run verify` fail because rustfmt sorts the pinned declarations; the review explicitly forbids reordering. Resolution requires reconciling those instructions. Current hashes and complete logs: `tmp/gpui-port-20261130/gpui-port-04-gpui-kit-skeleton/ti01-*`.

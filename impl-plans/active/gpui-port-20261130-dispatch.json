@@ -31,7 +31,7 @@
   "evidenceRoot": "tmp/gpui-port-20261130",
   "gitPolicy": "No push. Workers make no commits, branches, worktrees or stashes (overview Execution Protocol item 5). One branch (feat/gpui-migration) and one working directory. Evidence is data only (.log/.txt/.json) under tmp/gpui-port-20261130/<planId>/<attempt>/, which is gitignored (tmp/). Only mise run / mise x -- commands; never bare cargo.",
   "waves": [
-    ["gpui-port-01-core-file-splits", "gpui-port-02-core-lasso-stream", "gpui-port-03-core-rich-media", "gpui-port-04-gpui-kit-skeleton"],
+    ["gpui-port-03-core-rich-media", "gpui-port-04-gpui-kit-skeleton"],
     ["gpui-port-05-core-protocol", "gpui-port-06-lean-oracle", "gpui-port-07-gpui-text-foundation", "gpui-port-08-gpui-media", "gpui-port-09-draw-canvas-part"],
     ["gpui-port-10-lasso-overlay", "gpui-port-11-code-editor-part", "gpui-port-12-document-view-part", "gpui-port-13-rich-editor-part"],
     ["gpui-port-14-stream-composer"],
@@ -87,7 +87,8 @@
       {"decision": "V3 evidence must be affirmative COMPARED lines under EMAKI_REQUIRE_ORACLE=1; absent-binary SKIPPED is diagnostic only.", "rationale": "design §3.8 and §7.10."},
       {"decision": "Plan 04 pre-creates the kit module tree with placeholders and plan 02 registers an empty protocol module, so later waves own disjoint files and never touch shared registries.", "rationale": "Keeps writePaths disjoint within each wave; shared registries are edited once (wave 1) and again only in serial plan 15."},
       {"decision": "Per-plan blocking gates are owner-scoped; crate-wide clippy/fmt are advisory per plan and enforced by a serial post-wave gate.", "rationale": "Plan review S5-F1 (verified-fixed): parallel workers must not block on, or edit, sibling files."},
-      {"decision": "No sub-plan writes the overview; plan 15 records evidence in its own Progress Log and workflow finalization ticks the overview.", "rationale": "Plan review S5-F2 (verified-fixed): avoids a shared write on the overview."}
+      {"decision": "No sub-plan writes the overview; plan 15 records evidence in its own Progress Log and workflow finalization ticks the overview.", "rationale": "Plan review S5-F2 (verified-fixed): avoids a shared write on the overview."},
+      {"decision": "Amendment 2026-11-30 round 1: crates/emaki-core/src/canvas.rs is added to gpui-port-03 sharedPaths for the additive CanvasDoc::restore(id, title, camera, shapes) -> Result<CanvasDoc, RestoreError> contract; rustfmt's alphabetical pub mod order in kit/mod.rs satisfies gpui-port-04 change 5; accepted plans 01 and 02 become acceptedDependencies and are not redispatched.", "rationale": "Blocked plans gpui-port-03-core-rich-media (SR1-P03-CANVAS: CanvasDoc shapes/next_shape_id private, canvas round trip impossible inside writePaths) and gpui-port-04-gpui-kit-skeleton (SR1-P04-ORDER: pinned declaration order conflicted with rustfmt and no-suppression rule). Accepted in step5-impl-plan-review comm-025795; plan amendments at gpui-port-03-core-rich-media.md:79-97 and gpui-port-04-gpui-kit-skeleton.md:58-65."}
     ],
     "intentionalTradeoffs": [
       "Advisory per-plan clippy moves crate-wide lint failures to the post-wave gate, which may add repair round-trips.",
@@ -125,60 +126,21 @@
       ".config/nextest.toml"
     ]
   },
-  "plans": [
+  "acceptedDependencies": [
     {
       "planId": "gpui-port-01-core-file-splits",
       "planPath": "impl-plans/active/gpui-port-01-core-file-splits.md",
-      "dependsOn": [],
-      "writePaths": [
-        "crates/emaki-core/src/highlight.rs",
-        "crates/emaki-core/src/highlight",
-        "crates/emaki-core/src/vim.rs",
-        "crates/emaki-core/src/vim",
-        "impl-plans/active/gpui-port-01-core-file-splits.md",
-        "tmp/gpui-port-20261130/gpui-port-01-core-file-splits"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [],
-      "acceptanceCriteria": [
-        "highlight.rs and vim.rs are split into feature submodules with unchanged behaviour and public paths; lib.rs diff is empty.",
-        "highlight_converges_after_offscreen_edit test passes; all existing highlight and vim tests pass.",
-        "Every touched .rs file is under 1000 lines; Progress Log records hashes and the convergence result."
-      ],
-      "verification": [
-        "mise run check",
-        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/highlight.rs crates/emaki-core/src/highlight/*.rs crates/emaki-core/src/vim.rs crates/emaki-core/src/vim/*.rs",
-        "mise x -- cargo nextest run -p emaki-core -E 'test(/highlight|vim/)'",
-        "wc -l crates/emaki-core/src/highlight.rs crates/emaki-core/src/highlight/*.rs crates/emaki-core/src/vim.rs crates/emaki-core/src/vim/*.rs"
-      ]
+      "commit": "0ee83a49feb13eead94a90156acd42445088c5eb",
+      "provides": "Branch-accepted (provisional until serial integration): highlight.rs/vim.rs split into private submodules highlight/{json,rust,typescript,markdown}.rs and vim/motions.rs with unchanged public APIs, plus highlight_converges_after_offscreen_edit test. Implementation is uncommitted in the working tree on top of this checkpoint commit; not redispatched."
     },
     {
       "planId": "gpui-port-02-core-lasso-stream",
       "planPath": "impl-plans/active/gpui-port-02-core-lasso-stream.md",
-      "dependsOn": [],
-      "writePaths": [
-        "crates/emaki-core/src/lib.rs",
-        "crates/emaki-core/src/lasso.rs",
-        "crates/emaki-core/src/lasso",
-        "crates/emaki-core/src/stream.rs",
-        "crates/emaki-core/src/protocol.rs",
-        "impl-plans/active/gpui-port-02-core-lasso-stream.md",
-        "tmp/gpui-port-20261130/gpui-port-02-core-lasso-stream"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [],
-      "acceptanceCriteria": [
-        "lib.rs registers lasso, protocol and stream with the pinned re-exports and nothing else.",
-        "The pinned lasso and stream APIs exist exactly as written; protocol.rs is the placeholder only.",
-        "Lasso overlap, expand_to_sentence (CJK/emoji), select None-propagation and stream well-formedness tests pass."
-      ],
-      "verification": [
-        "mise run check",
-        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/lib.rs crates/emaki-core/src/lasso.rs crates/emaki-core/src/stream.rs crates/emaki-core/src/protocol.rs",
-        "mise x -- cargo nextest run -p emaki-core -E 'test(/lasso|stream/)'",
-        "wc -l crates/emaki-core/src/lasso.rs crates/emaki-core/src/stream.rs"
-      ]
-    },
+      "commit": "0ee83a49feb13eead94a90156acd42445088c5eb",
+      "provides": "Branch-accepted (provisional until serial integration): emaki-core lib.rs registers lasso, protocol (placeholder) and stream with pinned re-exports; pinned lasso API (HitBox, LassoTarget, SelectionExtracted, SurfacePt, TargetKind, expand_to_sentence, select) and stream API (StreamEntry, StreamRole, StreamState, is_well_formed). Implementation is uncommitted in the working tree on top of this checkpoint commit; not redispatched."
+    }
+  ],
+  "plans": [
     {
       "planId": "gpui-port-03-core-rich-media",
       "planPath": "impl-plans/active/gpui-port-03-core-rich-media.md",
@@ -190,23 +152,25 @@
         "tmp/gpui-port-20261130/gpui-port-03-core-rich-media"
       ],
       "sharedPaths": [
-        "crates/emaki-gpui/src/rich_view.rs"
+        "crates/emaki-gpui/src/rich_view.rs",
+        "crates/emaki-core/src/canvas.rs"
       ],
       "sharedPathNotes": [
-        {"path": "crates/emaki-gpui/src/rich_view.rs", "intendedEdit": "Only add the MediaKind::Custom { .. } match arm(s) rendering a placeholder div() with the kind text so the legacy view compiles; no other edits. Plan 15 later deletes this file."}
+        {"path": "crates/emaki-gpui/src/rich_view.rs", "intendedEdit": "Only add the MediaKind::Custom { .. } match arm(s) rendering a placeholder div() with the kind text so the legacy view compiles; no other edits. Plan 15 later deletes this file."},
+        {"path": "crates/emaki-core/src/canvas.rs", "intendedEdit": "Amendment 2026-11-30 round 1: additive only. Add pub fn CanvasDoc::restore(id: u64, title: String, camera: CanvasCamera, shapes: Vec<Shape>) -> Result<CanvasDoc, RestoreError> and pub struct RestoreError { pub duplicate_id: u64 } (Debug, PartialEq); duplicate shape IDs -> Err (Canvas.lean UniqueIds); next_shape_id = max id + 1 or 1 if empty; empty undo/redo; read accessors only if missing; plus the four restore tests. No existing signature or behaviour change; shapes/next_shape_id stay private; lib.rs untouched. Plan 06 later preserves this API."}
       ],
       "artifactRoots": [],
       "acceptanceCriteria": [
         "Pinned MediaPlayback/PlaybackState and DocEnvelope/to_json/from_json/PersistError APIs exist; MediaKind::Custom added; RichStore playback side table works.",
-        "Playback transition and emaki-doc-v1 round-trip tests pass; existing seek_video/toggle_video_playback behaviour unchanged.",
-        "rich_view.rs diff limited to Custom arms; canvas.rs unchanged; check-gpui passes."
+        "Playback transition and emaki-doc-v1 round-trip tests pass (including a canvas with shape IDs {3,7} restored with equal IDs, shapes, camera and title); existing seek_video/toggle_video_playback behaviour unchanged.",
+        "rich_view.rs diff limited to Custom arms; canvas.rs diff limited to the additive CanvasDoc::restore/RestoreError API, needed accessors and restore tests (duplicate IDs -> Err; {3,7} then add_shape -> 8; empty then add_shape -> 1); check-gpui passes."
       ],
       "verification": [
         "mise run check",
-        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs crates/emaki-gpui/src/rich_view.rs",
-        "mise x -- cargo nextest run -p emaki-core -E 'test(/rich/)'",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs crates/emaki-core/src/canvas.rs crates/emaki-gpui/src/rich_view.rs",
+        "mise x -- cargo nextest run -p emaki-core -E 'test(/rich|canvas/)'",
         "mise run check-gpui",
-        "wc -l crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs"
+        "wc -l crates/emaki-core/src/rich.rs crates/emaki-core/src/rich/*.rs crates/emaki-core/src/canvas.rs"
       ]
     },
     {
