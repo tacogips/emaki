@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use emaki_gpui::{language_for_path, EmakiWorkspace};
-use gpui::{px, size, AppContext, Application, Bounds, WindowBounds, WindowOptions};
+use emaki_gpui::{EmakiWorkspace, language_for_path};
+use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use gpui_component::Root;
 
 const WELCOME_BUFFER: &str = r#"// emaki-gpui — GPUI Kit Editor + Syntax Format + Rich/Media/Canvas + Terminal (Vim + Hop)
@@ -29,7 +29,7 @@ fn main() {
     };
     let language = language_for_path(file_path.as_ref());
 
-    Application::new().run(move |cx| {
+    Application::with_platform(gpui_platform::current_platform(false)).run(move |cx| {
         gpui_component::init(cx);
         let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
         cx.open_window(

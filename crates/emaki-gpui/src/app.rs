@@ -5,11 +5,11 @@
 
 use std::path::PathBuf;
 
-use emaki_core::{format_document, Document, HopKind, HopSession, HopStep, LanguageId, Rgba};
-use gpui::{div, prelude::*, px, Context, Entity, KeyDownEvent, Window};
+use emaki_core::{Document, HopKind, HopSession, HopStep, LanguageId, Rgba, format_document};
+use gpui::{Context, Entity, Focusable as _, KeyDownEvent, Window, div, prelude::*, px};
+use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Editor, EditorState, Position};
-use gpui_component::Sizable as _;
 
 use crate::color::to_hsla;
 use crate::rich_view::RichMediaView;
@@ -185,7 +185,8 @@ impl EmakiWorkspace {
                 }
                 "3" => {
                     self.mode = WorkspaceMode::Terminal;
-                    self.term_view.read(cx).focus(window);
+                    let handle = self.term_view.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
                     cx.notify();
                 }
                 "q" => cx.quit(),
@@ -217,7 +218,8 @@ impl Render for EmakiWorkspace {
             btn.on_click(cx.listener(move |this, _, window, cx| {
                 this.mode = mode;
                 if mode == WorkspaceMode::Terminal {
-                    this.term_view.read(cx).focus(window);
+                    let handle = this.term_view.read(cx).focus_handle(cx);
+                    window.focus(&handle, cx);
                 }
                 cx.notify();
             }))

@@ -1,14 +1,41 @@
 [workspace]
-members = [
-    "crates/emaki-core",
-    "crates/emaki-gpui",
-]
-resolver = "2"
+resolver = "3"
+members = ["crates/emaki-core", "crates/emaki-gpui"]
+# Plain `cargo check` / `cargo nextest run` stay on the zero-dependency core
+# (sub-second inner loop). GPUI crates are opted in with `--workspace` or `-p`
+# (see `mise run check-all`, `mise run check-gpui`).
+default-members = ["crates/emaki-core"]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 license = "MIT"
+repository = "https://github.com/tacogips/emaki"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# Single source of truth for third-party versions and features. Every crate uses
+# `dep.workspace = true`, so all members resolve one feature set per dependency
+# and switching between `-p emaki-gpui` and `--workspace` never rebuilds GPUI.
+[workspace.dependencies]
+emaki-core = { path = "crates/emaki-core" }
+# Match gpui-component 0.11.0's gpui-pre 0.3.14 while disabling unused Linux/Windows features on macOS.
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+# Platform bootstrap (`Application::with_platform(gpui_platform::current_platform(false))`).
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+# GPUI Kit (gpui-component) with minimal tree-sitter languages for fast builds.
+gpui-component = { version = "=0.11.0", default-features = false, features = [
+  "tree-sitter",
+  "tree-sitter-rust",
+  "tree-sitter-typescript",
+  "tree-sitter-markdown",
+] }
 
 [profile.dev]
 # Keep line numbers for backtraces while cutting debug info size and link time.
@@ -17,6 +44,10 @@ split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 # Skip debug info for third-party dependencies in dev builds to accelerate codegen and linking.
+debug = 0
+
+# `cargo check` never needs debug info; keep build-script/proc-macro hosts lean too.
+[profile.dev.build-override]
 debug = 0
 
 [profile.release]

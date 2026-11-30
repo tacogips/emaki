@@ -3,16 +3,36 @@ min_version = "2026.8.3"
 [vars]
 project_tool_cache = "{{ config_root }}/.mise/cache"
 
+# Linked Git worktrees (riela fan-out implementers, parallel branches) share the
+# primary checkout's Rust caches so GPUI and its ~500 crates are compiled once
+# and served from sccache everywhere.
+rust_cache = '''
+{%- if [config_root, ".git"] | join_path is file -%}
+{%- set primary = exec(command="git -C " ~ (config_root | quote) ~ " worktree list --porcelain") | split(pat="\n") | first | regex_replace(pattern="^worktree ", rep="") | trim -%}
+{{ [primary, ".mise", "cache"] | join_path }}
+{%- else -%}
+{{ vars.project_tool_cache }}
+{%- endif -%}
+'''
+
 [env]
-CARGO_HOME = "${CARGO_HOME:-{{ vars.project_tool_cache }}/cargo}"
-SCCACHE_DIR = "${SCCACHE_DIR:-{{ vars.project_tool_cache }}/sccache}"
+# Resolve relative overrides from the project root and preserve absolute overrides.
+CARGO_HOME = '{{ [config_root, env.CARGO_HOME | default(value=vars.rust_cache ~ "/cargo", boolean=true)] | join_path }}'
+SCCACHE_DIR = '{{ [config_root, env.SCCACHE_DIR | default(value=vars.rust_cache ~ "/sccache", boolean=true)] | join_path }}'
+SCCACHE_CACHE_SIZE = "40G"
+PRE_COMMIT_HOME = "{{ vars.project_tool_cache }}/pre-commit"
 RUSTC_WRAPPER = "sccache"
 CARGO_TERM_QUIET = "true"
 
 [tools]
-rust = "1.100.0"
+rust = { version = "1.100.0", targets = "wasm32-unknown-unknown", components = "clippy,rustfmt" }
+rust-analyzer = "latest"
 sccache = "latest"
+taplo = "latest"
 "cargo:cargo-nextest" = "latest"
+"cargo:cargo-audit" = "latest"
+gitleaks = "latest"
+pre-commit = "latest"
 
 [tools."github:leanprover/lean4"]
 version = "4.36.0"
@@ -47,63 +67,152 @@ if grep -rnE '\b(sorry|admit|native_decide)\b|^axiom\b' Emaki Emaki.lean; then
 fi
 '''
 
+# ---------------------------------------------------------------------------
+# Rust dev flow (tiered, fastest first)
+#   L0  check            core only, < 1s warm          (inner loop)
+#   L1  verify:fast      fmt-check + clippy-core + test-core + check-wasm
+#   L2  check-gpui       GPUI crates type-check, no codegen/link
+#   L3  verify           L1 + clippy --workspace + full tests
+#   L4  ci               formal:verify + verify + build
+# ---------------------------------------------------------------------------
+
+[tasks.check]
+description = "L0: type-check zero-dependency emaki-core (default-members)"
+run = "cargo check --all-targets"
+
+[tasks.check-pkg]
+description = "Fast type-check for a single workspace package (skips codegen and linking)"
+usage = 'arg "<pkg>" help="Workspace package name"'
+run = 'cargo check --all-targets -p "$usage_pkg"'
+
+[tasks.check-gpui]
+description = "L2: type-check the GPUI kit crate(s) (no codegen or linking)"
+run = "cargo check --all-targets -p emaki-gpui"
+
+[tasks.check-all]
+description = "Type-check every workspace member and target"
+run = "cargo check --workspace --all-targets"
+
+[tasks.check-wasm]
+description = "Ensure emaki-core still compiles for wasm32-unknown-unknown"
+run = "cargo check -p emaki-core --target wasm32-unknown-unknown"
+
+[tasks.test-core]
+description = "Run zero-dependency emaki-core tests (sub-second)"
+run = "cargo nextest run -p emaki-core"
+
+[tasks.test]
+description = "Run all workspace tests with nextest"
+run = "cargo nextest run --workspace"
+
+[tasks.test-verbose]
+description = "Run all workspace tests with captured output shown"
+run = "cargo nextest run --workspace --no-capture"
+
+[tasks.test-cargo]
+description = "Run all workspace tests (including doctests) with cargo test"
+run = "cargo test --workspace"
+
+[tasks.clippy-core]
+description = "Clippy (deny warnings) for emaki-core only"
+run = "cargo clippy -p emaki-core --all-targets -- -D warnings"
+
+[tasks.clippy]
+description = "Clippy (deny warnings) across the whole workspace"
+run = "cargo clippy --workspace --all-targets -- -D warnings"
+
+[tasks.fmt]
+description = "Format Rust code and TOML manifests"
+run = "cargo fmt --all && RUST_LOG=warn taplo fmt Cargo.toml crates/*/Cargo.toml .config/*.toml"
+
+[tasks.fmt-check]
+description = "Check Rust and TOML formatting"
+run = "cargo fmt --all -- --check && RUST_LOG=warn taplo fmt --check Cargo.toml crates/*/Cargo.toml .config/*.toml"
+
+[tasks."verify:fast"]
+description = "L1: fast gate for core changes (fmt, clippy-core, test-core, wasm check)"
+run = "mise run fmt-check && mise run clippy-core && mise run test-core && mise run check-wasm"
+
+[tasks.lint]
+description = "Run all Rust lints (fmt + workspace clippy)"
+run = "mise run fmt-check && mise run clippy"
+
+[tasks.verify]
+description = "L3: full Rust gate (fmt, workspace clippy, all tests, wasm check)"
+run = "mise run lint && mise run test && mise run check-wasm"
+
 [tasks.build]
 description = "Build workspace binaries"
-run = "cargo build"
+run = "cargo build --workspace"
 
 [tasks.build-release]
 description = "Build release binaries"
-run = "cargo build --release"
+run = "cargo build --workspace --release"
 
 [tasks.run]
 description = "Run the GPUI editor binary"
 run = "cargo run -p emaki-gpui"
 
-[tasks.test]
-description = "Run all workspace tests with nextest"
-run = "NEXTEST_STATUS_LEVEL=fail NEXTEST_FAILURE_OUTPUT=immediate-final NEXTEST_HIDE_PROGRESS_BAR=1 cargo nextest run"
-
-[tasks.test-core]
-description = "Run zero-dependency emaki-core tests (sub-second)"
-run = "NEXTEST_STATUS_LEVEL=fail NEXTEST_FAILURE_OUTPUT=immediate-final NEXTEST_HIDE_PROGRESS_BAR=1 cargo nextest run -p emaki-core"
-
-[tasks.test-cargo]
-description = "Run tests with cargo test"
-run = "cargo test"
-
-[tasks.check]
-description = "Run cargo check across workspace"
-run = "cargo check"
-
-[tasks.check-pkg]
-description = "Fast type-check for a single workspace package (skips codegen and linking)"
-usage = 'arg "<pkg>" help="Workspace package name"'
-run = 'cargo check -p "$usage_pkg"'
-
 [tasks.timings]
 description = "Build with Cargo HTML timing report to diagnose rebuild bottlenecks"
-run = "cargo build --timings"
+run = "cargo build --workspace --timings"
 
 [tasks.sccache-stats]
 description = "Show sccache build cache statistics"
 run = "sccache --show-stats"
 
-[tasks.clippy]
-description = "Run clippy across all targets"
-run = "cargo clippy --workspace --all-targets -- -D warnings"
+[tasks.nightly-setup]
+description = "Install nightly Rust toolchain with Cranelift codegen backend for fast dev builds"
+run = "rustup toolchain install nightly --component rustc-codegen-cranelift-preview"
 
-[tasks.fmt]
-description = "Format Rust code"
-run = "cargo fmt --all"
+[tasks.check-nightly]
+description = "cargo check with nightly parallel rustc frontend (--jobs-frontend, default 4)"
+run = 'RUSTFLAGS="-Zunstable-options --jobs-frontend=${RUST_FRONTEND_JOBS:-4}" cargo +nightly check --workspace --all-targets'
 
-[tasks.fmt-check]
-description = "Check Rust formatting"
-run = "cargo fmt --all -- --check"
+[tasks.build-cranelift]
+description = "Fast dev build using nightly Cranelift codegen backend"
+run = "CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift cargo +nightly build --workspace -Zcodegen-backend"
 
-[tasks.lint]
-description = "Run all Rust lints"
-run = "mise run fmt-check && mise run clippy"
+[tasks.test-cranelift]
+description = "Fast dev test run using nightly Cranelift codegen backend"
+run = "CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift cargo +nightly nextest run --workspace -Zcodegen-backend"
+
+[tasks.clean]
+description = "Clean build artifacts"
+run = "cargo clean"
+
+[tasks.doc]
+description = "Generate documentation"
+run = "cargo doc --workspace --no-deps"
+
+[tasks.audit]
+description = "Run RustSec security audit on Cargo.lock"
+run = "cargo audit"
+
+[tasks.worktree-clean]
+description = "Remove target/ of a merged worktree and the worktree itself"
+usage = 'arg "<path>" help="Worktree path"'
+run = 'rm -rf "$usage_path/target" && git worktree remove "$usage_path" && rm -rf "$usage_path"'
 
 [tasks.ci]
-description = "Run Lean verification, Rust lints, tests, and build"
-run = "mise run formal:verify && mise run lint && mise run test && mise run build"
+description = "L4: Lean verification, full Rust gate, and build"
+run = "mise run formal:verify && mise run verify && mise run build"
+
+[tasks.install-git-hooks]
+description = "Install mise tools and the repository pre-commit hook"
+run = '''
+mise install
+
+hooks_path=$(git config --local --get core.hooksPath || true)
+if [ "$hooks_path" = ".git/hooks" ]; then
+  git config --local --unset-all core.hooksPath
+  hooks_path=""
+fi
+
+if [ -z "$hooks_path" ]; then
+  mise exec -- pre-commit install
+else
+  mise exec -- pre-commit validate-config .pre-commit-config.yaml
+  echo "Using existing custom Git hooks path: $hooks_path"
+fi
+'''

@@ -107,11 +107,7 @@ pub fn apply_diff<T: PartialEq + Clone>(ops: &[DiffOp<T>], a: &[T]) -> Option<Ve
             }
         }
     }
-    if idx == a.len() {
-        Some(out)
-    } else {
-        None
-    }
+    if idx == a.len() { Some(out) } else { None }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -4,7 +4,7 @@
 //! - Unrestricted Vim motions + Hop jump labels across scrollback & screen
 
 use emaki_core::{CursorShape, HopKind, Rgba, TermShell};
-use gpui::{div, prelude::*, px, Context, FocusHandle, Focusable, KeyDownEvent, Window};
+use gpui::{Context, FocusHandle, Focusable, KeyDownEvent, Window, div, prelude::*, px};
 
 use crate::color::to_hsla;
 
@@ -22,8 +22,8 @@ impl TerminalView {
         }
     }
 
-    pub fn focus(&self, window: &mut Window) {
-        window.focus(&self.focus_handle);
+    pub fn focus(&self, window: &mut Window, cx: &mut gpui::App) {
+        window.focus(&self.focus_handle, cx);
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -43,14 +43,13 @@ impl TerminalView {
             && ks.key != "backspace"
             && ks.key != "up"
             && ks.key != "down"
+            && let Some(ch) = ks.key_char.as_deref()
+            && !ch.is_empty()
+            && !ch.chars().all(|c| c.is_control())
         {
-            if let Some(ch) = ks.key_char.as_deref() {
-                if !ch.is_empty() && !ch.chars().all(|c| c.is_control()) {
-                    self.shell.insert_shell_text(ch);
-                    cx.notify();
-                    return;
-                }
-            }
+            self.shell.insert_shell_text(ch);
+            cx.notify();
+            return;
         }
 
         let handled = self
@@ -97,7 +96,7 @@ impl Render for TerminalView {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.focus(window);
+                    this.focus(window, cx);
                     cx.notify();
                 }),
             )
@@ -149,7 +148,7 @@ impl Render for TerminalView {
                             .on_mouse_down(
                                 gpui::MouseButton::Left,
                                 cx.listener(move |this, _, window, cx| {
-                                    this.focus(window);
+                                    this.focus(window, cx);
                                     this.shell.start_hop(start_line, total, HopKind::Word);
                                     cx.notify();
                                 }),

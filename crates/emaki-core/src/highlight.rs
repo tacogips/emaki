@@ -226,20 +226,21 @@ impl IncrementalHighlighter {
             return;
         }
         self.checkpoints.insert(line, state.clone());
-        if let Some(prev) = self.stale.get(&line) {
-            if line > self.changed_through && prev == state {
-                let promoted: Vec<(usize, TokenizerState)> = self
-                    .stale
-                    .iter()
-                    .filter(|&(&n, _)| n > line)
-                    .map(|(&n, s)| (n, s.clone()))
-                    .collect();
-                for (n, s) in promoted {
-                    self.checkpoints.insert(n, s);
-                }
-                self.stale.clear();
-                return;
+        if let Some(prev) = self.stale.get(&line)
+            && line > self.changed_through
+            && prev == state
+        {
+            let promoted: Vec<(usize, TokenizerState)> = self
+                .stale
+                .iter()
+                .filter(|&(&n, _)| n > line)
+                .map(|(&n, s)| (n, s.clone()))
+                .collect();
+            for (n, s) in promoted {
+                self.checkpoints.insert(n, s);
             }
+            self.stale.clear();
+            return;
         }
         self.stale.remove(&line);
     }
@@ -258,11 +259,11 @@ impl IncrementalHighlighter {
             self.record_checkpoint(cur, &st);
 
             let aligned = (target / self.checkpoint_every) * self.checkpoint_every;
-            if aligned > self.cursor {
-                if let Some(known) = self.checkpoints.get(&aligned).cloned() {
-                    self.cursor = aligned;
-                    self.cursor_state = known;
-                }
+            if aligned > self.cursor
+                && let Some(known) = self.checkpoints.get(&aligned).cloned()
+            {
+                self.cursor = aligned;
+                self.cursor_state = known;
             }
         }
         self.cursor >= target

@@ -2,7 +2,7 @@
 //! Decorations, IncrementalHighlighter, Palette, and optional VimController.
 
 use crate::decor::DecorationStore;
-use crate::doc::{allow_transaction, Document, Edit, Range, Selection, UserEvent};
+use crate::doc::{Document, Edit, Range, Selection, UserEvent, allow_transaction};
 use crate::heightmap::Heightmap;
 use crate::highlight::{IncrementalHighlighter, LanguageId, LineToken};
 use crate::history::{History, HistoryEntry};

@@ -3,7 +3,12 @@ name = "emaki-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 description = "Zero-dependency core engine for emaki, ported from Lean 4 specifications."
 
 [dependencies]
 # Intentionally empty: pure std for sub-second builds and tests.
+
+[lints]
+workspace = true

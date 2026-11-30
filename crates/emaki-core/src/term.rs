@@ -2,6 +2,7 @@
 //! - Shell-line-only editable input (`[prompt_start, doc.len()]`)
 //! - Immutable terminal scrollback & ANSI SGR color styling
 //! - Unrestricted Vim motions & Hop jump navigation across scrollback and screen
+//!
 //! Ported from `proofs/Emaki/TermShell.lean` and `proofs/Emaki/Sgr.lean`.
 
 use std::process::Command;

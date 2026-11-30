@@ -2,11 +2,11 @@
 
 use emaki_core::{CanvasDoc, DrawTool, Pt, Rgba, ShapeKind};
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, size, Bounds, Context, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Window,
+    Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder,
+    Pixels, Point, Window, canvas, div, fill, point, prelude::*, px, size,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 
 use crate::color::to_hsla;
 
@@ -346,18 +346,18 @@ impl Render for DrawCanvasView {
                                         &to_px,
                                         window,
                                     );
-                                    if selected_id == Some(shape.id) {
-                                        if let Some(b) = shape.kind.bbox() {
-                                            let p0 = to_px(Pt::new(b.min_x - 4.0, b.min_y - 4.0));
-                                            let p1 = to_px(Pt::new(b.max_x + 4.0, b.max_y + 4.0));
-                                            paint_rect_outline(
-                                                p0,
-                                                p1,
-                                                Rgba::from_u8(235, 203, 139, 255),
-                                                1.5,
-                                                window,
-                                            );
-                                        }
+                                    if selected_id == Some(shape.id)
+                                        && let Some(b) = shape.kind.bbox()
+                                    {
+                                        let p0 = to_px(Pt::new(b.min_x - 4.0, b.min_y - 4.0));
+                                        let p1 = to_px(Pt::new(b.max_x + 4.0, b.max_y + 4.0));
+                                        paint_rect_outline(
+                                            p0,
+                                            p1,
+                                            Rgba::from_u8(235, 203, 139, 255),
+                                            1.5,
+                                            window,
+                                        );
                                     }
                                 }
 

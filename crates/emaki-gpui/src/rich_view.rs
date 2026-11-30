@@ -1,10 +1,10 @@
 //! Rich text + embedded media (Image, Video, Nodetto-style DrawingCanvas) view for GPUI Kit.
 
 use emaki_core::{Document, ElementDisplay, ElementMetrics, MediaKind, Rgba, RichStore};
-use gpui::{div, prelude::*, px, Context, Entity, Window};
+use gpui::{Context, Entity, Window, div, prelude::*, px};
+use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Editor, EditorState};
-use gpui_component::Sizable as _;
 
 use crate::color::to_hsla;
 use crate::draw_canvas::DrawCanvasView;
@@ -34,9 +34,10 @@ impl RichMediaView {
         let mut rich = RichStore::new();
 
         // Seed with an Image block, a Video block, and a Nodetto-style Drawing Canvas block
+        let at = doc.len();
         rich.insert_element(
             &mut doc,
-            doc.len(),
+            at,
             ElementDisplay::Block,
             MediaKind::Image {
                 src: "assets/architecture-preview.png".to_string(),
@@ -44,9 +45,10 @@ impl RichMediaView {
             },
             ElementMetrics::clamped(480.0, 140.0, 140.0),
         );
+        let at = doc.len();
         rich.insert_element(
             &mut doc,
-            doc.len(),
+            at,
             ElementDisplay::Block,
             MediaKind::Video {
                 src: "assets/emaki-demo.mp4".to_string(),
@@ -58,9 +60,10 @@ impl RichMediaView {
             ElementMetrics::clamped(480.0, 120.0, 120.0),
         );
         let canvas_id = 1;
+        let at = doc.len();
         rich.insert_element(
             &mut doc,
-            doc.len(),
+            at,
             ElementDisplay::Block,
             MediaKind::Canvas {
                 canvas_id,
@@ -81,9 +84,10 @@ impl RichMediaView {
 
     fn insert_image(&mut self, cx: &mut Context<Self>) {
         let count = self.rich.elements().len() + 1;
+        let at = self.doc.len();
         self.rich.insert_element(
             &mut self.doc,
-            self.doc.len(),
+            at,
             ElementDisplay::Block,
             MediaKind::Image {
                 src: format!("image-{count}.png"),
@@ -96,9 +100,10 @@ impl RichMediaView {
 
     fn insert_video(&mut self, cx: &mut Context<Self>) {
         let count = self.rich.elements().len() + 1;
+        let at = self.doc.len();
         self.rich.insert_element(
             &mut self.doc,
-            self.doc.len(),
+            at,
             ElementDisplay::Block,
             MediaKind::Video {
                 src: format!("clip-{count}.mp4"),
@@ -116,9 +121,10 @@ impl RichMediaView {
         let id = self.next_canvas_id;
         self.next_canvas_id += 1;
         let title = format!("Drawing Canvas #{id}");
+        let at = self.doc.len();
         self.rich.insert_element(
             &mut self.doc,
-            self.doc.len(),
+            at,
             ElementDisplay::Block,
             MediaKind::Canvas {
                 canvas_id: id,

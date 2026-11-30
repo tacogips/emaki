@@ -247,11 +247,11 @@ impl RichStore {
     /// Toggle play/pause on an embedded video element.
     pub fn toggle_video_playback(&mut self, element_id: u64) -> bool {
         for el in &mut self.elements {
-            if el.id == element_id {
-                if let MediaKind::Video { playing, .. } = &mut el.media {
-                    *playing = !*playing;
-                    return *playing;
-                }
+            if el.id == element_id
+                && let MediaKind::Video { playing, .. } = &mut el.media
+            {
+                *playing = !*playing;
+                return *playing;
             }
         }
         false
@@ -260,15 +260,14 @@ impl RichStore {
     /// Seek an embedded video element to `position_ms`.
     pub fn seek_video(&mut self, element_id: u64, position_ms: u64) {
         for el in &mut self.elements {
-            if el.id == element_id {
-                if let MediaKind::Video {
+            if el.id == element_id
+                && let MediaKind::Video {
                     duration_ms,
                     position_ms: pos,
                     ..
                 } = &mut el.media
-                {
-                    *pos = position_ms.min(*duration_ms);
-                }
+            {
+                *pos = position_ms.min(*duration_ms);
             }
         }
     }
