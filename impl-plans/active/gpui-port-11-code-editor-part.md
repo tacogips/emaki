@@ -50,5 +50,31 @@ Implement `kit::code_editor::CodeEditorPart`, an interactive code editor built o
 ## Done criteria
 - Pinned API present. Tests pass. No `gpui_component` import. The progress log has hashes and references.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 1)
+- **Blocker resolved**: design §3.4 says invalid JSON must be returned unchanged with a diagnostic. `format::format_document` returns only `String`, and the strict parser in `rich/json.rs` is `pub(super)` inside an accepted plan's frozen module. The "no core edits" non-goal is narrowed to the single additive edit below. `crates/emaki-core/src/format.rs` is added to this plan's `sharedPaths`. Plan 06 now `dependsOn` this plan, so no other plan edits `format.rs` in the same wave.
+- **Additive core contract** in `crates/emaki-core/src/format.rs`. This is Rust-only: tested, not proved.
+  - `#[derive(Debug, Clone, PartialEq, Eq)] pub struct FormatDiagnostic { pub message: String, pub offset: usize }`. `offset` is the UTF-8 byte offset of the first error.
+  - `pub fn format_document_checked(lang: LanguageId, text: &str) -> Result<String, FormatDiagnostic>`. For `LanguageId::Json`, run a private strict validator first. On `Err`, return the diagnostic and do not format. On `Ok`, return `format_document(lang, text)`. Every other language returns `Ok(format_document(lang, text))`.
+  - The private `fn validate_json_strict(text: &str) -> Result<(), FormatDiagnostic>` is an allocation-light recursive-descent check of RFC 8259 syntax. It accepts surrounding whitespace and exactly one value, and rejects trailing input (`1 2`), trailing commas, unterminated strings, bad escapes and bare words other than `true`, `false` and `null`. Imitate the structure of `crates/emaki-core/src/rich/json.rs:Parser` (read only; **do not edit or widen** `rich/json.rs`, which belongs to accepted plan 03). Do not build a `Value`.
+  - **Invariants**: `format_document` and `format_json` keep their exact signatures and behaviour. Do not edit `crates/emaki-core/src/lib.rs` (plan 15 owns re-exports), so call the function as `emaki_core::format::format_document_checked`. Lean is unaffected: `proofs/Emaki/Format.lean` states `PreservesSemantics` over an abstract `parse : List Char → Option AST`, and this API is the Rust analogue of `parse = none → unchanged`. Record "tested, not proved" in the module doc.
+- **`CodeEditorPart::format`** calls `format_document_checked(engine.language(), text)`. On `Err(d)` it emits `CodeEditorEvent::FormatDiagnostic(d.message)` (the pinned `String` payload is unchanged) and makes no edit and no history entry, then returns `false`. On `Ok(s)`: if `s == text` it returns `false` with no history entry; otherwise it applies one `apply_edit(.., record_history = true)` and returns `true`.
+- **Added core tests** in `format.rs`, run with `cargo nextest -E 'test(/format/)'`:
+  - `format_document_checked(Json, "1 2")` → `Err` with offset 2.
+  - `"{\"a\":1,}"` → `Err`.
+  - `"\"abc"` → `Err`.
+  - `" {\"a\":[1,true,null,\"x\\n\"]} "` → `Ok` equal to `format_json` of the same input.
+  - `(Rust, "fn a(){}\n")` → `Ok(format_document(Rust, ..))`.
+  - An existing `format_json` test still passes unchanged.
+- **Verification** (each must exit 0; logs go under `tmp/gpui-port-20261130/gpui-port-11-code-editor-part/amend1-*.log`):
+  - `mise run check`
+  - `mise x -- cargo nextest run -p emaki-core -E 'test(/format/)'` (≥ 5 new tests pass)
+  - `mise run check-gpui`
+  - `mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::code_editor/)'`
+  - `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/code_editor.rs crates/emaki-core/src/format.rs`
+  - `git diff -- crates/emaki-core/src/format.rs` shows additions only: no removed or changed lines in existing functions.
+- **Cargo output**: the mise cargo tasks write the shared generated cache `target/` (owned as an artifactRoot by plan 08 in this run). Write it only through those mise tasks. Never set `CARGO_TARGET_DIR` and never edit files inside `target/`.
+
 ## Progress Log
 (worker appends here)
+
+- 2026-11-30 Step 6: blocked before implementation. Design §3.4 requires strict JSON validation and a diagnostic (including `1 2`), but `format_document` returns only `String` and the strict parser in `rich/json.rs` is private. This plan forbids core edits; an approved public core validation/diagnostic API or an accepted plan amendment is needed before implementation can satisfy the contract. Evidence: `tmp/gpui-port-20261130/gpui-port-11-code-editor-part/api-boundary.log` and `pre-hashes.txt`. No editor source was changed; required verification remains pending.

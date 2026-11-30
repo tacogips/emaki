@@ -87,5 +87,34 @@ Gated integration test (runs only when `EMAKI_FFMPEG_TESTS=1`; otherwise prints 
 ## Done criteria
 - Pinned API present. Pure tests pass. Gated tests pass where ffmpeg is available, or are explicitly recorded as not run. The progress log has hashes.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 1)
+- **Blocker resolved**: the required mise verification tasks write Cargo build and test output to the repository default `target/`, which is gitignored (`.gitignore: target/`) and holds about 17k files. `target` is now in this plan's `writePaths` and `artifactRoots`, so the runtime records it as a bounded digest/count manifest, not as source content.
+- **Rules**:
+  - `target/` is a shared generated cache. Write to it only through the mise tasks in "Verification". Never edit, delete or `cargo clean` files inside it, and never set `CARGO_TARGET_DIR`.
+  - Other plans' mise tasks may write to `target/` concurrently. Cargo's build-directory lock serializes this. Treat that as tool provenance, not as a sibling overwrite.
+  - No other path is added. The scope of the remaining work is unchanged: VideoBlockView, decoder cancellation, the playback decision tree, and the view-level, rate-3 resume, audio-tail and off-grid (vii) tests listed above.
+- **Remaining work reminder** (unchanged from the accepted plan):
+  - Implement `VideoBlockView` with `play`/`pause`/`seek` and the poster/`Unavailable` fallback.
+  - Make decoding cancellable: pause and seek must kill **and wait** for the ffmpeg child, so no zombie remains. A blocked `next_frame` must not prevent this. Use a shared `Arc<Mutex<Option<Child>>>` or an equivalent independent kill handle.
+  - Add the fake-stream decision-tree tests and gated fixtures (i)–(vii) with `fps=<R>:round=up`.
+- **Verification**: unchanged ("Verification" above). Run `EMAKI_FFMPEG_TESTS=1 ...` because ffmpeg is installed, and record the pass count. Write logs under `tmp/gpui-port-20261130/gpui-port-08-gpui-media/amend1-*.log`.
+
 ## Progress Log
 (worker appends here)
+
+### 2026-11-30 implementation handoff (incomplete)
+- Implemented the ffmpeg provider, probe reader, stream cleanup, final-frame helper and presentation decision primitives in `kit/media.rs`; these have not compiled on the current shared tree. The required `VideoBlockView`, fake-stream decision tests and gated fixture scenarios remain to be implemented.
+- `mise run check-gpui`, media nextest, gated media nextest and advisory clippy failed before compiling media: sibling `crates/emaki-core/src/protocol.rs` references nonexistent `UserEvent::Input`. The earlier attempt also observed missing `protocol/wire.rs`, which appeared during the run. The sibling owner must reconcile the current shared tree before rerunning the gates. `rustfmt --check` passed.
+- Evidence: `tmp/gpui-port-20261130/gpui-port-08-gpui-media/` contains per-edit intentions, initial and media hashes, and complete logs. These are moving-tree checks, not final stable verification. Formal review and integration remain downstream.
+
+### 2026-11-30 continuation (incomplete)
+- The sibling compilation blocker cleared. Added a gated FFV1 CFR test for probe, slot/pts, seek equivalence and final-frame recovery. `mise run check-gpui`, scoped rustfmt and advisory clippy passed; focused tests passed 4/4 both normally and with `EMAKI_FFMPEG_TESTS=1`. Logs are in `tmp/gpui-port-20261130/gpui-port-08-gpui-media/continuation-*.log`.
+- `media.rs` SHA-256: `7217240da0bc5bba55bceff09c506953a86189abf8d8bc7597bc7af8851624b4`. VideoBlockView, fake-stream decision tree and the remaining required integration scenarios are still outstanding. These checks were run on the shared tree; review and the serial integration gate remain downstream.
+
+### 2026-11-30 continuation 2 (incomplete)
+- Added fake-stream tests for final-frame helper success, empty input, decode failure and truncation, plus the gated off-grid VFR pixel and seek test using independent reference decodes. Both focused test commands passed 6/6; `check-gpui`, scoped rustfmt and advisory clippy passed. Complete logs are `tmp/gpui-port-20261130/gpui-port-08-gpui-media/cont2-*.log`.
+- `media.rs` SHA-256: `643f271551fd921cf96886886b50b10e25d82e2e586e108b1ba5aa926e399044`. `VideoBlockView`, its cancellable decode and playback decision tree, and the other required integration scenarios remain unimplemented. The fake tests cover the recovery helper only, not the playback decision tree. Checks ran on the shared tree.
+
+### 2026-11-30 continuation 3 (incomplete)
+- Added VFR-gap continuous and seek assertions and a CFR end-slot assertion through `MediaPlayback`. Both focused test commands passed 7/7, including the gated ffmpeg command; `check-gpui`, scoped rustfmt and advisory clippy passed. Logs are `tmp/gpui-port-20261130/gpui-port-08-gpui-media/cont3-*.log`.
+- `media.rs` SHA-256: `a795ad4abf8b88efe65295594c849e86cd7ddac6efd9c1a01d8a79fb726b78d9`. `VideoBlockView`, cancellation, playback decision tree, rate-3 resume, audio-tail recovery and view-level seek tests remain incomplete. The end-slot assertion exercises core state and provider directly, not the missing view. Checks ran on the shared tree.

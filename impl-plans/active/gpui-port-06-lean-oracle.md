@@ -1,7 +1,7 @@
 # gpui-port-06-lean-oracle
 
 - **planId**: `gpui-port-06-lean-oracle` · **planPath**: `impl-plans/active/gpui-port-06-lean-oracle.md`
-- **Wave**: 2 (continuation session-995) · **dependsOn**: `gpui-port-03-core-rich-media`, because it shares `rich.rs`, `rich/` and `canvas.rs`, so it never writes in the same wave as plan 03. Accepted dependencies: `gpui-port-01-core-file-splits`, `gpui-port-02-core-lasso-stream`. It runs in parallel with plans 10–13, none of which write `emaki-core` files in this plan's sharedPaths. **Plan 15's V1 gate also scans `proofs/Main.lean` for placeholders** (design §6), so do not leave `sorry`/`admit`/`native_decide`/`axiom` in `Main.lean`.
+- **Wave**: 3 (continuation session-995, after amendment round 1) · **dependsOn**: `gpui-port-11-code-editor-part` (format.rs ordering, see the Amendment) and `gpui-port-03-core-rich-media`, because it shares `rich.rs`, `rich/` and `canvas.rs`, so it never writes in the same wave as plan 03. Accepted dependencies: `gpui-port-01-core-file-splits`, `gpui-port-02-core-lasso-stream`. It runs in parallel with plans 10–13, none of which write `emaki-core` files in this plan's sharedPaths. **Plan 15's V1 gate also scans `proofs/Main.lean` for placeholders** (design §6), so do not leave `sorry`/`admit`/`native_decide`/`axiom` in `Main.lean`.
 - **Design**: §2 (Oracle-compared column), §3.3 (byte ↔ char conversion), §3.8 (oracle protocol, COMPARED/SKIPPED lines, `EMAKI_REQUIRE_ORACLE`, minimum cases), §6 V1/V3. Lean-first rule: AGENTS.md.
 
 ## Intent & Context
@@ -66,6 +66,12 @@ TASK-003b. Extend the existing `lean_exe oracle` (`proofs/lakefile.toml`, root `
 
 ## Done criteria
 - 12 families COMPARED with mismatches=0. V1 green. The progress log has hashes, the parity fix list and log paths.
+
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 1)
+- **Blocker resolved**: `mise run formal:verify` runs `lake build Emaki oracle` in `proofs/` and writes the canonical output, including `proofs/.lake/build/bin/oracle`, to `proofs/.lake/build`. That path is gitignored by `proofs/.gitignore: /.lake/` and holds about 330 files. `proofs/.lake/build` is now in this plan's `writePaths` and `artifactRoots`, so it is tracked as a digest/count manifest, not as source. Write to it only through `mise run formal:verify`, and never edit files inside it by hand.
+- **Cargo output**: the nextest commands write to the shared generated cache `target/`, which plan 08 owns as an artifactRoot in this run. Write to it only through mise tasks, and never set `CARGO_TARGET_DIR`.
+- **Ordering**: this plan now `dependsOn` `gpui-port-11-code-editor-part` as well as plan 03. Plan 11 adds the additive `FormatDiagnostic` / `format_document_checked` API to `crates/emaki-core/src/format.rs`. Any Lean-parity edit this plan makes to `format.rs` must keep that API and its tests intact. The format oracle family compares `format_document` (and `format_json`), not the checked wrapper.
+- No other change. Grammar, oracle subcommands, the 12 families, the COMPARED/SKIPPED rules and V1/V3 verification are unchanged. Remember that plan 15's V1 also runs the `rg` placeholder scan over `proofs/Main.lean`.
 
 ## Progress Log
 (worker appends here)
