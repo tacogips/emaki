@@ -62,6 +62,32 @@ Implement `kit::document_view::DocumentViewPart`, a flexible **read-only** viewe
 - Do not write to the repository `target/`, because the same-wave plan 13 also builds and serial reconciliation owns `target/`. Do not edit mise.toml. The first build in the scratch directory may take longer; sccache serves the cached dependencies.
 - Scope, contract, tests and done criteria are unchanged. Plan 08 is accepted, so `crate::kit::media::*` (VideoBlockView, VideoFrameSource) is available.
 
+## Continuation run 3 design sync (2026-11-30, session-997)
+Source of truth: design-docs/specs/design-gpui-port.md §3.7.2 "Canvas delivery". This restates operator Amendment A1 (recorded below in the Progress Log) as an executable contract. writePaths, artifactRoots and the scratch `CARGO_TARGET_DIR` are unchanged.
+- **Contract**:
+  - `DocumentSource::Rich { text: String, store: RichStore, canvases: Vec<CanvasDoc> }`.
+  - `impl From<DocEnvelope> for DocumentSource` in `kit/document_view.rs`. It moves `DocEnvelope`'s text, store and canvases into `Rich`. Check the actual field names in `crates/emaki-core/src/rich/persist.rs` before writing it.
+  - A `MediaKind::Canvas { canvas_id, title }` element resolves to the `CanvasDoc` whose id equals `canvas_id`. If none matches, use `CanvasDoc::new(canvas_id, title)`.
+  - Render the canvas through `DrawCanvasPart::new(doc, false, cx)` (read-only; `crates/emaki-gpui/src/kit/draw_canvas.rs:58`).
+- **Imitate**: `crates/emaki-gpui/src/kit/rich_editor/blocks.rs` (canvas resolution and fallback). Do not edit that file, because plan 13 owns it. Copy the resolution logic into `kit/document_view.rs` or `kit/document_view/` instead.
+- **Pitfalls**:
+  - Do not edit `kit/rich_editor/**` (plan 13), `kit/layout.rs` or `crates/emaki-core/**`.
+  - Do not make the canvas editable.
+  - Match canvases by `CanvasDoc` id, not by position in the list.
+  - The rich layout rules plan 13 adds (anchors, justify, font size) are **not** required here. Keep whatever rich layout this plan already has, and note any visual difference in the Progress Log for integration review.
+- **Tests (display-free)**:
+  - Resolver given `canvases = [CanvasDoc::new(7, "a")]` with some modification (for example a camera change or a shape), and an element `Canvas { canvas_id: 7, title: "x" }` → returns the supplied doc (id 7, modification kept).
+  - Element `Canvas { canvas_id: 9, title: "missing" }` → returns a fallback with id 9, title "missing" and no shapes.
+  - `DocumentSource::from(envelope)` → `Rich` whose `canvases.len()` equals the envelope's.
+  - Read-only: an edit action through the resolver path is rejected. Reuse the `accepts_action(false, Edit) == false` semantics, or assert `editable == false` on the constructed part input.
+- **Verification** (exit 0; record log paths and exit codes):
+  - `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise run check-gpui`
+  - `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::document_view/)'`
+  - `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/document_view.rs` (plus any `kit/document_view/*.rs`)
+  - `wc -l` of the plan's files → each < 1000.
+- **Done**: the pinned API, including A1, is present. The tests above and the plan's existing tests pass. Only plan 12 paths were modified (pre/post SHA-256 in `tmp/gpui-port-20261130/gpui-port-12-document-view-part/`).
+- **Hygiene**: read each file fresh before editing. If a hash drifts, stop and report it for serial reconciliation. No git operations.
+
 ## Progress Log
 (worker appends here)
 

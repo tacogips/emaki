@@ -81,6 +81,72 @@ Implement `kit::rich_editor::RichEditorPart`, a rich prose editor whose state is
 - Do not write to the repository `target/`, because the same-wave plan 12 also builds and serial reconciliation owns `target/`. Do not edit mise.toml.
 - Scope, contract, tests and done criteria are unchanged. Plan 08 is accepted, so `crate::kit::media::*` is available.
 
+## Continuation run 3 design sync (2026-11-30, session-997)
+Source of truth: design-docs/specs/design-gpui-port.md §3.7.2, accepted by step3-design-review, which found no remaining findings. Ownership, writePaths, artifactRoots, scratch `CARGO_TARGET_DIR` and the pinned public API are unchanged. Only the three remaining layout gaps from the Progress Log below are scoped here. Everything already done (RichHistory, IME, persistence, media geometry, toolbar, center/right) stays and must keep passing.
+
+### Intent
+Fix three rendering gaps: blocks must render at mid-paragraph anchors, justify must be painted, and persisted font sizes must reach shaping. None of this changes `RichStore` data, core, Lean (`Rich.lean` already models `fontSize` and `justify` as data), or shared Plan 07 code. It is tested, not proved.
+
+### Non-goals (this section)
+- No edits to `crates/emaki-core/**`, `crates/emaki-gpui/src/kit/layout.rs`, `kit/text_element.rs`, `kit/input.rs` or `kit/lasso_surface.rs`. Read those modules' types; do not change them. Editing them would need a scope amendment, and the amendment budget is exhausted.
+- No normalisation or rewriting of loaded store data (no clamping of the stored `font_size`, no dropping of invalid anchors from the store). The `to_json` output for a loaded document must keep the loaded values.
+- No inline (in-row) media and no new public API.
+
+### File-level changes
+- **New** `crates/emaki-gpui/src/kit/rich_editor/layout_rules.rs`: pure, display-free helpers plus their `#[cfg(test)]` tests. Register it as a `mod` from `kit/rich_editor.rs`. Pinned shapes (crate-private):
+  - `pub(super) fn valid_anchor(text: &str, para: Range<usize>, anchor: usize) -> Option<Range<usize>>`. Returns `Some(a..e)` only when `para.start <= a`, `a.checked_add(3) == Some(e)`, `e <= para.end` and `text.get(a..e) == Some("\u{FFFC}")`.
+  - `pub(super) enum Segment { Text(Range<usize>), Block { element_id: u64, marker: Range<usize> } }`
+  - `pub(super) fn segment_paragraph(text: &str, para: Range<usize>, elements: &[(u64, usize)]) -> Vec<Segment>`. `elements` is `(id, anchor)` in **store order**. Filter with `valid_anchor`; the first claimant of a marker wins. Sort the survivors by marker start, then do one pass that emits non-empty `Text` ranges and one `Block` per marker. Bytes covered by `Text` segments plus `Block` markers equal `para` exactly, with no overlap. An invalid anchor's bytes stay inside a `Text` range.
+  - `pub(super) fn effective_font_size(span: Option<f32>, base: f32) -> f32`. `Some(sz)` becomes `sz.clamp(1.0, 400.0)` and `None` becomes `base`.
+  - A per-row justified byte↔x map, for example `pub(super) struct RowXMap` built by `pub(super) fn justify_row(natural_stops: &[(usize, f32)], gap_bytes: &[usize], natural_width: f32, wrap_width: f32, justify: bool) -> RowXMap`, with `x_for_byte(&self, byte) -> f32` and `byte_for_x(&self, x) -> usize`. When `justify` is true and there is at least one gap: `slack = wrap_width - natural_width` (integer px). Each gap gets `slack / n`, and the first `slack % n` gaps get 1 px more. A byte's x shifts by the sum of the extras of the gaps before it. When `justify` is false (last row of a segment), or there are no gaps, or `slack <= 0`, the result is the identity mapping. The internal shape is the implementer's choice; these names and semantics are the contract.
+- `crates/emaki-gpui/src/kit/rich_editor/rich_text_element.rs` (877 lines now; **must stay < 1000**). In `prepaint`, lay out each paragraph through `segment_paragraph`. Text segments get rows; each `Block` gets one full-width row at the next `y`, and its rect is what `set_rich_media` publishes. The marker glyph is not shaped or painted. For `BlockAlign::Justify` rows, build a `RowXMap` (`justify = !last_row_of_segment`). Glyph paint, selection rects, caret, IME stops/`bounds_for_range` and the `LayoutSnapshot` `GeomRun` rects must all read x **only** from that map. Remove the current Justify→left fallback in `alignment_offset`. Text-run font size comes from `effective_font_size(span.font_size, base)`, and row height is the largest line height in the row. If the file would reach 1000 lines, move prepaint helpers into `layout_rules.rs` or a new `kit/rich_editor/prepaint.rs`.
+- `crates/emaki-gpui/src/kit/rich_editor/view.rs`: `byte_for_point` must go through the same published per-row map/geometry (via `RowXMap::byte_for_x`), not natural shaped x. A click on a block row maps to that marker's start byte.
+- `crates/emaki-gpui/src/kit/rich_editor/blocks.rs`: render each block element at the rect the element published, not after the paragraph. Keep the `CanvasDoc::new` fallback unchanged.
+
+### Patterns to imitate
+- `rich_text_element.rs:alignment_offset`, `colored_runs`, `display_range_for_row` and the existing `#[cfg(test)] alignment_and_media_clipping`, for pure helper plus test style.
+- `rich_editor/commands.rs`, for display-free command tests. `history_tests.rs`, for the test-module layout.
+
+### Pitfalls
+- Never write `text[a..a + 3]` or any other unchecked slice built from a stored offset. Use `valid_anchor`/`str::get`. `emaki-doc-v1` loads unvalidated anchors (`crates/emaki-core/src/rich/persist.rs` keeps numeric offsets and input order).
+- Store order is not anchor order. Sort only after validation.
+- Adjacent markers, and markers at the paragraph start or end, produce **no** empty text row.
+- Justify is never applied to the last row of a segment. A segment ends at a paragraph end, a hard break or a block. Rows with no gaps are never stretched.
+- Do not compute the justified x in paint and the natural x for input or lasso. One map per row, reused everywhere (§3.7.2). Lasso freshness and clipping rules (§3.7.1) are unchanged.
+- `effective_font_size` is applied at shaping only. Do not write the clamped value back into the store.
+- Every geometry change still bumps the snapshot revision and calls `SurfaceState::invalidate()`, as before.
+
+### Tests to add (display-free, in `layout_rules.rs` or `kit/rich_editor/*_tests.rs`) (input → expected)
+- `A\u{FFFC}B\u{FFFC}C`, elements `[(2, 5), (1, 1)]` (reverse store order) → `[Text(A), Block{1}, Text(B), Block{2}, Text(C)]`. Each byte is covered once.
+- `\u{FFFC}\u{FFFC}` with two elements → `[Block, Block]` and no `Text` segment.
+- Anchor at the paragraph start or end → no empty `Text` segment at that edge.
+- Two elements claiming the same marker → only the first in store order becomes a `Block`.
+- `A😀Z` with an anchor at byte 2 (start not on a boundary) → `[Text(0..6)]`, no block, no panic.
+- `A😀Z` with an anchor at byte 1 (start on a boundary, end 4 not) → `[Text(0..6)]`, no block, no panic.
+- Anchor `usize::MAX` → `[Text(whole)]`, no panic. Anchor pointing at an ASCII byte → `[Text(whole)]`.
+- Row layout for a mid-paragraph anchor → the pre-text row `y` < block row `y` < post-text row `y`, and the block rect is what the media list receives.
+- `justify_row`, natural width 50, one gap, wrap 70, `justify = true` → the second word's `x_for_byte` shifts +20, and `byte_for_x(painted x of the second word + 1)` returns a byte of the second word. The selection rect, IME bounds and lasso `GeomRun` for that word, derived from the same map, all shift +20.
+- `justify_row` with `justify = false` (last row), and with zero gaps → identity mapping.
+- Three gaps, slack 7 → extras `[3, 2, 2]`.
+- `effective_font_size(Some(0.0), 16.0) == 1.0`, `(Some(800.0), 16.0) == 400.0`, `(Some(14.5), 16.0) == 14.5`, and `(None, 16.0) == 16.0`.
+- `load_json` of an envelope with a span `fontSize` of 0, and of one with 800 → the effective run sizes are 1 and 400. `to_json` still writes 0 and 800 back. A live span of 24 and the same span after `to_json`/`load_json` resolve to the same size, and the row containing the 24 px run is taller than a base-size row.
+
+### Verification (each must exit 0; record the complete log path and exit code in the Progress Log)
+- `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise run check-gpui`
+- `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::rich_editor/)'`. All previous tests plus every new test above pass.
+- `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/rich_editor.rs crates/emaki-gpui/src/kit/rich_editor/*.rs` → no diff.
+- `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings`. Advisory, as above: it blocks only on this plan's files.
+- `wc -l crates/emaki-gpui/src/kit/rich_editor.rs crates/emaki-gpui/src/kit/rich_editor/*.rs` → every file < 1000.
+- `rg -n 'text\[[^]]*anchor' crates/emaki-gpui/src/kit/rich_editor` → no matches (exit 1), so no unchecked anchor slice remains.
+
+### Done criteria (this section)
+- Every new test listed above exists and passes. Justify is no longer mapped to left. Blocks render at anchors. Font sizes are applied at shaping.
+- No file outside `kit/rich_editor.rs` and `kit/rich_editor/` was modified by this plan (pre/post SHA-256 recorded in the Progress Log).
+- The Progress Log entry lists source hashes, log paths and exit codes, and states that these behaviours are tested, not proved.
+
+### Execution hygiene
+- Read each file fresh before editing it, and record its pre-edit SHA-256. Record the post-edit SHA-256 in the evidence directory `tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/`. If a file's hash drifts from the recorded pre-hash, caused by a same-wave sibling, stop editing that file and report it for serial reconciliation. No git operations.
+
 ## Progress Log
 (worker appends here)
 

@@ -309,9 +309,73 @@ Every part is built directly on `gpui-pre 0.3.14` primitives (`Element`, `Render
 | `RichEditorPart` | `RichStore` | block layout of spans and `U+FFFC` elements, inline toolbar (own `kit::widgets::button`), cross-block selection/delete + undo, Image/Video/Canvas/Custom insertion | `gpui-component/src/text` (rich text layout approach) |
 | `DrawCanvasPart` | `CanvasDoc` | tools (Pen/Rect/Ellipse/Line/Arrow/Select), dot grid, pan/zoom, live preview, 1-gesture-1-undo (migrated from the current `draw_canvas.rs`) | `gpui-pre/examples/painting.rs` |
 | `LassoOverlay` | `lasso` | §3.6 | `gpui-pre/examples/painting.rs` |
-| `StreamComposer` | `StreamState` | composes `DocumentViewPart` (history, ID-addressed streaming append) and a `CodeEditorPart`/`RichEditorPart` composer; emits `Submitted { text }`; the host feeds `append_stream(id, chunk)` / `finish_stream(id)`; no networking | — |
+| `StreamComposer` | `StreamState` | composes `DocumentViewPart` (history, ID-addressed streaming append) and a `CodeEditorPart`/`RichEditorPart` composer; emits `StreamComposerEvent::Submitted { id, text }`, where `id` is the new user entry ID returned by `submit_composer` (empty text is a no-op and emits nothing); to stream a response, the host calls `start_stream()` and uses the stream ID it returns, which is distinct from the user entry ID, for `append_stream(id, chunk)` / `finish_stream(id)`; no networking (plan 14) | — |
 | `kit::widgets` (internal) | — | small button, toolbar row and scrollbar built on `div()`, which replace `gpui_component::{Button, Root}` | `gpui-component/src/button` (styling idea only) |
 | `CustomElementRenderer` (public trait) | element payload in `RichStore` | host registers a `kind → fn(&payload, window, cx) -> AnyElement` | — |
+
+#### 3.7.2 Rich Canvas Delivery and Rich Layout Rules (continuation run 3)
+These rules are GPUI rendering only. `Rich.lean` already models `fontSize` (clamped to 1..400) and
+`BlockAlign.justify` as data, and none of the rules below changes that data or its invariants. So no Lean
+update is needed: they are tested, not proved.
+- **Canvas delivery (`DocumentViewPart`, plan 12 Amendment A1)**: `DocumentSource::Rich { text, store, canvases: Vec<CanvasDoc> }`
+  carries canvases the same way `DocEnvelope.canvases` does, and `impl From<DocEnvelope> for DocumentSource` builds it.
+  A `MediaKind::Canvas { canvas_id, title }` element resolves to the `CanvasDoc` with that id. If no canvas has
+  the id, it falls back to `CanvasDoc::new(canvas_id, title)`, the same fallback `RichEditorPart` uses in
+  `kit/rich_editor/blocks.rs`. The canvas renders through `DrawCanvasPart::new(doc, false, cx)`, which is read-only and rejects
+  `CanvasAction::Edit`. Tests: a resolved id shows the supplied document, and a missing id shows an empty fallback with the given title.
+- **Embedded blocks at anchors (`RichEditorPart`)**: Image/Video/Canvas/Custom elements are block-level.
+  - *Valid anchors*: for a paragraph `[start, end)`, an element's anchor `a` counts as valid only when the
+    checked lookup below succeeds:
+    `start <= a`; `a.checked_add(3)` gives `Some(e)` with `e <= end`; and `text.get(a..e) == Some("\u{FFFC}")`.
+    `str::get` checks the UTF-8 boundary at both ends. Any failure counts as invalid: arithmetic overflow, an
+    out-of-paragraph range, a non-boundary start or end (`get` returns `None`), or a range that is not the marker.
+    Plain `text[..]` slicing with an unchecked offset is forbidden, so no anchor value can panic. The check is needed because the `emaki-doc-v1` reader
+    (`rich/persist.rs`) keeps numeric offsets without validating them and stores elements in input order. If two elements
+    claim the same marker, only the first in store order takes it. The rest count as invalid.
+  - *Segmentation*: sort the valid anchors by ascending byte offset, whatever their store order. Walk the
+    paragraph once, emitting alternately each text segment between markers and one full-width block row per marker.
+    Each marker is consumed once, and each text byte is emitted exactly once. A text segment that is empty (an
+    adjacent anchor, or an anchor at the paragraph start or end) produces no row. Rows are stacked so that `y`
+    strictly increases in byte order.
+  - *Invalid anchors* play no part in block placement. Their bytes stay ordinary text: a stray `U+FFFC` is shaped
+    as text, and the document data is not modified.
+  - *Geometry*: a valid marker's glyph is not painted. Its 3-byte range maps to the block rect for hit-testing,
+    caret, selection, IME and `LayoutSnapshot`/lasso media geometry.
+  - *Tests (display-free)*: (a) `A\u{FFFC}B\u{FFFC}C` with the two elements stored in reverse anchor order gives the
+    rows A, block1, B, block2, C, each once, with strictly increasing `y`. (b) Adjacent anchors `\u{FFFC}\u{FFFC}` give
+    two block rows with no empty text row between them. (c) Text `A😀Z` with an anchor at byte 2 (invalid start),
+    and an anchor pointing at a non-marker byte, both lay out all the text with no block row and no panic.
+    (d) Text `A😀Z` (UTF-8 boundaries 0, 1, 5, 6) with an anchor at byte 1: the start is a boundary, but end 4 is
+    not, so the anchor is invalid; all text stays visible, with no block and no panic. (e) An anchor of `usize::MAX`
+    fails `checked_add` and is invalid; all text stays visible, with no block and no panic.
+- **Justified alignment**:
+  - In a `Justify` block, each visual row widens to the wrap width, except the last row of a segment. A segment
+    ends at a paragraph end, a hard break or an embedded block. The slack `wrap_width - row_width` is split evenly
+    across the row's inter-word whitespace gaps, and any integer-px remainder goes to the leftmost gaps. A row
+    with no gap, and the last row of a segment, paint left-aligned.
+  - *One coordinate mapping*: the justified x positions come from a single per-row byte↔x mapping, computed
+    once per layout. Every geometry consumer of `RichEditorPart` reads that mapping: glyph paint, selection rects,
+    caret, pointer-to-byte hit-testing (`rich_editor/view.rs`), IME `bounds_for_range`/UTF-16 ranges, and
+    `LayoutSnapshot` run rects for lasso. No consumer goes back to the natural shaped x. This changes only the
+    rich editor's own code. The shared Plan 07 `layout`/`input` APIs and lasso freshness/clipping are unchanged.
+  - *Tests (display-free)*: a non-final row has natural width 50 px, one gap and a 70 px wrap width. The
+    second word's paint x, selection rect, IME bounds and lasso run rect all shift by 20 px, and a point inside the
+    painted word maps back to that word's bytes. The final row and gapless rows keep their natural positions.
+- **Persisted font sizes in shaping**:
+  - Core clamps sizes in `RichStore::add_span`, but the `emaki-doc-v1` reader assigns spans directly, so a loaded
+    store can hold any finite size. The rich shaping path therefore resolves an effective size: an explicit
+    `font_size` is clamped to `1..=400` (`sz.clamp(1.0, 400.0)`, matching core and `Rich.lean` `clampFontSize`), and
+    `None` falls back to the part's base size.
+  - This resolution applies to live and loaded spans alike. It is applied only at shaping, so the stored values are
+    never rewritten and a save writes back what was loaded.
+  - The effective size sets the run font size. A row's height is the largest line height among its runs.
+  - *Tests (display-free)*: a loaded span with `fontSize` 0 resolves to 1, and one with 800 resolves to 400. A
+    fractional 14.5 is kept. A larger effective size makes the run larger and the row taller. A live span and the
+    same span persisted and reloaded resolve to the same sizes.
+- **Placement**: Plan 13's helpers live only in its granted paths, `crates/emaki-gpui/src/kit/rich_editor.rs` and
+  `crates/emaki-gpui/src/kit/rich_editor/`. They are pure functions over measured widths, so they can be tested
+  without a display. They *read* the shared Plan 07 geometry types (`kit/layout.rs`, `LayoutSnapshot`) but do not
+  edit them. `emaki-core` is unchanged. Each file stays under 1000 lines (§3.11).
 
 #### 3.7.1 `LayoutSnapshot` Contract (lasso, hit-testing, IME geometry)
 - **Ownership and revision**: `TextElement` rebuilds the snapshot in every prepaint and stores it on the
@@ -521,6 +585,14 @@ The pre-kit modules `src/rich_view.rs` and `src/draw_canvas.rs` (the last `gpui_
 12. Lasso freshness: layout-input mutations invalidate the snapshot synchronously. `lasso_frame` returns `None` until a matching snapshot is republished, and `block_text` is revision-gated. Release before prepaint defers extraction, or cancels it after 2 overlay UI frames, counted independently of surface publications (§3.7.1).
 13. Review corrections from session-995 design review S3 (2026-11-30). In the design: the ffmpeg grid uses `fps=<R>:round=up`, with off-grid test (vii) (§3.5); the lasso pending deadline is counted in overlay UI frames (§3.7.1); and V1/V3 evidence capture is tightened (§6). In the plans only: A1 boolean semantics (plan 07), and, in plan 13, one ordered, bounded `RichHistory` over text and formatting. Its `Text` entries pair with known core history pushes (no aggregate-counter detection), and its `Format` entries undo and redo inline style and block alignment without touching text.
 14. Continuation run 2 (session-996, 2026-11-30): §4 now shows the `kit/media/` split (plan 08 A1), the existing `layout`, `custom_element` and `lasso_surface` kit modules, and the plan 15 deletion of the legacy `rich_view`/`draw_canvas` root modules. §3.8 records the plan 06 A1 coverage rule: oracle cases only for Lean-defined operations, and everything else is tested-only.
+15. Continuation run 3 (session-997, 2026-11-30): §3.7.2 records the plan 12 Amendment A1 canvas delivery contract
+    (`DocumentSource::Rich { canvases }`, fallback `CanvasDoc::new`, read-only `DrawCanvasPart`). It also records the
+    remaining plan 13 rich layout rules: embedded blocks at mid-paragraph anchors, justified alignment, and persisted
+    font sizes in shaping. These are GPUI-only and tested, not proved. No Lean change.
+    Design review S3 revisions: checked multi-anchor segmentation, where an anchor is valid only through
+    `checked_add` plus `str::get` (both UTF-8 endpoints checked, overflow-safe); effective font-size clamping at shaping, because
+    the persistence reader does not clamp; one justified coordinate mapping shared by every geometry consumer;
+    helpers placed only in Plan 13 paths; and `Submitted { id, text }` aligned with plan 14.
 
 ## 8. Future Design Candidates (non-committed)
 - Vello backend for `DrawCanvasPart` (`vello_cpu` → `paint_image`, or an opt-in GPU surface feature). Keep `emaki-core::canvas` renderer-agnostic.

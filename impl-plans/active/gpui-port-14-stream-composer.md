@@ -55,5 +55,10 @@ Implement `kit::stream_composer::StreamComposer`, a composition helper for chat 
 ## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 2)
 - Preventive, for the same root cause as the plan 12/13 blocker. This plan runs alone in its wave and owns the shared, gitignored Cargo directory `target`, listed in both writePaths and artifactRoots. It may write there only through the mise and `mise x --` cargo tasks in its verification, and must not set CARGO_TARGET_DIR. This follows the accepted plan 08 precedent. No other change.
 
+## Continuation run 3 design sync (2026-11-30, session-997)
+- Design §3.7 `StreamComposer` row now matches the pinned contract above: `StreamComposerEvent::Submitted { id, text }`. Here `id` is the **user entry ID** returned by `submit_composer`, and an empty submit emits nothing. A host streams its response by calling `start_stream()` and passing the **returned stream ID**, which is distinct from the user entry ID, to `append_stream` and `finish_stream`. No scope, path or API change.
+- Additional test (pure helper) → `submit("hi")` returns `Some(0)`, and a following `start_stream` returns `1`, a value different from the submitted ID. `append_stream(1, "a")` changes entry 1 only, and entry 0 keeps its text "hi".
+- Every cargo, nextest and clippy command uses the shared `target/` through mise. Do not set `CARGO_TARGET_DIR`. Record log paths and exit codes in the Progress Log.
+
 ## Progress Log
 (worker appends here)
