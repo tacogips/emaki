@@ -61,5 +61,11 @@ This is the serial reconciliation plan. It:
 - The demo must compose all six public parts: two `CodeEditorPart`s, `DocumentViewPart` + `LassoOverlay`, `RichEditorPart` + `LassoOverlay`, `DrawCanvasPart` and `StreamComposer`.
 - Log every gate by direct redirection to `tmp/gpui-port-20261130/gpui-port-15-demo-integration/run4-<name>.log`, with the status in `run4-<name>.exit`.
 
+## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 1, session-998)
+- **Blocker** (implementation-wave-outcome wave-003, previousCheckpointCommit ed793d6): the required V1 gate `mise run formal:verify` runs `lake build Emaki oracle` in `proofs/` (mise.toml:59-63). That writes the generated Lean build output under `proofs/.lake/build`, which was outside this plan's writePaths and artifactRoots. Evidence: `tmp/gpui-port-20261130/gpui-port-15-demo-integration/run4-readiness.log`.
+- **Decision**: add `proofs/.lake/build` to this plan's writePaths **and** artifactRoots. It is the canonical, gitignored lake output (`proofs/.gitignore`: `/.lake/`) and holds `proofs/.lake/build/bin/oracle`, which V3 needs. This follows the accepted plan 06 round-1 precedent. Plan 06 is accepted and no other pending plan owns this path, so plan 15 is its single owner.
+- Write `proofs/.lake/build` **only** indirectly, through `mise run formal:verify` (or `mise run formal:build`). Never edit or delete files there by hand. Do not edit any `proofs/**/*.lean`, `proofs/lakefile.toml` or `proofs/lake-manifest.json`. If the gate would modify a tracked file under `proofs/`, stop and report it as a blocker.
+- Scope, contract, tests, gates (V1/V3/V4) and done criteria are unchanged. Plans 13 and 14 are accepted by integration review in session-998 (wave-001 and wave-002). They are dependencies, not edit targets.
+
 ## Progress Log
 (worker appends here)
