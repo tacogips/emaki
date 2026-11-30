@@ -4,7 +4,7 @@
   "implementationBranch": "feat/gpui-migration",
   "baseBranch": "main",
   "remote": "origin",
-  "originalHead": "4f9b5fde4c12ce0dc313d2c84ac9afed2b4c8342",
+  "originalHead": "4741f823fbf0ee602574ac737a4e07aa0c9ba023",
   "designDocPaths": [
     "design-docs/specs/design-gpui-port.md",
     "design-docs/user-qa/gpui-port-qa.md"
@@ -31,6 +31,18 @@
   "evidenceRoot": "tmp/gpui-port-20261130",
   "gitPolicy": "No push. Workers make no commits, branches, worktrees or stashes (overview Execution Protocol item 5). One branch (feat/gpui-migration) and one working directory. Evidence is data only (.log/.txt/.json) under tmp/gpui-port-20261130/<planId>/<attempt>/, which is gitignored (tmp/). Only mise run / mise x -- commands; never bare cargo.",
   "continuation": {
+    "session": "opus-terra-design-and-implement-review-loop-session-998",
+    "baseHead": "4741f823fbf0ee602574ac737a4e07aa0c9ba023",
+    "acceptedPlans": [
+      "gpui-port-12-document-view-part"
+    ],
+    "resumePlans": {
+      "gpui-port-13-rich-editor-part": "Continuation run 4 Step 6 section: register sized_shape and wire production mixed-size shaping (source-validated size ranges, exact display conversion, wrap_breaks, row_height); extract text_rows/row_geometry/caret_rules to keep files < 1000 lines; marker caret ownership with inward strokes and IME stop ownership; behavioural tests (justification geometry, marker caret f-h, A猫B size ranges, wrapping and heights)",
+      "gpui-port-14-stream-composer": "Unchanged scope; starts after plan 13 acceptance and the post-wave-1 mise run verify",
+      "gpui-port-15-demo-integration": "Unchanged scope; starts after plan 14 acceptance and the post-wave-2 mise run verify"
+    },
+    "rationale": "Continuation run 4: no redesign or re-split. Plan 12 is accepted at 4741f82. Design §3.7.2 was revised in session-998 (marker caret, mixed-size shaping, per-range size isolation) and accepted by step3-design-review. Waves [[13],[14],[15]]. The amendment budget (2 rounds) is exhausted, so plan 13 stays inside kit/rich_editor.rs and kit/rich_editor/.",
+    "previousContinuation": {
     "session": "opus-terra-design-and-implement-review-loop-session-997",
     "baseHead": "4f9b5fde4c12ce0dc313d2c84ac9afed2b4c8342",
     "acceptedPlans": [
@@ -77,6 +89,7 @@
       "gpui-port-08-gpui-media": "Amendment A1: split kit/media.rs into kit/media/ (kit::media path stable), then add late-frame dropping, fake-stream decision-tree, view-level seek, rate-3 resume and audio-tail tests"
     },
     "rationale": "Plans 12 and 13 dependsOn 08, and the A1 move from file to directory module briefly breaks compilation of kit::media. So 08 runs in wave 1 with 06, which has no pending dependencies and writes only proofs/ and emaki-core oracle and parity paths. 12 and 13 follow in wave 2. The writePaths of each wave are disjoint."
+    }
     }
   },
   "amendments": [
@@ -134,7 +147,6 @@
   ],
   "waves": [
     [
-      "gpui-port-12-document-view-part",
       "gpui-port-13-rich-editor-part"
     ],
     [
@@ -157,7 +169,7 @@
     "overviewTicks": "Workflow finalization transfers the per-criterion evidence from gpui-port-15's Progress Log into impl-plans/active/gpui-port-00-overview.md and keeps the WASM items deferred (overview Execution Protocol item 9). No sub-plan writes the overview."
   },
   "reviewContext": {
-    "issueReference": "local-workflowInput:opus-terra-design-and-implement-review-loop-session-997 (gpui-port-20261130 continuation run 3, HEAD 4f9b5fd, no GitHub issue); continues session-996; design accepted by step3-design-review; plan review accepted in comm-026022 (step5-impl-plan-review)",
+    "issueReference": "local-workflowInput:opus-terra-design-and-implement-review-loop-session-998 (gpui-port-20261130 continuation run 4, HEAD 4741f82, no GitHub issue); continues session-997; design §3.7.2 revision accepted by step3-design-review (comm-026057)",
     "userProblem": "emaki is moving from TypeScript to a Rust/GPUI Editor & Document View kit. emaki-core lacks the lasso, stream and protocol modules, the rich media playback/persistence model and the Lean differential oracle. emaki-gpui still depends on gpui-component and has no composable kit parts that external crates can use.",
     "requiredOutcomes": [
       "mise run verify passes (fmt-check, workspace clippy -D warnings, all nextest tests).",
@@ -254,6 +266,10 @@
       {
         "decision": "Continuation session-997 checkpoint: originalHead re-based to 4f9b5fd (HEAD at session-997 intake); plans 06 and 08 accepted at 4f9b5fd; plan 12 implements operator Amendment A1 canvas delivery (DocumentSource::Rich { text, store, canvases: Vec<CanvasDoc> }, From<DocEnvelope>, canvas resolved by CanvasDoc id with CanvasDoc::new fallback, read-only DrawCanvasPart); plan 13 resumes for mid-paragraph block anchors (valid_anchor/segment_paragraph, store-order first claimant wins), justified painting via a single RowXMap per row shared by paint/selection/IME/lasso, and effective_font_size clamped to 1..=400 at shaping only; plan 14 aligns Submitted { id, text } with design §3.7; plan 15 unchanged; waves [[12,13],[14],[15]] with a serial mise run verify after waves 1 and 2. All §3.7.2 behaviours are tested, not proved; no Lean change.",
         "rationale": "workflowInput requestedOutcome (continuation run 3, no redesign or re-split); design §3.7.2, §3.7 StreamComposer row and §7 item 15 accepted by step3-design-review with no findings; plan design-sync sections accepted by step5-impl-plan-review comm-026022 with no findings (low residual risks: display-free row-stacking helper for plan 13, plan 12 vs 13 rich layout divergence recorded for integration review, justified paint checked only via RowXMap tests)."
+      },
+      {
+        "decision": "Continuation session-998 checkpoint: originalHead re-based to 4741f82 (HEAD at session-998 intake); plan 12 accepted at 4741f82; plan 13 resumes for Step 6 (sized_shape registration and production mixed-size shaping via effective_font_size, single per-row RowXMap justified painting with no left fallback, marker caret ownership, behavioural tests); plans 14 and 15 unchanged in scope; waves [[13],[14],[15]] with a serial mise run verify after waves 1 and 2.",
+        "rationale": "workflowInput requestedOutcome (continuation run 4, no redesign or re-split); design §3.7.2 revision accepted by step3-design-review (comm-026057); plans accepted by step5-impl-plan-review (comm-026061; F-P13-WRAP-VECTOR verified-resolved). Amendment budget (maxAmendmentRounds 2) exhausted, so a plan 13 rerun needs operator authorization. Behaviours are tested, not proved; no Lean change."
       }
     ],
     "intentionalTradeoffs": [
@@ -358,42 +374,15 @@
       "planPath": "impl-plans/active/gpui-port-08-gpui-media.md",
       "commit": "4f9b5fde4c12ce0dc313d2c84ac9afed2b4c8342",
       "provides": "Accepted by integration review in session-996 (incl. IR1-P08-VIEW-DRIVER) and committed at 4f9b5fd (kit/media/ split and playback tests). Not redispatched unless integration review finds a defect."
-    }
-  ],
-  "plans": [
+    },
     {
       "planId": "gpui-port-12-document-view-part",
       "planPath": "impl-plans/active/gpui-port-12-document-view-part.md",
-      "dependsOn": [
-        "gpui-port-03-core-rich-media",
-        "gpui-port-07-gpui-text-foundation",
-        "gpui-port-08-gpui-media",
-        "gpui-port-09-draw-canvas-part"
-      ],
-      "writePaths": [
-        "crates/emaki-gpui/src/kit/document_view.rs",
-        "crates/emaki-gpui/src/kit/document_view",
-        "impl-plans/active/gpui-port-12-document-view-part.md",
-        "tmp/gpui-port-20261130/gpui-port-12-document-view-part",
-        "tmp/cargo-target/gpui-port-12-document-view-part"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [
-        "tmp/cargo-target/gpui-port-12-document-view-part"
-      ],
-      "acceptanceCriteria": [
-        "Pinned DocumentSource, DocumentViewPart (stream API, search, selected_text) and DocumentViewEvent API present; read-only rejects edits.",
-        "Block offset table, scroll-anchor, search count and stale block_text tests pass.",
-        "No gpui_component.",
-        "Amendment A1 canvas delivery: DocumentSource::Rich carries canvases: Vec<CanvasDoc>; From<DocEnvelope> for DocumentSource; MediaKind::Canvas resolves by CanvasDoc id with CanvasDoc::new(canvas_id, title) fallback and renders read-only; resolver, fallback, from-envelope and read-only tests pass; every plan file < 1000 lines."
-      ],
-      "verification": [
-        "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise run check-gpui",
-        "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-12-document-view-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::document_view/)'",
-        "mise x -- rustfmt --edition 2024 --check $(find crates/emaki-gpui/src/kit -path '*document_view*' -name '*.rs')",
-        "wc -l $(find crates/emaki-gpui/src/kit -path '*document_view*' -name '*.rs')"
-      ]
-    },
+      "commit": "4741f823fbf0ee602574ac737a4e07aa0c9ba023",
+      "provides": "Accepted and committed at 4741f82 (DocumentViewPart, DocumentSource incl. Rich { canvases } and Stream, update_stream, DocumentViewEvent; Amendment A1 canvas delivery). Not redispatched unless integration review finds a defect."
+    }
+  ],
+  "plans": [
     {
       "planId": "gpui-port-13-rich-editor-part",
       "planPath": "impl-plans/active/gpui-port-13-rich-editor-part.md",
@@ -418,7 +407,8 @@
         "Pinned RichEditorPart (formatting, element insertion, to_json/load_json, clear) and RichEditorEvent API present; RichStore snapshot stack bounded with history.",
         "Cross-block delete + undo (spike c), insert_image + undo, style span shifting and JSON round-trip tests pass.",
         "No gpui_component; references cited.",
-        "Continuation run 3: kit/rich_editor/layout_rules.rs (valid_anchor, segment_paragraph, effective_font_size, RowXMap/justify_row) with the listed tests; blocks render at mid-paragraph anchors; Justify is painted (no left fallback) with one map shared by paint, selection, IME and lasso; persisted font sizes applied at shaping without rewriting the store; every file < 1000 lines; no unchecked anchor slice."
+        "Continuation run 3: kit/rich_editor/layout_rules.rs (valid_anchor, segment_paragraph, effective_font_size, RowXMap/justify_row) with the listed tests; blocks render at mid-paragraph anchors; Justify is painted (no left fallback) with one map shared by paint, selection, IME and lasso; persisted font sizes applied at shaping without rewriting the store; every file < 1000 lines; no unchecked anchor slice.",
+        "Continuation run 4 (Step 6): mod sized_shape registered and used by production prepaint; size_ranges_for_segment validates each span in source UTF-8 coordinates before an exact ExpandedTabs lookup (never the flooring display()); mixed-size rows use wrap_breaks/row_height, and the stack and heightmap receive summed heights; the store is never rewritten; prepaint reads every row x from build_row_geometry with one RowXMap; caret_owner (start > end > text) with inward end stroke and IME stop ownership; tests for justification geometry, marker caret (f)(g)(h), A猫B production conversion, tab exact mapping, clamping parity, wrapping and row heights pass; every file < 1000 lines; Progress Log entry with run4 hashes, logs and exit codes."
       ],
       "verification": [
         "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise run check-gpui",
@@ -426,7 +416,9 @@
         "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/rich_editor.rs crates/emaki-gpui/src/kit/rich_editor/*.rs",
         "CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings",
         "wc -l crates/emaki-gpui/src/kit/rich_editor.rs crates/emaki-gpui/src/kit/rich_editor/*.rs",
-        "! rg -n 'text\\[[^]]*anchor' crates/emaki-gpui/src/kit/rich_editor"
+        "! rg -n 'text\\[[^]]*anchor' crates/emaki-gpui/src/kit/rich_editor",
+        "rg -n 'mod sized_shape;' crates/emaki-gpui/src/kit/rich_editor.rs",
+        "! rg -n '\\.display\\(' crates/emaki-gpui/src/kit/rich_editor/sized_shape.rs"
       ]
     },
     {
@@ -456,7 +448,9 @@
       "verification": [
         "mise run check-gpui",
         "mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::stream_composer/)'",
-        "mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings"
+        "mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings",
+        "mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/stream_composer.rs",
+        "wc -l crates/emaki-gpui/src/kit/stream_composer.rs"
       ]
     },
     {

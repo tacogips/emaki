@@ -341,6 +341,35 @@ update is needed: they are tested, not proved.
     as text, and the document data is not modified.
   - *Geometry*: a valid marker's glyph is not painted. Its 3-byte range maps to the block rect for hit-testing,
     caret, selection, IME and `LayoutSnapshot`/lasso media geometry.
+  - *Marker caret* (continuation run 4; core stores one caret head byte `h`, `emaki-core/src/doc.rs`):
+    - **One owner per byte.** Resolve `h` in this order, and paint exactly one caret:
+      1. If a valid marker *starts* at `h`, that marker's start edge owns it.
+      2. Otherwise, if a valid marker *ends* at `h` (`h = a + 3`), that marker's end edge owns it.
+      3. Otherwise, the text row that contains `h` owns it (the existing `caret_in_row` path).
+      A marker edge always wins over a neighbouring text segment's endpoint. Text-row caret painting skips any `h`
+      owned by rule 1 or 2. So in `A\u{FFFC}\u{FFFC}B`, byte 4 is painted only on the second block's start edge.
+      No caret position is ever produced inside `(a, a + 3)`.
+    - **Visible stroke inside the block.** Let `w` be the caret stroke width for the current cursor shape. Both
+      edges take the full block height. A start edge paints `[rect.x, rect.x + w)`, and an end edge paints
+      `[rect.x + rect.w − w, rect.x + rect.w)`. So the end caret stays inside a full-width block and is not cut
+      off at the viewport's right edge. The existing viewport clipping is unchanged.
+    - **Pointer.** A point inside a block rect maps to that marker's start byte `a`. This is the existing `view.rs`
+      media hit-test.
+    - **IME coordinates.** Geometry is stored internally in UTF-8. A marker's geometry range is the bytes
+      `a..a+3`. The IME handler (`EntityInputHandler::bounds_for_range`) receives **UTF-16** offsets. It converts
+      them through the unchanged `kit::input::bounds_for_utf16_range` → `utf16_range_to_bytes`. The marker's IME
+      range is therefore `u..u+1`, where `u` is the UTF-16 length of `text[..a]`. That range maps to bytes `a..a+3`
+      and resolves to the block rect, clipped as usual. UTF-8 offsets are never passed to the UTF-16 API.
+    - *Tests (display-free)*:
+      - (f) Isolated marker: `A\u{FFFC}B` with a valid anchor at 1. The caret at 1 is at `x = rect.x`, and the
+        caret at 4 is at `x = rect.x + rect.w − w`. Both have block height and lie inside the rect, including for a
+        full-width block. A point inside the rect maps to 1.
+      - (g) Adjacent markers: `A\u{FFFC}\u{FFFC}B` with valid anchors at 1 and 4. `h = 4` gives exactly one caret,
+        on block 2's start edge. Neither block 1's end edge nor a text row paints at 4. `h = 1` gives one caret, on
+        block 1's start edge, and the `A` row's end does not paint. A click inside block 2 gives 4, and a click
+        inside block 1 gives 1.
+      - (h) Multibyte prefix: `😀😀\u{FFFC}B` with a valid anchor at 8. UTF-16 `4..5` resolves to bytes `8..11` and
+        returns the block rect.
   - *Tests (display-free)*: (a) `A\u{FFFC}B\u{FFFC}C` with the two elements stored in reverse anchor order gives the
     rows A, block1, B, block2, C, each once, with strictly increasing `y`. (b) Adjacent anchors `\u{FFFC}\u{FFFC}` give
     two block rows with no empty text row between them. (c) Text `A😀Z` with an anchor at byte 2 (invalid start),
@@ -369,9 +398,41 @@ update is needed: they are tested, not proved.
   - This resolution applies to live and loaded spans alike. It is applied only at shaping, so the stored values are
     never rewritten and a save writes back what was loaded.
   - The effective size sets the run font size. A row's height is the largest line height among its runs.
-  - *Tests (display-free)*: a loaded span with `fontSize` 0 resolves to 1, and one with 800 resolves to 400. A
-    fractional 14.5 is kept. A larger effective size makes the run larger and the row taller. A live span and the
-    same span persisted and reloaded resolve to the same sizes.
+  - *Mixed-size shaping* (continuation run 4): `TextSystem::shape_line` takes one font size per call, so the
+    production path (`kit/rich_editor/sized_shape.rs`, registered in `rich_editor.rs`) splits each text segment at
+    effective-size boundaries and shapes each fragment at its own size. Wrapping and the row's natural x stops are the
+    fragments' advances laid end to end. The per-row `RowXMap` (`row_map.rs`) is built over those concatenated
+    stops, so justification, paint, selection, caret, IME and lasso read the same x for mixed-size rows.
+  - *Per-range isolation before shaping*: each persisted size range is checked on its own, **in source (document)
+    byte coordinates, before any conversion**. The order is:
+    1. Clip the range to the source segment `[seg_start, seg_end)`. The segment bounds are char boundaries.
+    2. The range is unusable if it is reversed, if it is empty after clipping, or if `source.get(start..end)` is
+       `None`, meaning either endpoint is off a UTF-8 boundary.
+    3. Only a usable range is converted to expanded-tab (display) coordinates. The conversion is an **exact**
+       lookup: each source endpoint must appear as a source offset in the `ExpandedTabs` boundary table. If it
+       does not, the range is unusable.
+    The flooring `ExpandedTabs::display` (`rich_text_element.rs`) must not be used to convert or validate a size
+    range. A rounded display offset never validates a source endpoint. For example, source `2..4` in `A猫B` would
+    floor to display `1..4`.
+    An unusable range is left out of the shaping size list for that layout pass, and **only** that range. Every other override keeps
+    its effective size. Bytes the dropped range covered take the next valid override in store order, or the base
+    size. Style runs, alignment and the shared `RowXMap` are not affected, and the stored span is unchanged. A
+    later save writes it back as it was loaded. So size checking never makes the whole segment fail.
+  - *Defensive recovery* (not a size-range path): if shaping still fails after the size list has been filtered,
+    which can only happen when style-run coverage is inconsistent (`clipped_runs` returns `None`), that segment is
+    shaped through the existing single-size path at the base size, with its style runs. Its row still builds its
+    `RowXMap` from the resulting stops, so justification and every geometry consumer keep the shared mapping. This
+    is never a fallback to left alignment.
+  - *Tests (display-free)*:
+    - A loaded span with `fontSize` 0 resolves to 1, and one with 800 resolves to 400. A fractional 14.5 is kept.
+    - A larger effective size makes the run larger and the row taller.
+    - A live span and the same span persisted and reloaded resolve to the same sizes.
+    - Mixed valid and invalid: `A猫B` (UTF-8 boundaries 0, 1, 4, 5) at base 16, with persisted overrides `24 @ 0..1`
+      and `800 @ 2..4`. Byte 2 is inside `猫`, so that range is unusable. `A` shapes at 24 and `猫B` at 16, and the
+      row height is at least the 24 px line height. Both stored spans are unchanged (`0..1 / 24` and `2..4 / 800`).
+      The test exercises the production conversion path. It goes from the store spans through the same function that
+      prepaint uses to build the `SizeRange` list, including the source-to-display conversion. It does not call
+      `size_fragments` with hand-built display ranges. The `猫` run must not resolve to 400.
 - **Placement**: Plan 13's helpers live only in its granted paths, `crates/emaki-gpui/src/kit/rich_editor.rs` and
   `crates/emaki-gpui/src/kit/rich_editor/`. They are pure functions over measured widths, so they can be tested
   without a display. They *read* the shared Plan 07 geometry types (`kit/layout.rs`, `LayoutSnapshot`) but do not
@@ -593,6 +654,16 @@ The pre-kit modules `src/rich_view.rs` and `src/draw_canvas.rs` (the last `gpui_
     `checked_add` plus `str::get` (both UTF-8 endpoints checked, overflow-safe); effective font-size clamping at shaping, because
     the persistence reader does not clamp; one justified coordinate mapping shared by every geometry consumer;
     helpers placed only in Plan 13 paths; and `Submitted { id, text }` aligned with plan 14.
+16. Continuation run 4 (session-998, 2026-11-30): §3.7.2 adds the marker caret rule and its test, and records that
+    mixed font sizes are shaped per fragment (`sized_shape.rs`), with the shared `RowXMap` built over the concatenated
+    fragment stops. GPUI-only; tested, not proved; no Lean change. Plans 14/15 contracts (§3.7 `StreamComposer`,
+    §3.10, §4) are unchanged. Design review S3 revisions: marker carets have one owner per byte, with a start edge
+    taking precedence at shared bytes and over text endpoints; the end stroke is drawn inside the block; IME requests
+    are UTF-16 and converted to the UTF-8 geometry range (tests f–h). Unusable persisted size ranges are isolated per
+    range before shaping. Base-size recovery applies only to a style-coverage failure and keeps the shared `RowXMap`.
+    Round 3: size ranges are validated in source coordinates before an exact-boundary conversion to display
+    coordinates. The flooring `ExpandedTabs::display` is never used for them. The A猫B regression runs through the
+    production conversion path.
 
 ## 8. Future Design Candidates (non-committed)
 - Vello backend for `DrawCanvasPart` (`vello_cpu` → `paint_image`, or an opt-in GPU surface feature). Keep `emaki-core::canvas` renderer-agnostic.

@@ -55,5 +55,11 @@ This is the serial reconciliation plan. It:
 ## Amendment 2026-11-30 (blocked-wave-scope-or-contract, round 2)
 - Preventive, for the same root cause as the plan 12/13 blocker. This plan runs alone in its wave and owns the shared, gitignored Cargo directory `target`, listed in both writePaths and artifactRoots. It may write there only through the mise tasks in its verification (verify, test-verbose, build), and must not set CARGO_TARGET_DIR. Its V1/V3/V4 gates are unchanged. No other change.
 
+## Continuation run 4 (2026-11-30, session-998)
+- Wave 3, alone. It starts only after plan 14 is accepted and the serial post-wave-2 `mise run verify` exits 0. Plans 01–12 are accepted (12 at 4741f82). Plans 13 and 14 are accepted before this wave.
+- No scope, path or gate change. Design §3.10 still removes `gpui-component` entirely, so no piece needs a justification. Current `gpui_component` users to remove: `crates/emaki-gpui/src/{app,main,rich_view,draw_canvas}.rs`, the root `Cargo.toml:30–35` (dependency and its comment) and `crates/emaki-gpui/Cargo.toml:15`.
+- The demo must compose all six public parts: two `CodeEditorPart`s, `DocumentViewPart` + `LassoOverlay`, `RichEditorPart` + `LassoOverlay`, `DrawCanvasPart` and `StreamComposer`.
+- Log every gate by direct redirection to `tmp/gpui-port-20261130/gpui-port-15-demo-integration/run4-<name>.log`, with the status in `run4-<name>.exit`.
+
 ## Progress Log
 (worker appends here)

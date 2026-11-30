@@ -60,5 +60,10 @@ Implement `kit::stream_composer::StreamComposer`, a composition helper for chat 
 - Additional test (pure helper) → `submit("hi")` returns `Some(0)`, and a following `start_stream` returns `1`, a value different from the submitted ID. `append_stream(1, "a")` changes entry 1 only, and entry 0 keeps its text "hi".
 - Every cargo, nextest and clippy command uses the shared `target/` through mise. Do not set `CARGO_TARGET_DIR`. Record log paths and exit codes in the Progress Log.
 
+## Continuation run 4 (2026-11-30, session-998)
+- Wave 2, alone. It starts only after plan 13 passes implementation review and the serial post-wave-1 `mise run verify` exits 0. Plan 12 is accepted at 4741f82 (`DocumentViewPart::update_stream`, `DocumentSource::Stream`). Today `kit/stream_composer.rs` is a 1-line stub.
+- No scope, path, API or test change. Use plan 13's existing public API only: `RichEditorPart::new`, `text`, `clear`, and `RichEditorEvent::Submitted`. Do not edit `kit/rich_editor*`, `kit/document_view*`, `kit/code_editor.rs` or `kit/mod.rs`. Plan 15 owns the re-exports in `kit/mod.rs`. The module is already declared there, so `crate::kit::stream_composer::*` is reachable.
+- Verification is unchanged (above). Log each command by direct redirection to `tmp/gpui-port-20261130/gpui-port-14-stream-composer/run4-<name>.log` and record its status in `run4-<name>.exit`. Add `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/stream_composer.rs` → no diff, and `wc -l crates/emaki-gpui/src/kit/stream_composer.rs` → < 1000.
+
 ## Progress Log
 (worker appends here)

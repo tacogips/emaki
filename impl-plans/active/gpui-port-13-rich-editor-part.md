@@ -147,6 +147,96 @@ Fix three rendering gaps: blocks must render at mid-paragraph anchors, justify m
 ### Execution hygiene
 - Read each file fresh before editing it, and record its pre-edit SHA-256. Record the post-edit SHA-256 in the evidence directory `tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/`. If a file's hash drifts from the recorded pre-hash, caused by a same-wave sibling, stop editing that file and report it for serial reconciliation. No git operations.
 
+## Continuation run 4: Step 6 (2026-11-30, session-998)
+Source of truth: design-docs/specs/design-gpui-port.md §3.7.2, accepted by step3-design-review in session-998. The relevant parts are *Marker caret*, *Justified alignment*, *Persisted font sizes in shaping*, *Mixed-size shaping*, *Per-range isolation before shaping* and *Defensive recovery*. Ownership, writePaths, artifactRoots, scratch `CARGO_TARGET_DIR` and the pinned public API are all unchanged. Everything listed in the Progress Log as done stays done and must keep passing: RichHistory, IME, persistence, media geometry, toolbar, segmentation, `ParagraphStack`, and the production RowXMap justification in `rich_text_element.rs`. **The amendment budget is exhausted, so stay inside `kit/rich_editor.rs` and `kit/rich_editor/`.** If anything needs a path outside them, stop and report it as a blocker. Do not work around it.
+
+### Intent
+Close the four remaining gaps recorded by continuation 2:
+1. Persisted and live font sizes must reach shaping through `sized_shape.rs`, with mixed-size wrapping and row heights.
+2. The marker caret must have one owner per byte, an inward stroke, and UTF-16 IME bounds (§3.7.2).
+3. The justified geometry must be shown to come from one per-row map by behavioural tests over the same helpers prepaint uses.
+4. Every file must stay under 1000 lines (`rich_text_element.rs` is 952 lines today).
+All of these are GPUI-only and are tested, not proved. No Lean change.
+
+### Non-goals
+- No edits outside `crates/emaki-gpui/src/kit/rich_editor.rs` and `crates/emaki-gpui/src/kit/rich_editor/`. In particular, do not edit `kit/layout.rs` (`ImeRow`, `SurfaceState::ime_bounds`, `split_runs`), `kit/input.rs` (`bounds_for_utf16_range`, `utf16_range_to_bytes`), `kit/text_element.rs`, `kit/lasso_surface.rs`, or anything under `crates/emaki-core/**`. Read them only.
+- Never rewrite store data: no clamping of the stored `font_size`, and no dropping or normalising of spans or anchors. No new public API. No inline media.
+- No changes to `RowXMap` semantics (`row_map.rs`) beyond what is needed to call it from new helpers.
+
+### Ordered file-level changes
+1. **Mechanical split first, with no behaviour change** (do this before any feature edit, then rerun nextest, which must stay 18/18). Move `ExpandedTabs` (`rich_text_element.rs:66–104`), `colored_runs`, `row_intersection`, `display_range_for_row` and `caret_in_row` into a new `crates/emaki-gpui/src/kit/rich_editor/text_rows.rs` as `pub(super)` items. Register `mod text_rows;` in `kit/rich_editor.rs` and import them back into `rich_text_element.rs`. Keep the names and bodies as they are.
+2. **New** `crates/emaki-gpui/src/kit/rich_editor/row_geometry.rs`: pure, display-free builders that prepaint **must** call for each text row, and that the tests call directly. Pinned crate-private shape (field names may differ, semantics may not):
+   - `pub(super) struct RowGeometry { pub piece_xs: Vec<(usize, f32)>, pub runs: Vec<GeomRun>, pub ime: ImeRow, pub selection: Option<(f32, f32)>, pub caret_x: Option<f32> }`
+   - `pub(super) fn build_row_geometry(input: &RowInput<'_>, xmap: &RowXMap) -> RowGeometry`. `RowInput` carries the expanded text, display row range, gaps, source line start, origin x (`gutter + offset`), row y/height, selection range, caret byte (already resolved by caret ownership, step 3), composition, and run boundaries.
+   - Move the corresponding inline code out of `prepaint`: the justified piece loop, the `GeomRun` loop, the IME `stops`/`glyphs` loop, the selection rect and the caret x. Every x is read only through `xmap.x_for_byte`. Prepaint keeps painting, pushing quads, and calling `stack`/`rows`/`ime_rows`. `GeomRun`, `ImeRow` and `ImeGlyph` are the existing `kit::layout` types, used read-only. `ImeRow` is `pub(crate)`, so it is reachable.
+3. **New** `crates/emaki-gpui/src/kit/rich_editor/caret_rules.rs`, which is pure:
+   - `pub(super) enum CaretOwner { MarkerStart(usize /*segment index or element id*/), MarkerEnd(usize), Text }`
+   - `pub(super) fn caret_owner(head: usize, markers: &[Range<usize>]) -> CaretOwner`. `markers` holds the valid marker ranges of the paragraph, sorted, exactly as `segment_paragraph` emits them. The precedence is start, then end, then text (§3.7.2).
+   - `pub(super) fn marker_caret_rect(rect: IRect, edge: Edge, stroke_w: f32) -> (f32, f32, f32, f32)`. A start edge gives `x = rect.x`, an end edge gives `x = rect.x + rect.w − stroke_w`, and the height is `rect.h`. `stroke_w` comes from the cursor shape exactly as the existing caret code computes it (Bar = 2, Block/Underline = `font_size * 0.6`), but the height is always the full block height.
+   - Prepaint wiring:
+     - A text row paints its caret only when `caret_owner(..) == Text`. Pass `None` as the caret to `build_row_geometry` otherwise.
+     - A block row paints the marker caret when it owns `head`.
+     - **IME empty-range stops follow the same ownership.** A block row's `ImeRow` keeps its `marker.start` stop. It publishes its `marker.end` stop only when no valid marker starts at that byte, and that stop's x is the inward x `rect.x + rect.w − stroke_w`. A text row omits a stop for any byte that a marker owns. This matters because `SurfaceState::ime_bounds` returns the **first** row whose stops contain the byte.
+     - The marker's non-empty IME glyph (`marker.start..marker.end`, `x0 = rect.x`, `x1 = rect.x + rect.w`) stays as it is, so the UTF-16 marker range resolves to the block rect.
+4. **`crates/emaki-gpui/src/kit/rich_editor/sized_shape.rs`**: register it with `mod sized_shape;` in `kit/rich_editor.rs` and remove anything that becomes dead. Add:
+   - `pub(super) fn size_ranges_for_segment(source: &str, segment: Range<usize>, expanded: &ExpandedTabs, spans: &[RichSpan]) -> Vec<SizeRange>`. This is the **only** production conversion from store spans to shaping sizes. It walks spans in store order and keeps only those with `font_size: Some(_)`. For each one: (a) clip `from..to` to `segment`, where the segment bounds are char boundaries; (b) skip it if it is reversed, empty after clipping, or `source.get(start..end).is_none()`; (c) map each endpoint relative to the segment start through an **exact** lookup in `expanded.boundaries`, which needs a small `pub(super) fn display_exact(&self, source: usize) -> Option<usize>` on `ExpandedTabs` in `text_rows.rs`, and skip the range if either lookup is `None`; (d) push `SizeRange { range: display_start..display_end, size: effective_font_size(Some(sz), base) }`. **Never** call the flooring `ExpandedTabs::display` here.
+   - Pure wrapping over fragment advances: `pub(super) fn wrap_breaks(stops: &[(usize, f32)], break_after: &[usize], width: f32) -> Vec<usize>`. `stops` are display byte → cumulative natural x across all fragments laid end to end. `break_after` are whitespace display bytes. It breaks greedily at the last whitespace boundary at or below `width`. **Trailing whitespace hangs.** A row's fit width is measured from the row start to the end of its last non-whitespace char, so whitespace before a break does not count toward `width` or toward the row's natural width used by `justify_row`. The break index is placed just after that whitespace, so the whitespace bytes belong to the row before the break. A single word wider than `width` breaks at the last char stop that fits, and at least one char per row. The returned vector starts with 0 and ends with `text.len()`, matching the existing `breaks` convention.
+   - `pub(super) fn row_height(row: Range<usize>, fragments: &[(Range<usize>, f32 /*size*/)], base_size: f32, base_line_height: f32) -> f32`. This is the maximum of `base_line_height` and `size * base_line_height / base_size` over the fragments that overlap the row.
+5. **Prepaint wiring for sizes** (`rich_text_element.rs`, or the moved helpers). For each text segment, compute `sizes = size_ranges_for_segment(..)`.
+   - If `sizes` is empty, keep the existing single-size `shape_text`/`shape_line` path **unchanged**.
+   - Otherwise, call `shape_sized_runs(window, &expanded.text, &runs, &sizes, base)`. Build the cumulative stops from the fragments' `ShapedLine::x_for_index` plus the running fragment offset. Compute `breaks` with `wrap_breaks` (or a single row when `!wrap`). Build each row's `RowXMap` over those stops through the same `justify_row` call, and paint each fragment piece at its mapped x and at its own font size. Each row is `row_height` tall. `ParagraphStack::push_text` gets the **sum** of the row heights, not `rows * line_height`, and the heightmap `heights` entry for the line is updated the same way.
+   - *Defensive recovery*: if `shape_sized_runs` returns `None` after the filtering above, which can only be a style-run coverage failure, shape the segment through the existing single-size path, keeping its style runs and `RowXMap`. It must never fall back to left alignment.
+   - Revision and `font_key`: any change to the effective sizes changes geometry, so it must be inside the `LayoutInputs`/revision bump. `doc_version` already changes on every span edit, and `load_json` replaces the store and must invalidate the surface as today. Confirm this, and do not add new invalidation APIs.
+6. `crates/emaki-gpui/src/kit/rich_editor/view.rs`: no behaviour change is expected. `byte_for_point` already maps media to `element.pos` and text through the published IME geometry. Change it only if a test below shows that it reads the omitted stops. Any such fix stays in `view.rs`.
+
+### Patterns to imitate
+- `kit/rich_editor/layout_rules.rs` and `stack_rules.rs` (a pure helper plus `#[cfg(test)] mod tests`), `row_map.rs` tests, `rich_text_tests.rs` (`span()` builder), and `font_rules.rs::persisted_sizes_are_resolved_without_rewriting_data` (load or save through `RichCommands`).
+- `rich_text_element.rs:prepaint` existing block row publication (`ImeRow { rect, stops, glyphs }` around line 472).
+
+### Pitfalls (likely mistakes)
+- Do not validate a size range after converting it to display coordinates. `A猫B` with source `2..4` floors to display `1..4` and would wrongly resize `猫` to 400.
+- Do not apply the caret rule in paint only. IME empty-range stops and text-row stops must follow the same owner, or `ime_bounds` returns the first, wrong row.
+- Do not pass UTF-8 offsets to `bounds_for_utf16_range`. Tests must convert with `kit::input::bytes_range_to_utf16`.
+- Do not draw the end caret at `rect.x + rect.w`, which is outside the block and clipped at the viewport edge.
+- Do not keep a second x computation in prepaint after the extraction. Paint, selection, caret, IME and `GeomRun` must all come from `build_row_geometry` with the same `RowXMap`.
+- Do not change row count or height semantics for segments without size overrides. The existing 18 tests and media and stack tests must still pass.
+- No unchecked slices built from stored offsets (`text[..]` with an anchor, span or offset). Use `str::get`.
+- The split in step 1 must be a pure move. Diff it mentally: the same bodies, `pub(super)` visibility, and no logic change.
+
+### Tests to add (display-free; in the new modules' `#[cfg(test)]` or `kit/rich_editor/*_tests.rs`; every name must sit under the `kit::rich_editor` path so the nextest filter picks it up) (input → expected)
+- **Justification geometry via `build_row_geometry`**: a non-final justified row with natural stops for `"ab cd"` (each char 10 px, natural width 50), one gap, and wrap width 70. Expected: the `piece_xs` x for `c` is +20 compared with natural; the `GeomRun` rect for `cd` is +20; the `ImeRow` glyph x for `c` is +20; a selection covering `cd` starts at +20; `xmap.byte_for_x(painted x of c + 1)` is a byte of `cd`. The same row with `justify = false` gives natural positions everywhere. A gapless row also gives natural positions.
+- **Marker caret, isolated (f)**: `A\u{FFFC}B` with a valid anchor at 1 and block rect `{x:0, y:20, w:300, h:100}`, Bar stroke 2. `caret_owner(1)` is `MarkerStart`, and its rect has x 0 and h 100. `caret_owner(4)` is `MarkerEnd`, and its rect has x 298, `x + w = 300`, and h 100. Both lie inside the rect. The text rows `A` and `B` get `caret_x = None` for 1 and 4 respectively.
+- **Marker caret, adjacent (g)**: `A\u{FFFC}\u{FFFC}B` with anchors 1 and 4. `caret_owner(4)` is `MarkerStart` for block 2, never `MarkerEnd` for block 1. Block 1's published `ImeRow.stops` contain 1 and not 4. Block 2's contain 4 and 7. The `A` row's stops do not contain 1. `caret_owner(7)` is `MarkerEnd` for block 2 at x `rect.x + rect.w − 2`. Media hit-test helper: a point inside block 2 maps to 4, and inside block 1 maps to 1. Use the existing `byte_for_point` logic, or the pure part of it if it is extracted within `view.rs`.
+- **Marker IME (h)**: `😀😀\u{FFFC}B` with an anchor at 8. Build a `SurfaceState` with a published snapshot and `ImeRow`s from the production builder. `bounds_for_utf16_range(engine, surface, live, 4..5)` returns the block rect, clipped to the viewport. Check `bytes_range_to_utf16(text, 8..11) == 4..5`. If `SurfaceState`/`EditorEngine` cannot be built without a window, assert `surface.ime_bounds(live, utf16_range_to_bytes(text, 4..5))` instead and record that in the Progress Log.
+- **Size ranges, production conversion**:
+  - `A猫B` at base 16 with stored spans `24 @ 0..1` and `800 @ 2..4`. `size_ranges_for_segment` yields exactly `[SizeRange { 0..1, 24.0 }]`. The fragments from `size_fragments` are `[(0..1, 24), (1..5, 16)]`, so `猫` is never 400. `row_height` for the row is ≥ the 24 px line height. `to_json` after `load_json` still writes both spans with `0..1/24` and `2..4/800`.
+  - A tab case: `\tX` with span `20 @ 1..2`. The display range is `4..5` through the exact lookup.
+  - Clamping through the same path: spans 0 and 800 on valid ranges give sizes 1 and 400. 14.5 is kept. A live span and the same span after a round trip yield equal `SizeRange` lists.
+- **Wrapping and heights**: `wrap_breaks` with stops for `"aa bb cc"` (10 px per char, whitespace at bytes 2 and 5) at width 35 gives `[0, 3, 6, 8]`, breaking after whitespace. Row `0..3` fits as 20 px with the space hanging, and adding `bb` would need 50 px. The same holds from byte 3. At width 55 the same input gives `[0, 6, 8]`, because `aa bb` is 50 px with the trailing space hanging. Add this second assertion to pin the hanging-whitespace convention. A single 10-char word at width 35 breaks at char stops, so no row is empty. `row_height` with a 32 px fragment at base 16 and line height 20 gives 40. With no override it gives 20. A two-row segment where only row 2 has a 32 px fragment pushes 20 + 40 = 60 to the stack.
+- **No-override regression**: all 18 existing tests still pass, and a segment with no size spans takes the unchanged path. Assert that `size_ranges_for_segment` returns empty.
+
+### Verification (each must exit 0; foreground; log to `tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/run4-<name>.log` by direct redirection `> log 2>&1`, then record the exit status in `run4-<name>.exit`)
+1. `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise run check-gpui`
+2. `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise x -- cargo nextest run -p emaki-gpui -E 'test(/kit::rich_editor/)'`. The count must be ≥ 18 plus the new tests, and the log lists them.
+3. `mise x -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/rich_editor.rs crates/emaki-gpui/src/kit/rich_editor/*.rs` → no diff.
+4. `CARGO_TARGET_DIR=tmp/cargo-target/gpui-port-13-rich-editor-part mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings`. It blocks on diagnostics in this plan's files. Diagnostics elsewhere are recorded as drift and not edited.
+5. `wc -l crates/emaki-gpui/src/kit/rich_editor.rs crates/emaki-gpui/src/kit/rich_editor/*.rs` → every file < 1000.
+6. `! rg -n 'text\[[^]]*anchor' crates/emaki-gpui/src/kit/rich_editor` → exit 0 (no match).
+7. Mechanical checks (record the exit status of each):
+   - `rg -n 'mod sized_shape;' crates/emaki-gpui/src/kit/rich_editor.rs` → exit 0. It must match, which proves registration.
+   - `! rg -n '\.display\(' crates/emaki-gpui/src/kit/rich_editor/sized_shape.rs` → exit 0. There must be no match, which proves the size path never uses the flooring conversion.
+
+### Done criteria (Step 6)
+- `sized_shape` is registered and called from production prepaint. `size_ranges_for_segment` is the only spans→sizes conversion. Mixed-size rows use `wrap_breaks` and `row_height`, and the stack and heightmap get the summed heights. The store is never rewritten.
+- Prepaint takes every row x from `build_row_geometry` and one `RowXMap`. No fallback to left alignment exists (`rg -n 'Justify' crates/emaki-gpui/src/kit/rich_editor/rich_text_element.rs` shows no left mapping).
+- Caret ownership, inward strokes and IME stop ownership are implemented. Tests (f), (g) and (h) pass.
+- Every listed test exists and passes. Verification steps 1–7 exit 0, with logs and `.exit` files under `tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/run4-*`.
+- Pre- and post-edit SHA-256 for every touched file is recorded in `run4-pre.sha256` and `run4-post.sha256`. No file outside `kit/rich_editor.rs` and `kit/rich_editor/` changed. The read-only `git status --porcelain` lists only those paths plus `impl-plans/active/gpui-port-13-rich-editor-part.md` (Progress Log) and the design/plan/manifest files committed before dispatch.
+- The Progress Log gets one entry with the changed files, hashes, test count, log paths and exit codes, and states "tested, not proved".
+
+### Execution hygiene
+- Read each file fresh before every edit and record its pre-hash. If a hash drifts unexpectedly, stop editing that file and report it. Plan 13 runs alone in its wave, so drift means an external change. No git operations (no add, commit, stash or branch).
+
 ## Progress Log
 (worker appends here)
 
