@@ -19,7 +19,7 @@ Lean-first rule (AGENTS.md): formally specify and prove all four diagram engine 
    - 65-entry octant `atanTable (k : Nat) : Nat` for `0..=64` (`round(atan(k / 64) * 180 / π * 60000)`, `0..=2700000`) and `atan2Fixed (x y : Int) : Int` in `[-10_800_000, 10_800_000]`.
    - `inductive GuideOp` (17 constructors: `mulDiv`, `addSub`, `addDiv`, `ifElse`, `abs`, `at2`, `cat2`, `cos`, `max`, `min`, `mod`, `pin`, `sat2`, `sin`, `sqrt`, `tan`, `val`), `inductive GuideArg | lit (v : Int) | var (id : Nat)`, `structure Guide { name : Nat, op : GuideOp, a0 a1 a2 : GuideArg }`.
    - `builtinVal (id : Nat) (w h : Int) : Option Int` for built-in IDs `0..=40` (`0=l, 1=t, 2=r, 3=b, 4=w, 5=h, 6=hc, 7=vc, 8=ss, 9=ls, 10..15=ssd{2,4,6,8,16,32}, 16..24=wd{2,3,4,5,6,8,10,12,32}, 25..33=hd{2,3,4,5,6,8,10,12,32}, 34=cd2, 35=cd4, 36=cd8, 37=3cd4, 38=3cd8, 39=5cd8, 40=7cd8`).
-   - `evalOp (op : GuideOp) (x y z : Int) : Int` using `Int.tdiv` (truncation toward zero; div-by-zero returns `0`; `sqrt` on `≤ 0` returns `0`; `cat2`/`sat2` use `r := isqrt (y*y + z*z).toNat`, `r = 0 -> x / 0`).
+   - `evalOp (op : GuideOp) (x y z : Int) : Int` using `Int.tdiv` (truncation toward zero; div-by-zero returns `0`; `sqrt` on `≤ 0` returns `0`; `cat2`/`sat2` use `r := isqrt (y*y + z*z).toNat`, when `r = 0`, `cat2` returns `x` and `sat2` returns `0` (design §5.1); otherwise use `Int.tdiv (x*y) r` and `Int.tdiv (x*z) r`).
    - `evalGuides (w h : Int) (avLst : List (Nat × Int)) (gdLst : List Guide) : List (Nat × Int)` folding left-to-right.
    - Required proved theorems: `sinFixed_bounds`, `sinFixed_period`, `sinFixed_cardinals`, `pin_clamped`, `evalGuides_dep_order`.
 2. `proofs/Emaki/DiagramCamera.lean` (`namespace Emaki.DiagramCamera`):
@@ -76,3 +76,9 @@ Lean-first rule (AGENTS.md): formally specify and prove all four diagram engine 
 
 ## Progress log
 `impl-plans/progress/diagram-02-lean-diagram-specs.md`
+
+## Implementation status (partial)
+
+Formula, camera, and port modules are imported and compile with partial proofs. Their oracle projections and the existing pageview and strip families have smoke evidence. Formula sine bounds, camera round-trip bound, remaining port proofs, reducer and its import and oracle handler, and full acceptance verification remain outstanding. Acceptance criteria are not yet met.
+
+The zero-radius contract has been corrected to match design §5.1; the remaining implementation and acceptance criteria are outstanding.

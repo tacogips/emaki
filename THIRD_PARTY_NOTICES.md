@@ -37,3 +37,7 @@ Zed `crates/editor/src/element.rs`, gutter and cursor were studied as design ref
 - `serde` 1.0.229 and `serde_json` 1.0.154 — MIT OR Apache-2.0
 
 Test and demo PDFs are generated at runtime by `emaki_pdf_hayro::sample`; no font programs or third-party PDFs are bundled.
+
+## Diagram shapes
+
+`serde` 1.0.229 and `serde_json` 1.0.154 (MIT OR Apache-2.0) are also used by `emaki-diagram-core`. Emaki bundles only original MIT-licensed shape definitions; no ECMA-376 `presetShapeDefinitions.xml` files or derived ECMA preset data are bundled.

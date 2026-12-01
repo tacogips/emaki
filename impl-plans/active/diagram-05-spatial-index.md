@@ -44,3 +44,5 @@ Implement the pure uniform-grid spatial hash index (`crates/emaki-diagram-core/s
 
 ## Progress log
 `impl-plans/progress/diagram-05-spatial-index.md`
+
+Implementation phase complete; scoped gates passed. Formal review and serial wave verification remain downstream. See the progress log for evidence.

@@ -38,6 +38,7 @@ pub enum PaneKind {
     PdfCatalog,
     PageImages,
     DrawCanvas,
+    DiagramCanvas,
     Custom,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

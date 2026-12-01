@@ -124,3 +124,15 @@ mise x -- lake exe oracle gen ../src/term/generated
 
 The repository's own build and tests do not need Lean: the generated tables are checked in, and the
 differential test is skipped when `proofs/.lake/build/bin/oracle` does not exist.
+
+### Diagram specifications (in progress)
+
+`Emaki/DiagramFormula.lean` proves integer square-root bounds, zero-radius
+`cat2`/`sat2` behavior, pin clamping, sine cardinal values and periodicity,
+and preservation of guide bindings when subsequent names differ.
+`Emaki/DiagramCamera.lean` proves zoom and fit well-formedness and zoom-anchor
+preservation. `Emaki/DiagramPort.lean` proves span endpoints, center preservation,
+full-turn periodicity and direction range. These modules compile and the formula,
+camera and port oracle families are available; the remaining required bounds,
+port theorems and reducer model are not yet proved or available. Oracle smoke
+probes are examples, not Rust differential testing.

@@ -1,0 +1,1 @@
+//! Diagram hit test functionality.

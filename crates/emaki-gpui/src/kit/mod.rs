@@ -3,6 +3,7 @@
 pub mod carousel_strip;
 pub mod code_editor;
 pub mod custom_element;
+pub mod diagram_canvas;
 pub mod document_view;
 pub mod draw_canvas;
 pub mod input;

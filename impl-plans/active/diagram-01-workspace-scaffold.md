@@ -68,3 +68,8 @@ Create the workspace crate and module skeleton for `emaki-diagram-core` and `ema
 
 ## Progress log
 `impl-plans/progress/diagram-01-workspace-scaffold.md`
+
+
+## Implementation status
+
+Scaffold and plan-scoped checks completed; see the progress log. Formal review and serial wave reconciliation remain downstream.

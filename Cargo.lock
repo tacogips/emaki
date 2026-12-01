@@ -1261,10 +1261,20 @@ name = "emaki-core"
 version = "0.1.0"
 
 [[package]]
+name = "emaki-diagram-core"
+version = "0.1.0"
+dependencies = [
+ "emaki-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "emaki-gpui"
 version = "0.1.0"
 dependencies = [
  "emaki-core",
+ "emaki-diagram-core",
  "emaki-page-core",
  "emaki-page-images",
  "emaki-pdf-gpui",

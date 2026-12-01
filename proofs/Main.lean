@@ -520,6 +520,73 @@ def runStrip (line : String) : String :=
   | none => ""
   | some xs => (stripCase xs).getD ""
 
+def diagramOp : Int → Option DiagramFormula.GuideOp
+  | 0 => some .mulDiv | 1 => some .addSub | 2 => some .addDiv
+  | 3 => some .ifElse | 4 => some .abs | 5 => some .at2
+  | 6 => some .cat2 | 7 => some .cos | 8 => some .max | 9 => some .min
+  | 10 => some .mod | 11 => some .pin | 12 => some .sat2 | 13 => some .sin
+  | 14 => some .sqrt | 15 => some .tan | 16 => some .val | _ => none
+
+def diagramArg (k v : Int) : Option DiagramFormula.GuideArg :=
+  if k = 0 then some (.lit v) else if k = 1 ∧ 0 ≤ v then some (.var v.toNat) else none
+
+def readDiagramAdjust : Nat → List Int → Option (List (Nat × Int) × List Int)
+  | 0, xs => some ([], xs)
+  | n + 1, id :: value :: xs => do
+    if id < 0 then none else
+      let (rest, xs) ← readDiagramAdjust n xs
+      some ((id.toNat, value) :: rest, xs)
+  | _, _ => none
+
+def readDiagramGuides : Nat → List Int → Option (List DiagramFormula.Guide × List Int)
+  | 0, xs => some ([], xs)
+  | n + 1, id :: op :: k0 :: v0 :: k1 :: v1 :: k2 :: v2 :: xs => do
+    if id < 0 then none else
+      let op ← diagramOp op
+      let a0 ← diagramArg k0 v0
+      let a1 ← diagramArg k1 v1
+      let a2 ← diagramArg k2 v2
+      let (rest, xs) ← readDiagramGuides n xs
+      some (⟨id.toNat, op, a0, a1, a2⟩ :: rest, xs)
+  | _, _ => none
+
+/-- w h nAdj [id val]* nGuides [id op k0 v0 k1 v1 k2 v2]* queryId.
+Op tags 0..16 follow GuideOp declaration order; argument kinds 0=literal, 1=variable. -/
+def runDiagramFormula (line : String) : String := Id.run do
+  let some (w :: h :: nAdj :: xs) := (line.splitOn " ").mapM String.toInt? | return ""
+  if nAdj < 0 then return ""
+  let some (adjust, nGuides :: xs) := readDiagramAdjust nAdj.toNat xs | return ""
+  if nGuides < 0 then return ""
+  let some (guides, [query]) := readDiagramGuides nGuides.toNat xs | return ""
+  if query < 0 then return ""
+  let env := DiagramFormula.evalGuides w h adjust guides
+  return toString (DiagramFormula.lookupArg w h env (.var query.toNat))
+
+/-- panX panY zoom sx sy wx wy newZoom minX minY maxX maxY vw vh margin. -/
+def runDiagramCamera (line : String) : String :=
+  match (line.splitOn " ").mapM String.toInt? with
+  | some [px, py, z, sx, sy, wx, wy, nz, minX, minY, maxX, maxY, vw, vh, margin] =>
+    let c : DiagramCamera.Camera := ⟨px, py, z.toNat⟩
+    let s : DiagramCamera.Pt := ⟨sx, sy⟩
+    let w : DiagramCamera.Pt := ⟨wx, wy⟩
+    let a := DiagramCamera.worldToScreen c w
+    let b := DiagramCamera.screenToWorld c s
+    let za := DiagramCamera.zoomAt c s nz.toNat
+    let fit := DiagramCamera.fitToBounds ⟨minX, minY, maxX, maxY⟩ vw vh margin
+    " ".intercalate ([a.x, a.y, b.x, b.y, za.panX, za.panY, za.zoom,
+      fit.panX, fit.panY, fit.zoom].map toString)
+  | _ => ""
+
+/-- ex ey w h rot flipX flipY lx ly dir hasSpan x1 y1 x2 y2 posFp. -/
+def runDiagramPort (line : String) : String :=
+  match (line.splitOn " ").mapM String.toInt? with
+  | some [ex, ey, w, h, rot, fx, fy, lx, ly, dir, span, x1, y1, x2, y2, pos] =>
+    let (x, y) := if span = 0 then (lx, ly) else DiagramPort.lerpSpan x1 y1 x2 y2 pos.toNat
+    let (wx, wy) := DiagramPort.transformPort ex ey w h rot (fx ≠ 0) (fy ≠ 0) x y
+    let outDir := DiagramPort.transformDir dir rot (fx ≠ 0) (fy ≠ 0)
+    " ".intercalate ([wx, wy, outDir].map toString)
+  | _ => ""
+
 /-- Unlike the legacy families, these grammars emit a result even for a blank line. -/
 partial def runProjectionLines (f : String → String) (stdin stdout : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
@@ -542,6 +609,9 @@ def main (args : List String) : IO UInt32 := do
   | ["stream"] => runLines runStream (← IO.getStdin) (← IO.getStdout); return 0
   | ["strip"] => runProjectionLines runStrip (← IO.getStdin) (← IO.getStdout); return 0
   | ["pageview"] => runProjectionLines runPageview (← IO.getStdin) (← IO.getStdout); return 0
+  | ["diagram_camera"] => runProjectionLines runDiagramCamera (← IO.getStdin) (← IO.getStdout); return 0
+  | ["diagram_port"] => runProjectionLines runDiagramPort (← IO.getStdin) (← IO.getStdout); return 0
+  | ["diagram_formula"] => runProjectionLines runDiagramFormula (← IO.getStdin) (← IO.getStdout); return 0
   | ["lasso"] => runLines runLasso (← IO.getStdin) (← IO.getStdout); return 0
   | ["canvas"] => runLines runCanvas (← IO.getStdin) (← IO.getStdout); return 0
   | ["doc"] => runLines runDoc (← IO.getStdin) (← IO.getStdout); return 0

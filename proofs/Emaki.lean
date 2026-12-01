@@ -25,3 +25,6 @@ import Emaki.Render
 import Emaki.Flow
 import Emaki.Gpu
 import Emaki.Shader
+import Emaki.DiagramFormula
+import Emaki.DiagramCamera
+import Emaki.DiagramPort

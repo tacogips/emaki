@@ -1,0 +1,1 @@
+//! Diagram camera functionality.

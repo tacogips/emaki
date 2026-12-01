@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/emaki-core",
+  "crates/emaki-diagram-core",
   "crates/emaki-gpui",
   "crates/emaki-page-core",
   "crates/emaki-page-images",
@@ -42,6 +43,7 @@ hayro-interpret = "=0.9.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 emaki-core = { path = "crates/emaki-core" }
+emaki-diagram-core = { path = "crates/emaki-diagram-core" }
 emaki-page-core = { path = "crates/emaki-page-core" }
 emaki-page-images = { path = "crates/emaki-page-images" }
 emaki-pdf-hayro = { path = "crates/emaki-pdf-hayro" }
