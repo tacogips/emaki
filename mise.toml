@@ -4,7 +4,7 @@ min_version = "2026.8.3"
 project_tool_cache = "{{ config_root }}/.mise/cache"
 
 # Linked Git worktrees (riela fan-out implementers, parallel branches) share the
-# primary checkout's Rust caches so GPUI and its ~500 crates are compiled once
+# primary checkout's sccache cache so GPUI and its ~500 crates are compiled once
 # and served from sccache everywhere.
 rust_cache = '''
 {%- if [config_root, ".git"] | join_path is file -%}
@@ -16,8 +16,14 @@ rust_cache = '''
 '''
 
 [env]
+# CARGO_HOME is intentionally not overridden: mise records each installed Rust
+# toolchain as one machine-wide symlink to $CARGO_HOME/bin, so per-project
+# CARGO_HOME values make projects repoint it at each other and break concurrent
+# builds. The default ~/.cargo registry is shared by every project and worktree.
+# It is pinned explicitly so a stale per-project CARGO_HOME inherited from an
+# older shell or agent process cannot repoint the shared toolchain symlink.
+CARGO_HOME = "{{ env.HOME }}/.cargo"
 # Resolve relative overrides from the project root and preserve absolute overrides.
-CARGO_HOME = '{{ [config_root, env.CARGO_HOME | default(value=vars.rust_cache ~ "/cargo", boolean=true)] | join_path }}'
 SCCACHE_DIR = '{{ [config_root, env.SCCACHE_DIR | default(value=vars.rust_cache ~ "/sccache", boolean=true)] | join_path }}'
 SCCACHE_CACHE_SIZE = "40G"
 PRE_COMMIT_HOME = "{{ vars.project_tool_cache }}/pre-commit"
@@ -190,9 +196,9 @@ description = "Run RustSec security audit on Cargo.lock"
 run = "cargo audit"
 
 [tasks.worktree-clean]
-description = "Remove target/ of a merged worktree and the worktree itself"
+description = "Remove a merged worktree with its target/ and its ~/builds Cargo build-dir"
 usage = 'arg "<path>" help="Worktree path"'
-run = 'rm -rf "$usage_path/target" && git worktree remove "$usage_path" && rm -rf "$usage_path"'
+run = '(cd "$usage_path" && cargo clean); rm -rf "$usage_path/target" && git worktree remove "$usage_path" && rm -rf "$usage_path"'
 
 [tasks.ci]
 description = "L4: Lean verification, full Rust gate, and build"

@@ -17,7 +17,7 @@ Pure logic goes in `emaki-core` (with a Lean spec when it is a stated invariant)
 
 ## Rust dev flow (always use these, fastest tier first)
 
-All cargo commands run through mise, which sets `RUSTC_WRAPPER=sccache`, a worktree-shared `CARGO_HOME`/`SCCACHE_DIR`, and `CARGO_TERM_QUIET=true`. Never call bare `cargo` outside `mise run` / `mise x --`.
+All cargo commands run through mise, which sets `RUSTC_WRAPPER=sccache`, a worktree-shared `SCCACHE_DIR` (with the default `~/.cargo` as `CARGO_HOME`; never override `CARGO_HOME` per project, since mise links the Rust toolchain through it machine-wide), and `CARGO_TERM_QUIET=true`. Never call bare `cargo` outside `mise run` / `mise x --`.
 
 | Tier | Command | What | Warm time |
 |------|---------|------|-----------|
