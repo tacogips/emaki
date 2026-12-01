@@ -49,7 +49,7 @@ Author the original, MIT-licensed external-format basic flowchart shape library 
 
 ## Implementation status (2026-12-01)
 
-The original 11-shape library and headless validation tests are implemented. The scoped nextest gate passed on the shared moving tree; the scoped Clippy gate is pending resolution of a lint in sibling-owned `crates/emaki-diagram-core/src/eval.rs`. Review and serial integration remain downstream.
+The original 11-shape library and headless validation tests are implemented. Scoped nextest, amended Clippy, and workspace verification pass on the shared moving tree. Formal review and serial integration remain downstream.
 
 ## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 1)
 

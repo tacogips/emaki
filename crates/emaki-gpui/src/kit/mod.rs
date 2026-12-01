@@ -25,6 +25,7 @@ pub use carousel_strip::{
 pub use code_editor::{CodeEditorConfig, CodeEditorEvent, CodeEditorPart};
 pub use custom_element::{CustomElementCtx, HostDocument};
 pub use custom_element::{CustomElementRegistry, CustomElementRenderer};
+pub use diagram_canvas::{DiagramCanvasEvent, DiagramCanvasPart, input::DiagramTool};
 pub use document_view::{DocumentSource, DocumentViewEvent, DocumentViewPart};
 pub use draw_canvas::{DrawCanvasEvent, DrawCanvasPart};
 pub use lasso_overlay::{LassoEvent, LassoOverlay};

@@ -61,6 +61,8 @@ pub enum AdjustHandleDef {
         gd_ref_ang: Option<String>,
         cx: CoordExpr,
         cy: CoordExpr,
+        r: CoordExpr,
+        ang: CoordExpr,
         min_r: Option<CoordExpr>,
         max_r: Option<CoordExpr>,
         min_ang: Option<CoordExpr>,
@@ -331,6 +333,59 @@ fn validate_shape(shape: &ShapeDef) -> Result<(), (&'static str, String)> {
         }
         names.insert(&guide.name);
     }
+    for handle in &shape.ah_lst {
+        let expressions: Vec<&CoordExpr> = match handle {
+            AdjustHandleDef::Xy {
+                x,
+                y,
+                min_x,
+                max_x,
+                min_y,
+                max_y,
+                ..
+            } => [
+                Some(x),
+                Some(y),
+                min_x.as_ref(),
+                max_x.as_ref(),
+                min_y.as_ref(),
+                max_y.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            AdjustHandleDef::Polar {
+                cx,
+                cy,
+                r,
+                ang,
+                min_r,
+                max_r,
+                min_ang,
+                max_ang,
+                ..
+            } => [
+                Some(cx),
+                Some(cy),
+                Some(r),
+                Some(ang),
+                min_r.as_ref(),
+                max_r.as_ref(),
+                min_ang.as_ref(),
+                max_ang.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        };
+        for expr in expressions {
+            if let CoordExpr::Var(name) = expr
+                && !names.contains(name.as_str())
+            {
+                return Err(("ahLst", format!("unknown guide reference {name}")));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -370,6 +425,32 @@ mod tests {
                 .as_deref(),
             Some("id")
         );
+    }
+    #[test]
+    fn shape_polar_handle_serde_and_guide_validation() {
+        let good = shape(
+            r#", "avLst":[{"name":"radius","val":100},{"name":"angle","val":0}],"ahLst":[{"kind":"polar","gdRefR":"radius","gdRefAng":"angle","cx":"hc","cy":"vc","r":"radius","ang":"angle"}]"#,
+        );
+        let catalog = ShapeCatalog::from_jsonl_str(&good).expect("polar shape");
+        let handle = &catalog.get("ns/a").expect("shape").ah_lst[0];
+        let json = serde_json::to_value(handle).expect("serialize");
+        assert_eq!(json["r"], "radius");
+        assert_eq!(json["ang"], "angle");
+        for (field, bad) in [
+            ("r", good.replace("\"r\":\"radius\"", "\"r\":\"missing\"")),
+            (
+                "ang",
+                good.replace("\"ang\":\"angle\"", "\"ang\":\"missing\""),
+            ),
+        ] {
+            assert_eq!(
+                ShapeCatalog::from_jsonl_str(&bad)
+                    .expect_err(field)
+                    .field
+                    .as_deref(),
+                Some("ahLst")
+            );
+        }
     }
     #[test]
     fn shape_rejects_invalid_fields() {

@@ -52,6 +52,8 @@ Implement the pure headless-testable gesture state machine (`crates/emaki-gpui/s
 - Keep `input.rs` and `mod.rs` each strictly under 1000 lines.
 
 ## Acceptance Criteria
+
+Status: implementation complete with scoped verification; independent review and serial integration are pending downstream.
 1. `mise run check-gpui` exits 0.
 2. `mise x -- cargo nextest run -p emaki-gpui diagram_canvas` exits 0 (all `input`, `render`, and `watcher` headless tests pass with no display).
 3. `mise x -- cargo clippy -p emaki-gpui --all-targets -- -D warnings` exits 0.

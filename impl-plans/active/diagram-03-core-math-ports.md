@@ -64,4 +64,4 @@ Port the three Lean math specifications (`DiagramFormula.lean`, `DiagramCamera.l
 `impl-plans/progress/diagram-03-core-math-ports.md`
 
 ## Implementation progress (partial)
-Camera transforms and local span/flip geometry are implemented. Formula evaluation, rotated port transforms, and the required three-family differential oracle test remain outstanding; acceptance criteria are not yet met. See the plan-local progress log.
+Formula, camera, and port implementations and the three-family Lean differential tests are implemented. Scoped verification is recorded in the plan-local progress log. Formal reviews and the serial workspace gate remain downstream.

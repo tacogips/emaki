@@ -1,0 +1,5 @@
+# diagram-09-command-api progress
+
+Implemented the typed session, JSON validation, atomic reducer delegation, camera, queries, spatial rebuilding and catalog replacement in `crates/emaki-diagram-core/src/command.rs`. Added integration coverage in `crates/emaki-diagram-core/tests/command_api.rs`, including all reducer wire operations, ref chaining, atomic rollback, structured errors, ID prefixes, queries, stale-port reload and empty-scene fit. The session rustdoc describes host MCP wiring; no server was added.
+
+Final scoped checks on the shared tree used `CARGO_TARGET_DIR=/tmp/emaki-diagram09-target`: `mise run check-pkg emaki-diagram-core` exit 0; `mise x -- cargo nextest run -p emaki-diagram-core --test command_api` exit 0 (5 passed); `mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings` exit 0. Owned-file rustfmt check passed; command.rs is 668 lines. Logs and edit intentions are in `tmp/diagram-20261201/diagram-09-command-api/`. Existing unused emaki-core dependency warning remains outside this plan's scope. Formal review and serial combined-tree verification remain downstream.

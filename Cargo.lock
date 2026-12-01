@@ -1264,7 +1264,6 @@ version = "0.1.0"
 name = "emaki-diagram-core"
 version = "0.1.0"
 dependencies = [
- "emaki-core",
  "serde",
  "serde_json",
 ]

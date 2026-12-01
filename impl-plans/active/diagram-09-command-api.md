@@ -51,6 +51,7 @@ Implement the typed, atomic, MCP-ready internal command API (`DiagramSession`, `
 - Verify `FitToContent` handles an empty scene gracefully (resets to default camera `(0, 0, 1.0)` rather than NaN/panic).
 
 ## Acceptance Criteria
+Implementation checks passed on the shared tree; formal review and serial integration remain downstream. See the progress log for evidence.
 1. `mise run check-pkg emaki-diagram-core` exits 0.
 2. `mise x -- cargo nextest run -p emaki-diagram-core --test command_api` exits 0.
 3. `mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings` exits 0.

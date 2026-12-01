@@ -74,7 +74,7 @@ Implement the GPUI diagram canvas renderer (`crates/emaki-gpui/src/kit/diagram_c
 
 ## Implementation status
 
-Scoped checks pass on the moving shared tree. Acceptance remains open: selectable even-odd fill requires a model/evaluator seam outside this plan's write paths, and workspace verification is blocked by formatting in the sibling-owned reducer. See the progress log for evidence.
+Implementation and scoped checks are complete on the shared moving tree. Formal review and serial workspace verification remain downstream; see the progress log for evidence.
 
 ## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 2)
 

@@ -92,3 +92,11 @@ Continuation 1 added partial evaluation; polar handle schema ownership is blocke
      - Forward `AdjustHandleDef::Polar` evaluation: evaluate `cx`, `cy`, `r` (scaled by `1.0 / 100.0` to local world units) and `ang` (`(val / 60_000.0).to_radians()`), place handle at local `(cx + r * ang.cos(), cy + r * ang.sin())`, then transform to world space via `world(el, lx, ly)`.
      - Inverse `drag_adjust_handle` for `AdjustHandleDef::Polar`: inverse-transform `(wx, wy)` via `port::inverse_transform_f64` into local guide space (`* 100.0`), compute target polar `(target_r, target_ang)` relative to `(eval(cx), eval(cy))` (wrapping `target_ang` in 60000ths of a degree into the handle's `[lo, hi]` interval), and run 20-iteration monotone binary search for `gd_ref_r` over `[min_r, max_r]` and `gd_ref_ang` over `[min_ang, max_ang]` via the pure guide evaluator. Add unit tests covering forward polar placement and inverse polar drag.
 - **Updated verification**: include `test(shape)` in the scoped nextest filter: `mise x -- cargo nextest run -p emaki-diagram-core -E 'test(shape) | test(eval) | test(hit_test) | test(routing) | test(svg)'` (and `crates/emaki-diagram-core/src/shape.rs` stays under 1000 lines).
+
+## Amendment continuation status
+
+The polar schema ownership blocker is resolved; schema validation, polar handle evaluation and basic element-outline hit testing have partial implementation and focused tests. Scene hit testing, marquee, routing, SVG export, and full specified behavioral coverage remain open. See the progress log for current evidence.
+
+## Continuation 2 status
+
+The assigned source implementation and scoped verification are complete on the shared tree. The progress log records the evidence; independent review and serial integration follow.

@@ -5,11 +5,12 @@ use emaki_core::{
     rich::RichStore,
     strip::{StripCommand, WidthSpec},
 };
+use emaki_diagram_core::model::DiagramDoc;
 use emaki_gpui::kit::{
     CarouselStripView, CodeEditorConfig, CodeEditorPart, ComposerKind, CustomElementRegistry,
-    DocumentViewPart, DrawCanvasPart, FfmpegFrameSource, LassoOverlay, PaneKind, PdfEmbedRenderer,
-    RichEditorPart, StreamComposer, StreamComposerEvent, StripConfig, StripPaneEntry,
-    VisibilityTier, markdown_document, widgets,
+    DiagramCanvasPart, DocumentViewPart, DrawCanvasPart, FfmpegFrameSource, LassoOverlay, PaneKind,
+    PdfEmbedRenderer, RichEditorPart, StreamComposer, StreamComposerEvent, StripConfig,
+    StripPaneEntry, VisibilityTier, markdown_document, widgets,
 };
 use emaki_page_core::PageSource;
 use emaki_page_images::{ImagePageSource, ocr::parse_ocr_sidecar};
@@ -28,6 +29,20 @@ use std::{
 };
 
 const DEMO_MD: &str = "# PDF embeds\n\n![[demo.pdf#page=1&crop=0.1,0.1,0.9,0.5]]\n\n![[demo.pdf#pages=2-3&view=catalog]]\n\n![[demo.pdf#page=1&crop=-0.2,0.1,0.5,0.8]]\n\n![[demo.pdf#page=99]]\n\n```\n![[demo.pdf#page=1]]\n```\n";
+const DEMO_DIAGRAM: &str = r#"{"cmd":"apply_ops","ops":[
+    {"op":"add_element","id":"start","shape":"flowchart/rounded-rect","x":40,"y":40,"w":140,"h":70,"adj":{"adj":25000},"labels":{"main":"Start"}},
+    {"op":"add_element","id":"input","shape":"flowchart/parallelogram","x":240,"y":40,"w":150,"h":70,"labels":{"main":"Read Input"}},
+    {"op":"add_element","id":"valid","shape":"flowchart/diamond","x":450,"y":30,"w":140,"h":90,"labels":{"main":"Valid?"}},
+    {"op":"add_element","id":"process","shape":"flowchart/rect","x":650,"y":40,"w":140,"h":70,"labels":{"main":"Process"}},
+    {"op":"add_element","id":"save","shape":"flowchart/cylinder","x":650,"y":180,"w":140,"h":90,"labels":{"main":"Save DB"}},
+    {"op":"add_element","id":"done","shape":"flowchart/ellipse","x":450,"y":190,"w":140,"h":70,"labels":{"main":"Done"}},
+    {"op":"add_connector","from":{"el":"start","port":"e"},"to":{"el":"input","port":"w"},"routing":"straight"},
+    {"op":"add_connector","from":{"el":"input","port":"e"},"to":{"el":"valid","port":"w"},"routing":"straight"},
+    {"op":"add_connector","from":{"el":"valid","port":"e"},"to":{"el":"process","port":"w"},"routing":"orthogonal","label":"Yes"},
+    {"op":"add_connector","from":{"el":"valid","port":"s"},"to":{"el":"done","port":"n"},"routing":"straight","label":"No"},
+    {"op":"add_connector","from":{"el":"process","port":"s"},"to":{"el":"save","port":"n"},"routing":"orthogonal"},
+    {"op":"add_connector","from":{"el":"save","port":"w"},"to":{"el":"done","port":"e"},"routing":"straight"}
+]}"#;
 struct DemoResolver(Option<Arc<dyn PageSource>>);
 impl PdfSourceResolver for DemoResolver {
     fn resolve(&self, src: &str) -> Option<Arc<dyn PageSource>> {
@@ -221,6 +236,24 @@ impl EmakiWorkspace {
             enabled: false,
         });
         let canvas = cx.new(|cx| DrawCanvasPart::new(CanvasDoc::new(1, "Demo"), true, cx));
+        let diagram = cx.new(|cx| {
+            let path = PathBuf::from("crates/emaki-gpui/assets/shapes/flowchart.shapes.jsonl");
+            let paths = if path.is_file() {
+                vec![path]
+            } else {
+                Vec::new()
+            };
+            let mut part = DiagramCanvasPart::with_library_paths(
+                DiagramDoc::new("demo", "Flowchart"),
+                paths,
+                true,
+                cx,
+            );
+            if let Err(error) = part.execute_json(DEMO_DIAGRAM, cx) {
+                eprintln!("Could not seed demo diagram: {}", error.message);
+            }
+            part
+        });
         let stream = cx.new(|cx| {
             StreamComposer::new(
                 ComposerKind::Code(CodeEditorConfig::default()),
@@ -406,6 +439,17 @@ impl EmakiWorkspace {
                 window,
                 cx,
             );
+            s.add_pane(
+                StripPaneEntry {
+                    kind: PaneKind::DiagramCanvas,
+                    title: "Diagram".into(),
+                    view: diagram.into(),
+                    on_visibility: None,
+                },
+                width,
+                window,
+                cx,
+            );
             subscriptions.push(cx.subscribe(&stream, |_, stream, event, cx| {
                 let StreamComposerEvent::Submitted { text, .. } = event;
                 let text = text.clone();
@@ -449,4 +493,21 @@ pub fn language_for_path(path: Option<&PathBuf>) -> LanguageId {
     path.and_then(|p| p.file_name())
         .map(|n| LanguageId::from_filename(&n.to_string_lossy()))
         .unwrap_or(LanguageId::Rust)
+}
+
+#[cfg(test)]
+mod diagram_demo_tests {
+    use super::DEMO_DIAGRAM;
+    use emaki_diagram_core::{command::DiagramSession, model::DiagramDoc, shape::ShapeCatalog};
+    use emaki_gpui::kit::diagram_canvas::watcher::BUNDLED_FLOWCHART_JSONL;
+
+    #[test]
+    fn demo_batch_populates_flowchart() {
+        let mut catalog = ShapeCatalog::new();
+        catalog.load_jsonl_str(BUNDLED_FLOWCHART_JSONL).unwrap();
+        let mut session = DiagramSession::new(DiagramDoc::new("demo", "Flowchart"), catalog);
+        session.execute_json(DEMO_DIAGRAM).unwrap();
+        assert_eq!(session.doc().elements.len(), 6);
+        assert_eq!(session.doc().connectors.len(), 6);
+    }
 }

@@ -544,6 +544,7 @@ The Rust workspace is a native Editor & Document View kit built directly on GPUI
 - `DocumentViewPart`: a read-only view of a plain or rich document (`DocumentSource`).
 - `RichEditorPart`: rich text with anchored image, video and canvas blocks, justified rows and mixed font sizes.
 - `DrawCanvasPart`: a drawing canvas.
+- `DiagramCanvasPart`: an editable data-driven diagram canvas with shape libraries and command-based editing.
 - `LassoOverlay`: wraps any `LassoSurface` and emits the text it selects.
 - `StreamComposer`: a streaming transcript with a composer that emits `Submitted { id, text }`.
 - `FfmpegFrameSource` / `VideoFrameSource`: video frames for media blocks.
@@ -554,6 +555,19 @@ The Rust workspace is a native Editor & Document View kit built directly on GPUI
   - `wheel_direction` defaults to `System`, which uses OS-provided wheel and trackpad deltas (on macOS these already honor natural scrolling); `Inverted` reverses them.
   - Trigger presses are claimed; a below-threshold click is replayed to the pane as down and up on release, unless the strip moved, animated, changed mode or layout, or the pane under the pointer changed. Plain Left is not a default trigger. If configured as one, plain-Left drags over pane content become pans; headers and dividers keep their behavior.
 - `PdfEmbedRenderer` / `markdown_document`: render `PdfPageEmbed` / `PdfBookEmbed` blocks inside `DocumentViewPart` and `RichEditorPart`. Page specifiers are validated, and an invalid or unavailable source shows a fallback.
+
+### Data-driven diagram shapes (emaki-diagram-core)
+
+`DiagramCanvasPart` uses external `.shapes.jsonl` libraries based on the DrawingML custom-geometry model. The bundled MIT-licensed `crates/emaki-gpui/assets/shapes/flowchart.shapes.jsonl` uses the same format; the demo watches that file for changes when run from the repository root and otherwise uses the bundled library. Diagrams use emaki's deterministic JSONL scene notation; SVG is an optional export.
+
+`DiagramSession::execute` accepts typed commands and `execute_json` accepts their JSON form. A host can map each MCP tool name and its arguments to the corresponding `cmd` and JSON fields, then return the result or structured error as its tool response:
+
+```rust,ignore
+// Host-owned MCP handler; request contains the tool name as `cmd`.
+let response = session.execute_json(&request_json)?;
+```
+
+Emaki does not implement an MCP server. See `design-docs/specs/design-diagram-shapes.md` for the format, command contract, and proof boundaries. The Lean differential oracle covers 18 families, including `diagram_formula`, `diagram_camera`, `diagram_port`, and `diagram_reducer`.
 
 ### PDF and scanned page images
 
@@ -569,10 +583,10 @@ The kit does not depend on `gpui-component`. Third-party references are listed i
 Run every Rust command through mise (see `AGENTS.md`):
 
 ```sh
-mise run run            # demo: a carousel strip with a code editor, document view, rich editor with lasso, PDF reader and catalog, canvas, stream composer
+mise run run            # demo: a carousel strip with a code editor, document view, rich editor with lasso, PDF reader and catalog, canvas, diagram, stream composer
 mise run verify         # fmt-check, workspace clippy -D warnings, all nextest tests
 mise run formal:verify  # Lean proofs (V1)
-EMAKI_REQUIRE_ORACLE=1 mise run test-verbose  # Lean differential oracle, 14 families including strip and pageview (V3)
+EMAKI_REQUIRE_ORACLE=1 mise run test-verbose  # Lean differential oracle, 18 families including diagram, strip and pageview (V3)
 mise run build          # link the demo binary (V4)
 ```
 
