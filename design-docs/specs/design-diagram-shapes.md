@@ -218,11 +218,12 @@ All four Lean modules live under `proofs/Emaki/`, are imported by `proofs/Emaki.
 - **Built-in variables**: `l, t, r, b, w, h, hc, vc, ss, ls, ssd2..ssd32, wd2..wd32, hd2..hd32, cd2, cd4, cd8, 3cd4, 3cd8, 5cd8, 7cd8`.
 - **Sequential dependency order**: environment starts with built-ins, then `avLst` (with instance `adj` overrides), then folds `gdLst` strictly left-to-right so each guide sees only prior names (acyclic by construction).
 - **Proved theorems** (using kernel `decide` / `omega` on the 91-entry table, never `native_decide`):
+  - `cat2_zero_radius`, `sat2_zero_radius`: when `isqrt (y*y + z*z).toNat = 0`, `cat2 x y z = x` and `sat2 x y z = 0` (authoritative zero-radius contract for both Lean and Rust).
   - `sinFixed_bounds`: `-1_000_000 ≤ sinFixed a ∧ sinFixed a ≤ 1_000_000`
   - `sinFixed_period`: `sinFixed (a + 21_600_000) = sinFixed a`
   - `sinFixed_cardinals`: exact values at `0°, 90°, 180°, 270°`
   - `pin_clamped`: `lo ≤ hi → lo ≤ evalPin lo v hi ∧ evalPin lo v hi ≤ hi`
-  - `evalGuides_dep_order`: evaluating `gdLst` is deterministic, total, and independent of any later guide definitions (`evalGuides (gs1 ++ gs2)` preserves bindings of `gs1` when names are distinct).
+  - `evalGuides_dep_order`, `evalGuides_lookup_preserved`: evaluating `gdLst` is deterministic, total, and independent of any later guide definitions (`evalGuides (gs1 ++ gs2)` composes sequentially and preserves earlier bindings when later guide names are distinct).
 
 ### 5.2 `Emaki.DiagramCamera` (Oracle family: `diagram_camera`)
 
@@ -243,21 +244,26 @@ All four Lean modules live under `proofs/Emaki/`, are imported by `proofs/Emaki.
   - **Optional span interpolation (`POS_SCALE = 10_000`)**: when a connector specifies `posFp : Nat` (`0 ≤ posFp ≤ 10_000`) on a port with `span = (x1, y1, x2, y2)`, the local port point before transform is:
     `lerpSpan x1 y1 x2 y2 posFp = (x1 + tdiv ((x2 - x1) * Int.ofNat posFp) 10_000, y1 + tdiv ((y2 - y1) * Int.ofNat posFp) 10_000)`.
     When `pos` is omitted, the local port point is the port's `(x, y)` directly.
+  - **Local flip step (`flipLocal`, before rotation)**: given `(w, h, flipX, flipY)` and local port `(lx, ly)` with `cx = tdiv w 2`, `cy = tdiv h 2`:
+    `flipLocal w h flipX flipY lx ly = (if flipX then 2 * cx - lx else lx, if flipY then 2 * cy - ly else ly)` (equivalently center-relative `dx1 = if flipX then -(lx - cx) else lx - cx`, `dy1 = if flipY then -(ly - cy) else ly - cy`).
   - **World transform (`transformPort`)**: given element `(ex, ey, w, h, rot, flipX, flipY)` and local port `(lx, ly, dir)` (all fixed-point, `rot` and `dir` in 60000ths of a degree):
-    1. Center-relative `(dx0, dy0) = (lx - w/2, ly - h/2)`
-    2. Flip before rotate: `dx1 = if flipX then -dx0 else dx0`, `dy1 = if flipY then -dy0 else dy0`
-    3. Clockwise rotate (+Y down): `dx2 = tdiv (dx1 * cosFixed rot - dy1 * sinFixed rot) 1_000_000`, `dy2 = tdiv (dx1 * sinFixed rot + dy1 * cosFixed rot) 1_000_000`
-    4. World position: `(ex + w/2 + dx2, ey + h/2 + dy2)`
-    5. Outgoing normal `transformDir dir rot flipX flipY` normalized to `[0, 21_600_000)`.
+    1. Apply `flipLocal w h flipX flipY lx ly` to obtain `(lx1, ly1)`, then center-relative `(dx1, dy1) = (lx1 - cx, ly1 - cy)` (flip before rotate).
+    2. Clockwise rotate (+Y down): `dx2 = tdiv (dx1 * cosFixed rot - dy1 * sinFixed rot) 1_000_000`, `dy2 = tdiv (dx1 * sinFixed rot + dy1 * cosFixed rot) 1_000_000`
+    3. World position: `(ex + cx + dx2, ey + cy + dy2)`
+    4. Outgoing normal `transformDir dir rot flipX flipY` normalized to `[0, 21_600_000)`.
+- **Flip-involution & rotation proof boundary**:
+  - **Flip involution is stated and proved on `flipLocal` alone (local coordinates before rotation)**, not on the full fixed-point `transformPort`. Applying the full flip-then-rotate `transformPort` twice is **not** involutive at non-cardinal angles because fixed-point rotation truncates via `Int.tdiv _ 1_000_000` (e.g., at `rot = 45°` = `2_700_000`, center-relative `(1, 0)` rotates to `(0, 0)`).
+  - **Rotation properties are stated only at exact multiples of 90° (`0°, 90°, 180°, 270°`, plus `360°` periodicity) or with explicit fixed-point rounding-error bounds**: at exact 90° multiples, `sinFixed`/`cosFixed ∈ {-1_000_000, 0, 1_000_000}` so `Int.tdiv _ 1_000_000` introduces zero truncation error; at arbitrary angles, each rotated axis `dx2, dy2` truncates strictly less than `1` fixed-point unit (`|dx2 * 1_000_000 - (dx1 * cosFixed rot - dy1 * sinFixed rot)| < 1_000_000`, and analogously for `dy2`). Arbitrary-angle Rust parity is verified by the `diagram_port` oracle suite.
 - **Proved theorems**:
   - `lerpSpan_zero`: `lerpSpan x1 y1 x2 y2 0 = (x1, y1)`
   - `lerpSpan_one`: `lerpSpan x1 y1 x2 y2 10_000 = (x2, y2)`
   - `lerpSpan_bounds`: for `posFp ≤ 10_000`, `min x1 x2 ≤ (lerpSpan x1 y1 x2 y2 posFp).1 ≤ max x1 x2` and `min y1 y2 ≤ (lerpSpan x1 y1 x2 y2 posFp).2 ≤ max y1 y2`.
+  - `flipLocal_flipX_involutive`, `flipLocal_flipY_involutive`: applying `flipLocal` twice along X (or Y) returns `(lx, ly)` exactly (local flip step before rotation).
   - `transformPort_identity`: at `(rot=0, flipX=false, flipY=false)`, result equals `(ex + lx, ey + ly)` (exact).
-  - `transformPort_center_fixed`: `(w/2, h/2)` maps to `(ex + w/2, ey + h/2)` for all `rot, flipX, flipY`.
-  - `transformPort_flipX_involutive`, `transformPort_flipY_involutive`
+  - `transformPort_center_fixed`: `(tdiv w 2, tdiv h 2)` maps to `(ex + tdiv w 2, ey + tdiv h 2)` for all `rot, flipX, flipY`.
   - `transformPort_rot360`: `rot + 21_600_000` gives identical position to `rot`.
-  - `transformPort_cardinal_isometry`: rotations by `0°, 90°, 180°, 270°` preserve squared distance from center exactly.
+  - `transformPort_cardinal_isometry`: rotations by exact multiples of `90°` (`0°, 90°, 180°, 270°`, and via `transformPort_rot360` all `k * 90°`) preserve squared distance from center `(ex + tdiv w 2, ey + tdiv h 2)` exactly.
+  - `transformPort_rot_trunc_bound`: for any `rot`, each rotated axis stays within strictly `< 1_000_000` (`< 1` fixed-point unit = `0.01` world unit) of the exact unrounded scaled rotation product.
   - `transformDir_in_range`: `0 ≤ transformDir ... < 21_600_000`.
 
 ### 5.4 `Emaki.DiagramReducer` (Oracle family: `diagram_reducer`)
@@ -291,9 +297,9 @@ All four Lean modules live under `proofs/Emaki/`, are imported by `proofs/Emaki.
 
 | Behavior | Proved in Lean 4 | Oracle-Compared (`EMAKI_REQUIRE_ORACLE=1`) | Tested-Only (Rust unit/integration) |
 | --- | --- | --- | --- |
-| DrawingML 17 guide operators, dep order, `pin` clamp, fixed-point trig bounds/period | Yes (`DiagramFormula.lean`) | Yes (`diagram_formula`, ≥200 cases) | — |
-| Camera transforms, zoom clamp, exact `zoomAt` anchor invariance, `fitToBounds` wf | Yes (`DiagramCamera.lean`) | Yes (`diagram_camera`, ≥200 cases) | — |
-| Port `lerpSpan` (fixed-point `pos` on `span`) & world position/direction under flip-before-rotate | Yes (`DiagramPort.lean`) | Yes (`diagram_port`, ≥200 cases) | — |
+| DrawingML 17 guide operators (incl. zero-radius `cat2 = x, sat2 = 0`), dep order, `pin` clamp, fixed-point trig bounds/period | Yes (`DiagramFormula.lean`) | Yes (`diagram_formula`, ≥200 cases) | — |
+| Camera transforms, zoom clamp, exact `zoomAt` anchor invariance, `fitToBounds` wf, round-trip bound | Yes (`DiagramCamera.lean`) | Yes (`diagram_camera`, ≥200 cases) | — |
+| Port `lerpSpan`, local `flipLocal` involution (before rotation), exact 90°-multiple rotation isometry & general `Int.tdiv` rounding bound, direction range | Yes (`DiagramPort.lean`; flip involution on local flip step only, rotation exact at 90° multiples or bounded) | Yes (`diagram_port`, ≥200 cases incl. non-cardinal angles) | — |
 | Command reducer invariants (Catalog-independent `DocState.Wf`: unique/disjoint IDs, existing element refs; op-level port/span validation; cascade & detach with center fallback; batch atomicity; undo/redo inverse) | Yes (`DiagramReducer.lean`) | Yes (`diagram_reducer`, ≥200 cases) | — |
 | Curve flattening (`arcTo`/`quadBezTo`/`cubicBezTo`) & real-outline hit testing | No | No | Yes (`emaki-diagram-core`) |
 | Spatial hash index culling & marquee equivalence vs brute force | No | No | Yes (`emaki-diagram-core`) |

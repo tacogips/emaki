@@ -1,13 +1,13 @@
 # diagram-07-reducer-oracle
 
-- **planId**: `diagram-07-reducer-oracle` · **planPath**: `impl-plans/active/diagram-07-reducer-oracle.md` · **Wave** 3 · **dependsOn**: `diagram-02-lean-diagram-specs`, `diagram-03-core-math-ports`, `diagram-04-shape-model-jsonl`
+- **planId**: `diagram-07-reducer-oracle` · **planPath**: `impl-plans/active/diagram-07-reducer-oracle.md` · **Wave** 3 · **dependsOn**: `diagram-02b-lean-reducer`, `diagram-03-core-math-ports`, `diagram-04-shape-model-jsonl`
 - **Design**: `design-docs/specs/design-diagram-shapes.md` §5.4, §5.5, §7.2. Common protocol: `impl-plans/active/diagram-00-index.md`.
 
 ## Intent & Context
-Port `proofs/Emaki/DiagramReducer.lean` into `crates/emaki-diagram-core/src/reducer.rs` (Catalog-independent `DocState.Wf`, op-level `Catalog` shape/port/span validation, `DeleteMode::Cascade` and `DeleteMode::Detach` with center fallback via `transform_port`, atomic `apply_batch` as a single undo step, `undo`/`redo` inverse, ID prefix resolution `MIN_PREFIX = 6`, and batch `ref` resolution), and verify bit-identical parity against the Wave 1 oracle via `crates/emaki-diagram-core/tests/lean_oracle.rs` (`diagram_reducer` family under `EMAKI_REQUIRE_ORACLE=1`).
+Port `proofs/Emaki/DiagramReducer.lean` into `crates/emaki-diagram-core/src/reducer.rs` (Catalog-independent `DocState.Wf`, op-level `Catalog` shape/port/span validation, `DeleteMode::Cascade` and `DeleteMode::Detach` with center fallback via `transform_port`, atomic `apply_batch` as a single undo step, `undo`/`redo` inverse, ID prefix resolution `MIN_PREFIX = 6`, and batch `ref` resolution), and verify bit-identical parity against the Wave 2 (`diagram-02b-lean-reducer`) oracle via `crates/emaki-diagram-core/tests/lean_oracle.rs` (`diagram_reducer` family under `EMAKI_REQUIRE_ORACLE=1`).
 
 ## Non-goals
-- Do not modify `proofs/` or run `mise run formal:verify` (reuse Wave 1's compiled oracle binary).
+- Do not modify `proofs/` or run `mise run formal:verify` (reuse Wave 2's compiled oracle binary).
 - Do not implement `command.rs` (owned by Wave 4 plan `diagram-09`).
 
 ## File-level changes

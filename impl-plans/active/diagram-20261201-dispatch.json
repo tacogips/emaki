@@ -4,7 +4,7 @@
   "implementationBranch": "main",
   "baseBranch": "main",
   "remote": "origin",
-  "originalHead": "a095a928d5135cec2357ccb6f049a19f91ed936e",
+  "originalHead": "670a28f69c6f42206c58cf733128f0cd620c17e2",
   "designDocPaths": [
     "design-docs/specs/design-diagram-shapes.md"
   ],
@@ -13,11 +13,10 @@
   ],
   "acceptedPlanPaths": [
     "impl-plans/active/diagram-00-index.md",
-    "impl-plans/active/diagram-01-workspace-scaffold.md",
     "impl-plans/active/diagram-02-lean-diagram-specs.md",
+    "impl-plans/active/diagram-02b-lean-reducer.md",
     "impl-plans/active/diagram-03-core-math-ports.md",
     "impl-plans/active/diagram-04-shape-model-jsonl.md",
-    "impl-plans/active/diagram-05-spatial-index.md",
     "impl-plans/active/diagram-06-eval-hit-routing-svg.md",
     "impl-plans/active/diagram-07-reducer-oracle.md",
     "impl-plans/active/diagram-08-bundled-flowchart-lib.md",
@@ -27,16 +26,15 @@
     "impl-plans/active/diagram-12-demo-docs-integration.md"
   ],
   "evidenceRoot": "tmp/diagram-20261201",
-  "gitPolicy": "No push. Workers make no commits, branches, worktrees, or stashes (diagram-00-index.md protocol item 5). Base commit is a095a928 on branch main (never check out stale bc7b2620). Evidence is data only (.log/.txt/.json) under tmp/diagram-20261201/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo.",
+  "gitPolicy": "No push. Workers make no commits, branches, worktrees, or stashes (diagram-00-index.md protocol item 5). Continuation builds on main at 670a28f above baseline a095a928 (never check out stale bc7b2620). Evidence is data only (.log/.txt/.json) under tmp/diagram-20261201/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo.",
   "waves": [
     [
-      "diagram-01-workspace-scaffold",
-      "diagram-02-lean-diagram-specs"
+      "diagram-02-lean-diagram-specs",
+      "diagram-04-shape-model-jsonl"
     ],
     [
-      "diagram-03-core-math-ports",
-      "diagram-04-shape-model-jsonl",
-      "diagram-05-spatial-index"
+      "diagram-02b-lean-reducer",
+      "diagram-03-core-math-ports"
     ],
     [
       "diagram-06-eval-hit-routing-svg",
@@ -60,7 +58,8 @@
         "mise run verify"
       ],
       "2": [
-        "mise run verify"
+        "mise run verify",
+        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle_math --no-capture"
       ],
       "3": [
         "mise run verify"
@@ -85,13 +84,13 @@
       "wc -l crates/emaki-diagram-core/src/*.rs crates/emaki-gpui/src/kit/diagram_canvas/*.rs crates/emaki-gpui/src/app.rs"
     ],
     "failureRouting": "A post-wave gate failure is routed to the plan that owns the failing file; cross-file needs recorded under '## Needs reconciliation' in per-plan progress logs are resolved serially before the next wave starts (diagram-00-index.md protocol items 2 and 7). The final gate requires a lean_oracle COMPARED line with mismatches=0 for diagram_formula, diagram_camera, diagram_port, diagram_reducer, and all existing families, with zero SKIPPED lines and every .rs file under 1000 lines.",
-    "placeholderHandoff": "Plan diagram-01 creates one-line doc-comment stubs for all 13 emaki-diagram-core modules and the 4 emaki-gpui::kit::diagram_canvas modules; dependent plans in Waves 2-5 replace their owned stubs in dependency-ordered single-writer handoffs. Plan diagram-02 builds proofs/.lake/build/bin/oracle in Wave 1; Wave 2 plan 03 and Wave 3 plan 07 read that binary under EMAKI_REQUIRE_ORACLE=1 without rebuilding proofs/; Wave 6 plan 12 re-runs mise run formal:verify."
+    "placeholderHandoff": "Accepted dependency diagram-01 created one-line doc-comment stubs for emaki-diagram-core and diagram_canvas modules, and accepted dependency diagram-05 completed spatial.rs. Remaining plans in Waves 1-5 replace their owned stubs in dependency-ordered single-writer handoffs. Lean builds are serialized across Wave 1 (diagram-02: formula/camera/port), Wave 2 (diagram-02b: reducer + Emaki.lean + Main.lean), and Wave 6 (diagram-12: final formal:verify). Wave 2 plan 03 reads Wave 1's proofs/.lake/build/bin/oracle with retry guard and is re-verified in Wave 2 post-wave gate; Wave 3 plan 07 reads Wave 2's oracle under EMAKI_REQUIRE_ORACLE=1 without rebuilding proofs/."
   },
   "reviewContext": {
-    "issueReference": "local:emaki-gpui-diagram-shapes (HEAD baseline a095a928; design accepted comm-026401; plans accepted by step5-impl-plan-review comm-026405)",
+    "issueReference": "local:emaki-gpui-diagram-shapes (HEAD baseline a095a928, continuation checkpoint 670a28f; design proof-boundary update accepted comm-026453)",
     "userProblem": "emaki's native GPUI kit needs a data-driven diagram and shape drawing part (DiagramCanvasPart, separate from DrawCanvasPart) where shapes are defined in external AI-authorable files with hot reload, diagram documents use a compact deterministic JSONL notation, and all mutations/queries go through an MCP-ready internal command API backed by Lean 4 specifications and oracle differential tests.",
     "requiredOutcomes": [
-      "Design doc records the existing-spec evaluation (DrawingML custom-geometry model in external .shapes.jsonl, emaki JSONL scene notation, lossless nodetto mapping table, SVG export only, ECMA-376 licensing policy) and what is proved vs tested.",
+      "Design doc records the existing-spec evaluation (DrawingML custom-geometry model in external .shapes.jsonl, emaki JSONL scene notation, lossless nodetto mapping table, SVG export only, ECMA-376 licensing policy), flip-involution/rotation proof boundaries, and what is proved vs tested.",
       "Lean 4 specs in proofs/Emaki/{DiagramFormula,DiagramCamera,DiagramPort,DiagramReducer}.lean and 4 oracle subcommands in proofs/Main.lean pass mise run formal:verify with zero sorry/admit/native_decide/custom axiom; Rust oracle differential tests pass with 0 mismatches under EMAKI_REQUIRE_ORACLE=1.",
       "External .shapes.jsonl shape libraries define parametric shapes (avLst, gdLst, ahLst, ports with optional span, textRect, labelSlots, pathLst, styleDefaults) that render in DiagramCanvasPart and hot-reload on file edit; the bundled MIT flowchart.shapes.jsonl (11 shapes) uses the same external format.",
       "DiagramCanvasPart supports infinite canvas, pan/zoom (zoom-to-cursor, pinch, fit-to-content), spatial-index culling, selection (click on real outline, shift multi-select, marquee), move/resize/rotate/flip, adjust handles, straight/orthogonal/manual port-attached connectors with 10 arrowhead kinds, text-rect labels, and undo/redo, with every mutating gesture routed through the internal command API.",
@@ -108,12 +107,12 @@
     ],
     "constraints": [
       "All cargo commands run through mise (mise run / mise x --); never bare cargo (AGENTS.md).",
-      "Lean-first: Lean specs and proofs pass mise run formal:verify in Wave 1 before Rust porting and oracle tests.",
+      "Lean-first: Lean specs and proofs pass mise run formal:verify in Waves 1-2 (serialized diagram-02 -> diagram-02b) before Rust porting and oracle tests.",
       "crates/emaki-core remains untouched with zero third-party dependencies; emaki-diagram-core reuses only existing workspace-pinned serde =1.0.229 and serde_json =1.0.154 (zero new third-party crates).",
       "Strict lints: clippy::all = deny, unsafe_code = deny; no blanket allows; every .rs file under 1000 lines.",
       "GPUI tests must not require a display; pure logic tests live in emaki-diagram-core.",
       "Existing kit APIs, CarouselStripView, PDF viewer, DrawCanvasPart, and all existing tests/oracle families must not regress.",
-      "No push; commits stay local on HEAD a095a928 baseline; no AI attribution or private email addresses."
+      "No push; commits stay local on main; no AI attribution or private email addresses."
     ],
     "designDecisionsAndRationale": [
       {
@@ -129,6 +128,14 @@
         "rationale": "Eliminates nodetto JSONL redundancy while preserving a lossless mapping for every rendering-relevant nodetto field."
       },
       {
+        "decision": "Record flip-involution and rotation proof boundaries in design §5.3: prove flip involution on pre-rotation flipLocal alone, prove exact rotation properties only at 90° multiples/360° periodicity, and prove explicit Int.tdiv truncation error bounds for arbitrary rotations.",
+        "rationale": "Fixed-point rotation via Int.tdiv _ 1_000_000 truncates non-cardinal coordinates (e.g., 45° maps (1,0) to (0,0)), making unrestricted involution over full transformPort mathematically false while preserving exact oracle parity."
+      },
+      {
+        "decision": "Follow design §5.1 zero-radius contract (IR-W1-cat2-zero-radius-contract): when isqrt(y*y + z*z) = 0, cat2 returns x and sat2 returns 0 identically in Lean and Rust.",
+        "rationale": "Eliminates ambiguity between Int.tdiv _ 0 = 0 and the specification's identity fallback for cat2."
+      },
+      {
         "decision": "Keep global DocState.Wf strictly Catalog-independent while enforcing Catalog shape/port/span preconditions at op execution time and falling back to element center on DeleteMode::Detach when a hot-reloaded port is missing (DR-01).",
         "rationale": "Ensures hot-reloading a shape library never invalidates an open document or breaks unrelated edits, detach deletes, or undo/redo."
       },
@@ -137,11 +144,12 @@
         "rationale": "Prevents cross-wave ownership conflicts while guaranteeing structured UnknownOp/UnknownField errors with exact 0-based op_index and field names."
       },
       {
-        "decision": "Serialize Lean builds to Wave 1 (diagram-02) and Wave 6 (diagram-12) with proofs/.lake/build declared as an artifactRoot only on those two plans.",
-        "rationale": "Prevents concurrent lake build races while allowing Wave 2/3 Rust oracle tests to reuse the Wave 1 oracle binary under EMAKI_REQUIRE_ORACLE=1."
+        "decision": "Split partial Lean plan diagram-02 into serialized Wave 1 diagram-02-lean-diagram-specs (formula/camera/port completion) and Wave 2 diagram-02b-lean-reducer (DiagramReducer + Emaki.lean + Main.lean + README), plus Wave 6 diagram-12 final formal:verify, with proofs/.lake/build declared as an artifactRoot only on those three serialized plans.",
+        "rationale": "Keeps each Lean plan well within continuation budget, eliminates concurrent lake build races, and lets diagram-03 start in Wave 2 right after diagram-02 finishes."
       }
     ],
     "intentionalTradeoffs": [
+      "Flip involution is proved on local flipLocal before rotation and exact rotation isometry is proved at 90° multiples (with explicit Int.tdiv truncation bounds and oracle parity for arbitrary angles).",
       "Advanced nodetto VisualStyle fields (gradients, shadows, blendMode, lineJumps, cornerRadii) are losslessly round-tripped in JSONL extra maps while v1 GPUI renders solid fill/stroke fallbacks.",
       "Text labels are painted upright centered at the transformed textRect center and clipped to the transformed textRect AABB (matching SVG export) rather than rotated text glyphs.",
       "Generic adjust-handle inverse dragging uses 20-iteration monotone binary search over the pure guide evaluator rather than per-shape hardcoded inverse formulas.",
@@ -149,7 +157,7 @@
       "Per-plan verification stays package/file scoped while workspace-wide mise run verify runs serially after each wave."
     ],
     "supportedEdgeCases": [
-      "Division by zero and negative sqrt in DrawingML guide formulas return 0; negative coordinates/angles use truncation-toward-zero (Int.tdiv / Rust i128 /) and Euclidean modulo for trig.",
+      "Division by zero and negative sqrt in DrawingML guide formulas return 0; zero-radius cat2 returns x and sat2 returns 0; negative coordinates/angles use truncation-toward-zero (Int.tdiv / Rust i128 /) and Euclidean modulo for trig.",
       "Hot-reload removing a shape or port keeps open documents valid: missing shapes render dashed placeholders, stale connectors fall back to element center with warnings, and DeleteMode::Detach uses center fallback.",
       "Port pos outside [0, 1] or on a port without span is rejected with structured op-level validation error; rounded-rect spans are inset by corner radius r (DR-05).",
       "Atomic apply_ops rolls back doc and history byte-for-byte on any op failure and reports 0-based op_index, field, and candidates for ambiguous >=6-char ID prefixes.",
@@ -172,6 +180,9 @@
       "proofs/Emaki.lean",
       "proofs/Main.lean",
       "proofs/README.md",
+      "proofs/Emaki/DiagramFormula.lean",
+      "proofs/Emaki/DiagramCamera.lean",
+      "proofs/Emaki/DiagramPort.lean",
       "crates/emaki-page-core/Cargo.toml",
       "crates/emaki-page-core/tests/lean_oracle.rs",
       "crates/emaki-gpui/Cargo.toml",
@@ -181,60 +192,21 @@
       "crates/emaki-gpui/src/app.rs"
     ]
   },
-  "acceptedDependencies": [],
-  "plans": [
+  "acceptedDependencies": [
     {
       "planId": "diagram-01-workspace-scaffold",
       "planPath": "impl-plans/active/diagram-01-workspace-scaffold.md",
-      "dependsOn": [],
-      "writePaths": [
-        "Cargo.toml",
-        "Cargo.lock",
-        "THIRD_PARTY_NOTICES.md",
-        "crates/emaki-diagram-core/Cargo.toml",
-        "crates/emaki-diagram-core/src/lib.rs",
-        "crates/emaki-diagram-core/src/camera.rs",
-        "crates/emaki-diagram-core/src/command.rs",
-        "crates/emaki-diagram-core/src/eval.rs",
-        "crates/emaki-diagram-core/src/formula.rs",
-        "crates/emaki-diagram-core/src/hit_test.rs",
-        "crates/emaki-diagram-core/src/jsonl.rs",
-        "crates/emaki-diagram-core/src/model.rs",
-        "crates/emaki-diagram-core/src/port.rs",
-        "crates/emaki-diagram-core/src/reducer.rs",
-        "crates/emaki-diagram-core/src/routing.rs",
-        "crates/emaki-diagram-core/src/shape.rs",
-        "crates/emaki-diagram-core/src/spatial.rs",
-        "crates/emaki-diagram-core/src/svg.rs",
-        "crates/emaki-gpui/Cargo.toml",
-        "crates/emaki-gpui/src/kit/mod.rs",
-        "crates/emaki-gpui/src/kit/carousel_strip.rs",
-        "crates/emaki-gpui/src/kit/diagram_canvas/mod.rs",
-        "crates/emaki-gpui/src/kit/diagram_canvas/input.rs",
-        "crates/emaki-gpui/src/kit/diagram_canvas/render.rs",
-        "crates/emaki-gpui/src/kit/diagram_canvas/watcher.rs",
-        "impl-plans/progress/diagram-01-workspace-scaffold.md",
-        "tmp/diagram-20261201/diagram-01-workspace-scaffold"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [],
-      "acceptanceCriteria": [
-        "mise run check-pkg emaki-diagram-core and mise run check-gpui both exit 0 (updating Cargo.lock with zero new external downloads).",
-        "mise x -- cargo clippy -p emaki-diagram-core -p emaki-gpui --all-targets -- -D warnings exits 0.",
-        "Scoped rustfmt and taplo format checks on owned files exit 0.",
-        "rg -n 'serde|hayro' crates/emaki-core/Cargo.toml prints nothing.",
-        "rg -n 'DiagramCanvas' crates/emaki-gpui/src/kit/carousel_strip.rs matches PaneKind::DiagramCanvas.",
-        "Every declared path in writePaths exists."
-      ],
-      "verification": [
-        "mise run check-pkg emaki-diagram-core",
-        "mise run check-gpui",
-        "mise x -- cargo clippy -p emaki-diagram-core -p emaki-gpui --all-targets -- -D warnings",
-        "mise x -- rustfmt --edition 2024 --check crates/emaki-diagram-core/src/lib.rs crates/emaki-diagram-core/src/camera.rs crates/emaki-diagram-core/src/command.rs crates/emaki-diagram-core/src/eval.rs crates/emaki-diagram-core/src/formula.rs crates/emaki-diagram-core/src/hit_test.rs crates/emaki-diagram-core/src/jsonl.rs crates/emaki-diagram-core/src/model.rs crates/emaki-diagram-core/src/port.rs crates/emaki-diagram-core/src/reducer.rs crates/emaki-diagram-core/src/routing.rs crates/emaki-diagram-core/src/shape.rs crates/emaki-diagram-core/src/spatial.rs crates/emaki-diagram-core/src/svg.rs crates/emaki-gpui/src/kit/mod.rs crates/emaki-gpui/src/kit/carousel_strip.rs crates/emaki-gpui/src/kit/diagram_canvas/mod.rs crates/emaki-gpui/src/kit/diagram_canvas/input.rs crates/emaki-gpui/src/kit/diagram_canvas/render.rs crates/emaki-gpui/src/kit/diagram_canvas/watcher.rs",
-        "mise x -- taplo fmt --check Cargo.toml crates/emaki-diagram-core/Cargo.toml crates/emaki-gpui/Cargo.toml",
-        "! rg -n 'serde|hayro' crates/emaki-core/Cargo.toml"
-      ]
+      "commit": "670a28f69c6f42206c58cf733128f0cd620c17e2",
+      "provides": "crates/emaki-diagram-core workspace crate with 13 module stubs, crates/emaki-gpui diagram_canvas module stubs, Diagram pane variant, and Cargo.lock/THIRD_PARTY_NOTICES.md updates"
     },
+    {
+      "planId": "diagram-05-spatial-index",
+      "planPath": "impl-plans/active/diagram-05-spatial-index.md",
+      "commit": "670a28f69c6f42206c58cf733128f0cd620c17e2",
+      "provides": "crates/emaki-diagram-core/src/spatial.rs 256-unit uniform grid spatial index with exact deduplicated paint-order queries and finite-rect guards"
+    }
+  ],
+  "plans": [
     {
       "planId": "diagram-02-lean-diagram-specs",
       "planPath": "impl-plans/active/diagram-02-lean-diagram-specs.md",
@@ -243,9 +215,6 @@
         "proofs/Emaki/DiagramFormula.lean",
         "proofs/Emaki/DiagramCamera.lean",
         "proofs/Emaki/DiagramPort.lean",
-        "proofs/Emaki/DiagramReducer.lean",
-        "proofs/Emaki.lean",
-        "proofs/Main.lean",
         "proofs/README.md",
         "proofs/.lake/build",
         "impl-plans/progress/diagram-02-lean-diagram-specs.md",
@@ -257,42 +226,12 @@
       ],
       "acceptanceCriteria": [
         "mise run formal:verify exits 0 with zero sorry, admit, native_decide, or custom axiom.",
-        "All required theorem names exist across DiagramFormula.lean, DiagramCamera.lean, DiagramPort.lean, and DiagramReducer.lean.",
-        "Smoke probes against proofs/.lake/build/bin/oracle succeed for all 4 new subcommands (diagram_formula, diagram_camera, diagram_port, diagram_reducer) and existing subcommands (pageview, strip) still exit 0."
+        "All required theorems exist across DiagramFormula.lean (incl. sinFixed_bounds, cat2_zero_radius, sat2_zero_radius), DiagramCamera.lean (incl. worldToScreen_screenToWorld_bound), and DiagramPort.lean (incl. lerpSpan_bounds, flipLocal_flipX_involutive, flipLocal_flipY_involutive, transformPort_identity, transformPort_cardinal_isometry, transformPort_rot_trunc_bound).",
+        "Smoke probes against proofs/.lake/build/bin/oracle succeed for diagram_formula (incl. cat2 7 0 0 -> 7, sat2 7 0 0 -> 0), diagram_camera, diagram_port, pageview, and strip."
       ],
       "verification": [
         "mise run formal:verify",
         "test -x proofs/.lake/build/bin/oracle"
-      ]
-    },
-    {
-      "planId": "diagram-03-core-math-ports",
-      "planPath": "impl-plans/active/diagram-03-core-math-ports.md",
-      "dependsOn": [
-        "diagram-01-workspace-scaffold",
-        "diagram-02-lean-diagram-specs"
-      ],
-      "writePaths": [
-        "crates/emaki-diagram-core/src/formula.rs",
-        "crates/emaki-diagram-core/src/camera.rs",
-        "crates/emaki-diagram-core/src/port.rs",
-        "crates/emaki-diagram-core/tests/lean_oracle_math.rs",
-        "impl-plans/progress/diagram-03-core-math-ports.md",
-        "tmp/diagram-20261201/diagram-03-core-math-ports"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [],
-      "acceptanceCriteria": [
-        "mise run check-pkg emaki-diagram-core exits 0.",
-        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle_math --no-capture exits 0 and prints COMPARED for diagram_formula, diagram_camera, and diagram_port with mismatches=0.",
-        "Unit tests for formula, camera, and port pass.",
-        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings exits 0."
-      ],
-      "verification": [
-        "mise run check-pkg emaki-diagram-core",
-        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle_math --no-capture",
-        "mise x -- cargo nextest run -p emaki-diagram-core -E 'test(formula) | test(camera) | test(port)'",
-        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings"
       ]
     },
     {
@@ -323,27 +262,62 @@
       ]
     },
     {
-      "planId": "diagram-05-spatial-index",
-      "planPath": "impl-plans/active/diagram-05-spatial-index.md",
+      "planId": "diagram-02b-lean-reducer",
+      "planPath": "impl-plans/active/diagram-02b-lean-reducer.md",
       "dependsOn": [
-        "diagram-01-workspace-scaffold"
+        "diagram-02-lean-diagram-specs"
       ],
       "writePaths": [
-        "crates/emaki-diagram-core/src/spatial.rs",
-        "impl-plans/progress/diagram-05-spatial-index.md",
-        "tmp/diagram-20261201/diagram-05-spatial-index"
+        "proofs/Emaki/DiagramReducer.lean",
+        "proofs/Emaki.lean",
+        "proofs/Main.lean",
+        "proofs/README.md",
+        "proofs/.lake/build",
+        "impl-plans/progress/diagram-02b-lean-reducer.md",
+        "tmp/diagram-20261201/diagram-02b-lean-reducer"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [
+        "proofs/.lake/build"
+      ],
+      "acceptanceCriteria": [
+        "mise run formal:verify exits 0 with zero sorry, admit, native_decide, or custom axiom.",
+        "All 9 required theorems exist in proofs/Emaki/DiagramReducer.lean: applyOp_preserves_wf, applyOp_valid_touched_ports, applyBatch_preserves_wf, applyBatch_atomic_on_error, applyBatch_one_undo_step, undo_preserves_wf, redo_preserves_wf, redo_undo_inverse, undo_redo_inverse.",
+        "proofs/Emaki.lean imports Emaki.DiagramReducer and proofs/README.md documents all 4 diagram Lean modules cleanly.",
+        "Smoke probes against proofs/.lake/build/bin/oracle succeed for diagram_reducer (batch ok, batch rollback, detach fallback, undo/redo) as well as diagram_formula, diagram_camera, diagram_port, pageview, and strip."
+      ],
+      "verification": [
+        "mise run formal:verify",
+        "test -x proofs/.lake/build/bin/oracle"
+      ]
+    },
+    {
+      "planId": "diagram-03-core-math-ports",
+      "planPath": "impl-plans/active/diagram-03-core-math-ports.md",
+      "dependsOn": [
+        "diagram-01-workspace-scaffold",
+        "diagram-02-lean-diagram-specs"
+      ],
+      "writePaths": [
+        "crates/emaki-diagram-core/src/formula.rs",
+        "crates/emaki-diagram-core/src/camera.rs",
+        "crates/emaki-diagram-core/src/port.rs",
+        "crates/emaki-diagram-core/tests/lean_oracle_math.rs",
+        "impl-plans/progress/diagram-03-core-math-ports.md",
+        "tmp/diagram-20261201/diagram-03-core-math-ports"
       ],
       "sharedPaths": [],
       "artifactRoots": [],
       "acceptanceCriteria": [
         "mise run check-pkg emaki-diagram-core exits 0.",
-        "mise x -- cargo nextest run -p emaki-diagram-core spatial passes all tests.",
-        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings exits 0.",
-        "crates/emaki-diagram-core/src/spatial.rs is under 1000 lines."
+        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle_math --no-capture exits 0 and prints COMPARED for diagram_formula, diagram_camera, and diagram_port with mismatches=0.",
+        "Unit tests for formula (incl. cat2(7,0,0)=7, sat2(7,0,0)=0), camera, and port (incl. flip_local involution) pass.",
+        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings exits 0."
       ],
       "verification": [
         "mise run check-pkg emaki-diagram-core",
-        "mise x -- cargo nextest run -p emaki-diagram-core spatial",
+        "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle_math --no-capture",
+        "mise x -- cargo nextest run -p emaki-diagram-core -E 'test(formula) | test(camera) | test(port)'",
         "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings"
       ]
     },
@@ -381,7 +355,7 @@
       "planId": "diagram-07-reducer-oracle",
       "planPath": "impl-plans/active/diagram-07-reducer-oracle.md",
       "dependsOn": [
-        "diagram-02-lean-diagram-specs",
+        "diagram-02b-lean-reducer",
         "diagram-03-core-math-ports",
         "diagram-04-shape-model-jsonl"
       ],

@@ -1,10 +1,10 @@
 # diagram-04-shape-model-jsonl
 
-- **planId**: `diagram-04-shape-model-jsonl` · **planPath**: `impl-plans/active/diagram-04-shape-model-jsonl.md` · **Wave** 2 · **dependsOn**: `diagram-01-workspace-scaffold`
+- **planId**: `diagram-04-shape-model-jsonl` · **planPath**: `impl-plans/active/diagram-04-shape-model-jsonl.md` · **Wave** 1 · **dependsOn**: `diagram-01-workspace-scaffold` (accepted)
 - **Design**: `design-docs/specs/design-diagram-shapes.md` §2.1–§2.3, §4, §6.1. Common protocol: `impl-plans/active/diagram-00-index.md`.
 
 ## Intent & Context
-Implement the pure data schemas, external `.shapes.jsonl` shape-library loader/validator, diagram document model (supporting all lossless nodetto mapping fields and forward-compatible unknown-field/unknown-record preservation), and deterministic JSONL reader/writer in `crates/emaki-diagram-core/src/{shape,model,jsonl}.rs`. Runs in parallel with plans 03 and 05.
+Implement the pure data schemas, external `.shapes.jsonl` shape-library loader/validator, diagram document model (supporting all lossless nodetto mapping fields and forward-compatible unknown-field/unknown-record preservation), and deterministic JSONL reader/writer in `crates/emaki-diagram-core/src/{shape,model,jsonl}.rs`. Runs in Wave 1 in parallel with `diagram-02-lean-diagram-specs` (since `diagram-01-workspace-scaffold` and `diagram-05-spatial-index` are already accepted).
 
 ## Non-goals
 - Do not implement formula evaluation (`formula.rs`), path evaluation (`eval.rs`), or command execution (`command.rs`).

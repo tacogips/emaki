@@ -1,24 +1,28 @@
 # Data-Driven Diagram & Shape Drawing — Plan Index (`diagram-*`, run 2026-12-01)
 
-- **Design (source of truth)**: `design-docs/specs/design-diagram-shapes.md` (accepted by Step 3 design review `comm-026401`).
-- **Issue**: `local:emaki-gpui-diagram-shapes` (HEAD baseline `a095a928`).
+- **Design (source of truth)**: `design-docs/specs/design-diagram-shapes.md` (accepted by Step 3 design review `comm-026401`; proof-boundary clarification accepted in session-1003 `comm-026453`).
+- **Issue**: `local:emaki-gpui-diagram-shapes` (HEAD baseline `a095a928`, continuation checkpoint `670a28f`).
 - **Implementer**: GPT-6.1 Terra, one plan per native fanout branch. All dependency-ready plans in a wave start together on the same branch and working directory.
 - **Out of scope**: `emaki-wasm`, web frontend, legacy TypeScript (`src/`, `test/`, `examples/`), MCP server or network transport (internal command API + host-app wiring docs only), Vello/wgpu/Skia renderers, nodetto JSONL converter, bundling ECMA-376 copyrighted preset XML files, and overloading `DrawCanvasPart`.
 
-## Waves (DAG)
+## Accepted Dependencies (completed in session-1002; do not re-implement)
+
+- `diagram-01-workspace-scaffold` (workspace Cargo manifests, `emaki-diagram-core` + `diagram_canvas` stubs, `PaneKind::DiagramCanvas`, `THIRD_PARTY_NOTICES.md`)
+- `diagram-05-spatial-index` (`crates/emaki-diagram-core/src/spatial.rs` uniform-grid spatial index + unit tests)
+
+## Waves (DAG — remaining pending plans)
 
 | Wave | Plan | dependsOn |
 | --- | --- | --- |
-| 1 | `diagram-01-workspace-scaffold` | — |
 | 1 | `diagram-02-lean-diagram-specs` | — |
-| 2 | `diagram-03-core-math-ports` | 01, 02 |
-| 2 | `diagram-04-shape-model-jsonl` | 01 |
-| 2 | `diagram-05-spatial-index` | 01 |
-| 3 | `diagram-06-eval-hit-routing-svg` | 03, 04, 05 |
-| 3 | `diagram-07-reducer-oracle` | 02, 03, 04 |
-| 3 | `diagram-08-bundled-flowchart-lib` | 01, 03, 04 |
-| 4 | `diagram-09-command-api` | 05, 06, 07 |
-| 4 | `diagram-10-gpui-render-watcher` | 01, 06, 08 |
+| 1 | `diagram-04-shape-model-jsonl` | 01 (accepted) |
+| 2 | `diagram-02b-lean-reducer` | 02 |
+| 2 | `diagram-03-core-math-ports` | 01 (accepted), 02 |
+| 3 | `diagram-06-eval-hit-routing-svg` | 03, 04, 05 (accepted) |
+| 3 | `diagram-07-reducer-oracle` | 02b, 03, 04 |
+| 3 | `diagram-08-bundled-flowchart-lib` | 01 (accepted), 03, 04 |
+| 4 | `diagram-09-command-api` | 05 (accepted), 06, 07 |
+| 4 | `diagram-10-gpui-render-watcher` | 01 (accepted), 06, 08 |
 | 5 | `diagram-11-gpui-part-input` | 09, 10 |
 | 6 | `diagram-12-demo-docs-integration` | 11 |
 
@@ -38,5 +42,5 @@ After each wave, serial reconciliation runs `mise run verify` on the combined tr
 5. **Commands**: only `mise run …` / `mise x -- …` tasks (AGENTS.md). Never bare `cargo`. No git commits, branches, worktrees, or pushes.
 6. **Lints & size**: `clippy::all = deny`, `unsafe_code = deny`. Any narrowly scoped `#[allow(...)]` needs a one-line reason. Every `*.rs` file stays strictly under 1000 lines.
 7. **Scoped verification**: run only your plan's scoped `mise run check-pkg ...` / `mise run check-gpui` / filtered nextest commands. Workspace-wide `mise run verify`, `mise run fmt`, and `mise run build` belong to reconciliation and plan 12. Format only owned Rust files with `mise x -- rustfmt --edition 2024 <your files>`.
-8. **Lean builds are serialized**: only plans `diagram-02-lean-diagram-specs` (Wave 1) and `diagram-12-demo-docs-integration` (Wave 6) run `mise run formal:verify` and declare `proofs/.lake/build` as an artifact root. Plans 03 and 07 reuse the Wave 1 `proofs/.lake/build/bin/oracle` binary with `EMAKI_REQUIRE_ORACLE=1`.
-9. **Branch note**: base commit is `a095a928` (never check out stale `bc7b2620`). No git operations by workers.
+8. **Lean builds are serialized**: only plans `diagram-02-lean-diagram-specs` (Wave 1), `diagram-02b-lean-reducer` (Wave 2), and `diagram-12-demo-docs-integration` (Wave 6) run `mise run formal:verify` and declare `proofs/.lake/build` as an artifact root. Wave 2 `diagram-02b` iterates on `DiagramReducer.lean` with `lake build Emaki.DiagramReducer` before running `mise run formal:verify` at the end; `diagram-03` (Wave 2) and `diagram-07` (Wave 3) read `proofs/.lake/build/bin/oracle` with `EMAKI_REQUIRE_ORACLE=1` without rebuilding `proofs/`.
+9. **Branch note**: continuation builds on `main` at `670a28f` (above `a095a928`; never check out stale `bc7b2620`). No git operations by workers.
