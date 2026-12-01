@@ -71,3 +71,24 @@ Implement the pure geometry, hit-testing, connector routing, and SVG export laye
 
 ## Progress log
 `impl-plans/progress/diagram-06-eval-hit-routing-svg.md`
+
+## Implementation status
+Partial: polygon and segment-distance primitives have been added. Shape evaluation, full hit testing, routing, SVG export, and their acceptance tests remain outstanding; see the progress log.
+
+Continuation 1 added partial evaluation; polar handle schema ownership is blocked as documented in the progress log. Completion criteria remain open.
+
+## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 1)
+
+- **Blocker resolved**: `Polar handle position expressions` — `AdjustHandleDef::Polar` in `crates/emaki-diagram-core/src/shape.rs` lacked the `r` and `ang` position expressions required by `design-docs/specs/design-diagram-shapes.md` §6.5, and `shape.rs` was outside this plan's `writePaths`.
+- **Extra `writePaths` authorized (sole owner; Wave 1 runs alone to prevent any sibling clash)**:
+  - `crates/emaki-diagram-core/src/shape.rs`
+- **Additive schema & evaluation contract (no design change required; fulfills `design-docs/specs/design-diagram-shapes.md` §6.5)**:
+  1. In `crates/emaki-diagram-core/src/shape.rs`, add two required position expression fields to `AdjustHandleDef::Polar` alongside existing fields (`gd_ref_r`, `gd_ref_ang`, `cx`, `cy`, `min_r`, `max_r`, `min_ang`, `max_ang`):
+     - `pub r: CoordExpr` (JSON wire key `"r"`, radius in fixed-point guide units `COORD_SCALE = 100`)
+     - `pub ang: CoordExpr` (JSON wire key `"ang"`, clockwise angle from `+X` in DrawingML `ANGLE_UNIT = 60_000`ths of a degree)
+     Keep `AdjustHandleDef::Xy` and all existing `shape.rs` serde tags (`tag = "kind"`, `rename_all = "camelCase"`, `rename_all_fields = "camelCase"`) and tests unchanged.
+  2. In `validate_shape` (`shape.rs`), validate any `CoordExpr::Var` referenced in `ah_lst` (`Xy`: `x`, `y`, `min_x`, `max_x`, `min_y`, `max_y`; `Polar`: `cx`, `cy`, `r`, `ang`, `min_r`, `max_r`, `min_ang`, `max_ang`) against `names`, returning `Err(("ahLst", ...))` on unknown guide references. Add a unit test in `shape.rs` verifying `{"kind":"polar","gdRefR":...,"gdRefAng":...,"cx":...,"cy":...,"r":...,"ang":...}` deserializes and rejects unknown guide refs in `r`/`ang`.
+  3. In `crates/emaki-diagram-core/src/eval.rs`:
+     - Forward `AdjustHandleDef::Polar` evaluation: evaluate `cx`, `cy`, `r` (scaled by `1.0 / 100.0` to local world units) and `ang` (`(val / 60_000.0).to_radians()`), place handle at local `(cx + r * ang.cos(), cy + r * ang.sin())`, then transform to world space via `world(el, lx, ly)`.
+     - Inverse `drag_adjust_handle` for `AdjustHandleDef::Polar`: inverse-transform `(wx, wy)` via `port::inverse_transform_f64` into local guide space (`* 100.0`), compute target polar `(target_r, target_ang)` relative to `(eval(cx), eval(cy))` (wrapping `target_ang` in 60000ths of a degree into the handle's `[lo, hi]` interval), and run 20-iteration monotone binary search for `gd_ref_r` over `[min_r, max_r]` and `gd_ref_ang` over `[min_ang, max_ang]` via the pure guide evaluator. Add unit tests covering forward polar placement and inverse polar drag.
+- **Updated verification**: include `test(shape)` in the scoped nextest filter: `mise x -- cargo nextest run -p emaki-diagram-core -E 'test(shape) | test(eval) | test(hit_test) | test(routing) | test(svg)'` (and `crates/emaki-diagram-core/src/shape.rs` stays under 1000 lines).

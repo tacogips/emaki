@@ -67,3 +67,7 @@ Implement the GPUI diagram canvas renderer (`crates/emaki-gpui/src/kit/diagram_c
 
 ## Progress log
 `impl-plans/progress/diagram-10-gpui-render-watcher.md`
+
+## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 1)
+
+- **Scoped Clippy verification**: use `--no-deps` (`mise x -- cargo clippy -p emaki-gpui --all-targets --no-deps -- -D warnings`) so parallel Wave 3 edits in `diagram-09-command-api` (`crates/emaki-diagram-core/src/command.rs`) cannot trigger cross-crate Clippy failures during per-plan verification; full workspace Clippy (`mise run verify`) runs serially after Wave 3.
