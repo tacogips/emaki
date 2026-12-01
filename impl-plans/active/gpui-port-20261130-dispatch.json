@@ -1,0 +1,515 @@
+{
+  "taskId": "gpui-port-20261130",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "feat/gpui-migration",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "4741f823fbf0ee602574ac737a4e07aa0c9ba023",
+  "designDocPaths": [
+    "design-docs/specs/design-gpui-port.md",
+    "design-docs/user-qa/gpui-port-qa.md"
+  ],
+  "overviewPlanPath": "impl-plans/active/gpui-port-00-overview.md",
+  "acceptedPlanPaths": [
+    "impl-plans/active/gpui-port-00-overview.md",
+    "impl-plans/active/gpui-port-01-core-file-splits.md",
+    "impl-plans/active/gpui-port-02-core-lasso-stream.md",
+    "impl-plans/active/gpui-port-03-core-rich-media.md",
+    "impl-plans/active/gpui-port-04-gpui-kit-skeleton.md",
+    "impl-plans/active/gpui-port-05-core-protocol.md",
+    "impl-plans/active/gpui-port-06-lean-oracle.md",
+    "impl-plans/active/gpui-port-07-gpui-text-foundation.md",
+    "impl-plans/active/gpui-port-08-gpui-media.md",
+    "impl-plans/active/gpui-port-09-draw-canvas-part.md",
+    "impl-plans/active/gpui-port-10-lasso-overlay.md",
+    "impl-plans/active/gpui-port-11-code-editor-part.md",
+    "impl-plans/active/gpui-port-12-document-view-part.md",
+    "impl-plans/active/gpui-port-13-rich-editor-part.md",
+    "impl-plans/active/gpui-port-14-stream-composer.md",
+    "impl-plans/active/gpui-port-15-demo-integration.md"
+  ],
+  "evidenceRoot": "tmp/gpui-port-20261130",
+  "gitPolicy": "No push. Workers make no commits, branches, worktrees or stashes (overview Execution Protocol item 5). One branch (feat/gpui-migration) and one working directory. Evidence is data only (.log/.txt/.json) under tmp/gpui-port-20261130/<planId>/<attempt>/, which is gitignored (tmp/). Only mise run / mise x -- commands; never bare cargo.",
+  "continuation": {
+    "session": "opus-terra-design-and-implement-review-loop-session-998",
+    "baseHead": "4741f823fbf0ee602574ac737a4e07aa0c9ba023",
+    "acceptedPlans": [
+      "gpui-port-12-document-view-part"
+    ],
+    "resumePlans": {
+      "gpui-port-13-rich-editor-part": "Continuation run 4 Step 6 section: register sized_shape and wire production mixed-size shaping (source-validated size ranges, exact display conversion, wrap_breaks, row_height); extract text_rows/row_geometry/caret_rules to keep files < 1000 lines; marker caret ownership with inward strokes and IME stop ownership; behavioural tests (justification geometry, marker caret f-h, A猫B size ranges, wrapping and heights)",
+      "gpui-port-14-stream-composer": "Unchanged scope; starts after plan 13 acceptance and the post-wave-1 mise run verify",
+      "gpui-port-15-demo-integration": "Unchanged scope; starts after plan 14 acceptance and the post-wave-2 mise run verify"
+    },
+    "rationale": "Continuation run 4: no redesign or re-split. Plan 12 is accepted at 4741f82. Design §3.7.2 was revised in session-998 (marker caret, mixed-size shaping, per-range size isolation) and accepted by step3-design-review. Waves [[13],[14],[15]]. The amendment budget (2 rounds) is exhausted, so plan 13 stays inside kit/rich_editor.rs and kit/rich_editor/.",
+    "previousContinuation": {
+    "session": "opus-terra-design-and-implement-review-loop-session-997",
+    "baseHead": "4f9b5fde4c12ce0dc313d2c84ac9afed2b4c8342",
+    "acceptedPlans": [
+      "gpui-port-06-lean-oracle",
+      "gpui-port-08-gpui-media"
+    ],
+    "resumePlans": {
+      "gpui-port-12-document-view-part": "Operator Amendment A1 canvas delivery (design §3.7.2); 'Continuation run 3 design sync' section",
+      "gpui-port-13-rich-editor-part": "Resume from the committed partial implementation at 4f9b5fd: mid-paragraph block anchors, justified painting via one RowXMap per row, persisted font sizes at shaping; 'Continuation run 3 design sync' section",
+      "gpui-port-14-stream-composer": "Submitted { id, text } user-entry-id sync plus start_stream id test",
+      "gpui-port-15-demo-integration": "Unchanged"
+    },
+    "rationale": "Continuation run 3: no redesign or re-split. Plans 06 and 08 landed at 4f9b5fd; plans 12-15 remain with waves [[12,13],[14],[15]].",
+    "previousContinuation": {
+    "session": "opus-terra-design-and-implement-review-loop-session-996",
+    "baseHead": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
+    "acceptedPlans": [
+      "gpui-port-03-core-rich-media",
+      "gpui-port-05-core-protocol",
+      "gpui-port-07-gpui-text-foundation",
+      "gpui-port-09-draw-canvas-part",
+      "gpui-port-10-lasso-overlay",
+      "gpui-port-11-code-editor-part"
+    ],
+    "previousContinuation": {
+      "session": "opus-terra-design-and-implement-review-loop-session-995",
+      "baseHead": "3b54ea286b903f0471a70c462512fb63462fe8a4",
+      "acceptedPlans": [
+        "gpui-port-01-core-file-splits",
+        "gpui-port-02-core-lasso-stream",
+        "gpui-port-04-gpui-kit-skeleton"
+      ],
+      "reviewOnlyPlans": [
+        "gpui-port-03-core-rich-media",
+        "gpui-port-09-draw-canvas-part"
+      ],
+      "resumePlans": {
+        "gpui-port-07-gpui-text-foundation": "Amendment A1 plus design-review S3 clarifications"
+      },
+      "rationale": "Plans 03 and 09 are implemented at 3b54ea2 and their public APIs are frozen. Their wave-1 work is limited to a test-integrity self-audit and fixing findings. Plans 05 and 08 therefore build on the landed plan-03 API without waiting for it. Plan 06 still dependsOn 03 because it shares rich.rs, rich/ and canvas.rs, so the two never write in the same wave."
+    },
+    "resumePlans": {
+      "gpui-port-06-lean-oracle": "Amendment A1: oracle coverage beyond the 12 families only for Lean-defined operations; everything else recorded tested-only",
+      "gpui-port-08-gpui-media": "Amendment A1: split kit/media.rs into kit/media/ (kit::media path stable), then add late-frame dropping, fake-stream decision-tree, view-level seek, rate-3 resume and audio-tail tests"
+    },
+    "rationale": "Plans 12 and 13 dependsOn 08, and the A1 move from file to directory module briefly breaks compilation of kit::media. So 08 runs in wave 1 with 06, which has no pending dependencies and writes only proofs/ and emaki-core oracle and parity paths. 12 and 13 follow in wave 2. The writePaths of each wave are disjoint."
+    }
+    }
+  },
+  "amendments": [
+    {
+      "round": 1,
+      "date": "2026-11-30",
+      "reason": "blocked-wave-scope-or-contract",
+      "previousCheckpointCommit": "24b2646b69fb7e86e662b386390e7e7c31818596",
+      "acceptedPlansAtAmendment": [
+        "gpui-port-01-core-file-splits",
+        "gpui-port-02-core-lasso-stream",
+        "gpui-port-04-gpui-kit-skeleton",
+        "gpui-port-03-core-rich-media",
+        "gpui-port-07-gpui-text-foundation",
+        "gpui-port-05-core-protocol",
+        "gpui-port-09-draw-canvas-part",
+        "gpui-port-10-lasso-overlay"
+      ],
+      "decisions": [
+        {
+          "planId": "gpui-port-06-lean-oracle",
+          "blocker": "generated Lean build output",
+          "decision": "Add proofs/.lake/build to writePaths and artifactRoots. It is the canonical `lake build Emaki oracle` output (gitignored by proofs/.gitignore) and holds proofs/.lake/build/bin/oracle. dependsOn gains gpui-port-11-code-editor-part so that plan 11's additive format.rs edit lands before plan 06 can make Lean-parity edits to format.rs."
+        },
+        {
+          "planId": "gpui-port-08-gpui-media",
+          "blocker": "generated Cargo build/test output",
+          "decision": "Add the repository Cargo target directory `target` (gitignored, the default output of every mise cargo task) to plan 08 writePaths and artifactRoots. It is a shared generated cache, not source. Every plan may write it only indirectly through the mise tasks listed in its verification, and no plan edits files inside it by hand. Cargo's own build-directory lock serializes concurrent builds. Do not set CARGO_TARGET_DIR."
+        },
+        {
+          "planId": "gpui-port-11-code-editor-part",
+          "blocker": "public strict-JSON validation/diagnostic API",
+          "decision": "Plan 11 gets crates/emaki-core/src/format.rs as a sharedPath for one additive, Rust-only (tested, not proved) API: `pub struct FormatDiagnostic { pub message: String, pub offset: usize }` and `pub fn format_document_checked(lang: LanguageId, text: &str) -> Result<String, FormatDiagnostic>`. For Json it runs a private strict validator first: Err means the input is invalid and the caller leaves the text unchanged (design §3.4); Ok returns format_document(lang, text). Other languages return Ok(format_document(..)). format_document and format_json keep their signatures and behaviour, so the Lean model (Format.lean, abstract PreservesSemantics over parse : Option AST) is unaffected."
+        }
+      ]
+    },
+    {
+      "round": 1,
+      "session": "opus-terra-design-and-implement-review-loop-session-996",
+      "reason": "blocked-wave-scope-or-contract",
+      "previousCheckpointCommit": "b9888e1838e54b082adc992e626a0cd0d2041078",
+      "blockedPlanIds": [
+        "gpui-port-12-document-view-part",
+        "gpui-port-13-rich-editor-part"
+      ],
+      "decisions": [
+        "Plan 12 adds tmp/cargo-target/gpui-port-12-document-view-part to writePaths and artifactRoots. Its cargo, nextest and clippy commands run with CARGO_TARGET_DIR set to that directory.",
+        "Plan 13 adds tmp/cargo-target/gpui-port-13-rich-editor-part to writePaths and artifactRoots. Its cargo, nextest and clippy commands run with CARGO_TARGET_DIR set to that directory.",
+        "Plans 12 and 13 share a wave, so each gets its own gitignored scratch target. This keeps one owner per path instead of both owning the shared target/. sccache (the RUSTC_WRAPPER mise sets) keeps dependency rebuilds cheap.",
+        "Preventive change for the same root cause: plans 14 and 15 each run alone in their wave, so each adds the shared gitignored target/ to writePaths and artifactRoots. It is written only through mise tasks, with no CARGO_TARGET_DIR, following the accepted plan 08 precedent.",
+        "Serial reconciliation keeps using target/ and may delete tmp/cargo-target/ after wave 1 is joined.",
+        "Plans 06 and 08, accepted by integration review, become acceptedDependencies. Remaining waves: [[12,13],[14],[15]]."
+      ]
+    },
+    {
+      "round": 1,
+      "session": "opus-terra-design-and-implement-review-loop-session-998",
+      "date": "2026-11-30",
+      "reason": "blocked-wave-scope-or-contract",
+      "previousCheckpointCommit": "ed793d64abe73ef13771d87b534017686e664eb9",
+      "blockedPlanIds": [
+        "gpui-port-15-demo-integration"
+      ],
+      "checkpointAmendment": {
+        "amendmentRound": 0,
+        "blockedPlanIds": [
+          "gpui-port-15-demo-integration"
+        ],
+        "blockers": [
+          {
+            "dependency": "Authorization for the Lean build output path",
+            "evidence": "mise.toml defines the required mise run formal:verify gate as lake build Emaki oracle in proofs/. The plan authorizes target as its only artifact root; proofs/.lake/build is outside its writePaths and artifactRoots.",
+            "paths": [
+              "proofs/.lake/build"
+            ],
+            "planId": "gpui-port-15-demo-integration",
+            "resumeCriterion": "Provide a checkpoint amendment authorizing proofs/.lake/build as an artifact root for plan 15, then implement the plan and run its required gates."
+          }
+        ],
+        "manifestPath": "impl-plans/active/gpui-port-20261130-dispatch.json",
+        "maxAmendmentRounds": 2,
+        "previousCheckpointCommit": "ed793d64abe73ef13771d87b534017686e664eb9",
+        "rawJoinPath": "tmp/opus-terra-waves/opus-terra-design-and-implement-review-loop-session-998/wave-003/fanout-join.json",
+        "reason": "blocked-wave-scope-or-contract",
+        "summaryPath": "tmp/opus-terra-waves/opus-terra-design-and-implement-review-loop-session-998/wave-003/wave-summary.json"
+      },
+      "decisions": [
+        "Plan 15 adds proofs/.lake/build to writePaths and artifactRoots. This is the canonical gitignored lake build output (proofs/.gitignore: /.lake/), and it contains bin/oracle, which V3 needs. It follows the accepted plan 06 round-1 precedent. Plan 15 is the single owner because plan 06 is accepted and no other plan is pending.",
+        "proofs/.lake/build is written only indirectly, through mise run formal:verify or formal:build. Plan 15 makes no hand edits there and does not edit proofs/**/*.lean, lakefile.toml or lake-manifest.json.",
+        "Integration review in session-998 accepted plans 13 (wave-001) and 14 (wave-002), so they become acceptedDependencies. The remaining wave is [[15]]. There is no change to scope, contract, tests, gates or design."
+      ]
+    },
+    {
+      "round": 2,
+      "session": "opus-terra-design-and-implement-review-loop-session-998",
+      "date": "2026-11-30",
+      "reason": "blocked-wave-scope-or-contract",
+      "previousCheckpointCommit": "6f3b7d16bc024fabec7346b147da91327c049a78",
+      "blockedPlanIds": [
+        "gpui-port-15-demo-integration"
+      ],
+      "checkpointAmendment": {
+        "amendmentRound": 1,
+        "blockedPlanIds": [
+          "gpui-port-15-demo-integration"
+        ],
+        "blockers": [
+          {
+            "dependency": "An accessible native demo window",
+            "evidence": "The foreground demo process remained running, but computer-use inventory did not list it and selection by name and binary path returned Invalid app. The process was interrupted and its exit status was not captured.",
+            "planId": "gpui-port-15-demo-integration",
+            "resumeCriterion": "Run the built demo in an accessible native UI session and record the requested observations."
+          }
+        ],
+        "manifestPath": "impl-plans/active/gpui-port-20261130-dispatch.json",
+        "maxAmendmentRounds": 2,
+        "previousCheckpointCommit": "6f3b7d16bc024fabec7346b147da91327c049a78",
+        "rawJoinPath": "tmp/opus-terra-waves/opus-terra-design-and-implement-review-loop-session-998/wave-004/fanout-join.json",
+        "reason": "blocked-wave-scope-or-contract",
+        "summaryPath": "tmp/opus-terra-waves/opus-terra-design-and-implement-review-loop-session-998/wave-004/wave-summary.json"
+      },
+      "decisions": [
+        "Contract clarification for plan 15 with no scope or path change. Verification item 8 (manual demo) is observation-only and not a done criterion; the done criteria are commands 1-4, 6 and 7 passing, and command 5 passing or being recorded as not run. If no accessible native UI session exists, the worker records item 8 as 'not observed: no accessible native window' with the evidence log continuation-manual-observations.log. It does not report a blocker and does not claim the interactions passed.",
+        "Rerun scope: no source edits. First run shasum -a 256 -c tmp/gpui-port-20261130/gpui-port-15-demo-integration/final-sha256.txt. On drift, rerun gates 1-7; otherwise reuse the final-* gate logs. Then complete the Progress Log 'Overview criteria evidence' and report implementation_blocked false.",
+        "This is the final amendment round (maxAmendmentRounds 2). Any further blocker ends at implementation-blocked-output."
+      ]
+    }
+  ],
+  "waves": [
+    [
+      "gpui-port-15-demo-integration"
+    ]
+  ],
+  "serialReconciliation": {
+    "postWaveGates": {
+      "1": [
+        "mise run verify"
+      ]
+    },
+    "failureRouting": "A post-wave gate failure is routed to the plan that owns the failing file (overview Execution Protocol item 8).",
+    "overviewTicks": "Workflow finalization transfers the per-criterion evidence from gpui-port-15's Progress Log into impl-plans/active/gpui-port-00-overview.md and keeps the WASM items deferred (overview Execution Protocol item 9). No sub-plan writes the overview."
+  },
+  "reviewContext": {
+    "issueReference": "local-workflowInput:opus-terra-design-and-implement-review-loop-session-998 (gpui-port-20261130 continuation run 4, HEAD 4741f82, no GitHub issue); continues session-997; design §3.7.2 revision accepted by step3-design-review (comm-026057)",
+    "userProblem": "emaki is moving from TypeScript to a Rust/GPUI Editor & Document View kit. emaki-core lacks the lasso, stream and protocol modules, the rich media playback/persistence model and the Lean differential oracle. emaki-gpui still depends on gpui-component and has no composable kit parts that external crates can use.",
+    "requiredOutcomes": [
+      "mise run verify passes (fmt-check, workspace clippy -D warnings, all nextest tests).",
+      "mise run formal:verify passes with zero placeholders (V1).",
+      "mise run build links the emaki-gpui binary on macOS (V4).",
+      "crates/emaki-core/tests/lean_oracle.rs differential tests pass against proofs/.lake/build/bin/oracle, with 12 COMPARED lines under EMAKI_REQUIRE_ORACLE=1 (V3).",
+      "emaki-core implements doc, history, heightmap, decor, highlight, diff, editor, vim, hop, lasso, format, rich, canvas, stream and protocol with unit tests matching the Lean specs.",
+      "emaki-gpui exports self-implemented DocumentViewPart, CodeEditorPart, RichEditorPart, DrawCanvasPart, LassoOverlay and StreamComposer, and the demo binary composes them.",
+      "gpui-component is removed from the workspace; THIRD_PARTY_NOTICES.md records adapted snippets or states that none were adapted.",
+      "impl-plans/active/gpui-port-00-overview.md progress and completion criteria are updated truthfully, with WASM items kept deferred."
+    ],
+    "nonGoals": [
+      "crates/emaki-wasm, wasm bindings, the wasm half of TASK-009, the V2 wasm32 check and the browser dispatch trace in spike (d).",
+      "PDF viewer and carousel strip companion plans (LassoOverlay stays attachable via LassoSurface).",
+      "Full VT/PTY terminal emulation; emaki-core::term and emaki-gpui::term_view stay untouched.",
+      "Legacy TypeScript (src/, test/, examples/); V5 is not re-run.",
+      "Tree-sitter, LSP, audio playback, networking/LLM transports, AVFoundation FFI."
+    ],
+    "constraints": [
+      "Only mise tasks (mise run check, check-pkg, verify:fast, check-gpui, clippy, verify, formal:verify) or mise x --; never bare cargo.",
+      "Third-party crates only via root [workspace.dependencies] with exact =x.y.z pins and dep.workspace = true (only image =0.25.10 is added, by plan 04).",
+      "Strict lints: clippy::all deny, unsafe_code deny; no blanket allows; every .rs file under 1000 lines.",
+      "Lean-first: behaviour with a Lean model is specified/proved in proofs/Emaki first; no sorry/admit/native_decide/custom axiom.",
+      "emaki-core stays zero third-party dependencies.",
+      "Self-implement on gpui-pre 0.3.14; gpui-component, gpui-base and Zed are references only, cited in module docs; no large verbatim copies; never adapt Zed GPL code.",
+      "No push; commits stay local on feat/gpui-migration; workers make no git operations.",
+      "Workers edit only their writePaths/sharedPaths plus their own plan file's Progress Log; drift detection via pre/post shasum -a 256 hashes."
+    ],
+    "designDecisionsAndRationale": [
+      {
+        "decision": "Design Revision 2: native GPUI only; emaki-wasm deferred.",
+        "rationale": "design-gpui-port.md §0 and §7.1; workflowInput requestedOutcome defers WASM."
+      },
+      {
+        "decision": "emaki-core is the single state owner for every part.",
+        "rationale": "design §3.1 withdraws Revision 1's GPUI Kit EditorState exception so behaviour stays Lean-backed and testable without a display."
+      },
+      {
+        "decision": "Remove gpui-component entirely; replace Button/Root/Editor with kit::widgets, plain Application/open_window and TextElement/CodeEditorPart.",
+        "rationale": "design §3.10: no piece meets the 'self-implementation brings no benefit' bar; removal happens in plan 15 when the last use disappears so the build stays green."
+      },
+      {
+        "decision": "Highlighting uses emaki-core::highlight, visible-first with catch_up refresh; Tree-sitter dropped.",
+        "rationale": "design §3.2 and §7.3/§7.9."
+      },
+      {
+        "decision": "Lasso geometry comes from our own revisioned, viewport-clipped LayoutSnapshot; frames are revision-gated and invalidated synchronously.",
+        "rationale": "design §3.7.1 and §7.11/§7.12; this removes the Revision 1 LastLayout blocker."
+      },
+      {
+        "decision": "Video uses a safe std::process ffmpeg provider behind VideoFrameSource with slot-authoritative MediaPlayback.",
+        "rationale": "design §3.5 and §7.5; AVFoundation FFI would conflict with unsafe_code = deny; user-qa Q1 default applied."
+      },
+      {
+        "decision": "V3 evidence must be affirmative COMPARED lines under EMAKI_REQUIRE_ORACLE=1; absent-binary SKIPPED is diagnostic only.",
+        "rationale": "design §3.8 and §7.10."
+      },
+      {
+        "decision": "Plan 04 pre-creates the kit module tree with placeholders and plan 02 registers an empty protocol module, so later waves own disjoint files and never touch shared registries.",
+        "rationale": "Keeps writePaths disjoint within each wave; shared registries are edited once (wave 1) and again only in serial plan 15."
+      },
+      {
+        "decision": "Per-plan blocking gates are owner-scoped; crate-wide clippy/fmt are advisory per plan and enforced by a serial post-wave gate.",
+        "rationale": "Plan review S5-F1 (verified-fixed): parallel workers must not block on, or edit, sibling files."
+      },
+      {
+        "decision": "No sub-plan writes the overview; plan 15 records evidence in its own Progress Log and workflow finalization ticks the overview.",
+        "rationale": "Plan review S5-F2 (verified-fixed): avoids a shared write on the overview."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 1: crates/emaki-core/src/canvas.rs is added to gpui-port-03 sharedPaths for the additive CanvasDoc::restore(id, title, camera, shapes) -> Result<CanvasDoc, RestoreError> contract; rustfmt's alphabetical pub mod order in kit/mod.rs satisfies gpui-port-04 change 5; accepted plans 01 and 02 become acceptedDependencies and are not redispatched.",
+        "rationale": "Blocked plans gpui-port-03-core-rich-media (SR1-P03-CANVAS: CanvasDoc shapes/next_shape_id private, canvas round trip impossible inside writePaths) and gpui-port-04-gpui-kit-skeleton (SR1-P04-ORDER: pinned declaration order conflicted with rustfmt and no-suppression rule). Accepted in step5-impl-plan-review comm-025795; plan amendments at gpui-port-03-core-rich-media.md:79-97 and gpui-port-04-gpui-kit-skeleton.md:58-65."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 2: crates/emaki-core/src/canvas.rs moves from gpui-port-03 sharedPaths to gpui-port-03 writePaths (additive CanvasDoc::restore/RestoreError contract, tests and verification unchanged from round 1); plan 06 keeps canvas.rs in sharedPaths for parity-only edits after plan 03.",
+        "rationale": "Blocked plan gpui-port-03-core-rich-media: dispatch at checkpoint eeee8ce still reported canvas.rs outside manifest writePaths (SR1-P03-CANVAS, integration-paths-outside-writePaths). Accepted in step5-impl-plan-review comm-025802; plan amendment at gpui-port-03-core-rich-media.md:99-102. Same-wave peer gpui-port-04 does not touch canvas.rs."
+      },
+      {
+        "decision": "Continuation session-995 checkpoint: originalHead re-based to 3b54ea2 (HEAD at session-995 intake); plans 01, 02 and 04 are acceptedDependencies at 3b54ea2 and not redispatched; plans 03 and 09 are review-only (test-integrity audit, fix findings, frozen public API); plan 07 resumes under Amendment A1; waves re-sequenced to [[03,05,07,08,09],[06,10,11,12,13],[14],[15]] with a serial mise run verify gate after waves 1-3.",
+        "rationale": "workflowInput requestedOutcome (continuation run reusing the accepted design and plans); design accepted by step3-design-review comm-025843; re-sequencing accepted by step5-impl-plan-review comm-025845 with no high or mid findings. The previous originalHead e5c0e9e predates commits 0ee83a4..3b54ea2 already on the branch."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 1: plan 06 adds proofs/.lake/build to writePaths/artifactRoots (canonical lake build output incl. bin/oracle) and dependsOn gpui-port-11; plan 08 adds the gitignored Cargo target directory `target` to writePaths/artifactRoots (shared generated cache written only via mise tasks; no CARGO_TARGET_DIR); plan 11 gains crates/emaki-core/src/format.rs as a sharedPath for the additive Rust-only FormatDiagnostic / format_document_checked API (tested, not proved; format_document/format_json unchanged); waves re-sequenced to [[03,05,07,08,09],[10,11],[06,12,13],[14],[15]] with a serial mise run verify gate after waves 1-4; plans 01/02/03/04/05/07/09/10 recorded as accepted at amendment.",
+        "rationale": "Blocked plans gpui-port-06-lean-oracle (generated Lean build output outside artifactRoots), gpui-port-08-gpui-media (generated Cargo build/test output outside artifactRoots) and gpui-port-11-code-editor-part (no public strict-JSON validation/diagnostic API for design §3.4 within its writePaths) from implementation-wave-outcome comm-025919 (reason blocked-wave-scope-or-contract, previousCheckpointCommit 24b2646). Amendment accepted by step5-impl-plan-review comm-025921 with only low findings; plan amendments at gpui-port-06-lean-oracle.md:70-74, gpui-port-08-gpui-media.md:90-100, gpui-port-11-code-editor-part.md:53-75."
+      },
+      {
+        "decision": "Continuation session-996 checkpoint: originalHead re-based to 3871ea2 (HEAD at session-996 intake); plans 03, 05, 07, 09, 10 and 11 join 01, 02 and 04 as acceptedDependencies and are not redispatched; plan 06 resumes under Amendment A1 (oracle coverage beyond the 12 families only for Lean-defined operations) and plan 08 under Amendment A1 (kit/media.rs split into kit/media/); remaining waves [[06,08],[12,13],[14],[15]] with a serial mise run verify gate after waves 1-3.",
+        "rationale": "workflowInput requestedOutcome (continuation run 2, no redesign or re-split); plan review accepted by step5-impl-plan-review comm-025960 with no findings. The previous originalHead 3b54ea2 predates commit 3871ea2 already on the branch."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 2: plans 12 and 13 each add a per-plan gitignored scratch Cargo target directory (tmp/cargo-target/gpui-port-12-document-view-part, tmp/cargo-target/gpui-port-13-rich-editor-part) to writePaths and artifactRoots and prefix every cargo/nextest verification command with the matching CARGO_TARGET_DIR (mise.toml sets no CARGO_TARGET_DIR); plans 14 and 15 preventively add the gitignored target directory to writePaths/artifactRoots following the plan 08 round-1 precedent (written only through mise tasks, no CARGO_TARGET_DIR, serialized by the cargo lock); plans 06 and 08 join acceptedDependencies; waves re-sequenced to [[12,13],[14],[15]] with a serial mise run verify gate after waves 1 and 2. No plan scope, contract, test or design change.",
+        "rationale": "Blocked plans gpui-port-12-document-view-part and gpui-port-13-rich-editor-part (no authorized Cargo build-output location; artifactRoots empty) from implementation-wave-outcome wave-003 (reason blocked-wave-scope-or-contract, previousCheckpointCommit b9888e1). Amendment accepted by step5-impl-plan-review comm-025998 with only low residual risks; dated round-2 amendment sections in plans 12, 13, 14 and 15. This round uses the final amendment budget (maxAmendmentRounds 2)."
+      },
+      {
+        "decision": "Continuation session-997 checkpoint: originalHead re-based to 4f9b5fd (HEAD at session-997 intake); plans 06 and 08 accepted at 4f9b5fd; plan 12 implements operator Amendment A1 canvas delivery (DocumentSource::Rich { text, store, canvases: Vec<CanvasDoc> }, From<DocEnvelope>, canvas resolved by CanvasDoc id with CanvasDoc::new fallback, read-only DrawCanvasPart); plan 13 resumes for mid-paragraph block anchors (valid_anchor/segment_paragraph, store-order first claimant wins), justified painting via a single RowXMap per row shared by paint/selection/IME/lasso, and effective_font_size clamped to 1..=400 at shaping only; plan 14 aligns Submitted { id, text } with design §3.7; plan 15 unchanged; waves [[12,13],[14],[15]] with a serial mise run verify after waves 1 and 2. All §3.7.2 behaviours are tested, not proved; no Lean change.",
+        "rationale": "workflowInput requestedOutcome (continuation run 3, no redesign or re-split); design §3.7.2, §3.7 StreamComposer row and §7 item 15 accepted by step3-design-review with no findings; plan design-sync sections accepted by step5-impl-plan-review comm-026022 with no findings (low residual risks: display-free row-stacking helper for plan 13, plan 12 vs 13 rich layout divergence recorded for integration review, justified paint checked only via RowXMap tests)."
+      },
+      {
+        "decision": "Continuation session-998 checkpoint: originalHead re-based to 4741f82 (HEAD at session-998 intake); plan 12 accepted at 4741f82; plan 13 resumes for Step 6 (sized_shape registration and production mixed-size shaping via effective_font_size, single per-row RowXMap justified painting with no left fallback, marker caret ownership, behavioural tests); plans 14 and 15 unchanged in scope; waves [[13],[14],[15]] with a serial mise run verify after waves 1 and 2.",
+        "rationale": "workflowInput requestedOutcome (continuation run 4, no redesign or re-split); design §3.7.2 revision accepted by step3-design-review (comm-026057); plans accepted by step5-impl-plan-review (comm-026061; F-P13-WRAP-VECTOR verified-resolved). Amendment budget (maxAmendmentRounds 2) exhausted, so a plan 13 rerun needs operator authorization. Behaviours are tested, not proved; no Lean change."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 1 (session-998): plan gpui-port-15-demo-integration adds the gitignored Lean build output proofs/.lake/build to writePaths and artifactRoots. It is written only through mise run formal:verify or formal:build; no hand edits, and no edits to proofs/**/*.lean, lakefile.toml or lake-manifest.json; plan 15 stops and reports if any tracked proofs/ file would change. Plans 13 and 14 join acceptedDependencies; waves [[gpui-port-15-demo-integration]]. Scope, contract, tests, gates V1/V3/V4, done criteria and design are unchanged.",
+        "rationale": "Blocked plan gpui-port-15-demo-integration (implementation-wave-outcome wave-003, reason blocked-wave-scope-or-contract, previousCheckpointCommit ed793d6): the required V1 gate mise run formal:verify runs lake build Emaki oracle (mise.toml:59-63), which writes proofs/.lake/build outside the plan scope (evidence tmp/gpui-port-20261130/gpui-port-15-demo-integration/run4-readiness.log). Follows the accepted plan 06 round-1 precedent. Accepted by step5-impl-plan-review comm-026091 with only low residual risks; plan amendment at gpui-port-15-demo-integration.md:64-68."
+      },
+      {
+        "decision": "Amendment 2026-11-30 round 2 (session-998): contract clarification for plan gpui-port-15-demo-integration with no scope, path, gate or design change. Verification item 8 (manual demo) is observation-only and not a Done criterion; without an accessible native UI session the worker records it as 'not observed: no accessible native window' citing tmp/gpui-port-20261130/gpui-port-15-demo-integration/continuation-manual-observations.log, raises no blocker and claims no pass. The rerun makes no source edits: shasum -a 256 -c tmp/gpui-port-20261130/gpui-port-15-demo-integration/final-sha256.txt first; on drift rerun gates 1-7, otherwise reuse the final-* logs; then complete the Progress Log 'Overview criteria evidence' and report implementation_blocked false. artifactRoots [target, proofs/.lake/build] and waves [[gpui-port-15-demo-integration]] are unchanged. This is the final amendment round (maxAmendmentRounds 2).",
+        "rationale": "Blocked plan gpui-port-15-demo-integration (implementation-wave-outcome wave-004, reason blocked-wave-scope-or-contract, previousCheckpointCommit 6f3b7d1): the demo window was not accessible to computer-use (Invalid app), so editor independence, lasso extraction and video play/pause/seek were unobserved, while all automated gates passed (final-v1 0, final-placeholder 1 as expected, final-v3 0 with 12 COMPARED / 0 SKIPPED, final-verify 0, final-build 0, final-dependency 0, final-size 0, final-ffmpeg 0). design-gpui-port.md:519 assigns interactive checks to a manual run, so an observation-only residual is consistent with the design. Accepted by step5-impl-plan-review comm-026103 with only low residual risks; plan amendment at gpui-port-15-demo-integration.md:70-74."
+      }
+    ],
+    "intentionalTradeoffs": [
+      "Advisory per-plan clippy moves crate-wide lint failures to the post-wave gate, which may add repair round-trips.",
+      "Plan 06 makes Lean-parity edits to core modules (e.g. lasso.rs, rich.rs) in wave 2 after plans 03 and 05 land, alongside kit-only plans 10-13; bounded by the no-public-signature-change rule and the serial post-wave verify.",
+      "The protocol wire codec is tested (round-trip property, run_via_wire == run_direct), not proved; Lean proves wire_eq_direct generically.",
+      "The lasso overlap predicate is Rust-only; Lean filterHits is generic over it.",
+      "Gated ffmpeg integration tests run only with EMAKI_FFMPEG_TESTS=1; when ffmpeg is absent they are recorded as not run, never as passed."
+    ],
+    "supportedEdgeCases": [
+      "UTF-8 byte vs Lean char indices (CJK, emoji, U+FFFC) in lasso, oracle and persistence.",
+      "UTF-16 only at the IME boundary, with mid-surrogate snapping.",
+      "Lasso release before prepaint defers extraction; cancels after 2 stale frames; block_text revision-gated.",
+      "Video: VFR resample-then-trim, seek clamp to last_slot, clean immediate EOF final-frame recovery (once per source), missing binaries -> Unavailable, rate == 0 guards.",
+      "Stream append to finished/unknown ids is a no-op; empty composer submit follows Lean submitComposer.",
+      "Format and Vim edits are single undo entries (spike a); rich cross-block delete + undo restores text and elements (spike c); two independent part instances (spike d native)."
+    ],
+    "outOfScopeEdgeCases": [
+      "Audio playback and A/V sync.",
+      "Browser/WASM dispatch traces and wasm32 build compatibility as a gate.",
+      "Rich clipboard formats, collaborative editing, Markdown import, folding UI, multi-cursor.",
+      "PDF/carousel host integrations beyond the LassoSurface contract."
+    ],
+    "sourcePaths": [
+      "AGENTS.md",
+      "design-docs/specs/design-gpui-port.md",
+      "design-docs/user-qa/gpui-port-qa.md",
+      "impl-plans/active/gpui-port-00-overview.md",
+      "proofs/Main.lean",
+      "proofs/lakefile.toml",
+      "proofs/Emaki",
+      "Cargo.toml",
+      "crates/emaki-core",
+      "crates/emaki-gpui",
+      "mise.toml",
+      ".config/nextest.toml"
+    ]
+  },
+  "acceptedDependencies": [
+    {
+      "planId": "gpui-port-01-core-file-splits",
+      "planPath": "impl-plans/active/gpui-port-01-core-file-splits.md",
+      "commit": "3b54ea286b903f0471a70c462512fb63462fe8a4",
+      "provides": "Accepted (session-994, committed at 3b54ea2):highlight.rs/vim.rs split into private submodules highlight/{json,rust,typescript,markdown}.rs and vim/motions.rs with unchanged public APIs, plus highlight_converges_after_offscreen_edit test. Not redispatched."
+    },
+    {
+      "planId": "gpui-port-02-core-lasso-stream",
+      "planPath": "impl-plans/active/gpui-port-02-core-lasso-stream.md",
+      "commit": "3b54ea286b903f0471a70c462512fb63462fe8a4",
+      "provides": "Accepted (session-994, committed at 3b54ea2):emaki-core lib.rs registers lasso, protocol (placeholder) and stream with pinned re-exports; pinned lasso API (HitBox, LassoTarget, SelectionExtracted, SurfacePt, TargetKind, expand_to_sentence, select) and stream API (StreamEntry, StreamRole, StreamState, is_well_formed). Not redispatched."
+    },
+    {
+      "planId": "gpui-port-04-gpui-kit-skeleton",
+      "planPath": "impl-plans/active/gpui-port-04-gpui-kit-skeleton.md",
+      "commit": "3b54ea286b903f0471a70c462512fb63462fe8a4",
+      "provides": "Accepted (session-994, committed at 3b54ea2): the kit module tree (kit/mod.rs plus 13 modules, all declared), widgets helpers (button, toggle_button, toolbar, disabled), and the image =0.25.10 pin. gpui-component is retained until plan 15 removes it."
+    },
+    {
+      "planId": "gpui-port-03-core-rich-media",
+      "planPath": "impl-plans/active/gpui-port-03-core-rich-media.md",
+      "commit": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
+      "provides": "Accepted at 3871ea2 (session-995 waves 1-2); public API frozen. Not redispatched in continuation run 2 unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-05-core-protocol",
+      "planPath": "impl-plans/active/gpui-port-05-core-protocol.md",
+      "commit": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
+      "provides": "Accepted at 3871ea2 (session-995 waves 1-2); public API frozen. Not redispatched in continuation run 2 unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-07-gpui-text-foundation",
+      "planPath": "impl-plans/active/gpui-port-07-gpui-text-foundation.md",
+      "commit": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
+      "provides": "Accepted at 3871ea2 (session-995 waves 1-2); public API frozen. Not redispatched in continuation run 2 unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-09-draw-canvas-part",
+      "planPath": "impl-plans/active/gpui-port-09-draw-canvas-part.md",
+      "commit": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
+      "provides": "Accepted at 3871ea2 (session-995 waves 1-2); public API frozen. Not redispatched in continuation run 2 unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-10-lasso-overlay",
+      "planPath": "impl-plans/active/gpui-port-10-lasso-overlay.md",
+      "commit": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
+      "provides": "Accepted at 3871ea2 (session-995 waves 1-2); public API frozen. Not redispatched in continuation run 2 unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-11-code-editor-part",
+      "planPath": "impl-plans/active/gpui-port-11-code-editor-part.md",
+      "commit": "3871ea294cb62ab09216fad3f1d22379e5a8ed76",
+      "provides": "Accepted at 3871ea2 (session-995 waves 1-2); public API frozen. Not redispatched in continuation run 2 unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-06-lean-oracle",
+      "planPath": "impl-plans/active/gpui-port-06-lean-oracle.md",
+      "commit": "4f9b5fde4c12ce0dc313d2c84ac9afed2b4c8342",
+      "provides": "Accepted by integration review in session-996 and committed at 4f9b5fd (Lean oracle coverage). Not redispatched unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-08-gpui-media",
+      "planPath": "impl-plans/active/gpui-port-08-gpui-media.md",
+      "commit": "4f9b5fde4c12ce0dc313d2c84ac9afed2b4c8342",
+      "provides": "Accepted by integration review in session-996 (incl. IR1-P08-VIEW-DRIVER) and committed at 4f9b5fd (kit/media/ split and playback tests). Not redispatched unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-12-document-view-part",
+      "planPath": "impl-plans/active/gpui-port-12-document-view-part.md",
+      "commit": "4741f823fbf0ee602574ac737a4e07aa0c9ba023",
+      "provides": "Accepted and committed at 4741f82 (DocumentViewPart, DocumentSource incl. Rich { canvases } and Stream, update_stream, DocumentViewEvent; Amendment A1 canvas delivery). Not redispatched unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-13-rich-editor-part",
+      "planPath": "impl-plans/active/gpui-port-13-rich-editor-part.md",
+      "commit": "ed793d64abe73ef13771d87b534017686e664eb9",
+      "provides": "Accepted by integration review in session-998 wave-001 on the combined tree based on ed793d6 (working-tree Step 6: sized_shape production shaping, one RowXMap per row via build_row_geometry, caret_owner/IME stop ownership; verify 152/152). Hashes: tmp/gpui-port-20261130/gpui-port-13-rich-editor-part/run4-c1-gate-post.sha256. Not redispatched unless integration review finds a defect."
+    },
+    {
+      "planId": "gpui-port-14-stream-composer",
+      "planPath": "impl-plans/active/gpui-port-14-stream-composer.md",
+      "commit": "ed793d64abe73ef13771d87b534017686e664eb9",
+      "provides": "Accepted by integration review in session-998 wave-002 on the combined tree based on ed793d6 (StreamComposer, ComposerKind, StreamComposerEvent::Submitted { id, text }; verify 154/154). Hashes: tmp/gpui-port-20261130/gpui-port-14-stream-composer/run4-post.sha256. Not redispatched unless integration review finds a defect."
+    }
+  ],
+  "plans": [
+    {
+      "planId": "gpui-port-15-demo-integration",
+      "planPath": "impl-plans/active/gpui-port-15-demo-integration.md",
+      "dependsOn": [
+        "gpui-port-05-core-protocol",
+        "gpui-port-06-lean-oracle",
+        "gpui-port-10-lasso-overlay",
+        "gpui-port-14-stream-composer"
+      ],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/mod.rs",
+        "crates/emaki-gpui/src/lib.rs",
+        "crates/emaki-gpui/src/app.rs",
+        "crates/emaki-gpui/src/main.rs",
+        "crates/emaki-gpui/src/rich_view.rs",
+        "crates/emaki-gpui/src/draw_canvas.rs",
+        "Cargo.toml",
+        "crates/emaki-gpui/Cargo.toml",
+        "Cargo.lock",
+        "THIRD_PARTY_NOTICES.md",
+        "impl-plans/active/gpui-port-15-demo-integration.md",
+        "tmp/gpui-port-20261130/gpui-port-15-demo-integration",
+        "target",
+        "proofs/.lake/build"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [
+        "target",
+        "proofs/.lake/build"
+      ],
+      "acceptanceCriteria": [
+        "kit/mod.rs re-exports all part types; lib.rs drops app/draw_canvas/rich_view modules; demo composes only public kit parts (two independent CodeEditorParts, DocumentView and RichEditor with LassoOverlay, DrawCanvas, StreamComposer echo host); legacy rich_view.rs and draw_canvas.rs deleted.",
+        "gpui-component removed from Cargo.toml, crates/emaki-gpui/Cargo.toml and Cargo.lock; grep -rn gpui_component crates/ Cargo.toml is empty; THIRD_PARTY_NOTICES.md has 'GPUI kit references'.",
+        "V1, V3 (12 COMPARED, 0 SKIPPED), V4 (verify + build) pass; no .rs file >= 1000 lines; Progress Log has 'Overview criteria evidence' with command, exit status and complete log path per criterion; overview file not edited."
+      ],
+      "verification": [
+        "mise run formal:verify",
+        "EMAKI_REQUIRE_ORACLE=1 mise run test-verbose",
+        "mise run verify",
+        "mise run build",
+        "! grep -rn gpui_component crates/ Cargo.toml",
+        "test \"$(grep -c 'name = \"gpui-component\"' Cargo.lock)\" = 0"
+      ]
+    }
+  ]
+}

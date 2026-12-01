@@ -1,0 +1,15 @@
+# cargo-nextest configuration. Quiet by default so agent/CI logs show only failures.
+[profile.default]
+status-level = "fail"
+final-status-level = "fail"
+failure-output = "immediate-final"
+success-output = "never"
+fail-fast = false
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci]
+status-level = "fail"
+final-status-level = "flaky"
+failure-output = "immediate-final"
+fail-fast = false
+retries = 0

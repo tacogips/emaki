@@ -233,6 +233,300 @@ def runWire (line : String) : String :=
       " ".intercalate ((Shader.encode { rect := values.take 16, u0, v0, u1, v1, r, g, b, a, slot, flags }).map toString)
     | _ => ""
 
+/-- Input: `length scalar...`; output: `length scalar...` after trailing space/tab trim. -/
+def runFormat (line : String) : String :=
+  let values := (line.splitOn " ").map String.toNat!
+  let chars := (values.drop 1).take (values.headD 0) |>.map Char.ofNat
+  let result := Format.trimTrailingWs chars
+  " ".intercalate ((result.length :: result.map Char.toNat).map toString)
+
+/-- Input: `mode col lineLen` (modes normal, insert, replace, visual, visualLine, operatorPending = 0..5); output: `shape clampedCol escapeMode escapePending blurMode blurPending` (shape bar, block, underline = 0..2; pending is 0/1). Replace uses normal as transition input because it is not publicly reachable. -/
+def runVim (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [m, col, len] =>
+    let mode : Vim.VimMode := match m with
+      | 1 => .insert | 2 => .replace | 3 => .visual | 4 => .visualLine
+      | 5 => .operatorPending | _ => .normal
+    let shape := match Vim.cursorShapeOf mode with
+      | .bar => 0 | .block => 1 | .underline => 2
+    let state : Vim.VimState := { Vim.VimState.initial with mode := if m == 2 then .normal else mode, pending := if m == 5 then ["d"] else [] }
+    let esc := Vim.handleEscape state
+    let blur := Vim.handleBlur state
+    let modeCode (v : Vim.VimMode) : Nat := match v with
+      | .normal => 0 | .insert => 1 | .replace => 2 | .visual => 3 | .visualLine => 4 | .operatorPending => 5
+    s!"{shape} {Vim.clampNormalCol col len} {modeCode esc.mode} {bit (!esc.pending.isEmpty)} {modeCode blur.mode} {bit (!blur.pending.isEmpty)}"
+  | _ => ""
+
+/-- Input: `aFrom aTo bFrom bTo`; output: `paired removed added aFillers bFillers` and `applyDiff` result (`0` for failure, or `1 length values...`). The script equals aFrom, deletes aTo, inserts bFrom; source is bTo then aTo. -/
+def runDiff (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [af, aEnd, bf, bt] =>
+    let a := Diff.alignHunk { aFrom := af, aTo := aEnd, bFrom := bf, bTo := bt }
+    let result := Diff.applyDiff [.equal af, .delete aEnd, .insert bf] [bt, aEnd]
+    let encoded := match result with
+      | none => "0"
+      | some xs => " ".intercalate ((1 :: xs.length :: xs).map toString)
+    s!"{a.paired} {a.removed} {a.added} {a.aFillers} {a.bFillers} {encoded}"
+  | _ => ""
+
+/-- Input: `width height ascent indent before after heading`; output: seven clamped values (left alignment), followed by span mapping: `0` for none or `1 from to`. Span and edit offsets derive from the first five inputs modulo 5; heading parity selects inclusivity. -/
+def runRich (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [w, h, a, i, b, c, level] =>
+    let m := Rich.clampMetrics w h a
+    let l := Rich.clampBlockLayout { align := .left, indent := i, spaceBefore := b, spaceAfter := c, headingLevel := level }
+    let e : Doc.Edit := { fromPos := min (w % 5) (h % 5), toPos := max (w % 5) (h % 5), insert := ['x'] }
+    let span : Rich.RichSpan := { fromPos := min (a % 5) (i % 5), toPos := max (a % 5) (i % 5), inclusive := level % 2 == 1, bold := none, italic := none, underline := none, strike := none, fontSize := none, color := none, highlight := none }
+    let mapped := match Rich.mapRichSpan e span with
+      | none => "0"
+      | some s => s!"1 {s.fromPos} {s.toPos}"
+    s!"{m.width} {m.height} {m.ascent} {l.indent} {l.spaceBefore} {l.spaceAfter} {l.headingLevel} {mapped}"
+  | _ => ""
+
+/-- Input: `from to pos scalar`, offsets in the fixed document `a漢😀b`; output: `before after anchor head rangeFrom rangeTo length scalar...`, including selection clamp and range mapping. -/
+def runDoc (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [f, t, pos, scalar] =>
+    let e : Doc.Edit := { fromPos := f, toPos := t, insert := [Char.ofNat scalar] }
+    let result := Doc.applyEdit ['a', '漢', '😀', 'b'] e
+    let selection := (Doc.Selection.mk (pos + 2) pos).clamp 4
+    let range := (Doc.Range.mk (min f pos) (max t pos)).mapThrough e
+    " ".intercalate (([Doc.mapPos e .before pos, Doc.mapPos e .after pos, selection.anchor, selection.head, range.fromPos, range.toPos, result.length] ++ result.map Char.toNat).map toString)
+  | _ => ""
+
+/-- Input: signed `ax ay bx by px py zoomPct`; output: `minX minY maxX maxY hit clampedZoom worldX worldY screenX screenY`. Projections use unit zoom, pan `(ax,ay)`, and point `(px,py)`. -/
+def runCanvas (line : String) : String :=
+  match (line.splitOn " ").map String.toInt! with
+  | [ax, ay, bx, y2, px, py, zoom] =>
+    let a : Canvas.Pt := { x := ax, y := ay }
+    let b : Canvas.Pt := { x := bx, y := y2 }
+    let box := Canvas.BBox.fromCorners a b
+    let shape : Canvas.Shape := { id := 1, kind := .rect a b, strokeWidth := 1 }
+    let hit := (Canvas.hitTest [shape] { x := px, y := py }).getD 0
+    let camera : Canvas.Camera := { panX := ax, panY := ay, zoomPct := 100 }
+    let clamped := ({ camera with zoomPct := zoom.toNat } : Canvas.Camera).clamp
+    let world := camera.screenToWorld { x := px, y := py }
+    let screen := camera.worldToScreen { x := px, y := py }
+    s!"{box.minX} {box.minY} {box.maxX} {box.maxY} {hit} {clamped.zoomPct} {world.x} {world.y} {screen.x} {screen.y}"
+  | _ => ""
+
+/-- Input: `budget op...`, where 0 is undo, 1 redo, and any other natural pushes an entry of that byte size. Output: `undoDepth redoDepth bytes reduced`. -/
+def runHistory (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | budget :: ops =>
+    let step (h : History.History) (op : Nat) : History.History :=
+      if op == 0 then (h.undo.map Prod.snd).getD h
+      else if op == 1 then (h.redo.map Prod.snd).getD h
+      else h.push { beforeDoc := [], afterDoc := [], beforeSel := {anchor := 0, head := 0}, afterSel := {anchor := 0, head := 0}, bytes := op }
+    let h := ops.foldl step (History.History.empty budget)
+    s!"{h.done.length} {h.undone.length} {h.totalBytes} {bit h.reduced}"
+  | _ => ""
+
+/-- Input: `lineHeight count blockLine above below textHeight queryLine y scroll viewport`; output: `lineTop totalHeight line region visibleFrom visibleTo clampedScroll`, regions above/text/below = 0/1/2. -/
+def runHeightmap (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [lh, count, block, above, below, th, query, y, scroll, viewport] =>
+    let hm : Heightmap.Heightmap := { lineHeight := lh, lineCount := count, blocks := [{line := block, above, below, textHeight := some th}] }
+    let (l, region) := hm.lineAtHeight y
+    let r := match region with | .above => 0 | .text => 1 | .below => 2
+    let (first, last) := hm.visibleRange scroll viewport
+    s!"{hm.lineTop query} {hm.totalHeight} {l} {r} {first} {last} {Heightmap.clampScroll hm.totalHeight viewport scroll}"
+  | _ => ""
+
+/-- Input: `editFrom editTo markFrom markTo minWidth alpha beta`, character offsets into `a漢😀bc￼de`, replacement `漢`, opacities in 0..1000. Output: `0 opacity` if dropped, or `1 from to opacity`. -/
+def runDecor (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [f, t, mf, mt, keep, alpha, beta] =>
+    let e : Doc.Edit := { fromPos := f, toPos := t, insert := ['漢'] }
+    let m : Decor.Mark := { fromPos := mf, toPos := mt, hasMinWidth := (keep != 0), color := none, background := none, fontWeight := none, fontStyle := none, opacity := 1000 }
+    let opacity := Decor.combineOpacity alpha beta
+    match Decor.mapMark e m with
+    | none => s!"0 {opacity}"
+    | some mapped => s!"1 {mapped.fromPos} {mapped.toPos} {opacity}"
+  | _ => ""
+
+/-- Parse n pairs of character-position and length-prefixed scalar labels. -/
+def readHopLabels : Nat → List Nat → List Hop.HopLabel × List Nat
+  | 0, xs => ([], xs)
+  | n + 1, pos :: len :: xs =>
+    let label := (xs.take len).map Char.ofNat
+    let (rest, remaining) := readHopLabels n (xs.drop len)
+    ({ pos := pos, label := label } :: rest, remaining)
+  | _, xs => ([], xs)
+
+/-- Input: `count (position labelLength labelScalar...)... keyLength keyScalar...`; output: `2` cancel, `1 position` jump, or `0 count (position labelLength labelScalar...)...` pending. Positions are character offsets. -/
+def runHop (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | n :: xs =>
+    let (labels, rest) := readHopLabels n xs
+    let keys := (rest.drop 1 |>.take (rest.headD 0)).map Char.ofNat
+    let out : List Nat := match Hop.feedKeys labels keys with
+      | .cancel => [2]
+      | .jump pos => [1, pos]
+      | .pending rem => [0, rem.length] ++ rem.flatMap (fun l => [l.pos, l.label.length] ++ l.label.map Char.toNat)
+    " ".intercalate (out.map toString)
+  | _ => ""
+
+/-- Input: `scalar chunk finish nav empty` with boolean flags as 0/1. Runs an empty submit, optional composer edit/submit, stream start, append, optional finish, append, unknown-id append and navigation. Output: `nextId entryCount (id role streaming length scalar...)* composerLength anchor head navPlusOne normal`. -/
+def runStream (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [scalar, chunk, finish, nav, empty] =>
+    let s := Chat.submitComposer Chat.ChatState.empty
+    let s := if empty = 0 then
+      Chat.editComposer s { fromPos := 0, toPos := 0, insert := [Char.ofNat scalar] } { anchor := 1, head := 1 }
+      else s
+    let s := Chat.submitComposer s
+    let (s, id) := Chat.startAssistantStream s
+    let s := Chat.appendStreamById s id [Char.ofNat chunk]
+    let s := if finish = 0 then s else Chat.finishStreamById s id
+    let s := Chat.appendStreamById s id [Char.ofNat scalar]
+    let s := Chat.appendStreamById s 999 ['x']
+    let s := Chat.navigateHistory s nav
+    let entry (m : Chat.ChatMessage) : List Nat :=
+      let role := match m.role with | .system => 0 | .user => 1 | .assistant => 2
+      [m.id, role, if m.streaming then 1 else 0, m.content.length] ++ m.content.map Char.toNat
+    let navOut := match s.navMsgIdx with | none => 0 | some n => n + 1
+    let normal := if s.vimMode == Vim.VimMode.normal then 1 else 0
+    " ".intercalate (([s.nextId, s.history.length] ++ s.history.flatMap entry ++
+      [s.composer.length, s.sel.anchor, s.sel.head, navOut, normal]).map toString)
+  | _ => ""
+
+/-- Input: `polygonLength overlapMask from to` for four fixed targets and text `猫。 a!😀`, with character offsets. Bit i selects overlap for target i. Output: `hitCount mediaCount mediaIds... expandedFrom expandedTo`. -/
+def runLasso (line : String) : String :=
+  match (line.splitOn " ").map String.toNat! with
+  | [n, mask, f, t] =>
+    let poly : List Lasso.SurfacePt := List.replicate n { x := 0, y := 0 }
+    let targets : List Lasso.LassoTarget := (List.range 4).map fun (i : Nat) =>
+      { box := { x0 := Int.ofNat i, y0 := 0, x1 := Int.ofNat i, y1 := 0 }
+        kind := if i % 2 = 0 then .mediaElement (i + 10) else .textSpan i 0 1 }
+    let hits := Lasso.filterHits (fun _ b => (mask / 2 ^ b.x0.toNat) % 2 == 1) poly targets
+    let ids := Lasso.extractMediaIds hits
+    let expanded := Lasso.expandBlockHit ['猫', '。', ' ', 'a', '!', '😀'] f t
+    " ".intercalate (([hits.length, ids.length] ++ ids ++ [expanded.1, expanded.2]).map toString)
+  | _ => ""
+
+/-- Input: `x0 y0 x1 y1 w h`; output: `px0 py0 px1 py1`. -/
+def runPageview (line : String) : String :=
+  match (line.splitOn " ").mapM String.toNat? with
+  | some [x0, y0, x1, y1, w, h] =>
+    let rect : PageView.NormRect := { x0, y0, x1, y1 }
+    let p := rect.toPx w h
+    s!"{p.x0} {p.y0} {p.x1} {p.y1}"
+  | _ => ""
+
+/-! Strip grammar: `vw gap minW cm ncols <col>* focused cam mt zoom ncmds <cmd>*`.
+`cm` is never/always/onOverflow = 0/1/2; `mt` is normal/overview = 0/1.
+Each column is `np pane... active wt a b mx`; wt=0 is proportion a/b,
+wt=1 is fixed a (b ignored), and mx is 0/1. Each command is `op x y z w`:
+0 insert pane x, width (y,z,w); 1 close x; 2 focusStep (x-y);
+3 focusColumn x; 4 focusPaneStep (x-y); 5 swap (x≠0); 6 cycle width;
+7 toggle maximize; 8 consume; 9 expel; 10 set center mode x;
+11 toggle overview zoom x; 12 set camera x; 13 open pane x, width (y,z,w).
+Unused tokens are zero; unknown opcodes leave the state unchanged.
+Each resulting dump is `F C CM MT Z N <col>* V K <visible-index>*`, joined by ` ; `;
+Z is 0 in normal mode, and visibility uses [C,C+vw). Malformed records produce
+an empty line. All numeric tokens are naturals. -/
+open CarouselStrip
+
+def stripWidthSpec (tag a b : Nat) : WidthSpec :=
+  if tag = 1 then .fixed a else .proportion a b
+
+def stripCenter (n : Nat) : CenterMode :=
+  match n with | 1 => .always | 2 => .onOverflow | _ => .never
+
+def readStripColumns : Nat → List Nat → Option (List Column × List Nat)
+  | 0, xs => some ([], xs)
+  | n + 1, np :: xs => do
+    if xs.length < np then none else
+      let panes := xs.take np
+      match xs.drop np with
+      | active :: wt :: a :: b :: mx :: rest => do
+        let (cols, remaining) ← readStripColumns n rest
+        let col : Column := { panes, activePane := active, width := stripWidthSpec wt a b,
+                              maximized := mx != 0 }
+        some (col :: cols, remaining)
+      | _ => none
+  | _, _ => none
+
+structure StripOp where
+  op : Nat
+  x : Nat
+  y : Nat
+  z : Nat
+  w : Nat
+
+def readStripOps : Nat → List Nat → Option (List StripOp)
+  | 0, [] => some []
+  | n + 1, op :: x :: y :: z :: w :: rest => do
+    let ops ← readStripOps n rest
+    some ({ op, x, y, z, w } :: ops)
+  | _, _ => none
+
+def applyStripOp (st : StripState) (vw : Nat) (o : StripOp) : StripState :=
+  let width := stripWidthSpec o.y o.z o.w
+  let cmd : Option StripCommand := match o.op with
+    | 0 => some (.insertColumnAfter o.x width)
+    | 1 => some (.closePane o.x)
+    | 2 => some (.focusStep (Int.ofNat o.x - Int.ofNat o.y))
+    | 3 => some (.focusColumn o.x)
+    | 4 => some (.focusPaneStep (Int.ofNat o.x - Int.ofNat o.y))
+    | 5 => some (.swapColumns (o.x != 0))
+    | 6 => some .cycleWidthPreset
+    | 7 => some .toggleMaximize
+    | 8 => some .consumeRightIntoFocused
+    | 9 => some .expelActiveFromFocused
+    | 10 => some (.setCenterMode (stripCenter o.x))
+    | 11 => some (.toggleOverview o.x)
+    | 12 => some (.setCameraX o.x)
+    | 13 => some (.openAdjacent o.x width)
+    | _ => none
+  match cmd with | none => st | some c => CarouselStrip.step st c vw
+
+def dumpStripColumn (c : Column) : List Nat :=
+  let width := match c.width with
+    | .proportion a b => [0, a, b]
+    | .fixed a => [1, a, 0]
+  [c.panes.length] ++ c.panes ++ [c.activePane] ++ width ++ [if c.maximized then 1 else 0]
+
+def dumpStrip (st : StripState) (vw : Nat) : String :=
+  let cm := match st.centerMode with | .never => 0 | .always => 1 | .onOverflow => 2
+  let (mt, z) := match st.mode with | .normal => (0, 0) | .overview z => (1, z)
+  let visible := visibleColumns st.columns vw st.minColW st.gap st.cameraX (st.cameraX + vw)
+  let values := [st.focusedCol, st.cameraX, cm, mt, z, st.columns.length] ++
+    st.columns.flatMap dumpStripColumn
+  " ".intercalate (values.map toString) ++ " V " ++
+    " ".intercalate ((visible.length :: visible).map toString)
+
+def stripCase (xs : List Nat) : Option String := do
+  match xs with
+  | vw :: gap :: minW :: cm :: ncols :: rest => do
+    let (cols, rest) ← readStripColumns ncols rest
+    match rest with
+    | focused :: cam :: mt :: zoom :: ncmds :: rest => do
+      let ops ← readStripOps ncmds rest
+      let mode := if mt = 1 then StripMode.overview zoom else StripMode.normal
+      let initial : StripState :=
+        { columns := cols, focusedCol := focused, cameraX := cam, gap := gap,
+          minColW := minW, centerMode := stripCenter cm, mode := mode }
+      let result := ops.foldl (fun (acc : StripState × List String) op =>
+        let next := applyStripOp acc.1 vw op
+        (next, dumpStrip next vw :: acc.2)) (initial, [])
+      some (" ; ".intercalate result.2.reverse)
+    | _ => none
+  | _ => none
+
+def runStrip (line : String) : String :=
+  match (line.splitOn " ").mapM String.toNat? with
+  | none => ""
+  | some xs => (stripCase xs).getD ""
+
+/-- Unlike the legacy families, these grammars emit a result even for a blank line. -/
+partial def runProjectionLines (f : String → String) (stdin stdout : IO.FS.Stream) : IO Unit := do
+  let line ← stdin.getLine
+  if line.isEmpty then return
+  stdout.putStrLn (f line.trimAscii.toString)
+  runProjectionLines f stdin stdout
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["gen", dir] => gen dir; return 0
@@ -241,5 +535,19 @@ def main (args : List String) : IO UInt32 := do
   | ["segments"] => runLines runSegments (← IO.getStdin) (← IO.getStdout); return 0
   | ["shade"] => runLines runShade (← IO.getStdin) (← IO.getStdout); return 0
   | ["wire"] => runLines runWire (← IO.getStdin) (← IO.getStdout); return 0
+  | ["history"] => runLines runHistory (← IO.getStdin) (← IO.getStdout); return 0
+  | ["heightmap"] => runLines runHeightmap (← IO.getStdin) (← IO.getStdout); return 0
+  | ["decor"] => runLines runDecor (← IO.getStdin) (← IO.getStdout); return 0
+  | ["hop"] => runLines runHop (← IO.getStdin) (← IO.getStdout); return 0
+  | ["stream"] => runLines runStream (← IO.getStdin) (← IO.getStdout); return 0
+  | ["strip"] => runProjectionLines runStrip (← IO.getStdin) (← IO.getStdout); return 0
+  | ["pageview"] => runProjectionLines runPageview (← IO.getStdin) (← IO.getStdout); return 0
+  | ["lasso"] => runLines runLasso (← IO.getStdin) (← IO.getStdout); return 0
+  | ["canvas"] => runLines runCanvas (← IO.getStdin) (← IO.getStdout); return 0
+  | ["doc"] => runLines runDoc (← IO.getStdin) (← IO.getStdout); return 0
+  | ["rich"] => runLines runRich (← IO.getStdin) (← IO.getStdout); return 0
+  | ["diff"] => runLines runDiff (← IO.getStdin) (← IO.getStdout); return 0
+  | ["vim"] => runLines runVim (← IO.getStdin) (← IO.getStdout); return 0
+  | ["format"] => runLines runFormat (← IO.getStdin) (← IO.getStdout); return 0
   | ["pad"] => runLines (fun line => toString (Gpu.padToBlock line.toNat!)) (← IO.getStdin) (← IO.getStdout); return 0
-  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire"; return 1
+  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire | oracle format | oracle vim | oracle diff | oracle rich | oracle doc | oracle canvas | oracle history | oracle heightmap | oracle decor | oracle hop | oracle stream | oracle lasso | oracle pageview | oracle strip"; return 1

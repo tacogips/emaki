@@ -1,0 +1,37 @@
+[package]
+name = "emaki-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "GPUI Kit native editor, rich media/canvas, and terminal frontend for emaki."
+
+[dependencies]
+image.workspace = true
+emaki-core.workspace = true
+emaki-page-core.workspace = true
+emaki-page-images.workspace = true
+emaki-pdf-hayro.workspace = true
+emaki-pdf-gpui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+
+# Compile Metal shaders at runtime: no Xcode Metal Toolchain needed and no
+# build-script shader compile on every clean/worktree build.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["runtime_shaders"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui = { workspace = true, features = ["wayland", "x11", "font-kit"] }
+gpui_platform = { workspace = true, features = ["wayland", "x11", "font-kit"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui = { workspace = true, features = ["windows-manifest", "font-kit"] }
+
+[[bin]]
+name = "emaki-gpui"
+path = "src/main.rs"
+
+[lints]
+workspace = true
