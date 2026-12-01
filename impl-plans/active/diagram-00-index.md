@@ -1,7 +1,7 @@
 # Data-Driven Diagram & Shape Drawing — Plan Index (`diagram-*`, run 2026-12-01)
 
 - **Design (source of truth)**: `design-docs/specs/design-diagram-shapes.md` (accepted by Step 3 design review `comm-026401`; proof-boundary clarification accepted in session-1003 `comm-026453`).
-- **Issue**: `local:emaki-gpui-diagram-shapes` (HEAD baseline `a095a928`, continuation checkpoint `670a28f`).
+- **Issue**: `diagram-shapes-session-1005` (HEAD baseline `a095a928`, session-1003 checkpoint `5c852d1` after toolchain fix `30a3366` and round-1 amendment `4b68751`).
 - **Implementer**: GPT-6.1 Terra, one plan per native fanout branch. All dependency-ready plans in a wave start together on the same branch and working directory.
 - **Out of scope**: `emaki-wasm`, web frontend, legacy TypeScript (`src/`, `test/`, `examples/`), MCP server or network transport (internal command API + host-app wiring docs only), Vello/wgpu/Skia renderers, nodetto JSONL converter, bundling ECMA-376 copyrighted preset XML files, and overloading `DrawCanvasPart`.
 
@@ -39,8 +39,8 @@ After each wave, serial reconciliation runs `mise run verify` on the combined tr
 2. **Ownership**: write only your plan's `writePaths`. If a file outside them needs a change, record the need under `## Needs reconciliation` with the exact diff intent and do not edit it.
 3. **Intent snapshot**: the first entry in your progress log quotes this plan's Acceptance Criteria verbatim. Do not change it later.
 4. **Progress log**: `impl-plans/progress/<planId>.md`, written only by you. Record a timestamped step list, pre/post SHA-256 hashes, each verification command with exit code and last 20 lines of output, and a final `STATUS: done|blocked` line.
-5. **Commands**: only `mise run …` / `mise x -- …` tasks (AGENTS.md). Never bare `cargo`. No git commits, branches, worktrees, or pushes.
+5. **Commands**: only `mise run …` / `mise x -- …` tasks (AGENTS.md). Never bare `cargo`. No git commits, branches, worktrees, or pushes. If `mise` reports `Tool not installed: core:rust@1.100.0`, run `mise install` once and continue (do not treat it as a plan blocker).
 6. **Lints & size**: `clippy::all = deny`, `unsafe_code = deny`. Any narrowly scoped `#[allow(...)]` needs a one-line reason. Every `*.rs` file stays strictly under 1000 lines.
 7. **Scoped verification**: run only your plan's scoped `mise run check-pkg ...` / `mise run check-gpui` / filtered nextest commands. Workspace-wide `mise run verify`, `mise run fmt`, and `mise run build` belong to reconciliation and plan 12. Format only owned Rust files with `mise x -- rustfmt --edition 2024 <your files>`.
-8. **Lean builds are serialized**: only plans `diagram-02-lean-diagram-specs` (Wave 1), `diagram-02b-lean-reducer` (Wave 2), and `diagram-12-demo-docs-integration` (Wave 6) run `mise run formal:verify` and declare `proofs/.lake/build` as an artifact root. Wave 2 `diagram-02b` iterates on `DiagramReducer.lean` with `lake build Emaki.DiagramReducer` before running `mise run formal:verify` at the end; `diagram-03` (Wave 2) and `diagram-07` (Wave 3) read `proofs/.lake/build/bin/oracle` with `EMAKI_REQUIRE_ORACLE=1` without rebuilding `proofs/`.
-9. **Branch note**: continuation builds on `main` at `670a28f` (above `a095a928`; never check out stale `bc7b2620`). No git operations by workers.
+8. **Lean builds are serialized**: only plans `diagram-02-lean-diagram-specs` (accepted), `diagram-02b-lean-reducer` (Wave 1), and `diagram-12-demo-docs-integration` (Wave 5) run `mise run formal:verify` and declare `proofs/.lake/build` as an artifact root. Wave 1 `diagram-02b` iterates on `DiagramReducer.lean` with `lake build Emaki.DiagramReducer` before running `mise run formal:verify` at the end; `diagram-03` (Wave 1) and `diagram-07` (Wave 2) read `proofs/.lake/build/bin/oracle` with `EMAKI_REQUIRE_ORACLE=1` without rebuilding `proofs/`.
+9. **Branch note**: continuation builds on `main` at `5c852d1` (after `30a3366` and `4b68751`, above `a095a928`; never check out stale `bc7b2620`). No git operations by workers.

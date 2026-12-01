@@ -4,7 +4,7 @@
   "implementationBranch": "main",
   "baseBranch": "main",
   "remote": "origin",
-  "originalHead": "670a28f69c6f42206c58cf733128f0cd620c17e2",
+  "originalHead": "5c852d1f898e19fc7d48356d1a357241c5415f14",
   "designDocPaths": [
     "design-docs/specs/design-diagram-shapes.md"
   ],
@@ -24,7 +24,7 @@
     "impl-plans/active/diagram-12-demo-docs-integration.md"
   ],
   "evidenceRoot": "tmp/diagram-20261201",
-  "gitPolicy": "No push. Workers make no commits, branches, worktrees, or stashes (diagram-00-index.md protocol item 5). Continuation builds on main at 670a28f / checkpoint 0c0d9d0 above baseline a095a928 (never check out stale bc7b2620). Evidence is data only (.log/.txt/.json) under tmp/diagram-20261201/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo.",
+  "gitPolicy": "No push. Workers make no commits, branches, worktrees, or stashes (diagram-00-index.md protocol item 5). Continuation builds on main at 5c852d1 (after toolchain fix 30a3366 and round-1 amendment 4b68751, above baseline a095a928; never check out stale bc7b2620). Evidence is data only (.log/.txt/.json) under tmp/diagram-20261201/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo. If mise reports rust@1.100.0 not installed, run mise install once and continue (do not treat it as a plan blocker).",
   "waves": [
     [
       "diagram-02b-lean-reducer",
@@ -78,7 +78,7 @@
     "placeholderHandoff": "Accepted dependencies diagram-01, diagram-02, diagram-04, and diagram-05 are complete. Remaining plans replace their owned stubs in dependency-ordered single-writer handoffs. Lean builds are serialized across remaining Wave 1 (diagram-02b: reducer + Emaki.lean + Main.lean + README, with step tag 11 replaceCatalog added in round-1 amendment) and Wave 5 (diagram-12: final formal:verify). Plan 03 reads diagram-02's proofs/.lake/build/bin/oracle with retry guard and is re-verified in Wave 1 post-wave gate; Wave 2 plan 07 reads diagram-02b's oracle under EMAKI_REQUIRE_ORACLE=1 without rebuilding proofs/."
   },
   "reviewContext": {
-    "issueReference": "local:emaki-gpui-diagram-shapes (HEAD baseline a095a928, continuation checkpoint 670a28f / 0c0d9d0; design proof-boundary update accepted comm-026453; round-1 blocked-wave-scope-or-contract amendment)",
+    "issueReference": "diagram-shapes-session-1005 (HEAD baseline a095a928, session-1003 checkpoint 5c852d1 after toolchain fix 30a3366 and round-1 amendment 4b68751; design accepted comm-026507)",
     "userProblem": "emaki's native GPUI kit needs a data-driven diagram and shape drawing part (DiagramCanvasPart, separate from DrawCanvasPart) where shapes are defined in external AI-authorable files with hot reload, diagram documents use a compact deterministic JSONL notation, and all mutations/queries go through an MCP-ready internal command API backed by Lean 4 specifications and oracle differential tests.",
     "requiredOutcomes": [
       "Design doc records the existing-spec evaluation (DrawingML custom-geometry model in external .shapes.jsonl, emaki JSONL scene notation, lossless nodetto mapping table, SVG export only, ECMA-376 licensing policy), flip-involution/rotation proof boundaries, and what is proved vs tested.",
@@ -194,13 +194,13 @@
     {
       "planId": "diagram-02-lean-diagram-specs",
       "planPath": "impl-plans/active/diagram-02-lean-diagram-specs.md",
-      "commit": "0c0d9d046362fc37a5cee8fab37aaf3c4e274723",
+      "commit": "5c852d1f898e19fc7d48356d1a357241c5415f14",
       "provides": "Completed Lean 4 specs, proofs, and oracle handlers for DiagramFormula, DiagramCamera, and DiagramPort plus proofs/README.md proof-boundary documentation"
     },
     {
       "planId": "diagram-04-shape-model-jsonl",
       "planPath": "impl-plans/active/diagram-04-shape-model-jsonl.md",
-      "commit": "0c0d9d046362fc37a5cee8fab37aaf3c4e274723",
+      "commit": "5c852d1f898e19fc7d48356d1a357241c5415f14",
       "provides": "crates/emaki-diagram-core/src/{shape,model,jsonl}.rs pure data schemas, external .shapes.jsonl loader/validator, deterministic JSONL document serializer/parser, and unit tests"
     },
     {
