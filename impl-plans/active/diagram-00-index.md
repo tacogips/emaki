@@ -1,0 +1,42 @@
+# Data-Driven Diagram & Shape Drawing — Plan Index (`diagram-*`, run 2026-12-01)
+
+- **Design (source of truth)**: `design-docs/specs/design-diagram-shapes.md` (accepted by Step 3 design review `comm-026401`).
+- **Issue**: `local:emaki-gpui-diagram-shapes` (HEAD baseline `a095a928`).
+- **Implementer**: GPT-6.1 Terra, one plan per native fanout branch. All dependency-ready plans in a wave start together on the same branch and working directory.
+- **Out of scope**: `emaki-wasm`, web frontend, legacy TypeScript (`src/`, `test/`, `examples/`), MCP server or network transport (internal command API + host-app wiring docs only), Vello/wgpu/Skia renderers, nodetto JSONL converter, bundling ECMA-376 copyrighted preset XML files, and overloading `DrawCanvasPart`.
+
+## Waves (DAG)
+
+| Wave | Plan | dependsOn |
+| --- | --- | --- |
+| 1 | `diagram-01-workspace-scaffold` | — |
+| 1 | `diagram-02-lean-diagram-specs` | — |
+| 2 | `diagram-03-core-math-ports` | 01, 02 |
+| 2 | `diagram-04-shape-model-jsonl` | 01 |
+| 2 | `diagram-05-spatial-index` | 01 |
+| 3 | `diagram-06-eval-hit-routing-svg` | 03, 04, 05 |
+| 3 | `diagram-07-reducer-oracle` | 02, 03, 04 |
+| 3 | `diagram-08-bundled-flowchart-lib` | 01, 03, 04 |
+| 4 | `diagram-09-command-api` | 05, 06, 07 |
+| 4 | `diagram-10-gpui-render-watcher` | 01, 06, 08 |
+| 5 | `diagram-11-gpui-part-input` | 09, 10 |
+| 6 | `diagram-12-demo-docs-integration` | 11 |
+
+After each wave, serial reconciliation runs `mise run verify` on the combined tree before the next wave starts.
+
+## Crate dependency summary (fixed by plan 01; no later plan edits a manifest)
+- `emaki-core` → unchanged, zero third-party dependencies (`default-members = ["crates/emaki-core"]`).
+- `emaki-diagram-core` → `emaki-core`, `serde`, `serde_json` (all `.workspace = true`; zero new third-party pins).
+- `emaki-gpui` adds `emaki-diagram-core.workspace = true`.
+
+## Common execution protocol (every plan)
+
+1. **Fresh reads**: before each edit, re-read the target file and record its SHA-256 (`shasum -a 256 <file>`) in your progress log. After the edit, record the new hash. If the pre-edit hash differs from the last hash you recorded, stop editing that file, record `DRIFT <path>` in the log, and continue only on unaffected owned files.
+2. **Ownership**: write only your plan's `writePaths`. If a file outside them needs a change, record the need under `## Needs reconciliation` with the exact diff intent and do not edit it.
+3. **Intent snapshot**: the first entry in your progress log quotes this plan's Acceptance Criteria verbatim. Do not change it later.
+4. **Progress log**: `impl-plans/progress/<planId>.md`, written only by you. Record a timestamped step list, pre/post SHA-256 hashes, each verification command with exit code and last 20 lines of output, and a final `STATUS: done|blocked` line.
+5. **Commands**: only `mise run …` / `mise x -- …` tasks (AGENTS.md). Never bare `cargo`. No git commits, branches, worktrees, or pushes.
+6. **Lints & size**: `clippy::all = deny`, `unsafe_code = deny`. Any narrowly scoped `#[allow(...)]` needs a one-line reason. Every `*.rs` file stays strictly under 1000 lines.
+7. **Scoped verification**: run only your plan's scoped `mise run check-pkg ...` / `mise run check-gpui` / filtered nextest commands. Workspace-wide `mise run verify`, `mise run fmt`, and `mise run build` belong to reconciliation and plan 12. Format only owned Rust files with `mise x -- rustfmt --edition 2024 <your files>`.
+8. **Lean builds are serialized**: only plans `diagram-02-lean-diagram-specs` (Wave 1) and `diagram-12-demo-docs-integration` (Wave 6) run `mise run formal:verify` and declare `proofs/.lake/build` as an artifact root. Plans 03 and 07 reuse the Wave 1 `proofs/.lake/build/bin/oracle` binary with `EMAKI_REQUIRE_ORACLE=1`.
+9. **Branch note**: base commit is `a095a928` (never check out stale `bc7b2620`). No git operations by workers.
