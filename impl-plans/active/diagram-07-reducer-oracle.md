@@ -75,3 +75,7 @@ Port `proofs/Emaki/DiagramReducer.lean` into `crates/emaki-diagram-core/src/redu
 
 ## Progress log
 `impl-plans/progress/diagram-07-reducer-oracle.md`
+
+## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 1)
+
+- **Additive contract alignment**: `crates/emaki-diagram-core/tests/lean_oracle.rs` must emit the exact `diagram_reducer` grammar pinned in `impl-plans/active/diagram-02b-lean-reducer.md` (Amendment 2026-12-01, round 1), including subOp tags `0..8` and step tags `8` (batch), `9` (undo), `10` (redo), and `11` (`replaceCatalog`), using step `11` to drive hot-reload stale-port `DeleteMode::Detach` center-fallback and Catalog-independent `undo`/`redo` differential test cases against `proofs/.lake/build/bin/oracle diagram_reducer`.

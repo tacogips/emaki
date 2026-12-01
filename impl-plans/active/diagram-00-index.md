@@ -5,26 +5,26 @@
 - **Implementer**: GPT-6.1 Terra, one plan per native fanout branch. All dependency-ready plans in a wave start together on the same branch and working directory.
 - **Out of scope**: `emaki-wasm`, web frontend, legacy TypeScript (`src/`, `test/`, `examples/`), MCP server or network transport (internal command API + host-app wiring docs only), Vello/wgpu/Skia renderers, nodetto JSONL converter, bundling ECMA-376 copyrighted preset XML files, and overloading `DrawCanvasPart`.
 
-## Accepted Dependencies (completed in session-1002; do not re-implement)
+## Accepted Dependencies (completed; do not re-implement)
 
-- `diagram-01-workspace-scaffold` (workspace Cargo manifests, `emaki-diagram-core` + `diagram_canvas` stubs, `PaneKind::DiagramCanvas`, `THIRD_PARTY_NOTICES.md`)
-- `diagram-05-spatial-index` (`crates/emaki-diagram-core/src/spatial.rs` uniform-grid spatial index + unit tests)
+- `diagram-01-workspace-scaffold` (session-1002: workspace Cargo manifests, `emaki-diagram-core` + `diagram_canvas` stubs, `PaneKind::DiagramCanvas`, `THIRD_PARTY_NOTICES.md`)
+- `diagram-05-spatial-index` (session-1002: `crates/emaki-diagram-core/src/spatial.rs` uniform-grid spatial index + unit tests)
+- `diagram-02-lean-diagram-specs` (session-1003 Wave 1: `DiagramFormula`, `DiagramCamera`, `DiagramPort` Lean proofs + oracle handlers)
+- `diagram-04-shape-model-jsonl` (session-1003 Wave 1: `crates/emaki-diagram-core/src/{shape,model,jsonl}.rs` + unit tests)
 
-## Waves (DAG — remaining pending plans)
+## Waves (DAG — remaining pending plans after round-1 amendment)
 
 | Wave | Plan | dependsOn |
 | --- | --- | --- |
-| 1 | `diagram-02-lean-diagram-specs` | — |
-| 1 | `diagram-04-shape-model-jsonl` | 01 (accepted) |
-| 2 | `diagram-02b-lean-reducer` | 02 |
-| 2 | `diagram-03-core-math-ports` | 01 (accepted), 02 |
-| 3 | `diagram-06-eval-hit-routing-svg` | 03, 04, 05 (accepted) |
-| 3 | `diagram-07-reducer-oracle` | 02b, 03, 04 |
-| 3 | `diagram-08-bundled-flowchart-lib` | 01 (accepted), 03, 04 |
-| 4 | `diagram-09-command-api` | 05 (accepted), 06, 07 |
-| 4 | `diagram-10-gpui-render-watcher` | 01 (accepted), 06, 08 |
-| 5 | `diagram-11-gpui-part-input` | 09, 10 |
-| 6 | `diagram-12-demo-docs-integration` | 11 |
+| 1 | `diagram-02b-lean-reducer` | 02 (accepted) |
+| 1 | `diagram-03-core-math-ports` | 01 (accepted), 02 (accepted) |
+| 2 | `diagram-06-eval-hit-routing-svg` | 03, 04 (accepted), 05 (accepted) |
+| 2 | `diagram-07-reducer-oracle` | 02b, 03, 04 (accepted) |
+| 2 | `diagram-08-bundled-flowchart-lib` | 01 (accepted), 03, 04 (accepted) |
+| 3 | `diagram-09-command-api` | 05 (accepted), 06, 07 |
+| 3 | `diagram-10-gpui-render-watcher` | 01 (accepted), 06, 08 |
+| 4 | `diagram-11-gpui-part-input` | 09, 10 |
+| 5 | `diagram-12-demo-docs-integration` | 11 |
 
 After each wave, serial reconciliation runs `mise run verify` on the combined tree before the next wave starts.
 

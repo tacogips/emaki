@@ -93,3 +93,28 @@ Lean-first rule (AGENTS.md): split out from `diagram-02-lean-diagram-specs` to k
 
 ## Progress log
 `impl-plans/progress/diagram-02b-lean-reducer.md`
+
+## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 1)
+
+- **Blocker resolved**: `Oracle grammar resolution` — a single static initial catalog with an empty initial document cannot construct a stale-port attached connector through validated operations, preventing the required missing-port `DeleteMode.detach` center-fallback smoke probe from executing through `diagram_reducer`.
+- **Additive contract — `diagram_reducer` oracle grammar in `proofs/Main.lean`** (consumed identically by `diagram-07-reducer-oracle`):
+  - Input line: `nShapes [shapeId nPorts [portId px py hasSpan x1 y1 x2 y2]*nPorts]*nShapes nSteps [step...]*nSteps` (starts with `doc := ⟨⟨[], [], []⟩, [], []⟩` and `activeCatalog := initialCatalog`).
+  - Endpoint encoding (5 signed integers): `epKind epA epB hasPos posFp` where `epKind = 0` is `Endpoint.free epA epB` (`hasPos`/`posFp` ignored) and `epKind = 1` is `Endpoint.attached epA.toNat epB.toNat (if hasPos != 0 then some posFp.toNat else none)`.
+  - SubOp tags `0..8` (matching `Emaki.DiagramReducer.Op`'s 9 constructors):
+    - `0 id shapeId x y w h rot flipX flipY` → `Op.addElement` (10 tokens; `flipX`/`flipY`: `0` = `false`, non-zero = `true`)
+    - `1 id shapeId x y w h rot flipX flipY` → `Op.updateElement` (10 tokens)
+    - `2 id x y` → `Op.moveElement` (4 tokens)
+    - `3 id mode` → `Op.deleteElement` (`mode`: `0` = `.cascade`, `1` = `.detach`) (3 tokens)
+    - `4 id fKind fA fB fHasPos fPos tKind tA tB tHasPos tPos` → `Op.addConnector` (12 tokens)
+    - `5 id fKind fA fB fHasPos fPos tKind tA tB tHasPos tPos` → `Op.updateConnector` (12 tokens)
+    - `6 id` → `Op.deleteConnector` (2 tokens)
+    - `7 id` → `Op.upsertStyle` (2 tokens)
+    - `8 id` → `Op.deleteStyle` (2 tokens)
+  - Step tags in `nSteps [step...]*nSteps`:
+    - `8 k [subOp...]*k` → `applyBatch activeCatalog doc ops` (`ok = 1` and `doc := next` on `.ok next`; `ok = 0` and `doc` unchanged on `.error _`)
+    - `9` → `undo` (`ok = 1`, `doc := undo doc`, Catalog-independent)
+    - `10` → `redo` (`ok = 1`, `doc := redo doc`, Catalog-independent)
+    - `11 nShapes [shapeId nPorts [portId px py hasSpan x1 y1 x2 y2]*nPorts]*nShapes` → **`replaceCatalog`**: replaces `activeCatalog` with the new catalog (modeling external `.shapes.jsonl` hot reload removing or changing shapes/ports), leaves `doc` untouched, and emits `ok = 1` with the current `doc` dump.
+  - Output per step (joined by ` ; `): `ok(1|0) nEl [elId shapeId x y]*nEl nConn [connId fKind fA fB tKind tA tB]*nConn undoLen redoLen` where `fKind`/`tKind` is `0` for `free (wx, wy)` and `1` for `attached (elId, portId)`.
+- **Smoke probe for missing-port detach fallback**: add element + attached connector under initial catalog (step `8`), replace catalog via step `11` omitting the attached port, delete element with `mode = 1` (`detach`) via step `8`, verify the detached endpoint becomes `free (ex + Int.tdiv w 2, ey + Int.tdiv h 2)`, then exercise `undo` (step `9`) and `redo` (step `10`) under the reduced catalog.
+- **No extra `writePaths` required**; existing `proofs/Emaki/DiagramReducer.lean` (253 lines, already defines types, operations, undo/redo + 4 undo/redo + 2 batch theorems) needs only the remaining 3 theorems (`applyOp_preserves_wf`, `applyOp_valid_touched_ports`, `applyBatch_preserves_wf`), `Emaki.lean` import, `Main.lean` handler, `README.md` update, and full `formal:verify` + smoke probes.
