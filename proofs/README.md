@@ -9,6 +9,10 @@ renderer the models describe code that already existed and are compared with it 
 
 | Theorem | File | Statement |
 | --- | --- | --- |
+| `DiagramFormula.isqrt_bounds`, `DiagramFormula.cat2_zero_radius`, `DiagramFormula.sat2_zero_radius`, `DiagramFormula.pin_clamped`, `DiagramFormula.sinFixed_bounds` | `Emaki/DiagramFormula.lean` | Integer square root, zero-radius formula behavior, clamping, and fixed-point sine bounds. |
+| `DiagramCamera.zoomAt_wf`, `DiagramCamera.zoomAt_fixes_anchor`, `DiagramCamera.fitToBounds_wf`, `DiagramCamera.worldToScreen_screenToWorld_bound` | `Emaki/DiagramCamera.lean` | Camera bounds, zoom anchor preservation, fit validity, and a bounded coordinate round trip. |
+| `DiagramPort.lerpSpan_bounds`, `DiagramPort.flipLocal_flipX_involutive`, `DiagramPort.flipLocal_flipY_involutive`, `DiagramPort.transformPort_cardinal_isometry`, `DiagramPort.transformPort_rot_trunc_bound` | `Emaki/DiagramPort.lean` | Span interpolation bounds and local flip involution before rotation; rotation is exact at cardinal angles and bounded under arbitrary-angle truncation. |
+| `DiagramReducer.applyOp_valid_touched_ports`, `DiagramReducer.applyBatch_atomic_on_error`, `DiagramReducer.applyBatch_one_undo_step`, `DiagramReducer.undo_preserves_wf`, `DiagramReducer.redo_preserves_wf`, `DiagramReducer.redo_undo_inverse`, `DiagramReducer.undo_redo_inverse` | `Emaki/DiagramReducer.lean` | Touched connector ports are validated on successful operations; batch error and history effects and undo/redo preservation and inverses are proved. General operation and batch well-formedness preservation remain in progress. |
 | `Doc.applyEdit_length`, `Doc.mapPos_le_newLen`, `Doc.mapPos_mono` | `Emaki/Doc.lean` | Applying a valid edit produces the exact expected document length; position mapping stays in bounds and is monotonic. |
 | `Doc.Selection.clamp_wf`, `Doc.Selection.range_wf`, `Doc.readonly_rejects_user_edit`, `Doc.Range.mapThrough_wf` | `Emaki/Doc.lean` | Clamped selections stay in bounds; read-only mode rejects user edits while allowing selections and programmatic edits; mapped composition ranges remain valid. |
 | `History.trim_le_budget`, `History.push_le_budget`, `History.undo_redo_roundtrip`, `History.reset_empty` | `Emaki/History.lean` | Bounded undo/redo trimming never exceeds the byte budget; undo/redo round-trips any entry within budget; reset clears both stacks. |
@@ -127,12 +131,13 @@ differential test is skipped when `proofs/.lake/build/bin/oracle` does not exist
 
 ### Diagram specifications (in progress)
 
-`Emaki/DiagramFormula.lean` proves integer square-root bounds, zero-radius
-`cat2`/`sat2` behavior, pin clamping, sine cardinal values and periodicity,
-and preservation of guide bindings when subsequent names differ.
-`Emaki/DiagramCamera.lean` proves zoom and fit well-formedness and zoom-anchor
-preservation. `Emaki/DiagramPort.lean` proves span endpoints, center preservation,
-full-turn periodicity and direction range. These modules compile and the formula,
-camera and port oracle families are available; the remaining required bounds,
-port theorems and reducer model are not yet proved or available. Oracle smoke
-probes are examples, not Rust differential testing.
+`Emaki/DiagramFormula.lean` proves integer square-root and sine bounds, zero-radius
+`cat2`/`sat2` behavior, pin clamping, sine cardinal values and periodicity, and
+guide dependency properties. `Emaki/DiagramCamera.lean` proves zoom and fit
+well-formedness, zoom-anchor preservation, and the bounded world/screen round trip.
+`Emaki/DiagramPort.lean` proves span bounds, local flip involution before rotation,
+exact cardinal rotation isometry, and per-axis truncation bounds for arbitrary
+rotation, along with center preservation, periodicity and direction range. These
+three modules and their oracle families are complete. The reducer model is in progress;
+general operation and batch well-formedness preservation and its oracle family remain
+outstanding. Oracle smoke probes are examples, not Rust differential testing.

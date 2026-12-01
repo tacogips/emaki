@@ -81,3 +81,5 @@ Implement the pure data schemas, external `.shapes.jsonl` shape-library loader/v
 
 ## Progress log
 `impl-plans/progress/diagram-04-shape-model-jsonl.md`
+
+Implementation-phase status: source and package-scoped acceptance checks completed; independent review and serial workspace verification remain downstream.

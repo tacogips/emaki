@@ -587,6 +587,106 @@ def runDiagramPort (line : String) : String :=
     " ".intercalate ([wx, wy, outDir].map toString)
   | _ => ""
 
+open DiagramReducer
+
+def readReducerPorts : Nat → List Int → Option (List PortSpec × List Int)
+  | 0, xs => some ([], xs)
+  | n + 1, id :: x :: y :: hasSpan :: x1 :: y1 :: x2 :: y2 :: xs => do
+    let (ports, rest) ← readReducerPorts n xs
+    let port : PortSpec := ⟨id.toNat, x, y, if hasSpan = 0 then none else some (x1, y1, x2, y2)⟩
+    some (port :: ports, rest)
+  | _, _ => none
+
+def readReducerShapes : Nat → List Int → Option (Catalog × List Int)
+  | 0, xs => some ([], xs)
+  | n + 1, id :: count :: xs => do
+    if count < 0 then none else
+      let (ports, xs) ← readReducerPorts count.toNat xs
+      let (shapes, xs) ← readReducerShapes n xs
+      some (⟨id.toNat, ports⟩ :: shapes, xs)
+  | _, _ => none
+
+def reducerEndpoint (kind a b hasPos pos : Int) : Endpoint :=
+  if kind = 0 then .free a b else .attached a.toNat b.toNat (if hasPos = 0 then none else some pos.toNat)
+
+def readReducerOp : List Int → Option (DiagramReducer.Op × List Int)
+  | tag :: id :: shape :: x :: y :: w :: h :: rot :: fx :: fy :: rest =>
+    if tag = 0 ∨ tag = 1 then
+      let e : Element := ⟨id.toNat, shape.toNat, x, y, w, h, rot, fx != 0, fy != 0⟩
+      some (if tag = 0 then .addElement e else .updateElement e, rest)
+    else readReducerOpShort (tag :: id :: shape :: x :: y :: w :: h :: rot :: fx :: fy :: rest)
+  | xs => readReducerOpShort xs
+where
+  readReducerOpShort : List Int → Option (DiagramReducer.Op × List Int)
+    | tag :: id :: fk :: fa :: fb :: fh :: fp :: tk :: ta :: tb :: th :: tp :: rest =>
+      if tag = 4 ∨ tag = 5 then
+        let c : Connector := ⟨id.toNat, reducerEndpoint fk fa fb fh fp, reducerEndpoint tk ta tb th tp⟩
+        some (if tag = 4 then .addConnector c else .updateConnector c, rest)
+      else readReducerOpTiny (tag :: id :: fk :: fa :: fb :: fh :: fp :: tk :: ta :: tb :: th :: tp :: rest)
+    | xs => readReducerOpTiny xs
+  readReducerOpTiny : List Int → Option (DiagramReducer.Op × List Int)
+    | 2 :: id :: x :: y :: rest => some (.moveElement id.toNat x y, rest)
+    | 3 :: id :: mode :: rest => some (.deleteElement id.toNat (if mode = 0 then .cascade else .detach), rest)
+    | 6 :: id :: rest => some (.deleteConnector id.toNat, rest)
+    | 7 :: id :: rest => some (.upsertStyle id.toNat, rest)
+    | 8 :: id :: rest => some (.deleteStyle id.toNat, rest)
+    | _ => none
+
+def readReducerOps : Nat → List Int → Option (List DiagramReducer.Op × List Int)
+  | 0, xs => some ([], xs)
+  | n + 1, xs => do
+    let (op, xs) ← readReducerOp xs
+    let (ops, xs) ← readReducerOps n xs
+    some (op :: ops, xs)
+
+def dumpReducerEndpoint : Endpoint → List Int
+  | .free x y => [0, x, y]
+  | .attached id port _ => [1, id, port]
+
+def dumpReducer (ok : Bool) (doc : DocState) : String :=
+  let s := doc.current
+  let els := s.elements.flatMap fun e => [Int.ofNat e.id, Int.ofNat e.shapeId, e.x, e.y]
+  let conns := s.connectors.flatMap fun c => [Int.ofNat c.id] ++ dumpReducerEndpoint c.fromEp ++ dumpReducerEndpoint c.toEp
+  " ".intercalate (([if ok then 1 else 0, Int.ofNat s.elements.length] ++ els ++
+    [Int.ofNat s.connectors.length] ++ conns ++ [Int.ofNat doc.undo.length, Int.ofNat doc.redo.length]).map toString)
+
+def runReducerSteps : Nat → List Int → Catalog → DocState → List String → Option String
+  | 0, [], _, _, out => some (" ; ".intercalate out.reverse)
+  | n + 1, 8 :: count :: xs, cat, doc, out => do
+    if count < 0 then none else
+      let (ops, xs) ← readReducerOps count.toNat xs
+      let (ok, next) := match DiagramReducer.applyBatch cat doc ops with
+        | .ok d => (true, d)
+        | .error _ => (false, doc)
+      runReducerSteps n xs cat next (dumpReducer ok next :: out)
+  | n + 1, 9 :: xs, cat, doc, out =>
+    let next := DiagramReducer.undo doc
+    runReducerSteps n xs cat next (dumpReducer true next :: out)
+  | n + 1, 10 :: xs, cat, doc, out =>
+    let next := DiagramReducer.redo doc
+    runReducerSteps n xs cat next (dumpReducer true next :: out)
+  | n + 1, 11 :: count :: xs, _, doc, out => do
+    if count < 0 then none else
+      let (cat, xs) ← readReducerShapes count.toNat xs
+      runReducerSteps n xs cat doc (dumpReducer true doc :: out)
+  | _, _, _, _, _ => none
+
+/-- Signed integers: `nShapes [shapeId nPorts [portId px py hasSpan x1 y1 x2 y2]*]* nSteps [step]*`.
+Step 8 is `8 k [subOp]*`, 9 undo, 10 redo, and 11 replaces the catalog with
+`11 nShapes [shapeId nPorts [portId px py hasSpan x1 y1 x2 y2]*]*`.
+SubOp 0/1: `tag id shape x y w h rot flipX flipY`; 2: `2 id x y`;
+3: `3 id mode` (0 cascade, 1 detach); 4/5: `tag id endpoint endpoint`;
+6/7/8: `tag id` (delete connector, upsert style, delete style). Each endpoint
+is `kind a b hasPos pos`, with kind 0 free (a,b), 1 attached (element,port).
+Each step outputs `ok nEl [id shape x y]* nConn [id fKind fA fB tKind tA tB]* undoLen redoLen`, joined by ` ; `. -/
+def runDiagramReducer (line : String) : String := Id.run do
+  let some (count :: xs) := (line.splitOn " ").mapM String.toInt? | return ""
+  if count < 0 then return ""
+  let some (cat, steps :: xs) := readReducerShapes count.toNat xs | return ""
+  if steps < 0 then return ""
+  let doc : DocState := ⟨⟨[], [], []⟩, [], []⟩
+  return (runReducerSteps steps.toNat xs cat doc []).getD ""
+
 /-- Unlike the legacy families, these grammars emit a result even for a blank line. -/
 partial def runProjectionLines (f : String → String) (stdin stdout : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
@@ -612,6 +712,7 @@ def main (args : List String) : IO UInt32 := do
   | ["diagram_camera"] => runProjectionLines runDiagramCamera (← IO.getStdin) (← IO.getStdout); return 0
   | ["diagram_port"] => runProjectionLines runDiagramPort (← IO.getStdin) (← IO.getStdout); return 0
   | ["diagram_formula"] => runProjectionLines runDiagramFormula (← IO.getStdin) (← IO.getStdout); return 0
+  | ["diagram_reducer"] => runProjectionLines runDiagramReducer (← IO.getStdin) (← IO.getStdout); return 0
   | ["lasso"] => runLines runLasso (← IO.getStdin) (← IO.getStdout); return 0
   | ["canvas"] => runLines runCanvas (← IO.getStdin) (← IO.getStdout); return 0
   | ["doc"] => runLines runDoc (← IO.getStdin) (← IO.getStdout); return 0
@@ -620,4 +721,4 @@ def main (args : List String) : IO UInt32 := do
   | ["vim"] => runLines runVim (← IO.getStdin) (← IO.getStdout); return 0
   | ["format"] => runLines runFormat (← IO.getStdin) (← IO.getStdout); return 0
   | ["pad"] => runLines (fun line => toString (Gpu.padToBlock line.toNat!)) (← IO.getStdin) (← IO.getStdout); return 0
-  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire | oracle format | oracle vim | oracle diff | oracle rich | oracle doc | oracle canvas | oracle history | oracle heightmap | oracle decor | oracle hop | oracle stream | oracle lasso | oracle pageview | oracle strip"; return 1
+  | _ => IO.eprintln "usage: oracle gen <dir> | oracle run | oracle atlas | oracle segments | oracle pad | oracle shade | oracle wire | oracle format | oracle vim | oracle diff | oracle rich | oracle doc | oracle canvas | oracle history | oracle heightmap | oracle decor | oracle hop | oracle stream | oracle lasso | oracle pageview | oracle strip | oracle diagram_formula | oracle diagram_camera | oracle diagram_port | oracle diagram_reducer"; return 1

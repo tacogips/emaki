@@ -43,3 +43,11 @@ Outstanding: formula sine bounds, camera round-trip bound, remaining port proofs
 ## Continuation 6
 
 Implemented `diagram_formula` with documented operation and argument tags. Zero-radius `cat2 7 0 0` and `sat2 7 0 0` produced `7` and `0` (formula-smoke-continuation-06.log, exit 0). Existing pageview and strip commands exited 0 with nonempty expected output (pageview-smoke-continuation-06.log, strip-smoke-continuation-06.log). Updated `proofs/README.md` with the partial proof boundary. `MISE_AUTO_INSTALL=0 mise run formal:verify` passed with the three existing diagram modules (formal-verify-continuation-06.log); the reducer remains missing. The formula sine bound, camera round-trip bound, remaining port proofs, reducer and its proofs and oracle, reducer import, and required full acceptance checks remain outstanding. Finding IR-W1-cat2-zero-radius-contract remains open.
+
+## Step 6: formula, camera, and port completion
+
+The assigned three modules now prove sine bounds, camera round-trip error, span bounds, pre-rotation flip involution, identity and cardinal isometry, and per-axis arbitrary-rotation truncation bounds. `flipLocal` preserves the existing transform arithmetic. The README records the proof boundary and successor reducer ownership. `MISE_AUTO_INSTALL=0 mise run formal:verify` passed (`formal-step6-final-02.log`); the executable check passed (`oracle-executable-step6.log`); five oracle families and ten input records passed (`oracle-smoke-step6-final-02.log`), including zero-radius cat2 and sat2. Assigned modules contain no forbidden proof constructs (`proof-scan-step6.log`). Prior smoke attempts had incorrect test expectations/input and are retained in the evidence directory.
+
+The shared-tree `MISE_AUTO_INSTALL=0 mise run verify` failed at formatting of sibling-owned `crates/emaki-diagram-core/src/model.rs` (`workspace-verify-step6.log`); no tests ran. Rerun the workspace gate after that owner finishes formatting. Reducer implementation belongs to diagram-02b; independent reviews and workflow finalization remain downstream.
+
+A fresh shared-tree workspace rerun passed: `MISE_AUTO_INSTALL=0 mise run verify` exited 0 with 246 tests passed (`workspace-verify-step6-rerun.log`), superseding the transient sibling formatting failure. The final stable integration gate remains owned by the serial workflow.

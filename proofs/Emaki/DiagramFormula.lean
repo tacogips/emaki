@@ -66,6 +66,44 @@ theorem sinFixed_cardinals :
 theorem sinFixed_period (a : Int) : sinFixed (a + 21600000) = sinFixed a := by
   simp [sinFixed, FULL_CIRCLE]
 
+set_option maxRecDepth 4096 in
+theorem sinQuarter_le (d : Nat) : sinQuarter d ≤ 1000000 := by
+  have ht : ∀ i : Fin 91, sinQuarter i.val ≤ 1000000 := by decide
+  by_cases h : d < 91
+  · exact ht ⟨d, h⟩
+  · have hn : sinValues[d]? = none := Array.getElem?_eq_none (by simp [sinValues]; omega)
+    simp [sinQuarter, hn]
+
+theorem quarterInterpolated_le (p : Nat) : quarterInterpolated p ≤ 1000000 := by
+  have ha := sinQuarter_le (p / ANGLE_UNIT)
+  have hb := sinQuarter_le (p / ANGLE_UNIT + 1)
+  have hr : p % ANGLE_UNIT < 60000 := Nat.mod_lt _ (by decide)
+  have h1 := Nat.mul_le_mul_right (60000 - p % ANGLE_UNIT) ha
+  have h2 := Nat.mul_le_mul_right (p % ANGLE_UNIT) hb
+  unfold quarterInterpolated ANGLE_UNIT at *
+  apply Nat.div_le_of_le_mul
+  omega
+
+theorem sinFixed_bounds (a : Int) : -1000000 ≤ sinFixed a ∧ sinFixed a ≤ 1000000 := by
+  let p := (a % Int.ofNat FULL_CIRCLE).toNat
+  by_cases h1 : p ≤ 5400000
+  · have h := quarterInterpolated_le p
+    simp only [sinFixed, show (a % Int.ofNat FULL_CIRCLE).toNat = p by rfl, h1, ite_true]
+    omega
+  · by_cases h2 : p ≤ 10800000
+    · have h := quarterInterpolated_le (10800000 - p)
+      simp only [sinFixed, show (a % Int.ofNat FULL_CIRCLE).toNat = p by rfl, h1, h2, ite_false, ite_true]
+      omega
+    · by_cases h3 : p ≤ 16200000
+      · have h := quarterInterpolated_le (p - 10800000)
+        simp only [sinFixed, show (a % Int.ofNat FULL_CIRCLE).toNat = p by rfl, h1, h2, h3, ite_false, ite_true]
+        simp only [Int.ofNat_eq_natCast]
+        omega
+      · have h := quarterInterpolated_le (21600000 - p)
+        simp only [sinFixed, show (a % Int.ofNat FULL_CIRCLE).toNat = p by rfl, h1, h2, h3, ite_false]
+        simp only [Int.ofNat_eq_natCast]
+        omega
+
 /-- Interpolate the octant table using an exact rational ratio. -/
 def atanOctant (small large : Nat) : Nat :=
   if large = 0 then 0 else

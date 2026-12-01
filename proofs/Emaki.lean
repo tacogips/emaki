@@ -28,3 +28,4 @@ import Emaki.Shader
 import Emaki.DiagramFormula
 import Emaki.DiagramCamera
 import Emaki.DiagramPort
+import Emaki.DiagramReducer

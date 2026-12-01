@@ -71,3 +71,9 @@ Lean-first rule (AGENTS.md): finish the three math/geometry Lean 4 specification
 
 ## Progress log
 `impl-plans/progress/diagram-02-lean-diagram-specs.md`
+
+## Step 6 implementation status
+
+The assigned formula, camera and port theorems and README proof boundary are implemented. Formal verification, oracle executable check, and five-family smoke probes passed; see the progress log for evidence. The workspace-wide `mise run verify` encountered a sibling-owned `crates/emaki-diagram-core/src/model.rs` formatting failure and requires a serial rerun. Independent review and finalization remain downstream.
+
+The subsequent moving-tree workspace verification passed with 246 tests; the earlier formatting failure is superseded. Serial integration verification remains downstream.

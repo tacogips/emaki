@@ -69,4 +69,38 @@ theorem zoomAt_fixes_anchor (c : Camera) (s : Pt) (z : Nat) :
   simp [screenToWorld, zoomAt]
   omega
 
+theorem roundtrip_axis (s : Int) (z : Nat) (hz : 0 < z) :
+    (Int.tdiv (Int.tdiv (s * 10000) z * z) 10000 - s).natAbs ≤ (z + 9999) / 10000 := by
+  have hp : (0 : Int) < z := by omega
+  have hb : (z : Int) ≤ ((z + 9999) / 10000 : Nat) * 10000 := by omega
+  have poscase : ∀ s : Int, 0 ≤ s →
+      (Int.tdiv (Int.tdiv (s * 10000) z * z) 10000 - s).natAbs ≤ (z + 9999) / 10000 := by
+    intro s hs
+    have hq : 0 ≤ Int.tdiv (s * 10000) z := Int.tdiv_nonneg (by omega) (by omega)
+    have ht : 0 ≤ Int.tdiv (s * 10000) z * z := Int.mul_nonneg hq (by omega)
+    have h1 := Int.tmod_add_tdiv_mul (s * 10000) z
+    have h2 := Int.tmod_add_tdiv_mul (Int.tdiv (s * 10000) z * z) 10000
+    have r1 := Int.tmod_nonneg (z : Int) (show 0 ≤ s * 10000 by omega)
+    have r1b := Int.tmod_lt_of_pos (s * 10000) hp
+    have r2 := Int.tmod_nonneg 10000 ht
+    have r2b := Int.tmod_lt_of_pos (Int.tdiv (s * 10000) z * z) (by decide : (0 : Int) < 10000)
+    have hr : Int.tdiv (Int.tdiv (s * 10000) z * z) 10000 - s ≤ 0 := by omega
+    have habs := Int.ofNat_natAbs_of_nonpos hr
+    omega
+  by_cases hs : 0 ≤ s
+  · exact poscase s hs
+  · have h := poscase (-s) (by omega)
+    simp only [Int.neg_mul, Int.neg_tdiv] at h
+    have he : -((s * 10000).tdiv ↑z * ↑z).tdiv 10000 - -s =
+        -(((s * 10000).tdiv ↑z * ↑z).tdiv 10000 - s) := by omega
+    rw [he, Int.natAbs_neg] at h
+    exact h
+
+theorem worldToScreen_screenToWorld_bound (c : Camera) (s : Pt) (h : c.Wf) :
+    ((worldToScreen c (screenToWorld c s)).x - s.x).natAbs ≤ (c.zoom + 9999) / 10000 ∧
+    ((worldToScreen c (screenToWorld c s)).y - s.y).natAbs ≤ (c.zoom + 9999) / 10000 := by
+  have hz : 0 < c.zoom := by unfold Camera.Wf MIN_ZOOM at h; omega
+  constructor <;> simp only [worldToScreen, screenToWorld, ZOOM_SCALE] <;>
+    simpa using roundtrip_axis _ c.zoom hz
+
 end Emaki.DiagramCamera
