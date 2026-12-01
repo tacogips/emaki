@@ -13,27 +13,21 @@
   ],
   "acceptedPlanPaths": [
     "impl-plans/active/diagram-00-index.md",
-    "impl-plans/active/diagram-06-eval-hit-routing-svg.md",
     "impl-plans/active/diagram-07-reducer-oracle.md",
-    "impl-plans/active/diagram-08-bundled-flowchart-lib.md",
     "impl-plans/active/diagram-09-command-api.md",
     "impl-plans/active/diagram-10-gpui-render-watcher.md",
     "impl-plans/active/diagram-11-gpui-part-input.md",
     "impl-plans/active/diagram-12-demo-docs-integration.md"
   ],
   "evidenceRoot": "tmp/diagram-20261201",
-  "gitPolicy": "No push. Workers make no commits, branches, worktrees, or stashes (diagram-00-index.md protocol item 5). Continuation builds on main at 08a5173 (session-1005 checkpoint after Wave 1 accepted diagram-02b and diagram-03, above baseline a095a928; never check out stale bc7b2620). Evidence is data only (.log/.txt/.json) under tmp/diagram-20261201/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo. If mise reports rust@1.100.0 not installed, run mise install once and continue (do not treat it as a plan blocker).",
+  "gitPolicy": "No push. Workers make no commits, branches, worktrees, or stashes (diagram-00-index.md protocol item 5). Continuation builds on main at ad0f77f (session-1005 round-2 checkpoint after diagram-06 and diagram-08 were accepted, above baseline a095a928; never check out stale bc7b2620). Evidence is data only (.log/.txt/.json) under tmp/diagram-20261201/<planId>/<attempt>/ (gitignored tmp/). Only mise run / mise x -- commands; never bare cargo. If mise reports rust@1.100.0 not installed, run mise install once and continue (do not treat it as a plan blocker).",
   "waves": [
     [
-      "diagram-06-eval-hit-routing-svg"
-    ],
-    [
       "diagram-07-reducer-oracle",
-      "diagram-08-bundled-flowchart-lib"
+      "diagram-10-gpui-render-watcher"
     ],
     [
-      "diagram-09-command-api",
-      "diagram-10-gpui-render-watcher"
+      "diagram-09-command-api"
     ],
     [
       "diagram-11-gpui-part-input"
@@ -45,19 +39,16 @@
   "serialReconciliation": {
     "postWaveGates": {
       "1": [
-        "mise run verify"
-      ],
-      "2": [
         "mise run verify",
         "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle --no-capture"
+      ],
+      "2": [
+        "mise run verify"
       ],
       "3": [
         "mise run verify"
       ],
       "4": [
-        "mise run verify"
-      ],
-      "5": [
         "mise run verify"
       ]
     },
@@ -71,7 +62,7 @@
       "wc -l crates/emaki-diagram-core/src/*.rs crates/emaki-gpui/src/kit/diagram_canvas/*.rs crates/emaki-gpui/src/app.rs"
     ],
     "failureRouting": "A post-wave gate failure is routed to the plan that owns the failing file; cross-file needs recorded under '## Needs reconciliation' in per-plan progress logs are resolved serially before the next wave starts (diagram-00-index.md protocol items 2 and 7). The final gate requires a lean_oracle COMPARED line with mismatches=0 for diagram_formula, diagram_camera, diagram_port, diagram_reducer, and all existing families, with zero SKIPPED lines and every .rs file under 1000 lines.",
-    "placeholderHandoff": "Accepted dependencies diagram-01, diagram-02, diagram-02b, diagram-03, diagram-04, and diagram-05 are complete. Remaining Wave 1 runs diagram-06-eval-hit-routing-svg alone so it can add AdjustHandleDef::Polar { r, ang } to crates/emaki-diagram-core/src/shape.rs and finish eval/hit_test/routing/svg cleanly without concurrent emaki-diagram-core edits. Wave 2 runs diagram-07-reducer-oracle (reading diagram-02b's oracle under EMAKI_REQUIRE_ORACLE=1 without rebuilding proofs/) and diagram-08-bundled-flowchart-lib (using --no-deps Clippy). Wave 5 diagram-12 runs final formal:verify and workspace gates."
+    "placeholderHandoff": "Accepted dependencies diagram-01, diagram-02, diagram-02b, diagram-03, diagram-04, diagram-05, diagram-06, and diagram-08 are complete. Remaining Wave 1 runs diagram-07-reducer-oracle (completing apply_batch + tests/lean_oracle.rs against existing oracle binary and formatting its owned files) in parallel with diagram-10-gpui-render-watcher (applying the clarified FillRule::EvenOdd shape fill / FillRule::NonZero overlay contract and running scoped --no-deps gates only, without workspace mise run verify). Waves 2–4 run single-plan waves diagram-09 -> diagram-11 -> diagram-12 (final formal:verify and workspace gates)."
   },
   "reviewContext": {
     "issueReference": "diagram-shapes-session-1005 (HEAD baseline a095a928, session-1003 checkpoint 5c852d1 after toolchain fix 30a3366 and round-1 amendment 4b68751; design accepted comm-026507)",
@@ -137,6 +128,10 @@
       {
         "decision": "Amendment 2026-12-01 round 1: authorize crates/emaki-diagram-core/src/shape.rs in diagram-06-eval-hit-routing-svg to add r: CoordExpr and ang: CoordExpr to AdjustHandleDef::Polar (per design §6.5), order diagram-07 and diagram-08 after diagram-06 via dependsOn, and scope emaki-gpui per-plan Clippy gates (plans 08 and 10) with --no-deps.",
         "rationale": "Blocked plans: diagram-06-eval-hit-routing-svg, diagram-07-reducer-oracle, diagram-08-bundled-flowchart-lib. Resolves the missing AdjustHandleDef::Polar position expressions without redesign and prevents concurrent emaki-diagram-core edits from breaking emaki-gpui per-plan Clippy gates."
+      },
+      {
+        "decision": "Amendment 2026-12-01 round 2: clarify accepted fill-rule contract in diagram-10-gpui-render-watcher (FillRule::EvenOdd for filled EvaluatedPath shape fills matching §6.2 hit testing, FillRule::NonZero for arrowheads/overlays; no shape.rs/eval.rs schema change), prohibit workspace-wide mise run verify inside diagram-10, and resume diagram-07-reducer-oracle to complete apply_batch, unit tests, tests/lean_oracle.rs, and owned-file rustfmt.",
+        "rationale": "Blocked plans: diagram-07-reducer-oracle, diagram-10-gpui-render-watcher. Resolves the fill-rule ambiguity without touching accepted shape.rs/eval.rs and eliminates sibling fmt-check interference."
       }
     ],
     "intentionalTradeoffs": [
@@ -220,41 +215,21 @@
       "planPath": "impl-plans/active/diagram-05-spatial-index.md",
       "commit": "670a28f69c6f42206c58cf733128f0cd620c17e2",
       "provides": "crates/emaki-diagram-core/src/spatial.rs 256-unit uniform grid spatial index with exact deduplicated paint-order queries and finite-rect guards"
-    }
-  ],
-  "plans": [
+    },
     {
       "planId": "diagram-06-eval-hit-routing-svg",
       "planPath": "impl-plans/active/diagram-06-eval-hit-routing-svg.md",
-      "dependsOn": [
-        "diagram-03-core-math-ports",
-        "diagram-04-shape-model-jsonl",
-        "diagram-05-spatial-index"
-      ],
-      "writePaths": [
-        "crates/emaki-diagram-core/src/shape.rs",
-        "crates/emaki-diagram-core/src/eval.rs",
-        "crates/emaki-diagram-core/src/hit_test.rs",
-        "crates/emaki-diagram-core/src/routing.rs",
-        "crates/emaki-diagram-core/src/svg.rs",
-        "impl-plans/progress/diagram-06-eval-hit-routing-svg.md",
-        "tmp/diagram-20261201/diagram-06-eval-hit-routing-svg"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [],
-      "acceptanceCriteria": [
-        "mise run check-pkg emaki-diagram-core exits 0.",
-        "AdjustHandleDef::Polar in crates/emaki-diagram-core/src/shape.rs declares r: CoordExpr and ang: CoordExpr with guide-ref validation and serde unit tests, and eval.rs implements forward + inverse polar adjust handles.",
-        "mise x -- cargo nextest run -p emaki-diagram-core -E 'test(shape) | test(eval) | test(hit_test) | test(routing) | test(svg)' exits 0.",
-        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings exits 0.",
-        "All 5 owned source files are under 1000 lines."
-      ],
-      "verification": [
-        "mise run check-pkg emaki-diagram-core",
-        "mise x -- cargo nextest run -p emaki-diagram-core -E 'test(shape) | test(eval) | test(hit_test) | test(routing) | test(svg)'",
-        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings"
-      ]
+      "commit": "ad0f77f285a1a1dff8fda3f8e968e4fa1e613df8",
+      "provides": "AdjustHandleDef::Polar { r, ang } in shape.rs plus crates/emaki-diagram-core/src/{eval,hit_test,routing,svg}.rs geometry evaluation, polar+XY inverse handles, real-outline hit testing, connector routing+arrowheads, and SVG export"
     },
+    {
+      "planId": "diagram-08-bundled-flowchart-lib",
+      "planPath": "impl-plans/active/diagram-08-bundled-flowchart-lib.md",
+      "commit": "ad0f77f285a1a1dff8fda3f8e968e4fa1e613df8",
+      "provides": "Bundled MIT-licensed 11-shape crates/emaki-gpui/assets/shapes/flowchart.shapes.jsonl and headless crates/emaki-gpui/tests/flowchart_library.rs suite"
+    }
+  ],
+  "plans": [
     {
       "planId": "diagram-07-reducer-oracle",
       "planPath": "impl-plans/active/diagram-07-reducer-oracle.md",
@@ -276,40 +251,14 @@
         "mise run check-pkg emaki-diagram-core exits 0.",
         "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle --no-capture exits 0 and prints COMPARED family=diagram_reducer with mismatches=0.",
         "mise x -- cargo nextest run -p emaki-diagram-core reducer passes all unit tests (op_index strictly 0-based).",
-        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings exits 0."
+        "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings exits 0.",
+        "Owned Rust files reducer.rs and tests/lean_oracle.rs are formatted with rustfmt --edition 2024."
       ],
       "verification": [
         "mise run check-pkg emaki-diagram-core",
         "EMAKI_REQUIRE_ORACLE=1 mise x -- cargo nextest run -p emaki-diagram-core --test lean_oracle --no-capture",
         "mise x -- cargo nextest run -p emaki-diagram-core reducer",
         "mise x -- cargo clippy -p emaki-diagram-core --all-targets -- -D warnings"
-      ]
-    },
-    {
-      "planId": "diagram-08-bundled-flowchart-lib",
-      "planPath": "impl-plans/active/diagram-08-bundled-flowchart-lib.md",
-      "dependsOn": [
-        "diagram-01-workspace-scaffold",
-        "diagram-03-core-math-ports",
-        "diagram-04-shape-model-jsonl",
-        "diagram-06-eval-hit-routing-svg"
-      ],
-      "writePaths": [
-        "crates/emaki-gpui/assets/shapes/flowchart.shapes.jsonl",
-        "crates/emaki-gpui/tests/flowchart_library.rs",
-        "impl-plans/progress/diagram-08-bundled-flowchart-lib.md",
-        "tmp/diagram-20261201/diagram-08-bundled-flowchart-lib"
-      ],
-      "sharedPaths": [],
-      "artifactRoots": [],
-      "acceptanceCriteria": [
-        "mise x -- cargo nextest run -p emaki-gpui --test flowchart_library exits 0 (no display required).",
-        "All 11 required shape IDs load without error and evaluate cleanly at defaultSize and resized dimensions.",
-        "mise x -- cargo clippy -p emaki-gpui --test flowchart_library --no-deps -- -D warnings exits 0."
-      ],
-      "verification": [
-        "mise x -- cargo nextest run -p emaki-gpui --test flowchart_library",
-        "mise x -- cargo clippy -p emaki-gpui --test flowchart_library --no-deps -- -D warnings"
       ]
     },
     {
@@ -357,10 +306,11 @@
       "sharedPaths": [],
       "artifactRoots": [],
       "acceptanceCriteria": [
+        "render.rs uses FillRule::EvenOdd for filled EvaluatedPath shape fills (matching §6.2 hit testing) and FillRule::NonZero for arrowheads/overlays, with headless unit test coverage and no edits to shape.rs or eval.rs.",
         "mise run check-gpui exits 0.",
         "mise x -- cargo nextest run -p emaki-gpui diagram_canvas exits 0 (headless, no display required).",
         "mise x -- cargo clippy -p emaki-gpui --all-targets --no-deps -- -D warnings exits 0.",
-        "Both render.rs and watcher.rs are under 1000 lines."
+        "Both render.rs and watcher.rs are formatted with rustfmt --edition 2024 and under 1000 lines (do not run workspace-wide mise run verify inside this parallel plan)."
       ],
       "verification": [
         "mise run check-gpui",

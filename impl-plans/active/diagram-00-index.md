@@ -13,18 +13,18 @@
 - `diagram-04-shape-model-jsonl` (session-1003 Wave 1: `crates/emaki-diagram-core/src/{shape,model,jsonl}.rs` + unit tests)
 - `diagram-02b-lean-reducer` (session-1005 Wave 1: `DiagramReducer.lean` all 9 theorems proved + step-11 `replaceCatalog` oracle handler + `formal:verify`)
 - `diagram-03-core-math-ports` (session-1005 Wave 1: `crates/emaki-diagram-core/src/{formula,camera,port}.rs` + 3-family `lean_oracle_math` parity)
+- `diagram-06-eval-hit-routing-svg` (session-1005 round-1 Wave 1: `shape.rs` `AdjustHandleDef::Polar { r, ang }` + `eval.rs`, `hit_test.rs`, `routing.rs`, `svg.rs` + tests)
+- `diagram-08-bundled-flowchart-lib` (session-1005 round-1 Wave 2: bundled 11-shape MIT `flowchart.shapes.jsonl` + headless `flowchart_library` tests)
 
-## Waves (DAG — remaining pending plans after session-1005 round-1 amendment)
+## Waves (DAG — remaining pending plans after session-1005 round-2 amendment)
 
 | Wave | Plan | dependsOn |
 | --- | --- | --- |
-| 1 | `diagram-06-eval-hit-routing-svg` | 03 (accepted), 04 (accepted), 05 (accepted) |
-| 2 | `diagram-07-reducer-oracle` | 02b (accepted), 03 (accepted), 04 (accepted), 06 |
-| 2 | `diagram-08-bundled-flowchart-lib` | 01 (accepted), 03 (accepted), 04 (accepted), 06 |
-| 3 | `diagram-09-command-api` | 05 (accepted), 06, 07 |
-| 3 | `diagram-10-gpui-render-watcher` | 01 (accepted), 06, 08 |
-| 4 | `diagram-11-gpui-part-input` | 09, 10 |
-| 5 | `diagram-12-demo-docs-integration` | 11 |
+| 1 | `diagram-07-reducer-oracle` | 02b (accepted), 03 (accepted), 04 (accepted), 06 (accepted) |
+| 1 | `diagram-10-gpui-render-watcher` | 01 (accepted), 06 (accepted), 08 (accepted) |
+| 2 | `diagram-09-command-api` | 05 (accepted), 06 (accepted), 07 |
+| 3 | `diagram-11-gpui-part-input` | 09, 10 |
+| 4 | `diagram-12-demo-docs-integration` | 11 |
 
 After each wave, serial reconciliation runs `mise run verify` on the combined tree before the next wave starts.
 
@@ -42,5 +42,5 @@ After each wave, serial reconciliation runs `mise run verify` on the combined tr
 5. **Commands**: only `mise run …` / `mise x -- …` tasks (AGENTS.md). Never bare `cargo`. No git commits, branches, worktrees, or pushes. If `mise` reports `Tool not installed: core:rust@1.100.0`, run `mise install` once and continue (do not treat it as a plan blocker).
 6. **Lints & size**: `clippy::all = deny`, `unsafe_code = deny`. Any narrowly scoped `#[allow(...)]` needs a one-line reason. Every `*.rs` file stays strictly under 1000 lines.
 7. **Scoped verification**: run only your plan's scoped `mise run check-pkg ...` / `mise run check-gpui` / filtered nextest commands. Workspace-wide `mise run verify`, `mise run fmt`, and `mise run build` belong to reconciliation and plan 12. Format only owned Rust files with `mise x -- rustfmt --edition 2024 <your files>`.
-8. **Lean builds are serialized**: `diagram-02-lean-diagram-specs` and `diagram-02b-lean-reducer` are accepted; among remaining plans only `diagram-12-demo-docs-integration` (Wave 5) runs `mise run formal:verify` and declares `proofs/.lake/build` as an artifact root. `diagram-07` (Wave 2) reads `proofs/.lake/build/bin/oracle` with `EMAKI_REQUIRE_ORACLE=1` without rebuilding `proofs/`.
+8. **Lean builds are serialized**: `diagram-02-lean-diagram-specs` and `diagram-02b-lean-reducer` are accepted; among remaining plans only `diagram-12-demo-docs-integration` (Wave 4) runs `mise run formal:verify` and declares `proofs/.lake/build` as an artifact root. `diagram-07` (Wave 1) reads `proofs/.lake/build/bin/oracle` with `EMAKI_REQUIRE_ORACLE=1` without rebuilding `proofs/`.
 9. **Branch note**: continuation builds on `main` at `5c852d1` (after `30a3366` and `4b68751`, above `a095a928`; never check out stale `bc7b2620`). No git operations by workers.

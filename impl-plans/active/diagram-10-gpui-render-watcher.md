@@ -71,3 +71,13 @@ Implement the GPUI diagram canvas renderer (`crates/emaki-gpui/src/kit/diagram_c
 ## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 1)
 
 - **Scoped Clippy verification**: use `--no-deps` (`mise x -- cargo clippy -p emaki-gpui --all-targets --no-deps -- -D warnings`) so parallel Wave 3 edits in `diagram-09-command-api` (`crates/emaki-diagram-core/src/command.rs`) cannot trigger cross-crate Clippy failures during per-plan verification; full workspace Clippy (`mise run verify`) runs serially after Wave 3.
+
+## Implementation status
+
+Scoped checks pass on the moving shared tree. Acceptance remains open: selectable even-odd fill requires a model/evaluator seam outside this plan's write paths, and workspace verification is blocked by formatting in the sibling-owned reducer. See the progress log for evidence.
+
+## Amendment 2026-12-01 (blocked-wave-scope-or-contract, round 2)
+
+- **Blocker 1 resolved (`fill-rule` contract)**: `PathDef` (`crates/emaki-diagram-core/src/shape.rs`) and `EvaluatedPath` (`crates/emaki-diagram-core/src/eval.rs`) intentionally carry `fill: PathFillMode` only — no per-path `fillRule` field is specified in `design-docs/specs/design-diagram-shapes.md` §4, and **no edits to `shape.rs` or `eval.rs` are required or authorized**.
+  - **Accepted fill-rule contract for `crates/emaki-gpui/src/kit/diagram_canvas/render.rs`**: use `gpui::FillRule::EvenOdd` for filled diagram shape paths (`EvaluatedPath` where `fill != PathFillMode::None`, matching `hit_test.rs` / design §6.2 even-odd contour semantics) and `gpui::FillRule::NonZero` for arrowheads and UI handle overlays. Add a focused headless unit test in `render.rs` verifying the shape fill rule helper returns `FillRule::EvenOdd` and the overlay/arrowhead fill rule helper returns `FillRule::NonZero`.
+- **Blocker 2 resolved (sibling `reducer.rs` formatting in `mise run verify`)**: per `impl-plans/active/diagram-00-index.md` protocol item 7, do **NOT** run workspace-wide `mise run verify` or `mise run fmt-check` inside this plan while a sibling plan runs in parallel. Format ONLY owned files (`mise x -- rustfmt --edition 2024 crates/emaki-gpui/src/kit/diagram_canvas/render.rs crates/emaki-gpui/src/kit/diagram_canvas/watcher.rs`) and run ONLY this plan's scoped verification commands (`mise run check-gpui`, `mise x -- cargo nextest run -p emaki-gpui diagram_canvas`, `mise x -- cargo clippy -p emaki-gpui --all-targets --no-deps -- -D warnings`, `wc -l crates/emaki-gpui/src/kit/diagram_canvas/{render,watcher}.rs`). Full workspace `mise run verify` runs serially during post-wave reconciliation.
