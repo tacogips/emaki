@@ -157,7 +157,7 @@ run = "cargo build --workspace --release"
 
 [tasks.run]
 description = "Run the GPUI editor binary"
-run = "cargo run -p emaki-gpui"
+run = "cargo run -p emaki-gpui --"
 
 [tasks.timings]
 description = "Build with Cargo HTML timing report to diagnose rebuild bottlenecks"

@@ -8,6 +8,7 @@ repository.workspace = true
 description = "GPUI Kit native editor, rich media/canvas, and terminal frontend for emaki."
 
 [dependencies]
+clap.workspace = true
 image.workspace = true
 emaki-core.workspace = true
 emaki-diagram-core.workspace = true
@@ -19,9 +20,11 @@ gpui.workspace = true
 gpui_platform.workspace = true
 
 # Compile Metal shaders at runtime: no Xcode Metal Toolchain needed and no
-# build-script shader compile on every clean/worktree build.
+# build-script shader compile on every clean/worktree build. `font-kit` selects
+# the CoreText text system; without it gpui_macos uses NoopTextSystem and no
+# text is rendered at all.
 [target.'cfg(target_os = "macos")'.dependencies]
-gpui_platform = { workspace = true, features = ["runtime_shaders"] }
+gpui_platform = { workspace = true, features = ["runtime_shaders", "font-kit"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui = { workspace = true, features = ["wayland", "x11", "font-kit"] }

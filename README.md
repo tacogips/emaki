@@ -584,6 +584,7 @@ Run every Rust command through mise (see `AGENTS.md`):
 
 ```sh
 mise run run            # demo: a carousel strip with a code editor, document view, rich editor with lasso, PDF reader and catalog, canvas, diagram, stream composer
+mise run run --focus Diagram     # start on a pane by title; also [FILE], --video PATH, --images DIR (see --help)
 mise run verify         # fmt-check, workspace clippy -D warnings, all nextest tests
 mise run formal:verify  # Lean proofs (V1)
 EMAKI_REQUIRE_ORACLE=1 mise run test-verbose  # Lean differential oracle, 18 families including diagram, strip and pageview (V3)

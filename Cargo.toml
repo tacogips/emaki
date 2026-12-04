@@ -38,6 +38,14 @@ image = { version = "=0.25.10", default-features = false, features = [
   "jpeg",
   "webp",
 ] }
+# Demo CLI parsing. Defaults off: no ANSI colour or did-you-mean suggestions.
+clap = { version = "=4.6.10", default-features = false, features = [
+  "std",
+  "derive",
+  "help",
+  "usage",
+  "error-context",
+] }
 hayro = "=0.9.0"
 hayro-interpret = "=0.9.0"
 serde = { version = "=1.0.229", features = ["derive"] }

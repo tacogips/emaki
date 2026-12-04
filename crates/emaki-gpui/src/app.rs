@@ -170,6 +170,7 @@ impl EmakiWorkspace {
         language: LanguageId,
         video: Option<String>,
         images: Option<PathBuf>,
+        focus: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -476,7 +477,17 @@ impl EmakiWorkspace {
                 window,
                 cx,
             );
-            s.dispatch(StripCommand::FocusColumn(0), window, cx);
+            let column = focus
+                .as_deref()
+                .and_then(|title| {
+                    let found = s.column_of_title(title);
+                    if found.is_none() {
+                        eprintln!("--focus: no pane titled {title:?}");
+                    }
+                    found
+                })
+                .unwrap_or(0);
+            s.dispatch(StripCommand::FocusColumn(column), window, cx);
         });
         Self {
             strip,

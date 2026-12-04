@@ -156,6 +156,16 @@ impl CarouselStripView {
     pub fn state(&self) -> &StripState {
         &self.state
     }
+    /// Index of the first column holding a pane titled `title` (ASCII case-insensitive).
+    pub fn column_of_title(&self, title: &str) -> Option<usize> {
+        self.state.columns.iter().position(|col| {
+            col.panes.iter().any(|id| {
+                self.panes
+                    .get(id)
+                    .is_some_and(|e| e.title.eq_ignore_ascii_case(title))
+            })
+        })
+    }
     pub fn add_pane(
         &mut self,
         entry: StripPaneEntry,

@@ -2,23 +2,34 @@
 mod app;
 
 use app::{EmakiWorkspace, language_for_path};
+use clap::Parser;
 use gpui::{AppContext, Application, Bounds, WindowBounds, WindowOptions, px, size};
 use std::path::PathBuf;
 
+/// emaki GPUI kit demo: a carousel strip of editor, document, PDF, canvas and diagram panes.
+#[derive(Parser, Debug)]
+#[command(name = "emaki-gpui", version)]
+struct Cli {
+    /// Source file to open in the code editor pane.
+    file: Option<PathBuf>,
+    /// Video file for the document's media block (played through the `ffmpeg` binary).
+    #[arg(long, value_name = "PATH")]
+    video: Option<String>,
+    /// Directory of scanned page images (png/jpg/webp, optional `<stem>.ocr.json`) shown in a Scans pane.
+    #[arg(long, value_name = "DIR")]
+    images: Option<PathBuf>,
+    /// Title of the pane to focus at startup, for example `Diagram` (ASCII case-insensitive).
+    #[arg(long, value_name = "TITLE")]
+    focus: Option<String>,
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
-    let mut file = None;
-    let mut video = None;
-    let mut images = None;
-    while let Some(arg) = args.next() {
-        if arg == "--video" {
-            video = args.next();
-        } else if arg == "--images" {
-            images = args.next().map(PathBuf::from);
-        } else {
-            file = Some(PathBuf::from(arg));
-        }
-    }
+    let Cli {
+        file,
+        video,
+        images,
+        focus,
+    } = Cli::parse();
     let text = file
         .as_ref()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -39,6 +50,7 @@ fn main() {
                         language,
                         video.clone(),
                         images.clone(),
+                        focus.clone(),
                         window,
                         cx,
                     )
