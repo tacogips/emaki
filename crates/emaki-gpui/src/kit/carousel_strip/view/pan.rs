@@ -84,7 +84,10 @@ impl CarouselStripView {
                     self.apply_command(StripCommand::FocusColumn(i), window, cx);
                 }
             }
-            PanOutcome::StartGlide => window.request_animation_frame(),
+            // Event handlers must not call `window.request_animation_frame()` (it is
+            // only valid during layout/prepaint/paint and panics here); `cx.notify()`
+            // below re-renders, and render keeps requesting frames while gliding.
+            PanOutcome::StartGlide => {}
             _ => {}
         }
         cx.notify();
