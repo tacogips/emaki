@@ -196,7 +196,7 @@ description = "Run RustSec security audit on Cargo.lock"
 run = "cargo audit"
 
 [tasks.worktree-clean]
-description = "Remove a merged worktree with its target/ and its ~/builds Cargo build-dir"
+description = "Remove a merged worktree with its target/ and its external Cargo build-dir"
 usage = 'arg "<path>" help="Worktree path"'
 run = '(cd "$usage_path" && cargo clean); rm -rf "$usage_path/target" && git worktree remove "$usage_path" && rm -rf "$usage_path"'
 
