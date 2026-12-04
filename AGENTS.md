@@ -39,7 +39,8 @@ Rules:
 7. Keep every `*.rs` file under 1000 lines; split by feature module when it grows past that.
 8. macOS builds use `gpui-pre-platform` with `runtime_shaders` (no Xcode Metal Toolchain required).
 9. Diagnose slow builds with `mise run timings` and `mise run sccache-stats`; optional nightly accelerators: `mise run nightly-setup`, `check-nightly`, `build-cranelift`, `test-cranelift`.
-10. Worktrees share caches automatically. After merging a worktree branch, run `mise run worktree-clean <path>`.
+10. Never redirect build output (`CARGO_TARGET_DIR`, `--target-dir`, `/tmp/...-target`). `~/.cargo/config.toml` sets `build.build-dir` to `~/builds/rust-targets/{workspace-path-hash}`, so each worktree already gets its own build directory; use a separate worktree when parallel work needs isolation.
+11. Worktrees share caches automatically. After merging a worktree branch, run `mise run worktree-clean <path>`.
 
 Coding standards: `.claude/skills/rust-coding-standards/SKILL.md` (Codex: `.codex/skills/rust-coding-standards/SKILL.md`).
 
