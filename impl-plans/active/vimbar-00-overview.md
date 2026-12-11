@@ -36,6 +36,11 @@ Every file has exactly one owner. Wave 2 depends on wave 1 only because the live
    - Serial post-wave gate, run by reconciliation: `mise run verify` after each wave.
 9. **Line cap and lints.** Every `*.rs` file stays under 1000 lines. `clippy::all` and `unsafe_code` are deny. No blanket `allow`. No new `.unwrap()`/`.expect()` in production code.
 10. **Lean.** No plan changes `proofs/`. C1 changes only a transition that `proofs/Emaki/Vim.lean` does not model. If a worker finds that it does touch a modelled transition, the worker stops and logs a blocker; it does not edit Lean.
+11. **Mode authority (amendment 2026-12-11, round 1).**
+    - The Step 6 "full issue-resolution mode" prerequisite is met when `runtimeVariables.workflowMode` and the manifest `workflowMode` are `issue-resolution` and `planning_only` is not `true`.
+    - `workflowInput.executionMode` (`feature-development`) classifies the change. It is not a workflow mode and never blocks implementation.
+    - Log all three values at the start of the progress log.
+    - This applies to every sub-plan, including the pending plans 04 and 05.
 
 ## Serial reconciliation / final gate (reconcile and integration review, not workers)
 - After each wave: `mise run verify`.

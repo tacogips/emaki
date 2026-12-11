@@ -34,3 +34,12 @@ Downstream path consumers such as `bukko`, which shares `noko`, need this worksp
 
 ## Done criteria
 - The pins and lock entries match. `--locked` check passes. Only `Cargo.toml` and `Cargo.lock` changed. The progress log has hashes and command/exit/log entries.
+
+## Amendment 2026-12-11 (blocked-wave-scope-or-contract, round 1)
+- **Blocker.** In wave 1 the worker stopped before editing anything. It read `runtimeVariables.workflowInput.executionMode = "feature-development"` as conflicting with Step 6's "full issue-resolution mode" prerequisite. No file was changed (`changedFiles: []`, checkpoint `a75af3f`).
+- **Decision: additive mode-authority readback rule** (`vimbar-00-overview.md` protocol item 11). There is no redesign and no change to scope, ownership or verification.
+  - **The Step 6 mode prerequisite is decided only by the workflow mode.** Read `runtimeVariables.workflowMode` and the manifest `workflowMode` (`impl-plans/active/vimbar-20261211-dispatch.json`). Both are `"issue-resolution"`. Also read `planning_only`, which is `false` in the Step 5 output that accepted these plans.
+  - **`workflowInput.executionMode = "feature-development"` is not a workflow mode.** It classifies the change being resolved and does not restrict implementation. The same input's `requestedBehavior` §4 explicitly asks for the `Cargo.toml` serde/serde_json pin change.
+  - The resume criterion is therefore already met. Implement this plan as written above. The Step 6 mode restriction does not need amending.
+- **When to stop instead.** Stop only if a *different* field explicitly forbids implementation: `workflowMode` is not `issue-resolution`, `planning_only` is `true`, or an explicit design-only/review-only flag is set. Record that field's name and value as the blocker evidence.
+- **Progress log.** Before the intent snapshot, log the three values: `workflowMode`, `planning_only` and `workflowInput.executionMode`.
