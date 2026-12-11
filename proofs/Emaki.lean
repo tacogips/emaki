@@ -29,3 +29,4 @@ import Emaki.DiagramFormula
 import Emaki.DiagramCamera
 import Emaki.DiagramPort
 import Emaki.DiagramReducer
+import Emaki.Charts

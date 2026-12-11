@@ -1,6 +1,7 @@
 //! Zero-dependency core engine for emaki, ported from the Lean 4 specifications in `proofs/Emaki/`.
 
 pub mod canvas;
+pub mod charts;
 pub mod decor;
 pub mod diff;
 pub mod doc;
