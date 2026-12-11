@@ -46,10 +46,15 @@ pub struct ChartBucket {
 /// Events emitted by [`StackedBarChart`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackedBarEvent {
-    LegendToggled { series_index: usize, visible: bool },
+    LegendToggled {
+        series_index: usize,
+        visible: bool,
+    },
     HoverChanged(Option<usize>),
     /// Emitted when right-click dragging past the left (`-1`) or right (`+1`) scroll edge.
-    EdgePan { direction: i8 },
+    EdgePan {
+        direction: i8,
+    },
 }
 
 /// Layout and display configuration for [`StackedBarChart`].
@@ -350,7 +355,8 @@ impl StackedBarChart {
     }
 
     fn compute_local_layout(&self, width: f32, height: f32) -> StackedBarLayout {
-        let content_w = compute_content_width(self.buckets.len(), width, self.config.min_slot_width);
+        let content_w =
+            compute_content_width(self.buckets.len(), width, self.config.min_slot_width);
         let max_scroll = (content_w - width).max(0.0);
         let scroll_x = self.pan.resolved_scroll_readonly(max_scroll);
 
@@ -575,7 +581,15 @@ impl Render for StackedBarChart {
         }
         if let Some(model) = tooltip_model {
             let origin = point(px(model.layout.origin.x), px(model.layout.origin.y));
-            let panel = render_tooltip_panel(model, entity_id, self.theme);
+            let panel = render_tooltip_panel(model, entity_id, self.theme).on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _window, cx| {
+                    this.pan.start_drag(f32::from(event.position.x));
+                    this.update_hovered(None, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
             root = root.child(deferred(anchored().position(origin).child(panel)));
         }
         root
