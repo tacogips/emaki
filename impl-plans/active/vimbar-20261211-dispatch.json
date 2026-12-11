@@ -1,0 +1,237 @@
+{
+  "taskId": "vimbar-20261211",
+  "workflowMode": "issue-resolution",
+  "implementationBranch": "main",
+  "baseBranch": "main",
+  "remote": "origin",
+  "originalHead": "7b0555be669900f881d521f1b06503d9cae927d5",
+  "designDocPaths": [
+    "design-docs/specs/design-gpui-port.md",
+    "design-docs/user-qa/gpui-port-qa.md"
+  ],
+  "overviewPlanPaths": ["impl-plans/active/vimbar-00-overview.md"],
+  "acceptedPlanPaths": [
+    "impl-plans/active/vimbar-00-overview.md",
+    "impl-plans/active/vimbar-01-core-pending-display.md",
+    "impl-plans/active/vimbar-02-serde-pins.md",
+    "impl-plans/active/vimbar-03-code-editor-adapter.md",
+    "impl-plans/active/vimbar-04-vim-status-widget.md",
+    "impl-plans/active/vimbar-05-demo-vim-host.md"
+  ],
+  "evidenceRoot": "tmp/vimbar-20261211",
+  "gitPolicy": "No push (gitPush=false). Workers make no commits, branches, worktrees, stashes or checkouts (vimbar-00-overview.md protocol item 5). One branch (main), one working directory. Cargo only via `mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo ...` or `mise run`; never --release; never redirect the target dir. Pre-existing uncommitted edits in code_editor.rs, input.rs, mod.rs, emaki-pdf-gpui and the untracked icon_button.rs, list_nav.rs and viewport.rs are preserved.",
+  "waves": [
+    ["vimbar-01-core-pending-display", "vimbar-02-serde-pins", "vimbar-03-code-editor-adapter"],
+    ["vimbar-04-vim-status-widget"],
+    ["vimbar-05-demo-vim-host"]
+  ],
+  "serialReconciliation": {
+    "postWaveGates": {
+      "1": ["mise run verify"],
+      "2": ["mise run verify"],
+      "3": ["mise run verify"]
+    },
+    "finalGate": [
+      "mise run verify:fast",
+      "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo fmt -p emaki-gpui -- --check",
+      "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo clippy -p emaki-gpui --all-targets -- -D warnings",
+      "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo nextest run -p emaki-gpui -E 'test(code_editor) | test(vim_status)'",
+      "mise run verify",
+      "mise run build",
+      "git diff --exit-code 7b0555b -- proofs src test examples",
+      "shasum -a 256 crates/emaki-gpui/src/kit/input.rs (must equal plan 03's recorded pre-run value)",
+      "wc -l crates/emaki-core/src/vim.rs crates/emaki-gpui/src/kit/code_editor.rs crates/emaki-gpui/src/kit/code_editor/dispatch.rs crates/emaki-gpui/src/kit/code_editor/vim_tests.rs crates/emaki-gpui/src/kit/vim_status.rs crates/emaki-gpui/src/kit/mod.rs crates/emaki-gpui/src/app.rs crates/emaki-gpui/src/main.rs"
+    ],
+    "conditionalGate": "mise run formal:verify only if proofs/ changed (it must not).",
+    "failureRouting": "A post-wave gate failure goes to the plan that owns the failing file. Sibling diagnostics recorded under '## Needs reconciliation' in the per-plan progress logs are fixed serially before the next wave. The native macOS check (plan 05) is reported as run, with per-step results, or as NOT RUN; it is never inferred."
+  },
+  "reviewContext": {
+    "issueReference": "workflowInput: Fix live Vim mode editing in CodeEditorPart, emit Vim state changes, add reusable bottom Vim status bar widget, and align serde/serde_json pins (no GitHub issue)",
+    "userProblem": "CodeEditorPart::key_down routes keys with the stale construction-time config.vim, so a host that enables Vim at runtime via update_engine is locked out of every key; Escape maps to None so Insert/Replace never return to Normal; the default accepts_text_input=true lets a macOS IME swallow Normal-mode printable keys; there is no Vim state event, part-level snapshot or reusable status bar; serde/serde_json pins conflict with downstream path-dependency consumers (bukko/noko).",
+    "requiredOutcomes": [
+      "Key routing reads engine.vim_enabled()/engine.allows_text_input(), never config.vim (design §3.7.3 Adapter rules).",
+      "accepts_text_input override returns engine.allows_text_input(); the same predicate gates replace_text_in_range and replace_and_mark_text_in_range.",
+      "With Vim enabled, Escape and Ctrl-[ route as VimKey escape in every mode; Ignored during IME composition; with Vim off Escape still maps to None.",
+      "CodeEditorEvent::VimStateChanged (unit) fires exactly when (vim_enabled, vim_snapshot) changes, after any Changed; pub fn set_vim_enabled and pub fn vim_snapshot exist.",
+      "Event-producing logic lives in kit/code_editor/dispatch.rs and is tested deterministically without a display (vim_tests 1-6).",
+      "kit/vim_status.rs provides VimStatusTheme, VimStatusLine, vim_status_line and vim_status_bar, exported from kit/mod.rs and the crate root, with formatting tests including a live 2g.",
+      "emaki-core C1: pending keeps typed count digits at prefix entry (display only); count execution unchanged.",
+      "Workspace pins serde =1.0.230 (derive) and serde_json =1.0.157 with a matching Cargo.lock.",
+      "Demo --vim flag enables Vim after construction and composes vim_status_bar under the editor."
+    ],
+    "nonGoals": [
+      "No CodeEditorConfig::show_vim_status flag; the host composes the bar (user-qa Q2 default).",
+      "No new Vim commands; counts are not applied to prefixed commands (2gg, 2dd, d2d keep baseline behaviour); VimSnapshot shape unchanged.",
+      "No edits to proofs/, input.rs, map_keystroke, emaki-pdf-gpui, icon_button.rs, list_nav.rs, or legacy src/test/examples.",
+      "No emaki-wasm work, no push, no worker git operations."
+    ],
+    "constraints": [
+      "Cargo only via `mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo ...` or `mise run`; never --release; never redirect the target dir.",
+      "Every *.rs file < 1000 lines; clippy::all and unsafe_code deny; no blanket allow; no new .unwrap()/.expect() in production code.",
+      "Pre-existing uncommitted edits in code_editor.rs, input.rs, mod.rs, emaki-pdf-gpui and untracked icon_button.rs, list_nav.rs, viewport.rs are preserved; input.rs and emaki-pdf-gpui/src/* sha256 unchanged.",
+      "Third-party crates only via root [workspace.dependencies] exact pins; emaki-core stays zero-dependency.",
+      "Evidence logs under tmp/vimbar-20261211/<planId>/ (gitignored); progress logs under impl-plans/progress/<planId>.md."
+    ],
+    "designDecisionsAndRationale": [
+      {"decision": "Engine state is the single source of truth for routing; config.vim is only the constructor input kept in sync by set_vim_enabled.", "rationale": "Fixes the runtime-toggle lock-out (baseline defect 1) without host workarounds."},
+      {"decision": "Override accepts_text_input with the same predicate as the replace gates.", "rationale": "gpui-pre-macos offers printable keys to the IME before key_down when it returns true (VIM-DESIGN-01); stop_propagation runs too late."},
+      {"decision": "Shared dispatch.rs functions taking engine/surface/config and an emit sink; GPUI methods are thin wrappers.", "rationale": "Lets adapter tests exercise production event sequences without a display (VIM-DESIGN-03)."},
+      {"decision": "C1 is display-only pending retention in emaki-core; no Lean change.", "rationale": "proofs/Emaki/Vim.lean does not model count/prefix transitions; escape_returns_normal still holds (VIM-DESIGN-02 re-review, revision 3)."},
+      {"decision": "Host-composed status bar, stateless vim_status_bar(&VimSnapshot, VimStatusTheme) -> Div.", "rationale": "user-qa Q2 accepted default; part render stays unchanged and every emaki-gpui host (including bukko) can reuse it."}
+    ],
+    "intentionalTradeoffs": [
+      "set_vim_enabled emits no Changed even though the engine revision bumps; update_engine keeps Changed-on-revision behaviour.",
+      "During IME composition the first Escape is left to the IME; a second Escape returns to Normal.",
+      "Displayed pending can read 2g3g for 2,g,3,g (display-only edge case, no logic added).",
+      "Native macOS IME check is manual and recorded as run or NOT RUN, never inferred."
+    ],
+    "supportedEdgeCases": [
+      "Runtime enable with config.vim=false; Normal-mode text rejected; i/x/Escape/dd sequence yields 'xone\\ntwo' then 'two'.",
+      "Repeated enable emits nothing; disable re-enables text input.",
+      "Escape during composition returns Ignored and stays Insert; Ctrl-[ in Insert routes as Vim Escape.",
+      "Pending displays 2g, 2d; 2d0 cancels; 2,g,Escape clears; bare d shows d.",
+      "Status line for Normal, Insert, Visual, V-LINE, OP-PENDING, :wq and /foo prompts, live 'Pattern not found' message, empty fields as None."
+    ],
+    "outOfScopeEdgeCases": [
+      "Counts applied to prefixed commands (2gg, 2dd) and post-operator counts (d2d).",
+      "Part-rendered status bar via config flag.",
+      "Web/WASM hosts."
+    ],
+    "sourcePaths": [
+      "design-docs/specs/design-gpui-port.md",
+      "design-docs/user-qa/gpui-port-qa.md",
+      "impl-plans/active/vimbar-00-overview.md",
+      "impl-plans/active/vimbar-01-core-pending-display.md",
+      "impl-plans/active/vimbar-02-serde-pins.md",
+      "impl-plans/active/vimbar-03-code-editor-adapter.md",
+      "impl-plans/active/vimbar-04-vim-status-widget.md",
+      "impl-plans/active/vimbar-05-demo-vim-host.md",
+      "crates/emaki-gpui/src/kit/code_editor.rs",
+      "crates/emaki-gpui/src/kit/input.rs",
+      "crates/emaki-core/src/vim.rs",
+      "proofs/Emaki/Vim.lean"
+    ]
+  },
+  "acceptedDependencies": [],
+  "plans": [
+    {
+      "planId": "vimbar-01-core-pending-display",
+      "planPath": "impl-plans/active/vimbar-01-core-pending-display.md",
+      "dependsOn": [],
+      "writePaths": [
+        "crates/emaki-core/src/vim.rs",
+        "crates/emaki-core/src/vim/pending_tests.rs",
+        "impl-plans/progress/vimbar-01-core-pending-display.md",
+        "tmp/vimbar-20261211/vimbar-01-core-pending-display"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Live snapshots: 2 gives pending '2', then g gives '2g', then g gives '' with the caret at byte 0; 2,d gives '2d' in OperatorPending, then d leaves exactly 'two\\nthree'; 2,d,0 gives Normal with '' and then i gives Insert; 2,g,Escape gives ''; a bare d gives 'd'.",
+        "The numeric count reset at prefix entry is unchanged; VimSnapshot, proofs/, editor.rs and lib.rs are untouched; vim.rs is under 1000 lines."
+      ],
+      "verification": [
+        "mise exec -- rustfmt --edition 2024 --check crates/emaki-core/src/vim.rs",
+        "mise run check",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo nextest run -p emaki-core -E 'test(/vim/)'",
+        "mise run clippy-core",
+        "mise run test-core"
+      ]
+    },
+    {
+      "planId": "vimbar-02-serde-pins",
+      "planPath": "impl-plans/active/vimbar-02-serde-pins.md",
+      "dependsOn": [],
+      "writePaths": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "impl-plans/progress/vimbar-02-serde-pins.md",
+        "tmp/vimbar-20261211/vimbar-02-serde-pins"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "Cargo.toml pins serde =1.0.230 (derive) and serde_json =1.0.157, and only those two lines change.",
+        "Cargo.lock has serde, serde_core and serde_derive at 1.0.230 and serde_json at 1.0.157; cargo check --locked passes for emaki-diagram-core and emaki-page-images."
+      ],
+      "verification": [
+        "grep -n -A1 'name = \"serde' Cargo.lock",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo check --locked -p emaki-diagram-core -p emaki-page-images",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo nextest run -p emaki-diagram-core -p emaki-page-images"
+      ]
+    },
+    {
+      "planId": "vimbar-03-code-editor-adapter",
+      "planPath": "impl-plans/active/vimbar-03-code-editor-adapter.md",
+      "dependsOn": [],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/code_editor.rs",
+        "crates/emaki-gpui/src/kit/code_editor/dispatch.rs",
+        "crates/emaki-gpui/src/kit/code_editor/vim_tests.rs",
+        "impl-plans/progress/vimbar-03-code-editor-adapter.md",
+        "tmp/vimbar-20261211/vimbar-03-code-editor-adapter"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "CodeEditorEvent::VimStateChanged, CodeEditorPart::set_vim_enabled, CodeEditorPart::vim_snapshot and the accepts_text_input override exist; key_down and dispatch_key never read config.vim.",
+        "Vim Escape and Ctrl-[ route as VimKey escape in every mode; Escape is Ignored during composition; with Vim off, Escape still maps to None.",
+        "vim_tests 1-6 pass with exact event sequences (Changed before VimStateChanged; no Changed from apply_vim_toggle; no event on a repeated enable or on Insert typing); the text goes 'xone\\ntwo' then 'two'.",
+        "input.rs hash is unchanged; pre-existing code_editor tests pass; all files are under 1000 lines."
+      ],
+      "verification": [
+        "mise exec -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/code_editor.rs crates/emaki-gpui/src/kit/code_editor/dispatch.rs crates/emaki-gpui/src/kit/code_editor/vim_tests.rs",
+        "mise run check-gpui",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo nextest run -p emaki-gpui -E 'test(code_editor)'",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo clippy -p emaki-gpui --all-targets -- -D warnings"
+      ]
+    },
+    {
+      "planId": "vimbar-04-vim-status-widget",
+      "planPath": "impl-plans/active/vimbar-04-vim-status-widget.md",
+      "dependsOn": ["vimbar-01-core-pending-display"],
+      "writePaths": [
+        "crates/emaki-gpui/src/kit/vim_status.rs",
+        "crates/emaki-gpui/src/kit/mod.rs",
+        "impl-plans/progress/vimbar-04-vim-status-widget.md",
+        "tmp/vimbar-20261211/vimbar-04-vim-status-widget"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "VimStatusTheme, VimStatusLine, vim_status_line and vim_status_bar exist with the pinned shapes and are exported from kit/mod.rs, and therefore from the crate root.",
+        "vim_status tests pass for Normal, Insert, Visual, V-LINE, OP-PENDING with 'd', the ':wq' and '/foo' prompts, live '2g', a live 'Pattern not found' message, and empty-to-None; vim_status_bar builds.",
+        "mod.rs gains exactly two lines and its pre-existing edits are preserved."
+      ],
+      "verification": [
+        "mise exec -- rustfmt --edition 2024 --check crates/emaki-gpui/src/kit/vim_status.rs",
+        "mise run check-gpui",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo nextest run -p emaki-gpui -E 'test(vim_status)'",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo clippy -p emaki-gpui --all-targets -- -D warnings"
+      ]
+    },
+    {
+      "planId": "vimbar-05-demo-vim-host",
+      "planPath": "impl-plans/active/vimbar-05-demo-vim-host.md",
+      "dependsOn": ["vimbar-03-code-editor-adapter", "vimbar-04-vim-status-widget"],
+      "writePaths": [
+        "crates/emaki-gpui/src/main.rs",
+        "crates/emaki-gpui/src/app.rs",
+        "impl-plans/progress/vimbar-05-demo-vim-host.md",
+        "tmp/vimbar-20261211/vimbar-05-demo-vim-host"
+      ],
+      "sharedPaths": [],
+      "artifactRoots": [],
+      "acceptanceCriteria": [
+        "The demo accepts --vim, which enables Vim after construction through update_engine (config.vim stays false); VimEditorPane renders vim_status_bar under the editor and re-renders on VimStateChanged; without --vim nothing changes.",
+        "mise run build passes; the native macOS IME check is recorded with per-step results or as NOT RUN."
+      ],
+      "verification": [
+        "mise exec -- rustfmt --edition 2024 --check crates/emaki-gpui/src/main.rs crates/emaki-gpui/src/app.rs",
+        "mise run check-gpui",
+        "mise exec -- env RUSTC_WRAPPER=\"\" CARGO_TERM_QUIET=true cargo clippy -p emaki-gpui --all-targets -- -D warnings",
+        "mise run build"
+      ]
+    }
+  ]
+}

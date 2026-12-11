@@ -304,7 +304,7 @@ Every part is built directly on `gpui-pre 0.3.14` primitives (`Element`, `Render
 | --- | --- | --- | --- |
 | `TextElement` (internal, shared) | `EditorEngine` / read-only `Document` | Shapes visible lines (`TextSystem::shape_line` with highlight runs), paints selection, cursor and decorations, and records the `LayoutSnapshot` (§3.7.1) during prepaint for hit-testing, lasso and IME bounds | `gpui-pre/examples/input.rs`, `text_layout.rs`, `text_wrapper.rs`; Zed `crates/editor/src/element.rs` (layout/paint split); `gpui-base/src/input/editor/display_map` (wrap mapping) |
 | `kit::input` (internal) | — | `EntityInputHandler` impl: UTF-16 ↔ UTF-8, marked (IME) text, `bounds_for_range` from the `LayoutSnapshot`, key → core command mapping | `gpui-pre/examples/input.rs`; Zed `crates/editor` `EntityInputHandler` |
-| `CodeEditorPart` | `EditorEngine` + `VimController` + `HopSession` | `TextElement` + gutter + Vim cursor shape + Hop label overlay + format command; emits `CodeEditorEvent::{Changed, Saved?}` | Zed editor gutter/cursor approach; `gpui-base/src/input/editor/mod.rs` |
+| `CodeEditorPart` | `EditorEngine` + `VimController` + `HopSession` | `TextElement` + gutter + Vim cursor shape + Hop label overlay + format command; live Vim toggle (§3.7.3); emits `CodeEditorEvent::{Changed, Submitted, FormatDiagnostic, VimStateChanged}` | Zed editor gutter/cursor approach; `gpui-base/src/input/editor/mod.rs` |
 | `DocumentViewPart` | read-only `EditorEngine` (`readonly_rejects_user_edit`) or `RichStore`, and for streams `StreamState` | selection, copy, search highlight, Vim/Hop navigation, append without losing scroll anchor, image/video/canvas/custom blocks | same as above |
 | `RichEditorPart` | `RichStore` | block layout of spans and `U+FFFC` elements, inline toolbar (own `kit::widgets::button`), cross-block selection/delete + undo, Image/Video/Canvas/Custom insertion | `gpui-component/src/text` (rich text layout approach) |
 | `DrawCanvasPart` | `CanvasDoc` | tools (Pen/Rect/Ellipse/Line/Arrow/Select), dot grid, pan/zoom, live preview, 1-gesture-1-undo (migrated from the current `draw_canvas.rs`) | `gpui-pre/examples/painting.rs` |
@@ -517,6 +517,234 @@ uses *only* these public exports and puts two independent `CodeEditorPart` insta
 **Display tests**: GPUI part tests must not need a display. Logic that can be tested (UTF-16 mapping,
 key → command mapping, `LayoutSnapshot` → `LassoTarget` projection, hit-testing) lives in pure functions
 and is unit-tested. Interactive behaviour is checked through the demo (`mise run build`, then a manual run).
+
+#### 3.7.3 `CodeEditorPart` Live Vim Editing and the Vim Status Bar (2026-12-11, revision 3)
+Revision 2 addresses design review findings VIM-DESIGN-01 (input acceptance before dispatch), VIM-DESIGN-02
+(core count display) and VIM-DESIGN-03 (adapter-level tests). Revision 3 narrows C1 to the display only:
+command execution and cancellation keep their baseline behaviour (VIM-DESIGN-02 re-review).
+
+**Scope and owners.**
+- The GPUI adapter changes are in `crates/emaki-gpui`.
+- One minimal, display-only `emaki-core` correction is in scope: `VimController` keeps the typed count digits
+  in `pending` while a prefix is pending, and leaves command execution unchanged (rule C1 below). It is a separate plan unit, owned by `emaki-core`, and it lands before the status-bar work
+  that displays it. The baseline plan `gpui-port-11-code-editor-part` gives no authority for core behaviour
+  edits, so the forthcoming plan states this explicitly.
+- `proofs/Emaki/Vim.lean` models `pending` and `count` as fields, but it models only the Escape, blur,
+  document-boundary and tap transitions. It has no transition for count digits or prefixes. C1 changes only
+  that unmodelled transition, so no Lean change is needed. `escape_returns_normal`, which says Escape clears
+  `pending` and `count`, still holds and still covers how C1 cancels. If the plan finds that C1 touches a
+  modelled transition after all, Lean-first applies: update the spec, run `mise run formal:verify`, then port.
+- Everything else in this section is tested, not proved.
+
+**Baseline defects (HEAD 7b0555b plus the uncommitted `key_down_command` work).**
+1. `CodeEditorPart::key_down` passes `self.config.vim`, the construction-time value. If a host enables Vim
+   through `update_engine(|e| e.set_vim_enabled(true), cx)`, the engine is in Normal mode but keys are mapped
+   as non-Vim, so every key is lost.
+2. `key_down_command` maps `EditCommand::Escape` to `None`, so Insert and Replace mode never return to Normal.
+3. `CodeEditorPart` inherits the default `EntityInputHandler::accepts_text_input`, which returns `true`. In
+   `gpui-pre 0.3.14`, `ElementInputHandler` uses that value as the platform's "prefer the IME for printable
+   keys" signal (`src/input.rs`). `gpui-pre-macos 0.3.14` (`src/window.rs` key-down path) then offers a
+   printable key to the active input method *before* `key_down` runs, and can consume it there. So with a
+   macOS IME selected, a Normal-mode `i` may never reach `key_down`. `stop_propagation` cannot help, because it
+   runs only after dispatch.
+4. There is no Vim state event and no part-level snapshot.
+5. `VimController::handle_key` clears `pending` and `count` before the `g` and `d`/`c`/`y` arms run. Typing
+   `2` then `g` gives the snapshot `pending` values `"2"` then `"g"`, so the bar cannot show `2g`. Prefixed
+   commands also ignore the count, but that execution behaviour is baseline and stays out of scope (C1).
+
+**C1: display-only pending retention (`crates/emaki-core/src/vim.rs`, emaki-core owner; revision 3).**
+- **What changes.** When a key *starts* a prefix, the typed count digits stay in the `pending` string, and
+  the prefix key is appended after them. The prefix keys are `g`, `d`, `c` and `y` in Normal mode, and `g` in
+  Visual. So `pending` reads `2g` or `2d` instead of `g` or `d`.
+- **What does not change.** The numeric execution field `count` is reset to `None` at prefix entry, exactly
+  as today. Every branch that reads `count` therefore sees the same value as the baseline:
+  - the `g` completion
+  - the operator-pending branch, `apply_line_operator` and `motion_target`
+  - the digit branch's `0` guard (`count.is_some()`)
+
+  Command execution, edit ranges and cancellation are unchanged. Every other key clears `pending` as today.
+- **Clearing.** Completing a prefix clears `pending`; this is already done by the `g` branch and the
+  operator-pending branch. A non-matching second key also clears it, as today. Escape and blur clear it
+  through `handle_escape`/`blur`, as today. The existing prefix detection still works with a digit-led
+  string: `pending.ends_with('g')` matches, and `pending.chars().last()` is still the operator.
+- **Out of scope.** No command is added. The `VimSnapshot` shape is unchanged. Counts are not applied to
+  prefixed commands: `2gg` and `2dd` keep their baseline results. A count typed after the operator (`d2d`)
+  keeps its current behaviour. Changing any of these needs an explicit scope amendment.
+- **Core regression** (in the `vim.rs` test module; it moves to a `vim/` child module if `vim.rs` would reach
+  1000 lines) uses live `VimController`/`EditorEngine` snapshots on `"one\ntwo\nthree"` with the caret on
+  line 1:
+  - **`2g` display.** `2` gives pending `"2"`. `g` gives `"2g"` (this fails on the current code, which gives
+    `"g"`). A second `g` gives `""`, and the caret is at the start of line 1, the baseline `gg` target.
+  - **`2d` display and baseline edit.** `2`, `d` gives pending `"2d"` in `OperatorPending` (this also fails
+    today). `d` gives `""` in Normal, and the text is exactly `"two\nthree"`, the baseline single-line
+    delete.
+  - **`2d0i` cancellation.** `2`, `d`, `0` gives Normal with pending `""` and unchanged text: `0` cancels the
+    operator, as today. `i` then gives Insert with pending `""`.
+  - **Escape.** `2`, `g`, Escape gives Normal with pending `""`.
+  - **Bare prefixes.** A bare `d` gives `"d"`, and a bare `gg` and `dd` behave as before.
+  - A bare `d` gives `"d"`; a bare `gg` and `dd` behave as before.
+
+  This regression fails on the current code.
+
+**Adapter rules (`CodeEditorPart`).**
+- **Single source of truth.** Key routing reads `engine.vim_enabled()` and `engine.allows_text_input()`.
+  `CodeEditorConfig::vim` is only the value given to `EditorEngine::new`. `set_vim_enabled` keeps it in sync,
+  but no routing reads it.
+- **Input acceptance before dispatch (VIM-DESIGN-01).** `impl EntityInputHandler for CodeEditorPart`
+  overrides the existing `accepts_text_input` hook to return `text_input_accepted(&engine)`, which is
+  `engine.allows_text_input()`. The signature follows `gpui-pre 0.3.14`.
+  - In Normal, Visual, operator-pending, prompt or read-only state it returns `false`. The platform then does
+    not give the IME first refusal for printable keys: they reach `key_down` and are routed as `VimKey`.
+  - In Insert and Replace it returns `true`. The IME keeps priority, so composition and commit work exactly as
+    today.
+  - The *same* predicate gates `replace_text_in_range` and `replace_and_mark_text_in_range`. Both existing
+    gates stay, so the document cannot change outside Insert or Replace, whatever the platform delivers.
+- **Two separate mechanisms.**
+  1. *Before dispatch*, `accepts_text_input` decides whether the platform offers a printable key to the IME
+     first.
+  2. *After dispatch*, `cx.stop_propagation()` on every command handled in `key_down`, Vim keys included,
+     suppresses the platform's text-insertion fallback for that keystroke. So the `i` that switches to Insert
+     is not also inserted.
+- **Vim Escape.** When Vim is enabled, `escape` and `Ctrl-[` map to `VimKey { key: "escape", ctrl: false }`
+  in every mode, Insert and Replace included. With Vim off, Escape still maps to `None`. `input.rs` (979
+  lines) and `map_keystroke` are not edited.
+- **IME composition guard.** While `engine.composition()` is `Some`, Vim Escape is not routed: dispatch
+  returns `Ignored` without `stop_propagation`. Marked text is only possible in Insert or Replace, where the
+  IME has priority anyway. So the first Escape cancels the composition in the IME, and the next Escape, with
+  no marked text, returns to Normal.
+- **`CodeEditorEvent::VimStateChanged`** is a unit variant. It fires exactly when
+  `(engine.vim_enabled(), engine.vim_snapshot())` differs before and after one of these:
+  - a routed Vim key, Escape and `:format` included
+  - `set_vim_enabled`
+  - `update_engine`
+
+  It fires after any `Changed` from the same action. It never fires for no-op state, such as a repeated
+  enable or plain Insert typing. Non-Vim edit commands do not touch the Vim controller, so they need no
+  comparison.
+- **`pub fn set_vim_enabled(&mut self, enabled: bool, cx)`** sets `config.vim`, calls
+  `engine.set_vim_enabled`, invalidates the surface, emits `VimStateChanged` under the rule above, and calls
+  `cx.notify()`. It emits no `Changed`: the text is unchanged, even though the engine bumps its revision.
+  `update_engine` keeps its existing `Changed`-on-revision behaviour.
+- **`pub fn vim_snapshot(&self) -> Option<emaki_core::VimSnapshot>`** delegates to
+  `EditorEngine::vim_snapshot`, so it is `Some` exactly when Vim is enabled.
+
+**Shared event-producing path (VIM-DESIGN-03).** The production logic lives in a new child module,
+`crates/emaki-gpui/src/kit/code_editor/dispatch.rs`. Its functions take the part's state: `&mut EditorEngine`,
+`&mut SurfaceState`, the part's `CodeEditorConfig`, and an `emit: impl FnMut(CodeEditorEvent)` sink, the same
+pattern as the existing `format_engine`. The GPUI methods are thin wrappers. They pass `|e| cx.emit(e)` and add
+only `cx.notify()`, `cx.stop_propagation()` and the window text-input notifications.
+- `dispatch_key(config, engine, surface, key, mods, emit) -> KeyDispatch { Ignored, Handled, Apply(EditCommand) }`:
+  - `Handled` covers routed Vim keys. The function emits `Changed`/`VimStateChanged` itself and runs
+    `format_engine` for `:format`.
+  - `Apply` returns `Format` and the other edit commands to `key_down`. They need the GPUI clipboard, and
+    `key_down` applies them exactly as today.
+  - `Ignored` covers deferred printable keys and the composition-guarded Escape.
+  - It receives `config` so that tests run with the same stored state as production. It must not read
+    `config.vim`.
+- `apply_engine_update(engine, surface, f, emit)` is the body of `update_engine`.
+- `apply_vim_toggle(config, engine, surface, enabled, emit)` is the body of `set_vim_enabled`.
+- `accept_text(engine, surface, range, text, emit) -> bool` and `accept_marked_text(...) -> bool` are the
+  bodies of the two replace callbacks. They hold the `text_input_accepted` gate and emit `Changed`.
+- `text_input_accepted(engine) -> bool` is the one predicate used by `accepts_text_input` and both gates.
+
+**Status bar (`kit/vim_status.rs`, exported from `kit/mod.rs` and therefore from the `emaki_gpui` root).**
+- The status bar is composed by the host (user-qa Q2 default, accepted). `CodeEditorConfig` gets no new flag,
+  and the part's `render` is unchanged. A host puts `vim_status_bar(&snap, theme)` below the editor in a flex
+  column, re-renders on `VimStateChanged`, and hides the bar when `vim_snapshot()` is `None`.
+- `pub struct VimStatusTheme { background, border, text, badge_bg, badge_text, message_text, pending_text }`
+  holds `Hsla` values. It derives `Debug, Clone, Copy` and implements `Default`, a neutral dark palette.
+- `pub fn vim_status_line(&VimSnapshot) -> VimStatusLine { left, message: Option<String>, pending: Option<String> }`
+  is pure:
+  - `left` is the `PromptKind::prefix` plus the prompt text when `snapshot.prompt` is `Some`. Otherwise it is
+    `-- {snapshot.label} --`, one of `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `REPLACE` or `OP-PENDING`.
+  - `message` and `pending` are `None` when empty.
+- `pub fn vim_status_bar(snapshot: &VimSnapshot, theme: VimStatusTheme) -> Div` renders one row. It is full
+  width, does not grow, and has a top border:
+  - `left` on the left; a mode is drawn as a badge, a prompt as plain text
+  - `message` in the middle, single line and clipped
+  - `pending` on the right
+
+  It holds no state.
+
+**Demo host for the native check.** The demo binary gains a `--vim` flag (clap, `main.rs`). The flag enables
+Vim on the demo `CodeEditorPart` *after* construction through
+`update_engine(|e| e.set_vim_enabled(true), cx)`, so `config.vim` stays `false`, which is the original defect
+path. The demo also renders `vim_status_bar` under that editor, driven by `VimStateChanged`. This is the
+reference host composition.
+
+**Files and size.**
+
+| File | Change | Size |
+| --- | --- | --- |
+| `code_editor.rs` | Thin wrappers, the two methods, `accepts_text_input`, and `mod dispatch; #[cfg(test)] mod vim_tests;` | 759 lines today, stays well under 1000 |
+| `code_editor/dispatch.rs` | New: the shared path above | — |
+| `code_editor/vim_tests.rs` | New: adapter tests | — |
+| `vim_status.rs` | New: widget and its tests | — |
+| `vim.rs` | C1 and its regression | 797 lines today |
+
+The uncommitted changes in `code_editor.rs`, `input.rs`, `mod.rs` and `emaki-pdf-gpui` are kept and built upon.
+
+**Deterministic tests (no display; `gpui` test-support is not enabled).** Every adapter test calls the
+production `dispatch.rs` functions with a `Vec<CodeEditorEvent>` sink and asserts the exact event sequence.
+1. **Runtime toggle with a stale config.** Start with `"one\ntwo"` and `config.vim == false`.
+   1. `apply_engine_update(.., |e| e.set_vim_enabled(true), ..)` emits `[Changed, VimStateChanged]`, and
+      `config.vim` is still `false`.
+   2. `accept_text("q")` returns `false`: the text is unchanged and no event is emitted.
+   3. `dispatch_key("i")` returns `Handled` and emits `[VimStateChanged]` (Insert). With `config.vim == false`,
+      this fails if routing reads the config.
+   4. `dispatch_key("x")` returns `Ignored`, then `accept_text("x")` emits `[Changed]`. The text is exactly
+      `"xone\ntwo"`: inserted once.
+   5. `dispatch_key("escape")` returns `Handled` and emits `[VimStateChanged]` (Normal).
+   6. `dispatch_key("d")` emits `[VimStateChanged]` (`OperatorPending`, pending `d`).
+   7. `dispatch_key("d")` emits `[Changed, VimStateChanged]`, and the text is exactly `"two"`.
+2. **Convenience toggle.**
+   - `apply_vim_toggle(true)` on a non-Vim editor emits `[VimStateChanged]` (no `Changed`) and sets
+     `config.vim`.
+   - A repeated `apply_vim_toggle(true)` emits nothing.
+   - `apply_vim_toggle(false)` emits `[VimStateChanged]`, and `text_input_accepted` becomes `true`.
+3. **Gates and acceptance.** `text_input_accepted` is `false` in Normal, Visual and prompt states and `true`
+   in Insert and Replace. `accept_marked_text` is rejected in Normal.
+4. **IME guard.** In Insert, `accept_marked_text` creates a composition. `dispatch_key("escape")` then returns
+   `Ignored`, the mode stays Insert, and no event is emitted. After `unmark`, Escape returns `Handled` and the
+   mode is Normal.
+5. **Mapping.** With Vim off, `escape` still maps to `None` (the existing test is kept). `Ctrl-[` in Insert
+   routes as Vim Escape.
+6. **Status formatting.**
+   - Normal, Insert and Visual from live engine snapshots
+   - an Ex prompt `:wq` and a search prompt `/foo`
+   - pending `d`
+   - **`2g` taken from a live `EditorEngine` after `handle_vim_key("2")` and `("g")`**, so it depends on C1
+   - a message (`Pattern not found: …` from a live failed search)
+
+   One `vim_status_bar` call builds the `Div` without panicking.
+
+**Native macOS check (manual, required before done).** Run `mise run build`, then the demo with `--vim`,
+with a Japanese IME input source selected and the focus on the code editor with no marked text:
+1. Press `i`. The editor enters Insert, no `i` is inserted, and the bar shows `-- INSERT --`.
+2. Compose with the IME and commit. The text arrives once.
+3. Start a composition and press Escape. The composition is cancelled and the mode stays Insert. Press Escape
+   again: the mode is Normal.
+4. Type `2g`. The bar shows `2g`. `g` completes it and the bar clears.
+5. Repeat step 1 with an ASCII input source.
+
+Record the results in the implementation report. If no GUI session is available, report this check as not
+run. It is not a pass.
+
+**Workspace pins.** In root `[workspace.dependencies]`, `serde` becomes `=1.0.230` (with `derive`) and
+`serde_json` becomes `=1.0.157`. Refresh `Cargo.lock` through mise with
+`cargo update -p serde --precise 1.0.230` and `cargo update -p serde_json --precise 1.0.157`, which moves
+`serde_core`/`serde_derive` along. No crate is added.
+
+**Verification.** Cargo commands run as `mise exec -- env RUSTC_WRAPPER="" CARGO_TERM_QUIET=true cargo …`:
+- `cargo fmt -p emaki-gpui -- --check`
+- `cargo clippy -p emaki-gpui --all-targets -- -D warnings`
+- `cargo nextest run -p emaki-gpui -E 'test(code_editor) | test(vim_status)'`
+
+Then:
+- `mise run verify:fast` (emaki-core is touched by C1)
+- `mise run formal:verify`, only if `Vim.lean` changes
+- `mise run verify` (L3)
+- `mise run build`, plus the native check above
 
 ### 3.8 Lean-to-Rust Differential Oracle (TASK-003b)
 - **Executable**: extend the existing `lean_exe oracle` (`proofs/lakefile.toml`, root `Main`). It is built by
