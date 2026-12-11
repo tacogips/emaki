@@ -122,15 +122,28 @@ pub fn bento_section_header(
         .justify_between()
         .gap(px(8.0))
         .w_full()
+        .min_w_0()
+        .overflow_hidden()
         .child(
             div()
+                .min_w_0()
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_secondary)
+                .truncate()
                 .child(title.into()),
         );
     if let Some(subtitle) = subtitle {
-        row = row.child(div().text_xs().text_color(theme.text_muted).child(subtitle));
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_right()
+                .text_xs()
+                .text_color(theme.text_muted)
+                .truncate()
+                .child(subtitle),
+        );
     }
     row
 }
@@ -146,6 +159,8 @@ pub fn bento_stat_tile(
     let mut tile = div()
         .flex()
         .flex_col()
+        .min_w_0()
+        .overflow_hidden()
         .gap(px(2.0))
         .px(px(12.0))
         .py(px(10.0))
@@ -157,6 +172,7 @@ pub fn bento_stat_tile(
             div()
                 .text_xs()
                 .text_color(theme.text_muted)
+                .truncate()
                 .child(label.into()),
         )
         .child(
@@ -164,6 +180,7 @@ pub fn bento_stat_tile(
                 .text_lg()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text_primary)
+                .truncate()
                 .child(value.into()),
         );
     if let Some(detail) = detail {
@@ -171,6 +188,7 @@ pub fn bento_stat_tile(
             div()
                 .text_xs()
                 .text_color(theme.text_secondary)
+                .truncate()
                 .child(detail),
         );
     }
