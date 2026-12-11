@@ -344,8 +344,8 @@ impl VimController {
             }
         }
 
+        let typed_count = std::mem::take(&mut self.pending);
         self.count = None;
-        self.pending.clear();
 
         match key {
             "h" | "j" | "k" | "l" | "0" | "^" | "$" | "w" | "b" | "e" | "G" => {
@@ -353,6 +353,7 @@ impl VimController {
                 (true, self.move_effect(target))
             }
             "g" => {
+                self.pending = typed_count;
                 self.pending.push('g');
                 (true, VimEffect::None)
             }
@@ -436,6 +437,7 @@ impl VimController {
                 }
             }
             "d" | "c" | "y" => {
+                self.pending = typed_count;
                 self.mode = VimMode::OperatorPending;
                 self.pending.push_str(key);
                 (true, VimEffect::None)
@@ -793,5 +795,82 @@ mod tests {
                 next_sel: Selection::cursor(0),
             }
         );
+    }
+
+    fn pending_editor() -> crate::editor::EditorEngine {
+        crate::editor::EditorEngine::new(
+            "one\ntwo\nthree",
+            crate::editor::EditorConfig {
+                vim_enabled: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn vim_pending_count_gg() {
+        let mut editor = pending_editor();
+        editor.handle_vim_key("2", false);
+        assert_eq!(editor.vim_snapshot().unwrap().pending, "2");
+        editor.handle_vim_key("g", false);
+        assert_eq!(editor.vim_snapshot().unwrap().pending, "2g");
+        editor.handle_vim_key("g", false);
+        assert_eq!(editor.vim_snapshot().unwrap().pending, "");
+        assert_eq!(editor.selection().head, 0);
+    }
+
+    #[test]
+    fn vim_pending_count_dd() {
+        let mut editor = pending_editor();
+        editor.handle_vim_key("2", false);
+        editor.handle_vim_key("d", false);
+        let snapshot = editor.vim_snapshot().unwrap();
+        assert_eq!(snapshot.pending, "2d");
+        assert_eq!(snapshot.mode, VimMode::OperatorPending);
+        editor.handle_vim_key("d", false);
+        let snapshot = editor.vim_snapshot().unwrap();
+        assert_eq!(snapshot.pending, "");
+        assert_eq!(snapshot.mode, VimMode::Normal);
+        assert_eq!(editor.doc().as_str(), "two\nthree");
+    }
+
+    #[test]
+    fn vim_pending_count_operator_zero_cancels() {
+        let mut editor = pending_editor();
+        for key in ["2", "d", "0"] {
+            editor.handle_vim_key(key, false);
+        }
+        let snapshot = editor.vim_snapshot().unwrap();
+        assert_eq!(snapshot.mode, VimMode::Normal);
+        assert_eq!(snapshot.pending, "");
+        assert_eq!(editor.doc().as_str(), "one\ntwo\nthree");
+        editor.handle_vim_key("i", false);
+        let snapshot = editor.vim_snapshot().unwrap();
+        assert_eq!(snapshot.mode, VimMode::Insert);
+        assert_eq!(snapshot.pending, "");
+    }
+
+    #[test]
+    fn vim_pending_count_g_escape_clears() {
+        let mut editor = pending_editor();
+        for key in ["2", "g", "escape"] {
+            editor.handle_vim_key(key, false);
+        }
+        let snapshot = editor.vim_snapshot().unwrap();
+        assert_eq!(snapshot.mode, VimMode::Normal);
+        assert_eq!(snapshot.pending, "");
+    }
+
+    #[test]
+    fn vim_pending_bare_prefixes() {
+        let mut editor = pending_editor();
+        editor.handle_vim_key("g", false);
+        editor.handle_vim_key("g", false);
+        assert_eq!(editor.selection().head, 0);
+        editor.handle_vim_key("d", false);
+        assert_eq!(editor.vim_snapshot().unwrap().pending, "d");
+        editor.handle_vim_key("d", false);
+        assert_eq!(editor.doc().as_str(), "two\nthree");
+        assert_eq!(editor.vim_snapshot().unwrap().pending, "");
     }
 }

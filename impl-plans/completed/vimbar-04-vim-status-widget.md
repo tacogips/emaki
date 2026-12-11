@@ -72,3 +72,10 @@ All of these are defined in `crates/emaki-core/src/vim.rs` and re-exported at `c
 - The pinned items are exported. Check with `grep -n "vim_status" crates/emaki-gpui/src/kit/mod.rs`: 2 lines.
 - The tests pass, including the live `2g`.
 - The progress log has the intent snapshot, hashes, and command/exit/log entries.
+
+## Implementation progress 2026-12-11
+- [x] Implemented and exported the pinned stateless status formatter and widget.
+- [x] Live-engine formatting tests and mode/prompt widget construction pass; scoped GPUI checks pass.
+- [x] Preserved pre-existing `mod.rs` content with exactly two additions. Evidence and hashes are in the plan-local progress log.
+- [x] Independent review and final integration verification passed (integration review comm-000075; `mise run verify` exit 0, 380/380).
+- [x] VIMBAR-INT-04-EVIDENCE: `tmp/vimbar-20261211/vimbar-04-vim-status-widget/verification-hash.log` sha256 `c9fccd64cf323913f4af8c39f80ceb7ef8cef43796a0eedfe1c21e0866428ce3` records four passing checks and source hashes.

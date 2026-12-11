@@ -72,3 +72,7 @@ Workspace-wide format, lint and full-test gates are not part of this plan's veri
   - The resume criterion "dispatch in full issue-resolution mode" is therefore already met. Implement this plan as written above.
 - **When to stop instead.** Stop only if a *different* field explicitly forbids implementation: `workflowMode` is not `issue-resolution`, `planning_only` is `true`, or an explicit design-only/review-only flag is set. Record that field's name and value as the blocker evidence.
 - **Progress log.** Before the intent snapshot, log the three values: `workflowMode`, `planning_only` and `workflowInput.executionMode`.
+
+## Implementation progress 2026-12-11
+- [x] Display-only prefix retention and five live regression tests implemented; numeric count reset preserved.
+- [x] Assigned scoped gates passed on the shared working tree; see `impl-plans/progress/vimbar-01-core-pending-display.md` for hashes and evidence. Formal review and serial workspace verification remain downstream.

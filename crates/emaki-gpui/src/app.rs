@@ -7,10 +7,11 @@ use emaki_core::{
 };
 use emaki_diagram_core::model::DiagramDoc;
 use emaki_gpui::kit::{
-    CarouselStripView, CodeEditorConfig, CodeEditorPart, ComposerKind, CustomElementRegistry,
-    DiagramCanvasPart, DocumentViewPart, DrawCanvasPart, FfmpegFrameSource, LassoOverlay, PaneKind,
-    PdfEmbedRenderer, RichEditorPart, StreamComposer, StreamComposerEvent, StripConfig,
-    StripPaneEntry, VisibilityTier, markdown_document, widgets,
+    CarouselStripView, CodeEditorConfig, CodeEditorEvent, CodeEditorPart, ComposerKind,
+    CustomElementRegistry, DiagramCanvasPart, DocumentViewPart, DrawCanvasPart, FfmpegFrameSource,
+    LassoOverlay, PaneKind, PdfEmbedRenderer, RichEditorPart, StreamComposer, StreamComposerEvent,
+    StripConfig, StripPaneEntry, VimStatusTheme, VisibilityTier, markdown_document, vim_status_bar,
+    widgets,
 };
 use emaki_page_core::PageSource;
 use emaki_page_images::{ImagePageSource, ocr::parse_ocr_sidecar};
@@ -86,6 +87,39 @@ macro_rules! lasso_pane {
 }
 lasso_pane!(DocumentPane, DocumentViewPart);
 lasso_pane!(RichPane, RichEditorPart);
+
+struct VimEditorPane {
+    editor: Entity<CodeEditorPart>,
+    theme: VimStatusTheme,
+    _subscription: Subscription,
+}
+impl VimEditorPane {
+    fn new(editor: Entity<CodeEditorPart>, cx: &mut Context<Self>) -> Self {
+        let subscription = cx.subscribe(&editor, |_, _, event, cx| {
+            if matches!(event, CodeEditorEvent::VimStateChanged) {
+                cx.notify();
+            }
+        });
+        Self {
+            editor,
+            theme: VimStatusTheme::default(),
+            _subscription: subscription,
+        }
+    }
+}
+impl Render for VimEditorPane {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let snapshot = self.editor.read(cx).vim_snapshot();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .when_some(snapshot, |pane, snapshot| {
+                pane.child(vim_status_bar(&snapshot, self.theme))
+            })
+    }
+}
 
 struct ReaderPane {
     reader: Entity<PageReaderView>,
@@ -165,12 +199,15 @@ pub struct EmakiWorkspace {
     _subscriptions: Vec<Subscription>,
 }
 impl EmakiWorkspace {
+    // The demo accepts separate CLI options and GPUI construction contexts.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         text: String,
         language: LanguageId,
         video: Option<String>,
         images: Option<PathBuf>,
         focus: Option<String>,
+        vim: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -198,6 +235,13 @@ impl EmakiWorkspace {
                 cx,
             )
         });
+        if vim {
+            // Intentionally leave config.vim stale to exercise the runtime toggle path.
+            editor.update(cx, |part, cx| {
+                part.update_engine(|engine| engine.set_vim_enabled(true), cx);
+            });
+        }
+        let editor_pane = cx.new(|cx| VimEditorPane::new(editor.clone(), cx));
         let document = cx.new(|cx| {
             DocumentViewPart::new(
                 markdown_document(DEMO_MD),
@@ -274,7 +318,7 @@ impl EmakiWorkspace {
                 StripPaneEntry {
                     kind: PaneKind::CodeEditor,
                     title: "Code".into(),
-                    view: editor.into(),
+                    view: editor_pane.into(),
                     on_visibility: None,
                 },
                 width,

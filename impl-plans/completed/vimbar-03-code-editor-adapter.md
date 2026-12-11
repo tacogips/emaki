@@ -131,3 +131,7 @@ This plan fixes all four in the adapter. The testable logic goes into a shared, 
   - The resume criterion "executionMode set to issue-resolution" is not needed. The workflow mode already is `issue-resolution`, and `executionMode` stays `feature-development` by design of the workflow input. Implement this plan as written above.
 - **When to stop instead.** Stop only if a *different* field explicitly forbids implementation: `workflowMode` is not `issue-resolution`, `planning_only` is `true`, or an explicit design-only/review-only flag is set. Record that field's name and value as the blocker evidence.
 - **Progress log.** Before the intent snapshot, log the three values: `workflowMode`, `planning_only` and `workflowInput.executionMode`.
+
+## Implementation progress (2026-12-11)
+- Adapter, shared dispatch and six display-free regression tests implemented; focused nextest: 12 passed, 0 failed. Formatting, GPUI check and package clippy passed. Protected input and PDF source hashes matched. Evidence and command logs: `tmp/vimbar-20261211/vimbar-03-code-editor-adapter/`.
+- Package checks passed on the shared tree. Hash-bound evidence: `tmp/vimbar-20261211/vimbar-03-code-editor-adapter/verification-hash.log`; its SHA-256 is recorded in the plan-local progress log. Independent reviews and serial workspace verification remain downstream.

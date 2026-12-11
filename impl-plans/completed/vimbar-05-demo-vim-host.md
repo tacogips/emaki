@@ -59,3 +59,8 @@ There is no pure logic, so there are no unit tests. Compilation, clippy, the bui
 - Only `main.rs` and `app.rs` changed, and both are under 1000 lines.
 - The native check is recorded as run (with per-step results) or as NOT RUN.
 - The progress log has the intent snapshot, hashes, and command/exit/log entries.
+
+## Implementation progress (2026-12-11)
+- Implemented the runtime `--vim` path and event-driven host status bar; source files are below 1000 lines.
+- Required compilation, clippy, build, help and formatting checks passed; workspace verification passed 380 tests. See `impl-plans/progress/vimbar-05-demo-vim-host.md` for evidence.
+- Native macOS IME check: NOT RUN (no interactive desktop and Japanese input-source session available to this worker). Formal reviews remain downstream.

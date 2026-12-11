@@ -3,6 +3,10 @@
 //! Zed's editor gutter and cursor are design references only.
 use std::ops::Range;
 
+mod dispatch;
+#[cfg(test)]
+mod vim_tests;
+
 use super::{
     input::{self, EditCommand, KeyMods},
     lasso_surface::{LassoFrame, LassoSurface},
@@ -44,6 +48,7 @@ impl Default for CodeEditorConfig {
 pub enum CodeEditorEvent {
     Changed { revision: u64 },
     Submitted,
+    VimStateChanged,
     FormatDiagnostic(String),
 }
 pub struct CodeEditorPart {
@@ -96,16 +101,23 @@ impl CodeEditorPart {
         f: impl FnOnce(&mut EditorEngine) -> R,
         cx: &mut Context<Self>,
     ) -> R {
-        let old = self.engine.revision();
-        let result = f(&mut self.engine);
-        self.surface.invalidate();
-        if old != self.engine.revision() {
-            cx.emit(CodeEditorEvent::Changed {
-                revision: self.engine.revision(),
-            });
-        }
+        let result =
+            dispatch::apply_engine_update(&mut self.engine, &mut self.surface, f, |e| cx.emit(e));
         cx.notify();
         result
+    }
+    pub fn set_vim_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        dispatch::apply_vim_toggle(
+            &mut self.config,
+            &mut self.engine,
+            &mut self.surface,
+            enabled,
+            |e| cx.emit(e),
+        );
+        cx.notify();
+    }
+    pub fn vim_snapshot(&self) -> Option<emaki_core::VimSnapshot> {
+        self.engine.vim_snapshot()
     }
     pub fn text(&self) -> String {
         self.engine.doc().as_str().to_owned()
@@ -218,6 +230,7 @@ impl CodeEditorPart {
                 self.engine.set_selection(Selection::cursor(pos));
                 self.surface.invalidate();
             }
+            cx.stop_propagation();
             cx.notify();
             return;
         }
@@ -234,11 +247,13 @@ impl CodeEditorPart {
                 self.engine.set_selection(Selection::cursor(pos));
                 self.surface.invalidate();
             }
+            cx.stop_propagation();
             cx.notify();
             return;
         }
         if m.platform && key.key == "enter" {
             cx.emit(CodeEditorEvent::Submitted);
+            cx.stop_propagation();
             return;
         }
         let mods = KeyMods {
@@ -247,28 +262,20 @@ impl CodeEditorPart {
             alt: m.alt,
             shift: m.shift,
         };
-        if let Some(command) = input::map_keystroke(
+        match dispatch::dispatch_key(
+            &self.config,
+            &mut self.engine,
+            &mut self.surface,
             &key.key,
             mods,
-            self.config.vim,
-            self.engine.allows_text_input(),
+            |e| cx.emit(e),
         ) {
-            if command == EditCommand::Format {
+            dispatch::KeyDispatch::Ignored => return,
+            dispatch::KeyDispatch::Handled => cx.notify(),
+            dispatch::KeyDispatch::Apply(EditCommand::Format) => {
                 self.format(cx);
-            } else if let EditCommand::VimKey { key, ctrl } = command {
-                let old = self.engine.revision();
-                let (_, ex) = self.engine.handle_vim_key(&key, ctrl);
-                self.surface.invalidate();
-                if old != self.engine.revision() {
-                    cx.emit(CodeEditorEvent::Changed {
-                        revision: self.engine.revision(),
-                    });
-                }
-                if ex.is_some_and(|(name, _)| name == "format") {
-                    self.format(cx);
-                }
-                cx.notify();
-            } else {
+            }
+            dispatch::KeyDispatch::Apply(command) => {
                 let old = self.engine.revision();
                 input::apply_command_with_gpui_clipboard(
                     &mut self.engine,
@@ -284,6 +291,41 @@ impl CodeEditorPart {
                 cx.notify();
             }
         }
+        cx.stop_propagation();
+    }
+}
+
+/// Resolve the command handled directly in `CodeEditorPart::key_down`.
+///
+/// Printable characters (other than Enter and Tab) are deferred to
+/// `EntityInputHandler::replace_text_in_range` so platform text input and IME
+/// do not double-insert characters.
+fn key_down_command(
+    key: &str,
+    mods: KeyMods,
+    vim_enabled: bool,
+    allows_text_input: bool,
+) -> Option<EditCommand> {
+    if vim_enabled && !mods.cmd && (key == "escape" || (mods.ctrl && key == "[")) {
+        return Some(EditCommand::VimKey {
+            key: "escape".into(),
+            ctrl: false,
+        });
+    }
+    let command = input::map_keystroke(key, mods, vim_enabled, allows_text_input)?;
+    match &command {
+        EditCommand::Insert(text)
+            if allows_text_input
+                && !mods.cmd
+                && !mods.ctrl
+                && !mods.alt
+                && text != "\n"
+                && text != "\t" =>
+        {
+            None
+        }
+        EditCommand::Escape => None,
+        _ => Some(command),
     }
 }
 fn format_engine(engine: &mut EditorEngine, mut emit: impl FnMut(CodeEditorEvent)) -> bool {
@@ -350,9 +392,10 @@ impl LassoSurface for CodeEditorPart {
     }
 }
 impl Render for CodeEditorPart {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
         let focus = self.focus.clone();
+        let show_cursor = self.focus.is_focused(window);
         let bounds_owner = entity.clone();
         let mut root = div()
             .relative()
@@ -362,7 +405,7 @@ impl Render for CodeEditorPart {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .on_key_down(cx.listener(Self::key_down))
-            .child(TextElement::new(entity.clone()))
+            .child(TextElement::new(entity.clone()).show_cursor(show_cursor))
             .child(
                 canvas(
                     move |bounds, _, cx| {
@@ -392,6 +435,9 @@ impl Render for CodeEditorPart {
     }
 }
 impl EntityInputHandler for CodeEditorPart {
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        dispatch::text_input_accepted(&self.engine)
+    }
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -444,17 +490,9 @@ impl EntityInputHandler for CodeEditorPart {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.engine.allows_text_input()
-            && input::replace_text_in_range_with_surface(
-                &mut self.engine,
-                &mut self.surface,
-                range,
-                text,
-            )
-        {
-            cx.emit(CodeEditorEvent::Changed {
-                revision: self.engine.revision(),
-            });
+        if dispatch::accept_text(&mut self.engine, &mut self.surface, range, text, |e| {
+            cx.emit(e)
+        }) {
             window.notify_text_input_changed(&self.focus);
             cx.notify();
         }
@@ -467,18 +505,14 @@ impl EntityInputHandler for CodeEditorPart {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.engine.allows_text_input()
-            && input::replace_and_mark_text_in_range_with_surface(
-                &mut self.engine,
-                &mut self.surface,
-                range,
-                text,
-                selection,
-            )
-        {
-            cx.emit(CodeEditorEvent::Changed {
-                revision: self.engine.revision(),
-            });
+        if dispatch::accept_marked_text(
+            &mut self.engine,
+            &mut self.surface,
+            range,
+            text,
+            selection,
+            |e| cx.emit(e),
+        ) {
             window.notify_text_input_changed(&self.focus);
             cx.notify();
         }
@@ -603,5 +637,124 @@ mod tests {
             block_text_for_revision(&engine, &surface, &changed, 1, current),
             None
         );
+    }
+
+    #[test]
+    fn printable_keys_defer_to_ime_without_double_insertion() {
+        let mut engine = EditorEngine::new("", EditorConfig::default());
+        let mut surface = SurfaceState::default();
+        let keystrokes = [
+            (
+                "l",
+                KeyMods {
+                    shift: true,
+                    ..Default::default()
+                },
+                "L",
+            ),
+            ("e", KeyMods::default(), "e"),
+            ("a", KeyMods::default(), "a"),
+            ("n", KeyMods::default(), "n"),
+        ];
+        for (key, mods, ime_text) in keystrokes {
+            assert_eq!(
+                key_down_command(key, mods, false, engine.allows_text_input()),
+                None
+            );
+            // Vim insert mode (`vim_enabled: true, allows_text_input: true`) also defers.
+            assert_eq!(key_down_command(key, mods, true, true), None);
+            assert!(input::replace_text_in_range_with_surface(
+                &mut engine,
+                &mut surface,
+                None,
+                ime_text,
+            ));
+        }
+        assert_eq!(engine.doc().as_str(), "Lean");
+    }
+
+    #[test]
+    fn handled_edit_commands_remain_active_in_key_down() {
+        let plain = KeyMods::default();
+        let ctrl = KeyMods {
+            ctrl: true,
+            ..Default::default()
+        };
+        let cmd = KeyMods {
+            cmd: true,
+            ..Default::default()
+        };
+        let cmd_shift = KeyMods {
+            cmd: true,
+            shift: true,
+            ..Default::default()
+        };
+
+        assert_eq!(
+            key_down_command("enter", plain, false, true),
+            Some(EditCommand::Insert("\n".into()))
+        );
+        assert_eq!(
+            key_down_command("tab", plain, false, true),
+            Some(EditCommand::Insert("\t".into()))
+        );
+        assert_eq!(
+            key_down_command("backspace", plain, false, true),
+            Some(EditCommand::Backspace)
+        );
+        assert_eq!(
+            key_down_command("delete", plain, false, true),
+            Some(EditCommand::Delete)
+        );
+        for (key, expected) in [
+            ("left", EditCommand::Left { extend: false }),
+            ("right", EditCommand::Right { extend: false }),
+            ("up", EditCommand::Up { extend: false }),
+            ("down", EditCommand::Down { extend: false }),
+            ("home", EditCommand::Home { extend: false }),
+            ("end", EditCommand::End { extend: false }),
+        ] {
+            assert_eq!(key_down_command(key, plain, false, true), Some(expected));
+        }
+        for (key, expected) in [
+            ("a", EditCommand::SelectAll),
+            ("c", EditCommand::Copy),
+            ("v", EditCommand::Paste),
+            ("x", EditCommand::Cut),
+            ("z", EditCommand::Undo),
+        ] {
+            assert_eq!(key_down_command(key, cmd, false, true), Some(expected));
+        }
+        assert_eq!(
+            key_down_command("z", cmd_shift, false, true),
+            Some(EditCommand::Redo)
+        );
+        assert_eq!(
+            key_down_command("f", cmd_shift, false, true),
+            Some(EditCommand::Format)
+        );
+        for (key, expected) in [
+            ("a", EditCommand::Home { extend: false }),
+            ("e", EditCommand::End { extend: false }),
+            ("f", EditCommand::Right { extend: false }),
+            ("b", EditCommand::Left { extend: false }),
+            ("p", EditCommand::Up { extend: false }),
+            ("n", EditCommand::Down { extend: false }),
+            ("h", EditCommand::Backspace),
+            ("d", EditCommand::Delete),
+            ("k", EditCommand::KillToLineEnd),
+            ("u", EditCommand::KillToLineStart),
+            ("w", EditCommand::DeleteWordBackward),
+        ] {
+            assert_eq!(key_down_command(key, ctrl, false, true), Some(expected));
+        }
+        assert_eq!(
+            key_down_command("x", plain, true, false),
+            Some(EditCommand::VimKey {
+                key: "x".into(),
+                ctrl: false,
+            })
+        );
+        assert_eq!(key_down_command("escape", plain, false, true), None);
     }
 }

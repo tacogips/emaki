@@ -21,6 +21,9 @@ struct Cli {
     /// Title of the pane to focus at startup, for example `Diagram` (ASCII case-insensitive).
     #[arg(long, value_name = "TITLE")]
     focus: Option<String>,
+    /// Enable Vim modal editing in the code editor pane after start-up (runtime toggle path).
+    #[arg(long)]
+    vim: bool,
 }
 
 fn main() {
@@ -29,6 +32,7 @@ fn main() {
         video,
         images,
         focus,
+        vim,
     } = Cli::parse();
     let text = file
         .as_ref()
@@ -51,6 +55,7 @@ fn main() {
                         video.clone(),
                         images.clone(),
                         focus.clone(),
+                        vim,
                         window,
                         cx,
                     )

@@ -59,12 +59,14 @@ Every file has exactly one owner. Wave 2 depends on wave 1 only because the live
 - `mise run formal:verify` runs only if `proofs/` changed. It must not have.
 
 ## Completion Criteria (ticked only from evidence in the sub-plan progress logs)
-- [ ] C1: live snapshots show `2g`/`2d`; `2dd` and `2d0i` keep baseline behaviour (plan 01).
-- [ ] `serde =1.0.230`, `serde_json =1.0.157`, and `Cargo.lock` matches (plan 02).
-- [ ] Routing reads the engine; Vim Escape; `accepts_text_input`; `VimStateChanged`; `set_vim_enabled`; `vim_snapshot`; shared dispatch path tests (plan 03).
-- [ ] `vim_status.rs` widget, its exports and formatting tests including the live `2g` (plan 04).
-- [ ] Demo `--vim` host, and the native macOS check recorded (plan 05).
-- [ ] The final gate above exits 0.
+- [x] C1: live snapshots show `2g`/`2d`; `2dd` and `2d0i` keep baseline behaviour (plan 01).
+- [x] `serde =1.0.230`, `serde_json =1.0.157`, and `Cargo.lock` matches (plan 02).
+- [x] Routing reads the engine; Vim Escape; `accepts_text_input`; `VimStateChanged`; `set_vim_enabled`; `vim_snapshot`; shared dispatch path tests (plan 03).
+- [x] `vim_status.rs` widget, its exports and formatting tests including the live `2g` (plan 04).
+- [x] Demo `--vim` host, and the native macOS check recorded (plan 05; recorded as NOT RUN, which the plan allows).
+- [x] The final gate above exits 0.
 
 ## Progress Log
 (workflow finalization only; workers write to `impl-plans/progress/<planId>.md`)
+
+- 2026-12-11 (Step 8 docs refresh): test-integrity, adversarial review and integration review (comm-000075) accepted all five slices. Final gate: `mise run verify` exit 0, 380/380 (`tmp/vimbar-20261211/reconcile-wave-005/nextest.log`, `tmp/vimbar-20261211/vimbar-05-demo-vim-host/final-verify.log`). `mise run build` exit 0. vimbar did not change `proofs/`. Open manual item: the native macOS IME check (`mise run run -- --vim`) is NOT RUN. The plans are archived to `impl-plans/completed/`. The dispatch manifest stays at `impl-plans/active/vimbar-20261211-dispatch.json`.

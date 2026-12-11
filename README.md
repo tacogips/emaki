@@ -541,6 +541,10 @@ Checks: `npm run check`, `npm run build`, `npm run smoke` (browser smoke with mo
 The Rust workspace is a native Editor & Document View kit built directly on GPUI (`gpui-pre` 0.3.14). `crates/emaki-core` is the dependency-free engine (doc, history, heightmap, decor, highlight, diff, editor, vim, hop, lasso, format, rich, canvas, stream, protocol). Its pure logic is specified in Lean under `proofs/`. `crates/emaki-gpui` adapts the engine to GPUI as composable parts that other crates can use. They are re-exported from `emaki_gpui::kit`:
 
 - `CodeEditorPart`: a code editor with highlighting, Vim and formatting. Each instance is independent.
+  - The engine owns the Vim state. Turn Vim on or off at runtime with `set_vim_enabled(enabled, cx)` or `update_engine(|e| e.set_vim_enabled(..), cx)`. Key routing follows the engine, not the construction-time `config.vim`. Normal-mode keys never reach text input or the IME.
+  - With Vim enabled, Escape and Ctrl-[ return to Normal from every mode. During IME composition, the first Escape goes to the IME.
+  - `vim_snapshot()` returns `Some(VimSnapshot)` while Vim is enabled. `CodeEditorEvent::VimStateChanged` fires when the enabled flag or the snapshot changes.
+- `vim_status_bar(&VimSnapshot, VimStatusTheme) -> Div`: a stateless, single-line Vim status bar that the host composes, for example under a `CodeEditorPart`. It shows a mode badge (`-- NORMAL --`, `-- INSERT --`, `-- VISUAL --`, `-- V-LINE --`, `-- REPLACE --`, `-- OP-PENDING --`) or the active `:`/`/`/`?` prompt, plus the message and any pending keys (for example `2g`). `vim_status_line` returns the same text as a `VimStatusLine`.
 - `DocumentViewPart`: a read-only view of a plain or rich document (`DocumentSource`).
 - `RichEditorPart`: rich text with anchored image, video and canvas blocks, justified rows and mixed font sizes.
 - `DrawCanvasPart`: a drawing canvas.
@@ -585,6 +589,7 @@ Run every Rust command through mise (see `AGENTS.md`):
 ```sh
 mise run run            # demo: a carousel strip with a code editor, document view, rich editor with lasso, PDF reader and catalog, canvas, diagram, stream composer
 mise run run --focus Diagram     # start on a pane by title; also [FILE], --video PATH, --images DIR (see --help)
+mise run run --vim      # enable Vim in the code editor at runtime and show the Vim status bar under it
 mise run verify         # fmt-check, workspace clippy -D warnings, all nextest tests
 mise run formal:verify  # Lean proofs (V1)
 EMAKI_REQUIRE_ORACLE=1 mise run test-verbose  # Lean differential oracle, 18 families including diagram, strip and pageview (V3)
