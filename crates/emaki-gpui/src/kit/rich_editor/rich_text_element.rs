@@ -6,7 +6,7 @@
 use super::caret_rules::{CaretOwner, Edge, caret_owner, marker_caret_rect, marker_ime_row};
 use super::layout_rules::{Segment, segment_paragraph};
 use super::row_geometry::{RowInput, build_row_geometry};
-use super::row_map::justify_row;
+use super::row_map::{justify_row, justify_row_with_spacing, plan_total_fit_rows};
 use super::sized_shape::{row_height, shape_sized_runs, size_ranges_for_segment, wrap_breaks};
 use super::stack_rules::ParagraphStack;
 use super::text_rows::{ExpandedTabs, colored_runs, display_range_for_row};
@@ -25,10 +25,11 @@ use crate::kit::layout::{IRect, LayoutInputs, VisualRow, clip_rows};
 use emaki_core::{highlight::LineToken, palette::Rgba as CoreRgba, vim::CursorShape};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    Window, WrappedLine, fill, point, px, relative, size,
+    LayoutId, PaintQuad, Pixels, Point, ShapedLine, Style, TextAlign, TextRun, Window, WrappedLine,
+    fill, point, px, relative, size,
 };
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 /// A GPUI element which lays out and paints a host's core editor state.
 pub(super) struct RichTextElement<H: RichTextHost> {
@@ -42,7 +43,7 @@ impl<H: RichTextHost> RichTextElement<H> {
 }
 
 struct PaintedLine {
-    layout: WrappedLine,
+    layout: Rc<WrappedLine>,
     origin: Point<Pixels>,
 }
 
@@ -138,27 +139,39 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
         style.font().hash(&mut hasher);
         f32::from(font_size).to_bits().hash(&mut hasher);
         let font_key = hasher.finish();
-        let (engine, store, gutter, wrap, first, tokens) = self.owner.update(cx, |host, cx| {
-            let store = host.rich_store().clone();
-            let gutter = host.gutter();
-            let wrap = host.wrap();
-            let width = (f32::from(bounds.size.width) - if gutter { 40.0 } else { 0.0 }).max(0.0);
-            let expected_width = if wrap { width as i32 } else { 0 };
-            let stale_heights =
-                wrap_metrics_changed(host.surface().snapshot(), expected_width, font_key);
-            let engine = host.engine_mut();
-            if stale_heights {
-                engine.heightmap_mut().set_text_heights(&[]);
-            }
-            engine.set_viewport_height(f32::from(bounds.size.height).max(1.));
-            let (first, last) = engine.visible_lines();
-            let tokens = engine.tokens_for_lines(first, last);
-            if engine.highlight_is_approximate() {
-                engine.catch_up_highlight();
-                cx.notify();
-            }
-            (engine.clone(), store, gutter, wrap, first, tokens)
-        });
+        let (engine, store, gutter, wrap, first, tokens, mut text_cache) =
+            self.owner.update(cx, |host, cx| {
+                let store = host.rich_store().clone();
+                let gutter = host.gutter();
+                let wrap = host.wrap();
+                let width =
+                    (f32::from(bounds.size.width) - if gutter { 40.0 } else { 0.0 }).max(0.0);
+                let expected_width = if wrap { width as i32 } else { 0 };
+                let stale_heights =
+                    wrap_metrics_changed(host.surface().snapshot(), expected_width, font_key);
+                let text_cache = host.surface_mut().take_text_cache();
+                let engine = host.engine_mut();
+                if stale_heights {
+                    engine.heightmap_mut().set_text_heights(&[]);
+                }
+                engine.set_viewport_height(f32::from(bounds.size.height).max(1.));
+                let (first, last) = engine.visible_lines();
+                let tokens = engine.tokens_for_lines(first, last);
+                if engine.highlight_is_approximate() {
+                    engine.catch_up_highlight();
+                    cx.notify();
+                }
+                (
+                    engine.clone(),
+                    store,
+                    gutter,
+                    wrap,
+                    first,
+                    tokens,
+                    text_cache,
+                )
+            });
+        text_cache.begin_frame();
         let gutter_width = if gutter { 40.0 } else { 0.0 };
         let width = (f32::from(bounds.size.width) - gutter_width).max(0.0);
         let height = f32::from(bounds.size.height).max(0.0);
@@ -332,16 +345,14 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                 } else {
                     shape_sized_runs(window, &expanded.text, &runs, &sizes, f32::from(font_size))
                 };
-                let Ok(shaped) = window.text_system().shape_text(
-                    SharedString::from(expanded.text.clone()),
+                let Some(layout) = text_cache.get_or_shape_wrapped(
+                    &expanded.text,
                     font_size,
+                    font_key,
                     &runs,
                     wrap.then_some(px(width.max(1.))),
-                    None,
+                    window,
                 ) else {
-                    continue;
-                };
-                let Some(layout) = shaped.into_iter().next() else {
                     continue;
                 };
                 let y = stack.y();
@@ -362,9 +373,7 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                         strikethrough: None,
                     };
                     let shaped =
-                        window
-                            .text_system()
-                            .shape_line(label.into(), font_size, &[run], None);
+                        text_cache.get_or_shape_line(&label, font_size, font_key, &[run], window);
                     let x = (gutter_width - f32::from(shaped.width()) - 5.).max(0.);
                     gutter_lines.push((shaped, point(bounds.left() + px(x), bounds.top() + px(y))));
                 }
@@ -407,14 +416,36 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                 let background_index = backgrounds.len();
                 let mut segment_height = 0.0;
                 let shaped_line = &layout.unwrapped_layout;
-                let paint_line = window.text_system().shape_line(
-                    SharedString::from(expanded.text.clone()),
-                    font_size,
-                    &runs,
-                    None,
-                );
-                let mut paint_cursor = paint_line.cursor();
                 let is_justify = store.block(line_ix).align == BlockAlign::Justify;
+                let mut total_fit_spacings: Option<Vec<f32>> = None;
+                if is_justify && wrap {
+                    let full_stops: Vec<(usize, f32)> = if sized.is_some() {
+                        cumulative.clone()
+                    } else {
+                        expanded
+                            .text
+                            .char_indices()
+                            .map(|(i, _)| (i, f32::from(shaped_line.x_for_index(i))))
+                            .chain(std::iter::once((
+                                expanded.text.len(),
+                                f32::from(shaped_line.x_for_index(expanded.text.len())),
+                            )))
+                            .collect()
+                    };
+                    if let Some(planned) =
+                        plan_total_fit_rows(&expanded.text, &full_stops, width.max(1.0))
+                    {
+                        breaks = std::iter::once(0)
+                            .chain(planned.iter().map(|row| row.byte_range.end))
+                            .collect();
+                        total_fit_spacings =
+                            Some(planned.into_iter().map(|row| row.word_spacing).collect());
+                    }
+                }
+                let paint_line = (is_justify && sized.is_none()).then(|| {
+                    text_cache.get_or_shape_line(&expanded.text, font_size, font_key, &runs, window)
+                });
+                let mut paint_cursor = paint_line.as_ref().map(ShapedLine::cursor);
                 let boundaries: Vec<usize> = line_tokens
                     .iter()
                     .flat_map(|t| [line_start + t.from, line_start + t.to])
@@ -482,13 +513,19 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                         bounds.left() + px(gutter_width + row_offset),
                         bounds.top() + px(y),
                     );
-                    let xmap = justify_row(
-                        &natural_stops,
-                        &gaps,
-                        row_width,
-                        width,
-                        is_justify && wrap_ix + 2 < breaks.len(),
-                    );
+                    let xmap = if let Some(spacing) =
+                        total_fit_spacings.as_ref().and_then(|s| s.get(wrap_ix))
+                    {
+                        justify_row_with_spacing(&natural_stops, &gaps, *spacing)
+                    } else {
+                        justify_row(
+                            &natural_stops,
+                            &gaps,
+                            row_width,
+                            width,
+                            is_justify && wrap_ix + 2 < breaks.len(),
+                        )
+                    };
                     let marker_edges: Vec<_> =
                         markers.iter().flat_map(|m| [m.start, m.end]).collect();
                     let fragment_edges: Vec<_> = fragment_sizes
@@ -537,7 +574,7 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                                 ));
                             }
                         }
-                    } else if is_justify {
+                    } else if is_justify && let Some(paint_cursor) = paint_cursor.as_mut() {
                         for (index, &(start, x)) in geometry.piece_xs.iter().enumerate() {
                             let end = geometry
                                 .piece_xs
@@ -658,6 +695,7 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
             font_key,
             ime_marked_range: composition,
         };
+        text_cache.evict_stale();
         self.owner.update(cx, |host, cx| {
             let heightmap = host.engine_mut().heightmap_mut();
             let previous_revision = heightmap.revision();
@@ -666,6 +704,7 @@ impl<H: RichTextHost> Element for RichTextElement<H> {
                 cx.notify();
             }
             let surface = host.surface_mut();
+            surface.restore_text_cache(text_cache);
             let media_changed = surface
                 .snapshot()
                 .is_none_or(|snapshot| snapshot.inputs != inputs || snapshot.media != media);

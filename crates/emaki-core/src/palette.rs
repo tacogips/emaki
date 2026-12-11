@@ -71,6 +71,108 @@ impl Rgba {
             _ => None,
         }
     }
+
+    /// IEC 61966-2-1 sRGB transfer decode (gamma-encoded `[0, 1]` -> linear light).
+    #[must_use]
+    pub fn srgb_decode(c: f32) -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// IEC 61966-2-1 sRGB transfer encode (linear light `[0, 1]` -> gamma-encoded).
+    #[must_use]
+    pub fn srgb_encode(c: f32) -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    /// WCAG 2.1 relative luminance in linear sRGB `[0.0, 1.0]`.
+    #[must_use]
+    pub fn relative_luminance(self) -> f32 {
+        0.2126 * Self::srgb_decode(self.r)
+            + 0.7152 * Self::srgb_decode(self.g)
+            + 0.0722 * Self::srgb_decode(self.b)
+    }
+
+    /// WCAG 2.1 contrast ratio in `[1.0, 21.0]` between `self` and `other`.
+    #[must_use]
+    pub fn contrast_ratio(self, other: Self) -> f32 {
+        let l1 = self.relative_luminance();
+        let l2 = other.relative_luminance();
+        let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// Picks whichever of `dark` or `light` has higher WCAG 2.1 contrast on `self`.
+    #[must_use]
+    pub fn contrasting_ink(self, dark: Self, light: Self) -> Self {
+        if self.contrast_ratio(dark) >= self.contrast_ratio(light) {
+            dark
+        } else {
+            light
+        }
+    }
+
+    /// Converts sRGB `[0, 1]` to Björn Ottosson's perceptual Oklab `[L, a, b]`.
+    #[must_use]
+    pub fn to_oklab(self) -> [f32; 3] {
+        let r = Self::srgb_decode(self.r);
+        let g = Self::srgb_decode(self.g);
+        let b = Self::srgb_decode(self.b);
+        let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        [
+            0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+            0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+        ]
+    }
+
+    /// Converts Oklab `[L, a, b]` with alpha to clamped sRGB [`Rgba`].
+    #[must_use]
+    pub fn from_oklab([l, a, b]: [f32; 3], alpha: f32) -> Self {
+        let l_ = l + 0.396_337_78 * a + 0.215_803_76 * b;
+        let m_ = l - 0.105_561_346 * a - 0.063_854_17 * b;
+        let s_ = l - 0.089_484_18 * a - 1.291_485_5 * b;
+        let l3 = l_ * l_ * l_;
+        let m3 = m_ * m_ * m_;
+        let s3 = s_ * s_ * s_;
+        let r = 4.076_741_7 * l3 - 3.307_711_6 * m3 + 0.230_969_94 * s3;
+        let g = -1.268_438 * l3 + 2.609_757_4 * m3 - 0.341_319_38 * s3;
+        let b_ = -0.004_196_086_3 * l3 - 0.703_418_6 * m3 + 1.707_614_7 * s3;
+        Self {
+            r: Self::srgb_encode(r),
+            g: Self::srgb_encode(g),
+            b: Self::srgb_encode(b_),
+            a: alpha.clamp(0.0, 1.0),
+        }
+    }
+
+    /// Perceptually blends `self` toward `other` by `t` in `[0.0, 1.0]` in Oklab space.
+    #[must_use]
+    pub fn mix_oklab(self, other: Self, t: f32) -> Self {
+        let t = t.clamp(0.0, 1.0);
+        let inv = 1.0 - t;
+        let a = self.to_oklab();
+        let b = other.to_oklab();
+        Self::from_oklab(
+            [
+                a[0] * inv + b[0] * t,
+                a[1] * inv + b[1] * t,
+                a[2] * inv + b[2] * t,
+            ],
+            self.a * inv + other.a * t,
+        )
+    }
 }
 
 /// Editor color palette (`src/render/palette.ts`).
@@ -162,4 +264,39 @@ pub fn default_token_colors() -> HashMap<String, Rgba> {
         .iter()
         .map(|&(k, (r, g, b))| (k.to_string(), Rgba::from_u8(r, g, b, 255)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wcag_luminance_and_contrast_match_extremes() {
+        let black = Rgba::new(0.0, 0.0, 0.0, 1.0);
+        let white = Rgba::new(1.0, 1.0, 1.0, 1.0);
+        assert!((black.relative_luminance() - 0.0).abs() < 1e-6);
+        assert!((white.relative_luminance() - 1.0).abs() < 1e-6);
+        assert!((black.contrast_ratio(white) - 21.0).abs() < 1e-3);
+        // Yellow (#FDE047) has high linear luminance and must pick dark ink.
+        let yellow = Rgba::parse_hex("#FDE047").unwrap();
+        assert_eq!(yellow.contrasting_ink(black, white), black);
+        // Deep indigo (#1E1B4B) must pick light ink.
+        let indigo = Rgba::parse_hex("#1E1B4B").unwrap();
+        assert_eq!(indigo.contrasting_ink(black, white), white);
+    }
+
+    #[test]
+    fn oklab_round_trip_and_mix_preserve_endpoints() {
+        let accent = Rgba::parse_hex("#2B8AEF").unwrap();
+        let round = Rgba::from_oklab(accent.to_oklab(), accent.a);
+        assert!((round.r - accent.r).abs() < 1e-3);
+        assert!((round.g - accent.g).abs() < 1e-3);
+        assert!((round.b - accent.b).abs() < 1e-3);
+
+        let bg = Rgba::parse_hex("#FFFFFF").unwrap();
+        let at_zero = bg.mix_oklab(accent, 0.0);
+        let at_one = bg.mix_oklab(accent, 1.0);
+        assert!((at_zero.r - bg.r).abs() < 1e-3);
+        assert!((at_one.b - accent.b).abs() < 1e-3);
+    }
 }

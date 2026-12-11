@@ -41,3 +41,12 @@ Test and demo PDFs are generated at runtime by `emaki_pdf_hayro::sample`; no fon
 ## Diagram shapes
 
 `serde` 1.0.229 and `serde_json` 1.0.154 (MIT OR Apache-2.0) are also used by `emaki-diagram-core`. Emaki bundles only original MIT-licensed shape definitions; no ECMA-376 `presetShapeDefinitions.xml` files or derived ECMA preset data are bundled.
+
+## Typography, justification, and state-machine primitives
+
+The following MIT-licensed algorithms and designs from Anomaly's Rune (`https://github.com/anomalyco/rune`, MIT, Copyright Anomaly) were adapted for `emaki-core` and `emaki-gpui`:
+
+- `emaki-core::justify` — adapted from `rune-justify` (Knuth-Plass total-fit paragraph solver) and `rune-text/src/layout/pretty.rs` (orphan-avoiding pretty line breaking).
+- `emaki-core::typography` — zero-allocation single-line whitespace collapsing (`collapse_whitespace`), UAX #9 first-strong direction detection, CSS font-family list parsing, and typographic style tokens informed by `rune-text` and `rune-core::tok`.
+- `emaki-core::machine` — `Attempt`, `Seq`, and `Effects` adapted from `rune-core::machine`.
+- `emaki-gpui::fonts` and `emaki-gpui::kit::text_cache` — case-insensitive font fallback resolution and split shape-key / layout-key text caching informed by `rune-text`.

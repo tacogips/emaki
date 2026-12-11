@@ -28,27 +28,38 @@ use emaki_core::{
 };
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, InspectorElementId,
-    LayoutId, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    Window, WrappedLine, fill, point, px, relative, size,
+    LayoutId, PaintQuad, Pixels, Point, ShapedLine, Style, TextAlign, TextRun, Window, WrappedLine,
+    fill, point, px, relative, size,
 };
 use std::{
     hash::{Hash, Hasher},
     ops::Range,
+    rc::Rc,
 };
 
 /// A GPUI element which lays out and paints a host's core editor state.
 pub struct TextElement<H: TextHost> {
     owner: Entity<H>,
+    show_cursor: bool,
 }
 
 impl<H: TextHost> TextElement<H> {
     pub fn new(owner: Entity<H>) -> Self {
-        Self { owner }
+        Self {
+            owner,
+            show_cursor: true,
+        }
+    }
+
+    #[must_use]
+    pub fn show_cursor(mut self, show_cursor: bool) -> Self {
+        self.show_cursor = show_cursor;
+        self
     }
 }
 
 struct PaintedLine {
-    layout: WrappedLine,
+    layout: Rc<WrappedLine>,
     origin: Point<Pixels>,
 }
 
@@ -306,26 +317,30 @@ impl<H: TextHost> Element for TextElement<H> {
         style.font().hash(&mut hasher);
         f32::from(font_size).to_bits().hash(&mut hasher);
         let font_key = hasher.finish();
-        let (engine, gutter, wrap, first, tokens) = self.owner.update(cx, |host, cx| {
-            let gutter = host.gutter();
-            let wrap = host.wrap();
-            let width = (f32::from(bounds.size.width) - if gutter { 40.0 } else { 0.0 }).max(0.0);
-            let expected_width = if wrap { width as i32 } else { 0 };
-            let stale_heights =
-                wrap_metrics_changed(host.surface().snapshot(), expected_width, font_key);
-            let engine = host.engine_mut();
-            if stale_heights {
-                engine.heightmap_mut().set_text_heights(&[]);
-            }
-            engine.set_viewport_height(f32::from(bounds.size.height).max(1.));
-            let (first, last) = engine.visible_lines();
-            let tokens = engine.tokens_for_lines(first, last);
-            if engine.highlight_is_approximate() {
-                engine.catch_up_highlight();
-                cx.notify();
-            }
-            (engine.clone(), gutter, wrap, first, tokens)
-        });
+        let (engine, gutter, wrap, first, tokens, mut text_cache) =
+            self.owner.update(cx, |host, cx| {
+                let gutter = host.gutter();
+                let wrap = host.wrap();
+                let width =
+                    (f32::from(bounds.size.width) - if gutter { 40.0 } else { 0.0 }).max(0.0);
+                let expected_width = if wrap { width as i32 } else { 0 };
+                let stale_heights =
+                    wrap_metrics_changed(host.surface().snapshot(), expected_width, font_key);
+                let text_cache = host.surface_mut().take_text_cache();
+                let engine = host.engine_mut();
+                if stale_heights {
+                    engine.heightmap_mut().set_text_heights(&[]);
+                }
+                engine.set_viewport_height(f32::from(bounds.size.height).max(1.));
+                let (first, last) = engine.visible_lines();
+                let tokens = engine.tokens_for_lines(first, last);
+                if engine.highlight_is_approximate() {
+                    engine.catch_up_highlight();
+                    cx.notify();
+                }
+                (engine.clone(), gutter, wrap, first, tokens, text_cache)
+            });
+        text_cache.begin_frame();
         let gutter_width = if gutter { 40.0 } else { 0.0 };
         let width = (f32::from(bounds.size.width) - gutter_width).max(0.0);
         let height = f32::from(bounds.size.height).max(0.0);
@@ -378,16 +393,14 @@ impl<H: TextHost> Element for TextElement<H> {
                 line_style,
                 &marks,
             );
-            let Ok(shaped) = window.text_system().shape_text(
-                SharedString::from(expanded.text.clone()),
+            let Some(layout) = text_cache.get_or_shape_wrapped(
+                &expanded.text,
                 font_size,
+                font_key,
                 &runs,
                 wrap.then_some(px(width.max(1.))),
-                None,
+                window,
             ) else {
-                continue;
-            };
-            let Some(layout) = shaped.into_iter().next() else {
                 continue;
             };
             let y = engine.heightmap().line_top(line_ix) - scroll + extra_height;
@@ -408,9 +421,8 @@ impl<H: TextHost> Element for TextElement<H> {
                     underline: None,
                     strikethrough: None,
                 };
-                let shaped = window
-                    .text_system()
-                    .shape_line(label.into(), font_size, &[run], None);
+                let shaped =
+                    text_cache.get_or_shape_line(&label, font_size, font_key, &[run], window);
                 let x = (gutter_width - f32::from(shaped.width()) - 5.).max(0.);
                 gutter_lines.push((shaped, point(bounds.left() + px(x), bounds.top() + px(y))));
             }
@@ -526,18 +538,19 @@ impl<H: TextHost> Element for TextElement<H> {
                         ));
                     }
                 }
-                if let Some(caret) = selection
-                    .is_empty()
-                    .then(|| {
-                        caret_in_row(
-                            &expanded,
-                            line_start,
-                            selection.head,
-                            &(pair[0]..pair[1]),
-                            wrap_ix + 2 == breaks.len(),
-                        )
-                    })
-                    .flatten()
+                if self.show_cursor
+                    && let Some(caret) = selection
+                        .is_empty()
+                        .then(|| {
+                            caret_in_row(
+                                &expanded,
+                                line_start,
+                                selection.head,
+                                &(pair[0]..pair[1]),
+                                wrap_ix + 2 == breaks.len(),
+                            )
+                        })
+                        .flatten()
                 {
                     let x = shaped_line.x_for_index(caret) - baseline_x;
                     let (w, h, dy) = match engine.cursor_shape() {
@@ -581,6 +594,7 @@ impl<H: TextHost> Element for TextElement<H> {
             font_key,
             ime_marked_range: composition,
         };
+        text_cache.evict_stale();
         self.owner.update(cx, |host, cx| {
             let heightmap = host.engine_mut().heightmap_mut();
             let previous_revision = heightmap.revision();
@@ -589,6 +603,7 @@ impl<H: TextHost> Element for TextElement<H> {
                 cx.notify();
             }
             let surface = host.surface_mut();
+            surface.restore_text_cache(text_cache);
             let revision = surface.publish(
                 inputs,
                 gutter_width as i32,

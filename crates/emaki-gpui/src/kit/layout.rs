@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use super::lasso_surface::LassoFrame;
+use super::text_cache::TextShapeCache;
 use emaki_core::lasso::{HitBox, LassoTarget, TargetKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,10 +162,21 @@ pub struct SurfaceState {
     valid: bool,
     next_revision: u64,
     ime_rows: Vec<ImeRow>,
+    text_cache: TextShapeCache,
 }
 impl SurfaceState {
     pub fn invalidate(&mut self) {
         self.valid = false;
+    }
+
+    /// Takes ownership of the per-surface text shaping cache for a prepaint pass.
+    pub(crate) fn take_text_cache(&mut self) -> TextShapeCache {
+        std::mem::take(&mut self.text_cache)
+    }
+
+    /// Restores the per-surface text shaping cache after a prepaint pass.
+    pub(crate) fn restore_text_cache(&mut self, cache: TextShapeCache) {
+        self.text_cache = cache;
     }
     pub fn publish(
         &mut self,

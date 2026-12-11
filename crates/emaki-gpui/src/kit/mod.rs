@@ -14,6 +14,7 @@ pub mod media;
 pub mod pdf_embed;
 pub mod rich_editor;
 pub mod stream_composer;
+pub mod text_cache;
 pub mod text_element;
 pub mod widgets;
 
