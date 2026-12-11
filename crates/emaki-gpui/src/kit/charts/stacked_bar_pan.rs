@@ -216,7 +216,8 @@ impl ViewportPan {
     ///
     /// Returns `true` if the scroll offset changed.
     pub(super) fn wheel_scroll(&mut self, wheel_dx: f32, max_scroll: f32) -> bool {
-        if !wheel_dx.is_finite() || wheel_dx == 0.0 || !max_scroll.is_finite() || max_scroll <= 0.0 {
+        if !wheel_dx.is_finite() || wheel_dx == 0.0 || !max_scroll.is_finite() || max_scroll <= 0.0
+        {
             return false;
         }
         let prev = self.resolve_scroll(max_scroll);
@@ -236,7 +237,7 @@ pub(super) fn register_drag_pan_listeners(weak: WeakEntity<StackedBarChart>, win
             return;
         }
         let _ = move_entity.update(cx, |this, cx| {
-            if event.pressed_button != Some(MouseButton::Right) {
+            if event.pressed_button != Some(MouseButton::Left) {
                 this.end_drag_pan(cx);
                 return;
             }
@@ -245,7 +246,7 @@ pub(super) fn register_drag_pan_listeners(weak: WeakEntity<StackedBarChart>, win
     });
 
     window.on_mouse_event::<MouseUpEvent>(move |event, phase, _window, cx| {
-        if phase != DispatchPhase::Bubble || event.button != MouseButton::Right {
+        if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
             return;
         }
         let _ = weak.update(cx, |this, cx| {

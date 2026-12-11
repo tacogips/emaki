@@ -508,7 +508,7 @@ impl Render for StackedBarChart {
             .flex_1()
             .h_full()
             .on_mouse_down(
-                MouseButton::Right,
+                MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                     this.pan.start_drag(f32::from(event.position.x));
                     this.update_hovered(None, cx);
@@ -582,7 +582,7 @@ impl Render for StackedBarChart {
         if let Some(model) = tooltip_model {
             let origin = point(px(model.layout.origin.x), px(model.layout.origin.y));
             let panel = render_tooltip_panel(model, entity_id, self.theme).on_mouse_down(
-                MouseButton::Right,
+                MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, _window, cx| {
                     this.pan.start_drag(f32::from(event.position.x));
                     this.update_hovered(None, cx);
