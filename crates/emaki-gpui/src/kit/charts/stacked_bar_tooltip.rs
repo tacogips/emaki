@@ -135,6 +135,9 @@ pub(super) fn prepare_tooltip_model(
             continue;
         }
         let val = sanitize_non_negative(bucket.values.get(i).copied().unwrap_or(0.0));
+        if val <= 0.0 {
+            continue;
+        }
         let value_text = (value_formatter)(val);
         let lw = measure_w(item.label.as_ref());
         let vw = measure_w(value_text.as_ref());
