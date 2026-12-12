@@ -1,7 +1,14 @@
 //! Translucent glass Bento design-system primitives for macOS vibrancy windows.
 
+use std::f32::consts::TAU;
+
 use gpui::prelude::*;
-use gpui::{Div, FontWeight, Hsla, SharedString, WindowAppearance, div, hsla, px};
+use gpui::{
+    AnyElement, Div, ElementId, FontWeight, Hsla, PathBuilder, SharedString, Stateful,
+    WindowAppearance, canvas, div, hsla, point, px,
+};
+
+use crate::kit::icon_button::IconTheme;
 
 /// Theme palette and geometry tokens for translucent Bento cards and tiles.
 ///
@@ -195,6 +202,291 @@ pub fn bento_stat_tile(
     tile
 }
 
+/// Returns an opaque (`a = 1.0`) copy of `color` for modal dialogs, dropdowns,
+/// and tooltips rendered over translucent vibrancy surfaces.
+#[must_use]
+pub fn opaque_hsla(color: Hsla) -> Hsla {
+    hsla(color.h, color.s, color.l, 1.0)
+}
+
+/// Derives an [`IconTheme`] from a [`BentoTheme`] with an opaque tooltip surface.
+#[must_use]
+pub fn bento_icon_theme(theme: &BentoTheme) -> IconTheme {
+    IconTheme {
+        surface_bg: theme.surface_subtle,
+        text: theme.text_secondary,
+        border: theme.border_subtle,
+        hover_bg: theme.surface_elevated,
+        active_bg: theme.accent_muted,
+        active_fg: theme.text_primary,
+        active_border: theme.accent,
+        tooltip_bg: opaque_hsla(theme.surface_elevated),
+        tooltip_border: theme.border,
+        tooltip_text: theme.text_primary,
+    }
+}
+
+/// Builds an iOS-style pill toggle switch (`40x22` standard, or `30x17` when `compact` is `true`).
+#[must_use]
+pub fn bento_toggle_switch(
+    id: impl Into<ElementId>,
+    checked: bool,
+    compact: bool,
+    theme: &BentoTheme,
+) -> Stateful<Div> {
+    let track_bg = if checked {
+        theme.positive
+    } else {
+        theme.border
+    };
+    let (track_w, track_h, knob_d) = if compact {
+        (30.0, 17.0, 13.0)
+    } else {
+        (40.0, 22.0, 18.0)
+    };
+    let knob = div()
+        .size(px(knob_d))
+        .rounded_full()
+        .bg(hsla(0.0, 0.0, 1.0, 0.96))
+        .border_1()
+        .border_color(hsla(0.0, 0.0, 0.0, 0.12));
+
+    let mut track = div()
+        .id(id)
+        .flex()
+        .flex_row()
+        .items_center()
+        .flex_none()
+        .w(px(track_w))
+        .h(px(track_h))
+        .px(px(2.0))
+        .rounded_full()
+        .bg(track_bg)
+        .cursor_pointer();
+    track = if checked {
+        track.justify_end()
+    } else {
+        track.justify_start()
+    };
+    track.child(knob)
+}
+
+/// Builds a compact selectable Bento filter pill button.
+#[must_use]
+pub fn bento_pill_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    active: bool,
+    theme: &BentoTheme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(px(9.0))
+        .py(px(4.0))
+        .rounded(px(6.0))
+        .bg(if active {
+            theme.accent_muted
+        } else {
+            theme.surface_subtle
+        })
+        .border_1()
+        .border_color(if active {
+            theme.accent
+        } else {
+            theme.border_subtle
+        })
+        .text_xs()
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if active {
+            theme.text_primary
+        } else {
+            theme.text_secondary
+        })
+        .cursor_pointer()
+        .child(label.into())
+}
+
+/// Builds a 2x3 6-dot drag grip handle for rearrangeable Bento panel headers.
+#[must_use]
+pub fn bento_drag_grip(color: Hsla) -> Div {
+    let dot = || div().size(px(2.5)).rounded_full().bg(color.opacity(0.65));
+    let row = || {
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(2.5))
+            .child(dot())
+            .child(dot())
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.5))
+        .pr(px(2.0))
+        .child(row())
+        .child(row())
+        .child(row())
+}
+
+/// Renders an animated `22x22` rotating accent arc spinner and subtle label inside a panel body.
+#[must_use]
+pub fn bento_loading_spinner(
+    angle: f32,
+    label: impl Into<SharedString>,
+    min_height: f32,
+    theme: &BentoTheme,
+) -> AnyElement {
+    let track_color: Hsla = theme.border_subtle;
+    let arc_color: Hsla = theme.accent;
+
+    let spinner = canvas(
+        |bounds, _, _| bounds,
+        move |bounds, _, window, _| {
+            let cx_pt = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy_pt = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let r = (f32::from(bounds.size.width).min(f32::from(bounds.size.height)) * 0.5 - 2.0)
+                .max(4.0);
+
+            let mut ring = PathBuilder::stroke(px(2.2));
+            let steps = 28_usize;
+            for i in 0..=steps {
+                let a = (i as f32 / steps as f32) * TAU;
+                let p = point(px(cx_pt + r * a.cos()), px(cy_pt + r * a.sin()));
+                if i == 0 {
+                    ring.move_to(p);
+                } else {
+                    ring.line_to(p);
+                }
+            }
+            if let Ok(path) = ring.build() {
+                window.paint_path(path, track_color);
+            }
+
+            let mut arc = PathBuilder::stroke(px(2.4));
+            let sweep = TAU * 0.66;
+            let arc_steps = 20_usize;
+            for i in 0..=arc_steps {
+                let a = angle + (i as f32 / arc_steps as f32) * sweep;
+                let p = point(px(cx_pt + r * a.cos()), px(cy_pt + r * a.sin()));
+                if i == 0 {
+                    arc.move_to(p);
+                } else {
+                    arc.line_to(p);
+                }
+            }
+            if let Ok(path) = arc.build() {
+                window.paint_path(path, arc_color);
+            }
+        },
+    )
+    .size(px(22.0));
+
+    div()
+        .w_full()
+        .min_h(px(min_height))
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(10.0))
+        .child(spinner)
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.text_muted)
+                .child(label.into()),
+        )
+        .into_any_element()
+}
+
+/// Builds a uniform `26x26` `rounded(6px)` Bento header text/glyph icon button.
+#[must_use]
+pub fn bento_header_icon_btn(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    theme: &BentoTheme,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(px(26.0))
+        .rounded(px(6.0))
+        .bg(theme.surface_subtle)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .hover(|s| s.bg(theme.surface_elevated).border_color(theme.border))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .text_color(theme.text_secondary)
+        .cursor_pointer()
+        .child(label.into())
+}
+
+/// Builds a disabled `26x26` `rounded(6px)` Bento header button so layout width stays rock-solid.
+#[must_use]
+pub fn bento_disabled_header_icon_btn(label: impl Into<SharedString>, theme: &BentoTheme) -> Div {
+    div()
+        .size(px(26.0))
+        .rounded(px(6.0))
+        .bg(theme.surface_subtle)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .text_color(theme.text_muted)
+        .opacity(0.42)
+        .child(label.into())
+}
+
+/// Builds a `26x26` Bento sidebar fold/expand toggle button with a `16x12` split-pane glyph.
+#[must_use]
+pub fn bento_sidebar_toggle_button(
+    id: impl Into<ElementId>,
+    collapsed: bool,
+    theme: &BentoTheme,
+) -> Stateful<Div> {
+    let mut left_pane = div()
+        .w(px(5.0))
+        .h_full()
+        .border_r_1()
+        .border_color(theme.text_secondary);
+    if !collapsed {
+        left_pane = left_pane.bg(theme.text_secondary.opacity(0.45));
+    }
+
+    let icon = div()
+        .w(px(16.0))
+        .h(px(12.0))
+        .rounded(px(2.5))
+        .border_1()
+        .border_color(theme.text_secondary)
+        .flex()
+        .flex_row()
+        .overflow_hidden()
+        .child(left_pane);
+
+    div()
+        .id(id)
+        .size(px(26.0))
+        .rounded(px(6.0))
+        .bg(theme.surface_subtle)
+        .border_1()
+        .border_color(theme.border_subtle)
+        .hover(|s| s.bg(theme.surface_elevated).border_color(theme.border))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .child(icon)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +578,23 @@ mod tests {
             let _tile_with_detail: Div =
                 bento_stat_tile("Tokens", "1.2M", Some("+12%".into()), &theme);
             let _tile_no_detail: Div = bento_stat_tile("Cost", "$4.20", None, &theme);
+
+            let opaque = opaque_hsla(theme.surface_elevated);
+            assert_eq!(opaque.a, 1.0);
+            assert_eq!(opaque.h, theme.surface_elevated.h);
+            let icon_theme = bento_icon_theme(&theme);
+            assert_eq!(icon_theme.tooltip_bg.a, 1.0);
+
+            let _toggle_on = bento_toggle_switch(("sw", 0_usize), true, false, &theme);
+            let _toggle_compact = bento_toggle_switch(("sw", 1_usize), false, true, &theme);
+            let _pill_active = bento_pill_button(("pill", 0_usize), "7d", true, &theme);
+            let _pill_idle = bento_pill_button(("pill", 1_usize), "30d", false, &theme);
+            let _grip = bento_drag_grip(theme.text_muted);
+            let _spinner = bento_loading_spinner(0.5, "Loading...", 80.0, &theme);
+            let _hdr_btn = bento_header_icon_btn(("hdr", 0_usize), "<", &theme);
+            let _hdr_disabled = bento_disabled_header_icon_btn(">", &theme);
+            let _sb_open = bento_sidebar_toggle_button(("sb", 0_usize), false, &theme);
+            let _sb_folded = bento_sidebar_toggle_button(("sb", 1_usize), true, &theme);
         }
     }
 }

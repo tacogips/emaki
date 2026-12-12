@@ -10,6 +10,7 @@ description = "GPUI Kit native editor, rich media/canvas, and terminal frontend 
 [dependencies]
 clap.workspace = true
 image.workspace = true
+serde.workspace = true
 emaki-core.workspace = true
 emaki-diagram-core.workspace = true
 emaki-page-core.workspace = true

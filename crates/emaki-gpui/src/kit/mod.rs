@@ -1,6 +1,8 @@
 //! Composable GPUI kit modules; see design-gpui-port.md §3.7.
 
 pub mod bento;
+pub mod bento_grid;
+pub mod bento_icons;
 pub mod carousel_strip;
 pub mod charts;
 pub mod code_editor;
@@ -23,7 +25,19 @@ pub mod text_element;
 pub mod vim_status;
 pub mod widgets;
 
-pub use bento::{BentoTheme, bento_card, bento_section_header, bento_stat_tile};
+pub use bento::{
+    BentoTheme, bento_card, bento_disabled_header_icon_btn, bento_drag_grip, bento_header_icon_btn,
+    bento_icon_theme, bento_loading_spinner, bento_pill_button, bento_section_header,
+    bento_sidebar_toggle_button, bento_stat_tile, bento_toggle_switch, opaque_hsla,
+};
+pub use bento_grid::{
+    BentoDragChip, BentoDragPreview, BentoDraggedItem, BentoDropPlacement, BentoGridLayout,
+    bento_ghost_placeholder, classify_bento_row_drop,
+};
+pub use bento_icons::{
+    render_close_x_icon, render_refresh_icon, render_settings_gear_icon, render_sliders_icon,
+    render_warning_triangle_icon,
+};
 pub use carousel_strip::tiers::VisibilityTier;
 pub use carousel_strip::{
     CarouselStripEvent, CarouselStripView, PaneKind, SnapMode, StripConfig, StripPaneEntry,

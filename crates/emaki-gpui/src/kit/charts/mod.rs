@@ -8,6 +8,7 @@ use crate::kit::bento::BentoTheme;
 
 pub mod donut_gauge;
 pub mod math;
+pub mod palette;
 pub mod quota_bar;
 pub mod stacked_bar;
 mod stacked_bar_pan;
@@ -15,6 +16,10 @@ mod stacked_bar_tooltip;
 
 pub use donut_gauge::DonutGauge;
 pub use math::{ThresholdLevel, ThresholdStops};
+pub use palette::{
+    deterministic_family_color, deterministic_key_color, deterministic_vendor_model_color,
+    hex_to_hsla, infer_vendor_family, splitmix_hash64, vendor_family_base_hue,
+};
 pub use quota_bar::{QuotaBar, QuotaBarMode};
 pub use stacked_bar::{
     ChartBucket, ChartSeries, StackedBarChart, StackedBarConfig, StackedBarEvent, StackedBarState,

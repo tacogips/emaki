@@ -181,6 +181,7 @@ impl RenderOnce for QuotaBar {
 
         let mut track = div()
             .flex_1()
+            .min_w_0()
             .h(px(self.bar_height))
             .rounded(radius)
             .overflow_hidden()
@@ -199,28 +200,53 @@ impl RenderOnce for QuotaBar {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .child(track)
             .child(
                 div()
-                    .min_w(px(38.0))
+                    .flex_none()
+                    .min_w(px(32.0))
                     .flex()
                     .justify_end()
+                    .whitespace_nowrap()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.text_color)
                     .child(percent_label),
             );
 
-        let mut container = div().flex().flex_col().gap(px(4.0)).w_full();
+        let mut container = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .w_full()
+            .min_w_0()
+            .overflow_hidden();
         if let Some(label) = self.label {
-            container = container.child(div().text_xs().text_color(self.text_color).child(label));
+            container = container.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(self.text_color)
+                    .child(label),
+            );
         }
         container = container.child(bar_row);
         if let Some(subtitle) = self.reset_subtitle {
-            container =
-                container.child(div().text_xs().text_color(self.muted_color).child(subtitle));
+            container = container.child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(self.muted_color)
+                    .child(subtitle),
+            );
         }
         container
     }
