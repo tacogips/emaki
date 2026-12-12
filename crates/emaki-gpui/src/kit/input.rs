@@ -302,11 +302,206 @@ mod tests {
         assert!(engine.undo());
         assert_eq!(engine.doc().as_str(), "a😀 b");
     }
+
+    #[test]
+    fn readline_keybindings_map_and_respect_profile() {
+        let ctrl = KeyMods {
+            ctrl: true,
+            ..Default::default()
+        };
+        let ctrl_shift = KeyMods {
+            ctrl: true,
+            shift: true,
+            ..Default::default()
+        };
+        let ctrl_alt = KeyMods {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        };
+        let cmd_a = KeyMods {
+            cmd: true,
+            ..Default::default()
+        };
+
+        assert_eq!(KeymapProfile::default(), KeymapProfile::Readline);
+
+        let expected = [
+            ("a", EditCommand::Home { extend: false }),
+            ("e", EditCommand::End { extend: false }),
+            ("f", EditCommand::Right { extend: false }),
+            ("b", EditCommand::Left { extend: false }),
+            ("p", EditCommand::Up { extend: false }),
+            ("n", EditCommand::Down { extend: false }),
+            ("h", EditCommand::Backspace),
+            ("d", EditCommand::Delete),
+            ("k", EditCommand::KillToLineEnd),
+            ("u", EditCommand::KillToLineStart),
+            ("w", EditCommand::DeleteWordBackward),
+        ];
+        for (key, cmd) in expected {
+            assert_eq!(map_keystroke(key, ctrl, false, true), Some(cmd.clone()));
+            assert_eq!(
+                map_keystroke_with_profile(key, ctrl, false, true, KeymapProfile::Readline),
+                Some(cmd.clone())
+            );
+            // Vim insert mode (`vim_enabled: true, allows_text_input: true`) also gets readline.
+            assert_eq!(map_keystroke(key, ctrl, true, true), Some(cmd));
+            assert_eq!(
+                map_keystroke_with_profile(key, ctrl, false, true, KeymapProfile::Basic),
+                None
+            );
+            assert_eq!(map_keystroke(key, ctrl, false, false), None);
+            assert_eq!(map_keystroke(key, ctrl_alt, false, true), None);
+            assert_eq!(
+                map_keystroke(key, ctrl, true, false),
+                Some(EditCommand::VimKey {
+                    key: key.to_owned(),
+                    ctrl: true
+                })
+            );
+        }
+
+        for (key, cmd) in [
+            ("A", EditCommand::Home { extend: true }),
+            ("E", EditCommand::End { extend: true }),
+            ("f", EditCommand::Right { extend: true }),
+            ("b", EditCommand::Left { extend: true }),
+            ("p", EditCommand::Up { extend: true }),
+            ("n", EditCommand::Down { extend: true }),
+        ] {
+            assert_eq!(map_keystroke(key, ctrl_shift, false, true), Some(cmd));
+        }
+
+        // Basic profile still supports standard navigation and Cmd shortcuts.
+        assert_eq!(
+            map_keystroke_with_profile(
+                "left",
+                KeyMods::default(),
+                false,
+                true,
+                KeymapProfile::Basic
+            ),
+            Some(EditCommand::Left { extend: false })
+        );
+        assert_eq!(
+            map_keystroke_with_profile("a", cmd_a, false, true, KeymapProfile::Basic),
+            Some(EditCommand::SelectAll)
+        );
+    }
+
+    #[test]
+    fn readline_navigation_and_char_deletion_work() {
+        use emaki_core::editor::{EditorConfig, EditorEngine};
+        let ctrl = KeyMods {
+            ctrl: true,
+            ..Default::default()
+        };
+        let run = |engine: &mut EditorEngine, key: &str| {
+            let cmd = map_keystroke(key, ctrl, false, true).expect("readline key");
+            assert!(apply_command(engine, &cmd));
+        };
+        let mut engine = EditorEngine::new("alpha\nbeta", EditorConfig::default());
+
+        run(&mut engine, "e");
+        assert_eq!(engine.selection(), Selection::cursor(5));
+        run(&mut engine, "a");
+        assert_eq!(engine.selection(), Selection::cursor(0));
+        run(&mut engine, "f");
+        assert_eq!(engine.selection(), Selection::cursor(1));
+        run(&mut engine, "b");
+        assert_eq!(engine.selection(), Selection::cursor(0));
+        run(&mut engine, "n");
+        assert_eq!(engine.selection(), Selection::cursor(6));
+        run(&mut engine, "p");
+        assert_eq!(engine.selection(), Selection::cursor(0));
+        run(&mut engine, "d");
+        assert_eq!(engine.doc().as_str(), "lpha\nbeta");
+        engine.set_selection(Selection::cursor(2));
+        run(&mut engine, "h");
+        assert_eq!(engine.doc().as_str(), "lha\nbeta");
+    }
+
+    #[test]
+    fn readline_kill_and_word_delete_ascii_and_utf8() {
+        use emaki_core::editor::{EditorConfig, EditorEngine};
+
+        // KillToLineEnd: mid-line, at line end (deletes newline), and at EOF.
+        let mut engine = EditorEngine::new("hello world\nsecond", EditorConfig::default());
+        engine.set_selection(Selection::cursor(5));
+        assert!(apply_command(&mut engine, &EditCommand::KillToLineEnd));
+        assert_eq!(engine.doc().as_str(), "hello\nsecond");
+        assert_eq!(engine.selection(), Selection::cursor(5));
+
+        assert!(apply_command(&mut engine, &EditCommand::KillToLineEnd));
+        assert_eq!(engine.doc().as_str(), "hellosecond");
+        assert_eq!(engine.selection(), Selection::cursor(5));
+
+        engine.set_selection(Selection::cursor(engine.doc().len()));
+        assert!(!apply_command(&mut engine, &EditCommand::KillToLineEnd));
+
+        // KillToLineStart: mid-line and at start of line (no-op).
+        let mut engine = EditorEngine::new("first\nsecond line", EditorConfig::default());
+        engine.set_selection(Selection::cursor(12));
+        assert!(apply_command(&mut engine, &EditCommand::KillToLineStart));
+        assert_eq!(engine.doc().as_str(), "first\n line");
+        assert_eq!(engine.selection(), Selection::cursor(6));
+        assert!(!apply_command(&mut engine, &EditCommand::KillToLineStart));
+        assert_eq!(engine.doc().as_str(), "first\n line");
+
+        // DeleteWordBackward: skips trailing spaces, respects word boundaries, undoable.
+        let mut engine = EditorEngine::new("foo bar   ", EditorConfig::default());
+        engine.set_selection(Selection::cursor(engine.doc().len()));
+        assert!(apply_command(&mut engine, &EditCommand::DeleteWordBackward));
+        assert_eq!(engine.doc().as_str(), "foo ");
+        assert!(apply_command(&mut engine, &EditCommand::DeleteWordBackward));
+        assert_eq!(engine.doc().as_str(), "");
+        assert!(!apply_command(
+            &mut engine,
+            &EditCommand::DeleteWordBackward
+        ));
+        assert!(engine.undo());
+        assert_eq!(engine.doc().as_str(), "foo ");
+
+        // UTF-8 / Japanese multibyte text.
+        let mut engine =
+            EditorEngine::new("こんにちは 世界\n日本語テスト😀", EditorConfig::default());
+        let line0_end = "こんにちは 世界".len();
+        engine.set_selection(Selection::cursor(line0_end));
+        assert!(apply_command(&mut engine, &EditCommand::DeleteWordBackward));
+        assert_eq!(engine.doc().as_str(), "こんにちは \n日本語テスト😀");
+
+        // KillToLineStart on multibyte text.
+        let after_ni = "こん".len();
+        engine.set_selection(Selection::cursor(after_ni));
+        assert!(apply_command(&mut engine, &EditCommand::KillToLineStart));
+        assert_eq!(engine.doc().as_str(), "にちは \n日本語テスト😀");
+
+        // KillToLineEnd on multibyte text.
+        let after_nichi = "にち".len();
+        engine.set_selection(Selection::cursor(after_nichi));
+        assert!(apply_command(&mut engine, &EditCommand::KillToLineEnd));
+        assert_eq!(engine.doc().as_str(), "にち\n日本語テスト😀");
+
+        // DeleteWordBackward on emoji + Japanese.
+        engine.set_selection(Selection::cursor(engine.doc().len()));
+        assert!(apply_command(&mut engine, &EditCommand::DeleteWordBackward));
+        assert_eq!(engine.doc().as_str(), "にち\n日本語テスト");
+        assert!(apply_command(&mut engine, &EditCommand::DeleteWordBackward));
+        assert_eq!(engine.doc().as_str(), "にち\n");
+    }
 }
 
 use super::layout::{IRect, LayoutInputs, LayoutSnapshot, SurfaceState};
 use emaki_core::doc::{Edit, Range as DocRange, Selection, UserEvent};
 use emaki_core::editor::EditorEngine;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum KeymapProfile {
+    #[default]
+    Readline,
+    Basic,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeyMods {
@@ -320,6 +515,9 @@ pub enum EditCommand {
     Insert(String),
     Backspace,
     Delete,
+    KillToLineEnd,
+    KillToLineStart,
+    DeleteWordBackward,
     Left { extend: bool },
     Right { extend: bool },
     Up { extend: bool },
@@ -342,6 +540,21 @@ pub fn map_keystroke(
     vim_enabled: bool,
     allows_text_input: bool,
 ) -> Option<EditCommand> {
+    map_keystroke_with_profile(
+        key,
+        m,
+        vim_enabled,
+        allows_text_input,
+        KeymapProfile::Readline,
+    )
+}
+pub fn map_keystroke_with_profile(
+    key: &str,
+    m: KeyMods,
+    vim_enabled: bool,
+    allows_text_input: bool,
+    profile: KeymapProfile,
+) -> Option<EditCommand> {
     use EditCommand::*;
     if m.cmd {
         return match (key.to_ascii_lowercase().as_str(), m.shift) {
@@ -360,6 +573,25 @@ pub fn map_keystroke(
             key: key.to_owned(),
             ctrl: m.ctrl,
         });
+    }
+    if profile == KeymapProfile::Readline && allows_text_input && m.ctrl && !m.alt {
+        let readline_cmd = match key.to_ascii_lowercase().as_str() {
+            "a" => Some(Home { extend: m.shift }),
+            "e" => Some(End { extend: m.shift }),
+            "f" => Some(Right { extend: m.shift }),
+            "b" => Some(Left { extend: m.shift }),
+            "p" => Some(Up { extend: m.shift }),
+            "n" => Some(Down { extend: m.shift }),
+            "h" => Some(Backspace),
+            "d" => Some(Delete),
+            "k" => Some(KillToLineEnd),
+            "u" => Some(KillToLineStart),
+            "w" => Some(DeleteWordBackward),
+            _ => None,
+        };
+        if readline_cmd.is_some() {
+            return readline_cmd;
+        }
     }
     match key {
         "backspace" => Some(Backspace),
@@ -385,6 +617,9 @@ pub fn apply_command(engine: &mut EditorEngine, cmd: &EditCommand) -> bool {
         Insert(s) => engine.insert_text(s),
         Backspace => engine.delete_backward(),
         Delete => engine.delete_forward(),
+        KillToLineEnd => kill_to_line_end(engine),
+        KillToLineStart => kill_to_line_start(engine),
+        DeleteWordBackward => delete_word_backward(engine),
         Left { extend } => {
             engine.move_left(*extend);
             true
@@ -429,6 +664,108 @@ pub fn apply_command(engine: &mut EditorEngine, cmd: &EditCommand) -> bool {
         }
         Copy | Cut | Paste | Escape => false,
     }
+}
+
+fn kill_to_line_end(engine: &mut EditorEngine) -> bool {
+    let doc = engine.doc();
+    let head = doc.clamp_char_boundary(engine.selection().head);
+    let line = doc.line_at_offset(head);
+    let line_end = doc.line_range(line).to;
+    let to = if head < line_end {
+        line_end
+    } else if head < doc.len() {
+        doc.next_char_boundary(head)
+    } else {
+        return false;
+    };
+    if head == to {
+        return false;
+    }
+    let ok = engine.apply_edit(
+        Edit::new(head, to, ""),
+        Selection::cursor(head),
+        UserEvent::DeleteForward,
+        true,
+    );
+    if ok {
+        engine.scroll_to_caret();
+    }
+    ok
+}
+
+fn kill_to_line_start(engine: &mut EditorEngine) -> bool {
+    let doc = engine.doc();
+    let head = doc.clamp_char_boundary(engine.selection().head);
+    let line = doc.line_at_offset(head);
+    let line_start = doc.line_range(line).from;
+    if head <= line_start {
+        return false;
+    }
+    let ok = engine.apply_edit(
+        Edit::new(line_start, head, ""),
+        Selection::cursor(line_start),
+        UserEvent::DeleteBackward,
+        true,
+    );
+    if ok {
+        engine.scroll_to_caret();
+    }
+    ok
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn prev_word_boundary(text: &str, head: usize) -> usize {
+    let prefix = &text[..head];
+    let mut iter = prefix.char_indices().rev().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some((first_idx, first_ch)) = iter.next() else {
+        return 0;
+    };
+    let target_is_word = is_word_char(first_ch);
+    let mut start = first_idx;
+    for (idx, ch) in iter {
+        if ch.is_whitespace() || is_word_char(ch) != target_is_word {
+            break;
+        }
+        start = idx;
+    }
+    start
+}
+
+fn delete_word_backward(engine: &mut EditorEngine) -> bool {
+    let sel = engine.selection();
+    let (from, to) = if !sel.is_empty() {
+        (sel.from(), sel.to())
+    } else {
+        let doc = engine.doc();
+        let head = doc.clamp_char_boundary(sel.head);
+        if head == 0 {
+            return false;
+        }
+        (prev_word_boundary(doc.as_str(), head), head)
+    };
+    if from == to {
+        return false;
+    }
+    let ok = engine.apply_edit(
+        Edit::new(from, to, ""),
+        Selection::cursor(from),
+        UserEvent::DeleteBackward,
+        true,
+    );
+    if ok {
+        engine.scroll_to_caret();
+    }
+    ok
 }
 
 /// Dispatch a command using text supplied by the host clipboard. A changed
