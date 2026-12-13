@@ -39,6 +39,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn narrow_document_media_fit_preserves_aspect_ratio_without_upscaling() {
+        assert_eq!(fitted_size(560., 320., Some(196.)), (196., 112.));
+        assert_eq!(fitted_size(120., 48., Some(196.)), (120., 48.));
+        assert_eq!(fitted_size(560., 320., None), (560., 320.));
+    }
+
+    #[test]
     fn envelope_preserves_canvas_documents() {
         let envelope = DocEnvelope {
             doc_format: "emaki-doc-v1".into(),
@@ -103,6 +110,7 @@ pub struct DocumentViewPart {
     lasso_snapshot: snapshot::CombinedSnapshot,
     pending_anchor: Option<model::ScrollAnchor>,
     bounds: Option<Bounds<Pixels>>,
+    fit_media: bool,
     drag_anchor: Option<usize>,
     hop: HopSession,
     table: BlockTable,
@@ -145,6 +153,7 @@ impl DocumentViewPart {
             lasso_snapshot: snapshot::CombinedSnapshot::default(),
             pending_anchor: None,
             bounds: None,
+            fit_media: false,
             drag_anchor: None,
             hop: HopSession::new(),
             table,
@@ -203,6 +212,21 @@ impl DocumentViewPart {
             }
         }
     }
+    /// Fit embedded media to narrow document panes without upscaling.
+    #[must_use]
+    pub fn fit_media_to_width(mut self, enabled: bool) -> Self {
+        self.fit_media = enabled;
+        self
+    }
+
+    fn media_size(&self, width: f32, height: f32) -> (f32, f32) {
+        let available = self
+            .bounds
+            .filter(|_| self.fit_media)
+            .map(|b| f32::from(b.size.width));
+        fitted_size(width, height, available)
+    }
+
     fn layout_blocks(&mut self) {
         let mut heights = std::collections::BTreeMap::<usize, f32>::new();
         if let DocumentSource::Rich { store, .. } = &self.source {
@@ -211,7 +235,9 @@ impl DocumentViewPart {
                     .engine
                     .doc()
                     .line_at_offset(element.pos.min(self.engine.doc().len()));
-                *heights.entry(line).or_default() += element.metrics.height;
+                *heights.entry(line).or_default() += self
+                    .media_size(element.metrics.width, element.metrics.height)
+                    .1;
             }
         }
         let entries: Vec<_> = heights
@@ -373,20 +399,33 @@ impl DocumentViewPart {
                     + self.engine.heightmap().text_height(line)
                     + *offset
                     - self.engine.scroll_top();
-                *offset += element.metrics.height;
+                let (width, height) =
+                    self.media_size(element.metrics.width, element.metrics.height);
+                *offset += height;
                 (
                     element.id,
                     IRect {
                         x: 0,
                         y: y as i32,
-                        w: element.metrics.width as i32,
-                        h: element.metrics.height as i32,
+                        w: width as i32,
+                        h: height as i32,
                     },
                 )
             })
             .collect()
     }
 }
+fn fitted_size(width: f32, height: f32, available: Option<f32>) -> (f32, f32) {
+    if let Some(limit) = available
+        && limit > 0.0
+        && limit < width
+    {
+        (limit, (height * limit / width).max(1.0))
+    } else {
+        (width, height)
+    }
+}
+
 impl Render for DocumentViewPart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity();
@@ -406,12 +445,22 @@ impl Render for DocumentViewPart {
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .on_key_down(cx.listener(Self::key_down))
-            .child(TextElement::new(entity.clone()))
+            // Read-only documents still paint selections and support keyboard
+            // navigation, but a solid Vim caret would obscure the first glyph.
+            .child(TextElement::new(entity.clone()).show_cursor(false))
             .child(
                 canvas(
                     move |bounds, _, cx| {
                         bounds_owner.update(cx, |this, cx| {
+                            let resized = this.fit_media
+                                && this.bounds.map(|b| b.size.width) != Some(bounds.size.width);
                             this.bounds = Some(bounds);
+                            if resized {
+                                this.layout_blocks();
+                                this.surface.invalidate();
+                                cx.notify();
+                                return;
+                            }
                             if let Some(anchor) = this.pending_anchor {
                                 let before = this.engine.scroll_top();
                                 model::restore_anchor(&mut this.engine, &this.table, anchor);
@@ -440,7 +489,7 @@ impl Render for DocumentViewPart {
                 store,
                 &self.media,
                 &self.customs,
-                (canvases, self.document_rev),
+                (canvases, self.document_rev, self.fit_media),
                 window,
                 cx,
             );

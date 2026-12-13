@@ -1,0 +1,19 @@
+[package]
+name = "emaki-markup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Djot and typeset previews for Emaki document views"
+
+[lints]
+workspace = true
+
+[dependencies]
+jotdown.workspace = true
+typst.workspace = true
+typst-render.workspace = true
+typst-assets.workspace = true
+mitex.workspace = true
+typst-layout.workspace = true

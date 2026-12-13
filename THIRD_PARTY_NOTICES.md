@@ -50,3 +50,11 @@ The following MIT-licensed algorithms and designs from Anomaly's Rune (`https://
 - `emaki-core::typography` — zero-allocation single-line whitespace collapsing (`collapse_whitespace`), UAX #9 first-strong direction detection, CSS font-family list parsing, and typographic style tokens informed by `rune-text` and `rune-core::tok`.
 - `emaki-core::machine` — `Attempt`, `Seq`, and `Effects` adapted from `rune-core::machine`.
 - `emaki-gpui::fonts` and `emaki-gpui::kit::text_cache` — case-insensitive font fallback resolution and split shape-key / layout-key text caching informed by `rune-text`.
+
+## Markup preview dependencies
+
+- `jotdown` 0.10.0 — MIT
+- `mitex` 0.2.4 — Apache-2.0
+- `typst`, `typst-layout`, `typst-render` and `typst-assets` 0.15.1 — Apache-2.0
+
+Distributors of binaries using `emaki-markup` should include the [typst-assets 0.15.1 NOTICE](https://docs.rs/crate/typst-assets/0.15.1/source/NOTICE) with its bundled font licenses for Libertinus Serif, New Computer Modern and DejaVu Sans Mono.

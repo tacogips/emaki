@@ -560,6 +560,12 @@ The Rust workspace is a native Editor & Document View kit built directly on GPUI
   - Trigger presses are claimed; a below-threshold click is replayed to the pane as down and up on release, unless the strip moved, animated, changed mode or layout, or the pane under the pointer changed. Plain Left is not a default trigger. If configured as one, plain-Left drags over pane content become pans; headers and dividers keep their behavior.
 - `PdfEmbedRenderer` / `markdown_document`: render `PdfPageEmbed` / `PdfBookEmbed` blocks inside `DocumentViewPart` and `RichEditorPart`. Page specifiers are validated, and an invalid or unavailable source shows a fallback.
 
+### Djot and typesetting (emaki-markup)
+
+`emaki_markup::parse(Format::Djot, source)` returns styled runs, zero-based source lines, unresolved image references and PNG blocks. Djot display math, fenced blocks and divs labelled `typst`, `typst-math`, `latex` and `latex-math` use the same typesetter as `Format::Typst` and `Format::Latex`. A text view can supply its own inline formula formatter via `parse_with_inline_math`. Call these on a background worker for interactive use.
+
+Previews use Typst with bundled fonts and a fixed Japanese system font on macOS. The renderer accepts declarative layout, shapes, text and math. MiTeX translates common LaTeX body and formula syntax. TeX packages, user macros, dynamic Typst programs, imports and file reads are unsupported. Unrenderable inputs fall back to source. Each compilation accepts at most 64 KiB and 32 pages with a combined limit of 16 million pixels. Djot previews typeset up to 64 fragments. Image resolution for ordinary Djot images belongs to the host.
+
 ### Data-driven diagram shapes (emaki-diagram-core)
 
 `DiagramCanvasPart` uses external `.shapes.jsonl` libraries based on the DrawingML custom-geometry model. The bundled MIT-licensed `crates/emaki-gpui/assets/shapes/flowchart.shapes.jsonl` uses the same format; the demo watches that file for changes when run from the repository root and otherwise uses the bundled library. Diagrams use emaki's deterministic JSONL scene notation; SVG is an optional export.

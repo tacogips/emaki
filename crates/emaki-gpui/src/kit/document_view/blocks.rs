@@ -42,7 +42,7 @@ impl Blocks {
         store: &RichStore,
         source: &Arc<dyn VideoFrameSource>,
         customs: &CustomElementRegistry,
-        (canvases, document_rev): (&[CanvasDoc], u64),
+        (canvases, document_rev, fit_media): (&[CanvasDoc], u64, bool),
         window: &mut Window,
         cx: &mut Context<DocumentViewPart>,
     ) -> Vec<(u64, gpui::AnyElement)> {
@@ -57,6 +57,7 @@ impl Blocks {
                 MediaKind::Image { src, alt } => {
                     let label = alt.clone();
                     img(PathBuf::from(src))
+                        .when(fit_media, |image| image.size_full())
                         .with_fallback(move || {
                             div()
                                 .child(format!("Image unavailable: {label}"))
