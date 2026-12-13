@@ -11,6 +11,7 @@ use super::DocumentViewPart;
 use crate::kit::{
     custom_element::{CustomElementCtx, CustomElementRegistry},
     draw_canvas::DrawCanvasPart,
+    layout::IRect,
     media::{VideoBlockView, VideoFrameSource},
 };
 
@@ -30,6 +31,15 @@ fn canvas_input(canvases: &[CanvasDoc], id: u64, title: &str) -> CanvasInput {
     }
 }
 
+pub(super) struct MediaLayout<'a> {
+    pub(super) canvases: &'a [CanvasDoc],
+    pub(super) document_rev: u64,
+    pub(super) fit_media: bool,
+    pub(super) rects: &'a [(u64, IRect)],
+}
+
+/// Owned by exactly one immutable rich document. DocumentViewPart::set_source
+/// drops the entire cache, so repeated paints never need to prune video IDs.
 #[derive(Default)]
 pub(super) struct Blocks {
     videos: BTreeMap<u64, (String, Option<String>, Entity<VideoBlockView>)>,
@@ -42,17 +52,20 @@ impl Blocks {
         store: &RichStore,
         source: &Arc<dyn VideoFrameSource>,
         customs: &CustomElementRegistry,
-        (canvases, document_rev, fit_media): (&[CanvasDoc], u64, bool),
+        layout: MediaLayout<'_>,
         window: &mut Window,
         cx: &mut Context<DocumentViewPart>,
-    ) -> Vec<(u64, gpui::AnyElement)> {
-        self.videos.retain(|id, _| {
-            store.elements().iter().any(|element| {
-                element.id == *id && matches!(&element.media, MediaKind::Video { .. })
-            })
-        });
-        let mut result = Vec::new();
-        for element in store.elements() {
+    ) -> Vec<gpui::AnyElement> {
+        let MediaLayout {
+            canvases,
+            document_rev,
+            fit_media,
+            rects,
+        } = layout;
+        debug_assert_eq!(store.elements().len(), rects.len());
+        let mut result = Vec::with_capacity(rects.len());
+        for (element, (id, rect)) in store.elements().iter().zip(rects) {
+            debug_assert_eq!(element.id, *id);
             let child = match &element.media {
                 MediaKind::Image { src, alt } => {
                     let label = alt.clone();
@@ -105,7 +118,16 @@ impl Blocks {
                     cx,
                 ),
             };
-            result.push((element.id, child));
+            result.push(
+                div()
+                    .absolute()
+                    .left(px(rect.x as f32))
+                    .top(px(rect.y as f32))
+                    .w(px(rect.w as f32))
+                    .h(px(rect.h as f32))
+                    .child(child)
+                    .into_any_element(),
+            );
         }
         result
     }

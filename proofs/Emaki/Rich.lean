@@ -235,4 +235,24 @@ theorem mapRichElement_wf (doc : List Char) (e : Edit) (el el' : RichElement)
     dsimp only [mapPos]
     repeat (split <;> try omega)
 
+/-- Appending a placeholder cannot move an existing well-formed anchor. -/
+theorem mapRichElement_append (n : Nat) (el : RichElement) (h : el.pos < n) :
+    mapRichElement ⟨n, n, [objectReplacementChar]⟩ el = some el := by
+  simp [mapRichElement, mapPos, h, Nat.not_le.mpr h]
+
+/-- Only a nonempty span inclusive at the old end absorbs the placeholder.
+    Positions here count characters. The Rust implementation counts UTF-8 bytes. -/
+theorem mapRichSpan_append (n : Nat) (s : RichSpan)
+    (hne : s.fromPos < s.toPos) (hend : s.toPos ≤ n) :
+    mapRichSpan ⟨n, n, [objectReplacementChar]⟩ s =
+      some (if s.inclusive && s.toPos == n then { s with toPos := n + 1 } else s) := by
+  have hf : s.fromPos < n := by omega
+  have hn : ¬ s.fromPos ≥ s.toPos := by omega
+  rcases Nat.lt_or_eq_of_le hend with ht | ht
+  · simp [mapRichSpan, mapPos, hf, ht, hn, Nat.ne_of_lt ht]
+  · have hfn : ¬ s.fromPos ≥ n := by omega
+    have hfn' : ¬ s.fromPos ≥ n + 1 := by omega
+    cases hi : s.inclusive <;> simp [mapRichSpan, mapPos, hf, ht, hi, hfn, hfn']
+    rw [← hi, ← ht]
+
 end Emaki.Rich

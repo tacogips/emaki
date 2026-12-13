@@ -2,8 +2,9 @@
 //! sources (including MiTeX translations) pass through the same syntax gate.
 
 use super::{Block, BlockKind};
-use std::collections::VecDeque;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
+
+mod cache;
 use typst::diag::{FileError, FileResult};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, Source, SyntaxKind as K, SyntaxNode};
@@ -289,60 +290,23 @@ fn compile(syntax: Syntax, source: &str) -> Option<Vec<BlockKind>> {
     (!pages.is_empty()).then_some(pages)
 }
 
-struct Entry {
-    syntax: Syntax,
-    source: String,
-    pages: Option<Vec<BlockKind>>,
-}
-
-fn cached(syntax: Syntax, source: &str) -> Option<Vec<BlockKind>> {
-    static CACHE: Mutex<VecDeque<Entry>> = Mutex::new(VecDeque::new());
-    let mut cache = CACHE.lock().ok()?;
-    if let Some(hit) = cache
-        .iter()
-        .find(|e| e.syntax == syntax && e.source == source)
-    {
-        return hit.pages.clone();
-    }
+fn compile_on_worker(syntax: Syntax, source: &str) -> Option<Vec<BlockKind>> {
     // Larger than a typical UI-thread stack, especially in debug builds.
-    let pages = std::thread::scope(|scope| {
+    std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn_scoped(scope, || compile(syntax, source))
             .ok()?
             .join()
             .ok()?
-    });
-    let bytes = |pages: &Option<Vec<BlockKind>>| {
-        pages
-            .iter()
-            .flatten()
-            .map(|page| match page {
-                BlockKind::Raster { png, .. } => png.len(),
-                _ => 0,
-            })
-            .sum::<usize>()
-    };
-    let incoming = bytes(&pages);
-    if incoming > 8 * 1024 * 1024 {
-        return pages;
-    }
-    let mut total = incoming + cache.iter().map(|entry| bytes(&entry.pages)).sum::<usize>();
-    while cache.len() >= 32 || total > 16 * 1024 * 1024 {
-        total -= bytes(&cache.pop_front()?.pages);
-    }
-    cache.push_back(Entry {
-        syntax,
-        source: source.into(),
-        pages: pages.clone(),
-    });
-    pages
+    })
 }
 
 pub(super) fn render(syntax: Syntax, source: &str, line: u32) -> Vec<Block> {
+    static CACHE: LazyLock<cache::Cache> = LazyLock::new(cache::Cache::default);
     let source = source.trim();
     if source.len() <= 64 * 1024
-        && let Some(pages) = cached(syntax, source)
+        && let Some(pages) = CACHE.get(syntax, source, || compile_on_worker(syntax, source))
     {
         return pages
             .into_iter()

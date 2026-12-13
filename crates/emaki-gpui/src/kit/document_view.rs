@@ -72,7 +72,7 @@ mod styles;
 
 use std::sync::Arc;
 
-use blocks::Blocks;
+use blocks::{Blocks, MediaLayout};
 use emaki_core::{
     editor::{EditorConfig, EditorEngine},
     heightmap::BlockEntry,
@@ -431,11 +431,30 @@ impl Render for DocumentViewPart {
         let entity = cx.entity();
         let bounds_owner = entity.clone();
         let focus = self.focus.clone();
-        let rects = match &self.source {
-            DocumentSource::Rich { store, .. } => self.media_rects(store),
-            _ => Vec::new(),
+        // Position children while borrowing the vector, then move it into the
+        // lasso callback. Both consumers see the same geometry for this frame.
+        let (published_rects, children) = match &self.source {
+            DocumentSource::Rich {
+                store, canvases, ..
+            } => {
+                let rects = self.media_rects(store);
+                let children = self.blocks.render(
+                    store,
+                    &self.media,
+                    &self.customs,
+                    MediaLayout {
+                        canvases,
+                        document_rev: self.document_rev,
+                        fit_media: self.fit_media,
+                        rects: &rects,
+                    },
+                    window,
+                    cx,
+                );
+                (rects, children)
+            }
+            _ => (Vec::new(), Vec::new()),
         };
-        let published_rects = rects.clone();
         let mut root = div()
             .relative()
             .size_full()
@@ -480,31 +499,8 @@ impl Render for DocumentViewPart {
                 )
                 .absolute()
                 .size_full(),
-            );
-        if let DocumentSource::Rich {
-            store, canvases, ..
-        } = &self.source
-        {
-            let blocks = self.blocks.render(
-                store,
-                &self.media,
-                &self.customs,
-                (canvases, self.document_rev, self.fit_media),
-                window,
-                cx,
-            );
-            for ((_, child), (_, rect)) in blocks.into_iter().zip(rects) {
-                root = root.child(
-                    div()
-                        .absolute()
-                        .left(px(rect.x as f32))
-                        .top(px(rect.y as f32))
-                        .w(px(rect.w as f32))
-                        .h(px(rect.h as f32))
-                        .child(child),
-                );
-            }
-        }
+            )
+            .children(children);
         if let Some(live) = self.live_inputs() {
             for label in self.hop.labels() {
                 if let Some(rect) = self.surface.ime_bounds(&live, label.pos..label.pos) {

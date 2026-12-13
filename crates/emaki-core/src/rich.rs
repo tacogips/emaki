@@ -170,6 +170,9 @@ impl RichElement {
 #[derive(Debug, Clone, Default)]
 pub struct RichStore {
     spans: Vec<RichSpan>,
+    // Spans before this index cannot grow on any subsequent append.
+    // A general edit invalidates the prefix. Deserialization starts at zero.
+    fixed_prefix: usize,
     blocks: BTreeMap<usize, BlockLayout>,
     elements: Vec<RichElement>,
     next_id: u64,
@@ -180,6 +183,7 @@ impl RichStore {
     pub fn new() -> Self {
         Self {
             spans: Vec::new(),
+            fixed_prefix: 0,
             blocks: BTreeMap::new(),
             elements: Vec::new(),
             next_id: 1,
@@ -238,6 +242,42 @@ impl RichStore {
         let edit = Edit::new(pos, pos, placeholder);
         doc.apply_edit(&edit);
         self.map_through_edit(&edit);
+        self.register_element(pos, display, media, metrics)
+    }
+
+    /// Append a U+FFFC anchor to a growing UTF-8 buffer. As for `insert_element`,
+    /// the store must describe the supplied text. Use `map_through_edit` for any
+    /// deletions or non-tail edits before appending again.
+    ///
+    /// Existing anchors lie strictly before the insertion point. A span grows
+    /// only when inclusive at the old end (Emaki.Rich.mapRichSpan_append).
+    pub fn append_element(
+        &mut self,
+        text: &mut String,
+        display: ElementDisplay,
+        media: MediaKind,
+        metrics: ElementMetrics,
+    ) -> u64 {
+        let pos = text.len();
+        text.push(OBJECT_REPLACEMENT_CHAR);
+        let mut fixed = self.spans.len();
+        for (index, span) in self.spans.iter_mut().enumerate().skip(self.fixed_prefix) {
+            if span.inclusive && span.to == pos {
+                span.to = text.len();
+                fixed = fixed.min(index);
+            }
+        }
+        self.fixed_prefix = fixed;
+        self.register_element(pos, display, media, metrics)
+    }
+
+    fn register_element(
+        &mut self,
+        pos: usize,
+        display: ElementDisplay,
+        media: MediaKind,
+        metrics: ElementMetrics,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         if matches!(media, MediaKind::Video { .. }) {
@@ -254,6 +294,7 @@ impl RichStore {
     }
 
     pub fn map_through_edit(&mut self, edit: &Edit) {
+        self.fixed_prefix = 0;
         self.spans = self
             .spans
             .iter()
@@ -300,6 +341,100 @@ impl RichStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn span(to: usize, inclusive: bool) -> RichSpan {
+        RichSpan {
+            from: 0,
+            to,
+            inclusive,
+            bold: Some(true),
+            italic: None,
+            underline: None,
+            strike: None,
+            font_size: None,
+            color: None,
+            highlight: None,
+        }
+    }
+
+    #[test]
+    fn append_matches_general_insertion_at_utf8_end_with_unsorted_spans_and_edits() {
+        let mut text = String::from("日本語");
+        let mut fast = RichStore::new();
+        for span in [span(9, true), span(3, true), span(9, false), span(9, true)] {
+            fast.add_span(span, text.len());
+        }
+        let mut doc = Document::new(text.as_str());
+        let mut reference = fast.clone();
+        for i in 0..5 {
+            let at = doc.len();
+            let media = if i == 0 {
+                MediaKind::Video {
+                    src: "clip".into(),
+                    poster: None,
+                    duration_ms: 10,
+                    playing: false,
+                    position_ms: 0,
+                }
+            } else {
+                MediaKind::Custom {
+                    kind: "page".into(),
+                    payload: i.to_string(),
+                }
+            };
+            let metrics = ElementMetrics::clamped(64., 48., 48.);
+            let id = fast.append_element(&mut text, ElementDisplay::Block, media.clone(), metrics);
+            assert_eq!(
+                id,
+                reference.insert_element(&mut doc, at, ElementDisplay::Block, media, metrics)
+            );
+            assert_eq!(text, doc.as_str());
+            assert_eq!(fast.spans(), reference.spans());
+            assert_eq!(fast.elements(), reference.elements());
+            assert_eq!(fast.playback(1), reference.playback(1));
+            if i == 1 {
+                text.push('a');
+                doc.apply_edit(&Edit::new(doc.len(), doc.len(), "a"));
+            }
+            if i == 2 {
+                assert_eq!(fast.fixed_prefix, fast.spans.len());
+                let edit = Edit::new(3, doc.len(), "");
+                text.truncate(3);
+                doc.apply_edit(&edit);
+                reference.map_through_edit(&edit);
+                fast.map_through_edit(&edit);
+                assert_eq!(fast.fixed_prefix, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn append_leaves_prior_payload_allocations_and_closed_spans_in_place() {
+        let mut store = RichStore::new();
+        let mut text = "a".to_owned();
+        let mut original = Vec::new();
+        for _ in 0..256 {
+            store.add_span(span(text.len(), false), text.len());
+            let payload = "x".repeat(16 * 1024);
+            original.push(payload.as_ptr());
+            store.append_element(
+                &mut text,
+                ElementDisplay::Block,
+                MediaKind::Custom {
+                    kind: "page".into(),
+                    payload,
+                },
+                ElementMetrics::clamped(1., 1., 1.),
+            );
+            assert_eq!(store.fixed_prefix, store.spans.len());
+        }
+        for (element, ptr) in store.elements().iter().zip(original) {
+            let MediaKind::Custom { payload, .. } = &element.media else {
+                panic!("wrong media")
+            };
+            assert_eq!(payload.as_ptr(), ptr);
+        }
+    }
 
     #[test]
     fn rich_video_playback_side_table_tracks_removal() {
