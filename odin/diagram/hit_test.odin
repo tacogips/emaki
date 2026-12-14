@@ -152,7 +152,7 @@ scene_init_arrays :: proc(ps: ^Prepared_Scene, allocator: mem.Allocator) {
 }
 
 // Builds the scene for `scene_id`. On any failure everything built so far is released and
-// `ps` is the zero value.
+// `ps` is the zero value. `ps` must be zero or destroyed: it is overwritten without release.
 scene_build :: proc(ps: ^Prepared_Scene, doc: ^Diagram_Doc, catalog: ^Shape_Catalog, scene_id: string, allocator: mem.Allocator) -> Status {
 	ps^ = Prepared_Scene{}
 	scene_init_arrays(ps, allocator)
@@ -315,6 +315,143 @@ scene_marquee :: proc "contextless" (ps: ^Prepared_Scene, qs: ^Query_Scratch, re
 }
 
 // ---------------------------------------------------------------------------------------
+// Standalone hits against a caller-owned Spatial_Index (hit_test.rs::hit_test_point and
+// marquee_select). The supplied index is authoritative for candidates and their order; the
+// document supplies visibility, scene membership and geometry. Use these when the caller keeps
+// its own index (previews, custom bounds); use Prepared_Scene for repeated frames.
+// ---------------------------------------------------------------------------------------
+
+// Reusable temporaries of hit_test_point. Owned by the caller: init once, destroy once. Buffers
+// only grow, so steady-state calls allocate nothing except the transient Evaluated_Shape of
+// each candidate element, which is created and destroyed (on `allocator`) within the call;
+// give it an arena or temp allocator to avoid heap churn.
+Hit_Scratch :: struct {
+	allocator: mem.Allocator,
+	es:        Eval_Scratch,
+	obstacles: [dynamic]World_Rect,
+	route:     [dynamic][2]f64,
+}
+
+hit_scratch_init :: proc(hs: ^Hit_Scratch, allocator: mem.Allocator) {
+	hs^ = Hit_Scratch{}
+	hs.allocator = allocator
+	eval_scratch_init(&hs.es, allocator)
+	hs.obstacles, _ = make([dynamic]World_Rect, 0, 0, allocator)
+	hs.route, _ = make([dynamic][2]f64, 0, 0, allocator)
+}
+
+hit_scratch_destroy :: proc(hs: ^Hit_Scratch) {
+	eval_scratch_destroy(&hs.es)
+	delete(hs.obstacles)
+	delete(hs.route)
+	hs^ = Hit_Scratch{}
+}
+
+// First visible element of `scene_id` with this ID (Rust `find`).
+@(private = "file")
+find_scene_element :: proc "contextless" (doc: ^Diagram_Doc, id, scene_id: string) -> ^Element {
+	for i in 0 ..< len(doc.elements) {
+		el := &doc.elements[i]
+		if el.id == id && !el.hidden && element_in_scene(doc, el.scene, scene_id) {return el}
+	}
+	return nil
+}
+
+@(private = "file")
+find_scene_connector :: proc "contextless" (doc: ^Diagram_Doc, id, scene_id: string) -> ^Connector {
+	for i in 0 ..< len(doc.connectors) {
+		c := &doc.connectors[i]
+		if c.id == id && element_in_scene(doc, c.scene, scene_id) {return c}
+	}
+	return nil
+}
+
+// Topmost visible item at a world point using the caller's `spatial` index: candidates in
+// descending (z, id) order; per candidate the first visible matching scene element, then the
+// first matching scene connector with that ID (routed against the visible scene elements).
+// `qs` must be sized for `spatial` (scratch_ensure). The returned ID is borrowed from `doc`.
+hit_test_point :: proc(
+	doc: ^Diagram_Doc,
+	catalog: ^Shape_Catalog,
+	spatial: ^Spatial_Index,
+	scene_id: string,
+	wx, wy, zoom: f64,
+	qs: ^Query_Scratch,
+	hs: ^Hit_Scratch,
+) -> (
+	Hit_Result,
+	Status,
+) {
+	slop := HIT_SLOP_PX / rmax(zoom, 0.000001)
+	cands, st := index_query_point_handles(spatial, wx, wy, slop, qs)
+	if st != .Ok {return {}, st}
+	obstacles_ready := false
+	for i := len(cands) - 1; i >= 0; i -= 1 {
+		id := index_entry(spatial, cands[i]).id
+		if el := find_scene_element(doc, id, scene_id); el != nil {
+			def := catalog_get(catalog, el.shape)
+			ev: Evaluated_Shape
+			est: Status
+			if def != nil {
+				est = evaluate_shape(def, el, &hs.es, &ev, hs.allocator, .Local_Only)
+			} else {
+				est = fallback_shape(el, &ev, hs.allocator, .Local_Only)
+			}
+			if est != .Ok {return {}, est}
+			defaults: Maybe(Visual_Style)
+			if def != nil {defaults = def.style_defaults}
+			sw := resolved_stroke_width(doc, defaults, el.class, el.style)
+			hit := hit_test_element(el, &ev, sw, wx, wy, zoom)
+			evaluated_shape_destroy(&ev)
+			if hit {return Hit_Result{.Element, el.id}, .Ok}
+		}
+		if c := find_scene_connector(doc, id, scene_id); c != nil {
+			if !obstacles_ready {
+				clear(&hs.obstacles)
+				for k in 0 ..< len(doc.elements) {
+					o := &doc.elements[k]
+					if o.hidden || !element_in_scene(doc, o.scene, scene_id) {continue}
+					if _, err := append(&hs.obstacles, element_world_aabb(o, 0.0)); err != nil {return {}, .Out_Of_Memory}
+				}
+				obstacles_ready = true
+			}
+			need := max(2, route_capacity(c))
+			if len(hs.route) < need {
+				if resize(&hs.route, need) != nil {return {}, .Out_Of_Memory}
+			}
+			routed, rst := route_connector(doc, catalog, c, hs.obstacles[:], &hs.es, hs.route[:])
+			if rst != .Ok {return {}, rst}
+			tolerance := rmax(slop, resolved_stroke_width(doc, nil, c.class, c.style) / 2.0)
+			if polyline_hit(hs.route[:routed.count], wx, wy, tolerance) {
+				return Hit_Result{.Connector, c.id}, .Ok
+			}
+		}
+	}
+	return Hit_Result{}, .Ok
+}
+
+// Visible scene element IDs whose bounds in the caller's `spatial` index intersect `rect`,
+// ascending by (z, id). `count` is the required size; a smaller `out` gives
+// .Insufficient_Space. Allocation free; IDs are borrowed from `doc`.
+marquee_select :: proc "contextless" (doc: ^Diagram_Doc, spatial: ^Spatial_Index, scene_id: string, rect: World_Rect, qs: ^Query_Scratch, out: []string) -> (count: int, status: Status) {
+	hs, st := index_query_rect_handles(spatial, rect, qs)
+	if st != .Ok {return 0, st}
+	n := 0
+	for h in hs {
+		if find_scene_element(doc, index_entry(spatial, h).id, scene_id) != nil {n += 1}
+	}
+	if n > len(out) {return n, .Insufficient_Space}
+	k := 0
+	for h in hs {
+		if el := find_scene_element(doc, index_entry(spatial, h).id, scene_id); el != nil {
+			out[k] = el.id
+			k += 1
+		}
+	}
+	return n, .Ok
+}
+
+// ---------------------------------------------------------------------------------------
 // Canvas caller helpers.
 // ---------------------------------------------------------------------------------------
 
@@ -378,6 +515,7 @@ Selection_Hit :: struct {
 // Single unlocked selected element: adjustment handles first (declaration order), then the
 // rotation handle, then resize handles clockwise from Nw, all within 8 / zoom of the pointer.
 // `adjust_handles` are the element's evaluated handles (empty when its shape is unknown).
+// Precondition: zoom > 0 (the camera clamps it); zoom 0 gives an infinite radius, as in Rust.
 hit_selection_handles :: proc "contextless" (el: ^Element, adjust_handles: []Evaluated_Handle, zoom: f64, wx, wy: f64) -> Selection_Hit {
 	if el.locked {return {}}
 	radius := HANDLE_RADIUS_PX / zoom
@@ -418,6 +556,7 @@ Port_Snap :: struct {
 
 // Nearest declared port of a visible default-scene element within 12 / zoom of `p`. A tie
 // replaces the earlier site (last wins). Snaps to the evaluated site even for span ports.
+// Precondition: zoom > 0.
 snap_port :: proc(doc: ^Diagram_Doc, catalog: ^Shape_Catalog, zoom: f64, px, py: f64, s: ^Eval_Scratch) -> (Port_Snap, Status) {
 	best := Port_Snap{}
 	d := SNAP_RADIUS_PX / zoom

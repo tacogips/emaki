@@ -9,6 +9,9 @@ for both checks.
 
 - `diagram_test.odin`: tests transcribed by hand from the Rust fixtures.
 - `oracle_test.odin`: seeded randomized tests against independent oracles.
+- `standalone_test.odin` (R2, not yet compiled or run): standalone `hit_test_point` and
+  `marquee_select` against a caller-owned index with custom bounds, `index_rebuild`,
+  and reversed-rectangle `cells_for`.
 - `alloc_test.odin`:
   - Tracking-allocator leak and bad-free checks on build and destroy.
   - Fail-the-Nth-allocation injection for `scene_build` and `index_upsert`, which checks that state is unchanged after a failure.

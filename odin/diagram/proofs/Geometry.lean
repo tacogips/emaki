@@ -381,7 +381,8 @@ theorem fitZoom_range (zw zh : Int) :
     500 ≤ clampZoom (min zw zh) ∧ clampZoom (min zw zh) ≤ 160000 :=
   clampZoom_range (min zw zh)
 
-/-- Truncating division of a numerator by an arbitrary divisor (the camera inverse term). -/
+/-- Truncating division (toward zero) of a numerator by a POSITIVE divisor `d` (the camera
+inverse term; zoom is clamped positive). For `d ≤ 0` this is not `Int.tdiv`; not used there. -/
 def truncDiv (n d : Int) : Int := if 0 ≤ n then n / d else -((-n) / d)
 
 /-- One axis of `screen_to_world`: `pan + T(v * 10000 / zoom)`. -/

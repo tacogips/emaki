@@ -78,5 +78,42 @@ segment collision, route alignment and bend bounds, the first-clear search
 (soundness, minimality, none, concat), offset injectivity and bounds, span
 interpolation, flip involution, direction range and periodicity, zoom clamp and
 zoom-at anchor preservation. It was written without `sorry`, axioms, `if_pos` or
-`if_neg`. Case splits use `by_cases` and `simp`. It has not been checked.
+`if_neg`. Case splits use `by_cases` and `simp`. The review run
+(`.raven/review-lean-prove.log`, exit 0) audited it as 113 declarations and 95
+theorems with only the standard axioms. R2 changed only a docstring (`truncDiv`
+requires a positive divisor); re-run `.raven/raven lean prove` to confirm.
 f64 behavior is covered by the numerical tests, not by proof.
+
+## R2 corrections (review findings 1-4)
+
+Not compiled or run in this session: the shell needed approval that was not
+available, so every R2 change below is unverified until the commands at the end run.
+
+- Finding 1: `hit_test.odin` now has standalone `hit_test_point` and `marquee_select`
+  over a caller-owned `Spatial_Index`, matching `hit_test.rs`. The supplied index decides
+  candidates and order; the document decides visibility, scene and geometry (first visible
+  scene element with the ID, then first scene connector with the ID, as Rust `find`).
+  `marquee_select` allocates nothing. `hit_test_point` takes a caller-owned `Hit_Scratch`
+  (eval scratch, obstacle and route buffers that only grow). Obstacles and route are built
+  lazily on the first connector candidate. The only allocation per call is the transient
+  `Evaluated_Shape` of each candidate element, freed within the call on the scratch
+  allocator (use an arena or temp allocator to avoid heap churn). `Prepared_Scene`,
+  `scene_hit_point` and `scene_marquee` are unchanged and remain the zero-allocation path.
+- Finding 3: `cells_for` rejects reversed rectangles; `cells_stage` reports `.Overflow`
+  (propagated by `index_upsert`) instead of `.Out_Of_Memory`/unchecked bucket counts;
+  `scene_build` documents that `ps` must be zero or destroyed; `hit_selection_handles` and
+  `snap_port` document the `zoom > 0` precondition (Rust divides unclamped too).
+  Not changed: `rem_euclid_f64` still uses `x - m*trunc(x/m)`; it differs from fmod only
+  for `|x/m| > 2^52`, outside realistic rotation angles. Deferred, because the stdlib
+  `math.mod` semantics could not be inspected here.
+- Finding 4: `truncDiv` docstring now states the positive-divisor precondition.
+- Finding 2 (test gaps): `standalone_test.odin` adds tests for the standalone procedures
+  (including a manually populated index whose bounds differ from the document) and for
+  `index_rebuild` and reversed `cells_for`. Still open: `index_rebuild` OOM rollback,
+  multi-contour hole and curved-path hit tests, `.Full`-mode OOM injection, and the
+  966-row formula rows. These were not in the requested R2 scope.
+- Test count: previously 46 (verified by the reviewer); two tests were added and are
+  not yet counted as passing. The 94/95 theorem figure is unchanged.
+
+Commands to run (unverified): `mise exec -- odin test odin/diagram -vet -out:.raven/diagram-test`,
+`.raven/raven lean prove odin/diagram/proofs/Geometry.lean`, `mise run test:diagram`.

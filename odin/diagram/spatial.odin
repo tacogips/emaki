@@ -91,6 +91,7 @@ cells_for :: proc "contextless" (r: World_Rect) -> (Cell_Range, bool) {
 		if v != v || v < -2147483648.0 || v > 2147483647.0 {return {}, false}
 	}
 	rg := Cell_Range{i32(vals[0]), i32(vals[1]), i32(vals[2]), i32(vals[3])}
+	if rg.x1 < rg.x0 || rg.y1 < rg.y0 {return {}, false} // reversed rectangle: never "ordinary"
 	w := u128(i64(rg.x1) - i64(rg.x0) + 1)
 	h := u128(i64(rg.y1) - i64(rg.y0) + 1)
 	if w * h > MAX_CELLS {return {}, false}
@@ -368,6 +369,7 @@ entry_detach :: proc(idx: ^Spatial_Index, slot: int, keep: ^Cell_Range = nil) {
 @(private = "file")
 cells_stage :: proc(idx: ^Spatial_Index, cells: [][2]i32) -> Status {
 	if len(cells) == 0 {return .Ok}
+	if len(idx.buckets) + len(cells) >= int(max(i32)) - 2 {return .Overflow}
 	if cell_table_ensure(idx, len(cells)) != .Ok {return .Out_Of_Memory}
 	if reserve(&idx.buckets, len(idx.buckets) + len(cells)) != nil {return .Out_Of_Memory}
 	if reserve(&idx.free_buckets, len(idx.buckets) + len(cells)) != nil {return .Out_Of_Memory}
@@ -447,7 +449,7 @@ index_upsert :: proc(idx: ^Spatial_Index, id, z: string, rect: World_Rect) -> (s
 		if reserve(&idx.free_entries, len(idx.entries) + 1) != nil {return fail(idx, z_copy, id_copy, new_cells, .Out_Of_Memory)}
 	}
 	if ordinary {
-		if cells_stage(idx, new_cells[:]) != .Ok {return fail(idx, z_copy, id_copy, new_cells, .Out_Of_Memory)}
+		if cst := cells_stage(idx, new_cells[:]); cst != .Ok {return fail(idx, z_copy, id_copy, new_cells, cst)}
 	} else {
 		if reserve(&idx.oversized, len(idx.oversized) + 1) != nil {return fail(idx, z_copy, id_copy, new_cells, .Out_Of_Memory)}
 	}
