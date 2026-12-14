@@ -1,0 +1,159 @@
+#+build darwin
+package main
+
+// window-commands [--read-only] [--] PATH
+//
+// A JSONL stdin driver over one real headless window host. Each input line is one JSON
+// command run through the same wc.execute the window uses; each reply is one compact JSON
+// object on stdout, flushed before the next line is read. The document is only ever read: the
+// driver never enters window.run, never starts Metal, never saves, never rewrites PATH and
+// creates no files. Editable mode changes the in-memory session only.
+//
+// Exit status: 0 at EOF, 1 for startup, stream or fatal host failure, 2 for usage.
+
+import "core:bytes"
+import "core:c"
+import "core:fmt"
+import "core:os"
+import "core:sys/posix"
+import wc ".."
+import win "../../diagram_window"
+
+foreign import libc "system:System"
+
+@(default_calling_convention = "c")
+foreign libc {
+	@(link_name = "read")
+	sys_read :: proc(fd: c.int, buf: rawptr, n: c.size_t) -> c.ssize_t ---
+	@(link_name = "write")
+	sys_write :: proc(fd: c.int, buf: rawptr, n: c.size_t) -> c.ssize_t ---
+	@(link_name = "signal")
+	sys_signal :: proc(sig: c.int, handler: rawptr) -> rawptr ---
+}
+
+SIGPIPE :: c.int(13)
+STDIN :: c.int(0)
+STDOUT :: c.int(1)
+MAX_LINE_BYTES :: 1 << 26 // 64 MiB of pending input without a terminator
+
+USAGE :: "usage: window-commands [--read-only] [--] PATH"
+
+write_all :: proc(fd: c.int, data: []u8) -> bool {
+	rest := data
+	for len(rest) > 0 {
+		n := sys_write(fd, raw_data(rest), c.size_t(len(rest)))
+		if n < 0 && posix.errno() == .EINTR {
+			continue
+		}
+		if n <= 0 {
+			return false
+		}
+		rest = rest[int(n):]
+	}
+	return true
+}
+
+// Executes one line and flushes its response. False means the output failed: the command has
+// already run and is never replayed.
+respond :: proc(h: ^win.Host, raw: []u8) -> bool {
+	line := wc.trim_line(raw)
+	resp, owned := wc.process_line(h, line, context.allocator)
+	defer if owned {delete(resp)}
+	out := make([]u8, len(resp) + 1)
+	if out == nil {
+		// Without memory for one buffer, write the pieces separately.
+		return write_all(STDOUT, transmute([]u8)resp) && write_all(STDOUT, []u8{'\n'})
+	}
+	defer delete(out)
+	copy(out, transmute([]u8)resp)
+	out[len(resp)] = '\n'
+	return write_all(STDOUT, out)
+}
+
+serve :: proc(h: ^win.Host) -> int {
+	buf: [dynamic]u8
+	defer delete(buf)
+	chunk := make([]u8, 1 << 16)
+	defer delete(chunk)
+	start := 0
+	for {
+		n := sys_read(STDIN, raw_data(chunk), c.size_t(len(chunk)))
+		if n < 0 && posix.errno() == .EINTR {
+			continue
+		}
+		if n < 0 {
+			fmt.eprintln("window-commands: cannot read stdin")
+			return 1
+		}
+		if n == 0 {
+			break
+		}
+		if _, err := append(&buf, ..chunk[:int(n)]); err != nil {
+			fmt.eprintln("window-commands: out of memory")
+			return 1
+		}
+		for {
+			idx := bytes.index_byte(buf[start:], '\n')
+			if idx < 0 {
+				break
+			}
+			end := start + idx + 1
+			if !respond(h, buf[start:end]) {
+				fmt.eprintln("window-commands: cannot write stdout")
+				return 1
+			}
+			start = end
+			if wc.host_fatal(h) {
+				fmt.eprintln("window-commands: the window host stopped")
+				return 1
+			}
+		}
+		if start > 0 {
+			remaining := len(buf) - start
+			copy(buf[:remaining], buf[start:])
+			resize(&buf, remaining)
+			start = 0
+		}
+		if len(buf) > MAX_LINE_BYTES {
+			fmt.eprintln("window-commands: input line too long")
+			return 1
+		}
+	}
+	if len(buf) > start { // a final unterminated line
+		if !respond(h, buf[start:]) {
+			fmt.eprintln("window-commands: cannot write stdout")
+			return 1
+		}
+		if wc.host_fatal(h) {
+			fmt.eprintln("window-commands: the window host stopped")
+			return 1
+		}
+	}
+	return 0
+}
+
+run :: proc(args: []string) -> int {
+	operands := args[1:] if len(args) > 0 else args
+	opts, aerr := wc.parse_args(operands)
+	if aerr != .None {
+		fmt.eprintfln("window-commands: %v\n%s", aerr, USAGE)
+		return 2
+	}
+	_ = sys_signal(SIGPIPE, rawptr(uintptr(1))) // SIG_IGN: a closed pipe is a write error
+	h := win.host_make(opts.read_only)
+	defer win.host_free(h)
+	if !win.host_open_path(h, opts.path) {
+		fmt.eprintfln("window-commands: %s", win.diag_text(h))
+		return 1
+	}
+	win.host_resize(nil, h, win.HEADLESS_METRICS)
+	if wc.host_fatal(h) {
+		fmt.eprintln("window-commands: the window host did not start")
+		return 1
+	}
+	return serve(h)
+}
+
+main :: proc() {
+	os.exit(run(os.args))
+}

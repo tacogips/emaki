@@ -1,45 +1,12 @@
-min_version = "2026.8.3"
-
-[vars]
-project_tool_cache = "{{ config_root }}/.mise/cache"
-
-# Linked Git worktrees (riela fan-out implementers, parallel branches) share the
-# primary checkout's sccache cache so GPUI and its ~500 crates are compiled once
-# and served from sccache everywhere.
-rust_cache = '''
-{%- if [config_root, ".git"] | join_path is file -%}
-{%- set primary = exec(command="git -C " ~ (config_root | quote) ~ " worktree list --porcelain") | split(pat="\n") | first | regex_replace(pattern="^worktree ", rep="") | trim -%}
-{{ [primary, ".mise", "cache"] | join_path }}
-{%- else -%}
-{{ vars.project_tool_cache }}
-{%- endif -%}
-'''
-
-[env]
-# CARGO_HOME is intentionally not overridden: mise records each installed Rust
-# toolchain as one machine-wide symlink to $CARGO_HOME/bin, so per-project
-# CARGO_HOME values make projects repoint it at each other and break concurrent
-# builds. The default ~/.cargo registry is shared by every project and worktree.
-# It is pinned explicitly so a stale per-project CARGO_HOME inherited from an
-# older shell or agent process cannot repoint the shared toolchain symlink.
-CARGO_HOME = "{{ env.HOME }}/.cargo"
-# Resolve relative overrides from the project root and preserve absolute overrides.
-SCCACHE_DIR = '{{ [config_root, env.SCCACHE_DIR | default(value=vars.rust_cache ~ "/sccache", boolean=true)] | join_path }}'
-SCCACHE_CACHE_SIZE = "40G"
-PRE_COMMIT_HOME = "{{ vars.project_tool_cache }}/pre-commit"
-RUSTC_WRAPPER = "sccache"
-CARGO_TERM_QUIET = "true"
-
 [tools]
-rust = { version = "1.100.0", targets = "wasm32-unknown-unknown", components = "clippy,rustfmt" }
-rust-analyzer = "latest"
-sccache = "latest"
-taplo = "latest"
-"cargo:cargo-nextest" = "latest"
-"cargo:cargo-audit" = "latest"
-gitleaks = "latest"
-pre-commit = "latest"
+python = "3.13.18"
+odin = "dev-2026-12"
+node = "24.22.1"
+java = "temurin-21.0.13.1+2.0.LTS"
+"npm:@informalsystems/quint" = "0.35.0"
 
+[settings]
+npm.package_manager = "npm"
 [tools."github:leanprover/lean4"]
 version = "4.36.0"
 strip_components = 1
@@ -53,172 +20,984 @@ linux-x64 = { asset_pattern = "lean-*-linux.tar.zst" }
 linux-arm64 = { asset_pattern = "lean-*-linux_aarch64.tar.zst" }
 windows-x64 = { asset_pattern = "lean-*-windows.tar.zst" }
 
-[tasks.default]
-description = "Show available tasks"
-run = "mise tasks ls"
+[env]
+_.path = ["./bin"]
 
-[tasks."formal:build"]
-description = "Build all Lean 4 specifications and proofs under proofs/"
-dir = "{{ config_root }}/proofs"
-run = "lake build Emaki oracle"
-
-[tasks."formal:verify"]
-description = "Build all Lean 4 specs and verify zero sorry/admit/axiom/native_decide placeholders"
-dir = "{{ config_root }}/proofs"
-run = '''
-lake build Emaki oracle
-if grep -rnE '\b(sorry|admit|native_decide)\b|^axiom\b' Emaki Emaki.lean; then
-  echo "ERROR: sorry/admit/axiom/native_decide found in Lean 4 specifications"
-  exit 1
-fi
-'''
-
-# ---------------------------------------------------------------------------
-# Rust dev flow (tiered, fastest first)
-#   L0  check            core only, < 1s warm          (inner loop)
-#   L1  verify:fast      fmt-check + clippy-core + test-core
-#   L2  check-gpui       GPUI crates type-check, no codegen/link
-#   L3  verify           fmt-check + clippy --workspace + full tests
-#   L4  ci               formal:verify + verify + build
-# ---------------------------------------------------------------------------
-
-[tasks.check]
-description = "L0: type-check zero-dependency emaki-core (default-members)"
-run = "cargo check --all-targets"
-
-[tasks.check-pkg]
-description = "Fast type-check for a single workspace package (skips codegen and linking)"
-usage = 'arg "<pkg>" help="Workspace package name"'
-run = 'cargo check --all-targets -p "$usage_pkg"'
-
-[tasks.check-gpui]
-description = "L2: type-check the GPUI kit crate(s) (no codegen or linking)"
-run = "cargo check --all-targets -p emaki-gpui"
-
-[tasks.check-all]
-description = "Type-check every workspace member and target"
-run = "cargo check --workspace --all-targets"
-
-[tasks.check-wasm]
-description = "Optional (not gated): check emaki-core for wasm32-unknown-unknown"
-run = "cargo check -p emaki-core --target wasm32-unknown-unknown"
-
-[tasks.test-core]
-description = "Run zero-dependency emaki-core tests (sub-second)"
-run = "cargo nextest run -p emaki-core"
-
-[tasks.test]
-description = "Run all workspace tests with nextest"
-run = "cargo nextest run --workspace"
-
-[tasks.test-verbose]
-description = "Run all workspace tests with captured output shown"
-run = "cargo nextest run --workspace --no-capture"
-
-[tasks.test-cargo]
-description = "Run all workspace tests (including doctests) with cargo test"
-run = "cargo test --workspace"
-
-[tasks.clippy-core]
-description = "Clippy (deny warnings) for emaki-core only"
-run = "cargo clippy -p emaki-core --all-targets -- -D warnings"
-
-[tasks.clippy]
-description = "Clippy (deny warnings) across the whole workspace"
-run = "cargo clippy --workspace --all-targets -- -D warnings"
-
-[tasks.fmt]
-description = "Format Rust code and TOML manifests"
-run = "cargo fmt --all && RUST_LOG=warn taplo fmt Cargo.toml crates/*/Cargo.toml .config/*.toml"
-
-[tasks.fmt-check]
-description = "Check Rust and TOML formatting"
-run = "cargo fmt --all -- --check && RUST_LOG=warn taplo fmt --check Cargo.toml crates/*/Cargo.toml .config/*.toml"
-
-[tasks."verify:fast"]
-description = "L1: fast gate for core changes (fmt, clippy-core, test-core)"
-run = "mise run fmt-check && mise run clippy-core && mise run test-core"
-
-[tasks.lint]
-description = "Run all Rust lints (fmt + workspace clippy)"
-run = "mise run fmt-check && mise run clippy"
-
-[tasks.verify]
-description = "L3: full Rust gate (fmt, workspace clippy, all tests)"
-run = "mise run lint && mise run test"
+[tasks.odin]
+description = "Build, run, or test an Odin package with output outside the checkout"
+raw_args = true
+run = "python scripts/odin-build.py"
 
 [tasks.build]
-description = "Build workspace binaries"
-run = "cargo build --workspace"
-
-[tasks.build-release]
-description = "Build release binaries"
-run = "cargo build --workspace --release"
+depends = ["build:cli"]
+run = "bin/raven-lean build"
 
 [tasks.run]
-description = "Run the GPUI editor binary"
-run = "cargo run -p emaki-gpui --"
+depends = ["build:cli"]
+run = "bin/raven-lean run"
 
-[tasks.timings]
-description = "Build with Cargo HTML timing report to diagnose rebuild bottlenecks"
-run = "cargo build --workspace --timings"
+[tasks.verify]
+depends = ["build:cli"]
+run = "bin/raven verify"
 
-[tasks.sccache-stats]
-description = "Show sccache build cache statistics"
-run = "sccache --show-stats"
+[tasks.test]
+depends = ["verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+run = [
+  "bin/raven verify",
+  "python tests/build_paths.py",
+  "python tests/negative.py",
+  "bin/raven-ir extract-quint examples/gate_controller -o .raven/gate.qnt",
+  "bin/raven-quint check .raven/gate.qnt",
+  "bin/raven-ir extract-lean examples/gate_controller -o .raven/Gate.lean",
+  "bin/raven-lean olean .raven/Gate.lean",
+  "bin/raven-ir extract-quint --fragment=advanced examples/fixed_arrays -o .raven/grid.qnt",
+  "bin/raven-quint check .raven/grid.qnt",
+  "bin/raven-ir extract-lean --fragment=advanced examples/fixed_arrays -o .raven/Grid.lean",
+  "bin/raven-lean olean .raven/Grid.lean",
+]
 
-[tasks.nightly-setup]
-description = "Install nightly Rust toolchain with Cranelift codegen backend for fast dev builds"
-run = "rustup toolchain install nightly --component rustc-codegen-cranelift-preview"
+[tasks."test:itf"]
+depends = ["build:cli"]
+description = "Stage 2: strict ITF decoder, unit tests and real Quint traces"
+run = "python tests/stage2_itf.py"
 
-[tasks.check-nightly]
-description = "cargo check with nightly parallel rustc frontend (--jobs-frontend, default 4)"
-run = 'RUSTFLAGS="-Zunstable-options --jobs-frontend=${RUST_FRONTEND_JOBS:-4}" cargo +nightly check --workspace --all-targets'
+[tasks."test:quint"]
+depends = ["build:cli"]
+description = "Stage 3: codegen, typed drivers, mutants and shrinking"
+run = "python tests/stage3_quint_connect.py"
 
-[tasks.build-cranelift]
-description = "Fast dev build using nightly Cranelift codegen backend"
-run = "CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift cargo +nightly build --workspace -Zcodegen-backend"
+[tasks.prove]
+depends = ["build:cli"]
+run = "bin/raven-lean prove"
 
-[tasks.test-cranelift]
-description = "Fast dev test run using nightly Cranelift codegen backend"
-run = "CARGO_PROFILE_DEV_CODEGEN_BACKEND=cranelift cargo +nightly nextest run --workspace -Zcodegen-backend"
+[tasks.replay]
+depends = ["build:cli"]
+run = "bin/raven-quint test"
 
-[tasks.clean]
-description = "Clean build artifacts"
-run = "cargo clean"
+[tasks.model]
+depends = ["build:cli"]
+run = "bin/raven-quint verify specs/counter.qnt --backend tlc --invariant safe"
 
-[tasks.doc]
-description = "Generate documentation"
-run = "cargo doc --workspace --no-deps"
+[tasks."verify:lean"]
+depends = ["build:cli"]
+description = "Check the verified core or a standalone Lean proof"
+usage = 'arg "[file]" help="Lean proof file" default="proofs/Verified.lean"'
+run = 'bin/raven-lean prove "$usage_file"'
 
-[tasks.audit]
-description = "Run RustSec security audit on Cargo.lock"
-run = "cargo audit"
+# Native CLI (cli/): one binary plus raven-ir / raven-lean / raven-quint aliases in ignored bin/.
+[tasks."builds:prepare"]
+description = "Link Raven and Apalache scratch directories to per-checkout storage"
+run = "python cli/build_paths.py"
 
-[tasks.worktree-clean]
-description = "Remove a merged worktree with its target/ and its external Cargo build-dir"
-usage = 'arg "<path>" help="Worktree path"'
-run = '(cd "$usage_path" && cargo clean); rm -rf "$usage_path/target" && git worktree remove "$usage_path" && rm -rf "$usage_path"'
+[tasks."builds:migrate"]
+description = "Move existing local scratch directories to per-checkout storage while idle"
+run = "python cli/build_paths.py --migrate"
 
-[tasks.ci]
-description = "L4: Lean verification, full Rust gate, and build"
-run = "mise run formal:verify && mise run verify && mise run build"
+[tasks."build:cli"]
+depends = ["builds:prepare"]
+description = "Build bin/raven and its alias links from cli/ (clean-checkout bootstrap)"
+sources = ["cli/*.odin"]
+outputs = ["bin/raven", "bin/raven-ir", "bin/raven-lean", "bin/raven-quint"]
+run = [
+  "odin build cli -out:cli/raven-boot",
+  "cli/raven-boot install bin",
+]
 
-[tasks.install-git-hooks]
-description = "Install mise tools and the repository pre-commit hook"
+[tasks."build:ir"]
+description = "Build the IR worker .raven/raven-ir when ir/ changed (content fingerprint)"
+depends = ["build:cli"]
+run = "bin/raven ir build-worker"
+
+[tasks."test:heightmap"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/heightmap -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/heightmap-test",
+  "python tests/heightmap_guards/check.py",
+  ".raven/raven lean prove odin/heightmap/proofs/Heightmap.lean",
+  "sh tests/heightmap_oracle/check.sh",
+]
+
+[tasks."build:port-raven"]
+description = "Build the pinned verification CLI for the Odin port"
+run = [
+  "mkdir -p .raven",
+  "odin build vendor/raven/cli -out:.raven/raven",
+]
+
+[tasks."test:document"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/document -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-test",
+  "python odin/document/check.py guards quint-verify",
+  "RAVEN_LEAN_SRC=odin/document/proofs .raven/raven lean prove odin/document/proofs/Emaki/History.lean",
+  "sh tests/document_oracle/check.sh",
+  "sh tests/history_oracle/check.sh",
+  ".raven/raven quint check odin/document/history.qnt",
+  "RAVEN_RUNNER=odin/document/replay .raven/raven quint test odin/document/history.qnt safe 100 60 12345",
+]
+
+[tasks."test:editor-integration"]
+depends = ["verify:editor-boundary", "build:port-raven"]
+run = [
+  "odin test odin/editor -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/editor-test",
+  "odin test tests/editor_integration -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/editor-integration",
+  ".raven/raven lean prove odin/editor/proofs/Editor.lean",
+  ".raven/raven quint check odin/editor/editor.qnt",
+  "RAVEN_RUNNER=odin/editor/replay .raven/raven quint test odin/editor/editor.qnt safe 100 60 12345",
+]
+
+[tasks."test:vim-binding"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/editor/vim_replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/binding-tests",
+  ".raven/raven lean prove odin/editor/proofs/VimBinding.lean",
+  ".raven/raven quint check odin/editor/vim_binding.qnt",
+  "quint test odin/editor/vim_binding.qnt --backend typescript --out-itf '.raven/binding-{test}.itf.json'",
+  "odin build odin/editor/vim_replay -vet -vet-packages:main -out:.raven/binding-replay",
+  ".raven/binding-replay .raven/binding-unicodePasteTest.itf.json .raven/binding-countedMoveTest.itf.json .raven/binding-equalTextRestoreTest.itf.json",
+  "RAVEN_RUNNER=odin/editor/vim_replay .raven/raven quint test odin/editor/vim_binding.qnt safe 100 60 12345",
+]
+
+[tasks."test:metalview"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/metalview -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/metalview-tests",
+  ".raven/raven lean prove odin/metalview/proofs/Verified.lean",
+  ".raven/raven lean prove odin/metalview/proofs/Syntax.lean",
+]
+
+[tasks."test:page"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/page -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/page-tests",
+  ".raven/raven lean prove odin/page/proofs/Verified.lean",
+]
+
+[tasks."prove:mac-offsets"]
+depends = ["build:port-raven"]
+run = [".raven/raven lean prove odin/mac/proofs/Offsets.lean", "sh tests/mac_offsets_oracle/check.sh"]
+
+[tasks."test:mac"]
+depends = ["prove:mac-offsets", "verify:mac-hop"]
+run = [
+  "odin test odin/mac/vim_route -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/mac-vim-route-tests",
+  "odin test odin/mac/sync -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-sync-tests",
+  "odin test odin/mac -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-tests",
+  "odin test odin/mac/replay -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/mac-replay-tests",
+  "odin build odin/mac/replay -out:.raven/mac-input-replay",
+  ".raven/mac-input-replay tests/regression/mac-input-action.itf.json",
+  "quint test odin/mac/input.qnt --backend typescript --out-itf '.raven/mac-{test}.itf.json'",
+  ".raven/mac-input-replay .raven/mac-joinedCancelTest.itf.json .raven/mac-surrogateTest.itf.json .raven/mac-undoBranchTest.itf.json",
+  ".raven/raven quint check odin/mac/input.qnt",
+  "RAVEN_RUNNER=odin/mac/replay .raven/raven quint test odin/mac/input.qnt safe 100 60 12345",
+]
+
+[tasks."bench:sprites"]
+description = "Compare the pinned Gekko against 1aec62e with real editor row textures"
+run = "sh tests/metal_bench/compare.sh"
+
+[tasks."build:mac"]
+description = "Build native Emaki for macOS and Metal"
+run = ["mkdir -p .raven", "odin build odin/mac -vet -o:speed -out:.raven/emaki"]
+
+[tasks."smoke:mac"]
+description = "Run the native editor smoke check on an in-memory document"
+depends = ["build:mac"]
+run = """python -c "import subprocess; subprocess.run(['.raven/emaki','--smoke'],timeout=25,check=True)" """
+
+[tasks."smoke:mac-vim"]
+description = "Run AppKit key, caret, IME and command checks in a native Metal window"
+depends = ["build:mac"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = """python -c "import subprocess; subprocess.run(['.raven/emaki','--smoke-vim'],timeout=35,check=True)" """
+
+[tasks."test:diagram"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-tests",
+  ".raven/raven lean prove odin/diagram/proofs/Geometry.lean",
+]
+
+[tasks."parity:router"]
+description = "Compare 1024 Odin card routes to Rust 6937479 using local Cargo sources"
+run = "sh tests/router_oracle/check.sh"
+
+[tasks."parity:highlight"]
+description = "Compare full and incremental highlighting to the original Emaki Rust lexers"
+run = "sh tests/highlight_oracle/check.sh"
+
+[tasks."test:highlight"]
+depends = ["build:port-raven", "parity:highlight"]
+run = [
+  "odin test odin/highlight -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/highlight-unit",
+  "odin test tests/highlight_oracle -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/highlight-observer",
+  ".raven/raven lean prove odin/highlight/Highlight.lean",
+  ".raven/raven quint check odin/highlight/highlight.qnt",
+  "odin build odin/highlight/replay -vet -vet-packages:main,emaki_highlight -out:.raven/highlight-replay",
+  ".raven/highlight-replay tests/regression/highlight-drain.itf.json",
+  "RAVEN_RUNNER=odin/highlight/replay .raven/raven quint test odin/highlight/highlight.qnt safe 100 60 12345",
+]
+
+[tasks."test:diagram-view"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_view -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-view-tests",
+  ".raven/raven lean prove odin/diagram_view/Paint.lean",
+  ".raven/raven lean prove odin/diagram_view/Interleave.lean",
+]
+
+[tasks."test:diagram-edit"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_edit -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-editor-tests",
+  ".raven/raven lean prove odin/diagram_edit/Reducer.lean",
+  ".raven/raven quint check odin/diagram_edit/reducer.qnt",
+  "RAVEN_RUNNER=odin/diagram_edit/replay .raven/raven quint test odin/diagram_edit/reducer.qnt safe 100 60 12345",
+]
+
+[tasks."parity:diagram-edit"]
+run = "python tests/diagram_edit_oracle/check.py"
+
+[tasks."parity:diagram-jsonl"]
+run = "python tests/diagram_edit_oracle/check.py jsonl"
+
+[tasks."test:diagram-svg"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_svg -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-svg-tests",
+  ".raven/raven lean prove odin/diagram_svg/Svg.lean",
+]
+
+[tasks."test:diagram-io"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_io -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-io-tests",
+  ".raven/raven lean prove odin/diagram_io/Jsonl.lean",
+]
+
+[tasks."test:diagram-catalog"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_catalog -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-catalog-tests",
+  ".raven/raven lean prove odin/diagram_catalog/Catalog.lean",
+]
+
+[tasks."parity:diagram-svg"]
+run = "python -B tests/diagram_edit_oracle/check.py svg"
+
+[tasks."test:diagram-presenter"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_presenter -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-presenter-tests",
+  ".raven/raven lean prove odin/diagram_presenter/Presenter.lean",
+  ".raven/raven quint check odin/diagram_presenter/presenter.qnt",
+  "RAVEN_RUNNER=odin/diagram_presenter/replay .raven/raven quint test odin/diagram_presenter/presenter.qnt safe 100 60 12345",
+]
+
+[tasks."test:diagram-input"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_input -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-input-tests",
+  ".raven/raven lean prove odin/diagram_input/Input.lean",
+  ".raven/raven quint check odin/diagram_input/input.qnt",
+  "quint test odin/diagram_input/input.qnt",
+  "odin build odin/diagram_input/replay -out:.raven/input-replay",
+  ".raven/input-replay tests/regression/diagram-input-flipped-label.itf.json",
+  "RAVEN_RUNNER=odin/diagram_input/replay .raven/raven quint test odin/diagram_input/input.qnt safe 100 60 12345",
+]
+
+[tasks."test:diagram-command"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/diagram_command -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-command-tests",
+  "odin build odin/diagram_command/replay -out:.raven/command-headless -export-dependencies:json -export-dependencies-file:.raven/command-deps.json",
+  "python tests/diagram_edit_oracle/check_headless.py .raven/command-deps.json",
+  ".raven/raven lean prove odin/diagram_command/Command.lean",
+  ".raven/raven quint check odin/diagram_command/command.qnt",
+  "quint test odin/diagram_command/command.qnt --main command --match '_run$'",
+  "RAVEN_RUNNER=odin/diagram_command/replay .raven/raven quint test odin/diagram_command/command.qnt safe 100 60 12345",
+]
+
+[tasks."parity:diagram-command"]
+run = "python -B tests/diagram_edit_oracle/check.py command"
+
+[tasks."parity:stream"]
+run = "python -B tests/stream_oracle/check.py"
+
+[tasks."test:stream"]
+depends = ["build:port-raven", "parity:stream"]
+run = [
+  "odin test odin/stream -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/stream-tests",
+  "odin run odin/stream/example -out:.raven/stream-example",
+  "RAVEN_LEAN_SRC=odin/stream/proofs .raven/raven lean prove odin/stream/proofs/Stream.lean",
+  ".raven/raven quint check odin/stream/stream.qnt",
+  "quint test odin/stream/stream.qnt --main stream --match '_run$'",
+  "RAVEN_RUNNER=odin/stream/replay .raven/raven quint test odin/stream/stream.qnt safe 100 60 12345",
+]
+
+[tasks."test:diagram-shared"]
+depends = ["test:diagram-command"]
+run = [
+  ".raven/raven lean prove odin/diagram_command/Shared.lean",
+  ".raven/raven quint check odin/diagram_command/shared.qnt",
+  "RAVEN_RUNNER=odin/diagram_command/shared_replay .raven/raven quint test odin/diagram_command/shared.qnt safe 100 60 12345",
+]
+
+[tasks."build:diagram-window"]
+run = [
+  "mkdir -p .raven",
+  "odin build odin/diagram_window/app -vet -vet-packages:main,emaki_diagram_window -out:.raven/diagram-window",
+]
+
+[tasks."smoke:diagram-window"]
+depends = ["build:diagram-window"]
+run = """python -c "import subprocess; subprocess.run(['.raven/diagram-window','--smoke'],timeout=25,check=True)" """
+
+[tasks."test:diagram-window"]
+depends = ["build:diagram-window", "build:port-raven"]
+run = [
+  "odin test odin/diagram_window -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -vet-packages:emaki_diagram_window -out:.raven/diagram-window-tests",
+  ".raven/raven lean prove odin/diagram_window/Window.lean",
+  ".raven/raven quint check odin/diagram_window/window.qnt",
+  "quint test odin/diagram_window/window.qnt --main window --match '_run$'",
+  "quint run odin/diagram_window/window.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345",
+  "odin test odin/diagram_window/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-replay-native",
+  "odin build odin/diagram_window/replay -vet -vet-packages:main -out:.raven/diagram-window-replay",
+  "RAVEN_RUNNER=odin/diagram_window/replay .raven/raven quint test odin/diagram_window/window.qnt safe 100 60 12345",
+]
+
+[tasks."oracle:vim"]
+run = "python -B tests/vim_oracle/reference.py"
+
+[tasks."parity:vim-unicode"]
+run = "python -B tests/vim_oracle/unicode/check.py"
+
+[tasks."parity:vim"]
+depends = ["parity:vim-unicode"]
+run = "python -B tests/vim_oracle/check.py"
+
+[tasks."test:vim"]
+depends = ["parity:vim", "build:port-raven"]
+run = [
+  "odin test odin/vim -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/vim-tests",
+  ".raven/raven lean prove odin/vim/proofs/Vim.lean",
+  ".raven/raven quint check odin/vim/vim.qnt",
+  "odin build odin/vim/replay -vet -vet-packages:main -out:.raven/vim-witness-replay",
+  "python -B tests/vim_oracle/witnesses.py",
+  "quint run odin/vim/vim.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345",
+  "RAVEN_RUNNER=odin/vim/replay .raven/raven quint test odin/vim/vim.qnt safe 100 60 12345",
+]
+
+[tasks."bench:diagram-interleave"]
+run = [
+  "mkdir -p .raven",
+  "odin build odin/diagram_view/bench_interleave -vet -o:speed -out:.raven/diagram-interleave",
+  ".raven/diagram-interleave",
+]
+
+[tasks."test:decor"]
+depends = ["build:port-raven"]
+run = [
+  "odin test odin/decor -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/decor-tests",
+  ".raven/raven lean prove odin/decor/proofs/Decor.lean",
+  ".raven/raven quint check odin/decor/decor.qnt",
+  "RAVEN_RUNNER=odin/decor/replay .raven/raven quint test odin/decor/decor.qnt safe 100 60 12345",
+]
+
+[tasks."build:window-commands"]
+run = [
+  "mkdir -p .raven",
+  "odin build odin/window_commands/cli -vet -vet-packages:main,emaki_window_commands -out:.raven/window-commands",
+]
+
+[tasks."test:window-commands"]
+depends = ["build:port-raven", "build:window-commands"]
+run = [
+  "odin test odin/window_commands -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-command-tests",
+  "python -B tests/diagram_edit_oracle/window_commands.py .raven/window-commands",
+  ".raven/raven lean prove odin/window_commands/Commands.lean",
+  ".raven/raven quint check odin/window_commands/commands.qnt",
+  "quint test odin/window_commands/commands.qnt --main commands --match '_run$'",
+  "odin build odin/window_commands/replay -vet -vet-packages:main -out:.raven/window-commands-replay",
+  ".raven/window-commands-replay tests/regression/window-command-camera.itf.json",
+  "RAVEN_RUNNER=odin/window_commands/replay .raven/raven quint test odin/window_commands/commands.qnt safe 100 60 12345",
+]
+
+[tasks."test:editor-styles"]
+depends = ["build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/editor/proofs/Styles.lean",
+  ".raven/raven quint check odin/editor/styles.qnt",
+  "quint test odin/editor/styles.qnt --backend typescript --seed=12345 --out-itf '.raven/editor-styles-{test}.itf.json'",
+  "odin build odin/editor/style_replay -vet -vet-packages:main -out:.raven/editor-styles-replay",
+  ".raven/editor-styles-replay tests/regression/editor-rust-slash.itf.json .raven/editor-styles-rustSlashTest.itf.json .raven/editor-styles-markDropTest.itf.json .raven/editor-styles-formatDropTest.itf.json .raven/editor-styles-rustLineCommentTest.itf.json .raven/editor-styles-rustBlockCommentTest.itf.json .raven/editor-styles-rustMultiRowBlockCommentTest.itf.json",
+  "RAVEN_RUNNER=odin/editor/style_replay .raven/raven quint test odin/editor/styles.qnt safe 100 60 12345",
+  "odin test odin/editor/style_replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/editor-styles-replay-tests",
+]
+
+[tasks."test:vim-route"]
+depends = ["build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/mac/proofs/VimRoute.lean",
+  ".raven/raven quint check odin/mac/vim_route.qnt",
+  "quint test odin/mac/vim_route.qnt --backend typescript --seed=12345 --out-itf '.raven/vim-route-{test}.itf.json'",
+  "odin build odin/mac/vim_replay -vet -vet-packages:main -out:.raven/vim-route-replay",
+  ".raven/vim-route-replay tests/regression/mac-vim-mark-blur.itf.json .raven/vim-route-finishMarkOnceTest.itf.json",
+  "RAVEN_RUNNER=odin/mac/vim_replay .raven/raven quint test odin/mac/vim_route.qnt safe 100 60 12345",
+]
+
+[tasks."test:metal-styles"]
+description = "Verify engine-backed viewport styling and replay real Metal view transitions"
+depends = ["build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  ".raven/raven lean prove odin/metalview/proofs/Styles.lean",
+  ".raven/raven quint check odin/metalview/styles.qnt",
+  "quint test odin/metalview/styles.qnt --backend typescript --seed=12345 --out-itf '.raven/metal-styles-{test}.itf.json'",
+  "odin build odin/metalview/style_replay -vet -vet-packages:main -out:.raven/metal-styles-replay",
+  ".raven/metal-styles-replay tests/regression/metal-styles-owned-edit.itf.json .raven/metal-styles-headroomTest.itf.json .raven/metal-styles-boundaryBindTest.itf.json .raven/metal-styles-reuseTest.itf.json .raven/metal-styles-storeOnlyTest.itf.json .raven/metal-styles-ownedEditTest.itf.json .raven/metal-styles-precedenceTest.itf.json .raven/metal-styles-precedenceClearTest.itf.json tests/regression/metal-styles-scroll-load.itf.json .raven/metal-styles-loadScrollTest.itf.json .raven/metal-styles-windowTest.itf.json .raven/metal-styles-failedWindowTest.itf.json .raven/metal-styles-holdFailTest.itf.json .raven/metal-styles-holdRetryTest.itf.json .raven/metal-styles-lateCompletionTest.itf.json .raven/metal-styles-latestCompletionTest.itf.json .raven/metal-styles-failedCompletionTest.itf.json .raven/metal-styles-pendingLimitTest.itf.json",
+  "RAVEN_RUNNER=odin/metalview/style_replay .raven/raven quint test odin/metalview/styles.qnt safe 100 60 12345",
+]
+
+[tasks."parity:diff"]
+description = "Match exact edit paths and split alignment against the Rust source"
+run = "python -B tests/diff_oracle/check.py"
+
+[tasks."test:diff"]
+depends = ["parity:diff", "build:port-raven"]
+run = [
+  "odin test odin/diff -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/diff-tests",
+  ".raven/raven lean prove odin/diff/proofs/Diff.lean",
+  ".raven/raven quint check odin/diff/diff.qnt",
+  "odin build odin/diff/replay -vet -vet-packages:main -out:.raven/diff-replay",
+  """
+  traces=$(mktemp -d .raven/diff.XXXXXXXX)
+  quint test odin/diff/diff.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  .raven/diff-replay "$traces"/*_run.itf.json
+  """,
+  "RAVEN_RUNNER=odin/diff/replay .raven/raven quint test odin/diff/diff.qnt safe 100 60 12345",
+]
+
+[tasks."parity:rich"]
+description = "Compare rich text boundaries and video slot timing with the original Rust"
+run = "python -B tests/rich_oracle/check.py"
+
+[tasks."test:rich"]
+description = "Check span and anchor mapping, embedded media, playback and allocation failures"
+depends = ["parity:rich", "build:port-raven"]
+run = [
+  "odin test odin/rich -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-tests",
+  ".raven/raven lean prove odin/rich/proofs/Rich.lean",
+  ".raven/raven quint check odin/rich/rich.qnt",
+  "odin build odin/rich/replay -vet -vet-packages:main -out:.raven/rich-replay",
+  """
+  traces=$(mktemp -d .raven/rich.XXXXXXXX)
+  quint test odin/rich/rich.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  .raven/rich-replay tests/regression/rich-reset.itf.json "$traces"/*_run.itf.json
+  """,
+  "RAVEN_RUNNER=odin/rich/replay .raven/raven quint test odin/rich/rich.qnt safe 100 60 12345",
+]
+
+[tasks."parity:drawing"]
+description = "Compare canvas histories, hit tests and camera transforms with Rust"
+run = "python -B tests/drawing_oracle/check.py"
+
+[tasks."test:drawing"]
+depends = ["parity:drawing", "build:port-raven"]
+run = [
+  "odin test odin/drawing -debug -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-debug",
+  "odin test odin/drawing -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-speed",
+  ".raven/raven lean prove odin/drawing/proofs/Canvas.lean",
+  ".raven/raven quint check odin/drawing/drawing.qnt",
+  "odin build odin/drawing/replay -debug -vet -vet-packages:main -out:.raven/drawing-replay-debug",
+  "odin build odin/drawing/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-replay-speed",
+  """
+  traces=$(mktemp -d .raven/drawing.XXXXXXXX)
+  quint test odin/drawing/drawing.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  .raven/drawing-replay-debug "$traces"/*_run.itf.json
+  .raven/drawing-replay-speed "$traces"/*_run.itf.json
+  """,
+  "RAVEN_RUNNER=odin/drawing/replay .raven/raven quint test odin/drawing/drawing.qnt safe 100 60 12345",
+]
+
+[tasks."parity:rich-codec"]
+description = "Compare saved document bytes, rejection offsets and errors against Rust and reopen both builds"
+run = "python -B tests/codec_oracle/check.py"
+
+[tasks."test:rich-codec"]
+depends = ["parity:rich-codec", "build:port-raven"]
+run = [
+  "odin test odin/rich_codec -debug -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-codec-debug",
+  "odin test odin/rich_codec -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-codec-speed",
+  ".raven/raven lean prove odin/rich_codec/proofs/Codec.lean",
+  ".raven/raven quint check odin/rich_codec/codec.qnt",
+  "quint test odin/rich_codec/codec.qnt --match '_refusal$' --backend typescript --seed=12345",
+  "odin build odin/rich_codec/replay -debug -vet -vet-packages:main -out:.raven/rich-codec-replay-debug",
+  "odin build odin/rich_codec/replay -o:speed -vet -vet-packages:main -out:.raven/rich-codec-replay-speed",
+  """
+  traces=$(mktemp -d .raven/rich-codec.XXXXXXXX)
+  quint test odin/rich_codec/codec.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  .raven/rich-codec-replay-debug "$traces"/*_run.itf.json
+  .raven/rich-codec-replay-speed "$traces"/*_run.itf.json
+  """,
+  "RAVEN_RUNNER=odin/rich_codec/replay .raven/raven quint test odin/rich_codec/codec.qnt safe 100 60 12345",
+]
+
+[tasks."parity:justify"]
+description = "Check line breaks, spacing, cost and orphan handling against the pinned Rust solver"
+run = "python -B tests/justify_oracle/check.py"
+
+[tasks."test:justify"]
+depends = ["parity:justify", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/justify/proofs/Justify.lean",
+  "odin test odin/justify -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/justify-tests",
+  "odin test odin/justify -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/justify-speed",
+]
+
+[tasks."parity:drawing-input"]
+description = "Replay the original drawing handlers against the Odin controller"
+run = "python -B tests/drawing_input_oracle/check.py"
+
+[tasks."test:drawing-input"]
+depends = ["parity:drawing-input", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/drawing_input/proofs/Input.lean",
+  "odin test odin/drawing_input -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-input-tests",
+  "odin test odin/drawing_input -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-input-speed",
+  ".raven/raven quint check odin/drawing_input/input.qnt",
+  "odin build odin/drawing_input/replay -debug -vet -vet-packages:main -out:.raven/drawing-input-replay-debug",
+  "odin build odin/drawing_input/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-input-replay-speed",
+  """
+  traces=$(mktemp -d .raven/drawing-input.XXXXXXXX)
+  quint test odin/drawing_input/input.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  .raven/drawing-input-replay-debug "$traces"/*_run.itf.json tests/regression/drawing-pen.itf.json
+  .raven/drawing-input-replay-speed "$traces"/*_run.itf.json tests/regression/drawing-pen.itf.json
+  """,
+  "python -B tests/drawing_input_oracle/replay.py",
+]
+
+[tasks."test:drawing-roundtrip"]
+description = "Read back a Japanese canvas on Metal at 1x and 2x through gesture, history and persistence"
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  "mkdir -p .raven",
+  "odin run tests/drawing_roundtrip -vet -out:.raven/drawing-roundtrip",
+  "odin run tests/drawing_roundtrip -o:speed -vet -out:.raven/drawing-roundtrip-speed",
+]
+
+
+[tasks."test:drawing-view"]
+depends = ["build:port-raven", "test:drawing-roundtrip"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  "odin test odin/drawing_view -debug -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-view-tests",
+  "odin test odin/drawing_view -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-view-tests-speed",
+  ".raven/raven lean prove odin/drawing_view/Paint.lean",
+  ".raven/raven lean prove odin/drawing_view/Interleave.lean",
+  ".raven/raven quint check odin/drawing_view/frame.qnt",
+  "odin build odin/drawing_view/replay -debug -vet -vet-packages:main -out:.raven/drawing-view-replay-debug",
+  "odin build odin/drawing_view/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-view-replay-speed",
+  """
+  traces=$(mktemp -d .raven/drawing-view.XXXXXXXX)
+  quint test odin/drawing_view/frame.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  .raven/drawing-view-replay-debug "$traces"/*_run.itf.json
+  .raven/drawing-view-replay-speed "$traces"/*_run.itf.json
+  """,
+  "RAVEN_RUNNER=odin/drawing_view/replay .raven/raven quint test odin/drawing_view/frame.qnt safe 100 60 12345",
+]
+
+[tasks."parity:typography"]
+description = "Compare Unicode data, text normalization, direction, family names and type scales against Rust"
+run = "python -B tests/typography_oracle/check.py"
+
+[tasks."test:typography"]
+depends = ["parity:typography", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/typography/proofs/Typography.lean",
+  "odin test odin/typography -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/typography-tests",
+  "odin test odin/typography -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/typography-speed",
+]
+
+[tasks."build:drawing-window"]
+description = "Build the macOS Metal drawing application"
+run = [
+  "mkdir -p .raven",
+  "odin build odin/drawing_window/app -vet -o:speed -out:.raven/drawing-window",
+]
+
+[tasks."smoke:drawing-window"]
+description = "Exercise AppKit gestures and guarded document save on a temporary two-canvas file"
+depends = ["build:drawing-window"]
+run = "python -B tests/codec_oracle/window.py .raven/drawing-window"
+
+[tasks."test:drawing-window"]
+env = { MTL_DEBUG_LAYER = "1" }
+depends = ["build:drawing-window", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/drawing_window/Window.lean",
+  "odin test odin/drawing_window -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-window-tests",
+  "odin test odin/drawing_window -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-window-tests-speed",
+  ".raven/raven quint check odin/drawing_window/window.qnt",
+  "odin test odin/drawing_window/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-window-replay-tests",
+  "odin build odin/drawing_window/replay -vet -vet-packages:main -out:.raven/drawing-window-replay",
+  '''set -eu
+  traces=$(mktemp -d .raven/drawing-window.XXXXXXXX)
+  quint test odin/drawing_window/window.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  .raven/drawing-window-replay "$traces"/*_run.itf.json
+  python -B tests/codec_oracle/window_tamper.py .raven/drawing-window-replay "$traces"
+  ''',
+  "RAVEN_RUNNER=odin/drawing_window/replay .raven/raven quint test odin/drawing_window/window.qnt safe 100 60 12345",
+  "quint run odin/drawing_window/window.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+]
+
+[tasks."parity:rich-commands"]
+description = "Compare rich edits, IME, canvas ownership and history with the original Rust handlers"
+run = "python -B tests/rich_commands_oracle/check.py"
+
+[tasks."test:rich-commands"]
+depends = ["parity:rich-commands", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/rich_commands/proofs/Commands.lean",
+  ".raven/raven quint check odin/rich_commands/commands.qnt",
+  "odin test odin/rich_commands/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-commands-replay-tests",
+  '''set -eu
+  traces=$(mktemp -d .raven/rich-commands.XXXXXXXX)
+  odin build odin/rich_commands/replay -vet -vet-packages:main -out:"$traces/replay"
+  quint test odin/rich_commands/commands.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  set -- "$traces"/*_run.itf.json
+  test "$#" -ge 5
+  "$traces/replay" "$@"
+  ''',
+  "RAVEN_RUNNER=odin/rich_commands/replay .raven/raven quint test odin/rich_commands/commands.qnt safe 100 60 12345",
+  "odin test odin/rich_commands -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-commands-native",
+  "odin test odin/rich_commands -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-commands-speed",
+]
+
+[tasks."parity:charts"]
+description = "Compare chart numbers, arcs, bars, axes and tooltip layout against Rust"
+run = "python -B tests/charts_oracle/check.py"
+
+[tasks."test:charts"]
+depends = ["parity:charts", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/charts/proofs/Charts.lean",
+  "odin test odin/charts -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/charts-tests",
+  "odin test odin/charts -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/charts-tests-speed",
+]
+
+[tasks."parity:pdf-viewport"]
+description = "Compare PDF zoom, DPI, prefetch, scrolling and navigation against Rust"
+run = "python -B tests/pdf_viewport_oracle/check.py"
+
+[tasks."test:pdf-viewport"]
+depends = ["parity:pdf-viewport", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/pdf_viewport/proofs/Viewport.lean",
+  "odin test odin/pdf_viewport -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-viewport-tests",
+  "odin test odin/pdf_viewport -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-viewport-tests-speed",
+]
+
+[tasks."parity:pdf-cache"]
+description = "Compare PDF cache admission, eviction and cancellation with the original Rust policy"
+run = "python -B tests/pdf_cache_oracle/check.py"
+
+[tasks."test:pdf-cache"]
+depends = ["parity:pdf-cache", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  ".raven/raven lean prove odin/pdf_cache/proofs/Cache.lean",
+  ".raven/raven quint check odin/pdf_cache/cache.qnt",
+  '''set -eu
+  traces=$(mktemp -d .raven/pdf-cache.XXXXXXXX)
+  odin build odin/pdf_cache/replay -vet -vet-packages:main -out:"$traces/replay"
+  quint test odin/pdf_cache/cache.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  set -- "$traces"/*_run.itf.json
+  test "$#" -ge 5
+  "$traces/replay" "$@"
+  python -B tests/pdf_cache_oracle/mutations.py "$traces"
+  ''',
+  "RAVEN_RUNNER=odin/pdf_cache/replay .raven/raven quint test odin/pdf_cache/cache.qnt safe 100 60 12345",
+  "quint run odin/pdf_cache/cache.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "odin test odin/pdf_cache -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-cache-debug",
+  "odin test odin/pdf_cache -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-cache-speed",
+]
+
+[tasks."parity:rich-layout"]
+description = "Compare Rust and Odin marker ownership, byte mappings and IME geometry"
+run = "python -B tests/rich_layout_oracle/check.py"
+
+[tasks."parity:drawing-metal"]
+description = "Compare the pre-culling and current Metal painter pixel by pixel at 1x and 2x"
+run = "python -B tests/drawing_bench/check.py"
+
+[tasks."bench:drawing-metal"]
+description = "Verify pixel parity and measure three alternating Metal runs with bootstrap intervals"
+run = "python -B tests/drawing_bench/check.py --suite"
+
+[tasks."test:pdf-reader"]
+depends = ["test:pdf-viewport", "build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  ".raven/raven lean prove odin/pdf_reader/proofs/Reader.lean",
+  ".raven/raven quint check odin/pdf_reader/reader.qnt",
+  '''set -eu
+  traces=$(mktemp -d .raven/pdf-reader.XXXXXXXX)
+  odin build odin/pdf_reader/replay -vet -vet-packages:main -out:"$traces/replay"
+  quint test odin/pdf_reader/reader.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  set -- "$traces"/*_run.itf.json
+  test "$#" -ge 7
+  "$traces/replay" "$@"
+  python -B tests/pdf_viewport_oracle/reader_mutations.py "$traces"
+  ''',
+  "RAVEN_RUNNER=odin/pdf_reader/replay .raven/raven quint test odin/pdf_reader/reader.qnt safe 100 60 12345",
+  "quint run odin/pdf_reader/reader.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "odin test odin/pdf_reader -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf_reader-debug",
+  "odin test odin/pdf_reader -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf_reader-speed",
+]
+
+[tasks."test:rich-layout"]
+depends = ["parity:rich-layout", "build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/rich_layout/proofs/Layout.lean",
+  "odin test odin/rich_layout -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout-debug",
+  "odin test odin/rich_layout -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout-speed",
+  "odin test tests/rich_layout_integration -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout_integration-debug",
+  "odin test tests/rich_layout_integration -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout_integration-speed",
+]
+
+[tasks."test:rich-paint"]
+depends = ["test:rich-layout"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  ".raven/raven lean prove odin/rich_paint/proofs/Paint.lean",
+  ".raven/raven quint check odin/rich_paint/paint.qnt",
+  '''set -eu
+  traces=$(mktemp -d .raven/rich_paint.XXXXXXXX)
+  odin build odin/rich_paint/replay -vet -vet-packages:main -out:"$traces/replay"
+  quint test odin/rich_paint/paint.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  set -- "$traces"/*_run.itf.json
+  test "$#" -ge 2
+  "$traces/replay" "$@"
+  python -B tests/rich_layout_oracle/paint_mutations.py "$traces"
+  ''',
+  "RAVEN_RUNNER=odin/rich_paint/replay .raven/raven quint test odin/rich_paint/paint.qnt safe 100 60 12345",
+  "quint run odin/rich_paint/paint.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "odin test odin/rich_paint -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-paint-debug",
+  "odin test odin/rich_paint -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-paint-speed",
+]
+
+[tasks."parity:rich-editor"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "python -B tests/rich_editor_oracle/check.py"
+
+[tasks."test:rich-editor"]
+depends = ["build:port-raven", "parity:rich-editor"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = [
+  ".raven/raven lean prove odin/rich_editor/proofs/Editor.lean",
+  ".raven/raven quint check odin/rich_editor/editor.qnt",
+  "quint test odin/rich_editor/editor.qnt --match '_run$' --backend typescript --seed=12345",
+  "odin test odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-replay-tests",
+  "odin run odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-ime-regression -- odin/rich_editor/tests/ime-copy.json",
+  "RAVEN_RUNNER=odin/rich_editor/replay .raven/raven quint test odin/rich_editor/editor.qnt safe 100 60 12345",
+  "quint run odin/rich_editor/editor.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "odin test odin/rich_editor -vet -define:ODIN_TEST_INLINE=true -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-debug",
+  "odin test odin/rich_editor -vet -define:ODIN_TEST_INLINE=true -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-speed",
+]
+
+[tasks."parity:hop"]
 run = '''
-mise install
+set -eu
+mkdir -p .raven
+work=$(mktemp -d .raven/hop-oracle.XXXXXXXX)
+sh tests/hop_oracle/reference.sh "$work"
+for mode in none speed; do
+  odin build tests/hop_oracle -vet -o:"$mode" -out:"$work/query"
+  "$work/query" "$work"
+done
+'''
 
-hooks_path=$(git config --local --get core.hooksPath || true)
-if [ "$hooks_path" = ".git/hooks" ]; then
-  git config --local --unset-all core.hooksPath
-  hooks_path=""
-fi
+[tasks."verify:hop"]
+depends = ["build:port-raven", "parity:hop"]
+run = '''
+set -eu
+work=$(mktemp -d .raven/hop.XXXXXXXX)
+.raven/raven lean prove odin/hop/proofs/Verified.lean
+.raven/raven quint check odin/hop/session.qnt
+odin build odin/hop/replay -vet -vet-packages:main -out:"$work/replay"
+quint test odin/hop/session.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$work/{test}.itf.json"
+set -- "$work"/*Test.itf.json
+test "$#" -ge 22
+"$work/replay" "$@"
+odin test odin/hop/replay -vet -vet-packages:main -out:"$work/replay-tests"
+"$work/replay" odin/hop/tests/jump-immediate.itf.json odin/hop/tests/docFourCTest.itf.json
+code=0
+"$work/replay" odin/hop/tests/altered-selection.itf.json >"$work/mismatch.log" 2>&1 || code=$?
+test "$code" = 1
+grep -Fq 'field s.sel: expected 4 actual 3' "$work/mismatch.log"
 
-if [ -z "$hooks_path" ]; then
-  mise exec -- pre-commit install
-else
-  mise exec -- pre-commit validate-config .pre-commit-config.yaml
-  echo "Using existing custom Git hooks path: $hooks_path"
+RAVEN_RUNNER=odin/hop/replay .raven/raven quint test odin/hop/session.qnt safe 100 60 12345
+quint run odin/hop/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+for mode in none speed; do
+  MTL_DEBUG_LAYER=1 odin test odin/hop -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/host"
+done
+'''
+
+[tasks."parity:lasso"]
+run = '''
+set -eu
+mkdir -p .raven
+work=$(mktemp -d .raven/lasso-oracle.XXXXXXXX)
+sh tests/lasso_oracle/reference.sh "$work"
+for mode in none speed; do
+  odin build tests/lasso_oracle -vet -o:"$mode" -out:"$work/query"
+  "$work/query" "$work"
+done
+'''
+
+[tasks."verify:editor-boundary"]
+depends = ["verify:packages"]
+run = "odin test odin/editor_scene -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/editor-scene-test"
+
+[tasks."verify:packages"]
+description = "Verify the headless edit engine and the Gekko scene adapter separately"
+run = '''
+set -eu
+deps=.agents/skills/odin-package-design/scripts/deps.py
+python "$deps" odin/strip --forbid vendor/gekko
+python "$deps" odin/document --forbid vendor/gekko
+python "$deps" odin/format/oracle --require odin/format --forbid vendor/gekko
+python "$deps" odin/editor --forbid vendor/gekko
+python "$deps" odin/rich_commands --forbid vendor/gekko
+python "$deps" odin/editor_scene --require odin/editor --require vendor/gekko/ui --forbid vendor/gekko/metal --forbid vendor/gekko/window
+'''
+
+[tasks."test:lasso"]
+depends = ["build:port-raven", "parity:lasso"]
+run = '''
+set -eu
+work=$(mktemp -d .raven/lasso.XXXXXXXX)
+python .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid vendor/gekko --forbid odin/rich_layout
+.raven/raven lean prove odin/lasso/proofs/Lasso.lean
+.raven/raven quint check odin/lasso/session.qnt
+odin test odin/lasso/replay -vet -vet-packages:main -out:"$work/replay-tests"
+odin build odin/lasso/replay -vet -vet-packages:main -out:"$work/replay"
+otool -L "$work/replay" >"$work/libraries"
+if grep -E '/(Metal|MetalKit|AppKit)\.framework/' "$work/libraries"; then
+  echo "Headless lasso replay unexpectedly links a GUI framework" >&2
+  exit 1
 fi
+quint test odin/lasso/session.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$work/{test}.itf.json"
+for scenario in immediate publish_retry missing_block mismatch last_tick deadline escape replacement invalid duplicate; do
+  test -s "$work/${scenario}_run.itf.json"
+done
+"$work/replay" "$work"/*_run.itf.json
+RAVEN_RUNNER=odin/lasso/replay .raven/raven quint test odin/lasso/session.qnt safe 100 60 12345
+quint run odin/lasso/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+for mode in none speed; do
+  for pkg in odin/lasso odin/lasso/layout; do
+    odin test "$pkg" -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/unit"
+  done
+done
+'''
+
+[tasks."smoke:mac-hop"]
+description = "Exercise Hop labels, key routing and cancellation on an in-memory document"
+depends = ["build:mac"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = """python -c "import subprocess; subprocess.run(['.raven/emaki','--smoke-hop'],timeout=35,check=True)" """
+
+[tasks."verify:mac-hop"]
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/mac-hop.XXXXXXXX)
+odin test odin/mac/hop_route -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/routes"
+.raven/raven lean prove odin/mac/proofs/Hop.lean
+.raven/raven quint check odin/mac/hop_route.qnt
+quint test odin/mac/hop_route.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+odin build odin/mac/hop_replay -vet -vet-packages:main -out:"$d/replay"
+set -- "$d"/*Test.itf.json
+for name in wordJump lineImmediate charQuery rowOnly restartMiss escapeRepeat markedVim shortcutOnce unavailableOwn blurResize staleFeed deferredCancel abandon; do
+  test -s "$d/${name}Test.itf.json"
+done
+"$d/replay" "$@"
+if "$d/replay" tests/regression/mac-hop-caret-mutant.itf.json >"$d/mutant" 2>&1; then
+  echo "Replay accepted the caret as a Hop target" >&2
+  exit 1
+fi
+grep -Fq 'field st.rk: expected [0, 2, 4] actual [2, 4]' "$d/mutant"
+RAVEN_RUNNER=odin/mac/hop_replay .raven/raven quint test odin/mac/hop_route.qnt safe 100 60 12345
+quint run odin/mac/hop_route.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''
+
+[tasks."verify:paint-pixels"]
+description = "Compare baseline and instanced Metal rendering with exact BGRA readback"
+run = [
+  "python bench/rich_paint/prepare.py",
+  "python bench/rich_paint/run_ab.py pixels",
+]
+
+[tasks."parity:format"]
+description = "Compare syntax formatting and UTF-8 offsets with the original Rust formatter"
+run = [
+  "python -B tests/format_oracle/check.py none",
+  "python -B tests/format_oracle/check.py speed",
+]
+
+[tasks."test:format-native"]
+depends = ["parity:format", "build:port-raven"]
+run = """
+set -eu
+out=$(mktemp -d .raven/format-native.XXXXXXXX)
+.raven/raven lean prove odin/format/proofs/Format.lean
+for mode in none speed; do
+  odin test odin/format -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/tests"
+done
+"""
+
+[tasks."parity:strip"]
+description = "Compare all carousel commands, visible columns and ordered events with Rust"
+run = "sh tests/strip_oracle/check.sh"
+
+[tasks."verify:format"]
+description = "Replay syntax formatting, allocation failures and diagnostic ownership through the public API"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/format-itf.XXXXXXXX)
+.raven/raven quint check odin/format/format.qnt
+quint test odin/format/format.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+for name in plain markdown rust typescript nestedJson escapeOffset releaseDiagnostic fallback rollbackRelease; do
+  test -s "$d/${name}Test.itf.json"
+done
+odin build odin/format/replay -vet -vet-packages:main -out:"$d/replay"
+"$d/replay" "$d"/*Test.itf.json
+regression=tests/regression/format-release-offset.itf.json
+"$d/replay" "$regression"
+python - "$regression" "$d/changed.json" <<'PY'
+import json, sys
+from pathlib import Path
+trace = json.loads(Path(sys.argv[1]).read_text())
+trace["states"][-1]["offset"] = {"#bigint": "0"}
+Path(sys.argv[2]).write_text(json.dumps(trace))
+PY
+if "$d/replay" "$d/changed.json" >"$d/rejected" 2>&1; then
+  echo "Replay accepted a cleared diagnostic after release" >&2
+  exit 1
+fi
+grep -Fq 'field offset: expected 0 actual 10' "$d/rejected"
+RAVEN_RUNNER=odin/format/replay .raven/raven quint test odin/format/format.qnt safe 100 60 12345
+quint run odin/format/format.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''
+
+[tasks."test:strip"]
+depends = ["parity:strip"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/strip-native.XXXXXXXX)
+for mode in none speed; do
+  odin test odin/strip -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
+done
 '''

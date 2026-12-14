@@ -1,0 +1,620 @@
+#+build darwin
+package main
+
+// Real Odin replay of odin/rich_editor/editor.qnt ITF traces.
+//
+// Each trace runs against a fresh rich_editor.Panel with a real CoreText style, a
+// deterministic in-memory clipboard with injected outcomes and the production Frames slot
+// machine. Only the decoded action fields (op and its inputs) reach the implementation, through
+// the public procedures `dispatch`, `configure`, `layout` and `frame_finished` and the
+// `frames_*` accounting. Every observable is derived from panel queries and compared with the
+// expected state after initialization and after every step; nothing in the expected state is
+// copied into the implementation.
+//
+// Symbolic pointer hits are mapped to window coordinates from actual layout: the x of the
+// boundary comes from a probe panel holding the same committed text (so the live panel's
+// layout is never perturbed), the y from the line, the live scroll and the line height.
+//
+// Observables that are not exposed or not modelled are skipped, never faked: the selection
+// after undo/redo (`selk` false), the frame generation bookkeeping (`fg`) and the raw
+// generation counter (only whether it advanced, `bumped`).
+
+import "core:strings"
+import "core:fmt"
+import "core:mem"
+import "core:os"
+import re ".."
+import rc "../../rich_commands"
+import typography "../../typography"
+import metal "../../../vendor/gekko/metal"
+import window "../../../vendor/gekko/window"
+import q "../../../vendor/raven/quint-odin"
+
+// ---------------------------------------------------------------------------
+// Token tables (must mirror the header of editor.qnt)
+
+TOKEN_STR := [4]string{"a", "日", "😀", "\n"}
+TOKEN_BYTES := [4]int{1, 3, 4, 1}
+TOKEN_UNITS := [4]int{1, 1, 2, 1}
+INIT_TEXTS := [4][]int{{}, {0}, {1, 3, 2}, {0, 3, 0, 3, 2}}
+LINE_HEIGHT :: 20.0
+VIEW_HEIGHT :: 40.0 // two lines
+VIEW_WIDTH :: 300.0
+PANEL_X :: 10.0
+PANEL_Y :: 20.0
+
+// ---------------------------------------------------------------------------
+// Typed action and expected state, decoded by hand (reviewed adapters)
+
+Action :: struct {
+	op:     string,
+	i1, i2: int,
+	f1, f2: bool,
+}
+
+Expected :: struct {
+	using act:                          Action,
+	res, err, resolved_ime, bumped:                   bool,
+	text, vt:                           []int,
+	sa, sh, vsa, vsh:                   int,
+	selk, foc, comp:                    bool,
+	ofr, oto:                           int,
+	mk:                                 []int,
+	us_len, rs_len:                     int,
+	clip:                               []int,
+	drag:                               bool,
+	sc:                                 int,
+	rv, fresh, dirty:                   bool,
+	sx:                                 int,
+	fs:                                 []int,
+	cr, rel:                            int,
+	dfd:                                bool,
+}
+
+VARS := []string {
+	"op", "i1", "i2", "f1", "f2", "res", "err", "bumped", "resolvedIme", "text", "vt", "sa", "sh", "vsa", "vsh",
+	"selk", "foc", "comp", "ofr", "oto", "mk", "us", "rs", "clip", "drag", "sc", "rv", "fresh",
+	"gen", "dirty", "sx", "fs", "fg", "cr", "rel", "dfd",
+}
+
+decode_ints :: proc(v: q.Value, a: mem.Allocator) -> (out: []int, err: q.Decode_Error) {
+	list := q.expect_list(v) or_return
+	out = q.alloc_slice(int, len(list), a) or_return
+	for item, i in list {
+		out[i] = q.expect_int(item, int) or_return
+	}
+	return out, nil
+}
+
+decode_action :: proc(row: q.Record, a: mem.Allocator) -> (r: Action, err: q.Decode_Error) {
+	q.require_exact_fields(row, VARS) or_return
+	r.op = q.expect_string(q.field_value(row, "op")) or_return
+	r.i1 = q.expect_int(q.field_value(row, "i1"), int) or_return
+	r.i2 = q.expect_int(q.field_value(row, "i2"), int) or_return
+	r.f1 = q.expect_bool(q.field_value(row, "f1")) or_return
+	r.f2 = q.expect_bool(q.field_value(row, "f2")) or_return
+	return r, nil
+}
+
+decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q.Decode_Error) {
+	r.act = decode_action(row, a) or_return
+	r.res = q.expect_bool(q.field_value(row, "res")) or_return
+	r.err = q.expect_bool(q.field_value(row, "err")) or_return
+	r.resolved_ime = q.expect_bool(q.field_value(row, "resolvedIme")) or_return
+	r.bumped = q.expect_bool(q.field_value(row, "bumped")) or_return
+	r.text = decode_ints(q.field_value(row, "text"), a) or_return
+	r.vt = decode_ints(q.field_value(row, "vt"), a) or_return
+	r.sa = q.expect_int(q.field_value(row, "sa"), int) or_return
+	r.sh = q.expect_int(q.field_value(row, "sh"), int) or_return
+	r.vsa = q.expect_int(q.field_value(row, "vsa"), int) or_return
+	r.vsh = q.expect_int(q.field_value(row, "vsh"), int) or_return
+	r.selk = q.expect_bool(q.field_value(row, "selk")) or_return
+	r.foc = q.expect_bool(q.field_value(row, "foc")) or_return
+	r.comp = q.expect_bool(q.field_value(row, "comp")) or_return
+	r.ofr = q.expect_int(q.field_value(row, "ofr"), int) or_return
+	r.oto = q.expect_int(q.field_value(row, "oto"), int) or_return
+	r.mk = decode_ints(q.field_value(row, "mk"), a) or_return
+	r.us_len = len(q.expect_list(q.field_value(row, "us")) or_return)
+	r.rs_len = len(q.expect_list(q.field_value(row, "rs")) or_return)
+	r.clip = decode_ints(q.field_value(row, "clip"), a) or_return
+	r.drag = q.expect_bool(q.field_value(row, "drag")) or_return
+	r.sc = q.expect_int(q.field_value(row, "sc"), int) or_return
+	r.rv = q.expect_bool(q.field_value(row, "rv")) or_return
+	r.fresh = q.expect_bool(q.field_value(row, "fresh")) or_return
+	r.dirty = q.expect_bool(q.field_value(row, "dirty")) or_return
+	r.sx = q.expect_int(q.field_value(row, "sx"), int) or_return
+	r.fs = decode_ints(q.field_value(row, "fs"), a) or_return
+	r.cr = q.expect_int(q.field_value(row, "cr"), int) or_return
+	r.rel = q.expect_int(q.field_value(row, "rel"), int) or_return
+	r.dfd = q.expect_bool(q.field_value(row, "dfd")) or_return
+	return r, nil
+}
+
+// ---------------------------------------------------------------------------
+// Implementation state
+
+Clip :: struct {
+	value:    string, // what a paste reads (the last written text, owned)
+	present:  bool,
+	read_ok:  bool,
+	write_ok: bool,
+	written:  string, // owned
+	writes:   int,
+}
+
+clip_read :: proc(user: rawptr) -> (string, bool, bool) {
+	c := (^Clip)(user)
+	return c.value, c.present, c.read_ok
+}
+
+clip_write :: proc(user: rawptr, value: string) -> bool {
+	c := (^Clip)(user)
+	if !c.write_ok {
+		return false
+	}
+	delete(c.written)
+	c.written = fmt.aprintf("%s", value)
+	c.writes += 1
+	return true
+}
+
+State :: struct {
+	p:      re.Panel,
+	style:  re.Style,
+	clip:   Clip,
+	frames: re.Frames,
+	seq:    u32,
+	sx:     int,
+	ready:  bool,
+	act:    Action,
+	res:    bool,
+	err:    bool,
+	bumped: bool,
+	resolved_ime: bool,
+}
+
+make_style :: proc() -> (re.Style, bool) {
+	font, status := typography.named_font("Helvetica")
+	if status != typography.Status.Ok {
+		return {}, false
+	}
+	return re.Style {
+			font = typography.Text_Style_Spec{size = 16, weight = 400, line_height = LINE_HEIGHT, family = font},
+			font_key = 1,
+			wrap = true,
+			cursor = .Bar,
+			foreground = {0, 0, 0, 1},
+			caret = {0, 0, 0, 1},
+			composition = {0.2, 0.2, 0.9, 1},
+		},
+		true
+}
+
+viewport_for :: proc(sx: int, focused: bool) -> re.Viewport {
+	box := metal.Rect{PANEL_X, PANEL_Y, VIEW_WIDTH, VIEW_HEIGHT}
+	scale := f64(sx)
+	return re.Viewport {
+		bounds = box,
+		clip = box,
+		metrics = window.Metrics{width = 400, height = 300, scale = scale, pixel_w = int(400 * scale), pixel_h = int(300 * scale), revision = 1},
+		focused = focused,
+	}
+}
+
+token_of :: proc(r: rune) -> int {
+	switch r {
+	case 'a':
+		return 0
+	case '日':
+		return 1
+	case '😀':
+		return 2
+	case '\n':
+		return 3
+	}
+	return -1
+}
+
+tokens_of :: proc(value: string, allocator: mem.Allocator) -> [dynamic]int {
+	out := make([dynamic]int, 0, len(value), allocator)
+	for r in value {
+		append(&out, token_of(r))
+	}
+	return out
+}
+
+text_of_tokens :: proc(tokens: []int) -> string {
+	b := make([dynamic]u8, 0, 16, context.temp_allocator)
+	for t in tokens {
+		append(&b, ..transmute([]u8)TOKEN_STR[t])
+	}
+	return string(b[:])
+}
+
+// Token index of a byte offset, or -1 when it is not a boundary of the tokens.
+index_of_byte :: proc(tokens: []int, b: uint) -> int {
+	at := uint(0)
+	for i in 0 ..< len(tokens) {
+		if at == b {
+			return i
+		}
+		if tokens[i] < 0 {
+			return -1
+		}
+		at += uint(TOKEN_BYTES[tokens[i]])
+	}
+	return len(tokens) if at == b else -1
+}
+
+units_before :: proc(tokens: []int, index: int) -> uint {
+	n := 0
+	for i in 0 ..< min(index, len(tokens)) {
+		n += TOKEN_UNITS[tokens[i]]
+	}
+	return uint(n)
+}
+
+active_owner :: proc(p: ^re.Panel) -> ^rc.Rich_Commands {
+	return &p.preview if p.comp.active else &p.cmds
+}
+
+line_of :: proc(tokens: []int, index: int) -> int {
+	n := 0
+	for i in 0 ..< min(index, len(tokens)) {
+		if tokens[i] == 3 {
+			n += 1
+		}
+	}
+	return n
+}
+
+create :: proc(s: ^State, text: string) -> bool {
+	style, ok := make_style()
+	if !ok {
+		return false
+	}
+	s.style = style
+	s.sx = 1
+	if re.init(&s.p, text, nil, style) != .None {
+		return false
+	}
+	if r := re.configure(&s.p, viewport_for(1, true), style); r.err != .None {
+		re.destroy(&s.p)
+		return false
+	}
+	if re.layout(&s.p) != .None {
+		re.destroy(&s.p)
+		return false
+	}
+	s.clip = Clip{read_ok = true, write_ok = true}
+	s.ready = true
+	return true
+}
+
+// A pointer position over the committed document boundary `index`, from a probe panel.
+hit_point :: proc(s: ^State, index: int) -> (x, y: f64, ok: bool) {
+	tokens := tokens_of(rc.text(&s.p.cmds), context.temp_allocator)
+	probe: re.Panel
+	if re.init(&probe, rc.text(&s.p.cmds), nil, s.style) != .None {
+		return
+	}
+	defer re.destroy(&probe)
+	if r := re.configure(&probe, viewport_for(s.sx, false), s.style); r.err != .None {
+		return
+	}
+	probe.scroll_y = s.p.scroll_y
+	probe.reveal = false
+	if re.layout(&probe) != .None {
+		return
+	}
+	u := units_before(tokens[:], index)
+	rect, found := re.bounds_for_range(&probe, rc.UTF16_Range{u, u})
+	if !found {
+		return
+	}
+	line := line_of(tokens[:], index)
+	y = PANEL_Y + f64(line) * LINE_HEIGHT - f64(s.p.scroll_y) + LINE_HEIGHT / 2
+	return f64(rect.x) + 0.5, y, true
+}
+
+generation :: proc(s: ^State) -> u64 {
+	return re.state(&s.p).generation
+}
+
+apply_init :: proc(s: ^State, a: Action) -> bool {
+	if a.op != "init" || a.i1 < 0 || a.i1 >= len(INIT_TEXTS) || a.i2 != 0 || a.f1 || a.f2 {
+		return false
+	}
+	if !create(s, text_of_tokens(INIT_TEXTS[a.i1])) {
+		return false
+	}
+	s.act = a
+	s.res, s.err, s.bumped = false, false, false
+	return true
+}
+
+dispatch :: re.dispatch
+
+key_event :: proc(name: string, mods: window.Modifiers) -> re.Event {
+	return re.Event{kind = .Key, key = name, mods = mods}
+}
+
+apply_step :: proc(s: ^State, a: Action) -> bool {
+	if !s.ready {
+		return false
+	}
+	p := &s.p
+	before_gen := generation(s)
+	was_composing := p.comp.active
+	undo_before := rc.history(&p.cmds).undo
+	preview := ""
+	if was_composing {preview = strings.clone(rc.text(active_owner(p)), context.temp_allocator)}
+	before_hist := rc.history(&p.cmds)
+	tokens := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	res, failed := false, false
+	r: re.Result
+	clipboard := re.Clipboard{user = &s.clip, read = clip_read, write = clip_write}
+
+	switch a.op {
+	case "focus":
+		r = re.configure(p, viewport_for(s.sx, a.f1), s.style)
+		res = true
+	case "rescale":
+		if a.i1 != 1 && a.i1 != 2 {
+			return false
+		}
+		s.sx = a.i1
+		r = re.configure(p, viewport_for(s.sx, p.focused), s.style)
+		res = true
+	case "insert":
+		if a.i1 < 0 || a.i1 > 3 {
+			return false
+		}
+		r = dispatch(p, re.Event{kind = .Insert, text = TOKEN_STR[a.i1]}, clipboard)
+		res = r.handled
+	case "move":
+		mods := window.Modifiers{.Shift} if a.f1 else window.Modifiers{}
+		name := "left" if a.i1 == 0 else "right"
+		if a.i1 != 0 && a.i1 != 1 {
+			return false
+		}
+		r = dispatch(p, key_event(name, mods), clipboard)
+		res = r.handled
+	case "select":
+		if a.i1 < 0 || a.i2 < a.i1 || a.i2 > len(tokens) {
+			return false
+		}
+		target := rc.Optional_Range{true, rc.UTF16_Range{units_before(tokens[:], a.i1), units_before(tokens[:], a.i2)}}
+		r = dispatch(p, re.Event{kind = .Select, target = target}, clipboard)
+		res = r.handled
+	case "mark", "commit":
+		if a.i1 < 0 || a.i1 > 2 {
+			return false
+		}
+		kind := re.Kind.Mark if a.op == "mark" else re.Kind.Commit
+		r = dispatch(p, re.Event{kind = kind, text = TOKEN_STR[a.i1]}, clipboard)
+		res = r.handled
+	case "cancel":
+		was := p.comp.active
+		r = dispatch(p, re.Event{kind = .Cancel}, clipboard)
+		res = r.handled && was
+	case "undo", "redo":
+		mods := window.Modifiers{.Command}
+		if a.op == "redo" {
+			mods = window.Modifiers{.Command, .Shift}
+		}
+		was := p.comp.active
+		r = re.dispatch(p, key_event("z", mods), clipboard)
+		after := rc.history(&p.cmds)
+		// Accepting a composition first pushes one entry and clears the redo stack; the
+		// command is applied exactly when the relevant stack then shrank.
+		if a.op == "undo" {
+			res = after.undo < before_hist.undo + (1 if was else 0)
+		} else {
+			res = after.redo < (0 if was else before_hist.redo)
+		}
+	case "down":
+		if a.i1 < 0 || a.i1 > len(tokens) {
+			return false
+		}
+		x, y := f64(PANEL_X - 5), f64(PANEL_Y + 5)
+		if a.f2 {
+			found: bool
+			x, y, found = hit_point(s, a.i1)
+			if !found {return false}
+		}
+		mods := window.Modifiers{.Shift} if a.f1 else window.Modifiers{}
+		r = dispatch(p, re.Event{kind = .Down, x = x, y = y, mods = mods}, clipboard)
+		res = r.handled || !a.f2
+	case "drag":
+		if a.i1 < 0 || a.i1 > len(tokens) {
+			return false
+		}
+		x, y, found := hit_point(s, a.i1)
+		if !found {
+			return false
+		}
+		r = dispatch(p, re.Event{kind = .Drag, x = x, y = y}, clipboard)
+		res = r.handled
+	case "up":
+		r = dispatch(p, re.Event{kind = .Up}, clipboard)
+		res = r.handled
+	case "copy", "cut":
+		s.clip.write_ok = a.f1
+		writes := s.clip.writes
+		name := "c" if a.op == "copy" else "x"
+		r = dispatch(p, key_event(name, window.Modifiers{.Command}), clipboard)
+		res = s.clip.writes > writes
+		if a.op == "cut" {
+			res = res && r.changed
+		}
+	case "paste":
+		s.clip.read_ok = a.f1
+		s.clip.present = a.f2
+		s.clip.value = s.clip.written
+		r = dispatch(p, key_event("v", window.Modifiers{.Command}), clipboard)
+		res = a.f2 && r.changed && r.err == .None
+	case "layout":
+		failed = re.layout(p) != .None
+		res = true
+	case "scroll":
+		if a.i1 == 0 || a.i1 < -2 || a.i1 > 2 {
+			return false
+		}
+		r = dispatch(p, re.Event{kind = .Scroll, x = PANEL_X + 5, y = PANEL_Y + 5, dy = f64(a.i1) * LINE_HEIGHT, precise = true}, clipboard)
+		res = true
+	case "reserve":
+		_, ok := re.frames_reserve(&s.frames)
+		res = ok
+	case "encode":
+		if a.i1 < 0 || a.i1 >= re.SLOT_COUNT {
+			return false
+		}
+		st := re.state(p)
+		if st.current {
+			s.seq += 1
+			res = re.frames_encoded(&s.frames, a.i1, s.seq, st.generation)
+		} else {
+			re.frames_cancel(&s.frames, a.i1)
+			res = false
+		}
+	case "reconcile":
+		submitted := max(u32) if a.f1 else u32(0)
+		confirmed, abandoned := re.frames_reconcile(&s.frames, submitted)
+		res = confirmed != {} || abandoned != {}
+	case "complete":
+		if a.i1 < 0 || a.i1 >= re.SLOT_COUNT {
+			return false
+		}
+		slot := s.frames.slots[a.i1]
+		done := re.frames_complete(&s.frames, a.i1, slot.inc)
+		res = done == .Done
+		if res {
+			// The public acknowledgement must distinguish an older generation (Stale), the
+			// live one (None) and one that never existed (Invalid).
+			live := re.state(p).generation
+			want: re.Error = .None
+			if slot.gen < live {
+				want = .Stale
+			} else if slot.gen > live {
+				want = .Invalid
+			}
+			got := re.frame_finished(p, slot.gen, a.f1)
+			failed = got == .Invalid || got != want
+		}
+	case:
+		return false
+	}
+	s.act = a
+	s.res = res
+	s.err = r.err != .None || failed
+	s.resolved_ime = was_composing && !p.comp.active && preview == rc.text(&p.cmds) && rc.history(&p.cmds).undo == undo_before + 1
+	s.bumped = generation(s) != before_gen
+	return true
+}
+
+compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
+	p := &s.p
+	ok := true
+	a := s.act
+	ok = q.check_field(diffs, "op", e.op, a.op) && ok
+	ok = q.check_field(diffs, "i1", e.i1, a.i1) && ok
+	ok = q.check_field(diffs, "i2", e.i2, a.i2) && ok
+	ok = q.check_field(diffs, "f1", e.f1, a.f1) && ok
+	ok = q.check_field(diffs, "f2", e.f2, a.f2) && ok
+	ok = q.check_field(diffs, "res", e.res, s.res) && ok
+	ok = q.check_field(diffs, "err", e.err, s.err) && ok
+	ok = q.check_field(diffs, "resolvedIme", e.resolved_ime, s.resolved_ime) && ok
+	ok = q.check_field(diffs, "bumped", e.bumped, s.bumped) && ok
+
+	committed := tokens_of(rc.text(&p.cmds), context.temp_allocator)
+	visible_owner := active_owner(p)
+	visible := tokens_of(rc.text(visible_owner), context.temp_allocator)
+	ok = q.check_list(diffs, "text", e.text, committed[:]) && ok
+	ok = q.check_list(diffs, "vt", e.vt, visible[:]) && ok
+	ok = q.check_field(diffs, "foc", e.foc, p.focused) && ok
+	ok = q.check_field(diffs, "comp", e.comp, p.comp.active) && ok
+	if e.selk {
+		sel := rc.selection(&p.cmds)
+		ok = q.check_field(diffs, "sa", e.sa, index_of_byte(committed[:], sel.anchor)) && ok
+		ok = q.check_field(diffs, "sh", e.sh, index_of_byte(committed[:], sel.head)) && ok
+		vsel := rc.selection(visible_owner)
+		ok = q.check_field(diffs, "vsa", e.vsa, index_of_byte(visible[:], vsel.anchor)) && ok
+		ok = q.check_field(diffs, "vsh", e.vsh, index_of_byte(visible[:], vsel.head)) && ok
+	}
+	// Public UTF-16 queries, checked against the model's expected tokens and never against
+	// Panel fields: the length, the ordered selection and the marked range.
+	exp_len := int(units_before(e.vt, len(e.vt)))
+	ok = q.check_field(diffs, "api_len", exp_len, int(re.length_utf16(p))) && ok
+	if e.selk {
+		lo_i, hi_i := min(e.vsa, e.vsh), max(e.vsa, e.vsh)
+		want := rc.UTF16_Range{units_before(e.vt, lo_i), units_before(e.vt, hi_i)}
+		ok = q.check_field(diffs, "api_sel", want, re.selected_range(p)) && ok
+	}
+	api_marked := re.marked_range(p)
+	ok = q.check_field(diffs, "api_marked", e.comp, api_marked.present) && ok
+	if e.comp && api_marked.present {
+		want_units := 0
+		for t in e.mk {
+			want_units += TOKEN_UNITS[t]
+		}
+		got_units := int(api_marked.value.to) - int(api_marked.value.from)
+		ok = q.check_field(diffs, "api_marked_len", want_units, got_units) && ok
+		ok = q.check_field(diffs, "api_marked_in_text", true, int(api_marked.value.to) <= exp_len) && ok
+	}
+	if e.comp && p.comp.active {
+		ok = q.check_field(diffs, "ofr", e.ofr, index_of_byte(committed[:], p.comp.orig.from)) && ok
+		ok = q.check_field(diffs, "oto", e.oto, index_of_byte(committed[:], p.comp.orig.to)) && ok
+		from := index_of_byte(visible[:], p.comp.ins.from)
+		to := index_of_byte(visible[:], p.comp.ins.to)
+		marked := visible[from:to] if from >= 0 && to >= from else []int{}
+		ok = q.check_list(diffs, "mk", e.mk, marked) && ok
+	}
+	h := rc.history(&p.cmds)
+	ok = q.check_field(diffs, "us", e.us_len, h.undo) && ok
+	ok = q.check_field(diffs, "rs", e.rs_len, h.redo) && ok
+	written := tokens_of(s.clip.written, context.temp_allocator)
+	ok = q.check_list(diffs, "clip", e.clip, written[:]) && ok
+	ok = q.check_field(diffs, "drag", e.drag, p.dragging) && ok
+	ok = q.check_field(diffs, "sc", e.sc, int(p.scroll_y / LINE_HEIGHT + 0.5)) && ok
+	ok = q.check_field(diffs, "rv", e.rv, p.reveal) && ok
+	st := re.state(p)
+	ok = q.check_field(diffs, "fresh", e.fresh, st.current) && ok
+	ok = q.check_field(diffs, "dirty", e.dirty, st.dirty) && ok
+	ok = q.check_field(diffs, "sx", e.sx, s.sx) && ok
+	slots := make([dynamic]int, 0, re.SLOT_COUNT, context.temp_allocator)
+	for slot in s.frames.slots {
+		append(&slots, int(slot.state))
+	}
+	ok = q.check_list(diffs, "fs", e.fs, slots[:]) && ok
+	ok = q.check_field(diffs, "cr", e.cr, int(s.frames.created)) && ok
+	ok = q.check_field(diffs, "rel", e.rel, int(s.frames.released)) && ok
+	ok = q.check_field(diffs, "dfd", e.dfd, s.frames.deferred) && ok
+	return ok
+}
+
+action_name :: proc(a: Action) -> string {
+	return a.op
+}
+
+cleanup :: proc(s: ^State) {
+	if s.ready {
+		re.destroy(&s.p)
+	}
+	delete(s.clip.written)
+	s^ = {}
+}
+
+main :: proc() {
+	driver := q.Driver(State, Expected, Action) {
+		name            = "rich_editor",
+		decode_action   = decode_action,
+		decode_expected = decode_expected,
+		apply_init      = apply_init,
+		apply_step      = apply_step,
+		compare         = compare,
+		action_name     = action_name,
+		cleanup         = cleanup,
+	}
+	os.exit(q.run_cli(driver))
+}

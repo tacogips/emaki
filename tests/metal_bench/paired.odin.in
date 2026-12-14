@@ -1,0 +1,118 @@
+package metalview
+
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import bridge "../../vendor/gekko/bridge"
+import base_text "../../vendor/gekko/original"
+import text "../../vendor/gekko/text"
+import ui "../../vendor/gekko/ui"
+import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
+
+@(test)
+paired_editor_bench :: proc(t: ^testing.T) {
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 80 {
+		fmt.sbprintfln(&sb, "fn line_%d(row: usize) -> usize { row + 1 }  // 日本語 😀", i)
+	}
+	h: Harness
+	if !harness_init(t, &h, strings.to_string(sb)) {return}
+	defer harness_destroy(&h)
+	v := &h.view
+	old: base_text.Painter
+	if !testing.expect_value(t, base_text.painter_init(&old, &h.renderer), base_text.Error.None) {return}
+	defer base_text.painter_destroy(&old)
+	for scene in 0 ..< 14 {
+		scale := 1 + scene % 2
+		row_counts := [?]int{30, 32, 33, 63, 64, 65, 30}
+		rows := row_counts[scene/2]
+		p := params_for(800, f64(rows * 20), scale)
+		if !testing.expect_value(t, prepare(v, p), Error.None) {return}
+		if resize(&v.quads, len(ui.window_commands(v.scene))) != nil {testing.expect(t, false);return}
+		n, err := bridge.project(v.scene, v.quads[:])
+		if !testing.expect(t, err == .None) {return}
+		count := len(v.draws)
+		if !testing.expect(t, count == rows * 2) {return}
+		if scene >= 12 {
+			// Nonzero run starts, overlapping coverage, changes of scissor
+			// within a run, and invisible records on both sides of a flush.
+			first, second := v.draws[0], v.draws[1]
+			clear(&v.draws)
+			for i in 0 ..< 260 {
+				d := first if i % 41 == 0 else second
+				d.baseline = {20 + f64(i % 13) * 3, 25 + f64(i / 13) * 13}
+				d.clip = {0, 0, 800, 600}
+				if i % 17 == 3 {d.clip = {55, 0, 230, 600}}
+				if i == 125 || i == 128 || i == 255 {d.clip = {820, 0, 20, 600}}
+				append(&v.draws, d)
+			}
+			count = len(v.draws)
+		}
+		// Borrow the very same immutable textures. Only the candidate owns them.
+		sprites := make([]base_text.Sprite, count)
+		draws := make([]base_text.Draw, count)
+		defer delete(sprites)
+		defer delete(draws)
+		for d, i in v.draws {
+			s := d.sprite
+			sprites[i] = {s.texture, s.device, s.width, s.height, s.left, s.top, s.scale, s.ready}
+			draws[i] = {&sprites[i], d.baseline, d.clip}
+		}
+		w, height := p.pixels.x, p.pixels.y
+		tex := make_target(&h, w, height)
+		if !testing.expect(t, tex != nil) {return}
+		defer tex->release()
+		byte_count := w * height * 4
+		buffers: [2]^MTL.Buffer
+		defer for b in buffers {if b != nil {b->release()}}
+		for &b in buffers {
+			b = h.renderer.device->newBufferWithLength(NS.UInteger(byte_count), MTL.ResourceOptions{})
+			if !testing.expect(t, b != nil) {return}
+		}
+		cpu, gpu: [2][181]f64
+		for i in -21 ..< 181 {
+			for j in 0 ..< 2 {
+				NS.scoped_autoreleasepool()
+				mode := (i+21+j)%2
+				rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
+				rpd->colorAttachments()->object(0)->setTexture(tex)
+				cmd := h.renderer.queue->commandBuffer()
+				start := time.tick_now()
+				ok: bool
+				if mode == 0 {
+					ok = base_text.encode_composite(&old, cmd, rpd, v.logical, v.quads[:n], draws, v.style.clear) == .None
+				} else {
+					ok = text.encode_composite(&v.painter, cmd, rpd, v.logical, v.quads[:n], v.draws[:], v.style.clear) == .None
+				}
+				elapsed := time.tick_since(start)
+				if !testing.expect(t, ok) {return}
+				if i == -21 {
+					blit := cmd->blitCommandEncoder()
+					blit->copyFromTexture(tex, 0, 0, MTL.Origin{}, MTL.Size{NS.UInteger(w),NS.UInteger(height),1}, buffers[mode], 0, NS.UInteger(4*w), NS.UInteger(byte_count))
+					blit->endEncoding()
+				}
+				cmd->commit()
+				cmd->waitUntilCompleted()
+				if !testing.expect(t, cmd->status() == .Completed) {return}
+				if i >= 0 {
+					cpu[mode][i] = time.duration_microseconds(elapsed)
+					gpu[mode][i] = f64(cmd->GPUEndTime()-cmd->GPUStartTime())*1e6
+					if !testing.expect(t, gpu[mode][i] > 0) {return}
+				}
+			}
+			if i == -21 {
+				a := ([^]byte)(buffers[0]->contents())[:byte_count]
+				b := ([^]byte)(buffers[1]->contents())[:byte_count]
+				if !testing.expect(t, slice.equal(a,b), "BGRA output differs") {return}
+			}
+		}
+		for i in 0 ..< 2 {
+			slice.sort(cpu[i][:])
+			slice.sort(gpu[i][:])
+			fmt.printfln("%dx %s sprites=%d CPU us p50=%.2f p95=%.2f GPU us p50=%.2f p95=%.2f",scale,"baseline" if i==0 else "candidate",count,cpu[i][90],cpu[i][171],gpu[i][90],gpu[i][171])
+		}
+	}
+}

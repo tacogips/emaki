@@ -1,0 +1,945 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "source": "odin/highlight/highlight.qnt",
+    "description": "K=4 B=2, init(4,5), request(4,4), catch_up, request(3,4), drain, request(3,4). Preserve exact row 3 when draining to row 4."
+  },
+  "vars": [
+    "approx",
+    "cfg_b",
+    "cfg_k",
+    "changed",
+    "cstate",
+    "cursor",
+    "doc",
+    "edit_f",
+    "furthest",
+    "in_a",
+    "in_b",
+    "in_code",
+    "in_from",
+    "in_ins",
+    "in_n",
+    "in_to",
+    "live",
+    "mark",
+    "mark_st",
+    "op",
+    "pending",
+    "pre_approx",
+    "pre_cstate",
+    "pre_cursor",
+    "pre_furthest",
+    "pre_live",
+    "pre_mark",
+    "pre_stale",
+    "prev_doc",
+    "requested",
+    "ret_exact",
+    "ret_from",
+    "ret_states",
+    "shift",
+    "stale",
+    "work"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "approx": false,
+      "cfg_b": {
+        "#bigint": "2"
+      },
+      "cfg_k": {
+        "#bigint": "4"
+      },
+      "changed": {
+        "#bigint": "0"
+      },
+      "cstate": {
+        "#bigint": "0"
+      },
+      "cursor": {
+        "#bigint": "0"
+      },
+      "doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "edit_f": {
+        "#bigint": "0"
+      },
+      "furthest": {
+        "#bigint": "0"
+      },
+      "in_a": {
+        "#bigint": "0"
+      },
+      "in_b": {
+        "#bigint": "0"
+      },
+      "in_code": {
+        "#bigint": "5"
+      },
+      "in_from": {
+        "#bigint": "0"
+      },
+      "in_ins": [],
+      "in_n": {
+        "#bigint": "4"
+      },
+      "in_to": {
+        "#bigint": "0"
+      },
+      "live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "mark": {
+        "#bigint": "-1"
+      },
+      "mark_st": {
+        "#bigint": "0"
+      },
+      "op": "init",
+      "pending": false,
+      "pre_approx": false,
+      "pre_cstate": {
+        "#bigint": "0"
+      },
+      "pre_cursor": {
+        "#bigint": "0"
+      },
+      "pre_furthest": {
+        "#bigint": "0"
+      },
+      "pre_live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "pre_mark": {
+        "#bigint": "-1"
+      },
+      "pre_stale": {
+        "#map": []
+      },
+      "prev_doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "requested": {
+        "#bigint": "0"
+      },
+      "ret_exact": false,
+      "ret_from": {
+        "#bigint": "0"
+      },
+      "ret_states": [],
+      "shift": {
+        "#bigint": "0"
+      },
+      "stale": {
+        "#map": []
+      },
+      "work": {
+        "#bigint": "0"
+      }
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "approx": true,
+      "cfg_b": {
+        "#bigint": "2"
+      },
+      "cfg_k": {
+        "#bigint": "4"
+      },
+      "changed": {
+        "#bigint": "0"
+      },
+      "cstate": {
+        "#bigint": "1"
+      },
+      "cursor": {
+        "#bigint": "2"
+      },
+      "doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "edit_f": {
+        "#bigint": "0"
+      },
+      "furthest": {
+        "#bigint": "4"
+      },
+      "in_a": {
+        "#bigint": "0"
+      },
+      "in_b": {
+        "#bigint": "0"
+      },
+      "in_code": {
+        "#bigint": "0"
+      },
+      "in_from": {
+        "#bigint": "4"
+      },
+      "in_ins": [],
+      "in_n": {
+        "#bigint": "0"
+      },
+      "in_to": {
+        "#bigint": "4"
+      },
+      "live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "mark": {
+        "#bigint": "-1"
+      },
+      "mark_st": {
+        "#bigint": "0"
+      },
+      "op": "request",
+      "pending": false,
+      "pre_approx": false,
+      "pre_cstate": {
+        "#bigint": "0"
+      },
+      "pre_cursor": {
+        "#bigint": "0"
+      },
+      "pre_furthest": {
+        "#bigint": "0"
+      },
+      "pre_live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "pre_mark": {
+        "#bigint": "-1"
+      },
+      "pre_stale": {
+        "#map": []
+      },
+      "prev_doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "requested": {
+        "#bigint": "4"
+      },
+      "ret_exact": false,
+      "ret_from": {
+        "#bigint": "4"
+      },
+      "ret_states": [],
+      "shift": {
+        "#bigint": "0"
+      },
+      "stale": {
+        "#map": []
+      },
+      "work": {
+        "#bigint": "2"
+      }
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "approx": true,
+      "cfg_b": {
+        "#bigint": "2"
+      },
+      "cfg_k": {
+        "#bigint": "4"
+      },
+      "changed": {
+        "#bigint": "0"
+      },
+      "cstate": {
+        "#bigint": "1"
+      },
+      "cursor": {
+        "#bigint": "4"
+      },
+      "doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "edit_f": {
+        "#bigint": "0"
+      },
+      "furthest": {
+        "#bigint": "4"
+      },
+      "in_a": {
+        "#bigint": "0"
+      },
+      "in_b": {
+        "#bigint": "0"
+      },
+      "in_code": {
+        "#bigint": "0"
+      },
+      "in_from": {
+        "#bigint": "0"
+      },
+      "in_ins": [],
+      "in_n": {
+        "#bigint": "0"
+      },
+      "in_to": {
+        "#bigint": "0"
+      },
+      "live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            {
+              "#bigint": "4"
+            },
+            {
+              "#bigint": "1"
+            }
+          ]
+        ]
+      },
+      "mark": {
+        "#bigint": "-1"
+      },
+      "mark_st": {
+        "#bigint": "0"
+      },
+      "op": "catch_up",
+      "pending": false,
+      "pre_approx": true,
+      "pre_cstate": {
+        "#bigint": "1"
+      },
+      "pre_cursor": {
+        "#bigint": "2"
+      },
+      "pre_furthest": {
+        "#bigint": "4"
+      },
+      "pre_live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ]
+        ]
+      },
+      "pre_mark": {
+        "#bigint": "-1"
+      },
+      "pre_stale": {
+        "#map": []
+      },
+      "prev_doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "requested": {
+        "#bigint": "4"
+      },
+      "ret_exact": false,
+      "ret_from": {
+        "#bigint": "0"
+      },
+      "ret_states": [],
+      "shift": {
+        "#bigint": "0"
+      },
+      "stale": {
+        "#map": []
+      },
+      "work": {
+        "#bigint": "2"
+      }
+    },
+    {
+      "#meta": {
+        "index": 3
+      },
+      "approx": true,
+      "cfg_b": {
+        "#bigint": "2"
+      },
+      "cfg_k": {
+        "#bigint": "4"
+      },
+      "changed": {
+        "#bigint": "0"
+      },
+      "cstate": {
+        "#bigint": "1"
+      },
+      "cursor": {
+        "#bigint": "2"
+      },
+      "doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "edit_f": {
+        "#bigint": "0"
+      },
+      "furthest": {
+        "#bigint": "4"
+      },
+      "in_a": {
+        "#bigint": "0"
+      },
+      "in_b": {
+        "#bigint": "0"
+      },
+      "in_code": {
+        "#bigint": "0"
+      },
+      "in_from": {
+        "#bigint": "3"
+      },
+      "in_ins": [],
+      "in_n": {
+        "#bigint": "0"
+      },
+      "in_to": {
+        "#bigint": "4"
+      },
+      "live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            {
+              "#bigint": "4"
+            },
+            {
+              "#bigint": "1"
+            }
+          ]
+        ]
+      },
+      "mark": {
+        "#bigint": "-1"
+      },
+      "mark_st": {
+        "#bigint": "0"
+      },
+      "op": "request",
+      "pending": false,
+      "pre_approx": true,
+      "pre_cstate": {
+        "#bigint": "1"
+      },
+      "pre_cursor": {
+        "#bigint": "4"
+      },
+      "pre_furthest": {
+        "#bigint": "4"
+      },
+      "pre_live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            {
+              "#bigint": "4"
+            },
+            {
+              "#bigint": "1"
+            }
+          ]
+        ]
+      },
+      "pre_mark": {
+        "#bigint": "-1"
+      },
+      "pre_stale": {
+        "#map": []
+      },
+      "prev_doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "requested": {
+        "#bigint": "3"
+      },
+      "ret_exact": false,
+      "ret_from": {
+        "#bigint": "3"
+      },
+      "ret_states": [
+        {
+          "#bigint": "1"
+        }
+      ],
+      "shift": {
+        "#bigint": "0"
+      },
+      "stale": {
+        "#map": []
+      },
+      "work": {
+        "#bigint": "2"
+      }
+    },
+    {
+      "#meta": {
+        "index": 4
+      },
+      "approx": true,
+      "cfg_b": {
+        "#bigint": "2"
+      },
+      "cfg_k": {
+        "#bigint": "4"
+      },
+      "changed": {
+        "#bigint": "0"
+      },
+      "cstate": {
+        "#bigint": "1"
+      },
+      "cursor": {
+        "#bigint": "4"
+      },
+      "doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "edit_f": {
+        "#bigint": "0"
+      },
+      "furthest": {
+        "#bigint": "4"
+      },
+      "in_a": {
+        "#bigint": "0"
+      },
+      "in_b": {
+        "#bigint": "0"
+      },
+      "in_code": {
+        "#bigint": "0"
+      },
+      "in_from": {
+        "#bigint": "0"
+      },
+      "in_ins": [],
+      "in_n": {
+        "#bigint": "0"
+      },
+      "in_to": {
+        "#bigint": "0"
+      },
+      "live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            {
+              "#bigint": "4"
+            },
+            {
+              "#bigint": "1"
+            }
+          ]
+        ]
+      },
+      "mark": {
+        "#bigint": "3"
+      },
+      "mark_st": {
+        "#bigint": "1"
+      },
+      "op": "catch_up",
+      "pending": false,
+      "pre_approx": true,
+      "pre_cstate": {
+        "#bigint": "1"
+      },
+      "pre_cursor": {
+        "#bigint": "2"
+      },
+      "pre_furthest": {
+        "#bigint": "4"
+      },
+      "pre_live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            {
+              "#bigint": "4"
+            },
+            {
+              "#bigint": "1"
+            }
+          ]
+        ]
+      },
+      "pre_mark": {
+        "#bigint": "-1"
+      },
+      "pre_stale": {
+        "#map": []
+      },
+      "prev_doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "requested": {
+        "#bigint": "3"
+      },
+      "ret_exact": false,
+      "ret_from": {
+        "#bigint": "0"
+      },
+      "ret_states": [],
+      "shift": {
+        "#bigint": "0"
+      },
+      "stale": {
+        "#map": []
+      },
+      "work": {
+        "#bigint": "1"
+      }
+    },
+    {
+      "#meta": {
+        "index": 5
+      },
+      "approx": false,
+      "cfg_b": {
+        "#bigint": "2"
+      },
+      "cfg_k": {
+        "#bigint": "4"
+      },
+      "changed": {
+        "#bigint": "0"
+      },
+      "cstate": {
+        "#bigint": "1"
+      },
+      "cursor": {
+        "#bigint": "4"
+      },
+      "doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "edit_f": {
+        "#bigint": "0"
+      },
+      "furthest": {
+        "#bigint": "4"
+      },
+      "in_a": {
+        "#bigint": "0"
+      },
+      "in_b": {
+        "#bigint": "0"
+      },
+      "in_code": {
+        "#bigint": "0"
+      },
+      "in_from": {
+        "#bigint": "3"
+      },
+      "in_ins": [],
+      "in_n": {
+        "#bigint": "0"
+      },
+      "in_to": {
+        "#bigint": "4"
+      },
+      "live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            {
+              "#bigint": "4"
+            },
+            {
+              "#bigint": "1"
+            }
+          ]
+        ]
+      },
+      "mark": {
+        "#bigint": "-1"
+      },
+      "mark_st": {
+        "#bigint": "0"
+      },
+      "op": "request",
+      "pending": false,
+      "pre_approx": true,
+      "pre_cstate": {
+        "#bigint": "1"
+      },
+      "pre_cursor": {
+        "#bigint": "4"
+      },
+      "pre_furthest": {
+        "#bigint": "4"
+      },
+      "pre_live": {
+        "#map": [
+          [
+            {
+              "#bigint": "0"
+            },
+            {
+              "#bigint": "0"
+            }
+          ],
+          [
+            {
+              "#bigint": "4"
+            },
+            {
+              "#bigint": "1"
+            }
+          ]
+        ]
+      },
+      "pre_mark": {
+        "#bigint": "3"
+      },
+      "pre_stale": {
+        "#map": []
+      },
+      "prev_doc": [
+        {
+          "#bigint": "2"
+        },
+        {
+          "#bigint": "1"
+        },
+        {
+          "#bigint": "0"
+        },
+        {
+          "#bigint": "0"
+        }
+      ],
+      "requested": {
+        "#bigint": "3"
+      },
+      "ret_exact": true,
+      "ret_from": {
+        "#bigint": "3"
+      },
+      "ret_states": [
+        {
+          "#bigint": "1"
+        }
+      ],
+      "shift": {
+        "#bigint": "0"
+      },
+      "stale": {
+        "#map": []
+      },
+      "work": {
+        "#bigint": "0"
+      }
+    }
+  ]
+}

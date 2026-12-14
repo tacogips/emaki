@@ -1,0 +1,4 @@
+{"#meta":{"source":"odin/hop/session.qnt","note":"deliberately altered: the jump to byte 3 claims selection 4; replay must fail at step 1 on s.sel"},"vars":["op","ikind","idoc","isc","s","rev","fresh"],"states":[
+{"#meta":{"index":0},"op":"init","ikind":0,"idoc":0,"isc":0,"rev":0,"fresh":true,"s":{"phase":0,"kind":0,"doc":0,"gen":0,"q":0,"typed":[],"tl":[],"sel":0,"res":{"k":3,"b":0,"why":0},"dp":0,"us":0,"lv":[],"sf":[]}},
+{"#meta":{"index":1},"op":"start","ikind":0,"idoc":2,"isc":0,"rev":0,"fresh":true,"s":{"phase":0,"kind":0,"doc":2,"gen":0,"q":0,"typed":[],"tl":[],"sel":4,"res":{"k":1,"b":3,"why":0},"dp":0,"us":0,"lv":[],"sf":[]}}
+]}

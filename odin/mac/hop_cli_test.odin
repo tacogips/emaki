@@ -1,0 +1,96 @@
+#+build darwin
+package main
+
+import "core:strings"
+import "core:testing"
+import "core:unicode/utf8"
+import "../editor"
+
+@(test)
+test_cli_smoke_hop_is_standalone_and_distinct :: proc(t: ^testing.T) {
+	c := parse_cli([]string{"emaki", "--smoke-hop"})
+	testing.expect(t, c.ok && c.smoke_hop && c.mode == .Smoke && !c.vim && !c.smoke_vim && c.path == "", "--smoke-hop")
+	// The existing forms are untouched.
+	c = parse_cli([]string{"emaki", "--smoke"})
+	testing.expect(t, c.ok && !c.smoke_hop && c.mode == .Smoke, "--smoke")
+	c = parse_cli([]string{"emaki", "--smoke-vim"})
+	testing.expect(t, c.ok && !c.smoke_hop && c.smoke_vim && c.vim, "--smoke-vim")
+	c = parse_cli([]string{"emaki", "--vim", "notes.txt"})
+	testing.expect(t, c.ok && !c.smoke_hop && c.vim, "--vim PATH")
+	// A literal path after -- keeps the name.
+	c = parse_cli([]string{"emaki", "--", "--smoke-hop"})
+	testing.expect(t, c.ok && !c.smoke_hop && c.mode == .Edit && c.path == "--smoke-hop", "literal -- --smoke-hop")
+}
+
+@(test)
+test_cli_smoke_hop_rejections_before_io :: proc(t: ^testing.T) {
+	cases := [][]string {
+		{"emaki", "--smoke-hop", "file"},
+		{"emaki", "file", "--smoke-hop"},
+		{"emaki", "--smoke-hop", "--smoke"},
+		{"emaki", "--smoke", "--smoke-hop"},
+		{"emaki", "--smoke-hop", "--smoke-vim"},
+		{"emaki", "--smoke-vim", "--smoke-hop"},
+		{"emaki", "--vim", "--smoke-hop"},
+		{"emaki", "--smoke-hop", "--vim"},
+		{"emaki", "--smoke-hop", "--smoke-hop"},
+		{"emaki", "--smoke-hop", "--"},
+		{"emaki", "--smoke-hop=1"},
+		{"emaki", "--SMOKE-HOP"},
+	}
+	for args in cases {
+		c := parse_cli(args)
+		testing.expectf(t, !c.ok && c.msg != "", "%v must be rejected", args)
+		testing.expectf(t, !c.smoke_hop && !c.vim && !c.smoke_vim && c.path == "", "%v must carry nothing", args)
+	}
+}
+
+@(test)
+test_hop_smoke_fixture_has_many_words_and_a_row_unique_char :: proc(t: ^testing.T) {
+	f := hop_smoke_fixture()
+	defer delete(f)
+	rows := strings.count(f, "\n")
+	testing.expect_value(t, rows, HOP_SMOKE_LINES)
+	testing.expect(t, utf8.valid_string(f), "valid UTF-8")
+	// Every row has exactly one x (the immediate row-only jump) and several o.
+	testing.expect_value(t, strings.count(HOP_SMOKE_ROW, "x"), 1)
+	testing.expect(t, strings.count(HOP_SMOKE_ROW, "o") > 1, "several o")
+	// The word count exceeds one label digit so the first key narrows.
+	words := len(strings.fields(f, context.temp_allocator))
+	testing.expect(t, words > 26 * 8, "enough words in any viewport for two label digits")
+	e: editor.Engine
+	testing.expect_value(t, editor.engine_init(&e, f, editor.config_default()), editor.Error.None)
+	editor.engine_destroy(&e)
+}
+
+// The title keeps file identity and feedback when the Hop prompt is added: the file name
+// alone absorbs a long title and no scalar is split.
+@(test)
+test_title_reserves_space_for_the_hop_segment :: proc(t: ^testing.T) {
+	h := new(Host)
+	defer free(h)
+	// A 3-byte-scalar name far longer than the title buffer, a dirty marker, a modal
+	// segment and host feedback, with the Hop prompt in front.
+	h.path = strings.repeat("猫", 150, context.temp_allocator)
+	h.dirty = true
+	h.hop_seg_len = copy(h.hop_seg[:], "Hop · type a character")
+	h.vim_seg_len = copy(h.vim_seg[:], "-- NORMAL --")
+	h.status_len = copy(h.status[:], "read-only")
+	title := compose_title(h)
+	testing.expect(t, len(title) <= len(h.title), "fits the title buffer")
+	testing.expect(t, utf8.valid_string(title), "valid UTF-8 after truncation")
+	testing.expect(t, strings.has_prefix(title, "Emaki — Hop · type a character — "), "the prompt leads")
+	testing.expect(t, strings.has_suffix(title, " • — -- NORMAL -- — read-only"),"dirty marker, modal segment and feedback survive")
+	testing.expect(t, strings.contains(title, "猫"), "the name is truncated, not dropped")
+
+	// Without the prompt the title is exactly the previous format.
+	h.hop_seg_len = 0
+	h.path = "notes.txt"
+	h.dirty = false
+	h.vim_seg_len = 0
+	h.status_len = 0
+	testing.expect_value(t, compose_title(h), "Emaki — notes.txt")
+	h.status_len = copy(h.status[:], "saved")
+	testing.expect_value(t, compose_title(h), "Emaki — notes.txt — saved")
+	h.path = ""
+}

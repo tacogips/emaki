@@ -1,0 +1,98 @@
+# Review: `odin/hop` (Hop Navigation & Metal Label Overlay)
+
+- **Baseline sources checked:** git `HEAD` `crates/emaki-core/src/hop.rs` (byte-identical to `.raven/hop-original/crates/emaki-core/src/hop.rs`), `HEAD` `crates/emaki-gpui/src/kit/{document_view.rs,document_view/interaction.rs,code_editor.rs}`, `.raven/hop-original/src/vim/hop.ts`, `.raven/hop-original/test/vim/hop.test.ts`, and `.raven/hop-original/proofs/Emaki/Hop.lean`.
+- **Targets reviewed:** `odin/hop/{labels,scan,session,controller,overlay}.odin`, `odin/hop/proofs/Verified.lean`, `odin/hop/session.qnt`, `odin/hop/replay/{main,replay_test}.odin`, `odin/hop/{helpers,labels,scan,differential,session,controller,metal_harness}_test.odin`, `odin/hop/tests/{jump-immediate,docFourCTest,altered-selection}.itf.json`, and `odin/hop/{design,implementation,tests}.md`. Cross-checked against `odin/{document,editor,vim,heightmap,metalview}` and `vendor/gekko/{metal,text}`.
+- **Toolchain & host:** Odin `dev-2026-12-nightly:709b1cf`, Quint `0.35.0`, macOS Metal GPU host (real offscreen GPU readback + `MTL_DEBUG_LAYER=1`).
+- **Scope check:** Zero modifications to existing packages, `mise.toml`, dependencies, or git state; all deliverables live under `odin/hop/` and all verification logs/binaries under `.raven/`.
+- **Verdict:** **REQUEST CHANGES** — Despite earlier workflow steps being unable to execute commands, the entire package compiles cleanly on the first run with zero warnings, passes all 41 Odin tests (including real 1×/2× Metal GPU readback, `MTL_DEBUG_LAYER=1`, `-disable-assert`, and `-o:speed` with zero memory leaks/bad frees), passes the Lean axiom audit (`85 declarations, 67 theorems`, standard axioms only), and passes Quint typechecking, 22 named ITF replays, and 100×60 seeded replays (`leaks=0 bad_frees=0`). However, three Medium findings remain: (1) `Placement` / `controller_stale` omits `viewport` clip and `logical` target size, missing invalidation when `mv.prepare` succeeds with a narrowed viewport over unchanged `bounds`; (2) `proofs/Verified.lean` omits the `design.md` reducer theorems bridging `session.odin`'s O(1) interval narrowing to prefix filtering, converse jump soundness/bounds (`Emaki/Hop.lean`'s `feedKeys_jump_in_bounds`), and missing-prefix cancellation; and (3) three `design.md` Metal/controller acceptance-matrix items (heightmap block gaps, overlapping-badge flush / nearest-wins-overlap pixel verification, and badge-only control) are untested.
+
+---
+
+## Independent verification results
+
+All checks were executed independently from the repository root with complete logs under `.raven/hop-review/`. No code, `mise.toml`, or existing packages were edited.
+
+| Check | Command | Exit | Result & Log |
+| --- | --- | --- | --- |
+| Odin vet check | `mise exec -- odin check odin/hop -vet -no-entry-point` | `0` | Clean, 0 warnings/errors (`.raven/hop-review/01-odin-check.log`) |
+| Odin tests (`-vet` + bad-memory) | `mise exec -- odin test odin/hop -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/hop-review/hop-tests` | `0` | **41/41 passed** in 1.15s (8 Darwin/Metal + 1 differential + 7 label + 12 scan + 13 session), 0 leaks, 0 bad frees (`.raven/hop-review/04-odin-test.log`) |
+| Odin tests (`MTL_DEBUG_LAYER=1`) | `MTL_DEBUG_LAYER=1 mise exec -- odin test odin/hop -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/hop-review/hop-tests-mtldbg` | `0` | **41/41 passed** in 6.91s with `Metal API Validation Enabled`, 0 validation errors, 0 leaks, 0 bad frees (`.raven/hop-review/17-metal-debug-layer.log`) |
+| Odin tests (`-disable-assert`) | `mise exec -- odin test odin/hop -disable-assert -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/hop-review/hop-tests-noassert` | `0` | **41/41 passed** in 4.19s, 0 leaks, 0 bad frees (`.raven/hop-review/14-odin-test-noassert.log`) |
+| Odin tests (`-o:speed`) | `mise exec -- odin test odin/hop -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/hop-review/hop-tests-speed` | `0` | **41/41 passed** in 337ms, 0 leaks, 0 bad frees (`.raven/hop-review/15-odin-test-speed.log`) |
+| Lean prove + axiom audit | `mise exec -- .raven/raven lean prove odin/hop/proofs/Verified.lean` | `0` | `axiom audit ok: odin/hop/proofs/Verified.lean (85 declarations, 67 theorems, only propext/Classical.choice/Quot.sound)` (`.raven/hop-review/02-lean-prove.log`) |
+| Quint typecheck | `mise exec -- .raven/raven quint check odin/hop/session.qnt` | `0` | Clean (`.raven/hop-review/03-quint-check.log`) |
+| Quint named cases + ITF export | `mise exec -- quint test odin/hop/session.qnt --backend typescript --out-itf '.raven/hop-review/hop-session-{test}.itf.json'` | `0` | **22/22 passing** (45ms), 22 fresh ITF files generated (`.raven/hop-review/05-quint-test.log`) |
+| Quint invariant run (1000×60) | `mise exec -- quint run odin/hop/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345` | `0` | `[ok] No violation found` across 1000 traces × 61 states (`.raven/hop-review/09-quint-run.log`) |
+| Replay build (`-vet-packages:main`) | `mise exec -- odin build odin/hop/replay -vet -vet-packages:main -out:.raven/hop-review/hop-replay` | `0` | Clean (`.raven/hop-review/06-replay-build.log`) |
+| Replay build (`-vet-packages:main,hop`) | `mise exec -- odin build odin/hop/replay -vet -vet-packages:main,hop -out:.raven/hop-review/hop-replay-vetboth` | `0` | Clean (`.raven/hop-review/16-replay-build-vetboth.log`) |
+| Replay self-tests | `mise exec -- odin test odin/hop/replay -vet -vet-packages:main -out:.raven/hop-review/hop-replay-tests` | `0` | **2/2 passed** (good trace passes, altered selection fails on `s.sel`), 0 leaks, 0 bad frees (`.raven/hop-review/07-replay-test.log`) |
+| Replay of 22 fresh named ITFs | `.raven/hop-review/hop-replay .raven/hop-review/hop-session-*.itf.json` | `0` | `Replayed 22 traces (hop) leaks=0 bad_frees=0` (`.raven/hop-review/08-replay-itf.log`) |
+| Replay of 100×60 seeded traces | `RAVEN_RUNNER=odin/hop/replay mise exec -- .raven/raven quint test odin/hop/session.qnt safe 100 60 12345` | `0` | `Replayed 100 traces (hop) leaks=0 bad_frees=0` (`.raven/hop-review/10-raven-quint-test.log`) |
+| Replay of checked-in good ITFs | `.raven/hop-review/hop-replay odin/hop/tests/jump-immediate.itf.json odin/hop/tests/docFourCTest.itf.json` | `0` | `Replayed 2 traces (hop) leaks=0 bad_frees=0` (`.raven/hop-review/12-replay-checkedin-good.log`) |
+| Replay of checked-in negative ITF | `.raven/hop-review/hop-replay odin/hop/tests/altered-selection.itf.json` | `1` | Expected rejection at step 1: `STATE_MISMATCH` on `field s.sel: expected 4 actual 3` (`.raven/hop-review/13-replay-checkedin-altered.log`) |
+
+---
+
+## Independent audit summary
+
+### Functional parity & target enumeration (`labels.odin`, `scan.odin`, `session.odin`)
+- **Word / Line / Char parity:** `scan.odin` uses `vim.is_word_char` (`_` or Rust-oracle Unicode alphanumeric) and `vim.is_white_space` (Rust-oracle Unicode `White_Space`), fixing `hop.rs:76`'s legacy byte-vs-column bug on `Line` while retaining Rust semantics for blank lines (falling back to row start, including EOF) and singleton immediate jumps, and adopting `hop.ts`'s `Await_Query` phase, `cursor_row_only`, duplicate-key rejection, visibility filtering, and untyped-suffix rendering.
+- **Byte & scalar mapping:** Single pass per row over `document_line_text` with `document_line_range.from + idx` and independent scalar ordinal; strips trailing CR only when `has_lf := row + 1 < total`, keeping isolated/trailing CR intact; clamps head via `document_clamp_char_boundary`. Verified against an independent brute-force reference in `differential_test.odin` and round-trip assertions in `scan_test.odin`.
+- **Ranking & cap:** Bounded max-heap of `MAX_TARGETS = 4096` sorted in place by `(|Δrow|, |Δcol|, byte < head, byte)` guarantees late nearest matches survive without scanning-order bias (`test_late_nearest_matches_survive_the_cap`).
+- **Fixed-width prefix-free labels & overflow safety:** Validated UTF-8 key alphabet (`≥ 2` distinct scalars, duplicates rejected even beyond `MAX_KEYS = 4096`, literal U+FFFD accepted, invalid/overlong/surrogate bytes rejected), contiguous `n * d` rune storage (`d ≤ 3` at default 26-key radix, `d ≤ 12` at radix 2). In `session.odin:307-316`, `next * span < n + k * k^(d-1) < 2^25`, so `uint` arithmetic cannot overflow. Narrowing performs zero allocations (`test_narrowing_allocates_nothing`).
+
+### Proof, model, and replay correspondence (`proofs/Verified.lean`, `session.qnt`, `replay/main.odin`)
+- **Lean (`Verified.lean`):** Core mathematical definitions `enc`, `depthLoop`/`depth`, and `step`/`run` correspond directly to `label_encode`, `label_depth`, and `narrow` (`labels.odin`, `session.odin`). `Hop.supported` proves capacity (`n ≤ k^d`), depth bounds (`1 ≤ d ≤ 12`), uniqueness (`enc_inj`), prefix freedom (`prefix_free`, `no_proper_prefix`), and reachability (`reach`) for all `k ≥ 2` and `1 ≤ n ≤ 4096`, with zero `sorry` and only standard axioms. However, several reducer properties required by `design.md:29-31` and carried by `Emaki/Hop.lean` are omitted (see Finding 2).
+- **Quint & Replay (`session.qnt`, `replay/main.odin`):** Bounded model (5 fixtures, head 0, radix 3 `"abc"`, revision up to 3, surrogate scalar id 6) models labels independently by digit division and live-set filtering rather than interval arithmetic, and matches `session.odin`'s exact feed precedence (`Idle` → `Stale` → `Invalid_Input` → `Await_Query` → `Choosing`). `replay/main.odin` drives the production `hop.Session` and `document.Document` strictly from decoded action inputs (`op`, `ikind`, `idoc`, `isc`), never from expected state, and compares all observable fields. Minor invariant weakenings are noted in Finding 5.
+
+### Editor controller, Metal overlay, and ownership (`controller.odin`, `overlay.odin`)
+- **Metal pass safety:** `controller_encode` runs `metalview.encode`, then (in `.Choosing`) validates the descriptor and draws with `text.validate_pass_descriptor` / `text.validate_draws` before opening a second `Load`/`Store` pass on the same command buffer and target, saving and restoring attachment actions and ending the encoder via `defer`. `text.emit_draws` restores full pixel scissor on exit, so subsequent `metal.emit_quads` calls in multi-flush passes receive valid raster state; confirmed clean under `MTL_DEBUG_LAYER=1`.
+- **Resource lifetime & ownership:** Keys are copied; targets hold `{byte, row, col, x}` with no borrowed document pointers; `Glyph` sprites are heap-allocated for stable `text.Line` addresses; `retire_all` defers freeing sprites while `c.outstanding > 0` (`c.outstanding` is incremented before `overlay_build`, protecting sprites retired on `MAX_GLYPHS` or scale/font change during an active frame); `controller_destroy` cancels, drains the queue, and frees all storage once. Zero leaks and zero bad frees across all tests, failing-allocator sweeps, and replays.
+- **Staleness hole:** `Placement` misses viewport/logical changes when `bounds` is unchanged across `mv.prepare` (see Finding 1).
+
+---
+
+## Actionable findings
+
+### Medium (blocking)
+
+1. **`Placement` / `controller_stale` misses viewport and logical-size changes across `mv.prepare` (`odin/hop/controller.odin:30-43, 185-207`)**
+   - **Detail:** `controller_stale(c, params)` checks `!mv.geometry_fresh(c.view, params) || snapshot_now(c) != c.snap`. In `odin/metalview/frame.odin:71-77`, `committed_content(view)` depends only on `params.bounds` and `line_numbers`, **not** on `params.viewport` or `params.logical`, whereas `hop`'s own `visible_clip(c.view, params)` (`controller.odin:224-230`) intersects `committed_content` with `params.viewport` and `params.logical`. If a host narrows or shifts `params.viewport` (e.g., horizontal clipping in a split pane or scroll container) or changes `params.logical` without altering `params.bounds` or `resident_rows` and calls `mv.prepare(view, new_params)`, `mv.geometry_fresh(c.view, new_params)` returns `true` and `snapshot_now(c) == c.snap` remains `true`. Consequently `controller_stale` returns `false`: targets clipped out of the new viewport remain active and jumpable via `controller_feed` even though `controller_encode` stops drawing them, and newly exposed targets stay unlabelled.
+   - **Action:** Include the visible clip (e.g., `clip: ui.Rect` and `clip_ok: bool` from `visible_clip(c.view, params)`, or `viewport: ui.Rect`, `logical: [2]f64`, and `scale: [2]f64`) in `Placement` and pass `params` into `snapshot_now(c, params)` (captured at `controller_start` and compared in `controller_stale`). Add a test in `controller_test.odin` that shrinks `params.viewport` horizontally across `mv.prepare` with unchanged `params.bounds` and asserts `controller_stale` is `true` and `controller_feed` cancels with `.Stale`.
+
+2. **Lean proofs omit `design.md`'s interval-narrowing equivalence, converse jump soundness/bounds, and missing-prefix cancellation (`odin/hop/proofs/Verified.lean`)**
+   - **Detail:** While `Hop.supported` proves capacity, depth bounds, uniqueness, prefix freedom, and forward reachability (`run k d n (0, 0) (enc k d r) = some (d, r)`), `Verified.lean` does not prove four obligations from `design.md:29-31` and legacy `Emaki/Hop.lean`:
+     1. **Live-set / interval equivalence:** That for any typed prefix `p` of length `u < d` accepted by `run`, the rank interval `[pre * k^(d-u), min n ((pre+1) * k^(d-u)))` computed by `session.odin:307-316` equals the exact set of ranks `r < n` whose `enc k d r` starts with `p`, in rank order, with nonempty suffixes of length `d - u ≥ 1`.
+     2. **Converse jump soundness / bounds:** That if `run k d n (0, 0) keys = some (d, r)`, then `r < n` and `keys = enc k d r`, so indexing an arbitrary target-byte vector `targets` produces a member of the original targets and inherits document bounds (preserving `Emaki/Hop.lean:feedKeys_jump_in_bounds`).
+     3. **Missing-prefix cancellation:** That if no `r < n` has `keys` as a prefix of `enc k d r`, then `run k d n (0, 0) keys = none`.
+     4. **Injective alphabet & target vector lifting:** Quantifying prefix freedom, uniqueness, and traversal over an arbitrary injective key map `alpha` and target-byte vector `targets` (rather than raw `List Nat` indices alone).
+   - **Action:** Add these theorems to `odin/hop/proofs/Verified.lean` (core Lean only, zero `sorry`, standard axioms only) and re-run `.raven/raven lean prove odin/hop/proofs/Verified.lean`.
+
+3. **Untested Metal/controller acceptance-matrix cases: heightmap block gaps, overlapping-badge flush / nearest-wins-overlap, and badge-only control (`odin/hop/controller_test.odin`)**
+   - **Detail:** Three explicit items in `design.md:54,68` lack test coverage:
+     1. **Heightmap block gaps:** No test configures heightmap blocks (`editor.engine_heightmap_mut` + `heightmap.set_blocks`) to verify row-band alignment below a block gap and unchanged gap pixels in Metal readback (also noted in `implementation.md:127` and `tests.md:30`).
+     2. **Overlapping badges & multi-flush emission (`overlay.odin:312-323`):** `check_overlay` (`controller_test.odin:132-139`) skips overlapping badges (`!clear_of_others`), so no readback test verifies either that the overlap-flush loop in `overlay_emit` renders cleanly across multiple `emit_quads` / `text.emit_draws` flushes or that the nearest target's badge is painted last and wins overlap (`design.md:54`).
+     3. **Badge-only control (`design.md:68`):** `check_overlay` samples a single fill pixel and counts dark ink pixels rather than comparing against a badge-only control (or exercising a custom `Style` / multibyte label keys on Metal).
+   - **Action:** Add Metal readback tests in `odin/hop/controller_test.odin` covering: (a) a document with a heightmap block gap (asserting badge placement below the gap and unchanged pixels inside the gap), (b) closely spaced/coincident targets whose badges overlap (asserting the nearest label's fill/ink wins on overlap across batch flushes), and (c) a badge-only control comparison (e.g., transparent-text style vs normal ink style inside the predicted badge region).
+
+### Low (non-blocking)
+
+4. **`text.Error.Allocation` is collapsed into `Error.Overlay` (`odin/hop/controller.odin:122`, `odin/hop/overlay.odin:153-163`)**
+   - **Detail:** `design.md:35` requires reporting configuration, allocation, and geometry failures distinctly. `controller_init` maps `text.painter_init` failure unconditionally to `.Overlay`, and `glyph_create` maps `text.line_init` and `text.rasterize` failures unconditionally to `.Overlay` even when `vendor/gekko/text` returns `text.Error.Allocation`. In `controller_test.odin:528`, `test_overlay_allocation_failure_discards_the_frame_and_recovers` only sets `f.countdown = 0` (failing at `reserve(&c.quads, n)` in `overlay.odin:227`) and never sweeps failures into `glyph_create` or `inject_at`.
+   - **Action:** Return `.Allocation` when `perr == .Allocation`, `lerr == .Allocation`, or `rerr == .Allocation`, and sweep `f.countdown` in `test_overlay_allocation_failure_discards_the_frame_and_recovers` through `glyph_create` and `inject_at`.
+
+5. **Quint invariants `jump_member`, `live_member`, and `await_clean` are weaker than stated (`odin/hop/session.qnt:232-244`)**
+   - **Detail:** `jump_member` (`s.res.k != 1 or s.sel == s.res.b`) does not verify that `s.res.b` belongs to the fixture's target list (contrary to its comment on line 243); `live_member` checks set membership rather than order-preserving subsequence (line 239); and `await_clean` omits `s.lv.length() == 0 and s.sf.length() == 0` (line 232).
+   - **Action:** Strengthen `jump_member` to assert membership of `s.res.b` in the scanned fixture targets, assert monotonic rank order in `live_member`, and include `lv`/`sf` emptiness in `await_clean`.
+
+6. **Minor defensive and lifetime hygiene (`scan.odin:157`, `session.odin:194-195,280`, `overlay.odin:362`, `labels.odin:113`)**
+   - **Detail:**
+     - `scan.odin:157`: `scan_targets` calls `clear(out)` before validating `out != nil` (guard `if out == nil || doc == nil || !doc.ready { return .Bad_Input }` first).
+     - `session.odin:280`: `collect` does not clear `s.scan = {}` after `scan_targets` succeeds when entering `.Choosing`, retaining an unused `filter.user` rawptr until `session_cancel`; also document on `session_start` that standalone `.Char` callers passing a `Filter` must keep `sc.filter.user` alive until the query `session_feed`.
+     - `overlay.odin:362`: `controller_encode` cancels only stale `.Choosing` sessions (`session_phase(&c.s) == .Choosing && controller_stale(c, params)`); checking `session_active(&c.s)` avoids leaving a stale `.Await_Query` session lingering until the next feed/sync.
+     - `labels.odin:113`: Public `label_encode` divides by `uint(len(keys))` without guarding `len(keys) == 0` when `len(out) > 0`.
+   - **Action:** Apply these four small guards/doc clarifications in the fix pass.
+
+7. **Refresh stale "NOT RUN" documentation (`odin/hop/implementation.md`, `odin/hop/tests.md`)**
+   - **Detail:** Both `implementation.md` (lines 7–25) and `tests.md` (lines 3–5, 16) still report that nothing has been compiled, run, or proved. Additionally, `implementation.md:29-42` omits `differential_test.odin` from its Files table, and `tests.md:36-45` omits `quint run --invariant=safe` and `RAVEN_RUNNER=odin/hop/replay .raven/raven quint test` from its verification command block.
+   - **Action:** Update both documents after resolving the findings above with the actual verification results, complete file list, and exact commands (including `-vet -vet-packages:main,hop` for replay).

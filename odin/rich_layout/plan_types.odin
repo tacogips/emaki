@@ -1,0 +1,407 @@
+#+build darwin
+package rich_layout
+
+// Plan, Workspace and the public view types. A Plan owns every slab its View
+// borrows; build stages a fresh Plan_Data and commits it by swap, so a failed
+// build leaves the previous plan and every borrow of it untouched.
+
+import "core:slice"
+import dec "../decor"
+import h "../highlight"
+import r "../rich"
+import t "../typography"
+
+Options :: struct {
+	inputs:     Inputs,
+	font:       t.Text_Style_Spec,
+	cursor:     Cursor,
+	foreground: Color,
+	palette:    ^dec.Palette,
+	tokens:     [][]h.Line_Token,
+	formats:    []dec.Resolved_Line_Format,
+	marks:      []dec.Mark,
+}
+
+Glyph :: struct {
+	id:      u16,
+	face:    uint,
+	bytes:   R,
+	display: R,
+	origin:  Point,
+	advance: Point,
+}
+
+Face :: struct {
+	postscript_name: string,
+	size:            f32,
+}
+
+Piece :: struct {
+	display: R,
+	origin:  Point,
+	style:   Style,
+	glyphs:  []Glyph,
+	rtl:     bool,
+}
+
+Position :: struct {
+	offset:    uint,
+	units:     uint,
+	x:         f32,
+	secondary: bool,
+}
+
+Row :: struct {
+	visual:                       Visual_Row,
+	ime:                          Ime_Row,
+	segment:                      R,
+	display:                      R,
+	y, height, baseline, origin_x: f32,
+	pieces:                       []Piece,
+	positions:                    []Position,
+	selection, marked:            []Rect,
+	caret:                        r.Opt(Rect),
+	block:                        r.Opt(u64),
+}
+
+Background :: struct {
+	rect:  Rect,
+	color: Color,
+}
+
+View :: struct {
+	text:                  string,
+	inputs:                Inputs,
+	faces:                 []Face,
+	rows:                  []Row,
+	heights:               []f32,
+	visible:               []Visual_Row,
+	media, raw_media:      []Media,
+	backgrounds:           []Background,
+}
+
+Hit :: struct {
+	row:      uint,
+	position: Position,
+	media:    r.Opt(u64),
+}
+
+// Offsets of one row's items inside the plan slabs, used only until the slices
+// are finalized after the last slab has stopped growing.
+@(private)
+Row_Offsets :: struct {
+	pieces, positions, selection, marked:   [2]int,
+	runs, ime_stops, ime_glyphs, vis_runs:  [2]int,
+}
+
+@(private)
+Plan_Data :: struct {
+	view:         View,
+	text:         string,
+	faces:        [dynamic]Face,
+	rows:         [dynamic]Row,
+	heights:      [dynamic]f32,
+	visible:      [dynamic]Visual_Row,
+	media:        [dynamic]Media,
+	raw_media:    [dynamic]Media,
+	backgrounds:  [dynamic]Background,
+	pieces:       [dynamic]Piece,
+	piece_glyphs: [dynamic][2]int,
+	glyphs:       [dynamic]Glyph,
+	positions:    [dynamic]Position,
+	rects:        [dynamic]Rect,
+	runs:         [dynamic]Geom_Run,
+	vis_runs:     [dynamic]Geom_Run,
+	ime_stops:    [dynamic]Ime_Stop,
+	ime_glyphs:   [dynamic]Ime_Glyph,
+	ime_rows:     [dynamic]Ime_Row,
+	offsets:      [dynamic]Row_Offsets,
+	vis_offsets:  [dynamic][2]int,
+	scalar_bytes: [dynamic]uint,
+	scalar_units: [dynamic]uint,
+	ready:        bool,
+}
+
+// Plan is a move-only owner; the zero value is an absent plan.
+Plan :: struct {
+	allocator: A,
+	data:      Plan_Data,
+	live:      bool,
+}
+
+// Workspace holds reusable scratch capacity only. Each build starts logically
+// empty; nothing here survives as semantic state.
+Workspace :: struct {
+	allocator:    A,
+	fonts:        Native_Fonts,
+	seg:          Native_Segment,
+	anchors:      [dynamic]Anchor,
+	anchor_elems: [dynamic]uint,
+	stops:        [dynamic]Stop,
+	row_stops:    [dynamic]Stop,
+	breaks:       [dynamic]uint,
+	whitespace:   [dynamic]uint,
+	gaps:         [dynamic]uint,
+	fragment_edges: [dynamic]uint,
+	boundaries:   [dynamic]uint,
+	marker_edges: [dynamic]uint,
+	markers:      [dynamic]R,
+	tokens:       [dynamic]h.Line_Token,
+	seg_spans:    [dynamic]r.Rich_Span,
+	seg_marks:    [dynamic]dec.Mark,
+	candidates:   [dynamic]uint,
+	row_plans:    [dynamic]Row_Plan,
+	run_ends:     [dynamic]uint,
+	piece_xs:     [dynamic]Stop,
+	starts:       [dynamic]uint,
+	ranges:       [dynamic]R,
+	bg_items:     [dynamic]Bg_Item,
+	extent_rects: [dynamic]Rect,
+	spans_sweep:  Sweep,
+	marks_sweep:  Sweep,
+	ready:        bool,
+}
+
+@(private)
+Row_Plan :: struct {
+	from, to:     uint,
+	height:       f32,
+	visible_width: f32,
+	spacing:      f32,
+	has_spacing:  bool,
+}
+
+@(private)
+Bg_Item :: struct {
+	row:   uint,
+	order: uint,
+	bytes: R,
+	color: Color,
+}
+
+// A reusable sweep over [from, to) intervals: events are sorted once and the
+// active ordinals are kept ordered, so the candidates overlapping a segment
+// are found in time proportional to their number.
+@(private)
+Sweep :: struct {
+	events: [dynamic]Event,
+	active: Active_Set,
+	next:   int,
+}
+
+@(private)
+sweep_init :: proc(sw: ^Sweep, a: A) {
+	sw.events = make([dynamic]Event, 0, 0, a)
+	sw.active.items = make([dynamic]uint, 0, 0, a)
+	sw.next = 0
+}
+
+@(private)
+sweep_destroy :: proc(sw: ^Sweep) {
+	delete(sw.events)
+	delete(sw.active.items)
+	sw^ = {}
+}
+
+@(private)
+sweep_reset :: proc(sw: ^Sweep) {
+	clear(&sw.events)
+	clear(&sw.active.items)
+	sw.next = 0
+}
+
+@(private)
+sweep_add :: proc(sw: ^Sweep, ordinal, from, to: uint) -> bool {
+	if from >= to {
+		return true
+	}
+	return push(&sw.events, Event{from, ordinal, true}) && push(&sw.events, Event{to, ordinal, false})
+}
+
+@(private)
+sweep_seal :: proc(sw: ^Sweep) -> bool {
+	slice.sort_by(sw.events[:], event_less)
+	err := reserve(&sw.active.items, len(sw.events) / 2)
+	return err == nil
+}
+
+// sweep_collect appends the ordinals of every interval overlapping
+// [from, to) in ascending order. Calls must have non-decreasing `from`.
+@(private)
+sweep_collect :: proc(sw: ^Sweep, from, to: uint, out: ^[dynamic]uint) -> bool {
+	for sw.next < len(sw.events) && sw.events[sw.next].pos <= from {
+		event := sw.events[sw.next]
+		sw.next += 1
+		if event.open {
+			if !active_insert(&sw.active, event.ordinal) {
+				return false
+			}
+		} else {
+			active_remove(&sw.active, event.ordinal)
+		}
+	}
+	first := len(out)
+	for ordinal in sw.active.items {
+		if !push(out, ordinal) {
+			return false
+		}
+	}
+	for index := sw.next; index < len(sw.events) && sw.events[index].pos < to; index += 1 {
+		if sw.events[index].open && !push(out, sw.events[index].ordinal) {
+			return false
+		}
+	}
+	slice.sort(out[first:])
+	return true
+}
+
+@(private)
+plan_data_init :: proc(stage: ^Plan_Data, a: A) {
+	stage^ = {}
+	stage.faces = make([dynamic]Face, 0, 0, a)
+	stage.rows = make([dynamic]Row, 0, 0, a)
+	stage.heights = make([dynamic]f32, 0, 0, a)
+	stage.visible = make([dynamic]Visual_Row, 0, 0, a)
+	stage.media = make([dynamic]Media, 0, 0, a)
+	stage.raw_media = make([dynamic]Media, 0, 0, a)
+	stage.backgrounds = make([dynamic]Background, 0, 0, a)
+	stage.pieces = make([dynamic]Piece, 0, 0, a)
+	stage.piece_glyphs = make([dynamic][2]int, 0, 0, a)
+	stage.glyphs = make([dynamic]Glyph, 0, 0, a)
+	stage.positions = make([dynamic]Position, 0, 0, a)
+	stage.rects = make([dynamic]Rect, 0, 0, a)
+	stage.runs = make([dynamic]Geom_Run, 0, 0, a)
+	stage.vis_runs = make([dynamic]Geom_Run, 0, 0, a)
+	stage.ime_stops = make([dynamic]Ime_Stop, 0, 0, a)
+	stage.ime_glyphs = make([dynamic]Ime_Glyph, 0, 0, a)
+	stage.ime_rows = make([dynamic]Ime_Row, 0, 0, a)
+	stage.offsets = make([dynamic]Row_Offsets, 0, 0, a)
+	stage.vis_offsets = make([dynamic][2]int, 0, 0, a)
+	stage.scalar_bytes = make([dynamic]uint, 0, 0, a)
+	stage.scalar_units = make([dynamic]uint, 0, 0, a)
+	stage.ready = true
+}
+
+// plan_data_destroy frees every slab. `a` is the allocator the data was staged
+// with; face names are owned strings of that allocator.
+@(private)
+plan_data_destroy :: proc(stage: ^Plan_Data, a: A) {
+	if !stage.ready {
+		return
+	}
+	for face in stage.faces {
+		if len(face.postscript_name) > 0 {
+			delete(face.postscript_name, a)
+		}
+	}
+	if len(stage.text) > 0 {
+		delete(stage.text, a)
+	}
+	delete(stage.faces)
+	delete(stage.rows)
+	delete(stage.heights)
+	delete(stage.visible)
+	delete(stage.media)
+	delete(stage.raw_media)
+	delete(stage.backgrounds)
+	delete(stage.pieces)
+	delete(stage.piece_glyphs)
+	delete(stage.glyphs)
+	delete(stage.positions)
+	delete(stage.rects)
+	delete(stage.runs)
+	delete(stage.vis_runs)
+	delete(stage.ime_stops)
+	delete(stage.ime_glyphs)
+	delete(stage.ime_rows)
+	delete(stage.offsets)
+	delete(stage.vis_offsets)
+	delete(stage.scalar_bytes)
+	delete(stage.scalar_units)
+	stage^ = {}
+}
+
+plan_destroy :: proc(p: ^Plan) {
+	if p == nil {
+		return
+	}
+	plan_data_destroy(&p.data, p.allocator)
+	p^ = {}
+}
+
+// workspace_init prepares scratch capacity. `a` must be a live freeing
+// allocator that reports failures and outlives the workspace and its plans.
+workspace_init :: proc(w: ^Workspace, a: A) -> Error {
+	if w == nil || a.procedure == nil {
+		return .Invalid_Data
+	}
+	w^ = {}
+	w.allocator = a
+	native_segment_init(&w.seg, a)
+	w.anchors = make([dynamic]Anchor, 0, 0, a)
+	w.anchor_elems = make([dynamic]uint, 0, 0, a)
+	w.stops = make([dynamic]Stop, 0, 0, a)
+	w.row_stops = make([dynamic]Stop, 0, 0, a)
+	w.breaks = make([dynamic]uint, 0, 0, a)
+	w.whitespace = make([dynamic]uint, 0, 0, a)
+	w.gaps = make([dynamic]uint, 0, 0, a)
+	w.fragment_edges = make([dynamic]uint, 0, 0, a)
+	w.boundaries = make([dynamic]uint, 0, 0, a)
+	w.marker_edges = make([dynamic]uint, 0, 0, a)
+	w.markers = make([dynamic]R, 0, 0, a)
+	w.tokens = make([dynamic]h.Line_Token, 0, 0, a)
+	w.seg_spans = make([dynamic]r.Rich_Span, 0, 0, a)
+	w.seg_marks = make([dynamic]dec.Mark, 0, 0, a)
+	w.candidates = make([dynamic]uint, 0, 0, a)
+	w.row_plans = make([dynamic]Row_Plan, 0, 0, a)
+	w.run_ends = make([dynamic]uint, 0, 0, a)
+	w.piece_xs = make([dynamic]Stop, 0, 0, a)
+	w.starts = make([dynamic]uint, 0, 0, a)
+	w.ranges = make([dynamic]R, 0, 0, a)
+	w.bg_items = make([dynamic]Bg_Item, 0, 0, a)
+	w.extent_rects = make([dynamic]Rect, 0, 0, a)
+	sweep_init(&w.spans_sweep, a)
+	sweep_init(&w.marks_sweep, a)
+	w.ready = true
+	return .None
+}
+
+workspace_destroy :: proc(w: ^Workspace) {
+	if w == nil || !w.ready {
+		return
+	}
+	native_fonts_destroy(&w.fonts)
+	native_segment_destroy(&w.seg)
+	delete(w.anchors)
+	delete(w.anchor_elems)
+	delete(w.stops)
+	delete(w.row_stops)
+	delete(w.breaks)
+	delete(w.whitespace)
+	delete(w.gaps)
+	delete(w.fragment_edges)
+	delete(w.boundaries)
+	delete(w.marker_edges)
+	delete(w.markers)
+	delete(w.tokens)
+	delete(w.seg_spans)
+	delete(w.seg_marks)
+	delete(w.candidates)
+	delete(w.row_plans)
+	delete(w.run_ends)
+	delete(w.piece_xs)
+	delete(w.starts)
+	delete(w.ranges)
+	delete(w.bg_items)
+	delete(w.extent_rects)
+	sweep_destroy(&w.spans_sweep)
+	sweep_destroy(&w.marks_sweep)
+	w^ = {}
+}
+
+view :: proc(p: ^Plan) -> View {
+	if p == nil || !p.live {
+		return {}
+	}
+	return p.data.view
+}

@@ -1,0 +1,710 @@
+#+build darwin
+package rich_paint
+
+// prepare_panel: turns one borrowed View into the reference operation sequence of
+// design.md "Reviewed ordering invariant", stored as typed slabs plus adjacent spans.
+//
+//   1  gutter fill, then labels                 (gutter mask)
+//   2  backgrounds, literally or with edits     (text mask)
+//   3  ordinary rows, then sized/justified rows (ink, underline, strike per row)
+//   4  composition strips over Row.marked, then every Row.caret
+//   5  visible media slots through the provider callback
+//
+// Nothing is reordered, merged across different kinds or sorted. Empty and fully
+// clipped operations are removed; every kept operation keeps its place.
+
+import "core:slice"
+import rl "../rich_layout"
+import metal "../../vendor/gekko/metal"
+import text "../../vendor/gekko/text"
+
+NO_FONT :: max(u32)
+
+@(private = "file")
+Build :: struct {
+	p:           ^Painter,
+	fr:          ^Frame_Rec,
+	view:        rl.View,
+	params:      ^Panel_Params,
+	origin:      [2]f64,
+	text_mask:   metal.Rect,
+	gutter_mask: metal.Rect,
+	floor:       int, // first span of this panel
+}
+
+// A glyph ink never reaches farther than this many font sizes from its pen; used only to
+// skip rastering glyphs that cannot touch the mask. Exact visibility is decided after.
+GLYPH_REACH :: 3.0
+
+// Relative tolerance (4 * 2^-23) for joining decoration intervals of adjacent f32 glyphs.
+DECO_JOIN :: 4.76837158203125e-7
+
+@(private = "file")
+Strip :: struct {
+	on:     bool,
+	x0, x1: f64,
+	deco:   rl.Decoration,
+	ascent: f64,
+}
+
+@(private = "file")
+ops_room :: proc(b: ^Build) -> Error {
+	if len(b.fr.quads) + len(b.fr.draws) + len(b.fr.medias) >= b.p.limits.max_ops {
+		return .Limit
+	}
+	return .None
+}
+
+// push_quad appends one straight-alpha fill clipped by `mask`, or nothing when it is
+// empty or fully clipped. Invalid numbers are an error, never silently dropped.
+@(private = "file")
+push_quad :: proc(b: ^Build, rect, mask: metal.Rect, color: Color) -> Error {
+	if !color_ok(color) || !rect_finite(rect) || !rect_finite(mask) {
+		return .Bad_Input
+	}
+	if color[3] == 0 || rect_empty(rect) || rect_empty(mask) {
+		return .None
+	}
+	fr := b.fr
+	q := metal.Quad {
+		bounds = rect,
+		clip   = mask,
+		rgba   = color,
+	}
+	if _, visible := metal.quad_pixel_box(q, fr.logical.x, fr.logical.y, fr.pixels.x, fr.pixels.y); !visible {
+		return .None
+	}
+	if err := ops_room(b); err != .None {
+		return err
+	}
+	if _, aerr := append(&fr.quads, q); aerr != nil {
+		return .Out_Of_Memory
+	}
+	if !span_append(&fr.spans, b.floor, .Quad, len(fr.quads) - 1, b.p.limits.max_span) {
+		return .Out_Of_Memory
+	}
+	return .None
+}
+
+// push_draw appends one sprite draw if any pixel of it is visible inside `mask`.
+@(private = "file")
+push_draw :: proc(b: ^Build, e: ^Entry, baseline: [2]f64, mask: metal.Rect) -> Error {
+	if e.page == NO_PAGE || e.width <= 0 || e.height <= 0 || rect_empty(mask) {
+		return .None
+	}
+	fr := b.fr
+	// Placement is Gekko's own plan_draw (baseline snap, clip box, sprite and target
+	// intersection). The stand-in sprite describes only the region; the texture is the page.
+	sp := text.Sprite {
+		texture = b.p.pages[e.page].texture,
+		device  = b.p.renderer.device,
+		width   = int(e.width),
+		height  = int(e.height),
+		left    = int(e.left),
+		top     = int(e.top),
+		scale   = fr.scale,
+		ready   = true,
+	}
+	d := text.Draw {
+		sprite   = &sp,
+		baseline = baseline,
+		clip     = mask,
+	}
+	pl, visible, perr := text.plan_draw(d, fr.logical.x, fr.logical.y, fr.pixels.x, fr.pixels.y, fr.scale)
+	if perr != .None {
+		return .Bad_Input
+	}
+	if !visible {
+		return .None
+	}
+	// The hardware scissor is the panel clip box (clip ∩ target), shared by every glyph of
+	// the panel so the encoder sets it once per run, like Gekko's Draw_Bind.scissor. The
+	// sprite extent is enforced by the quad geometry and by the fragment bounds test
+	// (atlas.metal), and plan_draw already proved the sprite overlaps this box.
+	clip_box, clip_ok := rect_pixel_box(mask, fr.logical.x, fr.logical.y, fr.pixels.x, fr.pixels.y)
+	if !clip_ok {
+		return .None
+	}
+	if err := ops_room(b); err != .None {
+		return err
+	}
+	draw := Sprite_Draw {
+		page    = e.page,
+		atlas   = {e.x, e.y},
+		size    = {e.width, e.height},
+		origin  = {i32(pl.origin.x), i32(pl.origin.y)},
+		scissor = {u32(clip_box.left), u32(clip_box.top), u32(clip_box.right), u32(clip_box.bottom)},
+	}
+	if _, aerr := append(&fr.draws, draw); aerr != nil {
+		return .Out_Of_Memory
+	}
+	if !span_append(&fr.spans, b.floor, .Sprite, len(fr.draws) - 1, b.p.limits.max_span) {
+		return .Out_Of_Memory
+	}
+	return .None
+}
+
+@(private = "file")
+ensure_font :: proc(b: ^Build, glyph: rl.Glyph) -> (id: u32, err: Error) {
+	face := glyph.face
+	faces := b.view.faces
+	if face >= uint(len(faces)) {
+		return 0, .Bad_Face
+	}
+	if cached := b.p.face_fonts[face]; cached != NO_FONT {
+		return cached, .None
+	}
+	sample: string
+	if glyph.bytes.from < glyph.bytes.to && glyph.bytes.to <= uint(len(b.view.text)) {
+		sample = b.view.text[glyph.bytes.from:glyph.bytes.to]
+	}
+	fid, ferr := font_resolve(b.p, faces[face].postscript_name, faces[face].size, sample)
+	if ferr != .None {
+		return 0, ferr
+	}
+	b.p.face_fonts[face] = fid
+	return fid, .None
+}
+
+@(private = "file")
+near_mask :: proc(pen: [2]f64, margin: f64, mask: metal.Rect) -> bool {
+	return pen.x >= mask.x - margin && pen.x <= mask.x + mask.width + margin && pen.y >= mask.y - margin && pen.y <= mask.y + mask.height + margin
+}
+
+// ---------------------------------------------------------------------------
+// Validation
+
+@(private = "file")
+validate_meta :: proc(meta: Paint_Meta, backgrounds: int) -> Error {
+	for c, i in meta.classes {
+		if c.bytes.from > c.bytes.to {
+			return .Bad_Meta
+		}
+		if i > 0 {
+			prev := meta.classes[i - 1]
+			if c.line < prev.line || (c.line == prev.line && c.bytes.from <= prev.bytes.from) {
+				return .Bad_Meta
+			}
+		}
+	}
+	switch meta.selection {
+	case .Native:
+		if len(meta.edits) != 0 {
+			return .Bad_Meta
+		}
+	case .Edited:
+		if len(meta.edits) == 0 {
+			return .Missing_Provenance
+		}
+	}
+	cursor := 0
+	for e in meta.edits {
+		if e.remove < 0 || e.at < cursor || e.at > backgrounds || e.remove > backgrounds - e.at {
+			return .Bad_Meta
+		}
+		if e.remove == 0 && len(e.rects) == 0 {
+			return .Bad_Meta
+		}
+		if !color_ok(e.color) {
+			return .Bad_Input
+		}
+		cursor = e.at + e.remove
+	}
+	return .None
+}
+
+@(private = "file")
+validate_params :: proc(b: ^Build) -> Error {
+	params := b.params
+	view := b.view
+	if !finite64(params.origin.x) || !finite64(params.origin.y) || !rect_finite(params.bounds) || !rect_finite(params.clip) {
+		return .Bad_Input
+	}
+	if !color_ok(params.composition) || !color_ok(params.cursor) {
+		return .Bad_Input
+	}
+	if params.content_key != view.inputs.content_key || params.font_key != view.inputs.font_key {
+		return .Stale
+	}
+	vp := view.inputs.viewport
+	if vp.w < 0 || vp.h < 0 {
+		return .Bad_Input
+	}
+	g := params.gutter
+	if g.enabled {
+		if !finite32(g.size) || !(g.size > 0) || g.size > 4096 || len(g.family) > text.MAX_FAMILY_BYTES ||
+		   !finite32(g.line_height) || !(g.line_height > 0) || !color_ok(g.background) || !color_ok(g.foreground) {
+			return .Bad_Input
+		}
+		if f64(vp.x) < GUTTER_WIDTH {
+			return .Bad_Input
+		}
+	}
+	return validate_meta(params.meta, len(view.backgrounds))
+}
+
+// ---------------------------------------------------------------------------
+// Phases
+
+@(private = "file")
+build_gutter :: proc(b: ^Build) -> Error {
+	g := b.params.gutter
+	vp := b.view.inputs.viewport
+	left := f64(vp.x) - GUTTER_WIDTH + b.origin.x
+	rect := metal.Rect{left, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
+	if err := push_quad(b, rect, b.gutter_mask, g.background); err != .None {
+		return err
+	}
+	if rect_empty(b.gutter_mask) {
+		return .None
+	}
+	font, ferr := label_font(b.p, g.family, g.size)
+	if ferr != .None {
+		return ferr
+	}
+	scale := b.fr.scale
+	for row in b.view.rows {
+		if row.block.present || row.visual.wrap_index != 0 {
+			continue // media blocks consume a row but carry no number; continuations are never relabelled
+		}
+		if row.visual.line == max(uint) {
+			return .Overflow
+		}
+		if !finite32(row.y) || !finite32(row.height) {
+			return .Bad_Input
+		}
+		number := u64(row.visual.line) + 1
+		top := f64(row.y) + b.origin.y
+		reach := f64(g.size) * 2
+		if !finite64(top) {
+			return .Bad_Input
+		}
+		if top + f64(g.line_height) + reach < b.gutter_mask.y || top - reach > b.gutter_mask.y + b.gutter_mask.height {
+			continue
+		}
+		e, lerr := cache_label(b.p, font, number, scale, g.foreground)
+		if lerr != .None {
+			return lerr
+		}
+		x := max(0.0, GUTTER_WIDTH - e.metrics.advance - GUTTER_PAD)
+		pen := [2]f64{left + x, text.baseline_y(e.metrics, top, f64(g.line_height))}
+		if !finite64(pen.x) || !finite64(pen.y) {
+			return .Bad_Input
+		}
+		if perr := push_draw(b, e, pen, b.gutter_mask); perr != .None {
+			return perr
+		}
+	}
+	return .None
+}
+
+@(private = "file")
+build_backgrounds :: proc(b: ^Build) -> Error {
+	bgs := b.view.backgrounds
+	edits := b.params.meta.edits
+	ei := 0
+	i := 0
+	for {
+		if ei < len(edits) && edits[ei].at == i {
+			e := edits[ei]
+			for r in e.rects {
+				if err := push_quad(b, view_rect_to_rect(r, b.origin), b.text_mask, e.color); err != .None {
+					return err
+				}
+			}
+			i += e.remove
+			ei += 1
+			continue
+		}
+		if i >= len(bgs) {
+			break
+		}
+		if err := push_quad(b, view_rect_to_rect(bgs[i].rect, b.origin), b.text_mask, bgs[i].color); err != .None {
+			return err
+		}
+		i += 1
+	}
+	return .None
+}
+
+@(private = "file")
+build_glyph :: proc(b: ^Build, style: rl.Style, g: rl.Glyph) -> Error {
+	if !color_ok(style.color) {
+		return .Bad_Input
+	}
+	fid, ferr := ensure_font(b, g)
+	if ferr != .None {
+		return ferr
+	}
+	pen := [2]f64{f64(g.origin.x) + b.origin.x, f64(g.origin.y) + b.origin.y}
+	if !finite64(pen.x) || !finite64(pen.y) {
+		return .Bad_Input
+	}
+	scale := b.fr.scale
+	LIMIT :: 1.0e9
+	if !(abs(pen.x * scale.x) < LIMIT) || !(abs(pen.y * scale.y) < LIMIT) {
+		return .Bad_Input
+	}
+	if style.color[3] == 0 || rect_empty(b.text_mask) {
+		return .None
+	}
+	size := f64(b.view.faces[g.face].size)
+	if !near_mask(pen, size * GLYPH_REACH, b.text_mask) {
+		return .None
+	}
+	wx, phx := quantize_pen(pen.x * scale.x)
+	wy, phy := quantize_pen(pen.y * scale.y)
+	e, cerr := cache_glyph(b.p, fid, g.id, {phx, phy}, scale, style.color)
+	if cerr != .None {
+		return cerr
+	}
+	// The sprite is placed on the whole pixel; the phase lives inside the raster.
+	return push_draw(b, e, {f64(wx) / scale.x, f64(wy) / scale.y}, b.text_mask)
+}
+
+@(private = "file")
+flush_strip :: proc(b: ^Build, row: ^rl.Row, s: ^Strip, strike: bool) -> Error {
+	defer s.on = false
+	thickness := f64(s.deco.thickness)
+	if !s.on || !(s.x1 > s.x0) || !(thickness > 0) {
+		return .None
+	}
+	// Odin's min/max swallow a NaN operand: corrupt row geometry is an error, not a guess.
+	if !finite32(row.baseline) || !finite32(row.y) || !finite32(row.height) {
+		return .Bad_Input
+	}
+	baseline := f64(row.baseline)
+	y: f64
+	if strike {
+		y = baseline - 0.35 * s.ascent - thickness / 2
+	} else {
+		y = min(baseline + 1, f64(row.y) + f64(row.height) - thickness)
+	}
+	rect := metal.Rect{s.x0 + b.origin.x, y + b.origin.y, s.x1 - s.x0, thickness}
+	return push_quad(b, rect, b.text_mask, s.deco.color)
+}
+
+// build_decorations synthesizes one row's underline or strike from the union of the
+// visual advance intervals of its glyphs. Only touching or overlapping strips of the
+// same decoration (and face ascent for strikes) merge, so a bidi gap or a space between
+// glyph runs stays a gap.
+@(private = "file")
+build_decorations :: proc(b: ^Build, row: ^rl.Row, strike: bool) -> Error {
+	s: Strip
+	for piece in row.pieces {
+		deco := piece.style.strike if strike else piece.style.underline
+		if !deco.present {
+			if err := flush_strip(b, row, &s, strike); err != .None {
+				return err
+			}
+			continue
+		}
+		if !color_ok(deco.value.color) || !finite32(deco.value.thickness) || deco.value.thickness < 0 {
+			return .Bad_Input
+		}
+		for g in piece.glyphs {
+			a := f64(g.origin.x)
+			z := a + f64(g.advance.x)
+			if z < a {
+				a, z = z, a
+			}
+			if !finite64(a) || !finite64(z) {
+				return .Bad_Input
+			}
+			ascent := 0.0
+			if strike {
+				fid, ferr := ensure_font(b, g)
+				if ferr != .None {
+					return ferr
+				}
+				ascent = b.p.fonts[fid].ascent
+			}
+			// Origins and advances are f32, so a glyph that starts exactly where the previous
+				// one ends may be a few f32 ULPs apart after the f64 sum. DECO_JOIN (relative,
+				// 4 f32 ULPs) closes that and nothing visible: real gaps are a whitespace wide.
+				join := DECO_JOIN * max(1.0, abs(a), abs(s.x1))
+				if s.on && s.deco == deco.value && s.ascent == ascent && a <= s.x1 + join && z >= s.x0 - join {
+				s.x0 = min(s.x0, a)
+				s.x1 = max(s.x1, z)
+				continue
+			}
+			if err := flush_strip(b, row, &s, strike); err != .None {
+				return err
+			}
+			s = Strip{true, a, z, deco.value, ascent}
+		}
+	}
+	return flush_strip(b, row, &s, strike)
+}
+
+@(private = "file")
+class_sized :: proc(classes: []Segment_Class, row: ^rl.Row) -> (sized: bool, err: Error) {
+	if len(classes) == 0 {
+		return false, .None
+	}
+	lo, hi := 0, len(classes)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		c := classes[mid]
+		if c.line < row.visual.line || (c.line == row.visual.line && c.bytes.from < row.segment.from) {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	if lo < len(classes) && classes[lo].line == row.visual.line && classes[lo].bytes == row.segment {
+		return classes[lo].sized, .None
+	}
+	return false, .Bad_Meta
+}
+
+@(private = "file")
+build_text :: proc(b: ^Build) -> Error {
+	classes := b.params.meta.classes
+	passes := 2 if len(classes) > 0 else 1
+	for pass in 0 ..< passes {
+		for &row in b.view.rows {
+			if row.block.present {
+					continue // media blocks are not text segments: no class, no glyphs
+				}
+				sized, cerr := class_sized(classes, &row)
+			if cerr != .None {
+				return cerr
+			}
+			if sized != (pass == 1) {
+				continue
+			}
+			for piece in row.pieces {
+				for g in piece.glyphs {
+					if err := build_glyph(b, piece.style, g); err != .None {
+						return err
+					}
+				}
+			}
+			if err := build_decorations(b, &row, false); err != .None {
+				return err
+			}
+			if err := build_decorations(b, &row, true); err != .None {
+				return err
+			}
+		}
+	}
+	return .None
+}
+
+@(private = "file")
+build_overlays :: proc(b: ^Build) -> Error {
+	for row in b.view.rows {
+		if len(row.marked) > 0 && (!finite32(row.baseline) || !finite32(row.y) || !finite32(row.height)) {
+			return .Bad_Input
+		}
+		bottom := f64(row.y) + f64(row.height)
+		for m in row.marked {
+			rect := view_rect_to_rect(m, b.origin)
+			t := f64(COMPOSITION_THICKNESS)
+			y := min(f64(row.baseline) + 1, bottom - t)
+			rect.y = y + b.origin.y
+			rect.height = t
+			if err := push_quad(b, rect, b.text_mask, b.params.composition); err != .None {
+				return err
+			}
+		}
+	}
+	for row in b.view.rows {
+		if row.caret.present {
+			if err := push_quad(b, view_rect_to_rect(row.caret.value, b.origin), b.text_mask, b.params.cursor); err != .None {
+				return err
+			}
+		}
+	}
+	return .None
+}
+
+@(private = "file")
+media_less :: proc(a, c: Media_Index) -> bool {
+	return a.id < c.id
+}
+
+// build_media matches raw_media with media by ID from the same snapshot and keeps
+// provider child order (the order of raw_media). A slot whose published clip is absent
+// is fully hidden. The full translated slot is passed on; only the clip is reduced.
+@(private = "file")
+build_media :: proc(b: ^Build) -> Error {
+	view := b.view
+	provider := b.params.media
+	// The pairing is validated even without a provider (only the emission is skipped), so
+	// a corrupt snapshot is rejected the same way whether or not media is drawn.
+	emit := provider.draw != nil
+	if len(view.media) > len(view.raw_media) {
+		return .Mismatch
+	}
+	if len(view.raw_media) == 0 {
+		return .None
+	}
+	// Duplicate raw IDs would make the pairing ambiguous: sorted copy, O(M log M).
+	clear(&b.p.raw_index)
+	for m, i in view.raw_media {
+		if _, aerr := append(&b.p.raw_index, Media_Index{m.id, i}); aerr != nil {
+			return .Out_Of_Memory
+		}
+	}
+	raws := b.p.raw_index[:]
+	slice.sort_by(raws, media_less)
+	for i in 1 ..< len(raws) {
+		if raws[i].id == raws[i - 1].id {
+			return .Mismatch
+		}
+	}
+	clear(&b.p.media_index)
+	for m, i in view.media {
+		if _, aerr := append(&b.p.media_index, Media_Index{m.id, i}); aerr != nil {
+			return .Out_Of_Memory
+		}
+	}
+	idx := b.p.media_index[:]
+	slice.sort_by(idx, media_less)
+	for i in 1 ..< len(idx) {
+		if idx[i].id == idx[i - 1].id {
+			return .Mismatch
+		}
+	}
+	matched := 0
+	for raw in view.raw_media {
+		lo, hi := 0, len(idx)
+		for lo < hi {
+			mid := lo + (hi - lo) / 2
+			if idx[mid].id < raw.id {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo >= len(idx) || idx[lo].id != raw.id {
+			continue // fully clipped away: no published slot
+		}
+		matched += 1
+		pub := view.media[idx[lo].index]
+		slot := irect_to_rect(raw.rect, b.origin)
+		published := irect_to_rect(pub.rect, b.origin)
+		// The published slot is the raw slot clipped to the viewport.
+		if !rect_finite(slot) || !rect_finite(published) || rect_empty(slot) || rect_empty(published) {
+			return .Mismatch
+		}
+		if published.x < slot.x || published.y < slot.y || published.x + published.width > slot.x + slot.width || published.y + published.height > slot.y + slot.height {
+			return .Mismatch
+		}
+		if !emit {
+				continue
+			}
+			clip := rect_intersect(rect_intersect(slot, published), b.text_mask)
+		box, visible := rect_pixel_box(clip, b.fr.logical.x, b.fr.logical.y, b.fr.pixels.x, b.fr.pixels.y)
+		if !visible {
+			continue
+		}
+		if err := ops_room(b); err != .None {
+			return err
+		}
+		op := Media_Op{raw.id, slot, clip, box}
+		if _, aerr := append(&b.fr.medias, op); aerr != nil {
+			return .Out_Of_Memory
+		}
+		if !span_append(&b.fr.spans, b.floor, .Media, len(b.fr.medias) - 1, b.p.limits.max_span) {
+			return .Out_Of_Memory
+		}
+	}
+	if matched != len(view.media) {
+		return .Mismatch // a published slot without a raw slot
+	}
+	return .None
+}
+
+@(private = "file")
+build_panel :: proc(b: ^Build) -> Error {
+	if err := validate_params(b); err != .None {
+		return err
+	}
+	fr := b.fr
+	b.origin = b.params.origin
+	full := metal.Rect{0, 0, fr.logical.x, fr.logical.y}
+	panel_clip := rect_intersect(rect_intersect(b.params.bounds, b.params.clip), full)
+	vp := b.view.inputs.viewport
+	b.text_mask = rect_intersect(irect_to_rect(vp, b.origin), panel_clip)
+	if b.params.gutter.enabled {
+		gr := metal.Rect{f64(vp.x) - GUTTER_WIDTH + b.origin.x, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
+		b.gutter_mask = rect_intersect(gr, panel_clip)
+	}
+	if resize(&b.p.face_fonts, len(b.view.faces)) != nil {
+		return .Out_Of_Memory
+	}
+	for &v in b.p.face_fonts {
+		v = NO_FONT
+	}
+	if b.params.gutter.enabled {
+		if err := build_gutter(b); err != .None {
+			return err
+		}
+	}
+	if err := build_backgrounds(b); err != .None {
+		return err
+	}
+	if err := build_text(b); err != .None {
+		return err
+	}
+	if err := build_overlays(b); err != .None {
+		return err
+	}
+	return build_media(b)
+}
+
+// prepare_panel builds the panel's operations from `view` (borrowed only during this
+// call; every retained value is copied) and pins the sprites it references. The View
+// and params must come from the same layout build: content_key and font_key must match.
+// Any failure leaves the frame, earlier panels and the pin counts exactly as before.
+prepare_panel :: proc(p: ^Painter, frame: Frame_Handle, view: rl.View, params: ^Panel_Params) -> (Panel_Handle, Error) {
+	if p == nil || !p.ready {
+		return {}, .Not_Ready
+	}
+	if params == nil {
+		return {}, .Bad_Input
+	}
+	if _, err := ledger_check_open(&p.ledger, frame); err != .None {
+		return {}, err
+	}
+	fr := frame_rec(p, frame.slot)
+	nq, nd, nm, ns := len(fr.quads), len(fr.draws), len(fr.medias), len(fr.spans)
+	b := Build {
+		p      = p,
+		fr     = fr,
+		view   = view,
+		params = params,
+		floor  = ns,
+	}
+	// Reserve the panel record first so publishing it cannot fail after the ledger pinned.
+	if reserve(&fr.panels, len(fr.panels) + 1) != nil {
+		return {}, .Out_Of_Memory
+	}
+	clear(&p.scratch_pages)
+	p.cold_hit = false
+	err := build_panel(&b)
+	handle: Panel_Handle
+	if err == .None {
+		handle, err = ledger_prepare(&p.ledger, frame, p.scratch_pages[:])
+	}
+	if err == .None {
+		append(&fr.panels, Panel_Rec{span_first = ns, span_count = len(fr.spans) - ns, provider = params.media})
+		if p.cold_hit {
+			p.stats.cold_panels += 1
+		} else {
+			p.stats.warm_panels += 1
+		}
+	}
+	cache_release_holds(p)
+	if err != .None {
+		_ = resize(&fr.quads, nq)
+		_ = resize(&fr.draws, nd)
+		_ = resize(&fr.medias, nm)
+		_ = resize(&fr.spans, ns)
+		return {}, err
+	}
+	return handle, .None
+}

@@ -1,0 +1,1227 @@
+#+build darwin
+package rich_layout
+
+// The planner: stages a complete Plan_Data from borrowed content, then commits
+// it by swap. Heights are published per line, rows per visual row, and the
+// slabs are sliced only after the last one stopped growing.
+
+import "core:slice"
+import "core:strings"
+import "core:unicode/utf8"
+import dec "../decor"
+import c "../rich_commands"
+import r "../rich"
+import t "../typography"
+
+DEFAULT_SELECTION :: Color{0.25, 0.45, 0.95, 0.35}
+
+// content borrows the rich command state. The marked UTF-16 range is converted
+// against the current text, so stale raw marks floor and clamp harmlessly;
+// reversed endpoints are preserved.
+content :: proc(commands: ^c.Rich_Commands) -> Content {
+	if commands == nil {
+		return {}
+	}
+	body := c.text(commands)
+	out := Content {
+		text      = body,
+		selection = c.selection(commands),
+		revision  = c.revision(commands),
+		spans     = c.spans(commands),
+		blocks    = c.blocks(commands),
+		elements  = c.elements(commands),
+	}
+	marked := c.marked_text_range(commands)
+	if marked.present {
+		out.marked = Opt_Range{true, c.utf16_range_to_bytes(body, marked.value)}
+	}
+	return out
+}
+
+build_commands :: proc(p: ^Plan, w: ^Workspace, commands: ^c.Rich_Commands, options: Options) -> Error {
+	if commands == nil {
+		return .Invalid_Data
+	}
+	return build(p, w, content(commands), options)
+}
+
+@(private)
+validate :: proc(data: Content, options: Options) -> Error {
+	if !t.valid_utf8(data.text) {
+		return .Invalid_Utf8
+	}
+	font := options.font
+	if !finite32(font.size) || !(font.size > 0) || !finite32(font.tracking) || !finite32(font.weight) {
+		return .Invalid_Data
+	}
+	height := t.resolved_line_height(font)
+	if !finite32(height) || !(height > 0) {
+		return .Invalid_Data
+	}
+	inputs := options.inputs
+	if inputs.viewport.w < 0 || inputs.viewport.h < 0 || !finite32(inputs.scroll_y) {
+		return .Invalid_Data
+	}
+	if inputs.wrap && inputs.wrap_width < 0 {
+		return .Invalid_Data
+	}
+	for span in data.spans {
+		if span.font_size.present && !finite32(span.font_size.value) {
+			return .Invalid_Data
+		}
+	}
+	for index in 1 ..< len(data.blocks) {
+		if data.blocks[index].line <= data.blocks[index - 1].line {
+			return .Invalid_Data
+		}
+	}
+	for element in data.elements {
+		if !finite32(element.metrics.height) || !finite32(element.metrics.width) {
+			return .Invalid_Data
+		}
+	}
+	return .None
+}
+
+// build stages a complete plan and commits it by swap. On any error the
+// previous plan, every borrow of it and the caller's inputs are unchanged.
+build :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options) -> Error {
+	if p == nil || w == nil || !w.ready {
+		return .Invalid_Data
+	}
+	if err := validate(data, options); err != .None {
+		return err
+	}
+	a := w.allocator
+	stage: Plan_Data
+	plan_data_init(&stage, a)
+	err := build_stage(&stage, w, data, options)
+	native_fonts_destroy(&w.fonts)
+	native_segment_release(&w.seg)
+	if err != .None {
+		plan_data_destroy(&stage, a)
+		return err
+	}
+	old, old_allocator, was_live := p.data, p.allocator, p.live
+	p.data, p.allocator, p.live = stage, a, true
+	if was_live {
+		plan_data_destroy(&old, old_allocator)
+	}
+	return .None
+}
+
+@(private)
+Builder :: struct {
+	stage:           ^Plan_Data,
+	w:               ^Workspace,
+	a:               A,
+	text:            string,
+	data:            Content,
+	options:         Options,
+	viewport:        IRect,
+	size:            f32,
+	line_height:     f32,
+	width:           f32,
+	wrap:            bool,
+	stroke:          f32,
+	selection:       R,
+	collapsed:       bool,
+	head:            uint,
+	base_style:      Style,
+	selection_color: Color,
+	line:            uint,
+	line_from:       uint,
+	y:               f32,
+	align:           r.Block_Align,
+	line_style:      dec.Line_Format_Style,
+	owner:           Owner,
+	row_index:       u32,
+	block_next:      int,
+	format_next:     int,
+	formats_sorted:  bool,
+	anchor_next:     int,
+	window_cursor:   int,
+}
+
+@(private)
+build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options) -> Error {
+	a := w.allocator
+	cloned, clone_err := strings.clone(data.text, a)
+	if clone_err != nil {
+		return .Out_Of_Memory
+	}
+	stage.text = cloned
+
+	// Frozen UTF-16 prefix table of the whole text.
+	units: uint
+	index := 0
+	for index < len(stage.text) {
+		ch, size := utf8.decode_rune_in_string(stage.text[index:])
+		if !push(&stage.scalar_bytes, uint(index)) || !push(&stage.scalar_units, units) {
+			return .Out_Of_Memory
+		}
+		units += 2 if ch >= 0x10000 else 1
+		index += size
+	}
+	if !push(&stage.scalar_bytes, uint(len(stage.text))) || !push(&stage.scalar_units, units) {
+		return .Out_Of_Memory
+	}
+
+	if err := native_fonts_init(&w.fonts, options.font, a); err != .None {
+		return err
+	}
+
+	// Reset scratch: every build starts logically empty.
+	clear(&w.anchors)
+	clear(&w.anchor_elems)
+	sweep_reset(&w.spans_sweep)
+	sweep_reset(&w.marks_sweep)
+	ordered, ordered_err := make([dynamic]Candidate, 0, len(data.elements), a)
+	if ordered_err != nil {
+		return .Out_Of_Memory
+	}
+	defer delete(ordered)
+	for element, ordinal in data.elements {
+		append(&ordered, Candidate{element.pos, uint(ordinal), element.id})
+	}
+	slice.sort_by(ordered[:], candidate_less)
+	for item in ordered {
+		if !push(&w.anchors, Anchor{item.id, item.pos}) || !push(&w.anchor_elems, item.ordinal) {
+			return .Out_Of_Memory
+		}
+	}
+	for span, ordinal in data.spans {
+		if !sweep_add(&w.spans_sweep, uint(ordinal), span.from, span.to) {
+			return .Out_Of_Memory
+		}
+	}
+	for mark, ordinal in options.marks {
+		if !sweep_add(&w.marks_sweep, uint(ordinal), mark.from, mark.to) {
+			return .Out_Of_Memory
+		}
+	}
+	if !sweep_seal(&w.spans_sweep) || !sweep_seal(&w.marks_sweep) {
+		return .Out_Of_Memory
+	}
+
+	inputs := options.inputs
+	inputs.doc_version = data.revision
+	inputs.marked = data.marked
+	inputs.selection = data.selection
+
+	builder := Builder {
+		stage           = stage,
+		w               = w,
+		a               = a,
+		text            = stage.text,
+		data            = data,
+		options         = options,
+		viewport        = inputs.viewport,
+		size            = options.font.size,
+		line_height     = t.resolved_line_height(options.font),
+		wrap            = inputs.wrap,
+		head            = data.selection.head,
+		selection       = R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)},
+		base_style      = Style{weight = options.font.weight, italic = options.font.italic, color = options.foreground},
+		selection_color = DEFAULT_SELECTION,
+		y               = f32(inputs.viewport.y) - inputs.scroll_y,
+		formats_sorted  = formats_sorted(options.formats),
+	}
+	builder.collapsed = data.selection.anchor == data.selection.head
+	builder.width = f32(max(inputs.viewport.w, 0))
+	if inputs.wrap {
+		builder.width = f32(max(inputs.wrap_width, 1))
+	}
+	builder.stroke = 2
+	if options.cursor != .Bar {
+		builder.stroke = options.font.size * 0.6
+	}
+	if options.palette != nil {
+		builder.selection_color = options.palette.selection
+	}
+
+	line_from: uint
+	for {
+		line_to := uint(len(stage.text))
+		next_from := line_to
+		more := false
+		if found := strings.index_byte(stage.text[line_from:], '\n'); found >= 0 {
+			line_to = line_from + uint(found)
+			next_from = line_to + 1
+			more = true
+		}
+		builder.line_from = line_from
+		if err := layout_line(&builder, R{line_from, line_to}); err != .None {
+			return err
+		}
+		builder.line += 1
+		if !more {
+			break
+		}
+		line_from = next_from
+	}
+
+	if err := finalize(stage, &builder, inputs); err != .None {
+		return err
+	}
+	return .None
+}
+
+@(private)
+formats_sorted :: proc(formats: []dec.Resolved_Line_Format) -> bool {
+	for index in 1 ..< len(formats) {
+		if formats[index].line < formats[index - 1].line {
+			return false
+		}
+	}
+	return true
+}
+
+@(private)
+line_format :: proc(b: ^Builder) -> dec.Line_Format_Style {
+	formats := b.options.formats
+	if b.formats_sorted {
+		for b.format_next < len(formats) && formats[b.format_next].line < b.line {
+			b.format_next += 1
+		}
+		if b.format_next < len(formats) && formats[b.format_next].line == b.line {
+			return formats[b.format_next].style
+		}
+		return {}
+	}
+	for format in formats {
+		if format.line == b.line {
+			return format.style
+		}
+	}
+	return {}
+}
+
+@(private)
+line_align :: proc(b: ^Builder) -> r.Block_Align {
+	blocks := b.data.blocks
+	for b.block_next < len(blocks) && blocks[b.block_next].line < b.line {
+		b.block_next += 1
+	}
+	if b.block_next < len(blocks) && blocks[b.block_next].line == b.line {
+		return blocks[b.block_next].layout.align
+	}
+	return .Left
+}
+
+// layout_line segments one paragraph, stacks its rows and publishes its height.
+@(private)
+layout_line :: proc(b: ^Builder, line: R) -> Error {
+	w := b.w
+	a := b.a
+	b.align = line_align(b)
+	b.line_style = line_format(b)
+	b.row_index = 0
+	b.window_cursor = 0
+
+	for b.anchor_next < len(w.anchors) && w.anchors[b.anchor_next].pos < line.from {
+		b.anchor_next += 1
+	}
+	window_end := b.anchor_next
+	for window_end < len(w.anchors) && w.anchors[window_end].pos < line.to {
+		window_end += 1
+	}
+	window := w.anchors[b.anchor_next:window_end]
+	segments, segment_err := segment_paragraph(b.text, line, window, a)
+	if segment_err != .None {
+		return segment_err
+	}
+	defer free_slice(segments, a)
+
+	clear(&w.markers)
+	clear(&w.marker_edges)
+	for segment in segments {
+		if segment.kind == .Block {
+			if !push(&w.markers, segment.bytes) || !push(&w.marker_edges, segment.bytes.from) || !push(&w.marker_edges, segment.bytes.to) {
+				return .Out_Of_Memory
+			}
+		}
+	}
+	b.owner = caret_owner(b.head, w.markers[:])
+
+	stack := Paragraph_Stack{b.y, 0}
+	marker_index: uint
+	if len(segments) == 0 {
+		err: Error
+		stack, err = layout_text(b, line, stack)
+		if err != .None {
+			return err
+		}
+	}
+	for segment in segments {
+		switch segment.kind {
+		case .Block:
+			err: Error
+			stack, err = layout_block(b, segment, window, marker_index, stack)
+			if err != .None {
+				return err
+			}
+			marker_index += 1
+		case .Text:
+			err: Error
+			stack, err = layout_text(b, segment.bytes, stack)
+			if err != .None {
+				return err
+			}
+		}
+	}
+	b.anchor_next = window_end
+	if !push(&b.stage.heights, stack.height) {
+		return .Out_Of_Memory
+	}
+	b.y += stack.height
+	return .None
+}
+
+@(private)
+new_offsets :: proc(stage: ^Plan_Data) -> Row_Offsets {
+	return Row_Offsets {
+		pieces = {len(stage.pieces), len(stage.pieces)},
+		positions = {len(stage.positions), len(stage.positions)},
+		selection = {len(stage.rects), len(stage.rects)},
+		marked = {len(stage.rects), len(stage.rects)},
+		runs = {len(stage.runs), len(stage.runs)},
+		ime_stops = {len(stage.ime_stops), len(stage.ime_stops)},
+		ime_glyphs = {len(stage.ime_glyphs), len(stage.ime_glyphs)},
+	}
+}
+
+@(private)
+units_at :: proc(stage: ^Plan_Data, offset: uint) -> uint {
+	count := count_le(stage.scalar_bytes[:], offset)
+	return stage.scalar_units[max(count - 1, 0)]
+}
+
+// layout_block stacks one embedded media box and its marker geometry.
+@(private)
+layout_block :: proc(
+	b: ^Builder,
+	segment: Segment,
+	window: []Anchor,
+	marker_index: uint,
+	stack: Paragraph_Stack,
+) -> (
+	Paragraph_Stack,
+	Error,
+) {
+	stage := b.stage
+	w := b.w
+	// The winning element is the first anchor at the marker position. Segments
+	// increase, so the cursor only advances: O(markers + anchors) per line.
+	first := b.window_cursor
+	for first < len(window) && window[first].pos < segment.bytes.from {
+		first += 1
+	}
+	b.window_cursor = first
+	if first >= len(window) || window[first].pos != segment.bytes.from {
+		return stack, .Invalid_Data
+	}
+	element := b.data.elements[w.anchor_elems[b.anchor_next + first]]
+	top := stack_y(stack)
+	next, rect := push_block(stack, b.viewport.x, b.viewport.w, element.metrics.height)
+	if clipped, visible := clipped_media(rect, b.viewport); visible {
+		if !push(&stage.media, Media{element.id, clipped}) || !push(&stage.raw_media, Media{element.id, rect}) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	offsets := new_offsets(stage)
+	ime, ime_err := marker_ime_row(rect, marker_index, w.markers[:], b.stroke, b.a)
+	if ime_err != .None {
+		return stack, ime_err
+	}
+	defer {
+		free_slice(ime.stops, b.a)
+		free_slice(ime.glyphs, b.a)
+	}
+	// IME stops follow caret ownership (an adjacent marker's shared edge belongs
+	// to one owner). Hit positions are different: a block is clickable at both
+	// of its own edges, so a click on the right half chooses the end edge even
+	// when the next block owns the IME stop, and the order is by x so a box
+	// narrower than the caret stroke stays sorted.
+	for stop in ime.stops {
+		if !push(&stage.ime_stops, stop) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	marker := segment.bytes
+	left_edge := Position{marker.from, units_at(stage, marker.from), f32(rect.x), false}
+	right_edge := Position{marker.to, units_at(stage, marker.to), f32(add_i32(rect.x, rect.w)), false}
+	if position_less(right_edge, left_edge) {
+		left_edge, right_edge = right_edge, left_edge
+	}
+	if !push(&stage.positions, left_edge) || !push(&stage.positions, right_edge) {
+		return stack, .Out_Of_Memory
+	}
+	for glyph in ime.glyphs {
+		if !push(&stage.ime_glyphs, glyph) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	offsets.ime_stops[1] = len(stage.ime_stops)
+	offsets.ime_glyphs[1] = len(stage.ime_glyphs)
+	offsets.positions[1] = len(stage.positions)
+	box := Rect{f32(rect.x), f32(rect.y), f32(rect.w), f32(rect.h)}
+	if b.selection.from < segment.bytes.to && segment.bytes.from < b.selection.to {
+		if !push(&stage.rects, box) || !push(&stage.backgrounds, Background{box, b.selection_color}) {
+			return stack, .Out_Of_Memory
+		}
+		offsets.selection[1] = len(stage.rects)
+	}
+	row := Row {
+		visual = Visual_Row{b.line, b.row_index, segment.bytes, rect, nil},
+		segment = segment.bytes,
+		display = segment.bytes,
+		y = top,
+		height = f32(rect.h),
+		baseline = top + f32(rect.h),
+		origin_x = f32(rect.x),
+		block = r.Opt(u64){true, element.id},
+	}
+	edge_matches := (b.owner.kind == .Marker_Start || b.owner.kind == .Marker_End) && b.owner.index == marker_index
+	if edge_matches && b.collapsed {
+		edge := Edge.Start if b.owner.kind == .Marker_Start else Edge.End
+		row.caret = r.Opt(Rect){true, marker_caret_rect(rect, edge, b.stroke)}
+	}
+	if !push(&stage.rows, row) || !push(&stage.offsets, offsets) {
+		return stack, .Out_Of_Memory
+	}
+	b.row_index += 1
+	return next, .None
+}
+
+@(private)
+trailing_space :: proc(text: string) -> int {
+	trimmed := len(text)
+	for trimmed > 0 {
+		ch, size := utf8.decode_last_rune_in_string(text[:trimmed])
+		if !t.is_white_space(ch) {
+			break
+		}
+		trimmed -= size
+	}
+	return len(text) - trimmed
+}
+
+// row_height over a partition of fragments sorted by position.
+@(private)
+fragment_row_height :: proc(fragments: []Size_Range, from, to: uint, base, height: f32) -> f32 {
+	lo, hi := 0, len(fragments)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if fragments[mid].bytes.to <= from {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	result := height
+	for index := lo; index < len(fragments) && fragments[index].bytes.from < to; index += 1 {
+		if from < fragments[index].bytes.to {
+			scaled := fragments[index].size * height / base
+			if scaled > result {
+				result = scaled
+			}
+		}
+	}
+	return result
+}
+
+@(private)
+bg_less :: proc(lhs, rhs: Bg_Item) -> bool {
+	if lhs.row != rhs.row {
+		return lhs.row < rhs.row
+	}
+	return lhs.order < rhs.order
+}
+
+// layout_text shapes and places every visual row of one text segment.
+@(private)
+layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph_Stack, Error) {
+	w := b.w
+	a := b.a
+	stage := b.stage
+	text_seg := b.text[range.from:range.to]
+	segment_offset := range.from - b.line_from
+
+	clear(&w.tokens)
+	if b.line < uint(len(b.options.tokens)) {
+		for token in b.options.tokens[b.line] {
+			from := max(token.from, segment_offset)
+			to := min(token.to, segment_offset + uint(len(text_seg)))
+			if from < to {
+				if !push(&w.tokens, token) {
+					return stack, .Out_Of_Memory
+				}
+				w.tokens[len(w.tokens) - 1].from = from - segment_offset
+				w.tokens[len(w.tokens) - 1].to = to - segment_offset
+			}
+		}
+	}
+	clear(&w.candidates)
+	if !sweep_collect(&w.spans_sweep, range.from, range.to, &w.candidates) {
+		return stack, .Out_Of_Memory
+	}
+	clear(&w.seg_spans)
+	for ordinal in w.candidates {
+		if !push(&w.seg_spans, b.data.spans[ordinal]) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	clear(&w.candidates)
+	if !sweep_collect(&w.marks_sweep, range.from, range.to, &w.candidates) {
+		return stack, .Out_Of_Memory
+	}
+	clear(&w.seg_marks)
+	for ordinal in w.candidates {
+		if !push(&w.seg_marks, b.options.marks[ordinal]) {
+			return stack, .Out_Of_Memory
+		}
+	}
+
+	expanded, expand_err := expand_tabs(text_seg, a)
+	if expand_err != .None {
+		return stack, expand_err
+	}
+	defer expanded_destroy(&expanded, a)
+	styles := Styles{b.base_style, b.options.palette, b.line_style, w.tokens[:], w.seg_marks[:], w.seg_spans[:]}
+	runs, runs_err := colored_runs(expanded, range.from, styles, a)
+	if runs_err != .None {
+		return stack, runs_err
+	}
+	defer free_slice(runs, a)
+	sizes, sizes_err := size_ranges_for_segment(b.text, range, expanded, w.seg_spans[:], b.size, a)
+	if sizes_err != .None {
+		return stack, sizes_err
+	}
+	defer free_slice(sizes, a)
+	fragments: []Size_Range
+	defer free_slice(fragments, a)
+	if len(sizes) > 0 {
+		fragment_err: Error
+		fragments, fragment_err = size_fragments(expanded.text, sizes, b.size, a)
+		if fragment_err != .None {
+			return stack, fragment_err
+		}
+	}
+	sized := len(fragments) > 0
+	total := uint(len(expanded.text))
+
+	if err := native_segment_begin(&w.seg, &w.fonts, expanded.text, runs, fragments); err != .None {
+		return stack, err
+	}
+	clear(&w.stops)
+	if err := native_logical_stops(&w.seg, &w.fonts, &w.stops); err != .None {
+		return stack, err
+	}
+
+	clear(&w.whitespace)
+	scan := 0
+	for scan < len(expanded.text) {
+		ch, size := utf8.decode_rune_in_string(expanded.text[scan:])
+		if t.is_white_space(ch) && !push(&w.whitespace, uint(scan)) {
+			return stack, .Out_Of_Memory
+		}
+		scan += size
+	}
+	clear(&w.fragment_edges)
+	for fragment in fragments {
+		if !push(&w.fragment_edges, fragment.bytes.from) || !push(&w.fragment_edges, fragment.bytes.to) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	clear(&w.boundaries)
+	for token in w.tokens {
+		if !push(&w.boundaries, range.from + token.from) || !push(&w.boundaries, range.from + token.to) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	slice.sort(w.boundaries[:])
+	slice.sort(w.marker_edges[:])
+
+	// Breaks.
+	clear(&w.breaks)
+	is_justify := b.align == .Justify
+	fit_rows: []Total_Fit_Row
+	defer free_slice(fit_rows, a)
+	if !b.wrap {
+		if !push(&w.breaks, 0) || !push(&w.breaks, total) {
+			return stack, .Out_Of_Memory
+		}
+	} else if sized {
+		planned, planned_err := wrap_breaks(w.stops[:], w.whitespace[:], b.width, a)
+		if planned_err != .None {
+			return stack, planned_err
+		}
+		for offset in planned {
+			if !push(&w.breaks, offset) {
+				free_slice(planned, a)
+				return stack, .Out_Of_Memory
+			}
+		}
+		free_slice(planned, a)
+	} else if err := native_suggest_breaks(&w.seg, b.width, &w.breaks); err != .None {
+		return stack, err
+	}
+	if is_justify && b.wrap {
+		rows, eligible, fit_err := plan_total_fit_rows(expanded.text, w.stops[:], b.width, a)
+		if fit_err != .None {
+			return stack, fit_err
+		}
+		if eligible {
+			fit_rows = rows
+			clear(&w.breaks)
+			if !push(&w.breaks, 0) {
+				return stack, .Out_Of_Memory
+			}
+			for fit in fit_rows {
+				if !push(&w.breaks, fit.bytes.to) {
+					return stack, .Out_Of_Memory
+				}
+			}
+		}
+	}
+	if len(w.breaks) == 0 && !push(&w.breaks, 0) {
+		return stack, .Out_Of_Memory
+	}
+	if len(w.breaks) == 1 {
+		if !push(&w.breaks, total) {
+			return stack, .Out_Of_Memory
+		}
+	}
+
+	// Pass one: heights and the natural width of the segment.
+	clear(&w.row_plans)
+	seg_height: f32
+	widest: f32
+	row_count := len(w.breaks) - 1
+	for index in 0 ..< row_count {
+		from, to := w.breaks[index], w.breaks[index + 1]
+		height := b.line_height
+		if sized {
+			height = fragment_row_height(fragments, from, to, b.size, b.line_height)
+		}
+		visible_end := to - uint(trailing_space(expanded.text[from:to]))
+		shown := nonneg32(x_for_stops(w.stops[:], visible_end) - x_for_stops(w.stops[:], from))
+		plan := Row_Plan{from, to, height, shown, 0, false}
+		if index < len(fit_rows) {
+			plan.spacing = fit_rows[index].word_spacing
+			plan.has_spacing = true
+		}
+		if !push(&w.row_plans, plan) {
+			return stack, .Out_Of_Memory
+		}
+		seg_height += height
+		if shown > widest {
+			widest = shown
+		}
+	}
+	natural := min(widest, b.width)
+	offset := alignment_offset(b.align, b.width, natural)
+	seg_y := stack_y(stack)
+	if background, has := b.line_style.background.?; has {
+		if !push(&stage.backgrounds, Background{Rect{f32(b.viewport.x) + offset, seg_y, b.width, seg_height}, background}) {
+			return stack, .Out_Of_Memory
+		}
+	}
+
+	// Highlights bucketed per row so no row rescans the segment's spans.
+	clear(&w.bg_items)
+	for span, local in w.seg_spans {
+		if span.highlight.present && !add_highlight(w, expanded, range.from, R{span.from, span.to}, uint(local), span.highlight.value) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	for mark, local in w.seg_marks {
+		if background, has := mark.style.background.?; has && !add_highlight(w, expanded, range.from, R{mark.from, mark.to}, uint(1 << 32) + uint(local), background) {
+			return stack, .Out_Of_Memory
+		}
+	}
+	slice.sort_by(w.bg_items[:], bg_less)
+
+	// Run ends for style lookup.
+	clear(&w.run_ends)
+	cumulative: uint
+	for run in runs {
+		cumulative += run.len
+		if !push(&w.run_ends, cumulative) {
+			return stack, .Out_Of_Memory
+		}
+	}
+
+	// Pass two: geometry, pieces, positions and backgrounds.
+	height_so_far: f32
+	bg_cursor := 0
+	for index in 0 ..< row_count {
+		plan := w.row_plans[index]
+		row_y := seg_y + height_so_far
+		err := layout_row(b, range, expanded, runs, fragments, plan, index, row_count, row_y, offset, sized, is_justify, &bg_cursor)
+		if err != .None {
+			return stack, err
+		}
+		height_so_far += plan.height
+	}
+	b.row_index += u32(row_count)
+	return push_text(stack, seg_height), .None
+}
+
+// add_highlight records one (row, order) item per row the range intersects.
+@(private)
+add_highlight :: proc(w: ^Workspace, expanded: Expanded_Tabs, line_start: uint, bytes: R, order: uint, color: Color) -> bool {
+	whole, hit := display_range_for_row(expanded, line_start, bytes, R{0, uint(len(expanded.text))})
+	if !hit {
+		return true
+	}
+	lo, hi := 0, len(w.row_plans)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if w.row_plans[mid].to <= whole.from {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	for index := lo; index < len(w.row_plans) && w.row_plans[index].from < whole.to; index += 1 {
+		if !push(&w.bg_items, Bg_Item{uint(index), order, bytes, color}) {
+			return false
+		}
+	}
+	return true
+}
+
+@(private)
+position_less :: proc(lhs, rhs: Position) -> bool {
+	if lhs.x != rhs.x {
+		return lhs.x < rhs.x
+	}
+	if lhs.offset != rhs.offset {
+		return lhs.offset < rhs.offset
+	}
+	return !lhs.secondary && rhs.secondary
+}
+
+@(private)
+layout_row :: proc(
+	b: ^Builder,
+	range: R,
+	expanded: Expanded_Tabs,
+	runs: []Text_Run,
+	fragments: []Size_Range,
+	plan: Row_Plan,
+	index, row_count: int,
+	row_y, offset: f32,
+	sized, is_justify: bool,
+	bg_cursor: ^int,
+) -> Error {
+	w := b.w
+	a := b.a
+	stage := b.stage
+	text_seg := b.text[range.from:range.to]
+	from, to := plan.from, plan.to
+	last_row := index + 1 == row_count
+
+	if err := native_row(&w.seg, &w.fonts, from, to); err != .None {
+		return err
+	}
+	native := &w.seg.row
+	clear(&w.row_stops)
+	for stop in native.stops {
+		if !push(&w.row_stops, Stop{stop.offset, stop.primary}) {
+			return .Out_Of_Memory
+		}
+	}
+	if len(w.row_stops) == 0 || w.row_stops[0].offset > from {
+		if _, err := inject_at(&w.row_stops, 0, Stop{from, 0}); err != nil {
+			return .Out_Of_Memory
+		}
+	}
+	if w.row_stops[len(w.row_stops) - 1].offset < to {
+		if !push(&w.row_stops, Stop{to, native.width}) {
+			return .Out_Of_Memory
+		}
+	}
+
+	// Gaps: the last whitespace start between two words of the row.
+	clear(&w.gaps)
+	row_text := expanded.text[from:to]
+	in_word := false
+	gap := -1
+	scan := 0
+	for scan < len(row_text) {
+		ch, size := utf8.decode_rune_in_string(row_text[scan:])
+		if t.is_white_space(ch) {
+			if in_word {
+				gap = scan
+			}
+		} else {
+			if gap >= 0 {
+				if !push(&w.gaps, from + uint(gap)) {
+					return .Out_Of_Memory
+				}
+				gap = -1
+			}
+			in_word = true
+		}
+		scan += size
+	}
+	visible_end := to - uint(trailing_space(row_text))
+	row_width := trimmed_row_width(native, w.row_stops[:], visible_end)
+	row_offset := offset
+	if sized {
+		row_offset = alignment_offset(b.align, b.width, row_width)
+	}
+	origin_x := f32(b.viewport.x) + row_offset
+
+	enabled := is_justify && !last_row && !native.has_rtl
+	xmap: Row_X_Map
+	xmap_err: Error
+	if plan.has_spacing && !native.has_rtl {
+		xmap, xmap_err = justify_row_with_spacing(w.row_stops[:], w.gaps[:], plan.spacing, a)
+	} else {
+		xmap, xmap_err = justify_row(w.row_stops[:], w.gaps[:], row_width, b.width, enabled, a)
+	}
+	if xmap_err != .None {
+		return xmap_err
+	}
+	defer row_map_destroy(&xmap, a)
+
+	caret := r.Opt(uint){}
+	if b.collapsed && b.owner.kind == .Text {
+		caret = r.Opt(uint){true, b.head}
+	}
+	input := Row_Input {
+		source         = text_seg,
+		expanded       = expanded,
+		display_range  = R{from, to},
+		gaps           = w.gaps[:],
+		fragment_edges = w.fragment_edges[:],
+		line_start     = range.from,
+		origin_x       = origin_x,
+		row_y          = row_y,
+		row_height     = plan.height,
+		row_width      = b.width,
+		last_row       = last_row,
+		selection      = b.selection,
+		caret          = caret,
+		composition    = b.data.marked,
+		boundaries     = w.boundaries[:],
+		marker_edges   = w.marker_edges[:],
+	}
+	offsets := new_offsets(stage)
+	clear(&w.piece_xs)
+	clear(&w.starts)
+	clear(&w.ranges)
+	sink := Geometry_Out{&w.piece_xs, &stage.runs, &stage.ime_stops, &stage.ime_glyphs, &w.starts, &w.ranges, native}
+	scalars, emitted := geometry_emit(input, xmap.stops, sink)
+	if !emitted {
+		return .Out_Of_Memory
+	}
+	offsets.runs[1] = len(stage.runs)
+	offsets.ime_stops[1] = len(stage.ime_stops)
+	offsets.ime_glyphs[1] = len(stage.ime_glyphs)
+
+	// Backgrounds of this row in painter order: spans, marks, selection.
+	for bg_cursor^ < len(w.bg_items) && w.bg_items[bg_cursor^].row < uint(index) {
+		bg_cursor^ += 1
+	}
+	for item_index := bg_cursor^; item_index < len(w.bg_items) && w.bg_items[item_index].row == uint(index); item_index += 1 {
+		item := w.bg_items[item_index]
+		if shown, hit := display_range_for_row(expanded, range.from, item.bytes, R{from, to}); hit {
+			// One rectangle on an LTR row, one per CTRun on a row with RTL
+			// runs: highlights stay disjoint and positive across bidi runs.
+			clear(&w.extent_rects)
+			if !range_rects(&w.extent_rects, native, xmap.stops, shown, origin_x, row_y, plan.height) {
+				return .Out_Of_Memory
+			}
+			for rect in w.extent_rects {
+				if !push(&stage.backgrounds, Background{rect, item.color}) {
+					return .Out_Of_Memory
+				}
+			}
+		}
+	}
+
+	baseline := row_y + (plan.height - native.ascent - native.descent) / 2 + native.ascent
+	if err := emit_pieces(b, range, expanded, runs, xmap.stops, origin_x, baseline, from, to, last_row, &offsets); err != .None {
+		return err
+	}
+	if err := emit_rects(b, range, expanded, xmap.stops, origin_x, row_y, plan.height, from, to, &offsets); err != .None {
+		return err
+	}
+	// The selection background above the highlights reuses the very rectangles
+	// of row.selection, so the two can never diverge.
+	for rect in stage.rects[offsets.selection[0]:offsets.selection[1]] {
+		if !push(&stage.backgrounds, Background{rect, b.selection_color}) {
+			return .Out_Of_Memory
+		}
+	}
+
+	row := Row {
+		visual = Visual_Row {
+			b.line,
+			b.row_index + u32(index),
+			R{range.from + source(expanded, from), range.from + source(expanded, to)},
+			scalars.rect,
+			nil,
+		},
+		segment = range,
+		display = R{from, to},
+		y = row_y,
+		height = plan.height,
+		baseline = baseline,
+		origin_x = origin_x,
+	}
+	if scalars.caret_x.present {
+		x := scalars.caret_x.value
+		caret_w, caret_h, caret_dy := f32(2), plan.height, f32(0)
+		switch b.options.cursor {
+		case .Bar:
+		case .Block:
+			caret_w = b.size * 0.6
+		case .Underline:
+			caret_w, caret_h, caret_dy = b.size * 0.6, 2, plan.height - 2
+		}
+		row.caret = r.Opt(Rect){true, Rect{origin_x + x, row_y + caret_dy, caret_w, caret_h}}
+	}
+	if !push(&stage.rows, row) || !push(&stage.offsets, offsets) {
+		return .Out_Of_Memory
+	}
+	return .None
+}
+
+// emit_pieces groups the native glyphs into pieces split by CTRun (face and
+// direction), style run and piece start, and records every legal position of
+// the row (primary and distinct secondary) ordered by visual x.
+@(private)
+emit_pieces :: proc(
+	b: ^Builder,
+	range: R,
+	expanded: Expanded_Tabs,
+	runs: []Text_Run,
+	xmap: []Stop,
+	origin_x, baseline: f32,
+	from, to: uint,
+	last_row: bool,
+	offsets: ^Row_Offsets,
+) -> Error {
+	w := b.w
+	stage := b.stage
+	native := &w.seg.row
+	glyphs := native.glyphs[:]
+	count := len(glyphs)
+	index := 0
+	for index < count {
+		lead := glyphs[index]
+		style_index := count_le(w.run_ends[:], lead.from)
+		cell := count_le(w.starts[:], lead.from)
+		end := index + 1
+		low, high := lead.from, lead.to
+		for end < count && glyphs[end].run == lead.run {
+			if count_le(w.run_ends[:], glyphs[end].from) != style_index || count_le(w.starts[:], glyphs[end].from) != cell {
+				break
+			}
+			low, high = min(low, glyphs[end].from), max(high, glyphs[end].to)
+			end += 1
+		}
+		shift := f32(0)
+		if !lead.rtl {
+			shift = x_for_stops(xmap, low) - natural_x(w.row_stops[:], low)
+		}
+		first_glyph := len(stage.glyphs)
+		for item in glyphs[index:end] {
+			covering := R{range.from + source(expanded, item.from), range.from + source_cover_end(expanded, item.to - 1)}
+			glyph := Glyph {
+				id      = item.id,
+				face    = uint(item.face),
+				bytes   = covering,
+				display = R{item.from, item.to},
+				origin  = Point{origin_x + item.x + shift, baseline - item.y},
+				advance = Point{item.adv_x, item.adv_y},
+			}
+			if !push(&stage.glyphs, glyph) {
+				return .Out_Of_Memory
+			}
+		}
+		style := Style{}
+		if len(runs) > 0 {
+			style = runs[min(style_index, len(runs) - 1)].style
+		}
+		piece := Piece {
+			display = R{low, high},
+			origin  = Point{origin_x + lead.x + shift, baseline - lead.y},
+			style   = style,
+			rtl     = lead.rtl,
+		}
+		if !push(&stage.pieces, piece) || !push(&stage.piece_glyphs, [2]int{first_glyph, len(stage.glyphs)}) {
+			return .Out_Of_Memory
+		}
+		index = end
+	}
+	offsets.pieces[1] = len(stage.pieces)
+
+	for stop in native.stops {
+		if stop.offset > to || (stop.offset == to && !last_row) {
+			continue
+		}
+		src := source(expanded, stop.offset)
+		if display(expanded, src) != stop.offset {
+			continue
+		}
+		// Marker edges stay hit positions of the text row (only the IME stops
+		// drop them), so a lone scalar between two markers remains clickable.
+		absolute := range.from + src
+		primary_x := x_for_stops(xmap, stop.offset)
+		units := units_at(stage, absolute)
+		if !push(&stage.positions, Position{absolute, units, origin_x + primary_x, false}) {
+			return .Out_Of_Memory
+		}
+		if stop.has_secondary {
+			secondary_x := origin_x + stop.secondary + (primary_x - stop.primary)
+			if !push(&stage.positions, Position{absolute, units, secondary_x, true}) {
+				return .Out_Of_Memory
+			}
+		}
+	}
+	offsets.positions[1] = len(stage.positions)
+	slice.sort_by(stage.positions[offsets.positions[0]:offsets.positions[1]], position_less)
+	return .None
+}
+
+// natural_x is the unjustified x of a display offset on the row.
+@(private)
+natural_x :: proc(stops: []Stop, offset: uint) -> f32 {
+	return x_for_stops(stops, offset)
+}
+
+// emit_rects records the selection and marked rectangles. All-LTR rows use the
+// shared justification map (one rectangle); rows with RTL runs use one
+// rectangle per CTRun from its glyph extents, never sorting bytes by x.
+@(private)
+emit_rects :: proc(
+	b: ^Builder,
+	range: R,
+	expanded: Expanded_Tabs,
+	xmap: []Stop,
+	origin_x, row_y, height: f32,
+	from, to: uint,
+	offsets: ^Row_Offsets,
+) -> Error {
+	stage := b.stage
+	native := &b.w.seg.row
+	offsets.selection[0] = len(stage.rects)
+	if b.selection.from < b.selection.to {
+		if shown, hit := display_range_for_row(expanded, range.from, b.selection, R{from, to}); hit {
+			if !range_rects(&stage.rects, native, xmap, shown, origin_x, row_y, height) {
+				return .Out_Of_Memory
+			}
+		}
+	}
+	offsets.selection[1] = len(stage.rects)
+	offsets.marked[0] = len(stage.rects)
+	if b.data.marked.present && b.data.marked.value.from < b.data.marked.value.to {
+		if shown, hit := display_range_for_row(expanded, range.from, b.data.marked.value, R{from, to}); hit {
+			if !range_rects(&stage.rects, native, xmap, shown, origin_x, row_y, height) {
+				return .Out_Of_Memory
+			}
+		}
+	}
+	offsets.marked[1] = len(stage.rects)
+	return .None
+}
+
+// range_rects appends the rectangles of display range `shown`. An LTR row has
+// one rectangle from the shared justification map; a row with RTL runs has one
+// per CTRun from that run's own glyph extent, never sorting logical bytes by x
+// and never subtracting carets across a bidi boundary.
+@(private)
+range_rects :: proc(rects: ^[dynamic]Rect, native: ^Native_Row, xmap: []Stop, shown: R, origin_x, row_y, height: f32) -> bool {
+	if !native.has_rtl {
+		left, right := x_for_stops(xmap, shown.from), x_for_stops(xmap, shown.to)
+		return push(rects, Rect{origin_x + left, row_y, right - left, height})
+	}
+	return push_run_rects(rects, native, shown, origin_x, row_y, height)
+}
+
+// trimmed_row_width is the width of the row without trailing whitespace. For an
+// LTR row it is the primary offset of the visible end; with RTL runs that
+// offset is not the logical advance (it is 0 at the logical end of an RTL run),
+// so the advances of the clusters before the visible end are summed instead.
+@(private)
+trimmed_row_width :: proc(native: ^Native_Row, row_stops: []Stop, visible_end: uint) -> f32 {
+	if !native.has_rtl {
+		return x_for_stops(row_stops, visible_end)
+	}
+	sum: f32
+	for glyph in native.glyphs {
+		if glyph.from < visible_end {
+			sum += glyph.adv_x
+		}
+	}
+	return sum
+}
+
+// finalize slices the slabs, publishes ime rows and clipped visible rows, and
+// assigns the faces and the view.
+@(private)
+finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
+	a := b.a
+	if err := native_faces(&b.w.fonts, &stage.faces, a); err != .None {
+		return err
+	}
+	for index in 0 ..< len(stage.pieces) {
+		span := stage.piece_glyphs[index]
+		stage.pieces[index].glyphs = stage.glyphs[span[0]:span[1]]
+	}
+	for index in 0 ..< len(stage.rows) {
+		off := stage.offsets[index]
+		row := &stage.rows[index]
+		row.visual.runs = stage.runs[off.runs[0]:off.runs[1]]
+		row.ime = Ime_Row{row.visual.rect, stage.ime_stops[off.ime_stops[0]:off.ime_stops[1]], stage.ime_glyphs[off.ime_glyphs[0]:off.ime_glyphs[1]]}
+		row.pieces = stage.pieces[off.pieces[0]:off.pieces[1]]
+		row.positions = stage.positions[off.positions[0]:off.positions[1]]
+		row.selection = stage.rects[off.selection[0]:off.selection[1]]
+		row.marked = stage.rects[off.marked[0]:off.marked[1]]
+		if !push(&stage.ime_rows, row.ime) {
+			return .Out_Of_Memory
+		}
+	}
+	for index in 0 ..< len(stage.rows) {
+		row := stage.rows[index]
+		clipped := intersect(row.visual.rect, inputs.viewport)
+		if is_empty(clipped) {
+			continue
+		}
+		start := len(stage.vis_runs)
+		for run in row.visual.runs {
+			visible := intersect(run.rect, inputs.viewport)
+			if !is_empty(visible) && !push(&stage.vis_runs, Geom_Run{run.bytes, visible, run.composing}) {
+				return .Out_Of_Memory
+			}
+		}
+		visual := row.visual
+		visual.rect = clipped
+		if !push(&stage.visible, visual) || !push(&stage.vis_offsets, [2]int{start, len(stage.vis_runs)}) {
+			return .Out_Of_Memory
+		}
+	}
+	for index in 0 ..< len(stage.visible) {
+		span := stage.vis_offsets[index]
+		stage.visible[index].runs = stage.vis_runs[span[0]:span[1]]
+	}
+	stage.view = View {
+		text        = stage.text,
+		inputs      = inputs,
+		faces       = stage.faces[:],
+		rows        = stage.rows[:],
+		heights     = stage.heights[:],
+		visible     = stage.visible[:],
+		media       = stage.media[:],
+		raw_media   = stage.raw_media[:],
+		backgrounds = stage.backgrounds[:],
+	}
+	return .None
+}

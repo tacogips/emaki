@@ -1,0 +1,7 @@
+{
+  "variables": {
+    "GITHUB_REPOSITORY": "tacogips/emaki",
+    "HOMEBREW_TAP": "tacogips/tap",
+    "PROJECT_NAME": "emaki"
+  }
+}

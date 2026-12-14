@@ -1,0 +1,217 @@
+# Rust parity inventory
+
+Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source files. Check a row only after mapping the behavior to Odin and recording the corresponding test and review evidence. Document retired fixtures separately.
+
+## crates/emaki-core
+
+- [x] `crates/emaki-core/src/canvas.rs` → [Odin](odin/drawing/) · [tests](tests/drawing_oracle/) · [review](odin/drawing/review.md)
+- [x] `crates/emaki-core/src/charts/arc.rs` → [Odin](odin/charts/) · [tests](tests/charts_oracle/) · [review](odin/charts/review.md)
+- [x] `crates/emaki-core/src/charts/mod.rs` → [Odin](odin/charts/) · [tests](tests/charts_oracle/) · [review](odin/charts/review.md)
+- [x] `crates/emaki-core/src/charts/scale.rs` → [Odin](odin/charts/) · [tests](tests/charts_oracle/) · [review](odin/charts/review.md)
+- [x] `crates/emaki-core/src/charts/tooltip.rs` → [Odin](odin/charts/) · [tests](tests/charts_oracle/) · [review](odin/charts/review.md)
+- [x] `crates/emaki-core/src/decor.rs` → [Odin](odin/decor/) · [tests](odin/decor/independent_test.odin) · [review](odin/decor/review.md)
+- [x] `crates/emaki-core/src/diff.rs` → [Odin](odin/diff/) · [tests](tests/diff_oracle/) · [review](odin/diff/review.md)
+- [x] `crates/emaki-core/src/doc.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md)
+- [ ] `crates/emaki-core/src/editor.rs`
+- [ ] `crates/emaki-core/src/format.rs`
+- [x] `crates/emaki-core/src/heightmap.rs` → [Odin](odin/heightmap/) · [tests](odin/heightmap/tests.md) · [review](odin/heightmap/review.md)
+- [x] `crates/emaki-core/src/highlight.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
+- [x] `crates/emaki-core/src/highlight/json.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
+- [x] `crates/emaki-core/src/highlight/markdown.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
+- [x] `crates/emaki-core/src/highlight/rust.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
+- [x] `crates/emaki-core/src/highlight/typescript.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
+- [x] `crates/emaki-core/src/history.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md)
+- [x] `crates/emaki-core/src/hop.rs` → [Odin](odin/hop/) · [tests](tests/hop_oracle/) · [review](odin/hop/review-r2.md)
+- [x] `crates/emaki-core/src/justify.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
+- [x] `crates/emaki-core/src/justify/pretty.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
+- [x] `crates/emaki-core/src/justify/solve.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
+- [x] `crates/emaki-core/src/justify/tests.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
+- [x] `crates/emaki-core/src/lasso.rs` → [Odin](odin/lasso/) · [tests](tests/lasso_oracle/) · [review](odin/lasso/review-r2.md)
+- [ ] `crates/emaki-core/src/lib.rs`
+- [ ] `crates/emaki-core/src/machine.rs`
+- [x] `crates/emaki-core/src/palette.rs` → [Odin](odin/decor/) · [tests](odin/decor/independent_test.odin) · [review](odin/decor/review.md)
+- [ ] `crates/emaki-core/src/protocol.rs`
+- [ ] `crates/emaki-core/src/protocol/tests.rs`
+- [ ] `crates/emaki-core/src/protocol/wire.rs`
+- [x] `crates/emaki-core/src/rich.rs` → [Odin](odin/rich/) · [tests](tests/rich_oracle/) · [review](odin/rich/review.md)
+- [x] `crates/emaki-core/src/rich/json.rs` → [Odin](odin/rich_codec/) · [tests](tests/codec_oracle/) · [review](odin/rich_codec/review.md)
+- [x] `crates/emaki-core/src/rich/persist.rs` → [Odin](odin/rich_codec/) · [tests](tests/codec_oracle/) · [review](odin/rich_codec/review.md)
+- [x] `crates/emaki-core/src/rich/persist_canvas.rs` → [Odin](odin/rich_codec/) · [tests](tests/codec_oracle/) · [review](odin/rich_codec/review.md)
+- [x] `crates/emaki-core/src/rich/playback.rs` → [Odin](odin/rich/) · [tests](tests/rich_oracle/) · [review](odin/rich/review.md)
+- [x] `crates/emaki-core/src/stream.rs` → [Odin](odin/stream/) · [tests](tests/stream_oracle/) · [review](odin/stream/review.md)
+- [ ] `crates/emaki-core/src/strip.rs`
+- [ ] `crates/emaki-core/src/strip/command_tests.rs`
+- [ ] `crates/emaki-core/src/strip/geometry.rs`
+- [ ] `crates/emaki-core/src/term.rs`
+- [x] `crates/emaki-core/src/typography.rs` → [Odin](odin/typography/) · [tests](tests/typography_oracle/) · [review](odin/typography/review.md)
+- [x] `crates/emaki-core/src/vim.rs` → [Odin](odin/vim/) · [tests](tests/vim_oracle/) · [review](odin/vim/review.md)
+- [x] `crates/emaki-core/src/vim/motions.rs` → [Odin](odin/vim/) · [tests](tests/vim_oracle/) · [review](odin/vim/review.md)
+- [ ] `crates/emaki-core/tests/lean_oracle.rs`
+- [ ] `crates/emaki-core/tests/lean_oracle/history_heightmap.rs`
+- [ ] `crates/emaki-core/tests/lean_oracle/hop_decor.rs`
+- [ ] `crates/emaki-core/tests/lean_oracle/stream_lasso.rs`
+- [ ] `crates/emaki-core/tests/lean_oracle/strip.rs`
+
+## crates/emaki-diagram-core
+
+- [ ] `crates/emaki-diagram-core/src/camera.rs`
+- [ ] `crates/emaki-diagram-core/src/command.rs`
+- [ ] `crates/emaki-diagram-core/src/eval.rs`
+- [ ] `crates/emaki-diagram-core/src/formula.rs`
+- [ ] `crates/emaki-diagram-core/src/hit_test.rs`
+- [ ] `crates/emaki-diagram-core/src/jsonl.rs`
+- [ ] `crates/emaki-diagram-core/src/lib.rs`
+- [ ] `crates/emaki-diagram-core/src/model.rs`
+- [ ] `crates/emaki-diagram-core/src/port.rs`
+- [ ] `crates/emaki-diagram-core/src/reducer.rs`
+- [ ] `crates/emaki-diagram-core/src/routing.rs`
+- [ ] `crates/emaki-diagram-core/src/shape.rs`
+- [ ] `crates/emaki-diagram-core/src/spatial.rs`
+- [ ] `crates/emaki-diagram-core/src/svg.rs`
+- [ ] `crates/emaki-diagram-core/tests/command_api.rs`
+- [ ] `crates/emaki-diagram-core/tests/lean_oracle.rs`
+- [ ] `crates/emaki-diagram-core/tests/lean_oracle_math.rs`
+
+## crates/emaki-gpui
+
+- [ ] `crates/emaki-gpui/src/app.rs`
+- [ ] `crates/emaki-gpui/src/color.rs`
+- [ ] `crates/emaki-gpui/src/fonts.rs`
+- [ ] `crates/emaki-gpui/src/kit/bento.rs`
+- [ ] `crates/emaki-gpui/src/kit/bento_grid.rs`
+- [ ] `crates/emaki-gpui/src/kit/bento_icons.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine/tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement/tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/input.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/overview.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/spring.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/stack.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/tiers.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/view.rs`
+- [ ] `crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/donut_gauge.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/math.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/mod.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/palette.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/quota_bar.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/stacked_bar.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/stacked_bar_pan.rs`
+- [ ] `crates/emaki-gpui/src/kit/charts/stacked_bar_tooltip.rs`
+- [ ] `crates/emaki-gpui/src/kit/code_editor.rs`
+- [ ] `crates/emaki-gpui/src/kit/code_editor/dispatch.rs`
+- [ ] `crates/emaki-gpui/src/kit/code_editor/vim_tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/custom_element.rs`
+- [ ] `crates/emaki-gpui/src/kit/diagram_canvas/input.rs`
+- [ ] `crates/emaki-gpui/src/kit/diagram_canvas/mod.rs`
+- [ ] `crates/emaki-gpui/src/kit/diagram_canvas/render.rs`
+- [ ] `crates/emaki-gpui/src/kit/diagram_canvas/watcher.rs`
+- [ ] `crates/emaki-gpui/src/kit/document_view.rs`
+- [ ] `crates/emaki-gpui/src/kit/document_view/blocks.rs`
+- [ ] `crates/emaki-gpui/src/kit/document_view/interaction.rs`
+- [ ] `crates/emaki-gpui/src/kit/document_view/model.rs`
+- [ ] `crates/emaki-gpui/src/kit/document_view/snapshot.rs`
+- [ ] `crates/emaki-gpui/src/kit/document_view/styles.rs`
+- [x] `crates/emaki-gpui/src/kit/draw_canvas.rs` → [controller](odin/drawing_input/) · [Metal](odin/drawing_view/) · [window](odin/drawing_window/) · [tests](odin/drawing_window/tests.md) · [review](odin/drawing_window/review.md)
+- [ ] `crates/emaki-gpui/src/kit/icon_button.rs`
+- [ ] `crates/emaki-gpui/src/kit/input.rs`
+- [ ] `crates/emaki-gpui/src/kit/lasso_overlay.rs`
+- [ ] `crates/emaki-gpui/src/kit/lasso_surface.rs`
+- [ ] `crates/emaki-gpui/src/kit/layout.rs`
+- [ ] `crates/emaki-gpui/src/kit/list_nav.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/driver.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/ffmpeg_extra_tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/mod.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/view.rs`
+- [ ] `crates/emaki-gpui/src/kit/mod.rs`
+- [ ] `crates/emaki-gpui/src/kit/pdf_embed.rs`
+- [ ] `crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs`
+- [ ] `crates/emaki-gpui/src/kit/pdf_embed/markdown.rs`
+- [ ] `crates/emaki-gpui/src/kit/pdf_embed/renderer.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/blocks.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/caret_rules.rs`
+- [x] `crates/emaki-gpui/src/kit/rich_editor/commands.rs` → [Odin](odin/rich_commands/) · [tests](tests/rich_commands_oracle/) · [review](odin/rich_commands/review.md)
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/font_rules.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/history_tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/layout_rules.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/rich_text_element.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/rich_text_tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/row_geometry.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/row_map.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/sized_shape.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/stack_rules.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/text_rows.rs`
+- [ ] `crates/emaki-gpui/src/kit/rich_editor/view.rs`
+- [ ] `crates/emaki-gpui/src/kit/stream_composer.rs`
+- [ ] `crates/emaki-gpui/src/kit/text_cache.rs`
+- [ ] `crates/emaki-gpui/src/kit/text_element.rs`
+- [ ] `crates/emaki-gpui/src/kit/vim_status.rs`
+- [ ] `crates/emaki-gpui/src/kit/widgets.rs`
+- [ ] `crates/emaki-gpui/src/lib.rs`
+- [ ] `crates/emaki-gpui/src/main.rs`
+- [ ] `crates/emaki-gpui/src/term_view.rs`
+- [ ] `crates/emaki-gpui/tests/flowchart_library.rs`
+
+## crates/emaki-markup
+
+- [ ] `crates/emaki-markup/src/djot.rs`
+- [ ] `crates/emaki-markup/src/lib.rs`
+- [ ] `crates/emaki-markup/src/tests.rs`
+- [ ] `crates/emaki-markup/src/typeset.rs`
+- [ ] `crates/emaki-markup/src/typeset/cache.rs`
+- [ ] `crates/emaki-markup/src/typeset/cache/tests.rs`
+
+## crates/emaki-page-core
+
+- [ ] `crates/emaki-page-core/src/coords.rs`
+- [ ] `crates/emaki-page-core/src/embed_spec.rs`
+- [ ] `crates/emaki-page-core/src/lib.rs`
+- [ ] `crates/emaki-page-core/src/model.rs`
+- [ ] `crates/emaki-page-core/src/search.rs`
+- [ ] `crates/emaki-page-core/src/selection.rs`
+- [ ] `crates/emaki-page-core/tests/lean_oracle.rs`
+
+## crates/emaki-page-images
+
+- [ ] `crates/emaki-page-images/src/deck.rs`
+- [ ] `crates/emaki-page-images/src/lib.rs`
+- [ ] `crates/emaki-page-images/src/ocr.rs`
+- [ ] `crates/emaki-page-images/tests/deck_ocr.rs`
+
+## crates/emaki-pdf-gpui
+
+- [x] `crates/emaki-pdf-gpui/src/cache.rs` → [Odin](odin/pdf_cache/) · [tests](tests/pdf_cache_oracle/) · [review](odin/pdf_cache/review-r2.md)
+- [ ] `crates/emaki-pdf-gpui/src/catalog_grid.rs`
+- [ ] `crates/emaki-pdf-gpui/src/catalog_view.rs`
+- [ ] `crates/emaki-pdf-gpui/src/embed.rs`
+- [ ] `crates/emaki-pdf-gpui/src/lib.rs`
+- [ ] `crates/emaki-pdf-gpui/src/overlay.rs`
+- [ ] `crates/emaki-pdf-gpui/src/reader_view.rs`
+- [x] `crates/emaki-pdf-gpui/src/viewport.rs` → [Odin](odin/pdf_viewport/) · [tests](tests/pdf_viewport_oracle/) · [review](odin/pdf_viewport/review.md)
+- [ ] `crates/emaki-pdf-gpui/tests/cache_residency.rs`
+- [ ] `crates/emaki-pdf-gpui/tests/spike_residency.rs`
+
+## crates/emaki-pdf-hayro
+
+- [ ] `crates/emaki-pdf-hayro/src/document.rs`
+- [ ] `crates/emaki-pdf-hayro/src/extract.rs`
+- [ ] `crates/emaki-pdf-hayro/src/lib.rs`
+- [ ] `crates/emaki-pdf-hayro/src/raster.rs`
+- [ ] `crates/emaki-pdf-hayro/src/sample.rs`
+- [ ] `crates/emaki-pdf-hayro/tests/backend.rs`
+- [ ] `crates/emaki-pdf-hayro/tests/spike.rs`
+
+## examples
+
+- [ ] `examples/tauri-editor/src-tauri/build.rs`
+- [ ] `examples/tauri-editor/src-tauri/src/lib.rs`
+- [ ] `examples/tauri-editor/src-tauri/src/main.rs`
+
+## test
+
+- [ ] `test/fixtures/languages/rust.rs`

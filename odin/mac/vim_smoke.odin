@@ -1,0 +1,493 @@
+#+build darwin
+package main
+
+// --smoke-vim: a deterministic window run of the opt-in Vim binding. It reuses the --smoke
+// machinery (in-memory fixture, no file or pasteboard IO, one 10 s deadline, one step per
+// completed frame, nonactivating window) with Vim enabled and a distinct script.
+//
+// Keys are delivered through the real wrapped `keyDown:` of the production view class with
+// synthetic NSEvents that are sent only to the view (never posted, no application
+// activation). Text that Gekko would normally obtain from the keyboard layout is injected as
+// native `insertText:` / `setMarkedText:` messages, so the run does not depend on the active
+// input source or layout. Every step checks the engine, then waits for a newly encoded
+// frame; the following step verifies that the completed frame carries the expected caret
+// shape, caret quad and scroll.
+//
+// Steps: i (Bar), native insert, Escape (Block), d (Underline at an equal revision), Escape,
+// x, u, Ctrl-r, :w (smoke refusal), :q (explicit unsupported diagnostic), G and gg (scroll),
+// Japanese marked text and commit in Insert, marked Escape deferral, idle Escape.
+
+import "base:intrinsics"
+import "core:strings"
+import NS "core:sys/darwin/Foundation"
+import "../editor"
+import "../vim"
+import ime "../../vendor/gekko/ime"
+import window "../../vendor/gekko/window"
+import msync "sync"
+
+FLAG_SHIFT :: u64(1 << 17)
+FLAG_CONTROL :: u64(1 << 18)
+
+KC_RETURN :: u16(36)
+KC_ESCAPE :: u16(53)
+KC_R :: u16(15)
+
+// Each name labels the state entered after the action of the previous case: the tick in
+// `.Native_Type`, for example, delivers Escape and then waits in `.Escape_Insert` for the
+// frame that Escape produced. Failure messages therefore name the step being checked.
+Vim_Step :: enum u8 {
+	Start,
+	Enter_Insert,
+	Native_Type,
+	Escape_Insert,
+	Operator,
+	Escape_Operator,
+	Delete_Char,
+	Undo,
+	Redo,
+	Prompt_Open_W,
+	Prompt_Save,
+	Prompt_Open_Q,
+	Prompt_Quit,
+	Goto_End,
+	Goto_Start,
+	Insert_Japanese,
+	Mark,
+	Marked_Escape,
+	Commit,
+	Idle_Escape,
+	Finish,
+}
+
+Vim_Smoke :: struct {
+	step:       Vim_Step,
+	want_shape: vim.Cursor_Shape, // shape the next completed frame must carry
+	want_caret: bool, // and a shaped caret quad
+	want_h:     f64, // exact caret height when > 0 (Underline)
+	want_w:     f64, // exact caret width when > 0 (Bar)
+	scroll_gt:  bool, // the completed frame must be scrolled down
+	scroll_0:   bool, // ... or at the top
+	rev:        u64, // revision recorded by the previous step
+	text:       string, // owned copy of the document recorded by the previous step
+	keys:       int, // keys delivered through the wrapper
+}
+
+vim_smoke_destroy :: proc(h: ^Host) {
+	if h.vsmoke.text != "" {
+		delete(h.vsmoke.text, h.allocator)
+		h.vsmoke.text = ""
+	}
+}
+
+vim_smoke_fail :: proc(h: ^Host, what: string) {
+	fail(h, "smoke-vim check failed in %v: %s", h.vsmoke.step, what)
+}
+
+// Delivers one key to the production view class through its real keyDown: implementation.
+// Sends one synthetic keyDown: to the installed view. Counts nothing: each smoke keeps its
+// own counter (vim_smoke_key, hop_smoke_key).
+smoke_key_event :: proc(h: ^Host, chars: string, code: u16, flags: u64) -> bool {
+	cs := ns_string(chars)
+	if cs == nil {
+		return false
+	}
+	defer ns_release(cs)
+	cls := intrinsics.objc_find_class("NSEvent")
+	ev := intrinsics.objc_send(
+		^NS.Object,
+		(^NS.Object)(cls),
+		"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+		NS.UInteger(10), // NSEventTypeKeyDown
+		NS.Point{0, 0},
+		NS.UInteger(flags),
+		f64(0),
+		NS.Integer(h.native.window->windowNumber()),
+		rawptr(nil),
+		cs,
+		cs,
+		bool(false),
+		code,
+	)
+	if ev == nil {
+		return false
+	}
+	intrinsics.objc_send(nil, view_obj(h), "keyDown:", ev)
+	return true
+}
+
+vim_smoke_key :: proc(h: ^Host, chars: string, code: u16, flags: u64) -> bool {
+	if !smoke_key_event(h, chars, code, flags) {
+		return false
+	}
+	h.vsmoke.keys += 1
+	return true
+}
+
+vim_smoke_text :: proc(h: ^Host, s: string) -> bool {
+	str := ns_string(s)
+	if str == nil {
+		return false
+	}
+	intrinsics.objc_send(nil, view_obj(h), "insertText:replacementRange:", str, smoke_to_ns(ime.MISSING))
+	ns_release(str)
+	return true
+}
+
+vim_snapshot_mode :: proc(h: ^Host) -> (mode: vim.Mode, prompt: bool, prompt_text: string) {
+	snap, present := editor.engine_vim_snapshot(&h.eng)
+	if !present {
+		return .Normal, false, ""
+	}
+	return snap.mode, snap.has_prompt, snap.prompt_text
+}
+
+// Expects the shape (and optionally the caret quad geometry) of the last completed frame.
+vim_check_frame :: proc(h: ^Host) -> bool {
+	v := &h.vsmoke
+	c, ok := last_completed(h)
+	if !ok || !c.ok {
+		vim_smoke_fail(h, "no completed frame for the previous action")
+		return false
+	}
+	if c.meta.shape != v.want_shape {
+		vim_smoke_fail(h, "the completed frame carries a different caret shape")
+		return false
+	}
+	if v.want_caret {
+		if !(c.meta.caret_w > 0) || !(c.meta.caret_h > 0) {
+			vim_smoke_fail(h, "the completed frame has no shaped caret quad")
+			return false
+		}
+		if v.want_h > 0 && c.meta.caret_h != v.want_h {
+			vim_smoke_fail(h, "the caret is not an underline strip")
+			return false
+		}
+		if v.want_w > 0 && c.meta.caret_w != v.want_w {
+			vim_smoke_fail(h, "the caret is not a bar")
+			return false
+		}
+	}
+	if v.scroll_gt && !(c.meta.scroll > 0) {
+		vim_smoke_fail(h, "the completed frame is not scrolled down")
+		return false
+	}
+	if v.scroll_0 && c.meta.scroll != 0 {
+		vim_smoke_fail(h, "the completed frame is not at the top")
+		return false
+	}
+	v.want_caret, v.scroll_gt, v.scroll_0 = false, false, false
+	v.want_h, v.want_w = 0, 0
+	return true
+}
+
+vim_remember :: proc(h: ^Host) {
+	v := &h.vsmoke
+	if v.text != "" {
+		delete(v.text, h.allocator)
+	}
+	v.text = strings.clone(editor.engine_text(&h.eng), h.allocator)
+	v.rev = editor.engine_revision(&h.eng)
+}
+
+vim_smoke_next :: proc(h: ^Host, step: Vim_Step) {
+	h.vsmoke.step = step
+	smoke_acted(h)
+}
+
+vim_smoke_tick :: proc(h: ^Host) {
+	v := &h.vsmoke
+	s := &h.smoke
+	if v.step != .Start && !vim_check_frame(h) {
+		return
+	}
+	if h.sync.dead || !editor.engine_vim_enabled(&h.eng) {
+		vim_smoke_fail(h, "the session died or Vim is not enabled")
+		return
+	}
+	switch v.step {
+	case .Start:
+		if !h.focus_requested || !h.have_metrics || !h.view.adapter.focused {
+			return
+		}
+		mode, _, _ := vim_snapshot_mode(h)
+		if mode != .Normal || editor.engine_cursor_shape(&h.eng) != .Block {
+			vim_smoke_fail(h, "Vim must start in Normal with a block caret")
+			return
+		}
+		vim_remember(h)
+		if !vim_smoke_key(h, "i", 34, 0) {
+			vim_smoke_fail(h, "cannot create a key event")
+			return
+		}
+		if m, _, _ := vim_snapshot_mode(h); m != .Insert || editor.engine_cursor_shape(&h.eng) != .Bar {
+			vim_smoke_fail(h, "i did not enter Insert with a bar")
+			return
+		}
+		v.want_shape, v.want_caret, v.want_w = .Bar, true, VIM_SMOKE_BAR
+		vim_smoke_next(h, .Enter_Insert)
+
+	case .Enter_Insert:
+		// Typing is injected natively; the permission gate must admit it in Insert.
+		if !vim_smoke_text(h, "Z") || !strings.has_prefix(editor.engine_text(&h.eng), "Za😀b\n") {
+			vim_smoke_fail(h, "native text was not inserted in Insert mode")
+			return
+		}
+		vim_remember(h)
+		v.want_shape = .Bar
+		vim_smoke_next(h, .Native_Type)
+
+	case .Native_Type:
+		if !vim_smoke_key(h, "\x1b", KC_ESCAPE, 0) {
+			vim_smoke_fail(h, "cannot create the Escape event")
+			return
+		}
+		m, _, _ := vim_snapshot_mode(h)
+		sel := editor.engine_selection(&h.eng)
+		if m != .Normal || editor.engine_cursor_shape(&h.eng) != .Block || sel.anchor != 0 || sel.head != 0 {
+			vim_smoke_fail(h, "Escape did not return to Normal with the caret on the last typed scalar")
+			return
+		}
+		if editor.engine_revision(&h.eng) != v.rev {
+			vim_smoke_fail(h, "Escape changed the document")
+			return
+		}
+		v.want_shape, v.want_caret = .Block, true
+		vim_smoke_next(h, .Escape_Insert)
+
+	case .Escape_Insert:
+		// d at an equal revision: only the shape changes.
+		rev := editor.engine_revision(&h.eng)
+		if !vim_smoke_key(h, "d", 2, 0) {
+			vim_smoke_fail(h, "cannot create the d event")
+			return
+		}
+		if m, _, _ := vim_snapshot_mode(h); m != .Operator_Pending || editor.engine_cursor_shape(&h.eng) != .Underline {
+			vim_smoke_fail(h, "d did not enter operator-pending with an underline")
+			return
+		}
+		if editor.engine_revision(&h.eng) != rev {
+			vim_smoke_fail(h, "d changed the revision")
+			return
+		}
+		v.want_shape, v.want_caret, v.want_h = .Underline, true, VIM_SMOKE_UNDERLINE
+		vim_smoke_next(h, .Operator)
+
+	case .Operator:
+		if !vim_smoke_key(h, "\x1b", KC_ESCAPE, 0) {
+			vim_smoke_fail(h, "cannot create the Escape event")
+			return
+		}
+		if m, _, _ := vim_snapshot_mode(h); m != .Normal {
+			vim_smoke_fail(h, "Escape did not leave operator-pending")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Escape_Operator)
+
+	case .Escape_Operator:
+		vim_remember(h)
+		if !vim_smoke_key(h, "x", 7, 0) {
+			vim_smoke_fail(h, "cannot create the x event")
+			return
+		}
+		if !strings.has_prefix(editor.engine_text(&h.eng), "a😀b\n") {
+			vim_smoke_fail(h, "x did not delete the typed scalar")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Delete_Char)
+
+	case .Delete_Char:
+		if !vim_smoke_key(h, "u", 32, 0) || !strings.has_prefix(editor.engine_text(&h.eng), "Za😀b\n") {
+			vim_smoke_fail(h, "u did not restore the deleted scalar")
+			return
+		}
+		_, present := editor.engine_composition(&h.eng)
+		if present || ime.has_marked_text(&h.sess) {
+			vim_smoke_fail(h, "undo left a composition")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Undo)
+
+	case .Undo:
+		if !vim_smoke_key(h, "r", KC_R, FLAG_CONTROL) || !strings.has_prefix(editor.engine_text(&h.eng), "a😀b\n") {
+			vim_smoke_fail(h, "Ctrl-r did not redo the deletion")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Redo)
+
+	case .Redo:
+		// :w refuses in smoke without any file or pasteboard call.
+		ok := vim_smoke_key(h, ":", 41, FLAG_SHIFT)
+		ok = vim_smoke_key(h, "w", 13, 0) && ok
+		if _, prompt, pt := vim_snapshot_mode(h); !ok || !prompt || pt != "w" {
+			vim_smoke_fail(h, "the Ex prompt did not collect w")
+			return
+		}
+		if !strings.contains(string(h.vim_seg[:h.vim_seg_len]), ":w") {
+			vim_smoke_fail(h, "the prompt is not visible in the status segment")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Prompt_Open_W)
+
+	case .Prompt_Open_W:
+		if !vim_smoke_key(h, "\r", KC_RETURN, 0) {
+			vim_smoke_fail(h, "cannot create the Return event")
+			return
+		}
+		if string(h.status[:h.status_len]) != "save disabled in smoke" || h.io_calls != 0 {
+			diag(h, "smoke-vim save status=%q calls=%d", string(h.status[:h.status_len]), h.io_calls)
+			vim_smoke_fail(h, ":w did not refuse in smoke")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Prompt_Save)
+
+	case .Prompt_Save:
+		ok := vim_smoke_key(h, ":", 41, FLAG_SHIFT)
+		ok = vim_smoke_key(h, "q", 12, 0) && ok
+		ok = vim_smoke_key(h, "\r", KC_RETURN, 0) && ok
+		if !ok || string(h.status[:h.status_len]) != "unsupported command: :q" || h.io_calls != 0 {
+			vim_smoke_fail(h, ":q did not report an explicit unsupported diagnostic")
+			return
+		}
+		if s.phase == .Done || h.win == nil {
+			vim_smoke_fail(h, ":q closed the window")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Prompt_Open_Q)
+
+	case .Prompt_Open_Q:
+		if !vim_smoke_key(h, "G", 5, FLAG_SHIFT) {
+			vim_smoke_fail(h, "cannot create the G event")
+			return
+		}
+		if editor.engine_scroll_top(&h.eng) <= 0 {
+			vim_smoke_fail(h, "G did not scroll the viewport")
+			return
+		}
+		v.want_shape, v.scroll_gt = .Block, true
+		vim_smoke_next(h, .Prompt_Quit)
+
+	case .Prompt_Quit:
+		ok := vim_smoke_key(h, "g", 5, 0)
+		ok = vim_smoke_key(h, "g", 5, 0) && ok
+		if !ok || editor.engine_scroll_top(&h.eng) != 0 || editor.engine_selection(&h.eng).head != 0 {
+			vim_smoke_fail(h, "gg did not return to the top")
+			return
+		}
+		v.want_shape, v.scroll_0 = .Block, true
+		vim_smoke_next(h, .Goto_End)
+
+	case .Goto_End:
+		if !vim_smoke_key(h, "i", 34, 0) {
+			vim_smoke_fail(h, "cannot create the i event")
+			return
+		}
+		v.want_shape = .Bar
+		vim_smoke_next(h, .Goto_Start)
+
+	case .Goto_Start:
+		// Japanese composition goes through Gekko when the controller allows text.
+		str := ns_string(SMOKE_MARKED)
+		if str == nil {
+			vim_smoke_fail(h, "cannot create the marked string")
+			return
+		}
+		intrinsics.objc_send(
+			nil,
+			view_obj(h),
+			"setMarkedText:selectedRange:replacementRange:",
+			str,
+			smoke_to_ns(ime.Range{3, 0}),
+			smoke_to_ns(ime.MISSING),
+		)
+		ns_release(str)
+		_, present := editor.engine_composition(&h.eng)
+		if !present || !ime.has_marked_text(&h.sess) || !strings.has_prefix(editor.engine_text(&h.eng), SMOKE_MARKED) {
+			vim_smoke_fail(h, "Japanese marked text was refused in Insert")
+			return
+		}
+		v.want_shape = .Bar
+		vim_smoke_next(h, .Insert_Japanese)
+
+	case .Insert_Japanese:
+		// A marked Escape is the input method's: Vim must stay in Insert.
+		vim_smoke_key(h, "\x1b", KC_ESCAPE, 0)
+		if m, _, _ := vim_snapshot_mode(h); m != .Insert {
+			vim_smoke_fail(h, "a marked Escape changed the Vim mode")
+			return
+		}
+		v.want_shape = .Bar
+		vim_smoke_next(h, .Mark)
+
+	case .Mark:
+		// Finish whatever the input method left, then commit natively.
+		intrinsics.objc_send(nil, view_obj(h), "unmarkText")
+		if ime.has_marked_text(&h.sess) {
+			vim_smoke_fail(h, "the mark survived unmarkText")
+			return
+		}
+		v.want_shape = .Bar
+		vim_smoke_next(h, .Marked_Escape)
+
+	case .Marked_Escape:
+		if !vim_smoke_text(h, SMOKE_COMMIT) {
+			vim_smoke_fail(h, "cannot commit the Japanese text")
+			return
+		}
+		if !strings.contains(editor.engine_text(&h.eng), SMOKE_COMMIT) {
+			vim_smoke_fail(h, "the commit was refused in Insert")
+			return
+		}
+		v.want_shape = .Bar
+		vim_smoke_next(h, .Commit)
+
+	case .Commit:
+		if !vim_smoke_key(h, "\x1b", KC_ESCAPE, 0) {
+			vim_smoke_fail(h, "cannot create the Escape event")
+			return
+		}
+		m, _, _ := vim_snapshot_mode(h)
+		if m != .Normal || editor.engine_cursor_shape(&h.eng) != .Block {
+			vim_smoke_fail(h, "idle Escape did not return to Normal")
+			return
+		}
+		// A stale commit must now be refused: the controller forbids text.
+		before := strings.clone(editor.engine_text(&h.eng), h.allocator)
+		defer delete(before, h.allocator)
+		vim_smoke_text(h, "STALE")
+		if editor.engine_text(&h.eng) != before || h.vim_blocked == 0 {
+			vim_smoke_fail(h, "a stale native insert changed the document")
+			return
+		}
+		v.want_shape = .Block
+		vim_smoke_next(h, .Idle_Escape)
+
+	case .Idle_Escape:
+		if h.frame_errors != 0 || h.io_calls != 0 || h.sync.dead {
+			vim_smoke_fail(h, "errors, IO or a dead session at the end")
+			return
+		}
+		snap := window.gpu_snapshot(h.win)
+		if snap.failed != 0 || !snap.settled || snap.submitted == 0 {
+			return // wait for the GPU to settle
+		}
+		v.step = .Finish
+		s.done = true
+		s.phase = .Done
+		window.request_close(h.win)
+
+	case .Finish:
+	}
+}
+
+VIM_SMOKE_BAR :: f64(2)
+VIM_SMOKE_UNDERLINE :: f64(2)
+
+_ :: msync

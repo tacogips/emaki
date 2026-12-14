@@ -1,0 +1,6 @@
+{"#meta":{"source":"odin/lasso/session.qnt immediate_run with a deliberately wrong selection code"},"vars":["op","ihas","isr","ifr","isn","iblk","iold","s"],"states":[
+{"#meta":{"index":0},"op":"init","ihas":0,"isr":0,"ifr":0,"isn":0,"iblk":0,"iold":0,"s":{"phase":0,"token":0,"n":0,"ticks":0,"srev":0,"ev":{"k":0,"tok":0,"why":0,"sel":0},"hist":[0,0,0]}},
+{"#meta":{"index":1},"op":"start","ihas":1,"isr":0,"ifr":0,"isn":0,"iblk":0,"iold":0,"s":{"phase":1,"token":1,"n":1,"ticks":0,"srev":0,"ev":{"k":0,"tok":0,"why":0,"sel":0},"hist":[0,0,0]}},
+{"#meta":{"index":2},"op":"move","ihas":1,"isr":0,"ifr":0,"isn":0,"iblk":0,"iold":0,"s":{"phase":1,"token":1,"n":2,"ticks":0,"srev":0,"ev":{"k":0,"tok":0,"why":0,"sel":0},"hist":[0,0,0]}},
+{"#meta":{"index":3},"op":"release","ihas":1,"isr":0,"ifr":1,"isn":1,"iblk":1,"iold":0,"s":{"phase":0,"token":1,"n":0,"ticks":0,"srev":0,"ev":{"k":1,"tok":1,"why":0,"sel":2},"hist":[1,0,0]}}
+]}

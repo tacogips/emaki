@@ -1,0 +1,4 @@
+Work in the emaki checkout. Read AGENTS.md. Target only odin/heightmap (create if needed). Source is git show 6937479572a8e8fa83aecd514469fa73a44d409d:crates/emaki-core/src/heightmap.rs and its Lean oracle tests. Preserve the existing staged migration. No git writes, publishing, external dependencies or edits outside target except generated output under .raven. Use dev-2026-12. Run odin test odin/heightmap -out:.raven/heightmap-test when applicable.
+Review the diff against the Rust implementation, formal contract, tests and memory ownership. Run checks independently. Write review.md with a verdict and actionable findings. Do not edit code.
+
+Run mise run test:heightmap for the direct Lean differential check. Review the current files and any prior findings, distinguishing resolved from outstanding issues. Write your verdict in odin/heightmap/review.md.

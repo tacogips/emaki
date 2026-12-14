@@ -1,0 +1,156 @@
+--- a/build.odin
++++ b/build.odin
+@@ -29,5 +29,3 @@
+-	sprites:        int,
+-	lines:          int,
+-	label_bytes:    u64,
+-	omitted_bytes:  u64, // would-be retained bytes of omitted fills/sprites
+-	unified_memory: bool,
++	sprites:     int,
++	lines:       int,
++	label_bytes: u64,
+@@ -164,5 +161,0 @@
+-charge_limit :: proc "contextless" () -> u64 {
+-	return test_hooks.max_bytes if ODIN_TEST && test_hooks.max_bytes > 0 else MAX_RETAINED_BYTES
+-}
+-
+-@(private)
+@@ -170,5 +163,4 @@
+-	limit := charge_limit()
+-	cur, ok1 := add_ok(b.p.bytes, b.omitted_bytes, limit)
+-	if !ok1 {return .Limit}
+-	if _, ok2 := add_ok(cur, bytes, limit); !ok2 {return .Limit}
+-	b.p.bytes += bytes
++	limit := test_hooks.max_bytes if ODIN_TEST && test_hooks.max_bytes > 0 else MAX_RETAINED_BYTES
++	n, ok := add_ok(b.p.bytes, bytes, limit)
++	if !ok {return .Limit}
++	b.p.bytes = n
+@@ -176,36 +167,0 @@
+-}
+-
+-@(private)
+-charge_omitted :: proc(b: ^Builder, bytes: u64) -> Error {
+-	limit := charge_limit()
+-	cur, ok1 := add_ok(b.p.bytes, b.omitted_bytes, limit)
+-	if !ok1 {return .Limit}
+-	if _, ok2 := add_ok(cur, bytes, limit); !ok2 {return .Limit}
+-	b.omitted_bytes += bytes
+-	return .None
+-}
+-
+-// True when the stored quad bounds and reconstructed effective clip have an empty
+-// half-open logical intersection with the target, matching the exact early rejection of
+-// `metal.quad_pixel_box`. Returns false on any invalid input so validation failures are
+-// never treated as clipping.
+-@(private)
+-rect_fill_disjoint :: proc(bounds, clip: metal.Rect, logical: [2]f64) -> bool {
+-	if !metal.rect_valid(bounds) || !metal.rect_valid(clip) {return false}
+-	left := max(bounds.x, clip.x, 0.0)
+-	top := max(bounds.y, clip.y, 0.0)
+-	right := min(bounds.x + bounds.width, clip.x + clip.width, logical.x)
+-	bottom := min(bounds.y + bounds.height, clip.y + clip.height, logical.y)
+-	return left >= right || top >= bottom
+-}
+-
+-@(private)
+-push_rect_fill :: proc(b: ^Builder, bounds: metal.Rect, color: [4]f32) -> Error {
+-	if !(color[3] > 0) || !(bounds.width > 0) || !(bounds.height > 0) {return .None}
+-	clip := box_rect(b.g.eff)
+-	if metal.color_valid(color) && rect_fill_disjoint(bounds, clip, b.p.target.logical) {
+-		if e := charge_omitted(b, size_of(metal.Quad)); e != .None {return e}
+-		b.p.has_omitted = true
+-		return .None
+-	}
+-	return push_quad(b, bounds, color)
+@@ -364 +320 @@
+-			if e := push_rect_fill(b, metal.Rect{p0.x, p0.y, p1.x - p0.x, p1.y - p0.y}, fill.value); e != .None {return e}
++			if e := push_quad(b, metal.Rect{p0.x, p0.y, p1.x - p0.x, p1.y - p0.y}, fill.value); e != .None {return e}
+@@ -520,58 +475,0 @@
+-// Exact mirror of `gekko/text.clip_pixel_box` using public `metal.edge_to_pixel`.
+-@(private)
+-clip_pixel_box_exact :: proc(c: metal.Rect, lw, lh: f64, w, h: int) -> (box: metal.Pixel_Box, ok: bool) {
+-	if !(c.width > 0) || !(c.height > 0) {
+-		return {}, false
+-	}
+-	left := max(c.x, 0.0)
+-	top := max(c.y, 0.0)
+-	right := min(c.x + c.width, lw)
+-	bottom := min(c.y + c.height, lh)
+-	if left >= right || top >= bottom {
+-		return {}, false
+-	}
+-	box = metal.Pixel_Box {
+-		left   = 0 if left == 0 else metal.edge_to_pixel(left, lw, w),
+-		top    = 0 if top == 0 else metal.edge_to_pixel(top, lh, h),
+-		right  = w if right == lw else metal.edge_to_pixel(right, lw, w),
+-		bottom = h if bottom == lh else metal.edge_to_pixel(bottom, lh, h),
+-	}
+-	if box.left >= box.right || box.top >= box.bottom {
+-		return {}, false
+-	}
+-	return box, true
+-}
+-
+-// True only when a valid uploaded sprite for `bm` at `baseline` with `clip` is guaranteed
+-// invisible under `text.plan_draw`. Returns false on any uncertainty so the caller falls
+-// back to the original retained path.
+-@(private)
+-bitmap_draw_invisible :: proc(bm: ^text.Bitmap, baseline: [2]f64, clip: metal.Rect, target: paths.Target, scale: [2]f64) -> bool {
+-	if bm == nil || bm.width <= 0 || bm.height <= 0 {return false}
+-	if !derived_ok(baseline.x) || !derived_ok(baseline.y) {return false}
+-	if !metal.rect_valid(clip) {return false}
+-	lw, lh := target.logical.x, target.logical.y
+-	w, h := target.pixels.x, target.pixels.y
+-	if !derived_ok(lw) || !derived_ok(lh) || !(lw > 0) || !(lh > 0) || w <= 0 || h <= 0 {return false}
+-	px := baseline.x * scale.x
+-	py := baseline.y * scale.y
+-	LIMIT :: 1.0e9
+-	if !(abs(px) < LIMIT) || !(abs(py) < LIMIT) {return false}
+-	if bm.left < -text.MAX_BITMAP_OFFSET || bm.left > text.MAX_BITMAP_OFFSET ||
+-	   bm.top < -text.MAX_BITMAP_OFFSET || bm.top > text.MAX_BITMAP_OFFSET ||
+-	   bm.width > text.MAX_BITMAP_DIM || bm.height > text.MAX_BITMAP_DIM {
+-		return false
+-	}
+-	box, ok := clip_pixel_box_exact(clip, lw, lh, w, h)
+-	if !ok {
+-		return true
+-	}
+-	ox := int(math.floor(px + 0.5)) + bm.left
+-	oy := int(math.floor(py + 0.5)) + bm.top
+-	l := max(box.left, ox, 0)
+-	t := max(box.top, oy, 0)
+-	r := min(box.right, ox + bm.width, w)
+-	bt := min(box.bottom, oy + bm.height, h)
+-	return l >= r || t >= bt
+-}
+-
+@@ -598,15 +496 @@
+-	cost := texels + size_of(text.Sprite) + size_of(text.Draw)
+-	baseline := text.baseline_y(m, top, lh)
+-	if bitmap_draw_invisible(&bm, {pen_x, baseline}, clip, b.p.target, scale) {
+-		if e := charge_omitted(b, cost); e != .None {return e}
+-		if verr := text.bitmap_validate(&bm); verr != .None {return text_error(verr)}
+-		if !b.unified_memory {
+-			pitch := ((4 * bm.width + 255) / 256) * 256
+-			if bm.height > text.MAX_BITMAP_BYTES / pitch {return .Limit}
+-		}
+-		b.sprites += 1
+-		if !phys_ok(&b.g, {pen_x, baseline}) {return .Limit}
+-		b.p.has_omitted = true
+-		return .None
+-	}
+-	if e := charge(b, cost); e != .None {return e}
++	if e := charge(b, texels + size_of(text.Sprite) + size_of(text.Draw)); e != .None {return e}
+@@ -625,0 +510 @@
++	baseline := text.baseline_y(m, top, lh)
+@@ -662 +546,0 @@
+-	b.unified_memory = bool(painters.renderer.device->hasUnifiedMemory())
+--- a/frame.odin
++++ b/frame.odin
+@@ -110 +110 @@
+-	empty := len(s.payload.ranges) == 0 && !s.payload.has_omitted
++	empty := len(s.payload.ranges) == 0
+--- a/types.odin
++++ b/types.odin
+@@ -105 +104,0 @@
+-	has_omitted: bool, // true when formerly retained work was culled before storage

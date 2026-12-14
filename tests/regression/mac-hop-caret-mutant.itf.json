@@ -1,0 +1,274 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "source": "odin/mac/hop_route.qnt",
+    "description": "Invalid target list includes the caret at byte zero after Command-J."
+  },
+  "vars": [
+    "pre",
+    "in_n",
+    "jmp",
+    "oh",
+    "in_m",
+    "prp",
+    "op",
+    "oe",
+    "in_s",
+    "k",
+    "oc",
+    "in_f",
+    "rep",
+    "cons",
+    "st",
+    "nest",
+    "vis"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "cons": false,
+      "in_f": true,
+      "in_m": {
+        "#bigint": "1"
+      },
+      "in_n": {
+        "#bigint": "2"
+      },
+      "in_s": {
+        "#bigint": "0"
+      },
+      "jmp": false,
+      "k": "",
+      "nest": false,
+      "oc": {
+        "#bigint": "0"
+      },
+      "oe": {
+        "#bigint": "0"
+      },
+      "oh": {
+        "#bigint": "0"
+      },
+      "op": "init",
+      "pre": {
+        "cmds": {
+          "#bigint": "0"
+        },
+        "dirty": false,
+        "foc": true,
+        "fr": [],
+        "fresh": true,
+        "gen": {
+          "#bigint": "0"
+        },
+        "geo": false,
+        "hist": {
+          "#bigint": "0"
+        },
+        "kd": {
+          "#bigint": "0"
+        },
+        "live": {
+          "#bigint": "0"
+        },
+        "m": {
+          "#bigint": "1"
+        },
+        "mark": false,
+        "n": {
+          "#bigint": "2"
+        },
+        "own": "",
+        "ph": {
+          "#bigint": "0"
+        },
+        "pr": false,
+        "rev": {
+          "#bigint": "0"
+        },
+        "rk": [],
+        "ro": false,
+        "sel": {
+          "#bigint": "0"
+        },
+        "vimok": true
+      },
+      "prp": false,
+      "rep": false,
+      "st": {
+        "cmds": {
+          "#bigint": "0"
+        },
+        "dirty": false,
+        "foc": true,
+        "fr": [],
+        "fresh": true,
+        "gen": {
+          "#bigint": "0"
+        },
+        "geo": false,
+        "hist": {
+          "#bigint": "0"
+        },
+        "kd": {
+          "#bigint": "0"
+        },
+        "live": {
+          "#bigint": "0"
+        },
+        "m": {
+          "#bigint": "1"
+        },
+        "mark": false,
+        "n": {
+          "#bigint": "2"
+        },
+        "own": "",
+        "ph": {
+          "#bigint": "0"
+        },
+        "pr": false,
+        "rev": {
+          "#bigint": "0"
+        },
+        "rk": [],
+        "ro": false,
+        "sel": {
+          "#bigint": "0"
+        },
+        "vimok": true
+      },
+      "vis": false
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "cons": true,
+      "in_f": true,
+      "in_m": {
+        "#bigint": "1"
+      },
+      "in_n": {
+        "#bigint": "2"
+      },
+      "in_s": {
+        "#bigint": "0"
+      },
+      "jmp": false,
+      "k": "cmd-j",
+      "nest": false,
+      "oc": {
+        "#bigint": "0"
+      },
+      "oe": {
+        "#bigint": "0"
+      },
+      "oh": {
+        "#bigint": "1"
+      },
+      "op": "key",
+      "pre": {
+        "cmds": {
+          "#bigint": "0"
+        },
+        "dirty": false,
+        "foc": true,
+        "fr": [],
+        "fresh": true,
+        "gen": {
+          "#bigint": "0"
+        },
+        "geo": false,
+        "hist": {
+          "#bigint": "0"
+        },
+        "kd": {
+          "#bigint": "0"
+        },
+        "live": {
+          "#bigint": "0"
+        },
+        "m": {
+          "#bigint": "1"
+        },
+        "mark": false,
+        "n": {
+          "#bigint": "2"
+        },
+        "own": "",
+        "ph": {
+          "#bigint": "0"
+        },
+        "pr": false,
+        "rev": {
+          "#bigint": "0"
+        },
+        "rk": [],
+        "ro": false,
+        "sel": {
+          "#bigint": "0"
+        },
+        "vimok": true
+      },
+      "prp": false,
+      "rep": false,
+      "st": {
+        "cmds": {
+          "#bigint": "0"
+        },
+        "dirty": true,
+        "foc": true,
+        "fr": [],
+        "fresh": true,
+        "gen": {
+          "#bigint": "1"
+        },
+        "geo": false,
+        "hist": {
+          "#bigint": "0"
+        },
+        "kd": {
+          "#bigint": "0"
+        },
+        "live": {
+          "#bigint": "3"
+        },
+        "m": {
+          "#bigint": "1"
+        },
+        "mark": false,
+        "n": {
+          "#bigint": "2"
+        },
+        "own": "cmd-j",
+        "ph": {
+          "#bigint": "2"
+        },
+        "pr": false,
+        "rev": {
+          "#bigint": "0"
+        },
+        "rk": [
+          {
+            "#bigint": "0"
+          },
+          {
+            "#bigint": "2"
+          },
+          {
+            "#bigint": "4"
+          }
+        ],
+        "ro": false,
+        "sel": {
+          "#bigint": "0"
+        },
+        "vimok": true
+      },
+      "vis": true
+    }
+  ]
+}

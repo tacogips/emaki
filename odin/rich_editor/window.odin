@@ -1,0 +1,1157 @@
+#+build darwin
+package rich_editor
+
+// The production Gekko window adapter. The client supplies the viewport (bounds, clip, focus)
+// and the media provider; the adapter owns the AppKit text-client class, the text painter, the
+// rich painter, the completion slots and the service timer. See design.md "Geometry,
+// invalidation and frame ownership".
+//
+// Gekko alone presents, commits and releases window frames. The adapter borrows the command
+// buffer, the render pass and the color attachment, reserves a completion slot before any
+// work, and reconciles encoded against submitted outside draw.
+
+import "base:intrinsics"
+import "core:strings"
+import "core:time"
+import "base:runtime"
+import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
+import AK "vendor:darwin/AppKit"
+import MTL "vendor:darwin/Metal"
+import ime "../../vendor/gekko/ime"
+import gm "../../vendor/gekko/metal"
+import gtext "../../vendor/gekko/text"
+import window "../../vendor/gekko/window"
+import rl "../rich_layout"
+import rp "../rich_paint"
+
+Client :: struct {
+	user:     rawptr,
+	viewport: proc(user: rawptr, metrics: window.Metrics, active: bool) -> Viewport,
+	notify:   proc(user: rawptr, result: Result),
+	media:    rp.Media_Provider,
+}
+
+SLOT_FREE :: u32(0)
+SLOT_PENDING :: u32(1)
+SLOT_OK :: u32(2)
+SLOT_ERR :: u32(3)
+
+TICK_INTERVAL :: 0.02
+CLOSE_WAIT_NS :: i64(3_000_000_000)
+
+Host_Slot :: struct {
+	state:     u32, // atomic; written last by the completion block
+	block:     ^NS.Block,
+	frame:     rp.Frame_Handle,
+	has_frame: bool, // open, pinned, not yet submitted
+	token:     rp.Token,
+	has_token: bool,
+	gen:       u64,
+	inc:       u64,
+}
+
+Up_Item :: enum u8 {
+	Text_Painter,
+	Painter,
+	Bridge, // bridge_init succeeded: its queue and session need bridge_destroy
+	Session, // the session is attached to the view: detach before destroying it
+}
+
+Host :: struct {
+	ctx:          runtime.Context,
+	allocator:    runtime.Allocator,
+	panel:        ^Panel,
+	client:       Client,
+	bridge:       Bridge,
+	win:          ^window.Window,
+	native:       window.Native,
+	renderer:     ^gm.Renderer,
+	tp:           gtext.Painter,
+	painter:      rp.Painter,
+	up:           bit_set[Up_Item],
+	metrics:      window.Metrics,
+	have_metrics: bool,
+	active:       bool,
+	frames:       Frames,
+	slots:        [SLOT_COUNT]Host_Slot,
+	timer:        ^NS.Timer,
+	timer_block:  ^NS.Block,
+	timer_dead:   bool,
+	busy:         bool,
+	failed:       bool,
+	leaked:       bool,
+	err:          Error,
+	nested:       int,
+}
+
+// ---------------------------------------------------------------------------
+// run_window
+
+// run_window blocks on the main thread until the window closes. The Panel, allocator and
+// client contexts must outlive the call. The Host is heap allocated once and never moves.
+run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.Result, Error) {
+	if p == nil || !p.ready || client.viewport == nil {
+		return window.Result{failure = .Bad_Config}, .Invalid
+	}
+	if p.busy != 0 || p.adapters != 0 {
+		return window.Result{failure = .Bad_Config}, .Busy // one adapter at a time, never inside a callback
+	}
+	h, aerr := new(Host, p.allocator)
+	if aerr != nil {
+		return window.Result{failure = .Bad_Config}, .Allocation
+	}
+	// Pin the panel for the whole run: destroy refuses while the adapter or any of its client
+	// callbacks (viewport, notify, media) can still touch it.
+	p.adapters += 1
+	defer p.adapters -= 1
+	h.ctx = context
+	h.allocator = p.allocator
+	h.panel = p
+	h.client = client
+
+	cfg := config
+	cfg.key_mode = .Text_Client
+	cfg.installer = install_class
+	hooks := window.Hooks {
+		init    = host_init,
+		resize  = host_resize,
+		pointer = host_pointer,
+		scroll  = host_scroll,
+		focus   = host_focus,
+		draw    = host_draw,
+		close   = host_close,
+	}
+	result := window.run(cfg, hooks, h)
+	err := h.err
+	if !window.result_ok(result) && err == .None {
+		err = .GPU
+	}
+	if h.failed && err == .None {
+		err = .Native
+	}
+	if h.leaked {
+		// A completion that never arrived still points into the host: keep it allocated.
+		return result, .GPU
+	}
+	free(h, p.allocator) // the adapter pin guarantees no callback ran after window.run returned
+	return result, err
+}
+
+@(private)
+fail :: proc(h: ^Host, e: Error) {
+	if h.err == .None {
+		h.err = e
+	}
+	h.failed = true
+	if h.win != nil {
+		window.request_close(h.win)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Results and viewport sampling
+
+@(private)
+invalidate_input :: proc(h: ^Host) {
+	if h.native.view == nil {
+		return
+	}
+	ctx := intrinsics.objc_send(^NS.Object, (^NS.Object)(h.native.view), "inputContext")
+	if ctx != nil {
+		intrinsics.objc_send(nil, ctx, "invalidateCharacterCoordinates")
+	}
+}
+
+@(private)
+bridge_invalidate :: proc(user: rawptr) {
+	invalidate_input((^Host)(user))
+}
+
+@(private)
+bridge_notify :: proc(user: rawptr, r: Result) {
+	h := (^Host)(user)
+	if h.client.notify != nil {
+		h.client.notify(h.client.user, r)
+	}
+}
+
+// Everything that follows a dispatch or configure: input context, native session, display and
+// client notification, after consistency is restored.
+@(private)
+fail_on :: proc(h: ^Host, e: Error) {
+	switch e {
+	case .Native, .Overflow, .Allocation:
+		fail(h, e)
+	case .None, .Invalid, .Closed, .Busy, .Clipboard, .Command, .Layout, .Stale, .Paint, .GPU:
+	}
+}
+
+// after_native finishes a native transaction. end_native already restored consistency,
+// resynchronized the session, invalidated the input context and notified the client exactly
+// once, so only failure handling and the display request remain.
+@(private)
+after_native :: proc(h: ^Host, r: Result) {
+	fail_on(h, r.err)
+	if (r.redraw || h.panel.dirty) && h.win != nil {
+		window.request_display(h.win)
+	}
+	free_all(context.temp_allocator)
+}
+
+@(private)
+settle :: proc(h: ^Host, r: Result) {
+	fail_on(h, r.err)
+	if r.changed || r.selection_changed || r.input_changed {
+		if .Session in h.up && !h.bridge.in_delivery {
+			if bridge_sync(&h.bridge) != .None {
+				fail(h, .Native)
+			}
+		}
+		invalidate_input(h)
+	}
+	if (r.redraw || h.panel.dirty) && h.win != nil {
+		window.request_display(h.win)
+	}
+	if h.client.notify != nil {
+		h.client.notify(h.client.user, r)
+	}
+	free_all(context.temp_allocator)
+}
+
+// resample asks the client for the current viewport and focus grant.
+@(private)
+resample :: proc(h: ^Host) {
+	if !h.have_metrics || h.panel.busy != 0 {
+		return
+	}
+	vp := h.client.viewport(h.client.user, h.metrics, h.active)
+	vp.focused = vp.focused && h.active // effective focus needs an active window and a grant
+	r := configure(h.panel, vp, h.panel.style)
+	// An unchanged viewport is silent: resampling before a key equivalent that the panel then
+	// declines must not notify the client.
+	if r.err != .None || r.changed || r.selection_changed || r.input_changed || r.redraw {
+		settle(h, r)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Hooks
+
+host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer: ^gm.Renderer) -> bool {
+	h := (^Host)(user)
+	h.ctx = context
+	h.win = w
+	h.native = native
+	h.renderer = renderer
+	NS.scoped_autoreleasepool()
+	if e := gtext.painter_init(&h.tp, renderer); e != .None {
+		h.err = .GPU
+		h.failed = true
+		return false
+	}
+	h.up += {.Text_Painter}
+	if e := rp.painter_init(&h.painter, renderer, &h.tp, h.allocator); e != .None {
+		h.err = .GPU
+		h.failed = true
+		return false
+	}
+	h.up += {.Painter}
+	if !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
+		return false
+	}
+	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+		h.err = .Native
+		h.failed = true
+		return false
+	}
+	return true
+}
+
+// host_bind creates the bridge, connects its callbacks to the host and attaches its session to
+// the view. host_init uses it with the production screen conversion and pasteboard; the
+// offline tests inject their own screen and clipboard and run exactly this wiring. A failure
+// records the cause and leaves `up` describing precisely what host_close must undo.
+@(private)
+host_bind :: proc(h: ^Host, screen: Screen, clip: Clipboard, view: rawptr) -> bool {
+	if e := bridge_init(&h.bridge, h.panel, screen, h.allocator); e != .None {
+		h.err = .Native
+		h.failed = true
+		return false
+	}
+	h.up += {.Bridge}
+	h.bridge.clipboard = clip
+	h.bridge.user = h
+	h.bridge.notify = bridge_notify
+	h.bridge.invalidate = bridge_invalidate
+	if ime.attach(view, &h.bridge.session) != .None {
+		h.err = .Native
+		h.failed = true
+		return false
+	}
+	h.up += {.Session}
+	return true
+}
+
+host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
+	h := (^Host)(user)
+	if h.failed {
+		return
+	}
+	h.metrics = metrics
+	h.have_metrics = true
+	resample(h)
+	window.request_display(w)
+}
+
+host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
+	h := (^Host)(user)
+	if h.failed {
+		return
+	}
+	h.active = active
+	resample(h)
+}
+
+host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
+	h := (^Host)(user)
+	if h.failed || h.bridge.in_delivery {
+		return
+	}
+	ev := Event{x = e.x, y = e.y, mods = e.modifiers}
+	#partial switch e.kind {
+	case .Down:
+		ev.kind = .Down
+	case .Drag:
+		ev.kind = .Drag
+	case .Up:
+		ev.kind = .Up
+	case:
+		return
+	}
+	resample(h)
+	r := dispatch(h.panel, ev, h.bridge.clipboard)
+	settle(h, r)
+	if r.request_focus {
+		// The client decides; after the notification resample and deliver the down once.
+		resample(h)
+		if h.panel.focused {
+			settle(h, dispatch(h.panel, ev, h.bridge.clipboard))
+		}
+	}
+}
+
+host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
+	h := (^Host)(user)
+	if h.failed || h.bridge.in_delivery {
+		return
+	}
+	resample(h)
+	r := dispatch(h.panel, Event{kind = .Scroll, x = e.x, y = e.y, dy = e.dy, precise = e.precise, mods = e.modifiers}, h.bridge.clipboard)
+	settle(h, r)
+}
+
+// ---------------------------------------------------------------------------
+// Draw and completion
+
+slot_complete :: proc "c" (user: rawptr, cmd: ^MTL.CommandBuffer) {
+	context = runtime.default_context()
+	s := (^Host_Slot)(user)
+	ok := cmd->status() == .Completed
+	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
+}
+
+// Releases a slot after its obligation was settled; the atomic state is written last.
+@(private)
+retire_slot :: proc(h: ^Host, i: int) {
+	hs := &h.slots[i]
+	if hs.block != nil {
+		hs.block->release()
+	}
+	hs^ = {}
+	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
+}
+
+@(private)
+drain_slots :: proc(h: ^Host) {
+	for i in 0 ..< SLOT_COUNT {
+		hs := &h.slots[i]
+		st := intrinsics.atomic_load_explicit(&hs.state, .Acquire)
+		if st != SLOT_OK && st != SLOT_ERR {
+			continue
+		}
+		ok := st == SLOT_OK
+		gen := hs.gen
+		// A completion proves the buffer was committed: transfer the pins before completing.
+		if !frames_confirm(&h.frames, i, hs.inc) {
+			retire_slot(h, i)
+			continue
+		}
+		if hs.has_frame {
+			token, err := rp.submit(&h.painter, hs.frame)
+			if err != .None {
+				// Execution is proven finished (the completion arrived): release the pin
+				// instead of leaving the painter pinned for close.
+				_ = rp.abort(&h.painter, hs.frame)
+				fail(h, .Paint)
+			} else {
+				hs.token = token
+				hs.has_token = true
+			}
+			hs.has_frame = false
+		}
+		if hs.has_token {
+			if rp.complete(&h.painter, hs.token) != .None {
+				fail(h, .Paint)
+			}
+		}
+		res := frames_complete(&h.frames, i, hs.inc)
+		retire_slot(h, i)
+		if res == .Done {
+			_ = frame_finished(h.panel, gen, ok)
+			if !ok {
+				fail(h, .GPU)
+			}
+		}
+	}
+}
+
+// Classify attempts after the draw that encoded them unwound. A frame Gekko never committed
+// is aborted (execution is ruled out) and its damage retained.
+@(private)
+reconcile :: proc(h: ^Host, submitted: u32) {
+	confirmed, abandoned := frames_reconcile(&h.frames, submitted)
+	for i in 0 ..< SLOT_COUNT {
+		hs := &h.slots[i]
+		if i in confirmed && hs.has_frame {
+			token, err := rp.submit(&h.painter, hs.frame)
+			if err == .None {
+				hs.has_frame = false
+				hs.token = token
+				hs.has_token = true
+			} else {
+				// The buffer may still execute: keep the frame pinned. drain_slots retries and,
+				// once the completion proves execution finished, aborts it.
+				fail(h, .Paint)
+			}
+		}
+		if i in abandoned {
+			if hs.has_frame {
+				_ = rp.abort(&h.painter, hs.frame)
+			}
+			retire_slot(h, i)
+			h.frames.deferred = true
+		}
+	}
+}
+
+@(private)
+reconcile_now :: proc(h: ^Host) {
+	if h.win != nil {
+		reconcile(h, window.gpu_snapshot(h.win).submitted)
+	}
+}
+
+host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
+	h := (^Host)(user)
+	if h.failed {
+		return false
+	}
+	if h.busy {
+		h.nested += 1
+		return window.defer_frame(w)
+	}
+	if .Painter not_in h.up || f.renderer != h.renderer || f.pass == nil || f.command_buffer == nil {
+		return false
+	}
+	h.busy = true
+	defer h.busy = false
+	NS.scoped_autoreleasepool()
+
+	if !h.have_metrics || h.metrics != f.metrics {
+		h.metrics = f.metrics
+		h.have_metrics = true
+	}
+	drain_slots(h)
+	if f.sequence > 0 {
+		reconcile(h, f.sequence - 1)
+	}
+	resample(h)
+	if h.failed {
+		return false
+	}
+	if !h.panel.vp_valid {
+		return window.defer_frame(w) // empty panel or clip: nothing to paint until a valid resize
+	}
+	if err := layout(h.panel); err != .None {
+		fail(h, err)
+		return false
+	}
+	idx, reserved := frames_reserve(&h.frames)
+	if !reserved {
+		timer_ensure(h)
+		return window.defer_frame(w) // capacity pressure: retain damage, wake once on return
+	}
+	hs := &h.slots[idx]
+	blk := NS.Block_createLocalWithParam(hs, slot_complete)
+	if blk == nil {
+		frames_cancel(&h.frames, idx)
+		fail(h, .GPU)
+		return false
+	}
+	logical := [2]f64{f.metrics.width, f.metrics.height}
+	frame, gen, err := encode_frame(h.panel, &h.painter, f.command_buffer, f.pass, logical, h.client.media)
+	if err != .None {
+		blk->release()
+		frames_cancel(&h.frames, idx)
+		if err == .Busy {
+			timer_ensure(h)
+			return window.defer_frame(w)
+		}
+		fail(h, err)
+		return false
+	}
+	if !frames_encoded(&h.frames, idx, f.sequence, gen) {
+		_ = rp.abort(&h.painter, frame)
+		blk->release()
+		frames_cancel(&h.frames, idx)
+		fail(h, .Overflow)
+		return false
+	}
+	hs.frame = frame
+	hs.has_frame = true
+	hs.gen = gen
+	hs.inc = h.frames.slots[idx].inc
+	hs.block = blk
+	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	f.command_buffer->addCompletedHandler(auto_cast blk) // copied by Metal
+	timer_ensure(h)
+	return true
+}
+
+host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
+	h := (^Host)(user)
+	NS.scoped_autoreleasepool()
+	frames_close(&h.frames)
+	timer_invalidate(h)
+	// Detach the session from the view before anything it references goes away. The bridge is
+	// independent of GPU state: destroy it as soon as it is detached (also after a failed
+	// attach, where init stopped between bridge_init and attach).
+	if .Session in h.up {
+		if ime.detach(rawptr(native.view)) == .None {
+			h.up -= {.Session}
+		}
+	}
+	if .Bridge in h.up && .Session not_in h.up {
+		if bridge_destroy(&h.bridge) == .None {
+			h.up -= {.Bridge}
+		}
+	}
+	start := time.tick_now()
+	for {
+		drain_slots(h)
+		reconcile_now(h)
+		if frames_drained(&h.frames) || i64(time.tick_since(start)) > CLOSE_WAIT_NS {
+			break
+		}
+		time.sleep(500 * time.Microsecond)
+	}
+	if frames_drained(&h.frames) {
+		if .Painter in h.up {
+			_ = rp.painter_destroy(&h.painter)
+			h.up -= {.Painter}
+		}
+		if .Text_Painter in h.up {
+			gtext.painter_destroy(&h.tp)
+			h.up -= {.Text_Painter}
+		}
+	} else {
+		h.leaked = true
+		h.failed = true
+		h.err = .GPU
+	}
+	timer_release(h)
+	h.win = nil
+	h.native = {}
+	h.renderer = nil
+}
+
+// ---------------------------------------------------------------------------
+// Service timer: drains completions and wakes deferred work outside draw.
+
+@(private)
+timer_needed :: proc(h: ^Host) -> bool {
+	return !h.frames.closing && (h.frames.deferred || frames_occupied(&h.frames) > 0)
+}
+
+@(private)
+service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
+	h := (^Host)(user_data)
+	if h == nil {
+		return
+	}
+	context = h.ctx
+	NS.scoped_autoreleasepool()
+	if h.win == nil || h.busy {
+		return
+	}
+	drain_slots(h)
+	reconcile_now(h)
+	if h.frames.deferred && frames_occupied(&h.frames) < SLOT_COUNT {
+		h.frames.deferred = false
+		window.request_display(h.win)
+	}
+	if h.panel.dirty && frames_occupied(&h.frames) == 0 {
+		window.request_display(h.win)
+	}
+	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
+		h.timer->invalidate()
+		h.timer_dead = true
+	}
+}
+
+@(private)
+timer_ensure :: proc(h: ^Host) {
+	if !timer_needed(h) {
+		return
+	}
+	if h.timer != nil && h.timer_dead {
+		timer_release(h)
+	}
+	if h.timer != nil {
+		return
+	}
+	blk := NS.Block_createLocalWithParam(h, service_tick)
+	if blk == nil {
+		fail(h, .Native)
+		return
+	}
+	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
+	if t == nil {
+		blk->release()
+		fail(h, .Native)
+		return
+	}
+	t->retain()
+	h.timer = t
+	h.timer_block = blk
+	h.timer_dead = false
+}
+
+@(private)
+timer_invalidate :: proc(h: ^Host) {
+	if h.timer != nil && !h.timer_dead {
+		h.timer->invalidate()
+		h.timer_dead = true
+	}
+}
+
+@(private)
+timer_release :: proc(h: ^Host) {
+	if h.timer != nil {
+		if !h.timer_dead {
+			h.timer->invalidate()
+		}
+		h.timer->release()
+		h.timer = nil
+	}
+	if h.timer_block != nil {
+		h.timer_block->release()
+		h.timer_block = nil
+	}
+	h.timer_dead = false
+}
+
+// ---------------------------------------------------------------------------
+// Screen conversion (view, window, screen) with the flipped y axis. AppKit works in points at
+// both scales; only Metal converts edges using the actual pixel dimensions.
+
+@(private)
+screen_of_window :: proc(user: rawptr, r: rl.Rect) -> (ime.Rect, bool) {
+	h := (^Host)(user)
+	if h.native.view == nil || h.native.window == nil || !h.have_metrics {
+		return {}, false
+	}
+	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "bounds")
+	u, v, ok := window.from_top_left(f64(r.x), f64(r.y + r.h), f64(b.origin.x), f64(b.origin.y), h.metrics.width, h.metrics.height)
+	if !ok {
+		return {}, false
+	}
+	local := NS.Rect{origin = {NS.Float(u), NS.Float(v)}, size = {NS.Float(r.w), NS.Float(r.h)}}
+	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "convertRect:toView:", local, (^NS.Object)(nil))
+	scr := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.window), "convertRectToScreen:", win_r)
+	return ime.Rect{f64(scr.origin.x), f64(scr.origin.y), f64(scr.size.width), f64(scr.size.height)}, true
+}
+
+// Inverse for hit testing: screen point to top-left window points.
+@(private)
+window_of_screen :: proc(user: rawptr, p: ime.Point) -> (rl.Point, bool) {
+	h := (^Host)(user)
+	if h.native.view == nil || h.native.window == nil || !h.have_metrics {
+		return {}, false
+	}
+	scr := NS.Rect{origin = {NS.Float(p.x), NS.Float(p.y)}, size = {0, 0}}
+	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.window), "convertRectFromScreen:", scr)
+	loc := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "convertRect:fromView:", win_r, (^NS.Object)(nil))
+	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "bounds")
+	x, y, ok := window.to_top_left(f64(loc.origin.x), f64(loc.origin.y), f64(b.origin.x), f64(b.origin.y), h.metrics.width, h.metrics.height)
+	if !ok {
+		return {}, false
+	}
+	return rl.Point{f32(x), f32(y)}, true
+}
+
+// ---------------------------------------------------------------------------
+// Pasteboard
+
+PASTEBOARD_TYPE :: "public.utf8-plain-text"
+
+@(private)
+ns_string :: proc(s: string) -> ^NS.String {
+	return NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding)
+}
+
+@(private)
+production_clipboard :: proc(h: ^Host) -> Clipboard {
+	return Clipboard{user = h, read = pasteboard_read, write = pasteboard_write}
+}
+
+@(private)
+pasteboard_write :: proc(user: rawptr, value: string) -> bool {
+	NS.scoped_autoreleasepool()
+	pb := (^NS.Object)(AK.Pasteboard.generalPasteboard())
+	if pb == nil {
+		return false
+	}
+	str := ns_string(value)
+	typ := ns_string(PASTEBOARD_TYPE)
+	defer {
+		if str != nil {(^NS.Object)(str)->release()}
+		if typ != nil {(^NS.Object)(typ)->release()}
+	}
+	if str == nil || typ == nil {
+		return false
+	}
+	intrinsics.objc_send(NS.Integer, pb, "clearContents")
+	return intrinsics.objc_send(bool, pb, "setString:forType:", str, typ)
+}
+
+// The returned string lives in the temp allocator until the next settle; Panel copies it.
+@(private)
+pasteboard_read :: proc(user: rawptr) -> (value: string, present, ok: bool) {
+	NS.scoped_autoreleasepool()
+	pb := (^NS.Object)(AK.Pasteboard.generalPasteboard())
+	if pb == nil {
+		return "", false, false
+	}
+	typ := ns_string(PASTEBOARD_TYPE)
+	defer if typ != nil {(^NS.Object)(typ)->release()}
+	if typ == nil {
+		return "", false, false
+	}
+	obj := intrinsics.objc_send(^NS.Object, pb, "stringForType:", typ)
+	if obj == nil {
+		return "", false, true // text is unavailable: a distinct, successful answer
+	}
+	data, err := ime.ns_to_utf8(rawptr(obj), context.temp_allocator)
+	if err != .None {
+		return "", false, false
+	}
+	return string(data), true, true
+}
+
+// The AppKit text-client class. Each wrapper brackets exactly one native delivery: begin_native
+// captures the request, the SAVED Gekko implementation (ime's imp_*) then drives the session
+// and its hooks, and end_native verifies agreement with the panel, resynchronizes, invalidates
+// the input context and notifies the client once. The offscreen tests call the bridge_*
+// procedures, which perform the same bracket around the same ime.Session functions.
+
+Imp_Do_Command :: #type proc "c" (self: rawptr, sel: NS.SEL, command: NS.SEL)
+Imp_Cancel :: #type proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr)
+Imp_Insert :: #type proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, repl: NS._NSRange)
+Imp_Mark :: #type proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, selected: NS._NSRange, repl: NS._NSRange)
+Imp_Unmark :: #type proc "c" (self: rawptr, sel: NS.SEL)
+Imp_Key_Down :: #type proc "c" (self: rawptr, sel: NS.SEL, event: rawptr)
+Imp_Key_Equiv :: #type proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool
+
+Saved_Imps :: struct {
+	key_down:   Imp_Key_Down,
+	do_command: Imp_Do_Command,
+	cancel:     Imp_Cancel,
+	insert:     Imp_Insert,
+	mark:       Imp_Mark,
+	unmark:     Imp_Unmark,
+	super_cls:  NS.Class,
+	ready:      bool,
+}
+saved: Saved_Imps // process lifetime; written only inside install_class
+
+@(private)
+host_of :: proc "contextless" (self: rawptr) -> ^Host {
+	sess := ime.bound_session(self)
+	if sess == nil || sess.user == nil {
+		return nil
+	}
+	b := (^Bridge)(sess.user)
+	return (^Host)(b.user)
+}
+
+@(private)
+to_ime :: proc "contextless" (r: NS._NSRange) -> ime.Range {
+	return ime.Range{uint(r.location), uint(r.length)}
+}
+
+// native_begin is begin_native for a wrapper: a refused delivery records its outcome in the
+// session like the Gekko implementation would, and never reaches the saved IMP.
+@(private)
+native_begin :: proc(h: ^Host, op: Op, repl, rel: ime.Range, payload: string) -> bool {
+	if e := begin_native(&h.bridge, op, repl, rel, payload); e != .None {
+		if h.bridge.inited {
+			h.bridge.session.last = e
+		}
+		if e == .Allocation {
+			// The payload copy failed: fail the host and notify the client like a failed
+			// conversion instead of dropping the delivery silently.
+			settle(h, Result{handled = true, err = .Allocation})
+		}
+		return false
+	}
+	return true
+}
+
+// native_ready records a refused delivery in the session exactly like native_begin, before any
+// transient payload is converted.
+@(private)
+native_ready :: proc(h: ^Host) -> bool {
+	if e := delivery_gate(&h.bridge); e != .None {
+		if h.bridge.inited {
+			h.bridge.session.last = e
+		}
+		return false
+	}
+	return true
+}
+
+// conversion_failed reports a failed NSString conversion: the session records the cause, an
+// allocation failure fails the host like every other Allocation, and the client is notified
+// once even though no delivery ran.
+@(private)
+conversion_failed :: proc(h: ^Host, err: ime.Error) {
+	h.bridge.session.last = err
+	settle(h, Result{handled = true, err = .Allocation if err == .Allocation else .Invalid})
+}
+
+@(private)
+wrap_do_command :: proc "c" (self: rawptr, sel: NS.SEL, command: NS.SEL) {
+	h := host_of(self)
+	if h == nil {
+		if saved.do_command != nil {
+			saved.do_command(self, sel, command)
+		}
+		return
+	}
+	context = h.ctx
+	// Escape reaches the text client as doCommandBySelector:@selector(cancelOperation:).
+	is_cancel := command == intrinsics.objc_find_selector("cancelOperation:")
+	if !native_begin(h, .Cancel if is_cancel else .Command, ime.MISSING, ime.MISSING, "") {
+		return
+	}
+	if saved.do_command != nil {
+		saved.do_command(self, sel, command)
+	}
+	after_native(h, end_native(&h.bridge))
+}
+
+@(private)
+wrap_cancel :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
+	h := host_of(self)
+	if h == nil {
+		if saved.cancel != nil {
+			saved.cancel(self, sel, sender)
+		}
+		return
+	}
+	context = h.ctx
+	if !native_begin(h, .Cancel, ime.MISSING, ime.MISSING, "") {
+		return
+	}
+	if saved.cancel != nil {
+		saved.cancel(self, sel, sender)
+	}
+	after_native(h, end_native(&h.bridge))
+}
+
+@(private)
+wrap_insert :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, repl: NS._NSRange) {
+	h := host_of(self)
+	if h == nil {
+		if saved.insert != nil {
+			saved.insert(self, sel, str, repl)
+		}
+		return
+	}
+	context = h.ctx
+	if !native_ready(h) {
+		return
+	}
+	payload, err := ime.ns_to_utf8(str, h.allocator)
+	if err != .None {
+		conversion_failed(h, err)
+		return
+	}
+	defer delete(payload, h.allocator)
+	text := string(payload)
+	if strings.contains_rune(text, '\n') {
+		// A multiline payload cannot enter the single-line session: it goes straight through
+		// the panel (validated like the single-line path) and the session is reprojected.
+		e, r := bridge_insert(&h.bridge, text, to_ime(repl))
+		if h.bridge.inited {
+			h.bridge.session.last = e // a successful insert clears an earlier error
+		}
+		after_native(h, r)
+		return
+	}
+	if !native_begin(h, .Commit, to_ime(repl), ime.MISSING, text) {
+		return
+	}
+	if saved.insert != nil {
+		saved.insert(self, sel, str, repl)
+	}
+	after_native(h, end_native(&h.bridge))
+}
+
+@(private)
+wrap_mark :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, selected: NS._NSRange, repl: NS._NSRange) {
+	h := host_of(self)
+	if h == nil {
+		if saved.mark != nil {
+			saved.mark(self, sel, str, selected, repl)
+		}
+		return
+	}
+	context = h.ctx
+	if !native_ready(h) {
+		return
+	}
+	payload, err := ime.ns_to_utf8(str, h.allocator)
+	if err != .None {
+		conversion_failed(h, err)
+		return
+	}
+	defer delete(payload, h.allocator)
+	if !native_begin(h, .Mark, to_ime(repl), to_ime(selected), string(payload)) {
+		return
+	}
+	if saved.mark != nil {
+		saved.mark(self, sel, str, selected, repl)
+	}
+	after_native(h, end_native(&h.bridge))
+}
+
+@(private)
+wrap_unmark :: proc "c" (self: rawptr, sel: NS.SEL) {
+	h := host_of(self)
+	if h == nil {
+		if saved.unmark != nil {
+			saved.unmark(self, sel)
+		}
+		return
+	}
+	context = h.ctx
+	if !native_begin(h, .Unmark, ime.MISSING, ime.MISSING, "") {
+		return
+	}
+	if saved.unmark != nil {
+		saved.unmark(self, sel)
+	}
+	after_native(h, end_native(&h.bridge))
+}
+
+// Control-W and Control-U have no default AppKit key binding, so interpretKeyEvents: never
+// produces a selector for them: the Readline profile intercepts them here, outside any
+// composition. Everything else is Gekko's keyDown:.
+@(private)
+wrap_key_down :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
+	h := host_of(self)
+	if h != nil && event != nil {
+		context = h.ctx
+		if readline_key(h, event) {
+			return
+		}
+	}
+	if saved.key_down != nil {
+		saved.key_down(self, sel, event)
+	}
+}
+
+@(private)
+readline_key :: proc(h: ^Host, event: rawptr) -> bool {
+	if h.failed || h.bridge.in_delivery || h.panel.comp.active || !h.bridge.inited || ime.has_marked_text(&h.bridge.session) {
+		return false
+	}
+	flags := intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags")
+	mods := window.modifiers_from_flags(flags)
+	if .Control not_in mods || .Command in mods || .Option in mods {
+		return false
+	}
+	chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
+	if chars == nil {
+		return false
+	}
+	key: string
+	switch chars->odinString() {
+	case "w", "W":
+		key = "w" // Caps Lock and Shift change the case, never the binding
+	case "u", "U":
+		key = "u"
+	case:
+		return false
+	}
+	resample(h)
+	r := dispatch(h.panel, Event{kind = .Key, key = key, mods = mods}, h.bridge.clipboard)
+	if !r.handled {
+		return false
+	}
+	settle(h, r)
+	return true
+}
+
+// Command shortcuts arrive as key equivalents. Anything else belongs to the superclass.
+@(private)
+key_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
+	h := host_of(self)
+	if h != nil && event != nil {
+		context = h.ctx
+		flags := intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags")
+		mods := window.modifiers_from_flags(flags)
+		if .Command in mods && !h.bridge.in_delivery && !h.failed {
+			chars := intrinsics.objc_send(^NS.String, (^NS.Object)(event), "charactersIgnoringModifiers")
+			if chars != nil {
+				name := chars->odinString()
+				if name == "\r" {
+					name = "enter"
+				}
+				if name != "" {
+					resample(h)
+					r := dispatch(h.panel, Event{kind = .Key, key = name, mods = mods}, h.bridge.clipboard)
+					if r.handled {
+						settle(h, r)
+						return true
+					}
+				}
+			}
+		}
+	}
+	if saved.super_cls != nil {
+		m := ObjC.class_getInstanceMethod(saved.super_cls, sel)
+		if m != nil {
+			imp := Imp_Key_Equiv(ObjC.method_getImplementation(m))
+			return imp(self, sel, event)
+		}
+	}
+	return false
+}
+
+// Responder actions (Edit menu) run the same Command shortcuts through dispatch.
+@(private)
+run_action :: proc(self: rawptr, key: string, mods: window.Modifiers) {
+	h := host_of(self)
+	if h == nil {
+		return
+	}
+	context = h.ctx
+	if h.failed || h.bridge.in_delivery {
+		return
+	}
+	resample(h)
+	r := dispatch(h.panel, Event{kind = .Key, key = key, mods = mods}, h.bridge.clipboard)
+	settle(h, r)
+}
+
+@(private)
+act_copy :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	context = runtime.default_context()
+	run_action(self, "c", {.Command})
+}
+
+@(private)
+act_cut :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	context = runtime.default_context()
+	run_action(self, "x", {.Command})
+}
+
+@(private)
+act_paste :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	context = runtime.default_context()
+	run_action(self, "v", {.Command})
+}
+
+@(private)
+act_select_all :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	context = runtime.default_context()
+	run_action(self, "a", {.Command})
+}
+
+@(private)
+act_undo :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	context = runtime.default_context()
+	run_action(self, "z", {.Command})
+}
+
+@(private)
+act_redo :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	context = runtime.default_context()
+	run_action(self, "z", {.Command, .Shift})
+}
+
+@(private)
+swap_imp :: proc(cls: NS.Class, name: cstring, imp: rawptr) -> (orig: rawptr, ok: bool) {
+	m := ObjC.class_getInstanceMethod(cls, ObjC.sel_registerName(name))
+	if m == nil {
+		return nil, false
+	}
+	orig = rawptr(ObjC.method_setImplementation(m, auto_cast imp))
+	return orig, orig != nil
+}
+
+// window.Config.installer for the Text_Client key mode. The complete table is published only
+// after every swap succeeded, so a failed install never leaves a half-populated table.
+install_class :: proc(cls: NS.Class) -> bool {
+	if ime.install(cls) != .None {
+		return false
+	}
+	ok := true
+	o: rawptr
+	// The process-global table is written once, after every swap and addMethod succeeded: a
+	// failing install never clobbers the table of a live class.
+	loc: Saved_Imps
+	loc.super_cls = ObjC.class_getSuperclass(cls)
+	if o, ok = swap_imp(cls, "keyDown:", auto_cast wrap_key_down); !ok {return false}
+	loc.key_down = Imp_Key_Down(o)
+	if o, ok = swap_imp(cls, "doCommandBySelector:", auto_cast wrap_do_command); !ok {return false}
+	loc.do_command = Imp_Do_Command(o)
+	if o, ok = swap_imp(cls, "cancelOperation:", auto_cast wrap_cancel); !ok {return false}
+	loc.cancel = Imp_Cancel(o)
+	if o, ok = swap_imp(cls, "insertText:replacementRange:", auto_cast wrap_insert); !ok {return false}
+	loc.insert = Imp_Insert(o)
+	if o, ok = swap_imp(cls, "setMarkedText:selectedRange:replacementRange:", auto_cast wrap_mark); !ok {return false}
+	loc.mark = Imp_Mark(o)
+	if o, ok = swap_imp(cls, "unmarkText", auto_cast wrap_unmark); !ok {return false}
+	loc.unmark = Imp_Unmark(o)
+	add :: proc(cls: NS.Class, name: cstring, imp: rawptr, types: cstring) -> bool {
+		return bool(ObjC.class_addMethod(cls, ObjC.sel_registerName(name), auto_cast imp, types))
+	}
+	ok = add(cls, "performKeyEquivalent:", auto_cast key_equivalent, "B@:@")
+	ok = add(cls, "copy:", auto_cast act_copy, "v@:@") && ok
+	ok = add(cls, "cut:", auto_cast act_cut, "v@:@") && ok
+	ok = add(cls, "paste:", auto_cast act_paste, "v@:@") && ok
+	ok = add(cls, "selectAll:", auto_cast act_select_all, "v@:@") && ok
+	ok = add(cls, "undo:", auto_cast act_undo, "v@:@") && ok
+	ok = add(cls, "redo:", auto_cast act_redo, "v@:@") && ok
+	if !ok {
+		return false // nothing is published
+	}
+	loc.ready = true
+	saved = loc
+	return true
+}

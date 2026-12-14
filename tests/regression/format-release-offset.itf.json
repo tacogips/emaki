@@ -1,0 +1,141 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "source": "odin/format/format.qnt",
+    "description": "Minimized seed 12345. Invalid JSON at byte 10, then release with empty input and preserved diagnostic."
+  },
+  "vars": [
+    "in_fail",
+    "offset",
+    "pre_offset",
+    "op",
+    "held",
+    "held_lang",
+    "in_lang",
+    "owned",
+    "held_stable",
+    "in_checked",
+    "ref",
+    "pre_held",
+    "in_text",
+    "status",
+    "pre_status"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "held": [],
+      "held_lang": "",
+      "held_stable": false,
+      "in_checked": false,
+      "in_fail": false,
+      "in_lang": "",
+      "in_text": [],
+      "offset": {
+        "#bigint": "0"
+      },
+      "op": "init",
+      "owned": false,
+      "pre_held": [],
+      "pre_offset": {
+        "#bigint": "0"
+      },
+      "pre_status": "none",
+      "ref": [],
+      "status": "none"
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "held": [],
+      "held_lang": "",
+      "held_stable": false,
+      "in_checked": true,
+      "in_fail": false,
+      "in_lang": "json",
+      "in_text": [
+        {
+          "#bigint": "91"
+        },
+        {
+          "#bigint": "34"
+        },
+        {
+          "#bigint": "97"
+        },
+        {
+          "#bigint": "34"
+        },
+        {
+          "#bigint": "44"
+        },
+        {
+          "#bigint": "34"
+        },
+        {
+          "#bigint": "92"
+        },
+        {
+          "#bigint": "117"
+        },
+        {
+          "#bigint": "49"
+        },
+        {
+          "#bigint": "50"
+        },
+        {
+          "#bigint": "90"
+        },
+        {
+          "#bigint": "52"
+        },
+        {
+          "#bigint": "34"
+        },
+        {
+          "#bigint": "93"
+        }
+      ],
+      "offset": {
+        "#bigint": "10"
+      },
+      "op": "format",
+      "owned": false,
+      "pre_held": [],
+      "pre_offset": {
+        "#bigint": "0"
+      },
+      "pre_status": "none",
+      "ref": [],
+      "status": "invalid_json"
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "held": [],
+      "held_lang": "",
+      "held_stable": false,
+      "in_checked": false,
+      "in_fail": false,
+      "in_lang": "",
+      "in_text": [],
+      "offset": {
+        "#bigint": "10"
+      },
+      "op": "release",
+      "owned": false,
+      "pre_held": [],
+      "pre_offset": {
+        "#bigint": "10"
+      },
+      "pre_status": "invalid_json",
+      "ref": [],
+      "status": "invalid_json"
+    }
+  ]
+}

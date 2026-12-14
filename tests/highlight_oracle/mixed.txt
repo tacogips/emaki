@@ -1,0 +1,35 @@
+# 見出し 😀
+> こんにちは **世界** と _code_ [link](https://example.org)
+1. hello
+- [x] task
+---
+```rust
+/* a
+  /* b */
+  日本語 */ fn main() { println!("こんにちは"); }
+```
+~~~json
+{
+  "title": "\"エスケープ\"",
+  "active": true, "n": -42.7e-9,
+  "tabs": ["a", "b", null, false, 0],
+  "object": {
+    "": [1, 2]
+  }
+}
+~~~
+pub(crate) async fn read<'a>(s: &'a str) -> Result<u32, E> {
+    let word = r###"😀"###;
+    let x = 0xFA_0Bu32 + 9_000 + 0.5_f64;
+    let c = '\n'; // line comment
+}
+export const f = <T extends unknown>(v: T) => `a${v}b`;
+interface X { readonly value?: string }
+const t = /a+b/i, x = 0xFF;
+/* block
+nested /* block */
+end */ return true;
+"unterminated
+falsey null0 true_ 1234. -.7
+```
+open fence at end

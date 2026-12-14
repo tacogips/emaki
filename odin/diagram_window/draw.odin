@@ -1,0 +1,546 @@
+#+build darwin
+package emaki_diagram_window
+
+// Demand-driven drawing, the completion slot protocol, the service timer and the Gekko
+// init, draw and close hooks.
+//
+// host_draw runs inside Gekko's frame cycle. It reserves a slot, synchronizes metrics,
+// builds one input.Frame, assembles through the presenter, prepares the view, clears the
+// supplied attachment, encodes into a render encoder created from the borrowed command
+// buffer, registers one completion block and returns. Gekko alone presents, commits and
+// releases native frame objects. Every decision about slots, damage and obligations is made
+// by the lifecycle procedures in lifecycle.odin.
+
+import "base:intrinsics"
+import "base:runtime"
+import NS "core:sys/darwin/Foundation"
+import MTL "vendor:darwin/Metal"
+import edit "../diagram_edit"
+import input "../diagram_input"
+import presenter "../diagram_presenter"
+import dview "../diagram_view"
+import gm "../../vendor/gekko/metal"
+import paths "../../vendor/gekko/paths"
+import gtext "../../vendor/gekko/text"
+import window "../../vendor/gekko/window"
+
+Compose_Error :: enum u8 {
+	None,
+	Busy, // all view generations are held by outstanding submissions
+	Frame, // the controller could not build a frame
+	Stale, // the frame key or generation no longer matches the live session
+	Assemble, // the presenter rejected the sources
+	Prepare, // permanent view preparation failure
+	Encode, // the view rejected the encode
+	Metal, // no attachment or encoder
+}
+
+// ---- compose: shared by the window draw and the offscreen readback test -------------------
+
+// One synchronized sample: frame, key check, presenter assembly and view_prepare. The frame
+// and bundle never outlive this call.
+compose_prepare :: proc(h: ^Host, m: window.Metrics, meta: ^Frame_Meta) -> (target: paths.Target, err: Compose_Error) {
+	target = paths.Target {
+		logical = {m.width, m.height},
+		pixels  = {m.pixel_w, m.pixel_h},
+	}
+	fr: input.Frame
+	if st := input.frame_build(&h.ctrl, &fr, h.allocator); st != .Ok {
+		diag(h, "frame assembly failed: %v", st)
+		return target, .Frame
+	}
+	defer input.frame_destroy(&fr)
+	snap := edit.snapshot(&h.sess)
+	live := input.Key {
+		session_epoch = h.binding.session_epoch,
+		generation    = snap.generation,
+		catalog_epoch = h.binding.catalog_epoch,
+	}
+	if fr.key != live || snap.generation != h.lc.gen {
+		diag(h, "frame key does not match the live session")
+		return target, .Stale
+	}
+	params := presenter.Frame_Params {
+		camera           = fr.camera,
+		origin           = {0, 0},
+		size             = {m.width, m.height},
+		clip             = gm.Rect{0, 0, m.width, m.height},
+		target           = target,
+		overlay          = &fr.overlay,
+		overlay_revision = fr.revision,
+	}
+	bundle: presenter.Bundle
+	if st := presenter.presenter_assemble(&h.prs, h.source, params, &bundle); st != .Ok {
+		diag(h, "presenter rejected the sources: %v", st)
+		return target, .Assemble
+	}
+	// A headless host (tests and the replay) has no Metal view: everything above ran for
+	// real, only the GPU preparation is absent.
+	verr := dview.Error.None
+	if .View in h.up {
+		verr = dview.view_prepare(&h.view, &bundle.prepare)
+	}
+	lc_prepared(&h.lc, verr == .None)
+	switch verr {
+	case .None:
+	case .Busy:
+		return target, .Busy
+	case .Bad_Input, .Not_Ready, .Stale, .Limit, .Allocation, .Geometry, .Paths, .Text, .Metal:
+		diag(h, "view preparation failed: %v", verr)
+		return target, .Prepare
+	}
+	if meta != nil {
+		meta.gen = snap.generation
+		hi := edit.history_info(&h.sess, false)
+		meta.can_undo = hi.can_undo
+		meta.can_redo = hi.can_redo
+		meta.items = len(snap.doc.elements) + len(snap.doc.connectors)
+		meta.has_box = false
+		for el in snap.doc.elements {
+			if el.id == SMOKE_ELEMENT {
+				meta.x = el.x
+				meta.has_box = true
+			}
+		}
+	}
+	return target, .None
+}
+
+// Clears the supplied color attachment to the contrasting background, opens a render
+// encoder from the borrowed command buffer, encodes the exact prepared descriptor and ends
+// encoding on every path.
+compose_encode :: proc(
+	h: ^Host,
+	cmd: ^MTL.CommandBuffer,
+	pass: ^MTL.RenderPassDescriptor,
+	target: paths.Target,
+) -> (
+	sub: dview.Submission,
+	err: Compose_Error,
+) {
+	att := pass->colorAttachments()->object(0)
+	if att == nil {
+		diag(h, "the pass has no color attachment")
+		return {}, .Metal
+	}
+	att->setLoadAction(.Clear)
+	att->setStoreAction(.Store)
+	att->setClearColor(MTL.ClearColor{BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], BACKGROUND[3]})
+	enc := cmd->renderCommandEncoderWithDescriptor(pass)
+	if enc == nil {
+		diag(h, "cannot open a render encoder")
+		return {}, .Metal
+	}
+	enc->setViewport(MTL.Viewport{0, 0, f64(target.pixels.x), f64(target.pixels.y), 0, 1})
+	vsub, verr := dview.view_encode(&h.view, enc, target)
+	enc->endEncoding()
+	if verr != .None {
+		diag(h, "view encode failed: %v", verr)
+		return {}, .Encode
+	}
+	return vsub, .None
+}
+
+// ---- completion slots -----------------------------------------------------------------------
+
+slot_complete :: proc "c" (user: rawptr, cmd: ^MTL.CommandBuffer) {
+	context = runtime.default_context()
+	s := (^Host_Slot)(user)
+	ok := cmd->status() == .Completed
+	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
+}
+
+// Releases one host slot after its obligation was settled: view_submission_done exactly
+// once per nonnil submission, then the block, then the atomic state last.
+retire_host_slot :: proc(h: ^Host, i: int) {
+	hs := &h.slots[i]
+	if hs.sub.frame != nil {
+		dview.view_submission_done(&h.view, hs.sub)
+		hs.sub = {}
+	}
+	if hs.block != nil {
+		hs.block->release()
+		hs.block = nil
+	}
+	hs.inc = 0
+	hs.meta = {}
+	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
+}
+
+// Moves every finished slot to its terminal accounting.
+drain_slots :: proc(h: ^Host) {
+	for i in 0 ..< SLOT_COUNT {
+		hs := &h.slots[i]
+		st := intrinsics.atomic_load_explicit(&hs.state, .Acquire)
+		if st != SLOT_OK && st != SLOT_ERR {
+			continue
+		}
+		ok := st == SLOT_OK
+		meta := hs.meta
+		res := lc_complete(&h.lc, i, hs.inc, ok)
+		retire_host_slot(h, i)
+		if res == .Done {
+			if ok {
+				h.frames_ok += 1
+				if h.mode == .Smoke {
+					smoke_on_complete(h, meta)
+				}
+			} else {
+				h.frame_errors += 1
+				fail(h, "a GPU frame failed")
+			}
+		}
+	}
+}
+
+// Classifies attempts after the draw that encoded them has unwound. An attempt Gekko never
+// committed is abandoned: its obligation is retired and the damage retained.
+reconcile :: proc(h: ^Host, submitted: u32) {
+	_ = lc_reconcile(&h.lc, submitted)
+	for i in 0 ..< SLOT_COUNT {
+		if h.lc.slots[i].state == .Free && intrinsics.atomic_load_explicit(&h.slots[i].state, .Acquire) == SLOT_PENDING {
+			retire_host_slot(h, i)
+			if h.mode == .Smoke {
+				h.smoke.abandoned += 1
+			}
+		}
+	}
+}
+
+reconcile_now :: proc(h: ^Host) {
+	if h.win != nil {
+		snap := window.gpu_snapshot(h.win)
+		reconcile(h, snap.submitted)
+	} else {
+		reconcile(h, max(u32))
+	}
+}
+
+// Bounded wait at close. A completion that has not arrived leaves the host pinned.
+drain_for_close :: proc(h: ^Host) {
+	start := now_ns()
+	limit := CLOSE_WAIT_NS
+	if h.close_wait_ns > 0 {
+		limit = h.close_wait_ns
+	}
+	for {
+		drain_slots(h)
+		reconcile_now(h)
+		if lc_occupied(&h.lc) == 0 {
+			return
+		}
+		if now_ns() - start > limit {
+			return
+		}
+		sleep_short()
+	}
+}
+
+// ---- service timer ------------------------------------------------------------------------------
+
+timer_needed :: proc(h: ^Host) -> bool {
+	if h.lc.phase != .Live {
+		return false
+	}
+	return h.lc.deferred || lc_occupied(&h.lc) > 0 || (h.mode == .Smoke && h.smoke.phase != .Done)
+}
+
+service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
+	h := (^Host)(user_data)
+	if h == nil {
+		return
+	}
+	context = h.ctx
+	NS.scoped_autoreleasepool()
+	host_tick(h)
+}
+
+host_tick :: proc(h: ^Host) {
+	if h.win == nil || h.busy {
+		return
+	}
+	drain_slots(h)
+	reconcile_now(h)
+	if lc_tick(&h.lc) {
+		host_request_display(h)
+	}
+	host_settle(h)
+	if h.mode == .Smoke {
+		smoke_tick(h)
+	}
+	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
+		h.timer->invalidate()
+		h.timer_dead = true
+	}
+}
+
+timer_start :: proc(h: ^Host) -> bool {
+	if h.headless {
+		return true
+	}
+	if h.timer != nil && h.timer_dead {
+		timer_release(h)
+	}
+	if h.timer != nil {
+		return true
+	}
+	blk := NS.Block_createLocalWithParam(h, service_tick)
+	if blk == nil {
+		return false
+	}
+	t := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast blk)
+	if t == nil {
+		blk->release()
+		return false
+	}
+	t->retain()
+	h.timer = t
+	h.timer_block = blk
+	h.timer_dead = false
+	return true
+}
+
+timer_ensure :: proc(h: ^Host) {
+	if timer_needed(h) && !timer_start(h) {
+		fail(h, "cannot start the service timer")
+	}
+}
+
+timer_invalidate :: proc(h: ^Host) {
+	if h.timer != nil && !h.timer_dead {
+		h.timer->invalidate()
+		h.timer_dead = true
+	}
+}
+
+// Releases the timer and its block. Never call from inside the timer's own callback.
+timer_release :: proc(h: ^Host) {
+	if h.timer != nil {
+		if !h.timer_dead {
+			h.timer->invalidate()
+		}
+		h.timer->release()
+		h.timer = nil
+	}
+	if h.timer_block != nil {
+		h.timer_block->release()
+		h.timer_block = nil
+	}
+	h.timer_dead = false
+}
+
+// ---- Gekko hooks ----------------------------------------------------------------------------------
+
+host_destroy_render :: proc(h: ^Host) {
+	if .View in h.up {
+		dview.view_destroy(&h.view)
+		h.up -= {.View}
+	}
+	if .Text_Painter in h.up {
+		gtext.painter_destroy(&h.tp)
+		h.up -= {.Text_Painter}
+	}
+	if .Path_Painter in h.up {
+		paths.painter_destroy(&h.pp)
+		h.up -= {.Path_Painter}
+	}
+}
+
+// Creates the Metal painters and the view over a ready renderer, tracking each step.
+host_init_render :: proc(h: ^Host, renderer: ^gm.Renderer) -> bool {
+	if e := paths.painter_init(&h.pp, renderer); e != .None {
+		diag(h, "path painter init failed: %v", e)
+		return false
+	}
+	h.up += {.Path_Painter}
+	if e := gtext.painter_init(&h.tp, renderer); e != .None {
+		diag(h, "text painter init failed: %v", e)
+		return false
+	}
+	h.up += {.Text_Painter}
+	if e := dview.view_init(&h.view, renderer, &h.pp, &h.tp, h.allocator); e != .None {
+		diag(h, "view init failed: %v", e)
+		return false
+	}
+	h.up += {.View}
+	return true
+}
+
+host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer: ^gm.Renderer) -> bool {
+	h := (^Host)(user)
+	h.ctx = context
+	h.win = w
+	h.native = native
+	h.renderer = renderer
+	NS.scoped_autoreleasepool()
+	if !h.headless {
+		if !host_init_render(h, renderer) {
+			h.failed = true
+			return false
+		}
+		if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+			fail(h, "the view refused first responder status")
+			return false
+		}
+	}
+	if h.mode == .Smoke {
+		smoke_begin(h) // armed before the first display so a missing frame fails
+		if !timer_start(h) {
+			fail(h, "cannot start the smoke timer")
+			return false
+		}
+	}
+	update_title(h)
+	return true
+}
+
+host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
+	h := (^Host)(user)
+	NS.scoped_autoreleasepool()
+	lc_close(&h.lc)
+	timer_invalidate(h)
+	drain_for_close(h)
+	if lc_drain(&h.lc) {
+		host_destroy_render(h)
+	} else {
+		lc_timeout(&h.lc)
+		h.leaked = true
+		h.failed = true
+		diag(h, "GPU completion did not arrive before close")
+	}
+	timer_release(h)
+	h.win = nil
+	h.native = {}
+	h.renderer = nil
+}
+
+defer_attempt :: proc(h: ^Host) -> bool {
+	ok := host_defer_frame(h)
+	if !ok {
+		fail(h, "cannot defer the frame")
+	}
+	return ok
+}
+
+// A draw callback reached the host while a mutation, prepare, encode or save held it (for
+// example AppKit drove a synchronous display from a title update, or Gekko's frame cycle ran
+// at a deeper dispatch depth). Nothing is touched: the attempt is abandoned through
+// window.defer_frame, which leaves Gekko waiting for a fresh request_display, so the damage is
+// retained in the lifecycle and a wake is guaranteed twice over: host_leave wakes it as soon as
+// the section unwinds and the service timer wakes it otherwise.
+host_draw_nested :: proc(h: ^Host) -> bool {
+	h.nested_dropped += 1
+	if lc_busy_draw(&h.lc) {
+		h.redraw_pending = true
+		timer_ensure(h)
+	}
+	return host_defer_frame(h)
+}
+
+host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
+	h := (^Host)(user)
+	if h.failed {
+		return false
+	}
+	if h.busy {
+		return host_draw_nested(h)
+	}
+	if .View not_in h.up {
+		return false
+	}
+	if f.renderer == nil || f.renderer != h.renderer || f.pass == nil || f.command_buffer == nil {
+		return false
+	}
+	h.busy = true
+	defer host_leave(h)
+
+	// Gekko publishes metrics through the resize hook before it draws, so these agree. A
+	// direct caller with other metrics gets the viewport and descriptor synchronized here,
+	// before any slot is reserved.
+	if !h.have_metrics || h.metrics != f.metrics {
+		host_resize_apply(h, f.metrics)
+	}
+
+	// Drain finished slots and classify earlier attempts before reserving anything.
+	drain_slots(h)
+	if f.sequence > 0 {
+		reconcile(h, f.sequence - 1)
+	}
+	if h.mode == .Smoke {
+		smoke_note_draw(h)
+		if h.failed {
+			return false // the smoke run already latched its failure and asked for close
+		}
+	}
+	decision, idx := lc_begin_draw(&h.lc, f.sequence, metrics_ok(f.metrics))
+	switch decision {
+	case .Skip:
+		// Not live: the host is already stopping for another reason. Abandon the attempt
+		// quietly; a refused deferral must not latch a second failure.
+		h.draw_deferred = true
+		return host_defer_frame(h)
+	case .Suspend:
+		h.draw_deferred = true
+		return defer_attempt(h)
+	case .Fail:
+		fail(h, "drawing refused after a failure")
+		return false
+	case .Defer:
+		h.draw_deferred = true
+		timer_ensure(h)
+		return defer_attempt(h)
+	case .Go:
+	}
+
+	meta := Frame_Meta {
+		seq = f.sequence,
+	}
+	target, perr := compose_prepare(h, f.metrics, &meta)
+	switch perr {
+	case .None:
+	case .Busy:
+		lc_cancel_draw(&h.lc, idx, true)
+		h.draw_deferred = true
+		timer_ensure(h)
+		return defer_attempt(h)
+	case .Frame, .Stale, .Assemble, .Prepare, .Encode, .Metal:
+		lc_cancel_draw(&h.lc, idx, false)
+		fail(h, "preparation failed: %s", diag_text(h))
+		return false
+	}
+
+	// Completion storage exists before encoding, so nothing after the encode can fail
+	// without an obligation being tracked.
+	hs := &h.slots[idx]
+	blk := NS.Block_createLocalWithParam(hs, slot_complete)
+	if blk == nil {
+		lc_cancel_draw(&h.lc, idx, false)
+		fail(h, "cannot create the GPU completion block")
+		return false
+	}
+	sub, eerr := compose_encode(h, f.command_buffer, f.pass, target)
+	if eerr != .None {
+		blk->release()
+		lc_cancel_draw(&h.lc, idx, false)
+		fail(h, "encoding failed: %s", diag_text(h))
+		return false
+	}
+	if !lc_encoded(&h.lc, idx, sub.frame != nil) {
+		if sub.frame != nil {
+			dview.view_submission_done(&h.view, sub)
+		}
+		blk->release()
+		lc_cancel_draw(&h.lc, idx, false)
+		fail(h, "the encoded descriptor is not the prepared one")
+		return false
+	}
+	meta.drawn = sub.frame != nil
+	hs.sub = sub
+	hs.block = blk
+	hs.inc = h.lc.slots[idx].inc
+	hs.meta = meta
+	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	f.command_buffer->addCompletedHandler(auto_cast blk) // copied by Metal
+	timer_ensure(h)
+	return true
+}

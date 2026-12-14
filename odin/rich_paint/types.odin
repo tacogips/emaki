@@ -1,0 +1,194 @@
+#+build darwin
+// Package rich_paint paints an immutable odin/rich_layout.View on Gekko Metal.
+//
+// It is a painter, not a second layout engine: every pen, glyph ID, face, color,
+// rectangle and clip comes from the View (or from the caller's explicit metadata)
+// and is never recomputed. See design.md for the reviewed ordering invariant and
+// implementation.md for what is implemented and what is still open.
+//
+// Ownership. The parent owns the renderer, the Gekko text painter, the command
+// buffer, the render pass, the encoder, the layout Plan and the media content.
+// A Painter borrows the renderer and text painter and must stay at a stable
+// address. All calls are serialized by the parent on one thread. A View is read
+// only during prepare_panel; everything retained is copied.
+package rich_paint
+
+import "base:runtime"
+import rl "../rich_layout"
+import metal "../../vendor/gekko/metal"
+import MTL "vendor:darwin/Metal"
+
+A :: runtime.Allocator
+
+// Straight (non-premultiplied) normalized RGBA, the same as rich_layout.Color.
+Color :: [4]f32
+
+Error :: enum u8 {
+	None,
+	Bad_Input, // nil, non-finite, empty or inconsistent argument
+	Not_Ready, // painter not initialized or already destroyed
+	Busy, // no free frame slot
+	Stale, // handle generation, token or content revision no longer matches
+	Foreign, // handle belongs to another painter
+	Wrong_Phase, // operation not legal in the current phase (including duplicates)
+	Poisoned, // the frame failed while encoding and may only be aborted
+	Limit, // configured capacity would be exceeded
+	Overflow, // checked arithmetic overflow
+	Out_Of_Memory,
+	Native, // CoreText / CoreGraphics failure
+	Metal, // Metal or Gekko text failure
+	Bad_Face, // face index out of range or font could not be created
+	Face_Substituted, // CoreText returned another face name or size
+	Missing_Provenance, // selection substitution without producer metadata
+	Bad_Meta, // segment classes or background edits are inconsistent with the View
+	Mismatch, // media and raw_media do not describe the same snapshot
+	Callback, // a media callback reported failure
+	Pinned, // resources are still referenced by a pending frame
+	Exhausted, // generation space of a slot is used up
+}
+
+Limits :: struct {
+	max_frames:        int, // concurrently open or submitted frames
+	max_panels:        int, // per frame
+	max_cache_entries: int, // distinct glyph and label regions (at most MAX_CACHE_ENTRIES)
+	max_cache_bytes:   u64, // budget of all atlas page textures
+	max_fonts:         int,
+	max_span:          int, // longest span of adjacent identical operations
+	max_ops:           int, // quads + draws + media per frame
+	atlas_page_dim:    int, // edge of one square atlas page texture, in texels
+	max_atlas_pages:   int, // pages ever resident at once
+}
+
+MAX_CACHE_ENTRIES :: 1 << 20
+MIN_ATLAS_DIM :: 16
+MAX_ATLAS_DIM :: 8192
+MAX_ATLAS_PAGES :: 1024
+
+DEFAULT_LIMITS :: Limits {
+	max_frames        = 4,
+	max_panels        = 16,
+	max_cache_entries = 1 << 15,
+	max_cache_bytes   = 1 << 27,
+	max_fonts         = 256,
+	max_span          = 1 << 16,
+	max_ops           = 1 << 22,
+	atlas_page_dim    = 1024,
+	max_atlas_pages   = 16,
+}
+
+// Which of the two Rust collections a text segment belongs to. Ordinary wrapped
+// lines are drawn before sized or justified fragments.
+Segment_Class :: struct {
+	line:  uint,
+	bytes: rl.R, // equals Row.segment of every wrap of the segment
+	sized: bool,
+}
+
+// One literal replacement in View.backgrounds: starting at `at`, `remove` entries
+// are dropped and `rects` are emitted once, in order, with `color`. remove == 0
+// inserts. Edits must be sorted and must not overlap.
+Background_Edit :: struct {
+	at, remove: int,
+	rects:      []rl.Rect,
+	color:      Color,
+}
+
+Selection_Mode :: enum u8 {
+	Native, // View.backgrounds already contains the selection fill; emit it literally
+	Edited, // apply Paint_Meta.edits (provenance supplied by the producer)
+}
+
+// Information the View alone cannot carry. See design.md "Information missing from View".
+Paint_Meta :: struct {
+	classes:   []Segment_Class, // empty: every row is ordinary
+	selection: Selection_Mode,
+	edits:     []Background_Edit,
+}
+
+// What a media callback receives. All rectangles are target-space logical points.
+// The callback must draw only inside `clip` / `clip_px`; the scissor is already set
+// to clip_px and the callback must restore it after switching pipelines.
+Media_Request :: struct {
+	id:      u64,
+	slot:    metal.Rect, // full translated slot, never shrunk to the visible part
+	clip:    metal.Rect, // raw slot ∩ published slot ∩ text mask ∩ ancestor clip
+	clip_px: metal.Pixel_Box,
+	logical: [2]f64,
+	pixels:  [2]int,
+	scale:   [2]f64,
+}
+
+Media_Proc :: #type proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, request: ^Media_Request) -> bool
+
+Media_Provider :: struct {
+	user: rawptr,
+	draw: Media_Proc, // nil: every slot stays empty
+}
+
+Gutter :: struct {
+	enabled:     bool,
+	family:      string, // base font family of the editor
+	size:        f32,
+	line_height: f32,
+	background:  Color,
+	foreground:  Color,
+}
+
+GUTTER_WIDTH :: 40.0
+GUTTER_PAD :: 5.0
+COMPOSITION_THICKNESS :: 2.0
+
+Panel_Params :: struct {
+	origin:      [2]f64, // translation of View coordinates into target space
+	bounds:      metal.Rect, // panel bounds in target space
+	clip:        metal.Rect, // ancestor clip in target space
+	gutter:      Gutter,
+	composition: Color,
+	cursor:      Color,
+	content_key: u64, // must equal View.inputs.content_key
+	font_key:    u64, // must equal View.inputs.font_key
+	meta:        Paint_Meta,
+	media:       Media_Provider,
+}
+
+Frame_Handle :: struct {
+	owner: u64,
+	slot:  u32,
+	gen:   u64,
+}
+
+Panel_Handle :: struct {
+	frame: Frame_Handle,
+	index: u32,
+}
+
+// Identifies one submitted frame until complete() retires it.
+Token :: struct {
+	owner: u64,
+	slot:  u32,
+	gen:   u64,
+}
+
+// Counters only ever grow. Region hits/misses are glyph_hits/glyph_misses. A "cold" panel
+// rastered at least one new region, a "warm" panel none.
+Stats :: struct {
+	glyph_hits, glyph_misses: u64,
+	uploads:                  u64, // regions written into a page
+	upload_bytes:             u64,
+	evictions:                u64, // regions dropped by page resets
+	quad_draws, sprite_draws: u64,
+	media_calls:              u64,
+	retired:                  u64,
+	aborted:                  u64,
+	page_creates:             u64, // atlas page textures created
+	page_resets:              u64, // unpinned pages emptied for reuse
+	page_releases:            u64, // page textures released by painter_trim
+	shelf_allocs:             u64, // region placements
+	alloc_failures:           u64, // placements refused (.Limit)
+	batch_flushes:            u64, // setVertexBytes + draw batches of sprites
+	page_switches:            u64, // texture rebinds inside sprite spans
+	scissor_sets:             u64,
+	write_refusals:           u64, // region writes refused because a submitted frame pins the page
+	cold_panels:              u64,
+	warm_panels:              u64,
+}

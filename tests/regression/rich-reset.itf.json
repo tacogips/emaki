@@ -1,0 +1,476 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "source": "odin/rich/rich.qnt",
+    "description": "reset preserves pre-action text, media and playback witnesses"
+  },
+  "vars": [
+    "op",
+    "inp",
+    "res",
+    "st",
+    "pre"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "inp": {
+        "bl": {
+          "#bigint": "0"
+        },
+        "bold": {
+          "#bigint": "0"
+        },
+        "col": {
+          "#bigint": "0"
+        },
+        "d": {
+          "#bigint": "0"
+        },
+        "disp": {
+          "#bigint": "0"
+        },
+        "f": {
+          "#bigint": "0"
+        },
+        "fsz": {
+          "#bigint": "0"
+        },
+        "has": false,
+        "incl": false,
+        "ins": {
+          "#bigint": "0"
+        },
+        "line": {
+          "#bigint": "0"
+        },
+        "mid": {
+          "#bigint": "0"
+        },
+        "mt": {
+          "#bigint": "0"
+        },
+        "r": {
+          "#bigint": "0"
+        },
+        "rs": {
+          "#bigint": "0"
+        },
+        "t": {
+          "#bigint": "0"
+        },
+        "tail": {
+          "#bigint": "0"
+        },
+        "tid": {
+          "#bigint": "0"
+        },
+        "x": {
+          "#bigint": "0"
+        }
+      },
+      "op": "init",
+      "pre": {
+        "blocks": [],
+        "els": [],
+        "next": {
+          "#bigint": "1"
+        },
+        "pbs": {
+          "#map": []
+        },
+        "prefix": {
+          "#bigint": "0"
+        },
+        "spans": [],
+        "text": []
+      },
+      "res": {
+        "ctl": false,
+        "found": false,
+        "id": {
+          "#bigint": "0"
+        },
+        "ok": false,
+        "pms": {
+          "#bigint": "0"
+        },
+        "slot": {
+          "#bigint": "0"
+        },
+        "tog": false
+      },
+      "st": {
+        "blocks": [],
+        "els": [],
+        "next": {
+          "#bigint": "1"
+        },
+        "pbs": {
+          "#map": []
+        },
+        "prefix": {
+          "#bigint": "0"
+        },
+        "spans": [],
+        "text": []
+      }
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "inp": {
+        "bl": {
+          "#bigint": "0"
+        },
+        "bold": {
+          "#bigint": "0"
+        },
+        "col": {
+          "#bigint": "0"
+        },
+        "d": {
+          "#bigint": "0"
+        },
+        "disp": {
+          "#bigint": "0"
+        },
+        "f": {
+          "#bigint": "0"
+        },
+        "fsz": {
+          "#bigint": "0"
+        },
+        "has": false,
+        "incl": false,
+        "ins": {
+          "#bigint": "0"
+        },
+        "line": {
+          "#bigint": "0"
+        },
+        "mid": {
+          "#bigint": "2"
+        },
+        "mt": {
+          "#bigint": "0"
+        },
+        "r": {
+          "#bigint": "0"
+        },
+        "rs": {
+          "#bigint": "0"
+        },
+        "t": {
+          "#bigint": "0"
+        },
+        "tail": {
+          "#bigint": "0"
+        },
+        "tid": {
+          "#bigint": "0"
+        },
+        "x": {
+          "#bigint": "0"
+        }
+      },
+      "op": "insert",
+      "pre": {
+        "blocks": [],
+        "els": [],
+        "next": {
+          "#bigint": "1"
+        },
+        "pbs": {
+          "#map": []
+        },
+        "prefix": {
+          "#bigint": "0"
+        },
+        "spans": [],
+        "text": []
+      },
+      "res": {
+        "ctl": false,
+        "found": false,
+        "id": {
+          "#bigint": "1"
+        },
+        "ok": true,
+        "pms": {
+          "#bigint": "0"
+        },
+        "slot": {
+          "#bigint": "0"
+        },
+        "tog": false
+      },
+      "st": {
+        "blocks": [],
+        "els": [
+          {
+            "disp": {
+              "#bigint": "0"
+            },
+            "id": {
+              "#bigint": "1"
+            },
+            "ma": {
+              "#bigint": "5"
+            },
+            "mh": {
+              "#bigint": "10"
+            },
+            "mid": {
+              "#bigint": "2"
+            },
+            "mw": {
+              "#bigint": "10"
+            },
+            "playing": false,
+            "pos": {
+              "#bigint": "0"
+            },
+            "vpos": {
+              "#bigint": "0"
+            }
+          }
+        ],
+        "next": {
+          "#bigint": "2"
+        },
+        "pbs": {
+          "#map": [
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "dur": {
+                  "#bigint": "0"
+                },
+                "ex": false,
+                "last": {
+                  "#bigint": "0"
+                },
+                "ps": {
+                  "#bigint": "0"
+                },
+                "rate": {
+                  "#bigint": "0"
+                },
+                "rrs": {
+                  "#bigint": "-1"
+                },
+                "rs": {
+                  "#bigint": "-1"
+                },
+                "rst": {
+                  "#bigint": "0"
+                },
+                "st": {
+                  "#bigint": "0"
+                }
+              }
+            ]
+          ]
+        },
+        "prefix": {
+          "#bigint": "0"
+        },
+        "spans": [],
+        "text": [
+          {
+            "#bigint": "239"
+          },
+          {
+            "#bigint": "191"
+          },
+          {
+            "#bigint": "188"
+          }
+        ]
+      }
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "inp": {
+        "bl": {
+          "#bigint": "0"
+        },
+        "bold": {
+          "#bigint": "0"
+        },
+        "col": {
+          "#bigint": "0"
+        },
+        "d": {
+          "#bigint": "0"
+        },
+        "disp": {
+          "#bigint": "0"
+        },
+        "f": {
+          "#bigint": "0"
+        },
+        "fsz": {
+          "#bigint": "0"
+        },
+        "has": false,
+        "incl": false,
+        "ins": {
+          "#bigint": "0"
+        },
+        "line": {
+          "#bigint": "0"
+        },
+        "mid": {
+          "#bigint": "0"
+        },
+        "mt": {
+          "#bigint": "0"
+        },
+        "r": {
+          "#bigint": "0"
+        },
+        "rs": {
+          "#bigint": "0"
+        },
+        "t": {
+          "#bigint": "0"
+        },
+        "tail": {
+          "#bigint": "0"
+        },
+        "tid": {
+          "#bigint": "0"
+        },
+        "x": {
+          "#bigint": "0"
+        }
+      },
+      "op": "reset",
+      "pre": {
+        "blocks": [],
+        "els": [
+          {
+            "disp": {
+              "#bigint": "0"
+            },
+            "id": {
+              "#bigint": "1"
+            },
+            "ma": {
+              "#bigint": "5"
+            },
+            "mh": {
+              "#bigint": "10"
+            },
+            "mid": {
+              "#bigint": "2"
+            },
+            "mw": {
+              "#bigint": "10"
+            },
+            "playing": false,
+            "pos": {
+              "#bigint": "0"
+            },
+            "vpos": {
+              "#bigint": "0"
+            }
+          }
+        ],
+        "next": {
+          "#bigint": "2"
+        },
+        "pbs": {
+          "#map": [
+            [
+              {
+                "#bigint": "1"
+              },
+              {
+                "dur": {
+                  "#bigint": "0"
+                },
+                "ex": false,
+                "last": {
+                  "#bigint": "0"
+                },
+                "ps": {
+                  "#bigint": "0"
+                },
+                "rate": {
+                  "#bigint": "0"
+                },
+                "rrs": {
+                  "#bigint": "-1"
+                },
+                "rs": {
+                  "#bigint": "-1"
+                },
+                "rst": {
+                  "#bigint": "0"
+                },
+                "st": {
+                  "#bigint": "0"
+                }
+              }
+            ]
+          ]
+        },
+        "prefix": {
+          "#bigint": "0"
+        },
+        "spans": [],
+        "text": [
+          {
+            "#bigint": "239"
+          },
+          {
+            "#bigint": "191"
+          },
+          {
+            "#bigint": "188"
+          }
+        ]
+      },
+      "res": {
+        "ctl": false,
+        "found": false,
+        "id": {
+          "#bigint": "0"
+        },
+        "ok": false,
+        "pms": {
+          "#bigint": "0"
+        },
+        "slot": {
+          "#bigint": "0"
+        },
+        "tog": false
+      },
+      "st": {
+        "blocks": [],
+        "els": [],
+        "next": {
+          "#bigint": "1"
+        },
+        "pbs": {
+          "#map": []
+        },
+        "prefix": {
+          "#bigint": "0"
+        },
+        "spans": [],
+        "text": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+# Emaki package decisions
+
+Keep the document buffer, edit history and range validation in
+`odin/document`. The buffer owns the bytes behind borrowed views. Consumers
+must rebuild views after an edit. Neither UI resources nor GPU retirement
+belong in the document package.
+
+`rich_commands` and `editor` have no Gekko dependency. The
+`editor_scene` adapter imports both editor and Gekko UI and owns the
+staged scene update. The host must commit or discard it before reusing
+the adapter. Keep platform windows and Metal out of this conversion.
+Run `mise run verify:editor-boundary` to check these imports and the
+adapter tests. The integration suite also exercises the host.
+
+The headless syntax formatter uses the highlighter's language enum.
+It borrows input, owns successful output and reports JSON diagnostics at
+UTF-8 byte offsets. The external comparison CLI may depend on the
+formatter but must stay independent of Gekko. Use `mise run test:format-native`
+to check the library, external consumer and Rust reference.
+
+Keep CoreText measurement in rich_layout, Metal submission in rich_paint
+and input and frame orchestration in rich_editor. Keep encoding loops next
+to their contiguous buffers. Require frame completion before reusing an
+atlas slot. Recheck pixel output and CPU/GPU timings after moving this code.
+
+Run from the checkout root after initializing submodules.
+
+```sh
+deps=.agents/skills/odin-package-design/scripts/deps.py
+mise exec -- python "$deps" odin/document --forbid vendor/gekko
+mise exec -- python "$deps" odin/rich_commands --forbid vendor/gekko
+mise exec -- python "$deps" odin/rich_editor --require vendor/gekko/metal
+```
