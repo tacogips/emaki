@@ -3,13 +3,26 @@
 Step: test (Riela execution `pdf-reader-session-87`). Scope is `odin/pdf_reader` only; no git
 write, network, dependency, `mise.toml` or GUI action was taken.
 
-## Verification status: NOTHING HAS BEEN COMPILED OR RUN
+## Round 2 update (see `review-r2.md`)
 
-Every shell command that would run `odin`, `mise`, `quint`, `lean` or even `odin version` was
-refused ("requires approval") in this session, so no check has executed, no failing test was
-found by running, and none was fixed by running. The only work possible was reading the
-production code and writing tests. Treat all of it as untested; expect compile errors first
-(`-vet` rejects unused imports, variables and shadowing).
+New tests: `round2_test.odin` (scroll range, overflow total,
+zoom overflow, clip validation, lasso windings/UTF-8, source resource errors) and
+`metal_overlay_test.odin` (placeholder/thumbnail, clipped pages, highlights, selection overlay
+at 1x/2x, two tickets, partial encode failure, terminal error, validation guards, poll error,
+allocation rollback sweeps). `helpers_test.odin` gains `gate_wide`; `metal_test.odin`'s
+`draw_frame` delegates to `draw_params`. Exact commands: `implementation.md`. Statement in the
+review section below that heightmap allocation is fail-fast is obsolete: it is fallible via
+`hm.try_init_heights` and tested by `test_build_map_rejects_overflowing_total`.
+
+## Verification
+
+`MTL_DEBUG_LAYER=1 mise run test:pdf-reader` passed 73 tests per build,
+13 fixed traces, 100 generated replays and 19 expected trace rejections.
+The task supplies the trace directory and replay executable to
+`tests/pdf_viewport_oracle/reader_mutations.py`. The [second review](review-r2.md)
+records the device and coverage limits. After review, Raven audited 109
+theorems, including membership derived from slot lookup bounds and the
+minimum width of a projected positive span.
 
 ## Added: `differential_test.odin`
 
@@ -62,5 +75,5 @@ odin test odin/pdf_reader -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=tru
 odin test odin/pdf_reader -vet -debug -define:ODIN_TEST_NAMES=pdf_reader.test_diff_visible_pages_against_linear_scan,pdf_reader.test_diff_wheel_sequence_model -out:"$out/focus"
 ```
 
-The formal and replay commands are listed in `implementation.md`; none of them has run.
+The formal and replay commands are listed in `implementation.md`.
 A host without a Metal device must fail `metal_test.odin`, not skip it.

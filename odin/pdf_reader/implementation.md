@@ -3,12 +3,26 @@
 Step: implement (Riela execution `pdf-reader-session-87`). Everything is confined to
 `odin/pdf_reader`; no dependency, `mise.toml`, git state or network was touched.
 
-## Verification status: NOTHING HAS BEEN COMPILED OR RUN
+## Round 2 update (see `review-r2.md`)
 
-The shell of this session denied `odin`, `mise`, `lean` and `quint` (approval required), so
-every file below was written with Read/Write/Edit only. No check has passed. The coordinator
-must run the commands in "Commands" and expect to fix compile errors first (`-vet` is
-strict: unused imports, variables and shadowing fail the build).
+Production: `push_stroke` checked allocation; `build_map`
+rejects a nonfinite total after fallible `hm.try_init_heights`; `reader_scroll` clamps
+`top = min(line, end-1)`; guards in `gpu_init`, `reader_prepare`, `ticket_encode`,
+`ticket_submit`; `reader_init` refuses a live reader. Formal: `reader.qnt` rewritten (bounds,
+zoom, wheel, demand, degenerate mouse_up, unmasked `INIT.dirty`, ghost-counter `notify_ok`,
+13 `*_run` traces), `replay/main.odin` compares the new fields and has 13 negative controls,
+`proofs/Reader.lean` extended. Additional commands: the mutation script
+`tests/pdf_viewport_oracle/reader_mutations.py` and `MTL_DEBUG_LAYER=1` for the Metal tests.
+
+## Verification
+
+`MTL_DEBUG_LAYER=1 mise run test:pdf-reader` passed 73 tests per build,
+13 fixed traces, 100 generated replays and 19 expected trace rejections.
+The task supplies the trace directory and replay executable to
+`tests/pdf_viewport_oracle/reader_mutations.py`. The [second review](review-r2.md)
+records the device and coverage limits. After review, Raven audited 109
+theorems, including membership derived from slot lookup bounds and the
+minimum width of a projected positive span.
 
 ## Files
 
@@ -57,20 +71,6 @@ The reader is a port of `crates/emaki-pdf-gpui/src/reader_view.rs` and `overlay.
 * Model assumptions the replay will confirm or refute: a Lasso polygon after two fixed moves
   and a TextDrag rectangle after one move are valid (one `SelectionExtracted`); `warm` makes all
   visible pages resident so a prepared ticket holds `hi - cur` leases (Continuous) or 1 (Single).
-
-## Unverified checks (all of them)
-
-1. Compilation of every `.odin` file with `-vet` (including the tests and the replay).
-2. `image.metal` compilation (it is compiled at runtime by `gpu_init`).
-3. All `odin test` cases, in particular: exact Metal pixel colors at 1x/2x (tolerance 2), the
-   placeholder frame, lease survival through an uncommitted buffer, `Gpu_Inject` cases.
-4. `reader.qnt` type check, `safe` run and the fixed `*_run` cases.
-5. The replay against ITF traces, its negative control and the mutation observables.
-6. `proofs/Reader.lean` (written for Lean 4.36 with `omega`, `split`, `simp only`; a tactic may
-   need adjusting).
-7. Test assumptions about production behavior that I could not run: `reader_prepare` clears
-   the dirty flag, hide cancels cache jobs at once, the failing fixture page is `Deferred`
-   without retry, eviction under `max_entries = 2` does not loop.
 
 ## Commands (run from the repository root; outputs under `.raven`)
 

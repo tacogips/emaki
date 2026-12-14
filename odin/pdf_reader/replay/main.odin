@@ -11,16 +11,21 @@ package main
 // registry_retire_done, reader_unsubscribe and reader_release. Nothing from the expected state
 // is ever copied into the implementation.
 //
-// Two protocol choices are explicit and mirror the model: "warm" prepares a frame, aborts it
+// Three protocol choices are explicit and mirror the model: "warm" prepares a frame, aborts it
 // and polls the cache (not the registry, so no notification is delivered) until every worker
-// job is applied, which makes the visible pages resident; and mouse move number k goes to one
-// of four fixed positions so the polygon of a valid drag is never degenerate.
+// job is applied, which makes the demanded pages resident; mouse move number k goes to one of
+// four fixed positions so the polygon of a valid drag is never degenerate; and "mouse_same"
+// goes back to the press position, a degenerate polygon. The reader starts with the bounds
+// (0, 0, 1000, 10000) set by the driver; every other bounds value comes from a "set_bounds" input.
 //
 // After init and every step the driver compares the operation and its output, and all
-// observables: layout, tool, range, current page, visibility, drag, dirty flag, notification
-// count (for a live reader), the subscription, consumer and released flags, the stale delivery
-// count, the number and state of the live tickets, their leases, the registry's live ticket
-// and lease counters, and the ticket, consumer-release counters.
+// observables: layout, tool, range, current page (also the sentinel of an empty range), zoom,
+// scroll, bounds, visibility, drag and its sample count, dirty flag (a fresh reader is dirty:
+// nothing is taken to hide that), the published cache demand (page window and both LODs per
+// page), notification count (for a live reader), the subscription, consumer and released flags,
+// the stale delivery count, the number and state of the live tickets, their leases, the
+// registry's live ticket and lease counters, and the ticket and consumer-release counters. The
+// model's ghost fields frz/ufrz are decoded and not compared (they only constrain the model).
 //
 // Memory: state uses context.allocator, which run_cli wraps in a tracking allocator, so a
 // leak fails the replay.
@@ -38,8 +43,8 @@ VARS := []string{"op", "in_a", "in_b", "out", "s"}
 
 S_FIELDS := []string {
 	"released", "subscribed", "consumer", "layout", "tool", "lo", "hi", "cur", "vis", "drag",
-	"dpage", "moved", "dirty", "notif", "stale", "warm", "tks", "crel", "tprep", "tsub", "tret",
-	"tabt",
+	"dpage", "moved", "same", "dirty", "notif", "stale", "warm", "z", "sc", "hb", "bh", "dl",
+	"dh", "frz", "ufrz", "tks", "crel", "tprep", "tsub", "tret", "tabt",
 }
 
 // ---------------------------------------------------------------------------
@@ -140,10 +145,13 @@ Obs :: struct {
 	released, subscribed, consumer: bool,
 	layout, tool, lo, hi, cur:      int,
 	vis, drag:                      bool,
-	dpage, moved:                   int,
+	dpage, moved, same:             int,
 	dirty:                          bool,
 	notif, stale:                   int,
 	warm:                           bool,
+	z, sc:                          int,
+	hb, ufrz:                       bool,
+	bh, dl, dh, frz:                int,
 	tks:                            []Tk,
 	crel, tprep, tsub, tret, tabt:  int,
 }
@@ -169,6 +177,15 @@ decode_obs :: proc(v: q.Value, a: runtime.Allocator) -> (o: Obs, err: q.Decode_E
 	o.drag = q.expect_bool(q.field_value(rec, "drag")) or_return
 	o.dpage = q.expect_int(q.field_value(rec, "dpage"), int) or_return
 	o.moved = q.expect_int(q.field_value(rec, "moved"), int) or_return
+	o.same = q.expect_int(q.field_value(rec, "same"), int) or_return
+	o.z = q.expect_int(q.field_value(rec, "z"), int) or_return
+	o.sc = q.expect_int(q.field_value(rec, "sc"), int) or_return
+	o.hb = q.expect_bool(q.field_value(rec, "hb")) or_return
+	o.bh = q.expect_int(q.field_value(rec, "bh"), int) or_return
+	o.dl = q.expect_int(q.field_value(rec, "dl"), int) or_return
+	o.dh = q.expect_int(q.field_value(rec, "dh"), int) or_return
+	o.frz = q.expect_int(q.field_value(rec, "frz"), int) or_return
+	o.ufrz = q.expect_bool(q.field_value(rec, "ufrz")) or_return
 	o.dirty = q.expect_bool(q.field_value(rec, "dirty")) or_return
 	o.notif = q.expect_int(q.field_value(rec, "notif"), int) or_return
 	o.stale = q.expect_int(q.field_value(rec, "stale"), int) or_return
@@ -276,7 +293,7 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	if rd.reader_set_bounds(&s.reader, true, rd.Rect{0, 0, 1000, 10000}) != .None {
 		return false
 	}
-	rd.reader_take_dirty(&s.reader)
+	// A fresh reader is dirty and the model's INIT says so: the flag is not taken here.
 	s.op = "init"
 	return true
 }
@@ -334,16 +351,70 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 	case "mouse_move":
 		res := rd.reader_mouse_move(r, MOVES[a.a % 4])
-		if res.err != .None {
+		if res.err != .None || !res.consumed {
+			return false
+		}
+	case "mouse_same":
+		// Back to the press position: the same normalized point, a degenerate polygon.
+		res := rd.reader_mouse_move(r, DOWN)
+		if res.err != .None || !res.consumed {
 			return false
 		}
 	case "mouse_up":
 		res := rd.reader_mouse_up(r)
-		if res.err != .None {
+		if res.err != .None || res.invalidate != res.consumed {
 			return false
 		}
+		// 1: one SelectionExtracted event; 2: consumed degenerate polygon without an event.
 		if res.event.kind == .Selection_Extracted {
 			s.out = 1
+		} else if res.event.kind != .None {
+			return false
+		} else if res.consumed {
+			s.out = 2
+		}
+		rd.event_destroy(&res.event)
+	case "set_bounds":
+		has := true
+		h: f32
+		switch a.a {
+		case 0:
+			has = false
+		case 1:
+			h = 0
+		case 2:
+			h = 10000
+		case 3:
+			h = 1000
+		case 4:
+			h = 200
+		case:
+			return false
+		}
+		if rd.reader_set_bounds(r, has, rd.Rect{0, 0, 1000, h}) != .None {
+			return false
+		}
+	case "set_zoom":
+		if a.a < 0 || rd.reader_set_zoom(r, u32(a.a)) != .None {
+			return false
+		}
+	case "wheel":
+		unit := rd.Scroll_Unit.Lines if a.b == 1 else rd.Scroll_Unit.Pixels
+		res := rd.reader_scroll(r, f32(a.a), unit)
+		if res.err != .None || res.invalidate != res.consumed {
+			return false
+		}
+		// 0: not consumed; 1: consumed; 2: consumed with PageChanged naming the new current page.
+		if res.consumed {
+			s.out = 1
+		}
+		if res.event.kind == .Page_Changed {
+			if !res.consumed || res.event.pageno != rd.reader_snapshot(r).cur {
+				return false
+			}
+			s.out = 2
+		} else if res.event.kind != .None {
+			return false
 		}
 		rd.event_destroy(&res.event)
 	case "deliver":
@@ -407,10 +478,10 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	switch a.op {
 	case "warm":
 		s.warmed = true
-	case "release", "set_visible", "set_range", "set_layout":
+	case "release", "set_visible", "set_range", "set_layout", "set_zoom", "set_bounds":
 		s.warmed = false
-	case "go_to", "key":
-		if s.out == 1 {s.warmed = false}
+	case "go_to", "key", "wheel":
+		if s.out >= 1 {s.warmed = false}
 	}
 	s.op = a.op
 	return true
@@ -418,6 +489,29 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 
 // ---------------------------------------------------------------------------
 // Comparison
+
+check_demand :: proc(e: Expected, snap: rd.Snapshot, diffs: ^[dynamic]q.Field_Diff) -> bool {
+	ok := q.check_field(diffs, "demand_keys", 2 * (e.s.dh - e.s.dl), len(snap.demand))
+	inside := true
+	for k in snap.demand {
+		if int(k.page) < e.s.dl || int(k.page) >= e.s.dh {
+			inside = false
+		}
+	}
+	ok = q.check_field(diffs, "demand_window", true, inside) && ok
+	for p in e.s.dl ..< e.s.dh {
+		thumb, full := false, false
+		for k in snap.demand {
+			if int(k.page) == p {
+				thumb = thumb || k.lod == .Thumbnail
+				full = full || k.lod == .Page
+			}
+		}
+		ok = q.check_field(diffs, fmt.tprintf("demand[%d].thumbnail", p), true, thumb) && ok
+		ok = q.check_field(diffs, fmt.tprintf("demand[%d].page", p), true, full) && ok
+	}
+	return ok
+}
 
 compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok := true
@@ -443,16 +537,24 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 		ok = q.check_field(diffs, "vis", e.s.vis, snap.visible) && ok
 		ok = q.check_field(diffs, "dirty", e.s.dirty, snap.dirty) && ok
 		ok = q.check_field(diffs, "notif", e.s.notif, snap.notifications) && ok
-		if e.s.hi > e.s.lo {
-			ok = q.check_field(diffs, "cur", e.s.cur, int(snap.cur)) && ok
-		}
+		// The current page is compared unconditionally: an empty range keeps lo as its sentinel.
+		ok = q.check_field(diffs, "cur", e.s.cur, int(snap.cur)) && ok
+		ok = q.check_field(diffs, "zoom", e.s.z, int(snap.zoom)) && ok
+		ok = q.check_field(diffs, "scroll", e.s.sc, int(snap.scroll_y)) && ok
+		ok = q.check_field(diffs, "scroll_exact", true, f32(int(snap.scroll_y)) == snap.scroll_y) && ok
+		ok = q.check_field(diffs, "has_bounds", e.s.hb, snap.has_bounds) && ok
+		ok = q.check_field(diffs, "bounds_height", e.s.bh, int(snap.bounds.height)) && ok
 		if e.s.drag {
 			ok = q.check_field(diffs, "dpage", e.s.dpage, int(snap.drag_page)) && ok
 			if e.s.tool == 2 {
-				ok = q.check_field(diffs, "samples", 2 + e.s.moved, len(snap.drag_points)) && ok
+				ok = q.check_field(diffs, "samples", 2 + e.s.moved + e.s.same, len(snap.drag_points)) && ok
+			} else if e.s.tool == 1 {
+				ok = q.check_field(diffs, "samples", 2, len(snap.drag_points)) && ok
 			}
 		}
 	}
+	// The published demand: two keys (thumbnail and page) per page of the window, none outside.
+	ok = check_demand(e, snap, diffs) && ok
 	reg := &s.reg
 	ok = q.check_field(diffs, "stale", e.s.stale, reg.stale_deliveries) && ok
 	ok = q.check_field(diffs, "crel", e.s.crel, reg.consumer_releases) && ok
@@ -533,6 +635,10 @@ negative_control :: proc() -> bool {
 			subscribed = true,
 			consumer = true,
 			hi = 3,
+				dirty = true, // a fresh reader is dirty; nothing hides it
+				z = 100,
+				hb = true,
+				bh = 10000,
 			vis = true,
 		},
 	}
@@ -541,14 +647,20 @@ negative_control :: proc() -> bool {
 	if !compare(&s, good, &diffs) || len(diffs) != 0 {
 		return false
 	}
-	tampered := [?]Expected{good, good, good, good, good, good, good}
+	tampered := [?]Expected{good, good, good, good, good, good, good, good, good, good, good, good, good}
 	tampered[0].out = 1 // an event that was not emitted
 	tampered[1].s.crel = 1 // a consumer release that did not happen
 	tampered[2].s.subscribed = false // a missing subscription
-	tampered[3].s.dirty = true
+	tampered[3].s.dirty = false // the initial dirty flag
 	tampered[4].s.stale = 1
 	tampered[5].s.tprep = 1
 	tampered[6].s.released = true
+		tampered[7].s.z = 200 // zoom
+		tampered[8].s.sc = 1 // scroll
+		tampered[9].s.hb = false // bounds presence
+		tampered[10].s.bh = 200 // bounds height
+		tampered[11].s.dh = 1 // a demand window that was never published
+		tampered[12].s.cur = 1 // the current page
 	for t in tampered {
 		clear(&diffs)
 		if compare(&s, t, &diffs) || len(diffs) == 0 {

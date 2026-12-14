@@ -10,8 +10,9 @@
 //   * A Reader has a stable address (it is registered in the Registry) and is noncopyable;
 //     every procedure traps on a copy or an uninitialized value.
 //   * Reader-owned fallible changes stage a replacement, free partial results on error and
-//     keep the previous value. The heightmap is fail-fast (its allocation failure traps);
-//     the staging array in front of it is fallible.
+//     keep the previous value. The heightmap is built with hm.try_init_heights, so a failed
+//     height, sparse-entry or prefix allocation is reported as Allocation and the previous map
+//     stays live; so is the staging array in front of it.
 //   * Setters never emit PageChanged. Only wheel and keyboard navigation return events.
 //   * An owned Event must be destroyed with `event_destroy`.
 package pdf_reader
@@ -174,6 +175,9 @@ reader_init :: proc(r: ^Reader, cache: ^pc.Page_Bitmap_Cache, reg: ^Registry, so
 	if r == nil || cache == nil || reg == nil || reg.self != reg || reg.cache != cache || source.table == nil {
 		return .Bad_Input
 	}
+	// Re-initializing a live reader would leak its resources and leave a dangling pointer in
+	// the registry. A zeroed or released reader may be initialized again.
+	ensure(!(r.self == r && !r.released), "reader_init on a live reader")
 	r^ = {}
 	count := page.page_source_page_count(source)
 	sid := page.page_source_id(source)
@@ -564,7 +568,10 @@ reader_scroll :: proc(r: ^Reader, delta_y: f32, unit: Scroll_Unit) -> (res: Inpu
 	}
 	r.scroll_y = ns
 	line, _ := hm.line_at_height(&r.hmap, ns)
-	top := u32(line)
+	// With a zero or sub-ULP viewport height the high limit is S(end), whose line is `end`.
+	// scroll_range guarantees start < end, so the last page of the scroll range is end - 1.
+	// (Single: end - 1 == cur, so wheel scrolling never leaves the current page.)
+	top := min(u32(line), end - 1)
 	if top != r.cur {
 		r.cur = top
 		res.event = Event {

@@ -157,6 +157,11 @@ build_map :: proc(source: page.Page_Source, count, zoom: u32, allocator: runtime
 	if !hm.try_init_heights(&m, 1, updates, allocator) {
 		return {}, .Allocation
 	}
+	// Many large finite slots can overflow the prefix sum. Reject it before publication.
+	if !finite(hm.total_height(&m)) {
+		hm.destroy(&m)
+		return {}, .Bad_Geometry
+	}
 	return m, .None
 }
 

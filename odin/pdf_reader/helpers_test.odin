@@ -105,6 +105,7 @@ Render_Rec :: struct {
 Fixture :: struct {
 	count:     u32,
 	gate:      [FIXTURE_MAX_PAGES]bool, // atomic: a closed page blocks its render
+	gate_wide: u32, // atomic: when nonzero, every render wider than this blocks (thumbnail alone)
 	fail:      [FIXTURE_MAX_PAGES]bool, // atomic: the render reports an error
 	renders:   int, // atomic: render calls started
 	finished:  int, // atomic: render calls returned
@@ -240,6 +241,11 @@ fixture_pixel :: proc(pg, width, height: u32, x, y: int) -> [4]u8 {
 	return palette[(qy * 2 + qx + int(pg)) % 4]
 }
 
+fixture_wide_blocked :: proc(f: ^Fixture, width_px: u32) -> bool {
+	limit := intrinsics.atomic_load(&f.gate_wide)
+	return limit > 0 && width_px > limit
+}
+
 fixture_render :: proc(state: rawptr, pg, width_px, height_px: u32, cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (page.Rgba_Bitmap, page.Render_Error, page.Resource_Error) {
 	f := (^Fixture)(state)
 	intrinsics.atomic_add(&f.renders, 1)
@@ -253,7 +259,7 @@ fixture_render :: proc(state: rawptr, pg, width_px, height_px: u32, cancel: ^pag
 		}
 	}
 	if pg < FIXTURE_MAX_PAGES {
-		for intrinsics.atomic_load(&f.gate[pg]) {
+		for intrinsics.atomic_load(&f.gate[pg]) || fixture_wide_blocked(f, width_px) {
 			if cancel != nil && page.cancel_token_is_cancelled(cancel^) {
 				intrinsics.atomic_add(&f.cancelled, 1)
 				return {}, page.Render_Error{kind = .Cancelled}, .None
@@ -292,6 +298,7 @@ fixture_source :: proc(f: ^Fixture) -> page.Page_Source {
 }
 
 fixture_open_gates :: proc(f: ^Fixture) {
+	intrinsics.atomic_store(&f.gate_wide, 0)
 	for i in 0 ..< FIXTURE_MAX_PAGES {
 		intrinsics.atomic_store(&f.gate[i], false)
 	}

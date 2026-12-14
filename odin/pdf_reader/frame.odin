@@ -104,6 +104,13 @@ gpu_init :: proc(g: ^Gpu, renderer: ^metal.Renderer, pp: ^paths.Painter, tp: ^te
 	if renderer == nil || renderer.state != .Ready || renderer.device == nil || pp == nil || tp == nil {
 		return .Bad_Input
 	}
+	// Both painters must be ready and built on the same device as the renderer.
+	if !pp.ready || !tp.ready || pp.renderer == nil || tp.renderer == nil {
+		return .Bad_Input
+	}
+	if pp.renderer.device != renderer.device || tp.renderer.device != renderer.device {
+		return .Metal
+	}
 	if g.inject.fail_pipeline {
 		return .Metal
 	}
@@ -379,6 +386,9 @@ ticket_submit :: proc(t: ^Ticket, cmd: ^MTL.CommandBuffer) -> Error {
 	if t.gpu != nil && (!t.encoded || cmd == nil) {
 		return .Bad_Input
 	}
+	if t.gpu != nil && cmd->device() != t.gpu.renderer.device {
+		return .Metal
+	}
 	reg := t.reg
 	if reserve(&reg.inflight, len(reg.inflight) + 1) != .None {
 		return .Allocation
@@ -612,7 +622,10 @@ push_stroke :: proc(b: ^Frame_Builder, rect: Rect, clip: metal.Rect) -> Error {
 	a := t.allocator
 	buf: [4]page.Norm_Pt
 	poly := drag_polygon(r, &buf)
-	cmds := make([dynamic]paths.Command, 0, len(poly), a)
+	cmds, cerr := make([dynamic]paths.Command, 0, len(poly), a)
+	if cerr != .None {
+		return .Allocation
+	}
 	defer delete(cmds)
 	last: paths.Point
 	for p in poly {
@@ -621,7 +634,10 @@ push_stroke :: proc(b: ^Frame_Builder, rect: Rect, clip: metal.Rect) -> Error {
 			continue
 		}
 		verb := paths.Verb.Line if len(cmds) > 0 else paths.Verb.Move
-		append(&cmds, paths.Command{verb = verb, p = {pt, {}, {}}})
+		// Capacity len(poly) is reserved above, but an allocator failure must never be dropped.
+		if _, aerr := append(&cmds, paths.Command{verb = verb, p = {pt, {}, {}}}); aerr != .None {
+			return .Allocation
+		}
 		last = pt
 	}
 	if len(cmds) < 2 {
@@ -712,10 +728,18 @@ reader_prepare :: proc(r: ^Reader, gpu: ^Gpu, p: Frame_Params, allocator := cont
 	if gpu != nil && !gpu.ready {
 		return nil, .Bad_Input
 	}
+	// A device-backed Gpu must sample textures of its own device: a headless cache or a cache
+	// on another device is rejected before anything is requested or leased.
+	if gpu != nil && r.cache.device != gpu.renderer.device {
+		return nil, .Metal
+	}
 	if !page.finite_f64(p.logical.x) || !page.finite_f64(p.logical.y) || !(p.logical.x > 0) || !(p.logical.y > 0) || p.pixels.x <= 0 || p.pixels.y <= 0 {
 		return nil, .Bad_Input
 	}
 	if !page.finite_f64(p.clip.x) || !page.finite_f64(p.clip.y) || !page.finite_f64(p.clip.width) || !page.finite_f64(p.clip.height) {
+		return nil, .Bad_Input
+	}
+	if p.clip.width < 0 || p.clip.height < 0 || !page.finite_f64(p.clip.x + p.clip.width) || !page.finite_f64(p.clip.y + p.clip.height) {
 		return nil, .Bad_Input
 	}
 	sx := f64(p.pixels.x) / p.logical.x
@@ -853,7 +877,8 @@ emit_images :: proc(g: ^Gpu, enc: ^MTL.RenderCommandEncoder, t: ^Ticket, first, 
 ticket_encode :: proc(t: ^Ticket, enc: ^MTL.RenderCommandEncoder, target: ^MTL.Texture) -> (err: Error, partial: bool) {
 	ensure(t.self == t, "ticket is not live")
 	g := t.gpu
-	if t.state != .Prepared || g == nil || !g.ready || enc == nil || target == nil {
+	// A ticket encodes once: a second call would re-mark keys and re-flush.
+	if t.state != .Prepared || t.encoded || g == nil || !g.ready || enc == nil || target == nil {
 		return .Bad_Input, false
 	}
 	device := g.renderer.device

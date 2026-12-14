@@ -188,4 +188,198 @@ theorem release_once (inits releases : Nat) (h : releases ≤ inits) (live : Nat
     (hl : live = inits - releases) : live + releases = inits := by
   omega
 
+/-! ### Round 2: slot starts, visible membership, limits, projection, clipping -/
+
+/-- Slot starts as a function: `S (i+1) = S i + g i` with every slot height `g i` positive
+    (a page height or the gap-padded minimum). Then `S` is strictly increasing. -/
+theorem slot_strict_succ (S g : Nat → Nat) (hS : ∀ i, S (i + 1) = S i + g i)
+    (hg : ∀ i, 0 < g i) (i : Nat) : S i < S (i + 1) := by
+  have h1 := hS i
+  have h2 := hg i
+  omega
+
+theorem slot_strict (S g : Nat → Nat) (hS : ∀ i, S (i + 1) = S i + g i)
+    (hg : ∀ i, 0 < g i) : ∀ d i, S i < S (i + d + 1) := by
+  intro d
+  induction d with
+  | zero => intro i; exact slot_strict_succ S g hS hg i
+  | succ k ih =>
+    intro i
+    have h1 := ih i
+    have h2 := slot_strict_succ S g hS hg (i + k + 1)
+    have h3 : i + (k + 1) + 1 = i + k + 1 + 1 := by omega
+    rw [h3]
+    omega
+
+/-- Visible membership: page `i` is visible iff its slot `[si, si1)` meets `[y, t)`, that is
+    `si < t ∧ y < si1`. With `[first, end)` described by the two bounds below, membership of `i`
+    in the window is that predicate intersected with `[lo, hi)`. -/
+def visibleSlot (si si1 y t : Nat) : Prop := si < t ∧ y < si1
+
+/-- The window `[first, end)` membership is equivalent to the slot predicate, given the
+    first/end characterisations (`first` is the least slot ending after `y`, `end` the
+    least slot starting at or after `t`) expressed through the monotone `S`. -/
+theorem visible_iff (first end_ i si si1 y t : Nat)
+    (hfirst : first ≤ i ↔ y < si1) (hend : i < end_ ↔ si < t) :
+    (first ≤ i ∧ i < end_) ↔ visibleSlot si si1 y t := by
+  unfold visibleSlot
+  constructor
+  · intro ⟨a, b⟩
+    exact ⟨hend.mp b, hfirst.mp a⟩
+  · intro ⟨a, b⟩
+    exact ⟨hfirst.mpr b, hend.mpr a⟩
+
+/-- Intersection with the range `[lo, hi)`. -/
+theorem visible_in_range_iff (first end_ lo hi i : Nat) :
+    (max first lo ≤ i ∧ i < min end_ hi) ↔ ((first ≤ i ∧ i < end_) ∧ (lo ≤ i ∧ i < hi)) := by
+  omega
+
+/-- Past the end (`y ≥ total`): `line_at_height` returns the last page `n - 1`; the window is
+    `[n-1, n)`, which is nonempty exactly when `n > 0`. -/
+theorem past_end_window (n : Nat) (hn : 0 < n) :
+    (n - 1 ≤ n - 1 ∧ n - 1 < n) ∧ ∀ p, (n - 1 ≤ p ∧ p < n) → p = n - 1 := by
+  refine ⟨by omega, ?_⟩
+  intro p hp
+  omega
+
+/-- Checked successor/predecessor: for `n` pages and `p < n`, `p + 1` cannot wrap in `Nat`
+    and the `u32` bound is enough when `n ≤ 2^32 - 1`; the predecessor of a nonzero is smaller. -/
+theorem succ_safe (p n : Nat) (hp : p < n) (hn : n ≤ 4294967295) : p + 1 ≤ 4294967295 := by
+  omega
+
+theorem pred_safe (p : Nat) (hp : 0 < p) : p - 1 < p := by
+  omega
+
+/-- Ordered scroll limits: `low = S start`, `high = max (S end - h) low`. -/
+def scrollLow (sStart : Nat) : Nat := sStart
+def scrollHigh (sStart sEnd h : Nat) : Nat := max (sEnd - h) sStart
+
+theorem limits_ordered (sStart sEnd h : Nat) : scrollLow sStart ≤ scrollHigh sStart sEnd h := by
+  unfold scrollLow scrollHigh
+  omega
+
+/-- Clamping into `[low, high]` stays in range and is idempotent. -/
+def clampTo (s low high : Nat) : Nat := max low (min s high)
+
+theorem clamp_to_contained (s low high : Nat) (h : low ≤ high) :
+    low ≤ clampTo s low high ∧ clampTo s low high ≤ high := by
+  unfold clampTo
+  omega
+
+theorem clamp_to_idempotent (s low high : Nat) (h : low ≤ high) :
+    clampTo (clampTo s low high) low high = clampTo s low high := by
+  unfold clampTo
+  omega
+
+theorem clamp_general_range (s sStart sEnd h : Nat) :
+    scrollLow sStart ≤ clampTo s (scrollLow sStart) (scrollHigh sStart sEnd h) ∧
+    clampTo s (scrollLow sStart) (scrollHigh sStart sEnd h) ≤ scrollHigh sStart sEnd h := by
+  have := limits_ordered sStart sEnd h
+  exact clamp_to_contained s _ _ this
+
+/-- Scroll top line: `top = min line (end - 1)` is inside `[lo, end)` whenever `lo < end`
+    and `lo ≤ line` (the normalized range is nonempty and the line is at or past `lo`). -/
+theorem scroll_top_in_range (line lo end_ : Nat) (hne : lo < end_) (hl : lo ≤ line) :
+    lo ≤ min line (end_ - 1) ∧ min line (end_ - 1) < end_ := by
+  omega
+
+/-- Centering a page of width `pw` in a viewport of width `vw` (both integer-scaled):
+    the left edge `(vw - pw) / 2` plus the width stays within `vw` when `pw ≤ vw`. -/
+theorem centered_bounds (vw pw : Nat) (h : pw ≤ vw) :
+    (vw - pw) / 2 + pw ≤ vw := by
+  omega
+
+/-- Drag rectangle extrema are independent of endpoint order. -/
+theorem drag_min_comm (a b : Nat) : min a b = min b a := by omega
+theorem drag_max_comm (a b : Nat) : max a b = max b a := by omega
+
+theorem drag_extent_nonneg (a b : Nat) : min a b ≤ max a b := by omega
+
+/-- Projection of a real span `[a, b)` to integer pixels: floor of the start, ceiling of the end.
+    Modeled on scaled integers with denominator `d > 0`: `fl = a / d`, `ce = (b + d - 1) / d`. -/
+theorem projection_contains (a b d : Nat) (hd : 0 < d) :
+    (a / d) * d ≤ a ∧ b ≤ ((b + d - 1) / d) * d := by
+  constructor
+  · have h1 := Nat.div_add_mod a d
+    have h2 := Nat.mod_lt a hd
+    have h3 : d * (a / d) = (a / d) * d := Nat.mul_comm _ _
+    omega
+  · have h1 := Nat.div_add_mod (b + d - 1) d
+    have h2 := Nat.mod_lt (b + d - 1) hd
+    have h3 : d * ((b + d - 1) / d) = ((b + d - 1) / d) * d := Nat.mul_comm _ _
+    omega
+
+theorem projection_ordered (a b d : Nat) (hd : 0 < d) (hab : a ≤ b) :
+    (a / d) * d ≤ ((b + d - 1) / d) * d := by
+  obtain ⟨left, right⟩ := projection_contains a b d hd
+  exact Nat.le_trans left (Nat.le_trans hab right)
+
+/-- A positive span projects to at least one unit when the projected end is `max (ceil) (floor + 1)`. -/
+theorem projection_min_one (fl ce : Nat) : fl + 1 ≤ max ce (fl + 1) := by
+  omega
+
+/-- Clipping containment: the intersection of `[x0, x1)` and `[y0, y1)` is inside both. -/
+theorem rect_intersect_contained (p x0 x1 y0 y1 : Nat)
+    (h : max x0 y0 ≤ p ∧ p < min x1 y1) :
+    (x0 ≤ p ∧ p < x1) ∧ (y0 ≤ p ∧ p < y1) := by
+  omega
+
+/-- A disjoint pair intersects to the empty range. -/
+theorem rect_intersect_disjoint (x0 x1 y0 y1 : Nat) (h : x1 ≤ y0) : min x1 y1 ≤ max x0 y0 := by
+  omega
+
+/-- Derive membership from the two height lookups. The final slot also
+    handles a viewport extending past the bottom of the document. -/
+theorem visible_from_lookup (S g : Nat → Nat)
+    (hS : ∀ k, S (k + 1) = S k + g k) (hg : ∀ k, 0 < g k)
+    (n f j i y t : Nat) (hi : i < n) (hj : j < n)
+    (hy : S f ≤ y ∧ y < S (f + 1)) (ht : y < t)
+    (hjStart : S j ≤ t) (hjEnd : j + 1 = n ∨ t < S (j + 1)) :
+    (f ≤ i ∧ i < endLine j (S j) t n f) ↔ visibleSlot (S i) (S (i + 1)) y t := by
+  have mono : ∀ a b, a ≤ b → S a ≤ S b := by
+    intro a b h
+    rcases Nat.eq_or_lt_of_le h with eq | lt
+    · subst b; exact Nat.le_refl _
+    · have hlt := slot_strict S g hS hg (b - a - 1) a
+      rw [show a + (b - a - 1) + 1 = b by omega] at hlt
+      exact Nat.le_of_lt hlt
+  have left : f ≤ i ↔ y < S (i + 1) := by
+    constructor
+    · intro h
+      have := mono (f+1) (i+1) (by omega)
+      omega
+    · intro h
+      by_cases le : f ≤ i
+      · exact le
+      · have := mono (i+1) f (by omega)
+        omega
+  have right : i < endLine j (S j) t n f ↔ S i < t := by
+    unfold endLine
+    by_cases before : i < j
+    · have := mono (i+1) j before
+      have := slot_strict_succ S g hS hg i
+      split <;> omega
+    · by_cases equal : i = j
+      · subst i
+        by_cases later : j < f
+        · have := mono (j+1) f later
+          have := slot_strict_succ S g hS hg j
+          split <;> omega
+        · split <;> omega
+      · have := mono (j+1) i (by omega)
+        by_cases later : i < f
+        · have hif := mono i f (by omega)
+          omega
+        · split <;> omega
+  exact visible_iff _ _ _ _ _ _ _ left right
+
+/-- The actual floor/ceiling computation needs no artificial minimum width. -/
+theorem projected_nonempty (x0 x1 w d : Nat) (hx : x0 < x1)
+    (hw : 0 < w) (hd : 0 < d) :
+    (x0 * w) / d + 1 ≤ (x1 * w + d - 1) / d := by
+  obtain ⟨lo, hi⟩ := projection_contains (x0*w) (x1*w) d hd
+  have strict := Nat.mul_lt_mul_of_pos_right hx hw
+  apply Nat.lt_of_mul_lt_mul_right
+  exact Nat.lt_of_le_of_lt lo (Nat.lt_of_lt_of_le strict hi)
+
 end Emaki.PdfReader

@@ -200,7 +200,12 @@ gpu_reader :: proc(t: ^testing.T, e: ^Env, r: ^Reader) -> bool {
 
 // Encodes and renders one frame with the real GPU and retires its ticket.
 draw_frame :: proc(t: ^testing.T, rig: ^Rig, e: ^Env, r: ^Reader, scale: int) -> (img: Image_Rb, ok: bool) {
-	prm := gpu_params(scale)
+	return draw_params(t, rig, e, r, gpu_params(scale), nil)
+}
+
+// Same with explicit frame parameters and optional host quads drawn AFTER ticket_encode on the
+// same encoder: they only appear when the reader restored the full scissor.
+draw_params :: proc(t: ^testing.T, rig: ^Rig, e: ^Env, r: ^Reader, prm: Frame_Params, host: []metal.Quad) -> (img: Image_Rb, ok: bool) {
 	tk, err := reader_prepare(r, &rig.gpu, prm, e.alloc)
 	if !testing.expect_value(t, err, Error.None) {
 		return
@@ -215,6 +220,9 @@ draw_frame :: proc(t: ^testing.T, rig: ^Rig, e: ^Env, r: ^Reader, scale: int) ->
 		pass_discard(&p)
 		ticket_abort(tk)
 		return
+	}
+	if len(host) > 0 {
+		metal.emit_quads(&rig.renderer, p.enc, prm.logical, prm.pixels, host, nil)
 	}
 	if !testing.expect_value(t, ticket_submit(tk, p.cmd), Error.None) {
 		pass_discard(&p)
@@ -379,6 +387,8 @@ test_metal_lease_survives_release :: proc(t: ^testing.T) {
 	testing.expect_value(t, e.reg.live_leases, held)
 	testing.expect_value(t, e.reg.consumer_releases, 1)
 	testing.expect_value(t, pc.live_entries(pc.cache_core(&e.cache)), 0)
+	// The painted entries were dropped through the shared sink while their leases live on.
+	testing.expect(t, e.drops >= 1, "painted entries are delivered as drops")
 
 	img, fok := pass_finish(t, &p)
 	if fok {
