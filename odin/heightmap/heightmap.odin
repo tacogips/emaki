@@ -10,7 +10,7 @@
 // deep copy. Fields are package-controlled: read through the query procedures
 // and mutate only through the setters.
 //
-// Allocation is fail-fast: allocation failure or size overflow traps.
+// Except for try_init_heights, allocation is fail-fast: allocation failure or size overflow traps.
 // Floating point: binary32 intermediates, source grouping, no reassociation.
 package heightmap
 
@@ -73,6 +73,36 @@ init :: proc(hm: ^Heightmap, default_height: f32, allocator := context.allocator
 	hm.prefix = make_dyn(f32, 1, allocator)
 	append(&hm.prefix, 0)
 	hm.ready = true
+}
+
+// Construct the same map as init, set_line_count and set_text_heights
+// with one update per line in ascending order. Both arrays are private until
+// the prefix is complete. A failed allocation leaves the destination untouched.
+@(require_results)
+try_init_heights :: proc(hm: ^Heightmap, h: f32, heights: []f32, allocator := context.allocator) -> bool {
+	ensure(!hm.ready, "heightmap already initialized")
+	ensure(valid_height(h), "Invalid line height")
+	count := 0
+	for x in heights {
+		if valid_height(x) && abs(x - h) > EPSILON {count += 1}
+	}
+	if count > max(int) / size_of(Block_Entry) {return false}
+	blocks, berr := make([dynamic]Block_Entry, 0, count, allocator)
+	if berr != nil {return false}
+	prefix, perr := make([dynamic]f32, 0, count + 1, allocator)
+	if perr != nil {
+		delete(blocks)
+		return false
+	}
+	for x, i in heights {
+		if valid_height(x) && abs(x - h) > EPSILON {
+			append(&blocks, Block_Entry{line=uint(i), has_text_height=true, text_height=x})
+		}
+	}
+	fill_prefix(&prefix, blocks[:], h)
+	hm^ = Heightmap{height_px=h, lines=uint(len(heights)), blocks=blocks, prefix=prefix, ready=true}
+	if count > 0 {bump(hm)}
+	return true
 }
 
 // destroy frees storage with its owning allocator and resets the struct.
@@ -525,17 +555,23 @@ make_dyn :: proc($T: typeid, capacity: int, allocator: runtime.Allocator) -> [dy
 build_prefix :: proc(blocks: []Block_Entry, h: f32, allocator: runtime.Allocator) -> [dynamic]f32 {
 	ensure(len(blocks) < max(int), "heightmap: allocation size overflow")
 	p := make_dyn(f32, len(blocks) + 1, allocator)
-	append(&p, 0)
+	fill_prefix(&p, blocks, h)
+	return p
+}
+
+@(private)
+fill_prefix :: proc(p: ^[dynamic]f32, blocks: []Block_Entry, h: f32) {
+	ensure(len(p^) == 0 && cap(p^) > len(blocks), "prefix storage too small")
+	append(p, 0)
 	for e in blocks {
-		prev := p[len(p) - 1]
+		prev := p^[len(p^) - 1]
 		extra: f32 = 0
 		if e.has_text_height {
 			extra = e.text_height - h
 		}
 		delta := (e.above + e.below) + extra
-		append(&p, prev + delta)
+		append(p, prev + delta)
 	}
-	return p
 }
 
 @(private)

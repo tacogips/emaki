@@ -825,3 +825,26 @@ test_opposite_infinite_height_terms :: proc(t: ^testing.T) {
 	testing.expect_value(t, max_scroll(&hm, 10), f32(0))
 	testing.expect_value(t, clamp_scroll(&hm, 5, 10), f32(0))
 }
+
+@(test)
+dense_init_matches_batch :: proc(t: ^testing.T) {
+	values := [11]f32{1, NAN_F32, 0, -1, INF_F32, 1 + EPSILON, 42.5, 1 + 2*EPSILON, 0.25, 900, 1}
+	updates: [len(values)]Text_Update
+	for x, i in values {updates[i] = {uint(i), x}}
+	for n in 0..=len(values) {
+		dense, batch: Heightmap
+		init(&batch, 1)
+		defer destroy(&batch)
+		set_line_count(&batch, uint(n))
+		set_text_heights(&batch, updates[:n])
+		if !testing.expect(t, try_init_heights(&dense, 1, values[:n])) {return}
+		defer destroy(&dense)
+		testing.expect_value(t, dense.lines, batch.lines)
+		testing.expect_value(t, dense.rev, batch.rev)
+		testing.expect(t, entries_equal(dense.blocks[:], batch.blocks[:]))
+		testing.expect_value(t, len(dense.prefix), len(batch.prefix))
+		for x, i in batch.prefix {
+			testing.expect_value(t, transmute(u32)dense.prefix[i], transmute(u32)x)
+		}
+	}
+}
