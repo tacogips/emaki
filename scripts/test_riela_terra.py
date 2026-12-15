@@ -1,4 +1,7 @@
 import json
+import os
+import shutil
+from unittest import mock
 from pathlib import Path
 import tempfile
 import unittest
@@ -32,6 +35,39 @@ class Fallback(unittest.TestCase):
         self.assertIsNone(check(start, dict(quota, backendEventType="tool_call_update",
                           backendEventContent="usage_limit"), end))
         self.assertIsNone(check(start, quota, dict(end, failureKind="maxStepsExceeded")))
+
+    def test_retry_starts_at_failed_step_once_even_if_terra_also_fails(self):
+        source = Path(".riela/workflows/page-images").resolve()
+        for step in ("implement", "test"):
+            with self.subTest(step=step), tempfile.TemporaryDirectory(dir=".raven") as tmp:
+                previous = Path.cwd()
+                os.chdir(tmp)
+                try:
+                    shutil.copytree(source, ".riela/workflows/page-images")
+                    def simulate(cmd, stdout, stderr):
+                        events = [
+                            dict(type="step_started", stepId=step, executionId="x",
+                                 sessionId="page-images-session-3"),
+                            dict(type="backend_event", executionId="x", backendEventType="stop",
+                                 backendEventMetadata={"kind": "usage_limit"}),
+                            dict(type="run_result", status="failed", exitCode=1),
+                        ]
+                        for event in events:
+                            print(json.dumps(event), file=stdout)
+                        return rt.subprocess.CompletedProcess(cmd, 1)
+
+                    with mock.patch("sys.argv", ["riela_terra.py", "page-images"]), \
+                         mock.patch.object(rt.subprocess, "run", side_effect=simulate) as run:
+                        self.assertEqual(rt.main(), 1)
+                    self.assertEqual(run.call_count, 2)
+                    retry = run.call_args.args[0]
+                    self.assertEqual(retry[-2:], ["--entry-step", step])
+                    overlay = Path(retry[retry.index("--workflow-definition-dir") + 1])
+                    node = overlay / "page-images" / "nodes" / f"node-{step}.json"
+                    self.assertEqual(json.loads(node.read_text())["model"], rt.TERRA)
+                    self.assertTrue((overlay / "run.jsonl").is_file())
+                finally:
+                    os.chdir(previous)
 
     def test_terra_overlay_keeps_review_and_original(self):
         source = Path(".riela/workflows/page-images")
