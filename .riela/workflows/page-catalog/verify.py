@@ -7,7 +7,7 @@ import subprocess
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 Path(".raven").mkdir(exist_ok=True)
-log = Path(".raven/page-catalog-check.log")
+log = Path(".raven/page-catalog-workflow.log")
 commands = [['run', 'build:port-raven'], ['exec', '--', 'python', '-B', 'odin/page_catalog/check.py']]
 passed = False
 with log.open("w") as out:

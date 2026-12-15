@@ -7,7 +7,7 @@ import subprocess
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 Path(".raven").mkdir(exist_ok=True)
-log = Path(".raven/drawing-layout-check.log")
+log = Path(".raven/drawing-layout-workflow.log")
 commands = [['exec', '--', 'python', '-B', 'tests/drawing-layout/check.py']]
 passed = False
 with log.open("w") as out:

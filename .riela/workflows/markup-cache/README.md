@@ -1,0 +1,16 @@
+# Typesetting cache for Emaki preview providers
+
+Inspect .raven/markup-reference/src/typeset/cache.rs, cache/tests.rs, typeset.rs and tests.rs alongside odin/markup/render.odin. Supply a real cache usable through the public document/render API in an external Odin consumer. Preserve user-visible behavior and tests while choosing Odin ownership and synchronization. Leave the actual Typst and LaTeX engines as host providers in this work. Do not claim engine parity from synthetic providers.
+
+One cold compilation at a time. Never hold the index lock during provider work, waiting or deep copies. A warm hit must finish while an unrelated cold job is parked. Coalesce identical misses including oversized results, recheck different keys, handle spurious wakeups, recursive calls and explicit provider failure. Avoid stale publication after invalidation. Specify key identity including syntax, body, placement and provider/config generation, anchor-independent reuse and per-caller fallback. Cache deterministic failures independently of transient resource errors. Avoid caching fallback text with the wrong source span. Preserve 32 entries, 8 MiB per entry, 16 MiB aggregate PNG budget, FIFO or justify changes. Bound key and metadata memory too. Check overflow before allocation. Readers must retain valid owned results across eviction, invalidation and destruction. Address allocator thread safety and shutdown. Avoid repeated PNG copies when no sharing requires them.
+
+Use Lean to prove admission, byte accounting and eviction bounds. Use Raven with the Rust Quint backend and replay actual production transitions for concurrent readers, publication, cancellation, stale generations and shutdown. Require real synchronized multithreaded tests using deterministic barriers and bounded timeouts, no timing-only claims. Include memory tracking, debug and optimized -vet, fault injection, race checks, a public markup.parse/render consumer, and exact mutation controls with green originals. Match the Rust fixtures explicitly. Prefer narrow new APIs over duplicating validation or depending on private storage.
+
+Only edit odin/markup_cache/ including design.md, design-review.md, implementation.md, tests.md, review.md, proofs and check.py. If necessary add a narrow reusable public operation to odin/markup/render.odin with tests there and verify the whole existing markup gate. No git, vendor, dependency or workflow edits. Use AGENTS.md, odin-coding, odin-package-design, raven-lean and raven-quint. Mark test-only sources #+test. Use scripts/odin_paths.py and fresh scratch under the inherited hashed build root. Keep evidence in .raven. On retries inspect .raven/markup-cache-workflow.log and previous findings. The independent command builds Raven and runs mise exec -- python -B odin/markup_cache/check.py. Record unexecuted checks honestly.
+
+From the repository root, prepare the immutable Rust reference in a fresh directory before starting.
+
+    mkdir -p .raven/markup-reference
+    git archive 6937479572a8e8fa83aecd514469fa73a44d409d:crates/emaki-markup | tar xf - -C .raven/markup-reference
+    python3 -B .riela/workflows/markup-cache/routes.py
+    riela workflow run markup-cache --workflow-definition-dir .riela/workflows --max-steps 60
