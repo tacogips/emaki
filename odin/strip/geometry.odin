@@ -24,8 +24,8 @@ sat_sub :: #force_inline proc "contextless" (a, b: u64) -> u64 {
 
 // resolve_width is max(min_width, fixed) or
 // max(min_width, min(MAX_COORD, floor(viewport * num / den))). A zero
-// denominator uses the viewport. An unknown kind resolves like a zero
-// proportion (the viewport); apply rejects such specs before storing them.
+// denominator uses the viewport. An unknown kind contributes a width of zero,
+// so it resolves to min_width; apply rejects such specs before storing them.
 resolve_width :: proc "contextless" (spec: Width_Spec, viewport, min_width: u64) -> u64 {
 	w: u64
 	switch spec.kind {

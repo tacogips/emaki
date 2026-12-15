@@ -218,6 +218,12 @@ theorem target_contains (c : Center) (l r v x : Nat) (hlr : l ≤ r) (hr : r ≤
     target c l r v x ≤ l ∧ r ≤ min (target c l r v x + v) MAXC := by
   cases c <;> simp only [target, centered] <;> (repeat' split) <;> omega
 
+/-- Exact fit (`r - l = v`) and every fitting span: the span stays contained. -/
+theorem target_contains_le (c : Center) (l r v x : Nat) (hlr : l ≤ r) (hr : r ≤ MAXC)
+    (hfit : r - l ≤ v) :
+    target c l r v x ≤ l ∧ r ≤ min (target c l r v x + v) MAXC := by
+  cases c <;> simp only [target, centered] <;> (repeat' split) <;> omega
+
 theorem target_wide (c : Center) (l r v x : Nat) (h : v ≤ r - l) : target c l r v x = l := by
   cases c <;> simp only [target] <;> (repeat' split) <;> omega
 

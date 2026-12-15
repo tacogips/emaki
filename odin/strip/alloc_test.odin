@@ -221,6 +221,15 @@ test_capacity_overflow_is_atomic :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.status, Status.Capacity_Overflow)
 		testing.expect_value(t, r.count, 0)
 	}
+	// Rejected inserts allocate nothing and leave view and backing intact.
+	testing.expect_value(t, f.calls, 0)
+	post, _ := view_of(&s)
+	testing.expect(t, views_equal(&before, &post))
+	now := backing_addrs(&s)
+	testing.expect_value(t, len(now), len(addrs))
+	for i in 0 ..< min(len(now), len(addrs)) {
+		testing.expect(t, now[i] == addrs[i])
+	}
 	// Expel is limited by the column count too.
 	must(t, &s, cmd_focus_column(0), 1000)
 	must(t, &s, cmd_consume_right_into_focused(), 1000)
@@ -240,8 +249,6 @@ test_capacity_overflow_is_atomic :: proc(t: ^testing.T) {
 	testing.expect_value(t, r.status, Status.Capacity_Overflow)
 	after, _ = view_of(&s)
 	testing.expect(t, views_equal(&mid, &after))
-	_ = before
-	_ = addrs
 	check_invariants(t, &s)
 }
 

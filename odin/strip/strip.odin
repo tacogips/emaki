@@ -453,10 +453,10 @@ stage_abort :: proc(s: ^Strip, st: ^Stage) {
 // no live state; on failure it frees what it allocated.
 @(private)
 stage_insert :: proc(s: ^Strip) -> (st: Stage, status: Status) {
-	need := s.ncols + 1 // ncols < limit_columns <= max(int), so no wrap
 	if s.ncols >= s.limit_columns {
 		return {}, .Capacity_Overflow
 	}
+	need := s.ncols + 1 // ncols < limit_columns, so ncols < max(int): no wrap
 	ncap := 0
 	grow := s.ncols == len(s.cols)
 	if grow {

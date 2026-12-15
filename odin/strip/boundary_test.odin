@@ -167,3 +167,47 @@ test_scripted_session_against_model :: proc(t: ^testing.T) {
 	testing.expect_value(t, snap.focus_column, 0)
 	testing.expect(t, !snap.has_focus_pane)
 }
+
+// Exact fit: a span of exactly the viewport width is contained by the target
+// in every mode, without needing the strict-fit branch.
+@(test)
+test_target_exact_fit :: proc(t: ^testing.T) {
+	for mode in ([]Center_Mode{.Never, .Always, .On_Overflow}) {
+		for cam in ([]u64{0, 150, 300, 1000}) {
+			got := target_camera_x(mode, 300, 500, 200, cam)
+			testing.expect_value(t, got, 300)
+		}
+	}
+	// At the top of the coordinate space as well.
+	top := max(u64)
+	testing.expect_value(t, target_camera_x(.Always, top - 10, top, 10, 0), top - 10)
+}
+
+// An empty strip snapshot reports no focus pane and a zero pane ID.
+@(test)
+test_empty_snapshot :: proc(t: ^testing.T) {
+	f: Fault
+	s: Strip
+	new_strip(&s, &f)
+	defer release(&s)
+	snap, ok := snapshot(&s)
+	testing.expect(t, ok)
+	testing.expect_value(t, snap.columns, 0)
+	testing.expect_value(t, snap.focus_column, 0)
+	testing.expect_value(t, snap.camera_x, 0)
+	testing.expect(t, !snap.has_focus_pane)
+	testing.expect_value(t, snap.focus_pane, 0)
+	testing.expect_value(t, f.calls, 0)
+}
+
+// An unknown width kind contributes zero and clamps to min_width.
+@(test)
+test_resolve_width_unknown_kind :: proc(t: ^testing.T) {
+	bad := Width_Spec {
+		kind = Width_Kind(7),
+		num  = 1,
+		den  = 2,
+	}
+	testing.expect_value(t, resolve_width(bad, 1000, 5), 5)
+	testing.expect_value(t, resolve_width(bad, 1000, 0), 0)
+}

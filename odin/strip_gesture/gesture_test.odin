@@ -238,7 +238,7 @@ test_glide_step_edges :: proc(t: ^testing.T) {
 	testing.expect_value(t, glide_step(&a, inf32()), Glide_Step.Moving)
 	testing.expect_value(t, a, b)
 	// Mirror: negative motion toward the lower bound.
-	m := Glide{100, -8000, 10, 1200}
+	m := Glide{1000, -8000, 10, 1200}
 	// The unconstrained path is 1000 - 2000*(1-exp(-4*t)).
 	// It reaches 10 between the fifth and sixth capped ticks.
 	for _ in 0..<5 {

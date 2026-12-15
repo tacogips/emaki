@@ -500,6 +500,9 @@ compare :: proc(st: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool 
 		if fc.act < u64(len(fc.ids)) {
 			ok = q.check_field(diffs, "st.focus_pane", fc.ids[fc.act], snap.focus_pane) && ok
 		}
+	} else {
+		// An empty strip reports a zero focus pane.
+		ok = q.check_field(diffs, "st.focus_pane", u64(0), snap.focus_pane) && ok
 	}
 	for c, i in e.st.cols {
 		lbl := fmt.tprintf("st.cols[%d]", i)
