@@ -12,7 +12,7 @@ import "core:testing"
 import "core:time"
 import page "../page"
 import pc "../pdf_cache"
-import MTL "vendor:darwin/Metal"
+import gm "../../vendor/gekko/gpu"
 
 // ---------------------------------------------------------------------------
 // Allocation tracking and failure injection
@@ -346,7 +346,7 @@ env_sink :: proc(state: rawptr, ev: pc.Drop) {
 
 // A headless cache (device nil) unless `device` is given. The big limits keep eviction out
 // of the way unless a test passes its own config.
-env_init :: proc(t: ^testing.T, e: ^Env, count: u32, device: ^MTL.Device = nil, config := pc.Cache_Config{max_entries = 256, max_bytes = 512 * 1024 * 1024}) -> bool {
+env_init :: proc(t: ^testing.T, e: ^Env, count: u32, device: ^gm.Device = nil, config := pc.Cache_Config{max_entries = 256, max_bytes = 512 * 1024 * 1024}) -> bool {
 	e^ = {}
 	e.alloc = begin_track(&e.tr)
 	fixture_init(&e.fx, count)

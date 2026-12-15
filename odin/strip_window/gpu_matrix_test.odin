@@ -7,7 +7,7 @@ package emaki_strip_window
 // production composition and encode path as gpu_test.odin; no window, no GUI.
 
 import "core:testing"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import strip "../strip"
 import gest "../strip_gesture"

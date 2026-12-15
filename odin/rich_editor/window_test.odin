@@ -18,7 +18,6 @@ import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import AK "vendor:darwin/AppKit"
-import MTK "vendor:darwin/MetalKit"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
 import rc "../rich_commands"
@@ -141,7 +140,7 @@ win_rig_init :: proc(tt: ^testing.T, r: ^Win_Rig, text: string, scale := 1.0) ->
 	h.metrics = test_metrics(scale, 400, 300)
 	h.have_metrics = true
 	h.active = true
-	h.native.view = (^MTK.View)(r.view)
+	h.native.view = auto_cast r.view
 	screen := Screen{user = &r.sc, to_screen = to_screen_test, from_screen = from_screen_test}
 	if !testing.expect(tt, host_bind(h, screen, mem_clipboard(&r.clip), r.view), "host_bind") {
 		win_rig_destroy(tt, r)
@@ -496,7 +495,7 @@ run_win_install_and_close :: proc(tt: ^testing.T) {
 	h2.ctx = context
 	h2.allocator = context.allocator
 	h2.panel = &r.f.p
-	h2.native.view = (^MTK.View)(r.view)
+	h2.native.view = auto_cast r.view
 	screen := Screen{user = &r.sc, to_screen = to_screen_test, from_screen = from_screen_test}
 	ok := host_bind(h2, screen, mem_clipboard(&r.clip), r.view) // the view is already bound
 	testing.expect(tt, !ok, "a second session cannot bind the view")

@@ -13,8 +13,7 @@ import d "../document"
 import r "../rich"
 import rl "../rich_layout"
 import t_ "../typography"
-import metal "../../vendor/gekko/metal"
-import MTL "vendor:darwin/Metal"
+import gm "../../vendor/gekko/gpu"
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -50,7 +49,7 @@ build_content :: proc(
 }
 
 // ink_bbox is the half-open bounding box of the non-clear pixels inside `b`.
-ink_bbox :: proc(img: Image, b: metal.Pixel_Box) -> (x0, y0, x1, y1: int, ok: bool) {
+ink_bbox :: proc(img: Image, b: gm.Pixel_Box) -> (x0, y0, x1, y1: int, ok: bool) {
 	x0, y0 = max(int), max(int)
 	x1, y1 = -1, -1
 	for y in max(b.top, 0) ..< min(b.bottom, img.h) {
@@ -78,7 +77,7 @@ row_extent :: proc(row: rl.Row) -> (lo, hi: f32, ok: bool) {
 	return
 }
 
-region_equal :: proc(a, b: Image, box: metal.Pixel_Box) -> bool {
+region_equal :: proc(a, b: Image, box: gm.Pixel_Box) -> bool {
 	if a.w != b.w || a.h != b.h {
 		return false
 	}
@@ -92,8 +91,8 @@ region_equal :: proc(a, b: Image, box: metal.Pixel_Box) -> bool {
 	return true
 }
 
-row_band :: proc(row: rl.Row, scale: f64, width: int) -> metal.Pixel_Box {
-	return metal.Pixel_Box{0, int(f64(row.y) * scale), width, int(math.ceil(f64(row.y + row.height) * scale))}
+row_band :: proc(row: rl.Row, scale: f64, width: int) -> gm.Pixel_Box {
+	return gm.Pixel_Box{0, int(f64(row.y) * scale), width, int(math.ceil(f64(row.y + row.height) * scale))}
 }
 
 // ---------------------------------------------------------------------------
@@ -126,7 +125,7 @@ aligned_rows_paint_at_the_layout_origin_at_both_scales :: proc(tt: ^testing.T) {
 			params.cursor = {} // isolate the glyph ink from the caret
 			img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, params}})
 			if !ok {continue}
-			x0, _, x1, _, inked := ink_bbox(img, metal.Pixel_Box{0, 0, img.w, img.h})
+			x0, _, x1, _, inked := ink_bbox(img, gm.Pixel_Box{0, 0, img.w, img.h})
 			if !testing.expect(tt, inked) {continue}
 			lo_px := int(f64(lo) * scale)
 			hi_px := int(math.ceil(f64(hi) * scale))
@@ -224,8 +223,8 @@ sized_span_paints_a_larger_face_on_the_shared_baseline :: proc(tt: ^testing.T) {
 		params.cursor = {}
 		img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, params}})
 		if !ok {continue}
-		_, by0, _, by1, bok := ink_bbox(img, metal.Pixel_Box{int(f64(big_lo) * scale), 0, int(math.ceil(f64(big_hi) * scale)), img.h})
-		_, sy0, _, sy1, sok := ink_bbox(img, metal.Pixel_Box{int(f64(small_lo) * scale), 0, int(math.ceil(f64(small_hi) * scale)), img.h})
+		_, by0, _, by1, bok := ink_bbox(img, gm.Pixel_Box{int(f64(big_lo) * scale), 0, int(math.ceil(f64(big_hi) * scale)), img.h})
+		_, sy0, _, sy1, sok := ink_bbox(img, gm.Pixel_Box{int(f64(small_lo) * scale), 0, int(math.ceil(f64(small_hi) * scale)), img.h})
 		if !testing.expect(tt, bok && sok) {continue}
 		testing.expectf(tt, by1 - by0 > sy1 - sy0 + 6 * s, "32 pt ink height %d must exceed the 16 pt height %d at %vx", by1 - by0, sy1 - sy0, scale)
 		// Both words sit on the baseline their glyph origins carry (overshoot < 2 pt).
@@ -278,7 +277,7 @@ overlapping_rows_follow_the_ordinary_then_sized_draw_order :: proc(tt: ^testing.
 		second_sized.meta.classes = segment_classes(view, []bool{false, true})
 		img_c, ok_c := render(tt, &rig, logical, scale, []Panel_Case{{view, second_sized}})
 		if !ok_a || !ok_b || !ok_c {continue}
-		full := metal.Pixel_Box{0, 0, img_a.w, img_a.h}
+		full := gm.Pixel_Box{0, 0, img_a.w, img_a.h}
 		// Row 1 is ordinary and drawn last in A and C; marking row 0 sized moves it on top.
 		testing.expect_value(tt, string(img_a.px), string(img_c.px))
 		testing.expect(tt, string(img_a.px) != string(img_b.px), "marking a row sized must change the overlap")
@@ -332,7 +331,7 @@ leading_block_row_is_unlabelled_and_numbers_follow_logical_lines :: proc(tt: ^te
 		_, perr := prepare_panel(&rig.painter, of.frame, view, &params)
 		testing.expect_value(tt, perr, Error.None)
 		fr := frame_slabs(&rig, of)
-		seam_px := u32(metal.edge_to_pixel(GUTTER_WIDTH, logical.x, fr.pixels.x))
+		seam_px := u32(gm.edge_to_pixel(GUTTER_WIDTH, logical.x, fr.pixels.x))
 		labels := 0
 		for dr in fr.draws {
 			if dr.scissor[2] <= seam_px {
@@ -397,7 +396,7 @@ four_digit_width_line_numbers_clamp_to_the_gutter_edge :: proc(tt: ^testing.T) {
 		}
 		// The clamped label never starts left of the gutter: its first column keeps the fill.
 		band := row_band(view.rows[99], scale, gutter_px)
-		edge := metal.Pixel_Box{0, band.top, s, band.bottom}
+		edge := gm.Pixel_Box{0, band.top, s, band.bottom}
 		changed := 0
 		for y in edge.top ..< edge.bottom {
 			for x in edge.left ..< edge.right {
@@ -410,14 +409,14 @@ four_digit_width_line_numbers_clamp_to_the_gutter_edge :: proc(tt: ^testing.T) {
 		testing.expect_value(tt, changed, 0)
 		// ... and nothing of the gutter reaches into the text column.
 		seam := int(math.ceil(GUTTER_WIDTH * scale - 0.5))
-		testing.expect_value(tt, count_where(img, metal.Pixel_Box{seam, band.top, seam + 2 * s, band.bottom}, is_label_blue), 0)
+		testing.expect_value(tt, count_where(img, gm.Pixel_Box{seam, band.top, seam + 2 * s, band.bottom}, is_label_blue), 0)
 	}
 }
 
 // ---------------------------------------------------------------------------
 // Caret variants and z-order
 
-box_all :: proc(img: Image, box: metal.Pixel_Box, pred: proc(p: [4]int) -> bool) -> bool {
+box_all :: proc(img: Image, box: gm.Pixel_Box, pred: proc(p: [4]int) -> bool) -> bool {
 	n := (box.right - box.left) * (box.bottom - box.top)
 	return n > 0 && count_where(img, box, pred) == n
 }
@@ -448,11 +447,11 @@ caret_shapes_paint_over_ink_in_their_exact_boxes :: proc(tt: ^testing.T) {
 			img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, with_caret}})
 			bare, bok := render(tt, &rig, logical, scale, []Panel_Case{{view, without}})
 			if !ok || !bok {continue}
-			box, visible := rect_pixel_box(metal.Rect{f64(c.x), f64(c.y), f64(c.w), f64(c.h)}, logical.x, logical.y, img.w, img.h)
+			box, visible := rect_pixel_box(gm.Rect{f64(c.x), f64(c.y), f64(c.w), f64(c.h)}, logical.x, logical.y, img.w, img.h)
 			if !testing.expect(tt, visible) {continue}
 			testing.expectf(tt, box_all(img, box, is_red), "%v caret must fill its whole box with the cursor color at %vx", shape, scale)
 			// Just outside the box nothing is red.
-			ring := metal.Pixel_Box{box.left - 1, box.top - 1, box.right + 1, box.bottom + 1}
+			ring := gm.Pixel_Box{box.left - 1, box.top - 1, box.right + 1, box.bottom + 1}
 			testing.expect_value(tt, count_where(img, ring, is_red), (box.right - box.left) * (box.bottom - box.top))
 			switch shape {
 			case .Bar:
@@ -506,7 +505,7 @@ marker_edge_carets_fill_the_block_row_height_at_both_edges :: proc(tt: ^testing.
 			params.cursor = Color{1, 0, 0, 1}
 			img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, params}})
 			if !ok {continue}
-			box, visible := rect_pixel_box(metal.Rect{f64(c.x), f64(c.y), f64(c.w), f64(c.h)}, logical.x, logical.y, img.w, img.h)
+			box, visible := rect_pixel_box(gm.Rect{f64(c.x), f64(c.y), f64(c.w), f64(c.h)}, logical.x, logical.y, img.w, img.h)
 			if !testing.expect(tt, visible) {continue}
 			testing.expectf(tt, box_all(img, box, is_red), "marker edge %d caret must be solid at %vx", edge, scale)
 			// No provider: everything but the caret stays at the clear color.
@@ -534,20 +533,20 @@ STRIPE :: 10.0
 // patterned_draw paints horizontal stripes (red on even bands, blue on odd) anchored at the
 // top of the FULL slot. A callback that honors the contract draws the slot unscaled and lets
 // the clip crop it, so the stripe phase at the clip edge reveals how much was cropped.
-patterned_draw :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, request: ^Media_Request) -> bool {
+patterned_draw :: proc(user: rawptr, enc: ^gm.Encoder, request: ^Media_Request) -> bool {
 	log := (^Media_Log)(user)
 	append(&log.requests, request^)
 	n := int(request.slot.height / STRIPE)
-	quads := make([]metal.Quad, n, context.temp_allocator)
+	quads := make([]gm.Quad, n, context.temp_allocator)
 	for k in 0 ..< n {
 		color := Color{1, 0, 0, 1} if k % 2 == 0 else Color{0, 0, 1, 1}
-		quads[k] = metal.Quad {
-			bounds = metal.Rect{request.slot.x, request.slot.y + f64(k) * STRIPE, request.slot.width, STRIPE},
+		quads[k] = gm.Quad {
+			bounds = gm.Rect{request.slot.x, request.slot.y + f64(k) * STRIPE, request.slot.width, STRIPE},
 			clip   = request.clip,
 			rgba   = color,
 		}
 	}
-	metal.emit_quads(&log.rig.renderer, enc, request.logical, request.pixels, quads, nil)
+	gm.emit_quads(&log.rig.renderer, enc, request.logical, request.pixels, quads, nil)
 	return true
 }
 
@@ -575,8 +574,8 @@ patterned_media_cropped_above_the_viewport_keeps_its_source_phase :: proc(tt: ^t
 		if !ok {continue}
 		if !testing.expect_value(tt, len(log.requests), 1) {continue}
 		req := log.requests[0]
-		testing.expect_value(tt, req.slot, metal.Rect{10, -20, 60, 80}) // never shrunk to the visible part
-		testing.expect_value(tt, req.clip, metal.Rect{10, 0, 60, 40})
+		testing.expect_value(tt, req.slot, gm.Rect{10, -20, 60, 80}) // never shrunk to the visible part
+		testing.expect_value(tt, req.clip, gm.Rect{10, 0, 60, 40})
 		// Bands: [-20,-10) red, [-10,0) blue, [0,10) red, [10,20) blue, [20,30) red, [30,40) blue.
 		x := 40 * s
 		testing.expect(tt, is_red(pixel(img, x, 5 * s)), "first visible band is the third source band")
@@ -589,7 +588,7 @@ patterned_media_cropped_above_the_viewport_keeps_its_source_phase :: proc(tt: ^t
 		testing.expect(tt, is_clear(img, x, 45 * s))
 		testing.expect(tt, is_clear(img, 5 * s, 20 * s))
 		testing.expect(tt, is_clear(img, 75 * s, 20 * s))
-		box, _ := rect_pixel_box(metal.Rect{10, 0, 60, 40}, logical.x, logical.y, img.w, img.h)
+		box, _ := rect_pixel_box(gm.Rect{10, 0, 60, 40}, logical.x, logical.y, img.w, img.h)
 		testing.expect_value(tt, ink_outside(img, box), 0)
 		testing.expect_value(tt, req.clip_px, box)
 	}
@@ -619,18 +618,18 @@ media_callback_state_never_leaks_into_the_next_panel_on_the_same_encoder :: proc
 		log.requests = make([dynamic]Media_Request, context.allocator)
 		defer delete(log.requests)
 		pa := default_params(media_view, logical)
-		pa.bounds = metal.Rect{0, 0, 100, 60}
+		pa.bounds = gm.Rect{0, 0, 100, 60}
 		pa.clip = pa.bounds
 		pa.media = Media_Provider{&log, patterned_draw}
 		// Panel B: shaped text translated into the right half.
 		pb := default_params(text_view, logical)
 		pb.origin = {100, 0}
-		pb.bounds = metal.Rect{100, 0, 100, 60}
+		pb.bounds = gm.Rect{100, 0, 100, 60}
 		pb.clip = pb.bounds
 		pb.cursor = {}
 
-		left := metal.Pixel_Box{0, 0, 100 * s, 60 * s}
-		right := metal.Pixel_Box{100 * s, 0, 200 * s, 60 * s}
+		left := gm.Pixel_Box{0, 0, 100 * s, 60 * s}
+		right := gm.Pixel_Box{100 * s, 0, 200 * s, 60 * s}
 		only_a, ok1 := render(tt, &rig, logical, scale, []Panel_Case{{media_view, pa}})
 		only_b, ok2 := render(tt, &rig, logical, scale, []Panel_Case{{text_view, pb}})
 		a_then_b, ok3 := render(tt, &rig, logical, scale, []Panel_Case{{media_view, pa}, {text_view, pb}})

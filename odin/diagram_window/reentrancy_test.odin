@@ -14,9 +14,8 @@ import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
 import input "../diagram_input"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
-import MTL "vendor:darwin/Metal"
 
 // Frame pointers are never dereferenced: every path exercised here returns before a Metal call.
 fake_byte: u8
@@ -26,8 +25,8 @@ attach_fake_view :: proc(h: ^Host) -> window.Frame {
 	h.up += {.View}
 	return window.Frame {
 		renderer = h.renderer,
-		command_buffer = (^MTL.CommandBuffer)(&fake_byte),
-		pass = (^MTL.RenderPassDescriptor)(&fake_byte),
+		command_buffer = (^gm.Command)(&fake_byte),
+		pass = (^gm.Pass)(&fake_byte),
 		metrics = HEADLESS_METRICS,
 		sequence = 1,
 	}

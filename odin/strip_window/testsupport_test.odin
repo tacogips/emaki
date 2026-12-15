@@ -11,7 +11,7 @@ import strip "../strip"
 import ctl "../strip_controller"
 import gtext "../../vendor/gekko/text"
 import paths "../../vendor/gekko/paths"
-import MTL "vendor:darwin/Metal"
+import gm "../../vendor/gekko/gpu"
 
 // A custom draw operation that only counts its retirement (no GPU work).
 Custom_Probe :: struct {
@@ -24,7 +24,7 @@ custom_prepare :: proc(user: rawptr, viewport, clip: Rect, target: paths.Target)
 	return true
 }
 
-custom_encode :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> bool {
+custom_encode :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Target, target: paths.Target) -> bool {
 	return true
 }
 
