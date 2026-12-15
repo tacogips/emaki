@@ -3,16 +3,20 @@ package main
 
 // Offscreen A/B benchmark for `odin/diagram_view` comparing the scalar production
 // `dv.view_encode` (A) against the evaluated 127-sprite batched candidate (B) on the exact
-// same prepared `View` generation, device, queue, target and textures.
+// same prepared `View` generation, device, queue, target and sprites.
 //
 // Build and run from checkout root:
 //   odin build odin/diagram_view/bench_interleave -vet -o:speed -out:.raven/diagram-interleave-bench
 //   env MTL_DEBUG_LAYER=0 .raven/diagram-interleave-bench [--scale 1|2|both] [--case all|<name>]
 //       [--warmup 30] [--pairs 120] [--raw-dir .raven/raw-run1]
 //
-// Prebuilt preparation, BGRA readback parity verification, and instrumented counting /
-// memory checks run outside timing. Timing uses warmed AB/BA alternating pairs, one
-// command buffer per sample, no readback blit during timing.
+// Prebuilt preparation, BGRA readback parity verification, observed counting and allocation
+// checks run outside timing. Timing uses warmed AB/BA alternating pairs, one command per
+// sample, no readback and no observation during timing.
+//
+// Every GPU resource comes from vendor/gekko/gputest and vendor/gekko/gpu: this program holds
+// no native handle, selector, descriptor, blit or instrumentation of its own. Diagnostic
+// counts are read from `gputest.observe`, never derived from frame histograms.
 
 import "core:fmt"
 import "core:math"
@@ -24,11 +28,11 @@ import "core:strings"
 import "core:time"
 import dg "../../diagram"
 import dv ".."
-import metal "../../../vendor/gekko/metal"
+import NS "core:sys/darwin/Foundation"
+import gpu "../../../vendor/gekko/gpu"
+import gputest "../../../vendor/gekko/gputest"
 import paths "../../../vendor/gekko/paths"
 import text "../../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 LW :: 800.0
 LH :: 600.0
@@ -64,8 +68,9 @@ Config :: struct {
 	raw_dir:     string,
 }
 
+// The fixture owns the renderer. Host lives at one stable address on the creating thread.
 Host :: struct {
-	renderer:     metal.Renderer,
+	fixture:      gputest.Fixture,
 	path_painter: paths.Painter,
 	text_painter: text.Painter,
 	view:         dv.View,
@@ -85,6 +90,7 @@ Span_Histogram :: struct {
 	sprite_max_len:     int,
 }
 
+// Observed, never estimated: every field is summed from the events of one observed pass.
 Encode_Counts :: struct {
 	passes:         u64,
 	quad_draws:     u64,
@@ -113,27 +119,25 @@ Pair_Record :: struct {
 
 // ---------------------------------------------------------------------------------------
 // Benchmark-only 127-sprite batched candidate mirroring `interleave-design.md`.
-// Identical preflight, span traversal, full-scissor restoration and submission accounting
-// as production scalar `dv.view_encode`.
+// Identical preflight, span traversal, full-clip restoration and submission accounting
+// as production scalar `dv.view_encode`. Constants are uploaded once per chunk of a span;
+// every sprite still binds its own texture and clip and draws at its own record index.
 // ---------------------------------------------------------------------------------------
 
-SPRITE_BATCH_CAP :: 127
-
+// The published batch bound is the one this candidate uploads.
+#assert(text.PREPARED_BATCH_CAP == 127)
 #assert(size_of(text.Sprite_Constants) == 32)
 #assert(align_of(text.Sprite_Constants) == 16)
 #assert(offset_of(text.Sprite_Constants, rect) == 0)
 #assert(offset_of(text.Sprite_Constants, origin) == 16)
 #assert(offset_of(text.Sprite_Constants, size) == 24)
-#assert(size_of([SPRITE_BATCH_CAP]text.Sprite_Constants) == 4064)
-#assert(size_of([SPRITE_BATCH_CAP]text.Sprite_Constants) < 4096)
+#assert(size_of([text.PREPARED_BATCH_CAP]text.Sprite_Constants) == 4064)
+#assert(size_of([text.PREPARED_BATCH_CAP]text.Sprite_Constants) < 4096)
 
 view_usable_ref :: #force_inline proc(v: ^dv.View) -> bool {
 	if v == nil || !v.ready || v.renderer == nil {return false}
 	r := v.renderer
-	if r.state != .Ready || r.device == nil || r.queue == nil {return false}
-	if v.path_painter == nil || !v.path_painter.ready || v.path_painter.renderer != r {return false}
-	if v.text_painter == nil || !v.text_painter.ready || v.text_painter.renderer != r || v.text_painter.pipeline == nil {return false}
-	return true
+	return gpu.ready(r) && paths.bound_to(v.path_painter, r) && text.bound_to(v.text_painter, r)
 }
 
 to_error_paths_ref :: proc(e: paths.Error) -> dv.Error {
@@ -149,189 +153,356 @@ to_error_paths_ref :: proc(e: paths.Error) -> dv.Error {
 	return .Paths
 }
 
-emit_sprite_span_batched_candidate :: proc(enc: ^MTL.RenderCommandEncoder, ops: []dv.Sprite_Op) {
-	consts: [SPRITE_BATCH_CAP]text.Sprite_Constants = ---
+emit_sprite_span_batched_candidate :: proc(enc: ^gpu.Encoder, ops: []dv.Sprite_Op) {
+	consts: [text.PREPARED_BATCH_CAP]text.Sprite_Constants = ---
 	off := 0
 	rem := len(ops)
 	for rem > 0 {
-		k := min(rem, SPRITE_BATCH_CAP)
+		k := min(rem, text.PREPARED_BATCH_CAP)
 		chunk := ops[off:off + k]
 		for j in 0 ..< k {consts[j] = chunk[j].consts}
-		nbytes := k * size_of(text.Sprite_Constants)
-		enc->setVertexBytes(([^]byte)(&consts[0])[:nbytes], 0)
+		text.upload_prepared_constants(enc, consts[:k])
 		for j in 0 ..< k {
 			op := &chunk[j]
-			enc->setFragmentTexture(op.rec.sprite.texture, 0)
-			enc->setScissorRect(
-				MTL.ScissorRect {
-					x = NS.UInteger(op.scissor[0]),
-					y = NS.UInteger(op.scissor[1]),
-					width = NS.UInteger(op.scissor[2] - op.scissor[0]),
-					height = NS.UInteger(op.scissor[3] - op.scissor[1]),
-				},
-			)
-			enc->drawPrimitives(.TriangleStrip, NS.UInteger(4 * j), 4)
+			text.draw_prevalidated_at(enc, &op.rec.sprite, &op.prepared, j)
 		}
 		off += k
 		rem -= k
 	}
 }
 
-view_encode_batched_candidate :: proc(v: ^dv.View, enc: ^MTL.RenderCommandEncoder, target: paths.Target) -> (sub: dv.Submission, err: dv.Error) {
+view_encode_batched_candidate :: proc(v: ^dv.View, enc: ^gpu.Encoder, target: paths.Target) -> (sub: dv.Submission, err: dv.Error) {
 	if !view_usable_ref(v) {return {}, .Not_Ready}
 	f := v.current
 	if f == nil {return {}, .Not_Ready}
 	if enc == nil {return {}, .Bad_Input}
 	if f.target != target {return {}, .Stale}
-	if enc->device() != v.renderer.device {return {}, .Metal}
+	if !gpu.owns_encoder(v.renderer, enc) {return {}, .Metal}
 	if e := dv.validate_frame(v, f); e != .None {return {}, e}
 	if len(f.spans) == 0 {return {}, .None}
 	if perr := paths.validate_draws(v.path_painter, target, f.draws[:]); perr != .None {return {}, to_error_paths_ref(perr)}
 
-	w, h := target.pixels.x, target.pixels.y
-	full := MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)}
-	enc->setScissorRect(full)
+	gpu.reset_clip(enc, target.pixels)
 	for sp in f.spans {
 		switch sp.kind {
 		case .Quads:
-			metal.emit_quads(v.renderer, enc, target.logical, target.pixels, f.quads[sp.first:sp.first + sp.count], nil)
+			gpu.emit_quads(v.renderer, enc, target.logical, target.pixels, f.quads[sp.first:sp.first + sp.count], nil)
 		case .Paths:
 			if perr := paths.emit_paths(v.path_painter, enc, target, f.draws[sp.first:sp.first + sp.count]); perr != .None {
-				enc->setScissorRect(full)
+				gpu.reset_clip(enc, target.pixels)
 				return {}, to_error_paths_ref(perr)
 			}
 		case .Sprites:
-			enc->setRenderPipelineState(v.text_painter.pipeline)
+			if !text.bind_prepared(v.text_painter, enc) {return {}, .Metal}
 			if sp.count == 1 {
 				op := &f.sprites[sp.first]
-				bytes := ([^]byte)(&op.consts)[:size_of(text.Sprite_Constants)]
-				enc->setVertexBytes(bytes, 0)
-				enc->setFragmentTexture(op.rec.sprite.texture, 0)
-				enc->setScissorRect(
-					MTL.ScissorRect {
-						x = NS.UInteger(op.scissor[0]),
-						y = NS.UInteger(op.scissor[1]),
-						width = NS.UInteger(op.scissor[2] - op.scissor[0]),
-						height = NS.UInteger(op.scissor[3] - op.scissor[1]),
-					},
-				)
-				enc->drawPrimitives(.TriangleStrip, 0, 4)
+				text.emit_prevalidated(enc, &op.rec.sprite, &op.prepared)
 			} else {
 				#force_no_inline emit_sprite_span_batched_candidate(enc, f.sprites[sp.first:sp.first + sp.count])
 			}
-			enc->setScissorRect(full)
+			gpu.reset_clip(enc, target.pixels)
 		}
 	}
-	enc->setScissorRect(full)
+	gpu.reset_clip(enc, target.pixels)
 	f.in_flight += 1
 	v.stats.encodes += 1
 	return dv.Submission{frame = f}, .None
 }
 
-// Matched instrumented encoder run (outside timing) counting actual pass opens, draws by
-// kind, sprite constant upload calls and constant bytes at issue sites.
-encode_instrumented :: proc(
-	v: ^dv.View,
-	cmd: ^MTL.CommandBuffer,
-	rpd: ^MTL.RenderPassDescriptor,
-	target: paths.Target,
-	clear: MTL.ClearColor,
-	route: Route,
-	counts: ^Encode_Counts,
-) -> (sub: dv.Submission, ok: bool) {
-	w, h := target.pixels.x, target.pixels.y
-	att := rpd->colorAttachments()->object(0)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear)
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if enc == nil {return {}, false}
-	counts.passes += 1
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
+// The one encode entry shared by parity, observation, allocation and timing runs. The caller
+// owns the encoder and ends it.
+encode_route :: proc(h: ^Host, enc: ^gpu.Encoder, target: paths.Target, route: Route) -> (sub: dv.Submission, err: dv.Error) {
+	switch route {
+	case .Scalar_A:
+		return dv.view_encode(&h.view, enc, target)
+	case .Batched_B:
+		return view_encode_batched_candidate(&h.view, enc, target)
+	}
+	return {}, .Bad_Input
+}
 
-	f := v.current
-	if f == nil || dv.validate_frame(v, f) != .None {
-		enc->endEncoding()
-		return {}, false
+// ---------------------------------------------------------------------------------------
+// Checked command helpers over gputest (outside timing).
+// ---------------------------------------------------------------------------------------
+
+expect_ok :: proc(what: string, st: gputest.Status) -> bool {
+	if st != .Ok {
+		fmt.eprintfln("  gputest.%s: %v", what, st)
+		return false
 	}
-	if len(f.spans) == 0 {
-		enc->endEncoding()
-		return {}, true
+	return true
+}
+
+// Discards unsubmitted work. Safe on an already empty command; never used after commit.
+discard_checked :: proc(k: ^gputest.Command) {
+	expect_ok("discard", gputest.discard(k))
+}
+
+// Waits to a terminal status. `.Pending` keeps the pin and permits another wait.
+wait_terminal :: proc(k: ^gputest.Command) -> gputest.Status {
+	st := gputest.wait(k)
+	for st == .Pending {
+		st = gputest.wait(k)
 	}
-	if paths.validate_draws(v.path_painter, target, f.draws[:]) != .None {
-		enc->endEncoding()
-		return {}, false
+	return st
+}
+
+// Ends the fixture encoder, stages, submits, waits to a terminal status and takes tightly
+// packed top-down BGRA (4 * w * h bytes, caller deletes). Unsubmitted work is discarded;
+// submitted work is waited and closed. Every path leaves `k` empty.
+readback_bgra :: proc(k: ^gputest.Command, size: [2]int) -> (bytes: []u8, ok: bool) {
+	if !expect_ok("end", gputest.end(k)) {
+		discard_checked(k)
+		return
 	}
-	full := MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)}
-	enc->setScissorRect(full)
-	qstats: metal.Encode_Stats
-	pstats: paths.Path_Stats
-	for sp in f.spans {
-		switch sp.kind {
-		case .Quads:
-			metal.emit_quads(v.renderer, enc, target.logical, target.pixels, f.quads[sp.first:sp.first + sp.count], &qstats)
-		case .Paths:
-			if paths.emit_paths(v.path_painter, enc, target, f.draws[sp.first:sp.first + sp.count], &pstats) != .None {
-				enc->setScissorRect(full)
-				enc->endEncoding()
-				return {}, false
-			}
-		case .Sprites:
-			enc->setRenderPipelineState(v.text_painter.pipeline)
-			if route == .Scalar_A || sp.count == 1 {
-				for i in sp.first ..< sp.first + sp.count {
-					op := &f.sprites[i]
-					nbytes := size_of(text.Sprite_Constants)
-					enc->setVertexBytes(([^]byte)(&op.consts)[:nbytes], 0)
-					counts.sprite_uploads += 1
-					counts.sprite_bytes += u64(nbytes)
-					enc->setFragmentTexture(op.rec.sprite.texture, 0)
-					enc->setScissorRect(MTL.ScissorRect{
-						x = NS.UInteger(op.scissor[0]),
-						y = NS.UInteger(op.scissor[1]),
-						width = NS.UInteger(op.scissor[2] - op.scissor[0]),
-						height = NS.UInteger(op.scissor[3] - op.scissor[1]),
-					})
-					enc->drawPrimitives(.TriangleStrip, 0, 4)
-					counts.sprite_draws += 1
-				}
-			} else {
-				consts: [127]text.Sprite_Constants = ---
-				off := sp.first
-				rem := sp.count
-				for rem > 0 {
-					k := min(rem, 127)
-					for j in 0 ..< k {consts[j] = f.sprites[off + j].consts}
-					nbytes := k * size_of(text.Sprite_Constants)
-					enc->setVertexBytes(([^]byte)(&consts[0])[:nbytes], 0)
-					counts.sprite_uploads += 1
-					counts.sprite_bytes += u64(nbytes)
-					for j in 0 ..< k {
-						op := &f.sprites[off + j]
-						enc->setFragmentTexture(op.rec.sprite.texture, 0)
-						enc->setScissorRect(MTL.ScissorRect{
-							x = NS.UInteger(op.scissor[0]),
-							y = NS.UInteger(op.scissor[1]),
-							width = NS.UInteger(op.scissor[2] - op.scissor[0]),
-							height = NS.UInteger(op.scissor[3] - op.scissor[1]),
-						})
-						enc->drawPrimitives(.TriangleStrip, NS.UInteger(4 * j), 4)
-						counts.sprite_draws += 1
-					}
-					off += k
-					rem -= k
-				}
-			}
-			enc->setScissorRect(full)
+	if !expect_ok("stage_bgra", gputest.stage_bgra(k, size)) {
+		discard_checked(k)
+		return
+	}
+	if !expect_ok("commit", gputest.commit(k)) {
+		discard_checked(k)
+		return
+	}
+	waited := expect_ok("wait", wait_terminal(k))
+	if waited {
+		got, tst := gputest.take_bgra(k)
+		if expect_ok("take_bgra", tst) && len(got) == 4 * size.x * size.y {
+			bytes = got
+		} else if got != nil {
+			delete(got)
 		}
 	}
-	enc->setScissorRect(full)
-	enc->endEncoding()
-	counts.quad_draws += qstats.visible
-	counts.path_draws += pstats.draws
-	f.in_flight += 1
-	v.stats.encodes += 1
-	return dv.Submission{frame = f}, true
+	closed := expect_ok("close", gputest.close(k))
+	ok = waited && closed && bytes != nil
+	if !ok && bytes != nil {
+		delete(bytes)
+		bytes = nil
+	}
+	return
+}
+
+// ---------------------------------------------------------------------------------------
+// Observed counting (outside timing). The diagnostic command goes through gputest.observe:
+// its events are the only source of the counts.
+// ---------------------------------------------------------------------------------------
+
+Observe_Ctx :: struct {
+	h:      ^Host,
+	pass:   ^gpu.Pass, // configured by gputest.pass for this command only
+	target: paths.Target,
+	route:  Route,
+	sub:    dv.Submission, // caller storage, kept even if the callback later fails
+	err:    dv.Error,
+	opened: int,
+	ended:  int,
+}
+
+// Synchronous callback. Uses only the borrowed command and the configured pass: no owner call
+// and nothing escapes. A successful open is always ended.
+observed_callback :: proc(cmd: ^gpu.Command, user: rawptr) -> bool {
+	c := (^Observe_Ctx)(user)
+	enc := gpu.begin_overlay(cmd, c.pass)
+	if enc == nil {return false}
+	c.opened += 1
+	c.sub, c.err = encode_route(c.h, enc, c.target, c.route)
+	gpu.end_overlay(enc)
+	c.ended += 1
+	return c.err == .None
+}
+
+// Checked upper bound of events for one encode of the frame: two delimiters, up to two events
+// per quad or sprite and three per path draw.
+events_bound :: proc(f: ^dv.Frame) -> (n: int, ok: bool) {
+	n = 2
+	terms := [3][2]int{{len(f.quads), 2}, {len(f.sprites), 2}, {len(f.draws), 3}}
+	for t in terms {
+		if t[0] < 0 || t[0] > (max(int) - n) / t[1] {return 0, false}
+		n += t[0] * t[1]
+	}
+	return n, true
+}
+
+add_checked :: proc(dst: ^u64, v: u64, ok: ^bool) {
+	r := dst^ + v
+	if r < dst^ {ok^ = false}
+	dst^ = r
+}
+
+Parsed :: struct {
+	counts:         gputest.Counts, // recomputed from the events
+	quad_draws:     u64, // summed instances of quad groups
+	path_draws:     u64,
+	sprite_draws:   u64,
+	sprite_uploads: u64,
+	sprite_bytes:   u64,
+}
+
+// Parses the written prefix with checked lookahead. Encoder 1 throughout, one initial Open and
+// one final End; the interior is consumed in paint order as quad, path and sprite groups only.
+parse_events :: proc(ev: []gputest.Event) -> (p: Parsed, msg: string) {
+	n := len(ev)
+	if n < 2 {return {}, "fewer than two events"}
+	if ev[0].kind != .Open || ev[0].encoder != 1 {return {}, "first event is not Open of encoder 1"}
+	if ev[n - 1].kind != .End || ev[n - 1].encoder != 1 {return {}, "last event is not End of encoder 1"}
+
+	sums_ok := true
+	for e in ev {
+		if e.encoder != 1 {return {}, "event on an encoder other than 1"}
+		switch e.kind {
+		case .Open:
+			add_checked(&p.counts.opens, 1, &sums_ok)
+		case .End:
+			add_checked(&p.counts.ends, 1, &sums_ok)
+		case .Vertex:
+			add_checked(&p.counts.vertex_calls, 1, &sums_ok)
+			add_checked(&p.counts.vertex_bytes, e.length, &sums_ok)
+		case .Fragment:
+			add_checked(&p.counts.fragment_calls, 1, &sums_ok)
+			add_checked(&p.counts.fragment_bytes, e.length, &sums_ok)
+		case .Draw:
+			add_checked(&p.counts.draws, 1, &sums_ok)
+			add_checked(&p.counts.instances, 1, &sums_ok)
+		case .Draw_Instanced:
+			add_checked(&p.counts.draws, 1, &sums_ok)
+			add_checked(&p.counts.instances, e.instances, &sums_ok)
+		}
+	}
+	if !sums_ok {return {}, "event sums overflow"}
+	if p.counts.opens != 1 || p.counts.ends != 1 {return {}, "not exactly one Open and one End"}
+
+	last := n - 1 // index of the final End
+	i := 1
+	for i < last {
+		v := ev[i]
+		if v.kind != .Vertex || v.index != 0 || v.length == 0 {return {}, "group does not start with a positive upload at slot 0"}
+		if i + 1 >= last {return {}, "truncated group after upload"}
+		nx := ev[i + 1]
+		switch nx.kind {
+		case .Draw_Instanced:
+			if nx.start != 0 || nx.vertices != 4 || nx.instances < 1 || nx.instances > 127 || v.length != 32 * nx.instances {
+				return {}, "malformed quad group"
+			}
+			add_checked(&p.quad_draws, nx.instances, &sums_ok)
+			i += 2
+		case .Fragment:
+			if nx.index != 0 || nx.length != v.length {return {}, "path upload lengths differ"}
+			if i + 2 >= last {return {}, "truncated path group"}
+			d := ev[i + 2]
+			if d.kind != .Draw || d.start != 0 || d.vertices != 4 || d.instances != 1 {return {}, "malformed path draw"}
+			add_checked(&p.path_draws, 1, &sums_ok)
+			i += 3
+		case .Draw:
+			if v.length % 32 != 0 {return {}, "sprite upload length is not a multiple of 32"}
+			k := int(v.length / 32)
+			if k < 1 || k > 127 {return {}, "sprite upload record count outside 1..127"}
+			if i + k >= last {return {}, "truncated sprite group"}
+			for j in 0 ..< k {
+				d := ev[i + 1 + j]
+				if d.kind != .Draw || d.start != u64(4 * j) || d.vertices != 4 || d.instances != 1 {
+					return {}, "malformed sprite draw"
+				}
+			}
+			add_checked(&p.sprite_uploads, 1, &sums_ok)
+			add_checked(&p.sprite_bytes, v.length, &sums_ok)
+			add_checked(&p.sprite_draws, u64(k), &sums_ok)
+			i += 1 + k
+		case .Open, .End, .Vertex:
+			return {}, "unmatched event after upload"
+		}
+	}
+	if !sums_ok {return {}, "group sums overflow"}
+	return p, ""
+}
+
+// Expected sprite uploads from the frame's own span lengths. Used to validate observations
+// only; the reported counts always come from the events.
+expected_sprite_uploads :: proc(f: ^dv.Frame, route: Route) -> (uploads, draws: u64) {
+	for sp in f.spans {
+		if sp.kind != .Sprites {continue}
+		draws += u64(sp.count)
+		switch route {
+		case .Scalar_A:
+			uploads += u64(sp.count)
+		case .Batched_B:
+			uploads += u64((sp.count + text.PREPARED_BATCH_CAP - 1) / text.PREPARED_BATCH_CAP)
+		}
+	}
+	return
+}
+
+// One diagnostic command through gputest.observe. Every pre-submit failure discards first and
+// then balances the view token; submitted work is waited to a terminal status and closed.
+observe_route :: proc(h: ^Host, col: ^gputest.Color, target: paths.Target, clear: gpu.Clear_Color, route: Route) -> (counts: Encode_Counts, ok: bool) {
+	f := h.view.current
+	if f == nil {
+		fmt.eprintln("  observe: no current frame")
+		return
+	}
+	ev_bound, bound_ok := events_bound(f)
+	if !bound_ok {
+		fmt.eprintln("  observe: event bound overflows")
+		return
+	}
+	events := make([]gputest.Event, ev_bound) // outside timing
+	defer delete(events)
+
+	size := [2]int{target.pixels.x, target.pixels.y}
+	cmd: gputest.Command
+	if !expect_ok("begin", gputest.begin(&h.fixture, &cmd, col, size)) {return}
+	ctx := Observe_Ctx{h = h, target = target, route = route}
+	submitted := false
+	defer {
+		// Unused work is discarded first, then the view token is balanced exactly once.
+		if !submitted {discard_checked(&cmd)}
+		if ctx.sub.frame != nil {dv.view_submission_done(&h.view, ctx.sub)}
+	}
+
+	// Prepared immediately before observation.
+	desc, pst := gputest.pass(&cmd, .Clear, clear)
+	if !expect_ok("pass", pst) || desc == nil {return}
+	ctx.pass = desc
+	gc, event_count, invoked, callback_ok, ost := gputest.observe(&cmd, observed_callback, &ctx, events)
+	if !invoked || !callback_ok || ost != .Ok {
+		fmt.eprintfln("  observe: invoked=%v callback_ok=%v status=%v route_err=%v", invoked, callback_ok, ost, ctx.err)
+		return
+	}
+	if ctx.opened != 1 || ctx.ended != 1 {
+		fmt.eprintfln("  observe: unbalanced open/end %d/%d", ctx.opened, ctx.ended)
+		return
+	}
+	if event_count < 2 || event_count > len(events) {
+		fmt.eprintfln("  observe: event count %d outside 2..%d", event_count, len(events))
+		return
+	}
+	p, msg := parse_events(events[:event_count])
+	if msg != "" {
+		fmt.eprintfln("  observe: %s (%d events)", msg, event_count)
+		return
+	}
+	if p.counts != gc {
+		fmt.eprintfln("  observe: recomputed %v differs from observed %v", p.counts, gc)
+		return
+	}
+	want_uploads, want_draws := expected_sprite_uploads(f, route)
+	if p.sprite_uploads != want_uploads || p.sprite_draws != want_draws {
+		fmt.eprintfln("  observe: route=%v sprite uploads/draws %d/%d want %d/%d", route, p.sprite_uploads, p.sprite_draws, want_uploads, want_draws)
+		return
+	}
+
+	if !expect_ok("commit", gputest.commit(&cmd)) {return}
+	submitted = true
+	waited := expect_ok("wait", wait_terminal(&cmd))
+	closed := expect_ok("close", gputest.close(&cmd))
+	if !waited || !closed {return}
+	counts = Encode_Counts {
+		passes         = gc.opens,
+		quad_draws     = p.quad_draws,
+		path_draws     = p.path_draws,
+		sprite_draws   = p.sprite_draws,
+		sprite_uploads = p.sprite_uploads,
+		sprite_bytes   = p.sprite_bytes,
+	}
+	return counts, true
 }
 
 // ---------------------------------------------------------------------------------------
@@ -524,109 +695,69 @@ validate_fixture_distribution :: proc(cid: Case_Id, h: Span_Histogram) -> bool {
 // Offscreen BGRA parity verification (outside timing).
 // ---------------------------------------------------------------------------------------
 
-align256 :: proc(v: int) -> int {return (v + 255) / 256 * 256}
+// Renders one route into its own private color and reads back tightly packed BGRA.
+render_route_bgra :: proc(h: ^Host, col: ^gputest.Color, target: paths.Target, clear: gpu.Clear_Color, route: Route) -> (bgra: []u8, ok: bool) {
+	size := [2]int{target.pixels.x, target.pixels.y}
+	cmd: gputest.Command
+	if !expect_ok("begin", gputest.begin(&h.fixture, &cmd, col, size)) {return}
+	defer discard_checked(&cmd) // empty (a no-op) once readback_bgra finished
+	enc, ost := gputest.open(&cmd, .Clear, clear)
+	if !expect_ok("open", ost) || enc == nil {return}
+	sub: dv.Submission
+	err: dv.Error
+	{
+		NS.scoped_autoreleasepool()
+		sub, err = encode_route(h, enc, target, route)
+	}
+	if err != .None {
+		fmt.eprintfln("  verify: route %v encode failed: %v", route, err)
+		dv.view_submission_done(&h.view, sub)
+		return
+	}
+	b, rok := readback_bgra(&cmd, size)
+	// Exactly once, after the terminal wait or the discard of unused work.
+	dv.view_submission_done(&h.view, sub)
+	if !rok {return}
+	return b, true
+}
 
 verify_bgra_parity :: proc(
 	h: ^Host,
-	ta, tb: ^MTL.Texture,
+	ca, cb: ^gputest.Color,
 	target: paths.Target,
-	clear: MTL.ClearColor,
+	clear: gpu.Clear_Color,
 ) -> (
 	counts_a: Encode_Counts,
 	counts_b: Encode_Counts,
 	non_clear_px: int,
 	ok: bool,
 ) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
 	w, h_px := target.pixels.x, target.pixels.y
-	stride := align256(4 * w)
-	buf_a := h.renderer.device->newBufferWithLength(NS.UInteger(stride * h_px), MTL.ResourceOptions{})
-	buf_b := h.renderer.device->newBufferWithLength(NS.UInteger(stride * h_px), MTL.ResourceOptions{})
-	defer if buf_a != nil {buf_a->release()}
-	defer if buf_b != nil {buf_b->release()}
-	if buf_a == nil || buf_b == nil {
-		fmt.eprintln("  verify: readback buffer allocation failed")
-		return
-	}
-
-	run_and_blit :: proc(
-		h: ^Host,
-		tex: ^MTL.Texture,
-		buf: ^MTL.Buffer,
-		target: paths.Target,
-		stride: int,
-		clear: MTL.ClearColor,
-		route: Route,
-	) -> bool {
-		w, h_px := target.pixels.x, target.pixels.y
-		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-		att := rpd->colorAttachments()->object(0)
-		att->setTexture(tex)
-		att->setLoadAction(.Clear)
-		att->setStoreAction(.Store)
-		att->setClearColor(clear)
-		cmd := h.renderer.queue->commandBuffer()
-		if cmd == nil {return false}
-		enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-		if enc == nil {return false}
-		enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-		sub: dv.Submission
-		err: dv.Error
-		switch route {
-		case .Scalar_A:
-			sub, err = dv.view_encode(&h.view, enc, target)
-		case .Batched_B:
-			sub, err = view_encode_batched_candidate(&h.view, enc, target)
-		}
-		enc->endEncoding()
-		if err != .None {return false}
-		blit := cmd->blitCommandEncoder()
-		if blit == nil {return false}
-		blit->copyFromTexture(
-			tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(h_px), 1},
-			buf, 0, NS.UInteger(stride), NS.UInteger(stride * h_px),
-		)
-		blit->endEncoding()
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		if cmd->status() != .Completed {return false}
-		dv.view_submission_done(&h.view, sub)
-		return true
-	}
-
-	// Verify exact BGRA parity using production scalar `dv.view_encode` (A) vs batched candidate (B).
-	if !run_and_blit(h, ta, buf_a, target, stride, clear, .Scalar_A) {
+	bgra_a, a_ok := render_route_bgra(h, ca, target, clear, .Scalar_A)
+	if !a_ok {
 		fmt.eprintln("  verify: scalar A execution failed")
 		return
 	}
-	if !run_and_blit(h, tb, buf_b, target, stride, clear, .Batched_B) {
+	defer delete(bgra_a)
+	bgra_b, b_ok := render_route_bgra(h, cb, target, clear, .Batched_B)
+	if !b_ok {
 		fmt.eprintln("  verify: batched B execution failed")
 		return
 	}
+	defer delete(bgra_b)
 
-	// Also run matched instrumented encodes (outside timing) to observe exact issue-site counts.
-	run_inst :: proc(h: ^Host, tex: ^MTL.Texture, target: paths.Target, clear: MTL.ClearColor, route: Route, counts: ^Encode_Counts) -> bool {
-		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-		rpd->colorAttachments()->object(0)->setTexture(tex)
-		cmd := h.renderer.queue->commandBuffer()
-		if cmd == nil {return false}
-		sub, iok := encode_instrumented(&h.view, cmd, rpd, target, clear, route, counts)
-		if !iok {return false}
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		if cmd->status() != .Completed {return false}
-		dv.view_submission_done(&h.view, sub)
-		return true
+	// Observed counts of matched diagnostic commands (outside timing), one per route.
+	counts_a, a_ok = observe_route(h, ca, target, clear, .Scalar_A)
+	if a_ok {counts_b, b_ok = observe_route(h, cb, target, clear, .Batched_B)}
+	if !a_ok || !b_ok {
+		fmt.eprintln("  verify: observed execution failed")
+		return
 	}
-	if !run_inst(h, ta, target, clear, .Scalar_A, &counts_a) || !run_inst(h, tb, target, clear, .Batched_B, &counts_b) {
-		fmt.eprintln("  verify: instrumented execution failed")
+	if h.view.current != nil && h.view.current.in_flight != 0 {
+		fmt.eprintfln("  verify: %d submissions still in flight", h.view.current.in_flight)
 		return
 	}
 
-	sa := ([^]byte)(buf_a->contents())[:stride * h_px]
-	sb := ([^]byte)(buf_b->contents())[:stride * h_px]
 	clear_bgra := [4]byte{
 		byte(math.round(clear.blue * 255)),
 		byte(math.round(clear.green * 255)),
@@ -637,11 +768,11 @@ verify_bgra_parity :: proc(
 	first_x, first_y := -1, -1
 	first_a, first_b: [4]byte
 	for y in 0 ..< h_px {
-		row := y * stride
+		row := y * 4 * w
 		for x in 0 ..< w {
 			o := row + x * 4
-			pa := [4]byte{sa[o], sa[o + 1], sa[o + 2], sa[o + 3]}
-			pb := [4]byte{sb[o], sb[o + 1], sb[o + 2], sb[o + 3]}
+			pa := [4]byte{bgra_a[o], bgra_a[o + 1], bgra_a[o + 2], bgra_a[o + 3]}
+			pb := [4]byte{bgra_b[o], bgra_b[o + 1], bgra_b[o + 2], bgra_b[o + 3]}
 			if pb != clear_bgra {non_clear_px += 1}
 			if pa != pb {
 				if mismatches == 0 {
@@ -685,10 +816,9 @@ Alloc_Check :: struct {
 	peak_bytes:  i64,
 }
 
-measure_encode_allocs :: proc(h: ^Host, tex: ^MTL.Texture, target: paths.Target, clear: MTL.ClearColor, route: Route) -> (ac: Alloc_Check, ok: bool) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
+// Tracks the view, context and temp allocators from command setup through encoder end and
+// restores them before any submission. No observation, readback or timing happens here.
+measure_encode_allocs :: proc(h: ^Host, col: ^gputest.Color, target: paths.Target, clear: gpu.Clear_Color, route: Route) -> (ac: Alloc_Check, ok: bool) {
 	vt, ct, tt: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&vt, h.view.allocator)
 	mem.tracking_allocator_init(&ct, context.allocator)
@@ -699,6 +829,13 @@ measure_encode_allocs :: proc(h: ^Host, tex: ^MTL.Texture, target: paths.Target,
 		mem.tracking_allocator_destroy(&tt)
 	}
 
+	size := [2]int{target.pixels.x, target.pixels.y}
+	cmd: gputest.Command
+	sub: dv.Submission
+	err: dv.Error = .Metal
+	st_begin, st_open, st_end: gputest.Status = .Phase, .Phase, .Phase
+	enc: ^gpu.Encoder
+
 	saved_v := h.view.allocator
 	saved_c := context.allocator
 	saved_t := context.temp_allocator
@@ -706,104 +843,119 @@ measure_encode_allocs :: proc(h: ^Host, tex: ^MTL.Texture, target: paths.Target,
 	context.allocator = mem.tracking_allocator(&ct)
 	context.temp_allocator = mem.tracking_allocator(&tt)
 
-	w, h_px := target.pixels.x, target.pixels.y
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear)
-	cmd := h.renderer.queue->commandBuffer()
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd) if cmd != nil else nil
-	sub: dv.Submission
-	err: dv.Error = .Metal
-	if enc != nil {
-		enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-		switch route {
-		case .Scalar_A:
-			sub, err = dv.view_encode(&h.view, enc, target)
-		case .Batched_B:
-			sub, err = view_encode_batched_candidate(&h.view, enc, target)
+	st_begin = gputest.begin(&h.fixture, &cmd, col, size)
+	if st_begin == .Ok {
+		enc, st_open = gputest.open(&cmd, .Clear, clear)
+		if st_open == .Ok && enc != nil {
+			{
+				NS.scoped_autoreleasepool()
+				sub, err = encode_route(h, enc, target, route)
+			}
+			st_end = gputest.end(&cmd)
 		}
-		enc->endEncoding()
 	}
 
 	h.view.allocator = saved_v
 	context.allocator = saved_c
 	context.temp_allocator = saved_t
 
-	if cmd != nil && err == .None {
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		if cmd->status() == .Completed {
-			dv.view_submission_done(&h.view, sub)
-			ok = true
-		}
-	}
 	ac.view_allocs = int(vt.total_allocation_count)
 	ac.ctx_allocs = int(ct.total_allocation_count)
 	ac.tmp_allocs = int(tt.total_allocation_count)
 	ac.bad_frees = len(vt.bad_free_array) + len(ct.bad_free_array) + len(tt.bad_free_array)
 	ac.peak_bytes = vt.peak_memory_allocated + ct.peak_memory_allocated + tt.peak_memory_allocated
+
+	expect_ok("begin", st_begin)
+	if st_begin != .Ok {return}
+	if st_open != .Ok || enc == nil || st_end != .Ok || err != .None {
+		fmt.eprintfln("  allocs: open=%v end=%v encode=%v", st_open, st_end, err)
+		// Unsubmitted work is discarded first, then the token (if any) is balanced.
+		discard_checked(&cmd)
+		dv.view_submission_done(&h.view, sub)
+		return
+	}
+	if !expect_ok("commit", gputest.commit(&cmd)) {
+		discard_checked(&cmd)
+		dv.view_submission_done(&h.view, sub)
+		return
+	}
+	waited := expect_ok("wait", wait_terminal(&cmd))
+	closed := expect_ok("close", gputest.close(&cmd))
+	dv.view_submission_done(&h.view, sub)
+	ok = waited && closed
 	return
 }
 
 // ---------------------------------------------------------------------------------------
-// Timed single sample: monotonic CPU ticks around pass open + view_encode + endEncoding,
-// GPU duration from completed command buffer GPUStartTime..GPUEndTime.
+// Timed single sample: monotonic CPU ticks from the pass open (including the full viewport
+// and scissor) through the end of the pass, GPU duration from the completed command's
+// start and end timestamps. Command setup, descriptor preparation, commit and wait are
+// outside the interval; nothing is observed, read back or allocation-tracked.
 // ---------------------------------------------------------------------------------------
 
 run_timed_sample :: proc(
 	h: ^Host,
-	tex: ^MTL.Texture,
+	col: ^gputest.Color,
 	target: paths.Target,
-	clear: MTL.ClearColor,
+	clear: gpu.Clear_Color,
 	route: Route,
 ) -> (s: Sample) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
-	w, h_px := target.pixels.x, target.pixels.y
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear)
-	cmd := h.renderer.queue->commandBuffer()
-	if cmd == nil {return}
-
-	t0 := time.tick_now()
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if enc == nil {return}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-	sub: dv.Submission
-	err: dv.Error
-	switch route {
-	case .Scalar_A:
-		sub, err = dv.view_encode(&h.view, enc, target)
-	case .Batched_B:
-		sub, err = view_encode_batched_candidate(&h.view, enc, target)
+	size := [2]int{target.pixels.x, target.pixels.y}
+	cmd: gputest.Command
+	if st := gputest.begin(&h.fixture, &cmd, col, size); st != .Ok {
+		fmt.eprintfln("  sample: gputest.begin: %v", st)
+		return
 	}
-	enc->endEncoding()
-	t1 := time.tick_now()
-	if err != .None {return}
+	submitted := false
+	sub: dv.Submission
+	defer {
+		// Failed encodes are discarded, then any token is retired exactly once.
+		if !submitted {discard_checked(&cmd)}
+		dv.view_submission_done(&h.view, sub)
+	}
+
+	desc, pst := gputest.pass(&cmd, .Clear, clear)
+	if pst != .Ok || desc == nil {
+		fmt.eprintfln("  sample: gputest.pass: %v", pst)
+		return
+	}
+	raw_cmd := gputest.handle(&cmd)
+	if raw_cmd == nil {
+		fmt.eprintln("  sample: no recording command handle")
+		return
+	}
+
+	err: dv.Error = .Metal
+	opened := false
+	t0, t1: time.Tick
+	{
+		NS.scoped_autoreleasepool()
+		t0 = time.tick_now()
+		enc := gpu.begin_overlay(raw_cmd, desc)
+		if enc != nil {
+			opened = true
+			sub, err = encode_route(h, enc, target, route)
+			gpu.end_overlay(enc)
+		}
+		t1 = time.tick_now()
+	}
+	if !opened || err != .None {return}
 
 	s.cpu_ms = time.duration_milliseconds(time.tick_diff(t0, t1))
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	dv.view_submission_done(&h.view, sub)
-	if cmd->status() != .Completed {return}
-	s.complete = true
-
-	g0 := f64(cmd->GPUStartTime())
-	g1 := f64(cmd->GPUEndTime())
-	if !math.is_nan(g0) && !math.is_inf(g0) && !math.is_nan(g1) && !math.is_inf(g1) && g0 > 0 && g1 > g0 {
-		s.timed = true
-		s.gpu_ms = (g1 - g0) * 1000.0
-	} else {
-		s.bad_ts = true
+	if gputest.commit(&cmd) != .Ok {return}
+	submitted = true
+	waited := wait_terminal(&cmd) == .Ok
+	if waited {
+		s.complete = true
+		g0, g1, tok := gputest.gpu_interval(&cmd)
+		if tok {
+			s.timed = true
+			s.gpu_ms = (g1 - g0) * 1000.0
+		} else {
+			s.bad_ts = true
+		}
 	}
+	if gputest.close(&cmd) != .Ok {s.complete = false}
 	return
 }
 
@@ -884,7 +1036,15 @@ write_raw_csv :: proc(dir: string, scale_factor: int, cname: string, recs: []Pai
 	_ = os.write_entire_file_from_string(path, strings.to_string(sb))
 }
 
-run :: proc() -> int {
+// Releases a color on every path; a refused release turns the exit code nonzero.
+finish_color :: proc(c: ^gputest.Color, code: ^int) {
+	if st := gputest.release_color(c); st != .Ok {
+		fmt.eprintfln("gputest.release_color: %v", st)
+		code^ = 1
+	}
+}
+
+run :: proc() -> (code: int) {
 	cfg := Config {
 		scale_mode  = 0,
 		case_filter = "all",
@@ -893,38 +1053,46 @@ run :: proc() -> int {
 	}
 	if !parse_args(&cfg) {return 2}
 
+	// Stable owner address on this thread, destroyed last.
 	h: Host
-	if err := metal.renderer_init(&h.renderer); err != "" {
-		fmt.eprintfln("renderer_init: %s", err)
-		delete(err)
+	if st := gputest.init(&h.fixture); st != .Ok {
+		fmt.eprintfln("gputest.init: %v", st)
 		return 1
 	}
-	defer metal.renderer_destroy(&h.renderer)
-	if err := paths.painter_init(&h.path_painter, &h.renderer); err != .None {
+	defer if st := gputest.destroy(&h.fixture); st != .Ok {
+		fmt.eprintfln("gputest.destroy: %v", st)
+		code = 1
+	}
+	rend := gputest.renderer(&h.fixture)
+	if rend == nil || !gpu.ready(rend) {
+		fmt.eprintln("fixture renderer is not ready")
+		return 1
+	}
+	if err := paths.painter_init(&h.path_painter, rend); err != .None {
 		fmt.eprintfln("paths.painter_init: %v", err)
 		return 1
 	}
 	defer paths.painter_destroy(&h.path_painter)
-	if err := text.painter_init(&h.text_painter, &h.renderer); err != .None {
+	if err := text.painter_init(&h.text_painter, rend); err != .None {
 		fmt.eprintfln("text.painter_init: %v", err)
 		return 1
 	}
 	defer text.painter_destroy(&h.text_painter)
-	if err := dv.view_init(&h.view, &h.renderer, &h.path_painter, &h.text_painter); err != .None {
+	if err := dv.view_init(&h.view, rend, &h.path_painter, &h.text_painter); err != .None {
 		fmt.eprintfln("view_init: %v", err)
 		return 1
 	}
 	defer dv.view_destroy(&h.view)
 
-	dev_name: string
-	{
-		pool := NS.AutoreleasePool.alloc()->init()
-		defer pool->drain()
-		dev_name = fmt.tprintf("%s", h.renderer.device->name()->odinString())
+	dev_name, nst := gputest.device_name(&h.fixture)
+	if nst != .Ok {
+		fmt.eprintfln("gputest.device_name: %v", nst)
+		return 1
 	}
+	defer delete(dev_name)
 	fmt.printfln("device: %s", dev_name)
 	fmt.printfln("logical: %.0fx%.0f, warmup=%d pairs, measured=%d pairs (AB/BA alternating), case=%s", LW, LH, cfg.warmup, cfg.pairs, cfg.case_filter)
-	fmt.printfln("stack_scratch: singleton=0 B, batched_helper=%d B (127 * 32 B < 4096 B)", size_of([127]text.Sprite_Constants))
+	fmt.printfln("stack_scratch: singleton=0 B, batched_helper=%d B (127 * 32 B < 4096 B)", size_of([text.PREPARED_BATCH_CAP]text.Sprite_Constants))
 
 	scales_all := [2]int{1, 2}
 	scales := scales_all[:]
@@ -932,7 +1100,7 @@ run :: proc() -> int {
 	if cfg.scale_mode == 2 {scales = scales_all[1:2]}
 
 	cases := [4]Case_Id{.Dense_Labels, .Singleton_Spans, .Mixed_Spans, .Geometry_Only}
-	clear := MTL.ClearColor{0.12, 0.14, 0.18, 1}
+	clear := gpu.Clear_Color{0.12, 0.14, 0.18, 1}
 	lsize := [2]f64{LW, LH}
 	rev := u64(0)
 	any_ran := false
@@ -941,24 +1109,18 @@ run :: proc() -> int {
 		W, H := int(LW) * factor, int(LH) * factor
 		target := paths.Target{logical = lsize, pixels = {W, H}}
 
-		ta, tb: ^MTL.Texture
-		{
-			pool := NS.AutoreleasePool.alloc()->init()
-			defer pool->drain()
-			td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(W), NS.UInteger(H), false)
-			td->setUsage({.RenderTarget})
-			td->setStorageMode(.Private)
-			ta = h.renderer.device->newTextureWithDescriptor(td)
-			tb = h.renderer.device->newTextureWithDescriptor(td)
-		}
-		if ta == nil || tb == nil {
-			if ta != nil {ta->release()}
-			if tb != nil {tb->release()}
-			fmt.eprintln("target texture allocation failed")
+		// Separate A and B colors per scale at stable addresses, released on every path.
+		ca, cb: gputest.Color
+		if st := gputest.make_color(&h.fixture, &ca, {W, H}, .Private); st != .Ok {
+			fmt.eprintfln("target color A allocation failed: %v", st)
 			return 1
 		}
-		defer ta->release()
-		defer tb->release()
+		defer finish_color(&ca, &code)
+		if st := gputest.make_color(&h.fixture, &cb, {W, H}, .Private); st != .Ok {
+			fmt.eprintfln("target color B allocation failed: %v", st)
+			return 1
+		}
+		defer finish_color(&cb, &code)
 
 		fmt.printfln("\n=== scale %dx (%dx%d pixels) ===", factor, W, H)
 
@@ -979,7 +1141,7 @@ run :: proc() -> int {
 				camera         = dg.camera_make(0, 0, 10000),
 				origin         = {0, 0},
 				size           = lsize,
-				clip           = metal.Rect{0, 0, LW, LH},
+				clip           = gpu.Rect{0, 0, LW, LH},
 				target         = target,
 			}
 			sprites_before := h.view.stats.sprites_made
@@ -1004,13 +1166,13 @@ run :: proc() -> int {
 				return 1
 			}
 
-			// 1. Exact BGRA parity + matched instrumented counts (outside timing).
-			counts_a, counts_b, non_clear, pok := verify_bgra_parity(&h, ta, tb, target, clear)
+			// 1. Exact BGRA parity + observed counts (outside timing).
+			counts_a, counts_b, non_clear, pok := verify_bgra_parity(&h, &ca, &cb, target, clear)
 			if !pok {return 1}
 
 			// 2. Warmed encode heap-allocation checks (outside timing).
-			alloc_a, aok := measure_encode_allocs(&h, ta, target, clear, .Scalar_A)
-			alloc_b, bok := measure_encode_allocs(&h, tb, target, clear, .Batched_B)
+			alloc_a, aok := measure_encode_allocs(&h, &ca, target, clear, .Scalar_A)
+			alloc_b, bok := measure_encode_allocs(&h, &cb, target, clear, .Batched_B)
 			if !aok || !bok {
 				fmt.eprintfln("FAIL: alloc measurement failed on %s %dx", cname, factor)
 				return 1
@@ -1023,21 +1185,25 @@ run :: proc() -> int {
 				return 1
 			}
 
-			// 3. Device currentAllocatedSize before warmed run.
-			dev_alloc_before := h.renderer.device->currentAllocatedSize()
+			// 3. Device allocated bytes before the warmed run.
+			mem_before := gputest.memory(&h.fixture)
+			if !mem_before.device_valid {
+				fmt.eprintfln("FAIL: device memory sample unavailable before warmup on %s %dx", cname, factor)
+				return 1
+			}
 
 			// Warmup pairs (alternating AB/BA).
 			for p in 0 ..< cfg.warmup {
 				if p % 2 == 0 {
-					sa := run_timed_sample(&h, ta, target, clear, .Scalar_A)
-					sb := run_timed_sample(&h, tb, target, clear, .Batched_B)
+					sa := run_timed_sample(&h, &ca, target, clear, .Scalar_A)
+					sb := run_timed_sample(&h, &cb, target, clear, .Batched_B)
 					if !sa.complete || !sb.complete {
 						fmt.eprintfln("FAIL: warmup failure on %s %dx", cname, factor)
 						return 1
 					}
 				} else {
-					sb := run_timed_sample(&h, tb, target, clear, .Batched_B)
-					sa := run_timed_sample(&h, ta, target, clear, .Scalar_A)
+					sb := run_timed_sample(&h, &cb, target, clear, .Batched_B)
+					sa := run_timed_sample(&h, &ca, target, clear, .Scalar_A)
 					if !sa.complete || !sb.complete {
 						fmt.eprintfln("FAIL: warmup failure on %s %dx", cname, factor)
 						return 1
@@ -1071,12 +1237,12 @@ run :: proc() -> int {
 				ord: string
 				if p % 2 == 0 {
 					ord = "AB"
-					sa = run_timed_sample(&h, ta, target, clear, .Scalar_A)
-					sb = run_timed_sample(&h, tb, target, clear, .Batched_B)
+					sa = run_timed_sample(&h, &ca, target, clear, .Scalar_A)
+					sb = run_timed_sample(&h, &cb, target, clear, .Batched_B)
 				} else {
 					ord = "BA"
-					sb = run_timed_sample(&h, tb, target, clear, .Batched_B)
-					sa = run_timed_sample(&h, ta, target, clear, .Scalar_A)
+					sb = run_timed_sample(&h, &cb, target, clear, .Batched_B)
+					sa = run_timed_sample(&h, &ca, target, clear, .Scalar_A)
 				}
 				if !sa.complete || !sb.complete {
 					failures += 1
@@ -1104,14 +1270,18 @@ run :: proc() -> int {
 				}
 			}
 
-			dev_alloc_after := h.renderer.device->currentAllocatedSize()
-			// Drain already occurred synchronously per command buffer; verify in_flight == 0.
+			mem_after := gputest.memory(&h.fixture)
+			// Every command was waited to a terminal status synchronously; verify in_flight == 0.
 			in_flight_after := h.view.current.in_flight
-			dev_alloc_drained := h.renderer.device->currentAllocatedSize()
+			mem_drained := gputest.memory(&h.fixture)
 
 			if failures > 0 || bad_ts > 0 || len(recs) != cfg.pairs || in_flight_after != 0 {
 				fmt.eprintfln("FAIL: case=%s scale=%dx failures=%d bad_ts=%d samples=%d/%d in_flight=%d",
 					cname, factor, failures, bad_ts, len(recs), cfg.pairs, in_flight_after)
+				return 1
+			}
+			if !mem_after.device_valid || !mem_drained.device_valid {
+				fmt.eprintfln("FAIL: device memory sample unavailable after samples on %s %dx", cname, factor)
 				return 1
 			}
 
@@ -1155,7 +1325,7 @@ run :: proc() -> int {
 			fmt.printfln(
 				"  MEM: frame_bytes=%d cache_bytes=%d retired=%d dev_alloc(before=%d after=%d drained=%d) fail=%d bad_ts=%d",
 				f.bytes, h.view.cache_bytes, len(h.view.retired),
-				dev_alloc_before, dev_alloc_after, dev_alloc_drained, failures, bad_ts,
+				mem_before.device_allocated, mem_after.device_allocated, mem_drained.device_allocated, failures, bad_ts,
 			)
 		}
 	}

@@ -2,54 +2,64 @@
 #+test
 package emaki_diagram_view
 
-// Shared fixtures and the offscreen Metal harness. Only this file (and the tests using it)
-// creates a command buffer, blits to shared storage, waits and reads back. Production code
-// never does.
+// Shared fixtures and the offscreen GPU harness. Rendering, staging, submission, waiting and
+// readback go through vendor/gekko/gputest and vendor/gekko/gpu only: this package holds no
+// native handle, selector or blit of its own. Production code never reads back.
 
 import "core:math"
 import "core:testing"
+import NS "core:sys/darwin/Foundation"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
+import gputest "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
+// The fixture is embedded so existing callers keep using `&rig.renderer`: the promoted field
+// is the fixture's borrowed renderer. A Rig lives at one stable address on its creating
+// thread and is never copied.
 Rig :: struct {
-	renderer: metal.Renderer,
-	pp:       paths.Painter,
-	tp:       text.Painter,
-	view:     View,
+	using fixture: gputest.Fixture,
+	pp:            paths.Painter,
+	tp:            text.Painter,
+	view:          View,
+	t:             ^testing.T,
 }
 
 rig_init :: proc(t: ^testing.T, r: ^Rig) -> bool {
-	if err := metal.renderer_init(&r.renderer); !testing.expectf(t, err == "", "renderer_init: %s", err) {
-		if len(err) > 0 {delete(err)}
+	r.t = t
+	if st := gputest.init(&r.fixture); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {
 		return false
 	}
-	if e := paths.painter_init(&r.pp, &r.renderer); !testing.expectf(t, e == .None, "paths.painter_init: %v %s", e, paths.painter_detail(&r.pp)) {
-		metal.renderer_destroy(&r.renderer)
+	rend := gputest.renderer(&r.fixture)
+	if !testing.expect(t, rend != nil && rend == &r.renderer && gpu.ready(rend), "borrowed renderer is the ready embedded renderer") {
+		testing.expect_value(t, gputest.destroy(&r.fixture), gputest.Status.Ok)
 		return false
 	}
-	if e := text.painter_init(&r.tp, &r.renderer); !testing.expectf(t, e == .None, "text.painter_init: %v", e) {
+	if e := paths.painter_init(&r.pp, rend); !testing.expectf(t, e == .None, "paths.painter_init: %v %s", e, paths.painter_detail(&r.pp)) {
+		testing.expect_value(t, gputest.destroy(&r.fixture), gputest.Status.Ok)
+		return false
+	}
+	if e := text.painter_init(&r.tp, rend); !testing.expectf(t, e == .None, "text.painter_init: %v", e) {
 		paths.painter_destroy(&r.pp)
-		metal.renderer_destroy(&r.renderer)
+		testing.expect_value(t, gputest.destroy(&r.fixture), gputest.Status.Ok)
 		return false
 	}
-	if e := view_init(&r.view, &r.renderer, &r.pp, &r.tp); !testing.expectf(t, e == .None, "view_init: %v", e) {
+	if e := view_init(&r.view, rend, &r.pp, &r.tp); !testing.expectf(t, e == .None, "view_init: %v", e) {
 		text.painter_destroy(&r.tp)
 		paths.painter_destroy(&r.pp)
-		metal.renderer_destroy(&r.renderer)
+		testing.expect_value(t, gputest.destroy(&r.fixture), gputest.Status.Ok)
 		return false
 	}
 	return true
 }
 
+// Children first, the fixture (and with it the renderer) last.
 rig_destroy :: proc(r: ^Rig) {
 	view_destroy(&r.view)
 	text.painter_destroy(&r.tp)
 	paths.painter_destroy(&r.pp)
-	metal.renderer_destroy(&r.renderer)
+	testing.expect_value(r.t, gputest.destroy(&r.fixture), gputest.Status.Ok)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -106,7 +116,7 @@ fixture_input :: proc(doc: ^dg.Diagram_Doc, cat: ^dg.Shape_Catalog, sc: ^Sidecar
 		camera = dg.camera_make(0, 0, zoom),
 		origin = {3.25, 2.5},
 		size = {96, 64},
-		clip = metal.Rect{0, 0, logical.x, logical.y},
+		clip = gpu.Rect{0, 0, logical.x, logical.y},
 		target = paths.Target{logical = logical, pixels = {int(math.round(logical.x * scale)), int(math.round(logical.y * scale))}},
 	}
 }
@@ -122,14 +132,76 @@ Image :: struct {
 
 CLEAR :: [4]f32{0.2, 0.4, 0.6, 1}
 
-@(private = "file")
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
+// The f32 clear widened exactly as the original native clear color was.
+clear_color :: proc(c: [4]f32) -> gpu.Clear_Color {
+	return gpu.Clear_Color{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
 }
 
-// Prepares `in_`, encodes into a production-borrowed encoder over a private texture, then
-// blits to shared storage, waits and decodes. `seed` (optional) is drawn nowhere: the pass
-// clears to CLEAR.
+// Discards unsubmitted work and checks the status. Safe on an already empty command.
+command_discard :: proc(t: ^testing.T, k: ^gputest.Command) {
+	testing.expect_value(t, gputest.discard(k), gputest.Status.Ok)
+}
+
+// Ends the fixture encoder, stages the final copy, submits, waits to a terminal status and
+// takes tightly packed top-down BGRA (4 * w * h bytes, freed by the caller with
+// `delete(bytes, allocator)`). Every path leaves `k` empty: unsubmitted work is discarded and
+// submitted work is waited to a terminal status and closed. The caller balances its view token
+// exactly once afterwards, whether or not the work was submitted.
+readback_bgra :: proc(t: ^testing.T, k: ^gputest.Command, size: [2]int, allocator := context.allocator) -> (bytes: []u8, ok: bool) {
+	if st := gputest.end(k); !testing.expectf(t, st == .Ok, "gputest.end: %v", st) {
+		command_discard(t, k)
+		return
+	}
+	if st := gputest.stage_bgra(k, size); !testing.expectf(t, st == .Ok, "gputest.stage_bgra: %v", st) {
+		command_discard(t, k)
+		return
+	}
+	if st := gputest.commit(k); !testing.expectf(t, st == .Ok, "gputest.commit: %v", st) {
+		command_discard(t, k)
+		return
+	}
+	st := gputest.wait(k)
+	for st == .Pending {
+		st = gputest.wait(k)
+	}
+	waited := testing.expectf(t, st == .Ok, "command did not complete: %v", st)
+	if waited {
+		got, tst := gputest.take_bgra(k, allocator)
+		if testing.expectf(t, tst == .Ok, "gputest.take_bgra: %v", tst) &&
+		   testing.expectf(t, len(got) == 4 * size.x * size.y, "readback length %d want %d", len(got), 4 * size.x * size.y) {
+			bytes = got
+		} else if got != nil {
+			delete(got, allocator)
+		}
+	}
+	cst := gputest.close(k)
+	testing.expectf(t, cst == .Ok, "gputest.close: %v", cst)
+	ok = waited && bytes != nil && cst == .Ok
+	if !ok && bytes != nil {
+		delete(bytes, allocator)
+		bytes = nil
+	}
+	return
+}
+
+// Swaps red and blue once into temp storage, keeping alpha.
+bgra_to_image :: proc(bgra: []u8, w, h: int) -> Image {
+	img := Image {
+		w  = w,
+		h  = h,
+		px = make([]u8, w * h * 4, context.temp_allocator),
+	}
+	for i in 0 ..< w * h {
+		img.px[4 * i + 0] = bgra[4 * i + 2]
+		img.px[4 * i + 1] = bgra[4 * i + 1]
+		img.px[4 * i + 2] = bgra[4 * i + 0]
+		img.px[4 * i + 3] = bgra[4 * i + 3]
+	}
+	return img
+}
+
+// Prepares `in_`, encodes into a production-borrowed encoder over a private color, then
+// stages, waits and decodes. The pass clears to CLEAR.
 render_input :: proc(t: ^testing.T, r: ^Rig, in_: ^Prepare_Input) -> (img: Image, ok: bool) {
 	if e := view_prepare(&r.view, in_); !testing.expectf(t, e == .None, "view_prepare: %v", e) {return}
 	return render_published(t, r, in_.target)
@@ -145,64 +217,29 @@ render_published :: proc(t: ^testing.T, r: ^Rig, target: paths.Target) -> (img: 
 // Like `render_published` but encodes with `encode_target` (which may mismatch) and may
 // leave a narrow scissor from "earlier work". Returns the encode error without asserting.
 render_raw :: proc(t: ^testing.T, r: ^Rig, target, encode_target: paths.Target, narrow_first: bool) -> (img: Image, enc_err: Error, ok: bool) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-	w, h := target.pixels.x, target.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := r.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "texture") {return}
-	defer tex->release()
-
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])})
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {return}
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if !testing.expect(t, enc != nil, "encoder") {return}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
+	size := [2]int{target.pixels.x, target.pixels.y}
+	color: gputest.Color
+	if st := gputest.make_color(&r.fixture, &color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {return}
+	defer testing.expect_value(t, gputest.release_color(&color), gputest.Status.Ok)
+	cmd: gputest.Command
+	if st := gputest.begin(&r.fixture, &cmd, &color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {return}
+	defer command_discard(t, &cmd)
+	enc, ost := gputest.open(&cmd, .Clear, clear_color(CLEAR))
+	if !testing.expectf(t, ost == .Ok && enc != nil, "gputest.open: %v", ost) {return}
 	if narrow_first {
-		enc->setScissorRect(MTL.ScissorRect{x = 5, y = 5, width = 7, height = 7})
+		testing.expect(t, gpu.set_clip(enc, size, gpu.Pixel_Box{5, 5, 12, 12}), "narrow clip")
 	}
-	sub, e := view_encode(&r.view, enc, encode_target)
-	enc->endEncoding()
-	enc_err = e
-
-	stride := align256(4 * w)
-	buffer := r.renderer.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
-	if !testing.expect(t, buffer != nil, "readback buffer") {return}
-	defer buffer->release()
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {return}
-	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(h), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * h))
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	if !testing.expectf(t, cmd->status() == .Completed, "command status %v", cmd->status()) {return}
+	sub: Submission
+	{
+		NS.scoped_autoreleasepool()
+		sub, enc_err = view_encode(&r.view, enc, encode_target)
+	}
+	bgra, rok := readback_bgra(t, &cmd, size)
+	// One token per nonnil submission, after the terminal wait or the discard.
 	view_submission_done(&r.view, sub)
-
-	bytes := ([^]byte)(buffer->contents())[:stride * h]
-	img = Image {
-		w  = w,
-		h  = h,
-		px = make([]u8, w * h * 4, context.temp_allocator),
-	}
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			o := y * stride + 4 * x
-			d := 4 * (y * w + x)
-			img.px[d + 0] = bytes[o + 2]
-			img.px[d + 1] = bytes[o + 1]
-			img.px[d + 2] = bytes[o + 0]
-			img.px[d + 3] = bytes[o + 3]
-		}
-	}
-	return img, enc_err, true
+	if !rok {return}
+	defer delete(bgra)
+	return bgra_to_image(bgra, size.x, size.y), enc_err, true
 }
 
 // ---------------------------------------------------------------------------------------
@@ -238,9 +275,9 @@ oracle_blend :: proc(o: ^Oracle, x, y: int, rgb: [3]f64, a: f64) {
 	d[3] = math.round((a + d[3] * (1 - a)) * 255) / 255
 }
 
-// A quad over the physical pixel box with `metal.edge_to_pixel` style rounding written
+// A quad over the physical pixel box with `gpu.edge_to_pixel` style rounding written
 // out independently: first pixel whose center is not left of the edge.
-oracle_quad :: proc(o: ^Oracle, lx, ly, lw, lh: f64, logical: [2]f64, color: [4]f32, clip: metal.Rect) {
+oracle_quad :: proc(o: ^Oracle, lx, ly, lw, lh: f64, logical: [2]f64, color: [4]f32, clip: gpu.Rect) {
 	l := max(lx, clip.x, 0)
 	t := max(ly, clip.y, 0)
 	r := min(lx + lw, clip.x + clip.width, logical.x)
@@ -260,7 +297,7 @@ oracle_quad :: proc(o: ^Oracle, lx, ly, lw, lh: f64, logical: [2]f64, color: [4]
 
 // An axis-aligned polygon fill by the 4 x 4 lattice at offsets (2i + 1) / 8, in physical
 // pixels, clipped by the half-open logical clip.
-oracle_rect_fill :: proc(o: ^Oracle, px0, py0, px1, py1: f64, color: [4]f32, logical: [2]f64, clip: metal.Rect) {
+oracle_rect_fill :: proc(o: ^Oracle, px0, py0, px1, py1: f64, color: [4]f32, logical: [2]f64, clip: gpu.Rect) {
 	sx := f64(o.w) / logical.x
 	sy := f64(o.h) / logical.y
 	cx0, cy0 := clip.x * sx, clip.y * sy

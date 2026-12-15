@@ -2,103 +2,83 @@
 #+test
 package emaki_diagram_view
 
-// Real offscreen Metal BGRA readback A/B parity tests comparing the scalar production
+// Real offscreen GPU BGRA readback A/B parity tests comparing the scalar production
 // `view_encode` (A) against the evaluated 127-sprite batched candidate (B) on identical
 // prepared frames, targets, and clears under MTL_DEBUG_LAYER=1. Zero differing bytes allowed.
+// Colors, commands, staging, waiting and readback come from vendor/gekko/gputest; the
+// candidate encodes only through vendor/gekko/{gpu,paths,text}.
 
 import "core:fmt"
 import "core:math"
 import "core:strings"
 import "core:testing"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import NS "core:sys/darwin/Foundation"
+import gpu "../../vendor/gekko/gpu"
+import gputest "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
-@(private = "file")
-align256_bgra :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
-}
+// The published batch bound is the one the candidate uploads and the chunking oracle expects.
+#assert(text.PREPARED_BATCH_CAP == 127)
 
+// One uploaded chunk of prepared constants per up to PREPARED_BATCH_CAP sprites of a span.
+// Each sprite still binds its own texture and clip and draws at its own local record index.
 @(private = "file")
-emit_sprite_span_batched_test :: proc(enc: ^MTL.RenderCommandEncoder, ops: []Sprite_Op) {
-	consts: [127]text.Sprite_Constants = ---
+emit_sprite_span_batched_test :: proc(enc: ^gpu.Encoder, ops: []Sprite_Op) {
+	consts: [text.PREPARED_BATCH_CAP]text.Sprite_Constants = ---
 	off := 0
 	rem := len(ops)
 	for rem > 0 {
-		k := min(rem, 127)
+		k := min(rem, text.PREPARED_BATCH_CAP)
 		chunk := ops[off:off + k]
 		for j in 0 ..< k {consts[j] = chunk[j].consts}
-		nbytes := k * size_of(text.Sprite_Constants)
-		enc->setVertexBytes(([^]byte)(&consts[0])[:nbytes], 0)
+		text.upload_prepared_constants(enc, consts[:k])
 		for j in 0 ..< k {
 			op := &chunk[j]
-			enc->setFragmentTexture(op.rec.sprite.texture, 0)
-			enc->setScissorRect(
-				MTL.ScissorRect {
-					x = NS.UInteger(op.scissor[0]),
-					y = NS.UInteger(op.scissor[1]),
-					width = NS.UInteger(op.scissor[2] - op.scissor[0]),
-					height = NS.UInteger(op.scissor[3] - op.scissor[1]),
-				},
-			)
-			enc->drawPrimitives(.TriangleStrip, NS.UInteger(4 * j), 4)
+			text.draw_prevalidated_at(enc, &op.rec.sprite, &op.prepared, j)
 		}
 		off += k
 		rem -= k
 	}
 }
 
-// Test-only batched candidate mirroring the evaluated 127-sprite batching design.
+// Test-only batched candidate mirroring the evaluated 127-sprite batching design. It repeats
+// the production preflight order and clip restoration, then fuses constants only inside a span.
 @(private = "file")
-view_encode_batched_candidate :: proc(v: ^View, enc: ^MTL.RenderCommandEncoder, target: paths.Target) -> (sub: Submission, err: Error) {
+view_encode_batched_candidate :: proc(v: ^View, enc: ^gpu.Encoder, target: paths.Target) -> (sub: Submission, err: Error) {
 	if !view_usable(v) {return {}, .Not_Ready}
 	f := v.current
 	if f == nil {return {}, .Not_Ready}
 	if enc == nil {return {}, .Bad_Input}
 	if f.target != target {return {}, .Stale}
-	if enc->device() != v.renderer.device {return {}, .Metal}
+	if !gpu.owns_encoder(v.renderer, enc) {return {}, .Metal}
 	if e := validate_frame(v, f); e != .None {return {}, e}
 	if len(f.spans) == 0 {return {}, .None}
 	if perr := paths.validate_draws(v.path_painter, target, f.draws[:]); perr != .None {return {}, to_error_paths(perr)}
 
-	w, h := target.pixels.x, target.pixels.y
-	full := MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)}
-	enc->setScissorRect(full)
+	gpu.reset_clip(enc, target.pixels)
 	for sp in f.spans {
 		switch sp.kind {
 		case .Quads:
-			metal.emit_quads(v.renderer, enc, target.logical, target.pixels, f.quads[sp.first:sp.first + sp.count], nil)
+			gpu.emit_quads(v.renderer, enc, target.logical, target.pixels, f.quads[sp.first:sp.first + sp.count], nil)
 		case .Paths:
 			if perr := paths.emit_paths(v.path_painter, enc, target, f.draws[sp.first:sp.first + sp.count]); perr != .None {
-				enc->setScissorRect(full)
+				gpu.reset_clip(enc, target.pixels)
 				return {}, to_error_paths(perr)
 			}
 		case .Sprites:
-			enc->setRenderPipelineState(v.text_painter.pipeline)
+			if !text.bind_prepared(v.text_painter, enc) {return {}, .Metal}
 			if sp.count == 1 {
 				op := &f.sprites[sp.first]
-				bytes := ([^]byte)(&op.consts)[:size_of(text.Sprite_Constants)]
-				enc->setVertexBytes(bytes, 0)
-				enc->setFragmentTexture(op.rec.sprite.texture, 0)
-				enc->setScissorRect(
-					MTL.ScissorRect {
-						x = NS.UInteger(op.scissor[0]),
-						y = NS.UInteger(op.scissor[1]),
-						width = NS.UInteger(op.scissor[2] - op.scissor[0]),
-						height = NS.UInteger(op.scissor[3] - op.scissor[1]),
-					},
-				)
-				enc->drawPrimitives(.TriangleStrip, 0, 4)
+				text.emit_prevalidated(enc, &op.rec.sprite, &op.prepared)
 			} else {
 				#force_no_inline emit_sprite_span_batched_test(enc, f.sprites[sp.first:sp.first + sp.count])
 			}
-			enc->setScissorRect(full)
+			gpu.reset_clip(enc, target.pixels)
 		}
 	}
-	enc->setScissorRect(full)
+	gpu.reset_clip(enc, target.pixels)
 	f.in_flight += 1
 	v.stats.encodes += 1
 	return Submission{frame = f}, .None
@@ -107,7 +87,7 @@ view_encode_batched_candidate :: proc(v: ^View, enc: ^MTL.RenderCommandEncoder, 
 @(private = "file")
 BGRA_Readback :: struct {
 	w, h, stride: int,
-	bytes:        []byte, // raw BGRA with 256-byte row alignment, caller deletes
+	bytes:        []byte, // tightly packed top-down BGRA (stride 4w), caller deletes
 }
 
 @(private = "file")
@@ -120,58 +100,36 @@ render_bgra_route :: proc(
 	rb: BGRA_Readback,
 	ok: bool,
 ) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-	w, h := target.pixels.x, target.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := r.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "target texture") {return}
-	defer tex->release()
-
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])})
-
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {return}
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if !testing.expect(t, enc != nil, "encoder") {return}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
+	size := [2]int{target.pixels.x, target.pixels.y}
+	color: gputest.Color
+	if st := gputest.make_color(&r.fixture, &color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {return}
+	defer testing.expect_value(t, gputest.release_color(&color), gputest.Status.Ok)
+	cmd: gputest.Command
+	if st := gputest.begin(&r.fixture, &cmd, &color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {return}
+	defer command_discard(t, &cmd)
+	enc, ost := gputest.open(&cmd, .Clear, clear_color(CLEAR))
+	if !testing.expectf(t, ost == .Ok && enc != nil, "gputest.open: %v", ost) {return}
 
 	sub: Submission
 	err: Error
-	if use_batched {
-		sub, err = view_encode_batched_candidate(&r.view, enc, target)
-	} else {
-		sub, err = view_encode(&r.view, enc, target)
+	{
+		NS.scoped_autoreleasepool()
+		if use_batched {
+			sub, err = view_encode_batched_candidate(&r.view, enc, target)
+		} else {
+			sub, err = view_encode(&r.view, enc, target)
+		}
 	}
-	enc->endEncoding()
-	if !testing.expectf(t, err == .None, "encode route batched=%v failed: %v", use_batched, err) {return}
+	if !testing.expectf(t, err == .None, "encode route batched=%v failed: %v", use_batched, err) {
+		view_submission_done(&r.view, sub)
+		return
+	}
 
-	stride := align256_bgra(4 * w)
-	buf := r.renderer.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
-	if !testing.expect(t, buf != nil, "readback buffer") {return}
-	defer buf->release()
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {return}
-	blit->copyFromTexture(
-		tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(h), 1},
-		buf, 0, NS.UInteger(stride), NS.UInteger(stride * h),
-	)
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	if !testing.expectf(t, cmd->status() == .Completed, "command status: %v", cmd->status()) {return}
+	bytes, rok := readback_bgra(t, &cmd, size)
+	// Exactly once, after the terminal wait or the discard of unused work.
 	view_submission_done(&r.view, sub)
-
-	out := make([]byte, stride * h)
-	copy(out, ([^]byte)(buf->contents())[:stride * h])
-	return BGRA_Readback{w = w, h = h, stride = stride, bytes = out}, true
+	if !rok {return}
+	return BGRA_Readback{w = size.x, h = size.y, stride = 4 * size.x, bytes = bytes}, true
 }
 
 @(private = "file")
@@ -299,7 +257,7 @@ interleave_gpu_bgra_parity_all_scales_and_edge_cases :: proc(t: ^testing.T) {
 			camera         = dg.camera_make(0, 0, 10000),
 			origin         = {0, 0},
 			size           = logical,
-			clip           = metal.Rect{0, 0, logical.x, logical.y},
+			clip           = gpu.Rect{0, 0, logical.x, logical.y},
 			target         = paths.Target{logical = logical, pixels = pixels},
 		}
 		if !testing.expect_value(t, view_prepare(&rig.view, &in_), Error.None) {return}
@@ -338,7 +296,7 @@ interleave_gpu_bgra_parity_all_scales_and_edge_cases :: proc(t: ^testing.T) {
 		saw_neg_oy := false
 		for bl, bi in extra_baselines {
 			pl, vis, perr := text.plan_draw(
-				text.Draw{sprite = &base_rec.sprite, baseline = bl, clip = metal.Rect{0, 0, logical.x, logical.y}},
+				text.Draw{sprite = &base_rec.sprite, baseline = bl, clip = gpu.Rect{0, 0, logical.x, logical.y}},
 				logical.x, logical.y, pixels.x, pixels.y, tscale,
 			)
 			testing.expect_value(t, perr, text.Error.None)
@@ -356,7 +314,7 @@ interleave_gpu_bgra_parity_all_scales_and_edge_cases :: proc(t: ^testing.T) {
 				append(&f.sprites, Sprite_Op{
 					rec = base_rec,
 					consts = text.Sprite_Constants{
-						rect   = {metal.ndc_x(ox, pixels.x), metal.ndc_y(oy, pixels.y), metal.ndc_x(ox + sp.width, pixels.x), metal.ndc_y(oy + sp.height, pixels.y)},
+						rect   = {gpu.ndc_x(ox, pixels.x), gpu.ndc_y(oy, pixels.y), gpu.ndc_x(ox + sp.width, pixels.x), gpu.ndc_y(oy + sp.height, pixels.y)},
 						origin = {i32(ox), i32(oy)},
 						size   = {i32(sp.width), i32(sp.height)},
 					},
@@ -373,16 +331,16 @@ interleave_gpu_bgra_parity_all_scales_and_edge_cases :: proc(t: ^testing.T) {
 			append(&f.spans, Span{.Sprites, s_first, added_tail})
 			if len(f.draws) > 0 {
 				inv_draw := f.draws[0]
-				inv_draw.clip = metal.Rect{0, 0, 0, 0} // invisible path: issues zero setters
+				inv_draw.clip = gpu.Rect{0, 0, 0, 0} // invisible path: issues zero setters
 				d_first := len(f.draws)
 				append(&f.draws, inv_draw)
 				append(&f.spans, Span{.Paths, d_first, 1})
 			}
 			// Bright magenta sentinel quad in bottom-right corner outside any narrow sprite scissor.
 			q_first := len(f.quads)
-			append(&f.quads, metal.Quad{
-				bounds = metal.Rect{logical.x - 30, logical.y - 24, 24, 18},
-				clip   = metal.Rect{0, 0, logical.x, logical.y},
+			append(&f.quads, gpu.Quad{
+				bounds = gpu.Rect{logical.x - 30, logical.y - 24, 24, 18},
+				clip   = gpu.Rect{0, 0, logical.x, logical.y},
 				rgba   = {1, 0, 1, 1},
 			})
 			append(&f.spans, Span{.Quads, q_first, 1})
@@ -469,7 +427,7 @@ interleave_gpu_boundary_lengths_exact_bgra_parity :: proc(t: ^testing.T) {
 				camera         = dg.camera_make(0, 0, 10000),
 				origin         = {0, 0},
 				size           = logical,
-				clip           = metal.Rect{0, 0, logical.x, logical.y},
+				clip           = gpu.Rect{0, 0, logical.x, logical.y},
 				target         = paths.Target{logical = logical, pixels = pixels},
 			}
 			prep_err := view_prepare(&rig.view, &in_)

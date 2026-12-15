@@ -10,12 +10,14 @@ import "base:runtime"
 import "core:math"
 import "core:mem"
 import "core:testing"
-import metal "../../vendor/gekko/metal"
+import NS "core:sys/darwin/Foundation"
+import gpu "../../vendor/gekko/gpu"
+import gputest "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
+// The independent trace oracle keeps its own copy of the batch bound. The GPU consumers
+// assert it equals the published `text.PREPARED_BATCH_CAP`.
 @(private = "file")
 SPRITE_BATCH_CAP :: 127
 
@@ -27,21 +29,19 @@ SPRITE_BATCH_CAP :: 127
 #assert(size_of([SPRITE_BATCH_CAP]text.Sprite_Constants) == 4064)
 #assert(size_of([SPRITE_BATCH_CAP]text.Sprite_Constants) < 4096)
 
+// The recorded sprite is a borrowed pointer to the caller's in-place record: it is only
+// compared, never dereferenced for native state, and nothing here touches a GPU resource.
 @(private = "file")
 Sprite_Trace_Sink :: struct {
 	upload: proc(ctx: rawptr, consts: []text.Sprite_Constants),
-	draw:   proc(ctx: rawptr, tex: ^MTL.Texture, scissor: MTL.ScissorRect, vertex_start: NS.UInteger),
+	draw:   proc(ctx: rawptr, sprite: ^text.Sprite, scissor: [4]int, vertex_start: int),
 	ctx:    rawptr,
 }
 
+// Prepared half-open edges (left, top, right, bottom) as (x, y, width, height).
 @(private = "file")
-sprite_scissor_rect :: #force_inline proc "contextless" (sc: [4]int) -> MTL.ScissorRect {
-	return MTL.ScissorRect {
-		x      = NS.UInteger(sc[0]),
-		y      = NS.UInteger(sc[1]),
-		width  = NS.UInteger(sc[2] - sc[0]),
-		height = NS.UInteger(sc[3] - sc[1]),
-	}
+sprite_scissor_rect :: #force_inline proc "contextless" (sc: [4]int) -> [4]int {
+	return {sc[0], sc[1], sc[2] - sc[0], sc[3] - sc[1]}
 }
 
 @(private = "file")
@@ -51,7 +51,7 @@ emit_sprite_span_traced :: proc(sink: ^Sprite_Trace_Sink, ops: []Sprite_Op) {
 		op := &ops[0]
 		c := [1]text.Sprite_Constants{op.consts}
 		sink.upload(sink.ctx, c[:])
-		sink.draw(sink.ctx, op.rec.sprite.texture, sprite_scissor_rect(op.scissor), 0)
+		sink.draw(sink.ctx, &op.rec.sprite, sprite_scissor_rect(op.scissor), 0)
 		return
 	}
 	consts: [SPRITE_BATCH_CAP]text.Sprite_Constants = ---
@@ -64,7 +64,7 @@ emit_sprite_span_traced :: proc(sink: ^Sprite_Trace_Sink, ops: []Sprite_Op) {
 		sink.upload(sink.ctx, consts[:k])
 		for j in 0 ..< k {
 			op := &chunk[j]
-			sink.draw(sink.ctx, op.rec.sprite.texture, sprite_scissor_rect(op.scissor), NS.UInteger(4 * j))
+			sink.draw(sink.ctx, &op.rec.sprite, sprite_scissor_rect(op.scissor), 4 * j)
 		}
 		off += k
 		rem -= k
@@ -79,9 +79,9 @@ Trace_Upload :: struct {
 
 @(private = "file")
 Trace_Draw :: struct {
-	tex:          ^MTL.Texture,
-	scissor:      MTL.ScissorRect,
-	vertex_start: NS.UInteger,
+	sprite:       ^text.Sprite, // borrowed from the caller's record
+	scissor:      [4]int, // x, y, width, height
+	vertex_start: int,
 	consts:       text.Sprite_Constants, // resolved from active upload at vertex_start/4
 	upload_idx:   int,
 }
@@ -114,7 +114,7 @@ trace_upload_cb :: proc(ctx: rawptr, consts: []text.Sprite_Constants) {
 }
 
 @(private = "file")
-trace_draw_cb :: proc(ctx: rawptr, tex: ^MTL.Texture, scissor: MTL.ScissorRect, vertex_start: NS.UInteger) {
+trace_draw_cb :: proc(ctx: rawptr, sprite: ^text.Sprite, scissor: [4]int, vertex_start: int) {
 	r := (^Trace_Recorder)(ctx)
 	if len(r.uploads) == 0 || vertex_start % 4 != 0 {
 		r.bad_vid += 1
@@ -122,13 +122,13 @@ trace_draw_cb :: proc(ctx: rawptr, tex: ^MTL.Texture, scissor: MTL.ScissorRect, 
 	}
 	u_idx := len(r.uploads) - 1
 	u := &r.uploads[u_idx]
-	rec_idx := int(vertex_start / 4)
+	rec_idx := vertex_start / 4
 	if rec_idx < 0 || rec_idx >= len(u.consts) {
 		r.bad_vid += 1
 		return
 	}
 	append(&r.draws, Trace_Draw{
-		tex          = tex,
+		sprite       = sprite,
 		scissor      = scissor,
 		vertex_start = vertex_start,
 		consts       = u.consts[rec_idx],
@@ -175,10 +175,10 @@ make_synthetic_ops :: proc(count: int, recs: []Sprite_Rec, allocator := context.
 
 @(test)
 interleave_batch_chunking_and_scalar_oracle :: proc(t: ^testing.T) {
-	// Distinct sentinel texture pointers (never dereferenced in CPU trace tests).
+	// Four in-place records whose addresses identify the sprites. They stay put through the
+	// comparison and hold no GPU resource.
 	recs: [4]Sprite_Rec
 	for i in 0 ..< len(recs) {
-		recs[i].sprite.texture = (^MTL.Texture)(uintptr(0x1000 + i * 0x100))
 		recs[i].sprite.ready = true
 	}
 
@@ -228,10 +228,10 @@ interleave_batch_chunking_and_scalar_oracle :: proc(t: ^testing.T) {
 				want_upload_idx := i / SPRITE_BATCH_CAP
 				want_local_j := i % SPRITE_BATCH_CAP
 				testing.expect_value(t, got.upload_idx, want_upload_idx)
-				testing.expect_value(t, got.vertex_start, NS.UInteger(4 * want_local_j))
-				testing.expect(t, int(got.vertex_start) + 3 <= 507)
+				testing.expect_value(t, got.vertex_start, 4 * want_local_j)
+				testing.expect(t, got.vertex_start + 3 <= 507)
 				testing.expect_value(t, got.consts, want.consts)
-				testing.expect_value(t, got.tex, want.rec.sprite.texture)
+				testing.expect(t, got.sprite == &want.rec.sprite, "draw borrows the op's own sprite record")
 				testing.expect_value(t, got.scissor, sprite_scissor_rect(want.scissor))
 			}
 		}
@@ -244,7 +244,6 @@ interleave_alternating_spans_preserve_boundaries :: proc(t: ^testing.T) {
 	// upload counts, ordering and non-merging across span boundaries.
 	recs: [4]Sprite_Rec
 	for i in 0 ..< len(recs) {
-		recs[i].sprite.texture = (^MTL.Texture)(uintptr(0x2000 + i * 0x100))
 		recs[i].sprite.ready = true
 	}
 	ops := make_synthetic_ops(1 + 128 + 255 + 1, recs[:])
@@ -337,30 +336,22 @@ render_expect_rejected :: proc(
 	encodes_before: u64,
 	what: string,
 ) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-	w, h := target.pixels.x, target.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := r.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, what) {return}
-	defer tex->release()
+	size := [2]int{target.pixels.x, target.pixels.y}
+	color: gputest.Color
+	if st := gputest.make_color(&r.fixture, &color, size, .Private); !testing.expectf(t, st == .Ok, "%s: gputest.make_color: %v", what, st) {return}
+	defer testing.expect_value(t, gputest.release_color(&color), gputest.Status.Ok)
+	cmd: gputest.Command
+	if st := gputest.begin(&r.fixture, &cmd, &color, size); !testing.expectf(t, st == .Ok, "%s: gputest.begin: %v", what, st) {return}
+	defer command_discard(t, &cmd)
+	enc, ost := gputest.open(&cmd, .Clear, clear_color(CLEAR))
+	if !testing.expectf(t, ost == .Ok && enc != nil, "%s: gputest.open: %v", what, ost) {return}
 
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])})
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, what) {return}
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if !testing.expect(t, enc != nil, what) {return}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-
-	sub, err := view_encode(&r.view, enc, encode_target)
-	enc->endEncoding()
+	sub: Submission
+	err: Error
+	{
+		NS.scoped_autoreleasepool()
+		sub, err = view_encode(&r.view, enc, encode_target)
+	}
 
 	// Assert nil submission and unchanged counters directly before any view_submission_done.
 	testing.expectf(t, err == want_err, "%s: err got %v want %v", what, err, want_err)
@@ -370,34 +361,12 @@ render_expect_rejected :: proc(
 	}
 	testing.expectf(t, r.view.stats.encodes == encodes_before, "%s: encodes changed on %s", what, what)
 
-	stride := (4 * w + 255) / 256 * 256
-	buf := r.renderer.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
-	if !testing.expect(t, buf != nil, what) {return}
-	defer buf->release()
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, what) {return}
-	blit->copyFromTexture(
-		tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(h), 1},
-		buf, 0, NS.UInteger(stride), NS.UInteger(stride * h),
-	)
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	if !testing.expectf(t, cmd->status() == .Completed, "%s: command status %v", what, cmd->status()) {return}
-
-	bytes := ([^]byte)(buf->contents())[:stride * h]
-	img := Image{w = w, h = h, px = make([]u8, w * h * 4, context.temp_allocator)}
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			o := y * stride + 4 * x
-			d := 4 * (y * w + x)
-			img.px[d + 0] = bytes[o + 2]
-			img.px[d + 1] = bytes[o + 1]
-			img.px[d + 2] = bytes[o + 0]
-			img.px[d + 3] = bytes[o + 3]
-		}
-	}
-	verify_clear_image(t, img, what)
+	// Even a rejected encode is submitted and every clear pixel inspected.
+	bgra, rok := readback_bgra(t, &cmd, size)
+	view_submission_done(&r.view, sub)
+	if !testing.expectf(t, rok, "%s: readback", what) {return}
+	defer delete(bgra)
+	verify_clear_image(t, bgra_to_image(bgra, size.x, size.y), what)
 }
 
 @(test)
@@ -496,7 +465,7 @@ interleave_preflight_rejection_and_error_invariants :: proc(t: ^testing.T) {
 
 	// 8. Empty spans returns nil submission, .None, and unchanged counters.
 	empty_in := in_
-	empty_in.clip = metal.Rect{0, 0, 0, 0}
+	empty_in.clip = gpu.Rect{0, 0, 0, 0}
 	if !testing.expect_value(t, view_prepare(&rig.view, &empty_in), Error.None) {return}
 	testing.expect_value(t, len(rig.view.current.spans), 0)
 	render_expect_rejected(t, &rig, empty_in.target, empty_in.target, .None, encodes_before, "empty frame")
@@ -520,48 +489,57 @@ alloc_counter_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, ali
 
 @(private = "file")
 encode_once_no_done :: proc(t: ^testing.T, r: ^Rig, target: paths.Target) -> (sub: Submission, ok: bool) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-	w, h := target.pixels.x, target.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := r.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil) {return {}, false}
-	defer tex->release()
+	// Timing, allocation and retirement runs omit staging: nothing is read back.
+	size := [2]int{target.pixels.x, target.pixels.y}
+	color: gputest.Color
+	if st := gputest.make_color(&r.fixture, &color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {return {}, false}
+	defer testing.expect_value(t, gputest.release_color(&color), gputest.Status.Ok)
+	cmd: gputest.Command
+	if st := gputest.begin(&r.fixture, &cmd, &color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {return {}, false}
+	defer command_discard(t, &cmd)
+	enc, ost := gputest.open(&cmd, .Clear, gpu.Clear_Color{0.1, 0.2, 0.3, 1})
+	if !testing.expectf(t, ost == .Ok && enc != nil, "gputest.open: %v", ost) {return {}, false}
 
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{0.1, 0.2, 0.3, 1})
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil) {return {}, false}
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if !testing.expect(t, enc != nil) {return {}, false}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-
-	// Instrument context.allocator and context.temp_allocator during view_encode only.
+	// Instrument context.allocator and context.temp_allocator during view_encode only. The
+	// allocators are restored before any later exit and before submission.
 	ca := Alloc_Counter{backing = context.allocator}
 	ta := Alloc_Counter{backing = context.temp_allocator}
-	saved_ctx := context.allocator
-	saved_tmp := context.temp_allocator
-	context.allocator = runtime.Allocator{procedure = alloc_counter_proc, data = &ca}
-	context.temp_allocator = runtime.Allocator{procedure = alloc_counter_proc, data = &ta}
 	err: Error
-	sub, err = view_encode(&r.view, enc, target)
-	context.allocator = saved_ctx
-	context.temp_allocator = saved_tmp
-
-	enc->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
+	{
+		NS.scoped_autoreleasepool()
+		saved_ctx := context.allocator
+		saved_tmp := context.temp_allocator
+		context.allocator = runtime.Allocator{procedure = alloc_counter_proc, data = &ca}
+		context.temp_allocator = runtime.Allocator{procedure = alloc_counter_proc, data = &ta}
+		sub, err = view_encode(&r.view, enc, target)
+		context.allocator = saved_ctx
+		context.temp_allocator = saved_tmp
+	}
 	testing.expect_value(t, err, Error.None)
-	testing.expect_value(t, cmd->status(), MTL.CommandBufferStatus.Completed)
 	testing.expect_value(t, ca.calls, 0)
 	testing.expect_value(t, ta.calls, 0)
-	return sub, err == .None && cmd->status() == .Completed
+
+	if st := gputest.end(&cmd); !testing.expectf(t, st == .Ok, "gputest.end: %v", st) {
+		// Unsubmitted work is discarded by the deferred cleanup; balance its token here.
+		command_discard(t, &cmd)
+		view_submission_done(&r.view, sub)
+		return {}, false
+	}
+	if st := gputest.commit(&cmd); !testing.expectf(t, st == .Ok, "gputest.commit: %v", st) {
+		command_discard(t, &cmd)
+		view_submission_done(&r.view, sub)
+		return {}, false
+	}
+	st := gputest.wait(&cmd)
+	for st == .Pending {
+		st = gputest.wait(&cmd)
+	}
+	completed := testing.expectf(t, st == .Ok, "command did not complete: %v", st)
+	testing.expect_value(t, gputest.close(&cmd), gputest.Status.Ok)
+	// A completed command transfers its token to the caller for delayed reporting. A failed
+	// one was terminal as well, but the test is already failing: hand the token back all
+	// the same so the caller balances it exactly once.
+	return sub, err == .None && completed
 }
 
 @(test)
@@ -574,7 +552,16 @@ interleave_submissions_retirement_eviction_and_allocations :: proc(t: ^testing.T
 	va: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&va, context.allocator)
 	defer mem.tracking_allocator_destroy(&va)
-	if !testing.expect_value(t, view_init(&rig.view, &rig.renderer, &rig.pp, &rig.tp, mem.tracking_allocator(&va)), Error.None) {return}
+	if !testing.expect_value(t, view_init(&rig.view, gputest.renderer(&rig.fixture), &rig.pp, &rig.tp, mem.tracking_allocator(&va)), Error.None) {return}
+	// Registered after the allocator's destroy so an early return destroys the view first.
+	defer view_destroy(&rig.view)
+
+	// Outstanding completion tokens: 0 = 1a, 1 = 1b, 2 = 2, 3 = 3. Registered last so an
+	// early exit balances them before the view goes away. Reported entries are zeroed.
+	toks: [4]Submission
+	defer {
+		for tok in toks {view_submission_done(&rig.view, tok)}
+	}
 
 	// Gen 1: multi-sprite frame (>128 sprites).
 	fx1: Pixel_Fixture
@@ -594,8 +581,9 @@ interleave_submissions_retirement_eviction_and_allocations :: proc(t: ^testing.T
 	testing.expect_value(t, len(f1.sprites), 140)
 
 	allocs_before := va.total_allocation_count
-	sub1a, ok1a := encode_once_no_done(t, &rig, in1.target)
-	sub1b, ok1b := encode_once_no_done(t, &rig, in1.target)
+	ok1a, ok1b: bool
+	toks[0], ok1a = encode_once_no_done(t, &rig, in1.target)
+	toks[1], ok1b = encode_once_no_done(t, &rig, in1.target)
 	if !ok1a || !ok1b {return}
 	// View allocator also had zero calls during batched view_encode.
 	testing.expect_value(t, va.total_allocation_count, allocs_before)
@@ -608,7 +596,8 @@ interleave_submissions_retirement_eviction_and_allocations :: proc(t: ^testing.T
 	if !testing.expect_value(t, view_prepare(&rig.view, &in2), Error.None) {return}
 	testing.expect_value(t, len(rig.view.retired), 1)
 	testing.expect_value(t, len(rig.view.cache), 1)
-	sub2, ok2 := encode_once_no_done(t, &rig, in2.target)
+	ok2: bool
+	toks[2], ok2 = encode_once_no_done(t, &rig, in2.target)
 	if !ok2 {return}
 
 	// Gen 3: replaces Gen 2 with another label (2 retired + 1 current == limits.generations == 3).
@@ -617,21 +606,26 @@ interleave_submissions_retirement_eviction_and_allocations :: proc(t: ^testing.T
 	in3 := fixture_input(&fx3.doc, &fx3.cat, &fx3.side, 10000, 1, 3)
 	if !testing.expect_value(t, view_prepare(&rig.view, &in3), Error.None) {return}
 	testing.expect_value(t, len(rig.view.retired), 2)
-	sub3, ok3 := encode_once_no_done(t, &rig, in3.target)
+	ok3: bool
+	toks[3], ok3 = encode_once_no_done(t, &rig, in3.target)
 	if !ok3 {return}
 
 	// Complete in reverse order: sub3, sub2, sub1b, sub1a.
-	view_submission_done(&rig.view, sub3)
+	view_submission_done(&rig.view, toks[3])
+	toks[3] = {}
 	testing.expect_value(t, rig.view.current.in_flight, 0)
 	testing.expect_value(t, len(rig.view.retired), 2)
 
-	view_submission_done(&rig.view, sub2)
+	view_submission_done(&rig.view, toks[2])
+	toks[2] = {}
 	testing.expect_value(t, len(rig.view.retired), 1) // Gen 2 reaped; Gen 1 still has 2 in_flight
 
-	view_submission_done(&rig.view, sub1b)
+	view_submission_done(&rig.view, toks[1])
+	toks[1] = {}
 	testing.expect_value(t, len(rig.view.retired), 1) // Gen 1 still has 1 in_flight
 
-	view_submission_done(&rig.view, sub1a)
+	view_submission_done(&rig.view, toks[0])
+	toks[0] = {}
 	testing.expect_value(t, len(rig.view.retired), 0) // Gen 1 reaped cleanly
 
 	view_destroy(&rig.view)
