@@ -13,7 +13,7 @@ new session. Persist decisions and review findings in the package files.
 Keep command failures and review rejections in the usual repair loop.
 See [the launcher instructions](.riela/workflows/page-images/README.md).
 
-The Rust baselines are Emaki 6937479572a8e8fa83aecd514469fa73a44d409d and Bukko de61b845157554df4256c8b072f969d11df87072. Use git show or isolated snapshots because both migration branches stage removal of Rust. Preserve existing index changes. Pin all external Odin packages as Git submodules. Use Odin dev-2026-12 and the sibling Raven CLI in ../raven.
+The Rust baselines are Emaki 6937479572a8e8fa83aecd514469fa73a44d409d and Bukko de61b845157554df4256c8b072f969d11df87072. Use git show or isolated snapshots because both migration branches stage removal of Rust. Preserve existing index changes. Pin all external Odin packages as Git submodules. Use Odin dev-2026-12. Run verification with the Raven CLI built from each project’s pinned submodule. Develop Raven fixes in `../raven` and verify the new pin in each consumer.
 
 ## Design policy across all ports
 
@@ -198,13 +198,23 @@ checks the Lean budget and offset proofs and replays the Quint controller.
 
 ## Integration checks
 
-- Hako is public at https://github.com/tacogips/hako. Bukko pins
-  `21433cf3f0a6ce58d6a7a3448ee630c597bff120`. Its SQLite source is a
-  nested submodule. Build the FTS5 amalgamation before compiling a consumer.
-  A recursive Hako clone skips private Raven. Run `mise run test:public`
-  in Hako for the native suite. For Lean and Quint, initialize Raven with
-  `git submodule update --init --checkout vendor/raven` and run `mise run test`.
-- Both applications pin Gekko `4d090b43ff21464c8ff892d182c49d59803980af`.
+- Bukko pins [Hako](https://github.com/tacogips/hako) at `vendor/hako`.
+  Inspect the selected commit with `git submodule status vendor/hako` in Bukko.
+  SQLite is a nested submodule. Build the FTS5 amalgamation before compiling
+  a consumer. Run `mise run test:public` in Hako for the native suite.
+  Hako skips the public Raven submodule by default (`update = none`).
+  For Lean and Quint, run `git submodule update --init --checkout vendor/raven`
+  followed by `mise run test` in Hako.
+- Emaki pins Gekko at `vendor/gekko` and exposes it through `odin/gekko`.
+  Bukko pins Emaki once. From Bukko run
+  `git submodule update --init --recursive vendor/emaki` and inspect
+  `git -C vendor/emaki submodule status vendor/gekko`. See the
+  [consumer imports](ODIN-PACKAGES.md#using-gekko-through-emaki-on-macos).
+  Use Gekko for window events, layout, text and GPU operations. Keep
+  reusable editor and document interactions in Emaki and library workflows
+  in Bukko. Use `gputest` for diagnostic targets and readback in tests.
+  Run `python3 -B tests/gpu_boundary.py --strict` in both consumers to
+  find remaining direct GPU calls, including test and benchmark code.
   Run `mise run bench:interleave` in Gekko for matched Metal pass timings
   and BGRA comparisons. Verify each consumer independently before
   attributing those timings to application frames.
