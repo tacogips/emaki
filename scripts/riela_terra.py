@@ -99,7 +99,7 @@ def main():
     parser.add_argument("--log", type=Path)
     args = parser.parse_args()
     name = args.workflow
-    if not re.fullmatch(r"[a-z0-9-]+", name):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name):
         parser.error("invalid workflow name")
     defs = Path(".riela/workflows")
     root = Path(".raven")

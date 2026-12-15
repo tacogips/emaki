@@ -10,6 +10,14 @@ import riela_terra as rt
 
 
 class Fallback(unittest.TestCase):
+    def test_watch_underscored_workflow(self):
+        with tempfile.TemporaryDirectory(dir=".raven") as tmp:
+            log = Path(tmp) / "run.jsonl"
+            log.write_text(json.dumps({"status": "completed"}) + "\n")
+            args = ["riela_terra", "quad_store", "--watch", "42", "--log", str(log)]
+            with mock.patch("sys.argv", args), mock.patch.object(rt.os, "kill", side_effect=ProcessLookupError):
+                self.assertEqual(rt.main(), 0)
+
     def test_only_sonnet_quota(self):
         start = dict(type="step_started", stepId="implement", executionId="impl1",
                      sessionId="page-images-session-7", workflowId="page-images")
