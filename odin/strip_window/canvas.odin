@@ -1,0 +1,204 @@
+#+build darwin
+package emaki_strip_window
+
+// The typed, pane-clipped command sink handed to a child's draw callback, and the per-slot
+// ordered draw list it records into. Items keep strict paint order across quads, text
+// sprites and custom operations; encode.odin emits maximal runs of one kind. A child can
+// neither commit nor clear the window, widen its clip, or retain the sink: the Canvas value
+// lives on the host's stack for the duration of one draw callback.
+
+import gm "../../vendor/gekko/metal"
+import paths "../../vendor/gekko/paths"
+import gtext "../../vendor/gekko/text"
+
+Item_Kind :: enum u8 {
+	Quad,
+	Text,
+	Custom,
+}
+
+Item :: struct {
+	kind:  Item_Kind,
+	index: int, // into quads, draws or customs
+}
+
+Custom_Rec :: struct {
+	op:    Custom_Op,
+	owner: Pane_Id,
+}
+
+// Reusable per-slot storage. Reset keeps capacity, so steady-state drawing allocates nothing.
+Draw_List :: struct {
+	quads:   [dynamic]gm.Quad,
+	draws:   [dynamic]gtext.Draw,
+	pins:    [dynamic]^Text_Entry,
+	customs: [dynamic]Custom_Rec,
+	items:   [dynamic]Item,
+}
+
+draw_list_init :: proc(l: ^Draw_List, allocator := context.allocator) {
+	l.quads = make([dynamic]gm.Quad, 0, 0, allocator)
+	l.draws = make([dynamic]gtext.Draw, 0, 0, allocator)
+	l.pins = make([dynamic]^Text_Entry, 0, 0, allocator)
+	l.customs = make([dynamic]Custom_Rec, 0, 0, allocator)
+	l.items = make([dynamic]Item, 0, 0, allocator)
+}
+
+draw_list_destroy :: proc(l: ^Draw_List) {
+	delete(l.quads)
+	delete(l.draws)
+	delete(l.pins)
+	delete(l.customs)
+	delete(l.items)
+	l^ = {}
+}
+
+draw_list_empty :: proc(l: ^Draw_List) -> bool {
+	return len(l.items) == 0 && len(l.pins) == 0 && len(l.customs) == 0
+}
+
+draw_list_clear :: proc(l: ^Draw_List) {
+	clear(&l.quads)
+	clear(&l.draws)
+	clear(&l.pins)
+	clear(&l.customs)
+	clear(&l.items)
+}
+
+// Whether the frame retains payloads that need a release obligation.
+draw_list_retains :: proc(l: ^Draw_List) -> bool {
+	return len(l.pins) > 0 || len(l.customs) > 0
+}
+
+Canvas :: struct {
+	list:     ^Draw_List,
+	cache:    ^Text_Cache,
+	slot:     int,
+	owner:    Pane_Id,
+	viewport: Rect, // the child's full bounds
+	clip:     Rect, // the effective clip: never wider than the host computed
+	target:   paths.Target,
+	failed:   bool,
+	text_status: Text_Status, // the last cache refusal
+}
+
+canvas_ok :: proc(c: ^Canvas) -> bool {
+	return c != nil && c.list != nil && !c.failed
+}
+
+rect_empty :: proc(r: Rect) -> bool {
+	return !(r.width > 0) || !(r.height > 0)
+}
+
+rect_intersect :: proc(a, b: Rect) -> Rect {
+	l := max(a.x, b.x)
+	t := max(a.y, b.y)
+	r := min(a.x + a.width, b.x + b.width)
+	bt := min(a.y + a.height, b.y + b.height)
+	if !(l < r) || !(t < bt) {
+		return Rect{}
+	}
+	return Rect{l, t, r - l, bt - t}
+}
+
+rect_contains_point :: proc(r: Rect, p: [2]f64) -> bool {
+	return p.x >= r.x && p.x < r.x + r.width && p.y >= r.y && p.y < r.y + r.height
+}
+
+// Fills a rectangle (straight alpha RGBA in [0, 1]) clipped to the pane.
+canvas_fill :: proc(c: ^Canvas, r: Rect, rgba: [4]f32) -> bool {
+	if !canvas_ok(c) {
+		return false
+	}
+	if !gm.rect_valid(r) || !gm.color_valid(rgba) {
+		c.failed = true
+		return false
+	}
+	if rect_empty(rect_intersect(r, c.clip)) {
+		return true
+	}
+	if _, err := append(&c.list.quads, gm.Quad{bounds = r, clip = c.clip, rgba = rgba}); err != nil {
+		c.failed = true
+		return false
+	}
+	if _, err := append(&c.list.items, Item{kind = .Quad, index = len(c.list.quads) - 1}); err != nil {
+		_ = pop(&c.list.quads)
+		c.failed = true
+		return false
+	}
+	return true
+}
+
+// Draws one line of text. `pen_x` is the left of the line, `top` and `height` the line box;
+// the baseline is centered in it. Returns the advance in points. The bytes are copied into
+// cache-owned storage. Text is clipped to the pane clip.
+canvas_text :: proc(c: ^Canvas, text: string, pen_x, top, height, size: f64, rgba: [4]f32) -> (advance: f64, ok: bool) {
+	if !canvas_ok(c) || c.cache == nil {
+		return 0, false
+	}
+	if len(text) == 0 {
+		return 0, true
+	}
+	scale, sok := gtext.scale_for_target(c.target.logical.x, c.target.logical.y, c.target.pixels.x, c.target.pixels.y)
+	if !sok {
+		c.failed = true
+		return 0, false
+	}
+	entry, st := tc_get(c.cache, text, size, rgba, scale, c.slot)
+	if st != .Ok {
+		c.failed = true
+		c.text_status = st
+		return 0, false
+	}
+	baseline := top + (height - entry.ascent - entry.descent) / 2 + entry.ascent
+	if _, err := append(&c.list.pins, entry); err != nil {
+		tc_unpin(c.cache, entry, c.slot)
+		c.failed = true
+		return 0, false
+	}
+	d := gtext.Draw {
+		sprite   = &entry.sprite,
+		baseline = {pen_x, baseline},
+		clip     = c.clip,
+	}
+	if _, err := append(&c.list.draws, d); err != nil {
+		c.failed = true
+		return 0, false
+	}
+	if _, err := append(&c.list.items, Item{kind = .Text, index = len(c.list.draws) - 1}); err != nil {
+		_ = pop(&c.list.draws)
+		c.failed = true
+		return 0, false
+	}
+	return entry.advance, true
+}
+
+// Records a custom operation. `prepare` runs now, while the child's borrows are valid.
+// A refused prepare fails the canvas and records nothing.
+canvas_custom :: proc(c: ^Canvas, op: Custom_Op) -> bool {
+	if !canvas_ok(c) || op.encode == nil || op.retire == nil {
+		return false
+	}
+	rec := Custom_Rec {
+		op    = op,
+		owner = c.owner,
+	}
+	rec.op.viewport = c.viewport
+	rec.op.clip = c.clip
+	if op.prepare != nil && !op.prepare(op.user, c.viewport, c.clip, c.target) {
+		c.failed = true
+		return false
+	}
+	if _, err := append(&c.list.customs, rec); err != nil {
+		op.retire(op.user)
+		c.failed = true
+		return false
+	}
+	if _, err := append(&c.list.items, Item{kind = .Custom, index = len(c.list.customs) - 1}); err != nil {
+		_ = pop(&c.list.customs)
+		op.retire(op.user)
+		c.failed = true
+		return false
+	}
+	return true
+}
