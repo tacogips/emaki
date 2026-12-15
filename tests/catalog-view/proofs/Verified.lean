@@ -268,4 +268,90 @@ theorem nearest_inside_row (s a b h M : Int) (_hM : 0 ≤ M) (ha : 0 ≤ a)
   unfold nearestAB nlo nhi clampI
   omega
 
+/-- Integer length of the visible part of the row. -/
+def overlap (x a b h : Int) : Int := max 0 (min b (x + h) - max a x)
+
+def distance (x s : Int) : Int := max (x - s) (s - x)
+
+theorem projection_strict (lo hi s x : Int) (hx : lo ≤ x) (hy : x ≤ hi)
+    (hne : x ≠ clampI lo hi s) :
+    distance (clampI lo hi s) s < distance x s := by
+  unfold clampI at hne
+  unfold distance clampI
+  omega
+
+theorem overlap_bound (x a b h : Int) (hab : a < b) (hh : 0 < h) :
+    overlap x a b h ≤ min (b - a) h := by
+  unfold overlap
+  omega
+
+theorem overlap_iff_contained (x a b h : Int) (hab : a < b) (hh : 0 < h) :
+    overlap x a b h = min (b - a) h ↔
+      (if b - a ≤ h then x ≤ a ∧ b ≤ x + h else a ≤ x ∧ x + h ≤ b) := by
+  unfold overlap
+  split <;> omega
+
+theorem full_overlap_iff (x a b h M : Int) (ha : 0 ≤ a) (hab : a < b)
+    (hh : 0 < h) (hfit : b - h ≤ M) (hx : 0 ≤ x) (hm : x ≤ M) :
+    overlap x a b h = min (b - a) h ↔ nlo a b h M ≤ x ∧ x ≤ nhi a b h M := by
+  rw [overlap_iff_contained x a b h hab hh]
+  unfold nlo nhi clampI
+  split <;> omega
+
+theorem nearest_maximum (s a b h M : Int) (ha : 0 ≤ a) (hab : a < b)
+    (hh : 0 < h) (hfit : b - h ≤ M) (hm : 0 ≤ M) :
+    overlap (nearestAB s a b h M) a b h = min (b - a) h := by
+  obtain ⟨hl, hu⟩ := nearest_legal s a b h M hm
+  exact (full_overlap_iff _ a b h M ha hab hh hfit hl hu).mpr (nearest_between s a b h M hm)
+
+theorem optimal_iff_interval (x a b h M : Int) (ha : 0 ≤ a) (hab : a < b)
+    (hh : 0 < h) (hfit : b - h ≤ M) (hx : 0 ≤ x) (hm : x ≤ M) :
+    (∀ y : Int, 0 ≤ y → y ≤ M → overlap y a b h ≤ overlap x a b h) ↔
+      nlo a b h M ≤ x ∧ x ≤ nhi a b h M := by
+  rw [← full_overlap_iff x a b h M ha hab hh hfit hx hm]
+  constructor
+  · intro best
+    have hM : 0 ≤ M := by omega
+    obtain ⟨hl, hu⟩ := nearest_legal x a b h M hM
+    have hb := best _ hl hu
+    rw [nearest_maximum x a b h M ha hab hh hfit hM] at hb
+    exact Int.le_antisymm (overlap_bound x a b h hab hh) hb
+  · intro he y _ _
+    rw [he]
+    exact overlap_bound y a b h hab hh
+
+theorem nearest_unique (s x a b h M : Int) (ha : 0 ≤ a) (hab : a < b)
+    (hh : 0 < h) (hfit : b - h ≤ M) (hx : 0 ≤ x) (hm : x ≤ M)
+    (best : ∀ y : Int, 0 ≤ y → y ≤ M → overlap y a b h ≤ overlap x a b h)
+    (hne : x ≠ nearestAB s a b h M) :
+    distance (nearestAB s a b h M) s < distance x s := by
+  obtain ⟨hl, hu⟩ := (optimal_iff_interval x a b h M ha hab hh hfit hx hm).mp best
+  exact projection_strict _ _ s x hl hu hne
+
+theorem row_products (r rows d : Nat) (hr : r < rows) (hd : 0 < d)
+    (bound : rows * d ≤ 2^53) :
+    r*d < (r+1)*d ∧ (r+1)*d ≤ rows*d ∧ (r+1)*d ≤ 2^53 := by
+  have hb := Nat.mul_le_mul_right d hr
+  rw [Nat.succ_mul] at hb
+  rw [Nat.succ_mul]
+  omega
+
+theorem viewport_covers_document (s total h : Int) (a b : Int) (hc : total ≤ h) :
+    nearestAB s a b h (max 0 (total - h)) = 0 := by
+  have := nearest_legal s a b h (max 0 (total - h)) (by omega)
+  omega
+
+theorem row_reveal_unique (r rows d : Nat) (h s x : Int) (hr : r < rows)
+    (hd : 0 < d) (hh : 0 < h) (bound : rows * d ≤ 2^53) :
+    let a : Int := Int.ofNat (r*d)
+    let b : Int := Int.ofNat ((r+1)*d)
+    let M := max 0 (Int.ofNat (rows*d) - h)
+    0 ≤ x → x ≤ M →
+    (∀ y : Int, 0 ≤ y → y ≤ M → overlap y a b h ≤ overlap x a b h) →
+    x ≠ nearestAB s a b h M → distance (nearestAB s a b h M) s < distance x s := by
+  obtain ⟨hab, hb, _⟩ := row_products r rows d hr hd bound
+  intro a b M hx hm best hne
+  exact nearest_unique s x a b h M (Int.natCast_nonneg _) (Int.ofNat_lt.mpr hab)
+    hh (Int.le_trans (Int.sub_le_sub_right (Int.ofNat_le.mpr hb) h) (Int.le_max_right _ _)) hx hm best hne
+
 end CatalogView
