@@ -1,0 +1,756 @@
+"""Verification gate for odin/media_playback.
+
+Run from the repository root:
+
+    mise exec -- python -B odin/media_playback/check.py
+
+Every child runs in the foreground, in its own process group, to terminal exit with an
+argument array and a timeout; a timed-out group is killed and reaped. Each step writes its
+complete combined output to a log in one private run directory .raven/media-playback-check-*
+and the gate writes a manifest (argv, cwd, tool versions, seed, expected and actual counts,
+durations, statuses, absolute log paths, replay commands). .raven/media-playback-check.log
+gets a running marker first and is finalized with `GATE COMPLETE status=...`; only a log with
+that line and status=PASS is a pass. A missing or refused tool, an unavailable native host, a
+timeout, an incomplete log, a missing artifact, a missing required test, a skipped check or
+any unexpected status makes the gate fail. Nothing is installed, downloaded, committed or
+published, and no scratch is written under HOME (HOME is redirected into the run directory).
+
+Scope: the Lean theorems are universal statements over Nat with machine bounds. The Odin
+tests, the Lean vector comparison, the Quint samples and the replay sample the production
+code; native tests cover the AVFoundation adapter, FFI and concurrency.
+"""
+
+import difflib
+import hashlib
+import json
+import os
+import platform
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REPO = Path.cwd().resolve()
+PKG = "odin/media_playback"
+SEED = "69374795"
+TIMEOUT = 3600
+MODES = ("none", "speed")
+RANDOM_TRACES = 100
+MAX_STEPS = "40"
+MAX_SAMPLES = "2000"
+ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+STATUS_LOG = REPO / ".raven" / "media-playback-check.log"
+DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
+
+PARENT_TESTS = """test_grid_saturates test_next_slot_max test_layout_limits test_native_layout
+test_present_decision_boundaries test_drop_if_newer test_rust_last_slot_estimates test_seek_slots
+test_paused_one_frame_stop test_paused_final_eof test_pause_resume_from_presented_slot
+test_late_frame_drops_only_with_newer test_unpinned_201_shows_only_1 test_pinned_first_survives
+test_immediate_eof_recovery test_recovery_failed_reopen test_failed_scan
+test_failures_and_rejected_show test_cancellation_after_open test_wake_201_vs_first_sample_201
+test_clock_drift_3hz test_discontinuities test_zero_duration test_probe_validation
+test_session_play_pause_seek_step test_ended_restart test_step_overflow_rollback
+test_ended_step_then_play test_dispose_during_loading test_replace_during_blocked_read
+test_stale_publication_rejected test_duplicate_completion test_busy_join
+test_release_after_dispose test_allocator_failure test_replacements_stress
+test_real_video_row_identity test_lean_vectors""".split()
+
+ADAPTER_TESTS = """test_rotation_tolerance test_transform_mirror_rejected test_first_pts_nonzero_rejected
+test_vfr_selection_a_a_b test_vfr_hold_gap test_rate_rounding test_path_rejection
+test_convert_padded_rows test_scale_nearest test_cmtime_checked test_native_layout_bounds""".split()
+
+DIRECTED_TESTS = """playToEndTest pauseResumeTest seekStepTest endedRestartTest endedStepPlayTest
+recoveryTest lateEofTest probeFailureTest playFailureTest cancelProbeTest notReadyTest
+staleDuplicateTest disposeLoadingTest disposeIdleTest""".split()
+
+# Operations and states the directed traces must reach through the production replay.
+DIRECTED_OPS = {"bind", "take", "serve", "serveLate", "fail", "redeliver", "play", "pause", "seek", "step",
+                "cancel", "dispose", "join"}
+DIRECTED_PHASES = {"Detached", "Probing", "Idle", "Decoding", "Unavailable", "Disposed", "Destroyed"}
+DIRECTED_TAGS = {"Unloaded", "Ready", "Playing", "Paused", "Ended", "Loading", "Unavailable"}
+RANDOM_OPS = {"play", "seek", "pause", "serve", "cancel", "take", "bind"}
+
+THEOREM_RE = re.compile(r"^#print axioms\s+(\S+)", re.M)
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class Gate:
+    def __init__(self):
+        self.failures = []
+        self.steps = []
+        self.facts = {}
+        self.stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.run = (REPO / ".raven" / f"media-playback-check-{self.stamp}-{secrets.token_hex(4)}").resolve()
+        self.run.mkdir(parents=True)
+        self.logs = self.run / "logs"
+        self.logs.mkdir()
+        self.bins = self.run / "bin"
+        self.bins.mkdir()
+        self.itf = self.run / "itf"
+        self.itf.mkdir()
+        self.gate_log = self.run / "gate.log"
+        self.manifest_path = self.run / "manifest.json"
+        self.started = time.time()
+        self.env = dict(os.environ)
+        self.tools = {}
+        self.raven = None
+        self.vectors = None
+        self.scratch = None
+        self.write_status("running")
+
+    # -- status log -----------------------------------------------------------------------
+
+    def write_status(self, status, extra=""):
+        STATUS_LOG.parent.mkdir(exist_ok=True)
+        lines = [
+            f"media-playback gate status: {status}",
+            f"run directory: {self.run}",
+            f"full log: {self.gate_log}",
+            f"manifest: {self.manifest_path}",
+            f"started: {time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(self.started))}",
+        ]
+        if extra:
+            lines.append(extra)
+        STATUS_LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def say(self, text):
+        print(text, flush=True)
+        with open(self.gate_log, "a", encoding="utf-8") as f:
+            f.write(text + "\n")
+
+    # -- infrastructure -------------------------------------------------------------------
+
+    def fail(self, name, message):
+        self.failures.append(f"{name}: {message}")
+        self.say(f"FAIL {name}: {message}")
+
+    def need(self, condition, name, message):
+        if not condition:
+            self.fail(name, message)
+        return bool(condition)
+
+    def run_step(self, name, argv, env_extra=None, expect=0, timeout=TIMEOUT, cwd=None):
+        """Run one foreground child in its own process group. Returns (status, text)."""
+        argv = [str(a) for a in argv]
+        log = self.logs / f"{len(self.steps):03d}-{re.sub(r'[^A-Za-z0-9_.-]+', '-', name)}.log"
+        env = dict(self.env)
+        env.update({k: str(v) for k, v in (env_extra or {}).items()})
+        work = str(cwd or REPO)
+        started = time.time()
+        code = None
+        with open(log, "w", encoding="utf-8") as out:
+            out.write("$ " + " ".join(argv) + f"\n# cwd {work}\n")
+            out.flush()
+            try:
+                proc = subprocess.Popen(argv, stdout=out, stderr=subprocess.STDOUT, env=env, cwd=work, start_new_session=True)
+            except OSError as err:
+                out.write(f"\ncannot start: {err}\n")
+                code = "unstartable"
+                proc = None
+            if proc is not None:
+                try:
+                    code = proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    out.write(f"\ntimeout after {timeout}s: killing process group\n")
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    proc.wait()
+                    code = "timeout"
+                else:
+                    # reap stragglers of the group
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+            out.write(f"\nexit status: {code}\n")
+        text = log.read_text(encoding="utf-8", errors="replace")
+        complete = text.rstrip().endswith(f"exit status: {code}")
+        entry = {
+            "step": name,
+            "argv": argv,
+            "cwd": work,
+            "expected_exit": expect,
+            "exit": code,
+            "log": str(log),
+            "seconds": round(time.time() - started, 2),
+            "complete_log": complete,
+        }
+        self.steps.append(entry)
+        ok = code == expect and complete
+        self.say(f"{'ok' if ok else 'FAILED':6} {name} exit={code} log={log}")
+        if code != expect:
+            self.fail(name, f"exit status {code}, expected {expect} (log {log})")
+        if not complete:
+            self.fail(name, f"incomplete log {log}")
+        body = text.split("\n", 2)[2] if text.count("\n") >= 2 else text
+        body = re.sub(r"\n?exit status: \S+\s*$", "", body)
+        return code, body
+
+    def capture(self, argv, env=None):
+        try:
+            return subprocess.run(
+                argv, capture_output=True, text=True, env=env or self.env, cwd=REPO, check=False, timeout=180
+            ).stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+
+    # -- environment ----------------------------------------------------------------------
+
+    def environment(self):
+        name = "environment"
+        if platform.system() != "Darwin":
+            return self.fail(name, "media_playback requires macOS (AVFoundation)")
+        mise = shutil.which("mise")
+        if mise is None:
+            return self.fail(name, "mise is unavailable")
+        # Resolve every pinned tool to an absolute path before HOME or scratch change.
+        odin = self.capture([mise, "which", "odin"])
+        quint = self.capture([mise, "which", "quint"])
+        prefix = self.capture([mise, "where", "github:leanprover/lean4"])
+        lean = str(Path(prefix) / "bin" / "lean") if prefix else ""
+        for tool, path in (("odin", odin), ("quint", quint), ("lean", lean)):
+            if not path or not Path(path).is_file():
+                return self.fail(name, f"cannot resolve pinned {tool} through mise (got {path!r})")
+        self.tools = {"odin": odin, "quint": quint, "lean": lean}
+        # Hashed build root inside the private run directory, resolved before changing HOME.
+        build_root = self.run / "build-root"
+        build_root.mkdir()
+        self.env["ODIN_BUILD_ROOT"] = str(build_root)
+        root = subprocess.run(
+            ["python3", "-B", "scripts/odin_paths.py"], capture_output=True, text=True, cwd=REPO, env=self.env, check=False
+        )
+        if root.returncode != 0 or not root.stdout.strip():
+            return self.fail(name, f"cannot resolve the Odin build root: {root.stderr}")
+        self.build_root = Path(root.stdout.strip())
+        self.scratch = Path(tempfile.mkdtemp(prefix="run.", dir=self.build_root))
+        home = self.scratch / "home"
+        (home / ".cache").mkdir(parents=True)
+        (home / ".config").mkdir()
+        for var in ("TMPDIR", "TMP", "TEMP"):
+            self.env[var] = str(self.scratch)
+        self.env["HOME"] = str(home)
+        self.env["XDG_CACHE_HOME"] = str(home / ".cache")
+        self.env["XDG_CONFIG_HOME"] = str(home / ".config")
+        self.env["RAVEN_TOOL_LEAN"] = lean
+        self.env["PATH"] = os.pathsep.join(
+            [str(Path(odin).parent), str(Path(quint).parent), str(Path(lean).parent), self.env.get("PATH", "")]
+        )
+        versions = {
+            "odin": self.capture([odin, "version"]),
+            "quint": self.capture([quint, "--version"]),
+            "lean": self.capture([lean, "--version"]),
+            "python": sys.version.split()[0],
+        }
+        self.facts["versions"] = versions
+        self.facts["seed"] = SEED
+        self.facts["tools"] = self.tools
+        self.facts["build_root"] = str(self.build_root)
+        self.facts["scratch"] = str(self.scratch)
+        ok = self.need("dev-2026-12" in versions["odin"], name, f"Odin dev-2026-12 required, found {versions['odin']!r}")
+        ok &= self.need("0.35.0" in versions["quint"], name, f"Quint 0.35.0 required, found {versions['quint']!r}")
+        ok &= self.need("4.36.0" in versions["lean"], name, f"Lean 4.36.0 required, found {versions['lean']!r}")
+        ok &= self.need(shutil.which("otool", path=self.env["PATH"]) is not None, name, "otool is unavailable")
+        for need in (
+            f"{PKG}/source.odin", f"{PKG}/arithmetic.odin", f"{PKG}/scheduler.odin", f"{PKG}/session.odin",
+            f"{PKG}/proofs/Verified.lean", f"{PKG}/proofs/Oracle.lean", f"{PKG}/lifecycle.qnt",
+            f"{PKG}/replay/main.odin", f"{PKG}/consumer/main.odin", f"{PKG}/avfoundation",
+            f"{PKG}/native_smoke", f"{PKG}/fixture_gen", DEPS, "vendor/raven/cli",
+        ):
+            ok &= self.need((REPO / need).exists(), name, f"missing {need}")
+        # Raven: reuse .raven/raven, else bootstrap it from vendor/raven/cli into .raven.
+        raven = REPO / ".raven" / "raven"
+        if ok and not raven.exists():
+            code, _ = self.run_step("build-raven", [odin, "build", "vendor/raven/cli", f"-out:{raven}"])
+            ok &= self.need(code == 0 and raven.exists(), name, "cannot bootstrap .raven/raven")
+        self.raven = raven
+        self.say(f"environment: {json.dumps(versions)} seed={SEED} run={self.run}")
+        return ok
+
+    # -- static audits ---------------------------------------------------------------------
+
+    def static_audit(self):
+        name = "static-audit"
+        forbidden = ("avfoundation", "fixture_gen", "native_smoke", "gekko", "appkit", "metal", "ffmpeg", "vendor:darwin", "vendor:")
+        problems = []
+        checked = 0
+        for path in sorted((REPO / PKG).glob("*.odin")) + sorted((REPO / PKG / "consumer").glob("*.odin")):
+            if path.name.endswith("_test.odin"):
+                continue
+            text = path.read_text(encoding="utf-8")
+            for m in re.finditer(r'^\s*(?:foreign\s+)?import\s+(?:\w+\s+)?"([^"]+)"', text, re.M):
+                checked += 1
+                imp = m.group(1)
+                low = imp.lower()
+                if any(word in low for word in forbidden):
+                    problems.append(f"{path.relative_to(REPO)}: forbidden import {imp!r}")
+                if path.parent.name == "media_playback" and not (
+                    re.match(r"^(core|base):", imp) or imp in ("../rich", "../document")
+                ):
+                    problems.append(f"{path.relative_to(REPO)}: unexpected parent import {imp!r}")
+            if re.search(r'foreign\s+import', text) and path.parent.name == "media_playback":
+                problems.append(f"{path.relative_to(REPO)}: parent has foreign imports")
+        for p in problems:
+            self.fail(name, p)
+        self.steps.append({"step": name, "imports_checked": checked, "problems": problems})
+        self.say(f"{'ok' if not problems else 'FAILED':6} {name} imports={checked}")
+
+    def declared_tests(self, directory):
+        names = []
+        for path in sorted((REPO / directory).glob("*_test.odin")):
+            text = path.read_text(encoding="utf-8")
+            names += re.findall(r"^@\(test\)\s*\n\s*(\w+)\s*::\s*proc", text, re.M)
+        return names
+
+    # -- lean ---------------------------------------------------------------------------------
+
+    def lean(self):
+        name = "lean"
+        proofs = REPO / PKG / "proofs"
+        verified = (proofs / "Verified.lean").read_text(encoding="utf-8")
+        body = re.sub(r"/-.*?-/", "", verified, flags=re.S)
+        body = re.sub(r"--.*", "", body)
+        for bad in (r"\bsorry\b", r"\badmit\b", r"^\s*axiom\b", r"\bnative_decide\b", r"\bunsafe\b", r"\bpartial\b", r"\bIO\b"):
+            if re.search(bad, body, re.M):
+                self.fail(name, f"Verified.lean contains forbidden construct {bad}")
+        theorems = THEOREM_RE.findall(verified)
+        declared = set(re.findall(r"^theorem\s+(\w+)", body, re.M))
+        audited = {t.split(".")[-1] for t in theorems}
+        self.need(declared and declared == audited, name, f"theorems without an axiom audit: {sorted(declared - audited)}")
+        required = {
+            "grid_saturates", "successor_checked", "estimate_ceil", "seek_floor", "packed_fits", "padded_last_byte",
+            "initial_decision_wait", "wake_decision", "drop_requires_newer", "terminal_preserves_candidate",
+        }
+        self.need(required <= declared, name, f"missing required theorems {sorted(required - declared)}")
+        olean = self.run / "olean"
+        olean.mkdir()
+        lean_env = {"RAVEN_LEAN_SRC": f"{PKG}/proofs", "LEAN_PATH": str(olean)}
+        self.run_step("lean-prove", [self.raven, "lean", "prove", f"{PKG}/proofs/Verified.lean"], lean_env)
+        # Independent elaboration with the pinned compiler: writes Verified.olean and the axiom report.
+        _, text = self.run_step(
+            "lean-axioms", [self.tools["lean"], "-o", olean / "Verified.olean", f"{PKG}/proofs/Verified.lean"], lean_env
+        )
+        self.need((olean / "Verified.olean").exists(), name, "Verified.olean was not produced")
+        reported = {}
+        for m in re.finditer(r"'([^']+)' (?:depends on axioms: \[([^\]]*)\]|does not depend on any axioms)", text):
+            reported[m.group(1)] = {a.strip() for a in (m.group(2) or "").split(",") if a.strip()}
+        for t in theorems:
+            if t not in reported:
+                self.fail(name, f"no axiom report for {t}")
+            elif not reported[t] <= ALLOWED_AXIOMS:
+                self.fail(name, f"{t} depends on unexpected axioms {sorted(reported[t] - ALLOWED_AXIOMS)}")
+        for marker in ("sorryAx", "error:", "declaration uses 'sorry'"):
+            if marker in text:
+                self.fail(name, f"lean output contains {marker!r}")
+        code, out = self.run_step(
+            "lean-oracle", [self.tools["lean"], "--run", f"{PKG}/proofs/Oracle.lean"], lean_env
+        )
+        vectors = self.run / "vectors.txt"
+        if code == 0:
+            vectors.write_text(out.rstrip("\n") + "\n", encoding="utf-8")
+        ok = self.need(vectors.exists() and vectors.stat().st_size > 0, name, "oracle rows missing")
+        self.vectors = vectors
+        rows = 0
+        if ok:
+            lines = vectors.read_text(encoding="utf-8").splitlines()
+            ids = [ln.split(" ", 1)[0] for ln in lines if ln and not ln.startswith("#")]
+            rows = len(ids)
+            self.need(len(set(ids)) == rows, name, "duplicate vector IDs")
+            self.need(rows >= 256, name, f"only {rows} vectors (256 required)")
+            header = lines[0] if lines else ""
+            counts = dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", header))
+            self.need(sum(counts.values()) == rows, name, f"header counts {sum(counts.values())} != rows {rows}")
+            self.facts["vector_counts"] = counts
+        self.facts["theorems_audited"] = len(reported)
+        self.facts["theorems_declared"] = len(declared)
+        self.facts["vector_rows"] = rows
+        self.vector_rows = rows
+
+    # -- odin tests ------------------------------------------------------------------------------
+
+    def odin_test(self, label, package, required):
+        declared = self.declared_tests(package)
+        self.need(len(declared) == len(set(declared)), f"tests-{label}", "duplicate test names")
+        missing = sorted(set(required) - set(declared))
+        self.need(not missing, f"tests-{label}", f"required tests not declared: {missing}")
+        self.need(len(declared) > 0, f"tests-{label}", "no tests declared")
+        for mode in MODES:
+            name = f"test-{label}-{mode}"
+            report = self.run / f"vectors-report-{label}-{mode}.txt"
+            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+            env = {"MEDIA_PLAYBACK_VECTORS": str(self.vectors), "MEDIA_PLAYBACK_VECTORS_REPORT": str(report)}
+            code, text = self.run_step(
+                name,
+                [self.tools["odin"], "test", package, *flags, "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                 f"-out:{self.bins / f'{label}-test-{mode}'}"],
+                env,
+            )
+            clean = ANSI_RE.sub("", text)
+            m = re.search(r"Finished (\d+) tests?", clean)
+            count = int(m.group(1)) if m else 0
+            self.need(m is not None and count > 0, name, "no test count in output")
+            self.need(count == len(declared), name, f"ran {count} tests, declared {len(declared)}")
+            self.need("All tests were successful" in clean, name, "not all tests were successful")
+            for bad in ("leaked", "Bad free", "bad free", "FAILED", "tests failed", "panic"):
+                if bad in clean:
+                    self.fail(name, f"output contains {bad!r}")
+            self.facts.setdefault("test_counts", {})[f"{label}-{mode}"] = {"ran": count, "declared": len(declared)}
+            if label == "parent":
+                rep = report.read_text(encoding="utf-8") if report.exists() else ""
+                m = re.search(r"VECTORS OK rows=(\d+) unique=(\d+)", rep)
+                if self.need(m is not None, name, f"vector report missing or not ok: {rep[:300]!r}"):
+                    self.need(int(m.group(1)) == self.vector_rows == int(m.group(2)), name,
+                              f"compared {m.group(1)} rows, oracle printed {self.vector_rows}")
+                    self.facts.setdefault("vectors_compared", {})[mode] = int(m.group(1))
+
+    # -- dependency audit -----------------------------------------------------------------------
+
+    def dependencies(self):
+        base = {PKG, "odin/rich", "odin/document"}
+        cases = {
+            "parent": (PKG, base),
+            "consumer": (f"{PKG}/consumer", base | {f"{PKG}/consumer"}),
+            "adapter": (f"{PKG}/avfoundation", base | {f"{PKG}/avfoundation"}),
+            "native": (f"{PKG}/native_smoke", base | {f"{PKG}/native_smoke", f"{PKG}/avfoundation", f"{PKG}/fixture_gen"}),
+            "fixture": (f"{PKG}/fixture_gen", {f"{PKG}/fixture_gen"}),
+        }
+        for label, (entry, expected) in cases.items():
+            name = f"deps-{label}"
+            argv = ["python3", "-B", DEPS, entry, "--forbid-tests-under", "odin"]
+            if label in ("parent", "consumer", "adapter", "native"):
+                argv += ["--require", "odin/rich", "--forbid", "vendor/gekko"]
+            if label in ("parent", "consumer", "adapter"):
+                argv += ["--forbid", f"{PKG}/fixture_gen"]
+            if label in ("parent", "consumer"):
+                argv += ["--forbid", f"{PKG}/avfoundation"]
+            argv += ["--require", entry]
+            code, text = self.run_step(name, argv)
+            got = {ln.strip() for ln in text.splitlines() if ln.strip()}
+            self.need(got == expected, name, f"directory set {sorted(got)} != {sorted(expected)}")
+            self.facts.setdefault("dependency_sets", {})[label] = sorted(got)
+
+    def linkage(self, binary, name, must, must_not):
+        code, text = self.run_step(name, ["otool", "-L", binary])
+        low = text
+        for fw in must:
+            self.need(fw in low, name, f"{fw} is not linked")
+        for fw in must_not:
+            self.need(fw not in low, name, f"{fw} must not be linked")
+
+    # -- builds and runs ----------------------------------------------------------------------------
+
+    def build(self, label, package, mode, extra=()):
+        out = self.bins / f"{label}-{mode}"
+        flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+        code, _ = self.run_step(f"build-{label}-{mode}", [self.tools["odin"], "build", package, *flags, *extra, f"-out:{out}"])
+        self.need(out.exists(), f"build-{label}-{mode}", f"missing binary {out}")
+        return out
+
+    def entries(self):
+        for mode in MODES:
+            consumer = self.build("consumer", f"{PKG}/consumer", mode)
+            code, text = self.run_step(f"run-consumer-{mode}", [consumer])
+            m = re.search(r"CONSUMER OK frames=(\d+)", text)
+            self.need(m is not None and int(m.group(1)) > 0, f"run-consumer-{mode}", "consumer did not report frames")
+            self.facts.setdefault("consumer_frames", {})[mode] = int(m.group(1)) if m else 0
+            if mode == "none":
+                self.linkage(consumer, "linkage-consumer", ("libSystem",),
+                             ("AVFoundation", "CoreMedia", "CoreVideo", "VideoToolbox"))
+        for mode in MODES:
+            native = self.build("native_smoke", f"{PKG}/native_smoke", mode)
+            fixtures = self.run / f"native-{mode}"
+            fixtures.mkdir()
+            code, text = self.run_step(f"run-native-{mode}", [native, fixtures])
+            m = re.search(r"NATIVE SMOKE OK checks=(\d+)", text)
+            self.need(m is not None and int(m.group(1)) >= 40, f"run-native-{mode}", "native smoke reported fewer than 40 checks")
+            self.facts.setdefault("native_checks", {})[mode] = int(m.group(1)) if m else 0
+            if mode == "none":
+                self.linkage(native, "linkage-native", ("AVFoundation", "CoreMedia", "CoreVideo"), ())
+
+    # -- quint ------------------------------------------------------------------------------------------
+
+    def quint(self):
+        name = "quint"
+        model = f"{PKG}/lifecycle.qnt"
+        q = self.tools["quint"]
+        text = (REPO / model).read_text(encoding="utf-8")
+        static = re.findall(r"^\s*run\s+(\w+Test)\b", text, re.M)
+        self.need(sorted(static) == sorted(DIRECTED_TESTS), name, f"model tests {sorted(static)} != expected")
+        self.run_step("quint-typecheck", [q, "typecheck", model])
+        _, tout = self.run_step(
+            "quint-directed",
+            [q, "test", model, "--backend=rust", "--match=Test$", f"--seed={SEED}", "--max-samples=1",
+             f"--out-itf={self.itf}/directed_{{test}}_{{seq}}.itf.json"],
+        )
+        clean = ANSI_RE.sub("", tout)
+        for t in DIRECTED_TESTS:
+            self.need(re.search(rf"(?:✓|ok)\s+{t}\b", clean) is not None, name, f"directed test {t} did not pass")
+        m = re.search(r"(\d+) passing", clean)
+        self.need(m is not None and int(m.group(1)) == len(DIRECTED_TESTS), name, "directed passing count mismatch")
+        self.need("failing" not in clean, name, "quint reports failing tests")
+        _, rout = self.run_step(
+            "quint-random",
+            [q, "run", model, "--backend=rust", "--invariant=safe", f"--seed={SEED}", f"--max-samples={MAX_SAMPLES}",
+             f"--max-steps={MAX_STEPS}", f"--n-traces={RANDOM_TRACES}", f"--out-itf={self.itf}/random_{{seq}}.itf.json"],
+        )
+        rclean = ANSI_RE.sub("", rout)
+        self.need("No violation found" in rclean or "[ok]" in rclean, name, "random run did not report invariant success")
+        self.need("Invariant violated" not in rclean and "[violation]" not in rclean, name, "invariant violated")
+        self.directed = sorted(self.itf.glob("directed_*.itf.json"))
+        self.randoms = sorted(self.itf.glob("random_*.itf.json"))
+        self.need(len(self.directed) == len(DIRECTED_TESTS), name, f"{len(self.directed)} directed traces, want {len(DIRECTED_TESTS)}")
+        self.need(len(self.randoms) == RANDOM_TRACES, name, f"{len(self.randoms)} random traces, want exactly {RANDOM_TRACES}")
+        self.facts["quint"] = {
+            "directed_traces": len(self.directed), "random_traces": len(self.randoms), "seed": SEED,
+            "max_samples": MAX_SAMPLES, "max_steps": MAX_STEPS,
+        }
+
+    # -- replay ------------------------------------------------------------------------------------------
+
+    def build_replay(self):
+        self.replay_bins = {}
+        for mode in MODES:
+            self.replay_bins[mode] = self.build("replay", f"{PKG}/replay", mode, ("-vet-packages:main,media_playback",))
+
+    def replay(self, mode, traces, name, expect=0, binary=None):
+        argv = [binary or self.replay_bins[mode], *traces]
+        return self.run_step(name, argv, expect=expect)
+
+    @staticmethod
+    def coverage(text):
+        cov = {}
+        for key in ("ops", "phases", "pb"):
+            m = re.search(rf"^COVERAGE-{key} (.*)$", text, re.M)
+            cov[key] = {k: int(v) for k, v in (p.rsplit(":", 1) for p in m.group(1).split(",") if p)} if m else {}
+        m = re.search(r"^COVERAGE (.*)$", text, re.M)
+        cov["counts"] = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", m.group(1))} if m else {}
+        return cov
+
+    def replays(self):
+        name = "replay"
+        regress = sorted((REPO / PKG / "tests").glob("*.itf.json"))
+        for mode in MODES:
+            if regress:
+                _, text = self.replay(mode, regress, f"regression-replay-{mode}")
+                self.need(f"Replayed {len(regress)} traces" in text, name, f"regression replay count in {mode}")
+            _, dtext = self.replay(mode, self.directed, f"directed-replay-{mode}")
+            self.need(f"Replayed {len(self.directed)} traces" in dtext, name, f"directed replay count in {mode}")
+            dc = self.coverage(dtext)
+            self.need(DIRECTED_OPS <= set(dc["ops"]), name, f"directed ops missing {sorted(DIRECTED_OPS - set(dc['ops']))}")
+            self.need(DIRECTED_PHASES <= set(dc["phases"]), name, f"directed phases missing {sorted(DIRECTED_PHASES - set(dc['phases']))}")
+            self.need(DIRECTED_TAGS <= set(dc["pb"]), name, f"directed rich states missing {sorted(DIRECTED_TAGS - set(dc['pb']))}")
+            for key in ("accepted", "rejected", "recovery", "late_show", "stale", "duplicate"):
+                self.need(dc["counts"].get(key, 0) > 0, name, f"directed coverage: no {key} branch")
+            _, rtext = self.replay(mode, self.randoms, f"random-replay-{mode}")
+            self.need(f"Replayed {len(self.randoms)} traces" in rtext, name, f"random replay count in {mode}")
+            rc = self.coverage(rtext)
+            self.need(rc["counts"].get("transitions", 0) >= 1000, name, f"random transitions {rc['counts'].get('transitions', 0)} < 1000")
+            self.need(RANDOM_OPS <= set(rc["ops"]), name, f"random ops missing {sorted(RANDOM_OPS - set(rc['ops']))}")
+            self.need(rc["counts"].get("rejected", 0) > 0, name, "random traces never rejected a delivery")
+            self.need(len(set(rc["pb"]) & DIRECTED_TAGS) >= 3, name, "random traces reached fewer than three playback states")
+            self.facts.setdefault("replay_coverage", {})[mode] = {"directed": dc, "random": rc}
+            self.facts.setdefault("replay_commands", {})[mode] = {
+                "directed": " ".join(str(a) for a in [self.replay_bins[mode], *self.directed]),
+                "random": " ".join(str(a) for a in [self.replay_bins[mode], *self.randoms]),
+            }
+
+    # -- negative control -------------------------------------------------------------------------------
+
+    OLD = "\t\tcase .Lookahead:\n\t\t\td.pending = Outcome {\n\t\t\t\tkind = .Ended,\n\t\t\t}\n\t\t\treturn show_candidate(d)\n"
+    NEW = "\t\tcase .Lookahead:\n\t\t\td.pending = Outcome {\n\t\t\t\tkind = .Ended,\n\t\t\t}\n\t\t\treturn finish_step(d)\n"
+
+    def negative_control(self):
+        name = "negative-control"
+        late = [p for p in self.directed if "lateEofTest" in p.name]
+        if not self.need(len(late) == 1, name, "no unique lateEofTest ITF trace"):
+            return
+        trace = late[0]
+        states = json.loads(trace.read_text(encoding="utf-8"))["states"]
+        steps = [i for i, st in enumerate(states) if st.get("op") == "serveLate"]
+        if not self.need(len(steps) == 1, name, "lateEofTest must contain exactly one serveLate step"):
+            return
+        expected_step = steps[0]
+        iso = self.run / "negative-control"
+        ignore = shutil.ignore_patterns(
+            "avfoundation", "native_smoke", "fixture_gen", "consumer", "tests", "proofs", "*.o", ".raven", "*.itf.json"
+        )
+        for rel, ign in (("odin/rich", shutil.ignore_patterns("*.o")), ("odin/document", shutil.ignore_patterns("*.o")),
+                         ("vendor/raven/quint-odin", shutil.ignore_patterns("*.o")), (PKG, ignore)):
+            shutil.copytree(REPO / rel, iso / rel, ignore=ign)
+        source = iso / PKG / "scheduler.odin"
+        pristine = source.read_text(encoding="utf-8")
+        if not self.need(pristine.count(self.OLD) == 1, name, "the lookahead EOF guard was not found exactly once"):
+            return
+        mutated = pristine.replace(self.OLD, self.NEW)
+        patch = "".join(difflib.unified_diff(pristine.splitlines(True), mutated.splitlines(True),
+                                             "a/scheduler.odin", "b/scheduler.odin"))
+        (self.run / "negative-control.patch").write_text(patch, encoding="utf-8")
+        facts = {"patch": str(self.run / "negative-control.patch"), "trace": str(trace), "trace_sha256": sha256(trace),
+                 "expected_step": expected_step, "pristine_sha256": hashlib.sha256(pristine.encode()).hexdigest(),
+                 "mutant_sha256": hashlib.sha256(mutated.encode()).hexdigest(), "modes": {}}
+        for mode in MODES:
+            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+
+            def build(tag):
+                out = self.bins / f"negctl-{tag}-{mode}"
+                self.run_step(
+                    f"negctl-build-{tag}-{mode}",
+                    [self.tools["odin"], "build", f"{iso / PKG / 'replay'}", *flags, "-vet-packages:main,media_playback", f"-out:{out}"],
+                    cwd=iso,
+                )
+                return out
+
+            source.write_text(pristine, encoding="utf-8")
+            before = len(self.failures)
+            clean = build("pristine")
+            code, baseline = self.replay(mode, [trace], f"negctl-pristine-{mode}", binary=clean)
+            if not self.need(len(self.failures) == before and code == 0 and
+                             "Replayed 1 traces (media_playback) leaks=0 bad_frees=0" in baseline,
+                             name, f"{mode}: pristine EOF replay did not pass"):
+                return
+            source.write_text(mutated, encoding="utf-8")
+            mutant = build("mutant")
+            code, text = self.replay(mode, [trace], f"negctl-mutant-{mode}", expect=1, binary=mutant)
+            first = text.splitlines()[0] if text.strip() else ""
+            ok = self.need(
+                re.search(rf"step {expected_step} action serveLate kind STATE_MISMATCH", first) is not None,
+                name, f"{mode}: first divergence is not the lookahead EOF step {expected_step}: {first!r}")
+            ok &= self.need(code == 1 and re.search(r"field look: expected show:4 actual release:4", text) is not None, name,
+                            f"{mode}: expected Show(4) vs actual Release(4) diagnostic missing")
+            source.write_text(pristine, encoding="utf-8")
+            restored = build("restored")
+            restored_code, restored_log = self.replay(mode, [trace], f"negctl-restored-{mode}", binary=restored)
+            ok &= self.need(restored_code == 0 and len(self.failures) == before and
+                            "Replayed 1 traces (media_playback) leaks=0 bad_frees=0" in restored_log,
+                            name, f"{mode}: incomplete EOF control")
+            facts["modes"][mode] = {
+                "pristine_binary": str(clean), "mutant_binary": str(mutant), "restored_binary": str(restored),
+                "mutant_sha256": sha256(mutant), "pristine_sha256": sha256(clean),
+                "replay_command": f"{mutant} {trace}", "diverged_as_predicted": bool(ok),
+            }
+            self.need(sha256(clean) != sha256(mutant), name, f"{mode}: mutant binary equals pristine binary")
+        self.facts["negative_control"] = facts
+
+    STALE_OLD = "impl.current.request_gen != 0 && event.id == impl.current && impl.active && impl.active_id == impl.current && "
+
+    def stale_control(self):
+        """Isolated stale-publication defect: the identity guard of the publication path is removed.
+        The pristine parent suite passed above in the same gate; the mutant must then fail
+        test_stale_publication_rejected. A mutant that survives is reported as a gate failure."""
+        name = "stale-control"
+        iso = self.run / "stale-control"
+        for rel in ("odin/rich", "odin/document", "vendor/raven/quint-odin"):
+            shutil.copytree(REPO / rel, iso / rel, ignore=shutil.ignore_patterns("*.o"))
+        shutil.copytree(REPO / PKG, iso / PKG, ignore=shutil.ignore_patterns(
+            "avfoundation", "native_smoke", "fixture_gen", "consumer", "replay", "tests", "proofs", "*.o", ".raven", "*.itf.json"))
+        source = iso / PKG / "session.odin"
+        pristine = source.read_text(encoding="utf-8")
+        if not self.need(pristine.count(self.STALE_OLD) == 1, name, "the publication identity guard was not found exactly once"):
+            return
+        mutated = pristine.replace(self.STALE_OLD, "")
+        patch = "".join(difflib.unified_diff(pristine.splitlines(True), mutated.splitlines(True),
+                                             "a/session.odin", "b/session.odin"))
+        (self.run / "stale-control.patch").write_text(patch, encoding="utf-8")
+        facts = {"patch": str(self.run / "stale-control.patch"), "modes": {}}
+        for mode in MODES:
+            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+            env = {"MEDIA_PLAYBACK_VECTORS": str(self.vectors),
+                   "MEDIA_PLAYBACK_VECTORS_REPORT": str(self.run / f"stale-vectors-{mode}.txt")}
+
+            def argv(tag):
+                return [self.tools["odin"], "test", str(iso / PKG), *flags, "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                        f"-out:{self.bins / f'stale-{tag}-{mode}'}"]
+
+            source.write_text(pristine, encoding="utf-8")
+            before = len(self.failures)
+            code, baseline = self.run_step(f"stale-pristine-{mode}", argv("pristine"), env, cwd=iso)
+            count = re.search(r"Finished ([1-9]\d*) tests .*All tests were successful", baseline)
+            if not self.need(code == 0 and count and len(self.failures) == before,
+                             name, f"{mode}: stale control requires a successful baseline"):
+                return
+            source.write_text(mutated, encoding="utf-8")
+            code, text = self.run_step(f"stale-mutant-{mode}", argv("mutant"), env, expect=1, cwd=iso)
+            clean = ANSI_RE.sub("", text)
+            caught = self.need(code == 1 and "wrong request accepted at matching sequence" in clean
+                               and "test_stale_publication_rejected" in clean
+                               and re.search(rf"Finished {count[1]} tests .*1 test failed", clean) is not None,
+                               name, f"{mode}: missing exact identity rejection failure")
+            source.write_text(pristine, encoding="utf-8")
+            code, restored = self.run_step(f"stale-restored-{mode}", argv("restored"), env, cwd=iso)
+            caught &= self.need(code == 0 and len(self.failures) == before and
+                                re.search(rf"Finished {count[1]} tests .*All tests were successful", restored) is not None,
+                                name, f"{mode}: incomplete stale publication control")
+            facts["modes"][mode] = {"predicted": "test_stale_publication_rejected fails", "caught": caught}
+        self.facts["stale_control"] = facts
+
+    # -- finish ----------------------------------------------------------------------------------------------
+
+    def finish(self):
+        status = "PASS" if not self.failures else "FAIL"
+        manifest = {
+            "status": status,
+            "failures": self.failures,
+            "run_directory": str(self.run),
+            "full_log": str(self.gate_log),
+            "seconds": round(time.time() - self.started, 1),
+            "facts": self.facts,
+            "steps": self.steps,
+            "scope": "Lean proofs are universal over Nat with machine bounds; tests, vectors, Quint and replay sample the code.",
+        }
+        self.manifest_path.write_text(json.dumps(manifest, indent=2, default=str), encoding="utf-8")
+        summary = (
+            f"steps={len(self.steps)} failures={len(self.failures)} seed={SEED} "
+            f"vector_rows={self.facts.get('vector_rows', 0)} theorems={self.facts.get('theorems_audited', 0)} "
+            f"directed={len(getattr(self, 'directed', []))} random={len(getattr(self, 'randoms', []))}"
+        )
+        for f in self.failures:
+            self.say(f"  - {f}")
+        self.say(f"summary: {summary}")
+        self.write_status(
+            status,
+            f"{summary}\nGATE COMPLETE status={status} exit={0 if status == 'PASS' else 1}",
+        )
+        if self.scratch and self.scratch.exists():
+            shutil.rmtree(self.scratch, ignore_errors=True)
+        return 0 if status == "PASS" else 1
+
+
+def main():
+    gate = Gate()
+    try:
+        if gate.environment():
+            gate.static_audit()
+            gate.lean()
+            if gate.vectors is not None and gate.vectors.exists():
+                gate.odin_test("parent", PKG, PARENT_TESTS)
+                gate.odin_test("adapter", f"{PKG}/avfoundation", ADAPTER_TESTS)
+            gate.dependencies()
+            gate.entries()
+            gate.quint()
+            if getattr(gate, "directed", None):
+                gate.build_replay()
+                gate.replays()
+                gate.negative_control()
+            if gate.vectors is not None and gate.vectors.exists():
+                gate.stale_control()
+    except Exception as err:  # an aborted gate never passes
+        gate.fail("gate", f"unexpected {type(err).__name__}: {err}")
+    return gate.finish()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
