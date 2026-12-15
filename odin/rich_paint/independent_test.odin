@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Independent checks written from design.md and the pure procedure contracts, not from
@@ -11,7 +12,6 @@ import "core:mem"
 import "core:testing"
 import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
-import text "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
 
 // ---------------------------------------------------------------------------
@@ -633,19 +633,7 @@ warm_frames_perform_no_painter_allocations_and_teardown_leaks_nothing :: proc(tt
 	defer mem.tracking_allocator_destroy(&track)
 
 	rig: Rig
-	if err := gpu.renderer_init(&rig.renderer); !testing.expectf(tt, err == "", "renderer_init: %s", err) {
-		if len(err) > 0 {delete(err)}
-		return
-	}
-	if e := text.painter_init(&rig.tp, &rig.renderer); !testing.expectf(tt, e == .None, "text.painter_init: %v", e) {
-		gpu.renderer_destroy(&rig.renderer)
-		return
-	}
-	if e := painter_init(&rig.painter, &rig.renderer, &rig.tp, mem.tracking_allocator(&track)); !testing.expectf(tt, e == .None, "painter_init: %v", e) {
-		text.painter_destroy(&rig.tp)
-		gpu.renderer_destroy(&rig.renderer)
-		return
-	}
+	if !rig_init(tt, &rig, DEFAULT_LIMITS, mem.tracking_allocator(&track)) {return}
 
 	lay: Layout
 	if layout_init(tt, &lay) {
@@ -672,9 +660,7 @@ warm_frames_perform_no_painter_allocations_and_teardown_leaks_nothing :: proc(tt
 		}
 		layout_destroy(&lay)
 	}
-	testing.expect_value(tt, painter_destroy(&rig.painter), Error.None)
-	text.painter_destroy(&rig.tp)
-	gpu.renderer_destroy(&rig.renderer)
+	rig_destroy(tt, &rig)
 	testing.expect_value(tt, len(track.allocation_map), 0)
 	testing.expect_value(tt, len(track.bad_free_array), 0)
 }

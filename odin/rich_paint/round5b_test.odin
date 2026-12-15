@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Round 5 acceptance tests, groups 4 and 5 of review-r4.md R4-4:
@@ -13,41 +14,18 @@ import "base:runtime"
 import "core:math"
 import "core:testing"
 import rl "../rich_layout"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
+import gt "../../vendor/gekko/gputest"
 
 // ---------------------------------------------------------------------------
 // Group 4: begin_frame descriptor validation matrix
 
-CLEAR_COLOR :: MTL.ClearColor{0.9, 0.85, 0.7, 1}
-
-@(private = "file")
-new_texture :: proc(rig: ^Rig, format: MTL.PixelFormat, w, h: int, usage: MTL.TextureUsage, kind: MTL.TextureType = ._2D, samples: int = 1) -> ^MTL.Texture {
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, NS.UInteger(w), NS.UInteger(h), false)
-	if kind != ._2D {
-		td->setTextureType(kind)
-		td->setSampleCount(NS.UInteger(samples))
-	}
-	td->setUsage(usage)
-	td->setStorageMode(.Private)
-	return rig.renderer.device->newTextureWithDescriptor(td)
-}
-
-@(private = "file")
-rpd_for :: proc(tex: ^MTL.Texture, load: MTL.LoadAction = .Clear) -> ^MTL.RenderPassDescriptor {
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(load)
-	att->setStoreAction(.Store)
-	att->setClearColor(CLEAR_COLOR)
-	return rpd
-}
+CLEAR_COLOR :: gpu.Clear_Color{0.9, 0.85, 0.7, 1}
 
 // reject asserts that one rejected begin_frame leaves the single slot free.
 @(private = "file")
-reject :: proc(tt: ^testing.T, p: ^Painter, label: string, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, tex: ^MTL.Texture, logical: [2]f64, clear_pass: bool, clear: MTL.ClearColor, want: Error) {
+reject :: proc(tt: ^testing.T, p: ^Painter, label: string, cmd: ^gpu.Command, rpd: ^gpu.Pass, tex: ^gpu.Target, logical: [2]f64, clear_pass: bool, clear: gpu.Clear_Color, want: Error) {
 	h, err := begin_frame(p, cmd, rpd, tex, logical, clear_pass, clear)
 	testing.expectf(tt, err == want, "%s: got %v, want %v", label, err, want)
 	if err == .None {
@@ -58,15 +36,7 @@ reject :: proc(tt: ^testing.T, p: ^Painter, label: string, cmd: ^MTL.CommandBuff
 }
 
 @(private = "file")
-fresh_cmd :: proc(tt: ^testing.T, rig: ^Rig) -> ^MTL.CommandBuffer {
-	cmd := rig.renderer.queue->commandBuffer()
-	testing.expect(tt, cmd != nil, "command buffer")
-	return cmd
-}
-
-@(private = "file")
-accepts :: proc(tt: ^testing.T, rig: ^Rig, label: string, rpd: ^MTL.RenderPassDescriptor, tex: ^MTL.Texture, logical: [2]f64, clear_pass: bool, clear: MTL.ClearColor) {
-	cmd := rig.renderer.queue->commandBuffer()
+accepts :: proc(tt: ^testing.T, rig: ^Rig, cmd: ^gpu.Command, label: string, rpd: ^gpu.Pass, tex: ^gpu.Target, logical: [2]f64, clear_pass: bool, clear: gpu.Clear_Color) {
 	h, err := begin_frame(&rig.painter, cmd, rpd, tex, logical, clear_pass, clear)
 	testing.expectf(tt, err == .None, "%s: got %v", label, err)
 	if err == .None {
@@ -87,121 +57,69 @@ begin_frame_validates_the_pass_descriptor_matrix_without_reserving_a_slot :: pro
 	W, H := 100, 40
 	logical := [2]f64{f64(W), f64(H)}
 
-	good := new_texture(&rig, metal.PIXEL_FORMAT, W, H, {.RenderTarget})
-	if !testing.expect(tt, good != nil, "target texture") {return}
-	defer good->release()
-
-	// Wrong target pixel format (not Gekko's BGRA8).
-	{
-		other := MTL.PixelFormat.RGBA8Unorm if metal.PIXEL_FORMAT != .RGBA8Unorm else .RGBA16Float
-		t := new_texture(&rig, other, W, H, {.RenderTarget})
-		if testing.expect(tt, t != nil, "wrong-format texture") {
-			defer t->release()
-			reject(tt, p, "pixel format", fresh_cmd(tt, &rig), rpd_for(t), t, logical, true, CLEAR_COLOR, .Metal)
+	tr, ok := make_target(tt, &rig, logical, 1)
+	if !ok {return}
+	defer release_target(tr)
+	cmd, good := tr.cmd, tr.target
+	// Each descriptor has its own texture. Supply that exact target for
+	// format and override checks so an identity error cannot mask them.
+	for kind in gt.Diagnostic_Kind {
+		d: gt.Diagnostic_Pass
+		if !testing.expect_value(tt, gt.make_diagnostic_pass(&rig.fixture, &d, tr.size, kind), gt.Status.Ok) {return}
+		defer testing.expect_value(tt, gt.release_diagnostic_pass(&d), gt.Status.Ok)
+		pass, st := gt.diagnostic_pass(&d, &tr.work)
+		if !testing.expect_value(tt, st, gt.Status.Ok) {return}
+		switch kind {
+		case .Missing, .BGRA:
+			reject(tt, p, "missing or different target", cmd, pass, good, logical, true, CLEAR_COLOR, .Bad_Input)
+		case .Matching_Size:
+			accepts(tt, &rig, cmd, "matching size override", pass, gpu.color_target(pass), logical, true, CLEAR_COLOR)
+		case .RGBA, .Sample_Only, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil:
+			reject(tt, p, "invalid target or attachment", cmd, pass, gpu.color_target(pass), logical, true, CLEAR_COLOR, .Metal)
 		}
 	}
-	// Multisampled target.
 	{
-		t := new_texture(&rig, metal.PIXEL_FORMAT, W, H, {.RenderTarget}, ._2DMultisample, 4)
-		if t != nil {
-			defer t->release()
-			reject(tt, p, "sample count 4", fresh_cmd(tt, &rig), rpd_for(t), t, logical, true, CLEAR_COLOR, .Metal)
-		}
-	}
-	// Target without the RenderTarget usage bit.
-	{
-		t := new_texture(&rig, metal.PIXEL_FORMAT, W, H, {.ShaderRead})
-		if testing.expect(tt, t != nil, "read-only texture") {
-			defer t->release()
-			reject(tt, p, "missing RenderTarget usage", fresh_cmd(tt, &rig), rpd_for(t), t, logical, true, CLEAR_COLOR, .Metal)
-		}
-	}
-	// Attachment 0 binds another texture, or none at all.
-	{
-		other := new_texture(&rig, metal.PIXEL_FORMAT, W, H, {.RenderTarget})
-		if testing.expect(tt, other != nil, "second texture") {
-			defer other->release()
-			reject(tt, p, "attachment binds another texture", fresh_cmd(tt, &rig), rpd_for(other), good, logical, true, CLEAR_COLOR, .Bad_Input)
-		}
-		reject(tt, p, "attachment has no texture", fresh_cmd(tt, &rig), MTL.RenderPassDescriptor.renderPassDescriptor(), good, logical, true, CLEAR_COLOR, .Bad_Input)
-	}
-	// Attachment overrides and extra attachments are all rejected as Metal errors.
-	{
-		Case :: enum {
-			Resolve,
-			Color1,
-			Level,
-			Slice,
-			Depth_Plane,
-			Width,
-			Height,
-			Array_Length,
-			Depth,
-			Stencil,
-		}
-		for c in Case {
-			rpd := rpd_for(good)
-			att := rpd->colorAttachments()->object(0)
-			switch c {
-			case .Resolve: att->setResolveTexture(good)
-			case .Color1: rpd->colorAttachments()->object(1)->setTexture(good)
-			case .Level: att->setLevel(1)
-			case .Slice: att->setSlice(1)
-			case .Depth_Plane: att->setDepthPlane(1)
-			case .Width: rpd->setRenderTargetWidth(NS.UInteger(W + 1))
-			case .Height: rpd->setRenderTargetHeight(NS.UInteger(H + 1))
-			case .Array_Length: rpd->setRenderTargetArrayLength(2)
-			case .Depth: rpd->depthAttachment()->setTexture(good)
-			case .Stencil: rpd->stencilAttachment()->setTexture(good)
-			}
-			reject(tt, p, "attachment override", fresh_cmd(tt, &rig), rpd, good, logical, true, CLEAR_COLOR, .Metal)
-		}
-	}
-	// A command buffer that was already committed is no longer NotEnqueued.
-	{
-		cmd := fresh_cmd(tt, &rig)
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		reject(tt, p, "committed command buffer", cmd, rpd_for(good), good, logical, true, CLEAR_COLOR, .Metal)
+		done, ready := make_target(tt, &rig, logical, 1)
+		if !ready {return}
+		defer release_target(done)
+		commit_target(done)
+		if !wait_target(tt, done) {return}
+		reject(tt, p, "committed command buffer", done.cmd, done.pass, done.target, logical, true, CLEAR_COLOR, .Metal)
 	}
 	// Non-finite logical size or one that does not match the texture's integer scale.
 	{
 		nan := math.nan_f64()
-		reject(tt, p, "NaN logical", fresh_cmd(tt, &rig), rpd_for(good), good, {nan, 40}, true, CLEAR_COLOR, .Bad_Input)
-		reject(tt, p, "zero logical", fresh_cmd(tt, &rig), rpd_for(good), good, {0, 0}, true, CLEAR_COLOR, .Bad_Input)
-		reject(tt, p, "negative logical", fresh_cmd(tt, &rig), rpd_for(good), good, {-100, 40}, true, CLEAR_COLOR, .Bad_Input)
+		reject(tt, p, "NaN logical", cmd, tr.pass, good, {nan, 40}, true, CLEAR_COLOR, .Bad_Input)
+		reject(tt, p, "zero logical", cmd, tr.pass, good, {0, 0}, true, CLEAR_COLOR, .Bad_Input)
+		reject(tt, p, "negative logical", cmd, tr.pass, good, {-100, 40}, true, CLEAR_COLOR, .Bad_Input)
 		// Gekko's scale_for_target accepts any positive finite (even non-uniform) scale, so
 		// only an infinite logical size or a scale that overflows is rejected.
-		reject(tt, p, "infinite logical", fresh_cmd(tt, &rig), rpd_for(good), good, {math.inf_f64(1), 40}, true, CLEAR_COLOR, .Bad_Input)
-		reject(tt, p, "overflowing scale", fresh_cmd(tt, &rig), rpd_for(good), good, {1e-308, 40}, true, CLEAR_COLOR, .Bad_Input)
+		reject(tt, p, "infinite logical", cmd, tr.pass, good, {math.inf_f64(1), 40}, true, CLEAR_COLOR, .Bad_Input)
+		reject(tt, p, "overflowing scale", cmd, tr.pass, good, {1e-308, 40}, true, CLEAR_COLOR, .Bad_Input)
 	}
 	// clear_pass: the clear color must be finite exactly when the pass clears.
 	{
 		nan := math.nan_f64()
 		inf := math.inf_f64(1)
-		reject(tt, p, "NaN clear", fresh_cmd(tt, &rig), rpd_for(good), good, logical, true, MTL.ClearColor{nan, 0, 0, 1}, .Bad_Input)
-		reject(tt, p, "Inf clear", fresh_cmd(tt, &rig), rpd_for(good), good, logical, true, MTL.ClearColor{0, inf, 0, 1}, .Bad_Input)
+		reject(tt, p, "NaN clear", cmd, tr.pass, good, logical, true, gpu.Clear_Color{nan, 0, 0, 1}, .Bad_Input)
+		reject(tt, p, "Inf clear", cmd, tr.pass, good, logical, true, gpu.Clear_Color{0, inf, 0, 1}, .Bad_Input)
 	}
 
 	// What the validation does NOT do (documented in tests.md): Gekko never compares
 	// `clear_pass` with the load action of the descriptor, and ignores the clear color of a
 	// non-clearing pass. These shapes are accepted, so the painter accepts them as well.
 	nan := math.nan_f64()
-	accepts(tt, &rig, "non-uniform scale", rpd_for(good), good, {37, 40}, true, CLEAR_COLOR)
-	accepts(tt, &rig, "Load action with clear_pass", rpd_for(good, .Load), good, logical, true, CLEAR_COLOR)
-	accepts(tt, &rig, "Clear action with clear_pass false", rpd_for(good, .Clear), good, logical, false, CLEAR_COLOR)
-	accepts(tt, &rig, "NaN clear color of a non-clearing pass", rpd_for(good, .Load), good, logical, false, MTL.ClearColor{nan, nan, 0, 1})
-	// Explicit render-target size overrides that match the texture are valid.
-	{
-		rpd := rpd_for(good)
-		rpd->setRenderTargetWidth(NS.UInteger(W))
-		rpd->setRenderTargetHeight(NS.UInteger(H))
-		accepts(tt, &rig, "matching size override", rpd, good, logical, true, CLEAR_COLOR)
-	}
+	accepts(tt, &rig, cmd, "non-uniform scale", tr.pass, good, {37, 40}, true, CLEAR_COLOR)
+	accepts(tt, &rig, cmd, "Clear action with clear_pass false", tr.pass, good, logical, false, CLEAR_COLOR)
+	load, st := gt.pass(&tr.work, .Load)
+	if !testing.expect_value(tt, st, gt.Status.Ok) {return}
+	accepts(tt, &rig, cmd, "Load action with clear_pass", load, good, logical, true, CLEAR_COLOR)
+	accepts(tt, &rig, cmd, "NaN clear color of a non-clearing pass", load, good, logical, false, gpu.Clear_Color{nan, nan, 0, 1})
 
 	// After the whole matrix the slot is still usable and retires exactly once.
-	cmd := fresh_cmd(tt, &rig)
-	h, err := begin_frame(p, cmd, rpd_for(good), good, logical, true, CLEAR_COLOR)
+	pass, ps := gt.pass(&tr.work, .Clear, CLEAR_COLOR)
+	if !testing.expect_value(tt, ps, gt.Status.Ok) {return}
+	h, err := begin_frame(p, cmd, pass, good, logical, true, CLEAR_COLOR)
 	testing.expect_value(tt, err, Error.None)
 	testing.expect_value(tt, abort(p, h), Error.None)
 	testing.expect(tt, ledger_idle(&p.ledger) && ledger_safe(&p.ledger))
@@ -334,7 +252,7 @@ sweep_step :: proc(tt: ^testing.T, rig: ^Rig, fa: ^Fail_Alloc, view: rl.View, lo
 	panels := []Panel_Case{{view, params}}
 	img, rok := render(tt, rig, logical, scale, panels)
 	if !rok {return false}
-	box := metal.Pixel_Box{0, 0, img.w, img.h}
+	box := gpu.Pixel_Box{0, 0, img.w, img.h}
 	testing.expectf(tt, ink_in(img, box) > 100, "k=%d: render after a failed prepare has no ink", k)
 	if !have_reference^ {
 		reference^ = Image{img.w, img.h, make([]u8, len(img.px))}

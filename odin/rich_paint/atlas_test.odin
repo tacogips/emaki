@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Atlas, lifetime, failure-path and regression tests (round 3). Pure tests need no
@@ -10,10 +11,9 @@ import "core:testing"
 import "core:time"
 import rl "../rich_layout"
 import t_ "../typography"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // ---------------------------------------------------------------------------
 // Pure: shelf allocator
@@ -155,19 +155,18 @@ run_synthetic :: proc(tt: ^testing.T, r: ^Rig, logical: [2]f64, draws: []Sprite_
 	ph, perr := ledger_prepare(&r.painter.ledger, of.frame, pages)
 	if !testing.expect_value(tt, perr, Error.None) {return}
 	append(&fr.panels, Panel_Rec{span_first = 0, span_count = len(fr.spans)})
-	enc := of.cmd->renderCommandEncoderWithDescriptor(of.rpd)
+	enc := open_target(of.tr)
 	if !testing.expect(tt, enc != nil) {return}
 	eerr := encode_panel(&r.painter, ph, enc)
-	enc->endEncoding()
+	end_target(of.tr)
 	if !testing.expect_value(tt, eerr, Error.None) {return}
 	token, serr := submit(&r.painter, of.frame)
 	if !testing.expect_value(tt, serr, Error.None) {return}
-	rb, rok := readback_encode(tt, r, of.cmd, of.tr)
+	rb, rok := readback_encode(tt, of.tr)
 	if !rok {return}
-	defer rb.buffer->release()
-	of.cmd->commit()
-	of.cmd->waitUntilCompleted()
-	status_ok := testing.expect_value(tt, of.cmd->status(), MTL.CommandBufferStatus.Completed)
+
+	commit_target(of.tr)
+	status_ok := wait_target(tt, of.tr)
 	testing.expect_value(tt, complete(&r.painter, token), Error.None)
 	if !status_ok {return}
 	return readback_decode(rb), true
@@ -392,9 +391,9 @@ page_create_and_upload_failures_leave_the_painter_consistent :: proc(tt: ^testin
 	testing.expect_value(tt, err2, Error.None)
 	testing.expect_value(tt, p.live_pages, pages_after_failure)
 	testing.expect_value(tt, ledger_pins(&p.ledger, 0), 1)
-	enc := of.cmd->renderCommandEncoderWithDescriptor(of.rpd)
+	enc := open_target(of.tr)
 	testing.expect_value(tt, encode_panel(p, ph, enc), Error.None)
-	enc->endEncoding()
+	end_target(of.tr)
 }
 
 @(test)
@@ -430,7 +429,7 @@ fresh_painters_never_reuse_an_owner_and_invalid_limits_are_rejected :: proc(tt: 
 	bad[5].max_cache_bytes = 1 // below one page
 	for limits, i in bad {
 		candidate: Painter
-		got := painter_init(&candidate, &rig.renderer, &rig.tp, context.allocator, limits)
+		got := painter_init(&candidate, rig.renderer, &rig.tp, context.allocator, limits)
 		testing.expectf(tt, got == .Bad_Input, "limits %d: got %v", i, got)
 		if got == .None {
 			painter_destroy(&candidate)
@@ -554,7 +553,7 @@ non_finite_row_geometry_and_gutter_fonts_are_rejected :: proc(tt: ^testing.T) {
 	_, err = render_expect_prepare_error(tt, &rig, logical, 1, view2, params)
 	testing.expect_value(tt, err, Error.Bad_Input)
 	// Gutter font parameters are validated even when the gutter is entirely clipped away.
-	params.bounds = metal.Rect{150, 0, 10, 10}
+	params.bounds = gpu.Rect{150, 0, 10, 10}
 	params.gutter.size = 5000
 	view3 := synthetic_view(rl.IRect{40, 0, 100, 20}, nil, nil)
 	params.content_key = view3.inputs.content_key
@@ -633,7 +632,7 @@ default_system_ui_face_resolves_and_paints :: proc(tt: ^testing.T) {
 	for scale in SCALES {
 		img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, default_params(view, logical)}})
 		if !ok {continue}
-		testing.expect(tt, ink_in(img, metal.Pixel_Box{0, 0, img.w, img.h}) > 40, "system UI text must leave ink")
+		testing.expect(tt, ink_in(img, gpu.Pixel_Box{0, 0, img.w, img.h}) > 40, "system UI text must leave ink")
 	}
 }
 

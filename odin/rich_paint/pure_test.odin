@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Pure checks: spans, half-open intersection, pixel mapping, pen quantization and the

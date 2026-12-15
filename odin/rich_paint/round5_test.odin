@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Round 5 acceptance tests (review-r4.md R4-4, groups 1-3): readbacks of real
@@ -546,7 +547,7 @@ patterned_draw :: proc(user: rawptr, enc: ^gm.Encoder, request: ^Media_Request) 
 			rgba   = color,
 		}
 	}
-	gm.emit_quads(&log.rig.renderer, enc, request.logical, request.pixels, quads, nil)
+	gm.emit_quads(log.rig.renderer, enc, request.logical, request.pixels, quads, nil)
 	return true
 }
 

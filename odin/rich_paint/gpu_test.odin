@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Real offscreen Metal tests at 1x and 2x: ordering, clipping, text against independent
@@ -13,8 +14,7 @@ import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
 import NS "core:sys/darwin/Foundation"
 import rl "../rich_layout"
-import metal "../../vendor/gekko/metal"
-import MTL "vendor:darwin/Metal"
+import gpu "../../vendor/gekko/gpu"
 
 // ---------------------------------------------------------------------------
 // Ordering of the prepared operation sequence (inspected on the frame slabs)
@@ -51,19 +51,19 @@ backgrounds_keep_literal_order_and_multiplicity :: proc(tt: ^testing.T) {
 	fr := frame_slabs(&rig, of)
 	if !testing.expect_value(tt, len(fr.quads), 5) {return}
 	// Identical translucent fills are separate operations: multiplicity is preserved.
-	testing.expect_value(tt, fr.quads[0].bounds, metal.Rect{10, 5, 20, 20})
-	testing.expect_value(tt, fr.quads[1].bounds, metal.Rect{15, 10, 20, 20})
-	testing.expect_value(tt, fr.quads[2].bounds, metal.Rect{10, 5, 20, 20})
+	testing.expect_value(tt, fr.quads[0].bounds, gpu.Rect{10, 5, 20, 20})
+	testing.expect_value(tt, fr.quads[1].bounds, gpu.Rect{15, 10, 20, 20})
+	testing.expect_value(tt, fr.quads[2].bounds, gpu.Rect{10, 5, 20, 20})
 	testing.expect_value(tt, fr.quads[0].rgba, red)
 	testing.expect_value(tt, fr.quads[1].rgba, blue)
 	// Composition strip: min(baseline + 1, row bottom - 2) = 46, two points thick.
-	testing.expect_value(tt, fr.quads[3].bounds, metal.Rect{10, 51, 12, 2})
+	testing.expect_value(tt, fr.quads[3].bounds, gpu.Rect{10, 51, 12, 2})
 	testing.expect_value(tt, fr.quads[3].rgba, params.composition)
 	// The caret is last and above everything else.
-	testing.expect_value(tt, fr.quads[4].bounds, metal.Rect{60, 35, 2, 20})
+	testing.expect_value(tt, fr.quads[4].bounds, gpu.Rect{60, 35, 2, 20})
 	testing.expect_value(tt, fr.quads[4].rgba, params.cursor)
 	for q in fr.quads {
-		testing.expect_value(tt, q.clip, metal.Rect{10, 5, 100, 50})
+		testing.expect_value(tt, q.clip, gpu.Rect{10, 5, 100, 50})
 	}
 	// One panel: every operation is a quad, adjacent, so exactly one span.
 	testing.expect_value(tt, len(fr.spans), 1)
@@ -104,8 +104,8 @@ selection_replacement_needs_provenance_and_applies_exactly_once :: proc(tt: ^tes
 	testing.expect_value(tt, err, Error.None)
 	if !testing.expect_value(tt, len(fr.quads), 4) {return}
 	testing.expect_value(tt, fr.quads[0].rgba, a)
-	testing.expect_value(tt, fr.quads[1].bounds, metal.Rect{0, 10, 30, 10})
-	testing.expect_value(tt, fr.quads[2].bounds, metal.Rect{60, 10, 30, 10})
+	testing.expect_value(tt, fr.quads[1].bounds, gpu.Rect{0, 10, 30, 10})
+	testing.expect_value(tt, fr.quads[2].bounds, gpu.Rect{60, 10, 30, 10})
 	testing.expect_value(tt, fr.quads[3].rgba, c)
 
 	// A native plan must not carry edits.
@@ -157,9 +157,9 @@ decorations_use_advance_intervals_and_never_bridge_gaps :: proc(tt: ^testing.T) 
 	fr := frame_slabs(&rig, of)
 	if !testing.expect_value(tt, len(fr.quads), 3) {return}
 	// y = min(baseline + 1, row bottom - thickness) = min(16, 18.5) = 16.
-	testing.expect_value(tt, fr.quads[0].bounds, metal.Rect{0, 16, 12, 1.5})
-	testing.expect_value(tt, fr.quads[1].bounds, metal.Rect{20, 16, 6, 1.5})
-	testing.expect_value(tt, fr.quads[2].bounds, metal.Rect{34, 16, 6, 1.5})
+	testing.expect_value(tt, fr.quads[0].bounds, gpu.Rect{0, 16, 12, 1.5})
+	testing.expect_value(tt, fr.quads[1].bounds, gpu.Rect{20, 16, 6, 1.5})
+	testing.expect_value(tt, fr.quads[2].bounds, gpu.Rect{34, 16, 6, 1.5})
 
 	// Zero thickness emits nothing.
 	piece.style.underline.value.thickness = 0
@@ -253,11 +253,11 @@ quads_blend_in_order_with_exact_clipping_at_both_scales :: proc(tt: ^testing.T) 
 		params := default_params(view, logical)
 		params.origin = {1.25, 0.5}
 		// Fractional ancestor clip and a negative-looking origin via the clip's left edge.
-		params.clip = metal.Rect{4.3, 3.1, 20.4, 18.7}
+		params.clip = gpu.Rect{4.3, 3.1, 20.4, 18.7}
 		img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, params}})
 		if !ok {continue}
 		w, h := img.w, img.h
-		clip_box, cok := rect_pixel_box(rect_intersect(params.clip, metal.Rect{0, 0, logical.x, logical.y}), logical.x, logical.y, w, h)
+		clip_box, cok := rect_pixel_box(rect_intersect(params.clip, gpu.Rect{0, 0, logical.x, logical.y}), logical.x, logical.y, w, h)
 		testing.expect(tt, cok)
 		testing.expectf(tt, ink_outside(img, clip_box) == 0, "scale %v: pixels written outside the clip box %v", scale, clip_box)
 		testing.expectf(tt, ink_in(img, clip_box) > 0, "scale %v: no ink inside the clip", scale)
@@ -408,9 +408,9 @@ text_stays_inside_fractional_clips_and_adjacent_panels_share_edges :: proc(tt: ^
 	logical := [2]f64{200, 60}
 	for scale in SCALES {
 		left := default_params(view, logical)
-		left.clip = metal.Rect{0, 0, 70.5, 60}
+		left.clip = gpu.Rect{0, 0, 70.5, 60}
 		right := default_params(view, logical)
-		right.clip = metal.Rect{70.5, 0, 129.5, 60}
+		right.clip = gpu.Rect{70.5, 0, 129.5, 60}
 		img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, left}, {view, right}})
 		if !ok {continue}
 		whole := default_params(view, logical)
@@ -433,7 +433,7 @@ text_stays_inside_fractional_clips_and_adjacent_panels_share_edges :: proc(tt: ^
 		}
 		testing.expectf(tt, mismatches == 0, "scale %v: %d pixels differ from the single panel away from the seam", scale, mismatches)
 		// A single fractional clip never writes outside its pixel box.
-		clip := metal.Rect{10.3, 4.2, 40.6, 30.1}
+		clip := gpu.Rect{10.3, 4.2, 40.6, 30.1}
 		p := default_params(view, logical)
 		p.clip = clip
 		clipped, ok3 := render(tt, &rig, logical, scale, []Panel_Case{{view, p}})
@@ -476,9 +476,9 @@ gutter_labels_one_per_logical_line_and_never_cross_the_seam :: proc(tt: ^testing
 		_, err := prepare_panel(&rig.painter, of.frame, view, &params)
 		testing.expect_value(tt, err, Error.None)
 		fr := frame_slabs(&rig, of)
-		gutter_mask := metal.Rect{0, 0, GUTTER_WIDTH, 160}
+		gutter_mask := gpu.Rect{0, 0, GUTTER_WIDTH, 160}
 		labels := 0
-		seam_px := u32(metal.edge_to_pixel(GUTTER_WIDTH, logical.x, fr.pixels.x))
+		seam_px := u32(gpu.edge_to_pixel(GUTTER_WIDTH, logical.x, fr.pixels.x))
 		for d in fr.draws {
 			// A label is clipped to the gutter: its visible box ends at the seam.
 			if d.scissor[2] <= seam_px {
@@ -527,19 +527,19 @@ Media_Log :: struct {
 	color:    Color,
 }
 
-media_draw :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, request: ^Media_Request) -> bool {
+media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Request) -> bool {
 	log := (^Media_Log)(user)
 	append(&log.requests, request^)
 	if log.fail_at != 0 && len(log.requests) == log.fail_at {
 		return false
 	}
 	// The callback switches pipelines; the scissor was already set to the clip.
-	quad := metal.Quad {
+	quad := gpu.Quad {
 		bounds = request.slot,
 		clip   = request.clip,
 		rgba   = log.color,
 	}
-	metal.emit_quads(&log.rig.renderer, enc, request.logical, request.pixels, []metal.Quad{quad}, nil)
+	gpu.emit_quads(log.rig.renderer, enc, request.logical, request.pixels, []gpu.Quad{quad}, nil)
 	return true
 }
 
@@ -577,17 +577,17 @@ media_slots_are_clipped_ordered_above_the_caret_and_failures_poison :: proc(tt: 
 		if !testing.expect_value(tt, len(log.requests), 2) {continue}
 		// Provider order is the raw order; the callback receives the FULL slot and the clip.
 		testing.expect_value(tt, log.requests[0].id, 7)
-		testing.expect_value(tt, log.requests[0].slot, metal.Rect{10, -10, 30, 40})
-		testing.expect_value(tt, log.requests[0].clip, metal.Rect{10, 0, 30, 30})
+		testing.expect_value(tt, log.requests[0].slot, gpu.Rect{10, -10, 30, 40})
+		testing.expect_value(tt, log.requests[0].clip, gpu.Rect{10, 0, 30, 30})
 		testing.expect_value(tt, log.requests[1].id, 9)
-		testing.expect_value(tt, log.requests[1].clip, metal.Rect{60, 5, 20, 20})
+		testing.expect_value(tt, log.requests[1].clip, gpu.Rect{60, 5, 20, 20})
 		// Pixels: media covers the caret (drawn last) and stays inside the visible clip.
 		inside := pixel(img, int(math.round(13 * scale)), int(math.round(10 * scale)))
 		testing.expect_value(tt, inside[1], int(math.round(0.8 * 255)))
-		box0, _ := rect_pixel_box(metal.Rect{10, 0, 30, 30}, logical.x, logical.y, img.w, img.h)
-		box1, _ := rect_pixel_box(metal.Rect{60, 5, 20, 20}, logical.x, logical.y, img.w, img.h)
+		box0, _ := rect_pixel_box(gpu.Rect{10, 0, 30, 30}, logical.x, logical.y, img.w, img.h)
+		box1, _ := rect_pixel_box(gpu.Rect{60, 5, 20, 20}, logical.x, logical.y, img.w, img.h)
 		testing.expect_value(tt, ink_in(img, box0) > 0, true)
-		testing.expect_value(tt, ink_outside(img, metal.Pixel_Box{0, 0, box1.right, box0.bottom}), 0)
+		testing.expect_value(tt, ink_outside(img, gpu.Pixel_Box{0, 0, box1.right, box0.bottom}), 0)
 
 		// Mismatched pairs: a published slot without a raw slot.
 		view.media = []rl.Media{{99, rl.IRect{0, 0, 5, 5}}}
@@ -631,7 +631,7 @@ callback_failure_poisons_the_frame_and_abort_releases_every_pin :: proc(tt: ^tes
 	second, e2 := prepare_panel(&rig.painter, of.frame, view, &params)
 	testing.expect_value(tt, e1, Error.None)
 	testing.expect_value(tt, e2, Error.None)
-	enc := of.cmd->renderCommandEncoderWithDescriptor(of.rpd)
+	enc := open_target(of.tr)
 	if !testing.expect(tt, enc != nil) {return}
 	testing.expect_value(tt, encode_panel(&rig.painter, first, enc), Error.Callback)
 	// Poisoned: no more panels, no submit; only abort.
@@ -640,7 +640,7 @@ callback_failure_poisons_the_frame_and_abort_releases_every_pin :: proc(tt: ^tes
 	testing.expect_value(tt, sub, Error.Poisoned)
 	_, e3 := prepare_panel(&rig.painter, of.frame, view, &params)
 	testing.expect_value(tt, e3, Error.Poisoned)
-	enc->endEncoding()
+	end_target(of.tr)
 	testing.expect_value(tt, abort(&rig.painter, of.frame), Error.None)
 	testing.expect_value(tt, abort(&rig.painter, of.frame), Error.Stale)
 	testing.expect(tt, ledger_safe(&rig.painter.ledger))
@@ -716,31 +716,26 @@ two_outstanding_frames_complete_out_of_order_and_pins_hold_until_then :: proc(tt
 	frames := [3]Open_Frame{a, b, c}
 	tokens: [2]Token
 	rbs: [2]Readback
-	defer for rb in rbs {
-		if rb.buffer != nil {
-			rb.buffer->release()
-		}
-	}
 	for i in 0 ..< 3 {
 		ph, err := prepare_panel(&rig.painter, frames[i].frame, view, &params)
 		testing.expect_value(tt, err, Error.None)
-		enc := frames[i].cmd->renderCommandEncoderWithDescriptor(frames[i].rpd)
+		enc := open_target(frames[i].tr)
 		testing.expect_value(tt, encode_panel(&rig.painter, ph, enc), Error.None)
 		testing.expect_value(tt, encode_panel(&rig.painter, ph, enc), Error.Wrong_Phase) // duplicate
-		enc->endEncoding()
+		end_target(frames[i].tr)
 		if i < 2 {
 			rok: bool
-			rbs[i], rok = readback_encode(tt, &rig, frames[i].cmd, frames[i].tr)
+			rbs[i], rok = readback_encode(tt, frames[i].tr)
 			if !rok {return}
 			token, serr := submit(&rig.painter, frames[i].frame)
 			testing.expect_value(tt, serr, Error.None)
 			tokens[i] = token
-			frames[i].cmd->commit() // both stay outstanding until the waits below
+			commit_target(frames[i].tr) // both stay outstanding until the waits below
 		}
 	}
 	for i in 0 ..< 2 {
-		frames[i].cmd->waitUntilCompleted()
-		testing.expect_value(tt, frames[i].cmd->status(), MTL.CommandBufferStatus.Completed)
+		wait_target(tt, frames[i].tr)
+
 	}
 	// Page pins: every used page is pinned by all three frames, so none can be reset.
 	entries_before := len(rig.painter.index)
@@ -756,8 +751,10 @@ two_outstanding_frames_complete_out_of_order_and_pins_hold_until_then :: proc(tt
 	testing.expect(tt, used_pages > 0)
 	testing.expect_value(tt, painter_trim(&rig.painter), 0)
 	// Both submitted frames drew into their own targets: read both back and compare.
+	images: [2]Image
 	for k in 0 ..< 2 {
 		img := readback_decode(rbs[k])
+		images[k] = img
 		testing.expect(tt, img.w > 0)
 		ink := 0
 		for y in 0 ..< img.h {
@@ -769,7 +766,7 @@ two_outstanding_frames_complete_out_of_order_and_pins_hold_until_then :: proc(tt
 		}
 		testing.expect(tt, ink > 0, "frame must contain text ink")
 	}
-	testing.expect_value(tt, string(readback_decode(rbs[0]).px), string(readback_decode(rbs[1]).px))
+	testing.expect_value(tt, string(images[0].px), string(images[1].px))
 	// Foreign and stale tokens never change ownership.
 	other_owner := tokens[0]
 	other_owner.owner += 1

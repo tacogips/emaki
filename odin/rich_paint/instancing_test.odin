@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // White-box Metal instancing and ownership regression tests (see optimization.md):
@@ -13,9 +14,8 @@ package rich_paint
 import "base:runtime"
 import "core:math"
 import "core:testing"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 @(private = "file")
 render_synthetic_custom :: proc(
@@ -34,18 +34,9 @@ render_synthetic_custom :: proc(
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	tr := make_target(tt, r, logical, scale) or_return
-	defer tr.tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tr.tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	clear_c := MTL.ClearColor{f64(clear[0]), f64(clear[1]), f64(clear[2]), f64(clear[3])}
-	att->setClearColor(clear_c)
-
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(tt, cmd != nil, "command buffer") {return}
-	frame, berr := begin_frame(&r.painter, cmd, rpd, tr.tex, logical, true, clear_c)
+	defer release_target(tr)
+	clear_c := gpu.Clear_Color{f64(clear[0]), f64(clear[1]), f64(clear[2]), f64(clear[3])}
+	frame, berr := begin_frame(&r.painter, tr.cmd, tr.pass, tr.target, logical, true, clear_c)
 	if !testing.expect_value(tt, berr, Error.None) {return}
 
 	fr := &r.painter.frames[frame.slot]
@@ -63,25 +54,24 @@ render_synthetic_custom :: proc(
 	}
 	append(&fr.panels, Panel_Rec{span_first = 0, span_count = len(fr.spans)})
 
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
+	enc := open_target(tr, clear_c)
 	if !testing.expect(tt, enc != nil, "encoder") {
 		_ = abort(&r.painter, frame)
 		return
 	}
 	eerr := encode_panel(&r.painter, ph, enc)
-	enc->endEncoding()
+	end_target(tr)
 	if !testing.expect_value(tt, eerr, Error.None) {
 		_ = abort(&r.painter, frame)
 		return
 	}
 	token, serr := submit(&r.painter, frame)
 	if !testing.expect_value(tt, serr, Error.None) {return}
-	rb, rok := readback_encode(tt, r, cmd, tr)
+	rb, rok := readback_encode(tt, tr)
 	if !rok {return}
-	defer rb.buffer->release()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	status_ok := testing.expect_value(tt, cmd->status(), MTL.CommandBufferStatus.Completed)
+
+	commit_target(tr)
+	status_ok := wait_target(tt, tr)
 	testing.expect_value(tt, complete(&r.painter, token), Error.None)
 	if !status_ok {return}
 	return readback_decode(rb), true
@@ -355,7 +345,7 @@ oom_on_second_prepare_panel_leaves_first_panel_matching_standalone_image :: proc
 		ref_rig: Rig
 		if !rig_init(tt, &ref_rig) {return}
 		p1_ref := default_params(v1, logical)
-		p1_ref.bounds = metal.Rect{0, 0, 200, 50}
+		p1_ref.bounds = gpu.Rect{0, 0, 200, 50}
 		p1_ref.clip = p1_ref.bounds
 		ref_img, rok := render(tt, &ref_rig, logical, scale, []Panel_Case{{v1, p1_ref}})
 		if !rok {
@@ -381,14 +371,14 @@ oom_on_second_prepare_panel_leaves_first_panel_matching_standalone_image :: proc
 				return
 			}
 			p1 := default_params(v1, logical)
-			p1.bounds = metal.Rect{0, 0, 200, 50}
+			p1.bounds = gpu.Rect{0, 0, 200, 50}
 			p1.clip = p1.bounds
 			h1, err1 := prepare_panel(&rig.painter, of.frame, v1, &p1)
 			testing.expect_value(tt, err1, Error.None)
 
 			p2 := default_params(v2, logical)
 			p2.origin = {0, 50}
-			p2.bounds = metal.Rect{0, 50, 200, 50}
+			p2.bounds = gpu.Rect{0, 50, 200, 50}
 			p2.clip = p2.bounds
 			fa.armed, fa.countdown = true, k
 			_, err2 := prepare_panel(&rig.painter, of.frame, v2, &p2)
@@ -397,20 +387,20 @@ oom_on_second_prepare_panel_leaves_first_panel_matching_standalone_image :: proc
 			testing.expect(tt, ledger_safe(&rig.painter.ledger))
 
 			// Panel 1 must still encode, submit, complete and match its standalone image byte-for-byte.
-			enc := of.cmd->renderCommandEncoderWithDescriptor(of.rpd)
+			enc := open_target(of.tr)
 			if testing.expect(tt, enc != nil) {
 				testing.expect_value(tt, encode_panel(&rig.painter, h1, enc), Error.None)
-				enc->endEncoding()
+				end_target(of.tr)
 				tok, serr := submit(&rig.painter, of.frame)
 				testing.expect_value(tt, serr, Error.None)
-				rb, rbok := readback_encode(tt, &rig, of.cmd, of.tr)
+				rb, rbok := readback_encode(tt, of.tr)
 				if rbok {
-					of.cmd->commit()
-					of.cmd->waitUntilCompleted()
-					testing.expect_value(tt, of.cmd->status(), MTL.CommandBufferStatus.Completed)
+					commit_target(of.tr)
+					wait_target(tt, of.tr)
+
 					testing.expect_value(tt, complete(&rig.painter, tok), Error.None)
 					got := readback_decode(rb)
-					rb.buffer->release()
+
 					testing.expectf(
 						tt,
 						string(got.px) == string(ref_copy),
@@ -420,7 +410,7 @@ oom_on_second_prepare_panel_leaves_first_panel_matching_standalone_image :: proc
 					)
 				}
 			}
-			of.tr.tex->release()
+			release_target(of.tr)
 			rig_destroy(tt, &rig)
 		}
 	}

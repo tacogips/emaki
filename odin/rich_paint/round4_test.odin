@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Round 4 regression tests: CPU writes into pages pinned by submitted frames, hidden
@@ -7,10 +8,9 @@ package rich_paint
 import "core:testing"
 import rl "../rich_layout"
 import t_ "../typography"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // ---------------------------------------------------------------------------
 // Pure: the submitted pin count gates CPU writes
@@ -161,15 +161,15 @@ second_frame_misses_while_the_first_is_in_flight_and_both_readbacks_match :: pro
 
 		ha, ea := prepare_panel(p, a.frame, view1, &params1)
 		if !testing.expect_value(tt, ea, Error.None) {return}
-		enc_a := a.cmd->renderCommandEncoderWithDescriptor(a.rpd)
+		enc_a := open_target(a.tr)
 		testing.expect_value(tt, encode_panel(p, ha, enc_a), Error.None)
-		enc_a->endEncoding()
-		rba, rbaok := readback_encode(tt, &rig, a.cmd, a.tr)
+		end_target(a.tr)
+		rba, rbaok := readback_encode(tt, a.tr)
 		if !rbaok {return}
-		defer rba.buffer->release()
+
 		token_a, sa := submit(p, a.frame)
 		testing.expect_value(tt, sa, Error.None)
-		a.cmd->commit() // in flight: the ledger keeps its page pinned until complete()
+		commit_target(a.tr) // in flight: the ledger keeps its page pinned until complete()
 
 		before := painter_stats(p)
 		hb, eb := prepare_panel(p, b.frame, view2, &params2)
@@ -179,20 +179,19 @@ second_frame_misses_while_the_first_is_in_flight_and_both_readbacks_match :: pro
 		testing.expect(tt, after.uploads > before.uploads, "frame 2 must upload regions")
 		testing.expect_value(tt, after.write_refusals, before.write_refusals) // placement avoided the page
 		testing.expect(tt, after.page_creates > before.page_creates, "regions go to a page no submitted frame pins")
-		enc_b := b.cmd->renderCommandEncoderWithDescriptor(b.rpd)
+		enc_b := open_target(b.tr)
 		testing.expect_value(tt, encode_panel(p, hb, enc_b), Error.None)
-		enc_b->endEncoding()
-		rbb, rbbok := readback_encode(tt, &rig, b.cmd, b.tr)
+		end_target(b.tr)
+		rbb, rbbok := readback_encode(tt, b.tr)
 		if !rbbok {return}
-		defer rbb.buffer->release()
+
 		token_b, sb := submit(p, b.frame)
 		testing.expect_value(tt, sb, Error.None)
-		b.cmd->commit()
+		commit_target(b.tr)
 
-		a.cmd->waitUntilCompleted()
-		b.cmd->waitUntilCompleted()
-		testing.expect_value(tt, a.cmd->status(), MTL.CommandBufferStatus.Completed)
-		testing.expect_value(tt, b.cmd->status(), MTL.CommandBufferStatus.Completed)
+		wait_target(tt, a.tr)
+		wait_target(tt, b.tr)
+
 		testing.expect_value(tt, complete(p, token_a), Error.None)
 		testing.expect_value(tt, complete(p, token_b), Error.None)
 		img_a, img_b := readback_decode(rba), readback_decode(rbb)
@@ -201,8 +200,8 @@ second_frame_misses_while_the_first_is_in_flight_and_both_readbacks_match :: pro
 		ref_a, rok_a := render(tt, &rig, logical, scale, []Panel_Case{{view1, params1}})
 		ref_b, rok_b := render(tt, &rig, logical, scale, []Panel_Case{{view2, params2}})
 		if !rok_a || !rok_b {return}
-		testing.expect(tt, ink_in(img_a, metal.Pixel_Box{0, 0, img_a.w, img_a.h}) > 40)
-		testing.expect(tt, ink_in(img_b, metal.Pixel_Box{0, 0, img_b.w, img_b.h}) > 40)
+		testing.expect(tt, ink_in(img_a, gpu.Pixel_Box{0, 0, img_a.w, img_a.h}) > 40)
+		testing.expect(tt, ink_in(img_b, gpu.Pixel_Box{0, 0, img_b.w, img_b.h}) > 40)
 		testing.expect_value(tt, string(img_a.px), string(ref_a.px))
 		testing.expect_value(tt, string(img_b.px), string(ref_b.px))
 		testing.expect(tt, ledger_safe(&p.ledger))
@@ -246,7 +245,7 @@ system_ui_bold_and_italic_faces_resolve_and_paint_at_both_scales :: proc(tt: ^te
 			if !built {return}
 			img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, default_params(view, logical)}})
 			if !ok {return}
-			testing.expectf(tt, ink_in(img, metal.Pixel_Box{0, 0, img.w, img.h}) > 80, "variant %d at %vx must leave ink", i, scale)
+			testing.expectf(tt, ink_in(img, gpu.Pixel_Box{0, 0, img.w, img.h}) > 80, "variant %d at %vx must leave ink", i, scale)
 			images[i] = img
 		}
 		for i in 1 ..< 4 {
@@ -277,7 +276,7 @@ whitespace_only_text_is_inkless_not_a_native_failure :: proc(tt: ^testing.T) {
 	for scale in SCALES {
 		img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, params}})
 		if !ok {continue}
-		testing.expect_value(tt, ink_in(img, metal.Pixel_Box{0, 0, img.w, img.h}), 0)
+		testing.expect_value(tt, ink_in(img, gpu.Pixel_Box{0, 0, img.w, img.h}), 0)
 	}
 	testing.expect(tt, painter_stats(&rig.painter).glyph_misses > 0)
 	testing.expect_value(tt, painter_stats(&rig.painter).sprite_draws, 0)
@@ -301,7 +300,7 @@ every_glyph_shares_the_panel_clip_scissor_and_it_is_set_once_per_run :: proc(tt:
 		if !ok {return}
 		defer close_frame(&rig, of)
 		params := default_params(view, logical)
-		params.clip = metal.Rect{10.3, 4.2, 120.6, 40.1}
+		params.clip = gpu.Rect{10.3, 4.2, 120.6, 40.1}
 		ph, err := prepare_panel(&rig.painter, of.frame, view, &params)
 		if !testing.expect_value(tt, err, Error.None) {return}
 		fr := frame_slabs(&rig, of)
@@ -319,9 +318,9 @@ every_glyph_shares_the_panel_clip_scissor_and_it_is_set_once_per_run :: proc(tt:
 			}
 		}
 		before := painter_stats(&rig.painter)
-		enc := of.cmd->renderCommandEncoderWithDescriptor(of.rpd)
+		enc := open_target(of.tr)
 		testing.expect_value(tt, encode_panel(&rig.painter, ph, enc), Error.None)
-		enc->endEncoding()
+		end_target(of.tr)
 		after := painter_stats(&rig.painter)
 		testing.expect(tt, sprite_spans > 0)
 		testing.expect_value(tt, after.scissor_sets - before.scissor_sets, sprite_spans)

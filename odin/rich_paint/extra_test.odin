@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_paint
 
 // Round 3 gap tests: begin_frame rejection, sized/justified ordering, mixed point sizes and
@@ -6,9 +7,8 @@ package rich_paint
 
 import "core:testing"
 import rl "../rich_layout"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 @(test)
 begin_frame_rejects_bad_arguments_and_busy_slots_without_leaking :: proc(tt: ^testing.T) {
@@ -22,31 +22,29 @@ begin_frame_rejects_bad_arguments_and_busy_slots_without_leaking :: proc(tt: ^te
 	logical := [2]f64{100, 40}
 	tr, ok := make_target(tt, &rig, logical, 1)
 	if !ok {return}
-	defer tr.tex->release()
-	rpd := target_rpd(tr)
-	cmd := rig.renderer.queue->commandBuffer()
-	if !testing.expect(tt, cmd != nil, "command buffer") {return}
+	defer release_target(tr)
+	rpd, cmd := tr.pass, tr.cmd
 	p := &rig.painter
-	clear_color := MTL.ClearColor{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
+	clear_color := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
 
-	_, e0 := begin_frame(p, nil, rpd, tr.tex, logical, true, clear_color)
+	_, e0 := begin_frame(p, nil, rpd, tr.target, logical, true, clear_color)
 	testing.expect_value(tt, e0, Error.Bad_Input)
-	_, e1 := begin_frame(p, cmd, nil, tr.tex, logical, true, clear_color)
+	_, e1 := begin_frame(p, cmd, nil, tr.target, logical, true, clear_color)
 	testing.expect_value(tt, e1, Error.Bad_Input)
 	_, e2 := begin_frame(p, cmd, rpd, nil, logical, true, clear_color)
 	testing.expect_value(tt, e2, Error.Bad_Input)
-	_, e3 := begin_frame(p, cmd, rpd, tr.tex, {0, 40}, true, clear_color)
+	_, e3 := begin_frame(p, cmd, rpd, tr.target, {0, 40}, true, clear_color)
 	testing.expect(tt, e3 != .None, "a zero logical width must be rejected")
 	// None of the failures reserved the single frame slot.
 	testing.expect(tt, ledger_idle(&p.ledger))
 
-	frame, e5 := begin_frame(p, cmd, rpd, tr.tex, logical, true, clear_color)
+	frame, e5 := begin_frame(p, cmd, rpd, tr.target, logical, true, clear_color)
 	if !testing.expect_value(tt, e5, Error.None) {return}
-	_, e6 := begin_frame(p, cmd, rpd, tr.tex, logical, true, clear_color)
+	_, e6 := begin_frame(p, cmd, rpd, tr.target, logical, true, clear_color)
 	testing.expect_value(tt, e6, Error.Busy)
 	testing.expect_value(tt, abort(p, frame), Error.None)
 	testing.expect_value(tt, abort(p, frame), Error.Stale) // retired exactly once
-	frame2, e7 := begin_frame(p, cmd, rpd, tr.tex, logical, true, clear_color)
+	frame2, e7 := begin_frame(p, cmd, rpd, tr.target, logical, true, clear_color)
 	testing.expect_value(tt, e7, Error.None)
 	testing.expect_value(tt, abort(p, frame2), Error.None)
 	testing.expect(tt, ledger_safe(&p.ledger))
@@ -163,17 +161,17 @@ mixed_point_sizes_resolve_one_font_per_face_and_scale_the_raster :: proc(tt: ^te
 		img, rok := render(tt, &rig, logical, scale, []Panel_Case{{view, params}})
 		if !rok {continue}
 		s := int(scale)
-		small := ink_in(img, metal.Pixel_Box{0, 0, 30 * s, img.h})
-		large := ink_in(img, metal.Pixel_Box{30 * s, 0, img.w, img.h})
+		small := ink_in(img, gpu.Pixel_Box{0, 0, 30 * s, img.h})
+		large := ink_in(img, gpu.Pixel_Box{30 * s, 0, img.w, img.h})
 		testing.expect(tt, small > 0, "small glyph must leave ink")
 		testing.expect(tt, large > small, "large glyph must leave more ink")
 		// Nothing is drawn above the tallest glyph or below the baseline plus descent.
-		testing.expect_value(tt, ink_in(img, metal.Pixel_Box{0, 0, img.w, 4 * s}), 0)
+		testing.expect_value(tt, ink_in(img, gpu.Pixel_Box{0, 0, img.w, 4 * s}), 0)
 	}
 	testing.expect_value(tt, len(rig.painter.fonts), 2) // resolved once, reused by every frame
 }
 
-count_where :: proc(img: Image, box: metal.Pixel_Box, pred: proc(p: [4]int) -> bool) -> (n: int) {
+count_where :: proc(img: Image, box: gpu.Pixel_Box, pred: proc(p: [4]int) -> bool) -> (n: int) {
 	for y in max(box.top, 0) ..< min(box.bottom, img.h) {
 		for x in max(box.left, 0) ..< min(box.right, img.w) {
 			if pred(pixel(img, x, y)) {
@@ -263,12 +261,12 @@ caret_composition_and_decorations_land_on_their_exact_pixels :: proc(tt: ^testin
 		testing.expect(tt, is_clear(img, 58 * s - 1, comp_row), "composition stays inside its rect (left)")
 		testing.expect(tt, is_clear(img, 80 * s + 1, comp_row), "composition stays inside its rect (right)")
 		// Underline blue under the glyph advance interval [10, 40); strike red above the baseline.
-		under := count_where(img, metal.Pixel_Box{10 * s, 30 * s, 40 * s, 36 * s}, is_blue)
+		under := count_where(img, gpu.Pixel_Box{10 * s, 30 * s, 40 * s, 36 * s}, is_blue)
 		testing.expect(tt, under >= 20 * s * s, "underline strip below the baseline")
-		strike := count_where(img, metal.Pixel_Box{10 * s, 12 * s, 40 * s, 29 * s}, is_red)
+		strike := count_where(img, gpu.Pixel_Box{10 * s, 12 * s, 40 * s, 29 * s}, is_red)
 		testing.expect(tt, strike >= 20 * s * s, "strike strip above the baseline")
-		testing.expect_value(tt, count_where(img, metal.Pixel_Box{0, 0, 10 * s - 1, img.h}, is_red), 0)
-		testing.expect_value(tt, count_where(img, metal.Pixel_Box{40 * s + 1, 0, 49 * s, img.h}, is_red), 0)
+		testing.expect_value(tt, count_where(img, gpu.Pixel_Box{0, 0, 10 * s - 1, img.h}, is_red), 0)
+		testing.expect_value(tt, count_where(img, gpu.Pixel_Box{40 * s + 1, 0, 49 * s, img.h}, is_red), 0)
 		testing.expect(tt, is_black(pixel(img, 50 * s, 16 * s)), "caret left edge")
 	}
 }

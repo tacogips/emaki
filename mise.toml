@@ -911,7 +911,7 @@ python "$deps" tests/render_frame --require vendor/gekko/gputest --forbid odin
 for package in odin/hop odin/mac odin/metalview odin/rich_editor odin/bento_view; do
     python "$deps" "$package" --require vendor/gekko --forbid tests/render_frame --forbid vendor/gekko/gputest
 done
-python "$deps" odin/rich_paint --require vendor/gekko/atlas --forbid vendor/gekko/gputest
+python "$deps" odin/rich_paint --require vendor/gekko/atlas --forbid vendor/gekko/gputest --forbid tests/render_frame
 python "$deps" odin/chart_view --require vendor/gekko/quad_store --forbid vendor/gekko/gputest
 python "$deps" odin/strip --forbid vendor/gekko
 python "$deps" odin/strip_controller --require odin/strip --require odin/strip_layout --require odin/strip_gesture --forbid vendor/gekko --forbid vendor/raven
