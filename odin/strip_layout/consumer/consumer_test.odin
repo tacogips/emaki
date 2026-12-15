@@ -389,13 +389,212 @@ test_transition_set_by_id :: proc(t: ^testing.T) {
 	testing.expect_value(t, out[0].id, 0)
 	testing.expect_value(t, out[1].id, m)
 	testing.expect(t, layout.rect_equal(out[0].from, a) && layout.rect_equal(out[0].to, b))
-	// Unsorted or duplicated keys are rejected.
+	// Unsorted input without scratch needs capacity; duplicates are invalid.
 	_, st = layout.transition_set([]layout.Id_Rect{{2, a}, {1, a}}, next, out)
-	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	testing.expect_value(t, st, layout.Status.Insufficient_Capacity)
 	_, st = layout.transition_set(prev, []layout.Id_Rect{{1, a}, {1, b}}, out)
 	testing.expect_value(t, st, layout.Status.Invalid_Input)
 	_, st = layout.transition_set(prev, next, out[:1])
 	testing.expect_value(t, st, layout.Status.Insufficient_Capacity)
+}
+
+key_work :: proc(n: int) -> layout.Key_Work {
+	return layout.Key_Work {
+		keys_a = make([]u64, n),
+		idx_a = make([]int, n),
+		keys_b = make([]u64, n),
+		idx_b = make([]int, n),
+		tmp = make([]int, n),
+	}
+}
+
+delete_key_work :: proc(w: layout.Key_Work) {
+	delete(w.keys_a)
+	delete(w.idx_a)
+	delete(w.keys_b)
+	delete(w.idx_b)
+	delete(w.tmp)
+}
+
+@(test)
+test_transition_set_accepts_any_order_with_scratch :: proc(t: ^testing.T) {
+	a := layout.Rect {
+		w = layout.pos_from_u64(100),
+		h = 100,
+	}
+	b := a
+	b.h = 48
+	m := max(u64)
+	work := key_work(8)
+	defer delete_key_work(work)
+	out := make([]layout.Transition, 8)
+	defer delete(out)
+
+	// Both sides shuffled, including MAX and 0.
+	prev := []layout.Id_Rect{{m, a}, {9, a}, {0, a}, {5, a}}
+	next := []layout.Id_Rect{{7, b}, {m, b}, {5, a}, {0, b}}
+	n, st := layout.transition_set(prev, next, out, work)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, n, 2)
+	testing.expect_value(t, out[0].id, 0)
+	testing.expect_value(t, out[1].id, m)
+	testing.expect(t, layout.rect_equal(out[1].from, a) && layout.rect_equal(out[1].to, b))
+	// Inputs are never reordered or written.
+	testing.expect_value(t, prev[0].id, m)
+	testing.expect_value(t, next[0].id, 7)
+
+	// Only one side unsorted: the sorted side needs no scratch.
+	small := layout.Key_Work {
+		keys_b = work.keys_b,
+		idx_b = work.idx_b,
+		tmp = work.tmp,
+	}
+	n, st = layout.transition_set([]layout.Id_Rect{{0, a}, {5, a}, {m, a}}, next, out, small)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, n, 2)
+
+	// Same result for shuffled and sorted inputs of equal content.
+	n2, st2 := layout.transition_set(
+		[]layout.Id_Rect{{0, a}, {5, a}, {9, a}, {m, a}},
+		[]layout.Id_Rect{{0, b}, {5, a}, {7, b}, {m, b}},
+		out,
+	)
+	testing.expect_value(t, st2, layout.Status.Ok)
+	testing.expect_value(t, n2, n)
+
+	// Non-adjacent duplicates are found by the sort; adjacent ones without it.
+	_, st = layout.transition_set([]layout.Id_Rect{{3, a}, {1, a}, {3, b}}, next, out, work)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	_, st = layout.transition_set(prev, []layout.Id_Rect{{4, a}, {2, a}, {4, b}}, out, work)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+
+	// Scratch too small for the unsorted side.
+	short := work
+	short.idx_a = work.idx_a[:2]
+	_, st = layout.transition_set(prev, next, out, short)
+	testing.expect_value(t, st, layout.Status.Insufficient_Capacity)
+
+	// Output too small: untouched on failure.
+	for i in 0 ..< len(out) {
+		out[i].id = 777
+	}
+	_, st = layout.transition_set(prev, next, out[:1], work)
+	testing.expect_value(t, st, layout.Status.Insufficient_Capacity)
+	testing.expect_value(t, out[0].id, 777)
+
+	// Nonfinite rect is invalid.
+	bad := a
+	bad.y = math.nan_f64()
+	_, st = layout.transition_set([]layout.Id_Rect{{2, bad}, {1, a}}, next, out, work)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+}
+
+@(test)
+test_keyed_kernels_reject_overlapping_writable_slices :: proc(t: ^testing.T) {
+	a := layout.Rect {
+		w = layout.pos_from_u64(100),
+		h = 100,
+	}
+	b := a
+	b.h = 48
+	work := key_work(8)
+	defer delete_key_work(work)
+	out := make([]layout.Transition, 8)
+	defer delete(out)
+
+	// out inside one of the inputs.
+	rects := [4]layout.Id_Rect{{1, a}, {2, a}, {3, a}, {4, a}}
+	other := []layout.Id_Rect{{1, b}, {2, b}}
+	trs := (cast([^]layout.Transition)raw_data(rects[:]))[:2]
+	_, st := layout.transition_set(rects[:], other, trs)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	_, st = layout.transition_set(other, rects[:], trs[1:])
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	testing.expect_value(t, rects[0].id, 1) // untouched
+
+	// Scratch overlapping an input, out, or itself (unsorted path).
+	prev := []layout.Id_Rect{{3, a}, {1, a}, {2, a}}
+	next := []layout.Id_Rect{{2, b}, {3, b}, {1, b}}
+	w1 := work
+	w1.keys_a = (cast([^]u64)raw_data(prev))[:3]
+	_, st = layout.transition_set(prev, next, out, w1)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	w2 := work
+	w2.idx_b = w2.idx_a
+	_, st = layout.transition_set(prev, next, out, w2)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	w3 := work
+	w3.tmp = (cast([^]int)raw_data(out))[:3]
+	_, st = layout.transition_set(prev, next, out, w3)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	// Disjoint storage works; prev and next may alias each other.
+	n, st4 := layout.transition_set(prev, prev, out, work)
+	testing.expect_value(t, st4, layout.Status.Ok)
+	testing.expect_value(t, n, 0)
+	n, st4 = layout.transition_set(prev, next, out, work)
+	testing.expect_value(t, st4, layout.Status.Ok)
+	testing.expect_value(t, n, 3)
+	for i in 0 ..< 3 {
+		testing.expect_value(t, out[i].id, u64(i + 1))
+	}
+
+	// tier_changes: same rules.
+	tp := [4]layout.Id_Tier{{1, .Active}, {2, .Active}, {3, .Active}, {4, .Active}}
+	tn := []layout.Id_Tier{{1, .Offscreen}, {2, .Active}}
+	tout := make([]layout.Id_Tier, 4)
+	defer delete(tout)
+	_, st = layout.tier_changes(tp[:], tn, tp[:])
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	_, st = layout.tier_changes(tn, tp[:], tp[1:])
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	_, st = layout.tier_changes(tn, tp[:], tn)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	testing.expect_value(t, tp[1].id, 2) // untouched
+	tp2 := []layout.Id_Tier{{3, .Active}, {1, .Active}}
+	tn2 := []layout.Id_Tier{{2, .Active}, {1, .Offscreen}}
+	wk := work
+	wk.tmp = (cast([^]int)raw_data(tout))[:2]
+	_, st = layout.tier_changes(tp2, tn2, tout, wk)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	// A shuffled call with disjoint storage works.
+	tn3, st5 := layout.tier_changes(tp2, tn2, tout, work)
+	testing.expect_value(t, st5, layout.Status.Ok)
+	testing.expect_value(t, tn3, 2)
+	testing.expect_value(t, tout[0].id, 1)
+	testing.expect_value(t, tout[0].tier, layout.Tier.Offscreen)
+	testing.expect_value(t, tout[1].id, 2)
+	testing.expect_value(t, tout[1].tier, layout.Tier.Active)
+}
+
+@(test)
+test_tier_changes_any_order_and_atomic_failure :: proc(t: ^testing.T) {
+	work := key_work(8)
+	defer delete_key_work(work)
+	out := make([]layout.Id_Tier, 8)
+	defer delete(out)
+	prev := []layout.Id_Tier{{9, .Overscan}, {1, .Active}, {4, .Offscreen}, {2, .Active}}
+	next := []layout.Id_Tier{{4, .Offscreen}, {3, .Offscreen}, {1, .Offscreen}, {2, .Active}, {max(u64), .Active}}
+	n, st := layout.tier_changes(prev, next, out, work)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, n, 3) // 1 changed, 3 new, MAX new
+	testing.expect_value(t, out[0].id, 1)
+	testing.expect_value(t, out[1].id, 3)
+	testing.expect_value(t, out[2].id, max(u64))
+	// Unsorted without scratch, duplicates, a bad tag.
+	_, st = layout.tier_changes(prev, next, out)
+	testing.expect_value(t, st, layout.Status.Insufficient_Capacity)
+	_, st = layout.tier_changes(prev, []layout.Id_Tier{{5, .Active}, {7, .Active}, {5, .Active}}, out, work)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	_, st = layout.tier_changes(prev, []layout.Id_Tier{{5, layout.Tier(9)}}, out, work)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	// Too-small output leaves it untouched.
+	for i in 0 ..< len(out) {
+		out[i].id = 555
+	}
+	_, st = layout.tier_changes(prev, next, out[:2], work)
+	testing.expect_value(t, st, layout.Status.Insufficient_Capacity)
+	testing.expect_value(t, out[0].id, 555)
+	testing.expect_value(t, out[1].id, 555)
 }
 
 @(test)
@@ -735,7 +934,7 @@ test_click_exit_recenters_in_normal_domain :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_exit_keeps_fraction_and_saturates :: proc(t: ^testing.T) {
+test_exit_clamps_fraction_at_limit_and_saturates :: proc(t: ^testing.T) {
 	v: View
 	make_view(t, &v, {600, 600, 600}, 1200, 524, 1)
 	defer view_destroy(&v)
@@ -1246,14 +1445,34 @@ test_frames_drags_and_interruptions_do_not_allocate :: proc(t: ^testing.T) {
 	view_dispatch(&v, strip.cmd_consume_right_into_focused())
 	v.measured = true
 
+	// Keyed kernels with caller scratch, prepared before the measured region.
+	kwork := key_work(8)
+	defer delete_key_work(kwork)
+	krects := []layout.Id_Rect{{5, {}}, {1, {}}, {3, {}}}
+	krects2 := []layout.Id_Rect{{3, {h = 9}}, {5, {h = 9}}, {7, {}}}
+	ktrans := make([]layout.Transition, 4)
+	defer delete(ktrans)
+	ktiers := []layout.Id_Tier{{5, .Active}, {1, .Offscreen}}
+	ktiers2 := []layout.Id_Tier{{2, .Active}, {1, .Active}}
+	kchg := make([]layout.Id_Tier, 4)
+	defer delete(kchg)
+
+	// Both the context and the temp allocator are counted: none may be used.
+	temp_track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&temp_track, context.allocator)
+	defer mem.tracking_allocator_destroy(&temp_track)
 	allocs := track.total_allocation_count
 	frees := track.total_free_count
 	previous_temp := context.temp_allocator
-	context.temp_allocator = runtime.panic_allocator()
+	context.temp_allocator = mem.tracking_allocator(&temp_track)
 	for i in 0 ..< 200 {
 		if i % 20 == 0 {
 			v.layout_changed = true // interruptions
 			testing.expect_value(t, view_drag_divider(&v, 0, i % 2, 7), layout.Status.Ok)
+			_, kst := layout.transition_set(krects, krects2, ktrans, kwork)
+			testing.expect_value(t, kst, layout.Status.Ok)
+			_, kst = layout.tier_changes(ktiers, ktiers2, kchg, kwork)
+			testing.expect_value(t, kst, layout.Status.Ok)
 		}
 		res := view_frame(&v, 1.0 / 60)
 		testing.expect_value(t, res.status, layout.Status.Ok)
@@ -1261,6 +1480,8 @@ test_frames_drags_and_interruptions_do_not_allocate :: proc(t: ^testing.T) {
 	context.temp_allocator = previous_temp
 	testing.expect_value(t, track.total_allocation_count, allocs)
 	testing.expect_value(t, track.total_free_count, frees)
+	testing.expect_value(t, temp_track.total_allocation_count, 0)
+	testing.expect_value(t, temp_track.total_free_count, 0)
 	view_destroy(&v)
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
@@ -1315,7 +1536,7 @@ test_layout_init_allocation_failure_leaves_nothing :: proc(t: ^testing.T) {
 		} else {
 			failures += 1
 			testing.expect_value(t, st, layout.Status.Out_Of_Memory)
-			testing.expect(t, !l.valid)
+			testing.expect(t, !layout.layout_live(&l))
 		}
 		testing.expect_value(t, len(track.allocation_map), 0)
 	}

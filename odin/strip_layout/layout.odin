@@ -56,8 +56,8 @@ POS_WHOLE_LIMIT :: i128(1) << 100
 Status :: enum u8 {
 	Ok, // includes empty and unchanged results
 	Invalid_Strip, // nil, zero, released or copied strip handle
-	Invalid_Input, // NaN/infinity, duplicate keys, unsorted keyed input, bad tag
-	Insufficient_Capacity, // a caller-owned slice is too small
+	Invalid_Input, // NaN/infinity, duplicate keys, overlapping writable slices, bad tag
+	Insufficient_Capacity, // a caller-owned slice (output or Key_Work scratch) is too small
 	Size_Overflow, // a capacity product or byte size overflows
 	Unrepresentable, // an arithmetic result cannot be represented
 	Out_Of_Memory, // the allocator failed while building a Layout

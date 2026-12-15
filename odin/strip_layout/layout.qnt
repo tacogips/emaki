@@ -32,6 +32,23 @@
 //   wheel:      a [dx, dy], b [shift, lines, inverted, overview] -> [has, delta]
 //   fail:       x 0 capacity one short, 1 duplicate weight keys, 2 nil strip
 //               -> out [0] and the failing status
+//   tset:       a prev [id, x, ...], b next [id, x, ...], any order, rect
+//               {x, 24, 100, 44}  -> out [count, id, from x, to x, ...]
+//               ascending by id; status 2 (and out []) for a duplicate id
+//   tkeys:      a prev [id, tier, ...], b next [id, tier, ...], any order
+//               -> out [count, id, tier, ...] ascending (new or changed ids)
+//   interrupt:  five real frames of a two-pane stack (panes 1 and 2) of
+//               height x; a [w0a, w0b, w1a, w1b, w2a, w2b] are the weights of
+//               frames 1..3; frame 2 starts a transition set, frame 3 (y ms
+//               later on its clock, y in {0, 90, 180}) interrupts it; frame 4
+//               and 5 follow at +90 ms each. Pane 1 heights in 1/64 px.
+//               -> out [target h of frames 1, 2, 3, interrupted transition
+//               start, display at frame 3, transitions of frame 3, restarted,
+//               display at frame 4, display at frame 5, transitions of frame 5]
+//   tierchg:    a widths of single-pane columns (pane i + 1), x viewport V,
+//               y camera of frame 1, w camera of frame 2, z radius
+//               -> out [total width, start, end, active columns, changes of
+//               frame 1, changes of frame 2, then (id, tier) of frame 2]
 module layout {
   type In = { a: List[int], b: List[int], x: int, y: int, z: int, w: int }
   type Case = { op: str, inp: In, out: List[int], status: int }
@@ -151,9 +168,46 @@ module layout {
     cs("fail", [], [], 2, 0, 0, 0, [0], 1)
   ]
 
+  // Arbitrary input order: shuffled sides, shared ids, a new id, a removed id.
+  pure val tsetCases: List[Case] = [
+    cs("tset", [5, 10, 1, 10, 9, 10], [9, 20, 1, 10, 5, 30, 7, 20], 0, 0, 0, 0, [2, 5, 10, 30, 9, 10, 20], 0),
+    cs("tset", [1, 0, 2, 0], [1, 0, 2, 0], 0, 0, 0, 0, [0], 0),
+    cs("tset", [1, 0], [2, 0], 0, 0, 0, 0, [0], 0),
+    cs("tset", [], [], 0, 0, 0, 0, [0], 0),
+    cs("tset", [1, 0], [2, 0, 2, 5], 0, 0, 0, 0, [], 2),
+    cs("tset", [3, 0, 1, 0, 3, 5], [3, 1], 0, 0, 0, 0, [], 2),
+    cs("tset", [100, 1, 0, 1], [0, 2, 100, 2], 0, 0, 0, 0, [2, 0, 1, 2, 100, 1, 2], 0)
+  ]
+
+  pure val tkeysCases: List[Case] = [
+    cs("tkeys", [9, 1, 1, 0, 4, 2, 2, 0], [4, 2, 3, 2, 1, 2, 2, 0, 8, 0], 0, 0, 0, 0, [3, 1, 2, 3, 2, 8, 0], 0),
+    cs("tkeys", [1, 0, 2, 1], [1, 0, 2, 1], 0, 0, 0, 0, [0], 0),
+    cs("tkeys", [], [2, 1, 1, 0], 0, 0, 0, 0, [2, 1, 0, 2, 1], 0),
+    cs("tkeys", [1, 0], [5, 0, 7, 0, 5, 1], 0, 0, 0, 0, [], 2),
+    cs("tkeys", [1, 0, 1, 0], [1, 0], 0, 0, 0, 0, [], 2)
+  ]
+
+  // Frame sequences. avail = H - 24 - 4 = 400 for H = 428.
+  pure val interruptCases: List[Case] = [
+    cs("interrupt", [1, 1, 3, 1, 1, 3], [], 428, 90, 0, 0, [12800, 19200, 6400, 18400, 18400, 2, 1, 7900, 6400, 0], 0),
+    cs("interrupt", [1, 1, 3, 1, 1, 3], [], 428, 0, 0, 0, [12800, 19200, 6400, 12800, 12800, 2, 1, 7200, 6400, 0], 0),
+    cs("interrupt", [1, 1, 3, 1, 1, 3], [], 428, 180, 0, 0, [12800, 19200, 6400, 19200, 19200, 2, 1, 8000, 6400, 0], 0),
+    cs("interrupt", [1, 1, 3, 1, 3, 1], [], 428, 180, 0, 0, [12800, 19200, 19200, 19200, 19200, 0, 0, 19200, 19200, 0], 0),
+    cs("interrupt", [1, 1, 1, 3, 3, 1], [], 428, 90, 0, 0, [12800, 6400, 19200, 7200, 7200, 2, 1, 17700, 19200, 0], 0)
+  ]
+
+  pure val tierchgCases: List[Case] = [
+    cs("tierchg", [600, 600, 600], [], 600, 0, 0, 600, [1800, 600, 1200, 1, 3, 2, 1, 2, 2, 0], 0),
+    cs("tierchg", [600, 600, 600], [], 600, 0, 1, 600, [1800, 600, 1200, 1, 3, 3, 1, 1, 2, 0, 3, 1], 0),
+    cs("tierchg", [600, 600, 600], [], 600, 0, 1, 0, [1800, 0, 600, 1, 3, 0], 0),
+    cs("tierchg", [600, 600, 600], [], 600, 0, 0, 300, [1800, 300, 900, 2, 3, 1, 2, 0], 0),
+    cs("tierchg", [600], [], 600, 0, 0, 1000, [600, 1000, 1600, 0, 1, 1, 1, 2], 0)
+  ]
+
   pure val allCases: List[Case] =
     stackCases.concat(dragCases).concat(joinCases).concat(transitionCases).concat(cameraCases)
       .concat(exitCases).concat(tiersCases).concat(snapCases).concat(wheelCases).concat(failCases)
+      .concat(tsetCases).concat(tkeysCases).concat(interruptCases).concat(tierchgCases)
 
   // ----- per-op contracts, derived from the inputs only -----
 
@@ -270,6 +324,125 @@ module layout {
     if (has) o == [1, d] else o == [0, 0]
   }
 
+  // ----- keyed lists: flat [id, value, id, value, ...] in arbitrary order -----
+
+  pure def np(l: List[int]): int = length(l) / 2
+  pure def idAt(l: List[int], k: int): int = l[2 * k]
+  pure def valAt(l: List[int], k: int): int = l[2 * k + 1]
+  pure def pairs(l: List[int]): Set[int] = 0.to(np(l) - 1)
+  pure def hasId(l: List[int], id: int): bool = pairs(l).exists(k => idAt(l, k) == id)
+  // Ids are unique inside a valid list, so at most one pair matches.
+  pure def valOfId(l: List[int], id: int): int = pairs(l).fold(0, (acc, k) => if (idAt(l, k) == id) valAt(l, k) else acc)
+  pure def uniqueIds(l: List[int]): bool =
+    pairs(l).forall(a => pairs(l).forall(b => a == b or idAt(l, a) != idAt(l, b)))
+
+  // Ids shared by both sides whose values differ.
+  pure def tsetCommon(i: In): Set[int] =
+    pairs(i.a).filter(k => hasId(i.b, idAt(i.a, k)) and valOfId(i.b, idAt(i.a, k)) != valAt(i.a, k)).map(k => idAt(i.a, k))
+
+  pure def tsetOk(i: In, o: List[int], st: int): bool =
+    if (not(uniqueIds(i.a) and uniqueIds(i.b))) and { st == 2, o == [] }
+    else and {
+      st == 0,
+      length(o) >= 1,
+      length(o) == 1 + 3 * o[0],
+      o[0] == size(tsetCommon(i)),
+      0.to(o[0] - 1).forall(p => and {
+        tsetCommon(i).contains(o[1 + 3 * p]),
+        o[2 + 3 * p] == valOfId(i.a, o[1 + 3 * p]),
+        o[3 + 3 * p] == valOfId(i.b, o[1 + 3 * p]),
+        o[2 + 3 * p] != o[3 + 3 * p],
+        if (p + 1 < o[0]) o[1 + 3 * p] < o[4 + 3 * p] else true,
+      }),
+    }
+
+  // New ids and ids whose tier changed, as listed by the next side.
+  pure def tkeysChanged(i: In): Set[int] =
+    pairs(i.b).filter(k => not(hasId(i.a, idAt(i.b, k))) or valOfId(i.a, idAt(i.b, k)) != valAt(i.b, k)).map(k => idAt(i.b, k))
+
+  pure def tkeysOk(i: In, o: List[int], st: int): bool =
+    if (not(uniqueIds(i.a) and uniqueIds(i.b))) and { st == 2, o == [] }
+    else and {
+      st == 0,
+      length(o) >= 1,
+      length(o) == 1 + 2 * o[0],
+      o[0] == size(tkeysChanged(i)),
+      0.to(o[0] - 1).forall(p => and {
+        tkeysChanged(i).contains(o[1 + 2 * p]),
+        o[2 + 2 * p] == valOfId(i.b, o[1 + 2 * p]),
+        if (p + 1 < o[0]) o[1 + 2 * p] < o[3 + 2 * p] else true,
+      }),
+    }
+
+  // ----- frame sequences -----
+
+  // Eased fraction of the 180 ms transition in eighths: ease(t) = 1 - (1 - t)^3
+  // is 0, 7/8 and 1 at 0, 90 and 180 ms.
+  pure def easeEighths(ms: int): int = if (ms <= 0) 0 else if (ms >= 180) 8 else 7
+
+  // Height of pane 1 in frame k (weights a[2k], a[2k+1]) out of avail.
+  pure def paneH(i: In, k: int): int = (i.x - 28) * i.a[2 * k] / (i.a[2 * k] + i.a[2 * k + 1])
+
+  pure def exactH(i: In, k: int): bool = and {
+    ((i.x - 28) * i.a[2 * k]) % (i.a[2 * k] + i.a[2 * k + 1]) == 0,
+    paneH(i, k) >= 80,
+    i.x - 28 - paneH(i, k) >= 80,
+  }
+
+  // Height at eased fraction e/8 between a and b, in 1/64 px.
+  pure def sample64(a: int, b: int, e8: int): int = 64 * a + 8 * e8 * (b - a)
+
+  pure def interruptOk(i: In, o: List[int]): bool = {
+    val avail = i.x - 28
+    val e8 = easeEighths(i.y)
+    val h0 = paneH(i, 0)
+    val h1 = paneH(i, 1)
+    val h2 = paneH(i, 2)
+    // Where the interrupted transition had got to, per pane; the new set
+    // starts there and runs to the new target.
+    val s1 = sample64(h0, h1, e8)
+    val s2 = sample64(avail - h0, avail - h1, e8)
+    val ntr = (if (s1 != 64 * h2) 1 else 0) + (if (s2 != 64 * (avail - h2)) 1 else 0)
+    // At 90 ms the eased fraction is 7/8 of the way from the start to h2.
+    val d4 = s1 + 7 * ((64 * h2 - s1) / 8)
+    and {
+      length(i.a) == 6,
+      i.y == 0 or i.y == 90 or i.y == 180,
+      exactH(i, 0),
+      exactH(i, 1),
+      exactH(i, 2),
+      o == [64 * h0, 64 * h1, 64 * h2, s1, s1, ntr, if (ntr > 0) 1 else 0, d4, 64 * h2, 0],
+    }
+  }
+
+  // Tier of column k (0 active, 1 overscan, 2 offscreen) for interval start st.
+  pure def tierAt(ws: List[int], v: int, st: int, r: int, k: int): int =
+    if (activeAt(ws, v, st, k)) 0
+    else if (ws.indices().exists(j => and { activeAt(ws, v, st, j), absI(j - k) <= r })) 1
+    else 2
+
+  pure def tierchgOk(i: In, o: List[int]): bool = {
+    val n = length(i.a)
+    val moved = 0.to(n - 1).filter(k => tierAt(i.a, i.x, i.y, i.z, k) != tierAt(i.a, i.x, i.w, i.z, k))
+    val active = 0.to(n - 1).filter(k => activeAt(i.a, i.x, i.w, k))
+    and {
+      n >= 1,
+      length(o) >= 6,
+      length(o) == 6 + 2 * o[5],
+      o[0] == sumL(i.a),
+      o[1] == i.w,
+      o[2] == i.w + i.x,
+      o[3] == size(active),
+      o[4] == n, // every pane is new in the first frame
+      o[5] == size(moved),
+      0.to(o[5] - 1).forall(p => and {
+        moved.contains(o[6 + 2 * p] - 1),
+        o[7 + 2 * p] == tierAt(i.a, i.x, i.w, i.z, o[6 + 2 * p] - 1),
+        if (p + 1 < o[5]) o[6 + 2 * p] < o[8 + 2 * p] else true,
+      }),
+    }
+  }
+
   val safe: bool = and {
     if (op == "stack") stackOk(inp, out) else true,
     if (op == "drag") dragOk(inp, out) else true,
@@ -280,8 +453,13 @@ module layout {
     if (op == "tiers") tiersOk(inp, out) else true,
     if (op == "snap") snapOk(inp, out) else true,
     if (op == "wheel") wheelOk(inp, out) else true,
+    if (op == "tset") tsetOk(inp, out, status) else true,
+    if (op == "tkeys") tkeysOk(inp, out, status) else true,
+    if (op == "interrupt") interruptOk(inp, out) else true,
+    if (op == "tierchg") tierchgOk(inp, out) else true,
     if (op == "fail") (out == [0] and status >= 1 and status <= 3) else true,
-    if (op != "fail") status == 0 else true,
+    // Only the failure op and duplicate keyed ids (checked above) fail.
+    if (op != "fail" and op != "tset" and op != "tkeys") status == 0 else true,
   }
 
   // ----- transitions -----
@@ -350,6 +528,24 @@ module layout {
     .then(emit(wheelCases[3])).then(emit(wheelCases[4])).then(emit(wheelCases[5]))
     .then(emit(wheelCases[6])).then(emit(wheelCases[7])).then(emit(wheelCases[8]))
     .then(emit(wheelCases[9]))
+    .expect(safe)
+
+  run keyedTest = init
+    .then(emit(tsetCases[0])).then(emit(tsetCases[1])).then(emit(tsetCases[2]))
+    .then(emit(tsetCases[3])).then(emit(tsetCases[4])).then(emit(tsetCases[5]))
+    .then(emit(tsetCases[6]))
+    .then(emit(tkeysCases[0])).then(emit(tkeysCases[1])).then(emit(tkeysCases[2]))
+    .then(emit(tkeysCases[3])).then(emit(tkeysCases[4])).then(emit(tsetCases[0]))
+    .expect(safe)
+
+  run interruptTest = init
+    .then(emit(interruptCases[0])).then(emit(interruptCases[1])).then(emit(interruptCases[2]))
+    .then(emit(interruptCases[3])).then(emit(interruptCases[4])).then(emit(interruptCases[0]))
+    .expect(safe)
+
+  run tierChangeTest = init
+    .then(emit(tierchgCases[0])).then(emit(tierchgCases[1])).then(emit(tierchgCases[2]))
+    .then(emit(tierchgCases[3])).then(emit(tierchgCases[4])).then(emit(tierchgCases[1]))
     .expect(safe)
 
   run failureTest = init

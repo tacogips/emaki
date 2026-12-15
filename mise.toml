@@ -866,6 +866,8 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python "$deps" odin/strip --forbid vendor/gekko
+python "$deps" odin/strip_controller --require odin/strip --require odin/strip_layout --require odin/strip_gesture --forbid vendor/gekko --forbid vendor/raven
+python "$deps" tests/strip_controller_host --require odin/strip_controller --forbid vendor/gekko
 python "$deps" tests/strip_layout_oracle --require odin/strip_layout --require odin/strip --forbid vendor/gekko
 python "$deps" tests/gesture_oracle --require odin/strip_gesture --forbid vendor/gekko
 python "$deps" odin/document --forbid vendor/gekko
@@ -1101,7 +1103,7 @@ q=odin/strip_layout/layout.qnt
 .raven/raven lean prove odin/strip_layout/proofs/Layout.lean
 .raven/raven quint check "$q"
 quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in stack dragJoin transition camera overviewExit tiers snapWheel failure; do
+for name in stack dragJoin transition camera overviewExit tiers snapWheel keyed interrupt tierChange failure; do
   test -s "$d/${name}Test.itf.json"
 done
 odin test odin/strip_layout/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/driver-tests"
@@ -1117,6 +1119,7 @@ quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 -
 '''
 
 [tasks."test:strip-controller-host"]
+depends = ["verify:strip-controller"]
 description = "Check independent carousel timers and allocation-free host frames across windows"
 run = '''
 set -eu
@@ -1126,4 +1129,62 @@ for mode in none speed; do
   odin test odin/strip_controller/consumer -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/consumer"
   odin run tests/strip_controller_host -vet -o:$mode -out:"$d/host"
 done
+'''
+
+[tasks."reference:strip"]
+description = "Restore the pinned carousel reducer, GPUI callers and Lean source for Riela"
+run = '''
+set -eu
+mkdir -p .raven
+root=$(git rev-parse --show-toplevel)
+ref=6937479572a8e8fa83aecd514469fa73a44d409d
+dest=.raven/strip-reference
+tmp=$(mktemp -d .raven/strip-archive.XXXXXXXX)
+git -C "$root" archive "$ref" crates/emaki-core/src/strip.rs crates/emaki-core/src/strip \
+  crates/emaki-gpui/src/kit/carousel_strip.rs crates/emaki-gpui/src/kit/carousel_strip \
+  proofs/Emaki/CarouselStrip.lean >"$tmp/original.tar"
+mkdir "$tmp/src"
+tar xf "$tmp/original.tar" -C "$tmp/src"
+if test -e "$dest"; then
+  diff -qr "$dest" "$tmp/src"
+else
+  mv "$tmp/src" "$dest"
+fi
+'''
+
+[tasks."verify:strip-controller"]
+description = "Check carousel identity, wheel settlement and click ownership against the public controller"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/controller-itf.XXXXXXXX)
+q=odin/strip_controller/controller.qnt
+.raven/raven lean prove odin/strip_controller/proofs/Controller.lean
+.raven/raven quint check "$q"
+quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+for name in registry capacity keys wheel wheelFrame owedRelease staleTimer overview divider capture replayClick glide deactivate visibility; do
+  test -s "$d/${name}Test.itf.json"
+done
+odin test odin/strip_controller/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/driver-tests"
+odin build odin/strip_controller/replay -vet -vet-packages:main -out:"$d/replay"
+"$d/replay" "$d"/*Test.itf.json
+"$d/replay" odin/strip_controller/tests/pending-wheel.itf.json
+python - "$d" <<'PY'
+from pathlib import Path
+import json,sys
+p=Path(sys.argv[1])
+src=json.loads((p/'staleTimerTest.itf.json').read_text())
+# A stale wake must leave the newer deadline pending.
+row=next(r for r in src['states'] if r['op']=='timer' and int(r['status']['#bigint'])==5 and int(r['out'][4]['#bigint'])==1)
+row['out'][4]['#bigint']='0'
+(p/'lost-timer.json').write_text(json.dumps(src))
+PY
+if "$d/replay" "$d/lost-timer.json" >"$d/rejected" 2>&1; then
+  echo "Replay accepted loss of a pending timer" >&2
+  exit 1
+fi
+grep -Fq 'action timer kind STATE_MISMATCH' "$d/rejected"
+grep -Fq 'field out: expected [0, 0, 0, -1, 0,' "$d/rejected"
+RAVEN_RUNNER=odin/strip_controller/replay .raven/raven quint test "$q" safe 100 60 12345
+quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
 '''

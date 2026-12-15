@@ -183,7 +183,7 @@ replay_valid :: proc(c: ^Controller, r: Replay_Pair) -> bool {
 	if !valid(c) {
 		return false
 	}
-	if r.generation != c.epoch || find_entry(c, r.target) < 0 {
+	if r.instance != c.instance || r.generation != c.epoch || c.hits_dirty || find_entry(c, r.target) < 0 {
 		return false
 	}
 	return true

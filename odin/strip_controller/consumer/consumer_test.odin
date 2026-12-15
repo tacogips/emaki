@@ -113,6 +113,26 @@ test_open_existing_activates_without_replacing :: proc(t: ^testing.T) {
 // Capacity and lifetime
 
 @(test)
+test_id_exhaustion_after_the_last_representable_id :: proc(t: ^testing.T) {
+	h: Host
+	defer host_close(&h)
+	testing.expect(t, standard_setup(&h, 0))
+	h.c.next_id = max(u64) - 1 // test-only fast forward of the issuer
+	r1 := add(&h, "a")
+	testing.expect_value(t, r1.status, ctl.Status.Ok)
+	testing.expect_value(t, r1.id, max(u64) - 1)
+	r2 := add(&h, "b")
+	testing.expect_value(t, r2.status, ctl.Status.Ok)
+	testing.expect_value(t, r2.id, max(u64)) // ID zero and max(u64) are both valid
+	r3 := add(&h, "c")
+	testing.expect_value(t, r3.status, ctl.Status.Exhausted_Ids)
+	testing.expect_value(t, ctl.pane_count(&h.c), 2)
+	// Closing a pane never recycles its ID.
+	ctl.close_pane(&h.c, max(u64))
+	testing.expect_value(t, add(&h, "d").status, ctl.Status.Exhausted_Ids)
+}
+
+@(test)
 test_capacity_limits_and_next_id :: proc(t: ^testing.T) {
 	h: Host
 	defer host_close(&h)
@@ -628,7 +648,7 @@ test_glide_runs_to_one_settlement :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_deactivate_in_every_phase_clears_ownership :: proc(t: ^testing.T) {
+test_deactivate_releases_capture_but_preserves_owned_up :: proc(t: ^testing.T) {
 	h: Host
 	defer host_close(&h)
 	testing.expect(t, standard_setup(&h, 4))
@@ -639,6 +659,7 @@ test_deactivate_in_every_phase_clears_ownership :: proc(t: ^testing.T) {
 	testing.expect_value(t, d.capture, ctl.Capture.Release)
 	testing.expect(t, !h.captured)
 	h.now += 2
+	testing.expect(t, up(&h, .Right, pos).consumed)
 	testing.expect(t, !up(&h, .Right, pos).consumed)
 	testing.expect_value(t, up(&h, .Right, pos).status, ctl.Status.Ok) // not a clock rejection
 	// Panning.
@@ -648,6 +669,7 @@ test_deactivate_in_every_phase_clears_ownership :: proc(t: ^testing.T) {
 	move(&h, gest.Pos{pos.x + 60, pos.y})
 	ctl.deactivate(&h.c, h.now + 1)
 	h.now += 1
+	testing.expect(t, up(&h, .Right, pos).consumed)
 	testing.expect(t, !up(&h, .Right, pos).consumed)
 	testing.expect(t, settle(&h))
 }

@@ -606,10 +606,10 @@ push_events :: proc "contextless" (res: ^Result, r: ^strip.Result) {
 @(private)
 bump_epoch :: proc "contextless" (c: ^Controller) {
 	if c.epoch == max(u64) {
-		// Never reuse an epoch under an outstanding placement.
+		// Saturate. This instance can no longer emit replay pairs, so
+		// old generations cannot become valid after wraparound.
 		c.has_press = false
 		c.has_stored = false
-		c.epoch = 0
 		return
 	}
 	c.epoch += 1

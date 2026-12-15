@@ -15,7 +15,12 @@
     * overview clamp, initial position and saturated exit bounds,
     * equivalence of "within r of the contiguous active range" with distance
       from some active index,
-    * first-minimum snap selection and the order-preserving doubled centers.
+    * first-minimum snap selection, including a minimum that first occurs
+      later in the scan (`scan_first_later`), and the order-preserving
+      doubled centers,
+    * the multi-pane unclamped group: `grow` models the solver's loop over the
+      descending weights and `group_floor` / `group_share` prove that every
+      member of the final group keeps `80 ≤ R_k * w_j / S_k`.
 
   Not covered: IEEE arithmetic, `exp`, the radix passes, allocation, ABI, and
   the correspondence between these definitions and the Odin source; the native
@@ -268,6 +273,169 @@ theorem scan_first : ∀ (ds : List Int) (i bi : Nat) (bd : Int), (∀ x ∈ ds,
     have h : ¬ d < bd := by omega
     simp [scan, h]
     exact ih (i + 1) bi bd (fun x hx => hall x (by simp [hx]))
+
+/-- The scan result is at least any lower bound of the start and of every
+scanned distance. -/
+theorem scan_ge : ∀ (ds : List Int) (i bi : Nat) (bd m : Int), m ≤ bd → (∀ x ∈ ds, m ≤ x) →
+    m ≤ (scan ds i bi bd).2 := by
+  intro ds
+  induction ds with
+  | nil =>
+    intro i bi bd m hm _
+    simpa [scan] using hm
+  | cons d rest ih =>
+    intro i bi bd m hm hall
+    have hd : m ≤ d := hall d (by simp)
+    have hrest : ∀ x ∈ rest, m ≤ x := fun x hx => hall x (by simp [hx])
+    by_cases h : d < bd
+    · simp [scan, h]
+      exact ih (i + 1) i d m hd hrest
+    · simp [scan, h]
+      exact ih (i + 1) bi bd m hm hrest
+
+/-- First minimum wins when the minimum occurs later: if every distance before
+the first occurrence of the minimum `m` is strictly above it, every later one
+is at least `m`, and the starting candidate is strictly above `m`, the scan
+returns exactly the index of that first occurrence and the value `m`. -/
+theorem scan_first_later : ∀ (pre post : List Int) (m : Int) (i bi : Nat) (bd : Int),
+    m < bd → (∀ x ∈ pre, m < x) → (∀ x ∈ post, m ≤ x) →
+    scan (pre ++ m :: post) i bi bd = (i + pre.length, m) := by
+  intro pre
+  induction pre with
+  | nil =>
+    intro post m i bi bd hbd _ hpost
+    have h1 : (scan post (i + 1) i m).1 = i := scan_first post (i + 1) i m hpost
+    have h2 : (scan post (i + 1) i m).2 = m := by
+      have a := scan_le_init post (i + 1) i m
+      have b := scan_ge post (i + 1) i m m (Int.le_refl m) hpost
+      omega
+    simp [scan, hbd, Prod.ext_iff, h1, h2] <;> omega
+  | cons d rest ih =>
+    intro post m i bi bd hbd hpre hpost
+    have hd : m < d := hpre d (by simp)
+    have hrest : ∀ x ∈ rest, m < x := fun x hx => hpre x (by simp [hx])
+    by_cases h : d < bd
+    · have hih := ih post m (i + 1) i d hd hrest hpost
+      simp [scan, h, hih] <;> omega
+    · have hih := ih post m (i + 1) bi bd hbd hrest hpost
+      simp [scan, h, hih] <;> omega
+
+/-! ## Unclamped group floor
+
+The height solver orders the positive normalized weights descending and grows
+a leading group while the next weight keeps its share at or above the floor.
+With residual `r` (the height left after reserving the floor for the panes
+outside the group) and weight sum `s`, member `w` has share `r * w / s`; the
+share is at least 80 exactly when `80 * s ≤ r * w`. Admitting a pane raises the
+residual by 80 and the sum by its weight. -/
+
+/-- Every member of the group `g` keeps the floor at residual `r`, sum `s`. -/
+def Floor (r s : Int) (g : List Int) : Prop := ∀ w ∈ g, 80 * s ≤ r * w
+
+/-- Admitting a weight that is no larger than every member and keeps its own
+floor keeps the floor of every earlier member at the grown residual and sum. -/
+theorem floor_grow (r s wm : Int) (g : List Int) (hdesc : ∀ w ∈ g, wm ≤ w)
+    (hfl : Floor r s g) (hm : 80 * s ≤ r * wm) : Floor (r + 80) (s + wm) (wm :: g) := by
+  unfold Floor at hfl ⊢
+  intro w hw
+  have hw' : w = wm ∨ w ∈ g := by simpa using hw
+  rcases hw' with h | h
+  · rw [h]
+    exact (include_iff r s wm).mpr hm
+  · have h1 := hfl w h
+    have h2 := hdesc w h
+    simp only [Int.mul_add, Int.add_mul]
+    omega
+
+/-- The loop of the native solver: `rest` are the remaining descending weights,
+`r` the residual, `s` the sum and `g` the members. A weight joins exactly when
+it is positive and keeps its floor; the first failure ends the group. -/
+def grow : List Int → Int → Int → List Int → (List Int × Int × Int)
+  | [], r, s, g => (g, r, s)
+  | w :: rest, r, s, g =>
+    if 0 < w ∧ 80 * s ≤ r * w then grow rest (r + 80) (s + w) (w :: g) else (g, r, s)
+
+theorem grow_floor : ∀ (rest : List Int) (r s : Int) (g : List Int),
+    Floor r s g → (∀ x ∈ g, ∀ y ∈ rest, y ≤ x) → rest.Pairwise (fun a b => b ≤ a) →
+    Floor (grow rest r s g).2.1 (grow rest r s g).2.2 (grow rest r s g).1 := by
+  intro rest
+  induction rest with
+  | nil =>
+    intro r s g hf _ _
+    simpa [grow] using hf
+  | cons w rest ih =>
+    intro r s g hf hd hp
+    have hp' := List.pairwise_cons.mp hp
+    by_cases h : 0 < w ∧ 80 * s ≤ r * w
+    · have hw : ∀ x ∈ g, w ≤ x := fun x hx => hd x hx w (by simp)
+      have hf' := floor_grow r s w g hw hf h.2
+      have hd' : ∀ x ∈ w :: g, ∀ y ∈ rest, y ≤ x := by
+        intro x hx y hy
+        rcases List.mem_cons.mp hx with hx | hx
+        · rw [hx]
+          exact hp'.1 y hy
+        · exact hd x hx y (by simp [hy])
+      have hih := ih (r + 80) (s + w) (w :: g) hf' hd' hp'.2
+      simp only [grow, ite_eq_left h]
+      exact hih
+    · simp only [grow, ite_eq_right h]
+      exact hf
+
+/-- The grown sum stays positive. -/
+theorem grow_sum_pos : ∀ (rest : List Int) (r s : Int) (g : List Int),
+    0 < s → 0 < (grow rest r s g).2.2 := by
+  intro rest
+  induction rest with
+  | nil =>
+    intro r s g hs
+    simpa [grow] using hs
+  | cons w rest ih =>
+    intro r s g hs
+    by_cases h : 0 < w ∧ 80 * s ≤ r * w
+    · have hw := h.1
+      have hih := ih (r + 80) (s + w) (w :: g) (by omega)
+      simp only [grow, ite_eq_left h]
+      exact hih
+    · simp only [grow, ite_eq_right h]
+      exact hs
+
+/-- The seed group `[w0]` at the residual of the all-floor reservation keeps
+the floor whenever that residual is at least 80. -/
+theorem floor_init (r w : Int) (hr : 80 ≤ r) (hw : 0 ≤ w) : Floor r w [w] := by
+  unfold Floor
+  intro x hx
+  have h : x = w := by simpa using hx
+  rw [h]
+  exact Int.mul_le_mul_of_nonneg_right hr hw
+
+/-- Scaled share to the divided share: `80 * s ≤ r * w` with `0 < s` gives
+`80 ≤ r * w / s`. -/
+theorem floor_share (r s w : Int) (hs : 0 < s) (h : 80 * s ≤ r * w) : 80 ≤ r * w / s := by
+  first
+    | exact Int.le_ediv_of_mul_le hs h
+    | exact (Int.le_ediv_iff_mul_le hs).mpr h
+
+/-- The solver's group: starting from the largest weight `w0 > 0` with residual
+`r1 ≥ 80` (guaranteed by `80 n ≤ a`, see `residual_floor`) over the remaining
+descending weights, every member of the final group keeps the floor. -/
+theorem group_floor (w0 : Int) (ws : List Int) (r1 : Int) (hr : 80 ≤ r1) (hw : 0 < w0)
+    (hp : (w0 :: ws).Pairwise (fun a b => b ≤ a)) :
+    Floor (grow ws r1 w0 [w0]).2.1 (grow ws r1 w0 [w0]).2.2 (grow ws r1 w0 [w0]).1 := by
+  have hp' := List.pairwise_cons.mp hp
+  refine grow_floor ws r1 w0 [w0] (floor_init r1 w0 hr (Int.le_of_lt hw)) ?_ hp'.2
+  intro x hx y hy
+  have h : x = w0 := by simpa using hx
+  rw [h]
+  exact hp'.1 y hy
+
+/-- The multi-pane statement: every member `w` of the unclamped group has
+`80 ≤ R_k * w / S_k`. -/
+theorem group_share (w0 : Int) (ws : List Int) (r1 : Int) (hr : 80 ≤ r1) (hw : 0 < w0)
+    (hp : (w0 :: ws).Pairwise (fun a b => b ≤ a)) :
+    ∀ w ∈ (grow ws r1 w0 [w0]).1,
+      80 ≤ (grow ws r1 w0 [w0]).2.1 * w / (grow ws r1 w0 [w0]).2.2 := by
+  intro w hmem
+  exact floor_share _ _ _ (grow_sum_pos ws r1 w0 [w0] hw) (group_floor w0 ws r1 hr hw hp w hmem)
 
 /-- Doubled centers preserve the order of distances (the native code compares
 2 * center differences so odd widths and half pixels stay exact). -/

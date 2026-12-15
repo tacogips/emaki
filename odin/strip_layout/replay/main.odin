@@ -96,7 +96,198 @@ State :: struct {
 	status: int,
 }
 
-OPS := []string{"stack", "drag", "join", "transition", "camera", "exit", "tiers", "snap", "wheel", "fail"}
+OPS := []string{"stack", "drag", "join", "transition", "camera", "exit", "tiers", "snap", "wheel", "fail", "tset", "tkeys", "interrupt", "tierchg"}
+
+// rect_at is the one rectangle shape the keyed ops use: only x varies.
+rect_at :: proc(x: u64) -> layout.Rect {
+	return layout.Rect{x = layout.pos_from_u64(x), w = layout.pos_from_u64(100), y = 24, h = 44}
+}
+
+key_work_tmp :: proc(n: int) -> layout.Key_Work {
+	t := context.temp_allocator
+	return layout.Key_Work {
+		keys_a = make([]u64, n, t),
+		idx_a = make([]int, n, t),
+		keys_b = make([]u64, n, t),
+		idx_b = make([]int, n, t),
+		tmp = make([]int, n, t),
+	}
+}
+
+row_of :: proc(rows: []layout.Pane_Row, id: u64) -> (layout.Pane_Row, bool) {
+	for r in rows {
+		if r.id == id {
+			return r, true
+		}
+	}
+	return {}, false
+}
+
+// build_pair_strip makes one column holding panes 1 and 2.
+build_pair_strip :: proc(s: ^strip.Strip) -> bool {
+	if !build_strip(s, []i64{600, 600}, 600) {
+		return false
+	}
+	return strip.apply(s, strip.cmd_consume_right_into_focused(), 600).status == .Ok
+}
+
+frame_pair :: proc(l: ^layout.Layout, s: ^strip.Strip, height: f64, w1, w2: i64, changed: bool, elapsed: f64) -> layout.Frame_Result {
+	weights := [2]layout.Id_Weight{{1, f64(w1)}, {2, f64(w2)}}
+	return layout.frame(
+		l,
+		s,
+		layout.Frame_Input{viewport = 600, height = height, overscan = 1, weights = weights[:], layout_changed = changed, elapsed_ms = elapsed},
+	)
+}
+
+// run_interrupt drives five real frames of a two-pane stack: an initial one,
+// a weight change that starts a transition set, a second change that
+// interrupts it after `y` ms (the new transition must start where the old one
+// had got to), then the interrupted set at 90 ms and at 180 ms. Heights are
+// reported in 1/64 px so the eased values stay exact integers.
+run_interrupt :: proc(st: ^State, in_: In_Exp) -> bool {
+	if len(in_.a) != 6 || in_.x <= 0 || in_.x > 100000 || (in_.y != 0 && in_.y != 90 && in_.y != 180) {
+		return false
+	}
+	for v in in_.a {
+		if v <= 0 || v > 100000 {
+			return false
+		}
+	}
+	s: strip.Strip
+	defer strip.release(&s)
+	if !build_pair_strip(&s) {
+		return false
+	}
+	l: layout.Layout
+	defer layout.layout_destroy(&l)
+	if layout.layout_init(&l, layout.Capacity{columns = 1, panes = 2, stack = 2, weights = 2}, context.allocator) != .Ok {
+		return false
+	}
+	h := f64(in_.x)
+	a := in_.a
+	r1 := frame_pair(&l, &s, h, a[0], a[1], false, 0)
+	if r1.status != .Ok {
+		st.status = int(r1.status)
+		return true
+	}
+	p1, ok1 := row_of(r1.panes, 1)
+	if !ok1 {
+		return false
+	}
+	t0 := p1.target.h
+	r2 := frame_pair(&l, &s, h, a[2], a[3], true, 0)
+	if r2.status != .Ok {
+		st.status = int(r2.status)
+		return true
+	}
+	p2, ok2 := row_of(r2.panes, 1)
+	if !ok2 {
+		return false
+	}
+	t1 := p2.target.h
+	r3 := frame_pair(&l, &s, h, a[4], a[5], true, f64(in_.y))
+	if r3.status != .Ok {
+		st.status = int(r3.status)
+		return true
+	}
+	p3, ok3 := row_of(r3.panes, 1)
+	if !ok3 {
+		return false
+	}
+	t2 := p3.target.h
+	from3 := t2 // a pane without a transition starts at its target
+	for tr in r3.transitions {
+		if tr.id == 1 {
+			from3 = tr.from.h
+		}
+	}
+	disp3 := p3.display.h
+	ntr3 := len(r3.transitions)
+	rst3 := r3.restarted
+	clock := r3.elapsed_ms
+	r4 := frame_pair(&l, &s, h, a[4], a[5], false, clock + 90)
+	if r4.status != .Ok {
+		st.status = int(r4.status)
+		return true
+	}
+	p4, ok4 := row_of(r4.panes, 1)
+	if !ok4 {
+		return false
+	}
+	disp4 := p4.display.h
+	r5 := frame_pair(&l, &s, h, a[4], a[5], false, r4.elapsed_ms + 90)
+	if r5.status != .Ok {
+		st.status = int(r5.status)
+		return true
+	}
+	p5, ok5 := row_of(r5.panes, 1)
+	if !ok5 {
+		return false
+	}
+	push(st, f2i(t0 * 64))
+	push(st, f2i(t1 * 64))
+	push(st, f2i(t2 * 64))
+	push(st, f2i(from3 * 64))
+	push(st, f2i(disp3 * 64))
+	push(st, i64(ntr3))
+	push(st, 1 if rst3 else 0)
+	push(st, f2i(disp4 * 64))
+	push(st, f2i(p5.display.h * 64))
+	push(st, i64(len(r5.transitions)))
+	return true
+}
+
+// run_tierchg draws two frames of a single-pane-column strip at two camera
+// positions and reports the second frame's totals, visible count and the
+// tier changes between the frames. Column i holds pane i + 1.
+run_tierchg :: proc(st: ^State, in_: In_Exp) -> bool {
+	n := len(in_.a)
+	if n == 0 || in_.x <= 0 || in_.x > 1_000_000 || in_.y < 0 || in_.y > 1_000_000 || in_.w < 0 || in_.w > 1_000_000 || in_.z < 0 {
+		return false
+	}
+	for v in in_.a {
+		if v <= 0 || v > 1_000_000 {
+			return false
+		}
+	}
+	vp := u64(in_.x)
+	s: strip.Strip
+	defer strip.release(&s)
+	if !build_strip(&s, in_.a, vp) {
+		return false
+	}
+	l: layout.Layout
+	defer layout.layout_destroy(&l)
+	if layout.layout_init(&l, layout.Capacity{columns = n, panes = n, stack = 1}, context.allocator) != .Ok {
+		return false
+	}
+	cam: layout.Camera
+	_ = layout.camera_set_position(&cam, layout.pos_from_u64(u64(in_.y)))
+	r1 := layout.frame(&l, &s, layout.Frame_Input{viewport = vp, height = 524, camera = cam, overscan = u64(in_.z)})
+	if r1.status != .Ok {
+		st.status = int(r1.status)
+		return true
+	}
+	n1 := len(r1.changes)
+	_ = layout.camera_set_position(&cam, layout.pos_from_u64(u64(in_.w)))
+	r2 := layout.frame(&l, &s, layout.Frame_Input{viewport = vp, height = 524, camera = cam, overscan = u64(in_.z)})
+	if r2.status != .Ok {
+		st.status = int(r2.status)
+		return true
+	}
+	push(st, i64(r2.total_width))
+	push(st, i64(r2.start))
+	push(st, i64(r2.end))
+	push(st, i64(len(r2.visible)))
+	push(st, i64(n1))
+	push(st, i64(len(r2.changes)))
+	for c in r2.changes {
+		push(st, i64(c.id))
+		push(st, i64(c.tier))
+	}
+	return true
+}
 
 apply_init :: proc(st: ^State, a: Action) -> bool {
 	if a.op != "init" || st.ready {
@@ -361,6 +552,69 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 			push(st, 1 if r.has else 0)
 			push(st, f2i(r.delta))
 		}
+	case "tset":
+		if len(in_.a) % 2 != 0 || len(in_.b) % 2 != 0 {
+			return false
+		}
+		np, nn := len(in_.a) / 2, len(in_.b) / 2
+		prev := make([]layout.Id_Rect, np, context.temp_allocator)
+		next := make([]layout.Id_Rect, nn, context.temp_allocator)
+		for i in 0 ..< np {
+			if in_.a[2 * i] < 0 || in_.a[2 * i + 1] < 0 {
+				return false
+			}
+			prev[i] = layout.Id_Rect{u64(in_.a[2 * i]), rect_at(u64(in_.a[2 * i + 1]))}
+		}
+		for i in 0 ..< nn {
+			if in_.b[2 * i] < 0 || in_.b[2 * i + 1] < 0 {
+				return false
+			}
+			next[i] = layout.Id_Rect{u64(in_.b[2 * i]), rect_at(u64(in_.b[2 * i + 1]))}
+		}
+		trs := make([]layout.Transition, np, context.temp_allocator)
+		cnt, ts := layout.transition_set(prev, next, trs, key_work_tmp(max(np, nn)))
+		st.status = int(ts)
+		if ts == .Ok {
+			push(st, i64(cnt))
+			for tr in trs[:cnt] {
+				push(st, i64(tr.id))
+				push(st, i64(tr.from.x.whole))
+				push(st, i64(tr.to.x.whole))
+			}
+		}
+	case "tkeys":
+		if len(in_.a) % 2 != 0 || len(in_.b) % 2 != 0 {
+			return false
+		}
+		np, nn := len(in_.a) / 2, len(in_.b) / 2
+		prev := make([]layout.Id_Tier, np, context.temp_allocator)
+		next := make([]layout.Id_Tier, nn, context.temp_allocator)
+		for i in 0 ..< np {
+			if in_.a[2 * i] < 0 || in_.a[2 * i + 1] < 0 || in_.a[2 * i + 1] > 2 {
+				return false
+			}
+			prev[i] = layout.Id_Tier{u64(in_.a[2 * i]), layout.Tier(in_.a[2 * i + 1])}
+		}
+		for i in 0 ..< nn {
+			if in_.b[2 * i] < 0 || in_.b[2 * i + 1] < 0 || in_.b[2 * i + 1] > 2 {
+				return false
+			}
+			next[i] = layout.Id_Tier{u64(in_.b[2 * i]), layout.Tier(in_.b[2 * i + 1])}
+		}
+		chg := make([]layout.Id_Tier, nn, context.temp_allocator)
+		cnt, cs := layout.tier_changes(prev, next, chg, key_work_tmp(max(np, nn)))
+		st.status = int(cs)
+		if cs == .Ok {
+			push(st, i64(cnt))
+			for c in chg[:cnt] {
+				push(st, i64(c.id))
+				push(st, i64(c.tier))
+			}
+		}
+	case "interrupt":
+		return run_interrupt(st, in_)
+	case "tierchg":
+		return run_tierchg(st, in_)
 	case "fail":
 		s: strip.Strip
 		defer strip.release(&s)

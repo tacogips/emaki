@@ -69,7 +69,7 @@ stack_heights :: proc(weights: []f64, h: f64, out: []f64, work: Stack_Work) -> S
 	if len(out) < n || !work_fits(work, n) {
 		return .Insufficient_Capacity
 	}
-	if !writable_disjoint(weights, out[:n], work, n, false) {
+	if !writable_disjoint(weights, out[:n], work, n) {
 		return .Invalid_Input
 	}
 	return stack_heights_checked(weights, h, out, work)
@@ -91,10 +91,10 @@ slices_overlap :: proc "contextless" (a: []$A, b: []$B) -> bool {
 }
 
 // writable_disjoint checks that the first n elements of every writable slice
-// (`out`, the scratch, and with `skip_height` false also work.height) are
-// pairwise disjoint and disjoint from the read-only `weights`.
+// (`out` and all scratch, work.height included) are pairwise disjoint and
+// disjoint from the read-only `weights`.
 @(private)
-writable_disjoint :: proc "contextless" (weights, out: []f64, w: Stack_Work, n: int, skip_height: bool) -> bool {
+writable_disjoint :: proc "contextless" (weights, out: []f64, w: Stack_Work, n: int) -> bool {
 	keys, idx, tmp, norm := w.keys[:n], w.idx[:n], w.tmp[:n], w.norm[:n]
 	height := w.height[:n]
 	if slices_overlap(weights, out) ||
@@ -114,15 +114,13 @@ writable_disjoint :: proc "contextless" (weights, out: []f64, w: Stack_Work, n: 
 	   slices_overlap(tmp, norm) {
 		return false
 	}
-	if !skip_height {
-		if slices_overlap(weights, height) ||
-		   slices_overlap(out, height) ||
-		   slices_overlap(keys, height) ||
-		   slices_overlap(idx, height) ||
-		   slices_overlap(tmp, height) ||
-		   slices_overlap(norm, height) {
-			return false
-		}
+	if slices_overlap(weights, height) ||
+	   slices_overlap(out, height) ||
+	   slices_overlap(keys, height) ||
+	   slices_overlap(idx, height) ||
+	   slices_overlap(tmp, height) ||
+	   slices_overlap(norm, height) {
+		return false
 	}
 	return true
 }
@@ -195,7 +193,10 @@ stack_heights_checked :: proc(weights: []f64, h: f64, out: []f64, work: Stack_Wo
 // drag_divider moves divider k (between panes k and k+1) by dy using the
 // current resolved heights. `out` (length >= n) receives the new weights; all
 // but the pair are copied unchanged. Unchanged weights are returned when
-// n < 2, k >= n - 1 or the pair height is below 160.
+// n < 2, k >= n - 1 or the pair height is below 160. `out` must not overlap
+// `weights` on any path (the unchanged ones included), and the first n
+// elements of every scratch slice must not overlap each other, `weights` or
+// `out`; overlap is Invalid_Input and nothing is written.
 drag_divider :: proc(weights: []f64, k: int, dy, h: f64, out: []f64, work: Stack_Work) -> Status {
 	n := len(weights)
 	if len(out) < n {
@@ -209,11 +210,14 @@ drag_divider :: proc(weights: []f64, k: int, dy, h: f64, out: []f64, work: Stack
 			return .Invalid_Input
 		}
 	}
+	if slices_overlap(weights, out[:n]) {
+		return .Invalid_Input
+	}
 	if n >= 2 && k < n - 1 {
 		if !work_fits(work, n) {
 			return .Insufficient_Capacity
 		}
-		if !writable_disjoint(weights, out[:n], work, n, false) {
+		if !writable_disjoint(weights, out[:n], work, n) {
 			return .Invalid_Input
 		}
 		if st := stack_heights_checked(weights, h, work.height, work); st != .Ok {
@@ -267,47 +271,202 @@ join_weight :: proc(weights: []f64) -> (w: f64, status: Status) {
 	return m, .Ok
 }
 
+// Key_Work is caller-owned scratch for keyed procedures whose inputs arrive
+// in arbitrary ID order. Side a serves the first keyed input and side b the
+// second; `tmp` is shared by the two sorts. A side that is already strictly
+// ascending needs no scratch at all, so sorted input costs one linear merge
+// and a zero Key_Work is valid for it. Unsorted input is radix-ordered (eight
+// fixed passes) in the scratch: still linear, still allocation-free.
+Key_Work :: struct {
+	keys_a: []u64,
+	idx_a:  []int,
+	keys_b: []u64,
+	idx_b:  []int,
+	tmp:    []int,
+}
+
+// Region is a byte range, used to prove writable slices pairwise disjoint.
+@(private)
+Region :: struct {
+	p: rawptr,
+	n: int,
+}
+
+@(private)
+region :: #force_inline proc "contextless" (s: []$T) -> Region {
+	return Region{raw_data(s), len(s) * size_of(T)}
+}
+
+// regions_disjoint is true when no two regions share a byte. Regions 0 and 1
+// are the two read-only inputs and may alias each other.
+@(private)
+regions_disjoint :: proc "contextless" (rs: []Region) -> bool {
+	for i in 0 ..< len(rs) {
+		for j in i + 1 ..< len(rs) {
+			if i == 0 && j == 1 {
+				continue
+			}
+			if byte_overlap(rs[i].p, rs[i].n, rs[j].p, rs[j].n) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// key_state classifies one keyed input: an adjacent equal ID is a duplicate
+// (always invalid), a strictly ascending list needs no scratch.
+@(private)
+Key_State :: enum u8 {
+	Ascending,
+	Unsorted,
+	Duplicate,
+}
+
+@(private)
+key_state :: proc "contextless" (items: []$T) -> Key_State {
+	st := Key_State.Ascending
+	for i in 1 ..< len(items) {
+		if items[i - 1].id == items[i].id {
+			return .Duplicate
+		}
+		if items[i - 1].id > items[i].id {
+			st = .Unsorted
+		}
+	}
+	return st
+}
+
+// sort_keys orders `items` by ID through scratch (`idx` receives the order)
+// and reports false when two IDs are equal.
+@(private)
+sort_keys :: proc "contextless" (items: []$T, keys: []u64, idx, tmp: []int) -> bool {
+	n := len(items)
+	for i in 0 ..< n {
+		keys[i] = items[i].id
+	}
+	radix_order(keys, idx, tmp, n)
+	for k in 1 ..< n {
+		if keys[idx[k - 1]] == keys[idx[k]] {
+			return false
+		}
+	}
+	return true
+}
+
+@(private)
+at :: #force_inline proc "contextless" (idx: []int, sorted: bool, k: int) -> int {
+	return k if sorted else idx[k]
+}
+
+// prepare_keys validates both keyed inputs, checks the scratch they need and
+// orders the unsorted sides. On Ok, `a_sorted` / `b_sorted` say whether the
+// side is iterated directly (true) or through work.idx_a / work.idx_b.
+// `out_region` is the writable result that must stay disjoint from everything.
+@(private)
+prepare_keys :: proc "contextless" (a, b: []$T, out_region: Region, work: Key_Work) -> (a_sorted, b_sorted: bool, status: Status) {
+	sa, sb := key_state(a), key_state(b)
+	if sa == .Duplicate || sb == .Duplicate {
+		return false, false, .Invalid_Input
+	}
+	a_sorted = sa == .Ascending
+	b_sorted = sb == .Ascending
+	na := 0 if a_sorted else len(a)
+	nb := 0 if b_sorted else len(b)
+	if na > len(work.keys_a) || na > len(work.idx_a) || nb > len(work.keys_b) || nb > len(work.idx_b) || max(na, nb) > len(work.tmp) {
+		return false, false, .Insufficient_Capacity
+	}
+	if na > 0 || nb > 0 {
+		rs := [?]Region {
+			region(a),
+			region(b),
+			out_region,
+			region(work.keys_a[:na]),
+			region(work.idx_a[:na]),
+			region(work.keys_b[:nb]),
+			region(work.idx_b[:nb]),
+			region(work.tmp[:max(na, nb)]),
+		}
+		if !regions_disjoint(rs[:]) {
+			return false, false, .Invalid_Input
+		}
+	}
+	if na > 0 && !sort_keys(a, work.keys_a, work.idx_a, work.tmp) {
+		return false, false, .Invalid_Input
+	}
+	if nb > 0 && !sort_keys(b, work.keys_b, work.idx_b, work.tmp) {
+		return false, false, .Invalid_Input
+	}
+	return a_sorted, b_sorted, .Ok
+}
+
 // transition_set returns the ascending-ID intersection of `prev` and `next`
-// whose rectangles differ, each carrying its own from and to. Both inputs
-// must be strictly ascending by ID (duplicates and disorder are Invalid_Input;
-// `frame` accepts any pane order and sorts internally). Returns the count
-// written to `out`.
-transition_set :: proc(prev, next: []Id_Rect, out: []Transition) -> (count: int, status: Status) {
-	for i in 0 ..< len(prev) {
-		if i > 0 && prev[i - 1].id >= prev[i].id {
-			return 0, .Invalid_Input
-		}
-		if !rect_valid(prev[i].rect) {
+// whose rectangles differ, each carrying its own from and to. Inputs may be in
+// any order; a strictly ascending input needs no scratch, otherwise `work`
+// must cover it (Insufficient_Capacity if not). Duplicate IDs in either input
+// and nonfinite rectangles are Invalid_Input. `out` must not overlap `prev`,
+// `next` or the scratch in use, and that scratch must not overlap itself
+// (Invalid_Input). Every check and the output count happen before the first
+// write to `out`, so a failure leaves `out` untouched. Returns the count
+// written to `out`. Linear in len(prev) + len(next).
+transition_set :: proc(prev, next: []Id_Rect, out: []Transition, work := Key_Work{}) -> (count: int, status: Status) {
+	if slices_overlap(prev, out) || slices_overlap(next, out) {
+		return 0, .Invalid_Input
+	}
+	for r in prev {
+		if !rect_valid(r.rect) {
 			return 0, .Invalid_Input
 		}
 	}
-	for i in 0 ..< len(next) {
-		if i > 0 && next[i - 1].id >= next[i].id {
-			return 0, .Invalid_Input
-		}
-		if !rect_valid(next[i].rect) {
+	for r in next {
+		if !rect_valid(r.rect) {
 			return 0, .Invalid_Input
 		}
 	}
+	ps, ns, st := prepare_keys(prev, next, region(out), work)
+	if st != .Ok {
+		return 0, st
+	}
+	count = merge_transitions(prev, next, work.idx_a, work.idx_b, ps, ns, out, false)
+	if count > len(out) {
+		return 0, .Insufficient_Capacity
+	}
+	merge_transitions(prev, next, work.idx_a, work.idx_b, ps, ns, out, true)
+	return count, .Ok
+}
+
+@(private)
+merge_transitions :: proc "contextless" (
+	prev, next: []Id_Rect,
+	pidx, nidx: []int,
+	psorted, nsorted: bool,
+	out: []Transition,
+	fill: bool,
+) -> (
+	count: int,
+) {
 	i, j := 0, 0
 	for i < len(prev) && j < len(next) {
-		a := prev[i]
-		b := next[j]
+		a := prev[at(pidx, psorted, i)]
+		b := next[at(nidx, nsorted, j)]
 		if a.id < b.id {
 			i += 1
 		} else if a.id > b.id {
 			j += 1
 		} else {
 			if !rect_equal(a.rect, b.rect) {
-				if count >= len(out) {
-					return 0, .Insufficient_Capacity
+				if fill {
+					out[count] = Transition {
+						id   = a.id,
+						from = a.rect,
+						to   = b.rect,
+					}
 				}
-				out[count] = Transition{id = a.id, from = a.rect, to = b.rect}
 				count += 1
 			}
 			i += 1
 			j += 1
 		}
 	}
-	return count, .Ok
+	return count
 }

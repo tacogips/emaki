@@ -272,6 +272,7 @@ Timer_Token :: struct {
 // Replay_Pair is a deferred synthetic click. The host delivers `down` then
 // `up` with `synthetic` set, only when replay_valid still holds.
 Replay_Pair :: struct {
+	instance:   u64,
 	target:     Pane_Id,
 	generation: u64,
 	down:       Pointer,

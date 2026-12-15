@@ -34,34 +34,67 @@ column_tiers :: proc(s: ^strip.Strip, viewport, start, end, radius: u64, out: []
 }
 
 // tier_changes returns (ID, new tier) for IDs that are new or whose tier
-// differs, ascending by ID. Removed IDs emit nothing. Both inputs must be
-// strictly ascending by ID.
-tier_changes :: proc(prev, next: []Id_Tier, out: []Id_Tier) -> (count: int, status: Status) {
-	for i in 1 ..< len(prev) {
-		if prev[i - 1].id >= prev[i].id {
+// differs, ascending by ID. Removed IDs emit nothing. Inputs may be in any
+// order: a strictly ascending input needs no scratch, otherwise `work` must
+// cover it (Insufficient_Capacity if not; see Key_Work). Duplicate IDs and
+// invalid tier tags are Invalid_Input. `out` must not overlap `prev`, `next`
+// or the scratch in use, and that scratch must not overlap itself
+// (Invalid_Input). Every check and the count precede the first write to
+// `out`, so a failure leaves it untouched. Linear in len(prev) + len(next).
+tier_changes :: proc(prev, next: []Id_Tier, out: []Id_Tier, work := Key_Work{}) -> (count: int, status: Status) {
+	if slices_overlap(prev, out) || slices_overlap(next, out) {
+		return 0, .Invalid_Input
+	}
+	for p in prev {
+		if p.tier > .Offscreen {
 			return 0, .Invalid_Input
 		}
 	}
-	for i in 1 ..< len(next) {
-		if next[i - 1].id >= next[i].id {
-			return 0, .Invalid_Input
-		}
-	}
-	i := 0
 	for n in next {
-		for i < len(prev) && prev[i].id < n.id {
+		if n.tier > .Offscreen {
+			return 0, .Invalid_Input
+		}
+	}
+	ps, ns, st := prepare_keys(prev, next, region(out), work)
+	if st != .Ok {
+		return 0, st
+	}
+	count = merge_tier_changes(prev, next, work.idx_a, work.idx_b, ps, ns, out, false)
+	if count > len(out) {
+		return 0, .Insufficient_Capacity
+	}
+	merge_tier_changes(prev, next, work.idx_a, work.idx_b, ps, ns, out, true)
+	return count, .Ok
+}
+
+@(private)
+merge_tier_changes :: proc "contextless" (
+	prev, next: []Id_Tier,
+	pidx, nidx: []int,
+	psorted, nsorted: bool,
+	out: []Id_Tier,
+	fill: bool,
+) -> (
+	count: int,
+) {
+	i := 0
+	for k in 0 ..< len(next) {
+		n := next[at(nidx, nsorted, k)]
+		for i < len(prev) && prev[at(pidx, psorted, i)].id < n.id {
 			i += 1
 		}
-		if i < len(prev) && prev[i].id == n.id && prev[i].tier == n.tier {
-			continue
+		if i < len(prev) {
+			p := prev[at(pidx, psorted, i)]
+			if p.id == n.id && p.tier == n.tier {
+				continue
+			}
 		}
-		if count >= len(out) {
-			return 0, .Insufficient_Capacity
+		if fill {
+			out[count] = n
 		}
-		out[count] = n
 		count += 1
 	}
-	return count, .Ok
+	return count
 }
 
 // Snap_Key is |2 * (left + width / 2) - (2 * position + viewport)| exactly,

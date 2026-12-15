@@ -213,6 +213,7 @@ wheel_impl :: proc(c: ^Controller, ev: Wheel_Event) -> (res: Result) {
 			return
 		}
 		layout.camera_set_position(&c.cam, np)
+		bump_epoch(c)
 		note_motion(c)
 		if ev.ended {
 			c.wheel_pending = false
@@ -230,6 +231,7 @@ wheel_impl :: proc(c: ^Controller, ev: Wheel_Event) -> (res: Result) {
 		return
 	}
 	c.ov = np
+	bump_epoch(c)
 	note_motion(c)
 	return
 }
@@ -417,6 +419,8 @@ pointer_down_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 				return
 			}
 			if gest.begin(&c.drag, trig, p.pos).kind == .Claim {
+				// Invalidate queued clicks before capturing this press.
+				bump_epoch(c)
 				gest.up_claim(&c.up, trig.button)
 				c.stored_down = p
 				c.has_stored = true
@@ -640,17 +644,23 @@ pointer_up_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 				rel := c.cfg.release if c.s.mode.kind == .Normal else gest.Pan_Release.Free
 				t := f32(f64(p.time_ms - c.pan_start_ms) / 1000.0)
 				o := gest.release(&c.drag, btn, p.pos, t, pan_axis(c), rel, outside, ok)
-				if o.kind == .Replay_Click && c.has_stored {
+				if o.kind == .Replay_Click && c.has_stored && c.epoch != max(u64) {
 					if target, has := c.press.target.?; has {
 						down := c.stored_down
 						down.synthetic = true
 						up := p
 						up.synthetic = true
 						res.has_replay = true
-						res.replay = Replay_Pair{target = target, generation = c.epoch, down = down, up = up}
+						res.replay = Replay_Pair{instance = c.instance, target = target, generation = c.epoch, down = down, up = up}
 					}
 				}
 				res.status = apply_outcome(c, &res, o)
+				if o.kind == .Start_Glide {
+					// The glide clock starts at release, not at the previous
+					// paint. The clock check above guarantees time_ms >= last_frame.
+					c.last_frame = p.time_ms
+					c.has_frame = true
+				}
 			}
 			clear_press(c)
 			return
@@ -703,6 +713,7 @@ deactivate_impl :: proc(c: ^Controller, now: u64) -> (res: Result) {
 		return
 	}
 	clock_set(c, now)
+	bump_epoch(c)
 	st := flush_wheel(c, &res)
 	if st == .Ok {
 		st = apply_outcome(c, &res, gest.deactivate(&c.drag))
@@ -714,7 +725,7 @@ deactivate_impl :: proc(c: ^Controller, now: u64) -> (res: Result) {
 	c.header_drag = {}
 	c.header_down = {}
 	c.suppress_click = false
-	c.up = {}
+	// Release capture now, but consume the claimed physical up exactly once.
 	clear_press(c)
 	res.capture = .Release
 	res.status = st

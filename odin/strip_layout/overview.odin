@@ -24,6 +24,7 @@ overview_scale :: proc "contextless" (zoom_pct: u32) -> f64 {
 // ((left - origin) * s, width * s) for an explicit integer origin (which may
 // lie outside the scroll range) plus the ordered indexes visible in
 // [origin, origin + extent). Returns the counts written and the extent.
+// `columns` and `visible` must not overlap (Invalid_Input, nothing written).
 overview_geometry :: proc(
 	s: ^strip.Strip,
 	viewport: u64,
@@ -42,6 +43,10 @@ overview_geometry :: proc(
 	}
 	if snap.columns > u64(len(columns)) || snap.columns > u64(len(visible)) {
 		return 0, 0, 0, .Insufficient_Capacity
+	}
+	// Both outputs are written in the same pass: they must not share bytes.
+	if slices_overlap(columns[:int(snap.columns)], visible[:int(snap.columns)]) {
+		return 0, 0, 0, .Invalid_Input
 	}
 	extent = strip.overview_extent(viewport, zoom_pct)
 	end := sat_add(origin, extent)

@@ -1,195 +1,208 @@
 # odin/strip_layout implementation notes
 
 Package `emaki_strip_layout`: headless display layout for the carousel strip, for
-Odin dev-2026-12 on macOS. Design contract: [design.md](design.md).
+Odin dev-2026-12 on macOS. Design contract: [design.md](design.md). Verification
+record: [tests.md](tests.md). Review history: [review.md](review.md) (round 1),
+[review-r2.md](review-r2.md) (round 2).
 
-**Verification status (round 2).** Round 1 was checked by the coordinator and
-the reviewer: `odin check -vet`, 35 consumer tests at `-o:none` and `-o:speed`,
-61 Lean theorems, the Quint named runs, 8 ITF replays and 100 Raven traces all
-passed (`.raven/co-layout-verify2.log`; the coordinator also fixed
-`replay_test.odin`, the floor model, the mutation test and the mise tasks, and
-those are preserved unchanged).
+## Verification status
 
-The coordinator verified Round 2 with `mise run test:strip-layout`.
-The remaining review items are tracked in [review-r2.md](review-r2.md).
+The implementer's shell could not run `odin`, `mise`, `raven` or `quint`
+(every such command was refused for approval), so **nothing in round 3 was
+compiled, proved or run by the implementer.** Read-only file access worked.
+Edits were written by hand against the compiler rules and checked by reading.
 
-## Round 2 changes
+Earlier rounds were verified by the coordinator and reviewer:
 
-Production:
+* Round 1: `.raven/co-layout-verify2.log`.
+* Round 2: `mise run test:strip-layout`, exit 0, `.raven/co-layout-r2b.log`
+  (45 consumer tests at `-o:none` and `-o:speed`, parity, 61 Lean theorems,
+  model, replay). The coordinator's later `H = 164` boundary and overflow tests
+  and the temp-allocator guard in the Rust parity harness are preserved.
+* A coordinator run was in flight while round 3 was written
+  (`.raven/co-layout-r3.log`). Its partial log shows, against the files on disk
+  at that moment, the Quint typecheck, 11 named `*Test` runs (the three new ones
+  `keyedTest`, `interruptTest`, `tierChangeTest` passing), the replay driver's
+  6 unit tests and `Replayed 11 traces ... leaks=0 bad_frees=0` through the real
+  package. The Lean step in that log ran before `Layout.lean` was extended
+  (it still reports 61 theorems), so **the new Lean theorems have not been
+  checked by anyone**. After the 100 Raven traces and the 1000 x 60 Quint run
+  (no violation) the log shows `Finished 55 tests ... All tests were
+  successful` for the first consumer pass (the 45 earlier tests plus the 10 new
+  ones; `-o:none` is the first mode in the task); the `-o:speed` pass had not
+  finished when last read. Treat round 3 as **unverified until the
+  coordinator's final `mise run test:strip-layout` log** exits 0 with the
+  extended `Layout.lean` (expect more than 61 theorems); the commands are in
+  [tests.md](tests.md).
 
-* `camera_set_position`, `camera_retarget`, `camera_step` reject a nil camera.
-  `camera_step` with `dt == 0` returns the input unchanged (no `OMEGA * b * 0`
-  NaN for huge velocity) and rejects a result with `|offset| > POSITION_LIMIT`
-  before mutating, so a valid camera stays valid.
-* `lerp_pos` returns `a` for `e <= 0` and `b` for `e >= 1` (so `t < 1` with
-  `ease(t) == 1.0` lands exactly on `to`). The original `a + e * diff` path is
-  kept bit for bit when it stays inside `[min(a, b), max(a, b)]`; otherwise it
-  steps from the nearer endpoint with an exact `i128` whole-part difference, so
-  opposite-sign endpoints beyond `POSITION_LIMIT` interpolate instead of
-  failing.
-* `wheel_axis` returns `Invalid_Input` for a `Mode_Kind` tag outside the enum.
-* `snap_key` normalizes `g == 1.0` (tiny positive fractions) into `g in [0, 1)`.
-* `overview_scroll` saturates (to 0 or the limit) when `delta * 100 / z`
-  overflows for a finite delta, matching `wheel_scroll_normal`; ordinary
-  values use the unchanged expression.
-* `layout_forget(l, id)` removes one ID from the live history and transitions
-  (ascending order kept, no allocation) so close-then-reuse between frames
-  inherits nothing. The consumer calls it on `Pane_Removed`.
-* `stack_heights` and `drag_divider` reject overlapping writable slices
-  (`out`, the `Stack_Work` slices, and `weights` against all of them) with
-  `Invalid_Input` before writing anything. Only the first `n` elements are
-  compared.
-* `Layout` has a self-pointer `owner`. `layout_destroy` of a shallow copy frees
-  nothing, `layout_init` rejects a copy and an allocator that reports features
-  without `.Free`, and `layout_live` is the single liveness check.
-* Divider storage is `max(0, P - 1)` per bank. The design's `P - C` is wrong as
-  a capacity bound: one column can hold all `P` panes, giving `P - 1`
-  dividers whatever `C` is.
+## Round 3 changes
 
-Consumer: the missing-column case of `view_drag_divider` is now
-`Invalid_Input` (`Insufficient_Capacity` stays for a too-small stack scratch),
-and `view_init` checks the weights allocation.
+Every `review-r2.md` finding is addressed; no scope was waived.
 
-Replay: `u32(in_.y)` is range-checked for `exit`.
+1. **Arbitrary input order with caller scratch (finding 4.1).**
+   `transition_set(prev, next, out, work := Key_Work{})` and
+   `tier_changes(prev, next, out, work := Key_Work{})` accept any order. The new
+   trailing parameter has a zero default, so every existing call (including
+   `strip_controller`, which only uses `drag_divider` and `layout_stack_work`)
+   compiles unchanged. A strictly ascending side needs no scratch and costs one
+   linear merge; an unsorted side is radix-ordered (eight fixed passes) in
+   `Key_Work` (`keys_a`/`idx_a`, `keys_b`/`idx_b`, shared `tmp`). Too-small
+   scratch is `Insufficient_Capacity`; a duplicate ID (adjacent, or found by the
+   sort) is `Invalid_Input`. Both procedures now count first and write second,
+   so a short `out` or any other failure leaves `out` untouched. `frame` is
+   unchanged: it keeps its own scratch and one sort per keyed list, so the hot
+   frame stays linear and allocation-free.
+2. **Alias checks (finding 2).**
+   * `drag_divider` rejects `weights`/`out` overlap on every path, including
+     `n == 1`, `k >= n - 1` and the pair-below-160 fallback, before copying.
+   * `transition_set` and `tier_changes` reject `out` overlapping `prev` or
+     `next`, and any scratch in use overlapping an input, `out` or another
+     scratch slice (`prev` and `next` may alias each other: both are read-only).
+   * `overview_geometry` rejects overlapping `columns` and `visible`.
+   * `writable_disjoint` lost its always-`false` `skip_height` parameter; the
+     check is unchanged (`work.height` is still compared).
+3. **Divider bound.** Code was already `max(0, P - 1)`; `design.md` now says so
+   and explains why `P - C` is unsound.
+4. **Quint and Raven coverage (finding 4.2).** `layout.qnt` and the replay gained
+   four ops, all driven through the public package:
+   * `tset` and `tkeys`: keyed sets in shuffled order with scratch, shared,
+     new and removed IDs, extreme IDs, and duplicate IDs (status 2, empty out).
+   * `interrupt`: five real `frame` calls on a two-pane stack. Frame 2 starts a
+     transition set, frame 3 interrupts it at 0, 90 or 180 ms, and frames 4 and
+     5 finish it. `safe` derives heights from the weights alone, the exact
+     eased start of the new transition (`ease` is 0, 7/8, 1 at 0, 90, 180 ms),
+     the transition count, the restart flag and the displayed heights at 90 and
+     180 ms (1/64 px units keep every value an integer).
+   * `tierchg`: two successful frames at two camera positions; `safe` derives
+     totals, interval, active count and the ascending tier changes from the
+     widths, viewport, radius and positions.
+   New named runs: `keyedTest`, `interruptTest`, `tierChangeTest`. `mise.toml`
+   is untouched; its `*Test.itf.json` glob replays them, only its existence
+   check list still names the original eight. `replay_test.odin` has rows and
+   one-value mutations for each new op and for the status-2 row.
+5. **Lean (finding 4.3).** `scan_first_later` proves first-minimum selection when
+   the minimum first occurs later (with `scan_ge`). `grow` models the solver's
+   group loop; `floor_grow`, `grow_floor`, `grow_sum_pos`, `floor_init`,
+   `floor_share`, `group_floor` and `group_share` prove that every member of the
+   final group has `80 ≤ R_k * w_j / S_k`. Only core tactics are used.
+6. **Tests (finding 3).** `consumer/round3_test.odin` adds: overlap rejection on
+   the unchanged `drag_divider` paths and in `overview_geometry`; close of a
+   pane with a live transition and ID reuse through `view_dispatch` (the
+   `Pane_Removed -> layout_forget` wiring, including the transition removal
+   loop); `layout_init` rejecting an allocator that reports features without
+   `.Free`; `snap_target` with tiny fractions; a gap-only interval with
+   `gap > 0`; exact display coordinates above `2^53`. `consumer_test.odin` adds
+   any-order tests for both keyed kernels, alias tests for both, and the
+   no-allocation test now counts `context.temp_allocator` and also runs the
+   keyed kernels with scratch. The misleading `test_exit_keeps_fraction_and_saturates`
+   is renamed `test_exit_clamps_fraction_at_limit_and_saturates`; one test uses
+   `layout_live` instead of the internal `valid` field.
+7. **Docs (finding 1).** This file and `tests.md` no longer claim anything is
+   unrun that was run, nor that `tests/` or `mise.toml` lack what they have.
 
-Tests added in `consumer/consumer_test.odin`: nil and zero-`dt` camera,
-`POSITION_LIMIT` atomicity, `interpolate_rect` at `ease == 1` and opposite-sign
-spans, invalid wheel mode, overview scroll saturation, exit with a kept
-fraction (the old `test_exit_keeps_fraction_and_saturates` only covered a
-clamped fraction; it is kept), `Frame_Input.has_snap`, `layout_forget` with ID
-reuse, overlap rejection, shallow-copy destroy and the missing-column status.
+Test behavior note: `tier_changes` now also rejects a `Tier` tag outside the
+enum with `Invalid_Input`.
 
-Not done, deliberately (needs coordinator sign-off; see Deviations): arbitrary
-order standalone `transition_set`/`tier_changes`, Quint/replay coverage of
-`frame` and keyed sets, the general first-minimum `scan_first` Lean lemma, and
-the other review test-matrix rows listed in [tests.md](tests.md) under
-"Still uncovered".
+## Round 2 changes (kept)
+
+* `camera_*` reject a nil camera; `camera_step` with `dt == 0` returns the input
+  unchanged and rejects `|offset| > POSITION_LIMIT` before mutating.
+* `lerp_pos` returns `a` for `e <= 0` and `b` for `e >= 1`; the common path is
+  bit for bit unchanged while it stays inside `[min, max]`, otherwise it steps
+  from the nearer endpoint with an exact `i128` whole-part difference.
+* `wheel_axis` rejects an invalid `Mode_Kind`; `snap_key` normalizes `g == 1.0`;
+  `overview_scroll` saturates on overflowing deltas.
+* `layout_forget(l, id)`; the consumer calls it on `Pane_Removed`.
+* `stack_heights` and `drag_divider` reject overlapping writable slices.
+* `Layout.owner` makes `layout_destroy` of a shallow copy a no-op; `layout_init`
+  rejects copies and allocators that report features without `.Free`.
+* Divider storage `max(0, P - 1)`; `view_drag_divider` reports a missing column
+  as `Invalid_Input`; `view_init` checks the weights allocation; the replay
+  range-checks `u32(in_.y)` for `exit`.
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| `layout.odin` | Types, `Status`, `Position`, `Rect`, tiers, storage (`Capacity`, `Layout`, `layout_init`, `layout_destroy`, `layout_migrate`, `storage_bytes`) |
-| `stack.odin` | `stack_heights`, `drag_divider`, `join_weight`, `transition_set`, radix ordering |
+| `layout.odin` | Types, `Status`, `Position`, `Rect`, tiers, storage (`Capacity`, `Layout`, `layout_init`, `layout_destroy`, `layout_forget`, `layout_migrate`, `storage_bytes`) |
+| `stack.odin` | `stack_heights`, `drag_divider`, `join_weight`, `transition_set`, `Key_Work` and keyed ordering, radix ordering |
 | `camera.odin` | `Camera` spring: set, retarget, step, settled, position |
 | `overview.odin` | `overview_geometry`, `overview_limit`, `overview_clamp`, `overview_initial`, `overview_exit`, `overview_scroll` |
 | `tiers.odin` | `column_tiers`, `tier_changes`, `snap_target`, `free_commit_camera`, `wheel_axis`, `wheel_scroll_normal` |
 | `frame.odin` | `frame`: the combined single-pass operation |
-| `consumer/consumer.odin` | Headless `View` that drives the package like `view.rs` (non-test, visible to the dependency checker) |
-| `consumer/consumer_test.odin` | Tests through the public API only |
+| `consumer/consumer.odin` | Headless `View` that drives the package like `view.rs` |
+| `consumer/consumer_test.odin`, `consumer/round3_test.odin` | Tests through the public API only |
 | `proofs/Layout.lean` | Lean statements and proofs of the mathematical contracts |
 | `layout.qnt` | Quint model: `init`, `step`, `safe`, runs named `*Test` |
 | `replay/` | `package main` ITF replay through the public package, plus mutation tests |
+| `tests/altered-divider.itf.json` | Checked-in minimized corrupted-weight trace; `verify:strip-layout` requires its rejection |
 
-Imports: production uses `base:runtime`, `core:math` and `../strip` only. The
-consumer imports the package and `../../strip`. The replay imports the package,
-`../../strip` and `vendor/raven/quint-odin`. There is no Gekko, gesture, GPUI,
-Metal, clock, I/O or Raven import in production code.
+Imports: production uses `base:runtime`, `core:math`, `core:mem` and `../strip`
+only. The consumer imports the package and `../../strip`. The replay imports the
+package, `../../strip` and `vendor/raven/quint-odin`. There is no Gekko, gesture,
+GPUI, Metal, clock, I/O or Raven import in production code.
 
 ## Behavior
 
 * **Stack heights.** Available `A = max(0, H - 4(n-1))`; `A < 80n` gives equal
   shares; otherwise weights are normalized by the largest, positive ones are
   radix-ordered descending, and the unclamped leading group grows while
-  `room * w >= 80 * sum` (equivalent to the next pane keeping at least 80;
-  `include_iff` in the Lean file). Linear, no per-pane removal loop.
+  `room * w >= 80 * sum` (`include_iff`, `group_floor` in the Lean file).
+  Linear, no per-pane removal loop.
 * **Drag** uses the current resolved heights, returns the input unchanged for
   `n < 2`, `k >= n-1` or pair height `< 160`, clamps the first height to
   `[80, T-80]`, and forms the pair from half-sums so huge weights do not
   overflow. **Join** is the mean, with a convex running mean as the overflow
   fallback, and 1 for an empty list.
 * **Positions.** `Position{whole: i128, frac}` keeps the integer part exact.
-  Display x is `pos_diff(rect.x, view_position) * scale`, formed from an exact
-  integer difference. Targets keep exact `u64` x and width.
-* **Spring.** `Camera{target, offset, velocity}` stores displacement from an exact
-  target. The closed-form step uses the old values; `dt` is clamped to
-  `[0, 1/30]`; a strict settle (`|offset| < 0.5` and `|velocity| < 5`) assigns
-  the exact target. Nonfinite input is rejected before mutation.
-* **Frame.** One `strip.scan_columns` walk saves spans, rows and the contiguous
-  active range and the snap candidate. Everything else is linear over staged
-  rows: radix sort of pane IDs and supplied weights, merges with the prior
-  history and prior transitions, one height solve per column, ID-ordered
-  emission of display rects, tier changes and the next history. It never calls
-  `col_left`, `column_bounds`, `find_pane` or `strip_width`, and has no second
-  cursor. Banks swap only on success.
-* **Transitions.** Targets are strip coordinates, so camera motion, zoom and
-  mode changes create none. On `layout_changed`, live transitions are sampled at
-  the caller's elapsed time to become origins; the new set is the ascending-ID
-  intersection with unequal rectangles. Without the flag the old set continues
-  until 180 ms, then clears. The caller owns the clock: it passes elapsed time
-  of the existing set and restarts its clock when `restarted` is true.
-* **Overview.** `overview_exit` returns the clamped position plus D (saturated
-  at the maximum, fraction kept) and `cmd_toggle_overview(45)` then
-  `cmd_focus_column(i)`. It applies nothing.
+  Display x is `pos_diff(rect.x, view_position) * scale`.
+* **Spring.** `Camera{target, offset, velocity}`; closed-form step with the old
+  values, `dt` clamped to `[0, 1/30]`, strict settle assigns the exact target.
+* **Frame.** One `strip.scan_columns` walk; everything else is linear over
+  staged rows (radix sort of pane IDs and supplied weights, merges with prior
+  history and transitions, one height solve per column). It never calls
+  `col_left`, `column_bounds`, `find_pane` or `strip_width`. Banks swap only on
+  success.
+* **Transitions.** Targets are strip coordinates. On `layout_changed`, live
+  transitions are sampled at the caller's elapsed time to become origins; the new
+  set is the ascending-ID intersection with unequal rectangles. Without the flag
+  the old set continues until 180 ms. The caller owns the clock and restarts it
+  when `restarted` is true.
+* **Overview.** `overview_exit` returns the clamped position plus D (saturated)
+  and `cmd_toggle_overview(45)` then `cmd_focus_column(i)`; it applies nothing.
 
-## Deviations from the design, and known gaps
+## Remaining deviations and known gaps
 
-These are stated plainly so a reviewer does not have to find them.
-
-1. **Standalone keyed helpers require ascending IDs.** `transition_set` and
-   `tier_changes` validate strictly ascending input and return `Invalid_Input`
-   otherwise. `frame` accepts any order for panes and weights (it sorts). The
-   design asked for arbitrary order in the standalone kernels too.
-2. **`Layout` allocates its own slices** from one `Capacity`; callers cannot
-   supply slices to `frame`, so its banks are disjoint by construction. The
-   standalone `stack_heights`/`drag_divider` do check overlap (round 2).
+1. **`Layout` allocates its own slices** from one `Capacity`; callers cannot
+   supply slices to `frame`, so its banks are disjoint by construction.
    `storage_bytes` is a checked sum; there is no per-family requirement struct.
-3. **Dividers** are sized at `max(0, P - 1)` (round 2), not the design's `P - C`,
-   which would under-allocate when one column holds many panes.
-4. **No instrumentation of strip work.** The design asks to count one scan and
-   C width resolutions; the consumer tests assert no allocations and behavior,
-   not scan counts, because `Column_Cursor.resolved` is not visible from a frame.
-5. **Quint scope.** The model is a table of divisible cases per kernel with an
-   independent `safe` per op, replayed through the kernels. It does not model
-   `frame` as a whole (rows, history banks, tiers across frames); those are
-   covered by the consumer tests only. Positive-time spring integration is not
-   in the model.
-6. **Replay does not use static ITF files.** The mutation tests build the good
-   trace and the mutants in memory; `tests/` has no checked-in trace. Generated
-   ITF files from `quint test` go under `.raven`.
-7. **`view_drag_divider` with a missing column** now reports `Invalid_Input`
-   (fixed in round 2).
-8. **Test expectations were derived by hand** (for example the exit case start 733
-   and camera 600, and the 54.5/279.5 samples). The reducer behaviors the
-   consumer tests lean on (insert focus, consume activating the moved pane, a
-   blocked consume emitting no events, expel focusing the new column) were read
-   from `odin/strip/strip.odin` but not run.
-9. **Lean proofs** use only core tactics (`omega`, `simp`, `rw`, `induction`);
-   several `simp [scan, h]` steps and the `Nat.pow_le_pow_left` /
-   `Nat.mul_div_cancel` signatures are the likeliest to need adjustment.
-   They do not cover IEEE arithmetic, `exp`, the radix passes, allocation or
-   Odin correspondence.
-10. **mise.toml was not edited.** A `test:strip-layout` task is needed; see below.
+2. **No instrumentation of strip work.** The tests assert behavior and
+   allocation counts, not scan counts, because `Column_Cursor.resolved` is not
+   visible from a frame.
+3. **Quint scope.** The model is a set of divisible integer cases per kernel,
+   two keyed ops, and two op sequences that run the real `frame`. It is not a
+   model of the reducer, mode switches or the overview frame; positive-time
+   spring integration is not in the model. `safe` for `interrupt` and `tierchg`
+   restricts inputs to the listed shapes (two panes; `y` of 0, 90 or 180).
+4. **Test expectations were derived by hand** and, for round 3, never run by the
+   implementer. A failure may be a wrong expectation: check the arithmetic in
+   the test before changing production code. In particular
+   `test_snap_target_with_tiny_fraction` expects a tie (first column) for
+   fractions below the f64 resolution of the key, as an f64 center comparison
+   would give, and `test_frame_display_is_exact_above_2_pow_53` assumes the
+   reducer accepts a `2^53`-wide fixed column.
+5. **Still uncovered** (see [tests.md](tests.md)): multi-pane donor consume with
+   `active_pane != 0`, expel/swap weight identity, mode switch during a running
+   transition, header/divider geometry during reorder and overview, odd `D`
+   numerators, released `Strip` handles across every API, and large-scale
+   linear-cost cases. These need reducer behavior that was not re-read in
+   round 3; they are listed, not waived.
+6. **Lean** covers none of IEEE arithmetic, `exp`, the radix passes, allocation
+   or Odin correspondence. The new proofs were written without running Lean;
+   `simp [scan, ...] <;> omega` steps and `Int.le_ediv_of_mul_le` (with an
+   `Int.le_ediv_iff_mul_le` fallback) are the likeliest to need adjustment.
 
 ## Checks to run
 
-From the repository root, with a fresh directory per run and each command's full
-output kept (see the plan in design.md):
-
-```sh
-d=$(mktemp -d .raven/strip-layout.XXXXXXXX)
-p=odin/strip_layout
-deps=.agents/skills/odin-package-design/scripts/deps.py
-mise exec -- python "$deps" "$p" --require odin/strip --forbid vendor/gekko --forbid odin/strip_gesture
-mise exec -- python "$deps" "$p/consumer" --require "$p" --require odin/strip --forbid vendor/gekko --forbid odin/strip_gesture
-mise exec -- odin test "$p/consumer" -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/consumer-tests"
-mise exec -- odin check "$p" -no-entry-point -vet
-mise exec -- .raven/raven lean prove "$p/proofs/Layout.lean"
-mise exec -- .raven/raven quint check "$p/layout.qnt"
-mise exec -- quint test "$p/layout.qnt" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in stack dragJoin transition camera overviewExit tiers snapWheel failure; do test -s "$d/${name}Test.itf.json" || exit 1; done
-mise exec -- odin test "$p/replay" -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/replay-tests"
-mise exec -- odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
-"$d/replay" "$d"/*Test.itf.json
-RAVEN_RUNNER="$p/replay" mise exec -- .raven/raven quint test "$p/layout.qnt" safe 100 60 12345
-```
-
-The design's `odin test "$p"` line applies only if in-package tests are added;
-all current tests live under `consumer/`. The consumer tests compile
-`consumer.odin` and the package together, so they are the first compile check
-of the production code. Also run them with `-o:speed` as `test:strip` does.
-
-Suggested task for the coordinator (not added): a `test:strip-layout` task
-mirroring `test:strip` (both `-o:none` and `-o:speed`) plus a `verify:strip-layout`
-task running the Lean, Quint and replay commands above, then add both to
-`test`'s `depends`.
+See [tests.md](tests.md). `mise run test:strip-layout` covers parity, Lean,
+Quint, replay and both consumer modes.
