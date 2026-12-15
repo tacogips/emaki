@@ -1,0 +1,212 @@
+#+build darwin
+package main
+
+// Round-2 host decision tests: Vim prompt and Normal-mode Return, protected cut, NaN
+// timestamps, a cancelled refused start, and close inside a callback. No window, no
+// device, no process: the runner is the Fake_Runner and the clipboard is memory.
+
+import "core:math"
+import "core:testing"
+import tp "../process"
+import tv "../view"
+import term ".."
+import "../../../vendor/gekko/ime"
+
+@(private = "file")
+setup :: proc(t: ^testing.T, h: ^Host, respond: tp.Fake_Respond) {
+	if !host_init(h, .Smoke, "/work/proj", "/work", 1) {
+		testing.fail_now(t, "host_init failed")
+	}
+	if !tv.view_proj_start(&h.view) {
+		host_teardown(h)
+		testing.fail_now(t, "projection init failed")
+	}
+	h.up += {.Proj} // mirror the native open hook after view_proj_start
+	host_use_fake(h, respond)
+	host_focus(h, true)
+	term.session_insert_text(&h.sess, "echo hi")
+	host_after(h)
+}
+
+@(private = "file")
+hold :: proc(user: rawptr, key: tp.Key, command, cwd, path: string) -> tp.Fake_Response {
+	return tp.Fake_Response{hold = true}
+}
+
+@(private = "file")
+press :: proc(code: u16, typed: string, ts: f64, id: rawptr) -> Key_Input {
+	return Key_Input{key_code = code, typed = typed, chars = typed, timestamp = ts, identity = id}
+}
+
+@(test)
+vim_prompt_owns_return_and_never_submits :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	a, b, c, d := 0, 0, 0, 0
+	host_key_input(&h, press(KEY_ESCAPE, "\x1b", 1, &a)) // Normal
+	testing.expect(t, term.session_mode(&h.sess) != .Insert)
+	host_key_input(&h, press(0, "/", 2, &b))
+	testing.expect(t, term.session_vim_snapshot(&h.sess).has_prompt)
+	host_key_input(&h, press(0, "e", 3, &c))
+	disp := host_key_input(&h, press(KEY_RETURN, "\r", 4, &d))
+	testing.expect_value(t, disp, Disposition.Consumed)
+	testing.expect(t, !term.session_vim_snapshot(&h.sess).has_prompt) // the prompt executed
+	testing.expect_value(t, h.stats.dispatched, 0)
+	testing.expect_value(t, h.stats.deliveries, 0)
+	testing.expect_value(t, h.fake.starts, 0)
+	testing.expect_value(t, term.session_phase(&h.sess), term.Phase.Ready)
+}
+
+@(test)
+normal_mode_return_never_submits :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	a, b := 0, 0
+	host_key_input(&h, press(KEY_ESCAPE, "\x1b", 1, &a))
+	host_key_input(&h, press(KEY_RETURN, "\r", 2, &b))
+	testing.expect_value(t, h.stats.dispatched, 0)
+	testing.expect_value(t, h.fake.starts, 0)
+	testing.expect_value(t, h.stats.deliveries, 0)
+}
+
+@(test)
+refused_cut_never_touches_the_clipboard :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	testing.expect(t, h.clip.write(h.clip.ctx, "SENTINEL"))
+	// Insert-mode Select_All covers only the editable tail, so build a selection that
+	// genuinely crosses the protected transcript explicitly.
+	term.session_select(&h.sess, 0, term.session_len(&h.sess))
+	testing.expect_value(t, term.session_selected_text(&h.sess), term.session_text(&h.sess))
+	testing.expect(t, term.session_prompt_start(&h.sess) > 0) // there is protected text to cross
+	testing.expect(t, !host_command(&h, .Cut))
+	data, ok := h.clip.read(h.clip.ctx, h.allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, data, "SENTINEL")
+	h.clip.release(h.clip.ctx, data, h.allocator)
+	testing.expect_value(t, term.session_input(&h.sess), "echo hi")
+	testing.expect_value(t, h.stats.cuts, 0)
+}
+
+@(test)
+editable_tail_cut_writes_the_clipboard_once :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	testing.expect(t, h.clip.write(h.clip.ctx, "SENTINEL"))
+	host_command(&h, .Select_All) // Insert mode: the editable tail only
+	testing.expect(t, host_command(&h, .Cut))
+	data, ok := h.clip.read(h.clip.ctx, h.allocator)
+	testing.expect(t, ok)
+	testing.expect_value(t, data, "echo hi")
+	h.clip.release(h.clip.ctx, data, h.allocator)
+	testing.expect_value(t, term.session_input(&h.sess), "")
+	testing.expect_value(t, h.stats.cuts, 1)
+}
+
+@(test)
+nonfinite_timestamps_are_never_fresh :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	id := 0
+	testing.expect(t, !host_fresh_event(&h, Key_Input{timestamp = math.nan_f64(), identity = &id}))
+	testing.expect(t, !host_fresh_event(&h, Key_Input{timestamp = math.inf_f64(1), identity = &id}))
+	testing.expect(t, !h.have_event) // a rejected timestamp records nothing
+	testing.expect(t, host_fresh_event(&h, Key_Input{timestamp = 5, identity = &id}))
+}
+
+@(test)
+cancelled_refused_start_retires_from_the_rejection :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	id := 0
+	st, _ := host_return(&h, press(KEY_RETURN, "\r", 10, &id))
+	testing.expect_value(t, st, term.Submit_Status.Dispatched)
+	kind, serial := term.session_live(&h.sess)
+	// The start was refused and its diagnostic completion is still pending when the user
+	// cancels: no worker envelope will ever arrive for this key.
+	h.rejected = term.Completion{generation = term.session_generation(&h.sess), serial = serial, kind = kind}
+	h.has_rejected = true
+	_, changed := term.session_cancel(&h.sess)
+	testing.expect(t, changed)
+	testing.expect_value(t, term.session_phase(&h.sess), term.Phase.Cancelling)
+	host_service(&h)
+	testing.expect(t, !h.has_rejected)
+	testing.expect_value(t, term.session_phase(&h.sess), term.Phase.Ready) // not stranded
+}
+
+@(test)
+close_inside_a_callback_defers_the_view_release :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	h.in_key = true // the window closes from inside a key delivery
+	host_close(&h)
+	testing.expect(t, h.closed && h.detach_pending)
+	testing.expect(t, .View in h.up) // the view (and the bound projection) is untouched
+	testing.expect(t, h.view.ready && h.view.proj.up)
+	h.in_key = false
+	host_unwind(&h) // the outermost callback returned: the deferred half runs
+	testing.expect(t, .View not_in h.up)
+	testing.expect(t, !h.detach_pending)
+	testing.expect(t, host_teardown(&h))
+}
+
+@(test)
+close_inside_an_ime_notification_never_mutates_the_session :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	p := tv.view_ime_session(&h.view)
+	testing.expect(t, ime.mark_text(p, "にほん", ime.Range{1, 0}, ime.MISSING) == .None)
+	testing.expect(t, ime.has_marked_text(p))
+	cancels := h.view.proj.cancels
+	h.view.proj.in_hook = 1 // the window closes from inside an ime.Session notification
+	host_close(&h)
+	testing.expect_value(t, h.view.proj.cancels, cancels) // no reentrant ime.cancel
+	testing.expect(t, ime.has_marked_text(p)) // the composition is untouched until the unwind
+	testing.expect(t, h.detach_pending && h.closed)
+	testing.expect(t, .Proj in h.up && .View in h.up)
+	h.view.proj.in_hook = 0
+	host_unwind(&h)
+	testing.expect(t, !h.detach_pending)
+	testing.expect(t, .Proj not_in h.up && .View not_in h.up)
+}
+
+@(test)
+close_inside_a_text_callback_skips_the_post_close_flush :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	resyncs := h.view.proj.resyncs
+	h.in_native = 2 // observe the inner return before the outer callback destroys the view
+	host_close(&h)
+	testing.expect(t, h.closing && h.detach_pending)
+	h.view.proj.dirty = true // a flush would now rebuild (and reset) the projection
+	text_done(&h)
+	testing.expect_value(t, h.in_native, 1)
+	testing.expect(t, .Proj in h.up && .View in h.up && h.detach_pending)
+	testing.expect_value(t, h.view.proj.resyncs, resyncs) // no flush over a closed session
+	testing.expect(t, h.view.proj.dirty)
+	text_done(&h)
+	testing.expect_value(t, h.in_native, 0)
+	testing.expect(t, .View not_in h.up && !h.detach_pending) // the unwind released it
+}
+
+@(test)
+detach_keeps_a_bound_projection_and_retries :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	h.view.proj.in_hook = 1
+	testing.expect(t, !host_detach_text(&h))
+	testing.expect(t, h.detach_pending && .Proj in h.up) // nothing was cleared
+	h.view.proj.in_hook = 0
+	testing.expect(t, host_detach_text(&h))
+	testing.expect(t, !h.detach_pending && .Proj not_in h.up)
+}

@@ -208,7 +208,10 @@ host_detach_text :: proc(h: ^Host) -> bool {
 	}
 	h.up -= {.Attached}
 	if .Proj in h.up {
-		tv.view_proj_destroy(&h.view)
+		if !tv.view_proj_destroy(&h.view) {
+			h.detach_pending = true // still bound: keep the projection and retry on unwind
+			return false
+		}
 		h.up -= {.Proj}
 	}
 	h.detach_pending = false
@@ -230,7 +233,7 @@ host_close :: proc(h: ^Host) {
 	if .Proj in h.up {
 		tv.view_proj_cancel(&h.view)
 	}
-	host_detach_text(h)
+	detached := host_detach_text(h)
 	if tp.runner_valid(h.runner) {
 		h.runner.shutdown(h.runner.ctx)
 		if h.has_held {
@@ -238,12 +241,30 @@ host_close :: proc(h: ^Host) {
 			h.has_held = false
 		}
 	}
-	if .View in h.up {
-		tv.view_destroy(&h.view)
-		h.up -= {.View}
+	// A close issued inside a key or text callback leaves AppKit bound to the projection
+	// session: the view then stays alive and is released by host_unwind once the
+	// outermost callback returns (or by host_teardown), never beneath the binding.
+	if detached {
+		host_release_view(h)
 	}
 	h.win = nil
 	h.closed = true
+}
+
+// host_release_view destroys the view when nothing is bound to it. It keeps `.View` set
+// (and the view intact) while the text client or a callback still reaches it.
+host_release_view :: proc(h: ^Host) -> bool {
+	if .View not_in h.up {
+		return true
+	}
+	if h.detach_pending || .Attached in h.up || h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 {
+		return false
+	}
+	if !tv.view_destroy(&h.view) {
+		return false
+	}
+	h.up -= {.View}
+	return true
 }
 
 // ---------------------------------------------------------------------------

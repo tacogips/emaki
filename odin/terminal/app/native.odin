@@ -88,8 +88,8 @@ read_key :: proc(event: rawptr) -> Key_Input {
 // After an outermost delivery: resynchronize, finish a deferred detach, redraw.
 host_unwind :: proc(h: ^Host) {
 	if h.closing {
-		if h.detach_pending {
-			host_detach_text(h)
+		if h.detach_pending && host_detach_text(h) {
+			host_release_view(h) // the deferred half of host_close
 		}
 		return
 	}
@@ -138,7 +138,9 @@ text_gate :: proc(h: ^Host) -> bool {
 
 text_done :: proc(h: ^Host) {
 	h.in_native -= 1
-	tv.view_proj_flush(&h.view)
+	if !h.closing && !h.closed {
+		tv.view_proj_flush(&h.view) // never reset a projection over a closed session
+	}
 	if !h.in_key {
 		host_unwind(h)
 	}

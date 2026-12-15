@@ -232,12 +232,17 @@ adapter_release :: proc(ctx: rawptr, env: ^Envelope) {
 	if env == nil || env.kind == .None {
 		return
 	}
+	// The ledger decides first: only the currently held key is released. A stale or
+	// duplicated copy shares payload pointers with an envelope that was already freed, so
+	// it must neither free them again nor count as a freed envelope.
 	k := envelope_key(env)
-	envelope_free(env)
-	stat_add(&a.stats.envelopes_freed)
 	sync.mutex_lock(&a.mu)
-	ledger_release(&a.ledger, k)
+	released := ledger_release(&a.ledger, k)
 	sync.mutex_unlock(&a.mu)
+	if released {
+		envelope_free(env)
+		stat_add(&a.stats.envelopes_freed)
+	}
 }
 
 adapter_shutdown :: proc(ctx: rawptr) -> bool {

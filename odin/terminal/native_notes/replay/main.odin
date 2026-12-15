@@ -2,18 +2,27 @@ package main
 
 // Replay of native_notes/native.qnt ITF traces.
 //
-// Production decisions. The job slot (stage, key, stop, started, released, shutdown)
-// is the PRODUCTION `terminal_process.Ledger`, driven through ledger_start, ledger_take,
-// ledger_stop, ledger_publish, ledger_poll, ledger_release and ledger_shutdown. The
-// observed stage, key, stop flag and counters come from that ledger, never from the
-// expected rows. The model's generation, delivery credits, child, capture, callback,
-// frame, owner and application/retirement bookkeeping have no portable production
-// object (they live in the Darwin host, adapter and view, which need AppKit or a real
-// process). They are mirrored here by independently written driver counters whose
-// guards are derived only from the action inputs and from the production ledger; this
-// is declared in native_notes/review.md and covered by the Odin host tests.
+// Production decisions. Two production objects decide every transition they own:
 //
-// No process is started, no window is created, nothing touches a shell.
+//   * `terminal_process.Ledger` (stage, key, stop flag, started/released, shutdown) via
+//     ledger_start, ledger_take, ledger_stop, ledger_publish, ledger_poll, ledger_release
+//     and ledger_shutdown;
+//   * `terminal.Session` (the core) for the session phase and identity checks: a start is
+//     session_submit of a typed benign line (the returned Request is destroyed, never
+//     executed), an application is session_complete, a cancellation is session_cancel, a
+//     retirement is session_retire (also for a refused start), a close is session_close.
+//     `cancelling`, `closed`, `next_serial`, `gen` and every applied/retired outcome come
+//     from the session, never from the expected rows.
+//
+// What stays a driver mirror (it has no portable production object: it lives in the Darwin
+// host, the adapter's worker or the AppKit view): delivery credits and their withdrawal,
+// child/signals/capture, native callbacks, GPU frames, input owner, the failed-application
+// retry counter and the per-key resolution flags. Their guards are derived only from the
+// action inputs, the production ledger and the production session. The Odin host tests
+// cover those production halves directly.
+//
+// No process is started, no window is created, nothing touches a shell: the typed lines are
+// data handed to the core's decision procedure and the resulting Request is destroyed.
 
 import tp "../../process"
 import term "../.."
@@ -25,12 +34,14 @@ CAP :: 4
 MAX_GPU :: 2
 MAX_REFS :: 2
 MAX_MINT :: 2
+MAX_RETRY :: 2
 
 VARS := []string {
 	"op", "ok", "in_gen", "in_serial", "in_kind", "in_n", "gen", "next_serial", "stage",
-	"key_gen", "key_serial", "key_kind", "stopped", "minted", "credit", "started",
-	"released", "child", "signals", "applied", "key_applied", "retired", "key_retired",
-	"captured", "dropped", "refs", "gpu", "closed", "destroyed", "owner", "failures",
+	"key_gen", "key_serial", "key_kind", "stopped", "cancelling", "rej", "minted", "credit",
+	"withdrawn", "rejects", "started", "released", "child", "signals", "applied",
+	"key_applied", "retired", "key_retired", "retries", "captured", "dropped", "refs", "gpu",
+	"closed", "destroyed", "owner", "failures",
 }
 
 Action :: struct {
@@ -51,8 +62,12 @@ Expected :: struct {
 	key_serial:  int,
 	key_kind:    string,
 	stopped:     bool,
+	cancelling:  bool,
+	rej:         bool,
 	minted:      int,
 	credit:      int,
+	withdrawn:   int,
+	rejects:     int,
 	started:     int,
 	released:    int,
 	child:       int,
@@ -61,6 +76,7 @@ Expected :: struct {
 	key_applied: bool,
 	retired:     int,
 	key_retired: bool,
+	retries:     int,
 	captured:    int,
 	dropped:     int,
 	refs:        int,
@@ -97,8 +113,12 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.key_serial = i(row, "key_serial") or_return
 	r.key_kind = q.expect_string(f(row, "key_kind")) or_return
 	r.stopped = q.expect_bool(f(row, "stopped")) or_return
+	r.cancelling = q.expect_bool(f(row, "cancelling")) or_return
+	r.rej = q.expect_bool(f(row, "rej")) or_return
 	r.minted = i(row, "minted") or_return
 	r.credit = i(row, "credit") or_return
+	r.withdrawn = i(row, "withdrawn") or_return
+	r.rejects = i(row, "rejects") or_return
 	r.started = i(row, "started") or_return
 	r.released = i(row, "released") or_return
 	r.child = i(row, "child") or_return
@@ -107,6 +127,7 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	r.key_applied = q.expect_bool(f(row, "key_applied")) or_return
 	r.retired = i(row, "retired") or_return
 	r.key_retired = q.expect_bool(f(row, "key_retired")) or_return
+	r.retries = i(row, "retries") or_return
 	r.captured = i(row, "captured") or_return
 	r.dropped = i(row, "dropped") or_return
 	r.refs = i(row, "refs") or_return
@@ -120,26 +141,31 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 
 State :: struct {
 	l:           tp.Ledger, // PRODUCTION
+	sess:        term.Session, // PRODUCTION
+	sess_up:     bool,
 	ready:       bool,
 	last_key:    tp.Key, // the last key the production ledger accepted
+	rej_c:       term.Completion, // the completion of a refused start (host: h.rejected)
 	action:      Action, // recorded from the decoded action
 	ok:          bool,
 	// driver mirrors (see header)
-	gen:         int,
-	next_serial: int,
+	delivery:    u64,
 	minted:      int,
 	credit:      int,
+	withdrawn:   int,
+	rejects:     int,
+	rej:         bool,
 	child:       int,
 	signals:     int,
 	applied:     int,
 	key_applied: bool,
 	retired:     int,
 	key_retired: bool,
+	retries:     int,
 	captured:    int,
 	dropped:     int,
 	refs:        int,
 	gpu:         int,
-	closed:      bool,
 	destroyed:   bool,
 	owner:       string,
 	failures:    int,
@@ -182,12 +208,68 @@ stage_num :: proc(st: tp.Stage) -> int {
 	return -1
 }
 
+is_closed :: proc(s: ^State) -> bool {
+	return term.session_phase(&s.sess) == .Closed
+}
+
+// session_open builds a fresh focused Insert session for one generation. The cwd and
+// home are fixed benign strings; nothing is spawned.
+session_open :: proc(s: ^State, generation: u64) -> bool {
+	cfg := term.Config{cwd = "/", home = "/", generation = generation}
+	if term.session_init(&s.sess, cfg) != .None {
+		return false
+	}
+	s.sess_up = true
+	term.session_set_focus(&s.sess, true)
+	return true
+}
+
+session_close_down :: proc(s: ^State) {
+	if s.sess_up {
+		term.session_destroy(&s.sess)
+		s.sess_up = false
+	}
+}
+
+// set_input replaces the editable tail with `line` (data only; it is never executed).
+set_input :: proc(s: ^State, line: string) -> bool {
+	p, n := term.session_prompt_start(&s.sess), term.session_len(&s.sess)
+	if n > p {
+		if st, _ := term.session_replace(&s.sess, p, n, ""); st != .Applied {
+			return false
+		}
+	}
+	st, _ := term.session_insert_text(&s.sess, line)
+	return st == .Applied
+}
+
+// submit_line is the production dispatch decision: type a benign line of the requested
+// kind and call session_submit with the next fresh delivery. The returned Request is
+// destroyed here, it is never handed to a process.
+submit_line :: proc(s: ^State, kind: term.Request_Kind) -> (req: term.Request, ok: bool) {
+	line := "echo model" if kind == .Run else "cd /"
+	if !set_input(s, line) {
+		return {}, false
+	}
+	s.delivery += 1
+	r, st, _ := term.session_submit(&s.sess, s.delivery)
+	if st != .Dispatched {
+		term.request_destroy(&r)
+		return {}, false
+	}
+	return r, true
+}
+
 apply_init :: proc(s: ^State, a: Action) -> bool {
+	session_close_down(s)
 	s^ = {}
 	s.ready = true
 	s.action = a
 	s.ok = true
-	s.gen, s.next_serial, s.owner = 1, 1, "ordinary"
+	s.owner = "ordinary"
+	if !session_open(s, 1) {
+		return false
+	}
 	return a.op == "init"
 }
 
@@ -195,26 +277,58 @@ key_is :: proc(s: ^State, g, sr: int) -> bool {
 	return s.l.key.generation == u64(g) && s.l.key.serial == u64(sr)
 }
 
+resolved :: proc(s: ^State) -> bool {
+	return s.key_applied || s.key_retired
+}
+
+held_or_published :: proc(l: ^tp.Ledger) -> bool {
+	return l.stage == .Published || l.stage == .Held
+}
+
 apply_step :: proc(s: ^State, a: Action) -> bool {
 	s.action = a
 	s.ok = false
 	l := &s.l
+	sess := &s.sess
 	switch a.op {
 	case "mint":
-		if s.credit == 0 && !s.closed && s.minted < MAX_MINT {
+		if s.credit == 0 && !is_closed(s) && s.minted < MAX_MINT {
 			s.minted += 1
 			s.credit = 1
 			s.ok = true
 		}
 	case "start":
-		if s.credit == 1 && !s.closed && s.owner == "ordinary" {
-			k := tp.Key{u64(s.gen), u64(s.next_serial), kind_of(a.in_kind)}
-			if tp.ledger_start(l, k) == .Accepted {
-				s.last_key = k
+		if s.credit == 1 && !is_closed(s) && s.owner == "ordinary" && !s.rej && l.stage == .Idle {
+			req, sok := submit_line(s, kind_of(a.in_kind))
+			if sok {
+				k := tp.key_of_request(&req)
+				term.request_destroy(&req)
+				if tp.ledger_start(l, k) == .Accepted {
+					s.last_key = k
+					s.credit = 0
+					s.key_applied, s.key_retired = false, false
+					s.retries = 0
+					s.captured, s.dropped = 0, 0
+					s.ok = true
+				}
+			}
+		}
+	case "reject_start":
+		// Runner.start refused: the session still dispatched (phase Running) but the
+		// ledger never saw the key; the host keeps a diagnostic completion for it.
+		if s.credit == 1 && !is_closed(s) && s.owner == "ordinary" && !s.rej && l.stage == .Idle {
+			req, sok := submit_line(s, kind_of(a.in_kind))
+			if sok {
+				s.rej_c = term.Completion {
+					generation = req.generation,
+					serial     = req.serial,
+					kind       = req.kind,
+					diagnostic = tp.DIAG_WORKER,
+				}
+				term.request_destroy(&req)
+				s.rej = true
+				s.rejects += 1
 				s.credit = 0
-				s.next_serial += 1
-				s.key_applied, s.key_retired = false, false
-				s.captured, s.dropped = 0, 0
 				s.ok = true
 			}
 		}
@@ -254,37 +368,85 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 				s.ok = true
 			}
 		}
+	case "cancel":
+		// session_cancel moves a Running job (or refused start) to Cancelling; the stop
+		// is forwarded separately and may be overtaken by publication.
+		_, s.ok = term.session_cancel(sess) // the session alone decides (Running only)
 	case "stop":
-		s.ok = tp.ledger_stop(l, term.Stop{active = true, generation = u64(a.in_gen), serial = u64(a.in_serial)}) == .Recorded
+		// The host forwards a stop only after the session decided (cancel or close).
+		phase := term.session_phase(sess)
+		if phase == .Cancelling || phase == .Closed {
+			s.ok = tp.ledger_stop(l, term.Stop{active = true, generation = u64(a.in_gen), serial = u64(a.in_serial)}) == .Recorded
+		}
 	case "apply":
-		// The host applies a result only for the exact key of a published, unstopped
-		// envelope while open (host_apply_envelope). Polling moves Published to Held.
-		if (l.stage == .Published || l.stage == .Held) && !l.stop && !s.key_applied && !s.closed &&
-		   key_is(s, a.in_gen, a.in_serial) && l.key.kind == kind_of(a.in_kind) {
+		// The host applies a polled envelope of the exact key through session_complete,
+		// which accepts only a Running session and the exact (generation, serial, kind).
+		if held_or_published(l) && !resolved(s) && key_is(s, a.in_gen, a.in_serial) {
+			c := term.Completion{generation = u64(a.in_gen), serial = u64(a.in_serial), kind = kind_of(a.in_kind)}
+			if st, _ := term.session_complete(sess, c); st == .Applied {
+				if l.stage == .Published {
+					tp.ledger_poll(l)
+				}
+				s.applied += 1
+				s.key_applied = true
+				s.ok = true
+			}
+		}
+	case "apply_fail":
+		// A failed application keeps the envelope held for a retry (host_apply_envelope
+		// returns false); the failure itself is an allocation failure, mirrored here.
+		if held_or_published(l) && !resolved(s) && !is_closed(s) && s.retries < MAX_RETRY {
 			if l.stage == .Published {
 				tp.ledger_poll(l)
 			}
-			s.applied += 1
-			s.key_applied = true
+			s.retries += 1
 			s.ok = true
 		}
 	case "retire":
-		if s.key_applied && !s.key_retired && key_is(s, a.in_gen, a.in_serial) && l.key.kind == kind_of(a.in_kind) {
-			s.retired += 1
-			s.key_retired = true
-			s.ok = true
+		// host_apply_envelope checks the full identity K before session_retire.
+		if held_or_published(l) && !resolved(s) && key_is(s, a.in_gen, a.in_serial) && l.key.kind == kind_of(a.in_kind) {
+			if st, _ := term.session_retire(sess, u64(a.in_gen), u64(a.in_serial)); st == .Applied {
+				if l.stage == .Published {
+					tp.ledger_poll(l)
+				}
+				s.retired += 1
+				s.key_retired = true
+				s.ok = true
+			}
+		}
+	case "complete_rej":
+		if s.rej {
+			if st, _ := term.session_complete(sess, s.rej_c); st == .Applied {
+				s.rej = false
+				s.ok = true
+			}
+		}
+	case "retire_rej":
+		// A cancelled refused start retires from its own rejection (no envelope exists).
+		if s.rej {
+			if st, _ := term.session_retire(sess, s.rej_c.generation, s.rej_c.serial); st == .Applied {
+				s.rej = false
+				s.ok = true
+			}
 		}
 	case "release":
-		if l.stage == .Published {
-			tp.ledger_poll(l)
-		}
-		if l.stage == .Held {
-			s.ok = tp.ledger_release(l, l.key)
+		if held_or_published(l) && (resolved(s) || is_closed(s)) {
+			if l.stage == .Published {
+				tp.ledger_poll(l)
+			}
+			if tp.ledger_release(l, l.key) {
+				s.key_applied, s.key_retired = false, false
+				s.retries = 0
+				s.ok = true
+			}
 		}
 	case "new_generation":
-		if l.stage == .Idle && s.gen == 1 && !s.closed {
-			s.gen, s.next_serial = 2, 1
-			s.ok = true
+		// A new generation is a new session whose serial counter restarts.
+		if l.stage == .Idle && term.session_generation(sess) == 1 && !is_closed(s) && !s.rej {
+			session_close_down(s)
+			if session_open(s, 2) {
+				s.ok = true
+			}
 		}
 	case "enter":
 		if !s.destroyed && s.refs < MAX_REFS {
@@ -297,7 +459,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			s.ok = true
 		}
 	case "submit":
-		if !s.closed && s.gpu < MAX_GPU {
+		if !is_closed(s) && s.gpu < MAX_GPU {
 			s.gpu += 1
 			s.ok = true
 		}
@@ -307,7 +469,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			s.ok = true
 		}
 	case "own":
-		if s.owner == "ordinary" && (a.in_kind == "composing" || a.in_kind == "hop") && !s.closed {
+		if s.owner == "ordinary" && (a.in_kind == "composing" || a.in_kind == "hop") && !is_closed(s) {
 			s.owner = a.in_kind
 			s.ok = true
 		}
@@ -318,12 +480,13 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 	case "close":
 		tp.ledger_shutdown(l) // production: absorbing flag and a stop for a live key
-		s.closed = true
+		term.session_close(sess) // production: phase Closed, authority revoked
 		s.owner = "ordinary"
+		s.withdrawn += s.credit // an unused credit is withdrawn, never lost
 		s.credit = 0
 		s.ok = true
 	case "destroy":
-		if s.closed && s.refs == 0 && s.gpu == 0 && l.stage == .Idle && s.child == 0 {
+		if is_closed(s) && s.refs == 0 && s.gpu == 0 && l.stage == .Idle && s.child == 0 {
 			s.destroyed = true
 			s.ok = true
 		}
@@ -337,27 +500,38 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok := true
 	c :: q.check_field
 	l := &s.l
+	sess := &s.sess
 	ok = c(diffs, "op", e.action.op, s.action.op) && ok
 	ok = c(diffs, "in_gen", e.action.in_gen, s.action.in_gen) && ok
 	ok = c(diffs, "in_serial", e.action.in_serial, s.action.in_serial) && ok
 	ok = c(diffs, "in_kind", e.action.in_kind, s.action.in_kind) && ok
 	ok = c(diffs, "in_n", e.action.in_n, s.action.in_n) && ok
 	ok = c(diffs, "ok", e.ok, s.ok || s.action.op == "init") && ok
-	ok = c(diffs, "gen", e.gen, s.gen) && ok
-	ok = c(diffs, "next_serial", e.next_serial, s.next_serial) && ok
+	ok = c(diffs, "gen", e.gen, int(term.session_generation(sess))) && ok
+	ok = c(diffs, "next_serial", e.next_serial, int(term.session_next_serial(sess))) && ok
 	ok = c(diffs, "stage", e.stage, stage_num(l.stage)) && ok
 	// The model keeps the last key after release; the driver keeps its own copy of the key
 	// the PRODUCTION ledger accepted, and while a key is outstanding the ledger's own key
 	// must equal it.
 	if l.stage != .Idle {
 		ok = c(diffs, "ledger_key_matches", true, l.key == s.last_key) && ok
+		kind, serial := term.session_live(sess)
+		phase := term.session_phase(sess)
+		if !s.rej && (phase == .Running || phase == .Cancelling) {
+			ok = c(diffs, "session_live_serial", int(s.last_key.serial), int(serial)) && ok
+			ok = c(diffs, "session_live_kind", kind_name(s.last_key.kind), kind_name(kind)) && ok
+		}
 	}
 	ok = c(diffs, "key_gen", e.key_gen, int(s.last_key.generation)) && ok
 	ok = c(diffs, "key_serial", e.key_serial, int(s.last_key.serial)) && ok
 	ok = c(diffs, "key_kind", e.key_kind, kind_name(s.last_key.kind)) && ok
 	ok = c(diffs, "stopped", e.stopped, l.stop) && ok
+	ok = c(diffs, "cancelling", e.cancelling, term.session_phase(sess) == .Cancelling) && ok
+	ok = c(diffs, "rej", e.rej, s.rej) && ok
 	ok = c(diffs, "minted", e.minted, s.minted) && ok
 	ok = c(diffs, "credit", e.credit, s.credit) && ok
+	ok = c(diffs, "withdrawn", e.withdrawn, s.withdrawn) && ok
+	ok = c(diffs, "rejects", e.rejects, s.rejects) && ok
 	ok = c(diffs, "started", e.started, int(l.started)) && ok
 	ok = c(diffs, "released", e.released, int(l.released)) && ok
 	ok = c(diffs, "child", e.child, s.child) && ok
@@ -366,16 +540,19 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = c(diffs, "key_applied", e.key_applied, s.key_applied) && ok
 	ok = c(diffs, "retired", e.retired, s.retired) && ok
 	ok = c(diffs, "key_retired", e.key_retired, s.key_retired) && ok
+	ok = c(diffs, "retries", e.retries, s.retries) && ok
 	ok = c(diffs, "captured", e.captured, s.captured) && ok
 	ok = c(diffs, "dropped", e.dropped, s.dropped) && ok
 	ok = c(diffs, "refs", e.refs, s.refs) && ok
 	ok = c(diffs, "gpu", e.gpu, s.gpu) && ok
-	ok = c(diffs, "closed", e.closed, s.closed) && ok
+	ok = c(diffs, "closed", e.closed, is_closed(s)) && ok
 	ok = c(diffs, "destroyed", e.destroyed, s.destroyed) && ok
 	ok = c(diffs, "owner", e.owner, s.owner) && ok
 	ok = c(diffs, "failures", e.failures, s.failures) && ok
-	// Production conservation must hold at every step regardless of the expected row.
+	// Production conservation and authority must hold at every step regardless of the
+	// expected row: every minted credit is spent, refused, withdrawn or unused.
 	ok = c(diffs, "ledger_balanced", true, tp.ledger_balanced(l)) && ok
+	ok = c(diffs, "authority", s.minted, int(l.started) + s.rejects + s.credit + s.withdrawn) && ok
 	return ok
 }
 
@@ -384,6 +561,7 @@ action_name :: proc(a: Action) -> string {
 }
 
 cleanup :: proc(s: ^State) {
+	session_close_down(s)
 	s^ = {}
 }
 

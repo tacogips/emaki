@@ -2,6 +2,7 @@
 package terminal_view
 
 import "core:strings"
+import "core:unicode/utf8"
 import "../../document"
 import "../../hop"
 import gm "../../../vendor/gekko/metal"
@@ -98,7 +99,9 @@ view_encode :: proc(v: ^View, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescr
 		sel_from, sel_to = head, head
 	}
 	prompt_row := document.document_line_at_offset(doc, prompt)
-	head_row := document.document_line_at_offset(doc, head)
+	// While composing, `head` addresses the spliced display source of the prompt row, not
+	// the core document, so the document is never indexed with it.
+	head_row := prompt_row if composing else document.document_line_at_offset(doc, head)
 	shape := term.session_cursor_shape(s)
 
 	// Horizontal reveal of the caret column after an explicit move.
@@ -171,7 +174,13 @@ view_encode :: proc(v: ^View, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescr
 			cx := x0 + caret_x(e, local)
 			cw := v.char_w
 			if head < row_end {
-				nx := document.document_next_char_boundary(doc, head)
+				nx: uint
+				if composing {
+					_, width := utf8.decode_rune_in_string(e.src[local:])
+					nx = head + uint(max(width, 1))
+				} else {
+					nx = document.document_next_char_boundary(doc, head)
+				}
 				if nx <= row_end {
 					cw = max(caret_x(e, int(nx - e.from)) - caret_x(e, local), 1)
 				}
@@ -268,21 +277,29 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 		x += l.w + 16
 	}
 	bx, by, bw, bh := button_rect(w)
-	hint_clip := gm.Rect{0, 0, max(bx - 8, 0), HEADER_H}
-	if l := view_label(v, HINT_TEXT, .Muted); l != nil && l.ok && l.sprite.texture != nil && hint_clip.width > x {
-		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, hint_clip})
-	}
+	// The status badge ("Hop N targets", "running…") owns the strip left of the button;
+	// the hint is clipped before it so the two never overlap on a narrow window.
+	status: ^Label
+	status_x := bx - 8
 	if v.hop_active {
 		count := view_hop_count(v)
 		str := strings.concatenate({"Hop ", itoa(count), " targets"}, context.temp_allocator)
-		if l := view_label(v, str, .Count); l != nil && l.ok && l.sprite.texture != nil {
-			append(&v.draws, text.Draw{&l.sprite, {bx - l.w - 10 + l.pad, ty + l.asc / 2 - 1}, full})
-		}
+		status = view_label(v, str, .Count)
 	} else if phase == .Running || phase == .Cancelling {
 		str := "running…" if phase == .Running else "cancelling…"
-		if l := view_label(v, str, .Accent); l != nil && l.ok && l.sprite.texture != nil {
-			append(&v.draws, text.Draw{&l.sprite, {bx - l.w - 10, ty + l.asc / 2 - 1}, full})
-		}
+		status = view_label(v, str, .Accent)
+	}
+	have_status := status != nil && status.ok && status.sprite.texture != nil
+	if have_status {
+		status_x = bx - status.w - 10
+	}
+	hint_clip := gm.Rect{0, 0, max(status_x - 8, 0), HEADER_H}
+	if l := view_label(v, HINT_TEXT, .Muted); l != nil && l.ok && l.sprite.texture != nil && hint_clip.width > x {
+		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, hint_clip})
+	}
+	if have_status {
+		pad := status.pad if v.hop_active else 0
+		append(&v.draws, text.Draw{&status.sprite, {status_x + pad, ty + status.asc / 2 - 1}, full})
 	}
 	if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
 		px := bx + (bw - l.w) / 2 + l.pad

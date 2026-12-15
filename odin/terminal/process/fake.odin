@@ -212,10 +212,13 @@ fake_release :: proc(ctx: rawptr, env: ^Envelope) {
 	if env == nil || env.kind == .None {
 		return
 	}
+	// The ledger decides first (as adapter_release does): a stale or duplicated copy shares
+	// payload pointers with an envelope already freed and must not be freed or counted.
 	k := envelope_key(env)
-	envelope_free(env)
-	f.releases += 1
-	ledger_release(&f.ledger, k)
+	if ledger_release(&f.ledger, k) {
+		envelope_free(env)
+		f.releases += 1
+	}
 }
 
 fake_shutdown :: proc(ctx: rawptr) -> bool {

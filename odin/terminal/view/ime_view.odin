@@ -117,10 +117,10 @@ view_proj_note :: proc(v: ^View, lo, hi: int) {
 
 // view_proj_destroy cancels a composition and releases the session. The text client
 // must have been detached first; a bound session refuses with Busy and stays alive.
-view_proj_destroy :: proc(v: ^View) {
+view_proj_destroy :: proc(v: ^View) -> bool {
 	p := &v.proj
 	if !p.up {
-		return
+		return true
 	}
 	if ime.has_marked_text(&p.sess) {
 		ime.cancel(&p.sess)
@@ -128,7 +128,9 @@ view_proj_destroy :: proc(v: ^View) {
 	if ime.session_destroy(&p.sess) == .None {
 		delete(p.live)
 		p^ = {}
+		return true
 	}
+	return false // still bound: the projection stays valid under the text client
 }
 
 // view_ime_session exposes the session for ime.attach.
@@ -180,6 +182,12 @@ view_proj_flush :: proc(v: ^View) {
 // view_proj_cancel discards a composition (blur, close, owner cancelled by the core).
 view_proj_cancel :: proc(v: ^View) {
 	p := &v.proj
+	if p.in_hook > 0 {
+		// Inside an ime.Session notification: mutating the session here would be reentrant.
+		// Leave composition state untouched; the unwind path cancels and destroys it.
+		p.dirty = true
+		return
+	}
 	if p.up && ime.has_marked_text(&p.sess) {
 		p.cancels += 1
 		ime.cancel(&p.sess)

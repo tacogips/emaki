@@ -223,9 +223,8 @@ host_teardown :: proc(h: ^Host) -> bool {
 			h.has_held = false
 		}
 	}
-	if .View in h.up {
-		tv.view_destroy(&h.view)
-		h.up -= {.View}
+	if !host_release_view(h) {
+		clean = false // still bound: leaked rather than freed under the text client
 	}
 	if .Adapter in h.up {
 		clean = tp.adapter_destroy(&h.adapter) && clean
@@ -268,6 +267,9 @@ host_after :: proc(h: ^Host) {
 // A key-down delivery is fresh if its identity is neither a repeat of the previous one
 // nor older. The identity is recorded even when the event turns out ineligible.
 host_fresh_event :: proc(h: ^Host, ev: Key_Input) -> bool {
+	if !tv.finite(ev.timestamp) {
+		return false // NaN and infinities compare false against everything
+	}
 	if h.have_event && (ev.timestamp < h.last_ts || (ev.timestamp == h.last_ts && ev.identity == h.last_event)) {
 		return false
 	}
@@ -360,7 +362,14 @@ host_service :: proc(h: ^Host) {
 	}
 	s := &h.sess
 	if h.has_rejected {
-		st, _ := term.session_complete(s, h.rejected)
+		// A cancelled job whose start was refused has no worker envelope coming: retire
+		// it from the rejection itself (the full identity K is the rejected completion's).
+		st: term.Complete_Status
+		if term.session_phase(s) == .Cancelling {
+			st, _ = term.session_retire(s, h.rejected.generation, h.rejected.serial)
+		} else {
+			st, _ = term.session_complete(s, h.rejected)
+		}
 		if st != .Failed {
 			h.has_rejected = false
 			host_after(h)
@@ -561,15 +570,23 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 	if owner == .Composing || h.view.proj.composing {
 		return .Forward // the IME owns the key, Return and Escape included
 	}
-	if ev.key_code == KEY_RETURN || ev.key_code == KEY_ENTER {
-		host_return(h, ev)
-		return .Consumed
+	snap := term.session_vim_snapshot(s)
+	if (ev.key_code == KEY_RETURN || ev.key_code == KEY_ENTER) && .Command not_in mods {
+		if snap.mode == .Insert && !snap.has_prompt {
+			host_return(h, ev) // the only path that can submit
+			return .Consumed
+		}
+		// A pending Vim prompt (and Normal or Visual mode) owns Return: it executes the
+		// search or Ex line. The core refuses "enter" in Insert, so this can never submit.
+		if .Control in mods || ev.is_repeat || !host_fresh_event(h, ev) {
+			return .Consumed
+		}
+		return host_core_key(h, "enter", false)
 	}
 	if .Command in mods {
 		return .Consumed // Command chords arrive through performKeyEquivalent
 	}
 	ctrl := .Control in mods
-	snap := term.session_vim_snapshot(s)
 	if snap.mode == .Insert && !snap.has_prompt && !ctrl {
 		switch name {
 		case "up", "down", "left", "right", "backspace", "escape":
@@ -644,7 +661,8 @@ host_command :: proc(h: ^Host, c: Command) -> bool {
 		}
 	case .Cut:
 		rev, selection := term.session_revision(s), term.session_selection(s)
-		if term.session_phase(s) != .Ready || document_selection_empty(selection) {
+		// Validate before the clipboard is touched: a refused cut never overwrites it.
+		if term.session_phase(s) != .Ready || document_selection_empty(selection) || document.selection_from(selection) < term.session_prompt_start(s) {
 			break
 		}
 		owned, err := strings.clone(term.session_selected_text(s), h.allocator)

@@ -45,28 +45,61 @@ row_signature :: proc(spans: []term.Span, from: uint, n: int, blink_on: bool, ma
 	return h
 }
 
+// retire_sprite moves a live image to the retire list, where it stays pinned until the
+// GPU settles. It reports false when the list refuses (hard cap or allocation failure);
+// the sprite is then untouched and the caller MUST NOT destroy it or the structure that
+// owns it: an in-flight command buffer may still sample the texture (invariant 5).
 @(private)
-retire_sprite :: proc(v: ^View, sp: ^text.Sprite) {
-	if sp.ready || sp.texture != nil {
-		if len(v.retired) < MAX_RETIRED {
-			if _, err := append(&v.retired, Retired{sp^, 0}); err == nil {
-				sp^ = {}
-				v.stats.sprites_retired += 1
-				return
-			}
-		}
-		// The retire list is saturated or exhausted: the image stays pinned in place
-		// until the host drains; it is destroyed with the entry at close.
+retire_sprite :: proc(v: ^View, sp: ^text.Sprite) -> bool {
+	if !(sp.ready || sp.texture != nil) {
+		return true // nothing the GPU could reference
 	}
+	limit := v.retire_cap if v.retire_cap > 0 else 2 * MAX_RETIRED
+	if len(v.retired) >= limit {
+		v.stats.retire_refused += 1
+		return false
+	}
+	if _, err := append(&v.retired, Retired{sp^, 0}); err != nil {
+		v.stats.retire_refused += 1
+		return false
+	}
+	sp^ = {}
+	v.stats.sprites_retired += 1
+	return true
 }
 
 @(private)
-entry_destroy :: proc(v: ^View, e: ^Row_Entry, pin: bool) {
-	if pin {
-		retire_sprite(v, &e.sprite)
-		retire_sprite(v, &e.bold)
+sprite_live :: proc(sp: text.Sprite) -> bool {
+	return sp.ready || sp.texture != nil
+}
+
+// entry_retire_sprites pins both images of an entry. On refusal the entry keeps
+// whichever image could not be pinned and stays valid; flags only clear for images that
+// actually left the entry.
+@(private)
+entry_retire_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
+	ok := true
+	if retire_sprite(v, &e.sprite) {
+		e.sprite_ok = false
+	} else {
+		ok = false
 	}
-	text.sprite_destroy(&e.sprite)
+	if retire_sprite(v, &e.bold) {
+		e.bold_ok = false
+	} else {
+		ok = false
+	}
+	return ok
+}
+
+// entry_destroy frees an entry. With `pin` its images are retired first; when that is
+// refused nothing is freed and the entry stays owned by the caller.
+@(private)
+entry_destroy :: proc(v: ^View, e: ^Row_Entry, pin: bool) -> bool {
+	if pin && !entry_retire_sprites(v, e) {
+		return false
+	}
+	text.sprite_destroy(&e.sprite) // empty after a successful retire or on build failure
 	text.sprite_destroy(&e.bold)
 	if e.line_ok {
 		text.line_destroy(&e.line)
@@ -75,6 +108,7 @@ entry_destroy :: proc(v: ^View, e: ^Row_Entry, pin: bool) {
 	delete(e.pieces)
 	delete(e.src, v.allocator)
 	free(e, v.allocator)
+	return true
 }
 
 // view_row_entry returns the validated entry for `row`, building the layout, shaped
@@ -101,7 +135,9 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 		if e.line_ok && e.from == from && e.sig == sig && e.src == src {
 			return e
 		}
-		entry_destroy(v, e, true)
+		if !entry_destroy(v, e, true) {
+			return nil // the old image cannot be pinned: keep it, skip this row this frame
+		}
 		delete_key(&v.cache, row)
 	}
 
@@ -166,11 +202,9 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	if e.sprite_ok && e.scale == v.scale {
 		return true
 	}
-	retire_sprite(v, &e.sprite)
-	retire_sprite(v, &e.bold)
-	text.sprite_destroy(&e.sprite)
-	text.sprite_destroy(&e.bold)
-	e.sprite_ok, e.bold_ok = false, false
+	if !entry_retire_sprites(v, e) {
+		return false
+	}
 	runs := make([dynamic]text.Color_Run, 0, len(e.pieces), v.allocator)
 	defer delete(runs)
 	for p in e.pieces {
@@ -218,32 +252,41 @@ view_evict :: proc(v: ^View) {
 	}
 	for row in drop {
 		if e, ok := v.cache[row]; ok {
-			entry_destroy(v, e, true)
-			delete_key(&v.cache, row)
+			if entry_destroy(v, e, true) {
+				delete_key(&v.cache, row)
+			}
 		}
 	}
 }
 
-// Drop every entry (clear epoch, font change).
+// Drop every entry (clear epoch, font change). An entry whose image cannot be pinned
+// stays cached (content validation keeps it correct) and is freed by a later pass.
 view_release_rows :: proc(v: ^View) {
-	for _, e in v.cache {
-		entry_destroy(v, e, true)
+	drop := make([dynamic]uint, 0, len(v.cache), context.temp_allocator)
+	for row, e in v.cache {
+		if entry_destroy(v, e, true) {
+			append(&drop, row)
+		}
 	}
-	clear(&v.cache)
+	for row in drop {
+		delete_key(&v.cache, row)
+	}
 }
 
-// Move every sprite to the retire list, keeping layouts (scale change).
+// Move every sprite to the retire list, keeping layouts (scale change). A refused image
+// stays in place with its flag cleared, so it is retried before any rebuild.
 view_retire_sprites :: proc(v: ^View, seq: u32) {
 	for _, e in v.cache {
-		retire_sprite(v, &e.sprite)
-		retire_sprite(v, &e.bold)
+		entry_retire_sprites(v, e)
 		e.sprite_ok, e.bold_ok = false, false
 	}
 	for _, l in v.labels {
-		retire_sprite(v, &l.sprite)
-		l.ok = false
+		// A refused retirement keeps the image live, so the label must stay usable.
+		if retire_sprite(v, &l.sprite) {
+			l.ok = false
+		}
 	}
-	view_drop_labels(v)
+	view_drop_labels(v, false)
 }
 
 // view_trim_labels runs at the start of a frame: an oversized label cache is retired
@@ -255,17 +298,28 @@ view_trim_labels :: proc(v: ^View) {
 	for _, l in v.labels {
 		retire_sprite(v, &l.sprite)
 	}
-	view_drop_labels(v)
+	view_drop_labels(v, false)
 }
 
+// view_drop_labels frees labels that hold no image. With `force` (GPU drained, closing)
+// every label is destroyed with its image; otherwise a label whose image could not be
+// pinned stays cached (and is replaced on its next use).
 @(private)
-view_drop_labels :: proc(v: ^View) {
+view_drop_labels :: proc(v: ^View, force: bool) {
+	keep := make(map[string]^Label, 0, context.temp_allocator)
 	for k, l in v.labels {
+		if !force && sprite_live(l.sprite) {
+			keep[k] = l
+			continue
+		}
 		text.sprite_destroy(&l.sprite)
 		delete(k, v.allocator)
 		free(l, v.allocator)
 	}
 	clear(&v.labels)
+	for k, l in keep {
+		v.labels[k] = l
+	}
 }
 
 // view_collect destroys pinned images once the GPU is fully settled: every submission
@@ -291,10 +345,10 @@ view_backpressured :: proc(v: ^View) -> bool {
 // view_release_all destroys every resource. The host must have drained the GPU first.
 view_release_all :: proc(v: ^View) {
 	for _, e in v.cache {
-		entry_destroy(v, e, false)
+		entry_destroy(v, e, false) // GPU drained: the images die with the entry
 	}
 	clear(&v.cache)
-	view_drop_labels(v)
+	view_drop_labels(v, true)
 	for &r in v.retired {
 		text.sprite_destroy(&r.sprite)
 	}
@@ -387,8 +441,18 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 		return nil
 	}
 	if l, ok := v.labels[key]; ok {
-		delete(key, v.allocator)
-		return l
+		if l.scale == v.scale {
+			delete(key, v.allocator)
+			return l
+		}
+		// Rasterized for another scale: replace it, unless its image cannot be pinned.
+		if !retire_sprite(v, &l.sprite) {
+			delete(key, v.allocator)
+			return nil
+		}
+		old_key, _ := delete_key(&v.labels, key)
+		delete(old_key, v.allocator)
+		free(l, v.allocator)
 	}
 	if len(v.labels) >= MAX_LABELS + 64 {
 		delete(key, v.allocator) // never drop mid-frame: earlier draws point at cached labels
@@ -410,7 +474,7 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 	defer text.bitmap_destroy(&bm)
 	m := text.line_metrics(&ln)
 	l := new(Label, v.allocator)
-	l.pad, l.asc = pad, m.ascent
+	l.pad, l.asc, l.scale = pad, m.ascent, v.scale
 	l.w, l.h = m.advance + 2 * pad, m.ascent + m.descent + 2 * pad
 	up_ok := false
 	if bg.a > 0 {

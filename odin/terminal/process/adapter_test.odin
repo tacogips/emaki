@@ -203,6 +203,48 @@ when TERMINAL_FIXTURES {
 		return Spec{"/bin/pwd", pwd_argv[:], job.cwd, .Sanitized}
 	}
 
+	foreign import libc_t "system:System"
+
+	@(private = "file")
+	foreign libc_t {
+		@(link_name = "mkdtemp")
+		t_mkdtemp :: proc(template: [^]u8) -> [^]u8 ---
+		@(link_name = "chmod")
+		t_chmod :: proc(path: cstring, mode: u16) -> i32 ---
+		@(link_name = "rmdir")
+		t_rmdir :: proc(path: cstring) -> i32 ---
+		@(link_name = "getenv")
+		t_getenv :: proc(name: cstring) -> cstring ---
+	}
+
+	// POSIX cd needs search permission only: an execute-only (0111) directory is valid and
+	// a regular file is not a directory. Both results depend on reading st_mode from the
+	// correct struct stat layout (R2-4).
+	@(test)
+	resolve_dir_accepts_execute_only_directories_and_rejects_files :: proc(t: ^testing.T) {
+		base := "/tmp"
+		if e := t_getenv("TMPDIR"); e != nil && len(string(e)) > 0 {
+			base = string(e)
+		}
+		path := strings.concatenate({strings.trim_right(base, "/"), "/xonly.XXXXXXXX"}, context.temp_allocator)
+		buf := make([]u8, len(path) + 1, context.temp_allocator)
+		copy(buf, path)
+		if !testing.expect(t, t_mkdtemp(raw_data(buf)) != nil) {
+			return
+		}
+		dir := cstring(raw_data(buf))
+		defer t_rmdir(dir)
+		defer t_chmod(dir, 0o700) // restored first so rmdir can run
+		testing.expect_value(t, t_chmod(dir, 0o111), 0)
+		got, err := resolve_dir("/", string(dir), context.allocator)
+		defer delete(got)
+		testing.expect_value(t, err, Dir_Error.None)
+		testing.expect(t, len(got) > 0)
+		f, ferr := resolve_dir("/", "/etc/hosts", context.allocator)
+		defer delete(f)
+		testing.expect_value(t, ferr, Dir_Error.Not_Directory)
+	}
+
 	@(test)
 	fixture_printf_and_pwd_run_in_two_independent_directories :: proc(t: ^testing.T) {
 		a: Adapter

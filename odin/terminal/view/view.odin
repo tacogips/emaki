@@ -22,6 +22,7 @@ Stats :: struct {
 	frames_rejected:  u64,
 	labels_made:      u64,
 	zero_size_frames: u64,
+	retire_refused:   u64,
 }
 
 // A pinned image waiting for a settled GPU before it is destroyed.
@@ -56,6 +57,7 @@ Label :: struct {
 	w, h:   f64, // logical size of the badge
 	asc:    f64,
 	pad:    f64,
+	scale:  [2]f64, // scale the image was rasterized for
 }
 
 Up :: enum u8 {
@@ -126,6 +128,7 @@ View :: struct {
 	cache:        map[uint]^Row_Entry,
 	labels:       map[string]^Label,
 	retired:      [dynamic]Retired,
+	retire_cap:   int, // hard cap of the retire list; 0 selects 2*MAX_RETIRED (tests lower it)
 	quads:        [dynamic]gm.Quad,
 	draws:        [dynamic]text.Draw,
 	stats:        Stats,
@@ -179,19 +182,24 @@ view_destroy_partial :: proc(v: ^View) {
 	v^ = {}
 }
 
-// view_destroy releases everything. The caller must have drained the GPU (every frame
-// terminal) and detached the IME; it asserts that no sprite is still pinned.
-view_destroy :: proc(v: ^View) {
+// view_destroy releases everything and reports whether it did. The caller must have
+// drained the GPU (every frame terminal) and detached the IME. While the IME session is
+// still bound (a text callback is running) nothing is released and the view stays valid
+// for a later retry; it is never zeroed under AppKit.
+view_destroy :: proc(v: ^View) -> bool {
 	if !v.ready {
-		return
+		return true
 	}
-	view_proj_destroy(v)
+	if !view_proj_destroy(v) {
+		return false
+	}
 	view_release_all(v)
 	if .Painter in v.up {
 		text.painter_destroy(&v.painter)
 	}
 	v.up -= {.Painter}
 	view_destroy_partial(v)
+	return true
 }
 
 // view_attach_renderer creates the sprite painter. The renderer must outlive it.

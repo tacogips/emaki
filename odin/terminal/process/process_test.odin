@@ -402,3 +402,39 @@ fake_runner_cancel_first_publishes_a_stopped_envelope :: proc(t: ^testing.T) {
 	testing.expect_value(t, env.stdout, "")
 	r.release(r.ctx, &env)
 }
+
+// A stale or duplicated envelope copy shares payload pointers with an envelope that was
+// already freed: releasing it must neither free again nor count (R2-6b).
+@(test)
+fake_release_ignores_stale_and_duplicate_copies :: proc(t: ^testing.T) {
+	f: Fake_Runner
+	fake_init(&f, respond_echo)
+	defer fake_destroy(&f)
+	r := fake_runner(&f)
+	req := term.Request {
+		kind       = .Run,
+		generation = 1,
+		serial     = 1,
+		command    = "echo hi",
+		cwd        = "/tmp",
+		allocator  = context.allocator,
+	}
+	testing.expect_value(t, r.start(r.ctx, &req), Start_Status.Accepted)
+	env, ok := r.poll(r.ctx)
+	testing.expect(t, ok)
+	stale := Envelope {
+		generation = 1,
+		serial     = 99, // another key
+		kind       = .Run,
+		allocator  = context.allocator,
+	}
+	r.release(r.ctx, &stale)
+	testing.expect_value(t, f.releases, 0)
+	testing.expect_value(t, f.ledger.stage, Stage.Held) // the held key is untouched
+	dup := env // a duplicate copy taken before the release
+	r.release(r.ctx, &env)
+	testing.expect_value(t, f.releases, 1)
+	r.release(r.ctx, &dup) // the key is no longer held: no double free, no count
+	testing.expect_value(t, f.releases, 1)
+	testing.expect_value(t, f.ledger.stage, Stage.Idle)
+}

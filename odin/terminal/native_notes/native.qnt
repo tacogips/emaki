@@ -1,27 +1,48 @@
 // Bounded model of the native terminal lifetime, ownership and authority machine
 // (odin/terminal/process ledger, view, app host). It is independent of the Odin
 // implementation and of Lifetime.lean's encoding (it adds identities, generations,
-// kinds, owners, stream captures and failures).
+// kinds, owners, stream captures and failures) but agrees with it on the semantics:
 //
+//   * a job that completes normally is APPLIED (session Running); a job the user
+//     cancelled is RETIRED (session Cancelling). The two are mutually exclusive per key
+//   * every delivery credit is spent by a start, spent by a refused start, withdrawn by
+//     close, or still unused: started + rejects + credit + withdrawn == minted
+//   * a refused Runner.start leaves the session running without a ledger job; it is
+//     completed, or retired from the rejection when cancelled (no stranded Cancelling)
+//   * a held result is retried after a failed application (apply_fail) and is released
+//     only after it is resolved or the session is closed
 //   * two generations; the serial counter RESTARTS with each generation, so the same
 //     serial value is reused across generations (identity = generation, serial, kind)
 //   * both kinds: Run and Change_Dir
-//   * two fresh deliveries may be minted over a run; a delivery credit is consumed by
-//     exactly one start
 //   * small stream cap (CAP) and bounded frame counter (MAX_GPU)
 //   * input ownership: ordinary, composing (IME) and hop; at most one owner
-//   * callbacks (refs), GPU frames, spawn failure, refusal, close and destroy
+//   * callbacks (refs), GPU frames, spawn failure, close and destroy
 //
-// Every transition records `op` and ALL its inputs in the post-state, from init on:
-// `op`, `in_gen`, `in_serial`, `in_kind`, `in_n`. Refused transitions are recorded with
-// `ok = false` and leave every other variable unchanged.
+// Every transition is a pure function St => St that records `op` and ALL its inputs in
+// the post-state (`op`, `in_gen`, `in_serial`, `in_kind`, `in_n`). Refused transitions
+// are recorded with `ok = false` and leave every other variable unchanged. The state
+// variables stay FLAT so ITF rows are exactly the variable list the replay driver reads.
 module native {
   val CAP = 4
   val MAX_GPU = 2
   val MAX_REFS = 2
   val MAX_MINT = 2
+  val MAX_RETRY = 2
   val GENS = Set(1, 2)
   val KINDS = Set("run", "cd")
+
+  type St = {
+    op: str, ok: bool, in_gen: int, in_serial: int, in_kind: str, in_n: int,
+    gen: int, next_serial: int, stage: int,
+    key_gen: int, key_serial: int, key_kind: str,
+    stopped: bool, cancelling: bool, rej: bool,
+    minted: int, credit: int, withdrawn: int, rejects: int, started: int, released: int,
+    child: int, signals: int,
+    applied: int, key_applied: bool, retired: int, key_retired: bool, retries: int,
+    captured: int, dropped: int,
+    refs: int, gpu: int, closed: bool, destroyed: bool,
+    owner: str, failures: int
+  }
 
   var op: str
   var ok: bool
@@ -32,13 +53,17 @@ module native {
 
   var gen: int            // current generation (1 or 2)
   var next_serial: int    // next serial within the generation (restarts at 1)
-  var stage: int          // 0 idle, 1 queued, 2 working, 3 published
+  var stage: int          // 0 idle, 1 queued, 2 working, 3 published or held
   var key_gen: int
   var key_serial: int
   var key_kind: str
   var stopped: bool
+  var cancelling: bool    // session phase Cancelling for the live job
+  var rej: bool           // session Running on a refused start (no ledger job)
   var minted: int
   var credit: int
+  var withdrawn: int      // unused credits revoked by close
+  var rejects: int        // credits spent by a refused Runner.start
   var started: int
   var released: int
   var child: int
@@ -47,6 +72,7 @@ module native {
   var key_applied: bool
   var retired: int
   var key_retired: bool
+  var retries: int        // failed applications of the held result
   var captured: int       // bytes retained by the capped capture of the live job
   var dropped: int        // bytes dropped (cap reached) for the live job
   var refs: int
@@ -56,337 +82,263 @@ module native {
   var owner: str          // "ordinary" | "composing" | "hop"
   var failures: int       // injected spawn failures
 
-  def stage_live = stage != 0
-
-  action init = all {
-    op' = "init", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-    gen' = 1, next_serial' = 1, stage' = 0, key_gen' = 0, key_serial' = 0, key_kind' = "",
-    stopped' = false, minted' = 0, credit' = 0, started' = 0, released' = 0, child' = 0,
-    signals' = 0, applied' = 0, key_applied' = false, retired' = 0, key_retired' = false,
-    captured' = 0, dropped' = 0, refs' = 0, gpu' = 0, closed' = false, destroyed' = false,
-    owner' = "ordinary", failures' = 0,
+  // The current state as one record, and the commit of a next record to the variables.
+  val cur: St = {
+    op: op, ok: ok, in_gen: in_gen, in_serial: in_serial, in_kind: in_kind, in_n: in_n,
+    gen: gen, next_serial: next_serial, stage: stage,
+    key_gen: key_gen, key_serial: key_serial, key_kind: key_kind,
+    stopped: stopped, cancelling: cancelling, rej: rej,
+    minted: minted, credit: credit, withdrawn: withdrawn, rejects: rejects,
+    started: started, released: released, child: child, signals: signals,
+    applied: applied, key_applied: key_applied, retired: retired,
+    key_retired: key_retired, retries: retries, captured: captured, dropped: dropped,
+    refs: refs, gpu: gpu, closed: closed, destroyed: destroyed, owner: owner,
+    failures: failures
   }
 
-  // --- helper: a refused transition changes nothing but the recorded op and inputs
-  action refuse(o: str, g: int, s: int, k: str, n: int): bool = all {
-    op' = o, ok' = false, in_gen' = g, in_serial' = s, in_kind' = k, in_n' = n,
-    gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-    key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-    credit' = credit, started' = started, released' = released, child' = child,
-    signals' = signals, applied' = applied, key_applied' = key_applied, retired' = retired,
-    key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-    gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner, failures' = failures,
+  action commit(n: St): bool = all {
+    op' = n.op, ok' = n.ok, in_gen' = n.in_gen, in_serial' = n.in_serial,
+    in_kind' = n.in_kind, in_n' = n.in_n,
+    gen' = n.gen, next_serial' = n.next_serial, stage' = n.stage,
+    key_gen' = n.key_gen, key_serial' = n.key_serial, key_kind' = n.key_kind,
+    stopped' = n.stopped, cancelling' = n.cancelling, rej' = n.rej,
+    minted' = n.minted, credit' = n.credit, withdrawn' = n.withdrawn,
+    rejects' = n.rejects, started' = n.started, released' = n.released,
+    child' = n.child, signals' = n.signals,
+    applied' = n.applied, key_applied' = n.key_applied, retired' = n.retired,
+    key_retired' = n.key_retired, retries' = n.retries,
+    captured' = n.captured, dropped' = n.dropped,
+    refs' = n.refs, gpu' = n.gpu, closed' = n.closed, destroyed' = n.destroyed,
+    owner' = n.owner, failures' = n.failures,
   }
 
+  action init = commit({
+    op: "init", ok: true, in_gen: 0, in_serial: 0, in_kind: "", in_n: 0,
+    gen: 1, next_serial: 1, stage: 0, key_gen: 0, key_serial: 0, key_kind: "",
+    stopped: false, cancelling: false, rej: false,
+    minted: 0, credit: 0, withdrawn: 0, rejects: 0, started: 0, released: 0,
+    child: 0, signals: 0, applied: 0, key_applied: false, retired: 0, key_retired: false,
+    retries: 0, captured: 0, dropped: 0, refs: 0, gpu: 0, closed: false, destroyed: false,
+    owner: "ordinary", failures: 0
+  })
+
+  // --- recording helpers --------------------------------------------------------------
+  pure def rec(s: St, o: str, g: int, sr: int, k: str, n: int): St =
+    { ...s, op: o, ok: true, in_gen: g, in_serial: sr, in_kind: k, in_n: n }
+
+  pure def refuse(s: St, o: str, g: int, sr: int, k: str, n: int): St =
+    { ...s, op: o, ok: false, in_gen: g, in_serial: sr, in_kind: k, in_n: n }
+
+  // --- transitions --------------------------------------------------------------------
   // A fresh delivery: allowed only when no unused credit exists, below the mint bound.
-  action mint: bool =
-    if (credit == 0 and not(closed) and minted < MAX_MINT) all {
-      op' = "mint", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-      minted' = minted + 1, credit' = 1,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped,
-      started' = started, released' = released, child' = child, signals' = signals,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("mint", 0, 0, "", 0)
+  // A duplicate delivery while a credit is unused is refused.
+  pure def t_mint(s: St): St =
+    if (s.credit == 0 and not(s.closed) and s.minted < MAX_MINT)
+      { ...rec(s, "mint", 0, 0, "", 0), minted: s.minted + 1, credit: 1 }
+    else refuse(s, "mint", 0, 0, "", 0)
 
   // Dispatch consumes the credit and keys the job (gen, serial, kind).
-  action start(kind: str): bool =
-    if (stage == 0 and credit == 1 and not(closed) and owner == "ordinary") all {
-      op' = "start", ok' = true, in_gen' = gen, in_serial' = next_serial, in_kind' = kind,
-      in_n' = 0,
-      stage' = 1, credit' = 0, started' = started + 1, key_gen' = gen,
-      key_serial' = next_serial, key_kind' = kind, next_serial' = next_serial + 1,
-      stopped' = false, key_applied' = false, key_retired' = false, captured' = 0,
-      dropped' = 0,
-      gen' = gen, minted' = minted, released' = released, child' = child,
-      signals' = signals, applied' = applied, retired' = retired, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("start", gen, next_serial, kind, 0)
+  pure def t_start(s: St, kind: str): St =
+    if (s.stage == 0 and s.credit == 1 and not(s.closed) and not(s.rej) and s.owner == "ordinary")
+      { ...rec(s, "start", s.gen, s.next_serial, kind, 0),
+        stage: 1, credit: 0, started: s.started + 1, key_gen: s.gen,
+        key_serial: s.next_serial, key_kind: kind, next_serial: s.next_serial + 1,
+        stopped: false, cancelling: false, key_applied: false, key_retired: false,
+        retries: 0, captured: 0, dropped: 0 }
+    else refuse(s, "start", s.gen, s.next_serial, kind, 0)
 
-  action take: bool =
-    if (stage == 1) all {
-      op' = "take", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-      stage' = 2,
-      gen' = gen, next_serial' = next_serial, key_gen' = key_gen, key_serial' = key_serial,
-      key_kind' = key_kind, stopped' = stopped, minted' = minted, credit' = credit,
-      started' = started, released' = released, child' = child, signals' = signals,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("take", 0, 0, "", 0)
+  // Runner.start refused: the credit is spent, the session is Running, no ledger job.
+  pure def t_reject_start(s: St, kind: str): St =
+    if (s.stage == 0 and s.credit == 1 and not(s.closed) and not(s.rej) and s.owner == "ordinary")
+      { ...rec(s, "reject_start", s.gen, s.next_serial, kind, 0),
+        credit: 0, rejects: s.rejects + 1, rej: true, next_serial: s.next_serial + 1 }
+    else refuse(s, "reject_start", s.gen, s.next_serial, kind, 0)
+
+  pure def t_take(s: St): St =
+    if (s.stage == 1) { ...rec(s, "take", 0, 0, "", 0), stage: 2 }
+    else refuse(s, "take", 0, 0, "", 0)
 
   // Spawn only for kind run; refused when a stop is already recorded (stop before spawn).
-  action spawn: bool =
-    if (stage == 2 and child == 0 and not(stopped) and key_kind == "run") all {
-      op' = "spawn", ok' = true, in_gen' = key_gen, in_serial' = key_serial,
-      in_kind' = key_kind, in_n' = 0,
-      child' = 1,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, signals' = signals,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("spawn", key_gen, key_serial, key_kind, 0)
+  pure def t_spawn(s: St): St =
+    if (s.stage == 2 and s.child == 0 and not(s.stopped) and s.key_kind == "run")
+      { ...rec(s, "spawn", s.key_gen, s.key_serial, s.key_kind, 0), child: 1 }
+    else refuse(s, "spawn", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // A signal requires an unreaped child.
-  action signal: bool =
-    if (child == 1) all {
-      op' = "signal", ok' = true, in_gen' = key_gen, in_serial' = key_serial,
-      in_kind' = key_kind, in_n' = 0,
-      signals' = signals + 1,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("signal", key_gen, key_serial, key_kind, 0)
+  pure def t_signal(s: St): St =
+    if (s.child == 1)
+      { ...rec(s, "signal", s.key_gen, s.key_serial, s.key_kind, 0), signals: s.signals + 1 }
+    else refuse(s, "signal", s.key_gen, s.key_serial, s.key_kind, 0)
 
-  action reap: bool =
-    if (child == 1) all {
-      op' = "reap", ok' = true, in_gen' = key_gen, in_serial' = key_serial,
-      in_kind' = key_kind, in_n' = 0,
-      child' = 0,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, signals' = signals,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("reap", key_gen, key_serial, key_kind, 0)
+  pure def t_reap(s: St): St =
+    if (s.child == 1) { ...rec(s, "reap", s.key_gen, s.key_serial, s.key_kind, 0), child: 0 }
+    else refuse(s, "reap", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // Bounded prefix capture of n bytes from the live job's streams.
-  action capture(n: int): bool =
-    if (stage == 2 and n >= 0 and n <= 3) all {
-      op' = "capture", ok' = true, in_gen' = key_gen, in_serial' = key_serial,
-      in_kind' = key_kind, in_n' = n,
-      captured' = captured + (if (n < CAP - captured) n else CAP - captured),
-      dropped' = dropped + (if (n < CAP - captured) 0 else n - (CAP - captured)),
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, refs' = refs, gpu' = gpu,
-      closed' = closed, destroyed' = destroyed, owner' = owner, failures' = failures,
-    } else refuse("capture", key_gen, key_serial, key_kind, n)
+  pure def t_capture(s: St, n: int): St =
+    if (s.stage == 2 and n >= 0 and n <= 3)
+      { ...rec(s, "capture", s.key_gen, s.key_serial, s.key_kind, n),
+        captured: s.captured + (if (n < CAP - s.captured) n else CAP - s.captured),
+        dropped: s.dropped + (if (n < CAP - s.captured) 0 else n - (CAP - s.captured)) }
+    else refuse(s, "capture", s.key_gen, s.key_serial, s.key_kind, n)
 
   // Publication requires the child reaped (or never spawned).
-  action publish: bool =
-    if (stage == 2 and child == 0) all {
-      op' = "publish", ok' = true, in_gen' = key_gen, in_serial' = key_serial,
-      in_kind' = key_kind, in_n' = 0,
-      stage' = 3,
-      gen' = gen, next_serial' = next_serial, key_gen' = key_gen, key_serial' = key_serial,
-      key_kind' = key_kind, stopped' = stopped, minted' = minted, credit' = credit,
-      started' = started, released' = released, child' = child, signals' = signals,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("publish", key_gen, key_serial, key_kind, 0)
+  pure def t_publish(s: St): St =
+    if (s.stage == 2 and s.child == 0)
+      { ...rec(s, "publish", s.key_gen, s.key_serial, s.key_kind, 0), stage: 3 }
+    else refuse(s, "publish", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // Spawn failure publishes a diagnostic for the same key without a child.
-  action fail_spawn: bool =
-    if (stage == 2 and child == 0 and key_kind == "run" and failures < 1) all {
-      op' = "fail_spawn", ok' = true, in_gen' = key_gen, in_serial' = key_serial,
-      in_kind' = key_kind, in_n' = 0,
-      stage' = 3, failures' = failures + 1,
-      gen' = gen, next_serial' = next_serial, key_gen' = key_gen, key_serial' = key_serial,
-      key_kind' = key_kind, stopped' = stopped, minted' = minted, credit' = credit,
-      started' = started, released' = released, child' = child, signals' = signals,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-    } else refuse("fail_spawn", key_gen, key_serial, key_kind, 0)
+  pure def t_fail_spawn(s: St): St =
+    if (s.stage == 2 and s.child == 0 and s.key_kind == "run" and s.failures < 1)
+      { ...rec(s, "fail_spawn", s.key_gen, s.key_serial, s.key_kind, 0),
+        stage: 3, failures: s.failures + 1 }
+    else refuse(s, "fail_spawn", s.key_gen, s.key_serial, s.key_kind, 0)
 
-  // A stop names an identity; only the live key's identity records a stop, and only
-  // before publication (Late/Stale otherwise).
-  action stop(g: int, s: int, k: str): bool =
-    if ((stage == 1 or stage == 2) and g == key_gen and s == key_serial) all {
-      op' = "stop", ok' = true, in_gen' = g, in_serial' = s, in_kind' = k, in_n' = 0,
-      stopped' = true,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, minted' = minted, credit' = credit,
-      started' = started, released' = released, child' = child, signals' = signals,
-      applied' = applied, key_applied' = key_applied, retired' = retired,
-      key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-      gpu' = gpu, closed' = closed, destroyed' = destroyed, owner' = owner,
-      failures' = failures,
-    } else refuse("stop", g, s, k, 0)
+  // The session decides to cancel (session_cancel): phase Cancelling. The stop is
+  // forwarded to the runner later (t_stop) and may be overtaken by publication.
+  pure def t_cancel(s: St): St =
+    if ((s.stage != 0 or s.rej) and not(s.closed) and not(s.cancelling)
+        and not(s.key_applied) and not(s.key_retired))
+      { ...rec(s, "cancel", s.key_gen, s.key_serial, s.key_kind, 0), cancelling: true }
+    else refuse(s, "cancel", s.key_gen, s.key_serial, s.key_kind, 0)
 
-  // Apply requires the exact identity, a published, non-stopped result, open session.
-  action apply(g: int, s: int, k: str): bool =
-    if (stage == 3 and not(stopped) and not(key_applied) and not(closed)
-        and g == key_gen and s == key_serial and k == key_kind) all {
-      op' = "apply", ok' = true, in_gen' = g, in_serial' = s, in_kind' = k, in_n' = 0,
-      applied' = applied + 1, key_applied' = true,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, retired' = retired, key_retired' = key_retired,
-      captured' = captured, dropped' = dropped, refs' = refs, gpu' = gpu,
-      closed' = closed, destroyed' = destroyed, owner' = owner, failures' = failures,
-    } else refuse("apply", g, s, k, 0)
+  // A stop names an identity; only the live key's identity records a stop, only before
+  // publication (Late/Stale otherwise), and only after the session decided (cancel/close).
+  pure def t_stop(s: St, g: int, sr: int, k: str): St =
+    if ((s.stage == 1 or s.stage == 2) and g == s.key_gen and sr == s.key_serial
+        and (s.cancelling or s.closed))
+      { ...rec(s, "stop", g, sr, k, 0), stopped: true }
+    else refuse(s, "stop", g, sr, k, 0)
 
-  // Retirement consumes the identity at most once.
-  action retire(g: int, s: int, k: str): bool =
-    if (key_applied and not(key_retired) and g == key_gen and s == key_serial and k == key_kind) all {
-      op' = "retire", ok' = true, in_gen' = g, in_serial' = s, in_kind' = k, in_n' = 0,
-      retired' = retired + 1, key_retired' = true,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      captured' = captured, dropped' = dropped, refs' = refs, gpu' = gpu,
-      closed' = closed, destroyed' = destroyed, owner' = owner, failures' = failures,
-    } else refuse("retire", g, s, k, 0)
+  // Apply: session Running, exact identity, a published result, open session.
+  pure def t_apply(s: St, g: int, sr: int, k: str): St =
+    if (s.stage == 3 and not(s.cancelling) and not(s.closed) and not(s.key_applied)
+        and not(s.key_retired) and g == s.key_gen and sr == s.key_serial and k == s.key_kind)
+      { ...rec(s, "apply", g, sr, k, 0), applied: s.applied + 1, key_applied: true }
+    else refuse(s, "apply", g, sr, k, 0)
 
-  action release: bool =
-    if (stage == 3) all {
-      op' = "release", ok' = true, in_gen' = key_gen, in_serial' = key_serial,
-      in_kind' = key_kind, in_n' = 0,
-      stage' = 0, released' = released + 1, stopped' = false,
-      gen' = gen, next_serial' = next_serial, key_gen' = key_gen, key_serial' = key_serial,
-      key_kind' = key_kind, minted' = minted, credit' = credit, started' = started,
-      child' = child, signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, refs' = refs, gpu' = gpu, closed' = closed,
-      destroyed' = destroyed, owner' = owner, failures' = failures,
-    } else refuse("release", key_gen, key_serial, key_kind, 0)
+  // The held result could not be applied (allocation failure): it is kept and retried.
+  pure def t_apply_fail(s: St): St =
+    if (s.stage == 3 and not(s.closed) and not(s.key_applied) and not(s.key_retired)
+        and s.retries < MAX_RETRY)
+      { ...rec(s, "apply_fail", s.key_gen, s.key_serial, s.key_kind, 0), retries: s.retries + 1 }
+    else refuse(s, "apply_fail", s.key_gen, s.key_serial, s.key_kind, 0)
+
+  // Retire: session Cancelling and the matching terminal result arrived. The cancelled
+  // job is retired INSTEAD of applied; the session returns to Ready.
+  pure def t_retire(s: St, g: int, sr: int, k: str): St =
+    if (s.stage == 3 and s.cancelling and not(s.closed) and not(s.key_applied)
+        and not(s.key_retired) and g == s.key_gen and sr == s.key_serial and k == s.key_kind)
+      { ...rec(s, "retire", g, sr, k, 0), retired: s.retired + 1, key_retired: true,
+        cancelling: false }
+    else refuse(s, "retire", g, sr, k, 0)
+
+  // A refused start completes as a diagnostic, unless the user cancelled meanwhile.
+  pure def t_complete_rej(s: St): St =
+    if (s.rej and not(s.cancelling) and not(s.closed))
+      { ...rec(s, "complete_rej", s.key_gen, s.key_serial, s.key_kind, 0), rej: false }
+    else refuse(s, "complete_rej", s.key_gen, s.key_serial, s.key_kind, 0)
+
+  // A cancelled refused start retires from the rejection itself: no worker envelope will
+  // ever arrive, so waiting for one would strand the session in Cancelling.
+  pure def t_retire_rej(s: St): St =
+    if (s.rej and s.cancelling and not(s.closed))
+      { ...rec(s, "retire_rej", s.key_gen, s.key_serial, s.key_kind, 0),
+        rej: false, cancelling: false }
+    else refuse(s, "retire_rej", s.key_gen, s.key_serial, s.key_kind, 0)
+
+  // Release returns the slot. A key is released only after it was resolved (applied or
+  // retired) or the session closed; the per-key flags end with the key.
+  pure def t_release(s: St): St =
+    if (s.stage == 3 and (s.key_applied or s.key_retired or s.closed))
+      { ...rec(s, "release", s.key_gen, s.key_serial, s.key_kind, 0),
+        stage: 0, released: s.released + 1, stopped: false, cancelling: false,
+        key_applied: false, key_retired: false, retries: 0 }
+    else refuse(s, "release", s.key_gen, s.key_serial, s.key_kind, 0)
 
   // A new generation restarts serials (reusing serial 1) once the ledger is idle.
-  action new_generation: bool =
-    if (stage == 0 and gen == 1 and not(closed)) all {
-      op' = "new_generation", ok' = true, in_gen' = 2, in_serial' = 0, in_kind' = "", in_n' = 0,
-      gen' = 2, next_serial' = 1,
-      stage' = stage, key_gen' = key_gen, key_serial' = key_serial, key_kind' = key_kind,
-      stopped' = stopped, minted' = minted, credit' = credit, started' = started,
-      released' = released, child' = child, signals' = signals, applied' = applied,
-      key_applied' = key_applied, retired' = retired, key_retired' = key_retired,
-      captured' = captured, dropped' = dropped, refs' = refs, gpu' = gpu,
-      closed' = closed, destroyed' = destroyed, owner' = owner, failures' = failures,
-    } else refuse("new_generation", 2, 0, "", 0)
+  pure def t_new_generation(s: St): St =
+    if (s.stage == 0 and s.gen == 1 and not(s.closed) and not(s.rej))
+      { ...rec(s, "new_generation", 2, 0, "", 0), gen: 2, next_serial: 1 }
+    else refuse(s, "new_generation", 2, 0, "", 0)
 
   // Native callbacks: bounded reentrancy; none can enter after destroy.
-  action enter: bool =
-    if (not(destroyed) and refs < MAX_REFS) all {
-      op' = "enter", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-      refs' = refs + 1,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, gpu' = gpu, closed' = closed, destroyed' = destroyed,
-      owner' = owner, failures' = failures,
-    } else refuse("enter", 0, 0, "", 0)
+  pure def t_enter(s: St): St =
+    if (not(s.destroyed) and s.refs < MAX_REFS) { ...rec(s, "enter", 0, 0, "", 0), refs: s.refs + 1 }
+    else refuse(s, "enter", 0, 0, "", 0)
 
-  action exit_cb: bool =
-    if (refs > 0) all {
-      op' = "exit", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-      refs' = refs - 1,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, gpu' = gpu, closed' = closed, destroyed' = destroyed,
-      owner' = owner, failures' = failures,
-    } else refuse("exit", 0, 0, "", 0)
+  pure def t_exit(s: St): St =
+    if (s.refs > 0) { ...rec(s, "exit", 0, 0, "", 0), refs: s.refs - 1 }
+    else refuse(s, "exit", 0, 0, "", 0)
 
-  action submit: bool =
-    if (not(closed) and gpu < MAX_GPU) all {
-      op' = "submit", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-      gpu' = gpu + 1,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, refs' = refs, closed' = closed, destroyed' = destroyed,
-      owner' = owner, failures' = failures,
-    } else refuse("submit", 0, 0, "", 0)
+  pure def t_submit(s: St): St =
+    if (not(s.closed) and s.gpu < MAX_GPU) { ...rec(s, "submit", 0, 0, "", 0), gpu: s.gpu + 1 }
+    else refuse(s, "submit", 0, 0, "", 0)
 
-  action finish: bool =
-    if (gpu > 0) all {
-      op' = "finish", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-      gpu' = gpu - 1,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, refs' = refs, closed' = closed, destroyed' = destroyed,
-      owner' = owner, failures' = failures,
-    } else refuse("finish", 0, 0, "", 0)
+  pure def t_finish(s: St): St =
+    if (s.gpu > 0) { ...rec(s, "finish", 0, 0, "", 0), gpu: s.gpu - 1 }
+    else refuse(s, "finish", 0, 0, "", 0)
 
   // Input ownership: composition and Hop exclude each other and ordinary dispatch.
-  action own(o: str): bool =
-    if (owner == "ordinary" and (o == "composing" or o == "hop") and not(closed)) all {
-      op' = "own", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = o, in_n' = 0,
-      owner' = o,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, refs' = refs, gpu' = gpu, closed' = closed,
-      destroyed' = destroyed, failures' = failures,
-    } else refuse("own", 0, 0, o, 0)
+  pure def t_own(s: St, o: str): St =
+    if (s.owner == "ordinary" and (o == "composing" or o == "hop") and not(s.closed))
+      { ...rec(s, "own", 0, 0, o, 0), owner: o }
+    else refuse(s, "own", 0, 0, o, 0)
 
-  action disown: bool =
-    if (owner != "ordinary") all {
-      op' = "disown", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = owner, in_n' = 0,
-      owner' = "ordinary",
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, refs' = refs, gpu' = gpu, closed' = closed,
-      destroyed' = destroyed, failures' = failures,
-    } else refuse("disown", 0, 0, "", 0)
+  pure def t_disown(s: St): St =
+    if (s.owner != "ordinary") { ...rec(s, "disown", 0, 0, s.owner, 0), owner: "ordinary" }
+    else refuse(s, "disown", 0, 0, "", 0)
 
-  // Close is absorbing: it ends ownership and withdraws any unused credit.
-  action close: bool = all {
-    op' = "close", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-    closed' = true, owner' = "ordinary", credit' = 0,
-    stopped' = (if (stage == 1 or stage == 2) true else stopped),   // ledger_shutdown records a stop
-    gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-    key_serial' = key_serial, key_kind' = key_kind, minted' = minted,
-    started' = started, released' = released, child' = child, signals' = signals,
-    applied' = applied, key_applied' = key_applied, retired' = retired,
-    key_retired' = key_retired, captured' = captured, dropped' = dropped, refs' = refs,
-    gpu' = gpu, destroyed' = destroyed, failures' = failures,
-  }
+  // Close is absorbing: it ends ownership, WITHDRAWS any unused credit (so the authority
+  // sum stays exact) and records the ledger_shutdown stop for a live key.
+  pure def t_close(s: St): St =
+    { ...rec(s, "close", 0, 0, "", 0),
+      closed: true, cancelling: false, owner: "ordinary", credit: 0, withdrawn: s.withdrawn + s.credit,
+      stopped: (if (s.stage == 1 or s.stage == 2) true else s.stopped) }
 
-  action destroy: bool =
-    if (closed and refs == 0 and gpu == 0 and stage == 0 and child == 0) all {
-      op' = "destroy", ok' = true, in_gen' = 0, in_serial' = 0, in_kind' = "", in_n' = 0,
-      destroyed' = true,
-      gen' = gen, next_serial' = next_serial, stage' = stage, key_gen' = key_gen,
-      key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped, minted' = minted,
-      credit' = credit, started' = started, released' = released, child' = child,
-      signals' = signals, applied' = applied, key_applied' = key_applied,
-      retired' = retired, key_retired' = key_retired, captured' = captured,
-      dropped' = dropped, refs' = refs, gpu' = gpu, closed' = closed, owner' = owner,
-      failures' = failures,
-    } else refuse("destroy", 0, 0, "", 0)
+  pure def t_destroy(s: St): St =
+    if (s.closed and s.refs == 0 and s.gpu == 0 and s.stage == 0 and s.child == 0)
+      { ...rec(s, "destroy", 0, 0, "", 0), destroyed: true }
+    else refuse(s, "destroy", 0, 0, "", 0)
+
+  // --- actions ------------------------------------------------------------------------
+  action mint: bool = commit(t_mint(cur))
+  action start(kind: str): bool = commit(t_start(cur, kind))
+  action reject_start(kind: str): bool = commit(t_reject_start(cur, kind))
+  action take: bool = commit(t_take(cur))
+  action spawn: bool = commit(t_spawn(cur))
+  action signal: bool = commit(t_signal(cur))
+  action reap: bool = commit(t_reap(cur))
+  action capture(n: int): bool = commit(t_capture(cur, n))
+  action publish: bool = commit(t_publish(cur))
+  action fail_spawn: bool = commit(t_fail_spawn(cur))
+  action cancel: bool = commit(t_cancel(cur))
+  action stop(g: int, s: int, k: str): bool = commit(t_stop(cur, g, s, k))
+  action apply(g: int, s: int, k: str): bool = commit(t_apply(cur, g, s, k))
+  action apply_fail: bool = commit(t_apply_fail(cur))
+  action retire(g: int, s: int, k: str): bool = commit(t_retire(cur, g, s, k))
+  action complete_rej: bool = commit(t_complete_rej(cur))
+  action retire_rej: bool = commit(t_retire_rej(cur))
+  action release: bool = commit(t_release(cur))
+  action new_generation: bool = commit(t_new_generation(cur))
+  action enter: bool = commit(t_enter(cur))
+  action exit_cb: bool = commit(t_exit(cur))
+  action submit: bool = commit(t_submit(cur))
+  action finish: bool = commit(t_finish(cur))
+  action own(o: str): bool = commit(t_own(cur, o))
+  action disown: bool = commit(t_disown(cur))
+  action close: bool = commit(t_close(cur))
+  action destroy: bool = commit(t_destroy(cur))
 
   action step = any {
     mint,
     nondet k = KINDS.oneOf()
     start(k),
-    take, spawn, signal, reap, publish, fail_spawn,
+    nondet k = KINDS.oneOf()
+    reject_start(k),
+    take, spawn, signal, reap, publish, fail_spawn, cancel, apply_fail,
+    complete_rej, retire_rej,
     nondet n = Set(0, 1, 2, 3).oneOf()
     capture(n),
     nondet g = GENS.oneOf()
@@ -408,13 +360,20 @@ module native {
   }
 
   // --- invariants -------------------------------------------------------------------
+  val stage_ok = stage >= 0 and stage <= 3
   val conserved = started == released + (if (stage == 0) 0 else 1)
-  val authority = started + credit == minted and credit <= 1
+  // Every credit is spent, refused, withdrawn or unused: close can no longer break this.
+  val authority = started + rejects + credit + withdrawn == minted and credit <= 1
   val stop_excludes_apply = (stopped implies not(key_applied))
   val stop_live = (stopped implies stage != 0)
-  val applied_ok = applied + (if (stage != 0 and not(key_applied)) 1 else 0) <= started
-  val retired_ok = retired + (if (key_applied and not(key_retired)) 1 else 0) <= applied
-  val retired_implies_applied = (key_retired implies key_applied)
+  val stop_cause = (stopped implies (cancelling or key_retired or closed))
+  val apply_retire_exclusive = not(key_applied and key_retired)
+  val resolution_live = ((key_applied or key_retired) implies stage == 3)
+  val resolved_le_started = applied + retired <= started
+  val resolved_ok = applied + retired + (if (stage != 0 and not(key_applied) and not(key_retired)) 1 else 0) <= started
+  val cancel_ok = (cancelling implies ((stage != 0 or rej) and not(key_applied) and not(key_retired)))
+  val rej_ok = (rej implies stage == 0)
+  val retries_ok = retries >= 0 and retries <= MAX_RETRY and (retries > 0 implies stage == 3)
   val child_ok = child <= 1 and (child == 1 implies stage == 2)
   val signals_need_child = signals == 0 or started > 0
   val capture_bounded = captured <= CAP and captured >= 0 and dropped >= 0
@@ -426,130 +385,190 @@ module native {
 
   // Identity reuse across generations is allowed but never confuses an application:
   // an applied key always carries the current ledger identity.
-  val key_identity_ok = (key_applied implies (key_gen >= 1 and key_gen <= gen))
-
-  val safe = and {
-    conserved, authority, stop_excludes_apply, stop_live, applied_ok, retired_ok,
-    retired_implies_applied, child_ok, signals_need_child, capture_bounded, owner_ok,
-    destroyed_ok, closed_no_credit, refs_ok, serial_ok, key_identity_ok,
-  }
+  val key_identity_ok = ((key_applied or key_retired) implies (key_gen >= 1 and key_gen <= gen))
 
   // --- transition properties on a single state (op and inputs are recorded) --------
-  // A successful start always follows a credit and a quiescent ledger; a recorded start
-  // carries the current generation and the previous next_serial.
   val start_recorded = (op == "start" and ok) implies (
     stage == 1 and key_gen == in_gen and key_serial == in_serial and key_kind == in_kind
   )
+  val reject_recorded = (op == "reject_start" and ok) implies (rej and stage == 0 and credit == 0)
   val apply_recorded = (op == "apply" and ok) implies (
-    key_applied and not(stopped) and key_gen == in_gen and key_serial == in_serial
+    key_applied and not(stopped) and not(cancelling) and not(key_retired) and
+    key_gen == in_gen and key_serial == in_serial
   )
+  val retire_recorded = (op == "retire" and ok) implies (
+    key_retired and not(key_applied) and not(cancelling) and
+    key_gen == in_gen and key_serial == in_serial
+  )
+  // A successful signal needs an unreaped child (the child is unchanged by signal).
+  val signal_recorded = (op == "signal" and ok) implies (child == 1 and stage == 2)
+  val release_recorded = (op == "release" and ok) implies (stage == 0 and released == started)
   val refused_recorded = (not(ok)) implies (op != "init")
-  val transition_safe = and { start_recorded, apply_recorded, refused_recorded }
-
-  // --- named interleavings (deterministic tests) -----------------------------------
-  run duplicate_return_Test = {
-    init.then(mint).then(start("run")).then(mint)   // second credit while live
-      .then(start("run"))                            // refused: ledger busy
-      .then(all { assert(started == 1 and credit == 1 and not(ok) and op == "start"), step_hold })
+  val transition_safe = and {
+    start_recorded, reject_recorded, apply_recorded, retire_recorded, signal_recorded,
+    release_recorded, refused_recorded,
   }
 
-  action step_hold: bool = all {
-    op' = op, ok' = ok, in_gen' = in_gen, in_serial' = in_serial, in_kind' = in_kind,
-    in_n' = in_n, gen' = gen, next_serial' = next_serial, stage' = stage,
-    key_gen' = key_gen, key_serial' = key_serial, key_kind' = key_kind, stopped' = stopped,
-    minted' = minted, credit' = credit, started' = started, released' = released,
-    child' = child, signals' = signals, applied' = applied, key_applied' = key_applied,
-    retired' = retired, key_retired' = key_retired, captured' = captured,
-    dropped' = dropped, refs' = refs, gpu' = gpu, closed' = closed, destroyed' = destroyed,
-    owner' = owner, failures' = failures,
+  val safe = and {
+    stage_ok, conserved, authority, stop_excludes_apply, stop_live, stop_cause,
+    apply_retire_exclusive, resolution_live, resolved_le_started, resolved_ok, cancel_ok,
+    rej_ok, retries_ok, child_ok, signals_need_child, capture_bounded, owner_ok,
+    destroyed_ok, closed_no_credit, refs_ok, serial_ok, key_identity_ok, transition_safe,
+  }
+
+  // --- named interleavings (deterministic tests) -----------------------------------
+  // `.expect(p)` checks p on the current state WITHOUT appending a transition row, so
+  // each ITF state is one recorded action and replay executes it exactly once.
+
+  // A duplicate delivery while a credit is unused is refused; a second fresh delivery
+  // while the first job is busy yields a credit that cannot start.
+  run duplicate_return_Test = {
+    init.then(mint).then(mint)
+      .expect(minted == 1 and credit == 1 and not(ok) and op == "mint")
+      .then(start("run"))
+      .expect(started == 1 and credit == 0 and ok)
+      .then(mint).then(start("run"))
+      .expect(started == 1 and credit == 1 and not(ok) and op == "start")
   }
 
   run stop_before_spawn_Test = {
-    init.then(mint).then(start("run")).then(take)
+    init.then(mint).then(start("run")).then(cancel).then(take)
       .then(stop(1, 1, "run")).then(spawn)           // refused: stop recorded
-      .then(all { assert(child == 0 and stopped and not(ok)), step_hold })
-      .then(publish).then(apply(1, 1, "run"))        // refused: stopped
-      .then(all { assert(applied == 0 and not(ok)), step_hold })
+      .expect(child == 0 and stopped and not(ok))
+      .then(publish).then(apply(1, 1, "run"))        // refused: cancelling
+      .expect(applied == 0 and not(ok))
+      .then(retire(1, 1, "run"))
+      .expect(retired == 1 and key_retired and not(cancelling) and ok)
       .then(release)
-      .then(all { assert(released == 1 and stage == 0), step_hold })
+      .expect(released == 1 and stage == 0 and not(key_retired))
+  }
+
+  // Minimized from seed 12345, trace 16. A closed session is no longer cancelling.
+  run close_cancelling_Test = {
+    init.then(mint).then(start("run")).then(cancel)
+      .expect(cancelling and not(closed))
+      .then(close)
+      .expect(closed and not(cancelling) and stopped and stage == 1)
   }
 
   run stop_during_spawn_Test = {
-    init.then(mint).then(start("run")).then(take).then(spawn)
+    init.then(mint).then(start("run")).then(take).then(spawn).then(cancel)
       .then(stop(1, 1, "run")).then(signal).then(reap).then(publish)
       .then(apply(1, 1, "run"))
-      .then(all { assert(signals == 1 and applied == 0 and not(ok)), step_hold })
-      .then(release)
+      .expect(signals == 1 and applied == 0 and not(ok))
+      .then(retire(1, 1, "run")).then(release)
+      .expect(retired == 1 and released == 1)
   }
 
+  // The result is published before the cancel's stop arrives: the stop is late, and the
+  // cancelled job is retired, not applied.
   run publish_first_Test = {
     init.then(mint).then(start("run")).then(take).then(spawn).then(reap).then(publish)
-      .then(stop(1, 1, "run"))                       // late: refused
-      .then(all { assert(not(stopped) and not(ok)), step_hold })
-      .then(apply(1, 1, "run")).then(retire(1, 1, "run")).then(release)
-      .then(all { assert(applied == 1 and retired == 1 and released == 1), step_hold })
+      .then(cancel)
+      .then(stop(1, 1, "run"))                       // late: refused by stage
+      .expect(not(stopped) and not(ok))
+      .then(apply(1, 1, "run"))                      // refused: cancelling
+      .expect(applied == 0 and not(ok))
+      .then(retire(1, 1, "run")).then(release)
+      .expect(applied == 0 and retired == 1 and released == 1)
   }
 
   run cancel_first_Test = {
-    init.then(mint).then(start("cd")).then(stop(1, 1, "cd")).then(take)
+    init.then(mint).then(start("cd")).then(cancel).then(stop(1, 1, "cd")).then(take)
       .then(publish).then(apply(1, 1, "cd"))
-      .then(all { assert(applied == 0 and not(ok)), step_hold })
-      .then(release)
+      .expect(applied == 0 and not(ok))
+      .then(retire(1, 1, "cd")).then(release)
+      .expect(retired == 1 and released == 1)
   }
 
+  // Applied normally: a later cancel and a stop are refused, and so is a retirement.
   run apply_first_Test = {
     init.then(mint).then(start("cd")).then(take).then(publish).then(apply(1, 1, "cd"))
+      .then(cancel)                                  // refused: already applied
+      .expect(not(ok) and not(cancelling))
       .then(stop(1, 1, "cd"))                        // late
-      .then(all { assert(key_applied and not(stopped)), step_hold })
-      .then(retire(1, 1, "cd")).then(retire(1, 1, "cd"))  // second retirement refused
-      .then(all { assert(retired == 1 and not(ok)), step_hold })
+      .expect(key_applied and not(stopped) and not(ok))
+      .then(retire(1, 1, "cd"))                      // refused: not cancelling
+      .expect(retired == 0 and not(ok))
       .then(release)
+      .expect(applied == 1 and retired == 0 and released == 1 and not(key_applied))
   }
 
   run stale_identity_across_generations_Test = {
     init.then(mint).then(start("run")).then(take).then(publish)
-      .then(apply(1, 1, "run")).then(retire(1, 1, "run")).then(release)
+      .then(apply(1, 1, "run")).then(release)
       .then(new_generation).then(mint).then(start("run"))      // serial 1 reused in generation 2
-      .then(all { assert(key_gen == 2 and key_serial == 1 and stage == 1), step_hold })
+      .expect(key_gen == 2 and key_serial == 1 and stage == 1)
       .then(take).then(publish)
       .then(apply(1, 1, "run"))                      // stale generation: refused
-      .then(all { assert(applied == 1 and not(ok)), step_hold })
+      .expect(applied == 1 and not(ok))
       .then(apply(2, 1, "run"))
-      .then(all { assert(applied == 2 and ok), step_hold })
+      .expect(applied == 2 and ok)
   }
 
+  // A held result that fails to apply is retried; cancelling while it is held retires
+  // it (application refused) instead of applying it.
   run retry_then_cancel_Test = {
     init.then(mint).then(start("run")).then(take).then(fail_spawn)
-      .then(apply(1, 1, "run")).then(retire(1, 1, "run")).then(release)
-      .then(mint).then(start("run")).then(stop(1, 2, "run")).then(take)
-      .then(spawn)                                   // refused
-      .then(publish).then(release)
-      .then(all { assert(released == 2 and applied == 1), step_hold })
+      .then(apply_fail)
+      .expect(retries == 1 and stage == 3 and ok)
+      .then(release)                                 // refused: unresolved
+      .expect(released == 0 and stage == 3 and not(ok))
+      .then(cancel).then(apply(1, 1, "run"))
+      .expect(applied == 0 and not(ok))
+      .then(retire(1, 1, "run")).then(release)
+      .expect(released == 1 and applied == 0 and retired == 1 and retries == 0)
+  }
+
+  // A refused Runner.start followed by Ctrl-C retires from the rejection.
+  run rejected_start_cancel_Test = {
+    init.then(mint).then(reject_start("run"))
+      .expect(rej and stage == 0 and credit == 0 and rejects == 1 and started == 0)
+      .then(mint).then(start("run"))                 // refused: session still running
+      .expect(stage == 0 and not(ok) and credit == 1)
+      .then(cancel)
+      .expect(cancelling and ok)
+      .then(complete_rej)                            // refused: cancelling
+      .expect(rej and not(ok))
+      .then(retire_rej)
+      .expect(not(rej) and not(cancelling) and ok)
+      .then(start("run"))
+      .expect(stage == 1 and ok and started == 1)
+  }
+
+  // Close withdraws an unused credit: the authority sum stays exact.
+  run close_withdraws_credit_Test = {
+    init.then(mint).then(close)
+      .expect(credit == 0 and withdrawn == 1 and started == 0 and minted == 1 and ok)
+      .then(mint)
+      .expect(minted == 1 and not(ok))
+      .then(destroy)
+      .expect(destroyed and ok)
   }
 
   run close_during_callback_Test = {
     init.then(enter).then(submit).then(close).then(destroy)   // refused: callback + frame live
-      .then(all { assert(not(destroyed) and not(ok)), step_hold })
+      .expect(not(destroyed) and not(ok))
       .then(exit_cb).then(destroy)                           // refused: frame live
-      .then(all { assert(not(destroyed)), step_hold })
+      .expect(not(destroyed))
       .then(finish).then(destroy)
-      .then(all { assert(destroyed and ok), step_hold })
+      .expect(destroyed and ok)
       .then(enter)                                           // refused after destroy
-      .then(all { assert(refs == 0 and not(ok)), step_hold })
+      .expect(refs == 0 and not(ok))
   }
 
   run owner_exclusion_Test = {
     init.then(own("composing")).then(own("hop"))             // refused
-      .then(all { assert(owner == "composing" and not(ok)), step_hold })
+      .expect(owner == "composing" and not(ok))
       .then(mint).then(start("run"))                         // refused: not ordinary
-      .then(all { assert(stage == 0 and not(ok)), step_hold })
+      .expect(stage == 0 and not(ok))
       .then(disown).then(start("run"))
-      .then(all { assert(stage == 1 and ok), step_hold })
+      .expect(stage == 1 and ok)
   }
 
   run capture_cap_Test = {
     init.then(mint).then(start("run")).then(take).then(spawn)
       .then(capture(3)).then(capture(3)).then(capture(3))
-      .then(all { assert(captured == CAP and dropped == 5), step_hold })
+      .expect(captured == CAP and dropped == 5)
   }
 }

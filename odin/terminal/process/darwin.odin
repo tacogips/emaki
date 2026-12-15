@@ -80,7 +80,19 @@ WNOWAIT :: i32(0x0020)
 
 @(private = "file")
 X_OK :: i32(1)
+@(private = "file")
+S_IFMT :: u16(0o170000)
+@(private = "file")
+S_IFDIR :: u16(0o040000)
 PATH_MAX :: 1024
+
+when ODIN_ARCH == .amd64 {
+	@(private = "file")
+	STAT_SYMBOL :: "stat$INODE64"
+} else {
+	@(private = "file")
+	STAT_SYMBOL :: "stat"
+}
 
 @(default_calling_convention = "c")
 foreign libc {
@@ -106,10 +118,10 @@ foreign libc {
 	c_access :: proc(path: cstring, mode: i32) -> i32 ---
 	@(link_name = "realpath")
 	c_realpath :: proc(path: cstring, resolved: [^]u8) -> [^]u8 ---
-	@(link_name = "opendir")
-	c_opendir :: proc(path: cstring) -> rawptr ---
-	@(link_name = "closedir")
-	c_closedir :: proc(d: rawptr) -> i32 ---
+	// On Darwin amd64 bare "stat" is the legacy 32-bit-inode struct (st_mode at byte 8);
+	// "stat$INODE64" has the same layout as arm64's "stat" (st_dev i32 @0, st_mode u16 @4).
+	@(link_name = STAT_SYMBOL)
+	c_stat :: proc(path: cstring, buf: rawptr) -> i32 ---
 	@(link_name = "__error")
 	c_errno :: proc() -> ^i32 ---
 	@(link_name = "_NSGetEnviron")
@@ -603,8 +615,12 @@ resolve_dir :: proc(cwd, path: string, allocator: runtime.Allocator) -> (canon: 
 		return "", .Too_Long
 	}
 	defer delete(rc, allocator)
-	dir := c_opendir(rc)
-	if dir == nil {
+	// POSIX cd needs a directory with search permission, not read permission: an
+	// execute-only (0111) directory is valid. With the 64-bit-inode symbol selected above
+	// (STAT_SYMBOL) st_mode (u16) sits at byte 4 on both Darwin architectures; the buffer
+	// exceeds the 144-byte structure.
+	st: [256]u8
+	if c_stat(rc, raw_data(st[:])) != 0 {
 		switch c_errno()^ {
 		case ENOTDIR:
 			return "", .Not_Directory
@@ -614,7 +630,10 @@ resolve_dir :: proc(cwd, path: string, allocator: runtime.Allocator) -> (canon: 
 			return "", .Not_Found
 		}
 	}
-	c_closedir(dir)
+	mode := u16(st[4]) | u16(st[5]) << 8
+	if mode & S_IFMT != S_IFDIR {
+		return "", .Not_Directory
+	}
 	if c_access(rc, X_OK) != 0 {
 		return "", .No_Access
 	}
