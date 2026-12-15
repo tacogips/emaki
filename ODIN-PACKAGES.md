@@ -15,7 +15,7 @@ import scene "emaki:editor_scene"
 import ui "emaki:gekko/ui"
 ```
 
-Use `emaki:gekko/metal`, `emaki:gekko/text` and other Gekko packages the
+Use `emaki:gekko/gpu`, `emaki:gekko/text` and other Gekko packages the
 same way. Relative imports through `vendor/emaki/odin/gekko` also work
 without collection flags. The public directory is a Git symlink to the
 Gekko revision pinned by Emaki. Preserve symlinks when copying the tree.
