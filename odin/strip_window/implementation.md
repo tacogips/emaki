@@ -178,3 +178,36 @@ a stacked column draws `DIVIDER_COLOR` pixels beyond the baseline, that overview
 count thresholds (500 px) hold. Run `MISE_JOBS=2 mise exec -- odin test odin/strip_window -vet
 -vet-packages:emaki_strip_window -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests-none"`
 (and `-o:speed`), then the replay and Quint checks unchanged. Write the next review to `review-r3.md`.
+
+## Round 4 (review-r3.md item 2 coverage gaps)
+
+Scope: `odin/strip_window` only; production code, Lean, Quint and replay are unchanged (no production
+decision changed, so there is nothing new to model). The coordinator fixes in 3ed4a1c are untouched.
+The only edit to existing test support is an optional `edit` parameter on `rig_new`
+(`testsupport_test.odin`) so a test can change the host config.
+
+| review-r3 item 2 | Resolution | Where |
+| --- | --- | --- |
+| `Editor_Pane` / `Canvas_Pane` GPU pixels | Offscreen readback of both example panes through the production compose and encode path, including typing and a dragged rectangle | `example/gpu_test.odin` |
+| Header comparison on references only | Rendered title boxes of two plain headers are compared by ink mask; focus bands use delivered placements | `gpu_matrix_test.odin` |
+| Outside-clip colors | All pixels beyond a 2 px margin around the fractional clip must be the clear color | `gpu_matrix_test.odin` |
+| Example and `parse_cli` unit tests | Added | `example/example_test.odin` |
+| External consumer | New package `consumer/` using only exported names | `consumer/consumer_test.odin` |
+| Divider drag, overview reorder + suppressed click, pinch, Option-Left, custom/disabled triggers, glide + wheel takeover, `.Busy` cache deferral | Added on the fake clock | `interaction_test.odin` |
+
+Test-hygiene items from review-r3 (unused `x1`/`plain`, column-1 counting) were fixed in the same edit.
+
+### Unverified in round 4
+
+Every `mise exec`/`odin` command in this round needed an approval that was not granted, so
+nothing was compiled or run. Check in this order and fix by the first failing diagnostic:
+
+1. `MISE_JOBS=2 mise exec -- odin test odin/strip_window -vet -vet-packages:emaki_strip_window -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/strip-window-tests/none` (and `-o:speed`)
+2. `odin test odin/strip_window/example ...` and `odin test odin/strip_window/consumer ...` (commands in `tests.md`).
+3. Assumptions most likely to need adjusting: the divider sits within 1 pixel below the top stacked pane;
+   a press in the top band of an overview finds a header; a fast right-button drag released at
+   speed starts a glide; Command-Z undo granularity in the editor; the `Capacity` status for a third pane
+   with `limits.panes = 2`; the example canvas's default stroke makes more than 100 changed pixels;
+   `mask_diff > 8` between the two titles; and the consumer's focus-gain counts.
+4. The example and consumer packages are not part of the existing `mise run test` task.
+Write the next review to `review-r4.md`.

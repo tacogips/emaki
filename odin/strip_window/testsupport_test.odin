@@ -230,13 +230,16 @@ TEST_METRICS :: Metrics_In {
 	revision = 1,
 }
 
-rig_new :: proc(t: ^testing.T, limits: ctl.Limits = {}) -> ^Rig {
+rig_new :: proc(t: ^testing.T, limits: ctl.Limits = {}, edit: proc(cfg: ^Host_Config) = nil) -> ^Rig {
 	r := new(Rig)
 	r.fake.defer_ok = true
 	r.fake.events = make([dynamic]strip.Event)
 	cfg := host_default_config()
 	if limits.panes > 0 {
 		cfg.limits = limits
+	}
+	if edit != nil {
+		edit(&cfg)
 	}
 	st := host_init(&r.host, fake_env(&r.fake), cfg)
 	if !testing.expect_value(t, st, Host_Status.Ok) {

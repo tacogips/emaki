@@ -187,6 +187,25 @@ MISE_JOBS=2 mise exec -- odin test odin/strip_window -vet -vet-packages:emaki_st
 Then run the unchanged replay and Quint checks from the round 2 section. Report the exit status and the
 complete log path for each.
 
-Still not covered (waiver or a later round): an external-consumer test package, example pane and `parse_cli`
-tests, divider drag, overview reorder, pinch, extra pan triggers and glide, the `.Busy` text-cache deferral
-test, and `Editor_Pane` and `Canvas_Pane` content pixels.
+## Round 4 additions (review-r3.md item 2)
+
+| Gap | Test | File |
+| --- | --- | --- |
+| Example pane pixels | `offscreen_example_panes_render_real_content`: editor background, seed ink, caret, typed-character pixel change through `host_key`, canvas background, a dragged rectangle changing only canvas-column pixels (`canvas_shapes == 1`) | `example/gpu_test.odin` (own offscreen harness; the root `_test` helpers cannot be imported without a cycle) |
+| Rendered header differences | `mask_diff` of the title boxes of two plain headers (different Japanese titles) in `offscreen_asymmetric_rounding_and_title_ink`; focused vs plain header band in the example test; focus bands come from delivered placements | `gpu_matrix_test.odin`, `example/gpu_test.odin` |
+| Outside-clip colors | Every pixel beyond a 2 px margin outside the fractional clip must equal the clear color (`count_not_near == 0` in four bands) | `gpu_matrix_test.odin` |
+| Example units | `parse_cli_accepts_only_smoke_once`, `editor_pane_edits_undoes_and_survives_unmounting`, `editor_pane_pointer_capture_and_blur`, `canvas_pane_draws_a_shape_and_undoes_it` | `example/example_test.odin` |
+| External consumer | `public_api_drives_a_host_end_to_end`, `rejected_registration_stays_with_the_caller`, `close_request_is_orderly_and_final` (separate package, exported API only) | `consumer/consumer_test.odin` |
+| Interaction | `divider_drag_resizes_a_stack_and_ends_with_the_press`, `overview_header_drag_reorders_and_suppresses_the_click`, `pinch_enters_and_exits_overview`, `option_left_pans_and_replays_a_click_with_its_modifier`, `middle_press_is_not_a_pan_by_default`, `custom_trigger_list_replaces_the_defaults`, `disabled_triggers_never_pan_or_replay`, `fast_pan_glides_and_a_wheel_takes_the_glide_over`, `cache_busy_defers_the_attempt_until_a_slot_completes` | `interaction_test.odin` |
+
+Everything in this table was written without a working shell and has not been compiled or run
+(see `implementation.md`, Round 4). Extra commands for the coordinator:
+
+```sh
+MISE_JOBS=2 mise exec -- odin test odin/strip_window/example -vet -vet-packages:emaki_strip_window_example \
+  -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/strip-window-tests/example
+MISE_JOBS=2 mise exec -- odin test odin/strip_window/consumer -vet -vet-packages:emaki_strip_window_consumer \
+  -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/strip-window-tests/consumer
+```
+
+`mise.toml` is not edited here: the coordinator adds `example` and `consumer` to the test task if wanted.

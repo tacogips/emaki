@@ -125,6 +125,35 @@ ink_count :: proc(img: Image, x0, y0, x1, y1: int) -> int {
 	return n
 }
 
+// Pixels of a device rectangle that are not near a color.
+count_not_near :: proc(img: Image, x0, y0, x1, y1: int, c: [3]int, tol: int) -> int {
+	n := 0
+	for y in max(y0, 0) ..< min(y1, img.h) {
+		for x in max(x0, 0) ..< min(x1, img.w) {
+			if !near(pixel(img, x, y), c, tol) {
+				n += 1
+			}
+		}
+	}
+	return n
+}
+
+// Positions where the bright-ink mask of a box at x = xa differs from the box at x = xb.
+mask_diff :: proc(img: Image, xa, xb, width, y1: int) -> int {
+	n := 0
+	for y in 0 ..< y1 {
+		for x in 0 ..< width {
+			pa, pb := pixel(img, xa + x, y), pixel(img, xb + x, y)
+			a := pa[0] > 180 && pa[1] > 180 && pa[2] > 180
+			b := pb[0] > 180 && pb[1] > 180 && pb[2] > 180
+			if a != b {
+				n += 1
+			}
+		}
+	}
+	return n
+}
+
 // Pixels of a shaped reference line whose alpha is at least half, plus its device size.
 reference_ink :: proc(text: string, scale: f64) -> (count, w, h: int, ok: bool) {
 	line: gtext.Line
@@ -186,9 +215,14 @@ offscreen_asymmetric_rounding_and_title_ink :: proc(t: ^testing.T) {
 		beyond := ink_count(img, x0 + rw + 12, 0, third - 12, hdr_h)
 		testing.expectf(t, beyond == 0, "ink beyond the title box: %d", beyond)
 	}
-	// Different titles shape to different ink masks (same column geometry).
-	ref_b, _, _, bok := reference_ink("概要", 1.5)
-	testing.expect(t, bok && ref_b != ref_a, "distinct titles have distinct masks")
+	// Different titles render different ink: columns 1 and 2 are both plain headers with the
+	// same geometry, so any difference between their title boxes comes from the glyphs.
+	bx1 := int(f.probes[1].last.bounds.x * 1.5) + int(8 * 1.5)
+	bx2 := int(f.probes[2].last.bounds.x * 1.5) + int(8 * 1.5)
+	differing := mask_diff(img, bx1, bx2, rw + 4, hdr_h)
+	testing.expectf(t, differing > 8, "rendered titles differ: %d pixels", differing)
+	// The same box compared with itself is identical (the comparison is not noise).
+	testing.expect_value(t, mask_diff(img, bx1, bx1, rw + 4, hdr_h), 0)
 	// Pane interiors at asymmetric rounding remain pane fill away from borders.
 	for col in 0 ..< 3 {
 		got := pixel(img, col * third + third / 2, 450)
@@ -212,14 +246,18 @@ offscreen_focus_change_moves_the_focus_header :: proc(t: ^testing.T) {
 	}
 	focus := bytes_of(HEADER_FOCUS_COLOR)
 	plain := bytes_of(HEADER_COLOR)
-	x0, x1 := 10, 2 * 310 // inside the first and the second header
-	testing.expect(t, near(pixel(a, x0 * 1, 6), focus, 6))
-	_ = x1
-	// Count by column band so the check does not depend on exact gap geometry.
-	third := a.w / 3
-	f0 := count_near(a, 0, 0, third, 48, focus, 6)
-	f1 := count_near(a, third, 0, 2 * third, 48, focus, 6)
-	testing.expectf(t, f0 > 500 && f1 == 0, "focus on column 0: %d / %d", f0, f1)
+	testing.expect(t, near(pixel(a, 20, 6), focus, 6), "the first header is the focus color")
+	// Column bands come from the delivered placements (2x device pixels).
+	band :: proc(f: ^Gpu_Fixture, col: int) -> (x0, x1: int) {
+		b := f.probes[col].last.bounds
+		return int(b.x * 2), int((b.x + b.width) * 2)
+	}
+	c0x0, c0x1 := band(f, 0)
+	c1x0, c1x1 := band(f, 1)
+	f0 := count_near(a, c0x0, 0, c0x1, 48, focus, 6)
+	f1 := count_near(a, c1x0, 0, c1x1, 48, focus, 6)
+	p1 := count_near(a, c1x0, 0, c1x1, 48, plain, 6)
+	testing.expectf(t, f0 > 500 && f1 == 0 && p1 > 500, "focus on column 0: %d / %d, plain %d", f0, f1, p1)
 	_ = host_command(&f.host, strip.cmd_focus_column(1), 10)
 	// Settle any animation: render until the focus header is under column 1 (bounded).
 	moved := false
@@ -228,15 +266,14 @@ offscreen_focus_change_moves_the_focus_header :: proc(t: ^testing.T) {
 		if !ok2 {
 			return
 		}
-		g1 := count_near(img, 0, 0, img.w, 48, focus, 6)
-		g0 := count_near(img, 0, 0, third / 2, 48, focus, 6)
-		if g1 > 500 && g0 == 0 {
+		n1 := count_near(img, c1x0, 0, c1x1, 48, focus, 6)
+		n0 := count_near(img, c0x0, 0, c0x1, 48, focus, 6)
+		if n1 > 500 && n0 == 0 {
 			moved = true
 			break
 		}
 	}
 	testing.expect(t, moved, "the focus header followed the focus command")
-	_ = plain
 }
 
 @(test)
@@ -313,6 +350,12 @@ offscreen_fractional_host_clip_guards_outside_pixels :: proc(t: ^testing.T) {
 		got := pixel(img, g.x, g.y)
 		testing.expectf(t, near(got, bg, 6), "guard pixel %v outside the clip is %v, want clear color %v", g, got, bg)
 	}
+	// Everything outside the clip (beyond a 2 pixel antialiasing margin) is exactly the clear
+	// color: no pane fill, header, border, divider or glyph ink escapes the host clip.
+	testing.expect_value(t, count_not_near(img, 0, 0, img.w, cy0 - 2, bg, 2), 0)
+	testing.expect_value(t, count_not_near(img, 0, cy1 + 2, img.w, img.h, bg, 2), 0)
+	testing.expect_value(t, count_not_near(img, 0, 0, cx0 - 2, img.h, bg, 2), 0)
+	testing.expect_value(t, count_not_near(img, cx1 + 2, 0, img.w, img.h, bg, 2), 0)
 	// Outside the clip rows contain no pane fill at all.
 	testing.expect_value(t, count_near(img, 0, 0, img.w, cy0 - 2, PANE_FILL, 8), 0)
 	testing.expect_value(t, count_near(img, 0, cy1 + 2, img.w, img.h, PANE_FILL, 8), 0)
