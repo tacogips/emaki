@@ -81,7 +81,8 @@ def corpus():
 
 
 def generate(work):
-    src = check_output(['git', 'archive', BASE, 'crates/emaki-core/src'])
+    root = check_output(['git', 'rev-parse', '--show-toplevel'], text=True).strip()
+    src = check_output(['git', '-C', root, 'archive', BASE, 'crates/emaki-core/src'])
     with tarfile.open(fileobj=BytesIO(src)) as archive:
         archive.extractall(work, filter='data')
     lib = work / 'libemaki_core.rlib'
