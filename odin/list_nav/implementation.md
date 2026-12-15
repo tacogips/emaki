@@ -4,15 +4,12 @@ Implements the approved `design.md` (review: `design-review.md`, approved). All
 new files are under `odin/list_nav/`; no sibling was changed and nothing was
 written to git.
 
-## Verification status: UNVERIFIED
+## Verification
 
-Every shell command that compiles or runs something was refused in this
-session (`odin version`, `python3 -c ...`, `mise exec`, `lean`, `quint`). Only
-`ls`, `cat` and file reads and writes ran. **Nothing below has been compiled,
-proved, replayed or executed.** The files were desk-checked against the Odin,
-Lean 4, Quint and Raven APIs in the repository, not against their compilers.
-The command node must run the gate and treat any failure as the first thing
-to repair:
+The [approved review](review.md) covers the final repairs. The independent
+gate passed 93 stages. Run `mise run verify:list-nav` from the project root.
+Earlier retry notes describe the evidence available during implementation.
+
 
     mise run build:port-raven
     mise exec -- python -B odin/list_nav/check.py

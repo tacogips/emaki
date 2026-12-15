@@ -159,6 +159,10 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 
 ## crates/emaki-markup
 
+[Structured Djot preview and image discovery](odin/markup/) passed the
+[reviewed gate](odin/markup/review.md). Engine output, cache behavior and
+the corresponding Rust assertions remain open. See the [fixture mapping](odin/markup/tests.md).
+
 - [ ] `crates/emaki-markup/src/djot.rs`
 - [ ] `crates/emaki-markup/src/lib.rs`
 - [ ] `crates/emaki-markup/src/tests.rs`

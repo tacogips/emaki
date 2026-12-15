@@ -12,6 +12,12 @@ displayed results still match the query before activation. See the
 [consumer example](odin/list_nav/consumer/consumer.odin). Run
 `mise run verify:list-nav` to check this behavior.
 
+[Markup](odin/markup/design.md) parses Djot into structured preview blocks
+and discovers image references. A host can handle embedded Typst and LaTeX
+requests through the provider interface. Typesetting engines and their cache
+are still pending. See the [consumer](odin/markup/consumer/main.odin) and
+run `mise run verify:markup` to check the parser.
+
 ## Building the Odin port
 
 The current target is macOS with Xcode command line tools and mise.

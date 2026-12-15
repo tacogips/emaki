@@ -1,11 +1,10 @@
 # list_nav test review and evidence
 
-## Status: UNVERIFIED for the current gate (see Retry 9 and Retry 7 below)
+## Verification
 
-Newest passing evidence is `.raven/list-nav-run.8ftjuuu_` (89 stages, verdict
-pass, 325.3 s), which predates the Retry 6 edits to `check.py` and
-`compare/main.odin`. Newest failing evidence is `.raven/list-nav-run.xsnzs3a6`
-(stages 000-089 ran, verdict fail at the `length-only-equality` control).
+The [approved review](review.md) covers the final repairs. The independent
+gate passed 93 stages. Run `mise run verify:list-nav` from the project root.
+Earlier retry notes describe the evidence available during implementation.
 
 ## Retry 9 (tester): `re.M` repair desk-checked; gate not re-run
 
