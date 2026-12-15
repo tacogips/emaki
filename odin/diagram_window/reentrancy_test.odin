@@ -178,12 +178,34 @@ request_issued_while_a_deferred_draw_unwinds_stays_retained_for_the_timer :: pro
 	testing.expect(t, !h.draw_deferred && !h.busy)
 	testing.expect_value(t, h.metrics.pixel_w, 800)
 	testing.expect(t, h.lc.deferred && !h.lc.req, "the request became retained damage")
-	testing.expect(t, h.redraw_pending, "the wake is left to the service tick")
+	testing.expect(t, !h.redraw_pending, "only the service tick owns the wake")
 	testing.expect(t, timer_needed(h))
 	expect_lc(t, h, "deferred unwind")
 	// The tick wakes it exactly once.
 	testing.expect(t, lc_tick(&h.lc))
 	testing.expect(t, !lc_tick(&h.lc))
+}
+
+@(test)
+deferred_resize_and_blur_do_not_consume_the_timer_wake :: proc(t: ^testing.T) {
+	h := open_or_fail(t, SMOKE_FIXTURE)
+	if h == nil {return}
+	defer host_free(h)
+	// Blur dispatches both Space_Up and Focus_Lost, each reentering host_leave.
+	testing.expect(t, press(h, KC_SPACE, {}, " "))
+	h.busy = true
+	h.draw_deferred = true
+	m := HEADLESS_METRICS
+	m.scale, m.pixel_w, m.pixel_h, m.revision = 2, 800, 600, 7
+	host_resize(nil, h, m)
+	host_focus(nil, h, false)
+	host_leave(h)
+	testing.expect(t, !h.busy && !h.draw_deferred && !h.focus_pending && !h.space)
+	testing.expect(t, h.lc.deferred && !h.lc.req && timer_needed(h))
+	testing.expect_value(t, h.lc.wakes, u64(0))
+	testing.expect(t, lc_tick(&h.lc))
+	testing.expect(t, !lc_tick(&h.lc))
+	expect_lc(t, h, "deferred resize with nested focus dispatch")
 }
 
 @(test)

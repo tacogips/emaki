@@ -141,6 +141,7 @@ Host :: struct {
 	title_dirty:        bool, // a title update was postponed (AppKit never runs while busy)
 	redraw_pending:     bool, // a draw callback was abandoned while busy: wake on unwind
 	draw_deferred:      bool, // the running draw returns through window.defer_frame
+	unwinding_draw:     bool, // nested input dispatch must leave the wake to the timer
 	// feedback
 	status:         [96]u8,
 	status_len:     int,
@@ -577,16 +578,14 @@ host_leave :: proc(h: ^Host) {
 	// A draw that returns through window.defer_frame is folded by Gekko into "waiting for a
 	// fresh request" only after the hook returns: a request issued during this unwind would be
 	// lost. Such work is kept as retained damage and woken by the service timer instead.
-	deferring := h.draw_deferred
+	outer := h.unwinding_draw
+	h.unwinding_draw = outer || h.draw_deferred
 	h.draw_deferred = false
+	defer h.unwinding_draw = outer
 	if h.has_pending_resize {
 		m := h.pending_resize
 		h.has_pending_resize = false
 		host_resize_apply(h, m)
-	}
-	if deferring && h.lc.req && lc_busy_draw(&h.lc) {
-		h.redraw_pending = true
-		timer_ensure(h)
 	}
 	if h.focus_pending {
 		h.focus_pending = false
@@ -600,7 +599,19 @@ host_leave :: proc(h: ^Host) {
 		h.title_dirty = false
 		update_title(h)
 	}
-	if h.redraw_pending && !deferring {
+	// Only the outer leave can decide whether a retained frame is ready.
+	// Focus changes can dispatch more than one controller command synchronously.
+	if outer {
+		return
+	}
+	if h.unwinding_draw {
+		h.redraw_pending = false
+		if h.lc.req && lc_busy_draw(&h.lc) {
+			timer_ensure(h)
+		}
+		return
+	}
+	if h.redraw_pending {
 		h.redraw_pending = false
 		if lc_tick(&h.lc) {
 			host_request_display(h)

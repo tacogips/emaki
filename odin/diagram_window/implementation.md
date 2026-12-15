@@ -38,8 +38,8 @@ result of dragging, undo and redo under Metal validation.
 
 ## Reentrancy and retained damage (round 2)
 
-`h.busy` marks a mutation, prepare, encode or save. Every section is entered with `host_enter` and left
-with `host_leave`; nothing else writes `busy`.
+`h.busy` marks a mutation, prepare, encode or save. Input and save sections use `host_enter`.
+The draw callback enters directly after handling nested attempts. All leave through `host_leave`.
 
 - **Nested draw** (`host_draw`, `host_draw_nested`). A draw callback that arrives while `busy` is held (for
   example AppKit drives a synchronous display from `setTitle:` inside `dispatch` or `host_save`) calls
@@ -65,7 +65,8 @@ with `host_leave`; nothing else writes `busy`.
   quietly and never latches a second failure; a smoke failure noted at draw entry ends the draw.
 - In `--smoke`, native (non-synthetic) pointer, scroll and key events are ignored.
 
-No change outside `odin/diagram_window` is needed. The window never touches `diagram_command`.
+The window exposes host operations to `odin/window_commands`, which imports both
+this package and `odin/diagram_command`. The GUI host has no reverse dependency.
 
 ## Proof and model
 
@@ -109,8 +110,7 @@ values never initialize or repair actual state. The one setup step outside the t
 and setting the viewport through the real controller, then starting the lifecycle again) is documented in
 `apply_init`.
 
-Round 2 status: the Lean, Quint and replay edits were written without being able to run `lean`, `quint` or
-`odin` in the workflow shell. Run the verification commands in `design.md` to confirm them.
+See [verification results](tests.md) for the native, Lean, Quint and Metal checks.
 
 ## Verification boundaries
 

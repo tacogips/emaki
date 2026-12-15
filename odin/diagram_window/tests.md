@@ -1,12 +1,15 @@
 # diagram_window tests
 
-Status. The first round's tests (101 native tests, including real offscreen Metal readback at 1× and
-2×) were compiled and run by the independent review with exit status 0 (see `review.md`). **Round 2
-changes are written but not compiled and not run**: in the round 2 workflow step the shell refused
-`mise exec`, `odin`, `lean` and `quint` (each returned "requires approval" with nobody to approve it).
-Everything listed under "Round 2" below, the Lean and Quint edits, the replay changes and every
-production edit they exercise are therefore unproven until the coordinator runs the commands at the end
-of this file. Report any compile error or failing assumption from that run as the first finding.
+The coordinator ran `mise run test:diagram-window` after adding the nested
+resize and blur regression. All 123 native tests and 10 replay tests passed.
+Raven audited 173 theorems and replayed 100 generated traces. With Metal API
+validation enabled, `mise run smoke:diagram-window` verified four frames in
+four attempts without an abandoned frame.
+
+The regression first failed with one premature wake before the deferred
+frame had returned to Gekko. It now requires zero early wakes, one timer
+wake and no repeat wake. The Quint model covers the scheduling protocol.
+The nested AppKit callback order is exercised by the native test.
 
 No file outside `odin/diagram_window` was touched. No git write, network, dependency change, GUI
 launch or `mise.toml` edit happened.
@@ -154,7 +157,7 @@ made so `Host.allocator` is tracked.
 * The tracking tests assume the libraries keep no process-global allocation made through the caller's
   allocator.
 
-## Assumptions most likely to fail first
+## Historical test assumptions
 
 These are guesses about code I read but could not run. If a test fails, check these before suspecting the
 production code.

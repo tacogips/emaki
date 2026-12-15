@@ -256,9 +256,10 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 }
 
 host_tick :: proc(h: ^Host) {
-	if h.win == nil || h.busy {
+	if h.win == nil || h.busy || h.unwinding_draw {
 		return
 	}
+	h.redraw_pending = false
 	drain_slots(h)
 	reconcile_now(h)
 	if lc_tick(&h.lc) {
@@ -442,7 +443,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	if h.failed {
 		return false
 	}
-	if h.busy {
+	if h.busy || h.unwinding_draw {
 		return host_draw_nested(h)
 	}
 	if .View not_in h.up {

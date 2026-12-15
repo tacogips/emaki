@@ -54,20 +54,20 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 
 ## crates/emaki-diagram-core
 
-- [ ] `crates/emaki-diagram-core/src/camera.rs`
-- [ ] `crates/emaki-diagram-core/src/command.rs`
-- [ ] `crates/emaki-diagram-core/src/eval.rs`
-- [ ] `crates/emaki-diagram-core/src/formula.rs`
-- [ ] `crates/emaki-diagram-core/src/hit_test.rs`
-- [ ] `crates/emaki-diagram-core/src/jsonl.rs`
-- [ ] `crates/emaki-diagram-core/src/lib.rs`
-- [ ] `crates/emaki-diagram-core/src/model.rs`
-- [ ] `crates/emaki-diagram-core/src/port.rs`
-- [ ] `crates/emaki-diagram-core/src/reducer.rs`
-- [ ] `crates/emaki-diagram-core/src/routing.rs`
-- [ ] `crates/emaki-diagram-core/src/shape.rs`
-- [ ] `crates/emaki-diagram-core/src/spatial.rs`
-- [ ] `crates/emaki-diagram-core/src/svg.rs`
+- [x] `crates/emaki-diagram-core/src/camera.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md)
+- [x] `crates/emaki-diagram-core/src/command.rs` → [diagram_command](odin/diagram_command/) · [tests and review](odin/diagram_command/review.md)
+- [x] `crates/emaki-diagram-core/src/eval.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md)
+- [x] `crates/emaki-diagram-core/src/formula.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md) · [diagram_catalog](odin/diagram_catalog/) · [tests and review](odin/diagram_catalog/review.md)
+- [x] `crates/emaki-diagram-core/src/hit_test.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md)
+- [x] `crates/emaki-diagram-core/src/jsonl.rs` → [diagram_io](odin/diagram_io/) · [tests and review](odin/diagram_io/review.md)
+- [x] `crates/emaki-diagram-core/src/lib.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md) · [diagram_command](odin/diagram_command/) · [tests and review](odin/diagram_command/review.md) · [diagram_edit](odin/diagram_edit/) · [tests and review](odin/diagram_edit/review.md) · [diagram_io](odin/diagram_io/) · [tests and review](odin/diagram_io/review.md) · [diagram_catalog](odin/diagram_catalog/) · [tests and review](odin/diagram_catalog/review.md) · [diagram_svg](odin/diagram_svg/) · [tests and review](odin/diagram_svg/review.md)
+- [x] `crates/emaki-diagram-core/src/model.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md) · [diagram_edit](odin/diagram_edit/) · [tests and review](odin/diagram_edit/review.md) · [diagram_io](odin/diagram_io/) · [tests and review](odin/diagram_io/review.md)
+- [x] `crates/emaki-diagram-core/src/port.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md)
+- [x] `crates/emaki-diagram-core/src/reducer.rs` → [diagram_edit](odin/diagram_edit/) · [tests and review](odin/diagram_edit/review.md)
+- [x] `crates/emaki-diagram-core/src/routing.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md)
+- [x] `crates/emaki-diagram-core/src/shape.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md) · [diagram_catalog](odin/diagram_catalog/) · [tests and review](odin/diagram_catalog/review.md)
+- [x] `crates/emaki-diagram-core/src/spatial.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md)
+- [x] `crates/emaki-diagram-core/src/svg.rs` → [diagram_svg](odin/diagram_svg/) · [tests and review](odin/diagram_svg/review.md)
 - [ ] `crates/emaki-diagram-core/tests/command_api.rs`
 - [ ] `crates/emaki-diagram-core/tests/lean_oracle.rs`
 - [ ] `crates/emaki-diagram-core/tests/lean_oracle_math.rs`
