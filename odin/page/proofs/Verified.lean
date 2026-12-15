@@ -6,7 +6,8 @@
     * the u16 x u32 intermediate bound and result narrowing,
     * the six-byte `Q.RRRR` formatting digits,
     * closed-interval overlap, which is what an inclusive rectangle/lasso hit reduces to,
-    * the interval merge step used by selection.
+    * the interval merge step used by selection,
+    * straight-alpha conversion of premultiplied RGBA8 bytes.
   Not covered here (tested independently in the Odin suite): float parsing and snapping, the
   Odin code generation, allocation and ownership, UTF-8 handling and general polygon predicates.
   No `sorry`, no admits, no added axioms.
@@ -204,5 +205,42 @@ theorem merge_no_gap (c1 n0 n1 p : Nat) (h : n0 ≤ c1) (hp : p < mergeEnd c1 n1
 /-- When the next span starts after the current one ends, the two are disjoint and stay apart. -/
 theorem merge_disjoint (c1 n0 p : Nat) (h : c1 < n0) (hp : p < c1) : p < n0 := by
   omega
+
+/-! ## Straight-alpha conversion for page bitmaps -/
+
+def straightByte (p a : Nat) : Nat :=
+  if a = 0 then 0 else min 255 ((255 * p + a / 2) / a)
+
+theorem straight_zero (p : Nat) : straightByte p 0 = 0 := by
+  simp [straightByte]
+
+theorem straight_opaque (p : Nat) (hp : p ≤ 255) : straightByte p 255 = p := by
+  simp [straightByte]
+  omega
+
+theorem straight_fits (p a : Nat) (hp : p ≤ 255) (ha : a ≤ 255) :
+    255 * p + a / 2 ≤ 65152 ∧ straightByte p a ≤ 255 := by
+  unfold straightByte
+  split <;> omega
+
+/-- Rounding by adding half the divisor agrees with inspecting twice the remainder.
+    This also covers channel values greater than alpha, which must saturate. -/
+theorem straight_nearest (p a : Nat) (ha : 0 < a) :
+    straightByte p a =
+      min 255 (255 * p / a + if a ≤ 2 * (255 * p % a) then 1 else 0) := by
+  unfold straightByte
+  rw [ite_eq_right (Nat.ne_of_gt ha)]
+  have hmod := Nat.mod_lt (255 * p) ha
+  have hd := Nat.div_add_mod (255 * p) a
+  have hhalf : (255 * p + a / 2) / a =
+      255 * p / a + (255 * p % a + a / 2) / a := by
+    conv => lhs; rw [← hd, Nat.add_assoc, Nat.mul_add_div ha]
+  rw [hhalf]
+  have hr : (255 * p % a + a / 2) / a =
+      (if a ≤ 2 * (255 * p % a) then 1 else 0) := by
+    split
+    · apply Nat.div_eq_of_lt_le <;> omega
+    · apply Nat.div_eq_of_lt <;> omega
+  rw [hr]
 
 end Emaki.Page

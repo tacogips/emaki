@@ -89,3 +89,13 @@ Four fixture colors check orientation and reject identically blank frames.
 The ordinary and optimized builds each passed all 74 tests with Metal
 validation enabled. In a disposable copy, decreasing the image scissor
 width by one pixel caused the expected first mismatch at (626, 151).
+
+## Painted page ownership at a pixel boundary
+
+A quarter-pixel clip ending at a pixel center yields one lease and no image
+draw. Moving the clip to start on that center paints exactly one sample.
+Both preparations are also aborted before running the corresponding draw.
+The test checks the whole attachment, cache paint state and ticket cleanup.
+The 75 tests passed in both build modes with Metal validation enabled.
+Changing the success path to mark every borrowed page failed this test
+on the first clip with the incorrect painted flag.

@@ -46,3 +46,12 @@ small-domain cases and allocation-failure injection.
   two empty expanded spans join to `"\n"`; `-1e-400` crop edge is `0`; `render_error_backend` empty message and OOM;
   static (`release == nil`) leases; 8-thread `Cancel_Token` retain/cancel/release; allocation failure inside
   `page_source_text_layer` after earlier pages matched; `Match_List` survives invalidated lease buffers.
+
+## Straight RGBA8 rows
+
+The in-place conversion runs over all 65,536 channel and alpha pairs for
+each of the three color positions. A separate quotient and remainder oracle
+checks the half-up rule. Partial final pixels must fail before any write.
+The Lean proof establishes rounding equivalence, saturation, zero and opaque
+cases and the numerator bound. Slice mutation and channel order are covered
+by the Odin tests.

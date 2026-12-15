@@ -71,3 +71,69 @@ test_fractional_parent_clip_preserves_texels :: proc(t: ^testing.T) {
 	testing.expect_value(t, e.reg.live_leases, 0)
 	testing.expect_value(t, e.reg.live_tickets, 0)
 }
+
+// A positive logical intersection can contain no pixel centers. Borrowing
+// the page must never create a painted-eviction obligation on its own.
+@(test)
+test_subpixel_clip_marks_only_sampled_pages :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {
+		return
+	}
+	defer rig_destroy(&rig)
+	if !rig_gpu(t, &rig) {
+		return
+	}
+	e: Env
+	ready := env_init(t, &e, 5, rig.renderer.device)
+	defer env_destroy(t, &e)
+	if !ready {
+		return
+	}
+	r: Reader
+	if !gpu_reader(t, &e, &r) {
+		return
+	}
+	defer reader_release(&r)
+	p := gpu_params(1)
+	if !warm_frame(t, &rig, &e, &r, p) {
+		return
+	}
+	_, full := page_keys(&r, 0, 1)
+	testing.expect(t, resident(&e, full) && !painted(&e, full))
+
+	// The first clip ends at the pixel center (excluded). The second
+	// starts at the very same center (included). Both have the same area.
+	for i in 0 ..< 2 {
+		p.clip = metal.Rect{200.25 + f64(i) * 0.25, 200.5, 0.25, 0.25}
+		tk, err := reader_prepare(&r, &rig.gpu, p, e.alloc)
+		if !testing.expect_value(t, err, Error.None) {
+			return
+		}
+		testing.expect_value(t, ticket_leases(tk), 1)
+		testing.expect_value(t, ticket_image_ops(tk), i)
+		testing.expect(t, ticket_abort(tk))
+		testing.expect(t, !painted(&e, full))
+
+		frame, ok := draw_params(t, &rig, &e, &r, p, nil)
+		if !ok {
+			return
+		}
+		testing.expect_value(t, painted(&e, full), i == 1)
+		testing.expect_value(t, e.reg.live_leases, 0)
+		testing.expect_value(t, e.reg.live_tickets, 0)
+		for y in 0 ..< frame.h {
+			for x in 0 ..< frame.w {
+				want := clear_bytes()
+				if i == 1 && x == 200 && y == 200 {
+					want = QUADRANT_COLORS[0]
+				}
+				got := pixel_at(frame, x, y)
+				if !near(got, want, 2) {
+					testing.expectf(t, false, "clip %d pixel (%d,%d) got %v want %v", i, x, y, got, want)
+					return
+				}
+			}
+		}
+	}
+}
