@@ -84,7 +84,7 @@ foreign coretext {
 @(default_calling_convention = "c")
 foreign corefoundation {
 	@(link_name = "CFRetain")
-	cf_retain :: proc(object: rawptr) -> rawptr ---
+	cf_retain_raw :: proc(object: rawptr) -> rawptr ---
 	@(link_name = "CFEqual")
 	cf_equal :: proc(lhs, rhs: rawptr) -> u8 ---
 	@(link_name = "CFDictionaryGetValue")
@@ -93,9 +93,52 @@ foreign corefoundation {
 	cf_number_create :: proc(allocator: rawptr, kind: CF.Index, value: rawptr) -> rawptr ---
 }
 
+// Cf_Ledger counts every CoreFoundation ownership operation made by this
+// package (Create/Copy results, CFRetain, CFRelease). Objects Gekko creates
+// and destroys inside its own line are outside the ledger. Counters only
+// increase and are kept per thread, so concurrent test threads cannot disturb
+// each other; a test compares two snapshots taken on the thread that did the
+// work, and a balanced window has creates + retains == releases.
+@(private)
+Cf_Ledger :: struct {
+	creates, retains, releases: u64,
+}
+
+@(private, thread_local)
+cf_ledger: Cf_Ledger
+
+@(private)
+cf_ledger_snapshot :: proc() -> Cf_Ledger {
+	return cf_ledger
+}
+
+@(private)
+cf_ledger_balance :: proc(from, to: Cf_Ledger) -> (acquired, released: u64) {
+	return (to.creates - from.creates) + (to.retains - from.retains), to.releases - from.releases
+}
+
+// cf_made records a +1 object returned by a Create or Copy call.
+@(private)
+cf_made :: proc(object: rawptr) -> rawptr {
+	if object != nil {
+		cf_ledger.creates += 1
+	}
+	return object
+}
+
+@(private)
+cf_retain :: proc(object: rawptr) -> rawptr {
+	if object == nil {
+		return nil
+	}
+	cf_ledger.retains += 1
+	return cf_retain_raw(object)
+}
+
 @(private)
 cf_release :: proc(object: rawptr) {
 	if object != nil {
+		cf_ledger.releases += 1
 		CF.Release(object)
 	}
 }
@@ -137,14 +180,14 @@ cf_utf8 :: proc(text: string) -> rawptr {
 	if len(text) > 0 {
 		pointer = raw_data(text)
 	}
-	return rawptr(CF.StringCreateWithBytes(nil, pointer, CF.Index(len(text)), UTF8_ENCODING, false))
+	return cf_made(rawptr(CF.StringCreateWithBytes(nil, pointer, CF.Index(len(text)), UTF8_ENCODING, false)))
 }
 
 // Same resolution as Gekko's line_init: empty family is the system UI font.
 @(private)
 create_base_font :: proc(family: string, size: f64) -> rawptr {
 	if len(family) == 0 {
-		return rawptr(CT.FontCreateUIFontForLanguage(.System, CG.Float(size), nil))
+		return cf_made(rawptr(CT.FontCreateUIFontForLanguage(.System, CG.Float(size), nil)))
 	}
 	name := cf_utf8(family)
 	if name == nil {
@@ -154,16 +197,16 @@ create_base_font :: proc(family: string, size: f64) -> rawptr {
 	keys := [1]rawptr{rawptr(CT.kFontFamilyNameAttribute)}
 	values := [1]rawptr{name}
 	dict := CF.DictionaryCreate(nil, &keys[0], &values[0], 1, &CF.kTypeDictionaryKeyCallBacks, &CF.kTypeDictionaryValueCallBacks)
-	if dict == nil {
+	if cf_made(rawptr(dict)) == nil {
 		return nil
 	}
 	defer cf_release(rawptr(dict))
 	descriptor := CT.FontDescriptorCreateWithAttributes(dict)
-	if descriptor == nil {
+	if cf_made(rawptr(descriptor)) == nil {
 		return nil
 	}
 	defer cf_release(rawptr(descriptor))
-	return rawptr(CT.FontCreateWithFontDescriptor(descriptor, CG.Float(size), nil))
+	return cf_made(rawptr(CT.FontCreateWithFontDescriptor(descriptor, CG.Float(size), nil)))
 }
 
 // cf_to_owned copies a CFString into an owned UTF-8 string. A missing or
@@ -226,7 +269,7 @@ pick_family :: proc(names: []string, a: A) -> (int, Error) {
 		if font == nil {
 			continue
 		}
-		reference := rawptr(CT.FontCopyFamilyName(CT.FontRef(font)))
+		reference := cf_made(rawptr(CT.FontCopyFamilyName(CT.FontRef(font))))
 		cf_release(font)
 		resolved, err := cf_to_owned(reference, a)
 		cf_release(reference)
@@ -305,7 +348,7 @@ font_for :: proc(nf: ^Native_Fonts, size: f32, bold, italic: bool) -> (rawptr, E
 			return entry.font, .None
 		}
 	}
-	sized := ct_font_copy_attributes(nf.base, CG.Float(size), nil, nil)
+	sized := cf_made(ct_font_copy_attributes(nf.base, CG.Float(size), nil, nil))
 	if sized == nil {
 		return nil, .Native
 	}
@@ -318,7 +361,7 @@ font_for :: proc(nf: ^Native_Fonts, size: f32, bold, italic: bool) -> (rawptr, E
 		if italic {
 			traits |= TRAIT_ITALIC
 		}
-		traited := ct_font_copy_traits(sized, CG.Float(size), nil, traits, TRAIT_BOLD | TRAIT_ITALIC)
+		traited := cf_made(ct_font_copy_traits(sized, CG.Float(size), nil, traits, TRAIT_BOLD | TRAIT_ITALIC))
 		if traited != nil {
 			cf_release(sized)
 			font = traited
@@ -350,7 +393,7 @@ face_of :: proc(nf: ^Native_Fonts, font: rawptr) -> (u32, Error) {
 @(private)
 native_faces :: proc(nf: ^Native_Fonts, out: ^[dynamic]Face, a: A) -> Error {
 	for font in nf.faces {
-		name_ref := ct_font_postscript(font)
+		name_ref := cf_made(ct_font_postscript(font))
 		name, name_err := cf_to_owned(name_ref, a)
 		cf_release(name_ref)
 		if name_err != .None {
@@ -627,7 +670,7 @@ native_segment_begin :: proc(
 		return .Native
 	}
 	mutable := CF.AttributedStringCreateMutable(nil, 0)
-	if mutable == nil {
+	if cf_made(rawptr(mutable)) == nil {
 		native_segment_release(ns)
 		return .Native
 	}
@@ -643,7 +686,7 @@ native_segment_begin :: proc(
 	}
 	if nf.tracking != 0 {
 		value := f64(nf.tracking)
-		number := cf_number_create(nil, NUMBER_FLOAT64, &value)
+		number := cf_made(cf_number_create(nil, NUMBER_FLOAT64, &value))
 		if number == nil {
 			native_segment_release(ns)
 			return .Native
@@ -651,7 +694,7 @@ native_segment_begin :: proc(
 		CF.AttributedStringSetAttribute(mutable, CF_Range{0, CF.Index(ns.total16)}, CF.StringRef(k_kern_attribute), number)
 		cf_release(number)
 	}
-	ns.attributed = rawptr(CF.AttributedStringCreateCopy(nil, mutable))
+	ns.attributed = cf_made(rawptr(CF.AttributedStringCreateCopy(nil, mutable)))
 	if ns.attributed == nil {
 		native_segment_release(ns)
 		return .Native
@@ -659,7 +702,7 @@ native_segment_begin :: proc(
 	// Let CoreText resolve each run. Forcing a single embedding level
 	// loses secondary caret positions in mixed Hebrew/Arabic and Latin.
 	ns.probe.typesetter_create += 1
-	ns.typesetter = ct_typesetter_create(ns.attributed, nil)
+	ns.typesetter = cf_made(ct_typesetter_create(ns.attributed, nil))
 	if ns.typesetter == nil {
 		native_segment_release(ns)
 		return .Native
@@ -759,7 +802,7 @@ native_row :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, from, to: uint) -> Er
 	} else {
 		ns.probe.line_range += 1
 	}
-	line := ct_typesetter_line(ns.typesetter, CF_Range{CF.Index(from16), CF.Index(to16 - from16)})
+	line := cf_made(ct_typesetter_line(ns.typesetter, CF_Range{CF.Index(from16), CF.Index(to16 - from16)}))
 	if line == nil {
 		return .Native
 	}

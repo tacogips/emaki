@@ -347,6 +347,10 @@ workspace_init_with_cache :: proc(w: ^Workspace, a: A, store_allocator: A, budge
 	if w == nil || a.procedure == nil || store_allocator.procedure == nil {
 		return .Invalid_Data
 	}
+	// A live workspace owns retained nodes and CoreFoundation handles.
+	if w.ready {
+		return .Invalid_Data
+	}
 	w^ = {}
 	w.cache_alloc = store_allocator
 	w.allocator = a

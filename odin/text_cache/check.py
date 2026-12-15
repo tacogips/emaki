@@ -5,10 +5,12 @@ Run from the project root with the pinned Raven executable built:
     mise exec -- python -B odin/text_cache/check.py
 
 Every step runs in the foreground, logs its command and exit status to
-.raven/text-cache-check.log, and stops at the first failure. Nothing here
-passes unless the command it ran exited zero (negative controls pass only when
-the mutated production code is rejected by a real test failure, not by a
-compile error).
+<out>/commands.log (<out> is a fresh .raven/text-cache-XXXXXXXX directory
+printed first), and stops at the first failure. Nothing here passes unless the
+command it ran exited zero (negative controls pass only when the mutated
+production code is rejected by a real test failure, not by a compile error).
+The workflow records the complete stdout as .raven/text-cache-check.log; that
+file is current only when it ends with ALL CHECKS PASSED from this revision.
 """
 import json
 import os
@@ -94,11 +96,12 @@ def run(*args, expect_fail=False, capture=False, **env):
 
 def deps():
     script = ".agents/skills/odin-package-design/scripts/deps.py"
+    boundary = ("--forbid-tests-under", "odin")
     run(sys.executable, "-B", script, package, "--forbid", "vendor/gekko", "--forbid", "vendor/raven",
-        "--forbid", "odin/rich_paint")
+        "--forbid", "odin/rich_paint", *boundary)
     run(sys.executable, "-B", script, package / "replay", "--require", package,
-        "--require", "vendor/raven/quint-odin", "--forbid", "vendor/gekko")
-    run(sys.executable, "-B", script, layout, "--require", package, "--forbid", "odin/rich_paint")
+        "--require", "vendor/raven/quint-odin", "--forbid", "vendor/gekko", *boundary)
+    run(sys.executable, "-B", script, layout, "--require", package, "--forbid", "odin/rich_paint", *boundary)
 
 
 def odin_tests():
@@ -235,6 +238,31 @@ def quint(runner, baked):
         log(f"witness reached: {name}")
 
 
+# The clean cache and layout suites run first. A different failing test,
+# compilation failure, signal or partial transcript cannot certify a mutant.
+EXPECTED_TEST = {
+    "size-compare": "collision_matrix_distinguishes_every_field",
+    "double-charge": "exact_fit_after_an_unpinned_clear_includes_the_index",
+    "last-child": "retired_parent_is_kept_alive_by_a_retired_child_pin",
+    "age": "admission_and_clock_helpers_match_exact_arithmetic",
+    "delta-guard": "exact_fit_and_one_byte_short_include_the_index",
+    "live-reinit": "reinitialising_a_live_cache_is_rejected_unchanged",
+    "key-bytes-overflow": "key_byte_sums_are_checked",
+    "lattice": "total_fit_rejects_interior_grapheme_offsets",
+    "live-workspace-reinit": "reinitialising_a_live_workspace_is_rejected_without_leaking",
+    "cf-release": "cf_creates_retains_and_releases_balance_on_every_lifecycle_path",
+}
+
+
+def require_detection(label, proc):
+    test = EXPECTED_TEST[label]
+    finished = re.search(r"^Finished [1-9]\d* tests? in .+\. [1-9]\d* tests? failed\.$", proc.stdout, re.M)
+    diagnostic = re.search(rf"^\[ERROR\].*\.odin:\d+:{re.escape(test)}\(\)\]", proc.stdout, re.M)
+    if proc.returncode != 1 or not finished or not diagnostic or diagnostic.start() > finished.start():
+        raise SystemExit(f"Mutation {label}: expected exit 1 and a completed failure in {test}")
+    log(f"mutation killed: {label} by {test}")
+
+
 def mutate(label, rel, old, new):
     """A mutated copy of the package must fail real tests, not merely fail to compile."""
     copy = out / f"mut-{label}"
@@ -246,11 +274,32 @@ def mutate(label, rel, old, new):
     path.write_text(text.replace(old, new))
     proc = run("odin", "test", copy, "-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
                "-define:ODIN_TEST_THREADS=1", f"-out:{out}/mut-{label}-bin", expect_fail=True)
-    if proc.returncode == 0:
-        raise SystemExit(f"Mutation {label} survived: all tests still pass")
-    if not re.search(r"Finished \d+ tests?", proc.stdout):
-        raise SystemExit(f"Mutation {label} did not reach the test runner (compile error); not a valid control")
-    log(f"mutation killed: {label}")
+    require_detection(label, proc)
+
+
+def mutate_layout(label, rel, old, new):
+    """The same control for odin/rich_layout.
+
+    The package imports its siblings by relative path, so the mutated copy sits
+    in a scratch tree whose odin/<sibling> entries link to the real packages and
+    whose vendor/ links to the real vendor directory. Only rich_layout is copied.
+    """
+    tree = out / f"mut-layout-{label}"
+    (tree / "odin").mkdir(parents=True)
+    (tree / "vendor").symlink_to(ROOT / "vendor")
+    for sibling in (ROOT / "odin").iterdir():
+        if sibling.is_dir() and sibling.name != layout.name:
+            (tree / "odin" / sibling.name).symlink_to(sibling)
+    copy = tree / "odin" / layout.name
+    shutil.copytree(layout, copy, ignore=shutil.ignore_patterns("proofs", "*.md"))
+    path = copy / rel
+    text = path.read_text()
+    if text.count(old) != 1:
+        raise SystemExit(f"Mutation {label}: pattern not found exactly once in {rel}")
+    path.write_text(text.replace(old, new))
+    proc = run("odin", "test", copy, "-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+               "-define:ODIN_TEST_THREADS=1", f"-out:{out}/mut-layout-{label}-bin", expect_fail=True)
+    require_detection(label, proc)
 
 
 def negative_controls():
@@ -262,6 +311,16 @@ def negative_controls():
     mutate("age", "cache.odin", "epoch - last <= RECENT_AGE", "epoch - last < RECENT_AGE")
     mutate("delta-guard", "cache.odin", "charge <= available && delta <= available - charge",
            "charge <= available")
+    mutate("live-reinit", "cache.odin", "	if c.ready {\n		return .Busy\n	}\n", "")
+    mutate("key-bytes-overflow", "keys.odin", "runs, ok = mul_checked(u64(len(key.runs)), u64(size_of(Run_Key)))",
+           "runs, ok = u64(len(key.runs)) * u64(size_of(Run_Key)), true")
+    # rich_layout: total-fit proposals must land on legal caret stops, and a
+    # live workspace must refuse re-initialisation.
+    mutate_layout("lattice", "cache.odin", "if known == 0 || ns.lattice_bytes[known - 1] != end {",
+                  "if known == 0 {")
+    mutate_layout("live-workspace-reinit", "plan_types.odin", "	if w.ready {\n		return .Invalid_Data\n	}\n	w^ = {}",
+                  "	w^ = {}")
+    mutate_layout("cf-release", "cache.odin", "\t\tcf_release(e.cf_text)\n", "\t\t_ = e.cf_text\n")
 
 
 def main():

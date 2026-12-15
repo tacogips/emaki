@@ -40,11 +40,31 @@ for scope and reproduction.
   evictable only when no layout child edge remains.
 - `Limits.min_buckets` and the intrusive victim list make failure injection
   deterministic.
-- CoreFoundation counting in the measurement is partial (typesetter, line,
-  suggest, release).
+- CoreFoundation ownership is counted completely by a per-thread ledger in
+  `rich_layout/native.odin` (every Create/Copy result, `CFRetain` and
+  `CFRelease` the package makes, including CTFont tables and entry
+  destruction). `Native_Probe.cf_retains/cf_releases` remain as a narrower
+  measurement of segment handles only.
 
-## Known limitations
+## Hardening in the latest round
 
+- `init` refuses a live cache (`Busy`) before issuing an owner id;
+  `workspace_init_with_cache` refuses a live workspace (`Invalid_Data`).
+- `shape_key_bytes` and the rich_layout entry costs use checked multiply/add
+  (`Byte_Sum`); overflow yields `Invalid` / the maximal cost, never a wrapped
+  charge. `prepare_node` checks the result.
+- `restore_layout_row` separates a missing shape (`Native`) from an allocation
+  failure (`Out_Of_Memory`); a failed layout capture notes a bypass.
+
+## Verification and limitations
+
+Run `mise run verify:text-cache` for the native, replay, mutation and Lean
+checks. The gate is included in `mise run test`. See [tests](tests.md).
+
+- Moving a background between existing run boundaries reuses the shape.
+  Introducing a new boundary changes the sequence of run lengths in the
+  key and can require shaping again. The cache preserves these splits to
+  match the uncached rendering path.
 - Lean proves the mathematical statements; the Odin helpers are tied to them
   only by exact-arithmetic tests.
 - No timing claims; the measurement reports counters only.

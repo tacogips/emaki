@@ -224,6 +224,14 @@ native_estimate :: proc(typesetters, attributed, strings, fonts, units, interval
 }
 
 @(private)
+mul_checked :: proc(lhs, rhs: u64) -> (u64, bool) {
+	if lhs != 0 && rhs > max(u64) / lhs {
+		return 0, false
+	}
+	return lhs * rhs, true
+}
+
+@(private)
 add_checked :: proc(lhs, rhs: u64) -> (u64, bool) {
 	if rhs > max(u64) - lhs {
 		return 0, false
@@ -249,6 +257,11 @@ init :: proc(
 	}
 	if limits.tickets > TICKET_SLOTS || limits.min_buckets > 1 << 20 || (limits.min_buckets & (limits.min_buckets - 1)) != 0 && limits.min_buckets != 0 {
 		return .Invalid
+	}
+	// A live cache owns nodes, keys and native handles; re-initialising it
+	// would orphan them. Reject before issuing an owner id.
+	if c.ready {
+		return .Busy
 	}
 	owner, issued := next_owner(&owner_counter)
 	if !issued {
@@ -770,7 +783,11 @@ prepare_node :: proc(c: ^Cache($S, $L), kind: Kind, skey: Shape_Key, lkey: Layou
 	}
 	key_bytes: u64
 	if kind == .Shape {
-		key_bytes, _ = shape_key_bytes(skey)
+		key_ok: bool
+		key_bytes, key_ok = shape_key_bytes(skey)
+		if !key_ok {
+			return nil, .Invalid
+		}
 	}
 	odin_part, ok := add_checked(u64(size_of(Node(S, L))), key_bytes)
 	if !ok {

@@ -111,9 +111,51 @@ clone_slice :: proc(src: []$T, a: A) -> (out: []T, ok: bool) {
 	return buffer, true
 }
 
+// Byte_Sum accumulates sizes with checked multiply and add; once `ok` is
+// false the total is meaningless and the caller reports an overflowing cost.
 @(private)
-slice_bytes :: proc(s: []$T) -> u64 {
-	return u64(len(s)) * u64(size_of(T))
+Byte_Sum :: struct {
+	total: u64,
+	ok:    bool,
+}
+
+@(private)
+sum_start :: proc() -> Byte_Sum {
+	return Byte_Sum{ok = true}
+}
+
+@(private)
+sum_slice :: proc(s: ^Byte_Sum, items: []$T) {
+	if !s.ok {
+		return
+	}
+	n := u64(len(items))
+	size := u64(size_of(T))
+	if n != 0 && size > max(u64) / n {
+		s.ok = false
+		return
+	}
+	sum_add(s, n * size)
+}
+
+@(private)
+sum_add :: proc(s: ^Byte_Sum, bytes: u64) {
+	if !s.ok {
+		return
+	}
+	if bytes > max(u64) - s.total {
+		s.ok = false
+		return
+	}
+	s.total += bytes
+}
+
+@(private)
+sum_row :: proc(s: ^Byte_Sum, row: ^Stored_Row) {
+	sum_slice(s, row.glyphs)
+	sum_slice(s, row.stops)
+	sum_slice(s, row.runs)
+	sum_slice(s, row.order)
 }
 
 @(private)
@@ -123,11 +165,6 @@ stored_row_free :: proc(row: ^Stored_Row, a: A) {
 	free_slice(row.runs, a)
 	free_slice(row.order, a)
 	row^ = {}
-}
-
-@(private)
-stored_row_bytes :: proc(row: ^Stored_Row) -> u64 {
-	return slice_bytes(row.glyphs) + slice_bytes(row.stops) + slice_bytes(row.runs) + slice_bytes(row.order)
 }
 
 // local_face returns the entry-local index of build face `id`, retaining the
@@ -261,8 +298,18 @@ shape_entry_destroy :: proc(e: ^Shape_Entry, a: A) {
 
 @(private)
 shape_entry_cost :: proc(e: ^Shape_Entry) -> tc.Cost {
-	odin := slice_bytes(e.scalar_bytes) + slice_bytes(e.scalar_units) + slice_bytes(e.lattice_bytes) + slice_bytes(e.lattice_units)
-	odin += slice_bytes(e.stops) + stored_row_bytes(&e.row) + slice_bytes(e.faces)
+	sum := sum_start()
+	sum_slice(&sum, e.scalar_bytes)
+	sum_slice(&sum, e.scalar_units)
+	sum_slice(&sum, e.lattice_bytes)
+	sum_slice(&sum, e.lattice_units)
+	sum_slice(&sum, e.stops)
+	sum_row(&sum, &e.row)
+	sum_slice(&sum, e.faces)
+	if !sum.ok {
+		return tc.Cost{max(u64), max(u64)}
+	}
+	odin := sum.total
 	typesetters, attributed, strings := u64(0), u64(0), u64(0)
 	if e.typesetter != nil {
 		typesetters = 1
@@ -296,12 +343,19 @@ layout_entry_destroy :: proc(e: ^Layout_Entry, a: A) {
 
 @(private)
 layout_entry_cost :: proc(e: ^Layout_Entry) -> tc.Cost {
-	odin := slice_bytes(e.breaks) + slice_bytes(e.rows) + slice_bytes(e.faces)
+	sum := sum_start()
+	sum_slice(&sum, e.breaks)
+	sum_slice(&sum, e.rows)
+	sum_slice(&sum, e.faces)
 	glyphs: u64
 	for &row in e.rows {
-		odin += stored_row_bytes(&row.row)
+		sum_row(&sum, &row.row)
 		glyphs += u64(len(row.row.glyphs))
 	}
+	if !sum.ok {
+		return tc.Cost{max(u64), max(u64)}
+	}
+	odin := sum.total
 	native, ok := tc.native_estimate(0, 0, 0, u64(len(e.faces)), 0, 0, glyphs)
 	if !ok {
 		return tc.Cost{max(u64), max(u64)}
@@ -684,11 +738,13 @@ capture_layout_row :: proc(w: ^Workspace, plan: Row_Plan) {
 		item.alias_full = true
 	} else if !capture_row(&item.row, &w.seg.row, &w.fonts, &sc.cand_faces, w.cache_alloc) {
 		candidate_discard(w)
+		tc.note_bypass(&w.cache)
 		return
 	}
 	if !push(&sc.cand_rows, item) {
 		stored_row_free(&item.row, w.cache_alloc)
 		candidate_discard(w)
+		tc.note_bypass(&w.cache)
 	}
 }
 
@@ -704,8 +760,11 @@ restore_layout_row :: proc(b: ^Builder, index: int) -> Error {
 	row := &entry.rows[index]
 	if row.alias_full {
 		shape := tc.shape_data(b.cache, w.sc.shape_ticket)
-		if shape == nil || !restore_row(&w.seg.row, &shape.row, w.sc.shape_map[:]) {
+		if shape == nil {
 			return .Native
+		}
+		if !restore_row(&w.seg.row, &shape.row, w.sc.shape_map[:]) {
+			return .Out_Of_Memory
 		}
 		return .None
 	}

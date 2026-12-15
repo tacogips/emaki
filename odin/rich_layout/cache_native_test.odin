@@ -389,6 +389,31 @@ total_fit_proposals_off_the_lattice_fall_back_to_greedy_breaks :: proc(tt: ^test
 	}
 }
 
+// Direct control for the lattice gate: the end-to-end test above cannot tell
+// whether a proposal was accepted, so this pins the predicate itself with a
+// hand-built lattice (0, 1, 3, 4, 6; bytes 2 and 5 are inside graphemes).
+@(test)
+lattice_gate_accepts_only_legal_progressing_covering_rows :: proc(tt: ^testing.T) {
+	ns: Native_Segment
+	ns.lattice_bytes = make([dynamic]uint)
+	defer delete(ns.lattice_bytes)
+	for stop in ([?]uint{0, 1, 3, 4, 6}) {
+		append(&ns.lattice_bytes, stop)
+	}
+	legal := []Total_Fit_Row{{bytes = {0, 3}}, {bytes = {3, 6}}}
+	testing.expect(tt, fit_rows_on_lattice(&ns, legal, 6), "legal rows are accepted")
+	// 5 lies inside a grapheme: past the last stop below it (4) but not a stop.
+	off := []Total_Fit_Row{{bytes = {0, 3}}, {bytes = {3, 5}}, {bytes = {5, 6}}}
+	testing.expect(tt, !fit_rows_on_lattice(&ns, off, 6), "an end inside a grapheme is rejected")
+	off_first := []Total_Fit_Row{{bytes = {0, 2}}, {bytes = {2, 6}}}
+	testing.expect(tt, !fit_rows_on_lattice(&ns, off_first, 6), "an off-lattice first end is rejected")
+	stalled := []Total_Fit_Row{{bytes = {0, 3}}, {bytes = {3, 3}}, {bytes = {3, 6}}}
+	testing.expect(tt, !fit_rows_on_lattice(&ns, stalled, 6), "non-progressing rows are rejected")
+	short := []Total_Fit_Row{{bytes = {0, 3}}}
+	testing.expect(tt, !fit_rows_on_lattice(&ns, short, 6), "rows that do not cover the segment are rejected")
+	testing.expect(tt, fit_rows_on_lattice(&ns, nil, 0), "an empty segment needs no rows")
+}
+
 // ---------------------------------------------------------------------------
 // Preflight
 

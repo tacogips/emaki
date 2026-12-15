@@ -7,6 +7,7 @@ package text_cache
 
 import "base:runtime"
 import "core:math"
+import "core:mem"
 import "core:testing"
 
 // ---------------------------------------------------------------------------
@@ -882,4 +883,180 @@ admission_and_clock_helpers_match_exact_arithmetic :: proc(t: ^testing.T) {
 	testing.expect(t, ok && size == 16)
 	_, huge := pow2_at_least(max(u64))
 	testing.expect(t, !huge)
+}
+
+// ---------------------------------------------------------------------------
+// Re-initialisation, checked key bytes and the remaining admission cases
+
+@(test)
+reinitialising_a_live_cache_is_rejected_unchanged :: proc(t: ^testing.T) {
+	f: Fixture
+	testing.expect_value(t, fixture_init(&f, 1 << 20), Status.Ok)
+	defer fixture_destroy(&f)
+	ks: Key_Store
+	key := base_key("shape", &ks)
+	ticket, status := add_shape(&f, key, 8)
+	testing.expect_value(t, status, Status.Ok)
+	owner := f.cache.owner
+	before := stats(&f.cache)
+	live := f.probe.live_bytes
+	again := init(&f.cache, f.a, 1 << 20, payload_destroy, payload_destroy, payload_cost, payload_cost)
+	testing.expect_value(t, again, Status.Busy)
+	testing.expect_value(t, f.cache.owner, owner)
+	testing.expect_value(t, stats(&f.cache), before)
+	testing.expect_value(t, f.probe.live_bytes, live)
+	// The outstanding ticket and its payload survived the rejected call.
+	testing.expect(t, shape_data(&f.cache, ticket) != nil)
+	testing.expect_value(t, release(&f.cache, ticket), Status.Ok)
+	ledger(t, &f)
+}
+
+@(test)
+key_byte_sums_are_checked :: proc(t: ^testing.T) {
+	product, ok := mul_checked(1 << 32, 1 << 32)
+	testing.expect(t, !ok)
+	testing.expect_value(t, product, u64(0))
+	product, ok = mul_checked(0, max(u64))
+	testing.expect(t, ok && product == 0)
+	product, ok = mul_checked(1 << 31, 1 << 32)
+	testing.expect(t, ok && product == 1 << 63)
+	// A key whose tables would overflow u64 bytes is refused. The slices are
+	// never dereferenced by the size computation.
+	ks: Key_Store
+	key := base_key("x", &ks)
+	key.runs = mem.slice_ptr(cast(^Run_Key)uintptr(64), max(int) / 2)
+	_, sized := shape_key_bytes(key)
+	testing.expect(t, !sized, "run table byte count overflows")
+	key = base_key("x", &ks)
+	key.frags = mem.slice_ptr(cast(^Frag_Key)uintptr(64), max(int))
+	_, sized = shape_key_bytes(key)
+	testing.expect(t, !sized, "fragment table byte count overflows")
+	key = base_key("x", &ks)
+	bytes, fine := shape_key_bytes(key)
+	testing.expect(t, fine)
+	testing.expect_value(t, bytes, u64(1 + len("Menlo") + size_of(Run_Key)))
+}
+
+@(test)
+eviction_that_keeps_the_table_small_admits_without_growing :: proc(t: ^testing.T) {
+	ks: Key_Store
+	key := base_key("a0", &ks) // every key below has a 2-byte text
+	entry := node_charge(key, Cost{4, 8}, false)
+	// Exactly full: eight unpinned entries and the 8-bucket table. Growing for a
+	// ninth would add eight more buckets, but evicting one victim leaves eight
+	// survivors, so the table stays and the net change is zero.
+	f: Fixture
+	testing.expect_value(t, fixture_init(&f, 8 * entry + 8 * PTR_BYTES), Status.Ok)
+	defer fixture_destroy(&f)
+	texts := [9]string{"a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8"}
+	stores: [9]Key_Store
+	for i in 0 ..< 8 {
+		ticket, status := add_shape(&f, base_key(texts[i], &stores[i]), 4)
+		testing.expect_value(t, status, Status.Ok)
+		release(&f.cache, ticket)
+	}
+	before := stats(&f.cache)
+	testing.expect_value(t, before.index_bytes, 8 * PTR_BYTES)
+	testing.expect_value(t, before.retained, before.budget)
+	ticket, status := add_shape(&f, base_key(texts[8], &stores[8]), 4)
+	testing.expect_value(t, status, Status.Ok)
+	after := stats(&f.cache)
+	testing.expect_value(t, after.evictions, before.evictions + 1)
+	testing.expect_value(t, after.visible, u64(8))
+	testing.expect_value(t, after.index_bytes, 8 * PTR_BYTES) // no growth
+	testing.expect(t, after.retained <= after.budget)
+	release(&f.cache, ticket)
+	ledger(t, &f)
+}
+
+// Node by id for synthetic recency fixtures.
+node_with_id :: proc(c: ^Test_Cache, id: u64) -> ^Node(Payload, Payload) {
+	for node := c.head; node != nil; node = node.all_next {
+		if node.id == id {
+			return node
+		}
+	}
+	return nil
+}
+
+@(test)
+planner_picks_a_newly_free_stale_parent_before_remaining_recent_layouts :: proc(t: ^testing.T) {
+	ks1, ks2, ks3: Key_Store
+	k1 := base_key("p1", &ks1)
+	k2 := base_key("p2", &ks2)
+	k3 := base_key("p3", &ks3)
+	shape_charge := node_charge(k1, Cost{4, 8}, false)
+	layout_charge := node_charge(k1, Cost{4, 8}, true)
+	testing.expect(t, layout_charge < shape_charge)
+	retained := 2 * shape_charge + 2 * layout_charge + 8 * PTR_BYTES
+	f: Fixture
+	testing.expect_value(t, fixture_init(&f, retained), Status.Ok)
+	defer fixture_destroy(&f)
+	for _ in 0 ..< 4 {
+		begin_frame(&f.cache)
+	}
+	// ids: P1=1, L1=2, P2=3, L2=4, all published at the current epoch.
+	p1, _ := add_shape(&f, k1, 4)
+	l1, _ := add_layout(&f, p1, wrap_key(10), 4)
+	p2, _ := add_shape(&f, k2, 4)
+	l2, _ := add_layout(&f, p2, wrap_key(10), 4)
+	for ticket in ([?]Ticket{l2, p2, l1, p1}) {
+		testing.expect_value(t, release(&f.cache, ticket), Status.Ok)
+	}
+	// The public API refreshes a parent with its child, so the order the
+	// planner must handle (stale parent, recent child) is built directly.
+	node_with_id(&f.cache, 1).last_epoch = 0
+	testing.expect(t, !is_recent(f.cache.epoch, 0))
+	testing.expect(t, is_recent(f.cache.epoch, node_with_id(&f.cache, 2).last_epoch))
+	testing.expect_value(t, stats(&f.cache).retained, retained)
+	// A third shape needs a whole shape's room. The only non-recent entry (P1)
+	// is blocked by L1; L1 is the cheapest recent victim (a layout, lowest id),
+	// which frees P1, and P1 must then precede the remaining recent layout L2.
+	p3, status := add_shape(&f, k3, 4)
+	testing.expect_value(t, status, Status.Ok)
+	testing.expect_value(t, stats(&f.cache).evictions, u64(2))
+	_, gone := acquire_shape(&f.cache, k1)
+	testing.expect_value(t, gone, Status.Miss)
+	kept, hit := acquire_shape(&f.cache, k2)
+	testing.expect_value(t, hit, Status.Hit)
+	child, child_hit := acquire_layout(&f.cache, kept, wrap_key(10))
+	testing.expect_value(t, child_hit, Status.Hit)
+	release(&f.cache, child)
+	release(&f.cache, kept)
+	release(&f.cache, p3)
+	ledger(t, &f)
+}
+
+@(test)
+exact_fit_after_an_unpinned_clear_includes_the_index :: proc(t: ^testing.T) {
+	ks, seed_ks: Key_Store
+	key := base_key("shape", &ks)
+	seed := base_key("seed", &seed_ks)
+	payload := Payload{make([]u8, 8)}
+	defer delete(payload.data)
+	charge := node_charge(key, payload_cost(&payload), false)
+	for extra in ([?]i64{0, -1, 1}) {
+		f: Fixture
+		budget := u64(i64(charge) + i64(MIN_BUCKETS * PTR_BYTES) + extra)
+		testing.expect_value(t, fixture_init(&f, budget), Status.Ok)
+		first, populated := add_shape(&f, seed, 0)
+		testing.expect_value(t, populated, Status.Ok)
+		release(&f.cache, first)
+		testing.expect_value(t, clear_all(&f.cache), Status.Ok)
+		cleared := stats(&f.cache)
+		testing.expect_value(t, cleared.retained, u64(0))
+		testing.expect_value(t, cleared.index_bytes, u64(0))
+		testing.expect_value(t, cleared.retired, u64(0))
+		ticket, status := add_shape(&f, key, 8)
+		if extra < 0 {
+			testing.expect_value(t, status, Status.No_Room)
+			testing.expect_value(t, stats(&f.cache).retained, u64(0))
+		} else {
+			testing.expect_value(t, status, Status.Ok)
+			testing.expect_value(t, stats(&f.cache).retained, charge + MIN_BUCKETS * PTR_BYTES)
+			release(&f.cache, ticket)
+		}
+		ledger(t, &f)
+		fixture_destroy(&f)
+	}
 }

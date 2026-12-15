@@ -288,8 +288,21 @@ layout_key_equal :: proc(a, b: Layout_Key) -> bool {
 // Bytes owned by a cloned key, charged to the cache.
 @(private)
 shape_key_bytes :: proc(key: Shape_Key) -> (bytes: u64, ok: bool) {
-	total := u64(len(key.text)) + u64(len(key.family)) + u64(len(key.language))
-	total += u64(len(key.runs)) * u64(size_of(Run_Key))
-	total += u64(len(key.frags)) * u64(size_of(Frag_Key))
+	runs, frags: u64
+	runs, ok = mul_checked(u64(len(key.runs)), u64(size_of(Run_Key)))
+	if !ok {
+		return 0, false
+	}
+	frags, ok = mul_checked(u64(len(key.frags)), u64(size_of(Frag_Key)))
+	if !ok {
+		return 0, false
+	}
+	total := u64(len(key.text))
+	for part in ([?]u64{u64(len(key.family)), u64(len(key.language)), runs, frags}) {
+		total, ok = add_checked(total, part)
+		if !ok {
+			return 0, false
+		}
+	}
 	return total, true
 }
