@@ -342,6 +342,8 @@ def gate_deps(run):
     (run.evidence / "upstream-untagged-tests.txt").write_text("\n".join(upstream) + "\n")
     run.stats["closure_files"] = len(rels)
     run.stats["upstream_untagged_tests"] = len(upstream)
+    if upstream:
+        raise Fail(f"test sources in production drawing dependencies: {upstream}")
     run.gate("dependencies", "PASS", f"closure={len(rels)} upstream_untagged_tests={len(upstream)}")
 
 
