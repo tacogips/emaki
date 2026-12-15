@@ -64,6 +64,7 @@ Binding :: struct {
 
 // Stable address required (readers keep a pointer). One per cache.
 Registry :: struct {
+	readers:           ^Reader, // stable live owners, independent of notification tokens
 	self:              ^Registry,
 	allocator:         runtime.Allocator,
 	cache:             ^pc.Page_Bitmap_Cache,
@@ -326,21 +327,33 @@ registry_poll :: proc(reg: ^Registry) -> (processed: int, res: page.Resource_Err
 }
 
 // Cache-pressure protection (design.md "Protecting residents under pressure", step 3).
-// Refreshes the recency of every Ready key a subscribed, visible reader currently demands,
+// A catalog can protect only demand owned by this registry. Refuse a
+// foreign consumer even when it shares an already bound source.
+registry_owns_consumers :: proc(reg: ^Registry) -> bool {
+	if reg == nil || reg.self != reg {
+		return false
+	}
+	count := 0
+	for binding in reg.bindings {
+		count += binding.refs
+	}
+	return count == pc.consumer_count(pc.cache_core(reg.cache))
+}
+
+// Refreshes the recency of every Ready key a live, visible reader currently demands,
 // using only the public cache API (cache_get plus an immediate lease release). Called by a
 // catalog right after it published demand: the refreshed ages exceed the generation of every
 // job already in flight, so pick_victim(before=generation) skips those pages and a catalog
 // job cannot evict a live reader's resident page. Non-Ready keys are untouched. Returns the
 // number of keys refreshed; stops at the first lookup error and returns it (the caller must
-// then withdraw its demand). Unsubscribed readers are not tracked here (known gap).
+// then withdraw its demand).
 registry_protect_readers :: proc(reg: ^Registry) -> (touched: int, res: page.Resource_Error) {
 	if reg == nil || reg.self != reg {
 		return 0, .None
 	}
 	core := pc.cache_core(reg.cache)
-	for s in reg.subs {
-		r := s.reader
-		if r == nil || r.self != r || r.released || !r.visible {
+	for r := reg.readers; r != nil; r = r.live_next {
+		if !r.visible {
 			continue
 		}
 		for key in r.demand {

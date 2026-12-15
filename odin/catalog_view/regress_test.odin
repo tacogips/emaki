@@ -572,6 +572,15 @@ test_card_size_clamps_instead_of_rejecting_finite_values :: proc(t: ^testing.T) 
 // generation) can no longer choose them (design.md, protecting residents, step 3).
 @(test)
 test_catalog_launch_protects_live_reader_residents :: proc(t: ^testing.T) {
+	check_residents(t, false)
+}
+
+@(test)
+test_catalog_protects_unsubscribed_reader :: proc(t: ^testing.T) {
+	check_residents(t, true)
+}
+
+check_residents :: proc(t: ^testing.T, unsubscribe: bool) {
 	env: Env
 	if !env_init(t, &env, 12) {
 		return
@@ -589,6 +598,10 @@ test_catalog_launch_protects_live_reader_residents :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, rd.ticket_abort(tk), "abort the reader ticket")
 	testing.expect(t, settle(t, &env), "reader jobs settle")
+	if unsubscribe {
+		testing.expect(t, rd.reader_unsubscribe(&reader))
+		testing.expect(t, !rd.reader_snapshot(&reader).subscribed)
+	}
 	rdemand := rd.reader_snapshot(&reader).demand
 	core := pc.cache_core(&env.cache)
 	ready := 0
@@ -627,4 +640,58 @@ test_catalog_launch_protects_live_reader_residents :: proc(t: ^testing.T) {
 	}
 	intrinsics.atomic_store(&env.fx.gate, false)
 	settle(t, &env)
+}
+
+@(test)
+test_foreign_consumer_blocks_catalog :: proc(t: ^testing.T) {
+	e: Env
+	if !env_init(t, &e, 12) { return }
+	defer env_destroy(t, &e)
+	o: Owner
+	h, ok := open_example(t, &e, &o)
+	if !ok { return }
+	defer close(h)
+	{
+		id, res := pc.cache_register(&e.cache, env_source(&e))
+		if !testing.expect_value(t, res, page.Resource_Error.None) { return }
+		defer pc.cache_release_consumer(&e.cache, id)
+		other: Owner
+		h2, err := init(&other, &e.reg, env_source(&e), DEFAULT_LIMITS, e.alloc)
+		if err == .None { close(h2) }
+		testing.expect_value(t, err, Error.Bad_Input)
+		frame, perr := prepare(h, nil)
+		if perr == .None { rd.frame_abort(frame) }
+		testing.expect_value(t, perr, Error.Cache)
+		testing.expect_value(t, rd.registry_frames(&e.reg), 0)
+		testing.expect_value(t, pc.job_count(pc.cache_core(&e.cache)), 0)
+	}
+	frame, err := prepare(h, nil)
+	if testing.expect_value(t, err, Error.None) {
+		testing.expect(t, rd.frame_abort(frame))
+	}
+}
+
+@(test)
+test_live_reader_chain_survives_out_of_order_release :: proc(t: ^testing.T) {
+	e: Env
+	if !env_init(t, &e, 12) { return }
+	defer env_destroy(t, &e)
+	readers: [3]rd.Reader
+	for &r in readers {
+		if !testing.expect_value(t, rd.reader_init(&r, &e.cache, &e.reg, env_source(&e), e.alloc), rd.Error.None) {
+			for &other in readers {
+				if other.self != nil { rd.reader_release(&other) }
+			}
+			return
+		}
+	}
+	testing.expect(t, rd.reader_unsubscribe(&readers[0]))
+	for i in ([?]int{1, 2, 0}) {
+		testing.expect(t, rd.reader_release(&readers[i]))
+		testing.expect(t, !rd.reader_release(&readers[i]))
+		testing.expect(t, rd.registry_owns_consumers(&e.reg))
+		_, res := rd.registry_protect_readers(&e.reg)
+		testing.expect_value(t, res, page.Resource_Error.None)
+	}
+	testing.expect(t, e.reg.readers == nil)
 }

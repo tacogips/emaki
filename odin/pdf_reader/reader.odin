@@ -68,6 +68,7 @@ Drag :: struct {
 }
 
 Reader :: struct {
+	live_prev, live_next: ^Reader, // linked only after successful initialization
 	self:          ^Reader, // identity: detects copies and uninitialized values
 	allocator:     runtime.Allocator,
 	source:        page.Page_Source,
@@ -233,6 +234,11 @@ reader_init :: proc(r: ^Reader, cache: ^pc.Page_Bitmap_Cache, reg: ^Registry, so
 		r^ = {}
 		return serr
 	}
+	r.live_next = reg.readers
+	if reg.readers != nil {
+		reg.readers.live_prev = r
+	}
+	reg.readers = r
 	r.token = tok
 	r.subscribed = true
 	return .None
@@ -254,6 +260,15 @@ reader_release :: proc(r: ^Reader) -> bool {
 	r.released = true
 	reader_cancel_drag(r)
 	reg := r.registry
+	if r.live_prev != nil {
+		r.live_prev.live_next = r.live_next
+	} else {
+		reg.readers = r.live_next
+	}
+	if r.live_next != nil {
+		r.live_next.live_prev = r.live_prev
+	}
+	r.live_prev, r.live_next = nil, nil
 	if r.has_consumer {
 		r.has_consumer = false
 		pc.cache_release_consumer(r.cache, r.consumer)

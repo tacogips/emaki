@@ -436,7 +436,7 @@ init :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits: Limit
 	if o.view != nil {
 		return {}, .Bad_Input // live: close first
 	}
-	if !rd.registry_source_compatible(reg, source) {
+	if !rd.registry_owns_consumers(reg) || !rd.registry_source_compatible(reg, source) {
 		return {}, .Bad_Input // conflicting live binding of the same source id
 	}
 	if o.generation == max(u64) {
@@ -465,7 +465,7 @@ replace :: proc(h: Handle, source: pg.Page_Source) -> (nh: Handle, err: Error) {
 	if !source_valid(source) {
 		return {}, .Bad_Input
 	}
-	if !rd.registry_source_compatible(old.registry, source) {
+	if !rd.registry_owns_consumers(old.registry) || !rd.registry_source_compatible(old.registry, source) {
 		return {}, .Bad_Input
 	}
 	o := old.owner
@@ -1419,6 +1419,9 @@ thumb_width :: proc(w, h, scale: f64) -> (px: u32, ok: bool) {
 
 @(private)
 publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
+	if len(keys) > 0 && !rd.registry_owns_consumers(v.registry) {
+		return .Cache
+	}
 	if len(keys) == 0 && v.consumer_off {
 		// The consumer is already outside the cache union: a withdrawal has nothing to remove
 		// and must not re-enable unprotected demand or clear shared deferrals.

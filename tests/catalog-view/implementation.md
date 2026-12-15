@@ -328,3 +328,20 @@ Not done, and not attempted this turn: the remaining cache-pressure isolation pr
 - `publish` now replaces stale demand with `cache_request` while the consumer is still disabled. It re-enables the consumer only after `registry_protect_readers` succeeds.
 - Not run (shell approval refused): `odin test odin/catalog_view` and `check.py`. Both are pending.
 - Still absent: the full isolation protocol (quiescence gate, single-key launch, credit accounting), the Quint model and ITF replay, Gekko gputest, the remaining Lean theorems and the check.py audits.
+
+## Resident protection after notification unsubscribe
+
+A Reader joins the registry's intrusive list only after initialization succeeds.
+Unsubscribing removes its notification token but leaves its cache consumer live.
+Release unlinks the reader before releasing its consumer. No allocation is needed
+to traverse, link or unlink readers. Registry ownership is checked against the
+cache consumer count before catalog creation, replacement and nonempty publication.
+An unregistered consumer blocks publication even when its source matches an
+existing binding.
+
+With a worker held at render entry, the regression originally observed reader
+age 1 against catalog generation 15. It now checks that every resident demanded
+by an unsubscribed visible reader has a newer age than the catalog jobs. Additional
+tests cover non-LIFO release, repeated release and recovery after a foreign
+consumer leaves. This is partial isolation. Single-key launch, physical queue
+credits and protection of demand changes during flight still need verification.
