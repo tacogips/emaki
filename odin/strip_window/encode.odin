@@ -1,15 +1,13 @@
 #+build darwin
 package emaki_strip_window
 
-// Metal encoding of one composed slot list into a borrowed command buffer and pass: clear the
+// GPU encoding of one composed slot list into a borrowed command buffer and pass: clear the
 // attachment once, open one encoder with the actual viewport, emit maximal runs of quads,
 // text sprites and custom operations in strict paint order, and end encoding on every path.
 // The same procedure serves the window draw hook and the offscreen readback tests. Gekko
 // (or the test) alone commits, presents and releases the command buffer.
 
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
 
@@ -20,8 +18,8 @@ host_encode_list :: proc(
 	l: ^Draw_List,
 	r: ^gm.Renderer,
 	tp: ^gtext.Painter,
-	enc: ^MTL.RenderCommandEncoder,
-	attachment: ^MTL.Texture,
+	enc: ^gm.Encoder,
+	attachment: ^gm.Texture,
 	target: paths.Target,
 ) -> bool {
 	n := len(l.items)
@@ -47,8 +45,7 @@ host_encode_list :: proc(
 				if !rec.op.encode(rec.op.user, enc, attachment, target) {
 					return false
 				}
-				enc->setViewport(MTL.Viewport{0, 0, f64(target.pixels.x), f64(target.pixels.y), 0, 1})
-				enc->setScissorRect(MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(target.pixels.x), height = NS.UInteger(target.pixels.y)})
+				gm.restore_full(enc, target.pixels)
 			}
 		}
 		i = j
@@ -62,30 +59,21 @@ host_encode_slot :: proc(
 	idx: int,
 	r: ^gm.Renderer,
 	tp: ^gtext.Painter,
-	cmd: ^MTL.CommandBuffer,
-	pass: ^MTL.RenderPassDescriptor,
+	cmd: ^gm.Command,
+	pass: ^gm.Pass,
 	target: paths.Target,
 ) -> bool {
 	if cmd == nil || pass == nil || r == nil || tp == nil {
 		return false
 	}
-	att := pass->colorAttachments()->object(0)
-	if att == nil {
-		return false
-	}
-	tex := att->texture()
-	if tex == nil || int(tex->width()) != target.pixels.x || int(tex->height()) != target.pixels.y {
-		return false
-	}
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{f64(BG_COLOR[0]), f64(BG_COLOR[1]), f64(BG_COLOR[2]), f64(BG_COLOR[3])})
-	enc := cmd->renderCommandEncoderWithDescriptor(pass)
+	tex := gm.color_target(pass)
+	enc := gm.begin_clear(r, cmd, pass, target.pixels, {
+		f64(BG_COLOR[0]), f64(BG_COLOR[1]), f64(BG_COLOR[2]), f64(BG_COLOR[3]),
+	})
 	if enc == nil {
 		return false
 	}
-	enc->setViewport(MTL.Viewport{0, 0, f64(target.pixels.x), f64(target.pixels.y), 0, 1})
-	ok := host_encode_list(&h.slots[idx].list, r, tp, enc, tex, target)
-	enc->endEncoding()
-	return ok
+	defer gm.end_overlay(enc)
+	gm.restore_full(enc, target.pixels)
+	return host_encode_list(&h.slots[idx].list, r, tp, enc, tex, target)
 }

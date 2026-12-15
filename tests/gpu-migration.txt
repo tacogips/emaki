@@ -45,15 +45,10 @@ odin/rich_paint/round5b_test.odin ->colorAttachments ->colorAttachments ->colorA
 odin/rich_paint/types.odin MTL.RenderCommandEncoder gekko/metal vendor:darwin/Metal
 odin/sprite_cache/consumer/consumer_test.odin ->blitCommandEncoder ->colorAttachments ->commandBuffer ->endEncoding ->newTextureWithDescriptor ->waitUntilCompleted MTL.ClearColor MTL.Origin MTL.RenderPassDescriptor MTL.ResourceOptions MTL.Size MTL.TextureDescriptor gekko/metal vendor:darwin/Metal
 odin/sprite_cache/native_test.odin ->blitCommandEncoder ->colorAttachments ->commandBuffer ->endEncoding ->newTextureWithDescriptor ->waitUntilCompleted MTL.ClearColor MTL.Origin MTL.RenderPassDescriptor MTL.ResourceOptions MTL.Size MTL.TextureDescriptor gekko/metal vendor:darwin/Metal
-odin/strip_window/canvas.odin gekko/metal
-odin/strip_window/encode.odin ->colorAttachments ->endEncoding ->renderCommandEncoderWithDescriptor ->setScissorRect ->setViewport ->setViewport MTL.ClearColor MTL.CommandBuffer MTL.RenderCommandEncoder MTL.RenderPassDescriptor MTL.ScissorRect MTL.Texture MTL.Viewport MTL.Viewport gekko/metal vendor:darwin/Metal
-odin/strip_window/example/canvas_pane.odin MTL.RenderCommandEncoder MTL.Texture gekko/metal vendor:darwin/Metal
 odin/strip_window/example/gpu_test.odin ->blitCommandEncoder ->colorAttachments ->commandBuffer ->endEncoding ->newTextureWithDescriptor ->waitUntilCompleted MTL.Origin MTL.RenderPassDescriptor MTL.ResourceOptions MTL.Size MTL.TextureDescriptor gekko/metal vendor:darwin/Metal
 odin/strip_window/gpu_matrix_test.odin gekko/metal
 odin/strip_window/gpu_test.odin ->blitCommandEncoder ->colorAttachments ->commandBuffer ->endEncoding ->newTextureWithDescriptor ->waitUntilCompleted MTL.Origin MTL.RenderPassDescriptor MTL.ResourceOptions MTL.Size MTL.TextureDescriptor gekko/metal vendor:darwin/Metal
-odin/strip_window/native.odin ->addCompletedHandler MTL.CommandBuffer gekko/metal vendor:darwin/Metal vendor:darwin/MetalKit
 odin/strip_window/testsupport_test.odin MTL.RenderCommandEncoder MTL.Texture vendor:darwin/Metal
-odin/strip_window/types.odin MTL.RenderCommandEncoder MTL.Texture gekko/metal vendor:darwin/Metal
 odin/terminal/view/gpu_test.odin ->blitCommandEncoder ->colorAttachments ->commandBuffer ->endEncoding ->newTextureWithDescriptor ->waitUntilCompleted MTL.Origin MTL.RenderPassDescriptor MTL.ResourceOptions MTL.Size MTL.TextureDescriptor gekko/metal vendor:darwin/Metal
 tests/drawing_roundtrip/main.odin ->blitCommandEncoder ->colorAttachments ->commandBuffer ->endEncoding ->endEncoding ->newTextureWithDescriptor ->renderCommandEncoderWithDescriptor ->setViewport ->waitUntilCompleted MTL.ClearColor MTL.Origin MTL.RenderPassDescriptor MTL.ResourceOptions MTL.Size MTL.TextureDescriptor MTL.Viewport gekko/metal vendor:darwin/Metal
 tests/rich_editor_oracle/pixels.odin ->blitCommandEncoder ->colorAttachments ->commandBuffer ->endEncoding ->newTextureWithDescriptor ->waitUntilCompleted MTL.Origin MTL.RenderPassDescriptor MTL.ResourceOptions MTL.Size MTL.TextureDescriptor gekko/metal vendor:darwin/Metal

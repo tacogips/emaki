@@ -15,9 +15,8 @@ package emaki_strip_window
 import strip "../strip"
 import ctl "../strip_controller"
 import layout "../strip_layout"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
-import MTL "vendor:darwin/Metal"
 
 Pane_Id :: ctl.Pane_Id
 Tier :: layout.Tier
@@ -199,6 +198,6 @@ Custom_Op :: struct {
 	viewport: Rect, // the child's full bounds
 	clip:     Rect, // the effective clip (set by the host)
 	prepare:  proc(user: rawptr, viewport, clip: Rect, target: paths.Target) -> bool,
-	encode:   proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> bool,
+	encode:   proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture, target: paths.Target) -> bool,
 	retire:   proc(user: rawptr),
 }

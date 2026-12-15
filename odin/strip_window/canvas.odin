@@ -7,7 +7,7 @@ package emaki_strip_window
 // neither commit nor clear the window, widen its clip, or retain the sink: the Canvas value
 // lives on the host's stack for the duration of one draw callback.
 
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
 

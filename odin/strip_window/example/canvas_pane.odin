@@ -11,10 +11,9 @@ import d "../../drawing"
 import gin "../../drawing_input"
 import v "../../drawing_view"
 import sw ".."
-import gm "../../../vendor/gekko/metal"
+import gm "../../../vendor/gekko/gpu"
 import paths "../../../vendor/gekko/paths"
 import gtext "../../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
 
 CANVAS_OPS :: 4
 CANVAS_BG :: [4]f32{0.09, 0.11, 0.15, 1}
@@ -140,7 +139,7 @@ op_prepare :: proc(user: rawptr, viewport, clip: sw.Rect, target: paths.Target) 
 	return v.frame_prepare(&s.frame, painters, in_, p.allocator) == .None
 }
 
-op_encode :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> bool {
+op_encode :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture, target: paths.Target) -> bool {
 	s := (^Op_Slot)(user)
 	sub, err := v.frame_encode(&s.frame, enc, attachment, target)
 	s.sub = sub // a returned submission is a debt even when err is set

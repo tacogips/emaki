@@ -14,12 +14,10 @@ import "base:runtime"
 import "core:fmt"
 import "core:time"
 import AK "vendor:darwin/AppKit"
-import MTK "vendor:darwin/MetalKit"
-import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import ctl "../strip_controller"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import window "../../vendor/gekko/window"
 
@@ -343,10 +341,10 @@ wake_release_all :: proc(app: ^App) {
 
 // Runs on a Metal completion thread: release-publishes the terminal state as its last
 // access to the stable slot storage.
-slot_complete :: proc "c" (user: rawptr, cmd: ^MTL.CommandBuffer) {
+slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
 	context = runtime.default_context()
 	s := (^Slot_Res)(user)
-	ok := cmd->status() == .Completed
+	ok := gm.completed(cmd)
 	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
 }
 
@@ -623,7 +621,7 @@ native_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	f.command_buffer->addCompletedHandler(auto_cast blk) // copied by Metal
+	_ = gm.on_complete(f.command_buffer, blk) // both arguments validated above
 	host_end_attempt(h, now)
 	timer_ensure(app)
 	return true
@@ -701,14 +699,14 @@ app_for_view :: proc "contextless" (v: rawptr) -> ^App {
 }
 
 @(private = "file")
-deliver_extra :: proc(self: ^MTK.View, event: ^AK.Event, phase: Pointer_Phase, button: ctl.Button, other: bool) {
+deliver_extra :: proc(self: rawptr, event: ^AK.Event, phase: Pointer_Phase, button: ctl.Button, other: bool) {
 	app := app_for_view(self)
 	if app == nil || event == nil || native_unscripted(app) {
 		return
 	}
 	context = app.ctx
 	NS.scoped_autoreleasepool()
-	x, y, ok := window.event_point(self, event)
+	x, y, ok := window.event_point(app.native.view, event)
 	if !ok {
 		return
 	}
@@ -734,31 +732,31 @@ deliver_extra :: proc(self: ^MTK.View, event: ^AK.Event, phase: Pointer_Phase, b
 	timer_ensure(app)
 }
 
-imp_right_down :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
+imp_right_down :: proc "c" (self: rawptr, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_extra(self, event, .Down, .Right, false)
 }
-imp_right_dragged :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
+imp_right_dragged :: proc "c" (self: rawptr, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_extra(self, event, .Move, .Right, false)
 }
-imp_right_up :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
+imp_right_up :: proc "c" (self: rawptr, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_extra(self, event, .Up, .Right, false)
 }
-imp_other_down :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
+imp_other_down :: proc "c" (self: rawptr, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_extra(self, event, .Down, .Other, true)
 }
-imp_other_dragged :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
+imp_other_dragged :: proc "c" (self: rawptr, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_extra(self, event, .Move, .Other, true)
 }
-imp_other_up :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
+imp_other_up :: proc "c" (self: rawptr, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	deliver_extra(self, event, .Up, .Other, true)
 }
-imp_magnify :: proc "c" (self: ^MTK.View, _: NS.SEL, event: ^AK.Event) {
+imp_magnify :: proc "c" (self: rawptr, _: NS.SEL, event: ^AK.Event) {
 	context = runtime.default_context()
 	app := app_for_view(self)
 	if app == nil || event == nil || native_unscripted(app) {
