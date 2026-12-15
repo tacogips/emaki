@@ -74,14 +74,19 @@ Note on exit saturation: `p + D <= S - (E - D) < S <= MAX_COORD`, so the
 `MAX_COORD` saturation branch of `overview_exit` cannot be reached from a
 reducer-built limit and has no test; it remains as a guard.
 
-## Still uncovered
+## Additional consumer coverage
 
-* Multi-pane donor consume with `active_pane != 0`; expel/swap weight identity;
-  mode switch during a running transition; header and divider geometry during
-  reorder and overview; odd `D` numerators and trailing gap in overview and
-  exit; `frame` display near `MAX_COORD`; released `Strip` handles across every
-  API; large-scale linear cost tests (all-visible, last-visible, deep skewed
-  stack, huge radius). These depend on reducer behavior that was not re-read in
-  round 3.
-* The Quint model does not cover the overview frame, mode switches or the
-  reducer.
+The coordinator ran the 61 consumer tests under both default and optimized Odin
+builds with memory tracking. [identity_test.odin](consumer/identity_test.odin)
+checks donor selection when a different pane is active, expel and swap
+weight identity, switching to overview during a join, sampled header and
+divider geometry, odd exit offsets with a trailing gap, saturated spans,
+and shallow copies and released handles at the public layout boundary.
+The 1,024-column case exercises the full interval, the last visible column,
+the largest overscan radius and a highly skewed stack.
+
+## Remaining limits
+
+The stress test checks results at scale. It does not measure asymptotic
+complexity. The Quint model does not cover the overview frame, mode
+switches or the reducer. Those cases use consumer and Rust comparison tests.
