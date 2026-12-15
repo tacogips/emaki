@@ -42,7 +42,7 @@ def steps():
             "quint-run",
             lambda: [
                 "quint", "run", "odin/document/history.qnt", "--main", "history",
-                "--invariant", "safe", "--backend", "typescript",
+                "--invariant", "safe", "--backend", "rust",
                 "--max-samples", "200", "--n-traces", "50", "--max-steps", "12", "--seed", SEED,
                 "--out-itf", f"{TRACE_DIR}/{{seq}}.itf.json", "--verbosity", "1",
             ],

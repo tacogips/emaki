@@ -15,7 +15,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="vim-witnesses-", dir=".raven") as tmp:
         out = Path(tmp)
         subprocess.run([
-            "quint", "test", "odin/vim/vim.qnt", "--backend", "typescript",
+            "quint", "test", "odin/vim/vim.qnt", "--backend", "rust",
             "--out-itf", str(out / "{test}.itf.json"),
         ], check=True)
         traces = sorted(out.glob("*.itf.json"))
