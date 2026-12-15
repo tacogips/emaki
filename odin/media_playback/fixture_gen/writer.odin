@@ -7,6 +7,7 @@ package fixture_gen
 
 import "core:strings"
 import "core:time"
+import "core:dynlib"
 
 // Frame_Spec describes one frame: four flat quadrants (top-left, top-right,
 // bottom-left, bottom-right) and a centre marker patch, all RGB.
@@ -101,7 +102,19 @@ write_clip :: proc(path: string, spec: Spec) -> (ok: bool, why: string) {
 		send1_xform(input, "setTransform:", transform(spec.rotation, spec.w, spec.h))
 	}
 	attrs := mutable_dict()
-	dict_set(attrs, kCVPixelBufferPixelFormatTypeKey, nsnumber(i64(PIXEL_FORMAT_BGRA)))
+	// The decoder binds this pointer global directly. A second foreign global
+	// in the fixture becomes an unresolved .1 symbol in single-module builds.
+	// Keep the writer independent and resolve the data symbol in CoreVideo.
+	cv, loaded := dynlib.load_library("/System/Library/Frameworks/CoreVideo.framework/CoreVideo")
+	if !loaded {
+		return false, "CoreVideo"
+	}
+	defer dynlib.unload_library(cv)
+	key, found := dynlib.symbol_address(cv, "kCVPixelBufferPixelFormatTypeKey")
+	if !found || key == nil || (cast(^rawptr)key)^ == nil {
+		return false, "pixel format key"
+	}
+	dict_set(attrs, (cast(^rawptr)key)^, nsnumber(i64(PIXEL_FORMAT_BGRA)))
 	dict_set(attrs, nsstring("Width"), nsnumber(i64(spec.w)))
 	dict_set(attrs, nsstring("Height"), nsnumber(i64(spec.h)))
 	adaptor := send2(

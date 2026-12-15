@@ -6,9 +6,7 @@ package fixture_gen
 
 import "core:dynlib"
 
-// objc_msgSend is linked from libobjc and _NSConcreteGlobalBlock is looked
-// up by name, because both symbols are already declared elsewhere with
-// different types and a second declaration is rejected.
+// Match the compiler's declaration of objc_msgSend and cast each call to its ABI.
 foreign import objc_lib {
 	"system:objc",
 	"system:Foundation.framework",
@@ -43,7 +41,6 @@ foreign cv_fw {
 	CVPixelBufferGetBaseAddress :: proc "c" (buf: rawptr) -> rawptr ---
 	CVPixelBufferGetBytesPerRow :: proc "c" (buf: rawptr) -> uintptr ---
 	CVPixelBufferRelease :: proc "c" (buf: rawptr) ---
-	kCVPixelBufferPixelFormatTypeKey: rawptr
 }
 
 PIXEL_FORMAT_BGRA :: u32(0x42475241)
