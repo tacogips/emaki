@@ -16,10 +16,11 @@ import "core:testing"
 import "../document"
 import "../editor"
 import text "../../vendor/gekko/text"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
+import gt "../../vendor/gekko/gputest"
+import rf "../../tests/render_frame"
 import ui "../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 Image :: struct {
 	pixels: []byte, // tightly packed top-down BGRA
@@ -38,11 +39,6 @@ px :: proc(img: Image, x, y: int) -> [4]int {
 }
 
 @(private = "file")
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
-}
-
-@(private = "file")
 near :: proc(t: ^testing.T, got, want: [4]int, what: string, tol := 2) -> bool {
 	for i in 0 ..< 4 {
 		if abs(got[i] - want[i]) > tol {
@@ -53,68 +49,23 @@ near :: proc(t: ^testing.T, got, want: [4]int, what: string, tol := 2) -> bool {
 	return true
 }
 
-make_target :: proc(h: ^Harness, w, hgt: int, format := metal.PIXEL_FORMAT, usage: MTL.TextureUsage = {.RenderTarget}) -> ^MTL.Texture {
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, NS.UInteger(w), NS.UInteger(hgt), false)
-	td->setUsage(usage)
-	td->setStorageMode(.Private)
-	return h.renderer.device->newTextureWithDescriptor(td)
-}
-
 // Encodes the prepared frame, appends the readback blit, waits and returns the pixels.
 render :: proc(t: ^testing.T, h: ^Harness, p: Prepare_Params) -> (img: Image, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	w, hgt := p.pixels.x, p.pixels.y
-	tex := make_target(h, w, hgt)
-	if !testing.expect(t, tex != nil, "target allocation") {
-		return
-	}
-	defer tex->release()
-	stride := align256(4 * w)
-	buffer := h.renderer.device->newBufferWithLength(NS.UInteger(stride * hgt), MTL.ResourceOptions{})
-	if !testing.expect(t, buffer != nil, "readback buffer allocation") {
-		return
-	}
-	defer buffer->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := h.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		return
-	}
-	tok, err := encode(&h.view, cmd, rpd, tex)
+	frame: rf.Frame
+	if !testing.expect_value(t, rf.begin(&frame, &h.fixture, p.pixels), gt.Status.Ok) {return}
+	defer rf.release(&frame)
+	tok, err := encode(&h.view, frame.cmd, frame.pass, frame.target)
 	if !testing.expectf(t, err == .None, "encode: %v (%s, text %v)", err, h.view.last_encode, h.view.last_text) {
 		return
 	}
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {
-		frame_complete(&h.view, tok, false)
-		return
-	}
-	blit->copyFromTexture(
-		tex,
-		0,
-		0,
-		MTL.Origin{0, 0, 0},
-		MTL.Size{NS.UInteger(w), NS.UInteger(hgt), 1},
-		buffer,
-		0,
-		NS.UInteger(stride),
-		NS.UInteger(stride * hgt),
-	)
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	completed := cmd->status() == .Completed
-	frame_complete(&h.view, tok, completed)
-	if !testing.expectf(t, completed, "command status %v", cmd->status()) {
-		return
-	}
-	src := ([^]byte)(buffer->contents())[:stride * hgt]
-	pixels := make([]byte, w * hgt * 4)
-	for y in 0 ..< hgt {
-		copy(pixels[y * w * 4:(y + 1) * w * 4], src[y * stride:y * stride + w * 4])
-	}
+	st := rf.finish(&frame, true)
+	frame_complete(&h.view, tok, st == .Ok)
+	if !testing.expect_value(t, st, gt.Status.Ok) {return}
+	pixels, read := gt.take_bgra(&frame.work)
+	if !testing.expect_value(t, read, gt.Status.Ok) {return}
 	return Image{pixels = pixels, w = w, h = hgt}, true
 }
 
@@ -457,59 +408,69 @@ test_encode_validation_and_frame_tokens :: proc(t: ^testing.T) {
 
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	good := make_target(&h, 160, 80)
-	big := make_target(&h, 320, 160)
-	wrong_fmt := make_target(&h, 160, 80, .RGBA8Unorm)
-	no_usage := make_target(&h, 160, 80, metal.PIXEL_FORMAT, {.ShaderRead})
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&h.fixture, &color, p.pixels, .Private), gt.Status.Ok) {return}
+	defer assert(gt.release_color(&color) == .Ok)
+	good := gt.target(&color)
+	// Use genuine mismatched attachments, including a descriptor with none.
+	check: gt.Command
+	if !testing.expect_value(t, gt.begin(&h.fixture, &check, &color, p.pixels), gt.Status.Ok) {return}
+	defer assert(gt.discard(&check) == .Ok)
+	cmd := gt.handle(&check)
+	valid, st := gt.pass(&check, .Clear)
+	if !testing.expect_value(t, st, gt.Status.Ok) {return}
+	cases := [4]gt.Diagnostic_Kind{.BGRA, .RGBA, .Sample_Only, .Missing}
+	owners: [4]gt.Diagnostic_Pass
+	descs: [4]^gpu.Pass
 	defer {
-		good->release()
-		big->release()
-		wrong_fmt->release()
-		no_usage->release()
+		for &owner in owners {assert(gt.release_diagnostic_pass(&owner) == .Ok)}
 	}
-	rpd_for :: proc(tex: ^MTL.Texture) -> ^MTL.RenderPassDescriptor {
-		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-		rpd->colorAttachments()->object(0)->setTexture(tex)
-		return rpd
+	for kind, i in cases {
+		size := p.pixels
+		if kind == .BGRA {size *= 2}
+		st = gt.make_diagnostic_pass(&h.fixture, &owners[i], size, kind)
+		if !testing.expect_value(t, st, gt.Status.Ok) {return}
+		descs[i], st = gt.diagnostic_pass(&owners[i], &check)
+		if !testing.expect_value(t, st, gt.Status.Ok) {return}
 	}
-	cmd := h.renderer.queue->commandBuffer()
+	big := gpu.color_target(descs[0])
 
 	// nothing prepared yet
-	_, err := encode(v, cmd, rpd_for(good), good)
+	_, err := encode(v, cmd, valid, good)
 	testing.expect_value(t, err, Error.Not_Prepared)
 	if !testing.expect_value(t, prepare(v, p), Error.None) {return}
 
-	_, err = encode(v, nil, rpd_for(good), good)
+	_, err = encode(v, nil, valid, good)
 	testing.expect_value(t, err, Error.Bad_Input)
-	_, err = encode(v, cmd, rpd_for(big), big) // 2x extents against a 1x frame
+	_, err = encode(v, cmd, descs[0], big) // 2x extents against a 1x frame
 	testing.expect_value(t, err, Error.Stale_Target)
-	_, err = encode(v, cmd, rpd_for(wrong_fmt), wrong_fmt)
+	_, err = encode(v, cmd, descs[1], gpu.color_target(descs[1]))
 	testing.expect_value(t, err, Error.Target_Mismatch)
-	_, err = encode(v, cmd, rpd_for(no_usage), no_usage)
+	_, err = encode(v, cmd, descs[2], gpu.color_target(descs[2]))
 	testing.expect_value(t, err, Error.Target_Mismatch)
-	_, err = encode(v, cmd, rpd_for(good), big) // attachment 0 is not the target
+	_, err = encode(v, cmd, valid, big) // attachment 0 is not the target
 	testing.expect_value(t, err, Error.Target_Mismatch)
-	_, err = encode(v, cmd, MTL.RenderPassDescriptor.renderPassDescriptor(), good) // no attachment
+	_, err = encode(v, cmd, descs[3], good) // no attachment
 	testing.expect_value(t, err, Error.Target_Mismatch)
 	testing.expect_value(t, pending_frames(v), 0)
 	testing.expect(t, v.present_dirty, "a rejected encode keeps presentation dirty")
 
-	submit :: proc(t: ^testing.T, h: ^Harness, good: ^MTL.Texture) -> (Frame_Token, bool) {
-		c := h.renderer.queue->commandBuffer()
-		tok, e := encode(&h.view, c, rpd_for(good), good)
-		if !testing.expectf(t, e == .None, "encode: %v", e) {
+	assert(gt.discard(&check) == .Ok)
+	submit :: proc(t: ^testing.T, h: ^Harness, color: ^gt.Color) -> (Frame_Token, bool) {
+		tok, e, done := submit_color(t, h, color, {160, 80})
+		if !testing.expect_value(t, e, Error.None) {return {}, false}
+		if !testing.expect(t, done, "GPU completion") {
+			frame_complete(&h.view, tok, false)
 			return {}, false
 		}
-		c->commit()
-		c->waitUntilCompleted()
 		return tok, true
 	}
-	tok1, ok1 := submit(t, &h, good)
+	tok1, ok1 := submit(t, &h, &color)
 	if !ok1 {return}
 	testing.expect_value(t, pending_frames(v), 1)
 	// damage after the encode: a late completion must not clear it
 	invalidate(v)
-	tok2, ok2 := submit(t, &h, good)
+	tok2, ok2 := submit(t, &h, &color)
 	if !ok2 {return}
 	frame_complete(v, tok1, true)
 	testing.expect(t, v.present_dirty, "an older frame cannot clear newer damage")
@@ -517,7 +478,7 @@ test_encode_validation_and_frame_tokens :: proc(t: ^testing.T) {
 	testing.expect(t, !v.present_dirty)
 	testing.expect_value(t, pending_frames(v), 0)
 	// a GPU failure requests a redraw
-	tok3, ok3 := submit(t, &h, good)
+	tok3, ok3 := submit(t, &h, &color)
 	if !ok3 {return}
 	frame_complete(v, tok3, false)
 	testing.expect(t, v.present_dirty && needs_redraw(v, p))
@@ -525,13 +486,13 @@ test_encode_validation_and_frame_tokens :: proc(t: ^testing.T) {
 	// the pending-submission bound
 	toks: [3]Frame_Token
 	for i in 0 ..< 3 {
-		tk, okk := submit(t, &h, good)
+		tk, okk := submit(t, &h, &color)
 		if !okk {return}
 		toks[i] = tk
 	}
 	frame_complete(v, Frame_Token{}, true)
 	testing.expect_value(t, pending_frames(v), len(toks))
-	_, err = encode(v, h.renderer.queue->commandBuffer(), rpd_for(good), good)
+	_, err, _ = submit_color(t, &h, &color, p.pixels)
 	testing.expect_value(t, err, Error.Too_Many_Pending)
 	for tk in toks {
 		frame_complete(v, tk, true)
@@ -542,6 +503,30 @@ test_encode_validation_and_frame_tokens :: proc(t: ^testing.T) {
 	zero := params_for(160, 80, 1)
 	zero.logical = {0, 0}
 	testing.expect_value(t, prepare(v, zero), Error.Suspended)
-	_, err = encode(v, h.renderer.queue->commandBuffer(), rpd_for(good), good)
+	_, err, _ = submit_color(t, &h, &color, p.pixels)
 	testing.expect_value(t, err, Error.Suspended)
+}
+
+// Wait for GPU completion while leaving token retirement to the caller.
+submit_color :: proc(t: ^testing.T, h: ^Harness, color: ^gt.Color, size: [2]int) -> (tok: Frame_Token, err: Error, completed: bool) {
+	NS.scoped_autoreleasepool()
+	work: gt.Command
+	if !testing.expect_value(t, gt.begin(&h.fixture, &work, color, size), gt.Status.Ok) {
+		return {}, .Not_Ready, false
+	}
+	submitted := false
+	defer {
+		if submitted {
+			assert(gt.close(&work) == .Ok)
+		} else {
+			assert(gt.discard(&work) == .Ok)
+		}
+	}
+	pass, st := gt.pass(&work, .Clear)
+	if !testing.expect_value(t, st, gt.Status.Ok) {return {}, .Not_Ready, false}
+	tok, err = encode(&h.view, gt.handle(&work), pass, gt.target(color))
+	if err != .None {return tok, err, false}
+	if !testing.expect_value(t, gt.commit(&work), gt.Status.Ok) {return tok, .Not_Ready, false}
+	submitted = true
+	return tok, .None, gt.wait(&work) == .Ok
 }

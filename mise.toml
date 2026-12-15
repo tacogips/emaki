@@ -907,6 +907,10 @@ odin build tests/gekko_consumer -vet -collection:emaki=odin -out:"$work/consumer
 "$work/consumer"
 python -B tests/gekko_boundary.py
 python -B tests/gpu_boundary.py
+python "$deps" tests/render_frame --require vendor/gekko/gputest --forbid odin
+for package in odin/hop odin/mac odin/metalview; do
+    python "$deps" "$package" --require vendor/gekko --forbid tests/render_frame --forbid vendor/gekko/gputest
+done
 python "$deps" odin/rich_paint --require vendor/gekko/atlas --forbid vendor/gekko/gputest
 python "$deps" odin/chart_view --require vendor/gekko/quad_store --forbid vendor/gekko/gputest
 python "$deps" odin/strip --forbid vendor/gekko

@@ -19,13 +19,13 @@ import "core:testing"
 import AK "vendor:darwin/AppKit"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
-import MTL "vendor:darwin/Metal"
 import "../document"
 import "../editor"
 import hop "../hop"
 import "../metalview"
 import "../vim"
-import gm "../../vendor/gekko/metal"
+import gt "../../vendor/gekko/gputest"
+import rf "../../tests/render_frame"
 import ui "../../vendor/gekko/ui"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
@@ -95,7 +95,7 @@ FIXTURE_HOP_NATIVE :: "one two three\nfour five six\nseven eight nine\n"
 Fixture :: struct {
 	h:        ^Host,
 	view:     rawptr,
-	renderer: gm.Renderer,
+	fixture:  gt.Fixture,
 }
 
 @(private = "file")
@@ -115,11 +115,11 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool) -> (f: ^Fixture
 		testing.fail_now(t, "engine_init failed")
 	}
 	ui.window_init(&h.scene, h.allocator)
-	if msg := gm.renderer_init(&f.renderer); msg != "" {
+	if gt.init(&f.fixture) != .Ok {
 		testing.fail_now(t, "no Metal renderer")
 	}
 	id, valid := ui.window_allocate_id(&h.scene)
-	if !valid || metalview.init(&h.view, &h.eng, &h.scene, id, &f.renderer, metalview.style_default(), "", {}, h.allocator) != .None {
+	if !valid || metalview.init(&h.view, &h.eng, &h.scene, id, gt.renderer(&f.fixture), metalview.style_default(), "", {}, h.allocator) != .None {
 		testing.fail_now(t, "cannot initialize the native editing view")
 	}
 	h.up = Ups{.View}
@@ -151,7 +151,7 @@ fixture_destroy :: proc(f: ^Fixture) {
 	metalview.destroy(&h.view)
 	ui.window_close(&h.scene)
 	editor.engine_destroy(&h.eng)
-	gm.renderer_destroy(&f.renderer)
+	assert(gt.destroy(&f.fixture) == .Ok)
 	(^NS.Object)(f.view)->release()
 	free(h)
 	free(f)
@@ -588,12 +588,15 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 	h := f.h
 	m := h.metrics
 
-	cmds: [3]^MTL.CommandBuffer
-	for i in 0 ..< len(cmds) {
-		cmds[i] = f.renderer.queue->commandBuffer()
-		if !testing.expect(t, cmds[i] != nil, "command buffer") {
+	frames: [4]rf.Frame
+	for i in 0 ..< len(frames) {
+		if !testing.expect_value(t, rf.begin(&frames[i], &f.fixture, {1, 1}), gt.Status.Ok) {
+			for j in 0 ..< i {rf.release(&frames[j])}
 			return
 		}
+	}
+	defer {
+		for &frame in frames {rf.release(&frame)}
 	}
 
 	// Two frames in flight; neither is committed, so their completions are held.
@@ -603,7 +606,7 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 		if !testing.expect(t, slots[i] != nil, "a free slot") {
 			return
 		}
-		testing.expect(t, register_frame(h, slots[i], {}, u32(i + 1), m, cmds[i]), "registered")
+		testing.expect(t, register_frame(h, slots[i], {}, u32(i + 1), m, frames[i].cmd), "registered")
 	}
 	testing.expect(t, slots[0] != slots[1], "each frame has its own slot")
 	testing.expect_value(t, h.pending_frames, 2)
@@ -614,8 +617,7 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 	testing.expect_value(t, h.pending_frames, 2) // held: nothing is manufactured
 
 	// Frame 1 completes first and only it is released.
-	cmds[0]->commit()
-	cmds[0]->waitUntilCompleted()
+	testing.expect_value(t, rf.finish(&frames[0]), gt.Status.Ok)
 	settle(h, 1)
 	testing.expect_value(t, h.pending_frames, 1)
 	testing.expect_value(t, h.frames_ok, 1)
@@ -635,7 +637,7 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 
 	// A GPU failure is counted and fails the host.
 	fs := free_slot(h)
-	testing.expect(t, register_frame(h, fs, {}, 3, m, cmds[2]), "registered")
+	testing.expect(t, register_frame(h, fs, {}, 3, m, frames[2].cmd), "registered")
 	intrinsics.atomic_store_explicit(&fs.state, SLOT_ERR, .Release)
 	drain_slots(h)
 	testing.expect_value(t, h.frame_errors, 1)
@@ -662,7 +664,7 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 	// A completion that never arrives pins the host: nothing referenced by the outstanding
 	// work is destroyed and no completion is manufactured.
 	ts := free_slot(h)
-	tcmd := f.renderer.queue->commandBuffer()
+	tcmd := frames[3].cmd
 	testing.expect(t, register_frame(h, ts, {}, 11, m, tcmd), "registered")
 	drain_for_close(h)
 	testing.expect(t, h.leaked, "the timeout pins the host")
@@ -679,8 +681,7 @@ test_native_hop_frame_ledger_pressure_abandon_failure_and_pinning :: proc(t: ^te
 	h.up += Ups{.Hop}
 	h.leaked = false
 	h.failed = false
-	tcmd->commit()
-	tcmd->waitUntilCompleted()
+	testing.expect_value(t, rf.finish(&frames[3]), gt.Status.Ok)
 	settle(h, 0)
 	testing.expect_value(t, h.pending_frames, 0)
 }

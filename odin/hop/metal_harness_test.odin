@@ -12,16 +12,16 @@ import "core:mem"
 import "core:testing"
 import "../editor"
 import mv "../metalview"
-import metal "../../vendor/gekko/metal"
+import gt "../../vendor/gekko/gputest"
+import rf "../../tests/render_frame"
 import ui "../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // Keep at a stable address: the view and controller hold pointers into it.
 Harness :: struct {
 	eng:      editor.Engine,
 	scene:    ui.Window,
-	renderer: metal.Renderer,
+	fixture:  gt.Fixture,
 	view:     mv.View,
 	ctl:      Controller,
 	up:       bool,
@@ -45,16 +45,16 @@ harness_init :: proc(
 		return false
 	}
 	ui.window_init(&h.scene)
-	if rerr := metal.renderer_init(&h.renderer); !testing.expectf(t, rerr == "", "renderer_init: %s", rerr) {
+	if !testing.expect_value(t, gt.init(&h.fixture), gt.Status.Ok) {
 		ui.window_close(&h.scene)
 		editor.engine_destroy(&h.eng)
 		return false
 	}
 	id, idok := ui.window_allocate_id(&h.scene)
 	testing.expect(t, idok)
-	verr := mv.init(&h.view, &h.eng, &h.scene, id, &h.renderer, mv.style_default())
+	verr := mv.init(&h.view, &h.eng, &h.scene, id, gt.renderer(&h.fixture), mv.style_default())
 	if !testing.expectf(t, verr == .None, "view init: %v %s", verr, mv.view_detail(&h.view)) {
-		metal.renderer_destroy(&h.renderer)
+		assert(gt.destroy(&h.fixture) == .Ok)
 		ui.window_close(&h.scene)
 		editor.engine_destroy(&h.eng)
 		return false
@@ -82,7 +82,7 @@ harness_destroy :: proc(h: ^Harness) {
 	mv.destroy(&h.view)
 	ui.window_close(&h.scene)
 	editor.engine_destroy(&h.eng)
-	metal.renderer_destroy(&h.renderer)
+	assert(gt.destroy(&h.fixture) == .Ok)
 	h^ = {}
 }
 
@@ -123,69 +123,24 @@ images_equal :: proc(a, b: Image) -> bool {
 	return true
 }
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
-}
-
 // Encodes the prepared frame (base + overlay), appends a readback blit, waits for
 // successful GPU completion and returns the pixels.
 render :: proc(t: ^testing.T, h: ^Harness, p: mv.Prepare_Params) -> (img: Image, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	w, hgt := p.pixels.x, p.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(hgt), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := h.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "target allocation") {
-		return
-	}
-	defer tex->release()
-	stride := align256(4 * w)
-	buffer := h.renderer.device->newBufferWithLength(NS.UInteger(stride * hgt), MTL.ResourceOptions{})
-	if !testing.expect(t, buffer != nil, "readback buffer allocation") {
-		return
-	}
-	defer buffer->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := h.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		return
-	}
-	tok, err, verr := controller_encode(&h.ctl, cmd, rpd, tex, p)
+	frame: rf.Frame
+	if !testing.expect_value(t, rf.begin(&frame, &h.fixture, p.pixels), gt.Status.Ok) {return}
+	defer rf.release(&frame)
+	tok, err, verr := controller_encode(&h.ctl, frame.cmd, frame.pass, frame.target, p)
 	if !testing.expectf(t, err == .None, "controller_encode: %v (view %v)", err, verr) {
 		return
 	}
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {
-		controller_frame_complete(&h.ctl, tok, false)
-		return
-	}
-	blit->copyFromTexture(
-		tex,
-		0,
-		0,
-		MTL.Origin{0, 0, 0},
-		MTL.Size{NS.UInteger(w), NS.UInteger(hgt), 1},
-		buffer,
-		0,
-		NS.UInteger(stride),
-		NS.UInteger(stride * hgt),
-	)
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	completed := cmd->status() == .Completed
-	controller_frame_complete(&h.ctl, tok, completed)
-	if !testing.expectf(t, completed, "command status %v", cmd->status()) {
-		return
-	}
-	src := ([^]byte)(buffer->contents())[:stride * hgt]
-	pixels := make([]byte, w * hgt * 4)
-	for y in 0 ..< hgt {
-		copy(pixels[y * w * 4:(y + 1) * w * 4], src[y * stride:y * stride + w * 4])
-	}
+	status := rf.finish(&frame, true)
+	controller_frame_complete(&h.ctl, tok, status == .Ok)
+	if !testing.expect_value(t, status, gt.Status.Ok) {return}
+	pixels, read := gt.take_bgra(&frame.work)
+	if !testing.expect_value(t, read, gt.Status.Ok) {return}
 	return Image{pixels = pixels, w = w, h = hgt}, true
 }
 
@@ -194,24 +149,16 @@ render :: proc(t: ^testing.T, h: ^Harness, p: mv.Prepare_Params) -> (img: Image,
 try_render :: proc(h: ^Harness, p: mv.Prepare_Params) -> (err: Error) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(p.pixels.x), NS.UInteger(p.pixels.y), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := h.renderer.device->newTextureWithDescriptor(td)
-	if tex == nil {
-		return .Overlay
-	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := h.renderer.queue->commandBuffer()
-	tok, eerr, _ := controller_encode(&h.ctl, cmd, rpd, tex, p)
+	frame: rf.Frame
+	if rf.begin(&frame, &h.fixture, p.pixels) != .Ok {return .Overlay}
+	defer rf.release(&frame)
+	tok, eerr, _ := controller_encode(&h.ctl, frame.cmd, frame.pass, frame.target, p)
 	if eerr != .None {
 		return eerr
 	}
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	controller_frame_complete(&h.ctl, tok, cmd->status() == .Completed)
+	status := rf.finish(&frame)
+	controller_frame_complete(&h.ctl, tok, status == .Ok)
+	if status != .Ok {return .Overlay}
 	return .None
 }
 

@@ -15,10 +15,10 @@ import "../../editor"
 import "../../hop"
 import mv "../../metalview"
 import "../../vim"
-import metal "../../../vendor/gekko/metal"
+import gt "../../../vendor/gekko/gputest"
+import rf "../../../tests/render_frame"
 import ui "../../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // ---- keys --------------------------------------------------------------------------------
 
@@ -337,7 +337,7 @@ test_prompt_text_iff_awaiting :: proc(t: ^testing.T) {
 Harness :: struct {
 	eng:      editor.Engine,
 	scene:    ui.Window,
-	renderer: metal.Renderer,
+	fixture:  gt.Fixture,
 	view:     mv.View,
 	ctl:      hop.Controller,
 	up:       bool,
@@ -349,15 +349,15 @@ harness_init :: proc(t: ^testing.T, h: ^Harness, src: string) -> bool {
 		return false
 	}
 	ui.window_init(&h.scene)
-	if msg := metal.renderer_init(&h.renderer); !testing.expectf(t, msg == "", "renderer_init: %s", msg) {
+	if !testing.expect_value(t, gt.init(&h.fixture), gt.Status.Ok) {
 		ui.window_close(&h.scene)
 		editor.engine_destroy(&h.eng)
 		return false
 	}
 	id, idok := ui.window_allocate_id(&h.scene)
 	testing.expect(t, idok)
-	if verr := mv.init(&h.view, &h.eng, &h.scene, id, &h.renderer, mv.style_default()); !testing.expectf(t, verr == .None, "view init: %v", verr) {
-		metal.renderer_destroy(&h.renderer)
+	if verr := mv.init(&h.view, &h.eng, &h.scene, id, gt.renderer(&h.fixture), mv.style_default()); !testing.expectf(t, verr == .None, "view init: %v", verr) {
+		assert(gt.destroy(&h.fixture) == .Ok)
 		ui.window_close(&h.scene)
 		editor.engine_destroy(&h.eng)
 		return false
@@ -378,7 +378,7 @@ harness_destroy :: proc(h: ^Harness) {
 	mv.destroy(&h.view)
 	ui.window_close(&h.scene)
 	editor.engine_destroy(&h.eng)
-	metal.renderer_destroy(&h.renderer)
+	assert(gt.destroy(&h.fixture) == .Ok)
 	h^ = {}
 }
 
@@ -398,49 +398,18 @@ render :: proc(t: ^testing.T, h: ^Harness, p: mv.Prepare_Params) -> (img: Image,
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	w, hgt := p.pixels.x, p.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(hgt), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := h.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "target allocation") {
-		return
-	}
-	defer tex->release()
-	stride := (4 * w + 255) / 256 * 256
-	buffer := h.renderer.device->newBufferWithLength(NS.UInteger(stride * hgt), MTL.ResourceOptions{})
-	if !testing.expect(t, buffer != nil, "readback buffer") {
-		return
-	}
-	defer buffer->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := h.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		return
-	}
-	tok, err, verr := hop.controller_encode(&h.ctl, cmd, rpd, tex, p)
+	frame: rf.Frame
+	if !testing.expect_value(t, rf.begin(&frame, &h.fixture, p.pixels), gt.Status.Ok) {return}
+	defer rf.release(&frame)
+	tok, err, verr := hop.controller_encode(&h.ctl, frame.cmd, frame.pass, frame.target, p)
 	if !testing.expectf(t, err == .None, "controller_encode: %v (view %v)", err, verr) {
 		return
 	}
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {
-		hop.controller_frame_complete(&h.ctl, tok, false)
-		return
-	}
-	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(hgt), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * hgt))
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	completed := cmd->status() == .Completed
-	hop.controller_frame_complete(&h.ctl, tok, completed)
-	if !testing.expectf(t, completed, "command status %v", cmd->status()) {
-		return
-	}
-	src := ([^]byte)(buffer->contents())[:stride * hgt]
-	pixels := make([]byte, w * hgt * 4)
-	for y in 0 ..< hgt {
-		copy(pixels[y * w * 4:(y + 1) * w * 4], src[y * stride:y * stride + w * 4])
-	}
+	status := rf.finish(&frame, true)
+	hop.controller_frame_complete(&h.ctl, tok, status == .Ok)
+	if !testing.expect_value(t, status, gt.Status.Ok) {return}
+	pixels, read := gt.take_bgra(&frame.work)
+	if !testing.expect_value(t, read, gt.Status.Ok) {return}
 	return Image{pixels = pixels, w = w, h = hgt}, true
 }
 
@@ -581,27 +550,14 @@ test_route_start_feed_cancel_in_pixels_at_1x_and_2x :: proc(t: ^testing.T) {
 render_hold :: proc(t: ^testing.T, h: ^Harness, p: mv.Prepare_Params) -> (tok: mv.Frame_Token, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(p.pixels.x), NS.UInteger(p.pixels.y), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := h.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "target allocation") {
-		return
-	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := h.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		return
-	}
-	token, err, verr := hop.controller_encode(&h.ctl, cmd, rpd, tex, p)
+	frame: rf.Frame
+	if !testing.expect_value(t, rf.begin(&frame, &h.fixture, p.pixels), gt.Status.Ok) {return}
+	defer rf.release(&frame)
+	token, err, verr := hop.controller_encode(&h.ctl, frame.cmd, frame.pass, frame.target, p)
 	if !testing.expectf(t, err == .None, "controller_encode: %v (view %v)", err, verr) {
 		return
 	}
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	if !testing.expectf(t, cmd->status() == .Completed, "command status %v", cmd->status()) {
+	if !testing.expect_value(t, rf.finish(&frame), gt.Status.Ok) {
 		hop.controller_frame_complete(&h.ctl, token, false)
 		return
 	}

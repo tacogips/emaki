@@ -16,10 +16,9 @@ import "../decor"
 import "../document"
 import "../editor"
 import hl "../highlight"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
+import gt "../../vendor/gekko/gputest"
 
 // ---- engine-allocator OOM ------------------------------------------------------------------
 
@@ -127,7 +126,7 @@ test_styles_overlay_allocation_failures_keep_committed_pixels :: proc(t: ^testin
 			return
 		}
 		g0, l0, m0, f0 := overlay_quads(&h.view)
-		snap := make([]metal.Quad, len(g0) + len(l0) + len(m0) + len(f0), context.temp_allocator)
+		snap := make([]gpu.Quad, len(g0) + len(l0) + len(m0) + len(f0), context.temp_allocator)
 		copy(snap, g0)
 		copy(snap[len(g0):], l0)
 		copy(snap[len(g0) + len(l0):], m0)
@@ -148,7 +147,7 @@ test_styles_overlay_allocation_failures_keep_committed_pixels :: proc(t: ^testin
 			testing.expect_value(t, h.view.stats.commits, commits0)
 			g1, l1, m1, f1 := overlay_quads(&h.view)
 			if testing.expect_value(t, len(g1) + len(l1) + len(m1) + len(f1), len(snap)) {
-				all := make([]metal.Quad, len(snap), context.temp_allocator)
+				all := make([]gpu.Quad, len(snap), context.temp_allocator)
 				copy(all, g1)
 				copy(all[len(g1):], l1)
 				copy(all[len(g1) + len(l1):], m1)
@@ -176,25 +175,6 @@ test_styles_overlay_allocation_failures_keep_committed_pixels :: proc(t: ^testin
 	testing.expect(t, failed > 0, "the sweep faulted at least one overlay prepare")
 }
 
-@(private = "file")
-ht_submit :: proc(t: ^testing.T, h: ^Harness, tex: ^MTL.Texture) -> (tok: Frame_Token, err: Error, completed: bool) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := h.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		return {}, .Not_Ready, false
-	}
-	tok, err = encode(&h.view, cmd, rpd, tex)
-	if err != .None {
-		return tok, err, false
-	}
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	return tok, .None, cmd->status() == .Completed
-}
-
 // An encode reserve failure returns no token and keeps the damage; retiring styled frames
 // out of order, failing one, replacing the styled rows before completion and destroying
 // after a drain never erases newer damage or replays the edit.
@@ -215,15 +195,15 @@ test_styles_encode_reserve_failure_and_styled_frame_retirement :: proc(t: ^testi
 		harness_destroy(&h)
 		return
 	}
-	tex := make_target(&h, 240, 100)
-	if !testing.expect(t, tex != nil) {
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&h.fixture, &color, p.pixels, .Private), gt.Status.Ok) {
 		harness_destroy(&h)
 		return
 	}
 
 	// the quad reserve fails before anything is encoded: no token, damage retained
 	f.countdown = 0
-	_, eerr, _ := ht_submit(t, &h, tex)
+	_, eerr, _ := submit_color(t, &h, &color, p.pixels)
 	f.countdown = -1
 	testing.expect_value(t, eerr, Error.Allocation)
 	testing.expect_value(t, h.view.outstanding, 0)
@@ -233,13 +213,13 @@ test_styles_encode_reserve_failure_and_styled_frame_retirement :: proc(t: ^testi
 	// fill the pending limit
 	toks: [3]Frame_Token
 	for i in 0 ..< 3 {
-		tok, err, done := ht_submit(t, &h, tex)
+		tok, err, done := submit_color(t, &h, &color, p.pixels)
 		testing.expect_value(t, err, Error.None)
 		testing.expect(t, done)
 		toks[i] = tok
 	}
 	testing.expect_value(t, h.view.outstanding, 3)
-	_, err4, _ := ht_submit(t, &h, tex)
+	_, err4, _ := submit_color(t, &h, &color, p.pixels)
 	testing.expect_value(t, err4, Error.Too_Many_Pending)
 	testing.expect_value(t, h.view.outstanding, 3)
 
@@ -259,7 +239,7 @@ test_styles_encode_reserve_failure_and_styled_frame_retirement :: proc(t: ^testi
 	testing.expect(t, needs_redraw(&h.view, p))
 	testing.expect_value(t, h.eng.revision, rev) // retirement never replays the edit
 
-	tok, err, done := ht_submit(t, &h, tex)
+	tok, err, done := submit_color(t, &h, &color, p.pixels)
 	testing.expect_value(t, err, Error.None)
 	testing.expect(t, done)
 	frame_complete(&h.view, tok, true)
@@ -267,10 +247,10 @@ test_styles_encode_reserve_failure_and_styled_frame_retirement :: proc(t: ^testi
 	testing.expect_value(t, h.view.outstanding, 0)
 
 	// destroy with one frame still outstanding drains the queue first
-	_, err5, _ := ht_submit(t, &h, tex)
+	_, err5, _ := submit_color(t, &h, &color, p.pixels)
 	testing.expect_value(t, err5, Error.None)
 	testing.expect_value(t, pending_frames(&h.view), 1)
-	tex->release()
+	assert(gt.release_color(&color) == .Ok)
 	harness_destroy(&h)
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
