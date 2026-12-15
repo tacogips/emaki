@@ -634,3 +634,20 @@ output_owner_is_independent_of_source :: proc(t: ^testing.T) {
 	output_destroy(&out)
 	testing.expect_value(t, len(out.data), 0)
 }
+
+@(test)
+repeated_formatting_preserves_reference_line_rules :: proc(t: ^testing.T) {
+	for lang in ([2]highlight.Language_Id{.Rust, .TypeScript}) {
+		expect_fmt(t, lang, "a\n\n\n\n", "a\n\n\n")
+		expect_fmt(t, lang, "a\n\n\n", "a\n\n")
+		expect_fmt(t, lang, "a\n\n", "a\n")
+		expect_fmt(t, lang, "a\n", "a\n")
+	}
+	expect_fmt(t, .Markdown, "a\n\n\n\n", "a\n")
+	expect_fmt(t, .Markdown, "x\r \n", "x\r\n")
+	expect_fmt(t, .Markdown, "x\r\n", "x\n")
+	// The same stack bit must support an array after an object and vice versa.
+	for input in ([]string{"[{\"a\":1},[2]]", "[[1],{\"a\":2}]"}) {
+		testing.expect_value(t, validate_json(input, context.allocator).status, Status.None)
+	}
+}

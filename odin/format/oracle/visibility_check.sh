@@ -92,9 +92,7 @@ MSG_VALUE MSG_LITERAL MSG_STRING MSG_ESCAPE MSG_UNICODE MSG_CONTROL MSG_UNTERMIN
 MSG_LEADING_ZERO MSG_DIGIT MSG_FRACTION MSG_EXPONENT MSG_COLON MSG_SEPARATOR MSG_TRAILING
 "
 type_names="Kind Sink Lines Validator Parse_State Frames"
-# Test helpers exist only in the package's own `odin test` build, so they are
-# unreachable by construction; the names are probed anyway as a tripwire in case
-# a helper ever moves into a non-test file.
+# Importers can see declarations in test files unless explicitly hidden.
 helper_value_names="run_format expect_fmt expect_json_error fail_allocator fail_proc size_proc ref_format ref_validate gen_text check_text_case check_json_case"
 helper_type_names="Fail_Allocator Size_Allocator Ref_Json Rng"
 # ALL_LANGS is a constant array of the test fixtures.

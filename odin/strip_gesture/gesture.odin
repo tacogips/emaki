@@ -319,6 +319,20 @@ drag_glide :: proc(d: ^Drag_Pan) -> (Glide, bool) {
 	return g, ok
 }
 
+// drag_press is the original press position of the current gesture.
+drag_press :: proc(d: ^Drag_Pan) -> Pos {
+	return d.press
+}
+
+// drag_latched returns the tracking anchors and the axis latched at the crossing.
+drag_latched :: proc(d: ^Drag_Pan) -> (anchor_x, anchor_cam, scale, max_cam: f32) {
+	return d.anchor_x, d.anchor_cam, d.scale, d.max
+}
+
+up_owned :: proc(u: ^Up_Ownership) -> Maybe(Pan_Button) {
+	return u.owned
+}
+
 @(private)
 ring_at :: proc(d: ^Drag_Pan, i: int) -> Sample {
 	return d.ring[(int(d.head) + i) % MAX_SAMPLES]

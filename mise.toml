@@ -41,7 +41,7 @@ depends = ["build:cli"]
 run = "bin/raven verify"
 
 [tasks.test]
-depends = ["parity:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
@@ -1031,7 +1031,7 @@ run = "sh tests/gesture_oracle/check.sh"
 
 [tasks."test:gesture"]
 description = "Test carousel drag capture, click validity and glide motion"
-depends = ["parity:gesture"]
+depends = ["parity:gesture", "verify:gesture"]
 run = '''
 set -eu
 d=$(mktemp -d .raven/gesture-native.XXXXXXXX)
@@ -1043,3 +1043,50 @@ done
 [tasks."parity:strip-layout"]
 description = "Compare pane heights, overview visibility, snap choices and spring trajectories against Rust"
 run = "sh tests/strip_layout_oracle/check.sh"
+
+[tasks."test:strip-layout"]
+description = "Test layout and camera ownership through the public frame API"
+depends = ["parity:strip-layout", "build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/layout-consumer.XXXXXXXX)
+.raven/raven lean prove odin/strip_layout/proofs/Layout.lean
+for mode in none speed; do
+  odin test odin/strip_layout/consumer -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
+done
+'''
+
+[tasks."verify:gesture"]
+description = "Audit gesture proofs and replay ownership, delayed releases and velocity edges"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/gesture-itf.XXXXXXXX)
+q=odin/strip_gesture/gesture.qnt
+.raven/raven lean prove odin/strip_gesture/proofs/Gesture.lean
+.raven/raven quint check "$q"
+quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+for name in ownership eligibility replayClip sticky threshold cancel scale velocity snap wheel glide; do
+  test -s "$d/${name}Test.itf.json"
+done
+odin test odin/strip_gesture/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/driver-tests"
+odin build odin/strip_gesture/replay -vet -vet-packages:main -out:"$d/replay"
+"$d/replay" "$d"/*Test.itf.json
+python - "$d" <<'PY'
+from pathlib import Path
+import json,sys
+p=Path(sys.argv[1])
+trace=json.loads((p/'snapTest.itf.json').read_text())
+value=trace['states'][-1]['res']['v']
+assert int(value['#bigint']) == 0
+value['#bigint']='1'
+(p/'changed.json').write_text(json.dumps(trace))
+PY
+if "$d/replay" "$d/changed.json" >"$d/rejected" 2>&1; then
+  echo "Gesture replay accepted a corrupted snap position" >&2
+  exit 1
+fi
+grep -Fq 'field res.v: expected 1 actual 0' "$d/rejected"
+RAVEN_RUNNER=odin/strip_gesture/replay .raven/raven quint test "$q" safe 100 60 12345
+quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''

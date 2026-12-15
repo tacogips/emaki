@@ -33,7 +33,6 @@ foreign libc {
 
 STDIN :: c.int(0)
 STDOUT :: c.int(1)
-STDERR :: c.int(2)
 
 USAGE :: "usage: format-oracle plain|json|rust|typescript|markdown < input > output"
 

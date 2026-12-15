@@ -82,8 +82,7 @@ Success with empty output returns a zero `Output` and does not allocate.
    `//`, a backslash in a quote skips one byte, closers are not clamped per character, the leading
    closers are counted once. Lifetimes, raw strings, block comments and multiline literals get no
    extra parsing. Whole-document idempotence of these two modes is neither proved nor promised.
-   (Round 1 attributed this to "trailing blank runs can shorten"; that is not the mechanism and is
-   corrected in `implementation-r2.md`.)
+   A run of trailing blank lines loses one LF per pass until one LF remains.
 6. **JSON layout** is byte-wise inside strings (`\` copies the next byte); because input is valid
    UTF-8 and escapes are single bytes or leading bytes followed by continuation bytes, this equals
    Rust's char-wise copy. Whitespace outside strings is Rust `is_ascii_whitespace` (including form

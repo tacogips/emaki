@@ -13,7 +13,7 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [x] `crates/emaki-core/src/diff.rs` → [Odin](odin/diff/) · [tests](tests/diff_oracle/) · [review](odin/diff/review.md)
 - [x] `crates/emaki-core/src/doc.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md)
 - [ ] `crates/emaki-core/src/editor.rs`
-- [ ] `crates/emaki-core/src/format.rs`
+- [x] `crates/emaki-core/src/format.rs` → [Odin](odin/format/) · [Rust comparison](tests/format_oracle/) · [tests](odin/format/tests-r2.md) · [review](odin/format/review-r2.md)
 - [x] `crates/emaki-core/src/heightmap.rs` → [Odin](odin/heightmap/) · [tests](odin/heightmap/tests.md) · [review](odin/heightmap/review.md)
 - [x] `crates/emaki-core/src/highlight.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
 - [x] `crates/emaki-core/src/highlight/json.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)

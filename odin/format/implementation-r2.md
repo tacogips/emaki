@@ -30,9 +30,8 @@ Every scanner, sink, emitter, validator and constant was public.
 * **Test helper visibility.** Both `format_test.odin` and
   `format_independent_test.odin` now start with `#+private`. (Helpers such as
   `Fail_Allocator`, `run_format`, `expect_fmt`, `ALL_LANGS`, `Rng`, `ref_*`
-  were public package declarations.) Honest note: `_test.odin` files are only
-  compiled for the package under `odin test`, so an importer could not see them
-  before either; the tag makes that independent of how files are compiled.
+  were public package declarations.) Odin can include test files when compiling an
+  imported package. The file tag prevents those helpers from being exported.
 * **Importer check:** `oracle/visibility_check.sh` (new, run from the checkout root
   with `mise exec -- sh odin/format/oracle/visibility_check.sh`).
   1. Static: `format.odin` top-level names equal the eight public names exactly,
@@ -42,11 +41,8 @@ Every scanner, sink, emitter, validator and constant was public.
      helpers, as values `_ = format.NAME` or types `v: format.NAME`) a separate
      one-line importer must fail `odin check`, and the error must mention the
      name. Each probe differs from the passing control only in the name, so the
-     failure can only be visibility. The test-helper names are a tripwire only:
-     they cannot be reached from an importer by construction.
-  Probes are generated under `.raven/format-visibility.*` (kept on failure,
-  removed on success). The script is not added to `mise.toml`; the coordinator
-  decides on the task.
+     failure can only be visibility. The probes include helpers defined in test files.
+  The native test task runs the script. Failed probes remain in `.raven`.
 * `oracle/main.odin` and `replay/main.odin` use only the eight public names
   (checked with grep), so they are unaffected.
 
@@ -93,10 +89,9 @@ Now (`engine.odin`, `Frames`, `max_frames`, `frames_bytes_for`, `validate_json`)
   Markdown only because no `ROWS_MD` row ends in CR followed by space/tab or in two
   CRs. The comment states that adding such a row requires `stable = false`.
   No model logic changed.
-* `implementation.md` item 5 blamed Rust/TypeScript non-idempotence on "trailing
-  blank runs can shorten". That was wrong (a trailing blank run collapses once and is
-  then stable). It now says idempotence of those modes is neither proved nor promised.
-  The Markdown idempotence caveat is recorded here and in `format.qnt`.
+* Rust and TypeScript drop one final LF per pass while a trailing blank
+  run remains. Markdown collapses blank runs in one pass. In Markdown,
+  trimming spaces after a CR can turn it into part of a CRLF on the next pass.
 * Lean is unchanged: it proves Markdown blank-run compression on trimmed rows and
   `plainFields_idempotent`, and makes no Markdown whole-document idempotence claim.
 
