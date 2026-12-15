@@ -33,11 +33,16 @@ Lib_Fake :: struct {
 	// After the Nth read call replace file 0's bytes (a writer racing the two passes).
 	flip_at: int,
 	flip_to: string,
+	// Runs inside the Nth read call, i.e. inside the reload guard (events that arrive mid-reload).
+	on_read_at: int,
+	on_read:    proc(data: rawptr),
+	on_data:    rawptr,
 }
 
 lib_read :: proc(data: rawptr, path: string, limit: u64, a: mem.Allocator) -> (bytes: []byte, id: watch.Ident, st: watch.Read_Status) {
 	f := (^Lib_Fake)(data)
 	f.reads += 1
+	if f.on_read != nil && f.reads == f.on_read_at {f.on_read(f.on_data)}
 	defer if f.flip_at != 0 && f.reads == f.flip_at {
 		f.bytes[0] = f.flip_to
 		f.stamp[0] += 1

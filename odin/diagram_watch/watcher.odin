@@ -475,6 +475,11 @@ observe :: proc(w: ^Watcher, session_gen: u64) -> Poll {
 		vec_clear(w, &w.cand)
 		return .Failed
 	}
+	if w.stopped {
+		// Admission closed while Pass 1 was reading: nothing observed may be published.
+		vec_clear(w, &w.cand)
+		return .Busy
+	}
 	if w.has_active && vec_equal(&w.cand, &w.active, w.n) {
 		w.stats.unchanged += 1
 		diag_clear(&w.diag)
@@ -613,7 +618,7 @@ reject :: proc(w: ^Watcher, kind: Reject_Kind, phase: Phase, ordinal, line: int,
 // Pass 2: reads every path again and requires the bytes and identities of Pass 1, then sweeps
 // the path identities once more. On failure the diagnostic is stored and false returned.
 verify :: proc(w: ^Watcher) -> bool {
-	if !w.proposing {return false}
+	if !w.proposing || w.stopped {return false}
 	used := u64(0)
 	for i in 0 ..< w.n {
 		limit := min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - used)
@@ -646,7 +651,7 @@ verify :: proc(w: ^Watcher) -> bool {
 // Publishes the candidate: the active vector and merged owner are replaced and the previous
 // merged owner waits in `retired` until retire (after its last borrower is gone).
 accept :: proc(w: ^Watcher) -> bool {
-	if !w.proposing || w.proposal == nil {return false}
+	if !w.proposing || w.proposal == nil || w.stopped {return false}
 	if w.retired != nil {
 		destroy_result(w, w.retired)
 		w.retired = nil

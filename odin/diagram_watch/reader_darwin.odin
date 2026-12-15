@@ -3,7 +3,7 @@ package emaki_diagram_watch
 
 // The Darwin file adapter. Descriptors never outlive one read call. Each call: lstat the path,
 // open it anew (read-only, nonblocking, close-on-exec, never following the final symlink),
-// fstat the descriptor, require a regular file whose device and inode match the path, read
+// fstat the descriptor, require a regular file whose full identity (device, inode, size, mtime, ctime) matches the path, read
 // exactly the checked length in chunks of at most READ_CHUNK with at most MAX_READS_PER_FILE
 // read calls (short reads, EINTR and the EOF probe included), probe for growth, compare the
 // descriptor and path identity again, and close exactly once on every exit.
@@ -76,11 +76,47 @@ foreign libc {
 	sys_errno :: proc() -> ^c.int ---
 }
 
+// The test seam: a hook sees each adapter step before its syscall. For .Read it may take over
+// the call (handled = true) and return the byte count, or -1 with `err` as errno. For the other
+// operations the return value is ignored, so a test can mutate the real file at exactly that point.
+Fs_Op :: enum u8 {
+	Pre_Open, // after the path lstat, before open
+	Read, // before each read call of the data or the EOF probe
+	Pre_Fstat_After, // after the reads, before the closing identity comparison
+}
+
+Fs_Hook :: #type proc(
+	counters: ^Fs_Counters,
+	op: Fs_Op,
+	fd: c.int,
+	buf: rawptr,
+	n: int,
+) -> (
+	handled: bool,
+	ret: int,
+	err: c.int,
+)
+
 // Counters the tests inspect. Pass a pointer as the Reader data, or nil.
 Fs_Counters :: struct {
 	opens:  int,
 	closes: int,
 	reads:  int,
+	hook:   Fs_Hook, // nil in production
+	calls:  int, // per-test hook state
+	user:   rawptr,
+}
+
+@(private = "file")
+sys_read_hooked :: proc(counters: ^Fs_Counters, fd: c.int, buf: rawptr, n: c.size_t) -> c.ssize_t {
+	if counters != nil && counters.hook != nil {
+		handled, ret, err := counters.hook(counters, .Read, fd, buf, int(n))
+		if handled {
+			if ret < 0 {sys_errno()^ = err}
+			return c.ssize_t(ret)
+		}
+	}
+	return sys_read(fd, buf, n)
 }
 
 @(private = "file")
@@ -141,7 +177,7 @@ read_open_fd :: proc(
 			break
 		}
 		want := min(size - got, READ_CHUNK)
-		n := sys_read(fd, &buf[got], c.size_t(want))
+		n := sys_read_hooked(counters, fd, &buf[got], c.size_t(want))
 		reads += 1
 		if counters != nil {counters.reads += 1}
 		switch {
@@ -162,7 +198,7 @@ read_open_fd :: proc(
 				result = .Budget
 				break
 			}
-			n := sys_read(fd, &probe[0], 1)
+			n := sys_read_hooked(counters, fd, &probe[0], 1)
 			reads += 1
 			if counters != nil {counters.reads += 1}
 			switch {
@@ -180,6 +216,7 @@ read_open_fd :: proc(
 		}
 	}
 	if result == .Ok {
+		if counters != nil && counters.hook != nil {_, _, _ = counters.hook(counters, .Pre_Fstat_After, fd, nil, 0)}
 		after: Stat
 		path_after: Stat
 		if sys_fstat(fd, &after) != 0 || sys_lstat(cpath, &path_after) != 0 {
@@ -213,6 +250,7 @@ darwin_read :: proc(data: rawptr, path: string, limit: u64, a: mem.Allocator) ->
 	}
 	if cls := classify(&before); cls != .Ok {return nil, {}, cls}
 
+	if counters != nil && counters.hook != nil {_, _, _ = counters.hook(counters, .Pre_Open, -1, nil, 0)}
 	fd := sys_open(cpath, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
 	if fd < 0 {
 		switch sys_errno()^ {

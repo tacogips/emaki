@@ -41,7 +41,10 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strings"
 import win ".."
+import catalog "../../diagram_catalog"
+import watch "../../diagram_watch"
 import edit "../../diagram_edit"
 import codec "../../diagram_io"
 import input "../../diagram_input"
@@ -89,6 +92,12 @@ Exp_S :: struct {
 	redo_len:  int,
 	pg:        int,
 	pa:        bool,
+	pphase:    int,
+	pw:        int,
+	pundo:     int,
+	predo:     int,
+	pclean:    bool,
+	pbaseline: int,
 }
 
 Action :: struct {
@@ -104,13 +113,85 @@ Expected :: struct {
 	ok:     bool,
 }
 
+// The scripted external library behind the replay host: two alternating, mutually compatible
+// definitions of one shape. A reload action flips to the other one and runs the real
+// host_watch_tick on a fake monotonic clock, so Pass 1, parse, merge, compatibility,
+// staging, Pass 2, bind and commit are the production path.
+Repl_Fake :: struct {
+	bytes:   [2]string,
+	variant: int,
+	now:     u64,
+}
+
+REPL_INTERVAL :: u64(250_000_000)
+
+repl_fake_make :: proc() -> ^Repl_Fake {
+	f := new(Repl_Fake)
+	asset := catalog.BUILTIN_FLOWCHART_JSONL
+	first := strings.index_byte(asset, '\n')
+	rest := asset[first + 1:]
+	second := strings.index_byte(rest, '\n')
+	line, _ := strings.replace(rest[:second + 1], "flowchart/rect", "custom/rect", 1)
+	f.bytes[0] = line
+	f.bytes[1], _ = strings.replace(line, `"name":"Rect"`, `"name":"Rect Two"`, 1)
+	return f
+}
+
+repl_fake_free :: proc(f: ^Repl_Fake) {
+	if f == nil {return}
+	delete(f.bytes[0])
+	delete(f.bytes[1])
+	free(f)
+}
+
+repl_ident :: proc(f: ^Repl_Fake) -> watch.Ident {
+	return watch.Ident{dev = 1, ino = 1, size = i64(len(f.bytes[f.variant])), mtime_s = i64(f.variant) + 1}
+}
+
+repl_read :: proc(data: rawptr, path: string, limit: u64, a: mem.Allocator) -> (bytes: []byte, id: watch.Ident, st: watch.Read_Status) {
+	f := (^Repl_Fake)(data)
+	src := f.bytes[f.variant]
+	out, err := make([]byte, len(src), a)
+	if err != nil {return nil, {}, .Allocation}
+	copy(out, src)
+	return out, repl_ident(f), .Ok
+}
+
+repl_stat :: proc(data: rawptr, path: string) -> (id: watch.Ident, st: watch.Read_Status) {
+	return repl_ident((^Repl_Fake)(data)), .Ok
+}
+
 State :: struct {
+	fake:  ^Repl_Fake,
 	h:     ^win.Host,
 	op:    string,
 	ok:    bool,
 	pg:    int, // generation before the last step
 	pa:    bool, // edit authority before the last step
+	// Document, history and baseline projection before the last step, read from the real host.
+	pphase:    int,
+	pw:        int,
+	pundo:     int,
+	predo:     int,
+	pclean:    bool,
+	pbaseline: int,
 	ready: bool,
+}
+
+// Records the prior-state ghosts from the actual host snapshot, never from the expectation.
+capture_prior :: proc(s: ^State) {
+	h := s.h
+	lc := &h.lc
+	s.pg = int(lc.gen)
+	s.pa = win.lc_may_edit(lc)
+	s.pphase = int(lc.phase)
+	snap := edit.snapshot(&h.sess)
+	s.pw = element_width(snap.doc)
+	info := edit.history_info(&h.sess, false)
+	s.pundo = info.undo_depth
+	s.predo = info.redo_depth
+	s.pclean = lc.clean
+	s.pbaseline = int(lc.baseline)
 }
 
 VARS := []string{"op", "a", "c", "b", "st", "ok"}
@@ -145,6 +226,12 @@ S_FIELDS := []string {
 	"redo",
 	"pg",
 	"pa",
+	"pphase",
+	"pw",
+	"pundo",
+	"predo",
+	"pclean",
+	"pbaseline",
 }
 SLOT_FIELDS := []string{"ss", "inc", "seq", "ser", "sub"}
 OPS :: [?]string {
@@ -240,6 +327,12 @@ decode_snap :: proc(v: q.Value) -> (s: Exp_S, err: q.Decode_Error) {
 	s.redo_len = decode_depth(q.field_value(rec, "redo")) or_return
 	s.pg = int_field(rec, "pg") or_return
 	s.pa = bool_field(rec, "pa") or_return
+	s.pphase = int_field(rec, "pphase") or_return
+	s.pw = int_field(rec, "pw") or_return
+	s.pundo = decode_depth(q.field_value(rec, "pundo")) or_return
+	s.predo = decode_depth(q.field_value(rec, "predo")) or_return
+	s.pclean = bool_field(rec, "pclean") or_return
+	s.pbaseline = int_field(rec, "pbaseline") or_return
 	return s, nil
 }
 
@@ -392,6 +485,12 @@ snapshot :: proc(s: ^State) -> Exp_S {
 	e.redo_len = info.redo_depth
 	e.pg = s.pg
 	e.pa = s.pa
+	e.pphase = s.pphase
+	e.pw = s.pw
+	e.pundo = s.pundo
+	e.predo = s.predo
+	e.pclean = s.pclean
+	e.pbaseline = s.pbaseline
 	return e
 }
 
@@ -403,6 +502,8 @@ drop_host :: proc(s: ^State) {
 		win.host_free(s.h)
 		s.h = nil
 	}
+	repl_fake_free(s.fake)
+	s.fake = nil
 }
 
 apply_init :: proc(s: ^State, a: Action) -> bool {
@@ -411,7 +512,15 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	}
 	drop_host(s)
 	h := win.host_make(!a.b)
-	if !win.host_open_document(h, win.SMOKE_FIXTURE, "replay") {
+	s.fake = repl_fake_make()
+	h.reader = watch.Reader {
+		data = s.fake,
+		read = repl_read,
+		stat = repl_stat,
+	}
+	h.fake_clock = true
+	libs := []string{"replay-lib.jsonl"}
+	if !win.host_open_document(h, win.SMOKE_FIXTURE, "replay", libs) {
 		win.host_free(h)
 		return false
 	}
@@ -430,8 +539,7 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	s.ready = true
 	s.op = "init"
 	s.ok = true
-	s.pg = int(h.lc.gen)
-	s.pa = win.lc_may_edit(&h.lc)
+	capture_prior(s)
 	return true
 }
 
@@ -469,24 +577,19 @@ apply_overlay :: proc(h: ^win.Host) -> bool {
 	return h.display_requests > before
 }
 
-// A catalog reload as the production reload transaction commits it: the editor is staged
-// against a catalog (here the live one, which is trivially compatible), the lifecycle admits
-// exactly generation + 1 and the stage token is committed. A rejection restores the session.
-apply_reload :: proc(h: ^win.Host) -> bool {
-	tok: edit.Catalog_Token
-	if !edit.catalog_stage(&h.sess, h.sess.catalog, &tok) {
-		return false
+// A catalog reload through the production transaction: the scripted external file flips to the
+// other compatible definition, the fake clock advances one poll interval and host_watch_tick
+// runs Pass 1, parse, merge, compatibility, staging, Pass 2, bind and commit.
+apply_reload :: proc(s: ^State) -> bool {
+	h, f := s.h, s.fake
+	f.variant = 1 - f.variant // the external file changes to the other compatible definition
+	f.now += REPL_INTERVAL
+	h.clock_value = f.now
+	if win.host_watch_tick(h, f.now) == .Committed {
+		return true
 	}
-	accepted, _ := win.lc_catalog_reloaded(&h.lc, h.sess.generation)
-	if !accepted {
-		_ = edit.catalog_stage_restore(&h.sess, &tok)
-		return false
-	}
-	_ = edit.catalog_stage_commit(&h.sess, &tok)
-	// The production transaction rebinds the controller to the new generation inside the
-	// reload; without it the next event would resynchronize and bump the descriptor again.
-	_ = input.controller_bind(&h.ctrl, h.binding)
-	return true
+	f.variant = 1 - f.variant // not published: the file is again what the watcher has active
+	return false
 }
 
 // A draw callback that finds the host busy. The section is entered by hand (an AppKit
@@ -551,13 +654,15 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 		return apply_init(s, a)
 	}
+	if s.h != nil && s.ready {
+		capture_prior(s) // a rejected call on a destroyed host still has a prior state
+	}
 	if !s.ready || s.h == nil || s.h.lc.phase == .Destroyed {
 		return false
 	}
 	h := s.h
 	lc := &h.lc
-	s.pg = int(lc.gen)
-	s.pa = win.lc_may_edit(lc)
+	capture_prior(s)
 	ok := false
 	switch a.op {
 	case "edit":
@@ -569,7 +674,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	case "overlay":
 		ok = apply_overlay(h)
 	case "reload":
-		ok = apply_reload(h)
+		ok = apply_reload(s)
 	case "resize":
 		before := h.display_requests
 		win.host_resize(nil, h, metrics_for(a.b))
@@ -674,6 +779,12 @@ compare_snap :: proc(diffs: ^[dynamic]q.Field_Diff, e: Exp_S, a: Exp_S) -> bool 
 	ok = f(diffs, "redo", e.redo_len, a.redo_len) && ok
 	ok = f(diffs, "pg", e.pg, a.pg) && ok
 	ok = f(diffs, "pa", e.pa, a.pa) && ok
+	ok = f(diffs, "pphase", e.pphase, a.pphase) && ok
+	ok = f(diffs, "pw", e.pw, a.pw) && ok
+	ok = f(diffs, "pundo", e.pundo, a.pundo) && ok
+	ok = f(diffs, "predo", e.predo, a.predo) && ok
+	ok = f(diffs, "pclean", e.pclean, a.pclean) && ok
+	ok = f(diffs, "pbaseline", e.pbaseline, a.pbaseline) && ok
 	return ok
 }
 

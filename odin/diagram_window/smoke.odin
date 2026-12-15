@@ -10,6 +10,7 @@ package emaki_diagram_window
 // draw attempts and a monotonic watchdog armed before the first display fail the run.
 
 import "core:fmt"
+import "core:strings"
 import edit "../diagram_edit"
 import window "../../vendor/gekko/window"
 
@@ -81,24 +82,31 @@ smoke_print_meta :: proc(h: ^Host, label: string) {
 }
 
 print_json_string :: proc(s: string) {
-	fmt.print("\"")
+	sb := strings.builder_make(0, len(s) + 2, context.temp_allocator)
+	write_json_string(&sb, s)
+	fmt.print(strings.to_string(sb))
+}
+
+// The quoted, escaped form of `s`: quote, backslash and every control byte below 0x20.
+write_json_string :: proc(sb: ^strings.Builder, s: string) {
+	strings.write_byte(sb, '"')
 	start := 0
 	for i in 0 ..< len(s) {
 		ch := s[i]
 		if ch >= 0x20 && ch != '"' && ch != '\\' {continue}
-		if i > start {fmt.print(s[start:i])}
+		if i > start {strings.write_string(sb, s[start:i])}
 		switch ch {
 		case '"':
-			fmt.print("\\\"")
+			strings.write_string(sb, "\\\"")
 		case '\\':
-			fmt.print("\\\\")
+			strings.write_string(sb, "\\\\")
 		case:
-			fmt.printf("\\u%04x", int(ch))
+			fmt.sbprintf(sb, "\\u%04x", int(ch))
 		}
 		start = i + 1
 	}
-	if start < len(s) {fmt.print(s[start:])}
-	fmt.print("\"")
+	if start < len(s) {strings.write_string(sb, s[start:])}
+	strings.write_byte(sb, '"')
 }
 
 // Called inside the reload guard right after a commit, before the display request. Any valid

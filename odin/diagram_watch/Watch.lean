@@ -328,4 +328,424 @@ theorem reload_keeps_ack (l : L) (g : Nat) : (reload l g).1.ack = l.ack := by
   unfold reload
   split <;> (try split) <;> simp
 
+/-- The fixed-width reload (`lc_catalog_admit`): the generation, the descriptor revision and the
+    damage serial each need room for one increment below the maximum `W - 1`. -/
+def reloadW (l : L) (gen_now : Nat) : L × Bool × Bool :=
+  if l.gen + 1 < W ∧ l.dsc + 1 < W ∧ l.demand + 1 < W then reload l gen_now else (l, false, false)
+
+/-- With every counter representable, a reload keeps every counter representable. -/
+theorem reloadW_bounded (l : L) (g : Nat) (h1 : l.gen < W) (h2 : l.dsc < W) (h3 : l.demand < W) :
+    (reloadW l g).1.gen < W ∧ (reloadW l g).1.dsc < W ∧ (reloadW l g).1.demand < W := by
+  unfold reloadW reload
+  repeat' split
+  all_goals (try dsimp only)
+  all_goals (first | omega | (simp_all <;> omega) | simp_all)
+
+/-- A counter at the maximum refuses the reload and changes nothing. -/
+theorem reloadW_refuses_at_max (l : L) (g : Nat)
+    (h : ¬ (l.gen + 1 < W ∧ l.dsc + 1 < W ∧ l.demand + 1 < W)) :
+    reloadW l g = (l, false, false) := by
+  unfold reloadW
+  rw [ite_eq_right h]
+
+/-! ## Quota with explicit reservations -/
+
+/-- `live` holds committed block charges, `resv` outstanding reservations. -/
+structure R where
+  limit : Nat
+  used : Nat
+  live : List Nat
+  resv : List Nat
+
+def R.Inv (r : R) : Prop := r.used = r.live.sum + r.resv.sum ∧ r.used ≤ r.limit
+
+inductive RStep : R → R → Prop where
+  | reserve (r : R) (c : Nat) (h : r.used + c ≤ r.limit) :
+      RStep r { r with used := r.used + c, resv := c :: r.resv }
+  | commit (r : R) (pre post : List Nat) (c : Nat) (h : r.resv = pre ++ c :: post) :
+      RStep r { r with live := c :: r.live, resv := pre ++ post }
+  | rollback (r : R) (pre post : List Nat) (c : Nat) (h : r.resv = pre ++ c :: post) :
+      RStep r { r with used := r.used - c, resv := pre ++ post }
+  | free (r : R) (pre post : List Nat) (c : Nat) (h : r.live = pre ++ c :: post) :
+      RStep r { r with used := r.used - c, live := pre ++ post }
+  | refuse (r : R) : RStep r r
+
+theorem rinv_step {r r' : R} (hi : r.Inv) (hs : RStep r r') : r'.Inv := by
+  obtain ⟨h1, h2⟩ := hi
+  cases hs with
+  | reserve c h =>
+    refine ⟨?_, ?_⟩
+    · show r.used + c = r.live.sum + (c :: r.resv).sum
+      simp only [List.sum_cons]
+      omega
+    · exact h
+  | commit pre post c h =>
+    rw [h] at h1
+    refine ⟨?_, ?_⟩
+    · show r.used = (c :: r.live).sum + (pre ++ post).sum
+      simp only [List.sum_append, List.sum_cons] at h1 ⊢
+      omega
+    · exact h2
+  | rollback pre post c h =>
+    rw [h] at h1
+    refine ⟨?_, ?_⟩
+    · show r.used - c = r.live.sum + (pre ++ post).sum
+      simp only [List.sum_append, List.sum_cons] at h1 ⊢
+      omega
+    · show r.used - c ≤ r.limit
+      omega
+  | free pre post c h =>
+    rw [h] at h1
+    refine ⟨?_, ?_⟩
+    · show r.used - c = (pre ++ post).sum + r.resv.sum
+      simp only [List.sum_append, List.sum_cons] at h1 ⊢
+      omega
+    · show r.used - c ≤ r.limit
+      omega
+  | refuse => exact ⟨h1, h2⟩
+
+inductive RReach : R → Prop where
+  | init (limit : Nat) : RReach { limit := limit, used := 0, live := [], resv := [] }
+  | step {r r' : R} : RReach r → RStep r r' → RReach r'
+
+theorem rinv_reach {r : R} (h : RReach r) : r.Inv := by
+  induction h with
+  | init limit => exact ⟨rfl, Nat.zero_le _⟩
+  | step _ hs ih => exact rinv_step ih hs
+
+/-- An allocation failure after the reservation refunds the reservation exactly. -/
+theorem alloc_failure_rollback (r : R) (c : Nat) (h : r.used + c ≤ r.limit) :
+    ∃ r1 r2, RStep r r1 ∧ RStep r1 r2 ∧ r2 = r := by
+  refine ⟨_, _, RStep.reserve r c h, RStep.rollback _ [] r.resv c rfl, ?_⟩
+  cases r
+  simp
+
+/-- A resize holds both blocks at its peak: after the new block is committed `used` includes the
+    old charge and the new charge and still fits; the old charge is then released exactly once. -/
+theorem resize_peak_held (r : R) (old new : Nat) (pre post : List Nat)
+    (h : r.live = pre ++ old :: post) (hf : r.used + new ≤ r.limit) :
+    ∃ r1 r2 r3, RStep r r1 ∧ RStep r1 r2 ∧ RStep r2 r3 ∧
+      r2.used = r.used + new ∧ r2.used ≤ r.limit ∧ r3.used = r.used + new - old ∧
+      r3.live = new :: (pre ++ post) ∧ r3.resv = r.resv := by
+  refine ⟨_, _, _, RStep.reserve r new hf, RStep.commit _ [] r.resv new rfl,
+    RStep.free _ (new :: pre) post old ?_, rfl, hf, rfl, ?_, rfl⟩
+  · simp [h]
+  · rfl
+
+/-- A failed resize (reservation refused) leaves the old block and every counter in place. -/
+theorem resize_failure_preserves (r : R) : RStep r r := RStep.refuse r
+
+/-! ## Size admission and the quota charge -/
+
+def maxInt : Nat := 9223372036854775807
+def maxAlign : Nat := 4096
+
+def sizeAdmitB (size : Int) (used perFile total : Nat) : Bool :=
+  decide (0 ≤ size) && decide (size.toNat ≤ perFile) && withinB used total size.toNat
+
+theorem size_admit_iff (size : Int) (used perFile total : Nat) :
+    sizeAdmitB size used perFile total = true ↔
+      (0 ≤ size ∧ size.toNat ≤ perFile ∧ used + size.toNat ≤ total) := by
+  unfold sizeAdmitB withinB
+  simp only [Bool.and_eq_true, decide_eq_true_eq]
+  omega
+
+/-- A supported alignment is a power of two from 1 to `maxAlign`. -/
+def alignOk (a : Nat) : Bool := (List.range 13).any (fun k => a == 2 ^ k)
+
+set_option maxRecDepth 16384 in
+/-- The Odin test `a != 0 && a <= MAX_ALIGN && a & (a - 1) == 0` accepts exactly those. -/
+theorem align_bit_trick :
+    ∀ a : Fin 4097, (a.val ≠ 0 ∧ a.val &&& (a.val - 1) = 0) ↔ alignOk a.val = true := by
+  unfold alignOk
+  decide +kernel
+
+/-- The charge: `none` for a negative size, an unsupported alignment or an unrepresentable
+    allocator length, otherwise `(charged, pad)`. -/
+def chargeFor (size align : Int) : Option (Nat × Nat) :=
+  if 0 ≤ size ∧ 0 < align ∧ alignOk align.toNat = true then
+    if padOf align.toNat + size.toNat ≤ maxInt then
+      some (padOf align.toNat + size.toNat, padOf align.toNat)
+    else none
+  else none
+
+theorem pad_pow2 (a : Nat) (h : ∃ k, a = 2 ^ k) : ∃ j, padOf a = 2 ^ j := by
+  by_cases hlt : a < header
+  · have hlt' : a < 16 := hlt
+    have e : padOf a = 16 := by simp [padOf, header, hlt']
+    exact ⟨4, e⟩
+  · obtain ⟨k, hk⟩ := h
+    have e : padOf a = a := by
+      unfold padOf
+      rw [ite_eq_right hlt]
+    exact ⟨k, e.trans hk⟩
+
+theorem chargeFor_spec (s a : Int) (c p : Nat) (h : chargeFor s a = some (c, p)) :
+    0 ≤ s ∧ 0 < a ∧ alignOk a.toNat = true ∧ p = padOf a.toNat ∧ c = p + s.toNat ∧ c ≤ maxInt := by
+  unfold chargeFor at h
+  split at h
+  · rename_i hc
+    split at h
+    · rename_i hm
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨h1, h2⟩ := h
+      subst h1
+      subst h2
+      exact ⟨hc.1, hc.2.1, hc.2.2, rfl, rfl, hm⟩
+    · simp at h
+  · simp at h
+
+theorem chargeFor_complete (s a : Int) (h1 : 0 ≤ s) (h2 : 0 < a) (h3 : alignOk a.toNat = true)
+    (h4 : padOf a.toNat + s.toNat ≤ maxInt) :
+    chargeFor s a = some (padOf a.toNat + s.toNat, padOf a.toNat) := by
+  unfold chargeFor
+  have hc : 0 ≤ s ∧ 0 < a ∧ alignOk a.toNat = true := ⟨h1, h2, h3⟩
+  rw [ite_eq_left hc, ite_eq_left h4]
+
+/-- `header + (align - 1) + size` representable covers the worst case padding: the charge exists
+    and neither checked addition of the Odin code can overflow. -/
+theorem chargeFor_worst_case (s a : Int) (h1 : 0 ≤ s) (h2 : 0 < a) (h3 : alignOk a.toNat = true)
+    (hf : header + (a.toNat - 1) + s.toNat ≤ maxInt) :
+    chargeFor s a = some (padOf a.toNat + s.toNat, padOf a.toNat) := by
+  have hp := pad_le a.toNat (by omega)
+  have hm : maxInt = 9223372036854775807 := rfl
+  have hh : header = 16 := rfl
+  apply chargeFor_complete s a h1 h2 h3
+  omega
+
+/-- A charge is header-capable, at least the requested alignment and a power of two. -/
+theorem chargeFor_pad (s a : Int) (c p : Nat) (h : chargeFor s a = some (c, p)) :
+    header ≤ p ∧ a.toNat ≤ p ∧ (∃ j, p = 2 ^ j) := by
+  obtain ⟨_, _, h3, hp, _, _⟩ := chargeFor_spec s a c p h
+  have hpow : ∃ k, a.toNat = 2 ^ k := by
+    unfold alignOk at h3
+    simp only [List.any_eq_true, List.mem_range, beq_iff_eq] at h3
+    obtain ⟨k, _, hk⟩ := h3
+    exact ⟨k, hk⟩
+  refine ⟨?_, ?_, ?_⟩
+  · rw [hp]; unfold padOf; split <;> omega
+  · rw [hp]; unfold padOf; split <;> omega
+  · rw [hp]; exact pad_pow2 _ hpow
+
+/-! ## Boundary vectors compared with production Odin
+
+`check.py` extracts these tables and the identical tables of
+`odin/diagram_watch/vectors_test.odin` and requires them to be token-for-token equal; the native
+test then asserts that the production predicates return the listed values. The theorems below
+prove each listed value from the Lean definitions. W - 1 is 18446744073709551615 and the
+largest `int` is 9223372036854775807. -/
+
+-- VECTORS within: used, limit, n, expected
+def withinVectors : List (Nat × Nat × Nat × Bool) := [
+  (0, 0, 0, true),
+  (0, 10, 10, true),
+  (0, 10, 11, false),
+  (10, 10, 0, true),
+  (11, 10, 0, false),
+  (18446744073709551615, 18446744073709551615, 0, true),
+  (18446744073709551615, 18446744073709551615, 1, false),
+  (18446744073709551614, 18446744073709551615, 2, false),
+  (18446744073709551614, 18446744073709551615, 1, true),
+  (0, 18446744073709551615, 18446744073709551615, true),
+  (18446744073709551615, 0, 0, false),
+  (120, 128, 16, false)
+]
+-- END VECTORS
+
+theorem withinVectors_ok :
+    withinVectors.all (fun (u, l, n, e) => withinB u l n == e) = true := by decide
+
+-- VECTORS due: last, now, interval, expected
+def dueVectors : List (Nat × Nat × Nat × Bool) := [
+  (0, 0, 0, true),
+  (5, 4, 0, false),
+  (0, 250, 250, true),
+  (0, 249, 250, false),
+  (18446744073709551614, 18446744073709551615, 1, true),
+  (18446744073709551614, 18446744073709551615, 2, false),
+  (18446744073709551615, 18446744073709551615, 0, true),
+  (0, 18446744073709551615, 18446744073709551615, true),
+  (1, 18446744073709551615, 18446744073709551615, false)
+]
+-- END VECTORS
+
+theorem dueVectors_ok :
+    dueVectors.all (fun (l, n, i, e) => dueB l n i == e) = true := by decide
+
+def succV (x : Nat) : Bool × Nat :=
+  match succ? x with
+  | some y => (true, y)
+  | none => (false, x)
+
+-- VECTORS succ: x, ok, value
+def succVectors : List (Nat × Bool × Nat) := [
+  (0, true, 1),
+  (18446744073709551614, true, 18446744073709551615),
+  (18446744073709551615, false, 18446744073709551615)
+]
+-- END VECTORS
+
+theorem succVectors_ok :
+    succVectors.all (fun (x, ok, v) => succV x == (ok, v)) = true := by decide
+
+-- VECTORS size: size, used, per_file, total, expected
+def sizeVectors : List (Int × Nat × Nat × Nat × Bool) := [
+  (0, 0, 10, 10, true),
+  (-1, 0, 10, 10, false),
+  (10, 0, 10, 10, true),
+  (11, 0, 10, 10, false),
+  (5, 6, 10, 10, false),
+  (4, 6, 10, 10, true),
+  (1, 18446744073709551615, 10, 18446744073709551615, false),
+  (0, 18446744073709551615, 10, 18446744073709551615, true),
+  (9223372036854775807, 0, 18446744073709551615, 18446744073709551615, true)
+]
+-- END VECTORS
+
+theorem sizeVectors_ok :
+    sizeVectors.all (fun (s, u, p, t, e) => sizeAdmitB s u p t == e) = true := by decide
+
+def chargeV (s a : Int) : Bool × Nat × Nat :=
+  match chargeFor s a with
+  | some (c, p) => (true, c, p)
+  | none => (false, 0, 0)
+
+-- VECTORS charge: size, align, ok, charged, pad
+def chargeVectors : List (Int × Int × Bool × Nat × Nat) := [
+  (0, 8, true, 16, 16),
+  (10, 32, true, 42, 32),
+  (5, 16, true, 21, 16),
+  (5, 4096, true, 4101, 4096),
+  (0, 1, true, 16, 16),
+  (1, 0, false, 0, 0),
+  (1, 3, false, 0, 0),
+  (1, 8192, false, 0, 0),
+  (1, -1, false, 0, 0),
+  (-1, 8, false, 0, 0),
+  (9223372036854775807, 8, false, 0, 0),
+  (9223372036854775791, 8, true, 9223372036854775807, 16),
+  (9223372036854775792, 8, false, 0, 0),
+  (9223372036854771711, 4096, true, 9223372036854775807, 4096),
+  (9223372036854771712, 4096, false, 0, 0)
+]
+-- END VECTORS
+
+theorem chargeVectors_ok :
+    chargeVectors.all (fun (s, a, e, c, p) => chargeV s a == (e, c, p)) = true := by decide
+
+/-! ## Ownership with stage, observation aliasing and timer reachability -/
+
+def O.refs (o : O) (x : Nat) : Prop :=
+  o.active = some x ∨ o.proposal = some x ∨ o.retired = some x
+
+/-- `o` is the merged-owner state; `stage` marks a staged proposal; `obs` is the observed record,
+    which may alias the active or a proposed record; `timer` is true while a timer can still fire
+    into the watcher; `destroyed` is set once every owner was released. -/
+structure P where
+  o : O
+  stage : Bool
+  obs : Option Nat
+  timer : Bool
+  destroyed : Bool
+
+def P.init : P := { o := O.init, stage := false, obs := none, timer := false, destroyed := false }
+
+def P.Inv (p : P) : Prop :=
+  p.o.Inv ∧
+  (∀ x, p.obs = some x → p.o.refs x) ∧
+  (p.stage = true → p.o.proposal ≠ none) ∧
+  (p.timer = true → p.destroyed = false) ∧
+  (p.destroyed = true → ∀ x, ¬ p.o.refs x) ∧
+  (p.destroyed = true → p.o.stopped = true)
+
+inductive PStep : P → P → Prop where
+  | acquire (p : P) (h1 : p.o.proposal = none) (h2 : p.o.stopped = false) :
+      PStep p { p with o := { p.o with proposal := some p.o.next, next := p.o.next + 1 } }
+  | stageIt (p : P) (q : Nat) (h : p.o.proposal = some q) :
+      PStep p { p with stage := true }
+  | reject (p : P) (q : Nat) (h : p.o.proposal = some q) :
+      PStep p { p with o := { p.o with proposal := none, freed := q :: p.o.freed }, stage := false,
+                       obs := if p.obs = some q then none else p.obs }
+  | accept (p : P) (q : Nat) (h : p.o.proposal = some q) (hr : p.o.retired = none)
+      (hs : p.stage = true) :
+      PStep p { p with o := { p.o with proposal := none, active := some q, retired := p.o.active },
+                       stage := false }
+  | retire (p : P) (r : Nat) (h : p.o.retired = some r) :
+      PStep p { p with o := { p.o with retired := none, freed := r :: p.o.freed },
+                       obs := if p.obs = some r then none else p.obs }
+  | observeActive (p : P) : PStep p { p with obs := p.o.active }
+  | observeProposal (p : P) : PStep p { p with obs := p.o.proposal }
+  | arm (p : P) (h : p.destroyed = false) (h2 : p.o.stopped = false) :
+      PStep p { p with timer := true }
+  | disarm (p : P) : PStep p { p with timer := false }
+  | stop (p : P) : PStep p { p with o := { p.o with stopped := true } }
+  | destroy (p : P) (h : p.o.stopped = true) (ht : p.timer = false) :
+      PStep p { p with o := p.o.torn, stage := false, obs := none, destroyed := true }
+
+theorem pinv_init : P.init.Inv := by
+  refine ⟨oinv_init, ?_, ?_, ?_, ?_, ?_⟩ <;> simp [P.init, O.init, O.refs]
+
+theorem pinv_step {p p' : P} (hi : p.Inv) (hs : PStep p p') : p'.Inv := by
+  obtain ⟨i0, i1, i2, i3, i4, i5⟩ := hi
+  unfold O.refs at i1 i4
+  cases hs with
+  | acquire h1 h2 =>
+    refine ⟨oinv_step i0 (OStep.acquire p.o h1 h2), ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | stageIt q h =>
+    refine ⟨i0, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | reject q h =>
+    refine ⟨oinv_step i0 (OStep.reject p.o q h), ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | accept q h hr hs =>
+    refine ⟨oinv_step i0 (OStep.accept p.o q h hr), ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | retire r h =>
+    refine ⟨oinv_step i0 (OStep.retire p.o r h), ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | observeActive =>
+    refine ⟨i0, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | observeProposal =>
+    refine ⟨i0, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | arm h h2 =>
+    refine ⟨i0, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | disarm =>
+    refine ⟨i0, ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | stop =>
+    refine ⟨oinv_step i0 (OStep.stop p.o), ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs]
+  | destroy h ht =>
+    refine ⟨oinv_step i0 (OStep.destroy p.o h), ?_, ?_, ?_, ?_, ?_⟩ <;> intros <;>
+      grind [O.refs, O.torn]
+
+inductive PReach : P → Prop where
+  | init : PReach P.init
+  | step {p p' : P} : PReach p → PStep p p' → PReach p'
+
+theorem pinv_reach {p : P} (h : PReach p) : p.Inv := by
+  induction h with
+  | init => exact pinv_init
+  | step _ hs ih => exact pinv_step ih hs
+
+/-- A reachable timer precludes freeing the watcher's owners. -/
+theorem timer_precludes_free {p : P} (h : PReach p) (ht : p.timer = true) : p.destroyed = false :=
+  (pinv_reach h).2.2.2.1 ht
+
+/-- The active owner is never in the release log. -/
+theorem active_never_freed {p : P} (h : PReach p) (x : Nat) (hx : p.o.active = some x) :
+    x ∉ p.o.freed :=
+  (pinv_reach h).1.2.2.2.2.2.2.2.1 x hx
+
+/-- Observing the active record aliases it: the observed reference is the active reference and
+    is backed by an owner. -/
+theorem observe_aliases_active (p : P) (_hi : p.Inv) (x : Nat) (hx : p.o.active = some x) :
+    ∃ p', PStep p p' ∧ p'.obs = some x ∧ p'.o.refs x := by
+  refine ⟨{ p with obs := p.o.active }, PStep.observeActive p, hx, ?_⟩
+  exact Or.inl hx
+
 end Emaki.DiagramWatch

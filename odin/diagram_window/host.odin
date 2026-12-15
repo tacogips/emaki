@@ -168,6 +168,7 @@ Host :: struct {
 	timer:          ^NS.Timer,
 	timer_block:    ^NS.Block,
 	timer_dead:     bool,
+	timer_fault:    bool, // tests: the headless timer_start reports failure
 	// counters visible to tests
 	display_requests: int,
 	close_requests:   int,
@@ -407,20 +408,21 @@ host_open_document :: proc(h: ^Host, source: string, label: string, libs: []stri
 		return false
 	}
 	shapes := catalog.view(h.active_cat)
-	if st := edit.session_init(&h.sess, &pr.doc.doc, shapes, h.allocator); st != .Ok {
-		diag(h, "%s: cannot create the editing session: %v", label, st)
-		return false
-	}
-	h.up += {.Session}
 	if h.libs != nil {
-		// The identical validator the reload uses: the parsed document must fit the whole set.
+		// The same checks the reload runs, applied to the parsed document before any session
+		// exists, so a refusal leaves nothing but the catalog and watcher to unwind.
 		rep: edit.Compat_Report
-		if !edit.catalog_validate(&h.sess, shapes, &rep) {
+		if !edit.catalog_validate_doc(&pr.doc.doc, shapes, h.allocator, &rep) {
 			tx: watch.Text
 			diag(h, "%s: libraries: %s", label, compat_message(&tx, rep))
 			return false
 		}
 	}
+	if st := edit.session_init(&h.sess, &pr.doc.doc, shapes, h.allocator); st != .Ok {
+		diag(h, "%s: cannot create the editing session: %v", label, st)
+		return false
+	}
+	h.up += {.Session}
 	if st := input.controller_init(&h.ctrl, h.allocator); st != .Ok {
 		diag(h, "cannot create the input controller: %v", st)
 		return false

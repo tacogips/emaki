@@ -80,6 +80,26 @@ region_free :: proc(r: ^Region) {
 	r.chunks = 0
 }
 
+// Keeps only the newest chunk, marks it empty and zeroes it so the next blocks are zeroed as
+// region_take promises. Memory stays bounded by one chunk across repeated uses. Every pointer
+// handed out earlier is invalid afterwards.
+region_reset :: proc(r: ^Region) {
+	if r.head == nil {return}
+	c := r.head.next
+	for c != nil {
+		next := c.next
+		mem.free_bytes(c.data, r.backing)
+		c = next
+	}
+	h := r.head
+	h.next = nil
+	if h.used > CHUNK_HEADER {
+		mem.zero(raw_data(h.data)[CHUNK_HEADER:], h.used - CHUNK_HEADER)
+	}
+	h.used = CHUNK_HEADER
+	r.chunks = 1
+}
+
 region_proc :: proc(
 	allocator_data: rawptr,
 	mode: mem.Allocator_Mode,

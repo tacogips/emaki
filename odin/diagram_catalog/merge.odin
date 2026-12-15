@@ -34,6 +34,7 @@ merge_catalogs :: proc(parts: []^Catalog, out: ^Load_Result, allocator: mem.Allo
 	for part in parts {
 		if part == nil {return merge_fail(out, .Invalid_Argument, "nil merge part")}
 		n := len(part.dg_catalog.shapes)
+		if len(part.meta) != n {return merge_fail(out, .Invalid_Argument, "misaligned shape metadata")}
 		if n < 0 || n > max(int) / 8 - total {return merge_fail(out, .Capacity, "shape count exceeds capacity")}
 		total += n
 		h := len(part.headers)

@@ -34,8 +34,8 @@ NEGATIVES = {
     "publication": "st.pub0:",
     "epoch": "catalog epoch advanced on commit:",
     "authority": "st.gen:",
-    "parses": "st.parses within ",
-    "quota": "quota boundary vector 0",
+    "parses": "st.parses:",
+    "quota": "quota exact fit accepted:",
 }
 WINDOW_QNT = "odin/diagram_window/window.qnt"
 WINDOW_TRACES = ".raven/diagram-watch-window-traces"
@@ -68,6 +68,7 @@ def steps():
             lambda: ["odin", "build", "odin/diagram_window/app", "-vet", "-out:.raven/diagram-watch-cli"],
         ),
         ("lean", lambda: [RAVEN, "lean", "prove", "odin/diagram_watch/Watch.lean"]),
+        ("lean-vectors", lambda: [sys.executable, "-B", "odin/diagram_watch/check.py", "--vectors"]),
         ("lean-window", lambda: [RAVEN, "lean", "prove", "odin/diagram_window/Window.lean"]),
         ("quint-check", lambda: [RAVEN, "quint", "check", QNT]),
         ("quint-check-window", lambda: [RAVEN, "quint", "check", WINDOW_QNT]),
@@ -162,6 +163,42 @@ def assets_identical():
     return 0
 
 
+def vector_tables(path):
+    """Maps each `VECTORS <name>:` block to the literal tokens of its tuple or brace lines."""
+    tables = {}
+    name = None
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            text = line.strip()
+            m = re.match(r"(?:--|//) VECTORS (\w+):", text)
+            if m:
+                name = m.group(1)
+                tables[name] = []
+            elif re.match(r"(?:--|//) END VECTORS", text):
+                name = None
+            elif name and text[:1] in ("(", "{"):
+                tables[name].append(re.findall(r"-?\d+|true|false", text))
+    return tables
+
+
+def vectors_identical():
+    """Watch.lean's proved boundary vectors equal the vectors production Odin is tested with."""
+    lean = vector_tables("odin/diagram_watch/Watch.lean")
+    odin = vector_tables("odin/diagram_watch/vectors_test.odin")
+    wanted = {"within", "due", "succ", "size", "charge"}
+    status = 0
+    if set(lean) != wanted or set(odin) != wanted:
+        print(f"vector tables differ: lean={sorted(lean)} odin={sorted(odin)}", file=sys.stderr)
+        return 1
+    for name in sorted(wanted):
+        if not lean[name] or lean[name] != odin[name]:
+            print(f"vector table {name}: Lean and Odin differ", file=sys.stderr)
+            status = 1
+        else:
+            print(f"vector table {name}: {len(lean[name])} vectors identical")
+    return status
+
+
 def run_step(name, argv, env):
     log = f".raven/diagram-watch-{name}.log"
     expect_fail = name.startswith("replay-negative-")
@@ -198,6 +235,8 @@ def run_step(name, argv, env):
 def main():
     if sys.argv[1:] == ["--assets"]:
         return assets_identical()
+    if sys.argv[1:] == ["--vectors"]:
+        return vectors_identical()
     os.makedirs(".raven", exist_ok=True)
     shutil.rmtree(TRACE_DIR, ignore_errors=True)
     os.makedirs(TRACE_DIR, exist_ok=True)

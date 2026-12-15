@@ -198,7 +198,7 @@ host_watch_tick :: proc(h: ^Host, now: u64) -> Reload_Outcome {
 	before := h.display_requests
 	host_leave(h)
 	// Only a still-outstanding request that nobody else woke is issued here.
-	if want && lc_live(&h.lc) && h.lc.req && !h.lc.susp && !h.lc.deferred && h.display_requests == before {
+	if want && !h.stopping && lc_live(&h.lc) && h.lc.req && !h.lc.susp && !h.lc.deferred && h.display_requests == before {
 		h.reload.wakes += 1
 		host_request_display(h)
 	}
@@ -324,12 +324,17 @@ host_reload_stage :: proc(h: ^Host, gen: u64) -> (Reload_Outcome, bool) {
 	}
 
 	// 4. final verification (Pass 2) before anything is bound
+	if h.stopping || w.stopped {
+		presenter.presenter_destroy(spare)
+		_ = edit.catalog_stage_restore(&h.sess, &tok)
+		return host_reload_reject(h, .Transient, .Bind, "the window stopped during the reload", gen)
+	}
 	if !watch.verify(w) {
 		presenter.presenter_destroy(spare)
 		_ = edit.catalog_stage_restore(&h.sess, &tok)
 		return host_reload_reject(h, .Transient, .None, "", gen)
 	}
-	if !lc_live(&h.lc) || watch.proposal_catalog(w) != cand {
+	if h.stopping || w.stopped || !lc_live(&h.lc) || watch.proposal_catalog(w) != cand {
 		presenter.presenter_destroy(spare)
 		_ = edit.catalog_stage_restore(&h.sess, &tok)
 		return host_reload_reject(h, .Transient, .Bind, "the window stopped during the reload", gen)

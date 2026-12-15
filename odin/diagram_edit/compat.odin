@@ -11,6 +11,7 @@
 package emaki_diagram_edit
 
 import dg "../diagram"
+import "core:mem"
 
 Compat_Code :: enum u8 {
 	Ok,
@@ -74,17 +75,45 @@ fail :: proc(rep: ^Compat_Report, code: Compat_Code, stack: Compat_Stack, depth:
 	return false
 }
 
+// One bounded scratch reused for every revision of a validation: a Region and the evaluator
+// scratch that allocates from it. Keep it at one address while in use.
+@(private = "file")
+Compat_Scratch :: struct {
+	region:  Region,
+	scratch: dg.Eval_Scratch,
+}
+
+@(private = "file")
+compat_scratch_init :: proc(c: ^Compat_Scratch, backing: mem.Allocator, chunk: int) {
+	region_init(&c.region, backing, chunk)
+	dg.eval_scratch_init(&c.scratch, region_allocator(&c.region))
+}
+
+// Forgets everything the previous revision allocated; keeps one chunk.
+@(private = "file")
+compat_scratch_reset :: proc(c: ^Compat_Scratch) {
+	dg.eval_scratch_destroy(&c.scratch)
+	region_reset(&c.region)
+	dg.eval_scratch_init(&c.scratch, region_allocator(&c.region))
+}
+
+@(private = "file")
+compat_scratch_destroy :: proc(c: ^Compat_Scratch) {
+	dg.eval_scratch_destroy(&c.scratch)
+	region_free(&c.region)
+}
+
 @(private = "file")
 rev_compat :: proc(
-	s: ^Session,
-	rev: ^Revision,
+	sc: ^Compat_Scratch,
+	doc: ^Doc,
+	geo: ^dg.Diagram_Doc,
 	catalog: ^dg.Shape_Catalog,
 	stack: Compat_Stack,
 	depth: int,
 	rep: ^Compat_Report,
 ) -> bool {
-	geo := &rev.geo
-	doc := &rev.doc
+	compat_scratch_reset(sc)
 	// Names, adjustments and labels first: pure lookups.
 	for i in 0 ..< len(doc.elements) {
 		el := &doc.elements[i]
@@ -127,19 +156,14 @@ rev_compat :: proc(
 		}
 	}
 	// Evaluation and routing against bounded private scratch.
-	tmp: Region
-	region_init(&tmp, s.allocator, s.chunk_size)
-	defer region_free(&tmp)
-	ta := region_allocator(&tmp)
-	scratch: dg.Eval_Scratch
-	dg.eval_scratch_init(&scratch, ta)
-	defer dg.eval_scratch_destroy(&scratch)
+	ta := region_allocator(&sc.region)
+	scratch := &sc.scratch
 	for i in 0 ..< len(geo.elements) {
 		el := &geo.elements[i]
 		def := dg.catalog_get(catalog, el.shape)
 		if def == nil {return fail(rep, .Missing_Shape, stack, depth, el.id)}
 		ev: dg.Evaluated_Shape
-		st := dg.evaluate_shape(def, el, &scratch, &ev, ta)
+		st := dg.evaluate_shape(def, el, scratch, &ev, ta)
 		if st == .Out_Of_Memory {return fail(rep, .Allocation, stack, depth, el.id)}
 		if st != .Ok {return fail(rep, .Geometry, stack, depth, el.id)}
 		dg.evaluated_shape_destroy(&ev)
@@ -158,7 +182,7 @@ rev_compat :: proc(
 	if e2 != nil {return fail(rep, .Allocation, stack, depth, "")}
 	for i in 0 ..< len(geo.connectors) {
 		conn := &geo.connectors[i]
-		routed, st := dg.route_connector(geo, catalog, conn, obstacles, &scratch, buf)
+		routed, st := dg.route_connector(geo, catalog, conn, obstacles, scratch, buf)
 		if st == .Out_Of_Memory {return fail(rep, .Allocation, stack, depth, conn.id)}
 		if st != .Ok {return fail(rep, .Geometry, stack, depth, conn.id)}
 		if routed.warning.kind != .None {return fail(rep, .Stale_Port, stack, depth, conn.id)}
@@ -174,16 +198,53 @@ catalog_validate :: proc(s: ^Session, catalog: ^dg.Shape_Catalog, rep: ^Compat_R
 		rep.code = .Missing_Shape
 		return false
 	}
-	if !rev_compat(s, s.current, catalog, .Current, 0, rep) {return false}
+	sc: Compat_Scratch
+	compat_scratch_init(&sc, s.allocator, s.chunk_size)
+	defer compat_scratch_destroy(&sc)
+	if !rev_compat(&sc, &s.current.doc, &s.current.geo, catalog, .Current, 0, rep) {return false}
 	depth := 0
 	for cur := s.undo_top; cur != nil; cur = cur.link {
-		if !rev_compat(s, cur, catalog, .Undo, depth, rep) {return false}
+		if !rev_compat(&sc, &cur.doc, &cur.geo, catalog, .Undo, depth, rep) {return false}
 		depth += 1
 	}
 	depth = 0
 	for cur := s.redo_top; cur != nil; cur = cur.link {
-		if !rev_compat(s, cur, catalog, .Redo, depth, rep) {return false}
+		if !rev_compat(&sc, &cur.doc, &cur.geo, catalog, .Redo, depth, rep) {return false}
 		depth += 1
+	}
+	return true
+}
+
+// The same checks for a parsed document that has no session yet, so a startup document can be
+// refused before edit.session_init takes ownership of anything. A structurally invalid document
+// passes here: session_init reports that with its own status. `rep.id` is cleared because the
+// projection it borrowed from is freed on return; callers use code, stack and depth.
+catalog_validate_doc :: proc(
+	doc: ^Doc,
+	catalog: ^dg.Shape_Catalog,
+	allocator: mem.Allocator,
+	rep: ^Compat_Report,
+) -> bool {
+	rep^ = Compat_Report{}
+	if catalog == nil {
+		rep.code = .Missing_Shape
+		return false
+	}
+	if !doc_validate(doc) {return true}
+	proj: Region
+	region_init(&proj, allocator, 0)
+	defer region_free(&proj)
+	geo, ok := project_doc(region_allocator(&proj), doc)
+	if !ok {
+		rep.code = .Allocation
+		return false
+	}
+	sc: Compat_Scratch
+	compat_scratch_init(&sc, allocator, 0)
+	defer compat_scratch_destroy(&sc)
+	if !rev_compat(&sc, doc, &geo, catalog, .Current, 0, rep) {
+		rep.id = ""
+		return false
 	}
 	return true
 }

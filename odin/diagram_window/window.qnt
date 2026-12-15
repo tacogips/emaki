@@ -61,6 +61,12 @@ module window {
     redo: List[int],
     pg: int,
     pa: bool,
+    pphase: int,
+    pw: int,
+    pundo: List[int],
+    predo: List[int],
+    pclean: bool,
+    pbaseline: int,
   }
 
   type R = { s: S, ok: bool }
@@ -106,6 +112,12 @@ module window {
     redo: [],
     pg: 1,
     pa: e,
+    pphase: 1,
+    pw: W0,
+    pundo: [],
+    predo: [],
+    pclean: true,
+    pbaseline: 1,
   }
 
   // ----- helpers mirroring lifecycle.odin -----
@@ -349,7 +361,17 @@ module window {
     a' = x,
     c' = y,
     b' = z,
-    st' = { ...r.s, pg: st.gen, pa: mayEdit(st) },
+    st' = {
+      ...r.s,
+      pg: st.gen,
+      pa: mayEdit(st),
+      pphase: st.phase,
+      pw: st.w,
+      pundo: st.undo,
+      predo: st.redo,
+      pclean: st.clean,
+      pbaseline: st.baseline,
+    },
     ok' = r.ok,
   }
 
@@ -499,6 +521,14 @@ module window {
     // editable, and by at most one (init resets it).
     // A library reload is the one other mover: live (editable or read-only), exactly one.
     op == "init" or st.gen == st.pg or (st.pa and st.gen == st.pg + 1) or (op == "reload" and st.gen == st.pg + 1),
+    // A reload is not an edit: it takes effect only from a live prior state and never changes the
+    // document, history, clean projection or saved baseline, whether it took effect or not.
+    op != "reload" or (
+      st.w == st.pw and st.undo == st.pundo and st.redo == st.predo and
+      st.clean == st.pclean and st.baseline == st.pbaseline and
+      (not(ok) or (st.pphase == 1 and st.gen == st.pg + 1)) and
+      (ok or st.gen == st.pg)
+    ),
     // Closing admits nothing: once not live, demand and generation never advance.
     op == "init" or st.phase == 1 or st.gen == st.pg,
     // A read-only document never leaves its baseline or its content.
@@ -526,6 +556,21 @@ module window {
         and st.w == W0 and st.baseline == 1 and st.undo.length() == 0 and st.req)
       .then(encodeAct(0, true)).expect(safe and not(ok))
       .then(editAct(0)).expect(safe and not(ok) and st.gen == 2)
+
+  // A reload while a submitted GPU frame is in flight (slot Submitted, created > released):
+  // the document and history are untouched, the frame stays outstanding and its older
+  // completion acknowledges only the older serial, so the reload damage stays unacknowledged
+  // and a request remains.
+  run reload_pending_frame_run =
+    initWith(true).expect(safe)
+      .then(beginAct(1, true)).expect(safe and ok)
+      .then(prepareAct(true)).expect(safe)
+      .then(encodeAct(0, true)).expect(safe and ok)
+      .then(reconcileAct(1)).expect(safe and st.slots.nth(0).ss == 3)
+      .then(reloadAct).expect(safe and ok and occupied(st) > 0 and st.created > st.released
+        and st.pphase == 1 and st.gen == 2 and st.demand == 2 and st.slots.nth(0).ss == 3)
+      .then(completeAct(0, 1, true)).expect(safe and ok and st.ack == 1 and st.ack < st.demand
+        and st.req and st.created == st.released)
 
   // A reload keeps dirty state, undo and redo of an editable window; it coalesces while damage
   // is retained and is rejected once the window stops.

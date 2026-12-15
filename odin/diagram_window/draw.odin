@@ -281,7 +281,7 @@ host_tick :: proc(h: ^Host) {
 
 timer_start :: proc(h: ^Host) -> bool {
 	if h.headless {
-		return true
+		return !h.timer_fault
 	}
 	if h.timer != nil && h.timer_dead {
 		timer_release(h)

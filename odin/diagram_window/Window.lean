@@ -24,8 +24,9 @@
     a draw callback that finds the host busy retains its damage (`busy_draw_retains`) and the
     wake is guaranteed once a slot is free (`busy_wake`);
   * a drained or destroyed window owns no slot and a drained window is never pinned (part of `Inv`);
-  * no unauthorized mutation: the generation changes only in a live editable window
-    (`gen_authorized`) and a read-only window never advances its baseline (`read_only_baseline`);
+  * no unauthorized mutation: the generation changes only in a live editable window (an edit),
+    at a fresh open, or by exactly one catalog reload in a live window that keeps the baseline
+    (`gen_authorized`); and a read-only window never advances its baseline (`read_only_baseline`);
     the baseline advances only by a verified save (`baseline_verified_only`);
   * close admits nothing new: demand and the incarnation counter are frozen outside the live
     phase (`closed_admits_nothing`);
@@ -75,6 +76,8 @@ structure S where
   failed : Nat
   pinned : Nat
   baseline : Nat
+  /-- Projection of `w == bw`: the document equals its saved baseline (`clean <= 1`). -/
+  clean : Nat
   saving : Nat
   saveOff : Nat
   /-- Ghost: committed catalog reloads (`lc_catalog_reloaded`). -/
@@ -85,7 +88,7 @@ def initS (e : Nat) : S :=
   { phase := 1, gen := 1, dsc := 1, editable := e, demand := 1, ack := 0, prepOk := 0,
     prepGen := 0, prepDsc := 0, s0 := Slot.empty, s1 := Slot.empty, nextInc := 1,
     created := 0, released := 0, deferred := 0, req := 1, susp := 0, wakes := 0,
-    failed := 0, pinned := 0, baseline := 1, saving := 0, saveOff := 0,
+    failed := 0, pinned := 0, baseline := 1, clean := 1, saving := 0, saveOff := 0,
     reloads := 0 }
 
 /-- One slot is well formed: bounded state and obligation, free slots carry nothing, reserved
@@ -110,22 +113,24 @@ def Inv (s : S) : Prop :=
     (s.s0.st ≠ 0 ∧ s.demand ≤ s.s0.serial) ∨ (s.s1.st ≠ 0 ∧ s.demand ≤ s.s1.serial)) ∧
   -- These are Odin booleans. A deferred reload must retain an actual
   -- wake or suspension, not an arbitrary nonzero natural.
-  s.deferred ≤ 1 ∧ s.susp ≤ 1 ∧ s.phase ≤ 3 ∧ 1 ≤ s.nextInc
+  s.clean ≤ 1 ∧ s.deferred ≤ 1 ∧ s.susp ≤ 1 ∧ s.phase ≤ 3 ∧ 1 ≤ s.nextInc
 
 /-- The actions of `lifecycle.odin`. Slot-specific actions are written for both slots. -/
 inductive Step : S → S → Prop where
   /-- `lc_open` after a full teardown, with a fresh identity. -/
   | reopen (s : S) (e : Nat) : s.phase = 0 → e ≤ 1 → Step s (initS e)
   /-- `lc_changed` / overlay: an authorized change requests a display. -/
-  | changeReq (s : S) (g d : Nat) :
+  | changeReq (s : S) (g d c : Nat) :
+      c ≤ 1 → (g = s.gen → c = s.clean) →
       s.phase = 1 → s.gen ≤ g → s.dsc ≤ d → (s.gen < g ∨ s.dsc < d) →
       (s.gen < g → s.editable = 1) → s.deferred = 0 → s.susp = 0 →
-      Step s { s with gen := g, dsc := d, demand := s.demand + 1, req := 1 }
+      Step s { s with gen := g, dsc := d, clean := c, demand := s.demand + 1, req := 1 }
   /-- A change while waiting for capacity or a valid size coalesces. -/
-  | changeWait (s : S) (g d : Nat) :
+  | changeWait (s : S) (g d c : Nat) :
+      c ≤ 1 → (g = s.gen → c = s.clean) →
       s.phase = 1 → s.gen ≤ g → s.dsc ≤ d → (s.gen < g ∨ s.dsc < d) →
       (s.gen < g → s.editable = 1) → (s.deferred = 1 ∨ s.susp = 1) →
-      Step s { s with gen := g, dsc := d, demand := s.demand + 1 }
+      Step s { s with gen := g, dsc := d, clean := c, demand := s.demand + 1 }
   /-- `lc_catalog_reloaded`: a validated library reload is not an edit. It needs only a live
       window (editable or read-only), advances the generation, the descriptor and the damage
       serial by exactly one, never touches the baseline and requests one display when drawing is
@@ -281,7 +286,7 @@ inductive Step : S → S → Prop where
       s.phase = 1 → s.editable = 1 → s.saveOff = 0 → s.saving = 0 → Step s { s with saving := 1 }
   /-- `lc_save_end`: verified replacement advances the baseline. -/
   | saveVerified (s : S) :
-      s.saving = 1 → Step s { s with saving := 0, baseline := s.baseline + 1 }
+      s.saving = 1 → Step s { s with saving := 0, baseline := s.baseline + 1, clean := 1 }
   /-- Conflict and failures before the rename keep the baseline. -/
   | saveKeep (s : S) : s.saving = 1 → Step s { s with saving := 0 }
   /-- An uncertain replacement disables further saves. -/
@@ -371,8 +376,8 @@ theorem read_only_gen {s s' : S} (hs : Step s s') (ro : s.editable = 0) (_alive 
     editability and the save state. -/
 theorem reload_preserves_document {s s' : S} (hs : Step s s') (hr : s'.reloads ≠ s.reloads)
     (alive : s.phase ≠ 0) :
-    s'.baseline = s.baseline ∧ s'.editable = s.editable ∧ s'.saving = s.saving ∧
-      s'.saveOff = s.saveOff ∧ s'.gen = s.gen + 1 := by
+    s'.baseline = s.baseline ∧ s'.clean = s.clean ∧ s'.editable = s.editable ∧
+      s'.saving = s.saving ∧ s'.saveOff = s.saveOff ∧ s'.gen = s.gen + 1 := by
   cases hs <;> dsimp only [initS, Slot.empty] at hr alive ⊢ <;> omega
 
 /-- A reload invalidates the prepared stamp: the next encode needs a fresh prepare. -/

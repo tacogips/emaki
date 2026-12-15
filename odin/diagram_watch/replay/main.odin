@@ -16,19 +16,27 @@ package main
 //   corrupt  the file holds malformed bytes
 //   remove   the file is missing
 //   poll     one service tick at model time `now` (50 ms units, fake clock); an idle window is
-//            emulated by acknowledging damage first; b false makes the reload stage fail on
-//            the controller's exhausted counter
+//            emulated by acknowledging damage first (the replay's only direct write to the
+//            host's lifecycle, documented in implementation.md); b false makes the reload
+//            stage fail on the controller's exhausted counter; a = 2 makes the scripted file
+//            change between Pass 1 and Pass 2
+//   edit, undo, redo
+//            the production host_key hook with a synthetic key (H flips the selected element,
+//            Cmd+Z, Cmd+Shift+Z); the generation movement is observed, never asserted
 //   busy     the host's busy guard is held
 //   stop     host_watch_stop: the timer owner stops before any owner is freed
+//   destroy  the whole host is freed (timer owner first); a later init reopens a fresh one
 //
 // After every action the observable post-state is compared with the model's: published
-// versions (read from the active catalog), generation delta, commit count, display requests,
-// and the parse count (as the documented upper bound parses + 2 * bad). Independent
-// invariants are checked as well: lc_invariants, single authority.
+// versions (read from the active catalog), the retained observation (versions, parsed flags),
+// the duplicate-conflict cache, generation delta, commit count, display requests during polls,
+// the exact parse count, the clock, the pending retry flag, history depths and read-only flag.
+// Independent invariants are checked as well: lc_invariants, single authority.
 //
-// Negative controls: with DIAGRAM_WATCH_NEGATIVE set to publication, epoch, authority or
-// parses the replay deliberately perturbs what it observes; it must then FAIL. check.py runs
-// each and requires a non-zero exit.
+// Negative controls: with DIAGRAM_WATCH_NEGATIVE set to publication, epoch, authority, parses
+// or quota the replay deliberately perturbs what it observes at the intended transition (a
+// commit, an edit of a read-only document, an admitted poll, a commit); it must then FAIL.
+// check.py runs each and requires a non-zero exit at the named field.
 
 import "core:fmt"
 import "core:mem"
@@ -37,7 +45,9 @@ import "core:strings"
 import win "../../diagram_window"
 import catalog "../../diagram_catalog"
 import edit "../../diagram_edit"
+import input "../../diagram_input"
 import watch ".."
+import window "../../../vendor/gekko/window"
 import q "../../../vendor/raven/quint-odin"
 
 INTERVAL_NS :: u64(50_000_000) // one model time unit
@@ -48,19 +58,27 @@ Src_E :: struct {
 }
 
 Exp_S :: struct {
-	src:      [2]Src_E,
-	pub:      [2]int,
-	seen:     [2]int,
-	now:      int,
-	last:     int,
-	gen:      int,
-	commits:  int,
-	parses:   int,
-	redraws:  int,
-	bad:      int,
-	pending:  bool,
-	busy:     bool,
-	live:     bool,
+	src:       [2]Src_E,
+	pub:       [2]int,
+	seen:      [2]int,
+	sp:        [2]bool,
+	dupv:      bool,
+	dk:        [2]int,
+	now:       int,
+	last:      int,
+	gen:       int,
+	commits:   int,
+	parses:    int,
+	redraws:   int,
+	bad:       int,
+	pending:   bool,
+	busy:      bool,
+	live:      bool,
+	ro:        bool,
+	hist:      int,
+	redo_n:    int,
+	edits:     int,
+	destroyed: bool,
 }
 
 Action :: struct {
@@ -81,7 +99,12 @@ Fake :: struct {
 	status: [2]int, // 0 good, 1 malformed, 2 missing
 	ver:    [2]int,
 	paths:  [2]string,
+	reads:  [2]int, // read calls of source k since the last reset (one reset per tick)
+	flaky:  bool, // every read after the first of a path in one tick returns changed bytes
 }
+
+BAD_TEXT :: "{bad\n"
+FLAKY_TEXT :: "{flaky\n"
 
 State :: struct {
 	h:            ^win.Host,
@@ -91,19 +114,24 @@ State :: struct {
 	dec:          int,
 	now:          int,
 	base_gen:     int,
-	base_display: int,
 	base_parses:  int,
-	last_parses:  int,
 	last_epoch:   u64,
 	committed:    bool,
 	bad:          int,
+	redraws:      int, // display requests issued while a poll tick ran
+	edits:        int, // observed generation movements by edit, undo and redo
+	destroyed:    bool,
 	ready:        bool,
 }
 
 VARS := []string{"op", "a", "c", "b", "st", "ok", "dec"}
-S_FIELDS := []string{"src0", "src1", "pub0", "pub1", "seen0", "seen1", "now", "last", "gen", "commits", "parses", "redraws", "bad", "pending", "busy", "live"}
+S_FIELDS := []string{
+	"src0", "src1", "pub0", "pub1", "seen0", "seen1", "sp0", "sp1", "dupv", "dk0", "dk1", "now", "last",
+	"gen", "commits", "parses", "redraws", "bad", "pending", "busy", "live", "ro", "hist", "redoN",
+	"edits", "destroyed",
+}
 SRC_FIELDS := []string{"status", "ver"}
-OPS :: [?]string{"init", "write", "corrupt", "remove", "poll", "busy", "stop", "back", "late"}
+OPS :: [?]string{"init", "write", "corrupt", "remove", "poll", "busy", "stop", "back", "late", "edit", "undo", "redo", "destroy"}
 
 // ---------------------------------------------------------------------------
 // Decoding
@@ -131,6 +159,11 @@ decode_snap :: proc(v: q.Value) -> (s: Exp_S, err: q.Decode_Error) {
 	s.pub[1] = int_field(rec, "pub1") or_return
 	s.seen[0] = int_field(rec, "seen0") or_return
 	s.seen[1] = int_field(rec, "seen1") or_return
+	s.sp[0] = bool_field(rec, "sp0") or_return
+	s.sp[1] = bool_field(rec, "sp1") or_return
+	s.dupv = bool_field(rec, "dupv") or_return
+	s.dk[0] = int_field(rec, "dk0") or_return
+	s.dk[1] = int_field(rec, "dk1") or_return
 	s.now = int_field(rec, "now") or_return
 	s.last = int_field(rec, "last") or_return
 	s.gen = int_field(rec, "gen") or_return
@@ -141,6 +174,11 @@ decode_snap :: proc(v: q.Value) -> (s: Exp_S, err: q.Decode_Error) {
 	s.pending = bool_field(rec, "pending") or_return
 	s.busy = bool_field(rec, "busy") or_return
 	s.live = bool_field(rec, "live") or_return
+	s.ro = bool_field(rec, "ro") or_return
+	s.hist = int_field(rec, "hist") or_return
+	s.redo_n = int_field(rec, "redoN") or_return
+	s.edits = int_field(rec, "edits") or_return
+	s.destroyed = bool_field(rec, "destroyed") or_return
 	return s, nil
 }
 
@@ -177,6 +215,12 @@ shape_bytes :: proc(k, ver: int) -> string {
 	first := strings.index_byte(asset, '\n')
 	rest := asset[first + 1:]
 	second := strings.index_byte(rest, '\n')
+	if ver == 3 {
+		// Version 3 keeps the builtin shape id: merging it with the builtin catalog is a
+		// duplicate-id conflict.
+		out, _ := strings.clone(rest[:second + 1], context.temp_allocator)
+		return out
+	}
 	id := fmt.tprintf("s%d/v%d", k, ver)
 	out, _ := strings.replace(rest[:second + 1], "flowchart/rect", id, 1, context.temp_allocator)
 	return out
@@ -186,8 +230,12 @@ fake_read :: proc(data: rawptr, path: string, limit: u64, a: mem.Allocator) -> (
 	f := (^Fake)(data)
 	for k in 0 ..< 2 {
 		if f.paths[k] != path {continue}
+		f.reads[k] += 1
 		if f.status[k] == 2 {return nil, {}, .Missing}
-		text := "{bad\n" if f.status[k] == 1 else shape_bytes(k, f.ver[k])
+		text := BAD_TEXT if f.status[k] == 1 else shape_bytes(k, f.ver[k])
+		if f.flaky && f.reads[k] >= 2 && f.status[k] == 0 {
+			text = FLAKY_TEXT // the writer changes the file between Pass 1 and Pass 2
+		}
 		if u64(len(text)) > limit {return nil, {}, .Too_Large}
 		// Same device, inode, size (for the well formed versions) and time for every version.
 		ident := watch.Ident {
@@ -209,7 +257,7 @@ fake_stat :: proc(data: rawptr, path: string) -> (id: watch.Ident, st: watch.Rea
 	for k in 0 ..< 2 {
 		if f.paths[k] != path {continue}
 		if f.status[k] == 2 {return {}, .Missing}
-		text := "{bad\n" if f.status[k] == 1 else shape_bytes(k, f.ver[k])
+		text := BAD_TEXT if f.status[k] == 1 else shape_bytes(k, f.ver[k])
 		return watch.Ident{dev = 1, ino = u64(k + 1), size = i64(len(text)), mtime_s = 7}, .Ok
 	}
 	return {}, .Missing
@@ -238,36 +286,73 @@ generation :: proc(h: ^win.Host) -> int {
 	return int(edit.snapshot(&h.sess).generation)
 }
 
+// The record key of a retained record in the model's terms: the version of its bytes, 4 for the
+// malformed bytes, -1 for no record and -3 for bytes the scripted library never produces.
+record_key :: proc(k: int, rec: ^watch.Record) -> int {
+	if rec == nil {return -1}
+	text := string(rec.bytes)
+	if text == BAD_TEXT {return 4}
+	for v in 0 ..< 4 {
+		if text == shape_bytes(k, v) {return v}
+	}
+	return -3
+}
+
 Observed :: struct {
 	pub:     [2]int,
+	seen:    [2]int,
+	sp:      [2]bool,
+	dupv:    bool,
+	dk:      [2]int,
 	gen:     int,
 	commits: int,
 	redraws: int,
 	parses:  int,
+	last:    int,
+	pending: bool,
 	live:    bool,
 	busy:    bool,
+	ro:      bool,
+	hist:    int,
+	redo_n:  int,
 }
 
+// Reads the actual host. Nothing here consults the expected state.
 observe :: proc(s: ^State) -> Observed {
 	h := s.h
+	w := h.libs
 	o: Observed
 	o.pub[0] = published(h, 0)
 	o.pub[1] = published(h, 1)
 	o.gen = generation(h) - s.base_gen
 	o.commits = int(h.reload.commits)
-	o.redraws = int(h.display_requests) - s.base_display
-	o.parses = int(h.libs.stats.parses) - s.base_parses if h.libs != nil else 0
+	o.redraws = s.redraws
+	o.parses = int(w.stats.parses) - s.base_parses
 	o.live = win.host_watch_live(h)
 	o.busy = h.busy
+	o.ro = h.read_only
+	o.last = int(w.last_ns / INTERVAL_NS)
+	o.pending = h.last_reload == .Rejected || h.last_reload == .Cached
+	for k in 0 ..< 2 {
+		o.seen[k] = record_key(k, w.obs[k])
+		o.sp[k] = w.obs[k] != nil && w.obs[k].parsed
+		o.dk[k] = record_key(k, w.dup_key[k])
+	}
+	o.dupv = w.dup_valid
+	info := edit.history_info(&h.sess, false)
+	o.hist = info.undo_depth
+	o.redo_n = info.redo_depth
 	switch negative() {
 	case "publication":
 		// A corrupted expected publication, injected at the commit transition only.
 		if s.dec == 4 {o.pub[0] += 1}
 	case "authority":
-		// An unauthorized document mutation (generation moves twice) at the commit transition.
-		if s.dec == 4 {o.gen += 1}
+		// An unauthorized edit of a read-only document: the production hook refused it, and the
+		// control then reports the generation moving anyway.
+		if s.op == "edit" && h.read_only {o.gen += 1}
 	case "parses":
-		o.parses += 2 * s.bad + 3 // far past the documented bound
+		// One parse too many on an admitted poll (a decision other than skipped).
+		if s.op == "poll" && s.dec != 1 {o.parses += 1}
 	}
 	return o
 }
@@ -293,7 +378,7 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	drop_host(s)
 	f := new(Fake)
 	f.paths = {"s0.jsonl", "s1.jsonl"}
-	h := win.host_make(false)
+	h := win.host_make(a.b) // b: read-only
 	h.reader = watch.Reader {
 		data = f,
 		read = fake_read,
@@ -306,16 +391,28 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	win.host_resize(nil, h, win.HEADLESS_METRICS)
+	// Controller state the model abstracts: the canvas viewport and the selection the flip keys
+	// act on, set by the real controller before the lifecycle is started again.
+	_ = input.controller_set_viewport(&h.ctrl, {win.HEADLESS_METRICS.width, win.HEADLESS_METRICS.height})
+	sel: input.Outcome
+	sst := input.handle_event(&h.ctrl, input.Key_Event{cmd = .Select_All}, &sel, h.allocator)
+	input.outcome_destroy(&sel)
+	if sst != .Ok || len(input.controller_selection(&h.ctrl)) != 1 || !win.lc_open(&h.lc, h.binding.session_epoch, !h.read_only) {
+		win.host_free(h)
+		free(f)
+		return false
+	}
 	s.h = h
 	s.fake = f
 	s.now = 0
 	s.base_gen = generation(h)
-	s.base_display = int(h.display_requests)
 	s.base_parses = int(h.libs.stats.parses)
-	s.last_parses = 0
 	s.last_epoch = h.binding.catalog_epoch
 	s.committed = false
 	s.bad = 0
+	s.redraws = 0
+	s.edits = 0
+	s.destroyed = false
 	s.ready = true
 	s.op = "init"
 	s.ok = true
@@ -339,15 +436,22 @@ outcome_code :: proc(o: win.Reload_Outcome) -> int {
 	return -1
 }
 
-apply_poll :: proc(s: ^State, dt: int, stage: bool) -> bool {
+apply_poll :: proc(s: ^State, dt: int, stage: bool, unstable: bool) -> bool {
 	h := s.h
 	s.now += dt
-	// An idle window: every damage serial acknowledged and no request outstanding.
+	// An idle window: every damage serial acknowledged and no request outstanding. This is the
+	// replay's one direct write to the lifecycle: the real draw/complete cycle belongs to
+	// the diagram_window replay, and a poll only needs the wake decision to start from idle.
 	h.lc.req = false
 	h.lc.ack = h.lc.demand
 	h.ctrl.exhausted = !stage
 	h.clock_value = u64(s.now) * INTERVAL_NS
+	s.fake.reads = {}
+	s.fake.flaky = unstable
+	requests := h.display_requests
 	out := win.host_watch_tick(h, h.clock_value)
+	s.fake.flaky = false
+	s.redraws += h.display_requests - requests
 	h.ctrl.exhausted = false
 	s.dec = outcome_code(out)
 	if out == .Committed {
@@ -355,6 +459,16 @@ apply_poll :: proc(s: ^State, dt: int, stage: bool) -> bool {
 		// A commit must carry a strictly fresher catalog identity (checked in `compare`).
 	}
 	return out != .Skipped
+}
+
+// One synthetic key through the production key hook; true when the document generation moved.
+apply_doc_key :: proc(s: ^State, code: u16, mods: window.Modifiers = {}) -> bool {
+	h := s.h
+	before := generation(h)
+	_ = win.host_key(nil, h, window.Key{kind = .Down, key_code = code, modifiers = mods})
+	moved := generation(h) != before
+	if moved {s.edits += 1}
+	return moved
 }
 
 apply_step :: proc(s: ^State, a: Action) -> bool {
@@ -387,7 +501,17 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		ok = true
 	case "poll":
 		if a.c < 0 || a.c > 6 {return false}
-		ok = apply_poll(s, a.c, a.b)
+		ok = apply_poll(s, a.c, a.b, a.a == 2)
+	case "edit":
+		ok = apply_doc_key(s, win.KC_H)
+	case "undo":
+		ok = apply_doc_key(s, win.KC_Z, {.Command})
+	case "redo":
+		ok = apply_doc_key(s, win.KC_Z, {.Command, .Shift})
+	case "destroy":
+		drop_host(s) // the timer owner stops before any owner is freed (host_free)
+		s.destroyed = true
+		ok = true
 	case "busy":
 		s.h.busy = a.b
 		ok = true
@@ -424,10 +548,31 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "op", e.action.op, s.op) && ok
 	ok = q.check_field(diffs, "ok", e.ok, s.ok) && ok
 	ok = q.check_field(diffs, "dec", e.dec, s.dec) && ok
+	ok = q.check_field(diffs, "st.destroyed", e.st.destroyed, s.destroyed) && ok
+	if s.destroyed {
+		// A destroyed host has nothing left to observe: only the liveness model is compared.
+		ok = q.check_field(diffs, "st.live", e.st.live, false) && ok
+		return ok
+	}
 	if s.h == nil {
 		return false
 	}
 	o := observe(s)
+	ok = q.check_field(diffs, "st.seen0", e.st.seen[0], o.seen[0]) && ok
+	ok = q.check_field(diffs, "st.seen1", e.st.seen[1], o.seen[1]) && ok
+	ok = q.check_field(diffs, "st.sp0", e.st.sp[0], o.sp[0]) && ok
+	ok = q.check_field(diffs, "st.sp1", e.st.sp[1], o.sp[1]) && ok
+	ok = q.check_field(diffs, "st.dupv", e.st.dupv, o.dupv) && ok
+	ok = q.check_field(diffs, "st.dk0", e.st.dk[0], o.dk[0]) && ok
+	ok = q.check_field(diffs, "st.dk1", e.st.dk[1], o.dk[1]) && ok
+	ok = q.check_field(diffs, "st.now", e.st.now, s.now) && ok
+	ok = q.check_field(diffs, "st.last", e.st.last, o.last) && ok
+	ok = q.check_field(diffs, "st.pending", e.st.pending, o.pending) && ok
+	ok = q.check_field(diffs, "st.ro", e.st.ro, o.ro) && ok
+	ok = q.check_field(diffs, "st.hist", e.st.hist, o.hist) && ok
+	ok = q.check_field(diffs, "st.redoN", e.st.redo_n, o.redo_n) && ok
+	ok = q.check_field(diffs, "st.edits", e.st.edits, s.edits) && ok
+	ok = q.check_field(diffs, "st.bad", e.st.bad, s.bad) && ok
 	ok = q.check_field(diffs, "st.pub0", e.st.pub[0], o.pub[0]) && ok
 	ok = q.check_field(diffs, "st.pub1", e.st.pub[1], o.pub[1]) && ok
 	ok = q.check_field(diffs, "st.gen", e.st.gen, o.gen) && ok
@@ -437,27 +582,29 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "st.busy", e.st.busy, o.busy) && ok
 	// The retained service timer is needed exactly while the watcher is live.
 	ok = q.check_field(diffs, "timer_needed", e.st.live, win.timer_needed(s.h)) && ok
-	// The model's parse count is exact on identical bytes; the real count may exceed it only
-	// by what malformed observations can cost (documented in watch.qnt).
-	// The model charges a parse whenever bytes differ from the last observed version; the real
-	// watcher also reuses a retained record with identical bytes (the active set or the previous
-	// observation), so restoring an earlier version costs no parse. The model count is therefore
-	// a cache-free upper bound: real <= model + 2*bad, and the real counter never decreases.
-	within := o.parses >= s.last_parses && o.parses <= e.st.parses + 2 * e.st.bad
-	ok = q.check_field(diffs, fmt.tprintf("st.parses within [previous, model + 2*bad] (previous %d, model %d, bad %d, real %d)", s.last_parses, e.st.parses, e.st.bad, o.parses), true, within) && ok
-	s.last_parses = o.parses
-	// Quota arithmetic against independent 128-bit arithmetic on the boundary vectors around the
-	// real quota limit and the live usage. The "quota" negative control flips one result by one
-	// at the commit transition.
-	q_limit := watch.QUOTA_BYTES
-	vectors := [?][3]u64{{q_limit - 1, q_limit, 1}, {q_limit, q_limit, 1}, {q_limit - 1, q_limit, 2}, {q_limit, q_limit, 0}, {0, q_limit, q_limit}, {1, q_limit, q_limit}}
-	for v, i in vectors {
-		got := watch.within(v[0], v[1], v[2])
-		if negative() == "quota" && s.dec == 4 && i == 0 {
-			got = !got // off by one at the boundary
+	// The parse count is exact: the model keeps the same two retained records per source (the
+	// active one and the latest observation), parses a record at most once and stops at the
+	// first malformed one, exactly like the watcher.
+	ok = q.check_field(diffs, "st.parses", e.st.parses, o.parses) && ok
+	// The production quota allocator at its exact boundary. A block of 84 bytes costs
+	// 16 + 84 = 100 bytes, exactly the limit; one more byte is refused and refunds nothing. The
+	// "quota" negative control reports the exact fit refused, off by one, at a commit.
+	{
+		pq: watch.Quota
+		watch.quota_init(&pq, context.allocator, 100)
+		pa := watch.quota_allocator(&pq)
+		exact, e1 := make([]u8, 84, pa)
+		exact_ok := e1 == nil && pq.used == 100
+		over, e2 := make([]u8, 1, pa)
+		over_refused := e2 != nil && pq.used == 100 && pq.denied == 1
+		if e2 == nil {delete(over, pa)}
+		if e1 == nil {delete(exact, pa)}
+		if negative() == "quota" && s.dec == 4 {
+			exact_ok = !exact_ok
 		}
-		want := u128(v[0]) + u128(v[2]) <= u128(v[1])
-		ok = q.check_field(diffs, fmt.tprintf("quota boundary vector %d (used %d, limit %d, n %d)", i, v[0], v[1], v[2]), want, got) && ok
+		ok = q.check_field(diffs, "quota exact fit accepted", true, exact_ok) && ok
+		ok = q.check_field(diffs, "quota one byte over refused", true, over_refused) && ok
+		ok = q.check_field(diffs, "quota refunded to zero", u64(0), pq.used) && ok
 	}
 	if s.h.libs != nil {
 		ok = q.check_field(diffs, "quota used within limit", true, s.h.libs.q.used <= s.h.libs.q.limit) && ok
