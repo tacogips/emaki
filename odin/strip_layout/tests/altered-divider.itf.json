@@ -1,0 +1,4 @@
+{"#meta":{"source":"layout.qnt dragJoinTest reduced by hand. The altered weights conserve the sum but leave only 60 pixels for the second pane."},"vars":["op","inp","out","status"],"states":[
+{"#meta":{"index":0},"op":"init","inp":{"a":[],"b":[],"x":0,"y":0,"z":0,"w":0},"out":[],"status":0},
+{"#meta":{"index":1},"op":"drag","inp":{"a":[5,5],"b":[],"x":0,"y":50,"z":204,"w":0},"out":[7,3],"status":0}
+]}

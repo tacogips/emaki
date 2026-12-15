@@ -1046,11 +1046,10 @@ run = "sh tests/strip_layout_oracle/check.sh"
 
 [tasks."test:strip-layout"]
 description = "Test layout and camera ownership through the public frame API"
-depends = ["parity:strip-layout", "build:port-raven"]
+depends = ["parity:strip-layout", "verify:strip-layout"]
 run = '''
 set -eu
 d=$(mktemp -d .raven/layout-consumer.XXXXXXXX)
-.raven/raven lean prove odin/strip_layout/proofs/Layout.lean
 for mode in none speed; do
   odin test odin/strip_layout/consumer -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
 done
@@ -1088,5 +1087,30 @@ if "$d/replay" "$d/changed.json" >"$d/rejected" 2>&1; then
 fi
 grep -Fq 'field res.v: expected 1 actual 0' "$d/rejected"
 RAVEN_RUNNER=odin/strip_gesture/replay .raven/raven quint test "$q" safe 100 60 12345
+quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''
+
+[tasks."verify:strip-layout"]
+description = "Audit layout proofs and replay divider, camera and overview cases"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/layout-itf.XXXXXXXX)
+q=odin/strip_layout/layout.qnt
+.raven/raven lean prove odin/strip_layout/proofs/Layout.lean
+.raven/raven quint check "$q"
+quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+for name in stack dragJoin transition camera overviewExit tiers snapWheel failure; do
+  test -s "$d/${name}Test.itf.json"
+done
+odin test odin/strip_layout/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/driver-tests"
+odin build odin/strip_layout/replay -vet -vet-packages:main -out:"$d/replay"
+"$d/replay" "$d"/*Test.itf.json
+if "$d/replay" odin/strip_layout/tests/altered-divider.itf.json >"$d/rejected" 2>&1; then
+  echo "Layout replay accepted a corrupted weight" >&2
+  exit 1
+fi
+grep -Fq 'field out: expected [7, 3] actual [6, 4]' "$d/rejected"
+RAVEN_RUNNER=odin/strip_layout/replay .raven/raven quint test "$q" safe 100 60 12345
 quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
 '''
