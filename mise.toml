@@ -1224,7 +1224,7 @@ odin test "$p/replay" -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMO
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 .raven/raven quint check "$q"
 quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in busyWake staleCompletion closePending closeAfterEncode closeTimeout suspendResume busyDrawWake earlyCompletion abandon reopen completionError; do
+for name in busyWake staleCompletion closePending closeAfterEncode closeTimeout suspendResume busyDrawWake earlyCompletion abandon reopen completionError wheelDeadline replayInvalidation replayPan replayClose; do
   test -s "$d/${name}Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json

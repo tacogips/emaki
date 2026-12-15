@@ -18,6 +18,21 @@
 //   encode (a: slot, b: nonnil submission)    reconcile (a: committed sequence count)
 //   complete (a: slot, c: incarnation, b: success)
 //   tick, close, fail, drain, timeout, teardown
+// Controller-facing scenario ops (they run on a second, seeded production host, so the
+// lifecycle fields above never have to predict controller damage; c is the monotone clock):
+//   wheel (c: now)      a precise wheel update: deadline now + 150, one arm
+//   timer (c: now)      the scheduled wake fires: early keeps the deadline and re-arms,
+//                       due settles once and cancels, nothing pending is a rejection
+//   stale (c: now)      a superseded token fires: ignored, nothing changes
+//   rdown (c: now)      right press that takes window capture (pan trigger)
+//   rup (a, c: now)     release; a = 0 click (one synthetic replay), 1 after pan motion (no
+//                       replay), 3 a blur latched with the up (replay never created, capture
+//                       released, window inactive), 4 a pixel-only resize latched with the up
+//                       (replay dropped and counted), 5 a close latched with the up (up discarded)
+//   sdraw (c: now)      one committed frame that republishes hits
+// Scenario fields: dl pending deadline (0 none), arms, cancels, svc timer services, cap window
+// capture, rep delivered replays, rdrop dropped replays, sl scenario host live, act window
+// active, tm the last accepted clock value (a ghost the replay echoes from its own inputs).
 // `ok` is the result of the lifecycle procedure: whether the action took effect (for change,
 // resize and tick: whether request_display must be called).
 // `pg` is a ghost: the content revision before the step.
@@ -45,6 +60,16 @@ module window {
     pinned: bool,
     violation: bool,
     pg: int,
+    dl: int,
+    arms: int,
+    cancels: int,
+    svc: int,
+    cap: bool,
+    rep: int,
+    rdrop: int,
+    sl: bool,
+    act: bool,
+    tm: int,
   }
 
   type R = { s: S, ok: bool }
@@ -79,6 +104,16 @@ module window {
     pinned: false,
     violation: false,
     pg: 1,
+    dl: 0,
+    arms: 0,
+    cancels: 0,
+    svc: 0,
+    cap: false,
+    rep: 0,
+    rdrop: 0,
+    sl: true,
+    act: true,
+    tm: 0,
   }
 
   // ----- helpers mirroring lifecycle.odin -----
@@ -238,6 +273,44 @@ module window {
     if (s.phase != 3 or s.pinned or occupied(s) != 0 or outstanding(s) != 0) reject(s)
     else { s: { ...s, phase: 0 }, ok: true }
 
+  // ----- controller-facing scenarios (wheel deadline, capture, replay) -----
+
+  // Wheel settlement delay of the controller (host_test: updates at 10 and 40 give 160, 190).
+  pure val WHEEL_DELAY: int = 150
+
+  // A precise wheel update replaces the pending wake from its own result.
+  pure def wheelR(s: S, now: int): R =
+    if (not(s.sl) or not(s.act) or s.cap or now < s.tm) reject(s)
+    else { s: { ...s, dl: now + WHEEL_DELAY, arms: s.arms + 1, tm: now }, ok: true }
+
+  // The wake fires. Nothing pending: no service. Early: deadline kept, re-armed. Due: exactly
+  // one settlement, the wake cancelled.
+  pure def timerR(s: S, now: int): R =
+    if (not(s.sl) or s.dl == 0 or now < s.tm) reject(s)
+    else if (now < s.dl) { s: { ...s, svc: s.svc + 1, arms: s.arms + 1, tm: now }, ok: true }
+    else { s: { ...s, svc: s.svc + 1, cancels: s.cancels + 1, dl: 0, tm: now }, ok: true }
+
+  // A superseded token has no effect (only after a second wheel update replaced the first).
+  pure def staleR(s: S, now: int): R =
+    if (not(s.sl) or s.arms < 2 or now < s.tm) reject(s) else { s: s, ok: true }
+
+  pure def rdownR(s: S, now: int): R =
+    if (not(s.sl) or not(s.act) or s.cap or s.dl != 0 or now < s.tm) reject(s)
+    else { s: { ...s, cap: true, tm: now }, ok: true }
+
+  // v: 0 click, 1 after pan motion, 3 blur latched, 4 pixel resize latched, 5 close latched.
+  pure def rupR(s: S, v: int, now: int): R =
+    if (not(s.sl) or not(s.cap) or now < s.tm) reject(s)
+    else if (v == 0) { s: { ...s, cap: false, rep: s.rep + 1, tm: now }, ok: true }
+    else if (v == 1) { s: { ...s, cap: false, tm: now }, ok: true }
+    else if (v == 3) { s: { ...s, cap: false, act: false, tm: now }, ok: true }
+    else if (v == 4) { s: { ...s, cap: false, rdrop: s.rdrop + 1, tm: now }, ok: true }
+    else if (v == 5) { s: { ...s, sl: false, tm: now }, ok: true }
+    else reject(s)
+
+  pure def sdrawR(s: S, now: int): R =
+    if (not(s.sl) or now < s.tm) reject(s) else { s: { ...s, tm: now }, ok: true }
+
   // ----- actions -----
 
   action post(o: str, x: int, y: int, z: bool, r: R): bool = all {
@@ -274,6 +347,13 @@ module window {
   action drainAct: bool = post("drain", 0, 0, false, drainR(st))
   action timeoutAct: bool = post("timeout", 0, 0, false, timeoutR(st))
   action teardownAct: bool = post("teardown", 0, 0, false, teardownR(st))
+
+  action wheelAct(now: int): bool = post("wheel", 0, now, false, wheelR(st, now))
+  action timerAct(now: int): bool = post("timer", 0, now, false, timerR(st, now))
+  action staleAct(now: int): bool = post("stale", 0, now, false, staleR(st, now))
+  action rdownAct(now: int): bool = post("rdown", 0, now, false, rdownR(st, now))
+  action rupAct(v: int, now: int): bool = post("rup", v, now, false, rupR(st, v, now))
+  action sdrawAct(now: int): bool = post("sdraw", 0, now, false, sdrawR(st, now))
 
   action change_n = nondet k = 0.to(2).oneOf()
     changeAct(k)
@@ -369,6 +449,17 @@ module window {
     st.slots.length() == 2,
     // Closing admits nothing: once not live, the content revision never advances.
     op == "init" or st.phase == 1 or st.gen == st.pg,
+    // Controller-facing scenario state: counters never run backwards past each other, a
+    // pending deadline needs a live active window, capture needs an active window, and a
+    // settlement cancels at most as many wakes as were armed.
+    st.dl >= 0,
+    st.tm >= 0,
+    st.cancels <= st.arms,
+    st.cancels <= st.svc,
+    st.rep >= 0,
+    st.rdrop >= 0,
+    st.dl == 0 or (st.sl and st.act),
+    not(st.cap) or st.act,
   }
 
   // ----- witnesses: scenarios and the states they must reach -----
@@ -507,4 +598,42 @@ module window {
       .then(completeAct(0, 1, false)).expect(safe and st.failed and st.phase == 2 and st.ack == 0)
       .then(drainAct).expect(safe and ok and st.phase == 3)
       .then(teardownAct).expect(safe and ok and st.phase == 0)
+
+  // Wheel updates at 10 and 40 give deadlines 160 and 190. A superseded token at 160 is
+  // stale; an early wake at 160 and 189 keeps the deadline and re-arms; the due wake at 190
+  // yields exactly one settlement; a duplicate finds nothing pending.
+  run wheelDeadlineTest =
+    init.expect(safe and st.sl and st.act and st.dl == 0)
+      .then(wheelAct(10)).expect(safe and ok and st.dl == 160 and st.arms == 1)
+      .then(wheelAct(40)).expect(safe and ok and st.dl == 190 and st.arms == 2)
+      .then(staleAct(160)).expect(safe and ok and st.dl == 190 and st.svc == 0)
+      .then(timerAct(160)).expect(safe and ok and st.dl == 190 and st.svc == 1 and st.arms == 3 and st.cancels == 0)
+      .then(timerAct(189)).expect(safe and ok and st.dl == 190 and st.svc == 2 and st.arms == 4)
+      .then(timerAct(190)).expect(safe and ok and st.dl == 0 and st.svc == 3 and st.cancels == 1)
+      .then(timerAct(190)).expect(safe and not(ok) and st.svc == 3 and st.cancels == 1)
+
+  // A synthetic click is delivered once for an unmoved right click. A pixel-only resize that
+  // arrives with the release invalidates it (counted, never delivered); so does a blur, which
+  // also releases capture and deactivates the window.
+  run replayInvalidationTest =
+    init.expect(safe)
+      .then(rdownAct(5)).expect(safe and ok and st.cap and st.rep == 0)
+      .then(rupAct(0, 6)).expect(safe and ok and not(st.cap) and st.rep == 1 and st.rdrop == 0)
+      .then(rdownAct(20)).expect(safe and ok and st.cap)
+      .then(rupAct(4, 30)).expect(safe and ok and not(st.cap) and st.rep == 1 and st.rdrop == 1)
+      .then(sdrawAct(40)).expect(safe and ok)
+      .then(rdownAct(50)).expect(safe and ok and st.cap)
+      .then(rupAct(3, 60)).expect(safe and ok and not(st.cap) and not(st.act) and st.rep == 1 and st.rdrop == 1)
+
+  // Motion beyond the pan threshold turns the press into a pan: no replay.
+  run replayPanTest =
+    init.expect(safe)
+      .then(rdownAct(5)).expect(safe and ok and st.cap)
+      .then(rupAct(1, 6)).expect(safe and ok and not(st.cap) and st.rep == 0 and st.rdrop == 0)
+
+  // A close latched with the release discards the release: nothing is delivered.
+  run replayCloseTest =
+    init.expect(safe)
+      .then(rdownAct(5)).expect(safe and ok and st.cap)
+      .then(rupAct(5, 6)).expect(safe and ok and not(st.sl) and st.rep == 0 and st.rdrop == 0)
 }

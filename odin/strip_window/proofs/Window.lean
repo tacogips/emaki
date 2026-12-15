@@ -30,7 +30,7 @@
   * destruction needs zero outstanding work (`destroy_needs_quiet`) and a drained window with a
     free slot pair can always be destroyed (`quiet_can_destroy`); each occupied slot can be
     completed, so a window closed while busy drains and is destroyed given the completions
-    (`close_busy_progress`).
+    (`close_busy_progress` for one occupied slot, `close_two_slot_progress` for both).
 
   NOT covered: AppKit scheduling, GPU pixels, strip_controller layout (proved and model-checked
   in odin/strip_controller), Odin memory safety, and the correspondence between this relation
@@ -370,5 +370,21 @@ theorem close_busy_progress {s : S} (hp : s.phase = 2) (h0 : 2 ≤ s.s0.st) (h1 
   refine ⟨a, { a with phase := 3 }, { a with phase := 0 }, ha, ?_, ?_, rfl⟩
   · exact Step.drain a (by rw [hap]; exact hp) ha0 hs1 (by rw [hapin]; exact hz)
   · exact Step.teardown { a with phase := 3 } rfl (by rw [hapin]; exact hz) ha0 hs1
+
+/-- Close while busy with both slots occupied (the reentrant-close and early-completion
+    scenarios of the host): complete slot 0, complete slot 1, drain and destroy. Matches the
+    host's `host_destroy`, which refuses until `lc_drain` and `lc_teardown` both succeed. -/
+theorem close_two_slot_progress {s : S} (hp : s.phase = 2) (h0 : 2 ≤ s.s0.st) (h1 : 2 ≤ s.s1.st)
+    (hz : s.pinned = 0) :
+    ∃ s1 s2 s3 s4, Step s s1 ∧ Step s1 s2 ∧ Step s2 s3 ∧ Step s3 s4 ∧ s4.phase = 0 := by
+  obtain ⟨a, ha, ha0, ha1, hap, hapin⟩ := complete_slot0 h0
+  have h1a : 2 ≤ a.s1.st := by rw [ha1]; exact h1
+  obtain ⟨b, hb, hb1, hb0, hbp, hbpin⟩ := complete_slot1 h1a
+  have hb0z : b.s0.st = 0 := by rw [hb0]; exact ha0
+  have hbphase : b.phase = 2 := by rw [hbp, hap]; exact hp
+  have hbz : b.pinned = 0 := by rw [hbpin, hapin]; exact hz
+  refine ⟨a, b, { b with phase := 3 }, { b with phase := 0 }, ha, hb, ?_, ?_, rfl⟩
+  · exact Step.drain b hbphase hb0z hb1 hbz
+  · exact Step.teardown { b with phase := 3 } rfl hbz hb0z hb1
 
 end Emaki.StripWindow

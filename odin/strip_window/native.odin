@@ -421,7 +421,10 @@ native_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, rend
 		app_fail(app, "the view refused first responder status")
 		return false
 	}
-	register_extra_input(app)
+	if !register_extra_input(app) {
+		app_fail(app, "cannot register the window for right/other button and magnify input")
+		return false
+	}
 	if app.cfg.setup != nil && !app.cfg.setup(app, app.cfg.user) {
 		app_fail(app, "pane setup failed")
 		return false
@@ -470,6 +473,9 @@ native_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	timer_ensure(app)
 }
 
+// Real focus handling in every mode, smoke included: a genuine blur is delivered to the
+// host (deactivate, cancel, child blur). The smoke driver re-asserts focus through the same
+// host_focus when it finds the window inactive; it never hides a native blur.
 native_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	app := (^App)(user)
 	host_focus(&app.host, active, now_ms(app))
@@ -635,41 +641,45 @@ native_release_abandoned :: proc(app: ^App) {
 
 // ---- extra input: right and other buttons, magnification ----------------------------------------------
 //
-// Gekko's view class has no right/other mouse or magnify methods and the Foundation block
-// helper cannot return the event a local monitor must return, so the methods are added to
-// the (already registered, shared) view class at runtime. Each implementation resolves the
-// receiving view to its own App through a registry, so other windows are left alone and a
-// closed window's view resolves to nothing.
+// Gekko's view class has no right/other mouse or magnify methods, so this package supplies
+// them through `window.Config.installer`: Gekko builds a dedicated, cached subclass keyed by
+// that installer's identity, runs the installer on it before registration (a refused method
+// rejects the whole class) and no other Gekko window sees these methods. Each implementation
+// resolves the receiving view to its own App through a registry, so a closed window's view
+// resolves to nothing.
 
 @(private = "file")
 g_apps: [8]^App
 
-register_extra_input :: proc(app: ^App) {
-	slot := -1
+// Class_Installer: adds every extra-input method to the fresh subclass. False rejects it.
+install_extra_input :: proc(cls: NS.Class) -> bool {
+	add :: proc(target: NS.Class, sel: cstring, imp: rawptr) -> bool {
+		return bool(ObjC.class_addMethod(target, ObjC.sel_registerName(sel), auto_cast imp, "v@:@"))
+	}
+	ok := true
+	ok = add(cls, "rightMouseDown:", auto_cast imp_right_down) && ok
+	ok = add(cls, "rightMouseDragged:", auto_cast imp_right_dragged) && ok
+	ok = add(cls, "rightMouseUp:", auto_cast imp_right_up) && ok
+	ok = add(cls, "otherMouseDown:", auto_cast imp_other_down) && ok
+	ok = add(cls, "otherMouseDragged:", auto_cast imp_other_dragged) && ok
+	ok = add(cls, "otherMouseUp:", auto_cast imp_other_up) && ok
+	ok = add(cls, "magnifyWithEvent:", auto_cast imp_magnify) && ok
+	return ok
+}
+
+// Records the window's view so the installed methods can find their App. False when the
+// registry is full or the view is missing: the window must not run without its input.
+register_extra_input :: proc(app: ^App) -> bool {
+	if app.native.view == nil {
+		return false
+	}
 	for i in 0 ..< len(g_apps) {
 		if g_apps[i] == nil {
-			slot = i
-			break
+			g_apps[i] = app
+			return true
 		}
 	}
-	if slot < 0 || app.native.view == nil {
-		return
-	}
-	g_apps[slot] = app
-	cls := intrinsics.objc_send(NS.Class, (^NS.Object)(app.native.view), "class")
-	if cls == nil {
-		return
-	}
-	add :: proc(target: NS.Class, sel: cstring, imp: rawptr) {
-		_ = ObjC.class_addMethod(target, ObjC.sel_registerName(sel), auto_cast imp, "v@:@")
-	}
-	add(cls, "rightMouseDown:", auto_cast imp_right_down)
-	add(cls, "rightMouseDragged:", auto_cast imp_right_dragged)
-	add(cls, "rightMouseUp:", auto_cast imp_right_up)
-	add(cls, "otherMouseDown:", auto_cast imp_other_down)
-	add(cls, "otherMouseDragged:", auto_cast imp_other_dragged)
-	add(cls, "otherMouseUp:", auto_cast imp_other_up)
-	add(cls, "magnifyWithEvent:", auto_cast imp_magnify)
+	return false
 }
 
 unregister_extra_input :: proc(app: ^App) {
@@ -795,6 +805,7 @@ run :: proc(cfg: Run_Config) -> int {
 		height   = cfg.height,
 		activate = !cfg.smoke,
 		key_mode = .Normal,
+		installer = install_extra_input,
 	}
 	hooks := window.Hooks {
 		init    = native_init,

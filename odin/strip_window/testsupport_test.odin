@@ -10,6 +10,27 @@ import "core:testing"
 import strip "../strip"
 import ctl "../strip_controller"
 import gtext "../../vendor/gekko/text"
+import paths "../../vendor/gekko/paths"
+import MTL "vendor:darwin/Metal"
+
+// A custom draw operation that only counts its retirement (no GPU work).
+Custom_Probe :: struct {
+	prepared: int,
+	retired:  int,
+}
+
+custom_prepare :: proc(user: rawptr, viewport, clip: Rect, target: paths.Target) -> bool {
+	(^Custom_Probe)(user).prepared += 1
+	return true
+}
+
+custom_encode :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> bool {
+	return true
+}
+
+custom_retire :: proc(user: rawptr) {
+	(^Custom_Probe)(user).retired += 1
+}
 
 Fake :: struct {
 	displays:  int,
@@ -110,6 +131,12 @@ Probe :: struct {
 	label:      string, // drawn through the text cache when nonempty
 	on_event:   proc(p: ^Probe, e: Event),
 	host:       ^Host,
+	// Results observed from inside a callback, asserted by the test body (a callback has no
+	// test handle).
+	seen_status:  Host_Status,
+	seen_destroy: bool, // what a reentrant host_destroy returned
+	seen_ran:     bool,
+	custom:       ^Custom_Probe, // when set, draw also records a custom operation
 }
 
 probe_ops :: proc() -> Pane_Ops {
@@ -143,6 +170,9 @@ probe_draw :: proc(id: Pane_Id, user: rawptr, pl: Placement, c: ^Canvas) -> Draw
 		return .Failed
 	}
 	_ = canvas_fill(c, pl.bounds, [4]f32{0.5, 0.2, 0.2, 1})
+	if p.custom != nil {
+		_ = canvas_custom(c, Custom_Op{user = p.custom, prepare = custom_prepare, encode = custom_encode, retire = custom_retire})
+	}
 	if len(p.label) > 0 {
 		_, _ = canvas_text(c, p.label, pl.bounds.x + 4, pl.bounds.y, 20, 13, [4]f32{1, 1, 1, 1})
 	}

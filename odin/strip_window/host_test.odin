@@ -477,8 +477,10 @@ nested_probe :: proc(p: ^Probe, e: Event) {
 	// Every ordinary operation issued from inside a callback is rejected.
 	_ = host_key(h, Key_In{code = 37, mods = {.Command}}, 100)
 	_, st := host_add_pane(h, Registration{kind = .Custom, title = "n", width = strip.proportion(1, 3), user = p, ops = probe_ops()}, 100)
-	testing.expect_value(nil, st, Host_Status.Busy) // nil T: asserted by the caller through counters
+	p.seen_status = st // asserted by the test body, which owns the testing handle
+	p.seen_ran = true
 	_ = host_close_pane(h, 0, 100)
+	p.seen_destroy = host_destroy(h) // reentrant teardown is refused and latches the close
 	host_close(h) // latched, applied after the unwind
 }
 
@@ -493,6 +495,10 @@ nested_dispatch_is_rejected_and_close_is_latched :: proc(t: ^testing.T) {
 	r.probes[0].reply = Reply{handled = true}
 	panes := host_live_count(&r.host)
 	_ = host_key(&r.host, Key_In{code = 0, text = "a"}, 5)
+	testing.expect(t, r.probes[0].seen_ran)
+	testing.expect_value(t, r.probes[0].seen_status, Host_Status.Busy)
+	testing.expect(t, !r.probes[0].seen_destroy) // reentrant destroy is refused
+	testing.expect_value(t, r.probes[0].destroyed, 0) // nothing was destroyed inside the callback
 	testing.expect(t, r.host.cnt.nested_dropped >= 3)
 	testing.expect_value(t, host_live_count(&r.host), panes) // nothing was added or removed
 	testing.expect_value(t, focus_column(r), u64(0)) // the nested Cmd-L changed nothing

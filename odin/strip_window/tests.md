@@ -81,3 +81,65 @@ mise exec -- odin test odin/strip_window -vet -vet-packages:emaki_strip_window \
 
 The full handoff block, with the run-name correction from `implementation.md`, is in
 `design.md` under "Coordinator verification handoff".
+
+## Round 2: `round2_test.odin` (not yet compiled or run)
+
+The round 2 sandbox refused every shell command, so these tests were written but never built.
+Expected values are literals.
+
+| Test | Covers |
+| --- | --- |
+| `latched_close_discards_retained_work_before_it_is_delivered` | finding 1: a close latched with a retained up and an action discards both; the child sees nothing |
+| `blur_and_resize_invalidate_a_queued_replay_before_it_runs`, `latched_resize_invalidates_hits_before_a_replay` | finding 1: blur and resize run before the retained up, so no stale click reaches the child |
+| `replay_up_carries_its_own_modifiers` | finding 6 |
+| `other_button_down_does_not_cancel_or_retarget_a_held_child_sequence`, `stale_geometry_reaches_the_controller_as_an_in_strip_press` | finding 6 |
+| `destroy_blurs_the_focused_child_before_releasing_it`, `destroy_refuses_while_busy_and_with_an_unfinished_slot`; `nested_dispatch_is_rejected_and_close_is_latched` (extended) | finding 2: reentrant close and destroy |
+| `early_completion_before_reconcile_charges_once_and_late_reconcile_is_inert`, `gpu_error_completion_retires_and_fails_the_host` | early completion and GPU error |
+| `closing_a_pane_with_an_inflight_custom_op_defers_its_destroy`, `custom_op_is_retired_on_compose_failure_and_on_abandoned_encode`, `custom_op_is_retired_when_gekko_never_commits_the_attempt` | finding 9: slot ownership of pane state and custom operations |
+| `frame_events_request_no_damage_and_failed_attempts_request_no_animation`, `animation_requests_the_next_frame_only_after_encode`, `permanent_compose_failure_cancels_the_wheel_wake` | finding 3: glide and animation pacing, wake cancellation |
+| `focus_changes_repaint_and_blur_is_delivered_once`, `blur_drops_and_counts_a_pending_replay`, `nested_blur_then_gain_is_not_lost`, `unmounted_focus_is_retained_but_suppressed_and_restored` | finding 4 |
+| `exhausted_counters_fail_atomically_and_never_wrap` | finding 7: overflow of gen, dsc, demand, created and wakes |
+| `blur_during_pending_wheel_cancels_the_wake_and_keeps_one_settlement` | wheel ownership across blur |
+
+`replay/replay_test.odin` adds literal scenario tests (`test_wheel_deadlines_literal`,
+`test_release_variants_decide_replay_delivery`, `test_scenario_inputs_are_validated`) and ITF-level
+mutation checks: `test_good_hand_derived_trace_replays_without_leaks`,
+`test_mutated_rows_fail_at_the_intended_row_and_field` (21 single-field mutations of the init row and
+later rows, each required to fail with `State_Mismatch` at that row and field with the expected and
+actual text) and `test_malformed_rows_are_rejected_with_the_right_kind` (missing, extra and
+mistyped fields, unknown tag, repeated init, out-of-range slot).
+
+## Round 2 test-step status
+
+Nothing was compiled or run in this step either. The sandbox required approval for every shell command
+(`mise exec`, `odin check` and a direct `odin` call all stopped at the approval prompt), so the
+verdict is **unverified**, not passing.
+
+What was done instead is a static check of `round2_test.odin`. Every production and test-support symbol
+it uses was found with the expected name: `host_dying_count`, `find_rec_any`, `host_reconcile_focus`,
+`host_leave`, `host_close_pane`, the `Counters` fields `replays_dropped`, `timer_services`,
+`focus_calls` and `stale`, `Host.pend_gain`, `win_capture`, `child_cap`, `Custom_Probe.retired`,
+`Probe.fail_draw`, `rig_draw`, `rig_finish`, `rig_ready`, `pointer_events` and `tc_pin_count`. This is a name
+check only. It does not show the code compiles under `-vet` or that the tests pass.
+
+Assumptions most likely to fail on the first run (treat a failure here as a wrong assumption first):
+* `host_focus(h, false, …)` bumps `lc.demand` and requests exactly one display.
+* A right-click press and release yields exactly two child pointer events with the stated modifiers.
+* `host_close_pane` with an in-flight custom op leaves `find_rec_any >= 0` until `host_complete`.
+* `lc_tick` with `wakes == max(u64)` and `deferred` fails the lifecycle without a wake.
+* The 150 ms wheel settlement delay in `blur_during_pending_wheel_cancels_the_wake_and_keeps_one_settlement`.
+
+Commands for the coordinator (repository root, `MISE_JOBS=2`):
+
+```sh
+mkdir -p .raven/strip-window-tests
+MISE_JOBS=2 mise exec -- odin check odin/strip_window -vet -strict-style -no-entry-point
+MISE_JOBS=2 mise exec -- odin test odin/strip_window -vet -vet-packages:emaki_strip_window \
+  -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true \
+  -out:.raven/strip-window-tests/none 2>&1 | tee .raven/strip-window-tests/none.log
+MISE_JOBS=2 mise exec -- odin test odin/strip_window/replay -vet \
+  -out:.raven/strip-window-tests/replay 2>&1 | tee .raven/strip-window-tests/replay.log
+```
+
+Record the exit status and log path of each. Fix compile errors in `round2_test.odin` and
+`replay/replay_test.odin` first, since neither has ever been built.

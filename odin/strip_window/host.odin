@@ -192,6 +192,7 @@ Host :: struct {
 	pend_resize:   Maybe(Metrics_In),
 	pend_up:       Maybe(Pointer_In),
 	pend_blur:     bool,
+	pend_gain:     bool, // a focus gain arrived while busy (applied after any latched blur)
 	pend_close:    bool,
 	pend_actions:  [PENDING_ACTIONS]carousel.Command_Action,
 	npend_actions: int,
@@ -265,8 +266,8 @@ host_init :: proc(h: ^Host, env: Env, cfg: Host_Config, allocator := context.all
 	}
 	h.up += {.Cache}
 	ccfg := cfg.controller
-	if carousel.init(&h.ctl, lim, ccfg, allocator) != .Ok {
-		return host_init_fail(h, .Invalid)
+	if cst := carousel.init(&h.ctl, lim, ccfg, allocator); cst != .Ok {
+		return host_init_fail(h, ctl_status(cst))
 	}
 	h.up += {.Controller}
 	if !lc_open(&h.lc, epoch) {
@@ -390,32 +391,44 @@ host_enter :: proc(h: ^Host) -> bool {
 }
 
 // Leaves the section and applies what arrived while it was held, each item cleared before
-// it is applied so the unwind cannot recurse into itself: the retained terminal pointer up,
-// the newest resize, a blur, queued actions, then close.
+// it is applied so the unwind cannot recurse into itself. Order is fixed: pending teardown
+// first (a latched close discards every other retained item; nothing fresh is admitted),
+// then the items that invalidate hits and replays (blur and a gain that followed it, the
+// newest resize), then the retained terminal pointer up, the queued synthetic click and
+// the queued actions.
 host_leave :: proc(h: ^Host, now: u64) {
 	h.busy = false
-	host_replay_run(h, now)
-	if up, has := h.pend_up.?; has {
-		h.pend_up = nil
-		_ = host_pointer(h, up, now)
+	if h.pend_close {
+		h.pend_close = false
+		host_close(h) // clears the retained up, resize, blur, gain, replay and actions
+		return
+	}
+	if h.pend_blur {
+		gain := h.pend_gain
+		h.pend_blur = false
+		h.pend_gain = false
+		host_focus(h, false, now)
+		if gain {
+			host_focus(h, true, now)
+		}
+	} else if h.pend_gain {
+		h.pend_gain = false
+		host_focus(h, true, now)
 	}
 	if m, has := h.pend_resize.?; has {
 		h.pend_resize = nil
 		host_resize(h, m, now)
 	}
-	if h.pend_blur {
-		h.pend_blur = false
-		host_focus(h, false, now)
+	if up, has := h.pend_up.?; has {
+		h.pend_up = nil
+		_ = host_pointer(h, up, now)
 	}
+	host_replay_run(h, now)
 	for h.npend_actions > 0 && !h.busy && host_accepting(h) {
 		a := h.pend_actions[0]
 		copy(h.pend_actions[:h.npend_actions - 1], h.pend_actions[1:h.npend_actions])
 		h.npend_actions -= 1
 		_ = host_action(h, a, now)
-	}
-	if h.pend_close {
-		h.pend_close = false
-		host_close(h)
 	}
 }
 
@@ -483,7 +496,12 @@ host_cancel_wake :: proc(h: ^Host) {
 // Consumes one controller result in the required order: events, capture, replay request,
 // scheduling and damage. Called exactly once per controller call, before the next mutation.
 // Committed prefix effects are consumed even when status reports a later failure.
-host_apply :: proc(h: ^Host, res: ^carousel.Result) {
+//
+// `damage` is false for the frame result of the draw attempt that is composing the very
+// state those events describe: the image being drawn already shows them, so they must not
+// bump the revision or request another display. Continued animation is requested only after
+// that attempt encodes (host_end_attempt).
+host_apply :: proc(h: ^Host, res: ^carousel.Result, damage := true) {
 	evs := carousel.result_events(res)
 	for e in evs {
 		switch e.kind {
@@ -517,7 +535,7 @@ host_apply :: proc(h: ^Host, res: ^carousel.Result) {
 		host_schedule(h, res)
 	}
 	h.anim = res.redraw_next_frame
-	if len(evs) > 0 || res.redraw_now || res.redraw_next_frame {
+	if damage && (len(evs) > 0 || res.redraw_now || res.redraw_next_frame) {
 		host_damage(h)
 	}
 	host_reconcile_focus(h)
@@ -590,15 +608,20 @@ child_focus :: proc(h: ^Host, rec: ^Pane_Rec, active: bool) {
 	}
 }
 
-// Effective focus is the controller's focused pane in an active window. Blur the old child
-// before focusing the next; reconcile after every result.
+// Effective focus is the controller's focused pane in an active window while that pane is
+// mounted (its delivered tier is not Offscreen). Logical focus stays with the controller
+// while a child is unmounted: the child is blurred and receives no input, and focus returns
+// when it is mounted again (host_compose reconciles after delivering tiers). Blur the old
+// child before focusing the next; reconcile after every result.
 host_reconcile_focus :: proc(h: ^Host) {
 	want_has := false
 	want: Pane_Id
 	if h.active {
-		if snap, ok := carousel.snapshot(&h.ctl); ok && snap.has_focus_pane && find_rec(h, snap.focus_pane) >= 0 {
-			want_has = true
-			want = snap.focus_pane
+		if snap, ok := carousel.snapshot(&h.ctl); ok && snap.has_focus_pane {
+			if i := find_rec(h, snap.focus_pane); i >= 0 && h.recs[i].has_tier && h.recs[i].tier != .Offscreen {
+				want_has = true
+				want = snap.focus_pane
+			}
 		}
 	}
 	if want_has == h.fchild_has && (!want_has || want == h.fchild) {
@@ -638,9 +661,9 @@ host_cancel_child :: proc(h: ^Host) {
 	if !h.child_cap.active {
 		return
 	}
-	cap := h.child_cap
+	saved := h.child_cap
 	h.child_cap = {}
-	if i := find_rec(h, cap.id); i >= 0 {
+	if i := find_rec(h, saved.id); i >= 0 {
 		h.cnt.child_cancels += 1
 		_ = child_event(h, &h.recs[i], Cancel_Event{})
 	}
@@ -794,18 +817,26 @@ host_effective_clip :: proc(h: ^Host) -> Rect {
 
 // ---- activity, wake, tick ---------------------------------------------------------------------------
 
-// Window effective focus changes. Loss deactivates the controller once, consumes its
-// settlement and release effects, invalidates a deferred replay, cancels child capture and
-// blurs the focused child. Gain restores effective child focus.
+// Window effective focus changes. Loss deactivates the controller once (a repeated loss is a
+// no-op), consumes its settlement and release effects, invalidates a deferred replay
+// (counted), cancels child capture and blurs the focused child. Gain restores effective
+// child focus. Every real change repaints: the focused border and the caret depend on it.
 host_focus :: proc(h: ^Host, active: bool, now: u64) {
 	if !host_accepting(h) {
 		return
 	}
 	if h.busy {
+		// A blur is never dropped: it is latched, and a gain that follows it is replayed
+		// after it so the final state is the last one requested.
 		if !active {
 			h.pend_blur = true
+		} else if h.pend_blur || !h.active {
+			h.pend_gain = true
 		}
 		h.cnt.nested_dropped += 1
+		return
+	}
+	if active == h.active {
 		return
 	}
 	h.busy = true
@@ -813,14 +844,19 @@ host_focus :: proc(h: ^Host, active: bool, now: u64) {
 	if active {
 		h.active = true
 		host_reconcile_focus(h)
+		host_damage(h)
 		return
 	}
 	h.active = false
-	h.replay_has = false
+	if h.replay_has {
+		h.replay_has = false
+		h.cnt.replays_dropped += 1
+	}
 	host_cancel_child(h)
 	res := carousel.deactivate(&h.ctl, now)
-	host_apply(h, &res)
+	host_apply(h, &res, false)
 	host_reconcile_focus(h)
+	host_damage(h)
 }
 
 // A scheduled wheel wake fired. Early wakes keep the deadline and re-arm; a stale token has
@@ -868,7 +904,8 @@ host_needs_service :: proc(h: ^Host) -> bool {
 // ---- close -----------------------------------------------------------------------------------------
 
 // Requested or native close, or failure. Stops admission, invalidates timers and cancels
-// outstanding input work without forcing a wheel commit. Repeated calls are harmless.
+// outstanding input work without forcing a wheel commit. Repeated calls are harmless. A close
+// that arrives while a dispatch runs is latched and applied first on its unwind.
 host_close :: proc(h: ^Host) {
 	if h == nil || h.owner != h {
 		return
@@ -878,9 +915,14 @@ host_close :: proc(h: ^Host) {
 		return
 	}
 	lc_close(&h.lc)
-	h.replay_has = false
+	if h.replay_has {
+		h.replay_has = false
+		h.cnt.replays_dropped += 1
+	}
 	h.pend_up = nil
 	h.pend_resize = nil
+	h.pend_blur = false
+	h.pend_gain = false
 	h.npend_actions = 0
 	if h.child_cap.active {
 		h.busy = true
@@ -890,33 +932,47 @@ host_close :: proc(h: ^Host) {
 	host_cancel_wake(h)
 }
 
-// Destroys children, cache, slots and controller once every slot is free. Returns false and
-// changes nothing while a slot is occupied or storage is pinned.
+// Destroys children, cache, slots and controller once every slot is free. Returns false
+// while a dispatch is running (a reentrant call from a callback; the close it requested is
+// latched), while a slot is occupied or while storage is pinned. The focused child is
+// blurred before any child state is released.
 host_destroy :: proc(h: ^Host) -> bool {
 	if h == nil || h.owner != h {
 		return true
+	}
+	if h.busy {
+		host_close(h) // latches the close; teardown happens on a later top-level call
+		return false
 	}
 	if h.leaked || h.lc.pinned {
 		return false
 	}
 	host_close(h)
-	_ = lc_drain(&h.lc)
-	if lc_occupied(&h.lc) != 0 {
-		return false
+	if h.lc.phase != .Destroyed { // already torn down by an earlier lc_teardown: nothing to wait for
+		if !lc_drain(&h.lc) || !lc_teardown(&h.lc) {
+			return false
+		}
 	}
-	_ = lc_teardown(&h.lc)
-	// Retire anything a slot still lists (abandoned frames), then every pane.
+	h.busy = true // callbacks issued during teardown are rejected as nested
+	// Retire anything a slot still lists (abandoned frames), then blur and destroy panes.
 	for i in 0 ..< SLOT_COUNT {
 		slot_retire(h, i)
 	}
+	for i in 0 ..< h.nrecs {
+		if h.recs[i].focused {
+			h.recs[i].focused = false
+			child_focus(h, &h.recs[i], false)
+		}
+	}
+	h.fchild_has = false
 	for h.nrecs > 0 {
 		i := h.nrecs - 1
 		h.recs[i].dying = true
 		h.recs[i].refs = 0
 		rec_destroy_at(h, i)
 	}
-	h.fchild_has = false
 	host_unwind(h)
+	h.busy = false
 	h.owner = nil
 	return true
 }

@@ -117,8 +117,7 @@ host_begin_attempt :: proc(h: ^Host, now: u64, seq: u32, m: Metrics_In) -> (a: A
 			// Nothing in flight can free budget: the limit is permanent for this frame.
 			lc_cancel_draw(&h.lc, i, false)
 			slot_retire(h, i)
-			h.failed = true
-			host_request_close(h)
+			host_fail(h) // latches failure, cancels the wheel wake, requests close
 			host_leave(h, now)
 			return .Failed, -1
 		}
@@ -129,15 +128,22 @@ host_begin_attempt :: proc(h: ^Host, now: u64, seq: u32, m: Metrics_In) -> (a: A
 	case .Frame, .Child, .Metrics:
 		lc_cancel_draw(&h.lc, i, false)
 		slot_retire(h, i)
-		h.failed = true
-		host_request_close(h)
+		host_fail(h)
 		host_leave(h, now)
 		return .Failed, -1
 	}
 	return .Failed, -1
 }
 
+// Ends a successful attempt after its list was encoded. Only now, with the frame safely in
+// the slot, does a controller that asked for the next animation frame get one: the demand
+// is bumped and a display is requested (Gekko defers it until this draw hook returns, so the
+// next frame is paced by the display cycle). A failed or abandoned attempt never reaches
+// here with a live host, and an animation that settled in this very frame asks for nothing.
 host_end_attempt :: proc(h: ^Host, now: u64) {
+	if h.anim && host_live(h) && !h.failed {
+		host_damage(h)
+	}
 	host_leave(h, now)
 }
 
@@ -161,8 +167,7 @@ host_encoded :: proc(h: ^Host, idx: int) -> bool {
 host_encode_failed :: proc(h: ^Host, idx: int) {
 	lc_cancel_draw(&h.lc, idx, false)
 	slot_retire(h, idx)
-	h.failed = true
-	host_request_close(h)
+	host_fail(h)
 }
 
 // Retires everything a slot's list retains: custom operations (retire exactly once), cache
@@ -250,7 +255,9 @@ host_compose :: proc(h: ^Host, i: int, now: u64) -> Compose_Error {
 	}
 	target := target_of(m)
 	frame, res := ctl.frame(&h.ctl, now)
-	host_apply(h, &res) // consume its events before using the sample
+	// Consume its events before using the sample. They describe the state this very attempt
+	// draws, so they request no damage of their own (see host_apply).
+	host_apply(h, &res, false)
 	if frame.status != .Ok {
 		h.hits_ok = false
 		return .Frame
@@ -277,6 +284,10 @@ host_compose :: proc(h: ^Host, i: int, now: u64) -> Compose_Error {
 			rec.ops.visibility(rec.id, rec.user, ch.tier)
 		}
 	}
+
+	// Remounted children regain effective focus and unmounted ones lose it before any layout
+	// or draw callback runs.
+	host_reconcile_focus(h)
 
 	origin := Rect{f64(fr.origin.x), f64(fr.origin.y), 0, 0}
 	eff := host_effective_clip(h)
@@ -325,6 +336,9 @@ host_compose :: proc(h: ^Host, i: int, now: u64) -> Compose_Error {
 	// 4. Paint: background, contents and borders, then dividers and headers above.
 	bg := chrome_canvas(h, i, eff, target)
 	_ = canvas_fill(&bg, eff, BG_COLOR)
+	if bg.failed {
+		return .Child
+	}
 	for row in fr.layout.panes {
 		if row.tier == .Offscreen {
 			continue
@@ -360,6 +374,9 @@ host_compose :: proc(h: ^Host, i: int, now: u64) -> Compose_Error {
 			return .Busy if cv.text_status == .Busy else .Child
 		}
 		compose_border(&cv, bounds, row.focused, h.active, fr.mode.kind == .Overview)
+		if cv.failed {
+			return .Child
+		}
 	}
 	for dv in fr.layout.dividers {
 		r := Rect{origin.x + dv.rect.x, origin.y + dv.rect.y, dv.rect.w, dv.rect.h}

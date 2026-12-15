@@ -52,43 +52,90 @@ documents, once per call.
 
 ## Deviations from design.md
 
-1. **Extra mouse input via `class_addMethod`.** The design called for an AppKit local event
-   monitor. The Foundation block helper in `core:sys/darwin/Foundation` returns `void`, but a
-   monitor must return the event, so right/other mouse buttons and magnify are added to the
-   (shared) Gekko view class at runtime, with a per-view `App` registry so other windows and
-   closed views resolve to nothing. Verify against Gekko at first native run.
+1. **Extra mouse input via Gekko's class installer.** The design called for an AppKit local
+   event monitor. The Foundation block helper in `core:sys/darwin/Foundation` returns `void`,
+   but a monitor must return the event, so right/other mouse buttons and magnify are supplied
+   by `install_extra_input`, passed as `window.Config.installer`. Gekko builds a dedicated
+   cached subclass keyed by that installer, runs it before registration and rejects the class
+   if any `class_addMethod` fails, so no other Gekko window is affected. A per-view `App`
+   registry maps the receiving view to its window; a full registry fails `native_init`.
 2. **No Cmd-H menu interception.** `Cmd-H` reaches the strip only when AppKit delivers it to
    the view; the system "Hide" menu item may take it first. Not worked around.
-3. **Smoke ignores native blur.** `native_focus(false)` is ignored when `--smoke` is set, so an
-   unscripted deactivation cannot change a self-driving run. The smoke exercises deactivation
-   through its own scripted step instead.
-4. **Model scope.** `window.qnt` and `proofs/Window.lean` cover the *lifecycle* only (slots,
-   obligations, demand/ack, deferral, suspension, close/drain/teardown). The design's
-   additional named runs `wheelDeadline` and `replayInvalidation`, and model fields for
-   deadline, capture and delivered replay, are **not** modeled: those behaviors belong to
-   `odin/strip_controller` (own proofs/model) and are covered here only by the host tests in
-   `host_test.odin` (`wheel_deadlines_on_the_fake_clock`, `pan_trigger_replays_one_exact_synthetic_click`,
-   `lost_buttons_resize_and_removal_cancel_the_child`). Do not run those two names in the
-   coordinator loop; they do not exist.
-5. **Quint run names.** The model defines `busyWakeTest`, `staleCompletionTest`, `earlyCompletionTest`,
-   `abandonTest`, `closePendingTest`, `closeAfterEncodeTest`, `closeTimeoutTest`, `reopenTest`,
-   `suspendResumeTest`, `busyDrawWakeTest`, `completionErrorTest` (all match `Test$`). The
-   replay does not normalize controller tokens or mutate individual ITF fields beyond
-   `replay/replay_test.odin`'s corrupted-expectation and corrupted-implementation checks.
+3. **Native focus is real, smoke included.** `native_focus` always forwards to `host_focus`; a
+   genuine blur during `--smoke` deactivates the controller, cancels capture and blurs the
+   child like any other. The smoke driver re-asserts focus through the same `host_focus` (and
+   counts it in `Smoke.refocuses`) when it finds the window inactive. Only unscripted native
+   pointer, scroll, key and magnify input is ignored in smoke (`native_unscripted`).
+4. **Model scope.** `window.qnt` has two parts. The lifecycle part (slots, obligations,
+   demand/ack, deferral, suspension, close/drain/teardown) replays on the lifecycle host.
+   The controller-facing part (`wheel`, `timer`, `stale`, `rdown`, `rup`, `sdraw`; fields `dl`,
+   `arms`, `cancels`, `svc`, `cap`, `rep`, `rdrop`, `sl`, `act`, `tm`) replays on a **second,
+   seeded production host** (four panes, one committed frame, active), so the lifecycle fields
+   never have to predict controller damage. Named runs `wheelDeadlineTest`,
+   `replayInvalidationTest`, `replayPanTest` and `replayCloseTest` are `Test$` runs and are
+   not part of the random `step` relation (the random `safe` run is lifecycle only). The
+   model's clock is a ghost `tm` the replay echoes from its own inputs.
+5. **Quint run names.** `busyWake`, `staleCompletion`, `earlyCompletion`, `abandon`,
+   `closePending`, `closeAfterEncode`, `closeTimeout`, `reopen`, `suspendResume`,
+   `busyDrawWake`, `completionError`, plus `wheelDeadline`, `replayInvalidation`,
+   `replayPan`, `replayClose`. Controller tokens are not normalized: a superseded token is
+   the one the replay itself captured from the host before a wheel update replaced it.
 6. The lifecycle's `prepare` and `encode` steps are replayed through the lifecycle procedures
    directly (no Metal in a headless host); `change`, `resize`, `busy`, `close` and `fail`
-   go through the real host procedures.
+   go through the real host procedures. The scenario host's ops go entirely through
+   `host_wheel`, `host_timer`, `host_pointer`, `host_focus`, `host_resize`, `host_close` and
+   the begin/encode/end/reconcile/complete draw sequence.
+7. **Animation pacing.** Frame results are consumed with `damage = false` while composing, and
+   the next animation frame is requested in `host_end_attempt` only after a successful encode
+   (`display` is deferred by Gekko until the draw hook returns, so frames follow the display
+   cycle rather than looping inside the hook). Abandoned, failed and deferred attempts request
+   nothing.
+
+## Round 2: resolution of the nine findings (review.md round 1)
+
+| # | Finding | Resolution | Where |
+| --- | --- | --- | --- |
+| 1 | `host_leave` ran replay and queued work before teardown and invalidation | Unwind order is now: latched close (discards every retained item, returns), blur then a gain that followed it, newest resize, retained terminal up, queued synthetic click, queued actions. A blur or resize therefore invalidates a replay before it runs. | `host.odin` `host_leave`, tests `latched_close_discards_*`, `blur_and_resize_invalidate_*`, `latched_resize_invalidates_hits_*` |
+| 2 | `host_destroy` ignored `busy`, ignored refusals, never blurred | Refuses while busy (latching the close), while pinned or leaked, and unless `lc_drain` and `lc_teardown` succeed (an already `Destroyed` lifecycle counts as torn down). Teardown holds `busy`, retires slots, blurs focused children, then destroys each pane once. | `host.odin` `host_destroy`, tests `destroy_blurs_*`, `destroy_refuses_while_busy_*`, nested close test |
+| 3 | Compose damage, failure handling and wake cancellation | Frame events no longer request damage mid-attempt; animation continues only from `host_end_attempt` after a successful encode. Background and border failures are checked. Every permanent failure goes through `host_fail`, which cancels the wake. | `compose.odin`, `host.odin` `host_apply(damage)`, tests `frame_events_request_no_damage_*`, `animation_requests_the_next_frame_only_after_encode`, `permanent_compose_failure_cancels_the_wheel_wake` |
+| 4 | Focus and blur repaint, dedupe, mounted gating, smoke blur | Real focus changes call `host_damage`; a repeated loss is a no-op; a dropped replay is counted; effective child focus needs a mounted tier and is reconciled after tiers are delivered in compose; a nested blur (and a gain after it) is latched. `native_focus` is unchanged and real in smoke (see deviation 3). | `host.odin`, `compose.odin`, `example/smoke.odin`, tests `focus_changes_repaint_*`, `blur_drops_and_counts_*`, `nested_blur_then_gain_*`, `unmounted_focus_*` |
+| 5 | Shared Gekko view class mutated | `install_extra_input` is passed as `Config.installer`; failures reject the class; registry exhaustion fails `native_init`. | `native.odin` |
+| 6 | Pointer routing and replay parity | The replayed up uses the up's modifiers. `over_strip` no longer depends on host hit freshness, so the controller reports `.Stale`; child dispatch still needs a fresh hit. A different button never cancels or retargets a held child sequence; a strip capture acquired by the down cancels it. | `routing.odin`, tests `replay_up_carries_its_own_modifiers`, `other_button_down_*`, `stale_geometry_*` |
+| 7 | Non-atomic counter overflow | `lc_changed`, `lc_resize`, `lc_encoded` and `lc_tick` validate every bound before moving any counter. | `lifecycle.odin`, test `exhausted_counters_fail_atomically_and_never_wrap` |
+| 8 | Model, replay and proof gaps | Added the missing runs and model fields (deviation 4), ITF-level mutation tests (row and field exact, init and later rows, slot identity, `hasPrep`, counters, scenario fields, malformed rows), and `close_two_slot_progress`. | `window.qnt`, `replay/`, `proofs/Window.lean` |
+| 9 | Test bugs and gaps | The nil `^testing.T` is gone (results recorded on the probe and asserted in the body); `cap` locals renamed; added in-flight custom op close, compose-failure and abandoned-encode retirement, early completion, GPU error, reentrant close and destroy, replay invalidation, overflow, wheel blur. Smoke uses a negative horizontal wheel. | `round2_test.odin`, `testsupport_test.odin`, `example/smoke.odin` |
+
+Also fixed from the low observations: `carousel.init` failures now map through `ctl_status`.
+Not done: visibility hygiene (`@(private)`), a shared `paths.Painter` for the canvas panes,
+the dead entries in `example/app.odin`, the GPU readback matrix gaps (asymmetric rounding,
+Japanese reference masks, focus/overview/divider/pane pixels), an external-consumer test
+package, tests for divider drag, overview reorder, pinch, extra pan triggers and
+`host_enqueue_action`, and unit tests for the example panes and `parse_cli`.
 
 ## Unverified checks (all of them)
 
-Nothing was run. In particular unverified: compilation of every file (including `-vet` shadowing,
-unused-import and trailing-comma rules), the host tests (several assert on `Host`/`Counters`
-field names, e.g. `cnt.tier_events`, `cnt.replays`, `win_capture`, `replay_has`, `sched.*`,
-`pend_*`, that were written from memory of `host.odin` and may need adjusting), the exact
-pixel probes in `gpu_test.odin` (positions assume 320-point columns, an 8-point gap and a 24-point
-header), `class_addMethod` registration, Quint/Lean syntax and the Lean `grind` automation
-(adapted from `diagram_window/Window.lean`), the replay's use of the quint-odin API, and the smoke
-run.
+No Odin, Quint or Lean command ran in round 2 either: the sandbox refused every shell command
+(`mise exec`, `odin check`, `python3`), so every edit was made by reading and writing source.
+Unverified, and the first things to look at if a run fails:
+
+* Compilation of every changed file, including `-vet` (unused variables, shadowing) and the new
+  `round2_test.odin`, `replay/replay_test.odin` and `replay/main.odin` code. `odin/strip_controller`
+  is under separate repair; nothing here depends on its internals beyond the public API already used.
+* Whether `bool(ObjC.class_addMethod(...))` and the `Class_Installer` signature match Gekko
+  (mirrored from `vendor/gekko/window/classes.odin`).
+* Controller behavior the new tests assume (none of it changed here): a right press then an
+  unmoved release yields one replay pair; a deactivated controller creates no pair for a later
+  up; an unconsumed Middle press neither cancels nor reaches a held Left child; a pointer down
+  with `over_strip` and a stale generation yields `.Stale`; the up's modifiers arrive in
+  `Replay_Pair.up.mods`; the wheel settlement delay is 150 ms; `ctl.timer` with a superseded token
+  returns `.Stale` without side effects.
+* The scenario host replay (`wheel`, `timer`, `rdown`, `rup`, `sdraw`): that the real host yields
+  exactly the counters the model predicts, in particular `arms + 1` for an early wake and
+  `cancels + 1` for the due one.
+* Quint syntax of the new defs and runs, and the Lean proof `close_two_slot_progress` (written to
+  mirror `close_busy_progress`; no new automation).
+* The GPU readback gaps and the other items listed as not done above; the pixel probes in
+  `gpu_test.odin` (320-point columns, 8-point gap, 24-point header); the smoke run.
 
 ## Coordinator commands
 
@@ -96,7 +143,7 @@ Not executed here. Run from the repository root exactly as in the `design.md` "C
 verification handoff" block (record exit status and the complete log path for each), with these
 corrections for what was actually delivered:
 
-* Replace the `for name in ...` loop with the run names that exist: `busyWake staleCompletion earlyCompletion abandon closePending closeAfterEncode closeTimeout reopen suspendResume busyDrawWake completionError` (the `quint test --match 'Test$'` step emits `${name}Test.itf.json`).
+* The design's loop names (`busyWake staleCompletion abandon earlyCompletion closePending closeTimeout reopen wheelDeadline replayInvalidation`) all exist now. Extra runs: `closeAfterEncode suspendResume busyDrawWake completionError replayPan replayClose`; replay every trace with `for f in "$d"/*Test.itf.json` (the `quint test --match 'Test$'` step emits `${name}Test.itf.json`). Use `MISE_JOBS=2` for targeted checks.
 * Everything else is unchanged: package dependency checks, `odin test odin/strip_window -vet -o:none|speed`,
   `raven lean prove odin/strip_window/proofs/Window.lean`, `raven quint check`, `quint test`, `quint run --invariant=safe`,
   `odin test`/`odin build odin/strip_window/replay`, `RAVEN_RUNNER=odin/strip_window/replay raven quint test odin/strip_window/window.qnt safe 100 60 12345`,

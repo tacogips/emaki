@@ -48,6 +48,7 @@ Smoke :: struct {
 	start_ns:     i64,
 	mark:         int, // a counter sampled when the phase's action ran
 	verified:     int,
+	refocuses:    int, // scripted focus re-assertions after a genuine native blur
 	idle_resizes: int,
 	// Captured before the panes are destroyed at close.
 	text:         [128]u8,
@@ -110,6 +111,15 @@ smoke_action :: proc(app: ^sw.App, ex: ^Example) {
 	now := sw.now_ms(app)
 	ed := ex.entries[0]
 	cv := ex.entries[1]
+	// A genuine native blur is delivered to the host like any other focus change (never
+	// hidden). The script then re-asserts focus explicitly, as the user would by clicking back.
+	if !h.active && s.phase != .Start {
+		s.refocuses += 1
+		sw.host_focus(h, true, now)
+		if !h.active {
+			return // not accepting: the watchdog decides
+		}
+	}
 	switch s.phase {
 	case .Start:
 		sw.host_focus(h, true, now)
@@ -159,7 +169,9 @@ smoke_action :: proc(app: ^sw.App, ex: ^Example) {
 		s.phase = .Unstack
 	case .Unstack:
 		s.mark = h.cnt.timer_services
-		_, _ = window.send_synthetic_scroll(app.win, 0, 120)
+		// Horizontal (second argument) and negative: from column 0 positive travel would clamp
+		// at the left edge and move nothing.
+		_, _ = window.send_synthetic_scroll(app.win, 0, -120)
 		s.phase = .Wheel
 	case .Wheel:
 		s.mark = h.cnt.focus_calls

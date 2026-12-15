@@ -162,23 +162,19 @@ lc_changed :: proc(lc: ^Lifecycle, gen_bump, dsc_bump: bool) -> bool {
 	if !gen_bump && !dsc_bump {
 		return false
 	}
+	// Every bound is checked before any counter moves: exhaustion fails the host with the
+	// counters exactly as they were, never half advanced.
+	if (gen_bump && lc.gen == max(u64)) || (dsc_bump && lc.dsc == max(u64)) || lc.demand == max(u64) {
+		lc_fail(lc)
+		return false
+	}
 	if gen_bump {
-		if lc.gen == max(u64) {
-			lc_fail(lc)
-			return false
-		}
 		lc.gen += 1
 	}
 	if dsc_bump {
-		if lc.dsc == max(u64) {
-			lc_fail(lc)
-			return false
-		}
 		lc.dsc += 1
 	}
-	if !lc_bump_demand(lc) {
-		return false
-	}
+	lc.demand += 1
 	return lc_want_display(lc)
 }
 
@@ -188,14 +184,12 @@ lc_resize :: proc(lc: ^Lifecycle, valid: bool) -> bool {
 	if lc.phase != .Live || lc.failed {
 		return false
 	}
-	if lc.dsc == max(u64) {
-		lc_fail(lc)
+	if lc.dsc == max(u64) || lc.demand == max(u64) {
+		lc_fail(lc) // before any counter moves
 		return false
 	}
 	lc.dsc += 1
-	if !lc_bump_demand(lc) {
-		return false
-	}
+	lc.demand += 1
 	lc.susp = !valid
 	if !valid {
 		lc.req = false
@@ -288,6 +282,9 @@ lc_encoded :: proc(lc: ^Lifecycle, idx: int, has_sub: bool) -> bool {
 	if !lc.has_prep || lc.prep_gen != lc.gen || lc.prep_dsc != lc.dsc {
 		return false
 	}
+	if has_sub && lc.created == max(u64) {
+		return false // the obligation counter is used up: refuse, change nothing
+	}
 	lc.slots[idx].state = .Encoded
 	lc.slots[idx].has_sub = has_sub
 	if has_sub {
@@ -350,6 +347,10 @@ lc_complete :: proc(lc: ^Lifecycle, idx: int, inc: u64, ok: bool) -> Complete_Re
 // Service tick: when capacity returned, one wake for the retained damage.
 lc_tick :: proc(lc: ^Lifecycle) -> bool {
 	if lc.phase != .Live || lc.failed || !lc.deferred || lc_free_slot(lc) < 0 {
+		return false
+	}
+	if lc.wakes == max(u64) {
+		lc_fail(lc) // the wake counter is used up: fail without wrapping, nothing else moves
 		return false
 	}
 	lc.deferred = false

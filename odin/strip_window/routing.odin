@@ -33,7 +33,7 @@ to_ctl_pointer :: proc(h: ^Host, p: Pointer_In, now: u64, over: bool) -> ctl.Poi
 		pos        = gest.Pos{f32(p.pos[0]), f32(p.pos[1])},
 		click_count = p.click_count,
 		time_ms    = now,
-		generation = h.hits_gen,
+		generation = h.hits_gen if h.hits_ok else 0, // generation zero never names a displayed frame
 		token      = p.token,
 		over_strip = over,
 		any_button = p.any_button,
@@ -81,21 +81,31 @@ snapshot_focus :: proc(h: ^Host) -> (id: Pane_Id, has: bool) {
 
 @(private = "file")
 route_down :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
-	if h.child_cap.active {
-		host_cancel_child(h) // a lost release: close the old sequence first
+	if h.child_cap.active && h.child_cap.button == p.button {
+		host_cancel_child(h) // a lost release of the same button: close the old sequence first
 	}
-	over := h.hits_ok && !p.occluded && rect_contains_point(host_effective_clip(h), p.pos)
+	// Geometry staleness is the controller's call (it answers .Stale for an in-strip press
+	// against an old generation): only occlusion and the clip decide `over_strip` here.
+	// Child dispatch below still needs a fresh hit.
+	over := !p.occluded && rect_contains_point(host_effective_clip(h), p.pos)
 	// Copy the target placement before any mutation.
 	hit, has_hit := host_hit_at(h, p.pos)
 	res := ctl.pointer_down(&h.ctl, to_ctl_pointer(h, p, now, over))
 	status := res.status
 	consumed := res.consumed
+	acquired := res.capture == .Acquire
 	host_apply(h, &res)
 	if status == .Stale {
 		h.cnt.stale += 1
 	}
+	if acquired && h.child_cap.active {
+		host_cancel_child(h) // the strip took the sequence (pan) over a held child button
+	}
 	if status != .Ok || consumed || !over || !has_hit {
 		return consumed
+	}
+	if h.child_cap.active {
+		return false // another button's sequence still owns the child: never retarget it
 	}
 	if find_rec(h, hit.id) < 0 {
 		return false
@@ -182,9 +192,9 @@ route_up :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 	if !h.child_cap.active || h.child_cap.button != p.button {
 		return consumed
 	}
-	cap := h.child_cap
+	held := h.child_cap
 	h.child_cap = {}
-	ri := find_rec(h, cap.id)
+	ri := find_rec(h, held.id)
 	if ri < 0 {
 		return consumed
 	}
@@ -232,13 +242,14 @@ host_replay_run :: proc(h: ^Host, now: u64) {
 	}
 	h.busy = true
 	defer host_leave(h, now)
-	mods := mods_of_pan(pair.down.mods)
+	down_mods := mods_of_pan(pair.down.mods)
+	up_mods := mods_of_pan(pair.up.mods) // a release may differ from the press
 	down := Pointer_Event {
 		phase       = .Down,
 		button      = pair.down.button,
 		local       = {dpos[0] - dh.rect.x, dpos[1] - dh.rect.y},
 		window      = dpos,
-		mods        = mods,
+		mods        = down_mods,
 		click_count = pair.down.click_count,
 		source      = .Synthetic,
 		time_ms     = pair.down.time_ms,
@@ -248,7 +259,7 @@ host_replay_run :: proc(h: ^Host, now: u64) {
 		button      = pair.up.button,
 		local       = {upos[0] - uh.rect.x, upos[1] - uh.rect.y},
 		window      = upos,
-		mods        = mods,
+		mods        = up_mods,
 		click_count = pair.up.click_count,
 		source      = .Synthetic,
 		time_ms     = pair.up.time_ms,
