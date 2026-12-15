@@ -108,6 +108,7 @@ fix_table := page.Page_Source_Table {
 }
 
 Env :: struct {
+	deny_cache_alloc: bool, // atomic; frees always pass through
 	tr:    mem.Tracking_Allocator,
 	alloc: mem.Allocator,
 	cache: pc.Page_Bitmap_Cache,
@@ -116,12 +117,30 @@ Env :: struct {
 	ok:    bool,
 }
 
-env_init :: proc(t: ^testing.T, e: ^Env, count: u32) -> bool {
+cache_allocator :: proc(
+	data: rawptr, mode: mem.Allocator_Mode, size, alignment: int,
+	old_memory: rawptr, old_size: int, loc := #caller_location,
+) -> ([]byte, mem.Allocator_Error) {
+	e := (^Env)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		if intrinsics.atomic_load(&e.deny_cache_alloc) {
+			return nil, .Out_Of_Memory
+		}
+	}
+	return e.alloc.procedure(e.alloc.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+env_init :: proc(t: ^testing.T, e: ^Env, count: u32, inject_cache := false) -> bool {
 	e^ = {}
 	mem.tracking_allocator_init(&e.tr, context.allocator)
 	e.alloc = mem.tracking_allocator(&e.tr)
 	e.fx.count = count
-	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = 256 * 1024 * 1024}, nil, e.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
+	cache_alloc := e.alloc
+	if inject_cache {
+		cache_alloc = mem.Allocator{procedure = cache_allocator, data = e}
+	}
+	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = 256 * 1024 * 1024}, nil, cache_alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
 		return false
 	}
 	if err := rd.registry_init(&e.reg, &e.cache, {}, e.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
@@ -705,5 +724,48 @@ test_snapshot_reveal_path :: proc(t: ^testing.T) {
 			testing.expect(t, result.consumed)
 			report(t, h, cols, height, int(k))
 		}
+	}
+}
+
+@(test)
+test_catalog_waits_for_reader_reconciliation :: proc(t: ^testing.T) {
+	for release in ([?]bool{false, true}) {
+		e: Env
+		if !env_init(t, &e, 12, true) { return }
+		defer env_destroy(t, &e)
+		r: rd.Reader
+		err := rd.reader_init(&r, &e.cache, &e.reg, env_source(&e), e.alloc)
+		if !testing.expect_value(t, err, rd.Error.None) { return }
+		defer rd.reader_release(&r)
+		testing.expect_value(t, rd.reader_set_bounds(&r, true, rd.Rect{0, 0, 248, 200}), rd.Error.None)
+		o: Owner
+		h, ok := open_example(t, &e, &o)
+		if !ok { return }
+		defer close(h)
+		intrinsics.atomic_store(&e.deny_cache_alloc, true)
+		ticket, failure := rd.reader_prepare(&r, nil, target_params(), e.alloc)
+		intrinsics.atomic_store(&e.deny_cache_alloc, false)
+		if ticket != nil { rd.ticket_abort(ticket) }
+		if !testing.expect(t, failure != .None && !rd.registry_demands_known(&e.reg)) { return }
+
+		frame, perr := prepare(h, nil)
+		if !testing.expect_value(t, perr, Error.None) { return }
+		testing.expect(t, rd.frame_abort(frame))
+		testing.expect_value(t, pc.job_count(pc.cache_core(&e.cache)), 0)
+		before, _ := snapshot(h)
+		testing.expect(t, !before.dirty, "blocked view must not spin")
+		if release {
+			testing.expect(t, rd.reader_release(&r))
+		} else {
+			testing.expect_value(t, rd.reader_set_visible(&r, false), rd.Error.None)
+		}
+		after, _ := snapshot(h)
+		testing.expect(t, after.dirty, "wake on reconciliation without a poll")
+		testing.expect_value(t, after.notifications, before.notifications)
+		frame, perr = prepare(h, nil)
+		if !testing.expect_value(t, perr, Error.None) { return }
+		testing.expect(t, rd.frame_abort(frame))
+		testing.expect(t, pc.job_count(pc.cache_core(&e.cache)) > 0)
+		testing.expect(t, settle(t, &e))
 	}
 }

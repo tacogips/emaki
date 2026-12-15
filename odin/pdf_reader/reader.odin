@@ -68,6 +68,7 @@ Drag :: struct {
 }
 
 Reader :: struct {
+	demand_uncertain: bool, // last request may have changed the cache before failing
 	live_prev, live_next: ^Reader, // linked only after successful initialization
 	self:          ^Reader, // identity: detects copies and uninitialized values
 	allocator:     runtime.Allocator,
@@ -275,6 +276,7 @@ reader_release :: proc(r: ^Reader) -> bool {
 		registry_unbind(reg, r.source_id)
 		reg.consumer_releases += 1
 	}
+	if r.demand_uncertain { wake_reconciled(reg) }
 	registry_flush(reg)
 	hm.destroy(&r.hmap)
 	free_highlights(r.highlights, r.allocator)
@@ -461,12 +463,19 @@ reader_set_visible :: proc(r: ^Reader, v: bool) -> Error {
 	if e := check_live(r); e != .None {
 		return e
 	}
+	if v && !r.visible && r.demand_uncertain {
+		// Keep the consumer outside the union while removing stale keys.
+		if err := publish_demand(r, nil); err != .None { return err }
+	}
 	r.visible = v
 	pc.cache_set_visible(r.cache, r.consumer, v)
 	r.dirty = true
 	if !v {
 		reader_cancel_drag(r)
-		return publish_demand(r, nil)
+		err := publish_demand(r, nil)
+		// Also cover staging failures that precede cache_request.
+		if err != .None { r.demand_uncertain = true }
+		return err
 	}
 	return .None
 }
@@ -481,11 +490,16 @@ publish_demand :: proc(r: ^Reader, keys: []pc.Cache_Key) -> Error {
 	}
 	append(&staged, ..keys)
 	if res := pc.cache_request(r.cache, r.consumer, keys); res != .None {
+		r.demand_uncertain = true
 		delete(staged)
 		return error_from_resource(res)
 	}
 	delete(r.demand)
 	r.demand = staged
+	if r.demand_uncertain {
+		r.demand_uncertain = false
+		wake_reconciled(r.registry)
+	}
 	return .None
 }
 

@@ -31,6 +31,7 @@ Drop_Sink :: struct {
 // Stable notification target for a non-reader subscriber (the catalog view). The registry only
 // sets the flag and counts. No callback runs.
 Mailbox :: struct {
+	waiting_for_readers: bool,
 	dirty:         bool,
 	notifications: int,
 }
@@ -338,6 +339,26 @@ registry_owns_consumers :: proc(reg: ^Registry) -> bool {
 		count += binding.refs
 	}
 	return count == pc.consumer_count(pc.cache_core(reg.cache))
+}
+
+// Cache requests can fail after changing the published demand. Wait for
+// every owner to publish successfully or release before dispatching again.
+registry_demands_known :: proc(reg: ^Registry) -> bool {
+	for r := reg.readers; r != nil; r = r.live_next {
+		if r.demand_uncertain { return false }
+	}
+	return true
+}
+
+@(private)
+wake_reconciled :: proc(reg: ^Registry) {
+	if !registry_demands_known(reg) { return }
+	for sub in reg.subs {
+		if sub.mailbox != nil && sub.mailbox.waiting_for_readers {
+			sub.mailbox.waiting_for_readers = false
+			sub.mailbox.dirty = true
+		}
+	}
 }
 
 // Refreshes the recency of every Ready key a live, visible reader currently demands,

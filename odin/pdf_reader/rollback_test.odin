@@ -296,3 +296,46 @@ test_selection_rollback_balances_leases :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, failures > 0, "the injector reached the selection")
 }
+
+// Fail after the first consumer has stored demand but before any job starts.
+// This leaves a real Missing key that makes an empty publication on the
+// second reader fallible too. Visibility must not bypass reconciliation.
+@(test)
+test_reconcile_before_show :: proc(t: ^testing.T) {
+	e: Env
+	ok := env_init(t, &e, 5)
+	defer env_destroy(t, &e)
+	if !ok { return }
+	a, b: Reader
+	if !new_reader(t, &e, &a, 500) { return }
+	defer reader_release(&a)
+	if !new_reader(t, &e, &b, 500) { return }
+	defer reader_release(&b)
+	defer disarm(&e.cache_fa)
+	k := pc.Cache_Key{source_id = FIXTURE_ID, page = 0, lod = .Thumbnail, width_px = 120}
+	box: Mailbox
+	token, err := registry_subscribe_mailbox(&e.reg, &box)
+	if !testing.expect_value(t, err, Error.None) { return }
+	defer registry_unsubscribe(&e.reg, token)
+	arm(&e.cache_fa, 2)
+	testing.expect(t, publish_demand(&a, []pc.Cache_Key{k}) != .None)
+	testing.expect(t, did_fail(&e.cache_fa))
+	testing.expect_value(t, pc.job_count(pc.cache_core(&e.cache)), 0)
+	arm(&e.cache_fa, 1)
+	testing.expect(t, reader_set_visible(&b, false) != .None)
+	testing.expect(t, did_fail(&e.cache_fa))
+	arm(&e.cache_fa, 1)
+	testing.expect(t, reader_set_visible(&b, true) != .None, "show must retry the failed withdrawal")
+	testing.expect(t, !b.visible, "failed reconciliation keeps the consumer hidden")
+	disarm(&e.cache_fa)
+	testing.expect(t, !registry_demands_known(&e.reg))
+	box.waiting_for_readers = true
+	testing.expect(t, reader_release(&a))
+	testing.expect(t, !box.dirty && box.waiting_for_readers)
+	testing.expect(t, !registry_demands_known(&e.reg))
+	testing.expect_value(t, reader_set_visible(&b, true), Error.None)
+	testing.expect(t, b.visible && len(b.demand) == 0)
+	testing.expect(t, registry_demands_known(&e.reg))
+	testing.expect(t, box.dirty && !box.waiting_for_readers)
+	testing.expect_value(t, box.notifications, 0)
+}

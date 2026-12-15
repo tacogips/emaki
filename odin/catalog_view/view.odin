@@ -827,6 +827,7 @@ set_visible :: proc(h: Handle, visible: bool) -> Error {
 	if !visible {
 		grid.on_escape(&v.gesture)
 		v.has_hover = false
+		v.mailbox.waiting_for_readers = false
 		// The cache retains its own copy. Hide removes public demand immediately
 		// without issuing a request that could dispatch work for another view.
 		if len(v.demand) > 0 {
@@ -1422,6 +1423,16 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 	if len(keys) > 0 && !rd.registry_owns_consumers(v.registry) {
 		return .Cache
 	}
+	// Do not let even an empty request dispatch work on an unknown demand.
+	// Render resident images now and retry only when the registry wakes us.
+	if !rd.registry_demands_known(v.registry) {
+		pc.cache_set_visible(v.cache, v.consumer, false)
+		v.consumer_off = true
+		clear(&v.demand)
+		v.mailbox.waiting_for_readers = v.visible && len(keys) > 0
+		return .None
+	}
+	v.mailbox.waiting_for_readers = false
 	if len(keys) == 0 && v.consumer_off {
 		// The consumer is already outside the cache union: a withdrawal has nothing to remove
 		// and must not re-enable unprotected demand or clear shared deferrals.
