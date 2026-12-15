@@ -1,3 +1,4 @@
+#+test
 package emaki_stream
 
 import "core:testing"

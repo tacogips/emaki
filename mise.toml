@@ -355,6 +355,7 @@ run = "python -B tests/stream_oracle/check.py"
 [tasks."test:stream"]
 depends = ["build:port-raven", "parity:stream"]
 run = [
+  "python .agents/skills/odin-package-design/scripts/deps.py odin/stream --forbid-tests-under odin",
   "odin test odin/stream -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/stream-tests",
   "odin run odin/stream/example -out:.raven/stream-example",
   "RAVEN_LEAN_SRC=odin/stream/proofs .raven/raven lean prove odin/stream/proofs/Stream.lean",
@@ -962,7 +963,7 @@ depends = ["build:port-raven", "parity:lasso"]
 run = '''
 set -eu
 work=$(mktemp -d .raven/lasso.XXXXXXXX)
-python .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid vendor/gekko --forbid odin/rich_layout
+python .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid-tests-under odin --forbid vendor/gekko --forbid odin/rich_layout
 .raven/raven lean prove odin/lasso/proofs/Lasso.lean
 .raven/raven quint check odin/lasso/session.qnt
 odin test odin/lasso/replay -vet -vet-packages:main -out:"$work/replay-tests"

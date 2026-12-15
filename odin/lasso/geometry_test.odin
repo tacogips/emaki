@@ -1,3 +1,4 @@
+#+test
 package lasso
 
 import "core:testing"

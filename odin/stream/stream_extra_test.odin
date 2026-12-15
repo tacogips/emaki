@@ -1,3 +1,4 @@
+#+test
 package emaki_stream
 
 // Independent additions: randomized allocation faults against the scan-based

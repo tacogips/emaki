@@ -1,3 +1,4 @@
+#+test
 package lasso
 
 // Independent differential tests. The reference below shares no code with

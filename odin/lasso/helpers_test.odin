@@ -1,3 +1,4 @@
+#+test
 package lasso
 
 // Shared test helpers: a counting, failing allocator and fixture builders.
