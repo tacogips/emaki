@@ -2,7 +2,7 @@
 
 Odin dev-2026-12 · macOS · scope: `odin/terminal` only. Companion to `design.md`.
 
-Coordinator verification covered the public core consumer, 24 native tests
+Coordinator verification covered the public core consumer, 53 native tests
 in both build modes, 1,331 Rust SGR inputs across 48,037 splits, 92 Lean
 theorems, 8 fixed and 100 seeded ITF traces, and 1,000 sampled Quint runs.
 Use `mise run test:terminal-core` and `mise run verify:terminal-core`.

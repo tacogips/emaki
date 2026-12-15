@@ -1359,6 +1359,19 @@ for name in guard draft submitOnce focus cancel stale completeFirst close; do
   test -s "$d/${name}Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json
+python - "$d" <<'PYTHON'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+trace = json.loads((root / "submitOnceTest.itf.json").read_text())
+issued = trace["states"][-1]["issued"]
+issued["#bigint"] = str(int(issued["#bigint"]) + 1)
+(root / "bad.json").write_text(json.dumps(trace))
+PYTHON
+status=0
+"$d/replay" "$d/bad.json" >"$d/tamper.log" 2>&1 || status=$?
+test "$status" = 1
+grep -Fq 'field issued:' "$d/tamper.log"
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/terminal.qnt" safe 100 60 12345
 quint run "$p/terminal.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
 '''
