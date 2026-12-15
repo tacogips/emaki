@@ -915,6 +915,81 @@ smoke_rejects_empty_frames_early_reloads_and_accepts_the_matching_frame :: proc(
 }
 
 @(test)
+a_failed_second_initial_file_fails_startup_even_when_the_first_is_valid :: proc(t: ^testing.T) {
+	f: Lib_Fake
+	f.n = 2
+	f.paths = {"a.jsonl", "b.jsonl"}
+	f.bytes = {lib_line("custom/rect"), "not json\n"}
+	f.present = {true, true}
+	f.stamp = {1, 1}
+	h, ok := lib_host(&f, LIB_DOC)
+	testing.expect(t, !ok) // the whole initial snapshot is refused: no partial first catalog
+	f.bytes[1] = lib_line("custom/second")
+	f.present[1] = false // a vanished second file
+	h, ok = lib_host(&f, LIB_DOC)
+	testing.expect(t, !ok)
+	f.present[1] = true
+	h, ok = lib_host(&f, LIB_DOC)
+	testing.expect(t, ok)
+	if ok {host_free(h)}
+}
+
+@(test)
+a_save_failure_stays_visible_across_a_library_reload :: proc(t: ^testing.T) {
+	f: Lib_Fake
+	base := lib_line("custom/rect")
+	fake_one(&f, base)
+	h, ok := lib_host(&f, LIB_DOC)
+	testing.expect(t, ok)
+	if !ok {return}
+	defer host_free(h)
+	set_save_failure(h, "disk full")
+	testing.expect_value(t, string(h.save_fail[:h.save_fail_len]), "disk full")
+	f.bytes[0] = lib_edit(base, `"name":"Rect"`, `"name":"R"`)
+	testing.expect_value(t, tick(h, INTERVAL), Reload_Outcome.Committed)
+	testing.expect_value(t, string(h.status[:h.status_len]), "libraries reloaded")
+	testing.expect_value(t, string(h.save_fail[:h.save_fail_len]), "disk full") // not overwritten
+	// Only a verified save clears it; a later status never does.
+	set_status(h, "other")
+	testing.expect_value(t, string(h.save_fail[:h.save_fail_len]), "disk full")
+	set_save_failure(h, "")
+	testing.expect_value(t, h.save_fail_len, 0)
+}
+
+@(test)
+overlay_headroom_needs_two_when_the_insert_tool_is_removed :: proc(t: ^testing.T) {
+	f: Lib_Fake
+	fake_one(&f, lib_line("custom/rect"))
+	h, ok := lib_host(&f, SMOKE_FIXTURE)
+	testing.expect(t, ok)
+	if !ok {return}
+	defer host_free(h)
+	idx := -1
+	for def, i in shape_defs(h) {
+		if def.id == "custom/rect" {idx = i}
+	}
+	testing.expect(t, idx >= 0)
+	h.shape_idx = idx
+	host_set_tool(h, .Insert)
+	f.bytes[0] = lib_line("custom/other") // removes the Insert tool's shape
+	now := INTERVAL
+
+	h.ctrl.overlay_rev = max(u64) // no headroom at all
+	testing.expect_value(t, tick(h, now), Reload_Outcome.Rejected)
+	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Insert)
+	h.ctrl.overlay_rev = max(u64) - 1 // enough for bind alone, not for bind plus the tool reset
+	now += INTERVAL
+	testing.expect_value(t, tick(h, now), Reload_Outcome.Rejected)
+	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Insert)
+	testing.expect_value(t, h.ctrl.tool_shape, "custom/rect")
+	h.ctrl.overlay_rev = max(u64) - 2
+	now += INTERVAL
+	testing.expect_value(t, tick(h, now), Reload_Outcome.Committed)
+	testing.expect_value(t, h.ctrl.tool, input.Tool_Kind.Select)
+	testing.expect(t, host_single_authority(h))
+}
+
+@(test)
 library_reads_are_not_document_io :: proc(t: ^testing.T) {
 	f: Lib_Fake
 	fake_one(&f, lib_line("custom/rect"))

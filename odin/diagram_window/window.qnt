@@ -19,7 +19,7 @@
 // the whole call):
 //   init (a: unused, b: editable)      edit (a: k, 0..1)       undo, redo, overlay
 //   busy (a draw callback found the host busy)
-//   resize (b: valid)                  begin (a: seq 1..3, b: valid)
+//   resize (b: valid)                  begin (a: seq 1..3 random, 4 post-close probe, b: valid)
 //   prepare (b: ok)                    cancel (a: slot, b: fail the host instead of retrying)
 //   encode (a: slot, b: nonnil submission)       reconcile (a: committed sequence count)
 //   complete (a: slot, c: incarnation, b: success)
@@ -181,6 +181,28 @@ module window {
   }
 
   pure def overlayR(s: S): R = changeS(s, s.gen, true, s.clean)
+
+  // lc_catalog_reloaded after a validated library reload (odin/diagram_window/watch.odin). Not an
+  // edit: a live window, editable or read-only, advances the generation, the descriptor and the
+  // damage serial by exactly one. Document content, undo/redo stacks, baseline, clean projection
+  // and save state are untouched. A request is raised unless drawing is suspended or retained
+  // damage already waits for its wake. A window that is not live rejects and changes nothing.
+  pure def reloadR(s: S): R = {
+    if (not(live(s))) reject(s)
+    else {
+      val raise = not(s.deferred) and not(s.susp)
+      {
+        s: {
+          ...s,
+          gen: s.gen + 1,
+          dsc: s.dsc + 1,
+          demand: s.demand + 1,
+          req: if (raise) true else s.req,
+        },
+        ok: true,
+      }
+    }
+  }
 
   pure def resizeR(s: S, valid: bool): R = {
     if (s.phase != 1 or s.failed) reject(s)
@@ -347,6 +369,7 @@ module window {
   action undoAct: bool = post("undo", 0, 0, false, undoR(st))
   action redoAct: bool = post("redo", 0, 0, false, redoR(st))
   action overlayAct: bool = post("overlay", 0, 0, false, overlayR(st))
+  action reloadAct: bool = post("reload", 0, 0, false, reloadR(st))
   action resizeAct(valid: bool): bool = post("resize", 0, 0, valid, resizeR(st, valid))
   action beginAct(seq: int, valid: bool): bool = post("begin", seq, 0, valid, beginR(st, seq, valid))
   action busyAct: bool = post("busy", 0, 0, false, busyR(st))
@@ -410,6 +433,7 @@ module window {
       undoAct, undoAct,
       redoAct, redoAct,
       overlayAct, overlayAct,
+      reloadAct, reloadAct,
       resize_ok, resize_ok,
       resize_zero,
       busyAct, busyAct,
@@ -473,7 +497,8 @@ module window {
     st.slots.length() == 2,
     // No mutation without authority: the generation moves only when the editor was live and
     // editable, and by at most one (init resets it).
-    op == "init" or st.gen == st.pg or (st.pa and st.gen == st.pg + 1),
+    // A library reload is the one other mover: live (editable or read-only), exactly one.
+    op == "init" or st.gen == st.pg or (st.pa and st.gen == st.pg + 1) or (op == "reload" and st.gen == st.pg + 1),
     // Closing admits nothing: once not live, demand and generation never advance.
     op == "init" or st.phase == 1 or st.gen == st.pg,
     // A read-only document never leaves its baseline or its content.
@@ -484,6 +509,38 @@ module window {
   }
 
   // ----- witnesses: scenarios and the states they must reach -----
+
+  // A reload in a read-only window moves generation, descriptor and demand once, keeps the
+  // document, requests one display and leaves the baseline alone; a stale prepare is refused.
+  // The first event after reload must not resynchronize the controller
+  // a second time, even if undo has no history to consume.
+  run reload_empty_undo_run =
+    initWith(true).then(reloadAct).expect(safe and ok)
+      .then(undoAct).expect(safe and not(ok) and st.gen == 2 and st.dsc == 2 and st.demand == 2)
+
+  run reload_read_only_run =
+    initWith(false).expect(safe)
+      .then(beginAct(1, true)).expect(safe and ok)
+      .then(prepareAct(true)).expect(safe)
+      .then(reloadAct).expect(safe and ok and st.gen == 2 and st.dsc == 2 and st.demand == 2
+        and st.w == W0 and st.baseline == 1 and st.undo.length() == 0 and st.req)
+      .then(encodeAct(0, true)).expect(safe and not(ok))
+      .then(editAct(0)).expect(safe and not(ok) and st.gen == 2)
+
+  // A reload keeps dirty state, undo and redo of an editable window; it coalesces while damage
+  // is retained and is rejected once the window stops.
+  run reload_preserves_dirty_run =
+    initWith(true).expect(safe)
+      .then(editAct(0)).expect(safe and ok and not(st.clean) and st.gen == 2)
+      .then(undoAct).expect(safe and ok and st.clean and st.gen == 3)
+      .then(redoAct).expect(safe and ok and not(st.clean) and st.gen == 4)
+      .then(reloadAct).expect(safe and ok and not(st.clean) and st.gen == 5
+        and st.undo.length() == 1 and st.redo.length() == 0)
+      .then(undoAct).expect(safe and ok and st.clean and st.gen == 6)
+      .then(resizeAct(false)).expect(safe and st.susp)
+      .then(reloadAct).expect(safe and ok and st.gen == 7 and st.susp)
+      .then(closeAct).expect(safe and st.phase == 2)
+      .then(reloadAct).expect(safe and not(ok) and st.gen == 7)
 
   // Busy, then edit, then the wake and a new publication.
   run busy_edit_wake_run =

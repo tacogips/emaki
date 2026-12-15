@@ -222,7 +222,6 @@ Watcher :: struct {
 	enabled:    bool,
 	stopped:    bool,
 	diag:       Diag,
-	save_diag:  Diag, // separate slot: save failures never mix with library diagnostics
 	stats:      Stats,
 }
 
@@ -377,17 +376,6 @@ cache_replay :: proc(w: ^Watcher, c: ^Cached_Report) {
 	diag_set(&w.diag, c.phase, string(c.text[:c.len]))
 }
 
-// Records a save failure in its own slot.
-set_save_failure :: proc(w: ^Watcher, text: string) {
-	t: Text
-	text_put(&t, text)
-	diag_set(&w.save_diag, .None, text_finish(&t))
-}
-
-clear_save_failure :: proc(w: ^Watcher) {
-	diag_clear(&w.save_diag)
-}
-
 // ---- observation ---------------------------------------------------------------------------
 
 Poll :: enum u8 {
@@ -490,12 +478,22 @@ observe :: proc(w: ^Watcher, session_gen: u64) -> Poll {
 	if w.has_active && vec_equal(&w.cand, &w.active, w.n) {
 		w.stats.unchanged += 1
 		diag_clear(&w.diag)
+		invalidate_caches(w)
 		vec_clear(w, &w.cand)
 		vec_clear(w, &w.obs)
 		return .Unchanged
 	}
 	for i in 0 ..< w.n {
 		slot_set(w, &w.obs[i], w.cand[i])
+	}
+	// A key must not pin records for a vector that is no longer the one observed.
+	if w.dup_valid && !vec_equal(&w.cand, &w.dup_key, w.n) {
+		vec_clear(w, &w.dup_key)
+		w.dup_valid = false
+	}
+	if w.cmp_valid && (w.cmp_gen != session_gen || !vec_equal(&w.cand, &w.cmp_key, w.n)) {
+		vec_clear(w, &w.cmp_key)
+		w.cmp_valid = false
 	}
 	if w.dup_valid && vec_equal(&w.cand, &w.dup_key, w.n) {
 		w.stats.dup_hits += 1
@@ -690,6 +688,13 @@ retire_pending :: proc(w: ^Watcher) -> bool {
 invalidate_compat :: proc(w: ^Watcher) {
 	vec_clear(w, &w.cmp_key)
 	w.cmp_valid = false
+}
+
+// Drops both conflict caches and the references their keys hold.
+invalidate_caches :: proc(w: ^Watcher) {
+	vec_clear(w, &w.dup_key)
+	w.dup_valid = false
+	invalidate_compat(w)
 }
 
 // ---- time and lifetime -----------------------------------------------------------------------

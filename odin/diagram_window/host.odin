@@ -144,6 +144,7 @@ Host :: struct {
 	space:          bool,
 	shape_idx:      int,
 	synth_chars:    string, // headless key characters (borrowed, test owned)
+	close_pending:  bool, // a close requested inside the guard: AppKit runs after host_leave
 	busy:           bool, // a mutation, prepare, encode or save is in progress
 	nested_dropped: int, // events and draws refused or deferred because `busy` was held
 	// Work that arrived while `busy` was held and is applied by host_leave when it unwinds.
@@ -159,6 +160,8 @@ Host :: struct {
 	// feedback
 	status:         [96]u8,
 	status_len:     int,
+	save_fail:      [96]u8, // separate slot: a save failure survives library reload status
+	save_fail_len:  int,
 	title:          [320]u8,
 	title_len:      int,
 	// service timer
@@ -214,6 +217,17 @@ fail :: proc(h: ^Host, format: string, args: ..any) {
 	host_request_close(h)
 }
 
+// Records (or with "" clears) the save failure. Reload status never touches this slot.
+set_save_failure :: proc(h: ^Host, msg: string) {
+	n := min(len(msg), len(h.save_fail))
+	for n < len(msg) && n > 0 && (msg[n] & 0xC0) == 0x80 {
+		n -= 1
+	}
+	copy(h.save_fail[:n], msg[:n])
+	h.save_fail_len = n
+	update_title(h)
+}
+
 set_status :: proc(h: ^Host, msg: string) {
 	n := min(len(msg), len(h.status))
 	// Never keep half of a multibyte scalar: back up to a lead byte boundary.
@@ -237,6 +251,10 @@ host_request_display :: proc(h: ^Host) {
 host_request_close :: proc(h: ^Host) {
 	h.close_requests += 1
 	if h.win != nil {
+		if h.busy {
+			h.close_pending = true // never call AppKit inside host_enter..host_leave
+			return
+		}
 		window.request_close(h.win)
 	}
 }
@@ -296,6 +314,10 @@ build_title :: proc(h: ^Host, sb: ^strings.Builder) {
 	if h.ctrl.tool == .Insert && len(h.ctrl.tool_shape) > 0 {
 		strings.write_string(sb, " ")
 		strings.write_string(sb, h.ctrl.tool_shape)
+	}
+	if h.save_fail_len > 0 {
+		strings.write_string(sb, " — ")
+		strings.write_string(sb, string(h.save_fail[:h.save_fail_len]))
 	}
 	if h.status_len > 0 {
 		strings.write_string(sb, " — ")
@@ -642,6 +664,10 @@ host_leave :: proc(h: ^Host) {
 		h.title_dirty = false
 		update_title(h)
 	}
+	if h.close_pending && h.win != nil {
+		h.close_pending = false
+		window.request_close(h.win)
+	}
 	// Only the outer leave can decide whether a retained frame is ready.
 	// Focus changes can dispatch more than one controller command synchronously.
 	if outer {
@@ -986,20 +1012,20 @@ host_save :: proc(h: ^Host) {
 	}
 	if !h.fs.has_path {
 		lc_save_end(&h.lc, .Pre_Rename, h.lc.clean)
-		set_status(h, "no file to save")
+		set_save_failure(h, "no file to save")
 		return
 	}
 	next_canon, cok := canonical_text(h)
 	if !cok {
 		lc_save_end(&h.lc, .Pre_Rename, h.lc.clean)
-		set_status(h, "cannot serialize the document")
+		set_save_failure(h, "cannot serialize the document")
 		return
 	}
 	next_disk, derr := strings.clone(next_canon, h.allocator)
 	if derr != nil {
 		delete(next_canon, h.allocator)
 		lc_save_end(&h.lc, .Pre_Rename, h.lc.clean)
-		set_status(h, "out of memory")
+		set_save_failure(h, "out of memory")
 		return
 	}
 	h.io_calls += 1
@@ -1011,22 +1037,23 @@ host_save :: proc(h: ^Host) {
 		h.disk = next_disk
 		h.canon = next_canon
 		lc_save_end(&h.lc, .Verified, true)
+		set_save_failure(h, "")
 		set_status(h, "saved")
 	case .Post_Rename:
 		delete(next_disk, h.allocator)
 		delete(next_canon, h.allocator)
 		lc_save_end(&h.lc, .Uncertain, canon_equal(h))
-		set_status(h, out.detail)
+		set_save_failure(h, out.detail)
 	case .External_Change, .Parent, .Unsupported_Metadata:
 		delete(next_disk, h.allocator)
 		delete(next_canon, h.allocator)
 		lc_save_end(&h.lc, .Conflict, canon_equal(h))
-		set_status(h, out.detail)
+		set_save_failure(h, out.detail)
 	case .Usage, .Not_Found, .Symlink, .Not_Regular, .Too_Large, .Invalid_UTF8, .Incomplete, .Unstable, .Io, .Disabled, .No_Destination, .Allocation:
 		delete(next_disk, h.allocator)
 		delete(next_canon, h.allocator)
 		lc_save_end(&h.lc, .Pre_Rename, canon_equal(h))
-		set_status(h, out.detail)
+		set_save_failure(h, out.detail)
 	}
 }
 

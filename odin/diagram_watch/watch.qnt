@@ -1,5 +1,8 @@
 // Bounded model of the library watcher's observable decisions (odin/diagram_watch/watcher.odin,
-// odin/diagram_window/watch.odin). Not compiled or run when written: see implementation.md.
+// odin/diagram_window/watch.odin). Checked with `.raven/raven quint check` and replayed on a real
+// headless Host by odin/diagram_watch/replay (see check.py). Edit/history invalidation of the
+// compatibility cache and Pass-2 instability need the real session and are covered by native
+// tests (odin/diagram_window/watch_test.odin), not by this model.
 //
 // Two sources. A source holds bytes identified only by an abstract version number `ver`
 // (0..3); two different versions can carry the same size and mtime in the implementation, so
@@ -17,6 +20,11 @@
 //   poll    (c: dt, b: stage)  the clock advances by dt ns steps of 50; the service tick
 //                              observes if due; b: the reload stage succeeds
 //   busy                       the host is inside a guarded section: a poll must not read
+//   back    (a: d)             the monotonic clock sample goes backward by d (1..2) units: a
+//                              backward sample is never due
+//   stop                       admission closes for good
+//   late    (c: 0)             a service tick that was already scheduled runs after stop: it
+//                              must read nothing and change nothing
 // `ok` is whether the action took effect; `dec` is the poll decision:
 //   0 none, 1 skipped (not due or busy), 2 unchanged, 3 failed (diagnostic, keep old),
 //   4 committed, 5 stage failure (keep old, retry)
@@ -151,7 +159,21 @@ module watch {
     ok' = true, dec' = 0,
   }
 
+  action back(d: int): bool = all {
+    st.live, d >= 1, d <= 2, st.now - d >= 0,
+    op' = "back", a' = d, c' = 0, b' = false,
+    st' = { ...st, now: st.now - d },
+    ok' = true, dec' = 0,
+  }
+
+  action late: bool = all {
+    not(st.live),
+    op' = "late", a' = 0, c' = 0, b' = false,
+    st' = st, ok' = false, dec' = 1,
+  }
+
   action step = any {
+    back(1), back(2), late,
     write(0, 0), write(0, 1), write(0, 2), write(1, 0), write(1, 1), write(1, 3),
     corrupt(0), corrupt(1), remove(0), remove(1),
     poll(0, true), poll(1, true), poll(5, true), poll(5, false), poll(6, true),
@@ -176,7 +198,7 @@ module watch {
   // I6: a committed poll published exactly the current sources.
   val commitIsCurrent = dec == 4 implies (st.pub0 == st.src0.ver and st.pub1 == st.src1.ver and st.src0.status == 0 and st.src1.status == 0)
   // I7: no poll read while busy, not live or not due: a skipped poll leaves last untouched.
-  val skipIsInert = dec == 1 implies (st.last <= st.now)
+  val skipIsInert = dec == 1 implies (st.gen == st.commits and st.redraws == st.commits)
   // I8: unchanged bytes never advance the generation.
   val unchangedInert = dec == 2 implies (st.pub0 == st.src0.ver and st.pub1 == st.src1.ver)
   // I9: a stage failure keeps the old publication and leaves a retry.
@@ -193,7 +215,7 @@ module watch {
   run commit_once_run = {
     init.then(write(0, 1)).then(poll(5, true))
       .then(all { assert(st.gen == 1 and st.parses == 1 and dec == 4), poll(5, true) })
-      .then(all { assert(st.gen == 1 and st.parses == 1 and dec == 2), stutter })
+      .expect(st.gen == 1 and st.parses == 1 and dec == 2)
   }
 
   // C: a bad source blocks the other's change; restoring publishes both together.
@@ -201,14 +223,14 @@ module watch {
     init.then(write(0, 1)).then(corrupt(1)).then(poll(5, true))
       .then(all { assert(st.gen == 0 and dec == 3 and st.pub0 == 0), write(1, 1) })
       .then(poll(5, true))
-      .then(all { assert(st.gen == 1 and st.pub0 == 1 and st.pub1 == 1), stutter })
+      .expect(st.gen == 1 and st.pub0 == 1 and st.pub1 == 1)
   }
 
   // E: a stage failure keeps the old catalog and retries on the next due poll.
   run stage_retry_run = {
     init.then(write(0, 2)).then(poll(5, false))
       .then(all { assert(st.gen == 0 and dec == 5 and st.pending), poll(5, true) })
-      .then(all { assert(st.gen == 1 and dec == 4 and not(st.pending)), stutter })
+      .expect(st.gen == 1 and dec == 4 and not(st.pending))
   }
 
   // F: polls before the interval and while busy read nothing.
@@ -218,7 +240,18 @@ module watch {
       .then(poll(5, true))
       .then(all { assert(dec == 1 and st.gen == 0), setBusy(false) })
       .then(poll(0, true))
-      .then(all { assert(dec == 4 and st.gen == 1), stutter })
+      .expect(dec == 4 and st.gen == 1)
+  }
+
+  // G: a backward clock is never due; after stop a late tick reads nothing.
+  run backward_and_late_run = {
+    init.then(write(0, 1)).then(poll(6, true))
+      .then(all { assert(dec == 4 and st.gen == 1), write(0, 2) })
+      .then(back(2))
+      .then(poll(0, true))
+      .then(all { assert(dec == 1 and st.gen == 1 and st.pub0 == 1), stop })
+      .then(late)
+      .expect(dec == 1 and not(ok) and not(st.live) and st.gen == 1)
   }
 
   // Restoration after deletion republishes nothing when the bytes equal the published ones.
@@ -226,6 +259,6 @@ module watch {
     init.then(remove(0)).then(poll(5, true))
       .then(all { assert(dec == 3 and st.gen == 0), write(0, 0) })
       .then(poll(5, true))
-      .then(all { assert(dec == 2 and st.gen == 0), stutter })
+      .expect(dec == 2 and st.gen == 0)
   }
 }

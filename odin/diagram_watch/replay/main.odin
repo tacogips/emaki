@@ -103,7 +103,7 @@ State :: struct {
 VARS := []string{"op", "a", "c", "b", "st", "ok", "dec"}
 S_FIELDS := []string{"src0", "src1", "pub0", "pub1", "seen0", "seen1", "now", "last", "gen", "commits", "parses", "redraws", "bad", "pending", "busy", "live"}
 SRC_FIELDS := []string{"status", "ver"}
-OPS :: [?]string{"init", "write", "corrupt", "remove", "poll", "busy", "stop"}
+OPS :: [?]string{"init", "write", "corrupt", "remove", "poll", "busy", "stop", "back", "late"}
 
 // ---------------------------------------------------------------------------
 // Decoding
@@ -261,9 +261,11 @@ observe :: proc(s: ^State) -> Observed {
 	o.busy = h.busy
 	switch negative() {
 	case "publication":
-		o.pub[0] += 1 // a corrupted expected publication
+		// A corrupted expected publication, injected at the commit transition only.
+		if s.dec == 4 {o.pub[0] += 1}
 	case "authority":
-		if s.committed {o.gen += 1} // an unauthorized edit slipped in with the reload
+		// An unauthorized document mutation (generation moves twice) at the commit transition.
+		if s.dec == 4 {o.gen += 1}
 	case "parses":
 		o.parses += 2 * s.bad + 3 // far past the documented bound
 	}
@@ -392,6 +394,20 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	case "stop":
 		win.host_watch_stop(s.h) // leaves the busy guard as the model does
 		ok = true
+	case "back":
+		if a.a < 1 || a.a > 2 || s.now - a.a < 0 {return false}
+		s.now -= a.a
+		s.h.clock_value = u64(s.now) * INTERVAL_NS
+		ok = true
+	case "late":
+		// A tick scheduled before stop that still runs: admission is closed, nothing may read.
+		reads := s.h.libs.stats.reads + s.h.libs.stats.reads_pass2
+		out := win.host_watch_tick(s.h, u64(s.now) * INTERVAL_NS)
+		s.dec = outcome_code(out)
+		ok = out != .Skipped
+		if s.h.libs.stats.reads + s.h.libs.stats.reads_pass2 != reads {
+			return false // a late tick read a library
+		}
 	case:
 		return false
 	}
@@ -419,6 +435,8 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "st.redraws", e.st.redraws, o.redraws) && ok
 	ok = q.check_field(diffs, "st.live", e.st.live, o.live) && ok
 	ok = q.check_field(diffs, "st.busy", e.st.busy, o.busy) && ok
+	// The retained service timer is needed exactly while the watcher is live.
+	ok = q.check_field(diffs, "timer_needed", e.st.live, win.timer_needed(s.h)) && ok
 	// The model's parse count is exact on identical bytes; the real count may exceed it only
 	// by what malformed observations can cost (documented in watch.qnt).
 	// The model charges a parse whenever bytes differ from the last observed version; the real
@@ -428,6 +446,23 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	within := o.parses >= s.last_parses && o.parses <= e.st.parses + 2 * e.st.bad
 	ok = q.check_field(diffs, fmt.tprintf("st.parses within [previous, model + 2*bad] (previous %d, model %d, bad %d, real %d)", s.last_parses, e.st.parses, e.st.bad, o.parses), true, within) && ok
 	s.last_parses = o.parses
+	// Quota arithmetic against independent 128-bit arithmetic on the boundary vectors around the
+	// real quota limit and the live usage. The "quota" negative control flips one result by one
+	// at the commit transition.
+	q_limit := watch.QUOTA_BYTES
+	vectors := [?][3]u64{{q_limit - 1, q_limit, 1}, {q_limit, q_limit, 1}, {q_limit - 1, q_limit, 2}, {q_limit, q_limit, 0}, {0, q_limit, q_limit}, {1, q_limit, q_limit}}
+	for v, i in vectors {
+		got := watch.within(v[0], v[1], v[2])
+		if negative() == "quota" && s.dec == 4 && i == 0 {
+			got = !got // off by one at the boundary
+		}
+		want := u128(v[0]) + u128(v[2]) <= u128(v[1])
+		ok = q.check_field(diffs, fmt.tprintf("quota boundary vector %d (used %d, limit %d, n %d)", i, v[0], v[1], v[2]), want, got) && ok
+	}
+	if s.h.libs != nil {
+		ok = q.check_field(diffs, "quota used within limit", true, s.h.libs.q.used <= s.h.libs.q.limit) && ok
+		ok = q.check_field(diffs, "quota underflow", 0, s.h.libs.q.underflow) && ok
+	}
 	// Independent properties of the host.
 	inv, why := win.lc_invariants(&s.h.lc)
 	ok = q.check_field(diffs, fmt.tprintf("lc_invariants(%s)", why), true, inv) && ok

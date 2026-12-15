@@ -123,7 +123,7 @@ read_open_fd :: proc(
 	fs: Stat
 	if sys_fstat(fd, &fs) != 0 {return nil, {}, .Stat}
 	if cls := classify(&fs); cls != .Ok {return nil, {}, cls}
-	if i64(fs.dev) != i64(before.dev) || fs.ino != before.ino {return nil, {}, .Changed}
+	if ident_of(&fs) != ident_of(before) {return nil, {}, .Changed}
 	if !size_admit(fs.size, 0, limit, limit) {return nil, {}, .Too_Large}
 	size := int(fs.size)
 	buf: []byte

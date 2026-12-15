@@ -77,13 +77,16 @@ structure S where
   baseline : Nat
   saving : Nat
   saveOff : Nat
+  /-- Ghost: committed catalog reloads (`lc_catalog_reloaded`). -/
+  reloads : Nat
 
 /-- The state after a successful open (`lc_open`). -/
 def initS (e : Nat) : S :=
   { phase := 1, gen := 1, dsc := 1, editable := e, demand := 1, ack := 0, prepOk := 0,
     prepGen := 0, prepDsc := 0, s0 := Slot.empty, s1 := Slot.empty, nextInc := 1,
     created := 0, released := 0, deferred := 0, req := 1, susp := 0, wakes := 0,
-    failed := 0, pinned := 0, baseline := 1, saving := 0, saveOff := 0 }
+    failed := 0, pinned := 0, baseline := 1, saving := 0, saveOff := 0,
+    reloads := 0 }
 
 /-- One slot is well formed: bounded state and obligation, free slots carry nothing, reserved
     slots carry no obligation, occupied slots have a fresh incarnation and a serial that does
@@ -105,7 +108,9 @@ def Inv (s : S) : Prop :=
   (s.phase = 1 → s.ack < s.demand →
     s.req = 1 ∨ s.deferred = 1 ∨ s.susp = 1 ∨
     (s.s0.st ≠ 0 ∧ s.demand ≤ s.s0.serial) ∨ (s.s1.st ≠ 0 ∧ s.demand ≤ s.s1.serial)) ∧
-  s.phase ≤ 3 ∧ 1 ≤ s.nextInc
+  -- These are Odin booleans. A deferred reload must retain an actual
+  -- wake or suspension, not an arbitrary nonzero natural.
+  s.deferred ≤ 1 ∧ s.susp ≤ 1 ∧ s.phase ≤ 3 ∧ 1 ≤ s.nextInc
 
 /-- The actions of `lifecycle.odin`. Slot-specific actions are written for both slots. -/
 inductive Step : S → S → Prop where
@@ -121,6 +126,18 @@ inductive Step : S → S → Prop where
       s.phase = 1 → s.gen ≤ g → s.dsc ≤ d → (s.gen < g ∨ s.dsc < d) →
       (s.gen < g → s.editable = 1) → (s.deferred = 1 ∨ s.susp = 1) →
       Step s { s with gen := g, dsc := d, demand := s.demand + 1 }
+  /-- `lc_catalog_reloaded`: a validated library reload is not an edit. It needs only a live
+      window (editable or read-only), advances the generation, the descriptor and the damage
+      serial by exactly one, never touches the baseline and requests one display when drawing is
+      neither suspended nor deferred. A rejected reload is not a step: the state is unchanged. -/
+  | reloadReq (s : S) :
+      s.phase = 1 → s.deferred = 0 → s.susp = 0 →
+      Step s { s with gen := s.gen + 1, dsc := s.dsc + 1, demand := s.demand + 1, req := 1,
+                      reloads := s.reloads + 1 }
+  | reloadWait (s : S) :
+      s.phase = 1 → (s.deferred ≠ 0 ∨ s.susp ≠ 0) →
+      Step s { s with gen := s.gen + 1, dsc := s.dsc + 1, demand := s.demand + 1,
+                      reloads := s.reloads + 1 }
   /-- `lc_resize` with valid metrics and no retained damage. -/
   | resizeReq (s : S) :
       s.phase = 1 → s.deferred = 0 →
@@ -337,14 +354,41 @@ theorem retry_preserves {s s' : S} (hs : Step s s') (hr : s'.deferred = 1 ∧ s.
     s'.ack = s.ack ∧ s'.created = s.created := by
   cases hs <;> dsimp only [initS, Slot.empty] at hr ⊢ <;> omega
 
-/-- The generation changes only in a live editable window (or at a fresh open). -/
+/-- The generation changes only (a) in a live editable window (an edit), (b) at a fresh open, or
+    (c) by exactly one catalog reload in a live window, which keeps the baseline and counts
+    itself in `reloads`. A read-only window therefore only ever changes generation by a reload. -/
 theorem gen_authorized {s s' : S} (hs : Step s s') (hg : s'.gen ≠ s.gen) :
-    (s.phase = 1 ∧ s.editable = 1) ∨ s.phase = 0 := by
+    (s.phase = 1 ∧ s.editable = 1) ∨ s.phase = 0 ∨
+      (s.phase = 1 ∧ s'.gen = s.gen + 1 ∧ s'.reloads = s.reloads + 1 ∧ s'.baseline = s.baseline) := by
   cases hs <;> dsimp only [initS, Slot.empty] at hg ⊢ <;> omega
+
+/-- Without a reload, a read-only window never changes generation. -/
+theorem read_only_gen {s s' : S} (hs : Step s s') (ro : s.editable = 0) (_alive : s.phase ≠ 0)
+    (hr : s'.reloads = s.reloads) : s'.gen = s.gen := by
+  cases hs <;> dsimp only [initS, Slot.empty] at ro hr ⊢ <;> omega
+
+/-- A reload preserves everything the document owns: the baseline (clean/dirty projection),
+    editability and the save state. -/
+theorem reload_preserves_document {s s' : S} (hs : Step s s') (hr : s'.reloads ≠ s.reloads)
+    (alive : s.phase ≠ 0) :
+    s'.baseline = s.baseline ∧ s'.editable = s.editable ∧ s'.saving = s.saving ∧
+      s'.saveOff = s.saveOff ∧ s'.gen = s.gen + 1 := by
+  cases hs <;> dsimp only [initS, Slot.empty] at hr alive ⊢ <;> omega
+
+/-- A reload invalidates the prepared stamp: the next encode needs a fresh prepare. -/
+theorem reload_stales_prepare {s s' : S} (hs : Step s s') (hr : s'.reloads ≠ s.reloads)
+    (hp : s.prepGen = s.gen) : s'.prepGen ≠ s'.gen := by
+  cases hs <;> dsimp only [initS, Slot.empty] at hr hp ⊢ <;> omega
+
+/-- Any live window admits a reload, whatever its editability or retained damage. -/
+theorem reload_available {s : S} (hp : s.phase = 1) : ∃ s', Step s s' ∧ s'.reloads = s.reloads + 1 := by
+  by_cases h : s.deferred = 0 ∧ s.susp = 0
+  · exact ⟨_, Step.reloadReq s hp h.1 h.2, rfl⟩
+  · exact ⟨_, Step.reloadWait s hp (by omega), rfl⟩
 
 /-- A read-only window never advances its baseline (no persistence). -/
 theorem read_only_baseline {s s' : S} (h : Reach s) (hs : Step s s') (ro : s.editable = 0)
-    (alive : s.phase ≠ 0) : s'.baseline = s.baseline := by
+    (_alive : s.phase ≠ 0) : s'.baseline = s.baseline := by
   have hi := inv_reach h
   unfold Inv at hi
   cases hs <;> dsimp only [initS, Slot.empty] <;> omega

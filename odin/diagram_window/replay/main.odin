@@ -153,6 +153,7 @@ OPS :: [?]string {
 	"undo",
 	"redo",
 	"overlay",
+	"reload",
 	"resize",
 	"busy",
 	"begin",
@@ -286,12 +287,12 @@ uses_of :: proc(op: string) -> (u: Uses, known: bool) {
 	case "reconcile":
 		return Uses{a_hi = 3}, true
 	case "begin":
-		return Uses{a_lo = 1, a_hi = 3, b = true}, true
+		return Uses{a_lo = 1, a_hi = 4, b = true}, true
 	case "cancel", "encode":
 		return Uses{a_hi = 1, b = true}, true
 	case "complete":
 		return Uses{a_hi = 1, c = true, b = true}, true
-	case "undo", "redo", "overlay", "busy", "tick", "close", "fail", "drain", "timeout", "teardown", "save_busy":
+	case "undo", "redo", "overlay", "reload", "busy", "tick", "close", "fail", "drain", "timeout", "teardown", "save_busy":
 		return Uses{}, true
 	}
 	return {}, false
@@ -468,6 +469,26 @@ apply_overlay :: proc(h: ^win.Host) -> bool {
 	return h.display_requests > before
 }
 
+// A catalog reload as the production reload transaction commits it: the editor is staged
+// against a catalog (here the live one, which is trivially compatible), the lifecycle admits
+// exactly generation + 1 and the stage token is committed. A rejection restores the session.
+apply_reload :: proc(h: ^win.Host) -> bool {
+	tok: edit.Catalog_Token
+	if !edit.catalog_stage(&h.sess, h.sess.catalog, &tok) {
+		return false
+	}
+	accepted, _ := win.lc_catalog_reloaded(&h.lc, h.sess.generation)
+	if !accepted {
+		_ = edit.catalog_stage_restore(&h.sess, &tok)
+		return false
+	}
+	_ = edit.catalog_stage_commit(&h.sess, &tok)
+	// The production transaction rebinds the controller to the new generation inside the
+	// reload; without it the next event would resynchronize and bump the descriptor again.
+	_ = input.controller_bind(&h.ctrl, h.binding)
+	return true
+}
+
 // A draw callback that finds the host busy. The section is entered by hand (an AppKit
 // callback during a title update does the same) and left without the unwind wake: the model's
 // own `tick` action is that wake.
@@ -547,6 +568,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		ok = apply_history(h, false)
 	case "overlay":
 		ok = apply_overlay(h)
+	case "reload":
+		ok = apply_reload(h)
 	case "resize":
 		before := h.display_requests
 		win.host_resize(nil, h, metrics_for(a.b))

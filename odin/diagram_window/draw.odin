@@ -92,7 +92,7 @@ compose_prepare :: proc(h: ^Host, m: window.Metrics, meta: ^Frame_Meta) -> (targ
 	if meta != nil {
 		meta.gen = snap.generation
 		meta.catalog_epoch = h.binding.catalog_epoch
-		hi :=edit.history_info(&h.sess, false)
+		hi := edit.history_info(&h.sess, false)
 		meta.can_undo = hi.can_undo
 		meta.can_redo = hi.can_redo
 		meta.items = len(snap.doc.elements) + len(snap.doc.connectors)

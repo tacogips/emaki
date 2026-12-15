@@ -2,7 +2,7 @@
 #+test
 package emaki_diagram_watch
 
-// The real Darwin adapter over generated fixtures in a private directory under .raven: ordinary
+// The real Darwin adapter over generated fixtures in a private directory under TMPDIR: ordinary
 // edits, atomic replacement, deletion, symlinks, FIFOs, directories, size limits and descriptor
 // accounting. The fixture directory is created and removed by each test.
 
@@ -10,6 +10,7 @@ import catalog "../diagram_catalog"
 import "core:c"
 import "core:fmt"
 import "core:mem"
+import "core:os"
 import "core:strings"
 import "core:testing"
 
@@ -45,9 +46,10 @@ Dir :: struct {
 }
 
 dir_make :: proc(name: string) -> Dir {
-	_ = t_mkdir(".raven", 0o755)
-	_ = t_mkdir(".raven/diagram-watch-fixtures", 0o755)
-	path := fmt.tprintf(".raven/diagram-watch-fixtures/%s-%d", name, int(t_getpid()))
+	// AGENTS.md: fixtures live under the private run directory named by TMPDIR.
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if len(base) == 0 {base = "/tmp"}
+	path := fmt.tprintf("%s/diagram-watch-%s-%d", base, name, int(t_getpid()))
 	d := Dir {
 		path  = path,
 		names = make([dynamic]string, 0, 8, context.temp_allocator),

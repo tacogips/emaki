@@ -16,6 +16,7 @@ odin/diagram_watch/review-loop.md first and resolve the most recent failure firs
 import glob
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,19 @@ NEGATIVES = {
     "epoch": "catalog epoch advanced on commit:",
     "authority": "st.gen:",
     "parses": "st.parses within ",
+    "quota": "quota boundary vector 0",
 }
+WINDOW_QNT = "odin/diagram_window/window.qnt"
+WINDOW_TRACES = ".raven/diagram-watch-window-traces"
+WINDOW_REGRESSION = "odin/diagram_window/tests/reload-empty-undo.itf.json"
+
+
+def window_cases():
+    with open(WINDOW_QNT, encoding="utf-8") as src:
+        names = set(re.findall(r"^\s*run\s+(\w+_run)\s*=", src.read(), re.MULTILINE))
+    names.update(("reload_empty_undo_run", "reload_read_only_run", "reload_preserves_dirty_run",
+                  "close_pending_deferred_run"))
+    return [f"{WINDOW_TRACES}/{name}.itf.json" for name in sorted(names)] + [WINDOW_REGRESSION]
 
 
 def test_cmd(pkg, out):
@@ -55,8 +68,46 @@ def steps():
             lambda: ["odin", "build", "odin/diagram_window/app", "-vet", "-out:.raven/diagram-watch-cli"],
         ),
         ("lean", lambda: [RAVEN, "lean", "prove", "odin/diagram_watch/Watch.lean"]),
-        ("quint-typecheck", lambda: ["quint", "typecheck", QNT]),
-        ("quint-witnesses", lambda: ["quint", "test", QNT, "--main", "watch", "--backend", "rust", "--match", "_run$"]),
+        ("lean-window", lambda: [RAVEN, "lean", "prove", "odin/diagram_window/Window.lean"]),
+        ("quint-check", lambda: [RAVEN, "quint", "check", QNT]),
+        ("quint-check-window", lambda: [RAVEN, "quint", "check", WINDOW_QNT]),
+        (
+            "quint-witnesses",
+            lambda: [
+                "quint", "test", QNT, "--main", "watch", "--backend", "rust", "--match", "_run$",
+                "--out-itf", f"{TRACE_DIR}/witness-{{test}}-{{seq}}.itf.json",
+            ],
+        ),
+        (
+            "quint-witnesses-window",
+            lambda: ["quint", "test", WINDOW_QNT, "--main", "window", "--backend", "rust", "--match", "_run$",
+                     "--seed", SEED, "--out-itf", f"{WINDOW_TRACES}/{{test}}.itf.json"],
+        ),
+        (
+            "quint-run-window",
+            lambda: [
+                "quint", "run", WINDOW_QNT, "--main", "window", "--invariant", "safe", "--backend", "rust",
+                "--max-samples", "1000", "--max-steps", "60", "--seed", SEED,
+            ],
+        ),
+        (
+            "window-replay-build",
+            lambda: [
+                "odin", "build", "odin/diagram_window/replay", "-vet", "-vet-packages:main",
+                "-out:.raven/diagram-watch-window-replay",
+            ],
+        ),
+        (
+            "window-directed",
+            lambda: [".raven/diagram-watch-window-replay", *window_cases()],
+        ),
+        (
+            "window-replay",
+            lambda: [
+                "env", "RAVEN_RUNNER=odin/diagram_window/replay", RAVEN, "quint", "test",
+                WINDOW_QNT, "safe", "100", "60", SEED,
+            ],
+        ),
         (
             "quint-run",
             lambda: [
@@ -126,6 +177,11 @@ def run_step(name, argv, env):
     # A negative control passes only when the replay rejected the perturbation (exit 1),
     # never when it could not start or crashed (126, 127, signals).
     effective = code
+    if name in ("window-directed", "window-replay"):
+        count = len(window_cases()) if name == "window-directed" else 100
+        with open(log, encoding="utf-8", errors="replace") as f:
+            if f"Replayed {count} traces (window) leaks=0 bad_frees=0" not in f.read().splitlines():
+                effective = 1
     if expect_fail or name == "replay":
         with open(log, encoding="utf-8", errors="replace") as f:
             output = f.read()
@@ -133,7 +189,7 @@ def run_step(name, argv, env):
             needle = NEGATIVES[name.removeprefix("replay-negative-")]
             effective = int(not (code == 1 and " kind STATE_MISMATCH\n" in output
                                  and f"\n  field {needle}" in output))
-        elif "Replayed 50 traces (watch) leaks=0 bad_frees=0" not in output:
+        elif f"Replayed {len(glob.glob(f'{TRACE_DIR}/*.itf.json'))} traces (watch) leaks=0 bad_frees=0" not in output:
             effective = 1
     print(f"{name} exit={code}{' (negative control: failure expected)' if expect_fail else ''} log={log}", flush=True)
     return effective, code
@@ -145,6 +201,8 @@ def main():
     os.makedirs(".raven", exist_ok=True)
     shutil.rmtree(TRACE_DIR, ignore_errors=True)
     os.makedirs(TRACE_DIR, exist_ok=True)
+    shutil.rmtree(WINDOW_TRACES, ignore_errors=True)
+    os.makedirs(WINDOW_TRACES, exist_ok=True)
     table = dict(steps())
     wanted = sys.argv[1:] or [n for n, _ in steps()]
     for n in wanted:

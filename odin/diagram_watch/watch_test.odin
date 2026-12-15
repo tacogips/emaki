@@ -632,3 +632,79 @@ repeated_good_and_bad_cycles_release_every_owner :: proc(t: ^testing.T) {
 	testing.expect(t, w.stats.records_made - w.stats.records_freed <= 2 * MAX_PATHS)
 	testing.expect(t, w.q.used < 8 * 1024 * 1024)
 }
+
+// ---- conflict-cache lifetime (design I3) --------------------------------------------------------
+
+@(test)
+duplicate_key_is_released_when_the_vector_changes_or_returns_to_active :: proc(t: ^testing.T) {
+	env: Env
+	testing.expect_value(t, env_make(&env, {"a.jsonl", "b.jsonl"}), Init_Status.Ok)
+	defer env_end(&env, t)
+	w := &env.w
+	env.fake.files[0].bytes = shape_line("custom/x")
+	env.fake.files[1].bytes = shape_line("custom/y")
+	testing.expect_value(t, commit(&env, 0), Poll.Proposal)
+
+	// A duplicate pins its record vector in the key.
+	env.fake.files[1].bytes = shape_line("custom/x")
+	testing.expect_value(t, commit(&env, 0), Poll.Failed)
+	testing.expect(t, w.dup_valid && w.dup_key[1] != nil)
+
+	// A different vector (sibling repaired) drops the key and its reference at once.
+	env.fake.files[1].bytes = shape_line("custom/z")
+	testing.expect_value(t, observe(w, 0), Poll.Proposal)
+	testing.expect_value(t, w.dup_valid, false)
+	testing.expect(t, w.dup_key[0] == nil && w.dup_key[1] == nil)
+	testing.expect(t, verify(w) && accept(w))
+	retire(w)
+	testing.expect(t, has_id(active_catalog(w), "custom/z"))
+
+	// A new duplicate, then the vector returns to the active one: Unchanged drops the key.
+	env.fake.files[1].bytes = shape_line("custom/x")
+	testing.expect_value(t, commit(&env, 0), Poll.Failed)
+	testing.expect(t, w.dup_valid)
+	env.fake.files[1].bytes = shape_line("custom/z")
+	testing.expect_value(t, commit(&env, 0), Poll.Unchanged)
+	testing.expect_value(t, w.dup_valid, false)
+	testing.expect(t, w.dup_key[0] == nil && w.dup_key[1] == nil)
+}
+
+@(test)
+compatibility_key_is_released_on_generation_change_vector_change_and_unchanged :: proc(t: ^testing.T) {
+	env: Env
+	testing.expect_value(t, env_make(&env, {"a.jsonl", "b.jsonl"}), Init_Status.Ok)
+	defer env_end(&env, t)
+	w := &env.w
+	env.fake.files[0].bytes = shape_line("custom/x")
+	env.fake.files[1].bytes = shape_line("custom/y")
+	testing.expect_value(t, commit(&env, 3), Poll.Proposal)
+
+	// Candidate (x, z) conflicts semantically with the session at generation 3.
+	env.fake.files[1].bytes = shape_line("custom/z")
+	testing.expect_value(t, observe(w, 3), Poll.Proposal)
+	reject(w, .Semantic, .Compatibility, 0, 0, "needs a missing port", 3)
+	testing.expect(t, w.cmp_valid && w.cmp_key[1] != nil)
+	testing.expect_value(t, observe(w, 3), Poll.Cached)
+	testing.expect(t, w.cmp_valid)
+
+	// An edit, undo or redo changes the generation: the key and its records are released.
+	testing.expect_value(t, observe(w, 4), Poll.Proposal)
+	testing.expect_value(t, w.cmp_valid, false)
+	testing.expect(t, w.cmp_key[0] == nil && w.cmp_key[1] == nil)
+	reject(w, .Semantic, .Compatibility, 0, 0, "needs a missing port", 4)
+	testing.expect(t, w.cmp_valid)
+
+	// A changed vector releases it too.
+	env.fake.files[1].bytes = shape_line("custom/w")
+	testing.expect_value(t, observe(w, 4), Poll.Proposal)
+	testing.expect_value(t, w.cmp_valid, false)
+	testing.expect(t, w.cmp_key[1] == nil)
+	reject(w, .Semantic, .Compatibility, 0, 0, "needs a missing port", 4)
+	testing.expect(t, w.cmp_valid)
+
+	// Returning to the active vector (Unchanged) releases it.
+	env.fake.files[1].bytes = shape_line("custom/y")
+	testing.expect_value(t, observe(w, 4), Poll.Unchanged)
+	testing.expect_value(t, w.cmp_valid, false)
+	testing.expect(t, w.cmp_key[0] == nil && w.cmp_key[1] == nil)
+}
