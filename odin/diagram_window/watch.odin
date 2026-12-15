@@ -20,7 +20,7 @@ import input "../diagram_input"
 import presenter "../diagram_presenter"
 import dview "../diagram_view"
 import watch "../diagram_watch"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 
 Reload_Outcome :: enum u8 {

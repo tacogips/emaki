@@ -14,7 +14,7 @@ import edit "../diagram_edit"
 import codec "../diagram_io"
 import svg "../diagram_svg"
 import view "../diagram_view"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 
@@ -157,7 +157,7 @@ params :: proc(scene := "", family := "") -> Frame_Params {
 		camera = dg.camera_make(0, 0, 10000),
 		origin = {3.25, 2.5},
 		size = {96, 64},
-		clip = metal.Rect{0, 0, 100, 70},
+		clip = gpu.Rect{0, 0, 100, 70},
 		target = paths.Target{logical = {100, 70}, pixels = {200, 140}},
 	}
 }
@@ -303,30 +303,30 @@ checked_counts_and_revisions :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------------------
 
 Mrig :: struct {
-	renderer: metal.Renderer,
+	renderer: gpu.Renderer,
 	pp:       paths.Painter,
 	tp:       text.Painter,
 	v:        view.View,
 }
 
 mrig_init :: proc(r: ^Mrig) -> bool {
-	if err := metal.renderer_init(&r.renderer); err != "" {
+	if err := gpu.renderer_init(&r.renderer); err != "" {
 		if len(err) > 0 {delete(err)}
 		return false
 	}
 	if e := paths.painter_init(&r.pp, &r.renderer); e != .None {
-		metal.renderer_destroy(&r.renderer)
+		gpu.renderer_destroy(&r.renderer)
 		return false
 	}
 	if e := text.painter_init(&r.tp, &r.renderer); e != .None {
 		paths.painter_destroy(&r.pp)
-		metal.renderer_destroy(&r.renderer)
+		gpu.renderer_destroy(&r.renderer)
 		return false
 	}
 	if e := view.view_init(&r.v, &r.renderer, &r.pp, &r.tp); e != .None {
 		text.painter_destroy(&r.tp)
 		paths.painter_destroy(&r.pp)
-		metal.renderer_destroy(&r.renderer)
+		gpu.renderer_destroy(&r.renderer)
 		return false
 	}
 	return true
@@ -336,7 +336,7 @@ mrig_destroy :: proc(r: ^Mrig) {
 	view.view_destroy(&r.v)
 	text.painter_destroy(&r.tp)
 	paths.painter_destroy(&r.pp)
-	metal.renderer_destroy(&r.renderer)
+	gpu.renderer_destroy(&r.renderer)
 }
 
 // ---------------------------------------------------------------------------------------

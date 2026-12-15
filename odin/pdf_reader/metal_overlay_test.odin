@@ -17,7 +17,7 @@ import "core:testing"
 import "core:time"
 import page "../page"
 import pc "../pdf_cache"
-import metal "../../vendor/gekko/metal"
+import metal "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 

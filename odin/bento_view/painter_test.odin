@@ -11,7 +11,7 @@ import "core:fmt"
 import "core:slice"
 import "core:testing"
 import "core:time"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import bi "interaction"
 
 Sweep_Alloc :: struct {

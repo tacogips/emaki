@@ -5,14 +5,14 @@ package rich_editor
 
 import rl "../rich_layout"
 import rc "../rich_commands"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 import rp "../rich_paint"
 
 // Bounds and ancestor clip are top-left window points. Everything must be finite, the target
 // metrics valid and the converted integer extents representable.
 @(private)
-rect_ok :: proc(r: metal.Rect) -> bool {
+rect_ok :: proc(r: gpu.Rect) -> bool {
 	return(
 		finite64(r.x) && finite64(r.y) && finite64(r.width) && finite64(r.height) &&
 		r.width >= 0 && r.height >= 0 && r.width < COORD_LIMIT && r.height < COORD_LIMIT &&
@@ -25,7 +25,7 @@ rect_ok :: proc(r: metal.Rect) -> bool {
 COORD_LIMIT :: 1.0e7
 
 @(private)
-intersect :: proc(a, b: metal.Rect) -> metal.Rect {
+intersect :: proc(a, b: gpu.Rect) -> gpu.Rect {
 	left := max(a.x, b.x)
 	top := max(a.y, b.y)
 	right := min(a.x + a.width, b.x + b.width)
@@ -33,7 +33,7 @@ intersect :: proc(a, b: metal.Rect) -> metal.Rect {
 	if !(right > left) || !(bottom > top) {
 		return {}
 	}
-	return metal.Rect{left, top, right - left, bottom - top}
+	return gpu.Rect{left, top, right - left, bottom - top}
 }
 
 // configure installs a validated snapshot atomically. Invalid input changes nothing.
@@ -63,7 +63,7 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	if style.gutter.enabled {
 		inset = rp.GUTTER_WIDTH
 	}
-	text_box := metal.Rect{viewport.bounds.x + inset, viewport.bounds.y, viewport.bounds.width - inset, viewport.bounds.height}
+	text_box := gpu.Rect{viewport.bounds.x + inset, viewport.bounds.y, viewport.bounds.width - inset, viewport.bounds.height}
 	p.text_clip = intersect(text_box, viewport.clip)
 	area := text_area(p)
 	p.vp_valid = area.w > 0 && area.h > 0 && p.text_clip.width > 0 && p.text_clip.height > 0

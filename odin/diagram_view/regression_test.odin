@@ -10,7 +10,7 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 // ---------------------------------------------------------------------------------------
 // 1. A narrow sprite scissor must never survive into the next span (real Metal readback).
@@ -35,13 +35,13 @@ sprite_scissor_never_leaks_into_quads_after_sprites_or_invisible_paths :: proc(t
 		// Craft Sprites[0] -> Paths (all invisible: zero-size clip, so Gekko issues no
 		// setter) -> Quads[0] -> Sprites[1:] -> Quads[1]. Any leaked scissor clips a quad.
 		logical := in_.target.logical
-		full := metal.Rect{0, 0, logical.x, logical.y}
-		half := metal.Rect{0, 0, logical.x / 2, logical.y}
+		full := gpu.Rect{0, 0, logical.x, logical.y}
+		half := gpu.Rect{0, 0, logical.x / 2, logical.y}
 		clear(&f.quads)
-		append(&f.quads, metal.Quad{bounds = full, clip = full, rgba = {1, 0, 0, 1}})
-		append(&f.quads, metal.Quad{bounds = half, clip = half, rgba = {0, 1, 0, 1}})
+		append(&f.quads, gpu.Quad{bounds = full, clip = full, rgba = {1, 0, 0, 1}})
+		append(&f.quads, gpu.Quad{bounds = half, clip = half, rgba = {0, 1, 0, 1}})
 		for &d in f.draws {
-			d.clip = metal.Rect{}
+			d.clip = gpu.Rect{}
 		}
 		// Keep sprite ink inside the final opaque green quad. Otherwise
 		// the second line can paint valid text onto the red half.

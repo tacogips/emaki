@@ -14,7 +14,7 @@ package metalview
 import "../editor"
 import "../heightmap"
 import "../vim"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 VIM_BAR_WIDTH :: f64(2)
 VIM_BLOCK_FACTOR :: f64(0.6)
@@ -23,7 +23,7 @@ VIM_UNDERLINE_HEIGHT :: f64(2)
 // otherwise the character under the Normal-mode caret vanishes into the same solid colour.
 VIM_BLOCK_ALPHA :: f32(0.35)
 
-caret_quad_index :: proc(v: ^View, quads: []metal.Quad) -> int {
+caret_quad_index :: proc(v: ^View, quads: []gpu.Quad) -> int {
 	want := v.style.editor.caret
 	for q, i in quads {
 		if q.rgba == want && q.bounds.width <= f64(v.style.editor.caret_width) && q.bounds.width > 0 && q.bounds.height > 0 {
@@ -35,7 +35,7 @@ caret_quad_index :: proc(v: ^View, quads: []metal.Quad) -> int {
 
 // `row_h` is the unclipped row band height (0 when unknown). The scene clips the caret to the
 // content rect, so a row cut off at the bottom must not slide its underline up onto the cut.
-shaped_caret :: proc(b, clip: metal.Rect, shape: vim.Cursor_Shape, font_size: f64, row_h: f64 = 0) -> metal.Rect {
+shaped_caret :: proc(b, clip: gpu.Rect, shape: vim.Cursor_Shape, font_size: f64, row_h: f64 = 0) -> gpu.Rect {
 	r := b
 	switch shape {
 	case .Bar:
@@ -62,7 +62,7 @@ shaped_caret :: proc(b, clip: metal.Rect, shape: vim.Cursor_Shape, font_size: f6
 	return r
 }
 
-apply_caret_shape :: proc(v: ^View, quads: []metal.Quad) {
+apply_caret_shape :: proc(v: ^View, quads: []gpu.Quad) {
 	v.caret_set = false
 	sel := editor.engine_selection(v.eng)
 	if !editor.engine_vim_enabled(v.eng) || !v.adapter.caret_visible || sel.anchor != sel.head {
@@ -78,7 +78,7 @@ apply_caret_shape :: proc(v: ^View, quads: []metal.Quad) {
 	if !visible {
 		return
 	}
-	clip := metal.Rect{f64(content.left), f64(content.top), f64(content.width), f64(content.height)}
+	clip := gpu.Rect{f64(content.left), f64(content.top), f64(content.width), f64(content.height)}
 	shape := editor.engine_cursor_shape(v.eng)
 	row_h := f64(heightmap.line_height(&v.eng.hm))
 	quads[i].bounds = shaped_caret(quads[i].bounds, clip, shape, v.size, row_h)

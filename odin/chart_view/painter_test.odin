@@ -10,7 +10,7 @@ package chart_view
 import "base:runtime"
 import "core:testing"
 import "core:unicode/utf8"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import ci "interaction"
 

@@ -9,7 +9,7 @@ package emaki_diagram_view
 import "core:math"
 import "core:testing"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 
 // ---------------------------------------------------------------------------------------
@@ -442,7 +442,7 @@ grid_counts_and_step_doubling :: proc(t: ^testing.T) {
 	}
 	// An empty clip draws nothing and still publishes.
 	in_ := fixture_input(&doc, &cat, nil, 10000, 1, 9)
-	in_.clip = metal.Rect{0, 0, 0, 0}
+	in_.clip = gpu.Rect{0, 0, 0, 0}
 	testing.expect_value(t, view_prepare(&rig.view, &in_), Error.None)
 	testing.expect_value(t, len(rig.view.current.spans), 0)
 

@@ -10,7 +10,7 @@ import "core:testing"
 import d "../drawing"
 import i "../drawing_input"
 import lc "lifecycle"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 
 f32_bits :: proc(b: u32) -> f32 {return transmute(f32)b}
@@ -59,7 +59,7 @@ classification_uses_bit_tests :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------------------
 
 base_input :: proc() -> Prepare_Input {
-	return Prepare_Input{camera = {0, 0, 1}, viewport = VIEWPORT, clip = metal.Rect{0, 0, 100, 70}, target = target_at(1)}
+	return Prepare_Input{camera = {0, 0, 1}, viewport = VIEWPORT, clip = gpu.Rect{0, 0, 100, 70}, target = target_at(1)}
 }
 
 expect_geo :: proc(t: ^testing.T, in_: Prepare_Input, want: Error, what: string, loc := #caller_location) {
@@ -102,7 +102,7 @@ geometry_validation_boundaries :: proc(t: ^testing.T) {
 	expect_geo(t, pan(16777218, 0), .Limit, "pan one over")
 	expect_geo(t, pan(0, f32_bits(MAX32)), .Limit, "pan largest finite")
 
-	rect :: proc(vp: bool, r: metal.Rect) -> Prepare_Input {
+	rect :: proc(vp: bool, r: gpu.Rect) -> Prepare_Input {
 		in_ := base_input()
 		if vp {in_.viewport = r} else {in_.clip = r}
 		return in_

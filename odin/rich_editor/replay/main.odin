@@ -26,7 +26,7 @@ import "core:os"
 import re ".."
 import rc "../../rich_commands"
 import typography "../../typography"
-import metal "../../../vendor/gekko/metal"
+import gpu "../../../vendor/gekko/gpu"
 import window "../../../vendor/gekko/window"
 import q "../../../vendor/raven/quint-odin"
 
@@ -191,7 +191,7 @@ make_style :: proc() -> (re.Style, bool) {
 }
 
 viewport_for :: proc(sx: int, focused: bool) -> re.Viewport {
-	box := metal.Rect{PANEL_X, PANEL_Y, VIEW_WIDTH, VIEW_HEIGHT}
+	box := gpu.Rect{PANEL_X, PANEL_Y, VIEW_WIDTH, VIEW_HEIGHT}
 	scale := f64(sx)
 	return re.Viewport {
 		bounds = box,

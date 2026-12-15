@@ -16,7 +16,7 @@ import "core:testing"
 import edit "../diagram_edit"
 import input "../diagram_input"
 import presenter "../diagram_presenter"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import window "../../vendor/gekko/window"
 

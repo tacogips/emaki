@@ -9,7 +9,7 @@ package chart_view
 // anchor and tooltip bounds and plot-local coordinates for the grid, ticks and segments:
 // the plot origin is added exactly once and scroll is never subtracted again.
 
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import ci "interaction"
 

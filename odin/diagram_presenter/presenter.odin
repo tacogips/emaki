@@ -26,7 +26,7 @@ import edit "../diagram_edit"
 import view "../diagram_view"
 import svg "../diagram_svg"
 import "core:mem"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 
 Status :: enum u8 {
@@ -72,7 +72,7 @@ Frame_Params :: struct {
 	camera:           dg.Diagram_Camera,
 	origin:           [2]f64,
 	size:             [2]f64,
-	clip:             metal.Rect,
+	clip:             gpu.Rect,
 	target:           paths.Target,
 	overlay:          ^view.Overlay,
 	overlay_revision: u64,

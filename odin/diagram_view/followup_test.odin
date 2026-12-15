@@ -10,7 +10,7 @@ import "base:runtime"
 import "core:math"
 import "core:testing"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 // An allocator that fails exactly one allocation: the `fail_at`-th (zero based) allocating
 // call. Frees and everything else pass through to `backing`. `fail_at < 0` never fails.
@@ -202,7 +202,7 @@ candidate_budget_is_enforced_when_the_clip_draws_nothing :: proc(t: ^testing.T) 
 
 	// A new scene revision with an empty clip: no quad, path or sprite would be recorded.
 	in_.scene_revision = 2
-	in_.clip = metal.Rect{0, 0, 0, 0}
+	in_.clip = gpu.Rect{0, 0, 0, 0}
 	testing.expect_value(t, view_prepare(&rig.view, &in_), Error.Limit)
 	testing.expect(t, rig.view.current == cur)
 	testing.expect(t, rig.view.scene == scene)

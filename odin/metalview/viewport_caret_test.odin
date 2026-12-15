@@ -5,7 +5,7 @@ package metalview
 import "core:testing"
 import "../editor"
 import "../vim"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 @(private = "file")
 caret_view :: proc(e: ^editor.Engine) -> (v: View) {
@@ -28,8 +28,8 @@ caret_found_when_clipped_at_right_edge :: proc(t: ^testing.T) {
 	}
 	defer editor.engine_destroy(&e)
 	v := caret_view(&e)
-	r := metal.Rect{89.5, 4, 0.5, 20}
-	quads := [1]metal.Quad{{bounds = r, clip = r, rgba = v.style.editor.caret}}
+	r := gpu.Rect{89.5, 4, 0.5, 20}
+	quads := [1]gpu.Quad{{bounds = r, clip = r, rgba = v.style.editor.caret}}
 	apply_caret_shape(&v, quads[:])
 	testing.expect(t, v.caret_set)
 }
@@ -46,8 +46,8 @@ block_caret_stays_translucent :: proc(t: ^testing.T) {
 	defer editor.engine_destroy(&e)
 	v := caret_view(&e)
 	testing.expect_value(t, editor.engine_cursor_shape(&e), vim.Cursor_Shape.Block)
-	r := metal.Rect{10, 4, f64(v.style.editor.caret_width), 20}
-	quads := [1]metal.Quad{{bounds = r, clip = r, rgba = v.style.editor.caret}}
+	r := gpu.Rect{10, 4, f64(v.style.editor.caret_width), 20}
+	quads := [1]gpu.Quad{{bounds = r, clip = r, rgba = v.style.editor.caret}}
 	apply_caret_shape(&v, quads[:])
 	testing.expect(t, quads[0].rgba[3] <= VIM_BLOCK_ALPHA)
 	testing.expect(t, quads[0].rgba[3] > 0)
@@ -56,10 +56,10 @@ block_caret_stays_translucent :: proc(t: ^testing.T) {
 // A row cut off at the viewport bottom keeps its underline below the cut (nothing painted).
 @(test)
 underline_is_clipped_on_bottom_cut_row :: proc(t: ^testing.T) {
-	clip := metal.Rect{0, 0, 100, 50}
-	cut := shaped_caret(metal.Rect{10, 40, 2, 10}, clip, .Underline, 20, 20)
+	clip := gpu.Rect{0, 0, 100, 50}
+	cut := shaped_caret(gpu.Rect{10, 40, 2, 10}, clip, .Underline, 20, 20)
 	testing.expect_value(t, cut.height, f64(0))
-	whole := shaped_caret(metal.Rect{10, 20, 2, 20}, clip, .Underline, 20, 20)
+	whole := shaped_caret(gpu.Rect{10, 20, 2, 20}, clip, .Underline, 20, 20)
 	testing.expect_value(t, whole.y, f64(38))
 	testing.expect_value(t, whole.height, f64(2))
 }
@@ -81,8 +81,8 @@ caret_expands_inside_content_but_not_past_right_edge :: proc(t: ^testing.T) {
 	v.root = {0, 0, 200, 100}
 	v.content = {10, 0, 80, 100}
 	for x in ([]f64{10, 87}) {
-		r := metal.Rect{x, 4, f64(v.style.editor.caret_width), 20}
-		quads := [1]metal.Quad{{bounds = r, clip = r, rgba = v.style.editor.caret}}
+		r := gpu.Rect{x, 4, f64(v.style.editor.caret_width), 20}
+		quads := [1]gpu.Quad{{bounds = r, clip = r, rgba = v.style.editor.caret}}
 		apply_caret_shape(&v, quads[:])
 		testing.expect(t, v.caret_set)
 		testing.expect_value(t, quads[0].bounds.width, min(f64(12), 90 - x))

@@ -1,5 +1,17 @@
 # Emaki package decisions
 
+## Framework, toolkit and application
+
+Gekko provides the general UI framework, including scene construction,
+layout and input mechanisms, text services, windows and GPU rendering.
+Emaki supplies reusable components, editor behavior and document views.
+Bukko owns library workflows, persistence and application commands.
+
+For example, Gekko dispatches a pointer drag, Emaki interprets the drag
+as a selection in a page, and Bukko chooses how to use the selection.
+Keep native GPU calls, shaders and GPU test instrumentation inside Gekko.
+This boundary applies to tests and benchmarks throughout the migration.
+
 ## Using Gekko through Emaki on macOS
 
 Initialize Emaki recursively and register its Odin directory once from the

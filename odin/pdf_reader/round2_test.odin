@@ -14,7 +14,7 @@ import "core:testing"
 import "core:unicode/utf8"
 import page "../page"
 import pc "../pdf_cache"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 // ---------------------------------------------------------------------------
 // Finding 3: wheel scroll keeps the current page inside the range
@@ -204,7 +204,7 @@ test_prepare_rejects_bad_clip :: proc(t: ^testing.T) {
 		return
 	}
 	defer reader_release(&r)
-	bad := [?]metal.Rect {
+	bad := [?]gpu.Rect {
 		{0, 0, -1, 1000}, // negative width
 		{0, 0, 1000, -0.5}, // negative height
 		{1.7e308, 0, 1.7e308, 10}, // the far x edge overflows

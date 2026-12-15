@@ -10,7 +10,7 @@ import "core:unicode/utf8"
 import rc "../rich_commands"
 import rl "../rich_layout"
 import typography "../typography"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 
 test_style :: proc(tt: ^testing.T) -> (Style, bool) {
@@ -39,7 +39,7 @@ PANEL_X :: 10.0
 PANEL_Y :: 20.0
 
 test_viewport :: proc(scale: f64, focused := true, width := 300.0, height := 100.0) -> Viewport {
-	box := metal.Rect{PANEL_X, PANEL_Y, width, height}
+	box := gpu.Rect{PANEL_X, PANEL_Y, width, height}
 	return Viewport{bounds = box, clip = box, metrics = test_metrics(scale, 400, 300), focused = focused}
 }
 

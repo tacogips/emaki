@@ -8,14 +8,14 @@ package metalview
 import "core:mem"
 import "core:testing"
 import "../editor"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import ui "../../vendor/gekko/ui"
 
 // Keep at a stable address: the view holds pointers into it.
 Harness :: struct {
 	eng:      editor.Engine,
 	scene:    ui.Window,
-	renderer: metal.Renderer,
+	renderer: gpu.Renderer,
 	view:     View,
 	up:       bool,
 }
@@ -53,7 +53,7 @@ harness_init :: proc(
 		return false
 	}
 	ui.window_init(&h.scene)
-	if rerr := metal.renderer_init(&h.renderer); !testing.expectf(t, rerr == "", "renderer_init: %s", rerr) {
+	if rerr := gpu.renderer_init(&h.renderer); !testing.expectf(t, rerr == "", "renderer_init: %s", rerr) {
 		if len(rerr) > 0 {
 			delete(rerr)
 		}
@@ -65,7 +65,7 @@ harness_init :: proc(
 	testing.expect(t, idok)
 	err := init(&h.view, &h.eng, &h.scene, id, &h.renderer, style_default(), "", limits, allocator)
 	if !testing.expectf(t, err == .None, "init: %v %s", err, view_detail(&h.view)) {
-		metal.renderer_destroy(&h.renderer)
+		gpu.renderer_destroy(&h.renderer)
 		ui.window_close(&h.scene)
 		editor.engine_destroy(&h.eng)
 		return false
@@ -81,7 +81,7 @@ harness_destroy :: proc(h: ^Harness) {
 	destroy(&h.view)
 	ui.window_close(&h.scene)
 	editor.engine_destroy(&h.eng)
-	metal.renderer_destroy(&h.renderer)
+	gpu.renderer_destroy(&h.renderer)
 	h^ = {}
 }
 

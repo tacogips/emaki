@@ -9,7 +9,7 @@ package emaki_diagram_view
 import "core:math"
 import "core:testing"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 
@@ -52,8 +52,8 @@ pixel_fixture :: proc(f: ^Pixel_Fixture, swap: bool, label: string) {
 }
 
 // Effective clip: target ∩ host clip ∩ canvas.
-oracle_clip :: proc(in_: ^Prepare_Input) -> metal.Rect {
-	return rect_intersect(rect_intersect(metal.Rect{0, 0, in_.target.logical.x, in_.target.logical.y}, in_.clip), metal.Rect{in_.origin.x, in_.origin.y, in_.size.x, in_.size.y})
+oracle_clip :: proc(in_: ^Prepare_Input) -> gpu.Rect {
+	return rect_intersect(rect_intersect(gpu.Rect{0, 0, in_.target.logical.x, in_.target.logical.y}, in_.clip), gpu.Rect{in_.origin.x, in_.origin.y, in_.size.x, in_.size.y})
 }
 
 paint_oracle :: proc(o: ^Oracle, f: ^Pixel_Fixture, in_: ^Prepare_Input) {
@@ -158,7 +158,7 @@ fills_match_the_oracle_at_every_scale_and_zoom :: proc(t: ^testing.T) {
 				pixel_fixture(&fx, false, "")
 				rev += 1
 				in_ := fixture_input(&fx.doc, &fx.cat, &fx.side, zoom, scale, rev)
-				if variant == 1 {in_.clip = metal.Rect{20.5, 10.25, 40.3, 30.2}} // all four clip edges inside
+				if variant == 1 {in_.clip = gpu.Rect{20.5, 10.25, 40.3, 30.2}} // all four clip edges inside
 				img, ok := render_input_variant(t, &rig, &in_, variant == 2)
 				if !ok {return}
 				o := oracle_init(img.w, img.h)

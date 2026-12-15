@@ -10,7 +10,7 @@ import "core:unicode/utf8"
 import d "../drawing"
 import i "../drawing_input"
 import lc "lifecycle"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 
@@ -38,31 +38,31 @@ split_lines :: proc(s: string) -> [dynamic]string {
 	return out
 }
 
-rect_isect :: proc(a, b: metal.Rect) -> metal.Rect {
+rect_isect :: proc(a, b: gpu.Rect) -> gpu.Rect {
 	x0, y0 := max(a.x, b.x), max(a.y, b.y)
 	x1, y1 := min(a.x + a.width, b.x + b.width), min(a.y + a.height, b.y + b.height)
-	return metal.Rect{x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
+	return gpu.Rect{x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
 }
 
 // The grid as plain quads, from an independent Rust-style loop.
-oracle_grid :: proc(vp, clip: metal.Rect, pan: [2]f64, zoom: f64) -> [dynamic]metal.Quad {
-	out := make([dynamic]metal.Quad, context.temp_allocator)
+oracle_grid :: proc(vp, clip: gpu.Rect, pan: [2]f64, zoom: f64) -> [dynamic]gpu.Quad {
+	out := make([dynamic]gpu.Quad, context.temp_allocator)
 	eff := eff_of(vp, clip, LOGICAL)
 	step := max(24 * zoom, 8)
 	for x := rem_euclid(-pan.x * zoom, step); x < vp.width; x += step {
 		for y := rem_euclid(-pan.y * zoom, step); y < vp.height; y += step {
-			append(&out, metal.Quad{bounds = {vp.x + x, vp.y + y, 1.5, 1.5}, clip = eff, rgba = GRID_COLOR})
+			append(&out, gpu.Quad{bounds = {vp.x + x, vp.y + y, 1.5, 1.5}, clip = eff, rgba = GRID_COLOR})
 		}
 	}
 	return out
 }
 
 // Grid, then every line of `label` placed on its own, drawn with Gekko directly.
-text_oracle :: proc(t: ^testing.T, r: ^Rig, target: paths.Target, label: string, origin: [2]f64, size, lh: f64, clip: metal.Rect, color: [4]f32, zoom: f64) -> (img: Image, ok: bool) {
+text_oracle :: proc(t: ^testing.T, r: ^Rig, target: paths.Target, label: string, origin: [2]f64, size, lh: f64, clip: gpu.Rect, color: [4]f32, zoom: f64) -> (img: Image, ok: bool) {
 	p, pok := pass_begin(t, r, target)
 	if !pok {return}
 	quads := oracle_grid(VIEWPORT, full_clip(), {0, 0}, zoom)
-	metal.emit_quads(&r.renderer, p.enc, target.logical, target.pixels, quads[:], nil)
+	gpu.emit_quads(&r.renderer, p.enc, target.logical, target.pixels, quads[:], nil)
 
 	scale, sok := text.scale_for_target(target.logical.x, target.logical.y, target.pixels.x, target.pixels.y)
 	testing.expect(t, sok, "scale")
@@ -119,7 +119,7 @@ check_label :: proc(t: ^testing.T, r: ^Rig, label: string, w, h: f32, zoom: f32,
 	if len(extra) > 0 {return}
 
 	o := [2]f64{VIEWPORT.x + 10 * z, VIEWPORT.y + 10 * z}
-	box := metal.Rect{o.x, o.y, f64(w) * z, f64(h) * z}
+	box := gpu.Rect{o.x, o.y, f64(w) * z, f64(h) * z}
 	clip := rect_isect(box, eff_of(VIEWPORT, full_clip(), LOGICAL))
 	want, wok := text_oracle(t, r, in_.target, label, o, 14 * z, 18 * z, clip, WHITE, z)
 	if !wok {return img, false}
@@ -684,7 +684,7 @@ numeric_boundaries_through_prepare :: proc(t: ^testing.T) {
 	defer d.canvas_destroy(&doc)
 	f: Frame
 	defer frame_destroy(&f)
-	in_ := input_of(&doc, 1, viewport = metal.Rect{10, 10, 0, 0})
+	in_ := input_of(&doc, 1, viewport = gpu.Rect{10, 10, 0, 0})
 	testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_), Error.None)
 	in_.target = paths.Target{logical = {f64_bits(1), 70}, pixels = {100, 70}}
 	testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_), Error.Bad_Input)

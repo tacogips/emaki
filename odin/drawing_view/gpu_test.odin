@@ -11,9 +11,9 @@ import "core:testing"
 import d "../drawing"
 import i "../drawing_input"
 import lc "lifecycle"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
-VIEWPORT :: metal.Rect{4, 4, 92, 62}
+VIEWPORT :: gpu.Rect{4, 4, 92, 62}
 SCALES :: [2]f64{1, 2}
 
 input_of :: proc(
@@ -21,19 +21,19 @@ input_of :: proc(
 	scale: f64,
 	camera := d.Canvas_Camera{0, 0, 1},
 	viewport := VIEWPORT,
-	clip := metal.Rect{0, 0, 100, 70},
+	clip := gpu.Rect{0, 0, 100, 70},
 	preview: ^i.Preview = nil,
 ) -> Prepare_Input {
 	return Prepare_Input{doc = doc, preview = preview, camera = camera, viewport = viewport, clip = clip, target = target_at(scale)}
 }
 
 // viewport ∩ clip ∩ logical target, written out independently of box_intersect.
-eff_of :: proc(vp, clip: metal.Rect, logical: [2]f64) -> metal.Rect {
+eff_of :: proc(vp, clip: gpu.Rect, logical: [2]f64) -> gpu.Rect {
 	x0 := max(vp.x, clip.x, 0)
 	y0 := max(vp.y, clip.y, 0)
 	x1 := min(vp.x + vp.width, clip.x + clip.width, logical.x)
 	y1 := min(vp.y + vp.height, clip.y + clip.height, logical.y)
-	return metal.Rect{x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
+	return gpu.Rect{x0, y0, max(x1 - x0, 0), max(y1 - y0, 0)}
 }
 
 rem_euclid :: proc(a, s: f64) -> f64 {
@@ -65,8 +65,8 @@ coverage_sum :: proc(img: Image, horizontal: bool, fixed, from, to: int, color: 
 
 Grid_Case :: struct {
 	name:     string,
-	viewport: metal.Rect,
-	clip:     metal.Rect,
+	viewport: gpu.Rect,
+	clip:     gpu.Rect,
 	pan:      [2]f32,
 	zoom:     f32,
 }
@@ -115,7 +115,7 @@ empty_and_disjoint_clips_succeed_with_no_work :: proc(t: ^testing.T) {
 	r: Rig
 	if !rig_init(t, &r) {return}
 	defer rig_destroy(&r)
-	clips := [?]metal.Rect{{20, 15, 0, 0}, {-50, -50, 10, 10}, {97, 67, 2, 2}}
+	clips := [?]gpu.Rect{{20, 15, 0, 0}, {-50, -50, 10, 10}, {97, 67, 2, 2}}
 	for clip in clips {
 		for scale in SCALES {
 			doc: d.Canvas_Doc
@@ -146,7 +146,7 @@ clip_leaves_outside_pixels_untouched :: proc(t: ^testing.T) {
 		{id = 2, kind = d.Line{{0, 25}, {90, 25}}, stroke = GREEN, stroke_width = 3},
 		{id = 3, kind = d.Text{origin = {5, 5}, w = 70, h = 20, label = "clipped label"}, stroke = WHITE, stroke_width = 1},
 	}
-	clip := metal.Rect{20, 15, 30, 25}
+	clip := gpu.Rect{20, 15, 30, 25}
 	for scale in SCALES {
 		doc: d.Canvas_Doc
 		if !make_doc(t, &doc, shapes) {return}

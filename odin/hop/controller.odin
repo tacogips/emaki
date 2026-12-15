@@ -153,7 +153,8 @@ controller_destroy :: proc(c: ^Controller) {
 		return
 	}
 	session_cancel(&c.s)
-	overlay_drain(c)
+	// Preserve live glyphs if a queue fence cannot be established.
+	if !overlay_drain(c) {return}
 	for g in c.glyphs {
 		glyph_free(g, c.allocator)
 	}

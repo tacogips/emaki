@@ -2,7 +2,7 @@
 package pdf_reader
 
 import "core:testing"
-import metal "../../vendor/gekko/metal"
+import metal "../../vendor/gekko/gpu"
 
 // Exercise the cache upload, image painter and reader ticket as one consumer.
 // Cropping must preserve all samples, including interpolated texels, even at

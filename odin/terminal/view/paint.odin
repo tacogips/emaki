@@ -5,10 +5,9 @@ import "core:strings"
 import "core:unicode/utf8"
 import "../../document"
 import "../../hop"
-import gm "../../../vendor/gekko/metal"
+import gm "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
-import MTL "vendor:darwin/Metal"
 import term ".."
 
 HINT_TEXT :: "Output immutable | Input confined to shell line | Esc+f: Hop jump"
@@ -49,7 +48,7 @@ view_draw :: proc(v: ^View, w: ^window.Window, f: window.Frame) -> bool {
 // view_encode builds the quads and sprites of one frame and encodes them in a single
 // Clear/Store pass: backgrounds, selection, carets and decorations first, then ink,
 // then opaque Hop and header labels. `w`,`h` are the logical size of the target.
-view_encode :: proc(v: ^View, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, w, h: f64) -> bool {
+view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> bool {
 	if !v.font_ok || .Painter not_in v.up || !finite(w) || !finite(h) || !(w > 0) || !(h > 0) {
 		return false
 	}
@@ -59,7 +58,7 @@ view_encode :: proc(v: ^View, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescr
 	clear(&v.quads)
 	clear(&v.draws)
 	full := gm.Rect{0, 0, w, h}
-	clear_color := MTL.ClearColor{f64(BG.r), f64(BG.g), f64(BG.b), 1}
+	clear_color := gm.Clear_Color{f64(BG.r), f64(BG.g), f64(BG.b), 1}
 	quad(v, 0, 0, w, h, full, BG)
 
 	c, cok := content_rect(w, h)
@@ -218,7 +217,7 @@ caret_x_disp :: proc(e: ^Row_Entry, disp: int) -> f64 {
 }
 
 @(private)
-encode_now :: proc(v: ^View, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, w, h: f64, clear_color: MTL.ClearColor) -> bool {
+encode_now :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64, clear_color: gm.Clear_Color) -> bool {
 	if err := text.encode_composite(&v.painter, cmd, rpd, {w, h}, v.quads[:], v.draws[:], clear_color); err != .None {
 		v.stats.frames_rejected += 1
 		return false

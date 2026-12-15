@@ -19,7 +19,7 @@ import rc "../rich_commands"
 import rp "../rich_paint"
 import rich "../rich"
 import typography "../typography"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
 import document "../document"
 
@@ -40,7 +40,7 @@ Error :: enum u8 {
 }
 
 Viewport :: struct {
-	bounds, clip: metal.Rect,
+	bounds, clip: gpu.Rect,
 	metrics:      window.Metrics,
 	focused:      bool,
 }
@@ -148,7 +148,7 @@ Panel :: struct {
 	acked:         u64,
 	input_dead:    bool,
 	serial:        u64, // counts composition starts, so a replaced preview is a visible change
-	text_clip:     metal.Rect, // effective half-open text clip in window points
+	text_clip:     gpu.Rect, // effective half-open text clip in window points
 }
 
 // ---------------------------------------------------------------------------

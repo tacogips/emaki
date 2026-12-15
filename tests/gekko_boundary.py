@@ -3,11 +3,11 @@ from pathlib import Path
 import re
 
 native = re.compile(
-    r'vendor:darwin/Metal|metal_stdlib|->(?:drawPrimitives|setVertexBuffer|setViewport|'
+    r'gekko/metal\b|vendor:darwin/Metal|metal_stdlib|->(?:drawPrimitives|setVertexBuffer|setViewport|'
     r'setScissorRect|newTextureWithDescriptor|newLibraryWithSource|setRenderPipelineState|'
     r'renderCommandEncoderWithDescriptor|addCompletedHandler|replaceRegion|endEncoding)'
 )
-for entry in ("bento_view", "pdf_cache", "pdf_reader"):
+for entry in ("terminal", "diagram_presenter", "hop", "bento_view", "pdf_cache", "pdf_reader"):
     root = Path("odin") / entry
     if not root.is_dir():
         raise SystemExit(f"missing package {root}")

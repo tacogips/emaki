@@ -9,7 +9,7 @@ import "base:intrinsics"
 import "core:strings"
 import "core:testing"
 import ime "../../vendor/gekko/ime"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import rc "../rich_commands"
 
 // Eight-hundred-odd points of wrapped text in a 300 x 100 panel: several rows, scrollable.
@@ -57,8 +57,8 @@ clipped_first_row_falls_through_to_the_next_visible_row :: proc(tt: ^testing.T) 
 		whole := rc.UTF16_Range{0, length_utf16(&f.p)}
 		_, first_end, ok0 := bounds_for_range_ex(&f.p, whole)
 		testing.expect(tt, ok0, "unclipped bounds")
-		box := metal.Rect{PANEL_X, PANEL_Y, 300, 100}
-		clip := metal.Rect{PANEL_X, PANEL_Y + 25, 300, 75} // hides row 0 entirely
+		box := gpu.Rect{PANEL_X, PANEL_Y, 300, 100}
+		clip := gpu.Rect{PANEL_X, PANEL_Y + 25, 300, 75} // hides row 0 entirely
 		vp := Viewport{bounds = box, clip = clip, metrics = test_metrics(scale, 400, 300), focused = true}
 		cr := configure(&f.p, vp, f.style)
 		testing.expect_value(tt, cr.err, Error.None)

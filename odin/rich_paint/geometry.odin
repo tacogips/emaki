@@ -7,7 +7,7 @@ package rich_paint
 
 import "core:math"
 import rl "../rich_layout"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 finite64 :: proc "contextless" (v: f64) -> bool {
 	return !math.is_nan(v) && !math.is_inf(v)
@@ -18,48 +18,48 @@ finite32 :: proc "contextless" (v: f32) -> bool {
 }
 
 // rect_valid_finite: every component and the far edges are finite (zero size allowed).
-rect_finite :: proc(r: metal.Rect) -> bool {
+rect_finite :: proc(r: gpu.Rect) -> bool {
 	return finite64(r.x) && finite64(r.y) && finite64(r.width) && finite64(r.height) && finite64(r.x + r.width) && finite64(r.y + r.height)
 }
 
-rect_empty :: proc(r: metal.Rect) -> bool {
+rect_empty :: proc(r: gpu.Rect) -> bool {
 	return !(r.width > 0) || !(r.height > 0)
 }
 
 // rect_intersect is the half-open intersection; an empty result has zero size.
-rect_intersect :: proc(a, b: metal.Rect) -> metal.Rect {
+rect_intersect :: proc(a, b: gpu.Rect) -> gpu.Rect {
 	x0 := max(a.x, b.x)
 	y0 := max(a.y, b.y)
 	x1 := min(a.x + a.width, b.x + b.width)
 	y1 := min(a.y + a.height, b.y + b.height)
 	if !(x1 > x0) || !(y1 > y0) {
-		return metal.Rect{x0, y0, 0, 0}
+		return gpu.Rect{x0, y0, 0, 0}
 	}
-	return metal.Rect{x0, y0, x1 - x0, y1 - y0}
+	return gpu.Rect{x0, y0, x1 - x0, y1 - y0}
 }
 
-irect_to_rect :: proc(r: rl.IRect, origin: [2]f64) -> metal.Rect {
-	return metal.Rect{f64(r.x) + origin.x, f64(r.y) + origin.y, f64(r.w), f64(r.h)}
+irect_to_rect :: proc(r: rl.IRect, origin: [2]f64) -> gpu.Rect {
+	return gpu.Rect{f64(r.x) + origin.x, f64(r.y) + origin.y, f64(r.w), f64(r.h)}
 }
 
-view_rect_to_rect :: proc(r: rl.Rect, origin: [2]f64) -> metal.Rect {
-	return metal.Rect{f64(r.x) + origin.x, f64(r.y) + origin.y, f64(r.w), f64(r.h)}
+view_rect_to_rect :: proc(r: rl.Rect, origin: [2]f64) -> gpu.Rect {
+	return gpu.Rect{f64(r.x) + origin.x, f64(r.y) + origin.y, f64(r.w), f64(r.h)}
 }
 
 // box_empty: reversed or empty intervals never reach Metal.
-box_empty :: proc(b: metal.Pixel_Box) -> bool {
+box_empty :: proc(b: gpu.Pixel_Box) -> bool {
 	return b.left >= b.right || b.top >= b.bottom
 }
 
-box_intersect :: proc(a, b: metal.Pixel_Box) -> metal.Pixel_Box {
-	return metal.Pixel_Box{max(a.left, b.left), max(a.top, b.top), min(a.right, b.right), min(a.bottom, b.bottom)}
+box_intersect :: proc(a, b: gpu.Pixel_Box) -> gpu.Pixel_Box {
+	return gpu.Pixel_Box{max(a.left, b.left), max(a.top, b.top), min(a.right, b.right), min(a.bottom, b.bottom)}
 }
 
 // rect_pixel_box maps a logical rectangle to the half-open pixel box of its pixel
-// centers inside the logical target {0, 0, lw, lh} using metal.edge_to_pixel on each
-// edge independently per axis, the exact rule of metal.quad_pixel_box and of the
+// centers inside the logical target {0, 0, lw, lh} using gpu.edge_to_pixel on each
+// edge independently per axis, the exact rule of gpu.quad_pixel_box and of the
 // Gekko sprite scissor. ok is false when the box is empty.
-rect_pixel_box :: proc(r: metal.Rect, lw, lh: f64, w, h: int) -> (box: metal.Pixel_Box, ok: bool) {
+rect_pixel_box :: proc(r: gpu.Rect, lw, lh: f64, w, h: int) -> (box: gpu.Pixel_Box, ok: bool) {
 	if !finite64(lw) || !finite64(lh) || !(lw > 0) || !(lh > 0) || w <= 0 || h <= 0 || !rect_finite(r) {
 		return {}, false
 	}
@@ -73,11 +73,11 @@ rect_pixel_box :: proc(r: metal.Rect, lw, lh: f64, w, h: int) -> (box: metal.Pix
 	if left >= right || top >= bottom {
 		return {}, false
 	}
-	box = metal.Pixel_Box {
-		left   = metal.edge_to_pixel(left, lw, w),
-		top    = metal.edge_to_pixel(top, lh, h),
-		right  = metal.edge_to_pixel(right, lw, w),
-		bottom = metal.edge_to_pixel(bottom, lh, h),
+	box = gpu.Pixel_Box {
+		left   = gpu.edge_to_pixel(left, lw, w),
+		top    = gpu.edge_to_pixel(top, lh, h),
+		right  = gpu.edge_to_pixel(right, lw, w),
+		bottom = gpu.edge_to_pixel(bottom, lh, h),
 	}
 	if box_empty(box) {
 		return {}, false

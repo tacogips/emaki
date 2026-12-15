@@ -7,7 +7,7 @@ import ed "../../odin/editor"
 import es "../../odin/editor_scene"
 import ui "../../vendor/gekko/ui"
 import br "../../vendor/gekko/bridge"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import ct "../../vendor/gekko/text"
 
 native_hit :: proc(data: rawptr, row: uint, text: string, x: f32) -> (uint, bool) {
@@ -55,7 +55,7 @@ shaped_drag_second_line :: proc(t: ^testing.T) {
 				testing.expect_value(t, ed.engine_selected_text(&e), fragment)
 			}
 		}
-		quads: [8]metal.Quad
+		quads: [8]gpu.Quad
 		count, err := br.project(&w, quads[:])
 		if !testing.expect(t, err == .None && count == 1) {return}
 		testing.expect(t, math.abs(quads[0].bounds.x - (17 + start.x)) < 0.001)

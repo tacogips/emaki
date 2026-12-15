@@ -8,7 +8,7 @@ package chart_view
 import "core:math"
 import "core:slice"
 import charts "../charts"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import ci "interaction"
 

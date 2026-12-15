@@ -10,7 +10,7 @@ import "base:runtime"
 import "core:math"
 import "core:testing"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 
 // ---------------------------------------------------------------------------------------
@@ -253,7 +253,7 @@ invalid_inputs_are_rejected_without_publishing :: proc(t: ^testing.T) {
 	in_.origin = {math.inf_f64(1), 0}
 	bad(t, &rig, &in_, .Bad_Input, "infinite origin")
 	in_ = fixture_input(&doc, &cat, nil, 10000, 1, 1)
-	in_.clip = metal.Rect{0, 0, -1, 10}
+	in_.clip = gpu.Rect{0, 0, -1, 10}
 	bad(t, &rig, &in_, .Bad_Input, "negative clip width")
 	in_ = fixture_input(&doc, &cat, nil, 10000, 1, 1)
 	in_.camera.zoom = dg.MAX_ZOOM + 1

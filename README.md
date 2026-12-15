@@ -1,9 +1,18 @@
-# emaki
+# Emaki
 
-Proof-driven Odin starter for macOS with Xcode command line tools and mise.
+Emaki is a UI toolkit for Odin built on [Gekko](https://github.com/tacogips/gekko).
+It provides reusable editing, drawing, chart and document views and their
+interaction logic. Applications compose these views and supply their own
+data and commands. Gekko supplies the underlying UI framework and rendering
+backend. See [package boundaries and imports](ODIN-PACKAGES.md).
+
+## Building the Odin port
+
+The current target is macOS with Xcode command line tools and mise.
 Run from the project root. Review the configuration before trusting it.
 
 ```text
+git submodule update --init --recursive
 mise trust
 mise install
 mise run build:cli

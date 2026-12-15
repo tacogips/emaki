@@ -7,7 +7,7 @@ import es "../../odin/editor_scene"
 import "../../odin/heightmap"
 import ui "../../vendor/gekko/ui"
 import br "../../vendor/gekko/bridge"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 // Fixture caret stops for "あB" at x = 0, 16 and 24 points.
 fixture_hit :: proc(_: rawptr, _: uint, _: string, x: f32) -> (uint, bool) {
@@ -47,7 +47,7 @@ drag_projects_selection :: proc(t: ^testing.T) {
 			testing.expect_value(t, ed.engine_selected_text(&e), "あ")
 		}
 	}
-	quads: [8]metal.Quad
+	quads: [8]gpu.Quad
 	// The default transparent input surface produces no Metal quad.
 	count, err := br.project(&w, quads[:])
 	if !testing.expect(t, err == .None && count == 1) {return}

@@ -6,11 +6,9 @@ package drawing_view
 // candidate first and encoding runs every check before the first encoder setter.
 
 import lc "lifecycle"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 @(private)
 ticket_ceiling :: proc "contextless" () -> u64 {
@@ -51,16 +49,15 @@ frame_prepare :: proc(f: ^Frame, painters: Painters, input: Prepare_Input, alloc
 
 // Everything that can be verified without touching the encoder.
 @(private)
-preflight :: proc(p: ^Payload, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> Error {
+preflight :: proc(p: ^Payload, enc: ^gpu.Encoder, attachment: ^gpu.Target, target: paths.Target) -> Error {
 	if !p.live || !painters_ready(p.painters) {return .Not_Ready}
 	r := p.painters.renderer
 	if p.target != target {return .Stale}
-	if r.device != p.device {return .Stale}
+	if gpu.borrow_device(r) != p.device {return .Stale}
 	if enc == nil || attachment == nil {return .Bad_Input}
-	if enc->device() != p.device || attachment->device() != p.device {return .Metal}
-	if int(attachment->width()) != target.pixels.x || int(attachment->height()) != target.pixels.y {return .Stale}
-	if attachment->pixelFormat() != metal.PIXEL_FORMAT || attachment->sampleCount() != 1 {return .Metal}
-	if attachment->textureType() != ._2D || .RenderTarget not_in attachment->usage() {return .Metal}
+	pixels, valid := gpu.encoder_extent(r, enc, attachment)
+	if !valid {return .Metal}
+	if pixels != target.pixels {return .Stale}
 
 	// Ranges tile the typed arrays exactly, in order.
 	q, dr, sp: int
@@ -80,7 +77,7 @@ preflight :: proc(p: ^Payload, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.
 	}
 	if q != len(p.quads) || dr != len(p.draws) || sp != len(p.text_draws) {return .Bad_Input}
 	for quad in p.quads {
-		if !metal.rect_valid(quad.bounds) || !metal.rect_valid(quad.clip) || !metal.color_valid(quad.rgba) {return .Bad_Input}
+		if !gpu.rect_valid(quad.bounds) || !gpu.rect_valid(quad.clip) || !gpu.color_valid(quad.rgba) {return .Bad_Input}
 	}
 	if e := paths.validate_draws(p.painters.paths_painter, target, p.draws[:]); e != .None {return paths_error(e)}
 	if e := text.validate_draws(p.painters.text_painter, attachment, target.logical, p.text_draws[:]); e != .None {
@@ -96,7 +93,7 @@ preflight :: proc(p: ^Payload, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.
 // becomes Held and the submission must be passed to `frame_done` after the host observes
 // terminal completion or irrevocably discards the unsubmitted buffer. An error that
 // accompanies a nonzero submission occurred after setters; that ticket is still live.
-frame_encode :: proc(f: ^Frame, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> (sub: Submission, err: Error) {
+frame_encode :: proc(f: ^Frame, enc: ^gpu.Encoder, attachment: ^gpu.Target, target: paths.Target) -> (sub: Submission, err: Error) {
 	if f == nil {return {}, .Bad_Input}
 	s := &f.storage
 	ceiling := ticket_ceiling()
@@ -121,35 +118,30 @@ frame_encode :: proc(f: ^Frame, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL
 }
 
 @(private)
-emit :: proc(p: ^Payload, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> Error {
-	w, h := target.pixels.x, target.pixels.y
-	full := MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)}
-	enc->setScissorRect(full)
+emit :: proc(p: ^Payload, enc: ^gpu.Encoder, attachment: ^gpu.Target, target: paths.Target) -> Error {
+	gpu.reset_clip(enc, target.pixels)
+	defer gpu.reset_clip(enc, target.pixels)
 	for idx in 0 ..< len(p.ranges) {
 		rg := p.ranges[idx]
 		when ODIN_TEST {
 			// Test seam: fail after earlier ranges were recorded; the commands cannot be undone.
 			if idx > 0 && test_hooks.late_error != .None {
-				enc->setScissorRect(full)
 				return test_hooks.late_error
 			}
 		}
 		switch rg.kind {
 		case .Quads:
-			metal.emit_quads(p.painters.renderer, enc, target.logical, target.pixels, p.quads[rg.first:rg.first + rg.count][:], nil)
+			gpu.emit_quads(p.painters.renderer, enc, target.logical, target.pixels, p.quads[rg.first:rg.first + rg.count][:], nil)
 		case .Paths:
 			if e := paths.emit_paths(p.painters.paths_painter, enc, target, p.draws[rg.first:rg.first + rg.count][:]); e != .None {
-				enc->setScissorRect(full)
 				return paths_error(e)
 			}
 		case .Sprites:
 			if e := text.emit_draws(p.painters.text_painter, enc, attachment, target.logical, p.text_draws[rg.first:rg.first + rg.count][:]); e != .None {
-				enc->setScissorRect(full)
 				return text_error(e)
 			}
 		}
 	}
-	enc->setScissorRect(full)
 	return .None
 }
 

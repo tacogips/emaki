@@ -10,7 +10,7 @@ import "core:math"
 import "core:mem"
 import "core:testing"
 import rl "../rich_layout"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
 
@@ -87,10 +87,10 @@ span_append_at_a_panel_floor_never_extends_the_previous_panel :: proc(tt: ^testi
 rect_pixel_box_rejects_every_degenerate_input :: proc(tt: ^testing.T) {
 	nan := math.nan_f64()
 	inf := math.inf_f64(1)
-	ok_rect := metal.Rect{1, 1, 10, 10}
+	ok_rect := gpu.Rect{1, 1, 10, 10}
 	cases := [?]struct {
 		name:   string,
-		r:      metal.Rect,
+		r:      gpu.Rect,
 		lw, lh: f64,
 		w, h:   int,
 	} {
@@ -116,7 +116,7 @@ rect_pixel_box_rejects_every_degenerate_input :: proc(tt: ^testing.T) {
 	}
 	box, ok := rect_pixel_box(ok_rect, 50, 50, 50, 50)
 	testing.expect(tt, ok)
-	testing.expect_value(tt, box, metal.Pixel_Box{1, 1, 11, 11})
+	testing.expect_value(tt, box, gpu.Pixel_Box{1, 1, 11, 11})
 }
 
 @(test)
@@ -125,16 +125,16 @@ rect_pixel_box_half_pixel_ties_follow_the_center_rule_at_both_scales :: proc(tt:
 	// At 2x (8 points, 16 pixels) logical x = 0.25 is the center of device pixel 0: a rect
 	// starting exactly there includes pixel 0 (center >= left), one ending exactly there
 	// excludes it (center < right).
-	box, ok := rect_pixel_box(metal.Rect{0.25, 0, 7.75, 4}, 8, 4, 16, 8)
+	box, ok := rect_pixel_box(gpu.Rect{0.25, 0, 7.75, 4}, 8, 4, 16, 8)
 	testing.expect(tt, ok)
 	testing.expect_value(tt, box.left, 0)
-	box, ok = rect_pixel_box(metal.Rect{0, 0, 0.25, 4}, 8, 4, 16, 8)
+	box, ok = rect_pixel_box(gpu.Rect{0, 0, 0.25, 4}, 8, 4, 16, 8)
 	testing.expect(tt, !ok) // [0, 0.25) holds no pixel center
-	box, ok = rect_pixel_box(metal.Rect{0, 0, 0.2501, 4}, 8, 4, 16, 8)
+	box, ok = rect_pixel_box(gpu.Rect{0, 0, 0.2501, 4}, 8, 4, 16, 8)
 	testing.expect(tt, ok)
 	testing.expect_value(tt, box.right, 1)
 	// 1x: centers are at x.5; the tie x = 3.5 belongs to pixel 3 on the right side only.
-	box, ok = rect_pixel_box(metal.Rect{3.5, 0, 2, 4}, 8, 4, 8, 4)
+	box, ok = rect_pixel_box(gpu.Rect{3.5, 0, 2, 4}, 8, 4, 8, 4)
 	testing.expect(tt, ok)
 	testing.expect_value(tt, box.left, 3)
 	testing.expect_value(tt, box.right, 5)
@@ -161,7 +161,7 @@ pixel_boxes_of_a_partition_tile_the_target_exactly :: proc(tt: ^testing.T) {
 			}
 			covered := make([]int, w, context.temp_allocator)
 			for i in 0 ..< 3 {
-				box, ok := rect_pixel_box(metal.Rect{cuts[i], 0, cuts[i + 1] - cuts[i], lh}, lw, lh, w, 10)
+				box, ok := rect_pixel_box(gpu.Rect{cuts[i], 0, cuts[i + 1] - cuts[i], lh}, lw, lh, w, 10)
 				if !ok {continue}
 				for x in box.left ..< box.right {
 					covered[x] += 1
@@ -493,9 +493,9 @@ tiled_panels_reproduce_the_single_panel_exactly_including_the_seam :: proc(tt: ^
 			single, ok := render(tt, &rig, logical, scale, []Panel_Case{{with_bg, whole}})
 			if !ok {continue}
 			left := default_params(with_bg, logical)
-			left.clip = metal.Rect{0, 0, seam, 50}
+			left.clip = gpu.Rect{0, 0, seam, 50}
 			right := default_params(with_bg, logical)
-			right.clip = metal.Rect{seam, 0, logical.x - seam, 50}
+			right.clip = gpu.Rect{seam, 0, logical.x - seam, 50}
 			tiled, ok2 := render(tt, &rig, logical, scale, []Panel_Case{{with_bg, left}, {with_bg, right}})
 			if !ok2 {continue}
 			diff := 0
@@ -597,7 +597,7 @@ panels_outside_the_target_or_with_empty_masks_write_nothing :: proc(tt: ^testing
 		cases := [?]struct {
 			name:   string,
 			origin: [2]f64,
-			clip:   metal.Rect,
+			clip:   gpu.Rect,
 		} {
 			{"far right", {500, 0}, {0, 0, 60, 30}},
 			{"far above", {0, -500}, {0, 0, 60, 30}},
@@ -611,7 +611,7 @@ panels_outside_the_target_or_with_empty_masks_write_nothing :: proc(tt: ^testing
 			p.clip = c.clip
 			img, ok := render(tt, &rig, logical, scale, []Panel_Case{{view, p}})
 			if !ok {continue}
-			testing.expectf(tt, ink_in(img, metal.Pixel_Box{0, 0, img.w, img.h}) == 0, "scale %v %s: ink was written", scale, c.name)
+			testing.expectf(tt, ink_in(img, gpu.Pixel_Box{0, 0, img.w, img.h}) == 0, "scale %v %s: ink was written", scale, c.name)
 		}
 	}
 }
@@ -633,17 +633,17 @@ warm_frames_perform_no_painter_allocations_and_teardown_leaks_nothing :: proc(tt
 	defer mem.tracking_allocator_destroy(&track)
 
 	rig: Rig
-	if err := metal.renderer_init(&rig.renderer); !testing.expectf(tt, err == "", "renderer_init: %s", err) {
+	if err := gpu.renderer_init(&rig.renderer); !testing.expectf(tt, err == "", "renderer_init: %s", err) {
 		if len(err) > 0 {delete(err)}
 		return
 	}
 	if e := text.painter_init(&rig.tp, &rig.renderer); !testing.expectf(tt, e == .None, "text.painter_init: %v", e) {
-		metal.renderer_destroy(&rig.renderer)
+		gpu.renderer_destroy(&rig.renderer)
 		return
 	}
 	if e := painter_init(&rig.painter, &rig.renderer, &rig.tp, mem.tracking_allocator(&track)); !testing.expectf(tt, e == .None, "painter_init: %v", e) {
 		text.painter_destroy(&rig.tp)
-		metal.renderer_destroy(&rig.renderer)
+		gpu.renderer_destroy(&rig.renderer)
 		return
 	}
 
@@ -674,7 +674,7 @@ warm_frames_perform_no_painter_allocations_and_teardown_leaks_nothing :: proc(tt
 	}
 	testing.expect_value(tt, painter_destroy(&rig.painter), Error.None)
 	text.painter_destroy(&rig.tp)
-	metal.renderer_destroy(&rig.renderer)
+	gpu.renderer_destroy(&rig.renderer)
 	testing.expect_value(tt, len(track.allocation_map), 0)
 	testing.expect_value(tt, len(track.bad_free_array), 0)
 }

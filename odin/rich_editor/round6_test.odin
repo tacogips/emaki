@@ -15,7 +15,7 @@ import rc "../rich_commands"
 import rich "../rich"
 import rl "../rich_layout"
 import rp "../rich_paint"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 TALL_H :: 150.0
 
@@ -41,7 +41,7 @@ tall_fixture :: proc(tt: ^testing.T, f: ^Fixture, text: string, store: ^rich.Ric
 	if !testing.expect_value(tt, init(&f.p, text, store, style), Error.None) {
 		return false
 	}
-	box := metal.Rect{FRAC_X, FRAC_Y, FRAC_W, height}
+	box := gpu.Rect{FRAC_X, FRAC_Y, FRAC_W, height}
 	vp := Viewport{bounds = box, clip = box, metrics = test_metrics(scale, LOGICAL.x, LOGICAL.y), focused = true}
 	if r := configure(&f.p, vp, style); !testing.expect_value(tt, r.err, Error.None) {
 		destroy(&f.p)

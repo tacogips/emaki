@@ -7,7 +7,7 @@ package rich_paint
 
 import "core:math"
 import "core:testing"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 
 // A deterministic generator (no global state) for property-style loops.
 Lcg :: struct {
@@ -98,7 +98,7 @@ pixel_boxes_match_the_pixel_center_oracle :: proc(tt: ^testing.T) {
 		pixels := 5 + int(lcg_next(&g) % 200)
 		a := (f64(lcg_next(&g) % 4000) / 4000 - 0.2) * length
 		b := a + f64(lcg_next(&g) % 3000) / 3000 * length
-		r := metal.Rect{a, 3, b - a, 4}
+		r := gpu.Rect{a, 3, b - a, 4}
 		box, ok := rect_pixel_box(r, length, 100, pixels, 100)
 		lo, hi := oracle_box(max(a, 0), min(b, length), length, pixels)
 		if lo >= hi {
@@ -115,8 +115,8 @@ adjacent_masks_share_edges_without_gap_or_overlap :: proc(tt: ^testing.T) {
 		logical := [2]f64{37.3, 21.9}
 		w, h := int(math.round(logical.x * scale)), int(math.round(logical.y * scale))
 		for edge in ([?]f64{0.25, 5.5, 12.4999, 12.5, 12.5001, 30.1}) {
-			left, lok := rect_pixel_box(metal.Rect{0, 0, edge, 10}, logical.x, logical.y, w, h)
-			right, rok := rect_pixel_box(metal.Rect{edge, 0, logical.x - edge, 10}, logical.x, logical.y, w, h)
+			left, lok := rect_pixel_box(gpu.Rect{0, 0, edge, 10}, logical.x, logical.y, w, h)
+			right, rok := rect_pixel_box(gpu.Rect{edge, 0, logical.x - edge, 10}, logical.x, logical.y, w, h)
 			if lok && rok {
 				testing.expectf(tt, left.right == right.left, "scale %v edge %v: %d vs %d", scale, edge, left.right, right.left)
 				testing.expect(tt, box_empty(box_intersect(left, right)))
@@ -129,7 +129,7 @@ adjacent_masks_share_edges_without_gap_or_overlap :: proc(tt: ^testing.T) {
 box_intersection_is_membership_in_both_and_idempotent :: proc(tt: ^testing.T) {
 	g := Lcg{99}
 	for _ in 0 ..< 500 {
-		mk := proc(gen: ^Lcg) -> metal.Pixel_Box {
+		mk := proc(gen: ^Lcg) -> gpu.Pixel_Box {
 			l := int(lcg_next(gen) % 30)
 			t := int(lcg_next(gen) % 30)
 			return {l, t, l + int(lcg_next(gen) % 20), t + int(lcg_next(gen) % 20)}
@@ -149,11 +149,11 @@ box_intersection_is_membership_in_both_and_idempotent :: proc(tt: ^testing.T) {
 
 @(test)
 rect_intersection_touching_edges_is_empty :: proc(tt: ^testing.T) {
-	a := metal.Rect{0, 0, 10, 10}
-	b := metal.Rect{10, 0, 5, 10}
+	a := gpu.Rect{0, 0, 10, 10}
+	b := gpu.Rect{10, 0, 5, 10}
 	testing.expect(tt, rect_empty(rect_intersect(a, b)))
-	c := rect_intersect(a, metal.Rect{4, 4, 100, 100})
-	testing.expect_value(tt, c, metal.Rect{4, 4, 6, 6})
+	c := rect_intersect(a, gpu.Rect{4, 4, 100, 100})
+	testing.expect_value(tt, c, gpu.Rect{4, 4, 6, 6})
 	testing.expect_value(tt, rect_intersect(c, c), c)
 }
 

@@ -9,7 +9,7 @@ package drawing_view
 
 import "core:math"
 import d "../drawing"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 
 // ---------------------------------------------------------------------------------------
@@ -112,7 +112,7 @@ Box :: struct {
 }
 
 @(private)
-box_of :: proc "contextless" (r: metal.Rect) -> Box {
+box_of :: proc "contextless" (r: gpu.Rect) -> Box {
 	return Box{r.x, r.y, r.x + r.width, r.y + r.height}
 }
 
@@ -131,12 +131,12 @@ box_empty :: proc "contextless" (b: Box) -> bool {
 }
 
 @(private)
-box_rect :: proc "contextless" (b: Box) -> metal.Rect {
-	return metal.Rect{b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0}
+box_rect :: proc "contextless" (b: Box) -> gpu.Rect {
+	return gpu.Rect{b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0}
 }
 
 @(private)
-validate_rect_scalars :: proc "contextless" (r: metal.Rect) -> Error {
+validate_rect_scalars :: proc "contextless" (r: gpu.Rect) -> Error {
 	if e := check_f64(r.x); e != .None {return e}
 	if e := check_f64(r.y); e != .None {return e}
 	if e := check_f64(r.width); e != .None {return e}
@@ -147,7 +147,7 @@ validate_rect_scalars :: proc "contextless" (r: metal.Rect) -> Error {
 
 // Application ceiling (Limit) on every component and both far edges, after the scalars.
 @(private)
-validate_rect_limits :: proc "contextless" (r: metal.Rect) -> Error {
+validate_rect_limits :: proc "contextless" (r: gpu.Rect) -> Error {
 	if e := check_coord_f64(r.x); e != .None {return e}
 	if e := check_coord_f64(r.y); e != .None {return e}
 	if e := check_coord_f64(r.width); e != .None {return e}

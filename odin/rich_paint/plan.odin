@@ -15,7 +15,7 @@ package rich_paint
 
 import "core:slice"
 import rl "../rich_layout"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 
 NO_FONT :: max(u32)
@@ -27,8 +27,8 @@ Build :: struct {
 	view:        rl.View,
 	params:      ^Panel_Params,
 	origin:      [2]f64,
-	text_mask:   metal.Rect,
-	gutter_mask: metal.Rect,
+	text_mask:   gpu.Rect,
+	gutter_mask: gpu.Rect,
 	floor:       int, // first span of this panel
 }
 
@@ -58,7 +58,7 @@ ops_room :: proc(b: ^Build) -> Error {
 // push_quad appends one straight-alpha fill clipped by `mask`, or nothing when it is
 // empty or fully clipped. Invalid numbers are an error, never silently dropped.
 @(private = "file")
-push_quad :: proc(b: ^Build, rect, mask: metal.Rect, color: Color) -> Error {
+push_quad :: proc(b: ^Build, rect, mask: gpu.Rect, color: Color) -> Error {
 	if !color_ok(color) || !rect_finite(rect) || !rect_finite(mask) {
 		return .Bad_Input
 	}
@@ -66,12 +66,12 @@ push_quad :: proc(b: ^Build, rect, mask: metal.Rect, color: Color) -> Error {
 		return .None
 	}
 	fr := b.fr
-	q := metal.Quad {
+	q := gpu.Quad {
 		bounds = rect,
 		clip   = mask,
 		rgba   = color,
 	}
-	if _, visible := metal.quad_pixel_box(q, fr.logical.x, fr.logical.y, fr.pixels.x, fr.pixels.y); !visible {
+	if _, visible := gpu.quad_pixel_box(q, fr.logical.x, fr.logical.y, fr.pixels.x, fr.pixels.y); !visible {
 		return .None
 	}
 	if err := ops_room(b); err != .None {
@@ -88,7 +88,7 @@ push_quad :: proc(b: ^Build, rect, mask: metal.Rect, color: Color) -> Error {
 
 // push_draw appends one sprite draw if any pixel of it is visible inside `mask`.
 @(private = "file")
-push_draw :: proc(b: ^Build, e: ^Entry, baseline: [2]f64, mask: metal.Rect) -> Error {
+push_draw :: proc(b: ^Build, e: ^Entry, baseline: [2]f64, mask: gpu.Rect) -> Error {
 	if e.page == NO_PAGE || e.width <= 0 || e.height <= 0 || rect_empty(mask) {
 		return .None
 	}
@@ -97,7 +97,7 @@ push_draw :: proc(b: ^Build, e: ^Entry, baseline: [2]f64, mask: metal.Rect) -> E
 	// intersection). The stand-in sprite describes only the region; the texture is the page.
 	sp := text.Sprite {
 		texture = b.p.pages[e.page].texture,
-		device  = b.p.renderer.device,
+		device  = gpu.borrow_device(b.p.renderer),
 		width   = int(e.width),
 		height  = int(e.height),
 		left    = int(e.left),
@@ -167,7 +167,7 @@ ensure_font :: proc(b: ^Build, glyph: rl.Glyph) -> (id: u32, err: Error) {
 }
 
 @(private = "file")
-near_mask :: proc(pen: [2]f64, margin: f64, mask: metal.Rect) -> bool {
+near_mask :: proc(pen: [2]f64, margin: f64, mask: gpu.Rect) -> bool {
 	return pen.x >= mask.x - margin && pen.x <= mask.x + mask.width + margin && pen.y >= mask.y - margin && pen.y <= mask.y + mask.height + margin
 }
 
@@ -251,7 +251,7 @@ build_gutter :: proc(b: ^Build) -> Error {
 	g := b.params.gutter
 	vp := b.view.inputs.viewport
 	left := f64(vp.x) - GUTTER_WIDTH + b.origin.x
-	rect := metal.Rect{left, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
+	rect := gpu.Rect{left, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
 	if err := push_quad(b, rect, b.gutter_mask, g.background); err != .None {
 		return err
 	}
@@ -380,7 +380,7 @@ flush_strip :: proc(b: ^Build, row: ^rl.Row, s: ^Strip, strike: bool) -> Error {
 	} else {
 		y = min(baseline + 1, f64(row.y) + f64(row.height) - thickness)
 	}
-	rect := metal.Rect{s.x0 + b.origin.x, y + b.origin.y, s.x1 - s.x0, thickness}
+	rect := gpu.Rect{s.x0 + b.origin.x, y + b.origin.y, s.x1 - s.x0, thickness}
 	return push_quad(b, rect, b.text_mask, s.deco.color)
 }
 
@@ -625,12 +625,12 @@ build_panel :: proc(b: ^Build) -> Error {
 	}
 	fr := b.fr
 	b.origin = b.params.origin
-	full := metal.Rect{0, 0, fr.logical.x, fr.logical.y}
+	full := gpu.Rect{0, 0, fr.logical.x, fr.logical.y}
 	panel_clip := rect_intersect(rect_intersect(b.params.bounds, b.params.clip), full)
 	vp := b.view.inputs.viewport
 	b.text_mask = rect_intersect(irect_to_rect(vp, b.origin), panel_clip)
 	if b.params.gutter.enabled {
-		gr := metal.Rect{f64(vp.x) - GUTTER_WIDTH + b.origin.x, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
+		gr := gpu.Rect{f64(vp.x) - GUTTER_WIDTH + b.origin.x, f64(vp.y) + b.origin.y, GUTTER_WIDTH, f64(vp.h)}
 		b.gutter_mask = rect_intersect(gr, panel_clip)
 	}
 	if resize(&b.p.face_fonts, len(b.view.faces)) != nil {

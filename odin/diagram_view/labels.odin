@@ -6,7 +6,7 @@ import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 
 // Label text in the mixed pass. Lines are shaped, rasterized and uploaded during
@@ -135,7 +135,7 @@ sprite_acquire :: proc(b: ^Builder, str: string, size: f64, rgba: Rgba, pre: ^te
 
 // Plans and records one sprite draw. Consumes the caller's reference of `rec`.
 @(private)
-push_sprite :: proc(b: ^Builder, rec: ^Sprite_Rec, baseline: [2]f64, clip: metal.Rect) -> Error {
+push_sprite :: proc(b: ^Builder, rec: ^Sprite_Rec, baseline: [2]f64, clip: gpu.Rect) -> Error {
 	f := b.frame
 	if len(f.sprites) >= b.v.limits.sprites {
 		rec_release(rec)
@@ -155,7 +155,7 @@ push_sprite :: proc(b: ^Builder, rec: ^Sprite_Rec, baseline: [2]f64, clip: metal
 	sp := &rec.sprite
 	ox, oy := pl.origin.x, pl.origin.y
 	consts := text.Sprite_Constants {
-		rect   = {metal.ndc_x(ox, w), metal.ndc_y(oy, h), metal.ndc_x(ox + sp.width, w), metal.ndc_y(oy + sp.height, h)},
+		rect   = {gpu.ndc_x(ox, w), gpu.ndc_y(oy, h), gpu.ndc_x(ox + sp.width, w), gpu.ndc_y(oy + sp.height, h)},
 		origin = {i32(ox), i32(oy)},
 		size   = {i32(sp.width), i32(sp.height)},
 	}
@@ -281,7 +281,7 @@ wrap_hard_line :: proc(b: ^Builder, hard: string, size: f64, width: f64, rgba: R
 // clip. Font size is `font_pt` logical points, at least one. Lines are 1.2 x size apart and
 // the block is centered vertically.
 @(private)
-draw_label :: proc(b: ^Builder, str: string, bounds: metal.Rect, font_pt: f64) -> Error {
+draw_label :: proc(b: ^Builder, str: string, bounds: gpu.Rect, font_pt: f64) -> Error {
 	if len(str) == 0 {return .None}
 	if !dg.is_finite(font_pt) || !dg.is_finite(bounds.x) || !dg.is_finite(bounds.y) || !dg.is_finite(bounds.width) || !dg.is_finite(bounds.height) {
 		return .Bad_Input

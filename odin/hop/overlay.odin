@@ -21,16 +21,15 @@ import "base:runtime"
 import "core:strings"
 import "core:unicode/utf8"
 import mv "../metalview"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 import ui "../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 MAX_GLYPHS :: 8192
 
-Overlay_Quad :: metal.Quad
-Overlay_Rect :: metal.Rect
+Overlay_Quad :: gpu.Quad
+Overlay_Rect :: gpu.Rect
 
 Style :: struct {
 	fill:  [4]f32, // badge background, straight RGBA
@@ -78,16 +77,11 @@ glyph_free :: proc(g: ^Glyph, allocator: runtime.Allocator) {
 
 // Waits until every earlier submission on the renderer queue completed.
 @(private)
-overlay_drain :: proc(c: ^Controller) {
-	r := c.view.renderer
-	if r != nil && r.state == .Ready && r.queue != nil {
-		NS.scoped_autoreleasepool()
-		if cmd := r.queue->commandBuffer(); cmd != nil {
-			cmd->commit()
-			cmd->waitUntilCompleted()
-		}
-	}
+overlay_drain :: proc(c: ^Controller) -> bool {
+	if c.outstanding == 0 {return true}
+	if !gpu.drain(c.view.renderer) {return false}
 	c.outstanding = 0
+	return true
 }
 
 @(private)
@@ -262,7 +256,7 @@ overlay_build :: proc(c: ^Controller, params: mv.Prepare_Params) -> Error {
 		by := f64(top) + (f64(h) - bh) / 2
 		rect := Overlay_Rect{bx, by, bw, bh}
 		clip_m := to_metal_rect(row_clip)
-		if !metal.rect_valid(rect) || !metal.rect_valid(clip_m) {
+		if !gpu.rect_valid(rect) || !gpu.rect_valid(clip_m) {
 			continue
 		}
 		append(&c.quads, Overlay_Quad{bounds = rect, clip = clip_m, rgba = c.style.fill})
@@ -281,9 +275,9 @@ overlay_build :: proc(c: ^Controller, params: mv.Prepare_Params) -> Error {
 @(private)
 overlay_emit :: proc(
 	c: ^Controller,
-	cmd: ^MTL.CommandBuffer,
-	rpd: ^MTL.RenderPassDescriptor,
-	target: ^MTL.Texture,
+	cmd: ^gpu.Command,
+	rpd: ^gpu.Pass,
+	target: ^gpu.Target,
 ) -> Error {
 	v := c.view
 	if len(c.draws) == 0 {
@@ -295,24 +289,16 @@ overlay_emit :: proc(
 	if terr := text.validate_draws(&c.painter, target, v.logical, c.draws[:]); terr != .None {
 		return .Allocation if terr == .Allocation else .Overlay
 	}
-	att := rpd->colorAttachments()->object(0)
-	prev_load, prev_store := att->loadAction(), att->storeAction()
-	att->setLoadAction(.Load)
-	att->setStoreAction(.Store)
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	att->setLoadAction(prev_load)
-	att->setStoreAction(prev_store)
-	if enc == nil {
-		return .Overlay
-	}
-	defer enc->endEncoding()
-	w, h := int(target->width()), int(target->height())
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
+	enc := gpu.begin_preserving(cmd, rpd, target)
+	if enc == nil {return .Overlay}
+	defer gpu.end_overlay(enc)
+	pixels, valid := gpu.encoder_extent(v.renderer, enc, target)
+	if !valid {return .Overlay}
 	start := 0
 	for i in 0 ..< len(c.rects) {
 		for j in start ..< i {
 			if rects_overlap(c.rects[i], c.rects[j]) {
-				if ferr := overlay_flush(c, enc, target, start, i); ferr != .None {
+				if ferr := overlay_flush(c, enc, target, pixels, start, i); ferr != .None {
 					return ferr
 				}
 				start = i
@@ -320,18 +306,17 @@ overlay_emit :: proc(
 			}
 		}
 	}
-	return overlay_flush(c, enc, target, start, len(c.rects))
+	return overlay_flush(c, enc, target, pixels, start, len(c.rects))
 }
 
 // Emits badges [a, b): their fills, then their glyphs.
 @(private)
-overlay_flush :: proc(c: ^Controller, enc: ^MTL.RenderCommandEncoder, target: ^MTL.Texture, a, b: int) -> Error {
+overlay_flush :: proc(c: ^Controller, enc: ^gpu.Encoder, target: ^gpu.Target, pixels: [2]int, a, b: int) -> Error {
 	if b <= a {
 		return .None
 	}
-	pw, ph := int(target->width()), int(target->height())
 	logical := c.view.logical
-	metal.emit_quads(c.view.renderer, enc, logical, {pw, ph}, c.quads[a:b], nil)
+	gpu.emit_quads(c.view.renderer, enc, logical, pixels, c.quads[a:b], nil)
 	if terr := text.emit_draws(&c.painter, enc, target, logical, c.draws[a:b], nil); terr != .None {
 		return .Allocation if terr == .Allocation else .Overlay
 	}
@@ -346,9 +331,9 @@ overlay_flush :: proc(c: ^Controller, enc: ^MTL.RenderCommandEncoder, target: ^M
 // controller_frame_complete exactly once.
 controller_encode :: proc(
 	c: ^Controller,
-	cmd: ^MTL.CommandBuffer,
-	rpd: ^MTL.RenderPassDescriptor,
-	target: ^MTL.Texture,
+	cmd: ^gpu.Command,
+	rpd: ^gpu.Pass,
+	target: ^gpu.Target,
 	params: mv.Prepare_Params,
 ) -> (
 	tok: mv.Frame_Token,

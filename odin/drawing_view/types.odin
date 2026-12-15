@@ -16,10 +16,9 @@ import "base:runtime"
 import d "../drawing"
 import i "../drawing_input"
 import lc "lifecycle"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
 
 Error :: enum u8 {
 	None,
@@ -46,7 +45,7 @@ Error :: enum u8 {
 #assert(u8(Error.Metal) == u8(lc.Error.Metal))
 
 Painters :: struct {
-	renderer:      ^metal.Renderer,
+	renderer:      ^gpu.Renderer,
 	paths_painter: ^paths.Painter,
 	text_painter:  ^text.Painter,
 }
@@ -55,8 +54,8 @@ Prepare_Input :: struct {
 	doc:      ^d.Canvas_Doc,
 	preview:  ^i.Preview,
 	camera:   d.Canvas_Camera,
-	viewport: metal.Rect,
-	clip:     metal.Rect,
+	viewport: gpu.Rect,
+	clip:     gpu.Rect,
 	target:   paths.Target,
 }
 
@@ -93,9 +92,9 @@ Range :: struct {
 Payload :: struct {
 	allocator:   runtime.Allocator,
 	painters:    Painters,
-	device:      ^MTL.Device,
+	device:      ^gpu.Device,
 	target:      paths.Target,
-	quads:       [dynamic]metal.Quad,
+	quads:       [dynamic]gpu.Quad,
 	prepared:    [dynamic]^paths.Prepared, // owned, stable addresses
 	draws:       [dynamic]paths.Draw, // point only into `prepared`
 	sprites:     [dynamic]^text.Sprite, // owned, stable addresses
