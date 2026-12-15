@@ -11,43 +11,13 @@ package bento_view
 
 import "base:runtime"
 import "core:unicode/utf8"
-import gm "../../vendor/gekko/metal"
+import shapes "../../vendor/gekko/shapes"
+import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import bi "interaction"
-import MTL "vendor:darwin/Metal"
-import NS "core:sys/darwin/Foundation"
 
-// Inst mirrors the MSL Inst: five float4 and one uint4, 96 bytes.
-Inst :: struct #align (16) {
-	box:   [4]f32,
-	clip:  [4]f32,
-	color: [4]f32,
-	a:     [4]f32,
-	b:     [4]f32,
-	meta:  [4]u32,
-}
-#assert(size_of(Inst) == 96)
-#assert(offset_of(Inst, clip) == 16)
-#assert(offset_of(Inst, color) == 32)
-#assert(offset_of(Inst, a) == 48)
-#assert(offset_of(Inst, b) == 64)
-#assert(offset_of(Inst, meta) == 80)
-
-// Frame_Constants mirrors the MSL Frame (setVertexBytes slot 1).
-Frame_Constants :: struct #align (16) {
-	size: [2]f32,
-	base: u32,
-	pad:  u32,
-}
-#assert(size_of(Frame_Constants) == 16)
-
-Shape :: enum u32 {
-	Fill   = 0,
-	Border = 1,
-	Round_Line = 2,
-	Butt_Line = 3,
-	Arc    = 4,
-}
+Inst :: shapes.Inst
+Shape :: shapes.Shape
 
 Span_Kind :: enum u8 {
 	Inst,
@@ -73,8 +43,6 @@ Frame :: struct {
 	tdraws:    [dynamic]gtext.Draw,
 	pins:      [dynamic]^Sprite_Entry,
 	label_buf: [dynamic]u8,
-	buf:       ^MTL.Buffer, // persistent shared instance storage
-	buf_bytes: int,
 	target:    Target,
 	scale:     [2]f64,
 	key:       Frame_Key,
@@ -108,10 +76,6 @@ frame_reset :: proc(p: ^Painter) {
 frame_destroy :: proc(p: ^Painter) {
 	f := &p.frame
 	frame_reset(p)
-	if f.buf != nil {
-		NS.scoped_autoreleasepool()
-		f.buf->release()
-	}
 	delete(f.label_buf)
 	delete(f.pins)
 	delete(f.tdraws)
@@ -412,34 +376,14 @@ upload_instances :: proc(p: ^Painter) -> Status {
 	if n > MAX_INSTANCES_LIMIT {
 		return .Overflow
 	}
-	bytes := n * size_of(Inst)
-	if f.buf == nil || f.buf_bytes < bytes {
-		device := p.renderer.device
-		limit := int(device->maxBufferLength())
-		if bytes > limit {
-			return .Limit
-		}
-		doubled := f.buf_bytes > max(int) / 2 ? max(int) : f.buf_bytes * 2
-		want := max(bytes, doubled, 4096)
-		want = min(want, limit)
-		NS.scoped_autoreleasepool()
-		nb := device->newBufferWithLength(NS.UInteger(want), MTL.ResourceOptions{})
-		if nb == nil {
-			return .Metal_Failed
-		}
-		if f.buf != nil {
-			f.buf->release()
-		}
-		f.buf = nb
-		f.buf_bytes = want
-		p.stats.buffer_creations += 1
+	grew, err := shapes.upload(&p.shapes, f.inst[:])
+	switch err {
+	case .Limit:  return .Limit
+	case .Failed: return .Metal_Failed
+	case .None:
 	}
-	contents := f.buf->contents()
-	if contents == nil {
-		return .Metal_Failed
-	}
-	copy(([^]byte)(contents)[:bytes], ([^]byte)(raw_data(f.inst))[:bytes])
+	if grew {p.stats.buffer_creations += 1}
 	p.stats.buffer_uploads += 1
-	p.stats.uploaded_bytes += u64(bytes)
+	p.stats.uploaded_bytes += u64(n * size_of(Inst))
 	return .Ok
 }

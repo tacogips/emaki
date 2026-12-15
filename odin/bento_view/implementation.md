@@ -5,7 +5,7 @@
 | Path | Package | Imports | Role |
 | --- | --- | --- | --- |
 | `interaction/` | `bento_interaction` | core, `odin/bento_grid` | Headless view: themes, icons (as primitive lists), content store, layout, routing, capture, focus, tooltip, snapshot, frame lifetime state machine. |
-| `.` | `bento_view` | interaction, `vendor/gekko/metal`, `vendor/gekko/text` | Darwin Metal painter (SDF instance pipeline in `bento.metal`, CoreText sprites). No window dependency. |
+| `.` | `bento_view` | interaction, `vendor/gekko/gpu`, `vendor/gekko/shapes`, `vendor/gekko/text` | Ordered shape and sprite painter (SDF instance pipeline in `vendor/gekko/shapes/shapes.metal`, CoreText sprites). No window dependency. |
 | `example/` | `main` | painter, interaction, `vendor/gekko/window` | Interactive window, adapter, service timer, `--smoke`. |
 | `replay/` | `main` | interaction, `vendor/raven/quint-odin` | ITF replay driver. |
 | `tests/consumer`, `tests/render_consumer` | test | public APIs only | External consumers (headless and native pixel readback). |
@@ -29,7 +29,7 @@ sources are unchanged.
   failure the old content, arrangement and focus remain.
 - Device edges are `ceil(scale * e - 0.5)` clamped to the target; the shader clips against an
   integer half-open pixel box. Scroll clamp is `[0, max(0, content - viewport)]`.
-- Painter: one instanced pipeline (`bento.metal`, 96 byte `Inst`; fill, border, round and butt
+- Painter: one instanced pipeline (`vendor/gekko/shapes/shapes.metal`, 96 byte `Inst`; fill, border, round and butt
   line, arc), straight source-over blend like Gekko, one persistent shared instance buffer
   reused across frames, spans in paint order, cards outside the viewport culled before any
   instance or text shaping. Identical frames (same view stamp, target, content revision) are

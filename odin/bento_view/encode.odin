@@ -11,51 +11,22 @@ package bento_view
 // is never submitted. The instance buffer is bound once per run; the run's first record is
 // selected by a 16-byte constant, so no per-run buffer or heap allocation exists.
 
-import gm "../../vendor/gekko/metal"
+import shapes "../../vendor/gekko/shapes"
+import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import bi "interaction"
-import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
 
 @(private = "file")
-attachment_ok :: proc(p: ^Painter, tex: ^MTL.Texture) -> bool {
-	if tex == nil || tex->device() != p.renderer.device {
-		return false
-	}
-	if tex->pixelFormat() != gm.PIXEL_FORMAT || tex->sampleCount() != 1 || tex->textureType() != ._2D {
-		return false
-	}
-	if .RenderTarget not_in tex->usage() {
-		return false
-	}
-	return int(tex->width()) == p.frame.target.pixels.x && int(tex->height()) == p.frame.target.pixels.y
-}
-
-@(private = "file")
-restore_state :: proc(enc: ^MTL.RenderCommandEncoder, w, h: int) {
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	enc->setScissorRect(MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)})
-}
-
-@(private = "file")
-emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture) -> Status {
+emit_frame :: proc(p: ^Painter, enc: ^gm.Encoder, attachment: ^gm.Target) -> Status {
 	f := &p.frame
-	w, h := f.target.pixels.x, f.target.pixels.y
-	restore_state(enc, w, h)
+	gm.restore_full(enc, f.target.pixels)
 	for s in f.spans {
 		switch s.kind {
 		case .Inst:
-			if f.buf == nil || s.count <= 0 || s.first < 0 || s.first > len(f.inst) || s.count > len(f.inst) - s.first || (s.first + s.count) * size_of(Inst) > f.buf_bytes || s.first > int(max(u32)) {
+			if !shapes.emit(&p.shapes, enc, f.target.pixels, s.first, s.count) {
 				return .Metal_Failed
 			}
-			consts := Frame_Constants {
-				size = {f32(w), f32(h)},
-				base = u32(s.first),
-			}
-			enc->setRenderPipelineState(p.pipeline)
-			enc->setVertexBuffer(f.buf, 0, 0)
-			enc->setVertexBytes(&consts, size_of(Frame_Constants), 1)
-			enc->drawPrimitives(.TriangleStrip, 0, 4, NS.UInteger(s.count))
 			p.stats.inst_draws += 1
 			p.stats.draws += 1
 		case .Text:
@@ -69,7 +40,7 @@ emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL
 			p.stats.text_draws += stats.draws
 			p.stats.draws += stats.draws
 		}
-		restore_state(enc, w, h)
+		gm.restore_full(enc, f.target.pixels)
 	}
 	return .Ok
 }
@@ -79,7 +50,7 @@ emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL
 // On success the frame is frozen: its storage may be reused only after retirement. On a
 // validation error before any setter the frame stays prepared (discard or retry); on an
 // emission error it is retired as aborted.
-painter_encode :: proc(p: ^Painter, tok: bi.Token, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, seq: u32) -> Status {
+painter_encode :: proc(p: ^Painter, tok: bi.Token, enc: ^gm.Encoder, attachment: ^gm.Target, seq: u32) -> Status {
 	if p == nil || !p.ready {
 		return .Not_Ready
 	}
@@ -90,7 +61,7 @@ painter_encode :: proc(p: ^Painter, tok: bi.Token, enc: ^MTL.RenderCommandEncode
 		return life_status(r)
 	}
 	NS.scoped_autoreleasepool()
-	if !attachment_ok(p, attachment) || enc->device() != p.renderer.device {
+	if size, ok := gm.encoder_extent(p.renderer, enc, attachment); !ok || size != p.frame.target.pixels {
 		return .Metal_Failed
 	}
 	if st := emit_frame(p, enc, attachment); st != .Ok {
@@ -107,7 +78,7 @@ painter_encode :: proc(p: ^Painter, tok: bi.Token, enc: ^MTL.RenderCommandEncode
 // painter_encode_pass opens the pass described by `rpd` (clearing once and storing),
 // encodes the frame and ends encoding on every path. The caller still owns the command
 // buffer, the commit and any presentation or blit.
-painter_encode_pass :: proc(p: ^Painter, tok: bi.Token, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, clear_color: MTL.ClearColor, seq: u32) -> Status {
+painter_encode_pass :: proc(p: ^Painter, tok: bi.Token, cmd: ^gm.Command, rpd: ^gm.Pass, clear_color: gm.Clear_Color, seq: u32) -> Status {
 	if p == nil || !p.ready {
 		return .Not_Ready
 	}
@@ -118,20 +89,13 @@ painter_encode_pass :: proc(p: ^Painter, tok: bi.Token, cmd: ^MTL.CommandBuffer,
 		return life_status(r)
 	}
 	NS.scoped_autoreleasepool()
-	att := rpd->colorAttachments()->object(0)
-	tex := att->texture()
-	if !attachment_ok(p, tex) || cmd->device() != p.renderer.device {
-		return .Metal_Failed
-	}
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear_color)
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
+	tex := gm.color_target(rpd)
+	enc := gm.begin_clear(p.renderer, cmd, rpd, p.frame.target.pixels, clear_color)
 	if enc == nil {
 		return .Metal_Failed
 	}
 	st := painter_encode(p, tok, enc, tex, seq)
-	enc->endEncoding()
+	gm.end_overlay(enc)
 	return st
 }
 

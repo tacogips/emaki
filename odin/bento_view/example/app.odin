@@ -16,9 +16,8 @@ import "core:fmt"
 import "core:time"
 import bv ".."
 import bi "../interaction"
-import gm "../../../vendor/gekko/metal"
+import gm "../../../vendor/gekko/gpu"
 import window "../../../vendor/gekko/window"
-import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
 
 WINDOW_TITLE :: "Bento view"
@@ -579,7 +578,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	clear_color := bi.hsla_to_rgba(app_background(a))
-	cc := MTL.ClearColor{f64(clear_color[0]), f64(clear_color[1]), f64(clear_color[2]), f64(clear_color[3])}
+	cc := gm.Clear_Color{f64(clear_color[0]), f64(clear_color[1]), f64(clear_color[2]), f64(clear_color[3])}
 	if est := bv.painter_encode_pass(&a.painter, tok, f.command_buffer, f.pass, cc, f.sequence); est != .Ok {
 		fail(a, "encode failed: %v", est)
 		return false

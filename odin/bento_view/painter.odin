@@ -16,11 +16,10 @@
 package bento_view
 
 import "base:runtime"
-import gm "../../vendor/gekko/metal"
+import shapes "../../vendor/gekko/shapes"
+import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import bi "interaction"
-import MTL "vendor:darwin/Metal"
-import NS "core:sys/darwin/Foundation"
 
 Status :: enum u8 {
 	Ok,
@@ -143,14 +142,12 @@ heap_proc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment: i
 	return
 }
 
-SHADER_SOURCE :: #load("bento.metal", string)
-
 Painter :: struct {
 	alloc:    runtime.Allocator, // the tracking allocator below
 	heap:     Heap,
 	ready:    bool,
 	renderer: ^gm.Renderer, // borrowed until painter_destroy
-	pipeline: ^MTL.RenderPipelineState, // owned
+	shapes:   shapes.Painter, // owned
 	tp:       gtext.Painter,
 	tp_ready: bool,
 	life:     bi.Life,
@@ -168,7 +165,7 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 	if p == nil || p.ready || allocator.procedure == nil {
 		return .Bad_Argument
 	}
-	if renderer == nil || renderer.state != .Ready || renderer.device == nil || renderer.queue == nil {
+	if !gm.ready(renderer) {
 		return .Not_Ready
 	}
 	if cfg.sprite_entries <= 0 || cfg.sprite_bytes <= 0 || cfg.measure_entries <= 0 || cfg.max_instances <= 0 {
@@ -187,9 +184,9 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 	p.renderer = renderer
 	bi.life_init(&p.life, uintptr(p))
 
-	if st := pipeline_init(p); st != .Ok {
+	if !shapes.init(&p.shapes, renderer) {
 		painter_release(p)
-		return st
+		return .Metal_Failed
 	}
 	if e := gtext.painter_init(&p.tp, renderer, p.alloc); e != .None {
 		painter_release(p)
@@ -206,70 +203,6 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 	return .Ok
 }
 
-// pipeline_init compiles the shape shader and builds the one pipeline, blending exactly
-// like the Gekko quad pipeline: straight alpha, source-over, alpha applied once.
-@(private)
-pipeline_init :: proc(p: ^Painter) -> Status {
-	NS.scoped_autoreleasepool()
-	device := p.renderer.device
-	src := NS.String.alloc()->initWithOdinString(SHADER_SOURCE)
-	if src == nil {
-		return .Metal_Failed
-	}
-	options := MTL.CompileOptions.alloc()->init()
-	if options == nil {
-		src->release()
-		return .Metal_Failed
-	}
-	options->setFastMathEnabled(false)
-	library, _ := device->newLibraryWithSource(src, options)
-	options->release()
-	src->release()
-	if library == nil {
-		return .Metal_Failed
-	}
-	vfn := library->newFunctionWithName(NS.AT("bento_vertex"))
-	ffn := library->newFunctionWithName(NS.AT("bento_fragment"))
-	library->release()
-	if vfn == nil || ffn == nil {
-		if vfn != nil {
-			vfn->release()
-		}
-		if ffn != nil {
-			ffn->release()
-		}
-		return .Metal_Failed
-	}
-	desc := MTL.RenderPipelineDescriptor.alloc()->init()
-	if desc == nil {
-		vfn->release()
-		ffn->release()
-		return .Metal_Failed
-	}
-	desc->setVertexFunction(vfn)
-	desc->setFragmentFunction(ffn)
-	desc->setRasterSampleCount(1)
-	att := desc->colorAttachments()->object(0)
-	att->setPixelFormat(gm.PIXEL_FORMAT)
-	att->setBlendingEnabled(true)
-	att->setRgbBlendOperation(.Add)
-	att->setAlphaBlendOperation(.Add)
-	att->setSourceRGBBlendFactor(.SourceAlpha)
-	att->setSourceAlphaBlendFactor(.One)
-	att->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)
-	att->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
-	pipe_err: ^NS.Error
-	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err)
-	desc->release()
-	vfn->release()
-	ffn->release()
-	if pipeline == nil {
-		return .Metal_Failed
-	}
-	p.pipeline = pipeline
-	return .Ok
-}
-
 // painter_release frees whatever is acquired, in reverse order, and zeroes the owner. Safe
 // on a partially initialized Painter. Callers must have retired the frame.
 @(private)
@@ -280,10 +213,7 @@ painter_release :: proc(p: ^Painter) {
 	if p.tp_ready {
 		gtext.painter_destroy(&p.tp)
 	}
-	if p.pipeline != nil {
-		NS.scoped_autoreleasepool()
-		p.pipeline->release()
-	}
+	shapes.destroy(&p.shapes)
 	p^ = {}
 }
 
