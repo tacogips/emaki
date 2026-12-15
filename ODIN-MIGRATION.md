@@ -1,6 +1,17 @@
 # Emaki, Bukko, Gekko, Hako, Soko and Miko migration
 
-The coordinating Codex owns planning, sequencing, integration, failure diagnosis and recovery. Riela assigns **design to GPT 6.3 Astra**, **implementation and tests to Claude Sonnet**, and **review to Gemini 4 Neon**. For performance optimizations only, Gemini 4 Neon also measures the baseline, implements repairs and verifies the result. Gekko’s `metal-optimize` workflow records this exception. The coordinator independently checks pixel parity and timing before publication and triages failed gates. No automatic model substitutions.
+The coordinating Codex owns planning, sequencing, integration, failure diagnosis and recovery. Riela assigns **design to GPT 6.3 Astra**, **implementation and tests to Claude Sonnet**, and **review to Gemini 4 Neon**. For performance optimizations only, Gemini 4 Neon also measures the baseline, implements repairs and verifies the result. Gekko’s `metal-optimize` workflow records this exception. The coordinator independently checks pixel parity and timing before publication and triages failed gates.
+
+For Sonnet implementation and test steps, retry explicit usage-limit failures
+with **GPT 6.1 Terra** (`gpt-6.1-terra`). Keep Astra and Neon assignments
+unchanged, including Neon optimization tests. Run migration loops through
+`python3 -B scripts/riela_terra.py WORKFLOW` from Emaki or use
+`python3 -B ../emaki/scripts/riela_terra.py WORKFLOW` from sibling projects.
+For a running JSONL session, attach with `--watch PID --log LOG_PATH`.
+The launcher preserves the working tree and starts at the failed step in a
+new session. Persist decisions and review findings in the package files.
+Keep command failures and review rejections in the usual repair loop.
+See [the launcher instructions](.riela/workflows/page-images/README.md).
 
 The Rust baselines are Emaki 6937479572a8e8fa83aecd514469fa73a44d409d and Bukko de61b845157554df4256c8b072f969d11df87072. Use git show or isolated snapshots because both migration branches stage removal of Rust. Preserve existing index changes. Pin all external Odin packages as Git submodules. Use Odin dev-2026-12 and the sibling Raven CLI in ../raven.
 
