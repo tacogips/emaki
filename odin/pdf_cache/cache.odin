@@ -21,7 +21,7 @@ import "core:math"
 import "core:sync"
 import "core:thread"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
+import gfx "../../vendor/gekko/gpu"
 import page "../page"
 
 // The worker pauses before starting another render while this many results are unconsumed.
@@ -87,7 +87,7 @@ Life :: enum u8 {
 Page_Bitmap_Cache :: struct {
 	allocator:        runtime.Allocator,
 	core:             Cache_Core,
-	device:           ^MTL.Device, // retained, nil for headless
+	device:           ^gfx.Device, // retained, nil for headless
 	sources:          [dynamic]^Source_Rec,
 	consumers:        [dynamic]Consumer_Rec,
 	images:           [dynamic]Image_Slot,
@@ -112,7 +112,7 @@ Page_Bitmap_Cache :: struct {
 
 // device nil selects headless residency (bitmaps stay on the CPU, for source tests). A device
 // is retained until shutdown. Starts the worker. Stable storage is required.
-cache_init :: proc(c: ^Page_Bitmap_Cache, config: Cache_Config, device: ^MTL.Device, allocator := context.allocator) -> page.Resource_Error {
+cache_init :: proc(c: ^Page_Bitmap_Cache, config: Cache_Config, device: ^gfx.Device, allocator := context.allocator) -> page.Resource_Error {
 	c^ = {}
 	if res := core_init(&c.core, config, allocator); res != .None {
 		return res
@@ -123,10 +123,7 @@ cache_init :: proc(c: ^Page_Bitmap_Cache, config: Cache_Config, device: ^MTL.Dev
 	c.images = make([dynamic]Image_Slot, 0, 0, allocator)
 	c.queue = make([dynamic]Task, 0, 0, allocator)
 	c.done = make([dynamic]^Result_Slot, 0, 0, allocator)
-	if device != nil {
-		device->retain()
-		c.device = device
-	}
+	c.device = gfx.retain_device(device)
 	c.life = .On
 	// The Thread record comes from the cache allocator. A nil init_context makes core:thread
 	// give the worker its own default temp allocator and destroy it when the worker exits.
@@ -679,9 +676,7 @@ cache_shutdown :: proc(c: ^Page_Bitmap_Cache) {
 	delete(c.queue)
 	delete(c.done)
 	core_destroy(&c.core)
-	if c.device != nil {
-		c.device->release()
-	}
+	gfx.release_device(&c.device)
 	c^ = {}
 }
 
