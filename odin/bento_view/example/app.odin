@@ -107,7 +107,10 @@ app_apply_theme :: proc(a: ^App) -> bool {
 
 // app_update_content rebuilds the Content from the host state and applies it as one staged
 // replacement. The view keeps its arrangement, scroll and focus.
-app_update_content :: proc(a: ^App) -> bool {
+app_update_content :: proc(a: ^App, sync := true) -> bool {
+	if sync {
+		app_sync_catalog(a)
+	}
 	c := data_content(&a.data)
 	r := bi.view_update(&a.view, c)
 	if r.status != .Ok {
@@ -115,6 +118,72 @@ app_update_content :: proc(a: ^App) -> bool {
 		return false
 	}
 	a.content_rev += 1
+	return true
+}
+
+// app_apply_panel_activation updates host state for a control inside a panel.
+app_apply_panel_activation :: proc(a: ^App, e: bi.Effect, rebuild: ^bool) -> bool {
+	d := &a.data
+	switch {
+	case e.key.panel == PANEL_CONTROLS && e.key.role == .Icon_Button && e.key.local == ID_IN_MENU:
+		d.menu_on = e.flag
+	case e.key.panel == PANEL_CONTROLS && e.key.role == .Toggle && e.key.local == ID_IN_TOG_A:
+		d.tog_a = e.flag
+	case e.key.panel == PANEL_CONTROLS && e.key.role == .Toggle && e.key.local == ID_IN_TOG_B:
+		d.tog_b = e.flag
+	case e.key.panel == PANEL_CONTROLS && e.key.role == .Header_Button && e.key.local == ID_IN_HEADER:
+		d.header_clicks += 1
+	case e.key.panel == PANEL_CONTROLS && e.key.role == .Sidebar_Toggle && e.key.local == ID_IN_SIDEBAR:
+		d.sidebar_collapsed = e.flag
+	case e.key.panel == PANEL_ACTIVITY && e.key.role == .Pill && e.key.local == 2:
+		d.pill = 0
+	case e.key.panel == PANEL_ACTIVITY && e.key.role == .Pill && e.key.local == 3:
+		d.pill = 1
+	case:
+		return true
+	}
+	rebuild^ = true
+	return true
+}
+
+// app_sync_catalog mirrors the view's all-items order and each panel's visibility into the
+// demo data, so the toolbar chips follow the grid (removable chip while shown, add chip
+// while hidden).
+app_sync_catalog :: proc(a: ^App) {
+	ids: [PANEL_COUNT]u64
+	n, st := bi.view_all_items(&a.view, ids[:])
+	if st != .Ok || n != PANEL_COUNT {
+		return
+	}
+	a.data.order = ids
+	a.data.norder = n
+	for i in 0 ..< n {
+		k := int(ids[i]) - 1
+		if k < 0 || k >= PANEL_COUNT {
+			continue
+		}
+		vis, known := bi.view_visibility(&a.view, ids[i])
+		a.data.hidden[k] = known && !vis
+	}
+}
+
+// app_set_panel_visible rebuilds the toolbar chips first, then changes the grid. Focus on
+// the old chip (or a control of the panel being hidden) then repairs to the counterpart
+// chip of the same panel.
+app_set_panel_visible :: proc(a: ^App, pid: u64, visible: bool) -> bool {
+	k := int(pid) - 1
+	if k < 0 || k >= PANEL_COUNT {
+		return true
+	}
+	app_sync_catalog(a)
+	a.data.hidden[k] = !visible
+	if !app_update_content(a, false) {
+		return false
+	}
+	if r := bi.view_set_visible(&a.view, pid, visible); r.status != .Ok && r.status != .Unknown_Id {
+		fail(a, "set panel visibility: %v", r.status)
+		return false
+	}
 	return true
 }
 
@@ -130,7 +199,10 @@ app_apply_effects :: proc(a: ^App) -> (changed: bool) {
 		e := effects[i]
 		switch e.kind {
 		case .Activated:
-			if e.key.scope != .Toolbar {
+			if e.key.scope == .Panel {
+				if !app_apply_panel_activation(a, e, &rebuild) {
+					return false
+				}
 				continue
 			}
 			switch {
@@ -153,19 +225,30 @@ app_apply_effects :: proc(a: ^App) -> (changed: bool) {
 				a.data.pill = 1
 				rebuild = true
 			}
-		case .Chip_Remove, .Hide_Panel:
-			if r := bi.view_set_visible(&a.view, e.id, false); r.status != .Ok && r.status != .Unknown_Id {
-				fail(a, "hide panel: %v", r.status)
+		case .Chip_Remove, .Chip_Add:
+			if e.key.scope == .Panel {
+				// An in-panel chip edits the host's own list; it never hides a panel.
+				if e.kind == .Chip_Remove && e.key.local == ID_IN_ALPHA {
+					a.data.alpha_on = false
+					rebuild = true
+				} else if e.kind == .Chip_Add && e.key.local == ID_IN_ADD_ALPHA {
+					a.data.alpha_on = true
+					rebuild = true
+				}
+				continue
+			}
+			if !app_set_panel_visible(a, e.id, e.kind == .Chip_Add) {
 				return false
 			}
 			changed = true
-		case .Chip_Add:
-			if r := bi.view_set_visible(&a.view, e.id, true); r.status != .Ok && r.status != .Unknown_Id {
-				fail(a, "show panel: %v", r.status)
+		case .Hide_Panel:
+			if !app_set_panel_visible(a, e.id, false) {
 				return false
 			}
 			changed = true
-		case .None, .Drag_Started, .Drag_Committed, .Drag_Cancelled, .Hover_Changed, .Focus_Changed, .Scrolled:
+		case .Drag_Committed:
+			rebuild = true // all-items order may have changed: refresh the toolbar chips
+		case .None, .Drag_Started, .Drag_Cancelled, .Hover_Changed, .Focus_Changed, .Scrolled:
 		}
 	}
 	if rebuild {
@@ -282,7 +365,9 @@ app_tick :: proc(a: ^App) {
 		app_stop(a)
 		return
 	}
-	if a.data.spin_on && a.view_ready && a.have_metrics {
+	// --smoke freezes animation time: the spinner phase only changes through an explicit
+	// smoke step, so every settled frame is tied to the step that requested it.
+	if !a.smoke && a.data.spin_on && a.view_ready && a.have_metrics {
 		a.phase += SPINNER_STEP
 		if a.phase > 6.2831853 {
 			a.phase -= 6.2831853

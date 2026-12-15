@@ -12,9 +12,10 @@ import bv ".."
 import bi "../interaction"
 import window "../../../vendor/gekko/window"
 
-// Hover, theme, refresh, spinner toggle, wheel, keyboard focus, drag commit, chip remove,
-// chip add.
-SMOKE_CHECKS :: 9
+// Hover 1, theme 1, refresh 1, spinner toggle 1, exact wheel sign 2, keyboard focus 1,
+// selection 1, pill 1, disabled click 1, pointer drag preview and cancel 2, drag commit 1,
+// keyboard reorder 2, deterministic spinner phase 1, chip remove 1, chip add 1.
+SMOKE_CHECKS :: 18
 
 Smoke_Step :: enum u8 {
 	Boot,
@@ -24,7 +25,13 @@ Smoke_Step :: enum u8 {
 	Spin,
 	Wheel,
 	Focus,
+	Select,
+	Pill,
+	Disabled,
+	Drag_Cancel,
 	Drag,
+	Key_Reorder,
+	Spinner,
 	Chip_Remove,
 	Chip_Add,
 	Resize,
@@ -73,9 +80,44 @@ center :: proc(r: bi.Rect) -> (f64, f64) {
 	return f64(r.x + r.w * 0.5), f64(r.y + r.h * 0.5)
 }
 
+// reveal scrolls the content just enough to show a panel control, then returns its fresh
+// screen rectangle. Toolbar controls never scroll.
+@(private = "file")
+reveal :: proc(a: ^App, k: bi.Key) -> (bi.Rect, bool) {
+	r, ok := bi.view_slot_rect(&a.view, k)
+	if !ok {
+		return {}, false
+	}
+	if k.scope != .Panel {
+		return r, true
+	}
+	snap, sok := bi.view_snapshot(&a.view)
+	if !sok {
+		return {}, false
+	}
+	vp := snap.viewport
+	if r.y >= vp.y && r.y + r.h <= vp.y + vp.h {
+		return r, true
+	}
+	off, _ := bi.view_scroll(&a.view)
+	_ = bi.view_scroll_to(&a.view, max(off + (r.y - vp.y) - 8, 0))
+	return bi.view_slot_rect(&a.view, k)
+}
+
+@(private = "file")
+panel_key :: proc(panel: u64, role: bi.Role, local: u64) -> bi.Key {
+	return bi.Key{scope = .Panel, has_panel = true, panel = panel, role = role, local = local}
+}
+
+@(private = "file")
+order_of :: proc(a: ^App, out: []u64) -> int {
+	n, _ := bi.view_all_items(&a.view, out)
+	return n
+}
+
 @(private = "file")
 click_key :: proc(a: ^App, k: bi.Key) -> bool {
-	r, ok := bi.view_slot_rect(&a.view, k)
+	r, ok := reveal(a, k)
 	if !ok {
 		return false
 	}
@@ -128,15 +170,24 @@ smoke_tick :: proc(a: ^App) {
 	if !a.have_metrics || !metrics_ok(a.metrics) {
 		return
 	}
-	// The script starts only after the window really committed a first command buffer.
-	if window.gpu_snapshot(a.win).submitted == 0 {
+	// The script starts only after the window committed a first command buffer and the
+	// initial frame settled (committed, completed and the painter idle).
+	gsnap := window.gpu_snapshot(a.win)
+	if gsnap.submitted == 0 {
 		if a.encoded == 0 {
 			app_request_display(a)
 		}
 		return
 	}
-	if s.step != .Boot && s.step != .Finish && !(s.step == .Resize && s.resized) && a.encoded <= s.frames_seen {
+	if s.step == .Boot && !(gsnap.settled && bv.painter_idle(&a.painter) && !a.need_display) {
 		return
+	}
+	// Every later step waits for a newly encoded frame that has settled: animation time is
+	// frozen in smoke mode, so this frame is the one the previous step's input produced.
+	if s.step != .Boot && s.step != .Finish && !(s.step == .Resize && s.resized) {
+		if a.encoded <= s.frames_seen || !gsnap.settled || !bv.painter_idle(&a.painter) {
+			return
+		}
 	}
 	s.frames_seen = a.encoded
 	v := &a.view
@@ -197,19 +248,22 @@ smoke_tick :: proc(a: ^App) {
 			return
 		}
 		x, y := center(snap.viewport)
+		// Positive dy at the top leaves the offset at zero.
 		a.busy = true
-		out := adapter_scroll(&a.ad, window.Scroll{x = x, y = y, dy = -5})
+		out := adapter_scroll(&a.ad, window.Scroll{x = x, y = y, dy = 5})
 		a.busy = false
 		app_after(a, out)
-		off, _ := bi.view_scroll(v)
-		if off == 0 {
-			a.busy = true
-			out = adapter_scroll(&a.ad, window.Scroll{x = x, y = y, dy = 5})
-			a.busy = false
-			app_after(a, out)
-			off, _ = bi.view_scroll(v)
+		off, max_off := bi.view_scroll(v)
+		if !expect(a, off == 0, "a positive wheel delta at the top must not scroll", off) {
+			return
 		}
-		if !expect(a, off > 0, "the wheel must scroll the content", off) {
+		// Negative dy scrolls toward the end by 16 points per nonprecise line.
+		a.busy = true
+		out = adapter_scroll(&a.ad, window.Scroll{x = x, y = y, dy = -2})
+		a.busy = false
+		app_after(a, out)
+		off, _ = bi.view_scroll(v)
+		if !expect(a, off == min(f32(32), max_off) && off > 0, "a negative wheel delta must scroll by 16 points a line", off) {
 			return
 		}
 		_ = bi.view_scroll_to(v, 0)
@@ -219,6 +273,65 @@ smoke_tick :: proc(a: ^App) {
 		key(a, KC_TAB, false)
 		_, has := bi.view_focus(v)
 		if !expect(a, has, "Tab must focus a control") {
+			return
+		}
+		s.step = .Select
+	case .Select:
+		was := a.data.menu_on
+		if !require(a, click_key(a, panel_key(PANEL_CONTROLS, .Icon_Button, ID_IN_MENU)), "selectable icon button has no slot") {
+			return
+		}
+		if !expect(a, a.data.menu_on != was, "clicking a selectable control must flip its selection") {
+			return
+		}
+		s.step = .Pill
+	case .Pill:
+		if !require(a, click_key(a, panel_key(PANEL_ACTIVITY, .Pill, 3)), "pill has no slot") {
+			return
+		}
+		if !expect(a, a.data.pill == 1, "clicking a pill must select it", a.data.pill) {
+			return
+		}
+		_ = bi.view_scroll_to(v, 0)
+		s.step = .Disabled
+	case .Disabled:
+		rev, activated := a.content_rev, a.ad.activated
+		if !require(a, click_key(a, panel_key(PANEL_CONTROLS, .Icon_Button, 3)), "disabled button has no slot") {
+			return
+		}
+		if !expect(a, a.ad.activated == activated && a.content_rev == rev, "a disabled control must not act") {
+			return
+		}
+		_ = bi.view_scroll_to(v, 0)
+		s.step = .Drag_Cancel
+	case .Drag_Cancel:
+		g, ok1 := bi.view_slot_rect(v, grip_key(1))
+		t, ok2 := bi.view_cell_rect(v, 2)
+		if !require(a, ok1 && ok2, "grip or target card not visible") {
+			return
+		}
+		snap, sok := bi.view_snapshot(v)
+		if !require(a, sok, "no snapshot") {
+			return
+		}
+		gx, gy := center(g)
+		tx, ty := center(bi.rect_offset(t, snap.origin.x, snap.origin.y))
+		before: [PANEL_COUNT]u64
+		after: [PANEL_COUNT]u64
+		n0 := order_of(a, before[:])
+		committed := a.ad.committed
+		pointer(a, .Move, gx, gy)
+		pointer(a, .Down, gx, gy)
+		pointer(a, .Drag, (gx + tx) * 0.5, (gy + ty) * 0.5)
+		pointer(a, .Drag, tx, ty)
+		snap, sok = bi.view_snapshot(v)
+		if !expect(a, sok && snap.dragging && snap.has_target && snap.has_ghost, "a drag over a card must show a preview") {
+			return
+		}
+		pointer(a, .Up, -40, -40) // released outside the window content: cancel
+		snap, sok = bi.view_snapshot(v)
+		n1 := order_of(a, after[:])
+		if !expect(a, sok && !snap.dragging && a.ad.committed == committed && n0 == n1 && before == after, "a cancelled drag must keep the order") {
 			return
 		}
 		s.step = .Drag
@@ -242,6 +355,54 @@ smoke_tick :: proc(a: ^App) {
 		pointer(a, .Drag, tx, ty)
 		pointer(a, .Up, tx, ty)
 		if !expect(a, a.ad.committed > before, "releasing a drag over a card must commit") {
+			return
+		}
+		s.step = .Key_Reorder
+	case .Key_Reorder:
+		before: [PANEL_COUNT]u64
+		after: [PANEL_COUNT]u64
+		n0 := order_of(a, before[:])
+		want := grip_key(3)
+		found := false
+		for _ in 0 ..< 64 {
+			if f, has := bi.view_focus(v); has && f == want {
+				found = true
+				break
+			}
+			key(a, KC_TAB, true)
+			key(a, KC_TAB, false)
+		}
+		if !require(a, found, "Tab never reached the grip of panel 3") {
+			return
+		}
+		committed := a.ad.committed
+		key(a, KC_SPACE, true)
+		key(a, KC_SPACE, false)
+		if !expect(a, bi.view_capture(v).kind == .Keyboard_Drag, "Space on a grip must begin a keyboard drag") {
+			return
+		}
+		codes := [4]u16{KC_LEFT, KC_UP, KC_RIGHT, KC_DOWN}
+		for code in codes {
+			snap, sok := bi.view_snapshot(v)
+			if sok && snap.has_target {
+				break
+			}
+			key(a, code, true)
+			key(a, code, false)
+		}
+		key(a, KC_SPACE, true)
+		key(a, KC_SPACE, false)
+		n1 := order_of(a, after[:])
+		if !expect(a, a.ad.committed > committed && bi.view_capture(v).kind == .Idle && n0 == n1 && before != after, "a keyboard drag must reorder the panels") {
+			return
+		}
+		s.step = .Spinner
+	case .Spinner:
+		if !require(a, bi.view_set_phase(v, 1.0) == .Ok, "view_set_phase failed") {
+			return
+		}
+		snap, sok := bi.view_snapshot(v)
+		if !expect(a, sok && snap.spinner_phase == 1.0, "the spinner phase must be exactly the commanded phase") {
 			return
 		}
 		s.step = .Chip_Remove

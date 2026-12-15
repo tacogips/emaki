@@ -242,8 +242,10 @@ draw_ctl :: proc(b: ^B, th: ^bi.Bento_Theme, ic: ^bi.Icon_Theme, c: ^Ctl) {
 			b_fail(b, .Overflow)
 			return
 		}
-		b_prims(b, sink.out[:1], rgba_of(th.border_subtle), c.clip)
-		b_prims(b, sink.out[1:sink.n], rgba_of(th.accent), c.clip)
+		if sink.n >= 2 {
+			b_prims(b, sink.out[:1], rgba_of(th.border_subtle), c.clip)
+			b_prims(b, sink.out[1:sink.n], rgba_of(th.accent), c.clip)
+		}
 		ctl_text(b, c, 0, th.text_muted)
 	case .Label:
 		ctl_text(b, c, 0, tone_color(th, c, th.text_secondary))
@@ -334,7 +336,7 @@ ctl_from_slot :: proc(v: ^bi.View, snap: ^bi.Snapshot, s: ^bi.Slot, ox, oy: f32,
 		ntext     = int(s.ntext),
 	}
 	if s.interactive {
-		c.hovered = snap.has_hover && snap.hover == s.key
+		c.hovered = s.enabled && snap.has_hover && snap.hover == s.key
 		c.pressed = snap.has_pressed && snap.pressed == s.key && c.hovered
 		c.focused = snap.has_focus && snap.focus == s.key && snap.focus_visible
 	}

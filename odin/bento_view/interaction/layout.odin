@@ -50,7 +50,7 @@ make_key :: proc(c: ^Ctx, role: Role, it: ^Item_Rec, panel_chrome: bool) -> Key 
 	}
 	if !panel_chrome && it != nil {
 		k.local = it.id
-		if it.has_target {
+		if it.has_target && c.scope == .Toolbar {
 			k.has_panel = true
 			k.panel = it.target
 		}

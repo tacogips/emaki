@@ -253,6 +253,27 @@ counterpart :: proc(k: Key) -> (Key, bool) {
 	return k, false
 }
 
+// panel_counterpart finds the restore or remove action for the same panel when the exact
+// counterpart key does not exist: a hidden panel's control maps to a toolbar Chip_Add for
+// that panel, and a toolbar Chip_Add maps to the toolbar Chip_Remove for the same panel.
+@(private)
+panel_counterpart :: proc(v: ^View, cur: Key) -> (Key, bool) {
+	if !cur.has_panel {
+		return {}, false
+	}
+	want := Role.Chip_Add
+	if cur.scope == .Toolbar && cur.role == .Chip_Add {
+		want = .Chip_Remove
+	}
+	for i in 0 ..< v.n_order_a {
+		k := v.store.order_a[i]
+		if k.scope == .Toolbar && k.role == want && k.has_panel && k.panel == cur.panel {
+			return k, true
+		}
+	}
+	return {}, false
+}
+
 @(private)
 set_focus :: proc(v: ^View, k: Key, has: bool) {
 	if v.has_focus == has && (!has || v.focus == k) {
@@ -278,6 +299,10 @@ repair_focus :: proc(v: ^View) {
 	}
 	v.stats.focus_repairs += 1
 	if c, ok := counterpart(cur); ok && order_index(v.store.order_a, v.n_order_a, c) >= 0 {
+		set_focus(v, c, true)
+		return
+	}
+	if c, ok := panel_counterpart(v, cur); ok {
 		set_focus(v, c, true)
 		return
 	}
@@ -435,7 +460,7 @@ view_clip_rect :: proc(v: ^View, k: Key) -> (r: Rect, ok: bool) {
 	if s.panel < 0 {
 		return s.clip, true
 	}
-	return to_screen(v, s.clip), true
+	return rect_intersect(to_screen(v, s.clip), v.viewport), true
 }
 
 // view_cell_rect is the committed content-space cell of a panel id.
@@ -492,7 +517,7 @@ update_hover :: proc(v: ^View, x, y: f32) {
 release_grid_session :: proc(v: ^View, c: Capture) {
 	tok, _, active := bg.grid_session(&v.grid)
 	if active && tok == c.token {
-		st := bg.grid_cancel(&v.grid, bg.grid_revision(&v.grid), tok)
+		st := bg.grid_cancel(&v.grid, c.rev, tok)
 		v.stats.grid_calls += 1
 		v.last_grid = st
 	}
@@ -552,8 +577,8 @@ next_capture_seq :: proc(v: ^View) -> (u64, bool) {
 @(private)
 fire :: proc(v: ^View, key: Key, kind: Slot_Kind, item: i32) {
 	owner := key.local
-	if key.has_panel {
-		owner = key.panel
+	if it := view_item(v, item); it != nil && it.has_target {
+		owner = it.target
 	}
 	#partial switch kind {
 	case .Hide:
@@ -735,6 +760,7 @@ route_pointer :: proc(v: ^View, e: Pointer_Event) -> Result {
 			v.has_hover = false
 			v.hover = Key{}
 			push_effect(v, Effect{kind = .Hover_Changed})
+			mark(v)
 		}
 		if v.tooltip_on {
 			v.tooltip_on = false
@@ -787,7 +813,8 @@ pointer_down :: proc(v: ^View, x, y: f32) -> Result {
 		return finish(v, true)
 	}
 	cx, cy := to_content(v, x, y)
-	tok, st := bg.grid_begin_pointer(&v.grid, bg.grid_revision(&v.grid), cx, cy)
+	begin_rev := bg.grid_revision(&v.grid)
+	tok, st := bg.grid_begin_pointer(&v.grid, begin_rev, cx, cy)
 	v.stats.grid_calls += 1
 	v.last_grid = st
 	if st != .Ok {
@@ -804,6 +831,7 @@ pointer_down :: proc(v: ^View, x, y: f32) -> Result {
 		dragged = h.panel,
 		point   = {x, y},
 		seq     = seq,
+		rev     = begin_rev,
 	}
 	push_effect(v, Effect{kind = .Drag_Started, key = h.key, id = h.panel, modality = .Pointer})
 	mark(v)
@@ -825,12 +853,13 @@ pointer_drag :: proc(v: ^View, x, y: f32) -> Result {
 			// point left of every row, while the chip keeps following the real pointer.
 			px, py = bg.grid_metrics(&v.grid).x - 1, bg.grid_metrics(&v.grid).y - 1
 		}
-		_, st := bg.grid_move_pointer(&v.grid, bg.grid_revision(&v.grid), c.token, px, py)
+		_, st := bg.grid_move_pointer(&v.grid, c.rev, c.token, px, py)
 		v.stats.grid_calls += 1
 		v.last_grid = st
 		if st != .Ok {
 			rejected := st
 			cancel_capture(v, .Grid_Rejected)
+			ensure_layout(v)
 			v.last_grid = rejected
 			return finish(v, true)
 		}
@@ -877,7 +906,7 @@ finish_pointer_drag :: proc(v: ^View, x, y: f32) -> Result {
 		return finish(v, true)
 	}
 	cx, cy := to_content(v, x, y)
-	out := bg.grid_commit_pointer(&v.grid, bg.grid_revision(&v.grid), c.token, cx, cy)
+	out := bg.grid_commit_pointer(&v.grid, c.rev, c.token, cx, cy)
 	v.stats.grid_calls += 1
 	v.last_grid = out.status
 	v.last_changed = out.changed
@@ -890,6 +919,7 @@ finish_pointer_drag :: proc(v: ^View, x, y: f32) -> Result {
 		return finish(v, true)
 	case .No_Target:
 		cancel_capture(v, .No_Target)
+		ensure_layout(v)
 		v.last_grid = .No_Target
 		return finish(v, true)
 	case .Idle, .Busy, .Not_Hit, .Unknown_Id, .Hidden_Id, .Same_Id, .Stale_Revision, .Stale_Token, .Wrong_Mode, .Invalid_Input, .Capacity, .Exhausted, .Invalid_Geometry:
@@ -897,6 +927,7 @@ finish_pointer_drag :: proc(v: ^View, x, y: f32) -> Result {
 		// grid's rejection visible as the result status.
 		rejected := out.status
 		cancel_capture(v, .Grid_Rejected)
+		ensure_layout(v)
 		v.last_grid = rejected
 		return finish(v, true)
 	}
@@ -1071,7 +1102,8 @@ key_begin_drag :: proc(v: ^View, s: ^Slot) -> Result {
 		r.status = .Exhausted
 		return r
 	}
-	tok, st := bg.grid_begin_keyboard(&v.grid, bg.grid_revision(&v.grid), id)
+	begin_rev := bg.grid_revision(&v.grid)
+	tok, st := bg.grid_begin_keyboard(&v.grid, begin_rev, id)
 	v.stats.grid_calls += 1
 	v.last_grid = st
 	if st != .Ok {
@@ -1087,6 +1119,7 @@ key_begin_drag :: proc(v: ^View, s: ^Slot) -> Result {
 		token   = tok,
 		dragged = id,
 		seq     = seq,
+		rev     = begin_rev,
 	}
 	push_effect(v, Effect{kind = .Drag_Started, key = s.key, id = id, modality = .Keyboard})
 	mark(v)
@@ -1150,7 +1183,7 @@ key_navigate :: proc(v: ^View, code: Key_Code) -> Result {
 	if !found {
 		return finish(v, true)
 	}
-	st := bg.grid_move_keyboard(&v.grid, bg.grid_revision(&v.grid), c.token, cand, direction_of(code))
+	st := bg.grid_move_keyboard(&v.grid, c.rev, c.token, cand, direction_of(code))
 	v.stats.grid_calls += 1
 	v.last_grid = st
 	if st != .Ok {
@@ -1168,7 +1201,7 @@ key_navigate :: proc(v: ^View, code: Key_Code) -> Result {
 @(private)
 key_commit :: proc(v: ^View) -> Result {
 	c := v.capture
-	out := bg.grid_commit_keyboard(&v.grid, bg.grid_revision(&v.grid), c.token)
+	out := bg.grid_commit_keyboard(&v.grid, c.rev, c.token)
 	v.stats.grid_calls += 1
 	v.last_grid = out.status
 	v.last_changed = out.changed
@@ -1184,6 +1217,7 @@ key_commit :: proc(v: ^View) -> Result {
 	}
 	rejected := out.status
 	cancel_capture(v, .Grid_Rejected)
+	ensure_layout(v)
 	v.last_grid = rejected
 	return finish(v, true)
 }
@@ -1269,6 +1303,11 @@ view_snapshot :: proc(v: ^View) -> (snap: Snapshot, ok: bool) {
 	if v.capture.kind == .Armed {
 		snap.pressed = v.capture.key
 		snap.has_pressed = true
+	}
+	if v.has_hover {
+		if hs, found := find_slot(v, v.hover); found && hs.interactive && hs.enabled {
+			snap.pointer_cursor = true
+		}
 	}
 	snap.tooltip = view_tooltip(v)
 	snap.spinner_phase = v.spinner_phase

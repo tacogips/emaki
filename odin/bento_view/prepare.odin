@@ -297,8 +297,8 @@ ctl_from_standalone :: proc(b: ^B, s: ^Standalone, window: bi.Rect) -> Ctl {
 		selected  = s.selected,
 		collapsed = s.collapsed,
 		compact   = s.compact,
-		hovered   = s.hovered,
-		pressed   = s.pressed,
+		hovered   = s.hovered && !s.disabled,
+		pressed   = s.pressed && !s.disabled,
 		focused   = s.focused,
 		icon      = s.icon,
 		tone      = s.tone,
@@ -316,6 +316,15 @@ ctl_from_standalone :: proc(b: ^B, s: ^Standalone, window: bi.Rect) -> Ctl {
 		return bi.Rect{x, y + (h - lh) * 0.5, w, lh}
 	}
 	#partial switch s.kind {
+	case .Header:
+		// bento_section_header: semibold title left, optional right-aligned subtitle
+		// (`detail`) after an 8 pt gap. Both truncate inside the row.
+		tw := min(b_measure(b, s.label, .Xs_Semibold), r.w)
+		text(b, &c, 0, s.label, .Xs_Semibold, lb(r.x, r.y, tw, r.h, .Xs_Semibold), .Left)
+		if len(s.detail) > 0 {
+			sx := r.x + tw + 8
+			text(b, &c, 1, s.detail, .Xs, lb(sx, r.y, max(r.x + r.w - sx, 0), r.h, .Xs), .Right)
+		}
 	case .Pill:
 		f := bi.Font.Xs_Semibold if s.selected else bi.Font.Xs
 		text(b, &c, 0, s.label, f, lb(r.x + 10, r.y, r.w - 20, r.h, f), .Center)

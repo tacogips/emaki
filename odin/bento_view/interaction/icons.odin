@@ -169,13 +169,13 @@ icon_prims :: proc(icon: Icon, bounds: Rect, sink: ^Prim_Sink) -> (ok: bool) {
 	if !finite_f(bounds.x) || !finite_f(bounds.y) || !finite_f(bounds.w) || !finite_f(bounds.h) {
 		return false
 	}
-	if icon >= .Settings_Gear {
-		return bento_icon_prims(icon, bounds, sink)
-	}
 	w, h := bounds.w, bounds.h
 	side := min(w, h)
 	if side <= 0 {
 		return true
+	}
+	if icon >= .Settings_Gear {
+		return bento_icon_prims(icon, bounds, sink)
 	}
 	pen := Pen {
 		ox    = bounds.x + (w - side) * 0.5,
@@ -373,6 +373,9 @@ SPINNER_SWEEP :: math.TAU * 0.66
 spinner_prims :: proc(bounds: Rect, angle: f32, sink: ^Prim_Sink) -> bool {
 	if sink == nil || !finite_f(angle) || !finite_f(bounds.x) || !finite_f(bounds.y) || !finite_f(bounds.w) || !finite_f(bounds.h) {
 		return false
+	}
+	if min(bounds.w, bounds.h) <= 0 {
+		return true
 	}
 	cx := bounds.x + bounds.w * 0.5
 	cy := bounds.y + bounds.h * 0.5

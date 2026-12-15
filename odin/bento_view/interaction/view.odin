@@ -442,7 +442,9 @@ replace_content :: proc(v: ^View, c: Content, load: bool) -> Result {
 		tool_cap += item_slot_count(it.kind)
 	}
 	ns.tool = alloc_slice(Slot, tool_cap, a, &failed)
-	order_cap := slots_cap + 1
+	// Focus repair searches the complete old order, including removed trailing
+	// controls. Size for the live count, not the previous allocation high-water mark.
+	order_cap := max(slots_cap + 1, v.n_order_a)
 	ns.order_a = alloc_slice(Key, order_cap, a, &failed)
 	ns.order_b = alloc_slice(Key, order_cap, a, &failed)
 	gitems := alloc_slice(bg.Item, n, a, &failed)
@@ -499,10 +501,14 @@ replace_content :: proc(v: ^View, c: Content, load: bool) -> Result {
 	}
 
 	old := v.store
+	// Carry the previous focus order across the swap so focus repair can find the next or
+	// previous surviving key. relayout copies order_a to order_b before rebuilding.
+	n_keep := v.n_order_a
+	copy(ns.order_a[:n_keep], old.order_a[:n_keep])
 	v.store = ns
 	store_free(&old, a)
 	v.n_tool = 0
-	v.n_slots_a, v.n_pl_a, v.n_slots_b, v.n_pl_b, v.n_order_a, v.n_order_b = 0, 0, 0, 0, 0, 0
+	v.n_slots_a, v.n_pl_a, v.n_slots_b, v.n_pl_b, v.n_order_a, v.n_order_b = 0, 0, 0, 0, n_keep, 0
 	v.content_rev += 1
 	v.stamp_valid = false
 	mark(v)

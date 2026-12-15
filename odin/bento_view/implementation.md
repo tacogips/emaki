@@ -41,6 +41,44 @@ sources are unchanged.
   The example assumes the view reports visibility effects without applying them itself; if
   `view_set_visible` is already applied by routing, the host call is idempotent.
 
+## Review round 2 changes
+
+- Interaction: `view_update`/`view_load` keep the previous focus order across the store swap, so
+  focus repair finds the next, then previous surviving key. A hidden panel's control, a removed
+  toolbar chip or a restore chip with a different local id repairs to the same panel's
+  counterpart chip (`panel_counterpart`). `Effect.id` for chips is the item's target, else its
+  local id (an in-panel chip no longer reports its panel). `make_key` only overrides the panel
+  with the item's target in toolbar scope. `Pointer_Kind.Leave` marks the frame dirty when it
+  clears hover. `Capture.rev` stores the grid revision observed at drag begin and is used for
+  every move, commit and cancel. Rejected and no-target drag ends refresh the layout in the same
+  dispatch. `view_clip_rect` intersects with the viewport. `Snapshot.pointer_cursor` is set for an
+  enabled hovered control.
+- Painter: empty or negative bounds emit no primitives for all 21 icons and the spinner,
+  standalone `.Header` (`bento_section_header`) draws the semibold title and right-aligned
+  subtitle, and hover/press styling is gated on enabled.
+- Example: in-panel controls change host state, in-panel chips edit the host list and never hide
+  a panel, toolbar chips are rebuilt from `view_all_items` and `view_visibility` (removable chip
+  while shown, add chip while hidden, including all hidden), and the initial arrangement has
+  paired and single rows. `--smoke` freezes spinner time and waits for a newly encoded, settled
+  frame after each step. It checks hover, theme, refresh, spinner toggle, exact wheel sign,
+  focus, selection, pill, disabled click, pointer drag preview and cancel, drag commit, keyboard
+  reorder, commanded spinner phase, chip remove and add (18 checks) and then resize.
+- Tests: `interaction/regression_test.odin`, `painter_test.odin` (allocation sweeps for init
+  and prepare, instance limit, warm heap calls, offscreen culling, prepare timings that are
+  printed, never asserted), `example/adapter_test.odin`, exact wheel sign in
+  `tests/consumer`. `check.py` now tests all six packages, inspects linkage of the replay runner
+  and the example, and tampers initial, middle and final states, `cons`, `stat`, `effs` and an
+  extra field.
+
+The external render consumer reads back an encoded frame after replacing its
+view content. A second prepare returns Busy and the first generation remains
+unchanged until Metal reports completion. The icon atlas test checks landmarks
+and negative space for each of the 21 symbols. Both tests exercise 1× and 2×.
+
+CoreText failure recovery and sprite eviction still need dedicated checks.
+The Quint model does not cover capture revision, cursor hints or leave redraw.
+The native regression tests exercise these separately.
+
 ## Known limitations
 
 - Translucent overlapping icon stroke joints can blend twice (each primitive is its own

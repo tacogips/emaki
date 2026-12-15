@@ -32,8 +32,9 @@ cancellation, focus loss and hiding a panel at the end of a scrolled view.
 
 The Rust Quint simulator produces 13 directed traces and 100 seeded random
 traces of up to 60 steps. Replay checks production state, effect lists and
-input consumption. Six mutations cover hover, observation flags, pointer
-presence, scroll limits and retired-frame counts. A second simulation runs
+input consumption. Twelve mutations include altered initial and intermediate
+states, hover observations, focus order, retired-frame counts, missing
+effects and unexpected fields. A second simulation runs
 1,000 samples with seed 12345. The Lean proofs cover integer pixel geometry,
 scroll clamping and frame lifetime. Float rounding, callbacks and GPU behavior
 are checked separately.
@@ -47,7 +48,40 @@ reuses without painter heap calls, buffer creation or uploads, then requires
 a rebuild and a changed pixel after selection changes. Counters cover painter
 work only. The host, driver and readback fixture can allocate separately.
 
-The native example drives nine interaction checks, including a drag, hiding
+The pending-frame test encodes a view with a Japanese title, replaces its
+content before submission and tries to prepare a second frame. The painter
+must report Busy and preserve the original generation. At 1× and 2×, every
+byte of that first frame must match a reference readback. The next frame
+must show the replacement despite an unchanged host content revision.
+
+The native example drives 18 interaction checks, including a drag, hiding
 and restoring a panel, and resizing. It checks that every submitted frame
 retires and the window closes exactly once. A passing smoke run covers a
 scripted sequence on the current Mac. It does not measure frame latency.
+
+## Review round 2 additions
+
+- `interaction/regression_test.odin`: empty bounds for all icons and the spinner, in-panel chip
+  effect ids, focus repair across `view_update` (next, then previous surviving key), distinct-id
+  restore chips, hiding a panel moving focus to its restore chip, `Leave` redraw and stamp,
+  viewport-intersected clip rectangles, layout published in the same dispatch as a drag cancel.
+- `painter_test.odin`: allocation-failure sweeps through `painter_init` and `painter_prepare`
+  (fail-closed, idle afterwards, usable afterwards), the instance bound (`.Limit`), zero heap calls
+  and buffer creations over 1,000 warm rebuilds, equal instance counts for 10 and 300 cards with
+  more skipped cards. The same test prints measured median and p95 CPU prepare times; they are
+  not asserted.
+- `example/adapter_test.odin`: key code mapping, ignored keys, exact wheel sign, toolbar and
+  in-panel controls changing host state, disabled click, in-panel chip never hides a panel,
+  toolbar chip remove/add with focus counterpart, all-hidden restore, initial paired rows.
+- `tests/consumer`: wheel sign is exact (16 points a nonprecise line, raw precise delta).
+- `check.py`: `odin test` runs on all six packages, `otool -L` is checked for the replay runner
+  (no GPU or text frameworks) and the example, and the tamper set covers initial, middle and
+  final states, `cons`, `stat`, `effs` and an extra field.
+
+The native smoke passed 18 checks in debug and optimized builds with Metal
+validation enabled. Each run retired all submissions and closed once.
+The icon atlas test uses two ink landmarks and one negative-space probe per
+symbol, with contrast relative to the foreground and surface of each theme.
+At both scales it also compares all 210 pairs to detect duplicated glyphs.
+The masks sample silhouettes. They do not check every edge of each stroke.
+CoreText failure recovery and sprite eviction remain open.

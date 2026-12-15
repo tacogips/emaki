@@ -61,7 +61,7 @@ clear_color :: proc(h: bi.Hsla) -> MTL.ClearColor {
 }
 
 // render stages, encodes, commits with a readback blit, waits and decodes one frame.
-render :: proc(t: ^testing.T, f: ^Fixture, in_: bv.Scene_Input, scale: int, backdrop: bi.Hsla, changed := true) -> (img: Image, ok: bool) {
+render :: proc(t: ^testing.T, f: ^Fixture, in_: bv.Scene_Input, scale: int, backdrop: bi.Hsla, changed := true, replace_before_commit: ^bi.Content = nil) -> (img: Image, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 
@@ -103,6 +103,18 @@ render :: proc(t: ^testing.T, f: ^Fixture, in_: bv.Scene_Input, scale: int, back
 	blit := cmd->blitCommandEncoder()
 	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(pw), NS.UInteger(ph), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * ph))
 	blit->endEncoding()
+	if replace_before_commit != nil {
+		// No command has been submitted yet. Replace the live view's owned
+		// strings and layout while Metal still needs every encoded resource.
+		frozen := bv.painter_life(&f.p)
+		testing.expect(t, bi.life_safe(&frozen) && frozen.phase == .Encoded)
+		testing.expect_value(t, frozen.gen, tok.gen)
+		r := bi.view_update(in2.view, replace_before_commit^)
+		testing.expect_value(t, r.status, bi.Status.Ok)
+		_, next := bv.painter_prepare(&f.p, in2, target)
+		testing.expect_value(t, next, bv.Status.Busy)
+		testing.expect(t, bv.painter_life(&f.p) == frozen, "busy prepare changed the outstanding generation")
+	}
 	cmd->commit()
 	cmd->waitUntilCompleted()
 	good := cmd->status() == .Completed
@@ -380,5 +392,43 @@ test_warm_frame_reuses_instances_until_content_changes :: proc(t: ^testing.T) {
 	if ready {
 		expect_px(t, updated, x, y, 2, over(bg, ic.active_bg), 2, "changed selection")
 		testing.expect_value(t, bv.painter_stats(&f.p).rebuilds, after.rebuilds + 1)
+	}
+}
+
+@(test)
+test_encoded_view_survives_content_replacement :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f) {return}
+	defer fixture_destroy(&f)
+	v: bi.View
+	if !testing.expect_value(t, bi.view_init(&v, bi.Config{max_panels = 2}, context.allocator), bi.Status.Ok) {
+		return
+	}
+	defer bi.view_destroy(&v)
+	bv.painter_attach(&f.p, &v)
+	defer bv.painter_detach(&v)
+	a := [1]bi.Panel{{id = 1, height = 100, title = "編集 A"}}
+	b := [1]bi.Panel{{id = 1, height = 100, title = "Replacement B"}}
+	replacement := bi.Content{panels = b[:]}
+	input := bv.Scene_Input{view = &v, background = BACKDROP_DARK, has_background = true}
+	for scale in 1 ..= 2 {
+		testing.expect_value(t, bi.view_load(&v, bi.Content{panels = a[:]}).status, bi.Status.Ok)
+		m := bi.View_Metrics{width = W, height = H, margin = 8, scale = f32(scale), min_column_width = 100, column_gap = 8, row_gap = 8}
+		testing.expect_value(t, bi.view_resize(&v, m).status, bi.Status.Ok)
+		baseline, ok := render(t, &f, input, scale, BACKDROP_DARK)
+		if !ok {return}
+		held, held_ok := render(t, &f, input, scale, BACKDROP_DARK, false, &replacement)
+		if !held_ok {return}
+		// The caller content revision stays fixed. Only the view stamp has changed.
+		next, next_ok := render(t, &f, input, scale, BACKDROP_DARK, false)
+		if !next_ok {return}
+		corrupt, changed := 0, 0
+		for byte, i in baseline.px {
+			if held.px[i] != byte {corrupt += 1}
+			if next.px[i] != byte {changed += 1}
+		}
+		testing.expect_value(t, corrupt, 0)
+		testing.expectf(t, changed > 64, "replacement title did not change pixels at %dx", scale)
+		expect_px(t, held, 2, 2, scale, rgb8(BACKDROP_DARK), 1, "outside card")
 	}
 }

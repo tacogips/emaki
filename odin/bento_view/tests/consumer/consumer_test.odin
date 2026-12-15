@@ -476,21 +476,31 @@ test_wheel_scrolls_in_one_direction_and_stays_in_range :: proc(t: ^testing.T) {
 	make_view(t, &v, metrics(400, 300, 1), 400, false)
 	defer bi.view_destroy(&v)
 	_, max_off := bi.view_scroll(&v)
+	testing.expect(t, max_off > 32, "fixture must scroll")
 	snap, _ := bi.view_snapshot(&v)
 	x, y := center(snap.viewport)
-	down := bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = -3})
+	// Positive dy moves the content down (offset decreases): at the top it stays at zero.
+	_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = 3})
 	off, _ := bi.view_scroll(&v)
-	up_first := off == 0 // the opposite sign convention would leave the offset at the clamp
-	if up_first {
-		_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = 3})
-		off, _ = bi.view_scroll(&v)
-	}
-	_ = down
-	testing.expect(t, off > 0 && off <= max_off, "one sign scrolls into range")
-	// 100 more lines in the same direction never exceed the maximum.
+	testing.expect_value(t, off, f32(0))
+	// Negative dy scrolls toward the end: one nonprecise line is exactly 16 points.
+	_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = -1})
+	off, _ = bi.view_scroll(&v)
+	testing.expect_value(t, off, f32(16))
+	// A precise delta is used raw.
+	_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = -5, precise = true})
+	off, _ = bi.view_scroll(&v)
+	testing.expect_value(t, off, f32(21))
+	// The opposite sign moves back by one line and clamps at zero.
+	_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = 1})
+	off, _ = bi.view_scroll(&v)
+	testing.expect_value(t, off, f32(5))
+	_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = 3})
+	off, _ = bi.view_scroll(&v)
+	testing.expect_value(t, off, f32(0))
+	// 100 more lines in the scrolling direction never exceed the maximum.
 	for _ in 0 ..< 100 {
-		d: f64 = -3 if !up_first else 3
-		_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = d})
+		_ = bi.view_route(&v, bi.Scroll_Event{x = x, y = y, dy = -3})
 	}
 	off, _ = bi.view_scroll(&v)
 	testing.expect_value(t, off, max_off)

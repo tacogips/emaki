@@ -383,6 +383,7 @@ Capture :: struct {
 	has_anchor: bool,
 	point:      [2]f32, // pointer drag: the real pointer, screen space
 	seq:        u64, // capture sequence, never wrapped
+	rev:        u64, // grid revision observed when the drag began
 }
 
 // ---------------------------------------------------------------------------
@@ -422,6 +423,7 @@ Snapshot :: struct {
 	focus_visible: bool,
 	hover:       Key,
 	has_hover:   bool,
+	pointer_cursor: bool, // an enabled interactive control is hovered: show a pointing hand
 	pressed:     Key,
 	has_pressed: bool,
 	tooltip:     Tooltip,
