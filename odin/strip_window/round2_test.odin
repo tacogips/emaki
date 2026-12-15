@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window
 
 // Round 2 regression tests: teardown ordering on unwind, reentrant close and destroy, early

@@ -1,3 +1,4 @@
+#+test
 package emaki_strip_gesture
 
 import "core:math"

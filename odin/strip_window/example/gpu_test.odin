@@ -1,12 +1,14 @@
 #+build darwin
+#+test
 package emaki_strip_window_example
 
-// Real offscreen Metal readback of the two example panes through the host's production
-// composition and encode path (the same host_begin_attempt, host_encode_slot and host_encoded
-// the draw hook uses): a real CoreText text backend, a real paths painter for the canvas
-// pane's typed custom operation, a private texture, a blit to shared storage and a command
-// buffer the test owns. A missing device or a failed command buffer fails the test; no window
-// is created and no GUI is launched.
+// Real offscreen readback of the two example panes through the host's production composition
+// and encode path (the same host_begin_attempt, host_encode_slot and host_encoded the draw hook
+// uses): a real CoreText text backend, a real paths painter for the canvas pane's typed custom
+// operation, and a private color and command owned by the public Gekko gputest fixture.
+// Rendering, staging, submission, waiting and readback go through vendor/gekko/gputest and
+// vendor/gekko/gpu only. A missing device or a failed command fails the test; no window is
+// created and no GUI is launched.
 //
 // Geometry is literal: 960 x 600 points at 2x, two columns of one third at x = 0 and 328,
 // header 24 points high, panes 576 high.
@@ -14,11 +16,11 @@ package emaki_strip_window_example
 import "core:strings"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 import sw ".."
 import strip "../../strip"
 import ctl "../../strip_controller"
-import gm "../../../vendor/gekko/metal"
+import gpu "../../../vendor/gekko/gpu"
+import gt "../../../vendor/gekko/gputest"
 import gtext "../../../vendor/gekko/text"
 
 SCALE :: 2
@@ -57,21 +59,48 @@ gpu_text_destroy :: proc(user: rawptr, sprite: ^gtext.Sprite) {
 	gtext.sprite_destroy(sprite)
 }
 
-Gpu_Rig :: struct {
-	renderer: gm.Renderer,
-	gt:       Gpu_Text,
-	host:     sw.Host,
-	m:        sw.Metrics_In,
-	editor:   ^Editor_Pane,
-	canvas:   ^Canvas_Pane,
-	seq:      u32,
-	now:      u64,
+Rig_Stage :: enum u8 {
+	None,
+	Fixture,
+	Painter,
+	Host,
 }
 
-rig_destroy :: proc(g: ^Gpu_Rig) {
-	_ = sw.host_destroy(&g.host) // destroys both panes exactly once
-	gtext.painter_destroy(&g.gt.tp)
-	gm.renderer_destroy(&g.renderer)
+// A rig lives at one stable heap address on its creating thread and is never copied.
+Gpu_Rig :: struct {
+	fixture:           gt.Fixture,
+	renderer:          ^gpu.Renderer, // borrowed from the fixture
+	gx:                Gpu_Text,
+	host:              sw.Host,
+	m:                 sw.Metrics_In,
+	editor:            ^Editor_Pane,
+	canvas:            ^Canvas_Pane,
+	editor_registered: bool,
+	canvas_registered: bool,
+	stage:             Rig_Stage,
+	seq:               u32,
+	now:               u64,
+}
+
+// Unwinds whatever construction reached, in reverse dependency order: the host destroys the
+// registered panes exactly once, unregistered panes are destroyed by their own callbacks, then
+// the painter, the fixture and the storage.
+rig_destroy :: proc(t: ^testing.T, g: ^Gpu_Rig) {
+	if g.stage >= .Host {
+		testing.expect(t, sw.host_destroy(&g.host), "host_destroy")
+	}
+	if g.editor != nil && !g.editor_registered {
+		editor_destroy(0, g.editor)
+	}
+	if g.canvas != nil && !g.canvas_registered {
+		canvas_destroy(0, g.canvas)
+	}
+	if g.stage >= .Painter {
+		gtext.painter_destroy(&g.gx.tp)
+	}
+	if g.stage >= .Fixture {
+		testing.expect_value(t, gt.destroy(&g.fixture), gt.Status.Ok)
+	}
 	free(g)
 	free_all(context.temp_allocator)
 }
@@ -79,28 +108,30 @@ rig_destroy :: proc(g: ^Gpu_Rig) {
 // An editor column and a canvas column, the editor focused, a window that is active.
 rig_make :: proc(t: ^testing.T) -> ^Gpu_Rig {
 	g := new(Gpu_Rig)
-	if err := gm.renderer_init(&g.renderer); !testing.expectf(t, err == "", "renderer_init: %s", err) {
-		if len(err) > 0 {
-			delete(err)
-		}
+	if st := gt.init(&g.fixture); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {
 		free(g)
 		return nil
 	}
-	if e := gtext.painter_init(&g.gt.tp, &g.renderer); !testing.expectf(t, e == .None, "painter_init: %v", e) {
-		gm.renderer_destroy(&g.renderer)
-		free(g)
+	g.stage = .Fixture
+	g.renderer = gt.renderer(&g.fixture)
+	if !testing.expect(t, g.renderer != nil && gpu.ready(g.renderer), "borrowed renderer is ready") {
+		rig_destroy(t, g)
 		return nil
 	}
+	if e := gtext.painter_init(&g.gx.tp, g.renderer); !testing.expectf(t, e == .None, "painter_init: %v", e) {
+		rig_destroy(t, g)
+		return nil
+	}
+	g.stage = .Painter
 	env := sw.Env {
-		user = &g.gt,
-		text = sw.Text_Backend{user = &g.gt, make = gpu_text_make, destroy = gpu_text_destroy},
+		user = &g.gx,
+		text = sw.Text_Backend{user = &g.gx, make = gpu_text_make, destroy = gpu_text_destroy},
 	}
 	if !testing.expect_value(t, sw.host_init(&g.host, env, sw.host_default_config()), sw.Host_Status.Ok) {
-		gtext.painter_destroy(&g.gt.tp)
-		gm.renderer_destroy(&g.renderer)
-		free(g)
+		rig_destroy(t, g)
 		return nil
 	}
+	g.stage = .Host
 	g.m = sw.Metrics_In {
 		width    = 960,
 		height   = 600,
@@ -111,22 +142,25 @@ rig_make :: proc(t: ^testing.T) -> ^Gpu_Rig {
 	}
 	sw.host_resize(&g.host, g.m, 0)
 	g.editor = editor_pane_new(EDITOR_SEED)
-	g.canvas = canvas_pane_new(&g.renderer, &g.gt.tp)
-	if g.editor == nil || g.canvas == nil {
-		testing.fail_now(t, "pane allocation")
+	g.canvas = canvas_pane_new(g.renderer, &g.gx.tp)
+	if !testing.expect(t, g.editor != nil && g.canvas != nil, "pane allocation") {
+		rig_destroy(t, g)
+		return nil
 	}
 	_, st1 := sw.host_add_pane(
 		&g.host,
 		sw.Registration{kind = ctl.Pane_Kind.Code_Editor, title = "編集 1", width = strip.proportion(1, 3), user = g.editor, ops = editor_ops()},
 		0,
 	)
+	g.editor_registered = st1 == .Ok
 	_, st2 := sw.host_add_pane(
 		&g.host,
 		sw.Registration{kind = ctl.Pane_Kind.Draw_Canvas, title = "描画 2", width = strip.proportion(1, 3), user = g.canvas, ops = canvas_ops()},
 		0,
 	)
+	g.canvas_registered = st2 == .Ok
 	if !testing.expect_value(t, st1, sw.Host_Status.Ok) || !testing.expect_value(t, st2, sw.Host_Status.Ok) {
-		rig_destroy(g)
+		rig_destroy(t, g)
 		return nil
 	}
 	_ = sw.host_command(&g.host, strip.cmd_focus_column(0), 0)
@@ -134,87 +168,141 @@ rig_make :: proc(t: ^testing.T) -> ^Gpu_Rig {
 	return g
 }
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
+Test_Slot :: enum u8 {
+	None,
+	Reserved, // begun, not yet accepted by host_encoded
+	Accepted, // accepted, not yet committed
+	Committed, // submitted: completed inline
+}
+
+Test_Cmd :: enum u8 {
+	None,
+	Recording, // begun and not submitted: discard
+	Terminal, // submitted and waited to a terminal status: close
 }
 
 // Composes, encodes and reads back one frame. Each call advances the fake clock by 16 ms; the
-// slot is completed through the production completion path.
+// slot is completed through the production completion path. Teardown order on every exit:
+// command discard or close, slot reconciliation, color release, attempt end.
 render :: proc(t: ^testing.T, g: ^Gpu_Rig) -> (img: Shot, ok: bool) {
+	if !testing.expect(t, g.seq < max(u32), "frame sequence does not overflow") {
+		return
+	}
 	g.seq += 1
 	g.now += 16
+	seq, now := g.seq, g.now
 	h := &g.host
-	att, idx := sw.host_begin_attempt(h, g.now, g.seq, g.m)
+	att, idx := sw.host_begin_attempt(h, now, seq, g.m)
 	if !testing.expect_value(t, att, sw.Attempt.Go) {
 		return
 	}
-	defer sw.host_end_attempt(h, g.now)
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
+	attempt_open := true
+	defer if attempt_open {
+		sw.host_end_attempt(h, now)
+	}
 	target := sw.target_of(g.m)
-	w, ht := target.pixels.x, target.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(gm.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(ht), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := g.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "texture") {
-		sw.host_encode_failed(h, idx)
+	size := [2]int{target.pixels.x, target.pixels.y}
+	color: gt.Color
+	color_made := false
+	defer if color_made {
+		testing.expect_value(t, gt.release_color(&color), gt.Status.Ok)
+	}
+	slot := Test_Slot.Reserved
+	defer {
+		#partial switch slot {
+		case .Reserved:
+			sw.host_encode_failed(h, idx)
+		case .Accepted:
+			sw.host_reconcile(h, seq - 1) // refused commit: abandon, never a fictitious completion
+		}
+	}
+	k: gt.Command
+	cmd_state := Test_Cmd.None
+	defer {
+		switch cmd_state {
+		case .None:
+		case .Recording:
+			testing.expect_value(t, gt.discard(&k), gt.Status.Ok)
+		case .Terminal:
+			testing.expect_value(t, gt.close(&k), gt.Status.Ok)
+		}
+	}
+	if st := gt.make_color(&g.fixture, &color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {
 		return
 	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := g.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		sw.host_encode_failed(h, idx)
+	color_made = true
+	if st := gt.begin(&g.fixture, &k, &color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {
 		return
 	}
-	if !testing.expect(t, sw.host_encode_slot(h, idx, &g.renderer, &g.gt.tp, cmd, rpd, target), "encode") {
-		sw.host_encode_failed(h, idx)
+	cmd_state = .Recording
+	cmd := gt.handle(&k)
+	if !testing.expect(t, cmd != nil, "command handle") {
+		return
+	}
+	pass, pst := gt.pass(&k, .Clear)
+	if !testing.expectf(t, pst == .Ok && pass != nil, "gputest.pass: %v", pst) {
+		return
+	}
+	encoded: bool
+	overlay: gpu.Pass_Error
+	{
+		NS.scoped_autoreleasepool()
+		overlay = gpu.check_overlay(g.renderer, cmd, gt.target(&color), size)
+		if overlay == .None {
+			encoded = sw.host_encode_slot(h, idx, g.renderer, &g.gx.tp, cmd, pass, target)
+		}
+	}
+	if !testing.expect_value(t, overlay, gpu.Pass_Error.None) {
+		return
+	}
+	if !testing.expect(t, encoded, "encode") {
+		return
+	}
+	if st := gt.stage_bgra(&k, size); !testing.expectf(t, st == .Ok, "gputest.stage_bgra: %v", st) {
 		return
 	}
 	if !testing.expect(t, sw.host_encoded(h, idx), "the encoded slot is accepted") {
-		sw.host_encode_failed(h, idx)
 		return
 	}
-	stride := align256(4 * w)
-	buffer := g.renderer.device->newBufferWithLength(NS.UInteger(stride * ht), MTL.ResourceOptions{})
-	if !testing.expect(t, buffer != nil, "readback buffer") {
+	slot = .Accepted
+	inc := h.slots[idx].inc
+	sw.host_end_attempt(h, now)
+	attempt_open = false
+	if st := gt.commit(&k); !testing.expectf(t, st == .Ok, "gputest.commit: %v", st) {
 		return
 	}
-	defer buffer->release()
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {
-		return
+	slot = .Committed
+	st := gt.wait(&k)
+	for st == .Pending {
+		st = gt.wait(&k)
 	}
-	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(ht), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * ht))
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	good := cmd->status() == .Completed
-	testing.expectf(t, good, "command status %v", cmd->status())
-	sw.host_reconcile(h, g.seq)
-	_ = sw.host_complete(h, idx, h.lc.slots[idx].inc, good)
+	if st != .Ok && st != .GPU_Error {
+		// Ownership or phase violation: pending resources must not be freed.
+		testing.fail_now(t, "gputest.wait contract violation")
+	}
+	cmd_state = .Terminal
+	good := st == .Ok
+	testing.expectf(t, good, "command status %v", st)
+	sw.host_reconcile(h, seq)
+	testing.expect_value(t, sw.host_complete(h, idx, inc, good), sw.Complete_Result.Done)
 	if !good {
 		return
 	}
-	bytes := ([^]byte)(buffer->contents())[:stride * ht]
-	img = Shot {
-		w  = w,
-		h  = ht,
-		px = make([]u8, w * ht * 4, context.temp_allocator),
+	plan := gt.plan_readback(size.x, size.y)
+	if !testing.expect_value(t, plan.decision, gt.Readback_Decision.Ok) {
+		return
 	}
-	for y in 0 ..< ht {
-		for x in 0 ..< w {
-			o := y * stride + 4 * x
-			d := 4 * (y * w + x)
-			img.px[d + 0] = bytes[o + 2]
-			img.px[d + 1] = bytes[o + 1]
-			img.px[d + 2] = bytes[o + 0]
-			img.px[d + 3] = bytes[o + 3]
-		}
+	bytes, tst := gt.take_bgra(&k, context.temp_allocator)
+	if !testing.expectf(t, tst == .Ok, "gputest.take_bgra: %v", tst) {
+		return
 	}
-	return img, true
+	if !testing.expectf(t, len(bytes) == plan.packed, "readback length %d want %d", len(bytes), plan.packed) {
+		return
+	}
+	for i in 0 ..< size.x * size.y {
+		bytes[4 * i + 0], bytes[4 * i + 2] = bytes[4 * i + 2], bytes[4 * i + 0]
+	}
+	return Shot{w = size.x, h = size.y, px = bytes}, true
 }
 
 at :: proc(s: Shot, x, y: int) -> [3]int {
@@ -305,7 +393,7 @@ offscreen_example_panes_render_real_content :: proc(t: ^testing.T) {
 	if g == nil {
 		return
 	}
-	defer rig_destroy(g)
+	defer rig_destroy(t, g)
 	first, ok := render(t, g)
 	if !ok {
 		return

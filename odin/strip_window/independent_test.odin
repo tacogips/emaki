@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window
 
 // Independent differential, boundary, allocation and integration tests.

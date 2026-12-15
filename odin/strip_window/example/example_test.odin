@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window_example
 
 // Unit tests of the example panes and argument parsing. No window, no device: the editor pane

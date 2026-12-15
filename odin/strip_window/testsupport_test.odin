@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window
 
 // Fakes shared by the host tests and mirrored by replay/: a recording environment (display,

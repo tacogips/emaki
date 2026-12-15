@@ -1,3 +1,4 @@
+#+test
 package drawing_input
 
 // Independent differential, boundary and allocation-sweep tests. They share

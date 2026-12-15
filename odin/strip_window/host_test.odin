@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window
 
 // Independent host tests on a fake clock. Expected values are literals computed by hand from

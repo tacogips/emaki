@@ -2,7 +2,6 @@
 from collections import Counter
 from pathlib import Path
 import re
-import sys
 
 SHADERS = {".metal", ".metallib", ".air"}
 SOURCE_EXTENSIONS = {".odin", ".m", ".mm", ".c", ".cc", ".cpp", ".h", ".hpp", ".swift"}
@@ -63,22 +62,13 @@ def check_detector():
 
 def check():
     check_detector()
-    # Frozen migration inventory. Remove entries as their callers move into Gekko.
     remaining = dict(references())
-    inventory = ROOT / "tests/gpu-migration.txt"
-    allowed = {}
-    if "--strict" not in sys.argv:
-        for line in inventory.read_text().splitlines():
-            path, *items = line.split()
-            allowed[path] = Counter(items)
-    errors = []
-    for path, uses in remaining.items():
-        extra = uses - allowed.get(path, Counter())
-        if extra:
-            errors.append(f"{path} must use Gekko operations instead of {', '.join(extra)}")
-    if errors:
-        raise SystemExit("\n".join(errors))
-    print(f"Files with remaining native GPU references: {len(remaining)}")
+    if remaining:
+        raise SystemExit("\n".join(
+            f"{path} must use Gekko operations instead of {', '.join(uses)}"
+            for path, uses in remaining.items()
+        ))
+    print("Files with remaining native GPU references: 0")
 
 
 if __name__ == "__main__":

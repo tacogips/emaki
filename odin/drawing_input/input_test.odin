@@ -1,3 +1,4 @@
+#+test
 package drawing_input
 
 // Focused tests for the drawing input controller: the nine Rust regressions of

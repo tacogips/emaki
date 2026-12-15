@@ -100,9 +100,8 @@ Before switching Bukko, exercise both frame patterns and publish Emaki first.
 
 ## Checking remaining GPU dependencies
 
-Run `python3 -B tests/gpu_boundary.py --strict` to locate direct backend
-references in production, tests and benchmarks. During migration the
-package check compares per-file token counts with `tests/gpu-migration.txt`.
-Remove entries as callers move to Gekko. The inventory lists work to
-remove. It does not establish a public API. The check is lexical and
-does not detect every alias or indirect native call.
+Run `python3 -B tests/gpu_boundary.py` to check direct backend references
+in application code, native shims, tests and benchmarks. Every match fails
+the build. Use Gekko diagnostics for offscreen targets and readback.
+The lexical scan complements the Odin dependency checks in
+`mise run verify:packages`. Neither check detects every indirect native call.

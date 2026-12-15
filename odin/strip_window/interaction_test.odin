@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window
 
 // Host interaction coverage on the fake clock: divider drag, overview header reorder with a

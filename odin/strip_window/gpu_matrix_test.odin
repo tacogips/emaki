@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window
 
 // Offscreen Metal readback matrix: asymmetric rounded pixel dimensions, Japanese glyph ink

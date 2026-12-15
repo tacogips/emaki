@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window_consumer
 
 // External-consumer test: a separate package that uses only the exported surface of

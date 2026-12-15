@@ -1,3 +1,4 @@
+#+test
 package emaki_strip
 
 import "core:testing"

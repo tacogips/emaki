@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_strip_window
 
 import "core:testing"

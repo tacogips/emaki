@@ -1,3 +1,4 @@
+#+test
 package emaki_strip
 
 // Test helpers: a fault-injecting counting allocator and an independent
