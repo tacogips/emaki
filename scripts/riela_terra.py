@@ -1,0 +1,142 @@
+"""Run a migration loop, or attach to a live JSONL writer. One quota retry per session."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+TERRA = "gpt-6.1-terra"
+LIMIT = re.compile(
+    r"\busage_limit(?:_reached|_exceeded)?\b|"
+    r"(?:you['’]ve (?:hit|reached) (?:your|the) (?:weekly |session |claude )?(?:usage )?limit|"
+    r"(?:(?:claude(?: code)?|sonnet|weekly|session) (?:usage )?|usage |quota )limit (?:reached|exceeded)|"
+    r"(?:usage|weekly|session) limit (?:has been )?exhausted|quota exhausted)\b", re.I)
+
+
+def quota_failure(events, workflow):
+    """Use only terminal errors and provider diagnostics from the failed step."""
+    step = execution = session = None
+    limited = False
+    message = ""
+    last = {}
+    for event in events:
+        if event.get("workflowId", workflow) != workflow:
+            return None
+        if event.get("sessionId"):
+            if session and session != event["sessionId"]:
+                return None
+            session = event["sessionId"]
+        kind = event.get("type")
+        if kind == "step_started":
+            step, execution = event["stepId"], event["executionId"]
+            limited, message = False, ""
+        if kind == "step_completed":
+            step = None
+        if event.get("executionId") == execution and step:
+            channel = event.get("backendEventType")
+            if channel in ("stop", "error"):
+                meta = event.get("backendEventMetadata") or {}
+                limited |= meta.get("kind") == "usage_limit" or bool(
+                    LIMIT.search(str(event.get("backendEventContent", ""))))
+            if channel == "agent_message_chunk":
+                message += event.get("backendEventContent") or ""
+            if kind == "step_failed":
+                limited |= bool(LIMIT.search(str(event.get("error", ""))))
+        last = event
+    if (not session or step not in ("implement", "test") or last.get("status") != "failed"
+            or last.get("failureKind") in ("maxStepsExceeded", "cancelled", "timeout")
+            or last.get("exitCode") == 0):
+        return None
+    if limited or LIMIT.search(str(last.get("error", ""))) or LIMIT.match(message.strip()):
+        return session, step
+
+
+def sonnet(node):
+    return node.get("executionBackend") == "claude-code-agent" and node.get("model") == "sonnet"
+
+
+def prepare(source, dest, step):
+    nodes = {name: source / "nodes" / f"node-{name}.json" for name in ("implement", "test")}
+    if not sonnet(json.loads(nodes[step].read_text())):
+        return False
+    shutil.copytree(source, dest)
+    for path in nodes.values():
+        if path.exists():
+            node = json.loads(path.read_text())
+            if sonnet(node):
+                node.update(executionBackend="codex-agent", model=TERRA)
+                (dest / "nodes" / path.name).write_text(json.dumps(node, indent=2) + "\n")
+    return True
+
+
+def run(name, definitions, log, *extra):
+    print("Riela", name, *extra, "log", log, flush=True)
+    with log.open("x") as output:
+        return subprocess.run(["riela", "workflow", "run", name, "--workflow-definition-dir",
+                               str(definitions), "--output", "jsonl", *extra],
+                              stdout=output, stderr=subprocess.STDOUT).returncode
+
+
+def records(log):
+    with log.open() as stream:
+        for line in stream:
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict):
+                yield event
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("workflow")
+    parser.add_argument("--watch", type=int, help="PID of the existing Riela JSONL writer")
+    parser.add_argument("--log", type=Path)
+    args = parser.parse_args()
+    name = args.workflow
+    if not re.fullmatch(r"[a-z0-9-]+", name):
+        parser.error("invalid workflow name")
+    defs = Path(".riela/workflows")
+    root = Path(".raven")
+    root.mkdir(exist_ok=True)
+    if args.watch:
+        log = args.log
+        if args.watch <= 1 or not log or not log.is_file():
+            parser.error("watch requires a writer PID and existing --log")
+        stamp = log.stat().st_ino
+        while True:
+            try:
+                os.kill(args.watch, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(10)
+        if log.stat().st_ino != stamp:
+            raise SystemExit("log replaced")
+        last = {}
+        for last in records(log):
+            pass
+        code = 0 if last.get("status") == "completed" else 1
+    else:
+        log = args.log or Path(tempfile.mkdtemp(dir=root, prefix=name + ".")) / "run.jsonl"
+        code = run(name, defs, log)
+    failure = quota_failure(records(log), name)
+    if not failure:
+        return code
+    session, step = failure
+    if not re.fullmatch(re.escape(name) + r"-session-\d+", session):
+        raise SystemExit("unexpected session ID")
+    retry = root / (session + "-terra")
+    retry.mkdir()  # atomic claim, even if two monitors observed the same failed session
+    if not prepare(defs / name, retry / name, step):
+        raise SystemExit("failed node is not pinned to Sonnet")
+    print(session, "Sonnet quota exhausted, switching to", TERRA, flush=True)
+    return run(name, retry, retry / "run.jsonl", "--entry-step", step)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
