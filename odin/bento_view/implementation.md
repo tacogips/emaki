@@ -137,3 +137,9 @@ and scale. The snapshot's borrowed slices are read before moving the chip.
 The warm benchmark captures the original context and temporary allocators
 before either trial. It restores both after each trial and on exit. This
 keeps the second trial from wrapping its own counting allocator.
+
+The ghost-layering probe is moved to the flat interior of the toolbar button
+(`tool.x+4`, `tool.y+10`) and asserted to lie inside it. The expectation is
+relative to the pixel rendered in the same scene before the drag
+(`over(base, surface_elevated)`), not to a standalone-button fill, so the
+toolbar's own compositing in the view cannot invalidate it.

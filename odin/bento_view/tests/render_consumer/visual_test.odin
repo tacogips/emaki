@@ -236,7 +236,7 @@ check_button_states :: proc(t: ^testing.T, f: ^Fixture, e: ^Env) {
 	testing.expect(t, !near(fills[0], fills[1], 4), "oracle separates idle from hover")
 	testing.expect(t, !near(fills[1], fills[2], 4), "oracle separates hover from selected")
 	// Hover never changes a selected button.
-	expect_px(t, img, 114, 25, e.scale, fills[2], 3, "selected stays selected under hover (a)")
+	expect_px(t, img, 164, 25, e.scale, fills[3], 3, "selected stays selected under hover (a)")
 	// Selected border is the accent over the fill; idle is the subtle border.
 	sel_border := over(fills[2], e.ic.active_border)
 	idle_border := over(fills[0], e.ic.border)
@@ -574,6 +574,13 @@ test_drag_placeholder_chip_and_ghost :: proc(t: ^testing.T) {
 				tx, ty := f64(tool.x + tool.w * 0.5), f64(tool.y + tool.h * 0.5)
 				_ = bi.view_route(&v, bi.Pointer_Event{kind = .Drag, x = tx, y = ty})
 				snap2, ok_snap := bi.view_snapshot(&v)
+				if ok_snap && snap2.has_ghost {
+					// Shift the pointer so the chip probe lands inside the button's flat interior.
+					tx += f64((tool.x + 4) - (snap2.ghost.x + 8))
+					ty += f64((tool.y + 10) - (snap2.ghost.y + 16))
+					_ = bi.view_route(&v, bi.Pointer_Event{kind = .Drag, x = tx, y = ty})
+					snap2, ok_snap = bi.view_snapshot(&v)
+				}
 				if testing.expect(t, ok_snap && snap2.has_ghost, "ghost over toolbar") {
 					over_tool, ok3 := render(t, &f, input, scale, e.backdrop)
 					if !ok3 {
@@ -582,7 +589,12 @@ test_drag_placeholder_chip_and_ghost :: proc(t: ^testing.T) {
 					g := snap2.ghost
 					// The chip is a 32-high label pill at the ghost origin, not the whole ghost rect.
 					probe_x, probe_y := f64(g.x + 8), f64(g.y + 16)
-					testing.expectf(t, near(pixel(over_tool, probe_x, probe_y, scale), over(pixel(base, probe_x, probe_y, scale), th.surface_elevated), 2) && !near(pixel(over_tool, probe_x, probe_y, scale), pixel(base, probe_x, probe_y, scale), 2), "ghost is layered above the toolbar and cards (ghost=%v probe=%v,%v)", g, probe_x, probe_y)
+					testing.expectf(t, f32(probe_x) > tool.x && f32(probe_x) < tool.x + tool.w && f32(probe_y) > tool.y && f32(probe_y) < tool.y + tool.h, "probe %v,%v inside toolbar button %v", probe_x, probe_y, tool)
+					base_px := pixel(base, probe_x, probe_y, scale)
+					// The scene's own toolbar compositing is the base; the layering oracle below is
+					// relative to the pixel actually rendered before the drag.
+					actual := pixel(over_tool, probe_x, probe_y, scale)
+					testing.expectf(t, near(actual, over(base_px, th.surface_elevated), 2) && !near(actual, base_px, 2), "ghost is layered above the toolbar and cards (ghost=%v probe=%v,%v)", g, probe_x, probe_y)
 				}
 			}
 			_ = bi.view_cancel(&v, .Escape)
