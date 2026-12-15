@@ -8,6 +8,7 @@ package catalog_view
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:fmt"
 import "core:mem"
 import "core:testing"
 import "core:time"
@@ -668,4 +669,41 @@ check_hidden_completion :: proc(t: ^testing.T, reissue: bool) {
 	testing.expect_value(t, ready.generation, next.generation)
 	testing.expect_value(t, e.cache.upload_attempts, before + 1)
 	testing.expect_value(t, intrinsics.atomic_load(&e.fx.returned), 2)
+}
+
+// check.py compares each public snapshot with the Lean focus and reveal queries.
+// One continuous session retains the previous scroll and focus across reflows.
+@(test)
+test_snapshot_reveal_path :: proc(t: ^testing.T) {
+	e: Env
+	if !env_init(t, &e, 12) { return }
+	defer env_destroy(t, &e)
+	o: Owner
+	h, ok := open_example(t, &e, &o)
+	if !ok { return }
+	defer close(h)
+	report :: proc(t: ^testing.T, h: Handle, cols, height, op: int) {
+		s, err := snapshot(h)
+		testing.expect_value(t, err, Error.None)
+		testing.expect(t, s.has_focus && s.has_layout && s.visible)
+		testing.expect_value(t, s.pane.height, f64(height))
+		testing.expect_value(t, s.pane.width, f64(cols*128 - 8))
+		testing.expect_value(t, s.scroll, f64(int(s.scroll)))
+		testing.expect_value(t, s.max_scroll, f64(int(s.max_scroll)))
+		fmt.printf("CATALOG_STATE %d %d %d %d %d %d\n", cols, height, op, s.focus, int(s.scroll), int(s.max_scroll))
+	}
+	for size in ([?][2]int{{2, 200}, {1, 112}, {2, 168}, {2, 504}}) {
+		cols, height := size[0], size[1]
+		width := cols*128 - 8
+		target := rd.Frame_Params{logical = {248, 504}, pixels = {248, 504}, clip = {0, 0, 248, 504}}
+		err := set_viewport(h, Bounds{0, 0, f64(width), f64(height)}, target)
+		if !testing.expect_value(t, err, Error.None) { return }
+		report(t, h, cols, height, -1)
+		for k in ([?]Key{.Right, .Down, .Down, .Right, .Up, .Left, .Up, .Up, .Down}) {
+			result := key(h, k, true)
+			testing.expect_value(t, result.err, Error.None)
+			testing.expect(t, result.consumed)
+			report(t, h, cols, height, int(k))
+		}
+	}
 }

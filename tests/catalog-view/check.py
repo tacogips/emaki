@@ -213,7 +213,7 @@ def make_cases():
         h = rng.randrange(0, 700)
         rows = rng.randrange(1, 8)
         cases.append(f"N {rng.randrange(-50, rows * d + 50)} {rng.randrange(rows)} {d} {h} {max(0, rows * d - h)}")
-    cases = dedupe(cases + list(DIRECTED))
+    cases = dedupe(cases + list(DIRECTED) + snapshot_path()[0])
     return cases, {c: reference_of(c) for c in cases}
 
 
@@ -417,7 +417,40 @@ def stage_controls(g, cases, expected, clean):
         g.facts[f"control_{name}_differences"] = len(predicted)
 
 
-def stage_native(g):
+def snapshot_path(oracle=None):
+    # Construct all queries first using the independent reference. After the
+    # Lean comparison, rebuild the path using only the verified answer table.
+    queries, snapshots = [], []
+    focus, scroll = 7, 0
+    def query(case):
+        queries.append(case)
+        return reference_of(case) if oracle is None else oracle[case]
+
+    for cols, height in [(2, 200), (1, 112), (2, 168), (2, 504)]:
+        limit = max(0, ((5 + cols - 1) // cols) * 168 - height)
+        scroll = min(scroll, limit)
+        for op in (-1, 1, 3, 3, 1, 2, 0, 2, 2, 3):
+            if op != -1:
+                result = query(f"F 7 12 {cols} {focus} {op}")
+                focus = int(result.split()[1])
+                row = (focus - 7) // cols
+                scroll = int(query(f"N {scroll} {row} 168 {height} {limit}"))
+            snapshots.append(f"CATALOG_STATE {cols} {height} {op} {focus} {scroll} {limit}")
+    return queries, snapshots
+
+
+def check_snapshots(text, lean, mode):
+    _, expected = snapshot_path(lean)
+    observed = [line for line in text.splitlines() if line.startswith("CATALOG_STATE ")]
+    if len(observed) != len(expected):
+        raise Fail(f"{mode}: {len(observed)} snapshots, expected {len(expected)}")
+    for index, (actual, want) in enumerate(zip(observed, expected)):
+        if actual != want:
+            raise Fail(f"{mode}: snapshot {index} expected {want}, got {actual}")
+    return len(observed)
+
+
+def stage_native(g, lean):
     sources = [PKG / "nav_test.odin", PKG / "view_test.odin", PKG / "regress_test.odin"]
     expected = sum(len(re.findall(r"^@\(test\)", p.read_text(), re.M)) for p in sources)
     if expected < 10:
@@ -429,6 +462,7 @@ def stage_native(g):
             "odin", "test", PKG, "-vet", "-debug", f"-o:{mode}", "-define:ODIN_TEST_TRACK_MEMORY=true",
             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{out_bin}"])
         text = out + err
+        g.facts[f"snapshots_{mode}"] = check_snapshots(text, lean, mode)
         m = re.search(r"Finished (\d+) tests?", text)
         if not m or int(m.group(1)) != expected:
             raise Fail(f"native-{mode}: ran {m.group(1) if m else 'no'} tests, expected {expected}")
@@ -493,7 +527,7 @@ def main():
         native = stage_oracle(g, cases_path)
         require_same(cases, expected, native, "odin-oracle")
         stage_controls(g, cases, expected, native)
-        stage_native(g)
+        stage_native(g, lean)
         stage_consumer(g)
         stage_deps(g)
         verdict = "pass"
