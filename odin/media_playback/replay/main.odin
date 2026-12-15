@@ -69,6 +69,7 @@ Expected :: struct {
 Serve_Mode :: enum {
 	Normal,
 	Late,
+	Drop,
 	Fail,
 }
 
@@ -88,6 +89,7 @@ State :: struct {
 	rd_next:   u64,
 	clock:     u64,
 	fail_armed: bool,
+	drop_done: bool,
 	// observations of the replay itself
 	last_ev:   mp.Event,
 	have_ev:   bool,
@@ -109,6 +111,7 @@ cov_accepted: int
 cov_rejected: int
 cov_recovery: int
 cov_late_show: int
+cov_late_drop: int
 cov_stale: int
 cov_duplicate: int
 
@@ -145,12 +148,13 @@ print_coverage :: proc() {
 	dump("phases", cov_phase)
 	dump("pb", cov_pb)
 	fmt.printfln(
-		"COVERAGE transitions=%d accepted=%d rejected=%d recovery=%d late_show=%d stale=%d duplicate=%d",
+		"COVERAGE transitions=%d accepted=%d rejected=%d recovery=%d late_show=%d late_drop=%d stale=%d duplicate=%d",
 		cov_transitions,
 		cov_accepted,
 		cov_rejected,
 		cov_recovery,
 		cov_late_show,
+		cov_late_drop,
 		cov_stale,
 		cov_duplicate,
 	)
@@ -314,6 +318,12 @@ read_one :: proc(s: ^State, j: ^mp.Job, mode: Serve_Mode) {
 		if mode == .Late && slot == LAST_SLOT {
 			elapsed = max(elapsed, due + 101)
 		}
+		// Drop: the first frame read by this serve arrives late (unpinned, pin already consumed),
+		// so the reducer looks ahead and releases it once a valid newer frame arrives.
+		if mode == .Drop && !s.drop_done {
+			s.drop_done = true
+			elapsed = max(elapsed, due + 101)
+		}
 		s.clock = elapsed
 		frame := mp.Frame {
 			slot   = slot,
@@ -327,7 +337,17 @@ read_one :: proc(s: ^State, j: ^mp.Job, mode: Serve_Mode) {
 		}
 		s.created += 1
 		s.rd_next += 1
+		releases_before := s.released
+		was_lookahead := j.drive.mode == .Lookahead
+		candidate := j.drive.candidate
 		s.act = mp.job_advance(j, mp.Input{kind = .Item, item = .Frame, slot = slot, pts_ms = pts, elapsed_ms = elapsed}, &frame)
+		// job_advance consumes Release internally. It can return Show for the
+		// successor in the very same call. Count only an actual release.
+		replaced := !j.drive.candidate.present || j.drive.candidate.value != candidate.value
+		if was_lookahead && candidate.present && replaced && s.released == releases_before + 1 {
+			s.look = fmt.bprintf(s.look_buf[:], "release:%d", candidate.value)
+			cov_late_drop += 1
+		}
 		return
 	}
 	// job_advance performs Release actions itself, so a dropped candidate is recognised by
@@ -467,6 +487,9 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		return serve(s, .Normal)
 	case "serveLate":
 		return serve(s, .Late)
+	case "serveDrop":
+		s.drop_done = false
+		return serve(s, .Drop)
 	case "fail":
 		return serve(s, .Fail)
 	case "redeliver":

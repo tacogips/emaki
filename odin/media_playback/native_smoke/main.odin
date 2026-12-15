@@ -24,6 +24,8 @@ check :: proc(ok: bool, what: string, loc := #caller_location) {
 	if !ok {
 		failures += 1
 		fmt.eprintfln("FAIL: %s (line %d)", what, loc.line)
+	} else {
+		fmt.printfln("NATIVE PASS %s", what)
 	}
 }
 
@@ -434,6 +436,9 @@ main :: proc() {
 	check(v1_err == .None, "VFR1: probe")
 	v1_map := []int{0, 0, 1, 1, 1, 1, 1, 1, 1, 2} // A,A,B at 0,100,200 ...
 	expect_run("VFR [0,140,900]", run_stream(src, v1_path, v1_info, 0, v1_map, PERM_R0), 0, 10)
+	// Seek to slot 1 (100 ms) lands inside A's hold: it still shows A, then B from slot 2, i.e.
+	// exactly the tail of the sequential decode (tests.rs VFR seek).
+	expect_run("VFR [0,140,900] seek 1", run_stream(src, v1_path, v1_info, 1, v1_map, PERM_R0), 1, 10)
 
 	v2_path := join(dir, "v2.mov")
 	v2_pts := [3]i64{0, 100, 900}
@@ -444,6 +449,7 @@ main :: proc() {
 	check(v2_err == .None, "VFR2: probe")
 	v2_map := []int{0, 1, 1, 1, 1, 1, 1, 1, 1, 2} // B held through 800 ms
 	expect_run("VFR [0,100,900]", run_stream(src, v2_path, v2_info, 0, v2_map, PERM_R0), 0, 10)
+	expect_run("VFR [0,100,900] seek 5", run_stream(src, v2_path, v2_info, 5, v2_map, PERM_R0), 5, 10)
 
 	// Rotation: preferredTransform of 90 degrees swaps the oriented size.
 	for rot in ([?]int{90, 180, 270}) {

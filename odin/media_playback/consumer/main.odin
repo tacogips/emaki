@@ -46,6 +46,7 @@ check :: proc(ok: bool, msg: string, loc := #caller_location) {
 		fmt.eprintfln("CONSUMER FAIL: %s (%v)", msg, loc)
 		os.exit(1)
 	}
+	fmt.printfln("CONSUMER PASS %s", msg)
 }
 
 probe :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -> (mp.Info, mp.Error) {

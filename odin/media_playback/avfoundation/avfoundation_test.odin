@@ -299,3 +299,28 @@ test_native_layout_bounds :: proc(t: ^testing.T) {
 	testing.expect_value(t, convert_frame(src[:19], 2, 2, 12, .R0, 2, 2, dst[:]), mp.Error.Truncated)
 	testing.expect_value(t, convert_frame(src[:], 0, 2, 12, .R0, 2, 2, dst[:]), mp.Error.Metadata)
 }
+
+@(test)
+test_rational_overflow_checked :: proc(t: ^testing.T) {
+	// Large coprime timescales: inputs are small, the reduced results are not.
+	a := Rat{(1 << 61) - 1, 2147483647}
+	b := Rat{1, 2147483629}
+	_, e1 := rat_sub(a, b)
+	testing.expect_value(t, e1, mp.Error.Overflow)
+	_, e2 := rat_add(a, b)
+	testing.expect_value(t, e2, mp.Error.Overflow)
+	// Small coprime inputs with a small result still succeed exactly.
+	r, e3 := rat_add(Rat{1, 3}, Rat{1, 6})
+	testing.expect_value(t, e3, mp.Error.None)
+	testing.expect_value(t, r, Rat{1, 2})
+	// Selector refuses oversized timestamps before any cross multiplication.
+	s := sel_init(10, 0)
+	_, _, e4 := sel_push(&s, Rat{0, 1})
+	testing.expect_value(t, e4, mp.Error.None)
+	_, _, e5 := sel_push(&s, Rat{RAT_LIMIT, 1})
+	testing.expect_value(t, e5, mp.Error.Overflow)
+	_, _, e6 := sel_push(&s, Rat{1, RAT_LIMIT})
+	testing.expect_value(t, e6, mp.Error.Overflow)
+	_, _, e7 := sel_finish(&s, Rat{RAT_LIMIT, 7})
+	testing.expect_value(t, e7, mp.Error.Overflow)
+}

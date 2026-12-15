@@ -53,6 +53,9 @@ module lifecycle {
   pure def imin(a: int, b: int): int = if (a < b) a else b
   pure def tagOf(x: St): str = if (x.pb == "Loading") x.resume else x.pb
   pure def ready(x: St): bool = x.phase == "Idle" or x.phase == "Decoding"
+  pure def releaseLook(n: int): str =
+    if (n == 0) "release:0" else if (n == 1) "release:1" else if (n == 2) "release:2"
+    else if (n == 3) "release:3" else "release:4"
   pure def newJob(x: St, kind: str, start: int, playing: bool): Job =
     { id: x.rgen + 1, kind: kind, start: start, playing: playing, next: start, shownAny: false, recov: false }
 
@@ -208,6 +211,15 @@ module lifecycle {
     op' = "serveLate", in_n' = 0,
     s' = { ...showAt(s, LAST, false), look: "show:4" }
   }
+  // The next frame arrives late (unpinned: a frame was already acknowledged). The reducer
+  // looks ahead, sees a valid newer frame and releases the late one unseen: the newer frame
+  // is shown and the late slot is never presented.
+  action serveDrop = all {
+    s.active.id != 0, s.active.id == s.cur, s.active.kind != "probe", s.active.playing,
+    s.active.shownAny, not(s.active.recov), s.active.next < LAST,
+    op' = "serveDrop", in_n' = 0,
+    s' = { ...showAt(s, s.active.next + 1, false), look: releaseLook(s.active.next) }
+  }
   action failJob = all { failEnabled(s), op' = "fail", in_n' = 0, s' = doFail(s) }
   action redeliver = all {
     s.haveEv, op' = "redeliver", in_n' = 0, s' = { ...s, accepted: false }
@@ -235,9 +247,15 @@ module lifecycle {
     stepDir(d)
   }
 
+  // Random exploration is weighted toward progress (take/serve/play) so traces reach Playing,
+  // Paused and Ended; terminal actions (dispose, probe failure, cancel) are gated until a
+  // request has been issued after the probe. Directed tests use the actions unrestricted.
   action step = any {
-    bind, take, serve, serveLate, failJob, redeliver, play, pause, seekAny, stepAny, cancel,
-    dispose, join
+    bind, take, take, serve, serve, serve, serve, serveLate, serveDrop, serveDrop,
+    all { s.active.kind != "probe", s.rgen >= 3, failJob },
+    redeliver, play, play, play, pause, seekAny, stepAny,
+    all { s.rgen >= 2, cancel },
+    all { s.rgen >= 4, dispose }, join
   }
 
   // ---- invariants -------------------------------------------------------------------------
@@ -312,6 +330,16 @@ module lifecycle {
   // Negative-control case: frame 4 is late, the lookahead read hits EOF, frame 4 is still shown.
   run lateEofTest = init.then(bind).then(take).then(serve).then(play).then(take)
     .then(serve).then(serve).then(serve).then(serve).then(serveLate).then(serve)
+
+  // Play while Playing restarts the request from the position slot (view.rs), superseding the
+  // blocked worker whose event is rejected.
+  run playWhilePlayingTest = init.then(bind).then(take).then(serve).then(play).then(take)
+    .then(serve).then(serve).then(play).then(take).then(serve).then(take)
+    .then(serve).then(serve).then(serve).then(serve).then(serve)
+
+  // Late drop: frame 2 arrives late, a valid newer frame 3 exists, so 2 is released unseen.
+  run lateDropTest = init.then(bind).then(take).then(serve).then(play).then(take)
+    .then(serve).then(serve).then(serveDrop).then(serve).then(serve)
 
   // Probe failure, play failure and a failure after the first frame.
   run probeFailureTest = init.then(bind).then(take).then(failJob).then(play).then(pause)

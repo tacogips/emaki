@@ -1,8 +1,10 @@
 # Regression traces
 
 This directory holds only minimized ITF traces of real replay divergences, the broken
-invariant and the repair. It is empty while no real divergence has been found: nothing
-is added speculatively.
+invariant and the repair. The trace `late-release-before-show.itf.json` ends at the first possible
+unpinned late frame. At step 7 the provider releases slot 1 before showing slot 2.
+The old replay lost the release whenever the same call returned Show. The replay
+now checks that the candidate changed and exactly one release callback fired.
 
 How a trace gets here:
 

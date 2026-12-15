@@ -74,14 +74,22 @@ rat_sub :: proc(a, b: Rat) -> (Rat, mp.Error) {
 	if !rat_small(a) || !rat_small(b) {
 		return {}, .Overflow
 	}
-	return reduce(Rat{a.num * b.den - b.num * a.den, a.den * b.den}), .None
+	out := reduce(Rat{a.num * b.den - b.num * a.den, a.den * b.den})
+	if !rat_small(out) {
+		return {}, .Overflow
+	}
+	return out, .None
 }
 
 rat_add :: proc(a, b: Rat) -> (Rat, mp.Error) {
 	if !rat_small(a) || !rat_small(b) {
 		return {}, .Overflow
 	}
-	return reduce(Rat{a.num * b.den + b.num * a.den, a.den * b.den}), .None
+	out := reduce(Rat{a.num * b.den + b.num * a.den, a.den * b.den})
+	if !rat_small(out) {
+		return {}, .Overflow
+	}
+	return out, .None
 }
 
 // rat_to_ms truncates a nonnegative rational to milliseconds.
@@ -153,6 +161,9 @@ sel_push :: proc(s: ^Selector, pts: Rat) -> (first, count: u64, err: mp.Error) {
 	if pts.den <= 0 {
 		return 0, 0, .Metadata
 	}
+	if !rat_small(pts) {
+		return 0, 0, .Overflow
+	}
 	if !s.have_held {
 		if pts.num != 0 {
 			return 0, 0, .Discontinuity
@@ -176,6 +187,9 @@ sel_push :: proc(s: ^Selector, pts: Rat) -> (first, count: u64, err: mp.Error) {
 sel_finish :: proc(s: ^Selector, end: Rat) -> (first, count: u64, err: mp.Error) {
 	if !s.have_held {
 		return 0, 0, .None
+	}
+	if !rat_small(end) {
+		return 0, 0, .Overflow
 	}
 	if rat_cmp(end, s.held) < 0 {
 		return 0, 0, .Discontinuity

@@ -282,7 +282,7 @@ join_destroy :: proc(s: ^Session) -> Status {
 		sync.mutex_unlock(&impl.mu)
 		return st(.Failed, .Protocol)
 	}
-	busy := impl.consumer_held || impl.svc_busy > 0 || (!impl.threaded && impl.active)
+	busy := impl.consumer_held || (!impl.threaded && (impl.svc_busy > 0 || impl.active))
 	sync.mutex_unlock(&impl.mu)
 	if busy {
 		return st(.Busy)
@@ -318,6 +318,10 @@ join_destroy :: proc(s: ^Session) -> Status {
 	dropped := retire_locked(impl)
 	sync.mutex_unlock(&impl.mu)
 	drop_free(impl, &dropped)
+	sync.mutex_lock(&impl.mu)
+	occ, bal := lease_counts_locked(impl)
+	sync.mutex_unlock(&impl.mu)
+	assert(occ == 0 && bal == 0, "media_playback: lease references outstanding at join_destroy")
 	a := impl.allocator
 	if len(impl.path) > 0 {
 		delete(impl.path, a)
@@ -462,6 +466,7 @@ fail_row :: proc(impl: ^Session_Impl, err: Error) -> Status {
 	impl.diagnostic = err
 	sync.mutex_unlock(&impl.mu)
 	drop_free(impl, &dropped)
+	set_display(impl, nil)
 	return st(.Failed, err if err != .None else .Allocation)
 }
 
@@ -690,9 +695,6 @@ play :: proc(s: ^Session) -> Status {
 		return st(.Not_Ready)
 	}
 	view, _ := rich.playback(impl.store, impl.element_id)
-	if view.state == .Playing && impl.phase == .Decoding && impl.kind == .Play {
-		return st(.OK)
-	}
 	job, jerr := stage_job(impl, .Play)
 	if jerr != .None {
 		return st(.Failed, jerr)
@@ -937,14 +939,22 @@ apply_probe :: proc(impl: ^Session_Impl, ev: ^Event, ack: ^Ack) {
 		err = info_check(ev.info, impl.out_spec)
 	}
 	if err != .None {
+		alloc_failed := false
 		if e := rich.failed(p, error_text(err)); e != .None {
 			_ = rich.failed(p, "")
+			alloc_failed = true
 		}
+		set_display(impl, nil)
 		sync.mutex_lock(&impl.mu)
 		impl.phase = .Unavailable
 		impl.diagnostic = err
 		impl.outcome = Outcome{kind = .Failed, err = err}
 		sync.mutex_unlock(&impl.mu)
+		if alloc_failed {
+			ack.accepted = false
+			ack.status = st(.Failed, .Allocation)
+			return
+		}
 		ack.accepted = true
 		ack.status = st(.OK)
 		return
@@ -990,6 +1000,7 @@ apply_finish :: proc(impl: ^Session_Impl, ev: ^Event, ack: ^Ack) {
 	out := ev.outcome
 	phase := Phase.Idle
 	diag := Error.None
+	alloc_failed := false
 	switch out.kind {
 	case .None, .Stopped:
 		view, _ := rich.playback(impl.store, impl.element_id)
@@ -999,6 +1010,7 @@ apply_finish :: proc(impl: ^Session_Impl, ev: ^Event, ack: ^Ack) {
 	case .Failed:
 		if e := rich.failed(p, error_text(out.err)); e != .None {
 			_ = rich.failed(p, "")
+			alloc_failed = true
 		}
 		set_display(impl, nil)
 		phase = .Unavailable
@@ -1016,11 +1028,12 @@ apply_finish :: proc(impl: ^Session_Impl, ev: ^Event, ack: ^Ack) {
 		}
 		if e := rich.stream_ended(p, out.last); e != .None {
 			_ = rich.failed(p, "")
+			set_display(impl, nil)
 			ack.accepted = false
 			ack.status = st(.Failed, .Allocation)
 			sync.mutex_lock(&impl.mu)
 			impl.phase = .Unavailable
-			impl.diagnostic = .Allocation
+			impl.diagnostic = .No_Frames if !out.last.present else .Allocation
 			sync.mutex_unlock(&impl.mu)
 			return
 		}
@@ -1038,6 +1051,11 @@ apply_finish :: proc(impl: ^Session_Impl, ev: ^Event, ack: ^Ack) {
 		impl.diagnostic = diag
 	}
 	sync.mutex_unlock(&impl.mu)
+	if alloc_failed {
+		ack.accepted = false
+		ack.status = st(.Failed, .Allocation)
+		return
+	}
 	ack.accepted = true
 	ack.status.kind = .OK
 }

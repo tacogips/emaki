@@ -3,8 +3,11 @@
 Package `odin/media_playback/avfoundation` exposes `source() -> media_playback.Source`.
 It reads local files only, through the macOS AVFoundation, CoreMedia and CoreVideo
 frameworks. It uses no FFmpeg, no shell command, no network and no third-party codec.
-Status: written without a compiler in the authoring environment; every claim below is
-verified only once `check.py` runs.
+Status: the mapping below passed the gate run `.raven/media-playback-check-20261216-065002-38fc1396`
+(111 native smoke checks). The later review repairs (checked reduced rationals in the selector, new VFR
+seek smoke checks) have not been rerun yet; the next `check.py` run verifies them.
+Rational timestamps are bounded: inputs, reduced differences and sums, and every value compared by the
+selector must satisfy `|num|, den < 2^62`, otherwise the provider returns `Overflow`.
 
 ## Supported input
 

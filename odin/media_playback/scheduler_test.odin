@@ -547,3 +547,19 @@ test_zero_duration :: proc(t: ^testing.T) {
 	testing.expect(t, !out3.last.present)
 	testing.expect_value(t, env3.n_opens, 1)
 }
+
+@(test)
+test_backward_clock_clamped :: proc(t: ^testing.T) {
+	d := drive_init(rq(0, true, true, true))
+	_ = advance(&d, Input{kind = .Start})
+	_ = advance(&d, Input{kind = .Opened, elapsed_ms = 500})
+	testing.expect_value(t, d.elapsed_ms, u64(500))
+	// A backward sample never moves the clock back.
+	a := advance(&d, Input{kind = .Item, item = .Frame, slot = 0, pts_ms = 0, elapsed_ms = 100})
+	testing.expect_value(t, d.elapsed_ms, u64(500))
+	testing.expect_value(t, a.kind, Action_Kind.Show) // the pinned first frame is late but survives
+	_ = advance(&d, Input{kind = .Ack, accepted = true, elapsed_ms = 0})
+	testing.expect_value(t, d.elapsed_ms, u64(500))
+	_ = advance(&d, Input{kind = .Item, item = .Frame, slot = 1, pts_ms = 100, elapsed_ms = 20})
+	testing.expect_value(t, d.elapsed_ms, u64(500))
+}

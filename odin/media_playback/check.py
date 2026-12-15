@@ -58,18 +58,26 @@ test_session_play_pause_seek_step test_ended_restart test_step_overflow_rollback
 test_ended_step_then_play test_dispose_during_loading test_replace_during_blocked_read
 test_stale_publication_rejected test_duplicate_completion test_busy_join
 test_release_after_dispose test_allocator_failure test_replacements_stress
-test_real_video_row_identity test_lean_vectors""".split()
+test_real_video_row_identity test_lean_vectors
+test_backward_clock_clamped test_recovery_with_cache test_stage_barriers_replace_and_pause
+test_stage_barriers_dispose_destroy_store test_threaded_dispose_destroy_store_before_unblock
+test_threaded_blocked_probe_cancel test_threaded_blocked_open_replace test_threaded_recovery_scan_replace
+test_threaded_queued_show_replaced test_threaded_queued_show_disposed test_delayed_old_interrupt
+test_repeated_pending_steps test_cancel_while_probing test_cross_thread_release_after_dispose
+test_threaded_join_not_spuriously_busy test_malformed_frame_rejected test_threaded_worker_allocation
+test_rich_allocation_failures""".split()
 
 ADAPTER_TESTS = """test_rotation_tolerance test_transform_mirror_rejected test_first_pts_nonzero_rejected
 test_vfr_selection_a_a_b test_vfr_hold_gap test_rate_rounding test_path_rejection
-test_convert_padded_rows test_scale_nearest test_cmtime_checked test_native_layout_bounds""".split()
+test_convert_padded_rows test_scale_nearest test_cmtime_checked test_native_layout_bounds
+test_rational_overflow_checked""".split()
 
 DIRECTED_TESTS = """playToEndTest pauseResumeTest seekStepTest endedRestartTest endedStepPlayTest
 recoveryTest lateEofTest probeFailureTest playFailureTest cancelProbeTest notReadyTest
-staleDuplicateTest disposeLoadingTest disposeIdleTest""".split()
+staleDuplicateTest disposeLoadingTest disposeIdleTest playWhilePlayingTest lateDropTest""".split()
 
 # Operations and states the directed traces must reach through the production replay.
-DIRECTED_OPS = {"bind", "take", "serve", "serveLate", "fail", "redeliver", "play", "pause", "seek", "step",
+DIRECTED_OPS = {"bind", "take", "serve", "serveLate", "serveDrop", "fail", "redeliver", "play", "pause", "seek", "step",
                 "cancel", "dispose", "join"}
 DIRECTED_PHASES = {"Detached", "Probing", "Idle", "Decoding", "Unavailable", "Disposed", "Destroyed"}
 DIRECTED_TAGS = {"Unloaded", "Ready", "Playing", "Paused", "Ended", "Loading", "Unavailable"}
@@ -77,6 +85,7 @@ RANDOM_OPS = {"play", "seek", "pause", "serve", "cancel", "take", "bind"}
 
 THEOREM_RE = re.compile(r"^#print axioms\s+(\S+)", re.M)
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+FETCH_RE = re.compile(r"(Fetching|Downloading)\s+(the\s+)?(Rust\s+)?evaluator|api\.github\.com|github\.com/quint", re.I)
 
 
 def sha256(path):
@@ -241,6 +250,15 @@ class Gate:
         home = self.scratch / "home"
         (home / ".cache").mkdir(parents=True)
         (home / ".config").mkdir()
+        # Quint 0.35.0 looks up this exact Rust evaluator in HOME. Reject a
+        # missing or stale cache before invoking it. Keep the real cache isolated.
+        rel = Path(".quint/rust-evaluator-v0.8.0/quint_evaluator")
+        evaluator = Path.home() / rel
+        if not evaluator.is_file() or not os.access(evaluator, os.X_OK):
+            return self.fail(name, f"missing executable Rust evaluator: {evaluator}")
+        (home / rel).parent.mkdir(parents=True)
+        shutil.copy2(evaluator, home / rel)
+        self.facts["quint_evaluators"] = [str(evaluator)]
         for var in ("TMPDIR", "TMP", "TEMP"):
             self.env[var] = str(self.scratch)
         self.env["HOME"] = str(home)
@@ -460,11 +478,48 @@ class Gate:
         self.need(out.exists(), f"build-{label}-{mode}", f"missing binary {out}")
         return out
 
+    def check_named(self, label, mode, text):
+        prefix = label.upper() + " PASS "
+        seen = [line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)]
+        if label == "native":
+            clips = (
+                "A all frames", "A seek 5", "A seek 6", "A seek 9", "A overestimated duration",
+                "A scaled 50x30", "B resume 1", "VFR [0,140,900]", "VFR [0,140,900] seek 1",
+                "VFR [0,100,900]", "VFR [0,100,900] seek 5", "rotation 90", "rotation 180",
+                "rotation 270", "padded rows", "fresh playback after cancel",
+            )
+            required = {f"{clip}: {case}" for clip in clips for case in (
+                "open", "frame count", "slots, times and pixels", "ends with EOF", "EOF is sticky")}
+            required.update({
+                "session: playback reaches Ended", "session: exact last slot 9", "session: joined",
+                "cancel: next reports cancellation", "cancel: interrupt signalled and released exactly once",
+                "cancel: latched token cancels the first read", "cancel: latched registration signalled and released once",
+                "A: seek past end is immediate EOF", "corrupt file is rejected", "open rejects URLs",
+                "native handles balanced after all streams closed",
+            })
+        else:
+            required = {"frame layout", "frame pixels", "second acquire is Busy", "release zeroes the frame",
+                        "no stale publication after pause", "ended outcome", "second row unchanged",
+                        "relocated row updated", "removed row is stale", "hold a frame across teardown",
+                        "cancel restored the row", "join_destroy succeeded", "session storage released",
+                        "every provider frame released exactly once", "every stream closed", "every acquired frame released"}
+        # Four take_frame calls precede the separate teardown lease.
+        per_frame = {"acquire_frame", "frame slot", "frame layout", "frame pixels",
+                     "second acquire is Busy", "release zeroes the frame"} if label == "consumer" else set()
+        expected = {name: 1 for name in required}
+        expected.update(dict.fromkeys(per_frame, 4))
+        for name, count in sorted(expected.items()):
+            actual = seen.count(name)
+            self.need(actual == count, f"run-{label}-{mode}",
+                      f"{name}: expected {count} named passes, got {actual}")
+        return len(seen)
+
     def entries(self):
         for mode in MODES:
             consumer = self.build("consumer", f"{PKG}/consumer", mode)
             code, text = self.run_step(f"run-consumer-{mode}", [consumer])
-            m = re.search(r"CONSUMER OK frames=(\d+)", text)
+            self.check_named("consumer", mode, text)
+            m = re.search(r"^CONSUMER OK frames=(\d+) releases=\1$", text, re.M)
             self.need(m is not None and int(m.group(1)) > 0, f"run-consumer-{mode}", "consumer did not report frames")
             self.facts.setdefault("consumer_frames", {})[mode] = int(m.group(1)) if m else 0
             if mode == "none":
@@ -476,7 +531,8 @@ class Gate:
             fixtures.mkdir()
             code, text = self.run_step(f"run-native-{mode}", [native, fixtures])
             m = re.search(r"NATIVE SMOKE OK checks=(\d+)", text)
-            self.need(m is not None and int(m.group(1)) >= 40, f"run-native-{mode}", "native smoke reported fewer than 40 checks")
+            total = self.check_named("native", mode, text)
+            self.need(m is not None and int(m.group(1)) == total, f"run-native-{mode}", "native count differs from named passes")
             self.facts.setdefault("native_checks", {})[mode] = int(m.group(1)) if m else 0
             if mode == "none":
                 self.linkage(native, "linkage-native", ("AVFoundation", "CoreMedia", "CoreVideo"), ())
@@ -502,6 +558,7 @@ class Gate:
         m = re.search(r"(\d+) passing", clean)
         self.need(m is not None and int(m.group(1)) == len(DIRECTED_TESTS), name, "directed passing count mismatch")
         self.need("failing" not in clean, name, "quint reports failing tests")
+        self.need(not FETCH_RE.search(clean), name, "quint fetched or downloaded a dependency (directed)")
         _, rout = self.run_step(
             "quint-random",
             [q, "run", model, "--backend=rust", "--invariant=safe", f"--seed={SEED}", f"--max-samples={MAX_SAMPLES}",
@@ -509,6 +566,7 @@ class Gate:
         )
         rclean = ANSI_RE.sub("", rout)
         self.need("No violation found" in rclean or "[ok]" in rclean, name, "random run did not report invariant success")
+        self.need(not FETCH_RE.search(rclean), name, "quint fetched or downloaded a dependency (random)")
         self.need("Invariant violated" not in rclean and "[violation]" not in rclean, name, "invariant violated")
         self.directed = sorted(self.itf.glob("directed_*.itf.json"))
         self.randoms = sorted(self.itf.glob("random_*.itf.json"))
@@ -553,7 +611,7 @@ class Gate:
             self.need(DIRECTED_OPS <= set(dc["ops"]), name, f"directed ops missing {sorted(DIRECTED_OPS - set(dc['ops']))}")
             self.need(DIRECTED_PHASES <= set(dc["phases"]), name, f"directed phases missing {sorted(DIRECTED_PHASES - set(dc['phases']))}")
             self.need(DIRECTED_TAGS <= set(dc["pb"]), name, f"directed rich states missing {sorted(DIRECTED_TAGS - set(dc['pb']))}")
-            for key in ("accepted", "rejected", "recovery", "late_show", "stale", "duplicate"):
+            for key in ("accepted", "rejected", "recovery", "late_show", "late_drop", "stale", "duplicate"):
                 self.need(dc["counts"].get(key, 0) > 0, name, f"directed coverage: no {key} branch")
             _, rtext = self.replay(mode, self.randoms, f"random-replay-{mode}")
             self.need(f"Replayed {len(self.randoms)} traces" in rtext, name, f"random replay count in {mode}")
@@ -561,6 +619,7 @@ class Gate:
             self.need(rc["counts"].get("transitions", 0) >= 1000, name, f"random transitions {rc['counts'].get('transitions', 0)} < 1000")
             self.need(RANDOM_OPS <= set(rc["ops"]), name, f"random ops missing {sorted(RANDOM_OPS - set(rc['ops']))}")
             self.need(rc["counts"].get("rejected", 0) > 0, name, "random traces never rejected a delivery")
+            self.need(rc["pb"].get("Playing", 0) >= 20, name, f"random traces reached Playing only {rc['pb'].get('Playing', 0)} times (<20)")
             self.need(len(set(rc["pb"]) & DIRECTED_TAGS) >= 3, name, "random traces reached fewer than three playback states")
             self.facts.setdefault("replay_coverage", {})[mode] = {"directed": dc, "random": rc}
             self.facts.setdefault("replay_commands", {})[mode] = {
@@ -685,16 +744,20 @@ class Gate:
             source.write_text(mutated, encoding="utf-8")
             code, text = self.run_step(f"stale-mutant-{mode}", argv("mutant"), env, expect=1, cwd=iso)
             clean = ANSI_RE.sub("", text)
-            caught = self.need(code == 1 and "wrong request accepted at matching sequence" in clean
-                               and "test_stale_publication_rejected" in clean
-                               and re.search(rf"Finished {count[1]} tests .*1 test failed", clean) is not None,
-                               name, f"{mode}: missing exact identity rejection failure")
+            # Removing the guard breaks both direct delivery and queued replacement.
+            failures = re.findall(r"^\s*- media_playback\.(\w+)\s+(.+)$", clean, re.M)
+            expected = {"test_stale_publication_rejected", "test_stage_barriers_replace_and_pause"}
+            caught = self.need(
+                code == 1 and len(failures) == 2 and set(dict(failures)) == expected
+                and "wrong request accepted at matching sequence" in dict(failures)["test_stale_publication_rejected"]
+                and re.search(rf"Finished {count[1]} tests .*2 tests failed\.", clean) is not None,
+                name, f"{mode}: expected exactly the identity and queued replacement failures, got {failures}")
             source.write_text(pristine, encoding="utf-8")
             code, restored = self.run_step(f"stale-restored-{mode}", argv("restored"), env, cwd=iso)
             caught &= self.need(code == 0 and len(self.failures) == before and
                                 re.search(rf"Finished {count[1]} tests .*All tests were successful", restored) is not None,
                                 name, f"{mode}: incomplete stale publication control")
-            facts["modes"][mode] = {"predicted": "test_stale_publication_rejected fails", "caught": caught}
+            facts["modes"][mode] = {"predicted": sorted(expected), "caught": caught}
         self.facts["stale_control"] = facts
 
     # -- finish ----------------------------------------------------------------------------------------------

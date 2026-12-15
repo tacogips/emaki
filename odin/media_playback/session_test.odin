@@ -6,6 +6,12 @@ import "core:testing"
 import "core:time"
 import "../rich"
 
+// join_retry calls join_destroy exactly once. Threaded shutdown drains inside the join, so
+// Busy is reported only for a held lease or a manual job, never spuriously.
+join_retry :: proc(s: ^Session) -> Status_Kind {
+	return join_destroy(s).kind
+}
+
 Hook_Ctx :: struct {
 	s:      ^Session,
 	n:      int,
@@ -234,7 +240,7 @@ test_dispose_during_loading :: proc(t: ^testing.T) {
 	testing.expect_value(t, ast.kind, Status_Kind.Disposed)
 	testing.expect_value(t, bind(&s, &fx.store, fx.a), Error.Protocol)
 	dispose(&s) // idempotent
-	testing.expect_value(t, join_destroy(&s).kind, Status_Kind.OK)
+	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
 
 	// Cancelling first settles Loading.
 	s2: Session
@@ -358,7 +364,7 @@ test_busy_join :: proc(t: ^testing.T) {
 	dispose(&s)
 	testing.expect_value(t, join_destroy(&s).kind, Status_Kind.Busy)
 	release_frame(&fr)
-	testing.expect_value(t, join_destroy(&s).kind, Status_Kind.OK)
+	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
 	testing.expect_value(t, ld(&f.made), ld(&f.released))
 
 	// A manual job that was taken but not released also keeps join busy.
@@ -400,7 +406,7 @@ test_release_after_dispose :: proc(t: ^testing.T) {
 	testing.expect_value(t, ld(&f.released), 1)
 	release_frame(&fr) // safe on a zero frame
 	testing.expect_value(t, ld(&f.released), 1)
-	testing.expect_value(t, join_destroy(&s).kind, Status_Kind.OK)
+	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
 	testing.expect_value(t, ld(&f.made), ld(&f.released))
 }
 
@@ -430,7 +436,7 @@ test_allocator_failure :: proc(t: ^testing.T) {
 				testing.expect_value(t, snapshot(&s).phase, Phase.Detached)
 			}
 			dispose(&s)
-			testing.expect_value(t, join_destroy(&s).kind, Status_Kind.OK)
+			testing.expect_value(t, join_retry(&s), Status_Kind.OK)
 		} else {
 			testing.expect_value(t, ierr, Error.Allocation)
 			testing.expect(t, s.impl == nil)
@@ -656,7 +662,7 @@ test_replace_during_blocked_read :: proc(t: ^testing.T) {
 	testing.expect(t, ld(&f.isignals) >= 1)
 	testing.expect_value(t, ld(&f.ireleases), 1)
 	dispose(&s)
-	testing.expect_value(t, join_destroy(&s).kind, Status_Kind.OK)
+	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
 	testing.expect_value(t, ld(&f.made), ld(&f.released))
 }
 
@@ -700,7 +706,7 @@ test_replacements_stress :: proc(t: ^testing.T) {
 	testing.expect_value(t, row(&fx, fx.a).state, rich.Playback_State.Loading)
 	dispose(&s)
 	release_frame(&held)
-	testing.expect_value(t, join_destroy(&s).kind, Status_Kind.OK)
+	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
 	testing.expect_value(t, ld(&f.made), ld(&f.released))
 	testing.expect(t, ld(&f.ireleases) >= 1)
 }

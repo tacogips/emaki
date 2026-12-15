@@ -20,6 +20,9 @@ Fake :: struct {
 	end_err:    Error, // fail instead of EOF after the last frame
 	block_slot: i64, // reads of this slot block until cancelled or unblocked; -1 none
 	unblock:    bool,
+	block_probe: int, // number of upcoming probes that park until cancelled or unblocked
+	block_open:  int, // number of upcoming opens that park until cancelled or unblocked
+	malformed:   int, // 1 wrong width, 2 wrong stride, 3 short bytes, 4 nil release (slot 3 only)
 	reached:    sync.Sema,
 	proceed:    sync.Sema,
 	mu:         sync.Mutex,
@@ -28,6 +31,7 @@ Fake :: struct {
 	made:       int,
 	released:   int,
 	closes:     int,
+	open_fails: int, // opens whose stream allocation failed (nothing to close)
 	reads:      int,
 	isignals:   int,
 	ireleases:  int,
@@ -70,10 +74,45 @@ fake_source :: proc(f: ^Fake) -> Source {
 
 fake_probe :: proc(ctx: rawptr, path: string, out: Output, c: ^Cancel) -> (Info, Error) {
 	f := cast(^Fake)ctx
+	if fake_take_block(&f.block_probe) && fake_block(f, c) {
+		return {}, .Cancelled
+	}
 	if f.probe_err != .None {
 		return {}, f.probe_err
 	}
 	return f.info, .None
+}
+
+// fake_take_block consumes one pending parking request, atomically.
+fake_take_block :: proc(n: ^int) -> bool {
+	for {
+		v := intrinsics.atomic_load(n)
+		if v <= 0 {
+			return false
+		}
+		if _, ok := intrinsics.atomic_compare_exchange_strong(n, v, v - 1); ok {
+			return true
+		}
+	}
+}
+
+// fake_block parks the calling provider call behind a registered interrupt until it is
+// cancelled or unblocked. It posts `reached` once parked and returns whether it was cancelled.
+fake_block :: proc(f: ^Fake, c: ^Cancel) -> bool {
+	ih := Interrupt {
+		ctx     = f,
+		signal  = fake_signal,
+		release = fake_irelease,
+	}
+	rc := register_interrupt(c, ih)
+	sync.sema_post(&f.reached)
+	if rc == .None {
+		for !cancelled(c) && !intrinsics.atomic_load(&f.unblock) {
+			sync.sema_wait_with_timeout(&f.proceed, 20 * time.Millisecond)
+		}
+	}
+	unregister_interrupt(c, ih)
+	return cancelled(c)
 }
 
 fake_open :: proc(ctx: rawptr, path: string, info: Info, start: u64, c: ^Cancel) -> (Stream, Error) {
@@ -84,11 +123,15 @@ fake_open :: proc(ctx: rawptr, path: string, info: Info, start: u64, c: ^Cancel)
 	}
 	f.n_opens += 1
 	sync.mutex_unlock(&f.mu)
+	if fake_take_block(&f.block_open) && fake_block(f, c) {
+		return {}, .Cancelled
+	}
 	if f.open_err != .None {
 		return {}, f.open_err
 	}
 	fs, err := new(Fake_Stream)
 	if err != nil {
+		bump(&f.open_fails)
 		return {}, .Allocation
 	}
 	fs.f = f
@@ -156,20 +199,33 @@ fake_next :: proc(ctx: rawptr, c: ^Cancel) -> Item {
 		fs.next += 1
 	}
 	pts, _ := grid_ms(slot, f.info.rate)
-	bump(&f.made)
-	return Item {
-		kind = .Frame,
-		frame = Frame {
-			slot = slot,
-			pts_ms = pts,
-			w = f.info.w,
-			h = f.info.h,
-			stride = int(f.info.w) * 4,
-			bytes = f.backing[:],
-			token = f,
-			release = fake_frame_release,
-		},
+	fr := Frame {
+		slot    = slot,
+		pts_ms  = pts,
+		w       = f.info.w,
+		h       = f.info.h,
+		stride  = int(f.info.w) * 4,
+		bytes   = f.backing[:],
+		token   = f,
+		release = fake_frame_release,
 	}
+	if f.malformed != 0 && slot == 3 {
+		switch f.malformed {
+		case 1:
+			fr.w += 1
+		case 2:
+			fr.stride += 4
+		case 3:
+			fr.bytes = f.backing[:2]
+		case 4:
+			fr.release = nil
+			fr.token = nil
+		}
+	}
+	if fr.release != nil {
+		bump(&f.made)
+	}
+	return Item{kind = .Frame, frame = fr}
 }
 
 // ---------------------------------------------------------------------------
@@ -183,7 +239,13 @@ Fixture :: struct {
 }
 
 fixture_init :: proc(t: ^testing.T, fx: ^Fixture, path: string) {
-	rich.store_init(&fx.store)
+	fixture_init_with(t, fx, path, context.allocator)
+}
+
+// fixture_init_with owns the rich store (and so every playback reason string) through
+// `store_alloc`, so tests can inject rich.Out_Of_Memory.
+fixture_init_with :: proc(t: ^testing.T, fx: ^Fixture, path: string, store_alloc: runtime.Allocator) {
+	rich.store_init(&fx.store, store_alloc)
 	testing.expect_value(t, rich.buffer_init(&fx.buf, "a"), rich.Error.None)
 	err: rich.Error
 	m := rich.clamp_metrics(320, 200, 200)
@@ -410,8 +472,8 @@ fail_proc :: proc(
 	fs := (^Fail_State)(data)
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
-		fs.count += 1
-		if fs.fail_at != 0 && fs.count == fs.fail_at {
+		n := intrinsics.atomic_add(&fs.count, 1) + 1
+		if fs.fail_at != 0 && n == fs.fail_at {
 			return nil, .Out_Of_Memory
 		}
 	}
@@ -440,6 +502,26 @@ wait_until :: proc(s: ^Session, pred: proc(sn: Snapshot) -> bool) -> bool {
 		time.sleep(time.Millisecond)
 	}
 	return false
+}
+
+// wait_event waits until a threaded worker has parked an event in the mailbox and is
+// waiting for its acknowledgment: the queued-Show barrier. Nothing pumps meanwhile.
+wait_event :: proc(s: ^Session) -> bool {
+	impl := impl_of(s)
+	for _ in 0 ..< 5000 {
+		sync.mutex_lock(&impl.mu)
+		has := impl.has_event
+		sync.mutex_unlock(&impl.mu)
+		if has {
+			return true
+		}
+		time.sleep(time.Millisecond)
+	}
+	return false
+}
+
+is_settled :: proc(sn: Snapshot) -> bool {
+	return sn.phase == .Idle || sn.phase == .Unavailable
 }
 
 is_idle :: proc(sn: Snapshot) -> bool {
