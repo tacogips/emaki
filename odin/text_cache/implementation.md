@@ -5,7 +5,7 @@
 The rich editor uses a persistent workspace. The public uncached build
 remains the differential oracle. The measured warm frame hit both cache
 levels without constructing CoreText lines or a typesetter. It made zero
-cache store allocation calls and 69 build allocator calls. See [tests](tests.md)
+cache store allocation calls and 69–71 build allocator calls. See [tests](tests.md)
 for scope and reproduction.
 
 ## Layout

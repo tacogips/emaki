@@ -148,7 +148,7 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/text_rows.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/view.rs`
 - [ ] `crates/emaki-gpui/src/kit/stream_composer.rs`
-- [ ] `crates/emaki-gpui/src/kit/text_cache.rs`
+- [x] `crates/emaki-gpui/src/kit/text_cache.rs` → [Odin](odin/text_cache/) · [integration](odin/rich_layout/cache.odin) · [tests](odin/text_cache/tests.md) · [review](odin/text_cache/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/text_element.rs`
 - [ ] `crates/emaki-gpui/src/kit/vim_status.rs`
 - [ ] `crates/emaki-gpui/src/kit/widgets.rs`
