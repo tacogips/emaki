@@ -3,6 +3,7 @@
 // come first; validation, measurement, ownership, allocation-failure and
 // checked-limit tests follow. The differential Rust oracle lives in
 // tests/justify_oracle and is owned by the coordinator.
+#+test
 package justify
 
 import "base:runtime"

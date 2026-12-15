@@ -1,3 +1,4 @@
+#+test
 package rich_codec
 
 import "base:runtime"

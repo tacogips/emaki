@@ -1,3 +1,4 @@
+#+test
 package rich_commands
 
 // Core tests: Rust parity (commands.rs, history_tests.rs, stack_rules.rs, the

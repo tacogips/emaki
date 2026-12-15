@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_layout
 
 // Headless real-font checks: CoreText shaping, hit testing, IME queries,

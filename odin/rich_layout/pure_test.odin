@@ -1,3 +1,4 @@
+#+test
 package rich_layout
 
 // Rust-parity checks for the pure functions (design.md acceptance matrix).

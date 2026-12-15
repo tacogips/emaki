@@ -1,3 +1,4 @@
+#+test
 package rich
 
 // Independent tests: a reference model written from design.md alone (it shares

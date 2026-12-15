@@ -1,3 +1,4 @@
+#+test
 package rich_commands
 
 // Independent checks. Every expectation is a hand-computed constant, so none of

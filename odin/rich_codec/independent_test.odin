@@ -1,3 +1,4 @@
+#+test
 package rich_codec
 
 // Independent tests written after the first implementation pass. They reuse

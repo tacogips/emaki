@@ -771,6 +771,7 @@ run = [
 [tasks."test:rich-layout"]
 depends = ["parity:rich-layout", "build:port-raven"]
 run = [
+  "python -B .agents/skills/odin-package-design/scripts/deps.py odin/rich_layout --forbid-tests-under odin",
   ".raven/raven lean prove odin/rich_layout/proofs/Layout.lean",
   "odin test odin/rich_layout -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout-debug",
   "odin test odin/rich_layout -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout-speed",

@@ -7,6 +7,7 @@
 // Adapted from Anomaly's Rune (https://github.com/anomalyco/rune, MIT,
 // Copyright Anomaly), rune-text and rune-core::tok, via Emaki
 // emaki-core::typography at 6937479572a8e8fa83aecd514469fa73a44d409d.
+#+test
 package typography
 
 import "base:runtime"

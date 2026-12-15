@@ -1,3 +1,4 @@
+#+test
 package rich_layout
 
 // Round 2 regression and coverage tests for the pure layer: empty and reversed

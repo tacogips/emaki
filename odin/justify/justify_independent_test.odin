@@ -14,6 +14,7 @@
 // Adapted from Anomaly's Rune (https://github.com/anomalyco/rune, MIT,
 // Copyright Anomaly), rune-justify and rune-text/src/layout/pretty.rs, via
 // Emaki emaki-core::justify at 6937479572a8e8fa83aecd514469fa73a44d409d.
+#+test
 package justify
 
 import "base:runtime"

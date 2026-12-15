@@ -1,3 +1,4 @@
+#+test
 package drawing
 
 // Tests for the drawing canvas: fixtures transcribed from the Rust tests of

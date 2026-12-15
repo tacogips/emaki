@@ -1,3 +1,4 @@
+#+test
 package rich_commands
 
 // Round 2 regression tests closing the Low #1 and Low #2 gaps of review.md:

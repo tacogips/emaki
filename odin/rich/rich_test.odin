@@ -1,3 +1,4 @@
+#+test
 package rich
 
 import "base:runtime"

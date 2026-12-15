@@ -1,3 +1,4 @@
+#+test
 package rich_layout
 
 // Independent differential, boundary, allocation and integration tests for the

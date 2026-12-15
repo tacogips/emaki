@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_layout
 
 // Round 2 native regressions (headless CoreText, no window, painter or GPU):
