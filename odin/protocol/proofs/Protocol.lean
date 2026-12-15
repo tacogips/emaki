@@ -14,14 +14,27 @@
       and advances the revision exactly once (`edit_*`, `identical_pushes`), an
       empty edit is skipped (`noop_skipped`);
     * undo/redo restore the paired image and the recorded selection (`undo_*`,
-      `redo_*`) and never move the seek table, so the latest seek survives for a
-      restored identity and never applies to an absent one (`pos_*`);
+      `redo_*`) and never move the seek table; `seek` is guarded by liveness
+      (`seek_live`, `seek_absent`), exactly like the dispatcher, so the latest
+      seek survives for a restored identity and a stale seek between undo and
+      redo is a miss (`pos_*`, `stale_seek_noop`, `stale_seek_keeps_restored`);
     * ordered stream rows get fresh identities from one counter and append and
       finish act only on the addressed active row (`start_*`, `append_*`,
-      `finish_*`, `append_empty`);
-    * a patch computed as "the groups that differ" reconstructs the new
-      projection from the old one and is empty exactly when nothing changed
-      (`refresh_eq`, `patch_empty_iff`);
+      `finish_*`, `append_empty`, `append_miss`, `finish_miss`,
+      `finish_idempotent`);
+    * patches are connected to the modeled transitions: `proj` is the projection
+      (Document: revision and history depths; Selection; Rich: live rows with
+      position and the counter; Entries: stream rows), `patchOf` the groups that
+      differ, `replay` refreshes only those groups. Proved: replay reconstructs
+      the new projection (`replay_patchOf`, `transition_replay`), a patch is
+      empty exactly when the projection is unchanged (`patchOf_empty_iff`), and
+      explicit expected group sets for each transition, including no-ops and
+      misses (`noop_patch`, `cut_patch_doc`, `undo_empty_patch`,
+      `redo_empty_patch`, `undo_patch_doc`, `redo_patch_doc`, `insElem_patch`,
+      `seek_absent_patch`, `seek_repeat_patch`, `seek_hit_patch`,
+      `stale_seek_scenario`, `append_*_patch`, `finish_*_patch`). The generic
+      `Fin 8` scaffold (`refresh_eq`, `patch_empty_iff`) is kept but proves
+      nothing about the protocol by itself;
     * a one-step codec left-inverse premise lifts to agreement of the direct and
       coded folds on every prefix (`coded_eq_direct`, `prefix_agree`). This last
       result is CONDITIONAL on codec correctness.
@@ -125,8 +138,12 @@ def redo (s : St) : St :=
   | [] => s
   | h :: t => { s with cur := h.a, redo := t, undo := h :: s.undo, rev := s.rev + 1 }
 
-/-- The latest changed seek per identity is the first matching pair. -/
-def seek (s : St) (id t : Nat) : St := { s with seeks := (id, t) :: s.seeks }
+/-- A seek is recorded only for an identity that is live now (the dispatcher
+    requires a live video with that identity); otherwise it is a legal miss and
+    the state is untouched. The latest changed seek per identity is the first
+    matching pair. -/
+def seek (s : St) (id t : Nat) : St :=
+  if id ∈ s.cur.ids then { s with seeks := (id, t) :: s.seeks } else s
 
 def look : List (Nat × Nat) → Nat → Option Nat
   | [], _ => none
@@ -135,6 +152,24 @@ def look : List (Nat × Nat) → Nat → Option Nat
 /-- Current video position: only defined for an identity that is live now. -/
 def pos (s : St) (id : Nat) : Option Nat :=
   if id ∈ s.cur.ids then look s.seeks id else none
+
+theorem seek_live {s : St} {id t : Nat} (h : id ∈ s.cur.ids) :
+    seek s id t = { s with seeks := (id, t) :: s.seeks } := by
+  unfold seek
+  exact ite_eq_left h
+
+/-- A stale seek on an absent identity changes nothing at all. -/
+theorem seek_absent {s : St} {id t : Nat} (h : id ∉ s.cur.ids) : seek s id t = s := by
+  unfold seek
+  exact ite_eq_right h
+
+/-- Pushing a pair that already is the latest for its identity does not change any lookup. -/
+theorem look_cons_same {l : List (Nat × Nat)} {id t : Nat} (hv : look l id = some t) (i : Nat) :
+    look ((id, t) :: l) i = look l i := by
+  by_cases h : id = i
+  · subst h
+    simp [look, hv]
+  · simp [look, h]
 
 /-! ### Invariants -/
 
@@ -148,7 +183,9 @@ abbrev Inv (s : St) : Prop :=
 theorem imgOk_mono {n m : Nat} {i : Img} (h : ImgOk n i) (hnm : n ≤ m) : ImgOk m i :=
   ⟨h.1, fun x hx => Nat.lt_of_lt_of_le (h.2 x hx) hnm⟩
 
-theorem inv_seek {s : St} (h : Inv s) (id t : Nat) : Inv (seek s id t) := h
+theorem inv_seek {s : St} (h : Inv s) (id t : Nat) : Inv (seek s id t) := by
+  unfold seek
+  split <;> exact h
 
 theorem inv_undo {s : St} (h : Inv s) : Inv (undo s) := by
   obtain ⟨hc, hu, hr⟩ := h
@@ -321,10 +358,39 @@ theorem pos_absent (s : St) (id : Nat) (h : id ∉ s.cur.ids) : pos s id = none 
   simp [pos, h]
 
 theorem pos_seek (s : St) (id t : Nat) (hlive : id ∈ s.cur.ids) : pos (seek s id t) id = some t := by
-  simp [pos, seek, look, hlive]
+  rw [seek_live hlive]
+  simp [pos, look, hlive]
 
 theorem pos_seek_other (s : St) (id t j : Nat) (hne : id ≠ j) : pos (seek s id t) j = pos s j := by
-  simp [pos, seek, look, hne]
+  by_cases hl : id ∈ s.cur.ids
+  · rw [seek_live hl]
+    simp [pos, look, hne]
+  · rw [seek_absent hl]
+
+/-- A seek never reaches an absent identity, so it cannot appear later either. -/
+theorem seek_absent_pos (s : St) (id t : Nat) (h : id ∉ s.cur.ids) : pos (seek s id t) id = none := by
+  rw [seek_absent h]
+  exact pos_absent s id h
+
+/-- Stale seek between undo and redo: a seek addressed to an identity that the
+    undo removed is a miss, so the following redo sees exactly the state it
+    would have seen without the seek. -/
+theorem stale_seek_noop {s : St} {id t : Nat} (h : id ∉ (undo s).cur.ids) :
+    redo (seek (undo s) id t) = redo (undo s) := by
+  rw [seek_absent h]
+
+/-- The restored identity gets the seek recorded before the undo, not the stale one:
+    seek (live), undo (identity gone), stale seek, redo (identity back). -/
+theorem stale_seek_keeps_restored {s : St} {id t t' : Nat}
+    (hlive : id ∈ s.cur.ids)
+    (habs : id ∉ (undo (seek s id t)).cur.ids)
+    (hback : id ∈ (redo (undo (seek s id t))).cur.ids) :
+    pos (redo (seek (undo (seek s id t)) id t')) id = some t := by
+  rw [stale_seek_noop habs]
+  apply pos_after_redo
+  · rw [undo_seeks]
+    simp [seek_live hlive, look]
+  · exact hback
 
 /-! ### Ordered stream rows -/
 
@@ -332,10 +398,12 @@ structure Row where
   id   : Nat
   live : Bool
   len  : Nat
+  deriving DecidableEq
 
 structure SS where
   rows : List Row
   next : Nat
+  deriving DecidableEq
 
 def startS (s : SS) : SS := { rows := s.rows ++ [⟨s.next, true, 0⟩], next := s.next + 1 }
 
@@ -425,7 +493,159 @@ theorem finish_isolated (id : Nat) (s : SS) :
     rw [ite_eq_right hc] at e
     rw [← e]; exact hr
 
-/-! ### Patch reconstruction and exact emptiness -/
+/-! ### Stream misses, hits and repeated finish -/
+
+/-- Appending to a row that is absent, finished or not addressed (a legal miss)
+    changes nothing. -/
+theorem append_miss (id n : Nat) (s : SS) (h : ∀ r ∈ s.rows, ¬ (r.id = id ∧ r.live = true)) :
+    appendS id n s = s := by
+  have hm : s.rows.map (fun r => if r.id = id ∧ r.live = true then { r with len := r.len + n } else r)
+      = s.rows.map (fun r => r) := by
+    apply List.map_congr_left
+    intro r hr
+    show (if r.id = id ∧ r.live = true then { r with len := r.len + n } else r) = r
+    first
+      | exact ite_eq_right (h r hr)
+      | exact ite_eq_right (h r hr)
+  first
+    | (unfold appendS; rw [hm]; simp; done)
+    | (simp [appendS, hm]; done)
+
+/-- Finishing a row that is absent or already finished (repeated finish) changes nothing. -/
+theorem finish_miss (id : Nat) (s : SS) (h : ∀ r ∈ s.rows, ¬ (r.id = id ∧ r.live = true)) :
+    finishS id s = s := by
+  have hm : s.rows.map (fun r => if r.id = id ∧ r.live = true then { r with live := false } else r)
+      = s.rows.map (fun r => r) := by
+    apply List.map_congr_left
+    intro r hr
+    show (if r.id = id ∧ r.live = true then { r with live := false } else r) = r
+    first
+      | exact ite_eq_right (h r hr)
+      | exact ite_eq_right (h r hr)
+  first
+    | (unfold finishS; rw [hm]; simp; done)
+    | (simp [finishS, hm]; done)
+
+/-- Appending a nonempty chunk to a live addressed row really changes the rows. -/
+theorem append_rows_ne (id n : Nat) (hn : 0 < n) :
+    ∀ (rows : List Row), (∃ r ∈ rows, r.id = id ∧ r.live = true) →
+      rows.map (fun r => if r.id = id ∧ r.live = true then { r with len := r.len + n } else r) ≠ rows := by
+  intro rows
+  induction rows with
+  | nil =>
+    intro h
+    obtain ⟨r, hr, _⟩ := h
+    simp at hr
+  | cons r rs ih =>
+    intro h heq
+    simp only [List.map_cons, List.cons.injEq] at heq
+    by_cases hc : r.id = id ∧ r.live = true
+    · have h1 := heq.1
+      rw [ite_eq_left hc] at h1
+      have h2 : r.len + n = r.len := congrArg Row.len h1
+      omega
+    · have hrs : ∃ x ∈ rs, x.id = id ∧ x.live = true := by
+        obtain ⟨x, hx, hx2⟩ := h
+        simp only [List.mem_cons] at hx
+        rcases hx with hx | hx
+        · rw [hx] at hx2
+          exact absurd hx2 hc
+        · exact ⟨x, hx, hx2⟩
+      exact ih hrs heq.2
+
+theorem append_ne (id n : Nat) (hn : 0 < n) (s : SS) (h : ∃ r ∈ s.rows, r.id = id ∧ r.live = true) :
+    appendS id n s ≠ s := by
+  intro heq
+  exact append_rows_ne id n hn s.rows h (congrArg SS.rows heq)
+
+/-- Finishing a live addressed row really changes the rows. -/
+theorem finish_rows_ne (id : Nat) :
+    ∀ (rows : List Row), (∃ r ∈ rows, r.id = id ∧ r.live = true) →
+      rows.map (fun r => if r.id = id ∧ r.live = true then { r with live := false } else r) ≠ rows := by
+  intro rows
+  induction rows with
+  | nil =>
+    intro h
+    obtain ⟨r, hr, _⟩ := h
+    simp at hr
+  | cons r rs ih =>
+    intro h heq
+    simp only [List.map_cons, List.cons.injEq] at heq
+    by_cases hc : r.id = id ∧ r.live = true
+    · have h1 := heq.1
+      rw [ite_eq_left hc] at h1
+      have h2 : false = r.live := congrArg Row.live h1
+      rw [hc.2] at h2
+      exact absurd h2 (by decide)
+    · have hrs : ∃ x ∈ rs, x.id = id ∧ x.live = true := by
+        obtain ⟨x, hx, hx2⟩ := h
+        simp only [List.mem_cons] at hx
+        rcases hx with hx | hx
+        · rw [hx] at hx2
+          exact absurd hx2 hc
+        · exact ⟨x, hx, hx2⟩
+      exact ih hrs heq.2
+
+theorem finish_ne (id : Nat) (s : SS) (h : ∃ r ∈ s.rows, r.id = id ∧ r.live = true) :
+    finishS id s ≠ s := by
+  intro heq
+  exact finish_rows_ne id s.rows h (congrArg SS.rows heq)
+
+theorem finish_rows_idem (id : Nat) (rows : List Row) :
+    (rows.map (fun r => if r.id = id ∧ r.live = true then { r with live := false } else r)).map
+      (fun r => if r.id = id ∧ r.live = true then { r with live := false } else r)
+    = rows.map (fun r => if r.id = id ∧ r.live = true then { r with live := false } else r) := by
+  rw [List.map_map]
+  apply List.map_congr_left
+  intro r _
+  by_cases hc : r.id = id ∧ r.live = true
+  · first
+      | (simp [Function.comp, hc]; done)
+      | (simp only [Function.comp]; rw [ite_eq_left hc]; simp)
+  · first
+      | (simp [Function.comp, hc]; done)
+      | (simp only [Function.comp]; rw [ite_eq_right hc]; exact ite_eq_right hc)
+
+/-- Repeated finish of the same identity is idempotent. -/
+theorem finish_idempotent (id : Nat) (s : SS) : finishS id (finishS id s) = finishS id s := by
+  obtain ⟨rows, next⟩ := s
+  have h := finish_rows_idem id rows
+  simp only [finishS]
+  first
+    | rw [h]
+    | simp [h]
+
+theorem sinv_init : SInv ⟨[], 0⟩ := by
+  refine ⟨?_, ?_⟩
+  · first
+      | exact Uniq.nil
+      | (simp; exact Uniq.nil)
+  · intro r hr
+    simp at hr
+
+theorem sinv_append {s : SS} (h : SInv s) (id n : Nat) : SInv (appendS id n s) := by
+  obtain ⟨hu, hb⟩ := h
+  refine ⟨?_, ?_⟩
+  · rw [append_ids]
+    exact hu
+  · intro r hr
+    rcases append_isolated id n s r hr with ⟨r0, hr0, _, _, e⟩ | hin
+    · rw [e]
+      exact hb r0 hr0
+    · exact hb r hin
+
+theorem sinv_finish {s : SS} (h : SInv s) (id : Nat) : SInv (finishS id s) := by
+  obtain ⟨hu, hb⟩ := h
+  refine ⟨?_, ?_⟩
+  · rw [finish_ids]
+    exact hu
+  · intro r hr
+    rcases finish_isolated id s r hr with ⟨r0, hr0, _, _, e⟩ | hin
+    · rw [e]
+      exact hb r0 hr0
+    · exact hb r hin
+
+/-! ### Generic patch scaffold (kept; the connected versions follow) -/
 
 abbrev Group := Fin 8
 
@@ -451,6 +671,262 @@ theorem patch_empty_iff (before after : Group → Nat) :
     exact this
   · intro h g
     simp [inPatch, h g]
+
+/-! ### Initial state -/
+
+/-- The empty engine: no markers, empty history, counter 1, revision 0, no seeks. -/
+def initSt : St := ⟨⟨[], (0, 0)⟩, [], [], 1, 0, []⟩
+
+theorem inv_init : Inv initSt := by
+  refine ⟨⟨?_, ?_⟩, ?_, ?_⟩
+  · first
+      | exact Uniq.nil
+      | (simp [initSt]; exact Uniq.nil)
+  · intro x hx
+    simp [initSt] at hx
+  · intro x hx
+    simp [initSt] at hx
+  · intro x hx
+    simp [initSt] at hx
+
+/-! ### Projection, patches and replay on the modeled transitions
+
+  `proj s z` is the public projection of a model state `s` together with the
+  stream rows `z`: the Document group is the revision with both history depths
+  (every text change advances the revision, so the abstracted text is covered),
+  the Selection group is the directed pair, the Rich group is the live rows with
+  their current video position plus the issue counter, and the Entries group is
+  the ordered stream rows with their counter. A patch is the set of groups whose
+  projection differs. The expected effect of each transition is stated below as
+  an explicit set of groups, independently of `patchOf`. -/
+
+structure Proj where
+  doc  : Nat × Nat × Nat
+  sel  : Nat × Nat
+  rich : List (Nat × Option Nat) × Nat
+  ent  : SS
+  deriving DecidableEq
+
+def proj (s : St) (z : SS) : Proj :=
+  ⟨(s.rev, s.undo.length, s.redo.length), s.cur.sel,
+   (s.cur.ids.map (fun i => (i, look s.seeks i)), s.next), z⟩
+
+structure Patch where
+  doc  : Bool
+  sel  : Bool
+  rich : Bool
+  ent  : Bool
+  deriving DecidableEq
+
+def noPatch : Patch := ⟨false, false, false, false⟩
+
+/-- The groups whose projection differs. -/
+def patchOf (a b : Proj) : Patch :=
+  ⟨decide (a.doc ≠ b.doc), decide (a.sel ≠ b.sel), decide (a.rich ≠ b.rich), decide (a.ent ≠ b.ent)⟩
+
+/-- Refresh exactly the groups of the patch from the new snapshot `b`. -/
+def replay (a b : Proj) (p : Patch) : Proj :=
+  ⟨if p.doc = true then b.doc else a.doc, if p.sel = true then b.sel else a.sel,
+   if p.rich = true then b.rich else a.rich, if p.ent = true then b.ent else a.ent⟩
+
+/-- Patch replay: refreshing the patched groups from the new snapshot reconstructs it. -/
+theorem replay_patchOf (a b : Proj) : replay a b (patchOf a b) = b := by
+  obtain ⟨d1, s1, r1, e1⟩ := a
+  obtain ⟨d2, s2, r2, e2⟩ := b
+  by_cases h1 : d1 = d2 <;> by_cases h2 : s1 = s2 <;> by_cases h3 : r1 = r2 <;>
+    by_cases h4 : e1 = e2 <;> simp [replay, patchOf, h1, h2, h3, h4]
+
+/-- A patch is empty exactly when the projection did not change. -/
+theorem patchOf_empty_iff (a b : Proj) : patchOf a b = noPatch ↔ a = b := by
+  obtain ⟨d1, s1, r1, e1⟩ := a
+  obtain ⟨d2, s2, r2, e2⟩ := b
+  first
+    | (simp [patchOf, noPatch]; done)
+    | (constructor <;> intro h <;> simp_all [patchOf, noPatch])
+
+theorem patchOf_self (a : Proj) : patchOf a a = noPatch := by
+  simp [patchOf, noPatch]
+
+theorem patch_of_proj_eq {a b : Proj} (h : b = a) : patchOf a b = noPatch := by
+  subst h
+  exact patchOf_self _
+
+/-- A transition that leaves the model state and the rows unchanged reports no group. -/
+theorem patch_of_eq {s s' : St} {z z' : SS} (h : s' = s) (hz : z' = z) :
+    patchOf (proj s z) (proj s' z') = noPatch := by
+  subst h
+  subst hz
+  exact patchOf_self _
+
+theorem patch_doc_of_rev {s s' : St} {z z' : SS} (h : s.rev ≠ s'.rev) :
+    (patchOf (proj s z) (proj s' z')).doc = true := by
+  have hne : (proj s z).doc ≠ (proj s' z').doc := by
+    intro hh
+    have h1 : (s.rev, s.undo.length, s.redo.length) = (s'.rev, s'.undo.length, s'.redo.length) := hh
+    exact h (Prod.mk.inj h1).1
+  simp [patchOf, hne]
+
+theorem patch_rich_of_ne {a b : Proj} (h : a.rich ≠ b.rich) : (patchOf a b).rich = true := by
+  simp [patchOf, h]
+
+/-- Replay reconstructs the projection of the state after any modeled transition. -/
+theorem transition_replay (s s' : St) (z z' : SS) :
+    replay (proj s z) (proj s' z') (patchOf (proj s z) (proj s' z')) = proj s' z' :=
+  replay_patchOf _ _
+
+/-! Text edits and history -/
+
+/-- An empty cut with empty insertion (the no-op) reports no group at all. -/
+theorem noop_patch (c : Cut) (h : isNoop c = true) (keep : Nat → Bool) (sel : Nat × Nat)
+    (s : St) (z : SS) :
+    patchOf (proj s z) (proj (applyCut c keep sel s) z) = noPatch :=
+  patch_of_eq (noop_skipped c h keep sel s) rfl
+
+/-- Any other cut, including an identical replacement, reports the Document group. -/
+theorem cut_patch_doc (c : Cut) (h : isNoop c = false) (keep : Nat → Bool) (sel : Nat × Nat)
+    (s : St) (z : SS) :
+    (patchOf (proj s z) (proj (applyCut c keep sel s) z)).doc = true := by
+  have e : applyCut c keep sel s = edit keep sel s := by
+    simp [applyCut, h]
+  rw [e]
+  apply patch_doc_of_rev
+  have := (edit_revision keep sel s).1
+  omega
+
+/-- Undo and redo with an empty stack are legal misses: no group. -/
+theorem undo_empty_patch {s : St} (z : SS) (e : s.undo = []) :
+    patchOf (proj s z) (proj (undo s) z) = noPatch :=
+  patch_of_eq (by simp [undo, e]) rfl
+
+theorem redo_empty_patch {s : St} (z : SS) (e : s.redo = []) :
+    patchOf (proj s z) (proj (redo s) z) = noPatch :=
+  patch_of_eq (by simp [redo, e]) rfl
+
+theorem undo_patch_doc {s : St} {h : Hist} {t : List Hist} (z : SS) (e : s.undo = h :: t) :
+    (patchOf (proj s z) (proj (undo s) z)).doc = true := by
+  apply patch_doc_of_rev
+  have := (undo_restores e).2.2
+  omega
+
+theorem redo_patch_doc {s : St} {h : Hist} {t : List Hist} (z : SS) (e : s.redo = h :: t) :
+    (patchOf (proj s z) (proj (redo s) z)).doc = true := by
+  apply patch_doc_of_rev
+  have := (redo_restores e).2.2
+  omega
+
+/-- Inline insertion reports Document and Rich and never the stream rows. -/
+theorem insElem_patch (sel : Nat × Nat) (s : St) (z : SS) :
+    (patchOf (proj s z) (proj (insElem s sel) z)).doc = true ∧
+    (patchOf (proj s z) (proj (insElem s sel) z)).rich = true ∧
+    (patchOf (proj s z) (proj (insElem s sel) z)).ent = false := by
+  refine ⟨?_, ?_, ?_⟩
+  · apply patch_doc_of_rev
+    have : (insElem s sel).rev = s.rev + 1 := rfl
+    omega
+  · apply patch_rich_of_ne
+    intro hh
+    have h1 := congrArg (fun (p : List (Nat × Option Nat) × Nat) => p.1.length) hh
+    first
+      | (simp [proj, insElem, pushHist] at h1; done)
+      | (simp [proj, insElem, pushHist] at h1; omega)
+  · simp [patchOf, proj]
+
+/-! Seeks -/
+
+theorem proj_seek_live {s : St} {id t : Nat} (z : SS) (hlive : id ∈ s.cur.ids) :
+    proj (seek s id t) z = ⟨(s.rev, s.undo.length, s.redo.length), s.cur.sel,
+      (s.cur.ids.map (fun i => (i, look ((id, t) :: s.seeks) i)), s.next), z⟩ := by
+  rw [seek_live hlive] <;> rfl
+
+theorem proj_seek_same {s : St} {id t : Nat} (z : SS) (hlive : id ∈ s.cur.ids)
+    (hv : look s.seeks id = some t) : proj (seek s id t) z = proj s z := by
+  rw [proj_seek_live z hlive]
+  simp [proj, look_cons_same hv]
+
+/-- A stale seek (absent identity) reports no group. -/
+theorem seek_absent_patch {s : St} {id t : Nat} (z : SS) (h : id ∉ s.cur.ids) :
+    patchOf (proj s z) (proj (seek s id t) z) = noPatch :=
+  patch_of_eq (seek_absent h) rfl
+
+/-- A repeated seek to the position already held reports no group. -/
+theorem seek_repeat_patch {s : St} {id t : Nat} (z : SS) (hlive : id ∈ s.cur.ids)
+    (hv : look s.seeks id = some t) :
+    patchOf (proj s z) (proj (seek s id t) z) = noPatch :=
+  patch_of_proj_eq (proj_seek_same z hlive hv)
+
+/-- A seek that changes the position reports exactly the Rich group. -/
+theorem seek_hit_patch {s : St} {id t : Nat} (z : SS) (hlive : id ∈ s.cur.ids)
+    (hv : look s.seeks id ≠ some t) :
+    patchOf (proj s z) (proj (seek s id t) z) = ⟨false, false, true, false⟩ := by
+  have e := proj_seek_live (t := t) z hlive
+  have hr : (proj s z).rich ≠ (proj (seek s id t) z).rich := by
+    intro h
+    rw [e] at h
+    have h' : (s.cur.ids.map (fun i => (i, look s.seeks i)), s.next) =
+        (s.cur.ids.map (fun i => (i, look ((id, t) :: s.seeks) i)), s.next) := h
+    have h1 := (Prod.mk.inj h').1
+    have hm : (id, some t) ∈ s.cur.ids.map (fun i => (i, look ((id, t) :: s.seeks) i)) :=
+      List.mem_map.mpr ⟨id, hlive, by simp [look]⟩
+    have hm' : (id, some t) ∈ s.cur.ids.map (fun i => (i, look s.seeks i)) :=
+      Eq.mp (congrArg (fun (l : List (Nat × Option Nat)) => (id, some t) ∈ l) h1.symm) hm
+    obtain ⟨j, _, hj⟩ := List.mem_map.mp hm'
+    have hj' := Prod.mk.inj hj
+    have hj1 : j = id := hj'.1
+    have hj2 : look s.seeks j = some t := hj'.2
+    rw [hj1] at hj2
+    exact hv hj2
+  have hd : (proj s z).doc = (proj (seek s id t) z).doc := by rw [e] <;> rfl
+  have hs : (proj s z).sel = (proj (seek s id t) z).sel := by rw [e] <;> rfl
+  have he : (proj s z).ent = (proj (seek s id t) z).ent := by rw [e] <;> rfl
+  simp [patchOf, hd, hs, he, hr]
+
+/-- The stale-seek scenario of the dispatcher: seek (live), undo, stale seek, redo,
+    each with its patch. The stale seek is a miss and redo restores the first seek. -/
+theorem stale_seek_scenario {s : St} {id t t' : Nat} (z : SS)
+    (hlive : id ∈ s.cur.ids)
+    (habs : id ∉ (undo (seek s id t)).cur.ids)
+    (hback : id ∈ (redo (undo (seek s id t))).cur.ids) :
+    patchOf (proj (undo (seek s id t)) z) (proj (seek (undo (seek s id t)) id t') z) = noPatch ∧
+    pos (redo (seek (undo (seek s id t)) id t')) id = some t :=
+  ⟨seek_absent_patch z habs, stale_seek_keeps_restored hlive habs hback⟩
+
+/-! Stream rows -/
+
+/-- Appending an empty chunk reports no group. -/
+theorem append_empty_patch (s : St) (z : SS) (id : Nat) :
+    patchOf (proj s z) (proj s (appendS id 0 z)) = noPatch :=
+  patch_of_eq rfl (append_empty id z)
+
+/-- Appending to an absent or finished row reports no group. -/
+theorem append_miss_patch (s : St) (z : SS) (id n : Nat)
+    (h : ∀ r ∈ z.rows, ¬ (r.id = id ∧ r.live = true)) :
+    patchOf (proj s z) (proj s (appendS id n z)) = noPatch :=
+  patch_of_eq rfl (append_miss id n z h)
+
+/-- Appending a nonempty chunk to a live addressed row reports exactly Entries. -/
+theorem append_hit_patch (s : St) (z : SS) (id n : Nat) (hn : 0 < n)
+    (h : ∃ r ∈ z.rows, r.id = id ∧ r.live = true) :
+    patchOf (proj s z) (proj s (appendS id n z)) = ⟨false, false, false, true⟩ := by
+  have hne : z ≠ appendS id n z := fun hh => append_ne id n hn z h hh.symm
+  simp [patchOf, proj, hne]
+
+/-- Finishing an absent or already finished row reports no group. -/
+theorem finish_miss_patch (s : St) (z : SS) (id : Nat)
+    (h : ∀ r ∈ z.rows, ¬ (r.id = id ∧ r.live = true)) :
+    patchOf (proj s z) (proj s (finishS id z)) = noPatch :=
+  patch_of_eq rfl (finish_miss id z h)
+
+/-- Finishing a live addressed row reports exactly Entries. -/
+theorem finish_hit_patch (s : St) (z : SS) (id : Nat)
+    (h : ∃ r ∈ z.rows, r.id = id ∧ r.live = true) :
+    patchOf (proj s z) (proj s (finishS id z)) = ⟨false, false, false, true⟩ := by
+  have hne : z ≠ finishS id z := fun hh => finish_ne id z h hh.symm
+  simp [patchOf, proj, hne]
+
+/-- Repeated finish reports no group the second time. -/
+theorem finish_repeat_patch (s : St) (z : SS) (id : Nat) :
+    patchOf (proj s (finishS id z)) (proj s (finishS id (finishS id z))) = noPatch :=
+  patch_of_eq rfl (finish_idempotent id z)
 
 /-! ### Direct versus coded execution (conditional on the codec) -/
 

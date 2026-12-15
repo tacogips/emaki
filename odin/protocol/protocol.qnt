@@ -11,6 +11,7 @@
 //   1        "漢"        3
 //   2        "b"         1
 //   3        U+FFFC      3   (id 0: raw character; id > 0: registered marker)
+//   4        "\n"        1   (one line break; the line count is 1 + #breaks)
 //
 // Stream chunks and the composer use the same catalog (only keys 0 and 2 are
 // ASCII; the draft/entries use keys 0 and 1 of CHUNKS: "a" and "b").
@@ -18,11 +19,33 @@
 // Groups (the res.groups list holds the indices of changed groups):
 //   0 Document, 1 Selection, 2 Scroll, 3 Rich, 4 Canvas, 5 Composer,
 //   6 Entries, 7 Lasso.
-// Scroll and Lasso never change inside the model bounds (one line, no lasso
-// op); both are exercised by native tests. Domains of issued IDs: 0 rich,
-// 1 canvas, 2 stream.
+// Domains of issued IDs: 0 rich, 1 canvas, 2 stream.
 //
-// Bounds (inputs are disabled, never truncated): doc <= 6 tokens, history <= 6,
+// Scroll. The headless surface has uniform rows of LINE = 20 and a viewport of
+// VIEW = 600 (the editor defaults). The effective top is clamped to
+// [0, max(0, lines*LINE - VIEW)] after every document change, and the head row
+// is revealed after text insertion, deletion and history traversal (not after
+// selection changes or inline insertion): a row above the top scrolls to its
+// top, a row whose bottom passes the viewport scrolls to its bottom. Scroll_To
+// sets the clamped value. A document of 31 or more lines is needed before the
+// maximum is positive, so the named runs scroll_run and all_tags_run build one
+// (the random simulation reaches it only rarely and still obeys the model).
+//
+// Lasso. The model has a table of seven fixtures (FX). Each is described by
+// what a human derives from its geometry, never by running the engine:
+//   fx 0  polygon of 4 samples, target box far away       -> no hit: clears
+//   fx 1  polygon of 2 samples                            -> fewer than three: clears
+//   fx 2  text span [0,2) in box 1                        -> crop 1
+//   fx 3  the same span in box 2                          -> same text, crop 2
+//   fx 4  text spans [1,3) and [2,4) plus media 1, box 3  -> one merged range [1,4)
+//   fx 5  text span of block 7 in a hit box               -> Missing_Block, no change
+//   fx 6  media 1 only, box 4                             -> empty ranges and text
+// Text spans are token index ranges of block 0 (the whole text), clipped to
+// the document length and converted to byte offsets. The stored result is a
+// historical value: later edits never change it. Selecting an equal result is
+// a miss; a different crop with the same text is a change.
+//
+// Bounds (inputs are disabled, never truncated): doc <= 48 tokens, history <= 64,
 // <= 3 shapes, <= 3 entries, entry <= 4 chunks, draft <= 3 chunks.
 module protocol {
   type Tok = { k: int, id: int }
@@ -30,6 +53,8 @@ module protocol {
   type Hist = { b: Img, a: Img }
   type CHist = { b: List[int], a: List[int] }
   type Entry = { id: int, role: int, content: List[int], streaming: bool }
+  type Lz = { has: bool, lo: int, hi: int, text: List[int], media: List[int], crop: int }
+  type Fx = { poly: bool, hit: bool, bad: bool, spans: List[{ f: int, t: int }], media: List[int], crop: int }
   type St = {
     doc: List[Tok],
     sa: int,
@@ -39,6 +64,8 @@ module protocol {
     redo: List[Hist],
     next_id: int,
     seeks: int -> int,
+    scroll: int,
+    lz: Lz,
     shapes: List[int],
     next_cid: int,
     cundo: List[CHist],
@@ -50,26 +77,40 @@ module protocol {
     nav: int,
     mode: int,
   }
-  type In = { a: int, h: int, k: int, id: int, t: int, anchor: int, idx: int }
-  type Res = { issued: bool, dom: int, rid: int, groups: List[int] }
+  type In = { a: int, h: int, k: int, id: int, t: int, anchor: int, idx: int, top: int, fx: int }
+  type Res = { issued: bool, dom: int, rid: int, groups: List[int], fail: bool }
 
-  pure val WIDTH: List[int] = [1, 3, 1, 3]
+  pure val WIDTH: List[int] = [1, 3, 1, 3, 1]
   pure val DURATION = 100
+  pure val LINE = 20
+  pure val VIEW = 600
   pure val GIDS: List[int] = [0, 1, 2, 3, 4, 5, 6, 7]
-  pure val MAXDOC = 6
-  pure val MAXHIST = 6
+  pure val MAXDOC = 48
+  pure val MAXHIST = 64
   pure val MAXSHAPES = 3
   pure val MAXENT = 3
   pure val MAXCONTENT = 4
   pure val MAXDRAFT = 3
 
+  pure val NO_LZ: Lz = { has: false, lo: 0, hi: 0, text: [], media: [], crop: 0 }
+  pure val FX: List[Fx] = [
+    { poly: true, hit: false, bad: false, spans: [], media: [], crop: 0 },
+    { poly: false, hit: true, bad: false, spans: [{ f: 0, t: 2 }], media: [], crop: 1 },
+    { poly: true, hit: true, bad: false, spans: [{ f: 0, t: 2 }], media: [], crop: 1 },
+    { poly: true, hit: true, bad: false, spans: [{ f: 0, t: 2 }], media: [], crop: 2 },
+    { poly: true, hit: true, bad: false, spans: [{ f: 1, t: 3 }, { f: 2, t: 4 }], media: [1], crop: 3 },
+    { poly: true, hit: true, bad: true, spans: [{ f: 0, t: 1 }], media: [], crop: 5 },
+    { poly: true, hit: true, bad: false, spans: [], media: [1], crop: 4 }
+  ]
+
   pure val EMPTY: St = {
     doc: [], sa: 0, sh: 0, rev: 0, undo: [], redo: [], next_id: 1, seeks: Map(),
+    scroll: 0, lz: NO_LZ,
     shapes: [], next_cid: 1, cundo: [], credo: [],
     entries: [], next_sid: 0, draft: [], has_nav: false, nav: 0, mode: 1,
   }
-  pure val NO_IN: In = { a: 0, h: 0, k: 0, id: 0, t: 0, anchor: 0, idx: 0 }
-  pure val NO_RES: Res = { issued: false, dom: 0, rid: 0, groups: [] }
+  pure val NO_IN: In = { a: 0, h: 0, k: 0, id: 0, t: 0, anchor: 0, idx: 0, top: 0, fx: 0 }
+  pure val NO_RES: Res = { issued: false, dom: 0, rid: 0, groups: [], fail: false }
 
   var op: str
   var inp: In
@@ -91,6 +132,28 @@ module protocol {
   pure def hasId(d: List[Tok], id: int): bool = d.foldl(false, (a, t) => a or (id > 0 and t.id == id))
   pure def selected(s: St): List[Tok] = s.doc.slice(selFrom(s), selTo(s))
 
+  // ----- scroll -----
+
+  pure def nlCount(d: List[Tok]): int = d.foldl(0, (a, t) => a + (if (t.k == 4) 1 else 0))
+  pure def lineOf(d: List[Tok], i: int): int = nlCount(d.slice(0, i))
+  pure def maxTop(d: List[Tok]): int = max2(0, (1 + nlCount(d)) * LINE - VIEW)
+  pure def clampTop(d: List[Tok], v: int): int = min2(max2(v, 0), maxTop(d))
+
+  // Re-clamp after a document change and, when `reveal`, bring the head row into view.
+  pure def settle(s: St, reveal: bool): St = {
+    val top = clampTop(s.doc, s.scroll)
+    val rt = lineOf(s.doc, s.sh) * LINE
+    val rb = rt + LINE
+    val t2 =
+      if (not(reveal)) top
+      else if (rt < top) clampTop(s.doc, rt)
+      else if (rb > top + VIEW) clampTop(s.doc, rb - VIEW)
+      else top
+    { ...s, scroll: t2 }
+  }
+
+  pure def doScroll(s: St, top: int): St = { ...s, scroll: clampTop(s.doc, top) }
+
   // Rows of the Rich group: identity, byte position and current video position.
   pure def elems(s: St): List[{ id: int, pos: int, vp: int }] =
     range(0, s.doc.length()).foldl([], (acc, i) =>
@@ -109,7 +172,7 @@ module protocol {
   }
 
   pure def doIns(s: St, k: int): St =
-    commit(s, splice(s.doc, selFrom(s), selTo(s), [{ k: k, id: 0 }]), selFrom(s) + 1)
+    settle(commit(s, splice(s.doc, selFrom(s), selTo(s), [{ k: k, id: 0 }]), selFrom(s) + 1), true)
 
   pure def delRange(s: St, back: bool): { f: int, t: int } =
     if (s.sa != s.sh) { f: selFrom(s), t: selTo(s) }
@@ -118,7 +181,7 @@ module protocol {
 
   pure def doDel(s: St, back: bool): St = {
     val r = delRange(s, back)
-    if (r.f == r.t) s else commit(s, splice(s.doc, r.f, r.t, []), r.f)
+    if (r.f == r.t) s else settle(commit(s, splice(s.doc, r.f, r.t, []), r.f), true)
   }
 
   pure def delChanges(s: St, back: bool): bool = delRange(s, back).f != delRange(s, back).t
@@ -126,7 +189,7 @@ module protocol {
   pure def doSel(s: St, a: int, h: int): St =
     { ...s, sa: min2(a, length(s.doc)), sh: min2(h, length(s.doc)) }
 
-  pure def doElem(s: St, anchor: int): St = {
+  pure def elemBase(s: St, anchor: int): St = {
     val p = min2(anchor, length(s.doc))
     val nd = splice(s.doc, p, p, [{ k: 3, id: s.next_id }])
     {
@@ -137,28 +200,31 @@ module protocol {
     }
   }
 
+  // Inline insertion re-clamps the scroll but never reveals.
+  pure def doElem(s: St, anchor: int): St = settle(elemBase(s, anchor), false)
+
   pure def doUndo(s: St): St =
     if (length(s.undo) == 0) s
     else {
       val h = s.undo.nth(length(s.undo) - 1)
-      {
+      settle({
         ...s,
         doc: h.b.doc, sa: h.b.sa, sh: h.b.sh, rev: s.rev + 1,
         undo: s.undo.slice(0, length(s.undo) - 1),
         redo: s.redo.append(h),
-      }
+      }, true)
     }
 
   pure def doRedo(s: St): St =
     if (length(s.redo) == 0) s
     else {
       val h = s.redo.nth(length(s.redo) - 1)
-      {
+      settle({
         ...s,
         doc: h.a.doc, sa: h.a.sa, sh: h.a.sh, rev: s.rev + 1,
         redo: s.redo.slice(0, length(s.redo) - 1),
         undo: s.undo.append(h),
-      }
+      }, true)
     }
 
   pure def seekHit(s: St, id: int, t: int): bool =
@@ -166,6 +232,41 @@ module protocol {
 
   pure def doSeek(s: St, id: int, t: int): St =
     if (seekHit(s, id, t)) { ...s, seeks: s.seeks.put(id, min2(t, DURATION)) } else s
+
+  // ----- lasso -----
+
+  pure def clipTok(d: List[Tok], i: int): int = min2(i, length(d))
+  pure def spanLo(f: Fx): int = f.spans.foldl(1000, (a, x) => min2(a, x.f))
+  pure def spanHi(f: Fx): int = f.spans.foldl(0, (a, x) => max2(a, x.t))
+  pure def kinds(l: List[Tok]): List[int] = l.foldl([], (acc, t) => acc.append(t.k))
+
+  // LF is the only sentence terminator in the token alphabet. Extend the
+  // clipped envelope back to the start of its line and through the first
+  // LF at or after its last selected token. A collapsed span starts at t.
+  pure def sentenceLo(d: List[Tok], f: int): int =
+    f - d.slice(0, f).foldl(0, (n, x) => if (x.k == 4) 0 else n + 1)
+  pure def sentenceHi(d: List[Tok], f: int, t: int): int = {
+    val startIdx = if (f < t) t - 1 else t
+    val tailLen = d.slice(startIdx, length(d)).foldr(0, (x, n) => if (x.k == 4) 1 else n + 1)
+    startIdx + tailLen
+  }
+  pure def lzResult(s: St, f: Fx): Lz =
+    if (length(f.spans) == 0) { has: true, lo: 0, hi: 0, text: [], media: f.media, crop: f.crop }
+    else {
+      val fromIdx = clipTok(s.doc, spanLo(f))
+      val lo = sentenceLo(s.doc, fromIdx)
+      val hi = sentenceHi(s.doc, fromIdx, clipTok(s.doc, spanHi(f)))
+      { has: true, lo: bytePos(s.doc, lo), hi: bytePos(s.doc, hi), text: kinds(s.doc.slice(lo, hi)), media: f.media, crop: f.crop }
+    }
+
+  // A hit on an unavailable block fails atomically; no hit clears the result.
+  pure def lzFail(f: Fx): bool = f.poly and f.hit and f.bad
+  pure def doLasso(s: St, fx: int): St = {
+    val f = FX.nth(fx)
+    if (lzFail(f)) s
+    else if (f.poly and f.hit) { ...s, lz: lzResult(s, f) }
+    else { ...s, lz: NO_LZ }
+  }
 
   // ----- canvas -----
 
@@ -218,11 +319,12 @@ module protocol {
   pure def changed(g: int, p: St, n: St): bool =
     if (g == 0) p.doc != n.doc or p.rev != n.rev or length(p.undo) != length(n.undo) or length(p.redo) != length(n.redo)
     else if (g == 1) bytePos(p.doc, p.sa) != bytePos(n.doc, n.sa) or bytePos(p.doc, p.sh) != bytePos(n.doc, n.sh) or selected(p) != selected(n)
+    else if (g == 2) p.scroll != n.scroll
     else if (g == 3) elems(p) != elems(n) or p.next_id != n.next_id
     else if (g == 4) p.shapes != n.shapes or p.next_cid != n.next_cid or length(p.cundo) != length(n.cundo) or length(p.credo) != length(n.credo)
     else if (g == 5) p.draft != n.draft or p.has_nav != n.has_nav or p.nav != n.nav or p.mode != n.mode
     else if (g == 6) p.entries != n.entries or p.next_sid != n.next_sid
-    else false
+    else p.lz != n.lz
 
   pure def groupsOf(p: St, n: St): List[int] = GIDS.select(g => changed(g, p, n))
 
@@ -233,7 +335,16 @@ module protocol {
     inp' = i,
     st' = n,
     pre' = st,
-    res' = { issued: issued, dom: dom, rid: rid, groups: groupsOf(st, n) },
+    res' = { issued: issued, dom: dom, rid: rid, groups: groupsOf(st, n), fail: false },
+  }
+
+  // A refused command: no state change, no groups, the engine reports an error.
+  action postFail(o: str, i: In): bool = all {
+    op' = o,
+    inp' = i,
+    st' = st,
+    pre' = st,
+    res' = { issued: false, dom: 0, rid: 0, groups: [], fail: true },
   }
 
   action init = all {
@@ -292,15 +403,26 @@ module protocol {
   action finishA(id: int): bool = post("finish", { ...NO_IN, id: id }, doFinish(st, id), false, 0, 0)
   action navA(idx: int): bool = post("nav", { ...NO_IN, idx: idx }, doNav(st, idx), false, 0, 0)
 
+  action scrollA(top: int): bool =
+    post("scroll", { ...NO_IN, top: top }, doScroll(st, top), false, 0, 0)
+
+  action lassoA(fx: int): bool =
+    if (lzFail(FX.nth(fx))) postFail("lasso", { ...NO_IN, fx: fx })
+    else post("lasso", { ...NO_IN, fx: fx }, doLasso(st, fx), false, 0, 0)
+
   action step = {
-    nondet k = 0.to(3).oneOf()
+    nondet k = 0.to(4).oneOf()
     nondet c = 0.to(1).oneOf()
     nondet a = 0.to(7).oneOf()
     nondet h = 0.to(7).oneOf()
     nondet id = Set(0, 1, 2, 3, 99).oneOf()
     nondet t = Set(0, 5, 100, 500).oneOf()
     nondet idx = Set(0, 1, 2, 1000).oneOf()
+    nondet top = Set(-5, 0, 100, 5000).oneOf()
+    nondet fx = 0.to(6).oneOf()
     any {
+      scrollA(top),
+      lassoA(fx),
       insA(k),
       delA(true),
       delA(false),
@@ -337,6 +459,8 @@ module protocol {
     s.undo.foldl(true, (a, h) => a and imgOk(h.b, s.next_id) and imgOk(h.a, s.next_id)) and
     s.redo.foldl(true, (a, h) => a and imgOk(h.b, s.next_id) and imgOk(h.a, s.next_id)) and
     s.seeks.keys().forall(id => id > 0 and id < s.next_id and s.seeks.get(id) >= 0 and s.seeks.get(id) <= DURATION) and
+    s.scroll >= 0 and s.scroll <= maxTop(s.doc) and
+    s.lz.lo <= s.lz.hi and (s.lz.has or s.lz == NO_LZ) and
     uniq(s.shapes) and below(s.shapes, s.next_cid) and
     s.entries.indices().forall(i => s.entries.nth(i).id == i) and
     length(s.entries) == s.next_sid and
@@ -411,6 +535,24 @@ module protocol {
         val ne = n.entries.nth(j)
         if (liveMatch(pe, i.id)) ne == { ...pe, streaming: false } else ne == pe
       })
+    }
+    else if (o == "scroll") {
+      n.doc == p.doc and n.sa == p.sa and n.sh == p.sh and n.rev == p.rev and n.undo == p.undo and n.redo == p.redo and
+      n.lz == p.lz and n.seeks == p.seeks and not(r.issued) and not(r.fail) and
+      n.scroll == min2(max2(i.top, 0), maxTop(p.doc)) and
+      r.groups == (if (n.scroll == p.scroll) [] else [2])
+    }
+    else if (o == "lasso") {
+      n.doc == p.doc and n.sa == p.sa and n.sh == p.sh and n.rev == p.rev and n.undo == p.undo and n.redo == p.redo and
+      n.scroll == p.scroll and n.seeks == p.seeks and n.entries == p.entries and not(r.issued) and
+      (if (i.fx == 5) n == p and r.fail and r.groups == []
+       else not(r.fail) and
+         (if (i.fx == 0 or i.fx == 1) n.lz == NO_LZ and r.groups == (if (p.lz == NO_LZ) [] else [7])
+          else n.lz.has and r.groups == (if (p.lz == n.lz) [] else [7]) and
+            (if (i.fx == 2) n.lz.crop == 1 and n.lz.lo == 0 and n.lz.hi == bytePos(p.doc, sentenceHi(p.doc, 0, clipTok(p.doc, 2))) and n.lz.media == []
+             else if (i.fx == 3) n.lz.crop == 2 and n.lz.lo == 0 and n.lz.hi == bytePos(p.doc, sentenceHi(p.doc, 0, clipTok(p.doc, 2))) and n.lz.media == []
+             else if (i.fx == 4) n.lz.crop == 3 and n.lz.media == [1] and n.lz.lo == bytePos(p.doc, sentenceLo(p.doc, clipTok(p.doc, 1))) and n.lz.hi == bytePos(p.doc, sentenceHi(p.doc, clipTok(p.doc, 1), clipTok(p.doc, 4)))
+             else n.lz.crop == 4 and n.lz.media == [1] and n.lz.text == [] and n.lz.lo == 0 and n.lz.hi == 0)))
     }
     else if (o == "nav") {
       n.entries == p.entries and n.draft == p.draft and n.next_sid == p.next_sid and not(r.issued) and
@@ -533,4 +675,120 @@ module protocol {
     .then(delA(true))
     .then(delA(true))
     .expect(st.doc == [] and res.groups == [])
+
+  // ----- scroll and lasso witnesses (added in review round 2) -----
+
+  // Forty line breaks, built from the plain insertion action (not named *_run).
+  run nl5 = insA(4).then(insA(4)).then(insA(4)).then(insA(4)).then(insA(4))
+  run nl10 = nl5.then(nl5)
+  run nl40 = nl10.then(nl10).then(nl10).then(nl10)
+
+  // A short document cannot scroll. Forty breaks make 41 lines (maximum 220);
+  // every insertion reveals the caret row, so the scroll follows it to 220.
+  // Explicit scrolling clamps, repeats are misses, an edit at the top reveals
+  // row 0, deleting down to 31 lines re-clamps to 20, undo reveals the caret row
+  // again and inline insertion re-clamps without revealing.
+  run scroll_run = init
+    .then(scrollA(100))
+    .expect(res.groups == [] and st.scroll == 0)
+    .then(nl40)
+    .expect(st.scroll == 220 and nlCount(st.doc) == 40)
+    .then(scrollA(0))
+    .expect(res.groups == [2] and st.scroll == 0)
+    .then(scrollA(0))
+    .expect(res.groups == [])
+    .then(scrollA(100000))
+    .expect(res.groups == [2] and st.scroll == 220)
+    .then(scrollA(100000))
+    .expect(res.groups == [])
+    .then(scrollA(-5))
+    .expect(res.groups == [2] and st.scroll == 0)
+    .then(scrollA(100))
+    .expect(res.groups == [2] and st.scroll == 100)
+    .then(selA(0, 0))
+    .expect(res.groups == [1] and st.scroll == 100)
+    .then(insA(0))
+    .expect(res.groups == [0, 1, 2] and st.scroll == 0)
+    .then(scrollA(100000))
+    .expect(res.groups == [2] and st.scroll == 220)
+    .then(selA(31, 41))
+    .expect(res.groups == [1] and st.scroll == 220)
+    .then(delA(true))
+    .expect(res.groups == [0, 1, 2] and length(st.doc) == 31 and st.scroll == 20)
+    .then(undoA)
+    .expect(res.groups == [0, 1, 2] and length(st.doc) == 41 and st.scroll == 220)
+    .then(redoA)
+    .expect(res.groups == [0, 1, 2] and st.scroll == 20)
+    .then(elemA(0))
+    .expect(res.groups == [0, 1, 3] and st.scroll == 20)
+
+  // Fixed lasso fixtures with hand-derived outcomes over the text "a漢ba".
+  run lasso_run = init
+    .then(insA(0)).then(insA(1)).then(insA(2)).then(insA(0))
+    .then(lassoA(2))
+    .expect(res.groups == [7] and st.lz.has and st.lz.lo == 0 and st.lz.hi == 6 and st.lz.text == [0, 1, 2, 0] and st.lz.crop == 1)
+    .then(lassoA(2))
+    .expect(res.groups == [])
+    .then(lassoA(3))
+    .expect(res.groups == [7] and st.lz.text == [0, 1, 2, 0] and st.lz.crop == 2)
+    .then(lassoA(5))
+    .expect(res.fail and res.groups == [] and st.lz.crop == 2)
+    .then(selA(0, 0))
+    .then(insA(2))
+    .expect(st.lz.text == [0, 1, 2, 0] and st.lz.hi == 6)
+    .then(lassoA(2))
+    .expect(res.groups == [7] and st.lz.text == [2, 0, 1, 2, 0] and st.lz.lo == 0 and st.lz.hi == 7)
+    .then(lassoA(4))
+    .expect(res.groups == [7] and st.lz.lo == 0 and st.lz.hi == 7 and st.lz.text == [2, 0, 1, 2, 0] and st.lz.media == [1] and st.lz.crop == 3)
+    .then(lassoA(6))
+    .expect(res.groups == [7] and st.lz.text == [] and st.lz.lo == 0 and st.lz.hi == 0 and st.lz.media == [1] and st.lz.crop == 4)
+    .then(lassoA(1))
+    .expect(res.groups == [7] and st.lz == NO_LZ)
+    .then(lassoA(1))
+    .expect(res.groups == [])
+    .then(lassoA(0))
+    .expect(res.groups == [])
+    .then(undoA).then(undoA).then(undoA)
+    .expect(length(st.doc) == 2)
+    .then(lassoA(4))
+    .expect(res.groups == [7] and st.lz.lo == 0 and st.lz.hi == 4 and st.lz.text == [0, 1] and st.lz.media == [1])
+
+  // All 20 tags with a real effect each, in canonical tag order where the
+  // state allows it (the long document gives Scroll_To a real effect).
+  run all_tags_run = init
+    .then(nl40)
+    .then(insA(0))                         //  1 Insert_Text
+    .then(selA(0, 1))                      //  4 Set_Selection
+    .then(delA(true))                      //  2 Delete_Backward
+    .then(undoA)                           //  5 Undo
+    .then(redoA)                           //  6 Redo
+    .then(scrollA(100))                    //  7 Scroll_To
+    .expect(res.groups == [2] and st.scroll == 100)
+    .then(delA(false))                     //  3 Delete_Forward
+    .then(elemA(0))                        //  8 Insert_Element
+    .expect(res.issued and res.dom == 0 and res.rid == 1)
+    .then(seekA(1, 5))                     //  9 Seek_Video
+    .expect(res.groups == [3])
+    .then(caddA)                           // 10 Canvas_Add_Rect
+    .expect(res.issued and res.dom == 1 and res.rid == 1 and res.groups == [4])
+    .then(cdelA(1))                        // 11 Canvas_Delete
+    .expect(res.groups == [4])
+    .then(cundoA)                          // 12 Canvas_Undo
+    .expect(res.groups == [4])
+    .then(credoA)                          // 13 Canvas_Redo
+    .expect(res.groups == [4])
+    .then(cinsA(0))                        // 14 Composer_Insert
+    .expect(res.groups == [5])
+    .then(submitA)                         // 15 Submit
+    .expect(res.issued and res.dom == 2 and res.rid == 0 and res.groups == [5, 6])
+    .then(startA)                          // 16 Start_Stream
+    .expect(res.issued and res.rid == 1 and res.groups == [6])
+    .then(appendA(1, 1))                   // 17 Append_Stream
+    .expect(res.groups == [6] and st.entries.nth(1).content == [1])
+    .then(finishA(1))                      // 18 Finish_Stream
+    .expect(res.groups == [6] and not(st.entries.nth(1).streaming))
+    .then(navA(0))                         // 19 Navigate_History
+    .expect(res.groups == [5] and st.has_nav and st.nav == 0)
+    .then(lassoA(2))                       // 20 Lasso_Select
+    .expect(res.groups == [7] and st.lz.crop == 1 and st.lz.text == [3, 4])
 }

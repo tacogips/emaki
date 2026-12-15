@@ -18,21 +18,45 @@ package main
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import protocol ".."
+import lasso "../../lasso"
 import rich "../../rich"
 import q "../../../vendor/raven/quint-odin"
 
 // ---- model catalog (written by hand in protocol.qnt) ---------------------
 
-TOK_TEXT := [4]string{"a", "漢", "b", "￼"}
-TOK_WIDTH := [4]int{1, 3, 1, 3}
+TOK_TEXT := [5]string{"a", "漢", "b", "￼", "\n"}
+TOK_WIDTH := [5]int{1, 3, 1, 3, 1}
 CHUNK := [2]string{"a", "b"}
 DURATION :: 100
+
+// Lasso fixtures. The model derives outcomes from the fixture table in
+// protocol.qnt; this file only builds the real commands for the same indices.
+// Crop identity (box number 1..5) is recovered from the observed crop box.
+LASSO_BOXES := [6]lasso.Box{
+	{},
+	{10, 10, 20, 20},
+	{30, 30, 40, 40},
+	{50, 50, 60, 60},
+	{70, 70, 80, 80},
+	{90, 90, 95, 95},
+}
+LASSO_FAR := lasso.Box{500, 500, 510, 510}
+LASSO_SQUARE := [4]lasso.Point{{0, 0}, {100, 0}, {100, 100}, {0, 100}}
 
 // ---- typed decoding --------------------------------------------------------
 
 In_Exp :: struct {
-	a, h, k, id, t, anchor, idx: int,
+	a, h, k, id, t, anchor, idx, top, fx: int,
+}
+
+Lz_Exp :: struct {
+	has:       bool,
+	lo, hi:    int,
+	text:      []int,
+	media:     []int,
+	crop:      int,
 }
 
 Tok_Exp :: struct {
@@ -55,6 +79,8 @@ St_Exp :: struct {
 	undo_len, redo_len: int,
 	next_id:   int,
 	seeks:     []Pair_Exp,
+	scroll:    int,
+	lz:        Lz_Exp,
 	shapes:    []int,
 	next_cid:  int,
 	cundo_len, credo_len: int,
@@ -69,6 +95,7 @@ Res_Exp :: struct {
 	issued:  bool,
 	dom, rid: int,
 	groups:  []int,
+	fail:    bool,
 }
 
 Action :: struct {
@@ -85,8 +112,8 @@ Expected :: struct {
 }
 
 VARS := []string{"op", "inp", "st", "pre", "res"}
-IN_FIELDS := []string{"a", "h", "k", "id", "t", "anchor", "idx"}
-RES_FIELDS := []string{"issued", "dom", "rid", "groups"}
+IN_FIELDS := []string{"a", "h", "k", "id", "t", "anchor", "idx", "top", "fx"}
+RES_FIELDS := []string{"issued", "dom", "rid", "groups", "fail"}
 
 decode_ints :: proc(v: q.Value, allocator: type_of(context.allocator)) -> (out: []int, err: q.Decode_Error) {
 	list := q.expect_list(v) or_return
@@ -116,6 +143,19 @@ decode_in :: proc(v: q.Value) -> (r: In_Exp, err: q.Decode_Error) {
 	r.t = req_int(rec, "t") or_return
 	r.anchor = req_int(rec, "anchor") or_return
 	r.idx = req_int(rec, "idx") or_return
+	r.top = req_int(rec, "top") or_return
+	r.fx = req_int(rec, "fx") or_return
+	return r, nil
+}
+
+decode_lz :: proc(v: q.Value, a: type_of(context.allocator)) -> (r: Lz_Exp, err: q.Decode_Error) {
+	rec := q.expect_record(v) or_return
+	r.has = q.expect_bool(req(rec, "has") or_return) or_return
+	r.lo = req_int(rec, "lo") or_return
+	r.hi = req_int(rec, "hi") or_return
+	r.text = decode_ints(req(rec, "text") or_return, a) or_return
+	r.media = decode_ints(req(rec, "media") or_return, a) or_return
+	r.crop = req_int(rec, "crop") or_return
 	return r, nil
 }
 
@@ -126,6 +166,7 @@ decode_res :: proc(v: q.Value, a: type_of(context.allocator)) -> (r: Res_Exp, er
 	r.dom = req_int(rec, "dom") or_return
 	r.rid = req_int(rec, "rid") or_return
 	r.groups = decode_ints(req(rec, "groups") or_return, a) or_return
+	r.fail = q.expect_bool(req(rec, "fail") or_return) or_return
 	return r, nil
 }
 
@@ -155,6 +196,8 @@ decode_st :: proc(v: q.Value, a: type_of(context.allocator)) -> (r: St_Exp, err:
 		r.seeks[i].key = q.expect_int(entry.key, int) or_return
 		r.seeks[i].value = q.expect_int(entry.value, int) or_return
 	}
+	r.scroll = req_int(rec, "scroll") or_return
+	r.lz = decode_lz(req(rec, "lz") or_return, a) or_return
 	r.shapes = decode_ints(req(rec, "shapes") or_return, a) or_return
 	r.next_cid = req_int(rec, "next_cid") or_return
 	r.cundo_len = list_len(rec, "cundo") or_return
@@ -222,9 +265,15 @@ Obs :: struct {
 	draft:     []int,
 	has_nav:   bool,
 	nav, mode: int,
+	scroll:    int,
+	lz_has:    bool,
+	lz_lo, lz_hi, lz_crop: int,
+	lz_text, lz_media: []int,
 }
 
 obs_destroy :: proc(o: ^Obs) {
+	delete(o.lz_text)
+	delete(o.lz_media)
 	delete(o.kinds)
 	delete(o.ids)
 	delete(o.elems)
@@ -247,8 +296,29 @@ kind_of :: proc(r: rune) -> int {
 		return 2
 	case '￼':
 		return 3
+	case '\n':
+		return 4
 	}
 	return -1
+}
+
+// Token kinds of a text fragment (used for the stored lasso text).
+kinds_of :: proc(text: string) -> []int {
+	out := make([dynamic]int)
+	for r in text {
+		append(&out, kind_of(r))
+	}
+	return out[:]
+}
+
+// Box number 1..5 of an observed crop (0 when it matches no fixture box).
+crop_id :: proc(b: lasso.Box) -> int {
+	for fb, i in LASSO_BOXES {
+		if i > 0 && fb == b {
+			return i
+		}
+	}
+	return 0
 }
 
 chunk_of :: proc(s: string) -> int {
@@ -326,12 +396,53 @@ observe :: proc(e: ^protocol.Engine) -> (o: Obs) {
 		o.nav = int(s.nav.value)
 	}
 	o.mode = int(s.mode)
+	o.scroll = int(s.scroll)
+	o.lz_text = make([]int, 0)
+	o.lz_media = make([]int, 0)
+	if s.has_lasso {
+		o.lz_has = true
+		o.lz_crop = crop_id(s.lasso.crop)
+		if len(s.lasso.ranges) > 0 {
+			o.lz_lo = int(s.lasso.ranges[0].from)
+			o.lz_hi = int(s.lasso.ranges[0].to)
+		}
+		delete(o.lz_text)
+		o.lz_text = kinds_of(s.lasso.text)
+		delete(o.lz_media)
+		o.lz_media = make([]int, len(s.lasso.media))
+		for m, i in s.lasso.media {
+			o.lz_media[i] = int(m)
+		}
+	}
 	return o
+}
+
+// full_dump serializes every field of protocol.Snapshot and every entry row.
+// It is a deep copy in the temp allocator, so it survives later dispatches.
+full_dump :: proc(e: ^protocol.Engine) -> string {
+	s := protocol.snapshot(e)
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "text=%q rev=%d hist=%v sel=%v selected=%q scroll=%v ", s.text, s.revision, s.history, s.selection, s.selected, s.scroll)
+	fmt.sbprintf(&b, "elements=%v rich_next=%d shapes=%v cnext=%d cundo=%d credo=%d ", s.elements, s.rich_next_id, s.shapes, s.canvas_next_id, s.canvas_undo, s.canvas_redo)
+	fmt.sbprintf(&b, "composer=%q csel=%v nav=%v mode=%v count=%d enext=%d ", s.composer, s.composer_selection, s.nav, s.mode, s.entry_count, s.entries_next_id)
+	for i in 0 ..< s.entry_count {
+		row, _ := protocol.snapshot_entry(e, i)
+		fmt.sbprintf(&b, "row[%d]=%d,%v,%q,%v ", i, row.id, row.role, row.content, row.streaming)
+	}
+	if s.has_lasso {
+		fmt.sbprintf(&b, "lasso=%v|%q|%v|%v|%v", s.lasso.ranges, s.lasso.text, s.lasso.media, s.lasso.crop, s.lasso.has_crop)
+	} else {
+		fmt.sbprintf(&b, "lasso=none")
+	}
+	return strings.to_string(b)
 }
 
 // ---- implementation state -------------------------------------------------------
 
-OPS := [?]string{"init", "ins", "delb", "delf", "sel", "undo", "redo", "elem", "seek", "cadd", "cdel", "cundo", "credo", "cins", "submit", "start", "append", "finish", "nav"}
+OPS := [?]string{"init", "ins", "delb", "delf", "sel", "undo", "redo", "elem", "seek", "cadd", "cdel", "cundo", "credo", "cins", "submit", "start", "append", "finish", "nav", "scroll", "lasso"}
+
+// Canonical tag (1..20) of each op, to report coverage per tag.
+OP_TAG := [?]int{0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 7, 20}
 
 // Counters reported at the end (per-tag classification, separate from Lean).
 Stats :: struct {
@@ -442,6 +553,50 @@ command_for :: proc(e: ^protocol.Engine, a: Action) -> (cmd: protocol.Command, o
 		return protocol.Finish_Stream{u64(in_.id)}, true
 	case "nav":
 		return protocol.Navigate_History{uint(in_.idx)}, true
+	case "scroll":
+		return protocol.Scroll_To{i64(in_.top)}, true
+	case "lasso":
+		return lasso_command(text, in_.fx)
+	}
+	return nil, false
+}
+
+// Real commands for fixture indices 0..6 (see the table in protocol.qnt).
+// Backing arrays are package storage: they live until the process exits, which
+// covers the command's single use. `text` is the engine text at this step and
+// converts token indices of the fixtures to byte offsets.
+lasso_poly: [4]lasso.Point
+lasso_targets: [4]protocol.Lasso_Target
+
+lasso_command :: proc(text: string, fx: int) -> (cmd: protocol.Command, ok: bool) {
+	lasso_poly = LASSO_SQUARE
+	span :: proc(text: string, f, t: int, box: lasso.Box) -> protocol.Lasso_Target {
+		return protocol.Lasso_Target{box, protocol.Text_Span{0, token_offset(text, f), token_offset(text, t)}}
+	}
+	switch fx {
+	case 0:
+		lasso_targets[0] = span(text, 0, 2, LASSO_FAR)
+		return protocol.Lasso_Select{lasso_poly[:], lasso_targets[:1]}, true
+	case 1:
+		lasso_targets[0] = span(text, 0, 2, LASSO_BOXES[1])
+		return protocol.Lasso_Select{lasso_poly[:2], lasso_targets[:1]}, true
+	case 2:
+		lasso_targets[0] = span(text, 0, 2, LASSO_BOXES[1])
+		return protocol.Lasso_Select{lasso_poly[:], lasso_targets[:1]}, true
+	case 3:
+		lasso_targets[0] = span(text, 0, 2, LASSO_BOXES[2])
+		return protocol.Lasso_Select{lasso_poly[:], lasso_targets[:1]}, true
+	case 4:
+		lasso_targets[0] = span(text, 1, 3, LASSO_BOXES[3])
+		lasso_targets[1] = protocol.Lasso_Target{LASSO_BOXES[3], protocol.Media_Element{1}}
+		lasso_targets[2] = span(text, 2, 4, LASSO_BOXES[3])
+		return protocol.Lasso_Select{lasso_poly[:], lasso_targets[:3]}, true
+	case 5:
+		lasso_targets[0] = protocol.Lasso_Target{LASSO_BOXES[5], protocol.Text_Span{7, 0, 1}}
+		return protocol.Lasso_Select{lasso_poly[:], lasso_targets[:1]}, true
+	case 6:
+		lasso_targets[0] = protocol.Lasso_Target{LASSO_BOXES[4], protocol.Media_Element{1}}
+		return protocol.Lasso_Select{lasso_poly[:], lasso_targets[:1]}, true
 	}
 	return nil, false
 }
@@ -555,6 +710,13 @@ compare_obs :: proc(diffs: ^[dynamic]q.Field_Diff, pfx: string, o: Obs, e: St_Ex
 	ok = q.check_field(diffs, fname(pfx, "has_nav"), e.has_nav, o.has_nav) && ok
 	ok = q.check_field(diffs, fname(pfx, "nav"), e.nav, o.nav) && ok
 	ok = q.check_field(diffs, fname(pfx, "mode"), e.mode, o.mode) && ok
+	ok = q.check_field(diffs, fname(pfx, "scroll"), e.scroll, o.scroll) && ok
+	ok = q.check_field(diffs, fname(pfx, "lz.has"), e.lz.has, o.lz_has) && ok
+	ok = q.check_field(diffs, fname(pfx, "lz.lo"), e.lz.lo, o.lz_lo) && ok
+	ok = q.check_field(diffs, fname(pfx, "lz.hi"), e.lz.hi, o.lz_hi) && ok
+	ok = q.check_field(diffs, fname(pfx, "lz.crop"), e.lz.crop, o.lz_crop) && ok
+	ok = q.check_list(diffs, fname(pfx, "lz.text"), e.lz.text, o.lz_text) && ok
+	ok = q.check_list(diffs, fname(pfx, "lz.media"), e.lz.media, o.lz_media) && ok
 	return ok
 }
 
@@ -570,7 +732,14 @@ group_list :: proc(g: protocol.Groups) -> []int {
 
 compare_res :: proc(diffs: ^[dynamic]q.Field_Diff, pfx: string, res: protocol.Result, err: protocol.Error, e: Res_Exp, rev: int) -> bool {
 	ok := true
-	ok = q.check_field(diffs, fname(pfx, "err"), protocol.Error.None, err) && ok
+	// A refused command (the lasso fixture naming an unavailable block) returns
+	// a zero Result: no ID, no groups, no revision.
+	want_err := protocol.Error.Missing_Block if e.fail else protocol.Error.None
+	ok = q.check_field(diffs, fname(pfx, "err"), want_err, err) && ok
+	if e.fail {
+		ok = q.check_field(diffs, fname(pfx, "result"), protocol.Result{}, res) && ok
+		return ok
+	}
 	ok = q.check_field(diffs, fname(pfx, "issued"), e.issued, res.issued.present) && ok
 	if e.issued {
 		ok = q.check_field(diffs, fname(pfx, "dom"), e.dom, int(res.issued.domain)) && ok
@@ -609,6 +778,11 @@ compare :: proc(st: ^State, e_in: Expected, diffs: ^[dynamic]q.Field_Diff) -> bo
 	ok = compare_obs(diffs, "st.direct", post_direct, e.st) && ok
 	ok = compare_obs(diffs, "st.coded", post_coded, e.st) && ok
 	ok = compare_obs(diffs, "pre", st.pre, e.pre) && ok
+	// The complete public snapshot (including fields the model does not
+	// describe: selected text, composer selection, rich media payloads, shape
+	// geometry, history trims, lasso crop) must be identical between the direct
+	// and the coded engine after every step.
+	ok = q.check_field(diffs, "direct==coded.snapshot", full_dump(&st.direct), full_dump(&st.coded)) && ok
 	if st.op != "init" {
 		ok = compare_res(diffs, "res.direct", st.res, st.err, e.res, e.st.rev) && ok
 		ok = compare_res(diffs, "res.coded", st.coded_res, st.coded_err, e.res, e.st.rev) && ok
@@ -632,12 +806,24 @@ cleanup :: proc(st: ^State) {
 
 report :: proc() {
 	fmt.printfln("protocol replay: %d steps, max history depth %d", stats.steps, stats.max_depth)
+	covered := 0
 	for name, i in OPS {
 		if i == 0 {
 			continue
 		}
-		fmt.printfln("  %-8s changed=%d missed=%d errored=%d", name, stats.changed[i], stats.missed[i], stats.errored[i])
+		if stats.changed[i] > 0 {
+			covered += 1
+		}
+		fmt.printfln(
+			"  tag %2d %-8s changed=%d missed=%d errored=%d",
+			OP_TAG[i],
+			name,
+			stats.changed[i],
+			stats.missed[i],
+			stats.errored[i],
+		)
 	}
+	fmt.printfln("  tags with a real effect: %d of 20", covered)
 }
 
 main :: proc() {

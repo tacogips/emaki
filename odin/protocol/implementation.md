@@ -1,16 +1,40 @@
 # Protocol implementation
 
-Run `mise run test:protocol` for the Rust comparison and debug and optimized
-native tests. The coordinator verified 130 snapshots and 120 independent
-EMP/1 frames, including rejection of all truncated prefixes. All 35 native
-tests passed in both modes.
+## Verification status
 
-Run `mise run verify:protocol` for the independent consumer, Raven Lean
-audit and Quint replay. The audit covered 85 theorems. Seven named traces
-and 100 generated traces (6,000 steps) ran against the direct and encoded
-engines with no leaks or bad frees. Quint found no violation in 1,000
-samples. Injecting a wrong ID and an extra patch group produced the
-expected field differences in both engines.
+**Coordinator results on the code before review round 2** (not re-run since):
+`mise run test:protocol` verified 130 snapshots and 120 independent EMP/1
+frames including rejection of all truncated prefixes, and 35 native tests
+passed in both modes. `mise run verify:protocol` ran the independent consumer,
+the Raven Lean audit (85 theorems), seven named traces and 100 generated traces
+(6,000 steps) on the direct and encoded engines with no leaks or bad frees;
+Quint found no violation in 1,000 samples; injecting a wrong ID and an extra
+patch group produced the expected field differences in both engines.
+
+**Round 2 (this revision) is unverified by its author.** The shell refused
+every `odin`, `quint` and `raven` command for lack of approval, so no round 2
+code, proof, model or document claim has been compiled, proved or executed by
+the author. The coordinator must run all gates (list at the end). Expected, not
+measured: 42 native tests, 10 named Quint runs, a larger Lean theorem count.
+
+## Review round 2 resolution
+
+| Review item | Change |
+|---|---|
+| Medium 1: Lean `seek` unguarded | `seek` is guarded by `id ∈ s.cur.ids` (`seek_live`, `seek_absent`); `inv_seek`, `pos_seek`, `pos_seek_other` re-proved; new `seek_absent_pos`, `stale_seek_noop` (redo after a stale seek equals redo without it), `stale_seek_keeps_restored` (seek, undo, stale seek, redo gives the first seek), `look_cons_same`. |
+| Medium 1: patch theorems were tautologies | New `Proj`/`proj` (Document: revision and both history depths; Selection; Rich: live rows with position plus the counter; Entries: stream rows), `Patch`/`patchOf`, `replay`. `replay_patchOf`, `transition_replay`, `patchOf_empty_iff`, and explicit expected group sets for real transitions: `noop_patch`, `cut_patch_doc`, `undo_empty_patch`, `redo_empty_patch`, `undo_patch_doc`, `redo_patch_doc`, `insElem_patch`, `seek_absent_patch`, `seek_repeat_patch`, `seek_hit_patch` (exactly Rich), `stale_seek_scenario`, `append_empty_patch`, `append_miss_patch`, `append_hit_patch` (exactly Entries), `finish_miss_patch`, `finish_hit_patch`, `finish_repeat_patch`. The generic `Fin 8` scaffold is kept and labeled; it proves nothing about the protocol alone. |
+| Medium 1: explicit finish idempotence | `finish_idempotent`, `finish_miss`, `append_miss`, `append_ne`, `finish_ne`, plus `inv_init`, `sinv_init`, `sinv_append`, `sinv_finish`. |
+| Low 1: stream exhaustion class | `do_start` and `do_submit` (nonempty draft only) check the stream counter and return `Id_Exhausted`; a full entry table still reports `Overflow`. Tests: `matrix_test.odin`. The stream package reports both as `Overflow` and is not edited. |
+| Low 2: Quint and replay scope | `protocol.qnt` models all 20 tags (scroll with the editor's rows and reveal rule, seven lasso fixtures with hand-derived outcomes, a refused lasso). New runs `scroll_run`, `lasso_run`, `all_tags_run`. `replay/main.odin` drives both new ops and compares the complete public snapshot of the direct and the coded engine after every step. Tamper checks kept. |
+| Low 3: test matrix | `matrix_test.odin` (7 tests) and two fixes in `oracle_test.odin`; see `tests.md`. |
+| Low 4: stale documents | This file and `tests.md` rewritten; "Not machine-checked" removed (the Lean file is machine-checked by the coordinator's audit, though the round 2 additions are not yet). |
+
+Model differences stated honestly: the Lean `seek` records the pair when the
+identity is live and does not model durations, so a seek that clamps to the held
+position is covered by `seek_repeat_patch` only when the table already holds the
+value; the position clamp itself is covered by native tests and Quint. The
+Selection projection in Lean is the offset pair (selected text is covered by
+Quint and native tests).
 
 ## Files
 
@@ -19,7 +43,7 @@ expected field differences in both engines.
 | `types.odin` | Package `emaki_protocol`: limits, `Error`, the 20 named payload structs, `Command` union, `Media`/`Lasso_Hit` unions, `Group`/`Groups`, `Patch`, `Issued`, `Result`, `command_tag`. |
 | `codec.odin` | `Encoded`, `Decoded`, `command_size` (direct validation = encode validation), `encode`, `decode`. Two-pass strict decoder over one reader (`parse_frame`). |
 | `engine.odin` | `Engine`, `engine_init/destroy`, `dispatch`, `dispatch_encoded`, `run_direct`, `run_encoded`, `snapshot`, `snapshot_entry`, and one handler per command. |
-| `helpers_test.odin`, `codec_test.odin`, `engine_test.odin` | Native tests. |
+| `helpers_test.odin`, `codec_test.odin`, `engine_test.odin`, `oracle_test.odin`, `matrix_test.odin` | Native tests. |
 | `consumer/main.odin` | Separate importing `main` package using only exported names. |
 | `protocol.qnt` | Independent Quint model with `*_run` witnesses and the `safe` invariant. |
 | `replay/main.odin` | ITF replay against the real public API (direct and coded engines). |
@@ -98,42 +122,57 @@ views and of encoded/decoded buffers, sequence runners, and allocation-failure
 sweeps (init, encode, decode, direct and coded dispatch of 80 random commands
 each, comparing to a control engine).
 
-Not implemented from the acceptance matrix (honest gaps): maximum-U sweep for
-every offset command beyond `Set_Selection`; byte-budget eviction of core
-history (only the 1,000-entry cap is exercised); a regression trace under
-`tests/` (no failing trace has been observed); counting allocations of a
-rejected frame scan (the scan has no allocation call by construction);
-`otool -L` and transitive-source inspection (commands below).
+Remaining honest gaps in the acceptance matrix: maximum-U sweep for every
+offset command beyond `Set_Selection` and the extreme-scalar test; byte-budget
+eviction of core history (only the 1,000-entry cap is exercised); a regression
+trace under `tests/` (no failing trace has been observed); the allocation-free
+refusal is now asserted for strict prefixes and trailing bytes only
+(`test_rejected_frames_allocate_nothing`), not for every other malformed class;
+`otool -L` and transitive-source inspection are commands for the coordinator.
 
 ## Proofs and model
 
 `proofs/Protocol.lean` proves, for an abstract model (header lists scope and
 premises): uniqueness and `< counter` of live and saved identities under
-insert/edit/undo/redo/seek, retirement of abandoned IDs, deletion removing
-covered identities, redo cleared and revision advanced once by a nonempty cut
-(including an identical replacement) and an empty cut being skipped, exact
-undo/redo restoration and selection, seek survival and absence, fresh stream
-issuance, append/finish isolation and empty-append no-op, patch
-reconstruction and exact emptiness, and the codec-conditional prefix
-agreement. Lean proves nothing about native decoding, allocation, aliasing,
-f32 conversion or the 1,000-entry/byte trimming (premises). Not machine-checked.
+insert/edit/undo/redo/seek (and for the initial state), retirement of abandoned
+IDs, deletion removing covered identities, redo cleared and revision advanced
+once by a nonempty cut (including an identical replacement) and an empty cut
+being skipped, exact undo/redo restoration and selection, seek guarded by
+liveness with survival across undo/redo and absence for stale identities,
+fresh stream issuance, append/finish isolation, empty-append, miss and
+repeated-finish no-ops, patch reconstruction and exact emptiness over a real
+projection with explicit group sets per transition, and the codec-conditional
+prefix agreement. Lean proves nothing about native decoding, allocation,
+aliasing, f32 conversion or the 1,000-entry/byte trimming (premises). The
+round 2 additions to the Lean file have not been machine-checked by the author;
+`.raven/raven lean prove` (the coordinator's audit) is the check.
 
-`protocol.qnt` models tokens with byte widths, marker identities, paired
-images, directed selection, branching, seek map, canvas order/history, stream
-rows, composer, navigation and derives `res.groups` by comparing model
-projections. `safe` checks identity uniqueness and bounds over live and saved
-images, and per-operation facts (including exact group sets for misses). Seven
-`*_run` witnesses cover tags, stale IDs, misses, repeated commands and a
-divergent branch. Scroll and lasso never change inside the model bounds and
-are covered only by native tests; lasso is not modeled.
+`protocol.qnt` models tokens (including a line break) with byte widths, marker
+identities, paired images, directed selection, branching, seek map, scroll with
+the editor's uniform row and viewport rule, a seven-fixture lasso table, canvas
+order/history, stream rows, composer, navigation, and derives `res.groups` by
+comparing model projections (all eight groups). `safe` checks identity
+uniqueness and bounds over live and saved images, the scroll clamp, and
+per-operation facts (including exact group sets for misses and the refused
+lasso). Ten `*_run` witnesses: the original seven (`identical_run`,
+`branch_run`, `reversed_run`, `stacked_run`, `stream_run`, `canvas_run`,
+`selection_run`) plus `scroll_run`, `lasso_run` and `all_tags_run` (all 20 tags
+with a real effect). `nl5`, `nl10` and `nl40` are helper sequences, not runs.
+Random simulation reaches a 31-line document only rarely; the named runs build
+one on purpose.
 
 `replay/main.odin` feeds only decoded inputs to two engines (direct and
-coded), converts token indices to byte offsets from the ACTUAL text, and
-compares every modeled field plus result, issued ID, groups and revision for
-`st` and the pre-state. `PROTOCOL_TAMPER=id|patch` perturbs one expected value
-to demonstrate detection. It prints per-op counts of changes, misses and
-errors and the maximum history depth after the run (seeds come from the quint
-invocation). Failure preservation under `.raven` is whatever `q.run_cli` and
+coded), converts token indices to byte offsets from the ACTUAL text, builds the
+lasso fixtures as real commands, and compares every modeled field plus result,
+issued ID, groups and revision for `st` and the pre-state. After every step it
+also compares the complete public snapshot of the direct and the coded engine
+(`full_dump`: text, revision, history, selection and selected text, scroll,
+rich rows with media payloads, shape geometry, composer, navigation, entry
+rows, lasso ranges, text, media and crop). `PROTOCOL_TAMPER=id|patch` perturbs
+one expected value to demonstrate detection. It prints per-tag counts of
+changes, misses and errors (the refused lasso counts as an expected error) and
+the maximum history depth after the run (seeds come from the quint invocation).
+Failure preservation under `.raven` is whatever `q.run_cli` and
 `raven quint test` already do.
 
 ## Checks to run (from the checkout root, pinned environment)
@@ -157,3 +196,23 @@ PROTOCOL_TAMPER=id .raven/protocol-replay "$traces"/*_run.itf.json   # must FAIL
 PROTOCOL_TAMPER=patch .raven/protocol-replay "$traces"/*_run.itf.json # must FAIL
 RAVEN_RUNNER=odin/protocol/replay .raven/raven quint test odin/protocol/protocol.qnt safe 100 60 12345
 ```
+
+## For the coordinator
+
+* New named Quint runs: `scroll_run`, `lasso_run`, `all_tags_run` (the existing
+  seven keep their names). The `'_run$'` match and the `*_run.itf.json` glob
+  pick them up unchanged, so no `mise.toml` edit is required for them; an
+  expected total of 10 traces replaces 7 wherever a count is asserted.
+* Expected native total: 42 tests (35 + the 7 in `matrix_test.odin`).
+* Everything in this revision is unverified by its author (see the status at
+  the top). Likeliest places for a first-run failure, in order: the Lean file
+  (tactic proofs written without a checker; each uses `first | ... | ...`
+  fallbacks where a lemma name or simp normal form was uncertain), the Quint
+  syntax of the new runs and `if` expressions, the replay's new decoders, then
+  the new native tests (the exact positions asserted in
+  `test_media_edge_cases_and_field_inventory`, and that `stream.Stream.max_entries`
+  and `drawing` `store.next_id` are assignable from this package).
+* A Quint expectation that fails in `scroll_run`, `lasso_run` or `all_tags_run`
+  means either a mistake in my hand derivation or a real engine/model
+  disagreement; the replay compares the real engines to the same model, so
+  check the failing field before deciding which side is wrong.

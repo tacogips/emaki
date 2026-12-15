@@ -168,13 +168,11 @@ test_canvas_and_stream_oracle :: proc(t: ^testing.T) {
 			next_entry += 1
 		case 3:
 			id := next_rand(&seed) % (next_entry + 2)
+			// An empty chunk is a legal miss on a live row and must report {}.
 			chunk := "é\n\x00#" if next_rand(&seed) % 2 == 1 else ""
-			if len(chunk) == 0 {
-				chunk = "k"
-			}
 			hit := false
 			for &row in rows {
-				if row.id == id && row.streaming {
+				if row.id == id && row.streaming && len(chunk) > 0 {
 					hit = true
 					append(&row.content, chunk)
 				}
@@ -232,6 +230,7 @@ test_binary_delimiters_and_unicode_through_every_text_command :: proc(t: ^testin
 	expect_ok(&h, Append_Stream{0, tricky})
 	expect_ok(&h, Insert_Element{0, rich.Custom{tricky, tricky}})
 	expect_ok(&h, Insert_Element{0, rich.Image{tricky, tricky}})
+	expect_ok(&h, Insert_Element{0, rich.Video{src = tricky, poster = {true, tricky}, duration_ms = 9}})
 	s := snapshot(&h.direct)
 	testing.expect(t, strings.contains(s.text, tricky), "text lost bytes")
 	testing.expect_value(t, s.composer, tricky)
@@ -306,7 +305,9 @@ test_maximum_lasso_and_string_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, encode(dec.command, &again), Error.None)
 	testing.expect(t, string(again.bytes) == string(enc.bytes), "encode(decode(b)) must equal b")
 
-	// A maximal string, then the same frame with the length bumped by one.
+	// A maximal string, then the same frame with the high length byte set to 5
+	// (0x050000 = 327,680 > MAX_STRING; the exact boundary 262,145 is covered in
+	// codec_test.odin).
 	body := make([]u8, MAX_STRING, context.temp_allocator)
 	for i in 0 ..< len(body) {
 		body[i] = u8('a' + i % 26)

@@ -1262,7 +1262,7 @@ odin build "$p/consumer" -vet -out:"$d/consumer"
 .raven/raven lean prove "$p/proofs/Protocol.lean"
 .raven/raven quint check "$p/protocol.qnt"
 quint test "$p/protocol.qnt" --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in identical branch reversed stacked stream canvas selection; do test -s "$d/${name}_run.itf.json"; done
+for name in identical branch reversed stacked stream canvas selection scroll lasso all_tags; do test -s "$d/${name}_run.itf.json"; done
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*_run.itf.json
 for fault in id patch; do

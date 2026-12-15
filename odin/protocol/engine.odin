@@ -847,6 +847,12 @@ do_composer_insert :: proc(e: ^Engine, text: string) -> (res: Result, err: Error
 
 @(private)
 do_submit :: proc(e: ^Engine) -> (res: Result, err: Error) {
+	// An empty draft is a legal miss even with an exhausted counter. The stream
+	// reports counter exhaustion as .Overflow, which is indistinguishable from
+	// the entry cap, so the identity class is decided here from the counter.
+	if len(stream.stream_composer(&e.chat)) > 0 && stream.stream_next_id(&e.chat) == max(u64) {
+		return {}, .Id_Exhausted
+	}
 	id, ok, serr := stream.stream_submit_composer(&e.chat)
 	if serr != .None {
 		return {}, from_doc(serr)
@@ -860,6 +866,9 @@ do_submit :: proc(e: ^Engine) -> (res: Result, err: Error) {
 
 @(private)
 do_start :: proc(e: ^Engine) -> (res: Result, err: Error) {
+	if stream.stream_next_id(&e.chat) == max(u64) {
+		return {}, .Id_Exhausted
+	}
 	id, serr := stream.stream_start_stream(&e.chat)
 	if serr != .None {
 		return {}, from_doc(serr)
