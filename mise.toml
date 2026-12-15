@@ -655,9 +655,14 @@ description = "Exercise AppKit gestures and guarded document save on a temporary
 depends = ["build:drawing-window"]
 run = "python -B tests/codec_oracle/window.py .raven/drawing-window"
 
+[tasks."verify:drawing-layout"]
+description = "Compare Gekko geometry and hit testing with the frozen drawing window and Lean"
+depends = ["build:port-raven"]
+run = "python -B tests/drawing-layout/check.py"
+
 [tasks."test:drawing-window"]
 env = { MTL_DEBUG_LAYER = "1" }
-depends = ["build:drawing-window", "build:port-raven"]
+depends = ["build:drawing-window", "build:port-raven", "verify:drawing-layout"]
 run = [
   ".raven/raven lean prove odin/drawing_window/Window.lean",
   "odin test odin/drawing_window -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-window-tests",

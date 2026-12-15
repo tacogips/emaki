@@ -10,6 +10,7 @@ package emaki_drawing_window
 import "core:math"
 import d "../drawing"
 import g "../drawing_input"
+import layout "../../vendor/gekko/layout"
 
 WINDOW_WIDTH :: 1100.0
 WINDOW_HEIGHT :: 720.0
@@ -130,32 +131,108 @@ point_ok :: proc "contextless" (x, y: f64) -> bool {
 	return !math.is_nan(x) && !math.is_inf(x) && !math.is_nan(y) && !math.is_inf(y) && abs(x) <= MAX_COORD && abs(y) <= MAX_COORD
 }
 
+// Indices of the fixed Gekko tree (parents precede children).
+@(private = "file")
+N_ROOT :: 0 // Stretch column assigned the viewport
+@(private = "file")
+N_BAR :: 1 // inset column holding the toolbar row and the status line
+@(private = "file")
+N_ROW :: 2 // wrapping toolbar row
+@(private = "file")
+N_STATUS :: 3
+@(private = "file")
+N_CANVAS :: 4 // zero basis, grows into the remainder
+@(private = "file")
+N_FIRST_CELL :: 5
+@(private = "file")
+N_COUNT :: N_FIRST_CELL + CTL_COUNT
+
+// Exact tick (1/256 point) to logical points.
+@(private = "file")
+tick_f64 :: proc "contextless" (t: i64) -> f64 {
+	return f64(t) / 256
+}
+
 layout_compute :: proc(w, h: f64) -> (l: Layout) {
 	l.size = {w, h}
 	if !size_ok(w, h) {
 		return
 	}
-	l.valid = true
-	x := MARGIN
-	y := MARGIN
-	rows := 1
-	for c in Ctl {
-		cw := ctl_cell_width(c)
-		if x > MARGIN && x + cw > w - MARGIN {
-			x = MARGIN
-			y += CELL_H + GAP
-			rows += 1
-		}
-		l.cells[c] = Box{x, y, cw, CELL_H}
-		l.visible[c] = x + cw <= w
-		x += cw + GAP
+	// Gekko places the fixed tree below; only the logical size domain, the visibility and
+	// the residual extents are decided here, from the raw f64 size.
+	nodes: [N_COUNT]layout.Node
+	work: [N_COUNT]layout.Work
+	results: [N_COUNT]layout.Result
+
+	nodes[N_ROOT] = layout.Node {
+		kind   = .Column,
+		parent = -1,
+		align  = .Stretch,
 	}
-	l.rows = rows
-	status_y := y + CELL_H + GAP
-	l.status = Box{MARGIN, status_y, max(w - 2 * MARGIN, 0), STATUS_H}
-	l.toolbar_h = status_y + STATUS_H + MARGIN
+	nodes[N_BAR] = layout.Node {
+		kind   = .Column,
+		parent = N_ROOT,
+		insets = {MARGIN, MARGIN, MARGIN, MARGIN},
+		gap    = GAP,
+		align  = .Stretch,
+	}
+	nodes[N_ROW] = layout.Node {
+		kind   = .Row,
+		parent = N_BAR,
+		gap    = GAP,
+		wrap   = true,
+		align  = .Start,
+	}
+	nodes[N_STATUS] = layout.Node {
+		kind   = .Leaf,
+		parent = N_BAR,
+		y      = {mode = .Explicit, explicit_size = STATUS_H},
+	}
+	nodes[N_CANVAS] = layout.Node {
+		kind   = .Leaf,
+		parent = N_ROOT,
+		grow   = 1,
+	}
+	for c in Ctl {
+		nodes[N_FIRST_CELL + int(c)] = layout.Node {
+			kind   = .Leaf,
+			parent = N_ROW,
+			x      = {mode = .Explicit, explicit_size = ctl_cell_width(c)},
+			y      = {mode = .Explicit, explicit_size = CELL_H},
+		}
+	}
+
+	// Floor before Gekko quantizes; at least one point so tiny positive sizes stay valid.
+	view_w := max(1.0, math.floor(w))
+	view_h := max(1.0, math.floor(h))
+	pub := layout.publication_make(results[:])
+	req := layout.Request {
+		nodes    = nodes[:],
+		viewport = {0, 0, view_w, view_h},
+		scale    = 1,
+		primary  = .X,
+	}
+	diag := layout.update(req, work[:], &pub)
+	placed := layout.view(pub)
+	if diag.code != .None || len(placed) != N_COUNT {
+		return Layout{size = {w, h}}
+	}
+
+	l.valid = true
+	for c in Ctl {
+		r := placed[N_FIRST_CELL + int(c)].logical
+		cell := Box{tick_f64(r.left), tick_f64(r.top), tick_f64(r.width), tick_f64(r.height)}
+		l.cells[c] = cell
+		l.visible[c] = cell.x + cell.w <= w
+	}
+	l.rows = 1 + placed[N_FIRST_CELL + CTL_COUNT - 1].line
+	st := placed[N_STATUS].logical
+	l.status = Box{tick_f64(st.left), tick_f64(st.top), max(w - 2 * MARGIN, 0), tick_f64(st.height)}
+	bar := placed[N_BAR].logical
+	l.toolbar_h = tick_f64(bar.top + bar.height)
+	cv := placed[N_CANVAS].logical
 	canvas_h := h - l.toolbar_h
-	l.canvas = Box{0, l.toolbar_h, w, max(canvas_h, 0)}
+	l.canvas = Box{tick_f64(cv.left), tick_f64(cv.top), w, max(canvas_h, 0)}
 	l.canvas_valid = canvas_h > 0 && w > 0
 	return
 }
