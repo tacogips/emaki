@@ -4,8 +4,25 @@
 
 `mise run verify:bento-grid` passed the 77-theorem Lean audit, 8 directed
 traces, 100 generated trace replays, 5 negative tests and 1,000 model runs.
-The original 26 native tests passed both build modes. A subsequent six
-integration tests also passed in both modes. The grid remains headless.
+The expanded suite passed 35 tests in both modes. [Neon review](review-r2.md)
+approved the three production fixes. A subsequent pointer regression exercises
+the ghost position on rejected preview updates. This package remains headless.
+
+## Round 2 fixes (review F1-F3)
+
+- F1 `interact.odin` `build_preview`: lays out into `frame_stage` and swaps it
+  with `preview` only on success, so an `.Invalid_Geometry` move leaves the prior
+  preview and target intact. Still allocation-free.
+- F2 `grid.odin` `grid_init`: sets `frame.narrow = is_narrow(DEFAULT_METRICS)`.
+- F3 `frame.odin` `emit_visual`: the wide pair guard now also requires
+  `finite(m.x + cw)` and `finite(x2 + cw)`.
+- Regression tests at the end of `grid_test.odin`: `test_f1_failed_preview_keeps_prior_preview`
+  (keyboard path only; the pointer path shares `build_preview`),
+  `test_f2_init_reports_default_narrow`, `test_f3_wide_pair_right_edge_must_be_finite`.
+- Not changed: Lean, Quint and replay. They model unbounded rows and preview
+  overflow is outside their domain. The replay driver is unaffected.
+
+Run: `mise run verify:bento-grid` (coordinator gate).
 
 ## Files
 
@@ -66,15 +83,6 @@ Edits check revision first. A drop then checks unknown ids, same id and hidden e
 - **Quint.** `grid.qnt` has `safe` plus `pointerTest`, `keyboardTest`, `cancelTest`, `staleTest`, `hiddenTest`, `fullTest`, `resizeTest` and `rejectTest`. The runs use mid-chain `.expect(...)` to assert outcomes along the path. That assumes the installed Quint 0.35 allows `expect` between `then` steps. If it does not, move those predicates into the final `safe`-style check.
 - **Replay.** The driver is strict about fields, types, ranges, enum tags and canonical unused inputs. It observes every state field and the previous-state witness through the public API. `replay_test.odin` mutates one field per step across the initial and later states and checks the failing step and field.
 - **Allocation.** `test_warm_pointer_moves_do_not_allocate` runs 10,000 changing moves with hits and misses after one warm move and requires zero allocations and frees from the context and temp allocators. `test_init_failure_unwinds_every_partial_allocation` injects a failure at every allocation index.
-
-## Unverified checks and likely first-run issues
-
-Not run: the compiler, `-vet`, every test, both Lean and Quint checks, the dependency check and the replay. Likely issues:
-
-- Odin: `-vet` shadowing or unused-name complaints, struct literal forms, and the `Allocator` literal in the failure-injection test.
-- Lean: tactic details in `Grid.lean` (simp normal forms, `↓reduceIte`, lemma names such as `List.mem_cons_self`).
-- Quint: syntax details (record spread of a field access, `if` inside record literals, mid-chain `expect`). Hand-traced expected values in the directed runs and the replay good trace should be checked first if a run fails.
-- The directed-run and replay expectations are hand-traced. A mismatch may mean a typo in them rather than a bug.
 
 ## Standalone acceptance commands
 

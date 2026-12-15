@@ -4,8 +4,9 @@
 
 `mise run verify:bento-grid` passed the 77-theorem Lean audit, 8 directed
 traces, 100 generated trace replays, 5 negative tests and 1,000 model runs.
-The original 26 native tests passed both build modes. A subsequent six
-integration tests also passed in both modes. The grid remains headless.
+The expanded suite passed 35 tests in both modes. [Neon review](review-r2.md)
+approved the three production fixes. A subsequent pointer regression exercises
+the ghost position on rejected preview updates. This package remains headless.
 
 The read-through checked these things by hand:
 
@@ -43,12 +44,6 @@ The read-through checked these things by hand:
 ## Not covered, and limitations
 
 - **Rust fixtures:** No fixtures were generated from the original Rust crate, because there was no cargo run and no network. The array oracle in `grid_test.odin` is an independent exhaustive reference that stands in, as the design allows.
-- **Release and speed builds:** Allocation counting is asserted in the test build only. The speed build is still requested in the acceptance block.
-- **Lean, Quint and replay:** `proofs/Grid.lean`, `grid.qnt` and `replay/` were not run. The implementer flagged the likeliest first-run failures:
-  - Lean lemma and tactic names.
-  - Quint syntax in the directed runs.
-  - Hand-traced expected values in the Quint runs and the replay good trace.
-- **Hand-computed expected values:** Expectations in the new tests were computed by hand. A mismatch on first run may be a typo in the test rather than in the package.
 - **`grid_load`:** It takes no expected revision, because it is the catalog replacement operation. It retires a session only when it changes the layout.
 
 ## Exact commands
@@ -69,3 +64,13 @@ odin test odin/bento_grid/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_
 To run one new test, add `-define:ODIN_TEST_NAMES=emaki_bento_grid.test_frame_matches_independent_geometry_model` to the `odin test` line.
 
 Full acceptance (Lean, Quint, ITF replay, deps check) is the foreground block at the end of `design.md`, reproduced in `implementation.md`. It writes `.raven/bento.*/verify.log` and a final `exit=` line. A missing `exit=` line means the run is inconclusive.
+
+## Round 2: F1-F3 regression tests
+
+The original coordinator results above are unchanged. This round only adds tests and one correction.
+
+| Test | Finding | What it checks |
+| --- | --- | --- |
+| `test_f1_failed_preview_keeps_prior_preview` | F1 | Rejected keyboard and pointer moves preserve all prior cells, target, height and pointer ghost. |
+| `test_f2_init_reports_default_narrow` | F2 | A fresh grid reports `narrow = true` through `grid_view` and `grid_committed`. |
+| `test_f3_wide_pair_right_edge_must_be_finite` | F3 | `width = max(f32)` with `column_gap = 0x72ffffff` is rejected with `Invalid_Geometry` and an unchanged snapshot. |

@@ -235,7 +235,11 @@ build_preview :: proc(g: ^Grid, p: Placement) -> bool {
 		return false
 	}
 	nr := project_rows(&g.live, d, a, p.kind, g.work_order, g.work_lens)
-	return build_frame(&g.preview, &g.live, g.work_order, g.work_lens, nr, g.metrics, d)
+	if !build_frame(&g.frame_stage, &g.live, g.work_order, g.work_lens, nr, g.metrics, d) {
+		return false
+	}
+	g.preview, g.frame_stage = g.frame_stage, g.preview
+	return true
 }
 
 // grid_move_pointer recomputes the target from the committed frame. A finite

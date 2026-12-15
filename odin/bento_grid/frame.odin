@@ -65,7 +65,7 @@ emit_visual :: proc(f: ^Frame, b: ^Bank, m: Metrics, placeholder: int, s0, s1: i
 	} else {
 		cw := (m.width - m.column_gap) / 2
 		x2 := m.x + cw + m.column_gap
-		if !finite(cw) || !finite(x2) || !(cw > 0) || !(m.x + cw > m.x) || x2 < m.x + cw || !(x2 + cw > x2) {
+		if !finite(cw) || !finite(x2) || !(cw > 0) || !finite(m.x + cw) || !(m.x + cw > m.x) || x2 < m.x + cw || !finite(x2 + cw) || !(x2 + cw > x2) {
 			return 0, false
 		}
 		f.cells[f.ncells] = Cell {

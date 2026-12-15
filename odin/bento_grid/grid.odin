@@ -259,6 +259,7 @@ grid_init :: proc(g: ^Grid, cfg: Config, allocator := context.allocator) -> Stat
 	g.cap = n
 	g.limit = cfg.counter_limit if cfg.counter_limit != 0 else max(u64)
 	g.metrics = DEFAULT_METRICS
+	g.frame.narrow = is_narrow(g.metrics)
 	return .Ok
 }
 

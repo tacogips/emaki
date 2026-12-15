@@ -1288,6 +1288,98 @@ test_init_failure_unwinds_every_partial_allocation :: proc(t: ^testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------------------
+// Round 2 regressions (review F1-F3)
+
+@(test)
+test_f1_failed_preview_keeps_prior_preview :: proc(t: ^testing.T) {
+	g := new_grid(3)
+	defer grid_destroy(&g)
+	// Set wide metrics before loading. These heights cannot fit as three
+	// individual rows under the default narrow metrics.
+	m := Metrics {
+		width            = 208,
+		min_column_width = 100,
+		column_gap       = 8,
+	}
+	res := grid_set_metrics(&g, grid_revision(&g), m)
+	testing.expect_value(t, res.status, Status.Ok)
+	items := []Item{{1, 2.0e38}, {2, 2.0e38}, {3, 1.0e38}}
+	res = grid_load(&g, items, Raw_Rows{[]u64{1, 2, 3}, []int{2, 3}}, nil)
+	testing.expect_value(t, res.status, Status.Ok)
+	rev := grid_revision(&g)
+
+	tok, bs := grid_begin_keyboard(&g, rev, 1)
+	testing.expect_value(t, bs, Status.Ok)
+	testing.expect_value(t, grid_move_keyboard(&g, rev, tok, 2, .Right), Status.Ok)
+	before := grid_view(&g)
+	n := len(before.cells)
+	saved := make([]Cell, n, context.temp_allocator)
+	copy(saved, before.cells)
+	testing.expect(t, before.has_target && n == 3)
+	// Dropping 1 below 3 stacks 5e38 and overflows f32.
+	testing.expect_value(t, grid_move_keyboard(&g, rev, tok, 3, .Down), Status.Invalid_Geometry)
+	after := grid_view(&g)
+	testing.expect_value(t, after.has_target, true)
+	testing.expect_value(t, after.target, before.target)
+	testing.expect_value(t, after.height, before.height)
+	testing.expect_value(t, len(after.cells), n)
+	for i in 0 ..< min(n, len(after.cells)) {
+		testing.expect_value(t, after.cells[i], saved[i])
+	}
+	testing.expect_value(t, grid_cancel(&g, rev, tok), Status.Ok)
+
+	// The pointer path also publishes a ghost. A rejected move must leave
+	// both the borrowed preview and the previous cursor position intact.
+	tok, bs = grid_begin_pointer(&g, rev, 10, 1.9e38)
+	testing.expect_value(t, bs, Status.Ok)
+	hit, status := grid_move_pointer(&g, rev, tok, 180, 1.0e38)
+	testing.expect_value(t, status, Status.Ok)
+	testing.expect(t, hit)
+	before = grid_view(&g)
+	testing.expect(t, before.has_ghost && before.has_target)
+	copy(saved, before.cells)
+	hit, status = grid_move_pointer(&g, rev, tok, 100, 2.95e38)
+	testing.expect_value(t, status, Status.Invalid_Geometry)
+	testing.expect(t, !hit)
+	after = grid_view(&g)
+	testing.expect(t, after.has_ghost && after.has_target)
+	testing.expect_value(t, after.ghost, before.ghost)
+	testing.expect_value(t, after.target, before.target)
+	testing.expect_value(t, after.height, before.height)
+	testing.expect_value(t, len(after.cells), n)
+	for i in 0 ..< min(n, len(after.cells)) {
+		testing.expect_value(t, after.cells[i], saved[i])
+	}
+	testing.expect_value(t, grid_cancel(&g, rev, tok), Status.Ok)
+}
+
+@(test)
+test_f2_init_reports_default_narrow :: proc(t: ^testing.T) {
+	g := new_grid(2)
+	defer grid_destroy(&g)
+	testing.expect_value(t, grid_view(&g).narrow, true)
+	_, _, _, narrow := grid_committed(&g)
+	testing.expect_value(t, narrow, true)
+}
+
+@(test)
+test_f3_wide_pair_right_edge_must_be_finite :: proc(t: ^testing.T) {
+	g := new_grid(2)
+	defer grid_destroy(&g)
+	items := []Item{{1, 1}, {2, 1}}
+	res := grid_load(&g, items, Raw_Rows{[]u64{1, 2}, []int{2}}, nil)
+	testing.expect_value(t, res.status, Status.Ok)
+	before := snap(&g)
+	m := Metrics {
+		width            = max(f32),
+		min_column_width = 1,
+		column_gap       = transmute(f32)u32(0x72ffffff),
+	}
+	testing.expect_value(t, grid_set_metrics(&g, grid_revision(&g), m), Outcome{.Invalid_Geometry, false})
+	testing.expect(t, snap_equal(before, snap(&g)))
+}
+
 @(test)
 test_warm_pointer_moves_do_not_allocate :: proc(t: ^testing.T) {
 	track: mem.Tracking_Allocator
