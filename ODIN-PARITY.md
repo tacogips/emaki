@@ -80,19 +80,19 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/bento.rs`
 - [ ] `crates/emaki-gpui/src/kit/bento_grid.rs`
 - [ ] `crates/emaki-gpui/src/kit/bento_icons.rs`
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip.rs`
+- [x] `crates/emaki-gpui/src/kit/carousel_strip.rs` → [controller](odin/strip_controller/) · [Metal host](odin/strip_window/) · [tests](odin/strip_window/tests.md) · [controller review](odin/strip_controller/review-r3.md) · [host review](odin/strip_window/review-r4.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine/tests.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement/tests.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/input.rs`
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/input.rs` → [controller](odin/strip_controller/) · [Metal host](odin/strip_window/) · [tests](odin/strip_window/tests.md) · [controller review](odin/strip_controller/review-r3.md) · [host review](odin/strip_window/review-r4.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/overview.rs` → [Odin](odin/strip_layout/overview.odin) · [Rust comparison](tests/strip_layout_oracle/) · [tests](odin/strip_layout/tests.md) · [review](odin/strip_layout/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/spring.rs` → [Odin](odin/strip_layout/camera.odin) · [Rust comparison](tests/strip_layout_oracle/) · [tests](odin/strip_layout/tests.md) · [review](odin/strip_layout/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/stack.rs` → [Odin](odin/strip_layout/stack.odin) · [Rust comparison](tests/strip_layout_oracle/) · [tests](odin/strip_layout/tests.md) · [review](odin/strip_layout/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/tiers.rs` → [Odin](odin/strip_layout/tiers.odin) · [Rust comparison](tests/strip_layout_oracle/) · [tests](odin/strip_layout/tests.md) · [review](odin/strip_layout/review-r3.md)
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/view.rs`
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs`
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/view.rs` → [controller](odin/strip_controller/) · [Metal host](odin/strip_window/) · [tests](odin/strip_window/tests.md) · [controller review](odin/strip_controller/review-r3.md) · [host review](odin/strip_window/review-r4.md)
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs` → [controller](odin/strip_controller/) · [Metal host](odin/strip_window/) · [tests](odin/strip_window/tests.md) · [controller review](odin/strip_controller/review-r3.md) · [host review](odin/strip_window/review-r4.md)
 - [ ] `crates/emaki-gpui/src/kit/charts/donut_gauge.rs`
 - [ ] `crates/emaki-gpui/src/kit/charts/math.rs`
 - [ ] `crates/emaki-gpui/src/kit/charts/mod.rs`
