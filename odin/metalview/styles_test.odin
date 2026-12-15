@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Core acceptance tests for the engine-backed styles migration (style_docs/design.md):

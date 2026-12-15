@@ -1,3 +1,4 @@
+#+test
 package emaki_sync
 
 import "core:mem"

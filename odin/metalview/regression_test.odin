@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Regression tests for review findings 1-6 (corrective pass). Real engine, scene and

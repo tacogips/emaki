@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package main
 
 import "core:testing"

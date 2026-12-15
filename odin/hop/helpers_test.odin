@@ -1,3 +1,4 @@
+#+test
 package hop
 
 // Shared fixtures: documents, a failing allocator and an independent decoder.

@@ -1,3 +1,4 @@
+#+test
 package editor_scene
 
 // Headless Gekko adapter tests: a real ui.Window, a deterministic shaped-text

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Round-2 regressions and acceptance-matrix coverage for incremental syntax color

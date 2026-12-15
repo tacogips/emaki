@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package main
 
 // Windowless native host integration for Hop, with real components: a private NSView

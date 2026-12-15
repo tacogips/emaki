@@ -1,3 +1,4 @@
+#+test
 package hop
 
 // Native counterparts of the Lean reducer theorems (proofs/Verified.lean):

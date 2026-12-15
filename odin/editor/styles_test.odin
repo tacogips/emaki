@@ -1,3 +1,4 @@
+#+test
 package editor
 
 // Style tests: decorations, palette, language and highlighting inside the real

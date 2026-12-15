@@ -1,3 +1,4 @@
+#+test
 package decor
 
 // Shared helpers for the unit tests (compiled only by `odin test`).

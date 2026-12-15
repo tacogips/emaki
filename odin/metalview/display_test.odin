@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Display-map tests: tabs, UTF-8, the CRLF omission and the hard-break replacement

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Shared fixtures for the view and GPU tests: a real engine, ui.Window, Metal renderer

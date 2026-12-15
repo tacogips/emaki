@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 import "core:testing"

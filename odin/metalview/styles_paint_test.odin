@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Decoration geometry and real Metal readback (style_docs/design.md invariants 3 and 4,

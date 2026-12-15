@@ -1,3 +1,4 @@
+#+test
 package editor
 
 // Acceptance tests for the engine. Rust provenance: crates/emaki-core/src/editor.rs

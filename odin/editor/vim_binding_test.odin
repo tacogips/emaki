@@ -1,3 +1,4 @@
+#+test
 package editor
 
 // Tests for the optional Vim binding (see vim_design.md). They drive the real

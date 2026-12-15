@@ -1,3 +1,4 @@
+#+test
 package emaki_sync
 
 // Boundary and differential tests for the offset arithmetic. The oracle here is a

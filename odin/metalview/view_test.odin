@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // View behavior on a real engine, scene and Metal device (uploads need one), without

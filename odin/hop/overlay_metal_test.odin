@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package hop
 
 // Round-2 Metal and controller tests (real offscreen GPU readback):

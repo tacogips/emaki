@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package hop
 
 // Shared Metal fixtures: a real engine, ui.Window, Metal renderer, metalview.View and

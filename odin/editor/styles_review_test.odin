@@ -1,3 +1,4 @@
+#+test
 package editor
 
 // Round-2 hardening tests for the styles feature (style_docs/review.md F3, F4):

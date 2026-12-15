@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // GPU readback for an editor rectangle that is offset inside the target, with an

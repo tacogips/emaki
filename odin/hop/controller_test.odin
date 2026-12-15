@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package hop
 
 // Editor integration and Metal overlay tests: an actual editor.Engine and

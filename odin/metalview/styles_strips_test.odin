@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Round 3: underline/strike resolution by actual interval endpoints, explicit zero thickness,

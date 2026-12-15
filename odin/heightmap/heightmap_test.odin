@@ -1,3 +1,4 @@
+#+test
 package heightmap
 
 import "base:runtime"

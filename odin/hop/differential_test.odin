@@ -1,3 +1,4 @@
+#+test
 package hop
 
 // Differential test: scan_targets against a brute-force reference that shares no

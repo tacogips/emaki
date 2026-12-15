@@ -1,3 +1,4 @@
+#+test
 package decor
 
 // Independent differential, boundary, allocation and integration tests. They do

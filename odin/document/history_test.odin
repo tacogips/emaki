@@ -1,3 +1,4 @@
+#+test
 package document
 
 import "core:mem"

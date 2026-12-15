@@ -1,3 +1,4 @@
+#+test
 package emaki_highlight
 
 // Independent differential, boundary, allocation and integration tests.

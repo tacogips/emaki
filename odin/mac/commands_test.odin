@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package main
 
 // Ports of the Rust dispatch expectations that are pure (`code_editor/dispatch.rs`):

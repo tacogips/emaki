@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package main
 
 // Windowless native host integration for the opt-in Vim binding.

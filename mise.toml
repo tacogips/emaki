@@ -187,6 +187,7 @@ run = [".raven/raven lean prove odin/mac/proofs/Offsets.lean", "sh tests/mac_off
 [tasks."test:mac"]
 depends = ["prove:mac-offsets", "verify:mac-hop"]
 run = [
+  "python -B .agents/skills/odin-package-design/scripts/deps.py odin/mac --forbid-tests-under odin --require vendor/gekko",
   "odin test odin/mac/vim_route -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/mac-vim-route-tests",
   "odin test odin/mac/sync -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-sync-tests",
   "odin test odin/mac -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/mac-tests",

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Row-mapping tests: the executable counterpart of proofs/Verified.lean. Small intervals

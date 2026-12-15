@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package main
 
 // File transaction tests on isolated generated fixtures under .raven (never smoke).

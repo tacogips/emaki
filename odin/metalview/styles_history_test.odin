@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Round 2 acceptance tests (style_docs/design.md acceptance matrix): engine-allocator

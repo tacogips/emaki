@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package vim_route
 
 // Independent boundary, differential and allocation tests for the routing package. They use

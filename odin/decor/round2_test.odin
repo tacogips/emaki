@@ -1,3 +1,4 @@
+#+test
 package decor
 
 // Round 2 regression tests for odin/decor/review.md findings 1-7.

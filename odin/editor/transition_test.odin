@@ -1,3 +1,4 @@
+#+test
 package editor
 
 // Tests for the published document Transition (syntax-docs/design.md, Invariant 1).

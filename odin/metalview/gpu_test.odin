@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Offscreen GPU tests. The same View renders into a private BGRA8Unorm target at 1x and

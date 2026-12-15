@@ -1,3 +1,4 @@
+#+test
 package hop
 
 import "core:testing"

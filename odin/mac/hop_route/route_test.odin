@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package hop_route
 
 // Pure decision tests, plus the production transitions (apply, sync, cancel) driven against

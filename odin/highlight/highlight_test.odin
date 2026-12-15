@@ -1,3 +1,4 @@
+#+test
 package emaki_highlight
 
 import "core:fmt"

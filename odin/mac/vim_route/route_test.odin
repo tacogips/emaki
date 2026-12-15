@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package vim_route
 
 import "core:testing"

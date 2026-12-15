@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package metalview
 
 // Tests for incremental syntax color (syntax-docs/design.md). The mapping tests are
