@@ -11,3 +11,5 @@ Use AGENTS.md, Odin package design, Raven Lean and Quint skills. Start from revi
 Only edit tests/catalog-view/, odin/catalog_view/ and the necessary shared frame or registry changes under odin/pdf_reader/. All new workflow documents including design.md, design-review.md, implementation.md, tests.md and review.md belong in tests/catalog-view/. No git writes, workflow, vendor or sibling edits. On retry inspect .raven/catalog-view-workflow.log and prior findings. Record evidence and outstanding gaps accurately.
 
 Independently test and strengthen gates, proofs, counterexamples, leak and native tests. Write tests.md with reproducible evidence. Do not modify production.
+
+This is a writable isolated checkout. If shell execution needs approval, continue assigned edits using the available file tools. Read source and the approved design, implement your part, and report unexecuted checks as pending. The separate verification command runs the checks after you write the files. Do not repeat refused commands or substitute a report for source edits. Preserve all acceptance criteria and file ownership restrictions.
