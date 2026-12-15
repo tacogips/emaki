@@ -1,11 +1,16 @@
 // Compile with the archived machine and trigger definitions, without GPUI.
 include!("types.rs");
+extern crate self as emaki_core;
+pub mod strip { pub type PaneId = u64; }
+mod stack;
 mod gesture {
     pub mod machine;
+    pub mod placement;
 }
 use gesture::machine::*;
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("placement") { placement_cases(); return; }
     let trigger = PanTrigger { button: PanButton::Right, modifiers: PanModifiers::default() };
     for case in 0..384 {
         let mut pan = DragPan::new(4.0);
@@ -65,5 +70,34 @@ fn main() {
             }
         }
         assert_eq!(pan.phase(), Phase::Idle);
+    }
+}
+
+fn placement_cases() {
+    use gesture::placement::*;
+    use stack::RectF;
+    let rects = [(0, RectF{x:0.,y:0.,w:100.,h:50.}),
+                 (u64::MAX, RectF{x:80.,y:0.,w:100.,h:50.})];
+    let points = [(-1.,0.),(0.,0.),(79.,25.),(80.,49.),(99.,50.),(100.,0.),(179.,49.),(180.,10.)];
+    for a in points {
+        for b in points {
+            for mask in 0..256 {
+                let on = |bit| mask & bit != 0;
+                let press = PlacementSnapshot {
+                    mode: BasisMode::Normal, camera: 10., viewport:(180.,50.), origin:(0.,0.),
+                    layout_epoch: 1, target:pane_at(a,&rects), animating:on(1)
+                };
+                let mut now = press.clone();
+                now.target = pane_at(b,&rects);
+                if on(2) { now.mode = BasisMode::Overview{zoom_pct:45}; }
+                if on(4) { now.camera += 1.; }
+                if on(8) { now.layout_epoch += 1; }
+                if on(16) { now.origin.0 += 1.; }
+                if on(32) { now.viewport.1 += 1.; }
+                let moved = placement_moved_step(on(64), &press,&now,on(128),false,false);
+                let valid = click_still_valid(&press,&now,moved,a,b,&rects);
+                println!("{} {} {} {} {mask} {} {}",a.0,a.1,b.0,b.1,moved as u8,valid as u8);
+            }
+        }
     }
 }

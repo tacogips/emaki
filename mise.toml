@@ -41,7 +41,7 @@ depends = ["build:cli"]
 run = "bin/raven verify"
 
 [tasks.test]
-depends = ["verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
@@ -866,6 +866,7 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python "$deps" odin/strip --forbid vendor/gekko
+python "$deps" tests/gesture_oracle --require odin/strip_gesture --forbid vendor/gekko
 python "$deps" odin/document --forbid vendor/gekko
 python "$deps" odin/format/oracle --require odin/format --forbid vendor/gekko
 python "$deps" odin/editor --forbid vendor/gekko
@@ -1020,4 +1021,19 @@ odin build odin/strip/replay -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*Test.itf.json
 RAVEN_RUNNER=odin/strip/replay .raven/raven quint test odin/strip/strip.qnt safe 100 60 12345
 quint run odin/strip/strip.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''
+
+[tasks."parity:gesture"]
+description = "Check pointer capture, click replay, snap and glide against the Rust gesture machine"
+run = "sh tests/gesture_oracle/check.sh"
+
+[tasks."test:gesture"]
+description = "Test carousel drag capture, click validity and glide motion"
+depends = ["parity:gesture"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/gesture-native.XXXXXXXX)
+for mode in none speed; do
+  odin test odin/strip_gesture -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
+done
 '''
