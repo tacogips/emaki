@@ -50,15 +50,33 @@ strip_ids :: proc(s: ^strip.Strip, out: []u64) -> int {
 	return n
 }
 
+// walk_ids lists pane IDs in strip order through the per-column observers
+// (snapshot, column_panes, column_pane), not through pane_ids.
+walk_ids :: proc(c: ^ctl.Controller, out: []u64) -> int {
+	snap, _ := ctl.snapshot(c)
+	n := 0
+	for ci in 0 ..< snap.columns {
+		count, _ := ctl.column_panes(c, ci)
+		for pi in 0 ..< count {
+			id, _ := ctl.column_pane(c, ci, pi)
+			if n < len(out) {
+				out[n] = id
+			}
+			n += 1
+		}
+	}
+	return n
+}
+
 // check_registry: the registry is a bijection with the reducer's panes, in
-// order, with positive finite weights.
+// order, with positive finite weights. Every pane is checked.
 check_registry :: proc(t: ^testing.T, h: ^Host) {
 	got := ids_of(h)
 	raw: [64]u64
-	n := strip_ids(&h.c.s, raw[:])
+	n := walk_ids(&h.c, raw[:])
 	testing.expect_value(t, got.n, n)
 	testing.expect_value(t, ctl.pane_count(&h.c), n)
-	for i in 0 ..< min(n, 16) {
+	for i in 0 ..< min(n, len(raw)) {
 		testing.expect_value(t, got.v[i], raw[i])
 		info, ok := ctl.entry_info(&h.c, raw[i])
 		testing.expect(t, ok)
@@ -77,7 +95,7 @@ check_frame :: proc(t: ^testing.T, h: ^Host, f: ctl.Frame) {
 		return
 	}
 	raw: [64]u64
-	n := strip_ids(&h.c.s, raw[:])
+	n := walk_ids(&h.c, raw[:])
 	testing.expect_value(t, len(f.layout.panes), n)
 	for row, i in f.layout.panes {
 		if i < n {
@@ -127,13 +145,13 @@ verify :: proc(t: ^testing.T, h: ^Host) -> ctl.Frame {
 
 // nearest_column is a brute-force oracle for snap_target: the column whose
 // center is nearest to pos + viewport / 2, the first index winning ties.
-nearest_column :: proc(s: ^strip.Strip, vp: u64, pos: f64) -> u64 {
-	snap, _ := strip.snapshot(s)
+nearest_column :: proc(c: ^ctl.Controller, vp: u64, pos: f64) -> u64 {
+	snap, _ := ctl.snapshot(c)
 	target := 2 * pos + f64(vp)
 	best := u64(0)
 	best_d := math.inf_f64(1)
 	for i in 0 ..< snap.columns {
-		left, right, ok := strip.column_bounds(s, i, vp)
+		left, right, ok := ctl.column_bounds(c, i)
 		if !ok {
 			continue
 		}
@@ -212,7 +230,7 @@ test_diff_actions_match_a_raw_reducer_event_for_event :: proc(t: ^testing.T) {
 		check_registry(t, &h)
 		mine: [16]u64
 		theirs: [16]u64
-		testing.expect_value(t, strip_ids(&h.c.s, mine[:]), strip_ids(&reference, theirs[:]))
+		testing.expect_value(t, walk_ids(&h.c, mine[:]), strip_ids(&reference, theirs[:]))
 		testing.expect(t, mine == theirs)
 		f := tick(&h, 16)
 		check_frame(t, &h, f)
@@ -234,7 +252,7 @@ test_diff_wheel_column_commit_matches_nearest_center :: proc(t: ^testing.T) {
 		testing.expect(t, started.consumed && started.has_deadline)
 		shown := tick(&h, 0) // the visual position the commit must use
 		pos := layout.pos_to_f64(shown.position)
-		want := nearest_column(&h.c.s, 1200, pos)
+		want := nearest_column(&h.c, 1200, pos)
 		h.now = started.deadline_ms // the host clock reaches the wake before it fires
 		fired := absorb(&h, ctl.timer(&h.c, started.token, h.now))
 		testing.expect_value(t, fired.status, ctl.Status.Ok)
@@ -286,7 +304,7 @@ test_diff_first_glide_step_uses_time_since_release :: proc(t: ^testing.T) {
 	h.now += 1
 	released := up(&h, .Right, gest.Pos{x, pos.y})
 	testing.expect(t, released.consumed && released.redraw_next_frame)
-	glide, live := gest.drag_glide(&h.c.drag)
+	glide, live := ctl.glide_state(&h.c)
 	testing.expect(t, live)
 	ref := glide
 	_ = gest.glide_step(&ref, f32(f64(16) / 1000.0))
@@ -760,8 +778,8 @@ build_stack :: proc(t: ^testing.T, h: ^Host) -> (above, below: u64, mid: gest.Po
 	}
 	d := f.layout.dividers[0]
 	above = d.above
-	loc, _ := strip.find_pane(&h.c.s, above)
-	below, _ = strip.pane_at(&h.c.s, loc.column, loc.index + 1)
+	loc, _ := ctl.pane_location(&h.c, above)
+	below, _ = ctl.column_pane(&h.c, loc.column, loc.index + 1)
 	mid = gest.Pos{f.origin.x + f32(d.rect.x + d.rect.w / 2), f.origin.y + f32(d.rect.y + d.rect.h / 2)}
 	return
 }
@@ -895,6 +913,7 @@ test_integration_command_during_pan_settles_in_the_old_mode_and_keeps_the_up :: 
 	// A key interrupts the pan: the settlement is committed, then the command.
 	keyed := absorb(&h, ctl.key(&h.c, ctl.Chord{.H, {platform = true}}, true))
 	testing.expect(t, keyed.consumed)
+	testing.expect_value(t, keyed.capture, ctl.Capture.Release)
 	testing.expect_value(t, keyed.status, ctl.Status.Ok)
 	h.now += 5
 	later := move(&h, gest.Pos{pos.x + 90, pos.y})
@@ -902,7 +921,7 @@ test_integration_command_during_pan_settles_in_the_old_mode_and_keeps_the_up :: 
 	h.now += 5
 	released := up(&h, .Right, gest.Pos{pos.x + 90, pos.y})
 	testing.expect(t, released.consumed, "the physical up is still owned")
-	testing.expect_value(t, released.capture, ctl.Capture.Release)
+	testing.expect_value(t, released.capture, ctl.Capture.None)
 	testing.expect(t, !released.has_replay)
 	testing.expect(t, !h.captured)
 	testing.expect(t, !up(&h, .Right, pos).consumed, "and consumed exactly once")
@@ -929,7 +948,7 @@ test_integration_deactivate_mid_glide_settles_once_and_stays_idle :: proc(t: ^te
 	clear(&h.events)
 	gone := absorb(&h, ctl.deactivate(&h.c, h.now + 1))
 	testing.expect_value(t, gone.status, ctl.Status.Ok)
-	testing.expect_value(t, gone.capture, ctl.Capture.Release)
+	testing.expect_value(t, gone.capture, ctl.Capture.None)
 	h.now += 1
 	testing.expect(t, settle(&h))
 	events := len(h.events)

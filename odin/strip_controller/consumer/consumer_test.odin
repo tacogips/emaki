@@ -117,7 +117,7 @@ test_id_exhaustion_after_the_last_representable_id :: proc(t: ^testing.T) {
 	h: Host
 	defer host_close(&h)
 	testing.expect(t, standard_setup(&h, 0))
-	h.c.next_id = max(u64) - 1 // test-only fast forward of the issuer
+	testing.expect_value(t, ctl.skip_ids(&h.c, max(u64) - 1), ctl.Status.Ok) // fast forward the issuer
 	r1 := add(&h, "a")
 	testing.expect_value(t, r1.status, ctl.Status.Ok)
 	testing.expect_value(t, r1.id, max(u64) - 1)
@@ -365,7 +365,7 @@ test_measure_and_clock_validation :: proc(t: ^testing.T) {
 	// A width change keeps the focused column on screen and re-targets.
 	testing.expect_value(t, absorb(&h, ctl.measure(&h.c, gest.Pos{10, 20}, 800, 524, nil)).status, ctl.Status.Ok)
 	snap, _ := ctl.snapshot(&h.c)
-	left, right, ok := strip.focused_bounds(&h.c.s, 800)
+	left, right, ok := ctl.focused_bounds(&h.c)
 	testing.expect(t, ok)
 	testing.expect(t, left >= snap.camera_x && right <= snap.camera_x + 800)
 	testing.expect(t, settle(&h))
@@ -457,7 +457,7 @@ test_deactivate_flushes_wheel_once :: proc(t: ^testing.T) {
 	d := absorb(&h, ctl.deactivate(&h.c, h.now + 10))
 	testing.expect_value(t, d.status, ctl.Status.Ok)
 	testing.expect(t, !d.has_deadline)
-	testing.expect_value(t, d.capture, ctl.Capture.Release)
+	testing.expect_value(t, d.capture, ctl.Capture.None)
 	testing.expect_value(t, ctl.timer(&h.c, r.token, h.now + 1000).status, ctl.Status.Stale)
 }
 
@@ -659,7 +659,10 @@ test_deactivate_releases_capture_but_preserves_owned_up :: proc(t: ^testing.T) {
 	testing.expect_value(t, d.capture, ctl.Capture.Release)
 	testing.expect(t, !h.captured)
 	h.now += 2
-	testing.expect(t, up(&h, .Right, pos).consumed)
+	testing.expect_value(t, absorb(&h, ctl.deactivate(&h.c, h.now)).capture, ctl.Capture.None)
+	owed := up(&h, .Right, pos)
+	testing.expect(t, owed.consumed)
+	testing.expect_value(t, owed.capture, ctl.Capture.None)
 	testing.expect(t, !up(&h, .Right, pos).consumed)
 	testing.expect_value(t, up(&h, .Right, pos).status, ctl.Status.Ok) // not a clock rejection
 	// Panning.
@@ -746,8 +749,8 @@ test_divider_drag_conserves_pair_weight :: proc(t: ^testing.T) {
 	m := move(&h, gest.Pos{pos.x, pos.y + 30})
 	testing.expect_value(t, m.status, ctl.Status.Ok)
 	i0, _ := ctl.entry_info(&h.c, above)
-	loc, _ := strip.find_pane(&h.c.s, above)
-	below, _ := strip.pane_at(&h.c.s, loc.column, loc.index + 1)
+	loc, _ := ctl.pane_location(&h.c, above)
+	below, _ := ctl.column_pane(&h.c, loc.column, loc.index + 1)
 	i1, _ := ctl.entry_info(&h.c, below)
 	testing.expect(t, i0.weight > i1.weight)
 	testing.expect(t, abs(i0.weight + i1.weight - 2.0) < 1e-9)

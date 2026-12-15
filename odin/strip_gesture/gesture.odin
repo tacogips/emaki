@@ -290,7 +290,7 @@ drag_init :: proc(d: ^Drag_Pan, threshold: f32) {
 	d.scale = 1
 }
 
-drag_phase :: proc(d: ^Drag_Pan) -> Phase {
+drag_phase :: proc "contextless" (d: ^Drag_Pan) -> Phase {
 	return d.phase
 }
 

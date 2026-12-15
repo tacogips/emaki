@@ -1162,13 +1162,13 @@ q=odin/strip_controller/controller.qnt
 .raven/raven lean prove odin/strip_controller/proofs/Controller.lean
 .raven/raven quint check "$q"
 quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in registry capacity keys wheel wheelFrame owedRelease staleTimer overview divider capture replayClick glide deactivate visibility; do
+for name in registry capacity keys wheel wheelFrame owedRelease overlappingRelease staleTimer overview divider capture replayClick glide deactivate headerClick chromeEnds staleHeaderPress visibility; do
   test -s "$d/${name}Test.itf.json"
 done
 odin test odin/strip_controller/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/driver-tests"
 odin build odin/strip_controller/replay -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*Test.itf.json
-"$d/replay" odin/strip_controller/tests/pending-wheel.itf.json
+"$d/replay" odin/strip_controller/tests/pending-wheel.itf.json odin/strip_controller/tests/overlapping-release.itf.json
 python - "$d" <<'PY'
 from pathlib import Path
 import json,sys

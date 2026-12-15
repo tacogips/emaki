@@ -34,7 +34,7 @@ ints :: proc(vs: ..int) -> []int {
 }
 
 good_rows :: proc() -> []Row {
-	rows := make([]Row, 16, context.temp_allocator)
+	rows := make([]Row, 18, context.temp_allocator)
 	rows[0] = {"init", 0, 0, 0, 0, ints(0, 0, 0, -1, 0, -1, -1, 0, 0, 0, 0, 0, 0, 0, -9), 0}
 	rows[1] = {"add", 0, 0, 0, 0, ints(1, 0, 0, -1, 0, -1, -1, 1, 0, 0, 0, 0, 0, 0, 0, -9), 0}
 	rows[2] = {"add", 0, 0, 0, 0, ints(1, 0, 0, -1, 0, -1, -1, 2, 1, 0, 0, 0, 0, 0, 0, 1, -9), 0}
@@ -49,8 +49,12 @@ good_rows :: proc() -> []Row {
 	rows[11] = {"down", 6600, 1, 0, 0, ints(1, 1, 0, -1, 0, -1, -1, 3, 1, 600, 600, 0, 1, 1, 0, 1, 2, -9), 0}
 	rows[12] = {"up", 6610, 1, 0, 0, ints(1, 2, 1, 1, 0, -1, -1, 3, 1, 600, 600, 0, 0, 0, 0, 1, 2, -9), 0}
 	rows[13] = {"divider", 6610, 124, 0, 0, ints(1500, 500), 0}
-	rows[14] = {"glide", 6610, 0, 0, 0, ints(1, 1, 1), 0}
-	rows[15] = {"deactivate", 6700, 0, 0, 0, ints(0, 2, 0, -1, 0, -1, -1, 3, 1, 600, 600, 0, 0, 0, 0, 1, 2, -9), 0}
+	rows[14] = {"glide", 6610, 0, 0, 0, ints(1, 1, 1, 1), 0}
+	rows[15] = {"deactivate", 6700, 0, 0, 0, ints(0, 0, 0, -1, 0, -1, -1, 3, 1, 600, 600, 0, 0, 0, 0, 1, 2, -9), 0}
+	// A Left press on the header strip of the focused column holds capture; its
+	// release over the same header is a click that changes nothing here.
+	rows[16] = {"hdown", 6710, 0, 0, 0, ints(1, 1, 0, -1, 0, -1, -1, 3, 1, 600, 600, 0, 0, 0, 0, 1, 2, -9), 0}
+	rows[17] = {"hup", 6720, 0, 0, 0, ints(1, 2, 0, -1, 0, -1, -1, 3, 1, 600, 600, 0, 0, 0, 0, 1, 2, -9), 0}
 	return rows
 }
 
@@ -161,7 +165,15 @@ test_mutated_status_and_length_fail :: proc(t: ^testing.T) {
 	expect_mismatch(t, rows, 13, "out", "[1500, 500, 0]", "[1500, 500]")
 	rows = good_rows()
 	rows[14].out = ints() // one list shorter
-	expect_mismatch(t, rows, 14, "out", "[]", "[1, 1, 1]")
+	expect_mismatch(t, rows, 14, "out", "[]", "[1, 1, 1, 1]")
+	// A header press that no longer releases capture on its release is rejected.
+	rows = good_rows()
+	rows[17].out[1] = 0
+	expect_mismatch(t, rows, 17, "out", "[1, 0, 0, -1, 0, -1, -1, 3, 1, 600, 600, 0, 0, 0, 0, 1, 2, -9]", "[1, 2, 0, -1, 0, -1, -1, 3, 1, 600, 600, 0, 0, 0, 0, 1, 2, -9]")
+	// A glide that stops the layout clock reports 0 for the last scripted element.
+	rows = good_rows()
+	rows[14].out[3] = 0
+	expect_mismatch(t, rows, 14, "out", "[1, 1, 1, 0]", "[1, 1, 1, 1]")
 }
 
 // A changed input is dispatched to the real controller, so its observable

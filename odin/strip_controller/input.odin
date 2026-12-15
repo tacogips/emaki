@@ -172,10 +172,12 @@ wheel_impl :: proc(c: ^Controller, ev: Wheel_Event) -> (res: Result) {
 		return
 	}
 	if !axis.has {
-		if ev.ended && c.wheel_pending {
+		// Only a terminal zero-axis event flushes; an unrelated vertical
+		// scroll passes and leaves the pending burst and the clock alone.
+		if ev.ended && c.wheel_pending && ev.dx == 0 && ev.dy == 0 {
 			clock_set(c, ev.time_ms)
 			res.status = flush_wheel(c, &res)
-			res.consumed = res.status == .Ok && ev.dx == 0 && ev.dy == 0
+			res.consumed = res.status == .Ok
 		}
 		return
 	}
@@ -376,10 +378,17 @@ pointer_down_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 		res.status = .Invalid_Input
 		return
 	}
-	clock_set(c, p.time_ms)
 	btn := to_pan_button(p.button)
 	fresh := p.generation == c.frame_gen && !c.hits_dirty && c.measured
+	// A stale callback must not advance the clock (it carries old geometry).
+	if !(p.over_strip && !fresh) {
+		clock_set(c, p.time_ms)
+	}
 	over := p.over_strip && fresh && gest.point_visible(p.pos, c.origin, view_size(c), c.clip)
+	if p.button == .Left && !p.synthetic && (!p.over_strip || fresh) {
+		// A new left press ends any earlier drag's click suppression.
+		c.suppress_click = false
+	}
 
 	if !p.synthetic {
 		bit := button_bit(p.button)
@@ -396,7 +405,6 @@ pointer_down_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 					return
 				}
 				clear_press(c)
-				res.capture = .Release
 			}
 		}
 		if p.over_strip && !fresh {
@@ -436,11 +444,15 @@ pointer_down_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 					c.left_down = false
 				}
 				res.consumed = true
-				res.capture = .Acquire
 				return
 			}
 		} else {
-			if st := apply_outcome(c, &res, gest.observe_down(&c.drag, btn, over)); st != .Ok {
+			ph0 := gest.drag_phase(&c.drag)
+			st := apply_outcome(c, &res, gest.observe_down(&c.drag, btn, over))
+			if (ph0 == .Pending || ph0 == .Panning) && gest.drag_phase(&c.drag) != ph0 {
+				clear_press(c) // a second button cancelled the pan
+			}
+			if st != .Ok {
 				res.status = st
 				return
 			}
@@ -453,8 +465,12 @@ pointer_down_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 		return
 	}
 
-	// Chrome input (left button only): dividers and headers.
-	if p.button == .Left && p.over_strip && fresh && gest.point_visible(p.pos, c.origin, view_size(c), c.clip) {
+	// A committed settlement can invalidate the chrome rectangles. Preserve
+	// the successful stop so the host can route the original pane click.
+	// Chrome input (left button only): dividers and headers. Each press holds
+	// capture so the host routes an outside move and release back to us; the
+	// matching Release is published when the press ends (see finish).
+	if p.button == .Left && over && !c.hits_dirty {
 		if m, ok := hit_divider(c, p.pos); ok {
 			c.divider = Divider_Drag{active = true, above = m.above, below = m.below, last_y = f64(p.pos.y)}
 			res.consumed = true
@@ -463,7 +479,6 @@ pointer_down_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 				c.header_down = Header_Drag{active = true, first = first, x = p.pos.x}
 				if c.s.mode.kind == .Overview {
 					c.header_drag = c.header_down
-					c.suppress_click = false
 				}
 				res.consumed = true
 			}
@@ -578,6 +593,7 @@ pointer_move_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 			c.divider = {}
 			c.header_drag = {}
 			c.header_down = {}
+			c.suppress_click = false
 		}
 	}
 	if c.divider.active {
@@ -597,7 +613,6 @@ pointer_move_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 		if no_button {
 			st := apply_outcome(c, &res, gest.cancel(&c.drag))
 			clear_press(c)
-			res.capture = .Release
 			res.status = st
 		} else {
 			t := f32(f64(p.time_ms - c.pan_start_ms) / 1000.0)
@@ -628,11 +643,17 @@ pointer_up_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 	}
 	clock_set(c, p.time_ms)
 	btn := to_pan_button(p.button)
+	// The suppression belongs to exactly one Left press/drag: read it once and
+	// clear it on every Left release, whichever branch handles the release.
+	suppress := false
+	if p.button == .Left {
+		suppress = c.suppress_click
+		c.suppress_click = false
+	}
 	if !p.synthetic {
 		c.buttons &= ~button_bit(p.button)
 		if gest.up_on_up(&c.up, btn, false) {
 			res.consumed = true
-			res.capture = .Release
 			ph := gest.drag_phase(&c.drag)
 			if ph == .Pending || ph == .Panning {
 				note_motion(c)
@@ -657,9 +678,8 @@ pointer_up_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 				res.status = apply_outcome(c, &res, o)
 				if o.kind == .Start_Glide {
 					// The glide clock starts at release, not at the previous
-					// paint. The clock check above guarantees time_ms >= last_frame.
-					c.last_frame = p.time_ms
-					c.has_frame = true
+					// paint, and is separate from the layout clock `last_frame`.
+					c.glide_last = p.time_ms
 				}
 			}
 			clear_press(c)
@@ -675,8 +695,8 @@ pointer_up_impl :: proc(c: ^Controller, p: Pointer) -> (res: Result) {
 		if hd.active && !c.hits_dirty {
 			if col, ok := hit_header(c, p.pos); ok {
 				if first, fok := strip.pane_at(&c.s, col, 0); fok && first == hd.first {
-					if c.suppress_click {
-						c.suppress_click = false
+					if suppress {
+						// The release of a reordering drag is not a click.
 					} else if c.s.mode.kind == .Overview {
 						res.status = exit_overview(c, &res, col)
 					} else {
@@ -727,7 +747,6 @@ deactivate_impl :: proc(c: ^Controller, now: u64) -> (res: Result) {
 	c.suppress_click = false
 	// Release capture now, but consume the claimed physical up exactly once.
 	clear_press(c)
-	res.capture = .Release
 	res.status = st
 	return
 }

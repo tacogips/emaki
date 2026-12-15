@@ -256,6 +256,12 @@ chord_action :: proc "contextless" (ch: Chord) -> (Command_Action, bool) {
 // ---------------------------------------------------------------------------
 // Results and effects
 
+// Capture is the window-level capture request. Capture has two holders, a
+// claimed pan and a divider or header press, and the controller publishes one
+// Acquire when the first holder starts and one Release when the last one ends
+// (Left release inside or outside, lost buttons, deactivation, a closed pane or
+// a geometry change). Deactivation and a pan release may repeat a Release; a
+// host treats capture as a flag.
 Capture :: enum u8 {
 	None,
 	Acquire, // start window-level capture of moves and ups

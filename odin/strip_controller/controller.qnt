@@ -27,6 +27,13 @@
 //     wheel: x = dx (pixels), z = 1 when terminal      timer: x = serial
 //     frame: -        down/up: x = button (0 Left, 1 Right, 3 other)
 //     deactivate: -   divider: x = dy      glide: -
+//     hdown/hup: Left press/release at (300, 10), the header strip of the
+//       column under the pointer (hup is a click when the press is fresh).
+//   Round 2 adds the chrome press (hdown/hup): capture is acquired exactly
+//   once, released exactly once on Left release, deactivation or closing the
+//   pressed pane, a stale press is refused and the overview toggle is not
+//   offered while it is held. The glide script also checks the layout
+//   transition clock advances during a glide.
 //   key codes: 0 cmd-h  1 cmd-l  2 cmd-shift-h  3 cmd-shift-l  4 cmd-o
 //              5 an unbound chord (cmd-alt-h), which passes.
 //   status: 0 Ok, 3 Insufficient_Capacity, 5 Stale (the controller's enum).
@@ -63,6 +70,8 @@ module controller {
     owned: bool,
     ptarget: int,
     pmoved: bool,
+    chrome: bool,
+    hid: int,
     known: List[Tier]
   }
 
@@ -93,7 +102,7 @@ module controller {
   pure val m0: S = {
     ids: [], next: 0, focus: 0, cam: 0, vis: 0, mode: 0, pend: false, tok: 0, dl: 0, tm: 0,
     dirty: true, hids: [], hv: 0, held: 0, ld: false, phase: 0, owned: false, ptarget: -1,
-    pmoved: false, known: []
+    pmoved: false, chrome: false, hid: -1, known: []
   }
 
   pure def mkIn(t: int, x: int, y: int, z: int): In = { t: t, x: x, y: y, z: z }
@@ -206,7 +215,10 @@ module controller {
       else if (j < 0) s.focus
       else minI(n2 - 1, if (j < s.focus) s.focus - 1 else s.focus)
     val s1 = edit(s, ids2, f2, s.mode, true)
-    { s: { ...s1, tm: t }, r: { ...noR, consumed: 1 }, st: 0 }
+    // Closing the pressed header's pane ends the press: its capture is released.
+    val ends = s.chrome and j >= 0 and id == s.hid
+    { s: { ...s1, chrome: if (ends) false else s.chrome, hid: if (ends) -1 else s.hid, tm: t },
+      r: { ...noR, consumed: 1, capture: if (ends) 2 else 0 }, st: 0 }
   }
 
   pure def doKey(s: S, t: int, code: int): Res = {
@@ -291,17 +303,46 @@ module controller {
       val moved = s.pmoved or s.vis != s.cam
       val rep = s.phase == 1 and s.ptarget >= 0 and not(moved)
       { s: { ...s, held: h2, phase: 0, owned: false, ptarget: -1, pmoved: false, tm: t },
-        r: { consumed: 1, capture: 2, replay: if (rep) 1 else 0, rtarget: if (rep) s.ptarget else -1, changes: [] },
+        r: { consumed: 1, capture: if (s.chrome or s.phase == 0) 0 else 2, replay: if (rep) 1 else 0, rtarget: if (rep) s.ptarget else -1, changes: [] },
         st: 0 }
+    } else if (b == 0 and s.chrome) {
+      // A Left release ends the chrome press wherever it lands (here away from
+      // the header, so it is not a click) and balances its capture.
+      { s: { ...s, held: h2, ld: false, chrome: false, hid: -1, tm: t }, r: { ...noR, capture: 2 }, st: 0 }
     } else {
       { s: { ...s, held: h2, ld: if (b == 0) false else s.ld, tm: t }, r: noR, st: 0 }
     }
   }
 
+  // Left press on the header strip of the column under the pointer. Stale
+  // hits refuse it; otherwise it holds capture until the Left release.
+  pure def doHDown(s: S, t: int): Res = {
+    val h2 = s.held + 1
+    val col = (W / 2 + s.hv) / W
+    if (s.dirty) { s: { ...s, held: h2, tm: t }, r: noR, st: 5 }
+    else if (col < length(s.hids))
+      { s: { ...s, held: h2, ld: true, chrome: true, hid: s.hids[col], tm: t },
+        r: { ...noR, consumed: 1, capture: 1 }, st: 0 }
+    else { s: { ...s, held: h2, ld: true, tm: t }, r: noR, st: 0 }
+  }
+
+  // Left release over the header strip. It is a click, focusing the column,
+  // only when the hits are still fresh and the header is still the pressed one.
+  pure def doHUp(s: S, t: int): Res =
+    if (s.chrome) {
+      val h2 = if (s.held % 2 == 1) s.held - 1 else s.held
+      val col = (W / 2 + s.hv) / W
+      val click = and { not(s.dirty), s.mode == 0, col < length(s.hids), s.hids[col] == s.hid }
+      val base = { ...s, held: h2, ld: false, chrome: false, hid: -1, tm: t }
+      if (click) { s: edit(base, base.ids, col, base.mode, true), r: { ...noR, consumed: 1, capture: 2 }, st: 0 }
+      else { s: base, r: { ...noR, capture: 2 }, st: 0 }
+    } else doUp(s, t, 0)
+
   pure def doDeact(s: S, t: int): Res = {
     val s1 = if (s.pend) commitVis(s, s.vis) else s
-    { s: { ...s1, phase: 0, owned: s.owned, held: 0, ld: false, ptarget: -1, pmoved: false, tm: t },
-      r: { ...noR, capture: 2 }, st: 0 }
+    { s: { ...s1, phase: 0, owned: s.owned, held: 0, ld: false, ptarget: -1, pmoved: false,
+            chrome: false, hid: -1, tm: t },
+      r: { ...noR, capture: if (s.chrome or s.phase == 1) 2 else 0 }, st: 0 }
   }
 
   // ----- scripted ops -----
@@ -316,8 +357,9 @@ module controller {
   }
 
   // Release with velocity: exactly one settlement camera event, the camera
-  // moved toward the drag, the layout idle at the end.
-  pure val glideOut: List[int] = [1, 1, 1]
+  // moved toward the drag, the layout idle at the end, and a layout transition
+  // started before the pan keeps its wall-clock time through the glide.
+  pure val glideOut: List[int] = [1, 1, 1, 1]
 
   // ----- observation -----
 
@@ -365,17 +407,26 @@ module controller {
     // remains owed even though the physical buttons have been cleared.
     m.phase != 1 or (m.owned and (m.held / 2) % 2 == 1),
     not(m.owned and m.phase == 0) or m.ptarget == -1,
+    // A chrome press holds capture only while the Left button is down in
+    // Normal mode with no pan, and names the pressed header's pane.
+    not(m.chrome) or and { m.ld, m.held % 2 == 1, m.phase == 0, m.mode == 0, m.hid >= 0 },
+    m.chrome or m.hid == -1,
     // Observations of the state machine ops (the scripted ops have short outs).
     not(sm) or and {
       length(out) >= 15 + length(m.ids),
       out[14 + length(m.ids)] == -9,
       // Replay only for an owned click that is consumed and releases capture.
       if (out[2] == 1) and { out[0] == 1, out[1] == 2, out[3] >= 0, not(m.owned) } else out[3] == -1,
-      not(out[1] == 1) or and { out[0] == 1, m.owned, m.phase == 1 },
+      // Acquire belongs to a claimed pan or a chrome press, never both.
+      not(out[1] == 1) or and { out[0] == 1, or { and { m.owned, m.phase == 1 }, m.chrome } },
+      not(out[1] == 1) or (op == "down" or op == "hdown"),
+      // Releasing the chrome press balances its Acquire: no chrome state remains.
+      not(op == "hup" and out[1] == 2) or not(m.chrome),
       // Failed adds, stale timers and stale downs consume nothing.
       not(op == "add" and status == 3) or out[0] == 0,
       not(op == "timer" and status == 5) or and { out[0] == 0, out[1] == 0 },
       not(op == "down" and status == 5) or and { out[0] == 0, out[1] == 0 },
+      not(op == "hdown" and status == 5) or and { out[0] == 0, out[1] == 0, not(m.chrome) },
       // Visibility: ascending IDs, settled visual position, exact Active set.
       not(op == "frame") or and {
         ascending(out.slice(15 + length(m.ids), length(out))),
@@ -426,7 +477,13 @@ module controller {
 
   action aAdd(t: int): bool = all { m.tm <= t, emit("add", mkIn(t, 0, 0, 0), doAdd(m, t)) }
   action aClose(t: int, id: int): bool = all { m.tm <= t, emit("close", mkIn(t, id, 0, 0), doClose(m, t, id)) }
-  action aKey(t: int, code: int): bool = all { m.tm <= t, emit("key", mkIn(t, code, 0, 0), doKey(m, t, code)) }
+  // The overview toggle is not offered while a header press is held: overview
+  // header clicks (fractional geometry) are covered natively.
+  action aKey(t: int, code: int): bool = all {
+    m.tm <= t,
+    not(m.chrome and code == 4),
+    emit("key", mkIn(t, code, 0, 0), doKey(m, t, code)),
+  }
   action aWheel(t: int, dx: int, ended: bool): bool = all {
     m.tm <= t,
     emit("wheel", mkIn(t, dx, 0, if (ended) 1 else 0), doWheel(m, t, dx, ended)),
@@ -441,6 +498,14 @@ module controller {
     emit("down", mkIn(t, b, 0, 0), doDown(m, t, b)),
   }
   action aUp(t: int, b: int): bool = all { m.tm <= t, emit("up", mkIn(t, b, 0, 0), doUp(m, t, b)) }
+  action aHDown(t: int): bool = all {
+    m.tm <= t,
+    m.held == 0,
+    m.phase == 0,
+    m.mode == 0,
+    emit("hdown", mkIn(t, 0, 0, 0), doHDown(m, t)),
+  }
+  action aHUp(t: int): bool = all { m.tm <= t, emit("hup", mkIn(t, 0, 0, 0), doHUp(m, t)) }
   action aDeact(t: int): bool = all { m.tm <= t, emit("deactivate", mkIn(t, 0, 0, 0), doDeact(m, t)) }
   action aDivider(dy: int): bool = emitFixed("divider", mkIn(m.tm, dy, 0, 0), dividerOut(dy))
   action aGlide: bool = emitFixed("glide", mkIn(m.tm, 0, 0, 0), glideOut)
@@ -464,6 +529,8 @@ module controller {
       aFrame(t),
       aDown(t, b),
       aUp(t, b),
+      aHDown(t),
+      aHUp(t),
       aDeact(t),
       aDivider(dy),
       aGlide,
@@ -510,9 +577,20 @@ module controller {
 
   run owedReleaseTest = init
     .then(aAdd(0)).then(aFrame(0)).then(aDown(3100, 1))
-    .then(aDeact(3110)).expect(m.owned and m.phase == 0 and safe)
-    .then(aUp(3120, 1)).expect(out[0] == 1 and out[2] == 0 and not(m.owned) and safe)
+    .then(aDeact(3110)).expect(m.owned and m.phase == 0 and out[1] == 2 and safe)
+    .then(aDeact(3111)).expect(m.owned and out[1] == 0 and safe)
+    .then(aUp(3120, 1)).expect(out[0] == 1 and out[1] == 0 and out[2] == 0 and not(m.owned) and safe)
     .then(aUp(3130, 1)).expect(out[0] == 0 and safe)
+
+  // An old Right release is still owed after blur, but a new Left press
+  // owns capture. The old release must not end the new header interaction.
+  run overlappingReleaseTest = init
+    .then(aAdd(0)).then(aFrame(0)).then(aDown(3100, 1))
+    .then(aDeact(3110)).then(aHDown(3120))
+    .expect(m.owned and m.chrome and out[1] == 1 and safe)
+    .then(aUp(3130, 1))
+    .expect(not(m.owned) and m.chrome and out[0] == 1 and out[1] == 0 and safe)
+    .then(aHUp(3140)).expect(not(m.chrome) and out[1] == 2 and safe)
 
   run wheelTest = init
     .then(aAdd(0)).then(aAdd(0)).then(aAdd(0))
@@ -602,6 +680,37 @@ module controller {
     .then(aDown(6400, 1)).then(aDeact(6410)).then(aUp(6420, 1))
     .then(aDeact(6430))
     .expect(safe)
+
+  run headerClickTest = init
+    .then(aAdd(0)).then(aAdd(0)).then(aAdd(0)).then(aFrame(0))
+    .then(aHDown(3100))
+    .expect(m.chrome and out[0] == 1 and out[1] == 1 and safe)
+    .then(aHUp(3110))
+    .expect(not(m.chrome) and out[0] == 1 and out[1] == 2 and m.focus == 1 and safe)
+    .then(aHUp(3120)).expect(out[0] == 0 and out[1] == 0 and safe)
+
+  run chromeEndsTest = init
+    .then(aAdd(0)).then(aAdd(0)).then(aAdd(0)).then(aFrame(0))
+    .then(aHDown(3100)).then(aUp(3110, 0))
+    .expect(not(m.chrome) and out[0] == 0 and out[1] == 2 and safe)
+    .then(aHDown(3120)).then(aClose(3130, 1))
+    .expect(not(m.chrome) and out[1] == 2 and m.held % 2 == 1 and safe)
+    .then(aUp(3140, 0)).expect(out[1] == 0 and safe)
+    .then(aFrame(3150)).then(aHDown(6200)).then(aDeact(6210))
+    .expect(not(m.chrome) and out[1] == 2 and m.held == 0 and safe)
+    .then(aHUp(6220)).expect(out[0] == 0 and out[1] == 0 and safe)
+
+  run staleHeaderPressTest = init
+    .then(aAdd(0)).then(aAdd(0)).then(aFrame(0))
+    .then(aKey(3100, 0))
+    .then(aHDown(3110))
+    .expect(status == 5 and not(m.chrome) and out[0] == 0 and out[1] == 0 and safe)
+    .then(aHUp(3120))
+    .then(aFrame(3130))
+    .then(aHDown(6200)).expect(m.chrome and safe)
+    .then(aKey(6210, 1))
+    .then(aHUp(6220))
+    .expect(not(m.chrome) and out[0] == 0 and out[1] == 2 and safe)
 
   run visibilityTest = init
     .then(aAdd(0)).then(aAdd(0)).then(aAdd(0))

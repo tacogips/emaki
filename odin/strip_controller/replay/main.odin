@@ -36,6 +36,7 @@ import q "../../../vendor/raven/quint-odin"
 MAX_LIST :: 128
 KNOWN_IDS :: 64
 HIT :: gest.Pos{300, 300}
+HDR :: gest.Pos{300, 10} // inside the 24 px header strip of the column under HIT
 FRAME_STEP_MS :: 16
 FRAME_LIMIT :: 150 // 2.4 s, below the model's 3000 ms frame gap
 
@@ -117,7 +118,7 @@ State :: struct {
 	rig:    Rig,
 }
 
-OPS := []string{"add", "close", "key", "wheel", "timer", "frame", "down", "up", "deactivate", "divider", "glide"}
+OPS := []string{"add", "close", "key", "wheel", "timer", "frame", "down", "up", "hdown", "hup", "deactivate", "divider", "glide"}
 
 limits_main :: proc() -> ctl.Limits {
 	return ctl.Limits{columns = 3, panes = 3, stack = 2, title_bytes = 64, triggers = 2}
@@ -177,12 +178,10 @@ observe :: proc(st: ^State, res: ctl.Result, changes: []i64) {
 	push(st, i64(snap.columns))
 	push(st, i64(snap.focus_column))
 	push(st, i64(snap.camera_x))
-	vp, _ := layout.camera_position(c.cam)
-	push(st, i64(layout.pos_floor_u64(vp)))
+	push(st, i64(layout.pos_floor_u64(ctl.camera_position(c))))
 	push(st, i64(snap.mode.kind))
-	push(st, i64(gest.drag_phase(&c.drag)))
-	_, owned := gest.up_owned(&c.up).?
-	push(st, b2i(owned))
+	push(st, i64(ctl.pan_phase(c)))
+	push(st, b2i(ctl.release_owed(c)))
 	ids: [8]ctl.Pane_Id
 	n, _ := ctl.pane_ids(c, ids[:])
 	for i in 0 ..< n {
@@ -206,8 +205,8 @@ button_of :: proc(x: i64) -> (ctl.Button, bool) {
 	return .Left, false
 }
 
-pointer_at :: proc(st: ^State, b: ctl.Button, t: u64) -> ctl.Pointer {
-	return ctl.Pointer{button = b, pos = HIT, time_ms = t, generation = st.rig.gen, over_strip = true, any_button = true, click_count = 1}
+pointer_at :: proc(st: ^State, b: ctl.Button, t: u64, pos := HIT) -> ctl.Pointer {
+	return ctl.Pointer{button = b, pos = pos, time_ms = t, generation = st.rig.gen, over_strip = true, any_button = true, click_count = 1}
 }
 
 chord_of :: proc(code: i64) -> (ctl.Chord, bool) {
@@ -302,7 +301,7 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 		if in_.x < 0 {
 			return false
 		}
-		res = ctl.timer(c, ctl.Timer_Token{instance = c.instance, serial = u64(in_.x)}, t)
+		res = ctl.timer(c, ctl.Timer_Token{instance = ctl.instance_id(c), serial = u64(in_.x)}, t)
 	case "frame":
 		before := st.rig.known
 		r, settled := settle_frames(st, t)
@@ -328,6 +327,10 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 			return false
 		}
 		res = ctl.pointer_up(c, pointer_at(st, b, t))
+	case "hdown":
+		res = ctl.pointer_down(c, pointer_at(st, .Left, t, HDR))
+	case "hup":
+		res = ctl.pointer_up(c, pointer_at(st, .Left, t, HDR))
 	case "deactivate":
 		res = ctl.deactivate(c, t)
 	case "divider":
@@ -429,8 +432,9 @@ run_divider :: proc(dy: i64) -> (w: [2]i64, ok: bool) {
 }
 
 // run_glide pans a four-column strip with velocity and releases it. It returns
-// [camera events after release, camera moved toward the drag, idle at the end].
-run_glide :: proc() -> (g: [3]i64, ok: bool) {
+// [camera events after release, camera moved toward the drag, idle at the end,
+// transition clock kept running through the glide].
+run_glide :: proc() -> (g: [4]i64, ok: bool) {
 	c: ctl.Controller
 	lim := ctl.Limits{columns = 4, panes = 4, stack = 2, title_bytes = 64, triggers = 2}
 	if ctl.init(&c, lim, harness_config()) != .Ok {
@@ -501,7 +505,84 @@ run_glide :: proc() -> (g: [3]i64, ok: bool) {
 		}
 	}
 	after, _ := ctl.snapshot(&c)
-	return [3]i64{i64(events), b2i(after.camera_x < before.camera_x), b2i(idle)}, true
+	return [4]i64{i64(events), b2i(after.camera_x < before.camera_x), b2i(idle), b2i(run_glide_clock())}, true
+}
+
+// run_glide_clock starts a width-cycle layout transition, flicks a pan, releases
+// it and samples the transition clock on the first glide frame. The layout clock
+// must have seen the whole wall time since the transition began (10 ms before
+// the press, 30 ms of moves, 1 ms to release, 16 ms to the frame), neither
+// frozen by the glide nor restarted at release.
+run_glide_clock :: proc() -> bool {
+	c: ctl.Controller
+	lim := ctl.Limits{columns = 4, panes = 4, stack = 2, title_bytes = 64, triggers = 2}
+	if ctl.init(&c, lim, harness_config()) != .Ok {
+		return false
+	}
+	defer ctl.release(&c)
+	if ctl.measure(&c, gest.Pos{}, 1200, 524, nil).status != .Ok {
+		return false
+	}
+	for _ in 0 ..< 4 {
+		if ctl.add_pane(&c, .Custom, "g", strip.fixed_width(600)).status != .Ok {
+			return false
+		}
+	}
+	now: u64
+	gen: u64
+	idle := false
+	for _ in 0 ..< 1000 {
+		f, r := ctl.frame(&c, now)
+		if f.status != .Ok || r.status != .Ok {
+			return false
+		}
+		gen = f.generation
+		if !f.animating {
+			idle = true
+			break
+		}
+		now += FRAME_STEP_MS
+	}
+	if !idle {
+		return false
+	}
+	now += FRAME_STEP_MS
+	if !ctl.action(&c, .Cycle_Column_Width).consumed {
+		return false
+	}
+	start, sr := ctl.frame(&c, now)
+	if start.status != .Ok || sr.status != .Ok || len(start.layout.transitions) == 0 {
+		return false
+	}
+	e0 := start.layout.elapsed_ms
+	gen = start.generation
+	now += 10
+	p := ctl.Pointer{button = .Right, pos = HIT, time_ms = now, generation = gen, over_strip = true, any_button = true}
+	if !ctl.pointer_down(&c, p).consumed {
+		return false
+	}
+	for _ in 0 ..< 6 {
+		now += 5
+		p.time_ms = now
+		p.pos.x += 20
+		if ctl.pointer_move(&c, p).status != .Ok {
+			return false
+		}
+	}
+	now += 1
+	p.time_ms = now
+	if !ctl.pointer_up(&c, p).consumed {
+		return false
+	}
+	if _, gliding := ctl.glide_state(&c); !gliding {
+		return false
+	}
+	now += FRAME_STEP_MS
+	f, r := ctl.frame(&c, now)
+	if f.status != .Ok || r.status != .Ok || len(f.layout.transitions) == 0 {
+		return false
+	}
+	return abs(f.layout.elapsed_ms - (e0 + 57)) < 1.0
 }
 
 // ---------------------------------------------------------------------------

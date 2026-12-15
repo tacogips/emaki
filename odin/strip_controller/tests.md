@@ -128,12 +128,9 @@ Allocation:
 * The deferred-click rules (wheel or deactivation invalidates a replay) are
   still covered by `deferred_test.odin` only, not by the Quint model or the
   Raven replay.
-* The glide-clock change and the new overview header drag are not in the Quint
-  model or the replay; they are native-test-only.
-* No new Raven replay row, Quint run or Lean theorem was added. The existing
-  `replay_test.odin` mutation tests were not re-derived.
-* The tests read `h.c.s` and `h.c.drag` (public fields) as oracles. A host must
-  not write them.
+* The replay checks the glide clock and header presses. Native tests also
+  exercise reordering, interrupted pans, repeated deactivation and release
+  after capture has ended. The host inspects public observers.
 
 ## Exact commands
 
@@ -175,3 +172,34 @@ unchanged from `implementation.md`.
    `replay_valid` seeing every geometry change through the epoch.
 5. The 1 × 0 measurement producing a layout error, which would be a gap against
    the design's "finite nonnegative height".
+
+## Round 2 additions (`consumer/regression_test.odin`)
+
+Status: written, **not compiled or run** (the shell refused `odin`, `mise` and
+`quint` this session). Earlier statements here that nothing was run are
+superseded for Round 1 by `review.md` (54/54 passing) and still hold for these
+tests. Commands are in `implementation.md`, "Round 2 verification: not run".
+
+| Test | Finding | Fails against Round 1 because |
+| --- | --- | --- |
+| `test_r2_glide_neither_freezes_nor_discards_layout_transition_time` | 1 | transition clock was frozen to `trans_ms` during the glide and release reset `last_frame` |
+| `test_r2_overview_reorder_release_before_frame_does_not_swallow_a_normal_click` | 2 | `suppress_click` survived a dirty-hit release into Normal mode |
+| `test_r2_lost_button_and_deactivate_clear_click_suppression` | 2, 5 | lost button did not clear suppression or release capture |
+| `test_r2_invalid_tags_leave_pan_glide_and_wheel_untouched` | 3 | bad `Command_Action`, center mode and width kind interrupted a pan/glide/burst |
+| `test_r2_stale_down_does_not_advance_the_clock` | 4 | the stale down moved the clock to `now + 5000` |
+| `test_r2_down_that_dirties_hits_cannot_start_a_chrome_drag` | 4 | a header drag started against rectangles dirtied by its own glide stop |
+| `test_r2_divider_drag_acquires_and_releases_capture_once` | 5 | no capture for dividers |
+| `test_r2_header_press_holds_capture_until_left_up_even_outside` | 5 | no capture for headers |
+| `test_r2_geometry_change_ends_divider_drag_and_releases_capture` | 5 | the drag survived a height change |
+| `test_r2_closing_the_dragged_pane_releases_capture` | 5 | n/a (new contract) |
+| `test_r2_measure_accepts_the_largest_finite_f32_and_rejects_negative_clips` | 6 | `3.4e38` bound; negative clips accepted |
+| `test_r2_unrelated_vertical_scroll_does_not_flush_a_pending_burst` | 6 | a terminal vertical-only scroll flushed the burst |
+| `test_r2_second_button_cancelling_a_pan_keeps_the_owed_release` | 6 | press state was left until the owed up |
+| `test_r2_observers_report_identity_phase_and_owed_release` | 7 | observers did not exist |
+
+Other changes: `check_registry` now checks every pane, not the first 16, and
+walks the controller through per-column observers rather than `pane_ids`;
+`nearest_column`, the raw-reducer comparison and the glide oracle use public
+observers (`column_bounds`, `column_panes`, `glide_state`) instead of reading
+`h.c.*`. The Quint named runs are now 18 and the Raven replay has `hdown`/`hup`
+rows (see `implementation.md`).

@@ -85,12 +85,12 @@ frame_impl :: proc(c: ^Controller, now: u64) -> (f: Frame, res: Result) {
 
 	phase := gest.drag_phase(&c.drag)
 	cam := c.cam
-	glided := false
 	if phase == .Gliding {
-		o := gest.step_glide(&c.drag, f32(dt))
-		glided = true
-		c.last_frame = now // the glide step is committed; a retry must not repeat it
-		c.has_frame = true
+		// The glide has its own clock (release, then each step); the layout
+		// clock `last_frame` and the transition time keep running regardless.
+		gdt := f64(now - c.glide_last) / 1000.0
+		o := gest.step_glide(&c.drag, f32(gdt))
+		c.glide_last = now // the step is committed; a retry must not repeat it
 		if st := apply_outcome(c, &res, o); st != .Ok {
 			res.status = st
 			f.status = st
@@ -115,9 +115,6 @@ frame_impl :: proc(c: ^Controller, now: u64) -> (f: Frame, res: Result) {
 		weights        = weights,
 		layout_changed = c.layout_changed,
 		elapsed_ms     = c.trans_ms + dt * 1000.0,
-	}
-	if glided {
-		in_.elapsed_ms = c.trans_ms
 	}
 	fr := layout.frame(&c.l, &c.s, in_)
 	if fr.status != .Ok {

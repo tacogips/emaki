@@ -82,8 +82,9 @@ Controller :: struct {
 	ov:            layout.Position,
 	clock:         u64,
 	has_clock:     bool,
-	last_frame:    u64,
+	last_frame:    u64, // layout clock: advanced by every successful frame
 	has_frame:     bool,
+	glide_last:    u64, // glide clock: set at release, then at each glide step
 	layout_changed: bool,
 	trans_ms:      f64,
 	trans_live:    bool,
@@ -116,6 +117,7 @@ Controller :: struct {
 	header_drag:   Header_Drag,
 	header_down:   Header_Drag,
 	suppress_click: bool,
+	capture_sent:  bool, // last capture state reported to the host
 }
 
 @(private)
@@ -483,6 +485,111 @@ pane_ids :: proc(c: ^Controller, out: []Pane_Id) -> (n: int, status: Status) {
 	return n, .Ok
 }
 
+// ---------------------------------------------------------------------------
+// Read-only observers. Consumers (the replay driver, host tests, a renderer)
+// use these instead of reading Controller fields, so the struct layout stays
+// private to the package. None allocates or mutates.
+
+// instance_id is the process-unique identity that scopes timer tokens.
+instance_id :: proc(c: ^Controller) -> u64 {
+	return c.instance if valid(c) else 0
+}
+
+// camera_position is the spring camera's visual position (the overview offset
+// is published separately in Frame.position).
+camera_position :: proc(c: ^Controller) -> layout.Position {
+	if !valid(c) {
+		return {}
+	}
+	return visual_position(c)
+}
+
+// pan_phase is the pan state machine phase (Idle for an invalid controller).
+pan_phase :: proc(c: ^Controller) -> gest.Phase {
+	if !valid(c) {
+		return .Idle
+	}
+	return gest.drag_phase(&c.drag)
+}
+
+// glide_state returns the live glide while one runs.
+glide_state :: proc(c: ^Controller) -> (gest.Glide, bool) {
+	if !valid(c) {
+		return {}, false
+	}
+	return gest.drag_glide(&c.drag)
+}
+
+// release_owed reports whether a claimed physical release is still expected.
+release_owed :: proc(c: ^Controller) -> bool {
+	if !valid(c) {
+		return false
+	}
+	_, owned := gest.up_owned(&c.up).?
+	return owned
+}
+
+// capture_active reports whether the controller needs window-level capture.
+capture_active :: proc(c: ^Controller) -> bool {
+	return valid(c) && capture_held(c)
+}
+
+// pane_location returns the column and stack index of a live pane.
+pane_location :: proc(c: ^Controller, id: Pane_Id) -> (strip.Pane_Location, bool) {
+	if !valid(c) {
+		return {}, false
+	}
+	return strip.find_pane(&c.s, id)
+}
+
+// column_pane returns the ID of the pane at (column, index).
+column_pane :: proc(c: ^Controller, column, index: u64) -> (Pane_Id, bool) {
+	if !valid(c) {
+		return 0, false
+	}
+	return strip.pane_at(&c.s, column, index)
+}
+
+// column_panes is the stack height of a column.
+column_panes :: proc(c: ^Controller, column: u64) -> (u64, bool) {
+	if !valid(c) {
+		return 0, false
+	}
+	info, ok := strip.column_at(&c.s, column)
+	return info.panes, ok
+}
+
+// column_bounds returns the logical span of a column at the current viewport.
+column_bounds :: proc(c: ^Controller, column: u64) -> (left, right: u64, ok: bool) {
+	if !valid(c) {
+		return 0, 0, false
+	}
+	return strip.column_bounds(&c.s, column, c.vp)
+}
+
+// focused_bounds returns the logical span of the focused column.
+focused_bounds :: proc(c: ^Controller) -> (left, right: u64, ok: bool) {
+	if !valid(c) {
+		return 0, 0, false
+	}
+	return strip.focused_bounds(&c.s, c.vp)
+}
+
+// skip_ids advances the pane ID issuer to at least `next` (never backwards), so
+// a host can reserve a range or test exhaustion without issuing billions of IDs.
+skip_ids :: proc(c: ^Controller, next: u64) -> Status {
+	if !valid(c) {
+		return .Invalid_State
+	}
+	if c.ids_done {
+		return .Exhausted_Ids
+	}
+	if next > c.next_id {
+		c.next_id = next
+	}
+	return .Ok
+}
+
 @(private)
 ascii_fold :: #force_inline proc "contextless" (b: u8) -> u8 {
 	if b >= 'A' && b <= 'Z' {
@@ -589,10 +696,35 @@ finish :: proc(c: ^Controller, r: ^Result) {
 		r.deadline_ms = c.wheel_deadline
 		r.token = Timer_Token{c.instance, c.wheel_serial}
 	}
+	// Publish one edge per event, even when a press is cancelled and
+	// reclaimed in that event. A physical up may still be owed after blur.
+	held := capture_held(c)
+	if held != c.capture_sent {
+		r.capture = .Acquire if held else .Release
+		c.capture_sent = held
+	}
 	r.redraw_next_frame = c.anim_live || gest.drag_phase(&c.drag) == .Gliding || !layout.camera_settled(c.cam)
 	if c.visible_dirty {
 		r.redraw_now = true
 	}
+}
+
+@(private)
+chrome_active :: #force_inline proc "contextless" (c: ^Controller) -> bool {
+	return c.divider.active || c.header_drag.active || c.header_down.active
+}
+
+@(private)
+pan_capture :: proc "contextless" (c: ^Controller) -> bool {
+	ph := gest.drag_phase(&c.drag)
+	return ph == .Pending || ph == .Panning
+}
+
+// capture_held: the host must keep routing moves and ups to the controller
+// while a pan is pending/panning or a chrome press is held.
+@(private)
+capture_held :: proc "contextless" (c: ^Controller) -> bool {
+	return chrome_active(c) || pan_capture(c)
 }
 
 @(private)
@@ -863,13 +995,24 @@ command_impl :: proc(c: ^Controller, cmd: strip.Command) -> (res: Result) {
 		res.status = .Invalid_Input
 		return
 	}
+	// Reject every malformed tag before dispatch interrupts a running gesture.
+	if cmd.kind == .Set_Center_Mode && u8(cmd.center) > u8(strip.Center_Mode.On_Overflow) {
+		res.status = .Invalid_Input
+		return
+	}
 	res.status = dispatch(c, &res, cmd)
 	res.consumed = res.status == .Ok
 	return
 }
 
 // action runs one named command action.
-action :: proc(c: ^Controller, a: Command_Action) -> Result {
+action :: proc(c: ^Controller, a: Command_Action) -> (res: Result) {
+	if valid(c) && u8(a) > u8(Command_Action.Toggle_Overview) {
+		// Refused before any gesture or wheel burst is touched.
+		res.status = .Invalid_Input
+		finish(c, &res)
+		return
+	}
 	return command(c, action_command(a))
 }
 
@@ -924,7 +1067,7 @@ add_pane_impl :: proc(c: ^Controller, kind: Pane_Kind, title: string, width: str
 		res.status = .Invalid_State
 		return
 	}
-	if u8(kind) > u8(Pane_Kind.Custom) {
+	if u8(kind) > u8(Pane_Kind.Custom) || u8(width.kind) > u8(strip.Width_Kind.Fixed) {
 		res.status = .Invalid_Input
 		return
 	}
@@ -1046,12 +1189,13 @@ measure_impl :: proc(c: ^Controller, origin: gest.Pos, width: u64, height: f64, 
 		res.status = .Invalid_State
 		return
 	}
-	if width < 1 || !layout.is_finite(height) || height < 0 || !(abs(origin.x) <= 3.4e38) || !(abs(origin.y) <= 3.4e38) {
+	if width < 1 || !layout.is_finite(height) || height < 0 || !coord_ok(origin.x) || !coord_ok(origin.y) {
 		res.status = .Invalid_Input
 		return
 	}
 	if cl, has := clip.?; has {
-		if !(abs(cl.x) <= 3.4e38 && abs(cl.y) <= 3.4e38 && abs(cl.w) <= 3.4e38 && abs(cl.h) <= 3.4e38) {
+		// A clip is a real rectangle: finite with nonnegative extent.
+		if !(coord_ok(cl.x) && coord_ok(cl.y) && coord_ok(cl.w) && coord_ok(cl.h) && cl.w >= 0 && cl.h >= 0) {
 			res.status = .Invalid_Input
 			return
 		}
@@ -1061,6 +1205,11 @@ measure_impl :: proc(c: ^Controller, origin: gest.Pos, width: u64, height: f64, 
 	if !geometry_changed {
 		return
 	}
+	// Chrome presses hold rectangles of the old geometry: end them.
+	c.divider = {}
+	c.header_drag = {}
+	c.header_down = {}
+	c.suppress_click = false
 	// Cancel incompatible captures before changing their basis.
 	if width_changed {
 		if st := interrupt(c, &res); st != .Ok {
