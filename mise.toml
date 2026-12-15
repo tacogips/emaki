@@ -307,7 +307,7 @@ run = [
   "odin test odin/diagram_input -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -out:.raven/diagram-input-tests",
   ".raven/raven lean prove odin/diagram_input/Input.lean",
   ".raven/raven quint check odin/diagram_input/input.qnt",
-  "quint test odin/diagram_input/input.qnt",
+  "quint test odin/diagram_input/input.qnt --backend rust",
   "odin build odin/diagram_input/replay -out:.raven/input-replay",
   ".raven/input-replay tests/regression/diagram-input-flipped-label.itf.json",
   "RAVEN_RUNNER=odin/diagram_input/replay .raven/raven quint test odin/diagram_input/input.qnt safe 100 60 12345",
@@ -321,7 +321,7 @@ run = [
   "python tests/diagram_edit_oracle/check_headless.py .raven/command-deps.json",
   ".raven/raven lean prove odin/diagram_command/Command.lean",
   ".raven/raven quint check odin/diagram_command/command.qnt",
-  "quint test odin/diagram_command/command.qnt --main command --match '_run$'",
+  "quint test odin/diagram_command/command.qnt --main command --match '_run$' --backend rust",
   "RAVEN_RUNNER=odin/diagram_command/replay .raven/raven quint test odin/diagram_command/command.qnt safe 100 60 12345",
 ]
 
@@ -338,7 +338,7 @@ run = [
   "odin run odin/stream/example -out:.raven/stream-example",
   "RAVEN_LEAN_SRC=odin/stream/proofs .raven/raven lean prove odin/stream/proofs/Stream.lean",
   ".raven/raven quint check odin/stream/stream.qnt",
-  "quint test odin/stream/stream.qnt --main stream --match '_run$'",
+  "quint test odin/stream/stream.qnt --main stream --match '_run$' --backend rust",
   "RAVEN_RUNNER=odin/stream/replay .raven/raven quint test odin/stream/stream.qnt safe 100 60 12345",
 ]
 
@@ -366,8 +366,8 @@ run = [
   "odin test odin/diagram_window -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -vet -vet-packages:emaki_diagram_window -out:.raven/diagram-window-tests",
   ".raven/raven lean prove odin/diagram_window/Window.lean",
   ".raven/raven quint check odin/diagram_window/window.qnt",
-  "quint test odin/diagram_window/window.qnt --main window --match '_run$'",
-  "quint run odin/diagram_window/window.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345",
+  "quint test odin/diagram_window/window.qnt --main window --match '_run$' --backend rust",
+  "quint run odin/diagram_window/window.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "odin test odin/diagram_window/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/window-replay-native",
   "odin build odin/diagram_window/replay -vet -vet-packages:main -out:.raven/diagram-window-replay",
   "RAVEN_RUNNER=odin/diagram_window/replay .raven/raven quint test odin/diagram_window/window.qnt safe 100 60 12345",
@@ -391,7 +391,7 @@ run = [
   ".raven/raven quint check odin/vim/vim.qnt",
   "odin build odin/vim/replay -vet -vet-packages:main -out:.raven/vim-witness-replay",
   "python -B tests/vim_oracle/witnesses.py",
-  "quint run odin/vim/vim.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345",
+  "quint run odin/vim/vim.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "RAVEN_RUNNER=odin/vim/replay .raven/raven quint test odin/vim/vim.qnt safe 100 60 12345",
 ]
 
@@ -424,7 +424,7 @@ run = [
   "python -B tests/diagram_edit_oracle/window_commands.py .raven/window-commands",
   ".raven/raven lean prove odin/window_commands/Commands.lean",
   ".raven/raven quint check odin/window_commands/commands.qnt",
-  "quint test odin/window_commands/commands.qnt --main commands --match '_run$'",
+  "quint test odin/window_commands/commands.qnt --main commands --match '_run$' --backend rust",
   "odin build odin/window_commands/replay -vet -vet-packages:main -out:.raven/window-commands-replay",
   ".raven/window-commands-replay tests/regression/window-command-camera.itf.json",
   "RAVEN_RUNNER=odin/window_commands/replay .raven/raven quint test odin/window_commands/commands.qnt safe 100 60 12345",
