@@ -38,3 +38,19 @@ mise exec -- python "$deps" odin/document --forbid vendor/gekko
 mise exec -- python "$deps" odin/rich_commands --forbid vendor/gekko
 mise exec -- python "$deps" odin/rich_editor --require vendor/gekko/metal
 ```
+
+## Shared application behavior
+
+Emaki owns reusable application logic consumed by Bukko through its pinned
+Emaki checkout. Keep document pages, diagram state, reader composition,
+viewport demand and cache policies here. Gekko supplies macOS UI primitives
+and ergonomic interfaces over AppKit, Core Text and Metal. It never imports
+either application. New shared code must have a concrete caller and a tested
+ownership contract. Keep domain types out of generic platform APIs.
+
+For rendered text, share admission, exact key matching, byte accounting and
+GPU pin lifetimes in `odin/sprite_cache`. The strip host submits several
+frames concurrently. The library window defers a frame while another is in
+flight. The host chooses budgets and signals completion. Keep shaping and
+line breaking in `odin/text_cache` separate from final raster storage.
+Before switching Bukko, exercise both frame patterns and publish Emaki first.
