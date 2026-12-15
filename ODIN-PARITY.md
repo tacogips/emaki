@@ -12,7 +12,10 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [x] `crates/emaki-core/src/decor.rs` → [Odin](odin/decor/) · [tests](odin/decor/independent_test.odin) · [review](odin/decor/review.md)
 - [x] `crates/emaki-core/src/diff.rs` → [Odin](odin/diff/) · [tests](tests/diff_oracle/) · [review](odin/diff/review.md)
 - [x] `crates/emaki-core/src/doc.rs` → [Odin](odin/document/) · [tests](odin/document/tests.md) · [review](odin/document/review.md)
-- [ ] `crates/emaki-core/src/editor.rs`
+- [x] `crates/emaki-core/src/editor.rs` → [engine](odin/editor/editor.odin) · [integration tests](tests/editor_integration/) · [engine review](odin/editor/review.md) · [styles review](odin/editor/style_docs/review.md) · [Vim review](odin/editor/vim_review.md)
+  - `mise run test:editor-integration` covers UTF-8 edits, selection, read-only events, history, dirty state, IME composition, viewport changes and scene integration. The [transition tests](odin/editor/transition_test.odin) also check allocation failure and revision overflow.
+  - The [style tests](odin/editor/styles_review_test.odin) cover decoration remapping and palette ownership. The [Vim tests](odin/editor/vim_binding_test.odin) exercise modal input, caret shape, blur and shared history. Run `mise run test:editor-styles` and `mise run test:vim-binding` for the corresponding Lean audits and Quint replays.
+  - This row covers the headless engine. AppKit event dispatch and the code editor view have separate entries below.
 - [x] `crates/emaki-core/src/format.rs` → [Odin](odin/format/) · [Rust comparison](tests/format_oracle/) · [tests](odin/format/tests-r2.md) · [review](odin/format/review-r2.md)
 - [x] `crates/emaki-core/src/heightmap.rs` → [Odin](odin/heightmap/) · [tests](odin/heightmap/tests.md) · [review](odin/heightmap/review.md)
 - [x] `crates/emaki-core/src/highlight.rs` → [Odin](odin/highlight/) · [tests](tests/highlight_oracle/) · [review](odin/highlight/review.md)
