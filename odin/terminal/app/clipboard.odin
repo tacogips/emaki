@@ -1,12 +1,9 @@
 #+build darwin
 package main
 
-import "base:intrinsics"
 import "base:runtime"
 import "core:strings"
-import NS "core:sys/darwin/Foundation"
-import AK "vendor:darwin/AppKit"
-import "../../../vendor/gekko/ime"
+import pb "../../../vendor/gekko/pasteboard"
 
 // Clipboard is the injectable pasteboard. Tests and smoke use Mem_Clipboard only; the
 // interactive application alone wires the system pasteboard. Operations are synchronous
@@ -90,63 +87,19 @@ mem_release :: proc(ctx: rawptr, data: string, allocator: runtime.Allocator) {
 // ---------------------------------------------------------------------------
 // System pasteboard (interactive application only)
 
-PASTEBOARD_TYPE :: "public.utf8-plain-text"
-
-ns_string :: proc(s: string) -> ^NS.String {
-	return NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding)
-}
-
-ns_release :: proc(o: rawptr) {
-	if o != nil {
-		(^NS.Object)(o)->release()
-	}
-}
-
 system_clipboard :: proc() -> Clipboard {
 	return Clipboard{ctx = nil, write = sys_write, read = sys_read, release = sys_release}
 }
 
 @(private = "file")
 sys_write :: proc(ctx: rawptr, s: string) -> bool {
-	NS.scoped_autoreleasepool()
-	pb := (^NS.Object)(AK.Pasteboard.generalPasteboard())
-	if pb == nil {
-		return false
-	}
-	str := ns_string(s)
-	typ := ns_string(PASTEBOARD_TYPE)
-	defer {
-		ns_release(str)
-		ns_release(typ)
-	}
-	if str == nil || typ == nil {
-		return false
-	}
-	intrinsics.objc_send(NS.Integer, pb, "clearContents")
-	return intrinsics.objc_send(bool, pb, "setString:forType:", str, typ)
+	return pb.write_text(s) == .None
 }
 
 @(private = "file")
 sys_read :: proc(ctx: rawptr, allocator: runtime.Allocator) -> (string, bool) {
-	NS.scoped_autoreleasepool()
-	pb := (^NS.Object)(AK.Pasteboard.generalPasteboard())
-	if pb == nil {
-		return "", false
-	}
-	typ := ns_string(PASTEBOARD_TYPE)
-	defer ns_release(typ)
-	if typ == nil {
-		return "", false
-	}
-	obj := intrinsics.objc_send(^NS.Object, pb, "stringForType:", typ)
-	if obj == nil {
-		return "", false
-	}
-	out, err := ime.ns_to_utf8(rawptr(obj), allocator)
-	if err != .None {
-		return "", false
-	}
-	return string(out), true
+	data, present, err := pb.read_text(allocator)
+	return string(data), present && err == .None
 }
 
 @(private = "file")

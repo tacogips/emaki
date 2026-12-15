@@ -10,10 +10,9 @@ package emaki_diagram_view
 
 import "base:runtime"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
 
 Error :: enum u8 {
 	None,
@@ -188,7 +187,7 @@ Prepare_Input :: struct {
 	camera:           dg.Diagram_Camera,
 	origin:           [2]f64, // canvas origin on the target, logical points
 	size:             [2]f64, // canvas size, logical points
-	clip:             metal.Rect, // host clip, logical points
+	clip:             gpu.Rect, // host clip, logical points
 	target:           paths.Target,
 	overlay:          ^Overlay, // may be nil
 	overlay_revision: u64,
@@ -271,7 +270,6 @@ alloc_or_nil :: proc(a: runtime.Allocator) -> runtime.Allocator {
 }
 
 @(private)
-device_of :: proc(r: ^metal.Renderer) -> ^MTL.Device {
-	if r == nil {return nil}
-	return r.device
+device_of :: proc(r: ^gpu.Renderer) -> ^gpu.Device {
+	return gpu.borrow_device(r)
 }

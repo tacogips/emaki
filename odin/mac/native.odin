@@ -17,7 +17,7 @@ package main
 
 import "base:intrinsics"
 import ObjC "core:sys/darwin/ObjectiveC"
-import AK "vendor:darwin/AppKit"
+import pb "../../vendor/gekko/pasteboard"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
 import ime "../../vendor/gekko/ime"
@@ -404,49 +404,11 @@ install_class :: proc(cls: NS.Class) -> bool {
 
 // ---- pasteboard ----------------------------------------------------------------------------
 
-PASTEBOARD_TYPE :: "public.utf8-plain-text"
-
-general_pasteboard :: proc() -> ^NS.Object {
-	return (^NS.Object)(AK.Pasteboard.generalPasteboard())
-}
-
 pasteboard_write :: proc(h: ^Host, s: string) -> bool {
-	NS.scoped_autoreleasepool()
-	pb := general_pasteboard()
-	if pb == nil {
-		return false
-	}
-	str := ns_string(s)
-	typ := ns_string(PASTEBOARD_TYPE)
-	defer {
-		ns_release(str)
-		ns_release(typ)
-	}
-	if str == nil || typ == nil {
-		return false
-	}
-	intrinsics.objc_send(NS.Integer, pb, "clearContents")
-	return intrinsics.objc_send(bool, pb, "setString:forType:", str, typ)
+	return pb.write_text(s) == .None
 }
 
 pasteboard_read :: proc(h: ^Host) -> (data: []u8, ok: bool) {
-	NS.scoped_autoreleasepool()
-	pb := general_pasteboard()
-	if pb == nil {
-		return nil, false
-	}
-	typ := ns_string(PASTEBOARD_TYPE)
-	defer ns_release(typ)
-	if typ == nil {
-		return nil, false
-	}
-	obj := intrinsics.objc_send(^NS.Object, pb, "stringForType:", typ)
-	if obj == nil {
-		return nil, false
-	}
-	out, err := ime.ns_to_utf8(rawptr(obj), h.allocator)
-	if err != .None {
-		return nil, false
-	}
-	return out, true
+	bytes, present, err := pb.read_text(h.allocator)
+	return bytes, present && err == .None
 }

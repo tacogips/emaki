@@ -4,10 +4,9 @@ package emaki_diagram_view
 import "base:runtime"
 import "core:math"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
 
 // ---------------------------------------------------------------------------------------
 // Prepared generation.
@@ -40,8 +39,7 @@ Sprite_Rec :: struct {
 // and the scissor (clip ∩ sprite ∩ target) in target pixels.
 Sprite_Op :: struct {
 	rec:     ^Sprite_Rec,
-	consts:  text.Sprite_Constants,
-	scissor: [4]int, // left, top, right, bottom
+	using prepared: text.Prepared_Sprite,
 }
 
 Frame_Key :: struct {
@@ -49,10 +47,10 @@ Frame_Key :: struct {
 	overlay_revision: u64,
 	camera:           dg.Diagram_Camera,
 	origin, size:     [2]f64,
-	clip:             metal.Rect,
+	clip:             gpu.Rect,
 	logical:          [2]f64,
 	pixels:           [2]int,
-	device:           ^MTL.Device,
+	device:           ^gpu.Device,
 	has_overlay:      bool,
 }
 
@@ -61,8 +59,8 @@ Frame :: struct {
 	key:         Frame_Key,
 	generation:  u64,
 	target:      paths.Target,
-	device:      ^MTL.Device,
-	quads:       [dynamic]metal.Quad,
+	device:      ^gpu.Device,
+	quads:       [dynamic]gpu.Quad,
 	prepared:    [dynamic]^paths.Prepared, // owned, stable addresses
 	draws:       [dynamic]paths.Draw,
 	sprites:     [dynamic]Sprite_Op,
@@ -117,7 +115,7 @@ Builder :: struct {
 	es:            dg.Eval_Scratch,
 	hard_lines:    [dynamic]string,
 	vis_lines:     [dynamic]string,
-	eff:           metal.Rect, // host clip ∩ canvas ∩ target, logical
+	eff:           gpu.Rect, // host clip ∩ canvas ∩ target, logical
 	target:        paths.Target,
 	scale:         [2]f64, // device pixels per logical point
 	family:        string,
@@ -139,20 +137,20 @@ Touch :: struct {
 	prev: u64,
 }
 
-rect_intersect :: proc(a, b: metal.Rect) -> metal.Rect {
+rect_intersect :: proc(a, b: gpu.Rect) -> gpu.Rect {
 	x0 := max(a.x, b.x)
 	y0 := max(a.y, b.y)
 	x1 := min(a.x + a.width, b.x + b.width)
 	y1 := min(a.y + a.height, b.y + b.height)
-	return metal.Rect{x0, y0, max(x1 - x0, 0.0), max(y1 - y0, 0.0)}
+	return gpu.Rect{x0, y0, max(x1 - x0, 0.0), max(y1 - y0, 0.0)}
 }
 
-rect_empty :: proc(r: metal.Rect) -> bool {
+rect_empty :: proc(r: gpu.Rect) -> bool {
 	return !(r.width > 0) || !(r.height > 0)
 }
 
-rect_from_corners :: proc(a, b: paths.Point) -> metal.Rect {
-	return metal.Rect{min(a.x, b.x), min(a.y, b.y), abs(b.x - a.x), abs(b.y - a.y)}
+rect_from_corners :: proc(a, b: paths.Point) -> gpu.Rect {
+	return gpu.Rect{min(a.x, b.x), min(a.y, b.y), abs(b.x - a.x), abs(b.y - a.y)}
 }
 
 @(private)
@@ -224,17 +222,17 @@ push_span :: proc(b: ^Builder, kind: Op_Kind, first: int) -> Error {
 }
 
 @(private)
-push_quad :: proc(b: ^Builder, bounds: metal.Rect, color: Rgba) -> Error {
+push_quad :: proc(b: ^Builder, bounds: gpu.Rect, color: Rgba) -> Error {
 	if rect_empty(b.eff) || !(color[3] > 0) {return .None}
 	f := b.frame
-	if _, aerr := append(&f.quads, metal.Quad{bounds = bounds, clip = b.eff, rgba = color}); aerr != nil {return .Allocation}
-	if e := charge(b, size_of(metal.Quad)); e != .None {return e}
+	if _, aerr := append(&f.quads, gpu.Quad{bounds = bounds, clip = b.eff, rgba = color}); aerr != nil {return .Allocation}
+	if e := charge(b, size_of(gpu.Quad)); e != .None {return e}
 	return push_span(b, .Quads, len(f.quads) - 1)
 }
 
 // Prepares the commands currently in `b.conv` with `style` and records the draw.
 @(private)
-finish_path :: proc(b: ^Builder, style: paths.Style, color: Rgba, clip: metal.Rect) -> Error {
+finish_path :: proc(b: ^Builder, style: paths.Style, color: Rgba, clip: gpu.Rect) -> Error {
 	if b.conv.err != .None {return b.conv.err}
 	if b.conv.segments == 0 || !(color[3] > 0) || rect_empty(clip) {return .None}
 	if e := check_scratch(b); e != .None {return e}
@@ -269,7 +267,7 @@ fill_path :: proc(b: ^Builder, rule: paths.Fill_Rule, color: Rgba) -> Error {
 }
 
 @(private)
-stroke_path :: proc(b: ^Builder, style: paths.Stroke_Style, color: Rgba, clip: metal.Rect) -> Error {
+stroke_path :: proc(b: ^Builder, style: paths.Stroke_Style, color: Rgba, clip: gpu.Rect) -> Error {
 	return finish_path(b, style, color, clip)
 }
 
@@ -306,7 +304,7 @@ build_grid :: proc(b: ^Builder) -> Error {
 			wx := f64(ix0 + i64(i)) * step
 			wy := f64(iy0 + i64(j)) * step
 			p := project(&b.pj, wx, wy)
-			if e := push_quad(b, metal.Rect{p.x, p.y, 1, 1}, color); e != .None {return e}
+			if e := push_quad(b, gpu.Rect{p.x, p.y, 1, 1}, color); e != .None {return e}
 		}
 	}
 	return .None
@@ -440,7 +438,7 @@ build_selection :: proc(b: ^Builder, el: ^dg.Element, shape: ^dg.Evaluated_Shape
 	}
 	square :: proc(bld: ^Builder, wx, wy: f64) -> Error {
 		c := project(&bld.pj, wx, wy)
-		return push_quad(bld, metal.Rect{c.x - HANDLE_HALF_PT, c.y - HANDLE_HALF_PT, HANDLE_SIZE_PT, HANDLE_SIZE_PT}, BLUE(1.0))
+		return push_quad(bld, gpu.Rect{c.x - HANDLE_HALF_PT, c.y - HANDLE_HALF_PT, HANDLE_SIZE_PT, HANDLE_SIZE_PT}, BLUE(1.0))
 	}
 	for hp in hs.resize {
 		if e := square(b, hp.x, hp.y); e != .None {return e}
@@ -524,7 +522,7 @@ build_connector :: proc(b: ^Builder, conn: ^dg.Connector) -> Error {
 		box := LABEL_BOX_PT
 		font_world := 14.0
 		if fs, fok := fields.font_size.?; fok {font_world = fs}
-		if e := draw_label(b, str, metal.Rect{p.x - box.x / 2, p.y - box.y / 2, box.x, box.y}, font_world * zoom); e != .None {return e}
+		if e := draw_label(b, str, gpu.Rect{p.x - box.x / 2, p.y - box.y / 2, box.x, box.y}, font_world * zoom); e != .None {return e}
 	}
 
 	Head :: struct {
@@ -656,7 +654,7 @@ frame_build :: proc(v: ^View, scene: ^Scene, in_: ^Prepare_Input, key: Frame_Key
 	frame.generation = v.generation + 1
 	frame.target = in_.target
 	frame.device = device_of(v.renderer)
-	frame.quads = make([dynamic]metal.Quad, 0, 0, a)
+	frame.quads = make([dynamic]gpu.Quad, 0, 0, a)
 	frame.prepared = make([dynamic]^paths.Prepared, 0, 0, a)
 	frame.draws = make([dynamic]paths.Draw, 0, 0, a)
 	frame.sprites = make([dynamic]Sprite_Op, 0, 0, a)
@@ -726,8 +724,8 @@ frame_fill :: proc(b: ^Builder) -> Error {
 	// everything off-screen): cache + published scene + candidate scene + generations.
 	if total, tok := candidate_total(b, 0); !tok || total > b.v.limits.retained_bytes {return .Limit}
 	// Effective clip: target ∩ host clip ∩ canvas.
-	target_rect := metal.Rect{0, 0, in_.target.logical.x, in_.target.logical.y}
-	canvas := metal.Rect{in_.origin.x, in_.origin.y, in_.size.x, in_.size.y}
+	target_rect := gpu.Rect{0, 0, in_.target.logical.x, in_.target.logical.y}
+	canvas := gpu.Rect{in_.origin.x, in_.origin.y, in_.size.x, in_.size.y}
 	b.eff = rect_intersect(rect_intersect(target_rect, in_.clip), canvas)
 	if rect_empty(b.eff) {return .None}
 

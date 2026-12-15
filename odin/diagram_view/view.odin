@@ -3,14 +3,12 @@ package emaki_diagram_view
 
 import "base:runtime"
 import dg "../diagram"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // Ownership
-//   borrowed (must outlive the view): the ready metal.Renderer and both painters, which
+//   borrowed (must outlive the view): the ready gpu.Renderer and both painters, which
 //     must have been created from that renderer. Input slices and strings are read only
 //     during `view_prepare`.
 //   owned: the scene (paint index, sidecar copy), the published generation, retired
@@ -19,7 +17,7 @@ import MTL "vendor:darwin/Metal"
 //     `view_destroy`. Nothing here waits for the GPU, reads back or creates a pipeline.
 View :: struct {
 	allocator:    runtime.Allocator,
-	renderer:     ^metal.Renderer,
+	renderer:     ^gpu.Renderer,
 	path_painter: ^paths.Painter,
 	text_painter: ^text.Painter,
 	limits:       Limits,
@@ -35,16 +33,14 @@ View :: struct {
 
 view_init :: proc(
 	v: ^View,
-	renderer: ^metal.Renderer,
+	renderer: ^gpu.Renderer,
 	path_painter: ^paths.Painter,
 	text_painter: ^text.Painter,
 	allocator := context.allocator,
 ) -> Error {
 	if v == nil || v.ready {return .Bad_Input}
 	v^ = {}
-	if renderer == nil || renderer.state != .Ready || renderer.device == nil {return .Not_Ready}
-	if path_painter == nil || !path_painter.ready || path_painter.renderer != renderer {return .Not_Ready}
-	if text_painter == nil || !text_painter.ready || text_painter.renderer != renderer || text_painter.pipeline == nil {return .Not_Ready}
+	if !gpu.ready(renderer) || !paths.bound_to(path_painter, renderer) || !text.bound_to(text_painter, renderer) {return .Not_Ready}
 	v.allocator = allocator
 	v.renderer = renderer
 	v.path_painter = path_painter
@@ -81,10 +77,7 @@ view_destroy :: proc(v: ^View) {
 view_usable :: proc(v: ^View) -> bool {
 	if v == nil || !v.ready || v.renderer == nil {return false}
 	r := v.renderer
-	if r.state != .Ready || r.device == nil || r.queue == nil {return false}
-	if v.path_painter == nil || !v.path_painter.ready || v.path_painter.renderer != r {return false}
-	if v.text_painter == nil || !v.text_painter.ready || v.text_painter.renderer != r || v.text_painter.pipeline == nil {return false}
-	return true
+	return gpu.ready(r) && paths.bound_to(v.path_painter, r) && text.bound_to(v.text_painter, r)
 }
 
 @(private)
@@ -253,13 +246,11 @@ validate_frame :: proc(v: ^View, f: ^Frame) -> Error {
 		}
 	}
 	if q != len(f.quads) || d != len(f.draws) || s != len(f.sprites) {return .Bad_Input}
-	for op in f.sprites {
-		rec := op.rec
-		if rec == nil || !rec.sprite.ready || rec.sprite.texture == nil {return .Stale}
-		if rec.sprite.device != device {return .Stale}
-		sc := op.scissor
-		if !(0 <= sc[0] && sc[0] < sc[2] && sc[2] <= w && 0 <= sc[1] && sc[1] < sc[3] && sc[3] <= h) {return .Bad_Input}
-		if op.consts.size.x != i32(rec.sprite.width) || op.consts.size.y != i32(rec.sprite.height) {return .Bad_Input}
+	for &op in f.sprites {
+		if op.rec == nil {return .Stale}
+		err := text.validate_prepared(v.text_painter, &op.rec.sprite, &op.prepared, {w, h})
+		if err == .Not_Ready {return .Stale}
+		if err != .None {return .Bad_Input}
 	}
 	return .None
 }
@@ -269,53 +260,40 @@ validate_frame :: proc(v: ^View, f: ^Frame) -> Error {
 // state. Everything is verified before the first setter. The encoder is never opened,
 // ended, retained or submitted; bindings are left dirty and the scissor is restored to the
 // full target. A generation with no work touches nothing and returns a nil submission.
-view_encode :: proc(v: ^View, enc: ^MTL.RenderCommandEncoder, target: paths.Target) -> (sub: Submission, err: Error) {
+view_encode :: proc(v: ^View, enc: ^gpu.Encoder, target: paths.Target) -> (sub: Submission, err: Error) {
 	if !view_usable(v) {return {}, .Not_Ready}
 	f := v.current
 	if f == nil {return {}, .Not_Ready}
 	if enc == nil {return {}, .Bad_Input}
 	if f.target != target {return {}, .Stale}
-	if enc->device() != v.renderer.device {return {}, .Metal}
+	if !gpu.owns_encoder(v.renderer, enc) {return {}, .Metal}
 	if e := validate_frame(v, f); e != .None {return {}, e}
 	if len(f.spans) == 0 {return {}, .None}
 	if perr := paths.validate_draws(v.path_painter, target, f.draws[:]); perr != .None {return {}, to_error_paths(perr)}
 
-	w, h := target.pixels.x, target.pixels.y
-	full := MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)}
-	enc->setScissorRect(full)
+	gpu.reset_clip(enc, target.pixels)
 	for sp in f.spans {
 		switch sp.kind {
 		case .Quads:
-			metal.emit_quads(v.renderer, enc, target.logical, target.pixels, f.quads[sp.first:sp.first + sp.count], nil)
+			gpu.emit_quads(v.renderer, enc, target.logical, target.pixels, f.quads[sp.first:sp.first + sp.count], nil)
 		case .Paths:
 			if perr := paths.emit_paths(v.path_painter, enc, target, f.draws[sp.first:sp.first + sp.count]); perr != .None {
 				// Cannot happen after the whole-array validation; report it faithfully.
-				enc->setScissorRect(full)
+				gpu.reset_clip(enc, target.pixels)
 				return {}, to_error_paths(perr)
 			}
 		case .Sprites:
-			enc->setRenderPipelineState(v.text_painter.pipeline)
+			if !text.bind_prepared(v.text_painter, enc) {return {}, .Metal}
 			for i in sp.first ..< sp.first + sp.count {
 				op := &f.sprites[i]
-				bytes := ([^]byte)(&op.consts)[:size_of(text.Sprite_Constants)]
-				enc->setVertexBytes(bytes, 0)
-				enc->setFragmentTexture(op.rec.sprite.texture, 0)
-				enc->setScissorRect(
-					MTL.ScissorRect {
-						x = NS.UInteger(op.scissor[0]),
-						y = NS.UInteger(op.scissor[1]),
-						width = NS.UInteger(op.scissor[2] - op.scissor[0]),
-						height = NS.UInteger(op.scissor[3] - op.scissor[1]),
-					},
-				)
-				enc->drawPrimitives(.TriangleStrip, 0, 4)
+				text.emit_prevalidated(enc, &op.rec.sprite, &op.prepared)
 			}
 			// Never leave a per-sprite scissor active for the next span (quads never set one,
 			// and an all-invisible path span issues no setters).
-			enc->setScissorRect(full)
+			gpu.reset_clip(enc, target.pixels)
 		}
 	}
-	enc->setScissorRect(full)
+	gpu.reset_clip(enc, target.pixels)
 	f.in_flight += 1
 	v.stats.encodes += 1
 	return Submission{frame = f}, .None

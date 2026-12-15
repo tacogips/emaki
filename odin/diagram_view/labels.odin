@@ -143,7 +143,7 @@ push_sprite :: proc(b: ^Builder, rec: ^Sprite_Rec, baseline: [2]f64, clip: gpu.R
 	}
 	lw, lh := b.target.logical.x, b.target.logical.y
 	w, h := b.target.pixels.x, b.target.pixels.y
-	pl, visible, perr := text.plan_draw(text.Draw{sprite = &rec.sprite, baseline = baseline, clip = clip}, lw, lh, w, h, b.scale)
+	prepared, visible, perr := text.prepare_sprite(text.Draw{sprite = &rec.sprite, baseline = baseline, clip = clip}, {lw, lh}, {w, h}, b.scale)
 	if perr != .None {
 		rec_release(rec)
 		return to_error_text(perr)
@@ -152,18 +152,7 @@ push_sprite :: proc(b: ^Builder, rec: ^Sprite_Rec, baseline: [2]f64, clip: gpu.R
 		rec_release(rec)
 		return .None
 	}
-	sp := &rec.sprite
-	ox, oy := pl.origin.x, pl.origin.y
-	consts := text.Sprite_Constants {
-		rect   = {gpu.ndc_x(ox, w), gpu.ndc_y(oy, h), gpu.ndc_x(ox + sp.width, w), gpu.ndc_y(oy + sp.height, h)},
-		origin = {i32(ox), i32(oy)},
-		size   = {i32(sp.width), i32(sp.height)},
-	}
-	op := Sprite_Op {
-		rec     = rec,
-		consts  = consts,
-		scissor = {pl.scissor.left, pl.scissor.top, pl.scissor.right, pl.scissor.bottom},
-	}
+	op := Sprite_Op{rec = rec, prepared = prepared}
 	if _, aerr := append(&f.sprites, op); aerr != nil {
 		rec_release(rec)
 		return .Allocation

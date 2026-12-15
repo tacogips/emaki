@@ -16,7 +16,7 @@ import "core:time"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
-import AK "vendor:darwin/AppKit"
+import pb "../../vendor/gekko/pasteboard"
 import MTL "vendor:darwin/Metal"
 import ime "../../vendor/gekko/ime"
 import gm "../../vendor/gekko/metal"
@@ -704,13 +704,6 @@ window_of_screen :: proc(user: rawptr, p: ime.Point) -> (rl.Point, bool) {
 // ---------------------------------------------------------------------------
 // Pasteboard
 
-PASTEBOARD_TYPE :: "public.utf8-plain-text"
-
-@(private)
-ns_string :: proc(s: string) -> ^NS.String {
-	return NS.String.alloc()->initWithBytes(raw_data(s), NS.UInteger(len(s)), NS.UTF8StringEncoding)
-}
-
 @(private)
 production_clipboard :: proc(h: ^Host) -> Clipboard {
 	return Clipboard{user = h, read = pasteboard_read, write = pasteboard_write}
@@ -718,46 +711,14 @@ production_clipboard :: proc(h: ^Host) -> Clipboard {
 
 @(private)
 pasteboard_write :: proc(user: rawptr, value: string) -> bool {
-	NS.scoped_autoreleasepool()
-	pb := (^NS.Object)(AK.Pasteboard.generalPasteboard())
-	if pb == nil {
-		return false
-	}
-	str := ns_string(value)
-	typ := ns_string(PASTEBOARD_TYPE)
-	defer {
-		if str != nil {(^NS.Object)(str)->release()}
-		if typ != nil {(^NS.Object)(typ)->release()}
-	}
-	if str == nil || typ == nil {
-		return false
-	}
-	intrinsics.objc_send(NS.Integer, pb, "clearContents")
-	return intrinsics.objc_send(bool, pb, "setString:forType:", str, typ)
+	return pb.write_text(value) == .None
 }
 
-// The returned string lives in the temp allocator until the next settle; Panel copies it.
+// The panel copies the temporary bytes before the next settle.
 @(private)
 pasteboard_read :: proc(user: rawptr) -> (value: string, present, ok: bool) {
-	NS.scoped_autoreleasepool()
-	pb := (^NS.Object)(AK.Pasteboard.generalPasteboard())
-	if pb == nil {
-		return "", false, false
-	}
-	typ := ns_string(PASTEBOARD_TYPE)
-	defer if typ != nil {(^NS.Object)(typ)->release()}
-	if typ == nil {
-		return "", false, false
-	}
-	obj := intrinsics.objc_send(^NS.Object, pb, "stringForType:", typ)
-	if obj == nil {
-		return "", false, true // text is unavailable: a distinct, successful answer
-	}
-	data, err := ime.ns_to_utf8(rawptr(obj), context.temp_allocator)
-	if err != .None {
-		return "", false, false
-	}
-	return string(data), true, true
+	bytes, has_text, err := pb.read_text(context.temp_allocator)
+	return string(bytes), has_text, err == .None
 }
 
 // The AppKit text-client class. Each wrapper brackets exactly one native delivery: begin_native
