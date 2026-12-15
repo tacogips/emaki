@@ -248,3 +248,29 @@ test_initial_arrangement_has_paired_and_single_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, r1.y, r2.y) // 1 and 2 share a row
 	testing.expect(t, r5.y > r1.y) // 5 is alone on a later row
 }
+
+@(test)
+test_smoke_scroll_survives_window_growth_and_content_rebuild :: proc(t: ^testing.T) {
+	a := test_app_make(t)
+	defer test_app_free(a)
+	adapter_resize(&a.ad, window.Metrics{width = 628, height = 721, scale = 2, pixel_w = 1256, pixel_h = 1442, revision = 2})
+	_, normal := bi.view_scroll(&a.view)
+	testing.expect_value(t, normal, f32(0))
+
+	a.smoke = true
+	testing.expect(t, bi.view_load(&a.view, app_content(a)).status == .Ok)
+	testing.expect(t, click(a, bi.Key{scope = .Toolbar, role = .Icon_Label_Button, local = ID_REFRESH}))
+	testing.expect(t, click(a, bi.Key{scope = .Toolbar, role = .Toggle, local = ID_SPIN}))
+	testing.expect(t, !a.failed && a.data.refreshes == 1 && !a.data.spin_on)
+	snap, ok := bi.view_snapshot(&a.view)
+	testing.expect(t, ok && snap.max_scroll >= 32)
+	x, y := center_of(snap.viewport)
+	adapter_scroll(&a.ad, window.Scroll{x = x, y = y, dy = -2})
+	off, _ := bi.view_scroll(&a.view)
+	testing.expect_value(t, off, f32(32))
+
+	a.smoke = false
+	testing.expect(t, bi.view_load(&a.view, app_content(a)).status == .Ok)
+	_, restored := bi.view_scroll(&a.view)
+	testing.expect_value(t, restored, normal)
+}

@@ -105,13 +105,23 @@ app_apply_theme :: proc(a: ^App) -> bool {
 	return true
 }
 
+// A window manager may expand the window after Boot. Keep real scrollable
+// content through every smoke rebuild, including refresh and spinner changes.
+app_content :: proc(a: ^App) -> bi.Content {
+	c := data_content(&a.data)
+	if a.smoke {
+		a.data.panels[PANEL_COUNT - 1].height = 4096
+	}
+	return c
+}
+
 // app_update_content rebuilds the Content from the host state and applies it as one staged
 // replacement. The view keeps its arrangement, scroll and focus.
 app_update_content :: proc(a: ^App, sync := true) -> bool {
 	if sync {
 		app_sync_catalog(a)
 	}
-	c := data_content(&a.data)
+	c := app_content(a)
 	r := bi.view_update(&a.view, c)
 	if r.status != .Ok {
 		fail(a, "view_update: %v", r.status)
@@ -417,7 +427,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	}
 	adapter_init(&a.ad, &a.view)
 	a.ad.painter = &a.painter
-	c := data_content(&a.data)
+	c := app_content(a)
 	if r := bi.view_load(&a.view, c); r.status != .Ok {
 		fail(a, "view_load: %v", r.status)
 		return false

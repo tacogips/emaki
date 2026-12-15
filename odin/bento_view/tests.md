@@ -102,3 +102,19 @@ opaque tooltip over a translucent tile, two spinner phases, clipped text with an
 twin, and a real `bi.View` drag (skeleton bars, floating chip, layering over the toolbar,
 exact restoration after cancel). `test_oracle_rejects_omitted_and_swapped` shows that an
 omitted, swapped or wrong-theme render fails the same probes.
+
+## Window growth during smoke
+
+A window manager expanded the initial 560 × 560 window to 628 × 721 points
+at 2× scale between Boot and Wheel. The 619-point viewport then covered
+the entire demo and correctly clamped both wheel directions to zero.
+The smoke catalog now uses a 4096-point final card on load and every
+content update. Normal interactive windows retain the original heights.
+
+The adapter regression loads the two catalogs at the observed dimensions,
+refreshes the counters, toggles the spinner, and checks that two downward
+lines move the smoke viewport by 32 points. Reloading the normal catalog
+restores a zero scroll range. The live check still requires the wheel
+movement and a real resize with a completed frame. On macOS the optimized
+run with Metal validation passed all 18 checks, completed 21 of 21 submitted
+frames, reported zero GPU failures and closed once. Frame counts may vary.

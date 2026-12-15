@@ -77,9 +77,9 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/app.rs`
 - [ ] `crates/emaki-gpui/src/color.rs`
 - [ ] `crates/emaki-gpui/src/fonts.rs`
-- [ ] `crates/emaki-gpui/src/kit/bento.rs`
+- [x] `crates/emaki-gpui/src/kit/bento.rs` → [Odin](odin/bento_view/) · [tests](odin/bento_view/tests.md) · [review](odin/bento_view/review-loop.md)
 - [x] `crates/emaki-gpui/src/kit/bento_grid.rs` → [Odin](odin/bento_grid/) · [tests](odin/bento_grid/tests.md) · [review](odin/bento_grid/review-r2.md)
-- [ ] `crates/emaki-gpui/src/kit/bento_icons.rs`
+- [x] `crates/emaki-gpui/src/kit/bento_icons.rs` → [Odin](odin/bento_view/) · [tests](odin/bento_view/tests.md) · [review](odin/bento_view/review-loop.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip.rs` → [controller](odin/strip_controller/) · [Metal host](odin/strip_window/) · [tests](odin/strip_window/tests.md) · [controller review](odin/strip_controller/review-r3.md) · [host review](odin/strip_window/review-r4.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
@@ -116,7 +116,7 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/document_view/snapshot.rs`
 - [ ] `crates/emaki-gpui/src/kit/document_view/styles.rs`
 - [x] `crates/emaki-gpui/src/kit/draw_canvas.rs` → [controller](odin/drawing_input/) · [Metal](odin/drawing_view/) · [window](odin/drawing_window/) · [tests](odin/drawing_window/tests.md) · [review](odin/drawing_window/review.md)
-- [ ] `crates/emaki-gpui/src/kit/icon_button.rs`
+- [x] `crates/emaki-gpui/src/kit/icon_button.rs` → [Odin](odin/bento_view/) · [tests](odin/bento_view/tests.md) · [review](odin/bento_view/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/input.rs`
 - [ ] `crates/emaki-gpui/src/kit/lasso_overlay.rs`
 - [ ] `crates/emaki-gpui/src/kit/lasso_surface.rs`
