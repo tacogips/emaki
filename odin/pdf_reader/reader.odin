@@ -185,10 +185,24 @@ reader_init :: proc(r: ^Reader, cache: ^pc.Page_Bitmap_Cache, reg: ^Registry, so
 	if merr != .None {
 		return merr
 	}
+	// Non-allocating conflict check first (cache_register traps on a conflicting binding);
+	// the allocating bind happens after the consumer exists so a bind failure unwinds like a
+	// subscription failure.
+	if !registry_source_compatible(reg, source) {
+		hm.destroy(&m)
+		return .Bad_Input
+	}
 	consumer, cres := pc.cache_register(cache, source)
 	if cres != .None {
 		hm.destroy(&m)
 		return error_from_resource(cres)
+	}
+	if berr := registry_bind(reg, source); berr != .None {
+		pc.cache_release_consumer(cache, consumer)
+		reg.consumer_releases += 1
+		registry_flush(reg)
+		hm.destroy(&m)
+		return berr
 	}
 	r.self = r
 	r.allocator = allocator
@@ -212,6 +226,7 @@ reader_init :: proc(r: ^Reader, cache: ^pc.Page_Bitmap_Cache, reg: ^Registry, so
 	tok, serr := registry_subscribe(reg, r)
 	if serr != .None {
 		pc.cache_release_consumer(cache, consumer)
+		registry_unbind(reg, sid)
 		reg.consumer_releases += 1
 		registry_flush(reg)
 		hm.destroy(&r.hmap)
@@ -242,6 +257,7 @@ reader_release :: proc(r: ^Reader) -> bool {
 	if r.has_consumer {
 		r.has_consumer = false
 		pc.cache_release_consumer(r.cache, r.consumer)
+		registry_unbind(reg, r.source_id)
 		reg.consumer_releases += 1
 	}
 	registry_flush(reg)
