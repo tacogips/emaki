@@ -1,3 +1,7 @@
+Use file reading and editing tools only in this step. Do not invoke the shell or request command approval. The separate Riela verify step runs the executable checks after test. Treat execution instructions below as requirements for those checks. Read the latest verification log and review on retries. Preserve all required checks and report any unexecuted results as pending.
+
+Write the implementation and fix defects in the allowed sources. A status report alone does not implement the design.
+
 # Catalog view for page sources
 
 Deliver a reusable Odin view corresponding to the entire Rust catalog_view.rs. Read .raven/reference/page-catalog/{catalog_grid,catalog_view}.rs from baseline 6937479572a8e8fa83aecd514469fa73a44d409d and the approved odin/page_catalog design and current code. The coordinator prepared both. The geometry worker owns odin/page_catalog and may make final corrections there. Import that package. Do not fork its logic. Record assumptions that need rechecking at integration.

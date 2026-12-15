@@ -1,3 +1,7 @@
+Use file reading and editing tools only in this step. Do not invoke the shell or request command approval. The separate Riela verify step runs the executable checks after test. Treat execution instructions below as requirements for those checks. Read the latest verification log and review on retries. Preserve all required checks and report any unexecuted results as pending.
+
+Write executable tests and repair coverage gaps in the allowed files. Use the last failed case to add a regression when appropriate. Leave pass or fail decisions to the verify command.
+
 # Play local rich-document video in Odin
 
 Port the Rust media driver and provider at 6937479572a8e8fa83aecd514469fa73a44d409d. Read .raven/media-reference/kit/media/{driver,mod,view,tests,ffmpeg_extra_tests}.rs and rich/playback.rs. Use odin/rich/playback.odin and the actual odin/rich store API as the state owner. Work only under odin/media_playback/. Keep UI-independent state, a reusable frame-source contract and deterministic scheduler independent of the macOS provider. The eventual video widget consumes frames through Gekko. No GPU implementation, Metal imports, AppKit UI or changes to vendor in this task.
