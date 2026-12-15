@@ -1,0 +1,288 @@
+"""Focused checks for odin/text_cache and its rich_layout integration.
+
+Run from the project root with the pinned Raven executable built:
+
+    mise exec -- python -B odin/text_cache/check.py
+
+Every step runs in the foreground, logs its command and exit status to
+.raven/text-cache-check.log, and stops at the first failure. Nothing here
+passes unless the command it ran exited zero (negative controls pass only when
+the mutated production code is rejected by a real test failure, not by a
+compile error).
+"""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path.cwd()
+package = Path("odin/text_cache")
+layout = Path("odin/rich_layout")
+model = package / "cache.qnt"
+raven = ".raven/raven"
+SEED = "12345"
+
+# Isolate temporary files, preserving the toolchain home. Quint caches its
+# evaluator under HOME and its archive installer cannot handle spaces there.
+build_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=True, text=True,
+                            stdout=subprocess.PIPE).stdout.strip()
+Path(build_root).mkdir(parents=True, exist_ok=True)
+run_dir = Path(tempfile.mkdtemp(prefix="run.", dir=build_root))
+(ROOT / ".raven").mkdir(exist_ok=True)
+out = Path(tempfile.mkdtemp(prefix="text-cache-", dir=ROOT / ".raven"))
+REAL_HOME = Path.home()
+BASE_ENV = {**os.environ, "TMPDIR": str(run_dir), "TMP": str(run_dir),
+            "TEMP": str(run_dir)}
+# Tools that live under the real HOME stay reachable through PATH; keep it.
+# The workflow captures stdout. Keep the per-run transcript separate.
+LOG = out / "commands.log"
+
+
+def log(text):
+    print(text, flush=True)
+    with LOG.open("a") as f:
+        f.write(text + "\n")
+
+
+def preflight():
+    """Missing tools are a failure, never a skip."""
+    path = BASE_ENV.get("PATH")
+    for tool in ("odin", "quint", "mise"):
+        if shutil.which(tool, path=path) is None:
+            raise SystemExit(f"Missing required tool: {tool}")
+    if not (ROOT / raven).is_file() or not os.access(ROOT / raven, os.X_OK):
+        raise SystemExit(f"Missing pinned Raven executable: {raven}")
+    version = subprocess.run(["quint", "--version"], env=BASE_ENV, text=True, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT).stdout
+    if "0.35.0" not in version:
+        raise SystemExit(f"Quint 0.35.0 is required, found: {version.strip()}")
+    log(f"quint {version.strip()}")
+    # The Rust backend evaluator must already be cached: the check never uses the
+    # network, and a download into a path containing spaces breaks Quint's tar call.
+    cache = REAL_HOME / ".quint"
+    if not any(cache.glob("rust-evaluator-*/quint_evaluator*")):
+        raise SystemExit(f"Quint Rust evaluator is not cached under {cache}; install it once "
+                         "outside this check (it is never downloaded here)")
+
+
+def tests_run(output, what):
+    """Coverage: the Odin test runner must have run a nonzero number of tests."""
+    m = re.search(r"Finished (\d+) tests?", output)
+    if not m or int(m.group(1)) == 0:
+        raise SystemExit(f"{what}: no tests ran")
+    return int(m.group(1))
+
+
+def run(*args, expect_fail=False, capture=False, **env):
+    """Run one foreground command, log its status, and fail unless it meets expectation."""
+    args = [str(a) for a in args]
+    log("$ " + " ".join(args))
+    proc = subprocess.run(args, env={**BASE_ENV, **env}, text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT)
+    log(proc.stdout)
+    log(f"exit {proc.returncode}")
+    if expect_fail:
+        return proc
+    if proc.returncode != 0:
+        raise SystemExit(f"FAILED ({proc.returncode}): {' '.join(args)}")
+    return proc
+
+
+def deps():
+    script = ".agents/skills/odin-package-design/scripts/deps.py"
+    run(sys.executable, "-B", script, package, "--forbid", "vendor/gekko", "--forbid", "vendor/raven",
+        "--forbid", "odin/rich_paint")
+    run(sys.executable, "-B", script, package / "replay", "--require", package,
+        "--require", "vendor/raven/quint-odin", "--forbid", "vendor/gekko")
+    run(sys.executable, "-B", script, layout, "--require", package, "--forbid", "odin/rich_paint")
+
+
+def odin_tests():
+    run("odin", "check", package, "-no-entry-point", "-vet")
+    run("odin", "check", layout, "-no-entry-point", "-vet")
+    for mode in ("none", "speed"):
+        proc = run("odin", "test", package, "-vet", f"-o:{mode}", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                   "-define:ODIN_TEST_THREADS=1", f"-out:{out}/cache-{mode}")
+        log(f"text_cache -o:{mode}: {tests_run(proc.stdout, 'text_cache')} tests")
+        proc = run("odin", "test", layout, "-vet", f"-o:{mode}",
+                   "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-define:ODIN_TEST_THREADS=1",
+                   f"-out:{out}/layout-{mode}")
+        log(f"rich_layout -o:{mode}: {tests_run(proc.stdout, 'rich_layout')} tests")
+        measures = [l for l in proc.stdout.splitlines() if "MEASURE" in l]
+        if not measures:
+            raise SystemExit("No MEASURE lines: the native measurement test did not run")
+        (out / f"measure-{mode}.txt").write_text("\n".join(measures) + "\n")
+    # Deterministic: the counters must be identical between optimisation modes.
+    a = (out / "measure-none.txt").read_text()
+    b = (out / "measure-speed.txt").read_text()
+    if a != b:
+        raise SystemExit("Measurement counters differ between -o:none and -o:speed")
+    log("measurement counters identical across modes")
+
+
+def build_model_copy():
+    """Build the replay driver, read the base charges, and bake them into a model copy."""
+    runner = out / "replay"
+    run("odin", "build", package / "replay", "-vet", "-vet-packages:main", f"-out:{runner}")
+    consts = run(runner, "constants").stdout
+    shape = re.search(r"SHAPE_BASE=(\d+)", consts)
+    lay = re.search(r"LAYOUT_BASE=(\d+)", consts)
+    if not shape or not lay:
+        raise SystemExit("replay constants did not print SHAPE_BASE and LAYOUT_BASE")
+    text = model.read_text()
+    text, n1 = re.subn(r"(pure val SHAPE_BASE: int =) \d+", rf"\1 {shape.group(1)}", text)
+    text, n2 = re.subn(r"(pure val LAYOUT_BASE: int =) \d+", rf"\1 {lay.group(1)}", text)
+    if n1 != 1 or n2 != 1:
+        raise SystemExit("Could not rewrite SHAPE_BASE/LAYOUT_BASE in the model")
+    baked = out / "cache.qnt"
+    baked.write_text(text)
+    return runner, baked
+
+
+def replayed(runner, traces):
+    """Replay every trace; coverage means each has transitions and all were counted."""
+    if not traces:
+        raise SystemExit("No traces to replay")
+    for trace in traces:
+        if len(json.loads(Path(trace).read_text()).get("states", [])) < 2:
+            raise SystemExit(f"{trace}: trace has no transitions")
+    proc = run(runner, *traces)
+    m = re.search(r"Replayed (\d+) traces", proc.stdout)
+    if not m or int(m.group(1)) != len(traces):
+        raise SystemExit("replay did not report every trace as replayed")
+    log(f"replayed {len(traces)} traces")
+
+
+def bump(value):
+    """A changed copy of an ITF integer (plain or bigint encoded)."""
+    if isinstance(value, dict) and "#bigint" in value:
+        return {"#bigint": str(int(value["#bigint"]) + 1)}
+    return value + 1
+
+
+def tamper(runner, traces):
+    """The replay must reject traces whose expected state or action was altered."""
+    done = 0
+    for trace in traces[:3]:
+        data = json.loads(Path(trace).read_text())
+        for field in ("epoch", "next_id", "serial", "budget", "ev"):
+            if field not in data["states"][-1]:
+                raise SystemExit(f"{trace}: no field {field} to tamper")
+            mutated = json.loads(json.dumps(data))
+            mutated["states"][-1][field] = bump(data["states"][-1][field])
+            path = out / f"tampered-{Path(trace).stem}-{field}.itf.json"
+            path.write_text(json.dumps(mutated))
+            proc = run(runner, path, expect_fail=True)
+            step = len(data["states"]) - 1
+            expected = f"{path} step {step} action {data['states'][-1]['op']} kind STATE_MISMATCH"
+            if (proc.returncode != 1 or expected not in proc.stdout
+                    or f"field {field}: expected " not in proc.stdout):
+                raise SystemExit(f"Expected {field} mismatch at step {step} of {path}")
+            done += 1
+        mutated = json.loads(json.dumps(data))
+        mutated["states"][-1]["op"] = "bogus"
+        path = out / f"tampered-{Path(trace).stem}-op.itf.json"
+        path.write_text(json.dumps(mutated))
+        proc = run(runner, path, expect_fail=True)
+        expected = f"{path} step {len(data['states']) - 1} action bogus kind ACTION_REJECTED"
+        if proc.returncode != 1 or expected not in proc.stdout:
+            raise SystemExit(f"Expected bogus action rejection in {path}")
+        done += 1
+    if done == 0:
+        raise SystemExit("No tampered trace was exercised")
+    log(f"rejected {done} tampered traces")
+
+
+def quint(runner, baked):
+    run("quint", "typecheck", baked)
+    proc = run("quint", "run", baked, "--backend", "rust", "--invariant=safe", "--max-samples=2000",
+               "--max-steps=40", f"--seed={SEED}", "--verbosity=1")
+    if "[ok] No violation found" not in proc.stdout:
+        raise SystemExit("Quint did not confirm the safe invariant")
+    run("quint", "test", baked, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",
+        "--out-itf", out / "{test}.itf.json")
+    traces = sorted(out.glob("*Test.itf.json"))
+    required = ("lifecycle retiredParent retiredChildKeepsParent duplicate slotsFull staleAfterReinit "
+                "pressure exactFit zeroBudget allocationFailure epochExhaustion idExhaustion "
+                "edgeExhaustion invalidInputs indexGrowth").split()
+    for case in required:
+        if out / f"{case}Test.itf.json" not in traces:
+            raise SystemExit(f"No trace for {case}")
+    replayed(runner, traces)
+    tamper(runner, traces)
+    # Random traces from the nondeterministic step action, replayed against production.
+    run("quint", "run", baked, "--backend", "rust", "--max-samples=50", "--n-traces=50", "--max-steps=30",
+        f"--seed={SEED}", "--out-itf", out / "random{seq}.itf.json")
+    random_traces = sorted(out.glob("random*.itf.json"))
+    if len(random_traces) != 50:
+        raise SystemExit(f"expected 50 random traces, got {len(random_traces)}")
+    replayed(runner, random_traces)
+    # Every reachability witness must be violated (the state is reachable).
+    witnesses = re.findall(r"val (no_\w+)\s*:", model.read_text())
+    if not witnesses:
+        raise SystemExit("No witnesses in the model")
+    for name in witnesses:
+        proc = run("quint", "run", baked, "--backend", "rust", f"--invariant={name}",
+                   "--max-samples=3000", "--max-steps=40", f"--seed={SEED}", "--verbosity=1",
+                   expect_fail=True)
+        if (proc.returncode != 1 or "[violation]" not in proc.stdout
+                or not re.search(rf"^\s*❌ {re.escape(name)}\s*$", proc.stdout, re.M)):
+            raise SystemExit(f"Witness {name} was not reached")
+        log(f"witness reached: {name}")
+
+
+def mutate(label, rel, old, new):
+    """A mutated copy of the package must fail real tests, not merely fail to compile."""
+    copy = out / f"mut-{label}"
+    shutil.copytree(package, copy, ignore=shutil.ignore_patterns("replay", "proofs", "*.qnt"))
+    path = copy / rel
+    text = path.read_text()
+    if text.count(old) != 1:
+        raise SystemExit(f"Mutation {label}: pattern not found exactly once in {rel}")
+    path.write_text(text.replace(old, new))
+    proc = run("odin", "test", copy, "-vet", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+               "-define:ODIN_TEST_THREADS=1", f"-out:{out}/mut-{label}-bin", expect_fail=True)
+    if proc.returncode == 0:
+        raise SystemExit(f"Mutation {label} survived: all tests still pass")
+    if not re.search(r"Finished \d+ tests?", proc.stdout):
+        raise SystemExit(f"Mutation {label} did not reach the test runner (compile error); not a valid control")
+    log(f"mutation killed: {label}")
+
+
+def negative_controls():
+    mutate("size-compare", "keys.odin", "f32_bits(a.size) != f32_bits(b.size) || ", "")
+    mutate("double-charge", "cache.odin", "c.nodes_charge += node.charge\n",
+           "c.nodes_charge += node.charge * 2\n")
+    mutate("last-child", "cache.odin", "if parent != nil && !parent.visible && parent.pins == 0 && parent.edges == 0 {",
+           "if false && parent != nil {")
+    mutate("age", "cache.odin", "epoch - last <= RECENT_AGE", "epoch - last < RECENT_AGE")
+    mutate("delta-guard", "cache.odin", "charge <= available && delta <= available - charge",
+           "charge <= available")
+
+
+def main():
+    log(f"artifacts {out}")
+    log(f"run dir {run_dir}")
+    try:
+        preflight()
+        deps()
+        odin_tests()
+        runner, baked = build_model_copy()
+        quint(runner, baked)
+        negative_controls()
+        theorems = len(re.findall(r"^\s*theorem\s", (package / "proofs/Verified.lean").read_text(), re.M))
+        if theorems == 0:
+            raise SystemExit("Verified.lean contains no theorems")
+        run(raven, "lean", "prove", package / "proofs/Verified.lean")
+        log(f"lean: {theorems} theorems checked")
+        log("ALL CHECKS PASSED")
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

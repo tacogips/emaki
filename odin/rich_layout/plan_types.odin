@@ -9,6 +9,7 @@ import "core:slice"
 import dec "../decor"
 import h "../highlight"
 import r "../rich"
+import tc "../text_cache"
 import t "../typography"
 
 Options :: struct {
@@ -159,6 +160,9 @@ Workspace :: struct {
 	extent_rects: [dynamic]Rect,
 	spans_sweep:  Sweep,
 	marks_sweep:  Sweep,
+	cache:        Text_Store, // shaping and wrap cache of the editor path
+	cache_alloc:  A,
+	sc:           Seg_Cache,
 	ready:        bool,
 }
 
@@ -332,10 +336,19 @@ plan_destroy :: proc(p: ^Plan) {
 // workspace_init prepares scratch capacity. `a` must be a live freeing
 // allocator that reports failures and outlives the workspace and its plans.
 workspace_init :: proc(w: ^Workspace, a: A) -> Error {
-	if w == nil || a.procedure == nil {
+	return workspace_init_with_cache(w, a, a, tc.DEFAULT_BUDGET)
+}
+
+// workspace_init_with_cache is workspace_init with explicit storage for the
+// shaping and wrap cache. `store_allocator` backs every cache allocation
+// (entries, keys, index, candidates) and must outlive the workspace; budget 0
+// disables admission. Partial initialisation is unwound on failure.
+workspace_init_with_cache :: proc(w: ^Workspace, a: A, store_allocator: A, budget: u64) -> Error {
+	if w == nil || a.procedure == nil || store_allocator.procedure == nil {
 		return .Invalid_Data
 	}
 	w^ = {}
+	w.cache_alloc = store_allocator
 	w.allocator = a
 	native_segment_init(&w.seg, a)
 	w.anchors = make([dynamic]Anchor, 0, 0, a)
@@ -362,13 +375,54 @@ workspace_init :: proc(w: ^Workspace, a: A) -> Error {
 	w.extent_rects = make([dynamic]Rect, 0, 0, a)
 	sweep_init(&w.spans_sweep, a)
 	sweep_init(&w.marks_sweep, a)
+	w.sc.cand_rows = make([dynamic]Layout_Row, 0, 0, store_allocator)
+	w.sc.cand_faces = make([dynamic]rawptr, 0, 0, store_allocator)
+	w.sc.shape_map = make([dynamic]u32, 0, 0, a)
+	w.sc.layout_map = make([dynamic]u32, 0, 0, a)
 	w.ready = true
+	status := tc.init(&w.cache, store_allocator, budget, shape_entry_destroy, layout_entry_destroy, shape_entry_cost, layout_entry_cost)
+	if status != .Ok {
+		workspace_destroy(w)
+		if status == .Exhausted {
+			return .Overflow
+		}
+		return .Invalid_Data
+	}
 	return .None
+}
+
+// workspace_cache_clear drops every cached entry. Call it between builds
+// after a provider or font environment change. Plans, the epoch and the
+// cumulative diagnostics are kept.
+workspace_cache_clear :: proc(w: ^Workspace) -> Error {
+	if w == nil || !w.ready {
+		return .Invalid_Data
+	}
+	if w.cache.ready {
+		tc.clear_all(&w.cache)
+	}
+	return .None
+}
+
+// workspace_cache_stats returns a value snapshot of the cache diagnostics.
+workspace_cache_stats :: proc(w: ^Workspace) -> tc.Stats {
+	if w == nil || !w.ready {
+		return {}
+	}
+	return tc.stats(&w.cache)
 }
 
 workspace_destroy :: proc(w: ^Workspace) {
 	if w == nil || !w.ready {
 		return
+	}
+	candidate_discard(w)
+	delete(w.sc.cand_rows)
+	delete(w.sc.cand_faces)
+	delete(w.sc.shape_map)
+	delete(w.sc.layout_map)
+	if w.cache.ready {
+		tc.destroy(&w.cache)
 	}
 	native_fonts_destroy(&w.fonts)
 	native_segment_destroy(&w.seg)

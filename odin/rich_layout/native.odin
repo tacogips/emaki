@@ -392,6 +392,7 @@ Native_Segment :: struct {
 	index_buf:                       [dynamic]CF.Index,
 	starts_buf:                      [dynamic]uint,
 	keys:                            [dynamic]Cluster_Key,
+	probe:                           Native_Probe,
 	ready:                           bool,
 }
 
@@ -421,12 +422,15 @@ native_segment_init :: proc(ns: ^Native_Segment, a: A) {
 native_segment_release :: proc(ns: ^Native_Segment) {
 	if ns.typesetter != nil {
 		cf_release(ns.typesetter)
+		ns.probe.cf_releases += 1
 	}
 	if ns.attributed != nil {
 		cf_release(ns.attributed)
+		ns.probe.cf_releases += 1
 	}
 	if ns.cf_text != nil {
 		cf_release(ns.cf_text)
+		ns.probe.cf_releases += 1
 	}
 	ns.typesetter, ns.attributed, ns.cf_text = nil, nil, nil
 	ns.total16 = 0
@@ -591,6 +595,7 @@ native_segment_begin :: proc(
 
 	// Legal caret lattice from one uniform Gekko line.
 	line: gt.Line
+	ns.probe.line_init += 1
 	line_err := gt.line_init(&line, native_text, nf.family, f64(nf.base_size), nf.allocator)
 	if line_err != .None {
 		return gekko_error(line_err)
@@ -653,6 +658,7 @@ native_segment_begin :: proc(
 	}
 	// Let CoreText resolve each run. Forcing a single embedding level
 	// loses secondary caret positions in mixed Hebrew/Arabic and Latin.
+	ns.probe.typesetter_create += 1
 	ns.typesetter = ct_typesetter_create(ns.attributed, nil)
 	if ns.typesetter == nil {
 		native_segment_release(ns)
@@ -748,6 +754,11 @@ native_row :: proc(ns: ^Native_Segment, nf: ^Native_Fonts, from, to: uint) -> Er
 		return .None
 	}
 	from16, to16 := int(byte_to_unit(ns, from)), int(byte_to_unit(ns, to))
+	if from == 0 && to == ns.scalar_bytes[len(ns.scalar_bytes) - 1] {
+		ns.probe.line_full += 1
+	} else {
+		ns.probe.line_range += 1
+	}
 	line := ct_typesetter_line(ns.typesetter, CF_Range{CF.Index(from16), CF.Index(to16 - from16)})
 	if line == nil {
 		return .Native
@@ -956,6 +967,7 @@ native_suggest_breaks :: proc(ns: ^Native_Segment, width: f32, out: ^[dynamic]ui
 	}
 	start := 0
 	for start < ns.total16 {
+		ns.probe.suggest += 1
 		count := int(ct_typesetter_suggest(ns.typesetter, CF.Index(start), CG.Float(width)))
 		if count < 1 {
 			count = 1

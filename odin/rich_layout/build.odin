@@ -11,6 +11,7 @@ import "core:unicode/utf8"
 import dec "../decor"
 import c "../rich_commands"
 import r "../rich"
+import tc "../text_cache"
 import t "../typography"
 
 DEFAULT_SELECTION :: Color{0.25, 0.45, 0.95, 0.35}
@@ -38,17 +39,29 @@ content :: proc(commands: ^c.Rich_Commands) -> Content {
 	return out
 }
 
+// build_commands is the editor path: the same planner as build, with the
+// workspace's shaping and wrap cache enabled.
 build_commands :: proc(p: ^Plan, w: ^Workspace, commands: ^c.Rich_Commands, options: Options) -> Error {
 	if commands == nil {
 		return .Invalid_Data
 	}
-	return build(p, w, content(commands), options)
+	if w == nil {
+		return .Invalid_Data
+	}
+	cache: ^Text_Store
+	if w.ready && w.cache.ready {
+		cache = &w.cache
+	}
+	return build_with(p, w, content(commands), options, cache)
 }
 
 @(private)
 validate :: proc(data: Content, options: Options) -> Error {
 	if !t.valid_utf8(data.text) {
 		return .Invalid_Utf8
+	}
+	if err := preflight(data, options); err != .None {
+		return err
 	}
 	font := options.font
 	if !finite32(font.size) || !(font.size > 0) || !finite32(font.tracking) || !finite32(font.weight) {
@@ -85,7 +98,14 @@ validate :: proc(data: Content, options: Options) -> Error {
 
 // build stages a complete plan and commits it by swap. On any error the
 // previous plan, every borrow of it and the caller's inputs are unchanged.
+// The public path is always uncached, even on a warm workspace, so tests can
+// compare it against build_commands.
 build :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options) -> Error {
+	return build_with(p, w, data, options, nil)
+}
+
+@(private)
+build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store) -> Error {
 	if p == nil || w == nil || !w.ready {
 		return .Invalid_Data
 	}
@@ -95,7 +115,7 @@ build :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options) -> Error
 	a := w.allocator
 	stage: Plan_Data
 	plan_data_init(&stage, a)
-	err := build_stage(&stage, w, data, options)
+	err := build_stage(&stage, w, data, options, cache)
 	native_fonts_destroy(&w.fonts)
 	native_segment_release(&w.seg)
 	if err != .None {
@@ -114,6 +134,7 @@ build :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options) -> Error
 Builder :: struct {
 	stage:           ^Plan_Data,
 	w:               ^Workspace,
+	cache:           ^Text_Store, // nil: uncached
 	a:               A,
 	text:            string,
 	data:            Content,
@@ -144,7 +165,7 @@ Builder :: struct {
 }
 
 @(private)
-build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options) -> Error {
+build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store) -> Error {
 	a := w.allocator
 	cloned, clone_err := strings.clone(data.text, a)
 	if clone_err != nil {
@@ -169,6 +190,15 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 
 	if err := native_fonts_init(&w.fonts, options.font, a); err != .None {
 		return err
+	}
+	// One epoch per cached build, after every fallible preflight step. An
+	// exhausted clock falls back to the uncached path.
+	active := cache
+	if active != nil {
+		if tc.begin_frame(active) != .Ok {
+			tc.note_bypass(active)
+			active = nil
+		}
 	}
 
 	// Reset scratch: every build starts logically empty.
@@ -212,6 +242,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 	builder := Builder {
 		stage           = stage,
 		w               = w,
+		cache           = active,
 		a               = a,
 		text            = stage.text,
 		data            = data,
@@ -611,11 +642,8 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	sized := len(fragments) > 0
 	total := uint(len(expanded.text))
 
-	if err := native_segment_begin(&w.seg, &w.fonts, expanded.text, runs, fragments); err != .None {
-		return stack, err
-	}
-	clear(&w.stops)
-	if err := native_logical_stops(&w.seg, &w.fonts, &w.stops); err != .None {
+	defer seg_end(b)
+	if err := seg_prepare(b, expanded.text, runs, fragments); err != .None {
 		return stack, err
 	}
 
@@ -648,41 +676,61 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	is_justify := b.align == .Justify
 	fit_rows: []Total_Fit_Row
 	defer free_slice(fit_rows, a)
-	if !b.wrap {
-		if !push(&w.breaks, 0) || !push(&w.breaks, total) {
-			return stack, .Out_Of_Memory
+	layout_key := tc.Layout_Key{wrap = b.wrap, width = b.width, sized = sized, justify = is_justify && b.wrap}
+	lookup := Lookup.Bypass
+	if b.cache != nil && w.sc.have_shape {
+		hit_err: Error
+		lookup, hit_err = layout_lookup(b, layout_key, &fit_rows)
+		if hit_err != .None {
+			return stack, hit_err
 		}
-	} else if sized {
-		planned, planned_err := wrap_breaks(w.stops[:], w.whitespace[:], b.width, a)
-		if planned_err != .None {
-			return stack, planned_err
-		}
-		for offset in planned {
-			if !push(&w.breaks, offset) {
-				free_slice(planned, a)
-				return stack, .Out_Of_Memory
-			}
-		}
-		free_slice(planned, a)
-	} else if err := native_suggest_breaks(&w.seg, b.width, &w.breaks); err != .None {
-		return stack, err
 	}
-	if is_justify && b.wrap {
-		rows, eligible, fit_err := plan_total_fit_rows(expanded.text, w.stops[:], b.width, a)
-		if fit_err != .None {
-			return stack, fit_err
-		}
-		if eligible {
-			fit_rows = rows
-			clear(&w.breaks)
-			if !push(&w.breaks, 0) {
+	if lookup != .Hit {
+		if !b.wrap {
+			if !push(&w.breaks, 0) || !push(&w.breaks, total) {
 				return stack, .Out_Of_Memory
 			}
-			for fit in fit_rows {
-				if !push(&w.breaks, fit.bytes.to) {
+		} else if sized {
+			planned, planned_err := wrap_breaks(w.stops[:], w.whitespace[:], b.width, a)
+			if planned_err != .None {
+				return stack, planned_err
+			}
+			for offset in planned {
+				if !push(&w.breaks, offset) {
+					free_slice(planned, a)
 					return stack, .Out_Of_Memory
 				}
 			}
+			free_slice(planned, a)
+		} else if err := native_suggest_breaks(&w.seg, b.width, &w.breaks); err != .None {
+			return stack, err
+		}
+		if is_justify && b.wrap {
+			rows, eligible, fit_err := plan_total_fit_rows(expanded.text, w.stops[:], b.width, a)
+			if fit_err != .None {
+				return stack, fit_err
+			}
+			if eligible {
+				// A proposal with an end off the caret lattice would split a
+				// grapheme. Discard it and its spacings; greedy breaks stay.
+				if fit_rows_on_lattice(&w.seg, rows, total) {
+					fit_rows = rows
+					clear(&w.breaks)
+					if !push(&w.breaks, 0) {
+						return stack, .Out_Of_Memory
+					}
+					for fit in fit_rows {
+						if !push(&w.breaks, fit.bytes.to) {
+							return stack, .Out_Of_Memory
+						}
+					}
+				} else {
+					free_slice(rows, a)
+				}
+			}
+		}
+		if lookup == .Miss {
+			capture_begin(w, layout_key)
 		}
 	}
 	if len(w.breaks) == 0 && !push(&w.breaks, 0) {
@@ -765,6 +813,9 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		}
 		height_so_far += plan.height
 	}
+	if b.cache != nil {
+		layout_publish(b)
+	}
 	b.row_index += u32(row_count)
 	return push_text(stack, seg_height), .None
 }
@@ -824,8 +875,17 @@ layout_row :: proc(
 	from, to := plan.from, plan.to
 	last_row := index + 1 == row_count
 
-	if err := native_row(&w.seg, &w.fonts, from, to); err != .None {
-		return err
+	if b.cache != nil && w.sc.have_layout {
+		if err := restore_layout_row(b, index); err != .None {
+			return err
+		}
+	} else {
+		if err := native_row(&w.seg, &w.fonts, from, to); err != .None {
+			return err
+		}
+		if w.sc.capturing {
+			capture_layout_row(w, plan)
+		}
 	}
 	native := &w.seg.row
 	clear(&w.row_stops)
