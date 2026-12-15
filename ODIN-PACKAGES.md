@@ -18,6 +18,13 @@ UTF-8 byte offsets. The external comparison CLI may depend on the
 formatter but must stay independent of Gekko. Use `mise run test:format-native`
 to check the library, external consumer and Rust reference.
 
+Keep ordered columns, focus repair and integer viewport geometry together
+in `odin/strip`. The host translates pointer outcomes to commands. A drag
+can be cancelled or interrupted by a wheel event without editing the pane
+list. Keep gesture samples out of the column allocator and timers out of
+the reducer. Check the headless import boundary with `mise run verify:packages`
+and the command and geometry contracts with `mise run test:strip`.
+
 Keep CoreText measurement in rich_layout, Metal submission in rich_paint
 and input and frame orchestration in rich_editor. Keep encoding loops next
 to their contiguous buffers. Require frame completion before reusing an

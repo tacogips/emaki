@@ -951,6 +951,7 @@ depends = ["parity:format", "build:port-raven"]
 run = """
 set -eu
 out=$(mktemp -d .raven/format-native.XXXXXXXX)
+sh odin/format/oracle/check.sh
 .raven/raven lean prove odin/format/proofs/Format.lean
 for mode in none speed; do
   odin test odin/format -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/tests"
@@ -993,11 +994,30 @@ quint run odin/format/format.qnt --invariant=safe --max-samples=1000 --max-steps
 '''
 
 [tasks."test:strip"]
-depends = ["parity:strip"]
+depends = ["parity:strip", "verify:strip"]
 run = '''
 set -eu
 d=$(mktemp -d .raven/strip-native.XXXXXXXX)
 for mode in none speed; do
   odin test odin/strip -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
 done
+'''
+
+[tasks."verify:strip"]
+description = "Check carousel geometry proofs and replay command sequences against Odin"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d .raven/strip-itf.XXXXXXXX)
+.raven/raven lean prove odin/strip/proofs/Strip.lean
+.raven/raven quint check odin/strip/strip.qnt
+quint test odin/strip/strip.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+for name in duplicate donor closeLast overview resize events; do
+  test -s "$d/${name}Test.itf.json"
+done
+odin test odin/strip/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
+odin build odin/strip/replay -vet -vet-packages:main -out:"$d/replay"
+"$d/replay" "$d"/*Test.itf.json
+RAVEN_RUNNER=odin/strip/replay .raven/raven quint test odin/strip/strip.qnt safe 100 60 12345
+quint run odin/strip/strip.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
 '''
