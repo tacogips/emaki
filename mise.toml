@@ -41,7 +41,7 @@ depends = ["build:cli"]
 run = "bin/raven verify"
 
 [tasks.test]
-depends = ["test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
@@ -1187,4 +1187,27 @@ grep -Fq 'action timer kind STATE_MISMATCH' "$d/rejected"
 grep -Fq 'field out: expected [0, 0, 0, -1, 0,' "$d/rejected"
 RAVEN_RUNNER=odin/strip_controller/replay .raven/raven quint test "$q" safe 100 60 12345
 quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''
+
+[tasks."build:strip-window"]
+description = "Build the Metal carousel with editor and canvas panes"
+run = '''
+mkdir -p .raven
+odin build odin/strip_window/app -vet -o:speed -out:.raven/strip-window
+'''
+
+[tasks."smoke:strip-window"]
+description = "Exercise native carousel input, editing, resizing and GPU retirement"
+depends = ["build:strip-window"]
+run = "MTL_DEBUG_LAYER=1 .raven/strip-window --smoke"
+
+[tasks."test:strip-window"]
+description = "Check carousel host behaviour without opening a native window"
+run = '''
+set -eu
+mkdir -p .raven
+d=$(mktemp -d .raven/strip-window.XXXXXXXX)
+for mode in none speed; do
+  odin test odin/strip_window -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/host"
+done
 '''

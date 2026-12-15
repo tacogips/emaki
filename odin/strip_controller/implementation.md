@@ -194,3 +194,10 @@ controller is wrong, and only then promote the minimized trace under
 * Not yet modeled or replayed: the new deferred-click rules (a wheel or
   deactivation invalidates a pending replay). They are covered only by
   `consumer/deferred_test.odin`.
+* Test pass: `consumer/independent_test.odin` and `tests.md` were added (raw
+  reducer differential, nearest-column and glide oracles, boundary, allocation
+  and integration tests, including the overview header reorder listed above as
+  untested). `pointer_up_impl` now starts the glide clock at release
+  (`last_frame = p.time_ms` on `Start_Glide`), as `design.md` requires. Still
+  nothing compiled or run; `tests.md` has the status, hand-derived values and
+  commands.

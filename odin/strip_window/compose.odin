@@ -191,8 +191,13 @@ slot_retire :: proc(h: ^Host, i: int) {
 
 // A completion callback drained on the main thread.
 host_complete :: proc(h: ^Host, idx: int, inc: u64, ok: bool) -> Complete_Result {
+	// A completion may arrive before the next submitted-count snapshot.
+	early := idx >= 0 && idx < SLOT_COUNT && h.lc.slots[idx].state == .Encoded
 	res := lc_complete(&h.lc, idx, inc, ok)
 	if res == .Done {
+		if early {
+			h.cnt.commits += 1
+		}
 		h.cnt.completions += 1
 		slot_retire(h, idx)
 		if !ok {
