@@ -4,7 +4,7 @@ d=$1
 base=6937479572a8e8fa83aecd514469fa73a44d409d
 root=crates/emaki-core/src
 view=crates/emaki-gpui/src/kit/carousel_strip
-git archive "$base" "$root/strip.rs" "$root/strip" >"$d/core.tar"
+git -C "$(git rev-parse --show-toplevel)" archive "$base" "$root/strip.rs" "$root/strip" >"$d/core.tar"
 tar xf "$d/core.tar" -C "$d" --strip-components=3
 for name in spring stack tiers overview; do
   git show "$base:$view/$name.rs" >"$d/$name.rs"
