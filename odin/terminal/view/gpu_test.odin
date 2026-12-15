@@ -42,7 +42,7 @@ Box :: struct {
 
 // rig_open builds the renderer, the session (one completed command and a typed prompt) and
 // the view with its Metal painter. `lines` extra output rows follow the fixed output.
-rig_open :: proc(t: ^testing.T, g: ^Rig, lines := 0) -> bool {
+rig_open :: proc(t: ^testing.T, g: ^Rig, lines := 0, transcript := OUTPUT) -> bool {
 	if !testing.expect_value(t, gt.init(&g.gpu), gt.Status.Ok) {
 		return false
 	}
@@ -58,10 +58,10 @@ rig_open :: proc(t: ^testing.T, g: ^Rig, lines := 0) -> bool {
 		testing.expect_value(t, gt.destroy(&g.gpu), gt.Status.Ok)
 		return false
 	}
-	out := OUTPUT
+	out := transcript
 	if lines > 0 {
 		sb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&sb, OUTPUT)
+		strings.write_string(&sb, transcript)
 		for i in 0 ..< lines {
 			strings.write_string(&sb, "line ")
 			strings.write_int(&sb, i)
@@ -621,4 +621,64 @@ ime_geometry_defers_projection_reset_during_screen_conversion :: proc(t: ^testin
 	testing.expect(t, g.v.proj.dirty)
 	view_proj_flush(&g.v)
 	testing.expect(t, view_proj_valid(&g.v))
+}
+
+// Use the same six glyphs at the same horizontal origin for all weight comparisons.
+// Sum coverage above the clear color to avoid depending on antialiasing thresholds.
+check_ansi_ink :: proc(t: ^testing.T, scale: f64) {
+	sample :: "MMMMMM"
+	output :: "MMMMMM normal\n" +
+	          "\x1b[1mMMMMMM\x1b[0m bold\n" +
+	          "\x1b[2mMMMMMM\x1b[0m dim\n" +
+	          "\x1b[8mMMMMMM\x1b[0m concealed\n" +
+	          "\x1b[38;2;224;48;64;48;2;32;192;80mWWWW normal\x1b[0m\n" +
+	          "\x1b[38;2;224;48;64;48;2;32;192;80;7mWWWW reversed\x1b[0m\n"
+	g: Rig
+	if !rig_open(t, &g, transcript = output) {
+		return
+	}
+	defer rig_close(t, &g)
+	img, ok := render(t, &g, LW, LH, scale)
+	if !ok {
+		return
+	}
+	weights: [4]int
+	for suffix, i in ([?]string{" normal", " bold", " dim", " concealed"}) {
+		row, found := locate(&g, strings.concatenate({sample, suffix}, context.temp_allocator))
+		if !testing.expect(t, found) {
+			return
+		}
+		row.to = row.off + len(sample)
+		b := span_box(&g, row, scale)
+		for y in b.t ..< b.b {
+			for x in b.l ..< b.r {
+				weights[i] += max(0, pixel(img, x, y)[0] - byte_of(BG)[0])
+			}
+		}
+	}
+	testing.expect(t, weights[0] > 0)
+	testing.expect(t, weights[1] > weights[0], "bold must increase coverage")
+	testing.expect(t, weights[0] * 4 < weights[2] * 10 && weights[2] * 10 < weights[0] * 6, "dim halves the contrast")
+	testing.expect_value(t, weights[3], 0)
+	for needle, i in ([?]string{"WWWW normal", "WWWW reversed"}) {
+		row, found := locate(&g, needle)
+		if !testing.expect(t, found) {
+			return
+		}
+		b := span_box(&g, row, scale)
+		red := count(img, b, proc(p: [4]int) -> bool {return p[0] > p[1] + 40})
+		green := count(img, b, proc(p: [4]int) -> bool {return p[1] > p[0] + 40})
+		testing.expect(t, min(red, green) > 20, "foreground and background both visible")
+		testing.expect_value(t, red > green, i == 1)
+	}
+}
+
+@(test)
+gpu_ansi_ink_1x :: proc(t: ^testing.T) {
+	check_ansi_ink(t, 1)
+}
+
+@(test)
+gpu_ansi_ink_2x :: proc(t: ^testing.T) {
+	check_ansi_ink(t, 2)
 }
