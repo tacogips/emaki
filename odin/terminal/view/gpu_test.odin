@@ -11,11 +11,10 @@ import "core:math"
 import "core:strings"
 import "core:testing"
 import "../../document"
-import gm "../../../vendor/gekko/metal"
+import gt "../../../vendor/gekko/gputest"
 import "../../../vendor/gekko/ime"
 import window "../../../vendor/gekko/window"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 import term ".."
 
 LW :: 400.0
@@ -25,7 +24,7 @@ LH :: 300.0
 OUTPUT :: "\x1b[31mred\x1b[0m 日本語 plain\nsecond\n"
 
 Rig :: struct {
-	r:   gm.Renderer,
+	gpu: gt.Fixture,
 	s:   term.Session,
 	v:   View,
 	rev: u64,
@@ -43,14 +42,11 @@ Box :: struct {
 // rig_open builds the renderer, the session (one completed command and a typed prompt) and
 // the view with its Metal painter. `lines` extra output rows follow the fixed output.
 rig_open :: proc(t: ^testing.T, g: ^Rig, lines := 0) -> bool {
-	if err := gm.renderer_init(&g.r); !testing.expectf(t, err == "", "renderer_init: %s", err) {
-		if len(err) > 0 {
-			delete(err)
-		}
+	if !testing.expect_value(t, gt.init(&g.gpu), gt.Status.Ok) {
 		return false
 	}
 	if e := term.session_init(&g.s, term.Config{cwd = "/work/proj", home = "/home/u", generation = 1}); !testing.expect_value(t, e, term.Error.None) {
-		gm.renderer_destroy(&g.r)
+		testing.expect_value(t, gt.destroy(&g.gpu), gt.Status.Ok)
 		return false
 	}
 	term.session_set_focus(&g.s, true)
@@ -58,7 +54,7 @@ rig_open :: proc(t: ^testing.T, g: ^Rig, lines := 0) -> bool {
 	req, st, _ := term.session_submit(&g.s, 1)
 	if !testing.expect_value(t, st, term.Submit_Status.Dispatched) {
 		term.session_destroy(&g.s)
-		gm.renderer_destroy(&g.r)
+		testing.expect_value(t, gt.destroy(&g.gpu), gt.Status.Ok)
 		return false
 	}
 	out := OUTPUT
@@ -78,13 +74,13 @@ rig_open :: proc(t: ^testing.T, g: ^Rig, lines := 0) -> bool {
 	term.session_insert_text(&g.s, "ls")
 	if !testing.expect(t, view_init(&g.v, &g.s)) {
 		term.session_destroy(&g.s)
-		gm.renderer_destroy(&g.r)
+		testing.expect_value(t, gt.destroy(&g.gpu), gt.Status.Ok)
 		return false
 	}
-	if !testing.expect(t, view_attach_renderer(&g.v, &g.r), "view_attach_renderer (font)") {
+	if !testing.expect(t, view_attach_renderer(&g.v, gt.renderer(&g.gpu)), "view_attach_renderer (font)") {
 		view_destroy(&g.v)
 		term.session_destroy(&g.s)
-		gm.renderer_destroy(&g.r)
+		testing.expect_value(t, gt.destroy(&g.gpu), gt.Status.Ok)
 		return false
 	}
 	return true
@@ -93,7 +89,7 @@ rig_open :: proc(t: ^testing.T, g: ^Rig, lines := 0) -> bool {
 rig_close :: proc(t: ^testing.T, g: ^Rig) {
 	testing.expect(t, view_destroy(&g.v)) // the GPU is drained: every frame was waited on
 	term.session_destroy(&g.s)
-	gm.renderer_destroy(&g.r)
+	testing.expect_value(t, gt.destroy(&g.gpu), gt.Status.Ok)
 }
 
 // render encodes one frame of the real view into a private BGRA texture, waits for the
@@ -114,51 +110,39 @@ render :: proc(t: ^testing.T, g: ^Rig, lw, lh, scale: f64) -> (img: Shot, ok: bo
 	if !testing.expect(t, view_resize(&g.v, m), "view_resize") {
 		return
 	}
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(gm.PIXEL_FORMAT, NS.UInteger(pw), NS.UInteger(ph), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := g.r.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "target texture") {
-		return
-	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := g.r.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		return
-	}
-	if !testing.expect(t, view_encode(&g.v, cmd, rpd, lw, lh), "view_encode") {
-		return
-	}
-	stride := (4 * pw + 255) / 256 * 256
-	buf := g.r.device->newBufferWithLength(NS.UInteger(stride * ph), MTL.ResourceOptions{})
-	if !testing.expect(t, buf != nil, "readback buffer") {
-		return
-	}
-	defer buf->release()
-	blit := cmd->blitCommandEncoder()
-	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(pw), NS.UInteger(ph), 1}, buf, 0, NS.UInteger(stride), NS.UInteger(stride * ph))
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	if !testing.expectf(t, cmd->status() == .Completed, "command status %v", cmd->status()) {
-		return
-	}
-	// The GPU is idle: pinned images from retired scales or evicted rows may be destroyed.
-	view_collect(&g.v, window.Gpu_Snapshot{settled = true})
-	bytes := ([^]byte)(buf->contents())[:stride * ph]
-	img = Shot {
-		w  = pw,
-		h  = ph,
-		px = make([]u8, pw * ph * 4, context.temp_allocator),
-	}
-	for y in 0 ..< ph {
-		for x in 0 ..< pw {
-			o, d := y * stride + 4 * x, 4 * (y * pw + x)
-			img.px[d + 0], img.px[d + 1], img.px[d + 2], img.px[d + 3] = bytes[o + 2], bytes[o + 1], bytes[o + 0], bytes[o + 3]
+	size := [2]int{pw, ph}
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&g.gpu, &color, size, .Private), gt.Status.Ok) {return}
+	defer testing.expect_value(t, gt.release_color(&color), gt.Status.Ok)
+	cmd: gt.Command
+	if !testing.expect_value(t, gt.begin(&g.gpu, &cmd, &color, size), gt.Status.Ok) {return}
+	submitted := false
+	defer {
+		if submitted {
+			testing.expect_value(t, gt.close(&cmd), gt.Status.Ok)
+		} else {
+			testing.expect_value(t, gt.discard(&cmd), gt.Status.Ok)
 		}
 	}
+	pass, st := gt.pass(&cmd, .Clear)
+	if !testing.expect_value(t, st, gt.Status.Ok) ||
+	   !testing.expect(t, view_encode(&g.v, gt.handle(&cmd), pass, lw, lh), "view_encode") ||
+	   !testing.expect_value(t, gt.stage_bgra(&cmd, size), gt.Status.Ok) ||
+	   !testing.expect_value(t, gt.commit(&cmd), gt.Status.Ok) {
+		return
+	}
+	submitted = true
+	if !testing.expect_value(t, gt.wait(&cmd), gt.Status.Ok) {return}
+	// Collect only after the submitted frame has finished using pinned images.
+	view_collect(&g.v, window.Gpu_Snapshot{settled = true})
+	bytes, read := gt.take_bgra(&cmd, context.temp_allocator)
+	if !testing.expect_value(t, read, gt.Status.Ok) || !testing.expect_value(t, len(bytes), pw*ph*4) {
+		return
+	}
+	for i := 0; i < len(bytes); i += 4 {
+		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
+	}
+	img = Shot{pw, ph, bytes}
 	return img, true
 }
 
