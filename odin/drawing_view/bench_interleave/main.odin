@@ -9,6 +9,10 @@ package main
 // Calls ONLY the real public API (`frame_prepare`, `frame_encode`, `frame_done`,
 // `frame_destroy`) on both sides. No replacement emitter or synthetic draw loop.
 //
+// Every GPU resource comes from vendor/gekko/gputest and vendor/gekko/gpu: this program holds
+// no native handle, selector, descriptor, blit or instrumentation of its own. Observed call and
+// instance counts are measured by `gputest.observe` outside timing, never derived from payloads.
+//
 // Usage (built from the staged workspace under .raven):
 //   bench_interleave [--mode verify|bench] [--scale 1|2|both] [--case all|<name>]
 //                    [--warmup N] [--pairs N] [--scroll-cycles N] [--start ab|ba]
@@ -26,11 +30,11 @@ import d "../../drawing"
 import di "../../drawing_input"
 import cand ".."
 import base "../../drawing_view_base"
-import metal "../../../vendor/gekko/metal"
+import gpu "../../../vendor/gekko/gpu"
+import gt "../../../vendor/gekko/gputest"
 import paths "../../../vendor/gekko/paths"
 import text "../../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 LW :: 960.0
 LH :: 640.0
@@ -78,10 +82,13 @@ Config :: struct {
 	csv_path:      string,
 }
 
+// The fixture owns the renderer. Host lives at one stable address on the creating thread; `rend`
+// is the fixture's borrowed renderer, valid until the fixture is destroyed (last).
 Host :: struct {
-	renderer: metal.Renderer,
-	pp:       paths.Painter,
-	tp:       text.Painter,
+	fixture: gt.Fixture,
+	rend:    ^gpu.Renderer,
+	pp:      paths.Painter,
+	tp:      text.Painter,
 }
 
 // ---------------------------------------------------------------------------------------
@@ -594,9 +601,213 @@ build_scene :: proc(cid: Case_Id) -> (sc: Scene, ok: bool) {
 // Execution helpers: BGRA parity, memory audit, and timed AB/BA samples.
 // ---------------------------------------------------------------------------------------
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
+// ---------------------------------------------------------------------------------------
+// Checked command helpers over gputest (outside timing).
+// ---------------------------------------------------------------------------------------
+
+expect_ok :: proc(what: string, st: gt.Status) -> bool {
+	if st != .Ok {
+		fmt.eprintfln("  gputest.%s: %v", what, st)
+		return false
+	}
+	return true
 }
+
+// Discards unsubmitted work. Safe on an already empty command; never used after commit.
+discard_checked :: proc(k: ^gt.Command) -> bool {
+	return expect_ok("discard", gt.discard(k))
+}
+
+// Waits to a terminal status. `.Pending` keeps the pin and permits another wait.
+wait_terminal :: proc(k: ^gt.Command) -> gt.Status {
+	st := gt.wait(k)
+	for st == .Pending {
+		st = gt.wait(k)
+	}
+	return st
+}
+
+// ---------------------------------------------------------------------------------------
+// One route's frame, ticket and the public calls the benchmark compares. Base and cand keep
+// their own imports and their own public prepare/encode/done/destroy calls.
+// ---------------------------------------------------------------------------------------
+
+Route_Frame :: struct {
+	route: Route,
+	bf:    base.Frame,
+	cf:    cand.Frame,
+}
+
+Ticket :: struct {
+	bs:     base.Submission,
+	cs:     cand.Submission,
+	serial: u64,
+	live:   bool, // a frame ticket is owed
+	err:    string, // set on failure only (temp allocated)
+}
+
+rf_prepare :: proc(h: ^Host, rf: ^Route_Frame, sc: ^Scene, cam: d.Canvas_Camera, target: paths.Target, allocator := context.allocator) -> (code: u8, name: string) {
+	pv := &sc.preview if sc.has_preview else nil
+	vp := gpu.Rect{0, 0, target.logical.x, target.logical.y}
+	switch rf.route {
+	case .Base:
+		bp := base.Painters{renderer = h.rend, paths_painter = &h.pp, text_painter = &h.tp}
+		in_ := base.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
+		e := base.frame_prepare(&rf.bf, bp, in_, allocator)
+		// The name is formatted only on failure: success adds no work inside a timed interval.
+		return u8(e), "" if e == .None else fmt.tprintf("%v", e)
+	case .Cand:
+		cp := cand.Painters{renderer = h.rend, paths_painter = &h.pp, text_painter = &h.tp}
+		in_ := cand.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
+		e := cand.frame_prepare(&rf.cf, cp, in_, allocator)
+		return u8(e), "" if e == .None else fmt.tprintf("%v", e)
+	}
+	return 255, "unknown route"
+}
+
+rf_encode :: proc(rf: ^Route_Frame, enc: ^gpu.Encoder, tex: ^gpu.Target, target: paths.Target) -> (tk: Ticket, ok: bool) {
+	switch rf.route {
+	case .Base:
+		sub, e := base.frame_encode(&rf.bf, enc, tex, target)
+		tk = Ticket{bs = sub, serial = sub.serial, live = sub.frame != nil}
+		if e != .None {tk.err = fmt.tprintf("base encode failed: %v", e)}
+		return tk, e == .None
+	case .Cand:
+		sub, e := cand.frame_encode(&rf.cf, enc, tex, target)
+		tk = Ticket{cs = sub, serial = sub.serial, live = sub.frame != nil}
+		if e != .None {tk.err = fmt.tprintf("cand encode failed: %v", e)}
+		return tk, e == .None
+	}
+	return {}, false
+}
+
+// Retires a live ticket exactly once. A nonlive ticket is a successful no-op.
+rf_done :: proc(rf: ^Route_Frame, tk: Ticket) -> bool {
+	if !tk.live {return true}
+	switch rf.route {
+	case .Base: return base.frame_done(tk.bs) == .None
+	case .Cand: return cand.frame_done(tk.cs) == .None
+	}
+	return false
+}
+
+rf_destroy :: proc(rf: ^Route_Frame) -> bool {
+	switch rf.route {
+	case .Base: return base.frame_destroy(&rf.bf) == .None
+	case .Cand: return cand.frame_destroy(&rf.cf) == .None
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------------------
+// Descriptor setup shared by the readback, observed and timed commands: begin on a persistent
+// color, then borrow the configured pass, the real command and the target, and validate the
+// pass descriptor against the target. Nothing is staged, observed or sampled here.
+// ---------------------------------------------------------------------------------------
+
+Setup :: struct {
+	rpd:  ^gpu.Pass,
+	hcmd: ^gpu.Command,
+	tex:  ^gpu.Target,
+}
+
+// On failure after begin the command is discarded here, so a false result leaves `k` empty.
+cmd_setup :: proc(h: ^Host, k: ^gt.Command, col: ^gt.Color, target: paths.Target, clear: gpu.Clear_Color, validate: bool) -> (s: Setup, ok: bool) {
+	size := [2]int{target.pixels.x, target.pixels.y}
+	if !expect_ok("begin", gt.begin(&h.fixture, k, col, size)) {return}
+	rpd, pst := gt.pass(k, .Clear, clear)
+	if !expect_ok("pass", pst) || rpd == nil {
+		discard_checked(k)
+		return
+	}
+	hcmd := gt.handle(k)
+	tex := gt.target(col)
+	if hcmd == nil || tex == nil {
+		fmt.eprintln("  setup: no recording command handle or target")
+		discard_checked(k)
+		return
+	}
+	if validate && text.validate_pass_descriptor(&h.tp, hcmd, rpd, tex, target.logical, true, clear) != .None {
+		fmt.eprintln("  setup: pass descriptor validation failed")
+		discard_checked(k)
+		return
+	}
+	return Setup{rpd = rpd, hcmd = hcmd, tex = tex}, true
+}
+
+// ---------------------------------------------------------------------------------------
+// Observed counting (outside timing). The diagnostic command goes through gputest.observe:
+// its measured counts are the only source of the reported call and instance counts.
+// ---------------------------------------------------------------------------------------
+
+Obs_Ctx :: struct {
+	rf:     ^Route_Frame,
+	rpd:    ^gpu.Pass,
+	tex:    ^gpu.Target,
+	target: paths.Target,
+	tk:     Ticket, // caller storage, kept even if the callback later fails
+	eok:    bool,
+	opened: int,
+	ended:  int,
+}
+
+// Synchronous callback. Uses only the borrowed observed command and the configured pass. A
+// successful open is always ended.
+obs_callback :: proc(cmd: ^gpu.Command, user: rawptr) -> bool {
+	c := (^Obs_Ctx)(user)
+	enc := gpu.begin_overlay(cmd, c.rpd)
+	if enc == nil {return false}
+	c.opened += 1
+	c.tk, c.eok = rf_encode(c.rf, enc, c.tex, c.target)
+	gpu.end_overlay(enc)
+	c.ended += 1
+	return c.eok
+}
+
+// One observed diagnostic command per route and camera. Every pre-submit failure discards
+// first and then retires the live ticket; submitted work is waited to a terminal status and
+// closed. Events are not recorded (nil), only the measured Counts are returned.
+observe_route :: proc(h: ^Host, col: ^gt.Color, target: paths.Target, clear: gpu.Clear_Color, rf: ^Route_Frame) -> (counts: gt.Counts, serial: u64, ok: bool) {
+	cmd: gt.Command
+	s, sok := cmd_setup(h, &cmd, col, target, clear, true)
+	if !sok {return}
+	ctx := Obs_Ctx{rf = rf, rpd = s.rpd, tex = s.tex, target = target}
+	gc, event_count, invoked, callback_ok, ost := gt.observe(&cmd, obs_callback, &ctx, nil)
+	failed := !invoked || !callback_ok || ost != .Ok
+	if failed {
+		fmt.eprintfln("  observe: invoked=%v callback_ok=%v status=%v %s", invoked, callback_ok, ost, ctx.tk.err)
+	} else if ctx.opened != 1 || ctx.ended != 1 || gc.opens != 1 || gc.ends != 1 {
+		fmt.eprintfln("  observe: unbalanced open/end ctx %d/%d measured %d/%d", ctx.opened, ctx.ended, gc.opens, gc.ends)
+		failed = true
+	} else if event_count != 0 {
+		fmt.eprintfln("  observe: %d events written without a recording slice", event_count)
+		failed = true
+	} else if gc.draws == 0 || gc.instances == 0 {
+		fmt.eprintfln("  observe: route=%v measured no draws or instances: %v", rf.route, gc)
+		failed = true
+	}
+	if failed {
+		// A fault or imbalance requires discard: never stage or commit it. Ticket after discard.
+		discard_checked(&cmd)
+		if !rf_done(rf, ctx.tk) {fmt.eprintln("  observe: frame_done refused the ticket")}
+		return
+	}
+	if !expect_ok("commit", gt.commit(&cmd)) {
+		discard_checked(&cmd)
+		rf_done(rf, ctx.tk)
+		return
+	}
+	waited := expect_ok("wait", wait_terminal(&cmd))
+	closed := expect_ok("close", gt.close(&cmd))
+	done := rf_done(rf, ctx.tk)
+	if !done {fmt.eprintln("  observe: frame_done refused the ticket")}
+	if !waited || !closed || !done {return}
+	return gc, ctx.tk.serial, true
+}
+
+// ---------------------------------------------------------------------------------------
+// Execution helpers: BGRA parity, memory audit, and timed AB/BA samples.
+// ---------------------------------------------------------------------------------------
 
 Sample :: struct {
 	prep_ms:     f64,
@@ -619,124 +830,112 @@ Mem_Report :: struct {
 	mtl_post_delta:  i64,
 }
 
+// Renders one route into its persistent color and reads back tightly packed BGRA. The
+// returned slice is owned by the caller (default allocator) and deleted after comparison.
+render_route_bgra :: proc(h: ^Host, col: ^gt.Color, target: paths.Target, clear: gpu.Clear_Color, rf: ^Route_Frame) -> (bgra: []u8, serial: u64, ok: bool) {
+	size := [2]int{target.pixels.x, target.pixels.y}
+	cmd: gt.Command
+	s, sok := cmd_setup(h, &cmd, col, target, clear, true)
+	if !sok {return}
+	tk: Ticket
+	eok := false
+	opened := false
+	{
+		NS.scoped_autoreleasepool()
+		enc := gpu.begin_overlay(s.hcmd, s.rpd)
+		if enc != nil {
+			opened = true
+			tk, eok = rf_encode(rf, enc, s.tex, target)
+			gpu.end_overlay(enc)
+		}
+	}
+	if !opened || !eok {
+		fmt.eprintfln("  parity: %s", tk.err if tk.err != "" else "render encoder could not open")
+		// Unsubmitted work is discarded first, then the ticket is retired.
+		discard_checked(&cmd)
+		rf_done(rf, tk)
+		return
+	}
+	serial = tk.serial
+	if !expect_ok("stage_bgra", gt.stage_bgra(&cmd, size)) {
+		discard_checked(&cmd)
+		rf_done(rf, tk)
+		return
+	}
+	if !expect_ok("commit", gt.commit(&cmd)) {
+		discard_checked(&cmd)
+		rf_done(rf, tk)
+		return
+	}
+	waited := expect_ok("wait", wait_terminal(&cmd))
+	if waited {
+		got, tst := gt.take_bgra(&cmd)
+		if expect_ok("take_bgra", tst) && len(got) == 4 * size.x * size.y {
+			bgra = got
+		} else if got != nil {
+			delete(got)
+		}
+	}
+	closed := expect_ok("close", gt.close(&cmd))
+	done := rf_done(rf, tk)
+	if !done {fmt.eprintln("  parity: frame_done refused the ticket")}
+	if !waited || !closed || !done || bgra == nil {
+		if bgra != nil {delete(bgra)}
+		return nil, serial, false
+	}
+	return bgra, serial, true
+}
+
 run_parity_one :: proc(
 	h: ^Host,
-	ta, tb: ^MTL.Texture,
+	ca, cb: ^gt.Color,
 	target: paths.Target,
 	sc: ^Scene,
 	cam: d.Canvas_Camera,
-	clear: MTL.ClearColor,
+	clear: gpu.Clear_Color,
 ) -> (
 	ok: bool,
 ) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
 	w, h_px := target.pixels.x, target.pixels.y
-	stride := align256(4 * w)
-	buf_a := h.renderer.device->newBufferWithLength(NS.UInteger(stride * h_px), MTL.ResourceOptions{})
-	buf_b := h.renderer.device->newBufferWithLength(NS.UInteger(stride * h_px), MTL.ResourceOptions{})
-	defer if buf_a != nil {buf_a->release()}
-	defer if buf_b != nil {buf_b->release()}
-	if buf_a == nil || buf_b == nil {return false}
 
-	pv := &sc.preview if sc.has_preview else nil
-	vp := metal.Rect{0, 0, target.logical.x, target.logical.y}
+	rfs: [Route]Route_Frame
+	for rt in Route {rfs[rt].route = rt}
+	defer for rt in Route {
+		if !rf_destroy(&rfs[rt]) {
+			fmt.eprintfln("  parity: frame_destroy refused route %v", rt)
+			ok = false
+		}
+	}
 
-	// Base
-	fb: base.Frame
-	defer base.frame_destroy(&fb)
-	bp := base.Painters{renderer = &h.renderer, paths_painter = &h.pp, text_painter = &h.tp}
-	bin := base.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
-	berr := base.frame_prepare(&fb, bp, bin)
-
-	// Cand
-	fc: cand.Frame
-	defer cand.frame_destroy(&fc)
-	cp := cand.Painters{renderer = &h.renderer, paths_painter = &h.pp, text_painter = &h.tp}
-	cin := cand.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
-	cerr := cand.frame_prepare(&fc, cp, cin)
-
-	if u8(berr) != u8(cerr) || berr != .None {
-		fmt.eprintfln("  parity: prepare error mismatch base=%v cand=%v", berr, cerr)
+	// Both routes prepare from identical inputs; their results must be equal and successful.
+	codes: [Route]u8
+	names: [Route]string
+	for rt in Route {
+		NS.scoped_autoreleasepool()
+		codes[rt], names[rt] = rf_prepare(h, &rfs[rt], sc, cam, target)
+	}
+	if codes[.Base] != codes[.Cand] || codes[.Base] != u8(base.Error.None) {
+		fmt.eprintfln("  parity: prepare error mismatch base=%s cand=%s", names[.Base], names[.Cand])
 		return false
 	}
 
-	// Encode Base + blit
-	b_sub: base.Submission
-	{
-		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-		att := rpd->colorAttachments()->object(0)
-		att->setTexture(ta)
-		att->setLoadAction(.Clear)
-		att->setStoreAction(.Store)
-		att->setClearColor(clear)
-		cmd := h.renderer.queue->commandBuffer()
-		if cmd == nil {return false}
-		if text.validate_pass_descriptor(&h.tp, cmd, rpd, ta, target.logical, true, clear) != .None {return false}
-		enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-		if enc == nil {return false}
-		enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-		enc->setScissorRect(MTL.ScissorRect{0, 0, NS.UInteger(w), NS.UInteger(h_px)})
-		be: base.Error
-		b_sub, be = base.frame_encode(&fb, enc, ta, target)
-		enc->endEncoding()
-		if be != .None {
-			fmt.eprintfln("  parity: base encode failed: %v", be)
-			return false
-		}
-		blit := cmd->blitCommandEncoder()
-		blit->copyFromTexture(ta, 0, 0, {0, 0, 0}, {NS.UInteger(w), NS.UInteger(h_px), 1}, buf_a, 0, NS.UInteger(stride), NS.UInteger(stride * h_px))
-		blit->endEncoding()
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		if cmd->status() != .Completed {return false}
-		if b_sub.frame != nil {
-			if base.frame_done(b_sub) != .None {return false}
-		}
-	}
+	// Readback of each route into its own independent persistent color.
+	bgra_a, b_serial, a_ok := render_route_bgra(h, ca, target, clear, &rfs[.Base])
+	if !a_ok {return false}
+	defer delete(bgra_a)
+	bgra_b, c_serial, b_ok := render_route_bgra(h, cb, target, clear, &rfs[.Cand])
+	if !b_ok {return false}
+	defer delete(bgra_b)
 
-	// Encode Cand + blit
-	c_sub: cand.Submission
-	{
-		rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-		att := rpd->colorAttachments()->object(0)
-		att->setTexture(tb)
-		att->setLoadAction(.Clear)
-		att->setStoreAction(.Store)
-		att->setClearColor(clear)
-		cmd := h.renderer.queue->commandBuffer()
-		if cmd == nil {return false}
-		if text.validate_pass_descriptor(&h.tp, cmd, rpd, tb, target.logical, true, clear) != .None {return false}
-		enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-		if enc == nil {return false}
-		enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-		enc->setScissorRect(MTL.ScissorRect{0, 0, NS.UInteger(w), NS.UInteger(h_px)})
-		ce: cand.Error
-		c_sub, ce = cand.frame_encode(&fc, enc, tb, target)
-		enc->endEncoding()
-		if ce != .None {
-			fmt.eprintfln("  parity: cand encode failed: %v", ce)
-			return false
-		}
-		blit := cmd->blitCommandEncoder()
-		blit->copyFromTexture(tb, 0, 0, {0, 0, 0}, {NS.UInteger(w), NS.UInteger(h_px), 1}, buf_b, 0, NS.UInteger(stride), NS.UInteger(stride * h_px))
-		blit->endEncoding()
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		if cmd->status() != .Completed {return false}
-		if c_sub.frame != nil {
-			if cand.frame_done(c_sub) != .None {return false}
-		}
-	}
-
-	if (b_sub.serial != 0) != (c_sub.serial != 0) {
-		fmt.eprintfln("  parity: ticket presence mismatch base=%d cand=%d", b_sub.serial, c_sub.serial)
+	if (b_serial != 0) != (c_serial != 0) {
+		fmt.eprintfln("  parity: ticket presence mismatch base=%d cand=%d", b_serial, c_serial)
 		return false
 	}
 
-	sa := ([^]byte)(buf_a->contents())[:stride * h_px]
-	sb := ([^]byte)(buf_b->contents())[:stride * h_px]
+	// Observed diagnostic counts, outside timing: positive draws and instances per route.
+	if _, _, oa_ok := observe_route(h, ca, target, clear, &rfs[.Base]); !oa_ok {return false}
+	if _, _, ob_ok := observe_route(h, cb, target, clear, &rfs[.Cand]); !ob_ok {return false}
+
 	clear_bgra := [4]byte{
 		byte(math.round(clear.blue * 255)),
 		byte(math.round(clear.green * 255)),
@@ -746,18 +945,18 @@ run_parity_one :: proc(
 	non_clear := 0
 	ch_names := [4]string{"B", "G", "R", "A"}
 	for y in 0 ..< h_px {
-		row := y * stride
+		row := y * w * 4
 		for x in 0 ..< w {
 			o := row + x * 4
-			if sb[o] != clear_bgra[0] || sb[o + 1] != clear_bgra[1] ||
-			   sb[o + 2] != clear_bgra[2] || sb[o + 3] != clear_bgra[3] {
+			if bgra_b[o] != clear_bgra[0] || bgra_b[o + 1] != clear_bgra[1] ||
+			   bgra_b[o + 2] != clear_bgra[2] || bgra_b[o + 3] != clear_bgra[3] {
 				non_clear += 1
 			}
 			for ch in 0 ..< 4 {
-				if sa[o + ch] != sb[o + ch] {
+				if bgra_a[o + ch] != bgra_b[o + ch] {
 					fmt.eprintfln(
 						"  parity: [BGRA=FAIL] first diff at (%d,%d) ch %s base=%d cand=%d cam=(%.2f,%.2f,%.2f)",
-						x, y, ch_names[ch], sa[o + ch], sb[o + ch], cam.pan_x, cam.pan_y, cam.zoom,
+						x, y, ch_names[ch], bgra_a[o + ch], bgra_b[o + ch], cam.pan_x, cam.pan_y, cam.zoom,
 					)
 					return false
 				}
@@ -777,280 +976,184 @@ measure_memory :: proc(
 	sc: ^Scene,
 	cam: d.Canvas_Camera,
 	route: Route,
-) -> Mem_Report {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
+) -> (
+	rep: Mem_Report,
+	ok: bool,
+) {
 	ta: Track_Alloc
 	track_init(&ta, context.allocator)
 	defer track_destroy(&ta)
 	alloc := track_allocator(&ta)
 
-	pv := &sc.preview if sc.has_preview else nil
-	vp := metal.Rect{0, 0, target.logical.x, target.logical.y}
-	mtl_before := i64(h.renderer.device->currentAllocatedSize())
-
-	rep: Mem_Report
-	switch route {
-	case .Base:
-		f: base.Frame
-		bp := base.Painters{renderer = &h.renderer, paths_painter = &h.pp, text_painter = &h.tp}
-		in_ := base.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
-		_ = base.frame_prepare(&f, bp, in_, alloc)
-		rep.live_after_prep = ta.live_bytes
-		rep.peak_bytes = ta.peak_bytes
-		rep.allocs = ta.allocs
-		rep.mtl_delta = i64(h.renderer.device->currentAllocatedSize()) - mtl_before
-		_ = base.frame_destroy(&f)
-		rep.post_destroy = ta.live_bytes
-		rep.mtl_post_delta = i64(h.renderer.device->currentAllocatedSize()) - mtl_before
-	case .Cand:
-		f: cand.Frame
-		cp := cand.Painters{renderer = &h.renderer, paths_painter = &h.pp, text_painter = &h.tp}
-		in_ := cand.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
-		_ = cand.frame_prepare(&f, cp, in_, alloc)
-		rep.live_after_prep = ta.live_bytes
-		rep.peak_bytes = ta.peak_bytes
-		rep.allocs = ta.allocs
-		rep.mtl_delta = i64(h.renderer.device->currentAllocatedSize()) - mtl_before
-		_ = cand.frame_destroy(&f)
-		rep.post_destroy = ta.live_bytes
-		rep.mtl_post_delta = i64(h.renderer.device->currentAllocatedSize()) - mtl_before
+	m0 := gt.memory(&h.fixture)
+	rf := Route_Frame{route = route}
+	pcode: u8
+	pname: string
+	{
+		NS.scoped_autoreleasepool()
+		pcode, pname = rf_prepare(h, &rf, sc, cam, target, alloc)
 	}
-	return rep
+	rep.live_after_prep = ta.live_bytes
+	rep.peak_bytes = ta.peak_bytes
+	rep.allocs = ta.allocs
+	m1 := gt.memory(&h.fixture)
+	rep.mtl_delta = i64(m1.device_allocated) - i64(m0.device_allocated)
+	destroyed := rf_destroy(&rf)
+	rep.post_destroy = ta.live_bytes
+	m2 := gt.memory(&h.fixture)
+	rep.mtl_post_delta = i64(m2.device_allocated) - i64(m0.device_allocated)
+	if pcode != u8(base.Error.None) {
+		fmt.eprintfln("  memory: prepare failed for route %v: %s", route, pname)
+		return rep, false
+	}
+	if !m0.device_valid || !m1.device_valid || !m2.device_valid {
+		fmt.eprintln("  memory: device allocation sample is not valid")
+		return rep, false
+	}
+	if !destroyed {
+		fmt.eprintln("  memory: frame_destroy refused the sampled frame")
+		return rep, false
+	}
+	return rep, true
+}
+
+// What a full-frame sample prepares. Nil for a ready frame owned by the loop.
+Prep_Args :: struct {
+	sc:  ^Scene,
+	cam: d.Canvas_Camera,
+}
+
+// One timed sample. Before any clocks the persistent color is begun and the pass, real
+// command and target are borrowed in order. CPU intervals contain no staging, observation,
+// sampling or fixture pass setup: full-mode `frame_prepare`, then (in a separate narrow pool)
+// the overlay open with viewport and scissor, only the route's `frame_encode`, and the overlay
+// end. Commit, wait and the GPU interval are read outside clocks; ticket retirement and
+// full-mode destruction are timed separately as teardown.
+run_timed :: proc(
+	h: ^Host,
+	col: ^gt.Color,
+	target: paths.Target,
+	clear: gpu.Clear_Color,
+	rf: ^Route_Frame,
+	prep: ^Prep_Args,
+) -> (
+	s: Sample,
+) {
+	full := prep != nil
+	cmd: gt.Command
+	setup, sok := cmd_setup(h, &cmd, col, target, clear, false)
+	if !sok {return}
+
+	// Failure before successful submission: discard first (this releases the persistent color
+	// pin), then retire a live ticket, then destroy a full-mode frame. The sample is rejected.
+	abandon :: proc(k: ^gt.Command, rf: ^Route_Frame, tk: Ticket, destroy_frame: bool) {
+		discard_checked(k)
+		rf_done(rf, tk)
+		if destroy_frame {rf_destroy(rf)}
+	}
+
+	if full {
+		t0 := time.tick_now()
+		perr: u8
+		{
+			NS.scoped_autoreleasepool()
+			perr, _ = rf_prepare(h, rf, prep.sc, prep.cam, target)
+		}
+		t1 := time.tick_now()
+		if perr != u8(base.Error.None) {
+			abandon(&cmd, rf, {}, true)
+			return
+		}
+		s.prep_ms = time.duration_milliseconds(time.tick_diff(t0, t1))
+	}
+
+	tp0, tp1, te0, te1, tp2, tp3: time.Tick
+	enc: ^gpu.Encoder
+	tk: Ticket
+	eok := false
+	{
+		NS.scoped_autoreleasepool()
+		tp0 = time.tick_now()
+		enc = gpu.begin_overlay(setup.hcmd, setup.rpd)
+		tp1 = time.tick_now()
+		if enc != nil {
+			te0 = time.tick_now()
+			tk, eok = rf_encode(rf, enc, setup.tex, target)
+			te1 = time.tick_now()
+			// An opened external encoder is ended even when encoding failed.
+			tp2 = time.tick_now()
+			gpu.end_overlay(enc)
+			tp3 = time.tick_now()
+		}
+	}
+	if enc == nil {
+		abandon(&cmd, rf, {}, full)
+		return
+	}
+	s.enc_ms = time.duration_milliseconds(time.tick_diff(te0, te1))
+	s.pass_ms = time.duration_milliseconds(time.tick_diff(tp0, tp1)) + time.duration_milliseconds(time.tick_diff(tp2, tp3))
+	s.ticket_nz = tk.serial != 0
+	if !eok {
+		abandon(&cmd, rf, tk, full)
+		return
+	}
+
+	// Outside clocks: commit and wait through Pending.
+	if gt.commit(&cmd) != .Ok {
+		abandon(&cmd, rf, tk, full)
+		return
+	}
+	wst := wait_terminal(&cmd)
+	good := wst == .Ok
+	if good {
+		g0, g1, tok := gt.gpu_interval(&cmd)
+		if tok {
+			s.timed = true
+			s.gpu_ms = (g1 - g0) * 1000.0
+		} else {
+			s.bad_ts = true
+		}
+	}
+	// Terminal failure or invalid timing still requires settlement and close.
+	closed := gt.close(&cmd) == .Ok
+
+	td0 := time.tick_now()
+	done := rf_done(rf, tk)
+	destroyed := true
+	if full {destroyed = rf_destroy(rf)}
+	td1 := time.tick_now()
+	s.teardown_ms = time.duration_milliseconds(time.tick_diff(td0, td1))
+
+	if !good || !closed || !done || !destroyed {
+		s.timed = false
+		return
+	}
+	s.complete = true
+	return
 }
 
 run_timed_full :: proc(
 	h: ^Host,
-	tex: ^MTL.Texture,
+	col: ^gt.Color,
 	target: paths.Target,
 	sc: ^Scene,
 	cam: d.Canvas_Camera,
-	clear: MTL.ClearColor,
+	clear: gpu.Clear_Color,
 	route: Route,
-) -> (
-	s: Sample,
-) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
-	w, h_px := target.pixels.x, target.pixels.y
-	pv := &sc.preview if sc.has_preview else nil
-	vp := metal.Rect{0, 0, target.logical.x, target.logical.y}
-
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear)
-	cmd := h.renderer.queue->commandBuffer()
-	if cmd == nil {return}
-
-	switch route {
-	case .Base:
-		f: base.Frame
-		bp := base.Painters{renderer = &h.renderer, paths_painter = &h.pp, text_painter = &h.tp}
-		in_ := base.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
-
-		t0 := time.tick_now()
-		perr := base.frame_prepare(&f, bp, in_)
-		t1 := time.tick_now()
-		if perr != .None {return}
-		s.prep_ms = time.duration_milliseconds(time.tick_diff(t0, t1))
-
-		tp0 := time.tick_now()
-		enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-		if enc == nil {
-			_ = base.frame_destroy(&f)
-			return
-		}
-		enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-		enc->setScissorRect(MTL.ScissorRect{0, 0, NS.UInteger(w), NS.UInteger(h_px)})
-		tp1 := time.tick_now()
-
-		te0 := time.tick_now()
-		sub, eerr := base.frame_encode(&f, enc, tex, target)
-		te1 := time.tick_now()
-
-		tp2 := time.tick_now()
-		enc->endEncoding()
-		tp3 := time.tick_now()
-
-		s.enc_ms = time.duration_milliseconds(time.tick_diff(te0, te1))
-		s.pass_ms = time.duration_milliseconds(time.tick_diff(tp0, tp1)) + time.duration_milliseconds(time.tick_diff(tp2, tp3))
-		s.ticket_nz = sub.serial != 0
-		if eerr != .None {
-			if sub.frame != nil {_ = base.frame_done(sub)}
-			_ = base.frame_destroy(&f)
-			return
-		}
-
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		status := cmd->status()
-
-		td0 := time.tick_now()
-		if sub.frame != nil {_ = base.frame_done(sub)}
-		_ = base.frame_destroy(&f)
-		td1 := time.tick_now()
-		s.teardown_ms = time.duration_milliseconds(time.tick_diff(td0, td1))
-
-		if status != .Completed {return}
-		s.complete = true
-
-	case .Cand:
-		f: cand.Frame
-		cp := cand.Painters{renderer = &h.renderer, paths_painter = &h.pp, text_painter = &h.tp}
-		in_ := cand.Prepare_Input{doc = &sc.doc, preview = pv, camera = cam, viewport = vp, clip = vp, target = target}
-
-		t0 := time.tick_now()
-		perr := cand.frame_prepare(&f, cp, in_)
-		t1 := time.tick_now()
-		if perr != .None {return}
-		s.prep_ms = time.duration_milliseconds(time.tick_diff(t0, t1))
-
-		tp0 := time.tick_now()
-		enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-		if enc == nil {
-			_ = cand.frame_destroy(&f)
-			return
-		}
-		enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-		enc->setScissorRect(MTL.ScissorRect{0, 0, NS.UInteger(w), NS.UInteger(h_px)})
-		tp1 := time.tick_now()
-
-		te0 := time.tick_now()
-		sub, eerr := cand.frame_encode(&f, enc, tex, target)
-		te1 := time.tick_now()
-
-		tp2 := time.tick_now()
-		enc->endEncoding()
-		tp3 := time.tick_now()
-
-		s.enc_ms = time.duration_milliseconds(time.tick_diff(te0, te1))
-		s.pass_ms = time.duration_milliseconds(time.tick_diff(tp0, tp1)) + time.duration_milliseconds(time.tick_diff(tp2, tp3))
-		s.ticket_nz = sub.serial != 0
-		if eerr != .None {
-			if sub.frame != nil {_ = cand.frame_done(sub)}
-			_ = cand.frame_destroy(&f)
-			return
-		}
-
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		status := cmd->status()
-
-		td0 := time.tick_now()
-		if sub.frame != nil {_ = cand.frame_done(sub)}
-		_ = cand.frame_destroy(&f)
-		td1 := time.tick_now()
-		s.teardown_ms = time.duration_milliseconds(time.tick_diff(td0, td1))
-
-		if status != .Completed {return}
-		s.complete = true
-	}
-
-	g0 := f64(cmd->GPUStartTime())
-	g1 := f64(cmd->GPUEndTime())
-	if !math.is_nan(g0) && !math.is_inf(g0) && !math.is_nan(g1) && !math.is_inf(g1) && g0 > 0 && g1 > g0 {
-		s.timed = true
-		s.gpu_ms = (g1 - g0) * 1000.0
-	} else {
-		s.bad_ts = true
-	}
-	return
+) -> Sample {
+	rf := Route_Frame{route = route}
+	prep := Prep_Args{sc = sc, cam = cam}
+	return run_timed(h, col, target, clear, &rf, &prep)
 }
 
 run_timed_reencode :: proc(
 	h: ^Host,
-	tex: ^MTL.Texture,
+	col: ^gt.Color,
 	target: paths.Target,
-	fb: ^base.Frame,
-	fc: ^cand.Frame,
-	clear: MTL.ClearColor,
-	route: Route,
-) -> (
-	s: Sample,
-) {
-	pool := NS.AutoreleasePool.alloc()->init()
-	defer pool->drain()
-
-	w, h_px := target.pixels.x, target.pixels.y
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear)
-	cmd := h.renderer.queue->commandBuffer()
-	if cmd == nil {return}
-
-	tp0 := time.tick_now()
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if enc == nil {return}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h_px), 0, 1})
-	enc->setScissorRect(MTL.ScissorRect{0, 0, NS.UInteger(w), NS.UInteger(h_px)})
-	tp1 := time.tick_now()
-
-	switch route {
-	case .Base:
-		te0 := time.tick_now()
-		sub, eerr := base.frame_encode(fb, enc, tex, target)
-		te1 := time.tick_now()
-		tp2 := time.tick_now()
-		enc->endEncoding()
-		tp3 := time.tick_now()
-		s.enc_ms = time.duration_milliseconds(time.tick_diff(te0, te1))
-		s.pass_ms = time.duration_milliseconds(time.tick_diff(tp0, tp1)) + time.duration_milliseconds(time.tick_diff(tp2, tp3))
-		s.ticket_nz = sub.serial != 0
-		if eerr != .None {
-			if sub.frame != nil {_ = base.frame_done(sub)}
-			return
-		}
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		status := cmd->status()
-		td0 := time.tick_now()
-		if sub.frame != nil {_ = base.frame_done(sub)}
-		td1 := time.tick_now()
-		s.teardown_ms = time.duration_milliseconds(time.tick_diff(td0, td1))
-		if status != .Completed {return}
-		s.complete = true
-	case .Cand:
-		te0 := time.tick_now()
-		sub, eerr := cand.frame_encode(fc, enc, tex, target)
-		te1 := time.tick_now()
-		tp2 := time.tick_now()
-		enc->endEncoding()
-		tp3 := time.tick_now()
-		s.enc_ms = time.duration_milliseconds(time.tick_diff(te0, te1))
-		s.pass_ms = time.duration_milliseconds(time.tick_diff(tp0, tp1)) + time.duration_milliseconds(time.tick_diff(tp2, tp3))
-		s.ticket_nz = sub.serial != 0
-		if eerr != .None {
-			if sub.frame != nil {_ = cand.frame_done(sub)}
-			return
-		}
-		cmd->commit()
-		cmd->waitUntilCompleted()
-		status := cmd->status()
-		td0 := time.tick_now()
-		if sub.frame != nil {_ = cand.frame_done(sub)}
-		td1 := time.tick_now()
-		s.teardown_ms = time.duration_milliseconds(time.tick_diff(td0, td1))
-		if status != .Completed {return}
-		s.complete = true
-	}
-
-	g0 := f64(cmd->GPUStartTime())
-	g1 := f64(cmd->GPUEndTime())
-	if !math.is_nan(g0) && !math.is_inf(g0) && !math.is_nan(g1) && !math.is_inf(g1) && g0 > 0 && g1 > g0 {
-		s.timed = true
-		s.gpu_ms = (g1 - g0) * 1000.0
-	} else {
-		s.bad_ts = true
-	}
-	return
+	rf: ^Route_Frame,
+	clear: gpu.Clear_Color,
+) -> Sample {
+	return run_timed(h, col, target, clear, rf, nil)
 }
 
 percentile :: proc(sorted: []f64, q: f64) -> f64 {
@@ -1115,7 +1218,15 @@ parse_args :: proc(cfg: ^Config) -> bool {
 	return true
 }
 
-run :: proc() -> int {
+
+finish_color :: proc(c: ^gt.Color, code: ^int) {
+	if st := gt.release_color(c); st != .Ok {
+		fmt.eprintfln("gputest.release_color: %v", st)
+		code^ = 1
+	}
+}
+
+run :: proc() -> (code: int) {
 	cfg := Config{
 		verify_only   = false,
 		scale_mode    = 0,
@@ -1127,30 +1238,38 @@ run :: proc() -> int {
 	}
 	if !parse_args(&cfg) {return 2}
 
+	// Stable owner address on this thread, destroyed last, after both painters.
 	h: Host
-	if err := metal.renderer_init(&h.renderer); err != "" {
-		fmt.eprintfln("renderer_init: %s", err)
-		delete(err)
+	if st := gt.init(&h.fixture); st != .Ok {
+		fmt.eprintfln("gputest.init: %v", st)
 		return 1
 	}
-	defer metal.renderer_destroy(&h.renderer)
-	if err := paths.painter_init(&h.pp, &h.renderer); err != .None {
+	defer if st := gt.destroy(&h.fixture); st != .Ok {
+		fmt.eprintfln("gputest.destroy: %v", st)
+		code = 1
+	}
+	h.rend = gt.renderer(&h.fixture)
+	if h.rend == nil || !gpu.ready(h.rend) {
+		fmt.eprintln("fixture renderer is not ready")
+		return 1
+	}
+	if err := paths.painter_init(&h.pp, h.rend); err != .None {
 		fmt.eprintfln("paths.painter_init: %v", err)
 		return 1
 	}
 	defer paths.painter_destroy(&h.pp)
-	if err := text.painter_init(&h.tp, &h.renderer); err != .None {
+	if err := text.painter_init(&h.tp, h.rend); err != .None {
 		fmt.eprintfln("text.painter_init: %v", err)
 		return 1
 	}
 	defer text.painter_destroy(&h.tp)
 
-	dev_name: string
-	{
-		pool := NS.AutoreleasePool.alloc()->init()
-		defer pool->drain()
-		dev_name = fmt.tprintf("%s", h.renderer.device->name()->odinString())
+	dev_name, nst := gt.device_name(&h.fixture)
+	if nst != .Ok {
+		fmt.eprintfln("gputest.device_name: %v", nst)
+		return 1
 	}
+	defer delete(dev_name)
 	fmt.printfln(
 		"device: %s | seed=%d logical=%.0fx%.0f mode=%s start=%s warmup=%d pairs=%d scroll_cycles=%d",
 		dev_name, SEED, LW, LH,
@@ -1182,31 +1301,25 @@ run :: proc() -> int {
 		.Ready_Reencode_Visible,
 	}
 
-	clear := MTL.ClearColor{0.12, 0.14, 0.18, 1}
+	clear := gpu.Clear_Color{0.12, 0.14, 0.18, 1}
 	any_ran := false
 
 	for factor in scales {
 		W, H := int(LW) * factor, int(LH) * factor
 		target := paths.Target{logical = {LW, LH}, pixels = {W, H}}
 
-		ta, tb: ^MTL.Texture
-		{
-			pool := NS.AutoreleasePool.alloc()->init()
-			defer pool->drain()
-			td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(W), NS.UInteger(H), false)
-			td->setUsage({.RenderTarget})
-			td->setStorageMode(.Private)
-			ta = h.renderer.device->newTextureWithDescriptor(td)
-			tb = h.renderer.device->newTextureWithDescriptor(td)
-		}
-		if ta == nil || tb == nil {
-			if ta != nil {ta->release()}
-			if tb != nil {tb->release()}
-			fmt.eprintln("target texture allocation failed")
+		// Two independent persistent private colors per scale (base and cand), released on every path.
+		ca, cb: gt.Color
+		if st := gt.make_color(&h.fixture, &ca, {W, H}, .Private); st != .Ok {
+			fmt.eprintfln("target color A allocation failed: %v", st)
 			return 1
 		}
-		defer ta->release()
-		defer tb->release()
+		defer finish_color(&ca, &code)
+		if st := gt.make_color(&h.fixture, &cb, {W, H}, .Private); st != .Ok {
+			fmt.eprintfln("target color B allocation failed: %v", st)
+			return 1
+		}
+		defer finish_color(&cb, &code)
 
 		fmt.printfln("\n=== scale %dx (%dx%d pixels) ===", factor, W, H)
 
@@ -1219,17 +1332,21 @@ run :: proc() -> int {
 			if !sc_ok {return 1}
 			defer scene_destroy(&sc)
 
-			// 1. Parity across every camera position (independent targets ta, tb).
+			// 1. Parity across every camera position (independent colors ca, cb).
 			for cam, pos in sc.cameras {
-				if !run_parity_one(&h, ta, tb, target, &sc, cam, clear) {
+				if !run_parity_one(&h, &ca, &cb, target, &sc, cam, clear) {
 					fmt.eprintfln("case=%s scale=%dx pos=%d FAILED BGRA parity", cname, factor, pos)
 					return 1
 				}
 			}
 
-			// 2. Untimed memory & Metal allocation audit (on first camera position).
-			mem_b := measure_memory(&h, target, &sc, sc.cameras[0], .Base)
-			mem_c := measure_memory(&h, target, &sc, sc.cameras[0], .Cand)
+			// 2. Untimed memory & GPU allocation audit (on first camera position).
+			mem_b, mb_ok := measure_memory(&h, target, &sc, sc.cameras[0], .Base)
+			mem_c, mc_ok := measure_memory(&h, target, &sc, sc.cameras[0], .Cand)
+			if !mb_ok || !mc_ok {
+				fmt.eprintfln("case=%s scale=%dx memory audit failed", cname, factor)
+				return 1
+			}
 			if mem_b.post_destroy != 0 || mem_c.post_destroy != 0 {
 				fmt.eprintfln("case=%s scale=%dx LEAK post_destroy base=%d cand=%d", cname, factor, mem_b.post_destroy, mem_c.post_destroy)
 				return 1
@@ -1247,7 +1364,7 @@ run :: proc() -> int {
 
 			if cfg.verify_only {continue}
 
-			// 3. Timed AB/BA loop on independent targets ta (base) and tb (cand), zero readback blits.
+			// 3. Timed AB/BA loop on independent colors ca (base) and cb (cand), zero readback.
 			b_prep, c_prep, b_enc, c_enc, b_tot, c_tot, b_gpu, c_gpu, d_tot, d_enc, d_gpu: [dynamic]f64
 			defer {
 				delete(b_prep); delete(c_prep)
@@ -1261,14 +1378,24 @@ run :: proc() -> int {
 			is_reencode := cid == .Ready_Reencode_Dense || cid == .Ready_Reencode_Visible
 
 			if is_reencode {
-				fb: base.Frame
-				fc: cand.Frame
-				defer base.frame_destroy(&fb)
-				defer cand.frame_destroy(&fc)
-				pv := &sc.preview if sc.has_preview else nil
-				vp := metal.Rect{0, 0, target.logical.x, target.logical.y}
-				if base.frame_prepare(&fb, {&h.renderer, &h.pp, &h.tp}, {&sc.doc, pv, sc.cameras[0], vp, vp, target}) != .None {return 1}
-				if cand.frame_prepare(&fc, {&h.renderer, &h.pp, &h.tp}, {&sc.doc, pv, sc.cameras[0], vp, vp, target}) != .None {return 1}
+				// Each side prepares once before timing; the loop owns the ready frames and
+				// destroys them after the last sample.
+				rfs: [Route]Route_Frame
+				for rt in Route {rfs[rt].route = rt}
+				defer for rt in Route {
+					if !rf_destroy(&rfs[rt]) {
+						fmt.eprintfln("ready frame destroy refused for route %v", rt)
+						code = 1
+					}
+				}
+				for rt in Route {
+					NS.scoped_autoreleasepool()
+					pcode, pname := rf_prepare(&h, &rfs[rt], &sc, sc.cameras[0], target)
+					if pcode != u8(base.Error.None) {
+						fmt.eprintfln("ready frame prepare failed for route %v: %s", rt, pname)
+						return 1
+					}
+				}
 
 				total := cfg.warmup + cfg.pairs
 				for iter in 0 ..< total {
@@ -1276,8 +1403,8 @@ run :: proc() -> int {
 					order := [2]Route{.Cand, .Base} if ba else [2]Route{.Base, .Cand}
 					res: [Route]Sample
 					for rt in order {
-						tex := ta if rt == .Base else tb
-						res[rt] = run_timed_reencode(&h, tex, target, &fb, &fc, clear, rt)
+						col := &ca if rt == .Base else &cb
+						res[rt] = run_timed_reencode(&h, col, target, &rfs[rt], clear)
 					}
 					if iter < cfg.warmup {continue}
 					if !res[.Base].complete || !res[.Cand].complete {failed += 1; continue}
@@ -1310,8 +1437,8 @@ run :: proc() -> int {
 						order := [2]Route{.Cand, .Base} if ba else [2]Route{.Base, .Cand}
 						res: [Route]Sample
 						for rt in order {
-							tex := ta if rt == .Base else tb
-							res[rt] = run_timed_full(&h, tex, target, &sc, cam, clear, rt)
+							col := &ca if rt == .Base else &cb
+							res[rt] = run_timed_full(&h, col, target, &sc, cam, clear, rt)
 						}
 						if cyc == 0 {continue}
 						if !res[.Base].complete || !res[.Cand].complete {failed += 1; continue}
@@ -1345,8 +1472,8 @@ run :: proc() -> int {
 					order := [2]Route{.Cand, .Base} if ba else [2]Route{.Base, .Cand}
 					res: [Route]Sample
 					for rt in order {
-						tex := ta if rt == .Base else tb
-						res[rt] = run_timed_full(&h, tex, target, &sc, sc.cameras[0], clear, rt)
+						col := &ca if rt == .Base else &cb
+						res[rt] = run_timed_full(&h, col, target, &sc, sc.cameras[0], clear, rt)
 					}
 					if iter < cfg.warmup {continue}
 					if !res[.Base].complete || !res[.Cand].complete {failed += 1; continue}

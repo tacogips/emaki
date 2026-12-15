@@ -1,22 +1,23 @@
-#+test
 #+build darwin
+#+test
 package drawing_view
 
 // Acceptance matrix tests (design.md "Native acceptance matrix"): paint order across path,
 // text and path ranges, selection and preview overlap, label clipping on every edge,
 // ownership past a live Pen controller, encoder preflight and late-failure retirement,
 // fractional anisotropic backing sizes, exact ceilings and the grid far-edge exclusion.
-// Everything runs on real Metal through the shared offscreen rig.
+// Everything runs on a real GPU through the shared offscreen rig, which goes through
+// vendor/gekko/gputest and vendor/gekko/gpu only.
 
 import "core:math"
 import "core:testing"
 import d "../drawing"
 import i "../drawing_input"
 import lc "lifecycle"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
+import gt "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // ---------------------------------------------------------------------------------------
 // Helpers.
@@ -149,7 +150,7 @@ preview_overlaps_shape_and_selection_outline_last :: proc(t: ^testing.T) {
 
 // Paints `label` with `clip` and without; asserts nothing outside the clip, an exact match
 // inside it, visible ink and a real cut.
-check_clipped_label :: proc(t: ^testing.T, r: ^Rig, scale: f64, label: string, clip: metal.Rect, what: string) {
+check_clipped_label :: proc(t: ^testing.T, r: ^Rig, scale: f64, label: string, clip: gpu.Rect, what: string) {
 	shapes := []d.Shape{{id = 1, kind = d.Text{origin = {10, 10}, w = 80, h = 24, label = label}, stroke = WHITE, stroke_width = 1}}
 	doc, blank: d.Canvas_Doc
 	if !make_doc(t, &doc, shapes) || !make_doc(t, &blank, nil) {return}
@@ -259,15 +260,60 @@ payload_survives_pen_controller_mutation_and_destruction :: proc(t: ^testing.T) 
 // Failure: encoder preflight rejects each bad attachment before any setter.
 // ---------------------------------------------------------------------------------------
 
-make_tex :: proc(r: ^Rig, target: paths.Target, format: MTL.PixelFormat, usage: MTL.TextureUsage, array: bool) -> ^MTL.Texture {
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(format, NS.UInteger(target.pixels.x), NS.UInteger(target.pixels.y), false)
-	if array {
-		td->setTextureType(._2DArray)
-		td->setArrayLength(2)
+// One bad attachment: a live diagnostic child of the fixture, borrowed through a separate
+// recording command and color of the same fixture. The borrow stays unchanged through the
+// validation; the unused command is discarded and the child released afterwards.
+Bad_Attachment :: struct {
+	diag:  gt.Diagnostic_Pass,
+	color: gt.Color,
+	cmd:   gt.Command,
+	tex:   ^gpu.Target,
+	live:  bool, // diagnostic child acquired
+	cbind: bool, // color acquired
+	rec:   bool, // command recording
+}
+
+bad_attachment_open :: proc(t: ^testing.T, r: ^Rig, b: ^Bad_Attachment, size: [2]int, kind: gt.Diagnostic_Kind) -> bool {
+	if st := gt.make_diagnostic_pass(&r.fixture, &b.diag, size, kind); !testing.expectf(t, st == .Ok, "gputest.make_diagnostic_pass(%v): %v", kind, st) {return false}
+	b.live = true
+	if st := gt.make_color(&r.fixture, &b.color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {
+		bad_attachment_close(t, b)
+		return false
 	}
-	td->setUsage(usage)
-	td->setStorageMode(.Private)
-	return r.renderer.device->newTextureWithDescriptor(td)
+	b.cbind = true
+	if st := gt.begin(&r.fixture, &b.cmd, &b.color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {
+		bad_attachment_close(t, b)
+		return false
+	}
+	b.rec = true
+	d_pass, pst := gt.diagnostic_pass(&b.diag, &b.cmd)
+	if !testing.expectf(t, pst == .Ok && d_pass != nil, "gputest.diagnostic_pass: %v", pst) {
+		bad_attachment_close(t, b)
+		return false
+	}
+	b.tex = gpu.color_target(d_pass)
+	if !testing.expect(t, b.tex != nil, "diagnostic attachment texture") {
+		bad_attachment_close(t, b)
+		return false
+	}
+	return true
+}
+
+// Discard the unused command first, then release its color, then the diagnostic child.
+bad_attachment_close :: proc(t: ^testing.T, b: ^Bad_Attachment) {
+	if b.rec {
+		testing.expect_value(t, gt.discard(&b.cmd), gt.Status.Ok)
+		b.rec = false
+	}
+	if b.cbind {
+		testing.expect_value(t, gt.release_color(&b.color), gt.Status.Ok)
+		b.cbind = false
+	}
+	if b.live {
+		testing.expect_value(t, gt.release_diagnostic_pass(&b.diag), gt.Status.Ok)
+		b.live = false
+	}
+	b.tex = nil
 }
 
 @(test)
@@ -285,14 +331,25 @@ encode_rejects_nil_encoder_and_bad_attachments_before_any_setter :: proc(t: ^tes
 	if !ok {return}
 	serial := f.storage.slot.serial
 
-	reject :: proc(t: ^testing.T, r: ^Rig, f: ^Frame, target: paths.Target, attach: ^MTL.Texture, nil_enc: bool, want: Error, what: string) {
+	// Opens a valid clear pass for the encoder, then encodes with the diagnostic attachment as
+	// the only bad argument. Nothing may reach the clear pass and the slot stays Ready.
+	reject :: proc(t: ^testing.T, r: ^Rig, f: ^Frame, target: paths.Target, kind: gt.Diagnostic_Kind, want: Error, what: string) {
 		p, pok := pass_begin(t, r, target)
 		if !pok {return}
-		enc := p.enc
-		if nil_enc {enc = nil}
-		sub, e := frame_encode(f, enc, attach, target)
+		b: Bad_Attachment
+		if !bad_attachment_open(t, r, &b, {target.pixels.x, target.pixels.y}, kind) {
+			pass_discard(&p)
+			return
+		}
+		sub: Submission
+		e: Error
+		{
+			NS.scoped_autoreleasepool()
+			sub, e = frame_encode(f, p.enc, b.tex, target)
+		}
 		testing.expectf(t, e == want, "%s: got %v want %v", what, e, want)
 		testing.expectf(t, sub.frame == nil && sub.serial == 0, "%s returned a ticket", what)
+		bad_attachment_close(t, &b)
 		img, fok := pass_finish(t, &p)
 		if fok {testing.expectf(t, is_clear(img), "%s touched the encoder", what)}
 		testing.expectf(t, f.storage.slot.phase == lc.Phase.Ready, "%s left the slot %v", what, f.storage.slot.phase)
@@ -310,17 +367,10 @@ encode_rejects_nil_encoder_and_bad_attachments_before_any_setter :: proc(t: ^tes
 		}
 	}
 
-	bad_format := make_tex(&r, in_.target, .RGBA8Unorm, {.RenderTarget}, false)
-	bad_usage := make_tex(&r, in_.target, metal.PIXEL_FORMAT, {.ShaderRead}, false)
-	bad_type := make_tex(&r, in_.target, metal.PIXEL_FORMAT, {.RenderTarget}, true)
-	defer if bad_format != nil {bad_format->release()}
-	defer if bad_usage != nil {bad_usage->release()}
-	defer if bad_type != nil {bad_type->release()}
-	if testing.expect(t, bad_format != nil && bad_usage != nil && bad_type != nil, "could not create the bad attachments") {
-		reject(t, &r, &f, in_.target, bad_format, false, .Metal, "RGBA8Unorm attachment")
-		reject(t, &r, &f, in_.target, bad_usage, false, .Metal, "attachment without RenderTarget usage")
-		reject(t, &r, &f, in_.target, bad_type, false, .Metal, "non-2D attachment")
-	}
+	reject(t, &r, &f, in_.target, .RGBA, .Metal, "RGBA8Unorm attachment")
+	reject(t, &r, &f, in_.target, .Sample_Only, .Metal, "attachment without RenderTarget usage")
+	// A real two-slice target isolates the texture-type guard at sample count one.
+	reject(t, &r, &f, in_.target, .Array_2D, .Metal, "non-2D array attachment")
 	testing.expect_value(t, f.storage.slot.serial, serial)
 	again, ok2 := render_expect(t, &r, &f, in_.target)
 	if ok2 {testing.expect(t, images_equal(good, again), "frame differs after rejected encodes")}
@@ -379,7 +429,7 @@ frac_target :: proc() -> paths.Target {
 }
 
 frac_input :: proc(doc: ^d.Canvas_Doc) -> Prepare_Input {
-	return Prepare_Input{doc = doc, camera = d.Canvas_Camera{0, 0, 1}, viewport = VIEWPORT, clip = metal.Rect{0, 0, 100.4, 70.2}, target = frac_target()}
+	return Prepare_Input{doc = doc, camera = d.Canvas_Camera{0, 0, 1}, viewport = VIEWPORT, clip = gpu.Rect{0, 0, 100.4, 70.2}, target = frac_target()}
 }
 
 @(test)
@@ -478,7 +528,7 @@ grid_dot_on_far_viewport_edge_is_excluded :: proc(t: ^testing.T) {
 	defer rig_destroy(&r)
 	Edge_Case :: struct {
 		name:     string,
-		viewport: metal.Rect,
+		viewport: gpu.Rect,
 		pan:      [2]f32,
 		probe:    [2]f64, // a point inside the excluded dot (screen)
 	}
@@ -495,7 +545,7 @@ grid_dot_on_far_viewport_edge_is_excluded :: proc(t: ^testing.T) {
 			defer d.canvas_destroy(&doc)
 			f: Frame
 			defer frame_destroy(&f)
-			clip := metal.Rect{0, 0, 100, 70} // extends well past the viewport
+			clip := gpu.Rect{0, 0, 100, 70} // extends well past the viewport
 			in_ := input_of(&doc, scale, d.Canvas_Camera{c.pan[0], c.pan[1], 1}, c.viewport, clip)
 			img, ok := prepare_render(t, &r, &f, in_)
 			if !ok {continue}
@@ -606,8 +656,8 @@ grid_candidate_ceiling_is_inclusive_through_prepare :: proc(t: ^testing.T) {
 	exact := Prepare_Input {
 		doc      = &doc,
 		camera   = d.Canvas_Camera{0, 0, 0.25},
-		viewport = metal.Rect{0, 0, 4088, 4088},
-		clip     = metal.Rect{0, 0, 4088, 4088},
+		viewport = gpu.Rect{0, 0, 4088, 4088},
+		clip     = gpu.Rect{0, 0, 4088, 4088},
 		target   = exact_target,
 	}
 	f: Frame
@@ -619,7 +669,7 @@ grid_candidate_ceiling_is_inclusive_through_prepare :: proc(t: ^testing.T) {
 	// 513 candidates on one axis exceeds the cap and leaves the slot as it was.
 	over_target := paths.Target{logical = {4096, 4088}, pixels = {4096, 4088}}
 	over := exact
-	over.viewport = metal.Rect{0, 0, 4096, 4088}
+	over.viewport = gpu.Rect{0, 0, 4096, 4088}
 	over.clip = over.viewport
 	over.target = over_target
 	testing.expect_value(t, frame_prepare(&f, rig_painters(&r), over), Error.Limit)

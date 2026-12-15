@@ -2,24 +2,38 @@
 #+build darwin
 package drawing_view
 
-// Shared fixtures and the offscreen Metal harness. Only this file (and the tests using it)
-// creates a command buffer, blits to shared storage, waits and reads back. Production code
-// never does. Adapted from odin/diagram_view/harness_test.odin.
+// Shared fixtures and the offscreen GPU harness. Rendering, staging, submission, waiting and
+// readback go through vendor/gekko/gputest and vendor/gekko/gpu only: this package holds no
+// native handle, selector or blit of its own. Production code never reads back. Adapted from
+// odin/diagram_view/harness_test.odin.
 
 import "base:runtime"
 import "core:math"
 import "core:testing"
 import d "../drawing"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
+import gt "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
+// One in-place color and command pair. Slots live inside the Rig, never move and are never
+// copied or re-zeroed while bound. `used` tracks occupancy separately from the owners.
+Slot :: struct {
+	color: gt.Color,
+	cmd:   gt.Command,
+	used:  bool,
+}
+
+// The fixture is embedded so existing callers keep using `&r.renderer`: the promoted field
+// is the fixture's borrowed renderer. A Rig lives at one stable address on its creating
+// thread and is never copied. Three slots serve A, B and the simultaneous Busy probe.
 Rig :: struct {
-	renderer: metal.Renderer,
-	pp:       paths.Painter,
-	tp:       text.Painter,
+	using fixture: gt.Fixture,
+	pp:            paths.Painter,
+	tp:            text.Painter,
+	t:             ^testing.T,
+	slots:         [3]Slot,
 }
 
 rig_painters :: proc(r: ^Rig) -> Painters {
@@ -27,26 +41,40 @@ rig_painters :: proc(r: ^Rig) -> Painters {
 }
 
 rig_init :: proc(t: ^testing.T, r: ^Rig) -> bool {
-	if err := metal.renderer_init(&r.renderer); !testing.expectf(t, err == "", "renderer_init: %s", err) {
-		if len(err) > 0 {delete(err)}
+	r.t = t
+	if st := gt.init(&r.fixture); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {
 		return false
 	}
-	if e := paths.painter_init(&r.pp, &r.renderer); !testing.expectf(t, e == .None, "paths.painter_init: %v %s", e, paths.painter_detail(&r.pp)) {
-		metal.renderer_destroy(&r.renderer)
+	rend := gt.renderer(&r.fixture)
+	if !testing.expect(t, rend != nil && rend == &r.renderer && gpu.ready(rend), "borrowed renderer is the ready embedded renderer") {
+		testing.expect_value(t, gt.destroy(&r.fixture), gt.Status.Ok)
 		return false
 	}
-	if e := text.painter_init(&r.tp, &r.renderer); !testing.expectf(t, e == .None, "text.painter_init: %v", e) {
+	if e := paths.painter_init(&r.pp, rend); !testing.expectf(t, e == .None, "paths.painter_init: %v %s", e, paths.painter_detail(&r.pp)) {
+		testing.expect_value(t, gt.destroy(&r.fixture), gt.Status.Ok)
+		return false
+	}
+	if e := text.painter_init(&r.tp, rend); !testing.expectf(t, e == .None, "text.painter_init: %v", e) {
 		paths.painter_destroy(&r.pp)
-		metal.renderer_destroy(&r.renderer)
+		testing.expect_value(t, gt.destroy(&r.fixture), gt.Status.Ok)
 		return false
 	}
 	return true
 }
 
+// Outstanding unsubmitted slots are discarded and released first, then the painters, and the
+// fixture (and with it the renderer) last.
 rig_destroy :: proc(r: ^Rig) {
+	for &s in r.slots {
+		if s.used {
+			testing.expect_value(r.t, gt.discard(&s.cmd), gt.Status.Ok)
+			testing.expect_value(r.t, gt.release_color(&s.color), gt.Status.Ok)
+			s.used = false
+		}
+	}
 	text.painter_destroy(&r.tp)
 	paths.painter_destroy(&r.pp)
-	metal.renderer_destroy(&r.renderer)
+	testing.expect_value(r.t, gt.destroy(&r.fixture), gt.Status.Ok)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -105,8 +133,8 @@ target_at :: proc(scale: f64, logical := LOGICAL) -> paths.Target {
 	return paths.Target{logical = logical, pixels = {int(math.round(logical.x * scale)), int(math.round(logical.y * scale))}}
 }
 
-full_clip :: proc(logical := LOGICAL) -> metal.Rect {
-	return metal.Rect{0, 0, logical.x, logical.y}
+full_clip :: proc(logical := LOGICAL) -> gpu.Rect {
+	return gpu.Rect{0, 0, logical.x, logical.y}
 }
 
 // Fills `doc` with `items` (borrowed; deep-copied by the document).
@@ -121,7 +149,7 @@ BLUE :: d.Rgba{0, 0, 1, 1}
 WHITE :: d.Rgba{1, 1, 1, 1}
 
 // ---------------------------------------------------------------------------------------
-// Offscreen pass with real Metal readback.
+// Offscreen pass with real GPU readback through gputest.
 // ---------------------------------------------------------------------------------------
 
 Image :: struct {
@@ -131,85 +159,127 @@ Image :: struct {
 
 CLEAR :: [4]f32{0.2, 0.4, 0.6, 1}
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
+// The f32 clear widened exactly as the original native clear color was.
+clear_color :: proc(c: [4]f32) -> gpu.Clear_Color {
+	return gpu.Clear_Color{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
 }
 
+// A borrow of one in-place Rig slot plus the open encoder and its attachment. Returned by
+// value: only borrows and geometry, never an owner.
 Pass :: struct {
 	r:      ^Rig,
 	target: paths.Target,
-	tex:    ^MTL.Texture,
-	cmd:    ^MTL.CommandBuffer,
-	enc:    ^MTL.RenderCommandEncoder,
+	tex:    ^gpu.Target,
+	enc:    ^gpu.Encoder,
+	slot:   ^Slot,
 }
 
-// A private BGRA8Unorm texture cleared to CLEAR with an open borrowed encoder.
+// Discards the slot's unsubmitted command and releases its color, checking both.
+slot_abandon :: proc(r: ^Rig, s: ^Slot) {
+	testing.expect_value(r.t, gt.discard(&s.cmd), gt.Status.Ok)
+	if st := gt.release_color(&s.color); testing.expectf(r.t, st == .Ok, "gputest.release_color: %v", st) {
+		s.used = false
+	}
+}
+
+// A private BGRA8Unorm color cleared to CLEAR with an open fixture encoder in a free slot.
 pass_begin :: proc(t: ^testing.T, r: ^Rig, target: paths.Target) -> (p: Pass, ok: bool) {
-	w, h := target.pixels.x, target.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := r.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "texture") {return}
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])})
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		tex->release()
+	size := [2]int{target.pixels.x, target.pixels.y}
+	slot: ^Slot
+	for &s in r.slots {
+		if !s.used {
+			slot = &s
+			break
+		}
+	}
+	if !testing.expect(t, slot != nil, "no free pass slot") {return}
+	if st := gt.make_color(&r.fixture, &slot.color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {return}
+	slot.used = true
+	tex := gt.target(&slot.color)
+	if !testing.expect(t, tex != nil, "color target") {
+		slot_abandon(r, slot)
 		return
 	}
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if !testing.expect(t, enc != nil, "encoder") {
-		tex->release()
+	if st := gt.begin(&r.fixture, &slot.cmd, &slot.color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {
+		testing.expect_value(t, gt.release_color(&slot.color), gt.Status.Ok)
+		slot.used = false
 		return
 	}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	return Pass{r = r, target = target, tex = tex, cmd = cmd, enc = enc}, true
+	enc, ost := gt.open(&slot.cmd, .Clear, clear_color(CLEAR))
+	if !testing.expectf(t, ost == .Ok && enc != nil, "gputest.open: %v", ost) {
+		slot_abandon(r, slot)
+		return
+	}
+	return Pass{r = r, target = target, tex = tex, enc = enc, slot = slot}, true
 }
 
-// Ends encoding without committing: the unsubmitted buffer is irrevocably discarded.
+// Irrevocably discards the unsubmitted command: the fixture ends its encoder once.
 pass_discard :: proc(p: ^Pass) {
-	p.enc->endEncoding()
-	p.tex->release()
+	slot_abandon(p.r, p.slot)
 	p^ = {}
 }
 
-// Ends encoding, blits to shared storage, commits, waits for terminal completion and decodes.
-pass_finish :: proc(t: ^testing.T, p: ^Pass) -> (img: Image, ok: bool) {
-	w, h := p.target.pixels.x, p.target.pixels.y
-	p.enc->endEncoding()
-	stride := align256(4 * w)
-	buffer := p.r.renderer.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
-	defer p.tex->release()
-	if !testing.expect(t, buffer != nil, "readback buffer") {return}
-	defer buffer->release()
-	blit := p.cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {return}
-	blit->copyFromTexture(p.tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(h), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * h))
-	blit->endEncoding()
-	p.cmd->commit()
-	p.cmd->waitUntilCompleted()
-	if !testing.expectf(t, p.cmd->status() == .Completed, "command status %v", p.cmd->status()) {return}
+// Waits to a terminal status. `.Pending` keeps the pin and permits another wait.
+wait_terminal :: proc(k: ^gt.Command) -> gt.Status {
+	st := gt.wait(k)
+	for st == .Pending {
+		st = gt.wait(k)
+	}
+	return st
+}
 
-	bytes := ([^]byte)(buffer->contents())[:stride * h]
+// Ends the fixture encoder, stages the final copy, submits, waits to a terminal status,
+// takes tightly packed BGRA (4 * w * h bytes) and decodes it to RGBA. Every path settles the
+// slot: unsubmitted work is discarded, submitted work is waited and closed.
+pass_finish :: proc(t: ^testing.T, p: ^Pass) -> (img: Image, ok: bool) {
+	r, s := p.r, p.slot
+	w, h := p.target.pixels.x, p.target.pixels.y
+	size := [2]int{w, h}
+	k := &s.cmd
+	defer p^ = {}
+	if st := gt.end(k); !testing.expectf(t, st == .Ok, "gputest.end: %v", st) {
+		slot_abandon(r, s)
+		return
+	}
+	if st := gt.stage_bgra(k, size); !testing.expectf(t, st == .Ok, "gputest.stage_bgra: %v", st) {
+		slot_abandon(r, s)
+		return
+	}
+	if st := gt.commit(k); !testing.expectf(t, st == .Ok, "gputest.commit: %v", st) {
+		slot_abandon(r, s)
+		return
+	}
+	st := wait_terminal(k)
+	waited := testing.expectf(t, st == .Ok, "command did not complete: %v", st)
+	bgra: []u8
+	if waited {
+		got, tst := gt.take_bgra(k)
+		if testing.expectf(t, tst == .Ok, "gputest.take_bgra: %v", tst) &&
+		   testing.expectf(t, len(got) == 4 * w * h, "readback length %d want %d", len(got), 4 * w * h) {
+			bgra = got
+		} else if got != nil {
+			delete(got)
+		}
+	}
+	cst := gt.close(k)
+	closed := testing.expectf(t, cst == .Ok, "gputest.close: %v", cst)
+	if closed {
+		if rst := gt.release_color(&s.color); testing.expectf(t, rst == .Ok, "gputest.release_color: %v", rst) {
+			s.used = false
+		}
+	}
+	defer if bgra != nil {delete(bgra)}
+	if !waited || bgra == nil || !closed {return}
 	img = Image {
 		w  = w,
 		h  = h,
 		px = make([]u8, w * h * 4, context.temp_allocator),
 	}
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			o := y * stride + 4 * x
-			dd := 4 * (y * w + x)
-			img.px[dd + 0] = bytes[o + 2]
-			img.px[dd + 1] = bytes[o + 1]
-			img.px[dd + 2] = bytes[o + 0]
-			img.px[dd + 3] = bytes[o + 3]
-		}
+	for i in 0 ..< w * h {
+		img.px[4 * i + 0] = bgra[4 * i + 2]
+		img.px[4 * i + 1] = bgra[4 * i + 1]
+		img.px[4 * i + 2] = bgra[4 * i + 0]
+		img.px[4 * i + 3] = bgra[4 * i + 3]
 	}
 	return img, true
 }
@@ -219,19 +289,28 @@ pass_finish :: proc(t: ^testing.T, p: ^Pass) -> (img: Image, ok: bool) {
 render_frame :: proc(t: ^testing.T, r: ^Rig, f: ^Frame, target: paths.Target) -> (img: Image, enc_err: Error, ok: bool) {
 	p, pok := pass_begin(t, r, target)
 	if !pok {return}
-	sub, e := frame_encode(f, p.enc, p.tex, target)
-	enc_err = e
+	sub: Submission
+	{
+		NS.scoped_autoreleasepool()
+		sub, enc_err = frame_encode(f, p.enc, p.tex, target)
+	}
 	img, ok = pass_finish(t, &p)
-	if !ok {return}
+	// One token per live ticket, after the terminal wait or the discard, even when finishing failed.
 	if sub.frame != nil {
 		testing.expect_value(t, frame_done(sub), Error.None)
 	}
+	if !ok {return}
 	return img, enc_err, true
 }
 
 // Prepares `f` then renders it. Asserts both succeed.
 prepare_render :: proc(t: ^testing.T, r: ^Rig, f: ^Frame, in_: Prepare_Input) -> (img: Image, ok: bool) {
-	if e := frame_prepare(f, rig_painters(r), in_); !testing.expectf(t, e == .None, "frame_prepare: %v", e) {return}
+	e: Error
+	{
+		NS.scoped_autoreleasepool()
+		e = frame_prepare(f, rig_painters(r), in_)
+	}
+	if !testing.expectf(t, e == .None, "frame_prepare: %v", e) {return}
 	img, ok = render_expect(t, r, f, in_.target)
 	return
 }
@@ -362,8 +441,8 @@ oracle_init :: proc(w, h: int) -> Oracle {
 }
 
 // A quad over the physical pixel box using the rule "first pixel whose center is not left
-// of the edge", written out independently of metal.edge_to_pixel.
-oracle_quad :: proc(o: ^Oracle, lx, ly, lw, lh: f64, logical: [2]f64, color: [4]f32, clip: metal.Rect) {
+// of the edge", written out independently of gpu.edge_to_pixel.
+oracle_quad :: proc(o: ^Oracle, lx, ly, lw, lh: f64, logical: [2]f64, color: [4]f32, clip: gpu.Rect) {
 	l := max(lx, clip.x, 0)
 	tp := max(ly, clip.y, 0)
 	r := min(lx + lw, clip.x + clip.width, logical.x)

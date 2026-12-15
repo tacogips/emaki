@@ -1,10 +1,12 @@
-#+test
 #+build darwin
+#+test
 package drawing_view
 
 // Independent correctness, differential predicate, budget/limit, lifecycle/ticket,
 // scissor-handoff and BGRA readback parity tests for the interleave culling optimizations
 // (Candidate A: offscreen Rect fills; Candidate B: post-raster off-ink Text sprites).
+// Rendering, staging, observation and readback go through vendor/gekko/gputest and
+// vendor/gekko/gpu only.
 
 import "core:fmt"
 import "core:math"
@@ -12,15 +14,14 @@ import "core:testing"
 import d "../drawing"
 import di "../drawing_input"
 import lc "lifecycle"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
+import gt "../../vendor/gekko/gputest"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // ---------------------------------------------------------------------------------------
-// Local BGRA8Unorm readback helper: validates pass descriptor before opening, compares
-// every active BGRA byte row-by-row excluding 256-byte row padding.
+// Local BGRA8Unorm readback helper: validates the pass descriptor before observing, then
+// stages, waits and takes the tightly packed active BGRA bytes (no row padding).
 // ---------------------------------------------------------------------------------------
 
 @(private = "file")
@@ -29,76 +30,197 @@ BGRA_Image :: struct {
 	bgra: []u8, // tightly packed w * h * 4 BGRA bytes, temp allocated
 }
 
+// Measured by gputest.observe. Never derived from payload histograms or emitter statistics.
 @(private = "file")
-render_bgra :: proc(
+Obs :: struct {
+	counts:      gt.Counts,
+	event_count: int,
+}
+
+// Synchronous context for one observation: only the inputs and result slots it needs.
+@(private = "file")
+Obs_Ctx :: struct {
+	f:      ^Frame,
+	rpd:    ^gpu.Pass,
+	tex:    ^gpu.Target,
+	target: paths.Target,
+	sub:    Submission, // kept even if encoding later fails
+	err:    Error,
+	opened: int,
+	ended:  int,
+}
+
+// Uses only the borrowed observed command and the configured pass. A successful open is
+// always ended once.
+@(private = "file")
+obs_callback :: proc(cmd: ^gpu.Command, user: rawptr) -> bool {
+	c := (^Obs_Ctx)(user)
+	enc := gpu.begin_overlay(cmd, c.rpd)
+	if enc == nil {return false}
+	c.opened += 1
+	c.sub, c.err = frame_encode(c.f, enc, c.tex, c.target)
+	gpu.end_overlay(enc)
+	c.ended += 1
+	return c.err == .None
+}
+
+// Abandons a failed observed render: unsubmitted work is discarded first, then the live
+// ticket (if any) is retired exactly once.
+@(private = "file")
+obs_abandon :: proc(t: ^testing.T, cmd: ^gt.Command, sub: Submission) {
+	testing.expect_value(t, gt.discard(cmd), gt.Status.Ok)
+	if sub.frame != nil {
+		testing.expect_value(t, frame_done(sub), Error.None)
+	}
+}
+
+// Clear pass into a fresh private color, opened through gputest.observe, then staged,
+// submitted, waited and read back. `events` may be nil (counts only) or a fresh slice whose
+// written prefix is returned in `obs.event_count`.
+@(private = "file")
+render_observed :: proc(
 	t: ^testing.T,
 	r: ^Rig,
 	f: ^Frame,
 	target: paths.Target,
+	events: []gt.Event = nil,
 ) -> (
 	img: BGRA_Image,
 	sub_out: Submission,
 	enc_err: Error,
+	obs: Obs,
 	ok: bool,
 ) {
 	w, h := target.pixels.x, target.pixels.y
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := r.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "target texture") {return}
-	defer tex->release()
+	size := [2]int{w, h}
+	color: gt.Color
+	if st := gt.make_color(&r.fixture, &color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {return}
+	defer testing.expect_value(t, gt.release_color(&color), gt.Status.Ok)
+	cmd: gt.Command
+	if st := gt.begin(&r.fixture, &cmd, &color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {return}
+	defer testing.expect_value(t, gt.discard(&cmd), gt.Status.Ok) // an empty no-op once closed
 
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	clear := MTL.ClearColor{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
-	att->setClearColor(clear)
-
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {return}
-	if !testing.expect_value(t, text.validate_pass_descriptor(&r.tp, cmd, rpd, tex, target.logical, true, clear), text.Error.None) {
+	clear := clear_color(CLEAR)
+	rpd, pst := gt.pass(&cmd, .Clear, clear)
+	if !testing.expectf(t, pst == .Ok && rpd != nil, "gputest.pass: %v", pst) {return}
+	real_cmd := gt.handle(&cmd)
+	tex := gt.target(&color)
+	if !testing.expect(t, real_cmd != nil && tex != nil, "recording command handle and target") {return}
+	if !testing.expect_value(t, text.validate_pass_descriptor(&r.tp, real_cmd, rpd, tex, target.logical, true, clear), text.Error.None) {
 		return
 	}
 
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if !testing.expect(t, enc != nil, "render encoder") {return}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	enc->setScissorRect(MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)})
-
-	sub_out, enc_err = frame_encode(f, enc, tex, target)
-	enc->endEncoding()
-
-	stride := align256(4 * w)
-	buf := r.renderer.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
-	if !testing.expect(t, buf != nil, "readback buffer") {return}
-	defer buf->release()
-	blit := cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {return}
-	blit->copyFromTexture(
-		tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(h), 1},
-		buf, 0, NS.UInteger(stride), NS.UInteger(stride * h),
+	ctx := Obs_Ctx{f = f, rpd = rpd, tex = tex, target = target}
+	counts, event_count, invoked, callback_ok, ost := gt.observe(&cmd, obs_callback, &ctx, events)
+	sub_out, enc_err = ctx.sub, ctx.err
+	good := testing.expectf(
+		t,
+		invoked && callback_ok && ost == .Ok && ctx.opened == 1 && ctx.ended == 1 && counts.opens == 1 && counts.ends == 1,
+		"observation: invoked=%v callback_ok=%v status=%v encode=%v opens/ends %d/%d counts=%v",
+		invoked, callback_ok, ost, ctx.err, ctx.opened, ctx.ended, counts,
 	)
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	if !testing.expectf(t, cmd->status() == .Completed, "command buffer status=%v", cmd->status()) {return}
-	if sub_out.frame != nil {
-		testing.expect_value(t, frame_done(sub_out), Error.None)
+	if good && events == nil {
+		good = testing.expectf(t, event_count == 0, "events were not requested but %d were written", event_count)
 	}
+	if !good {
+		// A false callback or imbalance requires discard: never stage or commit it.
+		obs_abandon(t, &cmd, ctx.sub)
+		sub_out = {}
+		return
+	}
+	obs = Obs{counts = counts, event_count = event_count}
 
-	raw := ([^]byte)(buf->contents())[:stride * h]
-	img = BGRA_Image{w = w, h = h, bgra = make([]u8, w * h * 4, context.temp_allocator)}
-	for y in 0 ..< h {
-		src_row := y * stride
-		dst_row := y * w * 4
-		for i in 0 ..< w * 4 {
-			img.bgra[dst_row + i] = raw[src_row + i]
+	if st := gt.stage_bgra(&cmd, size); !testing.expectf(t, st == .Ok, "gputest.stage_bgra: %v", st) {
+		obs_abandon(t, &cmd, ctx.sub)
+		sub_out = {}
+		return
+	}
+	if st := gt.commit(&cmd); !testing.expectf(t, st == .Ok, "gputest.commit: %v", st) {
+		obs_abandon(t, &cmd, ctx.sub)
+		sub_out = {}
+		return
+	}
+	st := wait_terminal(&cmd)
+	waited := testing.expectf(t, st == .Ok, "command did not complete: %v", st)
+	bgra: []u8
+	if waited {
+		got, tst := gt.take_bgra(&cmd, context.temp_allocator)
+		if testing.expectf(t, tst == .Ok, "gputest.take_bgra: %v", tst) &&
+		   testing.expectf(t, len(got) == 4 * w * h, "readback length %d want %d", len(got), 4 * w * h) {
+			bgra = got
 		}
 	}
-	return img, sub_out, enc_err, true
+	closed := testing.expect_value(t, gt.close(&cmd), gt.Status.Ok)
+	// The ticket is retired once, after the terminal wait.
+	if ctx.sub.frame != nil {
+		testing.expect_value(t, frame_done(ctx.sub), Error.None)
+	}
+	if !waited || !closed || bgra == nil {
+		sub_out = {}
+		return
+	}
+	img = BGRA_Image{w = w, h = h, bgra = bgra}
+	return img, sub_out, enc_err, obs, true
+}
+
+// Positive observations: at least one draw and instance were really measured.
+@(private = "file")
+expect_drawn :: proc(t: ^testing.T, o: Obs, what: string, loc := #caller_location) {
+	testing.expectf(t, o.counts.draws > 0 && o.counts.instances > 0, "%s: nothing was drawn: %v", what, o.counts, loc = loc)
+}
+
+// Both observations must have measured exactly the same real calls and bytes.
+@(private = "file")
+expect_same_counts :: proc(t: ^testing.T, a, b: Obs, what: string, loc := #caller_location) {
+	testing.expectf(t, a.counts == b.counts, "%s: measured counts differ %v vs %v", what, a.counts, b.counts, loc = loc)
+}
+
+// Even though the clear pass opens and ends once, nothing was drawn or uploaded.
+@(private = "file")
+expect_undrawn :: proc(t: ^testing.T, o: Obs, what: string, loc := #caller_location) {
+	want := gt.Counts{opens = 1, ends = 1}
+	testing.expectf(t, o.counts == want, "%s: expected only the clear pass, measured %v", what, o.counts, loc = loc)
+}
+
+// Ordered events of one pass over the 5x3 grid dots (one 127-quad batch) followed by n visible
+// sprites in batches of at most text.PREPARED_BATCH_CAP, then End, all on encoder 1.
+@(private = "file")
+expect_sprite_events :: proc(t: ^testing.T, ev: []gt.Event, o: Obs, n: int, what: string, loc := #caller_location) {
+	cap_ := text.PREPARED_BATCH_CAP
+	b := (n + cap_ - 1) / cap_
+	want_events := 2 + 2 + b + n
+	if !testing.expectf(t, o.event_count == want_events && want_events <= len(ev), "%s: %d events, want %d", what, o.event_count, want_events, loc = loc) {return}
+	got := ev[:o.event_count]
+	testing.expectf(t, got[0].kind == .Open && got[0].encoder == 1, "%s: first event %v", what, got[0], loc = loc)
+	testing.expectf(t, got[1].kind == .Vertex && got[1].encoder == 1 && got[1].length == 32 * 15, "%s: grid upload %v", what, got[1], loc = loc)
+	testing.expectf(
+		t,
+		got[2].kind == .Draw_Instanced && got[2].encoder == 1 && got[2].start == 0 && got[2].vertices == 4 && got[2].instances == 15,
+		"%s: grid draw %v", what, got[2], loc = loc,
+	)
+	at := 3
+	left := n
+	for left > 0 {
+		k := min(left, cap_)
+		v := got[at]
+		testing.expectf(t, v.kind == .Vertex && v.encoder == 1 && v.length == u64(32 * k), "%s: sprite upload %v for %d records", what, v, k, loc = loc)
+		for j in 0 ..< k {
+			dr := got[at + 1 + j]
+			testing.expectf(
+				t,
+				dr.kind == .Draw && dr.encoder == 1 && dr.start == u64(4 * j) && dr.vertices == 4 && dr.instances == 1,
+				"%s: sprite draw %d %v", what, j, dr, loc = loc,
+			)
+		}
+		at += 1 + k
+		left -= k
+	}
+	testing.expectf(t, got[at].kind == .End && got[at].encoder == 1 && at == o.event_count - 1, "%s: last event %v", what, got[at], loc = loc)
+	c := o.counts
+	testing.expectf(t, c.opens == 1 && c.ends == 1, "%s: opens/ends %d/%d", what, c.opens, c.ends, loc = loc)
+	testing.expectf(t, c.draws == u64(n + 1) && c.instances == u64(n + 15), "%s: draws/instances %d/%d", what, c.draws, c.instances, loc = loc)
+	testing.expectf(t, c.vertex_calls == u64(b + 1) && c.vertex_bytes == u64(32 * (15 + n)), "%s: vertex calls/bytes %d/%d", what, c.vertex_calls, c.vertex_bytes, loc = loc)
+	testing.expectf(t, c.fragment_calls == 0 && c.fragment_bytes == 0, "%s: fragment uploads %d/%d", what, c.fragment_calls, c.fragment_bytes, loc = loc)
 }
 
 @(private = "file")
@@ -127,7 +249,7 @@ expect_bgra_identical :: proc(t: ^testing.T, a, b: BGRA_Image, label: string, lo
 }
 
 // ---------------------------------------------------------------------------------------
-// 1. Differential predicate tests: rect_fill_disjoint vs metal.quad_pixel_box,
+// 1. Differential predicate tests: rect_fill_disjoint vs gpu.quad_pixel_box,
 //    and bitmap_draw_invisible vs real uploaded text.Sprite + text.plan_draw.
 // ---------------------------------------------------------------------------------------
 
@@ -139,7 +261,7 @@ interleave_rect_fill_disjoint_sound_against_quad_pixel_box :: proc(t: ^testing.T
 		{logical = {100.4, 70.2}, pixels = {201, 141}},
 		{logical = {960, 640}, pixels = {1920, 1280}},
 	}
-	clips := [?]metal.Rect{
+	clips := [?]gpu.Rect{
 		{0, 0, 100, 70},
 		{10.25, 12.75, 55.5, 39.25},
 		{15.5, 20.5, 0.25, 0.25}, // subpixel sliver around half-pixel boundary
@@ -160,10 +282,10 @@ interleave_rect_fill_disjoint_sound_against_quad_pixel_box :: proc(t: ^testing.T
 			for x in xs {
 				for w in ws {
 					for y in xs {
-						bounds := metal.Rect{x, y, w, w}
+						bounds := gpu.Rect{x, y, w, w}
 						disj := rect_fill_disjoint(bounds, clip, target.logical)
-						_, vis := metal.quad_pixel_box(
-							metal.Quad{bounds = bounds, clip = clip, rgba = color},
+						_, vis := gpu.quad_pixel_box(
+							gpu.Quad{bounds = bounds, clip = clip, rgba = color},
 							target.logical.x, target.logical.y,
 							target.pixels.x, target.pixels.y,
 						)
@@ -183,10 +305,10 @@ interleave_rect_fill_disjoint_sound_against_quad_pixel_box :: proc(t: ^testing.T
 	// Invalid bounds/clips must never be treated as disjoint.
 	nan := math.nan_f64()
 	inf := math.inf_f64(1)
-	testing.expect(t, !rect_fill_disjoint(metal.Rect{nan, 0, 10, 10}, metal.Rect{0, 0, 50, 50}, {100, 70}))
-	testing.expect(t, !rect_fill_disjoint(metal.Rect{inf, 0, 10, 10}, metal.Rect{0, 0, 50, 50}, {100, 70}))
-	testing.expect(t, !rect_fill_disjoint(metal.Rect{0, 0, -5, 10}, metal.Rect{0, 0, 50, 50}, {100, 70}))
-	testing.expect(t, !rect_fill_disjoint(metal.Rect{0, 0, 10, 10}, metal.Rect{0, 0, -1, 50}, {100, 70}))
+	testing.expect(t, !rect_fill_disjoint(gpu.Rect{nan, 0, 10, 10}, gpu.Rect{0, 0, 50, 50}, {100, 70}))
+	testing.expect(t, !rect_fill_disjoint(gpu.Rect{inf, 0, 10, 10}, gpu.Rect{0, 0, 50, 50}, {100, 70}))
+	testing.expect(t, !rect_fill_disjoint(gpu.Rect{0, 0, -5, 10}, gpu.Rect{0, 0, 50, 50}, {100, 70}))
+	testing.expect(t, !rect_fill_disjoint(gpu.Rect{0, 0, 10, 10}, gpu.Rect{0, 0, -1, 50}, {100, 70}))
 }
 
 @(test)
@@ -206,7 +328,7 @@ interleave_bitmap_draw_invisible_matches_plan_draw :: proc(t: ^testing.T) {
 		"絵巻", // Japanese
 		"e\u0301a\u0308", // combining marks
 	}
-	clips := [?]metal.Rect{
+	clips := [?]gpu.Rect{
 		{0, 0, 100, 70},
 		{20.25, 15.75, 50.5, 35.25},
 		{50.5, 30.5, 0.25, 0.25},
@@ -414,24 +536,30 @@ interleave_coalescing_order_preview_and_bgra_parity :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(f_mix.storage.payload.ranges), len(f_ref.storage.payload.ranges))
 		testing.expect(t, f_mix.storage.payload.has_omitted, "mixed payload must flag omitted work")
 
-		img_ref, _, e1, ok1 := render_bgra(t, &r, &f_ref, target)
-		img_mix, _, e2, ok2 := render_bgra(t, &r, &f_mix, target)
+		img_ref, _, e1, obs_ref, ok1 := render_observed(t, &r, &f_ref, target)
+		img_mix, _, e2, obs_mix, ok2 := render_observed(t, &r, &f_mix, target)
 		if !ok1 || !ok2 {return}
 		testing.expect_value(t, e1, Error.None)
 		testing.expect_value(t, e2, Error.None)
 		expect_bgra_identical(t, img_mix, img_ref, fmt.tprintf("mixed vs ref with preview scale=%.0f", scale))
+		expect_drawn(t, obs_ref, "visible-only with preview")
+		expect_drawn(t, obs_mix, "interspersed misses with preview")
+		expect_same_counts(t, obs_mix, obs_ref, fmt.tprintf("with preview scale=%.0f", scale))
 
 		// Remove preview and verify underlying colors match reference without preview.
 		in_ref.preview = nil
 		in_mix.preview = nil
 		testing.expect_value(t, frame_prepare(&f_ref, rig_painters(&r), in_ref), Error.None)
 		testing.expect_value(t, frame_prepare(&f_mix, rig_painters(&r), in_mix), Error.None)
-		img_ref2, _, e3, ok3 := render_bgra(t, &r, &f_ref, target)
-		img_mix2, _, e4, ok4 := render_bgra(t, &r, &f_mix, target)
+		img_ref2, _, e3, obs_ref2, ok3 := render_observed(t, &r, &f_ref, target)
+		img_mix2, _, e4, obs_mix2, ok4 := render_observed(t, &r, &f_mix, target)
 		if !ok3 || !ok4 {return}
 		testing.expect_value(t, e3, Error.None)
 		testing.expect_value(t, e4, Error.None)
 		expect_bgra_identical(t, img_mix2, img_ref2, fmt.tprintf("mixed vs ref without preview scale=%.0f", scale))
+		expect_drawn(t, obs_ref2, "visible-only without preview")
+		expect_drawn(t, obs_mix2, "interspersed misses without preview")
+		expect_same_counts(t, obs_mix2, obs_ref2, fmt.tprintf("without preview scale=%.0f", scale))
 	}
 }
 
@@ -485,12 +613,17 @@ interleave_sprite_batch_capacity_boundaries_across_omitted_fills :: proc(t: ^tes
 			testing.expect_value(t, f_mix.storage.payload.ranges[1].count, n)
 			testing.expect_value(t, len(f_mix.storage.payload.sprites), n)
 
-			img_ref, _, e1, ok1 := render_bgra(t, &r, &f_ref, target)
-			img_mix, _, e2, ok2 := render_bgra(t, &r, &f_mix, target)
+			// A fresh event slice per observation, large enough for the longest prefix (134).
+			ev_ref, ev_mix: [256]gt.Event
+			img_ref, _, e1, obs_ref, ok1 := render_observed(t, &r, &f_ref, target, ev_ref[:])
+			img_mix, _, e2, obs_mix, ok2 := render_observed(t, &r, &f_mix, target, ev_mix[:])
 			if !ok1 || !ok2 {return}
 			testing.expect_value(t, e1, Error.None)
 			testing.expect_value(t, e2, Error.None)
 			expect_bgra_identical(t, img_mix, img_ref, fmt.tprintf("sprite cap=%d scale=%.0f", n, scale))
+			expect_sprite_events(t, ev_ref[:], obs_ref, n, fmt.tprintf("reference n=%d scale=%.0f", n, scale))
+			expect_sprite_events(t, ev_mix[:], obs_mix, n, fmt.tprintf("interspersed n=%d scale=%.0f", n, scale))
+			expect_same_counts(t, obs_mix, obs_ref, fmt.tprintf("sprite cap=%d scale=%.0f", n, scale))
 		}
 	}
 }
@@ -550,14 +683,14 @@ interleave_text_cull_preserves_limits_invalid_tails_and_special_lines :: proc(t:
 		f: Frame
 		defer frame_destroy(&f)
 		in_ := Prepare_Input{doc = &doc, camera = {0, 0, 1}, viewport = full_clip(), clip = {5, 5, 10, 10}, target = target}
-		// 2 omitted quads + 1 visible quad = 3 * size_of(metal.Quad) would-be bytes!
-		need := u64(3 * size_of(metal.Quad))
+		// 2 omitted quads + 1 visible quad = 3 * size_of(gpu.Quad) would-be bytes!
+		need := u64(3 * size_of(gpu.Quad))
 		test_hooks.max_bytes = need - 1
 		testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_), Error.Limit)
 		test_hooks.max_bytes = need
 		testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_), Error.None)
 		// Retained payload.bytes reflects ONLY the 1 surviving visible quad!
-		testing.expect_value(t, f.storage.payload.bytes, u64(size_of(metal.Quad)))
+		testing.expect_value(t, f.storage.payload.bytes, u64(size_of(gpu.Quad)))
 		testing.expect_value(t, len(f.storage.payload.quads), 1)
 		testing.expect(t, f.storage.payload.has_omitted)
 		test_hooks = {}
@@ -591,7 +724,7 @@ interleave_text_cull_preserves_limits_invalid_tails_and_special_lines :: proc(t:
 		defer frame_destroy(&f)
 		in_good := Prepare_Input{doc = &good_doc, camera = {0, 0, 1}, viewport = full_clip(), clip = full_clip(), target = target}
 		testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_good), Error.None)
-		img_before, _, e1, ok1 := render_bgra(t, &r, &f, target)
+		img_before, _, e1, obs_before, ok1 := render_observed(t, &r, &f, target)
 		if !ok1 {return}
 		testing.expect_value(t, e1, Error.None)
 		serial_before := f.storage.slot.serial
@@ -607,9 +740,12 @@ interleave_text_cull_preserves_limits_invalid_tails_and_special_lines :: proc(t:
 		testing.expect_value(t, f.storage.slot.phase, lc.Phase.Ready)
 		testing.expect_value(t, f.storage.slot.serial, serial_before)
 
-		img_after, _, e2, ok2 := render_bgra(t, &r, &f, target)
+		img_after, _, e2, obs_after, ok2 := render_observed(t, &r, &f, target)
 		if !ok2 {return}
 		testing.expect_value(t, e2, Error.None)
+		expect_drawn(t, obs_before, "before invalid tail")
+		expect_drawn(t, obs_after, "after invalid tail")
+		expect_same_counts(t, obs_after, obs_before, "invalid tail before/after")
 		expect_bgra_identical(t, img_after, img_before, "prior frame preserved after bad hidden tail")
 	}
 }
@@ -628,7 +764,7 @@ interleave_omitted_only_work_preserves_ticket_serial_and_lifecycle :: proc(t: ^t
 
 	target := target_at(1)
 	// Viewport full_clip() with clip [5, 5, 10, 10] and pan=0 has ZERO grid dots (step=24)!
-	clip_nogrid := metal.Rect{5, 5, 10, 10}
+	clip_nogrid := gpu.Rect{5, 5, 10, 10}
 
 	// Case 1: genuinely empty doc -> ticket == 0, phase stays .Ready.
 	{
@@ -641,9 +777,10 @@ interleave_omitted_only_work_preserves_ticket_serial_and_lifecycle :: proc(t: ^t
 		testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_), Error.None)
 		testing.expect_value(t, len(f.storage.payload.ranges), 0)
 		testing.expect(t, !f.storage.payload.has_omitted)
-		_, sub, err, ok := render_bgra(t, &r, &f, target)
+		_, sub, err, obs, ok := render_observed(t, &r, &f, target)
 		if !ok {return}
 		testing.expect_value(t, err, Error.None)
+		expect_undrawn(t, obs, "empty frame")
 		testing.expect_value(t, sub.serial, u64(0))
 		testing.expect_value(t, f.storage.slot.phase, lc.Phase.Ready)
 	}
@@ -699,9 +836,10 @@ interleave_omitted_only_work_preserves_ticket_serial_and_lifecycle :: proc(t: ^t
 		test_hooks.max_serial = 0
 
 		// Re-encode succeeds with ticket 2 (has_omitted stayed immutable).
-		_, sub3, e3, ok3 := render_bgra(t, &r, &f, target)
+		_, sub3, e3, obs3, ok3 := render_observed(t, &r, &f, target)
 		if !ok3 {return}
 		testing.expect_value(t, e3, Error.None)
+		expect_undrawn(t, obs3, "omitted-only re-encode")
 		testing.expect_value(t, sub3.serial, u64(2))
 
 		// Destroy clears has_omitted.
@@ -723,9 +861,10 @@ interleave_omitted_only_work_preserves_ticket_serial_and_lifecycle :: proc(t: ^t
 		testing.expect_value(t, len(f.storage.payload.ranges), 0)
 		testing.expect_value(t, len(f.storage.payload.sprites), 0)
 		testing.expect(t, f.storage.payload.has_omitted, "omitted-only sprite must set has_omitted")
-		_, sub, e, ok := render_bgra(t, &r, &f, target)
+		_, sub, e, obs, ok := render_observed(t, &r, &f, target)
 		if !ok {return}
 		testing.expect_value(t, e, Error.None)
+		expect_undrawn(t, obs, "off-ink text only")
 		testing.expect_value(t, sub.serial, u64(1))
 	}
 }
@@ -797,7 +936,7 @@ interleave_omitted_only_scissor_handoff_text_bytes_and_late_error :: proc(t: ^te
 	defer test_hooks = {}
 
 	target := target_at(1)
-	clip_nogrid := metal.Rect{5, 5, 10, 10}
+	clip_nogrid := gpu.Rect{5, 5, 10, 10}
 
 	// 1. Omitted-only frame restores full scissor on encode even when caller had a narrow scissor.
 	{
@@ -816,13 +955,13 @@ interleave_omitted_only_scissor_handoff_text_bytes_and_late_error :: proc(t: ^te
 		p, ok := pass_begin(t, &r, target)
 		if !ok {return}
 		// Host sets a narrow 4x4 scissor at top-left before calling frame_encode.
-		p.enc->setScissorRect(MTL.ScissorRect{x = 0, y = 0, width = 4, height = 4})
+		testing.expect(t, gpu.set_clip(p.enc, target.pixels, gpu.Pixel_Box{left = 0, top = 0, right = 4, bottom = 4}), "narrow 4x4 clip")
 		sub, err := frame_encode(&f, p.enc, p.tex, target)
 		testing.expect_value(t, err, Error.None)
 		testing.expect(t, sub.serial == 1)
 		// Emit a distant quad outside [0,4)x[0,4) without resetting scissor: must paint if full scissor was restored!
-		q := [1]metal.Quad{{bounds = {70, 45, 16, 16}, clip = full_clip(), rgba = GREEN}}
-		metal.emit_quads(&r.renderer, p.enc, target.logical, target.pixels, q[:], nil)
+		q := [1]gpu.Quad{{bounds = {70, 45, 16, 16}, clip = full_clip(), rgba = GREEN}}
+		gpu.emit_quads(&r.renderer, p.enc, target.logical, target.pixels, q[:], nil)
 		img, fok := pass_finish(t, &p)
 		if !fok {return}
 		testing.expect_value(t, frame_done(sub), Error.None)
@@ -849,7 +988,7 @@ interleave_omitted_only_scissor_handoff_text_bytes_and_late_error :: proc(t: ^te
 		if !testing.expect_value(t, text.rasterize(&bm, &line, WHITE, scale), text.Error.None) {return}
 		defer text.bitmap_destroy(&bm)
 		sprite_cost := u64(bm.width) * u64(bm.height) * 4 + size_of(text.Sprite) + size_of(text.Draw)
-		need := sprite_cost + size_of(metal.Quad)
+		need := sprite_cost + size_of(gpu.Quad)
 
 		f: Frame
 		defer frame_destroy(&f)
@@ -858,7 +997,7 @@ interleave_omitted_only_scissor_handoff_text_bytes_and_late_error :: proc(t: ^te
 		testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_), Error.Limit)
 		test_hooks.max_bytes = need
 		testing.expect_value(t, frame_prepare(&f, rig_painters(&r), in_), Error.None)
-		testing.expect_value(t, f.storage.payload.bytes, u64(size_of(metal.Quad)))
+		testing.expect_value(t, f.storage.payload.bytes, u64(size_of(gpu.Quad)))
 		testing.expect_value(t, len(f.storage.payload.sprites), 0)
 		testing.expect(t, f.storage.payload.has_omitted)
 		test_hooks = {}
