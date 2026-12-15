@@ -11,6 +11,7 @@ package rich_paint
 //      slabs, pins and holds, and the same frame (or a fresh one) must stay usable.
 
 import "base:runtime"
+import "core:log"
 import "core:math"
 import "core:testing"
 import rl "../rich_layout"
@@ -65,7 +66,12 @@ begin_frame_validates_the_pass_descriptor_matrix_without_reserving_a_slot :: pro
 	// format and override checks so an identity error cannot mask them.
 	for kind in gt.Diagnostic_Kind {
 		d: gt.Diagnostic_Pass
-		if !testing.expect_value(tt, gt.make_diagnostic_pass(&rig.fixture, &d, tr.size, kind), gt.Status.Ok) {return}
+		made := gt.make_diagnostic_pass(&rig.fixture, &d, tr.size, kind)
+		if made == .Unsupported && (kind == .Memoryless || kind == .MSAA4) {
+			log.warnf("device does not support the %v diagnostic target", kind)
+			continue
+		}
+		if !testing.expect_value(tt, made, gt.Status.Ok) {return}
 		defer testing.expect_value(tt, gt.release_diagnostic_pass(&d), gt.Status.Ok)
 		pass, st := gt.diagnostic_pass(&d, &tr.work)
 		if !testing.expect_value(tt, st, gt.Status.Ok) {return}
@@ -74,6 +80,10 @@ begin_frame_validates_the_pass_descriptor_matrix_without_reserving_a_slot :: pro
 			reject(tt, p, "missing or different target", cmd, pass, good, logical, true, CLEAR_COLOR, .Bad_Input)
 		case .Matching_Size:
 			accepts(tt, &rig, cmd, "matching size override", pass, gpu.color_target(pass), logical, true, CLEAR_COLOR)
+		case .Array_2D, .Memoryless:
+			target := gt.diagnostic_target(&d)
+			if !testing.expect(tt, target != nil && target == gpu.color_target(pass)) {return}
+			reject(tt, p, "non-2D or memoryless target", cmd, pass, target, logical, true, CLEAR_COLOR, .Metal)
 		case .RGBA, .Sample_Only, .MSAA4, .Resolve, .Color1, .Level, .Slice, .Depth_Plane, .Width, .Height, .Array_Length, .Depth, .Stencil:
 			reject(tt, p, "invalid target or attachment", cmd, pass, gpu.color_target(pass), logical, true, CLEAR_COLOR, .Metal)
 		}
