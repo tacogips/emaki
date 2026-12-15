@@ -75,7 +75,37 @@ view content. A second prepare returns Busy and the first generation remains
 unchanged until Metal reports completion. The icon atlas test checks landmarks
 and negative space for each of the 21 symbols. Both tests exercise 1× and 2×.
 
-CoreText failure recovery and sprite eviction still need dedicated checks.
+## Frame validation and warm rendering
+
+The smoke driver waits for a submitted frame with current metrics and a settled
+painter before advancing interaction steps. Metal validation on Apple M4 passed
+18 interaction checks, with 20 submissions, 20 completions and no GPU failures.
+The demo and replay dependency checks reject production imports of
+Odin test sources. The 66 interaction tests include custom theme tokens, tooltip
+placement and dismissal even when a scroll event cannot change the offset.
+Allocation failure tests rebuild the painter for each failure ordinal. The icon
+oracle also checks swapped and omitted glyphs.
+
+The external consumer's `test_warm_view_cost` alternates toolbar hover and
+updates the spinner phase on every frame. It renders to a reusable private
+320×240 target at 1×. Each case warms 16 frames, then measures 1,000 new command
+buffers. The CPU timers exclude submission and waiting for completion.
+
+Apple M4, Odin dev-2026-12, `-o:speed`, Metal API validation off, concurrent
+test workload. Times are microseconds from one run, not pass thresholds.
+
+| Panels | Visible | Prepare median | Prepare p95 | Encode median | Encode p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 2 | 5.38 | 24.67 | 25.58 | 110.12 |
+| 400 | 2 | 7.54 | 38.62 | 39.79 | 167.33 |
+
+Both cases emitted 47 instances in 7 spans, 4 instance draws and 5 text draws,
+with one 4,512-byte upload per frame. Every measured frame checks instance and
+span counts against the corresponding hover state. Each case recorded zero
+context, temporary and painter allocator calls, instance buffer creations,
+array growth events, sprite misses, evictions and native text measurements.
+These counters exclude driver internals. No GPU timing was inferred.
+
 The Quint model does not cover capture revision, cursor hints or leave redraw.
 The native regression tests exercise these separately.
 

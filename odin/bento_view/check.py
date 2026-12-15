@@ -105,11 +105,11 @@ def verify():
     run(sys.executable, deps, package / "interaction", "--require", "odin/bento_grid",
         "--forbid", "vendor/gekko", "--forbid", "vendor/raven")
     run(sys.executable, deps, package / "replay", "--require", package / "interaction",
-        "--forbid", "vendor/gekko")
+        "--forbid", "vendor/gekko", "--forbid-tests-under", "odin")
     run(sys.executable, deps, package, "--require", "vendor/gekko/metal",
         "--forbid", "vendor/gekko/window", "--forbid", "vendor/raven")
     run(sys.executable, deps, package / "example", "--require", "vendor/gekko/window",
-        "--require", package / "interaction")
+        "--require", package / "interaction", "--forbid-tests-under", "odin")
     run("odin", "check", package, "-no-entry-point", "-vet")
     run(raven, "quint", "check", model)
     run("quint", "test", model, "--match", "Test$", "--backend", "rust", "--seed=12345",

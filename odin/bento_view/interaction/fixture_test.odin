@@ -1,3 +1,4 @@
+#+test
 package bento_interaction
 
 // Shared fixtures for the in-package tests: a fixed-width measurer (10 points per rune, so

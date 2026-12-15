@@ -1,3 +1,4 @@
+#+test
 package bento_interaction
 
 // Core tests: theme parity with the archive, icon geometry, layout arithmetic, routed input

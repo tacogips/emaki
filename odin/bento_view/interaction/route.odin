@@ -951,6 +951,11 @@ route_scroll :: proc(v: ^View, e: Scroll_Event) -> Result {
 		cancel_capture(v, .Wheel)
 		ensure_layout(v)
 	}
+	if v.tooltip_on {
+		// Any wheel input over the viewport dismisses the tooltip, even when clamped.
+		v.tooltip_on = false
+		mark(v)
+	}
 	delta := f32(e.dy)
 	if !e.precise {
 		delta *= SCROLL_LINE

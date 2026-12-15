@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package bento_view
 
 // In-package painter tests over a real Metal renderer (no window): allocation-failure
@@ -86,33 +87,40 @@ test_prepare_fails_closed_at_every_heap_call :: proc(t: ^testing.T) {
 		return
 	}
 	defer gm.renderer_destroy(&r)
-	p: Painter
-	if !testing.expect_value(t, painter_init(&p, &r, context.allocator, default_painter_config()), Status.Ok) {
-		return
-	}
-	defer {
-		_ = painter_close(&p, true)
-		_ = painter_destroy(&p)
-	}
 	items := [2]Standalone{{kind = .Icon_Button, rect = {20, 20, 28, 28}, icon = .Search}, {kind = .Icon_Label_Button, rect = {60, 20, 90, 28}, icon = .Refresh, label = "Refresh"}}
 	completed := false
+	failures := 0
+	// A fresh Painter per ordinal: no grown capacity from an earlier attempt can bypass the
+	// n-th allocation of a cold prepare.
 	for n in 1 ..= 400 {
+		p: Painter
+		if !testing.expect_value(t, painter_init(&p, &r, context.allocator, default_painter_config()), Status.Ok) {
+			return
+		}
 		p.heap.fail_at = u64(n)
 		tok, st := painter_prepare(&p, test_scene(items[:], u64(n)), TEST_TARGET)
 		p.heap.fail_at = 0
 		if st == .Ok {
 			testing.expect_value(t, painter_discard(&p, tok), Status.Ok)
 			completed = true
+		} else {
+			failures += 1
+			testing.expectf(t, painter_idle(&p), "a failed prepare %d stranded the frame (status %v)", n, st)
+			// The same painter recovers on retry.
+			tok2, st2 := painter_prepare(&p, test_scene(items[:], u64(n) + 1000), TEST_TARGET)
+			testing.expect_value(t, st2, Status.Ok)
+			if st2 == .Ok {
+				testing.expect_value(t, painter_discard(&p, tok2), Status.Ok)
+			}
+		}
+		testing.expect_value(t, painter_close(&p, true), Status.Ok)
+		testing.expect_value(t, painter_destroy(&p), Status.Ok)
+		if completed {
 			break
 		}
-		testing.expectf(t, painter_idle(&p), "a failed prepare %d stranded the frame (status %v)", n, st)
 	}
 	testing.expect(t, completed, "the sweep must reach a successful prepare")
-	// The painter is still usable after the failures.
-	tok, st := painter_prepare(&p, test_scene(items[:], 9999), TEST_TARGET)
-	testing.expect_value(t, st, Status.Ok)
-	testing.expect_value(t, painter_discard(&p, tok), Status.Ok)
-	testing.expect(t, painter_stats(&p).stage_failures > 0)
+	testing.expect(t, failures > 0, "the sweep must exercise failing prepares")
 }
 
 @(test)

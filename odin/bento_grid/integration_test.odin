@@ -1,3 +1,4 @@
+#+test
 package emaki_bento_grid
 
 // Independent differential, boundary, allocation and integration tests that

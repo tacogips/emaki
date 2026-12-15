@@ -69,8 +69,8 @@ Painter_Stats :: struct {
 	rebuilds:         u64,
 	encodes:          u64,
 	stage_failures:   u64,
-	visible_cards:    u64, // cards inside the viewport at the last rebuild
-	skipped_cards:    u64, // cards culled before any instance or sprite work
+	visible_cards:    u64, // cards inside the viewport across all rebuilds
+	skipped_cards:    u64, // cards culled across all rebuilds before instance or sprite work
 	instances:        u64, // records written by the last rebuild
 	spans:            u64, // spans of the last rebuild
 	draws:            u64, // draw calls issued by encodes (instance and text)

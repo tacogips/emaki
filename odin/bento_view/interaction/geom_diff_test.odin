@@ -1,3 +1,4 @@
+#+test
 package bento_interaction
 
 // Independent differential tests for the device clip and scroll clamp. The oracle is the

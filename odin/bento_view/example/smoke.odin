@@ -43,7 +43,8 @@ Smoke :: struct {
 	step:              Smoke_Step,
 	started_ns:        i64,
 	frames_seen:       u64,
-	revision:          u64,
+	submitted_seen:    u32,
+	revision:         u64,
 	size_before:       [2]f64,
 	resized:           bool,
 	resize_seq:        u32,
@@ -185,11 +186,14 @@ smoke_tick :: proc(a: ^App) {
 	// Every later step waits for a newly encoded frame that has settled: animation time is
 	// frozen in smoke mode, so this frame is the one the previous step's input produced.
 	if s.step != .Boot && s.step != .Finish && !(s.step == .Resize && s.resized) {
-		if a.encoded <= s.frames_seen || !gsnap.settled || !bv.painter_idle(&a.painter) {
+		// An encode that was abandoned before commit never advances `submitted`, so it cannot
+		// pass a step; the rendered revision must also match the current metrics.
+		if a.encoded <= s.frames_seen || gsnap.submitted <= s.submitted_seen || !gsnap.settled || !bv.painter_idle(&a.painter) || a.rendered_rev != a.metrics.revision {
 			return
 		}
 	}
 	s.frames_seen = a.encoded
+	s.submitted_seen = gsnap.submitted
 	v := &a.view
 
 	switch s.step {

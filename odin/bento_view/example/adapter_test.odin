@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package main
 
 // Adapter and host-effect tests. No window and no GPU: window event structs go through the

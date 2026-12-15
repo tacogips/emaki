@@ -1,3 +1,4 @@
+#+test
 package bento_interaction
 
 // Regression tests for review findings: empty icon bounds, in-panel chip owners, focus

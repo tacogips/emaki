@@ -1,3 +1,4 @@
+#+test
 package emaki_bento_grid
 
 import "core:mem"
