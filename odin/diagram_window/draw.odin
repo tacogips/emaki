@@ -14,12 +14,11 @@ package emaki_diagram_window
 import "base:intrinsics"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 import edit "../diagram_edit"
 import input "../diagram_input"
 import presenter "../diagram_presenter"
 import dview "../diagram_view"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
 import window "../../vendor/gekko/window"
@@ -112,29 +111,22 @@ compose_prepare :: proc(h: ^Host, m: window.Metrics, meta: ^Frame_Meta) -> (targ
 // encoding on every path.
 compose_encode :: proc(
 	h: ^Host,
-	cmd: ^MTL.CommandBuffer,
-	pass: ^MTL.RenderPassDescriptor,
+	cmd: ^gm.Command,
+	pass: ^gm.Pass,
 	target: paths.Target,
 ) -> (
 	sub: dview.Submission,
 	err: Compose_Error,
 ) {
-	att := pass->colorAttachments()->object(0)
-	if att == nil {
-		diag(h, "the pass has no color attachment")
-		return {}, .Metal
-	}
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], BACKGROUND[3]})
-	enc := cmd->renderCommandEncoderWithDescriptor(pass)
+	bg := BACKGROUND
+	enc := gm.begin_clear(h.renderer, cmd, pass, target.pixels, {bg[0], bg[1], bg[2], bg[3]})
 	if enc == nil {
 		diag(h, "cannot open a render encoder")
 		return {}, .Metal
 	}
-	enc->setViewport(MTL.Viewport{0, 0, f64(target.pixels.x), f64(target.pixels.y), 0, 1})
+	gm.restore_full(enc, target.pixels)
 	vsub, verr := dview.view_encode(&h.view, enc, target)
-	enc->endEncoding()
+	gm.end_overlay(enc)
 	if verr != .None {
 		diag(h, "view encode failed: %v", verr)
 		return {}, .Encode
@@ -144,10 +136,10 @@ compose_encode :: proc(
 
 // ---- completion slots -----------------------------------------------------------------------
 
-slot_complete :: proc "c" (user: rawptr, cmd: ^MTL.CommandBuffer) {
+slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
 	context = runtime.default_context()
 	s := (^Host_Slot)(user)
-	ok := cmd->status() == .Completed
+	ok := gm.completed(cmd)
 	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
 }
 
@@ -353,6 +345,7 @@ host_destroy_render :: proc(h: ^Host) {
 
 // Creates the Metal painters and the view over a ready renderer, tracking each step.
 host_init_render :: proc(h: ^Host, renderer: ^gm.Renderer) -> bool {
+	h.renderer = renderer
 	if e := paths.painter_init(&h.pp, renderer); e != .None {
 		diag(h, "path painter init failed: %v", e)
 		return false
@@ -376,9 +369,10 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	h.ctx = context
 	h.win = w
 	h.native = native
-	h.renderer = renderer
 	NS.scoped_autoreleasepool()
-	if !h.headless {
+	if h.headless {
+		h.renderer = renderer
+	} else {
 		if !host_init_render(h, renderer) {
 			h.failed = true
 			return false
@@ -550,7 +544,10 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	hs.inc = h.lc.slots[idx].inc
 	hs.meta = meta
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	f.command_buffer->addCompletedHandler(auto_cast blk) // copied by Metal
+	if !gm.on_complete(f.command_buffer, blk) {
+		fail(h, "cannot attach the frame completion handler")
+		return false
+	}
 	timer_ensure(h)
 	return true
 }

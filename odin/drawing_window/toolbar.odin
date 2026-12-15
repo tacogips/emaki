@@ -11,10 +11,9 @@ import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import d "../drawing"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
 
 // The clear color of the canvas background (a dark slate that the drawing view's grid and
 // the swatch colors are designed against).
@@ -237,12 +236,12 @@ toolbar_fill :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, target: paths.Targ
 }
 
 // Validates the sprite draws against the actual attachment before any encoder exists.
-toolbar_validate :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, tex: ^MTL.Texture, logical: [2]f64) -> bool {
+toolbar_validate :: proc(tb: ^Toolbar_Payload, tp: ^text.Painter, tex: ^gm.Target, logical: [2]f64) -> bool {
 	return text.validate_draws(tp, tex, logical, tb.draws[:]) == .None
 }
 
 // Emits quads, then glyphs, into the borrowed encoder (full viewport, default raster state).
-toolbar_emit :: proc(tb: ^Toolbar_Payload, renderer: ^gm.Renderer, tp: ^text.Painter, enc: ^MTL.RenderCommandEncoder, tex: ^MTL.Texture, target: paths.Target) -> bool {
+toolbar_emit :: proc(tb: ^Toolbar_Payload, renderer: ^gm.Renderer, tp: ^text.Painter, enc: ^gm.Encoder, tex: ^gm.Target, target: paths.Target) -> bool {
 	if len(tb.quads) > 0 {
 		gm.emit_quads(renderer, enc, target.logical, target.pixels, tb.quads[:], nil)
 	}
