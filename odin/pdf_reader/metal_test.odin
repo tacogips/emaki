@@ -1,22 +1,19 @@
 #+build darwin
 package pdf_reader
 
-// Offscreen macOS Metal tests: the real renderer, painters, image pipeline and a device-backed
-// page bitmap cache fed by the deterministic fixture source. Only this file creates a command
-// buffer, blits to shared storage, waits and reads back; production code never does. A missing
-// Metal device FAILS the gate (it is never reported as a pass).
+// Exercise real painters and page uploads through a Gekko offscreen fixture.
+// The gate requires a GPU and checks completed pixels and ticket retirement.
 
 import "core:testing"
 import "core:time"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
+import gt "../../vendor/gekko/gputest"
 import pc "../pdf_cache"
-import metal "../../vendor/gekko/metal"
+import gfx "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 
 Rig :: struct {
-	renderer: metal.Renderer,
+	fixture:  gt.Fixture,
 	pp:       paths.Painter,
 	tp:       text.Painter,
 	gpu:      Gpu,
@@ -24,19 +21,14 @@ Rig :: struct {
 }
 
 rig_init :: proc(t: ^testing.T, r: ^Rig, inject := Gpu_Inject{}) -> bool {
-	if err := metal.renderer_init(&r.renderer); !testing.expectf(t, err == "", "renderer_init (no Metal device?): %s", err) {
-		if len(err) > 0 {
-			delete(err)
-		}
+	if !testing.expect_value(t, gt.init(&r.fixture), gt.Status.Ok) {return false}
+	if e := paths.painter_init(&r.pp, gt.renderer(&r.fixture)); !testing.expectf(t, e == .None, "paths.painter_init: %v", e) {
+		assert(gt.destroy(&r.fixture) == .Ok)
 		return false
 	}
-	if e := paths.painter_init(&r.pp, &r.renderer); !testing.expectf(t, e == .None, "paths.painter_init: %v", e) {
-		metal.renderer_destroy(&r.renderer)
-		return false
-	}
-	if e := text.painter_init(&r.tp, &r.renderer); !testing.expectf(t, e == .None, "text.painter_init: %v", e) {
+	if e := text.painter_init(&r.tp, gt.renderer(&r.fixture)); !testing.expectf(t, e == .None, "text.painter_init: %v", e) {
 		paths.painter_destroy(&r.pp)
-		metal.renderer_destroy(&r.renderer)
+		assert(gt.destroy(&r.fixture) == .Ok)
 		return false
 	}
 	r.gpu.inject = inject
@@ -44,7 +36,7 @@ rig_init :: proc(t: ^testing.T, r: ^Rig, inject := Gpu_Inject{}) -> bool {
 }
 
 rig_gpu :: proc(t: ^testing.T, r: ^Rig) -> bool {
-	if e := gpu_init(&r.gpu, &r.renderer, &r.pp, &r.tp); !testing.expectf(t, e == .None, "gpu_init: %v (image painter %v)", e, r.gpu.image_error) {
+	if e := gpu_init(&r.gpu, gt.renderer(&r.fixture), &r.pp, &r.tp); !testing.expectf(t, e == .None, "gpu_init: %v (image painter %v)", e, r.gpu.image_error) {
 		return false
 	}
 	r.gpu_ok = true
@@ -57,7 +49,7 @@ rig_destroy :: proc(r: ^Rig) {
 	}
 	text.painter_destroy(&r.tp)
 	paths.painter_destroy(&r.pp)
-	metal.renderer_destroy(&r.renderer)
+	assert(gt.destroy(&r.fixture) == .Ok)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -70,92 +62,70 @@ Image_Rb :: struct {
 	px:   []u8, // RGBA, tightly packed, temp allocated
 }
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
+rig_renderer :: proc(r: ^Rig) -> ^gfx.Renderer {
+	return gt.renderer(&r.fixture)
 }
 
+rig_device :: proc(r: ^Rig) -> ^gfx.Device {
+	return gfx.borrow_device(rig_renderer(r))
+}
+
+// The caller owns both records in place, including when two tickets overlap.
 Pass :: struct {
-	r:      ^Rig,
-	w, h:   int,
-	tex:    ^MTL.Texture,
-	cmd:    ^MTL.CommandBuffer,
-	enc:    ^MTL.RenderCommandEncoder,
+	color: gt.Color,
+	work:  gt.Command,
+	size:  [2]int,
+	tex:   ^gfx.Target,
+	cmd:   ^gfx.Command,
+	enc:   ^gfx.Encoder,
 }
 
-pass_begin :: proc(t: ^testing.T, r: ^Rig, w, h: int) -> (p: Pass, ok: bool) {
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(w), NS.UInteger(h), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := r.renderer.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "texture") {
-		return
+pass_begin :: proc(t: ^testing.T, p: ^Pass, r: ^Rig, w, h: int) -> bool {
+	p.size = {w, h}
+	if !testing.expect_value(t, gt.make_color(&r.fixture, &p.color, p.size, .Private), gt.Status.Ok) {
+		return false
 	}
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])})
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		tex->release()
-		return
+	if !testing.expect_value(t, gt.begin(&r.fixture, &p.work, &p.color, p.size), gt.Status.Ok) {
+		assert(gt.release_color(&p.color) == .Ok)
+		return false
 	}
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if !testing.expect(t, enc != nil, "encoder") {
-		tex->release()
-		return
+	clear := gfx.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
+	enc, st := gt.open(&p.work, .Clear, clear)
+	if !testing.expect_value(t, st, gt.Status.Ok) {
+		assert(gt.discard(&p.work) == .Ok)
+		assert(gt.release_color(&p.color) == .Ok)
+		return false
 	}
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	return Pass{r = r, w = w, h = h, tex = tex, cmd = cmd, enc = enc}, true
+	p.tex, p.cmd, p.enc = gt.target(&p.color), gt.handle(&p.work), enc
+	return true
 }
 
-// Ends encoding without committing: the unsubmitted buffer is discarded.
 pass_discard :: proc(p: ^Pass) {
-	p.enc->endEncoding()
-	p.tex->release()
-	p^ = {}
+	assert(gt.end(&p.work) == .Ok)
+	assert(gt.discard(&p.work) == .Ok)
+	assert(gt.release_color(&p.color) == .Ok)
 }
 
-// Ends encoding, blits to shared storage, commits, waits and decodes (BGRA to RGBA).
 pass_finish :: proc(t: ^testing.T, p: ^Pass) -> (img: Image_Rb, ok: bool) {
-	w, h := p.w, p.h
-	p.enc->endEncoding()
-	stride := align256(4 * w)
-	buffer := p.r.renderer.device->newBufferWithLength(NS.UInteger(stride * h), MTL.ResourceOptions{})
-	defer p.tex->release()
-	if !testing.expect(t, buffer != nil, "readback buffer") {
+	w, h := p.size.x, p.size.y
+	defer assert(gt.release_color(&p.color) == .Ok)
+	assert(gt.end(&p.work) == .Ok)
+	// A submitted ticket must retire even when staging failed.
+	staged := gt.stage_bgra(&p.work, p.size)
+	assert(gt.commit(&p.work) == .Ok)
+	defer assert(gt.close(&p.work) == .Ok)
+	if !testing.expect_value(t, gt.wait(&p.work), gt.Status.Ok) ||
+	   !testing.expect_value(t, staged, gt.Status.Ok) {
 		return
 	}
-	defer buffer->release()
-	blit := p.cmd->blitCommandEncoder()
-	if !testing.expect(t, blit != nil, "blit encoder") {
+	bytes, read := gt.take_bgra(&p.work, context.temp_allocator)
+	if !testing.expect_value(t, read, gt.Status.Ok) || !testing.expect_value(t, len(bytes), w*h*4) {
 		return
 	}
-	blit->copyFromTexture(p.tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(w), NS.UInteger(h), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * h))
-	blit->endEncoding()
-	p.cmd->commit()
-	p.cmd->waitUntilCompleted()
-	if !testing.expectf(t, p.cmd->status() == .Completed, "command status %v", p.cmd->status()) {
-		return
+	for i := 0; i < len(bytes); i += 4 {
+		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
 	}
-	bytes := ([^]byte)(buffer->contents())[:stride * h]
-	img = Image_Rb {
-		w  = w,
-		h  = h,
-		px = make([]u8, w * h * 4, context.temp_allocator),
-	}
-	for y in 0 ..< h {
-		for x in 0 ..< w {
-			o := y * stride + 4 * x
-			d := 4 * (y * w + x)
-			img.px[d + 0] = bytes[o + 2]
-			img.px[d + 1] = bytes[o + 1]
-			img.px[d + 2] = bytes[o + 0]
-			img.px[d + 3] = bytes[o + 3]
-		}
-	}
-	return img, true
+	return Image_Rb{w, h, bytes}, true
 }
 
 pixel_at :: proc(img: Image_Rb, x, y: int) -> [4]u8 {
@@ -205,12 +175,13 @@ draw_frame :: proc(t: ^testing.T, rig: ^Rig, e: ^Env, r: ^Reader, scale: int) ->
 
 // Same with explicit frame parameters and optional host quads drawn AFTER ticket_encode on the
 // same encoder: they only appear when the reader restored the full scissor.
-draw_params :: proc(t: ^testing.T, rig: ^Rig, e: ^Env, r: ^Reader, prm: Frame_Params, host: []metal.Quad) -> (img: Image_Rb, ok: bool) {
+draw_params :: proc(t: ^testing.T, rig: ^Rig, e: ^Env, r: ^Reader, prm: Frame_Params, host: []gfx.Quad) -> (img: Image_Rb, ok: bool) {
 	tk, err := reader_prepare(r, &rig.gpu, prm, e.alloc)
 	if !testing.expect_value(t, err, Error.None) {
 		return
 	}
-	p, pok := pass_begin(t, rig, prm.pixels.x, prm.pixels.y)
+	p: Pass
+	pok := pass_begin(t, &p, rig, prm.pixels.x, prm.pixels.y)
 	if !pok {
 		ticket_abort(tk)
 		return
@@ -222,7 +193,7 @@ draw_params :: proc(t: ^testing.T, rig: ^Rig, e: ^Env, r: ^Reader, prm: Frame_Pa
 		return
 	}
 	if len(host) > 0 {
-		metal.emit_quads(&rig.renderer, p.enc, prm.logical, prm.pixels, host, nil)
+		gfx.emit_quads(rig_renderer(rig), p.enc, prm.logical, prm.pixels, host, nil)
 	}
 	if !testing.expect_value(t, ticket_submit(tk, p.cmd), Error.None) {
 		pass_discard(&p)
@@ -277,7 +248,7 @@ run_pixels :: proc(t: ^testing.T, scale: int) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -339,7 +310,7 @@ test_metal_lease_survives_release :: proc(t: ^testing.T) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -366,7 +337,8 @@ test_metal_lease_survives_release :: proc(t: ^testing.T) {
 	}
 	held := ticket_leases(tk)
 	testing.expect(t, held >= 1)
-	p, pok := pass_begin(t, &rig, prm.pixels.x, prm.pixels.y)
+	p: Pass
+	pok := pass_begin(t, &p, &rig, prm.pixels.x, prm.pixels.y)
 	if !pok {
 		ticket_abort(tk)
 		return
@@ -409,7 +381,7 @@ test_metal_injected_failures :: proc(t: ^testing.T) {
 			return
 		}
 		defer rig_destroy(&rig)
-		testing.expect_value(t, gpu_init(&rig.gpu, &rig.renderer, &rig.pp, &rig.tp), Error.Metal)
+		testing.expect_value(t, gpu_init(&rig.gpu, rig_renderer(&rig), &rig.pp, &rig.tp), Error.Metal)
 		testing.expect(t, !rig.gpu.ready)
 	}
 	// The first encode span fails: partial or not, the discarded buffer leaves the ticket abortable.
@@ -423,7 +395,7 @@ test_metal_injected_failures :: proc(t: ^testing.T) {
 			return
 		}
 		e: Env
-		ok := env_init(t, &e, 5, rig.renderer.device)
+		ok := env_init(t, &e, 5, rig_device(&rig))
 		defer env_destroy(t, &e)
 		if !ok {
 			return
@@ -438,7 +410,8 @@ test_metal_injected_failures :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, err, Error.None) {
 			return
 		}
-		p, pok := pass_begin(t, &rig, prm.pixels.x, prm.pixels.y)
+		p: Pass
+		pok := pass_begin(t, &p, &rig, prm.pixels.x, prm.pixels.y)
 		if !pok {
 			ticket_abort(tk)
 			return
@@ -457,13 +430,13 @@ test_metal_injected_failures :: proc(t: ^testing.T) {
 			return
 		}
 		defer rig_destroy(&rig)
-		if e := gpu_init(&rig.gpu, &rig.renderer, &rig.pp, &rig.tp); e != .None {
+		if e := gpu_init(&rig.gpu, rig_renderer(&rig), &rig.pp, &rig.tp); e != .None {
 			testing.expect(t, !rig.gpu.ready)
 			return
 		}
 		rig.gpu_ok = true
 		e: Env
-		ok := env_init(t, &e, 5, rig.renderer.device)
+		ok := env_init(t, &e, 5, rig_device(&rig))
 		defer env_destroy(t, &e)
 		if !ok {
 			return
@@ -488,6 +461,6 @@ test_image_painter_reinit_preserves_live_resources :: proc(t: ^testing.T) {
 	defer rig_destroy(&rig)
 	if !rig_gpu(t, &rig) {return}
 	before := rig.gpu.image_painter
-	testing.expect_value(t, gpu_init(&rig.gpu, &rig.renderer, &rig.pp, &rig.tp), Error.Bad_Input)
+	testing.expect_value(t, gpu_init(&rig.gpu, rig_renderer(&rig), &rig.pp, &rig.tp), Error.Bad_Input)
 	testing.expect(t, rig.gpu.ready && rig.gpu.image_painter == before)
 }

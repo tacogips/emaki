@@ -211,7 +211,7 @@ run_states :: proc(t: ^testing.T, scale: int) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 1, rig.renderer.device)
+	ok := env_init(t, &e, 1, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -311,7 +311,7 @@ run_clipped :: proc(t: ^testing.T, scale: int) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -414,7 +414,7 @@ run_highlights :: proc(t: ^testing.T, scale: int) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -508,7 +508,7 @@ run_selection :: proc(t: ^testing.T, scale: int) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -655,7 +655,7 @@ test_metal_two_tickets_complete_independently :: proc(t: ^testing.T) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -683,13 +683,15 @@ test_metal_two_tickets_complete_independently :: proc(t: ^testing.T) {
 	// Each ticket owns its own leases of the same resident images.
 	testing.expect_value(t, e.reg.live_leases, held1 + held2)
 	// Created in this order, a command buffer executes in this order.
-	p1, ok1 := pass_begin(t, &rig, prm.pixels.x, prm.pixels.y)
+	p1: Pass
+	ok1 := pass_begin(t, &p1, &rig, prm.pixels.x, prm.pixels.y)
 	if !ok1 {
 		ticket_abort(tk1)
 		ticket_abort(tk2)
 		return
 	}
-	p2, ok2 := pass_begin(t, &rig, prm.pixels.x, prm.pixels.y)
+	p2: Pass
+	ok2 := pass_begin(t, &p2, &rig, prm.pixels.x, prm.pixels.y)
 	if !ok2 {
 		pass_discard(&p1)
 		ticket_abort(tk1)
@@ -748,7 +750,7 @@ test_metal_partial_encode_failure :: proc(t: ^testing.T) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -767,7 +769,8 @@ test_metal_partial_encode_failure :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, err, Error.None) {
 		return
 	}
-	p, pok := pass_begin(t, &rig, prm.pixels.x, prm.pixels.y)
+	p: Pass
+	pok := pass_begin(t, &p, &rig, prm.pixels.x, prm.pixels.y)
 	if !pok {
 		ticket_abort(tk)
 		return
@@ -795,7 +798,7 @@ test_metal_terminal_error_cleanup :: proc(t: ^testing.T) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -813,7 +816,8 @@ test_metal_terminal_error_cleanup :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, err, Error.None) {
 		return
 	}
-	p, pok := pass_begin(t, &rig, prm.pixels.x, prm.pixels.y)
+	p: Pass
+	pok := pass_begin(t, &p, &rig, prm.pixels.x, prm.pixels.y)
 	if !pok {
 		ticket_abort(tk)
 		return
@@ -850,8 +854,8 @@ test_metal_validation_guards :: proc(t: ^testing.T) {
 	pp0: paths.Painter
 	tp0: text.Painter
 	g: Gpu
-	testing.expect_value(t, gpu_init(&g, &rig.renderer, &pp0, &rig.tp), Error.Bad_Input)
-	testing.expect_value(t, gpu_init(&g, &rig.renderer, &rig.pp, &tp0), Error.Bad_Input)
+	testing.expect_value(t, gpu_init(&g, rig_renderer(&rig), &pp0, &rig.tp), Error.Bad_Input)
+	testing.expect_value(t, gpu_init(&g, rig_renderer(&rig), &rig.pp, &tp0), Error.Bad_Input)
 	testing.expect(t, !g.ready)
 
 	if !rig_gpu(t, &rig) {
@@ -877,7 +881,7 @@ test_metal_validation_guards :: proc(t: ^testing.T) {
 	}
 	// A ticket encodes once and a Metal ticket needs an encoded state and a command buffer.
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -895,7 +899,8 @@ test_metal_validation_guards :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, err, Error.None) {
 		return
 	}
-	p, pok := pass_begin(t, &rig, prm.pixels.x, prm.pixels.y)
+	p: Pass
+	pok := pass_begin(t, &p, &rig, prm.pixels.x, prm.pixels.y)
 	if !pok {
 		ticket_abort(tk)
 		return
@@ -929,7 +934,7 @@ test_metal_poll_error_still_notifies_subscribers :: proc(t: ^testing.T) {
 	}
 	defer rig_destroy(&rig)
 	e: Env
-	ok := env_init(t, &e, 1, rig.renderer.device)
+	ok := env_init(t, &e, 1, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return
@@ -989,7 +994,7 @@ sweep_prepare :: proc(t: ^testing.T, resident_images: bool) {
 		return
 	}
 	e: Env
-	ok := env_init(t, &e, 5, rig.renderer.device)
+	ok := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ok {
 		return

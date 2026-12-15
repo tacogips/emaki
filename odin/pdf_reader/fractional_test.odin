@@ -18,7 +18,7 @@ test_fractional_parent_clip_preserves_texels :: proc(t: ^testing.T) {
 		return
 	}
 	e: Env
-	ready := env_init(t, &e, 5, rig.renderer.device)
+	ready := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ready {
 		return
@@ -85,7 +85,7 @@ test_subpixel_clip_marks_only_sampled_pages :: proc(t: ^testing.T) {
 		return
 	}
 	e: Env
-	ready := env_init(t, &e, 5, rig.renderer.device)
+	ready := env_init(t, &e, 5, rig_device(&rig))
 	defer env_destroy(t, &e)
 	if !ready {
 		return

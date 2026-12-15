@@ -9,26 +9,10 @@ import "base:runtime"
 import "core:mem"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
+import gt "../../vendor/gekko/gputest"
+import gfx "../../vendor/gekko/gpu"
+import images "../../vendor/gekko/images"
 import page "../page"
-
-// Samples the cached texture at texel centers into the target: no filtering, no blending, no
-// channel swizzle. The target is RGBA8Unorm so readback bytes equal the uploaded bytes.
-SHADER_SOURCE :: `
-#include <metal_stdlib>
-using namespace metal;
-struct VOut { float4 pos [[position]]; };
-vertex VOut v_main(uint vid [[vertex_id]]) {
-	float2 p = float2(float((vid << 1) & 2), float(vid & 2));
-	VOut o;
-	o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);
-	return o;
-}
-fragment float4 f_main(VOut in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
-	constexpr sampler s(filter::nearest, coord::pixel, address::clamp_to_edge);
-	return tex.sample(s, in.pos.xy);
-}
-`
 
 FIX_W :: 5
 FIX_H :: 3
@@ -90,83 +74,34 @@ fixture_table := page.Page_Source_Table {
 }
 
 @(private = "file")
-ns_text :: proc(e: ^NS.Error) -> string {
-	if e == nil {
-		return "unknown error"
-	}
-	return e->localizedDescription()->odinString()
+encode_frame :: proc(t: ^testing.T, fixture: ^gt.Fixture, painter: ^images.Painter,
+                     source: ^gfx.Texture, color: ^gt.Color, cmd: ^gt.Command) -> bool {
+	size := [2]int{FIX_W, FIX_H}
+	if !testing.expect_value(t, gt.begin(fixture, cmd, color, size), gt.Status.Ok) {return false}
+	ok := false
+	defer if !ok {assert(gt.discard(cmd) == .Ok)}
+	enc, st := gt.open(cmd, .Clear, {})
+	if !testing.expect_value(t, st, gt.Status.Ok) {return false}
+	// Sample one texel per pixel. A source factor of one over transparent
+	// black preserves all four bytes, even for RGB values above alpha.
+	rect := gfx.Rect{0, 0, FIX_W, FIX_H}
+	draws := []images.Draw{{texture = source, bounds = rect, clip = rect, alpha = .Premultiplied}}
+	err := images.emit_draws(painter, enc, gt.target(color), {FIX_W, FIX_H}, draws)
+	assert(gt.end(cmd) == .Ok)
+	if !testing.expect_value(t, err, images.Error.None) {return false}
+	ok = testing.expect_value(t, gt.stage_bgra(cmd, size), gt.Status.Ok)
+	return ok
 }
 
 @(private = "file")
-make_pipeline :: proc(t: ^testing.T, device: ^MTL.Device) -> ^MTL.RenderPipelineState {
-	src := NS.String.alloc()->initWithOdinString(SHADER_SOURCE)
-	library, lib_err := device->newLibraryWithSource(src, nil)
-	src->release()
-	if !testing.expectf(t, library != nil, "shader library: %s", ns_text(lib_err)) {
-		return nil
-	}
-	vfn := library->newFunctionWithName(NS.AT("v_main"))
-	ffn := library->newFunctionWithName(NS.AT("f_main"))
-	library->release()
-	if !testing.expect(t, vfn != nil && ffn != nil, "shader functions") {
-		return nil
-	}
-	desc := MTL.RenderPipelineDescriptor.alloc()->init()
-	desc->setVertexFunction(vfn)
-	desc->setFragmentFunction(ffn)
-	desc->setRasterSampleCount(1)
-	desc->colorAttachments()->object(0)->setPixelFormat(.RGBA8Unorm)
-	perr: ^NS.Error
-	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &perr)
-	desc->release()
-	vfn->release()
-	ffn->release()
-	testing.expectf(t, pipeline != nil, "pipeline: %s", ns_text(perr))
-	return pipeline
-}
-
-// Encode one frame that samples `source` into `target` and blits the target to `buffer` with
-// 256-byte-aligned rows. The command buffer is returned uncommitted.
-@(private = "file")
-encode_frame :: proc(t: ^testing.T, queue: ^MTL.CommandQueue, pipeline: ^MTL.RenderPipelineState, source, target: ^MTL.Texture, buffer: ^MTL.Buffer) -> ^MTL.CommandBuffer {
-	cmd := queue->commandBuffer()
-	if !testing.expect(t, cmd != nil, "command buffer") {
-		return nil
-	}
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(target)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{0, 0, 0, 0})
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	enc->setRenderPipelineState(pipeline)
-	enc->setFragmentTexture(source, 0)
-	enc->drawPrimitives(.Triangle, 0, 3)
-	enc->endEncoding()
-	blit := cmd->blitCommandEncoder()
-	stride := 256
-	blit->copyFromTexture(target, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{FIX_W, FIX_H, 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * FIX_H))
-	blit->endEncoding()
-	return cmd
-}
-
-@(private = "file")
-make_target :: proc(device: ^MTL.Device) -> ^MTL.Texture {
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.RGBA8Unorm, FIX_W, FIX_H, false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	return device->newTextureWithDescriptor(td)
-}
-
-@(private = "file")
-check_readback :: proc(t: ^testing.T, buffer: ^MTL.Buffer, which: string) {
-	bytes := ([^]u8)(buffer->contents())[:256 * FIX_H]
+check_readback :: proc(t: ^testing.T, bytes: []u8, which: string, bgra: bool) {
+	if !testing.expect_value(t, len(bytes), 4 * FIX_W * FIX_H) {return}
 	for y in 0 ..< FIX_H {
 		for x in 0 ..< FIX_W {
 			want := fixture_pixel(x, y)
 			for ch in 0 ..< 4 {
-				got := bytes[y * 256 + x * 4 + ch]
+				channel := 2 - ch if bgra && (ch == 0 || ch == 2) else ch
+				got := bytes[4 * (y * FIX_W + x) + channel]
 				if got != want[ch] {
 					testing.expectf(t, false, "%s: texel (%d,%d) channel %d: got %d want %d", which, x, y, ch, got, want[ch])
 					return
@@ -179,33 +114,18 @@ check_readback :: proc(t: ^testing.T, buffer: ^MTL.Buffer, which: string) {
 @(test)
 test_metal_rgba_texture_survives_eviction_and_shutdown_before_commit :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
-		testing.expect(t, false, "UNVERIFIED: no Metal device; the device gate did not run")
-		return
-	}
-	defer device->release()
-	queue := device->newCommandQueue()
-	if !testing.expect(t, queue != nil, "command queue") {
-		return
-	}
-	defer queue->release()
-	pipeline := make_pipeline(t, device)
-	if pipeline == nil {
-		return
-	}
-	defer pipeline->release()
-	target1 := make_target(device)
-	target2 := make_target(device)
-	buffer1 := device->newBufferWithLength(256 * FIX_H, MTL.ResourceOptions{})
-	buffer2 := device->newBufferWithLength(256 * FIX_H, MTL.ResourceOptions{})
-	if !testing.expect(t, target1 != nil && target2 != nil && buffer1 != nil && buffer2 != nil, "target and readback allocation") {
-		return
-	}
-	defer target1->release()
-	defer target2->release()
-	defer buffer1->release()
-	defer buffer2->release()
+	fixture: gt.Fixture
+	if !testing.expect_value(t, gt.init(&fixture), gt.Status.Ok) {return}
+	defer assert(gt.destroy(&fixture) == .Ok)
+	device := gfx.borrow_device(gt.renderer(&fixture))
+	painter, err := images.painter_create(device)
+	if !testing.expect_value(t, err, images.Error.None) {return}
+	defer images.painter_destroy(&painter)
+	target1, target2: gt.Color
+	if !testing.expect_value(t, gt.make_color(&fixture, &target1, {FIX_W, FIX_H}, .Private), gt.Status.Ok) {return}
+	defer assert(gt.release_color(&target1) == .Ok)
+	if !testing.expect_value(t, gt.make_color(&fixture, &target2, {FIX_W, FIX_H}, .Private), gt.Status.Ok) {return}
+	defer assert(gt.release_color(&target2) == .Ok)
 
 	tr: mem.Tracking_Allocator
 	a := begin_track(&tr)
@@ -236,19 +156,25 @@ test_metal_rgba_texture_survives_eviction_and_shutdown_before_commit :: proc(t: 
 		return
 	}
 	testing.expect(t, image_pixels(lease1) == nil, "no second CPU copy")
-	testing.expect_value(t, tex->pixelFormat(), MTL.PixelFormat.RGBA8Unorm)
-	testing.expect_value(t, int(tex->width()), FIX_W)
-	testing.expect_value(t, int(tex->height()), FIX_H)
+	upload: [FIX_W * FIX_H * 4]u8
+	// The fixture checks format, usage and exact dimensions before copying.
+	testing.expect_value(t, gt.read_upload_rgba8(&fixture, tex, {FIX_W, FIX_H}, upload[:]), gt.Status.Ok)
+	check_readback(t, upload[:], "upload", false)
 	cache_mark_painted(&c, key)
 
-	cmd1 := encode_frame(t, queue, pipeline, tex, target1, buffer1)
+	cmd1, cmd2: gt.Command
+	first := encode_frame(t, &fixture, &painter, tex, &target1, &cmd1)
 	look, lease2, _ = cache_get(&c, key)
 	testing.expect_value(t, look, Lookup.Ready)
 	testing.expect(t, image_texture(lease2) == tex, "a hit reuses the texture")
 	testing.expect_value(t, cache_uploads(&c), 1)
 	testing.expect_value(t, intrinsics.atomic_load(&fix.renders), 1)
-	cmd2 := encode_frame(t, queue, pipeline, image_texture(lease2), target2, buffer2)
-	if cmd1 == nil || cmd2 == nil {
+	second := encode_frame(t, &fixture, &painter, image_texture(lease2), &target2, &cmd2)
+	if !first || !second {
+		if first {assert(gt.discard(&cmd1) == .Ok)}
+		if second {assert(gt.discard(&cmd2) == .Ok)}
+		image_release(&lease1)
+		image_release(&lease2)
 		return
 	}
 
@@ -279,25 +205,26 @@ test_metal_rgba_texture_survives_eviction_and_shutdown_before_commit :: proc(t: 
 	image_release(&lease3)
 	cache_shutdown(&c) // before commit; the command buffers keep the first texture alive
 
-	cmd1->commit()
-	cmd2->commit()
-	cmd1->waitUntilCompleted()
-	cmd2->waitUntilCompleted()
-	testing.expect_value(t, cmd1->status(), MTL.CommandBufferStatus.Completed)
-	testing.expect_value(t, cmd2->status(), MTL.CommandBufferStatus.Completed)
-	check_readback(t, buffer1, "frame 1")
-	check_readback(t, buffer2, "frame 2")
+	assert(gt.commit(&cmd1) == .Ok)
+	assert(gt.commit(&cmd2) == .Ok)
+	commands := [2]^gt.Command{&cmd1, &cmd2}
+	for cmd, i in commands {
+		defer assert(gt.close(cmd) == .Ok)
+		if !testing.expect_value(t, gt.wait(cmd), gt.Status.Ok) {continue}
+		data, st := gt.take_bgra(cmd)
+		if !testing.expect_value(t, st, gt.Status.Ok) {continue}
+		defer delete(data)
+		check_readback(t, data, "frame 1" if i == 0 else "frame 2", true)
+	}
 }
 
 @(test)
 test_metal_upload_failure_is_deferred_without_leaks :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
-	device := MTL.CreateSystemDefaultDevice()
-	if device == nil {
-		testing.expect(t, false, "UNVERIFIED: no Metal device; the device failure gate did not run")
-		return
-	}
-	defer device->release()
+	fixture: gt.Fixture
+	if !testing.expect_value(t, gt.init(&fixture), gt.Status.Ok) {return}
+	defer assert(gt.destroy(&fixture) == .Ok)
+	device := gfx.borrow_device(gt.renderer(&fixture))
 	tr: mem.Tracking_Allocator
 	a := begin_track(&tr)
 	defer end_track(t, &tr)
