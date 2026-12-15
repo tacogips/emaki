@@ -93,14 +93,14 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/tiers.rs` → [Odin](odin/strip_layout/tiers.odin) · [Rust comparison](tests/strip_layout_oracle/) · [tests](odin/strip_layout/tests.md) · [review](odin/strip_layout/review-r3.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/view.rs` → [controller](odin/strip_controller/) · [Metal host](odin/strip_window/) · [tests](odin/strip_window/tests.md) · [controller review](odin/strip_controller/review-r3.md) · [host review](odin/strip_window/review-r4.md)
 - [x] `crates/emaki-gpui/src/kit/carousel_strip/view/pan.rs` → [controller](odin/strip_controller/) · [Metal host](odin/strip_window/) · [tests](odin/strip_window/tests.md) · [controller review](odin/strip_controller/review-r3.md) · [host review](odin/strip_window/review-r4.md)
-- [ ] `crates/emaki-gpui/src/kit/charts/donut_gauge.rs`
-- [ ] `crates/emaki-gpui/src/kit/charts/math.rs`
-- [ ] `crates/emaki-gpui/src/kit/charts/mod.rs`
-- [ ] `crates/emaki-gpui/src/kit/charts/palette.rs`
-- [ ] `crates/emaki-gpui/src/kit/charts/quota_bar.rs`
-- [ ] `crates/emaki-gpui/src/kit/charts/stacked_bar.rs`
-- [ ] `crates/emaki-gpui/src/kit/charts/stacked_bar_pan.rs`
-- [ ] `crates/emaki-gpui/src/kit/charts/stacked_bar_tooltip.rs`
+- [x] `crates/emaki-gpui/src/kit/charts/donut_gauge.rs` → [Odin](odin/chart_view/draw_gauge.odin) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
+- [x] `crates/emaki-gpui/src/kit/charts/math.rs` → [Odin](odin/charts/) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
+- [x] `crates/emaki-gpui/src/kit/charts/mod.rs` → [Odin](odin/chart_view/) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
+- [x] `crates/emaki-gpui/src/kit/charts/palette.rs` → [Odin](odin/chart_view/interaction/palette.odin) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
+- [x] `crates/emaki-gpui/src/kit/charts/quota_bar.rs` → [Odin](odin/chart_view/draw_gauge.odin) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
+- [x] `crates/emaki-gpui/src/kit/charts/stacked_bar.rs` → [Odin](odin/chart_view/draw_chart.odin) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
+- [x] `crates/emaki-gpui/src/kit/charts/stacked_bar_pan.rs` → [Odin](odin/chart_view/interaction/pan.odin) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
+- [x] `crates/emaki-gpui/src/kit/charts/stacked_bar_tooltip.rs` → [Odin](odin/chart_view/interaction/tooltip.odin) · [tests](odin/chart_view/metal_notes/tests.md) · [review](odin/chart_view/metal_notes/review-r5.md)
 - [ ] `crates/emaki-gpui/src/kit/code_editor.rs`
 - [ ] `crates/emaki-gpui/src/kit/code_editor/dispatch.rs`
 - [ ] `crates/emaki-gpui/src/kit/code_editor/vim_tests.rs`
