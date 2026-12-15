@@ -55,11 +55,12 @@ align256 :: proc(v: int) -> int {
 // storage, waits for completion and decodes. The slot's resources are retired through the
 // production completion path.
 render_offscreen :: proc(t: ^testing.T, h: ^Host, r: ^gm.Renderer, tp: ^gtext.Painter, m: Metrics_In, seq: u32) -> (img: Image, ok: bool) {
-	att, idx := host_begin_attempt(h, 0, seq, m)
+	now := u64(seq - 1) * 16
+	att, idx := host_begin_attempt(h, now, seq, m)
 	if !testing.expect_value(t, att, Attempt.Go) {
 		return
 	}
-	defer host_end_attempt(h, 0)
+	defer host_end_attempt(h, now)
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	target := target_of(m)

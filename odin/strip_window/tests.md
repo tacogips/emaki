@@ -143,3 +143,50 @@ MISE_JOBS=2 mise exec -- odin test odin/strip_window/replay -vet \
 
 Record the exit status and log path of each. Fix compile errors in `round2_test.odin` and
 `replay/replay_test.odin` first, since neither has ever been built.
+
+## Round 3 test-step status
+
+Nothing was compiled or run. As in round 2, every `mise exec` and `odin` call stopped at an approval
+prompt, so the verdict is **unverified**, not passing. I changed no source in this step.
+
+Static check of `gpu_matrix_test.odin` and the round 3 `host.odin` focus-latch fix against the sources.
+These checks found no mismatch, but they are name and signature checks only:
+* Every symbol used exists with a compatible signature. This covers `Image`, `Gpu_Text`, `gpu_text_make`,
+  `gpu_text_destroy`, `render_offscreen`, `near`, `bytes_of`, `PANE_FILL`, the compose color and title
+  constants, `Probe` (`logs`, `host`, `label`), `probe_ops`, `tc_pin_count`, `Registration`,
+  `Metrics_In`, `Host_Config.clip` (`Maybe(gest.Rect)`) and the `strip.cmd_*` constructors.
+* The gekko text calls match the vendor signatures: `line_init`, `rasterize`, `Bitmap.pixels/stride/width/height`
+  and `painter_init`.
+* `pixel`, `count_near`, `ink_count` and `fixture_*` are defined only in this file, so no redeclaration clash.
+
+Assumptions most likely to fail on the first run:
+* The 24-point header height and the `> 500` focus-header pixel threshold in `offscreen_focus_change_moves_the_focus_header`.
+  The scale-2 header is 48 rows, so the threshold may need tuning against the real third-width geometry.
+* The `Probe` body label "本文" is drawn inside the pane. The interior sample at (third/2, 450) could land
+  on glyph ink. Move the sample if that fails.
+* Stack divider pixels appearing after `cmd_consume_right_into_focused` at `now = 5`, and overview colors
+  appearing within 60 renders at a fixed host time.
+* The reference-ink bounds (`ink` within a third to 3x of the shaped mask) and `beyond == 0` assume the title
+  is not clipped or shifted by the header inset.
+* `host_resize` is called before panes are added, so no initial layout may be observable until the first render.
+* `ink_count` counts any pixel with all channels above 180, so a divider pixel `{0.52, 0.55, 0.63}` (about 133 to 161)
+  is excluded, but a bright focus indicator would not be.
+
+Commands for the coordinator (repository root, `MISE_JOBS=2`):
+
+```sh
+mkdir -p .raven/strip-window-tests
+MISE_JOBS=2 mise exec -- odin check odin/strip_window -vet -strict-style -no-entry-point
+MISE_JOBS=2 mise exec -- odin test odin/strip_window -vet -vet-packages:emaki_strip_window \
+  -o:none -out:.raven/strip-window-tests/none 2>&1 | tee .raven/strip-window-tests/none.log
+MISE_JOBS=2 mise exec -- odin test odin/strip_window -vet -vet-packages:emaki_strip_window \
+  -o:speed -out:.raven/strip-window-tests/speed 2>&1 | tee .raven/strip-window-tests/speed.log
+# focused: ODIN_TEST_NAMES=emaki_strip_window.offscreen_asymmetric_rounding_and_title_ink,... (comma separated)
+```
+
+Then run the unchanged replay and Quint checks from the round 2 section. Report the exit status and the
+complete log path for each.
+
+Still not covered (waiver or a later round): an external-consumer test package, example pane and `parse_cli`
+tests, divider drag, overview reorder, pinch, extra pan triggers and glide, the `.Busy` text-cache deferral
+test, and `Editor_Pane` and `Canvas_Pane` content pixels.

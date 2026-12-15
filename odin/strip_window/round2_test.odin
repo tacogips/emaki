@@ -459,7 +459,84 @@ nested_blur_then_gain_is_not_lost :: proc(t: ^testing.T) {
 }
 
 @(test)
-unmounted_focus_is_retained_but_suppressed_and_restored :: proc(t: ^testing.T) {
+nested_trailing_blur_wins_from_active :: proc(t: ^testing.T) {
+	r := rig_ready(t, 3)
+	if r == nil {
+		return
+	}
+	defer rig_free(r)
+	h := &r.host
+	p := &r.probes[0]
+	h.busy = true
+	host_focus(h, false, 10)
+	host_focus(h, true, 11)
+	host_focus(h, false, 12) // blur -> gain -> blur: the last request is a blur
+	testing.expect(t, h.pend_blur && !h.pend_gain)
+	host_leave(h, 13)
+	testing.expect(t, !h.active)
+	testing.expect(t, !h.fchild_has)
+	testing.expect_value(t, blur_count(p), 1)
+}
+
+@(test)
+nested_trailing_blur_wins_from_inactive :: proc(t: ^testing.T) {
+	r := rig_ready(t, 3)
+	if r == nil {
+		return
+	}
+	defer rig_free(r)
+	h := &r.host
+	host_focus(h, false, 5)
+	testing.expect(t, !h.active)
+	h.busy = true
+	host_focus(h, true, 10)
+	testing.expect(t, h.pend_gain)
+	host_focus(h, false, 11) // gain -> blur while inactive
+	testing.expect(t, !h.pend_gain)
+	host_leave(h, 12)
+	testing.expect(t, !h.active)
+	testing.expect(t, !h.fchild_has)
+}
+
+@(test)
+enqueued_action_runs_on_leave :: proc(t: ^testing.T) {
+	r := rig_ready(t, 3)
+	if r == nil {
+		return
+	}
+	defer rig_free(r)
+	h := &r.host
+	h.busy = true
+	testing.expect(t, host_enqueue_action(h, .Toggle_Overview))
+	testing.expect_value(t, h.npend_actions, 1)
+	before, _ := ctl.snapshot(&h.ctl)
+	testing.expect(t, before.mode.kind != .Overview)
+	host_leave(h, 30)
+	testing.expect_value(t, h.npend_actions, 0)
+	after, _ := ctl.snapshot(&h.ctl)
+	testing.expect(t, after.mode.kind == .Overview)
+}
+
+@(test)
+nested_gain_blur_gain_ends_active ::proc(t: ^testing.T) {
+	r := rig_ready(t, 3)
+	if r == nil {
+		return
+	}
+	defer rig_free(r)
+	h := &r.host
+	h.busy = true
+	host_focus(h, false, 10)
+	host_focus(h, true, 11)
+	host_focus(h, false, 12)
+	host_focus(h, true, 13)
+	host_leave(h, 14)
+	testing.expect(t, h.active)
+	testing.expect(t, h.fchild_has)
+}
+
+@(test)
+unmounted_focus_is_retained_but_suppressed_and_restored ::proc(t: ^testing.T) {
 	r := rig_ready(t, 3)
 	if r == nil {
 		return

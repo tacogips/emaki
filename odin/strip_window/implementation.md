@@ -151,3 +151,30 @@ corrections for what was actually delivered:
 
 `mise.toml` was not edited; the coordinator adds the tasks (mirroring the `diagram_window`
 entries) when integrating.
+
+## Round 3 (review-r2.md findings 1 and 2)
+
+| # | Finding | Resolution | Where |
+| --- | --- | --- | --- |
+| 1 | Nested focus latch lost a trailing blur | `host_focus` while busy now clears `pend_gain` when a blur is latched, so the last requested state wins (`blur,gain,blur` from active and `gain,blur` from inactive end inactive; `gain,blur,gain` ends active). | `host.odin` `host_focus`; tests `nested_trailing_blur_wins_from_active`, `nested_trailing_blur_wins_from_inactive`, `nested_gain_blur_gain_ends_active` in `round2_test.odin` |
+| 2 | GPU readback matrix and acceptance gaps | New offscreen Metal tests through the production compose/encode path: asymmetric rounded pixel dimensions (961.4 x 599.8 at 1.5x gives 1442 x 900), Japanese title ink per column against a shaped `gtext` reference mask (magnitude, box, nothing beyond it, distinct titles), focus-header movement on a focus change, stack divider pixels, overview header colors, and guard pixels around a fractional nonzero-origin host clip. Added the positive `host_enqueue_action` run on `host_leave`. | `gpu_matrix_test.odin`, `round2_test.odin` `enqueued_action_runs_on_leave` |
+
+Model, Lean and replay are unchanged: they model lifecycle counters, not the focus latch.
+Round 2 order of events in `host_leave` is unchanged and the coordinator fixes in 1e086a3 are untouched.
+
+Still not done (no change to the claim in round 2): an external-consumer `_test` package, unit tests for
+`example/editor_pane.odin`, `canvas_pane.odin` and `parse_cli`, headless tests for divider drag, overview
+reorder, pinch, extra pan triggers and glide/wheel takeover, `.Busy` cache deferral through
+`host_begin_attempt`, and `Editor_Pane`/`Canvas_Pane` content pixels. Dependent coordinator sign-off
+is needed to waive them or they stay for a later round.
+
+### Unverified in round 3
+
+The sandbox refused every `mise exec`/`odin` command, so nothing compiled or ran. Check first:
+`gpu_matrix_test.odin` compiles under `-vet` (imports `gest`, `strip`, `gm`, `gtext`); its pixel
+assumptions are unproven: 24-point headers, `HEADER_*` colors in the first 48 device rows at 2x, that
+a stacked column draws `DIVIDER_COLOR` pixels beyond the baseline, that overview colors appear within
+60 renders without a clock advance (the test renders at a fixed host time), and that the focus header
+count thresholds (500 px) hold. Run `MISE_JOBS=2 mise exec -- odin test odin/strip_window -vet
+-vet-packages:emaki_strip_window -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests-none"`
+(and `-o:speed`), then the replay and Quint checks unchanged. Write the next review to `review-r3.md`.

@@ -830,6 +830,7 @@ host_focus :: proc(h: ^Host, active: bool, now: u64) {
 		// after it so the final state is the last one requested.
 		if !active {
 			h.pend_blur = true
+			h.pend_gain = false // a trailing blur supersedes any earlier latched gain
 		} else if h.pend_blur || !h.active {
 			h.pend_gain = true
 		}
