@@ -121,7 +121,7 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/lasso_overlay.rs`
 - [ ] `crates/emaki-gpui/src/kit/lasso_surface.rs`
 - [ ] `crates/emaki-gpui/src/kit/layout.rs`
-- [ ] `crates/emaki-gpui/src/kit/list_nav.rs`
+- [x] `crates/emaki-gpui/src/kit/list_nav.rs` → [Odin](odin/list_nav/) · [tests](odin/list_nav/check.py) · [review](odin/list_nav/review.md)
 - [ ] `crates/emaki-gpui/src/kit/media/driver.rs`
 - [ ] `crates/emaki-gpui/src/kit/media/ffmpeg_extra_tests.rs`
 - [ ] `crates/emaki-gpui/src/kit/media/mod.rs`

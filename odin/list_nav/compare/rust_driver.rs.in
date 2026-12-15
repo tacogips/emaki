@@ -1,0 +1,127 @@
+// Test-only driver for the original Rust list_key, step_index and
+// activation_target. check.py concatenates, in this order:
+//   1. this shim, the minimal stand-in for the gpui::Keystroke fields the
+//      original reads (key string and four modifier booleans),
+//   2. the original ListKey enum and the three function items, extracted
+//      unchanged from the pinned git object,
+//   3. the case driver below.
+// Compiled offline with `rustc --edition 2021 -C overflow-checks=on`. Nothing
+// here is a production dependency. Case lines and results are documented in
+// compare/main.odin. check.py only sends cases the original defines: lengths
+// and indices that fit a usize, and steps from absent or valid selections
+// (plus stale-high forward steps, where the original agrees).
+
+#![allow(dead_code)]
+
+#[derive(Debug, Clone, Copy)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub control: bool,
+    pub alt: bool,
+    pub platform: bool,
+}
+
+pub struct Keystroke {
+    pub key: String,
+    pub modifiers: Modifiers,
+}
+
+// @@ORIGINAL@@
+
+fn hex(s: &str) -> Vec<u8> {
+    if s == "." {
+        return Vec::new();
+    }
+    let b = s.as_bytes();
+    assert!(b.len() % 2 == 0, "odd hex");
+    let mut out = Vec::new();
+    for pair in b.chunks(2) {
+        let text = std::str::from_utf8(pair).expect("ascii hex");
+        out.push(u8::from_str_radix(text, 16).expect("hex digit"));
+    }
+    out
+}
+
+fn selection(s: &str) -> Option<usize> {
+    if s == "-" {
+        None
+    } else {
+        Some(s.parse::<usize>().expect("selection"))
+    }
+}
+
+fn bit(s: &str) -> bool {
+    match s {
+        "0" => false,
+        "1" => true,
+        other => panic!("bad flag {other}"),
+    }
+}
+
+fn row(id: &str, r: Option<usize>) {
+    match r {
+        Some(v) => println!("{id} {v}"),
+        None => println!("{id} -"),
+    }
+}
+
+fn main() {
+    let path = std::env::args().nth(1).expect("cases path");
+    let text = std::fs::read_to_string(path).expect("read cases");
+    let mut done = 0usize;
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.is_empty() {
+            continue;
+        }
+        match f[0] {
+            "K" => {
+                let mask: u32 = f[3].parse().expect("mask");
+                let composing = bit(f[4]);
+                let ks = Keystroke {
+                    key: f[2].to_string(),
+                    modifiers: Modifiers {
+                        shift: mask & 1 != 0,
+                        control: mask & 2 != 0,
+                        alt: mask & 4 != 0,
+                        platform: mask & 8 != 0,
+                    },
+                };
+                // The source wrapper `input_list_key` returns None before
+                // consulting the keystroke while a composition is active.
+                let cmd = if composing { None } else { list_key(&ks) };
+                let text = match cmd {
+                    None => "P",
+                    Some(ListKey::Up) => "U",
+                    Some(ListKey::Down) => "D",
+                    Some(ListKey::Activate) => "A",
+                };
+                println!("{} {}", f[1], text);
+            }
+            "S" => {
+                let n: usize = f[3].parse().expect("length");
+                row(f[1], step_index(selection(f[2]), n, bit(f[4])));
+            }
+            "A" => {
+                let q = String::from_utf8(hex(f[2])).expect("utf-8 query");
+                let shown = String::from_utf8(hex(f[3])).expect("utf-8 shown query");
+                let n: usize = f[5].parse().expect("length");
+                row(f[1], activation_target(&q, &shown, selection(f[4]), n));
+            }
+            "F" => {
+                // Every (matches, nonempty) pair is realizable with real text.
+                let (q, shown) = match (bit(f[2]), bit(f[3])) {
+                    (true, true) => ("a", "a"),
+                    (true, false) => ("", ""),
+                    (false, true) => ("a", "b"),
+                    (false, false) => ("", "b"),
+                };
+                let n: usize = f[5].parse().expect("length");
+                row(f[1], activation_target(q, shown, selection(f[4]), n));
+            }
+            other => panic!("unknown family {other}"),
+        }
+        done += 1;
+    }
+    eprintln!("rust: cases={done}");
+}

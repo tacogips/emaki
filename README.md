@@ -6,6 +6,12 @@ interaction logic. Applications compose these views and supply their own
 data and commands. Gekko supplies the underlying UI framework and rendering
 backend. See [package boundaries and imports](ODIN-PACKAGES.md).
 
+For search fields with a results list, [list_nav](odin/list_nav/design.md)
+routes keys around IME composition, steps the selection and checks that the
+displayed results still match the query before activation. See the
+[consumer example](odin/list_nav/consumer/consumer.odin). Run
+`mise run verify:list-nav` to check this behavior.
+
 ## Building the Odin port
 
 The current target is macOS with Xcode command line tools and mise.
