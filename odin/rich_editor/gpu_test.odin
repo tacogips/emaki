@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Real offscreen Metal at 1x and 2x: native CoreText plan, the real rich painter and the
@@ -11,31 +12,27 @@ import "core:testing"
 import rc "../rich_commands"
 import rich "../rich"
 import rp "../rich_paint"
-import metal "../../vendor/gekko/metal"
+import rf "../../tests/render_frame"
+import gt "../../vendor/gekko/gputest"
+import gpu "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 Rig :: struct {
-	renderer: metal.Renderer,
+	fixture:  gt.Fixture,
 	tp:       gtext.Painter,
 	painter:  rp.Painter,
 }
 
 rig_init :: proc(tt: ^testing.T, r: ^Rig) -> bool {
-	if err := metal.renderer_init(&r.renderer); !testing.expectf(tt, err == "", "renderer_init: %s", err) {
-		if len(err) > 0 {
-			delete(err)
-		}
+	if !testing.expect_value(tt, gt.init(&r.fixture), gt.Status.Ok) {return false}
+	if e := gtext.painter_init(&r.tp, gt.renderer(&r.fixture)); !testing.expectf(tt, e == .None, "text painter: %v", e) {
+		testing.expect_value(tt, gt.destroy(&r.fixture), gt.Status.Ok)
 		return false
 	}
-	if e := gtext.painter_init(&r.tp, &r.renderer); !testing.expectf(tt, e == .None, "text painter: %v", e) {
-		metal.renderer_destroy(&r.renderer)
-		return false
-	}
-	if e := rp.painter_init(&r.painter, &r.renderer, &r.tp, context.allocator); !testing.expectf(tt, e == .None, "painter: %v", e) {
+	if e := rp.painter_init(&r.painter, gt.renderer(&r.fixture), &r.tp, context.allocator); !testing.expectf(tt, e == .None, "painter: %v", e) {
 		gtext.painter_destroy(&r.tp)
-		metal.renderer_destroy(&r.renderer)
+		testing.expect_value(tt, gt.destroy(&r.fixture), gt.Status.Ok)
 		return false
 	}
 	return true
@@ -44,7 +41,7 @@ rig_init :: proc(tt: ^testing.T, r: ^Rig) -> bool {
 rig_destroy :: proc(tt: ^testing.T, r: ^Rig) {
 	testing.expect_value(tt, rp.painter_destroy(&r.painter), rp.Error.None) // nothing may stay pinned
 	gtext.painter_destroy(&r.tp)
-	metal.renderer_destroy(&r.renderer)
+	testing.expect_value(tt, gt.destroy(&r.fixture), gt.Status.Ok)
 }
 
 Shot :: struct {
@@ -134,25 +131,13 @@ FRAC_W :: 200.0
 FRAC_H :: 60.0
 
 frac_viewport :: proc(scale: f64, focused := true) -> Viewport {
-	box := metal.Rect{FRAC_X, FRAC_Y, FRAC_W, FRAC_H}
+	box := gpu.Rect{FRAC_X, FRAC_Y, FRAC_W, FRAC_H}
 	return Viewport{bounds = box, clip = box, metrics = test_metrics(scale, LOGICAL.x, LOGICAL.y), focused = focused}
 }
 
-// An encoded frame awaiting commit.
-Encoded :: struct {
-	frame: rp.Frame_Handle,
-	gen:   u64,
-	cmd:   ^MTL.CommandBuffer,
-	tex:   ^MTL.Texture,
-}
-
-make_texture :: proc(tt: ^testing.T, r: ^Rig, scale: f64) -> (tex: ^MTL.Texture, pixels: [2]int, ok: bool) {
-	pixels = {int(math.round(LOGICAL.x * scale)), int(math.round(LOGICAL.y * scale))}
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(pixels.x), NS.UInteger(pixels.y), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex = r.renderer.device->newTextureWithDescriptor(td)
-	return tex, pixels, testing.expect(tt, tex != nil, "target texture")
+start_frame :: proc(tt: ^testing.T, r: ^Rig, work: ^rf.Frame, scale: f64) -> bool {
+	pixels := [2]int{int(math.round(LOGICAL.x * scale)), int(math.round(LOGICAL.y * scale))}
+	return testing.expect_value(tt, rf.begin(work, &r.fixture, pixels), gt.Status.Ok)
 }
 
 // render_panel encodes the panel through the production encode path, commits, waits for
@@ -160,19 +145,10 @@ make_texture :: proc(tt: ^testing.T, r: ^Rig, scale: f64) -> (tex: ^MTL.Texture,
 render_panel :: proc(tt: ^testing.T, r: ^Rig, f: ^Fixture, media: rp.Media_Provider = {}) -> (img: Shot, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	tex, pixels, tok := make_texture(tt, r, f.scale)
-	if !tok {
-		return
-	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	cmd := r.renderer.queue->commandBuffer()
-	if !testing.expect(tt, cmd != nil, "command buffer") {
-		return
-	}
-	frame, gen, err := encode_frame(&f.p, &r.painter, cmd, rpd, LOGICAL, media)
+	capture: rf.Frame
+	if !start_frame(tt, r, &capture, f.scale) {return}
+	defer rf.release(&capture)
+	frame, gen, err := encode_frame(&f.p, &r.painter, capture.cmd, capture.pass, LOGICAL, media)
 	if !testing.expectf(tt, err == .None, "encode_frame: %v", err) {
 		return
 	}
@@ -180,18 +156,7 @@ render_panel :: proc(tt: ^testing.T, r: ^Rig, f: ^Fixture, media: rp.Media_Provi
 	if !testing.expectf(tt, serr == .None, "submit: %v", serr) {
 		return
 	}
-	stride := (4 * pixels.x + 255) / 256 * 256
-	buf := r.renderer.device->newBufferWithLength(NS.UInteger(stride * pixels.y), MTL.ResourceOptions{})
-	if !testing.expect(tt, buf != nil, "readback buffer") {
-		return
-	}
-	defer buf->release()
-	blit := cmd->blitCommandEncoder()
-	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(pixels.x), NS.UInteger(pixels.y), 1}, buf, 0, NS.UInteger(stride), NS.UInteger(stride * pixels.y))
-	blit->endEncoding()
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	status_ok := testing.expectf(tt, cmd->status() == .Completed, "command status %v", cmd->status())
+	status_ok := testing.expect_value(tt, rf.finish(&capture, true), gt.Status.Ok)
 	testing.expect_value(tt, rp.complete(&r.painter, token), rp.Error.None)
 	testing.expect(tt, rp.complete(&r.painter, token) != .None, "a duplicate token is rejected")
 	if !status_ok {
@@ -199,22 +164,12 @@ render_panel :: proc(tt: ^testing.T, r: ^Rig, f: ^Fixture, media: rp.Media_Provi
 		return
 	}
 	testing.expect_value(tt, frame_finished(&f.p, gen, true), Error.None)
-	bytes := ([^]byte)(buf->contents())[:stride * pixels.y]
-	img = Shot {
-		w  = pixels.x,
-		h  = pixels.y,
-		px = make([]u8, pixels.x * pixels.y * 4, context.temp_allocator),
+	bytes, read := gt.take_bgra(&capture.work, context.temp_allocator)
+	if !testing.expect_value(tt, read, gt.Status.Ok) {return}
+	for i := 0; i < len(bytes); i += 4 {
+		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
 	}
-	for y in 0 ..< pixels.y {
-		for x in 0 ..< pixels.x {
-			o := y * stride + 4 * x
-			d := 4 * (y * pixels.x + x)
-			img.px[d + 0] = bytes[o + 2]
-			img.px[d + 1] = bytes[o + 1]
-			img.px[d + 2] = bytes[o + 0]
-			img.px[d + 3] = bytes[o + 3]
-		}
-	}
+	img = Shot{w = capture.size.x, h = capture.size.y, px = bytes}
 	return img, true
 }
 
@@ -352,11 +307,11 @@ gpu_overlays_2x :: proc(tt: ^testing.T) {
 
 Media_Log :: struct {
 	calls:  int,
-	clip:   metal.Rect,
+	clip:   gpu.Rect,
 	failed: bool,
 }
 
-media_draw :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, req: ^rp.Media_Request) -> bool {
+media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
 	log := (^Media_Log)(user)
 	log.calls += 1
 	log.clip = req.clip
@@ -409,17 +364,14 @@ gpu_poisoned_media_frame_aborts :: proc(tt: ^testing.T) {
 		testing.expect_value(tt, layout(&f.p), Error.None)
 
 		pool := NS.AutoreleasePool.alloc()->init()
-		tex, _, tok := make_texture(tt, &rig, scale)
-		if tok {
-			rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-			rpd->colorAttachments()->object(0)->setTexture(tex)
-			cmd := rig.renderer.queue->commandBuffer()
+		capture: rf.Frame
+		if start_frame(tt, &rig, &capture, scale) {
+			defer rf.release(&capture)
 			log := Media_Log{failed = true}
-			_, _, err := encode_frame(&f.p, &rig.painter, cmd, rpd, LOGICAL, rp.Media_Provider{user = &log, draw = media_draw})
+			_, _, err := encode_frame(&f.p, &rig.painter, capture.cmd, capture.pass, LOGICAL, rp.Media_Provider{user = &log, draw = media_draw})
 			testing.expect(tt, err != .None, "a failing media callback fails the frame")
 			testing.expect(tt, log.calls >= 1, "the provider was reached")
 			testing.expect(tt, state(&f.p).dirty, "the damage is retained")
-			tex->release()
 		}
 		pool->drain()
 
@@ -448,27 +400,23 @@ gpu_stale_abandon_and_retry :: proc(tt: ^testing.T) {
 
 	// A stale layout is never painted.
 	dispatch(&f.p, key("x"))
-	tex, _, tok := make_texture(tt, &rig, 1)
-	if !tok {
-		return
-	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := rig.renderer.queue->commandBuffer()
-	_, _, err := encode_frame(&f.p, &rig.painter, cmd, rpd, LOGICAL, {})
+	capture: rf.Frame
+	if !start_frame(tt, &rig, &capture, 1) {return}
+	_, _, err := encode_frame(&f.p, &rig.painter, capture.cmd, capture.pass, LOGICAL, {})
 	testing.expect_value(tt, err, Error.Stale)
+	rf.release(&capture)
 
 	// Abandonment: encode, never commit, abort. Damage is retained and the retry succeeds.
 	testing.expect_value(tt, layout(&f.p), Error.None)
-	cmd2 := rig.renderer.queue->commandBuffer()
-	frame, gen, err2 := encode_frame(&f.p, &rig.painter, cmd2, rpd, LOGICAL, {})
+	if !start_frame(tt, &rig, &capture, 1) {return}
+	frame, gen, err2 := encode_frame(&f.p, &rig.painter, capture.cmd, capture.pass, LOGICAL, {})
 	testing.expect_value(tt, err2, Error.None)
 	if err2 == .None {
 		testing.expect_value(tt, rp.abort(&rig.painter, frame), rp.Error.None)
 		testing.expect_value(tt, frame_finished(&f.p, gen, false), Error.None)
 		testing.expect(tt, state(&f.p).dirty, "abandoned frame retains the damage")
 	}
+	rf.release(&capture)
 	img, ok := render_panel(tt, &rig, &f)
 	testing.expect(tt, ok, "retry renders")
 	testing.expect(tt, ok && ink_in(img, pixel_box(FRAC_X, FRAC_Y, FRAC_W, FRAC_H, 1)) > 0, "retry paints")

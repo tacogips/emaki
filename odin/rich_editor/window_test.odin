@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Windowless AppKit tests for the production adapter in window.odin (review-r4.md R4-2, R4-3.1).

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Independent differential and boundary tests. The oracles below are written from the rules in

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Pure slot accounting: saturation, abandonment, delayed and reversed completions, duplicates

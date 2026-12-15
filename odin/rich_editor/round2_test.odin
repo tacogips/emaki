@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Round 2 regressions (review.md findings 1-8 and 11): allocator failure, validated native

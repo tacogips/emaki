@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Round 4 regressions (review-r3.md R3-2, R3-3, R3-4): empty cross-line implicit marks, the

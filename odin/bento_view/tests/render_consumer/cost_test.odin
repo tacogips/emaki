@@ -9,8 +9,7 @@ import "core:testing"
 import "core:time"
 import bv "../.."
 import bi "../../interaction"
-import gm "../../../../vendor/gekko/metal"
-import MTL "vendor:darwin/Metal"
+import gt "../../../../vendor/gekko/gputest"
 import NS "core:sys/darwin/Foundation"
 
 Counter :: struct {
@@ -51,14 +50,14 @@ test_warm_view_cost :: proc(t: ^testing.T) {
 	}
 	pw, ph :: 320, 240
 	target := bv.Target{logical = {pw, ph}, pixels = {pw, ph}}
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(gm.PIXEL_FORMAT, pw, ph, false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := f.r.device->newTextureWithDescriptor(td)
-	if tex == nil { testing.fail_now(t, "target") }
-	defer tex->release()
-	pass := MTL.RenderPassDescriptor.renderPassDescriptor()
-	pass->colorAttachments()->object(0)->setTexture(tex)
+	color: gt.Color
+	if gt.make_color(&f.r, &color, target.pixels, .Private) != .Ok {testing.fail_now(t, "target")}
+	defer {
+		if gt.release_color(&color) != .Ok {testing.fail_now(t, "color release")}
+	}
+	name, info := gt.device_name(&f.r)
+	if info != .Ok {testing.fail_now(t, "device name")}
+	defer delete(name)
 	clear := clear_color(BACKDROP_DARK)
 	key := bi.Key{scope = .Toolbar, role = .Icon_Button, local = 1}
 	N :: 1000
@@ -92,7 +91,11 @@ test_warm_view_cost :: proc(t: ^testing.T) {
 			}
 			frame := NS.AutoreleasePool.alloc()->init()
 			defer frame->drain()
-			cmd := f.r.queue->commandBuffer()
+			work: gt.Command
+			if gt.begin(&f.r, &work, &color, target.pixels) != .Ok {testing.fail_now(t, "begin")}
+			cmd := gt.handle(&work)
+			pass, st := gt.pass(&work, .Clear)
+			if st != .Ok {testing.fail_now(t, "pass")}
 			if cmd == nil { testing.fail_now(t, "command buffer") }
 			context.allocator = runtime.Allocator{count_calls, &root}
 			context.temp_allocator = runtime.Allocator{count_calls, &temp}
@@ -108,9 +111,10 @@ test_warm_view_cost :: proc(t: ^testing.T) {
 			encoded := bv.painter_encode_pass(&f.p, tok, cmd, pass, clear, 1)
 			end := time.tick_now()
 			if encoded != .Ok { testing.fail_now(t, "encode") }
-			cmd->commit()
-			cmd->waitUntilCompleted()
-			if bv.painter_complete(&f.p, tok, cmd->status() == .Completed) != .Ok || cmd->status() != .Completed {
+			if gt.commit(&work) != .Ok {testing.fail_now(t, "commit")}
+			good := gt.wait(&work) == .Ok
+			retired := bv.painter_complete(&f.p, tok, good)
+			if gt.close(&work) != .Ok || retired != .Ok || !good {
 				testing.fail_now(t, "completion")
 			}
 			if i >= 0 {
@@ -135,7 +139,7 @@ test_warm_view_cost :: proc(t: ^testing.T) {
 		visible := after.visible_cards - before.visible_cards
 		fmt.printfln(
 			"Bento %s %v n=%d panels=%d visible/frame=%d instances=%d spans=%d CPU us p50/p95 prepare=%.2f/%.2f encode=%.2f/%.2f",
-			f.r.device->name()->odinString(), ODIN_OPTIMIZATION_MODE, N, count, visible/N, after.instances, after.spans,
+			name, ODIN_OPTIMIZATION_MODE, N, count, visible/N, after.instances, after.spans,
 			prepare[N/2], prepare[N*95/100-1], encode[N/2], encode[N*95/100-1],
 		)
 		fmt.printfln(

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Round 6 regressions (review-r5.md R5-1 and R5-2): segment classes for justified blocks and

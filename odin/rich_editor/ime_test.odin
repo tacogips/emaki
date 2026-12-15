@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Real Gekko ime.Session through the production transaction path (the bridge_* procedures are

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Round 3 regressions (review-r2.md R2-3, R2-5, R2-6 and the readiness gate of R2-4): caret

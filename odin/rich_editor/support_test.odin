@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Shared fixtures: a real CoreText panel, deterministic clipboards and a failing allocator.

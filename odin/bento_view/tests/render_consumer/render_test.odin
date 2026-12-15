@@ -12,8 +12,9 @@ package render_consumer
 import "core:testing"
 import bv "../.."
 import bi "../../interaction"
-import gm "../../../../vendor/gekko/metal"
-import MTL "vendor:darwin/Metal"
+import gm "../../../../vendor/gekko/gpu"
+import gt "../../../../vendor/gekko/gputest"
+import rf "../../../../tests/render_frame"
 import NS "core:sys/darwin/Foundation"
 
 W :: 240
@@ -27,23 +28,16 @@ Image :: struct {
 	px:   []u8, // RGBA
 }
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
-}
-
 Fixture :: struct {
-	r:   gm.Renderer,
+	r:   gt.Fixture,
 	p:   bv.Painter,
 	rev: u64,
 }
 
 fixture_init :: proc(t: ^testing.T, f: ^Fixture) -> bool {
-	if err := gm.renderer_init(&f.r); !testing.expectf(t, err == "", "no Metal device or renderer_init failed: %s", err) {
-		delete(err)
-		return false
-	}
-	if !testing.expect_value(t, bv.painter_init(&f.p, &f.r, context.allocator, bv.default_painter_config()), bv.Status.Ok) {
-		gm.renderer_destroy(&f.r)
+	if !testing.expect_value(t, gt.init(&f.r), gt.Status.Ok) {return false}
+	if !testing.expect_value(t, bv.painter_init(&f.p, gt.renderer(&f.r), context.allocator, bv.default_painter_config()), bv.Status.Ok) {
+		if gt.destroy(&f.r) != .Ok {panic("fixture still busy")}
 		return false
 	}
 	return true
@@ -52,12 +46,12 @@ fixture_init :: proc(t: ^testing.T, f: ^Fixture) -> bool {
 fixture_destroy :: proc(f: ^Fixture) {
 	_ = bv.painter_close(&f.p, true)
 	_ = bv.painter_destroy(&f.p)
-	gm.renderer_destroy(&f.r)
+	if gt.destroy(&f.r) != .Ok {panic("fixture still busy")}
 }
 
-clear_color :: proc(h: bi.Hsla) -> MTL.ClearColor {
+clear_color :: proc(h: bi.Hsla) -> gm.Clear_Color {
 	c := bi.hsla_to_rgba(h)
-	return MTL.ClearColor{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
+	return gm.Clear_Color{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
 }
 
 // render stages, encodes, commits with a readback blit, waits and decodes one frame.
@@ -77,32 +71,20 @@ render :: proc(t: ^testing.T, f: ^Fixture, in_: bv.Scene_Input, scale: int, back
 	if !testing.expect_value(t, st, bv.Status.Ok) {
 		return
 	}
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(gm.PIXEL_FORMAT, NS.UInteger(pw), NS.UInteger(ph), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := f.r.device->newTextureWithDescriptor(td)
-	if !testing.expect(t, tex != nil, "target texture") {
+	frame: rf.Frame
+	if !testing.expect_value(t, rf.begin(&frame, &f.r, target.pixels), gt.Status.Ok) {
 		_ = bv.painter_discard(&f.p, tok)
 		return
 	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := f.r.queue->commandBuffer()
-	if !testing.expect_value(t, bv.painter_encode_pass(&f.p, tok, cmd, rpd, clear_color(backdrop), 1), bv.Status.Ok) {
+	defer rf.release(&frame)
+	if !testing.expect_value(t, bv.painter_encode_pass(&f.p, tok, frame.cmd, frame.pass, clear_color(backdrop), 1), bv.Status.Ok) {
 		_ = bv.painter_discard(&f.p, tok)
 		return
 	}
-	stride := align256(4 * pw)
-	buffer := f.r.device->newBufferWithLength(NS.UInteger(stride * ph), MTL.ResourceOptions{})
-	if !testing.expect(t, buffer != nil, "readback buffer") {
-		_ = bv.painter_observe(&f.p, 0, false, false) // never committed: abandon the attempt
+	if !testing.expect_value(t, gt.stage_bgra(&frame.work, frame.size), gt.Status.Ok) {
+		_ = bv.painter_observe(&f.p, 0, false, false)
 		return
 	}
-	defer buffer->release()
-	blit := cmd->blitCommandEncoder()
-	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(pw), NS.UInteger(ph), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * ph))
-	blit->endEncoding()
 	if replace_before_commit != nil {
 		// No command has been submitted yet. Replace the live view's owned
 		// strings and layout while Metal still needs every encoded resource.
@@ -115,27 +97,18 @@ render :: proc(t: ^testing.T, f: ^Fixture, in_: bv.Scene_Input, scale: int, back
 		testing.expect_value(t, next, bv.Status.Busy)
 		testing.expect(t, bv.painter_life(&f.p) == frozen, "busy prepare changed the outstanding generation")
 	}
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	good := cmd->status() == .Completed
-	testing.expectf(t, good, "command status %v", cmd->status())
+	good := testing.expect_value(t, rf.finish(&frame), gt.Status.Ok)
 	testing.expect_value(t, bv.painter_complete(&f.p, tok, good), bv.Status.Ok)
 	if !good {
 		return
 	}
 	testing.expect(t, bv.painter_idle(&f.p), "retired after completion")
-	bytes := ([^]byte)(buffer->contents())[:stride * ph]
-	img = Image {
-		w  = pw,
-		h  = ph,
-		px = make([]u8, pw * ph * 4, context.temp_allocator),
+	bytes, read := gt.take_bgra(&frame.work, context.temp_allocator)
+	if !testing.expect_value(t, read, gt.Status.Ok) {return}
+	for i := 0; i < len(bytes); i += 4 {
+		bytes[i], bytes[i+2] = bytes[i+2], bytes[i]
 	}
-	for y in 0 ..< ph {
-		for x in 0 ..< pw {
-			o, d := y * stride + 4 * x, 4 * (y * pw + x)
-			img.px[d + 0], img.px[d + 1], img.px[d + 2], img.px[d + 3] = bytes[o + 2], bytes[o + 1], bytes[o], bytes[o + 3]
-		}
-	}
+	img = Image{w = pw, h = ph, px = bytes}
 	return img, true
 }
 

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package rich_editor
 
 // Deterministic headless dispatch over a real CoreText layout: keys, clipboard, history,
