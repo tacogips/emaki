@@ -91,6 +91,15 @@ and ergonomic interfaces over AppKit, Core Text and Metal. It never imports
 either application. New shared code must have a concrete caller and a tested
 ownership contract. Keep domain types out of generic platform APIs.
 
+For read-only text, rich documents and streaming history, import
+`dv "emaki:document_view"`. Keep the view at a stable address. Refresh the
+same feed with increasing versions and use `set_source` when switching feeds.
+Finish measuring the scroll anchor before publishing text rows and media
+together. The host supplies layout and discards borrowed frame data when
+the pair retires. The [example](odin/document_view/example/main.odin)
+exercises search, selection and a feed change with a tracking allocator.
+Run `mise run verify:document-view` for the model and layout checks.
+
 For rendered text, share admission, exact key matching, byte accounting and
 GPU pin lifetimes in `odin/sprite_cache`. The strip host submits several
 frames concurrently. The library window defers a frame while another is in

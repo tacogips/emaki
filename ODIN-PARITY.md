@@ -115,9 +115,9 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/document_view.rs`
 - [ ] `crates/emaki-gpui/src/kit/document_view/blocks.rs`
 - [ ] `crates/emaki-gpui/src/kit/document_view/interaction.rs`
-- [ ] `crates/emaki-gpui/src/kit/document_view/model.rs`
-- [ ] `crates/emaki-gpui/src/kit/document_view/snapshot.rs`
-- [ ] `crates/emaki-gpui/src/kit/document_view/styles.rs`
+- [x] `crates/emaki-gpui/src/kit/document_view/model.rs` → [Odin](odin/document_view/model.odin) · [scroll anchors](odin/document_view/anchor.odin) · [anchor tests](odin/document_view/anchor_test.odin) · [review](odin/document_view/review.md)
+- [x] `crates/emaki-gpui/src/kit/document_view/snapshot.rs` → [Odin](odin/document_view/snapshot.odin) · [wrapped rows](odin/document_view/wrapped_test.odin) · [native layout comparison](odin/document_view/darwin_oracle/) · [review](odin/document_view/review.md)
+- [x] `crates/emaki-gpui/src/kit/document_view/styles.rs` → [Odin](odin/document_view/styles.odin) · [search and rich mark tests](odin/document_view/styles_test.odin) · [review](odin/document_view/review.md)
 - [x] `crates/emaki-gpui/src/kit/draw_canvas.rs` → [controller](odin/drawing_input/) · [Metal](odin/drawing_view/) · [window](odin/drawing_window/) · [tests](odin/drawing_window/tests.md) · [review](odin/drawing_window/review.md)
 - [x] `crates/emaki-gpui/src/kit/icon_button.rs` → [Odin](odin/bento_view/) · [tests](odin/bento_view/tests.md) · [review](odin/bento_view/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/input.rs`
