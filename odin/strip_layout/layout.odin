@@ -26,6 +26,7 @@ package emaki_strip_layout
 
 import "base:runtime"
 import "core:math"
+import "core:mem"
 
 #assert(size_of(int) == 8, "strip_layout assumes 64-bit int")
 
@@ -212,10 +213,52 @@ lerp_f64 :: proc "contextless" (a, b, e: f64) -> f64 {
 
 @(private)
 lerp_pos :: proc "contextless" (a, b: Position, e: f64) -> (Position, bool) {
-	if pos_equal(a, b) {
+	if pos_equal(a, b) || e <= 0 {
 		return a, true
 	}
-	return pos_add(a, e * pos_diff(b, a))
+	if e >= 1 {
+		return b, true
+	}
+	// Common path: a + e * (b - a). Kept bit-for-bit for ordinary values.
+	if r, ok := pos_add(a, e * pos_diff(b, a)); ok && !pos_less(r, pos_min(a, b)) && !pos_less(pos_max(a, b), r) {
+		return r, true
+	}
+	// Extreme spans (beyond POSITION_LIMIT, or rounding that left [a, b]):
+	// step from the nearer endpoint with an exact whole-part difference.
+	anchor, k, dw, df := a, e, b.whole - a.whole, b.frac - a.frac
+	if e > 0.5 {
+		anchor, k, dw, df = b, 1 - e, a.whole - b.whole, a.frac - b.frac
+	}
+	m := k * f64(dw)
+	fm := math.floor(m)
+	fr := (m - fm) + k * df + anchor.frac
+	fl := math.floor(fr)
+	r: Position
+	r.whole = anchor.whole + i128(fm) + i128(fl)
+	r.frac = fr - fl
+	if r.frac >= 1 {
+		r.whole += 1
+		r.frac -= 1
+	}
+	if !position_valid(r) {
+		return {}, false
+	}
+	return r, true
+}
+
+@(private)
+pos_less :: #force_inline proc "contextless" (a, b: Position) -> bool {
+	return a.whole < b.whole || (a.whole == b.whole && a.frac < b.frac)
+}
+
+@(private)
+pos_min :: #force_inline proc "contextless" (a, b: Position) -> Position {
+	return b if pos_less(b, a) else a
+}
+
+@(private)
+pos_max :: #force_inline proc "contextless" (a, b: Position) -> Position {
+	return a if pos_less(b, a) else b
 }
 
 // interpolate_rect samples a transition at raw progress `t` (elapsed / 180 ms,
@@ -392,6 +435,7 @@ Work :: struct {
 }
 
 Layout :: struct {
+	owner:     ^Layout, // self when live; detects copies and zero slots
 	cap:       Capacity,
 	allocator: runtime.Allocator,
 	valid:     bool,
@@ -439,7 +483,7 @@ storage_bytes :: proc "contextless" (c: Capacity) -> (bytes: int, status: Status
 		acc^ = sum
 		return true
 	}
-	dividers := c.panes
+	dividers := max(0, c.panes - 1) // worst case: one column holds every pane
 	ok := true
 	// Two banks.
 	for _ in 0 ..< 2 {
@@ -482,10 +526,14 @@ free_slice :: proc(s: []$T, a: runtime.Allocator) {
 // layout_init allocates a zeroed Layout of the given capacity. It requires a
 // zero `l`. On any failure nothing stays allocated.
 layout_init :: proc(l: ^Layout, c: Capacity, allocator := context.allocator) -> Status {
-	if l == nil || l.valid {
+	if l == nil || l.valid || l.owner != nil {
 		return .Invalid_Input
 	}
 	if allocator.procedure == nil {
+		return .Invalid_Input
+	}
+	// An allocator that cannot free would leak on every failure path.
+	if features := mem.query_features(allocator); features != {} && .Free not_in features {
 		return .Invalid_Input
 	}
 	_, st := storage_bytes(c)
@@ -493,6 +541,7 @@ layout_init :: proc(l: ^Layout, c: Capacity, allocator := context.allocator) -> 
 		return st
 	}
 	l^ = {}
+	l.owner = l
 	l.cap = c
 	l.allocator = allocator
 	ok := true
@@ -511,7 +560,7 @@ layout_init :: proc(l: ^Layout, c: Capacity, allocator := context.allocator) -> 
 		ok &&= good
 		bk.headers, good = alloc_slice(Header_Row, c.columns, allocator)
 		ok &&= good
-		bk.dividers, good = alloc_slice(Divider_Row, c.panes, allocator)
+		bk.dividers, good = alloc_slice(Divider_Row, max(0, c.panes - 1), allocator)
 		ok &&= good
 		bk.changes, good = alloc_slice(Id_Tier, c.panes, allocator)
 		ok &&= good
@@ -559,7 +608,8 @@ layout_init :: proc(l: ^Layout, c: Capacity, allocator := context.allocator) -> 
 // layout_destroy frees every slice with the allocator given to layout_init.
 // Safe on a zero or already destroyed Layout.
 layout_destroy :: proc(l: ^Layout) {
-	if l == nil {
+	// A shallow copy (owner points elsewhere) shares slices it must not free.
+	if l == nil || l.owner != l {
 		return
 	}
 	a := l.allocator
@@ -593,9 +643,42 @@ layout_destroy :: proc(l: ^Layout) {
 	l^ = {}
 }
 
+// layout_live is true for an initialized, uncopied Layout.
+layout_live :: #force_inline proc "contextless" (l: ^Layout) -> bool {
+	return l != nil && l.valid && l.owner == l
+}
+
+// layout_forget removes pane `id` from the live history and transitions so a
+// closed pane's ID can be reused before the next frame without inheriting its
+// geometry or tier. Ascending order is kept; nothing allocates. Unknown IDs
+// are a no-op. Returns whether anything was removed.
+layout_forget :: proc "contextless" (l: ^Layout, id: u64) -> (removed: bool, status: Status) {
+	if !layout_live(l) {
+		return false, .Invalid_Input
+	}
+	bk := &l.banks[l.active]
+	for i in 0 ..< bk.hist_count {
+		if bk.hist[i].id == id {
+			copy(bk.hist[i:bk.hist_count - 1], bk.hist[i + 1:bk.hist_count])
+			bk.hist_count -= 1
+			removed = true
+			break
+		}
+	}
+	for i in 0 ..< bk.trans_count {
+		if bk.trans[i].id == id {
+			copy(bk.trans[i:bk.trans_count - 1], bk.trans[i + 1:bk.trans_count])
+			bk.trans_count -= 1
+			removed = true
+			break
+		}
+	}
+	return removed, .Ok
+}
+
 // layout_reset forgets all history (counts drop to zero); storage is kept.
 layout_reset :: proc "contextless" (l: ^Layout) {
-	if l == nil || !l.valid {
+	if !layout_live(l) {
 		return
 	}
 	for b in 0 ..< 2 {
@@ -609,7 +692,7 @@ layout_reset :: proc "contextless" (l: ^Layout) {
 // fresh `dst` (for growing storage outside animation). It fails with
 // Insufficient_Capacity when dst is too small and then leaves dst unchanged.
 layout_migrate :: proc(dst, src: ^Layout) -> Status {
-	if dst == nil || src == nil || !dst.valid || !src.valid || dst == src {
+	if !layout_live(dst) || !layout_live(src) || dst == src {
 		return .Invalid_Input
 	}
 	from := &src.banks[src.active]
@@ -627,7 +710,7 @@ layout_migrate :: proc(dst, src: ^Layout) -> Status {
 // layout_stack_work exposes the preallocated stack solver scratch (length K)
 // so interactive drags allocate nothing.
 layout_stack_work :: proc "contextless" (l: ^Layout) -> Stack_Work {
-	if l == nil || !l.valid {
+	if !layout_live(l) {
 		return {}
 	}
 	return l.work.stack

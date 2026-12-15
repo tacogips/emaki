@@ -53,8 +53,9 @@ view_init :: proc(
 		v.col_w, err1 = make([]f64, capacity.stack, allocator)
 		v.col_out, err2 = make([]f64, capacity.stack, allocator)
 	}
-	v.weights, _ = make([dynamic]layout.Id_Weight, 0, capacity.panes, allocator)
-	if err1 != nil || err2 != nil {
+	err3: runtime.Allocator_Error
+	v.weights, err3 = make([dynamic]layout.Id_Weight, 0, capacity.panes, allocator)
+	if err1 != nil || err2 != nil || err3 != nil {
 		view_destroy(v)
 		return .Out_Of_Memory
 	}
@@ -141,16 +142,19 @@ ensure_weights :: proc(v: ^View) {
 // column_weights fills v.col_w with the stored weights of column c in stack
 // order and returns the pane count.
 @(private)
-column_weights :: proc(v: ^View, c: u64) -> (n: int, ok: bool) {
+column_weights :: proc(v: ^View, c: u64) -> (n: int, status: layout.Status) {
 	info, cok := strip.column_at(&v.s, c)
-	if !cok || info.panes > u64(len(v.col_w)) {
-		return 0, false
+	if !cok {
+		return 0, .Invalid_Input // no such column
+	}
+	if info.panes > u64(len(v.col_w)) {
+		return 0, .Insufficient_Capacity
 	}
 	for j in 0 ..< info.panes {
 		id, _ := strip.pane_at(&v.s, c, j)
 		v.col_w[j] = view_weight(v, id)
 	}
-	return int(info.panes), true
+	return int(info.panes), .Ok
 }
 
 // view_dispatch applies one reducer command. A consume stages the join weight
@@ -166,7 +170,7 @@ view_dispatch :: proc(v: ^View, cmd: strip.Command) -> strip.Result {
 	if cmd.kind == .Consume_Right_Into_Focused {
 		right, rok := strip.pane_at(&v.s, snap0.focus_column + 1, 0)
 		if rok {
-			if n, cok := column_weights(v, snap0.focus_column); cok {
+			if n, cst := column_weights(v, snap0.focus_column); cst == .Ok {
 				if w, st := layout.join_weight(v.col_w[:n]); st == .Ok {
 					staged_id, staged_w, staged = right, w, true
 				}
@@ -183,6 +187,7 @@ view_dispatch :: proc(v: ^View, cmd: strip.Command) -> strip.Result {
 			v.layout_changed = true
 		case .Pane_Removed:
 			forget_weight(v, e.pane)
+			_, _ = layout.layout_forget(&v.l, e.pane)
 		}
 	}
 	if staged && res.count > 0 {
@@ -335,9 +340,9 @@ view_exit_overview :: proc(v: ^View, i: u64) -> bool {
 // view_drag_divider moves divider k of column c by dy and stores the two new
 // weights. Allocation-free.
 view_drag_divider :: proc(v: ^View, c: u64, k: int, dy: f64) -> layout.Status {
-	n, ok := column_weights(v, c)
-	if !ok {
-		return .Insufficient_Capacity
+	n, cst := column_weights(v, c)
+	if cst != .Ok {
+		return cst
 	}
 	st := layout.drag_divider(v.col_w[:n], k, dy, max(0, v.height - layout.HEADER_H), v.col_out[:n], layout.layout_stack_work(&v.l))
 	if st != .Ok {

@@ -28,7 +28,7 @@ camera_position :: proc "contextless" (c: Camera) -> (Position, bool) {
 
 // camera_set_position sets position and target together and zeroes velocity.
 camera_set_position :: proc "contextless" (c: ^Camera, p: Position) -> Status {
-	if !position_valid(p) {
+	if c == nil || !position_valid(p) {
 		return .Invalid_Input
 	}
 	c^ = Camera {
@@ -40,7 +40,7 @@ camera_set_position :: proc "contextless" (c: ^Camera, p: Position) -> Status {
 // camera_retarget changes only the target; position and velocity continue,
 // including a mid-flight reversal.
 camera_retarget :: proc "contextless" (c: ^Camera, target: Position) -> Status {
-	if !position_valid(target) || !camera_valid(c^) {
+	if c == nil || !position_valid(target) || !camera_valid(c^) {
 		return .Invalid_Input
 	}
 	off := c.offset + pos_diff(c.target, target)
@@ -66,17 +66,20 @@ camera_settled :: proc "contextless" (c: Camera) -> bool {
 // A settled result is snapped to the exact target with zero velocity. A
 // nonfinite dt or result leaves the camera unchanged.
 camera_step :: proc "contextless" (c: ^Camera, dt: f64) -> Status {
-	if !is_finite(dt) || !camera_valid(c^) {
+	if c == nil || !is_finite(dt) || !camera_valid(c^) {
 		return .Invalid_Input
 	}
 	h := clamp(dt, 0, MAX_SPRING_DT)
-	d := c.offset
-	b := c.velocity + OMEGA * d
-	a := math.exp(-OMEGA * h)
-	off := (d + b * h) * a
-	vel := (c.velocity - OMEGA * b * h) * a
-	if !is_finite(off) || !is_finite(vel) {
-		return .Unrepresentable
+	off, vel := c.offset, c.velocity
+	if h > 0 { // dt == 0 preserves a valid camera even for huge velocity
+		d := c.offset
+		b := c.velocity + OMEGA * d
+		a := math.exp(-OMEGA * h)
+		off = (d + b * h) * a
+		vel = (c.velocity - OMEGA * b * h) * a
+		if !is_finite(off) || !is_finite(vel) || abs(off) > POSITION_LIMIT {
+			return .Unrepresentable
+		}
 	}
 	if abs(off) < 0.5 && abs(vel) < 5 {
 		off = 0

@@ -69,6 +69,67 @@ stack_heights :: proc(weights: []f64, h: f64, out: []f64, work: Stack_Work) -> S
 	if len(out) < n || !work_fits(work, n) {
 		return .Insufficient_Capacity
 	}
+	if !writable_disjoint(weights, out[:n], work, n, false) {
+		return .Invalid_Input
+	}
+	return stack_heights_checked(weights, h, out, work)
+}
+
+// byte_overlap reports whether two slices share any byte.
+@(private)
+byte_overlap :: proc "contextless" (a_ptr: rawptr, a_len: int, b_ptr: rawptr, b_len: int) -> bool {
+	if a_len == 0 || b_len == 0 {
+		return false
+	}
+	a0, b0 := uintptr(a_ptr), uintptr(b_ptr)
+	return a0 < b0 + uintptr(b_len) && b0 < a0 + uintptr(a_len)
+}
+
+@(private)
+slices_overlap :: proc "contextless" (a: []$A, b: []$B) -> bool {
+	return byte_overlap(raw_data(a), len(a) * size_of(A), raw_data(b), len(b) * size_of(B))
+}
+
+// writable_disjoint checks that the first n elements of every writable slice
+// (`out`, the scratch, and with `skip_height` false also work.height) are
+// pairwise disjoint and disjoint from the read-only `weights`.
+@(private)
+writable_disjoint :: proc "contextless" (weights, out: []f64, w: Stack_Work, n: int, skip_height: bool) -> bool {
+	keys, idx, tmp, norm := w.keys[:n], w.idx[:n], w.tmp[:n], w.norm[:n]
+	height := w.height[:n]
+	if slices_overlap(weights, out) ||
+	   slices_overlap(weights, keys) ||
+	   slices_overlap(weights, idx) ||
+	   slices_overlap(weights, tmp) ||
+	   slices_overlap(weights, norm) ||
+	   slices_overlap(out, keys) ||
+	   slices_overlap(out, idx) ||
+	   slices_overlap(out, tmp) ||
+	   slices_overlap(out, norm) ||
+	   slices_overlap(keys, idx) ||
+	   slices_overlap(keys, tmp) ||
+	   slices_overlap(keys, norm) ||
+	   slices_overlap(idx, tmp) ||
+	   slices_overlap(idx, norm) ||
+	   slices_overlap(tmp, norm) {
+		return false
+	}
+	if !skip_height {
+		if slices_overlap(weights, height) ||
+		   slices_overlap(out, height) ||
+		   slices_overlap(keys, height) ||
+		   slices_overlap(idx, height) ||
+		   slices_overlap(tmp, height) ||
+		   slices_overlap(norm, height) {
+			return false
+		}
+	}
+	return true
+}
+
+@(private)
+stack_heights_checked :: proc(weights: []f64, h: f64, out: []f64, work: Stack_Work) -> Status {
+	n := len(weights)
 	if !is_finite(h) {
 		return .Invalid_Input
 	}
@@ -152,7 +213,10 @@ drag_divider :: proc(weights: []f64, k: int, dy, h: f64, out: []f64, work: Stack
 		if !work_fits(work, n) {
 			return .Insufficient_Capacity
 		}
-		if st := stack_heights(weights, h, work.height, work); st != .Ok {
+		if !writable_disjoint(weights, out[:n], work, n, false) {
+			return .Invalid_Input
+		}
+		if st := stack_heights_checked(weights, h, work.height, work); st != .Ok {
 			return st
 		}
 		hk := work.height[k]

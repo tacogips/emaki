@@ -49,7 +49,7 @@ fail :: #force_inline proc "contextless" (st: Status) -> (r: Frame_Result) {
 }
 
 frame :: proc(l: ^Layout, s: ^strip.Strip, fi: Frame_Input) -> (r: Frame_Result) {
-	if l == nil || !l.valid {
+	if !layout_live(l) {
 		return fail(.Invalid_Input)
 	}
 	snap, sok := strip.snapshot(s)

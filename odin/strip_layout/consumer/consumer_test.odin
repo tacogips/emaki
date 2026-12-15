@@ -233,6 +233,20 @@ test_drag_divider :: proc(t: ^testing.T) {
 	layout.stack_heights(out[:2], 500, heights, work)
 	expect_approx(t, heights[0], 80)
 
+	// At exactly 160 the divider has one feasible split, even for
+	// unequal input weights. Compare with the no-op immediately below.
+	testing.expect_value(t, layout.drag_divider({1, 3}, 0, 100, 164, out, work), layout.Status.Ok)
+	testing.expect_value(t, out[0], 2)
+	testing.expect_value(t, out[1], 2)
+	// The sum exceeds max(f64) but both resulting weights are representable.
+	testing.expect_value(t, layout.drag_divider({1e308, 1e308}, 0, 100, 404, out, work), layout.Status.Ok)
+	expect_approx(t, out[0] / 1e308, 1.5)
+	expect_approx(t, out[1] / 1e308, 0.5)
+	// An unrepresentable first weight must leave the previous pair intact.
+	testing.expect_value(t, layout.drag_divider({1e308, 1e308}, 0, 1000, 2004, out, work), layout.Status.Unrepresentable)
+	expect_approx(t, out[0] / 1e308, 1.5)
+	expect_approx(t, out[1] / 1e308, 0.5)
+
 	// Pair height just below 160 is unchanged, exactly 160 moves nothing out of range.
 	testing.expect_value(t, layout.drag_divider({1, 1}, 0, 10, 163, out, work), layout.Status.Ok)
 	testing.expect_value(t, out[0], 1)
@@ -319,7 +333,7 @@ test_drag_divider_through_view :: proc(t: ^testing.T) {
 	expect_approx(t, a.target.h, 348)
 	expect_approx(t, b.target.h, 148)
 	// Out-of-range column and divider are explicit, not silent.
-	testing.expect_value(t, view_drag_divider(&v, 9, 0, 10), layout.Status.Insufficient_Capacity)
+	testing.expect_value(t, view_drag_divider(&v, 9, 0, 10), layout.Status.Invalid_Input)
 }
 
 // ---------------------------------------------------------------------------
@@ -1234,6 +1248,8 @@ test_frames_drags_and_interruptions_do_not_allocate :: proc(t: ^testing.T) {
 
 	allocs := track.total_allocation_count
 	frees := track.total_free_count
+	previous_temp := context.temp_allocator
+	context.temp_allocator = runtime.panic_allocator()
 	for i in 0 ..< 200 {
 		if i % 20 == 0 {
 			v.layout_changed = true // interruptions
@@ -1242,6 +1258,7 @@ test_frames_drags_and_interruptions_do_not_allocate :: proc(t: ^testing.T) {
 		res := view_frame(&v, 1.0 / 60)
 		testing.expect_value(t, res.status, layout.Status.Ok)
 	}
+	context.temp_allocator = previous_temp
 	testing.expect_value(t, track.total_allocation_count, allocs)
 	testing.expect_value(t, track.total_free_count, frees)
 	view_destroy(&v)
@@ -1303,4 +1320,236 @@ test_layout_init_allocation_failure_leaves_nothing :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(track.allocation_map), 0)
 	}
 	testing.expect(t, failures > 0)
+}
+
+// ---------------------------------------------------------------------------
+// Round 2 regressions
+
+@(test)
+test_camera_nil_zero_dt_and_position_limit :: proc(t: ^testing.T) {
+	testing.expect_value(t, layout.camera_set_position(nil, layout.Position{}), layout.Status.Invalid_Input)
+	testing.expect_value(t, layout.camera_retarget(nil, layout.Position{}), layout.Status.Invalid_Input)
+	testing.expect_value(t, layout.camera_step(nil, 0.01), layout.Status.Invalid_Input)
+
+	// dt == 0 preserves a valid camera even when OMEGA * velocity would overflow.
+	c := layout.Camera {
+		velocity = 1e307,
+	}
+	testing.expect_value(t, layout.camera_step(&c, 0), layout.Status.Ok)
+	testing.expect_value(t, c.velocity, 1e307)
+	testing.expect_value(t, c.offset, 0)
+
+	// A step that would leave |offset| beyond POSITION_LIMIT fails atomically.
+	huge := layout.Camera {
+		velocity = 1e300,
+	}
+	before := huge
+	testing.expect_value(t, layout.camera_step(&huge, 1.0 / 30), layout.Status.Unrepresentable)
+	testing.expect_value(t, huge, before)
+	testing.expect(t, layout.camera_valid(huge))
+}
+
+@(test)
+test_interpolate_rect_never_leaves_its_endpoints :: proc(t: ^testing.T) {
+	// ease(t) rounds to exactly 1 while t < 1; the result must not pass `to`.
+	from := layout.Rect {
+		x = layout.pos_from_u64(0),
+		w = layout.pos_from_u64(10),
+	}
+	to := layout.Rect {
+		x = layout.pos_from_u64(max(u64)),
+		w = layout.pos_from_u64(10),
+	}
+	r, st := layout.interpolate_rect(from, to, 1.0 - 1e-9)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect(t, r.x.whole <= i128(max(u64)))
+	testing.expect(t, r.x.whole >= i128(max(u64)) - 1000000)
+
+	// Opposite-sign endpoints whose span exceeds POSITION_LIMIT: the sample at
+	// t = 0.5 (ease 0.875) is 2^99 - 0.125 * 2^100 = 3 * 2^97 exactly.
+	a := layout.Rect {
+		x = layout.Position{whole = -(i128(1) << 99)},
+		w = layout.pos_from_u64(10),
+	}
+	b := layout.Rect {
+		x = layout.Position{whole = i128(1) << 99},
+		w = layout.pos_from_u64(10),
+	}
+	r, st = layout.interpolate_rect(a, b, 0.5)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, r.x.whole, i128(3) << 97)
+	testing.expect_value(t, r.x.frac, 0)
+}
+
+@(test)
+test_wheel_axis_rejects_invalid_mode_tag :: proc(t: ^testing.T) {
+	bad := 99
+	_, st := layout.wheel_axis(strip.Mode_Kind(bad), 1, 0, false, false, false)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+	r, st2 := layout.wheel_axis(.Normal, 3, 1, false, false, false)
+	testing.expect_value(t, st2, layout.Status.Ok)
+	testing.expect(t, r.has)
+}
+
+@(test)
+test_overview_scroll_saturates_on_overflowing_delta :: proc(t: ^testing.T) {
+	v: View
+	make_view(t, &v, {600, 600, 600, 600, 600, 600}, 1200, 524, 1)
+	defer view_destroy(&v)
+	// zoom 50: E = 2400, S = 3600, limit 1200.
+	start := layout.Position {
+		whole = 5,
+	}
+	p, st := layout.overview_scroll(&v.s, 1200, 50, start, 1.7e308)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, p.whole, 0)
+	p, st = layout.overview_scroll(&v.s, 1200, 50, start, -1.7e308)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, p.whole, 1200)
+	_, st = layout.overview_scroll(&v.s, 1200, 50, start, math.inf_f64(1))
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+}
+
+@(test)
+test_exit_keeps_nonzero_fraction_when_not_clamped :: proc(t: ^testing.T) {
+	v: View
+	make_view(t, &v, {600, 600, 600, 600, 600, 600}, 1200, 524, 1)
+	defer view_destroy(&v)
+	view_dispatch(&v, strip.cmd_toggle_overview(45))
+	// E = 2666, D = 733, S = 3600, so hi = 934 and 100.25 is inside the range.
+	plan, st := layout.overview_exit(&v.s, 1200, layout.Position{whole = 100, frac = 0.25}, 2)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, plan.start.whole, 833)
+	testing.expect_value(t, plan.start.frac, 0.25)
+	// At the limit with a fraction the position clamps to the limit exactly.
+	plan, st = layout.overview_exit(&v.s, 1200, layout.Position{whole = 934, frac = 0.5}, 2)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect_value(t, plan.start.whole, 934 + 733)
+	testing.expect_value(t, plan.start.frac, 0)
+	// p + D never exceeds S - (E - D) < S <= MAX_COORD, so the saturation
+	// branch is unreachable from a reducer-sized limit; it stays a guard.
+}
+
+@(test)
+test_frame_snap_choice :: proc(t: ^testing.T) {
+	v: View
+	make_view(t, &v, {600, 600, 600}, 1200, 524, 1)
+	defer view_destroy(&v)
+	fi := layout.Frame_Input {
+		viewport = 1200,
+		height   = 524,
+		camera   = v.camera,
+		overscan = 1,
+	}
+	res := layout.frame(&v.l, &v.s, fi)
+	testing.expect_value(t, res.status, layout.Status.Ok)
+	testing.expect(t, !res.has_snap)
+	fi.has_snap = true
+	fi.snap = layout.Position {
+		whole = 700,
+	}
+	res = layout.frame(&v.l, &v.s, fi)
+	testing.expect_value(t, res.status, layout.Status.Ok)
+	testing.expect(t, res.has_snap)
+	testing.expect_value(t, res.snap_index, 2) // target center 1300: columns 1 (900) and 2 (1500)
+	fi.snap = layout.Position {
+		whole = 600,
+	}
+	res = layout.frame(&v.l, &v.s, fi)
+	testing.expect_value(t, res.snap_index, 1) // tie at 300 and 300: first index wins
+	fi.snap = layout.Position {
+		whole = 0,
+		frac  = math.nan_f64(),
+	}
+	res = layout.frame(&v.l, &v.s, fi)
+	testing.expect_value(t, res.status, layout.Status.Invalid_Input)
+}
+
+@(test)
+test_layout_forget_prevents_reuse_inheriting_history :: proc(t: ^testing.T) {
+	v: View
+	make_view(t, &v, {600, 600, 600}, 1200, 524, 1)
+	defer view_destroy(&v)
+	res := view_frame(&v, 0)
+	testing.expect_value(t, res.status, layout.Status.Ok)
+	testing.expect_value(t, len(res.changes), 3) // every pane is new
+	res = view_frame(&v, 0)
+	testing.expect_value(t, len(res.changes), 0)
+
+	removed, st := layout.layout_forget(&v.l, 101)
+	testing.expect_value(t, st, layout.Status.Ok)
+	testing.expect(t, removed)
+	removed, _ = layout.layout_forget(&v.l, 101)
+	testing.expect(t, !removed)
+	removed, _ = layout.layout_forget(&v.l, 999)
+	testing.expect(t, !removed)
+	_, st = layout.layout_forget(nil, 1)
+	testing.expect_value(t, st, layout.Status.Invalid_Input)
+
+	// The reused ID is new again: reported once, no transition from old geometry.
+	res = view_frame(&v, 0)
+	testing.expect_value(t, res.status, layout.Status.Ok)
+	testing.expect_value(t, len(res.changes), 1)
+	testing.expect_value(t, res.changes[0].id, 101)
+	testing.expect_value(t, len(res.transitions), 0)
+	res = view_frame(&v, 0)
+	testing.expect_value(t, len(res.changes), 0) // order kept: later frames match 100 and 102
+}
+
+@(test)
+test_writable_overlap_is_rejected_before_any_write :: proc(t: ^testing.T) {
+	work := layout_work(t, 4)
+	defer delete_work(work)
+	out := make([]f64, 4)
+	defer delete(out)
+	w := []f64{1, 1, 1}
+
+	// out aliases scratch.
+	sentinel := [4]f64{7, 7, 7, 7}
+	copy(work.norm, sentinel[:])
+	testing.expect_value(t, layout.stack_heights(w, 500, work.norm, work), layout.Status.Invalid_Input)
+	testing.expect_value(t, work.norm[0], 7)
+	// out aliases the weights.
+	ws := make([]f64, 4)
+	defer delete(ws)
+	ws[0], ws[1], ws[2] = 1, 2, 3
+	testing.expect_value(t, layout.stack_heights(ws[:3], 500, ws, work), layout.Status.Invalid_Input)
+	testing.expect_value(t, ws[2], 3)
+	// two scratch slices overlap.
+	w2 := work
+	w2.tmp = w2.idx
+	testing.expect_value(t, layout.stack_heights(w, 500, out, w2), layout.Status.Invalid_Input)
+	// partial overlap of a sub-slice.
+	testing.expect_value(t, layout.stack_heights(ws[:3], 500, ws[1:], work), layout.Status.Invalid_Input)
+
+	// drag_divider: out aliases weights or work.height; weights alias scratch.
+	testing.expect_value(t, layout.drag_divider(ws[:3], 0, 10, 500, ws, work), layout.Status.Invalid_Input)
+	testing.expect_value(t, layout.drag_divider(w, 0, 10, 500, work.height, work), layout.Status.Invalid_Input)
+	testing.expect_value(t, layout.drag_divider(work.height[:3], 0, 10, 500, out, work), layout.Status.Invalid_Input)
+	testing.expect_value(t, ws[0], 1)
+
+	// Disjoint storage still works.
+	testing.expect_value(t, layout.drag_divider(w, 0, 10, 500, out, work), layout.Status.Ok)
+}
+
+@(test)
+test_layout_copy_is_not_freed_twice :: proc(t: ^testing.T) {
+	l: layout.Layout
+	testing.expect_value(t, layout.layout_init(&l, CAP), layout.Status.Ok)
+	c := l // shallow copy shares slices
+	layout.layout_destroy(&c) // must free nothing
+	testing.expect(t, !layout.layout_live(&c))
+	testing.expect(t, layout.layout_live(&l))
+	// A copy cannot be used as a live Layout or initialized over.
+	testing.expect_value(t, layout.layout_init(&c, CAP), layout.Status.Invalid_Input)
+	layout.layout_destroy(&l)
+	testing.expect(t, !layout.layout_live(&l))
+}
+
+@(test)
+test_view_drag_divider_reports_missing_column :: proc(t: ^testing.T) {
+	v: View
+	make_view(t, &v, {600, 600}, 1200, 524, 1)
+	defer view_destroy(&v)
+	testing.expect_value(t, view_drag_divider(&v, 9, 0, 10), layout.Status.Invalid_Input)
 }

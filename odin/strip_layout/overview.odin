@@ -145,7 +145,14 @@ overview_scroll :: proc(s: ^strip.Strip, viewport: u64, zoom_pct: u32, position:
 	z := f64(zoom_of(zoom_pct))
 	moved := delta * 100 / z
 	if !is_finite(moved) {
-		return {}, .Unrepresentable
+		moved = delta * (100 / z) // delta * 100 alone overflowed
+	}
+	if !is_finite(moved) {
+		// Overflowed finite delta: saturate as pos_add's failure does below.
+		if delta > 0 {
+			return {}, .Ok
+		}
+		return pos_from_u64(limit), .Ok
 	}
 	np, ok := pos_add(position, -moved)
 	if !ok {

@@ -275,7 +275,7 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 			push(st, 1 if layout.camera_settled(c) else 0)
 		}
 	case "exit":
-		if in_.x < 0 || in_.y < 0 || in_.z < 0 || in_.w < 0 {
+		if in_.x < 0 || in_.y < 0 || in_.y > i64(max(u32)) || in_.z < 0 || in_.w < 0 {
 			return false
 		}
 		vp := u64(in_.x)
@@ -324,7 +324,7 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 		}
 		tiers := make([]layout.Tier, len(in_.a), context.temp_allocator)
 		start := u64(in_.y)
-		n, ts := layout.column_tiers(&s, vp, start, start + vp, u64(in_.z), tiers)
+		n, ts := layout.column_tiers(&s, vp, start, max(start, start + vp), u64(in_.z), tiers) // start+vp wraps never: both < 2^63
 		st.status = int(ts)
 		if ts == .Ok {
 			for i in 0 ..< n {

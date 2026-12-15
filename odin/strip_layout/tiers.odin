@@ -80,6 +80,10 @@ snap_key :: proc "contextless" (left, width, viewport: u64, pos: Position) -> Sn
 	fl := math.floor(f)
 	n := di + i128(fl)
 	g := f - fl
+	if g >= 1 { // a tiny negative f rounds f - floor(f) up to 1
+		n += 1
+		g -= 1
+	}
 	if n < 0 {
 		if g == 0 {
 			return Snap_Key{-n, 0}
@@ -154,6 +158,8 @@ wheel_axis :: proc(mode: strip.Mode_Kind, dx, dy: f64, shift, lines, inverted: b
 		} else {
 			d = dy
 		}
+	case:
+		return {}, .Invalid_Input
 	}
 	if lines {
 		d *= WHEEL_LINE_PX

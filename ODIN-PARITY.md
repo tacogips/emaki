@@ -81,11 +81,11 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/bento_grid.rs`
 - [ ] `crates/emaki-gpui/src/kit/bento_icons.rs`
 - [ ] `crates/emaki-gpui/src/kit/carousel_strip.rs`
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture.rs`
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs`
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine/tests.rs`
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs`
-- [ ] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement/tests.rs`
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/machine/tests.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
+- [x] `crates/emaki-gpui/src/kit/carousel_strip/gesture/placement/tests.rs` → [Odin](odin/strip_gesture/) · [Rust comparison](tests/gesture_oracle/) · [tests](odin/strip_gesture/tests.md) · [review](odin/strip_gesture/review-r3.md)
 - [ ] `crates/emaki-gpui/src/kit/carousel_strip/input.rs`
 - [ ] `crates/emaki-gpui/src/kit/carousel_strip/overview.rs`
 - [ ] `crates/emaki-gpui/src/kit/carousel_strip/spring.rs`
