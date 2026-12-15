@@ -15,8 +15,8 @@ package pdf_cache
 
 import "base:intrinsics"
 import "base:runtime"
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
+import images "../../vendor/gekko/images"
+import gfx "../../vendor/gekko/gpu"
 import page "../page"
 
 // Largest 2D texture edge supported by every macOS Metal GPU family.
@@ -29,7 +29,7 @@ Image :: struct {
 	bytes:      u64,
 	width:      u32,
 	height:     u32,
-	texture:    ^MTL.Texture, // Metal mode, owned (+1)
+	texture:    ^gfx.Texture, // Metal mode, owned (+1)
 	bitmap:     page.Rgba_Bitmap, // headless mode, owned
 }
 
@@ -40,7 +40,7 @@ Image_Lease :: struct {
 
 // Borrowed texture, nil for headless images and empty leases. A command buffer that retains
 // its resources keeps the texture alive through completion even after the lease is released.
-image_texture :: proc(image: Image_Lease) -> ^MTL.Texture {
+image_texture :: proc(image: Image_Lease) -> ^gfx.Texture {
 	if image.image == nil {
 		return nil
 	}
@@ -103,7 +103,7 @@ image_acquire :: proc(img: ^Image) -> Image_Lease {
 @(private)
 image_free :: proc(img: ^Image) {
 	if img.texture != nil {
-		img.texture->release()
+		gfx.release_texture(&img.texture)
 		img.texture = nil
 	}
 	if img.bitmap.pixels != nil {
@@ -116,33 +116,17 @@ image_free :: proc(img: ^Image) {
 // Allocate and fill a shader-readable RGBA8Unorm texture. Unified-memory devices use shared
 // storage, others managed storage; both accept a single CPU replaceRegion. Returns +1 or nil.
 @(private)
-upload_texture :: proc(device: ^MTL.Device, width, height: u32, pixels: []u8) -> ^MTL.Texture {
+upload_texture :: proc(device: ^gfx.Device, width, height: u32, pixels: []u8) -> ^gfx.Texture {
 	if width == 0 || height == 0 || width > MAX_TEXTURE_DIM || height > MAX_TEXTURE_DIM {
 		return nil
 	}
 	if u64(len(pixels)) != u64(width) * u64(height) * 4 {
 		return nil
 	}
-	NS.scoped_autoreleasepool()
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(.RGBA8Unorm, NS.UInteger(width), NS.UInteger(height), false)
-	if td == nil {
+	tex, err := images.upload_rgba8(device, int(width), int(height), int(width) * 4, pixels)
+	if err != .None {
 		return nil
 	}
-	td->setUsage({.ShaderRead})
-	mode := MTL.StorageMode.Managed
-	if bool(device->hasUnifiedMemory()) {
-		mode = .Shared
-	}
-	td->setStorageMode(mode)
-	tex := device->newTextureWithDescriptor(td)
-	if tex == nil {
-		return nil
-	}
-	region := MTL.Region {
-		origin = {0, 0, 0},
-		size   = {NS.UInteger(width), NS.UInteger(height), 1},
-	}
-	tex->replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, raw_data(pixels), NS.UInteger(width) * 4)
 	return tex
 }
 

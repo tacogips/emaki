@@ -104,7 +104,7 @@ allocator. Cancellation sets the shared flag and drops the core's owner.
 
 ## Metal path
 
-`image_create` allocates one `RGBA8Unorm` texture (shader read, shared storage on unified
+`image_create` calls Gekko’s `images.upload_rgba8`, which allocates one `RGBA8Unorm` texture (shader read, shared storage on unified
 memory, managed otherwise), fills it with a single `replaceRegion` at stride `4 * width`
 and destroys the CPU bitmap immediately. A lease returns the borrowed texture and no CPU
 slice. A hit re-acquires the same image, no re-upload. Command buffers created normally

@@ -25,21 +25,11 @@ import "core:strconv"
 import page "../page"
 import pc "../pdf_cache"
 import vp "../pdf_viewport"
-import metal "../../vendor/gekko/metal"
+import gfx "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import text "../../vendor/gekko/text"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
-
-IMAGE_SOURCE :: #load("image.metal", string)
-
-// Per-draw constants copied with setVertexBytes. Mirrors the MSL `ImageConstants`.
-Image_Constants :: struct #align (16) {
-	rect: [4]f32,
-	box:  [4]f32,
-}
-#assert(size_of(Image_Constants) == 32)
-#assert(offset_of(Image_Constants, box) == 16)
+import gi "../../vendor/gekko/images"
 
 LABEL_SIZE :: f64(16)
 LABEL_LINE_HEIGHT :: f64(20)
@@ -55,134 +45,59 @@ Gpu_Inject :: struct {
 	fail_encode_at: int, // ticket_encode fails before the n-th span (1-based)
 }
 
-// Borrowed Gekko painters plus the package-local sampled image pipeline. The renderer and
+// Borrowed Gekko painters plus the owned Gekko image painter. The renderer and
 // both painters must be ready and outlive the Gpu and every ticket that uses it.
 Gpu :: struct {
-	renderer:     ^metal.Renderer,
+	renderer:     ^gfx.Renderer,
 	path_painter: ^paths.Painter,
 	text_painter: ^text.Painter,
-	pipeline:     ^MTL.RenderPipelineState,
+	image_painter: gi.Painter,
 	inject:       Gpu_Inject,
 	steps:        int,
-	detail_buf:   [256]u8,
-	detail_len:   int,
+	image_error:  gi.Error,
 	ready:        bool,
 }
 
-gpu_detail :: proc(g: ^Gpu) -> string {
-	if g == nil || g.detail_len <= 0 || g.detail_len > len(g.detail_buf) {
-		return ""
-	}
-	return string(g.detail_buf[:g.detail_len])
-}
-
-@(private)
-set_detail :: proc(g: ^Gpu, e: ^NS.Error) {
-	g.detail_len = 0
-	if e == nil {
-		return
-	}
-	desc := e->localizedDescription()
-	if desc == nil {
-		return
-	}
-	msg := string(desc->odinString())
-	n := min(len(msg), len(g.detail_buf))
-	copy(g.detail_buf[:n], msg[:n])
-	g.detail_len = n
-}
-
-// Compile the image pipeline for BGRA8Unorm single-sample attachments with straight-alpha
-// source-over blending (the same blend state as the Gekko quad pipeline).
-gpu_init :: proc(g: ^Gpu, renderer: ^metal.Renderer, pp: ^paths.Painter, tp: ^text.Painter) -> Error {
-	if g == nil {
+gpu_init :: proc(g: ^Gpu, renderer: ^gfx.Renderer, pp: ^paths.Painter, tp: ^text.Painter) -> Error {
+	if g == nil || g.ready {
 		return .Bad_Input
 	}
 	inject := g.inject
 	g^ = {}
 	g.inject = inject
-	if renderer == nil || renderer.state != .Ready || renderer.device == nil || pp == nil || tp == nil {
+	if !gfx.ready(renderer) || pp == nil || tp == nil {
 		return .Bad_Input
 	}
 	// Both painters must be ready and built on the same device as the renderer.
 	if !pp.ready || !tp.ready || pp.renderer == nil || tp.renderer == nil {
 		return .Bad_Input
 	}
-	if pp.renderer.device != renderer.device || tp.renderer.device != renderer.device {
+	if gfx.borrow_device(pp.renderer) != gfx.borrow_device(renderer) || gfx.borrow_device(tp.renderer) != gfx.borrow_device(renderer) {
 		return .Metal
 	}
 	if g.inject.fail_pipeline {
 		return .Metal
 	}
-	NS.scoped_autoreleasepool()
-	device := renderer.device
-	src := NS.String.alloc()->initWithOdinString(IMAGE_SOURCE)
-	if src == nil {
-		return .Metal
-	}
-	library, lib_err := device->newLibraryWithSource(src, nil)
-	src->release()
-	if library == nil {
-		set_detail(g, lib_err)
-		return .Metal
-	}
-	vfn := library->newFunctionWithName(NS.AT("image_vertex"))
-	ffn := library->newFunctionWithName(NS.AT("image_fragment"))
-	library->release()
-	if vfn == nil || ffn == nil {
-		if vfn != nil {
-			vfn->release()
-		}
-		if ffn != nil {
-			ffn->release()
-		}
-		return .Metal
-	}
-	desc := MTL.RenderPipelineDescriptor.alloc()->init()
-	if desc == nil {
-		vfn->release()
-		ffn->release()
-		return .Metal
-	}
-	desc->setVertexFunction(vfn)
-	desc->setFragmentFunction(ffn)
-	desc->setRasterSampleCount(1)
-	att := desc->colorAttachments()->object(0)
-	att->setPixelFormat(metal.PIXEL_FORMAT)
-	att->setBlendingEnabled(true)
-	att->setRgbBlendOperation(.Add)
-	att->setAlphaBlendOperation(.Add)
-	att->setSourceRGBBlendFactor(.SourceAlpha)
-	att->setSourceAlphaBlendFactor(.One)
-	att->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)
-	att->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
-	pipe_err: ^NS.Error
-	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err)
-	desc->release()
-	vfn->release()
-	ffn->release()
-	if pipeline == nil {
-		set_detail(g, pipe_err)
+	painter, err := gi.painter_create(gfx.borrow_device(renderer))
+	if err != .None {
+		g.image_error = err
 		return .Metal
 	}
 	g.renderer = renderer
 	g.path_painter = pp
 	g.text_painter = tp
-	g.pipeline = pipeline
+	g.image_painter = painter
 	g.ready = true
 	return .None
 }
 
-// Releases the pipeline only. Retire every ticket first; the renderer and painters are
+// Releases the image painter only. Retire every ticket first; the renderer and painters are
 // returned to their owner afterwards.
 gpu_destroy :: proc(g: ^Gpu) {
 	if g == nil {
 		return
 	}
-	if g.pipeline != nil {
-		NS.scoped_autoreleasepool()
-		g.pipeline->release()
-	}
+	gi.painter_destroy(&g.image_painter)
 	g^ = {}
 }
 
@@ -211,15 +126,7 @@ GPU_ERR :: 2
 Lease_Rec :: struct {
 	key:   pc.Cache_Key,
 	lease: pc.Image_Lease,
-}
-
-// One sampled page image. The texture is borrowed from leases[lease].
-@(private)
-Image_Op :: struct {
-	texture: ^MTL.Texture,
-	lease:   int,
-	rect:    metal.Rect, // whole page rectangle, logical
-	box:     metal.Pixel_Box, // scissor in target pixels
+	visible: bool, // eligible for cache marking only after every span encoded
 }
 
 @(private)
@@ -240,7 +147,7 @@ Span :: struct {
 Frame_Params :: struct {
 	logical: [2]f64,
 	pixels:  [2]int,
-	clip:    metal.Rect,
+	clip:    gfx.Rect,
 }
 
 Ticket :: struct {
@@ -257,8 +164,8 @@ Ticket :: struct {
 	pixels:       [2]int,
 	target:       paths.Target,
 	leases:       [dynamic]Lease_Rec,
-	quads:        [dynamic]metal.Quad,
-	images:       [dynamic]Image_Op,
+	quads:        [dynamic]gfx.Quad,
+	images:       [dynamic]gi.Draw,
 	sprite_draws: [dynamic]text.Draw,
 	sprites:      [dynamic]^text.Sprite,
 	prepared:     [dynamic]^paths.Prepared,
@@ -302,8 +209,8 @@ ticket_new :: proc(reg: ^Registry, gpu: ^Gpu, p: Frame_Params, allocator: runtim
 		pixels  = p.pixels,
 	}
 	node.leases = make([dynamic]Lease_Rec, 0, 0, allocator)
-	node.quads = make([dynamic]metal.Quad, 0, 0, allocator)
-	node.images = make([dynamic]Image_Op, 0, 0, allocator)
+	node.quads = make([dynamic]gfx.Quad, 0, 0, allocator)
+	node.images = make([dynamic]gi.Draw, 0, 0, allocator)
 	node.sprite_draws = make([dynamic]text.Draw, 0, 0, allocator)
 	node.sprites = make([dynamic]^text.Sprite, 0, 0, allocator)
 	node.prepared = make([dynamic]^paths.Prepared, 0, 0, allocator)
@@ -363,10 +270,10 @@ ticket_abort :: proc(t: ^Ticket) -> bool {
 // Completion handler of the command buffer. Runs on a Metal thread and only stores the
 // terminal status; the owner thread retires the ticket.
 @(private)
-ticket_complete_cb :: proc "c" (user: rawptr, cmd: ^MTL.CommandBuffer) {
+ticket_complete_cb :: proc "c" (user: rawptr, cmd: ^gfx.Command) {
 	context = runtime.default_context()
 	t := (^Ticket)(user)
-	ok := cmd->status() == .Completed
+	ok := gfx.completed(cmd)
 	intrinsics.atomic_store_explicit(&t.gpu_state, GPU_OK if ok else GPU_ERR, .Release)
 }
 
@@ -378,7 +285,7 @@ ticket_complete_manual :: proc(t: ^Ticket, ok: bool) {
 // Register the ticket for retirement. Call before committing `cmd`. A Gpu ticket requires a
 // successfully encoded ticket and a command buffer; a headless one takes none. Reserved
 // storage first, handler second, so a failure leaves the ticket abortable.
-ticket_submit :: proc(t: ^Ticket, cmd: ^MTL.CommandBuffer) -> Error {
+ticket_submit :: proc(t: ^Ticket, cmd: ^gfx.Command) -> Error {
 	ensure(t.self == t, "ticket is not live")
 	if t.state != .Prepared {
 		return .Bad_Input
@@ -386,7 +293,7 @@ ticket_submit :: proc(t: ^Ticket, cmd: ^MTL.CommandBuffer) -> Error {
 	if t.gpu != nil && (!t.encoded || cmd == nil) {
 		return .Bad_Input
 	}
-	if t.gpu != nil && cmd->device() != t.gpu.renderer.device {
+	if t.gpu != nil && !gfx.owns_command(t.gpu.renderer, cmd) {
 		return .Metal
 	}
 	reg := t.reg
@@ -399,7 +306,7 @@ ticket_submit :: proc(t: ^Ticket, cmd: ^MTL.CommandBuffer) -> Error {
 			return .Metal
 		}
 		t.block = blk
-		cmd->addCompletedHandler(auto_cast blk) // copied by Metal
+		if !gfx.on_complete(cmd, blk) {return .Metal}
 	}
 	t.state = .Submitted
 	append(&reg.inflight, t)
@@ -429,22 +336,22 @@ registry_retire_done :: proc(reg: ^Registry) -> int {
 // Preparation
 
 @(private)
-rect_intersect :: proc "contextless" (a, b: metal.Rect) -> metal.Rect {
+rect_intersect :: proc "contextless" (a, b: gfx.Rect) -> gfx.Rect {
 	x0 := max(a.x, b.x)
 	y0 := max(a.y, b.y)
 	x1 := min(a.x + a.width, b.x + b.width)
 	y1 := min(a.y + a.height, b.y + b.height)
-	return metal.Rect{x0, y0, max(x1 - x0, 0.0), max(y1 - y0, 0.0)}
+	return gfx.Rect{x0, y0, max(x1 - x0, 0.0), max(y1 - y0, 0.0)}
 }
 
 @(private)
-rect_empty :: proc "contextless" (r: metal.Rect) -> bool {
+rect_empty :: proc "contextless" (r: gfx.Rect) -> bool {
 	return !(r.width > 0) || !(r.height > 0)
 }
 
 @(private)
-to_metal_rect :: proc "contextless" (r: Rect) -> metal.Rect {
-	return metal.Rect{f64(r.x), f64(r.y), f64(r.width), f64(r.height)}
+to_metal_rect :: proc "contextless" (r: Rect) -> gfx.Rect {
+	return gfx.Rect{f64(r.x), f64(r.y), f64(r.width), f64(r.height)}
 }
 
 // Thumbnail and full keys of one page. The full width uses the device scale of the target.
@@ -530,7 +437,7 @@ push_span :: proc(t: ^Ticket, kind: Op_Kind, first: int) -> Error {
 }
 
 @(private)
-push_quad :: proc(b: ^Frame_Builder, bounds, clip: metal.Rect, rgba: [4]f32) -> Error {
+push_quad :: proc(b: ^Frame_Builder, bounds, clip: gfx.Rect, rgba: [4]f32) -> Error {
 	if e := gpu_step(b.g); e != .None {
 		return e
 	}
@@ -538,7 +445,7 @@ push_quad :: proc(b: ^Frame_Builder, bounds, clip: metal.Rect, rgba: [4]f32) -> 
 		return .None
 	}
 	t := b.t
-	if _, e := append(&t.quads, metal.Quad{bounds = bounds, clip = clip, rgba = rgba}); e != .None {
+	if _, e := append(&t.quads, gfx.Quad{bounds = bounds, clip = clip, rgba = rgba}); e != .None {
 		return .Allocation
 	}
 	return push_span(t, .Quads, len(t.quads) - 1)
@@ -547,7 +454,7 @@ push_quad :: proc(b: ^Frame_Builder, bounds, clip: metal.Rect, rgba: [4]f32) -> 
 // Sprite of the decimal page label at (+8, +8), size 16, line height 20. The sprite, its
 // shaping and the bitmap are owned or released here; storage is reserved before any upload.
 @(private)
-push_label :: proc(b: ^Frame_Builder, pn: u32, origin: [2]f64, clip: metal.Rect) -> Error {
+push_label :: proc(b: ^Frame_Builder, pn: u32, origin: [2]f64, clip: gfx.Rect) -> Error {
 	if e := gpu_step(b.g); e != .None {
 		return e
 	}
@@ -589,7 +496,7 @@ push_label :: proc(b: ^Frame_Builder, pn: u32, origin: [2]f64, clip: metal.Rect)
 // One quad per well-formed rectangle projected onto the truncated logical page size and
 // translated by the fractional page origin.
 @(private)
-push_rects :: proc(b: ^Frame_Builder, rects: []page.Norm_Rect, rect: Rect, clip: metal.Rect, rgba: [4]f32) -> Error {
+push_rects :: proc(b: ^Frame_Builder, rects: []page.Norm_Rect, rect: Rect, clip: gfx.Rect, rgba: [4]f32) -> Error {
 	pw := trunc_u32(fmax(rect.width, 1))
 	ph := trunc_u32(fmax(rect.height, 1))
 	for nr in rects {
@@ -597,7 +504,7 @@ push_rects :: proc(b: ^Frame_Builder, rects: []page.Norm_Rect, rect: Rect, clip:
 			continue
 		}
 		px := page.norm_rect_to_px(nr, pw, ph)
-		bounds := metal.Rect {
+		bounds := gfx.Rect {
 			f64(rect.x) + f64(px.x0),
 			f64(rect.y) + f64(px.y0),
 			f64(px.x1) - f64(px.x0),
@@ -613,7 +520,7 @@ push_rects :: proc(b: ^Frame_Builder, rects: []page.Norm_Rect, rect: Rect, clip:
 // The open stroke of the drag polygon at 2 logical points. Zero-length segments are skipped
 // and no closing edge is added. Prepared geometry and the draw record are owned by the ticket.
 @(private)
-push_stroke :: proc(b: ^Frame_Builder, rect: Rect, clip: metal.Rect) -> Error {
+push_stroke :: proc(b: ^Frame_Builder, rect: Rect, clip: gfx.Rect) -> Error {
 	if e := gpu_step(b.g); e != .None {
 		return e
 	}
@@ -663,7 +570,7 @@ push_stroke :: proc(b: ^Frame_Builder, rect: Rect, clip: metal.Rect) -> Error {
 // live sentence preview, open stroke. `outer` is reader ∩ inherited clip ∩ target, `eff` that
 // intersected with the page.
 @(private)
-build_page :: proc(b: ^Frame_Builder, pn: u32, rect: Rect, outer, eff: metal.Rect, lease_idx: int) -> Error {
+build_page :: proc(b: ^Frame_Builder, pn: u32, rect: Rect, outer, eff: gfx.Rect, lease_idx: int) -> Error {
 	r := b.r
 	t := b.t
 	g := b.g
@@ -676,13 +583,14 @@ build_page :: proc(b: ^Frame_Builder, pn: u32, rect: Rect, outer, eff: metal.Rec
 			return e
 		}
 		tex := pc.image_texture(t.leases[lease_idx].lease)
-		if tex == nil || tex->device() != g.renderer.device {
+		if !gfx.owns_texture(g.renderer, tex) {
 			return .Metal
 		}
-		box, vis := metal.quad_pixel_box(metal.Quad{bounds = eff, clip = eff, rgba = {0, 0, 0, 1}}, b.lw, b.lh, t.pixels.x, t.pixels.y)
+		_, vis := gfx.quad_pixel_box(gfx.Quad{bounds = eff, clip = eff, rgba = {0, 0, 0, 1}}, b.lw, b.lh, t.pixels.x, t.pixels.y)
 		if vis {
 			// Capacity of images and spans is reserved by the caller before acquiring leases.
-			append(&t.images, Image_Op{texture = tex, lease = lease_idx, rect = page_rect_f, box = box})
+			append(&t.images, gi.Draw{texture = tex, bounds = page_rect_f, clip = eff})
+			t.leases[lease_idx].visible = true
 			if e := push_span(t, .Images, len(t.images) - 1); e != .None {
 				return e
 			}
@@ -730,7 +638,7 @@ reader_prepare :: proc(r: ^Reader, gpu: ^Gpu, p: Frame_Params, allocator := cont
 	}
 	// A device-backed Gpu must sample textures of its own device: a headless cache or a cache
 	// on another device is rejected before anything is requested or leased.
-	if gpu != nil && r.cache.device != gpu.renderer.device {
+	if gpu != nil && r.cache.device != gfx.borrow_device(gpu.renderer) {
 		return nil, .Metal
 	}
 	if !page.finite_f64(p.logical.x) || !page.finite_f64(p.logical.y) || !(p.logical.x > 0) || !(p.logical.y > 0) || p.pixels.x <= 0 || p.pixels.y <= 0 {
@@ -792,7 +700,7 @@ fill_ticket :: proc(r: ^Reader, t: ^Ticket, gpu: ^Gpu, p: Frame_Params, cands: [
 		lh = p.logical.y,
 	}
 	b.scale2 = {sx, sy}
-	target_rect := metal.Rect{0, 0, p.logical.x, p.logical.y}
+	target_rect := gfx.Rect{0, 0, p.logical.x, p.logical.y}
 	outer := rect_intersect(rect_intersect(to_metal_rect(r.bounds), p.clip), target_rect)
 	for pn in cands {
 		rect := page_rect(&r.hmap, r.zoom, r.scroll_y, pn, r.bounds)
@@ -836,65 +744,24 @@ fill_ticket :: proc(r: ^Reader, t: ^Ticket, gpu: ^Gpu, p: Frame_Params, cands: [
 // ---------------------------------------------------------------------------
 // Encoding
 
-@(private)
-emit_images :: proc(g: ^Gpu, enc: ^MTL.RenderCommandEncoder, t: ^Ticket, first, count: int) {
-	w, h := t.pixels.x, t.pixels.y
-	lw, lh := t.logical.x, t.logical.y
-	sx, sy := f64(w) / lw, f64(h) / lh
-	enc->setRenderPipelineState(g.pipeline)
-	for i in first ..< first + count {
-		op := t.images[i]
-		consts := Image_Constants {
-			rect = {
-				f32(2 * op.rect.x / lw - 1),
-				f32(1 - 2 * op.rect.y / lh),
-				f32(2 * (op.rect.x + op.rect.width) / lw - 1),
-				f32(1 - 2 * (op.rect.y + op.rect.height) / lh),
-			},
-			box  = {f32(op.rect.x * sx), f32(op.rect.y * sy), f32(op.rect.width * sx), f32(op.rect.height * sy)},
-		}
-		enc->setScissorRect(
-			MTL.ScissorRect {
-				x = NS.UInteger(op.box.left),
-				y = NS.UInteger(op.box.top),
-				width = NS.UInteger(op.box.right - op.box.left),
-				height = NS.UInteger(op.box.bottom - op.box.top),
-			},
-		)
-		enc->setVertexBytes(([^]byte)(&consts)[:size_of(Image_Constants)], 0)
-		enc->setFragmentTexture(op.texture, 0)
-		enc->drawPrimitives(.TriangleStrip, 0, 4)
-	}
-	// Restore the agreed full scissor for the next span and the host.
-	enc->setScissorRect(MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)})
-}
-
 // Validate everything, then emit the spans in paint order into the host's active encoder
 // (full-target viewport, default raster state). Errors found by validation leave the encoder
 // untouched. `partial` is true when a failure happened after commands were issued: the host
 // must discard its command buffer before aborting the ticket. On success only the actually
 // drawn keys are marked painted, then the cache is flushed once through the shared sink.
-ticket_encode :: proc(t: ^Ticket, enc: ^MTL.RenderCommandEncoder, target: ^MTL.Texture) -> (err: Error, partial: bool) {
+ticket_encode :: proc(t: ^Ticket, enc: ^gfx.Encoder, target: ^gfx.Texture) -> (err: Error, partial: bool) {
 	ensure(t.self == t, "ticket is not live")
 	g := t.gpu
 	// A ticket encodes once: a second call would re-mark keys and re-flush.
 	if t.state != .Prepared || t.encoded || g == nil || !g.ready || enc == nil || target == nil {
 		return .Bad_Input, false
 	}
-	device := g.renderer.device
-	if enc->device() != device || target->device() != device {
+	extent, valid := gfx.encoder_extent(g.renderer, enc, target)
+	if !valid {return .Metal, false}
+	if extent != t.pixels {return .Bad_Input, false}
+	if e := gi.validate_draws(&g.image_painter, target, t.logical, t.images[:]); e != .None {
+		g.image_error = e
 		return .Metal, false
-	}
-	if target->pixelFormat() != metal.PIXEL_FORMAT || target->sampleCount() != 1 || .RenderTarget not_in target->usage() {
-		return .Metal, false
-	}
-	if int(target->width()) != t.pixels.x || int(target->height()) != t.pixels.y {
-		return .Bad_Input, false
-	}
-	for op in t.images {
-		if op.texture == nil || op.texture->device() != device {
-			return .Metal, false
-		}
 	}
 	if verr := text.validate_draws(g.text_painter, target, t.logical, t.sprite_draws[:]); verr != .None {
 		return .Text, false
@@ -908,9 +775,12 @@ ticket_encode :: proc(t: ^Ticket, enc: ^MTL.RenderCommandEncoder, target: ^MTL.T
 		}
 		switch span.kind {
 		case .Quads:
-			metal.emit_quads(g.renderer, enc, t.logical, t.pixels, t.quads[span.first:span.first + span.count], nil)
+			gfx.emit_quads(g.renderer, enc, t.logical, t.pixels, t.quads[span.first:span.first + span.count], nil)
 		case .Images:
-			emit_images(g, enc, t, span.first, span.count)
+			if e := gi.emit_draws(&g.image_painter, enc, target, t.logical, t.images[span.first:span.first + span.count]); e != .None {
+				g.image_error = e
+				return .Metal, true
+			}
 		case .Sprites:
 			if e := text.emit_draws(g.text_painter, enc, target, t.logical, t.sprite_draws[span.first:span.first + span.count]); e != .None {
 				return .Text, true
@@ -921,8 +791,10 @@ ticket_encode :: proc(t: ^Ticket, enc: ^MTL.RenderCommandEncoder, target: ^MTL.T
 			}
 		}
 	}
-	for op in t.images {
-		pc.cache_mark_painted(t.cache, t.leases[op.lease].key)
+	for rec in t.leases {
+		if rec.visible {
+			pc.cache_mark_painted(t.cache, rec.key)
+		}
 	}
 	registry_flush(t.reg)
 	t.encoded = true

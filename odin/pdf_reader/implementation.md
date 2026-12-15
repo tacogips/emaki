@@ -32,7 +32,7 @@ minimum width of a projected positive span.
 | `registry.odin` | Owner-thread subscription registry: tokens never reused, one poll fans out, counters |
 | `reader.odin` | `Reader`: lifecycle, setters, scroll/keys, drag/lasso/text selection, events, demand |
 | `frame.odin` | Tickets (`reader_prepare`, `ticket_encode`, `ticket_submit`, `ticket_abort`, retirement), Gpu |
-| `image.metal` | Sampled page image shader (straight alpha source-over, scissor clipped) |
+| `vendor/gekko/images` | Sampled page image shader (straight alpha source-over, scissor clipped) |
 | `proofs/Reader.lean` | Range and geometry facts over `Nat` (omega only) |
 | `reader.qnt` | Interactive transitions and release/unsubscribe, `safe` invariant, `*_run` cases |
 | `replay/main.odin` | Replays ITF traces against the real reader, registry, tickets and a headless cache |

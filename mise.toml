@@ -729,6 +729,7 @@ run = "python -B tests/pdf_cache_oracle/check.py"
 depends = ["parity:pdf-cache", "build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = [
+  "python -B .agents/skills/odin-package-design/scripts/deps.py odin/pdf_cache --require vendor/gekko/images --require vendor/gekko/gpu --forbid vendor/gekko/window",
   ".raven/raven lean prove odin/pdf_cache/proofs/Cache.lean",
   ".raven/raven quint check odin/pdf_cache/cache.qnt",
   '''set -eu
@@ -762,6 +763,7 @@ run = "python -B tests/drawing_bench/check.py --suite"
 depends = ["test:pdf-viewport", "build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = [
+  "python -B .agents/skills/odin-package-design/scripts/deps.py odin/pdf_reader --require vendor/gekko/images --require vendor/gekko/gpu --forbid vendor/gekko/window",
   ".raven/raven lean prove odin/pdf_reader/proofs/Reader.lean",
   ".raven/raven quint check odin/pdf_reader/reader.qnt",
   '''set -eu
@@ -898,6 +900,7 @@ mkdir -p .raven
 work=$(mktemp -d .raven/gekko-consumer.XXXXXXXX)
 odin build tests/gekko_consumer -vet -collection:emaki=odin -out:"$work/consumer"
 "$work/consumer"
+python -B tests/gekko_boundary.py
 python "$deps" odin/strip --forbid vendor/gekko
 python "$deps" odin/strip_controller --require odin/strip --require odin/strip_layout --require odin/strip_gesture --forbid vendor/gekko --forbid vendor/raven
 python "$deps" tests/strip_controller_host --require odin/strip_controller --forbid vendor/gekko

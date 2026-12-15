@@ -140,7 +140,7 @@ Exercise failures at the temporary height, sparse entry and prefix allocations.
 ## Metal frame contract
 
 Borrow a ready vendor/gekko/metal renderer, text and paths painters on the
-cache device. Use a package-local sampled texture pipeline for cache images.
+cache device. Use the Gekko image painter for cache images. Keep leases through retirement and mark only pixel-visible keys after successful encoding.
 Prepare all resources before encoding. Validate matching device, single-sample
 BGRA8Unorm attachment, logical and pixel extents, finite scale and clip.
 The host owns the active encoder, full-target viewport, command buffer and

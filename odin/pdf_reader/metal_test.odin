@@ -44,7 +44,7 @@ rig_init :: proc(t: ^testing.T, r: ^Rig, inject := Gpu_Inject{}) -> bool {
 }
 
 rig_gpu :: proc(t: ^testing.T, r: ^Rig) -> bool {
-	if e := gpu_init(&r.gpu, &r.renderer, &r.pp, &r.tp); !testing.expectf(t, e == .None, "gpu_init: %v %s", e, gpu_detail(&r.gpu)) {
+	if e := gpu_init(&r.gpu, &r.renderer, &r.pp, &r.tp); !testing.expectf(t, e == .None, "gpu_init: %v (image painter %v)", e, r.gpu.image_error) {
 		return false
 	}
 	r.gpu_ok = true
@@ -479,4 +479,15 @@ test_metal_injected_failures :: proc(t: ^testing.T) {
 		testing.expect_value(t, e.reg.live_tickets, 0)
 		testing.expect_value(t, e.reg.live_leases, 0)
 	}
+}
+
+@(test)
+test_image_painter_reinit_preserves_live_resources :: proc(t: ^testing.T) {
+	rig: Rig
+	if !rig_init(t, &rig) {return}
+	defer rig_destroy(&rig)
+	if !rig_gpu(t, &rig) {return}
+	before := rig.gpu.image_painter
+	testing.expect_value(t, gpu_init(&rig.gpu, &rig.renderer, &rig.pp, &rig.tp), Error.Bad_Input)
+	testing.expect(t, rig.gpu.ready && rig.gpu.image_painter == before)
 }

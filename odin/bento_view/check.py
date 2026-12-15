@@ -101,12 +101,7 @@ def check_linkage(binary, forbidden):
 
 
 def verify():
-    for path in package.rglob("*"):
-        if path.name.endswith("_test.odin") or "tests" in path.parts:
-            continue
-        if path.suffix == ".metal" or (path.suffix == ".odin" and
-                any(item in path.read_text() for item in ("vendor:darwin/Metal", "metal_stdlib", "->drawPrimitives", "->setVertexBuffer"))):
-            raise SystemExit(f"native rendering belongs in Gekko: {path}")
+    run(sys.executable, "-B", "tests/gekko_boundary.py")
     deps = ".agents/skills/odin-package-design/scripts/deps.py"
     run(sys.executable, deps, package / "interaction", "--require", "odin/bento_grid",
         "--forbid-tests-under", "odin",
