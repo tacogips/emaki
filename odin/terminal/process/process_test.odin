@@ -1,3 +1,4 @@
+#+test
 package terminal_process
 
 import "core:testing"

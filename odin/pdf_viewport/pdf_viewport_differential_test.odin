@@ -1,3 +1,4 @@
+#+test
 package pdf_viewport
 
 // Independent differential, boundary, allocation and integration tests.

@@ -1,3 +1,4 @@
+#+test
 package emaki_terminal
 
 // Differential tests. Each compares the real implementation with a small, naive

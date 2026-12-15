@@ -1,3 +1,4 @@
+#+test
 package terminal_view
 
 // Portable tests: geometry, row layout and style projection. They need no window, no

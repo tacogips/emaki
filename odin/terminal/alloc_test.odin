@@ -1,3 +1,4 @@
+#+test
 package emaki_terminal
 
 // Allocation-failure and lifetime tests. Every public operation that allocates is

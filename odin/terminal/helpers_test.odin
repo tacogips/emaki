@@ -1,3 +1,4 @@
+#+test
 package emaki_terminal
 
 import "core:mem"

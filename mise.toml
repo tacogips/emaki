@@ -907,6 +907,9 @@ odin build tests/gekko_consumer -vet -collection:emaki=odin -out:"$work/consumer
 "$work/consumer"
 python -B tests/gekko_boundary.py
 python -B tests/gpu_boundary.py
+for pkg in page pdf_viewport pdf_cache pdf_reader terminal/app; do
+    python "$deps" "odin/$pkg" --forbid vendor/gekko/gputest --forbid-tests-under odin
+done
 python "$deps" tests/render_frame --require vendor/gekko/gputest --forbid odin
 for package in odin/hop odin/mac odin/metalview odin/rich_editor odin/bento_view; do
     python "$deps" "$package" --require vendor/gekko --forbid tests/render_frame --forbid vendor/gekko/gputest

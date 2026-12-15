@@ -1,3 +1,4 @@
+#+test
 package pdf_cache
 
 // Shared helpers for the unit tests (compiled only by `odin test`).

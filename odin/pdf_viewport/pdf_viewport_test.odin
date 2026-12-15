@@ -1,3 +1,4 @@
+#+test
 package pdf_viewport
 
 import "../heightmap"

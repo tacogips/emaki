@@ -1,3 +1,4 @@
+#+test
 package emaki_terminal
 
 // Boundary tests: scalar boundaries, huge offsets, numeric limits, byte budgets

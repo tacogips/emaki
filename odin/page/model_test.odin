@@ -1,3 +1,4 @@
+#+test
 package page
 
 import "base:runtime"

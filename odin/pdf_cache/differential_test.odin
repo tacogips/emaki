@@ -1,3 +1,4 @@
+#+test
 package pdf_cache
 
 // Independent differential test of the residency core.

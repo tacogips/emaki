@@ -1,3 +1,4 @@
+#+test
 package emaki_terminal
 
 // Shared support for the independent differential, boundary, allocation and

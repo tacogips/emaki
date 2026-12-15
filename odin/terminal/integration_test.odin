@@ -1,3 +1,4 @@
+#+test
 package emaki_terminal
 
 // Integration tests drive the public API the way a host does, with a scripted

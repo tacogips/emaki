@@ -1,3 +1,4 @@
+#+test
 package pdf_cache
 
 // Headless transition tests of the residency core. They port crates/emaki-pdf-gpui/tests/
