@@ -613,16 +613,18 @@ sweep :: proc(t: ^testing.T, cmds: []Command, coded: bool) {
 	engine_destroy(&victim)
 	engine_destroy(&control)
 	end_guard(t, &g)
-	free_all(context.temp_allocator)
+	// The caller owns the scratch space, including any borrowed command payloads.
 }
 
 @(test)
 test_allocation_failure_sweep_direct :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
 	sweep(t, random_commands(80, 0x9e3779b9), false)
 }
 
 @(test)
 test_allocation_failure_sweep_coded :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
 	sweep(t, random_commands(80, 0x2545f491), true)
 }
 

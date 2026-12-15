@@ -1265,6 +1265,15 @@ quint test "$p/protocol.qnt" --match '_run$' --backend typescript --seed=12345 -
 for name in identical branch reversed stacked stream canvas selection; do test -s "$d/${name}_run.itf.json"; done
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*_run.itf.json
+for fault in id patch; do
+  status=0
+  PROTOCOL_TAMPER="$fault" "$d/replay" "$d/branch_run.itf.json" >"$d/$fault.log" 2>&1 || status=$?
+  test "$status" = 1
+  grep -q 'kind STATE_MISMATCH' "$d/$fault.log"
+  field=rid
+  if test "$fault" = patch; then field=groups; fi
+  for path in direct coded; do grep -Fq "field res.$path.$field:" "$d/$fault.log"; done
+done
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/protocol.qnt" safe 100 60 12345
 quint run "$p/protocol.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
 '''

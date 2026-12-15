@@ -409,7 +409,7 @@ theorem append_isolated (id n : Nat) (s : SS) :
     rw [ite_eq_left hc] at e
     exact ⟨r, hr, hc.1, hc.2, e.symm⟩
   · right
-    rw [if_neg hc] at e
+    rw [ite_eq_right hc] at e
     rw [← e]; exact hr
 
 theorem finish_isolated (id : Nat) (s : SS) :
@@ -419,10 +419,10 @@ theorem finish_isolated (id : Nat) (s : SS) :
   obtain ⟨r, hr, e⟩ := hm
   by_cases hc : r.id = id ∧ r.live = true
   · left
-    rw [if_pos hc] at e
+    rw [ite_eq_left hc] at e
     exact ⟨r, hr, hc.1, hc.2, e.symm⟩
   · right
-    rw [if_neg hc] at e
+    rw [ite_eq_right hc] at e
     rw [← e]; exact hr
 
 /-! ### Patch reconstruction and exact emptiness -/
