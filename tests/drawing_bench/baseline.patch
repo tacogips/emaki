@@ -1,5 +1,8 @@
 --- a/build.odin
 +++ b/build.odin
+@@ -14 +14 @@
+-import gpu "../../vendor/gekko/gpu"
++import metal "../../vendor/gekko/metal"
 @@ -29,5 +29,3 @@
 -	sprites:        int,
 -	lines:          int,
@@ -25,10 +28,7 @@
 +	n, ok := add_ok(b.p.bytes, bytes, limit)
 +	if !ok {return .Limit}
 +	b.p.bytes = n
-@@ -176,36 +167,0 @@
--}
--
--@(private)
+@@ -179,25 +171 @@
 -charge_omitted :: proc(b: ^Builder, bytes: u64) -> Error {
 -	limit := charge_limit()
 -	cur, ok1 := add_ok(b.p.bytes, b.omitted_bytes, limit)
@@ -40,11 +40,11 @@
 -
 -// True when the stored quad bounds and reconstructed effective clip have an empty
 -// half-open logical intersection with the target, matching the exact early rejection of
--// `metal.quad_pixel_box`. Returns false on any invalid input so validation failures are
+-// `gpu.quad_pixel_box`. Returns false on any invalid input so validation failures are
 -// never treated as clipping.
 -@(private)
--rect_fill_disjoint :: proc(bounds, clip: metal.Rect, logical: [2]f64) -> bool {
--	if !metal.rect_valid(bounds) || !metal.rect_valid(clip) {return false}
+-rect_fill_disjoint :: proc(bounds, clip: gpu.Rect, logical: [2]f64) -> bool {
+-	if !gpu.rect_valid(bounds) || !gpu.rect_valid(clip) {return false}
 -	left := max(bounds.x, clip.x, 0.0)
 -	top := max(bounds.y, clip.y, 0.0)
 -	right := min(bounds.x + bounds.width, clip.x + clip.width, logical.x)
@@ -53,22 +53,36 @@
 -}
 -
 -@(private)
--push_rect_fill :: proc(b: ^Builder, bounds: metal.Rect, color: [4]f32) -> Error {
--	if !(color[3] > 0) || !(bounds.width > 0) || !(bounds.height > 0) {return .None}
+-push_rect_fill :: proc(b: ^Builder, bounds: gpu.Rect, color: [4]f32) -> Error {
++push_quad :: proc(b: ^Builder, bounds: metal.Rect, color: [4]f32) -> Error {
+@@ -205,13 +173 @@
 -	clip := box_rect(b.g.eff)
--	if metal.color_valid(color) && rect_fill_disjoint(bounds, clip, b.p.target.logical) {
--		if e := charge_omitted(b, size_of(metal.Quad)); e != .None {return e}
+-	if gpu.color_valid(color) && rect_fill_disjoint(bounds, clip, b.p.target.logical) {
+-		if e := charge_omitted(b, size_of(gpu.Quad)); e != .None {return e}
 -		b.p.has_omitted = true
 -		return .None
 -	}
 -	return push_quad(b, bounds, color)
-@@ -364 +320 @@
--			if e := push_rect_fill(b, metal.Rect{p0.x, p0.y, p1.x - p0.x, p1.y - p0.y}, fill.value); e != .None {return e}
-+			if e := push_quad(b, metal.Rect{p0.x, p0.y, p1.x - p0.x, p1.y - p0.y}, fill.value); e != .None {return e}
-@@ -520,58 +475,0 @@
--// Exact mirror of `gekko/text.clip_pixel_box` using public `metal.edge_to_pixel`.
+-}
+-
 -@(private)
--clip_pixel_box_exact :: proc(c: metal.Rect, lw, lh: f64, w, h: int) -> (box: metal.Pixel_Box, ok: bool) {
+-push_quad :: proc(b: ^Builder, bounds: gpu.Rect, color: [4]f32) -> Error {
+-	if !(color[3] > 0) || !(bounds.width > 0) || !(bounds.height > 0) {return .None}
+-	q := gpu.Quad {
++	q := metal.Quad {
+@@ -223 +179 @@
+-	if e := charge(b, size_of(gpu.Quad)); e != .None {return e}
++	if e := charge(b, size_of(metal.Quad)); e != .None {return e}
+@@ -335 +291 @@
+-			bounds := gpu.Rect{g.origin.x + px, g.origin.y + py, GRID_DOT, GRID_DOT}
++			bounds := metal.Rect{g.origin.x + px, g.origin.y + py, GRID_DOT, GRID_DOT}
+@@ -364 +320 @@
+-			if e := push_rect_fill(b, gpu.Rect{p0.x, p0.y, p1.x - p0.x, p1.y - p0.y}, fill.value); e != .None {return e}
++			if e := push_quad(b, metal.Rect{p0.x, p0.y, p1.x - p0.x, p1.y - p0.y}, fill.value); e != .None {return e}
+@@ -520,60 +476,2 @@
+-// Exact mirror of `gekko/text.clip_pixel_box` using public `gpu.edge_to_pixel`.
+-@(private)
+-clip_pixel_box_exact :: proc(c: gpu.Rect, lw, lh: f64, w, h: int) -> (box: gpu.Pixel_Box, ok: bool) {
 -	if !(c.width > 0) || !(c.height > 0) {
 -		return {}, false
 -	}
@@ -79,11 +93,11 @@
 -	if left >= right || top >= bottom {
 -		return {}, false
 -	}
--	box = metal.Pixel_Box {
--		left   = 0 if left == 0 else metal.edge_to_pixel(left, lw, w),
--		top    = 0 if top == 0 else metal.edge_to_pixel(top, lh, h),
--		right  = w if right == lw else metal.edge_to_pixel(right, lw, w),
--		bottom = h if bottom == lh else metal.edge_to_pixel(bottom, lh, h),
+-	box = gpu.Pixel_Box {
+-		left   = 0 if left == 0 else gpu.edge_to_pixel(left, lw, w),
+-		top    = 0 if top == 0 else gpu.edge_to_pixel(top, lh, h),
+-		right  = w if right == lw else gpu.edge_to_pixel(right, lw, w),
+-		bottom = h if bottom == lh else gpu.edge_to_pixel(bottom, lh, h),
 -	}
 -	if box.left >= box.right || box.top >= box.bottom {
 -		return {}, false
@@ -95,10 +109,10 @@
 -// invisible under `text.plan_draw`. Returns false on any uncertainty so the caller falls
 -// back to the original retained path.
 -@(private)
--bitmap_draw_invisible :: proc(bm: ^text.Bitmap, baseline: [2]f64, clip: metal.Rect, target: paths.Target, scale: [2]f64) -> bool {
+-bitmap_draw_invisible :: proc(bm: ^text.Bitmap, baseline: [2]f64, clip: gpu.Rect, target: paths.Target, scale: [2]f64) -> bool {
 -	if bm == nil || bm.width <= 0 || bm.height <= 0 {return false}
 -	if !derived_ok(baseline.x) || !derived_ok(baseline.y) {return false}
--	if !metal.rect_valid(clip) {return false}
+-	if !gpu.rect_valid(clip) {return false}
 -	lw, lh := target.logical.x, target.logical.y
 -	w, h := target.pixels.x, target.pixels.y
 -	if !derived_ok(lw) || !derived_ok(lh) || !(lw > 0) || !(lh > 0) || w <= 0 || h <= 0 {return false}
@@ -124,6 +138,10 @@
 -	return l >= r || t >= bt
 -}
 -
+-@(private)
+-build_line :: proc(b: ^Builder, str: string, size, top, lh, pen_x: f64, clip: gpu.Rect, color: [4]f32) -> Error {
++@(private)
++build_line :: proc(b: ^Builder, str: string, size, top, lh, pen_x: f64, clip: metal.Rect, color: [4]f32) -> Error {
 @@ -598,15 +496 @@
 -	cost := texels + size_of(text.Sprite) + size_of(text.Draw)
 -	baseline := text.baseline_y(m, top, lh)
@@ -143,14 +161,116 @@
 +	if e := charge(b, texels + size_of(text.Sprite) + size_of(text.Draw)); e != .None {return e}
 @@ -625,0 +510 @@
 +	baseline := text.baseline_y(m, top, lh)
-@@ -662 +546,0 @@
--	b.unified_memory = bool(painters.renderer.device->hasUnifiedMemory())
+@@ -640 +525,6 @@
+-	return gpu.ready(r) && paths.bound_to(p.paths_painter, r) && text.bound_to(p.text_painter, r)
++	if r == nil || r.state != .Ready || r.device == nil || r.queue == nil || r.pipeline == nil {return false}
++	pp := p.paths_painter
++	if pp == nil || !pp.ready || pp.renderer != r {return false}
++	tp := p.text_painter
++	if tp == nil || !tp.ready || tp.renderer != r || tp.pipeline == nil || pp.pipeline == nil {return false}
++	return true
+@@ -657 +546,0 @@
+-	b.unified_memory = gpu.unified_memory(painters.renderer)
+@@ -661 +550 @@
+-		device     = gpu.borrow_device(painters.renderer),
++		device     = painters.renderer.device,
+@@ -663 +552 @@
+-		quads      = make([dynamic]gpu.Quad, 0, 0, allocator),
++		quads      = make([dynamic]metal.Quad, 0, 0, allocator),
 --- a/frame.odin
 +++ b/frame.odin
-@@ -110 +110 @@
+@@ -9 +9 @@
+-import gpu "../../vendor/gekko/gpu"
++import metal "../../vendor/gekko/metal"
+@@ -11,0 +12,2 @@
++import NS "core:sys/darwin/Foundation"
++import MTL "vendor:darwin/Metal"
+@@ -52 +54 @@
+-preflight :: proc(p: ^Payload, enc: ^gpu.Encoder, attachment: ^gpu.Target, target: paths.Target) -> Error {
++preflight :: proc(p: ^Payload, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> Error {
+@@ -56 +58 @@
+-	if gpu.borrow_device(r) != p.device {return .Stale}
++	if r.device != p.device {return .Stale}
+@@ -58,3 +60,4 @@
+-	pixels, valid := gpu.encoder_extent(r, enc, attachment)
+-	if !valid {return .Metal}
+-	if pixels != target.pixels {return .Stale}
++	if enc->device() != p.device || attachment->device() != p.device {return .Metal}
++	if int(attachment->width()) != target.pixels.x || int(attachment->height()) != target.pixels.y {return .Stale}
++	if attachment->pixelFormat() != metal.PIXEL_FORMAT || attachment->sampleCount() != 1 {return .Metal}
++	if attachment->textureType() != ._2D || .RenderTarget not_in attachment->usage() {return .Metal}
+@@ -80 +83 @@
+-		if !gpu.rect_valid(quad.bounds) || !gpu.rect_valid(quad.clip) || !gpu.color_valid(quad.rgba) {return .Bad_Input}
++		if !metal.rect_valid(quad.bounds) || !metal.rect_valid(quad.clip) || !metal.color_valid(quad.rgba) {return .Bad_Input}
+@@ -96 +99 @@
+-frame_encode :: proc(f: ^Frame, enc: ^gpu.Encoder, attachment: ^gpu.Target, target: paths.Target) -> (sub: Submission, err: Error) {
++frame_encode :: proc(f: ^Frame, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> (sub: Submission, err: Error) {
+@@ -107 +110 @@
 -	empty := len(s.payload.ranges) == 0 && !s.payload.has_omitted
 +	empty := len(s.payload.ranges) == 0
+@@ -121,3 +124,4 @@
+-emit :: proc(p: ^Payload, enc: ^gpu.Encoder, attachment: ^gpu.Target, target: paths.Target) -> Error {
+-	gpu.reset_clip(enc, target.pixels)
+-	defer gpu.reset_clip(enc, target.pixels)
++emit :: proc(p: ^Payload, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, target: paths.Target) -> Error {
++	w, h := target.pixels.x, target.pixels.y
++	full := MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)}
++	enc->setScissorRect(full)
+@@ -128,0 +133 @@
++				enc->setScissorRect(full)
+@@ -134 +139 @@
+-			gpu.emit_quads(p.painters.renderer, enc, target.logical, target.pixels, p.quads[rg.first:rg.first + rg.count][:], nil)
++			metal.emit_quads(p.painters.renderer, enc, target.logical, target.pixels, p.quads[rg.first:rg.first + rg.count][:], nil)
+@@ -136,0 +142 @@
++				enc->setScissorRect(full)
+@@ -140,0 +147 @@
++				enc->setScissorRect(full)
+@@ -144,0 +152 @@
++	enc->setScissorRect(full)
 --- a/types.odin
 +++ b/types.odin
-@@ -105 +104,0 @@
+@@ -19 +19 @@
+-import gpu "../../vendor/gekko/gpu"
++import metal "../../vendor/gekko/metal"
+@@ -21,0 +22 @@
++import MTL "vendor:darwin/Metal"
+@@ -48 +49 @@
+-	renderer:      ^gpu.Renderer,
++	renderer:      ^metal.Renderer,
+@@ -57,2 +58,2 @@
+-	viewport: gpu.Rect,
+-	clip:     gpu.Rect,
++	viewport: metal.Rect,
++	clip:     metal.Rect,
+@@ -95 +96 @@
+-	device:      ^gpu.Device,
++	device:      ^MTL.Device,
+@@ -97 +98 @@
+-	quads:       [dynamic]gpu.Quad,
++	quads:       [dynamic]metal.Quad,
+@@ -104 +104,0 @@
 -	has_omitted: bool, // true when formerly retained work was culled before storage
+--- a/geometry.odin
++++ b/geometry.odin
+@@ -12 +12 @@
+-import gpu "../../vendor/gekko/gpu"
++import metal "../../vendor/gekko/metal"
+@@ -115 +115 @@
+-box_of :: proc "contextless" (r: gpu.Rect) -> Box {
++box_of :: proc "contextless" (r: metal.Rect) -> Box {
+@@ -134,6 +134,6 @@
+-box_rect :: proc "contextless" (b: Box) -> gpu.Rect {
+-	return gpu.Rect{b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0}
+-}
+-
+-@(private)
+-validate_rect_scalars :: proc "contextless" (r: gpu.Rect) -> Error {
++box_rect :: proc "contextless" (b: Box) -> metal.Rect {
++	return metal.Rect{b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0}
++}
++
++@(private)
++validate_rect_scalars :: proc "contextless" (r: metal.Rect) -> Error {
+@@ -150 +150 @@
+-validate_rect_limits :: proc "contextless" (r: gpu.Rect) -> Error {
++validate_rect_limits :: proc "contextless" (r: metal.Rect) -> Error {

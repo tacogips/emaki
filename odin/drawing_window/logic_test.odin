@@ -1,3 +1,4 @@
+#+test
 #+build darwin
 package emaki_drawing_window
 

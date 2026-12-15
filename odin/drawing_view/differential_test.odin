@@ -1,3 +1,4 @@
+#+test
 #+build darwin
 package drawing_view
 

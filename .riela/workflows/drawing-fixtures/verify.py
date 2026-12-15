@@ -11,7 +11,14 @@ sys.path.insert(0, str(root / "tests"))
 import gpu_boundary
 
 areas = ['odin/drawing_view', 'odin/drawing_window', 'tests/drawing_roundtrip']
-commands = [['mise', 'run', 'test:drawing-view'], ['mise', 'run', 'test:drawing-window'], ['odin', 'build', 'odin/drawing_view/bench_interleave', '-vet', '-o:speed', '-out:.raven/drawing-fixture-bench'], ['.raven/drawing-fixture-bench', '--mode', 'verify', '--warmup', '1', '--pairs', '2', '--scroll-cycles', '1']]
+# The benchmark imports a frozen painter. Reconstruct it with the four
+# checked blob hashes in a temporary tree before compiling the consumer.
+commands = [
+    ["mise", "run", "test:drawing-view"],
+    ["mise", "run", "test:drawing-window"],
+    ["python", "-B", "tests/drawing_bench/check.py", "--mode", "verify",
+     "--scale", "both", "--warmup", "1", "--pairs", "2", "--scroll-cycles", "1"],
+]
 log = Path(".raven/drawing-fixtures-check.log")
 log.parent.mkdir(exist_ok=True)
 passed = False
