@@ -22,7 +22,7 @@ both checks. See [test coverage](tests.md) for the remaining gaps.
 - `eval.odin`: guide/path evaluation, flattening, fallback shape, adjust-handle drag.
 - `spatial.odin`: grid spatial index and query scratch.
 - `routing.odin`: endpoint resolution, straight, manual and orthogonal routing, arrowheads.
-- `hit_test.odin`: prepared scene, point hit, marquee, selection handles, rotate, port snap.
+- `hit_testing.odin`: prepared scene, point hit, marquee, selection handles, rotate, port snap.
 - `diagram_test.odin`, `oracle_test.odin`, `alloc_test.odin`: tests (see below).
 - `proofs/Geometry.lean`: Lean model and proofs.
 
@@ -89,7 +89,7 @@ f64 behavior is covered by the numerical tests, not by proof.
 Not compiled or run in this session: the shell needed approval that was not
 available, so every R2 change below is unverified until the commands at the end run.
 
-- Finding 1: `hit_test.odin` now has standalone `hit_test_point` and `marquee_select`
+- Finding 1: `hit_testing.odin` now has standalone `hit_test_point` and `marquee_select`
   over a caller-owned `Spatial_Index`, matching `hit_test.rs`. The supplied index decides
   candidates and order; the document decides visibility, scene and geometry (first visible
   scene element with the ID, then first scene connector with the ID, as Rust `find`).

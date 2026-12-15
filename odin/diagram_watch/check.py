@@ -1,0 +1,186 @@
+"""Run every focused check for odin/diagram_watch from the repository root, in the foreground.
+
+Usage: python3 -B odin/diagram_watch/check.py [STEP...]
+
+Each step runs one argument-array subprocess, writes its complete combined output to
+.raven/diagram-watch-<step>.log (command first, exit status last) and prints
+"<step> exit=<n> log=<path>". Exits non-zero when any step failed. Nothing is downloaded,
+committed or published; generated files stay under .raven. Temporary files go to a private
+run directory under the per-checkout build root from scripts/odin_paths.py and only that run
+is removed on exit.
+
+Retrying: read .raven/diagram-watch-check.log (the summary of the last run) and
+odin/diagram_watch/review-loop.md first and resolve the most recent failure first.
+"""
+
+import glob
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RAVEN = ".raven/raven"
+QNT = "odin/diagram_watch/watch.qnt"
+TRACE_DIR = ".raven/diagram-watch-traces"
+SEED = "12345"
+# The workflow captures stdout in diagram-watch-check.log.
+SUMMARY = ".raven/diagram-watch-summary.log"
+BAD_MEMORY = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
+NEGATIVES = {
+    "publication": "st.pub0:",
+    "epoch": "catalog epoch advanced on commit:",
+    "authority": "st.gen:",
+    "parses": "st.parses within ",
+}
+
+
+def test_cmd(pkg, out):
+    return ["odin", "test", pkg, "-vet", BAD_MEMORY, f"-out:.raven/{out}"]
+
+
+def steps():
+    replay_bin = ".raven/diagram-watch-replay"
+    traces = lambda: sorted(glob.glob(f"{TRACE_DIR}/*.itf.json"))
+    table = [
+        ("odin-check", lambda: ["odin", "check", "odin/diagram_watch", "-no-entry-point", "-vet"]),
+        ("test-catalog", lambda: test_cmd("odin/diagram_catalog", "diagram-watch-catalog-tests")),
+        ("test-edit", lambda: test_cmd("odin/diagram_edit", "diagram-watch-edit-tests")),
+        ("test-watch", lambda: test_cmd("odin/diagram_watch", "diagram-watch-tests")),
+        ("test-window", lambda: test_cmd("odin/diagram_window", "diagram-watch-window-tests")),
+        (
+            "build-cli",
+            lambda: ["odin", "build", "odin/diagram_window/app", "-vet", "-out:.raven/diagram-watch-cli"],
+        ),
+        ("lean", lambda: [RAVEN, "lean", "prove", "odin/diagram_watch/Watch.lean"]),
+        ("quint-typecheck", lambda: ["quint", "typecheck", QNT]),
+        ("quint-witnesses", lambda: ["quint", "test", QNT, "--main", "watch", "--backend", "rust", "--match", "_run$"]),
+        (
+            "quint-run",
+            lambda: [
+                "quint", "run", QNT, "--main", "watch", "--invariant", "safe",
+                "--backend", "rust", "--max-samples", "1000", "--n-traces", "50",
+                "--max-steps", "60", "--seed", SEED,
+                "--out-itf", f"{TRACE_DIR}/{{seq}}.itf.json", "--verbosity", "1",
+            ],
+        ),
+        (
+            "replay-build",
+            lambda: [
+                "odin", "build", "odin/diagram_watch/replay", "-vet",
+                "-vet-packages:main,emaki_diagram_watch,emaki_diagram_window",
+                f"-out:{replay_bin}",
+            ],
+        ),
+        ("replay", lambda: [replay_bin, *traces()]),
+    ]
+    for neg in NEGATIVES:
+        # A deliberately perturbed observation must make the replay FAIL.
+        table.append((f"replay-negative-{neg}", lambda neg=neg: ["env", f"DIAGRAM_WATCH_NEGATIVE={neg}", replay_bin, *traces()]))
+    table += [
+        (
+            "deps-watch",
+            lambda: ["python3", "-B", DEPS, "odin/diagram_watch", "--forbid", "vendor/gekko"],
+        ),
+        (
+            "deps-cli",
+            lambda: [
+                "python3", "-B", DEPS, "odin/diagram_window/app",
+                "--require", "odin/diagram_watch", "--require", "vendor/gekko/metal",
+                "--forbid-tests-under", "odin",
+            ],
+        ),
+        ("builtin-assets", lambda: [sys.executable, "-B", "odin/diagram_watch/check.py", "--assets"]),
+    ]
+    return table
+
+
+def assets_identical():
+    """The builtin catalog asset embedded in Odin is byte-identical to its source file."""
+    # Rust baseline 6937479, crates/emaki-gpui/assets/shapes/flowchart.shapes.jsonl.
+    # The pinned digest also works in source archives without Git history.
+    src = "odin/diagram_catalog/assets/flowchart.shapes.jsonl"
+    with open(src, "rb") as f:
+        data = f.read()
+    if hashlib.sha256(data).hexdigest() != "71ce59e6fcc3fd96fd424aae71ba669c40c02a88901c06b8e97656309b3ac680":
+        print(f"{src}: bytes differ from Rust baseline", file=sys.stderr)
+        return 1
+    print(f"{src}: {len(data)} bytes identical to Rust baseline")
+    return 0
+
+
+def run_step(name, argv, env):
+    log = f".raven/diagram-watch-{name}.log"
+    expect_fail = name.startswith("replay-negative-")
+    with open(log, "w", encoding="utf-8") as out:
+        out.write("$ " + " ".join(argv) + "\n")
+        out.flush()
+        try:
+            code = subprocess.run(argv, stdout=out, stderr=subprocess.STDOUT, check=False, env=env).returncode
+        except OSError as err:
+            out.write(f"cannot start: {err}\n")
+            code = 127
+        out.write(f"\nexit status: {code}\n")
+    # A negative control passes only when the replay rejected the perturbation (exit 1),
+    # never when it could not start or crashed (126, 127, signals).
+    effective = code
+    if expect_fail or name == "replay":
+        with open(log, encoding="utf-8", errors="replace") as f:
+            output = f.read()
+        if expect_fail:
+            needle = NEGATIVES[name.removeprefix("replay-negative-")]
+            effective = int(not (code == 1 and " kind STATE_MISMATCH\n" in output
+                                 and f"\n  field {needle}" in output))
+        elif "Replayed 50 traces (watch) leaks=0 bad_frees=0" not in output:
+            effective = 1
+    print(f"{name} exit={code}{' (negative control: failure expected)' if expect_fail else ''} log={log}", flush=True)
+    return effective, code
+
+
+def main():
+    if sys.argv[1:] == ["--assets"]:
+        return assets_identical()
+    os.makedirs(".raven", exist_ok=True)
+    shutil.rmtree(TRACE_DIR, ignore_errors=True)
+    os.makedirs(TRACE_DIR, exist_ok=True)
+    table = dict(steps())
+    wanted = sys.argv[1:] or [n for n, _ in steps()]
+    for n in wanted:
+        if n not in table:
+            print(f"unknown step {n}", file=sys.stderr)
+            return 2
+    root = subprocess.run(
+        ["python3", "-B", "scripts/odin_paths.py"], capture_output=True, text=True, check=False
+    ).stdout.strip()
+    if not root:
+        print("scripts/odin_paths.py printed no build root", file=sys.stderr)
+        return 2
+    os.makedirs(root, exist_ok=True)
+    run_dir = tempfile.mkdtemp(prefix="run.", dir=root)
+    env = dict(os.environ, TMPDIR=run_dir, TMP=run_dir, TEMP=run_dir)
+    failed = []
+    lines = []
+    replay_ok = False
+    try:
+        for n in wanted:
+            effective, code = run_step(n, table[n](), env)
+            if n == "replay":
+                replay_ok = effective == 0
+            if n.startswith("replay-negative-") and not replay_ok:
+                print(f"{n} needs a successful clean replay in this run", file=sys.stderr)
+                effective = 1
+            lines.append(f"{n} exit={code} accepted={effective == 0}")
+            if effective != 0:
+                failed.append(n)
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+    with open(SUMMARY, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+        f.write("failed: " + (", ".join(failed) if failed else "none") + "\n")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

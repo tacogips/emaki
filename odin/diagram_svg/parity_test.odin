@@ -7,6 +7,7 @@
 //   * Independent reconstruction. Connector bytes and bounds are rebuilt from the diagram
 //     package (route_connector, arrowhead_geometry, flatten_cmds) and compared whole.
 //   * Structural parsing. A small well-formedness checker parses every escaped output.
+#+test
 package emaki_diagram_svg
 
 import dg "../diagram"

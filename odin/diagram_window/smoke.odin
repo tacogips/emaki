@@ -24,22 +24,29 @@ Smoke_Phase :: enum u8 {
 	Moving, // awaiting the frame after the pointer move
 	Undoing,
 	Redoing,
+	Waiting_Reload, // libraries only: ready marker printed, no draws, awaiting a committed reload
+	Reloading, // libraries only: awaiting the first frame of the reloaded catalog
 	Done,
 	Failed,
 }
 
 Smoke :: struct {
-	phase:          Smoke_Phase,
-	start_ns:       i64,
-	draws:          int,
-	armed:          bool, // an action is in effect and its completion is awaited
-	target_gen:     u64,
-	want_x:         f64,
-	want_undo:      bool,
-	want_redo:      bool,
-	verified:       int,
-	abandoned:      int,
-	pointer_events: int, // synthetic native pointer events seen by the hooks
+	phase:              Smoke_Phase,
+	start_ns:           i64,
+	draws:              int,
+	armed:              bool, // an action is in effect and its completion is awaited
+	target_gen:         u64,
+	target_epoch:       u64, // libraries only: catalog epoch the reload frame must carry
+	want_x:             f64,
+	want_undo:          bool,
+	want_redo:          bool,
+	verified:           int,
+	abandoned:          int,
+	pointer_events:     int, // synthetic native pointer events seen by the hooks
+	libs:               bool, // started with --library paths
+	base_gen:           u64, // identities recorded when the ready marker was printed
+	base_session_epoch: u64,
+	base_catalog_epoch: u64,
 }
 
 smoke_begin :: proc(h: ^Host) {
@@ -49,7 +56,80 @@ smoke_begin :: proc(h: ^Host) {
 		armed      = true,
 		target_gen = 1,
 		want_x     = 40,
+		libs       = h.libs != nil,
 	}
+	if h.smoke.libs {
+		smoke_print_meta(h, "smoke-loaded")
+	}
+}
+
+// One line of the coordinator protocol: the merged IDs in byte order and the live identities.
+// Streamed straight to standard output without building the line in memory.
+smoke_print_meta :: proc(h: ^Host, label: string) {
+	shapes := shape_defs(h)
+	fmt.printf("diagram-window: %s {{\"count\":%d,\"ids\":[", label, len(shapes))
+	for i in 0 ..< len(shapes) {
+		if i > 0 {fmt.print(",")}
+		print_json_string(shapes[i].id)
+	}
+	fmt.printfln(
+		"],\"generation\":%d,\"session_epoch\":%d,\"catalog_epoch\":%d}}",
+		h.sess.generation,
+		h.binding.session_epoch,
+		h.binding.catalog_epoch,
+	)
+}
+
+print_json_string :: proc(s: string) {
+	fmt.print("\"")
+	start := 0
+	for i in 0 ..< len(s) {
+		ch := s[i]
+		if ch >= 0x20 && ch != '"' && ch != '\\' {continue}
+		if i > start {fmt.print(s[start:i])}
+		switch ch {
+		case '"':
+			fmt.print("\\\"")
+		case '\\':
+			fmt.print("\\\\")
+		case:
+			fmt.printf("\\u%04x", int(ch))
+		}
+		start = i + 1
+	}
+	if start < len(s) {fmt.print(s[start:])}
+	fmt.print("\"")
+}
+
+// Called inside the reload guard right after a commit, before the display request. Any valid
+// changed set qualifies, including same-ID geometry changes.
+smoke_on_reload :: proc(h: ^Host) {
+	s := &h.smoke
+	if !s.libs || s.phase == .Done || s.phase == .Failed {
+		return
+	}
+	if s.phase != .Waiting_Reload {
+		smoke_fail(h, "a library reload arrived before the ready marker (%v)", s.phase)
+		return
+	}
+	next, ok := succ_gen(s.base_gen)
+	if !host_single_authority(h) || !ok || h.sess.generation != next || h.binding.catalog_epoch <= s.base_catalog_epoch || h.binding.session_epoch != s.base_session_epoch {
+		smoke_fail(h, "the reload did not keep a single authority with fresh identities")
+		return
+	}
+	s.phase = .Reloading
+	s.armed = true
+	s.target_gen = h.sess.generation
+	s.target_epoch = h.binding.catalog_epoch
+	s.want_x = 160 // the state after redo
+	s.want_undo = true
+	s.want_redo = false
+}
+
+@(private = "file")
+succ_gen :: proc(g: u64) -> (u64, bool) {
+	if g == max(u64) {return g, false}
+	return g + 1, true
 }
 
 smoke_fail :: proc(h: ^Host, format: string, args: ..any) {
@@ -83,6 +163,10 @@ smoke_on_complete :: proc(h: ^Host, meta: Frame_Meta) {
 	}
 	if meta.gen > s.target_gen {
 		smoke_fail(h, "frame of generation %d while waiting for %d", meta.gen, s.target_gen)
+		return
+	}
+	if s.phase == .Reloading && meta.catalog_epoch != s.target_epoch {
+		smoke_fail(h, "reload frame carries catalog epoch %d, want %d", meta.catalog_epoch, s.target_epoch)
 		return
 	}
 	if !meta.has_box || meta.x != s.want_x || meta.can_undo != s.want_undo || meta.can_redo != s.want_redo {
@@ -148,8 +232,23 @@ smoke_advance :: proc(h: ^Host) {
 		_ = host_run_plan(h, command_plan(.Redo, true))
 		_ = smoke_expect(h, 160, true, false, "redo")
 	case .Redoing:
+		if s.libs {
+			// Record the identities, then tell the coordinator it may replace a file. No draw
+			// is issued while waiting: the retained timer alone drives the poll.
+			s.base_gen = h.sess.generation
+			s.base_session_epoch = h.binding.session_epoch
+			s.base_catalog_epoch = h.binding.catalog_epoch
+			s.phase = .Waiting_Reload
+			fmt.println("diagram-window: smoke-ready")
+			return
+		}
 		s.phase = .Done
 		host_request_close(h) // after the final completion
+	case .Waiting_Reload:
+	case .Reloading:
+		smoke_print_meta(h, "smoke-reloaded")
+		s.phase = .Done
+		host_request_close(h)
 	case .Done, .Failed:
 	}
 }
@@ -172,7 +271,9 @@ smoke_tick :: proc(h: ^Host) {
 // operation was made and every frame settled.
 smoke_verdict :: proc(h: ^Host, result: window.Result) -> bool {
 	ok := true
-	if h.smoke.phase != .Done || h.smoke.verified != 4 {
+	want_verified := 4
+	if h.smoke.libs {want_verified = 5}
+	if h.smoke.phase != .Done || h.smoke.verified != want_verified {
 		fmt.eprintfln("diagram-window: smoke did not finish (stopped in %v after %d verified frames)", h.smoke.phase, h.smoke.verified)
 		ok = false
 	}

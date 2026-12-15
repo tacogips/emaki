@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // Acceptance-matrix gaps closed headless through the production hooks: rotate and adjust

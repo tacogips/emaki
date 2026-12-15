@@ -48,7 +48,7 @@ depends = ["build:cli"]
 run = "bin/raven verify"
 
 [tasks.test]
-depends = ["verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
@@ -356,6 +356,17 @@ run = [
   "mkdir -p .raven",
   "odin build odin/diagram_window/app -vet -vet-packages:main,emaki_diagram_window -out:.raven/diagram-window",
 ]
+
+[tasks."verify:diagram-watch"]
+depends = ["build:port-raven"]
+description = "Verify catalog reload with Lean, Quint and native replay"
+run = "python -B odin/diagram_watch/check.py"
+
+[tasks."smoke:diagram-watch"]
+depends = ["build:diagram-window"]
+env = { MTL_DEBUG_LAYER = "1" }
+description = "Replace an external library while the real Metal window is open"
+run = "python -B odin/diagram_watch/smoke.py .raven/diagram-window"
 
 [tasks."smoke:diagram-window"]
 depends = ["build:diagram-window"]

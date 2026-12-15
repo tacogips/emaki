@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // Allocation tests with a tracking allocator over the test allocator: every owner has one

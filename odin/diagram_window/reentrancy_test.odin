@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // Reentrancy, retained damage and the draw orchestration, tested headless.

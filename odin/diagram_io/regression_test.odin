@@ -1,4 +1,5 @@
 // regression_test.odin: minimized regressions for review round 2 (see review.md findings 1-3).
+#+test
 package emaki_diagram_io
 
 import dg "../diagram"

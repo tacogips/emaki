@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // Integration tests across the production packages and the file layer, with no window and
@@ -191,7 +192,7 @@ assemble_probe :: proc(h: ^Host) -> (out: Assembled) {
 		overlay_revision = fr.revision,
 	}
 	bundle: presenter.Bundle
-	out.st = presenter.presenter_assemble(&h.prs, h.source, params, &bundle)
+	out.st = presenter.presenter_assemble(active_presenter(h), h.source, params, &bundle)
 	out.gen = bundle.snapshot.generation
 	out.revision = bundle.revision
 	out.reused = bundle.reused

@@ -1,6 +1,7 @@
 // diagram_test.odin: fixtures transcribed from the inline Rust tests of camera.rs, spatial.rs,
 // port.rs, routing.rs, hit_test.rs, eval.rs, formula.rs and model.rs, plus f64 numerical checks.
 // Randomized oracle comparisons are in oracle_test.odin and allocator checks in alloc_test.odin.
+#+test
 package diagram
 
 import "core:fmt"

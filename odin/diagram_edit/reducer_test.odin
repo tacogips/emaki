@@ -1,5 +1,6 @@
 // reducer_test.odin: Rust-fixture translations, identity, atomicity, history, geometry and
 // integration checks for the typed reducer, session and projection.
+#+test
 package emaki_diagram_edit
 
 import dg "../diagram"

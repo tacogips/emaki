@@ -3,6 +3,7 @@
 // every later request fails; the sweep ends at the first run that injects nothing. After every
 // failure the live base, its borrows and the tracked allocation count must be unchanged and the
 // result must hold no partial data.
+#+test
 package emaki_diagram_catalog
 
 import dg "../diagram"

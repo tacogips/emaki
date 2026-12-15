@@ -12,6 +12,7 @@ package emaki_diagram_window
 // through process exit because a pending block still points into it.
 
 import "core:fmt"
+import watch "../diagram_watch"
 import window "../../vendor/gekko/window"
 
 WINDOW_TITLE :: "Diagram"
@@ -20,8 +21,47 @@ Cli :: struct {
 	mode:      Mode,
 	read_only: bool,
 	path:      string, // borrowed from the argument list
+	libs:      [watch.MAX_PATHS]string, // explicit --library paths in argument order, borrowed
+	nlibs:     int,
 	ok:        bool,
 	msg:       string,
+}
+
+// Validates one --library operand without any I/O.
+@(private = "file")
+library_operand :: proc(cli: ^Cli, p: string) -> bool {
+	if cli.nlibs >= watch.MAX_PATHS {
+		cli.msg = "too many --library paths"
+		return false
+	}
+	if len(p) > 0 && p[0] == '-' {
+		cli.msg = "a library path may not start with '-' (write ./ before it)"
+		return false
+	}
+	switch watch.validate_path(p) {
+	case .None:
+	case .Empty:
+		cli.msg = "empty library path"
+		return false
+	case .Too_Long:
+		cli.msg = "library path too long"
+		return false
+	case .Nul:
+		cli.msg = "library path contains NUL"
+		return false
+	case .Invalid_UTF8:
+		cli.msg = "library path is not valid UTF-8"
+		return false
+	}
+	for k in 0 ..< cli.nlibs {
+		if cli.libs[k] == p {
+			cli.msg = "duplicate --library path"
+			return false
+		}
+	}
+	cli.libs[cli.nlibs] = p
+	cli.nlibs += 1
+	return true
 }
 
 // Pure argument validation. `args` includes the program name.
@@ -31,7 +71,10 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 		rest = rest[1:]
 	}
 	smoke_seen, ro_seen, dd_seen := false, false, false
-	for a in rest {
+	pos := 0
+	for pos < len(rest) {
+		a := rest[pos]
+		pos += 1
 		switch {
 		case dd_seen:
 			if cli.path != "" {
@@ -57,6 +100,16 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 				return
 			}
 			smoke_seen = true
+		case a == "--library":
+			if pos >= len(rest) {
+				cli.msg = "--library needs a path"
+				return
+			}
+			operand := rest[pos]
+			pos += 1
+			if !library_operand(&cli, operand) {
+				return
+			}
 		case len(a) == 0:
 			cli.msg = "empty path"
 			return
@@ -91,7 +144,7 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 }
 
 usage :: proc() {
-	fmt.eprintln("usage: diagram-window [--read-only] [--] PATH | --smoke")
+	fmt.eprintln("usage: diagram-window [--read-only] [--library PATH]... [--] DOCUMENT | --smoke [--library PATH]...")
 }
 
 // Returns the process exit status.
@@ -124,10 +177,12 @@ run_app :: proc(args: []string) -> int {
 // Opens the document, runs the window and tears everything down once.
 run_host :: proc(h: ^Host, cli: Cli) -> int {
 	opened := false
+	libs := cli.libs // addressable copy of borrowed argument strings
+	explicit := libs[:cli.nlibs]
 	if cli.mode == .Edit {
-		opened = host_open_path(h, cli.path)
+		opened = host_open_path(h, cli.path, explicit)
 	} else {
-		opened = host_open_document(h, SMOKE_FIXTURE, "smoke")
+		opened = host_open_document(h, SMOKE_FIXTURE, "smoke", explicit)
 	}
 	if !opened {
 		if h.diag_len == 0 {

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_input
 
 // Round 2 tests: failure atomicity (allocation sweeps over every event kind, controller and

@@ -1,6 +1,7 @@
 // catalog_test.odin: native checks for load, merge, list, validation, wire typing and the
 // embedded library. Allocator faults live in fault_test.odin, geometry in eval_test.odin and the
 // editor/view clients in client_test.odin.
+#+test
 package emaki_diagram_catalog
 
 import dg "../diagram"

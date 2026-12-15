@@ -28,6 +28,7 @@ import codec "../diagram_io"
 import input "../diagram_input"
 import presenter "../diagram_presenter"
 import dview "../diagram_view"
+import watch "../diagram_watch"
 import gm "../../vendor/gekko/metal"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
@@ -58,6 +59,7 @@ Up :: enum u8 {
 	Path_Painter,
 	Text_Painter,
 	View,
+	Watcher,
 }
 Ups :: bit_set[Up;u8]
 
@@ -65,6 +67,7 @@ Ups :: bit_set[Up;u8]
 Frame_Meta :: struct {
 	seq:      u32,
 	gen:      u64,
+	catalog_epoch: u64, // catalog identity the frame was assembled against
 	x:        f64, // x of the element "box" at assembly (smoke evidence)
 	has_box:  bool,
 	can_undo: bool,
@@ -107,6 +110,17 @@ Host :: struct {
 	sess:           edit.Session,
 	ctrl:           input.Controller,
 	prs:            presenter.Presenter,
+	prs2:           presenter.Presenter, // staging slot for catalog reloads (see watch.odin)
+	active_slot:    u8, // which of prs and prs2 is the live presenter
+	active_cat:     ^catalog.Catalog, // the catalog the session, controller and presenter use
+	libs:           ^watch.Watcher, // external shape libraries, nil without --library
+	reader:         watch.Reader, // tests inject a scripted reader before open
+	lib_fs:         watch.Fs_Counters,
+	reload:         Reload_Stats,
+	last_reload:    Reload_Outcome,
+	stopping:       bool, // admission closed: no further reload work may start
+	fake_clock:     bool, // tests: host_clock returns clock_value
+	clock_value:    u64,
 	binding:        input.Binding,
 	source:         presenter.Source,
 	lc:             Lifecycle,
@@ -353,12 +367,16 @@ canon_equal :: proc(h: ^Host) -> bool {
 // Builds the single owner set from JSONL text: builtin catalog, parse, one session,
 // controller, presenter, matching epochs and bindings. Every acquisition is recorded in
 // `up` so a failure part way is unwound exactly once by host_destroy.
-host_open_document :: proc(h: ^Host, source: string, label: string) -> bool {
+host_open_document :: proc(h: ^Host, source: string, label: string, libs: []string = nil) -> bool {
 	if !catalog.load_builtin(&h.catalog_res, h.allocator) {
 		diag(h, "cannot load the builtin shape catalog")
 		return false
 	}
 	h.up += {.Catalog}
+	h.active_cat = &h.catalog_res.catalog
+	if len(libs) > 0 && !host_libs_start(h, libs) {
+		return false
+	}
 	pr: codec.Parse_Result
 	codec.parse_doc_jsonl(source, &pr, h.allocator)
 	defer codec.parse_result_destroy(&pr)
@@ -366,12 +384,21 @@ host_open_document :: proc(h: ^Host, source: string, label: string) -> bool {
 		diag(h, "%s:%d: %s", label, pr.err.line, pr.err.message)
 		return false
 	}
-	shapes := catalog.view(&h.catalog_res.catalog)
+	shapes := catalog.view(h.active_cat)
 	if st := edit.session_init(&h.sess, &pr.doc.doc, shapes, h.allocator); st != .Ok {
 		diag(h, "%s: cannot create the editing session: %v", label, st)
 		return false
 	}
 	h.up += {.Session}
+	if h.libs != nil {
+		// The identical validator the reload uses: the parsed document must fit the whole set.
+		rep: edit.Compat_Report
+		if !edit.catalog_validate(&h.sess, shapes, &rep) {
+			tx: watch.Text
+			diag(h, "%s: libraries: %s", label, compat_message(&tx, rep))
+			return false
+		}
+	}
 	if st := input.controller_init(&h.ctrl, h.allocator); st != .Ok {
 		diag(h, "cannot create the input controller: %v", st)
 		return false
@@ -390,13 +417,13 @@ host_open_document :: proc(h: ^Host, source: string, label: string) -> bool {
 	}
 	h.binding = input.Binding {
 		session       = &h.sess,
-		catalog       = &h.catalog_res.catalog,
+		catalog       = h.active_cat,
 		session_epoch = se,
 		catalog_epoch = ce,
 	}
 	h.source = presenter.Source {
 		session       = &h.sess,
-		catalog       = &h.catalog_res.catalog,
+		catalog       = h.active_cat,
 		session_epoch = se,
 		catalog_epoch = ce,
 	}
@@ -416,12 +443,15 @@ host_open_document :: proc(h: ^Host, source: string, label: string) -> bool {
 		return false
 	}
 	h.shape_idx = default_shape_index(h)
+	if h.libs != nil && !host_libs_finish(h) {
+		return false
+	}
 	return true
 }
 
 // Opens one existing file through a retained parent descriptor and then the document from
 // its exact bytes. The bytes stay as the disk baseline.
-host_open_path :: proc(h: ^Host, path: string) -> bool {
+host_open_path :: proc(h: ^Host, path: string, libs: []string = nil) -> bool {
 	data, ferr := file_open(&h.fs, path, h.allocator)
 	if ferr != .None {
 		diag(h, "%s: %s", path, file_error_text(ferr))
@@ -435,11 +465,11 @@ host_open_path :: proc(h: ^Host, path: string) -> bool {
 		return false
 	}
 	h.path = cloned
-	return host_open_document(h, h.disk, path)
+	return host_open_document(h, h.disk, path, libs)
 }
 
 shape_defs :: proc(h: ^Host) -> []dg.Shape_Def {
-	return catalog.view(&h.catalog_res.catalog).shapes
+	return catalog.view(h.active_cat).shapes
 }
 
 default_shape_index :: proc(h: ^Host) -> int {
@@ -457,7 +487,14 @@ host_single_authority :: proc(h: ^Host) -> bool {
 	if h.binding.session != &h.sess || h.source.session != &h.sess {
 		return false
 	}
-	if h.binding.catalog != h.source.catalog || h.binding.catalog != &h.catalog_res.catalog {
+	if h.binding.catalog != h.source.catalog || h.binding.catalog != h.active_cat || h.active_cat == nil {
+		return false
+	}
+	if h.libs != nil {
+		if h.active_cat != watch.active_catalog(h.libs) || h.sess.catalog != catalog.view(h.active_cat) {
+			return false
+		}
+	} else if h.active_cat != &h.catalog_res.catalog {
 		return false
 	}
 	if h.binding.session_epoch != h.source.session_epoch || h.binding.catalog_epoch != h.source.catalog_epoch {
@@ -471,6 +508,8 @@ host_destroy :: proc(h: ^Host) {
 	if h.leaked {
 		return // pending completion blocks still point into the host
 	}
+	host_watch_stop(h) // close admission first
+	timer_invalidate(h) // then make the timer unreachable before anything it reaches is freed
 	host_destroy_render(h)
 	timer_release(h)
 	if h.lc.phase == .Live {
@@ -480,6 +519,7 @@ host_destroy :: proc(h: ^Host) {
 	_ = lc_teardown(&h.lc)
 	if .Presenter in h.up {
 		presenter.presenter_destroy(&h.prs)
+		presenter.presenter_destroy(&h.prs2)
 		h.up -= {.Presenter}
 	}
 	if .Controller in h.up {
@@ -490,6 +530,9 @@ host_destroy :: proc(h: ^Host) {
 	if .Session in h.up {
 		edit.session_destroy(&h.sess)
 		h.up -= {.Session}
+	}
+	if .Watcher in h.up {
+		host_watch_destroy(h)
 	}
 	if .Catalog in h.up {
 		catalog.load_result_destroy(&h.catalog_res)

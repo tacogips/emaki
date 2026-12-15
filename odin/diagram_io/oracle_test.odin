@@ -4,6 +4,7 @@
 // table was derived by hand from the Rust sources. To compare with the real oracle, regenerate it
 // from the unchanged baseline (see implementation.md) over the same corpus, replace the file and
 // run this test again: any failure is then a genuine disagreement.
+#+test
 package emaki_diagram_io
 
 import "core:testing"

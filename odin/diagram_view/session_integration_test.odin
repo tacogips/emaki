@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 import "core:testing"

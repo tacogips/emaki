@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // Headless callback tests: the production hooks run on a Host with no AppKit window and

@@ -1,6 +1,7 @@
 // boundary_test.odin: independent boundary, ownership and allocation checks. Expectations come
 // from design.md (acceptance matrix), not from the implementation. Messages are not asserted
 // where design.md does not fix them; rejection is asserted by status or by !ok.
+#+test
 package emaki_diagram_io
 
 import "core:mem"

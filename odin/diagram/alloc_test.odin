@@ -1,6 +1,7 @@
 // alloc_test.odin: ownership and allocator checks with a tracking allocator and a
 // fail-the-Nth-allocation wrapper. Every owner has one destroy; failed builds leave no live
 // allocation and no observable change; repeated hits, snaps and transforms allocate nothing.
+#+test
 package diagram
 
 import "core:mem"

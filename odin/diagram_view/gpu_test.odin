@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 // Real offscreen Metal readback of the production painter against independent oracles at

@@ -1,5 +1,6 @@
 // round2_test.odin: R1 findings 1, 3 and 4: full style resolution, exact result state on
 // allocator errors, Rust command_api fixtures and the acceptance-matrix negatives.
+#+test
 package emaki_diagram_edit
 
 import dg "../diagram"

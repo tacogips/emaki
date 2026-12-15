@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // The production hooks under Gekko's fake backend: no AppKit, no GPU, no window. The fake

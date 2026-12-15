@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // Boundary tests: exact limits of the translation predicates, the lifecycle counters and

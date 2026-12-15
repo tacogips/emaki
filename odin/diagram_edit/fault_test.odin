@@ -1,6 +1,7 @@
 // fault_test.odin: allocation fault injection. A failing allocator wraps a tracking allocator;
 // every sweep fails the n-th allocation (and all later ones) for n = 1, 2, ... until a clean run
 // and checks, after each failure, that nothing published changed and that nothing leaked.
+#+test
 package emaki_diagram_edit
 
 import dg "../diagram"

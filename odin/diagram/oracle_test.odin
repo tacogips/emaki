@@ -8,6 +8,7 @@
 //   * hit tests: transformed polygon corners and world-space distances.
 // The 300 camera and 300 port rows use the Rust generators (seeds 1234567 and 7654321) of
 // tests/lean_oracle_math.rs. Each failing seed/index is reported in the message.
+#+test
 package diagram
 
 import "core:fmt"

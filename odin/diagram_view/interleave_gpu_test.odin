@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 // Real offscreen Metal BGRA readback A/B parity tests comparing the scalar production

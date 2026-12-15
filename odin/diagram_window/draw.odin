@@ -70,7 +70,7 @@ compose_prepare :: proc(h: ^Host, m: window.Metrics, meta: ^Frame_Meta) -> (targ
 		overlay_revision = fr.revision,
 	}
 	bundle: presenter.Bundle
-	if st := presenter.presenter_assemble(&h.prs, h.source, params, &bundle); st != .Ok {
+	if st := presenter.presenter_assemble(active_presenter(h), h.source, params, &bundle); st != .Ok {
 		diag(h, "presenter rejected the sources: %v", st)
 		return target, .Assemble
 	}
@@ -91,7 +91,8 @@ compose_prepare :: proc(h: ^Host, m: window.Metrics, meta: ^Frame_Meta) -> (targ
 	}
 	if meta != nil {
 		meta.gen = snap.generation
-		hi := edit.history_info(&h.sess, false)
+		meta.catalog_epoch = h.binding.catalog_epoch
+		hi :=edit.history_info(&h.sess, false)
 		meta.can_undo = hi.can_undo
 		meta.can_redo = hi.can_redo
 		meta.items = len(snap.doc.elements) + len(snap.doc.connectors)
@@ -242,7 +243,7 @@ timer_needed :: proc(h: ^Host) -> bool {
 	if h.lc.phase != .Live {
 		return false
 	}
-	return h.lc.deferred || lc_occupied(&h.lc) > 0 || (h.mode == .Smoke && h.smoke.phase != .Done)
+	return h.lc.deferred || lc_occupied(&h.lc) > 0 || (h.mode == .Smoke && h.smoke.phase != .Done) || host_watch_live(h)
 }
 
 service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
@@ -266,6 +267,9 @@ host_tick :: proc(h: ^Host) {
 		host_request_display(h)
 	}
 	host_settle(h)
+	// Library polling lives here and only here: the service timer, never a draw, a completion
+	// or a GPU callback. host_watch_tick applies every gate before any file access.
+	_ = host_watch_tick(h, host_clock(h))
 	if h.mode == .Smoke {
 		smoke_tick(h)
 	}
@@ -391,6 +395,10 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			return false
 		}
 	}
+	if host_watch_live(h) && !timer_start(h) {
+		fail(h, "cannot start the library service timer")
+		return false
+	}
 	update_title(h)
 	return true
 }
@@ -398,6 +406,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
+	host_watch_stop(h) // admission first, then the timer, then everything it can reach
 	lc_close(&h.lc)
 	timer_invalidate(h)
 	drain_for_close(h)

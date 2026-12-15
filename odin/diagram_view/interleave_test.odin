@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 // CPU, contract, preflight, lifetime and allocator-tracking tests for the scalar

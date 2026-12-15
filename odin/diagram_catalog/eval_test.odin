@@ -2,6 +2,7 @@
 // own; these tests run dg.evaluate_shape on loaded shapes (every built-in, user overrides and
 // synthetic curves) and check finiteness, counts, borrowed IDs and guide-driven coordinates.
 // Differential comparison with Rust eval::evaluate_shape is the offline oracle in design.md.
+#+test
 package emaki_diagram_catalog
 
 import dg "../diagram"

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // File safety: isolated fixture directories under .raven, real files, real descriptors.

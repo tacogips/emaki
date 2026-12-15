@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_input
 
 // Round 3 tests: the Round 2 Finding 2 acceptance-matrix items that need fixtures the shared

@@ -1,5 +1,6 @@
 // standalone_test.odin: hit_test_point / marquee_select against a caller-owned Spatial_Index
 // (hit_test.rs::hit_test_scene_order_and_marquee) and index_rebuild.
+#+test
 package diagram
 
 import "core:testing"

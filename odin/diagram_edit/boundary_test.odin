@@ -1,6 +1,7 @@
 // boundary_test.odin: independent differential, boundary, allocation and integration checks.
 // They use only the public surface and expectations derived from design.md and reducer.rs,
 // not values copied from the implementation. NOT YET COMPILED OR RUN (see tests.md).
+#+test
 package emaki_diagram_edit
 
 import "core:math"

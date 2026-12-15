@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 // Shared fixtures and the offscreen Metal harness. Only this file (and the tests using it)

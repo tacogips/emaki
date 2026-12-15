@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 // Round 2 regressions, one independent test per review finding (review.md R1). Each fails

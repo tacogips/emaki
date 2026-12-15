@@ -2,6 +2,7 @@
 // through the same dg types, of diagram_view). Only CPU data is used: no window, GPU or view
 // import. The sidecar projection is checked on the catalog side (full style defaults keyed by
 // shape ID) together with the dg stroke width that the geometry reads.
+#+test
 package emaki_diagram_catalog
 
 import dg "../diagram"

@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_window
 
 // Real offscreen Metal readback of the window's production assembly and encoding path:

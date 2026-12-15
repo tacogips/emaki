@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 // Independent differential, boundary, allocation and integration tests. They use only

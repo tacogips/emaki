@@ -4,6 +4,7 @@
 // the Rust semantics. Whole-document tests build real edit.Session revisions. Allocator tests
 // fail every allocation and resize in turn. Rust byte comparisons for the same fixtures are
 // produced by the oracle driver described in implementation.md (kept under .raven).
+#+test
 package emaki_diagram_svg
 
 import dg "../diagram"

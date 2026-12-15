@@ -1,4 +1,4 @@
-// hit_test.odin: point-in-shape and segment-distance primitives, the prepared scene (spatial
+// hit_testing.odin: point-in-shape and segment-distance primitives, the prepared scene (spatial
 // index, flattened element contours, hit routes) with allocation-free point hits and marquee,
 // and the canvas caller helpers (selection handles, port snapping, rotation snapping)
 // that design.md asks to keep reusable (hit_test.rs, command.rs::rebuild, diagram_canvas).

@@ -1,6 +1,7 @@
 // Oracle table for odin/diagram_io: regenerate with .raven/diagram-io-oracle (see implementation.md).
 // The checked-in values below were derived by hand from the Rust sources (jsonl.rs, model.rs,
 // serde_json rules); they have NOT been produced by running the baseline.
+#+test
 package emaki_diagram_io
 
 ORACLE_CASES := [?]Oracle_Case {

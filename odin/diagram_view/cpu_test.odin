@@ -1,4 +1,5 @@
 #+build darwin
+#+test
 package emaki_diagram_view
 
 // CPU contract tests: colors, styles, conversion, handle inversion, ordering, limits,
