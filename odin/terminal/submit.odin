@@ -11,7 +11,7 @@ import "../vim"
 // Stream budget before the diagnostic headroom. The decoded text of one
 // submission never exceeds MAX_CLEAN_BYTES plus the prompt.
 @(private)
-STREAM_LIMIT :: uint(MAX_CLEAN_BYTES - 2 * MAX_DIAGNOSTIC_BYTES)
+STREAM_LIMIT :: uint(MAX_CLEAN_BYTES - 3 * MAX_DIAGNOSTIC_BYTES - len(TRUNCATION_MARKER) - 2)
 
 // build_output decodes `lead`, stdout, stderr, the diagnostic and the truncation
 // marker into `d`, then appends `prompt` (when nonempty). stdout always finishes
@@ -40,6 +40,7 @@ build_output :: proc(
 	diag := diagnostic
 	if len(diag) > MAX_DIAGNOSTIC_BYTES {
 		diag = diag[:MAX_DIAGNOSTIC_BYTES]
+		truncated = true
 	}
 
 	if lead != "" {
@@ -52,11 +53,15 @@ build_output :: proc(
 	decoder_feed(d, transmute([]u8)err_s)
 	decoder_finish(d)
 
-	d.max_out = uint(MAX_CLEAN_BYTES) // headroom for the diagnostic, marker and LF
+	// A partial scalar seals the streams. Reserve separate space for the
+	// diagnostic (up to three bytes per input byte), marker and final LF.
+	stream_cut := d.truncated
+	d.truncated = false
+	d.max_out = uint(MAX_CLEAN_BYTES)
 	if diag != "" {
 		decoder_literal(d, diag, pen_error())
 	}
-	if truncated || d.truncated || d.runs_truncated {
+	if truncated || stream_cut || d.truncated || d.runs_truncated {
 		if len(d.out) > 0 && d.out[len(d.out) - 1] != '\n' {
 			decoder_literal(d, "\n", Pen{})
 		}
@@ -68,6 +73,7 @@ build_output :: proc(
 	if d.failed {
 		return .Out_Of_Memory
 	}
+	d.truncated = d.truncated || stream_cut
 	if prompt != "" {
 		if _, aerr := append(&d.out, ..transmute([]u8)prompt); aerr != nil {
 			return .Out_Of_Memory

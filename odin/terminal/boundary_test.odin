@@ -569,3 +569,54 @@ session_retire_after_cancel :: proc(t: ^testing.T, s: ^Session, loc := #caller_l
 	testing.expect_value(t, st, Complete_Status.Applied, loc = loc)
 	testing.expect_value(t, err, Error.None, loc = loc)
 }
+
+@(test)
+test_decoder_keeps_scalar_prefix :: proc(t: ^testing.T) {
+	// Even the smaller suffix must be dropped when the next scalar cannot fit.
+	inputs := []string{"a猫x", "a😀é", "a\xffx", "a\xe2x"}
+	for input in inputs {
+		for split in 0 ..= len(input) {
+			d: Decoder
+			decoder_init(&d, 3, 4, context.allocator)
+			defer decoder_destroy(&d)
+			decoder_begin(&d, pen_error())
+			decoder_feed(&d, transmute([]u8)input[:split])
+			decoder_feed(&d, transmute([]u8)input[split:])
+			decoder_finish(&d)
+			testing.expect(t, d.truncated)
+			testing.expect_value(t, string(d.out[:]), "a")
+			testing.expect_value(t, len(d.runs), 1)
+			if len(d.runs) == 1 {
+				testing.expect_value(t, d.runs[0], Run{0, 1, pen_error()})
+			}
+		}
+	}
+}
+
+@(test)
+test_literal_preserves_error_pen :: proc(t: ^testing.T) {
+	d: Decoder
+	new_decoder(&d, context.allocator)
+	defer decoder_destroy(&d)
+	diag :: "bad\x1b[0m:猫\x1b]x\x07\t!\r\n"
+	expected :: "bad[0m:猫]x\t!\n"
+	testing.expect_value(t, build_output(&d, "", "", "", diag, false, "> "), Error.None)
+	testing.expect_value(t, string(d.out[:]), expected + "> ")
+	testing.expect_value(t, len(d.runs), 1)
+	if len(d.runs) == 1 {
+		testing.expect_value(t, d.runs[0], Run{0, len(expected), pen_error()})
+	}
+}
+
+@(test)
+test_completion_diagnostic_byte_limit :: proc(t: ^testing.T) {
+	d: Decoder
+	new_decoder(&d, context.allocator)
+	defer decoder_destroy(&d)
+	raw: [MAX_DIAGNOSTIC_BYTES + 1]u8
+	for &b in raw {b = 0xff}
+	testing.expect_value(t, build_output(&d, "", "", "", string(raw[:]), false, "> "), Error.None)
+	output := string(d.out[:])
+	testing.expect_value(t, strings.count(output, "�"), MAX_DIAGNOSTIC_BYTES)
+	testing.expect(t, strings.has_suffix(output, "\n" + TRUNCATION_MARKER + "\n> "))
+}

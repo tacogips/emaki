@@ -280,7 +280,7 @@ Decoder :: struct {
 	csi_bad:        bool,
 	max_out:        uint,
 	max_runs:       uint,
-	truncated:      bool, // output bytes were dropped at max_out
+	truncated:      bool, // stop at the first scalar that cannot fit
 	runs_truncated: bool, // pen runs were dropped at max_runs
 	failed:         bool, // sticky allocation failure; the contents are unusable
 }
@@ -332,16 +332,19 @@ decoder_finish :: proc(d: ^Decoder) {
 	flush_run(d)
 }
 
-// decoder_literal appends trusted text under one pen as its own stream.
+// Drop control bytes in literal text without interpreting ANSI sequences.
+// Their printable payload stays visible under the supplied pen.
 decoder_literal :: proc(d: ^Decoder, text: string, pen: Pen) {
 	decoder_begin(d, pen)
-	decoder_feed(d, transmute([]u8)text)
+	for b in transmute([]u8)text {
+		ground_byte(d, b, false)
+	}
 	decoder_finish(d)
 }
 
 @(private)
 emit_raw :: proc(d: ^Decoder, b: u8) {
-	if uint(len(d.out)) >= d.max_out {
+	if d.truncated || uint(len(d.out)) >= d.max_out {
 		d.truncated = true
 		return
 	}
@@ -352,7 +355,7 @@ emit_raw :: proc(d: ^Decoder, b: u8) {
 
 @(private)
 emit_bytes :: proc(d: ^Decoder, bs: []u8) {
-	if uint(len(d.out)) + uint(len(bs)) > d.max_out {
+	if d.truncated || uint(len(d.out)) + uint(len(bs)) > d.max_out {
 		d.truncated = true
 		return
 	}
@@ -500,7 +503,7 @@ csi_byte :: proc(d: ^Decoder, b: u8) {
 }
 
 @(private)
-ground_byte :: proc(d: ^Decoder, b: u8) {
+ground_byte :: proc(d: ^Decoder, b: u8, allow_escape := true) {
 	if d.u8_need > 0 {
 		if b >= d.u8_lo && b <= d.u8_hi {
 			d.u8_buf[d.u8_len] = b
@@ -520,7 +523,7 @@ ground_byte :: proc(d: ^Decoder, b: u8) {
 	switch {
 	case b < 0x80:
 		switch {
-		case b == 0x1B:
+		case b == 0x1B && allow_escape:
 			d.state = .Esc
 		case b == '\n' || b == '\t' || (b >= 0x20 && b != 0x7F):
 			emit_raw(d, b)
