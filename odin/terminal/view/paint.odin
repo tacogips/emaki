@@ -264,41 +264,33 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 	s := v.s
 	quad(v, 0, 0, w, HEADER_H, full, HEADER_BG)
 	snap := term.session_vim_snapshot(s)
-	mode := snap.label
-	if len(snap.pending) > 0 {
-		mode = strings.concatenate({snap.label, " ", snap.pending}, context.temp_allocator)
-	}
-	phase := term.session_phase(s)
-	ty := HEADER_H / 2
-	x := PAD
-	if l := view_label(v, mode, .Accent); l != nil && l.ok && l.sprite.texture != nil {
-		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, full})
-		x += l.w + 16
-	}
+	gap := " " if len(snap.pending) > 0 else ""
+	mode := strings.concatenate({"TERM: ", snap.label, gap, snap.pending}, context.temp_allocator)
 	bx, by, bw, bh := button_rect(w)
-	// The status badge ("Hop N targets", "running…") owns the strip left of the button;
-	// the hint is clipped before it so the two never overlap on a narrow window.
-	status: ^Label
-	status_x := bx - 8
-	if v.hop_active {
-		count := view_hop_count(v)
-		str := strings.concatenate({"Hop ", itoa(count), " targets"}, context.temp_allocator)
-		status = view_label(v, str, .Count)
-	} else if phase == .Running || phase == .Cancelling {
+	ty := HEADER_H / 2
+	// Reserve the button and transient process status before clipping the mode and hint.
+	right := bx - 8
+	phase := term.session_phase(s)
+	if phase == .Running || phase == .Cancelling {
 		str := "running…" if phase == .Running else "cancelling…"
-		status = view_label(v, str, .Accent)
+		if status := view_label(v, str, .Accent); status != nil && status.ok && status.sprite.texture != nil {
+			right -= status.w
+			append(&v.draws, text.Draw{&status.sprite, {right, ty + status.asc / 2 - 1}, full})
+			right -= 8
+		}
 	}
-	have_status := status != nil && status.ok && status.sprite.texture != nil
-	if have_status {
-		status_x = bx - status.w - 10
+	x := PAD
+	clip := gm.Rect{0, 0, max(right, 0), HEADER_H}
+	if l := view_label(v, mode, .Mode); l != nil && l.ok && l.sprite.texture != nil && right > x {
+		append(&v.draws, text.Draw{&l.sprite, {x + l.pad, ty - l.h / 2 + l.pad + l.asc}, clip})
+		x += l.w + 10
 	}
-	hint_clip := gm.Rect{0, 0, max(status_x - 8, 0), HEADER_H}
-	if l := view_label(v, HINT_TEXT, .Muted); l != nil && l.ok && l.sprite.texture != nil && hint_clip.width > x {
-		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, hint_clip})
+	hint := HINT_TEXT
+	if v.hop_active {
+		hint = strings.concatenate({"HOP ACTIVE (", itoa(view_hop_count(v)), " targets) — type label to jump, Esc to cancel"}, context.temp_allocator)
 	}
-	if have_status {
-		pad := status.pad if v.hop_active else 0
-		append(&v.draws, text.Draw{&status.sprite, {status_x + pad, ty + status.asc / 2 - 1}, full})
+	if l := view_label(v, hint, .Muted); l != nil && l.ok && l.sprite.texture != nil && right > x {
+		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
 	}
 	if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
 		px := bx + (bw - l.w) / 2 + l.pad

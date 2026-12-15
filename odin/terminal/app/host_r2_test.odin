@@ -211,3 +211,19 @@ detach_keeps_a_bound_projection_and_retries :: proc(t: ^testing.T) {
 	testing.expect(t, host_detach_text(&h))
 	testing.expect(t, !h.detach_pending && .Proj not_in h.up)
 }
+
+@(test)
+only_outermost_text_return_resets_a_dirty_projection :: proc(t: ^testing.T) {
+	h: Host
+	setup(t, &h, hold)
+	defer host_teardown(&h)
+	h.in_native = 2
+	h.view.proj.dirty = true
+	before := h.view.proj.resyncs
+	text_done(&h)
+	testing.expect(t, h.view.proj.dirty)
+	testing.expect_value(t, h.view.proj.resyncs, before)
+	text_done(&h)
+	testing.expect(t, !h.view.proj.dirty)
+	testing.expect_value(t, h.view.proj.resyncs, before + 1)
+}

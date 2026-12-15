@@ -476,6 +476,22 @@ gpu_zero_size_frame_clears_and_recovers :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------
 // Hop badges and the IME underline
 
+// Inspect the encoded frame rather than the cache, which retains both hints.
+@(private = "file")
+header_drawn :: proc(v: ^View, prefix: string) -> bool {
+	for key, label in v.labels {
+		if !strings.has_prefix(key, prefix) {
+			continue
+		}
+		for draw in v.draws {
+			if draw.sprite == &label.sprite {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 check_hop :: proc(t: ^testing.T, scale: f64) {
 	g: Rig
 	if !rig_open(t, &g) {
@@ -490,10 +506,15 @@ check_hop :: proc(t: ^testing.T, scale: f64) {
 		return
 	}
 	testing.expect_value(t, count(base, area, yellow), 0)
+	testing.expect(t, header_drawn(&g.v, "TERM: "))
+	testing.expect(t, header_drawn(&g.v, HINT_TEXT))
+	testing.expect(t, count(base, box_of(PAD, 0, 72, HEADER_H, scale), cyan) > 500)
 	testing.expect_value(t, view_hop_start(&g.v, .Word), Hop_Outcome.Started)
 	testing.expect_value(t, term.session_owner(&g.s), term.Owner.Hop)
 	hop, hok := render(t, &g, LW, LH, scale)
 	if hok {
+		testing.expect(t, header_drawn(&g.v, "HOP ACTIVE ("))
+		testing.expect(t, !header_drawn(&g.v, HINT_TEXT))
 		testing.expect(t, count(hop, area, yellow) > 20, "opaque Hop badges")
 		testing.expect_value(t, outside_content(hop, scale), 0)
 	}
@@ -501,6 +522,8 @@ check_hop :: proc(t: ^testing.T, scale: f64) {
 	testing.expect(t, term.session_owner(&g.s) != term.Owner.Hop)
 	after, aok := render(t, &g, LW, LH, scale)
 	if aok {
+		testing.expect(t, !header_drawn(&g.v, "HOP ACTIVE ("))
+		testing.expect(t, header_drawn(&g.v, HINT_TEXT))
 		testing.expect_value(t, count(after, area, yellow), 0)
 	}
 }
@@ -554,4 +577,48 @@ gpu_preedit_underline_1x :: proc(t: ^testing.T) {
 @(test)
 gpu_preedit_underline_2x :: proc(t: ^testing.T) {
 	check_preedit(t, 2)
+}
+
+@(test)
+ime_geometry_defers_projection_reset_during_screen_conversion :: proc(t: ^testing.T) {
+	g: Rig
+	if !rig_open(t, &g) {
+		return
+	}
+	defer rig_close(t, &g)
+	if !testing.expect(t, view_proj_start(&g.v)) {
+		return
+	}
+	_, ok := render(t, &g, LW, LH, 2)
+	if !ok {
+		return
+	}
+	Probe :: struct {
+		v: ^View,
+		depth: int,
+	}
+	probe := Probe{v = &g.v}
+	convert :: proc(user: rawptr, x, y, w, h: f64) -> (f64, f64, f64, f64, bool) {
+		p := (^Probe)(user)
+		p.depth = p.v.proj.in_hook
+		p.v.proj.dirty = true
+		view_proj_flush(p.v)
+		return x, y, w, h, true
+	}
+	g.v.screen_user = &probe
+	g.v.to_screen, g.v.from_screen = convert, convert
+	s := view_ime_session(&g.v)
+	rect, _, found := ime.first_rect(s, ime.Range{0, 0})
+	testing.expect(t, found)
+	testing.expect_value(t, probe.depth, 1)
+	testing.expect_value(t, g.v.proj.in_hook, 0)
+	testing.expect(t, g.v.proj.dirty)
+	view_proj_flush(&g.v)
+	probe.depth = 0
+	testing.expect_value(t, ime.index_for_point(s, ime.Point{rect.x, rect.y}), uint(0))
+	testing.expect_value(t, probe.depth, 1)
+	testing.expect_value(t, g.v.proj.in_hook, 0)
+	testing.expect(t, g.v.proj.dirty)
+	view_proj_flush(&g.v)
+	testing.expect(t, view_proj_valid(&g.v))
 }

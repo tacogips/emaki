@@ -281,9 +281,12 @@ proj_changed :: proc(user: rawptr, kind: ime.Change_Kind, _: ime.View, new: ime.
 }
 
 proj_command :: proc(user: rawptr, sel: rawptr) -> bool {
-	if sel == nil {
+	if user == nil || sel == nil {
 		return false
 	}
+	v := (^View)(user)
+	v.proj.in_hook += 1
+	defer v.proj.in_hook -= 1
 	switch string(ObjC.sel_getName(NS.SEL(sel))) {
 	case "insertNewline:", "insertLineBreak:", "insertNewlineIgnoringFieldEditor:", "insertTab:", "insertBacktab:":
 		return true // consumed: a selector carries no event provenance and never submits
@@ -295,6 +298,8 @@ proj_command :: proc(user: rawptr, sel: rawptr) -> bool {
 // host when it supplied a conversion).
 proj_caret :: proc(user: rawptr, iv: ime.View, lo, hi: int) -> (r: ime.Rect, actual_hi: int, ok: bool) {
 	v := (^View)(user)
+	v.proj.in_hook += 1
+	defer v.proj.in_hook -= 1
 	c, cok := view_content(v)
 	if !cok || !v.font_ok || (!v.proj.composing && !view_proj_valid(v)) {
 		return {}, 0, false
@@ -330,6 +335,8 @@ proj_caret :: proc(user: rawptr, iv: ime.View, lo, hi: int) -> (r: ime.Rect, act
 
 proj_hit :: proc(user: rawptr, iv: ime.View, pt: ime.Point) -> (offset: int, ok: bool) {
 	v := (^View)(user)
+	v.proj.in_hook += 1
+	defer v.proj.in_hook -= 1
 	c, cok := view_content(v)
 	if !cok || !v.font_ok || (!v.proj.composing && !view_proj_valid(v)) {
 		return 0, false

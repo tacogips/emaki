@@ -363,7 +363,7 @@ Label_Slot :: enum u8 {
 	Muted,
 	Accent,
 	Button,
-	Count,
+	Mode,
 }
 
 @(private)
@@ -377,8 +377,8 @@ slot_style :: proc(slot: Label_Slot) -> (ink: Rgba, bg: Rgba, pad: f64, size: f6
 		return ACCENT, {}, 0, HINT_SIZE
 	case .Button:
 		return HOP_FG, ACCENT, 4, HINT_SIZE
-	case .Count:
-		return HOP_FG, HOP_BG, 3, HINT_SIZE
+	case .Mode:
+		return BG, ACCENT, 3, HINT_SIZE
 	}
 	return FG, {}, 0, HINT_SIZE
 }

@@ -138,6 +138,9 @@ text_gate :: proc(h: ^Host) -> bool {
 
 text_done :: proc(h: ^Host) {
 	h.in_native -= 1
+	if h.in_native > 0 {
+		return
+	}
 	if !h.closing && !h.closed {
 		tv.view_proj_flush(&h.view) // never reset a projection over a closed session
 	}
