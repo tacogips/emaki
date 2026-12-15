@@ -1,12 +1,19 @@
 [tools]
 python = "3.13.18"
 odin = "dev-2026-12"
-node = "24.22.1"
 java = "temurin-21.0.13.1+2.0.LTS"
-"npm:@informalsystems/quint" = "0.35.0"
 
-[settings]
-npm.package_manager = "npm"
+[tools."github:quint-co/quint"]
+version = "0.35.0"
+format = "raw"
+bin = "quint"
+
+[tools."github:quint-co/quint".platforms]
+macos-x64 = { asset_pattern = "quint-macos-amd64" }
+macos-arm64 = { asset_pattern = "quint-macos-arm64" }
+linux-x64 = { asset_pattern = "quint-linux-amd64" }
+linux-arm64 = { asset_pattern = "quint-linux-arm64" }
+windows-x64 = { asset_pattern = "quint-pc-amd64.exe", bin = "quint.exe" }
 [tools."github:leanprover/lean4"]
 version = "4.36.0"
 strip_components = 1
@@ -152,7 +159,7 @@ run = [
   "odin test odin/editor/vim_replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/binding-tests",
   ".raven/raven lean prove odin/editor/proofs/VimBinding.lean",
   ".raven/raven quint check odin/editor/vim_binding.qnt",
-  "quint test odin/editor/vim_binding.qnt --backend typescript --out-itf '.raven/binding-{test}.itf.json'",
+  "quint test odin/editor/vim_binding.qnt --backend rust --out-itf '.raven/binding-{test}.itf.json'",
   "odin build odin/editor/vim_replay -vet -vet-packages:main -out:.raven/binding-replay",
   ".raven/binding-replay .raven/binding-unicodePasteTest.itf.json .raven/binding-countedMoveTest.itf.json .raven/binding-equalTextRestoreTest.itf.json",
   "RAVEN_RUNNER=odin/editor/vim_replay .raven/raven quint test odin/editor/vim_binding.qnt safe 100 60 12345",
@@ -186,7 +193,7 @@ run = [
   "odin test odin/mac/replay -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/mac-replay-tests",
   "odin build odin/mac/replay -out:.raven/mac-input-replay",
   ".raven/mac-input-replay tests/regression/mac-input-action.itf.json",
-  "quint test odin/mac/input.qnt --backend typescript --out-itf '.raven/mac-{test}.itf.json'",
+  "quint test odin/mac/input.qnt --backend rust --out-itf '.raven/mac-{test}.itf.json'",
   ".raven/mac-input-replay .raven/mac-joinedCancelTest.itf.json .raven/mac-surrogateTest.itf.json .raven/mac-undoBranchTest.itf.json",
   ".raven/raven quint check odin/mac/input.qnt",
   "RAVEN_RUNNER=odin/mac/replay .raven/raven quint test odin/mac/input.qnt safe 100 60 12345",
@@ -428,7 +435,7 @@ depends = ["build:port-raven"]
 run = [
   ".raven/raven lean prove odin/editor/proofs/Styles.lean",
   ".raven/raven quint check odin/editor/styles.qnt",
-  "quint test odin/editor/styles.qnt --backend typescript --seed=12345 --out-itf '.raven/editor-styles-{test}.itf.json'",
+  "quint test odin/editor/styles.qnt --backend rust --seed=12345 --out-itf '.raven/editor-styles-{test}.itf.json'",
   "odin build odin/editor/style_replay -vet -vet-packages:main -out:.raven/editor-styles-replay",
   ".raven/editor-styles-replay tests/regression/editor-rust-slash.itf.json .raven/editor-styles-rustSlashTest.itf.json .raven/editor-styles-markDropTest.itf.json .raven/editor-styles-formatDropTest.itf.json .raven/editor-styles-rustLineCommentTest.itf.json .raven/editor-styles-rustBlockCommentTest.itf.json .raven/editor-styles-rustMultiRowBlockCommentTest.itf.json",
   "RAVEN_RUNNER=odin/editor/style_replay .raven/raven quint test odin/editor/styles.qnt safe 100 60 12345",
@@ -440,7 +447,7 @@ depends = ["build:port-raven"]
 run = [
   ".raven/raven lean prove odin/mac/proofs/VimRoute.lean",
   ".raven/raven quint check odin/mac/vim_route.qnt",
-  "quint test odin/mac/vim_route.qnt --backend typescript --seed=12345 --out-itf '.raven/vim-route-{test}.itf.json'",
+  "quint test odin/mac/vim_route.qnt --backend rust --seed=12345 --out-itf '.raven/vim-route-{test}.itf.json'",
   "odin build odin/mac/vim_replay -vet -vet-packages:main -out:.raven/vim-route-replay",
   ".raven/vim-route-replay tests/regression/mac-vim-mark-blur.itf.json .raven/vim-route-finishMarkOnceTest.itf.json",
   "RAVEN_RUNNER=odin/mac/vim_replay .raven/raven quint test odin/mac/vim_route.qnt safe 100 60 12345",
@@ -453,7 +460,7 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = [
   ".raven/raven lean prove odin/metalview/proofs/Styles.lean",
   ".raven/raven quint check odin/metalview/styles.qnt",
-  "quint test odin/metalview/styles.qnt --backend typescript --seed=12345 --out-itf '.raven/metal-styles-{test}.itf.json'",
+  "quint test odin/metalview/styles.qnt --backend rust --seed=12345 --out-itf '.raven/metal-styles-{test}.itf.json'",
   "odin build odin/metalview/style_replay -vet -vet-packages:main -out:.raven/metal-styles-replay",
   ".raven/metal-styles-replay tests/regression/metal-styles-owned-edit.itf.json .raven/metal-styles-headroomTest.itf.json .raven/metal-styles-boundaryBindTest.itf.json .raven/metal-styles-reuseTest.itf.json .raven/metal-styles-storeOnlyTest.itf.json .raven/metal-styles-ownedEditTest.itf.json .raven/metal-styles-precedenceTest.itf.json .raven/metal-styles-precedenceClearTest.itf.json tests/regression/metal-styles-scroll-load.itf.json .raven/metal-styles-loadScrollTest.itf.json .raven/metal-styles-windowTest.itf.json .raven/metal-styles-failedWindowTest.itf.json .raven/metal-styles-holdFailTest.itf.json .raven/metal-styles-holdRetryTest.itf.json .raven/metal-styles-lateCompletionTest.itf.json .raven/metal-styles-latestCompletionTest.itf.json .raven/metal-styles-failedCompletionTest.itf.json .raven/metal-styles-pendingLimitTest.itf.json",
   "RAVEN_RUNNER=odin/metalview/style_replay .raven/raven quint test odin/metalview/styles.qnt safe 100 60 12345",
@@ -472,7 +479,7 @@ run = [
   "odin build odin/diff/replay -vet -vet-packages:main -out:.raven/diff-replay",
   """
   traces=$(mktemp -d .raven/diff.XXXXXXXX)
-  quint test odin/diff/diff.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/diff/diff.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/diff-replay "$traces"/*_run.itf.json
   """,
   "RAVEN_RUNNER=odin/diff/replay .raven/raven quint test odin/diff/diff.qnt safe 100 60 12345",
@@ -492,7 +499,7 @@ run = [
   "odin build odin/rich/replay -vet -vet-packages:main -out:.raven/rich-replay",
   """
   traces=$(mktemp -d .raven/rich.XXXXXXXX)
-  quint test odin/rich/rich.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/rich/rich.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/rich-replay tests/regression/rich-reset.itf.json "$traces"/*_run.itf.json
   """,
   "RAVEN_RUNNER=odin/rich/replay .raven/raven quint test odin/rich/rich.qnt safe 100 60 12345",
@@ -513,7 +520,7 @@ run = [
   "odin build odin/drawing/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-replay-speed",
   """
   traces=$(mktemp -d .raven/drawing.XXXXXXXX)
-  quint test odin/drawing/drawing.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/drawing/drawing.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-replay-debug "$traces"/*_run.itf.json
   .raven/drawing-replay-speed "$traces"/*_run.itf.json
   """,
@@ -531,12 +538,12 @@ run = [
   "odin test odin/rich_codec -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-codec-speed",
   ".raven/raven lean prove odin/rich_codec/proofs/Codec.lean",
   ".raven/raven quint check odin/rich_codec/codec.qnt",
-  "quint test odin/rich_codec/codec.qnt --match '_refusal$' --backend typescript --seed=12345",
+  "quint test odin/rich_codec/codec.qnt --match '_refusal$' --backend rust --seed=12345",
   "odin build odin/rich_codec/replay -debug -vet -vet-packages:main -out:.raven/rich-codec-replay-debug",
   "odin build odin/rich_codec/replay -o:speed -vet -vet-packages:main -out:.raven/rich-codec-replay-speed",
   """
   traces=$(mktemp -d .raven/rich-codec.XXXXXXXX)
-  quint test odin/rich_codec/codec.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/rich_codec/codec.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/rich-codec-replay-debug "$traces"/*_run.itf.json
   .raven/rich-codec-replay-speed "$traces"/*_run.itf.json
   """,
@@ -570,7 +577,7 @@ run = [
   "odin build odin/drawing_input/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-input-replay-speed",
   """
   traces=$(mktemp -d .raven/drawing-input.XXXXXXXX)
-  quint test odin/drawing_input/input.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/drawing_input/input.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-input-replay-debug "$traces"/*_run.itf.json tests/regression/drawing-pen.itf.json
   .raven/drawing-input-replay-speed "$traces"/*_run.itf.json tests/regression/drawing-pen.itf.json
   """,
@@ -600,7 +607,7 @@ run = [
   "odin build odin/drawing_view/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-view-replay-speed",
   """
   traces=$(mktemp -d .raven/drawing-view.XXXXXXXX)
-  quint test odin/drawing_view/frame.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/drawing_view/frame.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-view-replay-debug "$traces"/*_run.itf.json
   .raven/drawing-view-replay-speed "$traces"/*_run.itf.json
   """,
@@ -643,12 +650,12 @@ run = [
   "odin build odin/drawing_window/replay -vet -vet-packages:main -out:.raven/drawing-window-replay",
   '''set -eu
   traces=$(mktemp -d .raven/drawing-window.XXXXXXXX)
-  quint test odin/drawing_window/window.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/drawing_window/window.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-window-replay "$traces"/*_run.itf.json
   python -B tests/codec_oracle/window_tamper.py .raven/drawing-window-replay "$traces"
   ''',
   "RAVEN_RUNNER=odin/drawing_window/replay .raven/raven quint test odin/drawing_window/window.qnt safe 100 60 12345",
-  "quint run odin/drawing_window/window.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "quint run odin/drawing_window/window.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
 ]
 
 [tasks."parity:protocol"]
@@ -668,7 +675,7 @@ run = [
   '''set -eu
   traces=$(mktemp -d .raven/rich-commands.XXXXXXXX)
   odin build odin/rich_commands/replay -vet -vet-packages:main -out:"$traces/replay"
-  quint test odin/rich_commands/commands.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/rich_commands/commands.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
   test "$#" -ge 5
   "$traces/replay" "$@"
@@ -715,14 +722,14 @@ run = [
   '''set -eu
   traces=$(mktemp -d .raven/pdf-cache.XXXXXXXX)
   odin build odin/pdf_cache/replay -vet -vet-packages:main -out:"$traces/replay"
-  quint test odin/pdf_cache/cache.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/pdf_cache/cache.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
   test "$#" -ge 5
   "$traces/replay" "$@"
   python -B tests/pdf_cache_oracle/mutations.py "$traces"
   ''',
   "RAVEN_RUNNER=odin/pdf_cache/replay .raven/raven quint test odin/pdf_cache/cache.qnt safe 100 60 12345",
-  "quint run odin/pdf_cache/cache.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "quint run odin/pdf_cache/cache.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "odin test odin/pdf_cache -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-cache-debug",
   "odin test odin/pdf_cache -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-cache-speed",
 ]
@@ -748,14 +755,14 @@ run = [
   '''set -eu
   traces=$(mktemp -d .raven/pdf-reader.XXXXXXXX)
   odin build odin/pdf_reader/replay -vet -vet-packages:main -out:"$traces/replay"
-  quint test odin/pdf_reader/reader.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/pdf_reader/reader.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
   test "$#" -ge 7
   "$traces/replay" "$@"
   python -B tests/pdf_viewport_oracle/reader_mutations.py "$traces"
   ''',
   "RAVEN_RUNNER=odin/pdf_reader/replay .raven/raven quint test odin/pdf_reader/reader.qnt safe 100 60 12345",
-  "quint run odin/pdf_reader/reader.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "quint run odin/pdf_reader/reader.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "odin test odin/pdf_reader -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf_reader-debug",
   "odin test odin/pdf_reader -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf_reader-speed",
 ]
@@ -779,14 +786,14 @@ run = [
   '''set -eu
   traces=$(mktemp -d .raven/rich_paint.XXXXXXXX)
   odin build odin/rich_paint/replay -vet -vet-packages:main -out:"$traces/replay"
-  quint test odin/rich_paint/paint.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$traces/{test}.itf.json"
+  quint test odin/rich_paint/paint.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
   test "$#" -ge 2
   "$traces/replay" "$@"
   python -B tests/rich_layout_oracle/paint_mutations.py "$traces"
   ''',
   "RAVEN_RUNNER=odin/rich_paint/replay .raven/raven quint test odin/rich_paint/paint.qnt safe 100 60 12345",
-  "quint run odin/rich_paint/paint.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "quint run odin/rich_paint/paint.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "odin test odin/rich_paint -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-paint-debug",
   "odin test odin/rich_paint -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-paint-speed",
 ]
@@ -801,11 +808,11 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = [
   ".raven/raven lean prove odin/rich_editor/proofs/Editor.lean",
   ".raven/raven quint check odin/rich_editor/editor.qnt",
-  "quint test odin/rich_editor/editor.qnt --match '_run$' --backend typescript --seed=12345",
+  "quint test odin/rich_editor/editor.qnt --match '_run$' --backend rust --seed=12345",
   "odin test odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-replay-tests",
   "odin run odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-ime-regression -- odin/rich_editor/tests/ime-copy.json",
   "RAVEN_RUNNER=odin/rich_editor/replay .raven/raven quint test odin/rich_editor/editor.qnt safe 100 60 12345",
-  "quint run odin/rich_editor/editor.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript",
+  "quint run odin/rich_editor/editor.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
   "odin test odin/rich_editor -vet -define:ODIN_TEST_INLINE=true -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-debug",
   "odin test odin/rich_editor -vet -define:ODIN_TEST_INLINE=true -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-speed",
 ]
@@ -830,7 +837,7 @@ work=$(mktemp -d .raven/hop.XXXXXXXX)
 .raven/raven lean prove odin/hop/proofs/Verified.lean
 .raven/raven quint check odin/hop/session.qnt
 odin build odin/hop/replay -vet -vet-packages:main -out:"$work/replay"
-quint test odin/hop/session.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$work/{test}.itf.json"
+quint test odin/hop/session.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
 set -- "$work"/*Test.itf.json
 test "$#" -ge 22
 "$work/replay" "$@"
@@ -842,7 +849,7 @@ test "$code" = 1
 grep -Fq 'field s.sel: expected 4 actual 3' "$work/mismatch.log"
 
 RAVEN_RUNNER=odin/hop/replay .raven/raven quint test odin/hop/session.qnt safe 100 60 12345
-quint run odin/hop/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run odin/hop/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 for mode in none speed; do
   MTL_DEBUG_LAYER=1 odin test odin/hop -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/host"
 done
@@ -896,13 +903,13 @@ if grep -E '/(Metal|MetalKit|AppKit)\.framework/' "$work/libraries"; then
   echo "Headless lasso replay unexpectedly links a GUI framework" >&2
   exit 1
 fi
-quint test odin/lasso/session.qnt --match '_run$' --backend typescript --seed=12345 --out-itf "$work/{test}.itf.json"
+quint test odin/lasso/session.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$work/{test}.itf.json"
 for scenario in immediate publish_retry missing_block mismatch last_tick deadline escape replacement invalid duplicate; do
   test -s "$work/${scenario}_run.itf.json"
 done
 "$work/replay" "$work"/*_run.itf.json
 RAVEN_RUNNER=odin/lasso/replay .raven/raven quint test odin/lasso/session.qnt safe 100 60 12345
-quint run odin/lasso/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run odin/lasso/session.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 for mode in none speed; do
   for pkg in odin/lasso odin/lasso/layout; do
     odin test "$pkg" -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/unit"
@@ -924,7 +931,7 @@ d=$(mktemp -d .raven/mac-hop.XXXXXXXX)
 odin test odin/mac/hop_route -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/routes"
 .raven/raven lean prove odin/mac/proofs/Hop.lean
 .raven/raven quint check odin/mac/hop_route.qnt
-quint test odin/mac/hop_route.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test odin/mac/hop_route.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 odin build odin/mac/hop_replay -vet -vet-packages:main -out:"$d/replay"
 set -- "$d"/*Test.itf.json
 for name in wordJump lineImmediate charQuery rowOnly restartMiss escapeRepeat markedVim shortcutOnce unavailableOwn blurResize staleFeed deferredCancel abandon; do
@@ -937,7 +944,7 @@ if "$d/replay" tests/regression/mac-hop-caret-mutant.itf.json >"$d/mutant" 2>&1;
 fi
 grep -Fq 'field st.rk: expected [0, 2, 4] actual [2, 4]' "$d/mutant"
 RAVEN_RUNNER=odin/mac/hop_replay .raven/raven quint test odin/mac/hop_route.qnt safe 100 60 12345
-quint run odin/mac/hop_route.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run odin/mac/hop_route.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."verify:paint-pixels"]
@@ -978,7 +985,7 @@ run = '''
 set -eu
 d=$(mktemp -d .raven/format-itf.XXXXXXXX)
 .raven/raven quint check odin/format/format.qnt
-quint test odin/format/format.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test odin/format/format.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in plain markdown rust typescript nestedJson escapeOffset releaseDiagnostic fallback rollbackRelease; do
   test -s "$d/${name}Test.itf.json"
 done
@@ -999,7 +1006,7 @@ if "$d/replay" "$d/changed.json" >"$d/rejected" 2>&1; then
 fi
 grep -Fq 'field offset: expected 0 actual 10' "$d/rejected"
 RAVEN_RUNNER=odin/format/replay .raven/raven quint test odin/format/format.qnt safe 100 60 12345
-quint run odin/format/format.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run odin/format/format.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."test:strip"]
@@ -1020,7 +1027,7 @@ set -eu
 d=$(mktemp -d .raven/strip-itf.XXXXXXXX)
 .raven/raven lean prove odin/strip/proofs/Strip.lean
 .raven/raven quint check odin/strip/strip.qnt
-quint test odin/strip/strip.qnt --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test odin/strip/strip.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in duplicate donor closeLast overview resize events; do
   test -s "$d/${name}Test.itf.json"
 done
@@ -1028,7 +1035,7 @@ odin test odin/strip/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BA
 odin build odin/strip/replay -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*Test.itf.json
 RAVEN_RUNNER=odin/strip/replay .raven/raven quint test odin/strip/strip.qnt safe 100 60 12345
-quint run odin/strip/strip.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run odin/strip/strip.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."parity:gesture"]
@@ -1070,7 +1077,7 @@ d=$(mktemp -d .raven/gesture-itf.XXXXXXXX)
 q=odin/strip_gesture/gesture.qnt
 .raven/raven lean prove odin/strip_gesture/proofs/Gesture.lean
 .raven/raven quint check "$q"
-quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$q" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in ownership eligibility replayClip sticky threshold cancel scale velocity snap wheel glide; do
   test -s "$d/${name}Test.itf.json"
 done
@@ -1094,7 +1101,7 @@ if "$d/replay" "$d/changed.json" >"$d/rejected" 2>&1; then
 fi
 grep -Fq 'field res.v: expected 1 actual 0' "$d/rejected"
 RAVEN_RUNNER=odin/strip_gesture/replay .raven/raven quint test "$q" safe 100 60 12345
-quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."verify:strip-layout"]
@@ -1106,7 +1113,7 @@ d=$(mktemp -d .raven/layout-itf.XXXXXXXX)
 q=odin/strip_layout/layout.qnt
 .raven/raven lean prove odin/strip_layout/proofs/Layout.lean
 .raven/raven quint check "$q"
-quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$q" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in stack dragJoin transition camera overviewExit tiers snapWheel keyed interrupt tierChange failure; do
   test -s "$d/${name}Test.itf.json"
 done
@@ -1119,7 +1126,7 @@ if "$d/replay" odin/strip_layout/tests/altered-divider.itf.json >"$d/rejected" 2
 fi
 grep -Fq 'field out: expected [7, 3] actual [6, 4]' "$d/rejected"
 RAVEN_RUNNER=odin/strip_layout/replay .raven/raven quint test "$q" safe 100 60 12345
-quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."test:strip-controller-host"]
@@ -1165,7 +1172,7 @@ d=$(mktemp -d .raven/controller-itf.XXXXXXXX)
 q=odin/strip_controller/controller.qnt
 .raven/raven lean prove odin/strip_controller/proofs/Controller.lean
 .raven/raven quint check "$q"
-quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$q" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in registry capacity keys wheel wheelFrame owedRelease overlappingRelease staleTimer overview divider capture replayClick glide deactivate headerClick chromeEnds staleHeaderPress visibility; do
   test -s "$d/${name}Test.itf.json"
 done
@@ -1190,7 +1197,7 @@ fi
 grep -Fq 'action timer kind STATE_MISMATCH' "$d/rejected"
 grep -Fq 'field out: expected [0, 0, 0, -1, 0,' "$d/rejected"
 RAVEN_RUNNER=odin/strip_controller/replay .raven/raven quint test "$q" safe 100 60 12345
-quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."build:strip-window"]
@@ -1229,14 +1236,14 @@ q=$p/window.qnt
 odin test "$p/replay" -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/replay-tests"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 .raven/raven quint check "$q"
-quint test "$q" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$q" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in busyWake staleCompletion closePending closeAfterEncode closeTimeout suspendResume busyDrawWake earlyCompletion abandon reopen completionError wheelDeadline replayInvalidation replayPan replayClose; do
   test -s "$d/${name}Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json
 .raven/raven lean prove "$p/proofs/Window.lean"
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$q" safe 100 60 12345
-quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."test:protocol"]
@@ -1261,7 +1268,7 @@ odin build "$p/consumer" -vet -out:"$d/consumer"
 "$d/consumer"
 .raven/raven lean prove "$p/proofs/Protocol.lean"
 .raven/raven quint check "$p/protocol.qnt"
-quint test "$p/protocol.qnt" --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$p/protocol.qnt" --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in identical branch reversed stacked stream canvas selection scroll lasso all_tags; do test -s "$d/${name}_run.itf.json"; done
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*_run.itf.json
@@ -1275,7 +1282,7 @@ for fault in id patch; do
   for path in direct coded; do grep -Fq "field res.$path.$field:" "$d/$fault.log"; done
 done
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/protocol.qnt" safe 100 60 12345
-quint run "$p/protocol.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$p/protocol.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."parity:chart-palette"]
@@ -1308,7 +1315,7 @@ set -eu
 d=$(mktemp -d .raven/chart-quint.XXXXXXXX)
 model=odin/chart_view/chart.qnt
 .raven/raven quint check "$model"
-quint test "$model" --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$model" --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for scenario in refresh pin hover click edge cancel tooltip whole none resize; do
   test -s "$d/${scenario}_run.itf.json"
 done
@@ -1328,7 +1335,7 @@ status=0
 test "$status" = 1
 grep -Fq 'field st.off:' "$d/tamper.log"
 RAVEN_RUNNER=odin/chart_view/replay .raven/raven quint test "$model" safe 100 60 12345
-quint run "$model" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1 --out-itf "$d/fail{seq}.itf.json"
+quint run "$model" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1 --out-itf "$d/fail{seq}.itf.json"
 '''
 
 [tasks."test:terminal-core"]
@@ -1355,7 +1362,7 @@ d=$(mktemp -d .raven/terminal-verify.XXXXXXXX)
 .raven/raven lean prove "$p/proofs/Verified.lean"
 .raven/raven quint check "$p/terminal.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
-quint test "$p/terminal.qnt" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$p/terminal.qnt" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in guard draft submitOnce focus cancel stale completeFirst close; do
   test -s "$d/${name}Test.itf.json"
 done
@@ -1374,7 +1381,7 @@ status=0
 test "$status" = 1
 grep -Fq 'field issued:' "$d/tamper.log"
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/terminal.qnt" safe 100 60 12345
-quint run "$p/terminal.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$p/terminal.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."verify:chart-lifetime"]
@@ -1387,7 +1394,7 @@ d=$(mktemp -d .raven/chart-life.XXXXXXXX)
 .raven/raven lean prove "$p/Lifetime.lean"
 .raven/raven quint check "$p/lifetime.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
-quint test "$p/lifetime.qnt" --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$p/lifetime.qnt" --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in success abandon delayed_failure stale timeout close encode_abort; do
   test -s "$d/${name}_run.itf.json"
 done
@@ -1407,7 +1414,7 @@ status=0
 test "$status" = 1
 grep -Fq 'field st.ret:' "$d/tamper.log"
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/lifetime.qnt" safe 100 60 12345
-quint run "$p/lifetime.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$p/lifetime.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."test:chart-painter"]
@@ -1448,7 +1455,7 @@ d=$(mktemp -d .raven/native-life.XXXXXXXX)
 .raven/raven lean prove "$p/Lifetime.lean"
 .raven/raven quint check "$p/native.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
-quint test "$p/native.qnt" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+quint test "$p/native.qnt" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel rejected_start_cancel close_withdraws_credit close_cancelling close_during_callback owner_exclusion capture_cap; do
   test -s "$d/${name}_Test.itf.json"
 done
@@ -1467,7 +1474,7 @@ status=0
 test "$status" = 1
 grep -Fq 'field started:' "$d/tamper.log"
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/native.qnt" safe 100 60 12345
-quint run "$p/native.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+quint run "$p/native.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
 
 [tasks."test:terminal-native"]
