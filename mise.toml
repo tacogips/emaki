@@ -906,6 +906,7 @@ work=$(mktemp -d .raven/gekko-consumer.XXXXXXXX)
 odin build tests/gekko_consumer -vet -collection:emaki=odin -out:"$work/consumer"
 "$work/consumer"
 python -B tests/gekko_boundary.py
+python -B tests/gpu_boundary.py
 python "$deps" odin/strip --forbid vendor/gekko
 python "$deps" odin/strip_controller --require odin/strip --require odin/strip_layout --require odin/strip_gesture --forbid vendor/gekko --forbid vendor/raven
 python "$deps" tests/strip_controller_host --require odin/strip_controller --forbid vendor/gekko
