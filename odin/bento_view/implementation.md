@@ -125,3 +125,15 @@ The native regression tests exercise these separately.
 Run `mise run verify:bento-view` for the package checks and
 `mise run smoke:bento-view` for the native macOS interaction sequence.
 See [test coverage](tests.md) for the model boundary and replay checks.
+
+## Drag and allocation checks
+
+The render consumer uses a 240 × 320 target so both cards can participate
+in drag and drop. It checks every skeleton bar at its interior, endpoint
+and gap. Moving the translucent chip within the target exposes the pixels
+under the original probe, allowing a source-over comparison for each theme
+and scale. The snapshot's borrowed slices are read before moving the chip.
+
+The warm benchmark captures the original context and temporary allocators
+before either trial. It restores both after each trial and on exit. This
+keeps the second trial from wrapping its own counting allocator.

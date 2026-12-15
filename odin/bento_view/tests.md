@@ -84,4 +84,21 @@ The icon atlas test uses two ink landmarks and one negative-space probe per
 symbol, with contrast relative to the foreground and surface of each theme.
 At both scales it also compares all 210 pairs to detect duplicated glyphs.
 The masks sample silhouettes. They do not check every edge of each stroke.
-CoreText failure recovery and sprite eviction remain open.
+
+Painter lifetime and failure paths live in `painter_life_test.odin`: public lifetime
+transitions (observe, complete, timeout, undrained close), protocol faults, invalid attachment
+and argument rejection, CoreText `Measure_Failed` unwind and retry, and sprite LRU eviction
+with the pinned working-set limit. `tests/render_consumer/cost_test.odin` runs 1,000 warmed
+paints of a `bi.View` with changing hover and spinner phase through `painter_prepare` and
+`painter_encode_pass`, counting the supplied, context and temp allocators separately (the
+wrappers capture the real allocators once and restore them after each loop) and asserting zero
+warm churn. It prints hardware, mode, counts and median/p95 for prepare and encode.
+
+`tests/render_consumer/visual_test.odin` adds native readback at 1x and 2x in both themes for:
+grip dots (idle and hovered), toggle knob ends (40x22 and 30x17, on and off), sidebar fill
+(expanded and collapsed), badges (icon, text, both, neither), selected versus idle border and
+hover, icon-label versus icon-only ink, stat tile with and without detail, standalone header,
+opaque tooltip over a translucent tile, two spinner phases, clipped text with an unclipped
+twin, and a real `bi.View` drag (skeleton bars, floating chip, layering over the toolbar,
+exact restoration after cancel). `test_oracle_rejects_omitted_and_swapped` shows that an
+omitted, swapped or wrong-theme render fails the same probes.

@@ -65,6 +65,13 @@ test_warm_view_cost :: proc(t: ^testing.T) {
 	WARM :: 16
 	instances, spans: [2]u64
 	prev_visible: u64
+	// The counting wrappers must never wrap themselves: capture the real allocators once
+	// and restore them after every measured loop.
+	saved_alloc, saved_temp := context.allocator, context.temp_allocator
+	defer {
+		context.allocator = saved_alloc
+		context.temp_allocator = saved_temp
+	}
 	for count in ([2]int{8, 400}) {
 		if bi.view_load(&v, bi.Content{panels = panels[:count], toolbar = tools[:]}).status != .Ok ||
 		   bi.view_resize(&v, bi.View_Metrics{width = pw, height = ph, scale = 1, margin = 16, min_column_width = 240, column_gap = 8, row_gap = 8}).status != .Ok {
@@ -73,8 +80,8 @@ test_warm_view_cost :: proc(t: ^testing.T) {
 		rect, found := bi.view_slot_rect(&v, key)
 		if !found { testing.fail_now(t, "toolbar icon") }
 		prepare, encode: [N]f64
-		root := Counter{inner = context.allocator}
-		temp := Counter{inner = context.temp_allocator}
+		root := Counter{inner = saved_alloc}
+		temp := Counter{inner = saved_temp}
 		before: bv.Painter_Stats
 		calls: u64
 		for i in -WARM ..< N {
@@ -119,6 +126,8 @@ test_warm_view_cost :: proc(t: ^testing.T) {
 				encode[i] = f64(time.tick_diff(mid, end))/1000
 			}
 		}
+		context.allocator = saved_alloc
+		context.temp_allocator = saved_temp
 		after := bv.painter_stats(&f.p)
 		heap := bv.painter_heap(&f.p).calls - calls
 		slice.sort(prepare[:])

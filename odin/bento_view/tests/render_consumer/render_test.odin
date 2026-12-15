@@ -17,7 +17,7 @@ import MTL "vendor:darwin/Metal"
 import NS "core:sys/darwin/Foundation"
 
 W :: 240
-H :: 120
+H :: 320
 
 BACKDROP_DARK :: bi.Hsla{0.62, 0.12, 0.11, 1}
 BACKDROP_LIGHT :: bi.Hsla{0.60, 0.20, 0.98, 1}
