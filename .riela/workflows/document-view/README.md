@@ -14,3 +14,15 @@ From the repository root, prepare the immutable Rust reference in a fresh direct
     git archive 6937479572a8e8fa83aecd514469fa73a44d409d:crates/emaki-gpui/src/kit | tar xf - -C .raven/document-reference
     python3 -B .riela/workflows/document-view/routes.py
     riela workflow run document-view --workflow-definition-dir .riela/workflows --max-steps 60
+
+## Verification evidence
+
+The final JSON object printed by check.py must contain status `complete`, pending
+`[]`, no skipped steps, the absolute log path and the number of completed commands.
+Keep the existing fresh `.raven/document-view-*/commands.log` format, including the
+two test and vector summaries. Mirror the command log to stdout. The passed list
+must name the groups `lean`, `vectors`, `odin test`, `example`, `deps`, `quint`,
+`replay`, `mutations`, `darwin_oracle` and `allocation` only after their checks
+succeed. Include the Rust evaluator traces, clean and mutated runs, actual Darwin
+adapter checks and allocation fault sweep in the evidence for review. An incomplete
+report returns to implementation even if check.py exits zero.
