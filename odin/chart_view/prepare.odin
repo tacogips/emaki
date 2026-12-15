@@ -7,13 +7,11 @@ package chart_view
 // chart storage only during this call: no chart pointer, temporary string or borrowed slice
 // survives into encoding.
 
-import "core:mem"
 import charts "../charts"
-import gm "../../vendor/gekko/metal"
+import qs "../../vendor/gekko/quad_store"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
-import NS "core:sys/darwin/Foundation"
 import ci "interaction"
 
 MAX_TARGET_AXIS :: 16384
@@ -213,41 +211,12 @@ stage_frame :: proc(p: ^Painter, in_: Scene_Input, target: paths.Target) -> Stat
 @(private = "file")
 upload_instances :: proc(p: ^Painter) -> Status {
 	f := &p.frame
-	n := len(f.inst)
-	if n == 0 {
-		return .Ok
-	}
-	if n > MAX_INSTANCES_LIMIT {
-		return .Overflow // cannot happen under painter_init's bound; kept as the last guard
-	}
-	bytes := n * size_of(gm.Quad_Constants)
-	if f.buf == nil || f.buf_bytes < bytes {
-		device := p.renderer.device
-		limit := int(device->maxBufferLength())
-		if bytes > limit {
-			return .Limit
-		}
-		doubled := f.buf_bytes > max(int) / 2 ? max(int) : f.buf_bytes * 2
-		want := max(bytes, doubled, 4096)
-		want = min(want, limit)
-		NS.scoped_autoreleasepool()
-		nb := device->newBufferWithLength(NS.UInteger(want), MTL.ResourceOptions{})
-		if nb == nil {
-			return .Metal_Failed
-		}
-		if f.buf != nil {
-			f.buf->release()
-		}
-		f.buf = nb
-		f.buf_bytes = want
-		p.stats.buffer_creations += 1
-	}
-	contents := f.buf->contents()
-	if contents == nil {
-		return .Metal_Failed
-	}
-	mem.copy(contents, raw_data(f.inst), bytes)
-	p.stats.buffer_uploads += 1
-	p.stats.uploaded_bytes += u64(bytes)
+	delta, err := qs.upload(&f.store, f.inst[:])
+	if err == .Overflow {return .Overflow}
+	if err == .Device_Limit {return .Limit}
+	if err != .None {return .GPU_Failed}
+	p.stats.buffer_creations += delta.buffer_creations
+	p.stats.buffer_uploads += delta.buffer_uploads
+	p.stats.uploaded_bytes += delta.uploaded_bytes
 	return .Ok
 }

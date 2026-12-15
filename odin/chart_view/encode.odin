@@ -10,55 +10,27 @@ package chart_view
 // the frame is retired as aborted and the host must abandon the whole command buffer:
 // a partial pass is never submitted.
 
-import gm "../../vendor/gekko/metal"
+import qs "../../vendor/gekko/quad_store"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
-import NS "core:sys/darwin/Foundation"
-
-// Checks the attachment against the staged target: same device, BGRA8Unorm, one sample,
-// 2D, render-target usage, and exactly the staged pixel extent.
-@(private = "file")
-attachment_ok :: proc(p: ^Painter, tex: ^MTL.Texture) -> bool {
-	if tex == nil || tex->device() != p.renderer.device {
-		return false
-	}
-	if tex->pixelFormat() != gm.PIXEL_FORMAT || tex->sampleCount() != 1 || tex->textureType() != ._2D {
-		return false
-	}
-	if .RenderTarget not_in tex->usage() {
-		return false
-	}
-	return int(tex->width()) == p.frame.target.pixels.x && int(tex->height()) == p.frame.target.pixels.y
-}
 
 @(private = "file")
-restore_state :: proc(enc: ^MTL.RenderCommandEncoder, w, h: int) {
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	enc->setScissorRect(MTL.ScissorRect{x = 0, y = 0, width = NS.UInteger(w), height = NS.UInteger(h)})
-}
-
-@(private = "file")
-emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture) -> Status {
+emit_frame :: proc(p: ^Painter, enc: ^gm.Encoder, attachment: ^gm.Target) -> Status {
 	f := &p.frame
-	w, h := f.target.pixels.x, f.target.pixels.y
-	restore_state(enc, w, h)
+	gm.restore_full(enc, f.target.pixels)
 	draws_before := p.stats.quad_draws + p.stats.path_draws + p.stats.text_draws
 	defer p.stats.draw_runs += p.stats.quad_draws + p.stats.path_draws + p.stats.text_draws - draws_before
 	for s in f.spans {
 		switch s.kind {
 		case .Quads:
-			// Aligned run start inside the staged records, and inside the uploaded buffer.
-			if f.buf == nil || s.count <= 0 || s.first < 0 || s.first % QUAD_ALIGN != 0 || s.first > len(f.inst) || s.count > len(f.inst) - s.first || (s.first + s.count) * size_of(gm.Quad_Constants) > f.buf_bytes {
-				return .Metal_Failed
+			if qs.encode(&f.store, enc, s.first, s.count) != .None {
+				return .GPU_Failed
 			}
-			enc->setRenderPipelineState(p.renderer.pipeline)
-			enc->setVertexBuffer(f.buf, NS.UInteger(s.first * size_of(gm.Quad_Constants)), 0)
-			enc->drawPrimitives(.TriangleStrip, 0, 4, NS.UInteger(s.count))
 			p.stats.quad_draws += 1
 		case .Paths:
 			if s.first < 0 || s.count <= 0 || s.first + s.count > len(f.pdraws) {
-				return .Metal_Failed
+				return .GPU_Failed
 			}
 			stats: paths.Path_Stats
 			if e := paths.emit_paths(&p.pp, enc, f.target, f.pdraws[s.first:s.first + s.count], &stats); e != .None {
@@ -67,7 +39,7 @@ emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL
 			p.stats.path_draws += stats.draws
 		case .Text:
 			if s.first < 0 || s.count <= 0 || s.first + s.count > len(f.tdraws) {
-				return .Metal_Failed
+				return .GPU_Failed
 			}
 			stats: gtext.Sprite_Stats
 			if e := gtext.emit_draws(&p.tp, enc, attachment, f.target.logical, f.tdraws[s.first:s.first + s.count], &stats); e != .None {
@@ -75,7 +47,7 @@ emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL
 			}
 			p.stats.text_draws += stats.draws
 		}
-		restore_state(enc, w, h)
+		gm.restore_full(enc, f.target.pixels)
 	}
 	return .Ok
 }
@@ -85,7 +57,7 @@ emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL
 // On success the frame is frozen: its storage may be reused only after retirement. On a
 // validation error before any setter the frame stays prepared (discard or retry); on an
 // emission error it is retired as aborted.
-painter_encode :: proc(p: ^Painter, tok: Token, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL.Texture, seq: u32) -> Status {
+painter_encode :: proc(p: ^Painter, tok: Token, enc: ^gm.Encoder, attachment: ^gm.Target, seq: u32) -> Status {
 	if p == nil || !p.ready {
 		return .Not_Ready
 	}
@@ -95,9 +67,9 @@ painter_encode :: proc(p: ^Painter, tok: Token, enc: ^MTL.RenderCommandEncoder, 
 	if r := life_verify(&p.life, tok, .Prepared); r != .Ok {
 		return life_status(r)
 	}
-	NS.scoped_autoreleasepool()
-	if !attachment_ok(p, attachment) || enc->device() != p.renderer.device {
-		return .Metal_Failed
+	pixels, ok := gm.encoder_extent(p.renderer, enc, attachment)
+	if !ok || pixels != p.frame.target.pixels {
+		return .GPU_Failed
 	}
 	if st := emit_frame(p, enc, attachment); st != .Ok {
 		life_encode_aborted(&p.life, tok)
@@ -113,7 +85,7 @@ painter_encode :: proc(p: ^Painter, tok: Token, enc: ^MTL.RenderCommandEncoder, 
 // painter_encode_pass opens the pass described by `rpd` (clearing once and storing),
 // encodes the frame and ends encoding on every path. The caller still owns the command
 // buffer, the commit and any presentation or blit. Returns a status of the encode only.
-painter_encode_pass :: proc(p: ^Painter, tok: Token, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, clear_color: MTL.ClearColor, seq: u32) -> Status {
+painter_encode_pass :: proc(p: ^Painter, tok: Token, cmd: ^gm.Command, rpd: ^gm.Pass, clear_color: gm.Clear_Color, seq: u32) -> Status {
 	if p == nil || !p.ready {
 		return .Not_Ready
 	}
@@ -123,22 +95,13 @@ painter_encode_pass :: proc(p: ^Painter, tok: Token, cmd: ^MTL.CommandBuffer, rp
 	if r := life_verify(&p.life, tok, .Prepared); r != .Ok {
 		return life_status(r)
 	}
-	NS.scoped_autoreleasepool()
-	att := rpd->colorAttachments()->object(0)
-	tex := att->texture()
-	if !attachment_ok(p, tex) || cmd->device() != p.renderer.device {
-		return .Metal_Failed
-	}
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear_color)
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
+	tex := gm.color_target(rpd)
+	enc := gm.begin_clear(p.renderer, cmd, rpd, p.frame.target.pixels, clear_color)
 	if enc == nil {
-		return .Metal_Failed
+		return .GPU_Failed
 	}
-	st := painter_encode(p, tok, enc, tex, seq)
-	enc->endEncoding()
-	return st
+	defer gm.end_overlay(enc)
+	return painter_encode(p, tok, enc, tex, seq)
 }
 
 // painter_discard releases an unencoded prepared frame (resize or replacement before use).

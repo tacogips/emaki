@@ -21,8 +21,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RAVEN_DIR = REPO_ROOT / ".raven"
-BASE_SRC = RAVEN_DIR / "co-paint-base" / "rich_paint"
-CAND_SRC = REPO_ROOT / "odin" / "rich_paint"
+BASE_SRC = RAVEN_DIR / "co-paint-base" / "atlas"
+GEKKO = REPO_ROOT / "vendor/gekko"
+CAND_SRC = GEKKO / "atlas"
+PAINT_SRC = REPO_ROOT / "odin" / "rich_paint"
 BENCH_SRC = REPO_ROOT / "bench" / "rich_paint"
 
 
@@ -60,7 +62,7 @@ def run_cmd(cmd: list[str], cwd: Path, env: dict[str, str] | None = None, log_pa
     return proc
 
 
-def stage_tree(stage_root: Path, rich_paint_src: Path) -> None:
+def stage_tree(stage_root: Path, atlas_src: Path) -> None:
     if stage_root.exists():
         shutil.rmtree(stage_root)
     (stage_root / "odin").mkdir(parents=True, exist_ok=True)
@@ -68,7 +70,7 @@ def stage_tree(stage_root: Path, rich_paint_src: Path) -> None:
     (stage_root / ".raven").mkdir(parents=True, exist_ok=True)
 
     # Copy rich_paint and bench/rich_paint so relative imports resolve strictly inside stage_root.
-    shutil.copytree(rich_paint_src, stage_root / "odin" / "rich_paint")
+    shutil.copytree(PAINT_SRC, stage_root / "odin" / "rich_paint")
     shutil.copytree(BENCH_SRC, stage_root / "bench" / "rich_paint")
 
     # Symlink sibling odin packages identically.
@@ -77,16 +79,37 @@ def stage_tree(stage_root: Path, rich_paint_src: Path) -> None:
             continue
         os.symlink(entry, stage_root / "odin" / entry.name)
 
-    # Symlink vendor and mise.toml identically.
-    os.symlink(REPO_ROOT / "vendor", stage_root / "vendor")
+    # Each renderer variant gets a private package. Never patch the submodule.
+    staged = stage_root / "vendor/gekko"
+    (staged / "atlas").mkdir(parents=True)
+    for file in atlas_files(atlas_src):
+        shutil.copy2(file, staged / "atlas" / file.name)
+    for package in GEKKO.iterdir():
+        if package.is_dir() and not package.name.startswith(".") and package.name != "atlas":
+            os.symlink(package, staged / package.name)
+    for package in (REPO_ROOT / "vendor").iterdir():
+        if package.name != "gekko":
+            os.symlink(package, stage_root / "vendor" / package.name)
     mise_toml = REPO_ROOT / "mise.toml"
     if mise_toml.exists():
         os.symlink(mise_toml, stage_root / "mise.toml")
 
 
+def atlas_files(root: Path):
+    return sorted(p for p in root.iterdir()
+                  if p.suffix in (".odin", ".metal") and not p.name.endswith("_test.odin"))
+
+
+def input_hashes(root: Path, atlas: Path) -> dict[str, str]:
+    hashes = {"atlas/" + p.name: sha256_file(p) for p in atlas_files(atlas)}
+    for folder in ("odin/rich_paint", "bench/rich_paint"):
+        hashes.update({folder + "/" + name: h for name, h in tree_hashes(root / folder).items()})
+    return hashes
+
+
 def verify_stage_sources(stage_root: Path, expected_src: Path, label: str) -> dict[str, str]:
-    exp_hashes = tree_hashes(expected_src)
-    got_hashes = tree_hashes(stage_root / "odin" / "rich_paint")
+    exp_hashes = input_hashes(REPO_ROOT, expected_src)
+    got_hashes = input_hashes(stage_root, stage_root / "vendor/gekko/atlas")
     if exp_hashes != got_hashes:
         raise RuntimeError(f"Staged {label} hashes do not match {expected_src}")
     return got_hashes
@@ -111,82 +134,28 @@ def build_staged(stage_root: Path, label: str) -> Path:
     proc = run_cmd(cmd, cwd=stage_root, log_path=log_path)
     if proc.returncode != 0:
         raise RuntimeError(f"Build {label} failed (exit {proc.returncode}); see {log_path}\n{proc.stderr}")
-    # Verify exact compiler source closure: every rich_paint source must resolve inside stage_root.
-    sources = json.loads(deps_file.read_text(encoding="utf-8"))["source_files"]
-    staged_rp = (stage_root / "odin" / "rich_paint").resolve()
-    repo_rp = CAND_SRC.resolve()
-    rp_files = [Path(s).resolve() for s in sources if "rich_paint" in Path(s).parts and "bench" not in Path(s).parts]
-    if not rp_files:
-        raise RuntimeError(f"Build {label}: no rich_paint source files found in compiler deps")
-    for f in rp_files:
-        if not f.is_relative_to(staged_rp):
-            raise RuntimeError(f"Build {label}: rich_paint source resolved outside stage: {f}")
-        if f.is_relative_to(repo_rp):
-            raise RuntimeError(f"Build {label}: rich_paint source leaked to live repo tree: {f}")
+    # Check compiled packages and the actual shader chosen by Odin's #load.
+    deps = json.loads(deps_file.read_text(encoding="utf-8"))
+    sources = deps["source_files"] + deps["load_files"]
+    shaders = {Path(f).resolve() for f in deps["load_files"] if Path(f).name == "atlas.metal"}
+    if shaders != {stage_root / "vendor/gekko/atlas/atlas.metal"}:
+        raise RuntimeError(f"Build {label}: unexpected atlas shader paths {shaders}")
+    for directory in ("odin/rich_paint", "bench/rich_paint", "vendor/gekko/atlas"):
+        package = stage_root / directory
+        files = {Path(s).resolve() for s in sources if Path(s).parent.name == package.name}
+        if package.name == "rich_paint":
+            files = {f for f in files if f.parent.parent.name == package.parent.name}
+        if not files or any(f.parent != package for f in files):
+            raise RuntimeError(f"Build {label}: expected private sources for {directory}, got {files}")
+    inputs = {str(f): sha256_file(Path(f)) for f in sources if Path(f).is_file()}
+    inputs[str(out_bin)] = sha256_file(out_bin)
+    (stage_root / ".raven/inputs.json").write_text(json.dumps(inputs))
     shutil.copy2(deps_file, RAVEN_DIR / f"deps-{label}.json")
     return out_bin
 
 
 def instrument_diag_encode(stage_root: Path) -> None:
-    enc_path = stage_root / "odin" / "rich_paint" / "encode.odin"
-    src = enc_path.read_text(encoding="utf-8")
-    if 'import "core:fmt"' not in src:
-        src = src.replace(
-            'import metal "../../vendor/gekko/metal"\n',
-            'import "core:fmt"\nimport metal "../../vendor/gekko/metal"\n',
-            1,
-        )
-    header = """
-@(private = "file")
-diag_draw_calls: u64
-@(private = "file")
-diag_vertex_bytes: u64
-@(private = "file")
-diag_tex_binds: u64
-@(private = "file")
-diag_scissor_calls: u64
-
-@(fini)
-diag_report_atlas_calls :: proc "contextless" () {
-	context = runtime.default_context()
-	fmt.printf(
-		"DIAG_ATLAS\\tdraw_calls=%d\\tvertex_bytes=%d\\ttex_binds=%d\\tscissor_calls=%d\\n",
-		diag_draw_calls,
-		diag_vertex_bytes,
-		diag_tex_binds,
-		diag_scissor_calls,
-	)
-}
-"""
-    if 'import "base:runtime"' not in src:
-        src = src.replace(
-            'import "core:fmt"\n',
-            'import "base:runtime"\nimport "core:fmt"\n',
-            1,
-        )
-    # Count exact Metal API calls inside flush_atlas_batch (and scissor sets there).
-    lines = src.splitlines(keepends=True)
-    out_lines: list[str] = []
-    in_flush = False
-    for line in lines:
-        if line.startswith("flush_atlas_batch :: proc("):
-            in_flush = True
-        elif in_flush and line.startswith("}\n"):
-            in_flush = False
-        out_lines.append(line)
-        if in_flush:
-            stripped = line.strip()
-            indent = line[: len(line) - len(line.lstrip())]
-            if stripped.startswith("enc->setVertexBytes("):
-                out_lines.append(f"{indent}diag_vertex_bytes += u64(n * size_of(Atlas_Constants))\n")
-            elif stripped.startswith("enc->setFragmentTexture("):
-                out_lines.append(f"{indent}diag_tex_binds += 1\n")
-            elif stripped.startswith("enc->setScissorRect("):
-                out_lines.append(f"{indent}diag_scissor_calls += 1\n")
-            elif stripped.startswith("enc->drawPrimitives("):
-                out_lines.append(f"{indent}diag_draw_calls += 1\n")
-    out_lines.append(header)
-    enc_path.write_text("".join(out_lines), encoding="utf-8")
+    subprocess.run([sys.executable, "-B", GEKKO / "bench/atlas/diagnose.py", stage_root], check=True)
 
 
 def parse_time_output(text: str) -> tuple[dict[tuple[str, int], dict], dict[tuple[str, int], dict], dict[tuple[str, int], list[dict]]]:
@@ -378,6 +347,10 @@ def ensure_staged_bin(stage_root: Path, src: Path, label: str, reuse: bool) -> t
     out_bin = stage_root / ".raven" / "paint-bench"
     if reuse and out_bin.exists() and (stage_root / "odin" / "rich_paint").exists():
         hashes = verify_stage_sources(stage_root, src, label)
+        inputs = json.loads((stage_root / ".raven/inputs.json").read_text())
+        if (str(out_bin) not in inputs or str(stage_root / "vendor/gekko/atlas/atlas.metal") not in inputs
+                or any(sha256_file(Path(f)) != digest for f, digest in inputs.items())):
+            raise RuntimeError(f"Stale {label} binary or dependency. Run without --reuse.")
         return out_bin, hashes
     stage_tree(stage_root, src)
     hashes = verify_stage_sources(stage_root, src, label)

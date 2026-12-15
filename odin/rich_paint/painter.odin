@@ -10,10 +10,10 @@ package rich_paint
 // commit and the completion handler. A frame is single threaded; completion
 // notifications must be queued to the owner thread before calling complete.
 
+import ga "../../vendor/gekko/atlas"
 import "core:sync"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
 
 // Monotonic painter identities: a destroyed painter's handles never match a later painter
 // that happens to live at the same address.
@@ -22,9 +22,9 @@ owner_counter: u64
 
 Media_Op :: struct {
 	id:      u64,
-	slot:    metal.Rect,
-	clip:    metal.Rect,
-	clip_px: metal.Pixel_Box,
+	slot:    gpu.Rect,
+	clip:    gpu.Rect,
+	clip_px: gpu.Pixel_Box,
 }
 
 Panel_Rec :: struct {
@@ -35,11 +35,11 @@ Panel_Rec :: struct {
 // Per-slot storage, reused (capacity retained) from frame to frame. Operations are
 // stored by index so growth never invalidates anything.
 Frame_Rec :: struct {
-	target:  ^MTL.Texture,
+	target:  ^gpu.Texture,
 	logical: [2]f64,
 	pixels:  [2]int,
 	scale:   [2]f64,
-	quads:   [dynamic]metal.Quad,
+	quads:   [dynamic]gpu.Quad,
 	draws:   [dynamic]Sprite_Draw,
 	medias:  [dynamic]Media_Op,
 	spans:   [dynamic]Span,
@@ -54,7 +54,7 @@ Media_Index :: struct {
 // Painter must stay at a stable address and be destroyed after every frame completed.
 Painter :: struct {
 	allocator:     A,
-	renderer:      ^metal.Renderer,
+	renderer:      ^gpu.Renderer,
 	tp:            ^text.Painter,
 	limits:        Limits,
 	ledger:        Ledger,
@@ -70,7 +70,8 @@ Painter :: struct {
 	face_fonts:    [dynamic]u32,
 	media_index:   [dynamic]Media_Index,
 	raw_index:     [dynamic]Media_Index,
-	pipeline:      ^MTL.RenderPipelineState, // region sampling sprite pipeline
+	pipeline:      ga.Pipeline,
+	textures:      []ga.Texture, // stable GPU slots, indexed by the page ledger
 	pages:         [dynamic]Atlas_Page,
 	dim:           i32, // page edge in texels
 	page_bytes:    u64,
@@ -83,7 +84,7 @@ Painter :: struct {
 
 // painter_init borrows a ready renderer and Gekko text painter (same device) and owns
 // bounded scratch and cache storage allocated from `allocator`.
-painter_init :: proc(p: ^Painter, renderer: ^metal.Renderer, tp: ^text.Painter, allocator: A, limits := DEFAULT_LIMITS) -> Error {
+painter_init :: proc(p: ^Painter, renderer: ^gpu.Renderer, tp: ^text.Painter, allocator: A, limits := DEFAULT_LIMITS) -> Error {
 	if p == nil || renderer == nil || tp == nil || allocator.procedure == nil {
 		return .Bad_Input
 	}
@@ -98,7 +99,7 @@ painter_init :: proc(p: ^Painter, renderer: ^metal.Renderer, tp: ^text.Painter, 
 	if page_bytes > limits.max_cache_bytes {
 		return .Bad_Input // not even one page fits the budget
 	}
-	if renderer.state != .Ready || renderer.device == nil || tp.renderer != renderer || !tp.ready {
+	if !gpu.ready(renderer) || tp.renderer != renderer || !tp.ready {
 		return .Not_Ready
 	}
 	p^ = {}
@@ -121,7 +122,7 @@ painter_init :: proc(p: ^Painter, renderer: ^metal.Renderer, tp: ^text.Painter, 
 	}
 	p.frames = frames
 	for &f in p.frames {
-		f.quads = make([dynamic]metal.Quad, 0, 0, allocator)
+		f.quads = make([dynamic]gpu.Quad, 0, 0, allocator)
 		f.draws = make([dynamic]Sprite_Draw, 0, 0, allocator)
 		f.medias = make([dynamic]Media_Op, 0, 0, allocator)
 		f.spans = make([dynamic]Span, 0, 0, allocator)
@@ -212,12 +213,12 @@ frame_rec :: proc(p: ^Painter, slot: u32) -> ^Frame_Rec {
 // the frame (until complete or abort).
 begin_frame :: proc(
 	p: ^Painter,
-	cmd: ^MTL.CommandBuffer,
-	descriptor: ^MTL.RenderPassDescriptor,
-	target: ^MTL.Texture,
+	cmd: ^gpu.Command,
+	descriptor: ^gpu.Pass,
+	target: ^gpu.Texture,
 	logical_size: [2]f64,
 	clear_pass := false,
-	clear_color := MTL.ClearColor{0, 0, 0, 1},
+	clear_color := gpu.Clear_Color{0, 0, 0, 1},
 ) -> (
 	Frame_Handle,
 	Error,
@@ -234,7 +235,8 @@ begin_frame :: proc(
 		}
 		return {}, Error.Bad_Input
 	}
-	w, h := int(target->width()), int(target->height())
+	extent := gpu.target_size(target)
+	w, h := extent.x, extent.y
 	scale, ok := text.scale_for_target(logical_size.x, logical_size.y, w, h)
 	if !ok {
 		return {}, .Bad_Input

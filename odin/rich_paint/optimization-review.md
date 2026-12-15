@@ -1,3 +1,5 @@
+> Historical measurements before extraction into Gekko. See [the current benchmark instructions](../../ODIN-PACKAGES.md) for the staged atlas comparison.
+
 # Independent Optimization Verification Review: `odin/rich_paint`
 
 ## Verdict: **Approved (Retained — Zero Blocking Findings)**
@@ -18,7 +20,7 @@ Verified via `diff -rq .raven/co-paint-base/rich_paint odin/rich_paint` and `sha
 
 - The saved read-only baseline `.raven/co-paint-base/rich_paint` is untouched.
 - Exactly two existing files under `odin/rich_paint/` differ from the baseline:
-  - [atlas.metal](atlas.metal): baseline `d7bae31f7004e0f1614015b0fa60f1be343a81b115c5b483fefd3e7ab9456fbc` → candidate `0762a445f3bb7435ac5d9bd0b04105bf2e73753b68b0a0173c2179e6a8d00419`
+  - [atlas.metal](../../vendor/gekko/atlas/atlas.metal): baseline `d7bae31f7004e0f1614015b0fa60f1be343a81b115c5b483fefd3e7ab9456fbc` → candidate `0762a445f3bb7435ac5d9bd0b04105bf2e73753b68b0a0173c2179e6a8d00419`
   - [encode.odin](encode.odin): baseline `3dd89c9d6251af511c397bd25e58a1bd588142875de6c07465bb5c58928df01b` → candidate `3b75a60bafd870b2a4ba07fe1dc7f0c9fd586c857cd8cdd0f0f467e8c3f8c684`
 - One new test file was added: [instancing_test.odin](instancing_test.odin) (`5f927d4ca694fc36f2a2aca9a1abeaf635db1a607e69ebdf24bb95cac0a6ae5b`). **Zero existing test files** were modified.
 - All other `.odin`, `.metal`, `.lean`, and `.qnt` files (including `cache.odin`, `plan.odin`, `ledger.odin`, `painter.odin`, `atlas.odin`, `geometry.odin`, `raster.odin`, `shelf.odin`, `types.odin`, `proofs/Paint.lean`, `paint.qnt`, `replay/main.odin`) are byte-for-byte identical to `.raven/co-paint-base/rich_paint`.

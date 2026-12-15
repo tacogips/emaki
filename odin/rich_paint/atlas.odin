@@ -1,12 +1,12 @@
 #+build darwin
 package rich_paint
 
-// Bounded Metal atlas pages with region sampling.
+// Bounded atlas pages with region sampling.
 //
 // The painter owns up to `max_atlas_pages` square BGRA8 page textures of `atlas_page_dim`
-// texels, created on the borrowed Gekko renderer's MTLDevice. Every glyph or label raster
+// texels, created on the borrowed Gekko renderer. Every glyph or label raster
 // is one region of one page (shelf.odin) and a sprite draw samples only inside its region
-// (atlas.metal), so neighbouring regions never bleed.
+// (Gekko atlas), so neighbouring regions never bleed.
 //
 // Lifetime. A ledger "page" IS an atlas page: preparing a panel pins every page it
 // draws from until its frame is retired. A page is
@@ -23,45 +23,14 @@ package rich_paint
 // or free referenced texels and are refused while pinned at all (paint.qnt: inv_epoch,
 // inv_write; Paint.lean: Atlas).
 
-import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
-import metal "../../vendor/gekko/metal"
+import ga "../../vendor/gekko/atlas"
 import text "../../vendor/gekko/text"
 
-ATLAS_SOURCE :: #load("atlas.metal", string)
-
 NO_PAGE :: max(u32)
-
-// Per-draw constants copied with setVertexBytes. Mirrors MSL `AtlasConstants`.
-Atlas_Constants :: struct #align (16) {
-	rect:   [4]f32, // left, top, right, bottom of the sprite in NDC
-	origin: [2]i32, // sprite top-left in target pixels
-	size:   [2]i32, // region size in texels
-	atlas:  [2]i32, // region top-left in the page
-	pad:    [2]i32,
-}
-#assert(size_of(Atlas_Constants) == 48)
-#assert(offset_of(Atlas_Constants, rect) == 0)
-#assert(offset_of(Atlas_Constants, origin) == 16)
-#assert(offset_of(Atlas_Constants, size) == 24)
-#assert(offset_of(Atlas_Constants, atlas) == 32)
-
-// 85 * 48 = 4080 bytes: strictly below Metal's 4096-byte setVertexBytes limit.
-ATLAS_BATCH_CAP :: 85
-#assert(size_of([ATLAS_BATCH_CAP]Atlas_Constants) == 4080)
-#assert(size_of([ATLAS_BATCH_CAP + 1]Atlas_Constants) > 4096)
-
-// One placed region draw, fully resolved at prepare time. Everything the encoder needs.
-Sprite_Draw :: struct {
-	page:    u32,
-	atlas:   [2]i32, // region top-left in the page
-	size:    [2]i32, // region size
-	origin:  [2]i32, // target pixel of the region top-left
-	scissor: [4]u32, // visible half-open pixel box: left, top, right, bottom
-}
+Sprite_Draw :: ga.Draw
 
 Atlas_Page :: struct {
-	texture:   ^MTL.Texture, // nil: slot unused or released
+	texture:   ^ga.Texture, // nil: slot unused or released
 	shelves:   [dynamic]Shelf,
 	next_y:    i32,
 	regions:   int,
@@ -93,71 +62,15 @@ Atlas_Info :: struct {
 }
 
 atlas_pipeline_init :: proc(p: ^Painter) -> Error {
-	NS.scoped_autoreleasepool()
-	device := p.renderer.device
-	src := NS.String.alloc()->initWithOdinString(ATLAS_SOURCE)
-	if src == nil {
+	slots, err := make([]ga.Texture, p.limits.max_atlas_pages, p.allocator)
+	if err != nil {
+		return .Out_Of_Memory
+	}
+	p.textures = slots
+	if ga.init(&p.pipeline, p.renderer) != .None {
 		return .Metal
 	}
-	library, _ := device->newLibraryWithSource(src, nil)
-	src->release()
-	if library == nil {
-		return .Metal
-	}
-	vfn := library->newFunctionWithName(NS.AT("atlas_vertex"))
-	ffn := library->newFunctionWithName(NS.AT("atlas_fragment"))
-	library->release()
-	if vfn == nil || ffn == nil {
-		if vfn != nil {vfn->release()}
-		if ffn != nil {ffn->release()}
-		return .Metal
-	}
-	desc := MTL.RenderPipelineDescriptor.alloc()->init()
-	if desc == nil {
-		vfn->release()
-		ffn->release()
-		return .Metal
-	}
-	desc->setVertexFunction(vfn)
-	desc->setFragmentFunction(ffn)
-	desc->setRasterSampleCount(1)
-	att := desc->colorAttachments()->object(0)
-	att->setPixelFormat(metal.PIXEL_FORMAT)
-	att->setBlendingEnabled(true)
-	att->setRgbBlendOperation(.Add)
-	att->setAlphaBlendOperation(.Add)
-	// Premultiplied source-over, the same as Gekko sprites.
-	att->setSourceRGBBlendFactor(.One)
-	att->setSourceAlphaBlendFactor(.One)
-	att->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)
-	att->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
-	pipe_err: ^NS.Error
-	pipeline := device->newRenderPipelineStateWithDescriptor_error(desc, &pipe_err)
-	desc->release()
-	vfn->release()
-	ffn->release()
-	if pipeline == nil {
-		return .Metal
-	}
-	p.pipeline = pipeline
 	return .None
-}
-
-// page_texture_create allocates one page texture. +1 owned by the caller.
-@(private = "file")
-page_texture_create :: proc(p: ^Painter) -> ^MTL.Texture {
-	NS.scoped_autoreleasepool()
-	device := p.renderer.device
-	dim := NS.UInteger(p.dim)
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, dim, dim, false)
-	if td == nil {
-		return nil
-	}
-	td->setUsage({.ShaderRead})
-	// Regions are written with replaceRegion: shared on unified memory, managed otherwise.
-	mode := MTL.StorageMode.Shared if bool(device->hasUnifiedMemory()) else MTL.StorageMode.Managed
-	td->setStorageMode(mode)
-	return device->newTextureWithDescriptor(td)
 }
 
 @(private = "file")
@@ -196,13 +109,13 @@ atlas_page_create :: proc(p: ^Painter) -> (slot: u32, err: Error) {
 		page_undo_append(p, appended)
 		return 0, .Metal
 	}
-	tex := page_texture_create(p)
-	if tex == nil {
+	tex := &p.textures[idx]
+	if ga.create(&p.pipeline, tex, {int(p.dim), int(p.dim)}) != .None {
 		page_undo_append(p, appended)
 		return 0, .Metal
 	}
 	if lerr := ledger_load(&p.ledger, u32(idx)); lerr != .None {
-		tex->release()
+		ga.release(tex)
 		page_undo_append(p, appended)
 		return 0, lerr
 	}
@@ -363,11 +276,10 @@ atlas_write :: proc(p: ^Painter, page: u32, r: Atlas_Region, bm: ^text.Bitmap) -
 		p.stats.write_refusals += 1
 		return .Pinned
 	}
-	region := MTL.Region {
-		origin = {NS.UInteger(r.x), NS.UInteger(r.y), 0},
-		size   = {NS.UInteger(r.w), NS.UInteger(r.h), 1},
+	region := ga.Region{int(r.x), int(r.y), int(r.w), int(r.h)}
+	if ga.upload(&p.pipeline, p.pages[page].texture, region, bm.pixels, 0, bm.stride) != .None {
+		return .Metal
 	}
-	p.pages[page].texture->replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, raw_data(bm.pixels), NS.UInteger(bm.stride))
 	p.stats.uploads += 1
 	p.stats.upload_bytes += u64(r.w) * u64(r.h) * 4
 	return .None
@@ -388,8 +300,7 @@ painter_trim :: proc(p: ^Painter) -> (released: int) {
 			continue
 		}
 		atlas_drop_regions(p, u32(i))
-		NS.scoped_autoreleasepool()
-		pg.texture->release()
+		ga.release(pg.texture)
 		pg.texture = nil
 		shelf_reset(&pg.shelves, &pg.next_y)
 		pg.regions = 0
@@ -404,19 +315,17 @@ painter_trim :: proc(p: ^Painter) -> (released: int) {
 }
 
 atlas_destroy :: proc(p: ^Painter) {
-	NS.scoped_autoreleasepool()
 	for &pg in p.pages {
 		if pg.texture != nil {
-			pg.texture->release()
+			ga.release(pg.texture)
 		}
 		delete(pg.shelves)
 	}
 	delete(p.pages)
 	p.pages = nil
-	if p.pipeline != nil {
-		p.pipeline->release()
-		p.pipeline = nil
-	}
+	delete(p.textures, p.allocator)
+	p.textures = nil
+	ga.destroy(&p.pipeline)
 	p.live_pages = 0
 }
 

@@ -34,11 +34,10 @@ import decor "../../decor"
 import document "../../document"
 import hl "../../highlight"
 import mv ".."
-import metal "../../../vendor/gekko/metal"
+import gt "../../../vendor/gekko/gputest"
 import ui "../../../vendor/gekko/ui"
 import q "../../../vendor/raven/quint-odin"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 MAX :: 5 // model maximum revision (stands for max(u64))
 DOC :: "aaa\naaa\naaa\naaa\naaa\naaa\naaa\naaa\naaa\naaa\naaa\naaa\n" // 12 rows, 48 bytes
@@ -175,9 +174,9 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 State :: struct {
 	eng:      editor.Engine,
 	scene:    ui.Window,
-	renderer: metal.Renderer,
+	fixture:  gt.Fixture,
 	view:     mv.View, // keeps a stable address inside State
-	tex:      ^MTL.Texture, // private BGRA target of the encoded frames
+	tex:      gt.Color, // private BGRA target of the encoded frames
 	slots:    [3]mv.Frame_Token, // tokens production returned and the model has not retired
 	used:     [3]bool,
 	base:     u64, // real revision of model revision 0
@@ -299,12 +298,10 @@ snapshot :: proc(s: ^State) -> Snap {
 cleanup :: proc(s: ^State) {
 	if s.up {
 		mv.destroy(&s.view)
-		if s.tex != nil {
-			s.tex->release()
-		}
+		check_release(gt.release_color(&s.tex))
 		ui.window_close(&s.scene)
 		editor.engine_destroy(&s.eng)
-		metal.renderer_destroy(&s.renderer)
+		check_release(gt.destroy(&s.fixture))
 	}
 	s^ = {}
 }
@@ -330,28 +327,23 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	// A scroll must clamp against the real pane height even before the first prepare.
 	editor.engine_set_viewport_height(&s.eng, 100)
 	ui.window_init(&s.scene)
-	if rerr := metal.renderer_init(&s.renderer); rerr != "" {
-		delete(rerr)
+	if gt.init(&s.fixture) != .Ok {
 		ui.window_close(&s.scene)
 		editor.engine_destroy(&s.eng)
 		s^ = {}
 		return false
 	}
 	id, idok := ui.window_allocate_id(&s.scene)
-	if !idok || mv.init(&s.view, &s.eng, &s.scene, id, &s.renderer, mv.style_default(), "", {}, context.allocator) != .None {
-		metal.renderer_destroy(&s.renderer)
+	if !idok || mv.init(&s.view, &s.eng, &s.scene, id, gt.renderer(&s.fixture), mv.style_default(), "", {}, context.allocator) != .None {
+		check_release(gt.destroy(&s.fixture))
 		ui.window_close(&s.scene)
 		editor.engine_destroy(&s.eng)
 		s^ = {}
 		return false
 	}
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, 240, 100, false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	s.tex = s.renderer.device->newTextureWithDescriptor(td)
-	if s.tex == nil {
+	if gt.make_color(&s.fixture, &s.tex, {240, 100}, .Private) != .Ok {
 		mv.destroy(&s.view)
-		metal.renderer_destroy(&s.renderer)
+		check_release(gt.destroy(&s.fixture))
 		ui.window_close(&s.scene)
 		editor.engine_destroy(&s.eng)
 		s^ = {}
@@ -407,18 +399,22 @@ failing_prepare :: proc(s: ^State) -> bool {
 encode_frame :: proc(s: ^State) -> bool {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(s.tex)
-	cmd := s.renderer.queue->commandBuffer()
-	if cmd == nil {
-		return false
+	k: gt.Command
+	if gt.begin(&s.fixture, &k, &s.tex, {240, 100}) != .Ok {return false}
+	submitted := false
+	defer {
+		if submitted {
+			check_release(gt.close(&k))
+		} else {
+			check_release(gt.discard(&k))
+		}
 	}
-	tok, err := mv.encode(&s.view, cmd, rpd, s.tex)
-	if err != .None {
-		return false // the command buffer is discarded, nothing was committed
-	}
-	cmd->commit()
-	cmd->waitUntilCompleted()
+	rpd, st := gt.pass(&k, .Clear)
+	if st != .Ok {return false}
+	tok, err := mv.encode(&s.view, gt.handle(&k), rpd, gt.target(&s.tex))
+	if err != .None || gt.commit(&k) != .Ok {return false}
+	submitted = true
+	if gt.wait(&k) != .Ok {return false}
 	for i in 0 ..< 3 {
 		if !s.used[i] {
 			s.slots[i], s.used[i] = tok, true
@@ -592,4 +588,8 @@ main :: proc() {
 		cleanup         = cleanup,
 	}
 	os.exit(q.run_cli(driver))
+}
+
+check_release :: proc(st: gt.Status) {
+	if st != .Ok {panic("GPU replay cleanup failed")}
 }

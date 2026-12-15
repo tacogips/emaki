@@ -16,12 +16,16 @@ TOKENS = re.compile(
 
 
 def references():
-    for directory in ("odin", "tests"):
+    for directory in ("odin", "tests", "bench", "examples", "cli"):
         for path in sorted((ROOT / directory).rglob("*")):
             if path.suffix == ".metal":
                 yield str(path.relative_to(ROOT)), Counter(shader=1)
             elif path.suffix == ".odin":
-                tokens = Counter(TOKENS.findall(path.read_text()))
+                source = path.read_text()
+                # Keep import paths visible. A method name in a quoted sample
+                # displayed by a syntax-highlighting benchmark is not a call.
+                source = re.sub(r'"(?:[^"\\\n]|\\.)*"', lambda m: m[0].replace("->", "  "), source)
+                tokens = Counter(TOKENS.findall(source))
                 if tokens:
                     yield str(path.relative_to(ROOT)), tokens
 

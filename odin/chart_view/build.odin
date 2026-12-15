@@ -11,15 +11,14 @@ package chart_view
 import "base:runtime"
 import "core:mem"
 import "core:unicode/utf8"
-import gm "../../vendor/gekko/metal"
+import qs "../../vendor/gekko/quad_store"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
-import MTL "vendor:darwin/Metal"
-import NS "core:sys/darwin/Foundation"
 import ci "interaction"
 
 MAX_PATHS :: 256
-QUAD_ALIGN :: 8 // 8 records * 32 bytes = 256: Metal's constant buffer offset alignment
+QUAD_ALIGN :: qs.RUN_ALIGNMENT
 
 Span_Kind :: enum u8 {
 	Quads,
@@ -46,7 +45,7 @@ Frame_Key :: struct {
 }
 
 Frame :: struct {
-	inst:       [dynamic]gm.Quad_Constants,
+	inst:       [dynamic]qs.Record,
 	spans:      [dynamic]Span,
 	pdraws:     [dynamic]paths.Draw,
 	tdraws:     [dynamic]gtext.Draw,
@@ -57,8 +56,7 @@ Frame :: struct {
 	tops:       [dynamic]Top_Rec,
 	prepared:   [MAX_PATHS]paths.Prepared,
 	n_prepared: int,
-	buf:        ^MTL.Buffer, // persistent shared instance storage
-	buf_bytes:  int,
+	store:      qs.Store,
 	target:     paths.Target,
 	scale:      [2]f64,
 	key:        Frame_Key,
@@ -74,7 +72,7 @@ Top_Rec :: struct {
 
 frame_init :: proc(f: ^Frame, alloc: runtime.Allocator) {
 	f^ = {}
-	f.inst = make([dynamic]gm.Quad_Constants, 0, 0, alloc)
+	f.inst = make([dynamic]qs.Record, 0, 0, alloc)
 	f.spans = make([dynamic]Span, 0, 0, alloc)
 	f.pdraws = make([dynamic]paths.Draw, 0, 0, alloc)
 	f.tdraws = make([dynamic]gtext.Draw, 0, 0, alloc)
@@ -109,10 +107,7 @@ frame_reset :: proc(p: ^Painter) {
 frame_destroy :: proc(p: ^Painter) {
 	f := &p.frame
 	frame_reset(p)
-	if f.buf != nil {
-		NS.scoped_autoreleasepool()
-		f.buf->release()
-	}
+	qs.destroy(&f.store)
 	delete(f.tops)
 	delete(f.label_buf)
 	delete(f.pts)
@@ -234,13 +229,15 @@ b_quad :: proc(b: ^B, bounds, clip: gm.Rect, rgba: [4]f32) {
 		return
 	}
 	for _ in 0 ..< pad {
-		b_push(b, &f.inst, gm.Quad_Constants{})
+		b_push(b, &f.inst, qs.Record{})
 	}
 	pos := len(f.inst)
-	b_push(b, &f.inst, gm.Quad_Constants {
-		rect = {gm.ndc_x(box.left, b.w), gm.ndc_y(box.top, b.h), gm.ndc_x(box.right, b.w), gm.ndc_y(box.bottom, b.h)},
-		color = rgba,
-	})
+	record, ok := qs.prepare(box, {b.w, b.h}, rgba)
+	if !ok {
+		b_fail(b, .Bad_Argument)
+		return
+	}
+	b_push(b, &f.inst, record)
 	b_note(b, .Quads, pos)
 }
 

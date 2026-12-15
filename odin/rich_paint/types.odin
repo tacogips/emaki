@@ -15,8 +15,7 @@ package rich_paint
 
 import "base:runtime"
 import rl "../rich_layout"
-import metal "../../vendor/gekko/metal"
-import MTL "vendor:darwin/Metal"
+import gpu "../../vendor/gekko/gpu"
 
 A :: runtime.Allocator
 
@@ -110,15 +109,15 @@ Paint_Meta :: struct {
 // to clip_px and the callback must restore it after switching pipelines.
 Media_Request :: struct {
 	id:      u64,
-	slot:    metal.Rect, // full translated slot, never shrunk to the visible part
-	clip:    metal.Rect, // raw slot ∩ published slot ∩ text mask ∩ ancestor clip
-	clip_px: metal.Pixel_Box,
+	slot:    gpu.Rect, // full translated slot, never shrunk to the visible part
+	clip:    gpu.Rect, // raw slot ∩ published slot ∩ text mask ∩ ancestor clip
+	clip_px: gpu.Pixel_Box,
 	logical: [2]f64,
 	pixels:  [2]int,
 	scale:   [2]f64,
 }
 
-Media_Proc :: #type proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, request: ^Media_Request) -> bool
+Media_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Request) -> bool
 
 Media_Provider :: struct {
 	user: rawptr,
@@ -140,8 +139,8 @@ COMPOSITION_THICKNESS :: 2.0
 
 Panel_Params :: struct {
 	origin:      [2]f64, // translation of View coordinates into target space
-	bounds:      metal.Rect, // panel bounds in target space
-	clip:        metal.Rect, // ancestor clip in target space
+	bounds:      gpu.Rect, // panel bounds in target space
+	clip:        gpu.Rect, // ancestor clip in target space
 	gutter:      Gutter,
 	composition: Color,
 	cursor:      Color,

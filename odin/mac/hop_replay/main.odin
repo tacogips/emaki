@@ -36,12 +36,11 @@ import "../../document"
 import "../../editor"
 import "../../hop"
 import mv "../../metalview"
-import metal "../../../vendor/gekko/metal"
+import gt "../../../vendor/gekko/gputest"
 import ui "../../../vendor/gekko/ui"
 import q "../../../vendor/raven/quint-odin"
 import hr "../hop_route"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 // ---------------------------------------------------------------------------
 // Model value views
@@ -238,7 +237,7 @@ Pending :: struct {
 State :: struct {
 	eng:         editor.Engine,
 	scene:       ui.Window,
-	renderer:    metal.Renderer,
+	fixture:  gt.Fixture,
 	view:        mv.View,
 	ctl:         hop.Controller,
 	up:          bool,
@@ -307,27 +306,25 @@ encode_frame :: proc(s: ^State) -> (tok: mv.Frame_Token, good: bool, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	p := s.params
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(p.pixels.x), NS.UInteger(p.pixels.y), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	tex := s.renderer.device->newTextureWithDescriptor(td)
-	if tex == nil {
-		return {}, false, false
+	color: gt.Color
+	if gt.make_color(&s.fixture, &color, p.pixels, .Private) != .Ok {return {}, false, false}
+	defer check_release(gt.release_color(&color))
+	k: gt.Command
+	if gt.begin(&s.fixture, &k, &color, p.pixels) != .Ok {return {}, false, false}
+	submitted := false
+	defer {
+		if submitted {
+			check_release(gt.close(&k))
+		} else {
+			check_release(gt.discard(&k))
+		}
 	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := s.renderer.queue->commandBuffer()
-	if cmd == nil {
-		return {}, false, false
-	}
-	t, err, _ := hop.controller_encode(&s.ctl, cmd, rpd, tex, p)
-	if err != .None {
-		return {}, false, false
-	}
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	return t, cmd->status() == .Completed, true
+	rpd, st := gt.pass(&k, .Clear)
+	if st != .Ok {return {}, false, false}
+	t, err, _ := hop.controller_encode(&s.ctl, gt.handle(&k), rpd, gt.target(&color), p)
+	if err != .None || gt.commit(&k) != .Ok {return {}, false, false}
+	submitted = true
+	return t, gt.wait(&k) == .Ok, true
 }
 
 // ---------------------------------------------------------------------------
@@ -443,14 +440,14 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	ui.window_init(&s.scene)
-	if msg := metal.renderer_init(&s.renderer); msg != "" {
+	if gt.init(&s.fixture) != .Ok {
 		ui.window_close(&s.scene)
 		editor.engine_destroy(&s.eng)
 		return false
 	}
 	id, idok := ui.window_allocate_id(&s.scene)
-	if !idok || mv.init(&s.view, &s.eng, &s.scene, id, &s.renderer, mv.style_default()) != .None {
-		metal.renderer_destroy(&s.renderer)
+	if !idok || mv.init(&s.view, &s.eng, &s.scene, id, gt.renderer(&s.fixture), mv.style_default()) != .None {
+		check_release(gt.destroy(&s.fixture))
 		ui.window_close(&s.scene)
 		editor.engine_destroy(&s.eng)
 		return false
@@ -769,7 +766,7 @@ cleanup :: proc(s: ^State) {
 		mv.destroy(&s.view)
 		ui.window_close(&s.scene)
 		editor.engine_destroy(&s.eng)
-		metal.renderer_destroy(&s.renderer)
+		check_release(gt.destroy(&s.fixture))
 	}
 	s^ = {}
 }
@@ -786,4 +783,8 @@ main :: proc() {
 		cleanup         = cleanup,
 	}
 	os.exit(q.run_cli(driver))
+}
+
+check_release :: proc(st: gt.Status) {
+	if st != .Ok {panic("GPU replay cleanup failed")}
 }

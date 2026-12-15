@@ -165,7 +165,8 @@ instanced_atlas_batches_match_unbatched_reference_across_boundaries_and_clears :
 				if !bok {return}
 				after := painter_stats(p)
 
-				expected_flushes := u64((count + ATLAS_BATCH_CAP - 1) / ATLAS_BATCH_CAP)
+				// Independent boundary for the 48-byte records and 4096-byte limit.
+				expected_flushes := u64((count + 84) / 85)
 				testing.expect_value(tt, after.sprite_draws - before.sprite_draws, u64(count))
 				testing.expect_value(tt, after.batch_flushes - before.batch_flushes, expected_flushes)
 				testing.expect_value(tt, after.page_switches - before.page_switches, u64(0))

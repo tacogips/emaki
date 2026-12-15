@@ -61,10 +61,17 @@ list. Keep gesture samples out of the column allocator and timers out of
 the reducer. Check the headless import boundary with `mise run verify:packages`
 and the command and geometry contracts with `mise run test:strip`.
 
-Keep CoreText measurement in rich_layout, Metal submission in rich_paint
-and input and frame orchestration in rich_editor. Keep encoding loops next
-to their contiguous buffers. Require frame completion before reusing an
-atlas slot. Recheck pixel output and CPU/GPU timings after moving this code.
+Keep measurement in rich_layout, glyph placement and cache policy in
+rich_paint, and input and frame orchestration in rich_editor. Gekko's atlas
+package handles uploads and ordered sprite draws. Require frame completion
+before reusing an atlas slot. The chart painter owns span order and clipping
+and uses Gekko's quad_store for persistent rectangle instances.
+
+Use gputest in test harnesses, benchmarks and replay tools. Run
+`mise run verify:paint-pixels` to compare the single-draw and instanced
+atlas backends with identical Emaki sources. The baseline is reconstructed
+in `.raven/co-paint-base/atlas`. Run
+`mise exec -- python -B bench/rich_paint/run_ab.py diag` for dispatch counts.
 
 Run from the checkout root after initializing submodules.
 
@@ -72,7 +79,7 @@ Run from the checkout root after initializing submodules.
 deps=.agents/skills/odin-package-design/scripts/deps.py
 mise exec -- python "$deps" odin/document --forbid vendor/gekko
 mise exec -- python "$deps" odin/rich_commands --forbid vendor/gekko
-mise exec -- python "$deps" odin/rich_editor --require vendor/gekko/metal
+mise exec -- python "$deps" odin/rich_paint --require vendor/gekko/atlas --forbid vendor/gekko/gputest
 ```
 
 ## Shared application behavior

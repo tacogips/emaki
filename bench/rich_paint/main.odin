@@ -3,9 +3,8 @@ package main
 
 // Matched offscreen timing and exact BGRA pixel verification harness for odin/rich_paint.
 //
-// Uses the same parent Metal lifecycle as odin/rich_paint/harness_test.odin without
-// touching rich_paint internals, so the exact same source compiles against both the
-// read-only baseline (.raven/co-paint-base/rich_paint) and candidate trees.
+// Both variants use Gekko's fixture lifecycle and identical workloads.
+// Only the private Gekko atlas package differs between builds.
 
 import "core:fmt"
 import "core:math"
@@ -15,8 +14,8 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
-import metal "../../vendor/gekko/metal"
+import gpu "../../vendor/gekko/gpu"
+import gt "../../vendor/gekko/gputest"
 import text "../../vendor/gekko/text"
 import d "../../odin/document"
 import r "../../odin/rich"
@@ -65,15 +64,15 @@ Workload :: struct {
 }
 
 Media_Ctx :: struct {
-	renderer: ^metal.Renderer,
+	renderer: ^gpu.Renderer,
 	calls:    int,
 }
 
-patterned_media_draw :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, request: ^rp.Media_Request) -> bool {
+patterned_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^rp.Media_Request) -> bool {
 	ctx := (^Media_Ctx)(user)
 	ctx.calls += 1
 	slot := request.slot
-	bands: [8]metal.Quad
+	bands: [8]gpu.Quad
 	count := 0
 	for i in 0 ..< 8 {
 		y := slot.y + f64(i * 10)
@@ -82,19 +81,19 @@ patterned_media_draw :: proc(user: rawptr, enc: ^MTL.RenderCommandEncoder, reque
 		}
 		h := min(10.0, slot.y + slot.height - y)
 		color := [4]f32{0.85, 0.15, 0.15, 1.0} if i % 2 == 0 else [4]f32{0.15, 0.25, 0.85, 1.0}
-		bands[count] = metal.Quad {
-			bounds = metal.Rect{slot.x, y, slot.width, h},
+		bands[count] = gpu.Quad {
+			bounds = gpu.Rect{slot.x, y, slot.width, h},
 			clip   = request.clip,
 			rgba   = color,
 		}
 		count += 1
 	}
-	metal.emit_quads(ctx.renderer, enc, request.logical, request.pixels, bands[:count], nil)
+	gpu.emit_quads(ctx.renderer, enc, request.logical, request.pixels, bands[:count], nil)
 	return true
 }
 
 Rig :: struct {
-	renderer: metal.Renderer,
+	fixture:  gt.Fixture,
 	tp:       text.Painter,
 	painter:  rp.Painter,
 	track:    mem.Tracking_Allocator,
@@ -102,14 +101,13 @@ Rig :: struct {
 }
 
 rig_init_device :: proc(rig: ^Rig) -> bool {
-	if err := metal.renderer_init(&rig.renderer); err != "" {
-		fmt.eprintf("ERROR: renderer_init: %s\n", err)
-		delete(err)
+	if st := gt.init(&rig.fixture); st != .Ok {
+		fmt.eprintf("ERROR: fixture init: %v\n", st)
 		return false
 	}
-	if err := text.painter_init(&rig.tp, &rig.renderer); err != .None {
+	if err := text.painter_init(&rig.tp, gt.renderer(&rig.fixture)); err != .None {
 		fmt.eprintf("ERROR: text.painter_init: %v\n", err)
-		metal.renderer_destroy(&rig.renderer)
+		check_status(gt.destroy(&rig.fixture))
 		return false
 	}
 	return true
@@ -117,7 +115,7 @@ rig_init_device :: proc(rig: ^Rig) -> bool {
 
 rig_init_painter :: proc(rig: ^Rig, limits := rp.DEFAULT_LIMITS) -> bool {
 	mem.tracking_allocator_init(&rig.track, context.allocator)
-	if err := rp.painter_init(&rig.painter, &rig.renderer, &rig.tp, mem.tracking_allocator(&rig.track), limits); err != .None {
+	if err := rp.painter_init(&rig.painter, gt.renderer(&rig.fixture), &rig.tp, mem.tracking_allocator(&rig.track), limits); err != .None {
 		fmt.eprintf("ERROR: painter_init: %v\n", err)
 		mem.tracking_allocator_destroy(&rig.track)
 		return false
@@ -152,11 +150,11 @@ rig_destroy_painter :: proc(rig: ^Rig) -> bool {
 rig_destroy_device :: proc(rig: ^Rig) {
 	_ = rig_destroy_painter(rig)
 	text.painter_destroy(&rig.tp)
-	metal.renderer_destroy(&rig.renderer)
+	check_status(gt.destroy(&rig.fixture))
 }
 
 Target :: struct {
-	tex:     ^MTL.Texture,
+	tex:     ^gt.Color,
 	logical: [2]f64,
 	pixels:  [2]int,
 }
@@ -164,28 +162,23 @@ Target :: struct {
 make_target :: proc(rig: ^Rig, logical: [2]f64, scale: f64) -> (t: Target, ok: bool) {
 	t.logical = logical
 	t.pixels = {int(math.round(logical.x * scale)), int(math.round(logical.y * scale))}
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(metal.PIXEL_FORMAT, NS.UInteger(t.pixels.x), NS.UInteger(t.pixels.y), false)
-	if td == nil {
+	t.tex = new(gt.Color)
+	if gt.make_color(&rig.fixture, t.tex, t.pixels, .Private) != .Ok {
+		free(t.tex)
 		return {}, false
 	}
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	t.tex = rig.renderer.device->newTextureWithDescriptor(td)
-	return t, t.tex != nil
+	return t, true
 }
 
-make_rpd :: proc(t: Target, clear: [4]f32) -> ^MTL.RenderPassDescriptor {
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(t.tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(MTL.ClearColor{f64(clear[0]), f64(clear[1]), f64(clear[2]), f64(clear[3])})
-	return rpd
+check_status :: proc(st: gt.Status) {
+	if st != .Ok {
+		panic(fmt.tprintf("GPU fixture error: %v", st))
+	}
 }
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
+release_target :: proc(t: Target) {
+	check_status(gt.release_color(t.tex))
+	free(t.tex)
 }
 
 fnv64 :: proc(b: []u8) -> u64 {
@@ -216,16 +209,21 @@ run_frame :: proc(
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 
-	rpd := make_rpd(target, clear)
-	cmd := rig.renderer.queue->commandBuffer()
-	if cmd == nil {
-		fmt.eprintln("ERROR: commandBuffer returned nil")
-		return false
+	k: gt.Command
+	if gt.begin(&rig.fixture, &k, target.tex, target.pixels) != .Ok {return false}
+	submitted := false
+	defer {
+		if submitted {
+			check_status(gt.close(&k))
+		} else {
+			check_status(gt.discard(&k))
+		}
 	}
-
+	clear_c := gpu.Clear_Color{f64(clear[0]), f64(clear[1]), f64(clear[2]), f64(clear[3])}
+	rpd, st := gt.pass(&k, .Clear, clear_c)
+	if st != .Ok {return false}
 	t_frame0 := time.tick_now()
-	clear_c := MTL.ClearColor{f64(clear[0]), f64(clear[1]), f64(clear[2]), f64(clear[3])}
-	frame, berr := rp.begin_frame(&rig.painter, cmd, rpd, target.tex, target.logical, true, clear_c)
+	frame, berr := rp.begin_frame(&rig.painter, gt.handle(&k), rpd, gt.target(target.tex), target.logical, true, clear_c)
 	if berr != .None {
 		fmt.eprintf("ERROR: begin_frame: %v\n", berr)
 		return false
@@ -250,9 +248,9 @@ run_frame :: proc(
 	}
 	t_prep1 := time.tick_now()
 
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
-	if enc == nil {
-		fmt.eprintln("ERROR: renderCommandEncoderWithDescriptor returned nil")
+	enc, est := gt.open(&k, .Clear, clear_c)
+	if est != .Ok {
+		fmt.eprintf("ERROR: open: %v\n", est)
 		_ = rp.abort(&rig.painter, frame)
 		return false
 	}
@@ -261,69 +259,44 @@ run_frame :: proc(
 	for i in 0 ..< len(panels) {
 		if eerr := rp.encode_panel(&rig.painter, handles[i], enc); eerr != .None {
 			fmt.eprintf("ERROR: encode_panel[%d]: %v\n", i, eerr)
-			enc->endEncoding()
+			check_status(gt.end(&k))
 			_ = rp.abort(&rig.painter, frame)
 			return false
 		}
 	}
 	t_enc1 := time.tick_now()
 
-	enc->endEncoding()
+	check_status(gt.end(&k))
 
+	if out_bgra != nil && gt.stage_bgra(&k, target.pixels) != .Ok {
+		_ = rp.abort(&rig.painter, frame)
+		return false
+	}
 	token, serr := rp.submit(&rig.painter, frame)
 	if serr != .None {
 		fmt.eprintf("ERROR: submit: %v\n", serr)
+		_ = rp.abort(&rig.painter, frame)
 		return false
 	}
-
-	rb_buf: ^MTL.Buffer
-	rb_stride := 0
-	if out_bgra != nil {
-		rb_stride = align256(4 * target.pixels.x)
-		rb_buf = rig.renderer.device->newBufferWithLength(NS.UInteger(rb_stride * target.pixels.y), MTL.ResourceOptions{})
-		if rb_buf == nil {
-			fmt.eprintln("ERROR: readback buffer allocation failed")
-			return false
-		}
-		blit := cmd->blitCommandEncoder()
-		if blit == nil {
-			rb_buf->release()
-			fmt.eprintln("ERROR: blitCommandEncoder returned nil")
-			return false
-		}
-		blit->copyFromTexture(
-			target.tex,
-			0,
-			0,
-			MTL.Origin{0, 0, 0},
-			MTL.Size{NS.UInteger(target.pixels.x), NS.UInteger(target.pixels.y), 1},
-			rb_buf,
-			0,
-			NS.UInteger(rb_stride),
-			NS.UInteger(rb_stride * target.pixels.y),
-		)
-		blit->endEncoding()
+	status := gt.commit(&k)
+	if status == .Ok {
+		submitted = true
+		status = gt.wait(&k)
 	}
-	defer if rb_buf != nil {rb_buf->release()}
-
-	cmd->commit()
-	cmd->waitUntilCompleted()
-	status := cmd->status()
 	if cerr := rp.complete(&rig.painter, token); cerr != .None {
 		fmt.eprintf("ERROR: complete: %v\n", cerr)
 		return false
 	}
 	t_frame1 := time.tick_now()
 
-	if status != .Completed {
+	if status != .Ok {
 		fmt.eprintf("ERROR: command buffer status %v\n", status)
 		return false
 	}
 
 	gpu_ns := i64(-1)
-	g0 := cmd->GPUStartTime()
-	g1 := cmd->GPUEndTime()
-	if g1 > g0 && g0 > 0 {
+	g0, g1, available := gt.gpu_interval(&k)
+	if available && g1 > g0 && g0 > 0 {
 		gpu_ns = i64(math.round((g1 - g0) * 1e9))
 	}
 
@@ -335,13 +308,12 @@ run_frame :: proc(
 	}
 
 	if out_bgra != nil {
-		w, h := target.pixels.x, target.pixels.y
-		resize(out_bgra, w * h * 4)
-		src := ([^]byte)(rb_buf->contents())[:rb_stride * h]
-		row_bytes := w * 4
-		for y in 0 ..< h {
-			copy(out_bgra[y * row_bytes:(y + 1) * row_bytes], src[y * rb_stride:y * rb_stride + row_bytes])
-		}
+		src, read_status := gt.take_bgra(&k)
+		if read_status != .Ok {return false}
+		defer delete(src)
+		if len(src) != target.pixels.x * target.pixels.y * 4 {return false}
+		resize(out_bgra, len(src))
+		copy(out_bgra[:], src)
 	}
 	return true
 }
@@ -351,8 +323,8 @@ run_frame :: proc(
 
 default_params :: proc(v: rl.View, logical: [2]f64) -> rp.Panel_Params {
 	return rp.Panel_Params {
-		bounds      = metal.Rect{0, 0, logical.x, logical.y},
-		clip        = metal.Rect{0, 0, logical.x, logical.y},
+		bounds      = gpu.Rect{0, 0, logical.x, logical.y},
+		clip        = gpu.Rect{0, 0, logical.x, logical.y},
 		composition = rp.Color{0.2, 0.2, 0.9, 1.0},
 		cursor      = rp.Color{0, 0, 0, 1.0},
 		content_key = v.inputs.content_key,
@@ -613,7 +585,7 @@ make_dense_ascii :: proc(name: string, frac_clip: bool, backing_lines: int) -> (
 	}
 	params := default_params(view, wl.logical)
 	if frac_clip {
-		params.clip = metal.Rect{10.3, 12.7, 980.4, 720.6}
+		params.clip = gpu.Rect{10.3, 12.7, 980.4, 720.6}
 	}
 	wl.owned_pan = make([]Panel_Spec, 1)
 	wl.owned_pan[0] = Panel_Spec{view, params}
@@ -940,8 +912,8 @@ make_diff_neg_origin_frac :: proc() -> (wl: Workload, ok: bool) {
 	}
 	params := default_params(view, wl.logical)
 	params.origin = {-13.6, -7.4}
-	params.bounds = metal.Rect{0, 0, 300, 140}
-	params.clip = metal.Rect{4.3, 5.7, 275.2, 121.6}
+	params.bounds = gpu.Rect{0, 0, 300, 140}
+	params.clip = gpu.Rect{4.3, 5.7, 275.2, 121.6}
 	wl.owned_pan = make([]Panel_Spec, 1)
 	wl.owned_pan[0] = Panel_Spec{view, params}
 	wl.panels = wl.owned_pan
@@ -981,7 +953,7 @@ make_diff_mixed_scripts_emoji :: proc() -> (wl: Workload, ok: bool) {
 	return wl, true
 }
 
-make_diff_adjacent_panels_media :: proc(renderer: ^metal.Renderer) -> (wl: Workload, ok: bool) {
+make_diff_adjacent_panels_media :: proc(renderer: ^gpu.Renderer) -> (wl: Workload, ok: bool) {
 	wl.name = "diff_adjacent_panels_media"
 	wl.logical = {360, 120}
 	wl.clear = CLEAR_DEFAULT
@@ -1012,13 +984,13 @@ make_diff_adjacent_panels_media :: proc(renderer: ^metal.Renderer) -> (wl: Workl
 	}
 
 	p_left := default_params(view_left, wl.logical)
-	p_left.bounds = metal.Rect{0, 0, 180, 120}
+	p_left.bounds = gpu.Rect{0, 0, 180, 120}
 	p_left.clip = p_left.bounds
 	p_left.media = rp.Media_Provider{user = wl.media_ctx, draw = patterned_media_draw}
 
 	p_right := default_params(view_right, wl.logical)
 	p_right.origin = {180, 0}
-	p_right.bounds = metal.Rect{180, 0, 180, 120}
+	p_right.bounds = gpu.Rect{180, 0, 180, 120}
 	p_right.clip = p_right.bounds
 
 	wl.owned_pan = make([]Panel_Spec, 2)
@@ -1028,7 +1000,7 @@ make_diff_adjacent_panels_media :: proc(renderer: ^metal.Renderer) -> (wl: Workl
 	return wl, true
 }
 
-build_all_workloads :: proc(renderer: ^metal.Renderer, include_diff: bool) -> ([dynamic]Workload, bool) {
+build_all_workloads :: proc(renderer: ^gpu.Renderer, include_diff: bool) -> ([dynamic]Workload, bool) {
 	list := make([dynamic]Workload)
 	add :: proc(list: ^[dynamic]Workload, wl: Workload, ok: bool) -> bool {
 		if !ok {
@@ -1119,7 +1091,7 @@ run_time_mode :: proc(rig: ^Rig, workloads: []Workload, filter_wl: string, filte
 			st0 := rp.painter_stats(&rig.painter)
 			cold_sample: Frame_Sample
 			if !run_frame(rig, target, wl.clear, wl.panels, &cold_sample, nil) {
-				target.tex->release()
+				release_target(target)
 				_ = rig_destroy_painter(rig)
 				return false
 			}
@@ -1131,7 +1103,7 @@ run_time_mode :: proc(rig: ^Rig, workloads: []Workload, filter_wl: string, filte
 			// Warmup frames (untimed)
 			for _ in 0 ..< warmup {
 				if !run_frame(rig, target, wl.clear, wl.panels, nil, nil) {
-					target.tex->release()
+					release_target(target)
 					_ = rig_destroy_painter(rig)
 					return false
 				}
@@ -1143,7 +1115,7 @@ run_time_mode :: proc(rig: ^Rig, workloads: []Workload, filter_wl: string, filte
 			wst0 := rp.painter_stats(&rig.painter)
 			for i in 0 ..< samples {
 				if !run_frame(rig, target, wl.clear, wl.panels, &buf[i], nil) {
-					target.tex->release()
+					release_target(target)
 					_ = rig_destroy_painter(rig)
 					return false
 				}
@@ -1153,7 +1125,7 @@ run_time_mode :: proc(rig: ^Rig, workloads: []Workload, filter_wl: string, filte
 			warm_alloc_bytes := rig.track.total_memory_allocated - wab0
 			warm_info := rp.painter_atlas_info(&rig.painter)
 
-			target.tex->release()
+			release_target(target)
 			if !rig_destroy_painter(rig) {
 				return false
 			}
@@ -1256,20 +1228,20 @@ run_pixels_mode :: proc(rig: ^Rig, workloads: []Workload, filter_wl: string, fil
 
 			st0 := rp.painter_stats(&rig.painter)
 			if !run_frame(rig, target, wl.clear, wl.panels, nil, &cold_bgra) {
-				target.tex->release()
+				release_target(target)
 				_ = rig_destroy_painter(rig)
 				return false
 			}
 			st1 := rp.painter_stats(&rig.painter)
 
 			if !run_frame(rig, target, wl.clear, wl.panels, nil, &warm_bgra) {
-				target.tex->release()
+				release_target(target)
 				_ = rig_destroy_painter(rig)
 				return false
 			}
 			st2 := rp.painter_stats(&rig.painter)
 
-			target.tex->release()
+			release_target(target)
 			if !rig_destroy_painter(rig) {
 				return false
 			}
@@ -1321,8 +1293,10 @@ run_pixels_mode :: proc(rig: ^Rig, workloads: []Workload, filter_wl: string, fil
 
 run_info_mode :: proc(rig: ^Rig, workloads: []Workload) {
 	NS.scoped_autoreleasepool()
-	dev_name := rig.renderer.device->name()->odinString()
-	unified := bool(rig.renderer.device->hasUnifiedMemory())
+	dev_name, st := gt.device_name(&rig.fixture)
+	check_status(st)
+	defer delete(dev_name)
+	unified := gpu.unified_memory(gt.renderer(&rig.fixture))
 	// Measure minimum non-zero monotonic tick step over 1000 iterations.
 	min_dt := i64(max(i64))
 	for _ in 0 ..< 1000 {
@@ -1417,7 +1391,7 @@ main :: proc() {
 	defer rig_destroy_device(&rig)
 
 	include_diff := mode == "pixels" || mode == "info"
-	workloads, wok := build_all_workloads(&rig.renderer, include_diff)
+	workloads, wok := build_all_workloads(gt.renderer(&rig.fixture), include_diff)
 	defer {
 		for &wl in workloads {
 			workload_destroy(&wl)

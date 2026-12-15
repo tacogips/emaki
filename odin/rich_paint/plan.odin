@@ -13,6 +13,7 @@ package rich_paint
 // Nothing is reordered, merged across different kinds or sorted. Empty and fully
 // clipped operations are removed; every kept operation keeps its place.
 
+import ga "../../vendor/gekko/atlas"
 import "core:slice"
 import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
@@ -96,7 +97,7 @@ push_draw :: proc(b: ^Build, e: ^Entry, baseline: [2]f64, mask: gpu.Rect) -> Err
 	// Placement is Gekko's own plan_draw (baseline snap, clip box, sprite and target
 	// intersection). The stand-in sprite describes only the region; the texture is the page.
 	sp := text.Sprite {
-		texture = b.p.pages[e.page].texture,
+		texture = ga.borrow_texture(b.p.pages[e.page].texture),
 		device  = gpu.borrow_device(b.p.renderer),
 		width   = int(e.width),
 		height  = int(e.height),
@@ -120,7 +121,7 @@ push_draw :: proc(b: ^Build, e: ^Entry, baseline: [2]f64, mask: gpu.Rect) -> Err
 	// The hardware scissor is the panel clip box (clip ∩ target), shared by every glyph of
 	// the panel so the encoder sets it once per run, like Gekko's Draw_Bind.scissor. The
 	// sprite extent is enforced by the quad geometry and by the fragment bounds test
-	// (atlas.metal), and plan_draw already proved the sprite overlaps this box.
+	// (Gekko atlas), and plan_draw already proved the sprite overlaps this box.
 	clip_box, clip_ok := rect_pixel_box(mask, fr.logical.x, fr.logical.y, fr.pixels.x, fr.pixels.y)
 	if !clip_ok {
 		return .None

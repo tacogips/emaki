@@ -1,11 +1,11 @@
 #+build darwin
-// Package chart_view: the reusable Darwin Metal painter of the chart view.
+// Package chart_view: the reusable Gekko painter of the chart view.
 //
 // It turns the measured scene of the headless interaction package (stacked chart,
 // legend, axes, tooltip) plus donut and quota gauges and a few host decorations into one
-// ordered, clipped Metal frame: contiguous metal.Quad instances in a persistent shared
+// ordered, clipped frame. Gekko manages a persistent instance
 // buffer for flat spans, Gekko paths for curved geometry and CoreText sprites for text.
-// It imports interaction, ../charts and Gekko metal, paths and text only; it has no window
+// It imports interaction, ../charts and Gekko rendering packages. It has no window
 // dependency. The host owns the renderer, the command buffer, the pass, commit and
 // presentation, and the painter never commits, presents or releases borrowed objects.
 //
@@ -17,7 +17,8 @@ package chart_view
 import "base:runtime"
 import "core:mem"
 import charts "../charts"
-import gm "../../vendor/gekko/metal"
+import qs "../../vendor/gekko/quad_store"
+import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import gtext "../../vendor/gekko/text"
 import ci "interaction"
@@ -35,7 +36,7 @@ Status :: enum u8 {
 	Measure_Failed, // CoreText measurement failed (the measurer was reinstalled)
 	Text_Failed, // sprite shaping, rasterizing or upload failed
 	Path_Failed, // a prepared path failed
-	Metal_Failed, // a buffer, encoder or attachment check failed
+	GPU_Failed, // a buffer, encoder or attachment check failed
 	Allocation_Failed,
 	Overflow,
 	Limit,
@@ -51,8 +52,8 @@ Painter_Config :: struct {
 	max_instances:   int,
 }
 
-// Largest accepted max_instances: twice the records still fit in int bytes.
-MAX_INSTANCES_LIMIT :: max(int) / (2 * size_of(gm.Quad_Constants))
+// Keep the chart limit within the range supported by the Gekko quad store.
+MAX_INSTANCES_LIMIT :: qs.MAX_RECORDS
 
 default_painter_config :: proc() -> Painter_Config {
 	return Painter_Config {
@@ -176,7 +177,7 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 	if p == nil || p.ready || allocator.procedure == nil {
 		return .Bad_Argument
 	}
-	if renderer == nil || renderer.state != .Ready || renderer.device == nil || renderer.queue == nil || renderer.pipeline == nil {
+	if !gm.ready(renderer) {
 		return .Not_Ready
 	}
 	if cfg.sprite_entries <= 0 || cfg.sprite_bytes <= 0 || cfg.measure_entries <= 0 || cfg.scratch_bytes <= 0 || cfg.max_instances <= 0 {
@@ -222,6 +223,10 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 	}
 	sprites_init(&p.sprites, p.alloc, &p.stats, cfg.sprite_entries, cfg.sprite_bytes)
 	frame_init(&p.frame, p.alloc)
+	if qs.init(&p.frame.store, renderer) != .None {
+		painter_release(p)
+		return .GPU_Failed
+	}
 	p.ready = true
 	return .Ok
 }

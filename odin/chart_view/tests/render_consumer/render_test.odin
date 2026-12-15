@@ -12,9 +12,9 @@ import "core:fmt"
 import "core:time"
 import cv "../.."
 import ci "../../interaction"
-import gm "../../../../vendor/gekko/metal"
+import gm "../../../../vendor/gekko/gpu"
 import paths "../../../../vendor/gekko/paths"
-import MTL "vendor:darwin/Metal"
+import gt "../../../../vendor/gekko/gputest"
 import NS "core:sys/darwin/Foundation"
 
 W :: 360
@@ -28,29 +28,24 @@ Image :: struct {
 	px:   []u8,
 }
 
-align256 :: proc(v: int) -> int {
-	return (v + 255) / 256 * 256
-}
-
 Fixture :: struct {
-	r:     gm.Renderer,
+	gpu:   gt.Fixture,
 	chart: ci.Chart,
 	p:     cv.Painter,
 	rev:   u64, // content revision counter for inputs that pass content_rev = 0
 }
 
 fixture_init :: proc(t: ^testing.T, f: ^Fixture, dark: bool, rows: int) -> bool {
-	if err := gm.renderer_init(&f.r); !testing.expectf(t, err == "", "renderer_init: %s", err) {
-		delete(err)
+	if !testing.expect_value(t, gt.init(&f.gpu), gt.Status.Ok) {
 		return false
 	}
 	if !testing.expect_value(t, ci.chart_init(&f.chart, context.allocator), ci.Status.Ok) {
-		gm.renderer_destroy(&f.r)
+		assert(gt.destroy(&f.gpu) == .Ok)
 		return false
 	}
-	if !testing.expect_value(t, cv.painter_init(&f.p, &f.r, context.allocator, cv.default_painter_config()), cv.Status.Ok) {
+	if !testing.expect_value(t, cv.painter_init(&f.p, gt.renderer(&f.gpu), context.allocator, cv.default_painter_config()), cv.Status.Ok) {
 		ci.chart_destroy(&f.chart)
-		gm.renderer_destroy(&f.r)
+		assert(gt.destroy(&f.gpu) == .Ok)
 		return false
 	}
 	cv.painter_attach(&f.p, &f.chart)
@@ -83,7 +78,7 @@ fixture_destroy :: proc(f: ^Fixture) {
 	cv.painter_detach(&f.chart)
 	cv.painter_destroy(&f.p)
 	ci.chart_destroy(&f.chart)
-	gm.renderer_destroy(&f.r)
+	assert(gt.destroy(&f.gpu) == .Ok)
 }
 
 // ---------------------------------------------------------------------------
@@ -92,53 +87,57 @@ fixture_destroy :: proc(f: ^Fixture) {
 // One staged, encoded and committed frame that has not been waited for.
 Submission :: struct {
 	tok:    cv.Token,
-	cmd:    ^MTL.CommandBuffer,
-	tex:    ^MTL.Texture,
-	buffer: ^MTL.Buffer,
+	cmd:    ^gt.Command,
+	tex:    ^gt.Color,
 	pw, ph: int,
-	stride: int,
 }
 
-make_target :: proc(f: ^Fixture, pw, ph: int) -> ^MTL.Texture {
-	td := MTL.TextureDescriptor.texture2DDescriptorWithPixelFormat(gm.PIXEL_FORMAT, NS.UInteger(pw), NS.UInteger(ph), false)
-	td->setUsage({.RenderTarget})
-	td->setStorageMode(.Private)
-	return f.r.device->newTextureWithDescriptor(td)
+begin_frame :: proc(t: ^testing.T, f: ^Fixture, pw, ph: int) -> (sub: Submission, ok: bool) {
+	// Both handles must have stable addresses until the asynchronous submission retires.
+	sub.pw, sub.ph = pw, ph
+	sub.tex, sub.cmd = new(gt.Color), new(gt.Command)
+	defer if !ok {
+		free(sub.cmd)
+		free(sub.tex)
+	}
+	if !testing.expect_value(t, gt.make_color(&f.gpu, sub.tex, {pw, ph}, .Private), gt.Status.Ok) {return}
+	if !testing.expect_value(t, gt.begin(&f.gpu, sub.cmd, sub.tex, {pw, ph}), gt.Status.Ok) {
+		testing.expect_value(t, gt.release_color(sub.tex), gt.Status.Ok)
+		return
+	}
+	ok = true
+	return
 }
 
-clear_color :: proc(h: ci.Hsla) -> MTL.ClearColor {
+release_frame :: proc(t: ^testing.T, sub: Submission, submitted: bool) {
+	if submitted {
+		testing.expect_value(t, gt.close(sub.cmd), gt.Status.Ok)
+	} else {
+		testing.expect_value(t, gt.discard(sub.cmd), gt.Status.Ok)
+	}
+	testing.expect_value(t, gt.release_color(sub.tex), gt.Status.Ok)
+	free(sub.cmd)
+	free(sub.tex)
+}
+
+clear_color :: proc(h: ci.Hsla) -> gm.Clear_Color {
 	c := ci.hsla_to_rgba(h)
-	return MTL.ClearColor{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
+	return gm.Clear_Color{f64(c[0]), f64(c[1]), f64(c[2]), f64(c[3])}
 }
 
 // Appends the blit that copies `tex` into a fresh shared buffer, then commits `cmd`.
-commit_readback :: proc(t: ^testing.T, f: ^Fixture, cmd: ^MTL.CommandBuffer, tex: ^MTL.Texture, pw, ph: int) -> (buffer: ^MTL.Buffer, stride: int) {
-	stride = align256(4 * pw)
-	buffer = f.r.device->newBufferWithLength(NS.UInteger(stride * ph), MTL.ResourceOptions{})
-	if !testing.expect(t, buffer != nil) {
-		return nil, stride
-	}
-	blit := cmd->blitCommandEncoder()
-	blit->copyFromTexture(tex, 0, 0, MTL.Origin{0, 0, 0}, MTL.Size{NS.UInteger(pw), NS.UInteger(ph), 1}, buffer, 0, NS.UInteger(stride), NS.UInteger(stride * ph))
-	blit->endEncoding()
-	cmd->commit()
-	return buffer, stride
+commit_readback :: proc(t: ^testing.T, sub: Submission) -> bool {
+	return testing.expect_value(t, gt.stage_bgra(sub.cmd, {sub.pw, sub.ph}), gt.Status.Ok) &&
+	       testing.expect_value(t, gt.commit(sub.cmd), gt.Status.Ok)
 }
 
-decode :: proc(buffer: ^MTL.Buffer, pw, ph, stride: int) -> Image {
-	bytes := ([^]byte)(buffer->contents())[:stride * ph]
-	img := Image {
-		w  = pw,
-		h  = ph,
-		px = make([]u8, pw * ph * 4, context.temp_allocator),
+decode :: proc(t: ^testing.T, sub: Submission) -> (Image, bool) {
+	px, status := gt.take_bgra(sub.cmd, context.temp_allocator)
+	if !testing.expect_value(t, status, gt.Status.Ok) {return {}, false}
+	for i := 0; i < len(px); i += 4 {
+		px[i], px[i + 2] = px[i + 2], px[i]
 	}
-	for y in 0 ..< ph {
-		for x in 0 ..< pw {
-			o, d := y * stride + 4 * x, 4 * (y * pw + x)
-			img.px[d + 0], img.px[d + 1], img.px[d + 2], img.px[d + 3] = bytes[o + 2], bytes[o + 1], bytes[o], bytes[o + 3]
-		}
-	}
-	return img
+	return Image{sub.pw, sub.ph, px}, true
 }
 
 // Stages `in_` on `p`, encodes it into a private target and commits it together with the
@@ -159,48 +158,41 @@ submit_frame :: proc(t: ^testing.T, f: ^Fixture, p: ^cv.Painter, in_: cv.Scene_I
 	if !testing.expect_value(t, st, cv.Status.Ok) {
 		return
 	}
-	tex := make_target(f, pw, ph)
-	if !testing.expect(t, tex != nil) {
+	begun: bool
+	sub, begun = begin_frame(t, f, pw, ph)
+	if !begun {
 		_ = cv.painter_discard(p, tok)
 		return
 	}
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	rpd->colorAttachments()->object(0)->setTexture(tex)
-	cmd := f.r.queue->commandBuffer()
-	if !testing.expect_value(t, cv.painter_encode_pass(p, tok, cmd, rpd, clear_color(clear), 1), cv.Status.Ok) {
-		_ = cv.painter_discard(p, tok) // a no-op when the failed encode already retired it
-		tex->release()
+	sub.tok = tok
+	defer if !ok {release_frame(t, sub, false)}
+	rpd, status := gt.pass(sub.cmd, .Clear, clear_color(clear))
+	if !testing.expect_value(t, status, gt.Status.Ok) ||
+	   !testing.expect_value(t, cv.painter_encode_pass(p, tok, gt.handle(sub.cmd), rpd, clear_color(clear), 1), cv.Status.Ok) {
+		_ = cv.painter_discard(p, tok)
 		return
 	}
-	buffer, stride := commit_readback(t, f, cmd, tex, pw, ph)
-	if buffer == nil {
-		_ = cv.painter_observe(p, 0, false, false) // never committed: abandon the attempt
-		tex->release()
+	if !commit_readback(t, sub) {
+		_ = cv.painter_observe(p, 0, false, false)
 		return
 	}
-	return Submission{tok = tok, cmd = cmd, tex = tex, buffer = buffer, pw = pw, ph = ph, stride = stride}, true
+	ok = true
+	return
 }
 
-// Waits for the submission, retires the generation with painter_complete and decodes it.
 finish_frame :: proc(t: ^testing.T, p: ^cv.Painter, sub: Submission) -> (img: Image, ok: bool) {
-	sub.cmd->waitUntilCompleted()
-	good := sub.cmd->status() == .Completed
-	testing.expectf(t, good, "command status %v", sub.cmd->status())
+	defer release_frame(t, sub, true)
+	good := testing.expect_value(t, gt.wait(sub.cmd), gt.Status.Ok)
 	testing.expect_value(t, cv.painter_complete(p, sub.tok, good), cv.Status.Ok)
-	if good {
-		testing.expect(t, cv.painter_idle(p), "retired after completion")
-		img = decode(sub.buffer, sub.pw, sub.ph, sub.stride)
-	}
-	sub.buffer->release()
-	sub.tex->release()
-	return img, good
+	if !good {return}
+	testing.expect(t, cv.painter_idle(p), "retired after completion")
+	return decode(t, sub)
 }
 
-// Waits for the GPU and releases the objects without retiring the frame (timeout paths).
-abandon_frame :: proc(sub: Submission) {
-	sub.cmd->waitUntilCompleted()
-	sub.buffer->release()
-	sub.tex->release()
+// Wait without retiring the painter's faulted frame.
+abandon_frame :: proc(t: ^testing.T, sub: Submission) {
+	testing.expect_value(t, gt.wait(sub.cmd), gt.Status.Ok)
+	release_frame(t, sub, true)
 }
 
 render_input :: proc(t: ^testing.T, f: ^Fixture, in_: cv.Scene_Input, scale: f64, clear: ci.Hsla) -> (img: Image, ok: bool) {
@@ -924,7 +916,7 @@ test_complete_error_timeout_and_two_painters :: proc(t: ^testing.T) {
 	defer free(p2)
 	cfg := cv.default_painter_config()
 	cfg.scratch_bytes = 1 << 20
-	if !testing.expect_value(t, cv.painter_init(p2, &f.r, context.allocator, cfg), cv.Status.Ok) {
+	if !testing.expect_value(t, cv.painter_init(p2, gt.renderer(&f.gpu), context.allocator, cfg), cv.Status.Ok) {
 		return
 	}
 	plain := cv.Scene_Input {
@@ -961,7 +953,7 @@ test_complete_error_timeout_and_two_painters :: proc(t: ^testing.T) {
 		testing.expect_value(t, cv.painter_timeout(p2), cv.Status.Ok)
 		testing.expect_value(t, cv.painter_life(p2).phase, cv.Phase.Faulted)
 		testing.expect_value(t, cv.painter_destroy(p2), cv.Status.Busy)
-		abandon_frame(sub2)
+		abandon_frame(t, sub2)
 		testing.expect_value(t, cv.painter_close(p2, false), cv.Status.Ok)
 		testing.expect(t, !cv.painter_idle(p2), "an undrained close keeps a faulted frame")
 		testing.expect_value(t, cv.painter_close(p2, true), cv.Status.Ok)
@@ -973,14 +965,13 @@ test_complete_error_timeout_and_two_painters :: proc(t: ^testing.T) {
 	// An error completion on the fixture painter: Faulted, Busy, then the drained close.
 	sub3, ok3 := submit_frame(t, &f, &f.p, chart_input(&f, true), 1, DARK_BG)
 	if ok3 {
-		sub3.cmd->waitUntilCompleted()
+		testing.expect_value(t, gt.wait(sub3.cmd), gt.Status.Ok)
 		testing.expect_value(t, cv.painter_complete(&f.p, sub3.tok, false), cv.Status.Ok)
 		testing.expect_value(t, cv.painter_life(&f.p).phase, cv.Phase.Faulted)
 		testing.expect_value(t, cv.painter_complete(&f.p, sub3.tok, true), cv.Status.Protocol)
 		_, busy := cv.painter_prepare(&f.p, chart_input(&f, true), target)
 		testing.expect_value(t, busy, cv.Status.Busy)
-		sub3.buffer->release()
-		sub3.tex->release()
+		release_frame(t, sub3, true)
 	}
 }
 
@@ -1029,32 +1020,18 @@ render_reference :: proc(t: ^testing.T, f: ^Fixture, quads: []gm.Quad, scale: f6
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
 	pw, ph := int(W * scale), int(H * scale)
-	tex := make_target(f, pw, ph)
-	if !testing.expect(t, tex != nil) {
-		return
-	}
-	defer tex->release()
-	rpd := MTL.RenderPassDescriptor.renderPassDescriptor()
-	att := rpd->colorAttachments()->object(0)
-	att->setTexture(tex)
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear_color(clear))
-	cmd := f.r.queue->commandBuffer()
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
+	sub, begun := begin_frame(t, f, pw, ph)
+	if !begun {return}
+	submitted := false
+	defer release_frame(t, sub, submitted)
+	enc, status := gt.open(sub.cmd, .Clear, clear_color(clear))
+	if !testing.expect_value(t, status, gt.Status.Ok) {return}
 	stats: gm.Encode_Stats
-	gm.emit_quads(&f.r, enc, {W, H}, {pw, ph}, quads, &stats)
-	enc->endEncoding()
-	buffer, stride := commit_readback(t, f, cmd, tex, pw, ph)
-	if buffer == nil {
-		return
-	}
-	defer buffer->release()
-	cmd->waitUntilCompleted()
-	if !testing.expect_value(t, cmd->status(), MTL.CommandBufferStatus.Completed) {
-		return
-	}
-	return decode(buffer, pw, ph, stride), true
+	gm.emit_quads(gt.renderer(&f.gpu), enc, {W, H}, {pw, ph}, quads, &stats)
+	if !testing.expect_value(t, gt.end(sub.cmd), gt.Status.Ok) {return}
+	submitted = commit_readback(t, sub)
+	if !submitted || !testing.expect_value(t, gt.wait(sub.cmd), gt.Status.Ok) {return}
+	return decode(t, sub)
 }
 
 // Warmed frames that really rebuild (new content revisions, alternating hover and pan) make

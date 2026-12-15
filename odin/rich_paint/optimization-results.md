@@ -1,8 +1,10 @@
+> Historical measurements before extraction into Gekko. See [the current benchmark instructions](../../ODIN-PACKAGES.md) for the staged atlas comparison.
+
 # `odin/rich_paint` Metal Optimization Results
 
 ## Verdict: **Retained**
 
-Bounded Metal instancing in [atlas.metal](atlas.metal) and [encode.odin](encode.odin) passes every acceptance gate in [optimization.md](optimization.md) at both **1×** and **2×** Retina scales, with **0 pixel mismatches across 54 offscreen Metal BGRA images under `MTL_DEBUG_LAYER=1`**, **0 leaks / 0 bad frees across 83/83 tests** (in `-debug`, `-o:speed`, and `MTL_DEBUG_LAYER=1 -debug`), **0 warm painter allocations**, and unchanged Lean 4 proofs, Quint model/replay, protocol, and package boundaries.
+Bounded Metal instancing in [atlas.metal](../../vendor/gekko/atlas/atlas.metal) and [encode.odin](encode.odin) passes every acceptance gate in [optimization.md](optimization.md) at both **1×** and **2×** Retina scales, with **0 pixel mismatches across 54 offscreen Metal BGRA images under `MTL_DEBUG_LAYER=1`**, **0 leaks / 0 bad frees across 83/83 tests** (in `-debug`, `-o:speed`, and `MTL_DEBUG_LAYER=1 -debug`), **0 warm painter allocations**, and unchanged Lean 4 proofs, Quint model/replay, protocol, and package boundaries.
 
 Key measured warm improvements (12 paired AB/BA interleaved blocks × 200 serial frames, 10,000-resample 95% percentile bootstrap CI, seed `12345`):
 

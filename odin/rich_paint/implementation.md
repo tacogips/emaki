@@ -13,6 +13,15 @@ and `round4_test.odin` (inkless text test) are preserved.
 Scope: only `odin/rich_paint/**`. No vendor file, sibling package, `mise.toml`, dependency
 or git state was changed. No generated file was written.
 
+## How panels use Gekko
+
+The painter allocates stable texture slots once at initialization. A page
+borrows a slot until eviction. Each panel passes its contiguous slice of
+sprite draws to Gekko for validation before any drawing begins. The host
+then interleaves sprite spans with quads and media callbacks in paint order.
+Prepared draws remain local to the encode call. Gekko restores the full
+clip after each sprite span and Emaki restores it after each media callback.
+
 ## What exists
 
 | File | Role |
@@ -20,7 +29,7 @@ or git state was changed. No generated file was written.
 | `types.odin` | Public types: `Error`, `Limits` (now with atlas limits), `Stats` (atlas, batching and cold/warm counters), `Panel_Params`, `Paint_Meta`, media types, handles |
 | `ledger.odin` | Pure ownership ledger: frame/panel phases, handle generations, **page** pins, residency, and per-page **epochs** (`ledger_reset`) |
 | `shelf.odin` | Pure shelf allocator of one atlas page (`shelf_alloc`, `shelf_reset`, `shelf_ok`) |
-| `atlas.odin` / `atlas.metal` | Bounded Metal page textures, region write, page create/reset/trim, region-sampling sprite pipeline |
+| `atlas.odin` | Owns the page budget, shelf allocation, pinning and eviction. Gekko owns texture creation, upload and drawing. |
 | `cache.odin` | Region cache: key to (page, region); glyph and label rasters; LRU by page |
 | `geometry.odin` | Pure helpers: half-open rectangles, pixel boxes, pen quantization, operation spans |
 | `raster.odin` | CoreText: exact `CTFont` resolution (system UI faces included), `CTFontDrawGlyphs` bitmaps |
@@ -61,9 +70,9 @@ textures; `max_cache_entries` bounds live regions and is capped at `MAX_CACHE_EN
 * **Regions.** Every glyph or label raster is one region from `shelf_alloc`: tightest
   existing shelf at most twice as tall as the rounded request, else a new shelf (heights
   rounded to 8), else any tall-enough shelf. A region is written once with
-  `replaceRegion`, only into a page no **submitted** frame references (`ledger_writable`);
+  `ga.upload`, only into a page no **submitted** frame references (`ledger_writable`);
   see Round 4 R3-1.
-* **Sampling.** `atlas.metal` fetches `page.read(pixel - origin + region_origin)` inside the
+* **Sampling.** Gekko’s atlas shader fetches `page.read(pixel - origin + region_origin)` inside the
   region only (integer fetch, no filtering, discard outside), blended premultiplied
   source-over exactly like Gekko sprites. Placement (baseline snap, clip box, sprite and
   target intersection) is Gekko's own `text.plan_draw`, evaluated at prepare time with a
