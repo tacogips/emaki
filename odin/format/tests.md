@@ -2,10 +2,10 @@
 
 ## Verification
 
-The coordinator ran 48 native tests with memory tracking and `-vet` in
-both builds. The CLI checks also passed after using a fixed printf format
-for negative JSON numbers. See [implementation.md](implementation.md)
-for the Rust comparison and model results.
+The second round passed 50 native tests with memory tracking and `-vet`
+in both builds. The CLI checks and package visibility checks passed. See
+[implementation.md](implementation.md) for the Rust comparison and model
+results and [tests-r2.md](tests-r2.md) for the new allocation checks.
 
 ## Commands (from the checkout root)
 
@@ -33,13 +33,14 @@ To run a single new test while iterating:
 | `format_independent_test.odin` | independent reference model, generators, differential, boundary, allocation and integration tests |
 | `oracle/check.sh` | CLI integration checks (exit status, raw stdout and stderr compared separately) |
 
-`format_test.odin` is unchanged. All new test procs are prefixed `indep_`, and helper names do not
-collide with it (the new file reuses `Fail_Allocator`, `run_format`, `expect_fmt` and `ALL_LANGS`).
+`format_test.odin` was unchanged in round 1 (round 2 edits it, see `tests-r2.md`). All new test procs
+are prefixed `indep_`, and helper names do not collide with it (the new file reuses `Fail_Allocator`,
+`run_format`, `expect_fmt` and `ALL_LANGS`). Both test files carry `#+private` from round 2.
 
 ## Independence
 
-The production code is byte-oriented, runs two passes into a sink and uses an explicit stack for strict
-JSON. The reference model in the test file shares none of that:
+The production code is byte-oriented, runs two passes into a sink and uses an explicit bit stack for
+strict JSON (a growing byte stack in round 1). The reference model in the test file shares none of that:
 
 * `strings.Builder` output, `strings.split` / `strings.trim_right` for lines and trimming.
 * Unicode `White_Space` as an explicit range table, with rune-wise trimming.
@@ -113,10 +114,11 @@ production, so a shared misreading of Rust would show up as a disagreement with 
 ## Assumptions that could make a correct implementation fail a test
 
 1. `indep_nonempty_success_uses_one_buffer` assumes `make([dynamic]u8, 0, 0, a)` does not call the
-   allocator and the first `append` to an empty dynamic array makes exactly one allocator call. If the
+   allocator and `make([dynamic]u8, 0, n, a)` and `make([]u8, n, a)` each make exactly one allocator
+   call (round 2 replaced the frame stack's first `append` with the sized `make`). If the
    toolchain differs, adjust the counts. The leak sweep does not depend on this.
-2. `indep_error_result_is_a_zero_owner` asserts exactly one allocator call for `[1,]` checked, from the
-   same assumption.
+2. `indep_error_result_is_a_zero_owner` asserts exactly one allocator call for `[1,]` checked (the
+   validator's frame bit store), from the same assumption.
 3. `indep_trim_unicode_matches_reference_on_edges` and the full-range whitespace test treat U+180E and
    U+200B as non-whitespace, following the current Unicode `White_Space` property and Rust.
 4. `oracle/check.sh` is POSIX `sh`, uses `printf` octal escapes, `head -c`, `tr`, `awk` and `sleep 0.2`,

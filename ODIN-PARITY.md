@@ -39,9 +39,9 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [x] `crates/emaki-core/src/rich/persist_canvas.rs` → [Odin](odin/rich_codec/) · [tests](tests/codec_oracle/) · [review](odin/rich_codec/review.md)
 - [x] `crates/emaki-core/src/rich/playback.rs` → [Odin](odin/rich/) · [tests](tests/rich_oracle/) · [review](odin/rich/review.md)
 - [x] `crates/emaki-core/src/stream.rs` → [Odin](odin/stream/) · [tests](tests/stream_oracle/) · [review](odin/stream/review.md)
-- [ ] `crates/emaki-core/src/strip.rs`
-- [ ] `crates/emaki-core/src/strip/command_tests.rs`
-- [ ] `crates/emaki-core/src/strip/geometry.rs`
+- [x] `crates/emaki-core/src/strip.rs` → [Odin](odin/strip/) · [Rust comparison](tests/strip_oracle/) · [tests](odin/strip/tests-r2.md) · [review](odin/strip/review-r2.md)
+- [x] `crates/emaki-core/src/strip/command_tests.rs` → [Odin](odin/strip/) · [Rust comparison](tests/strip_oracle/) · [tests](odin/strip/tests-r2.md) · [review](odin/strip/review-r2.md)
+- [x] `crates/emaki-core/src/strip/geometry.rs` → [Odin](odin/strip/) · [Rust comparison](tests/strip_oracle/) · [tests](odin/strip/tests-r2.md) · [review](odin/strip/review-r2.md)
 - [ ] `crates/emaki-core/src/term.rs`
 - [x] `crates/emaki-core/src/typography.rs` → [Odin](odin/typography/) · [tests](tests/typography_oracle/) · [review](odin/typography/review.md)
 - [x] `crates/emaki-core/src/vim.rs` → [Odin](odin/vim/) · [tests](tests/vim_oracle/) · [review](odin/vim/review.md)

@@ -358,6 +358,16 @@ module format {
   // Row-oriented languages: text is the rows joined with LF (and a final LF).
   action do_lines(l: str, ck: bool, rows: List[List[int]], trailing: bool, fl: bool): bool = {
     val t = if (trailing) cat_lf(rows).append(10) else cat_lf(rows)
+    // `stable` records that reformatting the output reproduces it. That holds
+    // for plain text in general (proofs/Format.lean `plainFields_idempotent`),
+    // but for Markdown it is a property of the ROWS_MD alphabet, not of the
+    // formatter: Markdown splits like Rust `str::lines` (a CR directly before LF
+    // is part of the separator) and then trims only ASCII space and tab, so a
+    // row ending in CR followed by a space or tab, or in two CRs, exposes a CR
+    // that the second pass consumes ("x\r \n" -> "x\r\n" -> "x\n"). No ROWS_MD
+    // row has that shape (a row ending in one CR is consumed as the separator on
+    // the first pass), so the claim holds here. Adding such a row requires
+    // setting `stable` to false for "markdown", or `safe` and replay break.
     val stable = l == "plain" or l == "markdown"
     call(l, ck, t, fl, "none", 0, expect_lines(l, t), stable)
   }

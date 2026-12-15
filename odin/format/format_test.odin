@@ -1,3 +1,4 @@
+#+private
 package emaki_format
 
 import "base:runtime"
@@ -379,7 +380,8 @@ allocation_failure_rolls_back_every_step :: proc(t: ^testing.T) {
 
 @(test)
 json_stack_growth_failures_are_reported :: proc(t: ^testing.T) {
-	// Deep nesting forces several frame-stack resizes before the output buffer.
+	// Deep nesting needs one frame-bit allocation, then the output buffer, so
+	// exactly two allocation sites fail in turn (no growth resizes exist).
 	// Keep fixture ownership separate from the allocations under test.
 	buf: [600]u8
 	for &b, i in buf {
@@ -404,7 +406,134 @@ json_stack_growth_failures_are_reported :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(out.data), 0)
 	}
 	testing.expect(t, succeeded, "all allocation sites exercised")
-	testing.expect(t, failures >= 2, "stack growth and output allocation both fail in turn")
+	testing.expect_value(t, failures, 2)
+}
+
+// Records every allocation request size and forwards to the backing allocator.
+Size_Allocator :: struct {
+	sizes:   [16]int,
+	count:   int,
+	resizes: int,
+	backing: runtime.Allocator,
+}
+
+size_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> (
+	[]byte,
+	runtime.Allocator_Error,
+) {
+	sa := (^Size_Allocator)(data)
+	#partial switch mode {
+	case .Resize, .Resize_Non_Zeroed:
+		sa.resizes += 1
+		fallthrough
+	case .Alloc, .Alloc_Non_Zeroed:
+		if sa.count < len(sa.sizes) {
+			sa.sizes[sa.count] = size
+		}
+		sa.count += 1
+	}
+	return sa.backing.procedure(sa.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+@(test)
+validator_temporary_allocation_is_one_exact_bit_store :: proc(t: ^testing.T) {
+	// Scalars and empty containers need no scratch at all.
+	for input in ([]string{"1", "\"s\"", "null", " true ", "", "bad", "[]", "{ }", "[ \n\t\r]", "[]x"}) {
+		sa := Size_Allocator {
+			backing = context.allocator,
+		}
+		d := validate_json(input, runtime.Allocator{procedure = size_proc, data = &sa})
+		_ = d
+		testing.expect_value(t, sa.count, 0)
+	}
+
+	// Otherwise exactly one allocation of ceil(frames / 8) bytes, where frames
+	// measures maximum nonempty nesting, with no resize whatever the
+	// nesting shape; it is released (the test runner's tracker flags a leak).
+	Case :: struct {
+		input:   string,
+		openers: int,
+	}
+	cases := [?]Case {
+		{"[1]", 1},
+		{"[[],[]]", 1}, // empty inner containers push nothing
+		{"{\"a\":{}}", 1},
+		{"{\"a\":[1,{\"b\":[[],[[]]]}],\"c\":\"x\"}", 5},
+		{"[[[[[[[[1]]]]]]]]", 8},
+		{"[[[[[[[[[1]]]]]]]]]", 9},
+		{"[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]", 1},
+		{"[\"[[[[\"]", 1}, // quoted openers do not push
+		{"[[1],[2],[3],[4],[5],[6],[7],[8],[9]]", 2},
+		{"[\"\\\"[[[[[[[[[[\",[1]]", 2}, // escaped quote keeps the brackets in the string
+	}
+	for c in cases {
+		testing.expect_value(t, max_frames(c.input), uint(c.openers))
+		sa := Size_Allocator {
+			backing = context.allocator,
+		}
+		d := validate_json(c.input, runtime.Allocator{procedure = size_proc, data = &sa})
+		testing.expect_value(t, d.status, Status.None)
+		testing.expect_value(t, sa.count, 1)
+		testing.expect_value(t, sa.resizes, 0)
+		testing.expect_value(t, sa.sizes[0], (c.openers + 7) / 8)
+		testing.expect_value(t, int(frames_bytes_for(c.input)), (c.openers + 7) / 8)
+	}
+
+	// Depth never exceeds the pre-counted bound, even on failing deep input.
+	deep := strings.repeat("[", 100_000)
+	defer delete(deep)
+	sa := Size_Allocator {
+		backing = context.allocator,
+	}
+	d := validate_json(deep, runtime.Allocator{procedure = size_proc, data = &sa})
+	testing.expect_value(t, d.status, Status.Invalid_Json)
+	testing.expect_value(t, sa.count, 1)
+	testing.expect_value(t, sa.sizes[0], 12_500)
+}
+
+@(test)
+frames_stack_mixes_objects_and_arrays_across_byte_boundaries :: proc(t: ^testing.T) {
+	// 20 alternating containers cross two byte boundaries; closers must match
+	// the opener kind at every level or validation fails at that byte.
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	closers := strings.builder_make()
+	defer strings.builder_destroy(&closers)
+	for i in 0 ..< 20 {
+		if i % 3 == 0 {
+			strings.write_string(&b, "{\"k\":")
+			strings.write_byte(&closers, '}')
+		} else {
+			strings.write_byte(&b, '[')
+			strings.write_byte(&closers, ']')
+		}
+	}
+	strings.write_string(&b, "0")
+	cs := strings.to_string(closers)
+	for i := len(cs) - 1; i >= 0; i -= 1 {
+		strings.write_byte(&b, cs[i])
+	}
+	valid := strings.clone(strings.to_string(b))
+	defer delete(valid)
+	testing.expect_value(t, validate_json(valid, context.allocator).status, Status.None)
+
+	// Swap one closer for the wrong kind at each depth.
+	for k in 0 ..< 20 {
+		bytes := transmute([]u8)strings.clone(valid)
+		defer delete(bytes)
+		pos := len(bytes) - 1 - k // k-th closer from the end
+		bytes[pos] = ']' if bytes[pos] == '}' else '}'
+		d := validate_json(string(bytes), context.allocator)
+		testing.expect_value(t, d.status, Status.Invalid_Json)
+		testing.expect_value(t, d.offset, uint(pos))
+	}
 }
 
 @(test)

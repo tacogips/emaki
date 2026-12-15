@@ -41,7 +41,7 @@ depends = ["build:cli"]
 run = "bin/raven verify"
 
 [tasks.test]
-depends = ["test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["parity:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
@@ -866,6 +866,7 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python "$deps" odin/strip --forbid vendor/gekko
+python "$deps" tests/strip_layout_oracle --require odin/strip_layout --require odin/strip --forbid vendor/gekko
 python "$deps" tests/gesture_oracle --require odin/strip_gesture --forbid vendor/gekko
 python "$deps" odin/document --forbid vendor/gekko
 python "$deps" odin/format/oracle --require odin/format --forbid vendor/gekko
@@ -953,6 +954,7 @@ run = """
 set -eu
 out=$(mktemp -d .raven/format-native.XXXXXXXX)
 sh odin/format/oracle/check.sh
+sh odin/format/oracle/visibility_check.sh
 .raven/raven lean prove odin/format/proofs/Format.lean
 for mode in none speed; do
   odin test odin/format -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/tests"
@@ -1037,3 +1039,7 @@ for mode in none speed; do
   odin test odin/strip_gesture -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
 done
 '''
+
+[tasks."parity:strip-layout"]
+description = "Compare pane heights, overview visibility, snap choices and spring trajectories against Rust"
+run = "sh tests/strip_layout_oracle/check.sh"

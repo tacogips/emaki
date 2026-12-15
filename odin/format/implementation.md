@@ -6,8 +6,8 @@ Port of `crates/emaki-core/src/format.rs` at Emaki 6937479 (reference copy under
 
 ## Verification
 
-Run `mise run test:format-native` and `mise run verify:format`. The native
-suite passed 48 tests in each build and compared 285 cases in each build
+Run `mise run test:format-native` and `mise run verify:format`. The second round passed
+50 native tests in both builds. Each build matched 285 reference cases
 against the Rust formatter in `tests/format_oracle`. The CLI script checks
 raw output, error status, malformed input, short reads and closed streams.
 Raven audited 196 Lean theorems. Nine named traces and 100 generated traces
@@ -20,9 +20,14 @@ previous error offset and rejects a mutated offset.
 
 | File | Purpose |
 | --- | --- |
-| `format.odin` | public API, UTF-8 validator, counting/writing sink, all five modes, strict JSON validator |
-| `format_test.odin` | unit tests: every mode, offsets, UTF-8, deep input, allocation-failure sweeps, overflow |
+| `format.odin` | the whole public API: `Status`, `Diagnostic`, `Output`, `output_*`, `format_document*` (round 2 moved everything else out, see `implementation-r2.md`) |
+| `engine.odin` | `#+private`: UTF-8 validator, counting/writing sink, all five modes, strict JSON validator |
+| `format_test.odin` | `#+private` unit tests: every mode, offsets, UTF-8, deep input, allocation-failure sweeps, overflow |
+| `format_independent_test.odin` | `#+private` independent reference model, generators, differential, boundary, allocation and integration tests (26 tests) |
 | `oracle/main.odin` | external consumer CLI (`#+build darwin`, libc `read`/`write`) |
+| `oracle/check.sh` | CLI contract checks (exit status, raw stdout and stderr) |
+| `oracle/visibility_check.sh` | importer probe: an external package cannot name any internal declaration |
+| `design.md`, `tests.md`, `review.md` | contract, test report, round-1 review (historical); round 2: `implementation-r2.md`, `tests-r2.md`, `review-r2.md` |
 | `proofs/Format.lean` | standalone Lean 4 proofs (no imports, no `sorry`, no axioms) |
 | `format.qnt` | bounded Quint model, invariant `safe`, named runs `*Test` |
 | `replay/main.odin` | typed ITF replay against the real package |
@@ -50,13 +55,14 @@ Success with empty output returns a zero `Output` and does not allocate.
 * **Two passes, one allocation.** Every mode is a function `text -> Sink`. Pass 1 runs it in counting
   mode (O(1) per indentation run) to get the exact size, to choose the unchecked-JSON fallback before
   any indentation is expanded, and to detect overflow. Pass 2 writes into one buffer allocated with
-  exactly that size, so a write cannot reallocate; the only allocations are that buffer and the
-  strict-JSON frame stack. Both passes are the same deterministic function, and a size mismatch is
-  reported as `Overflow` and cleaned up.
-* **No recursion.** Strict JSON uses an explicit `[dynamic]u8` stack of opener bytes (one frame per
-  unmatched container, so scratch is at most `len(text)` bytes) and a three-state machine
-  (`Value`, `Key`, `After`). Unchecked layout uses a depth counter. Deep input cannot overflow the call
-  stack; deep valid output is quadratic in size and is bounded only by memory or `Overflow`.
+  exactly that size, so a write cannot reallocate; the only allocations are that buffer and, for
+  checked JSON with a nonempty container, one bit store for the validator's frames (round 1 used a
+  growing `[dynamic]u8` of opener bytes; see `implementation-r2.md`). Both passes are the same
+  deterministic function, and a size mismatch is reported as `Overflow` and cleaned up.
+* **No recursion.** Strict JSON uses an explicit stack of one bit per unmatched container (object or
+  array) and a three-state machine (`Value`, `Key`, `After`). Unchecked layout uses a depth counter.
+  Deep input cannot overflow the call stack; deep valid output is quadratic in size and is bounded
+  only by memory or `Overflow`.
 * **Checked arithmetic.** The sink rejects totals above `max(int)` and indentation products that
   overflow `uint`; counting a huge indent is O(1).
 
@@ -75,7 +81,9 @@ Success with empty output returns a zero `Output` and does not allocate.
 5. **Rust/TypeScript** keep the heuristic scan exactly: quotes `"` and `'` protect delimiters and
    `//`, a backslash in a quote skips one byte, closers are not clamped per character, the leading
    closers are counted once. Lifetimes, raw strings, block comments and multiline literals get no
-   extra parsing, and trailing blank runs can shorten (so whole-document idempotence is not promised).
+   extra parsing. Whole-document idempotence of these two modes is neither proved nor promised.
+   (Round 1 attributed this to "trailing blank runs can shorten"; that is not the mechanism and is
+   corrected in `implementation-r2.md`.)
 6. **JSON layout** is byte-wise inside strings (`\` copies the next byte); because input is valid
    UTF-8 and escapes are single bytes or leading bytes followed by continuation bytes, this equals
    Rust's char-wise copy. Whitespace outside strings is Rust `is_ascii_whitespace` (including form
@@ -124,8 +132,9 @@ JSON tree renderer (`arr`, `obj`, `leaf`, `pretty`); expected offsets are the va
 a fixed delta for each targeted corruption (`TAILS`), the truncation point, or the trailing-garbage
 position. Allocation failure is injected only where the output is nonempty. `safe` checks status and
 offset bounds, exact successful commit, owner preservation and no output on error, reformat stability,
-release-to-empty and the init state. Named runs: `plainTest`, `markdownTest`, `rustTest`,
-`typescriptTest`, `nestedJsonTest`, `escapeOffsetTest`, `fallbackTest`, `rollbackReleaseTest`. The
+release-to-empty and the init state. Named runs (nine): `plainTest`, `markdownTest`, `rustTest`,
+`typescriptTest`, `nestedJsonTest`, `escapeOffsetTest`, `fallbackTest`, `rollbackReleaseTest`,
+`releaseDiagnosticTest`. The
 model alphabet is ASCII plus the corruption bytes; Unicode `White_Space` beyond ASCII is covered only
 by the Odin unit tests.
 

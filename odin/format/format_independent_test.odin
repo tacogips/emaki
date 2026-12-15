@@ -1,3 +1,4 @@
+#+private
 package emaki_format
 
 // Independent verification of the formatter. Nothing here calls the production
@@ -1044,6 +1045,7 @@ indep_differential_line_modes :: proc(t: ^testing.T) {
 	}
 	langs := [4]highlight.Language_Id{.PlainText, .Rust, .Markdown, .TypeScript}
 	for _ in 0 ..< 2500 {
+		free_all(context.temp_allocator) // keep peak scratch constant per round
 		text := gen_text(&rng)
 		for lang in langs {
 			if !check_text_case(t, lang, text) {
@@ -1059,6 +1061,7 @@ indep_differential_json_generated :: proc(t: ^testing.T) {
 		state = 0xD1B54A32D192ED03,
 	}
 	for round in 0 ..< 1200 {
+		free_all(context.temp_allocator) // keep peak scratch constant per round
 		b := strings.builder_make(context.temp_allocator)
 		gen_json(&b, &rng, 0, round % 3 == 0) // every third text may contain form feeds
 		text := strings.to_string(b)
@@ -1081,6 +1084,7 @@ indep_differential_json_on_arbitrary_text :: proc(t: ^testing.T) {
 		state = 0x2545F4914F6CDD1D,
 	}
 	for _ in 0 ..< 2500 {
+		free_all(context.temp_allocator) // keep peak scratch constant per round
 		if !check_json_case(t, gen_text(&rng)) {
 			return
 		}
@@ -1388,7 +1392,7 @@ indep_nonempty_success_uses_one_buffer :: proc(t: ^testing.T) {
 	}
 	calls_one, status_one := count_allocations(.Json, "[1]", true)
 	testing.expect_value(t, status_one, Status.None)
-	testing.expect_value(t, calls_one, 2) // one frame stack growth plus the output
+	testing.expect_value(t, calls_one, 2) // the one frame bit store plus the output
 	// Empty output allocates nothing, with or without validation.
 	for input in ([]string{"", " ", "\n\t"}) {
 		calls_empty, status_empty := count_allocations(.Json, input, false)
@@ -1494,7 +1498,7 @@ indep_error_result_is_a_zero_owner :: proc(t: ^testing.T) {
 	testing.expect(t, raw_data(out.data) == nil, "no buffer on error")
 	output_destroy(&out)
 	output_destroy(&out)
-	testing.expect_value(t, fa.calls, 1) // only the validator's frame stack
+	testing.expect_value(t, fa.calls, 1) // only the validator's frame bit store
 }
 
 // ---------------------------------------------------------------------------
