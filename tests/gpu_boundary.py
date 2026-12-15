@@ -4,9 +4,14 @@ from pathlib import Path
 import re
 import sys
 
+SHADERS = {".metal", ".metallib", ".air"}
+SOURCE_EXTENSIONS = {".odin", ".m", ".mm", ".c", ".cc", ".cpp", ".h", ".hpp", ".swift"}
+
 ROOT = Path(__file__).resolve().parents[1]
 TOKENS = re.compile(
     r'gekko[/:]metal\b|vendor:darwin/Metal\w*|metal_stdlib|\bMTL\.\w+|'
+    r'\b(?:CAMetal\w+|MTL[A-Z]\w*|MetalKit|MetalPerformanceShaders\w*)\b|'
+    r'(?:framework:|system:|-framework\s+|@import\s+|\bimport\s+|#[ \t]*(?:include|import)\s*[<"]|/)Metal(?:\b|\.framework)|'
     r'->\s*(?:commandBuffer|renderCommandEncoder\w*|blitCommandEncoder|setViewport|'
     r'setScissorRect|setRenderPipelineState|drawPrimitives\w*|drawIndexedPrimitives\w*|'
     r'newTextureWithDescriptor|newLibraryWithSource\w*|replaceRegion\w*|'
@@ -15,22 +20,49 @@ TOKENS = re.compile(
 )
 
 
+def scan(suffix, source):
+    if suffix in SHADERS:
+        return Counter(shader=1)
+    if suffix == ".odin":
+        # Keep imports visible and ignore arrows inside quoted benchmark text.
+        source = re.sub(r'"(?:[^"\\\n]|\\.)*"', lambda m: m[0].replace("->", "  "), source)
+    return Counter(TOKENS.findall(source))
+
+
 def references():
-    for directory in ("odin", "tests", "bench", "examples", "cli"):
+    for directory in ("odin", "tests", "bench", "examples", "cli", "src"):
         for path in sorted((ROOT / directory).rglob("*")):
-            if path.suffix == ".metal":
-                yield str(path.relative_to(ROOT)), Counter(shader=1)
-            elif path.suffix == ".odin":
-                source = path.read_text()
-                # Keep import paths visible. A method name in a quoted sample
-                # displayed by a syntax-highlighting benchmark is not a call.
-                source = re.sub(r'"(?:[^"\\\n]|\\.)*"', lambda m: m[0].replace("->", "  "), source)
-                tokens = Counter(TOKENS.findall(source))
-                if tokens:
-                    yield str(path.relative_to(ROOT)), tokens
+            suffix = path.suffix.lower()
+            if suffix not in SOURCE_EXTENSIONS and suffix not in SHADERS:
+                continue
+            if not path.is_file():
+                continue
+            tokens = scan(suffix, path.read_text() if suffix in SOURCE_EXTENSIONS else "")
+            if tokens:
+                yield str(path.relative_to(ROOT)), tokens
+
+
+def check_detector():
+    # A native shim or precompiled shader must not bypass the Odin checks.
+    for suffix, sample in (
+        (".odin", 'import backend "emaki:gekko/metal"'),
+        (".odin", 'foreign import api "framework:Metal"'),
+        (".odin", 'device->commandBuffer()'),
+        (".m", '#import <Metal/Metal.h>'),
+        (".mm", 'auto layer = [CAMetalLayer layer];'),
+        (".swift", 'import Metal'),
+        (".c", 'MTLCreateSystemDefaultDevice();'),
+        (".metal", ""), (".metallib", ""), (".air", ""),
+    ):
+        if not scan(suffix, sample):
+            raise SystemExit(f"GPU detector missed {suffix} {sample}")
+    for sample in ('import ui "emaki:gekko/ui"', 'import "../metalview"', 'name = "Metal"', 's := "->commandBuffer"'):
+        if scan(".odin", sample):
+            raise SystemExit(f"GPU detector rejected {sample}")
 
 
 def check():
+    check_detector()
     # Frozen migration inventory. Remove entries as their callers move into Gekko.
     remaining = dict(references())
     inventory = ROOT / "tests/gpu-migration.txt"
