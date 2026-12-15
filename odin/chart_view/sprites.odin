@@ -1,4 +1,5 @@
 #+build darwin
+#+private
 package chart_view
 
 // Immutable text sprite cache. Entries are keyed by owned UTF-8 bytes, the text size, the
@@ -137,21 +138,21 @@ sprite_get :: proc(p: ^Painter, text: string, size: f64, rgba: [4]f32, scale: [2
 		return nil, .Text_Failed
 	}
 	defer gtext.bitmap_destroy(&bm)
-	sp: gtext.Sprite
-	if err := gtext.upload(&sp, &p.tp, &bm); err != .None {
-		return nil, .Text_Failed
-	}
+	// Bounds are decided from the rasterized size before any GPU texture is created, so a
+	// Limit or Busy answer wastes no upload.
 	bytes := bm.width * bm.height * 4
 	m := gtext.line_metrics(&line)
-	if bytes < 0 || bytes > c.max_bytes {
-		gtext.sprite_destroy(&sp)
+	if bm.width < 0 || bm.height < 0 || bytes < 0 || bytes > c.max_bytes {
 		return nil, .Limit
 	}
 	for len(c.entries) >= c.max_entries || bytes > c.max_bytes - c.bytes {
 		if !sprite_evict_one(c) {
-			gtext.sprite_destroy(&sp)
 			return nil, .Busy
 		}
+	}
+	sp: gtext.Sprite
+	if err := gtext.upload(&sp, &p.tp, &bm); err != .None {
+		return nil, .Text_Failed
 	}
 	owned, cerr := strings.clone(text, p.alloc)
 	if cerr != nil {

@@ -1,4 +1,5 @@
 #+build darwin
+#+private
 package chart_view
 
 // CoreText measurement for the headless layout. The interaction package asks its Measurer
@@ -192,22 +193,40 @@ measure_width_proc :: proc(user: rawptr, text: string, size: f32) -> f32 {
 
 // measure_fit_proc: byte length of the longest prefix, ending at a composed stop, whose
 // width is at most max_width; 0 when none fits.
+//
+// A caret stop of the full line is only a candidate. Shaping the prefix on its own can
+// differ at the break (kerning, ligatures, joined sequences), so a candidate short of the
+// whole text is accepted only when the independently shaped prefix also measures at most
+// max_width; otherwise the next smaller stop is tried. Measuring the prefix may flush the
+// cache, so the entry is looked up again for every candidate and never held across calls.
 measure_fit_proc :: proc(user: rawptr, text: string, size: f32, max_width: f32) -> int {
 	c := (^Measure_Cache)(user)
 	if len(text) == 0 || !(max_width >= 0) {
 		return 0
 	}
-	idx, ok := measure_get(c, text, size)
-	if !ok {
-		return 0
-	}
-	e := c.entries[idx]
-	best := 0
-	for k in 0 ..< e.stop_len {
-		s := c.stops[e.stop_off + k]
-		if s.x <= max_width + FIT_TOLERANCE && s.off > best && s.off <= len(text) {
-			best = s.off
+	limit := len(text) + 1 // exclusive upper bound of the next candidate
+	for {
+		idx, ok := measure_get(c, text, size)
+		if !ok {
+			return 0
 		}
+		e := c.entries[idx]
+		best := 0
+		for k in 0 ..< e.stop_len {
+			s := c.stops[e.stop_off + k]
+			if s.x <= max_width + FIT_TOLERANCE && s.off > best && s.off < limit && s.off <= len(text) {
+				best = s.off
+			}
+		}
+		if best == 0 || best == len(text) {
+			return best // none fits, or the whole text fits by its own entry
+		}
+		if measure_width_proc(user, text[:best], size) <= max_width + FIT_TOLERANCE {
+			return best
+		}
+		if c.failed {
+			return 0
+		}
+		limit = best
 	}
-	return best
 }

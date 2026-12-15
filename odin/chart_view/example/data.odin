@@ -60,12 +60,22 @@ dataset_buckets :: proc(d: ^Dataset, out: []ci.Bucket_In) -> []ci.Bucket_In {
 }
 
 // Japanese-unit formatter for ticks, tooltip rows and the total: 10000 and above read as 万.
+//
+// Follows the Formatter contract: the result is the required length, the bytes in dst are
+// valid only when it fits, and a short dst is retried by the caller. The text is formatted
+// into a stack buffer large enough for any finite f64 (at most 309 digits plus a decimal
+// point, one fractional digit and the unit), so the length is never a truncated count.
 format_value :: proc(user: rawptr, value: f64, dst: []u8) -> int {
+	tmp: [400]u8
 	s: string
 	if value >= 10000 {
-		s = fmt.bprintf(dst, "%.1f万", value / 10000)
+		s = fmt.bprintf(tmp[:], "%.1f万", value / 10000)
 	} else {
-		s = fmt.bprintf(dst, "%.0f", value)
+		s = fmt.bprintf(tmp[:], "%.0f", value)
 	}
-	return len(s)
+	n := len(s)
+	if n <= len(dst) {
+		copy(dst, s)
+	}
+	return n
 }

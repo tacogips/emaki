@@ -43,10 +43,13 @@ emit_frame :: proc(p: ^Painter, enc: ^MTL.RenderCommandEncoder, attachment: ^MTL
 	f := &p.frame
 	w, h := f.target.pixels.x, f.target.pixels.y
 	restore_state(enc, w, h)
+	draws_before := p.stats.quad_draws + p.stats.path_draws + p.stats.text_draws
+	defer p.stats.draw_runs += p.stats.quad_draws + p.stats.path_draws + p.stats.text_draws - draws_before
 	for s in f.spans {
 		switch s.kind {
 		case .Quads:
-			if f.buf == nil || s.count <= 0 || (s.first + s.count) * size_of(gm.Quad_Constants) > f.buf_bytes {
+			// Aligned run start inside the staged records, and inside the uploaded buffer.
+			if f.buf == nil || s.count <= 0 || s.first < 0 || s.first % QUAD_ALIGN != 0 || s.first > len(f.inst) || s.count > len(f.inst) - s.first || (s.first + s.count) * size_of(gm.Quad_Constants) > f.buf_bytes {
 				return .Metal_Failed
 			}
 			enc->setRenderPipelineState(p.renderer.pipeline)

@@ -14,6 +14,7 @@ package main
 
 import charts "../../charts"
 import window "../../../vendor/gekko/window"
+import cv ".."
 import ci "../interaction"
 
 CHART_X :: f32(16)
@@ -55,10 +56,16 @@ control_label :: proc(c: Control) -> string {
 Outcome :: struct {
 	consumed: bool, // the event was handled
 	redraw:   bool, // visible state changed: request display
+	failed:   bool, // the chart reported a non-Ok status (see Adapter.last_status)
 }
 
 Adapter :: struct {
 	chart:        ^ci.Chart,
+	painter:      ^cv.Painter, // optional: observed for native measurement failures
+	last_status:  ci.Status, // the last non-Ok chart status
+	errors:       int, // chart operations that returned a non-Ok status
+	measure_failures: int, // times the painter's measurer latched a failure
+	measure_seen: int, // measure_failures already turned into a redraw by the host
 	controls:     [CONTROL_COUNT]charts.Rect2,
 	press:        Control, // a control press awaiting its release
 	hot:          Control, // the control under the pointer (visual feedback)
@@ -106,7 +113,12 @@ adapter_layout :: proc(a: ^Adapter, width, height: f32) -> bool {
 // adapter_resize applies published metrics. Zero or invalid extents suspend input and
 // drawing until valid metrics arrive; a stale revision is ignored (coalesced).
 adapter_resize :: proc(a: ^Adapter, m: window.Metrics) -> Outcome {
-	if !(m.width > 0) || !(m.height > 0) || m.pixel_w <= 0 || m.pixel_h <= 0 {
+	if !metrics_ok(m) {
+		// Entering suspension ends whatever the pointer owned: capture, press and hover
+		// would otherwise survive with geometry that no longer exists.
+		if !a.suspended {
+			_ = adapter_cancel(a)
+		}
 		a.suspended = true
 		return Outcome{}
 	}
@@ -160,9 +172,44 @@ adapter_consume :: proc(a: ^Adapter, effects: []ci.Effect) {
 
 @(private = "file")
 chart_event :: proc(a: ^Adapter, ev: ci.Event) -> Outcome {
+	// Preflight: lay the chart out first and reject the event, unapplied, when the layout
+	// failed or the native measurer failed (the measurer is reinstalled for the retry).
+	// A cancel always runs: it only releases a capture.
+	if _, cancel := ev.(ci.Cancel); !cancel {
+		if _, st := ci.chart_scene(a.chart); st != .Ok {
+			a.errors += 1
+			a.last_status = st
+			return Outcome{failed = true}
+		}
+		if adapter_check_measure(a) {
+			return Outcome{redraw = true}
+		}
+	}
 	res := ci.chart_dispatch(a.chart, ev)
 	adapter_consume(a, res.effects)
-	return Outcome{consumed = res.consumed, redraw = res.redraw}
+	out := Outcome{consumed = res.consumed, redraw = res.redraw}
+	if res.status != .Ok {
+		a.errors += 1
+		a.last_status = res.status
+		out.failed = true
+	}
+	if adapter_check_measure(a) {
+		out.redraw = true
+	}
+	return out
+}
+
+// A native measurement failure answers zero widths and latches in the painter. The adapter
+// reinstalls the measurer (which invalidates the chart's cached metrics) so the next layout
+// measures again, and counts the failure for the host. True when one was handled.
+@(private = "file")
+adapter_check_measure :: proc(a: ^Adapter) -> bool {
+	if a.painter == nil || !cv.painter_measure_failed(a.painter) {
+		return false
+	}
+	a.measure_failures += 1
+	cv.painter_attach(a.painter, a.chart)
+	return true
 }
 
 @(private = "file")
@@ -211,8 +258,22 @@ adapter_pointer :: proc(a: ^Adapter, e: window.Pointer) -> Outcome {
 		return chart_event(a, pointer_event(e.kind, pos))
 	}
 
+	// Preflight the layout before any hit test or dispatch: a failed layout or a native
+	// measurement failure must not mutate chart state from zero-width geometry.
 	scene, st := ci.chart_scene(a.chart)
-	panel := st == .Ok && scene.tooltip.active && contains(scene.tooltip.bounds, e.x, e.y)
+	if st != .Ok {
+		a.errors += 1
+		a.last_status = st
+		if e.kind == .Leave {
+			a.hot = .None
+			a.press = .None
+		}
+		return Outcome{failed = true}
+	}
+	if adapter_check_measure(a) {
+		return Outcome{redraw = true}
+	}
+	panel := scene.tooltip.active && contains(scene.tooltip.bounds, e.x, e.y)
 	ctl := Control.None
 	if !panel {
 		ctl = control_at(a, e.x, e.y)
@@ -221,6 +282,12 @@ adapter_pointer :: proc(a: ^Adapter, e: window.Pointer) -> Outcome {
 	out: Outcome
 	switch e.kind {
 	case .Enter, .Move:
+		// Moves without a pressed button (a lost button or a fresh enter) end a control
+		// press that never saw its release; it must not fire later.
+		if a.press != .None {
+			a.press = .None
+			out.redraw = true
+		}
 		if ctl != a.hot {
 			a.hot = ctl
 			out.redraw = true
@@ -246,7 +313,12 @@ adapter_pointer :: proc(a: ^Adapter, e: window.Pointer) -> Outcome {
 			a.press = ctl
 			return Outcome{consumed = true, redraw = true}
 		}
-		return chart_event(a, ci.Down{pos = pos})
+		// A press outside every control replaces (cancels) a stale control press.
+		stale := a.press != .None
+		a.press = .None
+		o := chart_event(a, ci.Down{pos = pos})
+		o.redraw = o.redraw || stale
+		return o
 	case .Drag:
 		if a.press != .None {
 			return Outcome{consumed = true}

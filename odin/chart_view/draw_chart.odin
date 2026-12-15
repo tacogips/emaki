@@ -1,4 +1,5 @@
 #+build darwin
+#+private
 package chart_view
 
 // Paints one prepared chart scene in the required order: plot (grid, hovered slot wash,
@@ -75,7 +76,7 @@ draw_chart :: proc(b: ^B, sc: ^ci.Scene) {
 	// Y axis: right aligned at the supplied clamped tops, 6 points from the plot.
 	yclip := clip_isect(rect_of(sc.y_axis), b.clip)
 	for t in sc.ticks {
-		b_text(b, ci.chart_text(c, t.text), ci.TEXT_SIZE, rgba_of(th.axis_text), f64(sc.y_axis.x), f64(sc.plot.y) + f64(t.y), f64(sc.y_axis.width) - 6, f64(ci.TEXT_SIZE), .Right, yclip)
+		b_text(b, ci.chart_text(c, t.text), ci.TEXT_SIZE, rgba_of(th.axis_text), f64(sc.y_axis.x), f64(sc.plot.y) + f64(t.y), max(f64(sc.y_axis.width) - 6, 0), f64(ci.TEXT_SIZE), .Right, yclip)
 	}
 
 	// X axis: the placed labels of the visible slot centers, truncated to their width.
@@ -201,13 +202,16 @@ draw_tooltip :: proc(b: ^B, sc: ^ci.Scene) {
 
 	radius := min(TT_RADIUS, bw * 0.5, bh * 0.5)
 	rrect_commands(b, bx, by, bw, bh, radius, radius, radius, radius)
-	if !b_fill_path(b, host, rgba_of(th.tooltip_bg)) {
+	if !b_fill_path(b, host, rgba_of(th.tooltip_bg)) && b.err == .Ok {
+		// Counted plain fill: the panel keeps its bounds, only the corners lose rounding.
 		b_fill(b, bx, by, bw, bh, host, rgba_of(th.tooltip_bg))
+		b.p.stats.fallback_fills += 1
 	}
 	if bw > 2 && bh > 2 {
 		ir := max(radius - 0.5, 0)
 		rrect_commands(b, bx + 0.5, by + 0.5, bw - 1, bh - 1, ir, ir, ir, ir)
-		_ = b_stroke_path(b, paths.stroke_style(1.0), host, rgba_of(th.tooltip_border))
+		// The border has no faithful fallback: a full pool fails the frame.
+		b_required(b, b_stroke_path(b, paths.stroke_style(1.0), host, rgba_of(th.tooltip_border)))
 	}
 
 	pad_x, pad_y := f64(ci.TT_PAD_X), f64(ci.TT_PAD_Y)

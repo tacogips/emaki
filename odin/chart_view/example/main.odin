@@ -49,17 +49,24 @@ main :: proc() {
 	if smoke {
 		s := app.smoke_state
 		g := res.gpu
-		ok := s.complete && !s.timed_out && app.close_calls == 1 && g.submitted == g.finished && g.submitted > 0 && g.failed == 0
+		// Every committed frame must have finished and completed without a GPU error, every
+		// scripted interaction must have shown its observable effect, and the resized frame
+		// must have settled before the window was asked to close.
+		ok := s.complete && !s.timed_out && s.checks == SMOKE_CHECKS && s.settled_at_finish && app.close_calls == 1 && g.submitted > 0 && g.submitted == g.finished && g.completed == g.submitted && g.failed == 0
 		if !ok {
 			code = 1
 		}
 		fmt.printfln(
-			"smoke %s: step=%v frames=%d submitted=%d finished=%d failed=%d closes=%d deferred=%d %s",
+			"smoke %s: step=%v checks=%d/%d settled=%v frames=%d submitted=%d finished=%d completed=%d failed=%d closes=%d deferred=%d %s",
 			code == 0 ? "ok" : "FAILED",
 			s.step,
+			s.checks,
+			SMOKE_CHECKS,
+			s.settled_at_finish,
 			app.encoded,
 			g.submitted,
 			g.finished,
+			g.completed,
 			g.failed,
 			app.close_calls,
 			app.deferred,

@@ -3,3 +3,5 @@ No git writes, publication, network, dependency changes or GUI launches. Generat
 Read design.md and implement complete production code, proofs and core tests. Document changes in implementation.md. Avoid unrelated edits. If the shell is unavailable, continue using Read/Write/Edit and list unverified checks.
 
 Round 2. Repair H1-H6 M1-M6 and low issues from metal_notes/review.md in painter, example, render tests and metal_notes only. Verify current files as coordinator already fixed some. Preserve review.md, write review-r2.md. Use absolute the hashed directory printed by `python3 -B scripts/odin_paths.py` for scratch and .raven for verification binaries. No changes to interaction, root docs, mise.toml or unrelated packages.
+
+Round 3. Resolve all findings from metal_notes/review-r2.md, preserve earlier reports, write review-r3.md. R2-H1 already fixed by coordinator via fmt.printfln. Actual offscreen tests failed donut and 100k rows with .Limit and hover stray pixels. Fix implementation and keep strong independent probes. Only painter, render_consumer, example and metal_notes. Use scripts/odin_paths.py for scratch. No GUI. Coordinator will exercise GUI.

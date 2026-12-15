@@ -54,6 +54,7 @@ life_status :: proc(r: Life_Result) -> Status {
 	return .Protocol
 }
 
+@(private)
 target_valid :: proc(t: paths.Target) -> bool {
 	ok_f :: proc(v: f64) -> bool {
 		return v > 0 && v < 1.0e9
@@ -127,7 +128,8 @@ stage_frame :: proc(p: ^Painter, in_: Scene_Input, target: paths.Target) -> Stat
 	if sc != nil {
 		key.scene_rev = sc.revision
 	}
-	if f.key_valid && f.key == key && f.target == target {
+	// A latched measurement failure forbids reuse: the cached frame holds zero-width text.
+	if f.key_valid && f.key == key && f.target == target && !p.measure.failed {
 		p.stats.prepares += 1
 		p.stats.reuses += 1
 		return .Ok
@@ -156,7 +158,8 @@ stage_frame :: proc(p: ^Painter, in_: Scene_Input, target: paths.Target) -> Stat
 	}
 
 	if in_.has_background {
-		b_fill(&b, 0, 0, lw, lh, full, rgba_of(in_.background))
+		// The background obeys the caller's sub-viewport, like every other fill.
+		b_fill(&b, 0, 0, lw, lh, clip, rgba_of(in_.background))
 	}
 	for it in in_.fills {
 		draw_fill(&b, it)
@@ -172,6 +175,18 @@ stage_frame :: proc(p: ^Painter, in_: Scene_Input, target: paths.Target) -> Stat
 	}
 	if sc != nil {
 		draw_chart(&b, sc)
+	}
+	// A measurement failure anywhere in the build (quota readouts, X labels, truncation,
+	// wrapped tooltip text) answered zero widths: the scene is rejected before it is
+	// published, whatever secondary error it caused. The measurer is reinstalled, which
+	// invalidates the chart's cached metrics, so the same call can be repeated.
+	if p.measure.failed {
+		if in_.chart != nil {
+			painter_attach(p, in_.chart)
+		} else {
+			p.measure.failed = false
+		}
+		return .Measure_Failed
 	}
 	if b.err != .Ok {
 		return b.err
@@ -202,6 +217,9 @@ upload_instances :: proc(p: ^Painter) -> Status {
 	if n == 0 {
 		return .Ok
 	}
+	if n > MAX_INSTANCES_LIMIT {
+		return .Overflow // cannot happen under painter_init's bound; kept as the last guard
+	}
 	bytes := n * size_of(gm.Quad_Constants)
 	if f.buf == nil || f.buf_bytes < bytes {
 		device := p.renderer.device
@@ -209,7 +227,8 @@ upload_instances :: proc(p: ^Painter) -> Status {
 		if bytes > limit {
 			return .Limit
 		}
-		want := max(bytes, f.buf_bytes * 2, 4096)
+		doubled := f.buf_bytes > max(int) / 2 ? max(int) : f.buf_bytes * 2
+		want := max(bytes, doubled, 4096)
 		want = min(want, limit)
 		NS.scoped_autoreleasepool()
 		nb := device->newBufferWithLength(NS.UInteger(want), MTL.ResourceOptions{})

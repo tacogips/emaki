@@ -49,7 +49,10 @@ App :: struct {
 	quotas:         [2]ci.Quota,
 	fills:          [16]cv.Fill_Item,
 	texts:          [16]cv.Text_Item,
+	donut_items:    [1]cv.Donut_Item, // per-App storage lent to painter_prepare
+	quota_items:    [2]cv.Quota_Item,
 	feedback:       [96]u8,
+	measure_retries: int, // consecutive Measure_Failed prepares
 	// Frame and loop state.
 	busy:           bool, // an event hook or mutation is running
 	in_draw:        bool,
@@ -83,8 +86,13 @@ now_ns :: proc() -> i64 {
 	return i64(time.tick_now()._nsec)
 }
 
+// finite is false for NaN and both infinities (x - x is NaN for them).
+finite :: proc(v: f64) -> bool {
+	return v - v == 0
+}
+
 metrics_ok :: proc(m: window.Metrics) -> bool {
-	return m.width > 0 && m.height > 0 && m.pixel_w > 0 && m.pixel_h > 0
+	return finite(m.width) && finite(m.height) && m.width > 0 && m.height > 0 && m.pixel_w > 0 && m.pixel_h > 0
 }
 
 // ---------------------------------------------------------------------------
@@ -136,8 +144,9 @@ app_build_gauges :: proc(a: ^App) {
 	a.quotas[1].reset_subtitle = ci.opt_string("リセットまで 1時間12分")
 }
 
-// Runs the commands queued by controls. The event hook has returned: the chart is idle.
-app_run_commands :: proc(a: ^App) {
+// Runs the commands queued by controls and returns how many ran. The event hook has
+// returned: the chart is idle.
+app_run_commands :: proc(a: ^App) -> int {
 	cmds: [CMD_CAP]Control
 	n := adapter_take_commands(&a.ad, cmds[:])
 	for i in 0 ..< n {
@@ -159,6 +168,7 @@ app_run_commands :: proc(a: ^App) {
 	if n > 0 {
 		a.content_rev += 1
 	}
+	return n
 }
 
 app_request_display :: proc(a: ^App) {
@@ -171,8 +181,15 @@ app_request_display :: proc(a: ^App) {
 
 // Applies the outcome of an adapter call: queued commands, then display.
 app_after :: proc(a: ^App, out: Outcome) {
-	app_run_commands(a)
-	if out.redraw || a.ad.n_cmd > 0 {
+	ran := app_run_commands(a)
+	if out.failed {
+		fail(a, "chart operation failed: %v", a.ad.last_status)
+		return
+	}
+	// A native measurement failure was answered with zero widths and the measurer was
+	// reinstalled by the adapter: draw again so the retry rebuilds the frame.
+	if out.redraw || ran > 0 || a.ad.measure_failures > a.ad.measure_seen {
+		a.ad.measure_seen = a.ad.measure_failures
 		a.content_rev += 1
 		app_request_display(a)
 	}
@@ -269,6 +286,9 @@ app_tick :: proc(a: ^App) {
 	if a.ad.flash > 0 {
 		a.ad.flash -= 1
 		if a.ad.flash == 0 {
+			// The feedback fill disappears: the content changed, so the cached frame
+			// (same revision) must not be served again.
+			a.content_rev += 1
 			a.need_display = true
 		}
 	}
@@ -325,6 +345,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	cv.painter_attach(&a.painter, &a.chart)
 	ci.chart_set_theme(&a.chart, app_theme(a))
 	adapter_init(&a.ad, &a.chart)
+	a.ad.painter = &a.painter // measurement failures are observed and the measurer reinstalled
 	adapter_layout(&a.ad, WINDOW_WIDTH, WINDOW_HEIGHT)
 	dataset_fill(&a.data, 30, 1)
 	if !app_set_data(a) {
@@ -468,21 +489,16 @@ app_input :: proc(a: ^App, m: window.Metrics) -> cv.Scene_Input {
 	}
 }
 
-@(private = "file")
-quota_store: [2]cv.Quota_Item
-
-@(private = "file")
-donut_store: [1]cv.Donut_Item
-
+// The gauge items live in the App (one host, one window): no process-global storage.
 donut_items :: proc(a: ^App) -> []cv.Donut_Item {
-	donut_store[0] = cv.Donut_Item{x = MARGIN, y = 40, d = a.donut}
-	return donut_store[:]
+	a.donut_items[0] = cv.Donut_Item{x = MARGIN, y = 40, d = a.donut}
+	return a.donut_items[:]
 }
 
 quota_items :: proc(a: ^App, w: f32) -> []cv.Quota_Item {
-	quota_store[0] = cv.Quota_Item{rect = {124, 40, w, 0}, q = a.quotas[0]}
-	quota_store[1] = cv.Quota_Item{rect = {124, 40 + cv.quota_height(a.quotas[0]) + 10, w, 0}, q = a.quotas[1]}
-	return quota_store[:]
+	a.quota_items[0] = cv.Quota_Item{rect = {124, 40, w, 0}, q = a.quotas[0]}
+	a.quota_items[1] = cv.Quota_Item{rect = {124, 40 + cv.quota_height(a.quotas[0]) + 10, w, 0}, q = a.quotas[1]}
+	return a.quota_items[:]
 }
 
 host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
@@ -532,7 +548,18 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	tok, st := cv.painter_prepare(&a.painter, input, target)
 	#partial switch st {
 	case .Ok:
-	case .Busy, .Zero_Target, .Measure_Failed:
+		a.measure_retries = 0
+	case .Busy, .Zero_Target:
+		a.need_display = true
+		return app_defer(a)
+	case .Measure_Failed:
+		// The painter reinstalled the measurer; retry from the next frame. A measurement
+		// that keeps failing is a real fault, not something to defer forever.
+		a.measure_retries += 1
+		if a.measure_retries > 3 {
+			fail(a, "CoreText measurement failed %d times in a row", a.measure_retries)
+			return false
+		}
 		a.need_display = true
 		return app_defer(a)
 	case:
@@ -575,6 +602,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		if a.chart_ready {
 			cv.painter_detach(&a.chart)
 		}
+		a.ad.painter = nil
 		if cv.painter_destroy(&a.painter) == .Ok {
 			a.painter_ready = false
 		} else {

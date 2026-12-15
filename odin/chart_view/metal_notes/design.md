@@ -212,8 +212,11 @@ timeout or mismatch exits 1. Invalid arguments exit 2. Use a 25 s outer timeout.
 
 ## Verification handoff
 
-**Unrun, design only.** No verification exit status or log exists. Future
-foreground commands from repository root follow. Use an idle verification
+Round 2 changed the painter, example and tests without a runnable shell; see
+`review-r2.md` for exactly which checks are unrun. The commands below are the
+full gate (the replay lines and the root test, which includes
+`lifetime_boundary_test.odin`, were added in round 2). Foreground commands from
+repository root follow. Use an idle verification
 slot. Preserve the printed absolute directory, complete logs and final status
 per check. Interrupted, missing or truncated evidence cannot pass. Run the
 formal lines when the new protocol is required. The coordinator alone runs
@@ -248,6 +251,23 @@ chart_metal_check audit mise exec -- .raven/raven lean audit "$notes/Lifetime.le
 chart_metal_check model mise exec -- .raven/raven quint check "$notes/lifetime.qnt"
 chart_metal_check named mise exec -- quint test "$notes/lifetime.qnt" --main lifetime --match '_run$' --backend typescript --seed=12345 --out-itf "$out/{test}.itf.json"
 chart_metal_check sampled mise exec -- quint run "$notes/lifetime.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript
+chart_metal_check replay-build mise exec -- odin build "$notes/replay" -vet -vet-packages:main -out:"$out/lifetime-replay"
+for itf in "$out"/*_run.itf.json; do
+  chart_metal_check "replay-$(basename "$itf" .itf.json)" "$out/lifetime-replay" "$itf"
+done
+chart_metal_check replay-random mise exec -- env RAVEN_RUNNER="$notes/replay" .raven/raven quint test "$notes/lifetime.qnt" safe 100 60 12345
+# Deliberate tamper: a mutated trace must be rejected (exit 1 is the passing result). The
+# field path below is the ITF layout of round 1's manual tamper (st.phase at a late step);
+# adjust it if `quint test --out-itf` names the state variables differently.
+python3 -I - "$out/success_run.itf.json" "$out/tampered.itf.json" <<'PY'
+import json, sys
+t = json.load(open(sys.argv[1]))
+t["states"][-1]["st"]["phase"] = {"#bigint": "5"}
+json.dump(t, open(sys.argv[2], "w"))
+PY
+rc=0
+"$out/lifetime-replay" "$out/tampered.itf.json" >"$out/replay-tamper.log" 2>&1 || rc=$?
+test "$rc" = 1
 for entry in . example tests/render_consumer; do
   label=$(printf '%s' "$entry" | tr '/.' '__')
   chart_metal_check "$label-test" mise exec -- odin test "$p/$entry" -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/$label-test"

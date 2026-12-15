@@ -6,10 +6,18 @@ package chart_view
 // charts packages, never from a fork. Each gauge is clipped to its assigned box.
 
 import "core:math"
+import "core:slice"
 import charts "../charts"
 import gm "../../vendor/gekko/metal"
 import paths "../../vendor/gekko/paths"
 import ci "interaction"
+
+// Horizontal placement of a text line inside its box.
+Align :: enum u8 {
+	Left,
+	Center,
+	Right,
+}
 
 // A host rectangle (control, button, click feedback). radius 0 is a plain fill.
 Fill_Item :: struct {
@@ -42,8 +50,11 @@ Quota_Item :: struct {
 	q:    ci.Quota,
 }
 
+@(private)
 QUOTA_ROW_GAP :: f64(4)
+@(private)
 QUOTA_READOUT_MIN :: f64(32)
+@(private)
 QUOTA_READOUT_GAP :: f64(6)
 
 // quota_height is the stacked height of the optional label, the bar row and the optional
@@ -60,6 +71,7 @@ quota_height :: proc(q: ci.Quota) -> f32 {
 	return f32(h)
 }
 
+@(private)
 draw_fill :: proc(b: ^B, it: Fill_Item) {
 	r := rect_of(it.rect)
 	if !(r.width > 0) || !(r.height > 0) {
@@ -70,13 +82,15 @@ draw_fill :: proc(b: ^B, it: Fill_Item) {
 	if rad > 0 {
 		rad = min(rad, r.width * 0.5, r.height * 0.5)
 		rrect_commands(b, r.x, r.y, r.width, r.height, rad, rad, rad, rad)
-		if b_fill_path(b, b.clip, rgba) {
+		if b_fill_path(b, b.clip, rgba) || b.err != .Ok {
 			return
 		}
+		b.p.stats.fallback_fills += 1 // counted: the rounding is lost, the fill is not
 	}
 	b_fill(b, r.x, r.y, r.width, r.height, b.clip, rgba)
 }
 
+@(private)
 draw_text_item :: proc(b: ^B, it: Text_Item) {
 	size := it.size
 	if !(size > 0) {
@@ -120,6 +134,90 @@ arc_commands :: proc(b: ^B, arcs: charts.ArcCubics, close: bool) {
 	}
 }
 
+// arc_commands_rev appends the arcs traversed backwards (counterclockwise). With `move` it
+// starts a new subpath at the arc end; without, it continues the current subpath, which
+// must already be at that point.
+@(private = "file")
+arc_commands_rev :: proc(b: ^B, arcs: charts.ArcCubics, move, close: bool) {
+	if arcs.count <= 0 {
+		return
+	}
+	if move {
+		last := arcs.segments[arcs.count - 1].p1
+		b_cmd(b, .Move, {f64(last.x), f64(last.y)})
+	}
+	for i := arcs.count - 1; i >= 0; i -= 1 {
+		s := arcs.segments[i]
+		b_cmd(b, .Cubic, {f64(s.c2.x), f64(s.c2.y)}, {f64(s.c1.x), f64(s.c1.y)}, {f64(s.p0.x), f64(s.p0.y)})
+	}
+	if close {
+		b_cmd(b, .Close)
+	}
+}
+
+@(private = "file")
+ROUND_CAP_STEPS :: 10
+
+// ring_point is the point at `radius` on ring angle `a` (0 at noon, clockwise).
+@(private = "file")
+ring_point :: proc(c: charts.Point2, radius, a: f64) -> [2]f64 {
+	return {f64(c.x) + radius * math.sin(a), f64(c.y) - radius * math.cos(a)}
+}
+
+// cap_commands writes the cap joining the two edges of the ring at angle `a`. The sweep end
+// (forward) runs outer to inner and bulges along the travel direction; the start runs inner
+// to outer and bulges backwards. Butt is straight, Square extends by half the width, Round
+// is a half circle of that radius around the ring center line.
+@(private = "file")
+cap_commands :: proc(b: ^B, c: charts.Point2, rad, sw, a: f64, cap: paths.Cap_Style, forward: bool) {
+	h := sw * 0.5
+	to, ti := ring_point(c, rad + h, a), ring_point(c, max(rad - h, 0), a)
+	tang := [2]f64{math.cos(a), math.sin(a)}
+	radial := [2]f64{math.sin(a), -math.cos(a)}
+	s := forward ? 1.0 : -1.0
+	src, dest := forward ? to : ti, forward ? ti : to
+	switch cap {
+	case .Butt:
+	case .Square:
+		b_cmd(b, .Line, [2]f64{src.x + s * tang.x * h, src.y + s * tang.y * h})
+		b_cmd(b, .Line, [2]f64{dest.x + s * tang.x * h, dest.y + s * tang.y * h})
+	case .Round:
+		mid := ring_point(c, rad, a)
+		for i in 1 ..< ROUND_CAP_STEPS {
+			phi := math.PI * f64(i) / ROUND_CAP_STEPS
+			rc, tc := s * math.cos(phi), s * math.sin(phi)
+			b_cmd(b, .Line, [2]f64{mid.x + h * (rc * radial.x + tc * tang.x), mid.y + h * (rc * radial.y + tc * tang.y)})
+		}
+	}
+	b_cmd(b, .Line, dest)
+}
+
+// ring_commands writes a ring (track or progress arc) as one filled outline. A full ring is
+// the outer circle plus the reversed inner circle (nonzero leaves the hole); a partial one
+// is an annular sector with the requested caps. Work does not depend on stroke or scale.
+@(private = "file")
+ring_commands :: proc(b: ^B, g: charts.DonutRingGeometry, sweep: f32, full: bool, cap: paths.Cap_Style) {
+	clear(&b.f.cmds)
+	h := g.stroke_width * 0.5
+	outer := charts.donut_arc_cubics(g.center, g.radius + h, 0, sweep)
+	inner := charts.donut_arc_cubics(g.center, max(g.radius - h, 0), 0, sweep)
+	if outer.count <= 0 {
+		return
+	}
+	if full {
+		arc_commands(b, outer, true)
+		arc_commands_rev(b, inner, true, true)
+		return
+	}
+	arc_commands(b, outer, false)
+	rad, sw := f64(g.radius), f64(g.stroke_width)
+	cap_commands(b, g.center, rad, sw, f64(sweep), cap, true)
+	arc_commands_rev(b, inner, false, false)
+	cap_commands(b, g.center, rad, sw, 0, cap, false)
+	b_cmd(b, .Close)
+}
+
+@(private)
 draw_donut :: proc(b: ^B, it: Donut_Item) {
 	d := it.d
 	box := charts.Rect2{it.x, it.y, d.size, d.size}
@@ -133,23 +231,16 @@ draw_donut :: proc(b: ^B, it: Donut_Item) {
 	}
 	tau := f32(math.TAU)
 
-	// Closed track from noon, clockwise, butt caps and round joins.
-	clear(&b.f.cmds)
-	arc_commands(b, charts.donut_arc_cubics(geom.center, geom.radius, 0, tau), true)
-	st := paths.stroke_style(f64(geom.stroke_width))
-	st.cap = .Butt
-	st.join = .Round
-	_ = b_stroke_path(b, st, clip, rgba_of(d.track_color))
+	// Closed track from noon, clockwise. Rings are filled outlines, not strokes: a stroke of
+	// a clamped width at 2x overflows the path band limits, a filled annulus does not.
+	ring_commands(b, geom, tau, true, .Butt)
+	fill_required(b, clip, rgba_of(d.track_color))
 
 	sweep := charts.progress_to_sweep_rad(d.fraction)
 	if sweep > 0 {
 		full := charts.is_full_circle(d.fraction)
-		clear(&b.f.cmds)
-		arc_commands(b, charts.donut_arc_cubics(geom.center, geom.radius, 0, sweep), full)
-		fst := paths.stroke_style(f64(geom.stroke_width))
-		fst.cap = full ? paths.Cap_Style.Butt : cap_of(d.line_cap)
-		fst.join = .Round
-		_ = b_stroke_path(b, fst, clip, rgba_of(ci.donut_arc_color(d)))
+		ring_commands(b, geom, full ? tau : sweep, full, full ? paths.Cap_Style.Butt : cap_of(d.line_cap))
+		fill_required(b, clip, rgba_of(ci.donut_arc_color(d)))
 	}
 
 	// Value above the optional label, centered as a block.
@@ -166,58 +257,107 @@ draw_donut :: proc(b: ^B, it: Donut_Item) {
 	}
 }
 
-// pill_commands writes the part of a pill (stadium) of size (w, h) at (x, y) that lies at
-// or left of x + fw, as one polygon: exactly the intersection of the fill rectangle with
-// the pill silhouette, also for fractions narrower than the cap radius.
+// fill_required draws the prepared commands as a fill. Empty commands (a sliver too thin
+// to outline) draw nothing; a refused path slot fails the frame.
+@(private = "file")
+fill_required :: proc(b: ^B, clip: gm.Rect, rgba: [4]f32) {
+	if len(b.f.cmds) > 0 {
+		b_required(b, b_fill_path(b, clip, rgba))
+	}
+}
+
+// rr_half is the half height, at distance u from the left edge, of a rounded rectangle of
+// size (w, h) whose four corners have radius r (r <= min(w, h) / 2). Zero outside [0, w].
+@(private = "file")
+rr_half :: proc(u, w, h, r: f64) -> f64 {
+	if u < 0 || u > w {
+		return 0
+	}
+	d := max(r - u, u - (w - r), 0)
+	return h * 0.5 - r + math.sqrt(max(r * r - d * d, 0))
+}
+
+// pill_half is the half height at u of (the quota fill) intersected with (the track pill).
+// The track is a stadium of size (w, h). The fill is a rounded rectangle of width fw and
+// height h whose corner radius is h / 2 clamped to fw / 2 (the clamp GPUI applies), clipped
+// by the track silhouette (`overflow_hidden`). Where fw >= h this is exactly the pill of
+// width fw; narrower fills keep the rounded ends of both shapes.
+@(private = "file")
+pill_half :: proc(u, w, h, fw: f64) -> f64 {
+	ro := min(h * 0.5, w * 0.5)
+	rf := min(h * 0.5, fw * 0.5)
+	return min(rr_half(u, w, h, ro), rr_half(u, fw, h, rf))
+}
+
+@(private = "file")
+less_x :: proc(a, c: [2]f64) -> bool {
+	return a.x < c.x
+}
+
+// pill_commands writes the fill of width fw_in on a pill track of size (w, h) at (x, y) as
+// one polygon, the exact intersection of the rounded fill with the track silhouette, also
+// for fractions narrower than the cap radius. The outline is sampled densely where the
+// curvature is (angle steps on each cap) and at cosine spacing elsewhere. The scratch
+// points hold (u, half height) and are reused between frames.
 @(private = "file")
 pill_commands :: proc(b: ^B, x, y, w, h, fw_in: f64) {
 	clear(&b.f.cmds)
 	clear(&b.f.pts)
 	fw := min(fw_in, w)
-	if !(fw > 0) || !(h > 0) {
+	if !(fw > 0) || !(h > 0) || !(w > 0) {
 		return
 	}
-	r := h * 0.5
-	if r > w * 0.5 {
-		r = w * 0.5
+	CAP_STEPS :: 12
+	COS_STEPS :: 48
+	ro := min(h * 0.5, w * 0.5)
+	rf := min(h * 0.5, fw * 0.5)
+	for i in 0 ..= COS_STEPS {
+		b_push(b, &b.f.pts, [2]f64{fw * (1 - math.cos(math.PI * f64(i) / COS_STEPS)) * 0.5, 0})
 	}
-	cy := y + h * 0.5
-	STEPS :: 16
-	// Left cap: x = r (1 - cos phi), half height = r sin phi.
-	lim := min(fw, r)
-	phi_max := math.acos(clamp(1 - lim / max(r, 1e-9), -1, 1))
-	for i in 0 ..= STEPS {
-		phi := phi_max * f64(i) / STEPS
-		b_push(b, &b.f.pts, [2]f64{x + r * (1 - math.cos(phi)), cy - r * math.sin(phi)})
-	}
-	// Straight run to the end of the flat top or the cut.
-	flat_end := min(fw, w - r)
-	if flat_end > r {
-		b_push(b, &b.f.pts, [2]f64{x + flat_end, cy - r})
-	}
-	// Right cap: x = (w - r) + r sin psi, half height = r cos psi.
-	if fw > w - r {
-		psi_max := math.asin(clamp((fw - (w - r)) / max(r, 1e-9), -1, 1))
-		for i in 1 ..= STEPS {
-			psi := psi_max * f64(i) / STEPS
-			b_push(b, &b.f.pts, [2]f64{x + (w - r) + r * math.sin(psi), cy - r * math.cos(psi)})
+	for i in 0 ..= CAP_STEPS {
+		cosv := 1 - math.cos(math.PI * 0.5 * f64(i) / CAP_STEPS)
+		b_push(b, &b.f.pts, [2]f64{min(ro * cosv, fw), 0}) // track left cap
+		b_push(b, &b.f.pts, [2]f64{min(rf * cosv, fw), 0}) // fill left cap
+		b_push(b, &b.f.pts, [2]f64{max(fw - rf * cosv, 0), 0}) // fill right cap
+		if w - ro * cosv < fw {
+			b_push(b, &b.f.pts, [2]f64{w - ro * cosv, 0}) // track right cap inside the fill
 		}
 	}
-	n := len(b.f.pts)
-	if b.err != .Ok || n < 2 {
+	if b.err != .Ok {
 		return
 	}
+	slice.sort_by(b.f.pts[:], less_x)
+	// Evaluate in place, dropping repeated positions.
+	n := 0
+	for i in 0 ..< len(b.f.pts) {
+		u := b.f.pts[i].x
+		if n > 0 && u - b.f.pts[n - 1].x < 1e-9 {
+			continue
+		}
+		b.f.pts[n] = [2]f64{u, pill_half(u, w, h, fw)}
+		n += 1
+	}
+	resize(&b.f.pts, n)
+	if n < 2 {
+		return
+	}
+	cy := y + h * 0.5
 	for i in 0 ..< n {
 		pt := b.f.pts[i]
-		b_cmd(b, i == 0 ? paths.Verb.Move : paths.Verb.Line, pt)
+		b_cmd(b, i == 0 ? paths.Verb.Move : paths.Verb.Line, [2]f64{x + pt.x, cy - pt.y})
 	}
+	// Back along the lower edge, skipping the points that coincide with a pinched end.
 	for i := n - 1; i >= 0; i -= 1 {
 		pt := b.f.pts[i]
-		b_cmd(b, .Line, [2]f64{pt.x, 2 * cy - pt.y})
+		if pt.y < 1e-9 && (i == 0 || i == n - 1) {
+			continue
+		}
+		b_cmd(b, .Line, [2]f64{x + pt.x, cy + pt.y})
 	}
 	b_cmd(b, .Close)
 }
 
+@(private)
 draw_quota :: proc(b: ^B, it: Quota_Item) {
 	q := it.q
 	x, w := f64(it.rect.x), f64(it.rect.width)
@@ -250,17 +390,14 @@ draw_quota :: proc(b: ^B, it: Quota_Item) {
 	ty := y + (row_h - bar_h) * 0.5
 
 	if track_w > 0 {
+		// The track and the fill are curved: a plain rectangle would escape the pill
+		// silhouette, so a full path pool fails the frame instead of degrading.
 		pill_commands(b, x, ty, track_w, bar_h, track_w)
-		if !b_fill_path(b, clip, rgba_of(q.track_color)) {
-			b_fill(b, x, ty, track_w, bar_h, clip, rgba_of(q.track_color))
-		}
+		fill_required(b, clip, rgba_of(q.track_color))
 		frac := f64(ci.quota_fill_fraction(q))
 		if frac > 0 {
 			pill_commands(b, x, ty, track_w, bar_h, track_w * frac)
-			fill := rgba_of(ci.quota_fill_color(q))
-			if !b_fill_path(b, clip, fill) {
-				b_fill(b, x, ty, track_w * frac, bar_h, clip, fill)
-			}
+			fill_required(b, clip, rgba_of(ci.quota_fill_color(q)))
 		}
 	}
 	b_text(b, readout, ci.TEXT_SIZE, text_rgba, x + w - readout_w, y, readout_w, row_h, .Right, clip)

@@ -51,6 +51,9 @@ Painter_Config :: struct {
 	max_instances:   int,
 }
 
+// Largest accepted max_instances: twice the records still fit in int bytes.
+MAX_INSTANCES_LIMIT :: max(int) / (2 * size_of(gm.Quad_Constants))
+
 default_painter_config :: proc() -> Painter_Config {
 	return Painter_Config {
 		sprite_entries = 512,
@@ -76,6 +79,8 @@ Painter_Stats :: struct {
 	text_draws:       u64,
 	path_rebuilds:    u64, // native path preparations (buffer creation)
 	unrounded_tops:   u64, // rounded tops drawn as plain quads (path pool exhausted)
+	fallback_fills:   u64, // rounded swatches or backgrounds drawn as plain quads (pool exhausted)
+	pool_exhausted:   u64, // path preparations refused because the per-frame pool was full
 	buffer_creations: u64, // native instance buffer creations
 	buffer_uploads:   u64,
 	uploaded_bytes:   u64,
@@ -174,7 +179,12 @@ painter_init :: proc(p: ^Painter, renderer: ^gm.Renderer, allocator: runtime.All
 	if renderer == nil || renderer.state != .Ready || renderer.device == nil || renderer.queue == nil || renderer.pipeline == nil {
 		return .Not_Ready
 	}
-	if cfg.sprite_entries <= 0 || cfg.sprite_bytes <= 0 || cfg.measure_entries <= 0 || cfg.measure_bytes <= 0 || cfg.scratch_bytes <= 0 || cfg.max_instances <= 0 {
+	if cfg.sprite_entries <= 0 || cfg.sprite_bytes <= 0 || cfg.measure_entries <= 0 || cfg.scratch_bytes <= 0 || cfg.max_instances <= 0 {
+		return .Bad_Argument
+	}
+	// The measurement cache must hold at least one caret stop, or every measure would latch
+	// a failure. The instance bound keeps every byte-size product (records, doubling) in int.
+	if cfg.measure_bytes < size_of(Stop_Pair) || cfg.max_instances > MAX_INSTANCES_LIMIT {
 		return .Bad_Argument
 	}
 	p^ = {}
@@ -314,6 +324,7 @@ painter_measure_failed :: proc(p: ^Painter) -> bool {
 	return p.measure.failed
 }
 
+@(private)
 rect_of :: proc(r: charts.Rect2) -> gm.Rect {
 	return gm.Rect{f64(r.x), f64(r.y), f64(r.width), f64(r.height)}
 }

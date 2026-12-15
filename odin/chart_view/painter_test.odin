@@ -9,7 +9,10 @@ package chart_view
 
 import "base:runtime"
 import "core:testing"
+import "core:unicode/utf8"
 import gm "../../vendor/gekko/metal"
+import paths "../../vendor/gekko/paths"
+import ci "interaction"
 
 // ---------------------------------------------------------------------------
 // Lifetime
@@ -503,4 +506,285 @@ sprite_cache_pins_and_evicts :: proc(t: ^testing.T) {
 
 	// Distinct ink for distinct glyphs is checked against real pixels by render_consumer.
 	testing.expect(t, c.advance > 4 && c.ascent > 0)
+}
+
+// ---------------------------------------------------------------------------
+// Fit, configuration bounds, instance limit and the prepare failure sweep
+
+// Whatever the shaping does at a break (ligatures, kerning, combining marks), a returned
+// prefix measured on its own never exceeds the width it was asked to fit, and never splits a
+// character.
+@(test)
+measurer_fit_rechecks_prefix_width :: proc(t: ^testing.T) {
+	r: gm.Renderer
+	if !renderer_up(t, &r) {
+		return
+	}
+	defer gm.renderer_destroy(&r)
+	p := new(Painter)
+	defer free(p)
+	cfg := default_painter_config()
+	cfg.scratch_bytes = 1 << 20
+	if !testing.expect_value(t, painter_init(p, &r, context.allocator, cfg), Status.Ok) {
+		return
+	}
+	defer painter_destroy(p)
+
+	m := painter_measurer(p)
+	texts := [?]string{"office affinity waffle", "AVAVAV To Ty", "日本語のテキストを表示します", "がぎぐげご", "éáb", "ﬁnal ﬂight", "1500 → 1.5K"}
+	for text in texts {
+		full := m.width(m.user, text, 12)
+		for step in 0 ..= 60 {
+			max_w := full * f32(step) / 50 // up to 1.2 times the whole line
+			n := m.fit(m.user, text, 12, max_w)
+			if !testing.expectf(t, n >= 0 && n <= len(text), "%q: fit %d out of range", text, n) {
+				continue
+			}
+			if n > 0 && n < len(text) {
+				testing.expectf(t, utf8.rune_start(text[n]), "%q: fit %d splits a rune", text, n)
+				w := m.width(m.user, text[:n], 12)
+				testing.expectf(t, w <= max_w + FIT_TOLERANCE, "%q: prefix of %d bytes is %v wide, room %v", text, n, w, max_w)
+			}
+			if step >= 52 {
+				testing.expectf(t, n == len(text), "%q: the whole line fits %v >= %v", text, max_w, full)
+			}
+		}
+	}
+	testing.expect(t, !painter_measure_failed(p))
+}
+
+@(test)
+painter_config_bounds :: proc(t: ^testing.T) {
+	r: gm.Renderer
+	if !renderer_up(t, &r) {
+		return
+	}
+	defer gm.renderer_destroy(&r)
+	p := new(Painter)
+	defer free(p)
+	cfg := default_painter_config()
+	cfg.scratch_bytes = 1 << 20
+
+	small := cfg
+	small.measure_bytes = size_of(Stop_Pair) - 1 // cannot hold one caret stop
+	testing.expect_value(t, painter_init(p, &r, context.allocator, small), Status.Bad_Argument)
+	huge := cfg
+	huge.max_instances = max(int) // the byte size would overflow
+	testing.expect_value(t, painter_init(p, &r, context.allocator, huge), Status.Bad_Argument)
+	edge := cfg
+	edge.max_instances = MAX_INSTANCES_LIMIT + 1
+	testing.expect_value(t, painter_init(p, &r, context.allocator, edge), Status.Bad_Argument)
+	testing.expect(t, !p.ready)
+}
+
+// Alignment padding is counted against max_instances together with the quad itself.
+@(test)
+quad_padding_counts_against_instance_limit :: proc(t: ^testing.T) {
+	r: gm.Renderer
+	if !renderer_up(t, &r) {
+		return
+	}
+	defer gm.renderer_destroy(&r)
+	p := new(Painter)
+	defer free(p)
+	cfg := default_painter_config()
+	cfg.scratch_bytes = 1 << 20
+	cfg.max_instances = 10
+	if !testing.expect_value(t, painter_init(p, &r, context.allocator, cfg), Status.Ok) {
+		return
+	}
+	defer painter_destroy(p)
+
+	clip := gm.Rect{0, 0, 100, 100}
+	b := B {
+		p    = p,
+		f    = &p.frame,
+		lw   = 100,
+		lh   = 100,
+		w    = 100,
+		h    = 100,
+		clip = clip,
+	}
+	red := [4]f32{1, 0, 0, 1}
+	b_quad(&b, gm.Rect{1, 1, 5, 5}, clip, red)
+	testing.expect_value(t, b.err, Status.Ok)
+	testing.expect_value(t, len(p.frame.inst), 1)
+	// A text span breaks the run: the next quad starts at the next aligned record.
+	b_push(&b, &p.frame.spans, Span{kind = .Text, first = 0, count = 1})
+	b_quad(&b, gm.Rect{10, 1, 5, 5}, clip, red)
+	testing.expect_value(t, b.err, Status.Ok)
+	testing.expect_value(t, len(p.frame.inst), QUAD_ALIGN + 1)
+	// Seven padding records plus the quad would be 17 records of 10: refused, nothing added.
+	b_push(&b, &p.frame.spans, Span{kind = .Text, first = 1, count = 1})
+	b_quad(&b, gm.Rect{20, 1, 5, 5}, clip, red)
+	testing.expect_value(t, b.err, Status.Limit)
+	testing.expect_value(t, len(p.frame.inst), QUAD_ALIGN + 1)
+	testing.expect(t, len(p.frame.inst) <= cfg.max_instances)
+}
+
+@(private = "file")
+small_chart :: proc(c: ^ci.Chart) -> bool {
+	if ci.chart_init(c, context.allocator) != .Ok {
+		return false
+	}
+	cfg := ci.default_config()
+	cfg.height = 120
+	if ci.chart_set_config(c, cfg) != .Ok {
+		return false
+	}
+	if ci.chart_set_bounds(c, {10, 10, 200, 120}, {240, 160}) != .Ok {
+		return false
+	}
+	series := []ci.Series_In{{label = "入力", color = {0.58, 0.7, 0.55, 1}}, {label = "出力", color = {0.08, 0.8, 0.55, 1}}}
+	vals := [2]f64{30, 20}
+	buckets := []ci.Bucket_In{{label = "日", values = vals[:]}, {label = "月", values = vals[:]}, {label = "火", values = vals[:]}}
+	return ci.chart_set_data(c, series, buckets) == .Ok
+}
+
+// Every allocation of one prepare (measurement caches, sprites, frame arrays) is failed in
+// turn. A refused allocation must surface as a failed stage that retires the generation,
+// leaves no pinned sprite and no leak, and the identical call must then succeed.
+@(test)
+painter_prepare_allocation_sweep :: proc(t: ^testing.T) {
+	r: gm.Renderer
+	if !renderer_up(t, &r) {
+		return
+	}
+	defer gm.renderer_destroy(&r)
+	chart: ci.Chart
+	if !testing.expect(t, small_chart(&chart)) {
+		return
+	}
+	defer ci.chart_destroy(&chart)
+	_ = ci.chart_dispatch(&chart, ci.Move{pos = {110, 100}}) // hover: the tooltip is part of the scene
+
+	cfg := default_painter_config()
+	cfg.scratch_bytes = 1 << 20
+	cfg.sprite_bytes = 4 << 20
+	target := paths.Target {
+		logical = {240, 160},
+		pixels  = {240, 160},
+	}
+	// The gauges allocate their own frame arrays (path commands, scratch points, prepared
+	// slots), so the sweep covers a donut and a quota bar too.
+	th := ci.theme_dark()
+	donuts := []Donut_Item{{x = 8, y = 8, d = ci.donut_make(0.4, th)}}
+	quota := ci.quota_make(60, th)
+	quota.label = {
+		text    = "枠",
+		present = true,
+	}
+	quotas := []Quota_Item{{rect = {120, 10, 100, 0}, q = quota}}
+	in_ := Scene_Input {
+		chart       = &chart,
+		content_rev = 1,
+		donuts      = donuts,
+		quotas      = quotas,
+	}
+
+	// The call count of one clean prepare, measured through the painter's own allocator.
+	total := 0
+	{
+		fa := Fail_Alloc {
+			inner = context.allocator,
+		}
+		p := new(Painter)
+		defer free(p)
+		if !testing.expect_value(t, painter_init(p, &r, fail_allocator(&fa), cfg), Status.Ok) {
+			return
+		}
+		painter_attach(p, &chart)
+		before := p.heap.calls
+		tok, st := painter_prepare(p, in_, target)
+		testing.expect_value(t, st, Status.Ok)
+		total = int(p.heap.calls - before)
+		testing.expect_value(t, painter_discard(p, tok), Status.Ok)
+		painter_detach(&chart)
+		testing.expect_value(t, painter_destroy(p), Status.Ok)
+		testing.expectf(t, fa.allocs == fa.frees, "clean prepare leak: %d allocs, %d frees", fa.allocs, fa.frees)
+	}
+	if !testing.expect(t, total > 0, "a first prepare allocates") {
+		return
+	}
+
+	stride := max(1, total / 120)
+	failures := 0
+	for n := 1; n <= total; n += stride {
+		fa := Fail_Alloc {
+			inner = context.allocator,
+		}
+		p := new(Painter)
+		if !testing.expect_value(t, painter_init(p, &r, fail_allocator(&fa), cfg), Status.Ok) {
+			free(p)
+			return
+		}
+		painter_attach(p, &chart)
+		p.heap.fail_at = u64(n)
+		_, st := painter_prepare(p, in_, target)
+		if p.heap.failures == 1 {
+			failures += 1
+			testing.expectf(t, st != .Ok, "n=%d: a refused allocation was swallowed", n)
+			testing.expectf(t, painter_idle(p), "n=%d: the failed stage did not retire the generation", n)
+			testing.expectf(t, sprites_pin_count(p) == 0, "n=%d: pinned sprites after a failed stage", n)
+			testing.expectf(t, painter_take_dirty(p), "n=%d: no redraw obligation after a failed stage", n)
+		}
+		// The identical call succeeds once allocation works again.
+		p.heap.fail_at = 0
+		tok, st2 := painter_prepare(p, in_, target)
+		testing.expectf(t, st2 == .Ok, "n=%d: retry failed with %v", n, st2)
+		if st2 == .Ok {
+			testing.expect_value(t, painter_discard(p, tok), Status.Ok)
+		}
+		painter_detach(&chart)
+		testing.expect_value(t, painter_destroy(p), Status.Ok)
+		testing.expectf(t, fa.allocs == fa.frees, "n=%d: leak: %d allocs, %d frees", n, fa.allocs, fa.frees)
+		free(p)
+	}
+	testing.expect(t, failures > 0, "the sweep injected at least one failure")
+}
+
+// Rounded fills past MAX_PATHS keep their rectangle and are counted; a required curved
+// primitive (a donut ring) that finds the pool full fails the whole frame with Limit.
+@(test)
+path_pool_exhaustion_is_counted_or_fails :: proc(t: ^testing.T) {
+	r: gm.Renderer
+	if !renderer_up(t, &r) {
+		return
+	}
+	defer gm.renderer_destroy(&r)
+	p := new(Painter)
+	defer free(p)
+	cfg := default_painter_config()
+	cfg.scratch_bytes = 1 << 20
+	cfg.sprite_bytes = 4 << 20
+	if !testing.expect_value(t, painter_init(p, &r, context.allocator, cfg), Status.Ok) {
+		return
+	}
+	defer painter_destroy(p)
+	target := paths.Target {
+		logical = {240, 160},
+		pixels  = {240, 160},
+	}
+	extra :: 44
+	fills := make([]Fill_Item, MAX_PATHS + extra, context.temp_allocator)
+	for i in 0 ..< len(fills) {
+		fills[i] = Fill_Item {
+			rect   = {f32(i % 20 * 12), f32(i / 20 * 10), 8, 8},
+			color  = ci.Hsla{0, 0, 0.5, 1},
+			radius = 2,
+		}
+	}
+	tok, st := painter_prepare(p, Scene_Input{content_rev = 1, fills = fills}, target)
+	testing.expect_value(t, st, Status.Ok)
+	if st == .Ok {
+		stats := painter_stats(p)
+		testing.expect_value(t, stats.fallback_fills, u64(extra))
+		testing.expect_value(t, stats.pool_exhausted, u64(extra))
+		testing.expect_value(t, painter_discard(p, tok), Status.Ok)
+	}
+
+	donuts := []Donut_Item{{x = 8, y = 8, d = ci.donut_make(0.5, ci.theme_dark())}}
+	_, st2 := painter_prepare(p, Scene_Input{content_rev = 2, fills = fills[:MAX_PATHS], donuts = donuts}, target)
+	testing.expect_value(t, st2, Status.Limit)
+	testing.expect(t, painter_idle(p), "a Limit frame is retired, not left in flight")
 }

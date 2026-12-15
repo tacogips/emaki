@@ -1,4 +1,5 @@
 #+build darwin
+#+private
 package chart_view
 
 // Frame storage and the builder helpers that lower geometry, paths and text into one
@@ -127,12 +128,6 @@ frame_destroy :: proc(p: ^Painter) {
 // ---------------------------------------------------------------------------
 // Builder
 
-Align :: enum u8 {
-	Left,
-	Center,
-	Right,
-}
-
 B :: struct {
 	p:     ^Painter,
 	f:     ^Frame,
@@ -226,16 +221,20 @@ b_quad :: proc(b: ^B, bounds, clip: gm.Rect, rgba: [4]f32) {
 		return
 	}
 	f := b.f
-	if len(f.inst) >= b.p.cfg.max_instances {
+	n := len(f.spans)
+	contiguous := n > 0 && f.spans[n - 1].kind == .Quads && f.spans[n - 1].first + f.spans[n - 1].count == len(f.inst)
+	// Alignment padding counts against the instance limit together with the quad itself, so
+	// the staged record count never exceeds max_instances.
+	pad := 0
+	if !contiguous {
+		pad = (QUAD_ALIGN - len(f.inst) % QUAD_ALIGN) % QUAD_ALIGN
+	}
+	if len(f.inst) > b.p.cfg.max_instances || pad + 1 > b.p.cfg.max_instances - len(f.inst) {
 		b_fail(b, .Limit)
 		return
 	}
-	n := len(f.spans)
-	contiguous := n > 0 && f.spans[n - 1].kind == .Quads && f.spans[n - 1].first + f.spans[n - 1].count == len(f.inst)
-	if !contiguous {
-		for len(f.inst) % QUAD_ALIGN != 0 {
-			b_push(b, &f.inst, gm.Quad_Constants{})
-		}
+	for _ in 0 ..< pad {
+		b_push(b, &f.inst, gm.Quad_Constants{})
 	}
 	pos := len(f.inst)
 	b_push(b, &f.inst, gm.Quad_Constants {
@@ -286,13 +285,15 @@ rrect_append :: proc(b: ^B, x, y, w, h, tl, tr, br, bl: f64) {
 }
 
 // b_prepare builds one prepared path from f.cmds. Returns nil when the pool is exhausted
-// (the caller falls back) or on failure (the error is latched).
+// (counted in stats.pool_exhausted; the caller either falls back with a counted plain fill
+// or latches Limit through b_required) or on failure (the error is latched).
 b_prepare :: proc(b: ^B, style: paths.Style) -> ^paths.Prepared {
 	f := b.f
 	if b.err != .Ok || len(f.cmds) == 0 {
 		return nil
 	}
 	if f.n_prepared >= MAX_PATHS {
+		b.p.stats.pool_exhausted += 1
 		return nil
 	}
 	pr := &f.prepared[f.n_prepared]
@@ -323,6 +324,15 @@ b_path_draw :: proc(b: ^B, pr: ^paths.Prepared, clip: gm.Rect, rgba: [4]f32) {
 	b_note(b, .Paths, pos)
 }
 
+// b_required latches Limit when a primitive without a faithful fallback (donut arcs, the
+// quota pill, the tooltip border) could not take a path slot. Nothing is dropped silently:
+// the whole frame fails and is discarded.
+b_required :: proc(b: ^B, drawn: bool) {
+	if !drawn && b.err == .Ok {
+		b_fail(b, .Limit)
+	}
+}
+
 // b_fill_path prepares f.cmds as a nonzero fill and draws it. False when the pool is
 // exhausted or the build already failed.
 b_fill_path :: proc(b: ^B, clip: gm.Rect, rgba: [4]f32) -> bool {
@@ -350,12 +360,14 @@ b_stroke_path :: proc(b: ^B, st: paths.Stroke_Style, clip: gm.Rect, rgba: [4]f32
 	return true
 }
 
-// b_circle fills a disc: a round swatch. Falls back to a square when the pool is full.
+// b_circle fills a disc: a round swatch. Falls back to a square when the pool is full; the
+// fallback is counted in stats.fallback_fills.
 b_circle :: proc(b: ^B, x, y, d: f64, clip: gm.Rect, rgba: [4]f32) {
 	r := d * 0.5
 	rrect_commands(b, x, y, d, d, r, r, r, r)
-	if !b_fill_path(b, clip, rgba) {
+	if !b_fill_path(b, clip, rgba) && b.err == .Ok {
 		b_fill(b, x, y, d, d, clip, rgba)
+		b.p.stats.fallback_fills += 1
 	}
 }
 
@@ -374,7 +386,9 @@ b_text :: proc(b: ^B, text: string, size: f32, rgba: [4]f32, x, top, box_w, box_
 		b_fail(b, st)
 		return
 	}
-	if _, pe := append(&b.f.pins, e); pe != nil {
+	pins_before := len(b.f.pins)
+	b_push(b, &b.f.pins, e) // counts growth like every other frame array
+	if len(b.f.pins) == pins_before {
 		sprite_unpin(e)
 		b_fail(b, .Allocation_Failed)
 		return
