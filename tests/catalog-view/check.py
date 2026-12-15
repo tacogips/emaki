@@ -261,6 +261,8 @@ def require_same(cases, expected, got, name):
     if set(got) != set(cases):
         raise Fail(f"{name}: result set differs from the case set (echo mismatch, "
                    f"{len(set(got) ^ set(cases))} differing keys)")
+    if list(got) != list(cases):
+        raise Fail(f"{name}: case order changed")
     bad = [(c, expected[c], got[c]) for c in cases if got.get(c) != expected[c]]
     if bad:
         c, want, have = bad[0]
@@ -348,6 +350,42 @@ def stage_lean(g, cases_path):
     return parse_results(out, "lean-oracle")
 
 
+def build_oracle(g, tag, root, drv, binary, nav):
+    root = root.resolve()
+    driver = drv / "main.odin"
+    staged = root / "odin/catalog_view/nav.odin"
+    if drv.resolve().parents[2] != root or staged.resolve() != staged or driver.resolve() != driver:
+        raise Fail(f"{tag}: noncanonical driver or implementation")
+    original = (HERE / "oracle/main.odin").read_bytes()
+    if not original.startswith(b"#+test\n"):
+        raise Fail("missing test guard on oracle")
+    required = {driver: original.split(b"\n", 1)[1], staged: nav.encode()}
+    if root != ROOT:
+        for package in ("page", "page_catalog"):
+            for path in (ROOT / "odin" / package).glob("*.odin"):
+                if not path.name.endswith("_test.odin"):
+                    required[root / path.relative_to(ROOT)] = path.read_bytes()
+        for path, content in required.items():
+            if path.resolve() != path or path.read_bytes() != content:
+                raise Fail(f"{tag}: wrong staged source {path}")
+            path.chmod(0o444)
+    report = g.evidence / f"{tag}-deps.json"
+    g.run(f"{tag}-build", ["odin", "build", drv, "-vet", "-o:speed", f"-out:{binary}",
+                           "-export-dependencies:json", f"-export-dependencies-file:{report}"])
+    files = {Path(name).resolve() for name in json.loads(report.read_text())["source_files"]}
+    if not required.keys() <= files:
+        raise Fail(f"{tag}: missing compiled sources {required.keys() - files}")
+    if root != ROOT:
+        mixed = {p for p in files if p.is_relative_to(ROOT) and p not in required}
+        if mixed:
+            raise Fail(f"{tag}: mixed dependencies {mixed}")
+    for path, content in required.items():
+        if path.read_bytes() != content:
+            raise Fail(f"{tag}: compiled source changed {path}")
+    g.facts[f"{tag}_digests"] = {str(path.relative_to(root)): sha256(data)
+                                 for path, data in required.items()}
+
+
 def stage_oracle(g, cases_path):
     """Stage the driver exactly three directories below the checkout root, minus its #+test line."""
     run = Path(tempfile.mkdtemp(prefix="catalog-view-oracle.", dir=RAVEN))
@@ -360,7 +398,7 @@ def stage_oracle(g, cases_path):
     if drv.resolve().parents[2] != ROOT or (drv / "../../../odin/catalog_view").resolve() != PKG:
         raise Fail("staged oracle is not exactly three directories below the checkout root")
     binary = run / "oracle.bin"
-    g.run("oracle-build", ["odin", "build", drv, "-vet", "-o:speed", f"-out:{binary}"])
+    build_oracle(g, "oracle", ROOT, drv, binary, (PKG / "nav.odin").read_text())
     g.facts["oracle_staged_sha256"] = sha256((drv / "main.odin").read_bytes())
     _, out, _ = g.run("oracle-run", [binary, "run", cases_path])
     return parse_results(out, "odin-oracle")
@@ -389,11 +427,15 @@ def stage_controls(g, cases, expected, clean):
         # The mirror package has no view.odin, so only the nav cases are meaningful.
         (drv / "main.odin").write_text("".join(driver_src))
         binary = root / "oracle.bin"
-        g.run(f"control-{tag}-build", ["odin", "build", drv, "-vet", "-o:speed", f"-out:{binary}"])
+        build_oracle(g, f"control-{tag}", root, drv, binary, nav_text)
         sub = g.evidence / f"cases-{tag}.txt"
         sub.write_text("\n".join(c for c in cases if c[0] in kinds) + "\n")
         _, out, _ = g.run(f"control-{tag}-run", [binary, "run", sub])
-        return parse_results(out, tag), [c for c in cases if c[0] in kinds]
+        result = parse_results(out, tag)
+        subset = [c for c in cases if c[0] in kinds]
+        if list(result) != subset:
+            raise Fail(f"{tag}: incomplete, reordered or surplus result rows")
+        return result, subset
 
     base, subset = build("baseline", nav, "WFN")
     for c in subset:
@@ -415,6 +457,10 @@ def stage_controls(g, cases, expected, clean):
             if got[c] != want[c]:
                 raise Fail(f"mutation {name}: {c!r} gave {got[c]!r}, predicted {want[c]!r}")
         g.facts[f"control_{name}_differences"] = len(predicted)
+
+
+    restored, subset = build("restored", nav, "WFN")
+    require_same(subset, clean, restored, "restored")
 
 
 def snapshot_path(oracle=None):
