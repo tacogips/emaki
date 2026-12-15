@@ -261,8 +261,8 @@ host_init :: proc(h: ^Host, env: Env, cfg: Host_Config, allocator := context.all
 	h.up += {.Slots}
 	ce := cfg.cache_entries if cfg.cache_entries > 0 else TEXT_CACHE_MAX_ENTRIES
 	cb := cfg.cache_bytes if cfg.cache_bytes > 0 else TEXT_CACHE_MAX_BYTES
-	if !tc_init(&h.cache, env.text, ce, cb, allocator) {
-		return host_init_fail(h, .Invalid)
+	if st := tc_init_status(&h.cache, env.text, ce, cb, allocator); st != .Ok {
+		return host_init_fail(h, .Out_Of_Memory if st == .Allocation else .Invalid)
 	}
 	h.up += {.Cache}
 	ccfg := cfg.controller
@@ -278,20 +278,27 @@ host_init :: proc(h: ^Host, env: Env, cfg: Host_Config, allocator := context.all
 
 @(private = "file")
 host_init_fail :: proc(h: ^Host, st: Host_Status) -> Host_Status {
-	host_unwind(h)
+	_ = host_unwind(h) // no acquisition exists before init completes: the cache holds no pin
 	h^ = {}
 	return st
 }
 
-// Releases owners in reverse acquisition order. Safe after a partial init.
+// Releases owners in reverse acquisition order. Safe after a partial init (which holds no
+// acquisitions). Returns false, with nothing released, while the text cache still holds a pin:
+// the host keeps ownership and no native resource may be torn down.
 @(private = "file")
-host_unwind :: proc(h: ^Host) {
+host_unwind :: proc(h: ^Host) -> bool {
+	if .Cache in h.up && tc_pin_count(&h.cache) != 0 {
+		return false
+	}
 	if .Controller in h.up {
 		carousel.release(&h.ctl)
 		h.up -= {.Controller}
 	}
 	if .Cache in h.up {
-		tc_destroy(&h.cache)
+		if !tc_destroy_strict(&h.cache) {
+			return false
+		}
 		h.up -= {.Cache}
 	}
 	if .Slots in h.up {
@@ -310,6 +317,7 @@ host_unwind :: proc(h: ^Host) {
 		h.recs = nil
 		h.up -= {.Recs}
 	}
+	return true
 }
 
 host_live :: proc(h: ^Host) -> bool {
@@ -959,6 +967,12 @@ host_destroy :: proc(h: ^Host) -> bool {
 	for i in 0 ..< SLOT_COUNT {
 		slot_retire(h, i)
 	}
+	if tc_pin_count(&h.cache) != 0 {
+		// A pin outlived slot retirement: keep every resource, the cache and its sprites
+		// included, and report that the host did not tear down.
+		h.busy = false
+		return false
+	}
 	for i in 0 ..< h.nrecs {
 		if h.recs[i].focused {
 			h.recs[i].focused = false
@@ -972,7 +986,10 @@ host_destroy :: proc(h: ^Host) -> bool {
 		h.recs[i].refs = 0
 		rec_destroy_at(h, i)
 	}
-	host_unwind(h)
+	if !host_unwind(h) {
+		h.busy = false
+		return false
+	}
 	h.busy = false
 	h.owner = nil
 	return true

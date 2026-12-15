@@ -19,6 +19,7 @@ import ObjC "core:sys/darwin/ObjectiveC"
 import ctl "../strip_controller"
 import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
+import sc "../sprite_cache"
 import window "../../vendor/gekko/window"
 
 SLOT_FREE :: u32(0)
@@ -54,6 +55,7 @@ App :: struct {
 	renderer:     ^gm.Renderer,
 	tp:           gtext.Painter,
 	up_tp:        bool,
+	sprites:      sc.Native, // CoreText backend of the text cache; stationary like the App
 	t0:           i64,
 	failed:       bool,
 	leaked:       bool,
@@ -160,31 +162,6 @@ env_arm :: proc(user: rawptr, deadline_ms: u64) {
 env_cancel :: proc(user: rawptr) {
 	app := (^App)(user)
 	wake_cancel(app)
-}
-
-// CoreText shaping with font fallback (Japanese titles), rasterized at the actual scale.
-text_make :: proc(user: rawptr, text: string, size: f64, rgba: [4]f32, scale: [2]f64) -> (m: Text_Made, ok: bool) {
-	app := (^App)(user)
-	line: gtext.Line
-	if gtext.line_init(&line, text, "", size) != .None {
-		return {}, false
-	}
-	defer gtext.line_destroy(&line)
-	bm: gtext.Bitmap
-	if gtext.rasterize(&bm, &line, rgba, scale) != .None {
-		return {}, false
-	}
-	defer gtext.bitmap_destroy(&bm)
-	sp: gtext.Sprite
-	if gtext.upload(&sp, &app.tp, &bm) != .None {
-		return {}, false
-	}
-	met := gtext.line_metrics(&line)
-	return Text_Made{sprite = sp, bytes = bm.width * bm.height * 4, ascent = met.ascent, descent = met.descent, advance = met.advance}, true
-}
-
-text_destroy :: proc(user: rawptr, sprite: ^gtext.Sprite) {
-	gtext.sprite_destroy(sprite)
 }
 
 // ---- timers -----------------------------------------------------------------------------------
@@ -446,12 +423,15 @@ native_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, rea
 	wake_release_all(app)
 	drain_for_close(app)
 	if lc_drain(&app.host.lc) {
-		if !host_destroy(&app.host) {
+		// The painter backs every cached sprite: destroy it only once the host (and with it
+		// the cache) tore down. A refusal leaves ownership, painter included, alive.
+		if host_destroy(&app.host) {
+			if app.up_tp {
+				gtext.painter_destroy(&app.tp)
+				app.up_tp = false
+			}
+		} else {
 			app.leaked = true
-		}
-		if app.up_tp {
-			gtext.painter_destroy(&app.tp)
-			app.up_tp = false
 		}
 	} else {
 		lc_timeout(&app.host.lc)
@@ -783,6 +763,11 @@ run :: proc(cfg: Run_Config) -> int {
 	app.ctx = context
 	app.cfg = cfg
 	app.t0 = time.tick_now()._nsec
+	// The painter is set up later by the native init hook; make requires it ready by then.
+	app.sprites = sc.Native {
+		painter   = &app.tp,
+		allocator = context.allocator,
+	}
 	env := Env {
 		user        = app,
 		display     = env_display,
@@ -790,7 +775,7 @@ run :: proc(cfg: Run_Config) -> int {
 		defer_frame = env_defer,
 		arm_wake    = env_arm,
 		cancel_wake = env_cancel,
-		text        = Text_Backend{user = app, make = text_make, destroy = text_destroy},
+		text        = sc.native_backend(&app.sprites),
 	}
 	if st := host_init(&app.host, env, cfg.host, context.allocator); st != .Ok {
 		fmt.eprintfln("strip-window: host init failed: %v", st)

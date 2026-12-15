@@ -68,7 +68,7 @@ depends = ["build:port-raven"]
 run = "python -B odin/markup/check.py"
 
 [tasks.test]
-depends = ["verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
@@ -1281,6 +1281,26 @@ odin build odin/strip_window/app -vet -o:speed -out:.raven/strip-window
 description = "Exercise native carousel input, editing, resizing and GPU retirement"
 depends = ["build:strip-window"]
 run = "MTL_DEBUG_LAYER=1 .raven/strip-window --smoke"
+
+[tasks."test:sprite-cache"]
+description = "Test sprite ownership, cache lookup, eviction and external consumers"
+run = '''
+set -eu
+mkdir -p .raven
+d=$(mktemp -d .raven/sprite-tests.XXXXXXXX)
+for mode in none speed; do
+  for package in . consumer replay; do
+    odin test "odin/sprite_cache/$package" -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -out:"$d/tests"
+  done
+  odin test odin/sprite_cache -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -define:SPRITE_CACHE_INSTRUMENT=true -out:"$d/instrumented"
+done
+'''
+
+# The standalone checker also runs the full suite, which depends on test:sprite-cache.
+[tasks."verify:sprite-cache"]
+description = "Verify sprite cache proofs, replay, mutation controls and Metal rendering"
+depends = ["build:port-raven"]
+run = "python -B odin/sprite_cache/check.py"
 
 [tasks."test:strip-window"]
 description = "Check carousel host behaviour without opening a native window"
