@@ -77,3 +77,15 @@ odin test odin/pdf_reader -vet -debug -define:ODIN_TEST_NAMES=pdf_reader.test_di
 
 The formal and replay commands are listed in `implementation.md`.
 A host without a Metal device must fail `metal_test.odin`, not skip it.
+
+## Fractional image sampling regression
+
+The native reader suite now includes a 700 × 900 logical viewport backed
+by 875 × 1350 pixels. The new test compares every pixel of a cropped
+frame with either the original sample or the clear color. An independent
+integer predicate selects the 375,000 covered centers, including exact
+ties at the left and top and excluding ties at the right and bottom.
+Four fixture colors check orientation and reject identically blank frames.
+The ordinary and optimized builds each passed all 74 tests with Metal
+validation enabled. In a disposable copy, decreasing the image scissor
+width by one pixel caused the expected first mismatch at (626, 151).
