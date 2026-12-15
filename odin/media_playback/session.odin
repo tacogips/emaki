@@ -1244,7 +1244,7 @@ job_advance :: proc(j: ^Job, input: Input, incoming: ^Frame) -> Action {
 	sync.mutex_lock(&impl.mu)
 	impl.action = act
 	impl.mode = j.drive.mode
-	if j.drive.recovered {
+	if j.drive.recovered && impl.current == j.id {
 		impl.recovery_count = 1
 	}
 	sync.mutex_unlock(&impl.mu)

@@ -74,7 +74,8 @@ test_rational_overflow_checked""".split()
 
 DIRECTED_TESTS = """playToEndTest pauseResumeTest seekStepTest endedRestartTest endedStepPlayTest
 recoveryTest lateEofTest probeFailureTest playFailureTest cancelProbeTest notReadyTest
-staleDuplicateTest disposeLoadingTest disposeIdleTest playWhilePlayingTest lateDropTest""".split()
+staleDuplicateTest disposeLoadingTest disposeIdleTest playWhilePlayingTest lateDropTest
+recoverySupersededTest""".split()
 
 # Operations and states the directed traces must reach through the production replay.
 DIRECTED_OPS = {"bind", "take", "serve", "serveLate", "serveDrop", "fail", "redeliver", "play", "pause", "seek", "step",

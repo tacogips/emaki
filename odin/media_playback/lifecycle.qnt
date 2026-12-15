@@ -327,6 +327,12 @@ module lifecycle {
     .then(serve).then(serve).then(serve).then(serve).then(serve).then(pause).then(stepDir(0))
     .then(serve).then(take).then(serve).then(serve)
 
+  // An active job that already recovered is superseded before Finish; its stale unwind is
+  // served afterwards and must not restore recovery on the newer request (stale isolation).
+  run recoverySupersededTest = init.then(bind).then(take).then(serve).then(play).then(take)
+    .then(serve).then(serve).then(serve).then(serve).then(serve).then(pause).then(stepDir(0))
+    .then(serve).then(take).then(serve).then(play).then(serve).then(take).then(serve)
+
   // Negative-control case: frame 4 is late, the lookahead read hits EOF, frame 4 is still shown.
   run lateEofTest = init.then(bind).then(take).then(serve).then(play).then(take)
     .then(serve).then(serve).then(serve).then(serve).then(serveLate).then(serve)

@@ -33,6 +33,14 @@ published slot separately from the final slot after continued playback.
 | 5. Rational overflow | `rat_sub` and `rat_add` check `rat_small` on the reduced result; `sel_push` and `sel_finish` check `rat_small` before any `rat_cmp`. Test: `test_rational_overflow_checked`. |
 | 6. Missing tests | `barrier_test.odin` adds the stage barrier sweeps (replace, pause, dispose and dispose plus destroying the store at every executor stage), threaded blocked probe, open, read and recovery scan, queued Show replaced and disposed, delayed old interrupt, repeated pending steps, cancel while probing, cross-thread release after dispose, malformed frame buffers, threaded worker allocation tracking and failure sweep. `session_test`/`barrier_test` include `test_recovery_with_cache` (Rust `[21,0,9]`) and `scheduler_test.odin` includes `test_backward_clock_clamped`. Quint has `lateDropTest` (a new `serveDrop` action, replayed by a new `Drop` serve mode in `replay/main.odin` with a `late_drop` coverage counter). `native_smoke` adds VFR seek checks (`start=1` on `[0,140,900]`, `start=5` on `[0,100,900]`). The stale status texts in this file, `formats.md` and `tests.md` were rewritten. |
 
+## Retry 2: stale recovery write
+
+| Finding | Repair |
+| --- | --- |
+| Stale retired job overwrote `impl.recovery_count` of a newer request in `job_advance` | `session.odin` now writes `recovery_count = 1` only when `j.drive.recovered && impl.current == j.id`. `test_threaded_recovery_scan_replace` asserts `snapshot(&s).recovery_count == 0` after the replacement settles. Quint gained directed `recoverySupersededTest` (recovered active job superseded by `play`, stale unwind served, `recovery` must stay 0), registered in `DIRECTED_TESTS` in `check.py` (17 directed traces). |
+
+**Verification status: pending.** This step had file tools only, so none of the checks were run after this edit. The coordinator's verify step must run `mise exec -- python -B odin/media_playback/check.py` for a fresh passing log. Until then the earlier PASS log predates this fix.
+
 The three non-blocking review notes (arm64 assert, `S_ISREG` file type check, cancellation check before reader setup in `open_proc`) were not applied; they do not change any contract.
 
 ## Design decisions made during implementation

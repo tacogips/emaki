@@ -246,6 +246,8 @@ test_threaded_recovery_scan_replace :: proc(t: ^testing.T) {
 	testing.expect_value(t, row(&fx, fx.a).state, rich.Playback_State.Ready)
 	testing.expect_value(t, row(&fx, fx.a).position_slot, u64(1))
 	testing.expect(t, !row(&fx, fx.a).last_slot_exact) // the abandoned recovery recorded nothing
+	// The retired job's unwind must not leak its recovery into the newer request.
+	testing.expect_value(t, snapshot(&s).recovery_count, u8(0))
 	testing.expect_value(t, f.n_opens, 3)
 	testing.expect_value(t, f.opens[0], u64(21))
 	testing.expect_value(t, f.opens[1], u64(0))

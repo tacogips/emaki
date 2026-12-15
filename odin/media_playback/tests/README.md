@@ -24,3 +24,8 @@ in the private run directory and are never checked in.
 Deterministic Rust-reference regressions (1000/1001 ms at 10 Hz, seek 500/550/5000, paused
 stop vs final EOF, pause/resume, recovery `[8,0]` and `[21,0,9]`, ...) are Odin tests in the
 parent package, not traces.
+
+`retired-recovery.itf.json` seeks to the last frame and steps past it, then
+issues play while the step is recovering. At step 12 the retired job used to
+set the new request's recovery count to 1. The count must stay at 0. Under
+the session mutex, only the current request can record its recovery.
