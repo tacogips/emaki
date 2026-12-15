@@ -271,6 +271,10 @@ adapter_pointer :: proc(a: ^Adapter, e: window.Pointer) -> Outcome {
 		return Outcome{failed = true}
 	}
 	if adapter_check_measure(a) {
+		if e.kind == .Leave {
+			a.hot = .None
+			a.press = .None
+		}
 		return Outcome{redraw = true}
 	}
 	panel := scene.tooltip.active && contains(scene.tooltip.bounds, e.x, e.y)
@@ -296,10 +300,12 @@ adapter_pointer :: proc(a: ^Adapter, e: window.Pointer) -> Outcome {
 			o := chart_event(a, ci.Move{pos = pos})
 			out.consumed = o.consumed
 			out.redraw = out.redraw || o.redraw
+			out.failed = out.failed || o.failed
 		} else {
 			// Over a control the chart hover ends.
 			o := chart_event(a, ci.Leave{})
 			out.redraw = out.redraw || o.redraw
+			out.failed = out.failed || o.failed
 			out.consumed = true
 		}
 	case .Leave:
@@ -308,6 +314,7 @@ adapter_pointer :: proc(a: ^Adapter, e: window.Pointer) -> Outcome {
 		o := chart_event(a, ci.Leave{})
 		out.redraw = true
 		out.consumed = o.consumed
+		out.failed = o.failed
 	case .Down:
 		if ctl != .None {
 			a.press = ctl

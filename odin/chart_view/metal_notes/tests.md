@@ -1,5 +1,17 @@
 # Tests and verification status
 
+The coordinator reproduced all five failing probes from [round 4](review-r4.md).
+After correction, the 27 Metal consumer tests and 20 example tests passed in
+both unoptimized and speed builds. The native smoke passed ten checks and all
+17 submitted frames completed. The clipping tests failed as intended in a separate
+copy where both scrolling clips were replaced with the outer panel clip.
+
+The background oracle composites the panel over each pixel of an unhovered
+reference. It checks the otherwise empty padding and the gap above scrolling
+rows at both ends of travel. The axis fixture leaves room below the legend.
+For clamped strokes the central glyph is transparent during the hole check.
+The cap samples distinguish the square and round extensions from butt ends.
+
 Round 3 passed `mise run test:chart-painter` with Metal validation enabled.
 Both optimization settings passed 12 painter, 15 consumer and 17 example tests.
 The native smoke run passed all ten checks and retired all 15 submitted frames.
@@ -29,15 +41,38 @@ rejection and a 14-frame smoke. Round 2 changed the code those results covered.
 | `Lifetime.lean`, `lifetime.qnt`, `replay/` | Proofs, model, seven named runs, random traces and the tamper check (see the handoff in `design.md`). |
 | `example --smoke` | Boot gated on a committed submission; hover, toggle, click, wheel, drag, Start, Latest, Append, Replace, Theme each assert their observable effect (10 checks); resize; finish only after the resized frame completed and the window reports settled GPU state; `main` requires `completed == submitted == finished`. Coordinator only. |
 
+## Additional acceptance tests
+
+`tests/render_consumer/acceptance_test.odin` (all at 1x and 2x; tooltip scroll also dark and
+light). Each probe asserts its precondition (overflow, straddling bar, stacked total, ...) so
+it cannot pass vacuously:
+
+| Test | Independent evidence |
+| --- | --- |
+| `test_tooltip_rows_only_scroll` | fixture panel with content > window; travel 0 versus max by wheel; header and footer boxes identical (diff 0), window differs and has ink, no ink in the header/window gap, whole image identical outside the window (1 device pixel pad) |
+| `test_tooltip_whole_panel_scroll` | header, rows and footer all move; zero ink in slack and padding strips at both travels; chrome identical outside the window |
+| `test_panel_wheel_priority_bridge_and_dismissal` | wheel over an overflowing panel leaves the chart offset unchanged and moves the panel; the same wheel over the plot pans; corridor center keeps the exact hovered image; far move restores the exact unhovered image |
+| `test_tooltip_crosses_plot_and_axes` | fixture panel from above the plot bottom to below the legend; corners below the plot equal the panel color over the base; nothing else changed |
+| `test_narrow_stacked_total_wraps_inside_panel` | narrow viewport + long Japanese unit formatter; asserts stacked total and rows; padding strips on all four sides have zero ink; second total line has ink; nothing outside the panel and slot |
+| `test_stack_fractional_ends` | scroll to latest and to start; a bar straddles each plot edge and is flat color at the clip pixel; zero ink in the gutter and right margin |
+| `test_stack_offscreen_peak_keeps_scale` | peak bucket off screen: same `scale_max`, same tick strings, bar height = 100/scale_max of the plot, pixel body/above probes |
+| `test_stack_hidden_ragged_and_all_hidden` | hidden first series: base-aligned, square bottom (relative to the rounded top), no hidden color in the plot; ragged third value paints `value_text`; all hidden is not empty and changing `empty_label` leaves the image identical, while an empty chart does change |
+| `test_axis_clip_long_units_and_compact_default` | default formatter gives `1.5K`; `K` ticks render; the long Japanese unit changes the sprites and stays inside the Y strip (zero ink left of it and in the 4 pt strip beside the plot) |
+| `test_axis_and_legend_own_clips` | long bucket and series labels: ink in each strip, none beside or below it |
+| `test_sprite_cache_separates_scale_and_theme` | identical frame: no new miss; 2x and light theme each add misses; dark text lighter and light text darker than their backgrounds; back to dark is pixel-identical to the first dark 2x frame |
+| `test_donut_partial_clamped_stroke` | stroke 1000 clamped to 48 at fraction 0.25, all caps, 1x and 2x: 45 degree arc, cap extensions and track beyond each cap, tiny hole, zero ink outside the box, butt cuts at noon and 3 o'clock |
+
+`example/adapter_failure_test.odin`: `test_pointer_failure_propagates`,
+`test_leave_releases_controls` and `leave_during_measure_retry` (R3-M1).
+
+An injected allocator failure follows the first hover and precedes the
+next layout. The first move only records the hover. Each input kind must
+surface at least one failure and a subsequent layout must recover. The
+measurement retry test separately exercises the painter failure latch.
+
 ## Still not covered
 
-- Tooltip scroll modes (`RowsOnly`, `WholePanel`) at zero and maximum travel, the bridge and
-  dismissal, narrow stacked total, and the tooltip crossing the axes by pixel probe.
-- Fractional end clipping, off-screen peak, ragged extras and all-hidden versus empty by pixel
-  probe; clip sentinels beyond each of the Y axis, X axis and legend strips separately.
-- Long Japanese units and cache invalidation on scale and theme in the measurement gate
-  (nonfinite and narrow quota pixels are now covered).
-- Failing resize and upload injection (only allocation failures are injected).
+- Injected resize and upload failures.
 
 ## Commands for the coordinator
 

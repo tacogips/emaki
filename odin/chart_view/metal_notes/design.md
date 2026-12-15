@@ -257,8 +257,8 @@ for itf in "$out"/*_run.itf.json; do
 done
 chart_metal_check replay-random mise exec -- env RAVEN_RUNNER="$notes/replay" .raven/raven quint test "$notes/lifetime.qnt" safe 100 60 12345
 # Deliberate tamper: a mutated trace must be rejected (exit 1 is the passing result). The
-# field path below is the ITF layout of round 1's manual tamper (st.phase at a late step);
-# adjust it if `quint test --out-itf` names the state variables differently.
+# snippet below was run verbatim in rounds 2 and 3 and is rejected with STATE_MISMATCH
+# ("field st.phase: expected 5 actual 1").
 python3 -I - "$out/success_run.itf.json" "$out/tampered.itf.json" <<'PY'
 import json, sys
 t = json.load(open(sys.argv[1]))

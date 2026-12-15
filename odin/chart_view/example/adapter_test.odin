@@ -13,9 +13,8 @@ import charts "../../charts"
 import ci "../interaction"
 import window "../../../vendor/gekko/window"
 
-@(private = "file")
-fixture :: proc(a: ^Adapter, c: ^ci.Chart, d: ^Dataset, scale: f64) -> bool {
-	if ci.chart_init(c, context.allocator) != .Ok {
+fixture :: proc(a: ^Adapter, c: ^ci.Chart, d: ^Dataset, scale: f64, alloc := context.allocator) -> bool {
+	if ci.chart_init(c, alloc) != .Ok {
 		return false
 	}
 	cfg := ci.default_config()

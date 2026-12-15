@@ -1,9 +1,15 @@
 # Metal painter implementation
 
-Status after round 3: the repairs listed in `review-r3.md` are written but **not compiled or
-run** (the repairing session had no permitted `odin`, `mise` or `python3` execution). Round 2
-review verified the root tests, proofs, models and replays green. Nothing in round 3 is
-claimed as passing; `tests.md` and `review-r3.md` list the exact commands.
+See [tests.md](tests.md) for the executed acceptance checks and known gaps.
+
+Round 4 changes: `example/adapter.odin` now propagates `Outcome.failed` from `chart_event` on
+`.Enter`/`.Move`/`.Leave` of `adapter_pointer` (R3-M1) and clears `hot`/`press` on a `.Leave`
+that hits the measurement-failure early exit. New `example/adapter_failure_test.odin`
+(countdown allocator sweep over every allocation of a hover rebuild for Move, Enter and Leave;
+`failed == (errors grew)`, and at least one injected failure must surface) and
+`tests/render_consumer/acceptance_test.odin` (the R3-H1 acceptance matrix, see `tests.md`).
+`adapter_test.odin`'s `fixture` takes an optional allocator and is no longer file-private. No
+painter code changed.
 
 Parent contract: `../design.md` (reviewed) and `design.md` here. No existing file outside
 `metal_notes`, the root painter files, `example` and `tests/render_consumer` was edited.
