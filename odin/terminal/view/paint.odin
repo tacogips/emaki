@@ -1,0 +1,310 @@
+#+build darwin
+package terminal_view
+
+import "core:strings"
+import "../../document"
+import "../../hop"
+import gm "../../../vendor/gekko/metal"
+import text "../../../vendor/gekko/text"
+import window "../../../vendor/gekko/window"
+import MTL "vendor:darwin/Metal"
+import term ".."
+
+HINT_TEXT :: "Output immutable | Input confined to shell line | Esc+f: Hop jump"
+
+@(private)
+quad :: proc(v: ^View, x, y, w, h: f64, clip: gm.Rect, c: Rgba) {
+	if !(w > 0) || !(h > 0) || !finite(x) || !finite(y) || !finite(w) || !finite(h) {
+		return
+	}
+	append(&v.quads, gm.Quad{bounds = gm.Rect{x, y, w, h}, clip = clip, rgba = c})
+}
+
+@(private)
+caret_x :: proc(e: ^Row_Entry, src_local: int) -> f64 {
+	c, err := text.caret_at(&e.line, src_to_disp(&e.layout, src_local))
+	if err != .None {
+		return 0
+	}
+	return c.x
+}
+
+// view_draw is the window draw hook body: collect settled images, defer under
+// backpressure, then encode one frame. A false return fails the session without a
+// submission (the window abandons the frame).
+view_draw :: proc(v: ^View, w: ^window.Window, f: window.Frame) -> bool {
+	view_collect(v, window.gpu_snapshot(w))
+	if view_backpressured(v) {
+		return window.defer_frame(w) // coalesce damage; the host timer retries
+	}
+	if !v.have_metrics || v.m.revision != f.metrics.revision || v.m.width != f.metrics.width || v.m.height != f.metrics.height || v.m.scale != f.metrics.scale {
+		if !view_resize(v, f.metrics) {
+			return false
+		}
+	}
+	return view_encode(v, f.command_buffer, f.pass, f.metrics.width, f.metrics.height)
+}
+
+// view_encode builds the quads and sprites of one frame and encodes them in a single
+// Clear/Store pass: backgrounds, selection, carets and decorations first, then ink,
+// then opaque Hop and header labels. `w`,`h` are the logical size of the target.
+view_encode :: proc(v: ^View, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, w, h: f64) -> bool {
+	if !v.font_ok || .Painter not_in v.up || !finite(w) || !finite(h) || !(w > 0) || !(h > 0) {
+		return false
+	}
+	s := v.s
+	view_sync(v)
+	view_trim_labels(v)
+	clear(&v.quads)
+	clear(&v.draws)
+	full := gm.Rect{0, 0, w, h}
+	clear_color := MTL.ClearColor{f64(BG.r), f64(BG.g), f64(BG.b), 1}
+	quad(v, 0, 0, w, h, full, BG)
+
+	c, cok := content_rect(w, h)
+	if !cok {
+		v.stats.zero_size_frames += 1
+		return encode_now(v, cmd, rpd, w, h, clear_color)
+	}
+	content := gm.Rect{c.x, c.y, c.w, c.h}
+	doc := term.session_document(s)
+	rows := view_rows(v)
+	v.scroll_y = clamp_scroll_y(v.scroll_y, rows, v.row_h, c.h)
+	v.first, v.end = visible_range(v.scroll_y, c.h, v.row_h, rows)
+
+	// Measure and shape the visible rows once; paint and Hop share this range.
+	entries := make([dynamic]^Row_Entry, 0, int(v.end - v.first), context.temp_allocator)
+	widest := 0.0
+	for r in v.first ..< v.end {
+		e := view_row_entry(v, r)
+		if e == nil || !entry_ensure_sprites(v, e) {
+			v.stats.frames_rejected += 1
+			return false
+		}
+		widest = max(widest, e.line.metrics.advance + v.char_w)
+		append(&entries, e)
+	}
+	v.widest = widest
+	v.scroll_x = clamp_scroll_x(v.scroll_x, widest, c.w)
+
+	sel := term.session_selection(s)
+	prompt := term.session_prompt_start(s)
+	focused := term.session_focused(s)
+	composing := v.proj.composing
+	head := sel.head
+	sel_from, sel_to := document.selection_from(sel), document.selection_to(sel)
+	if composing {
+		head = prompt + uint(v.proj.live_sel[1])
+		sel_from, sel_to = head, head
+	}
+	prompt_row := document.document_line_at_offset(doc, prompt)
+	head_row := document.document_line_at_offset(doc, head)
+	shape := term.session_cursor_shape(s)
+
+	// Horizontal reveal of the caret column after an explicit move.
+	if v.reveal_x {
+		v.reveal_x = false
+		if head_row >= v.first && head_row < v.end {
+			e := entries[int(head_row - v.first)]
+			cx := caret_x(e, int(head - e.from))
+			v.scroll_x = reveal_x(v.scroll_x, cx, v.char_w, widest, c.w)
+		}
+	}
+
+	x0 := c.x - v.scroll_x
+	for e, i in entries {
+		r := v.first + uint(i)
+		top := c.y + f64(r) * v.row_h - v.scroll_y
+		base_y := text.baseline_y(e.line.metrics, top, v.row_h)
+		row_len := uint(len(e.src))
+		row_end := e.from + row_len
+		has_lf := r + 1 < rows
+
+		// Row backgrounds: the prompt row and the caret row.
+		if r == prompt_row {
+			quad(v, c.x, top, c.w, v.row_h, content, SHELL_BG)
+		}
+		if focused && r == head_row {
+			quad(v, c.x, top, c.w, v.row_h, content, CURRENT_ROW)
+		}
+		// ANSI backgrounds.
+		for p in e.pieces {
+			if p.style.has_bg {
+				xa, xb := caret_x_disp(e, p.from), caret_x_disp(e, p.to)
+				quad(v, x0 + xa, top, xb - xa, v.row_h, content, p.style.bg)
+			}
+		}
+		// Selection, including the LF it crosses.
+		if !composing && sel_from < sel_to && sel_from <= row_end && sel_to >= e.from {
+			lo, hi := max(sel_from, e.from), min(sel_to, row_end)
+			include_lf := has_lf && sel_to > row_end
+			if lo < hi || include_lf {
+				xa := caret_x(e, int(lo - e.from))
+				xb := caret_x(e, int(hi - e.from))
+				if include_lf {
+					xb = max(xb, e.line.metrics.advance) + v.char_w
+				}
+				quad(v, x0 + xa, top, xb - xa, v.row_h, content, SELECTION)
+			}
+		}
+		// Decorations under the ink.
+		for p in e.pieces {
+			if p.style.hidden {
+				continue
+			}
+			xa, xb := caret_x_disp(e, p.from), caret_x_disp(e, p.to)
+			if p.style.underline {
+				quad(v, x0 + xa, base_y + 1.5, xb - xa, 1, content, p.style.ink)
+			}
+			if p.style.strike {
+				quad(v, x0 + xa, base_y - e.line.metrics.ascent * 0.32, xb - xa, 1, content, p.style.ink)
+			}
+		}
+		// IME mark: an underline under the provisional text.
+		if composing && e.mark_from >= 0 && e.mark_to > e.mark_from {
+			xa, xb := caret_x_disp(e, e.mark_from), caret_x_disp(e, e.mark_to)
+			quad(v, x0 + xa, base_y + 2, xb - xa, 2, content, PREEDIT_UL)
+		}
+		// Caret: a focused block, bar or underline, never a glyph in the text.
+		if focused && r == head_row {
+			local := int(head - e.from)
+			cx := x0 + caret_x(e, local)
+			cw := v.char_w
+			if head < row_end {
+				nx := document.document_next_char_boundary(doc, head)
+				if nx <= row_end {
+					cw = max(caret_x(e, int(nx - e.from)) - caret_x(e, local), 1)
+				}
+			}
+			switch shape {
+			case .Bar:
+				quad(v, cx, top, 2, v.row_h - ROW_GAP, content, CARET)
+			case .Block:
+				quad(v, cx, top, cw, v.row_h - ROW_GAP, content, CARET)
+			case .Underline:
+				quad(v, cx, top + v.row_h - ROW_GAP - 2, cw, 2, content, CARET)
+			}
+		}
+		// Ink, then the bold overlay.
+		if e.sprite.texture != nil {
+			append(&v.draws, text.Draw{&e.sprite, {x0, base_y}, content})
+		}
+		if e.bold_ok && e.bold.texture != nil {
+			append(&v.draws, text.Draw{&e.bold, {x0 + 0.45, base_y}, content})
+		}
+	}
+
+	paint_hop_labels(v, entries[:], c, content)
+	paint_header(v, w, full)
+	return encode_now(v, cmd, rpd, w, h, clear_color)
+}
+
+@(private)
+caret_x_disp :: proc(e: ^Row_Entry, disp: int) -> f64 {
+	c, err := text.caret_at(&e.line, disp)
+	if err != .None {
+		return 0
+	}
+	return c.x
+}
+
+@(private)
+encode_now :: proc(v: ^View, cmd: ^MTL.CommandBuffer, rpd: ^MTL.RenderPassDescriptor, w, h: f64, clear_color: MTL.ClearColor) -> bool {
+	if err := text.encode_composite(&v.painter, cmd, rpd, {w, h}, v.quads[:], v.draws[:], clear_color); err != .None {
+		v.stats.frames_rejected += 1
+		return false
+	}
+	v.stats.frames_encoded += 1
+	view_evict(v)
+	return true
+}
+
+// Opaque badges above ink. Each live target shows only the untyped suffix of its label.
+@(private)
+paint_hop_labels :: proc(v: ^View, entries: []^Row_Entry, c: Content, content: gm.Rect) {
+	if !v.hop_active {
+		return
+	}
+	n := hop.session_count(&v.hop)
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< n {
+		t, ok := hop.session_target(&v.hop, i)
+		if !ok || t.row < v.first || t.row >= v.end {
+			continue
+		}
+		strings.builder_reset(&sb)
+		for r in hop.session_suffix(&v.hop, i) {
+			strings.write_rune(&sb, r)
+		}
+		str := strings.to_string(sb)
+		if len(str) == 0 {
+			continue
+		}
+		l := view_label(v, str, .Hop)
+		if l == nil || !l.ok || l.sprite.texture == nil {
+			continue
+		}
+		top := c.y + f64(t.row) * v.row_h - v.scroll_y
+		bx := c.x - v.scroll_x + f64(t.x)
+		by := top + (v.row_h - l.h) / 2 + l.pad + l.asc
+		append(&v.draws, text.Draw{&l.sprite, {bx + l.pad, by}, content})
+	}
+}
+
+@(private)
+paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
+	s := v.s
+	quad(v, 0, 0, w, HEADER_H, full, HEADER_BG)
+	snap := term.session_vim_snapshot(s)
+	mode := snap.label
+	if len(snap.pending) > 0 {
+		mode = strings.concatenate({snap.label, " ", snap.pending}, context.temp_allocator)
+	}
+	phase := term.session_phase(s)
+	ty := HEADER_H / 2
+	x := PAD
+	if l := view_label(v, mode, .Accent); l != nil && l.ok && l.sprite.texture != nil {
+		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, full})
+		x += l.w + 16
+	}
+	bx, by, bw, bh := button_rect(w)
+	hint_clip := gm.Rect{0, 0, max(bx - 8, 0), HEADER_H}
+	if l := view_label(v, HINT_TEXT, .Muted); l != nil && l.ok && l.sprite.texture != nil && hint_clip.width > x {
+		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, hint_clip})
+	}
+	if v.hop_active {
+		count := view_hop_count(v)
+		str := strings.concatenate({"Hop ", itoa(count), " targets"}, context.temp_allocator)
+		if l := view_label(v, str, .Count); l != nil && l.ok && l.sprite.texture != nil {
+			append(&v.draws, text.Draw{&l.sprite, {bx - l.w - 10 + l.pad, ty + l.asc / 2 - 1}, full})
+		}
+	} else if phase == .Running || phase == .Cancelling {
+		str := "running…" if phase == .Running else "cancelling…"
+		if l := view_label(v, str, .Accent); l != nil && l.ok && l.sprite.texture != nil {
+			append(&v.draws, text.Draw{&l.sprite, {bx - l.w - 10, ty + l.asc / 2 - 1}, full})
+		}
+	}
+	if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
+		px := bx + (bw - l.w) / 2 + l.pad
+		py := by + (bh - l.h) / 2 + l.pad + l.asc
+		append(&v.draws, text.Draw{&l.sprite, {px, py}, full})
+	}
+}
+
+@(private)
+itoa :: proc(n: uint) -> string {
+	buf: [20]u8
+	i := len(buf)
+	x := n
+	if x == 0 {
+		i -= 1
+		buf[i] = '0'
+	}
+	for x > 0 {
+		i -= 1
+		buf[i] = u8('0' + x % 10)
+		x /= 10
+	}
+	s, _ := strings.clone(string(buf[i:]), context.temp_allocator)
+	return s
+}

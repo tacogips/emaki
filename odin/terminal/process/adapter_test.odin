@@ -1,0 +1,240 @@
+#+build darwin
+package terminal_process
+
+import "core:strings"
+import "core:testing"
+import "core:time"
+import term ".."
+
+@(private = "file")
+pwd_argv := [1]string{"pwd"}
+
+// The adapter tests use a real worker thread and wake pipe but never a child process:
+// execution is replaced by the Script double. The opt-in fixture tests at the end run
+// only fixed, benign executables (printf, pwd) and require -define:TERMINAL_FIXTURES=true.
+
+TERMINAL_FIXTURES :: #config(TERMINAL_FIXTURES, false)
+
+wait_envelope :: proc(r: Runner, limit: time.Duration = 5 * time.Second) -> (env: Envelope, ok: bool) {
+	start := time.tick_now()
+	for time.tick_diff(start, time.tick_now()) < limit {
+		if e, got := r.poll(r.ctx); got {
+			return e, true
+		}
+		time.sleep(time.Millisecond)
+	}
+	return {}, false
+}
+
+@(test)
+adapter_runs_one_job_and_releases_everything :: proc(t: ^testing.T) {
+	s := Script {
+		out_data   = transmute([]u8)string("from double\n"),
+		exit_at_ns = 0,
+		stop_after = -1,
+	}
+	ops := script_ops(&s)
+	a: Adapter
+	if !testing.expect(t, adapter_init(&a, Adapter_Config{ops = &ops})) {
+		return
+	}
+	r := adapter_runner(&a)
+	req := term.Request {
+		kind       = .Run,
+		generation = 1,
+		serial     = 1,
+		command    = "never executed",
+		cwd        = "/",
+		allocator  = context.allocator,
+	}
+	testing.expect_value(t, r.start(r.ctx, &req), Start_Status.Accepted)
+	testing.expect_value(t, r.start(r.ctx, &req), Start_Status.Busy)
+	env, ok := wait_envelope(r)
+	if testing.expect(t, ok, "worker published one envelope") {
+		testing.expect_value(t, env.stdout, "from double\n")
+		testing.expect_value(t, env.serial, u64(1))
+		testing.expect(t, !env.stopped)
+		_, second := r.poll(r.ctx)
+		testing.expect(t, !second, "one terminal delivery")
+		r.release(r.ctx, &env)
+	}
+	testing.expect(t, r.shutdown(r.ctx))
+	testing.expect(t, r.shutdown(r.ctx), "shutdown is idempotent")
+	testing.expect_value(t, r.start(r.ctx, &req), Start_Status.Unavailable)
+	testing.expect(t, adapter_destroy(&a), "no worker, descriptor, envelope or request outstanding")
+	testing.expect_value(t, s.spawns, 1)
+	testing.expect_value(t, s.reaps, 1)
+}
+
+@(test)
+adapter_cancel_before_spawn_publishes_a_stopped_envelope :: proc(t: ^testing.T) {
+	// Cancel via the adapter ledger at the spec boundary, after take and
+	// before the worker checks its stop flag. No timing assumptions.
+	cancel_at_spec :: proc(user: rawptr, job: ^Job) -> Spec {
+		adapter_cancel(user, term.Stop{true, job.key.generation, job.key.serial})
+		return Spec{"/bin/pwd", pwd_argv[:], job.cwd, .Sanitized}
+	}
+	s := Script{stop_after = -1}
+	ops := script_ops(&s)
+	a: Adapter
+	cfg := Adapter_Config{ops = &ops, spec_for = cancel_at_spec, spec_user = &a}
+	if !testing.expect(t, adapter_init(&a, cfg)) {
+		return
+	}
+	r := adapter_runner(&a)
+	req := term.Request{kind = .Run, generation = 2, serial = 4, command = "x", cwd = "/", allocator = context.allocator}
+	r.start(r.ctx, &req)
+	env, ok := wait_envelope(r)
+	if testing.expect(t, ok) {
+		testing.expect(t, env.stopped)
+		testing.expect_value(t, env.stdout, "")
+		r.release(r.ctx, &env)
+	}
+	// Late, stale: harmless.
+	testing.expect_value(t, r.cancel(r.ctx, term.Stop{true, 2, 4}), Stop_Status.Stale)
+	r.shutdown(r.ctx)
+	testing.expect(t, adapter_destroy(&a))
+	testing.expect_value(t, s.spawns, 0)
+}
+
+@(test)
+adapter_shutdown_with_unpolled_result_frees_it :: proc(t: ^testing.T) {
+	s := Script {
+		out_data   = transmute([]u8)string("never polled"),
+		exit_at_ns = 0,
+		stop_after = -1,
+	}
+	ops := script_ops(&s)
+	a: Adapter
+	if !testing.expect(t, adapter_init(&a, Adapter_Config{ops = &ops})) {
+		return
+	}
+	r := adapter_runner(&a)
+	req := term.Request{kind = .Run, generation = 1, serial = 1, command = "x", cwd = "/", allocator = context.allocator}
+	r.start(r.ctx, &req)
+	time.sleep(50 * time.Millisecond)
+	r.shutdown(r.ctx)
+	testing.expect(t, adapter_destroy(&a), "the unpolled envelope was discarded exactly once")
+}
+
+@(test)
+adapter_rejects_invalid_requests :: proc(t: ^testing.T) {
+	s := Script{stop_after = -1}
+	ops := script_ops(&s)
+	a: Adapter
+	if !testing.expect(t, adapter_init(&a, Adapter_Config{ops = &ops})) {
+		return
+	}
+	defer {
+		a_ok := adapter_destroy(&a)
+		testing.expect(t, a_ok)
+	}
+	r := adapter_runner(&a)
+	none := term.Request{kind = .None, cwd = "/", allocator = context.allocator}
+	nocwd := term.Request{kind = .Run, command = "x", allocator = context.allocator}
+	nocmd := term.Request{kind = .Run, cwd = "/", allocator = context.allocator}
+	testing.expect_value(t, r.start(r.ctx, &none), Start_Status.Invalid)
+	testing.expect_value(t, r.start(r.ctx, &nocwd), Start_Status.Invalid)
+	testing.expect_value(t, r.start(r.ctx, &nocmd), Start_Status.Invalid)
+	testing.expect_value(t, a.ledger.stage, Stage.Idle)
+	r.shutdown(r.ctx)
+}
+
+@(test)
+adapter_change_dir_failure_reports_without_a_process :: proc(t: ^testing.T) {
+	s := Script{stop_after = -1}
+	ops := script_ops(&s)
+	a: Adapter
+	if !testing.expect(t, adapter_init(&a, Adapter_Config{ops = &ops})) {
+		return
+	}
+	r := adapter_runner(&a)
+	req := term.Request {
+		kind       = .Change_Dir,
+		generation = 1,
+		serial     = 1,
+		command    = "cd /definitely/not/a/directory",
+		cwd        = "/",
+		path       = "/definitely/not/a/directory/emaki-terminal-test",
+		allocator  = context.allocator,
+	}
+	r.start(r.ctx, &req)
+	env, ok := wait_envelope(r)
+	if testing.expect(t, ok) {
+		testing.expect_value(t, env.cwd, "")
+		testing.expect(t, strings.has_prefix(env.diagnostic, "cd: "), env.diagnostic)
+		testing.expect(t, strings.contains(env.diagnostic, "No such file"))
+		r.release(r.ctx, &env)
+	}
+	r.shutdown(r.ctx)
+	testing.expect(t, adapter_destroy(&a))
+	testing.expect_value(t, s.spawns, 0)
+}
+
+@(test)
+resolve_dir_is_literal :: proc(t: ^testing.T) {
+	// No expansion: a tilde or variable is just a (nonexistent) name.
+	for p in ([?]string{"~", "$HOME", "*", "", "a\x00b"}) {
+		c, err := resolve_dir("/", p, context.allocator)
+		testing.expect(t, err != .None, p)
+		testing.expect_value(t, c, "")
+	}
+	root, err := resolve_dir("/", "/", context.allocator)
+	defer delete(root)
+	testing.expect_value(t, err, Dir_Error.None)
+	testing.expect_value(t, root, "/")
+	dots, derr := resolve_dir("/", "..", context.allocator) // relative to the cwd argument
+	defer delete(dots)
+	testing.expect_value(t, derr, Dir_Error.None)
+	testing.expect_value(t, dots, "/")
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in fixtures: fixed benign executables, literal argv, sanitized environment.
+
+when TERMINAL_FIXTURES {
+	@(private = "file")
+	printf_argv := [3]string{"printf", "%s\n", "fixture-output"}
+
+	fixture_spec :: proc(user: rawptr, job: ^Job) -> Spec {
+		if job.command == "fixture-printf" {
+			return Spec{"/usr/bin/printf", printf_argv[:], job.cwd, .Sanitized}
+		}
+		return Spec{"/bin/pwd", pwd_argv[:], job.cwd, .Sanitized}
+	}
+
+	@(test)
+	fixture_printf_and_pwd_run_in_two_independent_directories :: proc(t: ^testing.T) {
+		a: Adapter
+		if !testing.expect(t, adapter_init(&a, Adapter_Config{env = .Sanitized, spec_for = fixture_spec})) {
+			return
+		}
+		r := adapter_runner(&a)
+		for dir, i in ([?]string{"/", "/usr"}) {
+			req := term.Request {
+				kind       = .Run,
+				generation = 1,
+				serial     = u64(i + 1),
+				command    = "fixture-pwd",
+				cwd        = dir,
+				allocator  = context.allocator,
+			}
+			r.start(r.ctx, &req)
+			env, ok := wait_envelope(r, 10 * time.Second)
+			if testing.expect(t, ok) {
+				testing.expect_value(t, strings.trim_space(env.stdout), dir)
+				r.release(r.ctx, &env)
+			}
+		}
+		req := term.Request{kind = .Run, generation = 1, serial = 3, command = "fixture-printf", cwd = "/", allocator = context.allocator}
+		r.start(r.ctx, &req)
+		env, ok := wait_envelope(r, 10 * time.Second)
+		if testing.expect(t, ok) {
+			testing.expect_value(t, env.stdout, "fixture-output\n")
+			r.release(r.ctx, &env)
+		}
+		r.shutdown(r.ctx)
+		testing.expect(t, adapter_destroy(&a))
+		testing.expect_value(t, stats_outstanding(&a.stats), u64(0))
+	}
+}

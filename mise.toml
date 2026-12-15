@@ -1437,3 +1437,61 @@ import subprocess, sys
 subprocess.run([sys.argv[1], "--smoke"], check=True, timeout=60)
 PYTHON
 '''
+
+[tasks."verify:terminal-native"]
+description = "Verify native dispatch, cancellation and frame retirement"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+p=odin/terminal/native_notes
+d=$(mktemp -d .raven/native-life.XXXXXXXX)
+.raven/raven lean prove "$p/Lifetime.lean"
+.raven/raven quint check "$p/native.qnt"
+odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
+quint test "$p/native.qnt" --match 'Test$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+for name in duplicate_return stop_before_spawn stop_during_spawn publish_first cancel_first apply_first stale_identity_across_generations retry_then_cancel close_during_callback owner_exclusion capture_cap; do
+  test -s "$d/${name}_Test.itf.json"
+done
+"$d/replay" "$d"/*Test.itf.json
+python - "$d" <<'PYTHON'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+trace = json.loads((root / "duplicate_return_Test.itf.json").read_text())
+started = trace["states"][-1]["started"]
+started["#bigint"] = str(int(started["#bigint"]) + 1)
+(root / "bad.json").write_text(json.dumps(trace))
+PYTHON
+status=0
+"$d/replay" "$d/bad.json" >"$d/tamper.log" 2>&1 || status=$?
+test "$status" = 1
+grep -Fq 'field started:' "$d/tamper.log"
+RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/native.qnt" safe 100 60 12345
+quint run "$p/native.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
+'''
+
+[tasks."test:terminal-native"]
+description = "Check job ownership, text composition, native input and rendering"
+env = { MTL_DEBUG_LAYER = "1" }
+run = '''
+set -eu
+mkdir -p .raven
+d=$(mktemp -d .raven/native-tests.XXXXXXXX)
+for mode in none speed; do
+  for pkg in process view app; do
+    odin test "odin/terminal/$pkg" -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/$pkg-$mode"
+  done
+done
+odin test odin/terminal/process -vet -define:TERMINAL_FIXTURES=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/fixtures"
+'''
+
+[tasks."smoke:terminal-native"]
+description = "Exercise native IME, Hop and fake job delivery in a real Metal window"
+env = { MTL_DEBUG_LAYER = "1" }
+run = '''
+set -eu
+mkdir -p .raven
+d=$(mktemp -d .raven/native-live.XXXXXXXX)
+odin build odin/terminal/app -vet -o:speed -out:"$d/terminal"
+"$d/terminal" --smoke
+'''
