@@ -33,8 +33,14 @@ build_tooltip :: proc(c: ^Chart, plot: charts.Rect2, cols: []charts.BarColumn, f
 	}
 
 	nser := c.data.series_count
-	if !ensure_len(c, &c.tt_rows, nser) || !ensure_len(c, &c.tt_widths, nser) || !ensure_len(c, &c.tt_lines, nser) {
-		return .Allocation_Failed
+	if st := ensure_len(c, &c.tt_rows, nser); st != .Ok {
+		return st
+	}
+	if st := ensure_len(c, &c.tt_widths, nser); st != .Ok {
+		return st
+	}
+	if st := ensure_len(c, &c.tt_lines, nser); st != .Ok {
+		return st
 	}
 	header := chart_bucket_label(c, hi)
 	header_w := measure(c, header)

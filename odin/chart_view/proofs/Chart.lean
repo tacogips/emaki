@@ -15,7 +15,9 @@
     * two independent worked examples (20 slots of 40 points in a 300 wide plot).
 
   Lengths are integers. Half points double every length: the statements are
-  scale invariant and `half_witness` instantiates them at doubled lengths.
+  scale invariant. `half_witness` doubles an integral offset, `half_odd_witness` and
+  `half_odd_range` use a true half point offset (39.5 doubled to 79 with S = 80, W = 600)
+  and `half_repin_witness` scales the re-pin epsilon (1 point is 2 half points).
 
   Not covered (checked by the Odin tests, the Quint replay and review): f64 rounding,
   float to f32 conversion, allocation, event routing and pixels. This is a mathematical
@@ -224,9 +226,30 @@ theorem example_traces :
 theorem example_window : 500 / 40 = 12 ∧ (500 + 300 + 40 - 1) / 40 = 20 := by
   decide
 
-/-- Half points: the same window with every length doubled gives the same slot range. -/
+/-- Half points: the same window with every length doubled gives the same slot range.
+The offset 500 is integral, so this witness is scale invariance only. -/
 theorem half_witness :
     (2 * 500) / (2 * 40) = 500 / 40 ∧ (2 * 500 + 2 * 300 + 2 * 40 - 1) / (2 * 40) = 20 := by
+  decide
+
+/-- A true half point offset. The viewport [39.5, 339.5) over 40 point slots doubled is
+x = 79, W = 600, S = 80 (an odd doubled offset): it starts at slot 0 and the exclusive end
+is slot 9, because slot 8 begins at 320 < 339.5 and slot 9 at 360 >= 339.5. -/
+theorem half_odd_witness :
+    79 / 80 = 0 ∧ (79 + 600 + 80 - 1) / 80 = 9 := by
+  decide
+
+/-- The general window theorem instantiated at those odd doubled lengths (20 slots). -/
+theorem half_odd_range (i : Nat) (hi : i < 20) :
+    (79 / 80 ≤ i ∧ i < (79 + 600 + 80 - 1) / 80) ↔ (i * 80 < 79 + 600 ∧ 79 < (i + 1) * 80) :=
+  range_iff 80 600 79 20 i (by decide) (by decide) (by decide) hi
+
+/-- Re-pinning with the epsilon scaled to the unit: one point is two half points. -/
+def repinScaled (eps : Nat) (next : Int) (m : Nat) : Bool := decide ((m : Int) - next ≤ (eps : Int))
+
+/-- Offset 899.5 of M = 900 (doubled 1799 of 1800) re-pins, 898.5 (1797) does not. -/
+theorem half_repin_witness :
+    repinScaled 2 1799 1800 = true ∧ repinScaled 2 1797 1800 = false := by
   decide
 
 /-- From offset 0, dragging X 100 to 140 to 180 accumulates -40 then -80 and emits once

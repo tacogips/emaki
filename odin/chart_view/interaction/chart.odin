@@ -97,34 +97,34 @@ Chart :: struct {
 // Storage helpers
 
 @(private)
-grow :: proc(c: ^Chart, a: ^[dynamic]$T, n: int) -> bool {
+grow :: proc(c: ^Chart, a: ^[dynamic]$T, n: int) -> Status {
 	if n <= cap(a^) {
-		return true
+		return .Ok
 	}
 	if n < 0 || n > max(int) / 2 / size_of(T) {
-		return false
+		return .Overflow
 	}
 	want := max(n, cap(a^) * 2, 8)
 	if want > max(int) / size_of(T) {
 		want = n
 	}
 	if err := reserve(a, want); err != nil {
-		return false
+		return .Allocation_Failed
 	}
 	c.stats.growth_events += 1
-	return true
+	return .Ok
 }
 
 // ensure_len sets len(a) = n, growing capacity once. On failure a keeps its length.
 @(private)
-ensure_len :: proc(c: ^Chart, a: ^[dynamic]$T, n: int) -> bool {
-	if !grow(c, a, n) {
-		return false
+ensure_len :: proc(c: ^Chart, a: ^[dynamic]$T, n: int) -> Status {
+	if st := grow(c, a, n); st != .Ok {
+		return st
 	}
 	if err := resize(a, n); err != nil {
-		return false
+		return .Allocation_Failed
 	}
-	return true
+	return .Ok
 }
 
 @(private)
@@ -388,6 +388,9 @@ touch :: proc(c: ^Chart) {
 // and legend presses are cancelled and the hover is revalidated against the new window.
 @(private)
 layout_changed :: proc(c: ^Chart) {
+	// The stored offset follows the new extent immediately (never waits for a prepare), so
+	// shrink followed by growth cannot resurrect a stale offset.
+	c.offset = compute_viewport(c).offset
 	c.layout_rev += 1
 	c.cap.click_has = false
 	c.press_has = false
@@ -428,6 +431,7 @@ revalidate_hover :: proc(c: ^Chart) {
 // ---------------------------------------------------------------------------
 // Viewport (shared by prepare, revalidation and input)
 
+@(private)
 Viewport :: struct {
 	plot_w:     f64,
 	content:    f64,
@@ -541,11 +545,23 @@ chart_total_label :: proc(c: ^Chart) -> string {
 	return string(c.cfg_text[c.empty_len:c.empty_len + c.total_len])
 }
 
+// chart_config returns the configuration including its strings. The strings are views of
+// chart-owned storage that expire on the next chart_set_config or chart_destroy, and
+// passing the result back to chart_set_config is safe (the new text is staged first).
 chart_config :: proc(c: ^Chart) -> Config {
-	return c.cfg
+	if c == nil || !c.ready {
+		return {}
+	}
+	out := c.cfg
+	out.empty_label = chart_empty_label(c)
+	out.total_label = chart_total_label(c)
+	return out
 }
 
 chart_set_theme :: proc(c: ^Chart, theme: Chart_Theme) {
+	if c == nil || !c.ready {
+		return
+	}
 	begin_op(c)
 	c.theme = theme
 	touch(c)
@@ -558,6 +574,9 @@ chart_theme :: proc(c: ^Chart) -> Chart_Theme {
 // chart_set_formatter borrows the formatter until it is replaced or the chart is
 // destroyed. A nil procedure restores the default compact formatter.
 chart_set_formatter :: proc(c: ^Chart, f: Formatter) {
+	if c == nil || !c.ready {
+		return
+	}
 	begin_op(c)
 	if f.format == nil {
 		c.formatter = default_formatter()
@@ -569,6 +588,9 @@ chart_set_formatter :: proc(c: ^Chart, f: Formatter) {
 
 // chart_set_measurer borrows the measurer; a nil width or fit restores the estimator.
 chart_set_measurer :: proc(c: ^Chart, m: Measurer) {
+	if c == nil || !c.ready {
+		return
+	}
 	begin_op(c)
 	if m.width == nil || m.fit == nil {
 		c.measurer = default_measurer()
@@ -589,7 +611,7 @@ chart_set_bounds :: proc(c: ^Chart, bounds: charts.Rect2, viewport: charts.Size2
 	if !finite64(f64(bounds.x)) || !finite64(f64(bounds.y)) || !finite64(f64(bounds.width)) || !finite64(f64(bounds.height)) {
 		return .Bad_Argument
 	}
-	if !finite64(f64(viewport.width)) || !finite64(f64(viewport.height)) || bounds.width < 0 || viewport.width < 0 || viewport.height < 0 {
+	if !finite64(f64(viewport.width)) || !finite64(f64(viewport.height)) || bounds.width < 0 || bounds.height < 0 || viewport.width < 0 || viewport.height < 0 {
 		return .Bad_Argument
 	}
 	if bounds == c.bounds && viewport == c.viewport {
@@ -604,6 +626,9 @@ chart_set_bounds :: proc(c: ^Chart, bounds: charts.Rect2, viewport: charts.Size2
 // chart_set_series_visible sets one flag; invalid indices and unchanged values are
 // ignored (false). No effect is emitted.
 chart_set_series_visible :: proc(c: ^Chart, index: int, visible: bool) -> bool {
+	if c == nil || !c.ready {
+		return false
+	}
 	begin_op(c)
 	if index < 0 || index >= len(c.data.visible) || c.data.visible[index] == visible {
 		return false
@@ -616,6 +641,9 @@ chart_set_series_visible :: proc(c: ^Chart, index: int, visible: bool) -> bool {
 
 // chart_toggle_series flips one flag and emits Legend_Toggled once.
 chart_toggle_series :: proc(c: ^Chart, index: int) -> (visible: bool, ok: bool) {
+	if c == nil || !c.ready {
+		return false, false
+	}
 	begin_op(c)
 	if index < 0 || index >= len(c.data.visible) {
 		return false, false
@@ -630,6 +658,9 @@ chart_toggle_series :: proc(c: ^Chart, index: int) -> (visible: bool, ok: bool) 
 
 // chart_scroll_to_latest pins the viewport to the end.
 chart_scroll_to_latest :: proc(c: ^Chart) {
+	if c == nil || !c.ready {
+		return
+	}
 	begin_op(c)
 	v := compute_viewport(c)
 	c.pinned = true
@@ -640,6 +671,9 @@ chart_scroll_to_latest :: proc(c: ^Chart) {
 
 // chart_scroll_to_start unpins the viewport at zero, even when there is no travel.
 chart_scroll_to_start :: proc(c: ^Chart) {
+	if c == nil || !c.ready {
+		return
+	}
 	begin_op(c)
 	c.pinned = false
 	c.offset = 0
@@ -648,6 +682,9 @@ chart_scroll_to_start :: proc(c: ^Chart) {
 }
 
 chart_set_fixture :: proc(c: ^Chart, f: Fixture) {
+	if c == nil || !c.ready {
+		return
+	}
 	c.fixture = f
 	touch(c)
 }
@@ -728,6 +765,12 @@ chart_capture :: proc(c: ^Chart) -> Capture {
 	return c.cap
 }
 
+// chart_legend_press reports the legend entry whose press is pending (a press that has not
+// been released yet).
+chart_legend_press :: proc(c: ^Chart) -> (index: int, has: bool) {
+	return c.press_has ? c.press_index : 0, c.press_has
+}
+
 chart_tooltip_travel :: proc(c: ^Chart) -> f32 {
 	return c.tt_travel
 }
@@ -751,7 +794,7 @@ chart_bounds :: proc(c: ^Chart) -> charts.Rect2 {
 
 // chart_text resolves a span of the scene text arena. Valid until the next prepare.
 chart_text :: proc(c: ^Chart, s: Text_Span) -> string {
-	if s.off < 0 || s.len < 0 || s.off + s.len > len(c.arena) {
+	if s.off < 0 || s.len < 0 || s.off > len(c.arena) || s.len > len(c.arena) - s.off {
 		return ""
 	}
 	return string(c.arena[s.off:s.off + s.len])

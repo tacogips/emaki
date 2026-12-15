@@ -931,11 +931,15 @@ test_work_is_independent_of_history_length :: proc(t: ^testing.T) {
 // ---------------------------------------------------------------------------
 // Allocation failure: an allocator that really fails the nth growth request
 
+// Fail_Nth fails the growth request number fail_at. By default every later request fails
+// too (persistent exhaustion, until fail_at is reset to 0). With transient set only that
+// single request fails and every other request succeeds.
 Fail_Nth :: struct {
-	backing: runtime.Allocator,
-	count:   int, // growth requests seen
-	fail_at: int, // 1-based; 0 never fails
-	failed:  bool,
+	backing:   runtime.Allocator,
+	count:     int, // growth requests seen
+	fail_at:   int, // 1-based; 0 never fails
+	failed:    bool,
+	transient: bool,
 }
 
 fail_nth_proc :: proc(
@@ -953,8 +957,9 @@ fail_nth_proc :: proc(
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		f.count += 1
-		// Scene access and hit testing retry allocation. Hold the failure until reset.
-		if f.fail_at > 0 && f.count >= f.fail_at {
+		// Scene access and hit testing retry allocation: a persistent failure holds until
+		// reset, a transient one fails exactly the selected request.
+		if f.fail_at > 0 && (f.count == f.fail_at || (f.count > f.fail_at && !f.transient)) {
 			f.failed = true
 			return nil, .Out_Of_Memory
 		}
@@ -1001,7 +1006,9 @@ full_script :: proc(c: ^ci.Chart, alloc: runtime.Allocator) -> ci.Status {
 	if st := ci.chart_prepare(c); st != .Ok {
 		return st
 	}
-	ci.chart_dispatch(c, ci.Move{pos = {68, PLOT_Y}})
+	if r := ci.chart_dispatch(c, ci.Move{pos = {68, PLOT_Y}}); r.status != .Ok {
+		return r.status
+	}
 	if st := ci.chart_prepare(c); st != .Ok {
 		return st
 	}
@@ -1012,7 +1019,9 @@ full_script :: proc(c: ^ci.Chart, alloc: runtime.Allocator) -> ci.Status {
 	if st := load_n(c, 30); st != .Ok {
 		return st
 	}
-	ci.chart_dispatch(c, ci.Latest{})
+	if r := ci.chart_dispatch(c, ci.Latest{}); r.status != .Ok {
+		return r.status
+	}
 	return ci.chart_prepare(c)
 }
 
@@ -1123,16 +1132,22 @@ test_allocation_failure_in_prepare_publishes_no_scene_and_retries :: proc(t: ^te
 		h.fail.count, h.fail.fail_at, h.fail.failed = 0, n, false
 		st := ci.chart_prepare(&c)
 		testing.expectf(t, st == .Allocation_Failed, "failure %d: status %v", n, st)
+		// The non-preparing accessor shows the invalidated scene itself.
+		cur := ci.chart_current_scene(&c)
+		testing.expect(t, !cur.valid)
+		testing.expect_value(t, len(cur.columns), 0)
 		sc, retry_status := ci.chart_scene(&c)
 		testing.expect_value(t, retry_status, ci.Status.Allocation_Failed)
 		testing.expect(t, !sc.valid)
 		testing.expect_value(t, len(sc.columns), 0)
-		// Hit regions are gone too, and input degrades to no-ops instead of using stale
-		// geometry.
+		// Hit regions are gone too, and input degrades to reported no-ops instead of using
+		// stale geometry while the exhaustion persists.
 		_, hit := ci.chart_hit_test(&c, {338, PLOT_Y})
 		testing.expect(t, !hit)
 		r := ci.chart_dispatch(&c, ci.Down{pos = {100, PLOT_Y}})
 		testing.expect(t, !r.consumed)
+		testing.expect_value(t, r.status, ci.Status.Allocation_Failed)
+		testing.expect(t, !ci.chart_capturing(&c))
 
 		h.fail.fail_at = 0
 		sc, st = ci.chart_scene(&c)

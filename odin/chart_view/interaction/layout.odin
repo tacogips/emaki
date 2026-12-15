@@ -43,6 +43,12 @@ chart_prepare :: proc(c: ^Chart) -> Status {
 	return .Ok
 }
 
+// chart_current_scene returns the last published scene without preparing. It is invalid
+// (Scene.valid == false, no slices) after a failed prepare until a later successful one.
+chart_current_scene :: proc(c: ^Chart) -> ^Scene {
+	return &c.scene
+}
+
 // chart_scene prepares and returns the scene (a view that expires on the next mutation).
 chart_scene :: proc(c: ^Chart) -> (scene: ^Scene, st: Status) {
 	st = chart_prepare(c)
@@ -74,8 +80,8 @@ layout_compute :: proc(c: ^Chart) -> Status {
 
 	// Rows: only the visible buckets plus one private summary row carrying the global
 	// maximum so the scale never depends on hidden history.
-	if !ensure_len(c, &c.rows_view, count + 1) {
-		return .Allocation_Failed
+	if st := ensure_len(c, &c.rows_view, count + 1); st != .Ok {
+		return st
 	}
 	first_enabled := nser
 	for i in 0 ..< nser {
@@ -84,8 +90,8 @@ layout_compute :: proc(c: ^Chart) -> Status {
 			break
 		}
 	}
-	if !ensure_len(c, &c.summary, first_enabled + 1) {
-		return .Allocation_Failed
+	if st := ensure_len(c, &c.summary, first_enabled + 1); st != .Ok {
+		return st
 	}
 	for i in 0 ..< len(c.summary) {
 		c.summary[i] = 0
@@ -151,8 +157,8 @@ layout_compute :: proc(c: ^Chart) -> Status {
 	}
 
 	// Y axis labels aligned with the gridlines.
-	if !ensure_len(c, &c.ticks_out, len(layout.gridlines)) {
-		return .Allocation_Failed
+	if st := ensure_len(c, &c.ticks_out, len(layout.gridlines)); st != .Ok {
+		return st
 	}
 	max_top := max(plot_h - TEXT_SIZE, 0)
 	for g, i in layout.gridlines {
@@ -170,8 +176,14 @@ layout_compute :: proc(c: ^Chart) -> Status {
 	}
 
 	// X axis labels: measure only slot centers inside the plot.
-	if !ensure_len(c, &c.centers, count) || !ensure_len(c, &c.widths, count) || !ensure_len(c, &c.label_bucket, count) {
-		return .Allocation_Failed
+	if st := ensure_len(c, &c.centers, count); st != .Ok {
+		return st
+	}
+	if st := ensure_len(c, &c.widths, count); st != .Ok {
+		return st
+	}
+	if st := ensure_len(c, &c.label_bucket, count); st != .Ok {
+		return st
 	}
 	k := 0
 	for col in cols {
@@ -188,8 +200,8 @@ layout_compute :: proc(c: ^Chart) -> Status {
 	if pst != .Ok {
 		return status_of(pst)
 	}
-	if !ensure_len(c, &c.x_labels, len(placements)) {
-		return .Allocation_Failed
+	if st := ensure_len(c, &c.x_labels, len(placements)); st != .Ok {
+		return st
 	}
 	for p, i in placements {
 		c.x_labels[i] = X_Label {
@@ -204,8 +216,8 @@ layout_compute :: proc(c: ^Chart) -> Status {
 	legend_h: f32 = 0
 	shown := 0
 	if cfg.show_legend && nser > 0 {
-		if !ensure_len(c, &c.legend_items, nser) {
-			return .Allocation_Failed
+		if st := ensure_len(c, &c.legend_items, nser); st != .Ok {
+			return st
 		}
 		shown = nser
 		chart_w := c.bounds.width

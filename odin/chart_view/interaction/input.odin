@@ -12,15 +12,45 @@ EPS64 :: f64(1.1920929e-7)
 // behavior of the archived handlers, not their right-click comments.
 chart_dispatch :: proc(c: ^Chart, ev: Event) -> Result {
 	if c == nil || !c.ready {
-		return {}
+		return Result{status = .Bad_Argument}
 	}
 	begin_op(c)
 	rev0 := c.state_rev
-	if chart_prepare(c) != .Ok {
-		return Result{}
-	}
 	consumed := false
-	switch e in ev {
+
+	// Events that read no scene never depend on preparation, so they cannot fail on it.
+	if _, is_leave := ev.(Leave); is_leave {
+		set_hover(c, false, 0)
+		return Result{redraw = c.state_rev != rev0, effects = c.effects[:c.n_effects]}
+	}
+	if _, is_cancel := ev.(Cancel); is_cancel {
+		cancel_all(c)
+		return Result{redraw = c.state_rev != rev0, effects = c.effects[:c.n_effects]}
+	}
+	if _, is_start := ev.(Start); is_start {
+		chart_scroll_to_start(c)
+		return Result{consumed = true, redraw = c.state_rev != rev0, effects = c.effects[:c.n_effects]}
+	}
+	if _, is_latest := ev.(Latest); is_latest {
+		chart_scroll_to_latest(c)
+		return Result{consumed = true, redraw = c.state_rev != rev0, effects = c.effects[:c.n_effects]}
+	}
+
+	if st := chart_prepare(c); st != .Ok {
+		// No geometry: apply nothing that needs it, but never keep a capture or a pending
+		// press alive across a termination (or a superseding press).
+		_, is_move := ev.(Move)
+		_, is_down := ev.(Down)
+		_, is_up := ev.(Up)
+		if is_move || is_down || is_up {
+			consumed = c.cap.active || c.press_has
+			end_capture(c)
+			c.press_has = false
+		}
+		return Result{consumed = consumed, redraw = c.state_rev != rev0, effects = c.effects[:c.n_effects], status = st}
+	}
+
+	#partial switch e in ev {
 	case Move:
 		consumed = on_move(c, e.pos)
 	case Down:
@@ -29,18 +59,8 @@ chart_dispatch :: proc(c: ^Chart, ev: Event) -> Result {
 		consumed = on_drag(c, e.pos)
 	case Up:
 		consumed = on_up(c, e.pos)
-	case Leave:
-		set_hover(c, false, 0)
 	case Wheel:
 		consumed = on_wheel(c, e)
-	case Cancel:
-		cancel_all(c)
-	case Start:
-		chart_scroll_to_start(c)
-		consumed = true
-	case Latest:
-		chart_scroll_to_latest(c)
-		consumed = true
 	}
 	return Result{consumed = consumed, redraw = c.state_rev != rev0, effects = c.effects[:c.n_effects]}
 }
@@ -116,7 +136,7 @@ on_down :: proc(c: ^Chart, raw: [2]f64) -> bool {
 	sc := &c.scene
 	if sc.tooltip.active && charts.contains(sc.tooltip.bounds, pos) {
 		// A panel press can pan but never clicks through to the bucket underneath.
-		start_capture(c, f64(pos.x), false, 0)
+		start_capture(c, raw.x, false, 0)
 		set_hover(c, false, 0)
 		return true
 	}
@@ -129,7 +149,7 @@ on_down :: proc(c: ^Chart, raw: [2]f64) -> bool {
 	}
 	if charts.contains(sc.plot, pos) {
 		idx, hit := hit_bucket(c, pos)
-		start_capture(c, f64(pos.x), hit, idx)
+		start_capture(c, raw.x, hit, idx)
 		set_hover(c, false, 0)
 		return true
 	}

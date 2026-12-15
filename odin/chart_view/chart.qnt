@@ -9,9 +9,17 @@
 //   minimum slot 40, so slots are whole numbers for the chosen bucket counts and widths.
 //   Legend entry i (label "S<id>", 10 points per rune) is [45 i, 45 i + 33] x [186, 202].
 //   The tooltip is a fixture: anchor [60, 80] x [20, 120], panel [100, 160] x [20, 120]
-//   (bridge [80, 100] x [20, 120]) with 120 points of content in 100 of height: travel
-//   at most 20. Edge pan threshold 80, click dead zone 3 points. Wheel deltas are precise
-//   pixels. All comparisons are inclusive as the production rectangle tests.
+//   (bridge [80, 100] x [20, 120]). The panel scroll mode is chosen at init and fixed:
+//   mode 0 no overflow (the wheel over the panel is not consumed), mode 1 RowsOnly with
+//   120 points of rows in 100 (travel at most 20), mode 2 WholePanel with 135 points in
+//   100 (travel at most 35). Edge pan threshold 80, click dead zone 3 points. Wheel deltas
+//   are precise pixels. All comparisons are inclusive as the production rectangle tests.
+//
+// Intentional reduction: coordinates are whole points, so the half point edge and pin
+// epsilons of production (0.5 and 1.0) appear as 0 and 1. Fractional offsets are covered
+// by the native consumer tests (39.5, 40.25, 898.5, 899.5) and by the half point witness
+// of proofs/Chart.lean. A resize to the same width is the identity (production ignores an
+// unchanged placement and keeps pending clicks and presses).
 //
 // Encodings (matched by odin/chart_view/replay):
 //   ops: refresh resize toggle move leave down drag up cancel wheel start latest (plus "init").
@@ -36,6 +44,7 @@ module chart {
     cp: Cap,
     press: Press,
     trav: int,
+    mode: int,
   }
   type R = { st: St, ev: List[Eff], cons: bool }
 
@@ -54,6 +63,7 @@ module chart {
   pure val THR = 80
   pure val SLOP = 3
   pure val TMAX = 20
+  pure val TMAX_WHOLE = 35
   pure val NOHOV: Hov = { has: false, idx: 0 }
   pure val NOCAP: Cap = { act: false, last: 0, down: 0, latched: false, maxd: 0, click: false, cidx: 0, acc: 0 }
   pure val NOPRESS: Press = { has: false, idx: 0 }
@@ -79,6 +89,9 @@ module chart {
   pure def lastSlot(s: St): int =
     if (s.n > 0) (s.off + s.w + slotW(s.n, s.w) - 1) / slotW(s.n, s.w) else 0
   pure def norm(s: St): St = { ...s, off: resolveOff(s.pin, s.off, maxScroll(s.n, s.w)) }
+
+  // Panel scroll travel limit per mode: 0 none, 1 RowsOnly, 2 WholePanel.
+  pure def tmaxOf(m: int): int = if (m == 1) TMAX else if (m == 2) TMAX_WHOLE else 0
 
   // ----- regions -----
 
@@ -118,10 +131,12 @@ module chart {
     revalidate(s1)
   }
 
-  pure def reResize(s: St, i: In): R = {
-    val s1 = norm({ ...s, w: i.w, cp: { ...s.cp, click: false }, press: NOPRESS })
-    revalidate(s1)
-  }
+  pure def reResize(s: St, i: In): R =
+    if (i.w == s.w) { st: s, ev: NOEV, cons: false }
+    else {
+      val s1 = norm({ ...s, w: i.w, cp: { ...s.cp, click: false }, press: NOPRESS })
+      revalidate(s1)
+    }
 
   pure def toggleAt(s: St, idx: int): R =
     if (idx < 0 or idx >= length(s.vis)) { st: s, ev: NOEV, cons: false }
@@ -201,8 +216,8 @@ module chart {
   pure def reWheel(s: St, i: In): R =
     if (s.cp.act) { st: s, ev: NOEV, cons: false }
     else if (s.hov.has and inPanel(i.x, i.y)) {
-      if (i.dy == 0) { st: s, ev: NOEV, cons: false }
-      else { st: { ...s, trav: clampI(s.trav - i.dy, 0, TMAX) }, ev: NOEV, cons: true }
+      if (tmaxOf(s.mode) == 0 or i.dy == 0) { st: s, ev: NOEV, cons: false }
+      else { st: { ...s, trav: clampI(s.trav - i.dy, 0, tmaxOf(s.mode)) }, ev: NOEV, cons: true }
     } else if (not(inPlot(s, i.x, i.y))) { st: s, ev: NOEV, cons: false }
     else {
       val m = maxScroll(s.n, s.w)
@@ -239,10 +254,12 @@ module chart {
 
   // ----- actions -----
 
-  action initWith(n: int, w: int, labels: List[int]): bool = {
+  action initWith(n: int, w: int, labels: List[int]): bool = initMode(n, w, labels, 1)
+
+  action initMode(n: int, w: int, labels: List[int], mode: int): bool = {
     val s0: St = norm({
       n: n, w: w, labels: labels, vis: allTrue(length(labels)), off: 0, pin: true,
-      hov: NOHOV, cp: NOCAP, press: NOPRESS, trav: 0
+      hov: NOHOV, cp: NOCAP, press: NOPRESS, trav: 0, mode: mode
     })
     all {
       op' = "init",
@@ -262,7 +279,8 @@ module chart {
     nondet n = BUCKETS.oneOf()
     nondet w = WIDTHS.oneOf()
     nondet l = LABELSETS.oneOf()
-    initWith(n, w, l)
+    nondet m = Set(0, 1, 2).oneOf()
+    initMode(n, w, l, m)
   }
 
   action cmdA(o: str, i: In): bool = {
@@ -293,7 +311,14 @@ module chart {
     nondet w = WIDTHS.oneOf()
     nondet l = LABELSETS.oneOf()
     nondet ix = Set(-1, 0, 1, 2, 3).oneOf()
-    cmdA(o, { x: x, y: y, dx: dx, dy: dy, shift: sh, n: n, w: w, labels: l, idx: ix })
+    // Keep unused fields canonical, exactly as in the fixed ITF fixtures.
+    val input = if (o == "wheel") { ...NI, x: x, y: y, dx: dx, dy: dy, shift: sh }
+      else if (o == "move" or o == "down" or o == "drag" or o == "up") { ...NI, x: x, y: y }
+      else if (o == "refresh") { ...NI, n: n, labels: l }
+      else if (o == "resize") { ...NI, w: w }
+      else if (o == "toggle") { ...NI, idx: ix }
+      else NI
+    cmdA(o, input)
   }
 
   // ----- invariants -----
@@ -304,7 +329,14 @@ module chart {
   val exclusionOk: bool = not(st.hov.has and st.cp.act)
   val hoverOk: bool =
     not(st.hov.has) or (st.hov.idx >= 0 and st.hov.idx < st.n and st.hov.idx >= firstSlot(st) and st.hov.idx < lastSlot(st))
-  val travelOk: bool = st.trav >= 0 and st.trav <= TMAX and (st.hov.has or st.trav == 0)
+  val travelOk: bool = st.trav >= 0 and st.trav <= tmaxOf(st.mode) and (st.hov.has or st.trav == 0)
+
+  // The panel mode is chosen at init and never changes.
+  val modeOk: bool = st.mode >= 0 and st.mode <= 2 and st.mode == pre.mode
+
+  // Refresh keeps the flags for identical ordered labels and resets them to visible otherwise.
+  val refreshVisOk: bool =
+    op != "refresh" or (if (inp.labels == pre.labels) st.vis == pre.vis else st.vis == allTrue(length(inp.labels)))
   val captureOk: bool = st.cp.act or (not(st.cp.latched) and not(st.cp.click) and st.cp.acc == 0)
   val pressOk: bool = not(st.press.has) or (st.press.idx >= 0 and st.press.idx < length(st.labels))
 
@@ -344,6 +376,8 @@ module chart {
     exclusionOk,
     hoverOk,
     travelOk,
+    modeOk,
+    refreshVisOk,
     captureOk,
     pressOk,
     hoverEffOk,
@@ -515,4 +549,40 @@ module chart {
     .then(cmdA("move", at(300, 50)))
     .then(cmdA("move", at(300, 190)))
     .expect(st.hov == NOHOV and effs == [ev0(0, 0, 0)] and safe)
+
+  // WholePanel overflow: the travel limit is 35 and a bucket transition resets it.
+  run whole_run = initMode(20, 300, [0, 1], 2)
+    .then(cmdA("move", at(200, 60)))
+    .expect(st.hov == { has: true, idx: 16 } and st.mode == 2 and safe)
+    .then(cmdA("wheel", whl(120, 50, 0, -50)))
+    .expect(st.trav == 35 and cons and st.off == 500 and safe)
+    .then(cmdA("wheel", whl(120, 50, 0, -1)))
+    .expect(st.trav == 35 and cons and safe)
+    .then(cmdA("wheel", whl(120, 50, 0, 100)))
+    .expect(st.trav == 0 and cons and safe)
+    .then(cmdA("wheel", whl(120, 50, 0, -20)))
+    .expect(st.trav == 20 and cons and safe)
+    .then(cmdA("move", at(300, 60)))
+    .expect(st.hov == { has: true, idx: 18 } and st.trav == 0 and effs == [ev0(0, 1, 18)] and safe)
+
+  // A panel that fits never captures the wheel, and it occludes the plot behind it.
+  run none_run = initMode(20, 300, [0, 1], 0)
+    .then(cmdA("move", at(200, 60)))
+    .expect(st.hov == { has: true, idx: 16 } and st.mode == 0 and safe)
+    .then(cmdA("wheel", whl(120, 50, 0, -10)))
+    .expect(not(cons) and st.trav == 0 and st.off == 500 and safe)
+    .then(cmdA("wheel", whl(120, 50, 60, 0)))
+    .expect(not(cons) and st.off == 500 and st.hov.has and safe)
+
+  // A resize to the same width changes nothing (a pending press survives); a real one
+  // cancels the click of the press and the pinned viewport follows the new extent.
+  run resize_run = initWith(20, 300, [0, 1])
+    .then(cmdA("down", at(100, 50)))
+    .expect(st.cp.act and st.cp.click and safe)
+    .then(cmdA("resize", { ...NI, w: 300 }))
+    .expect(st.cp.act and st.cp.click and effs == [] and not(cons) and safe)
+    .then(cmdA("resize", { ...NI, w: 200 }))
+    .expect(st.cp.act and not(st.cp.click) and st.off == 600 and st.pin and safe)
+    .then(cmdA("up", at(100, 50)))
+    .expect(effs == [] and not(st.cp.act) and cons and safe)
 }

@@ -193,8 +193,8 @@ append_arena :: proc(c: ^Chart, text: string) -> (span: Text_Span, st: Status) {
 	if len(text) > max(int) - len(c.arena) {
 		return {}, .Overflow
 	}
-	if !grow(c, &c.arena, len(c.arena) + len(text)) {
-		return {}, .Allocation_Failed
+	if gst := grow(c, &c.arena, len(c.arena) + len(text)); gst != .Ok {
+		return {}, gst
 	}
 	span = Text_Span{off = len(c.arena), len = len(text)}
 	append(&c.arena, ..transmute([]u8)text)

@@ -370,7 +370,7 @@ deterministic_key_color :: proc(key: string, is_dark: bool) -> Hsla {
 // hsla_to_rgba converts to Gekko straight RGBA in [0, 1] once at the drawing boundary.
 hsla_to_rgba :: proc(c: Hsla) -> [4]f32 {
 	h := c.h
-	if !(h >= 0) {
+	if !(h >= 0) || h - h != 0 {
 		h = 0
 	}
 	h = math.mod(h, f32(1.0)) // keep 1.0 and above on the wheel

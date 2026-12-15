@@ -1,13 +1,13 @@
 # Chart interaction checks
 
 Run `mise run test:chart-interaction` for the arithmetic and consumer suites.
-The coordinator checked 8 internal and 28 external tests under -vet in both
+The coordinator checked 8 internal and 67 external tests under -vet in both
 checked and optimized builds with memory tracking. Allocation sweeps fail
 all growth starting at the selected request until explicitly reset because
 scene access, input and hit testing each retry preparation. The windowed
 layout test checks the one-point repin threshold independently.
 
-`mise run verify:chart-interaction` checks seven named Quint scenarios and
+`mise run verify:chart-interaction` checks 10 named Quint scenarios, 100 generated replays and
 1,000 seeded samples of up to 60 steps. `mise run parity:chart-palette`
 compares the Rust and Odin palettes in both themes.
 
@@ -26,17 +26,18 @@ imports only `odin/charts` and `interaction` through their public names).
 | Work bounds | 1,000 vs 100,000 buckets: equal rows visited, measurements and columns per pan step after warmup, zero scratch growth, at most 9 visible buckets |
 | Allocation failure | a real fail-nth allocator over a tracking allocator. Sweep 1: every growth request in init, config, bounds, data load, prepare, hover tooltip, toggle, replacement and Latest starts a persistent failure; asserts `Allocation_Failed`, that the failure was reached, and zero leaks / bad frees after destroy. Sweep 2: every request of `chart_set_data` (5 -> 30 buckets) starts a persistent failure; asserts count, revision, peak, offset, visibility and labels unchanged, then a clean retry. Sweep 3: every request of `chart_prepare` starts a persistent failure; asserts an invalid scene, no columns, no hit regions, inert input, then a clean retry |
 
+## Round 2 additions (not yet run: see review-r2.md)
+
+| Package | Tests |
+| --- | --- |
+| `replay/replay_test.odin` | input validation (per-op ranges, unused inputs reset, label bounds); scripted flows re-derived by hand for refresh/pin/legend flags, hover dedup, click/pan/legend press, edge pan and cancel, tooltip modes 0/1/2, same-width resize, empty chart; hand-derived 4-row ITF trace replayed through `q.replay_trace`; 35 single-field tamper mutations (init row and later rows: `st`, `pre`, `effs`, `cons`) each failing at the exact step and field with expected and actual; init choice mismatch; malformed rows (missing, extra, mistyped, too many labels, unknown op, init mid trace, out-of-range inputs, unused input set); corrupted implementation state (pin, hover, capture, press, visibility, fixture mode, travel, width) detected; independent invariant catches a wrong model; 200-step leak and bad-free check |
+| `tests/consumer/dispatch_failure_test.odin` | failed prepare reports a status and releases capture/press (Up, Move, Down), leaves Wheel/Drag state untouched, non-scene commands unaffected; **transient** single-failure allocation sweep over Up/Move/Down/Wheel dispatches (status and capture release checked at every failing request), persistent exhaustion coverage kept; config round trip with Japanese labels; invalid UTF-8 config; shrink-then-grow offsets without prepare; bounds validation; legend press getter; non-finite gauge and hsla |
+| `tests/consumer/styles_test.odin` | themes, threshold palette, hex parsing, pinned Rust reference vectors (hash, family, f32 bit patterns incl. shift clamps), family inference, vendor hues, donut/quota precedence and thresholds, ties-to-even text |
+| `tests/consumer/tooltip_test.odin` | RowsOnly and WholePanel real overflow (`max_travel > 0`, wheel scroll without moving the plot, clamp, reset on bucket change), fits case not consuming the wheel, bridge corridor without fixture, formatter above 320 bytes (heap retry, transient failure in the retry, over-long result rejected), `Too_Large` |
+| `chart.qnt` | `whole_run`, `none_run`, `resize_run`; `modeOk`, `refreshVisOk` |
+| `proofs/Chart.lean` | `half_odd_witness`, `half_odd_range`, `half_repin_witness` |
+
 ## Not covered (and why)
 
-- **Replay and tamper tests**: there is no `replay/` package yet (needs a
-  `chart_legend_press` getter on `Chart`). The Quint model still needs comparison with Odin.
-- **Metal pixel tests at 1x and 2x, painter, example host, `--smoke`**: the painter,
-  `example/` and `tests/render_consumer/` do not exist. Hit identity at 1x/2x is trivially true
-  for the headless package (pointer coordinates are never scaled) but is not exercised through
-  a window adapter.
-- **Tooltip overflow scrolling in both modes, wrapped legend with Japanese text measured by
-  Gekko**: needs the painter's measurer; the tooltip scroll path is only covered through
-  the model, and no test asserts `max_travel > 0` because the headless fixture cannot be
-  confirmed to overflow without running it. Add one after a first run shows real extents.
-- Overflow of sums/products and `Too_Large` extents are not provoked (would need multi-GiB
-  inputs or an unrepresentable plot).
+- See metal_notes/tests.md for separate Metal coverage. The headless suite does not exercise the window adapter.
+- Overflow of sums/products is not provoked beyond the `Too_Large` extent cases.

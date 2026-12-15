@@ -178,10 +178,15 @@ Effect :: union {
 MAX_EFFECTS :: 8
 
 // Result of dispatch: `effects` is a view valid until the next operation on the chart.
+// `status` is not Ok when the scene the event resolves against could not be prepared
+// (allocation failure, overflow, extent too large). A failed dispatch changes no committed
+// data, never applies a geometry-dependent event and always releases pointer capture and
+// pending presses on Down, Move and Up so capture can never stay stuck.
 Result :: struct {
 	consumed: bool, // the event was handled (stop propagation)
 	redraw:   bool, // observable chart state changed
 	effects:  []Effect,
+	status:   Status,
 }
 
 // ---------------------------------------------------------------------------

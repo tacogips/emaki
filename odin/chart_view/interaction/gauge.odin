@@ -113,6 +113,13 @@ donut_arc_color :: proc(d: Donut) -> Hsla {
 @(private)
 round_half_even :: proc(v: f32) -> int {
 	f := f64(v)
+	// Non-finite, negative or absurdly large input never reaches the integer conversion.
+	if !(f >= 0) || f - f != 0 {
+		return 0
+	}
+	if f > 1.0e9 {
+		return 1_000_000_000
+	}
 	fl := math.floor(f)
 	n := int(fl)
 	d := f - fl
@@ -155,7 +162,7 @@ donut_text :: proc(d: Donut, dst: []u8) -> string {
 	if d.value_text.present {
 		return d.value_text.text
 	}
-	return write_percent(d.fraction * 100.0, dst)
+	return write_percent(charts.sanitize_fraction(d.fraction) * 100.0, dst)
 }
 
 // Horizontal pill gauge description. Plain value.
@@ -219,5 +226,5 @@ quota_text :: proc(q: Quota, dst: []u8) -> string {
 	if q.percent_label.present {
 		return q.percent_label.text
 	}
-	return write_percent(q.percent, dst)
+	return write_percent(charts.sanitize_percent(q.percent), dst)
 }
