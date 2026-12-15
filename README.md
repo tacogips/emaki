@@ -6,6 +6,11 @@ interaction logic. Applications compose these views and supply their own
 data and commands. Gekko supplies the underlying UI framework and rendering
 backend. See [package boundaries and imports](ODIN-PACKAGES.md).
 
+For document thumbnails, [page_catalog](odin/page_catalog/design.md) computes
+visible pages, fits pages to cells and maps pointer gestures to page coordinates.
+The [consumer example](odin/page_catalog/consumer/consumer.odin) shows how to
+request only the visible page range. Run `mise run verify:page-catalog` to test it.
+
 For search fields with a results list, [list_nav](odin/list_nav/design.md)
 routes keys around IME composition, steps the selection and checks that the
 displayed results still match the query before activation. See the

@@ -190,7 +190,7 @@ the corresponding Rust assertions remain open. See the [fixture mapping](odin/ma
 ## crates/emaki-pdf-gpui
 
 - [x] `crates/emaki-pdf-gpui/src/cache.rs` → [Odin](odin/pdf_cache/) · [tests](tests/pdf_cache_oracle/) · [review](odin/pdf_cache/review-r2.md)
-- [ ] `crates/emaki-pdf-gpui/src/catalog_grid.rs`
+- [x] `crates/emaki-pdf-gpui/src/catalog_grid.rs` → [Odin](odin/page_catalog/) · [tests](odin/page_catalog/tests.md) · [review](odin/page_catalog/review.md)
 - [ ] `crates/emaki-pdf-gpui/src/catalog_view.rs`
 - [ ] `crates/emaki-pdf-gpui/src/embed.rs`
 - [ ] `crates/emaki-pdf-gpui/src/lib.rs`
