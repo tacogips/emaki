@@ -3,3 +3,5 @@ No git writes, publication, network, dependency changes or GUI launches. Generat
 Independently verify functional parity, invariants, proof correspondence, ownership and tests against the sources. Write only review.md with verdict and actionable findings. Do not edit code.
 
 Round 2. Resolve findings 1–7 in odin/strip_controller/review.md including glide vs layout time, click suppression lifetime, enum validation before mutation, stale input, balanced drag capture, geometry invalidation, numeric boundaries and module visibility. Add regression tests, adjust model and proofs to exercise new transitions. Verify source and downstream odin/strip_window call sites, do not edit that package. Preserve review.md. Reviewer writes review-r2.md only with explicit verdict on each finding. Use repository-local .raven paths. Do not modify unrelated code.
+
+Round 3. Independently review R2-1..4 after coordinator fixes. Review HEAD 944bcb9. capture_sent publishes only aggregate holder edges in finish. Read latest code, run test:strip-controller-host and report remaining issues in odin/strip_controller/review-r3.md only.
