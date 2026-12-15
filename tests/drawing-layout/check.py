@@ -191,8 +191,11 @@ class Run:
         return code, out_p.read_text(errors="replace"), err_p.read_text(errors="replace")
 
 
-def mise(*argv):
-    return ["mise", "exec", "--", *argv]
+def mise(run, *argv):
+    # Nested mise may reapply a parent checkout's TMPDIR after the hash is
+    # resolved. Restore this run's private directory at the child boundary.
+    return ["mise", "exec", "--", "/usr/bin/env",
+            *(f"{key}={run.tmp}" for key in ("TMPDIR", "TMP", "TEMP")), *argv]
 
 
 # ---- independent expectations ----------------------------------------------------------------
@@ -312,7 +315,7 @@ def gate_deps(run):
     deps = run.evidence / "deps.json"
     run.command(
         "deps-build",
-        mise("odin", "build", "odin/drawing_window", "-build-mode:obj", f"-out:{run.evidence / 'entry.o'}",
+        mise(run, "odin", "build", "odin/drawing_window", "-build-mode:obj", f"-out:{run.evidence / 'entry.o'}",
              "-export-dependencies:json", f"-export-dependencies-file:{deps}"),
     )
     data = json.loads(deps.read_text())
@@ -366,7 +369,7 @@ def gate_lean(run):
         raise Fail(f"Lean version is not {LEAN_VERSION}: {vout.strip()}")
     env = lean_env(run, lean_root)
 
-    run.command("raven-build", mise("odin", "build", "vendor/raven/cli", f"-out:{run.bin / 'raven'}"))
+    run.command("raven-build", mise(run, "odin", "build", "vendor/raven/cli", f"-out:{run.bin / 'raven'}"))
     wd = run.evidence / "lean"
     wd.mkdir()
     adapter_src = HERE / "Adapter.lean"
@@ -390,10 +393,10 @@ def gate_lean(run):
         if not re.search(rf"^theorem {t}\b", code_only, re.M):
             raise Fail(f"Adapter.lean lacks theorem {t}")
     pinned = ["env", f"PATH={env['PATH']}"]  # mise exec must not put another lean first
-    run.command("lean-prove", mise(*pinned, run.bin / "raven", "lean", "prove", "Adapter.lean"), cwd=wd, env=env)
-    run.command("lean-audit", mise(*pinned, run.bin / "raven", "lean", "audit", "Adapter.lean"), cwd=wd, env=env)
+    run.command("lean-prove", mise(run, *pinned, run.bin / "raven", "lean", "prove", "Adapter.lean"), cwd=wd, env=env)
+    run.command("lean-audit", mise(run, *pinned, run.bin / "raven", "lean", "audit", "Adapter.lean"), cwd=wd, env=env)
     run.command("lean-kernel-replay",
-                mise(*pinned, "python3", "-B", "lean-odin/audit_axioms.py", "axioms", "Adapter.lean"),
+                mise(run, *pinned, "python3", "-B", "lean-odin/audit_axioms.py", "axioms", "Adapter.lean"),
                 cwd=wd, env=env)
 
     checked = wd / "Checked.lean"
@@ -466,7 +469,7 @@ def directed_vector_checks(rows):
 def gate_native_tests(run):
     names = ",".join(f"emaki_drawing_window.{n}" for n in TESTS)
     for mode, flag in (("debug", "-debug"), ("speed", "-o:speed")):
-        argv = mise(
+        argv = mise(run,
             "odin", "test", "odin/drawing_window", "-vet", flag, f"-out:{run.bin / ('test-' + mode)}",
             "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
             "-define:ODIN_TEST_ALWAYS_REPORT_MEMORY=true", f"-define:ODIN_TEST_NAMES={names}",
@@ -671,7 +674,7 @@ def gate_mutant(run, mirror_root):
             if cf.read_bytes() != f.read_bytes():
                 raise Fail(f"mutant copy differs in {f.name}")
     exe = run.bin / "compare-mutant"
-    run.command("build-mutant", mise("odin", "build", mirror_root / "driver", f"-collection:prod={base / 'odin'}",
+    run.command("build-mutant", mise(run, "odin", "build", mirror_root / "driver", f"-collection:prod={base / 'odin'}",
                                      "-o:speed", f"-out:{exe}"))
     code, out, _ = run.command("run-mutant-witness", [exe, "witness"], expect=None)
     first = re.search(r"^MISMATCH .*$", out, re.M)
@@ -710,7 +713,7 @@ def gate_mutant_height(run, mirror_root):
     if len(diffs) != 1 or len(orig.splitlines()) != len(mutated.splitlines()):
         raise Fail("height mutant differs from production by more than one line")
     exe = run.bin / "compare-mutant-h"
-    run.command("build-mutant-h", mise("odin", "build", mirror_root / "driver", f"-collection:prod={base / 'odin'}",
+    run.command("build-mutant-h", mise(run, "odin", "build", mirror_root / "driver", f"-collection:prod={base / 'odin'}",
                                        "-o:speed", f"-out:{exe}"))
     code, out, _ = run.command("run-mutant-h-compare", [exe, "compare"], expect=None)
     first = re.search(r"^MISMATCH .*$", out, re.M)
@@ -732,14 +735,14 @@ def main_checks(run):
     mirror.mkdir()
     stage_mirror(run, mirror)
     clean = run.bin / "compare-clean"
-    run.command("build-compare", mise("odin", "build", mirror / "driver", f"-collection:prod={ROOT / 'odin'}",
+    run.command("build-compare", mise(run, "odin", "build", mirror / "driver", f"-collection:prod={ROOT / 'odin'}",
                                       "-o:speed", f"-out:{clean}"))
     gate_compare(run, clean, "checkout")
     gate_join(run, clean, rows)
 
     iso = isolated_copy(run, "clean-copy")
     iso_exe = run.bin / "compare-isolated"
-    run.command("build-isolated", mise("odin", "build", mirror / "driver", f"-collection:prod={iso / 'odin'}",
+    run.command("build-isolated", mise(run, "odin", "build", mirror / "driver", f"-collection:prod={iso / 'odin'}",
                                        "-o:speed", f"-out:{iso_exe}"))
     gate_compare(run, iso_exe, "isolated")
     gate_mutant(run, mirror)
