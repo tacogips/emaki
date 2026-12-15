@@ -14,3 +14,5 @@ From the repository root, prepare the immutable Rust reference in a fresh direct
     git archive 6937479572a8e8fa83aecd514469fa73a44d409d:crates/emaki-markup | tar xf - -C .raven/markup-reference
     python3 -B .riela/workflows/markup-cache/routes.py
     riela workflow run markup-cache --workflow-definition-dir .riela/workflows --max-steps 60
+
+The workflow gives check.py a fresh absolute EMAKI_CACHE_EVIDENCE directory. For each of debug, speed, consumer, deps, allocation, concurrency, tsan, lean, oracle, quint, replay, mutations, markup and repository write <group>.log with the actual commands ($ followed by a space and the command), outputs and statuses (exit 0 on its own line for a successful command), ending in a separate PASS <group> line only after all checks for the group have passed. Keep expected failures and clean baselines distinct. After all groups pass write complete.json containing {"passed":true,"skipped":[]}. A standalone check.py must still run all checks without the variable. Always exit nonzero on incomplete evidence. For review inspect the underlying assertions and outputs for every group. A marker alone cannot establish correctness.
