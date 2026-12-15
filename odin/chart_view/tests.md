@@ -37,6 +37,22 @@ imports only `odin/charts` and `interaction` through their public names).
 | `chart.qnt` | `whole_run`, `none_run`, `resize_run`; `modeOk`, `refreshVisOk` |
 | `proofs/Chart.lean` | `half_odd_witness`, `half_odd_range`, `half_repin_witness` |
 
+## Replay regressions
+
+The coordinator ran all 21 replay tests in both modes with memory tracking.
+The named and generated traces replayed with no leaks or bad frees.
+
+| Change | Test |
+| --- | --- |
+| R2-H1 `labels_of(0,1,2,3,4)` panicked on a 4-slot array | the over-long label case builds `Labels{n = MAX_LABELS + 1}` directly |
+| R2-H1 an undeclared top-level `extra` never reaches the adapter (`q.parse_trace` rejects it) | the malformed-row table now uses an extra nested field (`hov.extra`) for the `.Decode` case; `test_undeclared_top_level_field_is_rejected_by_the_parser` asserts the parser rejection separately |
+| R2-M1 `compare` cleared faults recorded by `apply_step` | `replay_regress_test.odin`: fractional tooltip travel (`10.5` before `leave`, restored to zero before comparison) fails `compare`, survives a second `compare` with the identical diff count, and leaks nothing; effect overflow (`MAX_EFFS + 1`) fails `compare`; a following step drops the previous step's faults |
+| R2-M1 `pre.mode` came from a cache | `snapshot` reads `observed_mode`; a fixture changed before the step shows up as a `pre.mode` diff |
+| R2-L1 `-o:speed` stack-escape warning | series labels come from the static `SERIES_LABELS` table, so no label points into a stack local |
+
+Run `mise run test:chart-interaction` for the replay unit tests and
+`mise run verify:chart-interaction` for the model and trace checks.
+
 ## Not covered (and why)
 
 - See metal_notes/tests.md for separate Metal coverage. The headless suite does not exercise the window adapter.

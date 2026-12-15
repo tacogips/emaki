@@ -46,7 +46,7 @@ act :: proc(t: ^testing.T, s: ^State, op: string, i: In_E = {}) -> bool {
 }
 
 snap_of :: proc(t: ^testing.T, s: ^State) -> Snap {
-	clear(&s.bad)
+	clear_bad(&s.bad)
 	r := snapshot(s)
 	testing.expectf(t, len(s.bad) == 0, "observations are whole points: %v", s.bad[:])
 	return r
@@ -87,7 +87,7 @@ test_valid_inputs_accepts_and_rejects :: proc(t: ^testing.T) {
 	testing.expect(t, !valid_inputs(Action{op = "refresh", inp = In_E{n = MAX_BUCKETS + 1}}), "bucket count range")
 	testing.expect(t, !valid_inputs(Action{op = "refresh", inp = In_E{n = -1}}), "negative bucket count")
 	testing.expect(t, !valid_inputs(Action{op = "refresh", inp = In_E{n = 1, labels = labels_of(10)}}), "label id range")
-	testing.expect(t, !valid_inputs(Action{op = "refresh", inp = In_E{n = 1, labels = labels_of(0, 1, 2, 3, 4)}}), "label count")
+	testing.expect(t, !valid_inputs(Action{op = "refresh", inp = In_E{n = 1, labels = Labels{n = MAX_LABELS + 1}}}), "label count")
 	testing.expect(t, !valid_inputs(Action{op = "refresh", inp = In_E{n = 1, labels = labels_of(-1)}}), "negative label id")
 	testing.expect(t, !valid_inputs(Action{op = "resize"}), "resize needs a width")
 	testing.expect(t, !valid_inputs(Action{op = "resize", inp = In_E{w = MAX_PLOT_W + 1}}), "width range")
@@ -660,7 +660,7 @@ test_malformed_rows_are_rejected_with_the_right_kind :: proc(t: ^testing.T) {
 	}
 	cases := [?]Bad {
 		{`"labels":[],"idx":0}`, `"labels":[]}`, .Decode, 0}, // a missing input field
-		{`"cons":false}`, `"cons":false,"extra":1}`, .Decode, 0}, // an extra top-level field
+		{`"hov":{"has":false,"idx":0}`, `"hov":{"has":false,"idx":0,"extra":1}`, .Decode, 0}, // an extra nested field
 		{`"shift":false`, `"shift":0`, .Decode, 0}, // a mistyped input
 		{`"pin":true`, `"pin":1`, .Decode, 0}, // a mistyped state field
 		{`"labels":[0,1,2],"vis"`, `"labels":[0,1,2,3,4],"vis"`, .Decode, 0}, // too many labels
@@ -778,7 +778,7 @@ test_state_replay_has_no_leaks_after_many_steps :: proc(t: ^testing.T) {
 			in_ = at(in_.x, in_.y)
 		}
 		testing.expect(t, apply_step(&s, Action{op = op, inp = in_}))
-		clear(&s.bad)
+		clear_bad(&s.bad)
 		snap := snapshot(&s)
 		testing.expectf(t, len(s.bad) == 0, "step %d (%s): %v", i, op, s.bad[:])
 		testing.expect(t, snap.off >= 0)

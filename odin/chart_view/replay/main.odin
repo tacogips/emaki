@@ -30,6 +30,7 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strings"
 import charts "../../charts"
 import ci "../interaction"
 import q "../../../vendor/raven/quint-odin"
@@ -121,10 +122,32 @@ State :: struct {
 	cons:    bool,
 	effs:    Effs,
 	pre:     Snap,
-	mode:    int,
 	// Set when an observed number is not a whole point (the model has only whole points) or
 	// an effect index does not fit; reported as a diff instead of being rounded away.
-	bad:     [dynamic]string,
+	// `bad` belongs to the snapshot being taken; `step_bad` keeps what apply_init/apply_step
+	// saw (pre-state and effects) so that compare, which re-reads the post-state, never
+	// discards it. Messages are owned clones.
+	bad:      [dynamic]string,
+	step_bad: [dynamic]string,
+}
+
+note_bad :: proc(bad: ^[dynamic]string, msg: string) {
+	append(bad, strings.clone(msg))
+}
+
+clear_bad :: proc(bad: ^[dynamic]string) {
+	for m in bad^ {
+		delete(m)
+	}
+	clear(bad)
+}
+
+// Moves the faults recorded by the last observations into step_bad.
+keep_bad :: proc(s: ^State) {
+	for m in s.bad {
+		append(&s.step_bad, m)
+	}
+	clear(&s.bad)
 }
 
 VARS := []string{"op", "inp", "st", "pre", "effs", "cons"}
@@ -440,8 +463,11 @@ mode_of :: proc(f: ci.Fixture) -> int {
 // ---------------------------------------------------------------------------
 // Building the chart data for the fixture
 
+// Static so no series label points into a stack local; labels_valid limits ids to 0..=9.
+@(private)
+SERIES_LABELS := [10]string{"S0", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9"}
+
 Data_Build :: struct {
-	names:   [MAX_LABELS][2]u8,
 	series:  [MAX_LABELS]ci.Series_In,
 	n_ser:   int,
 	buckets: []ci.Bucket_In,
@@ -453,8 +479,7 @@ Data_Build :: struct {
 build_data :: proc(b: ^Data_Build, n: int, labels: Labels) {
 	b.n_ser = labels.n
 	for i in 0 ..< labels.n {
-		b.names[i] = {'S', u8('0' + labels.ids[i])}
-		label := string(b.names[i][:])
+		label := SERIES_LABELS[labels.ids[i]]
 		b.series[i] = ci.Series_In {
 			label = label,
 			color = ci.deterministic_key_color(label, true),
@@ -480,7 +505,7 @@ build_data :: proc(b: ^Data_Build, n: int, labels: Labels) {
 whole :: proc(s: ^State, what: string, v: f64) -> int {
 	r := int(v)
 	if f64(r) != v || v > 1.0e9 || v < -1.0e9 {
-		append(&s.bad, fmt.tprintf("%s=%v is not a whole point", what, v))
+		note_bad(&s.bad, fmt.tprintf("%s=%v is not a whole point", what, v))
 		return 0
 	}
 	return r
@@ -490,7 +515,7 @@ label_id :: proc(s: ^State, label: string) -> int {
 	if len(label) == 2 && label[0] == 'S' && label[1] >= '0' && label[1] <= '9' {
 		return int(label[1] - '0')
 	}
-	append(&s.bad, fmt.tprintf("series label %q is not S<digit>", label))
+	note_bad(&s.bad, fmt.tprintf("series label %q is not S<digit>", label))
 	return -1
 }
 
@@ -502,7 +527,7 @@ snapshot :: proc(s: ^State) -> Snap {
 	e.w = whole(s, "bounds.width - 48", f64(b.width) - YW)
 	ns := min(ci.chart_series_count(c), MAX_LABELS)
 	if ci.chart_series_count(c) > MAX_LABELS {
-		append(&s.bad, fmt.tprintf("series count %d exceeds the fixture",ci.chart_series_count(c)))
+		note_bad(&s.bad, fmt.tprintf("series count %d exceeds the fixture", ci.chart_series_count(c)))
 	}
 	e.labels.n = ns
 	e.vis.n = ns
@@ -526,7 +551,7 @@ snapshot :: proc(s: ^State) -> Snap {
 	}
 	e.press_idx, e.press_has = ci.chart_legend_press(c)
 	e.trav = whole(s, "tooltip travel", f64(ci.chart_tooltip_travel(c)))
-	e.mode = s.mode
+	e.mode = observed_mode(s)
 	return e
 }
 
@@ -540,7 +565,7 @@ effects_of :: proc(s: ^State, effs: []ci.Effect) -> Effs {
 	r: Effs
 	for e in effs {
 		if r.n >= MAX_EFFS {
-			append(&s.bad, fmt.tprintf("more than %d effects", MAX_EFFS))
+			note_bad(&s.bad, fmt.tprintf("more than %d effects", MAX_EFFS))
 			break
 		}
 		switch v in e {
@@ -601,17 +626,18 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	drop_chart(s)
-	clear(&s.bad)
+	clear_bad(&s.bad)
+	clear_bad(&s.step_bad)
 	if !setup_chart(s, a.init) {
 		drop_chart(s)
 		return false
 	}
-	s.mode = a.init.mode
 	s.ready = true
 	s.op = "init"
 	s.cons = false
 	s.effs = {}
 	s.pre = snapshot(s)
+	keep_bad(s)
 	return true
 }
 
@@ -620,8 +646,10 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		return false
 	}
 	c := s.c
-	clear(&s.bad)
+	clear_bad(&s.bad)
+	clear_bad(&s.step_bad)
 	s.pre = snapshot(s)
+	keep_bad(s)
 	in_ := a.inp
 	pos := [2]f64{f64(in_.x), f64(in_.y)}
 	consumed := false
@@ -679,6 +707,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	// Effects of this operation, read before the painter-style prepare.
 	effs = ci.chart_effects(c)
 	s.effs = effects_of(s, effs)
+	keep_bad(s)
 	s.cons = consumed
 	s.op = a.op
 	if ci.chart_prepare(c) != .Ok {
@@ -765,17 +794,18 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 		return false
 	}
 	ok := q.check_field(diffs, "op", e.action.op, s.op)
-	clear(&s.bad)
+	clear_bad(&s.bad)
 	snap := snapshot(s)
-	snap.mode = observed_mode(s)
+	for msg in s.step_bad {
+		append(diffs, q.Field_Diff{"observation", "whole points", msg})
+		ok = false
+	}
 	for msg in s.bad {
 		append(diffs, q.Field_Diff{"observation", "whole points", msg})
 		ok = false
 	}
 	ok = compare_snap(diffs, "st", e.st, snap) && ok
-	pre := s.pre
-	pre.mode = s.mode
-	ok = compare_snap(diffs, "pre", e.pre, pre) && ok
+	ok = compare_snap(diffs, "pre", e.pre, s.pre) && ok
 	ok = compare_effs(diffs, e.effs, s.effs) && ok
 	ok = q.check_field(diffs, "cons", e.cons, s.cons) && ok
 	ok = check_invariants(diffs, s, snap) && ok
@@ -788,7 +818,10 @@ action_name :: proc(a: Action) -> string {
 
 cleanup :: proc(s: ^State) {
 	drop_chart(s)
+	clear_bad(&s.bad)
+	clear_bad(&s.step_bad)
 	delete(s.bad)
+	delete(s.step_bad)
 	s^ = {}
 }
 
