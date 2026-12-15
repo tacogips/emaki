@@ -41,7 +41,7 @@ depends = ["build:cli"]
 run = "bin/raven verify"
 
 [tasks.test]
-depends = ["test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
@@ -1247,4 +1247,24 @@ set -eu
 d=$(mktemp -d .raven/protocol-native.XXXXXXXX)
 odin test odin/protocol -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/debug"
 odin test odin/protocol -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/speed"
+'''
+
+[tasks."verify:protocol"]
+description = "Check the protocol consumer, Lean invariants and independent Quint state projections"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+p=odin/protocol
+d=$(mktemp -d .raven/protocol-verify.XXXXXXXX)
+python .agents/skills/odin-package-design/scripts/deps.py "$p/consumer" --require odin/protocol --forbid vendor/gekko
+odin build "$p/consumer" -vet -out:"$d/consumer"
+"$d/consumer"
+.raven/raven lean prove "$p/proofs/Protocol.lean"
+.raven/raven quint check "$p/protocol.qnt"
+quint test "$p/protocol.qnt" --match '_run$' --backend typescript --seed=12345 --out-itf "$d/{test}.itf.json"
+for name in identical branch reversed stacked stream canvas selection; do test -s "$d/${name}_run.itf.json"; done
+odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
+"$d/replay" "$d"/*_run.itf.json
+RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/protocol.qnt" safe 100 60 12345
+quint run "$p/protocol.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend typescript --verbosity=1
 '''
