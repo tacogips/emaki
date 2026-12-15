@@ -6,7 +6,7 @@ Odin dev-2026-12 · macOS · scope: `odin/terminal` only. Companion to `design.m
 ## Status
 
 The coordinator ran `mise run test:terminal-core` with Odin dev-2026-12.
-All 53 tests passed in checked and optimized builds under -vet with memory tracking.
+All 56 tests passed in checked and optimized builds under -vet with memory tracking.
 The consumer and Rust comparison passed. The integration test now destroys the
 request it owns after a successful submit.
 
@@ -111,7 +111,7 @@ The existing `terminal_test.odin` and `helpers_test.odin` are untouched and are 
 
 * Output parity: the Rust baseline concatenates stdout and red stderr with no
   separator, then adds one trailing LF; the Odin port does the same (`partialboom\n`).
-  Tests do not pin the missing separator.
+  The integration test pins this exact suffix.
 * Paste with the caret in the protected transcript is refused, while typing snaps to
   P. `design.md` says only "one validated replacement". Tests assert refusal for
   paste and cut and snapping for typing; adjust if the design intends snapping for
@@ -119,13 +119,14 @@ The existing `terminal_test.odin` and `helpers_test.odin` are untouched and are 
 * `session_complete` resets the input owner in `finish_request` without a
   `Transition`; a view must poll `session_owner` after completion to drop a Hop
   session.
-* Package name is `emaki_terminal` while `design.md` still says `terminal`.
 
 ## Verification scope
 
 `mise run verify:terminal-core` audits the Lean proofs and exercises the Quint
 model and replay. The replay must reject a corrupted issued counter in the
-submitOnce trace and report that specific field.
+submitOnce trace. After the unmodified trace succeeds, the gate increments
+only its final issued counter and requires exit 1, the exact step and submit
+action, and a single mismatch with the modified and original values.
 
 Native callbacks, Metal rendering, process fixtures and live smoke are separate
 from this headless suite. Differential tests use fixed seeds and cover only the

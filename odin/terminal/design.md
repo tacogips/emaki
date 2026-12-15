@@ -23,7 +23,7 @@ redraw, optional effect and error separately where applicable.
 
 | Owner | Imports and responsibility |
 | --- | --- |
-| `.` package terminal | → document, vim and portable runtime utilities. Own one document, directed selection, Vim controller, spans, history, draft, cwd, focus, phase and request identity. Expose init/destroy, read-only queries, select, edit, key, jump, submit, complete, cancel and close. No process, filesystem, clipboard, worker, window, GPU or verification runtime. |
+| `.` package emaki_terminal | → document, vim and portable runtime utilities. Own one document, directed selection, Vim controller, spans, history, draft, cwd, focus, phase and request identity. Expose init/destroy, read-only queries, select, edit, key, jump, submit, complete, cancel and close. No process, filesystem, clipboard, worker, window, GPU or verification runtime. |
 | `process` Darwin adapter | → terminal and system APIs. Own worker, synchronization, child and pipe handles, request and result storage. Implement start, poll, cancel and shutdown. Only interactive app wiring opts in. |
 | `view` Darwin adapter | → terminal, document, vim, hop, Gekko metal/text/window/ime. Borrow the session and renderer. Own layout, scroll, Hop session, painter, input projection and frame resources. Emit effects to the host. No process import. |
 | `app` executable | → terminal, view, process and Gekko window/ime. Own stable host storage through blocking window.run, runner selection, event delivery, clipboard, polling and shutdown. Accept normal launch or `--smoke` only. Never infer commands from startup arguments, files or environment. |

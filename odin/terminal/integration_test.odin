@@ -121,6 +121,7 @@ test_integration_command_history_clear_and_cd_flow :: proc(t: ^testing.T) {
 
 	// stderr is red; stdout is not
 	drive(t, &s, "fail")
+	testing.expect(t, strings.has_suffix(session_text(&s), "emaki:proj$ fail\npartialboom\nemaki:proj$ "))
 	boom := strings.index(session_text(&s), "boom")
 	testing.expect(t, boom >= 0)
 	red := false

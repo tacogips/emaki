@@ -2,7 +2,7 @@
 
 Odin dev-2026-12 · macOS · scope: `odin/terminal` only. Companion to `design.md`.
 
-Coordinator verification covered the public core consumer, 53 native tests
+Coordinator verification covered the public core consumer, 56 core tests
 in both build modes, 1,331 Rust SGR inputs across 48,037 splits, 92 Lean
 theorems, 8 fixed and 100 seeded ITF traces, and 1,000 sampled Quint runs.
 Use `mise run test:terminal-core` and `mise run verify:terminal-core`.
@@ -23,10 +23,7 @@ Use `mise run test:terminal-core` and `mise run verify:terminal-core`.
 | `replay/main.odin` | Raven Quint driver over the public API. |
 | `proofs/Verified.lean` | Containment, history and request-machine theorems. |
 
-The package declares `package emaki_terminal`. I wrote `package terminal`; during the
-session the files on disk were reformatted and renamed by something other than me,
-and I kept that name and aligned the remaining files. `design.md` still says
-`terminal`. Importers use `import term ".."`.
+The package is `emaki_terminal`. The nested consumer imports it as `term`.
 
 ### Behavior fixed by the code
 
@@ -55,7 +52,9 @@ and I kept that name and aligned the remaining files. `design.md` still says
   and the truncation marker use the red pen. Capture is cut at 512 KiB per stream at
   ingress, decoded text and span count are bounded per submission, and one
   `[output truncated]` marker is shown. Parameter count (32) and numeric accumulation
-  (saturating at 0xFFFFFF) are bounded.
+  (saturating at 0xFFFFFF) are bounded. The decoded streams retain a UTF-8
+  prefix. Once a scalar exceeds the budget, subsequent smaller scalars cannot
+  fill the gap. Diagnostics have a separate reserve and bypass the SGR parser.
 
 ### Deliberate differences from design.md
 

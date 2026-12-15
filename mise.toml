@@ -1468,18 +1468,26 @@ for name in guard draft submitOnce focus cancel stale completeFirst close; do
 done
 "$d/replay" "$d"/*Test.itf.json
 python - "$d" <<'PYTHON'
-import json, sys
+import json, subprocess, sys
 from pathlib import Path
 root = Path(sys.argv[1])
 trace = json.loads((root / "submitOnceTest.itf.json").read_text())
-issued = trace["states"][-1]["issued"]
-issued["#bigint"] = str(int(issued["#bigint"]) + 1)
-(root / "bad.json").write_text(json.dumps(trace))
+row = len(trace["states"]) - 1
+issued = trace["states"][row]["issued"]
+actual = int(issued["#bigint"])
+issued["#bigint"] = str(actual + 1)
+bad = root / "bad.json"
+bad.write_text(json.dumps(trace))
+result = subprocess.run([root / "replay", bad], stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, text=True)
+(root / "tamper.log").write_text(result.stdout)
+lines = [line.strip() for line in result.stdout.splitlines()]
+fields = [line for line in lines if line.startswith("field ")]
+if (result.returncode != 1 or
+    f"{bad} step {row} action submit kind STATE_MISMATCH" not in lines or
+    fields != [f"field issued: expected {actual + 1} actual {actual}"]):
+    sys.exit(f"wrong terminal replay failure (exit {result.returncode})\n{result.stdout}")
 PYTHON
-status=0
-"$d/replay" "$d/bad.json" >"$d/tamper.log" 2>&1 || status=$?
-test "$status" = 1
-grep -Fq 'field issued:' "$d/tamper.log"
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/terminal.qnt" safe 100 60 12345
 quint run "$p/terminal.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
