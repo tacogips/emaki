@@ -2,20 +2,11 @@
 
 ## Verification status
 
-**Coordinator results on the code before review round 2** (not re-run since):
-`mise run test:protocol` verified 130 snapshots and 120 independent EMP/1
-frames including rejection of all truncated prefixes, and 35 native tests
-passed in both modes. `mise run verify:protocol` ran the independent consumer,
-the Raven Lean audit (85 theorems), seven named traces and 100 generated traces
-(6,000 steps) on the direct and encoded engines with no leaks or bad frees;
-Quint found no violation in 1,000 samples; injecting a wrong ID and an extra
-patch group produced the expected field differences in both engines.
-
-**Round 2 (this revision) is unverified by its author.** The shell refused
-every `odin`, `quint` and `raven` command for lack of approval, so no round 2
-code, proof, model or document claim has been compiled, proved or executed by
-the author. The coordinator must run all gates (list at the end). Expected, not
-measured: 42 native tests, 10 named Quint runs, a larger Lean theorem count.
+The second review and follow-up input checks were exercised on macOS with
+Odin dev-2026-12. See [the verification record](tests.md) for the scope.
+The replay now compares all nine decoded input fields, including scroll
+position and lasso fixture index. The two new negative controls flip one
+bit in the expected input after dispatch. The command itself remains intact.
 
 ## Review round 2 resolution
 
@@ -196,23 +187,3 @@ PROTOCOL_TAMPER=id .raven/protocol-replay "$traces"/*_run.itf.json   # must FAIL
 PROTOCOL_TAMPER=patch .raven/protocol-replay "$traces"/*_run.itf.json # must FAIL
 RAVEN_RUNNER=odin/protocol/replay .raven/raven quint test odin/protocol/protocol.qnt safe 100 60 12345
 ```
-
-## For the coordinator
-
-* New named Quint runs: `scroll_run`, `lasso_run`, `all_tags_run` (the existing
-  seven keep their names). The `'_run$'` match and the `*_run.itf.json` glob
-  pick them up unchanged, so no `mise.toml` edit is required for them; an
-  expected total of 10 traces replaces 7 wherever a count is asserted.
-* Expected native total: 42 tests (35 + the 7 in `matrix_test.odin`).
-* Everything in this revision is unverified by its author (see the status at
-  the top). Likeliest places for a first-run failure, in order: the Lean file
-  (tactic proofs written without a checker; each uses `first | ... | ...`
-  fallbacks where a lemma name or simp normal form was uncertain), the Quint
-  syntax of the new runs and `if` expressions, the replay's new decoders, then
-  the new native tests (the exact positions asserted in
-  `test_media_edge_cases_and_field_inventory`, and that `stream.Stream.max_entries`
-  and `drawing` `store.next_id` are assignable from this package).
-* A Quint expectation that fails in `scroll_run`, `lasso_run` or `all_tags_run`
-  means either a mistake in my hand derivation or a real engine/model
-  disagreement; the replay compares the real engines to the same model, so
-  check the failing field before deciding which side is wrong.

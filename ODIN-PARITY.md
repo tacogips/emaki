@@ -30,9 +30,9 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-core/src/lib.rs`
 - [ ] `crates/emaki-core/src/machine.rs`
 - [x] `crates/emaki-core/src/palette.rs` → [Odin](odin/decor/) · [tests](odin/decor/independent_test.odin) · [review](odin/decor/review.md)
-- [ ] `crates/emaki-core/src/protocol.rs`
-- [ ] `crates/emaki-core/src/protocol/tests.rs`
-- [ ] `crates/emaki-core/src/protocol/wire.rs`
+- [x] `crates/emaki-core/src/protocol.rs` → [Odin](odin/protocol/) · [Rust comparison](tests/protocol_oracle/) · [tests](odin/protocol/tests.md) · [review](odin/protocol/review-r2.md)
+- [x] `crates/emaki-core/src/protocol/tests.rs` → [Odin](odin/protocol/) · [Rust comparison](tests/protocol_oracle/) · [tests](odin/protocol/tests.md) · [review](odin/protocol/review-r2.md)
+- [x] `crates/emaki-core/src/protocol/wire.rs` → [Odin](odin/protocol/) · [Rust comparison](tests/protocol_oracle/) · [tests](odin/protocol/tests.md) · [review](odin/protocol/review-r2.md)
 - [x] `crates/emaki-core/src/rich.rs` → [Odin](odin/rich/) · [tests](tests/rich_oracle/) · [review](odin/rich/review.md)
 - [x] `crates/emaki-core/src/rich/json.rs` → [Odin](odin/rich_codec/) · [tests](tests/codec_oracle/) · [review](odin/rich_codec/review.md)
 - [x] `crates/emaki-core/src/rich/persist.rs` → [Odin](odin/rich_codec/) · [tests](tests/codec_oracle/) · [review](odin/rich_codec/review.md)

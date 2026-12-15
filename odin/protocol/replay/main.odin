@@ -756,6 +756,10 @@ compare :: proc(st: ^State, e_in: Expected, diffs: ^[dynamic]q.Field_Diff) -> bo
 	if tamper == "id" {
 		e.res.rid += 1
 		e.res.issued = e.res.issued || st.res.issued.present
+	} else if tamper == "top" && st.op == "scroll" {
+		e.inp.top ~= 1
+	} else if tamper == "fx" && st.op == "lasso" {
+		e.inp.fx ~= 1
 	} else if tamper == "patch" {
 		list := make([dynamic]int, context.temp_allocator)
 		append(&list, ..e.res.groups)
@@ -771,6 +775,8 @@ compare :: proc(st: ^State, e_in: Expected, diffs: ^[dynamic]q.Field_Diff) -> bo
 	ok = q.check_field(diffs, "inp.t", e.inp.t, st.inp.t) && ok
 	ok = q.check_field(diffs, "inp.anchor", e.inp.anchor, st.inp.anchor) && ok
 	ok = q.check_field(diffs, "inp.idx", e.inp.idx, st.inp.idx) && ok
+	ok = q.check_field(diffs, "inp.top", e.inp.top, st.inp.top) && ok
+	ok = q.check_field(diffs, "inp.fx", e.inp.fx, st.inp.fx) && ok
 	post_direct := observe(&st.direct)
 	defer obs_destroy(&post_direct)
 	post_coded := observe(&st.coded)

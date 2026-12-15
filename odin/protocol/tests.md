@@ -1,21 +1,23 @@
 # Protocol tests
 
-## Status (read this first)
+## Verification record
 
-Two kinds of results appear in this repository and they are kept apart here.
+The native suite passed 42 tests in each of the debug and optimized builds.
+The Rust comparison matched 130 snapshots and 120 independently encoded
+EMP/1 frames and rejected every truncated prefix.
 
-* **Coordinator results on the previous code (before review round 2):**
-  `mise run test:protocol` and `mise run verify:protocol` passed. That run
-  covered 35 native tests in debug and optimized builds, 130 snapshots against
-  the Rust reference, the headless consumer, the Raven Lean audit (85 theorems),
-  the 7 named Quint traces and 100 generated traces.
-* **Round 2 changes (this document):** edited without being able to run any
-  `odin`, `quint`, `raven` or Lean command (the shell required approval for
-  each and none was granted). Nothing below has been compiled, proved or run by
-  the author. The coordinator must run every gate; the exact commands are in
-  `implementation.md`. The expected counts after round 2 are 42 native tests
-  (35 + 7 in `matrix_test.odin`) and 10 named Quint runs; they are expectations,
-  not results.
+`mise run verify:protocol` ran the headless consumer, audited 164 Lean
+theorems and replayed ten directed traces and 100 generated traces with no
+leaks or bad frees. The directed runs observed effects for all 20 tags.
+The generated replay observed effects for 19 tags and missed scroll
+changes. The directed scroll test covers that case. The separate Rust
+Quint simulation found no violation in 1,000 samples.
+
+After the clean replay passes, each negative control must exit 1 with a
+state mismatch. The ID and group checks require both engine paths to differ.
+The scroll and lasso controls require exactly one differing input field on
+the matching action. Reproduce with `mise run test:protocol` followed by
+`mise run verify:protocol`.
 
 ## What the suites check
 
@@ -79,7 +81,7 @@ real commands in `replay/main.odin`. Named runs: the previous seven
 `canvas_run`, `selection_run`) are unchanged; new are `scroll_run`, `lasso_run`
 and `all_tags_run` (every tag with a real effect). The replay compares, after
 every step and for both engines, the modeled fields, the result and the complete
-public snapshot (`direct == coded`), and keeps `PROTOCOL_TAMPER=id|patch`.
+public snapshot (`direct == coded`), and keeps `PROTOCOL_TAMPER=id|patch|top|fx`.
 
 ## Limitations
 
