@@ -223,6 +223,18 @@ session_live :: proc(s: ^Session) -> (kind: Request_Kind, serial: u64) {
 	return s.live_kind, s.live_serial
 }
 
+// The serial the next dispatched request will carry (never reused, never reset).
+session_next_serial :: proc(s: ^Session) -> u64 {
+	check(s)
+	return s.next_serial
+}
+
+// The highest submit delivery serial seen (accepted or rejected).
+session_last_delivery :: proc(s: ^Session) -> u64 {
+	check(s)
+	return s.last_delivery
+}
+
 session_issued :: proc(s: ^Session) -> u64 {
 	check(s)
 	return s.issued
