@@ -27,6 +27,14 @@ class Fallback(unittest.TestCase):
         def check(*events):
             return rt.quota_failure(events, "page-images")
         expected = ("page-images-session-7", "implement")
+        progress = dict(quota, backendEventType="agent_message_chunk", backendEventContent="Editing.")
+        limit = dict(progress, backendEventContent="You've hit your weekly limit · resets Monday")
+        failed = dict(end, type="session_completed")
+        diagnostic = dict(type="session_failure", exitCode=1, error="claude-code exited with status 1")
+        self.assertEqual(check(start, progress, limit, failed, diagnostic), expected)
+        self.assertIsNone(check(start, progress, failed, diagnostic))
+        self.assertIsNone(check(start, progress, limit, diagnostic))
+        self.assertIsNone(check(start, progress, limit, dict(failed, status="completed"), diagnostic))
         self.assertEqual(check(start, quota, end), expected)
         self.assertEqual(check(start, dict(end, error="Claude usage limit reached")), expected)
         self.assertEqual(check(start, dict(quota, backendEventType="agent_message_chunk",

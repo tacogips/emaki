@@ -21,7 +21,7 @@ def quota_failure(events, workflow):
     """Use only terminal errors and provider diagnostics from the failed step."""
     step = execution = session = None
     limited = False
-    message = ""
+    message = final_chunk = ""
     last = {}
     for event in events:
         if event.get("workflowId", workflow) != workflow:
@@ -33,7 +33,7 @@ def quota_failure(events, workflow):
         kind = event.get("type")
         if kind == "step_started":
             step, execution = event["stepId"], event["executionId"]
-            limited, message = False, ""
+            limited, message, final_chunk = False, "", ""
         if kind == "step_completed":
             step = None
         if event.get("executionId") == execution and step:
@@ -43,15 +43,22 @@ def quota_failure(events, workflow):
                 limited |= meta.get("kind") == "usage_limit" or bool(
                     LIMIT.search(str(event.get("backendEventContent", ""))))
             if channel == "agent_message_chunk":
-                message += event.get("backendEventContent") or ""
+                final_chunk = event.get("backendEventContent") or ""
+                message += final_chunk
             if kind == "step_failed":
                 limited |= bool(LIMIT.search(str(event.get("error", ""))))
-        last = event
+        # Resume can append a diagnostic without status after session_completed.
+        if (kind == "session_failure" and last.get("type") == "session_completed"
+                and last.get("status") == "failed" and "status" not in event):
+            last = {**last, **event}
+        else:
+            last = event
     if (not session or step not in ("implement", "test") or last.get("status") != "failed"
             or last.get("failureKind") in ("maxStepsExceeded", "cancelled", "timeout")
             or last.get("exitCode") == 0):
         return None
-    if limited or LIMIT.search(str(last.get("error", ""))) or LIMIT.match(message.strip()):
+    if (limited or LIMIT.search(str(last.get("error", ""))) or LIMIT.match(message.strip())
+            or LIMIT.match(final_chunk.strip())):
         return session, step
 
 
