@@ -1,5 +1,29 @@
 # Emaki package decisions
 
+## Using Gekko through Emaki on macOS
+
+Initialize Emaki recursively and register its Odin directory once from the
+consumer repository (assuming Emaki is a submodule at `vendor/emaki`).
+
+```sh
+git submodule update --init --recursive vendor/emaki
+odin build . -collection:emaki=vendor/emaki/odin
+```
+
+```odin
+import scene "emaki:editor_scene"
+import ui "emaki:gekko/ui"
+```
+
+Use `emaki:gekko/metal`, `emaki:gekko/text` and other Gekko packages the
+same way. Relative imports through `vendor/emaki/odin/gekko` also work
+without collection flags. The public directory is a Git symlink to the
+Gekko revision pinned by Emaki. Preserve symlinks when copying the tree.
+No second pin or forwarding declarations are needed. See
+`tests/gekko_consumer` for a compiled example.
+
+## Package boundaries
+
 Keep the document buffer, edit history and range validation in
 `odin/document`. The buffer owns the bytes behind borrowed views. Consumers
 must rebuild views after an edit. Neither UI resources nor GPU retirement
