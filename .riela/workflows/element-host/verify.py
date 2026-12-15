@@ -1,0 +1,32 @@
+from pathlib import Path
+import json
+import os
+import subprocess
+from evidence import audit
+
+# The CLI runs command nodes from the project root. Never read a prior verdict.
+root = Path(__file__).resolve().parents[3]
+os.chdir(root)
+Path(".raven").mkdir(exist_ok=True)
+log = Path(".raven/element-host-workflow.log")
+commands = [['run', 'build:port-raven'], ['exec', '--', 'python', '-B', 'odin/element_host/check.py']]
+passed = False
+base = log.parent.resolve()
+previous = set(base.glob("element-host-*"))
+with log.open("w") as out:
+    try:
+        for command in commands:
+            print("$ mise", *command, file=out, flush=True)
+            offset = out.tell()
+            result = subprocess.run(["mise", *command], stdout=out, stderr=subprocess.STDOUT,
+                                    env=dict(os.environ, MISE_JOBS="1"))
+            end = out.tell()
+            print("exit", result.returncode, file=out, flush=True)
+            if result.returncode:
+                break
+        else:
+            audit(base, previous, log.read_bytes()[offset:end].decode())
+            passed = True
+    except (OSError, ValueError) as error:
+        print(error, "See .riela/workflows/element-host/README.md for the required manifest.", file=out)
+print(json.dumps(dict(passed=passed, log=str(log))))
