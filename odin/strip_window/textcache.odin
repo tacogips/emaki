@@ -144,7 +144,7 @@ tc_get :: proc(c: ^Text_Cache, text: string, size: f64, rgba: [4]f32, scale: [2]
 		c.backend.destroy(c.backend.user, &made.sprite)
 		return nil, .Limit
 	}
-	for len(c.entries) >= c.max_entries || c.bytes + made.bytes > c.max_bytes {
+	for len(c.entries) >= c.max_entries || made.bytes > c.max_bytes - c.bytes {
 		if !tc_evict_one(c) {
 			c.backend.destroy(c.backend.user, &made.sprite)
 			return nil, .Busy
@@ -176,11 +176,12 @@ tc_get :: proc(c: ^Text_Cache, text: string, size: f64, rgba: [4]f32, scale: [2]
 		last_use = c.tick,
 	}
 	fresh.pins[slot] = 1
+	// tc_free_entry rolls back this charge if publishing the entry fails.
+	c.bytes += made.bytes
 	if _, perr := append(&c.entries, fresh); perr != nil {
 		tc_free_entry(c, fresh)
 		return nil, .Allocation
 	}
-	c.bytes += made.bytes
 	c.misses += 1
 	return fresh, .Ok
 }
