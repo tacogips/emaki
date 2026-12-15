@@ -221,3 +221,16 @@ cache-pressure protocol, Quint/ITF replay, real Metal gputest at 1x/2x, remainin
 theorems, `check.py` audits, remaining acceptance matrix. Not approvable on this evidence.
 Order to run: `mise run build:port-raven`; `mise exec -- python -B tests/catalog-view/check.py`;
 `mise run test:pdf-reader`; `mise run verify:packages`; `mise run test`.
+
+## Gated worker regressions
+
+Run `odin test odin/catalog_view -vet -debug -o:none -define:ODIN_TEST_NAMES=catalog_view.test_hidden_worker_completion,catalog_view.test_reader_reissues_before_poll -out:.raven/hidden-none` and repeat with `-o:speed` and a separate output path.
+
+Both tests passed in both modes with memory tracking enabled. A real worker returns
+a bitmap despite cancellation while a reader holds the source open. The first
+test checks immediate withdrawal of public demand, processing without uploading,
+and a new generation when the catalog becomes visible again. The second test
+requests the same 120-pixel thumbnail from the reader before polling. It blocks
+the new render, polls the old result alone, checks the pending generation and
+then verifies the new generation and pixel marker through a cache lease.
+These CPU tests do not exercise GPU submission or cache pressure.

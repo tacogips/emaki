@@ -19,6 +19,7 @@ import rd "../pdf_reader"
 FIX_ID :: u64(0xCA7A)
 
 Fixture :: struct {
+	allow_first: bool, // release just the first job while the replacement waits
 	late_bitmap: bool, // immutable after the first request
 	returned: int, // atomic count of completed bitmaps
 	count:     u32,
@@ -72,7 +73,11 @@ fix_regions :: proc(state: rawptr, pg: u32, allocator: runtime.Allocator) -> (pa
 fix_render :: proc(state: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (page.Rgba_Bitmap, page.Render_Error, page.Resource_Error) {
 	f := (^Fixture)(state)
 	intrinsics.atomic_add(&f.renders, 1)
+	ordinal := intrinsics.atomic_load(&f.renders) // one render worker
 	for intrinsics.atomic_load(&f.gate) {
+		if ordinal == 1 && intrinsics.atomic_load(&f.allow_first) {
+			break
+		}
 		if !f.late_bitmap && cancel != nil && page.cancel_token_is_cancelled(cancel^) {
 			return {}, page.Render_Error{kind = .Cancelled}, .None
 		}
@@ -84,6 +89,9 @@ fix_render :: proc(state: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, all
 	}
 	for i in 0 ..< len(bm.pixels) {
 		bm.pixels[i] = u8(0x80 + pg % 64)
+	}
+	if f.late_bitmap {
+		bm.pixels[0] = u8(ordinal)
 	}
 	intrinsics.atomic_add(&f.returned, 1)
 	return bm, {}, .None
@@ -539,6 +547,15 @@ test_setters_reject_bad_input_without_changing_state :: proc(t: ^testing.T) {
 // keeps the same source alive so shutdown cannot discard the result for us.
 @(test)
 test_hidden_worker_completion :: proc(t: ^testing.T) {
+	check_hidden_completion(t, false)
+}
+
+@(test)
+test_reader_reissues_before_poll :: proc(t: ^testing.T) {
+	check_hidden_completion(t, true)
+}
+
+check_hidden_completion :: proc(t: ^testing.T, reissue: bool) {
 	e: Env
 	if !env_init(t, &e, 12) { return }
 	defer env_destroy(t, &e)
@@ -576,6 +593,49 @@ test_hidden_worker_completion :: proc(t: ^testing.T) {
 	hidden, _ := snapshot(h)
 	testing.expect_value(t, len(hidden.wanted), 0)
 	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Missing)
+	if reissue {
+		// Publish the same thumbnail key before polling. Entry to the second
+		// render proves that the single worker has enqueued the old result.
+		testing.expect_value(t, key.width_px, u32(120))
+		testing.expect_value(t, rd.reader_set_range(&peer, 7, 8), rd.Error.None)
+		testing.expect_value(t, rd.reader_set_prefetch(&peer, false), rd.Error.None)
+		testing.expect_value(t, rd.reader_set_bounds(&peer, true, rd.Rect{0, 0, 248, 200}), rd.Error.None)
+		ticket, perr := rd.reader_prepare(&peer, nil, target_params(), e.alloc)
+		if !testing.expect_value(t, perr, rd.Error.None) { return }
+		testing.expect(t, rd.ticket_abort(ticket))
+		next := pc.inspect(core, key)
+		if !testing.expect_value(t, next.lookup, pc.Lookup.Pending) { return }
+		testing.expect(t, next.generation != old.generation)
+		intrinsics.atomic_store(&e.fx.allow_first, true)
+		start = time.tick_now()
+		for intrinsics.atomic_load(&e.fx.renders) < 2 {
+			if time.tick_since(start) > 10*time.Second {
+				testing.expect(t, false, "replacement render never entered")
+				return
+			}
+			time.sleep(time.Millisecond)
+		}
+		n, res := rd.registry_poll(&e.reg)
+		testing.expect_value(t, res, page.Resource_Error.None)
+		testing.expect_value(t, n, 1)
+		testing.expect_value(t, intrinsics.atomic_load(&e.fx.returned), 1)
+		testing.expect_value(t, e.cache.upload_attempts, before)
+		pending := pc.inspect(core, key)
+		testing.expect_value(t, pending.lookup, pc.Lookup.Pending)
+		testing.expect_value(t, pending.generation, next.generation)
+		intrinsics.atomic_store(&e.fx.gate, false)
+		if !settle(t, &e) { return }
+		lookup, lease, get_err := pc.cache_get(&e.cache, key)
+		defer pc.image_release(&lease)
+		testing.expect_value(t, get_err, page.Resource_Error.None)
+		if !testing.expect_value(t, lookup, pc.Lookup.Ready) { return }
+		testing.expect_value(t, pc.image_generation(lease), next.generation)
+		pixels := pc.image_pixels(lease)
+		if testing.expect(t, len(pixels) > 0) {
+			testing.expect_value(t, pixels[0], u8(2))
+		}
+		return
+	}
 	intrinsics.atomic_store(&e.fx.gate, false)
 	start = time.tick_now()
 	for {
