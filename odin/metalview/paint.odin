@@ -25,10 +25,9 @@ import "core:strings"
 import "../decor"
 import "../document"
 import "../editor"
-import metal "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 import ui "../../vendor/gekko/ui"
-import MTL "vendor:darwin/Metal"
 
 OVERLAY_MAX_QUADS :: 1 << 16 // per overlay list
 COMPOSITION_THICKNESS :: f32(2)
@@ -37,17 +36,17 @@ MARKER_INSET :: f32(3)
 // Committed decoration quads in target points, already clipped to their band, the content
 // or gutter rectangle, the root and the target.
 Overlay :: struct {
-	gutter: [dynamic]metal.Quad, // gutter fills and bars (before the scene's selection)
-	lines:  [dynamic]metal.Quad, // line backgrounds (after the surface, before selection)
-	marks:  [dynamic]metal.Quad, // mark backgrounds (after selection, before the caret)
-	fg:     [dynamic]metal.Quad, // underlines, strikes and composition (after glyphs)
+	gutter: [dynamic]gm.Quad, // gutter fills and bars (before the scene's selection)
+	lines:  [dynamic]gm.Quad, // line backgrounds (after the surface, before selection)
+	marks:  [dynamic]gm.Quad, // mark backgrounds (after selection, before the caret)
+	fg:     [dynamic]gm.Quad, // underlines, strikes and composition (after glyphs)
 }
 
 overlay_init :: proc(o: ^Overlay, allocator: runtime.Allocator) {
-	o.gutter = make([dynamic]metal.Quad, 0, 0, allocator)
-	o.lines = make([dynamic]metal.Quad, 0, 0, allocator)
-	o.marks = make([dynamic]metal.Quad, 0, 0, allocator)
-	o.fg = make([dynamic]metal.Quad, 0, 0, allocator)
+	o.gutter = make([dynamic]gm.Quad, 0, 0, allocator)
+	o.lines = make([dynamic]gm.Quad, 0, 0, allocator)
+	o.marks = make([dynamic]gm.Quad, 0, 0, allocator)
+	o.fg = make([dynamic]gm.Quad, 0, 0, allocator)
 }
 
 overlay_destroy :: proc(o: ^Overlay) {
@@ -73,7 +72,7 @@ overlay_bg_count :: proc(o: ^Overlay) -> int {
 
 // Committed overlay inspection for tests and hosts: backgrounds before text, foreground
 // strips after it.
-overlay_quads :: proc(v: ^View) -> (gutter, lines, marks, fg: []metal.Quad) {
+overlay_quads :: proc(v: ^View) -> (gutter, lines, marks, fg: []gm.Quad) {
 	if v == nil || !v.ready {
 		return
 	}
@@ -158,7 +157,7 @@ paint_publish :: proc(v: ^View, serial: u64) {
 // ---- geometry ----------------------------------------------------------------------------
 
 @(private)
-emit_rect :: proc(dst: ^[dynamic]metal.Quad, r, clip: ui.Rect, rgba: [4]f32) -> Error {
+emit_rect :: proc(dst: ^[dynamic]gm.Quad, r, clip: ui.Rect, rgba: [4]f32) -> Error {
 	if !(rgba[3] > 0) || !rgba_valid(rgba) || !ui.rect_valid(r) {
 		return .None
 	}
@@ -169,8 +168,8 @@ emit_rect :: proc(dst: ^[dynamic]metal.Quad, r, clip: ui.Rect, rgba: [4]f32) -> 
 	if len(dst) >= OVERLAY_MAX_QUADS {
 		return .Over_Budget
 	}
-	b := metal.Rect{f64(ir.left), f64(ir.top), f64(ir.width), f64(ir.height)}
-	if _, e := append(dst, metal.Quad{bounds = b, clip = b, rgba = rgba}); e != nil {
+	b := gm.Rect{f64(ir.left), f64(ir.top), f64(ir.width), f64(ir.height)}
+	if _, e := append(dst, gm.Quad{bounds = b, clip = b, rgba = rgba}); e != nil {
 		return .Allocation
 	}
 	return .None
@@ -466,7 +465,7 @@ markers_stage :: proc(v: ^View, p: ^Syntax_Pass, win: Window, count: uint, g: Ge
 	if !p.decor_on || count == 0 || !(g.gutter.width > 0) || !(g.gutter.height > 0) {
 		return .None
 	}
-	device := rawptr(v.renderer.device)
+	device := rawptr(gm.borrow_device(v.renderer))
 	fresh_bytes := 0 // created this attempt; committed labels are live until publish
 	for i in 0 ..< int(count) {
 		f, ok := slot_format(s, uint(i))
@@ -562,7 +561,7 @@ build_marker_draws :: proc(v: ^View, scroll: f32) {
 			text.Draw {
 				sprite = &m.sprite,
 				baseline = {f64(v.gutter.left + MARKER_INSET), text.baseline_y(m.line.metrics, f64(top), f64(h))},
-				clip = metal.Rect{f64(clip.left), f64(clip.top), f64(clip.width), f64(clip.height)},
+				clip = gm.Rect{f64(clip.left), f64(clip.top), f64(clip.width), f64(clip.height)},
 			},
 		)
 	}
@@ -578,7 +577,7 @@ command_projects :: proc(c: ui.Command) -> bool {
 	if c.clip.empty || !(c.clip.b.x0 < c.clip.b.x1 && c.clip.b.y0 < c.clip.b.y1) {
 		return false
 	}
-	if !metal.color_valid(c.color) || c.color[3] == 0 {
+	if !gm.color_valid(c.color) || c.color[3] == 0 {
 		return false
 	}
 	b, valid := ui.rect_bounds(c.rect)
@@ -615,7 +614,7 @@ scene_prefix_quads :: proc(v: ^View, limit: int) -> int {
 // selection and ahead of the single caret quad (index `ci`, or -1). Returns the count
 // written to v.merged. Capacity was reserved by the caller.
 @(private)
-splice_overlay :: proc(v: ^View, scene: []metal.Quad, k, ci: int) -> []metal.Quad {
+splice_overlay :: proc(v: ^View, scene: []gm.Quad, k, ci: int) -> []gm.Quad {
 	m := &v.merged
 	clear(m)
 	end := len(scene) if ci < 0 else ci
@@ -648,10 +647,10 @@ encode_text_error :: proc(v: ^View, terr: text.Error) -> Error {
 @(private)
 encode_interleaved :: proc(
 	v: ^View,
-	cmd: ^MTL.CommandBuffer,
-	rpd: ^MTL.RenderPassDescriptor,
-	target: ^MTL.Texture,
-	bg, fg: []metal.Quad,
+	cmd: ^gm.Command,
+	rpd: ^gm.Pass,
+	target: ^gm.Target,
+	bg, fg: []gm.Quad,
 ) -> Error {
 	if terr := text.validate_pass_descriptor(&v.painter, cmd, rpd, target, v.logical, true, v.style.clear); terr != .None {
 		return encode_text_error(v, terr)
@@ -659,27 +658,19 @@ encode_interleaved :: proc(
 	if terr := text.validate_draws(&v.painter, target, v.logical, v.draws[:]); terr != .None {
 		return encode_text_error(v, terr)
 	}
-	att := rpd->colorAttachments()->object(0)
-	prev_load, prev_store, prev_clear := att->loadAction(), att->storeAction(), att->clearColor()
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(v.style.clear)
-	enc := cmd->renderCommandEncoderWithDescriptor(rpd)
+	enc := gm.begin_clear(v.renderer, cmd, rpd, v.pixels, v.style.clear)
 	if enc == nil {
-		att->setLoadAction(prev_load)
-		att->setStoreAction(prev_store)
-		att->setClearColor(prev_clear)
 		v.last_text = .Metal
 		return .Target_Mismatch
 	}
-	defer enc->endEncoding()
-	w, h := int(target->width()), int(target->height())
-	enc->setViewport(MTL.Viewport{0, 0, f64(w), f64(h), 0, 1})
-	metal.emit_quads(v.renderer, enc, v.logical, {w, h}, bg, nil)
+	defer gm.end_overlay(enc)
+	gm.restore_full(enc, v.pixels)
+	w, h := v.pixels.x, v.pixels.y
+	gm.emit_quads(v.renderer, enc, v.logical, {w, h}, bg, nil)
 	if terr := text.emit_draws(&v.painter, enc, target, v.logical, v.draws[:], nil); terr != .None {
 		v.last_text = terr
 		return .Encode
 	}
-	metal.emit_quads(v.renderer, enc, v.logical, {w, h}, fg, nil)
+	gm.emit_quads(v.renderer, enc, v.logical, {w, h}, fg, nil)
 	return .None
 }

@@ -6,6 +6,7 @@ package metalview
 // the sprite rasterized from that very line and the gutter label. Entries live on the
 // heap so each text.Line keeps a stable address while tables are rebuilt.
 
+import gm "../../vendor/gekko/gpu"
 import "base:runtime"
 import "core:strconv"
 import "core:strings"
@@ -215,7 +216,7 @@ make_sprite :: proc(
 
 @(private)
 current_raster_key :: proc(v: ^View, rgba: [4]f32) -> Raster_Key {
-	return Raster_Key{valid = true, rgba = rgba, scale = v.scale, device = rawptr(v.renderer.device)}
+	return Raster_Key{valid = true, rgba = rgba, scale = v.scale, device = rawptr(gm.borrow_device(v.renderer))}
 }
 
 // Sprite bytes still available given what is retained plus staged this attempt.

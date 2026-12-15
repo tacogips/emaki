@@ -14,11 +14,10 @@ import "../editor"
 import "../editor_scene"
 import "../heightmap"
 import bridge "../../vendor/gekko/bridge"
-import metal "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 import ui "../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 Geometry :: struct {
 	root:    ui.Rect, // viewport ∩ target
@@ -134,7 +133,7 @@ prepare :: proc(v: ^View, p: Prepare_Params) -> (err: Error) {
 	if v == nil || !v.ready {
 		return .Not_Ready
 	}
-	if !v.eng.ready || v.renderer.state != .Ready || !v.painter.ready {
+	if !v.eng.ready || !gm.ready(v.renderer) || !v.painter.ready {
 		return .Not_Ready
 	}
 	NS.scoped_autoreleasepool()
@@ -389,7 +388,7 @@ build_draws :: proc(v: ^View, scroll: f32) {
 					text.Draw {
 						sprite = &e.sprite,
 						baseline = {f64(v.content.left), text.baseline_y(e.line.metrics, f64(top), f64(h))},
-						clip = metal.Rect{f64(clip.left), f64(clip.top), f64(clip.width), f64(clip.height)},
+						clip = gm.Rect{f64(clip.left), f64(clip.top), f64(clip.width), f64(clip.height)},
 					},
 				)
 			}
@@ -403,7 +402,7 @@ build_draws :: proc(v: ^View, scroll: f32) {
 					text.Draw {
 						sprite = &e.label.sprite,
 						baseline = {x, text.baseline_y(e.label.line.metrics, f64(top), f64(h))},
-						clip = metal.Rect{f64(clip.left), f64(clip.top), f64(clip.width), f64(clip.height)},
+						clip = gm.Rect{f64(clip.left), f64(clip.top), f64(clip.width), f64(clip.height)},
 					},
 				)
 			}
@@ -476,9 +475,9 @@ scale_matches :: proc(a, b: [2]f64) -> bool {
 // discard the command buffer. Report each successful token to frame_complete once.
 encode :: proc(
 	v: ^View,
-	cmd: ^MTL.CommandBuffer,
-	rpd: ^MTL.RenderPassDescriptor,
-	target: ^MTL.Texture,
+	cmd: ^gm.Command,
+	rpd: ^gm.Pass,
+	target: ^gm.Target,
 ) -> (
 	tok: Frame_Token,
 	err: Error,
@@ -493,7 +492,7 @@ encode :: proc(
 		return {}, .Suspended
 	}
 	r := v.renderer
-	if r.state != .Ready || r.device == nil || !v.painter.ready {
+	if !gm.ready(r) || !v.painter.ready {
 		return {}, .Not_Ready
 	}
 	if cmd == nil || rpd == nil || target == nil {
@@ -503,18 +502,11 @@ encode :: proc(
 	defer if err != .None {
 		invalidate(v)
 	}
-	device := r.device
-	if cmd->device() != device || target->device() != device {
+	size := gm.target_size(target)
+	if gm.color_target(rpd) != target || gm.check_overlay(r, cmd, target, size) != .None {
 		return {}, .Target_Mismatch
 	}
-	usage := target->usage()
-	if target->pixelFormat() != metal.PIXEL_FORMAT || target->sampleCount() != 1 || .RenderTarget not_in usage {
-		return {}, .Target_Mismatch
-	}
-	if rpd->colorAttachments()->object(0)->texture() != target {
-		return {}, .Target_Mismatch
-	}
-	w, h := int(target->width()), int(target->height())
+	w, h := size.x, size.y
 	if w != v.pixels.x || h != v.pixels.y {
 		return {}, .Stale_Target
 	}

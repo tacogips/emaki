@@ -17,9 +17,8 @@ import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import ObjC "core:sys/darwin/ObjectiveC"
 import pb "../../vendor/gekko/pasteboard"
-import MTL "vendor:darwin/Metal"
 import ime "../../vendor/gekko/ime"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 import window "../../vendor/gekko/window"
 import rl "../rich_layout"
@@ -354,10 +353,10 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 // ---------------------------------------------------------------------------
 // Draw and completion
 
-slot_complete :: proc "c" (user: rawptr, cmd: ^MTL.CommandBuffer) {
+slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
 	context = runtime.default_context()
 	s := (^Host_Slot)(user)
-	ok := cmd->status() == .Completed
+	ok := gm.completed(cmd)
 	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
 }
 
@@ -524,7 +523,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	hs.inc = h.frames.slots[idx].inc
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	f.command_buffer->addCompletedHandler(auto_cast blk) // copied by Metal
+	_ = gm.on_complete(f.command_buffer, blk) // both validated before publishing the slot
 	timer_ensure(h)
 	return true
 }

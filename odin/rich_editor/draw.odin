@@ -6,10 +6,10 @@ package rich_editor
 // endEncoding. The created encoder is ended exactly once on every path. Nothing here commits,
 // presents or submits: the parent decides that and owns the command buffer.
 
+import gm "../../vendor/gekko/gpu"
 import rp "../rich_paint"
-import MTL "vendor:darwin/Metal"
 
-BACKGROUND :: MTL.ClearColor{0.97, 0.97, 0.98, 1}
+BACKGROUND :: gm.Clear_Color{0.97, 0.97, 0.98, 1}
 
 // encode_frame writes one panel into the render pass of `cmd`. On success the returned frame
 // handle is still open and pinned: the parent aborts it when the buffer will never execute or
@@ -17,11 +17,11 @@ BACKGROUND :: MTL.ClearColor{0.97, 0.97, 0.98, 1}
 encode_frame :: proc(
 	p: ^Panel,
 	painter: ^rp.Painter,
-	cmd: ^MTL.CommandBuffer,
-	pass: ^MTL.RenderPassDescriptor,
+	cmd: ^gm.Command,
+	pass: ^gm.Pass,
 	logical: [2]f64,
 	media: rp.Media_Provider,
-	clear: MTL.ClearColor = BACKGROUND,
+	clear: gm.Clear_Color = BACKGROUND,
 ) -> (
 	frame: rp.Frame_Handle,
 	gen: u64,
@@ -30,17 +30,8 @@ encode_frame :: proc(
 	if p == nil || painter == nil || cmd == nil || pass == nil {
 		return {}, 0, .Invalid
 	}
-	att := pass->colorAttachments()->object(0)
-	if att == nil {
-		return {}, 0, .GPU
-	}
-	target := att->texture()
-	if target == nil {
-		return {}, 0, .GPU
-	}
-	att->setLoadAction(.Clear)
-	att->setStoreAction(.Store)
-	att->setClearColor(clear)
+	target := gm.color_target(pass)
+	if target == nil {return {}, 0, .GPU}
 	f, berr := rp.begin_frame(painter, cmd, pass, target, logical, true, clear)
 	if berr != .None {
 		return {}, 0, paint_error(berr)
@@ -51,14 +42,15 @@ encode_frame :: proc(
 		_ = rp.abort(painter, f)
 		return {}, 0, perr
 	}
-	enc := cmd->renderCommandEncoderWithDescriptor(pass)
+	pixels := gm.target_size(target)
+	enc := gm.begin_clear(painter.renderer, cmd, pass, pixels, clear)
 	if enc == nil {
 		_ = rp.abort(painter, f)
 		return {}, 0, .GPU
 	}
-	enc->setViewport(MTL.Viewport{0, 0, f64(target->width()), f64(target->height()), 0, 1})
+	gm.restore_full(enc, pixels)
 	eerr := rp.encode_panel(painter, handle, enc)
-	enc->endEncoding()
+	gm.end_overlay(enc)
 	if eerr != .None {
 		_ = rp.abort(painter, f) // a poisoned frame can only be aborted
 		return {}, 0, paint_error(eerr)

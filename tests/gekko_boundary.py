@@ -7,7 +7,7 @@ native = re.compile(
     r'setScissorRect|newTextureWithDescriptor|newLibraryWithSource|setRenderPipelineState|'
     r'renderCommandEncoderWithDescriptor|addCompletedHandler|replaceRegion|endEncoding)'
 )
-for entry in ("diagram_window", "drawing_window", "terminal", "diagram_presenter", "hop", "bento_view", "pdf_cache", "pdf_reader"):
+for entry in ("rich_editor", "diagram_window", "drawing_window", "terminal", "diagram_presenter", "hop", "bento_view", "pdf_cache", "pdf_reader"):
     root = Path("odin") / entry
     if not root.is_dir():
         raise SystemExit(f"missing package {root}")

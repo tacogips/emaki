@@ -14,11 +14,10 @@ package main
 import "base:intrinsics"
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 import "../editor"
 import hop "../hop"
 import "../metalview"
-import gm "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
 
@@ -26,10 +25,10 @@ UNDERLINE_RGBA :: [4]f32{0.86, 0.90, 1.0, 1.0}
 UNDERLINE_THICKNESS :: f32(1.5)
 MAX_OVERLAY_QUADS :: 8
 
-slot_complete :: proc "c" (user: rawptr, cmd: ^MTL.CommandBuffer) {
+slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
 	context = runtime.default_context()
 	s := (^Frame_Slot)(user)
-	ok := cmd->status() == .Completed
+	ok := gm.completed(cmd)
 	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
 }
 
@@ -239,11 +238,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, "prepare failed: %v %s", err, metalview.view_detail(&h.view))
 		return false
 	}
-	att := f.pass->colorAttachments()->object(0)
-	if att == nil {
-		return false
-	}
-	target := att->texture()
+	target := gm.color_target(f.pass)
 	if target == nil {
 		return false
 	}
@@ -288,9 +283,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	quads: [MAX_OVERLAY_QUADS]gm.Quad
 	n := overlay_quads(h, quads[:])
 	if n > 0 {
-		att->setLoadAction(.Load)
-		att->setStoreAction(.Store)
-		enc := f.command_buffer->renderCommandEncoderWithDescriptor(f.pass)
+		enc := gm.begin_preserving(f.command_buffer, f.pass, target)
 		if enc == nil {
 			// Reject the entire unsubmitted command buffer. No handler has
 			// been registered and the token still belongs to this call.
@@ -298,9 +291,8 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 			diag(h, "cannot open the overlay encoder")
 			return false
 		}
-		enc->setViewport(MTL.Viewport{0, 0, f64(f.metrics.pixel_w), f64(f.metrics.pixel_h), 0, 1})
 		gm.emit_quads(f.renderer, enc, {f.metrics.width, f.metrics.height}, {f.metrics.pixel_w, f.metrics.pixel_h}, quads[:n], nil)
-		enc->endEncoding()
+		gm.end_overlay(enc)
 	}
 
 	if !register_frame(h, slot, tok, f.sequence, f.metrics, f.command_buffer) {
@@ -324,9 +316,10 @@ block_factory: Block_Factory = real_block
 // Publishes one encoded frame. The completion block is created first: a failure leaves no
 // counter, sequence or slot metadata behind and completes the token exactly once as failed.
 // `cmd` may be nil only when the factory fails (tests).
-register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, seq: u32, m: window.Metrics, cmd: ^MTL.CommandBuffer) -> bool {
+register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, seq: u32, m: window.Metrics, cmd: ^gm.Command) -> bool {
 	blk := block_factory(slot)
-	if blk == nil {
+	if blk == nil || cmd == nil {
+		if blk != nil {blk->release()}
 		token_complete(h, tok, false)
 		fail(h, "cannot create the GPU completion block")
 		return false
@@ -356,7 +349,7 @@ register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, 
 	}
 	slot.block = blk
 	intrinsics.atomic_store_explicit(&slot.state, SLOT_ENCODED, .Release)
-	cmd->addCompletedHandler(auto_cast blk) // copied by Metal
+	_ = gm.on_complete(cmd, blk) // both validated before publishing the slot
 	return true
 }
 

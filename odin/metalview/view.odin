@@ -6,7 +6,7 @@ package metalview
 //
 // Ownership
 //   borrowed (must outlive the view): engine, ui.Window (a dedicated, open scene),
-//     metal.Renderer, the allocator.
+//     gm.Renderer, the allocator.
 //   owned: editor_scene.Adapter, text.Painter, the copied font family, the row cache
 //     (heap Row_Entry records so each text.Line keeps a stable address), draw and
 //     quad storage.
@@ -27,11 +27,10 @@ import "../editor"
 import "../editor_scene"
 import "../heightmap"
 import "../vim"
-import metal "../../vendor/gekko/metal"
+import gm "../../vendor/gekko/gpu"
 import text "../../vendor/gekko/text"
 import ui "../../vendor/gekko/ui"
 import NS "core:sys/darwin/Foundation"
-import MTL "vendor:darwin/Metal"
 
 GUTTER_WIDTH :: f32(40)
 GUTTER_INSET :: f32(5)
@@ -83,7 +82,7 @@ limits_default :: proc() -> Limits {
 
 Style :: struct {
 	editor:      editor_scene.Style, // surface, selection, caret, caret width, LF marker
-	clear:       MTL.ClearColor, // clears the ENTIRE target in the first pass
+	clear:       gm.Clear_Color, // clears the ENTIRE target in the first pass
 	text:        [4]f32, // straight RGBA ink
 	gutter_fill: ui.Color,
 	gutter_text: [4]f32,
@@ -92,7 +91,7 @@ Style :: struct {
 style_default :: proc() -> Style {
 	return Style {
 		editor = editor_scene.style_default(),
-		clear = MTL.ClearColor{1, 1, 1, 1},
+		clear = gm.Clear_Color{1, 1, 1, 1},
 		text = {0, 0, 0, 1},
 		gutter_fill = ui.Color{0.92, 0.92, 0.92, 1},
 		gutter_text = {0.4, 0.4, 0.4, 1},
@@ -200,7 +199,7 @@ View :: struct {
 	allocator:   runtime.Allocator,
 	eng:         ^editor.Engine,
 	scene:       ^ui.Window,
-	renderer:    ^metal.Renderer,
+	renderer:    ^gm.Renderer,
 	id:          ui.ID,
 	style:       Style,
 	limits:      Limits,
@@ -226,8 +225,8 @@ View :: struct {
 	committed:   bool,
 	suspended:   bool,
 	draws:       [dynamic]text.Draw,
-	quads:       [dynamic]metal.Quad,
-	merged:      [dynamic]metal.Quad, // scene quads spliced with the decoration overlay (encode)
+	quads:       [dynamic]gm.Quad,
+	merged:      [dynamic]gm.Quad, // scene quads spliced with the decoration overlay (encode)
 	ov:          Overlay, // committed decoration quads (clipped, in target points)
 	ov_next:     Overlay, // staged overlay, swapped at commit
 	markers:     [dynamic]^Marker_Label, // committed gutter marker labels (sorted by row)
@@ -235,7 +234,7 @@ View :: struct {
 	fresh_markers: [dynamic]^Marker_Label, // created this attempt (destroyed on rollback)
 	marker_bytes: int, // retained marker label bytes
 	stage_marker_bytes: int,
-	caret_quad:  metal.Rect, // the shaped Vim caret of the last encoded frame
+	caret_quad:  gm.Rect, // the shaped Vim caret of the last encoded frame
 	caret_set:   bool, // whether that frame carried a shaped caret (Vim on, caret visible)
 	syntax:      Syntax, // plaintext until syntax_bind selects a language
 	// staging
@@ -257,7 +256,7 @@ View :: struct {
 	last_text:   text.Error,
 	last_scene:  ui.Frame_Error,
 	last_engine: editor.Error,
-	last_encode: string, // static literal from metal.encode_quads
+	last_encode: string, // static literal from gm.encode_quads
 	detail_buf:  [256]u8,
 	detail_len:  int,
 	stats:       Stats,
@@ -304,7 +303,7 @@ init :: proc(
 	eng: ^editor.Engine,
 	scene: ^ui.Window,
 	id: ui.ID,
-	renderer: ^metal.Renderer,
+	renderer: ^gm.Renderer,
 	style: Style,
 	family: string = "",
 	limits: Limits = {},
@@ -319,7 +318,7 @@ init :: proc(
 	if eng == nil || !eng.ready || scene == nil || !scene.initialized || id == ui.NO_ID {
 		return .Bad_Input
 	}
-	if renderer == nil || renderer.state != .Ready || renderer.device == nil || renderer.queue == nil {
+	if !gm.ready(renderer) {
 		return .Not_Ready
 	}
 	if !style_valid(style) {
@@ -390,7 +389,7 @@ init :: proc(
 	v.fresh = make([dynamic]^Row_Entry, 0, 0, allocator)
 	v.restaged = make([dynamic]^Row_Entry, 0, 0, allocator)
 	v.draws = make([dynamic]text.Draw, 0, 0, allocator)
-	v.quads = make([dynamic]metal.Quad, 0, 0, allocator)
+	v.quads = make([dynamic]gm.Quad, 0, 0, allocator)
 	v.syntax.scratch = make([dynamic]text.Color_Run, 0, 0, allocator)
 	v.syntax.hit_ords = make([dynamic]uint, 0, 0, allocator)
 	v.syntax.fmt_hits = make([dynamic]decor.Format_Hit, 0, 0, allocator)
@@ -400,7 +399,7 @@ init :: proc(
 	v.syntax.marker_blob = make([dynamic]u8, 0, 0, allocator)
 	v.syntax.row_start = make([dynamic]int, 0, 0, allocator)
 	v.syntax.row_idx = make([dynamic]int, 0, 0, allocator)
-	v.merged = make([dynamic]metal.Quad, 0, 0, allocator)
+	v.merged = make([dynamic]gm.Quad, 0, 0, allocator)
 	overlay_init(&v.ov, allocator)
 	overlay_init(&v.ov_next, allocator)
 	v.markers = make([dynamic]^Marker_Label, 0, 0, allocator)
@@ -427,7 +426,9 @@ destroy :: proc(v: ^View) {
 	}
 	NS.scoped_autoreleasepool()
 	cancel_capture(v)
-	drain_queue(v)
+	// A failed fence cannot establish that the retained rows are safe to free.
+	if v.outstanding != 0 && !gm.drain(v.renderer) {return}
+	v.outstanding = 0
 	clear(&v.draws) // drop sprite borrows before the rows go
 	rollback_stage(v)
 	for e in v.rows {
@@ -456,19 +457,6 @@ destroy :: proc(v: ^View) {
 		delete(v.family, v.allocator)
 	}
 	v^ = {}
-}
-
-// Waits until every earlier submission on the renderer's queue completed.
-@(private)
-drain_queue :: proc(v: ^View) {
-	r := v.renderer
-	if r != nil && r.state == .Ready && r.queue != nil {
-		if cmd := r.queue->commandBuffer(); cmd != nil {
-			cmd->commit()
-			cmd->waitUntilCompleted()
-		}
-	}
-	v.outstanding = 0
 }
 
 // Marks presentation stale (host exposure, a new drawable, a failed or lost frame).
