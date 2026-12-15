@@ -1,12 +1,20 @@
 # odin/strip_gesture implementation
 
 Headless port of `.raven/strip-reference/crates/emaki-gpui/src/kit/carousel_strip/gesture/{machine,placement}.rs`.
-Design: `design.md`. No window wiring. `odin/strip` and `mise.toml` are untouched.
+Design: `design.md`. No window wiring. `odin/strip` is unchanged. The coordinator wires the gates in `mise.toml`.
 
 ## Verification
 
-Run `mise run test:gesture` from the checkout root. The coordinator verified
-33 native tests in both builds and seven replay tests. Both builds matched
+Run `mise run test:gesture` from the checkout root. The replay package test
+needs `-vet-packages:main`:
+`odin test odin/strip_gesture/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true`.
+Round 1 verified 53 native tests (23 `gesture_test.odin`, 10
+`placement_test.odin`, 20 `independent_test.odin`) in both builds and seven
+replay tests.
+Round 2 aligned the host down order (see `tests.md`) in the model, replay driver
+and independent tests; production `gesture.odin` was already correct and is
+unchanged. The second run passed the same checks, including the new cancellation cases.
+Both builds matched
 7,232 Rust pan transitions and 16,384 click decisions. Raven audited 80
 Lean theorems. Eleven named traces and 100 generated traces replayed
 without tracked leaks or bad frees. The 1,000-sample simulation passed.
@@ -23,11 +31,13 @@ from 365 to 45. A separate case projects past the left edge and clamps to zero.
 | --- | --- |
 | `gesture.odin` | Package `emaki_strip_gesture`: the machine (`Drag_Pan`, `Up_Ownership`, `Outcome`, `Glide`) |
 | `placement.odin` | Hit tests, basis transforms, snapshots, `click_still_valid`, `click_replay_decision`, `placement_moved_step` |
+| `independent_test.odin` | 22 spec-derived differential, boundary, host-sequence and allocation tests |
 | `gesture_test.odin`, `placement_test.odin` | Ports of the Rust tests plus ring, glide edge, robustness, random-invariant and zero-allocation tests |
 | `proofs/Gesture.lean` | Lean 4 core, no Mathlib |
 | `gesture.qnt` | Quint model with `safe`, `init`, `step` and named `Test` runs |
 | `replay/main.odin` | Raven ITF replay driver that calls only the public production procs |
 | `replay/replay_test.odin` | Good trace, altered trace, unknown op, illegal sequence, range and malformed-row checks |
+| `tests/cancel-no-reclaim.itf.json` | Pending Right drag cancelled by Alt+Left. See `tests.md` for the 55 native and eight replay test results. |
 | `tests/basic.itf.json`, `tests/altered-camera.itf.json` | Hand-written traces. The altered one expects `st.cam` 215 and gets 210 at step 2 |
 
 ## Behaviour

@@ -156,3 +156,10 @@ replace_first :: proc(s, old, repl: string) -> (out: string, ok: bool) {
 	}
 	return s, false
 }
+
+@(test)
+test_matching_down_does_not_reclaim :: proc(t: ^testing.T) {
+	ok, f, track := run_trace(t, #load("../tests/cancel-no-reclaim.itf.json", string))
+	testing.expect(t, ok)
+	finish(t, &f, track)
+}

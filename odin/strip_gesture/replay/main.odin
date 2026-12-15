@@ -18,10 +18,12 @@ package main
 // exact integer or an exact multiple of 1/1024 and compares for equality.
 //
 // Host sequences (the replay is the host; the package is the library):
-//   down:  up_on_down, observe_down, press_eligible (after the observation),
-//          match_trigger, claim_gate, begin and up_claim on a claim.
-//   move:  with no button: up_on_move and a cancel of a held drag; else move_to.
-//   up:    a replayed (synthetic) up is ignored; else up_on_up then release.
+//   down:  clear stale ownership and interrupt an over-strip glide. Check
+//          eligibility before observing a refused down. Only a new claim
+//          transfers ownership, so cancelling a drag cannot reclaim it.
+//   move:  clear ownership and cancel on a no-button move, otherwise move_to.
+//   up:    always run up_on_up with the replay flag. Synthetic events pass
+//          through without release.
 //   capture/observe/click: Placement_Snapshot, placement_moved_step and
 //          click_still_valid over the two modelled layouts.
 
@@ -489,7 +491,15 @@ apply_down :: proc(st: ^State, i: In_Exp) -> bool {
 	}
 	mods := to_mods(i.mods)
 	sg.up_on_down(&st.up, b)
-	res := sg.observe_down(&st.d, b, i.over)
+	res := sg.Outcome {
+		kind = .None,
+	}
+	// Only an over-strip down interrupts a glide before eligibility.
+	interrupted := false
+	if sg.drag_phase(&st.d) == .Gliding && i.over {
+		res = sg.observe_down(&st.d, b, i.over)
+		interrupted = true
+	}
 	active := sg.drag_phase(&st.d) != .Idle
 	elig := sg.press_eligible(i.other, i.chrome, active)
 	trig, matched := sg.match_trigger(TRIGGERS[:], b, mods)
@@ -498,6 +508,12 @@ apply_down :: proc(st: ^State, i: In_Exp) -> bool {
 		res = sg.begin(&st.d, trig, sg.Pos{f32(i.x), f32(i.y)})
 		if res.kind == .Claim {
 			sg.up_claim(&st.up, trig.button)
+		}
+	} else {
+		// A refused down cancels or observes without reclaiming the event.
+		after := sg.observe_down(&st.d, b, i.over)
+		if !interrupted {
+			res = after
 		}
 	}
 	st.res = res
@@ -536,14 +552,17 @@ apply_up :: proc(st: ^State, i: In_Exp) -> bool {
 	if !ok {
 		return false
 	}
+	consumed := sg.up_on_up(&st.up, b, i.replaying)
 	if i.replaying {
 		// Synthetic events are ignored while the host replays a click.
 		st.res = sg.Outcome {
 			kind = .Pass,
 		}
+		st.obs = Obs_Act {
+			consumed = consumed,
+		}
 		return true
 	}
-	consumed := sg.up_on_up(&st.up, b, false)
 	axis := sg.Pan_Axis {
 		cam_now = f32(i.cam),
 		scale   = f32(i.scale),

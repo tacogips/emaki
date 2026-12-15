@@ -271,20 +271,27 @@ module gesture {
     clk' = NCLK,
   }
 
-  // Host sequence for a physical down: clear stale ownership for that button,
-  // observe (interrupting a glide or cancelling a different button), evaluate
-  // eligibility after the observation, then claim.
+  // Host sequence for a physical down (view/pan.rs): clear stale ownership for
+  // that button, interrupt only an over-strip glide, evaluate eligibility with
+  // the active phase (Pending, Panning or Gliding), then claim when the gate
+  // opens. A refused down observes (a different button cancels a held drag)
+  // without reclaiming that event.
   action doDown(i: In): bool = {
     val owned0 = if (st.owned >= 0 and st.owned == i.btn) -1 else st.owned
-    val r1 = obsDownR({ ...st, owned: owned0 }, i.btn, i.over)
-    val elig = not(i.other) and not(i.chrome) and r1.s.phase == 0
+    val s0: St = { ...st, owned: owned0 }
+    val interrupted = s0.phase == 3 and i.over
+    val r1: R = if (interrupted) cancelR(s0) else { s: s0, u: okOut(0) }
+    val active = r1.s.phase != 0
+    val elig = not(i.other) and not(i.chrome) and not(active)
     val matched = (i.btn == 1 and i.mods == 0) or (i.btn == 0 and i.mods == 1)
     val gate = i.over and not(i.chrome) and elig and matched
+    val r2 = obsDownR(r1.s, i.btn, i.over)
     val claimed: St = {
       ...r1.s, phase: 1, trig: i.btn, px: i.x, py: i.y, ax: 0, ac: 0, cam: 0, scale: 1, mx: 0,
       hist: [], glide: NOG, owned: i.btn,
     }
-    publishStep("down", i, if (gate) claimed else r1.s, if (gate) okOut(1) else r1.u,
+    val outU = if (gate) okOut(1) else if (interrupted) r1.u else r2.u
+    publishStep("down", i, if (gate) claimed else r2.s, outU,
       { ...NOB, elig: elig, matched: matched, gate: gate }, pl, clk)
   }
 
@@ -434,7 +441,7 @@ module gesture {
   val claimOk: bool =
     res.k != 1 or and {
       op == "down",
-      pre.phase == 0 or (pre.phase == 3 and inp.over) or ((pre.phase == 1 or pre.phase == 2) and inp.btn != pre.trig),
+      pre.phase == 0 or (pre.phase == 3 and inp.over),
       obs.gate,
       st.phase == 1,
       st.owned == inp.btn,
@@ -447,8 +454,17 @@ module gesture {
     op != "down" or and {
       obs.matched == ((inp.btn == 1 and inp.mods == 0) or (inp.btn == 0 and inp.mods == 1)),
       obs.elig == (not(inp.other) and not(inp.chrome) and
-        (pre.phase == 0 or (pre.phase == 3 and inp.over) or ((pre.phase == 1 or pre.phase == 2) and inp.btn != pre.trig))),
+        (pre.phase == 0 or (pre.phase == 3 and inp.over))),
       obs.gate == (inp.over and not(inp.chrome) and obs.elig and obs.matched),
+      // A different down during Pending or Panning cancels anywhere and never
+      // reclaims that event, even when no other button is held.
+      not((pre.phase == 1 or pre.phase == 2) and inp.btn != pre.trig) or and {
+        st.phase == 0,
+        not(obs.elig),
+        not(obs.gate),
+        st.owned == (if (pre.owned == inp.btn) -1 else pre.owned),
+        res == (if (pre.phase == 2) valOut(7, pre.cam) else okOut(8)),
+      },
       // An off-strip down never touches a running glide.
       not(pre.phase == 3 and not(inp.over)) or (st.phase == 3 and st.glide == pre.glide),
       // An over-strip down always interrupts it.
@@ -710,6 +726,15 @@ module gesture {
     .then(doMove(mvI(-50, 0, 0, 200, 1, 1200)))
     .then(doDown(dnI(0, 0, false, false, false, 9, 9)))
     .expect(res == valOut(7, 250) and st.phase == 0 and not(obs.gate) and safe)
+    // Alt+Left over the strip with no other button held cancels a Panning
+    // Right drag without reclaiming that event.
+    .then(doDown(dnI(1, 0, true, false, false, 0, 0)))
+    .then(doMove(mvI(-50, 0, 0, 200, 1, 1200)))
+    .then(doDown(dnI(0, 1, true, false, false, 9, 9)))
+    .expect(res == valOut(7, 250) and st.phase == 0 and not(obs.elig) and not(obs.gate) and obs.matched and st.owned == 1 and safe)
+    .then(doDown(dnI(1, 0, true, false, false, 0, 0)))
+    .then(doDown(dnI(0, 1, true, false, false, 9, 9)))
+    .expect(res == okOut(8) and st.phase == 0 and not(obs.elig) and not(obs.gate) and st.owned == 1 and safe)
     .then(doDown(dnI(1, 0, true, false, false, 0, 0)))
     .then(doUp(upI(0, 0, 0, 0, 200, 1200, 0, true, true)))
     .expect(res == okOut(0) and st.phase == 1 and safe)

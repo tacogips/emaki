@@ -3,3 +3,5 @@ No git writes, publication, network, dependency changes or GUI launches. Generat
 Independently verify functional parity, invariants, proof correspondence, ownership and tests against the sources. Write only review.md with verdict and actionable findings. Do not edit code.
 
 Round 2. Resolve all review.md findings. Align the actual host down order in model, replay and native checks including regression trace. Document and validate via mise run test:gesture and direct test with -vet-packages:main for replay. Preserve review.md. Reviewer only writes review-r2.md and independently verifies the fixes.
+
+Round 3. Verify all round 2 findings against the current files, including checked-in minimized regression fixture, native Pending/Panning and Gliding tests and coordinator gate logs .raven/co-gesture-r3.log and .raven/co-r3-replay.log. Read both previous reports. Write ONLY review-r3.md, preserving prior reviews.

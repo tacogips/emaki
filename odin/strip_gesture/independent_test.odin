@@ -375,6 +375,7 @@ test_indep_glide_dt_rules :: proc(t: ^testing.T) {
 	for gb in bad {
 		x := gb
 		testing.expect_value(t, glide_step(&x, 0.01), Glide_Step.Invalid)
+		testing.expect(t, transmute([4]u32)x == transmute([4]u32)gb)
 		testing.expect_value(t, glide_valid(gb), false)
 		_, ok := glide_projected_rest(gb)
 		testing.expect(t, !ok)
@@ -615,13 +616,25 @@ host_press :: proc() -> Placement_Snapshot {
 host_down :: proc(d: ^Drag_Pan, u: ^Up_Ownership, b: Pan_Button, mods: Pan_Modifiers, p: Pos, over, chrome: bool) -> Outcome {
 	triggers := host_triggers()
 	up_on_down(u, b)
-	res := observe_down(d, b, over)
+	res := Outcome {
+		kind = .None,
+	}
+	interrupted := false
+	if drag_phase(d) == .Gliding && over {
+		res = observe_down(d, b, over)
+		interrupted = true
+	}
 	eligible := press_eligible(false, chrome, drag_phase(d) != .Idle)
 	trig, matched := match_trigger(triggers[:], b, mods)
 	if claim_gate(over, chrome, eligible, matched) {
 		res = begin(d, trig, p)
 		if res.kind == .Claim {
 			up_claim(u, trig.button)
+		}
+	} else {
+		after := observe_down(d, b, over)
+		if !interrupted {
+			res = after
 		}
 	}
 	return res
@@ -989,4 +1002,49 @@ test_indep_no_allocator_use_on_any_path :: proc(t: ^testing.T) {
 	testing.expect_value(t, track.total_free_count, i64(0))
 	testing.expect_value(t, temp_track.total_allocation_count, i64(0))
 	testing.expect_value(t, len(track.bad_free_array), 0)
+}
+
+@(test)
+test_matching_down_cancels_without_reclaim :: proc(t: ^testing.T) {
+	for moving in ([2]bool{false, true}) {
+		d := new_drag()
+		u: Up_Ownership
+		expect_out(t, host_down(&d, &u, .Right, {}, {0, 0}, true, false), .Claim)
+		if moving {
+			expect_out(t, move_to(&d, {-100, 0}, 0, axis_at(500)), .Set_Visual, 600)
+		}
+		r := host_down(&d, &u, .Left, {alt = true}, {9, 9}, true, false)
+		if moving {
+			expect_out(t, r, .Settle, 600)
+		} else {
+			expect_out(t, r, .None)
+		}
+		testing.expect_value(t, drag_phase(&d), Phase.Idle)
+		testing.expect(t, owns(&u, .Right))
+		testing.expect(t, !up_on_up(&u, .Left, false))
+		testing.expect(t, up_on_up(&u, .Right, false))
+	}
+}
+
+@(test)
+test_matching_down_interrupts_glide_before_eligibility :: proc(t: ^testing.T) {
+	for chrome in ([2]bool{false, true}) {
+		d := new_drag()
+		u: Up_Ownership
+		expect_out(t, host_down(&d, &u, .Right, {}, {0, 0}, true, false), .Claim)
+		expect_out(t, move_to(&d, {-40, 0}, 0, axis_at(500)), .Set_Visual, 540)
+		expect_out(t, move_to(&d, {-80, 0}, 0.0078125, axis_at(500)), .Set_Visual, 580)
+		testing.expect(t, up_on_up(&u, .Right, false))
+		expect_out(t, release(&d, .Right, {-90, 0}, 0.015625, axis_at(500), .Free, false, true), .Start_Glide)
+		r := host_down(&d, &u, .Left, {alt = true}, {9, 9}, true, chrome)
+		if chrome {
+			expect_out(t, r, .Settle, 590)
+			testing.expect_value(t, drag_phase(&d), Phase.Idle)
+			testing.expect(t, up_owned(&u) == nil)
+		} else {
+			expect_out(t, r, .Claim)
+			testing.expect_value(t, drag_phase(&d), Phase.Pending)
+			testing.expect(t, owns(&u, .Left))
+		}
+	}
 }

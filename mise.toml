@@ -1070,6 +1070,7 @@ for name in ownership eligibility replayClip sticky threshold cancel scale veloc
 done
 odin test odin/strip_gesture/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/driver-tests"
 odin build odin/strip_gesture/replay -vet -vet-packages:main -out:"$d/replay"
+"$d/replay" odin/strip_gesture/tests/cancel-no-reclaim.itf.json
 "$d/replay" "$d"/*Test.itf.json
 python - "$d" <<'PY'
 from pathlib import Path

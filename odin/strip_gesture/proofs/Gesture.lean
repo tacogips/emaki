@@ -330,7 +330,7 @@ def inv (s : S) : Prop :=
   (s.trig = true ↔ (s.phase = Phase.pending ∨ s.phase = Phase.panning)) ∧
   (s.glide = true ↔ s.phase = Phase.gliding)
 
-/-- States reachable through the transition relation of machine.odin. Cancel,
+/-- States reachable through the transition relation of gesture.odin. Cancel,
 deactivation and a mismatching nothing-to-do release never keep a trigger or
 glide; a wheel interruption and a completed glide return to Idle. -/
 inductive Reach : S → Prop where
