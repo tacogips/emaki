@@ -536,10 +536,10 @@ test_full_result_slot_never_blocks_shutdown_or_release :: proc(t: ^testing.T) {
 		keys[i] = page_key(u32(i), 8)
 	}
 	cache_request(&c, id, keys)
-	time.sleep(100 * time.Millisecond)
+	testing.expect(t, wait_done(&c, MAX_OUTSTANDING), "done list never filled")
 	// The worker stops starting renders while the results are unconsumed.
 	rendered := intrinsics.atomic_load(&src.render_calls)
-	testing.expect(t, rendered >= 1 && rendered <= MAX_OUTSTANDING, "outstanding bound")
+	testing.expect(t, rendered == MAX_OUTSTANDING, "worker must stop exactly at the outstanding bound")
 	// Releasing while the done list is full still completes: queued work is removed.
 	cache_release_consumer(&c, id)
 	cache_shutdown(&c)
