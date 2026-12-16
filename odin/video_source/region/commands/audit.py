@@ -6,7 +6,8 @@ import shutil
 import subprocess
 
 DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
-            "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18}
+            "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18,
+            "failedLayerTest": 9, "pendingAbandonTest": 11}
 SEEDS = (69374795, 69374796)
 OPS = set("init open close show seek dispose replace draw poll current discard command".split())
 STATUSES = set("Ok Full Input Busy Phase Pending Stale Owner Duplicate Device Dimensions "
@@ -59,6 +60,69 @@ def audit_pending_lifecycle(rows):
             raise ValueError(f"invalid pending lifecycle state {index}")
 
 
+def audit_failed_layer(rows):
+    actions = [("init",0,0,0), ("open",2,0,0), ("show",0,0,0),
+               ("draw",1,2,1), ("draw",1,6,-2), ("discard",1,0,0),
+               ("command",1,5,0), ("discard",0,0,0), ("close",0,0,0)]
+    if len(rows) != len(actions):
+        raise ValueError("invalid failed layer length")
+    for index, (row, expected) in enumerate(zip(rows, actions)):
+        if (row["op"], *(number(row[key]) for key in ("i", "j", "k"))) != expected:
+            raise ValueError(f"invalid failed layer action {index}")
+        if row["publish"] is not False:
+            raise ValueError(f"unexpected failed layer publication {index}")
+    if (rows[4]["status"], rows[4]["cleanup"]) != ("Encoding", "Phase"):
+        raise ValueError("missing failed layer cleanup refusal")
+    for index in (3, 5, 6, 7, 8):
+        if (rows[index]["status"], rows[index]["cleanup"]) != ("Ok", "Ok"):
+            raise ValueError(f"invalid failed layer recovery status {index}")
+    # The first ticket must remain the same bound ticket through the failure,
+    # cleanup retry, and command abandonment, not merely occupy the same slot.
+    for index in (3, 4, 5, 6):
+        slot = rows[index]["s"]["a"]
+        if tuple(number(slot[key]) for key in ("phase", "gen", "stamp", "route", "cmd")) != (2, 1, 1, 1, 1):
+            raise ValueError(f"invalid preserved failed layer ticket {index}")
+    for index, phases, stage, retires in ((4,(2,1),1,0), (5,(2,0),1,1),
+                                           (6,(2,0),5,1), (7,(0,0),0,2)):
+        state = rows[index]["s"]
+        actual = (tuple(number(state[n]["phase"]) for n in ("a", "b")),
+                  number(state["x"]), number(state["retires"]), number(state["publishes"]))
+        if actual != (phases, stage, retires, 0):
+            raise ValueError(f"invalid failed layer state {index}")
+
+
+def audit_pending_abandon(rows):
+    actions = [("init",0,0,0), ("open",2,0,0), ("show",0,0,0),
+               ("draw",1,2,1), ("draw",1,2,2), ("poll",0,0,0),
+               ("discard",0,0,0), ("command",1,5,0), ("discard",1,0,0),
+               ("discard",0,0,0), ("close",0,0,0)]
+    if len(rows) != len(actions):
+        raise ValueError("invalid pending abandon length")
+    for index, (row, expected) in enumerate(zip(rows, actions)):
+        if (row["op"], *(number(row[key]) for key in ("i", "j", "k"))) != expected:
+            raise ValueError(f"invalid pending abandon action {index}")
+        status = "Pending" if index == 5 else "Phase" if index == 6 else "Ok"
+        if row["status"] != status or row["cleanup"] != "Ok" or row["publish"] is not False:
+            raise ValueError(f"invalid pending abandon outcome {index}")
+    # Neither a pending poll nor a refused discard may replace a receipt.
+    # Abandonment also preserves both identities until each is retired.
+    for index, slots in ((4, ("a", "b")), (5, ("a", "b")),
+                         (6, ("a", "b")), (7, ("a", "b")), (8, ("a",))):
+        for name in slots:
+            slot = rows[index]["s"][name]
+            expected = (2, 1, 1, 1 if name == "a" else 2, 1)
+            if tuple(number(slot[key]) for key in ("phase", "gen", "stamp", "route", "cmd")) != expected:
+                raise ValueError(f"invalid pending abandon receipt {index} {name}")
+    for index, phases, stage, retires in ((5,(2,2),1,0), (6,(2,2),1,0),
+                                           (7,(2,2),5,0), (8,(2,0),5,1),
+                                           (9,(0,0),0,2)):
+        state = rows[index]["s"]
+        actual = (tuple(number(state[n]["phase"]) for n in ("a", "b")),
+                  number(state["x"]), number(state["retires"]), number(state["publishes"]))
+        if actual != (phases, stage, retires, 0):
+            raise ValueError(f"invalid pending abandon state {index}")
+
+
 def corpus(folder):
     names = {f"{name}.0.itf.json": length for name, length in DIRECTED.items()}
     names.update({f"random-{seed}.{i}.itf.json": 41 for seed in SEEDS for i in range(100)})
@@ -74,6 +138,10 @@ def corpus(folder):
         rows = trace["states"]
         if name == "pendingLifecycleTest.0.itf.json":
             audit_pending_lifecycle(rows)
+        if name == "failedLayerTest.0.itf.json":
+            audit_failed_layer(rows)
+        if name == "pendingAbandonTest.0.itf.json":
+            audit_pending_abandon(rows)
         if (trace["#meta"]["status"] != "ok" or trace["#meta"]["source"] != "commands.qnt" or
                 trace["vars"] != ["cleanup", "i", "j", "k", "op", "publish", "s", "status"] or
                 len(rows) != length or rows[0]["op"] != "init"):
@@ -178,4 +246,4 @@ if __name__ == "__main__":
         raise ValueError("expected evidence path under .raven")
     destination.mkdir(mode=0o700)
     verify(destination, run_stage, audit_quint_output)
-    print("PASS seven directed and 200 random command traces, both builds and both negative controls")
+    print(f"PASS {len(DIRECTED)} directed and 200 random command traces, both builds and both negative controls")

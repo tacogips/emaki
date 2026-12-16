@@ -180,4 +180,23 @@ module commands {
     .then(command(1,3)).then(observe("poll",1,0)).expect(not(publish) and s.x == 3 and used(s) == 1)
     .then(observe("poll",0,0)).expect(not(publish) and s.x == 0 and used(s) == 0)
     .then(close).expect(safe and s.cap == 0 and s.publishes == 0 and s.retires == 2)
+  // A failed later layer leaves the earlier bound ticket untouched. Its
+  // refused cleanup is a separate Ready debt, resolved before discarding
+  // the command and retiring the original ticket.
+  run failedLayerTest = init.then(start(2)).then(display("show"))
+    .then(draw(1,2,1)).then(draw(1,6,-2))
+    .expect(safe and status == "Encoding" and cleanup == "Phase" and s.a.phase == 2 and s.b.phase == 1)
+    .then(observe("discard",1,0)).expect(safe and s.a.phase == 2 and s.x == 1 and used(s) == 1)
+    .then(command(1,5)).then(observe("discard",0,0))
+    .expect(safe and used(s) == 0 and s.x == 0 and s.retires == 2 and s.publishes == 0)
+    .then(close).expect(safe and s.cap == 0)
+  run pendingAbandonTest = init.then(start(2)).then(display("show"))
+    .then(draw(1,2,1)).then(draw(1,2,2))
+    .then(observe("poll",0,0)).expect(status == "Pending" and used(s) == 2 and s.x == 1)
+    .then(observe("discard",0,0)).expect(status == "Phase" and used(s) == 2)
+    .then(command(1,5)).then(observe("discard",1,0))
+    .expect(safe and used(s) == 1 and s.x == 5 and s.retires == 1)
+    .then(observe("discard",0,0))
+    .expect(safe and used(s) == 0 and s.x == 0 and s.retires == 2 and s.publishes == 0)
+    .then(close).expect(safe and s.cap == 0)
 }
