@@ -105,6 +105,19 @@ test "$#" -eq 5
 for seed in 17 83 211; do
   .raven/raven quint test "$model" safe 100 40 "$seed"
 done
+model=odin/video_pass/decisions/ownership.qnt
+export RAVEN_RUNNER=odin/video_pass/decisions/ownership_replay
+mkdir "$out/ownership"
+.raven/raven quint check "$model"
+odin build "$RAVEN_RUNNER" -vet -vet-packages:main -out:"$out/ownership/replay"
+quint test "$model" --match '_run$' --backend rust --seed=17 --out-itf "$out/ownership/{test}.itf.json"
+set -- "$out/ownership"/*.itf.json
+test "$#" -eq 17
+"$out/ownership/replay" "$@"
+for seed in 17 83 211; do
+  .raven/raven quint test "$model" safe 100 40 "$seed"
+done
+python -B odin/video_pass/ownership_mutations.py "$out/ownership"
 for mode in -debug -o:speed; do
   for pkg in odin/video_pass/decisions odin/video_pass odin/video_pass/editor; do
     odin test "$pkg" -vet "$mode" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/${pkg##*/}-$mode"

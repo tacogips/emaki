@@ -72,7 +72,7 @@ ordered_fallback_and_command_disposition :: proc(t: ^testing.T) {
 	slots := []rl.Media{{0, {0, 0, 24, 16}}, {1, {12, 0, 20, 16}}}
 	view := rl.View{inputs={viewport={0, 0, 32, 16}}, media=slots, raw_media=slots}
 	params := rp.Panel_Params{bounds={0, 0, 32, 16}, clip={0, 0, 32, 16}, media=rp.routing_provider()}
-	for trial in 0 ..< 5 {
+	for trial in 0 ..< 6 {
 		h = {c=&c, other=&other, fail=trial==1}
 		tr: rf.Frame
 		if !testing.expect_value(t, rf.begin(&tr, &fixture, {32, 16}), .Ok) {return}
@@ -87,6 +87,19 @@ ordered_fallback_and_command_disposition :: proc(t: ^testing.T) {
 		if !testing.expect(t, result.accepted) {rp.abort(&p, f); return}
 		key, cookie := result.key, result.command
 		testing.expect_value(t, report_discard(&c, key, cookie+1).status, .Stale)
+		for field in 0 ..< 7 {
+			other := key
+			switch field {
+			case 0: other.host += 1
+			case 1: other.command += 1
+			case 2: other.target += 1
+			case 3: other.panel.index += 1
+			case 4: other.panel.frame.gen += 1
+			case 5: other.pass.serial += 1
+			case 6: other.pass.owner += 1
+			}
+			testing.expect_value(t, report_discard(&c, other, cookie).status, .Stale)
+		}
 		if h.fail {
 			testing.expect_value(t, result.stage, .Poster)
 			testing.expect_value(t, result.painter, .Callback)
@@ -110,11 +123,15 @@ ordered_fallback_and_command_disposition :: proc(t: ^testing.T) {
 		tr.submitted = true
 		if trial != 3 {testing.expect_value(t, report_submission(&c, key, cookie), .Ok)}
 		testing.expect_value(t, gt.wait(&tr.work), .Ok)
+		if trial == 5 {
+			testing.expect_value(t, close(&c), .Busy)
+			testing.expect_value(t, encode_prepared(&c, &h, panel, target, 3, 7, hooks).status, .Closed)
+		}
 		current := auth
 		if trial == 4 {current.damage += 1}
 		done := report_terminal(&c, key, cookie, true, current)
 		testing.expect(t, done.retired)
-		testing.expect_value(t, done.publish, trial != 4)
+		testing.expect_value(t, done.publish, trial < 4)
 		testing.expect_value(t, report_terminal(&c, key, cookie, true, auth).status, .Duplicate)
 		bytes, st := gt.take_bgra(&tr.work, context.temp_allocator)
 		if !testing.expect_value(t, st, .Ok) {return}

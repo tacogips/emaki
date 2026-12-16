@@ -29,10 +29,11 @@ Composer :: struct {
 	snapshot: gpu.Renderer,
 	panel: rawptr,
 	host, owner, serial: u64,
-	busy, active, closed, terminal_ok, terminal_seen: bool,
+	busy, active, closing, closed, terminal_ok, terminal_seen: bool,
 	batch: Batch,
 	state: d.Disposition_State,
 	binding: rp.Frame_Binding,
+	key: Batch_Key,
 	target: uintptr,
 	size: [2]int,
 	publication: [2]d.Publication_Entry,
@@ -46,8 +47,16 @@ Authority :: struct {
 	resolve: proc(user: rawptr, req: rp.Media_Request, ordinal: int) -> (Placement, bool),
 }
 
+// Stable identity for reports after the owner has released its command.
+Batch_Key :: struct {
+	pass: vs.Pass_Key,
+	host: u64,
+	panel: rp.Panel_Handle,
+	command, target: uintptr,
+}
+
 Report :: struct {
-	key: vs.Pass_Key,
+	key: Batch_Key,
 	command: uintptr,
 	frame: rp.Frame_Handle,
 	damage: u64,
@@ -81,6 +90,7 @@ guard :: proc(c: ^Composer) -> pb.Status {
 
 close :: proc(c: ^Composer) -> pb.Status {
 	if st := guard(c); st != .Ok {return st}
+	c.closing = true
 	if c.active {return .Busy}
 	c.closed = true
 	return .Ok
@@ -89,7 +99,7 @@ close :: proc(c: ^Composer) -> pb.Status {
 @(private)
 report :: proc(c: ^Composer, st: pb.Status, publish := false) -> Report {
 	b := &c.batch
-	r := Report{frame=c.binding.frame, damage=b.damage, key=b.key, command=c.binding.command, accepted=b.accepted, stage=b.failed,
+	r := Report{frame=c.binding.frame, damage=b.damage, key=c.key, command=c.binding.command, accepted=b.accepted, stage=b.failed,
 	            ordinal=b.ordinal, painter=b.painter, status=st, pass=b.pass, retired=!c.active, publish=publish}
 	for e, i in b.entries[:b.count] {r.results[i], r.cleanup[i] = e.result, e.cleanup}
 	return r
@@ -98,7 +108,7 @@ report :: proc(c: ^Composer, st: pb.Status, publish := false) -> Report {
 @(private)
 matches :: proc(c: ^Composer, a: Authority) -> bool {
 	b := &c.batch
-	if a.panel != c.panel || a.host != c.host || a.layout != b.layout || a.damage != b.damage ||
+	if c.closing || a.panel != c.panel || a.host != c.host || a.layout != b.layout || a.damage != b.damage ||
 	   a.current == nil || c.renderer^ != c.snapshot || !a.current(a.user, c.panel, c.host, b.layout, b.damage) {return false}
 	for e in b.entries[:b.count] {
 		if a.resolve == nil {return false}
@@ -113,12 +123,15 @@ matches :: proc(c: ^Composer, a: Authority) -> bool {
 encode_prepared :: proc(c: ^Composer, panel: rawptr, handle: rp.Panel_Handle, target: rp.Scope_Target,
                         layout, damage: u64, hooks: Hooks) -> Report {
 	if st := guard(c); st != .Ok {return {status=st}}
+	if c.closing {return {status=.Closed}}
 	if c.active {return {status=.Busy}}
 	if panel != c.panel || target.renderer != c.renderer || c.renderer^ != c.snapshot {return {status=.Stale}}
 	c.busy = true
 	composer_busy = true
 	defer {c.busy = false; composer_busy = false}
-	return encode_locked(c, handle, target, layout, damage, hooks)
+	serial, ok := d.next_serial(&c.serial)
+	if !ok {return {status=.Exhausted}}
+	return encode_locked(c, handle, target, layout, damage, hooks, serial)
 }
 
 Prepare :: proc(panel: rawptr, painter: ^rp.Painter, frame: rp.Frame_Handle, layout: u64) -> (rp.Panel_Handle, rp.Error)
@@ -129,15 +142,19 @@ Leave :: proc(panel: rawptr)
 encode_frame :: proc(c: ^Composer, panel: rawptr, cmd: ^gpu.Command, pass: ^gpu.Pass, logical: [2]f64,
                      options: pb.Pass_Options, layout, damage: u64, prepare: Prepare, leave: Leave, hooks: Hooks) -> Report {
 	if st := guard(c); st != .Ok {return {status=st}}
+	if c.closing {return {status=.Closed}}
 	if c.active {return {status=.Busy}}
 	if panel != c.panel || c.renderer^ != c.snapshot {return {status=.Stale}}
 	if pass == nil || prepare == nil || leave == nil {return {status=.Input}}
 	c.busy = true
-	defer c.busy = false
+	composer_busy = true
+	defer {c.busy = false; composer_busy = false}
 	target := gpu.color_target(pass)
 	if gpu.check_overlay(c.renderer, cmd, target, options.pixels) != .None {return {status=.Target}}
 	clear := options.load == .Clear
 	if !clear && options.load != .Load {return {status=.Input}}
+	serial, ok := d.next_serial(&c.serial)
+	if !ok {return {status=.Exhausted}}
 	frame, err := rp.begin_frame(c.painter, cmd, pass, target, logical, clear, options.clear)
 	if err != .None {return {status=.Input, painter=err}}
 	handle, e := prepare(panel, c.painter, frame, layout)
@@ -147,7 +164,7 @@ encode_frame :: proc(c: ^Composer, panel: rawptr, cmd: ^gpu.Command, pass: ^gpu.
 		if handle.frame == frame {
 			t := rp.Scope_Target{command=cmd, pass=pass, renderer=c.renderer, target=target, logical=logical,
 			                     pixels=options.pixels, parent=options.parent, clear=clear, color=options.clear}
-			out = encode_locked(c, handle, t, layout, damage, hooks)
+			out = encode_locked(c, handle, t, layout, damage, hooks, serial)
 		} else {
 			out.painter = .Stale
 		}
@@ -162,12 +179,11 @@ encode_frame :: proc(c: ^Composer, panel: rawptr, cmd: ^gpu.Command, pass: ^gpu.
 
 @(private)
 encode_locked :: proc(c: ^Composer, handle: rp.Panel_Handle, target: rp.Scope_Target,
-                      layout, damage: u64, hooks: Hooks) -> Report {
-	serial, ok := d.next_serial(&c.serial)
-	if !ok {return {status=.Exhausted}}
+                      layout, damage: u64, hooks: Hooks, serial: u64) -> Report {
 	c.batch = {key={c.owner, serial}, layout=layout, damage=damage, ordinal=-1}
 	c.binding = {handle.frame, c.owner, serial, uintptr(target.command)}
 	c.size, c.target = target.pixels, uintptr(target.target)
+	c.key = {c.batch.key, c.host, handle, c.binding.command, c.target}
 	c.state, c.publication = {}, {}
 	c.terminal_ok, c.terminal_seen = false, false
 	w := Walk{b=&c.batch, target=target, hooks=hooks, ordinal=-1}
@@ -182,14 +198,14 @@ encode_locked :: proc(c: ^Composer, handle: rp.Panel_Handle, target: rp.Scope_Ta
 }
 
 @(private)
-check :: proc(c: ^Composer, key: vs.Pass_Key, cookie: uintptr) -> pb.Status {
+check :: proc(c: ^Composer, key: Batch_Key, cookie: uintptr) -> pb.Status {
 	if st := guard(c); st != .Ok {return st}
-	if !c.batch.accepted || key != c.batch.key || cookie != c.binding.command {return .Stale}
+	if !c.batch.accepted || key != c.key || !d.command_matches(c.binding.command, cookie) {return .Stale}
 	if !c.active {return .Duplicate}
 	return .Ok
 }
 
-authorize_commit :: proc(c: ^Composer, key: vs.Pass_Key, cmd: ^gpu.Command, target: ^gpu.Target, a: Authority) -> pb.Status {
+authorize_commit :: proc(c: ^Composer, key: Batch_Key, cmd: ^gpu.Command, target: ^gpu.Target, a: Authority) -> pb.Status {
 	if st := check(c, key, uintptr(cmd)); st != .Ok {return st}
 	if c.state.phase != .Recording || c.batch.failed != .None {return .Phase}
 	if uintptr(target) != c.target {return .Stale}
@@ -225,7 +241,7 @@ transfer :: proc(c: ^Composer) -> pb.Status {
 	return .Ok
 }
 
-report_submission :: proc(c: ^Composer, key: vs.Pass_Key, cookie: uintptr) -> pb.Status {
+report_submission :: proc(c: ^Composer, key: Batch_Key, cookie: uintptr) -> pb.Status {
 	if st := check(c, key, cookie); st != .Ok {return st}
 	c.busy = true
 	composer_busy = true
@@ -258,12 +274,13 @@ reconcile :: proc(c: ^Composer, a: Authority) -> Report {
 	}
 	if !c.state.painter_retired {
 		err: rp.Error
-		if discard {
+		effect := d.release_effect(c.state, c.terminal_seen)
+		if effect == .Abort {
 			err = rp.release_discarded(c.painter, c.binding)
 			if err == .None {d.disposition_step(&c.state, .Discard_Retired)}
 		} else if c.terminal_seen {
-			if c.state.retirement_failed {return report(c, .Phase)}
-			if c.state.token {
+			if effect == .Wait {return report(c, .Phase)}
+			if effect == .Complete {
 				err = rp.complete_owned(c.painter, c.binding)
 			} else {
 				err = rp.release_terminal(c.painter, c.binding)
@@ -293,7 +310,7 @@ reconcile :: proc(c: ^Composer, a: Authority) -> Report {
 	return report(c, st, can_publish)
 }
 
-report_discard :: proc(c: ^Composer, key: vs.Pass_Key, cookie: uintptr) -> Report {
+report_discard :: proc(c: ^Composer, key: Batch_Key, cookie: uintptr) -> Report {
 	if st := check(c, key, cookie); st != .Ok {return {status=st}}
 	c.busy = true
 	composer_busy = true
@@ -302,7 +319,7 @@ report_discard :: proc(c: ^Composer, key: vs.Pass_Key, cookie: uintptr) -> Repor
 	return reconcile(c, {})
 }
 
-report_terminal :: proc(c: ^Composer, key: vs.Pass_Key, cookie: uintptr, success: bool, a: Authority) -> Report {
+report_terminal :: proc(c: ^Composer, key: Batch_Key, cookie: uintptr, success: bool, a: Authority) -> Report {
 	if st := check(c, key, cookie); st != .Ok {return {status=st}}
 	c.busy = true
 	composer_busy = true
@@ -314,7 +331,7 @@ report_terminal :: proc(c: ^Composer, key: vs.Pass_Key, cookie: uintptr, success
 	return reconcile(c, a)
 }
 
-drain :: proc(c: ^Composer, key: vs.Pass_Key, cookie: uintptr, a: Authority) -> Report {
+drain :: proc(c: ^Composer, key: Batch_Key, cookie: uintptr, a: Authority) -> Report {
 	if st := check(c, key, cookie); st != .Ok {return {status=st}}
 	c.busy = true
 	composer_busy = true

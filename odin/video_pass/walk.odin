@@ -2,6 +2,7 @@
 package video_pass
 
 import rp "../rich_paint"
+import d "decisions"
 import vs "../video_source"
 import mp "../media_playback"
 import gpu "../../vendor/gekko/gpu"
@@ -226,7 +227,7 @@ media :: proc(ctx: vs.Pass_Context, w: ^Walk) -> pb.Status {
 	if st := emit(ctx, w, .Matte); st != .Ok {return st}
 	if p.decoded && entry.visible {
 		st, issued := vs.draw_pass(ctx, entry.item)
-		if issued {entry.result.phase = .Bound}
+		if d.draw_bound(issued, st == .Ok) {entry.result.phase = .Bound}
 		entry.result.gpu = st
 		if st != .Ok {fail(w, .Video, .Metal); return st}
 	} else if !p.decoded && p.has_poster {
