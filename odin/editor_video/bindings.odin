@@ -24,6 +24,7 @@ Resident :: struct {
 	incarnation,layout: u64,
 	request: rp.Media_Request,
 	visual: Visual,
+	token: Placement_Token,
 	store: r.Rich_Store,
 	session: mp.Session,
 	initialized,disposed,projected: bool,
@@ -40,6 +41,7 @@ Host :: struct {
 	output: mp.Output,
 	allocator: runtime.Allocator,
 	residents: [2]Resident,
+	capture: Capture,
 	busy,closing,blocked,invalid: bool,
 }
 
@@ -94,6 +96,7 @@ stop :: proc(s: ^Resident) {
 
 @(private)
 revoke :: proc(s: ^Resident) {
+	s.token = {}
 	s.layout = 0
 	if s.key.state == .Live || s.key.state == .Failed {
 		move(s,.Revoke)
@@ -125,6 +128,7 @@ invalidate :: proc(user: rawptr,items: []r.Rich_Element,replaced: bool) {
 	h.busy = true
 	defer h.busy = false
 	h.blocked = false
+	clear_tokens(h)
 	for &s in h.residents {
 		s.layout = 0
 		if s.key.state != .Live && s.key.state != .Failed {continue}
@@ -209,7 +213,7 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 		el := items[index]
 		v,video := el.media.(r.Video)
 		if !video || count == 2 || !d.supported_key(v.src,v.poster.present,v.poster.value) {continue}
-		req,valid,visible := placement(view,vp,raw,view.media[published])
+		req,valid,visible := request_for_slot(view,vp,raw,view.media[published])
 		if !valid {return}
 		if !visible {continue}
 		selected[count] = {el.id,v.src,v.poster.present,v.poster.value}
@@ -275,10 +279,8 @@ service :: proc(h: ^Host) -> re.Error {
 close :: proc(h: ^Host) -> re.Error {
 	if h == nil || h.self == nil {return .None}
 	if !available(h) {return .Busy}
-	if !h.closing {
-		if e := re.detach_media_observer(h.panel,h); e != .None {return e}
-		h.closing = true
-	}
+	if h.panel.busy != 0 {return .Busy}
+	h.closing = true
 	h.busy = true
 	done := true
 	for &s in h.residents {
@@ -287,7 +289,8 @@ close :: proc(h: ^Host) -> re.Error {
 		if s.key.state != .Free {done = false}
 	}
 	h.busy = false
-	if !done {return .Busy}
+	if !done || h.capture.pending {return .Busy}
+	if e := re.detach_media_observer(h.panel,h); e != .None {return e}
 	h^ = {}
 	return .None
 }

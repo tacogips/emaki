@@ -39,6 +39,7 @@ refresh :: proc(s: ^Resident, result: mp.Status) -> bool {
 	} else if before.stamp.session_id != 0 && mp.display_current(&s.session, before.stamp) {
 		next.stamp = before.stamp
 	}
+	if next != before {s.token = {}}
 	s.visual = next
 	return next != before
 }

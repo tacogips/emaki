@@ -10,7 +10,7 @@ import mp "../media_playback"
 import gpu "../../vendor/gekko/gpu"
 
 @(private)
-placement :: proc(view: rl.View, vp: re.Viewport, raw, published: rl.Media) -> (req: rp.Media_Request, valid, visible: bool) {
+request_for_slot :: proc(view: rl.View, vp: re.Viewport, raw, published: rl.Media) -> (req: rp.Media_Request, valid, visible: bool) {
 	m := vp.metrics
 	if m.width <= 0 || m.height <= 0 || raw.id != published.id {return}
 	origin := [2]f64{vp.bounds.x, vp.bounds.y}
@@ -69,7 +69,7 @@ press :: proc(user: rawptr, view: rl.View, items: []r.Rich_Element, vp: re.Viewp
 		raw := view.raw_media[i]
 		for pub in view.media {
 			if pub.id != raw.id {continue}
-			req, valid, visible := placement(view, vp, raw, pub)
+			req, valid, visible := request_for_slot(view, vp, raw, pub)
 			if !valid {return}
 			c := req.clip
 			if !visible || x < c.x || y < c.y || x >= c.x+c.width || y >= c.y+c.height {break}

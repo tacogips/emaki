@@ -52,14 +52,16 @@ controls :: proc(batch: ^Chrome, req: ^rp.Media_Request, visual: Visual, failed:
 @(private)
 draw_video :: proc(user: rawptr, renderer: ^gpu.Renderer, enc: ^gpu.Encoder, req: ^rp.Media_Request, layout: u64) -> bool {
 	h := (^Host)(user)
-	if !available(h) || h.closing || h.invalid {return false}
+	if (!available(h) && !h.capture.encoding) || h.closing || h.invalid {return false}
+	was_busy := h.busy
 	h.busy = true
-	defer h.busy = false
+	defer h.busy = was_busy
 	visual: Visual
 	failed := false
-	for &s in h.residents {
+	for &s,i in h.residents {
 		if s.layout == 0 || s.key.id != req.id {continue}
-		if s.layout != layout || s.request != req^ {return true}
+		if s.layout != layout || s.request != req^ {s.token = {};return true}
+		stage(h,i)
 		visual, failed = s.visual, s.key.state == .Failed
 		break
 	}

@@ -18,7 +18,8 @@ reject_video_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Re
 // The test fixture is paused exactly halfway through the second request.
 // Read back BGRA without a second conversion or an intermediate image.
 @(private)
-check_controls :: proc(t: ^testing.T, p: ^re.Panel, req: rp.Media_Request) {
+check_controls :: proc(t: ^testing.T, h: ^Host, req: rp.Media_Request) {
+	p := h.panel
 	fixture: gt.Fixture
 	if !testing.expect_value(t, gt.init(&fixture), .Ok) {return}
 	defer testing.expect_value(t, gt.destroy(&fixture), .Ok)
@@ -29,17 +30,45 @@ check_controls :: proc(t: ^testing.T, p: ^re.Panel, req: rp.Media_Request) {
 	painter: rp.Painter
 	if !testing.expect_value(t, rp.painter_init(&painter, renderer, &tp, context.allocator), .None) {return}
 	defer testing.expect_value(t, rp.painter_destroy(&painter), .None)
+	abandoned: rf.Frame
+	if !testing.expect_value(t, rf.begin(&abandoned, &fixture, req.pixels), .Ok) {return}
+	dropped, _, drop_serial, drop_err := encode_capture(h, &painter, abandoned.cmd, abandoned.pass, req.logical)
+	rf.release(&abandoned)
+	if !testing.expect_value(t, drop_err, .None) {return}
+	testing.expect_value(t, rp.abort(&painter, dropped), .None)
+	testing.expect_value(t, finish_capture(h, drop_serial, dropped, false), .None)
+	_, exposed := placement(h, req.id)
+	testing.expect(t, !exposed && !h.capture.pending)
 	capture: rf.Frame
 	if !testing.expect_value(t, rf.begin(&capture, &fixture, req.pixels), .Ok) {return}
 	defer rf.release(&capture)
-	frame, gen, err := re.encode_frame(p, &painter, capture.cmd, capture.pass, req.logical,
+	frame, gen, serial, err := encode_capture(h, &painter, capture.cmd, capture.pass, req.logical,
 	                                   {draw = reject_video_fallback})
 	if !testing.expect_value(t, err, .None) {return}
+	defer {
+		if h.capture.pending {testing.expect_value(t, finish_capture(h, serial, frame, false), .None)}
+	}
+	_, exposed = placement(h, req.id)
+	testing.expect(t, !exposed && serial != drop_serial)
+	_, _, _, again := encode_capture(h, &painter, capture.cmd, capture.pass, req.logical)
+	testing.expect_value(t, again, .Busy)
+	testing.expect_value(t, finish_capture(h, drop_serial, frame, true), .Stale)
+	testing.expect_value(t, finish_capture(h, serial, dropped, true), .Stale)
 	token, submitted := rp.submit(&painter, frame)
-	if !testing.expect_value(t, submitted, .None) {return}
+	if !testing.expect_value(t, submitted, .None) {
+		testing.expect_value(t, rp.abort(&painter, frame), .None)
+		return
+	}
 	done := rf.finish(&capture, true)
 	testing.expect_value(t, rp.complete(&painter, token), .None)
 	if !testing.expect_value(t, done, .Ok) {return}
+	_, exposed = placement(h, req.id)
+	testing.expect(t, !exposed)
+	testing.expect_value(t, finish_capture(h, serial, frame, true), .None)
+	testing.expect_value(t, finish_capture(h, serial, frame, true), .Stale)
+	placed, visible := placement(h, req.id)
+	testing.expect(t, visible && placed.serial == serial && placed.generation == gen &&
+	                  placed.request == req && placed.stamp.slot == 5 && current(h, placed.binding))
 	testing.expect_value(t, re.frame_finished(p, gen, true), .None)
 	bytes, read := gt.take_bgra(&capture.work, context.temp_allocator)
 	if !testing.expect_value(t, read, .Ok) {return}
