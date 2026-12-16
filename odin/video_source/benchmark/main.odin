@@ -24,5 +24,9 @@ main :: proc() {
 		}
 	}
 	v.check(gt.destroy(&f) == .Ok,"destroy")
-	fmt.println("PASS 5 pairs 600 timed frames")
+	when v.MEMORY_PROFILE {
+		fmt.println("PASS 5 pairs 600 profiled frames")
+	} else {
+		fmt.println("PASS 5 pairs 600 timed frames")
+	}
 }

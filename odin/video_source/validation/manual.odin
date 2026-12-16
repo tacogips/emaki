@@ -86,6 +86,24 @@ near :: proc(data: []u8, rgb: [3]u8) -> bool {
 	return true
 }
 
+// Run separately from timing. The OS samples include other device users in
+// this process. Record logical lease counters alongside each observation.
+MEMORY_PROFILE :: #config(VIDEO_SOURCE_MEMORY_PROFILE, false)
+
+@(private)
+observe :: proc(f: ^gt.Fixture, opt: Options, slot: int, point: string) {
+	when MEMORY_PROFILE {
+		if opt.validate {return}
+		m := gt.memory(f)
+		check(m.device_valid && m.resident_valid, "memory observation")
+		a, b, p := av.counters(), vs.counters(), pb.counters()
+		fmt.printfln("MEM %d %v %d %s device=%d resident=%d cv=%d rgba=%d scratch=%d upload=%d tickets=%d wrappers=%d textures=%d commands=%d",
+			opt.round, opt.mode, slot, point, m.device_allocated, m.resident, a.cv_live_bytes, a.rgba_live_bytes,
+			b.scratch_live_bytes, b.upload_live_bytes, b.tickets_live, p.wrapper_made-p.wrapper_released,
+			p.upload_made-p.upload_released, p.command_retained-p.command_released)
+	}
+}
+
 Timing :: struct {decode, encode, completion, total: i64}
 
 draw :: proc(f: ^gt.Fixture, b: ^vs.Bridge, target: ^gt.Color, c: Clip, opt: Options, i: int,
@@ -103,6 +121,7 @@ draw :: proc(f: ^gt.Fixture, b: ^vs.Bridge, target: ^gt.Color, c: Clip, opt: Opt
 	start := time.tick_now()
 	res := vs.encode(b,gt.handle(&cmd),gt.target(target))
 	timing.encode = i64(time.tick_diff(start,time.tick_now()))
+	when MEMORY_PROFILE {observe(f,opt,i,"encoded")}
 	if res.phase != .Bound || res.playback.kind != .OK || res.gpu != .Ok || res.cleanup != .Ok {
 		if gt.discard(&cmd) == .Ok && res.phase != .Vacant {_ = vs.discarded(b,res.receipt)}
 		fmt.eprintln("encode", res)
@@ -127,8 +146,10 @@ draw :: proc(f: ^gt.Fixture, b: ^vs.Bridge, target: ^gt.Color, c: Clip, opt: Opt
 		delete(data)
 	}
 	closed := gt.close(&cmd)
+	when MEMORY_PROFILE {observe(f,opt,i,"closed")}
 	status, allowed := vs.poll(b,r)
 	timing.completion = i64(time.tick_diff(before,time.tick_now()))
+	when MEMORY_PROFILE {observe(f,opt,i,"retired")}
 	if !ok || closed != .Ok || status != .Ok || !allowed {return false}
 	info := res.info
 	if info.slot != u64(i) || info.pts_ms != u64(i)*100 || info.w != u32(size.x) || info.h != u32(size.y) ||
@@ -218,6 +239,7 @@ run :: proc(f: ^gt.Fixture, c: Clip, opt: Options) {
 	vs.reset_counters()
 	pb.reset_counters()
 	memory(f,opt,"before")
+	when MEMORY_PROFILE {observe(f,opt,-1,"before")}
 	size := dimensions(c,opt)
 	store: rich.Rich_Store
 	rich.store_init(&store)
@@ -245,6 +267,7 @@ run :: proc(f: ^gt.Fixture, c: Clip, opt: Options) {
 	check(vs.init(&b,&session,gt.renderer(f),2,context.allocator) == .Ok,"pool")
 	color: gt.Color
 	check(gt.make_color(f,&color,size,.Shared) == .Ok,"target")
+	when MEMORY_PROFILE {observe(f,opt,-1,"target")}
 	check(mp.play(&session).kind == .OK,"play")
 	j, status := mp.take_work(&session)
 	check(status.kind == .OK,"job")
@@ -252,6 +275,7 @@ run :: proc(f: ^gt.Fixture, c: Clip, opt: Options) {
 	check(action.kind == .Open && action.slot == 0,"open")
 	stream, oe := j.source.open(j.source.ctx,j.path,j.request.info,action.slot,j.token)
 	check(oe == .None,"stream")
+	when MEMORY_PROFILE {observe(f,opt,-1,"stream")}
 	action = mp.job_advance(&j,{kind = .Opened},nil)
 	timings := make([]Timing,2*c.samples)
 	defer delete(timings)
@@ -269,6 +293,7 @@ run :: proc(f: ^gt.Fixture, c: Clip, opt: Options) {
 		ev := mp.job_event(&j,{},.None)
 		check(mp.deliver(&session,&ev).accepted,"delivery")
 		t.decode = i64(time.tick_diff(start,time.tick_now()))
+		when MEMORY_PROFILE {observe(f,opt,i,"delivered")}
 		if !draw(f,&b,&color,c,opt,i,&t,&prev) {
 			fmt.eprintln("frame",i,opt.mode,size,c.rotation)
 			check(false,"draw")
@@ -280,17 +305,22 @@ run :: proc(f: ^gt.Fixture, c: Clip, opt: Options) {
 	action = mp.job_advance(&j,{kind = .Item,item = .EOF,elapsed_ms = u64(len(timings))*100},nil)
 	check(action.kind == .Close,"close")
 	stream.close(stream.ctx)
+	when MEMORY_PROFILE {observe(f,opt,-1,"decoder_closed")}
 	action = mp.job_advance(&j,{kind = .Done,elapsed_ms = u64(len(timings))*100},nil)
 	check(action.kind == .Finish,"finish")
 	end := mp.job_event(&j,{},.None)
 	check(mp.deliver(&session,&end).accepted,"terminal event")
 	mp.job_release(&j)
-	check(vs.destroy(&b) == .Ok && gt.release_color(&color) == .Ok,"target teardown")
+	check(vs.destroy(&b) == .Ok,"bridge teardown")
+	when MEMORY_PROFILE {observe(f,opt,-1,"bridge_destroyed")}
+	check(gt.release_color(&color) == .Ok,"target teardown")
+	when MEMORY_PROFILE {observe(f,opt,-1,"target_released")}
 	mp.dispose(&session)
 	check(mp.join_destroy(&session).kind == .OK,"join")
+	when MEMORY_PROFILE {observe(f,opt,-1,"joined")}
 	memory(f,opt,"after")
 	audit(c,opt,size,len(timings))
-	if !opt.validate {
+	if !opt.validate && !MEMORY_PROFILE {
 		for t,i in timings {
 			if i < opt.warmup {continue}
 			fmt.printfln("TIME %d %v %d %d %d %d %d",opt.round,opt.mode,i,t.decode,t.encode,t.completion,t.total)

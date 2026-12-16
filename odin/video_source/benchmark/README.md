@@ -56,3 +56,31 @@ modes returned to 1,212,416 device bytes after every measured pass.
 The separate threaded 320×192 validation showed all eight grid slots in debug
 and five in speed under load. Both reached slot seven. The deterministic
 manual checks covered every slot in both builds, including repeated samples.
+
+## Observe lifetime separately from timing
+
+Use the same private build environment as above. The memory profile records
+the four stages of every frame, including warmup, plus seven setup and
+teardown observations per mode and round. It suppresses timing output because
+sampling and printing change wall times.
+
+```sh
+set -eu
+mkdir -p .raven
+work=$(mktemp -d "$PWD/.raven/video-memory.XXXXXXXX")
+odin build odin/video_source/benchmark -o:speed -vet -strict-style -warnings-as-errors \
+  -define:VIDEO_SOURCE_COUNTERS=true -define:VIDEO_SOURCE_MEMORY_PROFILE=true -out:"$work/profile"
+env -u MTL_DEBUG_LAYER "$work/profile" "$work/input.mov" > "$work/profile.log"
+python3 -B odin/video_source/benchmark/memory.py "$work/profile.log"
+python3 -B odin/video_source/benchmark/memory_test.py "$work/profile.log"
+```
+
+On Apple M4, the five native runs on 2026-12-16 sampled 34,832,384 to
+38,535,168 device bytes after decoder close. At that point no Gekko ticket,
+texture wrapper or command remained live. Destroying the bridge reduced
+the device count to 5,210,112 bytes in all five runs. Releasing the target
+returned it to 1,212,416 bytes, the pre-run value. The session still held a
+display frame until disposal. Isolating the cache from other pool resources
+requires a separate experiment. These snapshots do not establish a leak or
+a device allocation high-water mark. Process residency includes shared
+pages and must not be added to device or logical backing counts.
