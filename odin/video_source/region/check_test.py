@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Negative controls for the incomplete region evidence gate."""
+"""Controls for the region evidence gate."""
 import json
 import importlib.util
 import os
@@ -370,6 +370,13 @@ class ConsumerVerdictControls(unittest.TestCase):
         good += final
         check.audit_consumer(good, stderr, 0)
         check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
+        # A successful allocation audit must be the final stdout record and
+        # cannot be supplied or duplicated on the diagnostics stream.
+        for out, err in ((good + validation + "\n", stderr),
+                         (good.replace(final, ""), stderr + final),
+                         (good, stderr + final)):
+            with self.subTest(out=out, err=err), self.assertRaises(ValueError):
+                check.audit_consumer(out, err, 0)
         for marker in markers:
             for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
                         good.replace(marker, marker.replace("samples=4", "samples=3"))):
@@ -417,6 +424,7 @@ class ConsumerVerdictControls(unittest.TestCase):
         for marker in skips:
             for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
                         good.replace(marker, marker.replace("cases=6", "cases=5")),
+                        good.replace(marker, marker.replace("cases=6", "cases=7")),
                         good.replace(marker, marker.replace("cases=6 ", "")),
                         good.replace(marker, marker.replace("untouched=1", "untouched=0")),
                         good.replace(marker, marker.replace("reuse=1", "reuse=0"))):
@@ -826,11 +834,7 @@ class EvidenceControls(unittest.TestCase):
                 mock.patch.object(check, "audit_odin_replay"):
             self.assertEqual(check.main(), 1)
         self.assertFalse((evidence / "manifest.json").exists())
-        log = (evidence / "incomplete.log").read_text(encoding="utf-8")
-        for stage in check.REQUIRED:
-            self.assertIn(stage, log)
-        self.assertIn("exit=1", log)
-        self.assertEqual(self.invoke(evidence).returncode, 1)
+        self.assertFalse((evidence / ".manifest.pending").exists())
 
     def test_shared_command_failure_stops_later_stages(self):
         verdict = ("PASS 9 directed and 200 random command traces, both builds, "
@@ -880,6 +884,45 @@ class ManifestControls(unittest.TestCase):
 
     def write_manifest(self):
         (self.root / "manifest.json").write_text(json.dumps(self.data), encoding="utf-8")
+
+    def test_publish_only_after_all_logs_validate(self):
+        manifest = self.root / "manifest.json"
+        manifest.unlink()
+        stages = self.data["stages"]
+        for bad in (dict(stages, replay="missing.log"), dict(stages, native=stages["speed"])):
+            with self.assertRaises(ValueError):
+                check.publish_manifest(self.root, self.started, bad)
+            self.assertFalse(manifest.exists())
+            self.assertFalse((self.root / ".manifest.pending").exists())
+        check.publish_manifest(self.root, self.started, stages)
+        self.assertEqual(check.validate_manifest(self.root, self.started), self.data)
+        with self.assertRaises(ValueError):
+            check.publish_manifest(self.root, self.started, stages)
+
+    def test_native_requires_both_complete_runs(self):
+        smoke, consumer = "region-smoke-control.log", "region-consumer-control.log"
+        line = "exit=0 duration=0.140\n"
+        with mock.patch.object(check, "region_smoke_control", return_value=smoke), \
+                mock.patch.object(check, "consumer_control", return_value=consumer):
+            for a, b in ((7, 4), (8, 3), (8, 5), (8, 4)):
+                folder = self.root / f"case-{a}-{b}"
+                folder.mkdir()
+                (folder / smoke).write_text(line * a)
+                (folder / consumer).write_text(line * b)
+                if (a, b) == (8, 4):
+                    name = check.native_stage(folder, self.started, "d" * 64)
+                    self.assertEqual((folder / name).read_text().count(line), 12)
+                else:
+                    with self.assertRaises(ValueError):
+                        check.native_stage(folder, self.started, "d" * 64)
+
+    def test_digest_detects_nested_source_edits(self):
+        path = self.root / "vendor/gekko/pixel_buffer/fixture.odin"
+        path.parent.mkdir(parents=True)
+        path.write_text("first")
+        before = check.source_digest(self.root)
+        path.write_text("other")
+        self.assertNotEqual(before, check.source_digest(self.root))
 
     def test_valid_inventory(self):
         self.assertEqual(check.validate_manifest(self.root, self.started), self.data)

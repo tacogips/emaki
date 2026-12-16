@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail closed until the complete region verification suite exists.
+"""Run and validate the video region verification suite.
 
 Only the verification node invokes this entry point. A manifest is evidence of
 all stages, not a checklist of files that happen to exist.
@@ -107,7 +107,7 @@ def evidence_directory(value):
     return path
 
 
-def validate_manifest(evidence, started_ns):
+def validate_manifest(evidence, started_ns, *, candidate="manifest.json"):
     """Validate a fresh completed manifest and its distinct regular stage logs.
 
     This does not establish that stage contents are truthful or sufficient; a
@@ -121,7 +121,7 @@ def validate_manifest(evidence, started_ns):
             result[key] = value
         return result
 
-    manifest = evidence / "manifest.json"
+    manifest = evidence / candidate
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError("manifest must be a regular file")
     if manifest.stat().st_nlink != 1:
@@ -660,7 +660,7 @@ def audit_consumer(stdout, stderr, status):
 
 
 def consumer_control(evidence):
-    """Build an external public-API consumer; this is partial acceptance."""
+    """Exercise the public API on a validated Metal device."""
     commands = []
     for mode in ("none", "speed"):
         binary = evidence / ("region-consumer-" + mode)
@@ -769,9 +769,69 @@ def audit_mutation_runs(results, folder):
         raise ValueError("missing or duplicate mutation control")
 
 
+def source_digest(root=ROOT):
+    """Detect edits during long builds, including changes inside dependencies."""
+    h = hashlib.sha256()
+    for directory in ("odin", "vendor/gekko", "vendor/raven", "tests", "scripts"):
+        base = root / directory
+        for folder, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
+            for name in sorted(files):
+                path = Path(folder) / name
+                if path.suffix not in (".odin", ".metal", ".py", ".lean", ".qnt", ".json", ".h", ".m"):
+                    continue
+                h.update(path.relative_to(root).as_posix().encode() + b"\0")
+                h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def native_stage(evidence, started_ns, digest):
+    """Archive both audited Metal transcripts as a single native stage."""
+    logs = (region_smoke_control(evidence), consumer_control(evidence))
+    native = evidence / "native.log"
+    with native.open("x", encoding="utf-8") as out:
+        print("source-sha256", digest, file=out)
+        for name, (expected, count) in zip(logs, (("region-smoke-control.log", 8),
+                                                  ("region-consumer-control.log", 4))):
+            if name != expected:
+                raise ValueError("wrong native transcript")
+            path = evidence / name
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mtime_ns < started_ns:
+                raise ValueError("invalid native transcript")
+            raw = path.read_bytes()
+            text = raw.decode()
+            exits = re.findall(r"^exit=.*$", text, re.M)
+            if (len(exits) != count or not text.endswith(exits[-1] + "\n") or
+                    any(not re.fullmatch(r"exit=0 duration=[0-9]+\.[0-9]{3}", x) for x in exits)):
+                raise ValueError("incomplete native transcript")
+            print(name, hashlib.sha256(raw).hexdigest(), file=out)
+            out.write(text)
+    return native.name
+
+
+def publish_manifest(evidence, started_ns, stages):
+    payload = {"complete": True, "failures": [], "skipped": [], "stages": stages}
+    candidate = evidence / ".manifest.pending"
+    final = evidence / "manifest.json"
+    if final.exists() or final.is_symlink():
+        raise ValueError("unexpected existing manifest")
+    with candidate.open("x", encoding="utf-8") as stream:
+        json.dump(payload, stream, sort_keys=True)
+        stream.write("\n")
+    try:
+        if validate_manifest(evidence, started_ns, candidate=candidate.name) != payload:
+            raise ValueError("changed manifest")
+        candidate.rename(final)
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
 def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
+        started_ns = time.time_ns()
+        digest = source_digest()
         stages = package_stages(evidence)
         stages.update(decision_checks(evidence))
         shared_results = []
@@ -790,20 +850,13 @@ def main():
              "--output", str(evidence / "skip-controls")],
         ], results=mutation_results)
         audit_mutation_runs(mutation_results, evidence / "skip-controls")
-        region_smoke_control(evidence)
-        consumer_control(evidence)
+        stages["native"] = native_stage(evidence, started_ns, digest)
         stages["benchmark"] = benchmark_stage(evidence)
-        # Do not publish a partial manifest or pretend that existing parent
-        # checks cover the new feature. This gate must be replaced with the
-        # actual stage runners and strict validation as they are implemented.
-        log = evidence / "incomplete.log"
-        with log.open("x", encoding="utf-8") as stream:
-            stream.write("Region verification suite is incomplete.\n")
-            stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stage: native\n")
-            stream.write("exit=1\n")
-        print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
-        return 1
+        if source_digest() != digest:
+            raise ValueError("verification inputs changed during the run")
+        publish_manifest(evidence, started_ns, stages)
+        print(f"PASS video region stages={len(stages)} source-sha256={digest}")
+        return 0
     except (OSError, ValueError) as exc:
         print(f"region verification rejected: {exc}; exit=1", file=sys.stderr)
         return 1
