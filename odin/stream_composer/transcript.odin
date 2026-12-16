@@ -46,14 +46,18 @@ scroll_points :: proc(top: u64,frac,delta: f64) -> (u64,f64) {
 	// very large integer document position.
 	if delta >= f64(max(i64)) {return max(u64),0}
 	if delta <= -f64(max(i64)) {return 0,0}
-	n := i64(top)
 	d := i64(delta)
 	f := frac+(delta-f64(d))
 	if f < 0 {d -= 1; f += 1}
 	if f >= 1 {d += 1; f -= 1}
-	if d > 0 && n > max(i64)-d {return max(u64),0}
-	if n+d < 0 {return 0,0}
-	return u64(n+d),f
+	if d >= 0 {
+		step := u64(d)
+		if top > max(u64)-step {return max(u64),0}
+		return top+step,f
+	}
+	step := u64(-d)
+	if top < step {return 0,0}
+	return top-step,f
 }
 
 @(private)
@@ -84,8 +88,16 @@ transcript_apply :: proc(t: ^Transcript,viewport: gpu.Rect,update: ^History_Upda
 	v.viewport = viewport
 	v.generation += 1
 	want,frac := t.top,t.fraction
-	if !v.following && len(v.rows) != 0 {
-		rank := history_prefix(h,int(v.anchor.id),update)+u64(t.ordinal)
+	if !v.following && update != nil {
+		entry,ordinal := int(v.anchor.id),t.ordinal
+		if len(v.rows) == 0 {
+			// A suspended pane has no published row. Recover its anchor
+			// from the committed tree before applying the staged prefix.
+			found: bool
+			entry,ordinal,found = history_seek(h,t.top/20)
+			if !found {return .Invalid}
+		}
+		rank := history_prefix(h,entry,update)+u64(ordinal)
 		want = rank*20+t.top%20
 	}
 	if dy != 0 {

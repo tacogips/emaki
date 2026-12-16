@@ -57,4 +57,8 @@ transcript_scroll_preserves_precision_above_f64_integers :: proc(t: ^testing.T) 
 	testing.expect(t,pos == high+3 && f == 0.75)
 	pos,f = scroll_points(0,0,-0.01)
 	testing.expect(t,pos == 0 && f == 0)
+	pos,f = scroll_points(max(u64)-1,0.5,-1.75)
+	testing.expect(t,pos == max(u64)-3 && f == 0.75)
+	pos,f = scroll_points(max(u64),0.5,1)
+	testing.expect(t,pos == max(u64) && f == 0)
 }
