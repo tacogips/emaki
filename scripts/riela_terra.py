@@ -1,4 +1,4 @@
-"""Run a migration loop, or attach to a live JSONL writer. One quota retry per session."""
+"""Start migrations on Terra. Existing Sonnet sessions can retry once on quota failure."""
 import argparse
 import json
 import os
@@ -102,7 +102,9 @@ def records(log):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflow")
-    parser.add_argument("--watch", type=int, help="PID of the existing Riela JSONL writer")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--sonnet-first", action="store_true", help="Try the original workflow with one quota retry")
+    mode.add_argument("--watch", type=int, help="PID of the existing Riela JSONL writer")
     parser.add_argument("--log", type=Path)
     args = parser.parse_args()
     name = args.workflow
@@ -130,6 +132,17 @@ def main():
         code = 0 if last.get("status") == "completed" else 1
     else:
         log = args.log or Path(tempfile.mkdtemp(dir=root, prefix=name + ".")) / "run.jsonl"
+        if not args.sonnet_first:
+            source = defs / name
+            for step in ("implement", "test"):
+                node = source / "nodes" / f"node-{step}.json"
+                if node.exists() and sonnet(json.loads(node.read_text())):
+                    overlay = Path(tempfile.mkdtemp(dir=root, prefix=name + "-terra."))
+                    if not prepare(source, overlay / name, step):
+                        raise SystemExit("workflow changed while preparing Terra")
+                    defs = overlay
+                    break
+            return run(name, defs, log)
         code = run(name, defs, log)
     failure = quota_failure(records(log), name)
     if not failure:
