@@ -134,6 +134,8 @@ region_import_failure_recovery :: proc(t: ^testing.T) {
 		}
 	}
 
+	fault_preflight(t, &b, &f, &color, visible)
+
 	// Reuse the same pool after the refusals. Seek to the same PTS, then
 	// stop the provider on the next submission. Both obsolete copies must
 	// remain readable without publishing either one as the current frame.
@@ -164,6 +166,23 @@ region_import_failure_recovery :: proc(t: ^testing.T) {
 		want := [16]u8{31,23,17,255, 40,12,229,255, 225,8,91,255, 8,141,56,255}
 		testing.expect(t, status == .Ok && slice.equal(data, want[:]))
 		testing.expect_value(t, gt.close(&k), .Ok)
+		if turn == 2 {
+			// Reuse the same session address while the old ticket still owns
+			// its texture. The bridge must reject the new lifetime before
+			// consulting playback, even when it has no display yet.
+			probe: gt.Command
+			if !testing.expect_value(t, gt.begin(&f, &probe, &color, {2,2}), .Ok) { return }
+			before, pre := counters(), pb.counters()
+			gone, drew := encode_region(&b, b.renderer, gt.handle(&probe), gt.target(&color), visible)
+			testing.expect(t, !drew && gone.playback.kind == .Disposed && gone.receipt == {})
+			testing.expect_value(t, mp.session_init(&session, src, {}, context.allocator), .None)
+			testing.expect(t, mp.session_id(&session) != 0 && mp.session_id(&session) != b.identity)
+			replaced, bound := encode_region(&b, b.renderer, gt.handle(&probe), gt.target(&color), visible)
+			testing.expect(t, !bound && replaced.playback.kind == .Stale && replaced.receipt == {})
+			testing.expect(t, !current(&b, res.receipt) && b.used == 1 && !b.busy)
+			testing.expect(t, counters() == before && pb.counters() == pre)
+			testing.expect_value(t, gt.discard(&probe), .Ok)
+		}
 		st, publish := poll(&b, res.receipt)
 		testing.expect(t, st == .Ok && publish == (turn == 0) && b.used == 0 && !b.busy)
 	}
@@ -176,4 +195,52 @@ fault_stop :: proc(t: ^testing.T, session: ^mp.Session) {
 		if time.tick_since(start) >= 10*time.Second { testing.fail_now(t, "join deadline") }
 		time.sleep(time.Millisecond)
 	}
+}
+
+// Check precedence using a real held playback lease and two live imports.
+// All rejected operations must leave the command and both slots reusable.
+fault_preflight :: proc(t: ^testing.T, b: ^Bridge, f: ^gt.Fixture, color: ^gt.Color, region: pb.Region) {
+	k: gt.Command
+	if !testing.expect_value(t, gt.begin(f, &k, color, {2,2}), .Ok) { return }
+	_, opened := gt.open(&k, .Clear, {0,0,0,1})
+	testing.expect(t, opened == .Ok && gt.end(&k) == .Ok)
+	cmd, target := gt.handle(&k), gt.target(color)
+	before, pre := counters(), pb.counters()
+	slots, records := b.slots, b.records
+	held, status := mp.acquire_frame(b.session)
+	if !testing.expect_value(t, status.kind, .OK) {
+		gt.discard(&k)
+		return
+	}
+	busy, drew := encode_region(b, b.renderer, cmd, target, region)
+	testing.expect(t, !drew && busy.playback.kind == .Busy && busy.gpu == .Ok && busy.receipt == {})
+	testing.expect(t, mp.snapshot(b.session).consumer_held && b.used == 0 && !b.busy)
+	mp.release_frame(&held)
+	testing.expect(t, !mp.snapshot(b.session).consumer_held && b.slots == slots && b.records == records)
+	testing.expect(t, counters() == before && pb.counters() == pre)
+
+	first, a := encode_region(b, b.renderer, cmd, target, region)
+	second, z := encode_region(b, b.renderer, cmd, target, region)
+	testing.expect(t, a && z && b.used == 2 && first.receipt.ticket.slot != second.receipt.ticket.slot)
+	before, pre = counters(), pb.counters()
+	slots, records = b.slots, b.records
+	for i in 0..<4 {
+		r, c, dst := b.renderer, cmd, target
+		switch i {
+		case 0: r = nil
+		case 1: c = nil
+		case 2: dst = nil
+		}
+		result, encoded := encode_region(b, r, c, dst, region)
+		want := i == 3 ? pb.Status.Full : pb.Status.Input
+		testing.expect(t, !encoded && result.gpu == want && result.phase == .Vacant && result.receipt == {})
+		testing.expect(t, !b.busy && b.used == 2 && b.slots == slots && b.records == records)
+		testing.expect(t, counters() == before && pb.counters() == pre)
+	}
+	testing.expect(t, current(b, first.receipt) && current(b, second.receipt))
+	testing.expect_value(t, gt.discard(&k), .Ok)
+	testing.expect_value(t, discarded(b, second.receipt), .Ok)
+	testing.expect(t, b.used == 1 && current(b, first.receipt))
+	testing.expect_value(t, discarded(b, first.receipt), .Ok)
+	testing.expect(t, b.used == 0 && counters().tickets_live == 0 && counters().upload_live_bytes == 0)
 }
