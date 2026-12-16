@@ -64,7 +64,12 @@ def read(log, counters):
         for r in range(6):
             for offset in range(3):
                 arm = ARMS[(r + offset) % 3]
-                if next(lines, "") != f"BLOCK {r} {arm} samples=120 accounting=ok allocations=0":
+                expected = (
+                    f"BLOCK {r} {arm} samples=120 accounting=ok allocations=0 "
+                    "consumers=120/120 mappings=120 wrappers=120/120 inputs=120/120 commands=120/120 "
+                    "primitives=120 encoders=120/120 submits=120 polls=120 peak=1 upload_bytes=0"
+                )
+                if next(lines, "") != expected:
                     raise ValueError("missing or invalid block accounting")
         if next(lines, "") != "AUDIT wrappers=2379 released=2379 calls=0 temp=0":
             raise ValueError("unbalanced accounting")

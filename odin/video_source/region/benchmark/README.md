@@ -19,7 +19,12 @@ paired with Legacy by round and sample index, and their population standard
 deviation. Arms run in separate blocks, so these pairs are not simultaneous.
 The accounting transcript records each round and arm only after its measured
 block passes the counter and transient-allocation checks; the parser requires
-all 18 records in execution order.
+all 18 records in execution order. Each block reports consumer acquisition
+and drop counts, mapping attempts, wrapper, input and command lifetimes,
+primitive and encoder counts, observed submissions, polls, peak tickets and
+upload bytes. The parser checks each count against 120 measured frames.
+The peak is cumulative across the session and must stay at one. The bridge
+and provider also reject CPU conversions, copies and pixel buffer locks.
 A ratio above one means the arm took longer. No speed threshold is applied.
 
 One paused native 1280×720 AVC display supplies every sample. A cycle spans
