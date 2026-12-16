@@ -15,6 +15,21 @@ def private_run():
 
 
 class Fallback(unittest.TestCase):
+    def test_retry_renews_session_bound_proofs_before_editing(self):
+        with private_run() as tmp:
+            workflow = Path(tmp)
+            def steps(*names):
+                (workflow / "workflow.json").write_text(json.dumps(
+                    {"steps": [{"id": name} for name in names]}))
+
+            for gate, recheck in (("proof-gate", "proof-recheck"), ("verify-design", "verify-proof")):
+                steps("design-review", gate, "implement", "test", recheck)
+                for failed in ("implement", "test"):
+                    self.assertEqual(rt.retry_entry(workflow, failed), "design-review")
+                steps(gate, "implement", recheck)
+                with self.assertRaisesRegex(SystemExit, "design-review"):
+                    rt.retry_entry(workflow, "implement")
+
     def test_terra_on_first_attempt_without_retry(self):
         source = Path(".riela/workflows/page-images")
         with private_run() as root:

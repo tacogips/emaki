@@ -80,6 +80,16 @@ def prepare(source, dest, step):
     return True
 
 
+def retry_entry(workflow, failed_step):
+    # A new Riela execution cannot reuse the previous session's approval.
+    steps = {step["id"] for step in json.loads((workflow / "workflow.json").read_text())["steps"]}
+    if steps.intersection({"proof-gate", "proof-recheck", "verify-design", "verify-proof"}):
+        if "design-review" not in steps:
+            raise SystemExit("cannot renew proof approval without design-review")
+        return "design-review"
+    return failed_step
+
+
 def run(name, definitions, log, *extra):
     print("Riela", name, *extra, "log", log, flush=True)
     with log.open("x") as output:
@@ -155,7 +165,8 @@ def main():
     if not prepare(defs / name, retry / name, step):
         raise SystemExit("failed node is not pinned to Sonnet")
     print(session, "Sonnet quota exhausted, switching to", TERRA, flush=True)
-    return run(name, retry, retry / "run.jsonl", "--entry-step", step)
+    entry = retry_entry(retry / name, step)
+    return run(name, retry, retry / "run.jsonl", "--entry-step", entry)
 
 
 if __name__ == "__main__":
