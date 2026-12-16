@@ -116,6 +116,9 @@ Snapshot :: struct {
 JOIN_TIMEOUT_MS: u64 = 20_000
 
 Session_Impl :: struct {
+	session_id:     u64,
+	display_valid:  bool,
+	display_stamp:  Display_Stamp,
 	allocator:      runtime.Allocator,
 	src:            Source,
 	out_spec:       Output,
@@ -185,6 +188,44 @@ impl_of :: proc(s: ^Session) -> ^Session_Impl {
 // ---------------------------------------------------------------------------
 // Lifetime
 
+@(private)
+last_session: u64
+
+@(private)
+reserve_id :: proc(counter: ^u64) -> u64 {
+	for {
+		n := sync.atomic_load(counter)
+		if n == max(u64) {return 0}
+		if _, ok := sync.atomic_compare_exchange_strong(counter, n, n+1); ok {return n+1}
+	}
+}
+
+session_id :: proc(s: ^Session) -> u64 {
+	impl := impl_of(s)
+	if impl == nil {return 0}
+	return impl.session_id
+}
+
+// Owner thread only. Like acquire_frame, this observes the bound rich row.
+// It never detaches a stale row or consumes a display reference.
+display_current :: proc(s: ^Session, stamp: Display_Stamp) -> bool {
+	impl := impl_of(s)
+	if impl == nil || impl.disposed || impl.session_id != stamp.session_id || !row_valid(impl) {
+		return false
+	}
+	sync.mutex_lock(&impl.mu)
+	defer sync.mutex_unlock(&impl.mu)
+	return impl.display_valid && impl.display != nil && impl.display_stamp == stamp
+}
+
+@(private)
+invalidate_display_locked :: proc(impl: ^Session_Impl) {
+	// Keep the historical image for stepping and lease accounting. Only a
+	// later accepted Show may make a frame acquirable again.
+	impl.display_valid = false
+	impl.display_stamp = {}
+}
+
 session_init :: proc(s: ^Session, src: Source, out_spec: Output, a: runtime.Allocator) -> Error {
 	return session_init_mode(s, src, out_spec, a, true)
 }
@@ -210,6 +251,11 @@ session_init_mode :: proc(
 	impl, merr := new(Session_Impl, a)
 	if merr != nil {
 		return .Allocation
+	}
+	impl.session_id = reserve_id(&last_session)
+	if impl.session_id == 0 {
+		free(impl, a)
+		return .Overflow
 	}
 	impl.allocator = a
 	impl.src = src
@@ -262,6 +308,7 @@ dispose :: proc(s: ^Session) {
 	dropped := retire_locked(impl)
 	disp := impl.display
 	impl.display = nil
+	invalidate_display_locked(impl)
 	impl.shown_slot = {}
 	impl.store = nil
 	sync.cond_broadcast(&impl.cv)
@@ -392,11 +439,15 @@ free_job :: proc(j: ^Job, a: runtime.Allocator) {
 }
 
 @(private)
-set_display :: proc(impl: ^Session_Impl, sl: ^Lease_Slot) {
+set_display :: proc(impl: ^Session_Impl, sl: ^Lease_Slot, stamp := Display_Stamp{}) {
 	sync.mutex_lock(&impl.mu)
 	old := impl.display
 	impl.display = sl
+	invalidate_display_locked(impl)
 	if sl != nil {
+		sl.orig.stamp = stamp
+		impl.display_stamp = stamp
+		impl.display_valid = true
 		impl.shown_slot = rich.Opt(u64){true, sl.orig.slot}
 	} else {
 		impl.shown_slot = {}
@@ -442,6 +493,7 @@ detach :: proc(impl: ^Session_Impl, phase: Phase) {
 	dropped := retire_locked(impl)
 	disp := impl.display
 	impl.display = nil
+	invalidate_display_locked(impl)
 	impl.shown_slot = {}
 	impl.store = nil
 	impl.phase = phase
@@ -521,6 +573,7 @@ stage_job :: proc(impl: ^Session_Impl, kind: Job_Kind) -> (Job, Error) {
 commit_job :: proc(impl: ^Session_Impl, j: ^Job, req: Request) {
 	sync.mutex_lock(&impl.mu)
 	dropped := retire_locked(impl)
+	invalidate_display_locked(impl)
 	impl.request_gen += 1
 	j.id = Identity{impl.binding_gen, impl.request_gen}
 	j.request = req
@@ -636,6 +689,7 @@ bind :: proc(s: ^Session, store: ^rich.Rich_Store, id: u64) -> Error {
 	impl.step_unacked = false
 	disp := impl.display
 	impl.display = nil
+	invalidate_display_locked(impl)
 	impl.shown_slot = {}
 	sync.mutex_unlock(&impl.mu)
 	if disp != nil {
@@ -982,7 +1036,7 @@ apply_show :: proc(impl: ^Session_Impl, ev: ^Event, ack: ^Ack) {
 	}
 	sl := cast(^Lease_Slot)ev.frame.token
 	ev.frame = {} // the mailbox reference becomes the display reference
-	set_display(impl, sl)
+	set_display(impl, sl, {impl.session_id, ev.id, ev.sequence, slot})
 	sync.mutex_lock(&impl.mu)
 	impl.last_ack = rich.Opt(u64){true, slot}
 	impl.step_unacked = false
@@ -1065,9 +1119,13 @@ acquire_frame :: proc(s: ^Session) -> (Frame, Status) {
 	if impl == nil || impl.disposed {
 		return {}, st(.Disposed)
 	}
+	if impl.store != nil && !row_valid(impl) {
+		detach(impl, .Detached)
+		return {}, st(.Stale)
+	}
 	sync.mutex_lock(&impl.mu)
 	defer sync.mutex_unlock(&impl.mu)
-	if impl.display == nil {
+	if impl.display == nil || !impl.display_valid {
 		return {}, st(.Empty)
 	}
 	if impl.consumer_held {
@@ -1170,20 +1228,7 @@ service_interrupt :: proc(s: ^Session) -> Status {
 
 @(private)
 check_frame :: proc(j: ^Job, f: ^Frame) -> Error {
-	if f.release == nil {
-		return .Protocol
-	}
-	if f.w != j.request.info.w || f.h != j.request.info.h {
-		return .Metadata
-	}
-	row, total, err := layout(f.w, f.h)
-	if err != .None {
-		return err
-	}
-	if f.stride != row || len(f.bytes) != total {
-		return .Metadata
-	}
-	return .None
+	return validate_payload(f^, j.request.info.w, j.request.info.h)
 }
 
 job_advance :: proc(j: ^Job, input: Input, incoming: ^Frame) -> Action {

@@ -74,9 +74,29 @@ Output :: struct {
 FRAME_LIMIT :: 64 * 1024 * 1024
 MAX_PATH_BYTES :: 4096
 
-// Frame owns one lease. `release(token)` is called exactly once, thread-safe and
-// nonblocking. Pixels are packed or padded RGBA with opaque alpha and are
-// immutable until release.
+// The native handle is borrowed from the provider until release_frame.
+// Its lease token is separate and must never be used as the image handle.
+Frame_Kind :: enum u8 { RGBA, Native }
+Native_Handle :: distinct rawptr
+Native_Format :: enum u8 { Invalid, Shared_BGRA8 }
+Alpha :: enum u8 { Unknown, Opaque }
+Fallback_Reason :: enum u8 { None, Requested, Transform, Opacity, Extended, Missing_Surface }
+
+Native_Image :: struct {
+	handle: Native_Handle,
+	format: Native_Format,
+	alpha: Alpha,
+	size_bytes: u64,
+	surface: bool,
+}
+
+Display_Stamp :: struct {
+	session_id: u64,
+	id: Identity,
+	sequence, slot: u64,
+}
+
+// A frame owns exactly one lease. Only its tagged representation is readable.
 Frame :: struct {
 	slot, pts_ms: u64,
 	w, h:         u32,
@@ -84,6 +104,35 @@ Frame :: struct {
 	bytes:        []u8,
 	token:        rawptr,
 	release:      proc(token: rawptr),
+	kind:         Frame_Kind,
+	native:       Native_Image,
+	stamp:        Display_Stamp,
+	reason:       Fallback_Reason,
+	size_bytes, backing_serial, emission_id: u64,
+}
+
+validate_payload :: proc(f: Frame, w, h: u32) -> Error {
+	if f.release == nil {return .Protocol}
+	if f.w != w || f.h != h {return .Metadata}
+	row, total, err := layout(w, h)
+	if err != .None {return err}
+	if u8(f.reason) > u8(Fallback_Reason.Missing_Surface) {return .Metadata}
+	if f.kind == .RGBA {
+		if f.native != (Native_Image{}) || f.stride != row || len(f.bytes) != total ||
+		   (f.size_bytes != 0 && f.size_bytes != u64(total)) {
+			return .Metadata
+		}
+		return .None
+	}
+	if f.kind != .Native || raw_data(f.bytes) != nil || len(f.bytes) != 0 ||
+	   f.native.handle == nil || f.native.format != .Shared_BGRA8 ||
+	   f.native.alpha != .Opaque || !f.native.surface || f.reason != .None ||
+	   f.size_bytes != f.native.size_bytes {
+		return .Metadata
+	}
+	if f.stride <= 0 {return .Metadata}
+	if f.size_bytes > u64(max(int)) {return .Overflow}
+	return native_layout(u64(w), u64(h), u64(f.stride), f.size_bytes)
 }
 
 // Cancel is an opaque job-local token; see cancel.odin.

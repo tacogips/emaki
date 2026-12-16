@@ -48,6 +48,10 @@ lease_reserve_locked :: proc(impl: ^Session_Impl) -> ^Lease_Slot {
 // lease_adopt_locked moves the frame into the slot as the drive reference.
 lease_adopt_locked :: proc(sl: ^Lease_Slot, f: ^Frame) {
 	sl.orig = f^
+	sl.orig.stamp = {} // never trust a producer's claim of display acceptance
+	if sl.orig.kind == .RGBA && sl.orig.size_bytes == 0 {
+		sl.orig.size_bytes = u64(len(sl.orig.bytes))
+	}
 	f^ = {}
 	sl.refs = 1
 	sl.drive = true
@@ -66,16 +70,9 @@ lease_find_drive_locked :: proc(impl: ^Session_Impl, slot: u64) -> ^Lease_Slot {
 // lease_wrap builds a Frame whose release drops one reference of the slot.
 lease_wrap :: proc(sl: ^Lease_Slot, consumer: bool) -> Frame {
 	f := sl.orig
-	return Frame {
-		slot = f.slot,
-		pts_ms = f.pts_ms,
-		w = f.w,
-		h = f.h,
-		stride = f.stride,
-		bytes = f.bytes,
-		token = sl,
-		release = consumer_release_cb if consumer else lease_release_cb,
-	}
+	f.token = sl
+	f.release = consumer_release_cb if consumer else lease_release_cb
+	return f
 }
 
 lease_release_cb :: proc(token: rawptr) {
