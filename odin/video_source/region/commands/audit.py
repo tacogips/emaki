@@ -1,0 +1,149 @@
+"""Validate the bounded command model and replay the complete Rust ITF corpus."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
+            "abandonTest": 10, "disposedTest": 11}
+SEEDS = (69374795, 69374796)
+OPS = set("init open close show seek dispose replace draw poll current discard command".split())
+STATUSES = set("Ok Full Input Busy Phase Pending Stale Owner Duplicate Device Dimensions "
+               "Encoding Mapping Current Expired Unavailable GPU_Error".split())
+
+
+def unique(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate ITF field")
+    return value
+
+
+def number(value):
+    if type(value) != dict or set(value) != {"#bigint"}:
+        raise ValueError("expected ITF bigint")
+    text = value["#bigint"]
+    if not isinstance(text, str) or str(int(text)) != text:
+        raise ValueError("invalid integer")
+    return int(text)
+
+
+def corpus(folder):
+    names = {f"{name}.0.itf.json": length for name, length in DIRECTED.items()}
+    names.update({f"random-{seed}.{i}.itf.json": 41 for seed in SEEDS for i in range(100)})
+    if set(names) != {file.name for file in folder.glob("*.itf.json")}:
+        raise ValueError("wrong trace inventory")
+    ops, statuses, stages, faults, refused = set(), set(), set(), set(), set()
+    files = []
+    for name, length in names.items():
+        file = folder / name
+        if file.is_symlink() or not file.is_file():
+            raise ValueError(f"invalid trace {name}")
+        trace = json.loads(file.read_bytes(), object_pairs_hook=unique)
+        rows = trace["states"]
+        if (trace["#meta"]["status"] != "ok" or trace["#meta"]["source"] != "commands.qnt" or
+                trace["vars"] != ["cleanup", "i", "j", "k", "op", "publish", "s", "status"] or
+                len(rows) != length or rows[0]["op"] != "init"):
+            raise ValueError(f"invalid envelope {name}")
+        for index, row in enumerate(rows):
+            if (type(row["#meta"]["index"]) != int or row["#meta"]["index"] != index or
+                    set(row) != set(trace["vars"]) | {"#meta"} or (index > 0 and row["op"] == "init")):
+                raise ValueError(f"invalid step {name} {index}")
+            state = row["s"]
+            used = sum(number(state[n]["phase"]) != 0 for n in ("a","b"))
+            if (number(state["imports"])-number(state["retires"]) != used or
+                    number(state["acquires"]) != number(state["drops"]) or
+                    number(state["binds"])-number(state["releases"]) !=
+                    sum(number(state[n]["phase"]) == 2 for n in ("a","b"))):
+                raise ValueError(f"debt mismatch {name} {index}")
+            ops.add(row["op"])
+            statuses.add(row["status"])
+            if row["op"] == "command":
+                stages.add(number(row["j"]))
+            if row["op"] == "draw" and row["status"] in ("Dimensions","Device","Encoding"):
+                faults.add((row["status"],row["cleanup"]))
+            if row["cleanup"] == "Phase":
+                refused.add(number(row["j"]))
+        if not name.startswith("random-") and (rows[-1]["op"] != "close" or number(rows[-1]["s"]["cap"]) != 0 or used):
+            raise ValueError(f"directed trace not drained {name}")
+        files.append(str(file))
+    if (ops != OPS or statuses != STATUSES or stages != {2,3,4,5} or refused != {3,4,5,6} or
+            faults != {(s,c) for s in ("Dimensions","Device","Encoding") for c in ("Ok","Phase")}):
+        raise ValueError("missing command transition coverage")
+    return files
+
+
+def verify(evidence, run_stage, audit_quint_output):
+    root = Path(__file__).resolve().parents[4]
+    package = Path(__file__).resolve().parent
+    work = evidence / "command-traces"
+    work.mkdir()
+    model = "commands.qnt"
+    shutil.copyfile(package / model, work / model)
+    evaluator = Path.home() / ".quint/rust-evaluator-v0.8.0/quint_evaluator"
+    if not evaluator.is_file() or not os.access(evaluator, os.X_OK):
+        raise ValueError("missing pinned Rust evaluator")
+    commands = [["quint","--version"], [str(root / ".raven/raven"),"quint","check",model],
+                ["quint","typecheck",model]]
+    for name in DIRECTED:
+        commands.append(["quint","test",model,"--backend=rust",f"--match=^{name}$",
+                         "--max-samples=1",f"--seed={SEEDS[0]}","--out-itf="+name+".{seq}.itf.json"])
+    for seed in SEEDS:
+        commands.append(["quint","run",model,"--backend=rust","--init=init","--step=step","--invariant=safe",
+                         "--max-samples=100","--n-traces=100","--max-steps=40",f"--seed={seed}",
+                         f"--out-itf=random-{seed}.{{seq}}.itf.json"])
+    results = []
+    run_stage(evidence,"commands-quint",commands,cwd=work,results=results)
+    if len(results) != len(commands) or results[0] != ("0.35.0\n","",0):
+        raise ValueError("incomplete commands verdict or incorrect Quint version")
+    for name,(out,err,code) in zip([*DIRECTED,None,None],results[3:],strict=True):
+        if err:
+            raise ValueError(f"unexpected Quint stderr {err}")
+        audit_quint_output(out,code,name)
+    paths = corpus(work)
+    builds = []
+    for mode in ("none","speed"):
+        exe = evidence / ("commands-"+mode)
+        flags = ["-debug"] if mode == "none" else []
+        builds.extend([["odin","build",str(package),"-vet","-strict-style","-warnings-as-errors",
+                        "-o:"+mode,*flags,"-out:"+str(exe)], [str(exe),*paths]])
+    results = []
+    run_stage(evidence,"commands-replay",builds,results=results)
+    if results != [("","",0),(f"Replayed {len(paths)} traces (commands) leaks=0 bad_frees=0\n","",0)]*2:
+        raise ValueError("invalid shared command replay")
+    # First successful reverse-order poll must leave the sibling's command
+    # terminal and available. Alter the expectation, never the model input.
+    data = json.loads((work / "sharedTest.0.itf.json").read_bytes())
+    row = data["states"][13]
+    if (row["op"], number(row["i"]), number(row["s"]["x"]), number(row["s"]["releases"])) != ("poll",1,3,1):
+        raise ValueError("missing shared reverse retirement witness")
+    row["s"]["x"]["#bigint"] = "0"
+    damaged = evidence / "lost-sibling.itf.json"
+    damaged.write_text(json.dumps(data))
+    with (evidence / "lost-sibling.log").open("x") as log:
+        for mode in ("none","speed"):
+            exe = evidence / ("commands-"+mode)
+            result = subprocess.run([exe,damaged], text=True, capture_output=True, timeout=90)
+            print(result, file=log, flush=True)
+            expected = (f"{damaged} step 13 action poll kind STATE_MISMATCH\n"
+                        "  trace: source=commands.qnt state_index=13\n"
+                        '  action: Action{op = "poll", i = 1, j = 0, k = 0}\n'
+                        "  detail: implementation state differs from the model\n"
+                        "  field stages[0]: expected 0 actual 3\n"
+                        f"  replay: {exe} {damaged}\n")
+            if result.returncode != 1 or result.stdout or result.stderr != expected:
+                raise ValueError(f"unexpected lost-sibling result {mode}")
+
+
+if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from check import audit_quint_output, run_stage
+
+    destination = Path(sys.argv[1])
+    if not destination.is_absolute() or not destination.resolve().is_relative_to(Path(__file__).resolve().parents[4] / ".raven"):
+        raise ValueError("expected evidence path under .raven")
+    destination.mkdir(mode=0o700)
+    verify(destination, run_stage, audit_quint_output)
+    print("PASS six directed and 200 random command traces, both builds and both negative controls")

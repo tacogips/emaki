@@ -485,6 +485,10 @@ def main():
         results = []
         run_stage(evidence, "region-odin-replay-control", commands, results=results)
         audit_odin_replay(results, len(trace_paths))
+        run_stage(evidence, "shared-commands", [[
+            sys.executable, "-B", "odin/video_source/region/commands/audit.py",
+            str(evidence / "commands"),
+        ]])
         stages["mutations"] = run_stage(evidence, "mutations", [
             [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
