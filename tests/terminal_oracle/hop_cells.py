@@ -1,11 +1,23 @@
-"""Compare the checked Hop separation predicate with production bucket decisions."""
+"""Audit terminal proofs and compare Lean vectors with production Odin decisions."""
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-source = Path("odin/terminal/parity/HopCells.lean")
-work = Path(sys.argv[1]).resolve() / "cells"
+if sys.argv[2:] == ["splice"]:
+    namespace, tag, size = "Parity", "splice", 81 ** 2
+    test, flag = "splice_vectors", "SPLICE_VECTORS"
+    lemma_name, following = "twoRevisions", "structure Ticket"
+    guard, weaker = "rev ≤ cap - 2", "rev ≤ cap - 1"
+elif not sys.argv[2:]:
+    namespace, tag, size = "HopCells", "cell", 3 * 1024
+    test, flag = "hop_disjoint_sweep", "HOP_CELL_VECTORS"
+    lemma_name, following = "farRight", "theorem sameSlot"
+    guard, weaker = "x / w + 1 < y / w", "x / w < y / w"
+else:
+    raise SystemExit("expected a work directory and optional splice")
+source = Path(f"odin/terminal/parity/{namespace}.lean")
+work = Path(sys.argv[1]).resolve() / ("cells" if tag == "cell" else tag)
 work.mkdir()
 lean = Path(subprocess.check_output(["mise", "which", "lean"], text=True).strip())
 env = dict(os.environ, RAVEN_LEAN_OLEAN=str(work / "olean"), LEAN_PATH=str(work / "olean"),
@@ -24,50 +36,50 @@ def checked(cmd, label):
 def audit(label):
     output = checked([*proof, str(source)], label)
     if f"axiom audit ok: {source} " not in output:
-        raise SystemExit("missing HopCells audit")
+        raise SystemExit(f"missing {namespace} audit")
     print(output.strip())
 
 
 original = source.read_text()
 audit("original")
-guard = "x / w + 1 < y / w"
 if original.count(guard) != 1:
-    raise SystemExit("unexpected farRight guard")
+    raise SystemExit(f"unexpected {lemma_name} guard")
 mutant = work / source.name
 # Mutate an isolated copy so downstream uses cannot fail by type mismatch.
-lemma = original[original.index("theorem farRight"):original.index("theorem sameSlot")]
-changed = lemma.replace(guard, "x / w < y / w").replace("theorem farRight", "theorem farRightControl")
+decl = "theorem " + lemma_name
+lemma = original[original.index(decl):original.index(following)]
+changed = lemma.replace(guard, weaker).replace(decl, decl + "Control")
 control = original + "\n" + changed
 mutant.write_text(control)
 negative = subprocess.run([*proof, str(mutant)], env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 (work / "negative.log").write_text(negative.stdout)
-off = control.index("omega", control.index("theorem farRightControl"))
+off = control.index("omega", control.index(decl + "Control"))
 line = control.count("\n", 0, off) + 1
 column = off - control.rindex("\n", 0, off) - 1
 errors = [row for row in negative.stdout.splitlines() if "error:" in row]
 if (negative.returncode == 0 or len(errors) != 1 or
-        f"HopCells.lean:{line}:{column}: error: omega could not prove" not in errors[0]):
-    raise SystemExit(f"expected only the farRight proof to fail, got {negative.stdout}")
+        f"{source.name}:{line}:{column}: error: omega could not prove" not in errors[0]):
+    raise SystemExit(f"expected only the {lemma_name} proof to fail, got {negative.stdout}")
 if source.read_text() != original:
     raise SystemExit("proof changed during control")
 audit("restored")
 
 # Append only a main entry point to the exact audited source, without imports.
 oracle = work / "Oracle.lean"
-oracle.write_text(original + "\ndef main : IO Unit := HopCells.vectors\n")
+oracle.write_text(original + f"\ndef main : IO Unit := {namespace}.vectors\n")
 expected = checked([str(lean), "-DwarningAsError=true", "--run", str(oracle)], "oracle").splitlines()
-if len(expected) != 3 * 1024:
+if len(expected) != size:
     raise SystemExit(f"unexpected oracle length {len(expected)}")
 for mode in ("none", "speed"):
     output = checked(["odin", "test", "odin/terminal/view", "-vet", f"-o:{mode}",
-                      "-define:ODIN_TEST_NAMES=terminal_view.hop_disjoint_sweep",
-                      "-define:HOP_CELL_VECTORS=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                      f"-define:ODIN_TEST_NAMES=terminal_view.{test}",
+                      f"-define:{flag}=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
                       f"-out:{work / mode}"], mode)
-    actual = [row for row in output.splitlines() if row.startswith("cell ")]
+    actual = [row for row in output.splitlines() if row.startswith(tag + " ")]
     if actual != expected:
         for a, b in zip(actual, expected):
             if a != b:
                 raise SystemExit(f"{mode} mismatch {a!r} vs {b!r}")
         raise SystemExit(f"{mode} emitted {len(actual)} rows, expected {len(expected)}")
-    print(f"Hop cells {mode} matched {len(expected)} Lean decisions")
+    print(f"{namespace} {mode} matched {len(expected)} Lean decisions")
