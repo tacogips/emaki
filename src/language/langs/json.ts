@@ -1,1 +1,0 @@
-export { jsonLanguage } from '../json';

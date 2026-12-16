@@ -14,7 +14,39 @@ def private_run():
     return tempfile.TemporaryDirectory(prefix="run.", dir=build_dir(Path(__file__).resolve().parents[1]))
 
 
+def legacy_workflow(source, dest):
+    shutil.copytree(source, dest)
+    for step in ("implement", "test"):
+        path = Path(dest) / "nodes" / f"node-{step}.json"
+        node = json.loads(path.read_text())
+        node.update(executionBackend="claude-code-agent", model="sonnet")
+        path.write_text(json.dumps(node))
+
+
 class Fallback(unittest.TestCase):
+    def test_direct_launch_uses_terra(self):
+        for path in Path(".riela/workflows").glob("*/nodes/node-*.json"):
+            node = json.loads(path.read_text())
+            if node.get("id") in ("implement", "test") and node.get("model"):
+                self.assertEqual((node["executionBackend"], node["model"]),
+                                 ("codex-agent", rt.TERRA), str(path))
+
+
+    def test_retry_renews_session_bound_proofs_before_editing(self):
+        with private_run() as tmp:
+            workflow = Path(tmp)
+            def steps(*names):
+                (workflow / "workflow.json").write_text(json.dumps(
+                    {"steps": [{"id": name} for name in names]}))
+
+            for gate, recheck in (("proof-gate", "proof-recheck"), ("verify-design", "verify-proof")):
+                steps("design-review", gate, "implement", "test", recheck)
+                for failed in ("implement", "test"):
+                    self.assertEqual(rt.retry_entry(workflow, failed), "design-review")
+                steps(gate, "implement", recheck)
+                with self.assertRaisesRegex(SystemExit, "design-review"):
+                    rt.retry_entry(workflow, "implement")
+
     def test_terra_on_first_attempt_without_retry(self):
         source = Path(".riela/workflows/page-images")
         with private_run() as root:
@@ -81,7 +113,7 @@ class Fallback(unittest.TestCase):
                 previous = Path.cwd()
                 os.chdir(tmp)
                 try:
-                    shutil.copytree(source, ".riela/workflows/page-images")
+                    legacy_workflow(source, ".riela/workflows/page-images")
                     def simulate(cmd, stdout, stderr):
                         events = [
                             dict(type="step_started", stepId=step, executionId="x",
@@ -110,7 +142,9 @@ class Fallback(unittest.TestCase):
     def test_terra_overlay_keeps_review_and_original(self):
         source = Path(".riela/workflows/page-images")
         with private_run() as tmp:
-            clone = Path(tmp)/source.name
+            legacy_workflow(source, Path(tmp) / "legacy")
+            source = Path(tmp) / "legacy"
+            clone = Path(tmp) / "terra"
             self.assertTrue(rt.prepare(source, clone, "implement"))
             for path in source.rglob("*"):
                 if not path.is_file():
