@@ -60,7 +60,7 @@ track_image :: proc(s: ^Image_Set, e: Event, kind: Event_Kind, live: u64) -> (ad
 @(private)
 sample_event :: proc(st: ^Stream_State, sample: rawptr, kind: Event_Kind) {
 	when COUNTERS {
-		img := CMSampleBufferGetImageBuffer(sample)
+		img := sample_api.image(sample)
 		e := Event{stream_id = st.stream_id, sample = uintptr(sample), image = uintptr(img)}
 		if img != nil {e.data_size = u64(CVPixelBufferGetDataSize(img))}
 		record(e, kind)
