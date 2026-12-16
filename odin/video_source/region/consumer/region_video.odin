@@ -157,9 +157,9 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 		a,v,p := av.counters(),vs.counters(),pb.counters()
 		check(a.emissions == 8 && a.emission_drops == 8 && a.backings_made == 4 && a.backings_freed == 4 &&
 		      a.retained == a.released && a.event_overflow == 0 && a.rgba_live_bytes == 0 && a.cv_live_bytes == 0,"provider balance")
-		check(v.consumer_acquires == 52 && v.consumer_drops == 52 && v.tickets_live == 0 &&
+		check(v.consumer_acquires == 57 && v.consumer_drops == 57 && v.tickets_live == 0 &&
 		      v.event_overflow == 0 && p.command_retained == 44 && p.command_released == 44 &&
-		      p.input_retained == 52 && p.input_released == 52 && p.submits_observed == 43,"motion retirement")
+		      p.input_retained == 57 && p.input_released == 57 && p.submits_observed == 43,"motion retirement")
 	}
 	fmt.printfln("PASS motion %s slots=8 samples=4 readbacks=24",label)
 	fmt.printfln("PASS pending %s repeated_current=1 unpublished=1",label)
@@ -174,16 +174,25 @@ pure_skip :: proc(scene: Scene, src: Reference, bg: []u8, label: string) {
 	check(gt.clear_sync(scene.f,&color,CANVAS,{0.125,0.25,0.375,0.5}) == .Ok,"skip initialize")
 	k: gt.Command
 	check(gt.begin(scene.f,&k,&color,CANVAS) == .Ok,"skip begin")
-	before := pb.counters()
-	r, encoded := vs.encode_region(scene.bridge,gt.renderer(scene.f),gt.handle(&k),gt.target(&color),
-	                              {{0,0,4,4},{4,0,1,4},.Identity})
-	after := pb.counters()
-	check(r.playback.kind == .OK && r.gpu == .Ok && r.cleanup == .Ok && !encoded &&
-	      r.phase == .Vacant && r.receipt == {},"pure skip result")
-	check(before.draw_requests == after.draw_requests && before.draw_calls == after.draw_calls &&
-	      before.encoder_begins == after.encoder_begins && before.encoder_ends == after.encoder_ends &&
-	      before.command_retained == after.command_retained && before.submits_observed == after.submits_observed,
-	      "pure skip command debt")
+	cases := [6]pb.Region{
+		{{0,0,4,4},{4,0,1,4},.Identity}, // touching
+		{{0,0,4,4},{10,10,2,2},.Identity}, // disjoint
+		{{0,0,4,4},{0,0,0,4},.Identity},
+		{{0,0,4,4},{0,0,4,0},.Identity},
+		{{-9223372036854775808,0,4,4},{0,0,4,4},.Identity},
+		{{9223372036854775803,0,4,4},{0,0,4,4},.Identity},
+	}
+	for region in cases {
+		before := pb.counters()
+		r, encoded := vs.encode_region(scene.bridge,gt.renderer(scene.f),gt.handle(&k),gt.target(&color),region)
+		after := pb.counters()
+		check(r.playback.kind == .OK && r.gpu == .Ok && r.cleanup == .Ok && !encoded &&
+		      r.phase == .Vacant && r.receipt == {},"pure skip result")
+		check(before.draw_requests == after.draw_requests && before.draw_calls == after.draw_calls &&
+		      before.encoder_begins == after.encoder_begins && before.encoder_ends == after.encoder_ends &&
+		      before.command_retained == after.command_retained && before.submits_observed == after.submits_observed,
+		      "pure skip command debt")
+	}
 	check(gt.discard(&k) == .Ok,"skip discard")
 	read: gt.Command
 	check(gt.begin(scene.f,&read,&color,CANVAS) == .Ok && gt.stage_bgra(&read,CANVAS) == .Ok &&
@@ -196,7 +205,7 @@ pure_skip :: proc(scene: Scene, src: Reference, bg: []u8, label: string) {
 	visible := render_layers(scene,CANVAS,layers[:])
 	verify_region(src,bg,visible,layers[:],label)
 	delete(visible)
-	fmt.printfln("PASS pure-skip %s untouched=1 reuse=1",label)
+	fmt.printfln("PASS pure-skip %s cases=%d untouched=1 reuse=1",label,len(cases))
 }
 
 // The first opaque quad supplies the background, the last covers both video

@@ -613,6 +613,8 @@ def audit_consumer(stdout, stderr, status):
     if type(status) is not int or status != 0:
         raise ValueError("native consumer failed")
     lines = stdout.splitlines()
+    if not lines or lines.pop() != "PASS allocators heap=1 temp=1 live=0 bad_frees=0":
+        raise ValueError("missing final allocator audit")
     expected = {f"PASS motion {route} slots=8 samples=4 readbacks=24"
                 for route in ("direct", "software", "resize", "rotate")}
     motion = [line for line in lines if line.lstrip().startswith("PASS motion")]
@@ -643,7 +645,7 @@ def audit_consumer(stdout, stderr, status):
     pending = [line for line in lines if line.lstrip().startswith("PASS pending")]
     if len(pending) != len(pending_expected) or set(pending) != pending_expected:
         raise ValueError("invalid consumer pending inventory")
-    skip_expected = {f"PASS pure-skip {route} untouched=1 reuse=1"
+    skip_expected = {f"PASS pure-skip {route} cases=6 untouched=1 reuse=1"
                      for route in ("direct", "software", "resize", "rotate")}
     skips = [line for line in lines if line.lstrip().startswith("PASS pure-skip")]
     if len(skips) != len(skip_expected) or set(skips) != skip_expected:
@@ -747,6 +749,26 @@ def benchmark_stage(evidence):
     return log
 
 
+def audit_mutation_runs(results, folder):
+    if len(results) != 2:
+        raise ValueError("missing mutation runs")
+    (out, err, status), (report, diagnostics, code) = results
+    if (type(status) is not int or status != 0 or out or
+            not re.fullmatch(r"\.{3}\n-{70}\nRan 3 tests in [0-9]+\.[0-9]+s\n\nOK\n", err)):
+        raise ValueError("mutation unit controls did not pass cleanly")
+    expected = f"{folder}\nPASS skip controls builds=2 mutations=8 baseline=8 restored=8\n"
+    if type(code) is not int or code != 0 or diagnostics or report != expected:
+        raise ValueError("invalid mutation runner verdict")
+    log = folder / "checks.log"
+    if folder.is_symlink() or log.is_symlink() or not log.is_file() or log.stat().st_nlink != 1:
+        raise ValueError("invalid mutation evidence path")
+    markers = [line for line in log.read_text().splitlines() if line.lstrip().startswith("PASS")]
+    required = [f"PASS {mode} {case} pristine mutant restored"
+                for mode in ("debug", "speed") for case in ("bind", "cancel", "retire", "oracle")]
+    if sorted(markers) != sorted(required):
+        raise ValueError("missing or duplicate mutation control")
+
+
 def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
@@ -761,11 +783,13 @@ def main():
             raise ValueError("incomplete shared-command audit transcript")
         audit_shared_commands(*shared_results[0])
         stages.update(command_evidence(evidence))
+        mutation_results = []
         stages["mutations"] = run_stage(evidence, "mutations", [
             [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
              "--output", str(evidence / "skip-controls")],
-        ])
+        ], results=mutation_results)
+        audit_mutation_runs(mutation_results, evidence / "skip-controls")
         region_smoke_control(evidence)
         consumer_control(evidence)
         stages["benchmark"] = benchmark_stage(evidence)

@@ -2,6 +2,7 @@
 package main
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import ObjC "core:sys/darwin/ObjectiveC"
@@ -23,6 +24,30 @@ class_name :: proc(obj: rawptr) -> string {
 }
 
 main :: proc() {
+	// Back temporary storage with ordinary allocations in this diagnostic
+	// executable so an arena reset cannot hide a forgotten release.
+	heap, temp: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&heap, context.allocator)
+	mem.tracking_allocator_init(&temp, context.allocator)
+	defer mem.tracking_allocator_destroy(&heap)
+	defer mem.tracking_allocator_destroy(&temp)
+	{
+		context.allocator = mem.tracking_allocator(&heap)
+		context.temp_allocator = mem.tracking_allocator(&temp)
+		probe := new(u8, context.temp_allocator)
+		check(probe != nil && temp.current_memory_allocated == 1, "temporary tracker inactive")
+		free(probe, context.temp_allocator)
+		run_consumer()
+	}
+	check(heap.total_allocation_count > 0, "heap tracker inactive")
+	for tracker in ([2]^mem.Tracking_Allocator{&heap, &temp}) {
+		check(len(tracker.bad_free_array) == 0 && len(tracker.allocation_map) == 0 &&
+		      tracker.current_memory_allocated == 0, "outstanding allocation or invalid free")
+	}
+	fmt.println("PASS allocators heap=1 temp=1 live=0 bad_frees=0")
+}
+
+run_consumer :: proc() {
 	check(len(os.args) == 2, "movie path required")
 	f: gt.Fixture
 	check(gt.init(&f) == .Ok, "fixture init")

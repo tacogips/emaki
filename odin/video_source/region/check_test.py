@@ -177,6 +177,26 @@ class ReplayControls(unittest.TestCase):
 
 
 class MutationVerdictControls(unittest.TestCase):
+    def test_all_mutants_require_clean_pristine_and_restored_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            log = folder / "checks.log"
+            markers = [f"PASS {mode} {case} pristine mutant restored\n"
+                       for mode in ("debug", "speed") for case in ("bind", "cancel", "retire", "oracle")]
+            log.write_text("".join(markers))
+            units = ("", "...\n" + "-" * 70 + "\nRan 3 tests in 0.010s\n\nOK\n", 0)
+            report = f"{folder}\nPASS skip controls builds=2 mutations=8 baseline=8 restored=8\n"
+            runs = [units, (report, "", 0)]
+            check.audit_mutation_runs(runs, folder)
+            for bad in (runs[:1], [("", "", 0), runs[1]], [units, ("", "", 0)],
+                        [units, (report, "warning", 0)], [units, (report, "", False)]):
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_runs(bad, folder)
+            for bad in (markers[:-1], markers + markers[:1], markers[1:] + markers[-1:]):
+                log.write_text("".join(bad))
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_runs(runs, folder)
+
     def test_exact_predicted_discrepancies(self):
         for field, expected, actual in (("bound", False, True),
                                         ("cancel", True, False),
@@ -337,11 +357,17 @@ class ConsumerVerdictControls(unittest.TestCase):
                  for route in ("direct", "software", "resize", "rotate")]
         pending = [f"PASS pending {route} repeated_current=1 unpublished=1"
                    for route in ("direct", "software", "resize", "rotate")]
-        skips = [f"PASS pure-skip {route} untouched=1 reuse=1"
+        skips = [f"PASS pure-skip {route} cases=6 untouched=1 reuse=1"
                  for route in ("direct", "software", "resize", "rotate")]
         validation = "VALIDATION device_class=AGXDebugDevice command_class=MTLDebugCommandBuffer"
         good = "\n".join([validation, *markers, *shared, *interleaved, *rejected, *edges, *pending, *skips]) + "\n"
         stderr = "Metal API Validation Enabled\n"
+        final = "PASS allocators heap=1 temp=1 live=0 bad_frees=0\n"
+        for suffix in ("", final * 2, final.replace("live=0", "live=1"),
+                       final.replace("temp=1", "temp=0"), final.replace("bad_frees=0", "bad_frees=1")):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                check.audit_consumer(good + suffix, stderr, 0)
+        good += final
         check.audit_consumer(good, stderr, 0)
         check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
         for marker in markers:
@@ -389,6 +415,8 @@ class ConsumerVerdictControls(unittest.TestCase):
                     check.audit_consumer(out, stderr + marker + "\n", 0)
         for marker in skips:
             for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("cases=6", "cases=5")),
+                        good.replace(marker, marker.replace("cases=6 ", "")),
                         good.replace(marker, marker.replace("untouched=1", "untouched=0")),
                         good.replace(marker, marker.replace("reuse=1", "reuse=0"))):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
@@ -789,6 +817,7 @@ class EvidenceControls(unittest.TestCase):
                 mock.patch.object(check, "lean_stage", return_value="lean.log"), \
                 mock.patch.object(check, "region_model_control", return_value="region-model-control.log"), \
                 mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"), \
+                mock.patch.object(check, "audit_mutation_runs"), \
                 mock.patch.object(check, "region_smoke_control", return_value="region-smoke-control.log"), \
                 mock.patch.object(check, "consumer_control", return_value="region-consumer-control.log"), \
                 mock.patch.object(check, "run_stage", side_effect=stage), \
