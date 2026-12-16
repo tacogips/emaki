@@ -9,6 +9,11 @@ STRIP_WIDTH :: 4096
 STRIP_BYTE_LIMIT :: 256 * 1024
 
 @(private)
+strip_end :: proc(a, right: int) -> int {
+	return a + min(STRIP_WIDTH, right - a)
+}
+
+@(private)
 prepare_strips :: proc(v: ^View, e: ^Row_Entry, target: Strip_Coverage) -> bool {
 	c, size, px := target.content, target.size, target.pixels
 	if !pixels_ok(px.x, px.y) || size.x <= 0 || size.y <= 0 {return false}
@@ -23,7 +28,7 @@ prepare_strips :: proc(v: ^View, e: ^Row_Entry, target: Strip_Coverage) -> bool 
 	pen := c.x - target.scroll_x
 	a := box.left
 	for &slot in slots {
-		b := a + min(STRIP_WIDTH, box.right - a)
+		b := strip_end(a, box.right)
 		x := max(c.x, f64(a)*size.x/f64(px.x))
 		end := min(c.x+c.w, f64(b)*size.x/f64(px.x))
 		slot.clip = {x, c.y, end-x, c.h}

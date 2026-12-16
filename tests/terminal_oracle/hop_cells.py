@@ -9,13 +9,18 @@ if sys.argv[2:] == ["splice"]:
     test, flag = "splice_vectors", "SPLICE_VECTORS"
     lemma_name, following = "twoRevisions", "structure Ticket"
     guard, weaker = "rev ≤ cap - 2", "rev ≤ cap - 1"
+elif sys.argv[2:] == ["strip"]:
+    namespace, tag, size = "Parity", "strip", 32 + 14 * 6
+    test, flag = "strip_vectors", "STRIP_VECTORS"
+    lemma_name, following = "stripLast", "theorem uniqueStrip"
+    guard, weaker = "↔ r - a ≤ 4096", "↔ r - a ≤ 4097"
 elif not sys.argv[2:]:
     namespace, tag, size = "HopCells", "cell", 3 * 1024
     test, flag = "hop_disjoint_sweep", "HOP_CELL_VECTORS"
     lemma_name, following = "farRight", "theorem sameSlot"
     guard, weaker = "x / w + 1 < y / w", "x / w < y / w"
 else:
-    raise SystemExit("expected a work directory and optional splice")
+    raise SystemExit("expected a work directory and optional splice or strip")
 source = Path(f"odin/terminal/parity/{namespace}.lean")
 work = Path(sys.argv[1]).resolve() / ("cells" if tag == "cell" else tag)
 work.mkdir()
@@ -49,7 +54,7 @@ mutant = work / source.name
 decl = "theorem " + lemma_name
 lemma = original[original.index(decl):original.index(following)]
 changed = lemma.replace(guard, weaker).replace(decl, decl + "Control")
-control = original + "\n" + changed
+control = original + f"\nopen {namespace}\n" + changed
 mutant.write_text(control)
 negative = subprocess.run([*proof, str(mutant)], env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -67,7 +72,8 @@ audit("restored")
 
 # Append only a main entry point to the exact audited source, without imports.
 oracle = work / "Oracle.lean"
-oracle.write_text(original + f"\ndef main : IO Unit := {namespace}.vectors\n")
+entry = "stripVectors" if tag == "strip" else "vectors"
+oracle.write_text(original + f"\ndef main : IO Unit := {namespace}.{entry}\n")
 expected = checked([str(lean), "-DwarningAsError=true", "--run", str(oracle)], "oracle").splitlines()
 if len(expected) != size:
     raise SystemExit(f"unexpected oracle length {len(expected)}")

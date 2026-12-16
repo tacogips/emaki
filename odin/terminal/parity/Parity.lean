@@ -123,3 +123,86 @@ def vectors : IO Unit := do
       IO.println s!"splice {i} {j} {bytes pre} {a.utf8ByteSize - bytes post} {b.utf8ByteSize - bytes post}"
 
 end Parity
+
+namespace Parity
+
+/-- Geometry is measured after the target's integer pixel conversion.
+    A nonempty step consumes at most 4096 columns, including the last tail. -/
+def stripEnd (a r : Nat) := a + min 4096 (r - a)
+
+theorem stripProgress (a r : Nat) (h : a < r) :
+    a < stripEnd a r ∧ stripEnd a r ≤ r ∧
+    stripEnd a r - a ≤ 4096 ∧ r - stripEnd a r < r - a := by
+  unfold stripEnd
+  omega
+
+theorem stripLast (a r : Nat) (h : a ≤ r) :
+    stripEnd a r = r ↔ r - a ≤ 4096 := by
+  unfold stripEnd
+  omega
+
+theorem uniqueStrip (a r x i : Nat) (ha : a ≤ x) (hr : x < r) :
+    (a + i*4096 ≤ x ∧ x < stripEnd (a + i*4096) r) ↔ i = (x-a)/4096 := by
+  unfold stripEnd
+  omega
+
+/-- One token per nonempty upload, in slot order. Vacant and textureless
+    slots carry no token. A pin transfers the first remaining owner only. -/
+structure Owners where
+  pinned : List Nat
+  live : List Nat
+
+def pin (cap : Nat) (o : Owners) : Owners :=
+  match o.live with
+  | [] => o
+  | k :: ks => if o.pinned.length < cap then ⟨o.pinned ++ [k], ks⟩ else o
+
+def inventory (o : Owners) := o.pinned ++ o.live
+
+theorem transfer (cap k : Nat) (pins rest : List Nat) (room : pins.length < cap) :
+    let o := pin cap ⟨pins, k :: rest⟩
+    o.pinned = pins ++ [k] ∧ o.live = rest ∧ o.pinned.length = pins.length + 1 := by
+  simp [pin, room]
+
+theorem refusal (cap : Nat) (o : Owners) (full : cap ≤ o.pinned.length) :
+    pin cap o = o := by
+  cases o with
+  | mk pins live =>
+    cases live <;> simp [pin, Nat.not_lt.mpr full]
+
+theorem pinInventory (cap : Nat) (o : Owners) :
+    inventory (pin cap o) = inventory o := by
+  cases o with
+  | mk pins live =>
+    cases live with
+    | nil => rfl
+    | cons k ks =>
+      by_cases h : pins.length < cap <;> simp [inventory, pin, h]
+
+def drainPrefix (cap : Nat) (o : Owners) : Nat → Owners
+  | 0 => o
+  | n+1 => pin cap (drainPrefix cap o n)
+
+theorem partialRefusal (cap n : Nat) (o : Owners) (unique : (inventory o).Nodup) :
+    inventory (drainPrefix cap o n) = inventory o ∧
+    (inventory (drainPrefix cap o n)).Nodup := by
+  induction n with
+  | zero => exact ⟨rfl, unique⟩
+  | succ n ih => simpa only [drainPrefix, pinInventory] using ih
+
+end Parity
+
+namespace Parity
+
+def stripVectors : IO Unit := do
+  for a in [0, 1, 37, 268427263] do
+    for n in [0, 1, 4095, 4096, 4097, 8191, 8192, 8193] do
+      IO.println s!"strip edge {a} {n} {stripEnd a (a+n)}"
+  for cap in [1:5] do
+    for held in [:cap+1] do
+      for count in [:6] do
+        let o := drainPrefix cap ⟨List.replicate held 9, (List.range count).map Nat.succ⟩ count
+        let ids := fun (xs : List Nat) => xs.foldl (fun x y => 10*x+y) 0
+        IO.println s!"strip pins {cap} {held} {count} {ids o.pinned} {ids o.live}"
+
+end Parity

@@ -3,6 +3,7 @@
 package terminal_view
 
 import "core:testing"
+import "core:fmt"
 import "base:runtime"
 import text "../../../vendor/gekko/text"
 import gt "../../../vendor/gekko/gputest"
@@ -197,4 +198,40 @@ strip_rtl_anchor :: proc(t: ^testing.T) {
 	origin, _ := text.caret_at(&tmp, 0)
 	reference, _ := text.caret_at(&full, slot.from)
 	testing.expect(t, origin.x > 0 && abs(slot.pen_x + origin.x - (reference.x - 4000)) <= 0.5)
+}
+
+@(test)
+strip_vectors :: proc(t: ^testing.T) {
+	for a in ([4]int{0,1,37,268427263}) {
+		for n in ([8]int{0,1,4095,4096,4097,8191,8192,8193}) {
+			b := strip_end(a,a+n)
+			testing.expect(t, a <= b && b <= a+n && b-a <= 4096)
+			if #config(STRIP_VECTORS, false) {fmt.printfln("strip edge %d %d %d",a,n,b)}
+		}
+	}
+	for limit in 1..=4 {
+		for held in 0..=limit {
+			for count in 0..=5 {
+				v := View{allocator=context.allocator,retire_cap=limit}
+				v.retired = make([dynamic]Retired)
+				defer delete(v.retired)
+				for _ in 0..<held {append(&v.retired,Retired{sprite={ready=true,width=9}})}
+				e := Row_Entry{sprite_ok=true}
+				e.strips = make([]Strip,count)
+				for &slot,i in e.strips {slot.sprite = {ready=true,width=i+1}}
+				ok := entry_retire_sprites(&v,&e)
+				pins, live := 0, 0
+				for r in v.retired {pins = pins*10+r.sprite.width}
+				for slot in e.strips {
+					if slot.sprite.ready {live = live*10+slot.sprite.width}
+				}
+				testing.expect(t, ok == (live == 0))
+				if #config(STRIP_VECTORS,false) {
+					fmt.printfln("strip pins %d %d %d %d %d",limit,held,count,pins,live)
+				}
+				release_strips(&v,e.strips)
+				view_collect(&v,{settled=true})
+			}
+		}
+	}
 }
