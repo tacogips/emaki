@@ -20,7 +20,7 @@ View :: struct {
 State :: struct {
 	v: View,
 	slots: [2]d.Slot,
-	keys,old: [2]d.Receipt,
+	keys,old,previous_owner: [2]d.Receipt,
 	used: int,
 }
 
@@ -161,6 +161,9 @@ apply :: proc(st: ^State,a: Action) -> bool {
 		if v.cap != 0 || a.i < 1 || a.i > 2 || a.j != 0 || a.k != 0 {return false}
 		v.cap,v.disposed = a.i,false
 		v.owner += 1
+		// Keep the actual last receipt per slot, including its old stamp
+		// and route. The next owner can legitimately reuse generation one.
+		st.previous_owner = st.keys
 		st.slots,st.keys,st.old = {},{},{}
 		return true
 	}
@@ -183,6 +186,16 @@ apply :: proc(st: ^State,a: Action) -> bool {
 
 step :: proc(st: ^State,a: Action) -> bool {
 	if !apply(st,a) {return false}
+	// Check the real retained keys in addition to the forged-owner action.
+	// Owner rejection must precede range, generation, stamp and phase checks.
+	if st.v.cap > 0 {
+		for key in st.previous_owner {
+			if key.generation == 0 {continue}
+			for op in d.Operation {
+				if d.receipt_gate(u64(st.v.owner),st.slots[:st.v.cap],key,op) != .Owner {return false}
+			}
+		}
+	}
 	for slot,n in st.slots {
 		v := &st.v.slots[n]
 		v.phase,v.gen = int(slot.phase),int(slot.generation)

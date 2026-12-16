@@ -123,6 +123,35 @@ def audit_pending_abandon(rows):
             raise ValueError(f"invalid pending abandon state {index}")
 
 
+def audit_reopen(rows):
+    # Compare the two successfully acquired identities across the close. A
+    # different slot or generation would not exercise the same reuse hazard.
+    before, after = rows[3], rows[18]
+    for row in (before, after):
+        state = row["s"]
+        if (row["op"] != "draw" or row["status"] != "Ok" or
+                number(state["a"]["phase"]) != 2 or number(state["a"]["gen"]) != 1 or
+                number(state["a"]["stamp"]) != number(state["display"]) or
+                number(state["a"]["route"]) != 1):
+            raise ValueError("missing same-generation draw on reopen")
+    if (number(before["s"]["owner"]) != 1 or number(after["s"]["owner"]) != 2 or
+            number(before["s"]["display"]) == number(after["s"]["display"])):
+        raise ValueError("missing owner or display change")
+    for i, op, status in ((9, "close", "Busy"), (11, "poll", "Ok"),
+                          (14, "poll", "GPU_Error"), (15, "close", "Ok"),
+                          (16, "open", "Ok"), (19, "current", "Owner"),
+                          (20, "current", "Stale"), (21, "current", "Stale"),
+                          (23, "replace", "Ok"), (25, "poll", "Ok")):
+        row = rows[i]
+        if row["op"] != op or row["status"] != status or row["publish"] is not False:
+            raise ValueError(f"lost reopen witness at {i}")
+    for i in (19, 20, 21):
+        row = rows[i]
+        if (number(row["i"]) != 0 or number(row["j"]) != i - 17 or
+                row["s"] != after["s"]):
+            raise ValueError(f"rejected receipt changed live state at {i}")
+
+
 def corpus(folder):
     names = {f"{name}.0.itf.json": length for name, length in DIRECTED.items()}
     names.update({f"random-{seed}.{i}.itf.json": 41 for seed in SEEDS for i in range(100)})
@@ -146,6 +175,8 @@ def corpus(folder):
                 trace["vars"] != ["cleanup", "i", "j", "k", "op", "publish", "s", "status"] or
                 len(rows) != length or rows[0]["op"] != "init"):
             raise ValueError(f"invalid envelope {name}")
+        if name == "staleTest.0.itf.json":
+            audit_reopen(rows)
         for index, row in enumerate(rows):
             if (type(row["#meta"]["index"]) != int or row["#meta"]["index"] != index or
                     set(row) != set(trace["vars"]) | {"#meta"} or (index > 0 and row["op"] == "init")):
@@ -172,6 +203,47 @@ def corpus(folder):
             faults != {(s,c) for s in ("Dimensions","Device","Encoding") for c in ("Ok","Phase")}):
         raise ValueError("missing command transition coverage")
     return files
+
+
+def check_owner_reuse(root, evidence, trace, run_stage):
+    """Make a stale key succeed only after the same slot and generation bind again."""
+    tree = evidence / "owner-reuse"
+    for part in ("odin/video_source/decisions", "odin/video_source/region/commands",
+                 "vendor/raven/quint-odin"):
+        shutil.copytree(root / part, tree / part)
+    source = tree / "odin/video_source/decisions/decisions.odin"
+    clean = source.read_bytes()
+    anchor = b"if owner == 0 || receipt.owner != owner { return .Owner }"
+    if clean.count(anchor) != 1:
+        raise ValueError("missing unique receipt owner check")
+    bug = (b"if receipt.owner != owner && receipt.slot < u32(len(slots)) && "
+           b"slots[receipt.slot].generation == receipt.generation && "
+           b"slots[receipt.slot].phase == .Bound {return .Ok}\n\t")
+    try:
+        for phase in ("original", "mutated", "restored"):
+            source.write_bytes(clean.replace(anchor, bug + anchor) if phase == "mutated" else clean)
+            if phase != "mutated" and source.read_bytes() != clean:
+                raise ValueError("receipt gate restoration failed")
+            for mode in ("none", "speed"):
+                exe = tree / f"{phase}-{mode}"
+                stage = "owner-" + exe.name
+                run_stage(evidence, stage, [["odin", "build", "odin/video_source/region/commands",
+                          "-vet", "-strict-style", "-warnings-as-errors", "-o:" + mode,
+                          "-out:" + str(exe)]], cwd=tree)
+                result = subprocess.run([exe, trace], text=True, capture_output=True, timeout=90)
+                (evidence / (stage + "-replay.log")).write_text(repr(result) + "\n")
+                expected = (0, "Replayed 1 traces (commands) leaks=0 bad_frees=0\n", "")
+                if phase == "mutated":
+                    expected = (1, "", (
+                        f"{trace} step 18 action draw kind ACTION_REJECTED\n"
+                        "  trace: source=commands.qnt state_index=18\n"
+                        '  action: Action{op = "draw", i = 1, j = 2, k = 1}\n'
+                        "  detail: implementation rejected an action the model allows\n"
+                        f"  replay: {exe} {trace}\n"))
+                if (result.returncode, result.stdout, result.stderr) != expected:
+                    raise ValueError(f"unexpected owner reuse result {stage}: {result!r}")
+    finally:
+        source.write_bytes(clean)
 
 
 def verify(evidence, run_stage, audit_quint_output):
@@ -212,6 +284,7 @@ def verify(evidence, run_stage, audit_quint_output):
     run_stage(evidence,"commands-replay",builds,results=results)
     if results != [("","",0),(f"Replayed {len(paths)} traces (commands) leaks=0 bad_frees=0\n","",0)]*2:
         raise ValueError("invalid shared command replay")
+    check_owner_reuse(root, evidence, work / "staleTest.0.itf.json", run_stage)
     # First successful reverse-order poll must leave the sibling's command
     # terminal and available. Alter the expectation, never the model input.
     data = json.loads((work / "sharedTest.0.itf.json").read_bytes())
@@ -246,4 +319,4 @@ if __name__ == "__main__":
         raise ValueError("expected evidence path under .raven")
     destination.mkdir(mode=0o700)
     verify(destination, run_stage, audit_quint_output)
-    print(f"PASS {len(DIRECTED)} directed and 200 random command traces, both builds and both negative controls")
+    print(f"PASS {len(DIRECTED)} directed and 200 random command traces, both builds, owner reuse and lost sibling controls")
