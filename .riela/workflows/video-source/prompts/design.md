@@ -1,0 +1,1 @@
+Read .riela/workflows/video-source/README.md in full first. Design only. Write design.md with concrete invariants, memory ownership, API, explicit scope, proof obligations, failure and performance tests. Address every prior design finding.

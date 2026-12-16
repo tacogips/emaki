@@ -1,0 +1,11 @@
+{
+  "nodeType": "command",
+  "command": {
+    "executable": "/usr/bin/env",
+    "arguments": [
+      "python3",
+      ".riela/workflows/video-source/verify.py"
+    ]
+  },
+  "id": "verify"
+}
