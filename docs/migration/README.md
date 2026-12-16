@@ -35,14 +35,17 @@ and conflicting QA. A dash denotes no match. No source text is executed.
 The check also compares every non-placeholder design and plan path with
 three pinned companion inventories. Follow their detailed queues.
 
-* [Noko at 9b49a2e](https://github.com/tacogips/noko/tree/9b49a2e/docs/migration)
+* [Noko at 9433553](https://github.com/tacogips/noko/tree/9433553/docs/migration)
   covers 369 design and plan files within 436 references, 1,692 capability
   rows, 833 issue IDs, 58 CLI differences and 61 postponed cases. Count
   operations separately even if several aliases converge. Review the other
   exclusions against the replacements table before closing the owning route.
-* [Riela comparison](https://github.com/tacogips/noko/blob/9b49a2e/docs/migration/riela.tsv)
+* [Riela comparison](https://github.com/tacogips/noko/blob/9433553/docs/migration/riela.tsv)
   covers 1,117 files at 627cecc. Use its failure cases to challenge the
-  contracts below. The Riela runtime remains a separate product.
+  contracts below. Follow the [recovery cases](https://github.com/tacogips/noko/blob/9433553/docs/migration/recovery-cases.md)
+  for interrupted answers, unrelated corrupt history, oversized handovers
+  and scheduled work during ownership transfer. Mark each consumer pending
+  until the actual operator path has passed its crash and retry scenarios.
 * [Gauge at 3bb4ba5](https://github.com/tacogips/ai-usage-gauge/tree/3bb4ba5/docs/migration)
   covers 130 design and plan files within 347 sources and 1,976 cases.
   Keep the login work at f306893 in scope.

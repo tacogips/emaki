@@ -169,7 +169,7 @@ def inventory(name, repo, edges, gates):
 
 
 def check_companions(root, gates):
-    noko = "9b49a2e97e20a82a29d35dd043e07e15b766bca5"
+    noko = "9433553ec4803ef2c86deb47e4bdb51697d99125"
     gauge = "3bb4ba5a25e06275aa6f4eeb1e774e663da7a951"
     for name, pin, owner, revision, table in [
         ("noko", "a5e62e1aa6e2420f1a24de437dcba95ebf516340", "noko", noko, "references"),
