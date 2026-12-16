@@ -55,13 +55,15 @@ release_bytes :: proc "c" (refcon, base: rawptr) {
 
 @(private)
 stage :: proc(f: mp.Frame, create := CVPixelBufferCreateWithBytes) -> (rawptr, pb.Status) {
+	if refuse(.Control) {return nil, .Allocation}
 	b := (^Backing)(libc.malloc(size_of(Backing)))
 	if b == nil {return nil, .Allocation}
 	add(&counts.controls_made)
 	// RGBA payloads may omit size_bytes; validate_payload establishes that
 	// the byte slice itself is the complete packed image.
 	size := u64(len(f.bytes))
-	b^ = {base = libc.malloc(uint(size)), size = size, refs = 2}
+	b^ = {size = size, refs = 2}
+	if !refuse(.Scratch) {b.base = libc.malloc(uint(size))}
 	defer unref(b)
 	if b.base == nil {
 		unref(b)

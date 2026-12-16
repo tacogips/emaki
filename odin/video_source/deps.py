@@ -16,10 +16,15 @@ CASES = (
       'vendor/gekko/gpu', 'vendor/gekko/pixel_buffer'),
      ('odin/media_playback/avfoundation', 'odin/media_playback/fixture_gen',
       'vendor/gekko/gputest', 'odin/video_source/bridge_smoke')),
-    ('consumer', 'odin/video_source/bridge_smoke',
+    ('smoke', 'odin/video_source/bridge_smoke',
      ('odin/video_source', 'odin/media_playback/avfoundation',
       'odin/media_playback/fixture_gen', 'vendor/gekko/gputest',
       'vendor/gekko/gpu', 'vendor/gekko/pixel_buffer'), ()),
+    ('consumer', 'odin/video_source/consumer',
+     ('odin/video_source', 'odin/video_source/consumer', 'odin/media_playback',
+      'vendor/gekko/gpu', 'vendor/gekko/pixel_buffer'),
+     ('odin/media_playback/avfoundation', 'odin/media_playback/fixture_gen',
+      'vendor/gekko/gputest', 'odin/video_source/bridge_smoke')),
 )
 
 

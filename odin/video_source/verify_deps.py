@@ -60,7 +60,7 @@ def closure(work, name, entry, required, exact):
     require(required <= dirs, (entry, "missing", required-dirs))
     extra = {p for p in dirs-required if exact or not p.startswith(GEKKO+"/")}
     require(not extra, (entry, "extra", extra))
-    if entry == VIDEO:
+    if entry in (VIDEO, VIDEO+"/consumer"):
         require(not any(x.startswith(GEKKO+"/gputest") for x in dirs), "test fixture leaked into bridge")
 
 
@@ -85,12 +85,13 @@ def verify(work):
         ("fixture", MEDIA+"/fixture_gen", {MEDIA+"/fixture_gen"}, True),
         ("smoke", MEDIA+"/native_smoke", BASE | {MEDIA+"/native_smoke", MEDIA+"/avfoundation", MEDIA+"/fixture_gen"}, True),
         ("bridge", VIDEO, BRIDGE, False),
+        ("video-consumer", VIDEO+"/consumer", BRIDGE | {VIDEO+"/consumer"}, False),
         ("native", VIDEO+"/native", NATIVE | {VIDEO+"/native"}, False),
         ("benchmark", VIDEO+"/benchmark", NATIVE | {VIDEO+"/benchmark"}, False),
     ]:
         closure(work, name, entry, required, exact)
     linkage(work)
-    print("PASS 8 compiler closures, bridge bindings, linked libraries")
+    print("PASS 9 compiler closures, bridge bindings, linked libraries")
 
 
 if __name__ == "__main__":

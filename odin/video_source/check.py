@@ -143,19 +143,29 @@ class Gate:
                    for d in ("true", "false") for r in ("Native_Direct", "Software_Copy")),
                  *(f"PASS repeat scaled={s} slots=2 backing=1 live=0" for s in ("true", "false")), metal=True)
 
-    def runtime(self, stage, mode):
-        flags = ["-o:"+mode, "-vet", "-strict-style", "-warnings-as-errors", "-define:VIDEO_SOURCE_COUNTERS=true"]
-        if mode == "none":
-            flags.append("-debug")
-        for package in (PKG, PKG / "decisions", ROOT / "odin/media_playback/avfoundation"):
+    def units(self, stage, flags):
+        common = [f for f in flags if not f.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
+        on = [*flags, "-define:PIXEL_BUFFER_COUNTERS=true"]
+        off = [*common, "-define:VIDEO_SOURCE_COUNTERS=false", "-define:PIXEL_BUFFER_COUNTERS=false"]
+        for package, options, tag in (
+            (PKG, on, "bridge"), (PKG, off, "bridge-disabled"),
+            (PKG / "consumer", common, "consumer"), (PKG / "decisions", common, "decisions"),
+            (ROOT / "odin/media_playback/avfoundation", flags, "avfoundation"),
+        ):
             count = sum(len(re.findall(r"^@\(test\)", f.read_text(), re.M)) for f in package.glob("*.odin"))
-            options = [f for f in flags if package != PKG / "decisions" or not f.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
-            out, err = self.run(stage, ["odin", "test", package, *options, "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                                        f"-out:{self.base}/test-{stage}-{package.name}"])
+            out, err = self.run(stage, ["odin", "test", package, *options, "-define:ODIN_TEST_THREADS=1",
+                                        "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                                        f"-out:{self.base}/test-{stage}-{tag}"], metal=package == PKG)
             clean = re.sub(r"\x1b\[[0-9;]*m", "", out + err)
             success = "The test was successful" if count == 1 else "All tests were successful"
             require(count and re.search(rf"Finished {count} tests?\b", clean) and success in clean
                     and not re.search("leaked|bad free|panic|FAILED", clean, re.I), f"{package} expected {count} tests")
+
+    def runtime(self, stage, mode):
+        flags = ["-o:"+mode, "-vet", "-strict-style", "-warnings-as-errors", "-define:VIDEO_SOURCE_COUNTERS=true"]
+        if mode == "none":
+            flags.append("-debug")
+        self.units(stage, flags)
         self.smoke(stage, flags)
         native = self.build("native", "native", flags)
         fixtures = self.base / ("clips-"+stage)
@@ -174,9 +184,10 @@ class Gate:
             self.run("benchmark", [*PYTHON, PKG / "benchmark/report_test.py", raw], "PASS baseline and 10 negative controls")
 
     def verify(self):
+        self.run("debug", [*PYTHON, PKG / "check_test.py"])
         self.logic()
         self.run("deps", [*PYTHON, PKG / "deps.py"], "bridge exit 0", "consumer exit 0")
-        self.run("deps", [*PYTHON, PKG / "verify_deps.py"], "PASS 8 compiler closures, bridge bindings, linked libraries")
+        self.run("deps", [*PYTHON, PKG / "verify_deps.py"], "PASS 9 compiler closures, bridge bindings, linked libraries")
         self.runtime("debug", "none")
         self.runtime("speed", "speed")
         require(self.logs.keys() == REQUIRED.keys(), "incomplete stage coverage")

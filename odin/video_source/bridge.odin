@@ -124,7 +124,8 @@ retire :: proc(b: ^Bridge, i: u32) {
 @(private)
 cancel :: proc(b: ^Bridge, t: pb.Ticket) -> pb.Status {
 	add(&counts.cancels)
-	st := pb.cancel(&b.pool, t)
+	st := pb.Status.Phase
+	if !refuse(.Cancel) {st = pb.cancel(&b.pool, t)}
 	effect := d.cancel_effect(b.slots[t.slot].phase, st == .Ok)
 	record(b.records[t.slot], .Cancel, effect.phase, st)
 	if effect.retired {retire(b, t.slot)}
@@ -209,7 +210,9 @@ encode :: proc(b: ^Bridge, cmd: ^gpu.Command, target: ^gpu.Target) -> (res: Resu
 	e.image = uintptr(buf)
 	record(e, .BeforeAcquire, .Vacant, .Ok)
 	add(&counts.acquire_calls)
-	img, status := pb.acquire(&b.pool, pb.Buffer(buf), policy)
+	img: pb.Image
+	status := pb.Status.Mapping
+	if !refuse(.Acquire) {img, status = pb.acquire(&b.pool, pb.Buffer(buf), policy)}
 	res.gpu = status
 	e.ticket, e.path = img.ticket, img.path
 	if status == .Ok {
@@ -232,7 +235,8 @@ encode :: proc(b: ^Bridge, cmd: ^gpu.Command, target: ^gpu.Target) -> (res: Resu
 	case img.size != [2]int{int(res.info.w), int(res.info.h)}: res.gpu = .Dimensions
 	case:
 		add(&counts.draw_calls)
-		res.gpu = pb.draw(&b.pool, img.ticket, b.renderer, cmd, target, .Straight)
+		res.gpu = .Encoding
+		if !refuse(.Draw) {res.gpu = pb.draw(&b.pool, img.ticket, b.renderer, cmd, target, .Straight)}
 		res.phase = d.draw_effect(res.phase, res.gpu == .Ok)
 		b.slots[img.ticket.slot].phase = res.phase
 		record(e, .Draw, res.phase, res.gpu)
