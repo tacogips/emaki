@@ -1538,19 +1538,7 @@ for scenario in refresh pin hover click edge cancel tooltip whole none resize; d
 done
 odin build odin/chart_view/replay -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*_run.itf.json
-python - "$d" <<'PYTHON'
-import json, sys
-from pathlib import Path
-root = Path(sys.argv[1])
-trace = json.loads((root / "pin_run.itf.json").read_text())
-off = trace["states"][-1]["st"]["off"]
-off["#bigint"] = str(int(off["#bigint"]) + 1)
-(root / "bad.json").write_text(json.dumps(trace))
-PYTHON
-status=0
-"$d/replay" "$d/bad.json" >"$d/tamper.log" 2>&1 || status=$?
-test "$status" = 1
-grep -Fq 'field st.off:' "$d/tamper.log"
+python -B tests/quint/replay_control.py "$d" chart
 RAVEN_RUNNER=odin/chart_view/replay .raven/raven quint test "$model" safe 100 60 12345
 quint run "$model" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1 --out-itf "$d/fail{seq}.itf.json"
 '''
@@ -1585,7 +1573,7 @@ for name in guard draft submitOnce focus cancel stale completeFirst close; do
   test -s "$d/${name}Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json
-python -B tests/terminal_oracle/replay_control.py "$d" terminal
+python -B tests/quint/replay_control.py "$d" terminal
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/terminal.qnt" safe 100 60 12345
 quint run "$p/terminal.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
@@ -1601,24 +1589,11 @@ d=$(mktemp -d .raven/chart-life.XXXXXXXX)
 .raven/raven quint check "$p/lifetime.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 quint test "$p/lifetime.qnt" --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
-for name in success abandon delayed_failure stale timeout close encode_abort; do
+for name in success abandon reused_completion delayed_failure stale timeout close encode_abort; do
   test -s "$d/${name}_run.itf.json"
 done
 "$d/replay" "$d"/*_run.itf.json
-python - "$d" <<'PYTHON'
-import json, sys
-from pathlib import Path
-root = Path(sys.argv[1])
-trace = json.loads((root / "success_run.itf.json").read_text())
-ret = trace["states"][-1]["st"]["ret"]
-assert ret["#bigint"] == "1"
-ret["#bigint"] = "0"
-(root / "bad.json").write_text(json.dumps(trace))
-PYTHON
-status=0
-"$d/replay" "$d/bad.json" >"$d/tamper.log" 2>&1 || status=$?
-test "$status" = 1
-grep -Fq 'field st.ret:' "$d/tamper.log"
+python -B tests/quint/replay_control.py "$d" lifetime
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/lifetime.qnt" safe 100 60 12345
 quint run "$p/lifetime.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''
@@ -1673,7 +1648,7 @@ for name in duplicate_return stop_before_spawn stop_during_spawn publish_first c
   test -s "$d/${name}_Test.itf.json"
 done
 "$d/replay" "$d"/*Test.itf.json
-python -B tests/terminal_oracle/replay_control.py "$d" native
+python -B tests/quint/replay_control.py "$d" native
 RAVEN_RUNNER="$p/replay" .raven/raven quint test "$p/native.qnt" safe 100 60 12345
 quint run "$p/native.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust --verbosity=1
 '''

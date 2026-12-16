@@ -243,6 +243,29 @@ module lifetime {
     .then(cmd("discard", tok(2)))
     .expect(applied and st.phase == 0 and st.ret == 2 and safe)
 
+  // A late completion for a retired generation must neither fault nor release
+  // the replacement, even when the replacement has already been submitted.
+  run reused_completion_run = init
+    .then(cmd("reserve", NI))
+    .then(cmd("staged", tok(1)))
+    .then(cmd("encode", enc(1, 1)))
+    .then(cmd("complete", { ...NI, t: 1, ok: true }))
+    .expect(applied and st.ret == 1 and st.phase == 0 and safe)
+    .then(cmd("reserve", NI))
+    .then(cmd("staged", tok(2)))
+    .then(cmd("encode", enc(2, 2)))
+    .then(cmd("complete", { ...NI, t: 1, ok: false }))
+    .expect(not(applied) and st == pre and st.phase == 3 and safe)
+    .then(cmd("reconcile", rec(2, false, false)))
+    .then(cmd("complete", { ...NI, t: 1, ok: true }))
+    .expect(not(applied) and st == pre and st.phase == 4 and st.ret == 1 and safe)
+    .then(cmd("complete", { ...NI, t: 2, ok: true }))
+    .expect(applied and st.phase == 0 and st.ret == 2 and safe)
+    .then(cmd("complete", { ...NI, t: 2, ok: false }))
+    .expect(not(applied) and st == pre and st.ret == 2 and safe)
+    .then(cmd("complete", { ...NI, t: 2, ok: true }))
+    .expect(not(applied) and st == pre and st.ret == 2 and safe)
+
   // A wait timeout faults the frame, which keeps its storage until the drained close.
   run timeout_run = init
     .then(cmd("reserve", NI))
