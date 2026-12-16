@@ -2,7 +2,9 @@
 package main
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:time"
+import "core:fmt"
 import NS "core:sys/darwin/Foundation"
 import "../../../vendor/gekko/ime"
 import gm "../../../vendor/gekko/gpu"
@@ -161,7 +163,17 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	before := h.view.stats.frames_encoded
+	// Exercise the actual deferred window path without changing the host allocator.
+	inject := h.mode == .Smoke && h.smoke.stage == .Retry && h.smoke.retry_ticks < 2
+	tmp := context.temp_allocator
+	context.temp_allocator = runtime.nil_allocator() if inject else tmp
 	ok := tv.view_draw(&h.view, w, f)
+	context.temp_allocator = tmp
+	if inject && (!ok || !h.view.pending_retry || h.view.failure != .Allocation ||
+	   h.view.stats.frames_encoded != before || len(h.view.retired) != 0) {
+		smoke_fail(h, fmt.tprintf("expected zero-pin deferral, got ok=%v pending=%v failure=%v encoded=%v retired=%v", ok, h.view.pending_retry, h.view.failure, h.view.stats.frames_encoded-before, len(h.view.retired)))
+		return false
+	}
 	if ok && h.view.stats.frames_encoded > before {
 		h.frames += 1
 		h.last_seq = f.sequence
@@ -198,6 +210,14 @@ host_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 		tv.view_proj_flush(&h.view)
 	}
 	if h.view.pending_retry || tv.view_backpressured(&h.view) || h.view.proj.dirty || h.view.proj.pending_cancel {
+		if h.mode == .Smoke && h.smoke.stage == .Retry && h.view.pending_retry &&
+		   h.view.deferrals > h.smoke.retry_ticks {
+			h.smoke.retry_ticks += 1
+		}
+		if h.mode == .Smoke && h.smoke.stage == .Pin_Retry && h.view.pending_retry &&
+		   h.view.failure == .Retained && len(h.view.retired) == 0 {
+			h.smoke.pin_wake = true
+		}
 		host_damage(h) // retry a deferred frame from the timer
 	}
 }

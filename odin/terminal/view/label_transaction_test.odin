@@ -104,3 +104,42 @@ warm_label_and_failed_encode :: proc(t: ^testing.T) {
 	_, ok := render(t, &g, LW, LH, 1)
 	testing.expect(t, ok && v.stats.labels_made == before.labels_made)
 }
+
+@(test)
+only_transient_failures_can_defer :: proc(t: ^testing.T) {
+	g: Rig
+	if !rig_open(t, &g) {return}
+	defer rig_close(t, &g)
+	v := &g.v
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	view_collect(v, {settled = true})
+	tmp := context.temp_allocator
+	context.temp_allocator = runtime.nil_allocator()
+	encoded := view_encode(v, nil, nil, LW, LH)
+	context.temp_allocator = tmp
+	testing.expect(t, !encoded && v.failure == .Allocation && can_defer(v.failure))
+	testing.expect(t, len(v.retired) == 0 && !v.pending_retry)
+	testing.expect(t, len(v.draws) == 0 && len(v.quads) == 0)
+	reject_frame(v, .Permanent)
+	testing.expect(t, v.failure == .Allocation)
+	testing.expect(t, !view_encode(v, nil, nil, 0, LH) && v.failure == .Permanent && !can_defer(v.failure))
+	testing.expect(t, !view_encode(v, nil, nil, LW, LH) && v.failure == .Encode && !can_defer(v.failure))
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	testing.expect(t, v.failure == .None)
+
+	// Two stale labels compete for one pin. The refused owner must survive intact.
+	a := view_label(v, "alpha", .Muted)
+	b := view_label(v, "beta", .Muted)
+	if !testing.expect(t, a != nil && b != nil) {return}
+	v.retire_cap = 1
+	a.scale, b.scale = {}, {}
+	old := b.sprite.texture
+	testing.expect(t, view_label(v, "alpha", .Muted) != nil)
+	testing.expect(t, view_label(v, "beta", .Muted) == nil && v.failure == .Retained && can_defer(v.failure))
+	testing.expect(t, b.sprite.texture == old && old != nil)
+	testing.expect(t, view_collect(v, {settled = true}) == 1)
+	testing.expect(t, view_label(v, "beta", .Muted) != nil)
+	testing.expect(t, view_collect(v, {settled = true}) == 1)
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	testing.expect(t, v.failure == .None)
+}

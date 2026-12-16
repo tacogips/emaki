@@ -153,6 +153,7 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 		}
 		e.invalid = true // stale: never a hit again, even if its image cannot be pinned
 		if !entry_destroy(v, e, true) {
+			reject_frame(v, .Retained)
 			return nil // the old image cannot be pinned: keep it, skip this row this frame
 		}
 		delete_key(&v.cache, row)
@@ -163,6 +164,7 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 
 	e, alloc_err := new(Row_Entry, v.allocator)
 	if alloc_err != nil || e == nil {
+		reject_frame(v, .Allocation)
 		return nil
 	}
 	e.row, e.from, e.sig, e.epoch = row, from, sig, epoch
@@ -170,21 +172,25 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 	e.mark_from, e.mark_to = -1, -1
 	cloned, cerr := strings.clone(src, v.allocator)
 	if cerr != nil {
+		reject_frame(v, .Allocation)
 		free(e, v.allocator)
 		return nil
 	}
 	e.src = cloned
 	if !layout_build(&e.layout, e.src, "", 0, v.allocator) {
+		reject_frame(v, .Allocation)
 		entry_destroy(v, e, false)
 		return nil
 	}
 	pieces, perr := make([dynamic]Piece, 0, 4, v.allocator)
 	if perr != nil {
+		reject_frame(v, .Allocation)
 		entry_destroy(v, e, false)
 		return nil
 	}
 	e.pieces = pieces
 	if !project_pieces(&e.pieces, spans, from, len(e.src), &e.layout, v.blink_on) {
+		reject_frame(v, .Allocation)
 		entry_destroy(v, e, false)
 		return nil
 	}
@@ -196,12 +202,14 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 		e.mark_to = src_to_disp(&e.layout, mark_to)
 	}
 	if err := text.line_init(&e.line, string(e.layout.disp[:]), FONT_FAMILY, FONT_SIZE, v.allocator); err != .None {
+		reject_text(v, err)
 		entry_destroy(v, e, false)
 		return nil
 	}
 	e.line_ok = true
 	v.stats.rows_shaped += 1
 	if _, err := map_insert(&v.cache, row, e); err != nil {
+		reject_frame(v, .Allocation)
 		entry_destroy(v, e, false)
 		return nil
 	}
@@ -281,6 +289,7 @@ view_admit :: proc(v: ^View) -> bool {
 	if len(v.cache) >= limit {
 		view_evict(v)
 		if len(v.cache) >= limit {
+			reject_frame(v, .Retained)
 			return false
 		}
 	}
@@ -301,6 +310,7 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	e.sprite_ok = false
 	e.scale = {}
 	if !entry_retire_sprites(v, e) {
+		reject_frame(v, .Retained)
 		return false
 	}
 
@@ -321,11 +331,11 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 		if any_flags {
 			err: runtime.Allocator_Error
 			emph, err = make([dynamic]text.Emphasis_Run, 0, n, v.allocator)
-			if err != nil { return false }
+			if err != nil {reject_frame(v, .Allocation); return false }
 		} else {
 			err: runtime.Allocator_Error
 			colors, err = make([dynamic]text.Color_Run, 0, n, v.allocator)
-			if err != nil { return false }
+			if err != nil {reject_frame(v, .Allocation); return false }
 		}
 	}
 	defer delete(emph)
@@ -341,12 +351,14 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 			if k := len(emph); k > 0 && emph[k - 1].to == p.from && emph[k - 1].rgba == rgba && emph[k - 1].flags == flags {
 				emph[k - 1].to = p.to
 			} else if _, err := append(&emph, text.Emphasis_Run{p.from, p.to, rgba, flags}); err != nil {
+				reject_frame(v, .Allocation)
 				return false
 			}
 		} else {
 			if k := len(colors); k > 0 && last_to == p.from && last_rgba == rgba {
 				colors[k - 1].to = p.to
 			} else if _, err := append(&colors, text.Color_Run{p.from, p.to, rgba}); err != nil {
+				reject_frame(v, .Allocation)
 				return false
 			}
 			last_to, last_rgba = p.to, rgba
@@ -364,6 +376,7 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 		rerr = text.rasterize_styled(&bm, &e.line, fallback, colors[:], v.scale, v.allocator)
 	}
 	if rerr != .None {
+		reject_text(v, rerr)
 		v.stats.row_raster_failures += 1
 		text.bitmap_destroy(&bm)
 		return false
@@ -372,6 +385,7 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	cand: text.Sprite
 	v.stats.row_upload_attempts += 1
 	if err := text.upload(&cand, &v.painter, &bm); err != .None {
+		reject_text(v, err)
 		v.stats.row_upload_failures += 1
 		text.sprite_destroy(&cand)
 		return false
@@ -600,7 +614,7 @@ badge_bounds :: proc(ink: ^text.Bitmap, ln: ^text.Line, pad: f64, scale: [2]f64)
 // compose_badge paints an opaque rounded-free badge under premultiplied ink, so a
 // label sprite drawn after the row ink hides the text beneath it.
 @(private)
-compose_badge :: proc(ink: ^text.Bitmap, bg: Rgba, ln: ^text.Line, pad: f64, scale: [2]f64, a: runtime.Allocator) -> (out: text.Bitmap, ok: bool) {
+compose_badge :: proc(v: ^View, ink: ^text.Bitmap, bg: Rgba, ln: ^text.Line, pad: f64, scale: [2]f64, a: runtime.Allocator) -> (out: text.Bitmap, ok: bool) {
 	box, valid := badge_bounds(ink, ln, pad, scale)
 	if !valid {
 		return {}, false
@@ -610,6 +624,7 @@ compose_badge :: proc(ink: ^text.Bitmap, bg: Rgba, ln: ^text.Line, pad: f64, sca
 	if h > text.MAX_BITMAP_BYTES / stride {return {}, false}
 	pixels, err := make([]u8, stride * h, a)
 	if err != nil {
+		reject_frame(v, .Allocation)
 		return {}, false
 	}
 	b, g, r := u8(math.round(f64(bg.b) * 255)), u8(math.round(f64(bg.g) * 255)), u8(math.round(f64(bg.r) * 255))
@@ -653,7 +668,7 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 		key = string(scratch[:len(str)+2])
 	} else {
 		k, err := strings.concatenate({str, "\x00", string([]u8{u8(slot) + '0'})}, v.allocator)
-		if err != nil {return nil}
+		if err != nil {reject_frame(v, .Allocation); return nil}
 		key, owned = k, true
 	}
 	defer if owned {delete(key, v.allocator)}
@@ -661,25 +676,27 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 		if l.ok && l.scale == v.scale && sprite_live(l.sprite) {
 			return l
 		}
-		if !retire_sprite(v, &l.sprite, true) {return nil}
+		if !retire_sprite(v, &l.sprite, true) {reject_frame(v, .Retained); return nil}
 		old_key, _ := delete_key(&v.labels, key)
 		delete(old_key, v.allocator)
 		free(l, v.allocator)
 	}
-	if len(v.labels) >= LABEL_CAP {return nil}
+	if len(v.labels) >= LABEL_CAP {reject_frame(v, .Retained); return nil}
 	if !owned {
 		k, err := strings.clone(key, v.allocator)
-		if err != nil {return nil}
+		if err != nil {reject_frame(v, .Allocation); return nil}
 		key, owned = k, true
 	}
 	ink, bg, pad, size := slot_style(slot)
 	ln: text.Line
 	if err := text.line_init(&ln, str, FONT_FAMILY, size, v.allocator); err != .None {
+		reject_text(v, err)
 		return nil
 	}
 	defer text.line_destroy(&ln)
 	bm: text.Bitmap
 	if err := text.rasterize(&bm, &ln, ink, v.scale, v.allocator); err != .None {
+		reject_text(v, err)
 		text.bitmap_destroy(&bm)
 		return nil
 	}
@@ -687,19 +704,24 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 	m := text.line_metrics(&ln)
 	l, alloc_err := new(Label, v.allocator)
 	if alloc_err != nil || l == nil {
+		reject_frame(v, .Allocation)
 		return nil
 	}
 	l.pad, l.asc, l.scale = pad, m.ascent, v.scale
 	l.w, l.h = m.advance + 2 * pad, m.ascent + m.descent + 2 * pad
 	up_ok := false
 	if bg.a > 0 {
-		composed, cok := compose_badge(&bm, bg, &ln, pad, v.scale, v.allocator)
+		composed, cok := compose_badge(v, &bm, bg, &ln, pad, v.scale, v.allocator)
 		if cok {
-			up_ok = text.upload(&l.sprite, &v.painter, &composed) == .None
+			err := text.upload(&l.sprite, &v.painter, &composed)
+			up_ok = err == .None
+			if !up_ok {reject_text(v, err)}
 			text.bitmap_destroy(&composed)
 		}
 	} else {
-		up_ok = text.upload(&l.sprite, &v.painter, &bm) == .None
+		err := text.upload(&l.sprite, &v.painter, &bm)
+		up_ok = err == .None
+		if !up_ok {reject_text(v, err)}
 	}
 	if !up_ok {
 		text.sprite_destroy(&l.sprite)
@@ -708,6 +730,7 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 	}
 	l.ok = true
 	if _, err := map_insert(&v.labels, key, l); err != nil {
+		reject_frame(v, .Allocation)
 		text.sprite_destroy(&l.sprite)
 		free(l, v.allocator)
 		return nil

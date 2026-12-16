@@ -11,23 +11,42 @@ import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
 import term ".."
 
+Frame_Failure :: enum {None, Allocation, Retained, Hop_Cancel, Permanent, Encode}
+
+@(private)
+reject_frame :: proc(v: ^View, cause: Frame_Failure) {
+	if v.failure == .None {v.failure = cause}
+}
+
+@(private)
+reject_text :: proc(v: ^View, err: text.Error) {
+	reject_frame(v, .Allocation if err == .Allocation else .Permanent)
+}
+
+@(private)
+can_defer :: proc(cause: Frame_Failure) -> bool {
+	return cause == .Allocation || cause == .Retained || cause == .Hop_Cancel
+}
+
 HINT_TEXT :: "Output immutable | Input confined to shell line | Esc+f: Hop jump"
 
 @(private)
 quad :: proc(v: ^View, x, y, w, h: f64, clip: gm.Rect, c: Rgba) {
+	if v.failure != .None {return}
 	if !(w > 0) || !(h > 0) || !finite(x) || !finite(y) || !finite(w) || !finite(h) {
 		return
 	}
 	if _, err := append(&v.quads, gm.Quad{bounds = gm.Rect{x, y, w, h}, clip = clip, rgba = c}); err != nil {
-		v.frame_bad = true // the frame is rejected before encoding
+		reject_frame(v, .Allocation) // the frame is rejected before encoding
 	}
 }
 
 // push_draw appends one draw; a storage failure marks the whole frame rejected.
 @(private)
 push_draw :: proc(v: ^View, d: text.Draw) {
+	if v.failure != .None {return}
 	if _, err := append(&v.draws, d); err != nil {
-		v.frame_bad = true
+		reject_frame(v, .Allocation)
 	}
 }
 
@@ -55,7 +74,7 @@ view_draw :: proc(v: ^View, w: ^window.Window, f: window.Frame) -> bool {
 		}
 	}
 	ok := view_encode(v, f.command_buffer, f.pass, f.metrics.width, f.metrics.height)
-	if !ok && v.hop_rejected {
+	if !ok && can_defer(v.failure) {
 		return defer_draw(v, w)
 	}
 	v.pending_retry = false
@@ -79,12 +98,13 @@ view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	v.hop_rejected = false
 	clear(&v.quads)
 	clear(&v.draws)
-	v.frame_bad = false
+	v.failure = .None
 	ok := build_frame(v, cmd, rpd, w, h)
 	if v.hop_rejected {
 		view_hop_cancel(v)
 	}
 	if !ok {
+		reject_frame(v, .Permanent)
 		v.stats.frames_rejected += 1
 		clear(&v.draws)
 		clear(&v.quads)
@@ -103,7 +123,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	full := gm.Rect{0, 0, w, h}
 	clear_color := gm.Clear_Color{f64(BG.r), f64(BG.g), f64(BG.b), 1}
 	quad(v, 0, 0, w, h, full, BG)
-	if v.frame_bad {
+	if v.failure != .None {
 		return false
 	}
 
@@ -121,6 +141,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	// Measure and shape the visible rows once; paint and Hop share this range.
 	entries, eerr := make([dynamic]^Row_Entry, 0, int(v.end - v.first), context.temp_allocator)
 	if eerr != nil {
+		reject_frame(v, .Allocation)
 		return false
 	}
 	widest := 0.0
@@ -131,6 +152,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		}
 		widest = max(widest, e.line.metrics.advance + v.char_w)
 		if _, err := append(&entries, e); err != nil {
+			reject_frame(v, .Allocation)
 			return false
 		}
 	}
@@ -168,7 +190,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		need := len(entries) + 8 + 3 * int(view_hop_count(v))
 		if !hop_snapshot_live(v) || reserve(&v.draws, need) != nil || !hop_prepare(v, c, &digits) {
 			v.hop_rejected = true
-
+			reject_frame(v, .Hop_Cancel)
 			return false
 		}
 	}
@@ -261,7 +283,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	}
 
 	paint_hop_labels(v, &digits, c, content)
-	if v.frame_bad || !paint_header(v, w, full) {
+	if v.failure != .None || !paint_header(v, w, full) {
 		return false
 	}
 	return encode_now(v, cmd, rpd, w, h, clear_color)
@@ -279,6 +301,7 @@ caret_x_disp :: proc(e: ^Row_Entry, disp: int) -> f64 {
 @(private)
 encode_now :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64, clear_color: gm.Clear_Color) -> bool {
 	if err := text.encode_composite(&v.painter, cmd, rpd, {w, h}, v.quads[:], v.draws[:], clear_color); err != .None {
+		reject_frame(v, .Encode)
 		return false
 	}
 	v.stats.frames_encoded += 1
@@ -309,7 +332,7 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) -> bool {
 	snap := term.session_vim_snapshot(s)
 	gap := " " if len(snap.pending) > 0 else ""
 	mode, mode_err := strings.concatenate({"TERM: ", snap.label, gap, snap.pending}, context.temp_allocator)
-	if mode_err != nil {return false}
+	if mode_err != nil {reject_frame(v, .Allocation); return false}
 	bx, by, bw, bh := button_rect(w)
 	ty := HEADER_H / 2
 	// Reserve the button and transient process status before clipping the mode and hint.
@@ -326,14 +349,14 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) -> bool {
 		if !cached || !status.ok || status.sprite.texture == nil || status.scale != v.scale {
 			status = nil
 			ln: text.Line
-			if text.line_init(&ln, str, FONT_FAMILY, HINT_SIZE, v.allocator) == .None {
+			if err := text.line_init(&ln, str, FONT_FAMILY, HINT_SIZE, v.allocator); err == .None {
 				defer text.line_destroy(&ln)
 				_, _, pad, _ := slot_style(.Accent)
 				if text.line_metrics(&ln).advance + 2 * pad <= right {
 					status = view_label(v, str, .Accent)
 					if status == nil || !status.ok || status.sprite.texture == nil {return false}
 				}
-			} else {return false}
+			} else {reject_text(v, err); return false}
 		}
 		if status != nil && status.w <= right && status.ok && status.sprite.texture != nil {
 			right -= status.w
@@ -355,9 +378,9 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) -> bool {
 		hint = vim_prompt_suffix(&prompt_buf, snap)
 	} else if v.hop_active {
 		count := itoa(view_hop_count(v))
-		if count == "" {return false}
+		if count == "" {reject_frame(v, .Allocation); return false}
 		active, err := strings.concatenate({"HOP ACTIVE (", count, " targets) — type label to jump, Esc to cancel"}, context.temp_allocator)
-		if err != nil {return false}
+		if err != nil {reject_frame(v, .Allocation); return false}
 		hint = active
 	}
 	if right > x {
@@ -372,7 +395,7 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) -> bool {
 			push_draw(v, text.Draw{&l.sprite, {px, py}, full})
 		} else {return false}
 	}
-	return !v.frame_bad
+	return v.failure == .None
 }
 
 @(private)

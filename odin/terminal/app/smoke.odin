@@ -40,6 +40,8 @@ RESIZE_DH :: 80.0
 
 Smoke_Stage :: enum u8 {
 	First_Frame,
+	Retry,
+	Pin_Retry,
 	Edit,
 	Navigate,
 	Hop,
@@ -53,6 +55,8 @@ Smoke_Stage :: enum u8 {
 
 Smoke :: struct {
 	stage:             Smoke_Stage,
+	retry_ticks:       int,
+	pin_wake:          bool,
 	started:           time.Time,
 	armed:             bool,
 	failed:            bool,
@@ -147,6 +151,28 @@ smoke_step :: proc(h: ^Host) {
 			return
 		}
 		fmt.println("smoke: initial frame committed and settled")
+		sm.stage = .Retry
+		sm.frames_mark = h.frames
+		window.request_display(h.win)
+
+	case .Retry:
+		if sm.retry_ticks < 2 || h.frames <= sm.frames_mark || !settled(h) {return}
+		if !check(h, !h.view.pending_retry && h.view.deferrals == 0 && h.view.failure == .None,
+		          "successful retry retained its deferral budget") {return}
+		fmt.println("smoke: two zero-pin allocation deferrals recovered through the timer")
+		// Simulate a backing scale change once every old owner is settled.
+		sm.stage = .Pin_Retry
+		sm.frames_mark = h.frames
+		h.view.retire_cap = 1
+		for _, label in h.view.labels {label.scale = {}}
+		window.request_display(h.win)
+
+	case .Pin_Retry:
+		if h.frames <= sm.frames_mark || !settled(h) {return}
+		h.view.retire_cap = 0
+		if !check(h, sm.pin_wake && !h.view.pending_retry && h.view.deferrals == 0 &&
+		          h.view.failure == .None, "cap-one retry missed the timer or did not reset") {return}
+		fmt.println("smoke: cap-one retirement recovered after collection")
 		sm.stage = .Edit
 
 	case .Edit:

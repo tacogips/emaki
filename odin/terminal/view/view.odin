@@ -155,7 +155,7 @@ View :: struct {
 	quads:        [dynamic]gm.Quad,
 	draws:        [dynamic]text.Draw,
 	stats:        Stats,
-	frame_bad:    bool, // a frame storage append failed; the frame is rejected, never encoded
+	failure: Frame_Failure, // first cause for the current frame
 	up:           bit_set[Up;u8],
 	ready:        bool,
 }
@@ -467,6 +467,7 @@ view_row_source_checked :: proc(v: ^View, row: uint) -> (src: string, from: uint
 		cut := int(p - r.from)
 		joined, err := strings.concatenate({src[:cut], string(v.proj.live[:])}, v.allocator)
 		if err != nil {
+			reject_frame(v, .Allocation)
 			return "", 0, false, false
 		}
 		return joined, from, true, true
