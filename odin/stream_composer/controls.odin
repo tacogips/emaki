@@ -7,6 +7,7 @@ import "core:unicode/utf8"
 import ed "../editor"
 import doc "../document"
 import re "../rich_editor"
+import ime "../../vendor/gekko/ime"
 import win "../../vendor/gekko/window"
 import gpu "../../vendor/gekko/gpu"
 import policy "./decisions"
@@ -62,6 +63,9 @@ configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metri
 	v.focused = active && s.pane == .Editor && usable
 	top := clip_box(upper,ancestor_clip)
 	if v == s.viewport && top == s.transcript.view.viewport && active == s.active {return {handled=true}}
+	if s.viewport.focused && !v.focused {
+		if r := resolve_mark(s); r.err != .None {return r}
+	}
 	if err := transcript_apply(&s.transcript,top); err != .None {
 		return {err=err}
 	}
@@ -74,6 +78,9 @@ configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metri
 panel_dispatch :: proc(s: ^Owner,ev: re.Event) -> Result {
 	p := re.dispatch(&s.input.panel,ev,s.options.clipboard)
 	if p.submitted && p.err == .None {return submit_locked(s)}
+	if p.err == .None && (p.input_changed || p.changed || p.selection_changed) {
+		p.err = re.bridge_sync(&s.input.input.rich)
+	}
 	return {handled=p.handled,changed=p.changed || p.selection_changed,redraw=p.redraw,err=panel_error(p.err)}
 }
 
@@ -81,6 +88,7 @@ panel_dispatch :: proc(s: ^Owner,ev: re.Event) -> Result {
 insert_locked :: proc(s: ^Owner,text: string) -> Result {
 	if !utf8.valid_string(text) {return {err=.Invalid}}
 	if !s.viewport.focused {return {}}
+	if input_blocked(s) {return deliver_locked(s,.Insert,text,ime.MISSING,ime.MISSING)}
 	if len(text) == 0 {return {handled=true}}
 	if s.options.mode == .Rich {return panel_dispatch(s,{kind=.Insert,text=text})}
 	engine := &s.input.code
@@ -89,7 +97,7 @@ insert_locked :: proc(s: ^Owner,text: string) -> Result {
 	from,to := doc.selection_from(sel),doc.selection_to(sel)
 	if uint(len(text)) > uint(max(int))-from {return {err=.Overflow}}
 	changed,e := ed.engine_apply_edit(engine,{from,to,text},doc.selection_cursor(from+uint(len(text))),.Input_Type,true)
-	return {handled=true,changed=changed,redraw=changed,err=code_error(e)}
+	return resync_after(s,{handled=true,changed=changed,redraw=changed,err=code_error(e)})
 }
 
 insert_text :: proc(c: ^Composer,text: string) -> Result {
@@ -103,7 +111,16 @@ insert_text :: proc(c: ^Composer,text: string) -> Result {
 key_locked :: proc(s: ^Owner,name: string,mods: win.Modifiers) -> Result {
 	if !s.viewport.focused {return {}}
 	enter := strings.equal_fold(name,"enter") || strings.equal_fold(name,"return")
-	if enter && .Command in mods {return submit_locked(s)}
+	if enter && .Command in mods {
+		if input_blocked(s) || read_draft(s).marked {return {handled=true}}
+		if s.options.mode == .Rich {return panel_dispatch(s,{kind=.Key,key="enter",mods=mods})}
+		return submit_locked(s)
+	}
+	if input_blocked(s) {
+		if strings.equal_fold(name,"escape") {return resolve_mark(s,true)}
+		if .Command not_in mods {return {}}
+		if r := resolve_mark(s); r.err != .None {return r}
+	}
 	if s.options.mode == .Rich {return panel_dispatch(s,{kind=.Key,key=name,mods=mods})}
 	if enter && mods == {} {return insert_locked(s,"\n")}
 	if strings.equal_fold(name,"z") && (mods == {.Command} || mods == {.Command,.Shift}) {
@@ -113,7 +130,7 @@ key_locked :: proc(s: ^Owner,name: string,mods: win.Modifiers) -> Result {
 		err: ed.Error
 		if .Shift in mods {changed,err = ed.engine_redo(engine)}
 		else {changed,err = ed.engine_undo(engine)}
-		return {handled=true,changed=changed,redraw=changed,err=code_error(err)}
+		return resync_after(s,{handled=true,changed=changed,redraw=changed,err=code_error(err)})
 	}
 	return {}
 }
@@ -146,6 +163,9 @@ focus :: proc(c: ^Composer,pane: Pane) -> Result {
 	defer s.phase = .Idle
 	if pane != .History && pane != .Editor {return {err=.Invalid}}
 	if pane == s.pane {return {handled=true}}
+	if s.viewport.focused {
+		if r := resolve_mark(s); r.err != .None {return r}
+	}
 	v := s.viewport
 	v.focused = s.active && s.usable && pane == .Editor
 	if v.metrics.pixel_w > 0 {

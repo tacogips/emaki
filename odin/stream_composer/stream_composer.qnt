@@ -2,13 +2,13 @@
 // Each draft is a single insertion so undo and redo have a one-item domain.
 module stream_composer {
   type Msg = { id: int, user: bool, live: bool, body: List[int] }
-  type Owner = { rich: bool, opened: bool, epoch: int, focus: bool,
+  type Owner = { rich: bool, opened: bool, epoch: int, focus: bool, marked: bool,
     draft: List[int], redo: List[int], entries: List[Msg], events: List[Msg] }
   type Input = { op: str, who: int, target: int, token: int, fault: int }
   type Outcome = { changed: bool, receipt: int, failed: bool }
 
   pure def fresh(r: bool, epoch: int): Owner = { rich: r, opened: true,
-    epoch: epoch, focus: true, draft: [], redo: [], entries: [], events: [] }
+    epoch: epoch, focus: true, marked: false, draft: [], redo: [], entries: [], events: [] }
   pure val both = [fresh(false, 1), fresh(true, 1)]
   pure val idle = {changed: false, receipt: -1, failed: false}
   pure val done = { ...idle, changed: true }
@@ -41,7 +41,7 @@ module stream_composer {
     else if (not(s.opened)) change(i, s, noop)
     else if (cmd == "close")
       change(i, { ...fresh(s.rich, s.epoch), opened: false, focus: false }, done)
-    else if (cmd == "focus") change(i, { ...s, focus: not(s.focus) }, done)
+    else if (cmd == "focus") change(i, { ...s, focus: not(s.focus), marked: false }, done)
     else if (cmd == "start") {
       val entry = {id: n, user: false, live: true, body: []}
       all { n < 4, change(i, { ...s, entries: s.entries.append(entry) }, { ...done, receipt: n }) }
@@ -55,6 +55,11 @@ module stream_composer {
         else change(i, { ...s, entries: s.entries.replaceAt(id, nextEntry) }, done)
       }
     } else if (not(permitted)) change(i, s, noop)
+    else if (cmd == "mark") all {
+      s.draft == [], s.redo == [], change(i, { ...s, draft: bytes(2), marked: true }, done)
+    }
+    else if (cmd == "unmark") all { s.marked, change(i, { ...s, marked: false }, done) }
+    else if (s.marked) all { cmd == "submit", change(i, s, noop) }
     else if (cmd == "insert") all {
       s.draft == [], k != 0, change(i, { ...s, draft: b, redo: [] }, done)
     }
@@ -80,12 +85,14 @@ module stream_composer {
       applyOne(w,"submit",0,0,0), applyOne(w,"start",0,0,0),
       applyOne(w,"append",id,k,0), applyOne(w,"finish",id,0,0),
       applyOne(w,"focus",0,0,0), applyOne(w,"undo",0,0,0), applyOne(w,"redo",0,0,0),
+      applyOne(w,"mark",0,0,0), applyOne(w,"unmark",0,0,0),
       applyOne(w,"open",0,0,0), applyOne(w,"close",0,0,0)
     }
   }
 
   pure def consistent(s: Owner): bool = and {
     s.entries.length() <= 4,
+    s.marked implies (s.opened and s.focus and s.draft == bytes(2)),
     s.draft == [] or s.redo == [],
     s.entries.indices().forall(j => and {
       s.entries.nth(j).id == j,
@@ -104,6 +111,12 @@ module stream_composer {
       outcome.receipt == prev.nth(input.who).entries.length()
     }
   }
+  run compositionTest = init
+    .then(applyOne(0,"mark",0,0,0)).then(applyOne(1,"mark",0,0,0))
+    .then(applyOne(0,"submit",0,0,0)).then(applyOne(1,"submit",0,0,0))
+    .then(applyOne(0,"unmark",0,0,0)).then(applyOne(1,"focus",0,0,0))
+    .then(applyOne(0,"submit",0,0,0)).then(applyOne(1,"focus",0,0,0))
+    .then(applyOne(1,"submit",0,0,0))
   run atomicTest = init
     .then(applyOne(0,"insert",0,2,0)).then(applyOne(0,"submit",0,0,1))
     .then(applyOne(0,"submit",0,0,2)).then(applyOne(0,"submit",0,0,0))

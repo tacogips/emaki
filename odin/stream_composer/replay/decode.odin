@@ -9,7 +9,7 @@ Payload :: struct {n: int, data: [160]u8}
 Message :: struct {id: u64,user,live: bool,body: Payload}
 Log :: struct {n: int,items: [4]Message}
 View :: struct {
-	rich,opened,focus: bool,
+	rich,opened,focus,marked: bool,
 	epoch: int,
 	draft,redo: Payload,
 	entries,events: Log,
@@ -63,10 +63,11 @@ views :: proc(v: q.Value) -> (r: [2]View,err: q.Decode_Error) {
 	if len(l)!=2 {return {},q.Decode_Fault{.Bad_Trace,"owner count",0}}
 	for el,i in l {
 		item := q.expect_record(el) or_return
-		q.require_exact_fields(item,{"rich","opened","epoch","focus","draft","redo","entries","events"}) or_return
+		q.require_exact_fields(item,{"rich","opened","epoch","focus","marked","draft","redo","entries","events"}) or_return
 		s := &r[i]
 		s.rich = q.expect_bool(q.field_value(item,"rich")) or_return
 		s.opened = q.expect_bool(q.field_value(item,"opened")) or_return
+		s.marked = q.expect_bool(q.field_value(item,"marked")) or_return
 		s.focus = q.expect_bool(q.field_value(item,"focus")) or_return
 		s.epoch = q.expect_int(q.field_value(item,"epoch"),int) or_return
 		s.draft = payload(q.field_value(item,"draft")) or_return

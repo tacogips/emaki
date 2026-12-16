@@ -15,8 +15,8 @@ PKG = Path(__file__).resolve().parents[1]
 ROOT = PKG.parents[1]
 RAVEN = ROOT / ".raven/raven"
 MODEL = PKG / "stream_composer.qnt"
-DIRECTED = {"atomicTest": 7, "richTest": 8, "interleaveTest": 9, "lifecycleTest": 10}
-OPS = {"init", "insert", "submit", "start", "append", "finish", "focus", "undo", "redo", "close", "open"}
+DIRECTED = {"compositionTest": 10, "atomicTest": 7, "richTest": 8, "interleaveTest": 9, "lifecycleTest": 10}
+OPS = {"init", "mark", "unmark", "insert", "submit", "start", "append", "finish", "focus", "undo", "redo", "close", "open"}
 
 
 def run(out, label, *args, cwd=ROOT, reject=None):

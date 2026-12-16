@@ -52,6 +52,7 @@ Result :: struct {
 
 @(private)
 Bundle :: struct {
+	input: Input_Session,
 	code: ed.Engine,
 	panel: re.Panel,
 }
@@ -111,6 +112,7 @@ panel_error :: proc(err: re.Error) -> Error {
 
 @(private)
 drop_bundle :: proc(s: ^Owner,b: ^Bundle) {
+	input_stop(s,b)
 	if s.options.mode == .Code {
 		ed.engine_destroy(&b.code)
 	} else {
@@ -131,6 +133,7 @@ new_bundle :: proc(s: ^Owner,text: string,store: ^rich.Rich_Store) -> (^Bundle,E
 		err = panel_error(re.init(&b.panel,text,store,s.options.style,s.a))
 	}
 	if err != .None {free(b,s.a);return nil,err}
+	if err = input_start(s,b); err != .None {drop_bundle(s,b);return nil,err}
 	if s.viewport.metrics.pixel_w > 0 {
 		if err = set_viewport(s,b,s.viewport); err != .None {
 			drop_bundle(s,b)
@@ -249,7 +252,7 @@ draft :: proc(c: ^Composer) -> (Draft,Error) {
 submit_locked :: proc(s: ^Owner) -> Result {
 	r := Result{handled=true}
 	d := read_draft(s)
-	if policy.submit_gate(d.focused && d.pane == .Editor,d.marked,u64(len(d.text))) != .Send {return r}
+	if policy.submit_gate(d.focused && d.pane == .Editor && !input_blocked(s),d.marked,u64(len(d.text))) != .Send {return r}
 	id,_,ok := policy.issue(stream.stream_next_id(&s.transcript.history.store))
 	if !ok {r.err = .Overflow;return r}
 	event,e := clone_event({id,d.text},s.a)

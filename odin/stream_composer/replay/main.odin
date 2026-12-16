@@ -3,6 +3,7 @@ package main
 import "base:runtime"
 import "core:os"
 import "core:strings"
+import ime "../../../vendor/gekko/ime"
 import sc "emaki:stream_composer"
 import policy "emaki:stream_composer/decisions"
 import q "../../../vendor/raven/quint-odin"
@@ -77,10 +78,10 @@ observe :: proc(st: ^State) -> bool {
 			_,closed := sc.next_id(&r.c)
 			if closed != .Closed {return false}
 		} else {
-			if e != .None || d.marked || d.selection.anchor != uint(len(d.text)) ||
-			   d.selection.head != d.selection.anchor || d.undo != int(len(d.text)>0) ||
+			if e != .None || d.selection.anchor != uint(len(d.text)) ||
+			   d.selection.head != d.selection.anchor || d.undo != int(len(d.text)>0 && !(s.rich && d.marked)) ||
 			   d.redo != int(r.redo.n>0) {return false}
-			s.focus,s.draft = d.focused,capture(d.text)
+			s.focus,s.draft,s.marked = d.focused,capture(d.text),d.marked
 			n,ne := sc.history_count(&r.c)
 			id,ie := sc.next_id(&r.c)
 			if ne != .None || ie != .None || n>4 || id != u64(n) {return false}
@@ -132,6 +133,10 @@ apply_step :: proc(st: ^State,a: Action) -> bool {
 		if e == .None {out.changed,out.receipt = true,int(id)}
 	case "append": out.changed,err = sc.append_stream(&r.c,u64(a.target),texts[a.token])
 	case "finish": out.changed,err = sc.finish_stream(&r.c,u64(a.target))
+	case "mark","unmark":
+		if a.op == "mark" {res = sc.deliver(&r.c,.Mark,"漢",{1,0},ime.MISSING)}
+		else {res = sc.deliver(&r.c,.Unmark,"",ime.MISSING,ime.MISSING)}
+		out.changed,err = res.changed,res.err
 	case "focus":
 		res = sc.focus(&r.c,.History if pre.focus else .Editor)
 		out.changed,err = res.redraw,res.err
