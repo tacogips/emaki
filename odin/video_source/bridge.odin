@@ -215,7 +215,7 @@ encode :: proc(b: ^Bridge, cmd: ^gpu.Command, target: ^gpu.Target) -> (res: Resu
 	if status == .Ok {
 		t := img.ticket
 		b.owner = t.owner
-		b.slots[t.slot] = {t.generation, .Ready, stamp_key(f.stamp), u8(route)}
+		b.slots[t.slot] = d.import_effect(t.generation, stamp_key(f.stamp), u8(route), status == .Ok)
 		b.records[t.slot] = e
 		b.used += 1
 		charge(&counts.tickets_live, &counts.tickets_peak, 1)
@@ -233,10 +233,8 @@ encode :: proc(b: ^Bridge, cmd: ^gpu.Command, target: ^gpu.Target) -> (res: Resu
 	case:
 		add(&counts.draw_calls)
 		res.gpu = pb.draw(&b.pool, img.ticket, b.renderer, cmd, target, .Straight)
-		if res.gpu == .Ok {
-			b.slots[img.ticket.slot].phase = .Bound
-			res.phase = .Bound
-		}
+		res.phase = d.draw_effect(res.phase, res.gpu == .Ok)
+		b.slots[img.ticket.slot].phase = res.phase
 		record(e, .Draw, res.phase, res.gpu)
 	}
 	if res.gpu != .Ok {

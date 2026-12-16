@@ -69,3 +69,15 @@ preflight :: proc(handles: bool, used, capacity: int) -> Preflight {
 	if used >= capacity {return .Full}
 	return .Ok
 }
+
+// Import establishes debt before releasing the playback lease. Only a
+// successful draw binds the ticket. Failed draws remain cancellable.
+import_effect :: proc(generation: u64, stamp: Stamp, route: u8, retained: bool) -> Slot {
+	if !retained {return {}}
+	return {generation, .Ready, stamp, route}
+}
+
+draw_effect :: proc(phase: Phase, succeeded: bool) -> Phase {
+	if phase == .Ready && succeeded {return .Bound}
+	return phase
+}

@@ -1,0 +1,169 @@
+"""Quint Rust traces and independent playback replay. Preserve all evidence under .raven."""
+from collections import Counter
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+PKG = Path("odin/video_source")
+SEEDS = (69374795, 69374796)
+LENGTHS = {"discardTest": 16, "repeatedTest": 18, "reverseTest": 27, "reuseTest": 31}
+WITNESSES = {
+    ("acquire", "Empty"), ("encode", "Bound"), ("encode", "Full"), ("encode", "Mapping"),
+    ("encode", "Ready"), ("encode", "Stale"), ("invalidRow", "Stale"), ("deliver", "Stale"),
+    ("join", "Busy"), ("close", "Busy"), ("pending", "Pending"), ("cancel", "Phase"),
+    ("reject", "Refused"), ("cancel", "Ok"), ("complete", "Publish"), ("complete", "Ok"),
+    ("error", "GPU_Error"), ("restart", "Ok"), ("forgeStamp", "Stale"), ("forgeRoute", "Stale"),
+    ("oldGeneration", "Stale"),
+}
+
+
+def run(directory, name, args, code=0, cwd=ROOT):
+    print("+", name, flush=True)
+    p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=900)
+    log = directory / (name + ".log")
+    output = (p.stdout + p.stderr).decode()
+    log.write_text(" ".join(map(str, args)) + "\n" + output + f"\nexit={p.returncode}\n")
+    if p.returncode != code:
+        raise ValueError(f"{log} expected exit {code}, got {p.returncode}: {output[-800:]}")
+    return output
+
+
+def generate(work):
+    model = PKG / "lifecycle.qnt"
+    if run(work, "version", ["quint", "--version"]).strip() != "0.35.0":
+        raise ValueError("Quint 0.35.0 required")
+    run(work, "typecheck", ["quint", "typecheck", model])
+    run(work, "directed", ["quint", "test", model, "--backend=rust", "--match=Test$",
+        "--seed=69374795", "--max-samples=1", f"--out-itf={work}/directed_{{test}}_{{seq}}.itf.json"])
+    for seed in SEEDS:
+        run(work, f"random-{seed}", ["quint", "run", model, "--backend=rust", "--invariant=safe",
+            f"--seed={seed}", "--max-samples=100", "--max-steps=40", "--n-traces=100",
+            f"--out-itf={work}/random_{seed}_{{seq}}.itf.json", "--verbosity=1"])
+
+
+def validate(work):
+    directed = sorted(work.glob("directed_*.itf.json"))
+    traces = []
+    seen = set()
+    actions = Counter()
+    witnesses = set()
+    for path in directed:
+        name = path.name.split("_")[1]
+        if name in seen or name not in LENGTHS:
+            raise ValueError(path)
+        seen.add(name)
+        traces.append((path, LENGTHS[name]))
+    if seen != set(LENGTHS):
+        raise ValueError("missing directed traces")
+    for seed in SEEDS:
+        paths = sorted(work.glob(f"random_{seed}_*.itf.json"))
+        if len(paths) != 100:
+            raise ValueError(f"seed {seed} emitted {len(paths)} traces")
+        traces.extend((path, 41) for path in paths)
+    traces.append((ROOT/PKG/"tests/paused-end.itf.json", 4))
+    for path, size in traces:
+        states = json.loads(path.read_bytes())["states"]
+        if len(states) != size or states[0]["op"] != "init":
+            raise ValueError(f"truncated or malformed {path}")
+        actions.update(s["op"] for s in states)
+        if path in directed:
+            witnesses.update((s["op"], s["v"]["status"]) for s in states)
+            if states[-1]["s"]["closed"] != {"#bigint":"1"}:
+                raise ValueError(f"{path} did not drain")
+    if WITNESSES - witnesses:
+        raise ValueError(f"missing witnesses {WITNESSES - witnesses}")
+    print(f"{len(traces)} traces, {sum(actions.values())} states, {len(witnesses)} directed observations")
+    return [path for path, _ in traces]
+
+
+def build(work, name, mode, cwd=ROOT):
+    exe = work / name
+    run(work, "build-"+name, ["odin", "build", PKG/"replay", "-vet", "-strict-style",
+        "-warnings-as-errors", "-o:"+mode, "-out:"+str(exe)], cwd=cwd)
+    return exe
+
+
+def replay(work, name, exe, traces):
+    result = run(work, name, [exe, *traces])
+    if result.strip() != f"Replayed {len(traces)} traces (video_source) leaks=0 bad_frees=0":
+        raise ValueError(result)
+    print(result.strip())
+
+
+def negative(work, exe):
+    trace = next(work.glob("directed_discardTest_*.itf.json"))
+    for case, kind in (("unknown", "ACTION_REJECTED"), ("missing", "DECODE"), ("count", "STATE_MISMATCH")):
+        data = json.loads(trace.read_bytes())
+        row = data["states"][7]
+        if case == "unknown":
+            row["op"] = "notAnAction"
+        elif case == "missing":
+            del row["v"]["outstanding"]
+        else:
+            row["v"]["outstanding"] = {"#bigint":"0"}
+        control = work / (case + ".itf.json")
+        control.write_text(json.dumps(data))
+        error = run(work, case, [exe, control], 1)
+        if "step 7 action " not in error or "kind " + kind not in error:
+            raise ValueError(error)
+        if case == "count" and "field v.outstanding: expected 0 actual 1" not in error:
+            raise ValueError(error)
+
+
+
+def pending_mutation(work):
+    """Prove that a pending-as-terminal bug fails at the first pending poll."""
+    import difflib
+    import shutil
+    case = work / "pending-retirement"
+    case.mkdir()
+    trace = next(work.glob("directed_discardTest_*.itf.json"))
+    shutil.copytree(ROOT/"odin", case/"odin", symlinks=True, ignore=shutil.ignore_patterns(".raven", ".git"))
+    shutil.copytree(ROOT/"vendor/raven/quint-odin", case/"vendor/raven/quint-odin")
+    source = case / PKG / "decisions/decisions.odin"
+    before = source.read_text()
+    old = "case .GPU_Error:\n\t\treturn {phase = .Vacant, retired = true}\n\tcase .Pending, .Other_Error:"
+    new = old.replace(".GPU_Error:", ".GPU_Error, .Pending:").replace("case .Pending, .Other_Error:", "case .Other_Error:")
+    if before.count(old) != 1:
+        raise ValueError("pending site missing or ambiguous")
+    replay(case, "baseline", build(case, "clean", "none", case), [trace])
+    after = before.replace(old, new)
+    (case/"control.diff").write_text("".join(difflib.unified_diff(
+        before.splitlines(True), after.splitlines(True), "clean", "changed")))
+    try:
+        source.write_text(after)
+        mutant = build(case, "changed", "none", case)
+        small = case / "minimum.itf.json"
+        run(case, "shrink", [".raven/raven", "quint", "shrink", trace, small, "--runner", mutant])
+        if len(json.loads(small.read_bytes())["states"]) != 8:
+            raise ValueError("expected the first pending observation at index 7")
+        for name, path in (("full", trace), ("minimum", small)):
+            log = run(case, name, [mutant, path], 1)
+            fields = [line.strip() for line in log.splitlines() if line.strip().startswith("field ")]
+            if "step 7 action pending kind STATE_MISMATCH" not in log or fields != [
+                "field v.outstanding: expected 1 actual 0"
+            ]:
+                raise ValueError(log)
+    finally:
+        source.write_text(before)
+    replay(case, "restored", build(case, "restored-bin", "none", case), [trace, small])
+    print("pending mutation at step 7, outstanding expected 1 actual 0, clean restoration")
+
+
+def verify(work):
+    generate(work)
+    paths = validate(work)
+    for mode in ("none", "speed"):
+        exe = build(work, "runner-"+mode, mode)
+        replay(work, "replay-"+mode, exe, paths)
+        if mode == "none":
+            negative(work, exe)
+    pending_mutation(work)
+
+
+if __name__ == "__main__":
+    dest = Path(tempfile.mkdtemp(prefix="video-lifecycle.", dir=ROOT/".raven"))
+    print(dest, flush=True)
+    verify(dest)
