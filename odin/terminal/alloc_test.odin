@@ -61,45 +61,84 @@ prep_alloc_op :: proc(t: ^testing.T, s: ^Session, a: mem.Allocator, op: Alloc_Op
 	}
 }
 
-// Perform `op` once. Returns true when the call failed with Out_Of_Memory.
-apply_alloc_op :: proc(s: ^Session, op: Alloc_Op, req: ^Request) -> bool {
+// Only an explicit Out_Of_Memory permits a retry. Every other result must
+// commit exactly one document revision and have the expected operation status.
+apply_alloc_op :: proc(t: ^testing.T, s: ^Session, op: Alloc_Op, req: ^Request) -> bool {
+	rev := session_revision(s)
+	history := session_history_len(s)
+	err: Error
 	switch op {
-	case .Insert:
-		_, err := session_insert_text(s, "é😀")
-		return err == .Out_Of_Memory
-	case .Paste:
-		_, err := session_paste(s, "é😀")
-		return err == .Out_Of_Memory
-	case .Backspace:
-		_, err := session_backspace(s)
-		return err == .Out_Of_Memory
-	case .Cut:
-		_, err := session_cut(s)
-		return err == .Out_Of_Memory
+	case .Insert, .Paste, .Backspace, .Cut:
+		st: Edit_Status
+		if op == .Insert {
+			st, err = session_insert_text(s, "é😀")
+		} else if op == .Paste {
+			st, err = session_paste(s, "é😀")
+		} else if op == .Backspace {
+			st, err = session_backspace(s)
+		} else {
+			st, err = session_cut(s)
+		}
+		testing.expect_value(t, st, Edit_Status.Failed if err == .Out_Of_Memory else Edit_Status.Applied)
 	case .History_Up:
-		_, err := session_history_step(s, -1)
-		return err == .Out_Of_Memory
+		changed: bool
+		changed, err = session_history_step(s, -1)
+		testing.expect_value(t, changed, err == .None)
 	case .Vim_X:
 		res := session_key(s, "x", false)
-		return res.err == .Out_Of_Memory
+		err = res.err
+		if err == .None {testing.expect(t, res.consumed && res.changed)}
 	case .Submit_Run, .Submit_Cd, .Submit_Clear, .Submit_Empty:
-		out, _, err := session_submit(s, session_last_delivery(s) + 1)
-		if err == .None {
-			req^ = out
+		serial := s.next_serial
+		out: Request
+		status: Submit_Status
+		out, status, err = session_submit(s, session_last_delivery(s) + 1)
+		dispatch := op == .Submit_Run || op == .Submit_Cd
+		if err == .Out_Of_Memory {
+			testing.expect_value(t, status, Submit_Status.Failed)
+		} else {
+			want := Submit_Status.Dispatched
+			if op == .Submit_Clear {want = .Cleared}
+			if op == .Submit_Empty {want = .Empty}
+			testing.expect_value(t, status, want)
+			if op != .Submit_Empty {history += 1}
+			testing.expect_value(t, session_history_len(s), history)
 		}
-		return err == .Out_Of_Memory
-	case .Complete_Cd:
-		c := Completion{generation = req.generation, serial = req.serial, kind = .Change_Dir, stdout = "x\n", cwd = "/q/r"}
-		_, err := session_complete(s, c)
-		return err == .Out_Of_Memory
-	case .Complete_Output:
-		c := Completion{generation = req.generation, serial = req.serial, kind = .Run, stdout = "\x1b[31mred\x1b[0m ok\n", stderr = "err"}
-		_, err := session_complete(s, c)
-		return err == .Out_Of_Memory
-	case .Retire:
-		_, err := session_retire(s, req.generation, req.serial)
-		return err == .Out_Of_Memory
+		if dispatch && err == .None {
+			kind, live := session_live(s)
+			testing.expect(t, req.allocator.procedure == nil && out.allocator.procedure != nil)
+			testing.expect_value(t, out.generation, session_generation(s))
+			testing.expect_value(t, out.serial, serial)
+			testing.expect_value(t, live, serial)
+			testing.expect_value(t, s.next_serial, serial + 1)
+			testing.expect_value(t, out.kind, kind)
+			testing.expect_value(t, out.kind, Request_Kind.Run if op == .Submit_Run else Request_Kind.Change_Dir)
+			testing.expect_value(t, out.command, "ls" if op == .Submit_Run else "cd /q/r")
+			testing.expect_value(t, out.path, "" if op == .Submit_Run else "/q/r")
+			testing.expect_value(t, out.cwd, session_cwd(s))
+			req^ = out
+		} else {
+			testing.expect(t, out.allocator.procedure == nil && out.serial == 0)
+			testing.expect_value(t, s.next_serial, serial)
+			if out.allocator.procedure != nil {request_destroy(&out)}
+		}
+	case .Complete_Cd, .Complete_Output, .Retire:
+		st: Complete_Status
+		if op == .Retire {
+			st, err = session_retire(s, req.generation, req.serial)
+		} else {
+			c := Completion{generation = req.generation, serial = req.serial, kind = .Run, stdout = "\x1b[31mred\x1b[0m ok\n", stderr = "err"}
+			if op == .Complete_Cd {
+				c = {generation = req.generation, serial = req.serial, kind = .Change_Dir, stdout = "x\n", cwd = "/q/r"}
+			}
+			st, err = session_complete(s, c)
+		}
+		testing.expect_value(t, st, Complete_Status.Failed if err == .Out_Of_Memory else Complete_Status.Applied)
+		if err == .None {testing.expect(t, session_phase(s) == .Ready)}
 	}
+	if err == .Out_Of_Memory {return true}
+	testing.expect_value(t, err, Error.None)
+	testing.expectf(t, session_revision(s) == rev + 1, "%v must commit once", op)
 	return false
 }
 
@@ -120,7 +159,7 @@ test_alloc_every_operation_is_atomic_under_failure :: proc(t: ^testing.T) {
 			before := take_snap2(&s, a)
 
 			arm(&f, n)
-			oom := apply_alloc_op(&s, op, &req)
+			oom := apply_alloc_op(t, &s, op, &req)
 			arm(&f, 0)
 
 			if oom {
@@ -130,7 +169,7 @@ test_alloc_every_operation_is_atomic_under_failure :: proc(t: ^testing.T) {
 				testing.expectf(t, snap2_equal(before, after), "op %v, failure %d: state changed", op, n)
 				free_snap2(&after, a)
 				check_invariants(t, &s)
-				testing.expectf(t, !apply_alloc_op(&s, op, &req), "op %v, failure %d: retry failed", op, n)
+				testing.expectf(t, !apply_alloc_op(t, &s, op, &req), "op %v, failure %d: retry failed", op, n)
 			}
 			check_invariants(t, &s)
 			free_snap2(&before, a)

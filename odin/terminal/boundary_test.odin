@@ -183,8 +183,10 @@ test_boundary_invalid_insertions_are_rejected :: proc(t: ^testing.T) {
 		testing.expect_value(t, st, Edit_Status.Rejected_Input)
 		testing.expect_value(t, err, Error.None)
 		st, err = session_paste(&s, ins)
+		testing.expect_value(t, err, Error.None)
 		testing.expect_value(t, st, Edit_Status.Rejected_Input)
 		st, err = session_replace(&s, session_prompt_start(&s), session_len(&s), ins)
+		testing.expect_value(t, err, Error.None)
 		testing.expect_value(t, st, Edit_Status.Rejected_Input)
 		after := take_snap2(&s, a)
 		testing.expectf(t, snap2_equal(before, after), "invalid insertion %q changed state", ins)
@@ -619,4 +621,104 @@ test_completion_diagnostic_byte_limit :: proc(t: ^testing.T) {
 	output := string(d.out[:])
 	testing.expect_value(t, strings.count(output, "�"), MAX_DIAGNOSTIC_BYTES)
 	testing.expect(t, strings.has_suffix(output, "\n" + TRUNCATION_MARKER + "\n> "))
+}
+
+@(test)
+test_boundary_submit_reserves_revision_and_epoch :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr)
+	defer end_track(t, &tr)
+	s: Session
+	new_session(t, &s, a)
+	defer session_destroy(&s)
+	type_text(t, &s, "run")
+	s.revision = max(u64) - 1
+	before := take_snap2(&s, a)
+	defer free_snap2(&before, a)
+	req, status, err := session_submit(&s, 1)
+	testing.expect_value(t, status, Submit_Status.Failed)
+	testing.expect_value(t, err, Error.Overflow)
+	testing.expect_value(t, req.kind, Request_Kind.None)
+	after := take_snap2(&s, a)
+	defer free_snap2(&after, a)
+	testing.expect_value(t, after.last_delivery, u64(1))
+	after.last_delivery = before.last_delivery
+	testing.expect(t, snap2_equal(before, after))
+
+	// The last admissible dispatch leaves exactly one revision for completion.
+	s3: Session
+	new_session(t, &s3, a)
+	defer session_destroy(&s3)
+	type_text(t, &s3, "run")
+	s3.revision = max(u64) - 2
+	s3.next_serial = max(u64) - 1
+	req3, status3, err3 := session_submit(&s3, 1)
+	testing.expect_value(t, status3, Submit_Status.Dispatched)
+	testing.expect_value(t, err3, Error.None)
+	testing.expect_value(t, req3.serial, max(u64) - 1)
+	testing.expect_value(t, s3.next_serial, max(u64))
+	complete_with(t, &s3, &req3, "")
+	testing.expect_value(t, s3.revision, max(u64))
+
+	s2: Session
+	new_session(t, &s2, a)
+	defer session_destroy(&s2)
+	type_text(t, &s2, "clear")
+	s2.epoch = max(u64)
+	before2 := take_snap2(&s2, a)
+	defer free_snap2(&before2, a)
+	req2, status2, err2 := session_submit(&s2, 1)
+	testing.expect_value(t, status2, Submit_Status.Failed)
+	testing.expect_value(t, err2, Error.Overflow)
+	testing.expect_value(t, req2.kind, Request_Kind.None)
+	after2 := take_snap2(&s2, a)
+	defer free_snap2(&after2, a)
+	testing.expect_value(t, after2.last_delivery, u64(1))
+	after2.last_delivery = before2.last_delivery
+	testing.expect(t, snap2_equal(before2, after2))
+}
+
+@(test)
+test_boundary_rejected_completion_and_history_round_trip :: proc(t: ^testing.T) {
+	tr: mem.Tracking_Allocator
+	a := begin_track(&tr)
+	defer end_track(t, &tr)
+	s: Session
+	new_session(t, &s, a)
+	defer session_destroy(&s)
+	type_text(t, &s, "first")
+	req := submit_request(t, &s)
+	before := take_snap2(&s, a)
+	defer free_snap2(&before, a)
+	mismatches := [2]Complete_Status{.Stale, .Wrong_Kind}
+	for mismatch in mismatches {
+		c := Completion{generation = req.generation, serial = req.serial, kind = req.kind, stdout = "unexpected"}
+		if mismatch == .Stale {
+			c.generation = req.generation ~ 1
+		} else {
+			c.kind = .Change_Dir
+			c.cwd = "/other"
+		}
+		st, err := session_complete(&s, c)
+		testing.expect_value(t, st, mismatch)
+		testing.expect_value(t, err, Error.None)
+		after := take_snap2(&s, a)
+		testing.expect(t, snap2_equal(before, after))
+		free_snap2(&after, a)
+	}
+	complete_with(t, &s, &req, "accepted")
+	run_command(t, &s, "second", "")
+	type_text(t, &s, "  草稿😀 ")
+	expected := [4]string{"second", "first", "second", "  草稿😀 "}
+	for want, i in expected {
+		changed, err := session_history_step(&s, -1 if i < 2 else 1)
+		testing.expect_value(t, err, Error.None)
+		testing.expect(t, changed)
+		testing.expect_value(t, session_input(&s), want)
+		testing.expect_value(t, session_selection(&s).head, session_len(&s))
+	}
+	browsing, _ := session_history_browse(&s)
+	testing.expect(t, !browsing)
+	testing.expect_value(t, session_draft(&s), "")
+	check_invariants(t, &s)
 }

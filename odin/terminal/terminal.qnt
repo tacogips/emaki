@@ -313,7 +313,7 @@ module terminal {
     val o = OUT.nth(out)
     val clean = if (length(o) > 0 and o.nth(length(o) - 1) != 10) o.append(10) else o
     val nd = doc.concat(clean).concat(PROMPT)
-    val sp = if (OUT_SPAN.nth(out)) spans.append(length(doc)).append(length(doc) + 1) else spans
+    val sp = if (OUT_SPAN.nth(out)) spans.append(length(doc)).append(length(doc) + 1).append(1) else spans
     val n: St =
       if (good)
         { ...with_doc(cur, nd, length(nd)), p: length(nd), phase: "ready", live: 0, accepted: accepted + 1,
@@ -334,7 +334,7 @@ module terminal {
   action retire_a(serial: int): bool = {
     val good = phase == "cancelling" and serial == live
     val nd = doc.concat(CANCELLED).append(10).concat(PROMPT)
-    val sp = spans.append(length(doc)).append(length(doc) + length(CANCELLED))
+    val sp = spans.append(length(doc)).append(length(doc) + length(CANCELLED)).append(1)
     val n: St =
       if (good)
         { ...with_doc(cur, nd, length(nd)), p: length(nd), phase: "ready", live: 0, accepted: accepted + 1,
@@ -542,12 +542,14 @@ module terminal {
       not(emitted),
     }
 
-  // Spans are nonempty, ordered, disjoint and inside the committed output.
+  // Flattened triples [start, end, pen]. Both SGR 31 and the cancellation
+  // diagnostic require indexed red, default background and no attributes.
   val inv_spans: bool = and {
-    length(spans) % 2 == 0,
-    range(0, length(spans) / 2).foldl(true, (acc, i) =>
-      acc and spans.nth(2 * i) < spans.nth(2 * i + 1) and spans.nth(2 * i + 1) <= n_doc and
-      (i == 0 or spans.nth(2 * i - 1) <= spans.nth(2 * i))),
+    length(spans) % 3 == 0,
+    range(0, length(spans) / 3).foldl(true, (acc, i) =>
+      acc and spans.nth(3 * i) < spans.nth(3 * i + 1) and spans.nth(3 * i + 1) <= n_doc and
+      spans.nth(3 * i + 2) == 1 and
+      (i == 0 or spans.nth(3 * i - 2) <= spans.nth(3 * i))),
   }
 
   val safe: bool = and {
@@ -634,7 +636,7 @@ module terminal {
       .then(submit_a(2))
       .expect(safe and not(ok) and issued == 1)
       .then(retire_a(1))
-      .expect(safe and ok and phase == "ready" and accepted == 1 and length(spans) == 2 and mode == "insert")
+      .expect(safe and ok and phase == "ready" and accepted == 1 and length(spans) == 3 and mode == "insert")
       .then(retire_a(1))
       .expect(safe and not(ok))
 
@@ -647,7 +649,7 @@ module terminal {
       .then(complete_a(1, 2, 1))
       .expect(safe and not(ok) and phase == "running")
       .then(complete_a(1, 1, 3))
-      .expect(safe and ok and phase == "ready" and length(spans) == 2)
+      .expect(safe and ok and phase == "ready" and length(spans) == 3)
       .then(complete_a(1, 1, 3))
       .expect(safe and not(ok))
       .then(type_a(2))

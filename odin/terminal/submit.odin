@@ -227,7 +227,11 @@ session_submit :: proc(s: ^Session, delivery: u64) -> (req: Request, status: Sub
 	case:
 		plan = .Run
 	}
-	if (plan == .Run || plan == .Change_Dir) && s.next_serial == max(u64) {
+	// Dispatch needs one revision for the submit and one for its eventual result.
+	if (plan == .Run || plan == .Change_Dir) && (s.next_serial == max(u64) || s.revision > max(u64) - 2) {
+		return {}, .Failed, .Overflow
+	}
+	if plan == .Clear && s.epoch == max(u64) {
 		return {}, .Failed, .Overflow
 	}
 
@@ -293,7 +297,7 @@ session_submit :: proc(s: ^Session, delivery: u64) -> (req: Request, status: Sub
 		document.document_swap_contents(&s.doc, &st.newdoc)
 		clear(&s.spans)
 		s.revision += 1
-		s.epoch += 1 // epoch cannot realistically wrap; clear is a user action
+		s.epoch += 1
 		s.prompt_start = document.document_len(&s.doc)
 		s.selection = document.selection_cursor(s.prompt_start)
 	} else {

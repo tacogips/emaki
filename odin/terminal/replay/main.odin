@@ -268,6 +268,10 @@ spans_ints :: proc(s: ^State, allocator: mem.Allocator) -> [dynamic]int {
 	for sp in term.session_spans(&s.s) {
 		append(&out, rel(s, sp.from))
 		append(&out, rel(s, sp.to))
+		// The bounded model emits only plain indexed red. Compare the
+		// entire pen independently of the decoder and diagnostic helpers.
+		red := term.Pen{fg = {kind = .Indexed, index = 1}}
+		append(&out, 1 if sp.pen == red else 0)
 	}
 	return out
 }
