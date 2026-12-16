@@ -276,6 +276,7 @@ def package_stages(evidence):
         [sys.executable, "-B", "odin/video_source/region/check_test.py"],
         [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
         [sys.executable, "-B", "odin/video_source/region/commands/audit_test.py"],
+        [sys.executable, "-B", "odin/video_source/region/tests/run_test.py"],
     ])
     stages = {}
     for stage, mode in (("debug", "none"), ("speed", "speed")):
@@ -668,6 +669,11 @@ def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
         stages = package_stages(evidence)
+        run_stage(evidence, "private-bridge-control", [
+            [sys.executable, "-B", "odin/video_source/region/tests/run_test.py"],
+            [sys.executable, "-B", "odin/video_source/region/tests/run.py",
+             str(evidence / "private-bridge-tree")],
+        ])
         stages.update(decision_checks(evidence))
         run_stage(evidence, "shared-commands", [[
             sys.executable, "-B", "odin/video_source/region/commands/audit.py",

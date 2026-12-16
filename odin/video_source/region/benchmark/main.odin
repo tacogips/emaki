@@ -121,8 +121,9 @@ validate :: proc(s: ^Scene) {
 	}
 }
 
-audit :: proc(b: vs.Counters,p: pb.Counters) {
+audit :: proc(b: vs.Counters,p: pb.Counters,provider: av.Counters) {
 	v,q := vs.counters(),pb.counters()
+	a := av.counters()
 	check(v.consumer_acquires-b.consumer_acquires == N && v.consumer_drops-b.consumer_drops == N &&
 	      v.acquire_calls-b.acquire_calls == N && v.polls-b.polls == N && v.draw_calls-b.draw_calls == N &&
 	      v.tickets_live == 0 && v.tickets_peak == 1 && v.event_overflow == 0,"bridge")
@@ -133,8 +134,13 @@ audit :: proc(b: vs.Counters,p: pb.Counters) {
 	check(q.draw_calls-p.draw_calls == N && q.draw_requests-p.draw_requests == N &&
 	      q.encoder_begins-p.encoder_begins == N && q.encoder_ends-p.encoder_ends == N &&
 	      q.submits_observed-p.submits_observed == N,"draw")
-	check(q.upload_bytes == 0 && q.upload_calls == 0 && q.base_reads == 0 && q.locks == 0 &&
+	check(q.upload_made == 0 && q.upload_released == 0 && q.upload_bytes == 0 &&
+	      q.upload_calls == 0 && q.base_reads == 0 && q.locks == 0 &&
 	      v.scratch_allocs == 0 && v.row_copies == 0 && v.swizzles == 0,"cpu work")
+	check(a.locks == provider.locks && a.base_reads == provider.base_reads &&
+	      a.conversions == provider.conversions && a.swizzles == provider.swizzles &&
+	      a.row_copies == provider.row_copies && a.rgba_allocs == provider.rgba_allocs &&
+	      a.event_overflow == 0,"provider cpu work")
 }
 
 memory :: proc(f: ^gt.Fixture) -> [2]u64 {
@@ -194,7 +200,7 @@ main :: proc() {
 		for offset in 0 ..< 3 {
 			arm := Arm((round+offset)%3)
 			for _ in 0 ..< 12 {_,_ = frame(&s,arm)}
-			when vs.COUNTERS {b,p := vs.counters(),pb.counters()}
+			when vs.COUNTERS {b,p,provider := vs.counters(),pb.counters(),av.counters()}
 			when vs.COUNTERS {calls := tracker.total_allocation_count}
 			for &sample in samples[round][arm] {
 				sample,_ = frame(&s,arm)
@@ -202,7 +208,7 @@ main :: proc() {
 				for v,j in cur {peak[j] = max(peak[j],v)}
 			}
 			when vs.COUNTERS {
-				audit(b,p)
+				audit(b,p,provider)
 				check(s.heap.calls == 0 && s.temp.calls == 0 && tracker.total_allocation_count == calls,"transient allocation")
 				fmt.printfln("BLOCK %d %v samples=120 accounting=ok allocations=0",round,arm)
 			}

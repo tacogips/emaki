@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 
 DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
             "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18,
@@ -12,6 +13,27 @@ SEEDS = (69374795, 69374796)
 OPS = set("init open close show seek dispose replace draw poll current discard command".split())
 STATUSES = set("Ok Full Input Busy Phase Pending Stale Owner Duplicate Device Dimensions "
                "Encoding Mapping Current Expired Unavailable GPU_Error".split())
+
+
+def recorded_replay(argv, log):
+    """Record complete replay evidence even when launch or execution fails."""
+    argv = [str(value) for value in argv]
+    start = time.monotonic()
+    with log.open("x", encoding="utf-8") as stream:
+        stream.write(json.dumps({"argv": argv, "cwd": os.getcwd(), "timeout": 90,
+                                 "environment": {key: os.environ.get(key) for key in
+                                                 ("PATH", "HOME", "TMPDIR", "TMP", "TEMP")}}) + "\n")
+        stream.flush()
+        try:
+            result = subprocess.run(argv, text=True, capture_output=True, timeout=90)
+        except subprocess.TimeoutExpired as exc:
+            stream.write(f"stdout={exc.stdout!r}\nstderr={exc.stderr!r}\nexit=timeout duration={time.monotonic()-start:.3f}\n")
+            raise ValueError(f"replay timed out; log={log}") from exc
+        except OSError as exc:
+            stream.write(f"launch error={exc!r}\nexit=launch-failed duration={time.monotonic()-start:.3f}\n")
+            raise ValueError(f"replay failed to launch; log={log}") from exc
+        stream.write(f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}\nexit={result.returncode} duration={time.monotonic()-start:.3f}\n")
+    return result
 
 
 def unique(pairs):
@@ -40,16 +62,26 @@ def audit_pending_lifecycle(rows):
                ("poll",1,0,0), ("poll",0,0,0), ("close",0,0,0)]
     if len(rows) != len(actions):
         raise ValueError("invalid pending lifecycle length")
+    outcomes = ("Ok", "Ok", "Ok", "Ok", "Ok", "Current", "Current", "Ok",
+                "Pending", "Ok", "Expired", "Pending", "Ok", "Pending",
+                "Ok", "Ok", "Ok", "Ok")
     for index, (row, expected) in enumerate(zip(rows, actions)):
         if (row["op"], *(number(row[key]) for key in ("i", "j", "k"))) != expected:
             raise ValueError(f"invalid pending lifecycle action {index}")
         if type(row["publish"]) is not bool or row["publish"]:
             raise ValueError(f"unexpected pending lifecycle publication {index}")
-    for index, status in ((5,"Current"), (6,"Current"), (8,"Pending"),
-                          (10,"Expired"), (11,"Pending"), (13,"Pending"),
-                          (15,"Ok"), (16,"Ok")):
-        if rows[index]["status"] != status:
-            raise ValueError(f"invalid pending lifecycle status {index}")
+        if row["status"] != outcomes[index] or row["cleanup"] != "Ok":
+            raise ValueError(f"invalid pending lifecycle outcome {index}")
+    # Pending operations and changes of display must preserve the original
+    # receipts, not merely leave two occupied slots behind.
+    for index, slots in ((4, ("a", "b")), (8, ("a", "b")),
+                         (11, ("a", "b")), (13, ("a", "b")),
+                         (15, ("a",))):
+        for name in slots:
+            slot = rows[index]["s"][name]
+            expected = (2, 1, 1, 1 if name == "a" else 2, 1)
+            if tuple(number(slot[key]) for key in ("phase", "gen", "stamp", "route", "cmd")) != expected:
+                raise ValueError(f"invalid pending lifecycle receipt {index} {name}")
     for index, phases, stage, retires in ((8,(2,2),2,0), (11,(2,2),2,0),
                                            (13,(2,2),2,0), (15,(2,0),3,1),
                                            (16,(0,0),0,2)):
@@ -230,8 +262,7 @@ def check_owner_reuse(root, evidence, trace, run_stage):
                 run_stage(evidence, stage, [["odin", "build", "odin/video_source/region/commands",
                           "-vet", "-strict-style", "-warnings-as-errors", "-o:" + mode,
                           "-out:" + str(exe)]], cwd=tree)
-                result = subprocess.run([exe, trace], text=True, capture_output=True, timeout=90)
-                (evidence / (stage + "-replay.log")).write_text(repr(result) + "\n")
+                result = recorded_replay([exe, trace], evidence / (stage + "-replay.log"))
                 expected = (0, "Replayed 1 traces (commands) leaks=0 bad_frees=0\n", "")
                 if phase == "mutated":
                     expected = (1, "", (
@@ -294,19 +325,17 @@ def verify(evidence, run_stage, audit_quint_output):
     row["s"]["x"]["#bigint"] = "0"
     damaged = evidence / "lost-sibling.itf.json"
     damaged.write_text(json.dumps(data))
-    with (evidence / "lost-sibling.log").open("x") as log:
-        for mode in ("none","speed"):
-            exe = evidence / ("commands-"+mode)
-            result = subprocess.run([exe,damaged], text=True, capture_output=True, timeout=90)
-            print(result, file=log, flush=True)
-            expected = (f"{damaged} step 13 action poll kind STATE_MISMATCH\n"
-                        "  trace: source=commands.qnt state_index=13\n"
-                        '  action: Action{op = "poll", i = 1, j = 0, k = 0}\n'
-                        "  detail: implementation state differs from the model\n"
-                        "  field stages[0]: expected 0 actual 3\n"
-                        f"  replay: {exe} {damaged}\n")
-            if result.returncode != 1 or result.stdout or result.stderr != expected:
-                raise ValueError(f"unexpected lost-sibling result {mode}")
+    for mode in ("none","speed"):
+        exe = evidence / ("commands-"+mode)
+        result = recorded_replay([exe, damaged], evidence / ("lost-sibling-" + mode + ".log"))
+        expected = (f"{damaged} step 13 action poll kind STATE_MISMATCH\n"
+                    "  trace: source=commands.qnt state_index=13\n"
+                    '  action: Action{op = "poll", i = 1, j = 0, k = 0}\n'
+                    "  detail: implementation state differs from the model\n"
+                    "  field stages[0]: expected 0 actual 3\n"
+                    f"  replay: {exe} {damaged}\n")
+        if result.returncode != 1 or result.stdout or result.stderr != expected:
+            raise ValueError(f"unexpected lost-sibling result {mode}")
 
 
 if __name__ == "__main__":
