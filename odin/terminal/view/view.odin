@@ -117,6 +117,7 @@ View :: struct {
 	seen_prompt:  uint,
 	seen_head:    uint,
 	seen_ready:   bool,
+	follow:       enum {Idle, Anchor, Bottom, Reveal},
 	reveal_x:     bool, // reveal the caret column in the next draw
 	// Blink.
 	blink_on:     bool,
@@ -286,6 +287,11 @@ view_resize :: proc(v: ^View, m: window.Metrics) -> bool {
 	if (m.pixel_w != 0 || m.pixel_h != 0) && !pixels_ok(m.pixel_w, m.pixel_h) {
 		return false
 	}
+	// Capture intent against the last displayed extent. Repeated zero-size
+	// notifications must not overwrite the deferred action.
+	if old, ok := view_content(v); ok && v.font_ok && v.seen_ready && v.follow == .Idle {
+		v.follow = .Bottom if at_bottom(v.scroll_y, v.seen_rows, v.row_h, old.h) else .Anchor
+	}
 	old_scale := v.scale
 	v.m = m
 	v.have_metrics = true
@@ -297,10 +303,7 @@ view_resize :: proc(v: ^View, m: window.Metrics) -> bool {
 	if old_scale != v.scale {
 		view_retire_sprites(v, 0) // images rasterized for the old scale
 	}
-	view_clamp(v)
-	if v.hop_active {
-		view_hop_check(v)
-	}
+	view_sync(v)
 	return true
 }
 
@@ -347,38 +350,43 @@ view_sync :: proc(v: ^View) {
 	prompt := term.session_prompt_start(s)
 	head := term.session_selection(s).head
 	c, cok := view_content(v)
+	changed := !v.seen_ready || rev != v.seen_rev || head != v.seen_head || epoch != v.seen_epoch
+	if !changed && v.follow == .Idle {
+		return
+	}
 	if !v.seen_ready {
-		v.seen_ready = true
-		v.seen_rev, v.seen_epoch, v.seen_rows, v.seen_prompt, v.seen_head = rev, epoch, rows, prompt, head
-		if cok && v.font_ok {
-			v.scroll_y = max_scroll_y(rows, v.row_h, c.h) // start at the prompt
-		}
-		view_clamp(v)
-		return
-	}
-	changed := rev != v.seen_rev || head != v.seen_head || epoch != v.seen_epoch
-	if !changed {
-		return
-	}
-	if cok && v.font_ok {
-		if epoch != v.seen_epoch {
-			v.scroll_y, v.scroll_x = 0, 0
-			view_release_rows(v)
-			v.scroll_y = max_scroll_y(rows, v.row_h, c.h)
-		} else if prompt != v.seen_prompt {
-			// Appended output: follow only a reader that was at the bottom.
-			if at_bottom(v.scroll_y, v.seen_rows, v.row_h, c.h) {
-				v.scroll_y = max_scroll_y(rows, v.row_h, c.h)
-			}
-		} else {
-			// A user edit, jump or navigation: reveal the head.
-			doc := term.session_document(s)
-			row := document.document_line_at_offset(doc, head)
-			v.scroll_y = reveal_row_y(v.scroll_y, row, rows, v.row_h, c.h)
-			v.reveal_x = true
+		v.follow = .Bottom
+	} else if epoch != v.seen_epoch {
+		// The old transcript no longer exists, even if there is no drawable.
+		view_release_rows(v)
+		v.scroll_x, v.scroll_y, v.widest = 0, 0, 0
+		v.follow = .Bottom
+	} else if changed {
+		if prompt == v.seen_prompt {
+			v.follow = .Reveal
+		} else if v.follow == .Idle && cok && v.font_ok {
+			v.follow = .Bottom if at_bottom(v.scroll_y, v.seen_rows, v.row_h, c.h) else .Anchor
 		}
 	}
+	v.seen_ready = true
 	v.seen_rev, v.seen_epoch, v.seen_rows, v.seen_prompt, v.seen_head = rev, epoch, rows, prompt, head
+	if !cok || !v.font_ok {
+		v.first, v.end = 0, 0
+		if v.hop_active {
+			view_hop_cancel(v)
+		}
+		return
+	}
+	switch v.follow {
+	case .Idle, .Anchor:
+	case .Bottom:
+		v.scroll_y = max_scroll_y(rows, v.row_h, c.h)
+	case .Reveal:
+		row := document.document_line_at_offset(term.session_document(s), head)
+		v.scroll_y = reveal_row_y(v.scroll_y, row, rows, v.row_h, c.h)
+		v.reveal_x = true
+	}
+	v.follow = .Idle
 	view_clamp(v)
 	if v.hop_active {
 		view_hop_check(v)
