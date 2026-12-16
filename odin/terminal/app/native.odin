@@ -87,10 +87,19 @@ read_key :: proc(event: rawptr) -> Key_Input {
 
 // After an outermost delivery: resynchronize, finish a deferred detach, redraw.
 host_unwind :: proc(h: ^Host) {
+	if h.in_key || h.in_command || h.in_native > 0 || h.view.proj.in_hook > 0 {
+		return
+	}
 	if h.closing {
+		if .Proj in h.up {
+			tv.view_proj_cancel(&h.view)
+		}
 		if h.detach_pending && host_detach_text(h) {
 			host_release_view(h) // the deferred half of host_close
 		}
+		return
+	}
+	if h.failed {
 		return
 	}
 	tv.view_proj_flush(&h.view)
@@ -108,7 +117,7 @@ wrap_key_down :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 		return
 	}
 	context = h.ctx
-	if event == nil || h.in_key || h.in_native > 0 || h.closing {
+	if event == nil || h.in_key || h.in_command || h.in_native > 0 || h.closing || h.failed {
 		return // a recursive delivery is inert
 	}
 	h.in_key = true
@@ -126,7 +135,7 @@ wrap_key_down :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 // A text callback reaches the text client only when focused, Ready, Insert, not under
 // Hop and synchronized (or composing), and never while another callback is running.
 text_gate :: proc(h: ^Host) -> bool {
-	if h.closing || h.in_native > 0 {
+	if h.closing || h.failed || h.in_command || h.in_native > 0 {
 		return false
 	}
 	if tv.view_text_permitted(&h.view) {
@@ -141,10 +150,7 @@ text_done :: proc(h: ^Host) {
 	if h.in_native > 0 {
 		return
 	}
-	if !h.closing && !h.closed {
-		tv.view_proj_flush(&h.view) // never reset a projection over a closed session
-	}
-	if !h.in_key {
+	if !h.in_key && !h.in_command {
 		host_unwind(h)
 	}
 }
@@ -175,7 +181,7 @@ wrap_cancel :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
 		return
 	}
 	context = h.ctx
-	if h.closing || h.in_native > 0 || !h.view.proj.composing {
+	if h.closing || h.failed || h.in_command || h.in_native > 0 || !h.view.proj.composing {
 		return // Escape is a core key; only a live composition consumes cancelOperation:
 	}
 	h.in_native += 1
@@ -266,7 +272,7 @@ key_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 	h := host_of(self)
 	if h != nil && event != nil {
 		context = h.ctx
-		if !h.closing && !h.in_key && h.in_native == 0 && !h.in_command {
+		if !h.closing && !h.failed && !h.in_key && h.in_native == 0 && !h.in_command {
 			if cmd, ok, repeat := command_of_event(event); ok {
 				if !repeat {
 					host_command(h, cmd)

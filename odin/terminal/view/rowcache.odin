@@ -136,7 +136,7 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 		delete(src, v.allocator)
 	}
 	mark_from, mark_to := -1, -1
-	if v.proj.composing && v.proj.has_mark {
+	if v.proj.composing && v.proj.has_mark && view_proj_valid(v) {
 		p := term.session_prompt_start(v.s)
 		if from <= p && p <= from + uint(len(src)) {
 			base := int(p - from)
@@ -558,7 +558,7 @@ slot_style :: proc(slot: Label_Slot) -> (ink: Rgba, bg: Rgba, pad: f64, size: f6
 	case .Accent:
 		return ACCENT, {}, 0, HINT_SIZE
 	case .Button:
-		return HOP_FG, ACCENT, 4, HINT_SIZE
+		return HOP_FG, HOP_BG, 4, HINT_SIZE
 	case .Mode:
 		return BG, ACCENT, 3, HINT_SIZE
 	}

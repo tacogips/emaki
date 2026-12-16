@@ -146,7 +146,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	sel := term.session_selection(s)
 	prompt := term.session_prompt_start(s)
 	focused := term.session_focused(s)
-	composing := v.proj.composing
+	composing := v.proj.composing && view_proj_valid(v)
 	head := sel.head
 	sel_from, sel_to := document.selection_from(sel), document.selection_to(sel)
 	if composing {
@@ -255,7 +255,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 			case .Bar:
 				quad(v, cx, top, 2, v.row_h - ROW_GAP, content, CARET)
 			case .Block:
-				quad(v, cx, top, cw, v.row_h - ROW_GAP, content, CARET)
+				quad(v, cx, top, cw, v.row_h - ROW_GAP, content, BLOCK_CARET)
 			case .Underline:
 				quad(v, cx, top + v.row_h - ROW_GAP - 2, cw, 2, content, CARET)
 			}
@@ -328,11 +328,28 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 	bx, by, bw, bh := button_rect(w)
 	ty := HEADER_H / 2
 	// Reserve the button and transient process status before clipping the mode and hint.
-	right := bx - 8
+	right := bx - 8 if button_visible(w) else w - PAD
 	phase := term.session_phase(s)
-	if phase == .Running || phase == .Cancelling {
+	if right > 0 && (phase == .Running || phase == .Cancelling) {
 		str := "running…" if phase == .Running else "cancelling…"
-		if status := view_label(v, str, .Accent); status != nil && status.ok && status.sprite.texture != nil {
+		// Measure before building a GPU sprite: a positive right edge alone does
+		// not imply that the entire status fits inside the header.
+		// Accent is slot 2; use the same key format as view_label without
+		// allocating or shaping a line for an already cached label.
+		key := "running…\x002" if phase == .Running else "cancelling…\x002"
+		status, cached := v.labels[key]
+		if !cached || status.scale != v.scale {
+			status = nil
+			ln: text.Line
+			if text.line_init(&ln, str, FONT_FAMILY, HINT_SIZE, v.allocator) == .None {
+				defer text.line_destroy(&ln)
+				_, _, pad, _ := slot_style(.Accent)
+				if text.line_metrics(&ln).advance + 2 * pad <= right {
+					status = view_label(v, str, .Accent)
+				}
+			}
+		}
+		if status != nil && status.w <= right && status.ok && status.sprite.texture != nil {
 			right -= status.w
 			push_draw(v, text.Draw{&status.sprite, {right, ty + status.asc / 2 - 1}, full})
 			right -= 8
@@ -340,21 +357,27 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 	}
 	x := PAD
 	clip := gm.Rect{0, 0, max(right, 0), HEADER_H}
-	if l := view_label(v, mode, .Mode); l != nil && l.ok && l.sprite.texture != nil && right > x {
-		push_draw(v, text.Draw{&l.sprite, {x + l.pad, ty - l.h / 2 + l.pad + l.asc}, clip})
-		x += l.w + 10
+	if right > x {
+		if l := view_label(v, mode, .Mode); l != nil && l.ok && l.sprite.texture != nil {
+			push_draw(v, text.Draw{&l.sprite, {x + l.pad, ty - l.h / 2 + l.pad + l.asc}, clip})
+			x += l.w + 10
+		}
 	}
 	hint := HINT_TEXT
 	if v.hop_active {
 		hint = strings.concatenate({"HOP ACTIVE (", itoa(view_hop_count(v)), " targets) — type label to jump, Esc to cancel"}, context.temp_allocator)
 	}
-	if l := view_label(v, hint, .Muted); l != nil && l.ok && l.sprite.texture != nil && right > x {
-		push_draw(v, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
+	if right > x {
+		if l := view_label(v, hint, .Muted); l != nil && l.ok && l.sprite.texture != nil {
+			push_draw(v, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
+		}
 	}
-	if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
-		px := bx + (bw - l.w) / 2 + l.pad
-		py := by + (bh - l.h) / 2 + l.pad + l.asc
-		push_draw(v, text.Draw{&l.sprite, {px, py}, full})
+	if button_visible(w) {
+		if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
+			px := bx + (bw - l.w) / 2 + l.pad
+			py := by + (bh - l.h) / 2 + l.pad + l.asc
+			push_draw(v, text.Draw{&l.sprite, {px, py}, full})
+		}
 	}
 }
 

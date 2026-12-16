@@ -419,7 +419,7 @@ view_row_source :: proc(v: ^View, row: uint) -> (src: string, from: uint, owned:
 	full := document.document_text(doc)
 	src = full[int(r.from):int(r.to)]
 	from = r.from
-	if v.proj.composing && r.to >= term.session_prompt_start(v.s) && r.from <= term.session_prompt_start(v.s) {
+	if v.proj.composing && view_proj_valid(v) && r.to >= term.session_prompt_start(v.s) && r.from <= term.session_prompt_start(v.s) {
 		p := int(term.session_prompt_start(v.s) - r.from)
 		joined, err := strings.concatenate({src[:p], string(v.proj.live[:])}, v.allocator)
 		if err == nil {
@@ -446,7 +446,7 @@ view_row_source_checked :: proc(v: ^View, row: uint) -> (src: string, from: uint
 	src = full[int(r.from):int(r.to)]
 	from = r.from
 	p := term.session_prompt_start(v.s)
-	if v.proj.composing && r.to >= p && r.from <= p {
+	if v.proj.composing && view_proj_valid(v) && r.to >= p && r.from <= p {
 		cut := int(p - r.from)
 		joined, err := strings.concatenate({src[:cut], string(v.proj.live[:])}, v.allocator)
 		if err != nil {
@@ -499,6 +499,10 @@ button_rect :: proc(width: f64) -> (x, y, w, h: f64) {
 	return width - PAD - BUTTON_W, (HEADER_H - BUTTON_H) / 2, BUTTON_W, BUTTON_H
 }
 
+button_visible :: proc(width: f64) -> bool {
+	return finite(width) && width >= 2 * PAD + BUTTON_W
+}
+
 BUTTON_W :: 104.0
 BUTTON_H :: 22.0
 
@@ -520,8 +524,15 @@ view_pointer :: proc(v: ^View, e: window.Pointer) -> (res: Pointer_Result) {
 		}
 		return
 	case .Down:
+		if !finite(e.x) || !finite(e.y) {
+			return
+		}
+		if term.session_owner(s) == .Composing || v.proj.composing || v.proj.pending_cancel {
+			res.handled = true
+			return
+		}
 		bx, by, bw, bh := button_rect(v.m.width)
-		if e.x >= bx && e.x < bx + bw && e.y >= by && e.y < by + bh {
+		if button_visible(v.m.width) && e.x >= bx && e.x < bx + bw && e.y >= by && e.y < by + bh {
 			res.handled, res.button, res.redraw = true, true, true
 			return
 		}
@@ -529,8 +540,8 @@ view_pointer :: proc(v: ^View, e: window.Pointer) -> (res: Pointer_Result) {
 		if tr.changed {
 			res.redraw = true
 		}
-		if term.session_owner(s) == .Composing {
-			res.handled = true
+		c, cok := view_content(v)
+		if !cok || e.x < c.x || e.x >= c.x + c.w || e.y < c.y || e.y >= c.y + c.h {
 			return
 		}
 		off, ok := view_hit(v, e.x, e.y)
@@ -546,7 +557,7 @@ view_pointer :: proc(v: ^View, e: window.Pointer) -> (res: Pointer_Result) {
 		view_apply_selection(v, anchor, off)
 		res.handled, res.redraw = true, true
 	case .Drag:
-		if !v.drag || term.session_owner(s) == .Composing {
+		if !v.drag || term.session_owner(s) == .Composing || v.proj.composing || v.proj.pending_cancel || !finite(e.x) || !finite(e.y) {
 			return
 		}
 		off, ok := view_hit(v, e.x, e.y)

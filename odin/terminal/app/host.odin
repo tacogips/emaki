@@ -118,7 +118,8 @@ Host :: struct {
 	delivery:     u64, // host serial, strictly increasing, minted once per eligible delivery
 	have_event:   bool,
 	last_ts:      f64,
-	last_event:   rawptr,
+	event_ids:    [32]rawptr,
+	event_count:  int,
 	in_key:       bool,
 	in_native:    int,
 	in_command:   bool,
@@ -157,6 +158,7 @@ host_fail :: proc(h: ^Host, msg: string) {
 		h.diag_len = n
 	}
 	h.failed = true
+	h.has_rejected = false
 	if h.win != nil {
 		window.request_close(h.win)
 	}
@@ -170,7 +172,7 @@ host_init :: proc(h: ^Host, mode: Mode, cwd, home: string, generation: u64, allo
 	h.ctx = context
 	h.allocator = allocator
 	h.mode = mode
-	cfg := term.Config{cwd = cwd, home = home, generation = generation}
+	cfg := term.Config{cwd = cwd, home = home, generation = generation, accept_row = tv.accept_row}
 	if term.session_init(&h.sess, cfg, allocator) != .None {
 		return false
 	}
@@ -209,6 +211,9 @@ host_use_real :: proc(h: ^Host) -> bool {
 
 // host_teardown releases in reverse acquisition order. Idempotent.
 host_teardown :: proc(h: ^Host) -> bool {
+	if h.in_command || h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 {
+		return false
+	}
 	clean := true
 	if .Timer in h.up {
 		host_stop_timer(h)
@@ -246,14 +251,14 @@ host_teardown :: proc(h: ^Host) -> bool {
 // Damage
 
 host_damage :: proc(h: ^Host) {
-	if h.win != nil && !h.closing {
+	if h.win != nil && !h.closing && !h.failed {
 		window.request_display(h.win)
 	}
 }
 
 // Everything after a state change: follow rules, projection and a redraw.
 host_after :: proc(h: ^Host) {
-	if h.closing {
+	if h.closing || h.failed {
 		return
 	}
 	tv.view_sync(&h.view)
@@ -264,16 +269,29 @@ host_after :: proc(h: ^Host) {
 // ---------------------------------------------------------------------------
 // Submission and the runner
 
-// A key-down delivery is fresh if its identity is neither a repeat of the previous one
-// nor older. The identity is recorded even when the event turns out ineligible.
+// Record every identity in the current timestamp bucket, including ineligible events.
 host_fresh_event :: proc(h: ^Host, ev: Key_Input) -> bool {
-	if !tv.finite(ev.timestamp) {
-		return false // NaN and infinities compare false against everything
-	}
-	if h.have_event && (ev.timestamp < h.last_ts || (ev.timestamp == h.last_ts && ev.identity == h.last_event)) {
+	if !tv.finite(ev.timestamp) || ev.identity == nil {
 		return false
 	}
-	h.have_event, h.last_ts, h.last_event = true, ev.timestamp, ev.identity
+	if h.have_event && ev.timestamp < h.last_ts {
+		return false
+	}
+	if !h.have_event || ev.timestamp > h.last_ts {
+		h.have_event = true
+		h.last_ts = ev.timestamp
+		h.event_count = 0
+	}
+	for i in 0..<h.event_count {
+		if h.event_ids[i] == ev.identity {
+			return false
+		}
+	}
+	if h.event_count == len(h.event_ids) {
+		return false
+	}
+	h.event_ids[h.event_count] = ev.identity
+	h.event_count += 1
 	return true
 }
 
@@ -289,11 +307,16 @@ is_plain_return :: proc(ev: Key_Input) -> bool {
 // a key equivalent, forwarded text or a retry: only the outer native key delivery calls
 // it. minted reports whether a serial was consumed.
 host_return :: proc(h: ^Host, ev: Key_Input) -> (status: term.Submit_Status, minted: bool) {
-	s := &h.sess
-	if h.closing || !is_plain_return(ev) {
+	if h.closing || h.failed || term.session_phase(&h.sess) == .Closed || (ev.key_code != KEY_RETURN && ev.key_code != KEY_ENTER) {
 		return .Rejected_Delivery, false
 	}
-	if !host_fresh_event(h, ev) {
+	direct_fresh := host_fresh_event(h, ev)
+	return host_return_checked(h, ev, direct_fresh)
+}
+
+host_return_checked :: proc(h: ^Host, ev: Key_Input, fresh: bool) -> (status: term.Submit_Status, minted: bool) {
+	s := &h.sess
+	if !fresh || !is_plain_return(ev) {
 		return .Rejected_Delivery, false
 	}
 	if term.session_phase(s) != .Ready {
@@ -314,6 +337,9 @@ host_return :: proc(h: ^Host, ev: Key_Input) -> (status: term.Submit_Status, min
 	}
 	if !tv.view_proj_valid(&h.view) {
 		return .Rejected_Delivery, false // the projection is not synchronized
+	}
+	if h.delivery == max(u64) {
+		return .Rejected_Delivery, false
 	}
 	h.delivery += 1
 	h.stats.deliveries += 1
@@ -351,30 +377,43 @@ host_dispatch :: proc(h: ^Host, req: ^term.Request) {
 		diagnostic = diag,
 	}
 	h.has_rejected = true
+	h.held_fails = 0
 	host_service(h)
 }
 
 // host_service is the main-loop pass: retry a held refusal or envelope, otherwise poll
 // the runner once. It runs from the timer, independent of drawing or focus.
 host_service :: proc(h: ^Host) {
-	if h.closing || !tp.runner_valid(h.runner) {
+	if h.closing || h.failed || !tp.runner_valid(h.runner) {
 		return
 	}
 	s := &h.sess
 	if h.has_rejected {
+		kind, serial := term.session_live(s)
+		phase := term.session_phase(s)
+		if (phase != .Running && phase != .Cancelling) || kind == .None || h.rejected.generation != term.session_generation(s) || h.rejected.serial != serial || h.rejected.kind != kind {
+			h.stats.stale += 1
+			h.has_rejected = false
+			h.held_fails = 0
+			return
+		}
 		// A cancelled job whose start was refused has no worker envelope coming: retire
 		// it from the rejection itself (the full identity K is the rejected completion's).
 		st: term.Complete_Status
-		if term.session_phase(s) == .Cancelling {
-			st, _ = term.session_retire(s, h.rejected.generation, h.rejected.serial)
+		err: term.Error
+		if phase == .Cancelling {
+			st, err = term.session_retire(s, h.rejected.generation, h.rejected.serial)
 		} else {
-			st, _ = term.session_complete(s, h.rejected)
+			st, err = term.session_complete(s, h.rejected)
 		}
 		if st != .Failed {
 			h.has_rejected = false
+			h.held_fails = 0
 			host_after(h)
-		} else {
+		} else if err == .Out_Of_Memory {
 			host_note_retry(h)
+		} else {
+			host_fail(h, "could not apply a command result")
 		}
 		return
 	}
@@ -390,7 +429,7 @@ host_service :: proc(h: ^Host) {
 		h.stats.releases += 1
 		h.held, h.has_held, h.held_fails = {}, false, 0
 		host_after(h)
-	} else {
+	} else if !h.failed {
 		host_note_retry(h)
 	}
 }
@@ -419,14 +458,20 @@ host_apply_envelope :: proc(h: ^Host, env: ^tp.Envelope) -> bool {
 			h.stats.stale += 1
 			return true
 		}
-		st, _ := term.session_retire(s, env.generation, env.serial)
+		st, err := term.session_retire(s, env.generation, env.serial)
 		if st == .Failed {
+			if err != .Out_Of_Memory {
+				host_fail(h, "could not apply a command result")
+			}
 			return false
 		}
 		h.stats.retired += 1
 	case .Running:
-		st, _ := term.session_complete(s, tp.envelope_completion(env))
+		st, err := term.session_complete(s, tp.envelope_completion(env))
 		if st == .Failed {
+			if err != .Out_Of_Memory {
+				host_fail(h, "could not apply a command result")
+			}
 			return false
 		}
 		if st == .Applied {
@@ -451,6 +496,9 @@ host_forward_stop :: proc(h: ^Host, stop: term.Stop) {
 // Hop
 
 host_start_hop :: proc(h: ^Host, req: term.Hop_Request) -> tv.Hop_Outcome {
+	if h.closing || h.failed {
+		return .Refused
+	}
 	out := tv.view_hop_start(&h.view, req)
 	if out == .Started || out == .Jumped {
 		h.stats.hops += 1
@@ -464,6 +512,9 @@ host_start_hop :: proc(h: ^Host, req: term.Hop_Request) -> tv.Hop_Outcome {
 
 // The "Hop Jump (f)" button: focus, enter Normal, start a Word capture.
 host_hop_button :: proc(h: ^Host) -> tv.Hop_Outcome {
+	if h.closing || h.failed {
+		return .Refused
+	}
 	s := &h.sess
 	host_focus(h, true)
 	term.session_enter_normal(s)
@@ -474,7 +525,7 @@ host_hop_button :: proc(h: ^Host) -> tv.Hop_Outcome {
 // Focus
 
 host_focus :: proc(h: ^Host, active: bool) {
-	if h.closing {
+	if h.closing || h.failed {
 		return
 	}
 	tr := term.session_set_focus(&h.sess, active)
@@ -534,14 +585,40 @@ single_printable :: proc(s: string) -> (value: rune, ok: bool) {
 	return r, true
 }
 
+// Native text may contain several scalars, but none may be a control,
+// function-key sentinel, or malformed UTF-8.
+printable_text :: proc(s: string) -> bool {
+	if len(s) == 0 { return false }
+	rest := s
+	for len(rest) > 0 {
+		_, width := utf8.decode_rune_in_string(rest)
+		if width <= 0 || width > len(rest) { return false }
+		if _, ok := single_printable(rest[:width]); !ok { return false }
+		rest = rest[width:]
+	}
+	return true
+}
+
 // host_key_input is the single decision point for one physical key-down. It returns
 // what the native wrapper must do: nothing, or forward the event to the saved text
 // client exactly once. Ownership is exclusive: Hop and composition first, then
 // shortcuts, then Return, then the core's own key routing.
 host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 	s := &h.sess
-	if h.closing || term.session_phase(s) == .Closed || !term.session_focused(s) {
+	if h.closing || h.failed || term.session_phase(s) == .Closed {
 		return .Ignored
+	}
+	is_return := ev.key_code == KEY_RETURN || ev.key_code == KEY_ENTER
+	fresh_result := false
+	if is_return {
+		fresh := host_fresh_event(h, ev)
+		fresh_result = fresh
+	}
+	if !term.session_focused(s) {
+		return .Ignored
+	}
+	if is_return && !fresh_result {
+		return .Consumed
 	}
 	owner := term.session_owner(s)
 	name := key_name(ev)
@@ -568,17 +645,20 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 		return .Consumed
 	}
 	if owner == .Composing || h.view.proj.composing {
-		return .Forward // the IME owns the key, Return and Escape included
+		return .Forward if owner == .Composing && h.view.proj.composing && tv.view_text_permitted(&h.view) else .Consumed
 	}
 	snap := term.session_vim_snapshot(s)
-	if (ev.key_code == KEY_RETURN || ev.key_code == KEY_ENTER) && .Command not_in mods {
+	if is_return {
+		if .Command in mods || .Control in mods {
+			return .Consumed
+		}
 		if snap.mode == .Insert && !snap.has_prompt {
-			host_return(h, ev) // the only path that can submit
+			host_return_checked(h, ev, fresh_result) // the only path that can submit
 			return .Consumed
 		}
 		// A pending Vim prompt (and Normal or Visual mode) owns Return: it executes the
 		// search or Ex line. The core refuses "enter" in Insert, so this can never submit.
-		if .Control in mods || ev.is_repeat || !host_fresh_event(h, ev) {
+		if ev.is_repeat {
 			return .Consumed
 		}
 		return host_core_key(h, "enter", false)
@@ -594,8 +674,13 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 		case "tab", "delete":
 			return .Consumed
 		}
-		if len(ev.typed) > 0 {
-			if _, ok := single_printable(ev.typed); !ok && len(ev.typed) == 1 {
+		if len(ev.typed) == 0 && name == "" {
+			if tv.view_text_permitted(&h.view) {
+				return .Forward // dead-key initiation belongs to the text client
+			}
+			h.stats.blocked_text += 1
+		} else if len(ev.typed) > 0 {
+			if !printable_text(ev.typed) {
 				return .Consumed // a control character never reaches the text client
 			}
 			if tv.view_text_permitted(&h.view) {
@@ -641,22 +726,29 @@ host_core_key :: proc(h: ^Host, key: string, ctrl: bool) -> Disposition {
 // selection after the clipboard callback before one guarded replacement.
 host_command :: proc(h: ^Host, c: Command) -> bool {
 	s := &h.sess
-	if h.closing || h.in_command || term.session_phase(s) == .Closed || !term.session_focused(s) {
+	if h.closing || h.failed || h.in_command || h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 || term.session_phase(s) == .Closed || !term.session_focused(s) {
 		return false
 	}
 	if term.session_owner(s) != .Ordinary {
 		return false
 	}
 	h.in_command = true
-	defer h.in_command = false
+	defer {
+		h.in_command = false
+		host_unwind(h)
+	}
 	changed := false
 	switch c {
 	case .Select_All:
 		tr := term.session_select_all(s)
 		changed = tr.changed
 	case .Copy:
-		sel := term.session_selected_text(s)
-		if len(sel) > 0 && h.clip.write(h.clip.ctx, sel) {
+		owned, err := strings.clone(term.session_selected_text(s), h.allocator)
+		if err != nil {
+			break
+		}
+		defer delete(owned, h.allocator)
+		if len(owned) > 0 && h.clip.write(h.clip.ctx, owned) {
 			h.stats.copies += 1 // copying changes nothing on screen
 		}
 	case .Cut:
@@ -673,7 +765,7 @@ host_command :: proc(h: ^Host, c: Command) -> bool {
 		if !h.clip.write(h.clip.ctx, owned) {
 			break // a failed write preserves every byte
 		}
-		if rev != term.session_revision(s) || selection != term.session_selection(s) {
+		if h.closing || h.failed || term.session_phase(s) != .Ready || !term.session_focused(s) || term.session_owner(s) != .Ordinary || rev != term.session_revision(s) || selection != term.session_selection(s) {
 			break // the callback moved the document: the cut is stale
 		}
 		st, _ := term.session_cut(s)
@@ -688,7 +780,7 @@ host_command :: proc(h: ^Host, c: Command) -> bool {
 			break
 		}
 		defer h.clip.release(h.clip.ctx, data, h.allocator)
-		if !paste_valid(data) || rev != term.session_revision(s) || selection != term.session_selection(s) || !term.session_focused(s) {
+		if !paste_valid(data) || h.closing || h.failed || term.session_phase(s) != .Ready || term.session_owner(s) != .Ordinary || rev != term.session_revision(s) || selection != term.session_selection(s) || !term.session_focused(s) {
 			h.stats.refused_pastes += 1
 			break
 		}

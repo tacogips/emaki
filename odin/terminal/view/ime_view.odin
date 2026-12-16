@@ -22,11 +22,13 @@ Projection :: struct {
 	up:        bool,
 	synced:    bool,
 	dirty:     bool, // rebuild from the core once callbacks unwind
+	pending_cancel: bool, // cancellation must run after the active IME hook returns
 	composing: bool,
 	has_mark:  bool,
 	rev:       u64, // core revision the projection was built or last committed at
 	prompt:    uint, // P at that time
 	sel:       [2]int, // projected selection at that time (tail-relative)
+	base_sel:  document.Selection, // directed core selection, including while composing
 	live:      [dynamic]u8, // the session text while composing (copied)
 	live_sel:  [2]int,
 	mark_lo:   int,
@@ -99,8 +101,14 @@ view_proj_start :: proc(v: ^View) -> bool {
 	if ime.session_init(&p.sess, tail, lo, hi, hooks, v, v.allocator) != .None {
 		return false
 	}
+	live, err := make([dynamic]u8, 0, 64, v.allocator)
+	if err != nil {
+		_ = ime.session_destroy(&p.sess)
+		p^ = {}
+		return false
+	}
+	p.live = live
 	p.up = true
-	p.live = make([dynamic]u8, 0, 64, v.allocator)
 	view_proj_note(v, lo, hi)
 	return true
 }
@@ -113,6 +121,7 @@ view_proj_note :: proc(v: ^View, lo, hi: int) {
 	p.rev = term.session_revision(v.s)
 	p.prompt = term.session_prompt_start(v.s)
 	p.sel = {lo, hi}
+	p.base_sel = term.session_selection(v.s)
 }
 
 // view_proj_destroy cancels a composition and releases the session. The text client
@@ -141,14 +150,11 @@ view_ime_session :: proc(v: ^View) -> ^ime.Session {
 // view_proj_valid: the projection describes the current revision, prompt and selection.
 view_proj_valid :: proc(v: ^View) -> bool {
 	p := &v.proj
-	if !p.up || !p.synced || p.dirty {
+	if !p.up || !p.synced || p.dirty || p.pending_cancel {
 		return false
 	}
-	if p.composing {
-		return true
-	}
 	_, lo, hi := proj_target(v)
-	return p.rev == term.session_revision(v.s) && p.prompt == term.session_prompt_start(v.s) && p.sel == [2]int{lo, hi}
+	return p.rev == term.session_revision(v.s) && p.prompt == term.session_prompt_start(v.s) && p.sel == [2]int{lo, hi} && p.base_sel == term.session_selection(v.s)
 }
 
 // view_proj_ensure rebuilds a stale projection from the core. Never nests inside a
@@ -156,6 +162,9 @@ view_proj_valid :: proc(v: ^View) -> bool {
 view_proj_ensure :: proc(v: ^View) -> bool {
 	p := &v.proj
 	if !p.up {
+		return false
+	}
+	if p.pending_cancel {
 		return false
 	}
 	if p.composing || p.in_hook > 0 {
@@ -176,6 +185,12 @@ view_proj_ensure :: proc(v: ^View) -> bool {
 
 // view_proj_flush runs after every native text callback has unwound.
 view_proj_flush :: proc(v: ^View) {
+	if v.proj.in_hook > 0 {
+		return
+	}
+	if v.proj.pending_cancel {
+		view_proj_cancel(v)
+	}
 	view_proj_ensure(v)
 }
 
@@ -186,12 +201,18 @@ view_proj_cancel :: proc(v: ^View) {
 		// Inside an ime.Session notification: mutating the session here would be reentrant.
 		// Leave composition state untouched; the unwind path cancels and destroys it.
 		p.dirty = true
+		p.pending_cancel = true
 		return
 	}
 	if p.up && ime.has_marked_text(&p.sess) {
+		if ime.cancel(&p.sess) != .None {
+			p.pending_cancel = true
+			p.dirty = true
+			return
+		}
 		p.cancels += 1
-		ime.cancel(&p.sess)
 	}
+	p.pending_cancel = false
 	if p.composing {
 		p.composing, p.has_mark = false, false
 		clear(&p.live)
@@ -207,6 +228,9 @@ view_proj_cancel :: proc(v: ^View) {
 // projection (or a live composition).
 view_text_permitted :: proc(v: ^View) -> bool {
 	s := v.s
+	if v.proj.pending_cancel || v.proj.dirty {
+		return false
+	}
 	if term.session_phase(s) != .Ready || !term.session_focused(s) || term.session_owner(s) == .Hop {
 		return false
 	}
@@ -214,11 +238,17 @@ view_text_permitted :: proc(v: ^View) -> bool {
 	if snap.mode != .Insert || snap.has_prompt {
 		return false
 	}
-	return v.proj.composing || view_proj_valid(v)
+	return view_proj_valid(v)
 }
 
 // ---------------------------------------------------------------------------
 // Hooks (called from inside ime session mutations: never reset or destroy the session)
+
+proj_range_valid :: proc(s: string, lo, hi: int) -> bool {
+	return lo >= 0 && lo <= hi && hi <= len(s) &&
+		(lo == len(s) || utf8.rune_start(s[lo])) &&
+		(hi == len(s) || utf8.rune_start(s[hi]))
+}
 
 proj_changed :: proc(user: rawptr, kind: ime.Change_Kind, _: ime.View, new: ime.View) {
 	v := (^View)(user)
@@ -228,27 +258,74 @@ proj_changed :: proc(user: rawptr, kind: ime.Change_Kind, _: ime.View, new: ime.
 	defer p.in_hook -= 1
 
 	if new.has_mark {
+		_, lo, hi := proj_target(v)
+		owner := term.session_owner(s)
+		snap := term.session_vim_snapshot(s)
+		if !term.session_accepts_tail(s, new.text) || !proj_range_valid(new.text, new.sel_lo, new.sel_hi) || !proj_range_valid(new.text, new.mark_lo, new.mark_hi) || p.pending_cancel || p.dirty || !p.synced || p.rev != term.session_revision(s) || p.prompt != term.session_prompt_start(s) || p.sel != ([2]int{lo, hi}) || p.base_sel != term.session_selection(s) || !term.session_focused(s) || term.session_phase(s) != .Ready || (owner != .Ordinary && owner != .Composing) || (p.composing && owner != .Composing) || snap.mode != .Insert || snap.has_prompt {
+			p.pending_cancel = true
+			p.dirty = true
+			return
+		}
+		live, err := make([dynamic]u8, len(new.text), len(new.text), v.allocator)
+		if err != nil {
+			p.pending_cancel = true
+			p.dirty = true
+			return
+		}
+		copy(live[:], transmute([]u8)new.text)
 		if !p.composing {
 			if !term.session_begin_owner(s, .Composing) {
+				delete(live)
 				p.dirty = true // cannot own the stream; nothing reaches the core
+				p.pending_cancel = true
 				return
 			}
 			p.composing = true
 		}
-		clear(&p.live)
-		append(&p.live, ..transmute([]u8)new.text)
+		delete(p.live)
+		p.live = live
 		p.has_mark = true
 		p.mark_lo, p.mark_hi = new.mark_lo, new.mark_hi
 		p.live_sel = {new.sel_lo, new.sel_hi}
+		// A mark does not change the document revision, so view_sync cannot infer
+		// that its prompt row needs revealing from the usual revision token.
+		if c, ok := view_content(v); ok && v.font_ok {
+			doc := term.session_document(s)
+			row := document.document_line_at_offset(doc, term.session_prompt_start(s))
+			old_y := v.scroll_y
+			v.scroll_y = reveal_row_y(v.scroll_y, row, view_rows(v), v.row_h, c.h)
+			if v.scroll_y != old_y {
+				view_clamp(v)
+				view_hop_check(v)
+			}
+		}
+		v.reveal_x = true
 		return
 	}
 
 	was_composing := p.composing
+	if kind == .Cancel {
+		valid := view_proj_valid(v)
+		if term.session_owner(s) == .Composing {
+			term.session_end_owner(s)
+		}
+		p.composing, p.has_mark = false, false
+		clear(&p.live)
+		if valid {
+			_, lo, hi := proj_target(v)
+			view_proj_note(v, lo, hi)
+		} else {
+			p.dirty = true
+		}
+		return
+	}
 	// Gekko clears its rollback snapshot before notifying Commit and Unmark.
 	// Its old view contains marked bytes that never entered the core. Compare
 	// against the unchanged core tail, rejecting a stale revision before edits.
 	start_off := term.session_prompt_start(s)
-	rejected := p.dirty || p.rev != term.session_revision(s) || p.prompt != start_off
+	owner := term.session_owner(s)
+	snap := term.session_vim_snapshot(s)
+	rejected := !term.session_accepts_tail(s, new.text) || !proj_range_valid(new.text, new.sel_lo, new.sel_hi) || !view_proj_valid(v) || !term.session_focused(s) || term.session_phase(s) != .Ready || (owner != .Ordinary && owner != .Composing) || (was_composing && owner != .Composing) || snap.mode != .Insert || snap.has_prompt
 	if !rejected && kind != .Cancel {
 		a, be, ne := text_diff(term.session_input(s), new.text)
 		if be > a || ne > a {
@@ -275,8 +352,12 @@ proj_changed :: proc(user: rawptr, kind: ime.Change_Kind, _: ime.View, new: ime.
 	if rejected {
 		p.rejects += 1
 		p.dirty = true
+		// The native session has already consumed the commit. Defer cleanup and
+		// resynchronization until the notification has unwound.
+		p.pending_cancel = true
 	} else {
-		view_proj_note(v, new.sel_lo, new.sel_hi)
+		_, lo, hi := proj_target(v)
+		view_proj_note(v, lo, hi)
 	}
 }
 
@@ -301,17 +382,23 @@ proj_caret :: proc(user: rawptr, iv: ime.View, lo, hi: int) -> (r: ime.Rect, act
 	v.proj.in_hook += 1
 	defer v.proj.in_hook -= 1
 	c, cok := view_content(v)
-	if !cok || !v.font_ok || (!v.proj.composing && !view_proj_valid(v)) {
+	if !cok || !v.font_ok || !view_proj_valid(v) {
 		return {}, 0, false
 	}
 	doc := term.session_document(v.s)
 	p := term.session_prompt_start(v.s)
 	row := document.document_line_at_offset(doc, p)
 	e := view_row_entry(v, row)
-	if e == nil || !e.line_ok || lo < 0 || hi < lo {
+	if e == nil || !e.line_ok || !utf8.valid_string(iv.text) || !proj_range_valid(iv.text, lo, hi) {
+		return {}, 0, false
+	}
+	if p < e.from || p - e.from > uint(len(e.src)) {
 		return {}, 0, false
 	}
 	base := int(p - e.from)
+	if e.src[base:] != iv.text {
+		return {}, 0, false
+	}
 	d0 := src_to_disp(&e.layout, base + lo)
 	d1 := src_to_disp(&e.layout, base + hi)
 	c0, err0 := text.caret_at(&e.line, d0)
@@ -323,12 +410,18 @@ proj_caret :: proc(user: rawptr, iv: ime.View, lo, hi: int) -> (r: ime.Rect, act
 	y := c.y + f64(row) * v.row_h - v.scroll_y
 	w := max(c1.x - c0.x, 0)
 	h := v.row_h
+	if !finite(x) || !finite(y) || !finite(w) || !finite(h) || w < 0 || h < 0 {
+		return {}, 0, false
+	}
 	if v.to_screen != nil {
 		rx, ry, rw, rh, sok := v.to_screen(v.screen_user, x, y, w, h)
 		if !sok {
 			return {}, 0, false
 		}
 		x, y, w, h = rx, ry, rw, rh
+	}
+	if !finite(x) || !finite(y) || !finite(w) || !finite(h) || w < 0 || h < 0 {
+		return {}, 0, false
 	}
 	return ime.Rect{x, y, w, h}, hi, true
 }
@@ -338,10 +431,13 @@ proj_hit :: proc(user: rawptr, iv: ime.View, pt: ime.Point) -> (offset: int, ok:
 	v.proj.in_hook += 1
 	defer v.proj.in_hook -= 1
 	c, cok := view_content(v)
-	if !cok || !v.font_ok || (!v.proj.composing && !view_proj_valid(v)) {
+	if !cok || !v.font_ok || !view_proj_valid(v) {
 		return 0, false
 	}
 	x, y := pt.x, pt.y
+	if !finite(x) || !finite(y) || !utf8.valid_string(iv.text) {
+		return 0, false
+	}
 	if v.from_screen != nil {
 		rx, ry, _, _, sok := v.from_screen(v.screen_user, x, y, 0, 0)
 		if !sok {
@@ -349,7 +445,9 @@ proj_hit :: proc(user: rawptr, iv: ime.View, pt: ime.Point) -> (offset: int, ok:
 		}
 		x, y = rx, ry
 	}
-	_ = y
+	if !finite(x) || !finite(y) {
+		return 0, false
+	}
 	doc := term.session_document(v.s)
 	p := term.session_prompt_start(v.s)
 	row := document.document_line_at_offset(doc, p)
@@ -357,10 +455,24 @@ proj_hit :: proc(user: rawptr, iv: ime.View, pt: ime.Point) -> (offset: int, ok:
 	if e == nil || !e.line_ok {
 		return 0, false
 	}
-	caret, err := text.hit_test(&e.line, x - c.x + v.scroll_x)
+	if p < e.from || p - e.from > uint(len(e.src)) || e.src[int(p-e.from):] != iv.text {
+		return 0, false
+	}
+	top := c.y + f64(row) * v.row_h - v.scroll_y
+	bottom := top + v.row_h
+	hit_x := x - c.x + v.scroll_x
+	if !finite(top) || !finite(bottom) || !finite(hit_x) ||
+	   y < c.y || y >= c.y + c.h || y < top || y >= bottom {
+		return 0, false
+	}
+	caret, err := text.hit_test(&e.line, hit_x)
 	if err != .None {
 		return 0, false
 	}
 	local := disp_to_src(&e.layout, caret.byte_offset) - int(p - e.from)
-	return clamp(local, 0, len(iv.text)), true
+	local = clamp(local, 0, len(iv.text))
+	if !proj_range_valid(iv.text, local, local) {
+		return 0, false
+	}
+	return local, true
 }

@@ -77,7 +77,7 @@ h_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: 
 
 h_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	h := (^Host)(user)
-	if h.closing {
+	if h.closing || h.failed {
 		return
 	}
 	h.resizes += 1
@@ -96,7 +96,7 @@ h_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 
 h_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	h := (^Host)(user)
-	if h.closing || (h.mode == .Smoke && window.synthetic_event(w) == nil) {
+	if h.closing || h.failed || (h.mode == .Smoke && window.synthetic_event(w) == nil) {
 		return // smoke ignores real user input
 	}
 	res := tv.view_pointer(&h.view, e)
@@ -110,7 +110,7 @@ h_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 
 h_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	h := (^Host)(user)
-	if h.closing || (h.mode == .Smoke && window.synthetic_event(w) == nil) {
+	if h.closing || h.failed || (h.mode == .Smoke && window.synthetic_event(w) == nil) {
 		return
 	}
 	h.scrolls += 1
@@ -127,6 +127,9 @@ h_key :: proc(w: ^window.Window, user: rawptr, e: window.Key) -> bool {
 
 h_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	h := (^Host)(user)
+	if h.closing || h.failed {
+		return
+	}
 	if h.mode == .Smoke && !h.smoke.focus_from_window {
 		return // smoke drives focus itself
 	}
@@ -135,7 +138,7 @@ h_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 
 h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	h := (^Host)(user)
-	if h.closing {
+	if h.closing || h.failed {
 		return false
 	}
 	before := h.view.stats.frames_encoded
@@ -159,7 +162,7 @@ host_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	context = h.ctx
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	if h.closing || h.closed || h.win == nil {
+	if h.closing || h.closed || h.failed || h.win == nil {
 		return
 	}
 	host_service(h)
@@ -172,10 +175,10 @@ host_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	if h.mode == .Smoke {
 		smoke_step(h)
 	}
-	if h.view.proj.dirty && !h.in_key && h.in_native == 0 {
+	if (h.view.proj.dirty || h.view.proj.pending_cancel) && !h.in_key && !h.in_command && h.in_native == 0 && h.view.proj.in_hook == 0 {
 		tv.view_proj_flush(&h.view)
 	}
-	if h.view.pending_retry || tv.view_backpressured(&h.view) || h.view.proj.dirty {
+	if h.view.pending_retry || tv.view_backpressured(&h.view) || h.view.proj.dirty || h.view.proj.pending_cancel {
 		host_damage(h) // retry a deferred frame from the timer
 	}
 }
@@ -196,7 +199,7 @@ host_stop_timer :: proc(h: ^Host) {
 
 // Detach the text client once no callback is active, then destroy the projection.
 host_detach_text :: proc(h: ^Host) -> bool {
-	if h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 {
+	if h.in_key || h.in_command || h.in_native > 0 || h.view.proj.in_hook > 0 {
 		h.detach_pending = true
 		return false
 	}
@@ -230,7 +233,7 @@ host_close :: proc(h: ^Host) {
 	stop := term.session_close(&h.sess)
 	host_forward_stop(h, stop)
 	host_stop_timer(h)
-	if .Proj in h.up {
+	if .Proj in h.up && !h.in_key && !h.in_command && h.in_native == 0 && h.view.proj.in_hook == 0 {
 		tv.view_proj_cancel(&h.view)
 	}
 	detached := host_detach_text(h)
@@ -257,7 +260,7 @@ host_release_view :: proc(h: ^Host) -> bool {
 	if .View not_in h.up {
 		return true
 	}
-	if h.detach_pending || .Attached in h.up || h.in_key || h.in_native > 0 || h.view.proj.in_hook > 0 {
+	if h.detach_pending || .Attached in h.up || h.in_key || h.in_command || h.in_native > 0 || h.view.proj.in_hook > 0 {
 		return false
 	}
 	if !tv.view_destroy(&h.view) {
