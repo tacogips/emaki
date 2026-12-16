@@ -9,6 +9,8 @@ import "core:time"
 import vs "../"
 import mp "../../media_playback"
 import "../../rich"
+import av "../../media_playback/avfoundation"
+import fg "../../media_playback/fixture_gen"
 import gt "../../../vendor/gekko/gputest"
 import pb "../../../vendor/gekko/pixel_buffer"
 
@@ -30,8 +32,11 @@ pump :: proc(s: ^mp.Session) {
 	check(false, "playback deadline")
 }
 
-start :: proc(s: ^mp.Session, producer: ^Producer, store: ^rich.Rich_Store, id: u64) {
+start :: proc(s: ^mp.Session, producer: ^Producer, store: ^rich.Rich_Store, id: u64, decoded: bool) {
 	src := mp.Source{ctx = producer, probe = probe, open = open}
+	if decoded {
+		src = av.source_with_mode(.Prefer_Native if producer.direct else .Software)
+	}
 	check(mp.session_init(s, src, {}, context.allocator) == .None, "init")
 	check(mp.bind(s, store, id) == .None, "bind")
 	pump(s)
@@ -48,7 +53,7 @@ stop :: proc(s: ^mp.Session) {
 	check(false, "join deadline")
 }
 
-run :: proc(f: ^gt.Fixture, direct: bool) {
+run :: proc(f: ^gt.Fixture, direct: bool, path := "clip.mov", decoded := false) {
 	vs.reset_counters()
 	pb.reset_counters()
 	producer := Producer{direct = direct}
@@ -58,13 +63,14 @@ run :: proc(f: ^gt.Fixture, direct: bool) {
 	buf: rich.Text_Buffer
 	check(rich.buffer_init(&buf, "clip") == .None, "buffer")
 	defer rich.buffer_destroy(&buf)
-	id, e := rich.append_element(&store, &buf, .Block, rich.Video{src = "clip.mov"}, rich.clamp_metrics(320,200,200))
+	id, e := rich.append_element(&store, &buf, .Block, rich.Video{src = path}, rich.clamp_metrics(320,200,200))
 	check(e == .None, "video")
 	s: mp.Session
-	start(&s, &producer, &store, id)
+	start(&s, &producer, &store, id, decoded)
 	b: vs.Bridge
 	check(vs.init(&b, &s, gt.renderer(f), 1, context.allocator) == .Ok, "bridge")
 	size := [2]int{2,2}
+	if decoded {size = {64,64}}
 	route := vs.Route.Native_Direct if direct else vs.Route.Software_Copy
 	for turn in 0 ..< 4 {
 		color: gt.Color
@@ -78,6 +84,7 @@ run :: proc(f: ^gt.Fixture, direct: bool) {
 		r := vs.encode(&b, cmd, target)
 		check(r.playback.kind == .OK && r.gpu == .Ok && r.cleanup == .Ok && r.phase == .Bound, "bound")
 		key := r.receipt
+		if key.route != route {fmt.eprintln("unexpected route", key)}
 		check(key.route == route && vs.current(&b, key), "current")
 		check(!mp.snapshot(&s).consumer_held, "no session consumer debt")
 		stale := key
@@ -100,12 +107,29 @@ run :: proc(f: ^gt.Fixture, direct: bool) {
 		}
 		if turn == 3 {
 			stop(&s)
-			start(&s, &producer, &store, id)
+			start(&s, &producer, &store, id, decoded)
 			check(!vs.current(&b, key) && !mp.display_current(&s, key.stamp), "address reuse")
 		}
 		check(gt.wait(&k) == .Ok, "completed")
 		got, status := gt.take_bgra(&k)
-		check(status == .Ok && slice.equal(got, expected[:]), "BGRA readback")
+		check(status == .Ok, "readback")
+		if decoded {
+			check(len(got) == 64*64*4, "decoded size")
+			for y in 0 ..< 64 {
+				for x in 0 ..< 64 {
+					base := 4*(64*y+x)
+					check(got[base+3] == 255, "opaque alpha")
+					if x%32 == 16 && y%32 == 16 {
+						rgb := quadrants[2*(y/32)+x/32]
+						for ch in 0 ..< 3 {
+							check(abs(int(got[base+ch])-int(rgb[2-ch])) <= 48, "AVC quadrant")
+						}
+					}
+				}
+			}
+		} else {
+			check(slice.equal(got, expected[:]), "BGRA readback")
+		}
 		delete(got)
 		check(gt.close(&k) == .Ok, "close")
 		done, allowed := vs.poll(&b, key)
@@ -129,11 +153,13 @@ run :: proc(f: ^gt.Fixture, direct: bool) {
 			check(v.scratch_allocs == 0 && v.swizzles == 0 && v.row_copies == 0 &&
 			      p.wrapper_made == 4 && p.base_reads == 0 && p.upload_calls == 0 && p.locks == 0, "direct path")
 		} else {
-			check(v.scratch_allocs == 4 && v.swizzles == 4 && p.upload_calls == 4 && p.upload_bytes == 64, "software control")
+			check(v.scratch_allocs == 4 && v.swizzles == 4 && p.upload_calls == 4 && p.upload_bytes == u64(16*size[0]*size[1]), "software control")
 		}
 	}
-	fmt.printfln("PASS route=%v frames=4 readbacks=3 discards=1 uploads=%d locks=%d events=%d", route, p.upload_calls, p.locks, v.event_count)
+	fmt.printfln("PASS decoded=%v route=%v frames=4 readbacks=3 discards=1 uploads=%d locks=%d events=%d", decoded, route, p.upload_calls, p.locks, v.event_count)
 }
+
+quadrants := [4][3]u8{{230,30,30},{30,200,30},{30,30,230},{230,230,30}}
 
 main :: proc() {
 	f: gt.Fixture
@@ -141,4 +167,58 @@ main :: proc() {
 	defer gt.destroy(&f)
 	run(&f, true)
 	run(&f, false)
+	if len(os.args) == 2 {
+		path := os.args[1]
+		frames: [4]fg.Frame_Spec
+		for &frame, i in frames {
+			frame = {pts_value = i64(i)*100, quad = quadrants, marker = {30,230,230}}
+		}
+		ok, why := fg.write_clip(path, {w = 64, h = 64, timescale = 1000, frames = frames[:], end_value = 400})
+		check(ok, why)
+		initial := av.native_balance()
+		check_repeat(path, false)
+		check_repeat(path, true)
+		run(&f, true, path, true)
+		run(&f, false, path, true)
+		check(av.native_balance() == initial, "AVFoundation release")
+	}
+}
+
+// At 20 Hz one 10 Hz sample yields two independently releasable originals.
+check_repeat :: proc(path: string, scaled: bool) {
+	src := av.source_with_mode(.Prefer_Native)
+	token, ce := mp.cancel_new(context.allocator)
+	check(ce == .None, "cancel")
+	defer mp.cancel_free(token)
+	out := mp.Output{rate = {true, 20}}
+	if scaled {
+		out.w = {true, 32}
+		out.h = {true, 32}
+	}
+	info, pe := src.probe(src.ctx, path, out, token)
+	check(pe == .None, "probe")
+	stream, oe := src.open(src.ctx, path, info, 0, token)
+	check(oe == .None, "reader")
+	a := stream.next(stream.ctx, token)
+	b := stream.next(stream.ctx, token)
+	stream.close(stream.ctx)
+	check(a.kind == .Frame && b.kind == .Frame, "repeat")
+	check(a.frame.slot == 0 && b.frame.slot == 1 && a.frame.pts_ms == 0 && b.frame.pts_ms == 50, "grid")
+	check(a.frame.token == b.frame.token && a.frame.token != nil, "shared backing")
+	check(mp.validate_payload(a.frame, info.w, info.h) == .None, "first")
+	if scaled {
+		check(a.frame.kind == .RGBA && a.frame.reason == .Transform && info.w == 32 && info.h == 32, "scaled fallback")
+	} else {
+		check(a.frame.kind == .Native && a.frame.native.handle == b.frame.native.handle, "direct repeat")
+	}
+	mp.release_frame(&a.frame)
+	check(mp.validate_payload(b.frame, info.w, info.h) == .None, "second after close")
+	if scaled {
+		check(b.frame.bytes[0] > 180 && b.frame.bytes[3] == 255, "scaled opaque red")
+	} else {
+		check(av.native_balance() == 1, "only retained image remains")
+	}
+	mp.release_frame(&b.frame)
+	check(av.native_balance() == 0, "last release")
+	fmt.printfln("PASS repeat scaled=%v slots=2 backing=1 live=0", scaled)
 }

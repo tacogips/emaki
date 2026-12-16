@@ -8,6 +8,7 @@ package avfoundation
 // forwards it, so no stret variant is required (Apple Silicon only).
 
 import "base:intrinsics"
+import "core:dynlib"
 
 // Use the system Objective-C entry point. Typed sends select the message ABI.
 foreign import objc_lib {
@@ -65,8 +66,10 @@ foreign cv_fw {
 	CVPixelBufferGetHeight :: proc "c" (buf: rawptr) -> uintptr ---
 	CVPixelBufferGetBytesPerRow :: proc "c" (buf: rawptr) -> uintptr ---
 	CVPixelBufferGetDataSize :: proc "c" (buf: rawptr) -> uintptr ---
+	CVPixelBufferGetExtendedPixels :: proc "c" (buf: rawptr, left, right, top, bottom: ^uintptr) ---
 	CVPixelBufferGetPixelFormatType :: proc "c" (buf: rawptr) -> u32 ---
 	CVPixelBufferIsPlanar :: proc "c" (buf: rawptr) -> u8 ---
+	CVPixelBufferGetPlaneCount :: proc "c" (buf: rawptr) -> uintptr ---
 	kCVPixelBufferPixelFormatTypeKey: rawptr
 }
 
@@ -241,4 +244,112 @@ is_regular_file :: proc "contextless" (path: cstring) -> bool {
 	is_dir: u8
 	ok := send2_b(fm, "fileExistsAtPath:isDirectory:", nsstring(path), &is_dir)
 	return ok && is_dir == 0
+}
+
+foreign cv_fw {
+	CVPixelBufferGetIOSurface :: proc "c" (buffer: rawptr) -> rawptr ---
+}
+
+foreign cm_fw {
+	CMFormatDescriptionGetMediaType :: proc "c" (desc: rawptr) -> u32 ---
+	CMFormatDescriptionGetMediaSubType :: proc "c" (desc: rawptr) -> u32 ---
+	CMFormatDescriptionGetExtensions :: proc "c" (desc: rawptr) -> rawptr ---
+}
+
+foreign cf_fw {
+	CFDictionaryGetValue :: proc "c" (dict, key: rawptr) -> rawptr ---
+	CFGetTypeID :: proc "c" (obj: rawptr) -> uintptr ---
+	CFBooleanGetTypeID :: proc "c" () -> uintptr ---
+	CFBooleanGetValue :: proc "c" (obj: rawptr) -> u8 ---
+	CFNumberGetTypeID :: proc "c" () -> uintptr ---
+	CFNumberGetValue :: proc "c" (obj: rawptr, kind: int, out: rawptr) -> u8 ---
+}
+
+@(private)
+framework_key :: proc(lib: dynlib.Library, key: string) -> rawptr {
+	addr, ok := dynlib.symbol_address(lib, key)
+	if !ok || addr == nil {return nil}
+	return (cast(^rawptr)addr)^
+}
+
+@(private)
+configure_surface :: proc(settings: rawptr) -> bool {
+	lib, ok := dynlib.load_library("/System/Library/Frameworks/CoreVideo.framework/CoreVideo")
+	if !ok {return false}
+	defer dynlib.unload_library(lib)
+	surface := framework_key(lib, "kCVPixelBufferIOSurfacePropertiesKey")
+	compat := framework_key(lib, "kCVPixelBufferMetalCompatibilityKey")
+	number := cast(proc "c" (rawptr, rawptr, bool) -> rawptr)msg_entry()
+	flag := number(cls("NSNumber"), sel("numberWithBool:"), true)
+	props := mutable_dict()
+	if surface == nil || compat == nil || props == nil || flag == nil {return false}
+	dict_set(settings, surface, props)
+	dict_set(settings, compat, flag)
+	return true
+}
+
+@(private)
+disable_sample_copy :: proc(output: rawptr) {
+	set := cast(proc "c" (rawptr, rawptr, bool))msg_entry()
+	set(output, sel("setAlwaysCopiesSampleData:"), false)
+}
+
+Opacity_Evidence :: struct {
+	media, codec: u32,
+	has_alpha, depth_present, alpha_mode, contains_present, contains_alpha, valid: bool,
+	depth: i64,
+}
+
+opaque_avc :: proc(e: Opacity_Evidence) -> bool {
+	return e.valid && e.media == 0x76696465 && e.codec == 0x61766331 &&
+	       !e.has_alpha && !e.alpha_mode && !e.contains_alpha &&
+	       (!e.depth_present || e.depth == 24)
+}
+
+@(private)
+track_opaque :: proc(track: rawptr) -> bool {
+	descs := send(track, "formatDescriptions")
+	count := send_u64(descs, "count")
+	if count == 0 {return false}
+	av, loaded := dynlib.load_library("/System/Library/Frameworks/AVFoundation.framework/AVFoundation")
+	if !loaded {return false}
+	defer dynlib.unload_library(av)
+	cm, available := dynlib.load_library("/System/Library/Frameworks/CoreMedia.framework/CoreMedia")
+	if !available {return false}
+	defer dynlib.unload_library(cm)
+	alpha := framework_key(av, "AVMediaCharacteristicContainsAlphaChannel")
+	depth := framework_key(cm, "kCMFormatDescriptionExtension_Depth")
+	mode := framework_key(cm, "kCMFormatDescriptionExtension_AlphaChannelMode")
+	contains := framework_key(cm, "kCMFormatDescriptionExtension_ContainsAlphaChannel")
+	if alpha == nil || depth == nil || mode == nil || contains == nil {return false}
+	has_alpha := send1_b(track, "hasMediaCharacteristic:", alpha)
+	opaque := true
+	for i in 0 ..< count {
+		desc := send1_u64(descs, "objectAtIndex:", i)
+		if desc == nil {return false}
+		ext := CMFormatDescriptionGetExtensions(desc)
+		if ext == nil {return false}
+		e := Opacity_Evidence{
+			media = CMFormatDescriptionGetMediaType(desc),
+			codec = CMFormatDescriptionGetMediaSubType(desc),
+			has_alpha = has_alpha,
+			alpha_mode = CFDictionaryGetValue(ext, mode) != nil,
+			valid = true,
+		}
+		if d := CFDictionaryGetValue(ext, depth); d != nil {
+			e.depth_present = true
+			// kCFNumberSInt64Type = 4. Reject lossy conversions.
+			e.valid = CFGetTypeID(d) == CFNumberGetTypeID() && CFNumberGetValue(d, 4, &e.depth) != 0
+		}
+		if a := CFDictionaryGetValue(ext, contains); a != nil {
+			e.contains_present = true
+			if CFGetTypeID(a) != CFBooleanGetTypeID() {
+				e.valid = false
+			} else {
+				e.contains_alpha = CFBooleanGetValue(a) != 0
+			}
+		}
+		opaque = opaque_avc(e) && opaque
+	}
+	return opaque
 }

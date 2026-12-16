@@ -27,10 +27,25 @@ Shared :: struct {
 }
 
 Backing :: struct {
+	kind: mp.Frame_Kind,
+	native: mp.Native_Image,
+	stride: int,
+	size: u64,
+	reason: mp.Fallback_Reason,
 	bytes:  []u8,
 	refs:   int,
 	shared: ^Shared,
 	alloc:  runtime.Allocator,
+}
+
+// Each emitted frame gets its own reference in addition to the run owner.
+// These helpers also let replay exercise the production reference operations.
+backing_emit_add :: proc(refs: ^int) {
+	intrinsics.atomic_add(refs, 1)
+}
+
+backing_drop :: proc(refs: ^int) -> bool {
+	return intrinsics.atomic_sub(refs, 1) == 1
 }
 
 @(private)
@@ -46,10 +61,14 @@ shared_unref :: proc(s: ^Shared) {
 @(private)
 backing_release :: proc(token: rawptr) {
 	b := cast(^Backing)token
-	if intrinsics.atomic_sub(&b.refs, 1) == 1 {
+	if backing_drop(&b.refs) {
 		sh := b.shared
 		a := b.alloc
-		delete(b.bytes, a)
+		if b.kind == .Native {
+			release_obj(rawptr(b.native.handle))
+		} else {
+			delete(b.bytes, a)
+		}
 		free(b, a)
 		intrinsics.atomic_sub(&sh.live, 1)
 		shared_unref(sh)
@@ -181,6 +200,8 @@ probe_proc :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -> 
 // Stream
 
 Stream_State :: struct {
+	mode: Output_Mode,
+	opaque: bool,
 	alloc:       runtime.Allocator,
 	asset:       rawptr,
 	reader:      rawptr,
@@ -214,9 +235,29 @@ intr_release :: proc(ctx: rawptr) {
 	release_obj(ctx)
 }
 
+Output_Mode :: enum u8 { Software, Prefer_Native }
+
+source_with_mode :: proc(mode: Output_Mode) -> mp.Source {
+	switch mode {
+	case .Software: return source()
+	case .Prefer_Native: return {probe = probe_proc, open = open_native}
+	}
+	return {}
+}
+
 @(private)
-open_proc :: proc(
-	ctx: rawptr,
+open_native :: proc(ctx: rawptr, path: string, info: mp.Info, start_slot: u64, c: ^mp.Cancel) -> (mp.Stream, mp.Error) {
+	return open_impl(.Prefer_Native, path, info, start_slot, c)
+}
+
+@(private)
+open_proc :: proc(ctx: rawptr, path: string, info: mp.Info, start_slot: u64, c: ^mp.Cancel) -> (mp.Stream, mp.Error) {
+	return open_impl(.Software, path, info, start_slot, c)
+}
+
+@(private)
+open_impl :: proc(
+	mode: Output_Mode,
 	path: string,
 	info: mp.Info,
 	start_slot: u64,
@@ -241,11 +282,15 @@ open_proc :: proc(
 		return {}, .Open
 	}
 	settings := mutable_dict()
-	dict_set(settings, kCVPixelBufferPixelFormatTypeKey, nsnumber(i64(PIXEL_FORMAT_BGRA)))
+	format := nsnumber(i64(PIXEL_FORMAT_BGRA))
+	if settings == nil || format == nil || kCVPixelBufferPixelFormatTypeKey == nil {return {}, .Open}
+	dict_set(settings, kCVPixelBufferPixelFormatTypeKey, format)
+	if mode == .Prefer_Native && !configure_surface(settings) {return {}, .Open}
 	output := send2(cls("AVAssetReaderTrackOutput"), "assetReaderTrackOutputWithTrack:outputSettings:", track, settings)
 	if output == nil || !send1_b(reader, "canAddOutput:", output) {
 		return {}, .Open
 	}
+	if mode == .Prefer_Native {disable_sample_copy(output)}
 	send1(reader, "addOutput:", output)
 
 	alloc := context.allocator
@@ -263,6 +308,8 @@ open_proc :: proc(
 	st.alloc = alloc
 	st.shared = sh
 	st.info = info
+	st.mode = mode
+	st.opaque = mode == .Prefer_Native && track_opaque(track)
 	st.nw, st.nh, st.rot, st.start = meta.nw, meta.nh, meta.rot, meta.start
 	st.sel = sel_init(info.rate, start_slot)
 	st.token = c
@@ -322,37 +369,65 @@ stream_close :: proc(ctx: rawptr) {
 	destroy_state(st)
 }
 
-// convert_held converts the held sample into a fresh backing.
+// prepare_held retains or converts the held sample into a fresh backing.
 @(private)
-convert_held :: proc(st: ^Stream_State) -> mp.Error {
+prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 	release_conv(st)
 	img := CMSampleBufferGetImageBuffer(st.held)
 	if img == nil {
 		return .Decode
 	}
-	if CVPixelBufferGetPixelFormatType(img) != PIXEL_FORMAT_BGRA || CVPixelBufferIsPlanar(img) != 0 {
-		return .Unsupported
-	}
-	w := u64(CVPixelBufferGetWidth(img))
-	h := u64(CVPixelBufferGetHeight(img))
-	if w != u64(st.nw) || h != u64(st.nh) {
-		return .Unsupported
-	}
+	w, h := CVPixelBufferGetWidth(img), CVPixelBufferGetHeight(img)
+	planes := CVPixelBufferGetPlaneCount(img)
+	if w != uintptr(st.nw) || h != uintptr(st.nh) || planes != 0 {return .Unsupported}
 	stride := u64(CVPixelBufferGetBytesPerRow(img))
 	size := u64(CVPixelBufferGetDataSize(img))
-	if stride > u64(max(int)) || size > u64(max(int)) {
-		return .Overflow
+	left, right, top, bottom: uintptr
+	CVPixelBufferGetExtendedPixels(img, &left, &right, &top, &bottom)
+	plan := classify({
+		prefer_native = st.mode == .Prefer_Native, image_present = true,
+		bgra = CVPixelBufferGetPixelFormatType(img) == PIXEL_FORMAT_BGRA,
+		planar = CVPixelBufferIsPlanar(img) != 0, planes = u32(planes),
+		opaque = st.opaque, surface = CVPixelBufferGetIOSurface(img) != nil,
+		natural_w = st.nw, natural_h = st.nh, image_w = u32(w), image_h = u32(h),
+		output_w = st.info.w, output_h = st.info.h, rotation = st.rot,
+		left = u64(left), right = u64(right), top = u64(top), bottom = u64(bottom),
+		pitch = stride, size = size,
+	})
+	if plan.err != .None {return plan.err}
+	if intrinsics.atomic_load(&st.shared.live) >= MAX_LIVE_BACKINGS {return .Allocation}
+	b, nerr := new(Backing, st.alloc)
+	if nerr != nil {return .Allocation}
+	b.reason = plan.reason
+	if plan.kind == .Native {
+		ref := retain_obj(img)
+		if ref == nil {
+			free(b, st.alloc)
+			return .Decode
+		}
+		b.kind = .Native
+		b.stride = int(stride)
+		b.size = size
+		b.native = {handle = mp.Native_Handle(ref), format = .Shared_BGRA8, alpha = .Opaque, size_bytes = size, surface = true}
+	} else {
+		if err := convert_sample(st, b, img, stride, plan.span); err != .None {
+			free(b, st.alloc)
+			return err
+		}
 	}
-	if le := mp.native_layout(w, h, stride, size); le != .None {
-		return le
-	}
-	_, total, oe := mp.layout(st.info.w, st.info.h)
-	if oe != .None {
-		return oe
-	}
-	if intrinsics.atomic_load(&st.shared.live) >= MAX_LIVE_BACKINGS {
-		return .Allocation
-	}
+	b.refs = 1
+	b.shared = st.shared
+	b.alloc = st.alloc
+	intrinsics.atomic_add(&st.shared.live, 1)
+	intrinsics.atomic_add(&st.shared.refs, 1)
+	st.conv = b
+	return .None
+}
+
+@(private)
+convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span: u64) -> mp.Error {
+	row, total, oe := mp.layout(st.info.w, st.info.h)
+	if oe != .None {return oe}
 	bytes, berr := make([]u8, total, st.alloc)
 	if berr != nil {
 		return .Allocation
@@ -364,26 +439,20 @@ convert_held :: proc(st: ^Stream_State) -> mp.Error {
 	base := CVPixelBufferGetBaseAddress(img)
 	cerr := mp.Error.Decode
 	if base != nil {
-		src := ([^]u8)(base)[:int(size)]
+		// CoreVideo returns the active origin, not the allocation origin.
+		src := ([^]u8)(base)[:int(span)]
 		cerr = convert_frame(src, st.nw, st.nh, int(stride), st.rot, st.info.w, st.info.h, bytes)
 	}
-	CVPixelBufferUnlockBaseAddress(img, LOCK_READ_ONLY)
+	if CVPixelBufferUnlockBaseAddress(img, LOCK_READ_ONLY) != 0 && cerr == .None {
+		cerr = .Decode
+	}
 	if cerr != .None {
 		delete(bytes, st.alloc)
 		return cerr
 	}
-	b, nerr := new(Backing, st.alloc)
-	if nerr != nil {
-		delete(bytes, st.alloc)
-		return .Allocation
-	}
 	b.bytes = bytes
-	b.refs = 1
-	b.shared = st.shared
-	b.alloc = st.alloc
-	intrinsics.atomic_add(&st.shared.live, 1)
-	intrinsics.atomic_add(&st.shared.refs, 1)
-	st.conv = b
+	b.stride = row
+	b.size = u64(total)
 	return .None
 }
 
@@ -398,13 +467,13 @@ end_time :: proc(st: ^Stream_State) -> (Rat, mp.Error) {
 	return rat_add(st.sel.held, Rat{1, i128(st.info.rate)})
 }
 
-// queue_run converts the held sample and schedules its slots when count > 0.
+// queue_run retains or converts the held sample and schedules its slots when count > 0.
 @(private)
 queue_run :: proc(st: ^Stream_State, first, count: u64) -> mp.Error {
 	if count == 0 {
 		return .None
 	}
-	if e := convert_held(st); e != .None {
+	if e := prepare_held(st); e != .None {
 		return e
 	}
 	st.emit_next = first
@@ -500,8 +569,7 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 			}
 			pts, _ := mp.grid_ms(slot, st.info.rate)
 			b := st.conv
-			intrinsics.atomic_add(&b.refs, 1)
-			row, _, _ := mp.layout(st.info.w, st.info.h)
+			backing_emit_add(&b.refs)
 			return mp.Item {
 				kind = .Frame,
 				frame = mp.Frame {
@@ -509,7 +577,11 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 					pts_ms = pts,
 					w = st.info.w,
 					h = st.info.h,
-					stride = row,
+					stride = b.stride,
+					kind = b.kind,
+					reason = b.reason,
+					native = b.native,
+					size_bytes = b.size,
 					bytes = b.bytes,
 					token = b,
 					release = backing_release,
