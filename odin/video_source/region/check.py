@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fail closed until the complete region verification suite exists.
+"""Run and validate the video region verification suite.
 
 Only the verification node invokes this entry point. A manifest is evidence of
 all stages, not a checklist of files that happen to exist.
 """
 import hashlib
+from itertools import product
 from collections import Counter
 import json
 import os
@@ -78,6 +79,14 @@ def audit_quint_output(output, returncode, directed=None):
         raise ValueError("invalid Quint invariant verdict")
 
 
+def audit_shared_commands(stdout, stderr, status):
+    """Require the complete audited command corpus and both negative controls."""
+    expected = ("PASS 9 directed and 200 random command traces, both builds, "
+                "owner reuse and lost sibling controls\n")
+    if type(status) is not int or status != 0 or stdout != expected or stderr:
+        raise ValueError("invalid shared-command audit verdict")
+
+
 def evidence_directory(value):
     if not value:
         raise ValueError("RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under .raven")
@@ -98,7 +107,7 @@ def evidence_directory(value):
     return path
 
 
-def validate_manifest(evidence, started_ns):
+def validate_manifest(evidence, started_ns, *, candidate="manifest.json"):
     """Validate a fresh completed manifest and its distinct regular stage logs.
 
     This does not establish that stage contents are truthful or sufficient; a
@@ -112,7 +121,7 @@ def validate_manifest(evidence, started_ns):
             result[key] = value
         return result
 
-    manifest = evidence / "manifest.json"
+    manifest = evidence / candidate
     if manifest.is_symlink() or not manifest.is_file():
         raise ValueError("manifest must be a regular file")
     if manifest.stat().st_nlink != 1:
@@ -191,14 +200,6 @@ def run_stage(evidence, stage, commands, env=None, cwd=ROOT, results=None):
             stream.flush()
             if process.returncode:
                 raise ValueError(f"{stage} exited {process.returncode}; log={log}")
-            if stage in ("debug", "speed"):
-                output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout + process.stderr)
-                tests = sum(len(re.findall(r"^@\(test\)", path.read_text(), re.M))
-                            for path in (ROOT / "odin/video_source/decisions").glob("*.odin"))
-                if (not tests or not re.search(rf"Finished {tests} tests?\b", output) or
-                        not re.search(r"(?:All tests were|The test was) successful", output) or
-                        re.search(r"leaked|bad free|panic|FAILED", output, re.I)):
-                    raise ValueError(f"{stage} incomplete test output; log={log}")
     return log.name
 
 
@@ -273,22 +274,34 @@ def package_stages(evidence):
     # feature stage and cannot authorize publication of a manifest.
     run_stage(evidence, "controls", [
         [sys.executable, "-B", "odin/video_source/region/check_test.py"],
+        [sys.executable, "-B", "odin/video_source/region/closures_test.py"],
         [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
         [sys.executable, "-B", "odin/video_source/region/commands/audit_test.py"],
+        [sys.executable, "-B", "odin/video_source/region/tests/run_test.py"],
     ])
+    from tests import run as protocol
+
     stages = {}
+    tree = evidence / "private-bridge-tree"
+    bridge = protocol.prepare(tree)
+    decisions = ROOT / "odin/video_source/decisions"
+    packages = (decisions, bridge)
+    names = [protocol.expected_names(p) for p in packages]
     for stage, mode in (("debug", "none"), ("speed", "speed")):
-        command = ["odin", "test", "odin/video_source/decisions", "-o:" + mode,
-                   "-vet", "-strict-style", "-warnings-as-errors",
-                   "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
-                   "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                   "-out:" + str(evidence / ("decisions-" + stage))]
-        if stage == "debug":
-            command.append("-debug")
-        stages[stage] = run_stage(evidence, stage, [command])
+        targets = [evidence / ("decisions-" + stage), tree / ("private-" + mode)]
+        commands = [protocol.test_command(p, t, mode) for p, t in zip(packages, targets, strict=True)]
+        results = []
+        stages[stage] = run_stage(evidence, stage, commands, results=results,
+                                  env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+        if len(results) != 2:
+            raise ValueError(f"incomplete package checks for {stage}")
+        protocol.audit_protocol(*results[0], names[0])
+        protocol.audit_protocol(*results[1], names[1], targets[1].name)
+        protocol.verify_copy(tree)
     stages["deps"] = run_stage(evidence, "deps", [
         [sys.executable, "-B", "odin/video_source/deps.py"],
         [sys.executable, "-B", "odin/video_source/verify_deps.py"],
+        [sys.executable, "-B", "odin/video_source/region/closures.py", str(evidence / "region-closures")],
         [sys.executable, "-B", "tests/gpu_boundary.py"],
         [sys.executable, "-B", "tests/gekko_boundary.py"],
     ])
@@ -525,10 +538,22 @@ def audit_odin_replay(results, trace_count):
             raise ValueError("invalid Odin replay verdict")
 
 
-def audit_region_smoke(stdout, stderr, status):
-    """Check the five distinct smoke cases; this is not native acceptance."""
+def audit_validation_banner(stderr):
+    # macOS may prefix the banner with its timestamp, executable and process
+    # identifiers. Do not allow arbitrary text before it: that could conceal
+    # a diagnostic on the same line as an otherwise valid banner.
+    banner = (r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
+              r"\.[0-9]{3} [A-Za-z0-9_.-]+\[[0-9]+:[0-9]+\] )?"
+              r"Metal API Validation Enabled")
+    if (len(stderr.splitlines()) != 1 or not re.fullmatch(banner, stderr.splitlines()[0])):
+        raise ValueError("native validation missing or reported failure")
+
+
+def audit_region_smoke(stdout, stderr, status, *, counters):
+    """Require all routes and the exact instrumentation for this build."""
     if type(status) is not int or status != 0:
         raise ValueError("region smoke failed")
+    audit_validation_banner(stderr)
     expected = {
         f"PASS regions direct={direct} alpha={alpha} decoded={decoded} orientations=8 pairs=4 rejected=1"
         for direct, alpha, decoded in (
@@ -537,42 +562,121 @@ def audit_region_smoke(stdout, stderr, status):
             ("false", "false", "true"),
         )
     }
-    combined = stdout + "\n" + stderr
-    markers = [line for line in combined.splitlines() if line.lstrip().startswith("PASS regions")]
-    if len(markers) != len(expected) or set(markers) != expected:
-        raise ValueError("incomplete or duplicate region smoke markers")
-    motion_expected = {
-        f"PASS motion {route} slots=8 samples=4 readbacks=24"
-        for route in ("direct", "software", "resize", "rotate")
-    }
-    motion = [line for line in combined.splitlines() if line.lstrip().startswith("PASS motion")]
-    if len(motion) != len(motion_expected) or set(motion) != motion_expected:
-        raise ValueError("incomplete or duplicate motion smoke markers")
-    if ("Metal API Validation Enabled" not in combined or
-            re.search(r"validation error|failed assertion|GPU fault|command buffer error", combined, re.I)):
-        raise ValueError("Metal validation missing or reported failure")
+    for flag in ("true", "false"):
+        expected.add(f"PASS guards direct={flag} discards=2 readbacks=1")
+        expected.add(f"PASS repeat scaled={flag} slots=2 backing=1 live=0")
+        for route in ("Native_Direct", "Software_Copy"):
+            uploads = 4 if counters and route == "Software_Copy" else 0
+            expected.add(f"PASS decoded={flag} route={route} frames=4 readbacks=3 discards=1 "
+                         f"uploads={uploads} locks={uploads} events={24 if counters else 0}")
+        if counters:
+            for backings in (1, 3):
+                locks = backings if flag == "false" else 0
+                retained = backings - locks
+                expected.add(f"decoder direct={flag} samples={2 * backings} backings={backings} "
+                             f"locks={locks} conversions={locks} retained={retained} released={retained}")
+    for route in ("direct", "software", "resize", "rotate"):
+        expected.add(f"PASS motion {route} slots=8 samples=4 readbacks=24")
+    if sorted(stdout.splitlines()) != sorted(expected):
+        raise ValueError("unexpected, missing or duplicate region smoke output")
 
 
 def region_smoke_control(evidence):
     """Run both real smoke builds with a generated movie and Metal validation."""
     env = dict(os.environ, MTL_DEBUG_LAYER="1")
     commands = []
-    for mode in ("none", "speed"):
-        binary = evidence / ("region-smoke-" + mode)
+    instrumentation = []
+    for mode, counters in product(("none", "speed"), ("true", "false")):
+        instrumentation.append(counters == "true")
+        binary = evidence / f"region-smoke-{mode}-{counters}"
         flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
-                 "-define:VIDEO_SOURCE_COUNTERS=true", "-define:PIXEL_BUFFER_COUNTERS=true"]
+                 f"-define:VIDEO_SOURCE_COUNTERS={counters}", f"-define:PIXEL_BUFFER_COUNTERS={counters}"]
         if mode == "none":
             flags.append("-debug")
         commands.extend([
             ["odin", "build", "odin/video_source/bridge_smoke", *flags, "-out:" + str(binary)],
-            [str(binary), str(evidence / ("region-smoke-" + mode + ".mov"))],
+            [str(binary), str(binary) + ".mov"],
         ])
     results = []
     name = run_stage(evidence, "region-smoke-control", commands, env=env, results=results)
-    if len(results) != 4:
+    if len(results) != 8:
         raise ValueError("incomplete region smoke transcript")
-    for result in (results[1], results[3]):
-        audit_region_smoke(*result)
+    for build, result, counters in zip(results[::2], results[1::2], instrumentation, strict=True):
+        if build != ("", "", 0):
+            raise ValueError("unexpected region smoke compiler output")
+        audit_region_smoke(*result, counters=counters)
+    return name
+
+
+def audit_consumer(stdout, stderr, status):
+    """Require completed moving-video cases and real validation handles."""
+    if type(status) is not int or status != 0:
+        raise ValueError("native consumer failed")
+    lines = stdout.splitlines()
+    if not lines or lines.pop() != "PASS allocators heap=1 temp=1 live=0 bad_frees=0":
+        raise ValueError("missing final allocator audit")
+    expected = {f"PASS motion {route} slots=8 samples=4 readbacks=24"
+                for route in ("direct", "software", "resize", "rotate")}
+    motion = [line for line in lines if line.lstrip().startswith("PASS motion")]
+    if len(motion) != len(expected) or set(motion) != expected:
+        raise ValueError("invalid consumer motion inventory")
+    shared_expected = {f"PASS shared {route} orders=4 skips=4"
+                       for route in ("direct", "software", "resize", "rotate")}
+    shared = [line for line in lines if line.lstrip().startswith("PASS shared")]
+    if len(shared) != len(shared_expected) or set(shared) != shared_expected:
+        raise ValueError("invalid consumer shared-layer inventory")
+    interleaved_expected = {f"PASS interleaved {route} quads=2 skips=1"
+                            for route in ("direct", "software", "resize", "rotate")}
+    interleaved = [line for line in lines if line.lstrip().startswith("PASS interleaved")]
+    if len(interleaved) != len(interleaved_expected) or set(interleaved) != interleaved_expected:
+        raise ValueError("invalid consumer interleaved-layer inventory")
+    rejected_expected = {f"PASS rejected {route} siblings=1 duplicate=1"
+                         for route in ("direct", "software", "resize", "rotate")}
+    rejected = [line for line in lines if line.lstrip().startswith("PASS rejected")]
+    if len(rejected) != len(rejected_expected) or set(rejected) != rejected_expected:
+        raise ValueError("invalid consumer rejected-layer inventory")
+    edges_expected = {f"PASS edges {route} cases=8"
+                      for route in ("direct", "software", "resize", "rotate")}
+    edges = [line for line in lines if line.lstrip().startswith("PASS edges")]
+    if len(edges) != len(edges_expected) or set(edges) != edges_expected:
+        raise ValueError("invalid consumer edge inventory")
+    pending_expected = {f"PASS pending {route} repeated_current=1 unpublished=1"
+                        for route in ("direct", "software", "resize", "rotate")}
+    pending = [line for line in lines if line.lstrip().startswith("PASS pending")]
+    if len(pending) != len(pending_expected) or set(pending) != pending_expected:
+        raise ValueError("invalid consumer pending inventory")
+    skip_expected = {f"PASS pure-skip {route} cases=6 untouched=1 reuse=1"
+                     for route in ("direct", "software", "resize", "rotate")}
+    skips = [line for line in lines if line.lstrip().startswith("PASS pure-skip")]
+    if len(skips) != len(skip_expected) or set(skips) != skip_expected:
+        raise ValueError("invalid consumer pure-skip inventory")
+    validation = [line for line in lines if line.startswith("VALIDATION ")]
+    if len(validation) != 1 or not re.fullmatch(
+            r"VALIDATION device_class=\S*Debug\S* command_class=\S*Debug\S*", validation[0]):
+        raise ValueError("native validation handles missing")
+    if len(lines) != 29 or any(line not in expected and line not in shared_expected and line not in interleaved_expected and line not in rejected_expected and line not in edges_expected and line not in pending_expected and line not in skip_expected and line != validation[0] for line in lines):
+        raise ValueError("unexpected native consumer output")
+    audit_validation_banner(stderr)
+
+
+def consumer_control(evidence):
+    """Exercise the public API on a validated Metal device."""
+    commands = []
+    for mode in ("none", "speed"):
+        binary = evidence / ("region-consumer-" + mode)
+        flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
+                 "-define:VIDEO_SOURCE_COUNTERS=true", "-define:PIXEL_BUFFER_COUNTERS=true"]
+        if mode == "none":
+            flags.append("-debug")
+        commands.extend([["odin", "build", "odin/video_source/region/consumer", *flags, "-out:" + str(binary)],
+                         [str(binary), str(binary) + ".mov"]])
+    results = []
+    name = run_stage(evidence, "region-consumer-control", commands,
+                     env=dict(os.environ, MTL_DEBUG_LAYER="1"), results=results)
+    if len(results) != 4:
+        raise ValueError("incomplete consumer transcript")
+    for result in results[1::2]:
+        audit_consumer(*result)
     return name
 
 
@@ -601,40 +705,158 @@ def decision_checks(evidence):
     return stages
 
 
+def command_evidence(evidence):
+    """Use the shared-command model for both stages after its full audit passes."""
+    directory = evidence / "commands"
+    if directory.is_symlink():
+        raise ValueError("aliased command evidence")
+    stages = {}
+    for name, count in (("quint", 14), ("replay", 4)):
+        path = directory / f"commands-{name}.log"
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError(f"missing or aliased {name} transcript")
+        text = path.read_text(encoding="utf-8")
+        exits = re.findall(r"^exit=.*$", text, re.M)
+        if (len(exits) != count or not text.endswith(exits[-1] + "\n") or
+                any(not re.fullmatch(r"exit=0 duration=[0-9]+\.[0-9]{3}", line) for line in exits)):
+            raise ValueError(f"incomplete {name} command transcript")
+        if name == "quint":
+            if text.count("passed 1 test(s)") != 9 or text.count("Checked invariants: safe\n") != 2:
+                raise ValueError("missing Quint witnesses")
+        elif text.count("Replayed 209 traces (commands) leaks=0 bad_frees=0\n") != 2:
+            raise ValueError("missing command replay witnesses")
+        stages[name] = str(path.relative_to(evidence))
+    return stages
+
+
+def benchmark_stage(evidence):
+    root = "odin/video_source/region/benchmark/"
+    output = evidence / "benchmark-results"
+    started = time.time_ns()
+    results = []
+    log = run_stage(evidence, "benchmark", [
+        [sys.executable, "-B", root + "run_test.py"],
+        [sys.executable, "-B", root + "audit_test.py"],
+        [sys.executable, "-B", root + "run.py", "--output", str(output)],
+        [sys.executable, "-B", root + "audit.py", str(output), str(started)],
+    ], env=dict(os.environ, MTL_DEBUG_LAYER="1"), results=results)
+    if len(results) != 4:
+        raise ValueError("incomplete benchmark audit transcript")
+    stdout, stderr, status = results[-1]
+    if (type(status) is not int or status != 0 or stderr or not re.fullmatch(
+            r"PASS 2160 accounting and 2160 timing frames, report SHA-256 [0-9a-f]{64}\n", stdout)):
+        raise ValueError("invalid benchmark audit verdict")
+    return log
+
+
+def audit_mutation_runs(results, folder):
+    if len(results) != 2:
+        raise ValueError("missing mutation runs")
+    (out, err, status), (report, diagnostics, code) = results
+    if (type(status) is not int or status != 0 or out or
+            not re.fullmatch(r"\.{3}\n-{70}\nRan 3 tests in [0-9]+\.[0-9]+s\n\nOK\n", err)):
+        raise ValueError("mutation unit controls did not pass cleanly")
+    expected = f"{folder}\nPASS skip controls builds=2 mutations=8 baseline=8 restored=8\n"
+    if type(code) is not int or code != 0 or diagnostics or report != expected:
+        raise ValueError("invalid mutation runner verdict")
+    log = folder / "checks.log"
+    if folder.is_symlink() or log.is_symlink() or not log.is_file() or log.stat().st_nlink != 1:
+        raise ValueError("invalid mutation evidence path")
+    markers = [line for line in log.read_text().splitlines() if line.lstrip().startswith("PASS")]
+    required = [f"PASS {mode} {case} pristine mutant restored"
+                for mode in ("debug", "speed") for case in ("bind", "cancel", "retire", "oracle")]
+    if sorted(markers) != sorted(required):
+        raise ValueError("missing or duplicate mutation control")
+
+
+def source_digest(root=ROOT):
+    """Detect edits during long builds, including changes inside dependencies."""
+    h = hashlib.sha256()
+    for directory in ("odin", "vendor/gekko", "vendor/raven", "tests", "scripts"):
+        base = root / directory
+        for folder, dirs, files in os.walk(base):
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "__pycache__")
+            for name in sorted(files):
+                path = Path(folder) / name
+                if path.suffix not in (".odin", ".metal", ".py", ".lean", ".qnt", ".json", ".h", ".m"):
+                    continue
+                h.update(path.relative_to(root).as_posix().encode() + b"\0")
+                h.update(hashlib.sha256(path.read_bytes()).digest())
+    return h.hexdigest()
+
+
+def native_stage(evidence, started_ns, digest):
+    """Archive both audited Metal transcripts as a single native stage."""
+    logs = (region_smoke_control(evidence), consumer_control(evidence))
+    native = evidence / "native.log"
+    with native.open("x", encoding="utf-8") as out:
+        print("source-sha256", digest, file=out)
+        for name, (expected, count) in zip(logs, (("region-smoke-control.log", 8),
+                                                  ("region-consumer-control.log", 4))):
+            if name != expected:
+                raise ValueError("wrong native transcript")
+            path = evidence / name
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mtime_ns < started_ns:
+                raise ValueError("invalid native transcript")
+            raw = path.read_bytes()
+            text = raw.decode()
+            exits = re.findall(r"^exit=.*$", text, re.M)
+            if (len(exits) != count or not text.endswith(exits[-1] + "\n") or
+                    any(not re.fullmatch(r"exit=0 duration=[0-9]+\.[0-9]{3}", x) for x in exits)):
+                raise ValueError("incomplete native transcript")
+            print(name, hashlib.sha256(raw).hexdigest(), file=out)
+            out.write(text)
+    return native.name
+
+
+def publish_manifest(evidence, started_ns, stages):
+    payload = {"complete": True, "failures": [], "skipped": [], "stages": stages}
+    candidate = evidence / ".manifest.pending"
+    final = evidence / "manifest.json"
+    if final.exists() or final.is_symlink():
+        raise ValueError("unexpected existing manifest")
+    with candidate.open("x", encoding="utf-8") as stream:
+        json.dump(payload, stream, sort_keys=True)
+        stream.write("\n")
+    try:
+        if validate_manifest(evidence, started_ns, candidate=candidate.name) != payload:
+            raise ValueError("changed manifest")
+        candidate.rename(final)
+    finally:
+        candidate.unlink(missing_ok=True)
+
+
 def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
+        started_ns = time.time_ns()
+        digest = source_digest()
         stages = package_stages(evidence)
         stages.update(decision_checks(evidence))
+        shared_results = []
         run_stage(evidence, "shared-commands", [[
             sys.executable, "-B", "odin/video_source/region/commands/audit.py",
             str(evidence / "commands"),
-        ]])
+        ]], results=shared_results)
+        if len(shared_results) != 1:
+            raise ValueError("incomplete shared-command audit transcript")
+        audit_shared_commands(*shared_results[0])
+        stages.update(command_evidence(evidence))
+        mutation_results = []
         stages["mutations"] = run_stage(evidence, "mutations", [
             [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
              "--output", str(evidence / "skip-controls")],
-        ])
-        region_smoke_control(evidence)
-        # Exercise the benchmark on this checkout and retain its raw samples.
-        # Its accounting inventory is still incomplete, so this is a control,
-        # not authorization to publish the benchmark stage.
-        run_stage(evidence, "region-benchmark-control", [
-            [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
-            [sys.executable, "-B", "odin/video_source/region/benchmark/run.py",
-             "--output", str(evidence / "benchmark-results")],
-        ], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
-        # Do not publish a partial manifest or pretend that existing parent
-        # checks cover the new feature. This gate must be replaced with the
-        # actual stage runners and strict validation as they are implemented.
-        log = evidence / "incomplete.log"
-        with log.open("x", encoding="utf-8") as stream:
-            stream.write("Region verification suite is incomplete.\n")
-            stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stages: quint, replay, native, benchmark; debug, speed and deps need region acceptance coverage\n")
-            stream.write("exit=1\n")
-        print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
-        return 1
+        ], results=mutation_results)
+        audit_mutation_runs(mutation_results, evidence / "skip-controls")
+        stages["native"] = native_stage(evidence, started_ns, digest)
+        stages["benchmark"] = benchmark_stage(evidence)
+        if source_digest() != digest:
+            raise ValueError("verification inputs changed during the run")
+        publish_manifest(evidence, started_ns, stages)
+        print(f"PASS video region stages={len(stages)} source-sha256={digest}")
+        return 0
     except (OSError, ValueError) as exc:
         print(f"region verification rejected: {exc}; exit=1", file=sys.stderr)
         return 1

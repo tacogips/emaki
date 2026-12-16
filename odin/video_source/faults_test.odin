@@ -10,6 +10,9 @@ import gt "../../vendor/gekko/gputest"
 import pb "../../vendor/gekko/pixel_buffer"
 
 @(private)
+region_faults: struct {path, size: int}
+
+@(private)
 refusal: [Fault]int
 
 @(private)

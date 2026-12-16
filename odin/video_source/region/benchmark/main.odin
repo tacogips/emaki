@@ -121,8 +121,9 @@ validate :: proc(s: ^Scene) {
 	}
 }
 
-audit :: proc(b: vs.Counters,p: pb.Counters) {
+audit :: proc(round: int, arm: Arm, b: vs.Counters,p: pb.Counters,provider: av.Counters) {
 	v,q := vs.counters(),pb.counters()
+	a := av.counters()
 	check(v.consumer_acquires-b.consumer_acquires == N && v.consumer_drops-b.consumer_drops == N &&
 	      v.acquire_calls-b.acquire_calls == N && v.polls-b.polls == N && v.draw_calls-b.draw_calls == N &&
 	      v.tickets_live == 0 && v.tickets_peak == 1 && v.event_overflow == 0,"bridge")
@@ -133,8 +134,23 @@ audit :: proc(b: vs.Counters,p: pb.Counters) {
 	check(q.draw_calls-p.draw_calls == N && q.draw_requests-p.draw_requests == N &&
 	      q.encoder_begins-p.encoder_begins == N && q.encoder_ends-p.encoder_ends == N &&
 	      q.submits_observed-p.submits_observed == N,"draw")
-	check(q.upload_bytes == 0 && q.upload_calls == 0 && q.base_reads == 0 && q.locks == 0 &&
-	      v.scratch_allocs == 0 && v.row_copies == 0 && v.swizzles == 0,"cpu work")
+	check(q.upload_made == 0 && q.upload_released == 0 && q.upload_bytes == 0 &&
+	      q.upload_calls == 0 && q.base_reads == 0 && q.locks == 0 && q.unlocks == 0 &&
+	      v.scratch_allocs == 0 && v.scratch_frees == 0 && v.upload_peak_bytes == 0 &&
+	      v.row_copies == 0 && v.swizzles == 0,"cpu work")
+	check(a.locks == provider.locks && a.unlocks == provider.unlocks && a.base_reads == provider.base_reads &&
+	      a.conversions == provider.conversions && a.swizzles == provider.swizzles &&
+	      a.row_copies == provider.row_copies && a.rgba_allocs == provider.rgba_allocs &&
+	      a.rgba_frees == provider.rgba_frees && a.event_overflow == 0,"provider cpu work")
+	// Report measured deltas after the block. The external parser checks
+	// these independently against the declared number of frames.
+	fmt.printfln("BLOCK %d %v samples=%d accounting=ok allocations=0 consumers=%d/%d mappings=%d wrappers=%d/%d inputs=%d/%d commands=%d/%d primitives=%d encoders=%d/%d submits=%d polls=%d peak=%d upload_bytes=%d",
+	             round,arm,N,v.consumer_acquires-b.consumer_acquires,v.consumer_drops-b.consumer_drops,
+	             q.mapping_attempts-p.mapping_attempts,q.wrapper_made-p.wrapper_made,q.wrapper_released-p.wrapper_released,
+	             q.input_retained-p.input_retained,q.input_released-p.input_released,
+	             q.command_retained-p.command_retained,q.command_released-p.command_released,
+	             q.draw_calls-p.draw_calls,q.encoder_begins-p.encoder_begins,q.encoder_ends-p.encoder_ends,
+	             q.submits_observed-p.submits_observed,v.polls-b.polls,v.tickets_peak,q.upload_bytes-p.upload_bytes)
 }
 
 memory :: proc(f: ^gt.Fixture) -> [2]u64 {
@@ -194,7 +210,7 @@ main :: proc() {
 		for offset in 0 ..< 3 {
 			arm := Arm((round+offset)%3)
 			for _ in 0 ..< 12 {_,_ = frame(&s,arm)}
-			when vs.COUNTERS {b,p := vs.counters(),pb.counters()}
+			when vs.COUNTERS {b,p,provider := vs.counters(),pb.counters(),av.counters()}
 			when vs.COUNTERS {calls := tracker.total_allocation_count}
 			for &sample in samples[round][arm] {
 				sample,_ = frame(&s,arm)
@@ -202,8 +218,8 @@ main :: proc() {
 				for v,j in cur {peak[j] = max(peak[j],v)}
 			}
 			when vs.COUNTERS {
-				audit(b,p)
 				check(s.heap.calls == 0 && s.temp.calls == 0 && tracker.total_allocation_count == calls,"transient allocation")
+				audit(round,arm,b,p,provider)
 			}
 		}
 	}

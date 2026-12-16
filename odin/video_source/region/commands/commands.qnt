@@ -114,12 +114,22 @@ module commands {
     observe("discard",0,0), observe("discard",1,0), observe("poll",0,0), observe("poll",1,0)
   }
   pure def legal(v: Slot): bool = and {
-    v.phase >= 0, v.phase <= 2, v.gen >= 0,
+    v.phase >= 0, v.phase <= 2, v.gen >= 0, v.gen <= 100,
+    v.route >= 0, v.route <= 2, v.cmd >= 0, v.cmd <= 2,
+    v.phase == 0 or (v.gen > 0 and v.stamp > 0),
     (v.phase == 0) == (v.stamp == 0), (v.phase == 0) == (v.route == 0),
     (v.phase == 2) == (v.cmd != 0)
   }
   val safe = and {
     legal(s.a), legal(s.b), used(s) <= s.cap, s.acquires == s.drops,
+    s.cap >= 0, s.cap <= 2, s.cap == 2 or s.b.phase == 0,
+    s.cap > 0 or (s.display == 0 and s.x == 0 and s.y == 0),
+    s.owner >= 0, s.owner <= 50, s.serial >= 0, s.serial <= 100,
+    s.display == 0 or (not(s.disposed) and s.display == s.serial),
+    s.a.stamp <= s.serial, s.b.stamp <= s.serial,
+    s.x >= 0, s.x <= 5, s.y >= 0, s.y <= 5,
+    s.binds <= s.imports, s.imports <= s.acquires, s.releases <= s.retires,
+    s.a.gen + s.b.gen <= s.imports,
     s.imports-s.retires == used(s), s.binds-s.releases == num(s.a.phase == 2)+num(s.b.phase == 2),
     attached(s,1) == (s.x != 0), attached(s,2) == (s.y != 0),
     s.publishes <= s.releases, not(publish) or (op == "poll" and status == "Ok" and s.display > 0)
@@ -180,4 +190,23 @@ module commands {
     .then(command(1,3)).then(observe("poll",1,0)).expect(not(publish) and s.x == 3 and used(s) == 1)
     .then(observe("poll",0,0)).expect(not(publish) and s.x == 0 and used(s) == 0)
     .then(close).expect(safe and s.cap == 0 and s.publishes == 0 and s.retires == 2)
+  // A failed later layer leaves the earlier bound ticket untouched. Its
+  // refused cleanup is a separate Ready debt, resolved before discarding
+  // the command and retiring the original ticket.
+  run failedLayerTest = init.then(start(2)).then(display("show"))
+    .then(draw(1,2,1)).then(draw(1,6,-2))
+    .expect(safe and status == "Encoding" and cleanup == "Phase" and s.a.phase == 2 and s.b.phase == 1)
+    .then(observe("discard",1,0)).expect(safe and s.a.phase == 2 and s.x == 1 and used(s) == 1)
+    .then(command(1,5)).then(observe("discard",0,0))
+    .expect(safe and used(s) == 0 and s.x == 0 and s.retires == 2 and s.publishes == 0)
+    .then(close).expect(safe and s.cap == 0)
+  run pendingAbandonTest = init.then(start(2)).then(display("show"))
+    .then(draw(1,2,1)).then(draw(1,2,2))
+    .then(observe("poll",0,0)).expect(status == "Pending" and used(s) == 2 and s.x == 1)
+    .then(observe("discard",0,0)).expect(status == "Phase" and used(s) == 2)
+    .then(command(1,5)).then(observe("discard",1,0))
+    .expect(safe and used(s) == 1 and s.x == 5 and s.retires == 1)
+    .then(observe("discard",0,0))
+    .expect(safe and used(s) == 0 and s.x == 0 and s.retires == 2 and s.publishes == 0)
+    .then(close).expect(safe and s.cap == 0)
 }

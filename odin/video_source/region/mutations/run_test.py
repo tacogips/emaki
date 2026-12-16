@@ -46,6 +46,35 @@ class Controls(unittest.TestCase):
                         run.exercise(Path(tmp), StringIO(), run.inputs(), "debug", "bind", run.FIXTURE)
                     verdict.assert_not_called()
 
+    def test_mutant_failure_restores_and_rechecks_pristine_source(self):
+        from io import StringIO
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory(dir=run.ROOT / ".raven") as tmp:
+            root = Path(tmp)
+            snapshots = []
+            def execute(cwd, log, cmd):
+                if cmd[0] == "odin":
+                    Path(next(arg[5:] for arg in cmd if isinstance(arg, str) and arg.startswith("-out:"))).touch()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def verdict(result, binary, trace, case):
+                source = (root / "debug/bind" / run.DECISIONS.relative_to(run.ROOT) /
+                          "region.odin").read_bytes()
+                snapshots.append(source)
+                if case == "bind":
+                    raise ValueError("mutant replay failed")
+
+            original = (run.DECISIONS / "region.odin").read_bytes()
+            with patch.object(run, "execute", side_effect=execute), patch.object(run, "verdict", side_effect=verdict):
+                with self.assertRaisesRegex(ValueError, "mutant replay failed"):
+                    run.exercise(root, StringIO(), run.inputs(), "debug", "bind", run.FIXTURE)
+            self.assertEqual(len(snapshots), 3)
+            self.assertEqual(snapshots[0], original)
+            self.assertNotEqual(snapshots[1], original)
+            self.assertEqual(snapshots[2], original)
+
 
 if __name__ == "__main__":
     unittest.main()

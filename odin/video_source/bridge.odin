@@ -243,6 +243,17 @@ encode_impl :: proc(b: ^Bridge, renderer: ^gpu.Renderer, cmd: ^gpu.Command, targ
 	if route == .Software_Copy {CFRelease(buf)}
 	drop(&f, e, res.phase)
 	if status != .Ok {return}
+	// Override observations only after recording the real import and its debts.
+	when ODIN_TEST {
+		if region != nil && region_faults.path > 0 {
+			region_faults.path -= 1
+			if want == .Direct {img.path = .Copy} else {img.path = .Direct}
+		}
+		if region != nil && region_faults.size > 0 {
+			region_faults.size -= 1
+			img.size[0] = -1
+		}
+	}
 	should_cancel, drew := false, false
 	switch {
 	case img.path != want: res.gpu = .Mapping

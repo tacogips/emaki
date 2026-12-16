@@ -6,6 +6,10 @@ interaction logic. Applications compose these views and supply their own
 data and commands. Gekko supplies the underlying UI framework and rendering
 backend. See [package boundaries and imports](ODIN-PACKAGES.md).
 
+For video inside a document, [video_source](odin/video_source/region/README.md)
+draws the current playback frame into a clipped rectangle. The host can
+combine multiple video layers and ordinary drawing on the same command.
+
 For document thumbnails, [page_catalog](odin/page_catalog/design.md) computes
 visible pages, fits pages to cells and maps pointer gestures to page coordinates.
 The [consumer example](odin/page_catalog/consumer/consumer.odin) shows how to

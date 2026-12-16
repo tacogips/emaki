@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Negative controls for the incomplete region evidence gate."""
+"""Controls for the region evidence gate."""
 import json
 import importlib.util
 import os
@@ -12,6 +12,66 @@ import unittest
 from unittest import mock
 
 import check
+
+
+class SharedCommandVerdictTests(unittest.TestCase):
+    def test_nested_evidence_needs_both_complete_transcripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            folder = base / "commands"
+            folder.mkdir()
+            quint = folder / "commands-quint.log"
+            replay = folder / "commands-replay.log"
+            success = "exit=0 duration=0.001\n"
+            q = "passed 1 test(s)\n"*9 + "Checked invariants: safe\n"*2 + success*14
+            r = "Replayed 209 traces (commands) leaks=0 bad_frees=0\n"*2 + success*4
+            quint.write_text(q)
+            replay.write_text(r)
+            self.assertEqual(check.command_evidence(base), {
+                "quint": "commands/commands-quint.log", "replay": "commands/commands-replay.log"})
+            for path, original, damaged in (
+                (quint, q, q[:-1]), (quint, q, q.replace("safe", "other")),
+                (replay, r, r.replace("209", "208")), (replay, r, r + success),
+                (replay, r, r.replace("exit=0", "exit=1", 1))):
+                path.write_text(damaged)
+                with self.assertRaises(ValueError):
+                    check.command_evidence(base)
+                path.write_text(original)
+
+    def test_requires_exact_complete_verdict(self):
+        success = ("PASS 9 directed and 200 random command traces, both builds, "
+                   "owner reuse and lost sibling controls\n")
+        check.audit_shared_commands(success, "", 0)
+        for stdout, stderr, status in (
+            ("", "", 0), (success.replace("200", "199"), "", 0),
+            (success.replace("both builds", "debug"), "", 0),
+            (success + success, "", 0), (success, "warning\n", 0),
+            (success, "", 1), (success, "", False),
+        ):
+            with self.subTest(stdout=stdout, stderr=stderr, status=status), self.assertRaises(ValueError):
+                check.audit_shared_commands(stdout, stderr, status)
+
+
+class BenchmarkVerdictTests(unittest.TestCase):
+    def test_requires_complete_audit_verdict(self):
+        good = "PASS 2160 accounting and 2160 timing frames, report SHA-256 " + "a" * 64 + "\n"
+        for verdict, accepted in (
+            ((good, "", 0), True), (("", "", 0), False),
+            ((good + good, "", 0), False), ((good.replace("2160", "2159", 1), "", 0), False),
+            ((good.replace("a" * 64, "A" * 64), "", 0), False),
+            ((good, "warning\n", 0), False), ((good, "", 1), False),
+            ((good, "", False), False),
+        ):
+            def run(*args, results, **kwargs):
+                results.extend([( "", "", 0)] * 3 + [verdict])
+                return "benchmark.log"
+
+            with self.subTest(verdict=verdict), mock.patch.object(check, "run_stage", side_effect=run):
+                if accepted:
+                    self.assertEqual(check.benchmark_stage(Path("/evidence")), "benchmark.log")
+                else:
+                    with self.assertRaises(ValueError):
+                        check.benchmark_stage(Path("/evidence"))
 
 spec = importlib.util.spec_from_file_location("region_replay_control", Path(__file__).parent / "replay/control.py")
 replay_control = importlib.util.module_from_spec(spec)
@@ -117,6 +177,26 @@ class ReplayControls(unittest.TestCase):
 
 
 class MutationVerdictControls(unittest.TestCase):
+    def test_all_mutants_require_clean_pristine_and_restored_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            log = folder / "checks.log"
+            markers = [f"PASS {mode} {case} pristine mutant restored\n"
+                       for mode in ("debug", "speed") for case in ("bind", "cancel", "retire", "oracle")]
+            log.write_text("".join(markers))
+            units = ("", "...\n" + "-" * 70 + "\nRan 3 tests in 0.010s\n\nOK\n", 0)
+            report = f"{folder}\nPASS skip controls builds=2 mutations=8 baseline=8 restored=8\n"
+            runs = [units, (report, "", 0)]
+            check.audit_mutation_runs(runs, folder)
+            for bad in (runs[:1], [("", "", 0), runs[1]], [units, ("", "", 0)],
+                        [units, (report, "warning", 0)], [units, (report, "", False)]):
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_runs(bad, folder)
+            for bad in (markers[:-1], markers + markers[:1], markers[1:] + markers[-1:]):
+                log.write_text("".join(bad))
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_runs(runs, folder)
+
     def test_exact_predicted_discrepancies(self):
         for field, expected, actual in (("bound", False, True),
                                         ("cancel", True, False),
@@ -170,6 +250,14 @@ class MutationVerdictControls(unittest.TestCase):
 
 
 class RegionSmokeControls(unittest.TestCase):
+    guards = ("PASS guards direct=true discards=2 readbacks=1\n"
+              "PASS guards direct=false discards=2 readbacks=1\n")
+
+    routes = ("PASS repeat scaled=true slots=2 backing=1 live=0\n"
+              "PASS repeat scaled=false slots=2 backing=1 live=0\n") + "".join(
+                  f"PASS decoded={flag} route={route} frames=4 readbacks=3 discards=1 uploads=0 locks=0 events=0\n"
+                  for flag in ("false", "true") for route in ("Native_Direct", "Software_Copy"))
+
     def test_exact_case_inventory_and_validation(self):
         good = "\n".join(
             f"PASS regions direct={d} alpha={a} decoded={v} orientations=8 pairs=4 rejected=1"
@@ -178,18 +266,30 @@ class RegionSmokeControls(unittest.TestCase):
                             ("false", "false", "true"))) + "\n"
         good += "".join(f"PASS motion {route} slots=8 samples=4 readbacks=24\n"
                         for route in ("direct", "software", "resize", "rotate"))
+        good += self.guards + self.routes
         validation = "Metal API Validation Enabled\n"
-        check.audit_region_smoke(good, validation, 0)
+        check.audit_region_smoke(good, validation, 0, counters=False)
+        with self.assertRaises(ValueError):
+            check.audit_region_smoke(good, validation, 0, counters=True)
         for stdout, stderr, status in (
                 (good.rsplit("\n", 2)[0] + "\n", validation, 0),
                 (good + good.splitlines()[0] + "\n", validation, 0),
                 (good, validation + good.splitlines()[0] + "\n", 0),
                 (good, validation + "  " + good.splitlines()[0] + "\n", 0),
                 (good.replace("pairs=4", "pairs=3", 1), validation, 0),
+                (good.replace(self.guards, ""), validation, 0),
+                (good + self.guards, validation, 0),
+                (good + "FAIL readback\n", validation, 0),
+                (good.replace("live=0", "live=1"), validation, 0),
+                (good.replace("uploads=0", "uploads=4"), validation, 0),
+                (good, "unexpected diagnostic " + validation, 0),
+                (good.replace("discards=2", "discards=1", 1), validation, 0),
+                (good, validation + "Validation warning", 0),
+                (good, validation + "MTLDebugCommandBuffer invalid state", 0),
                 (good, "", 0), (good, validation + "GPU fault\n", 0),
                 (good, validation, 1), (good, validation, False)):
             with self.subTest(stdout=stdout, stderr=stderr, status=status), self.assertRaises(ValueError):
-                check.audit_region_smoke(stdout, stderr, status)
+                check.audit_region_smoke(stdout, stderr, status, counters=False)
 
     def test_each_motion_marker_is_exact_and_unique(self):
         regions = "".join(
@@ -204,7 +304,144 @@ class RegionSmokeControls(unittest.TestCase):
                         "".join(markers).replace(marker, marker.replace("samples=4", "samples=3")),
                         "".join(markers) + marker):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
-                    check.audit_region_smoke(regions + bad, "Metal API Validation Enabled\n", 0)
+                    check.audit_region_smoke(regions + self.guards + self.routes + bad, "Metal API Validation Enabled\n", 0, counters=False)
+
+
+class ConsumerVerdictControls(unittest.TestCase):
+    def test_consumer_runs_both_builds_with_validation_and_audits_each(self):
+        evidence = Path('/tmp/region-consumer-evidence')
+        builds = [("", "", 0), ("debug output", "debug error", 0),
+                  ("", "", 0), ("speed output", "speed error", 0)]
+
+        def stage(directory, name, commands, env, results):
+            self.assertEqual(directory, evidence)
+            self.assertEqual(name, "region-consumer-control")
+            self.assertEqual(env.get("MTL_DEBUG_LAYER"), "1")
+            self.assertEqual(len(commands), 4)
+            for index, mode in ((0, "none"), (2, "speed")):
+                binary = str(evidence / ("region-consumer-" + mode))
+                build, run = commands[index:index + 2]
+                self.assertEqual(build[:3], ["odin", "build", "odin/video_source/region/consumer"])
+                self.assertIn("-o:" + mode, build)
+                self.assertIn("-define:VIDEO_SOURCE_COUNTERS=true", build)
+                self.assertIn("-define:PIXEL_BUFFER_COUNTERS=true", build)
+                self.assertIn("-out:" + binary, build)
+                self.assertEqual(run, [binary, binary + ".mov"])
+            results.extend(builds)
+            return "consumer.log"
+
+        with mock.patch.object(check, "run_stage", side_effect=stage), \
+                mock.patch.object(check, "audit_consumer") as audit:
+            self.assertEqual(check.consumer_control(evidence), "consumer.log")
+            self.assertEqual(audit.call_args_list, [mock.call(*builds[1]), mock.call(*builds[3])])
+
+        for failing_run in (1, 3):
+            with self.subTest(failing_run=failing_run), \
+                    mock.patch.object(check, "run_stage", side_effect=stage), \
+                    mock.patch.object(check, "audit_consumer", side_effect=lambda *args: (
+                        (_ for _ in ()).throw(ValueError("bad run"))
+                        if args == builds[failing_run] else None)), \
+                    self.assertRaisesRegex(ValueError, "bad run"):
+                check.consumer_control(evidence)
+
+    def test_requires_exact_markers_and_debug_handles(self):
+        markers = [f"PASS motion {route} slots=8 samples=4 readbacks=24"
+                   for route in ("direct", "software", "resize", "rotate")]
+        shared = [f"PASS shared {route} orders=4 skips=4"
+                  for route in ("direct", "software", "resize", "rotate")]
+        interleaved = [f"PASS interleaved {route} quads=2 skips=1"
+                       for route in ("direct", "software", "resize", "rotate")]
+        rejected = [f"PASS rejected {route} siblings=1 duplicate=1"
+                    for route in ("direct", "software", "resize", "rotate")]
+        edges = [f"PASS edges {route} cases=8"
+                 for route in ("direct", "software", "resize", "rotate")]
+        pending = [f"PASS pending {route} repeated_current=1 unpublished=1"
+                   for route in ("direct", "software", "resize", "rotate")]
+        skips = [f"PASS pure-skip {route} cases=6 untouched=1 reuse=1"
+                 for route in ("direct", "software", "resize", "rotate")]
+        validation = "VALIDATION device_class=AGXDebugDevice command_class=MTLDebugCommandBuffer"
+        good = "\n".join([validation, *markers, *shared, *interleaved, *rejected, *edges, *pending, *skips]) + "\n"
+        stderr = "Metal API Validation Enabled\n"
+        final = "PASS allocators heap=1 temp=1 live=0 bad_frees=0\n"
+        for suffix in ("", final * 2, final.replace("live=0", "live=1"),
+                       final.replace("temp=1", "temp=0"), final.replace("bad_frees=0", "bad_frees=1")):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                check.audit_consumer(good + suffix, stderr, 0)
+        good += final
+        check.audit_consumer(good, stderr, 0)
+        check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
+        # A successful allocation audit must be the final stdout record and
+        # cannot be supplied or duplicated on the diagnostics stream.
+        for out, err in ((good + validation + "\n", stderr),
+                         (good.replace(final, ""), stderr + final),
+                         (good, stderr + final)):
+            with self.subTest(out=out, err=err), self.assertRaises(ValueError):
+                check.audit_consumer(out, err, 0)
+        for marker in markers:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("samples=4", "samples=3"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+        for marker in shared:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("skips=4", "skips=3"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+        for marker in interleaved:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("quads=2", "quads=1")),
+                        good.replace(marker, marker.replace("skips=1", "skips=0"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
+        for marker in rejected:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("duplicate=1", "duplicate=0"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+        for marker in edges:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        *(good.replace(marker, marker.replace("cases=8", count))
+                          for count in ("cases=6", "cases=7", "cases=9", ""))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+            # A success printed on stderr must neither replace a missing stdout
+            # result nor hide a duplicate beside the Metal validation banner.
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
+        for marker in pending:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("unpublished=1", "unpublished=0")),
+                        good.replace(marker, marker.replace("repeated_current=1", "repeated_current=0"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
+        for marker in skips:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("cases=6", "cases=5")),
+                        good.replace(marker, marker.replace("cases=6", "cases=7")),
+                        good.replace(marker, marker.replace("cases=6 ", "")),
+                        good.replace(marker, marker.replace("untouched=1", "untouched=0")),
+                        good.replace(marker, marker.replace("reuse=1", "reuse=0"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
+        for out, err, status in ((good.replace("AGXDebugDevice", "AGXDevice"), stderr, 0),
+                                 (good.replace("MTLDebugCommandBuffer", "MTLCommandBuffer"), stderr, 0),
+                                 (good, "", 0), (good, stderr + "GPU fault\n", 0),
+                                 (good, "unexpected diagnostic Metal API Validation Enabled\n", 0),
+                                 (good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] warning Metal API Validation Enabled\n", 0),
+                                 (good + "unexpected\n", stderr, 0), (good, stderr, 1),
+                                 (good, stderr, False)):
+            with self.assertRaises(ValueError):
+                check.audit_consumer(out, err, status)
 
 
 class OdinReplayVerdictControls(unittest.TestCase):
@@ -573,22 +810,58 @@ class EvidenceControls(unittest.TestCase):
     def test_fresh_evidence_fails_without_manifest(self):
         evidence = self.root / "fresh"
         evidence.mkdir()
+        def stage(_evidence, name, commands, **kwargs):
+            if name == "shared-commands":
+                kwargs["results"].append((
+                    "PASS 9 directed and 200 random command traces, both builds, "
+                    "owner reuse and lost sibling controls\n", "", 0))
+            if name == "benchmark":
+                kwargs["results"].extend([("", "", 0)] * 3 + [(
+                    "PASS 2160 accounting and 2160 timing frames, report SHA-256 " + "a" * 64 + "\n", "", 0)])
+            return name + ".log"
+
         with mock.patch.dict(os.environ, {"RIELA_VIDEO_EVIDENCE": str(evidence)}), \
                 mock.patch.object(check, "package_stages", return_value={"debug": "debug.log", "speed": "speed.log", "deps": "deps.log"}), \
                 mock.patch.object(check, "region_vector_control", return_value="region-vector-control.log"), \
                 mock.patch.object(check, "lean_stage", return_value="lean.log"), \
                 mock.patch.object(check, "region_model_control", return_value="region-model-control.log"), \
                 mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"), \
+                mock.patch.object(check, "audit_mutation_runs"), \
                 mock.patch.object(check, "region_smoke_control", return_value="region-smoke-control.log"), \
-                mock.patch.object(check, "run_stage", return_value="region-replay-control.log"), \
+                mock.patch.object(check, "consumer_control", return_value="region-consumer-control.log"), \
+                mock.patch.object(check, "run_stage", side_effect=stage), \
+                mock.patch.object(check, "command_evidence", return_value={"quint": "q.log", "replay": "r.log"}), \
                 mock.patch.object(check, "audit_odin_replay"):
             self.assertEqual(check.main(), 1)
         self.assertFalse((evidence / "manifest.json").exists())
-        log = (evidence / "incomplete.log").read_text(encoding="utf-8")
-        for stage in check.REQUIRED:
-            self.assertIn(stage, log)
-        self.assertIn("exit=1", log)
-        self.assertEqual(self.invoke(evidence).returncode, 1)
+        self.assertFalse((evidence / ".manifest.pending").exists())
+
+    def test_shared_command_failure_stops_later_stages(self):
+        verdict = ("PASS 9 directed and 200 random command traces, both builds, "
+                   "owner reuse and lost sibling controls\n", "", 0)
+        for results in ([], [verdict, verdict], [(verdict[0], "warning\n", 0)],
+                        [(verdict[0].replace("200", "199"), "", 0)],
+                        [(verdict[0], "", 1)]):
+            with self.subTest(results=results):
+                evidence = self.root / ("case" + str(len(list(self.root.iterdir()))))
+                evidence.mkdir()
+                called = []
+                def stage(_evidence, name, commands, **kwargs):
+                    called.append(name)
+                    if name == "shared-commands":
+                        kwargs["results"].extend(results)
+                    return name + ".log"
+                with mock.patch.dict(os.environ, {"RIELA_VIDEO_EVIDENCE": str(evidence)}), \
+                        mock.patch.object(check, "package_stages", return_value={}), \
+                        mock.patch.object(check, "decision_checks", return_value={}), \
+                        mock.patch.object(check, "run_stage", side_effect=stage), \
+                        mock.patch.object(check, "region_smoke_control") as smoke, \
+                        mock.patch.object(check, "consumer_control") as consumer:
+                    self.assertEqual(check.main(), 1)
+                self.assertEqual(called, ["shared-commands"])
+                smoke.assert_not_called()
+                consumer.assert_not_called()
+                self.assertFalse((evidence / "manifest.json").exists())
 
     def test_parent_traversal_rejected(self):
         child = self.root / "child"
@@ -611,6 +884,45 @@ class ManifestControls(unittest.TestCase):
 
     def write_manifest(self):
         (self.root / "manifest.json").write_text(json.dumps(self.data), encoding="utf-8")
+
+    def test_publish_only_after_all_logs_validate(self):
+        manifest = self.root / "manifest.json"
+        manifest.unlink()
+        stages = self.data["stages"]
+        for bad in (dict(stages, replay="missing.log"), dict(stages, native=stages["speed"])):
+            with self.assertRaises(ValueError):
+                check.publish_manifest(self.root, self.started, bad)
+            self.assertFalse(manifest.exists())
+            self.assertFalse((self.root / ".manifest.pending").exists())
+        check.publish_manifest(self.root, self.started, stages)
+        self.assertEqual(check.validate_manifest(self.root, self.started), self.data)
+        with self.assertRaises(ValueError):
+            check.publish_manifest(self.root, self.started, stages)
+
+    def test_native_requires_both_complete_runs(self):
+        smoke, consumer = "region-smoke-control.log", "region-consumer-control.log"
+        line = "exit=0 duration=0.140\n"
+        with mock.patch.object(check, "region_smoke_control", return_value=smoke), \
+                mock.patch.object(check, "consumer_control", return_value=consumer):
+            for a, b in ((7, 4), (8, 3), (8, 5), (8, 4)):
+                folder = self.root / f"case-{a}-{b}"
+                folder.mkdir()
+                (folder / smoke).write_text(line * a)
+                (folder / consumer).write_text(line * b)
+                if (a, b) == (8, 4):
+                    name = check.native_stage(folder, self.started, "d" * 64)
+                    self.assertEqual((folder / name).read_text().count(line), 12)
+                else:
+                    with self.assertRaises(ValueError):
+                        check.native_stage(folder, self.started, "d" * 64)
+
+    def test_digest_detects_nested_source_edits(self):
+        path = self.root / "vendor/gekko/pixel_buffer/fixture.odin"
+        path.parent.mkdir(parents=True)
+        path.write_text("first")
+        before = check.source_digest(self.root)
+        path.write_text("other")
+        self.assertNotEqual(before, check.source_digest(self.root))
 
     def test_valid_inventory(self):
         self.assertEqual(check.validate_manifest(self.root, self.started), self.data)
