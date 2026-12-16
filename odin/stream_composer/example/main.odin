@@ -12,6 +12,7 @@ import "core:os"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
 import sc "emaki:stream_composer"
+import ed "emaki:editor"
 import win "../../../vendor/gekko/window"
 import gpu "../../../vendor/gekko/gpu"
 import ime "../../../vendor/gekko/ime"
@@ -19,7 +20,7 @@ import ime "../../../vendor/gekko/ime"
 Host :: struct {
 	ctx: runtime.Context,
 	view: ^NS.Object,
-	bound,active: bool,
+	bound,active,vim: bool,
 	fail_entry,tripped: bool,
 	c: sc.Composer,
 	w: ^win.Window,
@@ -162,6 +163,41 @@ native_text :: proc(h: ^Host,text: string,mark: bool) -> bool {
 	return intrinsics.objc_send(bool,h.view,"hasMarkedText") == mark && sc.input_error(&h.c) == .None
 }
 
+type_key :: proc(h: ^Host,chars: string,code: u16) -> bool {
+	text := NS.String.alloc()->initWithBytes(raw_data(chars),NS.UInteger(len(chars)),NS.UTF8StringEncoding)
+	if text == nil {return false}
+	defer text->release()
+	ev := AK.Event.keyEventWithType(.KeyDown,{},transmute(AK.EventModifierFlags)NS.UInteger(0),0,0,nil,text,text,false,code)
+	if ev == nil {return false}
+	intrinsics.objc_send(nil,h.view,"keyDown:",ev)
+	return sc.input_error(&h.c) == .None
+}
+
+vim_probe :: proc(h: ^Host) -> bool {
+	// Normal rejects unsolicited insertions. Insert accepts text. Escape
+	// routes back to Normal where x is an edit rather than a literal.
+	if !native_text(h,"blocked",false) || !type_key(h,"i",34) || !type_key(h,"a",0) {return false}
+	d,e := sc.draft(&h.c)
+	if e != .None || d.text != "a" {return false}
+	if !type_key(h,"\x1b",53) || !type_key(h,"x",7) {return false}
+	d,e = sc.draft(&h.c)
+	if e != .None || d.text != "" {return false}
+	if !type_key(h,"u",32) {return false}
+	d,e = sc.draft(&h.c)
+	if e != .None || d.text != "a" {return false}
+	if !type_key(h,"x",7) || !type_key(h,"i",34) {return false}
+	// Escape while marked belongs to the text system. The second Escape
+	// leaves Insert. An unsolicited insertion must then be ignored.
+	if !native_text(h,"こんにち",true) || !type_key(h,"\x1b",53) {return false}
+	d,e = sc.draft(&h.c)
+	if e != .None || d.marked || d.text != "" {fmt.eprintln("marked escape failed",d.marked,len(d.text));return false}
+	if !type_key(h,"a",0) || !type_key(h,"\x1b",53) || !native_text(h,"blocked",false) {return false}
+	d,e = sc.draft(&h.c)
+	if e != .None || d.text != "a" {return false}
+	return type_key(h,"x",7) && type_key(h,"i",34)
+}
+
+
 command_return :: proc(h: ^Host,repeated: bool,keypad := false) -> bool {
 	text := "\x03" if keypad else "\r"
 	obj := NS.String.alloc()->initWithBytes(raw_data(text),1,NS.UTF8StringEncoding)
@@ -172,12 +208,8 @@ command_return :: proc(h: ^Host,repeated: bool,keypad := false) -> bool {
 	event := AK.Event.keyEventWithType(.KeyDown,{},transmute(AK.EventModifierFlags)flags,0,0,nil,obj,obj,repeated,76 if keypad else 36)
 	if event == nil || !intrinsics.objc_send(bool,h.view,"performKeyEquivalent:",event) {return false}
 	if keypad {
-		letter := NS.String.alloc()->initWithBytes(raw_data(string("x")),1,NS.UTF8StringEncoding)
-		if letter == nil {return false}
-		defer letter->release()
-		typed := AK.Event.keyEventWithType(.KeyDown,{},transmute(AK.EventModifierFlags)NS.UInteger(0),0,0,nil,letter,letter,false,7)
-		if typed == nil {return false}
-		intrinsics.objc_send(nil,h.view,"keyDown:",typed)
+		if h.vim && !type_key(h,"i",34) {return false}
+		if !type_key(h,"x",7) {return false}
 	}
 	intrinsics.objc_send(nil,h.view,"keyDown:",event)
 	if keypad {
@@ -224,6 +256,7 @@ advance :: proc(h: ^Host) -> bool {
 	c := &h.c
 	switch h.phase {
 	case 0:
+		if h.vim && !vim_probe(h) {fmt.eprintln("Vim route failed");return false}
 		if !native_text(h,"こんにち",true) || !geometry_probe(h,true) || !command_return(h,false) || h.sent != 0 {return false}
 	case 1:
 		if !native_text(h,"こんにちは",false) || !command_return(h,true) || h.sent != 0 {return false}
@@ -321,9 +354,10 @@ close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.
 	h.closed = true
 }
 
-run :: proc(mode: sc.Mode) -> bool {
-	h := Host{ctx=context}
+run :: proc(mode: sc.Mode,vim: bool) -> bool {
+	h := Host{ctx=context,vim=vim}
 	o := sc.Options{mode=mode,user=&h,sink=submitted,release_frame=released}
+	if vim {o.code = ed.config_default();o.code.vim_enabled = true}
 	if sc.init(&h.c,o,{procedure=probe_allocator,data=&h},context.allocator) != .None {return false}
 	result := win.run({title="Emaki • Stream Composer",width=520,height=280,activate=true,key_mode=.Text_Client,installer=sc.install_input},
 	                  {init=init_window,draw=draw,focus=on_focus,pointer=on_pointer,scroll=on_scroll,close=close_window},&h)
@@ -336,10 +370,10 @@ run :: proc(mode: sc.Mode) -> bool {
 }
 
 main :: proc() {
-	if len(os.args) != 2 || (os.args[1] != "code" && os.args[1] != "rich") {
-		fmt.eprintln("usage: composer code|rich")
+	if len(os.args) != 2 || (os.args[1] != "code" && os.args[1] != "rich" && os.args[1] != "vim") {
+		fmt.eprintln("usage: composer code|rich|vim")
 		os.exit(2)
 	}
-	if !run(.Rich if os.args[1] == "rich" else .Code) {os.exit(1)}
+	if !run(.Rich if os.args[1] == "rich" else .Code,os.args[1] == "vim") {os.exit(1)}
 	fmt.println("NATIVE_OK",os.args[1])
 }

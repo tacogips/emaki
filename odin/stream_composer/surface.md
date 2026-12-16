@@ -49,5 +49,13 @@ clip the first fragment in logical points and convert the AppKit view
 through window to screen. The probe round-trips a Japanese caret through
 firstRectForCharacterRange and characterIndexForPoint before commit,
 after rollback and on a fresh binding. It rejects stale metrics, a clipped
-caret, a point over history and an inactive draft. A visible system IME
-candidate panel, physical keyboard input and Vim routing remain open.
+caret, a point over history and an inactive draft.
+
+The Vim launch enables the editor controller explicitly. Normal mode
+rejects unsolicited insertions. The smoke probe enters Insert, types,
+returns to Normal, deletes and undoes. During composition the first
+Escape cancels the mark and leaves Insert active. The next unmarked
+Escape returns to Normal. The host keeps Ex commands local and performs
+no file or quit actions. Each smoke mode has its own application identity
+so Launch Services can activate each new window independently. A visible
+system IME candidate panel and physical keyboard input remain unverified.

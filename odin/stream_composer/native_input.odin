@@ -225,26 +225,17 @@ native_down :: proc "c" (v: rawptr,_: NS.SEL,ev: ^NS.Object) {
 					if name == "W" {name = "w"}
 					if name == "U" {name = "u"}
 					r := key(&s.host.c,name,mods)
-					if r.handled {settle_native(s,r); return}
-				}
-			}
-		}
-	}
-	if s.options.mode == .Rich && !input_blocked(s) {
-		mods := win.modifiers_from_flags(intrinsics.objc_send(u64,ev,"modifierFlags"))
-		if .Control in mods && .Command not_in mods && .Option not_in mods {
-			if chars := intrinsics.objc_send(^NS.String,ev,"charactersIgnoringModifiers"); chars != nil {
-				name := chars->odinString()
-				if name == "u" || name == "U" || name == "w" || name == "W" {
-					r := key(&s.host.c,name,mods)
-					settle_native(s,r)
-					if r.handled || r.err != .None {return}
+					if r.handled || r.err != .None {settle_native(s,r);return}
 				}
 			}
 		}
 	}
 	s.host.in_key = true
 	defer s.host.in_key = false
+	if s.options.mode == .Code && ed.engine_vim_enabled(&s.input.code) {
+		modal_down(s,ev)
+		return
+	}
 	intrinsics.objc_send(nil,(^NS.Object)(v),"emakiInterpret:",ev)
 }
 
