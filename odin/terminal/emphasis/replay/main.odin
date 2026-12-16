@@ -15,23 +15,17 @@ package main
 //   faults                                     <- a forwarding allocator that fails the next
 //                                                 nonzero allocation once (armed immediately
 //                                                 before entry_ensure_sprites, disarmed after)
-//   destroyed                                  <- driver mirror: the collect return value and,
-//                                                 at close, the live owners it observed first
-//
-// Mirrors (they have no production object): the pen requested by the fixture (it toggles
-// SGR attributes on freshly borrowed session spans) and the scroll position; the guard that
-// a scale change needs at most one live image mirrors the model's own enabling condition.
-//
-// Limits: upload is observed through view.stats.sprites_made (one per successful upload), so
-// a raster that succeeded followed by an upload that failed is not distinguished from one
-// that failed earlier; both leave created/raster unchanged. Vector-level raster failures
-// are covered by the native tests, not here.
+//   gid0, gid1, pin, pinned, freed            <- opaque handles observed on create,
+//                                                 retire and confirmed sprite destruction
+//   upload                                     <- attempts, independently of publication
+// A released handle leaves the live map immediately. Reuse gets a new generation.
 
 import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "../../../document"
 import gt "../../../../vendor/gekko/gputest"
 import window "../../../../vendor/gekko/window"
@@ -41,6 +35,7 @@ import view "../../view"
 
 VARS := []string {
 	"op", "ok", "in_k", "in_n", "in_fault",
+	"gid0", "gid1", "pin", "freed", "pinned",
 	"geom0", "ink0", "live0", "style0", "isc0",
 	"geom1", "ink1", "live1", "style1", "isc1",
 	"pen", "scale", "pos", "retired", "created", "moved", "destroyed",
@@ -59,6 +54,9 @@ Action :: struct {
 }
 
 Expected :: struct {
+	gid: [2]int,
+	pin: int,
+	freed, pinned: []int,
 	action:  Action,
 	ok:      bool,
 	geom:    [2]int,
@@ -98,6 +96,16 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 	}
 	r.action = decode_action(row, a) or_return
 	r.ok = q.expect_bool(f(row, "ok")) or_return
+	r.gid[0] = i(row, "gid0") or_return
+	r.gid[1] = i(row, "gid1") or_return
+	r.pin = i(row, "pin") or_return
+	for name, idx in ([2]string{"freed", "pinned"}) {
+		values := q.expect_set(f(row, name)) or_return
+		ids := q.alloc_slice(int, len(values), a) or_return
+		for item, j in values {ids[j] = q.expect_int(item, int) or_return}
+		slice.sort(ids)
+		if idx == 0 {r.freed = ids} else {r.pinned = ids}
+	}
 	r.geom[0] = i(row, "geom0") or_return
 	r.geom[1] = i(row, "geom1") or_return
 	r.ink[0] = q.expect_bool(f(row, "ink0")) or_return
@@ -154,6 +162,36 @@ switch_proc :: proc(
 	return sw.backing.procedure(sw.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
+Images :: struct {
+	active: map[rawptr]int,
+	issued: int,
+	freed, pinned: [dynamic]int,
+	bad: bool,
+}
+
+created :: proc(data, handle: rawptr) {
+	t := cast(^Images)data
+	if handle == nil || handle in t.active {t.bad = true; return}
+	t.issued += 1
+	t.active[handle] = t.issued
+}
+
+retired_image :: proc(data, handle: rawptr) {
+	t := cast(^Images)data
+	id, ok := t.active[handle]
+	if !ok {t.bad = true; return}
+	for old in t.pinned {if old == id {t.bad = true; return}}
+	append(&t.pinned, id)
+}
+
+released :: proc(data, handle: rawptr) {
+	t := cast(^Images)data
+	id, ok := t.active[handle]
+	if !ok {t.bad = true; return}
+	delete_key(&t.active, handle)
+	append(&t.freed, id)
+}
+
 State :: struct {
 	gpu:       gt.Fixture,
 	sess:      term.Session,
@@ -164,7 +202,7 @@ State :: struct {
 	pos:       int,
 	scale:     int,
 	rev:       u64,
-	destroyed: int,
+	images: Images,
 	closed:    bool,
 	started:   bool, // the view and renderer were built
 	sess_up:   bool,
@@ -276,6 +314,12 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	if !view.view_init(&s.v, &s.sess, runtime.Allocator{procedure = switch_proc, data = &s.sw}) {
 		return init_fail("view_init")
 	}
+	when view.TRACK_IMAGES {
+		s.images.active = make(map[rawptr]int)
+		s.v.observer = {&s.images, created, retired_image, released}
+	} else {
+		return init_fail("replay requires -define:TERMINAL_TRACK_IMAGES=true")
+	}
 	s.v.retire_cap = 1
 	if !view.view_attach_renderer(&s.v, gt.renderer(&s.gpu)) {
 		return init_fail("view_attach_renderer")
@@ -381,10 +425,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		if a.in_fault {
 			snap.failed = 1
 		}
-		s.destroyed += view.view_collect(&s.v, snap)
+		view.view_collect(&s.v, snap)
 	case "close":
-		live := live_images(s)
-		s.destroyed += live + len(s.v.retired)
 		s.last = s.v.stats
 		s.ok = view.view_destroy(&s.v)
 		if s.ok {
@@ -413,10 +455,12 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	names_s := [2]string{"style0", "style1"}
 	names_c := [2]string{"isc0", "isc1"}
 	for k in 0 ..< 2 {
+		id := 0
 		geom, style, isc := 0, 0, 0
 		ink, live := false, false
 		if !s.closed {
 			if ent, found := s.v.cache[s.rows[k]]; found {
+				id = s.images.active[rawptr(ent.sprite.texture)]
 				geom = 2 if ent.invalid else 1
 				ink = ent.sprite_ok
 				live = ent.sprite.ready || ent.sprite.texture != nil
@@ -426,6 +470,7 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 				isc = int(ent.scale.x)
 			}
 		}
+		ok = c(diffs, "gid0" if k == 0 else "gid1", e.gid[k], id) && ok
 		ok = c(diffs, names_g[k], e.geom[k], geom) && ok
 		ok = c(diffs, names_i[k], e.ink[k], ink) && ok
 		ok = c(diffs, names_l[k], e.live[k], live) && ok
@@ -439,10 +484,26 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = c(diffs, "retired", e.retired, retired) && ok
 	ok = c(diffs, "created", e.created, int(stats.sprites_made)) && ok
 	ok = c(diffs, "moved", e.moved, int(stats.sprites_retired)) && ok
-	ok = c(diffs, "destroyed", e.destroyed, s.destroyed) && ok
+	t := &s.images
+	pin := 0
+	if retired == 1 {pin = t.active[rawptr(s.v.retired[0].sprite.texture)]}
+	ok = c(diffs, "pin", e.pin, pin) && ok
+	ok = c(diffs, "destroyed", e.destroyed, len(t.freed)) && ok
+	ok = c(diffs, "observed_creations", e.created, t.issued) && ok
+	ok = c(diffs, "active_count", e.created - e.destroyed, len(t.active)) && ok
+	ok = c(diffs, "invalid_owner", false, t.bad) && ok
+	for name, idx in ([2]string{"freed", "pinned"}) {
+		want := e.freed if idx == 0 else e.pinned
+		got := t.freed[:] if idx == 0 else t.pinned[:]
+		slice.sort(got)
+		ok = c(diffs, name, len(want), len(got)) && ok
+		for j in 0 ..< min(len(want), len(got)) {
+			ok = c(diffs, name, want[j], got[j]) && ok
+		}
+	}
 	ok = c(diffs, "shaped", e.shaped, int(stats.rows_shaped)) && ok
 	ok = c(diffs, "raster", e.raster, int(stats.rows_rasterized)) && ok
-	ok = c(diffs, "upload", e.upload, int(stats.sprites_made)) && ok
+	ok = c(diffs, "upload", e.upload, int(stats.row_upload_attempts)) && ok
 	ok = c(diffs, "faults", e.faults, s.sw.consumed) && ok
 	ok = c(diffs, "closed", e.closed, s.closed) && ok
 	return ok
@@ -460,10 +521,42 @@ cleanup :: proc(s: ^State) {
 		term.session_destroy(&s.sess)
 	}
 	gt.destroy(&s.gpu)
+	delete(s.images.active)
+	delete(s.images.freed)
+	delete(s.images.pinned)
 	s^ = {}
 }
 
+// A device may recycle an address immediately. Force that history even if
+// the device allocator does not recycle a texture during a short trace.
+observer_self_test :: proc() -> bool {
+	t := Images{active = make(map[rawptr]int)}
+	defer delete(t.active)
+	defer delete(t.pinned)
+	defer delete(t.freed)
+	token: int
+	created(&t, &token)
+	retired_image(&t, &token)
+	released(&t, &token)
+	if t.bad || len(t.active) != 0 || len(t.freed) != 1 || t.freed[0] != 1 {return false}
+	created(&t, &token)
+	if t.bad || t.active[&token] != 2 {return false}
+	retired_image(&t, &token)
+	if t.bad || len(t.pinned) != 2 || t.pinned[1] != 2 {return false}
+	retired_image(&t, &token)
+	if !t.bad {return false}
+	t.bad = false
+	released(&t, &token)
+	if t.bad || len(t.active) != 0 || len(t.freed) != 2 || t.freed[1] != 2 {return false}
+	released(&t, &token)
+	return t.bad && len(t.freed) == 2
+}
+
 main :: proc() {
+	if !observer_self_test() {
+		fmt.eprintln("image observer failed address reuse or duplicate event control")
+		os.exit(1)
+	}
 	driver := q.Driver(State, Expected, Action) {
 		name            = "emphasis-cache",
 		decode_action   = decode_action,

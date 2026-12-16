@@ -83,7 +83,19 @@ Hop_Outcome :: enum u8 {
 // Screen conversion supplied by the host (identity in tests). Points are logical.
 Screen_Fn :: proc(user: rawptr, x, y, w, h: f64) -> (rx, ry, rw, rh: f64, ok: bool)
 
+// Only replay builds retain callbacks. No native handle type crosses the view API.
+TRACK_IMAGES :: #config(TERMINAL_TRACK_IMAGES, false)
+when TRACK_IMAGES {
+	Image_Observer :: struct {
+		data: rawptr,
+		created, retired, released: proc(data, identity: rawptr),
+	}
+} else {
+	Image_Observer :: struct {}
+}
+
 View :: struct {
+	observer: Image_Observer,
 	allocator:    runtime.Allocator,
 	s:            ^term.Session, // borrowed on the UI thread
 	// Geometry.

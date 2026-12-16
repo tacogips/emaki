@@ -18,7 +18,23 @@ aggregate `mise run test` includes the same task.
 * The 13 verification harness tests include malformed and duplicate records,
   incorrect route totals, missing RGB fields and contradictory summaries.
 
-The model treats RGB as opaque data. It does not establish font shaping,
-texture lifetime or pixel correctness. The native tests and Quint replay
-exercise those boundaries. Inspect the current manifest and review before
-accepting the integration candidate.
+## Generation and fault checks
+
+* The Rust evaluator passed 11 directed histories, including refused
+  collection, reuse of both slots, retirement and two closes. Before adding
+  the warm-state invariant, both replay builds matched those histories
+  and six sampled traces of 30 transitions each. Changing only one ID at
+  step 7 produced the intended mismatch for each of the two rows, the
+  retirement slot, released set and retirement history in both builds.
+* Two additional native tests passed with Metal validation and tracked
+  memory. They force equal signatures on changed pen attributes, exhaust
+  allocation sites before first shape, fail the cache-key snapshot,
+  interrupt run storage and rasterization, and force upload rejection.
+  A retry must produce one new sprite with the existing shaped row.
+* The replay self-test recycles one address and tries duplicate retirement
+  and destruction. This tests observer behavior independently of device
+  address reuse.
+
+The Lean model treats RGB as opaque data. Native tests and Quint traces
+provide separate evidence for rendering and ownership. These are component
+results. Inspect the new full manifest and Neon review before integration.

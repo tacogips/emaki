@@ -16,6 +16,20 @@ from successful sprite creation. The external consumer opens a focused
 session, shapes the prompt, inserts Japanese text and an emoji, and checks
 row refresh and reuse before destroying the view and session.
 
-See [tests.md](tests.md) for scope. The current replay still counts image
-owners. It does not prove generation identity or individual texture release.
-Those review findings remain open.
+## Image ownership
+
+The Quint cache assigns each published image a positive generation. Each
+of the two rows and the single retirement slot can hold one generation.
+The union of live, retired and released generations must cover the issued
+range exactly. Set cardinalities must agree with creation, retirement and
+destruction counts. A warm hit leaves all data unchanged, even with an
+allocation failure armed.
+
+The replay build defines `TERMINAL_TRACK_IMAGES`. Its per-view observer
+numbers actual publications and follows opaque texture identities through
+retirement and destruction. It drops the address association once Gekko
+clears the sprite. A recycled address receives a new number. Ordinary builds
+omit the callbacks. The observer checks sprite ownership, not the timing
+of physical GPU memory reclamation.
+
+See [tests.md](tests.md) for verification scope and outstanding review.

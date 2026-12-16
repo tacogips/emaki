@@ -2,7 +2,7 @@
 //
 // Two row keys 0 and 1 (document rows far apart: only the key at `pos` is inside the
 // retained interval), one image per entry, a shared retire list of capacity CAP = 1, two
-// requested styles (`pen`), two scales and image generations tracked as counters.
+// requested styles (`pen`), two scales and monotonically numbered image generations (0 means absent).
 //
 // Per key:  geom 0 none | 1 valid geometry | 2 invalid owner retained until its image
 //           can be pinned; ink = sprite_ok; live = the entry holds an image; style = the
@@ -16,11 +16,11 @@
 module cache {
   val CAP = 1
 
-  type K = { geom: int, ink: bool, live: bool, style: int, isc: int }
+  type K = { gid: int, geom: int, ink: bool, live: bool, style: int, isc: int }
 
   type St = {
     op: str, ok: bool, in_k: int, in_n: int, in_fault: bool,
-    k0: K, k1: K,
+    k0: K, k1: K, pin: int, freed: Set[int], pinned: Set[int],
     pen: int, scale: int, pos: int,
     retired: int, created: int, moved: int, destroyed: int,
     shaped: int, raster: int, upload: int, faults: int, closed: bool
@@ -31,6 +31,11 @@ module cache {
   var in_k: int
   var in_n: int
   var in_fault: bool
+  var gid0: int
+  var gid1: int
+  var pin: int
+  var freed: Set[int]
+  var pinned: Set[int]
   var geom0: int
   var ink0: bool
   var live0: bool
@@ -54,12 +59,13 @@ module cache {
   var faults: int       // injected run-storage failures consumed
   var closed: bool
 
-  val EMPTY: K = { geom: 0, ink: false, live: false, style: 0, isc: 0 }
+  val EMPTY: K = { gid: 0, geom: 0, ink: false, live: false, style: 0, isc: 0 }
 
   val cur: St = {
     op: op, ok: ok, in_k: in_k, in_n: in_n, in_fault: in_fault,
-    k0: { geom: geom0, ink: ink0, live: live0, style: style0, isc: isc0 },
-    k1: { geom: geom1, ink: ink1, live: live1, style: style1, isc: isc1 },
+    pin: pin, freed: freed, pinned: pinned,
+    k0: { gid: gid0, geom: geom0, ink: ink0, live: live0, style: style0, isc: isc0 },
+    k1: { gid: gid1, geom: geom1, ink: ink1, live: live1, style: style1, isc: isc1 },
     pen: pen, scale: scale, pos: pos,
     retired: retired, created: created, moved: moved, destroyed: destroyed,
     shaped: shaped, raster: raster, upload: upload, faults: faults, closed: closed
@@ -67,6 +73,8 @@ module cache {
 
   action commit(n: St): bool = all {
     op' = n.op, ok' = n.ok, in_k' = n.in_k, in_n' = n.in_n, in_fault' = n.in_fault,
+    gid0' = n.k0.gid, gid1' = n.k1.gid, pin' = n.pin,
+    freed' = n.freed, pinned' = n.pinned,
     geom0' = n.k0.geom, ink0' = n.k0.ink, live0' = n.k0.live, style0' = n.k0.style, isc0' = n.k0.isc,
     geom1' = n.k1.geom, ink1' = n.k1.ink, live1' = n.k1.live, style1' = n.k1.style, isc1' = n.k1.isc,
     pen' = n.pen, scale' = n.scale, pos' = n.pos,
@@ -77,7 +85,7 @@ module cache {
 
   action init = commit({
     op: "init", ok: true, in_k: 0, in_n: 0, in_fault: false,
-    k0: EMPTY, k1: EMPTY,
+    k0: EMPTY, k1: EMPTY, pin: 0, freed: Set(), pinned: Set(),
     pen: 0, scale: 1, pos: 0,
     retired: 0, created: 0, moved: 0, destroyed: 0,
     shaped: 0, raster: 0, upload: 0, faults: 0, closed: false
@@ -91,6 +99,10 @@ module cache {
     { ...s, op: o, ok: false, in_k: k, in_n: n, in_fault: f }
   pure def liveN(s: St): int = (if (s.k0.live) 1 else 0) + (if (s.k1.live) 1 else 0)
   pure def b2i(b: bool): int = if (b) 1 else 0
+
+  pure def ids(g: int): Set[int] = if (g == 0) Set() else Set(g)
+  pure def pinImage(s: St, e: K): St =
+    if (e.gid == 0) s else { ...s, pin: e.gid, pinned: s.pinned.union(Set(e.gid)) }
 
   // view_row_entry: a hit needs a valid entry of the requested style. A stale or invalid
   // owner is invalidated first; its image must be pinned before the entry is replaced, and
@@ -106,7 +118,7 @@ module cache {
       putK(refuse(s, "lookup", k, 0, false), k, { ...e, geom: 2 })
     else {
       val mv = b2i(e.live)
-      putK({ ...rec(s, "lookup", k, 0, false), retired: s.retired + mv, moved: s.moved + mv,
+      putK({ ...pinImage(rec(s, "lookup", k, 0, false), e), retired: s.retired + mv, moved: s.moved + mv,
              shaped: s.shaped + 1 }, k, { ...EMPTY, geom: 1, style: s.pen })
     }
   }
@@ -122,10 +134,10 @@ module cache {
     else if (e.live and l.retired >= CAP) putK({ ...r, ok: false }, k, { ...e, ink: false, isc: 0 })
     else {
       val mv = b2i(e.live)
-      val r2 = { ...r, retired: l.retired + mv, moved: l.moved + mv }
-      if (f) putK({ ...r2, ok: false, faults: l.faults + 1 }, k, { ...e, ink: false, isc: 0, live: false })
+      val r2 = { ...pinImage(r, e), retired: l.retired + mv, moved: l.moved + mv }
+      if (f) putK({ ...r2, ok: false, faults: l.faults + 1 }, k, { ...e, ink: false, isc: 0, live: false, gid: 0 })
       else putK({ ...r2, raster: l.raster + 1, upload: l.upload + 1, created: l.created + 1 }, k,
-                { ...e, ink: true, isc: l.scale, live: true })
+                { ...e, ink: true, isc: l.scale, live: true, gid: l.created + 1 })
     }
   }
 
@@ -140,7 +152,7 @@ module cache {
     val e = getK(s, k)
     if (e.geom == 0) s
     else if (e.live and s.retired < CAP)
-      putK({ ...s, retired: s.retired + 1, moved: s.moved + 1 }, k, { ...e, live: false, ink: false, isc: 0 })
+      putK({ ...pinImage(s, e), retired: s.retired + 1, moved: s.moved + 1 }, k, { ...e, live: false, gid: 0, ink: false, isc: 0 })
     else putK(s, k, { ...e, ink: false, isc: 0 })
   }
   pure def t_rescale(s: St, n: int): St =
@@ -158,7 +170,7 @@ module cache {
     val cand = e.geom != 0 and (e.geom == 2 or k != s.pos)
     if (not(cand)) s
     else if (not(e.live)) putK(s, k, EMPTY)
-    else if (s.retired < CAP) putK({ ...s, retired: s.retired + 1, moved: s.moved + 1 }, k, EMPTY)
+    else if (s.retired < CAP) putK({ ...pinImage(s, e), retired: s.retired + 1, moved: s.moved + 1 }, k, EMPTY)
     else s
   }
   pure def t_evict(s: St): St =
@@ -174,7 +186,7 @@ module cache {
     val e = getK(s, k)
     if (e.geom == 0) s
     else if (not(e.live)) putK(s, k, EMPTY)
-    else if (s.retired < CAP) putK({ ...s, retired: s.retired + 1, moved: s.moved + 1 }, k, EMPTY)
+    else if (s.retired < CAP) putK({ ...pinImage(s, e), retired: s.retired + 1, moved: s.moved + 1 }, k, EMPTY)
     else s
   }
   pure def t_clear(s: St): St =
@@ -185,12 +197,13 @@ module cache {
   pure def t_collect(s: St, failed: bool): St =
     if (s.closed) refuse(s, "collect", 0, 0, failed)
     else if (failed) rec(s, "collect", 0, 0, failed)
-    else { ...rec(s, "collect", 0, 0, failed), retired: 0, destroyed: s.destroyed + s.retired }
+    else { ...rec(s, "collect", 0, 0, failed), pin: 0, freed: s.freed.union(ids(s.pin)), retired: 0, destroyed: s.destroyed + s.retired }
 
   // view_destroy after a host drain: every remaining owner is destroyed exactly once.
   pure def t_close(s: St): St =
     if (s.closed) rec(s, "close", 0, 0, false)
-    else { ...rec(s, "close", 0, 0, false), k0: EMPTY, k1: EMPTY, retired: 0, closed: true,
+    else { ...rec(s, "close", 0, 0, false), k0: EMPTY, k1: EMPTY, retired: 0, closed: true, pin: 0,
+           freed: s.freed.union(ids(s.pin)).union(ids(s.k0.gid)).union(ids(s.k1.gid)),
            destroyed: s.destroyed + s.retired + liveN(s) }
 
   action lookup(k: int): bool = commit(t_lookup(cur, k))
@@ -250,7 +263,28 @@ module cache {
   // A refused or failed operation never creates an image.
   val refused_no_image = (not(ok)) implies (op != "init")
 
+  // Equality with the issued range plus the cardinalities below rules out
+  // aliases, gaps and duplicate releases even if aggregate counts agree.
+  val owners = ids(gid0).union(ids(gid1)).union(ids(pin))
+  val generations = and {
+    live0 == (gid0 != 0), live1 == (gid1 != 0), retired == b2i(pin != 0),
+    owners.size() == liveN(cur) + retired,
+    owners.intersect(freed) == Set(),
+    owners.union(freed) == 1.to(created),
+    freed.size() == destroyed, pinned.size() == moved,
+    pinned.subseteq(freed.union(ids(pin))), ids(pin).subseteq(pinned),
+  }
+  // On a valid warm key the entire data state is unchanged even if the
+  // next allocation would fail. Only action metadata may differ.
+  pure def warmStable(s: St, k: int): bool = {
+    val e = getK(s, k)
+    (not(s.closed) and e.geom == 1 and e.style == s.pen and e.ink and e.isc == s.scale)
+      implies (t_build(s, k, true) == rec(s, "build", k, 0, true)
+           and t_build(s, k, false) == rec(s, "build", k, 0, false))
+  }
+
   val safe = and {
+    generations, warmStable(cur, 0), warmStable(cur, 1),
     conserved, moves_bounded, ink_needs_image, geom_ok, empty_ok, closed_ok, work_ok,
     lookup_fresh, build_current, build_failed_clean, refused_no_image,
   }
@@ -363,5 +397,16 @@ module cache {
   run unchanged_rows_Test = {
     init.then(build(0, false)).then(build(1, false)).then(build(0, false)).then(build(1, false))
       .expect(shaped == 2 and raster == 2 and upload == 2 and created == 2 and moved == 0)
+  }
+
+  run generation_Test = {
+    init.then(build(0, false)).then(build(1, false)).then(clear)
+      .expect(safe and pin == 1 and gid0 == 0 and gid1 == 2)
+      .then(collect(true)).expect(safe and pin == 1 and freed == Set())
+      .then(collect(false)).expect(safe and freed == Set(1))
+      .then(build(1, false)).expect(safe and pin == 2 and gid1 == 3)
+      .then(build(0, false)).expect(safe and gid0 == 4 and gid1 == 3)
+      .then(close).expect(safe and freed == Set(1,2,3,4) and pinned == Set(1,2))
+      .then(close).expect(safe and destroyed == 4)
   }
 }

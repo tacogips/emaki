@@ -64,6 +64,9 @@ retire_sprite :: proc(v: ^View, sp: ^text.Sprite) -> bool {
 		v.stats.retire_refused += 1
 		return false
 	}
+	when TRACK_IMAGES {
+		if v.observer.retired != nil {v.observer.retired(v.observer.data, rawptr(sp.texture))}
+	}
 	sp^ = {}
 	v.stats.sprites_retired += 1
 	return true
@@ -86,6 +89,19 @@ entry_retire_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	return false
 }
 
+@(private)
+destroy_image :: proc(v: ^View, sp: ^text.Sprite) {
+	when TRACK_IMAGES {
+		handle := rawptr(sp.texture)
+		text.sprite_destroy(sp)
+		if handle != nil && sp.texture == nil && !sp.ready && v.observer.released != nil {
+			v.observer.released(v.observer.data, handle)
+		}
+	} else {
+		text.sprite_destroy(sp)
+	}
+}
+
 // entry_destroy frees an entry. With `pin` its images are retired first; when that is
 // refused nothing is freed and the entry stays owned by the caller.
 @(private)
@@ -93,7 +109,7 @@ entry_destroy :: proc(v: ^View, e: ^Row_Entry, pin: bool) -> bool {
 	if pin && !entry_retire_sprites(v, e) {
 		return false
 	}
-	text.sprite_destroy(&e.sprite) // empty after a successful retire or on build failure
+	destroy_image(v, &e.sprite) // empty after a successful retire or on build failure
 	if e.line_ok {
 		text.line_destroy(&e.line)
 	}
@@ -355,6 +371,9 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	e.scale = v.scale
 	e.sprite_ok = true
 	v.stats.sprites_made += 1
+	when TRACK_IMAGES {
+		if v.observer.created != nil {v.observer.created(v.observer.data, rawptr(e.sprite.texture))}
+	}
 	return true
 }
 
@@ -494,7 +513,7 @@ view_collect :: proc(v: ^View, snap: window.Gpu_Snapshot) -> int {
 	}
 	n := len(v.retired)
 	for &r in v.retired {
-		text.sprite_destroy(&r.sprite)
+		destroy_image(v, &r.sprite)
 	}
 	clear(&v.retired)
 	return n
@@ -513,7 +532,7 @@ view_release_all :: proc(v: ^View) {
 	clear(&v.cache)
 	view_drop_labels(v, true)
 	for &r in v.retired {
-		text.sprite_destroy(&r.sprite)
+		destroy_image(v, &r.sprite)
 	}
 	clear(&v.retired)
 }

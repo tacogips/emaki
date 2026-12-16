@@ -48,7 +48,7 @@ TRACK = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_M
 DIRECTED = [
     "cold_warm_Test", "style_change_Test", "refused_invalidation_Test", "rescale_Test",
     "failed_rebuild_retry_Test", "fault_retry_chain_Test", "evict_Test", "clear_refusal_Test",
-    "close_Test", "unchanged_rows_Test",
+    "close_Test", "unchanged_rows_Test", "generation_Test",
 ]
 PIXEL_TESTS = ["terminal_view.gpu_emphasis_pixels_1x", "terminal_view.gpu_emphasis_pixels_2x"]
 WORK_TEST = "terminal_view.gpu_emphasis_per_row_work_counts"
@@ -419,7 +419,7 @@ def build_replay(g, tag, root, mode):
     out_bin.parent.mkdir(exist_ok=True)
     g.run(
         f"build-replay-{tag}-{mode}",
-        ["odin", "build", root / "odin" / "terminal" / "emphasis" / "replay", "-vet", "-vet-packages:main", f"-out:{out_bin}", *MODES[mode]],
+        ["odin", "build", root / "odin" / "terminal" / "emphasis" / "replay", "-define:TERMINAL_TRACK_IMAGES=true", "-vet", "-vet-packages:main", f"-out:{out_bin}", *MODES[mode]],
     )
     return out_bin
 
@@ -515,6 +515,30 @@ def stage_replay(g, directed, sampled):
         if not re.search(rf"step {last} action \w+ kind STATE_MISMATCH", text) or not re.search(want, text, re.I):
             raise Fail(f"tamper {field}: diagnostic does not name step {last} and {want!r}: {text[-400:]!r}")
         tampered.append({"field": field, "step": last})
+    # At step 7 every image count is correct. Only the generation is wrong.
+    # Keep set cardinality unchanged and replace one member with a different owner.
+    source = g.evidence / "itf" / "test" / "generation_Test.itf.json"
+    for field, old, wrong in (("gid0", 4, 3), ("gid1", 3, 4), ("pin", 2, 3),
+                              ("freed", 1, 2), ("pinned", 2, 3)):
+        trace = json.loads(source.read_text())
+        row = trace["states"][7]
+        item = row[field]
+        if "#set" in item:
+            item, = [x for x in item["#set"] if x["#bigint"] == str(old)]
+        if row["op"] != "build" or item["#bigint"] != str(old):
+            raise Fail(f"generation control fixture changed for {field}")
+        item["#bigint"] = str(wrong)
+        path = g.evidence / "itf" / f"tamper-{field}.itf.json"
+        path.write_text(json.dumps(trace))
+        for mode in MODES:
+            exe = g.evidence / "bin" / f"replay-base-{mode}"
+            _, out, err = g.run(f"tamper-{field}-{mode}", [exe, path], ok=(1,))
+            lines = [line.strip() for line in (out + err).splitlines()]
+            mismatch = f"field {field}: expected {wrong} actual {old}"
+            if (not any(line.endswith(" step 7 action build kind STATE_MISMATCH") for line in lines)
+                    or [line for line in lines if line.startswith("field ")] != [mismatch]):
+                raise Fail(f"expected only {mismatch} at generation step 7, got {lines[-8:]}")
+            tampered.append({"field": field, "step": 7, "mode": mode, "expected": wrong, "actual": old})
     # A malformed trace (a variable is missing) is rejected, not skipped.
     trace = json.loads(json.dumps(base))
     del trace["states"][1]["moved"]
