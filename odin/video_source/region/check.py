@@ -485,6 +485,11 @@ def main():
         results = []
         run_stage(evidence, "region-odin-replay-control", commands, results=results)
         audit_odin_replay(results, len(trace_paths))
+        stages["mutations"] = run_stage(evidence, "mutations", [
+            [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
+            [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
+             "--output", str(evidence / "skip-controls")],
+        ])
         run_stage(evidence, "region-retirement-control", [
             [sys.executable, "-B", "odin/video_source/region/replay/check_retirement.py",
              str(evidence / ("region-replay-" + mode)),
@@ -499,7 +504,7 @@ def main():
         with log.open("x", encoding="utf-8") as stream:
             stream.write("Region verification suite is incomplete.\n")
             stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stages: vectors, quint, replay, native, mutations, benchmark; debug, speed and deps need region acceptance coverage\n")
+            stream.write("Unimplemented stages: vectors, quint, replay, native, benchmark; debug, speed and deps need region acceptance coverage\n")
             stream.write("exit=1\n")
         print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
         return 1
