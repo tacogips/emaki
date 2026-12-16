@@ -143,3 +143,41 @@ only_transient_failures_can_defer :: proc(t: ^testing.T) {
 	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
 	testing.expect(t, v.failure == .None)
 }
+
+@(test)
+narrow_prompt_shows_newest_input :: proc(t: ^testing.T) {
+	for scale in ([2]f64{1, 2}) {
+		g: Rig
+		if !rig_open(t, &g) {return}
+		defer rig_close(t, &g)
+		term.session_key(&g.s, "escape", false)
+		term.session_key(&g.s, "/", false)
+		for _ in 0..<150 {term.session_key(&g.s, "日", false)}
+		width :: 420
+		before, ok := render(t, &g, width, LH, scale)
+		if !ok {return}
+		term.session_key(&g.s, "W", false)
+		after, drawn := render(t, &g, width, LH, scale)
+		if !drawn {return}
+		bx, _, _, _ := button_rect(width)
+		end := int((bx-8)*scale)
+		left, changed := 0, 0
+		sigil := view_label(&g.v, "/", .Muted)
+		if !testing.expect(t, sigil != nil) {return}
+		for d in g.v.draws {
+			if d.sprite == &sigil.sprite {left = int((d.baseline.x + sigil.w)*scale)}
+		}
+		testing.expect(t, left > 0)
+		for y in 0..<int(HEADER_H*scale) {
+			for x in 0..<after.w {
+				if pixel(before,x,y) == pixel(after,x,y) {continue}
+				if x >= end || x < left {
+					testing.expect(t, false, "prompt damaged the prefix, mode or button")
+					return
+				}
+				if x >= end-int(15*scale) {changed += 1}
+			}
+		}
+		testing.expect(t, changed > 5, "last typed glyph is clipped off-screen")
+	}
+}

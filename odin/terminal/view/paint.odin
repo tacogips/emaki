@@ -385,7 +385,20 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) -> bool {
 	}
 	if right > x {
 		if l := view_label(v, hint, .Muted); l != nil && l.ok && l.sprite.texture != nil {
-			push_draw(v, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
+			if snap.has_prompt && l.w > right - x && len(hint) > 1 {
+				// Keep the command sigil fixed. Scroll only the prompt ink, leaving
+				// the status and button outside both scissors.
+				prefix := view_label(v, hint[:1], .Muted)
+				if prefix == nil || prefix.sprite.texture == nil {return false}
+				push_draw(v, text.Draw{&prefix.sprite, {x, ty + prefix.asc / 2 - 1}, clip})
+				left := x + prefix.w + 2
+				if left < right {
+					tail := gm.Rect{left, 0, right - left, HEADER_H}
+					push_draw(v, text.Draw{&l.sprite, {right - l.w, ty + l.asc / 2 - 1}, tail})
+				}
+			} else {
+				push_draw(v, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
+			}
 		} else {return false}
 	}
 	if button_visible(w) {
