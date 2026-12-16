@@ -46,8 +46,10 @@ def bindings():
 def closure(work, name, entry, required, exact):
     out = work/(name+".json")
     cmd = ["odin", "build", entry, "-build-mode:obj", "-no-entry-point", "-vet",
-           "-define:VIDEO_SOURCE_COUNTERS=true", "-export-dependencies:json",
+           "-warnings-as-errors", "-export-dependencies:json",
            "-export-dependencies-file:"+str(out), "-out:"+str(work/(name+".o"))]
+    if VIDEO in required or MEDIA+"/avfoundation" in required:
+        cmd.append("-define:VIDEO_SOURCE_COUNTERS=true")
     print("+", *cmd, flush=True)
     subprocess.run(cmd, cwd=ROOT, check=True, timeout=600)
     paths = {Path(p).resolve() for p in json.loads(out.read_text())["source_files"]}
