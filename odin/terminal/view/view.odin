@@ -36,6 +36,21 @@ Retired :: struct {
 	label:  bool,
 }
 
+Strip_Coverage :: struct {
+	scroll_x: f64,
+	content: Content,
+	size: [2]f64,
+	pixels: [2]int,
+}
+
+Strip :: struct {
+	sprite: text.Sprite,
+	empty_upload: bool,
+	offset: f64,
+	from, to: int,
+	clip: gm.Rect,
+}
+
 Row_Entry :: struct {
 	row:       uint,
 	prompt:    bool, // ink depends on the role even when bytes and spans stay equal
@@ -48,7 +63,11 @@ Row_Entry :: struct {
 	line:      text.Line,
 	line_ok:   bool,
 	pieces:    [dynamic]Piece,
-	sprite:    text.Sprite, // the one complete ink image (color, weight and slant)
+	sprite:    text.Sprite,
+	empty_upload: bool,
+	strips:    []Strip,
+	coverage:  Strip_Coverage,
+	slice_scale: [2]f64, // remember a whole bitmap rejection through retries
 	sprite_ok: bool,
 	invalid:   bool, // retained only until its image can be pinned; never a hit
 	has_blink: bool,

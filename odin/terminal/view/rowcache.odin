@@ -78,16 +78,40 @@ sprite_live :: proc(sp: text.Sprite) -> bool {
 	return sp.ready || sp.texture != nil
 }
 
-// entry_retire_sprites pins the one image of an entry. On refusal the entry keeps the
-// image (still owned, not usable as current ink); the flag only clears when the image
-// actually left the entry.
+@(private)
+invalidate_ink :: proc(e: ^Row_Entry) {
+	e.sprite_ok = false
+	e.scale = {}
+	e.coverage = {}
+}
+
+@(private)
+release_strips :: proc(v: ^View, strips: []Strip) {
+	for &slot in strips {destroy_image(v, &slot.sprite)}
+	if strips != nil {delete(strips, v.allocator)}
+}
+
+// A refusal before the first move leaves a valid, warm owner untouched.
+// Once any image moves, the retained suffix can never be drawn by itself.
 @(private)
 entry_retire_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
-	if retire_sprite(v, &e.sprite) {
-		e.sprite_ok = false
-		return true
+	if !e.empty_upload && sprite_live(e.sprite) {
+		if !retire_sprite(v, &e.sprite) {return false}
+		invalidate_ink(e)
 	}
-	return false
+	for &slot in e.strips {
+		if slot.empty_upload || !sprite_live(slot.sprite) {continue}
+		if !retire_sprite(v, &slot.sprite) {return false}
+		invalidate_ink(e)
+	}
+	invalidate_ink(e)
+	if e.empty_upload {
+		destroy_image(v, &e.sprite)
+		e.empty_upload = false
+	}
+	release_strips(v, e.strips)
+	e.strips = nil
+	return true
 }
 
 @(private)
@@ -110,6 +134,7 @@ entry_destroy :: proc(v: ^View, e: ^Row_Entry, pin: bool) -> bool {
 	if pin && !entry_retire_sprites(v, e) {
 		return false
 	}
+	release_strips(v, e.strips)
 	destroy_image(v, &e.sprite) // empty after a successful retire or on build failure
 	if e.line_ok {
 		text.line_destroy(&e.line)
@@ -307,8 +332,7 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	if e.sprite_ok && e.scale == v.scale {
 		return true
 	}
-	e.sprite_ok = false
-	e.scale = {}
+	invalidate_ink(e)
 	if !entry_retire_sprites(v, e) {
 		reject_frame(v, .Retained)
 		return false
@@ -391,11 +415,12 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 		return false
 	}
 	e.sprite = cand
+	e.empty_upload = cand.texture == nil
 	e.scale = v.scale
 	e.sprite_ok = true
 	v.stats.sprites_made += 1
 	when TRACK_IMAGES {
-		if v.observer.created != nil {v.observer.created(v.observer.data, rawptr(e.sprite.texture))}
+		if e.sprite.texture != nil && v.observer.created != nil {v.observer.created(v.observer.data, rawptr(e.sprite.texture))}
 	}
 	return true
 }
@@ -482,8 +507,8 @@ view_release_rows :: proc(v: ^View) {
 view_retire_sprites :: proc(v: ^View, seq: u32) {
 	for _, e in v.cache {
 		entry_retire_sprites(v, e)
-		e.sprite_ok = false
-		e.scale = {}
+		invalidate_ink(e)
+		e.slice_scale = {}
 	}
 	for _, l in v.labels {
 		// A refused retirement keeps the image live, so the label must stay usable.
