@@ -1,0 +1,1 @@
+Read .riela/workflows/terminal-parity/README.md in full first. Write odin/terminal/parity/design-review.md only. Independently verify design.md against source and requirements, reject unsafe, incomplete or untestable plans. Return only adapter JSON with when.approved boolean and payload.findings string. Approve only by explicit true.

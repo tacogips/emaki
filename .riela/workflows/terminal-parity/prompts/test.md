@@ -1,0 +1,1 @@
+Read .riela/workflows/terminal-parity/README.md first. Check every row of the reviewed acceptance matrix, implement independent regressions where needed, run focused tests and record the evidence and remaining gaps in odin/terminal/parity/tests.md. Do not edit production code, workflows or existing historical reports.
