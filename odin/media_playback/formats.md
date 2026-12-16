@@ -1,0 +1,50 @@
+# AVFoundation provider: formats and driver mapping
+
+Package `odin/media_playback/avfoundation` exposes `source() -> media_playback.Source`.
+It reads local files only, through the macOS AVFoundation, CoreMedia and CoreVideo
+frameworks. It uses no FFmpeg, no shell command, no network and no third-party codec.
+Status: the mapping below passed the gate run `.raven/media-playback-check-20261216-065002-38fc1396`
+(111 native smoke checks). The later review repairs (checked reduced rationals in the selector, new VFR
+seek smoke checks) have not been rerun yet; the next `check.py` run verifies them.
+Rational timestamps are bounded: inputs, reduced differences and sums, and every value compared by the
+selector must satisfy `|num|, den < 2^62`, otherwise the provider returns `Overflow`.
+
+## Supported input
+
+* Self-contained, unprotected QuickTime MOV or MP4 with an AVFoundation-readable
+  H.264 first video track, square pixels and an orthogonal rotation.
+  Other codecs are outside the tested guarantee.
+* Audio and other tracks are ignored. The first video track's duration is preferred;
+  the asset duration is used only when the track duration is missing or invalid.
+* The path must be absolute UTF-8, at most 4096 bytes, without NUL. Relative paths,
+  URL schemes (`http://`, `file://`), `//host` network paths and `.m3u`/`.m3u8`
+  playlists are rejected (`Path` or `Unsupported`). The file must exist and not be a
+  directory. The asset is created with all reference restrictions
+  (`AVURLAssetReferenceRestrictionsKey = 0xFFFF`) so external references are not followed.
+* Protected content (`hasProtectedContent`) is `Unsupported`.
+
+## Mapping to the driver
+
+| Concern | Rule |
+| --- | --- |
+| PTS | Every sample time is a rational `value/timescale`, normalized by subtracting the track start. Flags must be valid, finite and definite; scale positive. Comparisons use exact cross multiplication. The first decoded normalized time must be exactly zero (either sign of an offset, even below 1 ms, is `Discontinuity`) on every open, including seek. Backward time is `Discontinuity`. |
+| Grid | Slot `s` is the latest sample with time `<= s / rate`, held through gaps until the next sample. Equal times keep the last sample. Frame `pts_ms` is `grid_ms(slot, rate)`, so the driver's slot/PTS check always holds. |
+| Rate | Nominal frame rate rounded to nearest, clamped to 1..30, 30 when absent; an explicit `Output.rate` wins. Zero or non-finite is `Metadata`. |
+| Duration | Truncated to milliseconds. Estimates never manufacture decoded samples. |
+| Output size | Absent: oriented natural size. Present: nearest-neighbour scale of the oriented image (`x * oriented_w / out_w`). Both or neither dimension; zero is rejected; the packed size must fit 64 MiB. |
+| Rotation | `preferredTransform` (a,b,c,d) must be within 1e-5 per coefficient of identity, (0,1,-1,0), (-1,0,0,-1) or (0,-1,1,0) and is snapped; translation must be finite and is otherwise ignored (the pixel mapping is computed from the dimensions). Shear, mirroring and other scales are `Unsupported`. 90 and 270 swap width and height. |
+| Channel order | The reader requests packed 32BGRA. Conversion writes opaque RGBA once per decoded sample (alpha 255). Consumers do no red/blue swap. |
+| Row stride | Native rows may be padded. The adapter checks `stride >= 4w` and `(h-1)*stride + 4w <= accessible` before pointer arithmetic. Output frames are tightly packed (`stride = 4 * w`). |
+| Seek | A fresh reader starts at the beginning on every open and scans linearly to the requested slot with constant storage and a cancellation check per sample, discarding earlier samples without converting them. Cost is linear in the seek position. The pixels equal sequential decode. |
+| EOF | When the reader reports `completed` the final sample ends at its positive duration, or one grid interval after its time if unavailable. It never extends to an audio tail. Past-the-end seek is an immediate sticky `EOF`; the driver's recovery handles it. |
+| Errors | A nil sample consults reader status: completed drains covered slots, failed is `Decode`, cancelled follows the token (`Cancelled` if latched, otherwise `Decode`), unexplained nil is `Decode`. Provider text is never borrowed. |
+| Cancellation | One retained interrupt (the reader) is registered before the first read; its `signal` calls `cancelReading`. Close unregisters and drains it before releasing the reader. |
+| Memory | At most four live converted buffers per stream; one held and one incoming native sample; no full-frame scratch. Frames from one sample share an immutable refcounted backing, released by the nonblocking `Frame.release`. Each probe, open, read, close and interrupt callback runs in its own autorelease pool. |
+
+## Deviations
+
+* Typed Objective-C sends cast `objc_msgSend` directly (`objc.odin`) and pools use
+  `objc_autoreleasePoolPush/Pop` instead of `NS.scoped_autoreleasepool`, because the
+  vendor wrappers could not be inspected from the authoring sandbox. Behaviour is the same.
+  Apple Silicon only (large struct returns rely on the arm64 indirect-result ABI).
+* The writer completion block is a global block literal polled through `status`.

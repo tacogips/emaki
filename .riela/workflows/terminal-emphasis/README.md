@@ -1,6 +1,6 @@
 # Terminal row emphasis
 
-Use macOS Odin dev-2026-12. Read AGENTS.md and the local Odin, package, Raven Lean and Quint skills. Use vendor/gekko/text/emphasis.odin at cac14f7 and the existing terminal view, native tests, notes and call sites. Keep GPU details in Gekko. No dependency changes, raw native APIs or changes to vendor, runner, mise, other packages or existing verification gates.
+Use macOS Odin dev-2026-12. Read AGENTS.md and the local Odin, package, Raven Lean and Quint skills. Use vendor/gekko/text/emphasis.odin at 0582489 and the existing terminal view, native tests, notes and call sites. Keep GPU details in Gekko. No dependency changes, raw native APIs or changes to vendor, runner, mise, other packages or existing verification gates.
 
 The design and review documents, check.py, proof and replay sources, consumer and new evidence instructions belong under odin/terminal/emphasis/. Implement only there and in odin/terminal/view. Design and review steps write only their assigned Markdown documents. The test step may add or strengthen tests but must preserve prior coverage. The implementation step owns production and all required executable checks. Both steps use file tools. Verification runs separately. On retry read .raven/terminal-emphasis-workflow.log and review.md before editing.
 

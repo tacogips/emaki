@@ -1,0 +1,244 @@
+#+build darwin
+package avfoundation
+
+// Private Objective-C and C bindings. Every object is a rawptr. Typed message
+// sends cast the single objc_msgSend entry point, so no vendor wrapper with an
+// empty-struct CVPixelBufferRef or CVImageBufferRef is used. The arm64 C ABI
+// returns large structs through the indirect result register and objc_msgSend
+// forwards it, so no stret variant is required (Apple Silicon only).
+
+import "base:intrinsics"
+
+// Use the system Objective-C entry point. Typed sends select the message ABI.
+foreign import objc_lib {
+	"system:objc",
+	"system:Foundation.framework",
+	"system:AVFoundation.framework",
+}
+foreign import cm_fw "system:CoreMedia.framework"
+foreign import cv_fw "system:CoreVideo.framework"
+foreign import cf_fw "system:CoreFoundation.framework"
+
+CMTime :: struct {
+	value:     i64,
+	timescale: i32,
+	flags:     u32,
+	epoch:     i64,
+}
+
+CMTimeRange :: struct {
+	start, duration: CMTime,
+}
+
+CGSize :: struct {
+	w, h: f64,
+}
+
+CGAffineTransform :: struct {
+	a, b, c, d, tx, ty: f64,
+}
+
+foreign objc_lib {
+	objc_msgSend :: proc "c" (self, op: rawptr, #c_vararg args: ..any) ---
+	objc_getClass :: proc "c" (name: cstring) -> rawptr ---
+	sel_registerName :: proc "c" (name: cstring) -> rawptr ---
+	objc_autoreleasePoolPush :: proc "c" () -> rawptr ---
+	objc_autoreleasePoolPop :: proc "c" (pool: rawptr) ---
+}
+
+foreign cf_fw {
+	CFRetain :: proc "c" (obj: rawptr) -> rawptr ---
+	CFRelease :: proc "c" (obj: rawptr) ---
+}
+
+foreign cm_fw {
+	CMSampleBufferGetImageBuffer :: proc "c" (sample: rawptr) -> rawptr ---
+	CMSampleBufferGetPresentationTimeStamp :: proc "c" (sample: rawptr) -> CMTime ---
+	CMSampleBufferGetDuration :: proc "c" (sample: rawptr) -> CMTime ---
+}
+
+foreign cv_fw {
+	CVPixelBufferLockBaseAddress :: proc "c" (buf: rawptr, flags: u64) -> i32 ---
+	CVPixelBufferUnlockBaseAddress :: proc "c" (buf: rawptr, flags: u64) -> i32 ---
+	CVPixelBufferGetBaseAddress :: proc "c" (buf: rawptr) -> rawptr ---
+	CVPixelBufferGetWidth :: proc "c" (buf: rawptr) -> uintptr ---
+	CVPixelBufferGetHeight :: proc "c" (buf: rawptr) -> uintptr ---
+	CVPixelBufferGetBytesPerRow :: proc "c" (buf: rawptr) -> uintptr ---
+	CVPixelBufferGetDataSize :: proc "c" (buf: rawptr) -> uintptr ---
+	CVPixelBufferGetPixelFormatType :: proc "c" (buf: rawptr) -> u32 ---
+	CVPixelBufferIsPlanar :: proc "c" (buf: rawptr) -> u8 ---
+	kCVPixelBufferPixelFormatTypeKey: rawptr
+}
+
+PIXEL_FORMAT_BGRA :: u32(0x42475241) // 'BGRA'
+LOCK_READ_ONLY :: u64(1)
+
+// ---------------------------------------------------------------------------
+// Typed sends
+
+@(private)
+msg_entry :: proc "contextless" () -> rawptr {
+	return cast(rawptr)objc_msgSend
+}
+
+sel :: proc "contextless" (name: cstring) -> rawptr {
+	return sel_registerName(name)
+}
+
+cls :: proc "contextless" (name: cstring) -> rawptr {
+	return objc_getClass(name)
+}
+
+send :: proc "contextless" (self: rawptr, name: cstring) -> rawptr {
+	f := cast(proc "c" (rawptr, rawptr) -> rawptr)msg_entry()
+	return f(self, sel(name))
+}
+
+send_b :: proc "contextless" (self: rawptr, name: cstring) -> bool {
+	f := cast(proc "c" (rawptr, rawptr) -> u8)msg_entry()
+	return f(self, sel(name)) != 0
+}
+
+send_u64 :: proc "contextless" (self: rawptr, name: cstring) -> u64 {
+	f := cast(proc "c" (rawptr, rawptr) -> u64)msg_entry()
+	return f(self, sel(name))
+}
+
+send_i64 :: proc "contextless" (self: rawptr, name: cstring) -> i64 {
+	f := cast(proc "c" (rawptr, rawptr) -> i64)msg_entry()
+	return f(self, sel(name))
+}
+
+send_f32 :: proc "contextless" (self: rawptr, name: cstring) -> f32 {
+	f := cast(proc "c" (rawptr, rawptr) -> f32)msg_entry()
+	return f(self, sel(name))
+}
+
+send_time :: proc "contextless" (self: rawptr, name: cstring) -> CMTime {
+	f := cast(proc "c" (rawptr, rawptr) -> CMTime)msg_entry()
+	return f(self, sel(name))
+}
+
+send_range :: proc "contextless" (self: rawptr, name: cstring) -> CMTimeRange {
+	f := cast(proc "c" (rawptr, rawptr) -> CMTimeRange)msg_entry()
+	return f(self, sel(name))
+}
+
+send_size :: proc "contextless" (self: rawptr, name: cstring) -> CGSize {
+	f := cast(proc "c" (rawptr, rawptr) -> CGSize)msg_entry()
+	return f(self, sel(name))
+}
+
+send_xform :: proc "contextless" (self: rawptr, name: cstring) -> CGAffineTransform {
+	f := cast(proc "c" (rawptr, rawptr) -> CGAffineTransform)msg_entry()
+	return f(self, sel(name))
+}
+
+send1 :: proc "contextless" (self: rawptr, name: cstring, a: rawptr) -> rawptr {
+	f := cast(proc "c" (rawptr, rawptr, rawptr) -> rawptr)msg_entry()
+	return f(self, sel(name), a)
+}
+
+send1_b :: proc "contextless" (self: rawptr, name: cstring, a: rawptr) -> bool {
+	f := cast(proc "c" (rawptr, rawptr, rawptr) -> u8)msg_entry()
+	return f(self, sel(name), a) != 0
+}
+
+send1_i64 :: proc "contextless" (self: rawptr, name: cstring, a: i64) -> rawptr {
+	f := cast(proc "c" (rawptr, rawptr, i64) -> rawptr)msg_entry()
+	return f(self, sel(name), a)
+}
+
+send1_u64 :: proc "contextless" (self: rawptr, name: cstring, a: u64) -> rawptr {
+	f := cast(proc "c" (rawptr, rawptr, u64) -> rawptr)msg_entry()
+	return f(self, sel(name), a)
+}
+
+send1_cstr :: proc "contextless" (self: rawptr, name: cstring, a: cstring) -> rawptr {
+	f := cast(proc "c" (rawptr, rawptr, cstring) -> rawptr)msg_entry()
+	return f(self, sel(name), a)
+}
+
+send2 :: proc "contextless" (self: rawptr, name: cstring, a, b: rawptr) -> rawptr {
+	f := cast(proc "c" (rawptr, rawptr, rawptr, rawptr) -> rawptr)msg_entry()
+	return f(self, sel(name), a, b)
+}
+
+send2_b :: proc "contextless" (self: rawptr, name: cstring, a, b: rawptr) -> bool {
+	f := cast(proc "c" (rawptr, rawptr, rawptr, rawptr) -> u8)msg_entry()
+	return f(self, sel(name), a, b) != 0
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+
+@(deferred_out = pool_pop)
+pool_scope :: proc "contextless" () -> rawptr {
+	return objc_autoreleasePoolPush()
+}
+
+pool_pop :: proc "contextless" (p: rawptr) {
+	objc_autoreleasePoolPop(p)
+}
+
+@(private)
+native_live: int
+
+// native_balance counts retained native objects not yet released: readers,
+// outputs, assets, interrupt references and copied sample buffers. A balanced
+// provider returns to the starting value after every stream is closed.
+native_balance :: proc() -> int {
+	return intrinsics.atomic_load(&native_live)
+}
+
+retain_obj :: proc "contextless" (p: rawptr) -> rawptr {
+	if p == nil {
+		return nil
+	}
+	intrinsics.atomic_add(&native_live, 1)
+	return CFRetain(p)
+}
+
+release_obj :: proc "contextless" (p: rawptr) {
+	if p == nil {
+		return
+	}
+	intrinsics.atomic_sub(&native_live, 1)
+	CFRelease(p)
+}
+
+// own_obj takes a +1 reference already returned by a copy method.
+own_obj :: proc "contextless" (p: rawptr) -> rawptr {
+	if p != nil {
+		intrinsics.atomic_add(&native_live, 1)
+	}
+	return p
+}
+
+nsstring :: proc "contextless" (s: cstring) -> rawptr {
+	return send1_cstr(cls("NSString"), "stringWithUTF8String:", s)
+}
+
+nsnumber :: proc "contextless" (v: i64) -> rawptr {
+	return send1_i64(cls("NSNumber"), "numberWithLongLong:", v)
+}
+
+mutable_dict :: proc "contextless" () -> rawptr {
+	return send(cls("NSMutableDictionary"), "dictionary")
+}
+
+dict_set :: proc "contextless" (d, key, value: rawptr) {
+	send2(d, "setObject:forKey:", value, key)
+}
+
+file_url :: proc "contextless" (path: cstring) -> rawptr {
+	return send1(cls("NSURL"), "fileURLWithPath:", nsstring(path))
+}
+
+// is_regular_file uses NSFileManager from the worker thread.
+is_regular_file :: proc "contextless" (path: cstring) -> bool {
+	fm := send(cls("NSFileManager"), "defaultManager")
+	is_dir: u8
+	ok := send2_b(fm, "fileExistsAtPath:isDirectory:", nsstring(path), &is_dir)
+	return ok && is_dir == 0
+}

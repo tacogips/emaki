@@ -1,0 +1,26 @@
+# Terminal row emphasis — design review
+
+## Verdict
+
+**Approved.**
+
+All four blocking findings and three minor clarifications from the previous review have been resolved in [design.md](design.md) without introducing new contradictions or gaps. Independent verification against the current checkout confirms alignment with real callers, vendored Gekko APIs, compiler flags, package boundaries, and Lean/Quint proof obligations.
+
+## Independent verification summary
+
+- **Vendored emphasis source and toolchain:** Confirmed `vendor/gekko/text/emphasis.odin` matches `cac14f7` (SHA-256 `be1f24c4ae3a59802e394c40ed69912b27b22ddbf16ae809c19ff18e4d8c98b3`), pinned macOS Odin `dev-2026-12-nightly:709b1cf`, Lean `4.36.0`, and Quint `0.35.0`. Confirmed `deps.py` passes on `odin/terminal/view` and `odin/terminal/app`, and both `tests/gpu_boundary.py` and `tests/gekko_boundary.py` pass with zero native GPU references.
+- **Real callers and source boundaries:** Verified all `odin/terminal/app` call sites (`hooks.odin`, `host.odin`, `native.odin`, `smoke.odin`, and app tests) use only the preserved public `View` procedures and never access `Row_Entry.bold`, `bold_ok`, or `has_bold`. Verified `term.session_spans` returns a mutable `[]Span` slice suitable for the replay fixture's in-place attribute toggle without retaining the slice across session changes. Verified `document.document_line_range` clamps out-of-range rows, justifying the explicit `row >= view_rows(v)` guard in the private checked source helper.
+- **Resolution of prior blocking findings:**
+  1. **Production `row_ink` omission and alpha contract ([design.md](design.md) lines 27, 38, 47, 98):** `row_ink(s: Pen_Style) -> (rgba: Rgba, flags: text.Emphasis_Flags, omit: bool)` now exposes the exact omission decision consumed by both raster routes and verified directly by the external Lean vector consumer. Visible alpha is unconditionally `1` and hidden alpha is `0` (input alpha ignored), matching `pen_style` and the total Lean model, with canonical positive zero bit-pattern payloads and both `0` and `1` incoming alpha covered.
+  2. **Repeatable Quint replay fault injection and precedence ([design.md](design.md) lines 61, 105):** `entry_ensure_sprites` specifies exact guard precedence (`e == nil || !e.line_ok || e.invalid || .Painter not_in v.up` before warm hit and before pinning), followed by warm hit, scale/ink clear and pinning, and checked run reservation from `v.allocator`. The replay runner uses a switchable forwarding `runtime.Allocator` passed to `view_init` with `retire_cap = 1` (fitting inside the initial 16 reserved retire slots so pinning makes zero allocations), armed immediately before a faulted `entry_ensure_sprites` and disarmed on return, enabling repeatable `upload -> style change -> fault -> retry -> collect -> rescale -> fault -> retry` traces purely via public `View` APIs.
+  3. **Bounded cache admission, invalid-entry eviction, and blink ([design.md](design.md) lines 29, 66–69, 83):** Defines saturating `lo = max(0, first - 8)`, `hi = end + 8`, and `limit = int(end - first) + 17` (17 slots before resize), checked before every insertion (visible, offscreen, or replacement). `view_evict` drops `e.invalid || row >= view_rows(v) || row < lo || row >= hi`, marking invalid or out-of-document entries unusable before pinning while preserving still-current entries on refused distance-only eviction and never evicting borrowed current visible entries during `view_encode` assembly. Both `view_evict` and `view_release_rows` use checked `v.allocator` key snapshots in ascending order, with `view_release_rows` invalidating all entries before fallible allocation. `view_has_blink` skips `e.invalid`.
+  4. **Build and memory-tracking flags ([design.md](design.md) line 114):** Requires `-vet -debug -o:none` and `-vet -o:speed`, both with `-define:ODIN_TEST_TRACK_MEMORY=true` and `-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true`, matching `.riela/workflows/terminal-emphasis/README.md` and repository conventions.
+- **Resolution of prior minor clarifications:**
+  1. `paint.odin` implementation map (line 30) now explicitly includes `pixel_w` and `pixel_h` in `view_draw`'s metrics comparison triggering `view_resize`.
+  2. Checked private row source helper (lines 29, 57) explicitly rejects `row >= view_rows(v)` and IME concatenation failure instead of clamping or falling back to document bytes.
+  3. Quint replay geometry (lines 104, 106) maps logical keys to document rows 0 and 32 with at most 4 visible rows so `view_scroll` + `view_evict` crosses `EVICT_MARGIN = 8`, constrains modeled scale changes to avoid non-deterministic map-iteration pin races, and explicitly keeps both importing programs compliant with `tests/gpu_boundary.py`.
+
+## Non-blocking implementation notes
+
+- When implementing `view_retire_sprites` on scale change, clear `e.scale = {}` alongside `e.sprite_ok = false` so a refused pin during `1x -> 2x -> 1x` cannot ever appear scale-matched.
+- Verify that `view_encode` checks `entries`, `v.quads`, and `v.draws` allocations (including in `paint_hop_labels` and `paint_header`) so any frame storage failure rejects the frame cleanly with `frames_rejected` incremented once and no partial `encode_composite` call.
