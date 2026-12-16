@@ -314,10 +314,10 @@ def compare_region_vectors(outputs):
 
 
 def region_vector_control(evidence):
-    """Compare all twelve basic region decisions in both compiler modes.
+    """Compare region, cancellation and polling decisions in both modes.
 
     This control is deliberately separate from the full vectors stage: it
-    does not yet cover composed cleanup, receipt gates, or the other families.
+    does not yet cover composed cleanup, receipt gates, or preflight.
     """
     proof = ROOT / "odin/video_source/region/Verified.lean"
     oracle = ROOT / "odin/video_source/region/Oracle.lean"
@@ -373,7 +373,8 @@ def audit_trace_envelope(trace, steps, path):
     if (trace["#meta"].get("status") != "ok" or not isinstance(states, list) or
             any(not isinstance(state, dict) for state in states) or
             len(states) != steps + 1 or states[0].get("op") != "init" or
-            any(state.get("op") not in {"draw", "cancel", "finish", "seek"}
+            any(not isinstance(state.get("op"), str) or
+                state["op"] not in {"draw", "cancel", "finish", "seek"}
                 for state in states[1:])):
         raise ValueError(f"malformed or incomplete trace: {path}")
     return [state["op"] for state in states]
@@ -448,6 +449,16 @@ def region_trace_control(evidence):
     return name
 
 
+def audit_odin_replay(results, trace_count):
+    """Require both compiled replay runs to report the complete clean suite."""
+    if type(trace_count) is not int or trace_count != 202 or len(results) != 4:
+        raise ValueError("incomplete Odin replay inventory")
+    for stdout, stderr, status in (results[1], results[3]):
+        if (type(status) is not int or status != 0 or stderr or
+                stdout != f"Replayed {trace_count} traces (region) leaks=0 bad_frees=0\n"):
+            raise ValueError("invalid Odin replay verdict")
+
+
 def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
@@ -456,6 +467,31 @@ def main():
         stages["lean"] = lean_stage(evidence)
         region_model_control(evidence)
         region_trace_control(evidence)
+        run_stage(evidence, "region-replay-control", [
+            [sys.executable, "-B", "odin/video_source/region/replay/control.py",
+             str(evidence / ("region-vectors-" + mode)), str(evidence / "region-traces")]
+            for mode in ("debug", "speed")
+        ])
+        # Compiled replay of the current limited model; this is supplemental
+        # until the complete lifecycle and all approved observations exist.
+        trace_paths = sorted((evidence / "region-traces").glob("*.itf.json"))
+        commands = []
+        for mode in ("none", "speed"):
+            binary = evidence / ("region-replay-" + mode)
+            commands.append(["odin", "build", "odin/video_source/region/replay",
+                             "-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
+                             "-out:" + str(binary)])
+            commands.append([str(binary), *map(str, trace_paths)])
+        results = []
+        run_stage(evidence, "region-odin-replay-control", commands, results=results)
+        audit_odin_replay(results, len(trace_paths))
+        run_stage(evidence, "region-retirement-control", [
+            [sys.executable, "-B", "odin/video_source/region/replay/check_retirement.py",
+             str(evidence / ("region-replay-" + mode)),
+             str(evidence / "region-traces/skipRetryTest.0.itf.json"),
+             str(evidence / ("bad-retirement-" + mode + ".itf.json"))]
+            for mode in ("none", "speed")
+        ])
         # Do not publish a partial manifest or pretend that existing parent
         # checks cover the new feature. This gate must be replaced with the
         # actual stage runners and strict validation as they are implemented.
