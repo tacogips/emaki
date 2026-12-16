@@ -176,6 +176,12 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 	h.busy = true
 	defer h.busy = false
 	h.invalid = true
+	// An inconsistent snapshot has no authoritative demand. Revoke existing
+	// residents on every early return, rather than retaining invisible workers.
+	defer if h.invalid {
+		h.blocked = false
+		for &s in h.residents {revoke(&s)}
+	}
 	keys: [2]d.Resident_Key
 	for &s,i in h.residents {s.layout = 0;keys[i] = s.key}
 	selected: [2]d.Demand_Key
