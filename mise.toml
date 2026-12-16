@@ -1695,3 +1695,8 @@ run = "python -B tests/terminal_oracle/view_replay.py"
 description = "Check isolated IME redelivery and run clipping mutations against Odin and Lean"
 depends = ["build:port-raven"]
 run = "python -B tests/terminal_oracle/sensitivity.py"
+
+[tasks."verify:terminal-host-replay"]
+description = "Replay Rust Quint input, IME, job delivery and close transitions through the terminal host"
+depends = ["build:port-raven"]
+run = "python -B tests/terminal_oracle/view_replay.py host"
