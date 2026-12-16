@@ -188,14 +188,37 @@ pure_skip :: proc(scene: Scene, src: Reference, bg: []u8, label: string) {
 	}
 	for region in cases {
 		before := pb.counters()
+		bridge_before := vs.counters()
 		r, encoded := vs.encode_region(scene.bridge,gt.renderer(scene.f),gt.handle(&k),gt.target(&color),region)
 		after := pb.counters()
+		bridge_after := vs.counters()
 		check(r.playback.kind == .OK && r.gpu == .Ok && r.cleanup == .Ok && !encoded &&
 		      r.phase == .Vacant && r.receipt == {},"pure skip result")
 		check(before.draw_requests == after.draw_requests && before.draw_calls == after.draw_calls &&
 		      before.encoder_begins == after.encoder_begins && before.encoder_ends == after.encoder_ends &&
 		      before.command_retained == after.command_retained && before.submits_observed == after.submits_observed,
 		      "pure skip command debt")
+		when vs.COUNTERS && pb.COUNTERS {
+			check(bridge_after.consumer_acquires == bridge_before.consumer_acquires+1 &&
+			      bridge_after.consumer_drops == bridge_before.consumer_drops+1 &&
+			      bridge_after.acquire_calls == bridge_before.acquire_calls+1 &&
+			      bridge_after.cancels == bridge_before.cancels+1 &&
+			      bridge_after.tickets_live == bridge_before.tickets_live &&
+			      after.input_retained == before.input_retained+1 &&
+			      after.input_released == before.input_released+1 &&
+			      after.command_released == before.command_released, "pure skip ticket retirement")
+			if scene.route == .Native_Direct {
+				check(after.mapping_attempts == before.mapping_attempts+1 &&
+				      after.upload_calls == before.upload_calls && after.upload_bytes == before.upload_bytes &&
+				      bridge_after.swizzles == bridge_before.swizzles &&
+				      bridge_after.row_copies == bridge_before.row_copies, "pure skip direct import")
+			} else {
+				check(after.upload_calls == before.upload_calls+1 &&
+				      after.upload_bytes == before.upload_bytes+u64(4*src.size.x*src.size.y) &&
+				      bridge_after.swizzles == bridge_before.swizzles+1 &&
+				      bridge_after.row_copies == bridge_before.row_copies+u64(src.size.y), "pure skip copy import")
+			}
+		}
 	}
 	check(gt.discard(&k) == .Ok,"skip discard")
 	read: gt.Command

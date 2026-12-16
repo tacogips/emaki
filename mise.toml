@@ -62,6 +62,24 @@ description = "Check PDF and Markdown element lifetimes, Lean vectors, Quint rep
 depends = ["build:port-raven"]
 run = "python -B odin/element_host/check.py"
 
+[tasks."verify:video-region"]
+description = "Verify clipped video layers and playback regressions on macOS"
+run = '''
+set -eu
+root=$(python3 -B scripts/odin_paths.py)
+scratch=$(mktemp -d "$root/run.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
+python -B - <<'PY'
+import json, subprocess, sys
+result = subprocess.run([sys.executable, "-B", ".riela/workflows/video-region/verify.py"],
+                        stdout=subprocess.PIPE, text=True, check=True)
+report = json.loads(result.stdout)
+print(report["log"])
+sys.exit(0 if report["passed"] is True else 1)
+PY
+'''
+
 [tasks."verify:media-playback"]
 description = "Check AVFoundation playback, Lean vectors, Quint replay and publication guards"
 depends = ["build:port-raven"]
