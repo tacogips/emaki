@@ -76,6 +76,7 @@ region_boundaries :: proc(scene: Scene) {
 	bg, status := gt.take_bgra(&initial)
 	defer delete(bg)
 	check(status == .Ok && len(bg) == CANVAS.x*CANVAS.y*4 && gt.close(&initial) == .Ok, "boundary baseline")
+	region_handles(scene,&color,empty)
 
 	Case :: struct {region: pb.Region, want: pb.Status}
 	lo, hi :: min(i64), max(i64)
@@ -123,4 +124,45 @@ region_boundaries :: proc(scene: Scene) {
 	actual, st := gt.take_bgra(&verify)
 	defer delete(actual)
 	check(st == .Ok && slice.equal(actual,bg) && gt.close(&verify) == .Ok, "changed hidden target")
+}
+
+// Even an empty clip must reject invalid handles and incompatible targets.
+// A second renderer on the same device isolates renderer identity from device identity.
+region_handles :: proc(scene: Scene, color: ^gt.Color, empty: pb.Region) {
+	f := scene.f
+	r := gt.renderer(f)
+	other: gt.Fixture
+	check(gt.init(&other) == .Ok,"second renderer")
+	defer check(gt.destroy(&other) == .Ok,"second renderer teardown")
+	second := gt.renderer(&other)
+	check(second != r && gpu.borrow_device(second) == gpu.borrow_device(r),"same device, distinct renderer")
+	unbound: gpu.Renderer
+	bad: gt.Diagnostic_Pass
+	check(gt.make_diagnostic_pass(f,&bad,CANVAS,.RGBA) == .Ok,"diagnostic RGBA")
+	defer check(gt.release_diagnostic_pass(&bad) == .Ok,"diagnostic release")
+	for i in 0 ..< 6 {
+		k: gt.Command
+		check(gt.begin(f,&k,color,CANVAS) == .Ok,"handle begin")
+		renderer,cmd,target := r,gt.handle(&k),gt.target(color)
+		want := pb.Status.Input
+		switch i {
+		case 0: renderer = nil
+		case 1: cmd = nil
+		case 2: target = nil
+		case 3: renderer,want = &unbound,.Device
+		case 4: renderer,want = second,.Device
+		case 5: target,want = gt.diagnostic_target(&bad),.Target
+		}
+		before,pre := vs.counters(),pb.counters()
+		res,encoded := vs.encode_region(scene.bridge,renderer,cmd,target,empty)
+		check(!encoded && res.gpu == want && res.cleanup == .Ok && res.phase == .Vacant &&
+		      res.receipt == {}, "hidden handle precedence")
+		if want == .Input {
+			check(vs.counters() == before && pb.counters() == pre,"nil handle acquired input")
+		} else {
+			check(res.playback.kind == .OK,"hidden handle acquisition")
+			check_region_import(scene,res.info,before,pre,false)
+		}
+		check(gt.discard(&k) == .Ok,"handle discard")
+	}
 }
