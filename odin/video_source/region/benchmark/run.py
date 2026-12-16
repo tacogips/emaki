@@ -19,17 +19,17 @@ def read(log, counters):
         raise ValueError("invalid counter mode")
     lines = iter(log.splitlines())
     device = next(lines, "")
-    match = re.fullmatch(r"DEVICE (\S(?:.*\S)?) pitch=(\d+) queue=1 depth=1 coverage=921600,921600,518400 counters=" + counters, device)
-    if not match or int(match.group(2)) < 1280 * 4:
+    match = re.fullmatch(r"DEVICE (\S(?:.*\S)?) pitch=([0-9]+) queue=1 depth=1 coverage=921600,921600,518400 counters=" + counters, device)
+    if not match or not 1280 * 4 <= int(match.group(2)) <= 2**64 - 1:
         raise ValueError("missing device or coverage")
     if counters == "true" and next(lines, "") != "AUDIT wrappers=2379 released=2379 calls=0 temp=0":
         raise ValueError("unbalanced accounting")
     memory = next(lines, "")
-    match = re.fullmatch(r"MEMORY device_rss before=\[(\d+), (\d+)\] peak=\[(\d+), (\d+)\] drained=\[(\d+), (\d+)\]", memory)
+    match = re.fullmatch(r"MEMORY device_rss before=\[([0-9]+), ([0-9]+)\] peak=\[([0-9]+), ([0-9]+)\] drained=\[([0-9]+), ([0-9]+)\]", memory)
     if not match:
         raise ValueError("missing memory samples")
     gpu, rss, high, resident, drained, drained_rss = map(int, match.groups())
-    if high < gpu or resident < rss or drained > gpu or drained_rss > resident:
+    if max(gpu, rss, high, resident, drained, drained_rss) > 2**64 - 1 or high < gpu or resident < rss or drained > gpu or drained_rss > resident:
         raise ValueError("inconsistent memory or retained GPU storage")
     samples = {}
     for r in range(6):

@@ -64,7 +64,10 @@ def cancelTicket (ticket : Ticket) (success : Bool) : Ticket × Bool :=
 theorem cleanup_result (key primary : Nat) :
     cancelTicket ⟨.ready, key, primary⟩ false = (⟨.ready, key, primary⟩, false) ∧
     cancelTicket ⟨.ready, key, primary⟩ true = (⟨.vacant, key, primary⟩, true) ∧
-    cancelTicket ⟨.vacant, key, primary⟩ true = (⟨.vacant, key, primary⟩, false) := by
+    cancelTicket ⟨.vacant, key, primary⟩ true = (⟨.vacant, key, primary⟩, false) ∧
+    let refused := (cancelTicket ⟨.ready, key, primary⟩ false).1
+    let retried := cancelTicket refused true
+    retried.2 = true ∧ (cancelTicket retried.1 true).2 = false := by
   simp [cancelTicket]
 
 def eligible (phase : Phase) (matching fresh : Bool) : Bool :=

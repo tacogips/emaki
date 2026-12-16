@@ -88,6 +88,33 @@ class ReplayControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid init"):
             self.replay(self.trace)
 
+    def test_pending_poll_preserves_bound_ticket_and_command_after_seek(self):
+        number = lambda value: {"#bigint": str(value)}
+        clone = lambda value: json.loads(json.dumps(value))
+        initial = self.trace["states"][0]
+        bound = clone(initial)
+        bound.update(op="draw", ok=True, encoded=True)
+        bound["s"]["a"] = {"phase": number(2), "gen": number(1), "stamp": number(1)}
+        for key in ("imports", "binds", "commands"):
+            bound["s"][key] = number(1)
+        seek = clone(bound)
+        seek.update(op="seek", ok=False, encoded=False)
+        seek["s"]["current"] = number(2)
+        pending = clone(seek)
+        pending["op"] = "pending"
+        trace = {"#meta": {"status": "ok"}, "states": [initial, bound, seek, pending]}
+        decisions = {"region 1 1 1": (2, 1, 0), "poll 2 0 0": (2, 0, 0)}
+        self.path.write_text(json.dumps(trace), encoding="utf-8")
+        replay_control.replay(self.path, decisions)
+        for field in ("phase", "gen", "stamp", "commands", "retired", "published"):
+            changed = clone(trace)
+            state = changed["states"][-1]["s"]
+            target = state["a"] if field in ("phase", "gen", "stamp") else state
+            target[field] = number(int(target[field]["#bigint"]) + 1)
+            self.path.write_text(json.dumps(changed), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "step=3 field="):
+                replay_control.replay(self.path, decisions)
+
 
 class MutationVerdictControls(unittest.TestCase):
     def test_exact_predicted_discrepancies(self):
@@ -371,7 +398,7 @@ class TraceEnvelopeControls(unittest.TestCase):
             return {"op": op, "index": {"#bigint": str(index)}, "ok": ok,
                     "encoded": encoded, "cleanup": cleanup}
         trace = {"states": [row("init", 0), row("draw", 0, True, True),
-                            row("draw", 1, True, False, True), row("seek", 0),
+                            row("draw", 1, True, False, True), row("pending", 0), row("seek", 0),
                             row("finish", 0, True)]}
         check.audit_directed_inputs(trace, "sharedSkipTest")
         for key, value in (("index", {"#bigint": "0"}), ("ok", False),
@@ -382,6 +409,10 @@ class TraceEnvelopeControls(unittest.TestCase):
                 check.audit_directed_inputs(changed, "sharedSkipTest")
         with self.assertRaises(ValueError):
             check.audit_directed_inputs(trace, "unknown")
+        changed = json.loads(json.dumps(trace))
+        changed["states"][3]["ok"] = True
+        with self.assertRaises(ValueError):
+            check.audit_directed_inputs(changed, "sharedSkipTest")
 
     def test_rejects_malformed_envelopes_and_actions(self):
         good = {"#meta": {"status": "ok"},

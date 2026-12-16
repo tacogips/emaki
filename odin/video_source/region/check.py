@@ -397,7 +397,7 @@ def audit_trace_envelope(trace, steps, path):
             any(not isinstance(state, dict) for state in states) or
             len(states) != steps + 1 or states[0].get("op") != "init" or
             any(not isinstance(state.get("op"), str) or
-                state["op"] not in {"draw", "cancel", "finish", "seek"}
+                state["op"] not in {"draw", "cancel", "finish", "pending", "seek"}
                 for state in states[1:])):
         raise ValueError(f"malformed or incomplete trace: {path}")
     return [state["op"] for state in states]
@@ -410,7 +410,7 @@ def audit_directed_inputs(trace, name):
                           ("cancel", 0, 0, 0, 0), ("cancel", 0, 0, 0, 1),
                           ("draw", 0, 1, 1, 0), ("finish", 0, 1, 0, 0)],
         "sharedSkipTest": [("init", 0, 0, 0, 0), ("draw", 0, 1, 1, 0),
-                           ("draw", 1, 1, 0, 1), ("seek", 0, 0, 0, 0),
+                           ("draw", 1, 1, 0, 1), ("pending", 0, 0, 0, 0), ("seek", 0, 0, 0, 0),
                            ("finish", 0, 1, 0, 0)],
     }
     if name not in cases or not isinstance(trace, dict) or not isinstance(trace.get("states"), list):
@@ -436,7 +436,7 @@ def region_trace_control(evidence):
     work = evidence / "region-traces"
     work.mkdir()
     model = str(ROOT / "odin/video_source/region/region.qnt")
-    directed = {"skipRetryTest": 5, "sharedSkipTest": 4}
+    directed = {"skipRetryTest": 5, "sharedSkipTest": 5}
     commands = []
     for name in directed:
         commands.append(["quint", "test", model, "--backend=rust", "--match=^" + name + "$",
@@ -460,7 +460,7 @@ def region_trace_control(evidence):
     observed = set()
     expected_directed = {
         "skipRetryTest": ["init", "draw", "cancel", "cancel", "draw", "finish"],
-        "sharedSkipTest": ["init", "draw", "draw", "seek", "finish"],
+        "sharedSkipTest": ["init", "draw", "draw", "pending", "seek", "finish"],
     }
     for prefix, count, steps in [*((key, 1, value) for key, value in directed.items()),
                                   ("random-69374795", 100, 40), ("random-69374796", 100, 40)]:
@@ -492,7 +492,7 @@ def region_trace_control(evidence):
             files.append(path)
     all_traces = set(work.glob("*.itf.json"))
     if (len(files) != 202 or set(files) != all_traces or
-            observed != {"draw", "cancel", "finish", "seek"}):
+            observed != {"draw", "cancel", "finish", "pending", "seek"}):
         raise ValueError("trace inventory or operation coverage mismatch")
     return name
 
@@ -587,6 +587,10 @@ def main():
         results = []
         run_stage(evidence, "region-odin-replay-control", commands, results=results)
         audit_odin_replay(results, len(trace_paths))
+        run_stage(evidence, "shared-commands", [[
+            sys.executable, "-B", "odin/video_source/region/commands/audit.py",
+            str(evidence / "commands"),
+        ]])
         stages["mutations"] = run_stage(evidence, "mutations", [
             [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/mutations/run.py",

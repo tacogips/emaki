@@ -155,13 +155,15 @@ def replay(path, decisions):
             state["commands"] -= retired * int(old_phase == 2)
             if retired:
                 slot["stamp"] = 0
-        elif op == "finish":
+        elif op in ("finish", "pending"):
             if row["encoded"] or row["cleanup"]:
                 raise ValueError("invalid finish inputs")
+            if op == "pending" and row["ok"]:
+                raise ValueError("invalid pending inputs")
             if slot["phase"] != 2:
                 raise ValueError("finish on unbound slot")
             fresh = int(slot["stamp"] == state["current"])
-            result = 1 if row["ok"] else 2
+            result = 0 if op == "pending" else (1 if row["ok"] else 2)
             phase, retired, publishable = decisions[f'poll 2 {result} {fresh}']
             slot.update(phase=phase, stamp=0 if retired else slot["stamp"])
             state["retired"] += retired

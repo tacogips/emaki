@@ -113,6 +113,13 @@ step :: proc(st: ^State, a: Action) -> bool {
   slot.phase = effect.phase
   if effect.retired {slot.stamp = 0; st.retired += 1; st.commands -= 1}
   if effect.publishable {st.published += 1}
+ case "pending":
+  if slot.phase != .Bound || a.ok || a.encoded || a.cleanup {return false}
+  if gate(st, a.index, .Poll) != .Ok {return false}
+  effect := d.poll_effect(slot.phase, .Pending, slot.stamp == st.current)
+  slot.phase = effect.phase
+  if effect.retired {slot.stamp = 0; st.retired += 1; st.commands -= 1}
+  if effect.publishable {st.published += 1}
  case "seek":
   if a.index != 0 || a.ok || a.encoded || a.cleanup {return false}
   st.current += 1
