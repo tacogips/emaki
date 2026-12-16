@@ -1,0 +1,88 @@
+#+build darwin
+#+test
+package editor_video
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:testing"
+import "core:time"
+import NS "core:sys/darwin/Foundation"
+import re "../rich_editor"
+import r "../rich"
+import typography "../typography"
+import mp "../media_playback"
+import fg "../media_playback/fixture_gen"
+
+@(test)
+undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	exe, err := os.get_executable_path(context.temp_allocator)
+	if !testing.expect(t, err == nil) {return}
+	path := fmt.tprintf("%s.%d.mov", exe, os.get_pid())
+	frames: [10]fg.Frame_Spec
+	for &f, i in frames {
+		f.pts_value = 100*i64(i)
+		f.marker = {u8(i*20), 90, 200}
+	}
+	ok, why := fg.write_clip(path, {w = 100, h = 60, timescale = 1000, frames = frames[:], end_value = 1000})
+	if !testing.expectf(t, ok, "fixture %s", why) {return}
+	defer testing.expect(t, os.remove(path) == nil)
+
+	font, status := typography.named_font("Helvetica")
+	if !testing.expect_value(t, status, .Ok) {return}
+	style := re.Style{
+		font = {size = 16, weight = 400, line_height = 20, family = font},
+		font_key = 1, wrap = true, cursor = .Bar, foreground = {0,0,0,1}, caret = {0,0,0,1},
+	}
+	p: re.Panel
+	if !testing.expect_value(t, re.init(&p, "", nil, style), .None) {return}
+	defer testing.expect_value(t, re.destroy(&p), .None)
+	vp := re.Viewport{
+		bounds = {10,20,600,440}, clip = {10,20,600,440}, focused = true,
+		metrics = {width = 640, height = 480, pixel_w = 640, pixel_h = 480, scale = 1, revision = 1},
+	}
+	if !testing.expect_value(t, re.configure(&p, vp, style).err, .None) {return}
+	h: Host
+	if !testing.expect_value(t, attach(&h, &p, runtime.heap_allocator()), .None) {return}
+	defer {
+		for close(&h) == .Busy {time.sleep(time.Millisecond)}
+		testing.expect(t, h.self == nil)
+	}
+
+	res := re.dispatch(&p, {kind = .Insert_Element, media = r.Video{src = path}})
+	if !testing.expect(t, res.changed && re.layout(&p) == .None) {return}
+	id := re.state(&p).content.elements[0].id
+	old, present := binding(&h, id)
+	if !testing.expect(t, present && current(&h, old)) {return}
+	if !testing.expect(t, re.dispatch(&p, {kind = .Key, key = "z", mods = {.Command}}).changed) {return}
+	testing.expect(t, !current(&h, old))
+	if !testing.expect(t, re.dispatch(&p, {kind = .Key, key = "z", mods = {.Command,.Shift}}).changed) {return}
+	if !testing.expect_value(t, re.layout(&p), .None) {return}
+	fresh, found := binding(&h, id)
+	if !testing.expect(t, found && fresh.incarnation != old.incarnation && current(&h, fresh)) {return}
+	before := re.state(&p)
+	s := &h.residents[fresh.slot]
+	started, ended := false, false
+	for _ in 0 ..< 6000 {
+		if !testing.expect_value(t, service(&h), .None) {return}
+		if !testing.expect(t, !current(&h, old) && current(&h, fresh)) {return}
+		v, valid := r.playback(&s.store, id)
+		if valid && v.state == .Ready && !started {
+			if !testing.expect(t, mp.play(&s.session).kind == .OK) {return}
+			started = true
+		}
+		if started {
+			frame, st := mp.acquire_frame(&s.session)
+			if st.kind == .OK {mp.release_frame(&frame)}
+		}
+		if valid && v.state == .Ended {
+			ended = v.last_slot_exact && v.last_slot == 9
+			break
+		}
+		time.sleep(2*time.Millisecond)
+	}
+	testing.expect(t, started && ended)
+	after := re.state(&p)
+	testing.expect(t, before.generation == after.generation && before.history == after.history)
+}
