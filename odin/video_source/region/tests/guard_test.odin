@@ -105,27 +105,40 @@ region_real_ticket_cancel_retry :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, gt.init(&f), gt.Status.Ok) {return}
 	defer gt.destroy(&f)
 	b: Bridge
-	if !testing.expect_value(t, pb.init(&b.pool, gt.renderer(&f), 1), pb.Status.Ok) {return}
+	if !testing.expect_value(t, pb.init(&b.pool, gt.renderer(&f), 2), pb.Status.Ok) {return}
 	defer pb.destroy(&b.pool)
 	source: rawptr
 	if !testing.expect_value(t, CVPixelBufferCreate(nil, 2, 2, 0x42475241, nil, &source), i32(0)) {return}
 	defer CFRelease(source)
 	img, st := pb.acquire(&b.pool, pb.Buffer(source), .Allow_Copy)
 	if !testing.expect_value(t, st, pb.Status.Ok) {return}
+	sibling, sibling_st := pb.acquire(&b.pool, pb.Buffer(source), .Allow_Copy)
+	if !testing.expect_value(t, sibling_st, pb.Status.Ok) {
+		pb.cancel(&b.pool, img.ticket)
+		return
+	}
 	b.self = &b
 	b.thread = int(sync.current_thread_id())
-	b.owner, b.capacity, b.used = img.ticket.owner, 1, 1
+	b.owner, b.capacity, b.used = img.ticket.owner, 2, 2
+	add(&counts.tickets_live)
 	add(&counts.tickets_live)
 	r := Receipt{ticket = img.ticket, route = .Software_Copy}
-	b.slots[0] = d.import_effect(img.ticket.generation, stamp_key(r.stamp), u8(r.route), true)
-	before := b.slots[0]
+	s := Receipt{ticket = sibling.ticket, route = .Software_Copy}
+	b.slots[img.ticket.slot] = d.import_effect(img.ticket.generation, stamp_key(r.stamp), u8(r.route), true)
+	b.slots[sibling.ticket.slot] = d.import_effect(sibling.ticket.generation, stamp_key(s.stamp), u8(s.route), true)
+	before := b.slots
 	region_faults.cancel = 1
 	defer region_faults = {}
 	testing.expect_value(t, discarded(&b, r), .Phase)
-	testing.expect_value(t, b.slots[0], before)
-	testing.expect_value(t, b.used, 1)
+	testing.expect_value(t, b.slots, before)
+	testing.expect_value(t, b.used, 2)
+	testing.expect_value(t, b.busy, false)
 	testing.expect_value(t, discarded(&b, r), .Ok)
-	testing.expect_value(t, b.used, 0)
+	testing.expect_value(t, b.used, 1)
+	testing.expect_value(t, b.slots[sibling.ticket.slot], before[sibling.ticket.slot])
 	testing.expect_value(t, discarded(&b, r), .Duplicate)
 	testing.expect_value(t, pb.cancel(&b.pool, img.ticket), pb.Status.Duplicate)
+	testing.expect_value(t, discarded(&b, s), .Ok)
+	testing.expect_value(t, b.used, 0)
+	testing.expect_value(t, b.busy, false)
 }

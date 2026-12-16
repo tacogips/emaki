@@ -324,8 +324,10 @@ class ConsumerVerdictControls(unittest.TestCase):
                     for route in ("direct", "software", "resize", "rotate")]
         edges = [f"PASS edges {route} cases=6"
                  for route in ("direct", "software", "resize", "rotate")]
+        pending = [f"PASS pending {route} repeated_current=1 unpublished=1"
+                   for route in ("direct", "software", "resize", "rotate")]
         validation = "VALIDATION device_class=AGXDebugDevice command_class=MTLDebugCommandBuffer"
-        good = "\n".join([validation, *markers, *shared, *interleaved, *rejected, *edges]) + "\n"
+        good = "\n".join([validation, *markers, *shared, *interleaved, *rejected, *edges, *pending]) + "\n"
         stderr = "Metal API Validation Enabled\n"
         check.audit_consumer(good, stderr, 0)
         check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
@@ -360,6 +362,15 @@ class ConsumerVerdictControls(unittest.TestCase):
                     check.audit_consumer(bad, stderr, 0)
             # A success printed on stderr must neither replace a missing stdout
             # result nor hide a duplicate beside the Metal validation banner.
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
+        for marker in pending:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("unpublished=1", "unpublished=0")),
+                        good.replace(marker, marker.replace("repeated_current=1", "repeated_current=0"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
             for out in (good, good.replace(marker + "\n", "")):
                 with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
                     check.audit_consumer(out, stderr + marker + "\n", 0)
@@ -791,7 +802,7 @@ class EvidenceControls(unittest.TestCase):
                         mock.patch.object(check, "region_smoke_control") as smoke, \
                         mock.patch.object(check, "consumer_control") as consumer:
                     self.assertEqual(check.main(), 1)
-                self.assertEqual(called, ["private-bridge-control", "shared-commands"])
+                self.assertEqual(called, ["shared-commands"])
                 smoke.assert_not_called()
                 consumer.assert_not_called()
                 self.assertFalse((evidence / "manifest.json").exists())

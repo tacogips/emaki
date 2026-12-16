@@ -60,7 +60,11 @@ render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy :=
 	check(!reject_last && (len(layers) == 0 || n > 0), "visible layers")
 	if interleave {quad_pass(scene, &k, size, {0,0,18,18}, {0,0,1,1})}
 	check(gt.stage_bgra(&k, size) == .Ok, "region stage")
-	for key in keys[:n] {check(vs.current(scene.bridge,key), "region current")}
+	for key in keys[:n] {
+		check(vs.current(scene.bridge,key) && vs.current(scene.bridge,key), "region current")
+		status, publish := vs.poll(scene.bridge, key)
+		check(status == .Pending && !publish && vs.current(scene.bridge,key), "unsubmitted receipt remains pending")
+	}
 	check(gt.commit(&k) == .Ok && gt.wait(&k) == .Ok, "region submission")
 	pixels, read := gt.take_bgra(&k)
 	check(read == .Ok && len(pixels) == size.x*size.y*4, "region read")

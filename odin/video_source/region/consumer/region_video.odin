@@ -161,6 +161,7 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 		      p.input_retained == 50 && p.input_released == 50 && p.submits_observed == 42,"motion retirement")
 	}
 	fmt.printfln("PASS motion %s slots=8 samples=4 readbacks=24",label)
+	fmt.printfln("PASS pending %s repeated_current=1 unpublished=1",label)
 }
 
 // The first opaque quad supplies the background, the last covers both video

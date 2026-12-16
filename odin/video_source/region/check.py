@@ -200,14 +200,6 @@ def run_stage(evidence, stage, commands, env=None, cwd=ROOT, results=None):
             stream.flush()
             if process.returncode:
                 raise ValueError(f"{stage} exited {process.returncode}; log={log}")
-            if stage in ("debug", "speed"):
-                output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout + process.stderr)
-                tests = sum(len(re.findall(r"^@\(test\)", path.read_text(), re.M))
-                            for path in (ROOT / "odin/video_source/decisions").glob("*.odin"))
-                if (not tests or not re.search(rf"Finished {tests} tests?\b", output) or
-                        not re.search(r"(?:All tests were|The test was) successful", output) or
-                        re.search(r"leaked|bad free|panic|FAILED", output, re.I)):
-                    raise ValueError(f"{stage} incomplete test output; log={log}")
     return log.name
 
 
@@ -287,16 +279,25 @@ def package_stages(evidence):
         [sys.executable, "-B", "odin/video_source/region/commands/audit_test.py"],
         [sys.executable, "-B", "odin/video_source/region/tests/run_test.py"],
     ])
+    from tests import run as protocol
+
     stages = {}
+    tree = evidence / "private-bridge-tree"
+    bridge = protocol.prepare(tree)
+    decisions = ROOT / "odin/video_source/decisions"
+    packages = (decisions, bridge)
+    names = [protocol.expected_names(p) for p in packages]
     for stage, mode in (("debug", "none"), ("speed", "speed")):
-        command = ["odin", "test", "odin/video_source/decisions", "-o:" + mode,
-                   "-vet", "-strict-style", "-warnings-as-errors",
-                   "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
-                   "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                   "-out:" + str(evidence / ("decisions-" + stage))]
-        if stage == "debug":
-            command.append("-debug")
-        stages[stage] = run_stage(evidence, stage, [command])
+        targets = [evidence / ("decisions-" + stage), tree / ("private-" + mode)]
+        commands = [protocol.test_command(p, t, mode) for p, t in zip(packages, targets, strict=True)]
+        results = []
+        stages[stage] = run_stage(evidence, stage, commands, results=results,
+                                  env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+        if len(results) != 2:
+            raise ValueError(f"incomplete package checks for {stage}")
+        protocol.audit_protocol(*results[0], names[0])
+        protocol.audit_protocol(*results[1], names[1], targets[1].name)
+        protocol.verify_copy(tree)
     stages["deps"] = run_stage(evidence, "deps", [
         [sys.executable, "-B", "odin/video_source/deps.py"],
         [sys.executable, "-B", "odin/video_source/verify_deps.py"],
@@ -622,11 +623,16 @@ def audit_consumer(stdout, stderr, status):
     edges = [line for line in lines if line.lstrip().startswith("PASS edges")]
     if len(edges) != len(edges_expected) or set(edges) != edges_expected:
         raise ValueError("invalid consumer edge inventory")
+    pending_expected = {f"PASS pending {route} repeated_current=1 unpublished=1"
+                        for route in ("direct", "software", "resize", "rotate")}
+    pending = [line for line in lines if line.lstrip().startswith("PASS pending")]
+    if len(pending) != len(pending_expected) or set(pending) != pending_expected:
+        raise ValueError("invalid consumer pending inventory")
     validation = [line for line in lines if line.startswith("VALIDATION ")]
     if len(validation) != 1 or not re.fullmatch(
             r"VALIDATION device_class=\S*Debug\S* command_class=\S*Debug\S*", validation[0]):
         raise ValueError("native validation handles missing")
-    if len(lines) != 21 or any(line not in expected and line not in shared_expected and line not in interleaved_expected and line not in rejected_expected and line not in edges_expected and line != validation[0] for line in lines):
+    if len(lines) != 25 or any(line not in expected and line not in shared_expected and line not in interleaved_expected and line not in rejected_expected and line not in edges_expected and line not in pending_expected and line != validation[0] for line in lines):
         raise ValueError("unexpected native consumer output")
     # macOS may prefix the banner with its timestamp, executable and process
     # identifiers. Do not allow arbitrary text before it: that could conceal
@@ -733,11 +739,6 @@ def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
         stages = package_stages(evidence)
-        run_stage(evidence, "private-bridge-control", [
-            [sys.executable, "-B", "odin/video_source/region/tests/run_test.py"],
-            [sys.executable, "-B", "odin/video_source/region/tests/run.py",
-             str(evidence / "private-bridge-tree")],
-        ], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
         stages.update(decision_checks(evidence))
         shared_results = []
         run_stage(evidence, "shared-commands", [[
@@ -763,7 +764,7 @@ def main():
         with log.open("x", encoding="utf-8") as stream:
             stream.write("Region verification suite is incomplete.\n")
             stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stage: native; debug and speed need region acceptance coverage\n")
+            stream.write("Unimplemented stage: native\n")
             stream.write("exit=1\n")
         print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
         return 1

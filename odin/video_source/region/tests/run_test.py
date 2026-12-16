@@ -5,7 +5,7 @@ import io
 import subprocess
 from unittest import mock
 
-from run import check_output, run_test_command, test_inventory
+from run import audit_protocol, check_output, run_test_command, test_inventory
 
 
 class VerdictTests(unittest.TestCase):
@@ -37,6 +37,29 @@ class VerdictTests(unittest.TestCase):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 test_inventory([guard, receipt, refusal, real, broken])
 
+    def test_named_memory_and_validation_transcript(self):
+        info = "[INFO ] --- [2026-12-16 10:32:17] "
+        rows = [
+            info + "Starting test runner with 1 thread.",
+            info + "The random seed sent to every test is: 73.",
+            info + "Memory tracking is enabled. Tests will log their memory usage when complete.",
+            info + "< Final Mem/ Total Mem> <  Peak Mem> (#Free/Alloc) :: [package.test_name]",
+            "2026-12-16 19:11:10.020 private-none[1:2] Metal API Validation Enabled",
+            info + "< 0B/ 12B> < 12B> ( 1/ 1) :: video_source.a",
+            info + "< 0B/ 0B> < 0B> ( 0/ 0) :: video_source.b",
+            "Finished 2 tests in 1ms. All tests were successful.",
+        ]
+        names = {"video_source.a", "video_source.b"}
+        good = "\n".join(rows)
+        audit_protocol("", good, 0, names, "private-none")
+        for bad in (good.replace("source.a", "source.b"), good.replace("source.a", "source.c"),
+                    good.replace(" 1/ 1", " 0/ 1"), good.replace("0B/", "1B/"),
+                    good.replace("private-none", "private-speed"), good.replace("73.", "72."),
+                    good + "\nwarning", good + "\n" + rows[-1],
+                    *[good.replace(line, "") for line in rows]):
+            with self.assertRaises(ValueError):
+                audit_protocol("", bad, 0, names, "private-none")
+
     def test_command_failure_evidence_is_retained(self):
         cases = ((subprocess.TimeoutExpired(["odin"], 900, output=b"partial out", stderr=b"partial err"),
                   ("partial out", "partial err", "exit: timeout")),
@@ -61,7 +84,10 @@ class VerdictTests(unittest.TestCase):
         banner = "Metal API Validation Enabled\n"
         cases = ((success + banner, "", False),
                  (success, banner, False),
+                 (success, "2026-12-16 16:59:14.788 private-none[40079:4775768] " + banner, False),
                  (success, "", True),
+                 (success, "unexpected diagnostic " + banner, True),
+                 (success, "2026-12-16 16:59:14.788 private-none[40079:4775768] warning " + banner, True),
                  (success + banner, "validation warning: bad resource\n", True),
                  (success + banner + "GPU fault\n", "", True),
                  (success, banner + "MTLDebugDevice invalid resource\n", True),
@@ -90,6 +116,9 @@ class VerdictTests(unittest.TestCase):
                                       (success + success, 2, 0),
                                       (success + "Finished 3 tests\n", 2, 0),
                                       (success + "All tests were successful\n", 2, 0),
+                                      ("diagnostic: " + success, 2, 0),
+                                      (success.replace("successful.", "successful. extra"), 2, 0),
+                                      (success, 2, None), (success, 2, False),
                                       (success + "memory leaked\n", 2, 0),
                                       (success + "bad free\n", 2, 0),
                                       (success + "panic\n", 2, 0)):

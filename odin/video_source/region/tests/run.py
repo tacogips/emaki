@@ -1,4 +1,5 @@
 """Stage private bridge tests away from the parent package's test discovery."""
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -79,9 +80,10 @@ def test_inventory(sources):
 
 def check_output(output, count, returncode):
     output = re.sub(r"\x1b\[[0-9;]*m", "", output)
-    summaries = re.findall(r"\bFinished (\d+) tests?\b", output)
-    verdicts = re.findall(r"\b(?:All tests were|The test was) successful\b", output)
-    if (returncode or summaries != [str(count)] or len(verdicts) != 1 or
+    summaries = re.findall(r"(?m)^Finished (\d+) tests? in [^\r\n]+\. (?:All tests were|The test was) successful\.\r?$", output)
+    summary_mentions = re.findall(r"\bFinished \d+ tests?\b|\b(?:All tests were|The test was) successful\b", output)
+    if (type(returncode) is not int or returncode != 0 or summaries != [str(count)] or
+            len(summary_mentions) != 2 or
             re.search(r"leaked|bad free|panic", output, re.I) or
             re.search(r"(?im)^\s*(?:\[fail(?:ed)?\]|failed\b)", output)):
         raise ValueError("private bridge tests failed")
@@ -106,16 +108,20 @@ def run_test_command(command, destination, count):
           "\nexit:", result.returncode, "duration:", time.monotonic() - started, flush=True)
     check_output(result.stdout + "\n" + result.stderr, count, result.returncode)
     combined = result.stdout + "\n" + result.stderr
-    if ("Metal API Validation Enabled" not in combined or
+    banner = (r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
+              r"\.[0-9]{3} [A-Za-z0-9_.-]+\[[0-9]+:[0-9]+\] )?"
+              r"Metal API Validation Enabled")
+    if (not any(re.fullmatch(banner, line) for line in combined.splitlines()) or
             re.search(r"validation (?:error|failure|warning)|failed assertion|GPU fault|command buffer error|MTLDebug\w*.*(?:error|invalid|violat)", combined, re.I)):
         raise ValueError("private bridge Metal validation missing or reported failure")
+    return result
 
 
-def run(destination):
+def prepare(destination):
     destination.mkdir()
-    shutil.copytree(ROOT / "odin", destination / "odin")
+    shutil.copytree(ROOT / "odin", destination / "odin", symlinks=True)
     (destination / "vendor").mkdir()
-    shutil.copytree(ROOT / "vendor/gekko", destination / "vendor/gekko")
+    shutil.copytree(ROOT / "vendor/gekko", destination / "vendor/gekko", symlinks=True)
     package = destination / "odin/video_source"
     for source in TESTS.glob("*_test.odin"):
         target = package / source.name
@@ -124,14 +130,94 @@ def run(destination):
         shutil.copyfile(source, target)
     if not (package / "guard_test.odin").is_file():
         raise ValueError("missing private bridge test inventory")
-    count = test_inventory(file.read_text() for file in package.glob("*.odin"))
+    test_inventory(file.read_text() for file in package.glob("*.odin"))
+    verify_copy(destination)
+    return package
+
+
+def verify_copy(destination):
+    """Reject mismatches in either the staged source set or the file bytes."""
+    for folder in ("odin/video_source", "odin/media_playback", "odin/document", "odin/rich", "vendor/gekko"):
+        source = ROOT / folder
+        staged = destination / folder
+        def hashes(base):
+            return {p.relative_to(base): hashlib.sha256(p.read_bytes()).digest()
+                    for p in base.rglob("*") if p.suffix in (".odin", ".metal")}
+        expected = hashes(source)
+        if folder == "odin/video_source":
+            for test in TESTS.glob("*_test.odin"):
+                expected[Path(test.name)] = hashlib.sha256(test.read_bytes()).digest()
+        actual = hashes(staged)
+        if actual != expected:
+            changed = sorted(str(path) for path in actual.keys() | expected.keys()
+                             if actual.get(path) != expected.get(path))
+            raise ValueError(f"staged {folder} sources differ: {changed}")
+
+
+def expected_names(package):
+    names = []
+    for path in package.glob("*.odin"):
+        code = mask_noncode(path.read_text())
+        names.extend(re.findall(r"(?m)^@\(test\)\s*\n\s*(\w+)\s*::\s*proc\b", code))
+    if not names or len(set(names)) != len(names):
+        raise ValueError(f"missing or duplicate test names in {package}")
+    return {package.name + "." + name for name in names}
+
+
+def test_command(package, target, mode):
+    args = ["odin", "test", str(package), "-o:" + mode, "-vet", "-strict-style",
+            "-warnings-as-errors", "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_RANDOM_SEED=73",
+            "-define:ODIN_TEST_ALWAYS_REPORT_MEMORY=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
+            "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:" + str(target)]
+    if mode == "none":
+        args.append("-debug")
+    if package.name == "video_source":
+        args.extend(["-define:VIDEO_SOURCE_COUNTERS=true", "-define:PIXEL_BUFFER_COUNTERS=true"])
+    return args
+
+
+def audit_protocol(stdout, stderr, status, expected, binary=None):
+    if stdout or type(status) is not int or status != 0:
+        raise ValueError("unexpected Odin test stream or status")
+    rows, banners, summaries = [], [], []
+    headers = [
+        "Starting test runner with 1 thread.",
+        "The random seed sent to every test is: 73.",
+        "Memory tracking is enabled. Tests will log their memory usage when complete.",
+        "< Final Mem/ Total Mem> <  Peak Mem> (#Free/Alloc) :: [package.test_name]",
+    ]
+    for line in stderr.splitlines():
+        if not line.strip():
+            continue
+        if binary and re.fullmatch(r"\d{4}-\d\d-\d\d [\d:.]+ " + re.escape(binary) +
+                                   r"\[\d+:\d+\] Metal API Validation Enabled", line):
+            banners.append(line)
+        elif re.fullmatch(rf"Finished {len(expected)} tests in [\d.]+(?:ns|µs|ms|s)\. All tests were successful\.", line):
+            summaries.append(line)
+        elif line.startswith("[INFO ] --- [") and not summaries:
+            body = line.split("] ", 2)[-1]
+            if headers and body == headers[0]:
+                headers.pop(0)
+                continue
+            m = re.fullmatch(r"<\s*0B/[^>]+> <[^>]+> \(\s*(\d+)/\s*\1\) :: (\w+\.\w+)", body)
+            if headers or not m:
+                raise ValueError(f"unexpected runner record {body}")
+            rows.append(m[2])
+        else:
+            raise ValueError(f"unexpected Odin diagnostic {line}")
+    if (headers or len(banners) != int(binary is not None) or len(summaries) != 1 or
+            len(rows) != len(expected) or set(rows) != expected):
+        raise ValueError(f"incomplete test protocol missing={expected-set(rows)} extra={set(rows)-expected}")
+
+
+def run(destination):
+    package = prepare(destination)
+    names = expected_names(package)
     for mode in ("none", "speed"):
-        command = ["odin", "test", str(package), "-o:" + mode, "-vet", "-strict-style",
-                   "-warnings-as-errors", "-define:VIDEO_SOURCE_COUNTERS=true",
-                   "-define:PIXEL_BUFFER_COUNTERS=true", "-define:ODIN_TEST_THREADS=1",
-                   "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                   "-out:" + str(destination / ("private-" + mode))]
-        run_test_command(command, destination, count)
+        target = destination / ("private-" + mode)
+        result = run_test_command(test_command(package, target, mode), destination, len(names))
+        audit_protocol(result.stdout, result.stderr, result.returncode, names, target.name)
+        verify_copy(destination)
 
 
 if __name__ == "__main__":
