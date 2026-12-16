@@ -41,6 +41,21 @@ sample_region :: proc(src: Reference, layer: pb.Region, x, y: int) -> [4]f64 {
 	return value
 }
 
+// A center maps to a center iff its doubled coordinate in source texels
+// is an odd integer. Reflection preserves this test. A quarter turn swaps
+// the extents. Use wide products even when the signed destination is huge.
+center_axis :: proc(pixel: int, origin, extent: i64, texels: int) -> bool {
+	n := (2*(i128(pixel)-i128(origin))+1)*i128(texels)
+	return n % (2*i128(extent)) == i128(extent)
+}
+
+texel_center :: proc(src: Reference, layer: pb.Region, x,y: int) -> bool {
+	d := layer.destination
+	w,h := src.size.x,src.size.y
+	if int(layer.orientation)%2 == 1 {w,h = h,w}
+	return center_axis(x,d.x,d.width,w) && center_axis(y,d.y,d.height,h)
+}
+
 verify_region :: proc(src: Reference, bg, actual: []u8, layers: []pb.Region, route: string) {
 	check(len(actual) == len(bg) && len(bg) == CANVAS.x*CANVAS.y*4, "canvas length")
 	for y in 0 ..< CANVAS.y {
@@ -57,7 +72,12 @@ verify_region :: proc(src: Reference, bg, actual: []u8, layers: []pb.Region, rou
 					component := s[3] if ch == 3 else s[ch]*alpha
 					pixel[ch] = u8(clamp(math.round(component+f64(pixel[ch])*(1-alpha)), 0, 255))
 				}
-				tolerance += 2
+				if texel_center(src,layer,x,y) && math.round(s[3]) == 255 {
+					// An opaque center completely replaces any previous layer.
+					tolerance = 0
+				} else {
+					tolerance += 2
+				}
 			}
 			for value, ch in pixel {
 				if abs(int(value)-int(actual[offset+ch])) > tolerance {

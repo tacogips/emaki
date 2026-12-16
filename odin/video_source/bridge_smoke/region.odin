@@ -8,6 +8,7 @@ import vs "../"
 import mp "../../media_playback"
 import "../../rich"
 import gt "../../../vendor/gekko/gputest"
+import gpu "../../../vendor/gekko/gpu"
 import pb "../../../vendor/gekko/pixel_buffer"
 
 CANVAS :: [2]int{37,29}
@@ -19,13 +20,14 @@ Scene :: struct {
 }
 
 // A command is submitted once for all visible layers. Retire in reverse order.
-render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy := false, reject_last := false) -> []u8 {
+render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy := false, reject_last := false,
+                      clear := gpu.Clear_Color{0.125,0.25,0.375,0.5}) -> []u8 {
 	color: gt.Color
 	check(gt.make_color(scene.f, &color, size, .Shared) == .Ok, "region color")
 	defer check(gt.release_color(&color) == .Ok, "region release")
 	k: gt.Command
 	check(gt.begin(scene.f, &k, &color, size) == .Ok, "region begin")
-	_, opened := gt.open(&k, .Clear, {0.125,0.25,0.375,0.5})
+	_, opened := gt.open(&k, .Clear, clear)
 	check(opened == .Ok && gt.end(&k) == .Ok, "region clear")
 	cmd, target := gt.handle(&k), gt.target(&color)
 	keys: [2]vs.Receipt
@@ -110,6 +112,7 @@ region_cases :: proc(f: ^gt.Fixture, direct, alpha: bool, path := "") {
 	if alpha {source[3], source[7], source[11] = 0,96,192}
 	src := Reference{source[:],size,side*4}
 	if decoded {src.bytes = raw}
+	edge_cases(scene,src,name,alpha)
 	a := pb.Region{{-5,3,41,24},{4,-2,25,22},.Identity}
 	for orientation in pb.Orientation {
 		layer := a
@@ -129,7 +132,7 @@ region_cases :: proc(f: ^gt.Fixture, direct, alpha: bool, path := "") {
 		second := render_layers(scene,CANVAS,ba[:])
 		verify_region(src,bg,first,ab[:],name)
 		verify_region(src,bg,second,ba[:],name)
-		check(slice.equal(first,second) == (pass == 1), "distinguish layer order")
+		check_overlap(first,second,a,other,pass == 0)
 		delete(first)
 		delete(second)
 	}
@@ -143,4 +146,77 @@ region_cases :: proc(f: ^gt.Fixture, direct, alpha: bool, path := "") {
 	      p.command_retained == p.command_released && p.input_retained == p.input_released, "region ownership")
 	if direct {check(p.locks == 0 && p.upload_calls == 0 && c.swizzles == 0, "region direct")}
 	fmt.printfln("PASS regions direct=%v alpha=%v decoded=%v orientations=8 pairs=4 rejected=1",direct,alpha,decoded)
+}
+
+// Check every non-overlap pixel exactly between orderings. An image-level
+// difference alone could be caused by a stray write outside the overlap.
+check_overlap :: proc(ab,ba: []u8, a,b: pb.Region, overlap: bool) {
+	changed, shared, only_a, only_b := 0,0,0,0
+	for y in 0 ..< CANVAS.y {
+		for x in 0 ..< CANVAS.x {
+			i := 4*(y*CANVAS.x+x)
+			in_a := inside(a.destination,x,y) && inside(a.clip,x,y)
+			in_b := inside(b.destination,x,y) && inside(b.clip,x,y)
+			equal := slice.equal(ab[i:][:4],ba[i:][:4])
+			if in_a && in_b {
+				shared += 1
+				if !equal {changed += 1}
+			} else {
+				check(equal,"order changed a non-overlap pixel")
+				if in_a {only_a += 1}
+				if in_b {only_b += 1}
+			}
+		}
+	}
+	check(only_a > 0 && only_b > 0 && (shared > 0) == overlap &&
+	      (changed > 0) == overlap,"layer overlap witness")
+}
+
+edge_cases :: proc(scene: Scene, src: Reference, name: string, alpha: bool) {
+	full := pb.Pixel_Rect{0,0,37,29}
+	hi :: max(i64)
+	cases := []pb.Region{
+		{{-8,4,27,19},full,.Identity},
+		{{17,4,27,19},full,.CW90},
+		{{4,-6,27,19},full,.CW180},
+		{{4,19,27,19},full,.CW270},
+		{{-12,-7,61,43},{5,6,23,13},.Mirror},
+		{{-12,-7,61,43},{15,9,19,13},.Mirror},
+		{full,{36,28,1,1},.Mirror_CW90},
+		{{-1,-1,hi,hi},{0,0,hi,hi},.Mirror_CW270},
+		{{0,0,hi,hi},full,.CW90},
+	}
+	// Natural scale with an offset and cropped edges exercises exact
+	// opaque texel centers on both tiny sources and 64x64 decoded inputs.
+	natural := pb.Pixel_Rect{7,5,i64(src.size.x),i64(src.size.y)}
+	for pass in 0 ..< (2 if alpha else 1) {
+		clear := gpu.Clear_Color{0.125,0.25,0.375,0.5}
+		if pass == 1 {clear = {0.875,0.625,0.25,1}}
+		bg := render_layers(scene,CANVAS,nil,clear = clear)
+		defer delete(bg)
+		for orientation in pb.Orientation {
+			layer := [1]pb.Region{{natural,full,orientation}}
+			got := render_layers(scene,CANVAS,layer[:],clear = clear)
+			verify_region(src,bg,got,layer[:],name)
+			delete(got)
+		}
+		first: []u8
+		for c,i in cases {
+			layer := [1]pb.Region{c}
+			got := render_layers(scene,CANVAS,layer[:],clear = clear)
+			verify_region(src,bg,got,layer[:],name)
+			if i == 4 {
+				first = got
+				continue
+			}
+			if i == 5 {
+				for y in 9 ..< 19 {
+					j := 4*(y*CANVAS.x+15)
+					check(slice.equal(first[j:][:13*4],got[j:][:13*4]),"clip changed sample coordinates")
+				}
+				delete(first)
+			}
+			delete(got)
+		}
+	}
 }
