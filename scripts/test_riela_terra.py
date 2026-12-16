@@ -7,12 +7,17 @@ import tempfile
 import unittest
 
 import riela_terra as rt
+from odin_paths import build_dir
+
+
+def private_run():
+    return tempfile.TemporaryDirectory(prefix="run.", dir=build_dir(Path(__file__).resolve().parents[1]))
 
 
 class Fallback(unittest.TestCase):
     def test_terra_on_first_attempt_without_retry(self):
         source = Path(".riela/workflows/page-images")
-        with tempfile.TemporaryDirectory(dir=".raven") as root:
+        with private_run() as root:
             with mock.patch("sys.argv", ["riela_terra.py", "page-images", "--log", root + "/run.jsonl"]), \
                  mock.patch.object(rt, "run", return_value=1) as launch, \
                  mock.patch.object(rt.tempfile, "mkdtemp", return_value=root):
@@ -28,7 +33,7 @@ class Fallback(unittest.TestCase):
                     self.assertEqual(target.read_bytes(), node.read_bytes())
 
     def test_watch_underscored_workflow(self):
-        with tempfile.TemporaryDirectory(dir=".raven") as tmp:
+        with private_run() as tmp:
             log = Path(tmp) / "run.jsonl"
             log.write_text(json.dumps({"status": "completed"}) + "\n")
             args = ["riela_terra", "quad_store", "--watch", "42", "--log", str(log)]
@@ -72,7 +77,7 @@ class Fallback(unittest.TestCase):
     def test_retry_starts_at_failed_step_once_even_if_terra_also_fails(self):
         source = Path(".riela/workflows/page-images").resolve()
         for step in ("implement", "test"):
-            with self.subTest(step=step), tempfile.TemporaryDirectory(dir=".raven") as tmp:
+            with self.subTest(step=step), private_run() as tmp:
                 previous = Path.cwd()
                 os.chdir(tmp)
                 try:
@@ -104,7 +109,7 @@ class Fallback(unittest.TestCase):
 
     def test_terra_overlay_keeps_review_and_original(self):
         source = Path(".riela/workflows/page-images")
-        with tempfile.TemporaryDirectory(dir=".raven") as tmp:
+        with private_run() as tmp:
             clone = Path(tmp)/source.name
             self.assertTrue(rt.prepare(source, clone, "implement"))
             for path in source.rglob("*"):
