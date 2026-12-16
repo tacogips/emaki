@@ -42,6 +42,7 @@ Bridge :: struct {
 	capacity, used: int,
 	slots: [16]d.Slot,
 	records: [16]Event,
+	reservation: Reservation,
 }
 
 @(private)
@@ -119,6 +120,7 @@ retire :: proc(b: ^Bridge, i: u32) {
 	e := b.records[i]
 	if e.path == .Copy {sub(&counts.upload_live_bytes, u64(e.info.w)*u64(e.info.h)*4)}
 	b.records[i] = {}
+	if b.capacity == 1 {b.reservation = {}}
 }
 
 @(private)
@@ -191,58 +193,11 @@ encode_impl :: proc(b: ^Bridge, renderer: ^gpu.Renderer, cmd: ^gpu.Command, targ
 	pre := d.preflight(cmd != nil && target != nil && (region == nil || renderer != nil), b.used, b.capacity)
 	if pre == .Input {res.gpu = .Input; return}
 	if pre == .Full {res.gpu = .Full; return}
-	id := mp.session_id(b.session)
-	if id == 0 || mp.snapshot(b.session).phase == .Disposed {
-		res.playback.kind = .Disposed
-		return
-	}
-	if id != b.identity {res.playback.kind = .Stale; return}
-	f, st := mp.acquire_frame(b.session)
-	res.playback = st
-	if st.kind != .OK {return}
-	add(&counts.consumer_acquires)
-	res.info = {f.w, f.h, f.slot, f.pts_ms, f.size_bytes, f.backing_serial, f.emission_id, f.stride, f.reason}
-	e := Event{info = res.info, stamp = f.stamp}
-	defer drop(&f, e, res.phase)
-	if !fresh(b, f.stamp) {res.playback.kind = .Stale; return}
-	if err := mp.validate_payload(f, f.w, f.h); err != .None {
-		res.playback = {kind = .Failed, err = err}
-		return
-	}
-	if f.w > 16384 || f.h > 16384 || (f.kind == .RGBA && f.stride > 65536) {
-		res.gpu = .Dimensions
-		return
-	}
-	buf := rawptr(f.native.handle)
-	route, want, policy := Route.Native_Direct, pb.Path.Direct, pb.Policy.Direct_Only
-	if f.kind == .RGBA {
-		route, want, policy = .Software_Copy, .Copy, .Allow_Copy
-		buf, res.gpu = stage(f)
-		if res.gpu != .Ok {return}
-	}
-	e.image = uintptr(buf)
-	record(e, .BeforeAcquire, .Vacant, .Ok)
-	add(&counts.acquire_calls)
 	img: pb.Image
-	status := pb.Status.Mapping
-	if !refuse(.Acquire) {img, status = pb.acquire(&b.pool, pb.Buffer(buf), policy)}
-	res.gpu = status
-	e.ticket, e.path = img.ticket, img.path
-	if status == .Ok {
-		t := img.ticket
-		b.owner = t.owner
-		b.slots[t.slot] = d.import_effect(t.generation, stamp_key(f.stamp), u8(route), status == .Ok)
-		b.records[t.slot] = e
-		b.used += 1
-		charge(&counts.tickets_live, &counts.tickets_peak, 1)
-		if img.path == .Copy {charge(&counts.upload_live_bytes, &counts.upload_peak_bytes, u64(f.w)*u64(f.h)*4)}
-		res.phase = .Ready
-		res.receipt = {t, f.stamp, route}
-	}
-	record(e, .AfterAcquire, res.phase, status)
-	if route == .Software_Copy {CFRelease(buf)}
-	drop(&f, e, res.phase)
-	if status != .Ok {return}
+	want: pb.Path
+	res, img, want = import_current(b, nil)
+	if res.phase != .Ready {return}
+	e := b.records[img.ticket.slot]
 	// Override observations only after recording the real import and its debts.
 	when ODIN_TEST {
 		if region != nil && region_faults.path > 0 {
@@ -288,5 +243,64 @@ encode_impl :: proc(b: ^Bridge, renderer: ^gpu.Renderer, cmd: ^gpu.Command, targ
 			res.receipt = {}
 		}
 	}
+	return
+}
+
+// Both render paths transfer the decoder lease into the pool before checking
+// imported geometry. A successful import always returns a recorded receipt.
+@(private)
+import_current :: proc(b: ^Bridge, expected: ^mp.Display_Stamp) -> (res: Result, img: pb.Image, want: pb.Path) {
+	id := mp.session_id(b.session)
+	if id == 0 || mp.snapshot(b.session).phase == .Disposed {
+		res.playback.kind = .Disposed
+		return
+	}
+	if id != b.identity {res.playback.kind = .Stale; return}
+	f, st := mp.acquire_frame(b.session)
+	res.playback = st
+	if st.kind != .OK {return}
+	add(&counts.consumer_acquires)
+	res.info = {f.w, f.h, f.slot, f.pts_ms, f.size_bytes, f.backing_serial, f.emission_id, f.stride, f.reason}
+	e := Event{info = res.info, stamp = f.stamp}
+	defer drop(&f, e, res.phase)
+	if (expected != nil && f.stamp != expected^) || !fresh(b, f.stamp) {res.playback.kind = .Stale; return}
+	if err := mp.validate_payload(f, f.w, f.h); err != .None {
+		res.playback = {kind = .Failed, err = err}
+		return
+	}
+	if f.w > 16384 || f.h > 16384 || (f.kind == .RGBA && f.stride > 65536) {
+		res.gpu = .Dimensions
+		return
+	}
+	buf := rawptr(f.native.handle)
+	route, policy := Route.Native_Direct, pb.Policy.Direct_Only
+	want = .Direct
+	if f.kind == .RGBA {
+		route, want, policy = .Software_Copy, .Copy, .Allow_Copy
+		buf, res.gpu = stage(f)
+		if res.gpu != .Ok {return}
+	}
+	e.image = uintptr(buf)
+	record(e, .BeforeAcquire, .Vacant, .Ok)
+	add(&counts.acquire_calls)
+	status := pb.Status.Mapping
+	if !refuse(.Acquire) {img, status = pb.acquire(&b.pool, pb.Buffer(buf), policy)}
+	res.gpu = status
+	e.ticket, e.path = img.ticket, img.path
+	if status == .Ok {
+		t := img.ticket
+		b.owner = t.owner
+		b.slots[t.slot] = d.import_effect(t.generation, stamp_key(f.stamp), u8(route), status == .Ok)
+		b.records[t.slot] = e
+		b.used += 1
+		charge(&counts.tickets_live, &counts.tickets_peak, 1)
+		if img.path == .Copy {charge(&counts.upload_live_bytes, &counts.upload_peak_bytes, u64(f.w)*u64(f.h)*4)}
+		res.phase = .Ready
+		res.receipt = {t, f.stamp, route}
+	}
+	record(e, .AfterAcquire, res.phase, status)
+	if route == .Software_Copy {CFRelease(buf)}
+	drop(&f, e, res.phase)
+	if status != .Ok {return}
 	return
 }

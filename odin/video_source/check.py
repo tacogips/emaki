@@ -167,6 +167,7 @@ class Gate:
 
     def smoke(self, stage, flags):
         guards = [f"PASS guards direct={d} discards=2 readbacks=1" for d in ("true", "false")]
+        guards.extend(f"PASS ordered direct={d} pixels=24 issued=2 skipped=1" for d in ("true", "false"))
         off = self.base / f"bridge-smoke-disabled-{stage}"
         disabled = [flag for flag in flags if not flag.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
         self.run(stage, ["odin", "build", PKG / "bridge_smoke", *disabled,
