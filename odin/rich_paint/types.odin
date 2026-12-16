@@ -124,6 +124,27 @@ Media_Provider :: struct {
 	draw: Media_Proc, // nil: every slot stays empty
 }
 
+// routing_provider records media operations for a scoped consumer. Ordinary
+// replay must fail closed if it encounters this marker.
+routing_provider :: proc() -> Media_Provider {
+	return Media_Provider{nil, routing_draw}
+}
+
+// Scoped admission must accept only the canonical marker, including its nil
+// context. A different callback or a borrowed context is not routing authority.
+@(private)
+is_routing_provider :: proc(provider: Media_Provider) -> bool {
+	return provider.user == nil && provider.draw == routing_draw
+}
+
+@(private)
+routing_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Request) -> bool {
+	_ = user
+	_ = enc
+	_ = request
+	return false
+}
+
 Gutter :: struct {
 	enabled:     bool,
 	family:      string, // base font family of the editor

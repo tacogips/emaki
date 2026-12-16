@@ -665,12 +665,16 @@ prepare_panel :: proc(p: ^Painter, frame: Frame_Handle, view: rl.View, params: ^
 	if p == nil || !p.ready {
 		return {}, .Not_Ready
 	}
+	if painter_excluded(p) {
+		return {}, .Busy
+	}
 	if params == nil {
 		return {}, .Bad_Input
 	}
 	if _, err := ledger_check_open(&p.ledger, frame); err != .None {
 		return {}, err
 	}
+	if frame_rec(p,frame.slot).binding.owner != 0 {return {},.Busy}
 	fr := frame_rec(p, frame.slot)
 	nq, nd, nm, ns := len(fr.quads), len(fr.draws), len(fr.medias), len(fr.spans)
 	b := Build {

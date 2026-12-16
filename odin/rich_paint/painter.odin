@@ -35,6 +35,13 @@ Panel_Rec :: struct {
 // Per-slot storage, reused (capacity retained) from frame to frame. Operations are
 // stored by index so growth never invalidates anything.
 Frame_Rec :: struct {
+	binding: Frame_Binding,
+	submitted: Token,
+	command: ^gpu.Command,
+	renderer: ^gpu.Renderer,
+	renderer_snapshot: gpu.Renderer,
+	clear_pass: bool,
+	clear_color: gpu.Clear_Color,
 	target:  ^gpu.Texture,
 	logical: [2]f64,
 	pixels:  [2]int,
@@ -49,6 +56,15 @@ Frame_Rec :: struct {
 Media_Index :: struct {
 	id:    u64,
 	index: int,
+}
+
+// A hold protects all writable atlas pages until command disposition is known.
+// Its identity is populated by the scoped owner when that protocol is installed.
+Painter_Hold_Kind :: enum {None, Uncertain, Quarantine}
+Painter_Hold :: struct {
+	kind: Painter_Hold_Kind,
+	frame: Frame_Handle,
+	owner, serial: u64,
 }
 
 // Painter must stay at a stable address and be destroyed after every frame completed.
@@ -79,7 +95,14 @@ Painter :: struct {
 	cold_hit:      bool, // the panel being prepared rastered something
 	leaked_ids:    int, // entry ids lost to a failed free-list append (never expected)
 	faults:        Faults, // test-only fault injection
+	traversing:    bool, // excludes reentrant painter mutation during callbacks
+	hold:          Painter_Hold,
 	ready:         bool,
+}
+
+@(private)
+painter_excluded :: proc(p: ^Painter) -> bool {
+	return p.traversing || p.hold.kind != .None
 }
 
 // painter_init borrows a ready renderer and Gekko text painter (same device) and owns
@@ -87,6 +110,9 @@ Painter :: struct {
 painter_init :: proc(p: ^Painter, renderer: ^gpu.Renderer, tp: ^text.Painter, allocator: A, limits := DEFAULT_LIMITS) -> Error {
 	if p == nil || renderer == nil || tp == nil || allocator.procedure == nil {
 		return .Bad_Input
+	}
+	if p.ready && painter_excluded(p) {
+		return .Busy
 	}
 	if limits.max_frames <= 0 || limits.max_panels <= 0 || limits.max_cache_entries <= 0 || limits.max_cache_entries > MAX_CACHE_ENTRIES ||
 	   limits.max_cache_bytes == 0 || limits.max_fonts <= 0 || limits.max_span <= 0 || limits.max_ops <= 0 {
@@ -178,7 +204,7 @@ painter_destroy :: proc(p: ^Painter) -> Error {
 	if p == nil || !p.ready {
 		return .None
 	}
-	if !ledger_idle(&p.ledger) {
+	if painter_excluded(p) || !ledger_idle(&p.ledger) {
 		return .Pinned
 	}
 	painter_release(p)
@@ -226,6 +252,9 @@ begin_frame :: proc(
 	if p == nil || !p.ready {
 		return {}, .Not_Ready
 	}
+	if painter_excluded(p) {
+		return {}, .Busy
+	}
 	if cmd == nil || descriptor == nil || target == nil {
 		return {}, .Bad_Input
 	}
@@ -252,6 +281,11 @@ begin_frame :: proc(
 	clear(&fr.spans)
 	clear(&fr.panels)
 	fr.target = target
+	fr.command = cmd
+	fr.renderer = p.renderer
+	fr.renderer_snapshot = p.renderer^
+	fr.clear_pass = clear_pass
+	fr.clear_color = clear_color
 	fr.logical = logical_size
 	fr.pixels = {w, h}
 	fr.scale = scale
@@ -265,6 +299,10 @@ submit :: proc(p: ^Painter, frame: Frame_Handle) -> (Token, Error) {
 	if p == nil || !p.ready {
 		return {}, .Not_Ready
 	}
+	if painter_excluded(p) {
+		return {}, .Busy
+	}
+	if _,e := ledger_frame(&p.ledger,frame); e == .None && frame_rec(p,frame.slot).binding.owner != 0 {return {}, .Busy}
 	token, err := ledger_submit(&p.ledger, frame)
 	return token, err
 }
@@ -275,6 +313,15 @@ abort :: proc(p: ^Painter, frame: Frame_Handle) -> Error {
 	if p == nil || !p.ready {
 		return .Not_Ready
 	}
+	if painter_excluded(p) {
+		return .Busy
+	}
+	if _,e := ledger_frame(&p.ledger,frame); e == .None && frame_rec(p,frame.slot).binding.owner != 0 {return .Busy}
+	return abort_locked(p,frame)
+}
+
+@(private)
+abort_locked :: proc(p: ^Painter,frame: Frame_Handle) -> Error {
 	err := ledger_abort(&p.ledger, frame)
 	if err == .None {
 		p.stats.aborted += 1
@@ -290,6 +337,15 @@ complete :: proc(p: ^Painter, token: Token) -> Error {
 	if p == nil || !p.ready {
 		return .Not_Ready
 	}
+	if painter_excluded(p) {
+		return .Busy
+	}
+	if _,e := ledger_frame(&p.ledger,Frame_Handle{token.owner,token.slot,token.gen}); e == .None && frame_rec(p,token.slot).binding.owner != 0 {return .Busy}
+	return complete_locked(p,token)
+}
+
+@(private)
+complete_locked :: proc(p: ^Painter,token: Token) -> Error {
 	err := ledger_complete(&p.ledger, token)
 	if err == .None {
 		p.stats.retired += 1
@@ -307,4 +363,11 @@ frame_clear :: proc(p: ^Painter, slot: u32) {
 	clear(&fr.spans)
 	clear(&fr.panels)
 	fr.target = nil
+	fr.command = nil
+	fr.binding = {}
+	fr.submitted = {}
+	fr.renderer = nil
+	fr.renderer_snapshot = {}
+	fr.clear_pass = false
+	fr.clear_color = {}
 }

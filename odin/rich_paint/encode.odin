@@ -16,9 +16,38 @@ package rich_paint
 import gpu "../../vendor/gekko/gpu"
 import ga "../../vendor/gekko/atlas"
 
+// Shared calculations for legacy replay and the planned scoped traversal.
+// The frame owns all referenced data.
+@(private)
+panel_sprite_range :: proc(spans: []Span) -> (first, last: int) {
+	first = -1
+	for span in spans {
+		if span.kind != .Sprite {continue}
+		if first < 0 {first = span.first}
+		last = span.first + span.count
+	}
+	return
+}
+
+@(private)
+media_request :: proc(fr: ^Frame_Rec, op: Media_Op) -> Media_Request {
+	return {
+		id      = op.id,
+		slot    = op.slot,
+		clip    = op.clip,
+		clip_px = op.clip_px,
+		logical = fr.logical,
+		pixels  = fr.pixels,
+		scale   = fr.scale,
+	}
+}
+
 encode_panel :: proc(p: ^Painter, panel: Panel_Handle, enc: ^gpu.Encoder) -> Error {
 	if p == nil || !p.ready {
 		return .Not_Ready
+	}
+	if painter_excluded(p) {
+		return .Busy
 	}
 	if enc == nil {
 		return .Bad_Input
@@ -26,6 +55,8 @@ encode_panel :: proc(p: ^Painter, panel: Panel_Handle, enc: ^gpu.Encoder) -> Err
 	if err := ledger_encode_check(&p.ledger, panel); err != .None {
 		return err
 	}
+	p.traversing = true
+	defer p.traversing = false
 	fr := frame_rec(p, panel.frame.slot)
 	rec := fr.panels[panel.index]
 	spans := fr.spans[rec.span_first:rec.span_first + rec.span_count]
@@ -34,12 +65,7 @@ encode_panel :: proc(p: ^Painter, panel: Panel_Handle, enc: ^gpu.Encoder) -> Err
 	}
 	// Panel draws are appended in paint order. Validate just this panel's
 	// contiguous slice once before the first quad or media callback.
-	first, last := -1, 0
-	for span in spans {
-		if span.kind != .Sprite {continue}
-		if first < 0 {first = span.first}
-		last = span.first + span.count
-	}
+	first, last := panel_sprite_range(spans)
 	prepared: ga.Prepared
 	if first >= 0 {
 		checked, err := ga.preflight(&p.pipeline, enc, fr.target, fr.pixels,
@@ -70,15 +96,7 @@ encode_panel :: proc(p: ^Painter, panel: Panel_Handle, enc: ^gpu.Encoder) -> Err
 					failure = .Bad_Input
 					break loop
 				}
-				request := Media_Request {
-					id      = op.id,
-					slot    = op.slot,
-					clip    = op.clip,
-					clip_px = box,
-					logical = fr.logical,
-					pixels  = fr.pixels,
-					scale   = fr.scale,
-				}
+				request := media_request(fr, op)
 				media_calls += 1
 				ok := rec.provider.draw(rec.provider.user, enc, &request)
 				// The callback may have switched pipelines and scissors: rebind the
@@ -91,12 +109,7 @@ encode_panel :: proc(p: ^Painter, panel: Panel_Handle, enc: ^gpu.Encoder) -> Err
 			}
 		}
 	}
-	p.stats.quad_draws += quad_stats.draws
-	p.stats.sprite_draws += sprite_stats.draws
-	p.stats.batch_flushes += sprite_stats.flushes
-	p.stats.page_switches += sprite_stats.page_switches
-	p.stats.scissor_sets += sprite_stats.scissor_sets
-	p.stats.media_calls += media_calls
+	add_stats(p,quad_stats,sprite_stats,media_calls)
 	if failure != .None {
 		ledger_encode_finish(&p.ledger, panel, true)
 		return failure

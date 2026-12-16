@@ -202,6 +202,9 @@ atlas_make_entry_room :: proc(p: ^Painter) -> Error {
 // atlas_place finds room for a w x h region: an existing page, a new page, or a reset
 // page, in that order. Failure changes no region.
 atlas_place :: proc(p: ^Painter, w, h: int) -> (page: u32, r: Atlas_Region, err: Error) {
+	if painter_excluded(p) {
+		return 0, {}, .Busy
+	}
 	dim := p.dim
 	if w <= 0 || h <= 0 || w > int(dim) || h > int(dim) {
 		p.stats.alloc_failures += 1
@@ -263,6 +266,9 @@ atlas_place :: proc(p: ^Painter, w, h: int) -> (page: u32, r: Atlas_Region, err:
 
 // atlas_write copies a bitmap into its region. Synchronous: the bitmap is free afterwards.
 atlas_write :: proc(p: ^Painter, page: u32, r: Atlas_Region, bm: ^text.Bitmap) -> Error {
+	if painter_excluded(p) {
+		return .Busy
+	}
 	if fault_hit(&p.faults.write) {
 		return .Metal
 	}
@@ -289,6 +295,9 @@ atlas_write :: proc(p: ^Painter, page: u32, r: Atlas_Region, bm: ^text.Bitmap) -
 // It also forgets the regions of the released pages.
 painter_trim :: proc(p: ^Painter) -> (released: int) {
 	if p == nil || !p.ready {
+		return 0
+	}
+	if painter_excluded(p) {
 		return 0
 	}
 	for i in 0 ..< len(p.pages) {
