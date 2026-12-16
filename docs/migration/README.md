@@ -7,6 +7,9 @@ Replace old signatures, file formats, CLI spelling, IPC and frameworks freely.
 Use clean test profiles and preserve original documents. Retire an old path
 only after recording which new operation covers it or the explicit scope cut.
 
+See the [delivery sequence](delivery.md) for Noko priorities, shared library
+consumers and Riela recovery checks.
+
 ## Evidence map
 
 Read [cross-project decisions](decisions.md) and [body line references](gates.tsv)
