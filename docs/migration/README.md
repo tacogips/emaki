@@ -9,6 +9,9 @@ only after recording which new operation covers it or the explicit scope cut.
 
 ## Evidence map
 
+Read [cross-project decisions](decisions.md) and [body line references](gates.tsv)
+alongside the path inventories before assigning implementation or review.
+
 | Pinned tree | Tracked paths | Design / plan paths | Rust | Historical dispatch entries |
 |---|---:|---:|---:|---:|
 | [Emaki](emaki.tsv) 6937479 | 1,050 | 21 / 254 | 184 | 65 |
@@ -22,7 +25,7 @@ The broader inventory also captures the later verification files.
 
 Run `python3 -B scripts/migration_sources.py --check` with sibling Git
 checkouts and full history. The script reads committed blobs without checking
-out old code. Without --check it regenerates the five tables. Path matches
+out old code. Without --check it regenerates the six tables. Path matches
 suggest reviewers. Integration owns uncategorized items. Line numbers identify
 Markdown checklist markers and candidate review headings, including examples.
 Use `git -C ../bukko show de61b84:impl-plans/completed/mf-03-epub-adapter.md`
