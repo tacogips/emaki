@@ -7,7 +7,7 @@ import tempfile
 
 work = Path(tempfile.mkdtemp(dir=".raven", prefix="terminal-controls.")).resolve()
 print(work, flush=True)
-shutil.copytree("odin", work / "odin", ignore=shutil.ignore_patterns(".raven", ".git"))
+shutil.copytree("odin", work / "odin", symlinks=True, ignore=shutil.ignore_patterns(".raven", ".git"))
 shutil.copytree("lean-odin", work / "lean-odin")
 (work / "vendor").symlink_to(Path("vendor").resolve(), target_is_directory=True)
 (work / "tests").symlink_to(Path("tests").resolve(), target_is_directory=True)
