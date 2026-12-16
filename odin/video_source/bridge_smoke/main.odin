@@ -169,6 +169,9 @@ main :: proc() {
 	defer gt.destroy(&f)
 	run(&f, true)
 	run(&f, false)
+	region_cases(&f, true, false)
+	region_cases(&f, false, false)
+	region_cases(&f, false, true)
 	if len(os.args) == 2 {
 		path := os.args[1]
 		frames: [4]fg.Frame_Spec
@@ -182,6 +185,8 @@ main :: proc() {
 		check_repeat(path, true)
 		run(&f, true, path, true)
 		run(&f, false, path, true)
+		region_cases(&f, true, false, path)
+		region_cases(&f, false, false, path)
 		check(av.native_balance() == initial, "AVFoundation release")
 	}
 }

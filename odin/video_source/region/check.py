@@ -298,11 +298,24 @@ def compare_region_vectors(outputs):
     expected_keys |= {f"cancel {p} {success}" for p in range(3) for success in range(2)}
     expected_keys |= {f"poll {p} {result} {fresh}" for p in range(3)
                       for result in range(4) for fresh in range(2)}
+    expected_keys |= {f"preflight {handles} {capacity} {used}"
+                      for handles in range(2) for capacity in range(1, 17)
+                      for used in range(capacity + 2)}
+    expected_keys |= {f"composed {status} {encoded} {success}"
+                      for status in range(9) for encoded in range(2) for success in range(2)}
+    expected_keys |= {f"receipt {mask} {phase} {op}" for mask in range(1024)
+                      for phase in range(3) for op in range(3)}
     tables = []
     for output in outputs:
         table = {}
         for row in output.splitlines():
             match = re.fullmatch(r"((?:region [0-2] [01] [01]|cancel [0-2] [01]|poll [0-2] [0-3] [01])) \| ([0-2] [01] [01])", row)
+            if not match:
+                match = re.fullmatch(r"(preflight [01] (?:[1-9]|1[0-6]) (?:0|[1-9]|1[0-7])) \| ([0-2])", row)
+            if not match:
+                match = re.fullmatch(r"(composed [0-8] [01] [01]) \| ([0-8] [0-2] [01] [01] [01] [01])", row)
+            if not match:
+                match = re.fullmatch(r"(receipt (?:0|[1-9][0-9]{0,3}) [0-2] [0-2]) \| ([0-4])", row)
             if not match or match[1] in table:
                 raise ValueError("malformed or duplicate region vector")
             table[match[1]] = match[2]
@@ -314,10 +327,10 @@ def compare_region_vectors(outputs):
 
 
 def region_vector_control(evidence):
-    """Compare all twelve basic region decisions in both compiler modes.
+    """Compare region, cancellation and polling decisions in both modes.
 
     This control is deliberately separate from the full vectors stage: it
-    does not yet cover composed cleanup, receipt gates, or the other families.
+    does not yet cover composed cleanup or receipt gates.
     """
     proof = ROOT / "odin/video_source/region/Verified.lean"
     oracle = ROOT / "odin/video_source/region/Oracle.lean"
@@ -373,10 +386,34 @@ def audit_trace_envelope(trace, steps, path):
     if (trace["#meta"].get("status") != "ok" or not isinstance(states, list) or
             any(not isinstance(state, dict) for state in states) or
             len(states) != steps + 1 or states[0].get("op") != "init" or
-            any(state.get("op") not in {"draw", "cancel", "finish", "seek"}
+            any(not isinstance(state.get("op"), str) or
+                state["op"] not in {"draw", "cancel", "finish", "seek"}
                 for state in states[1:])):
         raise ValueError(f"malformed or incomplete trace: {path}")
     return [state["op"] for state in states]
+
+
+def audit_directed_inputs(trace, name):
+    """Check the actual inputs of each directed regression, not just its labels."""
+    cases = {
+        "skipRetryTest": [("init", 0, 0, 0, 0), ("draw", 0, 1, 0, 0),
+                          ("cancel", 0, 0, 0, 0), ("cancel", 0, 0, 0, 1),
+                          ("draw", 0, 1, 1, 0), ("finish", 0, 1, 0, 0)],
+        "sharedSkipTest": [("init", 0, 0, 0, 0), ("draw", 0, 1, 1, 0),
+                           ("draw", 1, 1, 0, 1), ("seek", 0, 0, 0, 0),
+                           ("finish", 0, 1, 0, 0)],
+    }
+    if name not in cases or not isinstance(trace, dict) or not isinstance(trace.get("states"), list):
+        raise ValueError("invalid directed trace")
+    states = trace["states"]
+    if len(states) != len(cases[name]):
+        raise ValueError("wrong directed trace length")
+    for row, (op, index, ok, encoded, cleanup) in zip(states, cases[name]):
+        if (not isinstance(row, dict) or row.get("op") != op or
+                row.get("index") != {"#bigint": str(index)} or
+                any(type(row.get(key)) is not bool or row[key] != bool(value)
+                    for key, value in (("ok", ok), ("encoded", encoded), ("cleanup", cleanup)))):
+            raise ValueError(f"wrong directed trace inputs: {name}")
 
 
 def region_trace_control(evidence):
@@ -439,12 +476,68 @@ def region_trace_control(evidence):
             ops = audit_trace_envelope(trace, steps, path)
             if prefix in expected_directed and ops != expected_directed[prefix]:
                 raise ValueError(f"wrong directed trace actions: {path}")
+            if prefix in expected_directed:
+                audit_directed_inputs(trace, prefix)
             observed.update(ops[1:])
             files.append(path)
     all_traces = set(work.glob("*.itf.json"))
     if (len(files) != 202 or set(files) != all_traces or
             observed != {"draw", "cancel", "finish", "seek"}):
         raise ValueError("trace inventory or operation coverage mismatch")
+    return name
+
+
+def audit_odin_replay(results, trace_count):
+    """Require both compiled replay runs to report the complete clean suite."""
+    if type(trace_count) is not int or trace_count != 202 or len(results) != 4:
+        raise ValueError("incomplete Odin replay inventory")
+    for stdout, stderr, status in (results[1], results[3]):
+        if (type(status) is not int or status != 0 or stderr or
+                stdout != f"Replayed {trace_count} traces (region) leaks=0 bad_frees=0\n"):
+            raise ValueError("invalid Odin replay verdict")
+
+
+def audit_region_smoke(stdout, stderr, status):
+    """Check the five distinct smoke cases; this is not native acceptance."""
+    if type(status) is not int or status != 0:
+        raise ValueError("region smoke failed")
+    expected = {
+        f"PASS regions direct={direct} alpha={alpha} decoded={decoded} orientations=8 pairs=4 rejected=1"
+        for direct, alpha, decoded in (
+            ("true", "false", "false"), ("false", "false", "false"),
+            ("false", "true", "false"), ("true", "false", "true"),
+            ("false", "false", "true"),
+        )
+    }
+    markers = [line for line in stdout.splitlines() if line.startswith("PASS regions")]
+    combined = stdout + "\n" + stderr
+    if len(markers) != len(expected) or set(markers) != expected:
+        raise ValueError("incomplete or duplicate region smoke markers")
+    if ("Metal API Validation Enabled" not in combined or
+            re.search(r"validation error|failed assertion|GPU fault|command buffer error", combined, re.I)):
+        raise ValueError("Metal validation missing or reported failure")
+
+
+def region_smoke_control(evidence):
+    """Run both real smoke builds with a generated movie and Metal validation."""
+    env = dict(os.environ, MTL_DEBUG_LAYER="1")
+    commands = []
+    for mode in ("none", "speed"):
+        binary = evidence / ("region-smoke-" + mode)
+        flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
+                 "-define:VIDEO_SOURCE_COUNTERS=true", "-define:PIXEL_BUFFER_COUNTERS=true"]
+        if mode == "none":
+            flags.append("-debug")
+        commands.extend([
+            ["odin", "build", "odin/video_source/bridge_smoke", *flags, "-out:" + str(binary)],
+            [str(binary), str(evidence / ("region-smoke-" + mode + ".mov"))],
+        ])
+    results = []
+    name = run_stage(evidence, "region-smoke-control", commands, env=env, results=results)
+    if len(results) != 4:
+        raise ValueError("incomplete region smoke transcript")
+    for result in (results[1], results[3]):
+        audit_region_smoke(*result)
     return name
 
 
@@ -456,6 +549,25 @@ def main():
         stages["lean"] = lean_stage(evidence)
         region_model_control(evidence)
         region_trace_control(evidence)
+        run_stage(evidence, "region-replay-control", [
+            [sys.executable, "-B", "odin/video_source/region/replay/control.py",
+             str(evidence / ("region-vectors-" + mode)), str(evidence / "region-traces")]
+            for mode in ("debug", "speed")
+        ])
+        # Compiled replay of the current limited model; this is supplemental
+        # until the complete lifecycle and all approved observations exist.
+        trace_paths = sorted((evidence / "region-traces").glob("*.itf.json"))
+        commands = []
+        for mode in ("none", "speed"):
+            binary = evidence / ("region-replay-" + mode)
+            commands.append(["odin", "build", "odin/video_source/region/replay",
+                             "-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
+                             "-out:" + str(binary)])
+            commands.append([str(binary), *map(str, trace_paths)])
+        results = []
+        run_stage(evidence, "region-odin-replay-control", commands, results=results)
+        audit_odin_replay(results, len(trace_paths))
+        region_smoke_control(evidence)
         # Do not publish a partial manifest or pretend that existing parent
         # checks cover the new feature. This gate must be replaced with the
         # actual stage runners and strict validation as they are implemented.

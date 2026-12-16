@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Negative controls for the incomplete region evidence gate."""
 import json
+import importlib.util
 import os
 import time
 from pathlib import Path
@@ -11,6 +12,49 @@ import unittest
 from unittest import mock
 
 import check
+
+spec = importlib.util.spec_from_file_location("region_replay_control", Path(__file__).parent / "replay/control.py")
+replay_control = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(replay_control)
+
+
+class ReplayControls(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-replay-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.path = Path(self.temp.name) / "trace.itf.json"
+        number = lambda value: {"#bigint": str(value)}
+        slot = {"phase": number(0), "gen": number(0), "stamp": number(0)}
+        state = {"a": slot, "b": slot, **{key: number(0) for key in
+                 ("imports", "retired", "binds", "commands", "published")}, "current": number(1)}
+        row = {"#meta": {}, "op": "init", "index": number(0), "ok": False,
+               "encoded": False, "cleanup": False, "s": state}
+        self.trace = {"#meta": {"status": "ok"}, "states": [row]}
+
+    def replay(self, trace):
+        self.path.write_text(json.dumps(trace), encoding="utf-8")
+        replay_control.replay(self.path, {})
+
+    def test_initial_state_is_compared_and_empty_or_failed_trace_rejected(self):
+        self.replay(self.trace)
+        for bad in ({"#meta": {"status": "ok"}, "states": []},
+                    {"#meta": {"status": "error"}, "states": self.trace["states"]},
+                    {"#meta": {"status": "ok"}, "states": [None]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.replay(bad)
+        self.trace["states"][0]["s"]["current"] = {"#bigint": "2"}
+        with self.assertRaisesRegex(ValueError, r"step=0 field=current expected=2 actual=1"):
+            self.replay(self.trace)
+
+    def test_duplicate_json_keys_are_rejected(self):
+        self.path.write_text('{"#meta":{"status":"ok"},"states":[],"states":[]}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "duplicate trace key"):
+            replay_control.replay(self.path, {})
+
+    def test_unused_operation_inputs_are_checked(self):
+        self.trace["states"][0]["cleanup"] = True
+        with self.assertRaisesRegex(ValueError, "invalid init"):
+            self.replay(self.trace)
 
 
 class MutationVerdictControls(unittest.TestCase):
@@ -64,6 +108,46 @@ class MutationVerdictControls(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check.audit_mutation_verdict(good, 1, trace="visible", step=2,
                                                 field="cmd_acq", expected=expected, actual=actual)
+
+
+class RegionSmokeControls(unittest.TestCase):
+    def test_exact_case_inventory_and_validation(self):
+        good = "\n".join(
+            f"PASS regions direct={d} alpha={a} decoded={v} orientations=8 pairs=4 rejected=1"
+            for d, a, v in (("true", "false", "false"), ("false", "false", "false"),
+                            ("false", "true", "false"), ("true", "false", "true"),
+                            ("false", "false", "true"))) + "\n"
+        validation = "Metal API Validation Enabled\n"
+        check.audit_region_smoke(good, validation, 0)
+        for stdout, stderr, status in (
+                (good.rsplit("\n", 2)[0] + "\n", validation, 0),
+                (good + good.splitlines()[0] + "\n", validation, 0),
+                (good.replace("pairs=4", "pairs=3", 1), validation, 0),
+                (good, "", 0), (good, validation + "GPU fault\n", 0),
+                (good, validation, 1), (good, validation, False)):
+            with self.subTest(stdout=stdout, stderr=stderr, status=status), self.assertRaises(ValueError):
+                check.audit_region_smoke(stdout, stderr, status)
+
+
+class OdinReplayVerdictControls(unittest.TestCase):
+    def test_requires_both_complete_clean_verdicts(self):
+        build = ("", "", 0)
+        good = ("Replayed 202 traces (region) leaks=0 bad_frees=0\n", "", 0)
+        check.audit_odin_replay([build, good, build, good], 202)
+        for bad in (("", "", 0),
+                    (good[0].replace("202", "201"), "", 0),
+                    (good[0] + "extra\n", "", 0),
+                    (good[0], "memory error\n", 0),
+                    (good[0], "", 1),
+                    (good[0].replace("leaks=0", "leaks=1"), "", 0)):
+            for index in (1, 3):
+                results = [build, good, build, good]
+                results[index] = bad
+                with self.subTest(bad=bad, index=index), self.assertRaises(ValueError):
+                    check.audit_odin_replay(results, 202)
+        for count, results in ((201, [build, good, build, good]), (202, [build, good])):
+            with self.assertRaises(ValueError):
+                check.audit_odin_replay(results, count)
 
 
 class QuintVerdictControls(unittest.TestCase):
@@ -144,10 +228,33 @@ class RegionVectorControls(unittest.TestCase):
                       for p in range(3) for success in range(2)]
         self.rows += [f"poll {p} {result} {fresh} | 0 0 0"
                       for p in range(3) for result in range(4) for fresh in range(2)]
+        self.rows += [f"preflight {handles} {capacity} {used} | 0"
+                      for handles in range(2) for capacity in range(1, 17)
+                      for used in range(capacity + 2)]
+        self.rows += [f"composed {status} {encoded} {success} | 0 0 0 0 0 0"
+                      for status in range(9) for encoded in range(2) for success in range(2)]
+        self.rows += [f"receipt {mask} {phase} {op} | 0"
+                      for mask in range(1024) for phase in range(3) for op in range(3)]
         self.good = "\n".join(self.rows) + "\n"
 
     def test_accepts_complete_tables_in_any_order(self):
         check.compare_region_vectors([self.good, "\n".join(reversed(self.rows)) + "\n", self.good])
+
+    def test_receipt_inventory_and_disagreement_rejected(self):
+        row = "receipt 1023 2 2 | 0\n"
+        for bad in (self.good.replace(row, ""),
+                    self.good.replace(row, "receipt 1023 2 2 | 1\n"),
+                    self.good + row):
+            with self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good, bad, self.good])
+
+    def test_composed_inventory_and_values_are_compared(self):
+        row = "composed 8 0 0 | 0 0 0 0 0 0\n"
+        for bad in (self.good.replace(row, ""), self.good + row,
+                    self.good.replace(row, "composed 8 0 0 | 0 1 0 0 0 0\n"),
+                    self.good.replace(row, "composed 9 0 0 | 0 0 0 0 0 0\n")):
+            with self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good, bad, self.good])
 
     def test_transcript_framing_preserves_producer_output(self):
         transcript = "stdout:\n" + self.good + "\nstderr:\n\nexit=0 duration=1\n"
@@ -171,8 +278,45 @@ class RegionVectorControls(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.compare_region_vectors([self.good, self.good])
 
+    def test_preflight_boundary_rows_are_required_even_if_all_producers_agree(self):
+        for key in ("preflight 0 1 0", "preflight 1 1 2",
+                    "preflight 0 16 16", "preflight 1 16 17"):
+            row = key + " | 0\n"
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good.replace(row, "")] * 3)
+
+    def test_preflight_malformed_extra_and_divergent_rows_rejected(self):
+        original = "preflight 1 16 17 | 0"
+        for replacement in ("preflight 1 16 17 | 1",
+                            "preflight 1 16 17 | 3",
+                            "preflight 1 16 017 | 0",
+                            "preflight 1 16 18 | 0"):
+            bad = self.good.replace(original, replacement)
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good, self.good, bad])
+        for extra in ("preflight 1 16 18 | 0\n", "preflight 1 0 0 | 0\n"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good + extra] * 3)
+
 
 class TraceEnvelopeControls(unittest.TestCase):
+    def test_directed_inputs_reject_changed_slot_and_observations(self):
+        def row(op, index, ok=False, encoded=False, cleanup=False):
+            return {"op": op, "index": {"#bigint": str(index)}, "ok": ok,
+                    "encoded": encoded, "cleanup": cleanup}
+        trace = {"states": [row("init", 0), row("draw", 0, True, True),
+                            row("draw", 1, True, False, True), row("seek", 0),
+                            row("finish", 0, True)]}
+        check.audit_directed_inputs(trace, "sharedSkipTest")
+        for key, value in (("index", {"#bigint": "0"}), ("ok", False),
+                           ("encoded", True), ("cleanup", False), ("ok", 1)):
+            changed = json.loads(json.dumps(trace))
+            changed["states"][2][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check.audit_directed_inputs(changed, "sharedSkipTest")
+        with self.assertRaises(ValueError):
+            check.audit_directed_inputs(trace, "unknown")
+
     def test_rejects_malformed_envelopes_and_actions(self):
         good = {"#meta": {"status": "ok"},
                 "states": [{"op": "init"}, {"op": "draw"}]}
@@ -183,7 +327,9 @@ class TraceEnvelopeControls(unittest.TestCase):
                     {"#meta": {"status": "ok"}, "states": [None, {"op": "draw"}]},
                     {"#meta": {"status": "ok"}, "states": [{"op": "init"}]},
                     {"#meta": {"status": "ok"}, "states": [{"op": "draw"}, {"op": "draw"}]},
-                    {"#meta": {"status": "ok"}, "states": [{"op": "init"}, {"op": "other"}]}):
+                    {"#meta": {"status": "ok"}, "states": [{"op": "init"}, {"op": "other"}]},
+                    {"#meta": {"status": "ok"}, "states": [{"op": "init"}, {"op": []}]},
+                    {"#meta": {"status": "ok"}, "states": [{"op": "init"}, {"op": {}}]}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check.audit_trace_envelope(bad, 1, "trace")
 
@@ -232,6 +378,16 @@ class StageTranscriptControls(unittest.TestCase):
                 check.run_stage(self.root, "sample", [["first"], ["second"]])
         self.assertEqual(runner.call_count, 1)
         self.assertNotIn('"second"', (self.root / "sample.log").read_text(encoding="utf-8"))
+
+    def test_launch_failure_is_recorded_and_prevents_later_commands(self):
+        with mock.patch.object(check.subprocess, "run", side_effect=FileNotFoundError("missing tool")) as runner:
+            with self.assertRaisesRegex(ValueError, "could not start"):
+                check.run_stage(self.root, "sample", [["missing"], ["second"]])
+        self.assertEqual(runner.call_count, 1)
+        log = (self.root / "sample.log").read_text(encoding="utf-8")
+        self.assertIn("missing tool", log)
+        self.assertIn("exit=launch-failed duration=", log)
+        self.assertNotIn('"second"', log)
 
 
 class ModelControlTests(unittest.TestCase):
@@ -310,7 +466,10 @@ class EvidenceControls(unittest.TestCase):
                 mock.patch.object(check, "region_vector_control", return_value="region-vector-control.log"), \
                 mock.patch.object(check, "lean_stage", return_value="lean.log"), \
                 mock.patch.object(check, "region_model_control", return_value="region-model-control.log"), \
-                mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"):
+                mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"), \
+                mock.patch.object(check, "region_smoke_control", return_value="region-smoke-control.log"), \
+                mock.patch.object(check, "run_stage", return_value="region-replay-control.log"), \
+                mock.patch.object(check, "audit_odin_replay"):
             self.assertEqual(check.main(), 1)
         self.assertFalse((evidence / "manifest.json").exists())
         log = (evidence / "incomplete.log").read_text(encoding="utf-8")
