@@ -130,6 +130,19 @@ class Gate:
         self.run(stage, ["odin", "build", PKG / name, *flags, f"-out:{exe}"])
         return exe
 
+    def smoke(self, stage, flags):
+        guards = [f"PASS guards direct={d} discards=2 readbacks=1" for d in ("true", "false")]
+        off = self.base / f"bridge-smoke-disabled-{stage}"
+        disabled = [flag for flag in flags if not flag.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
+        self.run(stage, ["odin", "build", PKG / "bridge_smoke", *disabled,
+                         "-define:VIDEO_SOURCE_COUNTERS=false", "-define:PIXEL_BUFFER_COUNTERS=false", f"-out:{off}"])
+        self.run(stage, [off], *guards, "uploads=0 locks=0 events=0", metal=True)
+        smoke = self.build(stage, "bridge_smoke", [*flags, "-define:PIXEL_BUFFER_COUNTERS=true"])
+        self.run(stage, [smoke, self.base / f"{stage}.mov"], *guards,
+                 *(f"PASS decoded={d} route={r} frames=4 readbacks=3 discards=1"
+                   for d in ("true", "false") for r in ("Native_Direct", "Software_Copy")),
+                 *(f"PASS repeat scaled={s} slots=2 backing=1 live=0" for s in ("true", "false")), metal=True)
+
     def runtime(self, stage, mode):
         flags = ["-o:"+mode, "-vet", "-strict-style", "-warnings-as-errors", "-define:VIDEO_SOURCE_COUNTERS=true"]
         if mode == "none":
@@ -143,11 +156,7 @@ class Gate:
             success = "The test was successful" if count == 1 else "All tests were successful"
             require(count and re.search(rf"Finished {count} tests?\b", clean) and success in clean
                     and not re.search("leaked|bad free|panic|FAILED", clean, re.I), f"{package} expected {count} tests")
-        smoke = self.build(stage, "bridge_smoke", flags)
-        self.run(stage, [smoke, self.base / f"{stage}.mov"],
-                 *(f"PASS decoded={d} route={r} frames=4 readbacks=3 discards=1"
-                   for d in ("true", "false") for r in ("Native_Direct", "Software_Copy")),
-                 *(f"PASS repeat scaled={s} slots=2 backing=1 live=0" for s in ("true", "false")), metal=True)
+        self.smoke(stage, flags)
         native = self.build("native", "native", flags)
         fixtures = self.base / ("clips-"+stage)
         fixtures.mkdir()
