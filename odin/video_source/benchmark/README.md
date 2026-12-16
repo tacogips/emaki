@@ -23,7 +23,7 @@ set -eu
 mkdir -p .raven
 work=$(mktemp -d "$PWD/.raven/video-bench.XXXXXXXX")
 odin build odin/video_source/benchmark -o:speed -vet -strict-style -warnings-as-errors \
-  -define:VIDEO_SOURCE_COUNTERS=true -out:"$work/bench"
+  -define:VIDEO_SOURCE_COUNTERS=true -define:PIXEL_BUFFER_COUNTERS=true -out:"$work/bench"
 env -u MTL_DEBUG_LAYER "$work/bench" "$work/sample.mov" > "$work/run.log"
 python3 -B odin/video_source/benchmark/report.py "$work/run.log"
 ```
@@ -69,7 +69,7 @@ set -eu
 mkdir -p .raven
 work=$(mktemp -d "$PWD/.raven/video-memory.XXXXXXXX")
 odin build odin/video_source/benchmark -o:speed -vet -strict-style -warnings-as-errors \
-  -define:VIDEO_SOURCE_COUNTERS=true -define:VIDEO_SOURCE_MEMORY_PROFILE=true -out:"$work/profile"
+  -define:VIDEO_SOURCE_COUNTERS=true -define:PIXEL_BUFFER_COUNTERS=true -define:VIDEO_SOURCE_MEMORY_PROFILE=true -out:"$work/profile"
 env -u MTL_DEBUG_LAYER "$work/profile" "$work/input.mov" > "$work/profile.log"
 python3 -B odin/video_source/benchmark/memory.py "$work/profile.log"
 python3 -B odin/video_source/benchmark/memory_test.py "$work/profile.log"
@@ -84,3 +84,26 @@ display frame until disposal. Isolating the cache from other pool resources
 requires a separate experiment. These snapshots do not establish a leak or
 a device allocation high-water mark. Process residency includes shared
 pages and must not be added to device or logical backing counts.
+
+## Count shared decoder storage once
+
+The initial 7,372,928-byte Direct figure above covered native backings only.
+On the same 720p fixture, including samples held for lookahead raised the
+observed CoreVideo peak to 11,059,392 bytes for Direct and 7,372,928 bytes
+for Software. A sample occupied 3,686,464 bytes, including layout overhead.
+Software still holds a sample while it prepares the next output slot.
+
+With counters enabled, AVFoundation serializes numeric image references
+and event reservation. Its fixed table holds 256 distinct live images.
+A sample and a native backing can share a single storage charge. The last
+release removes the identity before CoreVideo may recycle that address.
+Inconsistent sizes, unmatched releases and table or byte overflow invalidate
+the run. Disabled builds omit this tracking.
+
+The serial host records both event cursors across encode and checks that
+the producer stays idle. After timing it merges provider transitions and
+Direct pool leases by image identity. The display spans each draw through
+poll in this fixture, so the combined peak must equal the provider peak.
+Closing the stream drops lookahead. After join all tracked counts must be
+zero. Per-category peaks can occur at different instants and cannot be
+summed to infer physical memory usage.

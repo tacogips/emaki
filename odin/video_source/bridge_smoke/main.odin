@@ -242,7 +242,7 @@ check_decoder :: proc(direct: bool) {
 	when av.COUNTERS {
 		check(c.emissions > 0 && c.emissions == c.emission_drops, "provider releases")
 		check(c.backings_made > 0 && c.backings_made == c.backings_freed, "backings freed")
-		check(c.retained == c.released && c.cv_live_bytes == 0, "image release")
+		check(c.retained == c.released && c.storage_errors == 0 && c.cv_live_bytes == 0, "image release")
 		check(c.rgba_allocs == c.rgba_frees && c.rgba_live_bytes == 0, "RGBA release")
 		check(c.event_count > 0 && c.event_overflow == 0, "decoder event count")
 		hist: [av.Event_Kind]u64

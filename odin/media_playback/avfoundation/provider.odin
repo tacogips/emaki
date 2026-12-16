@@ -84,7 +84,6 @@ unref_backing :: proc(b: ^Backing) {
 			when COUNTERS {
 				record(b.event, .Release)
 				add(&counts.released)
-				sub(&counts.cv_live_bytes, b.size)
 			}
 			release_obj(rawptr(b.native.handle))
 		} else {
@@ -454,7 +453,6 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 		}
 		when COUNTERS {
 			add(&counts.retained)
-			charge(&counts.cv_live_bytes, &counts.cv_peak_bytes, size)
 			record(b.event, .Retain)
 		}
 		b.kind = .Native
@@ -578,7 +576,7 @@ fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
 			return .Decode // failed, or unexplained nil while reading
 		}
 	}
-	when COUNTERS {record({stream_id = st.stream_id, sample = uintptr(sample)}, .SampleIn)}
+	when COUNTERS {sample_event(st, sample, .SampleIn)}
 	pt := CMSampleBufferGetPresentationTimeStamp(sample)
 	pts, pe := cmtime_to_rat(pt.value, pt.timescale, pt.flags)
 	if pe != .None {

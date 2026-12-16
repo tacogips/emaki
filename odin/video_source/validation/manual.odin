@@ -104,7 +104,7 @@ observe :: proc(f: ^gt.Fixture, opt: Options, slot: int, point: string) {
 	}
 }
 
-Timing :: struct {decode, encode, completion, total: i64}
+Timing :: struct {decode, encode, completion, total: i64, provider, before, after, end: u64}
 
 draw :: proc(f: ^gt.Fixture, b: ^vs.Bridge, target: ^gt.Color, c: Clip, opt: Options, i: int,
              timing: ^Timing, previous: ^vs.Result) -> bool {
@@ -118,9 +118,12 @@ draw :: proc(f: ^gt.Fixture, b: ^vs.Bridge, target: ^gt.Color, c: Clip, opt: Opt
 		_ = gt.discard(&cmd)
 		return false
 	}
+	timing.provider, timing.before = av.counters().event_count, vs.counters().event_count
 	start := time.tick_now()
 	res := vs.encode(b,gt.handle(&cmd),gt.target(target))
 	timing.encode = i64(time.tick_diff(start,time.tick_now()))
+	timing.after = vs.counters().event_count
+	check(timing.provider == av.counters().event_count, "provider advanced during encode")
 	when MEMORY_PROFILE {observe(f,opt,i,"encoded")}
 	if res.phase != .Bound || res.playback.kind != .OK || res.gpu != .Ok || res.cleanup != .Ok {
 		if gt.discard(&cmd) == .Ok && res.phase != .Vacant {_ = vs.discarded(b,res.receipt)}
@@ -149,6 +152,8 @@ draw :: proc(f: ^gt.Fixture, b: ^vs.Bridge, target: ^gt.Color, c: Clip, opt: Opt
 	when MEMORY_PROFILE {observe(f,opt,i,"closed")}
 	status, allowed := vs.poll(b,r)
 	timing.completion = i64(time.tick_diff(before,time.tick_now()))
+	timing.end = vs.counters().event_count
+	check(timing.provider == av.counters().event_count, "provider advanced during submission")
 	when MEMORY_PROFILE {observe(f,opt,i,"retired")}
 	if !ok || closed != .Ok || status != .Ok || !allowed {return false}
 	info := res.info
@@ -172,7 +177,7 @@ draw :: proc(f: ^gt.Fixture, b: ^vs.Bridge, target: ^gt.Color, c: Clip, opt: Opt
 	return true
 }
 
-audit :: proc(c: Clip, opt: Options, size: [2]int, frames: int) {
+audit :: proc(c: Clip, opt: Options, size: [2]int, frames: int, combined_peak: u64) {
 	a, b, p := av.counters(), vs.counters(), pb.counters()
 	n := u64(frames)
 	check(a.retained == a.released && a.emissions == n && a.emission_drops == n &&
@@ -224,7 +229,7 @@ audit :: proc(c: Clip, opt: Options, size: [2]int, frames: int) {
 	fmt.printfln("PATH %d %v %dx%d rotation=%d pitch=%d frames=%d direct=%d copy=%d upload=%d locks=%d",
 	             opt.round,opt.mode,size.x,size.y,c.rotation,pitch,n,direct,copies,p.upload_bytes,a.locks)
 	fmt.printfln("PEAK %d %v rgba=%d scratch=%d upload=%d cv=%d tickets=%d live=%d,%d,%d,%d,%d",
-	             opt.round,opt.mode,a.rgba_peak_bytes,b.scratch_peak_bytes,b.upload_peak_bytes,a.cv_peak_bytes,
+	             opt.round,opt.mode,a.rgba_peak_bytes,b.scratch_peak_bytes,b.upload_peak_bytes,combined_peak,
 	             b.tickets_peak,a.rgba_live_bytes,b.scratch_live_bytes,b.upload_live_bytes,a.cv_live_bytes,b.tickets_live)
 }
 
@@ -319,7 +324,7 @@ run :: proc(f: ^gt.Fixture, c: Clip, opt: Options) {
 	check(mp.join_destroy(&session).kind == .OK,"join")
 	when MEMORY_PROFILE {observe(f,opt,-1,"joined")}
 	memory(f,opt,"after")
-	audit(c,opt,size,len(timings))
+	audit(c,opt,size,len(timings),storage_peak(timings))
 	if !opt.validate && !MEMORY_PROFILE {
 		for t,i in timings {
 			if i < opt.warmup {continue}

@@ -12,7 +12,9 @@ def verify(text):
         report(text)
     rows = text.splitlines()
     first = next(line for line in rows if line.startswith("TIME 1 Prefer_Native 10 "))
+    peak = next(line for line in rows if line.startswith("PEAK 1 Software "))
     bad = [
+        text.replace(peak, peak.replace(peak.split()[6], "cv=0"), 1),
         text.replace(first, "", 1),
         text.replace(first, first+"\n"+first, 1),
         text.replace("direct=70 copy=0", "direct=69 copy=1", 1),

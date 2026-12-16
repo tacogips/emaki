@@ -171,7 +171,7 @@ class Gate:
             out, _ = self.run("benchmark", [bench, self.base / "benchmark.mov"])
             raw.write_text(out)
             self.run("benchmark", [*PYTHON, PKG / "benchmark/report.py", raw], "throughput_fps=")
-            self.run("benchmark", [*PYTHON, PKG / "benchmark/report_test.py", raw], "PASS baseline and 9 negative controls")
+            self.run("benchmark", [*PYTHON, PKG / "benchmark/report_test.py", raw], "PASS baseline and 10 negative controls")
 
     def verify(self):
         self.logic()

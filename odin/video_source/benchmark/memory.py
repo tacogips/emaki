@@ -39,7 +39,13 @@ def parse(text):
                 need(values["textures"] == copy and values["wrappers"] == outstanding-copy, key)
                 need(values["upload"] == FRAME_BYTES*copy, key)
                 need(values["scratch"] == FRAME_BYTES*copy, key)
-                need(values["cv" if not direct else "rgba"] == 0, key)
+                if direct:
+                    need(values["rgba"] == 0, key)
+                elif point in END:
+                    need(values["cv"] == 0, key)
+                elif 0 <= slot < 68:
+                    # One lookahead sample until the final two output slots.
+                    need(values["cv"] >= FRAME_BYTES, key)
                 if point in START or point == "joined":
                     need(values["cv"] == values["rgba"] == 0, key)
                 if slot >= 0:

@@ -52,9 +52,9 @@ def report(text):
             values = {k: int(v) for k, v in (x.split("=") for x in parts[:-2])}
             need(set(values) == {"rgba", "scratch", "upload", "cv"}, line)
             if mode == "Prefer_Native":
-                need(values["cv"] > 0 and values["rgba"] == values["scratch"] == values["upload"] == 0, line)
+                need(values["cv"] >= FRAME_BYTES and values["rgba"] == values["scratch"] == values["upload"] == 0, line)
             else:
-                need(values["cv"] == 0 and values["scratch"] == values["upload"] == FRAME_BYTES and
+                need(values["cv"] >= FRAME_BYTES and values["scratch"] == values["upload"] == FRAME_BYTES and
                      values["rgba"] >= FRAME_BYTES, line)
             peaks[key] = values
         else:

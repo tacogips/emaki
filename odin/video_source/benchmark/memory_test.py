@@ -12,7 +12,9 @@ def controls(text):
         row = next(line for line in text.splitlines() if line.startswith("MEM ") and old in line)
         return text.replace(row, row.replace(old, new, 1), 1)
 
+    lookahead = next(line for line in text.splitlines() if line.startswith("MEM 1 Software 0 delivered "))
     cases = [
+        text.replace(lookahead, lookahead.replace(lookahead.split()[7], "cv=0"), 1),
         text.replace(first + "\n", "", 1),
         text.replace(first, first + "\n" + first, 1),
         text.replace("retired device=", "missing device=", 1),

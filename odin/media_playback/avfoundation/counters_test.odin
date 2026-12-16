@@ -14,7 +14,7 @@ test_publication_bounds :: proc(t: ^testing.T) {
 		first, ok := reserve_id()
 		testing.expect(t, ok && first != 0)
 		for i in 0 ..< u64(N)+1 {
-			record({stream_id = first, sample = uintptr(i+1)}, .SampleIn)
+			record({stream_id = first, sample = uintptr(i+1)}, .Evidence)
 		}
 		c := counters()
 		testing.expect(t, c.event_count == N+1 && c.event_overflow == 1)
@@ -30,5 +30,50 @@ test_publication_bounds :: proc(t: ^testing.T) {
 	} else {
 		record({stream_id = 1}, .SampleIn)
 		testing.expect(t, counters() == Counters{})
+	}
+}
+
+@(test)
+test_image_ownership :: proc(t: ^testing.T) {
+	when COUNTERS {
+		reset_counters()
+		defer reset_counters()
+		e := Event{image = 42, data_size = 512}
+		record(e, .SampleIn)
+		record(e, .Retain)
+		record(e, .Retain)
+		record(e, .SampleOut)
+		record(e, .Release)
+		testing.expect_value(t, counters().cv_live_bytes, u64(512))
+		record(e, .SampleOut)
+		e.data_size = 64
+		record(e, .Release)
+		testing.expect_value(t, counters().storage_errors, u64(2))
+		testing.expect_value(t, counters().cv_live_bytes, u64(512))
+		e.data_size = 512
+		record(e, .Release)
+		e.data_size = 64
+		record(e, .SampleIn)
+		testing.expect_value(t, counters().cv_live_bytes, u64(64))
+		record(e, .SampleOut)
+		testing.expect_value(t, counters().cv_live_bytes, u64(0))
+		testing.expect_value(t, counters().cv_peak_bytes, u64(512))
+		for i in 0 ..< len(images.entries) {
+			record({image = uintptr(i+1), data_size = 4}, .SampleIn)
+		}
+		record({image = 999, data_size = 4}, .SampleIn)
+		testing.expect_value(t, counters().storage_errors, u64(3))
+		for i in 0 ..< len(images.entries) {
+			record({image = uintptr(i+1), data_size = 4}, .SampleOut)
+		}
+		testing.expect_value(t, counters().cv_live_bytes, u64(0))
+		testing.expect_value(t, images.used, 0)
+		record({image = 1, data_size = max(u64)}, .SampleIn)
+		record({image = 2, data_size = 1}, .SampleIn)
+		testing.expect_value(t, counters().storage_errors, u64(4))
+		testing.expect_value(t, images.used, 1)
+		record({image = 1, data_size = max(u64)}, .SampleOut)
+		testing.expect_value(t, counters().cv_live_bytes, u64(0))
+		testing.expect_value(t, images.used, 0)
 	}
 }

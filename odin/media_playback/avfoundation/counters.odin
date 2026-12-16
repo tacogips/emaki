@@ -3,6 +3,7 @@ package avfoundation
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:sync"
 import mp ".."
 
 COUNTERS :: #config(VIDEO_SOURCE_COUNTERS, false)
@@ -10,7 +11,7 @@ Counters :: struct {
 	retained, released, backings_made, backings_freed, emissions, emission_drops: u64,
 	locks, unlocks, base_reads, conversions, swizzles, row_copies: u64,
 	rgba_allocs, rgba_frees, rgba_live_bytes, rgba_peak_bytes, cv_live_bytes, cv_peak_bytes: u64,
-	event_count, event_overflow: u64,
+	event_count, event_overflow, storage_errors: u64,
 }
 
 Event_Kind :: enum { SampleIn, SampleOut, Retain, Release, Emit, Drop, Convert, Evidence }
@@ -44,6 +45,8 @@ reserve_id :: proc() -> (u64, bool) {
 
 @(private)
 counts: Counters
+@(private)
+image_lock: sync.Mutex
 
 @(private)
 N :: 16384 when COUNTERS else 0
@@ -87,6 +90,7 @@ counters :: proc() -> (out: Counters) {
 reset_counters :: proc() {
 	when COUNTERS {
 		counts = {}
+		images = {}
 		for &flag in published {flag = 0}
 	}
 }
@@ -103,6 +107,19 @@ event_at :: proc(i: u64) -> (Event, bool) {
 @(private)
 record :: proc(e: Event, kind: Event_Kind, emission_id: u64 = 0) {
 	when COUNTERS {
+		// Preserve the same transition order in the table and the event log.
+		sync.mutex_lock(&image_lock)
+		defer sync.mutex_unlock(&image_lock)
+		if kind == .SampleIn || kind == .SampleOut || kind == .Retain || kind == .Release {
+			up, down, ok := track_image(&images, e, kind, intrinsics.atomic_load(&counts.cv_live_bytes))
+			if !ok {
+				add(&counts.storage_errors)
+			} else if up != 0 {
+				charge(&counts.cv_live_bytes, &counts.cv_peak_bytes, up)
+			} else if down != 0 {
+				sub(&counts.cv_live_bytes, down)
+			}
+		}
 		i := intrinsics.atomic_add(&counts.event_count, 1)
 		if i >= N {
 			add(&counts.event_overflow)
@@ -119,7 +136,7 @@ record :: proc(e: Event, kind: Event_Kind, emission_id: u64 = 0) {
 @(private)
 drop_sample :: proc(st: ^Stream_State, sample: rawptr) {
 	if sample == nil {return}
-	when COUNTERS {record({stream_id = st.stream_id, sample = uintptr(sample)}, .SampleOut)}
+	when COUNTERS {sample_event(st, sample, .SampleOut)}
 	release_obj(sample)
 }
 
