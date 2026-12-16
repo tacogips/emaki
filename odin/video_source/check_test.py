@@ -200,6 +200,13 @@ class PreflightNegativeControls(unittest.TestCase):
                 status.write_text("exit 1")
             with self.assertRaises(ValueError):
                 lean_evidence(self.root, "version", command)
+        status.write_text("exit 0")
+        for invalid in ([], {}, record | {"exit": False},
+                        record | {"duration_ns": True}, record | {"duration_ns": "12"}):
+            with self.subTest(record=invalid):
+                path.write_text(json.dumps(invalid))
+                with self.assertRaisesRegex(ValueError, "invalid Lean execution record"):
+                    lean_evidence(self.root, "version", command)
 
     def test_runtime_rejects_incomplete_and_memory_failing_test_output(self):
         from check import PKG

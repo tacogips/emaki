@@ -48,3 +48,16 @@ discards the command before returning the first receipt.
 
 These cases validate shared command composition. They do not cover all
 geometry limits, provider rotations or the separate region benchmark.
+
+## Region boundaries
+
+Each input also runs 20 invisible or invalid cases, including representable
+extreme endpoints, endpoint overflow, invalid orientations and combined
+invalidities. Empty clips still require a usable command. The completed
+command probe requires a phase error. After discarding all unused commands,
+a separate load and readback must preserve the initialized texture exactly.
+Counter-enabled runs measure import and encoding deltas for each call.
+
+The playback-only review at [bff7612](https://github.com/tacogips/emaki/blob/bff7612/odin/video_source/review.md)
+covers the earlier Gekko version. Region composition and the updated Gekko
+pin require independent verification.

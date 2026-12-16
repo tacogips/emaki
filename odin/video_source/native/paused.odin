@@ -73,9 +73,17 @@ read_held :: proc(f: ^gt.Fixture, bridge: ^vs.Bridge, held: mp.Frame, clip: v.Cl
 	v.check(opened == .Ok && gt.end(&k) == .Ok, "held clear")
 	cmd, target := gt.handle(&k), gt.target(&color)
 	pre := pb.counters()
+	bridge_pre := vs.counters()
 	veto := vs.encode(bridge, cmd, target)
+	post := pb.counters()
+	bridge_post := vs.counters()
 	v.check(veto.playback.kind == .Disposed && veto.phase == .Vacant &&
-	        pb.counters().input_retained == pre.input_retained, "disposed veto")
+	        post.mapping_attempts == pre.mapping_attempts && post.input_retained == pre.input_retained &&
+	        post.encoder_begins == pre.encoder_begins && post.upload_calls == pre.upload_calls &&
+	        bridge_post.acquire_calls == bridge_pre.acquire_calls && bridge_post.draw_calls == bridge_pre.draw_calls &&
+	        bridge_post.event_count == bridge_pre.event_count, "disposed veto before GPU work")
+	v.check(held.kind == .Native && rawptr(held.native.handle) != nil &&
+	        mp.validate_payload(held, held.w, held.h) == .None, "held native payload after disposal")
 	pool: pb.Pool
 	v.check(pb.init(&pool, r, 1) == .Ok, "held pool")
 	_, missing := pb.acquire(&pool, nil)

@@ -52,8 +52,10 @@ def require_lifecycle_evidence(output):
 
 def lean_evidence(work, name, command):
     record = json.loads((work / (name + ".json")).read_text())
-    require(record["argv"] == list(map(str, command)) and record["cwd"] == str(ROOT)
-            and record["exit"] == 0 and record["duration_ns"] > 0
+    require(isinstance(record, dict) and record.get("argv") == list(map(str, command))
+            and record.get("cwd") == str(ROOT)
+            and type(record.get("exit")) is int and record["exit"] == 0
+            and type(record.get("duration_ns")) is int and record["duration_ns"] > 0
             and (work / (name + ".status")).read_text().strip() == "exit 0",
             f"invalid Lean execution record: {name}")
     output = (work / name).read_text()
