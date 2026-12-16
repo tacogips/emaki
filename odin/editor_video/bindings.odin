@@ -23,6 +23,7 @@ Resident :: struct {
 	src,poster: [d.MAX_PATH_BYTES]u8,
 	incarnation,layout: u64,
 	request: rp.Media_Request,
+	visual: Visual,
 	store: r.Rich_Store,
 	session: mp.Session,
 	initialized,disposed,projected: bool,
@@ -66,7 +67,7 @@ attach :: proc(h: ^Host,p: ^re.Panel,allocator: runtime.Allocator,source := mp.S
 	if lifetime == 0 {return .Overflow}
 	h^ = {self=h,panel=p,thread=int(sync.current_thread_id()),lifetime=lifetime,
 	      source=src,output=output,allocator=allocator}
-	e := re.attach_media_observer(p,{user=h,invalidated=invalidate,layout=observe})
+	e := re.attach_media_observer(p,{user=h,invalidated=invalidate,layout=observe,service=turn,needs_service=needs_turn})
 	if e != .None {h^ = {}}
 	return e
 }
@@ -274,28 +275,7 @@ retry :: proc(h: ^Host, b: Binding) -> re.Error {
 // Pump at most one delivery per active source. Never join a live worker.
 service :: proc(h: ^Host) -> re.Error {
 	if !available(h) || h.closing {return .Busy}
-	h.busy = true
-	freed := false
-	for &s in h.residents {
-		if s.key.state == .Live {
-			phase := mp.snapshot(&s.session).phase
-			if phase == .Probing || phase == .Decoding {
-				result := mp.pump(&s.session)
-				if mp.snapshot(&s.session).phase == .Unavailable {
-					s.failure = result.err
-					move(&s,.Unavailable)
-					stop(&s)
-				}
-			}
-		}
-		if s.key.state == .Draining || s.key.state == .Failed {
-			drain(&s)
-			if s.key.state == .Free {freed = true}
-		}
-	}
-	h.busy = false
-	if freed && h.blocked {return re.reconcile_media(h.panel,h)}
-	return .Invalid if h.invalid else .None
+	return re.service_media(h.panel,h)
 }
 
 // Retry Busy on the owner thread until every asynchronous source is gone.

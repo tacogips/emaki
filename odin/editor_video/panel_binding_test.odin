@@ -83,6 +83,13 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 		time.sleep(2*time.Millisecond)
 	}
 	testing.expect(t, started && ended)
+	testing.expect(t, s.visual.state == .Ended && s.visual.stamp.session_id != 0)
+	testing.expect(t, mp.display_current(&s.session, s.visual.stamp) && !mp.snapshot(&s.session).consumer_held)
+	testing.expect(t, !needs_turn(&h))
 	after := re.state(&p)
-	testing.expect(t, before.generation == after.generation && before.history == after.history)
+	testing.expect_value(t, re.frame_finished(&p, before.generation, true), .Stale)
+	testing.expect_value(t, re.frame_finished(&p, after.generation, true), .None)
+	testing.expect_value(t, service(&h), .None)
+	testing.expect(t, !re.state(&p).dirty && re.state(&p).generation == after.generation)
+	testing.expect(t, before.generation < after.generation && before.history == after.history && after.current)
 }

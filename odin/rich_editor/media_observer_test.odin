@@ -39,3 +39,41 @@ media_observer_is_guarded_and_tracks_layout :: proc(t: ^testing.T) {
 	testing.expect_value(t, detach_media_observer(&f.p, nil), .Invalid)
 	testing.expect_value(t, detach_media_observer(&f.p, &o), .None)
 }
+
+@(private)
+test_service_turn :: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err: Error) {
+	o := (^Observer_Test)(user)
+	o.reentry = service_media(o.panel, user)
+	o.invalidations += 1
+	return can_publish, can_publish, .None
+}
+
+@(private)
+test_needs_turn :: proc(user: rawptr) -> bool {
+	o := (^Observer_Test)(user)
+	o.reentry = detach_media_observer(o.panel, user)
+	return o.invalidations == 0
+}
+
+@(test)
+media_service_coalesces_damage_and_stops_at_idle :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "media") {return}
+	defer fixture_destroy(t, &f)
+	o := Observer_Test{panel = &f.p}
+	observer := Media_Observer{user = &o, invalidated = observer_invalidated, layout = observer_layout,
+	                          service = test_service_turn, needs_service = test_needs_turn}
+	if !testing.expect_value(t, attach_media_observer(&f.p, observer), .None) {return}
+	defer testing.expect_value(t, detach_media_observer(&f.p, &o), .None)
+	h := Host{panel = &f.p}
+	o.reentry = .None
+	testing.expect(t, timer_needed(&h) && o.reentry == .Busy)
+	g := f.p.generation
+	testing.expect_value(t, service_media(&f.p, nil), .Invalid)
+	testing.expect_value(t, service_media(&f.p, &o), .None)
+	testing.expect(t, o.reentry == .Busy && o.layouts == 2 && o.invalidations == 1)
+	testing.expect(t, !timer_needed(&h) && f.p.generation == g+1 && is_current(&f.p))
+	f.p.generation = max(u64)
+	testing.expect_value(t, service_media(&f.p, &o), .Overflow)
+	testing.expect(t, o.invalidations == 2 && o.layouts == 2 && f.p.generation == max(u64))
+}

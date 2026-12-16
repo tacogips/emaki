@@ -108,6 +108,8 @@ State :: struct {
 // panel mutation guard; view and elements are read-only borrows for that call.
 // invalidated revokes geometry authority, while layout publishes a fresh view.
 Media_Observer :: struct {
+	service: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err: Error),
+	needs_service: proc(user: rawptr) -> bool,
 	user: rawptr,
 	invalidated: proc(user: rawptr, items: []rich.Rich_Element, replaced: bool),
 	layout: proc(user: rawptr, view: rl.View, items: []rich.Rich_Element, viewport: Viewport, generation: u64),
@@ -222,6 +224,26 @@ attach_media_observer :: proc(p: ^Panel, observer: Media_Observer) -> Error {
 		observer.invalidated(observer.user, rc.elements(owner(p)), false)
 	}
 	return .None
+}
+
+// The guard spans both resident slots and any new admission. A service
+// turn damages the visual generation at most once and never rebuilds text.
+service_media :: proc(p: ^Panel, user: rawptr) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 {return .Busy}
+	o := p.media_observer
+	if !p.media_attached || o.user != user || o.service == nil {return .Invalid}
+	p.busy += 1
+	defer p.busy -= 1
+	can_publish := generation_ok(p)
+	changed, reconcile, err := o.service(user, can_publish)
+	if !can_publish {return .Overflow}
+	if reconcile && is_current(p) {
+		o.layout(user, rl.view(&p.plan), rc.elements(owner(p)), p.vp, p.built_gen)
+		changed = true
+	}
+	if changed {visual_damage(p)}
+	return err
 }
 
 // Revisit capacity-blocked demand without forcing a fresh layout.
