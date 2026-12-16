@@ -8,6 +8,24 @@ import gpu "../../vendor/gekko/gpu"
 import pb "../../vendor/gekko/pixel_buffer"
 
 @(test)
+geometry_signed_edge_boundaries :: proc(t: ^testing.T) {
+	// Pixel centers use a half-open boundary: an edge at n + 0.5 maps to n.
+	cases := [][2]f64{{-0.5, -1}, {0.5, 0}, {1.5, 1}, {-1.5, -2},
+		{4503599627370496, 4503599627370496}}
+	for c in cases {
+		actual, ok := signed_edge(c[0], 1, 1)
+		testing.expect_value(t, ok, true)
+		testing.expect_value(t, actual, i64(c[1]))
+	}
+	_, ok := signed_edge(4503599627370498, 1, 1)
+	testing.expect_value(t, ok, false)
+	_, ok = signed_edge(1, 0, 1)
+	testing.expect_value(t, ok, false)
+	_, ok = signed_edge(1, 1, 16385)
+	testing.expect_value(t, ok, false)
+}
+
+@(test)
 geometry_preserves_unclipped_destination :: proc(t: ^testing.T) {
 	req := rp.Media_Request {
 		slot = {-10, 10, 80, 60}, clip = {0, 10, 60, 40},

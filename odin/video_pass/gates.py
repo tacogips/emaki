@@ -146,9 +146,9 @@ class Suite:
                  "PASS 9 compiler closures")
         for speed in (False, True):
             for counters in (False, True):
-                for pkg, count in ((D, 18), (VP, 5), (VP / "editor", 2)):
+                for pkg, count in ((D, 18), (VP, 6), (VP / "editor", 2)):
                     self.tests("speed" if speed else "debug", pkg, count, speed, counters)
-        self.tests("native", VP, 5)
+        self.tests("native", VP, 6)
         self.tests("editor", VP / "editor", 2)
         for script, extra, names in (
             ("ownership", [self.out / "ownership"],
