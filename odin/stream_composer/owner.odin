@@ -52,6 +52,7 @@ Result :: struct {
 
 @(private)
 Bundle :: struct {
+	view: ^Code_View,
 	input: Input_Session,
 	code: ed.Engine,
 	panel: re.Panel,
@@ -59,6 +60,7 @@ Bundle :: struct {
 
 @(private)
 Owner :: struct {
+	surface: ^Surface,
 	a,maps: runtime.Allocator,
 	options: Options,
 	input: ^Bundle,
@@ -112,6 +114,7 @@ panel_error :: proc(err: re.Error) -> Error {
 
 @(private)
 drop_bundle :: proc(s: ^Owner,b: ^Bundle) {
+	detach_view(s,b)
 	input_stop(s,b)
 	if s.options.mode == .Code {
 		ed.engine_destroy(&b.code)
@@ -134,6 +137,7 @@ new_bundle :: proc(s: ^Owner,text: string,store: ^rich.Rich_Store) -> (^Bundle,E
 	}
 	if err != .None {free(b,s.a);return nil,err}
 	if err = input_start(s,b); err != .None {drop_bundle(s,b);return nil,err}
+	if err = attach_view(s,b,s.surface); err != .None {drop_bundle(s,b);return nil,err}
 	if s.viewport.metrics.pixel_w > 0 {
 		if err = set_viewport(s,b,s.viewport); err != .None {
 			drop_bundle(s,b)
@@ -207,6 +211,7 @@ destroy :: proc(c: ^Composer) -> Error {
 	if c == nil || c.state == nil {return .None}
 	s,e := access(c,true)
 	if e != .None {return e}
+	if s.surface != nil {s.phase = .Idle;return .Busy}
 	drop_bundle(s,s.input)
 	transcript_destroy(&s.transcript)
 	family := Event{text=s.options.family}
@@ -266,7 +271,7 @@ submit_locked :: proc(s: ^Owner) -> Result {
 	assert(u64(u.index) == id)
 	old := s.input
 	publish_input(s,next)
-	drop_bundle(s,old)
+	if s.surface == nil || s.surface.slot.bundle != old {drop_bundle(s,old)}
 	r.submitted,r.changed,r.redraw,r.id = true,true,true,id
 	if s.options.sink != nil {
 		s.phase = .Notifying
