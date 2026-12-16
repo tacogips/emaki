@@ -635,7 +635,7 @@ def audit_consumer(stdout, stderr, status):
     rejected = [line for line in lines if line.lstrip().startswith("PASS rejected")]
     if len(rejected) != len(rejected_expected) or set(rejected) != rejected_expected:
         raise ValueError("invalid consumer rejected-layer inventory")
-    edges_expected = {f"PASS edges {route} cases=6"
+    edges_expected = {f"PASS edges {route} cases=8"
                       for route in ("direct", "software", "resize", "rotate")}
     edges = [line for line in lines if line.lstrip().startswith("PASS edges")]
     if len(edges) != len(edges_expected) or set(edges) != edges_expected:

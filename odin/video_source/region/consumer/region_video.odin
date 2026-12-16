@@ -105,7 +105,7 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 	bg := render_layers(scene,CANVAS,nil)
 	defer delete(bg)
 	rect := pb.Pixel_Rect{0,0,i64(size.x),i64(size.y)}
-	when av.COUNTERS {serial,emission: u64}
+	when av.COUNTERS {serial,emission: u64; audit: Trace_Audit}
 	for i in 0 ..< 8 {
 		now := u64(i)*100
 		check(action.kind == .Read,"next sample")
@@ -139,6 +139,9 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 			edge_regions(scene,{raw,size,size.x*4},bg,label)
 			pure_skip(scene,{raw,size,size.x*4},bg,label)
 		}
+		when av.COUNTERS {
+			audit_frame_events(&audit, &session, route, u64(i), serial, emission)
+		}
 		action = mp.job_advance(&j,{kind = .Ack,accepted = true,elapsed_ms = now},nil)
 	}
 	check(action.kind == .Read && stream.next(stream.ctx,j.token).kind == .EOF,"EOF")
@@ -154,12 +157,13 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 	mp.dispose(&session)
 	check(mp.join_destroy(&session).kind == .OK,"join")
 	when av.COUNTERS {
+		audit_provider(route, size)
 		a,v,p := av.counters(),vs.counters(),pb.counters()
 		check(a.emissions == 8 && a.emission_drops == 8 && a.backings_made == 4 && a.backings_freed == 4 &&
 		      a.retained == a.released && a.event_overflow == 0 && a.rgba_live_bytes == 0 && a.cv_live_bytes == 0,"provider balance")
-		check(v.consumer_acquires == 57 && v.consumer_drops == 57 && v.tickets_live == 0 &&
-		      v.event_overflow == 0 && p.command_retained == 44 && p.command_released == 44 &&
-		      p.input_retained == 57 && p.input_released == 57 && p.submits_observed == 43,"motion retirement")
+		check(v.consumer_acquires == 59 && v.consumer_drops == 59 && v.tickets_live == 0 &&
+		      v.event_overflow == 0 && p.command_retained == 46 && p.command_released == 46 &&
+		      p.input_retained == 59 && p.input_released == 59 && p.submits_observed == 45,"motion retirement")
 	}
 	fmt.printfln("PASS motion %s slots=8 samples=4 readbacks=24",label)
 	fmt.printfln("PASS pending %s repeated_current=1 unpublished=1",label)
@@ -241,16 +245,18 @@ interleaved_layers :: proc(scene: Scene, src: Reference, label: string) {
 }
 
 // Each placement crosses one target edge; the last two cover an interior
-// crop and a single surviving target pixel. The independent oracle also
+// crop, a single surviving target pixel and oversized transformed regions. The independent oracle also
 // requires every pixel outside the intersection to retain the background.
 edge_regions :: proc(scene: Scene, src: Reference, bg: []u8, label: string) {
-	cases := [6]pb.Region{
+	cases := [8]pb.Region{
 		{{-8,4,20,16},{0,0,37,29},.Identity},
 		{{29,4,20,16},{0,0,37,29},.Identity},
 		{{4,-8,20,16},{0,0,37,29},.Identity},
 		{{4,25,20,16},{0,0,37,29},.Identity},
 		{{2,2,30,24},{10,8,7,6},.Identity},
 		{{36,28,8,8},{0,0,37,29},.Identity},
+		{{-1000,-700,2048,1536},{3,4,25,17},.CW90},
+		{{-500,-900,1200,2048},{-100,-100,300,300},.Mirror_CW90},
 	}
 	for region in cases {
 		layers := [1]pb.Region{region}
@@ -258,7 +264,7 @@ edge_regions :: proc(scene: Scene, src: Reference, bg: []u8, label: string) {
 		verify_region(src,bg,got,layers[:],label)
 		delete(got)
 	}
-	fmt.printfln("PASS edges %s cases=6",label)
+	fmt.printfln("PASS edges %s cases=8",label)
 }
 
 rejected_layer :: proc(scene: Scene, label: string) {

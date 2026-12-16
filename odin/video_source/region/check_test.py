@@ -353,7 +353,7 @@ class ConsumerVerdictControls(unittest.TestCase):
                        for route in ("direct", "software", "resize", "rotate")]
         rejected = [f"PASS rejected {route} siblings=1 duplicate=1"
                     for route in ("direct", "software", "resize", "rotate")]
-        edges = [f"PASS edges {route} cases=6"
+        edges = [f"PASS edges {route} cases=8"
                  for route in ("direct", "software", "resize", "rotate")]
         pending = [f"PASS pending {route} repeated_current=1 unpublished=1"
                    for route in ("direct", "software", "resize", "rotate")]
@@ -396,7 +396,8 @@ class ConsumerVerdictControls(unittest.TestCase):
                     check.audit_consumer(bad, stderr, 0)
         for marker in edges:
             for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
-                        good.replace(marker, marker.replace("cases=6", "cases=5"))):
+                        *(good.replace(marker, marker.replace("cases=8", count))
+                          for count in ("cases=6", "cases=7", "cases=9", ""))):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
                     check.audit_consumer(bad, stderr, 0)
             # A success printed on stderr must neither replace a missing stdout
