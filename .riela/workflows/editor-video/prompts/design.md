@@ -1,0 +1,1 @@
+Read .riela/workflows/editor-video/README.md in full first. Write odin/editor_video/design.md only. Specify state, bounds, ownership, real APIs, failure ordering and acceptance criteria. Resolve all prior design review findings.

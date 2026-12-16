@@ -1,0 +1,1 @@
+Read .riela/workflows/editor-video/README.md in full first. Implement and execute independent tests and check.py as specified, fix test defects without weakening checks. Write odin/editor_video/tests.md.
