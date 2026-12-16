@@ -5,6 +5,7 @@ Only the verification node invokes this entry point. A manifest is evidence of
 all stages, not a checklist of files that happen to exist.
 """
 import hashlib
+from itertools import product
 from collections import Counter
 import json
 import os
@@ -541,6 +542,10 @@ def audit_region_smoke(stdout, stderr, status):
     markers = [line for line in combined.splitlines() if line.lstrip().startswith("PASS regions")]
     if len(markers) != len(expected) or set(markers) != expected:
         raise ValueError("incomplete or duplicate region smoke markers")
+    guards = [line for line in combined.splitlines() if line.lstrip().startswith("PASS guards")]
+    if sorted(guards) != ["PASS guards direct=false discards=2 readbacks=1",
+                          "PASS guards direct=true discards=2 readbacks=1"]:
+        raise ValueError("incomplete or duplicate ownership checks")
     motion_expected = {
         f"PASS motion {route} slots=8 samples=4 readbacks=24"
         for route in ("direct", "software", "resize", "rotate")
@@ -549,7 +554,7 @@ def audit_region_smoke(stdout, stderr, status):
     if len(motion) != len(motion_expected) or set(motion) != motion_expected:
         raise ValueError("incomplete or duplicate motion smoke markers")
     if ("Metal API Validation Enabled" not in combined or
-            re.search(r"validation error|failed assertion|GPU fault|command buffer error", combined, re.I)):
+            re.search(r"validation (?:error|failure|warning)|failed assertion|GPU fault|command buffer error|MTLDebug\w*.*(?:error|invalid|violat)", combined, re.I)):
         raise ValueError("Metal validation missing or reported failure")
 
 
@@ -557,21 +562,21 @@ def region_smoke_control(evidence):
     """Run both real smoke builds with a generated movie and Metal validation."""
     env = dict(os.environ, MTL_DEBUG_LAYER="1")
     commands = []
-    for mode in ("none", "speed"):
-        binary = evidence / ("region-smoke-" + mode)
+    for mode, counters in product(("none", "speed"), ("true", "false")):
+        binary = evidence / f"region-smoke-{mode}-{counters}"
         flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
-                 "-define:VIDEO_SOURCE_COUNTERS=true", "-define:PIXEL_BUFFER_COUNTERS=true"]
+                 f"-define:VIDEO_SOURCE_COUNTERS={counters}", f"-define:PIXEL_BUFFER_COUNTERS={counters}"]
         if mode == "none":
             flags.append("-debug")
         commands.extend([
             ["odin", "build", "odin/video_source/bridge_smoke", *flags, "-out:" + str(binary)],
-            [str(binary), str(evidence / ("region-smoke-" + mode + ".mov"))],
+            [str(binary), str(binary) + ".mov"],
         ])
     results = []
     name = run_stage(evidence, "region-smoke-control", commands, env=env, results=results)
-    if len(results) != 4:
+    if len(results) != 8:
         raise ValueError("incomplete region smoke transcript")
-    for result in (results[1], results[3]):
+    for result in results[1::2]:
         audit_region_smoke(*result)
     return name
 

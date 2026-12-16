@@ -167,6 +167,8 @@ main :: proc() {
 	f: gt.Fixture
 	check(gt.init(&f) == .Ok, "device")
 	defer gt.destroy(&f)
+	guard_cases(&f, true)
+	guard_cases(&f, false)
 	run(&f, true)
 	run(&f, false)
 	region_cases(&f, true, false)

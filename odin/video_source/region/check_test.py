@@ -170,6 +170,9 @@ class MutationVerdictControls(unittest.TestCase):
 
 
 class RegionSmokeControls(unittest.TestCase):
+    guards = ("PASS guards direct=true discards=2 readbacks=1\n"
+              "PASS guards direct=false discards=2 readbacks=1\n")
+
     def test_exact_case_inventory_and_validation(self):
         good = "\n".join(
             f"PASS regions direct={d} alpha={a} decoded={v} orientations=8 pairs=4 rejected=1"
@@ -178,6 +181,7 @@ class RegionSmokeControls(unittest.TestCase):
                             ("false", "false", "true"))) + "\n"
         good += "".join(f"PASS motion {route} slots=8 samples=4 readbacks=24\n"
                         for route in ("direct", "software", "resize", "rotate"))
+        good += self.guards
         validation = "Metal API Validation Enabled\n"
         check.audit_region_smoke(good, validation, 0)
         for stdout, stderr, status in (
@@ -186,6 +190,11 @@ class RegionSmokeControls(unittest.TestCase):
                 (good, validation + good.splitlines()[0] + "\n", 0),
                 (good, validation + "  " + good.splitlines()[0] + "\n", 0),
                 (good.replace("pairs=4", "pairs=3", 1), validation, 0),
+                (good.replace(self.guards, ""), validation, 0),
+                (good + self.guards, validation, 0),
+                (good.replace("discards=2", "discards=1", 1), validation, 0),
+                (good, validation + "Validation warning", 0),
+                (good, validation + "MTLDebugCommandBuffer invalid state", 0),
                 (good, "", 0), (good, validation + "GPU fault\n", 0),
                 (good, validation, 1), (good, validation, False)):
             with self.subTest(stdout=stdout, stderr=stderr, status=status), self.assertRaises(ValueError):
@@ -204,7 +213,7 @@ class RegionSmokeControls(unittest.TestCase):
                         "".join(markers).replace(marker, marker.replace("samples=4", "samples=3")),
                         "".join(markers) + marker):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
-                    check.audit_region_smoke(regions + bad, "Metal API Validation Enabled\n", 0)
+                    check.audit_region_smoke(regions + self.guards + bad, "Metal API Validation Enabled\n", 0)
 
 
 class OdinReplayVerdictControls(unittest.TestCase):
