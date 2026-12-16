@@ -134,9 +134,10 @@ region_import_failure_recovery :: proc(t: ^testing.T) {
 		}
 	}
 
-	// Reuse the same pool after the refusals. Retire the provider while the
-	// second command is in flight. The copy remains readable but unpublished.
-	for turn in 0..<2 {
+	// Reuse the same pool after the refusals. Seek to the same PTS, then
+	// stop the provider on the next submission. Both obsolete copies must
+	// remain readable without publishing either one as the current frame.
+	for turn in 0..<3 {
 		k: gt.Command
 		if !testing.expect_value(t, gt.begin(&f, &k, &color, {2,2}), .Ok) { return }
 		_, opened := gt.open(&k, .Clear, {0,0,0,1})
@@ -149,6 +150,10 @@ region_import_failure_recovery :: proc(t: ^testing.T) {
 		testing.expect_value(t, gt.stage_bgra(&k, {2,2}), .Ok)
 		if !testing.expect_value(t, gt.commit(&k), .Ok) { return }
 		if turn == 1 {
+			testing.expect_value(t, mp.seek_ms(&session, 0).kind, .OK)
+			testing.expect(t, !current(&b, res.receipt) && b.used == 1 && destroy(&b) == .Busy)
+			testing.expect(t, fault_idle(&session) && !current(&b, res.receipt))
+		} else if turn == 2 {
 			fault_stop(t, &session)
 			testing.expect(t, producer.issued == producer.released && !current(&b, res.receipt))
 			testing.expect(t, b.used == 1 && destroy(&b) == .Busy)
