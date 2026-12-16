@@ -1,8 +1,8 @@
 # Shared text sprite ownership and admission for Emaki and Bukko
 
 Run from this checkout with sibling Emaki and Bukko repositories.
-Build Raven first. Astra designs, Neon reviews both gates, Sonnet implements
-and tests. The launcher handles Sonnet usage limits with GPT Terra.
+Build Raven first. Astra designs, Neon reviews both gates, GPT 6.1 Terra implements
+and tests on the first run through the launcher.
 
 ```sh
 sh .riela/workflows/sprite-cache/prepare.sh

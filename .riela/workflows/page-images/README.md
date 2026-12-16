@@ -9,14 +9,17 @@ python3 -B .riela/workflows/page-images/routes.py
 python3 -B scripts/riela_terra.py page-images
 ```
 
-Astra designs, Neon reviews the design, Sonnet implements and tests.
+Astra designs, Neon reviews the design, GPT 6.1 Terra implements and tests.
 The command node runs native tests and the package checks. Neon reviews
 the evidence and returns any findings for repair. Inspect the last
 session result and require explicit acceptance. The route tests exercise
 success, repair after rejection or failed commands, and budget exhaustion.
 
 For any migration loop using this node layout, invoke the wrapper from
-that project's root using the path to Emaki's script. To monitor a live
+that project's root using the path to Emaki's script. By default it copies
+the definition into a private directory under `.raven` and replaces Sonnet
+implementation and test nodes before the first launch. Use `--sonnet-first`
+to opt into the original workflow and quota retry. To monitor a live
 JSONL writer, add `--watch PID --log .raven/file.jsonl`. The wrapper
 waits for the writer to exit. If a Sonnet implementation or test step
 fails with an explicit usage-limit diagnostic, the wrapper copies the

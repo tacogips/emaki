@@ -10,6 +10,23 @@ import riela_terra as rt
 
 
 class Fallback(unittest.TestCase):
+    def test_terra_on_first_attempt_without_retry(self):
+        source = Path(".riela/workflows/page-images")
+        with tempfile.TemporaryDirectory(dir=".raven") as root:
+            with mock.patch("sys.argv", ["riela_terra.py", "page-images", "--log", root + "/run.jsonl"]), \
+                 mock.patch.object(rt, "run", return_value=1) as launch, \
+                 mock.patch.object(rt.tempfile, "mkdtemp", return_value=root):
+                self.assertEqual(rt.main(), 1)
+            launch.assert_called_once()
+            overlay = Path(launch.call_args.args[1]) / "page-images"
+            for node in (source / "nodes").glob("*.json"):
+                target = overlay / "nodes" / node.name
+                if node.name in ("node-implement.json", "node-test.json"):
+                    data = json.loads(target.read_text())
+                    self.assertEqual((data["executionBackend"], data["model"]), ("codex-agent", rt.TERRA))
+                else:
+                    self.assertEqual(target.read_bytes(), node.read_bytes())
+
     def test_watch_underscored_workflow(self):
         with tempfile.TemporaryDirectory(dir=".raven") as tmp:
             log = Path(tmp) / "run.jsonl"
@@ -72,7 +89,7 @@ class Fallback(unittest.TestCase):
                             print(json.dumps(event), file=stdout)
                         return rt.subprocess.CompletedProcess(cmd, 1)
 
-                    with mock.patch("sys.argv", ["riela_terra.py", "page-images"]), \
+                    with mock.patch("sys.argv", ["riela_terra.py", "page-images", "--sonnet-first"]), \
                          mock.patch.object(rt.subprocess, "run", side_effect=simulate) as run:
                         self.assertEqual(rt.main(), 1)
                     self.assertEqual(run.call_count, 2)
