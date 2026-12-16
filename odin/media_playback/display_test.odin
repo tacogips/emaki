@@ -1,3 +1,4 @@
+#+test
 package media_playback
 
 import "core:testing"
