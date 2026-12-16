@@ -374,3 +374,11 @@ convert_frame :: proc(
 	}
 	return .None
 }
+
+sample_end :: proc(pts, duration, video_end: Rat, rate: u32) -> (Rat, mp.Error) {
+	if !rat_small(pts) {return {}, .Overflow}
+	if duration.num > 0 && duration.den > 0 {return rat_add(pts, duration)}
+	if rat_small(video_end) && rat_cmp(video_end, pts) > 0 {return video_end, .None}
+	if rate == 0 {return {}, .Metadata}
+	return rat_add(pts, {1, i128(rate)})
+}

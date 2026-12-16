@@ -101,6 +101,7 @@ unref_backing :: proc(b: ^Backing) {
 // Track metadata
 
 Meta :: struct {
+	video_end: Rat, // exact selected track duration relative to its own start
 	nw, nh:      u32,
 	rot:         Rotation,
 	fps:         f64,
@@ -168,6 +169,7 @@ load_asset :: proc(path: string) -> (asset, track: rawptr, meta: Meta, err: mp.E
 	}
 	meta.start = start
 	dur, derr := cmtime_to_rat(rng.duration.value, rng.duration.timescale, rng.duration.flags)
+	if derr == .None && dur.num > 0 {meta.video_end = dur}
 	if derr != .None {
 		// Only a missing track duration falls back to the asset duration.
 		ad := send_time(asset, "duration")
@@ -222,6 +224,7 @@ probe_proc :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -> 
 // Stream
 
 Stream_State :: struct {
+	video_end: Rat,
 	stream_id: u64,
 	mode: Output_Mode,
 	opaque: bool,
@@ -332,6 +335,7 @@ open_impl :: proc(
 	st.shared = sh
 	st.info = info
 	st.mode = mode
+	st.video_end = meta.video_end
 	id, reserved := reserve_id()
 	if !reserved {
 		destroy_state(st)
@@ -515,15 +519,15 @@ convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span
 	return .None
 }
 
-// end_time is the exclusive end of the held sample: its positive duration or
-// one grid interval from its time.
+// Some decoded buffers have no sample duration, even for constant-rate AVC.
+// Use the selected track's precise range before falling back to one grid tick.
+// Never substitute a rounded probe estimate or an asset-wide audio duration.
 @(private)
 end_time :: proc(st: ^Stream_State) -> (Rat, mp.Error) {
 	d := CMSampleBufferGetDuration(st.held)
-	if dr, e := cmtime_to_rat(d.value, d.timescale, d.flags); e == .None && dr.num > 0 {
-		return rat_add(st.sel.held, dr)
-	}
-	return rat_add(st.sel.held, Rat{1, i128(st.info.rate)})
+	duration, err := cmtime_to_rat(d.value, d.timescale, d.flags)
+	if err != .None {duration = {}}
+	return sample_end(st.sel.held, duration, st.video_end, st.info.rate)
 }
 
 // queue_run retains or converts the held sample and schedules its slots when count > 0.
