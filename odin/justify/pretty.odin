@@ -56,17 +56,15 @@ pretty_breaks :: proc(
 	if st != .Ok {
 		return nil, st
 	}
-	{
-		at := 0
-		for start := 0; start < n; {
-			end := start + 1
-			for end < n && natural(p, start, end + 1) <= max_width {
-				end += 1
-			}
-			greedy[at] = Break{start, end}
-			at += 1
-			start = end
+	at := 0
+	for start := 0; start < n; {
+		end := start + 1
+		for end < n && natural(p, start, end + 1) <= max_width {
+			end += 1
 		}
+		greedy[at] = Break{start, end}
+		at += 1
+		start = end
 	}
 
 	// Only rebalance multi-line paragraphs whose last line is one short word.
