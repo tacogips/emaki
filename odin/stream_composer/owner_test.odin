@@ -1,0 +1,194 @@
+#+build darwin
+#+test
+package stream_composer
+
+import "base:runtime"
+import "core:testing"
+import stream "../stream"
+import gpu "../../vendor/gekko/gpu"
+import win "../../vendor/gekko/window"
+
+Probe :: struct {
+	t: ^testing.T,
+	c: ^Composer,
+	events: int,
+	saved: Event,
+	copy: stream.Stream,
+}
+
+observe_submit :: proc(user: rawptr,ev: Event) {
+	p := (^Probe)(user)
+	t,c := p.t,p.c
+	p.events += 1
+	d,de := draft(c)
+	testing.expect(t,de == .None && d.focused && d.text == "" && d.undo == 0 && d.redo == 0)
+	n,e := history_count(c)
+	testing.expect(t,e == .None && n == 1 && ev.id == 0)
+	v,ok,ve := history_by_id(c,ev.id)
+	testing.expect(t,ok && ve == .None && v.content == ev.text && v.role == .User && !v.streaming)
+	testing.expect(t,raw_data(v.content) != raw_data(ev.text))
+	_,busy := start_stream(c)
+	testing.expect_value(t,busy,Error.Busy)
+	testing.expect_value(t,destroy(c),Error.Busy)
+	testing.expect_value(t,key(c,"enter",{.Command}).err,Error.Busy)
+	testing.expect_value(t,insert_text(c,"nested").err,Error.Busy)
+	testing.expect_value(t,snapshot(c,&p.copy,context.allocator),Error.None)
+	p.saved,e = clone_event(ev,context.allocator)
+	testing.expect_value(t,e,Error.None)
+}
+
+layout_test :: proc(c: ^Composer,active := true,width := 320.0) -> Result {
+	box := gpu.Rect{0,0,width,100.5}
+	m := win.Metrics{width=320,height=100.5,scale=2,pixel_w=640,pixel_h=201,revision=1}
+	return configure(c,box,box,m,active)
+}
+
+@(test)
+public_composer_submits_once_and_exposes_only_committed_state :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		p := Probe{t=t,c=&c}
+		o := Options{mode=mode,sink=observe_submit,user=&p}
+		testing.expect_value(t,init(&c,o,context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		testing.expect_value(t,layout_test(&c,false).err,Error.None)
+		testing.expect(t,!insert_text(&c,"ignored").handled)
+		testing.expect_value(t,layout_test(&c).err,Error.None)
+		v,e := history_view(&c)
+		testing.expect(t,e == .None && v.viewport.height == 50)
+		text :: "日\x00本\r\n🙂 "
+		r := insert_text(&c,text)
+		testing.expect(t,r.changed && r.err == .None)
+		before,be := draft(&c)
+		testing.expect(t,be == .None && before.text == text && before.undo == 1)
+		if mode == .Code {r = key(&c,"Return",{.Command,.Shift})}
+		else {r = rich_event(&c,{kind=.Key,key="enter",mods={.Command}})}
+		testing.expect(t,r.err == .None && r.submitted && r.id == 0 && p.events == 1)
+		if !r.submitted {continue}
+		defer destroy_event(&p.saved,context.allocator)
+		defer stream.stream_destroy(&p.copy)
+		testing.expect(t,!key(&c,"z",{.Command}).changed)
+		testing.expect(t,!key(&c,"enter",{.Command}).submitted && p.events == 1)
+		a,ae := start_stream(&c)
+		b,be2 := start_stream(&c)
+		testing.expect(t,ae == .None && be2 == .None && a == 1 && b == 2)
+		for id in ([3]u64{a,b,a}) {
+			ok,err := append_stream(&c,id,"応答")
+			testing.expect(t,ok && err == .None)
+		}
+		ok,err := finish_stream(&c,a)
+		testing.expect(t,ok && err == .None)
+		answer,found,read := history_at(&c,1)
+		testing.expect(t,found && read == .None && answer.content == "応答応答" && !answer.streaming)
+		testing.expect_value(t,destroy(&c),Error.None)
+		testing.expect_value(t,p.saved.text,text)
+		entry,exists := stream.stream_entry_at(&p.copy,0)
+		testing.expect(t,exists && entry.content == text && stream.stream_count(&p.copy) == 1)
+		_,closed := next_id(&c)
+		testing.expect_value(t,closed,Error.Closed)
+	}
+}
+
+@(test)
+submit_failure_preserves_draft_undo_and_projection_for_retry :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		passed := false
+		for limit in 0..<128 {
+			f := Fail_Allocator{backing=context.allocator,fail_at=max(int)}
+			a := runtime.Allocator{procedure=fail_alloc,data=&f}
+			c: Composer
+			testing.expect_value(t,init(&c,{mode=mode},a,context.allocator),Error.None)
+			defer destroy(&c)
+			testing.expect_value(t,layout_test(&c).err,Error.None)
+			testing.expect(t,insert_text(&c,"送信\nretry").changed)
+			before,_ := draft(&c)
+			view,_ := history_view(&c)
+			f.fail_at = f.calls+limit
+			r := key(&c,"enter",{.Command})
+			if r.submitted {
+				testing.expect(t,limit > 4 && r.id == 0 && r.err == .None)
+				passed = true
+				break
+			}
+			after,_ := draft(&c)
+			current,_ := history_view(&c)
+			id,_ := next_id(&c)
+			testing.expect_value(t,r.err,Error.Allocation)
+			testing.expect(t,before == after && after.text == "送信\nretry" && id == 0 && current.generation == view.generation)
+			f.fail_at = max(int)
+			retry := key(&c,"enter",{.Command})
+			testing.expect(t,retry.submitted && retry.id == 0 && retry.err == .None)
+		}
+		testing.expect(t,passed)
+	}
+}
+
+@(test)
+detached_panes_route_focus_and_wheel_independently :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		o := Options{mode=mode,initial="送る"}
+		if mode == .Rich {
+			o.style.font = {size=16,line_height=20,weight=400}
+			o.style.gutter.enabled = true
+		}
+		testing.expect_value(t,init(&c,o,context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		for w in ([2]f64{39,40}) {
+			testing.expect_value(t,layout_test(&c,true,w).err,Error.None)
+			testing.expect(t,!key(&c,"enter",{.Command}).submitted)
+			d,_ := draft(&c)
+			testing.expect(t,!d.focused && d.text == "送る")
+		}
+		testing.expect_value(t,layout_test(&c,true,41).err,Error.None)
+		d,_ := draft(&c)
+		testing.expect(t,d.focused)
+		id,_ := start_stream(&c)
+		ok,e := append_stream(&c,id,"0\n1\n2\n3\n4\n5")
+		testing.expect(t,ok && e == .None)
+		v,_ := history_view(&c)
+		testing.expect(t,v.following)
+		r := scroll(&c,{x=20,y=49.99,dy=7.25,precise=true})
+		testing.expect(t,r.handled && r.err == .None)
+		locked,_ := history_view(&c)
+		testing.expect(t,!locked.following && locked.residual == 2.75)
+		testing.expect_value(t,focus(&c,.History).err,Error.None)
+		testing.expect(t,!insert_text(&c,"bad").changed && !key(&c,"enter",{.Command}).submitted)
+		testing.expect_value(t,focus(&c,.Editor).err,Error.None)
+		r = key(&c,"enter",{.Command})
+		testing.expect(t,r.submitted && r.id == 1)
+		after,_ := history_view(&c)
+		testing.expect(t,!after.following && after.anchor == locked.anchor && after.residual == locked.residual)
+	}
+}
+
+@(test)
+init_and_reset_own_font_names_and_unwind_allocation_errors :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		reached := false
+		for limit in 0..<96 {
+			c: Composer
+			f := Fail_Allocator{backing=context.allocator,fail_at=limit}
+			a := runtime.Allocator{procedure=fail_alloc,data=&f}
+			bytes := [3]u8{'A','B','C'}
+			o := Options{mode=mode,family=string(bytes[:]),initial="draft"}
+			if mode == .Rich {
+				o.style.font = {size=16,line_height=20,weight=400,family={kind=.Named,name=o.family}}
+			}
+			err := init(&c,o,a,context.allocator)
+			if err != .None {
+				testing.expect(t,err == .Allocation && c.state == nil)
+				continue
+			}
+			defer destroy(&c)
+			f.fail_at = max(int)
+			bytes[0] = 'X'
+			s,_ := access(&c)
+			testing.expect_value(t,s.options.family,"ABC")
+			if mode == .Rich {testing.expect_value(t,s.options.style.font.family.name,"ABC")}
+			reached = true
+			break
+		}
+		testing.expect(t,reached)
+	}
+}
