@@ -14,6 +14,8 @@ foreign system_lib {
 	pthread_main_np :: proc "c" () -> i32 ---
 }
 
+on_main_thread :: proc() -> bool {return pthread_main_np() == 1}
+
 @(private)
 lifetime: u64
 
@@ -70,7 +72,7 @@ Report :: struct {
 }
 
 init :: proc(c: ^Composer, painter: ^rp.Painter, renderer: ^gpu.Renderer, panel: rawptr, host: u64) -> pb.Status {
-	if pthread_main_np() != 1 {return .Owner}
+	if !on_main_thread() {return .Owner}
 	if c == nil || painter == nil || renderer == nil || panel == nil || host == 0 {return .Input}
 	if composer_busy {return .Busy}
 	if c.self != nil {return .Busy}
@@ -82,7 +84,7 @@ init :: proc(c: ^Composer, painter: ^rp.Painter, renderer: ^gpu.Renderer, panel:
 
 @(private)
 guard :: proc(c: ^Composer) -> pb.Status {
-	if pthread_main_np() != 1 || c == nil || c.self != c {return .Owner}
+	if !on_main_thread() || c == nil || c.self != c {return .Owner}
 	if c.closed {return .Closed}
 	if c.busy || composer_busy {return .Busy}
 	return .Ok
