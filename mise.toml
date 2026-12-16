@@ -1685,3 +1685,8 @@ d=$(mktemp -d .raven/bento-live.XXXXXXXX)
 odin build odin/bento_view/example -vet -o:speed -out:"$d/bento"
 python -c 'import subprocess,sys; subprocess.run([sys.argv[1], "--smoke"], check=True, timeout=60)' "$d/bento"
 '''
+
+[tasks."verify:terminal-view-replay"]
+description = "Replay Rust Quint terminal view traces on Metal and check rejected inputs"
+depends = ["build:port-raven"]
+run = "python -B tests/terminal_oracle/view_replay.py"
