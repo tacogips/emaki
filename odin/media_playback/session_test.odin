@@ -693,6 +693,11 @@ test_replacements_stress :: proc(t: ^testing.T) {
 		if seek_ms(&s, 300).kind != .OK {
 			failures += 1
 		}
+		// Exercise replacement of a registered interrupt even if the owner
+		// can enqueue the entire burst before the worker gets a timeslice.
+		if i == 0 {
+			testing.expect(t, sync.sema_wait_with_timeout(&f.reached, 5 * time.Second))
+		}
 		_ = pump(&s)
 		if i % 500 == 0 {
 			max_occupied = max(max_occupied, snapshot(&s).occupied_slots)
@@ -708,5 +713,6 @@ test_replacements_stress :: proc(t: ^testing.T) {
 	release_frame(&held)
 	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
 	testing.expect_value(t, ld(&f.made), ld(&f.released))
+	testing.expect(t, ld(&f.isignals) >= 1)
 	testing.expect(t, ld(&f.ireleases) >= 1)
 }
