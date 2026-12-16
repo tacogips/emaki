@@ -28,6 +28,7 @@ foreign cf {
 
 Producer :: struct {
 	direct: bool,
+	translucent: bool,
 	made, released: int,
 }
 
@@ -70,6 +71,7 @@ next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 	f := mp.Frame{w = 2, h = 2, stride = 8, token = t, release = release, backing_serial = u64(num), emission_id = u64(num)}
 	if !t.p.direct {
 		t.pixels = {19, 44, 123, 255, 22, 0, 47, 255, 171, 81, 9, 255, 0, 63, 88, 255}
+		if t.p.translucent {t.pixels[3], t.pixels[7], t.pixels[11] = 0, 96, 192}
 		f.bytes = t.pixels[:]
 		f.reason = .Requested
 		return {kind = .Frame, frame = f}

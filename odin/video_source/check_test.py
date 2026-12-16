@@ -90,6 +90,20 @@ class PreflightNegativeControls(unittest.TestCase):
                 gate.verify()
         self.assertFalse((self.root / "manifest.json").exists())
 
+    def test_composition_requires_all_routes_and_overlaps(self):
+        from check import require_region_evidence
+        lines = ["PASS regions direct=" + case + " orientations=8 pairs=4 rejected=1" for case in (
+            "true alpha=false decoded=true", "false alpha=false decoded=true",
+            "true alpha=false decoded=false", "false alpha=false decoded=false",
+            "false alpha=true decoded=false")]
+        clean = "\n".join(lines)
+        require_region_evidence(clean)
+        for bad in (clean + "\n" + lines[0], clean.replace("pairs=4", "pairs=3"),
+                    clean.replace("rejected=1", "rejected=0"), clean.replace("orientations=8", "orientations=7"),
+                    *(clean.replace(line, "") for line in lines)):
+            with self.assertRaisesRegex(ValueError, "composition evidence"):
+                require_region_evidence(bad)
+
     def test_lifecycle_evidence_requires_each_exact_marker_once(self):
         from check import require_lifecycle_evidence
         pause = "PASS active pause, worker closed, reacquired"

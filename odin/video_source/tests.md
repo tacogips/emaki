@@ -27,3 +27,24 @@ generated clips and executables under `.raven`. Use a new directory on retry.
 
 Run `mise run test` separately for repository-wide regressions. Review the
 fresh evidence and source changes together before accepting the feature.
+
+## Clipped video composition
+
+The bridge smoke executable runs five cases in each build. These cover
+synthetic opaque Direct and Copy, synthetic straight alpha Copy, and a
+decoded 64 × 64 AVC frame on both routes. The synthetic source uses known
+BGRA values. For decoded input the legacy natural-size readback supplies
+the reference texels. The explicit full-size region must match it exactly.
+
+Each case checks all eight orientations on a 37 × 29 target. A separate
+clear pass supplies the untouched background. The CPU reference checks
+every channel using unclipped destination coordinates, clamped bilinear
+sampling and source-over blending. The tolerance is zero outside the
+layers and two channel levels per covered layer. Both orders of two
+overlapping layers must differ. Disjoint layers must agree in both orders.
+A touching clip between the two layers must not retain a command or open
+an encoder. When a second draw has an invalid destination, the host
+discards the command before returning the first receipt.
+
+These cases validate shared command composition. They do not cover all
+geometry limits, provider rotations or the separate region benchmark.

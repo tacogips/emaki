@@ -35,6 +35,15 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def require_region_evidence(output):
+    cases = (("true", "false", "false"), ("false", "false", "false"),
+             ("false", "true", "false"), ("true", "false", "true"), ("false", "false", "true"))
+    expected = [f"PASS regions direct={direct} alpha={alpha} decoded={decoded} orientations=8 pairs=4 rejected=1"
+                for direct, alpha, decoded in cases]
+    observed = [line for line in output.splitlines() if line.startswith("PASS regions ")]
+    require(sorted(observed) == sorted(expected), "incomplete region composition evidence")
+
+
 def require_lifecycle_evidence(output):
     for marker in ("PASS active pause, worker closed, reacquired",
                    "PASS disposed veto, held pixels, input/full/target/unbound device"):
@@ -158,12 +167,16 @@ class Gate:
         disabled = [flag for flag in flags if not flag.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
         self.run(stage, ["odin", "build", PKG / "bridge_smoke", *disabled,
                          "-define:VIDEO_SOURCE_COUNTERS=false", "-define:PIXEL_BUFFER_COUNTERS=false", f"-out:{off}"])
-        self.run(stage, [off], *guards, "uploads=0 locks=0 events=0", metal=True)
+        output, _ = self.run(stage, [off, self.base / f"{stage}-disabled.mov"], *guards,
+                             "uploads=0 locks=0 events=0", metal=True)
+        require_region_evidence(output)
         smoke = self.build(stage, "bridge_smoke", [*flags, "-define:PIXEL_BUFFER_COUNTERS=true"])
-        self.run(stage, [smoke, self.base / f"{stage}.mov"], *guards,
+        output, _ = self.run(stage, [smoke, self.base / f"{stage}.mov"], *guards,
                  *(f"PASS decoded={d} route={r} frames=4 readbacks=3 discards=1"
                    for d in ("true", "false") for r in ("Native_Direct", "Software_Copy")),
                  *(f"PASS repeat scaled={s} slots=2 backing=1 live=0" for s in ("true", "false")), metal=True)
+
+        require_region_evidence(output)
 
     def units(self, stage, flags):
         common = [f for f in flags if not f.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
