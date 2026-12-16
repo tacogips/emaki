@@ -245,3 +245,60 @@ theorem tiedCapacity (seen : List Nat) (id : Nat) (h : seen.length ≤ 32) :
     omega
 
 end Parity
+
+namespace Parity
+
+-- Raw session_replace, after non-document input handling. These fields
+-- exclude native key provenance, Vim prefixes and pending IME cleanup.
+structure Editable where
+  text : List UInt8
+  prompt : Nat
+  anchor : Nat
+  head : Nat
+  revision : Nat
+  history : List (List UInt8)
+  browsing : Option (Nat × List UInt8)
+
+inductive EditOutcome where
+  | rejected | overflow | allocation | applied
+  deriving DecidableEq
+
+def replaceTail (s : Editable) (lo hi cap : Nat) (ins : List UInt8)
+    (permitted boundaries valid allocated : Bool) : EditOutcome × Editable :=
+  if permitted ∧ s.prompt ≤ lo ∧ lo ≤ hi ∧ hi ≤ s.text.length ∧ boundaries ∧ valid then
+    if s.revision < cap then
+      if allocated then
+        (.applied, { s with text := s.text.take lo ++ ins ++ s.text.drop hi,
+                            anchor := lo + ins.length, head := lo + ins.length,
+                            revision := s.revision + 1, browsing := none })
+      else (.allocation, s)
+    else (.overflow, s)
+  else (.rejected, s)
+
+theorem rejectedPreservesEdit (s : Editable) (lo hi cap : Nat) (ins : List UInt8)
+    (p b v alloc : Bool)
+    (rejected : (replaceTail s lo hi cap ins p b v alloc).1 ≠ .applied) :
+    (replaceTail s lo hi cap ins p b v alloc).2 = s := by
+  unfold replaceTail at *
+  split <;> simp_all
+  split <;> simp_all
+  split <;> simp_all
+
+theorem editAdvancesOnce (s : Editable) (lo hi cap : Nat) (ins : List UInt8)
+    (p b v alloc : Bool)
+    (ok : (replaceTail s lo hi cap ins p b v alloc).1 = .applied) :
+    let dst := (replaceTail s lo hi cap ins p b v alloc).2
+    dst.revision = s.revision + 1 ∧ dst.revision ≤ cap ∧
+      dst.anchor = dst.head ∧ dst.history = s.history ∧ dst.browsing = none ∧
+      dst.text.take s.prompt = s.text.take s.prompt := by
+  unfold replaceTail at *
+  split <;> simp_all
+  split <;> simp_all
+  split <;> simp_all
+  have limit : s.revision + 1 ≤ cap := by omega
+  have front : s.prompt ≤ lo := by omega
+  have hlen : s.prompt ≤ (s.text.take lo).length := by simp; omega
+  simp only [limit, true_and]
+  rw [List.take_append_of_le_length hlen, List.take_take, Nat.min_eq_left front]
+
+end Parity
