@@ -34,12 +34,16 @@ test_paint :: proc(user: rawptr, enc: ^gpu.Encoder, stage: Stage, req: rp.Media_
 	h.order[h.count] = stage
 	h.count += 1
 	if stage == .Poster && h.fail {return false}
-	if stage == .Controls {return true}
+	rect := req.slot
 	color := rp.Color{0, 1, 0, 1}
 	if stage == .Matte {color = {1, 0, 0, 1}}
+	if stage == .Controls {
+		rect = {10, 8, 6, 2}
+		color = {1, 0, 0, 1}
+	}
 	if stage == .Ordinary {color = {0, 0, 1, 1}}
 	stats: gpu.Encode_Stats
-	gpu.emit_quads(h.c.renderer, enc, req.logical, req.pixels, []gpu.Quad{{req.slot, req.clip, color}}, &stats)
+	gpu.emit_quads(h.c.renderer, enc, req.logical, req.pixels, []gpu.Quad{{rect, req.clip, color}}, &stats)
 	return true
 }
 
@@ -141,9 +145,13 @@ ordered_fallback_and_command_disposition :: proc(t: ^testing.T) {
 				i := 4*(32*y+x)
 				blue := u8(255) if x >= 12 && x < 28 else u8(0)
 				green := u8(255) if x >= 4 && x < 12 else u8(0)
-				if bytes[i] != blue || bytes[i+1] != green || bytes[i+2] != 0 {bad += 1}
+				red := u8(0)
+				if x >= 10 && x < 12 && y >= 8 && y < 10 {red, green = 255, 0}
+				if bytes[i] != blue || bytes[i+1] != green || bytes[i+2] != red || bytes[i+3] != 255 {bad += 1}
 			}
 		}
+		mark := (8*32+13)*4
+		testing.expectf(t, bytes[mark] == 255 && bytes[mark+2] == 0, "controls_occluded wrong foreground")
 		testing.expect_value(t, bad, 0)
 	}
 }

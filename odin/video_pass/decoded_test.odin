@@ -117,7 +117,14 @@ decoded_opposite_slots_and_late_failure :: proc(t: ^testing.T) {
 	slots := []rl.Media{{h.ids[0], {0, 0, 64, 84}}, {h.ids[1], {64, 0, 64, 84}}}
 	view := rl.View{inputs={viewport={0, 0, 128, 84}}, media=slots, raw_media=slots}
 	params := rp.Panel_Params{bounds={0, 0, 128, 84}, clip={0, 0, 128, 84}, media=rp.routing_provider()}
+	// Retain the first decoded readback as a pixel oracle for a translated
+	// replay of the exact same pair of displays, before seeking.
+	reference: []u8
 	for trial in 0 ..< 3 {
+		if trial == 2 {
+			view.raw_media = []rl.Media{{h.ids[0], {-24,0,64,84}}, slots[1]}
+			view.media = []rl.Media{{h.ids[0], {0,0,40,84}}, slots[1]}
+		}
 		h.fail = trial == 0
 		tr: rf.Frame
 		if !testing.expect_value(t, rf.begin(&tr, &fixture, {128, 84}), .Ok) {return}
@@ -137,7 +144,8 @@ decoded_opposite_slots_and_late_failure :: proc(t: ^testing.T) {
 		if h.fail || result.status != .Ok {
 			testing.expect(t, h.fail)
 			testing.expect_value(t, result.stage, .Controls)
-			testing.expect_value(t, result.results[1].phase, .Vacant)
+			testing.expectf(t, result.results[1].phase == .Vacant && h.bridges[1].used == 0,
+			                "failure_before_second unused ticket remained live")
 			testing.expect_value(t, vs.destroy(&h.bridges[0]), .Busy)
 			rf.release(&tr)
 			testing.expect(t, report_discard(&c, key, cookie).retired)
@@ -164,11 +172,16 @@ decoded_opposite_slots_and_late_failure :: proc(t: ^testing.T) {
 		if trial == 2 {testing.expect_value(t, done.status, .Stale)}
 		bytes, st := gt.take_bgra(&tr.work, context.temp_allocator)
 		if !testing.expect_value(t, st, .Ok) {return}
-		bad := 0
+		if trial == 1 {reference = bytes}
+		bad, shifted := 0, 0
 		for y in 0 ..< 84 {
 			for x in 0 ..< 128 {
 				base := (128*y+x)*4
-				if x < 8 || x >= 120 || y >= 64 {
+				if trial == 2 && x >= 8 && x < 40 && y < 64 {
+					for ch in 0 ..< 4 {
+						if bytes[base+ch] != reference[base+24*4+ch] {shifted += 1}
+					}
+				} else if x < 8 || x >= 120 || y >= 64 || (trial == 2 && x >= 40 && x < 64) {
 					if bytes[base] != 0 || bytes[base+1] != 0 || bytes[base+2] != 0 {bad += 1}
 				} else if (x%64 == 16 || x%64 == 48) && (y == 16 || y == 48) {
 					rgb := quadrants[2*(y/32)+(x%64)/32]
@@ -178,6 +191,7 @@ decoded_opposite_slots_and_late_failure :: proc(t: ^testing.T) {
 				}
 			}
 		}
+		testing.expectf(t, shifted == 0, "negative_origin_uv mismatched bytes %d", shifted)
 		testing.expect_value(t, bad, 0)
 	}
 }

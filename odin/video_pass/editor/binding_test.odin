@@ -42,6 +42,7 @@ editor_generation_and_damage :: proc(t: ^testing.T) {
 	c: vp.Composer
 	testing.expect_value(t, vp.init(&c, &p, r, &panel, 42), .Ok)
 	defer testing.expect_value(t, vp.close(&c), .Ok)
+	glyph_load_exterior(t, &fixture, &p, &panel, &c)
 	tr: rf.Frame
 	if !testing.expect_value(t, rf.begin(&tr, &fixture, {320,80}), .Ok) {return}
 	defer rf.release(&tr)
@@ -69,4 +70,69 @@ editor_generation_and_damage :: proc(t: ^testing.T) {
 		if x >= 4 && x < 250 {inside += 1} else {outside += 1}
 	}
 	testing.expect(t, inside > 0 && outside == 0)
+}
+
+// Use an ordinary rich_paint frame as the glyph oracle. The composited frame
+// must preserve the exact sentinel bytes outside the clipped load operation.
+glyph_load_exterior :: proc(t: ^testing.T, fixture: ^gt.Fixture, p: ^rp.Painter, panel: ^re.Panel, c: ^vp.Composer) {
+	g := re.state(panel).generation
+	size := [2]int{320,80}
+	parent := [4]int{24, 6, 112, 31}
+	images: [2][]u8
+	for trial in 0 ..< 2 {
+		color: gt.Color
+		if !testing.expect_value(t, gt.make_color(fixture, &color, size, .Shared), .Ok) {return}
+		defer testing.expect_value(t, gt.release_color(&color), .Ok)
+		if !testing.expect_value(t, gt.clear_sync(fixture, &color, size, {1,0,1,1}), .Ok) {return}
+		k: gt.Command
+		if !testing.expect_value(t, gt.begin(fixture, &k, &color, size), .Ok) {return}
+		pass, st := gt.pass(&k, .Load)
+		if !testing.expect_value(t, st, .Ok) {return}
+		cmd, target := gt.handle(&k), gt.target(&color)
+		if trial == 0 {
+			frame, e := rp.begin_frame(p, cmd, pass, target, {160,40})
+			if !testing.expect_value(t, e, .None) {return}
+			handle, err := re.prepare(panel, p, frame, {})
+			if !testing.expect_value(t, err, .None) {return}
+			enc, opened := gt.open(&k, .Load)
+			if !testing.expect_value(t, opened, .Ok) {return}
+			testing.expect_value(t, rp.encode_panel(p, handle, enc), .None)
+			testing.expect_value(t, gt.end(&k), .Ok)
+			testing.expect_value(t, gt.stage_bgra(&k, size), .Ok)
+			testing.expect_value(t, gt.commit(&k), .Ok)
+			token, transferred := rp.submit(p, frame)
+			testing.expect_value(t, transferred, .None)
+			testing.expect_value(t, gt.wait(&k), .Ok)
+			testing.expect_value(t, rp.complete(p, token), .None)
+		} else {
+			opt := pb.Pass_Options{pixels=size, parent={parent[0],parent[1],parent[2],parent[3]}, load=.Load}
+			res := encode(c, panel, cmd, pass, {160,40}, opt, g, {})
+			if !testing.expect_value(t, res.status, .Ok) {return}
+			auth := binding(panel, 42, g, {})
+			testing.expect_value(t, gt.stage_bgra(&k, size), .Ok)
+			testing.expect_value(t, vp.authorize_commit(c, res.key, cmd, target, auth), .Ok)
+			testing.expect_value(t, gt.commit(&k), .Ok)
+			testing.expect_value(t, vp.report_submission(c, res.key, res.command), .Ok)
+			testing.expect_value(t, gt.wait(&k), .Ok)
+			done := vp.report_terminal(c, res.key, res.command, true, auth)
+			testing.expect(t, done.publish && done.retired)
+		}
+		bytes, read := gt.take_bgra(&k, context.temp_allocator)
+		testing.expect_value(t, gt.close(&k), .Ok)
+		if !testing.expect_value(t, read, .Ok) || !testing.expect_value(t, len(bytes), 320*80*4) {return}
+		images[trial] = bytes
+	}
+	sentinel := [4]u8{255,0,255,255}
+	inside, outside, mismatches := 0, 0, 0
+	for byte, i in images[0] {
+		x, y := (i/4)%320, i/(4*320)
+		visible := x >= parent[0] && y >= parent[1] && x < parent[2] && y < parent[3]
+		want := byte if visible else sentinel[i%4]
+		if images[1][i] != want {mismatches += 1}
+		if byte != sentinel[i%4] {
+			if visible {inside += 1} else {outside += 1}
+		}
+	}
+	testing.expect(t, inside > 0 && outside > 0)
+	testing.expectf(t, mismatches == 0, "glyph_load_exterior mismatched bytes %d", mismatches)
 }
