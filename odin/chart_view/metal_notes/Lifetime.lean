@@ -146,6 +146,16 @@ theorem stale_token_noop (s : S) (t : Nat) (h : t ≠ s.gen) :
     step s (.encodeAbort t) = s ∧ (∀ q, step s (.encode t q) = s) ∧ step s (.complete t 1) = s ∧ step s (.complete t 0) = s := by
   simp [step, h]
 
+/-- An old success or failure cannot affect a reused slot. The live completion
+retires exactly one frame. Any subsequent completion leaves the idle slot alone. -/
+theorem completion_after_reuse (s : S) (old result next outcome : Nat)
+    (live : s.phase = 3 ∨ s.phase = 4) (other : old ≠ s.gen) :
+    let pending := step s (.complete old result)
+    let done := step pending (.complete s.gen 1)
+    pending = s ∧ done = { s with phase := 0, retired := s.retired + 1 } ∧
+      step done (.complete next outcome) = done := by
+  simp [step, live, other]
+
 /-- A faulted frame can only be released by close with drain evidence. -/
 theorem faulted_sticky (s : S) (h : s.phase = 5) (op : Op) (hc : op ≠ .close 1) :
     (step s op).phase = 5 := by

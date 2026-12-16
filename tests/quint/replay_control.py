@@ -5,22 +5,29 @@ import subprocess
 import sys
 
 
-# name, last transition index, action, counter and value specified by the Quint runs
+# name, last transition index, action, field, original and mutated values specified by the Quint runs
 CASES = {
-    "terminal": ("submitOnceTest", 7, "submit", "issued", 2),
-    "native": ("duplicate_return_Test", 5, "start", "started", 1),
+    "terminal": ("submitOnceTest", 7, "submit", "issued", 2, 3),
+    "native": ("duplicate_return_Test", 5, "start", "started", 1, 2),
+    "chart": ("pin_run", 7, "latest", "st.off", 0, 1),
+    "lifetime": ("success_run", 8, "reserve", "st.ret", 1, 0),
 }
 
 
 def verify(root, driver):
-    name, step, action, field, value = CASES[driver]
+    name, step, action, field, value, changed = CASES[driver]
     source = root / (name + ".itf.json")
     original = source.read_bytes()
     trace = json.loads(original)
     rows = trace["states"]
-    if len(rows) != step + 1 or rows[-1][field] != {"#bigint": str(value)}:
+    if len(rows) != step + 1:
+        raise ValueError(f"unexpected length for {name}")
+    target = rows[step]
+    for key in field.split("."):
+        target = target[key]
+    if target != {"#bigint": str(value)}:
         raise ValueError(f"unexpected {name} trace or final {field}")
-    rows[-1][field]["#bigint"] = str(value + 1)
+    target["#bigint"] = str(changed)
     probe = root / "counter-control.json"
 
     def run(data, stage):
@@ -31,7 +38,7 @@ def verify(root, driver):
         lines = [line.strip() for line in result.stdout.splitlines()]
         if stage == "tamper":
             header = f"{probe} step {step} action {action} kind STATE_MISMATCH"
-            diff = f"field {field}: expected {value + 1} actual {value}"
+            diff = f"field {field}: expected {changed} actual {value}"
             valid = (result.returncode == 1 and lines[:1] == [header]
                      and [s for s in lines if s.startswith("field ")] == [diff]
                      and sum(" kind " in s for s in lines) == 1)
