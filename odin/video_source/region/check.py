@@ -538,10 +538,22 @@ def audit_odin_replay(results, trace_count):
             raise ValueError("invalid Odin replay verdict")
 
 
-def audit_region_smoke(stdout, stderr, status):
-    """Check the five distinct smoke cases; this is not native acceptance."""
+def audit_validation_banner(stderr):
+    # macOS may prefix the banner with its timestamp, executable and process
+    # identifiers. Do not allow arbitrary text before it: that could conceal
+    # a diagnostic on the same line as an otherwise valid banner.
+    banner = (r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
+              r"\.[0-9]{3} [A-Za-z0-9_.-]+\[[0-9]+:[0-9]+\] )?"
+              r"Metal API Validation Enabled")
+    if (len(stderr.splitlines()) != 1 or not re.fullmatch(banner, stderr.splitlines()[0])):
+        raise ValueError("native validation missing or reported failure")
+
+
+def audit_region_smoke(stdout, stderr, status, *, counters):
+    """Require all routes and the exact instrumentation for this build."""
     if type(status) is not int or status != 0:
         raise ValueError("region smoke failed")
+    audit_validation_banner(stderr)
     expected = {
         f"PASS regions direct={direct} alpha={alpha} decoded={decoded} orientations=8 pairs=4 rejected=1"
         for direct, alpha, decoded in (
@@ -550,31 +562,32 @@ def audit_region_smoke(stdout, stderr, status):
             ("false", "false", "true"),
         )
     }
-    combined = stdout + "\n" + stderr
-    markers = [line for line in combined.splitlines() if line.lstrip().startswith("PASS regions")]
-    if len(markers) != len(expected) or set(markers) != expected:
-        raise ValueError("incomplete or duplicate region smoke markers")
-    guards = [line for line in combined.splitlines() if line.lstrip().startswith("PASS guards")]
-    if sorted(guards) != ["PASS guards direct=false discards=2 readbacks=1",
-                          "PASS guards direct=true discards=2 readbacks=1"]:
-        raise ValueError("incomplete or duplicate ownership checks")
-    motion_expected = {
-        f"PASS motion {route} slots=8 samples=4 readbacks=24"
-        for route in ("direct", "software", "resize", "rotate")
-    }
-    motion = [line for line in combined.splitlines() if line.lstrip().startswith("PASS motion")]
-    if len(motion) != len(motion_expected) or set(motion) != motion_expected:
-        raise ValueError("incomplete or duplicate motion smoke markers")
-    if ("Metal API Validation Enabled" not in combined or
-            re.search(r"validation (?:error|failure|warning)|failed assertion|GPU fault|command buffer error|MTLDebug\w*.*(?:error|invalid|violat)", combined, re.I)):
-        raise ValueError("Metal validation missing or reported failure")
+    for flag in ("true", "false"):
+        expected.add(f"PASS guards direct={flag} discards=2 readbacks=1")
+        expected.add(f"PASS repeat scaled={flag} slots=2 backing=1 live=0")
+        for route in ("Native_Direct", "Software_Copy"):
+            uploads = 4 if counters and route == "Software_Copy" else 0
+            expected.add(f"PASS decoded={flag} route={route} frames=4 readbacks=3 discards=1 "
+                         f"uploads={uploads} locks={uploads} events={24 if counters else 0}")
+        if counters:
+            for backings in (1, 3):
+                locks = backings if flag == "false" else 0
+                retained = backings - locks
+                expected.add(f"decoder direct={flag} samples={2 * backings} backings={backings} "
+                             f"locks={locks} conversions={locks} retained={retained} released={retained}")
+    for route in ("direct", "software", "resize", "rotate"):
+        expected.add(f"PASS motion {route} slots=8 samples=4 readbacks=24")
+    if sorted(stdout.splitlines()) != sorted(expected):
+        raise ValueError("unexpected, missing or duplicate region smoke output")
 
 
 def region_smoke_control(evidence):
     """Run both real smoke builds with a generated movie and Metal validation."""
     env = dict(os.environ, MTL_DEBUG_LAYER="1")
     commands = []
+    instrumentation = []
     for mode, counters in product(("none", "speed"), ("true", "false")):
+        instrumentation.append(counters == "true")
         binary = evidence / f"region-smoke-{mode}-{counters}"
         flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
                  f"-define:VIDEO_SOURCE_COUNTERS={counters}", f"-define:PIXEL_BUFFER_COUNTERS={counters}"]
@@ -588,8 +601,10 @@ def region_smoke_control(evidence):
     name = run_stage(evidence, "region-smoke-control", commands, env=env, results=results)
     if len(results) != 8:
         raise ValueError("incomplete region smoke transcript")
-    for result in results[1::2]:
-        audit_region_smoke(*result)
+    for build, result, counters in zip(results[::2], results[1::2], instrumentation, strict=True):
+        if build != ("", "", 0):
+            raise ValueError("unexpected region smoke compiler output")
+        audit_region_smoke(*result, counters=counters)
     return name
 
 
@@ -628,21 +643,18 @@ def audit_consumer(stdout, stderr, status):
     pending = [line for line in lines if line.lstrip().startswith("PASS pending")]
     if len(pending) != len(pending_expected) or set(pending) != pending_expected:
         raise ValueError("invalid consumer pending inventory")
+    skip_expected = {f"PASS pure-skip {route} untouched=1 reuse=1"
+                     for route in ("direct", "software", "resize", "rotate")}
+    skips = [line for line in lines if line.lstrip().startswith("PASS pure-skip")]
+    if len(skips) != len(skip_expected) or set(skips) != skip_expected:
+        raise ValueError("invalid consumer pure-skip inventory")
     validation = [line for line in lines if line.startswith("VALIDATION ")]
     if len(validation) != 1 or not re.fullmatch(
             r"VALIDATION device_class=\S*Debug\S* command_class=\S*Debug\S*", validation[0]):
         raise ValueError("native validation handles missing")
-    if len(lines) != 25 or any(line not in expected and line not in shared_expected and line not in interleaved_expected and line not in rejected_expected and line not in edges_expected and line not in pending_expected and line != validation[0] for line in lines):
+    if len(lines) != 29 or any(line not in expected and line not in shared_expected and line not in interleaved_expected and line not in rejected_expected and line not in edges_expected and line not in pending_expected and line not in skip_expected and line != validation[0] for line in lines):
         raise ValueError("unexpected native consumer output")
-    # macOS may prefix the banner with its timestamp, executable and process
-    # identifiers. Do not allow arbitrary text before it: that could conceal
-    # a diagnostic on the same line as an otherwise valid banner.
-    banner = (r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
-              r"\.[0-9]{3} [A-Za-z0-9_.-]+\[[0-9]+:[0-9]+\] )?"
-              r"Metal API Validation Enabled")
-    if (len(stderr.splitlines()) != 1 or not re.fullmatch(banner, stderr.splitlines()[0]) or
-            re.search(r"validation (?:error|failure|warning)|failed assertion|GPU fault|command buffer error|MTLDebug\w*.*(?:error|invalid|violat)", stdout + "\n" + stderr, re.I)):
-        raise ValueError("native validation missing or reported failure")
+    audit_validation_banner(stderr)
 
 
 def consumer_control(evidence):

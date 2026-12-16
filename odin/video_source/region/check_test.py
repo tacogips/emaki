@@ -233,6 +233,11 @@ class RegionSmokeControls(unittest.TestCase):
     guards = ("PASS guards direct=true discards=2 readbacks=1\n"
               "PASS guards direct=false discards=2 readbacks=1\n")
 
+    routes = ("PASS repeat scaled=true slots=2 backing=1 live=0\n"
+              "PASS repeat scaled=false slots=2 backing=1 live=0\n") + "".join(
+                  f"PASS decoded={flag} route={route} frames=4 readbacks=3 discards=1 uploads=0 locks=0 events=0\n"
+                  for flag in ("false", "true") for route in ("Native_Direct", "Software_Copy"))
+
     def test_exact_case_inventory_and_validation(self):
         good = "\n".join(
             f"PASS regions direct={d} alpha={a} decoded={v} orientations=8 pairs=4 rejected=1"
@@ -241,9 +246,11 @@ class RegionSmokeControls(unittest.TestCase):
                             ("false", "false", "true"))) + "\n"
         good += "".join(f"PASS motion {route} slots=8 samples=4 readbacks=24\n"
                         for route in ("direct", "software", "resize", "rotate"))
-        good += self.guards
+        good += self.guards + self.routes
         validation = "Metal API Validation Enabled\n"
-        check.audit_region_smoke(good, validation, 0)
+        check.audit_region_smoke(good, validation, 0, counters=False)
+        with self.assertRaises(ValueError):
+            check.audit_region_smoke(good, validation, 0, counters=True)
         for stdout, stderr, status in (
                 (good.rsplit("\n", 2)[0] + "\n", validation, 0),
                 (good + good.splitlines()[0] + "\n", validation, 0),
@@ -252,13 +259,17 @@ class RegionSmokeControls(unittest.TestCase):
                 (good.replace("pairs=4", "pairs=3", 1), validation, 0),
                 (good.replace(self.guards, ""), validation, 0),
                 (good + self.guards, validation, 0),
+                (good + "FAIL readback\n", validation, 0),
+                (good.replace("live=0", "live=1"), validation, 0),
+                (good.replace("uploads=0", "uploads=4"), validation, 0),
+                (good, "unexpected diagnostic " + validation, 0),
                 (good.replace("discards=2", "discards=1", 1), validation, 0),
                 (good, validation + "Validation warning", 0),
                 (good, validation + "MTLDebugCommandBuffer invalid state", 0),
                 (good, "", 0), (good, validation + "GPU fault\n", 0),
                 (good, validation, 1), (good, validation, False)):
             with self.subTest(stdout=stdout, stderr=stderr, status=status), self.assertRaises(ValueError):
-                check.audit_region_smoke(stdout, stderr, status)
+                check.audit_region_smoke(stdout, stderr, status, counters=False)
 
     def test_each_motion_marker_is_exact_and_unique(self):
         regions = "".join(
@@ -273,7 +284,7 @@ class RegionSmokeControls(unittest.TestCase):
                         "".join(markers).replace(marker, marker.replace("samples=4", "samples=3")),
                         "".join(markers) + marker):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
-                    check.audit_region_smoke(regions + self.guards + bad, "Metal API Validation Enabled\n", 0)
+                    check.audit_region_smoke(regions + self.guards + self.routes + bad, "Metal API Validation Enabled\n", 0, counters=False)
 
 
 class ConsumerVerdictControls(unittest.TestCase):
@@ -326,8 +337,10 @@ class ConsumerVerdictControls(unittest.TestCase):
                  for route in ("direct", "software", "resize", "rotate")]
         pending = [f"PASS pending {route} repeated_current=1 unpublished=1"
                    for route in ("direct", "software", "resize", "rotate")]
+        skips = [f"PASS pure-skip {route} untouched=1 reuse=1"
+                 for route in ("direct", "software", "resize", "rotate")]
         validation = "VALIDATION device_class=AGXDebugDevice command_class=MTLDebugCommandBuffer"
-        good = "\n".join([validation, *markers, *shared, *interleaved, *rejected, *edges, *pending]) + "\n"
+        good = "\n".join([validation, *markers, *shared, *interleaved, *rejected, *edges, *pending, *skips]) + "\n"
         stderr = "Metal API Validation Enabled\n"
         check.audit_consumer(good, stderr, 0)
         check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
@@ -369,6 +382,15 @@ class ConsumerVerdictControls(unittest.TestCase):
             for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
                         good.replace(marker, marker.replace("unpublished=1", "unpublished=0")),
                         good.replace(marker, marker.replace("repeated_current=1", "repeated_current=0"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
+        for marker in skips:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("untouched=1", "untouched=0")),
+                        good.replace(marker, marker.replace("reuse=1", "reuse=0"))):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
                     check.audit_consumer(bad, stderr, 0)
             for out in (good, good.replace(marker + "\n", "")):

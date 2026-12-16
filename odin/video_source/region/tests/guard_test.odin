@@ -98,7 +98,8 @@ region_cancel_refusal_preserves_receipts :: proc(t: ^testing.T) {
 }
 
 // Exercise refusal and retry against an actual pool-owned ticket. The private
-// seam refuses before calling the pool, so retry must retire the same key.
+// seam refuses before calling the pool, so retry must retire the same key
+// without disturbing a second ticket already bound to a real command.
 @(test)
 region_real_ticket_cancel_retry :: proc(t: ^testing.T) {
 	f: gt.Fixture
@@ -126,6 +127,28 @@ region_real_ticket_cancel_retry :: proc(t: ^testing.T) {
 	s := Receipt{ticket = sibling.ticket, route = .Software_Copy}
 	b.slots[img.ticket.slot] = d.import_effect(img.ticket.generation, stamp_key(r.stamp), u8(r.route), true)
 	b.slots[sibling.ticket.slot] = d.import_effect(sibling.ticket.generation, stamp_key(s.stamp), u8(s.route), true)
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&f, &color, {2, 2}, .Shared), gt.Status.Ok) {
+		discarded(&b, r)
+		discarded(&b, s)
+		return
+	}
+	defer gt.release_color(&color)
+	command: gt.Command
+	if !testing.expect_value(t, gt.begin(&f, &command, &color, {2, 2}), gt.Status.Ok) {
+		discarded(&b, r)
+		discarded(&b, s)
+		return
+	}
+	region := pb.Region{{0, 0, 2, 2}, {0, 0, 2, 2}, .Identity}
+	draw_status, encoded := pb.draw_region(&b.pool, sibling.ticket, gt.renderer(&f), gt.handle(&command), gt.target(&color), .Straight, region)
+	if !testing.expect(t, draw_status == .Ok && encoded) {
+		gt.discard(&command)
+		discarded(&b, r)
+		discarded(&b, s)
+		return
+	}
+	b.slots[sibling.ticket.slot].phase = .Bound
 	before := b.slots
 	region_faults.cancel = 1
 	defer region_faults = {}
@@ -138,6 +161,8 @@ region_real_ticket_cancel_retry :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.slots[sibling.ticket.slot], before[sibling.ticket.slot])
 	testing.expect_value(t, discarded(&b, r), .Duplicate)
 	testing.expect_value(t, pb.cancel(&b.pool, img.ticket), pb.Status.Duplicate)
+	testing.expect_value(t, gate(&b, s, .Discard), .Ok)
+	testing.expect_value(t, gt.discard(&command), gt.Status.Ok)
 	testing.expect_value(t, discarded(&b, s), .Ok)
 	testing.expect_value(t, b.used, 0)
 	testing.expect_value(t, b.busy, false)
