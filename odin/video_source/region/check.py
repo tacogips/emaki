@@ -282,6 +282,7 @@ def package_stages(evidence):
     # feature stage and cannot authorize publication of a manifest.
     run_stage(evidence, "controls", [
         [sys.executable, "-B", "odin/video_source/region/check_test.py"],
+        [sys.executable, "-B", "odin/video_source/region/closures_test.py"],
         [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
         [sys.executable, "-B", "odin/video_source/region/commands/audit_test.py"],
         [sys.executable, "-B", "odin/video_source/region/tests/run_test.py"],
@@ -299,6 +300,7 @@ def package_stages(evidence):
     stages["deps"] = run_stage(evidence, "deps", [
         [sys.executable, "-B", "odin/video_source/deps.py"],
         [sys.executable, "-B", "odin/video_source/verify_deps.py"],
+        [sys.executable, "-B", "odin/video_source/region/closures.py", str(evidence / "region-closures")],
         [sys.executable, "-B", "tests/gpu_boundary.py"],
         [sys.executable, "-B", "tests/gekko_boundary.py"],
     ])
@@ -761,7 +763,7 @@ def main():
         with log.open("x", encoding="utf-8") as stream:
             stream.write("Region verification suite is incomplete.\n")
             stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stage: native; debug, speed and deps need region acceptance coverage\n")
+            stream.write("Unimplemented stage: native; debug and speed need region acceptance coverage\n")
             stream.write("exit=1\n")
         print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
         return 1
