@@ -250,6 +250,8 @@ class MutationVerdictControls(unittest.TestCase):
 
 
 class RegionSmokeControls(unittest.TestCase):
+    ordered = ("PASS ordered direct=true pixels=24 issued=2 skipped=1\n"
+               "PASS ordered direct=false pixels=24 issued=2 skipped=1\n")
     guards = ("PASS guards direct=true discards=2 readbacks=1\n"
               "PASS guards direct=false discards=2 readbacks=1\n")
 
@@ -266,7 +268,7 @@ class RegionSmokeControls(unittest.TestCase):
                             ("false", "false", "true"))) + "\n"
         good += "".join(f"PASS motion {route} slots=8 samples=4 readbacks=24\n"
                         for route in ("direct", "software", "resize", "rotate"))
-        good += self.guards + self.routes
+        good += self.ordered + self.guards + self.routes
         validation = "Metal API Validation Enabled\n"
         check.audit_region_smoke(good, validation, 0, counters=False)
         with self.assertRaises(ValueError):
@@ -278,6 +280,8 @@ class RegionSmokeControls(unittest.TestCase):
                 (good, validation + "  " + good.splitlines()[0] + "\n", 0),
                 (good.replace("pairs=4", "pairs=3", 1), validation, 0),
                 (good.replace(self.guards, ""), validation, 0),
+                (good.replace(self.ordered, ""), validation, 0),
+                (good + self.ordered, validation, 0),
                 (good + self.guards, validation, 0),
                 (good + "FAIL readback\n", validation, 0),
                 (good.replace("live=0", "live=1"), validation, 0),
@@ -304,7 +308,7 @@ class RegionSmokeControls(unittest.TestCase):
                         "".join(markers).replace(marker, marker.replace("samples=4", "samples=3")),
                         "".join(markers) + marker):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
-                    check.audit_region_smoke(regions + self.guards + self.routes + bad, "Metal API Validation Enabled\n", 0, counters=False)
+                    check.audit_region_smoke(regions + self.ordered + self.guards + self.routes + bad, "Metal API Validation Enabled\n", 0, counters=False)
 
 
 class ConsumerVerdictControls(unittest.TestCase):

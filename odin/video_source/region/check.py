@@ -563,6 +563,7 @@ def audit_region_smoke(stdout, stderr, status, *, counters):
         )
     }
     for flag in ("true", "false"):
+        expected.add(f"PASS ordered direct={flag} pixels=24 issued=2 skipped=1")
         expected.add(f"PASS guards direct={flag} discards=2 readbacks=1")
         expected.add(f"PASS repeat scaled={flag} slots=2 backing=1 live=0")
         for route in ("Native_Direct", "Software_Copy"):
