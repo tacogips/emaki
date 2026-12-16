@@ -81,6 +81,20 @@ class PreflightNegativeControls(unittest.TestCase):
                 gate.verify()
         self.assertFalse((self.root / "manifest.json").exists())
 
+    def test_launch_failure_and_timeout_are_logged_and_rejected(self):
+        gate = Gate(self.root, os.environ.copy())
+        with self.assertRaises(OSError):
+            gate.run("launch", [str(self.root / "missing-executable")])
+        self.assertIn("exit=launch-failed", (self.root / "launch.log").read_text())
+        timeout = subprocess.TimeoutExpired(["fake"], 1, output=b"partial output", stderr=b"partial error")
+        with patch("check.subprocess.run", side_effect=timeout):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                gate.run("timeout", ["fake"], timeout=1)
+        log = (self.root / "timeout.log").read_text()
+        for expected in ("partial output", "partial error", "exit=timeout"):
+            self.assertIn(expected, log)
+        self.assertFalse((self.root / "manifest.json").exists())
+
     def test_existing_manifest_is_not_overwritten(self):
         evidence = self.root / "existing-manifest"
         evidence.mkdir()

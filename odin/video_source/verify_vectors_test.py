@@ -29,7 +29,8 @@ def test_controls(work):
     rejects(parse, "\n".join(line for line in rows.splitlines() if not line.startswith("opacity ")))
     altered = dict(expected)
     key = next(iter(expected))
-    altered[key] = "0 0 0 0 0"
+    altered[key] = " ".join("1" if value == "0" else "0"
+                            for value in expected[key].split())
     rejects(compare, expected, altered)
     altered["route 0"] = altered.pop(key)
     rejects(compare, expected, altered)

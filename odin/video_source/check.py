@@ -77,7 +77,10 @@ class Gate:
         try:
             p = subprocess.run(args, cwd=ROOT, env=env, timeout=timeout, capture_output=True, text=True)
         except subprocess.TimeoutExpired as error:
-            self.log(stage, f"timeout {error.stdout!r} {error.stderr!r}")
+            self.log(stage, f"timeout stdout={error.stdout!r} stderr={error.stderr!r} exit=timeout")
+            raise
+        except OSError as error:
+            self.log(stage, f"launch failed: {error!r} exit=launch-failed")
             raise
         self.log(stage, f"{p.stdout}\n{p.stderr}\nexit={p.returncode} duration={time.monotonic()-start:.3f}s")
         p.check_returncode()
