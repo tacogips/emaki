@@ -504,6 +504,7 @@ convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span
 			record(b.event, .Convert)
 		}
 		cerr = convert_frame(src, st.nw, st.nh, int(stride), st.rot, st.info.w, st.info.h, bytes)
+		if cerr == .None {add(&counts.row_copies, u64(st.info.h))}
 	}
 	add(&counts.unlocks)
 	if CVPixelBufferUnlockBaseAddress(img, LOCK_READ_ONLY) != 0 && cerr == .None {

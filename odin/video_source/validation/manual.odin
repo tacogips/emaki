@@ -217,7 +217,7 @@ audit :: proc(c: Clip, opt: Options, size: [2]int, frames: int) {
 		      a.swizzles == 0 && a.row_copies == 0 && b.swizzles == 0 && b.row_copies == 0 &&
 		      b.upload_peak_bytes == 0 && b.scratch_peak_bytes == 0 && a.cv_peak_bytes > 0, "direct CPU work")
 	} else {
-		check(a.locks > 0 && a.locks == a.unlocks && a.conversions == a.locks &&
+		check(a.locks > 0 && a.locks == a.unlocks && a.conversions == a.locks && a.row_copies > 0 &&
 		      a.rgba_allocs == a.rgba_frees && a.rgba_peak_bytes > 0 && b.upload_peak_bytes > 0 &&
 		      b.scratch_peak_bytes > 0 && b.swizzles == copies, "software control")
 	}
