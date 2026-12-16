@@ -16,6 +16,11 @@ import term ".."
 Stats :: struct {
 	rows_shaped:      u64,
 	rows_rasterized:  u64,
+	row_raster_styled: u64,
+	row_raster_emphasized: u64,
+	row_upload_attempts: u64,
+	row_raster_failures: u64,
+	row_upload_failures: u64,
 	sprites_made:     u64,
 	sprites_retired:  u64,
 	frames_encoded:   u64,
@@ -36,16 +41,15 @@ Row_Entry :: struct {
 	from:      uint, // absolute offset of the row start
 	src:       string, // owned display source (override-aware)
 	sig:       u64, // style signature of the row
+	epoch:     u64, // session clear epoch the entry was built in
 	scale:     [2]f64, // scale the sprites were rasterized for
 	layout:    Row_Layout,
 	line:      text.Line,
 	line_ok:   bool,
 	pieces:    [dynamic]Piece,
-	sprite:    text.Sprite,
+	sprite:    text.Sprite, // the one complete ink image (color, weight and slant)
 	sprite_ok: bool,
-	bold:      text.Sprite,
-	bold_ok:   bool,
-	has_bold:  bool,
+	invalid:   bool, // retained only until its image can be pinned; never a hit
 	has_blink: bool,
 	mark_from: int, // display range of the IME mark, [-1,-1] when none
 	mark_to:   int,
@@ -79,7 +83,19 @@ Hop_Outcome :: enum u8 {
 // Screen conversion supplied by the host (identity in tests). Points are logical.
 Screen_Fn :: proc(user: rawptr, x, y, w, h: f64) -> (rx, ry, rw, rh: f64, ok: bool)
 
+// Only replay builds retain callbacks. No native handle type crosses the view API.
+TRACK_IMAGES :: #config(TERMINAL_TRACK_IMAGES, false)
+when TRACK_IMAGES {
+	Image_Observer :: struct {
+		data: rawptr,
+		created, retired, released: proc(data, identity: rawptr),
+	}
+} else {
+	Image_Observer :: struct {}
+}
+
 View :: struct {
+	observer: Image_Observer,
 	allocator:    runtime.Allocator,
 	s:            ^term.Session, // borrowed on the UI thread
 	// Geometry.
@@ -132,6 +148,7 @@ View :: struct {
 	quads:        [dynamic]gm.Quad,
 	draws:        [dynamic]text.Draw,
 	stats:        Stats,
+	frame_bad:    bool, // a frame storage append failed; the frame is rejected, never encoded
 	up:           bit_set[Up;u8],
 	ready:        bool,
 }
@@ -378,7 +395,7 @@ view_tick :: proc(v: ^View, now_ns: i64) -> bool {
 
 view_has_blink :: proc(v: ^View) -> bool {
 	for _, e in v.cache {
-		if e.has_blink && e.row >= v.first && e.row < v.end {
+		if !e.invalid && e.has_blink && e.row >= v.first && e.row < v.end {
 			return true
 		}
 	}
@@ -404,6 +421,34 @@ view_row_source :: proc(v: ^View, row: uint) -> (src: string, from: uint, owned:
 		}
 	}
 	return src, from, false
+}
+
+// view_row_source_checked is the row source used by the row cache. Unlike
+// view_row_source it rejects `row >= view_rows(v)` (no clamping to the last line) and
+// never substitutes document bytes when the IME concatenation fails.
+@(private)
+view_row_source_checked :: proc(v: ^View, row: uint) -> (src: string, from: uint, owned: bool, ok: bool) {
+	if row >= view_rows(v) {
+		return
+	}
+	doc := term.session_document(v.s)
+	r := document.document_line_range(doc, row)
+	full := document.document_text(doc)
+	if r.from > r.to || r.to > uint(len(full)) {
+		return
+	}
+	src = full[int(r.from):int(r.to)]
+	from = r.from
+	p := term.session_prompt_start(v.s)
+	if v.proj.composing && r.to >= p && r.from <= p {
+		cut := int(p - r.from)
+		joined, err := strings.concatenate({src[:cut], string(v.proj.live[:])}, v.allocator)
+		if err != nil {
+			return "", 0, false, false
+		}
+		return joined, from, true, true
+	}
+	return src, from, false, true
 }
 
 // ---------------------------------------------------------------------------

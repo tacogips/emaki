@@ -3,6 +3,7 @@ package terminal_view
 
 import "base:runtime"
 import "core:math"
+import "core:slice"
 import "core:strings"
 import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
@@ -63,6 +64,9 @@ retire_sprite :: proc(v: ^View, sp: ^text.Sprite) -> bool {
 		v.stats.retire_refused += 1
 		return false
 	}
+	when TRACK_IMAGES {
+		if v.observer.retired != nil {v.observer.retired(v.observer.data, rawptr(sp.texture))}
+	}
 	sp^ = {}
 	v.stats.sprites_retired += 1
 	return true
@@ -73,23 +77,29 @@ sprite_live :: proc(sp: text.Sprite) -> bool {
 	return sp.ready || sp.texture != nil
 }
 
-// entry_retire_sprites pins both images of an entry. On refusal the entry keeps
-// whichever image could not be pinned and stays valid; flags only clear for images that
+// entry_retire_sprites pins the one image of an entry. On refusal the entry keeps the
+// image (still owned, not usable as current ink); the flag only clears when the image
 // actually left the entry.
 @(private)
 entry_retire_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
-	ok := true
 	if retire_sprite(v, &e.sprite) {
 		e.sprite_ok = false
-	} else {
-		ok = false
+		return true
 	}
-	if retire_sprite(v, &e.bold) {
-		e.bold_ok = false
+	return false
+}
+
+@(private)
+destroy_image :: proc(v: ^View, sp: ^text.Sprite) {
+	when TRACK_IMAGES {
+		handle := rawptr(sp.texture)
+		text.sprite_destroy(sp)
+		if handle != nil && sp.texture == nil && !sp.ready && v.observer.released != nil {
+			v.observer.released(v.observer.data, handle)
+		}
 	} else {
-		ok = false
+		text.sprite_destroy(sp)
 	}
-	return ok
 }
 
 // entry_destroy frees an entry. With `pin` its images are retired first; when that is
@@ -99,8 +109,7 @@ entry_destroy :: proc(v: ^View, e: ^Row_Entry, pin: bool) -> bool {
 	if pin && !entry_retire_sprites(v, e) {
 		return false
 	}
-	text.sprite_destroy(&e.sprite) // empty after a successful retire or on build failure
-	text.sprite_destroy(&e.bold)
+	destroy_image(v, &e.sprite) // empty after a successful retire or on build failure
 	if e.line_ok {
 		text.line_destroy(&e.line)
 	}
@@ -114,35 +123,48 @@ entry_destroy :: proc(v: ^View, e: ^Row_Entry, pin: bool) -> bool {
 // view_row_entry returns the validated entry for `row`, building the layout, shaped
 // line and style pieces on demand. Sprites are built separately for drawn rows only.
 view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
-	src, from, owned := view_row_source(v, row)
+	src, from, owned, sok := view_row_source_checked(v, row)
+	if !sok {
+		// A failed lookup never authorizes drawing a previous entry. A prior owner stays
+		// unusable until a later lookup validates it.
+		if e, ok := v.cache[row]; ok {
+			e.invalid = true
+		}
+		return nil
+	}
 	defer if owned {
 		delete(src, v.allocator)
 	}
 	mark_from, mark_to := -1, -1
-	last_row := false
 	if v.proj.composing && v.proj.has_mark {
 		p := term.session_prompt_start(v.s)
 		if from <= p && p <= from + uint(len(src)) {
-			last_row = true
 			base := int(p - from)
 			mark_from, mark_to = base + v.proj.mark_lo, base + v.proj.mark_hi
 		}
 	}
-	_ = last_row
 	spans := term.session_spans(v.s)
 	sig := row_signature(spans, from, len(src), v.blink_on, mark_from, mark_to)
+	epoch := term.session_epoch(v.s)
 	if e, ok := v.cache[row]; ok {
-		if e.line_ok && e.from == from && e.sig == sig && e.src == src {
+		if !e.invalid && e.line_ok && e.from == from && e.sig == sig && e.epoch == epoch && e.src == src && entry_matches(v, e, spans, mark_from, mark_to) {
 			return e
 		}
+		e.invalid = true // stale: never a hit again, even if its image cannot be pinned
 		if !entry_destroy(v, e, true) {
 			return nil // the old image cannot be pinned: keep it, skip this row this frame
 		}
 		delete_key(&v.cache, row)
 	}
+	if !view_admit(v) {
+		return nil
+	}
 
 	e := new(Row_Entry, v.allocator)
-	e.row, e.from, e.sig = row, from, sig
+	if e == nil {
+		return nil
+	}
+	e.row, e.from, e.sig, e.epoch = row, from, sig, epoch
 	e.mark_from, e.mark_to = -1, -1
 	cloned, cerr := strings.clone(src, v.allocator)
 	if cerr != nil {
@@ -154,14 +176,18 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 		entry_destroy(v, e, false)
 		return nil
 	}
-	e.pieces = make([dynamic]Piece, 0, 4, v.allocator)
+	pieces, perr := make([dynamic]Piece, 0, 4, v.allocator)
+	if perr != nil {
+		entry_destroy(v, e, false)
+		return nil
+	}
+	e.pieces = pieces
 	if !project_pieces(&e.pieces, spans, from, len(e.src), &e.layout, v.blink_on) {
 		entry_destroy(v, e, false)
 		return nil
 	}
 	for p in e.pieces {
 		e.has_blink ||= p.style.blink
-		e.has_bold ||= p.style.bold
 	}
 	if mark_from >= 0 {
 		e.mark_from = src_to_disp(&e.layout, mark_from)
@@ -180,78 +206,224 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 	return e
 }
 
+// entry_matches confirms a cached entry against the current clipped spans by walking
+// them through the cached layout: ranges, pens, resolved visibility, count and mark.
+// It runs even when the quick signature agrees, so a digest collision cannot reuse
+// stale ink.
 @(private)
-build_sprite :: proc(v: ^View, e: ^Row_Entry, sp: ^text.Sprite, base: Rgba, runs: []text.Color_Run) -> bool {
+entry_matches :: proc(v: ^View, e: ^Row_Entry, spans: []term.Span, mark_from, mark_to: int) -> bool {
+	row_len := len(e.src)
+	row_to := e.from + uint(row_len)
+	idx := 0
+	for i := first_span(spans, e.from); i < len(spans); i += 1 {
+		sp := spans[i]
+		if sp.from >= row_to {
+			break
+		}
+		lo := max(sp.from, e.from) - e.from
+		hi := min(sp.to, row_to) - e.from
+		if lo >= hi {
+			continue
+		}
+		d0 := src_to_disp(&e.layout, int(lo))
+		d1 := src_to_disp(&e.layout, int(hi))
+		if d1 <= d0 {
+			continue
+		}
+		if idx >= len(e.pieces) {
+			return false
+		}
+		p := e.pieces[idx]
+		if p.from != d0 || p.to != d1 || p.pen != sp.pen {
+			return false
+		}
+		if p.style.hidden != pen_style(sp.pen, v.blink_on).hidden {
+			return false
+		}
+		idx += 1
+	}
+	if idx != len(e.pieces) {
+		return false
+	}
+	want_from, want_to := -1, -1
+	if mark_from >= 0 {
+		want_from = src_to_disp(&e.layout, mark_from)
+		want_to = src_to_disp(&e.layout, mark_to)
+	}
+	return e.mark_from == want_from && e.mark_to == want_to
+}
+
+// view_limit is the admission bound: the visible rows plus the eviction margin on both
+// sides and one slot for geometry queries outside the retained interval.
+@(private)
+view_limit :: proc(v: ^View) -> (limit: int, ok: bool) {
+	if v.end < v.first || v.end - v.first > uint(max(int) / 4) {
+		return 0, false
+	}
+	return int(v.end - v.first) + 2 * EVICT_MARGIN + 1, true
+}
+
+// view_admit makes room for one more owner. It must run before every insertion.
+@(private)
+view_admit :: proc(v: ^View) -> bool {
+	limit, ok := view_limit(v)
+	if !ok {
+		return false
+	}
+	if len(v.cache) >= limit {
+		view_evict(v)
+		if len(v.cache) >= limit {
+			return false
+		}
+	}
+	return true
+}
+
+// entry_ensure_sprites rasterizes and uploads the one complete ink image for the current
+// scale: color, weight and slant ride in a single Gekko bitmap. True means the entry's
+// ink is complete and current (a successful empty sprite included). On any failure no
+// candidate is published and no stale scale key survives.
+entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
+	if e == nil || !e.line_ok || e.invalid || .Painter not_in v.up {
+		return false
+	}
+	if e.sprite_ok && e.scale == v.scale {
+		return true
+	}
+	e.sprite_ok = false
+	e.scale = {}
+	if !entry_retire_sprites(v, e) {
+		return false
+	}
+
+	// Map every piece through row_ink; any visible flag selects the emphasis route.
+	n := len(e.pieces)
+	any_flags := false
+	for p in e.pieces {
+		_, flags, _ := row_ink(p.style)
+		if flags != {} {
+			any_flags = true
+			break
+		}
+	}
+	emph: [dynamic]text.Emphasis_Run
+	colors: [dynamic]text.Color_Run
+	if n > 0 {
+		if any_flags {
+			err: runtime.Allocator_Error
+			emph, err = make([dynamic]text.Emphasis_Run, 0, n, v.allocator)
+			if err != nil { return false }
+		} else {
+			err: runtime.Allocator_Error
+			colors, err = make([dynamic]text.Color_Run, 0, n, v.allocator)
+			if err != nil { return false }
+		}
+	}
+	defer delete(emph)
+	defer delete(colors)
+	last_to: int
+	last_rgba: Rgba
+	for p in e.pieces {
+		rgba, flags, omit := row_ink(p.style)
+		if omit {
+			continue
+		}
+		if any_flags {
+			if k := len(emph); k > 0 && emph[k - 1].to == p.from && emph[k - 1].rgba == rgba && emph[k - 1].flags == flags {
+				emph[k - 1].to = p.to
+			} else if _, err := append(&emph, text.Emphasis_Run{p.from, p.to, rgba, flags}); err != nil {
+				return false
+			}
+		} else {
+			if k := len(colors); k > 0 && last_to == p.from && last_rgba == rgba {
+				colors[k - 1].to = p.to
+			} else if _, err := append(&colors, text.Color_Run{p.from, p.to, rgba}); err != nil {
+				return false
+			}
+			last_to, last_rgba = p.to, rgba
+		}
+	}
+
 	bm: text.Bitmap
-	if err := text.rasterize_styled(&bm, &e.line, base, runs, v.scale, v.allocator); err != .None {
+	rerr: text.Error
+	v.stats.rows_rasterized += 1
+	if any_flags {
+		v.stats.row_raster_emphasized += 1
+		rerr = text.rasterize_emphasized(&bm, &e.line, FG, emph[:], v.scale, v.allocator)
+	} else {
+		v.stats.row_raster_styled += 1
+		rerr = text.rasterize_styled(&bm, &e.line, FG, colors[:], v.scale, v.allocator)
+	}
+	if rerr != .None {
+		v.stats.row_raster_failures += 1
 		text.bitmap_destroy(&bm)
 		return false
 	}
 	defer text.bitmap_destroy(&bm)
-	if err := text.upload(sp, &v.painter, &bm); err != .None {
+	cand: text.Sprite
+	v.stats.row_upload_attempts += 1
+	if err := text.upload(&cand, &v.painter, &bm); err != .None {
+		v.stats.row_upload_failures += 1
+		text.sprite_destroy(&cand)
 		return false
 	}
+	e.sprite = cand
+	e.scale = v.scale
+	e.sprite_ok = true
 	v.stats.sprites_made += 1
+	when TRACK_IMAGES {
+		if v.observer.created != nil {v.observer.created(v.observer.data, rawptr(e.sprite.texture))}
+	}
 	return true
 }
 
-// entry_ensure_sprites rasterizes and uploads the ink (and the bold overlay) for the
-// current scale. The two bitmaps are independent: color rides in Color_Run, weight is
-// a second ink pass offset by a fraction of a point.
-entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
-	if e.sprite_ok && e.scale == v.scale {
-		return true
+// view_sorted_keys snapshots cache keys in ascending order with the view allocator.
+// It reports false (and frees nothing it did not own) when storage is unavailable.
+@(private)
+view_sorted_keys :: proc(v: ^View, want: proc(v: ^View, row: uint, e: ^Row_Entry) -> bool) -> (keys: [dynamic]uint, ok: bool) {
+	k, err := make([dynamic]uint, 0, len(v.cache), v.allocator)
+	if err != nil {
+		return nil, false
 	}
-	if !entry_retire_sprites(v, e) {
-		return false
-	}
-	runs := make([dynamic]text.Color_Run, 0, len(e.pieces), v.allocator)
-	defer delete(runs)
-	for p in e.pieces {
-		c := p.style.ink
-		if p.style.hidden {
-			c.a = 0
-		}
-		if c != FG {
-			append(&runs, text.Color_Run{p.from, p.to, c})
-		}
-	}
-	if !build_sprite(v, e, &e.sprite, FG, runs[:]) {
-		return false
-	}
-	e.sprite_ok = true
-	if e.has_bold {
-		clear(&runs)
-		for p in e.pieces {
-			if p.style.bold {
-				c := p.style.ink
-				if p.style.hidden {
-					c.a = 0
-				}
-				append(&runs, text.Color_Run{p.from, p.to, c})
+	for row, e in v.cache {
+		if want(v, row, e) {
+			if _, aerr := append(&k, row); aerr != nil {
+				delete(k)
+				return nil, false
 			}
 		}
-		if len(runs) > 0 && build_sprite(v, e, &e.bold, Rgba{0, 0, 0, 0}, runs[:]) {
-			e.bold_ok = true
-		}
 	}
-	e.scale = v.scale
-	v.stats.rows_rasterized += 1
-	return true
+	slice.sort(k[:])
+	return k, true
 }
 
-// Keep entries near the viewport; the rest are destroyed (their images pinned).
+// Drop every entry that is invalid, outside the document or outside the retained
+// interval; their images are pinned first and a refusal keeps the owner for a later pass.
 view_evict :: proc(v: ^View) {
-	lo := v.first - min(v.first, EVICT_MARGIN)
-	hi := v.end + EVICT_MARGIN
-	drop := make([dynamic]uint, 0, 8, context.temp_allocator)
-	for row, _ in v.cache {
-		if row < lo || row >= hi {
-			append(&drop, row)
+	if v.end < v.first {
+		return
+	}
+	rows := view_rows(v)
+	for row, e in v.cache {
+		if row >= rows {
+			e.invalid = true // out of the document: unusable before pinning
 		}
 	}
-	for row in drop {
-		if e, ok := v.cache[row]; ok {
+	// The predicate cannot capture, so it recomputes the interval from the view.
+	keys, ok := view_sorted_keys(v, proc(v: ^View, row: uint, e: ^Row_Entry) -> bool {
+		lo := v.first - min(v.first, EVICT_MARGIN)
+		hi := v.end + EVICT_MARGIN
+		if hi < v.end {
+			hi = max(uint)
+		}
+		return e.invalid || row >= view_rows(v) || row < lo || row >= hi
+	})
+	if !ok {
+		return
+	}
+	defer delete(keys)
+	for row in keys {
+		if e, found := v.cache[row]; found {
 			if entry_destroy(v, e, true) {
 				delete_key(&v.cache, row)
 			}
@@ -259,26 +431,36 @@ view_evict :: proc(v: ^View) {
 	}
 }
 
-// Drop every entry (clear epoch, font change). An entry whose image cannot be pinned
-// stays cached (content validation keeps it correct) and is freed by a later pass.
+// Drop every entry (clear epoch, font change). Every entry is invalidated first, so one
+// whose image cannot be pinned stays owned but is never a hit; a later pass frees it.
 view_release_rows :: proc(v: ^View) {
-	drop := make([dynamic]uint, 0, len(v.cache), context.temp_allocator)
-	for row, e in v.cache {
-		if entry_destroy(v, e, true) {
-			append(&drop, row)
-		}
+	for _, e in v.cache {
+		e.invalid = true
 	}
-	for row in drop {
-		delete_key(&v.cache, row)
+	keys, ok := view_sorted_keys(v, proc(v: ^View, row: uint, e: ^Row_Entry) -> bool {
+		return true
+	})
+	if !ok {
+		return // abandon the sweep before destroying anything
+	}
+	defer delete(keys)
+	for row in keys {
+		if e, found := v.cache[row]; found {
+			if entry_destroy(v, e, true) {
+				delete_key(&v.cache, row)
+			}
+		}
 	}
 }
 
 // Move every sprite to the retire list, keeping layouts (scale change). A refused image
-// stays in place with its flag cleared, so it is retried before any rebuild.
+// stays in place with its flag and scale key cleared, so it is retried before any rebuild
+// and can never appear scale-matched.
 view_retire_sprites :: proc(v: ^View, seq: u32) {
 	for _, e in v.cache {
 		entry_retire_sprites(v, e)
-		e.sprite_ok, e.bold_ok = false, false
+		e.sprite_ok = false
+		e.scale = {}
 	}
 	for _, l in v.labels {
 		// A refused retirement keeps the image live, so the label must stay usable.
@@ -331,7 +513,7 @@ view_collect :: proc(v: ^View, snap: window.Gpu_Snapshot) -> int {
 	}
 	n := len(v.retired)
 	for &r in v.retired {
-		text.sprite_destroy(&r.sprite)
+		destroy_image(v, &r.sprite)
 	}
 	clear(&v.retired)
 	return n
@@ -350,7 +532,7 @@ view_release_all :: proc(v: ^View) {
 	clear(&v.cache)
 	view_drop_labels(v, true)
 	for &r in v.retired {
-		text.sprite_destroy(&r.sprite)
+		destroy_image(v, &r.sprite)
 	}
 	clear(&v.retired)
 }

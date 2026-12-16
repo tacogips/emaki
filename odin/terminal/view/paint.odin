@@ -17,7 +17,17 @@ quad :: proc(v: ^View, x, y, w, h: f64, clip: gm.Rect, c: Rgba) {
 	if !(w > 0) || !(h > 0) || !finite(x) || !finite(y) || !finite(w) || !finite(h) {
 		return
 	}
-	append(&v.quads, gm.Quad{bounds = gm.Rect{x, y, w, h}, clip = clip, rgba = c})
+	if _, err := append(&v.quads, gm.Quad{bounds = gm.Rect{x, y, w, h}, clip = clip, rgba = c}); err != nil {
+		v.frame_bad = true // the frame is rejected before encoding
+	}
+}
+
+// push_draw appends one draw; a storage failure marks the whole frame rejected.
+@(private)
+push_draw :: proc(v: ^View, d: text.Draw) {
+	if _, err := append(&v.draws, d); err != nil {
+		v.frame_bad = true
+	}
 }
 
 @(private)
@@ -37,7 +47,7 @@ view_draw :: proc(v: ^View, w: ^window.Window, f: window.Frame) -> bool {
 	if view_backpressured(v) {
 		return window.defer_frame(w) // coalesce damage; the host timer retries
 	}
-	if !v.have_metrics || v.m.revision != f.metrics.revision || v.m.width != f.metrics.width || v.m.height != f.metrics.height || v.m.scale != f.metrics.scale {
+	if !v.have_metrics || v.m.revision != f.metrics.revision || v.m.width != f.metrics.width || v.m.height != f.metrics.height || v.m.scale != f.metrics.scale || v.m.pixel_w != f.metrics.pixel_w || v.m.pixel_h != f.metrics.pixel_h {
 		if !view_resize(v, f.metrics) {
 			return false
 		}
@@ -57,9 +67,16 @@ view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	view_trim_labels(v)
 	clear(&v.quads)
 	clear(&v.draws)
+	v.frame_bad = false
 	full := gm.Rect{0, 0, w, h}
 	clear_color := gm.Clear_Color{f64(BG.r), f64(BG.g), f64(BG.b), 1}
 	quad(v, 0, 0, w, h, full, BG)
+	if v.frame_bad {
+		v.stats.frames_rejected += 1
+		clear(&v.quads)
+		clear(&v.draws)
+		return false
+	}
 
 	c, cok := content_rect(w, h)
 	if !cok {
@@ -73,16 +90,29 @@ view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	v.first, v.end = visible_range(v.scroll_y, c.h, v.row_h, rows)
 
 	// Measure and shape the visible rows once; paint and Hop share this range.
-	entries := make([dynamic]^Row_Entry, 0, int(v.end - v.first), context.temp_allocator)
+	entries, eerr := make([dynamic]^Row_Entry, 0, int(v.end - v.first), context.temp_allocator)
+	if eerr != nil {
+		v.stats.frames_rejected += 1
+		clear(&v.quads)
+		clear(&v.draws)
+		return false
+	}
 	widest := 0.0
 	for r in v.first ..< v.end {
 		e := view_row_entry(v, r)
 		if e == nil || !entry_ensure_sprites(v, e) {
 			v.stats.frames_rejected += 1
+			clear(&v.draws)
+			clear(&v.quads)
 			return false
 		}
 		widest = max(widest, e.line.metrics.advance + v.char_w)
-		append(&entries, e)
+		if _, err := append(&entries, e); err != nil {
+			v.stats.frames_rejected += 1
+			clear(&v.draws)
+			clear(&v.quads)
+			return false
+		}
 	}
 	v.widest = widest
 	v.scroll_x = clamp_scroll_x(v.scroll_x, widest, c.w)
@@ -193,17 +223,25 @@ view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 				quad(v, cx, top + v.row_h - ROW_GAP - 2, cw, 2, content, CARET)
 			}
 		}
-		// Ink, then the bold overlay.
+		// Ink: one complete sprite carries color, weight and slant.
 		if e.sprite.texture != nil {
-			append(&v.draws, text.Draw{&e.sprite, {x0, base_y}, content})
-		}
-		if e.bold_ok && e.bold.texture != nil {
-			append(&v.draws, text.Draw{&e.bold, {x0 + 0.45, base_y}, content})
+			if _, err := append(&v.draws, text.Draw{&e.sprite, {x0, base_y}, content}); err != nil {
+				v.stats.frames_rejected += 1
+				clear(&v.draws)
+				clear(&v.quads)
+				return false
+			}
 		}
 	}
 
 	paint_hop_labels(v, entries[:], c, content)
 	paint_header(v, w, full)
+	if v.frame_bad {
+		v.stats.frames_rejected += 1 // storage failed while building the frame: encode nothing
+		clear(&v.draws)
+		clear(&v.quads)
+		return false
+	}
 	return encode_now(v, cmd, rpd, w, h, clear_color)
 }
 
@@ -255,7 +293,7 @@ paint_hop_labels :: proc(v: ^View, entries: []^Row_Entry, c: Content, content: g
 		top := c.y + f64(t.row) * v.row_h - v.scroll_y
 		bx := c.x - v.scroll_x + f64(t.x)
 		by := top + (v.row_h - l.h) / 2 + l.pad + l.asc
-		append(&v.draws, text.Draw{&l.sprite, {bx + l.pad, by}, content})
+		push_draw(v, text.Draw{&l.sprite, {bx + l.pad, by}, content})
 	}
 }
 
@@ -275,14 +313,14 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 		str := "running…" if phase == .Running else "cancelling…"
 		if status := view_label(v, str, .Accent); status != nil && status.ok && status.sprite.texture != nil {
 			right -= status.w
-			append(&v.draws, text.Draw{&status.sprite, {right, ty + status.asc / 2 - 1}, full})
+			push_draw(v, text.Draw{&status.sprite, {right, ty + status.asc / 2 - 1}, full})
 			right -= 8
 		}
 	}
 	x := PAD
 	clip := gm.Rect{0, 0, max(right, 0), HEADER_H}
 	if l := view_label(v, mode, .Mode); l != nil && l.ok && l.sprite.texture != nil && right > x {
-		append(&v.draws, text.Draw{&l.sprite, {x + l.pad, ty - l.h / 2 + l.pad + l.asc}, clip})
+		push_draw(v, text.Draw{&l.sprite, {x + l.pad, ty - l.h / 2 + l.pad + l.asc}, clip})
 		x += l.w + 10
 	}
 	hint := HINT_TEXT
@@ -290,12 +328,12 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 		hint = strings.concatenate({"HOP ACTIVE (", itoa(view_hop_count(v)), " targets) — type label to jump, Esc to cancel"}, context.temp_allocator)
 	}
 	if l := view_label(v, hint, .Muted); l != nil && l.ok && l.sprite.texture != nil && right > x {
-		append(&v.draws, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
+		push_draw(v, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
 	}
 	if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
 		px := bx + (bw - l.w) / 2 + l.pad
 		py := by + (bh - l.h) / 2 + l.pad + l.asc
-		append(&v.draws, text.Draw{&l.sprite, {px, py}, full})
+		push_draw(v, text.Draw{&l.sprite, {px, py}, full})
 	}
 }
 
