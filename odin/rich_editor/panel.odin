@@ -108,6 +108,7 @@ State :: struct {
 // panel mutation guard; view and elements are read-only borrows for that call.
 // invalidated revokes geometry authority, while layout publishes a fresh view.
 Media_Observer :: struct {
+	draw_video: proc(user: rawptr, renderer: ^gpu.Renderer, enc: ^gpu.Encoder, req: ^rp.Media_Request, layout: u64) -> bool,
 	press: proc(user: rawptr, view: rl.View, items: []rich.Rich_Element, viewport: Viewport, generation: u64, x,y: f64) -> (handled, changed: bool),
 	service: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err: Error),
 	needs_service: proc(user: rawptr) -> bool,
@@ -139,6 +140,7 @@ Panel :: struct {
 	busy:          int,
 	adapters:      int, // active window adapters (and their callbacks): destroy refuses while > 0
 	media_observer: Media_Observer,
+	media_encode: Media_Encode,
 	media_attached: bool,
 	cmds:         rc.Rich_Commands,
 	preview:       rc.Rich_Commands,

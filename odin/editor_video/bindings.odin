@@ -67,7 +67,7 @@ attach :: proc(h: ^Host,p: ^re.Panel,allocator: runtime.Allocator,source := mp.S
 	if lifetime == 0 {return .Overflow}
 	h^ = {self=h,panel=p,thread=int(sync.current_thread_id()),lifetime=lifetime,
 	      source=src,output=output,allocator=allocator}
-	e := re.attach_media_observer(p,{user=h,invalidated=invalidate,layout=observe,service=turn,needs_service=needs_turn,press=press})
+	e := re.attach_media_observer(p,{user=h,invalidated=invalidate,layout=observe,service=turn,needs_service=needs_turn,press=press,draw_video=draw_video})
 	if e != .None {h^ = {}}
 	return e
 }

@@ -117,4 +117,16 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 	                "expected paused frame 5, got %v", s.visual)
 	testing.expect(t, mp.display_current(&s.session, s.visual.stamp) && current(&h, fresh))
 	testing.expect(t, !re.state(&p).dragging && before.history == re.state(&p).history)
+	check_controls(t, &p, s.request)
+	vp.metrics.scale = 2
+	vp.metrics.pixel_w *= 2
+	vp.metrics.pixel_h *= 2
+	vp.metrics.revision += 1
+	if !testing.expect_value(t, re.configure(&p, vp, style).err, .None) {return}
+	testing.expect(t, !current(&h, fresh))
+	if !testing.expect_value(t, re.layout(&p), .None) {return}
+	scaled, bound := binding(&h, id)
+	if !testing.expect(t, bound && scaled.incarnation == fresh.incarnation && current(&h, scaled)) {return}
+	testing.expect(t, s.visual.position == 5 && s.request.scale.x == 2)
+	check_controls(t, &p, s.request)
 }
