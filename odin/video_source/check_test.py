@@ -96,9 +96,13 @@ class PreflightNegativeControls(unittest.TestCase):
             "true alpha=false decoded=true", "false alpha=false decoded=true",
             "true alpha=false decoded=false", "false alpha=false decoded=false",
             "false alpha=true decoded=false")]
+        lines.extend(f"PASS motion {route} slots=8 samples=4 readbacks=24"
+                     for route in ("direct", "software", "resize", "rotate"))
         clean = "\n".join(lines)
         require_region_evidence(clean)
         for bad in (clean + "\n" + lines[0], clean.replace("pairs=4", "pairs=3"),
+                    clean + "\n" + lines[-1], clean.replace("slots=8", "slots=7"),
+                    clean.replace("samples=4", "samples=3"), clean.replace("readbacks=24", "readbacks=23"),
                     clean.replace("rejected=1", "rejected=0"), clean.replace("orientations=8", "orientations=7"),
                     *(clean.replace(line, "") for line in lines)):
             with self.assertRaisesRegex(ValueError, "composition evidence"):

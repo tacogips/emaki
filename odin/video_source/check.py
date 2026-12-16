@@ -40,7 +40,9 @@ def require_region_evidence(output):
              ("false", "true", "false"), ("true", "false", "true"), ("false", "false", "true"))
     expected = [f"PASS regions direct={direct} alpha={alpha} decoded={decoded} orientations=8 pairs=4 rejected=1"
                 for direct, alpha, decoded in cases]
-    observed = [line for line in output.splitlines() if line.startswith("PASS regions ")]
+    expected.extend(f"PASS motion {route} slots=8 samples=4 readbacks=24"
+                    for route in ("direct", "software", "resize", "rotate"))
+    observed = [line for line in output.splitlines() if line.startswith(("PASS regions ", "PASS motion "))]
     require(sorted(observed) == sorted(expected), "incomplete region composition evidence")
 
 

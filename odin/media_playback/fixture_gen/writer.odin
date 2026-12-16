@@ -15,6 +15,7 @@ Frame_Spec :: struct {
 	pts_value: i64, // presentation time in units of Spec.timescale
 	quad:      [4][3]u8,
 	marker:    [3]u8,
+	marker_dx: int, // horizontal offset in native pixels, zero centers the patch
 }
 
 Spec :: struct {
@@ -38,7 +39,7 @@ paint :: proc(dst: []u8, w, h, stride: int, f: Frame_Spec) {
 				qi += 2
 			}
 			rgb := f.quad[qi]
-			if x >= w * 3 / 8 && x < w * 5 / 8 && y >= h * 3 / 8 && y < h * 5 / 8 {
+			if x >= w * 3 / 8 + f.marker_dx && x < w * 5 / 8 + f.marker_dx && y >= h * 3 / 8 && y < h * 5 / 8 {
 				rgb = f.marker
 			}
 			p := y * stride + x * 4

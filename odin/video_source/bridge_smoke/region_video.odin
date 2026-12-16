@@ -1,0 +1,157 @@
+#+build darwin
+package main
+
+import "core:fmt"
+import "core:slice"
+import mp "../../media_playback"
+import av "../../media_playback/avfoundation"
+import fg "../../media_playback/fixture_gen"
+import "../../rich"
+import vs ".."
+import gt "../../../vendor/gekko/gputest"
+import pb "../../../vendor/gekko/pixel_buffer"
+
+markers := [4][3]u8{{225,25,215},{20,210,210},{235,120,25},{115,20,220}}
+
+moving_regions :: proc(f: ^gt.Fixture, path: string) {
+	frames: [4]fg.Frame_Spec
+	for &frame,i in frames {
+		frame = {pts_value = 200*i64(i), quad = quadrants, marker = markers[i], marker_dx = 48*i-72}
+	}
+	for angle in ([2]int{0,90}) {
+		movie := fmt.aprintf("%s-%d.mov",path,angle)
+		defer delete(movie)
+		ok,why := fg.write_clip(movie,{w = 320, h = 192, timescale = 1000, frames = frames[:], end_value = 800, rotation = angle})
+		check(ok,why)
+		if angle == 0 {
+			moving_stream(f,movie,.Prefer_Native,{320,192},false,false,"direct")
+			moving_stream(f,movie,.Software,{320,192},false,false,"software")
+			moving_stream(f,movie,.Prefer_Native,{160,96},false,true,"resize")
+		} else {
+			moving_stream(f,movie,.Prefer_Native,{192,320},true,false,"rotate")
+		}
+	}
+}
+
+authored_pixels :: proc(data: []u8, size: [2]int, rotated: bool, index: int) {
+	// Forward-map authored patch centers independently of the display sampler.
+	for i := 3; i < len(data); i += 4 {check(data[i] == 255,"opaque AVC")}
+	for point in 0 ..< 5 {
+		x,y := 80+160*(point%2),48+96*(point/2)
+		color := markers[index]
+		if point == 4 {
+			x,y = 88+48*index,96
+		} else {
+			color = quadrants[point]
+		}
+		if rotated {
+			x,y = 191-y,x
+		} else {
+			x,y = x*size.x/320,y*size.y/192
+		}
+		for row in y-2 ..= y+2 {
+			for col in x-2 ..= x+2 {
+				for channel in 0 ..< 3 {
+					value := data[4*(row*size.x+col)+channel]
+					check(abs(int(value)-int(color[2-channel])) <= 48,"AVC quadrant or moving marker")
+				}
+			}
+		}
+	}
+}
+
+moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: [2]int, rotated,resized: bool, label: string) {
+	av.reset_counters()
+	vs.reset_counters()
+	pb.reset_counters()
+	store: rich.Rich_Store
+	rich.store_init(&store)
+	defer rich.store_destroy(&store)
+	buf: rich.Text_Buffer
+	check(rich.buffer_init(&buf,"motion") == .None,"motion buffer")
+	defer rich.buffer_destroy(&buf)
+	id,err := rich.append_element(&store,&buf,.Block,rich.Video{src = path},rich.clamp_metrics(320,192,192))
+	check(err == .None,"motion element")
+	out := mp.Output{rate = {true,10}}
+	if resized {out.w,out.h = {true,160},{true,96}}
+	session: mp.Session
+	check(mp.session_init_manual(&session,av.source_with_mode(mode),out,context.allocator) == .None,"session")
+	check(mp.bind(&session,&store,id) == .None,"bind")
+	{
+		j, st := mp.take_work(&session)
+		check(st.kind == .OK,"probe")
+		defer mp.job_release(&j)
+		info, e := j.source.probe(j.source.ctx,j.path,j.output,j.token)
+		check(e == .None && info.rate == 10 && info.w == u32(size.x) && info.h == u32(size.y),"metadata")
+		ev := mp.job_event(&j,info,e)
+		check(mp.deliver(&session,&ev).accepted,"probe accepted")
+	}
+	b: vs.Bridge
+	check(vs.init(&b,&session,gt.renderer(f),2,context.allocator) == .Ok,"pool")
+	check(mp.play(&session).kind == .OK,"play")
+	j, status := mp.take_work(&session)
+	check(status.kind == .OK,"job")
+	action := mp.job_advance(&j,{kind = .Start},nil)
+	check(action.kind == .Open && action.slot == 0,"open")
+	stream, oe := j.source.open(j.source.ctx,j.path,j.request.info,action.slot,j.token)
+	check(oe == .None,"stream")
+	action = mp.job_advance(&j,{kind = .Opened},nil)
+	reason := mp.Fallback_Reason.None
+	if mode == .Software {reason = .Requested}
+	if rotated || resized {reason = .Transform}
+	route := vs.Route.Native_Direct if reason == .None else vs.Route.Software_Copy
+	scene := Scene{f,&b,route}
+	bg := render_layers(scene,CANVAS,nil)
+	defer delete(bg)
+	rect := pb.Pixel_Rect{0,0,i64(size.x),i64(size.y)}
+	when av.COUNTERS {serial,emission: u64}
+	for i in 0 ..< 8 {
+		now := u64(i)*100
+		check(action.kind == .Read,"next sample")
+		item := stream.next(stream.ctx,j.token)
+		frame := &item.frame
+		check(item.kind == .Frame && frame.slot == u64(i) && frame.pts_ms == now &&
+		      frame.reason == reason && frame.w == u32(size.x) && frame.h == u32(size.y),"slot and route")
+		when av.COUNTERS {
+			check(frame.emission_id > emission && frame.backing_serial > 0 &&
+			      (frame.backing_serial == serial) == (i%2 == 1),"emission identity")
+			serial,emission = frame.backing_serial,frame.emission_id
+		}
+		action = mp.job_advance(&j,{kind = .Item,item = .Frame,elapsed_ms = now},frame)
+		check(action.kind == .Show,"show")
+		event := mp.job_event(&j,{},.None)
+		check(mp.deliver(&session,&event).accepted,"delivery")
+		raw := render_layers(scene,size,nil,true)
+		defer delete(raw)
+		authored_pixels(raw,size,rotated,i/2)
+		full := render_layers(scene,size,[]pb.Region{{rect,rect,.Identity}})
+		defer delete(full)
+		check(slice.equal(raw,full),"same display identity")
+		layers := [1]pb.Region{{{-5,3,41,24},{4,-2,25,22},pb.Orientation(i)}}
+		got := render_layers(scene,CANVAS,layers[:])
+		defer delete(got)
+		verify_region({raw,size,size.x*4},bg,got,layers[:],label)
+		action = mp.job_advance(&j,{kind = .Ack,accepted = true,elapsed_ms = now},nil)
+	}
+	check(action.kind == .Read && stream.next(stream.ctx,j.token).kind == .EOF,"EOF")
+	action = mp.job_advance(&j,{kind = .Item,item = .EOF,elapsed_ms = 800},nil)
+	check(action.kind == .Close,"close")
+	stream.close(stream.ctx)
+	action = mp.job_advance(&j,{kind = .Done,elapsed_ms = 800},nil)
+	check(action.kind == .Finish,"finish")
+	end := mp.job_event(&j,{},.None)
+	check(mp.deliver(&session,&end).accepted,"terminal event")
+	mp.job_release(&j)
+	check(vs.destroy(&b) == .Ok,"bridge teardown")
+	mp.dispose(&session)
+	check(mp.join_destroy(&session).kind == .OK,"join")
+	when av.COUNTERS {
+		a,v,p := av.counters(),vs.counters(),pb.counters()
+		check(a.emissions == 8 && a.emission_drops == 8 && a.backings_made == 4 && a.backings_freed == 4 &&
+		      a.retained == a.released && a.event_overflow == 0 && a.rgba_live_bytes == 0 && a.cv_live_bytes == 0,"provider balance")
+		check(v.consumer_acquires == 24 && v.consumer_drops == 24 && v.tickets_live == 0 &&
+		      v.event_overflow == 0 && p.command_retained == 24 && p.command_released == 24 &&
+		      p.input_retained == 24 && p.input_released == 24 && p.submits_observed == 24,"motion retirement")
+	}
+	fmt.printfln("PASS motion %s slots=8 samples=4 readbacks=24",label)
+}
