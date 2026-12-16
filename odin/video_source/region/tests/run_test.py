@@ -13,12 +13,14 @@ class VerdictTests(unittest.TestCase):
         guard = "@(test)\nregion_guard_ownership_and_reentry :: proc(t: ^testing.T) {}\n"
         receipt = "@(test)\nregion_receipt_rejection_preserves_sibling :: proc(t: ^testing.T) {}\n"
         refusal = "@(test)\nregion_cancel_refusal_preserves_receipts :: proc(t: ^testing.T) {}\n"
+        recovery = "@(test)\nregion_import_failure_recovery :: proc(t: ^testing.T) {}\n"
         real = "@(test)\nregion_real_ticket_cancel_retry :: proc(t: ^testing.T) {}\n"
-        self.assertEqual(test_inventory([guard, receipt, refusal, real]), 4)
-        self.assertEqual(test_inventory([guard + receipt + refusal + real + "@(test)\nextra :: proc() {}\n"]), 5)
-        for sources in ([guard, receipt, refusal], [guard, refusal, real], [receipt, refusal, real],
-                        [guard, receipt, refusal, real, guard],
-                        [guard, receipt.replace("@(test)", "// @(test)"), refusal, real]):
+        self.assertEqual(test_inventory([guard, receipt, refusal, real, recovery]), 5)
+        self.assertEqual(test_inventory([guard + receipt + refusal + real + recovery + "@(test)\nextra :: proc() {}\n"]), 6)
+        for sources in ([guard, receipt, refusal, real], [guard, receipt, refusal, recovery],
+                        [guard, refusal, real, recovery], [receipt, refusal, real, recovery],
+                        [guard, receipt, refusal, real, recovery, guard],
+                        [guard, receipt.replace("@(test)", "// @(test)"), refusal, real, recovery]):
             with self.subTest(sources=sources), self.assertRaises(ValueError):
                 test_inventory(sources)
 
@@ -26,16 +28,17 @@ class VerdictTests(unittest.TestCase):
         guard = '@(test)\nregion_guard_ownership_and_reentry :: proc(t: ^testing.T) {}\n'
         receipt = '@(test)\nregion_receipt_rejection_preserves_sibling :: proc(t: ^testing.T) {}\n'
         refusal = '@(test)\nregion_cancel_refusal_preserves_receipts :: proc(t: ^testing.T) {}\n'
+        recovery = '@(test)\nregion_import_failure_recovery :: proc(t: ^testing.T) {}\n'
         real = '@(test)\nregion_real_ticket_cancel_retry :: proc(t: ^testing.T) {}\n'
         for hidden in ('/*\n' + refusal + '*/',
                        '/* outer /* nested */\n' + refusal + '*/',
                        '`\n' + refusal + '`'):
             with self.subTest(hidden=hidden), self.assertRaises(ValueError):
-                test_inventory([guard, receipt, hidden, real])
-        self.assertEqual(test_inventory([guard, receipt, refusal, real, '/* ' + refusal + ' */']), 4)
+                test_inventory([guard, receipt, hidden, real, recovery])
+        self.assertEqual(test_inventory([guard, receipt, refusal, real, recovery, '/* ' + refusal + ' */']), 5)
         for broken in ('/* unfinished', '"unfinished'):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
-                test_inventory([guard, receipt, refusal, real, broken])
+                test_inventory([guard, receipt, refusal, real, recovery, broken])
 
     def test_named_memory_and_validation_transcript(self):
         info = "[INFO ] --- [2026-12-16 10:32:17] "
@@ -56,9 +59,15 @@ class VerdictTests(unittest.TestCase):
                     good.replace(" 1/ 1", " 0/ 1"), good.replace("0B/", "1B/"),
                     good.replace("private-none", "private-speed"), good.replace("73.", "72."),
                     good + "\nwarning", good + "\n" + rows[-1],
+                    good + "\n" + rows[4],
+                    "\n".join(rows[:5] + [rows[-1]] + rows[5:-1]),
+                    good.replace("( 1/ 1)", "( 1/ 2)"),
                     *[good.replace(line, "") for line in rows]):
             with self.assertRaises(ValueError):
                 audit_protocol("", bad, 0, names, "private-none")
+        for stdout, status in (("unexpected stdout", 0), ("", 1), ("", False), ("", None)):
+            with self.subTest(stdout=stdout, status=status), self.assertRaises(ValueError):
+                audit_protocol(stdout, good, status, names, "private-none")
 
     def test_command_failure_evidence_is_retained(self):
         cases = ((subprocess.TimeoutExpired(["odin"], 900, output=b"partial out", stderr=b"partial err"),

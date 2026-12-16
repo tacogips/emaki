@@ -14,6 +14,7 @@ REQUIRED_TESTS = frozenset({
     "region_receipt_rejection_preserves_sibling",
     "region_cancel_refusal_preserves_receipts",
     "region_real_ticket_cancel_retry",
+    "region_import_failure_recovery",
 })
 
 
