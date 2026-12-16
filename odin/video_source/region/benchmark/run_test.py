@@ -1,9 +1,17 @@
 import unittest
 
-from run import ARMS, read, summarize
+from run import ARMS, execution_env, read, summarize
 
 
 class BenchEvidence(unittest.TestCase):
+    def test_validation_environment_is_isolated(self):
+        inherited = {"MTL_DEBUG_LAYER": "1", "PATH": "example"}
+        self.assertEqual(execution_env(inherited, "true"), inherited)
+        self.assertEqual(execution_env(inherited, "false"), {"PATH": "example"})
+        self.assertEqual(inherited["MTL_DEBUG_LAYER"], "1")
+        with self.assertRaises(ValueError):
+            execution_env(inherited, "invalid")
+
     def setUp(self):
         self.lines = [
             "DEVICE Fixture pitch=5120 queue=1 depth=1 coverage=921600,921600,518400 counters=true",
@@ -23,6 +31,23 @@ class BenchEvidence(unittest.TestCase):
             self.assertEqual(row["Clip"]["cycle"]["p50_ratio"], 3)
             self.assertTrue(row["Full"]["cycle"]["p95_slower"])
         self.assertEqual(report["pooled"]["Legacy"]["count"], 720)
+
+    def test_timing_transcript_has_no_accounting_record(self):
+        timing = self.lines.copy()
+        timing[0] = timing[0].replace("counters=true", "counters=false")
+        del timing[1]
+        device, memory, samples = read("\n".join(timing), "false")
+        self.assertIn("counters=false", device)
+        self.assertTrue(memory.startswith("MEMORY "))
+        self.assertEqual(len(samples), 6 * len(ARMS) * 120)
+        with self.assertRaises(ValueError):
+            read("\n".join(self.lines), "false")
+        timing.insert(1, self.lines[1])
+        with self.assertRaises(ValueError):
+            read("\n".join(timing), "false")
+        del timing[1]
+        with self.assertRaises(ValueError):
+            read("\n".join(timing), "true")
 
     def test_corruption(self):
         for index, replacement in [

@@ -6,7 +6,7 @@ import shutil
 import subprocess
 
 DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
-            "abandonTest": 10, "disposedTest": 11}
+            "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18}
 SEEDS = (69374795, 69374796)
 OPS = set("init open close show seek dispose replace draw poll current discard command".split())
 STATUSES = set("Ok Full Input Busy Phase Pending Stale Owner Duplicate Device Dimensions "
@@ -29,6 +29,36 @@ def number(value):
     return int(text)
 
 
+def audit_pending_lifecycle(rows):
+    # Verify the directed witness itself, independently of aggregate coverage.
+    actions = [("init",0,0,0), ("open",2,0,0), ("show",0,0,0),
+               ("draw",1,2,1), ("draw",1,2,2), ("current",0,0,0),
+               ("current",0,0,0), ("command",1,2,0), ("poll",0,0,0),
+               ("seek",0,0,0), ("current",0,0,0), ("poll",1,0,0),
+               ("dispose",0,0,0), ("poll",0,0,0), ("command",1,3,0),
+               ("poll",1,0,0), ("poll",0,0,0), ("close",0,0,0)]
+    if len(rows) != len(actions):
+        raise ValueError("invalid pending lifecycle length")
+    for index, (row, expected) in enumerate(zip(rows, actions)):
+        if (row["op"], *(number(row[key]) for key in ("i", "j", "k"))) != expected:
+            raise ValueError(f"invalid pending lifecycle action {index}")
+        if type(row["publish"]) is not bool or row["publish"]:
+            raise ValueError(f"unexpected pending lifecycle publication {index}")
+    for index, status in ((5,"Current"), (6,"Current"), (8,"Pending"),
+                          (10,"Expired"), (11,"Pending"), (13,"Pending"),
+                          (15,"Ok"), (16,"Ok")):
+        if rows[index]["status"] != status:
+            raise ValueError(f"invalid pending lifecycle status {index}")
+    for index, phases, stage, retires in ((8,(2,2),2,0), (11,(2,2),2,0),
+                                           (13,(2,2),2,0), (15,(2,0),3,1),
+                                           (16,(0,0),0,2)):
+        state = rows[index]["s"]
+        actual = (tuple(number(state[n]["phase"]) for n in ("a", "b")),
+                  number(state["x"]), number(state["retires"]))
+        if actual != (phases, stage, retires) or number(state["publishes"]) != 0:
+            raise ValueError(f"invalid pending lifecycle state {index}")
+
+
 def corpus(folder):
     names = {f"{name}.0.itf.json": length for name, length in DIRECTED.items()}
     names.update({f"random-{seed}.{i}.itf.json": 41 for seed in SEEDS for i in range(100)})
@@ -42,6 +72,8 @@ def corpus(folder):
             raise ValueError(f"invalid trace {name}")
         trace = json.loads(file.read_bytes(), object_pairs_hook=unique)
         rows = trace["states"]
+        if name == "pendingLifecycleTest.0.itf.json":
+            audit_pending_lifecycle(rows)
         if (trace["#meta"]["status"] != "ok" or trace["#meta"]["source"] != "commands.qnt" or
                 trace["vars"] != ["cleanup", "i", "j", "k", "op", "publish", "s", "status"] or
                 len(rows) != length or rows[0]["op"] != "init"):
@@ -146,4 +178,4 @@ if __name__ == "__main__":
         raise ValueError("expected evidence path under .raven")
     destination.mkdir(mode=0o700)
     verify(destination, run_stage, audit_quint_output)
-    print("PASS six directed and 200 random command traces, both builds and both negative controls")
+    print("PASS seven directed and 200 random command traces, both builds and both negative controls")

@@ -14,6 +14,17 @@ ARMS = ("Legacy", "Full", "Clip")
 METRICS = ("encode", "commit_wait", "cycle")
 
 
+def execution_env(env, counters):
+    result = dict(env)
+    if counters == "true":
+        result["MTL_DEBUG_LAYER"] = "1"
+    elif counters == "false":
+        result.pop("MTL_DEBUG_LAYER", None)
+    else:
+        raise ValueError("invalid counter mode")
+    return result
+
+
 def read(log, counters):
     if counters not in ("true", "false"):
         raise ValueError("invalid counter mode")
@@ -76,20 +87,23 @@ def run(out, env):
     report = dict(os=info("sw_vers"), sdk=info("xcrun", "--show-sdk-version"),
                   odin=info("odin", "version"),
                   gekko_revision=info("git", "-C", "vendor/gekko", "rev-parse", "HEAD"),
-                  validation=1, warmup=12)
+                  warmup=12)
     for counters in ("true", "false"):
+        mode_env = execution_env(env, counters)
         flags = ["-o:speed", "-vet", "-strict-style", "-warnings-as-errors",
                  "-define:PIXEL_BUFFER_COUNTERS=" + counters, "-define:VIDEO_SOURCE_COUNTERS=" + counters]
         exe = out / counters
-        subprocess.run(["odin", "build", HERE, *flags, "-out:" + str(exe)], cwd=ROOT, env=env, check=True)
+        subprocess.run(["odin", "build", HERE, *flags, "-out:" + str(exe)], cwd=ROOT, env=mode_env, check=True)
         with exe.with_suffix(".log").open("w") as stdout, exe.with_suffix(".err").open("w") as stderr:
-            subprocess.run([exe, exe.with_suffix(".mov")], cwd=ROOT, env=env,
+            subprocess.run([exe, exe.with_suffix(".mov")], cwd=ROOT, env=mode_env,
                            stdout=stdout, stderr=stderr, check=True)
         errors = exe.with_suffix(".err").read_text().splitlines()
-        if len(errors) != 1 or not errors[0].endswith(" Metal API Validation Enabled"):
+        if (counters == "true" and (len(errors) != 1 or not errors[0].endswith(" Metal API Validation Enabled")) or
+                counters == "false" and errors):
             raise ValueError("unexpected validation diagnostics")
         device, memory, frames = read(exe.with_suffix(".log").read_text(), counters)
-        report[counters] = dict(device=device, memory=memory, flags=flags, rounds=summarize(frames))
+        report[counters] = dict(device=device, memory=memory, flags=flags,
+                                validation=counters == "true", rounds=summarize(frames))
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
 
 

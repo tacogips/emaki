@@ -272,6 +272,7 @@ def package_stages(evidence):
     run_stage(evidence, "controls", [
         [sys.executable, "-B", "odin/video_source/region/check_test.py"],
         [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
+        [sys.executable, "-B", "odin/video_source/region/commands/audit_test.py"],
     ])
     stages = {}
     for stage, mode in (("debug", "none"), ("speed", "speed")):
@@ -600,10 +601,11 @@ def main():
         # Exercise the benchmark on this checkout and retain its raw samples.
         # Its accounting inventory is still incomplete, so this is a control,
         # not authorization to publish the benchmark stage.
-        run_stage(evidence, "region-benchmark-control", [[
-            sys.executable, "-B", "odin/video_source/region/benchmark/run.py",
-            "--output", str(evidence / "benchmark-results"),
-        ]], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+        run_stage(evidence, "region-benchmark-control", [
+            [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
+            [sys.executable, "-B", "odin/video_source/region/benchmark/run.py",
+             "--output", str(evidence / "benchmark-results")],
+        ], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
         # Do not publish a partial manifest or pretend that existing parent
         # checks cover the new feature. This gate must be replaced with the
         # actual stage runners and strict validation as they are implemented.
