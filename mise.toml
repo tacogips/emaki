@@ -74,6 +74,7 @@ export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 evidence=$(mktemp -d "$PWD/.raven/video-source.XXXXXXXX")
 echo "Video evidence $evidence"
 RIELA_VIDEO_EVIDENCE="$evidence" python -B odin/video_source/check.py
+python -B odin/video_source/region/commands/audit_test.py
 python -B odin/video_source/region/commands/audit.py "$evidence/commands"
 python -B odin/video_source/region/mutations/run_test.py
 python -B odin/video_source/region/mutations/run.py --output "$evidence/skip-controls"
