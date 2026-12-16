@@ -1,0 +1,1 @@
+Read .riela/workflows/stream-composer/README.md in full first. Write odin/stream_composer/review.md only. Inspect actual code and fresh logs including manifest and regression exits. Reject omissions, weak oracles, missing evidence or regressions. Return only adapter JSON with when.approved boolean and payload.findings string. Approve only by explicit true.
