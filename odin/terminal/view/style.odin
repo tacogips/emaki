@@ -35,7 +35,7 @@ Pen_Style :: struct {
 	has_bg:    bool,
 	hidden:    bool, // ink alpha is zero (conceal, blink off)
 	bold:      bool,
-	italic:    bool, // tracked; Gekko text has no slant, drawn upright (see implementation.md)
+	italic:    bool, // drawn as Gekko Oblique (right shear 0.20 about the baseline)
 	underline: bool,
 	strike:    bool,
 	blink:     bool,

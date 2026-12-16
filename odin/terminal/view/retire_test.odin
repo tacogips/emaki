@@ -75,19 +75,26 @@ entry_keeps_an_image_it_could_not_pin :: proc(t: ^testing.T) {
 	open(t, &v, &s)
 	defer shut(&v, &s)
 	v.retire_cap = 1
+	// Two distinct single-sprite entries compete for the one retire slot.
 	e: Row_Entry
+	f: Row_Entry
 	e.sprite = text.Sprite{ready = true, width = 4}
-	e.bold = text.Sprite{ready = true, width = 8}
-	e.sprite_ok, e.bold_ok = true, true
-	testing.expect(t, !entry_retire_sprites(&v, &e))
+	f.sprite = text.Sprite{ready = true, width = 8}
+	e.sprite_ok, f.sprite_ok = true, true
+	testing.expect(t, entry_retire_sprites(&v, &e))
 	testing.expect(t, !e.sprite_ok && e.sprite.width == 0) // pinned, flag cleared
-	testing.expect(t, e.bold_ok && e.bold.ready && e.bold.width == 8) // refused: untouched
+	testing.expect(t, !entry_retire_sprites(&v, &f))
+	testing.expect(t, f.sprite_ok && f.sprite.ready && f.sprite.width == 8) // refused: untouched
 	testing.expect_value(t, view_collect(&v, settled()), 1)
-	testing.expect(t, entry_retire_sprites(&v, &e)) // the list has room again
-	testing.expect(t, !e.bold_ok && !e.bold.ready)
+	testing.expect(t, entry_retire_sprites(&v, &f)) // the list has room again
+	testing.expect(t, !f.sprite_ok && !f.sprite.ready)
+	testing.expect_value(t, view_collect(&v, settled()), 1)
 
-	// The list is full again: destroying an entry whose image cannot be pinned is refused,
-	// and the entry stays alive and owns the image.
+	// Fill the single slot again: destroying an entry whose image cannot be pinned is
+	// refused, and the entry stays alive and owns the image.
+	filler: Row_Entry
+	filler.sprite = text.Sprite{ready = true, width = 1}
+	testing.expect(t, entry_retire_sprites(&v, &filler))
 	heap := new(Row_Entry, v.allocator)
 	heap.sprite = text.Sprite{ready = true, width = 2}
 	testing.expect(t, !entry_destroy(&v, heap, true))

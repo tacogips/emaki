@@ -98,8 +98,11 @@ push_display :: proc(l: ^Row_Layout, r: rune, col: ^int) -> bool {
 layout_build :: proc(l: ^Row_Layout, src: string, preedit: string, at: int, allocator: runtime.Allocator) -> bool {
 	l^ = {}
 	l.allocator = allocator
-	l.disp = make([dynamic]u8, 0, len(src) + len(preedit) + 8, allocator)
-	l.pairs = make([dynamic]Layout_Pair, 0, len(src) + 2, allocator)
+	alloc_err: runtime.Allocator_Error
+	l.disp, alloc_err = make([dynamic]u8, 0, len(src) + len(preedit) + 8, allocator)
+	if alloc_err != nil { layout_destroy(l); return false }
+	l.pairs, alloc_err = make([dynamic]Layout_Pair, 0, len(src) + 2, allocator)
+	if alloc_err != nil { layout_destroy(l); return false }
 	ok := true
 	col := 0
 	inserted := len(preedit) == 0
