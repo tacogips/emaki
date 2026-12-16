@@ -21,6 +21,7 @@ session_init :: proc(s: ^Session, config: Config, allocator := context.allocator
 	out: Session
 	out.allocator = allocator
 	out.generation = config.generation
+	out.accept_row = config.accept_row
 	out.next_serial = 1
 	cleanup := true
 	defer if cleanup {
@@ -42,6 +43,9 @@ session_init :: proc(s: ^Session, config: Config, allocator := context.allocator
 		return err
 	}
 	defer delete(prompt, allocator)
+	if out.accept_row != nil && !out.accept_row(prompt, "", "", "") {
+		return .Invalid_Input
+	}
 	text, cerr := strings.concatenate({BANNER, prompt}, allocator)
 	if cerr != nil {
 		return .Out_Of_Memory

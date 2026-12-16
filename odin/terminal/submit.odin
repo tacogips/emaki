@@ -378,6 +378,20 @@ session_complete :: proc(s: ^Session, c: Completion) -> (Complete_Status, Error)
 	if perr != .None {
 		return .Failed, perr
 	}
+	// A replacement cwd must leave the next prompt usable. Retain the old
+	// directory and finish the request with the normal invalid-cwd result.
+	if new_cwd != "" && s.accept_row != nil && !s.accept_row(prompt, "", "", "") {
+		delete(prompt, a)
+		delete(new_cwd, a)
+		new_cwd = ""
+		if diagnostic == "" {
+			diagnostic = "cd: failed"
+		}
+		prompt, perr = make_prompt(s.cwd, a)
+		if perr != .None {
+			return .Failed, perr
+		}
+	}
 	defer delete(prompt, a)
 
 	d: Decoder

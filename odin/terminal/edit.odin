@@ -21,6 +21,20 @@ guard_basic :: proc(s: ^Session) -> Edit_Status {
 	return .Applied
 }
 
+@(private)
+current_prompt :: proc(s: ^Session) -> string {
+	row := document.document_line_at_offset(&s.doc, s.prompt_start)
+	start := document.document_line_range(&s.doc, row).from
+	return document.document_text(&s.doc)[start:s.prompt_start]
+}
+
+// Check an entire provisional IME tail without publishing an edit.
+session_accepts_tail :: proc(s: ^Session, tail: string) -> bool {
+	check(s)
+	return s.phase == .Ready && valid_input(tail) &&
+	       (s.accept_row == nil || s.accept_row(current_prompt(s), "", tail, ""))
+}
+
 // Validate a raw replacement [f,t) by `ins` against invariant 1 without mutating.
 @(private)
 guard_replace :: proc(s: ^Session, f, t: uint, ins: string) -> Edit_Status {
@@ -36,6 +50,12 @@ guard_replace :: proc(s: ^Session, f, t: uint, ins: string) -> Edit_Status {
 	}
 	if !valid_input(ins) {
 		return .Rejected_Input
+	}
+	if s.accept_row != nil {
+		d := document.document_text(&s.doc)
+		if !s.accept_row(current_prompt(s), d[s.prompt_start:f], ins, d[t:]) {
+			return .Rejected_Input
+		}
 	}
 	return .Applied
 }

@@ -114,9 +114,14 @@ Complete_Status :: enum u8 {
 	Failed,
 }
 
+// Optional pure admission policy. All four strings are borrowed for this call.
+// The last three segments form the proposed editable tail.
+Row_Admission :: #type proc(prompt, before, insert, after: string) -> bool
+
 // Config is copied by session_init. `cwd` must be an absolute path without NUL.
 // `home` may be empty (bare `cd` then reports a diagnostic).
 Config :: struct {
+	accept_row: Row_Admission,
 	cwd:        string,
 	home:       string,
 	generation: u64,
@@ -188,6 +193,7 @@ Span :: struct {
 }
 
 Session :: struct {
+	accept_row:    Row_Admission,
 	allocator:     runtime.Allocator,
 	doc:           document.Document,
 	vim:           vim.Controller,
