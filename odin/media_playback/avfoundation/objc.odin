@@ -307,7 +307,7 @@ opaque_avc :: proc(e: Opacity_Evidence) -> bool {
 }
 
 @(private)
-track_opaque :: proc(track: rawptr) -> bool {
+track_opaque :: proc(track: rawptr, stream_id: u64) -> bool {
 	descs := send(track, "formatDescriptions")
 	count := send_u64(descs, "count")
 	if count == 0 {return false}
@@ -349,6 +349,7 @@ track_opaque :: proc(track: rawptr) -> bool {
 				e.contains_alpha = CFBooleanGetValue(a) != 0
 			}
 		}
+		when COUNTERS {record({stream_id = stream_id, index = i, count = count, evidence = e}, .Evidence)}
 		opaque = opaque_avc(e) && opaque
 	}
 	return opaque

@@ -54,6 +54,7 @@ stop :: proc(s: ^mp.Session) {
 }
 
 run :: proc(f: ^gt.Fixture, direct: bool, path := "clip.mov", decoded := false) {
+	av.reset_counters()
 	vs.reset_counters()
 	pb.reset_counters()
 	producer := Producer{direct = direct}
@@ -156,6 +157,7 @@ run :: proc(f: ^gt.Fixture, direct: bool, path := "clip.mov", decoded := false) 
 			check(v.scratch_allocs == 4 && v.swizzles == 4 && p.upload_calls == 4 && p.upload_bytes == u64(16*size[0]*size[1]), "software control")
 		}
 	}
+	if decoded {check_decoder(direct)}
 	fmt.printfln("PASS decoded=%v route=%v frames=4 readbacks=3 discards=1 uploads=%d locks=%d events=%d", decoded, route, p.upload_calls, p.locks, v.event_count)
 }
 
@@ -186,6 +188,7 @@ main :: proc() {
 
 // At 20 Hz one 10 Hz sample yields two independently releasable originals.
 check_repeat :: proc(path: string, scaled: bool) {
+	av.reset_counters()
 	src := av.source_with_mode(.Prefer_Native)
 	token, ce := mp.cancel_new(context.allocator)
 	check(ce == .None, "cancel")
@@ -204,6 +207,10 @@ check_repeat :: proc(path: string, scaled: bool) {
 	stream.close(stream.ctx)
 	check(a.kind == .Frame && b.kind == .Frame, "repeat")
 	check(a.frame.slot == 0 && b.frame.slot == 1 && a.frame.pts_ms == 0 && b.frame.pts_ms == 50, "grid")
+	when av.COUNTERS {
+		check(a.frame.backing_serial != 0 && a.frame.backing_serial == b.frame.backing_serial, "same serial")
+		check(a.frame.emission_id > 0 && a.frame.emission_id < b.frame.emission_id, "distinct emissions")
+	}
 	check(a.frame.token == b.frame.token && a.frame.token != nil, "shared backing")
 	check(mp.validate_payload(a.frame, info.w, info.h) == .None, "first")
 	if scaled {
@@ -220,5 +227,51 @@ check_repeat :: proc(path: string, scaled: bool) {
 	}
 	mp.release_frame(&b.frame)
 	check(av.native_balance() == 0, "last release")
+	check_decoder(!scaled)
+	when av.COUNTERS {
+		c := av.counters()
+		check(c.emissions == 2 && c.backings_made == 1, "one backing two emissions")
+	}
 	fmt.printfln("PASS repeat scaled=%v slots=2 backing=1 live=0", scaled)
+}
+
+check_decoder :: proc(direct: bool) {
+	c := av.counters()
+	when av.COUNTERS {
+		check(c.emissions > 0 && c.emissions == c.emission_drops, "provider releases")
+		check(c.backings_made > 0 && c.backings_made == c.backings_freed, "backings freed")
+		check(c.retained == c.released && c.cv_live_bytes == 0, "image release")
+		check(c.rgba_allocs == c.rgba_frees && c.rgba_live_bytes == 0, "RGBA release")
+		check(c.event_count > 0 && c.event_overflow == 0, "decoder event count")
+		hist: [av.Event_Kind]u64
+		for i in 0 ..< c.event_count {
+			e, ok := av.event_at(i)
+			check(ok && e.stream_id > 0, "decoder gap")
+			hist[e.kind] += 1
+			if e.kind == .Evidence {
+				check(e.index < e.count && av.opaque_avc(e.evidence), "opaque evidence")
+			}
+			if e.kind == .Emit {
+				check(e.emission_id > 0 && e.backing_serial > 0 && e.image != 0, "emit evidence")
+			}
+		}
+		check(hist[.SampleIn] > 0 && hist[.SampleIn] == hist[.SampleOut], "sample balance")
+		check(hist[.Retain] == c.retained && hist[.Release] == c.released, "retain history")
+		check(hist[.Emit] == c.emissions && hist[.Drop] == c.emission_drops, "emit history")
+		check(hist[.Convert] == c.conversions, "convert history")
+		if direct {
+			check(hist[.Evidence] > 0 && c.retained == c.backings_made && c.cv_peak_bytes > 0, "native proof")
+			check(c.locks == 0 && c.unlocks == 0 && c.base_reads == 0 && c.conversions == 0 &&
+			      c.swizzles == 0 && c.row_copies == 0 && c.rgba_allocs == 0, "native CPU work")
+		} else {
+			check(c.retained == 0 && c.locks == c.backings_made && c.locks == c.unlocks &&
+			      c.locks == c.base_reads && c.locks == c.conversions && c.locks == c.swizzles &&
+			      c.locks == c.rgba_allocs && c.rgba_peak_bytes > 0, "software control")
+		}
+		fmt.printfln("decoder direct=%v samples=%d backings=%d locks=%d conversions=%d retained=%d released=%d",
+		             direct, hist[.SampleIn], c.backings_made, c.locks, c.conversions, c.retained, c.released)
+	} else {
+		_, found := av.event_at(0)
+		check(c == av.Counters{} && !found, "disabled counters")
+	}
 }

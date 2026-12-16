@@ -26,7 +26,14 @@ Shared :: struct {
 	alloc: runtime.Allocator,
 }
 
+when COUNTERS {
+	Backing_Event :: Event
+} else {
+	Backing_Event :: struct {}
+}
+
 Backing :: struct {
+	event: Backing_Event,
 	kind: mp.Frame_Kind,
 	native: mp.Native_Image,
 	stride: int,
@@ -61,14 +68,29 @@ shared_unref :: proc(s: ^Shared) {
 @(private)
 backing_release :: proc(token: rawptr) {
 	b := cast(^Backing)token
+	when COUNTERS {
+		add(&counts.emission_drops)
+		record(b.event, .Drop)
+	}
+	unref_backing(b)
+}
+
+@(private)
+unref_backing :: proc(b: ^Backing) {
 	if backing_drop(&b.refs) {
 		sh := b.shared
 		a := b.alloc
 		if b.kind == .Native {
+			when COUNTERS {
+				record(b.event, .Release)
+				add(&counts.released)
+				sub(&counts.cv_live_bytes, b.size)
+			}
 			release_obj(rawptr(b.native.handle))
 		} else {
-			delete(b.bytes, a)
+			free_pixels(b.bytes, a)
 		}
+		add(&counts.backings_freed)
 		free(b, a)
 		intrinsics.atomic_sub(&sh.live, 1)
 		shared_unref(sh)
@@ -200,6 +222,7 @@ probe_proc :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -> 
 // Stream
 
 Stream_State :: struct {
+	stream_id: u64,
 	mode: Output_Mode,
 	opaque: bool,
 	alloc:       runtime.Allocator,
@@ -309,7 +332,13 @@ open_impl :: proc(
 	st.shared = sh
 	st.info = info
 	st.mode = mode
-	st.opaque = mode == .Prefer_Native && track_opaque(track)
+	id, reserved := reserve_id()
+	if !reserved {
+		destroy_state(st)
+		return {}, .Overflow
+	}
+	st.stream_id = id
+	st.opaque = mode == .Prefer_Native && track_opaque(track, id)
 	st.nw, st.nh, st.rot, st.start = meta.nw, meta.nh, meta.rot, meta.start
 	st.sel = sel_init(info.rate, start_slot)
 	st.token = c
@@ -341,14 +370,14 @@ open_impl :: proc(
 @(private)
 release_conv :: proc(st: ^Stream_State) {
 	if st.conv != nil {
-		backing_release(st.conv)
+		unref_backing(st.conv)
 		st.conv = nil
 	}
 }
 
 @(private)
 destroy_state :: proc(st: ^Stream_State) {
-	release_obj(st.held)
+	drop_sample(st, st.held)
 	release_conv(st)
 	release_obj(st.output)
 	release_obj(st.reader)
@@ -384,11 +413,12 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 	size := u64(CVPixelBufferGetDataSize(img))
 	left, right, top, bottom: uintptr
 	CVPixelBufferGetExtendedPixels(img, &left, &right, &top, &bottom)
+	surface := CVPixelBufferGetIOSurface(img) != nil
 	plan := classify({
 		prefer_native = st.mode == .Prefer_Native, image_present = true,
 		bgra = CVPixelBufferGetPixelFormatType(img) == PIXEL_FORMAT_BGRA,
 		planar = CVPixelBufferIsPlanar(img) != 0, planes = u32(planes),
-		opaque = st.opaque, surface = CVPixelBufferGetIOSurface(img) != nil,
+		opaque = st.opaque, surface = surface,
 		natural_w = st.nw, natural_h = st.nh, image_w = u32(w), image_h = u32(h),
 		output_w = st.info.w, output_h = st.info.h, rotation = st.rot,
 		left = u64(left), right = u64(right), top = u64(top), bottom = u64(bottom),
@@ -398,12 +428,30 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 	if intrinsics.atomic_load(&st.shared.live) >= MAX_LIVE_BACKINGS {return .Allocation}
 	b, nerr := new(Backing, st.alloc)
 	if nerr != nil {return .Allocation}
+	when COUNTERS {
+		serial, ok := reserve_id()
+		if !ok {
+			free(b, st.alloc)
+			return .Overflow
+		}
+		b.event = {
+			stream_id = st.stream_id, backing_serial = serial, sample = uintptr(st.held),
+			image = uintptr(img), data_size = size, pitch = stride, w = st.nw, h = st.nh,
+			left = u64(left), right = u64(right), top = u64(top), bottom = u64(bottom),
+			fourcc = PIXEL_FORMAT_BGRA, surface = surface, reason = plan.reason,
+		}
+	}
 	b.reason = plan.reason
 	if plan.kind == .Native {
 		ref := retain_obj(img)
 		if ref == nil {
 			free(b, st.alloc)
 			return .Decode
+		}
+		when COUNTERS {
+			add(&counts.retained)
+			charge(&counts.cv_live_bytes, &counts.cv_peak_bytes, size)
+			record(b.event, .Retain)
 		}
 		b.kind = .Native
 		b.stride = int(stride)
@@ -415,6 +463,7 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 			return err
 		}
 	}
+	add(&counts.backings_made)
 	b.refs = 1
 	b.shared = st.shared
 	b.alloc = st.alloc
@@ -432,22 +481,32 @@ convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span
 	if berr != nil {
 		return .Allocation
 	}
+	add(&counts.rgba_allocs)
+	charge(&counts.rgba_live_bytes, &counts.rgba_peak_bytes, u64(total))
+	add(&counts.locks)
 	if CVPixelBufferLockBaseAddress(img, LOCK_READ_ONLY) != 0 {
-		delete(bytes, st.alloc)
+		free_pixels(bytes, st.alloc)
 		return .Decode
 	}
+	add(&counts.base_reads)
 	base := CVPixelBufferGetBaseAddress(img)
 	cerr := mp.Error.Decode
 	if base != nil {
 		// CoreVideo returns the active origin, not the allocation origin.
 		src := ([^]u8)(base)[:int(span)]
+		when COUNTERS {
+			add(&counts.conversions)
+			add(&counts.swizzles)
+			record(b.event, .Convert)
+		}
 		cerr = convert_frame(src, st.nw, st.nh, int(stride), st.rot, st.info.w, st.info.h, bytes)
 	}
+	add(&counts.unlocks)
 	if CVPixelBufferUnlockBaseAddress(img, LOCK_READ_ONLY) != 0 && cerr == .None {
 		cerr = .Decode
 	}
 	if cerr != .None {
-		delete(bytes, st.alloc)
+		free_pixels(bytes, st.alloc)
 		return cerr
 	}
 	b.bytes = bytes
@@ -500,7 +559,7 @@ fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
 				if qe := queue_run(st, first, count); qe != .None {
 					return qe
 				}
-				release_obj(st.held)
+				drop_sample(st, st.held)
 				st.held = nil
 			}
 			st.finishing = true
@@ -514,27 +573,28 @@ fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
 			return .Decode // failed, or unexplained nil while reading
 		}
 	}
+	when COUNTERS {record({stream_id = st.stream_id, sample = uintptr(sample)}, .SampleIn)}
 	pt := CMSampleBufferGetPresentationTimeStamp(sample)
 	pts, pe := cmtime_to_rat(pt.value, pt.timescale, pt.flags)
 	if pe != .None {
-		release_obj(sample)
+		drop_sample(st, sample)
 		return pe
 	}
 	norm, ne := rat_sub(pts, st.start)
 	if ne != .None {
-		release_obj(sample)
+		drop_sample(st, sample)
 		return ne
 	}
 	first, count, se := sel_push(&st.sel, norm)
 	if se != .None {
-		release_obj(sample)
+		drop_sample(st, sample)
 		return se
 	}
 	if qe := queue_run(st, first, count); qe != .None {
-		release_obj(sample)
+		drop_sample(st, sample)
 		return qe
 	}
-	release_obj(st.held)
+	drop_sample(st, st.held)
 	st.held = sample
 	return .None
 }
@@ -562,6 +622,11 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 			return mp.Item{kind = .Cancelled}
 		}
 		if st.emit_left > 0 {
+			emission, reserved := reserve_id()
+			if !reserved {
+				st.failed = .Overflow
+				return failure(.Overflow)
+			}
 			slot := st.emit_next
 			st.emit_left -= 1
 			if st.emit_left > 0 {
@@ -570,10 +635,17 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 			pts, _ := mp.grid_ms(slot, st.info.rate)
 			b := st.conv
 			backing_emit_add(&b.refs)
+			serial: u64
+			when COUNTERS {
+				serial = b.event.backing_serial
+				add(&counts.emissions)
+				record(b.event, .Emit, emission)
+			}
 			return mp.Item {
 				kind = .Frame,
 				frame = mp.Frame {
 					slot = slot,
+					backing_serial = serial, emission_id = emission,
 					pts_ms = pts,
 					w = st.info.w,
 					h = st.info.h,
@@ -604,7 +676,7 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 		}
 		if e != .None {
 			st.failed = e
-			release_obj(st.held)
+			drop_sample(st, st.held)
 			st.held = nil
 			release_conv(st)
 		}
