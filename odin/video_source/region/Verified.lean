@@ -1,6 +1,5 @@
-/- The pure decision for an imported region ticket.  This is only the
-   initial part of the region proof; resource and receipt properties remain
-   to be formalized. -/
+/- Region decisions, bounded slot occupancy and receipt lifetimes.
+   The host supplies observed pool outcomes and display freshness. -/
 namespace Emaki.VideoSource.Region
 
 inductive Phase where
@@ -112,10 +111,71 @@ theorem terminal_safe (result : PollResult) (fresh : Bool) :
 def updateSlot (slots : Nat → Ticket) (selected : Nat) (value : Ticket) : Nat → Ticket :=
   fun index => if index = selected then value else slots index
 
-theorem slot_frame (slots : Nat → Ticket) (selected sibling : Nat)
-    (value : Ticket) (different : sibling ≠ selected) :
-    updateSlot slots selected value sibling = slots sibling := by
-  simp [updateSlot, different]
+def occupied (ticket : Ticket) : Nat :=
+  if ticket.phase = .vacant then 0 else 1
+
+def occupancy (slots : Nat → Ticket) : Nat → Nat
+  | 0 => 0
+  | n + 1 => occupancy slots n + occupied (slots n)
+
+theorem occupancy_bound (slots : Nat → Ticket) (capacity : Nat) :
+    occupancy slots capacity ≤ capacity := by
+  induction capacity with
+  | zero => exact Nat.le_refl 0
+  | succ n ih =>
+    have h : occupied (slots n) ≤ 1 := by unfold occupied; split <;> decide
+    rw [occupancy]
+    omega
+
+/- Prefixes ending before the selected index do not change. For later
+   prefixes use addition on both sides to avoid truncated subtraction. -/
+theorem prefix_update (slots : Nat → Ticket) (selected : Nat) (value : Ticket) (n : Nat) :
+    let next := updateSlot slots selected value
+    (n ≤ selected → occupancy next n = occupancy slots n) ∧
+    (selected < n → occupancy next n + occupied (slots selected) =
+      occupancy slots n + occupied value) := by
+  dsimp only
+  induction n with
+  | zero => simp [occupancy]
+  | succ n ih =>
+    simp only [occupancy]
+    by_cases eq : n = selected
+    · subst n
+      simp [updateSlot, ih.1 (Nat.le_refl selected), Nat.add_right_comm] <;> omega
+    · have same := show updateSlot slots selected value n = slots n by simp [updateSlot, eq]
+      rw [same]
+      constructor
+      · intro h
+        rw [ih.1 (by omega)]
+      · intro h
+        have previous := ih.2 (by omega)
+        omega
+
+theorem slot_frame (slots : Nat → Ticket) (capacity selected sibling : Nat)
+    (value : Ticket) (valid : selected < capacity) (different : sibling ≠ selected) :
+    let next := updateSlot slots selected value
+    next sibling = slots sibling ∧ next selected = value ∧
+    occupancy next capacity ≤ capacity ∧
+    occupancy next capacity + occupied (slots selected) =
+      occupancy slots capacity + occupied value := by
+  exact ⟨by simp [updateSlot, different], by simp [updateSlot],
+    occupancy_bound _ _, (prefix_update slots selected value capacity).2 valid⟩
+
+/- The key here is the selected slot generation. Retirement vacates the
+   slot and counts one fewer live input without recycling that generation. -/
+theorem retire_frame (slots : Nat → Ticket) (capacity selected : Nat)
+    (valid : selected < capacity) (live : (slots selected).phase ≠ .vacant) :
+    let retired := { slots selected with phase := Phase.vacant }
+    let next := updateSlot slots selected retired
+    (next selected).key = (slots selected).key ∧
+    occupancy next capacity + 1 = occupancy slots capacity ∧
+    (cancelTicket (next selected) true).2 = false := by
+  let retired := { slots selected with phase := Phase.vacant }
+  have count := (prefix_update slots selected retired capacity).2 valid
+  have old : occupied (slots selected) = 1 := by simp [occupied, live]
+  have empty : occupied retired = 0 := by simp [occupied, retired]
+  rw [old, empty, Nat.add_zero] at count
+  exact ⟨by simp [updateSlot], count, by simp [updateSlot, cancelTicket]⟩
 
 inductive Operation where
   | current | discard | poll
@@ -141,6 +201,8 @@ theorem receipt_safe (identity key : Bool) (phase : Phase) (op : Operation) :
     receiptGate true false phase key op = .stale ∧
     receiptGate true true .vacant key op = .duplicate ∧
     receiptGate true true .ready false op = .stale ∧
+    receiptGate true true .bound false op = .stale ∧
+    receiptGate true true .bound true op = .ok ∧
     receiptGate true true .ready true .discard = .ok ∧
     receiptGate true true .ready true .current = .phase ∧
     receiptGate true true .ready true .poll = .phase := by
@@ -166,7 +228,10 @@ theorem shared_safe (slots : Nat → Ticket) (first second : Nat)
 #print axioms submit_safe
 #print axioms skip_not_eligible
 #print axioms terminal_safe
+#print axioms occupancy_bound
+#print axioms prefix_update
 #print axioms slot_frame
+#print axioms retire_frame
 #print axioms receipt_safe
 #print axioms shared_safe
 

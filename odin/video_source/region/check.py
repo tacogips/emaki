@@ -234,7 +234,7 @@ def lean_stage(evidence):
     proof = ROOT / "odin/video_source/region/Verified.lean"
     required = {
         "region_spec", "bind_iff", "cleanup_iff", "skip_safe",
-        "cleanup_result", "slot_frame", "receipt_safe", "submit_safe",
+        "cleanup_result", "occupancy_bound", "prefix_update", "slot_frame", "retire_frame", "receipt_safe", "submit_safe",
         "terminal_safe", "shared_safe", "skip_not_eligible",
     }
     source = proof.read_text(encoding="utf-8")
