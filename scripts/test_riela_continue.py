@@ -21,6 +21,18 @@ class Continuation(unittest.TestCase):
             expected = "verify" if step in ("accepted", "review") else step
             self.assertEqual(restart("flow", expired(step)), ("flow-session-9", expected))
 
+    def test_resumed_cli_wall_clock(self):
+        items = expired("verify")
+        for event in items[:3]:
+            event["workflowId"] = "flow"
+        items[3] = dict(type="session_failure", exitCode=1, sessionId="flow-session-9",
+                        error='loopBudgetExceeded("loop budget exceeded: session wall-clock 101ms")')
+        self.assertEqual(restart("flow", items), ("flow-session-9", "verify"))
+        for key, value in (("error", "cancelled"), ("exitCode", 0), ("sessionId", "flow-session-8")):
+            self.assertIsNone(restart("flow", items[:3] + [{**items[3], key: value}]))
+        items[1]["workflowId"] = "other"
+        self.assertIsNone(restart("flow", items))
+
     def test_stop(self):
         for index, change in [
             (0, dict(type="step_failed")), (1, dict(loopBudgetDiagnostic="iteration limit")),

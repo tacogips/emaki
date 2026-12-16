@@ -20,14 +20,23 @@ def restart(name, events):
         return
     if any(e.get("sessionId") != session for e in events[-4:]):
         return
+    # A resumed CLI session emits session_failure rather than run_result.
+    # Bind its exception text to the immediately preceding budget diagnostic.
+    if error.get("type") == "session_failure":
+        diagnostic = budget.get("loopBudgetDiagnostic")
+        if (error.get("exitCode") != 1
+                or error.get("error") != f'loopBudgetExceeded("{diagnostic}")'
+                or any(e.get("workflowId") != name for e in (step, budget, end))):
+            return
+    elif (error.get("failureKind") != "budgetExceeded" or error.get("target") != name
+          or error.get("persistedSession") is not True or error.get("status") != "failed"):
+        return
     if (step.get("type") != "step_completed" or budget.get("type") != "budget_exceeded"
             or budget.get("loopBudgetAction") != "fail"
             or not str(budget.get("loopBudgetDiagnostic")).startswith("loop budget exceeded: session wall-clock ")
             or not budget.get("loopBudgetElapsedMs", 0) > budget.get("loopBudgetMaxWallClockMs", 0) > 0
             or end.get("type") != "session_completed" or end.get("status") != "failed"
-            or end.get("workflowId") != name or end.get("exitCode") != 1
-            or error.get("failureKind") != "budgetExceeded" or error.get("target") != name
-            or error.get("persistedSession") is not True or error.get("status") != "failed"):
+            or end.get("workflowId") != name or end.get("exitCode") != 1):
         return
     entry = end.get("currentStepId")
     if not entry or any(e.get("currentStepId") != entry for e in (step, budget)):
