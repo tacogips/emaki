@@ -41,5 +41,13 @@ an injected failure inside stream entry creation after rebinding, keypad
 submission, printable input through keyDown, duplicate fallback with a
 nonempty next draft, backward deletion, selection, history query refusal
 and detached range refusal. Fixture tests cover discard and retry, pending
-sends and two-scale readback. System IME candidate placement, physical
-keyboard input, Vim routing and full geometry integration remain open.
+sends and two-scale readback.
+
+Code queries measure the current shaped row and map projection-local
+UTF-8 offsets back to the document. Rich queries use panel layout. Both
+clip the first fragment in logical points and convert the AppKit view
+through window to screen. The probe round-trips a Japanese caret through
+firstRectForCharacterRange and characterIndexForPoint before commit,
+after rollback and on a fresh binding. It rejects stale metrics, a clipped
+caret, a point over history and an inactive draft. A visible system IME
+candidate panel, physical keyboard input and Vim routing remain open.

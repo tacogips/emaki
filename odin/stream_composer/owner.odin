@@ -81,7 +81,7 @@ access :: proc(c: ^Composer,write := false) -> (^Owner,Error) {
 	if c == nil || c.state == nil {return nil,.Closed}
 	if c.state == rawptr(&initializing) {return nil,.Busy}
 	s := (^Owner)(c.state)
-	if s.phase == .Mutating || (write && s.phase == .Notifying) {return nil,.Busy}
+	if s.phase == .Mutating || (write && (s.phase == .Notifying || s.host.invalidating)) {return nil,.Busy}
 	if write {s.phase = .Mutating}
 	return s,.None
 }

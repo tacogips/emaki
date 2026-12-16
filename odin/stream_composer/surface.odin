@@ -135,6 +135,14 @@ scene_rect :: proc(b: gpu.Rect) -> ui.Rect {
 }
 
 @(private)
+input_params :: proc(s: ^Owner) -> mv.Prepare_Params {
+	v := s.viewport
+	m := v.metrics
+	return {logical={m.width,m.height},pixels={m.pixel_w,m.pixel_h},
+	                            bounds=scene_rect(v.bounds),viewport=scene_rect(v.clip)}
+}
+
+@(private)
 prepare_input :: proc(s: ^Owner) -> Error {
 	cv := s.input.view
 	if cv == nil {
@@ -148,9 +156,7 @@ prepare_input :: proc(s: ^Owner) -> Error {
 	}
 	if !s.usable {return .None}
 	if v.focused && !cv.focused {mv.activate(&cv.view)}
-	m := v.metrics
-	params := mv.Prepare_Params{logical={m.width,m.height},pixels={m.pixel_w,m.pixel_h},
-	                            bounds=scene_rect(v.bounds),viewport=scene_rect(v.clip)}
+	params := input_params(s)
 	if mv.prepare(&cv.view,params) != .None {return .Layout}
 	if v.focused && !cv.focused {
 		fx := ui.request_focus(&cv.scene,cv.id)

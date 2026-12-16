@@ -37,10 +37,10 @@ pixel_edge :: proc(x,size: f64,pixels: int) -> int {
 	return int(math.round(clamp(x,0,size)/size*f64(pixels)))
 }
 
-configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metrics,active: bool) -> Result {
+configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metrics,active: bool) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	m := metrics
 	if !valid_box(bounds) || !valid_box(ancestor_clip) || !win.metrics_valid(m) ||
 	   m.width >= 1e7 || m.height >= 1e7 || m.pixel_w > int(max(u32)) || m.pixel_h > int(max(u32)) {
@@ -107,10 +107,10 @@ replace_code_selection :: proc(s: ^Owner,text: string) -> Result {
 	return resync_after(s,{handled=true,changed=changed,redraw=changed,err=code_error(e)})
 }
 
-insert_text :: proc(c: ^Composer,text: string) -> Result {
+insert_text :: proc(c: ^Composer,text: string) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	return insert_locked(s,text)
 }
 
@@ -173,17 +173,17 @@ key_locked :: proc(s: ^Owner,name: string,mods: win.Modifiers) -> Result {
 	return {}
 }
 
-key :: proc(c: ^Composer,name: string,mods: win.Modifiers) -> Result {
+key :: proc(c: ^Composer,name: string,mods: win.Modifiers) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	return key_locked(s,name,mods)
 }
 
-rich_event :: proc(c: ^Composer,ev: re.Event) -> Result {
+rich_event :: proc(c: ^Composer,ev: re.Event) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	if s.options.mode != .Rich {return {err=.Unsupported}}
 	if !s.viewport.focused {return {}}
 	switch ev.kind {
@@ -195,10 +195,10 @@ rich_event :: proc(c: ^Composer,ev: re.Event) -> Result {
 	return {err=.Invalid}
 }
 
-focus :: proc(c: ^Composer,pane: Pane) -> Result {
+focus :: proc(c: ^Composer,pane: Pane) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	return focus_locked(s,pane)
 }
 
@@ -224,10 +224,10 @@ contains_point :: proc(r: gpu.Rect,x,y: f64) -> bool {
 	return x>=r.x && x<r.x+r.width && y>=r.y && y<r.y+r.height
 }
 
-scroll :: proc(c: ^Composer,wheel: win.Scroll) -> Result {
+scroll :: proc(c: ^Composer,wheel: win.Scroll) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	if !finite_point(wheel.x) || !finite_point(wheel.y) || !finite_point(wheel.dx) || !finite_point(wheel.dy) {
 		return {err=.Invalid}
 	}

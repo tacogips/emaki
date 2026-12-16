@@ -18,7 +18,7 @@ Native_Input :: struct {
 	native: win.Native,
 	consumed: ^NS.Object,
 	err: Error,
-	in_key: bool,
+	in_key,invalidating: bool,
 	serial: u64,
 }
 
@@ -78,7 +78,7 @@ detach_input :: proc(c: ^Composer) -> Error {
 	if e != .None {return e}
 	defer s.phase = .Idle
 	if s.host.window == nil {return .None}
-	if s.host.in_key {return .Busy}
+	if s.host.in_key || s.host.invalidating {return .Busy}
 	view := s.host.native.view
 	slot := native_slot(view)
 	tag := serial_slot(view)
@@ -96,7 +96,7 @@ detach_input :: proc(c: ^Composer) -> Error {
 @(private)
 rebind :: proc(s: ^Owner,from,to: ^Bundle) -> Error {
 	if s.host.window == nil {return .None}
-	if s.host.in_key {return .Busy}
+	if s.host.in_key || s.host.invalidating {return .Busy}
 	view := s.host.native.view
 	before := text_session(s,from)
 	if ime.bound_session(view) != before {return .Native}
@@ -129,9 +129,6 @@ settle_native :: proc(s: ^Owner,r: Result) {
 	if r.err != .None {s.host.err = r.err}
 	if r.redraw || r.changed {
 		win.request_display(s.host.window)
-		view := (^NS.Object)(s.host.native.view)
-		ctx := intrinsics.objc_send(^NS.Object,view,"inputContext")
-		if ctx != nil {intrinsics.objc_send(nil,ctx,"invalidateCharacterCoordinates")}
 	}
 }
 
@@ -285,7 +282,7 @@ native_command :: proc "c" (v: rawptr,_: NS.SEL,cmd: NS.SEL) {
 	case:
 		s.phase = .Mutating
 		r := edit_command(s,cmd)
-		s.phase = .Idle
+		finish_input(s,r)
 		settle_native(s,r)
 	}
 }

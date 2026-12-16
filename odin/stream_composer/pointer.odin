@@ -116,10 +116,10 @@ editor_pointer :: proc(s: ^Owner,event: win.Pointer) -> Result {
 	return resync_after(s,{handled=out.handled,changed=out.selection_changed,redraw=out.handled})
 }
 
-pointer :: proc(c: ^Composer,event: win.Pointer) -> Result {
+pointer :: proc(c: ^Composer,event: win.Pointer) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	if !s.active {return {}}
 	if !finite_point(event.x) || !finite_point(event.y) {
 		cancel_capture(s)

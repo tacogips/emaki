@@ -190,14 +190,44 @@ command_return :: proc(h: ^Host,repeated: bool,keypad := false) -> bool {
 	return sc.input_error(&h.c) == .None
 }
 
+geometry_probe :: proc(h: ^Host,visible: bool) -> bool {
+	range := NS._NSRange{1,0}
+	actual: NS._NSRange
+	rect := intrinsics.objc_send(NS.Rect,h.view,"firstRectForCharacterRange:actualRange:",range,&actual)
+	if !visible {
+		return rect == NS.Rect{} && actual.location == NS.UInteger(ime.NOT_FOUND)
+	}
+	if actual != range || rect.size.width <= 0 || rect.size.height <= 0 {
+		fmt.eprintln("missing candidate rectangle",actual,rect,h.active,intrinsics.objc_send(NS._NSRange,h.view,"selectedRange"),sc.input_error(&h.c))
+		return false
+	}
+	point := NS.Point{rect.origin.x+0.25,rect.origin.y+rect.size.height*0.5}
+	hit := intrinsics.objc_send(NS.UInteger,h.view,"characterIndexForPoint:",point)
+	if hit != range.location {
+		fmt.eprintln("candidate hit",hit,actual,rect)
+		return false
+	}
+	// The history pane above the input must not be mapped to a draft byte.
+	m,ok := win.current_metrics(h.w)
+	if !ok {return false}
+	point.y += m.height*0.25
+	if intrinsics.objc_send(NS.UInteger,h.view,"characterIndexForPoint:",point) != NS.UInteger(ime.NOT_FOUND) {return false}
+	requested := NS._NSRange{0,2}
+	span := intrinsics.objc_send(NS.Rect,h.view,"firstRectForCharacterRange:actualRange:",requested,&actual)
+	if actual != requested || span.size.width <= rect.size.width {return false}
+	fmt.println("IME_GEOMETRY_OK",hit,rect.size,span.size)
+	return true
+}
+
+
 advance :: proc(h: ^Host) -> bool {
 	c := &h.c
 	switch h.phase {
 	case 0:
-		if !native_text(h,"こんにち",true) || !command_return(h,false) || h.sent != 0 {return false}
+		if !native_text(h,"こんにち",true) || !geometry_probe(h,true) || !command_return(h,false) || h.sent != 0 {return false}
 	case 1:
 		if !native_text(h,"こんにちは",false) || !command_return(h,true) || h.sent != 0 {return false}
-		if !rollback_probe(h) {return false}
+		if !rollback_probe(h) || !geometry_probe(h,true) {return false}
 		if !command_return(h,false,true) || h.sent != 1 {return false}
 		id,e := sc.start_stream(c)
 		if e != .None || id != 1 {return false}
@@ -210,10 +240,20 @@ advance :: proc(h: ^Host) -> bool {
 		ok,e := sc.finish_stream(c,h.reply)
 		if !ok || e != .None || !native_text(h,"次の質問",false) {return false}
 	case 5:
+		m,valid := win.current_metrics(h.w)
+		if !valid {return false}
+		box := gpu.Rect{0,0,m.width,m.height}
+		stale := m
+		stale.revision += 1
+		if sc.configure(c,box,box,stale,true).err != .None || !geometry_probe(h,false) {return false}
+		clip := gpu.Rect{m.width/2,0,m.width/2,m.height}
+		if sc.configure(c,box,clip,m,true).err != .None || !geometry_probe(h,false) {return false}
+		if sc.configure(c,box,box,m,true).err != .None {return false}
+		if !geometry_probe(h,true) {return false}
 		intrinsics.objc_send(nil,h.view,"selectAll:",rawptr(nil))
 		r := intrinsics.objc_send(NS._NSRange,h.view,"selectedRange")
 		if r.location != 0 || r.length != 4 {return false}
-		if sc.focus(c,.History).err != .None {return false}
+		if sc.focus(c,.History).err != .None || !geometry_probe(h,false) {return false}
 		if intrinsics.objc_send(NS._NSRange,h.view,"selectedRange").location != NS.UInteger(ime.NOT_FOUND) {return false}
 		if !command_return(h,false) || h.sent != 1 {return false}
 		if sc.focus(c,.Editor).err != .None {return false}
@@ -244,7 +284,7 @@ tick :: proc "c" (user: rawptr,timer: ^NS.Timer) {
 	if e == .Busy {return}
 	if e != .None {h.failed = true;return}
 	if h.deferred {win.request_display(h.w);return}
-	if h.phase == 0 {
+	{
 		window := intrinsics.objc_send(^AK.Window,h.view,"window")
 		if !h.active || window == nil || !bool(window->isKeyWindow()) || rawptr(window->firstResponder()) != rawptr(h.view) {
 			if h.ticks == 30 && window != nil {

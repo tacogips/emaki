@@ -33,13 +33,13 @@ session_error :: proc(e: ime.Error) -> Error {
 input_start :: proc(s: ^Owner,b: ^Bundle) -> Error {
 	// Bridge queues use the same reliable allocator as the height maps.
 	if s.options.mode == .Rich {
-		err := re.bridge_init(&b.input.rich,&b.panel,{},s.maps)
+		err := re.bridge_init(&b.input.rich,&b.panel,{user=s,to_screen=to_screen,from_screen=from_screen},s.maps)
 		if err != .None {return panel_error(err)}
 		b.input.rich.clipboard = s.options.clipboard
 		return .None
 	}
 	ms.init(&b.input.code,&b.code,&b.input.text,s,nil,s.a)
-	return session_error(ms.start(&b.input.code,{}))
+	return session_error(ms.start(&b.input.code,{caret=code_caret,hit=code_hit}))
 }
 
 @(private)
@@ -122,9 +122,9 @@ resolve_mark :: proc(s: ^Owner,cancel := false) -> Result {
 	return deliver_locked(s,.Cancel if cancel else .Unmark,"",ime.MISSING,ime.MISSING)
 }
 
-deliver :: proc(c: ^Composer,op: Delivery,payload: string,selected,repl: ime.Range) -> Result {
+deliver :: proc(c: ^Composer,op: Delivery,payload: string,selected,repl: ime.Range) -> (outcome: Result) {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
-	defer s.phase = .Idle
+	defer finish_input(s,outcome)
 	return deliver_locked(s,op,payload,selected,repl)
 }
