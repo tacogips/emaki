@@ -581,6 +581,54 @@ def region_smoke_control(evidence):
     return name
 
 
+def audit_consumer(stdout, stderr, status):
+    """Require completed moving-video cases and real validation handles."""
+    if type(status) is not int or status != 0:
+        raise ValueError("native consumer failed")
+    lines = stdout.splitlines()
+    expected = {f"PASS motion {route} slots=8 samples=4 readbacks=24"
+                for route in ("direct", "software", "resize", "rotate")}
+    motion = [line for line in lines if line.lstrip().startswith("PASS motion")]
+    if len(motion) != len(expected) or set(motion) != expected:
+        raise ValueError("invalid consumer motion inventory")
+    validation = [line for line in lines if line.startswith("VALIDATION ")]
+    if len(validation) != 1 or not re.fullmatch(
+            r"VALIDATION device_class=\S*Debug\S* command_class=\S*Debug\S*", validation[0]):
+        raise ValueError("native validation handles missing")
+    if len(lines) != 5 or any(line not in expected and line != validation[0] for line in lines):
+        raise ValueError("unexpected native consumer output")
+    # macOS may prefix the banner with its timestamp, executable and process
+    # identifiers. Do not allow arbitrary text before it: that could conceal
+    # a diagnostic on the same line as an otherwise valid banner.
+    banner = (r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}"
+              r"\.[0-9]{3} [A-Za-z0-9_.-]+\[[0-9]+:[0-9]+\] )?"
+              r"Metal API Validation Enabled")
+    if (len(stderr.splitlines()) != 1 or not re.fullmatch(banner, stderr.splitlines()[0]) or
+            re.search(r"validation (?:error|failure|warning)|failed assertion|GPU fault|command buffer error|MTLDebug\w*.*(?:error|invalid|violat)", stdout + "\n" + stderr, re.I)):
+        raise ValueError("native validation missing or reported failure")
+
+
+def consumer_control(evidence):
+    """Build an external public-API consumer; this is partial acceptance."""
+    commands = []
+    for mode in ("none", "speed"):
+        binary = evidence / ("region-consumer-" + mode)
+        flags = ["-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
+                 "-define:VIDEO_SOURCE_COUNTERS=true", "-define:PIXEL_BUFFER_COUNTERS=true"]
+        if mode == "none":
+            flags.append("-debug")
+        commands.extend([["odin", "build", "odin/video_source/region/consumer", *flags, "-out:" + str(binary)],
+                         [str(binary), str(binary) + ".mov"]])
+    results = []
+    name = run_stage(evidence, "region-consumer-control", commands,
+                     env=dict(os.environ, MTL_DEBUG_LAYER="1"), results=results)
+    if len(results) != 4:
+        raise ValueError("incomplete consumer transcript")
+    for result in results[1::2]:
+        audit_consumer(*result)
+    return name
+
+
 def decision_checks(evidence):
     stages = {"lean": lean_stage(evidence), "vectors": region_vector_control(evidence)}
     region_model_control(evidence)
@@ -621,6 +669,7 @@ def main():
              "--output", str(evidence / "skip-controls")],
         ])
         region_smoke_control(evidence)
+        consumer_control(evidence)
         # Exercise the benchmark on this checkout and retain its raw samples.
         # Its accounting inventory is still incomplete, so this is a control,
         # not authorization to publish the benchmark stage.

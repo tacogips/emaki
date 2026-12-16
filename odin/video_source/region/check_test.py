@@ -216,6 +216,30 @@ class RegionSmokeControls(unittest.TestCase):
                     check.audit_region_smoke(regions + self.guards + bad, "Metal API Validation Enabled\n", 0)
 
 
+class ConsumerVerdictControls(unittest.TestCase):
+    def test_requires_exact_markers_and_debug_handles(self):
+        markers = [f"PASS motion {route} slots=8 samples=4 readbacks=24"
+                   for route in ("direct", "software", "resize", "rotate")]
+        validation = "VALIDATION device_class=AGXDebugDevice command_class=MTLDebugCommandBuffer"
+        good = "\n".join([validation, *markers]) + "\n"
+        stderr = "Metal API Validation Enabled\n"
+        check.audit_consumer(good, stderr, 0)
+        check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
+        for marker in markers:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("samples=4", "samples=3"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+        for out, err, status in ((good.replace("AGXDebugDevice", "AGXDevice"), stderr, 0),
+                                 (good, "", 0), (good, stderr + "GPU fault\n", 0),
+                                 (good, "unexpected diagnostic Metal API Validation Enabled\n", 0),
+                                 (good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] warning Metal API Validation Enabled\n", 0),
+                                 (good + "unexpected\n", stderr, 0), (good, stderr, 1),
+                                 (good, stderr, False)):
+            with self.assertRaises(ValueError):
+                check.audit_consumer(out, err, status)
+
+
 class OdinReplayVerdictControls(unittest.TestCase):
     def test_requires_both_complete_clean_verdicts(self):
         build = ("", "", 0)
@@ -589,6 +613,7 @@ class EvidenceControls(unittest.TestCase):
                 mock.patch.object(check, "region_model_control", return_value="region-model-control.log"), \
                 mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"), \
                 mock.patch.object(check, "region_smoke_control", return_value="region-smoke-control.log"), \
+                mock.patch.object(check, "consumer_control", return_value="region-consumer-control.log"), \
                 mock.patch.object(check, "run_stage", return_value="region-replay-control.log"), \
                 mock.patch.object(check, "audit_odin_replay"):
             self.assertEqual(check.main(), 1)
