@@ -80,3 +80,22 @@ new controller and in Noko where the same behavior is exposed.
   after a material change. Keep the outcome open across session boundaries.
 * loop-baseline-regression-ops — compare with the last accepted revision.
   Preserve the minimized witness and repeat the consumer test after repair.
+
+## Local Riela wall-clock handoff
+
+For a direct, local design-implement-review workflow with JSONL stdout in a
+regular file, run the following from the same checkout and tool environment.
+Use the actual Riela PID. Queued controllers own their own retry policy.
+
+```sh
+python3 -B scripts/riela_continue.py "$workflow" "$pid"
+```
+
+The monitor holds a checkout lock and waits for the writer to exit. It
+requires a completed step followed by a persisted wall-clock failure for the
+same session and an unchanged workflow definition. It starts the pending
+step in a new session. If review or acceptance was next, it re-runs verify
+first. Logs and per-session claims live under .raven/continue-<workflow>.
+A cancellation, ordinary failure, incomplete log or changed definition
+requires inspection. A successful restart alone never authorizes a merge.
+Stop the monitor before manually replacing the writer.
