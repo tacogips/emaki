@@ -38,7 +38,8 @@ def report(text):
             timings[key].append((decode, encode, completion, total))
         elif tag == "DEVICE":
             point, value = parts
-            need((key, point) not in device and value.startswith("bytes="), line)
+            need(value.startswith("bytes="), line)
+            need((key, point) not in device, "duplicate device observation")
             device[key, point] = int(value.split("=")[1])
         elif tag == "PATH":
             need(key not in paths and parts[:2] == ["1280x720", "rotation=0"] and parts[2].startswith("pitch=") and int(parts[2][6:]) >= 5120, line)
@@ -61,7 +62,8 @@ def report(text):
     order = [(i, MODES[(i+j)%2]) for i in range(6) for j in range(2)]
     need(list(paths) == list(peaks) == order, "unexpected mode order or missing resource totals")
     need(list(timings) == order[2:] and all(len(t) == 60 for t in timings.values()), "unpaired timing samples")
-    need(len(device) == 36 and min(device.values()) >= 0, "device sampling incomplete")
+    required = {(key, point) for key in order for point in ("before", "during", "after")}
+    need(set(device) == required and min(device.values()) >= 0, "device sampling incomplete")
     print(lines[0], "1280x720 rate=10 warmup=10 rounds=5 measured=60 per mode per round")
     for mode in MODES:
         frames = [row for i in range(1, 6) for row in timings[i, mode]]
