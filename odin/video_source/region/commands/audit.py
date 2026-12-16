@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import time
 
+from lifecycle import audit_scenario, audit_transitions, check_controls
+
 DIRECTED = {"skipReuseTest": 16, "sharedTest": 16, "refusalTest": 18, "staleTest": 27,
             "abandonTest": 10, "disposedTest": 11, "pendingLifecycleTest": 18,
             "failedLayerTest": 9, "pendingAbandonTest": 11}
@@ -207,6 +209,9 @@ def corpus(folder):
                 trace["vars"] != ["cleanup", "i", "j", "k", "op", "publish", "s", "status"] or
                 len(rows) != length or rows[0]["op"] != "init"):
             raise ValueError(f"invalid envelope {name}")
+        audit_scenario(rows, number, name.split(".")[0])
+        audit_transitions(rows, number, name)
+        check_controls(rows, number, name.split(".")[0])
         if name == "staleTest.0.itf.json":
             audit_reopen(rows)
         for index, row in enumerate(rows):
@@ -300,6 +305,8 @@ def verify(evidence, run_stage, audit_quint_output):
     run_stage(evidence,"commands-quint",commands,cwd=work,results=results)
     if len(results) != len(commands) or results[0] != ("0.35.0\n","",0):
         raise ValueError("incomplete commands verdict or incorrect Quint version")
+    if results[1:3] != [("", "", 0)] * 2:
+        raise ValueError("unexpected Raven check or Quint typecheck diagnostic")
     for name,(out,err,code) in zip([*DIRECTED,None,None],results[3:],strict=True):
         if err:
             raise ValueError(f"unexpected Quint stderr {err}")

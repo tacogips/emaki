@@ -114,12 +114,22 @@ module commands {
     observe("discard",0,0), observe("discard",1,0), observe("poll",0,0), observe("poll",1,0)
   }
   pure def legal(v: Slot): bool = and {
-    v.phase >= 0, v.phase <= 2, v.gen >= 0,
+    v.phase >= 0, v.phase <= 2, v.gen >= 0, v.gen <= 100,
+    v.route >= 0, v.route <= 2, v.cmd >= 0, v.cmd <= 2,
+    v.phase == 0 or (v.gen > 0 and v.stamp > 0),
     (v.phase == 0) == (v.stamp == 0), (v.phase == 0) == (v.route == 0),
     (v.phase == 2) == (v.cmd != 0)
   }
   val safe = and {
     legal(s.a), legal(s.b), used(s) <= s.cap, s.acquires == s.drops,
+    s.cap >= 0, s.cap <= 2, s.cap == 2 or s.b.phase == 0,
+    s.cap > 0 or (s.display == 0 and s.x == 0 and s.y == 0),
+    s.owner >= 0, s.owner <= 50, s.serial >= 0, s.serial <= 100,
+    s.display == 0 or (not(s.disposed) and s.display == s.serial),
+    s.a.stamp <= s.serial, s.b.stamp <= s.serial,
+    s.x >= 0, s.x <= 5, s.y >= 0, s.y <= 5,
+    s.binds <= s.imports, s.imports <= s.acquires, s.releases <= s.retires,
+    s.a.gen + s.b.gen <= s.imports,
     s.imports-s.retires == used(s), s.binds-s.releases == num(s.a.phase == 2)+num(s.b.phase == 2),
     attached(s,1) == (s.x != 0), attached(s,2) == (s.y != 0),
     s.publishes <= s.releases, not(publish) or (op == "poll" and status == "Ok" and s.display > 0)
