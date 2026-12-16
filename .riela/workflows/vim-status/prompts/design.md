@@ -1,0 +1,1 @@
+Read .riela/workflows/vim-status/README.md in full first. Write odin/vim_status/design.md only. Specify state, bounds, ownership, real APIs, failure ordering and acceptance criteria. Resolve all prior design review findings.
