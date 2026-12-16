@@ -33,7 +33,19 @@ def observe(work, key, stage):
         [binary, key],
     ]
     for step, cmd in zip(["build", "observe"], commands):
-        result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=300)
+        try:
+            result = subprocess.run(cmd, cwd=work, capture_output=True, timeout=300)
+        except subprocess.TimeoutExpired as exc:
+            (work / f"{stage}-{step}.out").write_bytes(exc.stdout or b"")
+            (work / f"{stage}-{step}.err").write_bytes(exc.stderr or b"")
+            (work / f"{stage}-{step}.status").write_text("timeout after 300 seconds\n")
+            raise
+        except OSError as exc:
+            (work / f"{stage}-{step}.out").write_bytes(b"")
+            (work / f"{stage}-{step}.err").write_text(f"launch failed: {exc}\n")
+            (work / f"{stage}-{step}.status").write_text("launch failed\n")
+            raise
+        (work / f"{stage}-{step}.status").write_text(f"exit {result.returncode}\n")
         for ext, data in (("out", result.stdout), ("err", result.stderr)):
             (work / f"{stage}-{step}.{ext}").write_bytes(data)
         result.check_returncode()

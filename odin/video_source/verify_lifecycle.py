@@ -21,9 +21,17 @@ WITNESSES = {
 
 def run(directory, name, args, code=0, cwd=ROOT):
     print("+", name, flush=True)
-    p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=900)
     log = directory / (name + ".log")
-    output = (p.stdout + p.stderr).decode()
+    try:
+        p = subprocess.run(args, cwd=cwd, capture_output=True, timeout=900)
+    except subprocess.TimeoutExpired as exc:
+        output = ((exc.stdout or b"") + (exc.stderr or b"")).decode(errors="replace")
+        log.write_text(" ".join(map(str, args)) + "\n" + output + "\ntimeout after 900 seconds\n")
+        raise
+    except OSError as exc:
+        log.write_text(" ".join(map(str, args)) + f"\nlaunch failed: {exc}\n")
+        raise
+    output = (p.stdout + p.stderr).decode(errors="replace")
     log.write_text(" ".join(map(str, args)) + "\n" + output + f"\nexit={p.returncode}\n")
     if p.returncode != code:
         raise ValueError(f"{log} expected exit {code}, got {p.returncode}: {output[-800:]}")

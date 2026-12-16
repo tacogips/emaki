@@ -65,14 +65,21 @@ def audit(log):
 def verify(work):
     work = work.resolve()
     env = dict(os.environ, LEAN_PATH=str(work))
-    prefix = subprocess.check_output(["mise", "where", "github:leanprover/lean4"], cwd=ROOT, text=True).strip()
+    lean = os.environ.get("RAVEN_TOOL_LEAN")
+    prefix = Path(lean).parent.parent if lean else subprocess.check_output(["mise", "where", "github:leanprover/lean4"], cwd=ROOT, text=True, timeout=30).strip()
     env["PATH"] = str(Path(prefix) / "bin") + os.pathsep + env["PATH"]
 
     def run(name, *cmd):
         print("+", *cmd, flush=True)
         log = work / name
         with log.open("xb") as output:
-            result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=output,
+                                        stderr=subprocess.STDOUT, timeout=300)
+            except subprocess.TimeoutExpired:
+                (work / (name + ".status")).write_text("timeout after 300 seconds\n")
+                raise
+        (work / (name + ".status")).write_text(f"exit {result.returncode}\n")
         text = log.read_text()
         if result.returncode:
             print(text)

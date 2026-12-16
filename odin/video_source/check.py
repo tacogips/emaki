@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Run the video-source evidence gate from the Riela verification node."""
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import os
+from pathlib import Path
+import sys
+
+
+ROOT = Path(__file__).resolve().parents[2]
+REQUIRED = {
+    "lean": ("odin/video_source/proofs/Verified.lean", "odin/video_source/proofs/Oracle.lean"),
+    "vectors": ("odin/video_source/vectors/",),
+    "quint": ("odin/video_source/lifecycle.qnt",),
+    "replay": ("odin/video_source/replay/",),
+    "debug": ("odin/video_source/decisions/",),
+    "speed": ("odin/video_source/decisions/",),
+    "deps": ("odin/video_source/deps.py",),
+    "native": ("odin/video_source/native/",),
+    "mutations": ("odin/video_source/mutations/",),
+    "benchmark": ("odin/video_source/benchmark/",),
+}
+
+
+PKG = ROOT / "odin/video_source"
+PYTHON = [sys.executable, "-B"]
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def environment(run):
+    def resolve(*args):
+        return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=60).strip())
+
+    lean = resolve("where", "github:leanprover/lean4") / "bin/lean"
+    tools = [resolve("which", "odin"), resolve("which", "quint"), lean]
+    for tool in tools:
+        require(tool.is_absolute() and tool.is_file(), f"missing pinned tool {tool}")
+    home = run / "home"
+    evaluator = Path(".quint/rust-evaluator-v0.8.0/quint_evaluator")
+    (home / evaluator).parent.mkdir(parents=True)
+    shutil.copy2(Path.home() / evaluator, home / evaluator)
+    env = dict(os.environ, HOME=str(home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
+               XDG_CACHE_HOME=str(home / ".cache"), XDG_CONFIG_HOME=str(home / ".config"),
+               RAVEN_TOOL_LEAN=str(lean), MISE_OFFLINE="1",
+               PATH=os.pathsep.join([str(t.parent) for t in tools] + [os.environ["PATH"]]))
+    env.pop("MTL_DEBUG_LAYER", None)
+    return env
+
+
+class Gate:
+    def __init__(self, evidence, env):
+        self.base = evidence
+        self.env = env
+        self.logs = {}
+
+    def log(self, stage, text):
+        name = self.logs.setdefault(stage, stage + ".log")
+        with (self.base / name).open("a") as stream:
+            print(text, file=stream)
+
+    def run(self, stage, args, *markers, metal=False, timeout=900):
+        env = self.env.copy()
+        if metal:
+            env["MTL_DEBUG_LAYER"] = "1"
+        args = list(map(str, args))
+        print(stage, args, flush=True)
+        self.log(stage, json.dumps(dict(argv=args, cwd=str(ROOT), metal=metal, timeout=timeout)))
+        start = time.monotonic()
+        try:
+            p = subprocess.run(args, cwd=ROOT, env=env, timeout=timeout, capture_output=True, text=True)
+        except subprocess.TimeoutExpired as error:
+            self.log(stage, f"timeout {error.stdout!r} {error.stderr!r}")
+            raise
+        self.log(stage, f"{p.stdout}\n{p.stderr}\nexit={p.returncode} duration={time.monotonic()-start:.3f}s")
+        p.check_returncode()
+        for marker in markers:
+            require(marker in p.stdout, f"{stage} missing {marker}")
+        if metal:
+            require("Metal API Validation Enabled" in p.stderr + p.stdout, "Metal validation disabled")
+            require(not re.search(r"validation error|failed assertion|GPU fault|command buffer error",
+                                  p.stderr + p.stdout, re.I), "Metal validation failure")
+        return p.stdout, p.stderr
+
+    def helper(self, stage, name, *markers):
+        out, _ = self.run(stage, [*PYTHON, PKG / f"verify_{name}.py"], *markers, timeout=3600)
+        work = Path(out.splitlines()[0])
+        require(work.resolve().parent == ROOT / ".raven" and work.is_dir(), "invalid helper directory")
+        return work, out
+
+    def logic(self):
+        self.run("lean", ["odin", "version"], "dev-2026-12")
+        self.log("lean", {k: self.env[k] for k in ("PATH", "HOME", "TMPDIR", "RAVEN_TOOL_LEAN")})
+        for name in ("lifecycle", "mutations"):
+            self.run("mutations", [*PYTHON, PKG / f"verify_{name}_test.py"])
+        work, _ = self.helper("vectors", "vectors", "Lean 26 theorems audited",
+                              "none matched 11328 vectors across 8 families",
+                              "speed matched 11328 vectors across 8 families")
+        for name in ("version", "prove", "axioms"):
+            self.log("lean", (work / name).read_text())
+        self.run("vectors", [*PYTHON, PKG / "verify_vectors_test.py", work], "9 negative controls rejected")
+        work, out = self.helper("quint", "lifecycle", "205 traces, 8296 states",
+                                "pending mutation at step 7, outstanding expected 1 actual 0, clean restoration")
+        for name in ("version", "typecheck", "directed", "random-69374795", "random-69374796"):
+            data = (work / (name + ".log")).read_text()
+            require(not re.search(r"fetching|downloading", data, re.I), "unexpected download")
+            self.log("quint", data)
+        for mode in ("none", "speed"):
+            data = (work / f"replay-{mode}.log").read_text()
+            require("Replayed 205 traces (video_source) leaks=0 bad_frees=0" in data, "incomplete replay")
+            self.log("replay", data)
+        self.log("mutations", out)
+        self.helper("mutations", "mutations", "missing-surface 1 route expected=Software actual=Native restored=Software",
+                    "same-slot 2 acquire expected=Empty actual=OK restored=Empty",
+                    "bound-pending 1 outstanding expected=1 actual=0 restored=1",
+                    "emit 1 refs expected=2 actual=1 restored=2")
+
+    def build(self, stage, name, flags):
+        exe = self.base / f"{name}-{flags[0].split(':')[1]}"
+        self.run(stage, ["odin", "build", PKG / name, *flags, f"-out:{exe}"])
+        return exe
+
+    def runtime(self, stage, mode):
+        flags = ["-o:"+mode, "-vet", "-strict-style", "-warnings-as-errors", "-define:VIDEO_SOURCE_COUNTERS=true"]
+        if mode == "none":
+            flags.append("-debug")
+        for package in (PKG, PKG / "decisions", ROOT / "odin/media_playback/avfoundation"):
+            count = sum(len(re.findall(r"^@\(test\)", f.read_text(), re.M)) for f in package.glob("*.odin"))
+            options = [f for f in flags if package != PKG / "decisions" or not f.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
+            out, err = self.run(stage, ["odin", "test", package, *options, "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                                        f"-out:{self.base}/test-{stage}-{package.name}"])
+            clean = re.sub(r"\x1b\[[0-9;]*m", "", out + err)
+            success = "The test was successful" if count == 1 else "All tests were successful"
+            require(count and re.search(rf"Finished {count} tests?\b", clean) and success in clean
+                    and not re.search("leaked|bad free|panic|FAILED", clean, re.I), f"{package} expected {count} tests")
+        smoke = self.build(stage, "bridge_smoke", flags)
+        self.run(stage, [smoke, self.base / f"{stage}.mov"],
+                 *(f"PASS decoded={d} route={r} frames=4 readbacks=3 discards=1"
+                   for d in ("true", "false") for r in ("Native_Direct", "Software_Copy")),
+                 *(f"PASS repeat scaled={s} slots=2 backing=1 live=0" for s in ("true", "false")), metal=True)
+        native = self.build("native", "native", flags)
+        fixtures = self.base / ("clips-"+stage)
+        fixtures.mkdir()
+        out, _ = self.run("native", [native, fixtures], "PASS threaded lifetime=true imports=1 peak=1",
+                          "PASS threaded lifetime=false", "PASS 12 AVC cases 96 readbacks", metal=True)
+        require(out.count("VALIDATION device_class=MTLDebugDevice command_class=MTLDebugCommandBuffer") == 12
+                and len(re.findall(r"^PATH .* frames=8 ", out, re.M)) == 12
+                and re.search(r"THREADED shown=[1-8] repeated=\d+ last=7", out), "incomplete native run")
+        if mode == "speed":
+            bench = self.build("benchmark", "benchmark", flags)
+            raw = self.base / "measurements.txt"
+            out, _ = self.run("benchmark", [bench, self.base / "benchmark.mov"])
+            raw.write_text(out)
+            self.run("benchmark", [*PYTHON, PKG / "benchmark/report.py", raw], "throughput_fps=")
+            self.run("benchmark", [*PYTHON, PKG / "benchmark/report_test.py", raw], "PASS baseline and 9 negative controls")
+
+    def verify(self):
+        self.logic()
+        self.run("deps", [*PYTHON, PKG / "deps.py"], "bridge exit 0", "consumer exit 0")
+        self.run("deps", [*PYTHON, PKG / "verify_deps.py"], "PASS 8 compiler closures, bridge bindings, linked libraries")
+        self.runtime("debug", "none")
+        self.runtime("speed", "speed")
+        require(self.logs.keys() == REQUIRED.keys(), "incomplete stage coverage")
+        temporary = self.base / "manifest.partial"
+        temporary.write_text(json.dumps(dict(complete=True, failures=[], skipped=[], stages=self.logs)))
+        temporary.replace(self.base / "manifest.json")
+
+
+def main() -> int:
+    supplied = os.environ.get("RIELA_VIDEO_EVIDENCE")
+    if not supplied or not Path(supplied).is_absolute():
+        print("FAIL: RIELA_VIDEO_EVIDENCE must name an existing empty absolute directory", file=sys.stderr)
+        return 1
+    evidence = Path(supplied)
+    try:
+        valid = not evidence.is_symlink() and evidence.is_dir() and not any(evidence.iterdir())
+    except OSError:
+        valid = False
+    if not valid:
+        print("FAIL: RIELA_VIDEO_EVIDENCE must name an existing empty absolute directory", file=sys.stderr)
+        return 1
+    complete = True
+    for stage, paths in REQUIRED.items():
+        missing = [path for path in paths if not (
+            (ROOT / path).is_dir() if path.endswith("/") else (ROOT / path).is_file()
+        )]
+        if missing:
+            complete = False
+            print(f"FAIL {stage}: missing {', '.join(missing)}", file=sys.stderr)
+    if not complete or not (PKG / "verify_vectors.py").is_file():
+        print("FAIL: verification harness is incomplete", file=sys.stderr)
+        return 1
+    try:
+        require(evidence.resolve().is_relative_to(ROOT / ".raven"), "use evidence under .raven")
+        root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=30).strip()
+        with tempfile.TemporaryDirectory(prefix="run.", dir=root) as run:
+            Gate(evidence, environment(Path(run))).verify()
+        return 0
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
