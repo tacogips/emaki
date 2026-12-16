@@ -1,0 +1,1 @@
+Read .riela/workflows/video-pass/README.md in full first. Write odin/video_pass/review.md only. Inspect actual code and fresh logs including manifest and regression exits. Reject omissions, weak oracles, missing evidence or regressions. Return only adapter JSON with when.approved boolean and payload.findings string. Approve only by explicit true.

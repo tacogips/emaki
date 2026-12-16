@@ -1,0 +1,1 @@
+Read .riela/workflows/video-pass/README.md in full first. Write odin/video_pass/design.md only. Specify state, bounds, ownership, real APIs, failure ordering and acceptance criteria. Resolve all prior design review findings.

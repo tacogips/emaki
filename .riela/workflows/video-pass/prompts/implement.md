@@ -1,0 +1,1 @@
+Read .riela/workflows/video-pass/README.md in full first. Implement the reviewed design, including proofs, model and replay adapter. Fix underlying failures and review findings on retries. Write odin/video_pass/implementation.md.
