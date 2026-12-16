@@ -4,6 +4,8 @@
 Only the verification node invokes this entry point. A manifest is evidence of
 all stages, not a checklist of files that happen to exist.
 """
+import hashlib
+from collections import Counter
 import json
 import os
 import re
@@ -309,21 +311,27 @@ def compare_region_vectors(outputs):
                       for status in range(9) for encoded in range(2) for success in range(2)}
     expected_keys |= {f"receipt {mask} {phase} {op}" for mask in range(1024)
                       for phase in range(3) for op in range(3)}
-    expected_keys |= {f"receipt_edge {scenario} {phase} {op}" for scenario in range(4)
+    expected_keys |= {f"receipt_edge {scenario} {phase} {op}" for scenario in range(6)
                       for phase in range(3) for op in range(3)}
+    counts = Counter(key.split()[0] for key in expected_keys)
+    if counts != dict(region=12, cancel=6, poll=24, preflight=336, composed=36,
+                      receipt=9216, receipt_edge=54):
+        raise ValueError("unexpected region vector inventory")
     tables = []
     for output in outputs:
+        if not output.isascii() or not output.endswith("\n") or "\r" in output:
+            raise ValueError("invalid vector framing")
         table = {}
-        for row in output.splitlines():
+        for row in output[:-1].split("\n"):
             match = re.fullmatch(r"((?:region [0-2] [01] [01]|cancel [0-2] [01]|poll [0-2] [0-3] [01])) \| ([0-2] [01] [01])", row)
             if not match:
                 match = re.fullmatch(r"(preflight [01] (?:[1-9]|1[0-6]) (?:0|[1-9]|1[0-7])) \| ([0-2])", row)
             if not match:
-                match = re.fullmatch(r"(composed [0-8] [01] [01]) \| ([0-8] [0-2] [01] [01] [01] [01])", row)
+                match = re.fullmatch(r"(composed [0-8] [01] [01]) \| ([0-8] [0-2] [01] [01] [01] [01] [01] [01])", row)
             if not match:
                 match = re.fullmatch(r"(receipt (?:0|[1-9][0-9]{0,3}) [0-2] [0-2]) \| ([0-4])", row)
             if not match:
-                match = re.fullmatch(r"(receipt_edge [0-3] [0-2] [0-2]) \| ([0-4])", row)
+                match = re.fullmatch(r"(receipt_edge [0-5] [0-2] [0-2]) \| ([0-4])", row)
             if not match or match[1] in table:
                 raise ValueError("malformed or duplicate region vector")
             table[match[1]] = match[2]
@@ -337,11 +345,13 @@ def compare_region_vectors(outputs):
                                  f"expected={tables[0][key]} actual={table[key]}")
 
 
-def region_vector_control(evidence):
-    """Compare region, cancellation and polling decisions in both modes.
+    canonical = "".join(key + "\n" for key in sorted(expected_keys)).encode("ascii")
+    return dict(counts=dict(counts), inputs_sha256=hashlib.sha256(canonical).hexdigest(),
+                composed="primary phase bound cancel retired receipt outstanding_delta command_delta")
 
-    This control is deliberately separate from the full vectors stage: it
-    does not yet cover composed cleanup or receipt gates.
+
+def region_vector_control(evidence):
+    """Compare production decisions and cleanup accounting against Lean in both modes.
     """
     proof = ROOT / "odin/video_source/region/Verified.lean"
     oracle = ROOT / "odin/video_source/region/Oracle.lean"
@@ -360,7 +370,11 @@ def region_vector_control(evidence):
     name = run_stage(evidence, "region-vector-control", commands, env=lean_environment(), results=results)
     if len(results) != len(commands):
         raise ValueError("incomplete region vector results")
-    compare_region_vectors([results[index][0] for index in (1, 3, 5)])
+    if any(results[index][1] for index in (1, 3, 5)):
+        raise ValueError("unexpected vector producer diagnostics")
+    inventory = compare_region_vectors([results[index][0] for index in (1, 3, 5)])
+    with (evidence / name).open("a", encoding="utf-8") as log:
+        print(json.dumps(inventory, sort_keys=True), file=log)
     return name
 
 
@@ -562,32 +576,36 @@ def region_smoke_control(evidence):
     return name
 
 
+def decision_checks(evidence):
+    stages = {"lean": lean_stage(evidence), "vectors": region_vector_control(evidence)}
+    region_model_control(evidence)
+    region_trace_control(evidence)
+    run_stage(evidence, "region-replay-control", [
+        [sys.executable, "-B", "odin/video_source/region/replay/control.py",
+         str(evidence / ("region-vectors-" + mode)), str(evidence / "region-traces")]
+        for mode in ("debug", "speed")
+    ])
+    # Compiled replay of the current limited model; this is supplemental
+    # until the complete lifecycle and all approved observations exist.
+    trace_paths = sorted((evidence / "region-traces").glob("*.itf.json"))
+    commands = []
+    for mode in ("none", "speed"):
+        binary = evidence / ("region-replay-" + mode)
+        commands.append(["odin", "build", "odin/video_source/region/replay",
+                         "-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
+                         "-out:" + str(binary)])
+        commands.append([str(binary), *map(str, trace_paths)])
+    results = []
+    run_stage(evidence, "region-odin-replay-control", commands, results=results)
+    audit_odin_replay(results, len(trace_paths))
+    return stages
+
+
 def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
         stages = package_stages(evidence)
-        region_vector_control(evidence)
-        stages["lean"] = lean_stage(evidence)
-        region_model_control(evidence)
-        region_trace_control(evidence)
-        run_stage(evidence, "region-replay-control", [
-            [sys.executable, "-B", "odin/video_source/region/replay/control.py",
-             str(evidence / ("region-vectors-" + mode)), str(evidence / "region-traces")]
-            for mode in ("debug", "speed")
-        ])
-        # Compiled replay of the current limited model; this is supplemental
-        # until the complete lifecycle and all approved observations exist.
-        trace_paths = sorted((evidence / "region-traces").glob("*.itf.json"))
-        commands = []
-        for mode in ("none", "speed"):
-            binary = evidence / ("region-replay-" + mode)
-            commands.append(["odin", "build", "odin/video_source/region/replay",
-                             "-o:" + mode, "-vet", "-strict-style", "-warnings-as-errors",
-                             "-out:" + str(binary)])
-            commands.append([str(binary), *map(str, trace_paths)])
-        results = []
-        run_stage(evidence, "region-odin-replay-control", commands, results=results)
-        audit_odin_replay(results, len(trace_paths))
+        stages.update(decision_checks(evidence))
         run_stage(evidence, "shared-commands", [[
             sys.executable, "-B", "odin/video_source/region/commands/audit.py",
             str(evidence / "commands"),
@@ -613,7 +631,7 @@ def main():
         with log.open("x", encoding="utf-8") as stream:
             stream.write("Region verification suite is incomplete.\n")
             stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stages: vectors, quint, replay, native, benchmark; debug, speed and deps need region acceptance coverage\n")
+            stream.write("Unimplemented stages: quint, replay, native, benchmark; debug, speed and deps need region acceptance coverage\n")
             stream.write("exit=1\n")
         print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
         return 1

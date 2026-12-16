@@ -46,12 +46,12 @@ def table(binary):
     receipts = set()
     receipt_edges = set()
     for line in result.stdout.splitlines():
-        edge = re.fullmatch(r"receipt_edge ([0-3]) ([0-2]) ([0-2]) \| ([0-4])", line)
+        edge = re.fullmatch(r"receipt_edge ([0-5]) ([0-2]) ([0-2]) \| ([0-4])", line)
         if edge:
             scenario, phase, op, value = map(int, edge.groups())
             key = (scenario, phase, op)
             expected = (1 if scenario == 0 else 2 if scenario in (2, 3) else
-                        3 if phase == 0 else 4 if phase == 1 and op != 1 else 0)
+                        3 if phase == 0 else 2 if scenario == 4 else 4 if phase == 1 and op != 1 else 0)
             if key in receipt_edges or value != expected:
                 raise ValueError("invalid receipt edge table")
             receipt_edges.add(key)
@@ -67,15 +67,16 @@ def table(binary):
                 raise ValueError("invalid receipt table")
             receipts.add(key)
             continue
-        composition = re.fullmatch(r"composed ([0-8]) ([01]) ([01]) \| ([0-8]) ([0-2]) ([01]) ([01]) ([01]) ([01])", line)
+        composition = re.fullmatch(r"composed ([0-8]) ([01]) ([01]) \| ([0-8]) ([0-2]) ([01]) ([01]) ([01]) ([01]) ([01]) ([01])", line)
         if composition:
-            status, encoded, success, primary, phase, bound, cancel, retired, receipt = map(int, composition.groups())
+            status, encoded, success, primary, phase, bound, cancel, retired, receipt, used, commands = map(int, composition.groups())
             key = (status, encoded, success)
             should_bind = status == 0 and encoded == 1
             should_retire = not should_bind and success == 1
             expected = (status, 2 if should_bind else 0 if should_retire else 1,
-                        int(should_bind), int(not should_bind), int(should_retire), int(not should_retire))
-            if key in composed or (primary, phase, bound, cancel, retired, receipt) != expected:
+                        int(should_bind), int(not should_bind), int(should_retire), int(not should_retire),
+                        int(not should_retire), int(should_bind))
+            if key in composed or (primary, phase, bound, cancel, retired, receipt, used, commands) != expected:
                 raise ValueError("invalid composed table")
             composed.add(key)
             continue
@@ -94,7 +95,7 @@ def table(binary):
         if value != basic_decision(match[1]):
             raise ValueError("invalid basic decision table: " + match[1])
         rows[match[1]] = value
-    if len(receipt_edges) != 4 * 3 * 3 or len(receipts) != 1024 * 3 * 3 or len(rows) != 42 or len(composed) != 36 or len(preflights) != sum(2 * (c + 2) for c in range(1, 17)):
+    if len(receipt_edges) != 6 * 3 * 3 or len(receipts) != 1024 * 3 * 3 or len(rows) != 42 or len(composed) != 36 or len(preflights) != sum(2 * (c + 2) for c in range(1, 17)):
         raise ValueError("incomplete decision table")
     return rows
 

@@ -6,13 +6,13 @@ def number (b : Bool) : Nat := if b then 1 else 0
 
 def main : IO Unit := do
   -- Boundary identities: zero owner, maximal valid key, maximal index,
-  -- and an old generation after a slot is reused.
-  for scenario in [:4] do
+  -- old generation, replaced request, and a matching second slot.
+  for scenario in [:6] do
     for p in [:3] do
       for op in [:3] do
         let phase := [Phase.vacant, .ready, .bound][p]?.getD .vacant
         let operation := [Operation.current, .discard, .poll][op]?.getD .current
-        let result := match receiptGate (scenario != 0) (scenario != 2 && scenario != 3) phase true operation with
+        let result := match receiptGate (scenario != 0) (scenario != 2 && scenario != 3) phase (scenario != 4) operation with
           | .ok => 0
           | .owner => 1
           | .stale => 2
@@ -26,13 +26,13 @@ def main : IO Unit := do
       for success in [:2] do
         let effect := decideRegion .ready (status == 0) (encoded == 1)
         let (ticket, retired) := if effect.cancel then
-          cancelTicket ⟨effect.phase, 0, 0⟩ (success == 1)
-          else (⟨effect.phase, 0, 0⟩, false)
+          cancelTicket ⟨effect.phase, 0, status⟩ (success == 1)
+          else (⟨effect.phase, 0, status⟩, false)
         let phase := match ticket.phase with
           | .vacant => 0
           | .ready => 1
           | .bound => 2
-        IO.println s!"composed {status} {encoded} {success} | {status} {phase} {number effect.bound} {number effect.cancel} {number retired} {number (ticket.phase != .vacant)}"
+        IO.println s!"composed {status} {encoded} {success} | {ticket.primary} {phase} {number effect.bound} {number effect.cancel} {number retired} {number (ticket.phase != .vacant)} {number (!retired)} {number (ticket.phase == .bound)}"
   -- Each bit independently alters owner, index, generation, stamp or route.
   for mask in [:1024] do
     for p in [:3] do

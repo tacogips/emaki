@@ -315,12 +315,12 @@ class RegionVectorControls(unittest.TestCase):
         self.rows += [f"preflight {handles} {capacity} {used} | 0"
                       for handles in range(2) for capacity in range(1, 17)
                       for used in range(capacity + 2)]
-        self.rows += [f"composed {status} {encoded} {success} | 0 0 0 0 0 0"
+        self.rows += [f"composed {status} {encoded} {success} | 0 0 0 0 0 0 0 0"
                       for status in range(9) for encoded in range(2) for success in range(2)]
         self.rows += [f"receipt {mask} {phase} {op} | 0"
                       for mask in range(1024) for phase in range(3) for op in range(3)]
         self.rows += [f"receipt_edge {scenario} {phase} {op} | 0"
-                      for scenario in range(4) for phase in range(3) for op in range(3)]
+                      for scenario in range(6) for phase in range(3) for op in range(3)]
         self.good = "\n".join(self.rows) + "\n"
 
     def test_accepts_complete_tables_in_any_order(self):
@@ -342,12 +342,27 @@ class RegionVectorControls(unittest.TestCase):
             check.compare_region_vectors([self.good, self.good.replace(row, row.replace("| 0", "| 2")), self.good])
 
     def test_composed_inventory_and_values_are_compared(self):
-        row = "composed 8 0 0 | 0 0 0 0 0 0\n"
+        row = "composed 8 0 0 | 0 0 0 0 0 0 0 0\n"
         for bad in (self.good.replace(row, ""), self.good + row,
-                    self.good.replace(row, "composed 8 0 0 | 0 1 0 0 0 0\n"),
-                    self.good.replace(row, "composed 9 0 0 | 0 0 0 0 0 0\n")):
+                    self.good.replace(row, "composed 8 0 0 | 0 1 0 0 0 0 0 0\n"),
+                    self.good.replace(row, "composed 9 0 0 | 0 0 0 0 0 0 0 0\n")):
             with self.assertRaises(ValueError):
                 check.compare_region_vectors([self.good, bad, self.good])
+
+    def test_resource_deltas_and_exact_input_inventory(self):
+        inventory = check.compare_region_vectors([self.good] * 3)
+        self.assertEqual(sum(inventory["counts"].values()), 9684)
+        self.assertEqual(inventory["inputs_sha256"],
+                         "9689b9903eb82de248dc4581a837ed05003512b342a7d632e20939d547f10bd1")
+        row = "composed 8 0 0 | 0 0 0 0 0 0 0 0"
+        for suffix in ("1 0", "0 1"):
+            bad = self.good.replace(row, row[:-3] + suffix)
+            with self.assertRaisesRegex(ValueError, "key=composed 8 0 0"):
+                check.compare_region_vectors([self.good, self.good, bad])
+        for malformed in (self.good[:-1], self.good.replace(" | ", "\r | ", 1),
+                          self.good.replace(row, row[:-1] + "18446744073709551616")):
+            with self.assertRaises(ValueError):
+                check.compare_region_vectors([malformed] * 3)
 
     def test_transcript_framing_preserves_producer_output(self):
         transcript = "stdout:\n" + self.good + "\nstderr:\n\nexit=0 duration=1\n"
