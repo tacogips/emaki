@@ -22,7 +22,7 @@ def main():
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "build", "proof", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite"):
+            for case in ("valid", "build", "proof", "vectors", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite"):
                 calls = []
 
                 def run(command, *, env, **kwargs):
@@ -56,15 +56,15 @@ def main():
                         if case == "rewrite":
                             future = (base / "manifest.json").stat().st_mtime_ns + 1000000000
                             os.utime(base / "lean.log", ns=(future, future))
-                    fail_at = {"build": 1, "proof": 2, "exit": 3, "regression": 4}.get(case)
+                    fail_at = {"build": 1, "proof": 2, "vectors": 3, "exit": 4, "regression": 5}.get(case)
                     return subprocess.CompletedProcess(command, int(len(calls) == fail_at))
 
                 output = io.StringIO()
                 with patch("subprocess.run", run), contextlib.redirect_stdout(output):
                     runpy.run_path(str(verify), run_name="__main__")
                 gate = json.loads(output.getvalue())
-                expected = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_proofs.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/check.py'], ['mise', 'run', 'verify:video-region', ':::', 'test:rich-editor']]
-                limit = 1 if case == "build" else 2 if case == "proof" else 4 if case in ("valid", "regression") else 3
+                expected = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_proofs.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_vectors.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/check.py'], ['mise', 'run', 'verify:video-region', ':::', 'test:rich-editor']]
+                limit = 1 if case == "build" else 2 if case == "proof" else 3 if case == "vectors" else 5 if case in ("valid", "regression") else 4
                 if gate["passed"] is not (case == "valid") or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
