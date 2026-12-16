@@ -19,17 +19,83 @@ def integer(value):
     return int(value["#bigint"])
 
 
+def basic_decision(key):
+    """Independent contract for each basic decision table row."""
+    parts = key.split()
+    kind, phase = parts[0], int(parts[1])
+    if kind == "region":
+        ok, encoded = map(int, parts[2:])
+        if phase != 1:
+            return phase, 0, 0
+        return (2, 1, 0) if ok and encoded else (1, 0, 1)
+    if kind == "cancel":
+        retired = phase != 0 and int(parts[2]) == 1
+        return (0 if retired else phase), int(retired), 0
+    result, fresh = map(int, parts[2:])
+    retired = phase == 2 and result in (1, 2)
+    return (0 if retired else phase), int(retired), int(phase == 2 and result == 1 and fresh == 1)
+
+
 def table(binary):
     result = subprocess.run([binary], capture_output=True, text=True, timeout=60)
     if result.returncode or result.stderr:
         raise ValueError("decision producer failed: " + result.stderr)
     rows = {}
+    preflights = set()
+    composed = set()
+    receipts = set()
+    receipt_edges = set()
     for line in result.stdout.splitlines():
+        edge = re.fullmatch(r"receipt_edge ([0-5]) ([0-2]) ([0-2]) \| ([0-4])", line)
+        if edge:
+            scenario, phase, op, value = map(int, edge.groups())
+            key = (scenario, phase, op)
+            expected = (1 if scenario == 0 else 2 if scenario in (2, 3) else
+                        3 if phase == 0 else 2 if scenario == 4 else 4 if phase == 1 and op != 1 else 0)
+            if key in receipt_edges or value != expected:
+                raise ValueError("invalid receipt edge table")
+            receipt_edges.add(key)
+            continue
+        receipt = re.fullmatch(r"receipt (0|[1-9][0-9]{0,3}) ([0-2]) ([0-2]) \| ([0-4])", line)
+        if receipt:
+            mask, phase, op, value = map(int, receipt.groups())
+            key = (mask, phase, op)
+            expected = (1 if mask & 1 else 2 if mask & (2 | 4 | 512) else
+                        3 if phase == 0 else 2 if mask & 504 else
+                        4 if phase == 1 and op != 1 else 0)
+            if mask >= 1024 or key in receipts or value != expected:
+                raise ValueError("invalid receipt table")
+            receipts.add(key)
+            continue
+        composition = re.fullmatch(r"composed ([0-8]) ([01]) ([01]) \| ([0-8]) ([0-2]) ([01]) ([01]) ([01]) ([01]) ([01]) ([01])", line)
+        if composition:
+            status, encoded, success, primary, phase, bound, cancel, retired, receipt, used, commands = map(int, composition.groups())
+            key = (status, encoded, success)
+            should_bind = status == 0 and encoded == 1
+            should_retire = not should_bind and success == 1
+            expected = (status, 2 if should_bind else 0 if should_retire else 1,
+                        int(should_bind), int(not should_bind), int(should_retire), int(not should_retire),
+                        int(not should_retire), int(should_bind))
+            if key in composed or (primary, phase, bound, cancel, retired, receipt, used, commands) != expected:
+                raise ValueError("invalid composed table")
+            composed.add(key)
+            continue
+        preflight = re.fullmatch(r"preflight ([01]) ([1-9]|1[0-6]) (0|[1-9]|1[0-7]) \| ([0-2])", line)
+        if preflight:
+            handles, capacity, used, value = map(int, preflight.groups())
+            key = (handles, capacity, used)
+            if key in preflights or used > capacity + 1 or value != (1 if not handles else 2 if used >= capacity else 0):
+                raise ValueError("invalid preflight table")
+            preflights.add(key)
+            continue
         match = re.fullmatch(r"((?:region [0-2] [01] [01]|cancel [0-2] [01]|poll [0-2] [0-3] [01])) \| ([0-2]) ([01]) ([01])", line)
         if not match or match[1] in rows:
             raise ValueError("invalid decision table")
-        rows[match[1]] = tuple(map(int, match.group(2, 3, 4)))
-    if len(rows) != 42:
+        value = tuple(map(int, match.group(2, 3, 4)))
+        if value != basic_decision(match[1]):
+            raise ValueError("invalid basic decision table: " + match[1])
+        rows[match[1]] = value
+    if len(receipt_edges) != 6 * 3 * 3 or len(receipts) != 1024 * 3 * 3 or len(rows) != 42 or len(composed) != 36 or len(preflights) != sum(2 * (c + 2) for c in range(1, 17)):
         raise ValueError("incomplete decision table")
     return rows
 
@@ -90,13 +156,15 @@ def replay(path, decisions):
             state["commands"] -= retired * int(old_phase == 2)
             if retired:
                 slot["stamp"] = 0
-        elif op == "finish":
+        elif op in ("finish", "pending"):
             if row["encoded"] or row["cleanup"]:
                 raise ValueError("invalid finish inputs")
+            if op == "pending" and row["ok"]:
+                raise ValueError("invalid pending inputs")
             if slot["phase"] != 2:
                 raise ValueError("finish on unbound slot")
             fresh = int(slot["stamp"] == state["current"])
-            result = 1 if row["ok"] else 2
+            result = 0 if op == "pending" else (1 if row["ok"] else 2)
             phase, retired, publishable = decisions[f'poll 2 {result} {fresh}']
             slot.update(phase=phase, stamp=0 if retired else slot["stamp"])
             state["retired"] += retired

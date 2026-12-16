@@ -19,6 +19,38 @@ spec.loader.exec_module(replay_control)
 
 
 class ReplayControls(unittest.TestCase):
+    def test_receipt_edge_rows_are_checked_and_duplicates_rejected(self):
+        for output, error in (
+            ("receipt_edge 1 2 2 | 0\n", "incomplete decision table"),
+            ("receipt_edge 0 2 2 | 0\n", "invalid receipt edge table"),
+            ("receipt_edge 1 2 2 | 0\n" * 2, "invalid receipt edge table"),
+        ):
+            result = subprocess.CompletedProcess(["producer"], 0, output, "")
+            with self.subTest(output=output), \
+                    mock.patch.object(replay_control.subprocess, "run", return_value=result), \
+                    self.assertRaisesRegex(ValueError, error):
+                replay_control.table("producer")
+
+    def test_basic_table_rejects_wrong_decisions_even_without_trace_coverage(self):
+        cases = (
+            ("region 1 1 0", "1 0 1", "2 1 0"),
+            ("region 2 1 1", "2 0 0", "2 1 0"),
+            ("cancel 1 0", "1 0 0", "0 1 0"),
+            ("cancel 2 1", "0 1 0", "2 0 0"),
+            ("poll 2 1 0", "0 1 0", "0 1 1"),
+            ("poll 2 2 1", "0 1 0", "0 1 1"),
+            ("poll 2 3 1", "2 0 0", "0 1 0"),
+            ("poll 1 1 1", "1 0 0", "0 1 1"),
+        )
+        for key, correct, wrong in cases:
+            for value, error in ((correct, "incomplete decision table"),
+                                 (wrong, "invalid basic decision table")):
+                result = subprocess.CompletedProcess(["producer"], 0, f"{key} | {value}\n", "")
+                with self.subTest(key=key, value=value), \
+                        mock.patch.object(replay_control.subprocess, "run", return_value=result), \
+                        self.assertRaisesRegex(ValueError, error):
+                    replay_control.table("producer")
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-replay-test-")
         self.addCleanup(self.temp.cleanup)
@@ -55,6 +87,33 @@ class ReplayControls(unittest.TestCase):
         self.trace["states"][0]["cleanup"] = True
         with self.assertRaisesRegex(ValueError, "invalid init"):
             self.replay(self.trace)
+
+    def test_pending_poll_preserves_bound_ticket_and_command_after_seek(self):
+        number = lambda value: {"#bigint": str(value)}
+        clone = lambda value: json.loads(json.dumps(value))
+        initial = self.trace["states"][0]
+        bound = clone(initial)
+        bound.update(op="draw", ok=True, encoded=True)
+        bound["s"]["a"] = {"phase": number(2), "gen": number(1), "stamp": number(1)}
+        for key in ("imports", "binds", "commands"):
+            bound["s"][key] = number(1)
+        seek = clone(bound)
+        seek.update(op="seek", ok=False, encoded=False)
+        seek["s"]["current"] = number(2)
+        pending = clone(seek)
+        pending["op"] = "pending"
+        trace = {"#meta": {"status": "ok"}, "states": [initial, bound, seek, pending]}
+        decisions = {"region 1 1 1": (2, 1, 0), "poll 2 0 0": (2, 0, 0)}
+        self.path.write_text(json.dumps(trace), encoding="utf-8")
+        replay_control.replay(self.path, decisions)
+        for field in ("phase", "gen", "stamp", "commands", "retired", "published"):
+            changed = clone(trace)
+            state = changed["states"][-1]["s"]
+            target = state["a"] if field in ("phase", "gen", "stamp") else state
+            target[field] = number(int(target[field]["#bigint"]) + 1)
+            self.path.write_text(json.dumps(changed), encoding="utf-8")
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "step=3 field="):
+                replay_control.replay(self.path, decisions)
 
 
 class MutationVerdictControls(unittest.TestCase):
@@ -110,11 +169,55 @@ class MutationVerdictControls(unittest.TestCase):
                                                 field="cmd_acq", expected=expected, actual=actual)
 
 
+class RegionSmokeControls(unittest.TestCase):
+    def test_exact_case_inventory_and_validation(self):
+        good = "\n".join(
+            f"PASS regions direct={d} alpha={a} decoded={v} orientations=8 pairs=4 rejected=1"
+            for d, a, v in (("true", "false", "false"), ("false", "false", "false"),
+                            ("false", "true", "false"), ("true", "false", "true"),
+                            ("false", "false", "true"))) + "\n"
+        good += "".join(f"PASS motion {route} slots=8 samples=4 readbacks=24\n"
+                        for route in ("direct", "software", "resize", "rotate"))
+        validation = "Metal API Validation Enabled\n"
+        check.audit_region_smoke(good, validation, 0)
+        for stdout, stderr, status in (
+                (good.rsplit("\n", 2)[0] + "\n", validation, 0),
+                (good + good.splitlines()[0] + "\n", validation, 0),
+                (good, validation + good.splitlines()[0] + "\n", 0),
+                (good, validation + "  " + good.splitlines()[0] + "\n", 0),
+                (good.replace("pairs=4", "pairs=3", 1), validation, 0),
+                (good, "", 0), (good, validation + "GPU fault\n", 0),
+                (good, validation, 1), (good, validation, False)):
+            with self.subTest(stdout=stdout, stderr=stderr, status=status), self.assertRaises(ValueError):
+                check.audit_region_smoke(stdout, stderr, status)
+
+    def test_each_motion_marker_is_exact_and_unique(self):
+        regions = "".join(
+            f"PASS regions direct={d} alpha={a} decoded={v} orientations=8 pairs=4 rejected=1\n"
+            for d, a, v in (("true", "false", "false"), ("false", "false", "false"),
+                            ("false", "true", "false"), ("true", "false", "true"),
+                            ("false", "false", "true")))
+        markers = [f"PASS motion {route} slots=8 samples=4 readbacks=24\n"
+                   for route in ("direct", "software", "resize", "rotate")]
+        for marker in markers:
+            for bad in ("".join(x for x in markers if x != marker),
+                        "".join(markers).replace(marker, marker.replace("samples=4", "samples=3")),
+                        "".join(markers) + marker):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_region_smoke(regions + bad, "Metal API Validation Enabled\n", 0)
+
+
 class OdinReplayVerdictControls(unittest.TestCase):
     def test_requires_both_complete_clean_verdicts(self):
         build = ("", "", 0)
         good = ("Replayed 202 traces (region) leaks=0 bad_frees=0\n", "", 0)
         check.audit_odin_replay([build, good, build, good], 202)
+        for index in (0, 2):
+            for status in (1, False):
+                results = [build, good, build, good]
+                results[index] = ("", "", status)
+                with self.subTest(index=index, status=status), self.assertRaises(ValueError):
+                    check.audit_odin_replay(results, 202)
         for bad in (("", "", 0),
                     (good[0].replace("202", "201"), "", 0),
                     (good[0] + "extra\n", "", 0),
@@ -209,10 +312,57 @@ class RegionVectorControls(unittest.TestCase):
                       for p in range(3) for success in range(2)]
         self.rows += [f"poll {p} {result} {fresh} | 0 0 0"
                       for p in range(3) for result in range(4) for fresh in range(2)]
+        self.rows += [f"preflight {handles} {capacity} {used} | 0"
+                      for handles in range(2) for capacity in range(1, 17)
+                      for used in range(capacity + 2)]
+        self.rows += [f"composed {status} {encoded} {success} | 0 0 0 0 0 0 0 0"
+                      for status in range(9) for encoded in range(2) for success in range(2)]
+        self.rows += [f"receipt {mask} {phase} {op} | 0"
+                      for mask in range(1024) for phase in range(3) for op in range(3)]
+        self.rows += [f"receipt_edge {scenario} {phase} {op} | 0"
+                      for scenario in range(6) for phase in range(3) for op in range(3)]
         self.good = "\n".join(self.rows) + "\n"
 
     def test_accepts_complete_tables_in_any_order(self):
         check.compare_region_vectors([self.good, "\n".join(reversed(self.rows)) + "\n", self.good])
+
+    def test_receipt_inventory_and_disagreement_rejected(self):
+        row = "receipt 1023 2 2 | 0\n"
+        for bad in (self.good.replace(row, ""),
+                    self.good.replace(row, "receipt 1023 2 2 | 1\n"),
+                    self.good + row):
+            with self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good, bad, self.good])
+
+    def test_receipt_edge_inventory_and_first_difference(self):
+        row = "receipt_edge 3 2 2 | 0\n"
+        with self.assertRaisesRegex(ValueError, "missing or extra"):
+            check.compare_region_vectors([self.good.replace(row, "")] * 3)
+        with self.assertRaisesRegex(ValueError, "key=receipt_edge 3 2 2 expected=0 actual=2"):
+            check.compare_region_vectors([self.good, self.good.replace(row, row.replace("| 0", "| 2")), self.good])
+
+    def test_composed_inventory_and_values_are_compared(self):
+        row = "composed 8 0 0 | 0 0 0 0 0 0 0 0\n"
+        for bad in (self.good.replace(row, ""), self.good + row,
+                    self.good.replace(row, "composed 8 0 0 | 0 1 0 0 0 0 0 0\n"),
+                    self.good.replace(row, "composed 9 0 0 | 0 0 0 0 0 0 0 0\n")):
+            with self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good, bad, self.good])
+
+    def test_resource_deltas_and_exact_input_inventory(self):
+        inventory = check.compare_region_vectors([self.good] * 3)
+        self.assertEqual(sum(inventory["counts"].values()), 9684)
+        self.assertEqual(inventory["inputs_sha256"],
+                         "9689b9903eb82de248dc4581a837ed05003512b342a7d632e20939d547f10bd1")
+        row = "composed 8 0 0 | 0 0 0 0 0 0 0 0"
+        for suffix in ("1 0", "0 1"):
+            bad = self.good.replace(row, row[:-3] + suffix)
+            with self.assertRaisesRegex(ValueError, "key=composed 8 0 0"):
+                check.compare_region_vectors([self.good, self.good, bad])
+        for malformed in (self.good[:-1], self.good.replace(" | ", "\r | ", 1),
+                          self.good.replace(row, row[:-1] + "18446744073709551616")):
+            with self.assertRaises(ValueError):
+                check.compare_region_vectors([malformed] * 3)
 
     def test_transcript_framing_preserves_producer_output(self):
         transcript = "stdout:\n" + self.good + "\nstderr:\n\nexit=0 duration=1\n"
@@ -236,8 +386,49 @@ class RegionVectorControls(unittest.TestCase):
         with self.assertRaises(ValueError):
             check.compare_region_vectors([self.good, self.good])
 
+    def test_preflight_boundary_rows_are_required_even_if_all_producers_agree(self):
+        for key in ("preflight 0 1 0", "preflight 1 1 2",
+                    "preflight 0 16 16", "preflight 1 16 17"):
+            row = key + " | 0\n"
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good.replace(row, "")] * 3)
+
+    def test_preflight_malformed_extra_and_divergent_rows_rejected(self):
+        original = "preflight 1 16 17 | 0"
+        for replacement in ("preflight 1 16 17 | 1",
+                            "preflight 1 16 17 | 3",
+                            "preflight 1 16 017 | 0",
+                            "preflight 1 16 18 | 0"):
+            bad = self.good.replace(original, replacement)
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good, self.good, bad])
+        for extra in ("preflight 1 16 18 | 0\n", "preflight 1 0 0 | 0\n"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                check.compare_region_vectors([self.good + extra] * 3)
+
 
 class TraceEnvelopeControls(unittest.TestCase):
+    def test_directed_inputs_reject_changed_slot_and_observations(self):
+        def row(op, index, ok=False, encoded=False, cleanup=False):
+            return {"op": op, "index": {"#bigint": str(index)}, "ok": ok,
+                    "encoded": encoded, "cleanup": cleanup}
+        trace = {"states": [row("init", 0), row("draw", 0, True, True),
+                            row("draw", 1, True, False, True), row("pending", 0), row("seek", 0),
+                            row("finish", 0, True)]}
+        check.audit_directed_inputs(trace, "sharedSkipTest")
+        for key, value in (("index", {"#bigint": "0"}), ("ok", False),
+                           ("encoded", True), ("cleanup", False), ("ok", 1)):
+            changed = json.loads(json.dumps(trace))
+            changed["states"][2][key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                check.audit_directed_inputs(changed, "sharedSkipTest")
+        with self.assertRaises(ValueError):
+            check.audit_directed_inputs(trace, "unknown")
+        changed = json.loads(json.dumps(trace))
+        changed["states"][3]["ok"] = True
+        with self.assertRaises(ValueError):
+            check.audit_directed_inputs(changed, "sharedSkipTest")
+
     def test_rejects_malformed_envelopes_and_actions(self):
         good = {"#meta": {"status": "ok"},
                 "states": [{"op": "init"}, {"op": "draw"}]}
@@ -299,6 +490,16 @@ class StageTranscriptControls(unittest.TestCase):
                 check.run_stage(self.root, "sample", [["first"], ["second"]])
         self.assertEqual(runner.call_count, 1)
         self.assertNotIn('"second"', (self.root / "sample.log").read_text(encoding="utf-8"))
+
+    def test_launch_failure_is_recorded_and_prevents_later_commands(self):
+        with mock.patch.object(check.subprocess, "run", side_effect=FileNotFoundError("missing tool")) as runner:
+            with self.assertRaisesRegex(ValueError, "could not start"):
+                check.run_stage(self.root, "sample", [["missing"], ["second"]])
+        self.assertEqual(runner.call_count, 1)
+        log = (self.root / "sample.log").read_text(encoding="utf-8")
+        self.assertIn("missing tool", log)
+        self.assertIn("exit=launch-failed duration=", log)
+        self.assertNotIn('"second"', log)
 
 
 class ModelControlTests(unittest.TestCase):
@@ -378,6 +579,7 @@ class EvidenceControls(unittest.TestCase):
                 mock.patch.object(check, "lean_stage", return_value="lean.log"), \
                 mock.patch.object(check, "region_model_control", return_value="region-model-control.log"), \
                 mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"), \
+                mock.patch.object(check, "region_smoke_control", return_value="region-smoke-control.log"), \
                 mock.patch.object(check, "run_stage", return_value="region-replay-control.log"), \
                 mock.patch.object(check, "audit_odin_replay"):
             self.assertEqual(check.main(), 1)
@@ -544,6 +746,13 @@ class ManifestControls(unittest.TestCase):
         log.write_text("fresh", encoding="utf-8")
         os.utime(self.root / "manifest.json", ns=(1, 1))
         with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_log_modified_after_manifest_rejected(self):
+        manifest_time = (self.root / "manifest.json").stat().st_mtime_ns
+        log = self.root / "lean.log"
+        os.utime(log, ns=(manifest_time + 1_000_000_000, manifest_time + 1_000_000_000))
+        with self.assertRaisesRegex(ValueError, "modified after manifest"):
             check.validate_manifest(self.root, self.started)
 
 

@@ -50,13 +50,19 @@ module region {
         retired: s.retired + 1, commands: s.commands - 1,
         published: s.published + num(success and t.stamp == s.current)}) }
   }
+  // A pending poll leaves the ticket, command debt and publication untouched.
+  action pending(i: int): bool = all {
+    slot(s, i).phase == 2,
+    record("pending", i, false, false, false, s)
+  }
   action seek = record("seek", 0, false, false, false, {...s, current: s.current + 1})
   action step = any {
     draw(0, true, true, false), draw(1, true, true, false),
     draw(0, true, false, true), draw(1, true, false, false),
     draw(0, false, false, true), draw(1, false, false, false),
     cancel(0, true), cancel(1, true), cancel(0, false), cancel(1, false),
-    finish(0, true), finish(1, true), finish(0, false), finish(1, false), seek
+    finish(0, true), finish(1, true), finish(0, false), finish(1, false),
+    pending(0), pending(1), seek
   }
   pure def live(t: Slot): int = num(t.phase != 0)
   pure def bound(t: Slot): int = num(t.phase == 2)
@@ -78,6 +84,7 @@ module region {
   run sharedSkipTest = init.expect(safe)
     .then(draw(0, true, true, false)).expect(safe and s.a.phase == 2 and s.commands == 1)
     .then(draw(1, true, false, true)).expect(safe and s.a.phase == 2 and s.b.phase == 0 and s.commands == 1)
+    .then(pending(0)).expect(safe and s.a.phase == 2 and s.commands == 1 and s.retired == 1)
     .then(seek).expect(safe and s.a.phase == 2)
     .then(finish(0, true)).expect(safe and s.commands == 0 and s.published == 0)
 }
