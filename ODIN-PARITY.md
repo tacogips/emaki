@@ -107,7 +107,7 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/code_editor.rs`
 - [ ] `crates/emaki-gpui/src/kit/code_editor/dispatch.rs`
 - [ ] `crates/emaki-gpui/src/kit/code_editor/vim_tests.rs`
-- [ ] `crates/emaki-gpui/src/kit/custom_element.rs`
+- [x] `crates/emaki-gpui/src/kit/custom_element.rs` → [Registry and placeholder dispatch](odin/element_host/registry.odin) · [host lifecycle](odin/element_host/host.odin) · [tests](odin/element_host/registry_test.odin) · [review](odin/element_host/review.md)
 - [ ] `crates/emaki-gpui/src/kit/diagram_canvas/input.rs`
 - [ ] `crates/emaki-gpui/src/kit/diagram_canvas/mod.rs`
 - [ ] `crates/emaki-gpui/src/kit/diagram_canvas/render.rs`
@@ -125,11 +125,11 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/lasso_surface.rs`
 - [ ] `crates/emaki-gpui/src/kit/layout.rs`
 - [x] `crates/emaki-gpui/src/kit/list_nav.rs` → [Odin](odin/list_nav/) · [tests](odin/list_nav/check.py) · [review](odin/list_nav/review.md)
-- [ ] `crates/emaki-gpui/src/kit/media/driver.rs`
+- [x] `crates/emaki-gpui/src/kit/media/driver.rs` → [Playback reducer](odin/media_playback/scheduler.odin) · [worker](odin/media_playback/worker.odin) · [tests](odin/media_playback/scheduler_test.odin) · [review](odin/media_playback/review.md)
 - [ ] `crates/emaki-gpui/src/kit/media/ffmpeg_extra_tests.rs`
-- [ ] `crates/emaki-gpui/src/kit/media/mod.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/mod.rs` → [Source contract](odin/media_playback/source.odin) · [macOS format coverage](odin/media_playback/formats.md) · platform coverage remains partial
 - [ ] `crates/emaki-gpui/src/kit/media/tests.rs`
-- [ ] `crates/emaki-gpui/src/kit/media/view.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/view.rs` → [Playback consumer](odin/media_playback/consumer/main.odin) exercises video rows. Inline presentation and playback controls remain open.
 - [ ] `crates/emaki-gpui/src/kit/mod.rs`
 - [ ] `crates/emaki-gpui/src/kit/pdf_embed.rs`
 - [ ] `crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs`
