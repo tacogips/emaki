@@ -3,9 +3,16 @@
 package avfoundation
 
 import "core:testing"
+import "core:sync"
+
+// Protect the shared instrumentation even when a caller uses the parallel test runner.
+@(private)
+counter_test_lock: sync.Mutex
 
 @(test)
 test_publication_bounds :: proc(t: ^testing.T) {
+	sync.mutex_lock(&counter_test_lock)
+	defer sync.mutex_unlock(&counter_test_lock)
 	reset_counters()
 	defer reset_counters()
 	_, before := event_at(0)
@@ -35,6 +42,8 @@ test_publication_bounds :: proc(t: ^testing.T) {
 
 @(test)
 test_image_ownership :: proc(t: ^testing.T) {
+	sync.mutex_lock(&counter_test_lock)
+	defer sync.mutex_unlock(&counter_test_lock)
 	when COUNTERS {
 		reset_counters()
 		defer reset_counters()

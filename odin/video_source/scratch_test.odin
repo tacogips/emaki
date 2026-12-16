@@ -3,6 +3,7 @@
 package video_source
 
 import "core:testing"
+import "core:sync"
 import "core:thread"
 import mp "../media_playback"
 
@@ -29,6 +30,8 @@ release_on_worker :: proc(buf: rawptr) {
 
 @(test)
 test_creator_and_callback_ownership :: proc(t: ^testing.T) {
+	sync.mutex_lock(&counter_test_lock)
+	defer sync.mutex_unlock(&counter_test_lock)
 	reset_counters()
 	data := [4]u8{13, 33, 61, 255}
 	// A packed RGBA frame may omit its optional size_bytes field.

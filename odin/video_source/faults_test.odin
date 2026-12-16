@@ -3,6 +3,7 @@
 package video_source
 
 import "core:testing"
+import "core:sync"
 import mp "../media_playback"
 import "../rich"
 import gt "../../vendor/gekko/gputest"
@@ -27,8 +28,14 @@ fault_release :: proc(ctx: rawptr) {
 	p^ += 1
 }
 
+// Protect the shared instrumentation even when a caller uses the parallel test runner.
+@(private)
+counter_test_lock: sync.Mutex
+
 @(test)
 test_bridge_refusal_and_retry :: proc(t: ^testing.T) {
+	sync.mutex_lock(&counter_test_lock)
+	defer sync.mutex_unlock(&counter_test_lock)
 	reset_counters()
 	pb.reset_counters()
 	defer refusal = {}
