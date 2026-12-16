@@ -1,4 +1,4 @@
-/- Scalar contracts only. Native owners, allocation, and submission are not modeled here. -/
+/- Decision and submission state contracts. Native binding and allocator behavior require runtime tests. -/
 import Std
 
 namespace Emaki.StreamComposer
@@ -94,5 +94,160 @@ theorem release_once (m e r s c m' r' s' c' : Bool)
     (released : retire m e r s c ≠ .hold) :
     retire m' (remaining e (retire m e r s c)) r' s' c' = .hold := by
   cases h : retire m e r s c <;> simp_all [remaining, retire]
+
+/- A logical transaction model. The actual editor and stream implementation
+   must establish that its staging and rollback refine these transitions. -/
+structure Entry where
+  id : Nat
+  text : String
+  deriving DecidableEq, Repr
+
+structure SubmissionState where
+  history : List Entry
+  draft : String
+  next : Nat
+  events : List Entry
+  deriving DecidableEq, Repr
+
+def submitTransaction (s : SubmissionState) (commit : Bool) : SubmissionState :=
+  if commit then
+    let e := Entry.mk s.next s.draft
+    ⟨s.history ++ [e], "", s.next + 1, s.events ++ [e]⟩
+  else s
+
+theorem submission_failure_preserves (s : SubmissionState) :
+    submitTransaction s false = s := by
+  rfl
+
+theorem submission_success_publishes (s : SubmissionState) :
+    let result := submitTransaction s true
+    result.history = s.history ++ [⟨s.next, s.draft⟩] ∧
+    result.events = s.events ++ [⟨s.next, s.draft⟩] ∧
+    result.draft = "" ∧ result.next = s.next + 1 := by
+  simp [submitTransaction]
+
+theorem submission_success_increments_count (s : SubmissionState) :
+    (submitTransaction s true).history.length = s.history.length + 1 := by
+  simp [submitTransaction]
+
+/-- The observer is invoked only after the committed state is installed. Its
+    snapshot excludes the event queue, which is updated by notification itself. -/
+structure ObserverSnapshot where
+  history : List Entry
+  draft : String
+  next : Nat
+  deriving DecidableEq, Repr
+
+def observe (s : SubmissionState) : ObserverSnapshot :=
+  ⟨s.history, s.draft, s.next⟩
+
+def submitAndObserve (s : SubmissionState) : SubmissionState × ObserverSnapshot :=
+  let committed := submitTransaction s true
+  (committed, observe committed)
+
+theorem reset_before_notify (s : SubmissionState) :
+    let result := submitAndObserve s
+    result.2.history = s.history ++ [⟨s.next, s.draft⟩] ∧
+    result.2.draft = "" ∧ result.2.next = s.next + 1 ∧
+    result.1.events = s.events ++ [⟨s.next, s.draft⟩] := by
+  simp [submitAndObserve, observe, submitTransaction]
+
+/-- Freshness follows when every existing identifier is below the next one. -/
+theorem submission_fresh_id (s : SubmissionState)
+    (h : ∀ e ∈ s.history, e.id < s.next) :
+    ∀ e ∈ s.history, e.id ≠ (Entry.mk s.next s.draft).id := by
+  intro e mem
+  exact Nat.ne_of_lt (h e mem)
+
+theorem submission_preserves_id_bound (s : SubmissionState)
+    (h : ∀ e ∈ s.history, e.id < s.next) :
+    ∀ e ∈ (submitTransaction s true).history,
+      e.id < (submitTransaction s true).next := by
+  intro e mem
+  change e ∈ s.history ++ [⟨s.next, s.draft⟩] at mem
+  change e.id < s.next + 1
+  simp only [List.mem_append, List.mem_singleton] at mem
+  rcases mem with old | fresh
+  · exact Nat.lt_trans (h e old) (Nat.lt_succ_self s.next)
+  · subst e
+    exact Nat.lt_succ_self s.next
+
+/-- Consecutive successful submissions preserve uniqueness when the existing
+    history is unique and every existing identifier precedes the next ID. -/
+theorem submission_preserves_unique_ids (s : SubmissionState)
+    (unique : (s.history.map Entry.id).Nodup)
+    (bound : ∀ e ∈ s.history, e.id < s.next) :
+    ((submitTransaction s true).history.map Entry.id).Nodup := by
+  change (List.map Entry.id (s.history ++ [⟨s.next, s.draft⟩])).Nodup
+  simp only [List.map_append, List.map_cons, List.map_nil]
+  rw [List.nodup_append]
+  refine ⟨unique, by simp, ?_⟩
+  intro id member other singleton
+  simp only [List.mem_map] at member
+  simp only [List.mem_singleton] at singleton
+  obtain ⟨entry, present, eq⟩ := member
+  have lt := bound entry present
+  omega
+
+/-- An arbitrary number of successful transactions preserves the history ID
+    invariants. This is an abstract model, not a refinement of stream code. -/
+def submitMany (s : SubmissionState) : Nat → SubmissionState
+  | 0 => s
+  | n + 1 => submitTransaction (submitMany s n) true
+
+theorem submit_many_identity_invariants (s : SubmissionState) (count : Nat)
+    (unique : (s.history.map Entry.id).Nodup)
+    (bound : ∀ e ∈ s.history, e.id < s.next) :
+    ((submitMany s count).history.map Entry.id).Nodup ∧
+    (∀ e ∈ (submitMany s count).history, e.id < (submitMany s count).next) := by
+  induction count with
+  | zero => exact ⟨unique, bound⟩
+  | succ n ih =>
+    exact ⟨submission_preserves_unique_ids _ ih.1 ih.2,
+      submission_preserves_id_bound _ ih.2⟩
+
+/-- An exhausted identifier space must leave every observable unchanged. The
+    limit is exclusive, matching `issue`; callers must maintain `next ≤ limit`. -/
+def submitChecked (s : SubmissionState) (limit : Nat) (commit : Bool) : SubmissionState :=
+  if s.next < limit then submitTransaction s commit else s
+
+theorem exhausted_submission_inert (s : SubmissionState) (limit : Nat)
+    (commit : Bool) (exhausted : limit ≤ s.next) :
+    submitChecked s limit commit = s := by
+  simp [submitChecked, Nat.not_lt.mpr exhausted]
+
+theorem checked_submission_preserves_limit (s : SubmissionState) (limit : Nat)
+    (commit : Bool) (bounded : s.next ≤ limit) :
+    (submitChecked s limit commit).next ≤ limit := by
+  unfold submitChecked
+  split
+  · rename_i available
+    cases commit <;> simp [submitTransaction] <;> omega
+  · exact bounded
+
+/- The stream's first commit can leave a residual internal draft when its
+   second commit fails. The editor draft is separate and must not be cleared.
+   This model states the recovery obligation; it does not verify stream code. -/
+structure StagedSubmission where
+  visible : SubmissionState
+  internalDraft : String
+  deriving DecidableEq, Repr
+
+def stageStreamDraft (s : StagedSubmission) : StagedSubmission :=
+  { s with internalDraft := s.visible.draft }
+
+def recoverStreamDraft (s : StagedSubmission) : StagedSubmission :=
+  { s with internalDraft := "" }
+
+theorem failed_second_commit_recovers (s : StagedSubmission)
+    (empty : s.internalDraft = "") :
+    recoverStreamDraft (stageStreamDraft s) = s := by
+  cases s with
+  | mk visible internalDraft =>
+    simp_all [recoverStreamDraft, stageStreamDraft]
+
+theorem recovery_preserves_visible_state (s : StagedSubmission) :
+    (recoverStreamDraft s).visible = s.visible := by
+  rfl
 
 end Emaki.StreamComposer
