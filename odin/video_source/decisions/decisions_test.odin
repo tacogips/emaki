@@ -3,6 +3,19 @@ package decisions
 
 import "core:testing"
 
+// Invalid handles take precedence over saturation; the last free slot is usable.
+@(test)
+preflight_handle_and_capacity_boundaries :: proc(t: ^testing.T) {
+	for capacity in 1..=16 {
+		for used in 0..=capacity+1 {
+			testing.expect_value(t, preflight(false, used, capacity), .Input)
+			expected := Preflight.Ok
+			if used >= capacity { expected = .Full }
+			testing.expect_value(t, preflight(true, used, capacity), expected)
+		}
+	}
+}
+
 @(test)
 cancel_preserves_debt_on_refusal :: proc(t: ^testing.T) {
 	phases := [3]Phase{.Vacant, .Ready, .Bound}
@@ -83,7 +96,7 @@ receipt_contract_matrix :: proc(t: ^testing.T) {
    testing.expect_value(t, receipt_gate(9, slots[:], bad, op), .Stale)
    bad.generation = 8
    testing.expect_value(t, receipt_gate(9, slots[:], bad, op), .Stale)
-   for field in 0..<5 {
+   for field in 0..<6 {
     bad = valid
     switch field {
     case 0: bad.stamp.session += 1
@@ -91,6 +104,7 @@ receipt_contract_matrix :: proc(t: ^testing.T) {
     case 2: bad.stamp.sequence += 1
     case 3: bad.stamp.slot += 1
     case 4: bad.route += 1
+    case 5: bad.stamp.binding += 1
     }
     mismatch := Gate_Status.Stale
     if phase == .Vacant { mismatch = .Duplicate }

@@ -31,7 +31,9 @@ release_on_worker :: proc(buf: rawptr) {
 test_creator_and_callback_ownership :: proc(t: ^testing.T) {
 	reset_counters()
 	data := [4]u8{13, 33, 61, 255}
-	f := mp.Frame{w = 1, h = 1, stride = 4, bytes = data[:], size_bytes = 4}
+	// A packed RGBA frame may omit its optional size_bytes field.
+	f := mp.Frame{w = 1, h = 1, stride = 4, bytes = data[:], release = release_on_worker}
+	testing.expect_value(t, mp.validate_payload(f, 1, 1), .None)
 	for mode in Creation {
 		creation = mode
 		buf, st := stage(f, fake_create)
