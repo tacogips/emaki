@@ -1,5 +1,6 @@
 """Run from mise exec -- python3 -B odin/video_source/region/benchmark/run.py."""
 from pathlib import Path
+import argparse
 import json
 import os
 import re
@@ -14,9 +15,12 @@ METRICS = ("encode", "commit_wait", "cycle")
 
 
 def read(log, counters):
+    if counters not in ("true", "false"):
+        raise ValueError("invalid counter mode")
     lines = iter(log.splitlines())
     device = next(lines, "")
-    if not re.fullmatch(r"DEVICE .+ pitch=\d+ queue=1 depth=1 coverage=921600,921600,518400 counters=" + counters, device):
+    match = re.fullmatch(r"DEVICE (\S(?:.*\S)?) pitch=(\d+) queue=1 depth=1 coverage=921600,921600,518400 counters=" + counters, device)
+    if not match or int(match.group(2)) < 1280 * 4:
         raise ValueError("missing device or coverage")
     if counters == "true" and next(lines, "") != "AUDIT wrappers=2379 released=2379 calls=0 temp=0":
         raise ValueError("unbalanced accounting")
@@ -24,8 +28,8 @@ def read(log, counters):
     match = re.fullmatch(r"MEMORY device_rss before=\[(\d+), (\d+)\] peak=\[(\d+), (\d+)\] drained=\[(\d+), (\d+)\]", memory)
     if not match:
         raise ValueError("missing memory samples")
-    gpu, rss, high, resident, drained, _ = map(int, match.groups())
-    if high < gpu or resident < rss or drained > gpu:
+    gpu, rss, high, resident, drained, drained_rss = map(int, match.groups())
+    if high < gpu or resident < rss or drained > gpu or drained_rss > resident:
         raise ValueError("inconsistent memory or retained GPU storage")
     samples = {}
     for r in range(6):
@@ -34,8 +38,10 @@ def read(log, counters):
                 fields = next(lines, "").split()
                 if len(fields) != 7 or fields[:4] != ["FRAME", str(r), arm, str(i)]:
                     raise ValueError(f"unexpected sample at {r} {arm} {i}")
+                if any(not re.fullmatch(r"[0-9]+", value) for value in fields[4:]):
+                    raise ValueError("invalid duration encoding")
                 times = tuple(map(int, fields[4:]))
-                if min(times) <= 0 or sum(times[:2]) > times[2]:
+                if min(times) <= 0 or max(times) > 2**64 - 1 or sum(times[:2]) > times[2]:
                     raise ValueError("invalid duration")
                 samples[r, arm, i] = times
     if next(lines, None) is not None:
@@ -68,7 +74,9 @@ def run(out, env):
         return subprocess.check_output(args, text=True, env=env, cwd=ROOT).strip()
 
     report = dict(os=info("sw_vers"), sdk=info("xcrun", "--show-sdk-version"),
-                  odin=info("odin", "version"), validation=1, warmup=12)
+                  odin=info("odin", "version"),
+                  gekko_revision=info("git", "-C", "vendor/gekko", "rev-parse", "HEAD"),
+                  validation=1, warmup=12)
     for counters in ("true", "false"):
         flags = ["-o:speed", "-vet", "-strict-style", "-warnings-as-errors",
                  "-define:PIXEL_BUFFER_COUNTERS=" + counters, "-define:VIDEO_SOURCE_COUNTERS=" + counters]
@@ -86,6 +94,17 @@ def run(out, env):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, help="new evidence directory; use the caller's private temporary directory")
+    args = parser.parse_args()
+    if args.output is not None:
+        output = args.output
+        if not output.is_absolute() or output.parent.resolve() != (ROOT / ".raven").resolve() and (ROOT / ".raven").resolve() not in output.parent.resolve().parents:
+            parser.error("output must be an absolute path under .raven")
+        output.mkdir()
+        print(output, flush=True)
+        run(output, dict(os.environ, MTL_DEBUG_LAYER="1"))
+        raise SystemExit(0)
     root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
     (ROOT / ".raven").mkdir(exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="region-cost.", dir=ROOT / ".raven"))

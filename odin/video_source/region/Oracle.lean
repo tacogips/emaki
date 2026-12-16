@@ -5,6 +5,20 @@ open Emaki.VideoSource.Region
 def number (b : Bool) : Nat := if b then 1 else 0
 
 def main : IO Unit := do
+  -- Boundary identities: zero owner, maximal valid key, maximal index,
+  -- and an old generation after a slot is reused.
+  for scenario in [:4] do
+    for p in [:3] do
+      for op in [:3] do
+        let phase := [Phase.vacant, .ready, .bound][p]?.getD .vacant
+        let operation := [Operation.current, .discard, .poll][op]?.getD .current
+        let result := match receiptGate (scenario != 0) (scenario != 2 && scenario != 3) phase true operation with
+          | .ok => 0
+          | .owner => 1
+          | .stale => 2
+          | .duplicate => 3
+          | .phase => 4
+        IO.println s!"receipt_edge {scenario} {p} {op} | {result}"
   -- Status 0 is Ok; 1..8 represent the reviewed failure observations,
   -- including Phase. Preserve the primary status through cleanup.
   for status in [:9] do

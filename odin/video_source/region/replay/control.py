@@ -19,6 +19,23 @@ def integer(value):
     return int(value["#bigint"])
 
 
+def basic_decision(key):
+    """Independent contract for each basic decision table row."""
+    parts = key.split()
+    kind, phase = parts[0], int(parts[1])
+    if kind == "region":
+        ok, encoded = map(int, parts[2:])
+        if phase != 1:
+            return phase, 0, 0
+        return (2, 1, 0) if ok and encoded else (1, 0, 1)
+    if kind == "cancel":
+        retired = phase != 0 and int(parts[2]) == 1
+        return (0 if retired else phase), int(retired), 0
+    result, fresh = map(int, parts[2:])
+    retired = phase == 2 and result in (1, 2)
+    return (0 if retired else phase), int(retired), int(phase == 2 and result == 1 and fresh == 1)
+
+
 def table(binary):
     result = subprocess.run([binary], capture_output=True, text=True, timeout=60)
     if result.returncode or result.stderr:
@@ -27,7 +44,18 @@ def table(binary):
     preflights = set()
     composed = set()
     receipts = set()
+    receipt_edges = set()
     for line in result.stdout.splitlines():
+        edge = re.fullmatch(r"receipt_edge ([0-3]) ([0-2]) ([0-2]) \| ([0-4])", line)
+        if edge:
+            scenario, phase, op, value = map(int, edge.groups())
+            key = (scenario, phase, op)
+            expected = (1 if scenario == 0 else 2 if scenario in (2, 3) else
+                        3 if phase == 0 else 4 if phase == 1 and op != 1 else 0)
+            if key in receipt_edges or value != expected:
+                raise ValueError("invalid receipt edge table")
+            receipt_edges.add(key)
+            continue
         receipt = re.fullmatch(r"receipt (0|[1-9][0-9]{0,3}) ([0-2]) ([0-2]) \| ([0-4])", line)
         if receipt:
             mask, phase, op, value = map(int, receipt.groups())
@@ -62,8 +90,11 @@ def table(binary):
         match = re.fullmatch(r"((?:region [0-2] [01] [01]|cancel [0-2] [01]|poll [0-2] [0-3] [01])) \| ([0-2]) ([01]) ([01])", line)
         if not match or match[1] in rows:
             raise ValueError("invalid decision table")
-        rows[match[1]] = tuple(map(int, match.group(2, 3, 4)))
-    if len(receipts) != 1024 * 3 * 3 or len(rows) != 42 or len(composed) != 36 or len(preflights) != sum(2 * (c + 2) for c in range(1, 17)):
+        value = tuple(map(int, match.group(2, 3, 4)))
+        if value != basic_decision(match[1]):
+            raise ValueError("invalid basic decision table: " + match[1])
+        rows[match[1]] = value
+    if len(receipt_edges) != 4 * 3 * 3 or len(receipts) != 1024 * 3 * 3 or len(rows) != 42 or len(composed) != 36 or len(preflights) != sum(2 * (c + 2) for c in range(1, 17)):
         raise ValueError("incomplete decision table")
     return rows
 

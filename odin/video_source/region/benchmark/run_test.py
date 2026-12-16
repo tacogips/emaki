@@ -27,11 +27,17 @@ class BenchEvidence(unittest.TestCase):
     def test_corruption(self):
         for index, replacement in [
             (0, self.lines[0].replace("true", "false")),
+            (0, self.lines[0].replace("pitch=5120", "pitch=0")),
+            (0, self.lines[0].replace("pitch=5120", "pitch=5119")),
             (1, self.lines[1].replace("temp=0", "temp=1")),
             (2, self.lines[2].replace("5, 9", "11, 9")),
+            (2, self.lines[2].replace("5, 9", "5, 19")),
             (3, self.lines[4]),
             (3, "FRAME 0 Legacy 0 1 0 3"),
             (3, "FRAME 0 Legacy 0 1 3 3"),
+            (3, "FRAME 0 Legacy 0 +1 2 3"),
+            (3, "FRAME 0 Legacy 0 1_0 2 12"),
+            (3, "FRAME 0 Legacy 0 1 2 18446744073709551616"),
             (-1, ""),
         ]:
             lines = self.lines.copy()
@@ -40,6 +46,8 @@ class BenchEvidence(unittest.TestCase):
                 read("\n".join(lines), "true")
         with self.assertRaises(ValueError):
             read("\n".join(self.lines + [self.lines[-1]]), "true")
+        with self.assertRaises(ValueError):
+            read("\n".join(self.lines), ".*")
 
 
 if __name__ == "__main__":

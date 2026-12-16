@@ -5,6 +5,24 @@ import d "../../decisions"
 
 // Enumerate inputs, not expected results; the implementation supplies outputs.
 main :: proc() {
+	for scenario in 0 ..< 4 {
+		for phase in 0 ..< 3 {
+			for op in 0 ..< 3 {
+				max_key := ~u64(0)
+				slots := [1]d.Slot{{generation = max_key, phase = d.Phase(phase), stamp = {max_key, max_key, max_key, max_key, max_key}, route = 255}}
+				receipt := d.Receipt{owner = max_key, generation = max_key, slot = 0, stamp = slots[0].stamp, route = 255}
+				owner := max_key
+				switch scenario {
+				case 0: owner = 0; receipt.owner = 0
+				case 1:
+				case 2: receipt.slot = ~u32(0)
+				case 3: receipt.generation = max_key - 1
+				}
+				result := d.receipt_gate(owner, slots[:], receipt, d.Operation(op))
+				fmt.printf("receipt_edge %d %d %d | %d\n", scenario, phase, op, u8(result))
+			}
+		}
+	}
 	for status in 0 ..< 9 {
 		for encoded in 0 ..< 2 {
 			for success in 0 ..< 2 {

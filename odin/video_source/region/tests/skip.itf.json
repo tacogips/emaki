@@ -1,0 +1,95 @@
+{
+  "#meta": {
+    "source": "skip.qnt",
+    "status": "ok",
+    "format": "ITF"
+  },
+  "vars": [
+    "allowed",
+    "bound",
+    "cancel",
+    "cancellations",
+    "commands",
+    "op",
+    "phase",
+    "retired"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "allowed": false,
+      "bound": false,
+      "cancel": false,
+      "cancellations": {
+        "#bigint": "0"
+      },
+      "commands": {
+        "#bigint": "0"
+      },
+      "op": "init",
+      "phase": {
+        "#bigint": "0"
+      },
+      "retired": false
+    },
+    {
+      "#meta": {
+        "index": 1
+      },
+      "allowed": false,
+      "bound": false,
+      "cancel": false,
+      "cancellations": {
+        "#bigint": "0"
+      },
+      "commands": {
+        "#bigint": "0"
+      },
+      "op": "open1",
+      "phase": {
+        "#bigint": "0"
+      },
+      "retired": false
+    },
+    {
+      "#meta": {
+        "index": 2
+      },
+      "allowed": false,
+      "bound": false,
+      "cancel": false,
+      "cancellations": {
+        "#bigint": "0"
+      },
+      "commands": {
+        "#bigint": "0"
+      },
+      "op": "show",
+      "phase": {
+        "#bigint": "0"
+      },
+      "retired": false
+    },
+    {
+      "#meta": {
+        "index": 3
+      },
+      "allowed": true,
+      "bound": false,
+      "cancel": true,
+      "cancellations": {
+        "#bigint": "1"
+      },
+      "commands": {
+        "#bigint": "0"
+      },
+      "op": "encode",
+      "phase": {
+        "#bigint": "0"
+      },
+      "retired": true
+    }
+  ]
+}

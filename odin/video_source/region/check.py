@@ -153,6 +153,8 @@ def validate_manifest(evidence, started_ns):
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
                 info.st_size == 0 or info.st_mtime_ns < started_ns):
             raise ValueError(f"invalid or stale log for {name}")
+        if info.st_mtime_ns > manifest_info.st_mtime_ns:
+            raise ValueError(f"log modified after manifest for {name}")
         identity = (info.st_dev, info.st_ino)
         if identity in inodes:
             raise ValueError(f"reused log for {name}")
@@ -269,6 +271,7 @@ def package_stages(evidence):
     # feature stage and cannot authorize publication of a manifest.
     run_stage(evidence, "controls", [
         [sys.executable, "-B", "odin/video_source/region/check_test.py"],
+        [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
     ])
     stages = {}
     for stage, mode in (("debug", "none"), ("speed", "speed")):
@@ -305,6 +308,8 @@ def compare_region_vectors(outputs):
                       for status in range(9) for encoded in range(2) for success in range(2)}
     expected_keys |= {f"receipt {mask} {phase} {op}" for mask in range(1024)
                       for phase in range(3) for op in range(3)}
+    expected_keys |= {f"receipt_edge {scenario} {phase} {op}" for scenario in range(4)
+                      for phase in range(3) for op in range(3)}
     tables = []
     for output in outputs:
         table = {}
@@ -316,14 +321,19 @@ def compare_region_vectors(outputs):
                 match = re.fullmatch(r"(composed [0-8] [01] [01]) \| ([0-8] [0-2] [01] [01] [01] [01])", row)
             if not match:
                 match = re.fullmatch(r"(receipt (?:0|[1-9][0-9]{0,3}) [0-2] [0-2]) \| ([0-4])", row)
+            if not match:
+                match = re.fullmatch(r"(receipt_edge [0-3] [0-2] [0-2]) \| ([0-4])", row)
             if not match or match[1] in table:
                 raise ValueError("malformed or duplicate region vector")
             table[match[1]] = match[2]
         if table.keys() != expected_keys:
             raise ValueError("missing or extra region vectors")
         tables.append(table)
-    if tables[0] != tables[1] or tables[0] != tables[2]:
-        raise ValueError("region vector mismatch")
+    for index, table in enumerate(tables[1:], 1):
+        for key in sorted(expected_keys):
+            if tables[0][key] != table[key]:
+                raise ValueError(f"region vector mismatch: producer={index} key={key} "
+                                 f"expected={tables[0][key]} actual={table[key]}")
 
 
 def region_vector_control(evidence):
@@ -491,6 +501,9 @@ def audit_odin_replay(results, trace_count):
     """Require both compiled replay runs to report the complete clean suite."""
     if type(trace_count) is not int or trace_count != 202 or len(results) != 4:
         raise ValueError("incomplete Odin replay inventory")
+    for _, _, status in (results[0], results[2]):
+        if type(status) is not int or status != 0:
+            raise ValueError("Odin replay build failed")
     for stdout, stderr, status in (results[1], results[3]):
         if (type(status) is not int or status != 0 or stderr or
                 stdout != f"Replayed {trace_count} traces (region) leaks=0 bad_frees=0\n"):
@@ -509,10 +522,17 @@ def audit_region_smoke(stdout, stderr, status):
             ("false", "false", "true"),
         )
     }
-    markers = [line for line in stdout.splitlines() if line.startswith("PASS regions")]
     combined = stdout + "\n" + stderr
+    markers = [line for line in combined.splitlines() if line.lstrip().startswith("PASS regions")]
     if len(markers) != len(expected) or set(markers) != expected:
         raise ValueError("incomplete or duplicate region smoke markers")
+    motion_expected = {
+        f"PASS motion {route} slots=8 samples=4 readbacks=24"
+        for route in ("direct", "software", "resize", "rotate")
+    }
+    motion = [line for line in combined.splitlines() if line.lstrip().startswith("PASS motion")]
+    if len(motion) != len(motion_expected) or set(motion) != motion_expected:
+        raise ValueError("incomplete or duplicate motion smoke markers")
     if ("Metal API Validation Enabled" not in combined or
             re.search(r"validation error|failed assertion|GPU fault|command buffer error", combined, re.I)):
         raise ValueError("Metal validation missing or reported failure")
@@ -567,7 +587,19 @@ def main():
         results = []
         run_stage(evidence, "region-odin-replay-control", commands, results=results)
         audit_odin_replay(results, len(trace_paths))
+        stages["mutations"] = run_stage(evidence, "mutations", [
+            [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
+            [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
+             "--output", str(evidence / "skip-controls")],
+        ])
         region_smoke_control(evidence)
+        # Exercise the benchmark on this checkout and retain its raw samples.
+        # Its accounting inventory is still incomplete, so this is a control,
+        # not authorization to publish the benchmark stage.
+        run_stage(evidence, "region-benchmark-control", [[
+            sys.executable, "-B", "odin/video_source/region/benchmark/run.py",
+            "--output", str(evidence / "benchmark-results"),
+        ]], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
         # Do not publish a partial manifest or pretend that existing parent
         # checks cover the new feature. This gate must be replaced with the
         # actual stage runners and strict validation as they are implemented.
@@ -575,7 +607,7 @@ def main():
         with log.open("x", encoding="utf-8") as stream:
             stream.write("Region verification suite is incomplete.\n")
             stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stages: vectors, quint, replay, native, mutations, benchmark; debug, speed and deps need region acceptance coverage\n")
+            stream.write("Unimplemented stages: vectors, quint, replay, native, benchmark; debug, speed and deps need region acceptance coverage\n")
             stream.write("exit=1\n")
         print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
         return 1
