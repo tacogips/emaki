@@ -353,6 +353,7 @@ open_impl :: proc(
 	st.token = c
 	st.asset = retain_obj(asset)
 	st.reader = retain_obj(reader)
+	add(&counts.live_readers)
 	st.output = retain_obj(output)
 
 	if !send_b(reader, "startReading") {
@@ -390,6 +391,7 @@ destroy_state :: proc(st: ^Stream_State) {
 	release_conv(st)
 	release_obj(st.output)
 	release_obj(st.reader)
+	if st.reader != nil {sub(&counts.live_readers)}
 	release_obj(st.asset)
 	sh := st.shared
 	a := st.alloc

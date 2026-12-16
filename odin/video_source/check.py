@@ -195,7 +195,10 @@ class Gate:
             flags.append("-debug")
         self.units(stage, flags)
         self.smoke(stage, flags)
-        native = self.build("native", "native", flags)
+        enabled = [*flags, "-define:PIXEL_BUFFER_COUNTERS=true"]
+        consumer = self.build(stage, "consumer", enabled)
+        self.run(stage, [consumer], "PASS external consumer rollback and retry")
+        native = self.build("native", "native", enabled)
         fixtures = self.base / ("clips-"+stage)
         fixtures.mkdir()
         out, _ = self.run("native", [native, fixtures], "PASS threaded lifetime=true imports=1 peak=1",
@@ -205,7 +208,7 @@ class Gate:
                 and len(re.findall(r"^PATH .* frames=8 ", out, re.M)) == 12
                 and re.search(r"THREADED shown=[1-8] repeated=\d+ last=7", out), "incomplete native run")
         if mode == "speed":
-            bench = self.build("benchmark", "benchmark", flags)
+            bench = self.build("benchmark", "benchmark", enabled)
             raw = self.base / "measurements.txt"
             out, _ = self.run("benchmark", [bench, self.base / "benchmark.mov"])
             raw.write_text(out)

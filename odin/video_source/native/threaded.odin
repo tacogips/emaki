@@ -175,7 +175,7 @@ threaded :: proc(f: ^gt.Fixture, a,b: v.Clip, lifetime: bool) {
 	}
 	v.check(vs.destroy(&bridge) == .Ok,"destroy bridge")
 	p, dec, counts := pb.counters(), av.counters(), vs.counters()
-	v.check(av.native_balance() == 0 && dec.retained == dec.released && dec.emissions == dec.emission_drops &&
+	v.check(av.native_balance() == 0 && dec.live_readers == 0 && dec.retained == dec.released && dec.emissions == dec.emission_drops &&
 	        dec.cv_live_bytes == 0 && dec.storage_errors == 0 && dec.event_overflow == 0 &&
 	        dec.locks == 0 && p.locks == 0 && p.upload_calls == 0 && p.input_retained == p.input_released &&
 	        p.wrapper_made == p.wrapper_released && counts.tickets_live == 0,"drain")

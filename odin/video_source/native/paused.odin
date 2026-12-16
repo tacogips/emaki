@@ -17,7 +17,19 @@ wait_closed :: proc(s: ^mp.Session) {
 		_ = mp.pump(s)
 		state := mp.snapshot(s)
 		if state.phase == .Idle && state.active == {} && state.pending == {} &&
-		   av.native_balance() == 1 && state.shown_slot.present {return}
+		   av.native_balance() == 1 && state.shown_slot.present {
+			c := av.counters()
+			v.check(c.live_readers == 0 && c.retained == c.released+1 && c.event_overflow == 0, "paused reader ownership")
+			in_count, out_count: u64
+			for i in 0 ..< c.event_count {
+				e, ok := av.event_at(i)
+				v.check(ok, "missing sample event after close")
+				if e.kind == .SampleIn {in_count += 1}
+				if e.kind == .SampleOut {out_count += 1}
+			}
+			v.check(in_count > 0 && in_count == out_count, "paused sample balance")
+			return
+		}
 		time.sleep(time.Millisecond)
 	}
 	v.check(false, "stream still owns native resources")

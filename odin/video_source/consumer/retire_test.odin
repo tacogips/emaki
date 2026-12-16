@@ -14,3 +14,8 @@ test_refused_cleanup_never_publishes :: proc(t: ^testing.T) {
 		testing.expect(t, !publish)
 	}
 }
+
+@(test)
+test_unavailable_renderer :: proc(t: ^testing.T) {
+	testing.expect(t, exercise())
+}

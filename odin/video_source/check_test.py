@@ -187,6 +187,39 @@ class PreflightNegativeControls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 lean_evidence(self.root, "version", command)
 
+    def test_runtime_rejects_incomplete_and_memory_failing_test_output(self):
+        from check import PKG
+        import re
+
+        for mode in ("none", "speed"):
+            for disabled in (False, True):
+                for defect in ("missing_count", "missing_success", "leak", "bad_free"):
+                    with self.subTest(mode=mode, disabled=disabled, defect=defect):
+                        gate = Gate(self.root, os.environ.copy())
+
+                        def fake_run(stage, args, *markers, **kwargs):
+                            self.assertEqual(args[:2], ["odin", "test"])
+                            package = Path(args[2])
+                            count = sum(len(re.findall(r"^@\(test\)", f.read_text(), re.M))
+                                        for f in package.glob("*.odin"))
+                            success = "The test was successful" if count == 1 else "All tests were successful"
+                            output = f"Finished {count} tests\n{success}"
+                            is_disabled = "-define:VIDEO_SOURCE_COUNTERS=false" in args
+                            if package == PKG and is_disabled == disabled:
+                                if defect == "missing_count":
+                                    output = success
+                                elif defect == "missing_success":
+                                    output = f"Finished {count} tests"
+                                elif defect == "leak":
+                                    output += "\nleaked allocation"
+                                else:
+                                    output += "\nbad free"
+                            return output, ""
+
+                        with patch.object(gate, "run", side_effect=fake_run):
+                            with self.assertRaisesRegex(ValueError, "expected|disabled counter tests failed"):
+                                gate.runtime("debug", mode)
+
     def test_launch_failure_and_timeout_are_logged_and_rejected(self):
         gate = Gate(self.root, os.environ.copy())
         with self.assertRaises(OSError):
@@ -200,6 +233,38 @@ class PreflightNegativeControls(unittest.TestCase):
         for expected in ("partial output", "partial error", "exit=timeout"):
             self.assertIn(expected, log)
         self.assertFalse((self.root / "manifest.json").exists())
+
+    def test_metal_validation_requires_enablement_and_rejects_errors(self):
+        gate = Gate(self.root, os.environ.copy())
+        cases = (
+            ("normal output", "Metal validation disabled"),
+            ("Metal API Validation Enabled\nGPU fault", "Metal validation failure"),
+            ("Metal API Validation Enabled\nvalidation error", "Metal validation failure"),
+            ("Metal API Validation Enabled\nfailed assertion", "Metal validation failure"),
+            ("Metal API Validation Enabled\ncommand buffer error", "Metal validation failure"),
+        )
+        for output, diagnostic in cases:
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, diagnostic):
+                gate.run("native", [sys.executable, "-B", "-c", f"print({output!r})"], metal=True)
+        self.assertFalse((self.root / "manifest.json").exists())
+
+    def test_metal_validation_enabled_clean_output_passes(self):
+        gate = Gate(self.root, os.environ.copy())
+        out, _ = gate.run("native", [sys.executable, "-B", "-c",
+                                      "print('Metal API Validation Enabled')"], metal=True)
+        self.assertIn("Metal API Validation Enabled", out)
+        self.assertIn("exit=0", (self.root / "native.log").read_text())
+
+    def test_metal_flag_is_scoped_to_requested_command(self):
+        env = os.environ.copy()
+        env.pop("MTL_DEBUG_LAYER", None)
+        gate = Gate(self.root, env)
+        script = "import os; print('Metal API Validation Enabled'); print('layer=' + os.getenv('MTL_DEBUG_LAYER', 'absent'))"
+        metal, _ = gate.run("native", [sys.executable, "-B", "-c", script], metal=True)
+        ordinary, _ = gate.run("debug", [sys.executable, "-B", "-c", script])
+        self.assertIn("layer=1", metal)
+        self.assertIn("layer=absent", ordinary)
+        self.assertNotIn("MTL_DEBUG_LAYER", gate.env)
 
     def test_existing_manifest_is_not_overwritten(self):
         evidence = self.root / "existing-manifest"

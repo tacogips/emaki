@@ -16,6 +16,7 @@ decoder_faults: [Decoder_Fault]int
 check_drain :: proc(t: ^testing.T) {
 	testing.expect_value(t, native_balance(), 0)
 	c := counters()
+	testing.expect_value(t, c.live_readers, 0)
 	testing.expect_value(t, c.retained, c.released)
 	testing.expect_value(t, c.emissions, c.emission_drops)
 	testing.expect_value(t, c.backings_made, c.backings_freed)
