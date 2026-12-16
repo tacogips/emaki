@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import time
 
+from inputs import digest, inventory, transcript_hashes
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 ARMS = ("Legacy", "Full", "Clip")
@@ -131,6 +133,7 @@ def run(out, env):
     def info(*args):
         return subprocess.check_output(args, text=True, env=env, cwd=ROOT).strip()
 
+    compiler_root = Path(info("odin", "root")).resolve(strict=True)
     report = dict(os=info("sw_vers"), sdk=info("xcrun", "--show-sdk-version"),
                   odin=info("odin", "version"),
                   gekko_revision=info("git", "-C", "vendor/gekko", "rev-parse", "HEAD"),
@@ -140,14 +143,25 @@ def run(out, env):
         flags = ["-o:speed", "-vet", "-strict-style", "-warnings-as-errors",
                  "-define:PIXEL_BUFFER_COUNTERS=" + counters, "-define:VIDEO_SOURCE_COUNTERS=" + counters]
         exe = out / counters
+        export = out / (counters + "-inputs.json")
+        flags.extend(["-export-dependencies:json", "-export-dependencies-file:" + str(export)])
         recorded_command(["odin", "build", HERE, *flags, "-out:" + str(exe)], out, counters + "-build", mode_env)
+        if any((out / (counters + "-build." + stream)).stat().st_size for stream in ("stdout", "stderr")):
+            raise ValueError("unexpected benchmark build diagnostics")
+        sources = inventory(export, compiler_root)
+        if sources != report.setdefault("inputs", sources):
+            raise ValueError("benchmark inputs changed between builds")
         recorded_command([exe, exe.with_suffix(".mov")], out, counters + "-run", mode_env)
         errors = (out / (counters + "-run.stderr")).read_text().splitlines()
         if (counters == "true" and (len(errors) != 1 or not errors[0].endswith(" Metal API Validation Enabled")) or
                 counters == "false" and errors):
             raise ValueError("unexpected validation diagnostics")
         device, memory, frames = read((out / (counters + "-run.stdout")).read_text(), counters)
+        if inventory(export, compiler_root) != sources:
+            raise ValueError("benchmark inputs changed during measurement")
         report[counters] = dict(device=device, memory=memory, flags=flags,
+                                transcripts=transcript_hashes(out, counters),
+                                executable_sha256=digest(exe), fixture_sha256=digest(exe.with_suffix(".mov")),
                                 validation=counters == "true", rounds=summarize(frames))
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
 

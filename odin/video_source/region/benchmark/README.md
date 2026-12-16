@@ -59,3 +59,19 @@ the full-frame path or tail latency. The accounting run balanced 2379 native
 wrappers including warmups and readbacks, observed zero bridge allocation
 requests, and sampled 8912896 device bytes before and at peak, falling to
 1212416 after teardown with the renderer still alive.
+
+## Verifying a measurement
+
+The region gate calls `benchmark_stage` in `../check.py`. Its log records
+the benchmark output directory, the start time in nanoseconds and the
+SHA-256 digest of the accepted report. The runner exports compiler
+dependencies for both builds, records the source and shader digests, and
+checks them again after measurement. The audit reopens the command records,
+binary, generated movie and raw samples. It checks freshness, command exit
+status, compiler flags, validation mode, matching devices and pitch, and
+reconstructs the entire report from the raw records. Rechecking requires
+the same checkout and toolchain because the report binds the inputs.
+
+A passing benchmark accounts for all direct mappings and frames. It does
+not set a performance threshold or establish correctness of the other
+region stages.

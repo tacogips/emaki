@@ -665,6 +665,18 @@ def decision_checks(evidence):
     return stages
 
 
+def benchmark_stage(evidence):
+    root = "odin/video_source/region/benchmark/"
+    output = evidence / "benchmark-results"
+    started = time.time_ns()
+    return run_stage(evidence, "benchmark", [
+        [sys.executable, "-B", root + "run_test.py"],
+        [sys.executable, "-B", root + "audit_test.py"],
+        [sys.executable, "-B", root + "run.py", "--output", str(output)],
+        [sys.executable, "-B", root + "audit.py", str(output), str(started)],
+    ], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+
+
 def main():
     try:
         evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
@@ -686,14 +698,7 @@ def main():
         ])
         region_smoke_control(evidence)
         consumer_control(evidence)
-        # Exercise the benchmark on this checkout and retain its raw samples.
-        # Its accounting inventory is still incomplete, so this is a control,
-        # not authorization to publish the benchmark stage.
-        run_stage(evidence, "region-benchmark-control", [
-            [sys.executable, "-B", "odin/video_source/region/benchmark/run_test.py"],
-            [sys.executable, "-B", "odin/video_source/region/benchmark/run.py",
-             "--output", str(evidence / "benchmark-results")],
-        ], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+        stages["benchmark"] = benchmark_stage(evidence)
         # Do not publish a partial manifest or pretend that existing parent
         # checks cover the new feature. This gate must be replaced with the
         # actual stage runners and strict validation as they are implemented.
@@ -701,7 +706,7 @@ def main():
         with log.open("x", encoding="utf-8") as stream:
             stream.write("Region verification suite is incomplete.\n")
             stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stages: quint, replay, native, benchmark; debug, speed and deps need region acceptance coverage\n")
+            stream.write("Unimplemented stages: quint, replay, native; debug, speed and deps need region acceptance coverage\n")
             stream.write("exit=1\n")
         print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
         return 1
