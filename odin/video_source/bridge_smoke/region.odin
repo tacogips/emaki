@@ -37,8 +37,10 @@ render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy :=
 	}
 	for layer, i in layers {
 		pre := pb.counters()
+		before := vs.counters()
 		r, encoded := vs.encode_region(scene.bridge, gt.renderer(scene.f), cmd, target, layer)
 		check(r.playback.kind == .OK && r.cleanup == .Ok, "region playback and cleanup")
+		check_region_import(scene,r.info,before,pre,encoded)
 		if reject_last && i+1 == len(layers) {
 			check(n == 1 && !encoded && r.gpu == .Dimensions && r.phase == .Vacant && r.receipt == {}, "reject second")
 			check(vs.current(scene.bridge, keys[0]), "sibling survives rejection")
@@ -92,6 +94,7 @@ region_cases :: proc(f: ^gt.Fixture, direct, alpha: bool, path := "") {
 	b: vs.Bridge
 	check(vs.init(&b, &s, gt.renderer(f), 2, context.allocator) == .Ok, "region bridge")
 	scene := Scene{f, &b, .Native_Direct if direct else .Software_Copy}
+	region_boundaries(scene)
 	name := "direct" if direct else "copy"
 	bg := render_layers(scene, CANVAS, nil)
 	defer delete(bg)
