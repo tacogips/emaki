@@ -187,6 +187,7 @@ main :: proc() {
 		run(&f, false, path, true)
 		region_cases(&f, true, false, path)
 		region_cases(&f, false, false, path)
+		moving_regions(&f,path)
 		check(av.native_balance() == initial, "AVFoundation release")
 	}
 }
