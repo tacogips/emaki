@@ -1,5 +1,5 @@
 #+test
-package decisions
+package editor_video_decisions
 
 import "core:math"
 import "core:testing"

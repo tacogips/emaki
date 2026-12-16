@@ -10,6 +10,8 @@ import r "../rich"
 import rl "../rich_layout"
 import rp "../rich_paint"
 import mp "../media_playback"
+import vs "../video_source"
+import pb "../../vendor/gekko/pixel_buffer"
 import av "../media_playback/avfoundation"
 
 Binding :: struct {
@@ -25,6 +27,9 @@ Resident :: struct {
 	request: rp.Media_Request,
 	visual: Visual,
 	token: Placement_Token,
+	bridge: vs.Bridge,
+	setup: pb.Status,
+	region: Region_Record,
 	store: r.Rich_Store,
 	session: mp.Session,
 	initialized,disposed,projected: bool,
@@ -106,6 +111,8 @@ revoke :: proc(s: ^Resident) {
 
 @(private)
 drain :: proc(s: ^Resident) {
+	if s.region.phase != .Vacant {return}
+	if s.bridge.self != nil && vs.destroy(&s.bridge) != .Ok {return}
 	if s.initialized {
 		if !s.disposed || !mp.join_ready(&s.session) {return}
 		if mp.join_destroy(&s.session).kind != .OK {return}
@@ -262,7 +269,7 @@ retry :: proc(h: ^Host, b: Binding) -> re.Error {
 		return .Stale
 	}
 	if s.key.state != .Failed {return .Invalid}
-	if s.initialized || s.projected {return .Busy}
+	if s.initialized || s.projected || s.bridge.self != nil || s.region.phase != .Vacant {return .Busy}
 	s.layout = 0
 	move(s,.Retry)
 	h.blocked = true

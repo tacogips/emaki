@@ -49,6 +49,7 @@ needs_turn :: proc(user: rawptr) -> bool {
 	h := (^Host)(user)
 	if !available(h) || h.closing {return false}
 	for &s in h.residents {
+		if s.key.state != .Live && s.region.phase != .Vacant {continue}
 		if s.key.state == .Draining || (s.key.state == .Failed && (s.initialized || s.projected)) {return true}
 		if s.key.state == .Live {
 			phase := mp.snapshot(&s.session).phase

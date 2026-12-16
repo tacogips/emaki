@@ -12,18 +12,31 @@ import re "../rich_editor"
 import r "../rich"
 import typography "../typography"
 import mp "../media_playback"
+import av "../media_playback/avfoundation"
+import vs "../video_source"
 import fg "../media_playback/fixture_gen"
 
 @(test)
 undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
+	exercise_movie(t, {}, .Native_Direct)
+}
+
+@(test)
+software_movie_uses_copy_region :: proc(t: ^testing.T) {
+	exercise_movie(t, av.source_with_mode(.Software), .Software_Copy)
+}
+
+@(private)
+exercise_movie :: proc(t: ^testing.T, source: mp.Source, route: vs.Route) {
 	NS.scoped_autoreleasepool()
 	exe, err := os.get_executable_path(context.temp_allocator)
 	if !testing.expect(t, err == nil) {return}
-	path := fmt.tprintf("%s.%d.mov", exe, os.get_pid())
+	path := fmt.tprintf("%s.%d.%v.mov", exe, os.get_pid(), route)
 	frames: [10]fg.Frame_Spec
 	for &f, i in frames {
 		f.pts_value = 100*i64(i)
 		f.marker = {u8(i*20), 90, 200}
+		f.quad = {{210,20,30},{20,210,30},{20,30,210},{215,215,30}}
 	}
 	ok, why := fg.write_clip(path, {w = 100, h = 60, timescale = 1000, frames = frames[:], end_value = 1000})
 	if !testing.expectf(t, ok, "fixture %s", why) {return}
@@ -44,7 +57,7 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 	}
 	if !testing.expect_value(t, re.configure(&p, vp, style).err, .None) {return}
 	h: Host
-	if !testing.expect_value(t, attach(&h, &p, runtime.heap_allocator()), .None) {return}
+	if !testing.expect_value(t, attach(&h, &p, runtime.heap_allocator(), source), .None) {return}
 	defer {
 		for close(&h) == .Busy {time.sleep(time.Millisecond)}
 		testing.expect(t, h.self == nil)
@@ -117,7 +130,7 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 	                "expected paused frame 5, got %v", s.visual)
 	testing.expect(t, mp.display_current(&s.session, s.visual.stamp) && current(&h, fresh))
 	testing.expect(t, !re.state(&p).dragging && before.history == re.state(&p).history)
-	check_controls(t, &h, s.request)
+	check_controls(t, &h, s.request, route)
 	vp.metrics.scale = 2
 	vp.metrics.pixel_w *= 2
 	vp.metrics.pixel_h *= 2
@@ -129,5 +142,5 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 	scaled, bound := binding(&h, id)
 	if !testing.expect(t, bound && scaled.incarnation == fresh.incarnation && current(&h, scaled)) {return}
 	testing.expect(t, s.visual.position == 5 && s.request.scale.x == 2)
-	check_controls(t, &h, s.request)
+	check_controls(t, &h, s.request, route)
 }

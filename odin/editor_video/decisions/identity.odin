@@ -1,4 +1,4 @@
-package decisions
+package editor_video_decisions
 
 // The owner serializes access to each counter. Issuing max(u64) is valid;
 // subsequent attempts fail permanently without wrapping or changing it.

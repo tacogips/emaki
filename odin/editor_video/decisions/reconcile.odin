@@ -1,4 +1,4 @@
-package decisions
+package editor_video_decisions
 
 // Reconciliation is a plan only: callers revoke before admitting and must
 // copy keys before returning from the guarded document snapshot. Draining

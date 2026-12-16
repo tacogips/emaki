@@ -1,4 +1,4 @@
-package decisions
+package editor_video_decisions
 
 // Candidates have already been validated and ordered by the caller. The
 // result indexes that input, so it remains valid only while the input does.

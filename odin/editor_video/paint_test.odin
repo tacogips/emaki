@@ -3,6 +3,7 @@
 package editor_video
 
 import "core:testing"
+import vs "../video_source"
 import re "../rich_editor"
 import rp "../rich_paint"
 import rf "../../tests/render_frame"
@@ -18,7 +19,7 @@ reject_video_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Re
 // The test fixture is paused exactly halfway through the second request.
 // Read back BGRA without a second conversion or an intermediate image.
 @(private)
-check_controls :: proc(t: ^testing.T, h: ^Host, req: rp.Media_Request) {
+check_controls :: proc(t: ^testing.T, h: ^Host, req: rp.Media_Request, route: vs.Route) {
 	p := h.panel
 	fixture: gt.Fixture
 	if !testing.expect_value(t, gt.init(&fixture), .Ok) {return}
@@ -93,4 +94,5 @@ check_controls :: proc(t: ^testing.T, h: ^Host, req: rp.Media_Request) {
 		}
 		testing.expectf(t, ok, "point %d at %v BGRA %v slot %v", i,point,bytes[at:at+4],b)
 	}
+	if visible {check_region(t, h, placed, &fixture, route)}
 }

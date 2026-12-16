@@ -1,4 +1,4 @@
-package decisions
+package editor_video_decisions
 
 // Publication requires all four independently established facts. This does
 // not establish those facts or retire the underlying command and receipt.

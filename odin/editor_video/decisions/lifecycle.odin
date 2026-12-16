@@ -1,4 +1,4 @@
-package decisions
+package editor_video_decisions
 
 // Resource owners enforce these decisions; this value-only transition does not
 // acquire, release, or validate the identity of any resource.
