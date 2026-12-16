@@ -1,0 +1,46 @@
+import unittest
+
+from run import ARMS, read, summarize
+
+
+class BenchEvidence(unittest.TestCase):
+    def setUp(self):
+        self.lines = [
+            "DEVICE Fixture pitch=5120 queue=1 depth=1 coverage=921600,921600,518400 counters=true",
+            "AUDIT wrappers=2379 released=2379 calls=0 temp=0",
+            "MEMORY device_rss before=[10, 12] peak=[11, 18] drained=[5, 9]",
+        ]
+        self.lines.extend(
+            f"FRAME {r} {arm} {i} 1 2 {(i+3)*(a+1)}"
+            for r in range(6) for a, arm in enumerate(ARMS) for i in range(120)
+        )
+
+    def test_nearest_rank_and_pairing(self):
+        report = summarize(read("\n".join(self.lines), "true")[2])
+        for row in report.values():
+            self.assertEqual(row["Legacy"]["cycle"]["p50_ns"], 62)
+            self.assertEqual(row["Legacy"]["cycle"]["p95_ns"], 116)
+            self.assertEqual(row["Clip"]["cycle"]["p50_ratio"], 3)
+            self.assertTrue(row["Full"]["cycle"]["p95_slower"])
+        self.assertEqual(report["pooled"]["Legacy"]["count"], 720)
+
+    def test_corruption(self):
+        for index, replacement in [
+            (0, self.lines[0].replace("true", "false")),
+            (1, self.lines[1].replace("temp=0", "temp=1")),
+            (2, self.lines[2].replace("5, 9", "11, 9")),
+            (3, self.lines[4]),
+            (3, "FRAME 0 Legacy 0 1 0 3"),
+            (3, "FRAME 0 Legacy 0 1 3 3"),
+            (-1, ""),
+        ]:
+            lines = self.lines.copy()
+            lines[index] = replacement
+            with self.subTest(index=index, replacement=replacement), self.assertRaises(ValueError):
+                read("\n".join(lines), "true")
+        with self.assertRaises(ValueError):
+            read("\n".join(self.lines + [self.lines[-1]]), "true")
+
+
+if __name__ == "__main__":
+    unittest.main()
