@@ -63,5 +63,7 @@ test_creator_and_callback_ownership :: proc(t: ^testing.T) {
 		testing.expect(t, c.scratch_allocs == 5 && c.scratch_frees == 5)
 	} else {
 		testing.expect_value(t, c, Counters{})
+		_, present := event_at(0)
+		testing.expect(t, !present)
 	}
 }

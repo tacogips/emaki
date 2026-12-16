@@ -12,6 +12,7 @@ Counters :: struct {
 	locks, unlocks, base_reads, conversions, swizzles, row_copies: u64,
 	rgba_allocs, rgba_frees, rgba_live_bytes, rgba_peak_bytes, cv_live_bytes, cv_peak_bytes: u64,
 	event_count, event_overflow, storage_errors: u64,
+	live_readers: u64,
 }
 
 Event_Kind :: enum { SampleIn, SampleOut, Retain, Release, Emit, Drop, Convert, Evidence }

@@ -35,6 +35,25 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def require_lifecycle_evidence(output):
+    for marker in ("PASS active pause, worker closed, reacquired",
+                   "PASS disposed veto, held pixels, input/full/target/unbound device"):
+        require(output.splitlines().count(marker) == 1, f"native missing or duplicate lifecycle evidence: {marker}")
+
+
+def lean_evidence(work, name, command):
+    record = json.loads((work / (name + ".json")).read_text())
+    require(isinstance(record, dict) and record.get("argv") == list(map(str, command))
+            and record.get("cwd") == str(ROOT)
+            and type(record.get("exit")) is int and record["exit"] == 0
+            and type(record.get("duration_ns")) is int and record["duration_ns"] > 0
+            and (work / (name + ".status")).read_text().strip() == "exit 0",
+            f"invalid Lean execution record: {name}")
+    output = (work / name).read_text()
+    require(output.strip(), f"empty Lean output: {name}")
+    return json.dumps(record) + "\n" + output
+
+
 def environment(run):
     def resolve(*args):
         return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=60).strip())
@@ -106,8 +125,13 @@ class Gate:
         work, _ = self.helper("vectors", "vectors", "Lean 26 theorems audited",
                               "none matched 11328 vectors across 8 families",
                               "speed matched 11328 vectors across 8 families")
-        for name in ("version", "prove", "axioms"):
-            self.log("lean", (work / name).read_text())
+        proof = "odin/video_source/proofs/Verified.lean"
+        for name, command in (
+            ("version", ["lean", "--version"]),
+            ("prove", [".raven/raven", "lean", "prove", proof]),
+            ("axioms", ["lean", "-DwarningAsError=true", "-o", work / "Verified.olean", proof]),
+        ):
+            self.log("lean", lean_evidence(work, name, command))
         self.run("vectors", [*PYTHON, PKG / "verify_vectors_test.py", work], "9 negative controls rejected")
         work, out = self.helper("quint", "lifecycle", "205 traces, 8296 states",
                                 "pending mutation at step 7, outstanding expected 1 actual 0, clean restoration")
@@ -147,6 +171,12 @@ class Gate:
         common = [f for f in flags if not f.startswith("-define:VIDEO_SOURCE_COUNTERS=")]
         on = [*flags, "-define:PIXEL_BUFFER_COUNTERS=true"]
         off = [*common, "-define:VIDEO_SOURCE_COUNTERS=false", "-define:PIXEL_BUFFER_COUNTERS=false"]
+        for file, test in (
+            (PKG / "faults_test.odin", "test_bridge_refusal_and_retry"),
+            (ROOT / "odin/media_playback/avfoundation/faults_test.odin", "test_decoder_failure_recovery"),
+        ):
+            require(re.search(r"^@\(test\)\s+" + test + r"\s*::", file.read_text(), re.M),
+                    f"missing regression test {test}")
         for package, options, tag in (
             (PKG, on, "bridge"), (PKG, off, "bridge-disabled"),
             (PKG / "consumer", common, "consumer"), (PKG / "decisions", common, "decisions"),
@@ -167,16 +197,20 @@ class Gate:
             flags.append("-debug")
         self.units(stage, flags)
         self.smoke(stage, flags)
-        native = self.build("native", "native", flags)
+        enabled = [*flags, "-define:PIXEL_BUFFER_COUNTERS=true"]
+        consumer = self.build(stage, "consumer", enabled)
+        self.run(stage, [consumer], "PASS external consumer rollback and retry")
+        native = self.build("native", "native", enabled)
         fixtures = self.base / ("clips-"+stage)
         fixtures.mkdir()
         out, _ = self.run("native", [native, fixtures], "PASS threaded lifetime=true imports=1 peak=1",
                           "PASS threaded lifetime=false", "PASS 12 AVC cases 96 readbacks", metal=True)
+        require_lifecycle_evidence(out)
         require(out.count("VALIDATION device_class=MTLDebugDevice command_class=MTLDebugCommandBuffer") == 12
                 and len(re.findall(r"^PATH .* frames=8 ", out, re.M)) == 12
                 and re.search(r"THREADED shown=[1-8] repeated=\d+ last=7", out), "incomplete native run")
         if mode == "speed":
-            bench = self.build("benchmark", "benchmark", flags)
+            bench = self.build("benchmark", "benchmark", enabled)
             raw = self.base / "measurements.txt"
             out, _ = self.run("benchmark", [bench, self.base / "benchmark.mov"])
             raw.write_text(out)
@@ -191,6 +225,10 @@ class Gate:
         self.runtime("debug", "none")
         self.runtime("speed", "speed")
         require(self.logs.keys() == REQUIRED.keys(), "incomplete stage coverage")
+        for stage, name in self.logs.items():
+            log = self.base / name
+            require(name == stage + ".log" and not log.is_symlink() and log.is_file()
+                    and log.read_text().strip(), f"missing evidence: {stage}")
         temporary = self.base / "manifest.partial"
         temporary.write_text(json.dumps(dict(complete=True, failures=[], skipped=[], stages=self.logs)))
         temporary.replace(self.base / "manifest.json")

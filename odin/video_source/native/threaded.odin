@@ -65,7 +65,8 @@ play :: proc(f: ^gt.Fixture, bridge: ^vs.Bridge, s: ^mp.Session, clip: v.Clip) {
 	for _ in 0 ..< 15000 {
 		_ = mp.pump(s)
 		snap := mp.snapshot(s)
-		if snap.shown_slot.present && (count == 0 || snap.shown_slot.value != last.info.slot) {
+		// Resume preserves the old slot for UI state until this request acknowledges a new display.
+		if snap.last_ack.present && snap.shown_slot == snap.last_ack && (count == 0 || snap.shown_slot.value != last.info.slot) {
 			x: Flight
 			begin(&x,f,bridge,clip.size)
 			info := x.result.info
@@ -115,10 +116,14 @@ threaded :: proc(f: ^gt.Fixture, a,b: v.Clip, lifetime: bool) {
 	v.check(found && view.state == .Ready && view.rate == 10,"ready")
 	bridge: vs.Bridge
 	v.check(vs.init(&bridge,&s,gt.renderer(f),2,context.allocator) == .Ok,"bridge")
-	if !lifetime {play(f,&bridge,&s,a)}
+	if !lifetime {
+		pause_active(f,&bridge,&s,a)
+		play(f,&bridge,&s,a)
+	}
 	v.check(mp.seek_ms(&s,0).kind == .OK,"seek first")
 	idle(&s)
 	v.check(mp.pause(&s).kind == .OK,"pause")
+	wait_closed(&s)
 	first: Flight
 	begin(&first,f,&bridge,a.size)
 	v.check(gt.commit(&first.cmd) == .Ok,"submit first")
@@ -164,12 +169,13 @@ threaded :: proc(f: ^gt.Fixture, a,b: v.Clip, lifetime: bool) {
 		v.check(hs.kind == .OK,"held")
 		mp.dispose(&s)
 		v.check(mp.join_destroy(&s).kind == .Busy,"consumer blocks join")
+		read_held(f,&bridge,held,b)
 		mp.release_frame(&held)
 		join(&s)
 	}
 	v.check(vs.destroy(&bridge) == .Ok,"destroy bridge")
 	p, dec, counts := pb.counters(), av.counters(), vs.counters()
-	v.check(av.native_balance() == 0 && dec.retained == dec.released && dec.emissions == dec.emission_drops &&
+	v.check(av.native_balance() == 0 && dec.live_readers == 0 && dec.retained == dec.released && dec.emissions == dec.emission_drops &&
 	        dec.cv_live_bytes == 0 && dec.storage_errors == 0 && dec.event_overflow == 0 &&
 	        dec.locks == 0 && p.locks == 0 && p.upload_calls == 0 && p.input_retained == p.input_released &&
 	        p.wrapper_made == p.wrapper_released && counts.tickets_live == 0,"drain")
