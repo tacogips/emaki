@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""Negative controls for the incomplete region evidence gate."""
+import json
+import os
+import time
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import check
+
+
+class MutationVerdictControls(unittest.TestCase):
+    def test_exact_predicted_discrepancies(self):
+        for field, expected, actual in (("bound", False, True),
+                                        ("cancel", True, False),
+                                        ("retired", False, True),
+                                        ("bound", True, False)):
+            output = (f"trace=skip step=3 field={field} "
+                      f"expected={str(expected).lower()} actual={str(actual).lower()}\n")
+            check.audit_mutation_verdict(output, 1, trace="skip", step=3,
+                                        field=field, expected=expected, actual=actual)
+
+    def test_rejects_survivor_crash_timeout_and_unrelated_output(self):
+        good = "trace=skip step=3 field=bound expected=false actual=true\n"
+        for output, status in (("", 0), (good, 0), (good, -9), (good, 124),
+                               (good.replace("step=3", "step=4"), 1),
+                               (good.replace("field=bound", "field=cancel"), 1),
+                               (good.replace("actual=true", "actual=false"), 1),
+                               (good.replace("trace=skip", "trace=other"), 1),
+                               (good + "compiler error\n", 1),
+                               (good + good, 1), (good.rstrip(), 1)):
+            with self.subTest(output=output, status=status):
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_verdict(output, status, trace="skip", step=3,
+                                                field="bound", expected=False, actual=True)
+
+    def test_rejects_invalid_prediction(self):
+        for trace, step, field, expected, actual in (("../skip", 3, "bound", False, True),
+                ("skip", True, "bound", False, True), ("skip", -1, "bound", False, True),
+                ("skip", 3, "bound extra", False, True), ("skip", 3, "bound", 0, True),
+                ("skip", 3, "bound", False, False)):
+            with self.subTest(trace=trace, step=step, field=field, expected=expected, actual=actual):
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_verdict("", 1, trace=trace, step=step,
+                                                field=field, expected=expected, actual=actual)
+
+    def test_integer_counter_discrepancy_is_exact(self):
+        good = "trace=visible step=2 field=cmd_acq expected=1 actual=0\n"
+        check.audit_mutation_verdict(good, 1, trace="visible", step=2,
+                                    field="cmd_acq", expected=1, actual=0)
+        for output, status in ((good, True), (good.replace("actual=0", "actual=2"), 1),
+                               (good.replace("expected=1", "expected=01"), 1),
+                               (good + "extra\n", 1)):
+            with self.subTest(output=output, status=status):
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_verdict(output, status, trace="visible", step=2,
+                                                field="cmd_acq", expected=1, actual=0)
+        for expected, actual in ((True, 0), (1, False), (-1, 0), (0, -1), (1, 1)):
+            with self.subTest(expected=expected, actual=actual):
+                with self.assertRaises(ValueError):
+                    check.audit_mutation_verdict(good, 1, trace="visible", step=2,
+                                                field="cmd_acq", expected=expected, actual=actual)
+
+
+class QuintVerdictControls(unittest.TestCase):
+    DIRECTED = "ok skip_retry passed 1 test(s)\n1 passing (12ms)\n"
+    RANDOM = "Checked invariants: safe\n[ok] No violation found (42ms at 13 traces/second).\n"
+
+    def test_complete_verdicts(self):
+        check.audit_quint_output(self.DIRECTED, 0, "skip_retry")
+        check.audit_quint_output(self.RANDOM, 0)
+
+    def test_exit_status_must_be_an_integer(self):
+        for status in (False, 0.0, None, "0"):
+            with self.subTest(status=status):
+                with self.assertRaises(ValueError):
+                    check.audit_quint_output(self.RANDOM, status)
+
+    def test_directed_rejects_wrong_incomplete_and_mixed_results(self):
+        for output, status in (
+            (self.DIRECTED, 1), (self.DIRECTED, -9),
+            (self.DIRECTED.replace("skip_retry", "other"), 0),
+            (self.DIRECTED.replace("1 test(s)", "2 test(s)"), 0),
+            (self.DIRECTED.replace(" (12ms)", ""), 0),
+            (self.DIRECTED + self.DIRECTED, 0),
+            (self.DIRECTED + "fail other\n", 0),
+            (self.DIRECTED + self.RANDOM, 0),
+            (self.DIRECTED + "error: backend failed\n", 0),
+        ):
+            with self.subTest(output=output, status=status):
+                with self.assertRaises(ValueError):
+                    check.audit_quint_output(output, status, "skip_retry")
+
+    def test_random_rejects_wrong_incomplete_and_mixed_results(self):
+        for output in (
+            "", self.RANDOM.replace("safe", "other"),
+            self.RANDOM.replace(" at 13 traces/second", ""),
+            self.RANDOM + self.RANDOM, self.RANDOM + self.DIRECTED,
+            self.RANDOM + "[error] unknown\n",
+            self.RANDOM + "Checked invariants: other\n",
+            self.RANDOM + "[ok] No violation found\n",
+        ):
+            with self.subTest(output=output):
+                with self.assertRaises(ValueError):
+                    check.audit_quint_output(output, 0)
+
+    def test_success_cannot_mask_fatal_diagnostics(self):
+        for verdict, directed in ((self.DIRECTED, "skip_retry"), (self.RANDOM, None)):
+            for diagnostic in ("FATAL: backend stopped", "panic: backend stopped",
+                               "Exception: backend stopped", "execution aborted"):
+                with self.subTest(directed=directed, diagnostic=diagnostic):
+                    with self.assertRaises(ValueError):
+                        check.audit_quint_output(verdict + diagnostic + "\n", 0, directed)
+
+
+class RegionInventoryControls(unittest.TestCase):
+    def test_inventory_accepts_real_tests(self):
+        check.require_region_tests()
+
+    def test_missing_duplicate_and_non_test_declarations_are_rejected(self):
+        path = check.ROOT / "odin/video_source/decisions/region_test.odin"
+        original = path.read_text(encoding="utf-8")
+        name = "region_skip_reuse_rejects_old_receipt"
+        for changed in (
+            original.replace(name, name + "_removed"),
+            original + "\n@(test)\n" + name + " :: proc(t: ^testing.T) {}\n",
+            original.replace("@(test)\n" + name, "// @(test)\n" + name),
+        ):
+            with self.subTest(changed=changed[-100:]):
+                with mock.patch.object(Path, "read_text", return_value=changed):
+                    with self.assertRaisesRegex(ValueError, "missing or duplicate"):
+                        check.require_region_tests()
+
+
+class RegionVectorControls(unittest.TestCase):
+    def setUp(self):
+        self.rows = [f"region {p} {ok} {encoded} | 0 0 0"
+                     for p in range(3) for ok in range(2) for encoded in range(2)]
+        self.rows += [f"cancel {p} {success} | 0 0 0"
+                      for p in range(3) for success in range(2)]
+        self.rows += [f"poll {p} {result} {fresh} | 0 0 0"
+                      for p in range(3) for result in range(4) for fresh in range(2)]
+        self.good = "\n".join(self.rows) + "\n"
+
+    def test_accepts_complete_tables_in_any_order(self):
+        check.compare_region_vectors([self.good, "\n".join(reversed(self.rows)) + "\n", self.good])
+
+    def test_transcript_framing_preserves_producer_output(self):
+        transcript = "stdout:\n" + self.good + "\nstderr:\n\nexit=0 duration=1\n"
+        groups = check.re.findall(r"(?ms)^stdout:\n(.*?)\nstderr:\n", transcript)
+        self.assertEqual(groups, [self.good])
+        check.compare_region_vectors(groups * 3)
+        with self.assertRaises(ValueError):
+            check.compare_region_vectors([self.good + "\n"] * 3)
+
+    def test_rejects_missing_duplicate_malformed_and_divergent_tables(self):
+        cases = ["\n".join(self.rows[:-1]) + "\n", self.good + self.rows[0] + "\n",
+                 self.good + "extra\n", self.good.replace(" | ", " |  ", 1),
+                 self.good.replace(" | 0 0 0", " | 1 0 0", 1)]
+        for bad in cases:
+            for index in range(3):
+                with self.subTest(bad=bad, index=index):
+                    outputs = [self.good] * 3
+                    outputs[index] = bad
+                    with self.assertRaises(ValueError):
+                        check.compare_region_vectors(outputs)
+        with self.assertRaises(ValueError):
+            check.compare_region_vectors([self.good, self.good])
+
+
+class TraceEnvelopeControls(unittest.TestCase):
+    def test_rejects_malformed_envelopes_and_actions(self):
+        good = {"#meta": {"status": "ok"},
+                "states": [{"op": "init"}, {"op": "draw"}]}
+        self.assertEqual(check.audit_trace_envelope(good, 1, "trace"), ["init", "draw"])
+        for bad in (None, [], {"#meta": None}, {"#meta": []},
+                    {"#meta": {"status": "error"}, "states": good["states"]},
+                    {"#meta": {"status": "ok"}, "states": None},
+                    {"#meta": {"status": "ok"}, "states": [None, {"op": "draw"}]},
+                    {"#meta": {"status": "ok"}, "states": [{"op": "init"}]},
+                    {"#meta": {"status": "ok"}, "states": [{"op": "draw"}, {"op": "draw"}]},
+                    {"#meta": {"status": "ok"}, "states": [{"op": "init"}, {"op": "other"}]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check.audit_trace_envelope(bad, 1, "trace")
+
+
+class StageTranscriptControls(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-stage-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def test_nonzero_exit_retains_complete_transcript(self):
+        result = subprocess.CompletedProcess(["tool", "arg"], 7,
+                                             stdout="first\nlast\n", stderr="diagnostic\n")
+        with mock.patch.object(check.subprocess, "run", return_value=result):
+            with self.assertRaisesRegex(ValueError, "exited 7"):
+                check.run_stage(self.root, "sample", [["tool", "arg"]])
+        log = (self.root / "sample.log").read_text(encoding="utf-8")
+        for item in ('"argv": ["tool", "arg"]', '"timeout": 900',
+                     "first\nlast\n", "diagnostic\n", "exit=7 duration="):
+            self.assertIn(item, log)
+
+    def test_results_preserve_output_even_with_log_delimiters(self):
+        stdout = "value\nstderr:\nforged\nexit=0 duration=1\n"
+        stderr = "stdout:\nmore\n"
+        result = subprocess.CompletedProcess(["tool"], 0, stdout=stdout, stderr=stderr)
+        results = []
+        with mock.patch.object(check.subprocess, "run", return_value=result):
+            check.run_stage(self.root, "sample", [["tool"]], results=results)
+        self.assertEqual(results, [(stdout, stderr, 0)])
+        with self.assertRaises(ValueError):
+            check.compare_region_vectors([stdout] * 3)
+
+    def test_timeout_is_failure_and_records_partial_output(self):
+        failure = subprocess.TimeoutExpired(["tool"], 900, output=b"partial", stderr=b"detail")
+        with mock.patch.object(check.subprocess, "run", side_effect=failure):
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                check.run_stage(self.root, "sample", [["tool"]])
+        log = (self.root / "sample.log").read_text(encoding="utf-8")
+        for item in ("partial", "detail", "exit=timeout duration="):
+            self.assertIn(item, log)
+
+    def test_failed_command_prevents_later_commands(self):
+        result = subprocess.CompletedProcess(["first"], 1, stdout="", stderr="failed")
+        with mock.patch.object(check.subprocess, "run", return_value=result) as runner:
+            with self.assertRaises(ValueError):
+                check.run_stage(self.root, "sample", [["first"], ["second"]])
+        self.assertEqual(runner.call_count, 1)
+        self.assertNotIn('"second"', (self.root / "sample.log").read_text(encoding="utf-8"))
+
+
+class ModelControlTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-model-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def run_control(self, version="0.35.0\n", second="sharedSkipTest", status=0):
+        outputs = [version, "", "ok skipRetryTest passed 1 test(s)\n1 passing (1ms)\n",
+                   f"ok {second} passed 1 test(s)\n1 passing (1ms)\n"]
+        results = [subprocess.CompletedProcess([], 0, stdout=out, stderr="") for out in outputs]
+        results[-1].returncode = status
+        with mock.patch.object(check.subprocess, "run", side_effect=results) as runner:
+            result = check.region_model_control(self.root)
+        return result, runner
+
+    def test_runs_each_named_test_with_anchored_match(self):
+        result, runner = self.run_control()
+        self.assertEqual(result, "region-model-control.log")
+        self.assertEqual(runner.call_count, 4)
+        self.assertIn("--match=^skipRetryTest$", runner.call_args_list[2].args[0])
+        self.assertIn("--match=^sharedSkipTest$", runner.call_args_list[3].args[0])
+
+    def test_wrong_version_wrong_test_and_failure_are_rejected(self):
+        for kwargs in ({"version": "0.34.0\n"}, {"second": "other"}, {"status": 1}):
+            with self.subTest(kwargs=kwargs):
+                (self.root / "region-model-control.log").unlink(missing_ok=True)
+                with self.assertRaises(ValueError):
+                    self.run_control(**kwargs)
+
+
+class EvidenceControls(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-gate-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+
+    def invoke(self, value):
+        env = os.environ.copy()
+        env.pop("RIELA_VIDEO_EVIDENCE", None)
+        if value is not None:
+            env["RIELA_VIDEO_EVIDENCE"] = str(value)
+        return subprocess.run([sys.executable, "-B", str(Path(check.__file__))],
+                              env=env, capture_output=True, text=True, timeout=15)
+
+    def test_missing_relative_and_outside_rejected(self):
+        for value in (None, "relative", self.root / "missing", Path(tempfile.gettempdir())):
+            with self.subTest(value=value):
+                result = self.invoke(value)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("rejected", result.stderr)
+
+    def test_nonempty_and_symlink_rejected_without_modification(self):
+        existing = self.root / "existing"
+        existing.mkdir()
+        marker = existing / "marker"
+        marker.write_text("keep", encoding="utf-8")
+        target = self.root / "target"
+        target.mkdir()
+        alias = self.root / "alias"
+        alias.symlink_to(target, target_is_directory=True)
+        for value in (existing, alias):
+            with self.subTest(value=value):
+                result = self.invoke(value)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("rejected", result.stderr)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_fresh_evidence_fails_without_manifest(self):
+        evidence = self.root / "fresh"
+        evidence.mkdir()
+        with mock.patch.dict(os.environ, {"RIELA_VIDEO_EVIDENCE": str(evidence)}), \
+                mock.patch.object(check, "package_stages", return_value={"debug": "debug.log", "speed": "speed.log", "deps": "deps.log"}), \
+                mock.patch.object(check, "region_vector_control", return_value="region-vector-control.log"), \
+                mock.patch.object(check, "lean_stage", return_value="lean.log"), \
+                mock.patch.object(check, "region_model_control", return_value="region-model-control.log"), \
+                mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"):
+            self.assertEqual(check.main(), 1)
+        self.assertFalse((evidence / "manifest.json").exists())
+        log = (evidence / "incomplete.log").read_text(encoding="utf-8")
+        for stage in check.REQUIRED:
+            self.assertIn(stage, log)
+        self.assertIn("exit=1", log)
+        self.assertEqual(self.invoke(evidence).returncode, 1)
+
+    def test_parent_traversal_rejected(self):
+        child = self.root / "child"
+        child.mkdir()
+        with self.assertRaises(ValueError):
+            check.evidence_directory(str(child / ".." / "child"))
+
+
+class ManifestControls(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=check.RAVEN, prefix="region-manifest-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.started = time.time_ns()
+        self.data = {"complete": True, "failures": [], "skipped": [],
+                     "stages": {name: name + ".log" for name in check.REQUIRED}}
+        for name in check.REQUIRED:
+            (self.root / (name + ".log")).write_text("output\nexit=0\n", encoding="utf-8")
+        self.write_manifest()
+
+    def write_manifest(self):
+        (self.root / "manifest.json").write_text(json.dumps(self.data), encoding="utf-8")
+
+    def test_valid_inventory(self):
+        self.assertEqual(check.validate_manifest(self.root, self.started), self.data)
+
+    def test_incomplete_and_wrong_inventory(self):
+        for key, value in (("complete", 1), ("failures", ["failed"]),
+                           ("skipped", ["native"]), ("stages", {})):
+            with self.subTest(key=key):
+                original = self.data[key]
+                self.data[key] = value
+                self.write_manifest()
+                with self.assertRaises(ValueError):
+                    check.validate_manifest(self.root, self.started)
+                self.data[key] = original
+
+    def test_extra_fields_and_stages_rejected(self):
+        self.data["unexpected"] = True
+        self.write_manifest()
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+        del self.data["unexpected"]
+        self.data["stages"]["unexpected"] = "lean.log"
+        self.write_manifest()
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_stage_values_must_be_strings_and_distinct(self):
+        for value in (None, False, 0, [], {}, "vectors.log"):
+            with self.subTest(value=value):
+                self.data["stages"]["lean"] = value
+                self.write_manifest()
+                with self.assertRaises(ValueError):
+                    check.validate_manifest(self.root, self.started)
+
+    def test_nonregular_stage_rejected_without_reading_it(self):
+        fifo = self.root / "fifo.log"
+        os.mkfifo(fifo)
+        self.data["stages"]["lean"] = fifo.name
+        self.write_manifest()
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_duplicate_json_key(self):
+        (self.root / "manifest.json").write_text('{"complete":true,"complete":true}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_duplicate_nested_stage_key_and_malformed_json(self):
+        manifest = self.root / "manifest.json"
+        for content in ('{"stages":{"lean":"a","lean":"b"}}', '{'):
+            with self.subTest(content=content):
+                manifest.write_text(content, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    check.validate_manifest(self.root, self.started)
+
+    def test_non_utf8_manifest_rejected(self):
+        (self.root / "manifest.json").write_bytes(b"\xff")
+        with self.assertRaisesRegex(ValueError, "UTF-8"):
+            check.validate_manifest(self.root, self.started)
+
+    def test_manifest_symlink_and_external_hardlinks_rejected(self):
+        manifest = self.root / "manifest.json"
+        alias = self.root.parent / (self.root.name + "-alias")
+        self.addCleanup(lambda: alias.unlink(missing_ok=True))
+        os.link(manifest, alias)
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+        alias.unlink()
+        manifest.rename(alias)
+        manifest.symlink_to(alias)
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_stage_external_hardlink_rejected(self):
+        alias = self.root.parent / (self.root.name + "-stage-alias")
+        self.addCleanup(lambda: alias.unlink(missing_ok=True))
+        os.link(self.root / "lean.log", alias)
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_invalid_paths_and_empty_log(self):
+        for value in ("../outside", "/tmp/outside", "./lean.log", "missing.log", "",
+                      "nested//lean.log", "lean.log/", "lean\x00.log"):
+            with self.subTest(value=value):
+                self.data["stages"]["lean"] = value
+                self.write_manifest()
+                with self.assertRaises(ValueError):
+                    check.validate_manifest(self.root, self.started)
+        self.data["stages"]["lean"] = "lean.log"
+        (self.root / "lean.log").write_text("", encoding="utf-8")
+        self.write_manifest()
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_symlink_and_hardlink_rejected(self):
+        log = self.root / "vectors.log"
+        log.unlink()
+        log.symlink_to(self.root / "lean.log")
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+        log.unlink()
+        os.link(self.root / "lean.log", log)
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_manifest_cannot_be_used_as_stage_log(self):
+        self.data["stages"]["lean"] = "manifest.json"
+        self.write_manifest()
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+        alias = self.root / "manifest-alias.log"
+        os.link(self.root / "manifest.json", alias)
+        self.data["stages"]["lean"] = alias.name
+        self.write_manifest()
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+    def test_nested_symlink_and_directory_rejected(self):
+        nested = self.root / "nested"
+        nested.mkdir()
+        (nested / "alias").symlink_to(self.root, target_is_directory=True)
+        for value in ("nested/alias/lean.log", "nested"):
+            with self.subTest(value=value):
+                self.data["stages"]["lean"] = value
+                self.write_manifest()
+                with self.assertRaises(ValueError):
+                    check.validate_manifest(self.root, self.started)
+    def test_stale_log_and_manifest_rejected(self):
+        log = self.root / "lean.log"
+        os.utime(log, ns=(1, 1))
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+        log.write_text("fresh", encoding="utf-8")
+        os.utime(self.root / "manifest.json", ns=(1, 1))
+        with self.assertRaises(ValueError):
+            check.validate_manifest(self.root, self.started)
+
+
+if __name__ == "__main__":
+    unittest.main()

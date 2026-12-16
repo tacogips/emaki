@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Fail closed until the complete region verification suite exists.
+
+Only the verification node invokes this entry point. A manifest is evidence of
+all stages, not a checklist of files that happen to exist.
+"""
+import json
+import os
+import re
+import stat
+import subprocess
+import time
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[3]
+RAVEN = ROOT / ".raven"
+REQUIRED = (
+    "lean", "vectors", "quint", "replay", "debug", "speed", "deps",
+    "native", "mutations", "benchmark",
+)
+
+
+def audit_mutation_verdict(output, returncode, *, trace, step, field, expected, actual):
+    """Accept only the predeclared first replay mismatch, with no extra output.
+
+    This checks a comparator transcript, not the build, pristine control,
+    mutation anchor, restoration, or provenance of the trace. The future
+    mutation runner must establish those independently.
+    """
+    if type(returncode) is not int or returncode != 1:
+        raise ValueError("mutation comparator did not exit 1")
+    if (not re.fullmatch(r"[A-Za-z0-9_-]+", trace) or
+            type(step) is not int or step < 0 or
+            not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", field) or
+            type(expected) not in (bool, int) or type(actual) is not type(expected) or
+            expected == actual or
+            (type(expected) is int and (expected < 0 or actual < 0))):
+        raise ValueError("invalid predicted discrepancy")
+    def render(value):
+        return str(value).lower() if type(value) is bool else str(value)
+
+    predicted = (f"trace={trace} step={step} field={field} "
+                 f"expected={render(expected)} actual={render(actual)}\n")
+    if output != predicted:
+        raise ValueError("mutation discrepancy differs from prediction")
+
+
+def audit_quint_output(output, returncode, directed=None):
+    """Reject incomplete or ambiguous Quint verdicts, including exit failures.
+
+    This audits only the verdict text; callers must separately check trace
+    counts, coverage, tool identity, and the complete process transcript.
+    """
+    if type(returncode) is not int or returncode != 0:
+        raise ValueError("Quint process did not exit successfully")
+    lines = [line.strip() for line in output.splitlines()]
+    # A successful line must not conceal an additional failure or diagnostic.
+    if any(re.search(r"\b(?:error|fail(?:ed|ure|ing)?|unknown|timeout|fatal|panic|exception|aborted)\b", line, re.I)
+           for line in lines):
+        raise ValueError("Quint output contains a failure diagnostic")
+    tests = [line for line in lines if re.match(r"(?:ok|fail)(?:\s|$)", line, re.I)]
+    summaries = [line for line in lines if re.match(r"\d+\s+(?:passing|failing)\b", line)]
+    invariants = [line for line in lines if line.startswith("Checked invariants")]
+    verdicts = [line for line in lines if re.match(r"\[(?:ok|error|fail)\b", line, re.I)]
+    if directed is not None:
+        if (not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", directed) or
+                tests != [f"ok {directed} passed 1 test(s)"] or
+                len(summaries) != 1 or
+                not re.fullmatch(r"1 passing \(\d+ms\)", summaries[0]) or
+                invariants or verdicts):
+            raise ValueError("invalid directed Quint verdict")
+    elif (tests or summaries or invariants != ["Checked invariants: safe"] or
+          len(verdicts) != 1 or not re.fullmatch(
+              r"\[ok\] No violation found \(\d+ms at \d+ traces/second\)\.", verdicts[0])):
+        raise ValueError("invalid Quint invariant verdict")
+
+
+def evidence_directory(value):
+    if not value:
+        raise ValueError("RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under .raven")
+    path = Path(value)
+    message = "RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under .raven without symlinks"
+    if not path.is_absolute() or not path.is_dir():
+        raise ValueError(message)
+    # Check every component before resolving: even an in-tree symlink can
+    # redirect a supposedly fresh run to existing evidence.
+    if any(part.is_symlink() for part in (path, *path.parents)):
+        raise ValueError(message)
+    try:
+        relative = path.relative_to(RAVEN)
+    except ValueError as exc:
+        raise ValueError(message) from exc
+    if not relative.parts or ".." in relative.parts or any(path.iterdir()):
+        raise ValueError(message)
+    return path
+
+
+def validate_manifest(evidence, started_ns):
+    """Validate a fresh completed manifest and its distinct regular stage logs.
+
+    This does not establish that stage contents are truthful or sufficient; a
+    caller must independently validate each stage before publishing evidence.
+    """
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    manifest = evidence / "manifest.json"
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("manifest must be a regular file")
+    if manifest.stat().st_nlink != 1:
+        raise ValueError("manifest must not have hard links")
+    if manifest.stat().st_mtime_ns < started_ns:
+        raise ValueError("stale manifest")
+    try:
+        with manifest.open(encoding="utf-8") as stream:
+            data = json.load(stream, object_pairs_hook=unique_object)
+    except UnicodeDecodeError as exc:
+        raise ValueError("manifest must be UTF-8 JSON") from exc
+    if not isinstance(data, dict) or set(data) != {"complete", "failures", "skipped", "stages"}:
+        raise ValueError("invalid manifest fields")
+    if data["complete"] is not True or data["failures"] != [] or data["skipped"] != []:
+        raise ValueError("manifest is incomplete")
+    stages = data["stages"]
+    if not isinstance(stages, dict) or set(stages) != set(REQUIRED):
+        raise ValueError("invalid stage inventory")
+    manifest_info = manifest.stat()
+    # The manifest is metadata, never a stage's independent output.  Compare
+    # inode identities as well as names to reject hard links to the manifest.
+    inodes = {(manifest_info.st_dev, manifest_info.st_ino)}
+    for name in REQUIRED:
+        value = stages[name]
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"invalid log path for {name}")
+        path = Path(value)
+        if (path.is_absolute() or "\x00" in value or
+                any(part in ("", "..", ".") for part in value.split("/"))):
+            raise ValueError(f"invalid log path for {name}")
+        current = evidence
+        for part in path.parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"symlink in log path for {name}")
+        try:
+            info = current.stat()
+        except OSError as exc:
+            raise ValueError(f"missing log for {name}") from exc
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                info.st_size == 0 or info.st_mtime_ns < started_ns):
+            raise ValueError(f"invalid or stale log for {name}")
+        identity = (info.st_dev, info.st_ino)
+        if identity in inodes:
+            raise ValueError(f"reused log for {name}")
+        inodes.add(identity)
+    return data
+
+
+def run_stage(evidence, stage, commands, env=None, cwd=ROOT, results=None):
+    """Run bounded foreground checks, retaining their complete transcripts."""
+    log = evidence / (stage + ".log")
+    env = os.environ.copy() if env is None else env
+    with log.open("x", encoding="utf-8") as stream:
+        for command in commands:
+            started = time.monotonic()
+            stream.write(json.dumps({"argv": command, "cwd": str(cwd), "timeout": 900,
+                                     "environment": {k: env.get(k) for k in
+                                                     ("PATH", "HOME", "TMPDIR", "TMP", "TEMP", "MISE_OFFLINE",
+                                                      "MTL_DEBUG_LAYER", "RIELA_VIDEO_EVIDENCE", "RAVEN_TOOL_LEAN", "LEAN_PATH")}}) + "\n")
+            stream.flush()
+            try:
+                process = subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True,
+                                         timeout=900)
+            except subprocess.TimeoutExpired as exc:
+                stream.write(f"stdout={exc.stdout!r}\nstderr={exc.stderr!r}\nexit=timeout duration={time.monotonic()-started:.3f}\n")
+                raise ValueError(f"{stage} timed out; log={log}") from exc
+            except OSError as exc:
+                stream.write(f"launch error={exc!r}\nexit=launch-failed duration={time.monotonic()-started:.3f}\n")
+                raise ValueError(f"{stage} could not start; log={log}") from exc
+            if results is not None:
+                results.append((process.stdout, process.stderr, process.returncode))
+            stream.write(f"stdout:\n{process.stdout}\nstderr:\n{process.stderr}\nexit={process.returncode} duration={time.monotonic()-started:.3f}\n")
+            stream.flush()
+            if process.returncode:
+                raise ValueError(f"{stage} exited {process.returncode}; log={log}")
+            if stage in ("debug", "speed"):
+                output = re.sub(r"\x1b\[[0-9;]*m", "", process.stdout + process.stderr)
+                tests = sum(len(re.findall(r"^@\(test\)", path.read_text(), re.M))
+                            for path in (ROOT / "odin/video_source/decisions").glob("*.odin"))
+                if (not tests or not re.search(rf"Finished {tests} tests?\b", output) or
+                        not re.search(r"(?:All tests were|The test was) successful", output) or
+                        re.search(r"leaked|bad free|panic|FAILED", output, re.I)):
+                    raise ValueError(f"{stage} incomplete test output; log={log}")
+    return log.name
+
+
+def require_region_tests():
+    """Require the named region regressions, independently of the test count."""
+    path = ROOT / "odin/video_source/decisions/region_test.odin"
+    source = path.read_text(encoding="utf-8")
+    required = (
+        "region_effect_contract", "region_skip_cleanup_ownership",
+        "region_poll_lifecycle_contract", "region_skip_preserves_bound_sibling",
+        "region_skip_reuse_rejects_old_receipt",
+    )
+    for name in required:
+        pattern = rf"(?m)^@\(test\)\s*\n{name}\s*::\s*proc\s*\("
+        if len(re.findall(pattern, source)) != 1:
+            raise ValueError(f"missing or duplicate region test: {name}")
+
+
+def lean_environment():
+    """Select the pinned Lean binary, bypassing an unconfigured elan shim."""
+    prefix = subprocess.check_output(["mise", "where", "github:leanprover/lean4"],
+                                     cwd=ROOT, text=True, timeout=60).strip()
+    lean = Path(prefix) / "bin/lean"
+    if not lean.is_absolute() or not lean.is_file():
+        raise ValueError("missing pinned Lean binary")
+    return dict(os.environ, RAVEN_TOOL_LEAN=str(lean),
+                PATH=str(lean.parent) + os.pathsep + os.environ.get("PATH", ""))
+
+
+def lean_stage(evidence):
+    """Compile and independently audit the fixed region theorem inventory."""
+    proof = ROOT / "odin/video_source/region/Verified.lean"
+    required = {
+        "region_spec", "bind_iff", "cleanup_iff", "skip_safe",
+        "cleanup_result", "slot_frame", "receipt_safe", "submit_safe",
+        "terminal_safe", "shared_safe", "skip_not_eligible",
+    }
+    source = proof.read_text(encoding="utf-8")
+    declarations = re.findall(r"(?m)^theorem\s+(\w+)", source)
+    audits = re.findall(r"(?m)^#print axioms\s+(\w+)\s*$", source)
+    if (len(declarations) != len(required) or set(declarations) != required or
+            len(audits) != len(required) or set(audits) != required or
+            re.search(r"\b(?:sorry|admit|axiom|native_decide|unsafe)\b",
+                      re.sub(r"(?m)^#print axioms.*$", "", source))):
+        raise ValueError("incomplete or unsafe Lean theorem inventory")
+    name = run_stage(evidence, "lean", [
+        ["lean", "--version"],
+        [".raven/raven", "lean", "prove", str(proof)],
+        ["lean", "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
+    ], env=lean_environment())
+    output = (evidence / name).read_text(encoding="utf-8")
+    if "version 4.36.0," not in output or "axiom audit ok:" not in output:
+        raise ValueError("Lean version or Raven axiom audit missing")
+    found = re.findall(
+        r"(?m)^'Emaki\.VideoSource\.Region\.(\w+)' "
+        r"(?:does not depend on any axioms|depends on axioms: \[([^]]+)\])$", output)
+    # Both Raven and direct Lean must each report the complete inventory.
+    counts = {item: 0 for item in required}
+    for theorem, axioms in found:
+        if theorem not in counts or (axioms and
+                set(axioms.split(", ")) - {"propext", "Classical.choice", "Quot.sound"}):
+            raise ValueError("unexpected Lean axiom audit")
+        counts[theorem] += 1
+    if any(count != 2 for count in counts.values()):
+        raise ValueError("incomplete or duplicate Lean axiom audit")
+    return name
+
+
+def package_stages(evidence):
+    require_region_tests()
+    # These controls exercise the evidence gate itself. They do not satisfy any
+    # feature stage and cannot authorize publication of a manifest.
+    run_stage(evidence, "controls", [
+        [sys.executable, "-B", "odin/video_source/region/check_test.py"],
+    ])
+    stages = {}
+    for stage, mode in (("debug", "none"), ("speed", "speed")):
+        command = ["odin", "test", "odin/video_source/decisions", "-o:" + mode,
+                   "-vet", "-strict-style", "-warnings-as-errors",
+                   "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
+                   "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                   "-out:" + str(evidence / ("decisions-" + stage))]
+        if stage == "debug":
+            command.append("-debug")
+        stages[stage] = run_stage(evidence, stage, [command])
+    stages["deps"] = run_stage(evidence, "deps", [
+        [sys.executable, "-B", "odin/video_source/deps.py"],
+        [sys.executable, "-B", "odin/video_source/verify_deps.py"],
+        [sys.executable, "-B", "tests/gpu_boundary.py"],
+        [sys.executable, "-B", "tests/gekko_boundary.py"],
+    ])
+    return stages
+
+
+def compare_region_vectors(outputs):
+    """Compare independent producers with an exact, complete input inventory."""
+    if len(outputs) != 3:
+        raise ValueError("expected Lean, debug and speed vector outputs")
+    expected_keys = {f"region {p} {ok} {encoded}" for p in range(3)
+                     for ok in range(2) for encoded in range(2)}
+    expected_keys |= {f"cancel {p} {success}" for p in range(3) for success in range(2)}
+    expected_keys |= {f"poll {p} {result} {fresh}" for p in range(3)
+                      for result in range(4) for fresh in range(2)}
+    tables = []
+    for output in outputs:
+        table = {}
+        for row in output.splitlines():
+            match = re.fullmatch(r"((?:region [0-2] [01] [01]|cancel [0-2] [01]|poll [0-2] [0-3] [01])) \| ([0-2] [01] [01])", row)
+            if not match or match[1] in table:
+                raise ValueError("malformed or duplicate region vector")
+            table[match[1]] = match[2]
+        if table.keys() != expected_keys:
+            raise ValueError("missing or extra region vectors")
+        tables.append(table)
+    if tables[0] != tables[1] or tables[0] != tables[2]:
+        raise ValueError("region vector mismatch")
+
+
+def region_vector_control(evidence):
+    """Compare all twelve basic region decisions in both compiler modes.
+
+    This control is deliberately separate from the full vectors stage: it
+    does not yet cover composed cleanup, receipt gates, or the other families.
+    """
+    proof = ROOT / "odin/video_source/region/Verified.lean"
+    oracle = ROOT / "odin/video_source/region/Oracle.lean"
+    binaries = [evidence / "region-vectors-debug", evidence / "region-vectors-speed"]
+    commands = [
+        ["lean", "-DwarningAsError=true", "-o", str(evidence / "Verified.olean"), str(proof)],
+        ["env", "LEAN_PATH=" + str(evidence), "lean", "--run", str(oracle)],
+    ]
+    for binary, mode in zip(binaries, ("none", "speed")):
+        commands.extend([
+            ["odin", "build", "odin/video_source/region/vectors", "-o:" + mode,
+             "-vet", "-strict-style", "-warnings-as-errors", "-out:" + str(binary)],
+            [str(binary)],
+        ])
+    results = []
+    name = run_stage(evidence, "region-vector-control", commands, env=lean_environment(), results=results)
+    if len(results) != len(commands):
+        raise ValueError("incomplete region vector results")
+    compare_region_vectors([results[index][0] for index in (1, 3, 5)])
+    return name
+
+
+def region_model_control(evidence):
+    """Typecheck and execute the initial region ownership scenarios.
+
+    This is supplemental until trace inventory, replay and the full model
+    inputs are implemented; it cannot authorize the Quint stage or manifest.
+    """
+    model = str(ROOT / "odin/video_source/region/region.qnt")
+    names = ("skipRetryTest", "sharedSkipTest")
+    declarations = re.findall(r"(?m)^\s*run\s+(\w+)\s*=", Path(model).read_text())
+    if sorted(declarations) != sorted(names):
+        raise ValueError("region model directed inventory drift")
+    results = []
+    name = run_stage(evidence, "region-model-control", [
+        ["quint", "--version"],
+        ["quint", "typecheck", model],
+        *[["quint", "test", model, "--backend=rust", "--match=^" + test + "$",
+           "--seed=69374795", "--max-samples=1"] for test in names],
+    ], cwd=RAVEN, results=results)
+    if len(results) != 2 + len(names) or results[0][0].strip() != "0.35.0":
+        raise ValueError("incomplete region model transcript or wrong Quint version")
+    for test, (stdout, stderr, status) in zip(names, results[2:]):
+        audit_quint_output(stdout + "\n" + stderr, status, test)
+    return name
+
+
+def audit_trace_envelope(trace, steps, path):
+    """Check the supplemental trace shape before inspecting its actions."""
+    if not isinstance(trace, dict) or not isinstance(trace.get("#meta"), dict):
+        raise ValueError(f"malformed trace envelope: {path}")
+    states = trace.get("states")
+    if (trace["#meta"].get("status") != "ok" or not isinstance(states, list) or
+            any(not isinstance(state, dict) for state in states) or
+            len(states) != steps + 1 or states[0].get("op") != "init" or
+            any(state.get("op") not in {"draw", "cancel", "finish", "seek"}
+                for state in states[1:])):
+        raise ValueError(f"malformed or incomplete trace: {path}")
+    return [state["op"] for state in states]
+
+
+def region_trace_control(evidence):
+    """Generate bounded directed and seeded traces for the ownership model.
+
+    These are replay inputs, not proof that the production adapter agrees with
+    the model. The full Quint stage additionally needs the approved lifecycle
+    coverage and executable replay.
+    """
+    work = evidence / "region-traces"
+    work.mkdir()
+    model = str(ROOT / "odin/video_source/region/region.qnt")
+    directed = {"skipRetryTest": 5, "sharedSkipTest": 4}
+    commands = []
+    for name in directed:
+        commands.append(["quint", "test", model, "--backend=rust", "--match=^" + name + "$",
+                         "--seed=69374795", "--max-samples=1", "--out-itf=" + name + ".{seq}.itf.json"])
+    for seed in (69374795, 69374796):
+        commands.append(["quint", "run", model, "--backend=rust", "--init=init", "--step=step",
+                         "--invariant=safe", "--seed=" + str(seed), "--max-samples=100",
+                         "--n-traces=100", "--max-steps=40",
+                         "--out-itf=random-" + str(seed) + ".{seq}.itf.json"])
+    results = []
+    name = run_stage(evidence, "region-trace-control", commands, cwd=work, results=results)
+    if len(results) != len(commands):
+        raise ValueError("incomplete trace generation transcript")
+    for index, test in enumerate(directed):
+        stdout, stderr, status = results[index]
+        audit_quint_output(stdout + "\n" + stderr, status, test)
+    for stdout, stderr, status in results[len(directed):]:
+        audit_quint_output(stdout + "\n" + stderr, status)
+
+    files = []
+    observed = set()
+    expected_directed = {
+        "skipRetryTest": ["init", "draw", "cancel", "cancel", "draw", "finish"],
+        "sharedSkipTest": ["init", "draw", "draw", "seek", "finish"],
+    }
+    for prefix, count, steps in [*((key, 1, value) for key, value in directed.items()),
+                                  ("random-69374795", 100, 40), ("random-69374796", 100, 40)]:
+        # Both quint test and quint run expand {seq} from zero on the Rust backend.
+        paths = [work / f"{prefix}.{i}.itf.json" for i in range(count)]
+        actual = set(work.glob(prefix + ".*.itf.json"))
+        if len(actual) != count:
+            raise ValueError(f"wrong trace count for {prefix}")
+        if actual != set(paths):
+            raise ValueError(f"wrong trace indices for {prefix}")
+        for path in paths:
+            def unique(pairs):
+                result = {}
+                for key, value in pairs:
+                    if key in result:
+                        raise ValueError(f"duplicate trace key: {key}")
+                    result[key] = value
+                return result
+            if path.is_symlink() or not path.is_file():
+                raise ValueError(f"invalid trace file: {path}")
+            trace = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique,
+                               parse_constant=lambda value: (_ for _ in ()).throw(ValueError(value)))
+            ops = audit_trace_envelope(trace, steps, path)
+            if prefix in expected_directed and ops != expected_directed[prefix]:
+                raise ValueError(f"wrong directed trace actions: {path}")
+            observed.update(ops[1:])
+            files.append(path)
+    all_traces = set(work.glob("*.itf.json"))
+    if (len(files) != 202 or set(files) != all_traces or
+            observed != {"draw", "cancel", "finish", "seek"}):
+        raise ValueError("trace inventory or operation coverage mismatch")
+    return name
+
+
+def main():
+    try:
+        evidence = evidence_directory(os.environ.get("RIELA_VIDEO_EVIDENCE"))
+        stages = package_stages(evidence)
+        region_vector_control(evidence)
+        stages["lean"] = lean_stage(evidence)
+        region_model_control(evidence)
+        region_trace_control(evidence)
+        # Do not publish a partial manifest or pretend that existing parent
+        # checks cover the new feature. This gate must be replaced with the
+        # actual stage runners and strict validation as they are implemented.
+        log = evidence / "incomplete.log"
+        with log.open("x", encoding="utf-8") as stream:
+            stream.write("Region verification suite is incomplete.\n")
+            stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
+            stream.write("Unimplemented stages: vectors, quint, replay, native, mutations, benchmark; debug, speed and deps need region acceptance coverage\n")
+            stream.write("exit=1\n")
+        print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as exc:
+        print(f"region verification rejected: {exc}; exit=1", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

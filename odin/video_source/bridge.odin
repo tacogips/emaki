@@ -122,13 +122,13 @@ retire :: proc(b: ^Bridge, i: u32) {
 }
 
 @(private)
-cancel :: proc(b: ^Bridge, t: pb.Ticket) -> pb.Status {
+cancel :: proc(b: ^Bridge, t: pb.Ticket) -> (pb.Status, d.Poll_Effect) {
 	add(&counts.cancels)
 	st := pb.cancel(&b.pool, t)
 	effect := d.cancel_effect(b.slots[t.slot].phase, st == .Ok)
 	record(b.records[t.slot], .Cancel, effect.phase, st)
 	if effect.retired {retire(b, t.slot)}
-	return st
+	return st, effect
 }
 
 discarded :: proc(b: ^Bridge, r: Receipt) -> pb.Status {
@@ -136,7 +136,8 @@ discarded :: proc(b: ^Bridge, r: Receipt) -> pb.Status {
 	b.busy = true
 	defer b.busy = false
 	if st := gate(b, r, .Discard); st != .Ok {return st}
-	return cancel(b, r.ticket)
+	st, _ := cancel(b, r.ticket)
+	return st
 }
 
 poll :: proc(b: ^Bridge, r: Receipt) -> (pb.Status, bool) {
@@ -170,11 +171,23 @@ drop :: proc(f: ^mp.Frame, event: Event, phase: Phase) {
 // Only a Bound result followed by a current() check in this same owner turn
 // may be submitted. Poll to completion before publication or target reuse.
 encode :: proc(b: ^Bridge, cmd: ^gpu.Command, target: ^gpu.Target) -> (res: Result) {
+	res, _ = encode_impl(b, nil, cmd, target, nil)
+	return
+}
+
+// A successful skip returns encoded=false and does not create command debt.
+encode_region :: proc(b: ^Bridge, renderer: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, region: pb.Region) -> (result: Result, encoded: bool) {
+	value := region
+	return encode_impl(b, renderer, cmd, target, &value)
+}
+
+@(private)
+encode_impl :: proc(b: ^Bridge, renderer: ^gpu.Renderer, cmd: ^gpu.Command, target: ^gpu.Target, region: ^pb.Region) -> (res: Result, encoded: bool) {
 	res.gpu = guard(b)
 	if res.gpu != .Ok {return}
 	b.busy = true
 	defer b.busy = false
-	pre := d.preflight(cmd != nil && target != nil, b.used, b.capacity)
+	pre := d.preflight(cmd != nil && target != nil && (region == nil || renderer != nil), b.used, b.capacity)
 	if pre == .Input {res.gpu = .Input; return}
 	if pre == .Full {res.gpu = .Full; return}
 	id := mp.session_id(b.session)
@@ -227,20 +240,35 @@ encode :: proc(b: ^Bridge, cmd: ^gpu.Command, target: ^gpu.Target) -> (res: Resu
 	if route == .Software_Copy {CFRelease(buf)}
 	drop(&f, e, res.phase)
 	if status != .Ok {return}
+	should_cancel, drew := false, false
 	switch {
 	case img.path != want: res.gpu = .Mapping
 	case img.size != [2]int{int(res.info.w), int(res.info.h)}: res.gpu = .Dimensions
+	case region != nil && renderer != b.renderer: res.gpu = .Device
 	case:
 		add(&counts.draw_calls)
-		res.gpu = pb.draw(&b.pool, img.ticket, b.renderer, cmd, target, .Straight)
-		res.phase = d.draw_effect(res.phase, res.gpu == .Ok)
-		b.slots[img.ticket.slot].phase = res.phase
-		record(e, .Draw, res.phase, res.gpu)
+		drew = true
+		if region == nil {
+			res.gpu = pb.draw(&b.pool, img.ticket, b.renderer, cmd, target, .Straight)
+			res.phase = d.draw_effect(res.phase, res.gpu == .Ok)
+			encoded = res.gpu == .Ok
+		} else {
+			res.gpu, encoded = pb.draw_region(&b.pool, img.ticket, b.renderer, cmd, target, .Straight, region^)
+		}
 	}
-	if res.gpu != .Ok {
-		res.cleanup = cancel(b, img.ticket)
-		if res.cleanup == .Ok {
-			res.phase = .Vacant
+	if region != nil {
+		effect := d.region_effect(res.phase, res.gpu == .Ok, encoded)
+		res.phase, encoded, should_cancel = effect.phase, effect.bound, effect.cancel
+	} else {
+		should_cancel = res.gpu != .Ok
+	}
+	b.slots[img.ticket.slot].phase = res.phase
+	if drew {record(e, .Draw, res.phase, res.gpu)}
+	if should_cancel {
+		effect: d.Poll_Effect
+		res.cleanup, effect = cancel(b, img.ticket)
+		res.phase = effect.phase
+		if effect.retired {
 			res.receipt = {}
 		}
 	}
