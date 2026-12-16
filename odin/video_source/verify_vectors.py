@@ -1,6 +1,8 @@
 """Independent Lean and Odin processes. The Odin executable receives only inputs."""
 from collections import Counter
 import os
+import json
+import time
 from pathlib import Path
 import re
 import subprocess
@@ -72,6 +74,7 @@ def verify(work):
     def run(name, *cmd):
         print("+", *cmd, flush=True)
         log = work / name
+        start = time.monotonic_ns()
         with log.open("xb") as output:
             try:
                 result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=output,
@@ -80,6 +83,9 @@ def verify(work):
                 (work / (name + ".status")).write_text("timeout after 300 seconds\n")
                 raise
         (work / (name + ".status")).write_text(f"exit {result.returncode}\n")
+        record = dict(argv=list(map(str, result.args)), cwd=str(ROOT), exit=result.returncode,
+                      duration_ns=time.monotonic_ns() - start)
+        (work / (name + ".json")).write_text(json.dumps(record))
         text = log.read_text()
         if result.returncode:
             print(text)

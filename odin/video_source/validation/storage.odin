@@ -26,11 +26,13 @@ change :: proc(s: ^Storage, image: uintptr, size: u64, owner: int, take: bool) {
 		check(entry.size == size, "inconsistent image size")
 		if take {
 			if owner == 2 {check(entry.refs[1] > 0, "direct image lacks provider backing")}
+			check(entry.refs[owner] < max(u64), "CV reference overflow")
 			entry.refs[owner] += 1
 		} else {
 			check(entry.refs[owner] > 0, "unmatched image release")
 			entry.refs[owner] -= 1
 			if entry.refs == {} {
+				check(s.live >= size, "CV storage underflow")
 				s.live -= size
 				entry = {}
 			}

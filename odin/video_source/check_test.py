@@ -81,6 +81,112 @@ class PreflightNegativeControls(unittest.TestCase):
                 gate.verify()
         self.assertFalse((self.root / "manifest.json").exists())
 
+    def test_complete_stage_names_do_not_override_open_review_findings(self):
+        from check import REQUIRED
+        gate = Gate(self.root, os.environ.copy())
+        gate.logs = {stage: stage + ".log" for stage in REQUIRED}
+        with patch.object(gate, "logic"), patch.object(gate, "run"), patch.object(gate, "runtime"):
+            with self.assertRaisesRegex(ValueError, "missing evidence"):
+                gate.verify()
+        self.assertFalse((self.root / "manifest.json").exists())
+
+    def test_lifecycle_evidence_requires_each_exact_marker_once(self):
+        from check import require_lifecycle_evidence
+        pause = "PASS active pause, worker closed, reacquired"
+        held = "PASS disposed veto, held pixels, input/full/target/unbound device"
+        require_lifecycle_evidence(f"{pause}\n{held}\n")
+        for output in ("PASS threaded lifetime=false\n", pause, held,
+                       f"{pause}\n{held}\n{held}\n", f"prefix {pause}\n{held}\n"):
+            with self.subTest(output=output), self.assertRaisesRegex(ValueError, "lifecycle evidence"):
+                require_lifecycle_evidence(output)
+
+    def test_runtime_serializes_shared_avfoundation_counters(self):
+        from check import PKG, ROOT
+        import re
+
+        gate = Gate(self.root, os.environ.copy())
+        calls = []
+
+        def fake_run(stage, args, *markers, **kwargs):
+            calls.append(args)
+            if args[:2] == ["odin", "build"]:
+                raise StopIteration
+            package = Path(args[2])
+            count = sum(len(re.findall(r"^@\(test\)", f.read_text(), re.M))
+                        for f in package.glob("*.odin"))
+            success = "The test was successful" if count == 1 else "All tests were successful"
+            return f"Finished {count} tests\n{success}", ""
+
+        with patch.object(gate, "run", side_effect=fake_run):
+            with self.assertRaises(StopIteration):
+                gate.runtime("debug", "none")
+        self.assertEqual(len(calls), 6)
+        bridge, disabled, consumer, decisions, avfoundation = calls[:5]
+        self.assertEqual(Path(consumer[2]), PKG / "consumer")
+        self.assertIn("-define:VIDEO_SOURCE_COUNTERS=false", disabled)
+        self.assertEqual(Path(bridge[2]), PKG)
+        self.assertIn("-define:PIXEL_BUFFER_COUNTERS=true", bridge)
+        self.assertEqual(Path(decisions[2]), PKG / "decisions")
+        self.assertFalse(any(str(arg).startswith("-define:VIDEO_SOURCE_COUNTERS=") or
+                             str(arg).startswith("-define:PIXEL_BUFFER_COUNTERS=")
+                             for arg in decisions))
+        self.assertEqual(Path(avfoundation[2]), ROOT / "odin/media_playback/avfoundation")
+        self.assertIn("-define:VIDEO_SOURCE_COUNTERS=true", avfoundation)
+        self.assertIn("-define:ODIN_TEST_THREADS=1", avfoundation)
+        self.assertNotIn("-define:PIXEL_BUFFER_COUNTERS=true", avfoundation)
+        self.assertIn("-define:ODIN_TEST_THREADS=1", bridge)
+        self.assertIn("-define:ODIN_TEST_THREADS=1", decisions)
+
+    def test_runtime_builds_disabled_counter_smoke_separately(self):
+        from check import PKG
+        import re
+
+        gate = Gate(self.root, os.environ.copy())
+        calls = []
+
+        def fake_run(stage, args, *markers, **kwargs):
+            calls.append(args)
+            if args[:2] == ["odin", "test"]:
+                package = Path(args[2])
+                count = sum(len(re.findall(r"^@\(test\)", f.read_text(), re.M))
+                            for f in package.glob("*.odin"))
+                success = "The test was successful" if count == 1 else "All tests were successful"
+                return f"Finished {count} tests\n{success}", ""
+            if args[:2] == ["odin", "build"]:
+                raise StopIteration
+            self.fail(f"unexpected command before disabled build: {args}")
+
+        for mode in ("none", "speed"):
+            calls.clear()
+            with self.subTest(mode=mode), patch.object(gate, "run", side_effect=fake_run):
+                with self.assertRaises(StopIteration):
+                    gate.runtime("debug", mode)
+            build = calls[-1]
+            self.assertEqual(Path(build[2]), PKG / "bridge_smoke")
+            self.assertIn("-define:VIDEO_SOURCE_COUNTERS=false", build)
+            self.assertNotIn("-define:VIDEO_SOURCE_COUNTERS=true", build)
+            self.assertIn("-define:PIXEL_BUFFER_COUNTERS=false", build)
+            self.assertIn("-o:" + mode, build)
+            self.assertIn(f"-out:{self.root}/bridge-smoke-disabled-debug", build)
+
+    def test_lean_record_must_match_actual_command_and_exit(self):
+        import json
+        from check import lean_evidence, ROOT
+        command = ["lean", "--version"]
+        record = dict(argv=command, cwd=str(ROOT), exit=0, duration_ns=12)
+        (self.root / "version").write_text("Lean")
+        status = self.root / "version.status"
+        status.write_text("exit 0")
+        path = self.root / "version.json"
+        path.write_text(json.dumps(record))
+        lean_evidence(self.root, "version", command)
+        for change in (dict(argv=["true"]), dict(cwd="/"), dict(exit=1), dict(duration_ns=0), {}):
+            path.write_text(json.dumps(record | change))
+            if not change:
+                status.write_text("exit 1")
+            with self.assertRaises(ValueError):
+                lean_evidence(self.root, "version", command)
+
     def test_launch_failure_and_timeout_are_logged_and_rejected(self):
         gate = Gate(self.root, os.environ.copy())
         with self.assertRaises(OSError):
