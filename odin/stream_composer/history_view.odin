@@ -19,6 +19,7 @@ Row :: struct {
 
 @(private)
 History_Line :: struct {
+	sprite: ^History_Sprite,
 	view: dv.View,
 	display: mv.Display_Map,
 	line: tx.Line,
@@ -50,6 +51,7 @@ History_Projection :: struct {
 page_release :: proc(p: ^History_Page,a: runtime.Allocator) {
 	for line,i in p.lines[:p.count] {
 		if p.owned[i] {
+			uncache(line)
 			tx.line_destroy(&line.line)
 			mv.display_map_destroy(&line.display)
 			dv.destroy(&line.view)
