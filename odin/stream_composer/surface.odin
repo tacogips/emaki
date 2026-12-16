@@ -118,7 +118,7 @@ detach_renderer :: proc(c: ^Composer) -> Error {
 	defer s.phase = .Idle
 	p := s.surface
 	if p == nil {return .None}
-	if p.slot.ticket != 0 || p.history.reserved {return .Busy}
+	if s.host.window != nil || p.slot.ticket != 0 || p.history.reserved {return .Busy}
 	cancel_capture(s)
 	if s.options.mode == .Rich {
 		if rp.painter_destroy(&p.rich) != .None {return .Paint}

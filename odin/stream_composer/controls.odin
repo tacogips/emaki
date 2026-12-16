@@ -94,6 +94,12 @@ insert_locked :: proc(s: ^Owner,text: string) -> Result {
 	if s.options.mode == .Rich {return panel_dispatch(s,{kind=.Insert,text=text})}
 	engine := &s.input.code
 	if !ed.engine_allows_text_input(engine) {return {handled=true}}
+	return replace_code_selection(s,text)
+}
+
+@(private)
+replace_code_selection :: proc(s: ^Owner,text: string) -> Result {
+	engine := &s.input.code
 	sel := ed.engine_selection(engine)
 	from,to := doc.selection_from(sel),doc.selection_to(sel)
 	if uint(len(text)) > uint(max(int))-from {return {err=.Overflow}}
@@ -124,6 +130,36 @@ key_locked :: proc(s: ^Owner,name: string,mods: win.Modifiers) -> Result {
 		if r := resolve_mark(s); r.err != .None {return r}
 	}
 	if s.options.mode == .Rich {return panel_dispatch(s,{kind=.Key,key=name,mods=mods})}
+	if mods == {.Command} {
+		engine := &s.input.code
+		clip := s.options.clipboard
+		if strings.equal_fold(name,"a") {
+			before := ed.engine_selection(engine)
+			ed.engine_select_all(engine)
+			changed := before != ed.engine_selection(engine)
+			return resync_after(s,{handled=true,changed=changed,redraw=changed})
+		}
+		cut := strings.equal_fold(name,"x")
+		if cut || strings.equal_fold(name,"c") {
+			if cut && !ed.engine_allows_text_input(engine) {return {handled=true}}
+			value := ed.engine_selected_text(engine)
+			if len(value) == 0 {return {handled=true}}
+			if clip.write == nil || !clip.write(clip.user,value) {return {handled=true,err=.Clipboard}}
+			if cut {return replace_code_selection(s,"")}
+			return {handled=true}
+		}
+		if strings.equal_fold(name,"v") {
+			if !ed.engine_allows_text_input(engine) {return {handled=true}}
+			if clip.read == nil {return {handled=true,err=.Clipboard}}
+			value,present,ok := clip.read(clip.user)
+			if !ok || (present && !utf8.valid_string(value)) {return {handled=true,err=.Clipboard}}
+			if !present {return {handled=true}}
+			owned,err := strings.clone(value,s.a)
+			if err != nil {return {handled=true,err=.Allocation}}
+			defer delete(owned,s.a)
+			return replace_code_selection(s,owned)
+		}
+	}
 	if enter && mods == {} {return insert_locked(s,"\n")}
 	if strings.equal_fold(name,"z") && (mods == {.Command} || mods == {.Command,.Shift}) {
 		engine := &s.input.code

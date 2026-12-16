@@ -60,6 +60,7 @@ Bundle :: struct {
 
 @(private)
 Owner :: struct {
+	host: Native_Input,
 	surface: ^Surface,
 	capture: Capture,
 	a,maps: runtime.Allocator,
@@ -266,13 +267,28 @@ submit_locked :: proc(s: ^Owner) -> Result {
 	defer destroy_event(&event,s.a)
 	next,err := new_bundle(s,"",nil)
 	if err != .None {r.err = err;return r}
+	serial := s.host.serial
+	if s.host.window != nil {
+		serial = u64(reserve_ticket())
+		if serial == 0 {drop_bundle(s,next);r.err = .Overflow;return r}
+	}
+	if r.err = rebind(s,s.input,next); r.err != .None {drop_bundle(s,next);return r}
 	u := History_Update{kind=.Submit,chunk=event.text}
 	r.err = transcript_apply(&s.transcript,s.transcript.view.viewport,&u)
-	if r.err != .None {drop_bundle(s,next);return r}
+	if r.err != .None {
+		restored := rebind(s,next,s.input)
+		assert(restored == .None)
+		drop_bundle(s,next)
+		return r
+	}
 	assert(u64(u.index) == id)
 	old := s.input
 	cancel_capture(s)
 	publish_input(s,next)
+	if s.host.window != nil {
+		s.host.serial = serial
+		serial_slot(s.host.native.view)^ = serial
+	}
 	if s.surface == nil || s.surface.slot.bundle != old {drop_bundle(s,old)}
 	r.submitted,r.changed,r.redraw,r.id = true,true,true,id
 	if s.options.sink != nil {

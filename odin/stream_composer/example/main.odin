@@ -4,7 +4,10 @@
 package main
 
 import "base:runtime"
+import "base:intrinsics"
+import AK "vendor:darwin/AppKit"
 import "core:fmt"
+import "core:strings"
 import "core:os"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
@@ -15,6 +18,9 @@ import ime "../../../vendor/gekko/ime"
 
 Host :: struct {
 	ctx: runtime.Context,
+	view: ^NS.Object,
+	bound,active: bool,
+	fail_entry,tripped: bool,
 	c: sc.Composer,
 	w: ^win.Window,
 	timer: ^NS.Timer,
@@ -24,6 +30,34 @@ Host :: struct {
 	sent,shown,discarded,phase,ticks: int,
 	deferred,failed,attached,closed: bool,
 	reply: u64,
+}
+
+probe_allocator :: proc(data: rawptr,mode: runtime.Allocator_Mode,size,alignment: int,
+                        old: rawptr,old_size: int,loc := #caller_location) -> ([]byte,runtime.Allocator_Error) {
+	h := (^Host)(data)
+	#partial switch mode {
+	case .Alloc,.Alloc_Non_Zeroed,.Resize,.Resize_Non_Zeroed:
+		if h.fail_entry && loc.procedure == "entry_new" && strings.has_suffix(loc.file_path,"/stream/stream.odin") {
+			h.tripped = true
+			return nil,.Out_Of_Memory
+		}
+	}
+	a := h.ctx.allocator
+	return a.procedure(a.data,mode,size,alignment,old,old_size,loc)
+}
+
+rollback_probe :: proc(h: ^Host) -> bool {
+	before := ime.bound_session(h.view)
+	if before == nil {return false}
+	h.fail_entry = true
+	r := sc.key(&h.c,"enter",{.Command})
+	h.fail_entry = false
+	d,e := sc.draft(&h.c)
+	n,he := sc.history_count(&h.c)
+	return h.tripped && r.err == .Allocation && !r.submitted && h.sent == 0 &&
+	       e == .None && d.text == "こんにちは" && n == 0 && he == .None &&
+	       ime.bound_session(h.view) == before &&
+	       intrinsics.objc_send(NS._NSRange,h.view,"selectedRange").location == 5
 }
 
 submitted :: proc(user: rawptr,event: sc.Event) {
@@ -47,6 +81,9 @@ init_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,r: ^gpu.Rende
 	h.w = w
 	if sc.attach_renderer(&h.c,r) != .None {return false}
 	h.attached = true
+	if sc.attach_input(&h.c,w,native) != .None {return false}
+	h.bound = true
+	h.view = (^NS.Object)(native.view)
 	h.block = NS.Block_createLocalWithParam(h,tick)
 	if h.block == nil {return false}
 	h.timer = NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.016,true,auto_cast h.block)
@@ -68,7 +105,16 @@ refresh_geometry :: proc(h: ^Host) -> bool {
 	m,ok := win.current_metrics(h.w)
 	if !ok {return false}
 	box := gpu.Rect{0,0,m.width,m.height}
-	return sc.configure(&h.c,box,box,m,true).err == .None
+	return sc.configure(&h.c,box,box,m,h.active).err == .None
+}
+
+on_focus :: proc(w: ^win.Window,user: rawptr,active: bool) {
+	h := (^Host)(user)
+	h.active = active
+	if h.bound && !h.closed {
+		_ = refresh_geometry(h)
+		win.request_display(w)
+	}
 }
 
 on_pointer :: proc(w: ^win.Window,user: rawptr,event: win.Pointer) {
@@ -95,7 +141,7 @@ draw :: proc(w: ^win.Window,user: rawptr,f: win.Frame) -> bool {
 	if status != .None {return false}
 	m := f.metrics
 	box := gpu.Rect{0,0,m.width,m.height}
-	if sc.configure(&h.c,box,box,m,true).err != .None {return false}
+	if sc.configure(&h.c,box,box,m,h.active).err != .None {return false}
 	ticket,e := sc.encode_frame(&h.c,f)
 	if e == .Busy {h.deferred = true;return win.defer_frame(w)}
 	if e != .None {fmt.eprintln("encode",e);return false}
@@ -103,15 +149,56 @@ draw :: proc(w: ^win.Window,user: rawptr,f: win.Frame) -> bool {
 	return true
 }
 
+native_text :: proc(h: ^Host,text: string,mark: bool) -> bool {
+	obj := NS.String.alloc()->initWithBytes(raw_data(text),NS.UInteger(len(text)),NS.UTF8StringEncoding)
+	if obj == nil {return false}
+	defer obj->release()
+	missing := NS._NSRange{NS.UInteger(ime.NOT_FOUND),0}
+	if mark {
+		intrinsics.objc_send(nil,h.view,"setMarkedText:selectedRange:replacementRange:",obj,NS._NSRange{4,0},missing)
+	} else {
+		intrinsics.objc_send(nil,h.view,"insertText:replacementRange:",obj,missing)
+	}
+	return intrinsics.objc_send(bool,h.view,"hasMarkedText") == mark && sc.input_error(&h.c) == .None
+}
+
+command_return :: proc(h: ^Host,repeated: bool,keypad := false) -> bool {
+	text := "\x03" if keypad else "\r"
+	obj := NS.String.alloc()->initWithBytes(raw_data(text),1,NS.UTF8StringEncoding)
+	if obj == nil {return false}
+	defer obj->release()
+	flags := NS.UInteger(1<<20)
+	if keypad {flags |= 1<<21}
+	event := AK.Event.keyEventWithType(.KeyDown,{},transmute(AK.EventModifierFlags)flags,0,0,nil,obj,obj,repeated,76 if keypad else 36)
+	if event == nil || !intrinsics.objc_send(bool,h.view,"performKeyEquivalent:",event) {return false}
+	if keypad {
+		letter := NS.String.alloc()->initWithBytes(raw_data(string("x")),1,NS.UTF8StringEncoding)
+		if letter == nil {return false}
+		defer letter->release()
+		typed := AK.Event.keyEventWithType(.KeyDown,{},transmute(AK.EventModifierFlags)NS.UInteger(0),0,0,nil,letter,letter,false,7)
+		if typed == nil {return false}
+		intrinsics.objc_send(nil,h.view,"keyDown:",typed)
+	}
+	intrinsics.objc_send(nil,h.view,"keyDown:",event)
+	if keypad {
+		d,e := sc.draft(&h.c)
+		if e != .None || d.text != "x" {return false}
+		intrinsics.objc_send(nil,h.view,"doCommandBySelector:",intrinsics.objc_find_selector("deleteBackward:"))
+		d,e = sc.draft(&h.c)
+		if e != .None || d.text != "" {return false}
+	}
+	return sc.input_error(&h.c) == .None
+}
+
 advance :: proc(h: ^Host) -> bool {
 	c := &h.c
 	switch h.phase {
 	case 0:
-		r := sc.deliver(c,.Mark,"こんにち",{4,0},ime.MISSING)
-		if r.err != .None || sc.key(c,"enter",{.Command}).submitted {return false}
+		if !native_text(h,"こんにち",true) || !command_return(h,false) || h.sent != 0 {return false}
 	case 1:
-		if sc.deliver(c,.Insert,"こんにちは",ime.MISSING,ime.MISSING).err != .None {return false}
-		if !sc.key(c,"enter",{.Command}).submitted || h.sent != 1 {return false}
+		if !native_text(h,"こんにちは",false) || !command_return(h,true) || h.sent != 0 {return false}
+		if !rollback_probe(h) {return false}
+		if !command_return(h,false,true) || h.sent != 1 {return false}
 		id,e := sc.start_stream(c)
 		if e != .None || id != 1 {return false}
 		h.reply = id
@@ -121,8 +208,15 @@ advance :: proc(h: ^Host) -> bool {
 		if !ok || e != .None {return false}
 	case 4:
 		ok,e := sc.finish_stream(c,h.reply)
-		if !ok || e != .None || !sc.insert_text(c,"次の質問").changed {return false}
+		if !ok || e != .None || !native_text(h,"次の質問",false) {return false}
 	case 5:
+		intrinsics.objc_send(nil,h.view,"selectAll:",rawptr(nil))
+		r := intrinsics.objc_send(NS._NSRange,h.view,"selectedRange")
+		if r.location != 0 || r.length != 4 {return false}
+		if sc.focus(c,.History).err != .None {return false}
+		if intrinsics.objc_send(NS._NSRange,h.view,"selectedRange").location != NS.UInteger(ime.NOT_FOUND) {return false}
+		if !command_return(h,false) || h.sent != 1 {return false}
+		if sc.focus(c,.Editor).err != .None {return false}
 		v,ok,e := sc.history_at(c,1)
 		d,de := sc.draft(c)
 		if !ok || e != .None || v.streaming || v.content != "Hello, 世界" ||
@@ -141,7 +235,7 @@ tick :: proc "c" (user: rawptr,timer: ^NS.Timer) {
 	context = h.ctx
 	NS.scoped_autoreleasepool()
 	h.ticks += 1
-	if h.ticks > 1200 || h.failed {
+	if h.ticks > 300 || h.failed {
 		h.failed = true
 		win.request_close(h.w)
 		return
@@ -150,6 +244,16 @@ tick :: proc "c" (user: rawptr,timer: ^NS.Timer) {
 	if e == .Busy {return}
 	if e != .None {h.failed = true;return}
 	if h.deferred {win.request_display(h.w);return}
+	if h.phase == 0 {
+		window := intrinsics.objc_send(^AK.Window,h.view,"window")
+		if !h.active || window == nil || !bool(window->isKeyWindow()) || rawptr(window->firstResponder()) != rawptr(h.view) {
+			if h.ticks == 30 && window != nil {
+				fmt.eprintln("waiting for active responder",window->isKeyWindow(),rawptr(window->firstResponder()) == rawptr(h.view),AK.Application.sharedApplication()->isActive())
+				window->makeKeyWindow()
+			}
+			return
+		}
+	}
 	if h.shown > h.phase && !advance(h) {h.failed = true}
 }
 
@@ -160,6 +264,12 @@ close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.
 		h.timer->release()
 	}
 	if h.block != nil {h.block->release()}
+	if h.bound {
+		if sc.input_error(&h.c) != .None {h.failed = true}
+		if sc.detach_input(&h.c) != .None {h.failed = true}
+		h.bound = false
+		if intrinsics.objc_send(NS._NSRange,h.view,"selectedRange").location != NS.UInteger(ime.NOT_FOUND) {h.failed = true}
+	}
 	if h.attached {
 		e := reconcile(h,win.gpu_snapshot(w).submitted)
 		for i := 0; e == .Busy && i < 2000; i += 1 {
@@ -174,9 +284,9 @@ close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.
 run :: proc(mode: sc.Mode) -> bool {
 	h := Host{ctx=context}
 	o := sc.Options{mode=mode,user=&h,sink=submitted,release_frame=released}
-	if sc.init(&h.c,o,context.allocator,context.allocator) != .None {return false}
-	result := win.run({title="Emaki • Stream Composer",width=520,height=280,activate=true},
-	                  {init=init_window,draw=draw,pointer=on_pointer,scroll=on_scroll,close=close_window},&h)
+	if sc.init(&h.c,o,{procedure=probe_allocator,data=&h},context.allocator) != .None {return false}
+	result := win.run({title="Emaki • Stream Composer",width=520,height=280,activate=true,key_mode=.Text_Client,installer=sc.install_input},
+	                  {init=init_window,draw=draw,focus=on_focus,pointer=on_pointer,scroll=on_scroll,close=close_window},&h)
 	err := sc.destroy(&h.c)
 	fmt.println(mode,"phases",h.phase,"events",h.sent,"presented",h.shown,
 	            "discarded",h.discarded,"gpu",result.gpu,"closed",h.closed,"destroy",err)
@@ -191,4 +301,5 @@ main :: proc() {
 		os.exit(2)
 	}
 	if !run(.Rich if os.args[1] == "rich" else .Code) {os.exit(1)}
+	fmt.println("NATIVE_OK",os.args[1])
 }

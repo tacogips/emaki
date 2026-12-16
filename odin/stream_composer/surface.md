@@ -18,9 +18,28 @@ frame call service until retirement, retaining the composer, renderer and
 media throughout. Service can return Busy while completion is pending.
 Drain outstanding work before detach_renderer and destroy.
 
-The finite example runs code and rich modes in separate AppKit processes.
-It forwards pointer and wheel events, drives text delivery from a timer
-and checks callback order and final GPU counters. The fixture tests exercise
-discard and retry, multiple sends during a pending frame and readback at
-two scales. Native first responder, key equivalents, IME candidate placement
-and real focus loss still require separate integration tests.
+## Native input
+
+Use Gekko Text_Client mode with install_input. After attach_renderer,
+bind the borrowed window and view with attach_input. Forward actual
+focus via configure and consult input_error for callback failures. Call
+detach_input before detach_renderer while the borrowed view is live.
+The owner and attachment serial are stored on the instance. A successful
+send binds the fresh draft and advances the serial. A failed transcript
+update restores the previous binding. Selectors check the live session,
+key window and first responder. History hides the draft from text queries.
+
+Run odin/stream_composer/tools/native_smoke.sh from an unlocked macOS
+desktop. It builds the finite example under .raven and opens each mode
+through Launch Services with Metal validation. A direct CLI launch can
+lack key window status and cannot establish this result. Success requires
+an explicit marker after close, GPU settlement and owner destruction.
+
+The example sends synthetic NSEvents and text-client selectors to its own
+AppKit view. It checks a Japanese mark and commit, repeat suppression,
+an injected failure inside stream entry creation after rebinding, keypad
+submission, printable input through keyDown, duplicate fallback with a
+nonempty next draft, backward deletion, selection, history query refusal
+and detached range refusal. Fixture tests cover discard and retry, pending
+sends and two-scale readback. System IME candidate placement, physical
+keyboard input, Vim routing and full geometry integration remain open.
