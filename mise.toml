@@ -1599,6 +1599,7 @@ set -eu
 p=odin/terminal/native_notes
 d=$(mktemp -d .raven/native-life.XXXXXXXX)
 .raven/raven lean prove "$p/Lifetime.lean"
+python -B tests/terminal_oracle/hop_cells.py "$d"
 .raven/raven quint check "$p/native.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
 quint test "$p/native.qnt" --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"

@@ -3,6 +3,7 @@
 package terminal_view
 
 import "core:testing"
+import "core:fmt"
 import "core:strings"
 import "../../hop"
 import "../../document"
@@ -10,6 +11,7 @@ import term ".."
 
 @(test)
 hop_disjoint_sweep :: proc(t: ^testing.T) {
+	_ = fmt.printfln
 	// Compare the three-bucket lookup with exhaustive intersection for
 	// reverse runs, same-row duplicates and partial vertical overlap.
 	for width in ([3]int{11,22,33}) {
@@ -25,7 +27,11 @@ hop_disjoint_sweep :: proc(t: ^testing.T) {
 					break
 				}
 			}
-			if !testing.expect_value(t, hop_claim(buckets[:], p, width, 17), want) {
+			got := hop_claim(buckets[:], p, width, 17)
+			when #config(HOP_CELL_VECTORS, false) {
+				fmt.printfln("cell %d %d %d %d %d", width, i, p.x, p.y, int(got))
+			}
+			if !testing.expect_value(t, got, want) {
 				return
 			}
 			if want {
