@@ -33,11 +33,12 @@ Stats :: struct {
 // A pinned image waiting for a settled GPU before it is destroyed.
 Retired :: struct {
 	sprite: text.Sprite,
-	seq:    u32,
+	label:  bool,
 }
 
 Row_Entry :: struct {
 	row:       uint,
+	prompt:    bool, // ink depends on the role even when bytes and spans stay equal
 	from:      uint, // absolute offset of the row start
 	src:       string, // owned display source (override-aware)
 	sig:       u64, // style signature of the row
@@ -161,6 +162,7 @@ View :: struct {
 
 MAX_RETIRED :: 4096
 MAX_LABELS :: 256
+LABEL_CAP :: MAX_LABELS + 64
 EVICT_MARGIN :: 8
 
 // view_init binds the view to a session in place. The session and allocator must

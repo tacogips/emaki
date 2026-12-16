@@ -5,6 +5,7 @@ import "core:strings"
 import "core:unicode/utf8"
 import "../../document"
 import "../../hop"
+import "../../vim"
 import gm "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
@@ -76,9 +77,17 @@ defer_draw :: proc(v: ^View, w: ^window.Window) -> bool {
 // then opaque Hop and header labels. `w`,`h` are the logical size of the target.
 view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> bool {
 	v.hop_rejected = false
+	clear(&v.quads)
+	clear(&v.draws)
+	v.frame_bad = false
 	ok := build_frame(v, cmd, rpd, w, h)
 	if v.hop_rejected {
 		view_hop_cancel(v)
+	}
+	if !ok {
+		v.stats.frames_rejected += 1
+		clear(&v.draws)
+		clear(&v.quads)
 	}
 	return ok
 }
@@ -91,16 +100,10 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	s := v.s
 	view_sync(v)
 	view_trim_labels(v)
-	clear(&v.quads)
-	clear(&v.draws)
-	v.frame_bad = false
 	full := gm.Rect{0, 0, w, h}
 	clear_color := gm.Clear_Color{f64(BG.r), f64(BG.g), f64(BG.b), 1}
 	quad(v, 0, 0, w, h, full, BG)
 	if v.frame_bad {
-		v.stats.frames_rejected += 1
-		clear(&v.quads)
-		clear(&v.draws)
 		return false
 	}
 
@@ -118,25 +121,16 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	// Measure and shape the visible rows once; paint and Hop share this range.
 	entries, eerr := make([dynamic]^Row_Entry, 0, int(v.end - v.first), context.temp_allocator)
 	if eerr != nil {
-		v.stats.frames_rejected += 1
-		clear(&v.quads)
-		clear(&v.draws)
 		return false
 	}
 	widest := 0.0
 	for r in v.first ..< v.end {
 		e := view_row_entry(v, r)
 		if e == nil || !entry_ensure_sprites(v, e) {
-			v.stats.frames_rejected += 1
-			clear(&v.draws)
-			clear(&v.quads)
 			return false
 		}
 		widest = max(widest, e.line.metrics.advance + v.char_w)
 		if _, err := append(&entries, e); err != nil {
-			v.stats.frames_rejected += 1
-			clear(&v.draws)
-			clear(&v.quads)
 			return false
 		}
 	}
@@ -174,9 +168,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		need := len(entries) + 8 + 3 * int(view_hop_count(v))
 		if !hop_snapshot_live(v) || reserve(&v.draws, need) != nil || !hop_prepare(v, c, &digits) {
 			v.hop_rejected = true
-			v.stats.frames_rejected += 1
-			clear(&v.quads)
-			clear(&v.draws)
+
 			return false
 		}
 	}
@@ -263,20 +255,13 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		// Ink: one complete sprite carries color, weight and slant.
 		if e.sprite.texture != nil {
 			if _, err := append(&v.draws, text.Draw{&e.sprite, {x0, base_y}, content}); err != nil {
-				v.stats.frames_rejected += 1
-				clear(&v.draws)
-				clear(&v.quads)
 				return false
 			}
 		}
 	}
 
 	paint_hop_labels(v, &digits, c, content)
-	paint_header(v, w, full)
-	if v.frame_bad {
-		v.stats.frames_rejected += 1 // storage failed while building the frame: encode nothing
-		clear(&v.draws)
-		clear(&v.quads)
+	if v.frame_bad || !paint_header(v, w, full) {
 		return false
 	}
 	return encode_now(v, cmd, rpd, w, h, clear_color)
@@ -294,7 +279,6 @@ caret_x_disp :: proc(e: ^Row_Entry, disp: int) -> f64 {
 @(private)
 encode_now :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64, clear_color: gm.Clear_Color) -> bool {
 	if err := text.encode_composite(&v.painter, cmd, rpd, {w, h}, v.quads[:], v.draws[:], clear_color); err != .None {
-		v.stats.frames_rejected += 1
 		return false
 	}
 	v.stats.frames_encoded += 1
@@ -319,12 +303,13 @@ paint_hop_labels :: proc(v: ^View, digits: ^Hop_Digits, c: Content, content: gm.
 }
 
 @(private)
-paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
+paint_header :: proc(v: ^View, w: f64, full: gm.Rect) -> bool {
 	s := v.s
 	quad(v, 0, 0, w, HEADER_H, full, HEADER_BG)
 	snap := term.session_vim_snapshot(s)
 	gap := " " if len(snap.pending) > 0 else ""
-	mode := strings.concatenate({"TERM: ", snap.label, gap, snap.pending}, context.temp_allocator)
+	mode, mode_err := strings.concatenate({"TERM: ", snap.label, gap, snap.pending}, context.temp_allocator)
+	if mode_err != nil {return false}
 	bx, by, bw, bh := button_rect(w)
 	ty := HEADER_H / 2
 	// Reserve the button and transient process status before clipping the mode and hint.
@@ -338,7 +323,7 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 		// allocating or shaping a line for an already cached label.
 		key := "running…\x002" if phase == .Running else "cancelling…\x002"
 		status, cached := v.labels[key]
-		if !cached || status.scale != v.scale {
+		if !cached || !status.ok || status.sprite.texture == nil || status.scale != v.scale {
 			status = nil
 			ln: text.Line
 			if text.line_init(&ln, str, FONT_FAMILY, HINT_SIZE, v.allocator) == .None {
@@ -346,8 +331,9 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 				_, _, pad, _ := slot_style(.Accent)
 				if text.line_metrics(&ln).advance + 2 * pad <= right {
 					status = view_label(v, str, .Accent)
+					if status == nil || !status.ok || status.sprite.texture == nil {return false}
 				}
-			}
+			} else {return false}
 		}
 		if status != nil && status.w <= right && status.ok && status.sprite.texture != nil {
 			right -= status.w
@@ -361,24 +347,44 @@ paint_header :: proc(v: ^View, w: f64, full: gm.Rect) {
 		if l := view_label(v, mode, .Mode); l != nil && l.ok && l.sprite.texture != nil {
 			push_draw(v, text.Draw{&l.sprite, {x + l.pad, ty - l.h / 2 + l.pad + l.asc}, clip})
 			x += l.w + 10
-		}
+		} else {return false}
 	}
 	hint := HINT_TEXT
-	if v.hop_active {
-		hint = strings.concatenate({"HOP ACTIVE (", itoa(view_hop_count(v)), " targets) — type label to jump, Esc to cancel"}, context.temp_allocator)
+	prompt_buf: [1 + 128*4]u8
+	if snap.has_prompt {
+		hint = vim_prompt_suffix(&prompt_buf, snap)
+	} else if v.hop_active {
+		count := itoa(view_hop_count(v))
+		if count == "" {return false}
+		active, err := strings.concatenate({"HOP ACTIVE (", count, " targets) — type label to jump, Esc to cancel"}, context.temp_allocator)
+		if err != nil {return false}
+		hint = active
 	}
 	if right > x {
 		if l := view_label(v, hint, .Muted); l != nil && l.ok && l.sprite.texture != nil {
 			push_draw(v, text.Draw{&l.sprite, {x, ty + l.asc / 2 - 1}, clip})
-		}
+		} else {return false}
 	}
 	if button_visible(w) {
 		if l := view_label(v, "Hop Jump (f)", .Button); l != nil && l.ok && l.sprite.texture != nil {
 			px := bx + (bw - l.w) / 2 + l.pad
 			py := by + (bh - l.h) / 2 + l.pad + l.asc
 			push_draw(v, text.Draw{&l.sprite, {px, py}, full})
-		}
+		} else {return false}
 	}
+	return !v.frame_bad
+}
+
+@(private)
+vim_prompt_suffix :: proc(buf: ^[1 + 128*4]u8, snap: vim.Snapshot) -> string {
+	buf[0] = u8(vim.prompt_prefix(snap.prompt_kind))
+	start := len(snap.prompt_text)
+	for n := 0; n < 128 && start > 0; n += 1 {
+		start -= 1
+		for start > 0 && !utf8.rune_start(snap.prompt_text[start]) {start -= 1}
+	}
+	size := copy(buf[1:], snap.prompt_text[start:])
+	return string(buf[:1+size])
 }
 
 @(private)

@@ -5,6 +5,7 @@ import "base:runtime"
 import "core:math"
 import "core:slice"
 import "core:strings"
+import "../../document"
 import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
 import term ".."
@@ -51,7 +52,7 @@ row_signature :: proc(spans: []term.Span, from: uint, n: int, blink_on: bool, ma
 // the sprite is then untouched and the caller MUST NOT destroy it or the structure that
 // owns it: an in-flight command buffer may still sample the texture (invariant 5).
 @(private)
-retire_sprite :: proc(v: ^View, sp: ^text.Sprite) -> bool {
+retire_sprite :: proc(v: ^View, sp: ^text.Sprite, label := false) -> bool {
 	if !(sp.ready || sp.texture != nil) {
 		return true // nothing the GPU could reference
 	}
@@ -60,12 +61,12 @@ retire_sprite :: proc(v: ^View, sp: ^text.Sprite) -> bool {
 		v.stats.retire_refused += 1
 		return false
 	}
-	if _, err := append(&v.retired, Retired{sp^, 0}); err != nil {
+	if _, err := append(&v.retired, Retired{sp^, label}); err != nil {
 		v.stats.retire_refused += 1
 		return false
 	}
 	when TRACK_IMAGES {
-		if v.observer.retired != nil {v.observer.retired(v.observer.data, rawptr(sp.texture))}
+		if !label && sp.texture != nil && v.observer.retired != nil {v.observer.retired(v.observer.data, rawptr(sp.texture))}
 	}
 	sp^ = {}
 	v.stats.sprites_retired += 1
@@ -160,11 +161,12 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 		return nil
 	}
 
-	e := new(Row_Entry, v.allocator)
-	if e == nil {
+	e, alloc_err := new(Row_Entry, v.allocator)
+	if alloc_err != nil || e == nil {
 		return nil
 	}
 	e.row, e.from, e.sig, e.epoch = row, from, sig, epoch
+	e.prompt = prompt_role(v, row)
 	e.mark_from, e.mark_to = -1, -1
 	cloned, cerr := strings.clone(src, v.allocator)
 	if cerr != nil {
@@ -206,12 +208,18 @@ view_row_entry :: proc(v: ^View, row: uint) -> ^Row_Entry {
 	return e
 }
 
+@(private)
+prompt_role :: proc(v: ^View, row: uint) -> bool {
+	return row == document.document_line_at_offset(term.session_document(v.s), term.session_prompt_start(v.s))
+}
+
 // entry_matches confirms a cached entry against the current clipped spans by walking
 // them through the cached layout: ranges, pens, resolved visibility, count and mark.
 // It runs even when the quick signature agrees, so a digest collision cannot reuse
 // stale ink.
 @(private)
 entry_matches :: proc(v: ^View, e: ^Row_Entry, spans: []term.Span, mark_from, mark_to: int) -> bool {
+	if e.prompt != prompt_role(v, e.row) {return false}
 	row_len := len(e.src)
 	row_to := e.from + uint(row_len)
 	idx := 0
@@ -297,6 +305,7 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	}
 
 	// Map every piece through row_ink; any visible flag selects the emphasis route.
+	fallback := PROMPT_FG if e.prompt else FG
 	n := len(e.pieces)
 	any_flags := false
 	for p in e.pieces {
@@ -324,8 +333,8 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	last_to: int
 	last_rgba: Rgba
 	for p in e.pieces {
-		rgba, flags, omit := row_ink(p.style)
-		if omit {
+		rgba, flags, _ := row_ink(p.style)
+		if rgba == fallback && flags == {} {
 			continue
 		}
 		if any_flags {
@@ -349,10 +358,10 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	v.stats.rows_rasterized += 1
 	if any_flags {
 		v.stats.row_raster_emphasized += 1
-		rerr = text.rasterize_emphasized(&bm, &e.line, FG, emph[:], v.scale, v.allocator)
+		rerr = text.rasterize_emphasized(&bm, &e.line, fallback, emph[:], v.scale, v.allocator)
 	} else {
 		v.stats.row_raster_styled += 1
-		rerr = text.rasterize_styled(&bm, &e.line, FG, colors[:], v.scale, v.allocator)
+		rerr = text.rasterize_styled(&bm, &e.line, fallback, colors[:], v.scale, v.allocator)
 	}
 	if rerr != .None {
 		v.stats.row_raster_failures += 1
@@ -464,7 +473,7 @@ view_retire_sprites :: proc(v: ^View, seq: u32) {
 	}
 	for _, l in v.labels {
 		// A refused retirement keeps the image live, so the label must stay usable.
-		if retire_sprite(v, &l.sprite) {
+		if retire_sprite(v, &l.sprite, true) {
 			l.ok = false
 		}
 	}
@@ -478,7 +487,7 @@ view_trim_labels :: proc(v: ^View) {
 		return
 	}
 	for _, l in v.labels {
-		retire_sprite(v, &l.sprite)
+		retire_sprite(v, &l.sprite, true)
 	}
 	view_drop_labels(v, false)
 }
@@ -488,19 +497,22 @@ view_trim_labels :: proc(v: ^View) {
 // pinned stays cached (and is replaced on its next use).
 @(private)
 view_drop_labels :: proc(v: ^View, force: bool) {
-	keep := make(map[string]^Label, 0, context.temp_allocator)
+	// Snapshot only removable keys. Refused owners never move, and cleanup
+	// after a drained frame needs neither map growth nor a scratch allocator.
+	keys: [LABEL_CAP]string
+	count := 0
 	for k, l in v.labels {
-		if !force && sprite_live(l.sprite) {
-			keep[k] = l
-			continue
-		}
+		if !force && sprite_live(l.sprite) {continue}
+		ensure(count < len(keys), "label cache exceeded admission limit")
+		keys[count] = k
+		count += 1
+	}
+	for k in keys[:count] {
+		l := v.labels[k]
+		delete_key(&v.labels, k)
 		text.sprite_destroy(&l.sprite)
 		delete(k, v.allocator)
 		free(l, v.allocator)
-	}
-	clear(&v.labels)
-	for k, l in keep {
-		v.labels[k] = l
 	}
 }
 
@@ -513,7 +525,7 @@ view_collect :: proc(v: ^View, snap: window.Gpu_Snapshot) -> int {
 	}
 	n := len(v.retired)
 	for &r in v.retired {
-		destroy_image(v, &r.sprite)
+		if r.label {text.sprite_destroy(&r.sprite)} else {destroy_image(v, &r.sprite)}
 	}
 	clear(&v.retired)
 	return n
@@ -532,7 +544,7 @@ view_release_all :: proc(v: ^View) {
 	clear(&v.cache)
 	view_drop_labels(v, true)
 	for &r in v.retired {
-		destroy_image(v, &r.sprite)
+		if r.label {text.sprite_destroy(&r.sprite)} else {destroy_image(v, &r.sprite)}
 	}
 	clear(&v.retired)
 }
@@ -595,6 +607,7 @@ compose_badge :: proc(ink: ^text.Bitmap, bg: Rgba, ln: ^text.Line, pad: f64, sca
 	}
 	x0, y0, w, h := box.left, box.top, box.w, box.h
 	stride := w * 4
+	if h > text.MAX_BITMAP_BYTES / stride {return {}, false}
 	pixels, err := make([]u8, stride * h, a)
 	if err != nil {
 		return {}, false
@@ -629,46 +642,51 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 	if len(str) == 0 || .Painter not_in v.up {
 		return nil
 	}
-	key, kerr := strings.concatenate({str, "\x00", string([]u8{u8(slot) + '0'})}, v.allocator)
-	if kerr != nil {
-		return nil
+	// Probe short labels directly from stack storage. Only a published map
+	// key may outlive this call, and it always has an owning allocation.
+	scratch: [256]u8
+	key: string
+	owned := false
+	if len(str) <= len(scratch)-2 {
+		copy(scratch[:], str)
+		scratch[len(str)+1] = u8(slot) + '0'
+		key = string(scratch[:len(str)+2])
+	} else {
+		k, err := strings.concatenate({str, "\x00", string([]u8{u8(slot) + '0'})}, v.allocator)
+		if err != nil {return nil}
+		key, owned = k, true
 	}
+	defer if owned {delete(key, v.allocator)}
 	if l, ok := v.labels[key]; ok {
-		if l.scale == v.scale {
-			delete(key, v.allocator)
+		if l.ok && l.scale == v.scale && sprite_live(l.sprite) {
 			return l
 		}
-		// Rasterized for another scale: replace it, unless its image cannot be pinned.
-		if !retire_sprite(v, &l.sprite) {
-			delete(key, v.allocator)
-			return nil
-		}
+		if !retire_sprite(v, &l.sprite, true) {return nil}
 		old_key, _ := delete_key(&v.labels, key)
 		delete(old_key, v.allocator)
 		free(l, v.allocator)
 	}
-	if len(v.labels) >= MAX_LABELS + 64 {
-		delete(key, v.allocator) // never drop mid-frame: earlier draws point at cached labels
-		return nil
+	if len(v.labels) >= LABEL_CAP {return nil}
+	if !owned {
+		k, err := strings.clone(key, v.allocator)
+		if err != nil {return nil}
+		key, owned = k, true
 	}
 	ink, bg, pad, size := slot_style(slot)
 	ln: text.Line
 	if err := text.line_init(&ln, str, FONT_FAMILY, size, v.allocator); err != .None {
-		delete(key, v.allocator)
 		return nil
 	}
 	defer text.line_destroy(&ln)
 	bm: text.Bitmap
 	if err := text.rasterize(&bm, &ln, ink, v.scale, v.allocator); err != .None {
 		text.bitmap_destroy(&bm)
-		delete(key, v.allocator)
 		return nil
 	}
 	defer text.bitmap_destroy(&bm)
 	m := text.line_metrics(&ln)
-	l := new(Label, v.allocator)
-	if l == nil {
-		delete(key, v.allocator)
+	l, alloc_err := new(Label, v.allocator)
+	if alloc_err != nil || l == nil {
 		return nil
 	}
 	l.pad, l.asc, l.scale = pad, m.ascent, v.scale
@@ -684,17 +702,17 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 		up_ok = text.upload(&l.sprite, &v.painter, &bm) == .None
 	}
 	if !up_ok {
+		text.sprite_destroy(&l.sprite)
 		free(l, v.allocator)
-		delete(key, v.allocator)
 		return nil
 	}
 	l.ok = true
 	if _, err := map_insert(&v.labels, key, l); err != nil {
 		text.sprite_destroy(&l.sprite)
 		free(l, v.allocator)
-		delete(key, v.allocator)
 		return nil
 	}
+	owned = false
 	v.stats.labels_made += 1
 	return l
 }
