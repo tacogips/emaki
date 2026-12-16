@@ -215,11 +215,10 @@ host_teardown :: proc(h: ^Host) -> bool {
 		return false
 	}
 	clean := true
-	if .Timer in h.up {
-		host_stop_timer(h)
-	}
-	if .Attached in h.up || .Proj in h.up {
-		host_detach_text(h)
+	host_stop_timer(h)
+	if (.Attached in h.up || .Proj in h.up) && !host_detach_text(h) {
+		// A bound view can still reach the session through its callbacks.
+		return false
 	}
 	if tp.runner_valid(h.runner) {
 		h.runner.shutdown(h.runner.ctx)
@@ -229,7 +228,7 @@ host_teardown :: proc(h: ^Host) -> bool {
 		}
 	}
 	if !host_release_view(h) {
-		clean = false // still bound: leaked rather than freed under the text client
+		return false // retain the session until the view has actually detached
 	}
 	if .Adapter in h.up {
 		clean = tp.adapter_destroy(&h.adapter) && clean
@@ -240,6 +239,7 @@ host_teardown :: proc(h: ^Host) -> bool {
 		mem_clipboard_destroy(&h.mem)
 		h.up -= {.Fake}
 	}
+	h.runner, h.clip = {}, {}
 	if .Session in h.up {
 		term.session_destroy(&h.sess)
 		h.up -= {.Session}
@@ -614,7 +614,7 @@ host_key_input :: proc(h: ^Host, ev: Key_Input) -> Disposition {
 		fresh := host_fresh_event(h, ev)
 		fresh_result = fresh
 	}
-	if !term.session_focused(s) {
+	if !term.session_focused(s) || !native_responder(h) {
 		return .Ignored
 	}
 	if is_return && !fresh_result {

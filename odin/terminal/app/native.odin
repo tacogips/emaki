@@ -106,6 +106,14 @@ host_unwind :: proc(h: ^Host) {
 	host_after(h)
 }
 
+native_responder :: proc(h: ^Host) -> bool {
+	if h.mode == .Smoke {return true}
+	win := (^NS.Object)(h.native.window)
+	return win != nil && h.native.view != nil && .Attached in h.up &&
+	       intrinsics.objc_send(bool, win, "isKeyWindow") &&
+	       intrinsics.objc_send(rawptr, win, "firstResponder") == rawptr(h.native.view)
+}
+
 // ---- wrappers -------------------------------------------------------------------------
 
 wrap_key_down :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
@@ -138,7 +146,7 @@ text_gate :: proc(h: ^Host) -> bool {
 	if h.closing || h.failed || h.in_command || h.in_native > 0 {
 		return false
 	}
-	if tv.view_text_permitted(&h.view) {
+	if native_responder(h) && tv.view_text_permitted(&h.view) {
 		return true
 	}
 	h.stats.blocked_text += 1
@@ -272,7 +280,7 @@ key_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 	h := host_of(self)
 	if h != nil && event != nil {
 		context = h.ctx
-		if !h.closing && !h.failed && !h.in_key && h.in_native == 0 && !h.in_command {
+		if !h.closing && !h.failed && !h.in_key && h.in_native == 0 && !h.in_command && native_responder(h) {
 			if cmd, ok, repeat := command_of_event(event); ok {
 				if !repeat {
 					host_command(h, cmd)
@@ -294,7 +302,7 @@ key_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 action :: proc(self: rawptr, cmd: Command) {
 	if h := host_of(self); h != nil {
 		context = h.ctx
-		host_command(h, cmd)
+		if !h.closing && !h.failed && native_responder(h) {host_command(h, cmd)}
 	}
 }
 

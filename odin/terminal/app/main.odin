@@ -7,6 +7,8 @@ package main
 // Return in the interactive window.
 
 import "core:fmt"
+import "core:mem"
+import "core:strings"
 import "core:os"
 import "core:sync"
 import "core:thread"
@@ -43,37 +45,48 @@ parse_args :: proc(args: []string) -> Args {
 	return .Invalid
 }
 
-// The directory the session starts in and the home used by a bare `cd`. Data only.
-start_dirs :: proc() -> (cwd, home: string) {
-	buf: [1024]u8
-	cwd = "/"
-	if p := c_getcwd(raw_data(buf[:]), len(buf)); p != nil {
-		n := 0
-		for n < len(buf) && buf[n] != 0 {
-			n += 1
-		}
-		cand := string(buf[:n])
-		if n > 0 && buf[0] == '/' && utf8.valid_string(cand) {
-			if c, err := clone(cand); err == nil {
-				cwd = c
-			}
-		}
-	}
-	if h := c_getenv("HOME"); h != nil {
-		hs := string(h)
-		if len(hs) > 0 && hs[0] == '/' && utf8.valid_string(hs) {
-			if c, err := clone(hs); err == nil {
-				home = c
-			}
-		}
-	}
-	return
+// Borrowed defaults and the process environment never pass to delete.
+Start_Dirs :: struct {
+	cwd, home: string,
+	owned: [2]string,
+	allocator: mem.Allocator,
 }
 
-clone :: proc(s: string) -> (string, os.Error) {
-	b := make([]u8, len(s))
-	copy(b, transmute([]u8)s)
-	return string(b), nil
+release_dirs :: proc(d: ^Start_Dirs) {
+	for path in d.owned {
+		if len(path) > 0 {delete(path, d.allocator)}
+	}
+	d^ = {}
+}
+
+copy_dirs :: proc(cwd, home: string, allocator := context.allocator) -> (dirs: Start_Dirs, ok: bool) {
+	dirs.cwd = "/"
+	dirs.allocator = allocator
+	for src, i in ([2]string{cwd, home}) {
+		if len(src) == 0 || src[0] != '/' || !utf8.valid_string(src) || strings.contains(src, "\x00") {
+			continue
+		}
+		path, err := strings.clone(src, allocator)
+		if err != nil {
+			release_dirs(&dirs)
+			return {}, false
+		}
+		dirs.owned[i] = path
+		if i == 0 {dirs.cwd = path} else {dirs.home = path}
+	}
+	return dirs, true
+}
+
+start_dirs :: proc() -> (Start_Dirs, bool) {
+	buf: [1024]u8
+	cwd, home: string
+	if c_getcwd(raw_data(buf[:]), len(buf)) != nil {
+		n := 0
+		for n < len(buf) && buf[n] != 0 {n += 1}
+		if n < len(buf) {cwd = string(buf[:n])}
+	}
+	if h := c_getenv("HOME"); h != nil {home = string(h)}
+	return copy_dirs(cwd, home)
 }
 
 // Demo-style watchdog: joined and cancellable, it never touches AppKit. A stalled loop
@@ -98,11 +111,18 @@ main :: proc() {
 	smoke := mode == .Smoke
 	h := &the_host
 
-	cwd, home: string = SMOKE_CWD, SMOKE_HOME
+	dirs := Start_Dirs{cwd = SMOKE_CWD, home = SMOKE_HOME}
 	if !smoke {
-		cwd, home = start_dirs()
+		ok: bool
+		dirs, ok = start_dirs()
+		if !ok {
+			fmt.eprintln("terminal: could not allocate startup paths")
+			os.exit(1)
+		}
 	}
-	if !host_init(h, .Smoke if smoke else .Interactive, cwd, home, 1) {
+	initialized := host_init(h, .Smoke if smoke else .Interactive, dirs.cwd, dirs.home, 1)
+	release_dirs(&dirs)
+	if !initialized {
 		fmt.eprintln("terminal: could not create the session")
 		os.exit(1)
 	}
@@ -136,6 +156,16 @@ main :: proc() {
 	}
 
 	clean := host_teardown(h)
+	when #config(TERMINAL_STARTUP_TEST, false) {
+		if smoke && h.failed && res.failure == .Init_Rejected && clean && h.closed &&
+		   h.close_calls == 1 && h.up == {} && h.timer == nil && h.timer_block == nil &&
+		   !h.detach_pending && !h.view.ready && !h.view.proj.sess.bound && !h.sess.ready &&
+		   h.stats.dispatched == 0 && host_teardown(h) {
+			fmt.println("startup rollback verified")
+			fmt.eprintfln("terminal: %s", string(h.diag[:h.diag_len]))
+			os.exit(1)
+		}
+	}
 	ok := window.result_ok(res) && !h.failed && !h.smoke.failed && clean
 	if res.failure != .None {
 		fmt.eprintfln("terminal: run failed: %v (%s)", res.failure, window.result_diag(&res))

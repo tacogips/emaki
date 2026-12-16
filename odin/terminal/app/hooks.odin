@@ -32,34 +32,53 @@ host_hooks :: proc() -> window.Hooks {
 	}
 }
 
+// Only the isolated startup-test executable reads this switch. It still
+// acquires and releases every predecessor through the real AppKit hooks.
+startup_fault :: proc(h: ^Host, stage: string) -> bool {
+	when #config(TERMINAL_STARTUP_TEST, false) {
+		if h.mode == .Smoke {
+			if name := c_getenv("EMAKI_FAIL_STARTUP"); name != nil {return string(name) == stage}
+		}
+	}
+	return false
+}
+
 h_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, renderer: ^gm.Renderer) -> bool {
 	h := (^Host)(user)
 	h.win, h.native, h.renderer = w, native, renderer
 	h.started = time.now()
-	if !tv.view_attach_renderer(&h.view, renderer) {
+	if startup_fault(h, "renderer") || !tv.view_attach_renderer(&h.view, renderer) {
 		host_fail(h, "could not create the text painter")
 		return false
 	}
-	if !tv.view_proj_start(&h.view) {
+	if startup_fault(h, "projection") || !tv.view_proj_start(&h.view) {
 		host_fail(h, "could not create the input projection")
 		return false
 	}
 	h.up += {.Proj}
 	h.view.to_screen, h.view.from_screen, h.view.screen_user = screen_to, screen_from, h
-	if ime.attach(rawptr(native.view), tv.view_ime_session(&h.view)) != .None {
+	if startup_fault(h, "attach") || ime.attach(rawptr(native.view), tv.view_ime_session(&h.view)) != .None {
 		host_fail(h, "could not attach the text client")
 		return false
 	}
 	h.up += {.Attached}
-	intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view))
-	block := NS.Block_createLocalWithParam(nil, host_tick)
+	if startup_fault(h, "responder") || !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
+		host_fail(h, "text client refused first responder")
+		return false
+	}
+	block: ^NS.Block
+	if !startup_fault(h, "block") {block = NS.Block_createLocalWithParam(nil, host_tick)}
 	if block == nil {
 		host_fail(h, "timer block allocation failed")
 		return false
 	}
 	h.timer_block = block
-	timer := NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast block)
+	timer: ^NS.Timer
+	if !startup_fault(h, "timer") {
+		timer = NS.Timer.scheduledTimerWithTimeInterval_repeats_block(TICK_INTERVAL, true, auto_cast block)
+	}
 	if timer == nil {
+		host_stop_timer(h)
 		host_fail(h, "timer allocation failed")
 		return false
 	}

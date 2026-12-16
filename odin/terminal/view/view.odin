@@ -179,12 +179,19 @@ view_init :: proc(v: ^View, s: ^term.Session, allocator := context.allocator) ->
 		return false
 	}
 	v.up += {.Hop}
-	v.cache = make(map[uint]^Row_Entry, 64, allocator)
-	v.labels = make(map[string]^Label, 16, allocator)
-	v.retired = make([dynamic]Retired, 0, 16, allocator)
-	v.quads = make([dynamic]gm.Quad, 0, 256, allocator)
-	v.draws = make([dynamic]text.Draw, 0, 128, allocator)
+	// Register cleanup before the first allocation. Unacquired members are nil.
 	v.up += {.Cache}
+	err: runtime.Allocator_Error
+	v.cache, err = make(map[uint]^Row_Entry, 64, allocator)
+	if err != nil {return false}
+	v.labels, err = make(map[string]^Label, 16, allocator)
+	if err != nil {return false}
+	v.retired, err = make([dynamic]Retired, 0, 16, allocator)
+	if err != nil {return false}
+	v.quads, err = make([dynamic]gm.Quad, 0, 256, allocator)
+	if err != nil {return false}
+	v.draws, err = make([dynamic]text.Draw, 0, 128, allocator)
+	if err != nil {return false}
 	v.ready = true
 	ok = true
 	return true

@@ -1635,6 +1635,7 @@ run = '''
 set -eu
 mkdir -p .raven
 d=$(mktemp -d .raven/native-live.XXXXXXXX)
+python -B tests/terminal_oracle/startup.py "$d"
 odin build odin/terminal/app -vet -o:speed -out:"$d/terminal"
 "$d/terminal" --smoke
 '''
