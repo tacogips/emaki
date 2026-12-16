@@ -102,7 +102,9 @@ def controls(root, binary, traces):
     # attributed to the view test at its named field or admission check.
     def reject(label, directory, reason):
         out = run(root, label, [binary], directory=directory, failure=reason)
-        if out.count("[ERROR]") != 1 or "parity_view_replay()" not in out:
+        if out.count("[ERROR]") != 1 or not any(
+            line.split()[:2] == ["-", "terminal_view.parity_view_replay"] for line in out.splitlines()
+        ):
             raise ValueError(f"unexpected failure in {label}")
 
     reject("unset", None, "missing TERMINAL_PARITY_ITF")

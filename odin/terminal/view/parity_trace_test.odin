@@ -279,7 +279,16 @@ pv_compare :: proc(s: ^PV_State, expected: PV_Expected, diffs: ^[dynamic]q.Field
 		got.rejected = int(v.stats.frames_rejected)
 		got.hop = s.hop_out
 		if got.marked {
-			c(diffs,"mark reveal",true,v.scroll_x > 0)
+			// The 60-scalar LTR mark ends at the shaped line advance.
+			// Compare the actual offset relative to that measured endpoint.
+			rect, valid := content_rect(v.m.width,v.m.height)
+			entry, cached := v.cache[0]
+			c(diffs,"mark layout",true,valid && cached)
+			if valid && cached {
+				offset := entry.line.metrics.advance + v.char_w - rect.w
+				got.x = int(math.round(v.scroll_x-offset))
+				c(diffs,"mark reveal",true,offset > 0 && abs(v.scroll_x-offset-f64(want.x)) <= 0.01)
+			}
 		} else {
 			got.x = int(math.round(v.scroll_x))
 			c(diffs,"horizontal scroll",true,abs(v.scroll_x-f64(want.x)) <= 0.01)
@@ -386,41 +395,45 @@ parity_view_replay :: proc(t: ^testing.T) {
 		testing.expect(t,!s.bad)
 	} else {
 		#assert(TRACK_IMAGES)
-		dir := os.get_env_alloc("TERMINAL_PARITY_ITF",context.allocator)
-		defer delete(dir)
-		if !testing.expect(t,len(dir) > 0,"missing TERMINAL_PARITY_ITF") {return}
-		info, err := os.lstat(dir,context.allocator)
-		if !testing.expect(t,err == nil,"view trace directory unavailable") {return}
-		defer os.file_info_delete(info,context.allocator)
-		if !testing.expect(t,info.type == .Directory,"unsafe view trace directory") {return}
-		file, open_err := os.open(dir)
-		if !testing.expect(t,open_err == nil,"unreadable view trace directory") {return}
-		defer os.close(file)
-		files, read_err := os.read_directory(file,0,context.allocator)
-		if !testing.expect(t,read_err == nil,"cannot enumerate view traces") {return}
-		defer os.file_info_slice_delete(files,context.allocator)
-		if !testing.expect(t,len(files) > 0,"empty view trace directory") {return}
-		if !testing.expectf(t,len(files) == 110,"view trace count expected 110 actual %d",len(files)) {return}
-		seen: [110]int
-		for fi,i in files {
-			match := -1
-			for name,j in PV_DIRECTED {
-				if fi.name == fmt.tprintf("%s.itf.json",name) {match = j}
-			}
-			for j in 0..<100 {
-				if fi.name == fmt.tprintf("sample-%d.itf.json",20261216+j) {match = 10+j}
-			}
-			if !testing.expectf(t,match >= 0 && seen[match] == 0,"unexpected view trace %s",fi.name) {return}
-			st, stat_err := os.lstat(fi.fullpath,context.temp_allocator)
-			if !testing.expect(t,stat_err == nil && st.type == .Regular && st.size > 0,"invalid view trace file") {return}
-			for prior in files[:i] {
-				if !testing.expect(t,prior.inode != st.inode || prior.device != st.device,"duplicate view trace file") {return}
-			}
-			seen[match] = i+1
-		}
-		for index in seen {
-			if !pv_replay(t,files[index-1].fullpath) {return}
-		}
-		fmt.println("terminal view replay passed directed=10 random=100")
+		pv_replay_directory(t)
 	}
+}
+
+pv_replay_directory :: proc(t: ^testing.T) {
+	dir := os.get_env_alloc("TERMINAL_PARITY_ITF",context.allocator)
+	defer delete(dir)
+	if !testing.expect(t,len(dir) > 0,"missing TERMINAL_PARITY_ITF") {return}
+	info, err := os.lstat(dir,context.allocator)
+	if !testing.expect(t,err == nil,"view trace directory unavailable") {return}
+	defer os.file_info_delete(info,context.allocator)
+	if !testing.expect(t,info.type == .Directory,"unsafe view trace directory") {return}
+	file, open_err := os.open(dir)
+	if !testing.expect(t,open_err == nil,"unreadable view trace directory") {return}
+	defer os.close(file)
+	files, read_err := os.read_directory(file,0,context.allocator)
+	if !testing.expect(t,read_err == nil,"cannot enumerate view traces") {return}
+	defer os.file_info_slice_delete(files,context.allocator)
+	if !testing.expect(t,len(files) > 0,"empty view trace directory") {return}
+	if !testing.expectf(t,len(files) == 110,"view trace count expected 110 actual %d",len(files)) {return}
+	seen: [110]int
+	for fi,i in files {
+		match := -1
+		for name,j in PV_DIRECTED {
+			if fi.name == fmt.tprintf("%s.itf.json",name) {match = j}
+		}
+		for j in 0..<100 {
+			if fi.name == fmt.tprintf("sample-%d.itf.json",20261216+j) {match = 10+j}
+		}
+		if !testing.expectf(t,match >= 0 && seen[match] == 0,"unexpected view trace %s",fi.name) {return}
+		st, stat_err := os.lstat(fi.fullpath,context.temp_allocator)
+		if !testing.expect(t,stat_err == nil && st.type == .Regular && st.size > 0,"invalid view trace file") {return}
+		for prior in files[:i] {
+			if !testing.expect(t,prior.inode != st.inode || prior.device != st.device,"duplicate view trace file") {return}
+		}
+		seen[match] = i+1
+	}
+	for index in seen {
+		if !pv_replay(t,files[index-1].fullpath) {return}
+	}
+	fmt.println("terminal view replay passed directed=10 random=100")
 }
