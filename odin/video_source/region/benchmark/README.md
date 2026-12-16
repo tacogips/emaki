@@ -1,0 +1,46 @@
+# Paused video region cost
+
+Run from the Emaki checkout on macOS with Metal available.
+
+```sh
+python3 -B odin/video_source/region/benchmark/run_test.py
+mise exec -- python3 -B odin/video_source/region/benchmark/run.py
+```
+
+The runner prints an evidence directory under .raven. Each log contains
+six rounds of 120 measured frames per arm after 12 warmups per arm per
+round. The first arm rotates. The true build measures resource counts and
+Odin allocation requests. The false build supplies timings. Both require
+Metal API validation. report.json includes nearest-rank percentiles,
+population standard deviations and ratios against Legacy in the same round.
+A ratio above one means the arm took longer. No speed threshold is applied.
+
+One paused native 1280×720 AVC display supplies every sample. A cycle spans
+command setup, clear, encoding, commit, wait, close and terminal poll at
+depth one. Commit through wait measures wall time including driver work and
+scheduling. It cannot isolate GPU execution. Encode includes acquiring the
+frame and wrapping its surface. CPU allocation counters exclude native
+framework allocations. Readbacks, decode, memory sampling and output are
+outside measured cycles. The central clip covers 960×540 pixels, or 56.25%
+of the full target. Each covered pixel must match Legacy, and all exterior
+pixels must remain clear.
+
+## M4 observation
+
+macOS 26.5.2, SDK 26.5, Odin dev-2026-12-nightly 709b1cf, speed build,
+5120-byte pitch, Gekko b4fcf71. Times in milliseconds for 720 samples per arm.
+
+| Arm | Encode median | Commit through wait median | Cycle median | Cycle p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Legacy | 0.127 | 0.564 | 0.847 | 1.557 |
+| Full | 0.136 | 0.582 | 0.890 | 3.848 |
+| Clip | 0.110 | 0.495 | 0.744 | 1.742 |
+
+Full was slower at the median in five rounds. Clip had a lower median in
+all six but a higher pooled p95 than Legacy. An earlier run yielded cycle
+medians of 0.847, 0.803 and 0.697 ms respectively. The machine was running
+other workloads. Repeat on an idle machine before drawing conclusions about
+the full-frame path or tail latency. The accounting run balanced 2379 native
+wrappers including warmups and readbacks, observed zero bridge allocation
+requests, and sampled 8912896 device bytes before and at peak, falling to
+1212416 after teardown with the renderer still alive.
