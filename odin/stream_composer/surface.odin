@@ -119,6 +119,7 @@ detach_renderer :: proc(c: ^Composer) -> Error {
 	p := s.surface
 	if p == nil {return .None}
 	if p.slot.ticket != 0 || p.history.reserved {return .Busy}
+	cancel_capture(s)
 	if s.options.mode == .Rich {
 		if rp.painter_destroy(&p.rich) != .None {return .Paint}
 	} else {detach_view(s,s.input)}
@@ -147,8 +148,8 @@ prepare_input :: proc(s: ^Owner) -> Error {
 	}
 	if !s.usable {return .None}
 	if v.focused && !cv.focused {mv.activate(&cv.view)}
-	p := &s.surface.history
-	params := mv.Prepare_Params{logical=p.logical,pixels=p.pixels,
+	m := v.metrics
+	params := mv.Prepare_Params{logical={m.width,m.height},pixels={m.pixel_w,m.pixel_h},
 	                            bounds=scene_rect(v.bounds),viewport=scene_rect(v.clip)}
 	if mv.prepare(&cv.view,params) != .None {return .Layout}
 	if v.focused && !cv.focused {
@@ -226,10 +227,12 @@ encode_frame :: proc(c: ^Composer,f: win.Frame) -> (ticket: Frame_Ticket,err: Er
 	if pe := paint_prepare(&p.history,&s.transcript,f.metrics); pe != .None {return 0,pe}
 	k := &p.slot
 	k.ticket,k.sequence,k.bundle = id,f.sequence,s.input
-	defer if err != .None {release_pending(s,false,false,false)}
+	attempted := false
+	defer if err != .None {release_pending(s,false,false,attempted)}
 	if ve := prepare_input(s); ve != .None {return 0,ve}
 	k.block = NS.Block_createLocalWithParam(k,completion)
 	if k.block == nil {return 0,.Allocation}
+	attempted = true
 	if ie := encode_input(s,f); ie != .None {return 0,ie}
 	if he := paint_encode(&p.history,f); he != .None {return 0,he}
 	if !gpu.on_complete(f.command_buffer,k.block) {return 0,.Native}

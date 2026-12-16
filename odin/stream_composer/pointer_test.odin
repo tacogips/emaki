@@ -1,0 +1,54 @@
+#+build darwin
+#+test
+package stream_composer
+
+import "core:testing"
+import NS "core:sys/darwin/Foundation"
+import gt "../../vendor/gekko/gputest"
+import win "../../vendor/gekko/window"
+
+@(test)
+capture_stays_in_original_pane_until_release_or_resize :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: gt.Fixture
+	if !testing.expect_value(t,gt.init(&f),gt.Status.Ok) {return}
+	defer gt.destroy(&f)
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		if !testing.expect_value(t,init(&c,{mode=mode,initial="hello world"},context.allocator,context.allocator),Error.None) {return}
+		defer destroy(&c)
+		if !testing.expect_value(t,attach_renderer(&c,gt.renderer(&f)),Error.None) {return}
+		defer detach_renderer(&c)
+		m := win.Metrics{width=320,height=120,pixel_w=320,pixel_h=120,scale=1,revision=1}
+		testing.expect_value(t,configure(&c,{0,0,320,120},{0,0,320,120},m,true).err,Error.None)
+		for body in ([2]string{"abc","漢字"}) {
+			id,e := start_stream(&c)
+			testing.expect_value(t,e,Error.None)
+			ok,ae := append_stream(&c,id,body)
+			testing.expect(t,ok && ae == .None)
+			done,fe := finish_stream(&c,id)
+			testing.expect(t,done && fe == .None)
+		}
+		s,_ := access(&c)
+		testing.expect(t,!pointer(&c,{kind=.Down,x=3,y=5}).handled)
+		testing.expect(t,pointer(&c,{kind=.Down,x=12,y=5}).handled)
+		testing.expect(t,pointer(&c,{kind=.Drag,x=300,y=110}).handled)
+		testing.expect(t,pointer(&c,{kind=.Up,x=300,y=110}).handled)
+		v := &s.transcript.view
+		testing.expect(t,v.first == Position{0,0} && v.last == Position{1,6})
+		testing.expect(t,!pointer(&c,{kind=.Drag,x=18,y=10}).handled)
+		testing.expect(t,pointer(&c,{kind=.Down,x=300,y=25}).handled)
+		testing.expect(t,pointer(&c,{kind=.Up,x=300,y=25}).handled)
+		testing.expect(t,pointer(&c,{kind=.Down,x=12,y=5,modifiers={.Shift}}).handled)
+		testing.expect(t,v.first == Position{1,6} && v.last == Position{0,0})
+		testing.expect(t,pointer(&c,{kind=.Down,x=46,y=70}).handled)
+		testing.expect(t,s.capture.active && s.pane == .Editor)
+		testing.expect(t,pointer(&c,{kind=.Drag,x=400,y=10}).handled)
+		testing.expect(t,pointer(&c,{kind=.Up,x=180,y=10}).handled)
+		testing.expect(t,!s.capture.active && s.pane == .Editor)
+		testing.expect(t,pointer(&c,{kind=.Down,x=46,y=70}).handled)
+		m.revision += 1
+		testing.expect_value(t,configure(&c,{0,0,319,120},{0,0,319,120},m,true).err,Error.None)
+		testing.expect(t,!s.capture.active && !pointer(&c,{kind=.Up,x=20,y=10}).handled)
+	}
+}

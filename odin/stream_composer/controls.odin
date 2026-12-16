@@ -70,6 +70,7 @@ configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metri
 		return {err=err}
 	}
 	if err := set_viewport(s,s.input,v); err != .None {return {err=err}}
+	cancel_capture(s)
 	s.viewport,s.active,s.usable = v,active,usable
 	return {handled=true,redraw=true}
 }
@@ -162,6 +163,11 @@ focus :: proc(c: ^Composer,pane: Pane) -> Result {
 	s,e := access(c,true)
 	if e != .None {return {err=e}}
 	defer s.phase = .Idle
+	return focus_locked(s,pane)
+}
+
+@(private)
+focus_locked :: proc(s: ^Owner,pane: Pane) -> Result {
 	if pane != .History && pane != .Editor {return {err=.Invalid}}
 	if pane == s.pane {return {handled=true}}
 	if s.viewport.focused {
@@ -172,6 +178,7 @@ focus :: proc(c: ^Composer,pane: Pane) -> Result {
 	if v.metrics.pixel_w > 0 {
 		if err := set_viewport(s,s.input,v); err != .None {return {err=err}}
 	}
+	cancel_capture(s)
 	s.viewport,s.pane = v,pane
 	return {handled=true,redraw=true}
 }

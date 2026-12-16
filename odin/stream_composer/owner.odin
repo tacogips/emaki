@@ -61,6 +61,7 @@ Bundle :: struct {
 @(private)
 Owner :: struct {
 	surface: ^Surface,
+	capture: Capture,
 	a,maps: runtime.Allocator,
 	options: Options,
 	input: ^Bundle,
@@ -270,6 +271,7 @@ submit_locked :: proc(s: ^Owner) -> Result {
 	if r.err != .None {drop_bundle(s,next);return r}
 	assert(u64(u.index) == id)
 	old := s.input
+	cancel_capture(s)
 	publish_input(s,next)
 	if s.surface == nil || s.surface.slot.bundle != old {drop_bundle(s,old)}
 	r.submitted,r.changed,r.redraw,r.id = true,true,true,id

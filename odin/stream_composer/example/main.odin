@@ -64,6 +64,29 @@ reconcile :: proc(h: ^Host,submitted_count: u32) -> sc.Error {
 	return sc.service(&h.c)
 }
 
+refresh_geometry :: proc(h: ^Host) -> bool {
+	m,ok := win.current_metrics(h.w)
+	if !ok {return false}
+	box := gpu.Rect{0,0,m.width,m.height}
+	return sc.configure(&h.c,box,box,m,true).err == .None
+}
+
+on_pointer :: proc(w: ^win.Window,user: rawptr,event: win.Pointer) {
+	h := (^Host)(user)
+	if !h.attached || !refresh_geometry(h) {return}
+	r := sc.pointer(&h.c,event)
+	if r.err != .None {h.failed = true}
+	if r.redraw {win.request_display(w)}
+}
+
+on_scroll :: proc(w: ^win.Window,user: rawptr,event: win.Scroll) {
+	h := (^Host)(user)
+	if !h.attached || !refresh_geometry(h) {return}
+	r := sc.scroll(&h.c,event)
+	if r.err != .None {h.failed = true}
+	if r.redraw {win.request_display(w)}
+}
+
 draw :: proc(w: ^win.Window,user: rawptr,f: win.Frame) -> bool {
 	h := (^Host)(user)
 	if f.sequence == 0 {return false}
@@ -153,7 +176,7 @@ run :: proc(mode: sc.Mode) -> bool {
 	o := sc.Options{mode=mode,user=&h,sink=submitted,release_frame=released}
 	if sc.init(&h.c,o,context.allocator,context.allocator) != .None {return false}
 	result := win.run({title="Emaki • Stream Composer",width=520,height=280,activate=true},
-	                  {init=init_window,draw=draw,close=close_window},&h)
+	                  {init=init_window,draw=draw,pointer=on_pointer,scroll=on_scroll,close=close_window},&h)
 	err := sc.destroy(&h.c)
 	fmt.println(mode,"phases",h.phase,"events",h.sent,"presented",h.shown,
 	            "discarded",h.discarded,"gpu",result.gpu,"closed",h.closed,"destroy",err)

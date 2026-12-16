@@ -1,0 +1,143 @@
+#+build darwin
+package stream_composer
+
+import "core:math"
+import gpu "../../vendor/gekko/gpu"
+import ui "../../vendor/gekko/ui"
+import win "../../vendor/gekko/window"
+import tx "../../vendor/gekko/text"
+import mv "../metalview"
+import re "../rich_editor"
+
+@(private)
+Capture :: struct {
+	active: bool,
+	pane: Pane,
+	anchor: Position,
+}
+
+@(private)
+cancel_capture :: proc(s: ^Owner) {
+	if !s.capture.active {return}
+	if s.capture.pane == .Editor {
+		if s.input.view != nil {mv.cancel_capture(&s.input.view.view)}
+		else if s.options.mode == .Rich {
+			_ = re.dispatch(&s.input.panel,{kind=.Up})
+		}
+	}
+	s.capture = {}
+}
+
+@(private)
+clamped_point :: proc(r: gpu.Rect,x,y: f64) -> (f64,f64) {
+	return clamp(x,r.x,math.nextafter(r.x+r.width,r.x)),clamp(y,r.y,math.nextafter(r.y+r.height,r.y))
+}
+
+@(private)
+history_hit :: proc(t: ^Transcript,x,y: f64) -> (Position,bool) {
+	v := t.view
+	origin,ok := history_origin(v)
+	if !ok {return {},false}
+	// A captured drag may extend past the last row into empty space.
+	end := origin+20*f64(len(v.rows))
+	if y >= end {
+		row := v.rows[len(v.rows)-1]
+		return {row.entry.id,row.base+u64(len(row.entry.content))},true
+	}
+	i := clamp(int((y-origin)/20),0,len(v.rows)-1)
+	row := &v.rows[i]
+	line := t.projection.pages[t.projection.active].lines[i]
+	caret,e := tx.hit_test(&line.line,x-(v.viewport.x+12-v.scroll_x))
+	if e != .None {return {},false}
+	at := mv.source_of_display(&line.display,caret.byte_offset)
+	if !mv.is_scalar_boundary(row.entry.content,at) {return {},false}
+	return {row.entry.id,row.base+u64(at)},true
+}
+
+@(private)
+history_pointer :: proc(s: ^Owner,event: win.Pointer) -> Result {
+	v := s.transcript.view
+	text := gpu.Rect{v.viewport.x+12,v.viewport.y,v.viewport.width-12,v.viewport.height}
+	if text.width <= 0 || text.height <= 0 || len(v.rows) == 0 {return {}}
+	if event.kind == .Down && !contains_point(text,event.x,event.y) {return {}}
+	x,y := clamped_point(text,event.x,event.y)
+	pos,ok := history_hit(&s.transcript,x,y)
+	if !ok {return {err=.Layout}}
+	anchor := s.capture.anchor
+	if event.kind == .Down {
+		if r := focus_locked(s,.History); r.err != .None {return r}
+		anchor = v.first if .Shift in event.modifiers && v.selected else pos
+	}
+	r := select_locked(s,anchor,pos)
+	if r.err == .None && event.kind == .Down {
+		s.capture = {true,.History,anchor}
+		r.redraw = true
+	}
+	return r
+}
+
+@(private)
+editor_pointer :: proc(s: ^Owner,event: win.Pointer) -> Result {
+	v := s.viewport
+	gutter := s.options.code.line_numbers if s.options.mode == .Code else s.options.style.gutter.enabled
+	box := v.bounds
+	if gutter {box.x += 40;box.width -= 40}
+	clip := clip_box(box,v.clip)
+	if !s.usable || clip.width <= 0 || clip.height <= 0 {return {}}
+	if event.kind == .Down {
+		if !contains_point(clip,event.x,event.y) {return {}}
+		if r := focus_locked(s,.Editor); r.err != .None {return r}
+		if r := resolve_mark(s); r.err != .None {return r}
+	}
+	x,y := clamped_point(clip,event.x,event.y)
+	if s.options.mode == .Rich {
+		ev := re.Event{kind=.Drag,x=x,y=y,mods=event.modifiers}
+		if event.kind == .Down {ev.kind = .Down}
+		r := panel_dispatch(s,ev)
+		if event.kind == .Down && r.err == .None {
+			s.capture = {active=re.state(&s.input.panel).dragging,pane=.Editor}
+			r.redraw = true
+		}
+		return r
+	}
+	cv := s.input.view
+	if cv == nil {return {err=.Closed}}
+	if e := prepare_input(s); e != .None {return {err=e}}
+	point := ui.Point{f32(x),f32(y)}
+	out: mv.Input_Result
+	err: mv.Error
+	#partial switch event.kind {
+	case .Down: out,err = mv.pointer_down(&cv.view,point,.Shift in event.modifiers)
+	case .Drag: out,err = mv.pointer_move(&cv.view,point)
+	case .Up: out,err = mv.pointer_up(&cv.view,point)
+	}
+	if err != .None {return {err=.Layout}}
+	if event.kind == .Down {s.capture = {active=out.handled,pane=.Editor}}
+	return resync_after(s,{handled=out.handled,changed=out.selection_changed,redraw=out.handled})
+}
+
+pointer :: proc(c: ^Composer,event: win.Pointer) -> Result {
+	s,e := access(c,true)
+	if e != .None {return {err=e}}
+	defer s.phase = .Idle
+	if !s.active {return {}}
+	if !finite_point(event.x) || !finite_point(event.y) {
+		cancel_capture(s)
+		return {err=.Invalid}
+	}
+	pane := s.capture.pane
+	#partial switch event.kind {
+	case .Down:
+		cancel_capture(s)
+		v := s.transcript.view.viewport
+		if contains_point(v,event.x,event.y) {pane = .History}
+		else if contains_point(s.viewport.clip,event.x,event.y) {pane = .Editor}
+		else {return {}}
+	case .Drag,.Up:
+		if !s.capture.active {return {}}
+	case: return {}
+	}
+	r := history_pointer(s,event) if pane == .History else editor_pointer(s,event)
+	if event.kind == .Up || r.err != .None {cancel_capture(s)}
+	return r
+}
