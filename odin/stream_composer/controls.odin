@@ -109,6 +109,7 @@ insert_text :: proc(c: ^Composer,text: string) -> Result {
 
 @(private)
 key_locked :: proc(s: ^Owner,name: string,mods: win.Modifiers) -> Result {
+	if s.active && s.pane == .History {return history_key(s,name,mods)}
 	if !s.viewport.focused {return {}}
 	enter := strings.equal_fold(name,"enter") || strings.equal_fold(name,"return")
 	if enter && .Command in mods {
