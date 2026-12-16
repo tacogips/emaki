@@ -128,10 +128,11 @@ View :: struct {
 	hop:          hop.Session,
 	hop_active:   bool,
 	hop_rev:      u64,
-	hop_head:     uint,
+	hop_selection: document.Selection,
+	hop_rows:     [2]uint,
+	hop_scale:    [2]f64,
 	hop_scroll:   [2]f64,
 	hop_size:     [2]f64,
-	hop_row:      uint, // row being scanned (set by the filter's begin_row)
 	// IME projection.
 	proj:         Projection,
 	owner:        rawptr, // the host behind this view (native callbacks find it through the IME session)

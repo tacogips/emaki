@@ -67,6 +67,9 @@ Smoke :: struct {
 	frames_mark:       int,
 	label_code:        [8]rune,
 	label_len:         int,
+	label_target:      uint,
+	label_retries:     int,
+	label_resizes:     int,
 	event_a:           int, // address identifies the synthetic Return event
 	edit_text:         string,
 }
@@ -192,7 +195,11 @@ smoke_step :: proc(h: ^Host) {
 		n := tv.view_hop_count(&h.view)
 		if !check(h, n > 0, "Hop produced no labels") {return}
 		code := hop.session_code(&h.view.hop, 0)
-		sm.label_len = min(len(code), len(sm.label_code))
+		target, found := hop.session_target(&h.view.hop, 0)
+		if !check(h, found && len(code) > 0 && len(code) <= len(sm.label_code), "invalid first Hop target") {return}
+		sm.label_target = target.byte
+		sm.label_resizes = h.resizes
+		sm.label_len = len(code)
 		copy(sm.label_code[:], code[:sm.label_len])
 		sm.frames_mark = h.frames
 		window.request_display(h.win)
@@ -204,13 +211,31 @@ smoke_step :: proc(h: ^Host) {
 			return // a frame with the labels must be committed first
 		}
 		if sm.target_w == 0 {
+			// AppKit may retile the window after the label frame was submitted.
+			// Never type the old suffix into a new or cancelled capture.
+			v := &h.view
+			changed := v.hop_size != [2]f64{v.m.width, v.m.height} || v.hop_scale != v.scale
+			if changed && h.resizes > sm.label_resizes {
+				if !check(h, !v.hop_active && term.session_owner(s) == .Ordinary &&
+				             term.session_selection(s) == v.hop_selection && h.stats.jumps == 0,
+				             "resize did not revoke the old Hop capture") {return}
+				if !check(h, sm.label_retries < 3, "unstable Hop geometry") {return}
+				sm.label_retries += 1
+				sm.frames_mark = h.frames
+				sm.stage = .Hop
+				window.request_display(h.win)
+				return
+			}
+			if !check(h, tv.view_hop_check(v), "Hop lost its presented labels") {return}
 			// Finish the capture through its first label, then resize.
 			for r in sm.label_code[:sm.label_len] {
 				buf: [4]u8
 				text := string(buf[:encode_rune(r, &buf)])
 				press(h, 0, text)
 			}
-			if !check(h, !h.view.hop_active && term.session_owner(s) == .Ordinary && h.stats.jumps >= 1, "the label did not complete a jump") {return}
+			if !check(h, !h.view.hop_active && term.session_owner(s) == .Ordinary && h.stats.jumps == 1 &&
+			             term.session_selection(s).head == sm.label_target &&
+			             term.session_selection(s).anchor == sm.label_target, "the label did not reach its target") {return}
 			m, ok := window.current_metrics(h.win)
 			if !check(h, ok, "no metrics") {return}
 			sm.target_w, sm.target_h = m.width + RESIZE_DW, m.height + RESIZE_DH

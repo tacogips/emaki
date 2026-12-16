@@ -10,37 +10,55 @@ import term ".."
 // visible row range that painting also uses. The chosen byte and the revision the labels
 // were computed from go to term.session_jump, which rejects a stale revision.
 
+// Word and Line scans finish synchronously. Borrow a shaped row only until
+// end_row, so each additional word needs just a caret lookup.
+@(private)
+Hop_Scan :: struct {
+	view:   ^View,
+	row:    uint,
+	entry:  ^Row_Entry,
+	width:  f64,
+	failed: bool,
+}
+
 @(private)
 hop_begin_row :: proc(user: rawptr, row: uint, line_from: uint, line: string, has_lf: bool) -> bool {
-	v := (^View)(user)
-	if row >= v.first && row < v.end {
-		v.hop_row = row
-		return true
+	sc := (^Hop_Scan)(user)
+	if sc.failed || row < sc.view.first || row >= sc.view.end {
+		return false
 	}
-	return false
+	sc.row = row
+	return true
 }
 
 @(private)
 hop_anchor :: proc(user: rawptr, local: int) -> (x: f32, visible: bool) {
-	v := (^View)(user)
-	e := view_row_entry(v, v.hop_row)
-	if e == nil || !e.line_ok {
+	sc := (^Hop_Scan)(user)
+	if sc.failed {
 		return 0, false
 	}
-	c, ok := view_content(v)
-	if !ok {
+	if sc.entry == nil {
+		sc.entry = view_row_entry(sc.view, sc.row)
+	}
+	e := sc.entry
+	if e == nil || !e.line_ok {
+		sc.failed = true
 		return 0, false
 	}
 	caret, err := text.caret_at(&e.line, src_to_disp(&e.layout, local))
 	if err != .None {
+		sc.failed = true
 		return 0, false
 	}
-	sx := caret.x - v.scroll_x
-	return f32(caret.x), sx >= 0 && sx <= c.w
+	sx := caret.x - sc.view.scroll_x
+	return f32(caret.x), sx >= 0 && sx < sc.width
 }
 
 @(private)
-hop_end_row :: proc(user: rawptr) {}
+hop_end_row :: proc(user: rawptr) {
+	sc := (^Hop_Scan)(user)
+	sc.entry = nil
+}
 
 // view_hop_start begins a capture after the host has already granted the Normal-mode
 // transitions. The core grants the Hop owner (focus, Normal, no prompt or prefix).
@@ -55,7 +73,7 @@ view_hop_start :: proc(v: ^View, req: term.Hop_Request) -> Hop_Outcome {
 	if !term.session_begin_owner(s, .Hop) {
 		return .Refused
 	}
-	_, cok := view_content(v)
+	content, cok := view_content(v)
 	if !cok || !v.font_ok {
 		term.session_end_owner(s) // zero-sized targets are suspended
 		return .Empty
@@ -67,18 +85,21 @@ view_hop_start :: proc(v: ^View, req: term.Hop_Request) -> Hop_Outcome {
 		return .Empty
 	}
 	v.hop_rev = term.session_revision(s)
-	v.hop_head = term.session_selection(s).head
+	v.hop_selection = term.session_selection(s)
+	v.hop_rows = {v.first, v.end}
+	v.hop_scale = v.scale
 	v.hop_scroll = {v.scroll_x, v.scroll_y}
 	v.hop_size = {v.m.width, v.m.height}
+	sc := Hop_Scan{view = v, width = content.w}
 	scan := hop.Scan {
-		head     = v.hop_head,
+		head     = v.hop_selection.head,
 		row_from = v.first,
 		row_to   = v.end,
-		filter   = hop.Filter{user = v, begin_row = hop_begin_row, anchor = hop_anchor, end_row = hop_end_row},
+		filter   = hop.Filter{user = &sc, begin_row = hop_begin_row, anchor = hop_anchor, end_row = hop_end_row},
 	}
 	kind := hop.Kind.Word if req == .Word else hop.Kind.Line
 	res, err := hop.session_start(&v.hop, term.session_document(s), kind, scan, v.hop_rev)
-	if err != .None {
+	if err != .None || sc.failed {
 		hop.session_cancel(&v.hop)
 		term.session_end_owner(s)
 		return .Error
@@ -127,7 +148,9 @@ view_hop_check :: proc(v: ^View) -> bool {
 		term.session_owner(s) == .Hop &&
 		term.session_focused(s) &&
 		term.session_revision(s) == v.hop_rev &&
-		term.session_selection(s).head == v.hop_head &&
+		term.session_selection(s) == v.hop_selection &&
+	v.hop_scale == v.scale &&
+	v.hop_rows == [2]uint{v.first, v.end} &&
 		v.hop_scroll == [2]f64{v.scroll_x, v.scroll_y} &&
 		v.hop_size == [2]f64{v.m.width, v.m.height}
 	if !live {
