@@ -94,6 +94,17 @@ export RAVEN_LEAN_OUT="$out" RAVEN_LEAN_OLEAN="$out/olean" MTL_DEBUG_LAYER=1
 for proof in Clip Conservation Publication Quarantine; do
   .raven/raven lean prove "odin/video_pass/decisions/$proof.lean"
 done
+model=odin/video_pass/decisions/disposition.qnt
+export RAVEN_RUNNER=odin/video_pass/decisions/replay
+.raven/raven quint check "$model"
+odin build "$RAVEN_RUNNER" -vet -vet-packages:main -out:"$out/replay"
+quint test "$model" --match '_run$' --backend rust --seed=17 --out-itf "$out/{test}.itf.json"
+set -- "$out"/*.itf.json
+test "$#" -eq 5
+"$out/replay" "$@"
+for seed in 17 83 211; do
+  .raven/raven quint test "$model" safe 100 40 "$seed"
+done
 for mode in -debug -o:speed; do
   for pkg in odin/video_pass/decisions odin/video_pass odin/video_pass/editor; do
     odin test "$pkg" -vet "$mode" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$out/${pkg##*/}-$mode"
