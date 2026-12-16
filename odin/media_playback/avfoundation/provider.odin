@@ -306,6 +306,7 @@ open_impl :: proc(
 	if reader == nil {
 		return {}, .Open
 	}
+	if fail_decoder(.Settings) {return {}, .Open}
 	settings := mutable_dict()
 	format := nsnumber(i64(PIXEL_FORMAT_BGRA))
 	if settings == nil || format == nil || kCVPixelBufferPixelFormatTypeKey == nil {return {}, .Open}
@@ -319,8 +320,13 @@ open_impl :: proc(
 	send1(reader, "addOutput:", output)
 
 	alloc := context.allocator
+	if fail_decoder(.State) {return {}, .Allocation}
 	st, aerr := new(Stream_State, alloc)
 	if aerr != nil {
+		return {}, .Allocation
+	}
+	if fail_decoder(.Shared) {
+		free(st, alloc)
 		return {}, .Allocation
 	}
 	sh, serr := new(Shared, alloc)
@@ -429,6 +435,7 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 	})
 	if plan.err != .None {return plan.err}
 	if intrinsics.atomic_load(&st.shared.live) >= MAX_LIVE_BACKINGS {return .Allocation}
+	if fail_decoder(.Backing) {return .Allocation}
 	b, nerr := new(Backing, st.alloc)
 	if nerr != nil {return .Allocation}
 	when COUNTERS {
@@ -455,6 +462,15 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 			add(&counts.retained)
 			record(b.event, .Retain)
 		}
+		if fail_decoder(.Retain) {
+			when COUNTERS {
+				record(b.event, .Release)
+				add(&counts.released)
+			}
+			release_obj(ref)
+			free(b, st.alloc)
+			return .Decode
+		}
 		b.kind = .Native
 		b.stride = int(stride)
 		b.size = size
@@ -479,12 +495,17 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span: u64) -> mp.Error {
 	row, total, oe := mp.layout(st.info.w, st.info.h)
 	if oe != .None {return oe}
+	if fail_decoder(.Pixels) {return .Allocation}
 	bytes, berr := make([]u8, total, st.alloc)
 	if berr != nil {
 		return .Allocation
 	}
 	add(&counts.rgba_allocs)
 	charge(&counts.rgba_live_bytes, &counts.rgba_peak_bytes, u64(total))
+	if fail_decoder(.Lock) {
+		free_pixels(bytes, st.alloc)
+		return .Decode
+	}
 	add(&counts.locks)
 	if CVPixelBufferLockBaseAddress(img, LOCK_READ_ONLY) != 0 {
 		free_pixels(bytes, st.alloc)
@@ -492,6 +513,7 @@ convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span
 	}
 	add(&counts.base_reads)
 	base := CVPixelBufferGetBaseAddress(img)
+	if fail_decoder(.Base) {base = nil}
 	cerr := mp.Error.Decode
 	if base != nil {
 		// CoreVideo returns the active origin, not the allocation origin.
@@ -503,9 +525,11 @@ convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span
 		}
 		cerr = convert_frame(src, st.nw, st.nh, int(stride), st.rot, st.info.w, st.info.h, bytes)
 		if cerr == .None {add(&counts.row_copies, u64(st.info.h))}
+		if fail_decoder(.Convert) {cerr = .Decode}
 	}
 	add(&counts.unlocks)
-	if CVPixelBufferUnlockBaseAddress(img, LOCK_READ_ONLY) != 0 && cerr == .None {
+	rc := CVPixelBufferUnlockBaseAddress(img, LOCK_READ_ONLY)
+	if (rc != 0 || fail_decoder(.Unlock)) && cerr == .None {
 		cerr = .Decode
 	}
 	if cerr != .None {
@@ -545,6 +569,7 @@ queue_run :: proc(st: ^Stream_State, first, count: u64) -> mp.Error {
 
 @(private)
 fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
+	if fail_decoder(.Read) {return .Decode}
 	sample := own_obj(send(st.output, "copyNextSampleBuffer"))
 	if sample == nil {
 		status := send_i64(st.reader, "status")
