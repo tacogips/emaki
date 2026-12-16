@@ -1690,3 +1690,8 @@ python -c 'import subprocess,sys; subprocess.run([sys.argv[1], "--smoke"], check
 description = "Replay Rust Quint terminal view traces on Metal and check rejected inputs"
 depends = ["build:port-raven"]
 run = "python -B tests/terminal_oracle/view_replay.py"
+
+[tasks."verify:terminal-sensitivity"]
+description = "Check isolated IME redelivery and run clipping mutations against Odin and Lean"
+depends = ["build:port-raven"]
+run = "python -B tests/terminal_oracle/sensitivity.py"

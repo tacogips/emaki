@@ -357,6 +357,13 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry, target := Strip_Coverage{}
 	return true
 }
 
+// The caller already excluded pieces disjoint from the strip. Indices are
+// display UTF-8 byte offsets relative to the shaped substring.
+@(private)
+rebase_run :: #force_inline proc(a, b, lo, hi: int) -> (int, int) {
+	return max(a, lo) - lo, min(b, hi) - lo
+}
+
 @(private)
 upload_range :: proc(v: ^View, e: ^Row_Entry, line: ^text.Line, lo, hi: int, dst: ^text.Sprite, phase: f64 = 0) -> (ok, too_large: bool) {
 	// Map every piece through row_ink; any visible flag selects the emphasis route.
@@ -392,7 +399,7 @@ upload_range :: proc(v: ^View, e: ^Row_Entry, line: ^text.Line, lo, hi: int, dst
 	last_rgba: Rgba
 	for piece in pieces {
 		p := piece
-		p.from, p.to = max(p.from, lo) - lo, min(p.to, hi) - lo
+		p.from, p.to = rebase_run(p.from, p.to, lo, hi)
 		rgba, flags, _ := row_ink(p.style)
 		if rgba == fallback && flags == {} {
 			continue

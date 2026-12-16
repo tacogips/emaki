@@ -29,7 +29,8 @@ parity_composition_return_redelivery_cannot_submit :: proc(t: ^testing.T) {
 	tv.view_proj_flush(&h.view)
 	testing.expect_value(t, term.session_owner(&h.sess), term.Owner.Ordinary)
 	testing.expect_value(t, host_key_input(&h, ev), Disposition.Consumed)
-	testing.expect_value(t, h.stats.deliveries, 0)
+	if !testing.expectf(t, h.stats.deliveries == 0,
+		"composingReturnTest step 4 field deliveries: expected 0 actual %d", h.stats.deliveries) {return}
 	testing.expect_value(t, h.fake.starts, 0)
 	testing.expect_value(t, term.session_input(&h.sess), "echo hi")
 	ev.timestamp = 2

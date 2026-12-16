@@ -35,10 +35,12 @@ theorem singleUse (live : Option Ticket) (t : Ticket) :
 theorem restore (saved limit : Nat) :
     min saved limit ≤ limit ∧ (saved ≤ limit → min saved limit = saved) := by omega
 
+def runLeft (a origin : Nat) := a - origin
+
 theorem rebase (a b origin width x : Nat) :
-    (x < width ∧ a - origin ≤ x ∧ x < b - origin) ↔
+    (x < width ∧ runLeft a origin ≤ x ∧ x < b - origin) ↔
       (origin ≤ origin + x ∧ origin + x < origin + width ∧
-       a ≤ origin + x ∧ origin + x < b) := by omega
+       a ≤ origin + x ∧ origin + x < b) := by unfold runLeft; omega
 
 theorem partition (l mid r x : Nat) (hl : l ≤ mid) (hr : mid ≤ r) :
     ((l ≤ x ∧ x < r) ↔ ((l ≤ x ∧ x < mid) ∨ (mid ≤ x ∧ x < r))) ∧
@@ -204,5 +206,42 @@ def stripVectors : IO Unit := do
         let o := drainPrefix cap ⟨List.replicate held 9, (List.range count).map Nat.succ⟩ count
         let ids := fun (xs : List Nat) => xs.foldl (fun x y => 10*x+y) 0
         IO.println s!"strip pins {cap} {held} {count} {ids o.pinned} {ids o.live}"
+
+end Parity
+
+namespace Parity
+
+-- One finite timestamp bucket, after the nil and stale event guards.
+def recordTied (seen : List Nat) (id : Nat) : List Nat × Bool :=
+  if id ∈ seen ∨ seen.length ≥ 32 then (seen, false) else (id :: seen, true)
+
+theorem tiedPreserved (seen : List Nat) (id : Nat) (rest : List Nat)
+    (spent : id ∈ seen) :
+    id ∈ rest.foldl (fun s k => (recordTied s k).1) seen := by
+  induction rest generalizing seen with
+  | nil => exact spent
+  | cons k ks ih =>
+    simp only [List.foldl_cons]
+    apply ih
+    unfold recordTied
+    split <;> simp [spent]
+
+theorem tiedNoRedelivery (seen : List Nat) (id : Nat) (rest : List Nat)
+    (accepted : (recordTied seen id).2 = true) :
+    let final := rest.foldl (fun s k => (recordTied s k).1) (recordTied seen id).1
+    recordTied final id = (final, false) := by
+  have spent : id ∈ (recordTied seen id).1 := by
+    unfold recordTied at *
+    split <;> simp_all
+  have h := tiedPreserved _ _ rest spent
+  exact ite_eq_left (Or.inl h)
+
+theorem tiedCapacity (seen : List Nat) (id : Nat) (h : seen.length ≤ 32) :
+    (recordTied seen id).1.length ≤ 32 := by
+  unfold recordTied
+  split
+  · exact h
+  · simp only [List.length_cons]
+    omega
 
 end Parity
