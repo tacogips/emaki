@@ -46,7 +46,7 @@ Strip_Coverage :: struct {
 Strip :: struct {
 	sprite: text.Sprite,
 	empty_upload: bool,
-	offset: f64,
+	pen_x: f64, // snapped common pen plus integral strip shift, in points
 	from, to: int,
 	clip: gm.Rect,
 }
@@ -158,6 +158,7 @@ View :: struct {
 	hop_scale:    [2]f64,
 	hop_scroll:   [2]f64,
 	hop_size:     [2]f64,
+	hop_pixels:   [2]int,
 	// IME projection.
 	proj:         Projection,
 	owner:        rawptr, // the host behind this view (native callbacks find it through the IME session)

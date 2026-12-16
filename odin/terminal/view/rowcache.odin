@@ -321,14 +321,13 @@ view_admit :: proc(v: ^View) -> bool {
 	return true
 }
 
-// entry_ensure_sprites rasterizes and uploads the one complete ink image for the current
-// scale: color, weight and slant ride in a single Gekko bitmap. True means the entry's
-// ink is complete and current (a successful empty sprite included). On any failure no
-// candidate is published and no stale scale key survives.
-entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
+// For a short line one texture is independent of the scroll position.
+// A sliced row is valid only at the viewport used to choose its guards.
+entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry, target := Strip_Coverage{}) -> bool {
 	if e == nil || !e.line_ok || e.invalid || .Painter not_in v.up {
 		return false
 	}
+	if e.coverage != (Strip_Coverage{}) && e.coverage != target {invalidate_ink(e)}
 	if e.sprite_ok && e.scale == v.scale {
 		return true
 	}
@@ -337,12 +336,37 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 		reject_frame(v, .Retained)
 		return false
 	}
+	if e.slice_scale != v.scale {e.slice_scale = {}}
+	width := math.ceil(e.line.metrics.advance * v.scale.x)
+	if !finite(width) || width < 0 {return false}
+	if width <= 16128 && e.slice_scale != v.scale {
+		ok, too_large := upload_range(v, e, &e.line, 0, len(e.layout.disp), &e.sprite)
+		if ok {
+			e.empty_upload = e.sprite.texture == nil
+			e.scale = v.scale
+			e.sprite_ok = true
+			return true
+		}
+		if !too_large {return false}
+	}
+	e.slice_scale = v.scale
+	if !prepare_strips(v, e, target) {return false}
+	e.coverage = target
+	e.scale = v.scale
+	e.sprite_ok = true
+	return true
+}
 
+@(private)
+upload_range :: proc(v: ^View, e: ^Row_Entry, line: ^text.Line, lo, hi: int, dst: ^text.Sprite, phase: f64 = 0) -> (ok, too_large: bool) {
 	// Map every piece through row_ink; any visible flag selects the emphasis route.
 	fallback := PROMPT_FG if e.prompt else FG
-	n := len(e.pieces)
+	pieces := e.pieces[:]
+	for len(pieces) > 0 && pieces[0].to <= lo {pieces = pieces[1:]}
+	for len(pieces) > 0 && pieces[len(pieces)-1].from >= hi {pieces = pieces[:len(pieces)-1]}
+	n := len(pieces)
 	any_flags := false
-	for p in e.pieces {
+	for p in pieces {
 		_, flags, _ := row_ink(p.style)
 		if flags != {} {
 			any_flags = true
@@ -355,18 +379,20 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 		if any_flags {
 			err: runtime.Allocator_Error
 			emph, err = make([dynamic]text.Emphasis_Run, 0, n, v.allocator)
-			if err != nil {reject_frame(v, .Allocation); return false }
+			if err != nil {reject_frame(v, .Allocation); return false, false }
 		} else {
 			err: runtime.Allocator_Error
 			colors, err = make([dynamic]text.Color_Run, 0, n, v.allocator)
-			if err != nil {reject_frame(v, .Allocation); return false }
+			if err != nil {reject_frame(v, .Allocation); return false, false }
 		}
 	}
 	defer delete(emph)
 	defer delete(colors)
 	last_to: int
 	last_rgba: Rgba
-	for p in e.pieces {
+	for piece in pieces {
+		p := piece
+		p.from, p.to = max(p.from, lo) - lo, min(p.to, hi) - lo
 		rgba, flags, _ := row_ink(p.style)
 		if rgba == fallback && flags == {} {
 			continue
@@ -376,14 +402,14 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 				emph[k - 1].to = p.to
 			} else if _, err := append(&emph, text.Emphasis_Run{p.from, p.to, rgba, flags}); err != nil {
 				reject_frame(v, .Allocation)
-				return false
+				return false, false
 			}
 		} else {
 			if k := len(colors); k > 0 && last_to == p.from && last_rgba == rgba {
 				colors[k - 1].to = p.to
 			} else if _, err := append(&colors, text.Color_Run{p.from, p.to, rgba}); err != nil {
 				reject_frame(v, .Allocation)
-				return false
+				return false, false
 			}
 			last_to, last_rgba = p.to, rgba
 		}
@@ -394,16 +420,16 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 	v.stats.rows_rasterized += 1
 	if any_flags {
 		v.stats.row_raster_emphasized += 1
-		rerr = text.rasterize_emphasized(&bm, &e.line, fallback, emph[:], v.scale, v.allocator)
+		rerr = text.rasterize_emphasized(&bm, line, fallback, emph[:], v.scale, v.allocator, phase)
 	} else {
 		v.stats.row_raster_styled += 1
-		rerr = text.rasterize_styled(&bm, &e.line, fallback, colors[:], v.scale, v.allocator)
+		rerr = text.rasterize_styled(&bm, line, fallback, colors[:], v.scale, v.allocator, phase)
 	}
 	if rerr != .None {
-		reject_text(v, rerr)
+		if rerr != .Too_Large {reject_text(v, rerr)}
 		v.stats.row_raster_failures += 1
 		text.bitmap_destroy(&bm)
-		return false
+		return false, rerr == .Too_Large
 	}
 	defer text.bitmap_destroy(&bm)
 	cand: text.Sprite
@@ -412,17 +438,14 @@ entry_ensure_sprites :: proc(v: ^View, e: ^Row_Entry) -> bool {
 		reject_text(v, err)
 		v.stats.row_upload_failures += 1
 		text.sprite_destroy(&cand)
-		return false
+		return false, false
 	}
-	e.sprite = cand
-	e.empty_upload = cand.texture == nil
-	e.scale = v.scale
-	e.sprite_ok = true
+	dst^ = cand
 	v.stats.sprites_made += 1
 	when TRACK_IMAGES {
-		if e.sprite.texture != nil && v.observer.created != nil {v.observer.created(v.observer.data, rawptr(e.sprite.texture))}
+		if dst.texture != nil && v.observer.created != nil {v.observer.created(v.observer.data, rawptr(dst.texture))}
 	}
-	return true
+	return true, false
 }
 
 // view_sorted_keys snapshots cache keys in ascending order with the view allocator.

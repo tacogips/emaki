@@ -117,6 +117,13 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	if !v.font_ok || .Painter not_in v.up || !finite(w) || !finite(h) || !(w > 0) || !(h > 0) {
 		return false
 	}
+	pixels := gm.target_size(gm.color_target(rpd))
+	scale, valid := text.scale_for_target(w, h, pixels.x, pixels.y)
+	if !valid || !pixels_ok(pixels.x, pixels.y) {return false}
+	if scale != v.scale {
+		view_retire_sprites(v, 0)
+		v.scale = scale
+	}
 	s := v.s
 	view_sync(v)
 	view_trim_labels(v)
@@ -147,7 +154,7 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 	widest := 0.0
 	for r in v.first ..< v.end {
 		e := view_row_entry(v, r)
-		if e == nil || !entry_ensure_sprites(v, e) {
+		if e == nil {
 			return false
 		}
 		widest = max(widest, e.line.metrics.advance + v.char_w)
@@ -185,10 +192,16 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		}
 	}
 
+	// Prepare only after the caret reveal has selected the final viewport.
+	target := Strip_Coverage{v.scroll_x, c, {w, h}, pixels}
+	for e in entries {
+		if !entry_ensure_sprites(v, e, target) {return false}
+	}
+
 	digits: Hop_Digits
 	if v.hop_active {
 		need := len(entries) + 8 + 3 * int(view_hop_count(v))
-		if !hop_snapshot_live(v) || reserve(&v.draws, need) != nil || !hop_prepare(v, c, &digits) {
+		if v.hop_pixels != pixels || !hop_snapshot_live(v) || reserve(&v.draws, need) != nil || !hop_prepare(v, c, &digits) {
 			v.hop_rejected = true
 			reject_frame(v, .Hop_Cancel)
 			return false
@@ -274,12 +287,15 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 				quad(v, cx, top + v.row_h - ROW_GAP - 2, cw, 2, content, CARET)
 			}
 		}
-		// Ink: one complete sprite carries color, weight and slant.
 		if e.sprite.texture != nil {
-			if _, err := append(&v.draws, text.Draw{&e.sprite, {x0, base_y}, content}); err != nil {
-				return false
+			push_draw(v, text.Draw{&e.sprite, {x0, base_y}, content})
+		}
+		for &slot in e.strips {
+			if slot.sprite.texture != nil {
+				push_draw(v, text.Draw{&slot.sprite, {slot.pen_x, base_y}, slot.clip})
 			}
 		}
+		if v.failure != .None {return false}
 	}
 
 	paint_hop_labels(v, &digits, c, content)

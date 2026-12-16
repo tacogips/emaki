@@ -114,8 +114,8 @@ hop_refuse_broken_sprite :: proc(t: ^testing.T) {
 	l := view_label(v, "a", .Hop)
 	if !testing.expect(t, l != nil) {return}
 	l.sprite.left += 1
-	// Preflight must fail before the encoder even sees these null handles.
-	testing.expect(t, !view_encode(v, nil, nil, LW, LH))
+	// Preflight must fail before the encoder even sees the null command handle.
+	testing.expect(t, !encode_unsubmitted(t, &g))
 	l.sprite.left -= 1
 	testing.expect(t, v.hop_rejected && len(v.draws) == 0 && len(v.quads) == 0)
 	testing.expect_value(t, view_hop_feed(v,'a'), Hop_Outcome.Refused)
@@ -213,7 +213,7 @@ hop_failed_rewarm_discards_choices :: proc(t: ^testing.T) {
 	if !testing.expect(t, a != nil && retire_sprite(v, &a.sprite)) {return}
 	before := v.stats
 	v.painter.ready = false
-	ok := view_encode(v, nil, nil, LW, LH)
+	ok := encode_unsubmitted(t, &g)
 	v.painter.ready = true
 	testing.expect(t, !ok && v.hop_rejected && !v.hop_active)
 	testing.expect(t, v.stats.retire_refused > before.retire_refused)

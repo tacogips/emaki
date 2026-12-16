@@ -41,8 +41,8 @@ ROOT = Path(__file__).resolve().parents[3]
 PKG = ROOT / "odin" / "terminal" / "emphasis"
 VIEW = ROOT / "odin" / "terminal" / "view"
 RAVEN = ROOT / ".raven"
-EMPHASIS_SHA256 = "3c020569d6a504b762b6db945ea924577566f488ecf231731fab32acadfa69a8"
-EMPHASIS_COMMIT = "0582489755ec7d68949e891acf6c941ce485fa49"
+EMPHASIS_SHA256 = "b2f009274180ecc851a6131e5fbc5939902fbcffa27471f347fb6e9b892082ed"
+EMPHASIS_COMMIT = "f36072af658ad75325ebd3e3d5a26fae08a82c7c"
 MODES = {"none": ["-debug", "-o:none"], "speed": ["-o:speed"]}
 TRACK = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 DIRECTED = [
@@ -206,7 +206,8 @@ def hash_sources(g):
         for p in sorted(base.rglob("*")):
             if p.is_file() and p.suffix in {".odin", ".lean", ".qnt", ".py"}:
                 files.append(p)
-    files.append(ROOT / "vendor" / "gekko" / "text" / "emphasis.odin")
+    for unit in ("emphasis.odin", "styled.odin", "raster.odin"):
+        files.append(ROOT / "vendor" / "gekko" / "text" / unit)
     g.facts["source_sha256"] = {str(p.relative_to(ROOT)): sha256(p.read_bytes()) for p in files}
     return {str(p.relative_to(ROOT)): sha256(p.read_bytes()) for p in files}
 

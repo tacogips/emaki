@@ -95,8 +95,15 @@ view_hop_start :: proc(v: ^View, req: term.Hop_Request) -> Hop_Outcome {
 	v.hop_scale = v.scale
 	v.hop_scroll = {v.scroll_x, v.scroll_y}
 	v.hop_size = {v.m.width, v.m.height}
-	pw, ph := math.ceil(v.m.width * v.scale.x), math.ceil(v.m.height * v.scale.y)
-	if !(pw > 0 && ph > 0 && pw * ph <= f64(MAX_PIXELS)) || !hop_measure(v) {
+	pw, ph := v.m.pixel_w, v.m.pixel_h
+	if pw == 0 && ph == 0 {
+		x, y := math.round(v.m.width * v.scale.x), math.round(v.m.height * v.scale.y)
+		if finite(x) && finite(y) && x > 0 && y > 0 && x <= f64(MAX_PIXELS) && y <= f64(MAX_PIXELS) {
+			pw, ph = int(x), int(y)
+		}
+	}
+	v.hop_pixels = {pw, ph}
+	if !pixels_ok(pw, ph) || !hop_measure(v) {
 		term.session_end_owner(s)
 		return .Error
 	}
