@@ -63,13 +63,18 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 	if !testing.expect(t, found && fresh.incarnation != old.incarnation && current(&h, fresh)) {return}
 	before := re.state(&p)
 	s := &h.residents[fresh.slot]
+	box := s.request.slot
+	toggle := re.Event{kind = .Down, x = box.x+12, y = box.y+box.height-10}
+	disabled := re.dispatch(&p, toggle)
+	if !testing.expectf(t, disabled.handled && !disabled.redraw && !re.state(&p).dragging && current(&h,fresh), "disabled hit %v in %v", disabled, box) {return}
 	started, ended := false, false
 	for _ in 0 ..< 6000 {
 		if !testing.expect_value(t, service(&h), .None) {return}
 		if !testing.expect(t, !current(&h, old) && current(&h, fresh)) {return}
 		v, valid := r.playback(&s.store, id)
 		if valid && v.state == .Ready && !started {
-			if !testing.expect(t, mp.play(&s.session).kind == .OK) {return}
+			play := re.dispatch(&p, toggle)
+			if !testing.expect(t, play.handled && play.redraw && !play.input_changed && !play.selection_changed && current(&h, fresh)) {return}
 			started = true
 		}
 		if started {
@@ -92,4 +97,24 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 	testing.expect_value(t, service(&h), .None)
 	testing.expect(t, !re.state(&p).dirty && re.state(&p).generation == after.generation)
 	testing.expect(t, before.generation < after.generation && before.history == after.history && after.current)
+
+	// Restart, pause while decoding and seek to the midpoint of the
+	// unclipped track. No stale last-frame identity may survive restart.
+	last := s.visual.stamp
+	toggle.mods = {.Caps_Lock}
+	if !testing.expect(t, re.dispatch(&p, toggle).redraw && !mp.display_current(&s.session, last)) {return}
+	if !testing.expect(t, re.dispatch(&p, toggle).redraw && s.visual.state == .Paused) {return}
+	seek := toggle
+	seek.x = box.x + 24 + (box.width-24)*0.5
+	result := re.dispatch(&p, seek)
+	if !testing.expect(t, result.handled && result.redraw && !result.changed && !result.input_changed) {return}
+	for _ in 0 ..< 3000 {
+		if !testing.expect_value(t, service(&h), .None) {return}
+		if !needs_turn(&h) {break}
+		time.sleep(2*time.Millisecond)
+	}
+	testing.expectf(t, s.visual.state == .Paused && s.visual.position == 5 && s.visual.stamp.slot == 5,
+	                "expected paused frame 5, got %v", s.visual)
+	testing.expect(t, mp.display_current(&s.session, s.visual.stamp) && current(&h, fresh))
+	testing.expect(t, !re.state(&p).dragging && before.history == re.state(&p).history)
 }

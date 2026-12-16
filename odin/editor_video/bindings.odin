@@ -67,7 +67,7 @@ attach :: proc(h: ^Host,p: ^re.Panel,allocator: runtime.Allocator,source := mp.S
 	if lifetime == 0 {return .Overflow}
 	h^ = {self=h,panel=p,thread=int(sync.current_thread_id()),lifetime=lifetime,
 	      source=src,output=output,allocator=allocator}
-	e := re.attach_media_observer(p,{user=h,invalidated=invalidate,layout=observe,service=turn,needs_service=needs_turn})
+	e := re.attach_media_observer(p,{user=h,invalidated=invalidate,layout=observe,service=turn,needs_service=needs_turn,press=press})
 	if e != .None {h^ = {}}
 	return e
 }
@@ -189,10 +189,6 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 	requests: [2]rp.Media_Request
 	elements: [2]r.Rich_Element
 	count,matched := 0,0
-	m := vp.metrics
-	origin := [2]f64{vp.bounds.x,vp.bounds.y}
-	mask := rp.rect_intersect(rp.rect_intersect(vp.bounds,vp.clip),{0,0,m.width,m.height})
-	mask = rp.rect_intersect(rp.irect_to_rect(view.inputs.viewport,origin),mask)
 	for raw,i in view.raw_media {
 		for prior in view.raw_media[:i] {if prior.id == raw.id {return}}
 		published := -1
@@ -213,10 +209,7 @@ observe :: proc(user: rawptr,view: rl.View,items: []r.Rich_Element,vp: re.Viewpo
 		el := items[index]
 		v,video := el.media.(r.Video)
 		if !video || count == 2 || !d.supported_key(v.src,v.poster.present,v.poster.value) {continue}
-		req := rp.Media_Request{id=raw.id,logical={m.width,m.height},pixels={m.pixel_w,m.pixel_h},
-		                        scale={f64(m.pixel_w)/m.width,f64(m.pixel_h)/m.height}}
-		valid,visible: bool
-		req.slot,req.clip,req.clip_px,valid,visible = rp.media_placement(raw.rect,view.media[published].rect,origin,mask,req.logical,req.pixels)
+		req,valid,visible := placement(view,vp,raw,view.media[published])
 		if !valid {return}
 		if !visible {continue}
 		selected[count] = {el.id,v.src,v.poster.present,v.poster.value}
