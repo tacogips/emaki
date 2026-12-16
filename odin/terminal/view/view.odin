@@ -127,6 +127,10 @@ View :: struct {
 	// Hop.
 	hop:          hop.Session,
 	hop_active:   bool,
+	hop_cells:    Hop_Cells,
+	hop_rejected: bool,
+	pending_retry: bool,
+	deferrals:    int,
 	hop_rev:      u64,
 	hop_selection: document.Selection,
 	hop_rows:     [2]uint,
@@ -205,6 +209,7 @@ view_destroy_partial :: proc(v: ^View) {
 // still bound (a text callback is running) nothing is released and the view stays valid
 // for a later retry; it is never zeroed under AppKit.
 view_destroy :: proc(v: ^View) -> bool {
+	v.pending_retry = false
 	if !v.ready {
 		return true
 	}

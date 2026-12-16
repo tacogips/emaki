@@ -175,7 +175,7 @@ host_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	if h.view.proj.dirty && !h.in_key && h.in_native == 0 {
 		tv.view_proj_flush(&h.view)
 	}
-	if tv.view_backpressured(&h.view) || h.view.proj.dirty {
+	if h.view.pending_retry || tv.view_backpressured(&h.view) || h.view.proj.dirty {
 		host_damage(h) // retry a deferred frame from the timer
 	}
 }

@@ -45,20 +45,46 @@ caret_x :: proc(e: ^Row_Entry, src_local: int) -> f64 {
 view_draw :: proc(v: ^View, w: ^window.Window, f: window.Frame) -> bool {
 	view_collect(v, window.gpu_snapshot(w))
 	if view_backpressured(v) {
-		return window.defer_frame(w) // coalesce damage; the host timer retries
+		return defer_draw(v, w)
 	}
 	if !v.have_metrics || v.m.revision != f.metrics.revision || v.m.width != f.metrics.width || v.m.height != f.metrics.height || v.m.scale != f.metrics.scale || v.m.pixel_w != f.metrics.pixel_w || v.m.pixel_h != f.metrics.pixel_h {
 		if !view_resize(v, f.metrics) {
+			v.pending_retry = false
 			return false
 		}
 	}
-	return view_encode(v, f.command_buffer, f.pass, f.metrics.width, f.metrics.height)
+	ok := view_encode(v, f.command_buffer, f.pass, f.metrics.width, f.metrics.height)
+	if !ok && v.hop_rejected {
+		return defer_draw(v, w)
+	}
+	v.pending_retry = false
+	v.deferrals = 0
+	return ok
+}
+
+@(private)
+defer_draw :: proc(v: ^View, w: ^window.Window) -> bool {
+	v.pending_retry = v.deferrals < 64 && window.defer_frame(w)
+	if v.pending_retry {
+		v.deferrals += 1
+	}
+	return v.pending_retry
 }
 
 // view_encode builds the quads and sprites of one frame and encodes them in a single
 // Clear/Store pass: backgrounds, selection, carets and decorations first, then ink,
 // then opaque Hop and header labels. `w`,`h` are the logical size of the target.
 view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> bool {
+	v.hop_rejected = false
+	ok := build_frame(v, cmd, rpd, w, h)
+	if v.hop_rejected {
+		view_hop_cancel(v)
+	}
+	return ok
+}
+
+@(private)
+build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> bool {
 	if !v.font_ok || .Painter not_in v.up || !finite(w) || !finite(h) || !(w > 0) || !(h > 0) {
 		return false
 	}
@@ -143,6 +169,17 @@ view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		}
 	}
 
+	digits: Hop_Digits
+	if v.hop_active {
+		need := len(entries) + 8 + 3 * int(view_hop_count(v))
+		if !hop_snapshot_live(v) || reserve(&v.draws, need) != nil || !hop_prepare(v, c, &digits) {
+			v.hop_rejected = true
+			v.stats.frames_rejected += 1
+			clear(&v.quads)
+			clear(&v.draws)
+			return false
+		}
+	}
 	x0 := c.x - v.scroll_x
 	for e, i in entries {
 		r := v.first + uint(i)
@@ -234,7 +271,7 @@ view_encode :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		}
 	}
 
-	paint_hop_labels(v, entries[:], c, content)
+	paint_hop_labels(v, &digits, c, content)
 	paint_header(v, w, full)
 	if v.frame_bad {
 		v.stats.frames_rejected += 1 // storage failed while building the frame: encode nothing
@@ -267,33 +304,17 @@ encode_now :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64, clear_c
 
 // Opaque badges above ink. Each live target shows only the untyped suffix of its label.
 @(private)
-paint_hop_labels :: proc(v: ^View, entries: []^Row_Entry, c: Content, content: gm.Rect) {
-	if !v.hop_active {
-		return
-	}
-	n := hop.session_count(&v.hop)
-	sb := strings.builder_make(context.temp_allocator)
-	for i in 0 ..< n {
-		t, ok := hop.session_target(&v.hop, i)
-		if !ok || t.row < v.first || t.row >= v.end {
-			continue
+paint_hop_labels :: proc(v: ^View, digits: ^Hop_Digits, c: Content, content: gm.Rect) {
+	for i in 0 ..< view_hop_count(v) {
+		t, _ := hop.session_target(&v.hop, i)
+		suffix := hop.session_suffix(&v.hop, i)
+		p, _ := hop_place(v, c, t.row, t.x, len(suffix))
+		for r in suffix {
+			s := &digits[r].sprite
+			baseline := [2]f64{f64(p.x - s.left) / v.scale.x, f64(p.y - s.top) / v.scale.y}
+			push_draw(v, text.Draw{s, baseline, content})
+			p.x += v.hop_cells.w
 		}
-		strings.builder_reset(&sb)
-		for r in hop.session_suffix(&v.hop, i) {
-			strings.write_rune(&sb, r)
-		}
-		str := strings.to_string(sb)
-		if len(str) == 0 {
-			continue
-		}
-		l := view_label(v, str, .Hop)
-		if l == nil || !l.ok || l.sprite.texture == nil {
-			continue
-		}
-		top := c.y + f64(t.row) * v.row_h - v.scroll_y
-		bx := c.x - v.scroll_x + f64(t.x)
-		by := top + (v.row_h - l.h) / 2 + l.pad + l.asc
-		push_draw(v, text.Draw{&l.sprite, {bx + l.pad, by}, content})
 	}
 }
 

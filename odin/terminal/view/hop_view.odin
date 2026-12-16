@@ -1,6 +1,7 @@
 #+build darwin
 package terminal_view
 
+import "core:math"
 import "../../hop"
 import text "../../../vendor/gekko/text"
 import term ".."
@@ -17,7 +18,9 @@ Hop_Scan :: struct {
 	view:   ^View,
 	row:    uint,
 	entry:  ^Row_Entry,
-	width:  f64,
+	content: Content,
+	digits: int,
+	buckets: [][2]int,
 	failed: bool,
 }
 
@@ -50,8 +53,10 @@ hop_anchor :: proc(user: rawptr, local: int) -> (x: f32, visible: bool) {
 		sc.failed = true
 		return 0, false
 	}
-	sx := caret.x - sc.view.scroll_x
-	return f32(caret.x), sx >= 0 && sx < sc.width
+	x = f32(caret.x)
+	p, ok := hop_place(sc.view, sc.content, sc.row, x, sc.digits)
+	cell := &sc.view.hop_cells
+	return x, ok && hop_claim(sc.buckets, p, sc.digits * cell.w, cell.h)
 }
 
 @(private)
@@ -90,7 +95,18 @@ view_hop_start :: proc(v: ^View, req: term.Hop_Request) -> Hop_Outcome {
 	v.hop_scale = v.scale
 	v.hop_scroll = {v.scroll_x, v.scroll_y}
 	v.hop_size = {v.m.width, v.m.height}
-	sc := Hop_Scan{view = v, width = content.w}
+	pw, ph := math.ceil(v.m.width * v.scale.x), math.ceil(v.m.height * v.scale.y)
+	if !(pw > 0 && ph > 0 && pw * ph <= f64(MAX_PIXELS)) || !hop_measure(v) {
+		term.session_end_owner(s)
+		return .Error
+	}
+	buckets, berr := make([][2]int, 1 + int(pw) / v.hop_cells.w, v.allocator)
+	if berr != nil {
+		term.session_end_owner(s)
+		return .Error
+	}
+	defer delete(buckets, v.allocator)
+	sc := Hop_Scan{view = v, content = content, digits = 1, buckets = buckets}
 	scan := hop.Scan {
 		head     = v.hop_selection.head,
 		row_from = v.first,
@@ -98,6 +114,21 @@ view_hop_start :: proc(v: ^View, req: term.Hop_Request) -> Hop_Outcome {
 		filter   = hop.Filter{user = &sc, begin_row = hop_begin_row, anchor = hop_anchor, end_row = hop_end_row},
 	}
 	kind := hop.Kind.Word if req == .Word else hop.Kind.Line
+	// Determine the conservative label width before assigning ranks.
+	targets, terr := make([dynamic]hop.Target, 0, 32, v.allocator)
+	if terr != nil {
+		term.session_end_owner(s)
+		return .Error
+	}
+	defer delete(targets)
+	if hop.scan_targets(&targets, term.session_document(s), scan, kind, 0) != .None || sc.failed {
+		term.session_end_owner(s)
+		return .Error
+	}
+	sc.digits = max(1, int(hop.label_depth(uint(len(targets)), len(hop.DEFAULT_KEYS))))
+	for &bucket in buckets {
+		bucket = {}
+	}
 	res, err := hop.session_start(&v.hop, term.session_document(s), kind, scan, v.hop_rev)
 	if err != .None || sc.failed {
 		hop.session_cancel(&v.hop)
@@ -127,6 +158,12 @@ hop_apply :: proc(v: ^View, res: hop.Result, starting: bool) -> Hop_Outcome {
 	case .Pending:
 		if hop.session_phase(&v.hop) == .Choosing {
 			v.hop_active = true
+			c, ok := view_content(v)
+			digits: Hop_Digits
+			if !ok || !view_hop_check(v) || !hop_prepare(v, c, &digits) {
+				view_hop_cancel(v)
+				return .Error
+			}
 			return .Started if starting else .Narrowed
 		}
 		hop.session_cancel(&v.hop)
@@ -143,20 +180,24 @@ view_hop_check :: proc(v: ^View) -> bool {
 	if !v.hop_active {
 		return false
 	}
-	s := v.s
-	live :=
-		term.session_owner(s) == .Hop &&
-		term.session_focused(s) &&
-		term.session_revision(s) == v.hop_rev &&
-		term.session_selection(s) == v.hop_selection &&
-	v.hop_scale == v.scale &&
-	v.hop_rows == [2]uint{v.first, v.end} &&
-		v.hop_scroll == [2]f64{v.scroll_x, v.scroll_y} &&
-		v.hop_size == [2]f64{v.m.width, v.m.height}
+	live := hop_snapshot_live(v)
 	if !live {
 		view_hop_cancel(v)
 	}
 	return live
+}
+
+@(private)
+hop_snapshot_live :: proc(v: ^View) -> bool {
+	s := v.s
+	return term.session_owner(s) == .Hop &&
+		term.session_focused(s) &&
+		term.session_revision(s) == v.hop_rev &&
+		term.session_selection(s) == v.hop_selection &&
+		v.hop_scale == v.scale &&
+		v.hop_rows == [2]uint{v.first, v.end} &&
+		v.hop_scroll == [2]f64{v.scroll_x, v.scroll_y} &&
+		v.hop_size == [2]f64{v.m.width, v.m.height}
 }
 
 // view_hop_feed gives Hop one scalar. Escape, a miss or any stale input cancels.

@@ -565,10 +565,9 @@ slot_style :: proc(slot: Label_Slot) -> (ink: Rgba, bg: Rgba, pad: f64, size: f6
 	return FG, {}, 0, HINT_SIZE
 }
 
-// compose_badge paints an opaque rounded-free badge under premultiplied ink, so a
-// label sprite drawn after the row ink hides the text beneath it.
+// CPU admission and Metal upload must agree on bearings and rounding.
 @(private)
-compose_badge :: proc(ink: ^text.Bitmap, bg: Rgba, ln: ^text.Line, pad: f64, scale: [2]f64, a: runtime.Allocator) -> (out: text.Bitmap, ok: bool) {
+badge_bounds :: proc(ink: ^text.Bitmap, ln: ^text.Line, pad: f64, scale: [2]f64) -> (box: Badge_Box, ok: bool) {
 	m := text.line_metrics(ln)
 	bx0 := -int(math.ceil(pad * scale.x))
 	bx1 := int(math.ceil((m.advance + pad) * scale.x))
@@ -583,6 +582,18 @@ compose_badge :: proc(ink: ^text.Bitmap, bg: Rgba, ln: ^text.Line, pad: f64, sca
 	if w <= 0 || h <= 0 || w > text.MAX_BITMAP_DIM || h > text.MAX_BITMAP_DIM {
 		return {}, false
 	}
+	return {x0, y0, w, h}, true
+}
+
+// compose_badge paints an opaque rounded-free badge under premultiplied ink, so a
+// label sprite drawn after the row ink hides the text beneath it.
+@(private)
+compose_badge :: proc(ink: ^text.Bitmap, bg: Rgba, ln: ^text.Line, pad: f64, scale: [2]f64, a: runtime.Allocator) -> (out: text.Bitmap, ok: bool) {
+	box, valid := badge_bounds(ink, ln, pad, scale)
+	if !valid {
+		return {}, false
+	}
+	x0, y0, w, h := box.left, box.top, box.w, box.h
 	stride := w * 4
 	pixels, err := make([]u8, stride * h, a)
 	if err != nil {
@@ -656,6 +667,10 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 	defer text.bitmap_destroy(&bm)
 	m := text.line_metrics(&ln)
 	l := new(Label, v.allocator)
+	if l == nil {
+		delete(key, v.allocator)
+		return nil
+	}
 	l.pad, l.asc, l.scale = pad, m.ascent, v.scale
 	l.w, l.h = m.advance + 2 * pad, m.ascent + m.descent + 2 * pad
 	up_ok := false
@@ -674,7 +689,12 @@ view_label :: proc(v: ^View, str: string, slot: Label_Slot) -> ^Label {
 		return nil
 	}
 	l.ok = true
+	if _, err := map_insert(&v.labels, key, l); err != nil {
+		text.sprite_destroy(&l.sprite)
+		free(l, v.allocator)
+		delete(key, v.allocator)
+		return nil
+	}
 	v.stats.labels_made += 1
-	v.labels[key] = l
 	return l
 }
