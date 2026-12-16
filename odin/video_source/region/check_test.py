@@ -217,17 +217,67 @@ class RegionSmokeControls(unittest.TestCase):
 
 
 class ConsumerVerdictControls(unittest.TestCase):
+    def test_consumer_runs_both_builds_with_validation_and_audits_each(self):
+        evidence = Path('/tmp/region-consumer-evidence')
+        builds = [("", "", 0), ("debug output", "debug error", 0),
+                  ("", "", 0), ("speed output", "speed error", 0)]
+
+        def stage(directory, name, commands, env, results):
+            self.assertEqual(directory, evidence)
+            self.assertEqual(name, "region-consumer-control")
+            self.assertEqual(env.get("MTL_DEBUG_LAYER"), "1")
+            self.assertEqual(len(commands), 4)
+            for index, mode in ((0, "none"), (2, "speed")):
+                binary = str(evidence / ("region-consumer-" + mode))
+                build, run = commands[index:index + 2]
+                self.assertEqual(build[:3], ["odin", "build", "odin/video_source/region/consumer"])
+                self.assertIn("-o:" + mode, build)
+                self.assertIn("-define:VIDEO_SOURCE_COUNTERS=true", build)
+                self.assertIn("-define:PIXEL_BUFFER_COUNTERS=true", build)
+                self.assertIn("-out:" + binary, build)
+                self.assertEqual(run, [binary, binary + ".mov"])
+            results.extend(builds)
+            return "consumer.log"
+
+        with mock.patch.object(check, "run_stage", side_effect=stage), \
+                mock.patch.object(check, "audit_consumer") as audit:
+            self.assertEqual(check.consumer_control(evidence), "consumer.log")
+            self.assertEqual(audit.call_args_list, [mock.call(*builds[1]), mock.call(*builds[3])])
+
+        for failing_run in (1, 3):
+            with self.subTest(failing_run=failing_run), \
+                    mock.patch.object(check, "run_stage", side_effect=stage), \
+                    mock.patch.object(check, "audit_consumer", side_effect=lambda *args: (
+                        (_ for _ in ()).throw(ValueError("bad run"))
+                        if args == builds[failing_run] else None)), \
+                    self.assertRaisesRegex(ValueError, "bad run"):
+                check.consumer_control(evidence)
+
     def test_requires_exact_markers_and_debug_handles(self):
         markers = [f"PASS motion {route} slots=8 samples=4 readbacks=24"
                    for route in ("direct", "software", "resize", "rotate")]
+        shared = [f"PASS shared {route} orders=4 skips=4"
+                  for route in ("direct", "software", "resize", "rotate")]
+        rejected = [f"PASS rejected {route} siblings=1 duplicate=1"
+                    for route in ("direct", "software", "resize", "rotate")]
         validation = "VALIDATION device_class=AGXDebugDevice command_class=MTLDebugCommandBuffer"
-        good = "\n".join([validation, *markers]) + "\n"
+        good = "\n".join([validation, *markers, *shared, *rejected]) + "\n"
         stderr = "Metal API Validation Enabled\n"
         check.audit_consumer(good, stderr, 0)
         check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
         for marker in markers:
             for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
                         good.replace(marker, marker.replace("samples=4", "samples=3"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+        for marker in shared:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("skips=4", "skips=3"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+        for marker in rejected:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("duplicate=1", "duplicate=0"))):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
                     check.audit_consumer(bad, stderr, 0)
         for out, err, status in ((good.replace("AGXDebugDevice", "AGXDevice"), stderr, 0),

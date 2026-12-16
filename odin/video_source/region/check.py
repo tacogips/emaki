@@ -591,11 +591,21 @@ def audit_consumer(stdout, stderr, status):
     motion = [line for line in lines if line.lstrip().startswith("PASS motion")]
     if len(motion) != len(expected) or set(motion) != expected:
         raise ValueError("invalid consumer motion inventory")
+    shared_expected = {f"PASS shared {route} orders=4 skips=4"
+                       for route in ("direct", "software", "resize", "rotate")}
+    shared = [line for line in lines if line.lstrip().startswith("PASS shared")]
+    if len(shared) != len(shared_expected) or set(shared) != shared_expected:
+        raise ValueError("invalid consumer shared-layer inventory")
+    rejected_expected = {f"PASS rejected {route} siblings=1 duplicate=1"
+                         for route in ("direct", "software", "resize", "rotate")}
+    rejected = [line for line in lines if line.lstrip().startswith("PASS rejected")]
+    if len(rejected) != len(rejected_expected) or set(rejected) != rejected_expected:
+        raise ValueError("invalid consumer rejected-layer inventory")
     validation = [line for line in lines if line.startswith("VALIDATION ")]
     if len(validation) != 1 or not re.fullmatch(
             r"VALIDATION device_class=\S*Debug\S* command_class=\S*Debug\S*", validation[0]):
         raise ValueError("native validation handles missing")
-    if len(lines) != 5 or any(line not in expected and line != validation[0] for line in lines):
+    if len(lines) != 13 or any(line not in expected and line not in shared_expected and line not in rejected_expected and line != validation[0] for line in lines):
         raise ValueError("unexpected native consumer output")
     # macOS may prefix the banner with its timestamp, executable and process
     # identifiers. Do not allow arbitrary text before it: that could conceal

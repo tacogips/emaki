@@ -204,6 +204,7 @@ main :: proc() {
 			when vs.COUNTERS {
 				audit(b,p)
 				check(s.heap.calls == 0 && s.temp.calls == 0 && tracker.total_allocation_count == calls,"transient allocation")
+				fmt.printfln("BLOCK %d %v samples=120 accounting=ok allocations=0",round,arm)
 			}
 		}
 	}

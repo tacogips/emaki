@@ -131,6 +131,10 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 		got := render_layers(scene,CANVAS,layers[:])
 		defer delete(got)
 		verify_region({raw,size,size.x*4},bg,got,layers[:],label)
+		if i == 0 {
+			shared_layers(scene,{raw,size,size.x*4},bg,label)
+			rejected_layer(scene,label)
+		}
 		action = mp.job_advance(&j,{kind = .Ack,accepted = true,elapsed_ms = now},nil)
 	}
 	check(action.kind == .Read && stream.next(stream.ctx,j.token).kind == .EOF,"EOF")
@@ -149,9 +153,56 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 		a,v,p := av.counters(),vs.counters(),pb.counters()
 		check(a.emissions == 8 && a.emission_drops == 8 && a.backings_made == 4 && a.backings_freed == 4 &&
 		      a.retained == a.released && a.event_overflow == 0 && a.rgba_live_bytes == 0 && a.cv_live_bytes == 0,"provider balance")
-		check(v.consumer_acquires == 24 && v.consumer_drops == 24 && v.tickets_live == 0 &&
-		      v.event_overflow == 0 && p.command_retained == 24 && p.command_released == 24 &&
-		      p.input_retained == 24 && p.input_released == 24 && p.submits_observed == 24,"motion retirement")
+		check(v.consumer_acquires == 38 && v.consumer_drops == 38 && v.tickets_live == 0 &&
+		      v.event_overflow == 0 && p.command_retained == 33 && p.command_released == 33 &&
+		      p.input_retained == 38 && p.input_released == 38 && p.submits_observed == 32,"motion retirement")
 	}
 	fmt.printfln("PASS motion %s slots=8 samples=4 readbacks=24",label)
+}
+
+rejected_layer :: proc(scene: Scene, label: string) {
+	layers := [2]pb.Region{
+		{{0,0,20,20},{0,0,20,20},.Identity},
+		{{0,0,-1,20},{0,0,20,20},.Identity},
+	}
+	got := render_layers(scene,CANVAS,layers[:],reject_last = true)
+	check(got == nil,"rejected command has no readback")
+	fmt.printfln("PASS rejected %s siblings=1 duplicate=1",label)
+}
+
+shared_layers :: proc(scene: Scene, src: Reference, bg: []u8, label: string) {
+	a := pb.Region{{-5,3,41,24},{4,-2,25,22},.Identity}
+	b := pb.Region{{2,-3,35,32},{13,8,22,18},.Mirror_CW90}
+	skip := pb.Region{{0,0,4,4},{4,0,1,4},.Identity}
+	for pass in 0 ..< 2 {
+		if pass == 1 {b.clip = {29,0,8,29}}
+		ab := [3]pb.Region{a,skip,b}
+		ba := [3]pb.Region{b,skip,a}
+		first := render_layers(scene,CANVAS,ab[:])
+		second := render_layers(scene,CANVAS,ba[:])
+		verify_region(src,bg,first,ab[:],label)
+		verify_region(src,bg,second,ba[:],label)
+		changed,shared,only_a,only_b := 0,0,0,0
+		for y in 0 ..< CANVAS.y {
+			for x in 0 ..< CANVAS.x {
+				idx := 4*(y*CANVAS.x+x)
+				in_a := inside(a.destination,x,y) && inside(a.clip,x,y)
+				in_b := inside(b.destination,x,y) && inside(b.clip,x,y)
+				equal := slice.equal(first[idx:][:4],second[idx:][:4])
+				if in_a && in_b {
+					shared += 1
+					if !equal {changed += 1}
+				} else {
+					check(equal,"order changed non-overlap pixel")
+					if in_a {only_a += 1}
+					if in_b {only_b += 1}
+				}
+			}
+		}
+		check(only_a > 0 && only_b > 0 && (shared > 0) == (pass == 0) &&
+		      (changed > 0) == (pass == 0),"shared layer witness")
+		delete(first)
+		delete(second)
+	}
+	fmt.printfln("PASS shared %s orders=4 skips=4",label)
 }

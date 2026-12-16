@@ -10,9 +10,16 @@ mise exec -- python3 -B odin/video_source/region/benchmark/run.py
 The runner prints an evidence directory under .raven. Each log contains
 six rounds of 120 measured frames per arm after 12 warmups per arm per
 round. The first arm rotates. The true build measures resource counts and
-Odin allocation requests. The false build supplies timings. Both require
-Metal API validation. report.json includes nearest-rank percentiles,
+Odin allocation requests with Metal API validation enabled. The false build
+supplies timings with validation disabled. Each build and run has separate
+stdout, stderr and JSON termination records. report.json includes nearest-rank percentiles,
 population standard deviations and ratios against Legacy in the same round.
+The report also gives nearest-rank median and p95 of per-sample ratios,
+paired with Legacy by round and sample index, and their population standard
+deviation. Arms run in separate blocks, so these pairs are not simultaneous.
+The accounting transcript records each round and arm only after its measured
+block passes the counter and transient-allocation checks; the parser requires
+all 18 records in execution order.
 A ratio above one means the arm took longer. No speed threshold is applied.
 
 One paused native 1280×720 AVC display supplies every sample. A cycle spans
@@ -25,7 +32,10 @@ outside measured cycles. The central clip covers 960×540 pixels, or 56.25%
 of the full target. Each covered pixel must match Legacy, and all exterior
 pixels must remain clear.
 
-## M4 observation
+## M4 observation from another branch
+
+These historical measurements are from integration/video-composition, not
+evidence for the current checkout. Run the benchmark here for current results.
 
 macOS 26.5.2, SDK 26.5, Odin dev-2026-12-nightly 709b1cf, speed build,
 5120-byte pitch, Gekko b4fcf71. Times in milliseconds for 720 samples per arm.

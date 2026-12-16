@@ -7,11 +7,38 @@ import re
 import statistics
 import subprocess
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 ARMS = ("Legacy", "Full", "Clip")
 METRICS = ("encode", "commit_wait", "cycle")
+TIMEOUT = 300
+
+
+def recorded_command(argv, out, name, env, timeout=TIMEOUT):
+    """Retain the complete child output and termination status, even on failure."""
+    argv = [str(arg) for arg in argv]
+    started = time.monotonic()
+    record = {"argv": argv, "cwd": str(ROOT), "timeout_seconds": timeout,
+              "environment": {key: env.get(key) for key in
+                              ("PATH", "TMPDIR", "TMP", "TEMP", "MTL_DEBUG_LAYER")}}
+    with (out / (name + ".stdout")).open("x") as stdout, (out / (name + ".stderr")).open("x") as stderr:
+        try:
+            result = subprocess.run(argv, cwd=ROOT, env=env, stdout=stdout, stderr=stderr,
+                                    timeout=timeout, check=False)
+            record["exit_code"] = result.returncode
+        except subprocess.TimeoutExpired:
+            record["exit_code"] = None
+            record["timed_out"] = True
+        except OSError as exc:
+            record["exit_code"] = None
+            record["error"] = str(exc)
+        finally:
+            record["duration_seconds"] = time.monotonic() - started
+            (out / (name + ".json")).write_text(json.dumps(record, indent=2) + "\n")
+    if record["exit_code"] != 0:
+        raise RuntimeError(f"benchmark command failed; evidence: {out / (name + '.json')}")
 
 
 def execution_env(env, counters):
@@ -33,8 +60,14 @@ def read(log, counters):
     match = re.fullmatch(r"DEVICE (\S(?:.*\S)?) pitch=([0-9]+) queue=1 depth=1 coverage=921600,921600,518400 counters=" + counters, device)
     if not match or not 1280 * 4 <= int(match.group(2)) <= 2**64 - 1:
         raise ValueError("missing device or coverage")
-    if counters == "true" and next(lines, "") != "AUDIT wrappers=2379 released=2379 calls=0 temp=0":
-        raise ValueError("unbalanced accounting")
+    if counters == "true":
+        for r in range(6):
+            for offset in range(3):
+                arm = ARMS[(r + offset) % 3]
+                if next(lines, "") != f"BLOCK {r} {arm} samples=120 accounting=ok allocations=0":
+                    raise ValueError("missing or invalid block accounting")
+        if next(lines, "") != "AUDIT wrappers=2379 released=2379 calls=0 temp=0":
+            raise ValueError("unbalanced accounting")
     memory = next(lines, "")
     match = re.fullmatch(r"MEMORY device_rss before=\[([0-9]+), ([0-9]+)\] peak=\[([0-9]+), ([0-9]+)\] drained=\[([0-9]+), ([0-9]+)\]", memory)
     if not match:
@@ -77,6 +110,15 @@ def summarize(samples):
                     base = row["Legacy"][metric][key]
                     stats[f"p{p}_ratio"] = value / base
                     stats[f"p{p}_slower"] = value > base
+                # Match samples by round and index before calculating ratios;
+                # a ratio of marginal percentiles is a different statistic.
+                ratios = sorted(
+                    samples[k, arm, i][index] / samples[k, "Legacy", i][index]
+                    for k in rounds for i in range(120)
+                )
+                stats["paired_ratio_sd"] = statistics.pstdev(ratios)
+                for p in (50, 95):
+                    stats[f"paired_ratio_p{p}"] = ratios[(p * len(ratios) + 99) // 100 - 1]
     return result
 
 
@@ -93,15 +135,13 @@ def run(out, env):
         flags = ["-o:speed", "-vet", "-strict-style", "-warnings-as-errors",
                  "-define:PIXEL_BUFFER_COUNTERS=" + counters, "-define:VIDEO_SOURCE_COUNTERS=" + counters]
         exe = out / counters
-        subprocess.run(["odin", "build", HERE, *flags, "-out:" + str(exe)], cwd=ROOT, env=mode_env, check=True)
-        with exe.with_suffix(".log").open("w") as stdout, exe.with_suffix(".err").open("w") as stderr:
-            subprocess.run([exe, exe.with_suffix(".mov")], cwd=ROOT, env=mode_env,
-                           stdout=stdout, stderr=stderr, check=True)
-        errors = exe.with_suffix(".err").read_text().splitlines()
+        recorded_command(["odin", "build", HERE, *flags, "-out:" + str(exe)], out, counters + "-build", mode_env)
+        recorded_command([exe, exe.with_suffix(".mov")], out, counters + "-run", mode_env)
+        errors = (out / (counters + "-run.stderr")).read_text().splitlines()
         if (counters == "true" and (len(errors) != 1 or not errors[0].endswith(" Metal API Validation Enabled")) or
                 counters == "false" and errors):
             raise ValueError("unexpected validation diagnostics")
-        device, memory, frames = read(exe.with_suffix(".log").read_text(), counters)
+        device, memory, frames = read((out / (counters + "-run.stdout")).read_text(), counters)
         report[counters] = dict(device=device, memory=memory, flags=flags,
                                 validation=counters == "true", rounds=summarize(frames))
     (out / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
