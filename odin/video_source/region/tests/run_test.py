@@ -12,12 +12,30 @@ class VerdictTests(unittest.TestCase):
     def test_required_inventory_cannot_shrink_or_duplicate(self):
         guard = "@(test)\nregion_guard_ownership_and_reentry :: proc(t: ^testing.T) {}\n"
         receipt = "@(test)\nregion_receipt_rejection_preserves_sibling :: proc(t: ^testing.T) {}\n"
-        self.assertEqual(test_inventory([guard, receipt]), 2)
-        self.assertEqual(test_inventory([guard + receipt + "@(test)\nextra :: proc() {}\n"]), 3)
-        for sources in ([guard], [receipt], [guard, receipt, guard],
-                        [guard, receipt.replace("@(test)", "// @(test)")]):
+        refusal = "@(test)\nregion_cancel_refusal_preserves_receipts :: proc(t: ^testing.T) {}\n"
+        real = "@(test)\nregion_real_ticket_cancel_retry :: proc(t: ^testing.T) {}\n"
+        self.assertEqual(test_inventory([guard, receipt, refusal, real]), 4)
+        self.assertEqual(test_inventory([guard + receipt + refusal + real + "@(test)\nextra :: proc() {}\n"]), 5)
+        for sources in ([guard, receipt, refusal], [guard, refusal, real], [receipt, refusal, real],
+                        [guard, receipt, refusal, real, guard],
+                        [guard, receipt.replace("@(test)", "// @(test)"), refusal, real]):
             with self.subTest(sources=sources), self.assertRaises(ValueError):
                 test_inventory(sources)
+
+    def test_commented_or_quoted_declarations_do_not_count(self):
+        guard = '@(test)\nregion_guard_ownership_and_reentry :: proc(t: ^testing.T) {}\n'
+        receipt = '@(test)\nregion_receipt_rejection_preserves_sibling :: proc(t: ^testing.T) {}\n'
+        refusal = '@(test)\nregion_cancel_refusal_preserves_receipts :: proc(t: ^testing.T) {}\n'
+        real = '@(test)\nregion_real_ticket_cancel_retry :: proc(t: ^testing.T) {}\n'
+        for hidden in ('/*\n' + refusal + '*/',
+                       '/* outer /* nested */\n' + refusal + '*/',
+                       '`\n' + refusal + '`'):
+            with self.subTest(hidden=hidden), self.assertRaises(ValueError):
+                test_inventory([guard, receipt, hidden, real])
+        self.assertEqual(test_inventory([guard, receipt, refusal, real, '/* ' + refusal + ' */']), 4)
+        for broken in ('/* unfinished', '"unfinished'):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                test_inventory([guard, receipt, refusal, real, broken])
 
     def test_command_failure_evidence_is_retained(self):
         cases = ((subprocess.TimeoutExpired(["odin"], 900, output=b"partial out", stderr=b"partial err"),
@@ -37,6 +55,27 @@ class VerdictTests(unittest.TestCase):
         with mock.patch("run.subprocess.run", return_value=result), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
             run_test_command(["odin"], ".", 2)
+
+    def test_metal_validation_is_required_and_diagnostics_fail(self):
+        success = "Finished 2 tests in 1ms. All tests were successful.\n"
+        banner = "Metal API Validation Enabled\n"
+        cases = ((success + banner, "", False),
+                 (success, banner, False),
+                 (success, "", True),
+                 (success + banner, "validation warning: bad resource\n", True),
+                 (success + banner + "GPU fault\n", "", True),
+                 (success, banner + "MTLDebugDevice invalid resource\n", True),
+                 (success + banner, "command buffer error\n", True))
+        for stdout, stderr, rejected in cases:
+            result = subprocess.CompletedProcess(["odin"], 0, stdout, stderr)
+            with self.subTest(stdout=stdout, stderr=stderr), \
+                    mock.patch("run.subprocess.run", return_value=result), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if rejected:
+                    with self.assertRaises(ValueError):
+                        run_test_command(["odin"], ".", 2)
+                else:
+                    run_test_command(["odin"], ".", 2)
 
     def test_system_diagnostic_does_not_mask_success(self):
         check_output("sysctlbyname for kern.hv_vmm_present failed with status -1\n"

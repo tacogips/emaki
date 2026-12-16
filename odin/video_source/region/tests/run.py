@@ -11,13 +11,67 @@ TESTS = Path(__file__).resolve().parent
 REQUIRED_TESTS = frozenset({
     "region_guard_ownership_and_reentry",
     "region_receipt_rejection_preserves_sibling",
+    "region_cancel_refusal_preserves_receipts",
+    "region_real_ticket_cancel_retry",
 })
+
+
+def mask_noncode(source):
+    """Hide Odin comments and strings while preserving line boundaries."""
+    chars = list(source)
+    i = 0
+    depth = 0
+    quote = None
+    while i < len(source):
+        if depth:
+            if source.startswith('/*', i):
+                chars[i:i + 2] = '  '
+                depth += 1
+                i += 2
+            elif source.startswith('*/', i):
+                chars[i:i + 2] = '  '
+                depth -= 1
+                i += 2
+            else:
+                if source[i] != '\n':
+                    chars[i] = ' '
+                i += 1
+        elif quote:
+            if source[i] == '\\' and quote != '`' and i + 1 < len(source):
+                chars[i] = ' '
+                if source[i + 1] != '\n':
+                    chars[i + 1] = ' '
+                i += 2
+            else:
+                if source[i] == quote:
+                    quote = None
+                if source[i] != '\n':
+                    chars[i] = ' '
+                i += 1
+        elif source.startswith('//', i):
+            end = source.find('\n', i)
+            end = len(source) if end < 0 else end
+            chars[i:end] = ' ' * (end - i)
+            i = end
+        elif source.startswith('/*', i):
+            chars[i:i + 2] = '  '
+            depth = 1
+            i += 2
+        elif source[i] in ('"', "'", '`'):
+            quote = source[i]
+            chars[i] = ' '
+            i += 1
+        else:
+            i += 1
+    if depth or quote:
+        raise ValueError('unterminated comment or literal in private test inventory')
+    return ''.join(chars)
 
 
 def test_inventory(sources):
     names = []
     for source in sources:
-        names.extend(re.findall(r"(?m)^@\(test\)\s*\n\s*(\w+)\s*::\s*proc\b", source))
+        names.extend(re.findall(r"(?m)^@\(test\)\s*\n\s*(\w+)\s*::\s*proc\b", mask_noncode(source)))
     if len(names) != len(set(names)) or not REQUIRED_TESTS.issubset(names):
         raise ValueError("missing or duplicate private bridge test inventory")
     return len(names)
@@ -51,6 +105,10 @@ def run_test_command(command, destination, count):
     print("argv:", command, "\nstdout:\n", result.stdout, "\nstderr:\n", result.stderr,
           "\nexit:", result.returncode, "duration:", time.monotonic() - started, flush=True)
     check_output(result.stdout + "\n" + result.stderr, count, result.returncode)
+    combined = result.stdout + "\n" + result.stderr
+    if ("Metal API Validation Enabled" not in combined or
+            re.search(r"validation (?:error|failure|warning)|failed assertion|GPU fault|command buffer error|MTLDebug\w*.*(?:error|invalid|violat)", combined, re.I)):
+        raise ValueError("private bridge Metal validation missing or reported failure")
 
 
 def run(destination):

@@ -5,6 +5,14 @@ package video_source
 import "core:sync"
 import "core:testing"
 import d "decisions"
+import pb "../../vendor/gekko/pixel_buffer"
+import gt "../../vendor/gekko/gputest"
+
+foreign import region_cv "system:CoreVideo.framework"
+@(default_calling_convention = "c")
+foreign region_cv {
+	CVPixelBufferCreate :: proc(a: rawptr, w, h: uint, format: u32, props: rawptr, out: ^rawptr) -> i32 ---
+}
 
 // These checks run beside the bridge only in the isolated feature test tree.
 @(test)
@@ -61,4 +69,63 @@ region_receipt_rejection_preserves_sibling :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.used, 2)
 	testing.expect_value(t, b.slots, before)
 	testing.expect_value(t, b.busy, false)
+}
+
+// A refused cancellation must leave the exact Ready key and sibling intact.
+// This bookkeeping control uses no pool ticket; GPU tests must also exercise
+// the seam with a real imported ticket and successful retry.
+@(test)
+region_cancel_refusal_preserves_receipts :: proc(t: ^testing.T) {
+	b: Bridge
+	b.self = &b
+	b.thread = int(sync.current_thread_id())
+	b.owner, b.capacity, b.used = 19, 2, 2
+	r: Receipt
+	r.ticket = {owner = 19, generation = 7, slot = 0}
+	r.stamp.session_id = 11
+	r.route = .Native_Direct
+	b.slots[0] = d.import_effect(7, stamp_key(r.stamp), u8(r.route), true)
+	b.slots[1] = {generation = 8, phase = .Bound, stamp = stamp_key(r.stamp), route = u8(r.route)}
+	before := b.slots
+	region_faults.cancel = 1
+	defer region_faults = {}
+	testing.expect_value(t, discarded(&b, r), .Phase)
+	testing.expect_value(t, region_faults.cancel, 0)
+	testing.expect_value(t, b.slots, before)
+	testing.expect_value(t, b.used, 2)
+	testing.expect_value(t, b.busy, false)
+	testing.expect_value(t, gate(&b, r, .Discard), .Ok)
+}
+
+// Exercise refusal and retry against an actual pool-owned ticket. The private
+// seam refuses before calling the pool, so retry must retire the same key.
+@(test)
+region_real_ticket_cancel_retry :: proc(t: ^testing.T) {
+	f: gt.Fixture
+	if !testing.expect_value(t, gt.init(&f), gt.Status.Ok) {return}
+	defer gt.destroy(&f)
+	b: Bridge
+	if !testing.expect_value(t, pb.init(&b.pool, gt.renderer(&f), 1), pb.Status.Ok) {return}
+	defer pb.destroy(&b.pool)
+	source: rawptr
+	if !testing.expect_value(t, CVPixelBufferCreate(nil, 2, 2, 0x42475241, nil, &source), i32(0)) {return}
+	defer CFRelease(source)
+	img, st := pb.acquire(&b.pool, pb.Buffer(source), .Allow_Copy)
+	if !testing.expect_value(t, st, pb.Status.Ok) {return}
+	b.self = &b
+	b.thread = int(sync.current_thread_id())
+	b.owner, b.capacity, b.used = img.ticket.owner, 1, 1
+	add(&counts.tickets_live)
+	r := Receipt{ticket = img.ticket, route = .Software_Copy}
+	b.slots[0] = d.import_effect(img.ticket.generation, stamp_key(r.stamp), u8(r.route), true)
+	before := b.slots[0]
+	region_faults.cancel = 1
+	defer region_faults = {}
+	testing.expect_value(t, discarded(&b, r), .Phase)
+	testing.expect_value(t, b.slots[0], before)
+	testing.expect_value(t, b.used, 1)
+	testing.expect_value(t, discarded(&b, r), .Ok)
+	testing.expect_value(t, b.used, 0)
+	testing.expect_value(t, discarded(&b, r), .Duplicate)
+	testing.expect_value(t, pb.cancel(&b.pool, img.ticket), pb.Status.Duplicate)
 }

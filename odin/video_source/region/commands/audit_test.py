@@ -4,11 +4,51 @@ import unittest
 from pathlib import Path
 from unittest.mock import mock_open, patch
 
+from lifecycle import expected_outcome, transition
 from audit import audit_failed_layer, audit_pending_abandon, audit_pending_lifecycle, audit_reopen, recorded_replay
 
 
 def bigint(value):
     return {"#bigint": str(value)}
+
+
+class OutcomeAuditTest(unittest.TestCase):
+    def test_receipt_precedence_and_cleanup_refusal(self):
+        state = dict.fromkeys(("acquires", "drops", "imports", "retires", "binds",
+                               "releases", "publishes", "owner", "cap", "serial",
+                               "display", "x", "y"), 0)
+        state.update(cap=2, display=1, a=(1, 1, 1, 1, 0), b=(0,)*5,
+                     disposed=False)
+        cases = [(("poll", 0, 2, 0), "Owner"),
+                 (("poll", 0, 1, 0), "Stale"),
+                 (("poll", 0, 0, 0), "Phase"),
+                 (("current", 0, 0, 0), "Phase")]
+        for action, status in cases:
+            with self.subTest(action=action):
+                self.assertEqual(expected_outcome(state, action), (status, "Ok"))
+                with self.assertRaisesRegex(ValueError, "outcome expected"):
+                    transition(state, action, "Ok", "Ok", False)
+        action = ("draw", 1, 6, -2)
+        self.assertEqual(expected_outcome(state, action), ("Encoding", "Phase"))
+        after = transition(state, action, "Encoding", "Phase", False)
+        self.assertEqual(after["a"], state["a"])
+        self.assertEqual(after["b"], (1, 1, 1, 2, 0))
+        self.assertEqual((after["imports"], after["retires"]), (1, 0))
+        with self.assertRaisesRegex(ValueError, "outcome expected"):
+            transition(state, action, "Encoding", "Ok", False)
+
+    def test_precedence_and_forged_outcome(self):
+        state = dict.fromkeys(("acquires", "drops", "imports", "retires", "binds",
+                               "releases", "publishes", "owner", "cap", "serial",
+                               "display", "x", "y"), 0)
+        state.update(cap=1, display=1, a=(2, 1, 1, 1, 1), b=(0,)*5, disposed=False, x=1)
+        self.assertEqual(expected_outcome(state, ("draw", 1, 0, 1)), ("Input", "Ok"))
+        self.assertEqual(expected_outcome(state, ("draw", 1, 2, 1)), ("Full", "Ok"))
+        self.assertEqual(expected_outcome(state, ("poll", 0, 0, 0)), ("Pending", "Ok"))
+        with self.assertRaisesRegex(ValueError, "outcome expected"):
+            transition(state, ("poll", 0, 0, 0), "Ok", "Ok", False)
+        with self.assertRaisesRegex(ValueError, "outcome expected"):
+            transition(state, ("draw", 1, 2, 1), "Input", "Ok", False)
 
 
 class ReplayEvidenceTest(unittest.TestCase):

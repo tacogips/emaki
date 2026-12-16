@@ -45,6 +45,28 @@ class AuditTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_command({**record, **updates}, ["run"], True)
 
+    def test_timing_command_requires_disabled_validation_and_consistent_scratch(self):
+        env = dict(PATH="bin", TMPDIR="scratch", TMP="scratch", TEMP="scratch",
+                   MTL_DEBUG_LAYER=None)
+        record = dict(argv=["timing"], cwd=str(ROOT), environment=env,
+                      duration_seconds=1, timeout_seconds=TIMEOUT, exit_code=0)
+        validate_command(record, ["timing"], False)
+        for changes in (dict(MTL_DEBUG_LAYER="1"), dict(PATH=""), dict(TMPDIR=""),
+                        dict(TMP="other"), dict(TEMP="other")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate_command({**record, "environment": {**env, **changes}}, ["timing"], False)
+        for duration in (False, 0, -1, float("inf"), TIMEOUT + 1):
+            with self.subTest(duration=duration), self.assertRaises(ValueError):
+                validate_command({**record, "duration_seconds": duration}, ["timing"], False)
+
+    def test_empty_artifacts_are_allowed_only_when_explicit(self):
+        p = self.path / "stderr"
+        p.touch()
+        stamp = p.stat().st_mtime_ns
+        self.assertEqual(artifact(p, stamp, stamp, empty=True), p)
+        with self.assertRaises(ValueError):
+            artifact(p, stamp, stamp)
+
     def test_duplicate_field(self):
         with self.assertRaises(ValueError):
             json.loads('{"exit_code": 1, "exit_code": 0}', object_pairs_hook=unique)

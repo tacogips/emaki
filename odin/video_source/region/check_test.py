@@ -13,6 +13,66 @@ from unittest import mock
 
 import check
 
+
+class SharedCommandVerdictTests(unittest.TestCase):
+    def test_nested_evidence_needs_both_complete_transcripts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            folder = base / "commands"
+            folder.mkdir()
+            quint = folder / "commands-quint.log"
+            replay = folder / "commands-replay.log"
+            success = "exit=0 duration=0.001\n"
+            q = "passed 1 test(s)\n"*9 + "Checked invariants: safe\n"*2 + success*14
+            r = "Replayed 209 traces (commands) leaks=0 bad_frees=0\n"*2 + success*4
+            quint.write_text(q)
+            replay.write_text(r)
+            self.assertEqual(check.command_evidence(base), {
+                "quint": "commands/commands-quint.log", "replay": "commands/commands-replay.log"})
+            for path, original, damaged in (
+                (quint, q, q[:-1]), (quint, q, q.replace("safe", "other")),
+                (replay, r, r.replace("209", "208")), (replay, r, r + success),
+                (replay, r, r.replace("exit=0", "exit=1", 1))):
+                path.write_text(damaged)
+                with self.assertRaises(ValueError):
+                    check.command_evidence(base)
+                path.write_text(original)
+
+    def test_requires_exact_complete_verdict(self):
+        success = ("PASS 9 directed and 200 random command traces, both builds, "
+                   "owner reuse and lost sibling controls\n")
+        check.audit_shared_commands(success, "", 0)
+        for stdout, stderr, status in (
+            ("", "", 0), (success.replace("200", "199"), "", 0),
+            (success.replace("both builds", "debug"), "", 0),
+            (success + success, "", 0), (success, "warning\n", 0),
+            (success, "", 1), (success, "", False),
+        ):
+            with self.subTest(stdout=stdout, stderr=stderr, status=status), self.assertRaises(ValueError):
+                check.audit_shared_commands(stdout, stderr, status)
+
+
+class BenchmarkVerdictTests(unittest.TestCase):
+    def test_requires_complete_audit_verdict(self):
+        good = "PASS 2160 accounting and 2160 timing frames, report SHA-256 " + "a" * 64 + "\n"
+        for verdict, accepted in (
+            ((good, "", 0), True), (("", "", 0), False),
+            ((good + good, "", 0), False), ((good.replace("2160", "2159", 1), "", 0), False),
+            ((good.replace("a" * 64, "A" * 64), "", 0), False),
+            ((good, "warning\n", 0), False), ((good, "", 1), False),
+            ((good, "", False), False),
+        ):
+            def run(*args, results, **kwargs):
+                results.extend([( "", "", 0)] * 3 + [verdict])
+                return "benchmark.log"
+
+            with self.subTest(verdict=verdict), mock.patch.object(check, "run_stage", side_effect=run):
+                if accepted:
+                    self.assertEqual(check.benchmark_stage(Path("/evidence")), "benchmark.log")
+                else:
+                    with self.assertRaises(ValueError):
+                        check.benchmark_stage(Path("/evidence"))
+
 spec = importlib.util.spec_from_file_location("region_replay_control", Path(__file__).parent / "replay/control.py")
 replay_control = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(replay_control)
@@ -258,10 +318,14 @@ class ConsumerVerdictControls(unittest.TestCase):
                    for route in ("direct", "software", "resize", "rotate")]
         shared = [f"PASS shared {route} orders=4 skips=4"
                   for route in ("direct", "software", "resize", "rotate")]
+        interleaved = [f"PASS interleaved {route} quads=2 skips=1"
+                       for route in ("direct", "software", "resize", "rotate")]
         rejected = [f"PASS rejected {route} siblings=1 duplicate=1"
                     for route in ("direct", "software", "resize", "rotate")]
+        edges = [f"PASS edges {route} cases=6"
+                 for route in ("direct", "software", "resize", "rotate")]
         validation = "VALIDATION device_class=AGXDebugDevice command_class=MTLDebugCommandBuffer"
-        good = "\n".join([validation, *markers, *shared, *rejected]) + "\n"
+        good = "\n".join([validation, *markers, *shared, *interleaved, *rejected, *edges]) + "\n"
         stderr = "Metal API Validation Enabled\n"
         check.audit_consumer(good, stderr, 0)
         check.audit_consumer(good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] Metal API Validation Enabled\n", 0)
@@ -275,12 +339,32 @@ class ConsumerVerdictControls(unittest.TestCase):
                         good.replace(marker, marker.replace("skips=4", "skips=3"))):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
                     check.audit_consumer(bad, stderr, 0)
+        for marker in interleaved:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("quads=2", "quads=1")),
+                        good.replace(marker, marker.replace("skips=1", "skips=0"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
         for marker in rejected:
             for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
                         good.replace(marker, marker.replace("duplicate=1", "duplicate=0"))):
                 with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
                     check.audit_consumer(bad, stderr, 0)
+        for marker in edges:
+            for bad in (good.replace(marker + "\n", ""), good + marker + "\n",
+                        good.replace(marker, marker.replace("cases=6", "cases=5"))):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    check.audit_consumer(bad, stderr, 0)
+            # A success printed on stderr must neither replace a missing stdout
+            # result nor hide a duplicate beside the Metal validation banner.
+            for out in (good, good.replace(marker + "\n", "")):
+                with self.subTest(marker=marker, out=out), self.assertRaises(ValueError):
+                    check.audit_consumer(out, stderr + marker + "\n", 0)
         for out, err, status in ((good.replace("AGXDebugDevice", "AGXDevice"), stderr, 0),
+                                 (good.replace("MTLDebugCommandBuffer", "MTLCommandBuffer"), stderr, 0),
                                  (good, "", 0), (good, stderr + "GPU fault\n", 0),
                                  (good, "unexpected diagnostic Metal API Validation Enabled\n", 0),
                                  (good, "2026-12-16 16:59:14.788 region-consumer-none[40079:4775768] warning Metal API Validation Enabled\n", 0),
@@ -656,6 +740,16 @@ class EvidenceControls(unittest.TestCase):
     def test_fresh_evidence_fails_without_manifest(self):
         evidence = self.root / "fresh"
         evidence.mkdir()
+        def stage(_evidence, name, commands, **kwargs):
+            if name == "shared-commands":
+                kwargs["results"].append((
+                    "PASS 9 directed and 200 random command traces, both builds, "
+                    "owner reuse and lost sibling controls\n", "", 0))
+            if name == "benchmark":
+                kwargs["results"].extend([("", "", 0)] * 3 + [(
+                    "PASS 2160 accounting and 2160 timing frames, report SHA-256 " + "a" * 64 + "\n", "", 0)])
+            return name + ".log"
+
         with mock.patch.dict(os.environ, {"RIELA_VIDEO_EVIDENCE": str(evidence)}), \
                 mock.patch.object(check, "package_stages", return_value={"debug": "debug.log", "speed": "speed.log", "deps": "deps.log"}), \
                 mock.patch.object(check, "region_vector_control", return_value="region-vector-control.log"), \
@@ -664,7 +758,8 @@ class EvidenceControls(unittest.TestCase):
                 mock.patch.object(check, "region_trace_control", return_value="region-trace-control.log"), \
                 mock.patch.object(check, "region_smoke_control", return_value="region-smoke-control.log"), \
                 mock.patch.object(check, "consumer_control", return_value="region-consumer-control.log"), \
-                mock.patch.object(check, "run_stage", return_value="region-replay-control.log"), \
+                mock.patch.object(check, "run_stage", side_effect=stage), \
+                mock.patch.object(check, "command_evidence", return_value={"quint": "q.log", "replay": "r.log"}), \
                 mock.patch.object(check, "audit_odin_replay"):
             self.assertEqual(check.main(), 1)
         self.assertFalse((evidence / "manifest.json").exists())
@@ -673,6 +768,33 @@ class EvidenceControls(unittest.TestCase):
             self.assertIn(stage, log)
         self.assertIn("exit=1", log)
         self.assertEqual(self.invoke(evidence).returncode, 1)
+
+    def test_shared_command_failure_stops_later_stages(self):
+        verdict = ("PASS 9 directed and 200 random command traces, both builds, "
+                   "owner reuse and lost sibling controls\n", "", 0)
+        for results in ([], [verdict, verdict], [(verdict[0], "warning\n", 0)],
+                        [(verdict[0].replace("200", "199"), "", 0)],
+                        [(verdict[0], "", 1)]):
+            with self.subTest(results=results):
+                evidence = self.root / ("case" + str(len(list(self.root.iterdir()))))
+                evidence.mkdir()
+                called = []
+                def stage(_evidence, name, commands, **kwargs):
+                    called.append(name)
+                    if name == "shared-commands":
+                        kwargs["results"].extend(results)
+                    return name + ".log"
+                with mock.patch.dict(os.environ, {"RIELA_VIDEO_EVIDENCE": str(evidence)}), \
+                        mock.patch.object(check, "package_stages", return_value={}), \
+                        mock.patch.object(check, "decision_checks", return_value={}), \
+                        mock.patch.object(check, "run_stage", side_effect=stage), \
+                        mock.patch.object(check, "region_smoke_control") as smoke, \
+                        mock.patch.object(check, "consumer_control") as consumer:
+                    self.assertEqual(check.main(), 1)
+                self.assertEqual(called, ["private-bridge-control", "shared-commands"])
+                smoke.assert_not_called()
+                consumer.assert_not_called()
+                self.assertFalse((evidence / "manifest.json").exists())
 
     def test_parent_traversal_rejected(self):
         child = self.root / "child"

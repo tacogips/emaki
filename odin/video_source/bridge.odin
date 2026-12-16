@@ -8,6 +8,14 @@ import "../../vendor/gekko/gpu"
 import pb "../../vendor/gekko/pixel_buffer"
 import d "decisions"
 
+// Available only to isolated package tests; production builds have no fault state.
+when ODIN_TEST {
+	@(private)
+	region_faults: struct {
+		draw, cancel, path, size: int,
+	}
+}
+
 Route :: enum u8 { None, Native_Direct, Software_Copy }
 Phase :: d.Phase
 Receipt :: struct {
@@ -124,7 +132,17 @@ retire :: proc(b: ^Bridge, i: u32) {
 @(private)
 cancel :: proc(b: ^Bridge, t: pb.Ticket) -> (pb.Status, d.Poll_Effect) {
 	add(&counts.cancels)
-	st := pb.cancel(&b.pool, t)
+	st: pb.Status
+	when ODIN_TEST {
+		if region_faults.cancel > 0 {
+			region_faults.cancel -= 1
+			st = .Phase
+		} else {
+			st = pb.cancel(&b.pool, t)
+		}
+	} else {
+		st = pb.cancel(&b.pool, t)
+	}
 	effect := d.cancel_effect(b.slots[t.slot].phase, st == .Ok)
 	record(b.records[t.slot], .Cancel, effect.phase, st)
 	if effect.retired {retire(b, t.slot)}
@@ -240,20 +258,42 @@ encode_impl :: proc(b: ^Bridge, renderer: ^gpu.Renderer, cmd: ^gpu.Command, targ
 	if route == .Software_Copy {CFRelease(buf)}
 	drop(&f, e, res.phase)
 	if status != .Ok {return}
+	// Override observations only after recording the real import and its debts.
+	when ODIN_TEST {
+		if region != nil && region_faults.path > 0 {
+			region_faults.path -= 1
+			if want == .Direct {img.path = .Copy} else {img.path = .Direct}
+		}
+		if region != nil && region_faults.size > 0 {
+			region_faults.size -= 1
+			img.size[0] = -1
+		}
+	}
 	should_cancel, drew := false, false
 	switch {
 	case img.path != want: res.gpu = .Mapping
 	case img.size != [2]int{int(res.info.w), int(res.info.h)}: res.gpu = .Dimensions
 	case region != nil && renderer != b.renderer: res.gpu = .Device
 	case:
-		add(&counts.draw_calls)
 		drew = true
 		if region == nil {
+			add(&counts.draw_calls)
 			res.gpu = pb.draw(&b.pool, img.ticket, b.renderer, cmd, target, .Straight)
 			res.phase = d.draw_effect(res.phase, res.gpu == .Ok)
 			encoded = res.gpu == .Ok
 		} else {
-			res.gpu, encoded = pb.draw_region(&b.pool, img.ticket, b.renderer, cmd, target, .Straight, region^)
+			when ODIN_TEST {
+				if region_faults.draw > 0 {
+					region_faults.draw -= 1
+					res.gpu, encoded = .Encoding, false
+				} else {
+					add(&counts.draw_calls)
+					res.gpu, encoded = pb.draw_region(&b.pool, img.ticket, b.renderer, cmd, target, .Straight, region^)
+				}
+			} else {
+				add(&counts.draw_calls)
+				res.gpu, encoded = pb.draw_region(&b.pool, img.ticket, b.renderer, cmd, target, .Straight, region^)
+			}
 		}
 	}
 	if region != nil {

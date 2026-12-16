@@ -9,6 +9,7 @@ import fg "../../../media_playback/fixture_gen"
 import "../../../rich"
 import vs "../.."
 import gt "../../../../vendor/gekko/gputest"
+import gpu "../../../../vendor/gekko/gpu"
 import pb "../../../../vendor/gekko/pixel_buffer"
 
 markers := [4][3]u8{{225,25,215},{20,210,210},{235,120,25},{115,20,220}}
@@ -134,6 +135,8 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 		if i == 0 {
 			shared_layers(scene,{raw,size,size.x*4},bg,label)
 			rejected_layer(scene,label)
+			interleaved_layers(scene,{raw,size,size.x*4},label)
+			edge_regions(scene,{raw,size,size.x*4},bg,label)
 		}
 		action = mp.job_advance(&j,{kind = .Ack,accepted = true,elapsed_ms = now},nil)
 	}
@@ -153,11 +156,64 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 		a,v,p := av.counters(),vs.counters(),pb.counters()
 		check(a.emissions == 8 && a.emission_drops == 8 && a.backings_made == 4 && a.backings_freed == 4 &&
 		      a.retained == a.released && a.event_overflow == 0 && a.rgba_live_bytes == 0 && a.cv_live_bytes == 0,"provider balance")
-		check(v.consumer_acquires == 38 && v.consumer_drops == 38 && v.tickets_live == 0 &&
-		      v.event_overflow == 0 && p.command_retained == 33 && p.command_released == 33 &&
-		      p.input_retained == 38 && p.input_released == 38 && p.submits_observed == 32,"motion retirement")
+		check(v.consumer_acquires == 50 && v.consumer_drops == 50 && v.tickets_live == 0 &&
+		      v.event_overflow == 0 && p.command_retained == 43 && p.command_released == 43 &&
+		      p.input_retained == 50 && p.input_released == 50 && p.submits_observed == 42,"motion retirement")
 	}
 	fmt.printfln("PASS motion %s slots=8 samples=4 readbacks=24",label)
+}
+
+// The first opaque quad supplies the background, the last covers both video
+// and background. The separately rendered red-clear image supplies a video
+// reference while verify_region checks that reference against the CPU oracle.
+interleaved_layers :: proc(scene: Scene, src: Reference, label: string) {
+	a := pb.Region{{-5,3,41,24},{4,-2,25,22},.Identity}
+	skip := pb.Region{{0,0,4,4},{4,0,1,4},.Identity}
+	b := pb.Region{{2,-3,35,32},{13,8,22,18},.Mirror_CW90}
+	layers := [3]pb.Region{a,skip,b}
+	red := gpu.Clear_Color{1,0,0,1}
+	background := render_layers(scene,CANVAS,nil,clear = red)
+	defer delete(background)
+	reference := render_layers(scene,CANVAS,layers[:],clear = red)
+	defer delete(reference)
+	verify_region(src,background,reference,layers[:],label)
+	actual := render_layers(scene,CANVAS,layers[:],interleave = true)
+	defer delete(actual)
+	covered_video, covered_background := 0, 0
+	for y in 0 ..< CANVAS.y {
+		for x in 0 ..< CANVAS.x {
+			i := 4*(y*CANVAS.x+x)
+			if x < 18 && y < 18 {
+				check(actual[i] == 255 && actual[i+1] == 0 && actual[i+2] == 0 && actual[i+3] == 255, "quad overlay pixel")
+				if inside(a.destination,x,y) && inside(a.clip,x,y) {covered_video += 1} else {covered_background += 1}
+			} else {
+				check(slice.equal(actual[i:][:4],reference[i:][:4]), "interleaved pixel")
+			}
+		}
+	}
+	check(covered_video > 0 && covered_background > 0, "quad overlap witness")
+	fmt.printfln("PASS interleaved %s quads=2 skips=1",label)
+}
+
+// Each placement crosses one target edge; the last two cover an interior
+// crop and a single surviving target pixel. The independent oracle also
+// requires every pixel outside the intersection to retain the background.
+edge_regions :: proc(scene: Scene, src: Reference, bg: []u8, label: string) {
+	cases := [6]pb.Region{
+		{{-8,4,20,16},{0,0,37,29},.Identity},
+		{{29,4,20,16},{0,0,37,29},.Identity},
+		{{4,-8,20,16},{0,0,37,29},.Identity},
+		{{4,25,20,16},{0,0,37,29},.Identity},
+		{{2,2,30,24},{10,8,7,6},.Identity},
+		{{36,28,8,8},{0,0,37,29},.Identity},
+	}
+	for region in cases {
+		layers := [1]pb.Region{region}
+		got := render_layers(scene,CANVAS,layers[:])
+		verify_region(src,bg,got,layers[:],label)
+		delete(got)
+	}
+	fmt.printfln("PASS edges %s cases=6",label)
 }
 
 rejected_layer :: proc(scene: Scene, label: string) {

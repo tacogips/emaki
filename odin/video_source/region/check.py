@@ -79,6 +79,14 @@ def audit_quint_output(output, returncode, directed=None):
         raise ValueError("invalid Quint invariant verdict")
 
 
+def audit_shared_commands(stdout, stderr, status):
+    """Require the complete audited command corpus and both negative controls."""
+    expected = ("PASS 9 directed and 200 random command traces, both builds, "
+                "owner reuse and lost sibling controls\n")
+    if type(status) is not int or status != 0 or stdout != expected or stderr:
+        raise ValueError("invalid shared-command audit verdict")
+
+
 def evidence_directory(value):
     if not value:
         raise ValueError("RIELA_VIDEO_EVIDENCE must be an existing empty absolute directory under .raven")
@@ -597,16 +605,26 @@ def audit_consumer(stdout, stderr, status):
     shared = [line for line in lines if line.lstrip().startswith("PASS shared")]
     if len(shared) != len(shared_expected) or set(shared) != shared_expected:
         raise ValueError("invalid consumer shared-layer inventory")
+    interleaved_expected = {f"PASS interleaved {route} quads=2 skips=1"
+                            for route in ("direct", "software", "resize", "rotate")}
+    interleaved = [line for line in lines if line.lstrip().startswith("PASS interleaved")]
+    if len(interleaved) != len(interleaved_expected) or set(interleaved) != interleaved_expected:
+        raise ValueError("invalid consumer interleaved-layer inventory")
     rejected_expected = {f"PASS rejected {route} siblings=1 duplicate=1"
                          for route in ("direct", "software", "resize", "rotate")}
     rejected = [line for line in lines if line.lstrip().startswith("PASS rejected")]
     if len(rejected) != len(rejected_expected) or set(rejected) != rejected_expected:
         raise ValueError("invalid consumer rejected-layer inventory")
+    edges_expected = {f"PASS edges {route} cases=6"
+                      for route in ("direct", "software", "resize", "rotate")}
+    edges = [line for line in lines if line.lstrip().startswith("PASS edges")]
+    if len(edges) != len(edges_expected) or set(edges) != edges_expected:
+        raise ValueError("invalid consumer edge inventory")
     validation = [line for line in lines if line.startswith("VALIDATION ")]
     if len(validation) != 1 or not re.fullmatch(
             r"VALIDATION device_class=\S*Debug\S* command_class=\S*Debug\S*", validation[0]):
         raise ValueError("native validation handles missing")
-    if len(lines) != 13 or any(line not in expected and line not in shared_expected and line not in rejected_expected and line != validation[0] for line in lines):
+    if len(lines) != 21 or any(line not in expected and line not in shared_expected and line not in interleaved_expected and line not in rejected_expected and line not in edges_expected and line != validation[0] for line in lines):
         raise ValueError("unexpected native consumer output")
     # macOS may prefix the banner with its timestamp, executable and process
     # identifiers. Do not allow arbitrary text before it: that could conceal
@@ -665,16 +683,48 @@ def decision_checks(evidence):
     return stages
 
 
+def command_evidence(evidence):
+    """Use the shared-command model for both stages after its full audit passes."""
+    directory = evidence / "commands"
+    if directory.is_symlink():
+        raise ValueError("aliased command evidence")
+    stages = {}
+    for name, count in (("quint", 14), ("replay", 4)):
+        path = directory / f"commands-{name}.log"
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError(f"missing or aliased {name} transcript")
+        text = path.read_text(encoding="utf-8")
+        exits = re.findall(r"^exit=.*$", text, re.M)
+        if (len(exits) != count or not text.endswith(exits[-1] + "\n") or
+                any(not re.fullmatch(r"exit=0 duration=[0-9]+\.[0-9]{3}", line) for line in exits)):
+            raise ValueError(f"incomplete {name} command transcript")
+        if name == "quint":
+            if text.count("passed 1 test(s)") != 9 or text.count("Checked invariants: safe\n") != 2:
+                raise ValueError("missing Quint witnesses")
+        elif text.count("Replayed 209 traces (commands) leaks=0 bad_frees=0\n") != 2:
+            raise ValueError("missing command replay witnesses")
+        stages[name] = str(path.relative_to(evidence))
+    return stages
+
+
 def benchmark_stage(evidence):
     root = "odin/video_source/region/benchmark/"
     output = evidence / "benchmark-results"
     started = time.time_ns()
-    return run_stage(evidence, "benchmark", [
+    results = []
+    log = run_stage(evidence, "benchmark", [
         [sys.executable, "-B", root + "run_test.py"],
         [sys.executable, "-B", root + "audit_test.py"],
         [sys.executable, "-B", root + "run.py", "--output", str(output)],
         [sys.executable, "-B", root + "audit.py", str(output), str(started)],
-    ], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+    ], env=dict(os.environ, MTL_DEBUG_LAYER="1"), results=results)
+    if len(results) != 4:
+        raise ValueError("incomplete benchmark audit transcript")
+    stdout, stderr, status = results[-1]
+    if (type(status) is not int or status != 0 or stderr or not re.fullmatch(
+            r"PASS 2160 accounting and 2160 timing frames, report SHA-256 [0-9a-f]{64}\n", stdout)):
+        raise ValueError("invalid benchmark audit verdict")
+    return log
 
 
 def main():
@@ -685,12 +735,17 @@ def main():
             [sys.executable, "-B", "odin/video_source/region/tests/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/tests/run.py",
              str(evidence / "private-bridge-tree")],
-        ])
+        ], env=dict(os.environ, MTL_DEBUG_LAYER="1"))
         stages.update(decision_checks(evidence))
+        shared_results = []
         run_stage(evidence, "shared-commands", [[
             sys.executable, "-B", "odin/video_source/region/commands/audit.py",
             str(evidence / "commands"),
-        ]])
+        ]], results=shared_results)
+        if len(shared_results) != 1:
+            raise ValueError("incomplete shared-command audit transcript")
+        audit_shared_commands(*shared_results[0])
+        stages.update(command_evidence(evidence))
         stages["mutations"] = run_stage(evidence, "mutations", [
             [sys.executable, "-B", "odin/video_source/region/mutations/run_test.py"],
             [sys.executable, "-B", "odin/video_source/region/mutations/run.py",
@@ -706,7 +761,7 @@ def main():
         with log.open("x", encoding="utf-8") as stream:
             stream.write("Region verification suite is incomplete.\n")
             stream.write("Partial package and dependency checks: " + ", ".join(stages) + "\n")
-            stream.write("Unimplemented stages: quint, replay, native; debug, speed and deps need region acceptance coverage\n")
+            stream.write("Unimplemented stage: native; debug, speed and deps need region acceptance coverage\n")
             stream.write("exit=1\n")
         print(f"region verification incomplete; exit=1; log={log}", file=sys.stderr)
         return 1

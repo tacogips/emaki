@@ -16,7 +16,7 @@ Scene :: struct {
 
 // A command is submitted once for all visible layers. Retire in reverse order.
 render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy := false, reject_last := false,
-                      clear := gpu.Clear_Color{0.125,0.25,0.375,0.5}) -> []u8 {
+                      clear := gpu.Clear_Color{0.125,0.25,0.375,0.5}, interleave := false) -> []u8 {
 	color: gt.Color
 	check(gt.make_color(scene.f, &color, size, .Shared) == .Ok, "region color")
 	defer check(gt.release_color(&color) == .Ok, "region release")
@@ -25,6 +25,7 @@ render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy :=
 	_, opened := gt.open(&k, .Clear, clear)
 	check(opened == .Ok && gt.end(&k) == .Ok, "region clear")
 	cmd, target := gt.handle(&k), gt.target(&color)
+	if interleave {quad_pass(scene, &k, size, {0,0,f64(size.x),f64(size.y)}, {1,0,0,1})}
 	keys: [2]vs.Receipt
 	n := 0
 	if legacy {
@@ -57,6 +58,7 @@ render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy :=
 		n += 1
 	}
 	check(!reject_last && (len(layers) == 0 || n > 0), "visible layers")
+	if interleave {quad_pass(scene, &k, size, {0,0,18,18}, {0,0,1,1})}
 	check(gt.stage_bgra(&k, size) == .Ok, "region stage")
 	for key in keys[:n] {check(vs.current(scene.bridge,key), "region current")}
 	check(gt.commit(&k) == .Ok && gt.wait(&k) == .Ok, "region submission")
@@ -69,4 +71,12 @@ render_layers :: proc(scene: Scene, size: [2]int, layers: []pb.Region, legacy :=
 		check(st == .Ok && publish, "reverse poll")
 	}
 	return pixels
+}
+
+quad_pass :: proc(scene: Scene, command: ^gt.Command, size: [2]int, rect: gpu.Rect, color: [4]f32) {
+	enc, status := gt.open(command, .Load)
+	check(status == .Ok, "quad pass open")
+	quads := [1]gpu.Quad{{bounds = rect, clip = rect, rgba = color}}
+	gpu.emit_quads(gt.renderer(scene.f), enc, {f64(size.x),f64(size.y)}, size, quads[:], nil)
+	check(gt.end(command) == .Ok, "quad pass end")
 }
