@@ -1,6 +1,8 @@
 # Emaki, Bukko, Gekko, Hako, Soko and Miko migration
 
-The coordinating Codex owns planning, sequencing, integration, failure diagnosis and recovery. Riela assigns **design to GPT 6.3 Astra**, **implementation and tests to Claude Sonnet**, and **review to Gemini 4 Neon**. For performance optimizations only, Gemini 4 Neon also measures the baseline, implements repairs and verifies the result. Gekko’s `metal-optimize` workflow records this exception. The coordinator independently checks pixel parity and timing before publication and triages failed gates.
+Start with the [cross-project delivery plan and historical evidence](docs/migration/README.md). Sonnet is exhausted. Use Terra for current implementation and test runs. Keep the design, proof and review assignments in that plan.
+
+The coordinating Codex owns planning, sequencing, integration, failure diagnosis and recovery. Riela assigns **design to GPT 6.3 Astra**, **implementation and tests to GPT 6.1 Terra during the Sonnet quota outage**, and **review to Gemini 4 Neon**. For performance optimizations only, Gemini 4 Neon also measures the baseline, implements repairs and verifies the result. Gekko’s `metal-optimize` workflow records this exception. The coordinator independently checks pixel parity and timing before publication and triages failed gates.
 
 For Sonnet implementation and test steps, retry explicit usage-limit failures
 with **GPT 6.1 Terra** (`gpt-6.1-terra`). Keep Astra and Neon assignments
