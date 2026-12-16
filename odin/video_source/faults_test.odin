@@ -85,6 +85,7 @@ test_bridge_refusal_and_retry :: proc(t: ^testing.T) {
 	color: gt.Color
 	if !testing.expect_value(t, gt.make_color(&f, &color, {1,1}, .Shared), .Ok) {return}
 	defer testing.expect_value(t, gt.release_color(&color), .Ok)
+	check_region_retry(t, &f, &b)
 	for point in Fault {
 		refusal[point] = 2
 		if point == .Cancel {refusal[.Draw] = 2}
@@ -124,4 +125,64 @@ test_bridge_refusal_and_retry :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, refusal, [Fault]int{})
 	}
+}
+
+// A skipped import can fail to cancel without failing the draw. It must
+// remain retryable and never publish or consume a command reference.
+@(private)
+check_region_retry :: proc(t: ^testing.T, f: ^gt.Fixture, b: ^Bridge) {
+	size := [2]int{3, 1}
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(f, &color, size, .Shared), .Ok) {return}
+	defer testing.expect_value(t, gt.release_color(&color), .Ok)
+	visible := pb.Region{{0,0,3,1}, {1,0,1,1}, .Identity}
+	hidden := pb.Region{{0,0,3,1}, {3,0,1,1}, .Identity}
+	for i in 0 ..< 3 {
+		k: gt.Command
+		if !testing.expect_value(t, gt.begin(f, &k, &color, size), .Ok) {return}
+		_, opened := gt.open(&k, .Clear, {})
+		testing.expect_value(t, opened, .Ok)
+		testing.expect_value(t, gt.end(&k), .Ok)
+		if i != 0 {refusal[.Cancel] = 1}
+		if i == 2 {refusal[.Draw] = 1}
+		before := pb.counters()
+		r, encoded := encode_region(b, gt.renderer(f), gt.handle(&k), gt.target(&color), visible if i == 2 else hidden)
+		after := pb.counters()
+		testing.expect(t, !encoded && r.playback.kind == .OK)
+		testing.expect_value(t, r.gpu, pb.Status.Encoding if i == 2 else pb.Status.Ok)
+		testing.expect_value(t, after.command_retained, before.command_retained)
+		testing.expect_value(t, after.encoder_begins, before.encoder_begins)
+		testing.expect_value(t, after.draw_requests, before.draw_requests)
+		if i == 0 {
+			testing.expect(t, r.cleanup == .Ok && r.phase == .Vacant && r.receipt == {})
+		} else {
+			testing.expect(t, r.cleanup == .Phase && r.phase == .Ready && !current(b, r.receipt))
+			st, publish := poll(b, r.receipt)
+			testing.expect(t, st == .Phase && !publish)
+			testing.expect_value(t, destroy(b), .Busy)
+			testing.expect_value(t, gt.discard(&k), .Ok)
+			testing.expect_value(t, discarded(b, r.receipt), .Ok)
+			testing.expect_value(t, discarded(b, r.receipt), .Duplicate)
+			continue
+		}
+
+		// A clean skip leaves the same host command available for a visible layer.
+		draw, bound := encode_region(b, gt.renderer(f), gt.handle(&k), gt.target(&color), visible)
+		testing.expect(t, bound && draw.phase == .Bound && draw.gpu == .Ok)
+		testing.expect_value(t, gt.stage_bgra(&k, size), .Ok)
+		testing.expect(t, current(b, draw.receipt))
+		testing.expect_value(t, gt.commit(&k), .Ok)
+		testing.expect_value(t, gt.wait(&k), .Ok)
+		got, read := gt.take_bgra(&k)
+		defer delete(got)
+		want := [12]u8{0,0,0,0, 33,66,22,255, 0,0,0,0}
+		if testing.expect(t, read == .Ok && len(got) == len(want)) {
+			for byte, j in want {testing.expect_value(t, got[j], byte)}
+		}
+		testing.expect_value(t, gt.close(&k), .Ok)
+		st, publish := poll(b, draw.receipt)
+		testing.expect(t, st == .Ok && publish)
+	}
+	testing.expect_value(t, refusal, [Fault]int{})
+	testing.expect_value(t, counters().tickets_live, 0)
 }
