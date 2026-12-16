@@ -196,6 +196,21 @@ class StageTests(unittest.TestCase):
                 suite.publish({})
             self.assertFalse((folder / "manifest.json").exists())
 
+    def test_symlinked_stage_log_is_rejected(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+            folder = Path(tmp)
+            suite = gates.Suite(folder)
+            for name in gates.GROUPS:
+                (folder / name).write_text("exit 0")
+                suite.logs[name] = name
+            target = folder / "outside-log"
+            target.write_text("exit 0")
+            (folder / "editor").unlink()
+            (folder / "editor").symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "invalid log"):
+                suite.publish({})
+            self.assertFalse((folder / "manifest.json").exists())
+
     def test_missing_or_aliased_log(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
             folder = Path(tmp)

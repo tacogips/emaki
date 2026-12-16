@@ -3,7 +3,7 @@
   "description": "Compose rich text and video in one ordered Gekko pass",
   "defaults": {
     "maxLoopIterations": 15,
-    "nodeTimeoutMs": 3600000
+    "nodeTimeoutMs": 25200000
   },
   "entryStepId": "design",
   "nodes": [
