@@ -1,0 +1,53 @@
+import unittest
+
+from native_evidence import SCENARIOS, audit_native, audit_session
+
+
+def fixture():
+    lines = []
+    for name, count in SCENARIOS.items():
+        lines.append("scenario " + name)
+        early = name == "early-close"
+        count = 2 if early else count
+        for i in range(count):
+            seq = 2 * i + 1
+            close = i == count - 1 and not early and name != "handler-error"
+            lines.append(f"CREDIT {i} {str(close).lower()} 2 2 7 9 9 9 {seq} {seq} {seq} {seq} "
+                         "0 true true true true false true")
+        n = max(0, 2 * count - 1)
+        reason = "Native_Closed" if early else "Requested"
+        lines.append(f"SESSION focus=true submitted={n} finished={n} completed={n} failed=0 "
+                     f"settled=true credits={count} close={reason} hooks=1")
+    return lines
+
+
+class NativeEvidence(unittest.TestCase):
+    def test_complete(self):
+        audit_native("\n".join(fixture()))
+
+    def test_all_credit_fields_are_checked(self):
+        lines = fixture()
+        fields = lines[1].split()
+        for i, original in enumerate(fields):
+            changed = fields.copy()
+            changed[i] = {"true": "false", "false": "true"}.get(original, "0" if original != "0" else "1")
+            with self.subTest(field=i), self.assertRaises(ValueError):
+                audit_native("\n".join(lines[:1] + [" ".join(changed)] + lines[2:]))
+
+    def test_missing_repeated_or_unsettled(self):
+        lines = fixture()
+        for bad in (lines[:-1], lines + lines, [lines[1]] + lines, lines[:2] + lines[3:],
+                    lines[:2] + [lines[1].replace("CREDIT 0", "CREDIT 1")] + lines[3:]):
+            with self.assertRaises(ValueError):
+                audit_native("\n".join(bad))
+        for old, new in (("hooks=1", "hooks=2"), ("failed=0", "failed=1"),
+                         ("focus=true", "focus=false"), ("submitted=7", "submitted=8"),
+                         ("Native_Closed", "Requested"), ("settled=true", "settled=false")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                audit_native("\n".join(lines).replace(old, new, 1))
+
+    def test_inactive_gpu_completion_only_valid_for_timeout(self):
+        summary = "SESSION focus=false submitted=3 finished=3 completed=3 failed=0 settled=true credits=0 close=Requested hooks=1"
+        audit_session("timeout", [summary])
+        with self.assertRaises(ValueError):
+            audit_session("main", [summary])

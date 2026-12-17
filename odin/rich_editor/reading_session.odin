@@ -269,6 +269,7 @@ Session_Cause :: enum {
 }
 
 Reading_Session :: struct {
+	trace:                  Reading_Trace,
 	state:                  Session_State,
 	keys:                   [SESSION_MAX_KEYS]Reading_Key,
 	handler:                Reading_Handler,
@@ -453,7 +454,11 @@ run_reading_session :: proc(
 		handler,
 		&sess,
 	)
-	return session_finish(&sess, result, p.generation, p.dirty)
+	finished := session_finish(&sess, result, p.generation, p.dirty)
+	when TRACE_READING {
+		trace_result(&sess, result)
+	}
+	return finished
 }
 
 // The single finite decision point, called from service_tick after the
@@ -512,7 +517,17 @@ session_service :: proc(h: ^Host) {
 		active    = h.active,
 		fatal     = h.failed,
 	}
-	switch session_observe(&sess.state, sample) {
+	decision := session_observe(&sess.state, sample)
+	when TRACE_READING {
+		if decision == .Dispatch_Key || decision == .Request_Close {
+			i := sess.trace.count
+			if i < len(sess.trace.records) {
+				sess.trace.records[i] = {sample, h.panel.acked, sess.state.epoch, decision == .Request_Close}
+				sess.trace.count += 1
+			}
+		}
+	}
+	switch decision {
 	case .Request_Close:
 		window.request_close(w)
 	case .Failed:

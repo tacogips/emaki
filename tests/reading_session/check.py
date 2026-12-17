@@ -230,21 +230,24 @@ def stage_consumer(scratch: Path) -> Stage:
 
 
 def stage_native(scratch: Path) -> Stage:
+    from native_evidence import audit_native
     st = Stage("native")
     exe = scratch / "reading-session-native"
-    st.run(["odin", "build", "tests/reading_session/native", "-vet", f"-out:{exe}"], timeout=600)
+    st.run(["odin", "build", "tests/reading_session/native", "-vet", "-define:EMAKI_TRACE_READING=true", f"-out:{exe}"], timeout=600)
     if exe.exists():
         # Bounded watchdog: subprocess.run(timeout=...) kills and reaps the
         # owned child on expiry; expiry is a stage failure, never evidence.
         if st.run([exe], env={"MTL_DEBUG_LAYER": "1"}, timeout=180) == 0:
             log = "\n".join(st.lines)
-            scenarios = [line for line in log.splitlines() if line.startswith("scenario ")]
-            names = ("main", "empty-second-window", "resize", "handler-error", "timeout", "early-close")
-            if (scenarios != ["scenario " + name for name in names]
-                    or "native driver: all scenarios passed" not in log.splitlines()
+            try:
+                audit_native(log)
+            except ValueError as exc:
+                st.ok = False
+                st.note(f"Native evidence rejected: {exc}")
+            if ("native driver: all scenarios passed" not in log.splitlines()
                     or "Metal API Validation Enabled" not in log):
                 st.ok = False
-                st.note("Missing ordered native scenarios or Metal validation")
+                st.note("Missing native completion or Metal validation")
     return st
 
 

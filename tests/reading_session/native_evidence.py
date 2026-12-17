@@ -1,0 +1,64 @@
+"""Check recorded owner observations independently of the native driver's exit."""
+import re
+
+SCENARIOS = {
+    "main": 4,
+    "empty-second-window": 1,
+    "resize": 3,
+    "handler-error": 1,
+    "timeout": 0,
+    "early-close": None,
+}
+SUMMARY = re.compile(
+    r"SESSION focus=(true|false) submitted=(\d+) finished=(\d+) completed=(\d+) "
+    r"failed=0 settled=true credits=(\d+) close=(Requested|Native_Closed) hooks=1"
+)
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def audit_session(name, lines):
+    require(name in SCENARIOS, "unknown scenario")
+    require(lines and SUMMARY.fullmatch(lines[-1]), f"{name}: missing clean close")
+    focus, submitted, finished, completed, count, reason = SUMMARY.fullmatch(lines[-1]).groups()
+    count = int(count)
+    require(submitted == finished == completed, f"{name}: incomplete GPU drain")
+    require(count == len(lines) - 1, f"{name}: missing credit records")
+    early = name == "early-close"
+    require(1 <= count <= 256 if early else count == SCENARIOS[name], f"{name}: count")
+    require(reason == ("Native_Closed" if early else "Requested"), f"{name}: wrong close")
+    require(not count or focus == "true", f"{name}: missing focus")
+    success = name in ("main", "empty-second-window", "resize")
+    last = 0
+    for index, line in enumerate(lines[:-1]):
+        fields = line.split()
+        require(len(fields) == 20 and fields[:2] == ["CREDIT", str(index)], f"{name}: credit order")
+        require(fields[2] == str(success and index == count - 1).lower(), f"{name}: close intent")
+        require(all(x.isdecimal() for x in fields[3:14]), f"{name}: invalid counter")
+        epoch, ticket_epoch, inc, gen, live, ack, seq, sent, done, ok, errors = map(int, fields[3:14])
+        require(epoch == ticket_epoch and inc > 0 and gen == live == ack, f"{name}: stale ticket")
+        require(last < seq == sent == done == ok < 2**32 - 1 and not errors, f"{name}: incomplete credit")
+        require(fields[14:] == ["true"] * 4 + ["false", "true"], f"{name}: ineligible credit")
+        last = seq
+    require(last <= int(submitted), f"{name}: missing submission")
+    if success:
+        require(last == int(submitted), f"{name}: uncredited final frame")
+
+
+def audit_native(log):
+    groups = {}
+    current = None
+    for line in log.splitlines():
+        if line.startswith("scenario "):
+            current = line.removeprefix("scenario ")
+            require(current not in groups, "duplicate scenario")
+            groups[current] = []
+        elif line.startswith(("CREDIT", "SESSION")):
+            require(current is not None, "record outside scenario")
+            groups[current].append(line)
+    require(list(groups) == list(SCENARIOS), "incomplete or unordered scenarios")
+    for name, lines in groups.items():
+        audit_session(name, lines)
