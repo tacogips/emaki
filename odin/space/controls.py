@@ -98,9 +98,9 @@ def check_test_run(code, out, count, successful, label):
     )
     if successful:
         expect(code == 0, f"{label}: expected exit 0, got {code}")
-        expect(summaries[0].endswith("The test was successful."), f"{label}: {summaries[0]!r}")
+        expect(summaries[0].endswith("The test was successful." if count == 1 else "All tests were successful."), f"{label}: {summaries[0]!r}")
     else:
-        expect(code != 0, f"{label}: mutation unexpectedly passed")
+        expect(code == 1, f"{label}: expected a failed test exit 1, got {code}")
         expect(summaries[0].endswith("The test failed."), f"{label}: {summaries[0]!r}")
 
 
