@@ -16,6 +16,8 @@ private temporary directory created for this invocation under the hashed
 Odin build root (scripts/odin_paths.py), and is removed afterwards.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import re
@@ -47,8 +49,29 @@ VECTOR_TESTS = ",".join(
     ]
 )
 
-EVIDENCE = Path(os.environ.get("READING_SESSION_EVIDENCE") or ROOT / ".raven" / "reading-session-evidence")
-STAGE_DIR = EVIDENCE / "stages"
+STAGE_DIR: Path
+
+
+def fresh_evidence(home: Path, requested: str) -> Path:
+    home = home.resolve(strict=True)
+    if not requested:
+        return Path(tempfile.mkdtemp(prefix="reading-session.", dir=home))
+    path = Path(requested).expanduser().resolve()
+    if home not in path.parents or (path.exists() and any(path.iterdir())):
+        raise ValueError(f"READING_SESSION_EVIDENCE must be fresh under Raven home: {path}")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def prepare_evidence() -> Path:
+    global STAGE_DIR
+    location = subprocess.check_output([raven_bin(), "home"], cwd=ROOT, text=True, timeout=30).strip()
+    if not Path(location).is_absolute():
+        raise ValueError("raven home did not return an absolute directory")
+    directory = fresh_evidence(Path(location), os.environ.get("READING_SESSION_EVIDENCE", ""))
+    STAGE_DIR = directory / "stages"
+    STAGE_DIR.mkdir(mode=0o700)
+    return directory
 
 
 def make_scratch() -> Path:
@@ -250,7 +273,7 @@ def stage_consumer(scratch: Path) -> Stage:
 def stage_native(scratch: Path) -> Stage:
     st = Stage("native")
     if st.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE,
-               "-p", "test_native_evidence.py"], timeout=60) != 0:
+               "-p", "test_*evidence.py"], timeout=60) != 0:
         return st
     sys.path.insert(0, str(ROOT / "tests/macos_activation"))
     import foreground
@@ -375,10 +398,10 @@ def main() -> int:
     if not raven_bin().exists():
         print(f"raven binary missing at {raven_bin()}; build it first (mise run build:port-raven)", file=sys.stderr)
         return 2
-    STAGE_DIR.mkdir(parents=True, exist_ok=True)
+    evidence = prepare_evidence()
     scratch = make_scratch()
     print(f"scratch={scratch}")
-    print(f"evidence={EVIDENCE}")
+    print(f"evidence={evidence}")
     results: dict[str, Stage] = {}
     try:
         proj = isolated_project(scratch)
@@ -423,10 +446,10 @@ def main() -> int:
         "skipped": [],
         "stages": {name: f"stages/{name}.log" for name in STAGES},
     }
-    (EVIDENCE / "manifest.json").write_text(
+    (evidence / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
-    print(f"manifest written: {EVIDENCE / 'manifest.json'}")
+    print(f"manifest written: {evidence / 'manifest.json'}")
     return 0
 
 

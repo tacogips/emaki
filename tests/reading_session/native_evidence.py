@@ -48,20 +48,37 @@ def audit_session(name, lines):
         require(last == int(submitted), f"{name}: uncredited final frame")
 
 
+# In particular, a focus interruption must not impersonate a native close.
+EXPECTED_LATCH = {
+    "handler-error": "LATCH cause=Handler site=handler_error",
+    "timeout": "LATCH cause=Timeout site=service_timeout",
+    "early-close": "LATCH cause=Interrupted site=close_native",
+}
+
+
 def audit_native(log):
     groups = {}
+    latches = {}
     current = None
     for line in log.splitlines():
         if line.startswith("scenario "):
             current = line.removeprefix("scenario ")
             require(current not in groups, "duplicate scenario")
             groups[current] = []
+        elif line.startswith("FOCUS_LOST"):
+            raise ValueError(f"{current}: unexpected {line}")
+        elif line.startswith("LATCH"):
+            require(current in EXPECTED_LATCH and current not in latches,
+                    f"{current}: unexpected or repeated latch")
+            require(line == EXPECTED_LATCH[current], f"{current}: wrong termination cause")
+            latches[current] = line
         elif line.startswith("DEADLINE"):
             require(current == "timeout", f"{current}: unexpected {line}")
         elif line.startswith(("CREDIT", "SESSION")):
             require(current is not None, "record outside scenario")
             groups[current].append(line)
     require(list(groups) == list(SCENARIOS), "incomplete or unordered scenarios")
+    require(latches == EXPECTED_LATCH, "missing termination cause")
     for name, lines in groups.items():
         audit_session(name, lines)
 
@@ -77,6 +94,8 @@ def audit_app(output, diagnostics, pinned=False):
         r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ EmakiReader\[\d+:\d+\] Metal API Validation Enabled\n",
         diagnostics), "missing Metal validation or unexpected diagnostics")
     if pinned:
+        require(not any(x.startswith(("FOCUS_LOST", "LATCH")) for x in lines),
+                "pin control interrupted before quarantine")
         require([x for x in lines if x.startswith("scenario ")] == ["scenario main"], "pin scenario")
         for label in ("unsafe painter refusal", "completed main before quarantine",
                       "quarantined destroy refused", "quarantined retry refused", "quarantine remains pinned"):

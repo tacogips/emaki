@@ -18,6 +18,12 @@ def fixture():
         reason = "Native_Closed" if early else "Requested"
         lines.append(f"SESSION focus=true submitted={n} finished={n} completed={n} failed=0 "
                      f"settled=true credits={count} close={reason} hooks=1")
+        if name == "handler-error":
+            lines.append("LATCH cause=Handler site=handler_error")
+        elif name == "timeout":
+            lines.append("LATCH cause=Timeout site=service_timeout")
+        elif early:
+            lines.append("LATCH cause=Interrupted site=close_native")
     return lines
 
 
@@ -47,6 +53,19 @@ class NativeEvidence(unittest.TestCase):
         for i in range(len(lines)):
             with self.subTest(i=i), self.assertRaises(ValueError):
                 audit_app("\n".join(lines[:i] + lines[i+1:]), diagnostic, True)
+
+    def test_latch_must_match_the_actual_scenario(self):
+        log = "\n".join(fixture())
+        for line in fixture():
+            if line.startswith("LATCH"):
+                for replacement in ("", line + "\n" + line, "LATCH cause=Interrupted site=focus_loss"):
+                    with self.subTest(line=line, replacement=replacement), self.assertRaises(ValueError):
+                        audit_native(log.replace(line, replacement))
+        with self.assertRaisesRegex(ValueError, "unexpected FOCUS_LOST"):
+            audit_native(log + "\nFOCUS_LOST app_active=false key=false responder=true")
+        with self.assertRaises(ValueError):
+            audit_native("scenario main\nLATCH cause=Timeout site=service_timeout\n" +
+                         log.split("\n", 1)[1])
 
     def test_complete(self):
         audit_native("\n".join(fixture()))

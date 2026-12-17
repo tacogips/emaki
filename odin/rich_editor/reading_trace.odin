@@ -2,6 +2,7 @@
 package rich_editor
 
 import "core:fmt"
+import "base:intrinsics"
 import window "../../vendor/gekko/window"
 
 // The native test binary records the observations used by the live owner.
@@ -10,6 +11,7 @@ import window "../../vendor/gekko/window"
 TRACE_READING :: #config(EMAKI_TRACE_READING, false)
 
 when TRACE_READING {
+	import NS "core:sys/darwin/Foundation"
 
 	@(private)
 	Credit_Record :: struct {
@@ -29,8 +31,24 @@ when TRACE_READING {
 	@(private)
 	Reading_Trace :: struct {
 		deadline: Deadline_Record,
+		lost_focus: bool,
+		app_active: bool,
+		lost: window.Focus_State,
 		records: [SESSION_MAX_KEYS + 1]Credit_Record,
 		count:   int,
+	}
+
+	// Snapshot the first loss at delivery. After teardown the window
+	// no longer exists and AppKit activation may have changed.
+	@(private)
+	trace_focus_loss :: proc(s: ^Reading_Session, w: ^window.Window) {
+		if w == nil || s == nil || !s.seen_active || s.frozen || s.state.closed ||
+		   s.trace.lost_focus {return}
+		cls := intrinsics.objc_find_class("NSApplication")
+		app := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "sharedApplication")
+		s.trace.lost_focus = true
+		s.trace.lost = w.native_state.focus
+		s.trace.app_active = intrinsics.objc_send(bool, app, "isActive")
 	}
 
 	@(private)
@@ -47,6 +65,10 @@ when TRACE_READING {
 		}
 		// Report only the last known scalar state, after the owner has
 		// returned. No window or borrowed AppKit handles survive teardown.
+		if s.trace.lost_focus {
+			fmt.printfln("FOCUS_LOST app_active=%v key=%v responder=%v",
+				s.trace.app_active, s.trace.lost.key, s.trace.lost.responder)
+		}
 		if d := s.trace.deadline; d.observed {
 			fmt.printfln(
 				"DEADLINE key=%v responder=%v stale=%v dirty=%v deferred=%v",

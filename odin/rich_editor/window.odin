@@ -396,6 +396,9 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	if h.failed {
 		return
 	}
+	when TRACE_READING {
+		if !active {trace_focus_loss(h.session, w)}
+	}
 	h.active = active
 	if h.in_handler {
 		// Reentrant focus from inside the reading handler: never
