@@ -98,7 +98,7 @@ decode_row :: proc(v: json.Value, f: ^Failure, step: int) -> (r: Row, ok: bool) 
 			known = known || k == name
 		}
 		if !known {
-			return r, fail(f, "DECODE", step, k, "unexpected field")
+			return r, fail(f, "DECODE", step, "schema", "unexpected field")
 		}
 	}
 	for name in VARS {
@@ -358,7 +358,7 @@ decode_row_pub :: proc(v: json.Value, f: ^Failure, step: int) -> (r: Pub_Row, ok
 			known = known || k == name
 		}
 		if !known {
-			return r, fail(f, "DECODE", step, k, "unexpected field")
+			return r, fail(f, "DECODE", step, "schema", "unexpected field")
 		}
 	}
 	for name in VARS_PUB {
@@ -803,13 +803,13 @@ main :: proc() {
 	if len(args) >= 2 && args[0] == "--model" {
 		model = args[1]
 		args = args[2:]
-		if model != "input" && model != "publication" {
-			fmt.eprintfln("usage: %s [--model input|publication] TRACE...", os.args[0])
+		if model != "input" && model != "publication" && model != "interaction" {
+			fmt.eprintfln("usage: %s [--model input|publication|interaction] TRACE...", os.args[0])
 			os.exit(2)
 		}
 	}
 	if len(args) < 1 {
-		fmt.eprintfln("usage: %s [--model input|publication] TRACE...", os.args[0])
+		fmt.eprintfln("usage: %s [--model input|publication|interaction] TRACE...", os.args[0])
 		os.exit(2)
 	}
 	track: mem.Tracking_Allocator
@@ -819,7 +819,12 @@ main :: proc() {
 	passed := 0
 	for path in args {
 		f: Failure
-		ok := replay_trace_pub(path, &f) if model == "publication" else replay_trace(path, &f)
+		ok: bool
+		switch model {
+		case "publication": ok = replay_trace_pub(path, &f)
+		case "interaction": ok = replay_interaction(path, &f)
+		case: ok = replay_trace(path, &f)
+		}
 		if ok {
 			passed += 1
 		} else {
@@ -830,7 +835,11 @@ main :: proc() {
 			delete(f.text)
 		}
 	}
-	if model == "publication" {
+	if model == "interaction" {
+		c := interaction_coverage
+		fmt.printfln("coverage: traces=%d steps=%d retained=%d reversed=%d copies=%d denied=%d ignored=%d",
+			c.traces, c.steps, c.retained, c.reversed, c.copies, c.denied, c.ignored)
+	} else if model == "publication" {
 		fmt.printfln(
 			"coverage: traces=%d steps=%d published=%d obsolete=%d changed=%d replaced=%d refreshed=%d resized=%d lasso=%d hop=%d",
 			pub_coverage.traces, pub_coverage.steps, pub_coverage.published,

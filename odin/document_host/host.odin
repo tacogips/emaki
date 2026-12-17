@@ -136,6 +136,9 @@ stats :: proc(h: ^Host) -> (Stats, bool) {
 }
 
 Snapshot :: struct {
+	dragging: bool,
+	has_preferred_x: bool,
+	preferred_x: f64,
 	kind:         dv.Kind,
 	version:      u64,
 	source_epoch: u64,
@@ -578,6 +581,9 @@ snapshot :: proc(h: ^Host) -> (Snapshot, bool) {
 	s := h.s
 	sel, _ := dv.selection(&s.view)
 	return Snapshot {
+			dragging = s.dragging,
+			has_preferred_x = s.pref_ok,
+			preferred_x = s.pref_x if s.pref_ok else 0,
 			kind = dv.source_kind(&s.view),
 			version = dv.version(&s.view),
 			source_epoch = s.epoch,

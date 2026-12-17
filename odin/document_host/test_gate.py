@@ -632,6 +632,7 @@ def main_control(pending):
              "quint_traces": group("quint", ("focused", "random")), "replay": group("replay"),
              "publication_traces": group("publication traces", ("pub-focused", "pub-random")),
              "publication_replay": group("publication replay"),
+             "interaction_replay": group("interaction replay"),
              "mutations_replay": group("replay mutations"), "allocation": group("allocation"),
              "native_render": group("native"), "PASSED": [], "PENDING": pending,
              "LOG": Path.cwd() / ".raven/control/commands.log", "COMMANDS": [1, 2],
@@ -644,8 +645,8 @@ def main_control(pending):
         code = error.code
     else:
         raise AssertionError("main did not exit")
-    assert invoked[-7:] == ["quint", "replay", "publication traces", "publication replay",
-                            "replay mutations", "allocation", "native"], invoked
+    assert invoked[-8:] == ["quint", "replay", "publication traces", "publication replay",
+                            "interaction replay", "replay mutations", "allocation", "native"], invoked
     return code, json.loads(messages[-1])
 
 code, result = main_control(["publication missing"])

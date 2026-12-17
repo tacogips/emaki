@@ -50,7 +50,7 @@ NS = "Emaki.DocumentHost"
 # surface geometry, typed providers, client adapter, independent/bidi probes), the two
 # tracked 1x/2x readbacks, the settlement replay marker, and the ordered window-smoke
 # evidence with submission counters; see native_render() below.
-PENDING = ["input.qnt must exercise Host focus, directed selection, retained x, movement reversal, copy and denial through dispatch"]
+PENDING = []
 
 HOME_ENV = dict(os.environ)
 (ROOT / ".raven").mkdir(exist_ok=True)
@@ -711,6 +711,44 @@ def publication_replay(focused, rand, input_focused):
     PASSED.append("publication_replay")
 
 
+def interaction_replay():
+    # Keep the reducer's isolated action model, and exercise the actual Host
+    # separately so layout, focus and clipboard effects cannot be simulated away.
+    names = ["retainedTest", "reverseCopyTest", "blurCaptureTest", "midpointTest"]
+    directory = OUT / "interaction-itf"
+    focused, random = model_traces(PKG / "interaction.qnt", directory, names, "12345")
+    controls = [
+        ("initial", 0, 0, "focused", True, "STATE_MISMATCH"),
+        ("middle", 0, 4, "goalX", {"#bigint": "8"}, "STATE_MISMATCH"),
+        ("reverse", 1, 2, "anchor", {"#bigint": "1"}, "STATE_MISMATCH"),
+        ("payload", 1, 4, "copyLo", {"#bigint": "0"}, "HOST"),
+        ("unknown", 2, 1, "op", "missing", "ACTION_REJECTED"),
+    ]
+    for mode in ("none", "speed"):
+        exe = OUT / f"replay-clean-{mode}"
+        result = run(exe, "--model", "interaction", *focused, *random,
+                     label=f"Host dispatch replay {mode}")
+        match = re.search(r"coverage: traces=(\d+) steps=(\d+) retained=(\d+) reversed=(\d+) copies=(\d+) denied=(\d+) ignored=(\d+)", result.stdout)
+        if (not match or int(match[1]) != len(focused) + len(random) or int(match[2]) < 4000
+                or any(int(n) < 1 for n in match.groups()[2:])):
+            fail(f"{mode}: incomplete Host input coverage")
+        for label, trace, step, field, changed, kind in controls:
+            data = json.loads(focused[trace].read_text())
+            if data["states"][step][field] == changed:
+                fail(f"{label}: unchanged negative control")
+            data["states"][step][field] = changed
+            bad = directory / f"{label}.json"
+            bad.write_text(json.dumps(data))
+            rejection = run(exe, "--model", "interaction", bad, expect=None,
+                            label=f"Host dispatch {label} rejection {mode}")
+            wanted = "payload" if label == "payload" else field
+            marker = f": {kind} step={step} field={wanted} "
+            if (rejection.returncode != 1 or marker not in rejection.stdout
+                    or (kind == "STATE_MISMATCH" and not replay_rejected(rejection, field))):
+                fail(f"{label}: expected {marker} in {mode}")
+    PASSED.append("interaction_replay")
+
+
 def main():
     preflight()
     vectors = lean_and_vectors()
@@ -722,6 +760,7 @@ def main():
     replay(focused, rand)
     pub_focused, pub_rand = publication_traces()
     publication_replay(pub_focused, pub_rand, focused)
+    interaction_replay()
     mutations_replay(focused)
     PASSED.append("mutations")
     allocation()
