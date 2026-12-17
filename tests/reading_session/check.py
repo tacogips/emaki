@@ -26,6 +26,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from odin_snapshot import snapshot_odin
+
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 STAGES = ["lean", "vectors", "quint", "replay", "debug", "speed", "consumer", "native", "mutations"]
@@ -258,8 +261,7 @@ def stage_native(scratch: Path) -> Stage:
         return st
     # Keep the deliberately pinned painter inside its own disposable process.
     mirror = scratch / "quarantine"
-    shutil.copytree(ROOT / "odin", mirror / "odin")
-    (mirror / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    snapshot_odin(ROOT, mirror)
     shutil.copytree(HERE / "native", mirror / "tests/reading_session/native")
     host = mirror / "odin/rich_editor/window.odin"
     source = host.read_text()
@@ -322,9 +324,8 @@ def stage_mutations(scratch: Path) -> Stage:
     # Never rewrite the checkout. The baseline, mutant and restoration
     # must compile against the same snapshot even when other jobs run.
     mirror = scratch / "epoch-control"
-    shutil.copytree(ROOT / "odin", mirror / "odin")
-    for name in ("tests", "vendor"):
-        (mirror / name).symlink_to(ROOT / name, target_is_directory=True)
+    snapshot_odin(ROOT, mirror)
+    (mirror / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
     copy = mirror / prod.relative_to(ROOT)
     if sha256(copy) != digest:
         raise ValueError("source changed while copying the epoch control")

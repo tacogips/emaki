@@ -29,6 +29,9 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from odin_snapshot import snapshot_odin
+
 REPO = Path.cwd().resolve()
 STAGES = ("lean", "consumer", "debug", "speed", "native", "failures", "mutations")
 BUILD_TIMEOUT = 600
@@ -335,8 +338,7 @@ class Gate:
         staged = self.scratch / "staged"
         if staged.exists():
             shutil.rmtree(staged)
-        shutil.copytree(REPO / "odin", staged / "odin", ignore_dangling_symlinks=True)
-        (staged / "vendor").symlink_to(REPO / "vendor", target_is_directory=True)
+        snapshot_odin(REPO, staged)
         collection = str(staged / "odin")
         target = staged / "odin" / "rich_editor" / "reading_session.odin"
         original = target.read_bytes()
