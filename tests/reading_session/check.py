@@ -16,7 +16,6 @@ private temporary directory created for this invocation under the hashed
 Odin build root (scripts/odin_paths.py), and is removed afterwards.
 """
 
-import plistlib
 import hashlib
 import json
 import re
@@ -235,7 +234,11 @@ def stage_native(scratch: Path) -> Stage:
     if st.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE,
                "-p", "test_native_evidence.py"], timeout=60) != 0:
         return st
-    run_app(st, scratch, ROOT, False)
+    sys.path.insert(0, str(ROOT / "tests/macos_activation"))
+    import foreground
+    helper = foreground.build(scratch)
+    st.note(f"built activation helper {helper}")
+    run_app(st, scratch, ROOT, False, helper)
     if not st.ok:
         return st
     # Keep the deliberately pinned painter inside its own disposable process.
@@ -255,42 +258,39 @@ def stage_native(scratch: Path) -> Stage:
 			"""
     host.write_text(source.replace(anchor, hold + anchor))
     st.note(f"quarantine: hold one painter slot before teardown, source={sha256(host)}")
-    run_app(st, mirror, mirror, True)
+    run_app(st, mirror, mirror, True, helper)
     return st
 
 
-def run_app(st, scratch, project, pinned):
+def run_app(st, scratch, project, pinned, helper):
+    import foreground
     from native_evidence import audit_app
-    # LaunchServices requests normal foreground activation. Running the Mach-O
-    # directly can leave a valid first responder in a non-key window.
-    app = scratch / "EmakiReader.app"
-    exe = app / "Contents/MacOS/EmakiReader"
-    exe.parent.mkdir(parents=True)
-    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(dict(
-        CFBundleName=exe.name, CFBundleExecutable=exe.name,
-        CFBundleIdentifier="org.emaki.ReaderVerification", CFBundleVersion="1",
-        CFBundlePackageType="APPL", NSHighResolutionCapable=True,
-    )))
+    exe = scratch / "EmakiReader"
     if st.run(["odin", "build", project / "tests/reading_session/native", "-vet",
                "-define:EMAKI_TRACE_READING=true", f"-define:EMAKI_READER_PIN_CONTROL={str(pinned).lower()}",
                f"-out:{exe}"], timeout=600) != 0:
         return
-    stdout, stderr = scratch / "driver.out", scratch / "driver.err"
-    for path in (stdout, stderr):
-        path.touch(exist_ok=False)
-    # open reports launcher status only. Require the driver's own terminal
-    # success record after teardown and independently validate every credit.
-    status = st.run(["/usr/bin/open", "-W", "-n", "--env", "MTL_DEBUG_LAYER=1",
-                     "--stdout", stdout, "--stderr", stderr, app], timeout=180)
-    output, diagnostics = stdout.read_text(), stderr.read_text()
+    st.note(f"$ MTL_DEBUG_LAYER=1 {exe} (activation via {helper})")
+    try:
+        result = foreground.run(helper, [exe], timeout=180, cwd=ROOT,
+                                env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+    except (OSError, subprocess.SubprocessError) as error:
+        st.ok = False
+        st.note(f"native execution failed: {error}")
+        return
+    status = result.returncode
+    output, diagnostics = result.stdout.decode(), result.stderr.decode()
     st.note(output)
     st.note(diagnostics)
-    if status == 0:
-        try:
-            audit_app(output, diagnostics, pinned)
-        except ValueError as exc:
-            st.ok = False
-            st.note(f"Native evidence rejected: {exc}")
+    st.note(f"exit={status}")
+    if status != 0:
+        st.ok = False
+        return
+    try:
+        audit_app(output, diagnostics, pinned)
+    except ValueError as exc:
+        st.ok = False
+        st.note(f"Native evidence rejected: {exc}")
 
 
 def stage_mutations(scratch: Path) -> Stage:

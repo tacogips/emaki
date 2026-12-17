@@ -14,7 +14,6 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:os"
-import "core:sys/posix"
 import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import re "../../../odin/rich_editor"
@@ -212,9 +211,6 @@ expect_keys :: proc(want: []re.Reading_Key, label: string) {
 }
 
 main :: proc() {
-	// LaunchServices owns the app process. Bound it independently of the
-	// external watchdog on open(1), even if AppKit stops servicing timers.
-	posix.alarm(170)
 	panel: re.Panel
 	if !make_panel(&panel, "第一章\n　これは最初の章です。") {
 		fmt.eprintln("panel init failed")
