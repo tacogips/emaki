@@ -24,7 +24,44 @@ Each gate invocation prints its own output directory under the active Raven home
 
 ## Test visit: review-finding repairs (pending verify)
 
-Last completed verify run: exit 0, 103 commands, `status: "complete"`, log `.raven/document-host-7x74pjer/commands.log` (see review.md). It was rejected on review findings; this visit repairs them. This visit used file reading/editing tools only; no verification command was executed here. Results are pending the separate Riela verify step, whose fresh manifest and commands.log are authoritative. An incomplete manifest (`status: "incomplete"`) is not a pass; report the fresh `.raven/document-host-*/commands.log` path and final exit code from the verify run.
+No completed verification is claimed for this visit. The earlier
+103-command run (`.raven/document-host-7x74pjer/commands.log`) is
+superseded: its transcript started before the `5c36cea` edits landed, so
+`HEAD`'s `check.py`, `example` and `deps` never executed against that
+tree (split-brain log, review.md finding 1). This visit used file
+reading/editing tools only; no verification command was executed here.
+Results are pending the separate Riela verify step, whose fresh manifest
+and commands.log are authoritative. An incomplete manifest
+(`status: "incomplete"`) is not a pass; report the fresh
+`.raven/document-host-*/commands.log` path and final exit code from the
+verify run.
+
+Repairs and regressions added in this visit (all inside existing test
+procedures; native count stays 16):
+
+- Fractional scroll with visible media (`native/surface_test.odin`):
+  scroll 0.5 with two fitted slots keeps raw/clip agreement at the
+  snapped base `ceil(top - scroll)`, the DV media box equals the snapped
+  box, and GPU readback shows both provider bands. The following
+  scroll-only prepare (scroll 1) must take the warm fast path:
+  `fast_reuses` grows while `shaped_lines`/`lines_compared` stay put.
+- Bidi selection intervals (`native/surface_test.odin`): glyphs spaced
+  apart yield separate selection rects; touching glyphs merge into one.
+- Overlay preflight (`native/render_test.odin`): Hop activation uploads
+  label sprites during preflight and renders; an active lasso stroke
+  paints its polyline on the published path and Escape clears it.
+- Streaming dot (`native/render_test.odin`): preflight produces one
+  draw while the entry streams (GPU ink at the right edge), and zero
+  draws after `stream_finish_by_id` + refresh.
+- Panel limit (`native/render_test.odin`): 4097 visible bands refuse
+  pre-encode with `.Limit` and retire the publication (no stamp, no
+  frame).
+- `check.py` deps: `vendor/gekko/gputest` and `native/smoke` forbids are
+  retained for native/example, example requires rich_layout/rich_paint/
+  pasteboard, headless closures are checked against exact directory
+  sets, native/example closures against allowlists with exact required
+  directories, and direct imports are scanned recursively in replay/,
+  native/, example/ and native/smoke/ (test files excluded).
 
 Repairs in this visit (inside existing test procedures; native count stays 16):
 
@@ -64,7 +101,7 @@ A passing unit test or a historical manifest alone cannot establish the current 
 
 ## Test visit: gate/proof/counterexample strengthening (pending verify)
 
-This visit used file reading/editing tools only, in the test step. No production `.odin` file was modified and no command was executed here; the separate Riela verify step's fresh manifest and `.raven/document-host-*/commands.log` are authoritative, and an incomplete manifest is not a pass. Last completed verify run remains the exit-0, 103-command run recorded in review.md above.
+This visit used file reading/editing tools only, in the test step. No production `.odin` file was modified and no command was executed here; the separate Riela verify step's fresh manifest and `.raven/document-host-*/commands.log` are authoritative, and an incomplete manifest is not a pass. The earlier exit-0, 103-command run is superseded (split-brain transcript, see the section above).
 
 Added coverage, each inside existing procedures except the one new headless test (headless total +1, counted dynamically by check.py; native total stays 16):
 
@@ -75,3 +112,18 @@ Added coverage, each inside existing procedures except the one new headless test
 - `check.py`: three new single-change native mutants, each with a clean baseline and the predicted vector diagnostic — `fit_no_min_one` (`fh = max(1, i64(q))` → `i64(q)`, "fit mismatch:"), `window_touching_bottom_included` (`y >= clip_bottom` → `y > clip_bottom`, "window mismatch:"), `inter_touching_visible` (`x0 < x1` → `x0 <= x1`, "inter mismatch:"). Each oracle family emits a killing case (fit w=1000,h=1,a=1 gives fh 1; window clips at b=10/25/40 touch band tops; the inter vectors include the edge-touching pair), and each mutant anchor occurs exactly once in geometry.odin (verified by inspection).
 
 Expected observations for this visit: `lean` audits the three new theorems; `mutations` adds 6 commands (clean+mutant per new mutant, 109 total expected if nothing else changes); `odin test` headless runs one more test in both modes; `native_render` still runs 16 tests including the extended provider test. All of these remain pending the verify step.
+
+## Test visit: reducer/Lean/mutant strengthening (pending verify)
+
+This visit used file reading/editing tools only, in the test step. No production `.odin` file was modified and no command was executed here; the separate Riela verify step's fresh manifest and `.raven/document-host-*/commands.log` are authoritative, and an incomplete manifest is not a pass. The earlier exit-0, 103-command run remains superseded (split-brain transcript, see the sections above).
+
+Added coverage, each inside existing test procedures (headless and native totals unchanged, counted dynamically by check.py):
+
+- `vectors_test.odin` (`vim_count_zero_boundary_and_consumption`): the count cap absorbs further `9`/`0` digits; Ctrl clears any pending state and only Ctrl-R is denied (mid-operator included); Pending_G keeps its count, `gg` moves once to Doc_Start, and a Pending_G miss (even an edit key) is Consumed with cleared state; entering Reject_Motion drops the count, digits keep it pending, `0` after digits preserves the whole state, `f` enters Reject_Argument and `g` enters Reject_G with the following motion/digit denied rather than performed; finishing motions (`$`, `G`) ignore a pending count, and unbound vs edit keys consume vs deny with cleared state.
+- `counterexample_test.odin`: `fit_slot` at avail == natural width, truncation `fit_slot(3,2,2) = (2,1)` and the zero-quotient clamp `fit_slot(3,1,2) = (2,1)`; `stack_step` landing exactly on `max(i32)` from `max(i32)-5` and one past it; `checked_end(5,0,5) = 5`; fractional single-band `row_window` touching-edge exclusions on both sides; a zero-value and a length-mismatched `Index16` are `Unavailable` from `normalize16` and floor to 0 in `units_at`/`floor_prefix`; double `index16_destroy` and destroying a zero index are no-ops under the tracking allocator (`allocation_map`/`bad_free_array` empty).
+- `hop_test.odin` (`hop_labels_rank_and_jump`): pure `hop_depth` boundaries at 26/27 and 676/677 plus `HOP_MAX_TARGETS`, and `hop_label_for` counting at ranks 0, 25, 26, 27 and 675.
+- `native/surface_test.odin` (inside the existing typed-provider test): `clip_segment` bottom-edge cut, both-end horizontal and vertical cuts, a reversed segment clipped at its far end, a segment on the pane boundary, and a zero-size pane; `hop_label_text` truncation by a short buffer at ASCII and multibyte boundaries and with an empty buffer.
+- `proofs/Verified.lean`: `floorPos_singleton_zero`, `floorPos_pair_middle`, `chooseStop_singleton`, `fitW_no_fit`, `checkedEnd_zero_length` and `capCount_absorbs_at_cap` (the axiom audit in check.py covers the new names automatically).
+- `check.py`: four new single-change native mutants, each with a clean baseline and the predicted vector diagnostic — `checked_end_boundary_strict` (`length > limit - start` → `>=`, "checked mismatch:"), `fit_upscale_allowed` (`min(w, avail)` → `avail`, "fit mismatch:"), `window_touching_top_included` (`bottom > clip_top` → `>=`, "window mismatch:"), `stop_byte_tie_inverted` (`s.byte < b.byte` → `>`, "stop mismatch:"). Each anchor occurs exactly once in its production file (verified by inspection: `ranges.odin` checked_end, `geometry.odin` `fit_slot` `fw` line, row_window first search, and `stop_less` byte comparison), and each oracle family emits a killing case (checked `(0,0,0)`; fit `w=1,h=1,avail=20,fit` upscales; window clip top 10 touches the first band bottom; stop case 0 ties on distance between bytes 20 and 15).
+
+Expected observations for this visit: `lean` audits the six new theorems; `mutations` adds 8 commands (clean+mutant per new mutant, `-o:none` only, total as reported by the fresh manifest); `odin test` headless runs the same test count with the extended procedures in both modes; `native_render` still runs 16 tests including the extended provider test. All of these remain pending the verify step.

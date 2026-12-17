@@ -434,6 +434,32 @@ theorem floorPos_nil (want : Nat) : floorPos [] want = 0 := by
 theorem chooseStop_nil : chooseStop ([] : List StopKey) = none :=
   rfl
 
+/-- Concrete `floorPos` values on the smallest strictly increasing lists:
+    the singleton head passes every request, and a three-element list floors
+    a request naming its middle unit to that unit's index. -/
+theorem floorPos_singleton_zero (want : Nat) : floorPos [0] want = 0 := by
+  simp [floorPos]
+
+theorem floorPos_pair_middle : floorPos [0, 1, 2] 1 = 1 := by
+  simp [floorPos]
+
+/-- A singleton stop list wins itself, matching `choose_stop` on one stop. -/
+theorem chooseStop_singleton (x : StopKey) : chooseStop [x] = some x :=
+  rfl
+
+/-- Without fitting, the fitted width is the natural width. -/
+theorem fitW_no_fit (w avail : Nat) : fitW w avail false = w :=
+  rfl
+
+/-- A zero-length checked range ends where it starts. -/
+theorem checkedEnd_zero_length (s : Nat) : checkedEnd s 0 = s := by
+  simp [checkedEnd]
+
+/-- The count cap absorbs any further digit once reached. -/
+theorem capCount_absorbs_at_cap (d : Nat) (hd : d ≤ 9) : capCount 10000 d = 10000 := by
+  unfold capCount
+  omega
+
 /-- When every unit exceeds the request the filtered prefix is empty, so
     `floorPos` is 0 by truncated subtraction; the greatest-prefix
     characterization above applies only once the head unit passes. -/

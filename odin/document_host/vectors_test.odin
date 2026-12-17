@@ -51,6 +51,58 @@ vim_count_zero_boundary_and_consumption :: proc(t: ^testing.T) {
 	testing.expect_value(t, again.action, Vim_Action.Move)
 	testing.expect_value(t, again.motion, Motion.Line_Start)
 	testing.expect_value(t, again.count, u32(1))
+
+	// The count cap absorbs further digits instead of wrapping past it.
+	capped := vim_step(Vim_State{count = 1000}, '9', false)
+	testing.expect_value(t, capped.state.count, u32(10000))
+	capped = vim_step(capped.state, '9', false)
+	testing.expect(t, capped.state.count == u32(10000), "cap absorbs another digit")
+	capped = vim_step(capped.state, '0', false)
+	testing.expect(t, capped.state.count == u32(10000), "cap absorbs a zero digit")
+
+	// Ctrl clears any pending state; only Ctrl-R is denied, other ctrl keys are consumed.
+	ctrl_l := vim_step(Vim_State{phase = .Pending_G, count = 7}, 'l', true)
+	testing.expect(t, ctrl_l.action == .Consumed && ctrl_l.state == Vim_State{}, "ctrl+l consumed, state cleared")
+	ctrl_r := vim_step(Vim_State{phase = .Reject_Motion, digits = true}, 'r', true)
+	testing.expect(t, ctrl_r.action == .Denied && ctrl_r.state == Vim_State{}, "ctrl+r denied even mid-operator")
+
+	// Pending_G keeps the count, gg moves once to the document start, and any
+	// other key (even an edit key) is consumed with the state cleared.
+	pg := vim_step(Vim_State{count = 5}, 'g', false)
+	testing.expect(t, pg.action == .Consumed && pg.state.phase == .Pending_G && pg.state.count == 5)
+	gg := vim_step(pg.state, 'g', false)
+	testing.expect(t, gg.action == .Move && gg.motion == .Doc_Start && gg.count == 1 && gg.state == Vim_State{})
+	miss := vim_step(pg.state, 'x', false)
+	testing.expect(t, miss.action == .Consumed && miss.state == Vim_State{}, "Pending_G miss is consumed, not denied")
+
+	// Entering Reject_Motion drops the count; digits keep it pending, a zero
+	// after digits preserves the whole state, and a plain motion clears it.
+	rm := vim_step(Vim_State{count = 5}, 'd', false)
+	testing.expect(t, rm.action == .Denied && rm.state.phase == .Reject_Motion && rm.state.count == 0 && !rm.state.digits)
+	digit := vim_step(rm.state, '2', false)
+	testing.expect(t, digit.action == .Denied && digit.state.phase == .Reject_Motion && digit.state.digits)
+	zero := vim_step(digit.state, '0', false)
+	testing.expect(t, zero.action == .Denied && zero.state == digit.state, "0 after digits keeps Reject_Motion")
+	plain := vim_step(rm.state, 'w', false)
+	testing.expect(t, plain.action == .Denied && plain.state == Vim_State{})
+	arg := vim_step(rm.state, 'f', false)
+	testing.expect(t, arg.action == .Denied && arg.state.phase == .Reject_Argument)
+	after_arg := vim_step(arg.state, 'l', false)
+	testing.expect(t, after_arg.action == .Denied && after_arg.state == Vim_State{}, "motion after f is denied, not performed")
+	g_reject := vim_step(rm.state, 'g', false)
+	testing.expect(t, g_reject.action == .Denied && g_reject.state.phase == .Reject_G)
+	after_g := vim_step(g_reject.state, '9', false)
+	testing.expect(t, after_g.action == .Denied && after_g.state == Vim_State{}, "digit after dg is denied, not a count")
+
+	// Finishing motions ignore a pending count; unbound keys consume and clear.
+	dollar := vim_step(Vim_State{count = 5}, '$', false)
+	testing.expect(t, dollar.action == .Move && dollar.motion == .Line_End && dollar.count == 1)
+	gee := vim_step(Vim_State{count = 5}, 'G', false)
+	testing.expect(t, gee.action == .Move && gee.motion == .Doc_End && gee.count == 1)
+	unbound := vim_step(Vim_State{count = 5}, 'z', false)
+	testing.expect(t, unbound.action == .Consumed && unbound.state == Vim_State{})
+	edit := vim_step(Vim_State{count = 5}, 'x', false)
+	testing.expect(t, edit.action == .Denied && edit.state == Vim_State{})
 }
 
 @(test)

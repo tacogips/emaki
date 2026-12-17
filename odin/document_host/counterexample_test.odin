@@ -73,9 +73,22 @@ fit_and_stack_saturated_boundaries :: proc(t: ^testing.T) {
 	// Fitting to a width at or above the natural width changes nothing.
 	fw, fh, ok = fit_slot(4, 7, 400, true)
 	testing.expect(t, ok && fw == 4 && fh == 7)
+	// Available width exactly equal to the natural width also changes nothing.
+	fw, fh, ok = fit_slot(4, 7, 4, true)
+	testing.expect(t, ok && fw == 4 && fh == 7)
+	// Fitted height truncates toward zero, then the minimum-one clamp applies:
+	// 2*2/3 = 1 exactly, and 1*2/3 = 0 clamps back to 1 (never zero height).
+	fw, fh, ok = fit_slot(3, 2, 2, true)
+	testing.expect(t, ok && fw == 2 && fh == 1)
+	fw, fh, ok = fit_slot(3, 1, 2, true)
+	testing.expect(t, ok && fw == 2 && fh == 1, "zero quotient clamps to height 1")
 
 	sum, sok := stack_step(i64(max(i32)) - 1, 1)
 	testing.expect(t, sok && sum == i64(max(i32)))
+	sum, sok = stack_step(i64(max(i32)) - 5, 5)
+	testing.expect(t, sok && sum == i64(max(i32)), "landing exactly on the i32 stack limit")
+	_, sok = stack_step(i64(max(i32)) - 5, 6)
+	testing.expect(t, !sok, "one past the i32 stack limit from below")
 	_, sok = stack_step(i64(max(i32)), 1)
 	testing.expect(t, !sok, "one past the i32 stack limit")
 	sum, sok = stack_step(0, i64(max(i32)))
@@ -117,6 +130,8 @@ admission_and_checked_end_boundaries :: proc(t: ^testing.T) {
 
 	end, ok := checked_end(max(u64), 0, max(u64))
 	testing.expect(t, ok && end == max(u64))
+	end, ok = checked_end(5, 0, 5)
+	testing.expect(t, ok && end == 5, "zero length exactly at the limit")
 	_, ok = checked_end(max(u64), 1, max(u64))
 	testing.expect(t, !ok, "end wraps past u64")
 	end, ok = checked_end(0, max(u64), max(u64))
@@ -143,6 +158,17 @@ row_window_and_intersection_counterexamples :: proc(t: ^testing.T) {
 	testing.expect(t, first == 3 && last == 3, "clip below all bands")
 	first, last = row_window(bands, -40, 0)
 	testing.expect(t, first == 0 && last == 0, "clip above all bands")
+
+	// Fractional bands and clips keep the same touching-edge exclusions.
+	fractional := []Band{{y = 0.5, h = 0.5}}
+	first, last = row_window(fractional, 0, 0.5)
+	testing.expect(t, first == 0 && last == 0, "clip bottom touches band top")
+	first, last = row_window(fractional, 0, 0.75)
+	testing.expect(t, first == 0 && last == 1)
+	first, last = row_window(fractional, 0.5, 1)
+	testing.expect(t, first == 0 && last == 1)
+	first, last = row_window(fractional, 1, 2)
+	testing.expect(t, first == 1 && last == 1, "clip top touches band bottom")
 
 	// Inverted and point boxes are never visible intersections.
 	_, ok := visible_intersection(Box{x0 = 10, y0 = 0, x1 = 0, y1 = 10}, Box{x0 = -5, y0 = 0, x1 = 20, y1 = 10})
@@ -187,6 +213,20 @@ index16_surrogate_combining_and_overflow_counterexamples :: proc(t: ^testing.T) 
 	n, nerr = normalize16(comb, {location = 2, length = 1})
 	testing.expect(t, nerr == .None && n.actual.location == 2 && n.actual.length == 1 && n.from == 3 && n.to == 4)
 
+	// A zero-value or length-mismatched index is unavailable, never a
+	// silently floored range; byte queries on it floor to unit 0.
+	zero_idx: Index16
+	_, zerr := normalize16(zero_idx, {})
+	testing.expect_value(t, zerr, Error.Unavailable)
+	testing.expect_value(t, units_at(zero_idx, 3), u64(0))
+	testing.expect_value(t, floor_prefix(zero_idx, 3), 0)
+	mb := [2]uint{0, 1}
+	mu := [1]u64{0}
+	mismatch := Index16{bytes = mb[:], units = mu[:]}
+	_, merr := normalize16(mismatch, {})
+	testing.expect_value(t, merr, Error.Unavailable)
+	testing.expect_value(t, units_at(mismatch, 1), u64(0))
+
 	_, err = normalize16(idx, {location = NS_NOT_FOUND, length = 0})
 	testing.expect_value(t, err, Error.Invalid_Data)
 	_, err = normalize16(idx, {location = max(u64) - 1, length = 3})
@@ -214,6 +254,11 @@ index16_partial_allocation_failure_frees_first_array :: proc(t: ^testing.T) {
 	idx, err := index16_build("ab😀", mem.tracking_allocator(&track))
 	testing.expect_value(t, err, Error.None)
 	index16_destroy(&idx)
+	// Destroy zeroed the index, so a second destroy (or destroying a
+	// zero-value index) is a no-op rather than a double free.
+	index16_destroy(&idx)
+	zero_idx: Index16
+	index16_destroy(&zero_idx)
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
 }

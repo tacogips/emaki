@@ -2,8 +2,11 @@
 
 The behavior map and acceptance criteria live in design.md. This file records
 what the code does, the upstream limitations found, and the verification
-status for the current visit. All changes below are under
-`odin/document_host/` only.
+status for the current visit. This visit edits only `odin/document_host/`.
+Scope note: commit `e4d3359` (an earlier visit) also modified
+`odin/document_view/snapshot.odin` (+10 lines, `stroke_segment`) outside
+that boundary; that change predates this visit and is recorded here rather
+than described as in-scope.
 
 ## Architecture
 
@@ -28,18 +31,32 @@ logical line separately, stages rows through the Host ticket protocol and
 publishes one text+media geometry. Per-line plans are reused when an exact
 shape key (owned display bytes, rebased spans/marks/blocks, width) matches exactly;
 selection backgrounds are rebuilt per line into owned background slices and
-painted on the published path. An unchanged prepare (same epoch, source
-version, model generation, selection, scroll, metrics, fit, live stamp)
-returns the stamp with no shaping,
-measure, publish or provider work (`warm_reuses`); `lines_compared` /
-`lines_shaped` / `shaped_lines` count the rest. `surface_encode_published`
-binary-searches the visible window with `row_window`, refuses more than
-4096 visible text lines plus one media panel with `.Limit` (retiring the
-publication), and checks i32 viewport narrowing before encoding. Overlays
-drawn on the same encoder after the panels: the clipped lasso polyline via
-`gpu.emit_quads`, the streaming dot on the last line of a streaming entry,
-and Hop labels via a Surface-owned `text.Sprite` cache (4097 entries /
-16 MiB, pinned until abandonment or terminal settlement, then evictable).
+painted on the published path, merging only touching/overlapping visual
+intervals so disjoint bidi selection pieces never paint over the glyphs
+between them. An unchanged prepare (same epoch, source version, model
+generation, selection, scroll, metrics, fit, live stamp) returns the stamp
+with no shaping, measure, publish or provider work (`warm_reuses`). A
+scroll-only, selection-only or scale-only change republishes through
+`surface_prepare_warm`: retained shapes and the Host's active measured
+index are reused with no per-line compare/shape/stage/measure, only the
+visible window (found by binary search over the retained line tops) is
+projected, and `fast_reuses` counts these. `lines_compared` /
+`lines_shaped` / `shaped_lines` count the cold path. Media stacks snap
+once at `ceil(slot top - scroll)` (`media_geo` in `native/published.odin`,
+mirrored in `publication.odin` validation, hit search and bounds), so a
+fractional scroll cannot widen the clip a point beyond the raw slot.
+`surface_encode_published` binary-searches the visible window over the
+retained tops (no O(N) band slice), refuses more than 4096 visible text
+lines plus one media panel with `.Limit` (retiring the publication), and
+checks i32 viewport narrowing before encoding. Overlays are preflighted
+before any encoder opens (`surface_overlay_prepare`: sprite
+rasterize/upload/pin/evict for the streaming dot and Hop labels, lasso
+quad batching; refusal returns `.Limit` before `gpu.begin_clear`), then
+emitted inside the overlay pass: the clipped lasso polyline via
+`gpu.emit_quads`, the streaming dot over the visible window only, and Hop
+labels in reverse rank order (nearest painted last) via a Surface-owned
+`text.Sprite` cache (4097 entries / 16 MiB, pinned until abandonment or
+terminal settlement, then evictable).
 
 Platform text queries use UTF-16. Gekko owns the GPU implementation; a
 failed provider aborts the frame and an abandoned sequence must be settled
@@ -97,7 +114,15 @@ highlight readback), each with a clean baseline. The test visit added three
 geometry mutants killed by the oracle vectors (fit minimum-one height,
 row_window touching bottom edge, visible_intersection touching edge) and
 empty-list Lean boundary theorems (`floorPos_nil`, `chooseStop_nil`,
-`filter_eq_nil_of_all_gt`); see tests.md. Pending the separate verify step. The allocation sweep
+`filter_eq_nil_of_all_gt`); see tests.md. A later test visit added four
+more vector-killed mutants (`checked_end_boundary_strict`,
+`fit_upscale_allowed`, `window_touching_top_included`,
+`stop_byte_tie_inverted`), six Lean boundary theorems
+(`floorPos_singleton_zero`, `floorPos_pair_middle`, `chooseStop_singleton`,
+`fitW_no_fit`, `checkedEnd_zero_length`, `capCount_absorbs_at_cap`), and
+reducer-level Vim phase pins (Pending_G/Reject_Motion/Reject_G/
+Reject_Argument, Ctrl clearing, cap absorption) beside the existing
+count oracle; see tests.md. Pending the separate verify step. The allocation sweep
 additionally faults rich clone, lasso start/move/release,
 configure/sample/stage/measure/publish ordinals with the same
 retry-and-preserve contract, and the native surface test faults every
@@ -112,16 +137,24 @@ required).
 
 ## Verification status
 
-Last completed verify run (audited in review.md): exit 0, 103 commands,
-manifest `status: "complete"` with all groups passed, log at
-`.raven/document-host-7x74pjer/commands.log`
-(mirrored to `.raven/document-host-workflow.log`). That run was then
-rejected on review findings; this visit addresses them (warm-frame key
-now includes source version/generation, client tests cover flipped
-conversion, next-responder forwarding, Shift/Ctrl modifier routing and
-an exact live character index, the allocation sweep faults lasso
-start/move/release, the native test faults every `rich_layout` build
-ordinal, and Lean gains the `floorPos` greatest-prefix theorems).
+Pending the separate Riela verify step. The previously cited run
+(`.raven/document-host-7x74pjer/commands.log`, exit 0) is superseded: its
+transcript started before the `5c36cea` edits landed, so `HEAD`'s
+`check.py`, `example` and `deps` never executed against that tree
+(split-brain log, review.md finding 1). No pass is claimed here; the
+fresh `.raven/document-host-*/commands.log` and final exit code from the
+verify run that follows these edits are authoritative. This visit used
+file reading/editing tools only, so every command result below is
+unexecuted until that run. Repairs in this visit: snapped media bases
+(fractional scroll), overlay preflight before any encoder opens with
+`.Limit` refusal, Hop labels nearest-last, warm scroll/selection/scale
+fast path projecting only the visible window, encode/overlay binary
+search instead of O(N) band walks, per-interval bidi selection
+backgrounds, exact `deps` directory memberships plus recursive
+direct-import scans (gputest/smoke forbids retained for native and
+example), and an explicit post-conversion registration recheck in
+`imp_client_character_index` (in addition to the existing
+`client_geometry_current` stamp recheck).
 
 The finite window probe republishes the selection before asking AppKit
 for geometry. Intersecting the requested bytes with the first visual row

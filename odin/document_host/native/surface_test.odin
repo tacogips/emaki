@@ -594,6 +594,20 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect(t, cok && cut_x0 == 5 && cut_y0 == 5 && cut_x1 == 5 && cut_y1 == 5)
 		_, _, _, _, cok = clip_segment(-5, 5, -5, 5, 100, 100)
 		testing.expect(t, !cok, "point segment outside the pane")
+		// Bottom-edge cut, both-end cuts, a reversed segment clipped at its
+		// far end, a segment lying on the pane boundary, and a zero pane.
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(5, 90, 5, 110, 100, 100)
+		testing.expect(t, cok && cut_x0 == 5 && cut_y0 == 90 && cut_x1 == 5 && cut_y1 == 100)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(-32, 32, 96, 32, 64, 64)
+		testing.expect(t, cok && cut_x0 == 0 && cut_y0 == 32 && cut_x1 == 64 && cut_y1 == 32)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(32, -32, 32, 96, 64, 64)
+		testing.expect(t, cok && cut_x0 == 32 && cut_y0 == 0 && cut_x1 == 32 && cut_y1 == 64)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(30, 5, -10, 5, 100, 100)
+		testing.expect(t, cok && cut_x0 == 30 && cut_y0 == 5 && cut_x1 == 0 && cut_y1 == 5)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(-10, 0, 30, 0, 100, 100)
+		testing.expect(t, cok && cut_x0 == 0 && cut_y0 == 0 && cut_x1 == 30 && cut_y1 == 0)
+		_, _, _, _, cok = clip_segment(5, 5, 5, 5, 0, 0)
+		testing.expect(t, !cok, "zero-size pane clips everything")
 	}
 	// Hop label suffixes copy runes (including multibyte) until depth or
 	// the zero terminator, whichever comes first.
@@ -605,6 +619,13 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect_value(t, hop_label_text(tgt, buf[:]), "")
 		tgt = host.Hop_Target{depth = 3, label = {'a', 0, 'b'}}
 		testing.expect_value(t, hop_label_text(tgt, buf[:]), "a")
+		// A short buffer truncates the copied suffix, including at a
+		// multibyte boundary already written.
+		tgt = host.Hop_Target{depth = 3, label = {'a', 'b', 'c'}}
+		testing.expect_value(t, hop_label_text(tgt, buf[:2]), "ab")
+		tgt = host.Hop_Target{depth = 2, label = {'é', 'a', 0}}
+		testing.expect_value(t, hop_label_text(tgt, buf[:2]), "é")
+		testing.expect_value(t, hop_label_text(tgt, buf[:0]), "")
 	}
 
 	// Selection backgrounds merge only touching visual intervals: spaced
