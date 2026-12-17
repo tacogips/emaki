@@ -326,6 +326,7 @@ view_free :: proc(v: ^View) {
 	delete(v.cells)
 	delete(v.demand)
 	delete(v.wanted)
+	delete(v.mailbox.refused, a)
 	delete(v.join_scratch)
 	delete(v.descs)
 	delete(v.next_cells)
@@ -365,6 +366,8 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 	staged, c7 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
 	wanted, c8 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
 	join_scratch, c9 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
+	refused, c10 := make([]bool, limits.max_cells, allocator)
+	node.mailbox.refused = refused
 	node.cells = cells
 	node.demand = demand
 	node.descs = descs
@@ -374,7 +377,7 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 	node.staged = staged
 	node.wanted = wanted
 	node.join_scratch = join_scratch
-	if c1 != .None || c2 != .None || c3 != .None || c4 != .None || c5 != .None || c6 != .None || c7 != .None || c8 != .None || c9 != .None {
+	if c1 != .None || c2 != .None || c3 != .None || c4 != .None || c5 != .None || c6 != .None || c7 != .None || c8 != .None || c9 != .None || c10 != .None {
 		view_free(node)
 		return nil, .Allocation
 	}
@@ -736,7 +739,7 @@ commit_window :: proc(v: ^View, cells: []Cell) -> Error {
 			return map_res(res)
 		}
 	}
-	withdraw_changed_layout(v)
+	withdraw_changed_layout(v, v.staged[:])
 	v.wanted, v.staged = v.staged, v.wanted
 	v.mailbox.protected_keys = v.wanted[:]
 	return .None
@@ -746,12 +749,16 @@ commit_window :: proc(v: ^View, cells: []Cell) -> Error {
 // stored demand, preserving shared deferrals and jobs still in the union.
 // consumer_off is left unchanged so publish stays synchronized with visibility.
 @(private)
-withdraw_changed_layout :: proc(v: ^View) {
+withdraw_changed_layout :: proc(v: ^View, next: []pc.Cache_Key = nil) {
+	if rd.registry_window_change(v.registry, v.mailbox.protected_keys, next) && v.mailbox.has_refusals {
+		for &flag in v.mailbox.refused {flag = false}
+		v.mailbox.has_refusals = false
+	}
 	rd.registry_catalog_withdraw(v.registry, &v.mailbox)
 	v.mailbox.protected_keys = nil
 	v.prepared_window = false
 	clear(&v.wanted)
-	pc.withdraw_demand(pc.cache_core(v.cache), v.consumer)
+	rd.registry_catalog_drop_demand(v.registry, v.consumer)
 	clear(&v.demand)
 }
 
@@ -1644,6 +1651,21 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 	if !rd.registry_owns_consumers(v.registry) {
 		return .Cache
 	}
+	// A failed catalog job must not block other thumbnails. Drop the
+	// catalog contribution only, leaving shared reader deferrals intact.
+	if len(v.demand) > 0 && pc.deferred_count(pc.cache_core(v.cache)) > 0 {
+		cache := pc.cache_core(v.cache)
+		refused, pending := false, false
+		for key in v.demand {
+			lookup := pc.inspect(cache, key).lookup
+			if lookup == .Deferred {refused = true}
+			if lookup == .Pending {pending = true}
+		}
+		if refused && !pending {
+			rd.registry_catalog_drop_demand(v.registry, v.consumer)
+			clear(&v.demand)
+		}
+	}
 	if !rd.registry_demands_known(v.registry) {
 		// keys aliases wanted during prepare. Preserve that logical window while
 		// withdrawing whatever nonresident demand is safe to remove; the layout
@@ -1773,7 +1795,7 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 	launch: [1]pc.Cache_Key
 	has_launch := false
 	for key in keys {
-		if pc.inspect(core, key).lookup == .Missing {
+		if !rd.catalog_refused(&v.mailbox, key) && pc.inspect(core, key).lookup == .Missing {
 			launch[0] = key
 			has_launch = true
 			break

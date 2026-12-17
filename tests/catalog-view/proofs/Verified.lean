@@ -480,4 +480,26 @@ theorem focusStep_down_saturates {start stop cols focus : Nat}
   simp only [stepSize, target, Option.some.injEq]
   omega
 
+/-- The refusal buffer is indexed by absolute page modulo its capacity.
+    A nonempty window no longer than the buffer cannot alias two pages,
+    even if the order of visible and overscan keys changes. -/
+theorem refusal_slot_unique {start stop capacity a b : Nat}
+    (bounded : stop - start ≤ capacity)
+    (ha : start ≤ a ∧ a < stop) (hb : start ≤ b ∧ b < stop)
+    (slot : a % capacity = b % capacity) :
+    a = b ∧ a % capacity < capacity := by
+  have pos : 0 < capacity := by omega
+  have ea := Nat.div_add_mod a capacity
+  have eb := Nat.div_add_mod b capacity
+  refine ⟨?_, Nat.mod_lt _ pos⟩
+  rcases Nat.lt_trichotomy (a / capacity) (b / capacity) with h | h | h
+  · have gap := Nat.mul_le_mul_left capacity (Nat.succ_le_of_lt h)
+    rw [Nat.mul_succ] at gap
+    omega
+  · rw [h, slot] at ea
+    omega
+  · have gap := Nat.mul_le_mul_left capacity (Nat.succ_le_of_lt h)
+    rw [Nat.mul_succ] at gap
+    omega
+
 end CatalogView

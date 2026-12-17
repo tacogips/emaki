@@ -84,6 +84,10 @@ class GateTests(unittest.TestCase):
             "test_reader_release_wakes_catalog_without_credit",
             "test_incoming_prefetch_survives_catalog_then_yields_to_visible_page",
             "test_unpainted_peer_window_protects_resident",
+            "test_failed_thumbnail_yields_to_following_page",
+            "test_deferred_cleanup_wakes_blocked_peer",
+            "test_catalog_rotation_under_fixed_host_order",
+            "test_catalog_turn_withdrawal_wakes_next",
         )
         declarations = [f"@(test)\n{name} :: proc(t: ^testing.T) {{ testing.expect(t, actual) }}\n" for name in names]
         baseline = "".join(declarations)

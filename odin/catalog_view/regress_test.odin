@@ -4442,3 +4442,97 @@ test_catalog_turn_replay :: proc(t: ^testing.T) {
 	}
 	replay_turns(t, trace, data[start:])
 }
+
+// Page 3 has no metadata in the worker. It should keep its paper fallback
+// while page 4 can still load, with or without a global deferral.
+@(test)
+test_failed_thumbnail_yields_to_following_page :: proc(t: ^testing.T) {
+	for i in 0 ..< 2 {
+		testing.expect_value(t, check_thumbnail_failure(t, i == 1), 2)
+	}
+}
+
+@(private = "file")
+check_thumbnail_failure :: proc(t: ^testing.T, release_empty: bool) -> (renders: int) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	if !testing.expect_value(t, set_range(h, grid.Page_Range{3,5}), Error.None) {return}
+	core := pc.cache_core(&env.cache)
+	bad := pc.Cache_Key{FIX_ID, 3, .Thumbnail, 120}
+	good := pc.Cache_Key{FIX_ID, 4, .Thumbnail, 120}
+	for round in 0 ..< 8 {
+		f, err := prepare(h, nil)
+		if !testing.expect_value(t, err, Error.None) {return}
+		if !testing.expect(t, rd.frame_abort(f)) {return}
+		if round == 0 {
+			if !testing.expect_value(t, pc.inspect(core, bad).lookup, pc.Lookup.Pending) {return}
+		} else if round == 1 {
+			if !testing.expect_value(t, pc.inspect(core, good).lookup, pc.Lookup.Pending) {return}
+		} else {
+			testing.expect_value(t, pc.job_count(core), 0)
+		}
+		if !settle(t, &env) {return}
+		if round == 0 && release_empty {
+			// A consumer with no protected pages frees no space, but its
+			// release clears cache-global deferrals.
+			unused: Owner
+			tmp, init_err := init(&unused, &env.reg, env_source(&env), DEFAULT_LIMITS, env.alloc)
+			if !testing.expect_value(t, init_err, Error.None) {return}
+			if !testing.expect(t, close(tmp)) {return}
+			testing.expect_value(t, pc.inspect(core, bad).lookup, pc.Lookup.Missing)
+		}
+	}
+	testing.expect_value(t, pc.inspect(core, good).lookup, pc.Lookup.Ready)
+	testing.expect_value(t, intrinsics.atomic_load(&env.fx.renders), 1)
+
+	// Removing a protected window permits exactly one fresh attempt.
+	env.fx.all_meta = true
+	other: Owner
+	peer, opened := open_example(t, &env, &other)
+	if !opened {return}
+	defer close(peer)
+	if !testing.expect_value(t, set_visible(peer, false), Error.None) {return}
+	f, err := prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(f)) {return}
+	if !settle(t, &env) {return}
+	testing.expect_value(t, pc.inspect(core, bad).lookup, pc.Lookup.Ready)
+	return intrinsics.atomic_load(&env.fx.renders)
+}
+
+// A peer may consume its poll delivery while the owner's failed key is
+// still Deferred. Retiring that demand must wake the peer without a poll.
+@(test)
+test_deferred_cleanup_wakes_blocked_peer :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	a, b: Owner
+	h, ok := open_example(t, &env, &a)
+	if !ok {return}
+	defer close(h)
+	peer, opened := open_example(t, &env, &b)
+	if !opened {return}
+	defer close(peer)
+	if !testing.expect_value(t, set_range(h, grid.Page_Range{3,4}), Error.None) {return}
+	if !testing.expect_value(t, set_range(peer, grid.Page_Range{4,5}), Error.None) {return}
+	paint :: proc(t: ^testing.T, view: Handle) -> bool {
+		f, err := prepare(view, nil)
+		return testing.expect_value(t, err, Error.None) && testing.expect(t, rd.frame_abort(f))
+	}
+	if !paint(t, h) || !settle(t, &env) {return}
+	if !paint(t, peer) {return}
+	before, _ := snapshot(peer)
+	testing.expect(t, !before.dirty)
+	if !paint(t, h) {return}
+	after, _ := snapshot(peer)
+	testing.expect(t, after.dirty, "peer can retry after catalog deferral ends")
+	testing.expect_value(t, after.notifications, before.notifications)
+	if !paint(t, peer) || !settle(t, &env) {return}
+	testing.expect_value(t, pc.inspect(pc.cache_core(&env.cache), {FIX_ID, 4, .Thumbnail, 120}).lookup, pc.Lookup.Ready)
+}

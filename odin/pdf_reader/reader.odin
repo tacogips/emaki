@@ -276,6 +276,7 @@ reader_release :: proc(r: ^Reader) -> bool {
 		registry_unbind(reg, r.source_id, true)
 		reg.consumer_releases += 1
 	}
+	if len(r.demand) > 0 {registry_pressure_reduced(reg)}
 	if r.demand_uncertain { wake_reconciled(reg) }
 	registry_flush(reg)
 	hm.destroy(&r.hmap)
@@ -505,9 +506,10 @@ publish_demand :: proc(r: ^Reader, keys: []pc.Cache_Key) -> Error {
 		delete(staged)
 		return error_from_resource(res)
 	}
+	changed := registry_window_change(r.registry, r.demand[:], staged[:])
 	delete(r.demand)
 	r.demand = staged
-	if r.demand_uncertain {
+	if changed || r.demand_uncertain {
 		r.demand_uncertain = false
 		wake_reconciled(r.registry)
 	}

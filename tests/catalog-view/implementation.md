@@ -1104,3 +1104,24 @@ dispatch credit and mailbox order. It checks the initial state and each
 following state against two directed and 100 randomized traces. The model
 assumes the host services dirty windows and polls submitted jobs. It does
 not guarantee progress across permanent reader deferral or a stalled host.
+
+### Keep failed thumbnails local to a window
+
+The registry checks the generation before polling and records a failed
+catalog job against the interested windows before a release can erase the
+cache deferral. For each bounded span, absolute page modulo capacity indexes
+a preallocated flag. The refusal_slot_unique theorem proves that two pages
+in the same span cannot alias. Visible-first reordering preserves the flags.
+Removing protected demand permits a new attempt. Releasing an empty consumer
+or merely redrawing does not.
+
+The next successful frame preparation drops the failed catalog contribution
+after pending shared work settles. Reader deferrals remain intact. Dropping
+the last deferral wakes waiting mailboxes without incrementing poll counts.
+
+With missing metadata for page 3, page 4 previously stayed Missing. The
+regression now checks admission of page 4, no repeats across redraws, and
+one new attempt after pressure decreases. It also runs with a release that
+clears global deferrals between poll and prepare. A second regression covers
+the peer that consumed its poll delivery before cleanup. Before the wakeup
+fix the peer stayed clean indefinitely.

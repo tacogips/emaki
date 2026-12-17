@@ -37,6 +37,9 @@ Mailbox :: struct {
 	// Borrowed from the subscriber until it withdraws or unsubscribes. Registry
 	// and subscriber operations are serialized on the owner thread.
 	protected_keys: []pc.Cache_Key,
+	// One flag per possible page slot in this bounded contiguous span.
+	refused: []bool,
+	has_refusals: bool,
 }
 
 @(private)
@@ -353,6 +356,9 @@ registry_unsubscribe :: proc(reg: ^Registry, tok: Token) -> bool {
 	for s, i in reg.subs {
 		if s.token == tok && tok.id != 0 {
 			registry_catalog_withdraw(reg, s.mailbox)
+			if s.mailbox != nil && len(s.mailbox.protected_keys) > 0 {
+				registry_pressure_reduced(reg)
+			}
 			ordered_remove(&reg.subs, i)
 			return true
 		}
@@ -409,10 +415,37 @@ registry_poll :: proc(reg: ^Registry) -> (processed: int, res: page.Resource_Err
 		// Capacity was reserved by registry_subscribe.
 		append(&reg.snapshot, s.token)
 	}
+	core := pc.cache_core(reg.cache)
+	key := reg.catalog_launch_key
+	pending := false
+	if reg.catalog_launch_generation != 0 {
+		before := pc.inspect(core, key)
+		pending = before.lookup == .Pending && before.generation == reg.catalog_launch_generation
+		if !pending {reg.catalog_launch_generation = 0}
+	}
 	processed, res = pc.cache_poll(reg.cache)
 	reg.polls += 1
 	reg.processed_total += processed
 	if processed > 0 {
+		// Record the outcome before any release can erase the global deferral.
+		// A processed slot alone says nothing about this specific generation.
+		if pending {
+			state := pc.inspect(core, key).lookup
+			if state != .Pending {reg.catalog_launch_generation = 0}
+			if state == .Deferred || (state == .Missing && pc.demanded(core, key)) {
+				for sub in reg.subs {
+					m := sub.mailbox
+					if m == nil || len(m.refused) == 0 {continue}
+					for wanted in m.protected_keys {
+						if wanted == key {
+							m.refused[int(key.page) % len(m.refused)] = true
+							m.has_refusals = true
+							break
+						}
+					}
+				}
+			}
+		}
 		// Processing any one completion frees one physical queue slot. It does
 		// not imply that the catalog generation itself completed successfully.
 		reg.catalog_credit_busy = false
@@ -444,6 +477,15 @@ registry_owns_consumers :: proc(reg: ^Registry) -> bool {
 	return count == consumers
 }
 
+// Dropping the last deferred catalog key may make the cache schedulable
+// without a further completion. Preserve deferrals still owned by peers.
+registry_catalog_drop_demand :: proc(reg: ^Registry, consumer: pc.Consumer_Id) {
+	core := pc.cache_core(reg.cache)
+	blocked := pc.deferred_count(core) > 0
+	pc.withdraw_demand(core, consumer)
+	if blocked && pc.deferred_count(core) == 0 {wake_reconciled(reg)}
+}
+
 // An unsubscribed mailbox cannot remain in the queue. Layout changes and
 // hiding also relinquish the old window's turn, without counting a poll.
 registry_catalog_withdraw :: proc(reg: ^Registry, m: ^Mailbox) {
@@ -458,11 +500,57 @@ registry_catalog_withdraw :: proc(reg: ^Registry, m: ^Mailbox) {
 	}
 }
 
+// Each catalog spans at most len(refused) successive page IDs. Their
+// remainders are unique, independent of visible-first scheduling order.
+catalog_refused :: proc(m: ^Mailbox, key: pc.Cache_Key) -> bool {
+	return m.has_refusals && len(m.refused) != 0 && m.refused[int(key.page) % len(m.refused)]
+}
+
+// Progress and redraw never reset a refusal. Only removal of protected
+// demand can free space for a previously rejected image.
+registry_pressure_reduced :: proc(reg: ^Registry) {
+	for sub in reg.subs {
+		m := sub.mailbox
+		if m == nil || !m.has_refusals {continue}
+		for &flag in m.refused {flag = false}
+		m.has_refusals = false
+		m.dirty = true
+	}
+}
+
+registry_window_change :: proc(reg: ^Registry, old, fresh: []pc.Cache_Key) -> bool {
+	if len(old) > len(fresh) {
+		registry_pressure_reduced(reg)
+		return true
+	}
+	// The common path has no failed pages. Avoid a set comparison for a
+	// reordered viewport unless a retry is actually being suppressed.
+	checked := false
+	for key, i in old {
+		if fresh[i] == key {continue}
+		if !checked {
+			for sub in reg.subs {
+				if sub.mailbox != nil && sub.mailbox.has_refusals {checked = true; break}
+			}
+			if !checked {return true}
+		}
+		found := false
+		for next in fresh {
+			if next == key {found = true; break}
+		}
+		if !found {
+			registry_pressure_reduced(reg)
+			return true
+		}
+	}
+	return len(old) != len(fresh)
+}
+
 @(private)
 catalog_missing :: proc(reg: ^Registry, m: ^Mailbox) -> bool {
 	core := pc.cache_core(reg.cache)
 	for key in m.protected_keys {
-		if pc.inspect(core, key).lookup == .Missing {return true}
+		if !catalog_refused(m, key) && pc.inspect(core, key).lookup == .Missing {return true}
 	}
 	return false
 }
