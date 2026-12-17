@@ -592,9 +592,42 @@ def allocation():
 NATIVE = PKG / "native"
 
 
+def draw_traces():
+    q = (ROOT / PKG / "settlement.qnt").resolve()
+    d = OUT / "draw-itf"
+    d.mkdir()
+    run("quint", "typecheck", q, label="draw typecheck")
+    run("quint", "test", q, "--backend", "rust", "--out-itf", "{test}.itf.json",
+        cwd=d, label="draw focused traces")
+    run("quint", "run", q, "--backend", "rust", "--invariant", "safe", "--max-samples", "100",
+        "--max-steps", "50", "--seed", "0xc011", "--n-traces", "100", "--out-itf", "rand.itf.json",
+        cwd=d, label="draw random traces")
+    names = {"staleAfterReuseTest", "delayedFailureTest", "firstPollFailureTest", "terminalBeforeCommitTest"}
+    names.update(f"rand{i}" for i in range(100))
+    if {p.name for p in d.glob("*.itf.json")} != {name + ".itf.json" for name in names}:
+        fail("draw trace inventory")
+    rows = []
+    for name in sorted(names):
+        states = json.loads((d / (name + ".itf.json")).read_text())["states"]
+        if len(states) < 2 or (name.startswith("rand") and len(states) != 51):
+            fail("draw trace length")
+        for i, state in enumerate(states):
+            if (state["event"] == "init") != (i == 0) or type(state["stale"]) is not bool:
+                fail("draw malformed action")
+            fields = [state["event"], str(int(state["stale"])), state["effect"], state["phase"]]
+            fields.extend(str(int(state[k]["#bigint"])) for k in ("generation", "released", "failures"))
+            if any(not value or value.split() != [value] for value in fields):
+                fail("draw invalid field")
+            rows.append(" ".join(fields))
+    output = d / "draw.txt"
+    output.write_text("\n".join(rows) + "\n")
+    return str(output), f"document_host draw replay: traces={len(names)} steps={len(rows)-len(names)}"
+
+
 def native_render():
     """Collect real GPU evidence even while the full Host adapter remains incomplete."""
-    env = {"MTL_DEBUG_LAYER": "1"}
+    traces, marker = draw_traces()
+    env = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": traces}
     for mode, flags in MODES:
         proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
                    env=env, label=f"native render {mode}")
@@ -609,6 +642,8 @@ def native_render():
             if ((factor, width, height) != (scale, 200 * scale, 100 * scale)
                     or not 0 < ink <= width * height or not 0 < hits <= total <= width * height):
                 fail(f"native -o:{mode}: invalid readback {row}")
+        if proc.stdout.splitlines().count(marker) != 1:
+            fail("missing settlement replay")
         exe = OUT / f"smoke-{mode}"
         run("odin", "build", NATIVE / "smoke", "-vet", COLL, *flags, f"-out:{exe}", label=f"build window smoke {mode}")
         text = run(exe, "--smoke", env=env, timeout=120, label=f"window smoke {mode}").stdout

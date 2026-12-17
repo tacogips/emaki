@@ -82,23 +82,35 @@ render :: proc(t: ^testing.T, fixture: ^gt.Fixture, painter: ^rp.Painter, view: 
 	if !testing.expect_value(t, rejected, rp.Error.Bad_Input) {
 		return
 	}
-	frame, err := encode_document(painter, dst, view, clear)
+	draw: Draw
+	seq, err := encode_draw(&draw, painter, dst, view, clear, 1)
 	if !testing.expectf(t, err == .None, "encode_document: %v", err) {
 		return
 	}
+	testing.expect(t, seq != 0)
+	testing.expect_value(t, submitted(&draw, seq-1), rp.Error.Stale)
+	testing.expect_value(t, settle(&draw, seq, .Completed), rp.Error.Wrong_Phase)
+	other, busy := encode_draw(&draw, painter, dst, view, clear)
+	testing.expect(t, other == 0 && busy == .Busy)
 	if !testing.expect_value(t, gt.stage_bgra(&tr.work, tr.size), gt.Status.Ok) ||
 	   !testing.expect_value(t, gt.commit(&tr.work), gt.Status.Ok) {
-		testing.expect_value(t, rp.abort(painter, frame), rp.Error.None)
+		testing.expect_value(t, abandoned(&draw, seq), rp.Error.None)
 		return
 	}
 	tr.submitted = true
-	token, serr := rp.submit(painter, frame)
-	if !testing.expectf(t, serr == .None, "submit: %v", serr) {
+	serr := poll_window(&draw, seq, {submitted = 1})
+	if !testing.expectf(t, serr == .Busy && draw.committed, "submit: %v", serr) {
 		gt.wait(&tr.work)
 		return
 	}
 	status_ok := testing.expect_value(t, gt.wait(&tr.work), gt.Status.Ok)
-	testing.expect_value(t, rp.complete(painter, token), rp.Error.None)
+	testing.expect_value(t, submitted(&draw, seq), rp.Error.Wrong_Phase)
+	testing.expect_value(t, abandoned(&draw, seq), rp.Error.Wrong_Phase)
+	testing.expect_value(t, settle(&draw, seq, .Unknown), rp.Error.Bad_Input)
+	testing.expect_value(t, settle(&draw, seq-1, .Completed), rp.Error.Stale)
+	testing.expect_value(t, poll_window(&draw, seq, {submitted = 1, finished = 1}), rp.Error.Busy)
+	testing.expect_value(t, poll_window(&draw, seq, {submitted = 1, finished = 1, completed = 1, settled = true}), rp.Error.None)
+	testing.expect_value(t, settle(&draw, seq, .Completed), rp.Error.Stale)
 	if !status_ok {
 		return
 	}
@@ -152,6 +164,8 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 	}
 	defer testing.expect_value(t, rp.painter_destroy(&painter), rp.Error.None)
 
+	replay_draws(t, &fixture, &painter, view)
+	check_draw_retirement(t, &fixture, &painter, view)
 	ink_1x := 0
 	for scale in ([2]f64{1, 2}) {
 		img, ok := render(t, &fixture, &painter, view, scale)
@@ -217,5 +231,43 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, lerr, Error.None) {
 			return
 		}
+	}
+}
+
+// Discard one real command. Then inject a terminal failure snapshot only
+// after a second real command has finished, so no live GPU pins are released.
+check_draw_retirement :: proc(t: ^testing.T, fixture: ^gt.Fixture, painter: ^rp.Painter, view: rl.View) {
+	counter := max(u64)-1
+	testing.expect_value(t, reserve_sequence(&counter), max(u64))
+	testing.expect_value(t, reserve_sequence(&counter), u64(0))
+	testing.expect_value(t, counter, max(u64))
+	draw: Draw
+	previous: u64
+	for i in 0..<2 {
+		tr := new(rf.Frame, context.temp_allocator)
+		if !testing.expect_value(t, rf.begin(tr, fixture, {200, 100}), gt.Status.Ok) {
+			return
+		}
+		defer rf.release(tr)
+		dst := Target{gt.renderer(fixture), tr.cmd, tr.pass, tr.size, LOGICAL}
+		seq, err := encode_draw(&draw, painter, dst, view, {0, 0, 0, 1}, 2)
+		if !testing.expect_value(t, err, rp.Error.None) {
+			return
+		}
+		testing.expect(t, seq > previous)
+		testing.expect_value(t, abandoned(&draw, previous), rp.Error.Stale)
+		testing.expect_value(t, poll_window(&draw, seq, {}), rp.Error.Busy)
+		if i == 0 {
+			testing.expect_value(t, poll_window(&draw, seq, {submitted = 1, finished = 1, completed = 1, settled = true}), rp.Error.None)
+			testing.expect_value(t, abandoned(&draw, seq), rp.Error.Stale)
+		} else {
+			if !testing.expect_value(t, rf.finish(tr), gt.Status.Ok) {
+				return
+			}
+			testing.expect_value(t, poll_window(&draw, seq, {submitted = 2, finished = 2, completed = 1, failed = 1}), rp.Error.Metal)
+			testing.expect_value(t, settle(&draw, seq, .Failed), rp.Error.Stale)
+		}
+		testing.expect_value(t, draw.sequence, u64(0))
+		previous = seq
 	}
 }

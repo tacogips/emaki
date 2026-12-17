@@ -519,7 +519,7 @@ def fake_native_run(*args, **kwargs):
         return SimpleNamespace(stdout="document_host window_smoke: ok frames=1 submitted=1 completed=1 "
                                "synthetic pointer, scroll, copy and edit rejection verified\n")
     return SimpleNamespace(stdout="")
-native_ns = dict(run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
+native_ns = dict(draw_traces=lambda: ("draw.txt", "draw replay ok"), run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
                  re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
                  FAIL_BAD="", OUT=Path(".raven"), MODES=(("none", ()),), PASSED=[])
 exec(compile(ast.Module(body=[native_render], type_ignores=[]), "check.py", "exec"), native_ns)
@@ -533,6 +533,7 @@ assert native_ns["PASSED"] == [] and native_calls == ["native render none"]
 print("fabricated native markers rejected while reviewed probes are missing")
 readbacks = """Memory tracking is enabled
 Metal API Validation Enabled
+draw replay ok
 document_host native_render: scale=1 size=200x100 ink=2923 highlight=732/960
 document_host native_render: scale=2 size=400x200 ink=9603 highlight=3212/3840
 """
@@ -543,6 +544,7 @@ smoke: resized frame 400.0x240.0 settled with highlight [0, 3]; closing
 document_host window_smoke: ok frames=3 submitted=3 completed=3 resizes=2 real_events_ignored=0
 """
 for pixels, window_log, expected in (
+    (readbacks.replace("draw replay ok", ""), smoke, "missing settlement replay"),
     (readbacks.replace("732/960", "0/960"), smoke, "invalid readback"),
     (readbacks.replace("400x200", "200x100"), smoke, "invalid readback"),
     (readbacks, smoke.replace("こんに", "こん"), "unordered native evidence"),

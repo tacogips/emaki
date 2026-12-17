@@ -94,10 +94,7 @@ App :: struct {
 	draw_seq:    u32,
 	draw_size:   [2]f64,
 	highlight:   [2]u64, // UTF-16 location and length painted in the last frame
-	pending:     bool,
-	frame:       rp.Frame_Handle,
-	frame_submitted: bool,
-	frame_token: rp.Token,
+	draw:        native.Draw,
 	anchor:      int,
 	timer:       ^NS.Timer,
 	timer_block: ^NS.Block,
@@ -173,10 +170,13 @@ h_close :: proc(w: ^window.Window, user: rawptr, nat: window.Native, reason: win
 		a.failed = true
 	}
 	if a.p_ready {
-		if a.pending {
+		if a.draw.sequence != 0 {
 			// Gekko drains the window before close. A discarded draw has
 			// no submitted sequence and must release the reservation via abort.
-			if retire(a, window.gpu_snapshot(w)) != .None {
+			if native.poll_window(&a.draw, a.draw.sequence, window.gpu_snapshot(w)) != .None {
+				a.failed = true
+			}
+			if a.draw.sequence != 0 {
 				a.failed = true
 				// Keep the painter, text painter and layout alive if settlement
 				// cannot be established. Releasing them here could retire GPU
@@ -288,7 +288,7 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	a := (^App)(user)
 	m := f.metrics
 	logical := [2]f64{m.width, m.height}
-	if a.pending {
+	if a.draw.sequence != 0 {
 		return window.defer_frame(w)
 	}
 	// Retire shaped hit geometry when the drawable scale changes, even if
@@ -300,14 +300,11 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	sel, _ := host.selection16(&a.h)
 	clear := gpu.Clear_Color{0.9, 0.85, 0.7, 1}
-	frame, err := native.encode_document(&a.painter, native.window_target(f), view, clear)
+	_, err := native.encode_draw(&a.draw, &a.painter, native.window_target(f), view, clear, f.sequence)
 	if err != .None {
 		fail(fmt.tprintf("encode_document: %v", err))
 		return false
 	}
-	a.frame, a.pending = frame, true
-	a.frame_submitted = false
-	a.frame_token = {}
 	a.frames += 1
 	a.rows = len(view.rows)
 	a.drawn_rev = a.input_rev
@@ -317,40 +314,8 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	return true
 }
 
-// Only called after the completion barrier or drained close. The draw
-// callback returns before Gekko decides whether to commit the command.
-retire :: proc(a: ^App, snap: window.Gpu_Snapshot) -> rp.Error {
-	// A submission counter alone is not a completion notification. Preserve
-	// the reservation until Gekko reports that all window work has settled.
-	if !a.pending || !snap.settled {
-		return .Busy
-	}
-	if !a.frame_submitted && snap.submitted < a.draw_seq {
-		err := rp.abort(&a.painter, a.frame)
-		if err == .None {
-			a.pending = false
-		}
-		return err
-	}
-	if !a.frame_submitted {
-		token, err := rp.submit(&a.painter, a.frame)
-		if err != .None {
-			return err
-		}
-		a.frame_token = token
-		a.frame_submitted = true
-	}
-	err := rp.complete(&a.painter, a.frame_token)
-	if err == .None {
-		a.pending = false
-		a.frame_submitted = false
-		a.frame_token = {}
-	}
-	return err
-}
-
 settled :: proc(a: ^App, snap: window.Gpu_Snapshot) -> bool {
-	return a.frames >= 1 && !a.pending && snap.settled && snap.submitted > 0 && a.draw_seq == snap.submitted
+	return a.frames >= 1 && a.draw.sequence == 0 && snap.settled && snap.submitted > 0 && a.draw_seq == snap.submitted
 }
 
 tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
@@ -367,17 +332,16 @@ tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 		return
 	}
 	snap := window.gpu_snapshot(w)
+	if a.draw.sequence != 0 {
+		err := native.poll_window(&a.draw, a.draw.sequence, snap)
+		if err != .None && err != .Busy {
+			fail(fmt.tprintf("poll_window: %v", err))
+			return
+		}
+	}
 	if snap.failed > 0 {
 		fail("GPU command buffer failed")
 		return
-	}
-	// Once the window is settled, retire a committed frame or abort a draw
-	// that Gekko discarded before submission. tick runs after draw returns.
-	if a.pending && snap.settled {
-		if err := retire(a, snap); err != .None {
-			fail(fmt.tprintf("complete: %v", err))
-			return
-		}
 	}
 	switch a.stage {
 	case .First_Frame:
