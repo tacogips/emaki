@@ -29,4 +29,11 @@ when #config(WIDGETS_TEST_HOOKS, false) {
 			testing.expect(t,close_err == .None && released == acquired)
 		}
 	}
+} else {
+	// Inline tests compile this package without hooks as an external dependency.
+	@(private)
+	unused_hook_test_imports :: proc(_: ^testing.T) {
+		_ = widgets.Error.None
+		_ = gt.Status.Ok
+	}
 }

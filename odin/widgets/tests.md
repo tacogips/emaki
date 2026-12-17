@@ -34,12 +34,20 @@ new findings here, superseding stale status notes.
   labels, changed content and empty intervening rows at both scales.
 - The dedicated partial-initialization test checks the three native acquisition
   failures, cleanup counts and successful retries with hooks enabled.
-- The verification runner passed 35 failure and evidence controls.
+- The verification runner passed 36 failure and evidence controls.
 - tests/dependencies.py checks all three compiler closures, negative probes
   and linked external clients. tests/benchmark/main.odin checks actual draws
   for twelve workloads and reports timing samples and allocation deltas.
   The repeated A workload exercises adjacent label reuse. Distinct labels
   do not share shaped lines. These timings exclude native allocation counts.
+- tests/export_traces.py checks 21 directed sequences plus 200 random traces
+  from seeds 4701 and 4702. Both replay builds matched 8,140 operations with
+  116 activations. tests/replay_controls.py changes the edge and staleRelease
+  expectations and requires a field mismatch at the exact affected step.
+- example/reference_test.odin compares every pixel against independently
+  measured text and rounded fills at both scales. It checks four deliberate
+  reference errors and touching rows. The debug and speed example suites
+  passed all four tests with Metal API validation enabled.
 
-Keep the Quint, replay and independent native reference stages open until
-their required evidence is available. Run the full gate with fresh logs.
+The command runner requires fresh evidence from each stage before publishing
+a manifest. A zero exit alone cannot establish native or replay coverage.

@@ -140,6 +140,29 @@ class GateTest(unittest.TestCase):
             self.assertEqual((evidence / "speed.log").read_text().count("exit status: 0"), 4)
             self.assertFalse((evidence / "manifest.json").exists())
 
+    def test_native_diagnostic_failure_and_success_do_not_complete_stage(self):
+        for status in (0, 29):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                evidence = root / "evidence"
+                evidence.mkdir()
+                fake = root / "mise"
+                fake.write_text('#!/bin/sh\ncase "$*" in *native-diagnostics*) exit '
+                                + str(status) + ';; esac\nexit 0\n')
+                fake.chmod(0o755)
+                env = os.environ.copy()
+                env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
+                result = self.invoke(evidence, env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("missing required stage native:", result.stderr)
+                log = (evidence / "native.log").read_text()
+                self.assertIn("odin test odin/widgets/example", log)
+                self.assertIn(f"exit status: {status}", log)
+                if status:
+                    self.assertIn("native: exit 29", result.stderr)
+                self.assertTrue((evidence / "benchmark.log").is_file())
+                self.assertFalse((evidence / "manifest.json").exists())
+
     def test_closure_failure_does_not_stop_other_dependency_checks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -183,7 +206,7 @@ class GateTest(unittest.TestCase):
             evidence = root / "evidence"
             evidence.mkdir()
             fake = root / "mise"
-            fake.write_text("#!/bin/sh\ncase \"$*\" in *'test odin/widgets -debug'*) exit 19;; esac\nexit 0\n")
+            fake.write_text("#!/bin/sh\ncase \"$*\" in *'test odin/widgets -debug'*) exit 19;; esac\necho 'Finished 1 test in 1ms. The test was successful.'\nexit 0\n")
             fake.chmod(0o755)
             env = os.environ.copy()
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
@@ -639,7 +662,25 @@ class GateTest(unittest.TestCase):
             for name in ("lean", "vectors", "quint", "replay", "deps", "native", "mutations", "benchmark"):
                 self.assertIn("missing required stage " + name + ":", result.stderr)
             for name in ("debug", "speed"):
-                self.assertNotIn("missing required stage " + name + ":", result.stderr)
+                self.assertIn("missing required stage " + name + ":", result.stderr)
+                self.assertIn(name + ": missing successful nonempty package test results", result.stderr)
+            self.assertFalse((evidence / "manifest.json").exists())
+
+    def test_zero_test_results_do_not_complete_package_stages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "evidence"
+            evidence.mkdir()
+            fake = root / "mise"
+            fake.write_text("#!/bin/sh\necho 'Finished 0 tests in 1ms. All tests were successful.'\nexit 0\n")
+            fake.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
+            result = self.invoke(evidence, env)
+            self.assertNotEqual(result.returncode, 0)
+            for name in ("debug", "speed"):
+                self.assertIn(name + ": missing successful nonempty package test results", result.stderr)
+                self.assertIn("missing required stage " + name + ":", result.stderr)
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_actual_runner_rejects_empty_artifacts_and_invalid_benchmark(self):

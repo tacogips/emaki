@@ -158,6 +158,16 @@ def valid_benchmark(report):
     return True
 
 
+def package_test_evidence(report):
+    """Each package test must actually run at least one successful test."""
+    blocks = re.split(r"^command: ", report, flags=re.M)[1:]
+    tests = [block for block in blocks if re.match(
+        r"mise exec -- odin test odin/widgets(?:/paint|/example)? ", block)]
+    return len(tests) == 3 and all(re.search(
+        r"^Finished [1-9][0-9]* tests? in .* (?:All tests were successful|The test was successful)\.$",
+        block, re.M) for block in tests)
+
+
 def check_traces(path, stages, failures, missing):
     base = ["mise", "exec", "--"]
     spec = "odin/widgets/widgets.qnt"
@@ -223,7 +233,11 @@ def main():
                 common + ["run", "odin/widgets/example", mode, "-collection:emaki=odin", "-vet", f"-out:{path / (name + '-example') }"],
                 common + ["test", "odin/widgets/example", mode, "-collection:emaki=odin", "-vet", "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{path / (name + '-example-tests') }"],
             ]
-            if run_stage(name, commands, path, package_env):
+            package_ok = run_stage(name, commands, path, package_env)
+            if package_ok and not package_test_evidence((path / (name + '.log')).read_text()):
+                print(f"FAIL: {name}: missing successful nonempty package test results (log: {path / (name + '.log')})", file=sys.stderr)
+                package_ok = False
+            if package_ok:
                 stages[name] = name + ".log"
                 del missing[name]
             else:
@@ -300,6 +314,22 @@ def main():
             del missing["deps"]
         else:
             failures.append("deps")
+        native_commands = [base + ["odin", "test", "odin/widgets/example", "-debug",
+                           "-collection:emaki=odin", "-vet", "-define:ODIN_TEST_INLINE=true",
+                           "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                           f"-out:{path / 'native-diagnostics'}"]]
+        native_ok = run_stage("native", native_commands, path, package_env, timeout=900)
+        native_log = (path / "native.log").read_text()
+        marker = "widget reference: 1x 2x BGRA, glyphs, gestures, cuts and four negative controls"
+        if (native_ok and marker in native_log.splitlines()
+                and "Metal API Validation Enabled" in native_log
+                and "All tests were successful." in native_log
+                and not re.search(r"(?i)\b(?:skipped|fatal|error|warning)\b", native_log)):
+            stages["native"] = "native.log"
+            del missing["native"]
+        else:
+            print("FAIL: native reference validation incomplete", file=sys.stderr)
+            failures.append("native")
         controls = [base + ["python", "-B", "odin/widgets/tests/witness/check.py", str(path)]]
         mutations_ok = run_stage("mutations", controls, path, timeout=1200)
         if mutations_ok and "verified edge and staleRelease deltas" not in (

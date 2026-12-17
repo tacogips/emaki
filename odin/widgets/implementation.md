@@ -32,8 +32,10 @@ The vector comparison, proof audit, isolated mutation witnesses, linked
 consumer probes, dependency closures and benchmark have passed on the host.
 Each verification run must still create fresh evidence.
 
-Continue with widgets.qnt and production replay, including resource ownership
-and gesture history, then complete the independent native reference checks.
-The command runner owns the verification manifest. A sandboxed editing worker
-can continue source work while the host verification node builds and runs
-the checks under the configured Raven home.
+The Quint model records the operation and its arguments at every step.
+The replay driver feeds only those arguments into the production state.
+It checks ordered effects, activations, table ownership and allocator health
+after each operation. The native reference test measures its own lines,
+computes rounded coverage and composites glyph pixels on black independently
+of the production draw list. Run check.py on a Metal host with a fresh
+RIELA_WIDGET_EVIDENCE directory under the configured Raven home.
