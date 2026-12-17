@@ -36,6 +36,10 @@ GUTTER_WIDTH :: f32(40)
 GUTTER_INSET :: f32(5)
 MAX_SCALE :: 64.0 // text.rasterize limit per axis
 
+// Borrowed for the duration of encode only. The callback must not retain or
+// end the encoder, mutate the view, or reenter its host.
+Pass_Hook :: proc(user: rawptr, enc: ^gm.Encoder, target: ^gm.Target, logical: [2]f64, pixels: [2]int) -> bool
+
 Error :: enum u8 {
 	None,
 	Bad_Input, // nonfinite or invalid argument or geometry
@@ -196,6 +200,9 @@ Frame_Stamp :: struct {
 }
 
 View :: struct {
+	pass_hook: Pass_Hook,
+	pass_hook_user: rawptr,
+	in_pass_hook: bool,
 	allocator:   runtime.Allocator,
 	eng:         ^editor.Engine,
 	scene:       ^ui.Window,
@@ -418,6 +425,7 @@ init :: proc(
 // the painter and the copied family. The host closes the scene and destroys the
 // engine and renderer afterwards. Safe on a zero or destroyed view.
 destroy :: proc(v: ^View) {
+	if v != nil && v.in_pass_hook {return}
 	if v == nil || !v.ready {
 		if v != nil {
 			v^ = {}
@@ -457,6 +465,22 @@ destroy :: proc(v: ^View) {
 		delete(v.family, v.allocator)
 	}
 	v^ = {}
+}
+
+set_pass_hook :: proc(v: ^View, hook: Pass_Hook, user: rawptr) -> Error {
+	if v == nil || !v.ready {return .Not_Ready}
+	if v.in_pass_hook || hook == nil || v.pass_hook != nil {return .Bad_Input}
+	v.pass_hook = hook
+	v.pass_hook_user = user
+	return .None
+}
+
+clear_pass_hook :: proc(v: ^View) -> Error {
+	if v == nil || !v.ready {return .Not_Ready}
+	if v.in_pass_hook || v.pass_hook == nil {return .Bad_Input}
+	v.pass_hook = nil
+	v.pass_hook_user = nil
+	return .None
 }
 
 // Marks presentation stale (host exposure, a new drawable, a failed or lost frame).

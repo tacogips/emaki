@@ -138,6 +138,13 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, 
 		allows_text = editor.engine_allows_text_input(&h.eng),
 	}
 	live := f.has_event && f.alive && f.focused && !f.busy && !f.command
+	if live && h.have_metrics {
+		err := refresh_geometry(h)
+		if err != .None {
+			if err != .Suspended { diag(h, "vim geometry refresh failed: %v", err); request_damage(h) }
+			return
+		}
+	}
 	if live {
 		if h.status_len != 0 {
 			set_status(h, "") // new input clears obsolete host feedback and refreshes the title
@@ -172,7 +179,7 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, 
 		set_status(h, "vim key rejected")
 	case:
 		if d.restored {
-			editor.engine_scroll_to_caret(&h.eng)
+			reveal_after_edit(h)
 		}
 		switch d.ex {
 		case .None:

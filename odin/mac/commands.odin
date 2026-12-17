@@ -174,7 +174,7 @@ after_engine_change :: proc(h: ^Host, reveal: bool) -> bool {
 		return false
 	}
 	if reveal {
-		editor.engine_scroll_to_caret(&h.eng)
+		reveal_after_edit(h)
 	}
 	refresh_dirty(h)
 	invalidate_input_context(h)
@@ -198,7 +198,7 @@ settle :: proc(h: ^Host, res: metalview.Input_Result, err: metalview.Error, rest
 			fail(h, "the text client could not follow undo or redo")
 			return false
 		}
-		editor.engine_scroll_to_caret(&h.eng)
+		reveal_after_edit(h)
 		refresh_dirty(h)
 		invalidate_input_context(h)
 		vim_refresh_status(h)
@@ -404,7 +404,7 @@ do_paste :: proc(h: ^Host) {
 		fail(h, "paste failed: %v", perr)
 		return
 	}
-	editor.engine_scroll_to_caret(&h.eng)
+	reveal_after_edit(h)
 	refresh_dirty(h)
 	invalidate_input_context(h)
 	vim_refresh_status(h)

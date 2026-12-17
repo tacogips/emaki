@@ -23,6 +23,7 @@ import "../editor_scene"
 import hop "../hop"
 import "../metalview"
 import "../vim"
+import vs "../vim_status"
 import gm "../../vendor/gekko/gpu"
 import ui "../../vendor/gekko/ui"
 import ime "../../vendor/gekko/ime"
@@ -48,6 +49,7 @@ Up :: enum u8 {
 	Session, // initialized (by msync.start)
 	Sync,
 	Attached,
+	Vim_Status,
 	Hop, // the odin/hop controller (borrows the engine, view and renderer)
 }
 Ups :: bit_set[Up;u8]
@@ -84,6 +86,8 @@ Frame_Slot :: struct {
 	tok:   metalview.Frame_Token,
 	meta:  Frame_Meta,
 	block: ^NS.Block,
+	status_ticket: vs.Ticket,
+	has_status: bool,
 }
 
 Completed :: struct {
@@ -108,6 +112,7 @@ Host :: struct {
 	eng:             editor.Engine,
 	scene:           ui.Window,
 	view:            metalview.View,
+	vim_bar:         vs.Presenter,
 	sess:            ime.Session,
 	sync:            msync.Sync,
 	// borrowed from the window session
@@ -119,6 +124,9 @@ Host :: struct {
 	// geometry
 	metrics:         window.Metrics,
 	have_metrics:    bool,
+	geometry_valid: bool,
+	geometry_present: bool,
+	geometry_metrics: window.Metrics,
 	active:          bool,
 	focus_requested: bool,
 	// commands
@@ -355,7 +363,7 @@ host_sync_notify :: proc(owner: rawptr, ev: msync.Event) {
 	switch ev {
 	case .Edited:
 		metalview.cancel_capture(&h.view)
-		editor.engine_scroll_to_caret(&h.eng) // reveal after raw edits
+		reveal_after_edit(h) // reveal after raw edits
 		refresh_dirty(h)
 		invalidate_input_context(h)
 	case .Composition:
@@ -473,6 +481,15 @@ release_render :: proc(h: ^Host) {
 	if h.leaked {
 		return
 	}
+	if .Vim_Status in h.up {
+		if err := vs.destroy(&h.vim_bar); err != .None {
+			diag(h, "status teardown failed: %v", err)
+			h.failed = true
+			h.leaked = true
+			return
+		}
+		h.up -= {.Vim_Status}
+	}
 	if .View in h.up {
 		metalview.destroy(&h.view)
 		h.up -= {.View}
@@ -488,6 +505,10 @@ host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	hop_cancel(h) // resize, zero size and scale changes make every label stale
 	h.metrics = m
 	h.have_metrics = true
+	if .View in h.up {
+		p, _, err := host_params(h, m)
+		if err == .Suspended { _ = metalview.prepare(&h.view, p) }
+	}
 	invalidate_input_context(h)
 	request_damage(h) // composition is preserved across a resize
 }
@@ -573,6 +594,11 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	if !ensure_ready(h) {
 		return
 	}
+	_, layout, lerr := host_params(h, h.metrics)
+	if lerr == .None && status_bar_hit(layout, e.x, e.y) {
+		if e.kind == .Drag || e.kind == .Up { metalview.cancel_capture(&h.view) }
+		return
+	}
 	focused_before := h.view.adapter.focused
 	res: metalview.Input_Result
 	err: metalview.Error
@@ -627,6 +653,8 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	if !ensure_ready(h) {
 		return
 	}
+	_, layout, lerr := host_params(h, h.metrics)
+	if lerr == .None && status_bar_hit(layout, e.x, e.y) { return }
 	before := editor.engine_scroll_top(&h.eng)
 	hit := metalview.wheel(&h.view, ui.Point{fx, fy}, fdy, .Points if e.precise else .Lines)
 	if hit && editor.engine_scroll_top(&h.eng) != before {
