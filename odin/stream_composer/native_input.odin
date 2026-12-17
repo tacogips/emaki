@@ -126,7 +126,9 @@ responder :: proc "contextless" (view: rawptr,text := true) -> ^Owner {
 
 @(private)
 settle_native :: proc(s: ^Owner,r: Result) {
-	if r.err != .None {s.host.err = r.err}
+	// Allocation and native faults stop further selector delivery until the
+	// host detaches. Recoverable errors describe only the latest operation.
+	if s.host.err != .Allocation && s.host.err != .Native {s.host.err = r.err}
 	if r.redraw || r.changed {
 		win.request_display(s.host.window)
 	}
@@ -204,7 +206,15 @@ native_equivalent :: proc "c" (v: rawptr,sel: NS.SEL,ev: ^NS.Object) -> bool {
 		context = s.host.ctx
 		if native_shortcut(s,ev) {return true}
 	}
-	return false
+	return intrinsics.objc_send(bool,(^NS.Object)(v),"emakiKeyEquivalent:",ev)
+}
+
+@(private)
+install_equivalent :: proc(cls: NS.Class) -> bool {
+	m := ObjC.class_getInstanceMethod(cls,ObjC.sel_registerName("performKeyEquivalent:"))
+	if m == nil {return false}
+	if !ObjC.class_addMethod(cls,ObjC.sel_registerName("emakiKeyEquivalent:"),ObjC.method_getImplementation(m),ObjC.method_getTypeEncoding(m)) {return false}
+	return bool(ObjC.class_addMethod(cls,ObjC.sel_registerName("performKeyEquivalent:"),auto_cast native_equivalent,ObjC.method_getTypeEncoding(m)))
 }
 
 @(private)
@@ -360,7 +370,7 @@ install_input :: proc(cls: NS.Class) -> bool {
 	for name in ([6]cstring{"copy:","cut:","paste:","selectAll:","undo:","redo:"}) {
 		if !ObjC.class_addMethod(cls,ObjC.sel_registerName(name),auto_cast native_action,"v@:@") {return false}
 	}
-	return bool(ObjC.class_addMethod(cls,ObjC.sel_registerName("performKeyEquivalent:"),auto_cast native_equivalent,"B@:@")) &&
+	return install_equivalent(cls) &&
 	       swap(cls,"keyDown:",auto_cast native_down,"emakiInterpret:") &&
 	       swap(cls,"doCommandBySelector:",auto_cast native_command) &&
 	       swap(cls,"insertText:replacementRange:",auto_cast native_insert) &&

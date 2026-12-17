@@ -27,10 +27,27 @@ Host :: struct {
 	timer: ^NS.Timer,
 	block: ^NS.Block,
 	ticket: sc.Frame_Ticket,
-	sequence: u32,
+	sequence, presented_sequence, restore_sequence: u32,
 	sent,shown,discarded,phase,ticks: int,
 	deferred,failed,attached,closed: bool,
 	reply: u64,
+	clipboard: string,
+}
+
+// The finite probe uses a private clipboard so that its synthetic shortcuts do
+// not overwrite the user's system pasteboard. The value outlives each callback.
+clipboard_write :: proc(user: rawptr, value: string) -> bool {
+	h := (^Host)(user)
+	next, err := strings.clone(value,h.ctx.allocator)
+	if err != nil {return false}
+	delete(h.clipboard,h.ctx.allocator)
+	h.clipboard = next
+	return true
+}
+
+clipboard_read :: proc(user: rawptr) -> (string,bool,bool) {
+	h := (^Host)(user)
+	return h.clipboard,true,true
 }
 
 probe_allocator :: proc(data: rawptr,mode: runtime.Allocator_Mode,size,alignment: int,
@@ -73,7 +90,7 @@ submitted :: proc(user: rawptr,event: sc.Event) {
 released :: proc(user: rawptr,seq: u32,executed: bool) {
 	h := (^Host)(user)
 	if seq != h.sequence {h.failed = true}
-	if executed {h.shown += 1} else {h.discarded += 1}
+	if executed {h.shown += 1; h.presented_sequence = seq} else {h.discarded += 1}
 	h.ticket = 0
 }
 
@@ -253,6 +270,9 @@ geometry_probe :: proc(h: ^Host,visible: bool) -> bool {
 
 
 advance :: proc(h: ^Host) -> bool {
+	// request_close is asynchronous; timer callbacks can arrive before close.
+	// A completed probe must remain completed until the window is torn down.
+	if h.phase >= 7 {return true}
 	c := &h.c
 	switch h.phase {
 	case 0:
@@ -282,11 +302,23 @@ advance :: proc(h: ^Host) -> bool {
 		clip := gpu.Rect{m.width/2,0,m.width/2,m.height}
 		if sc.configure(c,box,clip,m,true).err != .None || !geometry_probe(h,false) {return false}
 		if sc.configure(c,box,box,m,true).err != .None {return false}
+		h.restore_sequence = h.sequence
+	case 6:
+		// The restored viewport must be presented before the native geometry
+		// probe: a resize or clip change invalidates the previous frame.
 		if !geometry_probe(h,true) {return false}
 		intrinsics.objc_send(nil,h.view,"selectAll:",rawptr(nil))
 		r := intrinsics.objc_send(NS._NSRange,h.view,"selectedRange")
 		if r.location != 0 || r.length != 4 {return false}
+		intrinsics.objc_send(nil,h.view,"copy:",rawptr(nil))
+		if sc.input_error(c) != .None || h.clipboard != "次の質問" {return false}
+		intrinsics.objc_send(nil,h.view,"paste:",rawptr(nil))
+		draft,derr := sc.draft(c)
+		if sc.input_error(c) != .None || derr != .None || draft.text != "次の質問" {return false}
 		if sc.focus(c,.History).err != .None || !geometry_probe(h,false) {return false}
+		intrinsics.objc_send(nil,h.view,"selectAll:",rawptr(nil))
+		intrinsics.objc_send(nil,h.view,"copy:",rawptr(nil))
+		if sc.input_error(c) != .None || h.clipboard != "こんにちは\nHello, 世界" {return false}
 		if intrinsics.objc_send(NS._NSRange,h.view,"selectedRange").location != NS.UInteger(ime.NOT_FOUND) {return false}
 		if !command_return(h,false) || h.sent != 1 {return false}
 		if sc.focus(c,.Editor).err != .None {return false}
@@ -309,6 +341,12 @@ tick :: proc "c" (user: rawptr,timer: ^NS.Timer) {
 	NS.scoped_autoreleasepool()
 	h.ticks += 1
 	if h.ticks > 300 || h.failed {
+		if h.ticks > 300 && h.view != nil {
+			window := intrinsics.objc_send(^AK.Window,h.view,"window")
+			if window != nil {
+				fmt.eprintln("waiting for active responder",window->isKeyWindow(),rawptr(window->firstResponder()) == rawptr(h.view),AK.Application.sharedApplication()->isActive())
+			}
+		}
 		h.failed = true
 		win.request_close(h.w)
 		return
@@ -321,13 +359,22 @@ tick :: proc "c" (user: rawptr,timer: ^NS.Timer) {
 		window := intrinsics.objc_send(^AK.Window,h.view,"window")
 		if !h.active || window == nil || !bool(window->isKeyWindow()) || rawptr(window->firstResponder()) != rawptr(h.view) {
 			if h.ticks == 30 && window != nil {
-				fmt.eprintln("waiting for active responder",window->isKeyWindow(),rawptr(window->firstResponder()) == rawptr(h.view),AK.Application.sharedApplication()->isActive())
-				window->makeKeyWindow()
+				// Launch Services can activate the app after the initial fronting
+				// request. Retry both parts without treating a transient wait as
+				// a diagnostic; the probe still requires a real key responder.
+				AK.Application.sharedApplication()->activate()
+				window->makeKeyAndOrderFront(nil)
 			}
 			return
 		}
 	}
-	if h.shown > h.phase && !advance(h) {h.failed = true}
+	if ready_to_advance(h) && !advance(h) {h.failed = true}
+}
+
+// A late completion for a frame encoded before restoration cannot satisfy
+// the geometry probe, even if it increases the presentation count.
+ready_to_advance :: proc(h: ^Host) -> bool {
+	return h.shown > h.phase && (h.phase != 6 || h.presented_sequence > h.restore_sequence)
 }
 
 close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.Reason) {
@@ -356,7 +403,9 @@ close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.
 
 run :: proc(mode: sc.Mode,vim: bool) -> bool {
 	h := Host{ctx=context,vim=vim}
-	o := sc.Options{mode=mode,user=&h,sink=submitted,release_frame=released}
+	o := sc.Options{mode=mode,user=&h,sink=submitted,release_frame=released,
+	                clipboard={user=&h,read=clipboard_read,write=clipboard_write}}
+	defer delete(h.clipboard,h.ctx.allocator)
 	if vim {o.code = ed.config_default();o.code.vim_enabled = true}
 	if sc.init(&h.c,o,{procedure=probe_allocator,data=&h},context.allocator) != .None {return false}
 	result := win.run({title="Emaki • Stream Composer",width=520,height=280,activate=true,key_mode=.Text_Client,installer=sc.install_input},
@@ -365,7 +414,7 @@ run :: proc(mode: sc.Mode,vim: bool) -> bool {
 	fmt.println(mode,"phases",h.phase,"events",h.sent,"presented",h.shown,
 	            "discarded",h.discarded,"gpu",result.gpu,"closed",h.closed,"destroy",err)
 	if !win.result_ok(result) {fmt.eprintln(result.failure,win.result_diag(&result))}
-	return !h.failed && h.closed && h.phase == 6 && h.sent == 1 && h.shown >= 6 &&
+	return !h.failed && h.closed && h.phase == 7 && h.sent == 1 && h.shown >= 7 &&
 	       u32(h.shown) == result.gpu.submitted && win.result_ok(result) && err == .None
 }
 

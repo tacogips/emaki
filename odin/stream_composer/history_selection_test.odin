@@ -17,6 +17,16 @@ probe_history_write :: proc(user: rawptr,text: string) -> bool {
 }
 
 @(test)
+history_copy_separator_size_is_checked_before_conversion :: proc(t: ^testing.T) {
+	n,ok := copy_separator_count(0,u64(max(int)))
+	testing.expect(t,ok && n == max(int))
+	_,too_large := copy_separator_count(0,u64(max(int))+1)
+	testing.expect(t,!too_large)
+	_,reversed := copy_separator_count(2,1)
+	testing.expect(t,!reversed)
+}
+
+@(test)
 copy_includes_offscreen_bytes_and_empty_entries_with_left_affinity :: proc(t: ^testing.T) {
 	clip := Clipboard_Probe{expected="漢\r\n\x00\n\n🙂"}
 	f := Fail_Allocator{backing=context.allocator,fail_at=max(int)}

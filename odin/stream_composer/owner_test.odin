@@ -44,6 +44,49 @@ layout_test :: proc(c: ^Composer,active := true,width := 320.0) -> Result {
 }
 
 @(test)
+test_whitespace_submission_is_preserved :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		testing.expect_value(t,init(&c,{mode=mode},context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		testing.expect_value(t,layout_test(&c).err,Error.None)
+		testing.expect(t,insert_text(&c," \t").changed)
+		r := key(&c,"enter",{.Command})
+		testing.expect(t,r.submitted && r.err == .None, "whitespace submission must succeed")
+		if r.submitted {
+			entry,found,err := history_by_id(&c,r.id)
+			testing.expect(t,found && err == .None && entry.content == " \t")
+		}
+	}
+}
+
+@(test)
+test_unknown_stream_id_is_inert :: proc(t: ^testing.T) {
+ c: Composer
+ testing.expect_value(t,init(&c,{mode=.Code},context.allocator,context.allocator),Error.None)
+ defer destroy(&c)
+ id, err := start_stream(&c)
+ testing.expect(t,err == .None && id == 0)
+ ok, append_err := append_stream(&c,99,"wrong")
+ testing.expect(t,!ok && append_err == .None, "unknown stream ID must remain inert")
+ entry, found, read_err := history_by_id(&c,id)
+ testing.expect(t,found && read_err == .None && entry.content == "" && entry.streaming)
+}
+
+@(test)
+test_finished_stream_is_inert :: proc(t: ^testing.T) {
+	c: Composer
+	testing.expect_value(t,init(&c,{mode=.Code},context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	id, err := start_stream(&c)
+	testing.expect(t,err == .None)
+	ok, finish_err := finish_stream(&c,id)
+	testing.expect(t,ok && finish_err == .None)
+	ok, finish_err = finish_stream(&c,id)
+	testing.expect(t,!ok && finish_err == .None, "finished stream must remain inert")
+}
+
+@(test)
 public_composer_submits_once_and_exposes_only_committed_state :: proc(t: ^testing.T) {
 	for mode in ([2]Mode{.Code,.Rich}) {
 		c: Composer

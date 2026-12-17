@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,14 +21,25 @@ OPS = {"init", "mark", "unmark", "insert", "submit", "start", "append", "finish"
 
 
 def run(out, label, *args, cwd=ROOT, reject=None):
-    result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, timeout=600)
     log = out / (label + ".log")
-    log.write_text(result.stdout)
+    try:
+        result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, timeout=600)
+    except (subprocess.TimeoutExpired, OSError) as error:
+        output = getattr(error, 'output', None) or ''
+        if isinstance(output, bytes):
+            output = output.decode('utf-8', errors='replace')
+        log.write_text('command: ' + repr([str(arg) for arg in args]) + '\n' +
+                       'cwd: ' + str(cwd) + '\n' + output + '\n' + str(error) + '\nexit: unavailable\n')
+        raise RuntimeError(f'{label} did not complete, see {log}') from error
+    log.write_text('command: ' + repr([str(arg) for arg in args]) + '\n' +
+                   'cwd: ' + str(cwd) + '\n' + result.stdout +
+                   '\nexit ' + str(result.returncode) + '\n')
+    diagnostics = re.search(r'(?i)\b(warning|unavailable|skipped)\b|xcodebuild|mise WARN', result.stdout)
     if reject is None:
-        valid = result.returncode == 0
+        valid = result.returncode == 0 and not diagnostics
     else:
-        valid = result.returncode == 1 and reject in result.stdout
+        valid = result.returncode == 1 and result.stdout.count(reject) == 1 and not diagnostics
     if not valid:
         raise RuntimeError(f"{label} exited {result.returncode}, see {log}")
     return result.stdout
@@ -114,8 +126,9 @@ def controls(out):
     return bad
 
 
-def verify():
-    out = Path(tempfile.mkdtemp(prefix="composer-replay.", dir=ROOT / ".raven"))
+def verify(out=None, quint_only=False):
+    if out is None:
+        out = Path(tempfile.mkdtemp(prefix="composer-replay.", dir=ROOT / ".raven"))
     print(out, flush=True)
     (out / "directed").mkdir()
     run(out, "check", RAVEN, "quint", "check", MODEL)
@@ -128,6 +141,9 @@ def verify():
         run(out, f"sim-{seed}", RAVEN, "quint", "simulate", MODEL, "safe", "50", "40", str(seed), cwd=cwd)
     paths = inventory(out)
     bad = controls(out)
+    if quint_only:
+        print(f"Quint inventory: {len(paths)} traces; truncated control rejected", flush=True)
+        return
     for mode, flags in [("debug", ["-o:none", "-debug"]), ("speed", ["-o:speed"])]:
         exe = out / ("replay-" + mode)
         run(out, "build-" + mode, "odin", "build", PKG / "replay", "-collection:emaki=odin",
@@ -143,8 +159,15 @@ def verify():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) not in (1, 3) or (len(sys.argv) == 3 and sys.argv[1] not in ('--quint-only', '--replay')):
+        raise SystemExit('usage: verify_replay.py [--quint-only|--replay EMPTY_STAGE_DIR]')
+    stage = None
+    if len(sys.argv) == 3:
+        stage = Path(sys.argv[2])
+        if not stage.is_absolute() or not stage.is_dir() or any(stage.iterdir()):
+            raise SystemExit('stage must be an absolute empty directory')
     base = subprocess.check_output([sys.executable, "-B", "scripts/odin_paths.py"],
                                    cwd=ROOT, text=True).strip()
     with tempfile.TemporaryDirectory(prefix="run.", dir=base) as scratch:
         os.environ.update(TMPDIR=scratch, TMP=scratch, TEMP=scratch)
-        verify()
+        verify(stage, quint_only=len(sys.argv) == 3 and sys.argv[1] == '--quint-only')

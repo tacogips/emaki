@@ -116,7 +116,7 @@ history_origin :: proc(v: History_View) -> (f64,bool) {
 }
 
 history_row_box :: proc(v: History_View,top: f64) -> gpu.Rect {
-	return clip_box({v.viewport.x,top,v.viewport.width,20},v.viewport)
+	return clip_box(clip_box({v.viewport.x,top,v.viewport.width,20},v.viewport),v.clip)
 }
 
 paint_prepare :: proc(p: ^History_Painter,t: ^Transcript,m: win.Metrics) -> (err: Error) {
@@ -128,6 +128,8 @@ paint_prepare :: proc(p: ^History_Painter,t: ^Transcript,m: win.Metrics) -> (err
 	defer if err != .None {paint_release(p)}
 	p.logical,p.pixels = {m.width,m.height},{m.pixel_w,m.pixel_h}
 	v := t.view
+	p.quads[0] = {v.viewport,v.clip,{0.96,0.97,0.99,1}}
+	p.q = 1
 	if len(v.rows) == 0 {return}
 	origin,found := history_origin(v)
 	if !found {return .Layout}
@@ -140,8 +142,6 @@ paint_prepare :: proc(p: ^History_Painter,t: ^Transcript,m: win.Metrics) -> (err
 			uncache(line)
 		}
 	}
-	p.quads[0] = {v.viewport,v.viewport,{0.96,0.97,0.99,1}}
-	p.q = 1
 	x := v.viewport.x+12-v.scroll_x
 	for row,i in v.rows {
 		top := origin+20*f64(i)
@@ -152,9 +152,9 @@ paint_prepare :: proc(p: ^History_Painter,t: ^Transcript,m: win.Metrics) -> (err
 		ink := [4]f32{0.26,0.35,0.49,1}
 		if row.entry.role == .User {ink = {0.14,0.36,0.85,1}}
 		else if row.entry.streaming {ink = {0.08,0.65,0.42,1}}
-		p.quads[p.q] = {{box.x+3,top+2,5,16},box,ink}
+		p.quads[p.q] = {{v.viewport.x+3,top+2,5,16},box,ink}
 		p.q += 1
-		clip := gpu.Rect{box.x+12,box.y,box.width-12,box.height}
+		clip := clip_box(box,{v.viewport.x+12,v.viewport.y,max(0,v.viewport.width-12),v.viewport.height})
 		if row.selection.anchor != row.selection.head {
 			a,ea := tx.caret_at(&line.line,mv.display_of_source(&line.display,int(row.selection.anchor)))
 			b,eb := tx.caret_at(&line.line,mv.display_of_source(&line.display,int(row.selection.head)))

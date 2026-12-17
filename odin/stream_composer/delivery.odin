@@ -110,6 +110,9 @@ deliver_locked :: proc(s: ^Owner,op: Delivery,payload: string,selected,repl: ime
 	case .Unmark: e,ok = ms.native_unmark(sync)
 	case .Cancel: e,ok = ms.native_cancel(sync)
 	}
+	// begin_native can refuse before the IME session receives the operation.
+	// Keep its observable error consistent with the returned delivery result.
+	b.input.text.last = e
 	err := session_error(e)
 	if !ok && err == .None {err = .Native}
 	changed := rev != ed.engine_revision(&b.code) || sel != ed.engine_selection(&b.code) || marked != ms.composing(sync)

@@ -29,7 +29,11 @@ valid_box :: proc(r: gpu.Rect) -> bool {
 @(private)
 clip_box :: proc(a,b: gpu.Rect) -> gpu.Rect {
 	x,y := max(a.x,b.x),max(a.y,b.y)
-	return {x,y,max(0,min(a.x+a.width,b.x+b.width)-x),max(0,min(a.y+a.height,b.y+b.height)-y)}
+	right,bottom := min(a.x+a.width,b.x+b.width),min(a.y+a.height,b.y+b.height)
+	// An empty intersection has no visible origin. Canonicalizing it avoids
+	// treating movement of an entirely hidden ancestor as a viewport change.
+	if right <= x || bottom <= y {return {}}
+	return {x,y,right-x,bottom-y}
 }
 
 @(private)
@@ -62,14 +66,15 @@ configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metri
 	            v.clip.width > 0 && v.clip.height > 0 && v.clip.x+v.clip.width > lower.x+inset
 	v.focused = active && s.pane == .Editor && usable
 	top := clip_box(upper,ancestor_clip)
-	if v == s.viewport && top == s.transcript.view.viewport && active == s.active {return {handled=true}}
+	if v == s.viewport && upper == s.transcript.view.viewport && top == s.transcript.view.clip && active == s.active {return {handled=true}}
 	if s.viewport.focused && !v.focused {
 		if r := resolve_mark(s); r.err != .None {return r}
 	}
-	if err := transcript_apply(&s.transcript,top); err != .None {
+	if err := transcript_apply(&s.transcript,upper); err != .None {
 		return {err=err}
 	}
 	if err := set_viewport(s,s.input,v); err != .None {return {err=err}}
+	s.transcript.view.clip = top
 	cancel_capture(s)
 	s.viewport,s.active,s.usable = v,active,usable
 	return {handled=true,redraw=true}
@@ -233,7 +238,7 @@ scroll :: proc(c: ^Composer,wheel: win.Scroll) -> (outcome: Result) {
 	}
 	if !s.active {return {}}
 	v := s.transcript.view.viewport
-	if contains_point(v,wheel.x,wheel.y) {
+	if contains_point(s.transcript.view.clip,wheel.x,wheel.y) {
 		if v.width <= 12 {return {}}
 		if wheel.dx == 0 && wheel.dy == 0 {return {handled=true}}
 		err := transcript_apply(&s.transcript,v,wheel=wheel)

@@ -11,6 +11,8 @@ import mv "../metalview"
 import rl "../rich_layout"
 import ime "../../vendor/gekko/ime"
 import win "../../vendor/gekko/window"
+import gpu "../../vendor/gekko/gpu"
+import ui "../../vendor/gekko/ui"
 
 @(private)
 current_input :: proc(s: ^Owner) -> bool {
@@ -77,6 +79,16 @@ code_geometry :: proc(sync: ^ms.Sync) -> ^Owner {
 	return s
 }
 
+// Candidate geometry must stay inside the text content, including when a
+// scrolled row is only partly visible or the gutter occupies the pane.
+@(private)
+clip_code_caret :: proc(r: rl.Rect, content: ui.Rect) -> (rl.Rect, bool) {
+	clipped := clip_box({f64(r.x), f64(r.y), f64(r.w), f64(r.h)},
+	                    gpu.Rect{f64(content.left), f64(content.top), f64(content.width), f64(content.height)})
+	if clipped.width <= 0 || clipped.height <= 0 {return {}, false}
+	return {f32(clipped.x), f32(clipped.y), f32(clipped.width), f32(clipped.height)}, true
+}
+
 @(private)
 code_caret :: proc(user: rawptr,_: ime.View,lo,hi: int) -> (ime.Rect,int,bool) {
 	sync := (^ms.Sync)(user)
@@ -100,7 +112,9 @@ code_caret :: proc(user: rawptr,_: ime.View,lo,hi: int) -> (ime.Rect,int,bool) {
 	}
 	c := mv.committed_content(v)
 	top,height := mv.row_band(ed.engine_heightmap(engine),c.top,ed.engine_scroll_top(engine),row)
-	rect,found := to_screen(s,{c.left+min(a,b),top,max(abs(b-a),1),height})
+	local,visible := clip_code_caret({c.left+min(a,b),top,max(abs(b-a),1),height},c)
+	if !visible {return {},lo,false}
+	rect,found := to_screen(s,local)
 	return rect,end,found
 }
 

@@ -7,9 +7,11 @@ root=$(python3 -B scripts/odin_paths.py)
 scratch=$(mktemp -d "$root/run.XXXXXXXX")
 export TMPDIR="$scratch" TMP="$scratch" TEMP="$scratch"
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p .raven
-d=$(mktemp -d "$PWD/.raven/composer-native.XXXXXXXX")
-echo "$d"
+if [ "$#" -ne 1 ] || [ ! -d "$1" ] || [ -n "$(ls -A "$1")" ]; then
+    echo 'expected a fresh empty stage directory' >&2
+    exit 1
+fi
+d=$1
 mise exec -- odin build odin/stream_composer/example -vet -collection:emaki=odin -debug -out:"$d/app"
 for mode in vim code rich;do
 bundle="$d/Stream Composer $mode.app"
@@ -24,6 +26,8 @@ cat > "$bundle/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 open -n -W --stdout "$d/$mode.out" --stderr "$d/$mode.err" --env MTL_DEBUG_LAYER=1 "$bundle" --args "$mode"
-tail -5 "$d/$mode.out";tail -4 "$d/$mode.err"
-grep -Fxq "NATIVE_OK $mode" "$d/$mode.out" || exit 1
+cat "$d/$mode.out"
+cat "$d/$mode.err" >&2
+awk -f odin/stream_composer/tools/native_stderr.awk "$d/$mode.err" || exit 1
+[ "$(grep -Fxc "NATIVE_OK $mode" "$d/$mode.out" || true)" -eq 1 ] || exit 1
 done

@@ -5,7 +5,45 @@ package stream_composer
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import gt "../../vendor/gekko/gputest"
+import gpu "../../vendor/gekko/gpu"
 import win "../../vendor/gekko/window"
+
+// Empty histories still paint their clipped pane background. Preparation of
+// this case needs no GPU operations, so it can be checked without a device.
+@(test)
+history_empty_prepares_background :: proc(t: ^testing.T) {
+	p: History_Painter
+	p.renderer = (^gpu.Renderer)(rawptr(&p))
+	tr: Transcript
+	tr.view.viewport = {0,0,180,50}
+	tr.view.clip = {10,5,150,45}
+	s: Owner
+	s.transcript.view = tr.view
+	testing.expect(t,frame_visible(&s), "visible history must admit a frame")
+	s.transcript.view.clip = {}
+	testing.expect(t,!frame_visible(&s))
+	s.usable = true
+	testing.expect(t,frame_visible(&s))
+	m := win.Metrics{width=180,height=100,scale=1,pixel_w=180,pixel_h=100,revision=1}
+	testing.expect_value(t,paint_prepare(&p,&tr,m),Error.None)
+	testing.expect(t,p.reserved && p.q == 1 && p.n == 0)
+	testing.expect(t,p.quads[0].bounds == tr.view.viewport && p.quads[0].clip == tr.view.clip)
+	paint_release(&p)
+}
+
+@(test)
+empty_ancestor_clip_has_a_stable_geometry :: proc(t: ^testing.T) {
+	c: Composer
+	testing.expect_value(t,init(&c,{},context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	m := win.Metrics{width=180,height=100,scale=1,pixel_w=180,pixel_h=100,revision=1}
+	testing.expect_value(t,configure(&c,{0,0,180,100},{200,0,10,100},m,true).err,Error.None)
+	v,_ := history_view(&c)
+	testing.expect(t,v.clip == {})
+	r := configure(&c,{0,0,180,100},{250,10,10,20},m,true)
+	after,_ := history_view(&c)
+	testing.expect(t,r.err == .None && !r.redraw && after.clip == {} && after.generation == v.generation)
+}
 
 // Seed an opaque red input surface. The overlay must change only the history
 // clip and retain every submitted sprite even when the CPU projection changes.
@@ -84,7 +122,19 @@ history_gpu_clip_selection_pins_and_budget :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expect_value(t,bleed,0)
-		testing.expect(t,ink>10 && selected>10 && indicator>10)
+		testing.expect(t,ink>10 && selected>10 && indicator == 0)
 	}
 	testing.expect_value(t,paint_destroy(p,tr),Error.None)
+}
+
+// Ancestor clipping must not move the layout origin or the role strip.
+@(test)
+history_clip_preserves_layout_origin :: proc(t: ^testing.T) {
+	v := History_View{viewport={0,0,180,50},clip={10,5,150,45},anchor={7,0},residual=3}
+	rows := [1]Row{{entry={id=7},base=0}}
+	v.rows = rows[:]
+	origin,ok := history_origin(v)
+	testing.expect(t,ok && origin == -3)
+	box := history_row_box(v,origin)
+	testing.expect(t,box.x == 10 && box.y == 5 && box.width == 150 && box.height == 12)
 }

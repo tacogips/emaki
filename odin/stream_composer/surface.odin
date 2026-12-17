@@ -130,6 +130,12 @@ detach_renderer :: proc(c: ^Composer) -> Error {
 }
 
 @(private)
+frame_visible :: proc(s: ^Owner) -> bool {
+	clip := s.transcript.view.clip
+	return s.usable || (clip.width > 0 && clip.height > 0)
+}
+
+@(private)
 scene_rect :: proc(b: gpu.Rect) -> ui.Rect {
 	return {f32(b.x),f32(b.y),f32(b.width),f32(b.height)}
 }
@@ -227,7 +233,7 @@ encode_frame :: proc(c: ^Composer,f: win.Frame) -> (ticket: Frame_Ticket,err: Er
 	   f.metrics != s.viewport.metrics || !win.metrics_valid(f.metrics) {return 0,.Invalid}
 	size := [2]int{f.metrics.pixel_w,f.metrics.pixel_h}
 	if gpu.check_overlay(f.renderer,f.command_buffer,gpu.color_target(f.pass),size) != .None {return 0,.Invalid}
-	if !s.usable && len(s.transcript.view.rows) == 0 {return 0,.Busy}
+	if !frame_visible(s) {return 0,.Busy}
 	id := reserve_ticket()
 	if id == 0 {return 0,.Overflow}
 	if pe := paint_prepare(&p.history,&s.transcript,f.metrics); pe != .None {return 0,pe}
@@ -248,6 +254,11 @@ encode_frame :: proc(c: ^Composer,f: win.Frame) -> (ticket: Frame_Ticket,err: Er
 // Only the owner thread retires resources. A missing completion alone never
 // implies abandonment. A discard receipt requires a definitely unsubmitted buffer.
 @(private)
+retirement_decision :: proc(discard: bool, status: u32) -> policy.Release {
+	return policy.retire(true,true,discard,false,status != 0 && !discard)
+}
+
+@(private)
 reconcile :: proc(c: ^Composer,id: Frame_Ticket,discard: bool) -> Error {
 	s,e := access(c,true)
 	if e != .None {return e}
@@ -257,7 +268,10 @@ reconcile :: proc(c: ^Composer,id: Frame_Ticket,discard: bool) -> Error {
 	if k.ticket == 0 {return .Invalid if discard else .None}
 	if discard && (id == 0 || id != k.ticket) {return .Invalid}
 	status := intrinsics.atomic_load_explicit(&k.status,.Acquire)
-	switch policy.retire(true,true,discard,false,status != 0) {
+	// Disposing an unsubmitted command may invoke its completion handler with
+	// failure. The host's discard receipt proves that callback is not evidence
+	// of GPU submission; retire the open frame as abandoned in that case.
+	switch retirement_decision(discard,status) {
 	case .Hold: return .Busy
 	case .Abandon: return release_pending(s,false,false,true)
 	case .Complete:

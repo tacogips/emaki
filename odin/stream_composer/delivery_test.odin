@@ -7,6 +7,20 @@ import ime "../../vendor/gekko/ime"
 import ed "../editor"
 
 @(test)
+code_busy_delivery_records_session_error :: proc(t: ^testing.T) {
+	c: Composer
+	testing.expect_value(t,init(&c,{},context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	testing.expect_value(t,layout_test(&c).err,Error.None)
+	s,_ := access(&c)
+	s.input.input.code.in_native = true
+	r := deliver(&c,.Insert,"x",ime.MISSING,ime.MISSING)
+	s.input.input.code.in_native = false
+	testing.expect_value(t,r.err,Error.Busy)
+	testing.expect_value(t,s.input.input.text.last,ime.Error.Busy)
+}
+
+@(test)
 composition_gates_submission_cancel_and_focus_transfer :: proc(t: ^testing.T) {
 	for mode in ([2]Mode{.Code,.Rich}) {
 		c: Composer

@@ -8,7 +8,7 @@ import win "../../vendor/gekko/window"
 
 History_View :: struct {
 	rows: []Row,
-	viewport: gpu.Rect,
+	viewport, clip: gpu.Rect,
 	generation: u64,
 	anchor: Position,
 	residual, scroll_x, max_x: f64,
@@ -85,6 +85,7 @@ transcript_apply :: proc(t: ^Transcript,viewport: gpu.Rect,update: ^History_Upda
 		if err := history_stage(h,update); err != .None {return err}
 		total += update.rows
 	}
+	if v.viewport != viewport {v.clip = viewport}
 	v.viewport = viewport
 	v.generation += 1
 	want,frac := t.top,t.fraction
