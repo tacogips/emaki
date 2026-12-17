@@ -10,6 +10,7 @@ package rich_editor
 
 import "core:time"
 import NS "core:sys/darwin/Foundation"
+import rp "../rich_paint"
 import window "../../vendor/gekko/window"
 
 Reading_Session_Status :: enum {
@@ -383,6 +384,11 @@ session_finish :: proc(
 	return r
 }
 
+// One main-thread owner supplies stable panel, allocator and backing memory,
+// title, handler context, callback code and provider context through return.
+// The handler receives `user`; the media draw receives `media.user`.
+// Six-argument calls remain valid: a nil draw leaves media slots empty even
+// with a non-nil media.user. Never attach a media observer during the call.
 run_reading_session :: proc(
 	p: ^Panel,
 	title: string,
@@ -390,6 +396,7 @@ run_reading_session :: proc(
 	handler: Reading_Handler,
 	keys: []Reading_Key,
 	timeout_ms: u32,
+	media := rp.Media_Provider{},
 ) -> Reading_Session_Result {
 	r := Reading_Session_Result{status = .Invalid, err = .Invalid, safe = true}
 	if p == nil {
@@ -442,7 +449,7 @@ run_reading_session :: proc(
 	result, _ := run_window_impl(
 		p,
 		{title = title, width = 820, height = 720, activate = true},
-		{user = user, viewport = reading_viewport},
+		{user = user, viewport = reading_viewport, media = media},
 		handler,
 		&sess,
 	)
