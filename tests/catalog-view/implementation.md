@@ -1152,3 +1152,92 @@ The previous unconditional failure is replaced by checks on the current
 run's evidence, including the named and random replay, mutation outcomes,
 Lean audit, both native modes and production closure. A replay-only pass
 cannot approve the complete workflow. Independent review remains required.
+
+## Review retry: allocation rollback, GPU letterbox/gutter, evidence record
+
+This pass addresses the three blocking findings in
+`tests/catalog-view/review.md` (run against `3512595`). No production
+behavior changes were needed for the rollback paths themselves; the sweeps
+below pin the existing rollback contracts. One small production guard was
+added from the review's non-blocking notes.
+
+Failing-allocator sweeps (`odin/catalog_view/rollback_test.odin`, new, plus a
+`frame_submit` case in `odin/pdf_reader/rollback_test.odin`):
+
+- `test_init_rollback_sweeps` sweeps view-, registry- and cache-allocator
+  positions through `view_build`/`init`; every failure leaves zero consumers,
+  subscriptions, frames and leases, and the sweep ends at a successful init.
+- `test_replace_rollback_sweeps` sweeps the same three allocators through
+  transactional `replace` with a fresh env per position; failures keep the
+  old generation, consumer and subscription intact.
+- `test_set_highlights_rollback_sweep` fails the outer slice and nested
+  `rects` copies mid-staging and verifies the prior ordered highlights and
+  rectangle total survive byte-for-byte, then a successful install.
+- `test_prepare_registry_rollback_sweep` sweeps headless `prepare` over the
+  registry allocator (frame table, ticket, lease/image reserves).
+- `test_prepare_cache_publish_rollback_sweep` sweeps the cache allocator
+  through `publish` (`set_demand`/`cache_request`) with a fresh single-cell
+  view per position; each failure withdraws demand, issues no frame, and the
+  recovery prepare must actually launch the key, proving the physical credit
+  was repaid through `registry_catalog_request_failed` rather than stranded.
+- `test_prepare_gpu_rollback_sweep` sweeps GPU `prepare` with a ready image
+  cell, a missing (label) cell, hover/focus bands, an ordered highlight and
+  an open Select stroke live, crossing `push_label`, `push_band`,
+  `push_rects_f64` and `push_stroke_pts` allocations.
+- `test_frame_submit_inflight_rollback` (pdf_reader) fails the
+  `reg.inflight` reserve inside `ticket_submit` via public `frame_submit`;
+  the frame stays Prepared and abortable with nothing appended.
+- `test_extract_failing_leases_balance_and_stay_consumed` covers absent
+  text, failing `text_layer` (regions never reached) and failing
+  `image_regions` (text lease released), each with balanced lease counters
+  and a `Stale` retry. `test_extract_select_lasso_rollback_sweep` sweeps the
+  extract allocator through `select_lasso` with the same balance and
+  non-replayable checks. The shared fixture gained opt-in fail/has-text and
+  fail/has-regions modes; defaults are unchanged for existing tests.
+
+`sweep corpus: 8 new catalog_view tests + 1 new pdf_reader test; all run in
+both -o:none and -o:speed under the existing check.py native stage.`
+
+GPU geometry (`odin/catalog_view/gpu_test.odin`,
+`tests/catalog-view/pixels.py`):
+
+- The native `clipped_pt` probe now samples inside cell 0's real image below
+  the inherited clip (`pane + (60, 145)`; clip ends at y=128.75, image to
+  y=168.25) instead of the empty area right of column 0, so the
+  `pixels-clip` control now fails the Odin GPU tests at 1x and 2x as well as
+  the Python probes (which also gained the `(70, 150)` clear box).
+- `run_gpu_pixels` gained a letterbox phase: all pages report 2:1 landscape,
+  fitted 120x60 into the 120x160 cell. New captures `letterbox` and
+  `letterbox-clip` (1x and 2x) verify clear letterbox above/below the fitted
+  image, clear inter-card gutter between rows, known fitted-image patches,
+  and the clipped portion of the fitted real image under a clip cutting it
+  at y=108.25. `pixels.py` audits both frames independently; the main
+  clear-box loop now covers only the original eleven frames.
+
+Production guard from review notes: `commit_window` no longer emits
+overscan keys for translation-collapsed cells that `prepare` would skip.
+Deliberate divergence from `design.md` line 89, recorded here: the approved
+design predates public `pc.withdraw_demand`/`pc.demanded` in
+`odin/pdf_cache/core.odin`; `catalog_view` and `pdf_reader` use only those
+public owner-thread procedures and never write cache-core fields.
+
+Execution status for this pass is recorded in `tests/catalog-view/tests.md`;
+the sweeps and GPU additions were written in the editing step and are
+verified by the separate foreground verify step, not claimed here.
+
+## Retry re-audit (file-only, execution pending verify)
+
+Re-read the three review blockers against the current tree. No further
+source defects were found by inspection: `rollback_test.odin` sweeps cover
+init/replace (view/registry/cache allocators), staged `set_highlights`,
+headless and GPU `prepare`/`publish` credit repayment, and failing-lease
+`extract` with non-replayable `Stale` retries, plus
+`test_frame_submit_inflight_rollback` in `pdf_reader`; the GPU fixture's
+`clipped_pt` samples cell 0 below the inherited clip and the 2:1 landscape
+phase captures `letterbox`/`letterbox-clip` at 1x and 2x (native probes and
+independent `pixels.py` audit, with the `pixels-clip` control expecting the
+native messages); `tests.md`'s current-status section supersedes the
+historical records and reports only the previously verified run, with the
+new sweeps/captures marked pending the separate foreground verify step
+(`build:port-raven`, `check.py`, `test:pdf-reader`, `verify:packages`).
+No execution result is claimed in this pass.

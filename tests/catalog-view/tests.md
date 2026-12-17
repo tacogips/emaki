@@ -1,5 +1,82 @@
 # Catalog view tests
 
+## Current status (supersedes all sections below)
+
+The sections below this one are historical records of earlier runs. Their
+exit statuses, test counts and open-blocker statements describe those runs
+only and must not be read as the current state. This section is the current
+record; it is updated from the fresh verification log of the run that
+produced the checked-in sources.
+
+Latest completed verified run before this retry pass (independent review of
+`3512595`, `.raven/catalog-view-workflow.log` mtime 2026-12-18 04:55:23,
+stage manifest `.raven/catalog-view-run.jp5f_gii/manifest.json`, 112 stages,
+verdict pass; commands `mise run build:port-raven`,
+`mise exec -- python -B tests/catalog-view/check.py`,
+`mise run test:pdf-reader`, `mise run verify:packages`, all exit 0):
+
+| Evidence class | Result in that run |
+| --- | --- |
+| Toolchain & baseline | PASS: Odin `dev-2026-12-nightly:709b1cf`, Lean 4.36.0, pinned `.raven/raven`, pinned Quint 0.35.0 Rust backend, reference SHA-256s verified, private scratch under the hashed Odin build root. |
+| Lean proofs | PASS: `Verified.lean` (158 declarations, 123 theorems) and `Replay.lean` (300 declarations, 126 theorems) axiom-audited with standard axioms only; warnings-as-errors compile exit 0. Integer specifications only; no IEEE, allocator, concurrency or GPU claim. |
+| Executable oracle & numeric controls | PASS: 7,747 oracle cases matched across Lean, Odin and the independent Python reference, plus 40 snapshot integration rows in `-o:none` and `-o:speed`, with staged-mirror mutation controls and restoration. |
+| Quint models & public replay | PASS: `model.qnt` 20 named + 100 random traces replayed through the real public transitions plus 3 mutation controls; `turns.qnt` 4,122 states. Bounded finite-state coverage only. |
+| Native unit & work bounds | PASS for the tests then present: 145/145 in `-o:none` and `-o:speed` with `-vet` and memory tracking; virtual-document work bounds at 100, 1,000,000 and max-u32 pages. |
+| Real Metal GPU pixels & lifecycle | PASS for the fixture then present: 11 RGBA captures at 1x and 2x with `MTL_DEBUG_LAYER=1`, 3 pixel controls, GPU failure recovery and 5 lifecycle controls. That fixture had the two gaps in Findings 1-2 below. |
+| External consumer | PASS: real `page_images.deck_source` + supplied OCR sidecar over one shared registry/cache with a `Reader` (`consumer: ok`), `otool -L` system libraries only. |
+| Production closure & independent gates | PASS: compiler source-export closure (43 local production files, zero test sources), `test:pdf-reader` exit 0, `verify:packages` exit 0. |
+
+That run was rejected in `tests/catalog-view/review.md` for three evidence
+omissions, addressed by the retry pass that produced the current sources:
+
+1. Failing-allocator rollback sweeps were missing for `catalog_view`
+   registration (`init`/`replace`), `set_highlights`, `prepare` /
+   `rd.prepare_pages` (headless and GPU) and publish credit repayment,
+   `rd.frame_submit`, and failing-lease `extract`. Added:
+   `odin/catalog_view/rollback_test.odin` (8 tests) and
+   `test_frame_submit_inflight_rollback` in
+   `odin/pdf_reader/rollback_test.odin`. Status: **written, execution
+   pending the separate foreground verify step of this pass**; no pass is
+   claimed here. Expected native inventory when executed: the previous
+   145 tests plus the 8 new catalog tests (the gate counts dynamically).
+2. The 1x/2x GPU fixture was single-column 3:4 with no letterbox or
+   inter-card gutter check, and the native `clipped_pt` probe sat outside
+   cell 0. Fixed in `odin/catalog_view/gpu_test.odin` and
+   `tests/catalog-view/pixels.py`: `clipped_pt` now samples cell 0's clipped
+   real image, and a 2:1 landscape letterbox phase adds `letterbox` and
+   `letterbox-clip` captures at 1x and 2x (clear letterbox, clear gutter,
+   fitted patches, clipped fitted image), audited independently in Python.
+   Status: **written, execution pending the same verify step.**
+3. This file was stale. This section supersedes the historical sections
+   below; after the verify step of this pass, replace the two "pending"
+   statuses above with that run's commands, exit statuses and log/manifest
+   paths, separated by the same evidence classes.
+
+Test-step audit of this pass (file-only, execution pending the same verify
+step; no pass claimed): the cache-publish sweep now gates the cache worker
+before the armed `prepare`, because the worker allocates bitmaps on the
+cache allocator and could otherwise consume the injected failure position
+instead of the publish allocations; its success branch opens the gate and
+settles. The headless and GPU prepare sweeps' caps were raised (96 to 256
+and 128 to 512) so the cap cannot sit below the last registry allocation of
+a successful prepare. `check.py` gained `require_rollback_regressions`,
+called from `stage_native`: it names all eight catalog rollback tests, the
+`frame_submit` case in `odin/pdf_reader/rollback_test.odin`, and the GPU
+letterbox/clip probes and capture frames, rejecting missing, commented-out,
+assertion-free, or sweep-marker-free versions that the dynamic native count
+would otherwise absorb. `test_gate.py` gained
+`test_rollback_and_letterbox_regression_inventory` exercising that guard
+(missing/hidden/stub/unarmed cases and missing frames must fail). This
+test-step pass fixed that control's unmarked-case replacement to remove the
+`fail_text`/`fail_regions` markers outright and added the symmetric
+`fail_regions` case; the previous replacement still contained the marker as
+a substring, so the control could not have failed for the intended reason.
+
+Outstanding integration assumptions are unchanged from the implementation
+record: no concrete PDF decoder is exercised (synthetic PDF-kind callbacks
+plus a real image-book source), and Bukko host paint integration is
+rechecked at embedding time.
+
 ## Independent nested-comment control and current verification
 
 The native inventory must not count declarations inside Odin's nested block
