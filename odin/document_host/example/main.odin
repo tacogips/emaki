@@ -65,14 +65,18 @@ run :: proc() {
 	check(measure_err == .None && !resample, "measure staged rows")
 	at, hit_err := host.hit(&h, 100, 5)
 	check(hit_err == .None && at == 19, "stable rows active")
-	runs := []dv.Run{{from = 0, to = 19, box = lasso.Box{0, 0, 100, 20}}}
-	visible := []dv.Layout_Row{{line = 0, from = 0, to = 19, box = lasso.Box{0, 0, 100, 20}, runs = runs}}
+	runs := []dv.Run{{from = 0, to = 19, box = lasso.Box{0, 0, 100, 20}}, {from = 20, to = 25, box = lasso.Box{0, 20, 50, 40}}}
+	visible := []dv.Layout_Row{{line = 0, from = 0, to = 19, box = lasso.Box{0, 0, 100, 20}, runs = runs[:1]}, {line = 1, from = 20, to = 25, box = lasso.Box{0, 20, 50, 40}, runs = runs[1:]}}
 	stamp, publish_err := host.publish(&h, next_ticket, {viewport = {0, 0, 400, 200}, rows = visible})
 	frame, frame_ok := host.frame(&h, stamp)
-	check(publish_err == .None && frame_ok && len(frame.targets) == 1, "published frame")
+	check(publish_err == .None && frame_ok && len(frame.targets) == 2, "published frame")
+	block, block_ok := host.block_text(&h, stamp, 0)
+	check(block_ok && block == "こんにちは😀", "published block text")
 	_, stale_publish := host.publish(&h, new_ticket, {viewport = {0, 0, 400, 200}, rows = visible})
 	check(stale_publish == .Obsolete, "stale publication rejected")
 	check(host.invalidate(&h) == .None && !host.ticket_current(&h, next_ticket), "invalidate ticket")
+	_, block_ok = host.block_text(&h, stamp, 0)
+	check(!block_ok, "retired block text")
 	check(host.dispatch(&h, host.Focus(true)).err == .None, "focus")
 
 	n, _ := host.length16(&h)

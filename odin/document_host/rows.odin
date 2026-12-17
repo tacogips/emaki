@@ -22,6 +22,7 @@ Stored_Row :: struct {
 	y, h:        f64,
 	start, end:  uint,
 	first, count: int, // slice of State.stops
+	wrap_index: uint,
 }
 
 @(private)
@@ -248,9 +249,17 @@ install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 		return .Out_Of_Memory
 	}
 	at := 0
+	wrap_index: uint
 	for r, i in rows {
+		if i > 0 {
+			if r.start == rows[i - 1].end {
+				wrap_index += 1
+			} else {
+				wrap_index = 0
+			}
+		}
 		copy(new_stops[at:], r.stops)
-		new_rows[i] = Stored_Row{r.y, r.h, r.start, r.end, at, len(r.stops)}
+		new_rows[i] = Stored_Row{r.y, r.h, r.start, r.end, at, len(r.stops), wrap_index}
 		at += len(r.stops)
 	}
 	layout_free(s)
@@ -548,6 +557,21 @@ set_viewport :: proc(h: ^Host, height: f32) -> Error {
 		return e
 	}
 	defer leave(s)
+	// Keep the compatibility setter coherent with the sampled metrics. A
+	// configured height change invalidates shaped rows just like configure.
+	if s.configured && height != s.metrics.height {
+		if math.is_nan(height) || math.is_inf(height) || height < 1 { return .Invalid_Data }
+		if s.row_revision == max(u64) { return .Overflow }
+		if err := dv.set_viewport_height(&s.view, height); err != .None { return from_dv(err) }
+		s.metrics.height = height
+		s.sample_open = false
+		staged_layout_free(s)
+		s.row_revision += 1
+		layout_free(s)
+		s.pref_ok = false
+		dv.invalidate(&s.view)
+		return .None
+	}
 	return from_dv(dv.set_viewport_height(&s.view, height))
 }
 
