@@ -30,18 +30,44 @@ Provider_Rec :: struct {
 	last_src:      string,
 	last_slot_y:   f64,
 	last_slot_h:   f64,
+	last_renderer: ^gpu.Renderer,
+	last_clip:     gpu.Rect,
+	last_clip_px:  gpu.Pixel_Box,
+	last_logical:  [2]f64,
+	last_pixels:   [2]int,
+	last_scale:    [2]f64,
+}
+
+record_request :: proc(rec: ^Provider_Rec, request: ^Block_Request) {
+	rec.last_id = request.id
+	rec.last_selected = request.selected
+	rec.last_from = request.marker_from
+	rec.last_to = request.marker_to
+	rec.last_slot_y = request.media.slot.y
+	rec.last_slot_h = request.media.slot.height
+	rec.last_renderer = request.renderer
+	rec.last_clip = request.media.clip
+	rec.last_clip_px = request.media.clip_px
+	rec.last_logical = request.media.logical
+	rec.last_pixels = request.media.pixels
+	rec.last_scale = request.media.scale
+}
+
+// Recording-only provider for direct Media_Draw probes: it draws nothing, so
+// an unselected Drawn result must settle without touching the encoder.
+record_only_image :: proc(user: rawptr, request: ^Block_Request, image: rich.Image) -> Provider_Result {
+	rec := (^Provider_Rec)(user)
+	rec.image_calls += 1
+	record_request(rec, request)
+	rec.last_src = image.src
+	return .Drawn
 }
 
 record_image :: proc(user: rawptr, request: ^Block_Request, image: rich.Image) -> Provider_Result {
 	rec := (^Provider_Rec)(user)
 	rec.image_calls += 1
-	rec.last_id = request.id
-	rec.last_selected = request.selected
-	rec.last_from = request.marker_from
-	rec.last_to = request.marker_to
+	record_request(rec, request)
 	rec.last_src = image.src
-	rec.last_slot_y = request.media.slot.y
-	rec.last_slot_h = request.media.slot.height
 	if rec.fail_image {
 		return .Failed
 	}
@@ -263,6 +289,80 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 	testing.expect(t, pointer_r.err == .None && pointer_r.consumed)
 	picked, picked_ok := host.selected_text(&h)
 	testing.expect(t, picked_ok && picked == "￼")
+
+	// Direct Media_Draw regression probes (the deps failure that stopped the
+	// previous run): surface_media_draw must satisfy rp.Media_Proc exactly,
+	// copy the embedded Media_Request, prefer draw.renderer over the Surface
+	// context renderer, and fail closed on stale or nil state before any
+	// provider dispatch. The recording provider draws nothing and the image
+	// element is unselected here (selection is the video marker), so no GPU
+	// encoder is touched; the unknown-id probe uses a nil encoder, which the
+	// placeholder path must reject before emitting.
+	{
+		probe: rp.Media_Proc = surface_media_draw
+		testing.expect(t, probe != nil)
+		dummy_owner: gpu.Renderer
+		dummy := &dummy_owner
+		saved_providers := s.providers
+		saved_epoch := s.prepared_epoch
+		saved_ctx_renderer := s.media_ctx.renderer
+		s.providers = Providers{user = &rec, image = record_only_image}
+		slot := gpu.Rect{2, 3, 30, 20}
+		clip := gpu.Rect{9, 9, 11, 13}
+		clip_px := gpu.Pixel_Box{18, 18, 40, 44}
+		req := rp.Media_Request {
+			id      = 3,
+			slot    = slot,
+			clip    = clip,
+			clip_px = clip_px,
+			logical = {100, 60},
+			pixels  = {200, 120},
+			scale   = {2, 2},
+		}
+		draw := rp.Media_Draw{request = req, renderer = renderer}
+		calls0, pcalls0 := rec.image_calls, s.provider_calls
+		s.media_ctx.renderer = dummy
+		testing.expect(t, probe(rawptr(&s.media_ctx), nil, &draw))
+		testing.expect_value(t, rec.image_calls, calls0 + 1)
+		testing.expect_value(t, s.provider_calls, pcalls0 + 1)
+		testing.expect(t, rec.last_renderer == renderer, "draw renderer must win over context renderer")
+		testing.expect(t, rec.last_clip == clip && rec.last_clip_px == clip_px &&
+			rec.last_logical == ([2]f64{100, 60}) && rec.last_pixels == ([2]int{200, 120}) &&
+			rec.last_scale == ([2]f64{2, 2}) && rec.last_slot_y == slot.y && rec.last_slot_h == slot.height &&
+			!rec.last_selected && rec.last_id == 3 && rec.last_from == 1 && rec.last_to == 4,
+			"embedded Media_Request must be copied into Block_Request")
+		draw.renderer = nil
+		testing.expect(t, probe(rawptr(&s.media_ctx), nil, &draw) && rec.last_renderer == dummy,
+			"nil draw renderer must fall back to context renderer")
+		s.media_ctx.renderer = nil
+		testing.expect(t, probe(rawptr(&s.media_ctx), nil, &draw) && rec.last_renderer == nil,
+			"both renderers nil must still settle an unselected recording provider")
+		calls1, pcalls1 := rec.image_calls, s.provider_calls
+		s.prepared_epoch = saved_epoch + 1
+		testing.expect(t, !probe(rawptr(&s.media_ctx), nil, &draw), "stale epoch must fail closed")
+		testing.expect_value(t, rec.image_calls, calls1)
+		testing.expect_value(t, s.provider_calls, pcalls1 + 1)
+		s.prepared_epoch = saved_epoch
+		pcalls2 := s.provider_calls
+		testing.expect(t, !surface_media_draw(nil, nil, &draw))
+		testing.expect(t, !surface_media_draw(rawptr(&s.media_ctx), nil, nil))
+		empty_ctx: media_context
+		testing.expect(t, !surface_media_draw(rawptr(&empty_ctx), nil, &draw))
+		testing.expect_value(t, s.provider_calls, pcalls2)
+		fb0, calls2 := s.provider_fallbacks, rec.image_calls
+		s.media_ctx.renderer = dummy
+		bad_draw := rp.Media_Draw {
+			request  = rp.Media_Request{id = 999, slot = slot, clip = clip, logical = {100, 60}, pixels = {200, 120}, scale = {2, 2}},
+			renderer = dummy,
+		}
+		testing.expect(t, !probe(rawptr(&s.media_ctx), nil, &bad_draw),
+			"unknown id with nil encoder must fail closed")
+		testing.expect_value(t, s.provider_fallbacks, fb0 + 1)
+		testing.expect_value(t, rec.image_calls, calls2)
+		s.providers = saved_providers
+		s.prepared_epoch = saved_epoch
+		s.media_ctx.renderer = saved_ctx_renderer
+	}
 
 	// Clip-edge pattern phase: shrink the pane to 30pt so the image slot
 	// (y0..y0+20) is cut at its first band bottom and the placeholder slot

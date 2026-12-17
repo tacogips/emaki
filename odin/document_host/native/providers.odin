@@ -132,7 +132,7 @@ media_provider :: proc(ctx: ^media_context) -> rp.Media_Provider {
 
 // surface_media_draw is the rich_paint Media_Proc. Returning false poisons
 // the frame: the caller must abort it and never submit.
-surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Request) -> bool {
+surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Draw) -> bool {
 	ctx := (^media_context)(user)
 	if ctx == nil || ctx.surface == nil || media == nil {
 		return false
@@ -160,9 +160,9 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Req
 			source_epoch  = snap.source_epoch,
 			id            = media.id,
 			read_only     = true,
-			renderer      = ctx.renderer,
+			renderer      = media.renderer if media.renderer != nil else ctx.renderer,
 			encoder       = enc,
-			media         = media^,
+			media         = media.request,
 		}
 		return emit_placeholder(&request)
 	}
@@ -180,9 +180,9 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Req
 		marker_to     = el.pos + 3,
 		read_only     = true,
 		selected      = selected,
-		renderer      = ctx.renderer,
+		renderer      = media.renderer if media.renderer != nil else ctx.renderer,
 		encoder       = enc,
-		media         = media^,
+		media         = media.request,
 	}
 	result: Provider_Result
 	switch provider_action_for(s.providers, el) {
