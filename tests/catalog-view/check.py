@@ -25,7 +25,6 @@ fresh .raven/catalog-view-run.* directory, all failures fail closed):
 The replay stage (stage_replay, also runnable alone via --replay-only) covers the Quint
 model, named/random ITF validation, the real gated-worker replay, closure vetting and
 precise mutation controls. NOT covered (see implementation.md, "Outstanding gaps"): the
-large-document work measurements as a gate, and the
 cache-pressure protection policy; the full gate therefore still fails closed.
 """
 
@@ -667,6 +666,28 @@ def require_withdrawal_regressions(source):
             raise Fail(f"required shared-deferral regression {name} has no live assertion")
 
 
+def check_window_work(text):
+    rows = []
+    for line in text.splitlines():
+        if not line.startswith("CATALOG_WORK"):
+            continue
+        fields = line.split()
+        if fields[0] != "CATALOG_WORK" or len(fields) != 11 or not all(
+                re.fullmatch(r"[0-9]+", field) for field in fields[1:]):
+            raise Fail("malformed catalog work sample")
+        rows.append(list(map(int, fields[1:])))
+    expected = [[count, pos] for count in (100, 1_000_000, 2**32-1) for pos in range(3)]
+    if [row[:2] for row in rows] != expected:
+        raise Fail("missing, reordered or duplicate catalog work sample")
+    for count, pos, slots, keys, worker, renders, allocs, peak, capacity, ns in rows:
+        expected_slots = (6, 8, 5 if count % 2 else 6)[pos]
+        if not (slots == keys == expected_slots and worker == renders == pos + 1
+                and 0 < allocs <= 32 and 0 < peak <= 65536 and slots <= capacity <= 32
+                and [allocs, peak, capacity] == rows[0][6:9] and ns > 0):
+            raise Fail(f"unexpected window work for {count} pages at position {pos}")
+    return rows
+
+
 def stage_native(g, lean):
     import pixels
     import pixel_controls
@@ -685,6 +706,7 @@ def stage_native(g, lean):
             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{out_bin}"],
             extra_env={"MTL_DEBUG_LAYER": "1", "CATALOG_PIXELS": str(folder)})
         g.facts[f"native_{mode}_tests"] = validate_native_output(out + err, expected, f"native-{mode}")
+        g.facts[f"window_work_{mode}"] = check_window_work(out + err)
         g.facts[f"snapshots_{mode}"] = check_snapshots(out + err, lean, mode)
         g.facts[f"pixels_{mode}"] = pixels.verify(folder)
     pixel_controls.exercise(g, ROOT, validate_native_output)

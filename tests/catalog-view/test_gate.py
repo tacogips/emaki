@@ -926,5 +926,21 @@ class GateTests(unittest.TestCase):
                 check.validate_replay_closure(report, driver, [mirror], base / "odin-root")
 
 
+class WindowWork(unittest.TestCase):
+    def test_all_positions_and_cost_bounds_required(self):
+        rows = []
+        for count in (100, 1_000_000, 2**32-1):
+            for pos, slots in enumerate((6, 8, 5 if count % 2 else 6)):
+                rows.append(f"CATALOG_WORK {count} {pos} {slots} {slots} {pos+1} {pos+1} 10 28824 32 25")
+        text = "\n".join(rows)
+        self.assertEqual(len(check.check_window_work(text)), 9)
+        for invalid in ("\n".join(rows[:-1]), text+"\n"+rows[-1],
+                        text.replace("5 5 3 3", "5 5 3 0"),
+                        text.replace("10 28824", "11 28825", 1),
+                        text.replace("32 25", "33 25"), text.replace("32 25", "32 nan")):
+            with self.assertRaises(check.Fail):
+                check.check_window_work(invalid)
+
+
 if __name__ == "__main__":
     unittest.main()

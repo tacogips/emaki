@@ -1036,3 +1036,21 @@ after completion. Full output and individual exit statuses are recorded in
 Acceptance remains blocked by shared-cache pressure isolation, catalog Quint
 public-transition replay including stale completion, complete GPU evidence,
 and the remaining proof and integration requirements documented in the review.
+
+### Virtual document work
+
+The native test test_virtual_document_work opens 100, 1,000,000 and
+4,294,967,295 virtual pages with a fixed 248 by 200 viewport, 120 point
+cards and a 32-cell budget. It scrolls to the middle and end via wheel.
+At each position the cache worker blocks for 32 warm prepare/abort cycles.
+The test checks every owner metadata ID, the worker metadata and render ID,
+span membership, one outstanding job, eventual completion and no synchronous
+render. View allocations use a separate tracking allocator. Its peak excludes
+registry, cache and ticket costs. The headless test does not measure GPU time.
+
+Each CATALOG_WORK row records document size, position index, owner metadata
+calls, wanted keys, cumulative worker metadata calls and renders, cumulative
+view allocations, peak view bytes, cell capacity, and mean warm prepare plus
+abort time in nanoseconds. The gate checks the nine rows in each build,
+including the odd last row at max-u32. Time is diagnostic. The gate enforces
+work and storage bounds independently of machine load.

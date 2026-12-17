@@ -10,6 +10,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:mem"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import grid "../page_catalog"
@@ -20,6 +21,7 @@ import rd "../pdf_reader"
 FIX_ID :: u64(0xCA7A)
 
 Fixture :: struct {
+	probe: ^Work_Probe,
 	patches: bool, // opaque asymmetric test image for hardware readback
 	all_meta: bool, // pressure fixtures need every thumbnail to be renderable
 	allow_through: int, // atomic upper bound on render ordinals allowed through the gate
@@ -46,6 +48,7 @@ fix_count :: proc(state: rawptr) -> u32 {
 
 fix_meta :: proc(state: rawptr, pg: u32) -> (page.Page_Meta, bool) {
 	f := (^Fixture)(state)
+	if f.probe != nil {record_page(f.probe, pg, false)}
 	intrinsics.atomic_add(&f.metas, 1)
 	if pg >= f.count {
 		return {}, false
@@ -76,6 +79,7 @@ fix_regions :: proc(state: rawptr, pg: u32, allocator: runtime.Allocator) -> (pa
 
 fix_render :: proc(state: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (page.Rgba_Bitmap, page.Render_Error, page.Resource_Error) {
 	f := (^Fixture)(state)
+	if f.probe != nil {record_page(f.probe, pg, true)}
 	intrinsics.atomic_add(&f.renders, 1)
 	ordinal := intrinsics.atomic_load(&f.renders) // one render worker
 	for intrinsics.atomic_load(&f.gate) {
@@ -825,5 +829,107 @@ test_catalog_waits_for_reader_reconciliation :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, pc.job_count(pc.cache_core(&e.cache)) > 0)
 		testing.expect(t, settle(t, &e))
+	}
+}
+
+// Each lane writes only its own counters. Read worker records after registry_poll
+// consumes its completion. No document-sized instrumentation is needed.
+Work_Probe :: struct {
+	owner: int,
+	local, worker, draws: [128]u32,
+	nlocal, nworker, ndraws, synchronous: int,
+}
+
+record_page :: proc(p: ^Work_Probe, pg: u32, render: bool) {
+	if int(sync.current_thread_id()) == p.owner {
+		if render {
+			p.synchronous += 1
+			return
+		}
+		if p.nlocal < len(p.local) {p.local[p.nlocal] = pg}
+		p.nlocal += 1
+	} else if render {
+		if p.ndraws < len(p.draws) {p.draws[p.ndraws] = pg}
+		p.ndraws += 1
+	} else {
+		if p.nworker < len(p.worker) {p.worker[p.nworker] = pg}
+		p.nworker += 1
+	}
+}
+
+@(test)
+test_virtual_document_work :: proc(t: ^testing.T) {
+	budget: i64
+	for count in ([3]u32{100, 1_000_000, max(u32)}) {
+		e: Env
+		if !env_init(t, &e, count) {return}
+		defer env_destroy(t, &e)
+		p := Work_Probe{owner = int(sync.current_thread_id())}
+		e.fx.probe = &p
+		e.fx.all_meta = true
+		tr: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&tr, e.alloc)
+		defer mem.tracking_allocator_destroy(&tr)
+		o: Owner
+		limits := DEFAULT_LIMITS
+		limits.max_cells = 32
+		h, err := init(&o, &e.reg, env_source(&e), limits, mem.tracking_allocator(&tr))
+		if !testing.expect_value(t, err, Error.None) {return}
+		defer close(h)
+		defer intrinsics.atomic_store(&e.fx.gate, false)
+		if !testing.expect_value(t, set_card_size(h, 120), Error.None) {return}
+		if !testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None) {return}
+		if count == 100 {budget = tr.total_memory_allocated}
+		testing.expect_value(t, tr.total_memory_allocated, budget)
+		allocs := tr.total_allocation_count
+		for pos in 0 ..< 3 {
+			if pos != 0 {
+				before, _ := snapshot(h)
+				target := before.max_scroll * f64(pos) / 2
+				r := wheel(h, {20, 20}, before.scroll-target, .Pixels, true)
+				if !testing.expect(t, r.consumed && r.err == .None) {return}
+			}
+			intrinsics.atomic_store(&e.fx.gate, true)
+			start := time.tick_now()
+			for i in 0 ..< 33 {
+				ticket, perr := prepare(h, nil)
+				if !testing.expect_value(t, perr, Error.None) {return}
+				if !testing.expect(t, rd.frame_abort(ticket)) {return}
+				if i == 0 {
+					for intrinsics.atomic_load(&e.fx.renders) <= pos {
+						if time.tick_since(start) > 5*time.Second {
+							testing.expect(t, false, "no worker progress")
+							return
+						}
+						time.sleep(time.Millisecond)
+					}
+					start = time.tick_now()
+				}
+				testing.expect_value(t, pc.job_count(pc.cache_core(&e.cache)), 1)
+			}
+			ns := i64(time.tick_since(start))/32
+			s, se := snapshot(h)
+			if !testing.expect_value(t, se, Error.None) {return}
+			in_span :: proc(span: grid.Page_Range, id: u32) -> bool {
+				return id >= span.start && id < span.end
+			}
+			testing.expect(t, in_span(s.span, ([3]u32{0, count/2, count-1})[pos]))
+			testing.expect(t, len(s.cells) > 0 && len(s.cells) <= 12)
+			testing.expect_value(t, len(s.cells), int(s.span.end-s.span.start))
+			testing.expect_value(t, len(s.wanted), len(s.cells))
+			for k in s.wanted {testing.expect(t, in_span(s.span, k.page))}
+			testing.expect_value(t, len(s.published_demand), 1)
+			if !testing.expect_value(t, p.nlocal, len(s.cells)) {return}
+			for id, i in p.local[:p.nlocal] {testing.expect_value(t, id, s.span.start+u32(i))}
+			intrinsics.atomic_store(&e.fx.gate, false)
+			if !settle(t, &e) {return}
+			testing.expect_value(t, p.synchronous, 0)
+			if !testing.expect_value(t, p.nworker, pos+1) || !testing.expect_value(t, p.ndraws, pos+1) {return}
+			testing.expect(t, in_span(s.span, p.worker[pos]))
+			testing.expect_value(t, p.draws[pos], p.worker[pos])
+			testing.expect_value(t, tr.total_allocation_count, allocs)
+			fmt.printf("CATALOG_WORK %d %d %d %d %d %d %d %d %d %d\n", count, pos, p.nlocal, len(s.wanted), p.nworker, p.ndraws, allocs, tr.peak_memory_allocated, cap(o.view.cells), ns)
+			p.nlocal = 0
+		}
 	}
 }
