@@ -9,9 +9,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 PROOFS = Path(__file__).resolve().parent / "proofs"
 REQUIRED = {
-    "Publication": {"publication_contract"},
-    "Geometry": {"destination_axis", "clip_axis", "nonempty_clip_axis", "intersect_axis"},
-    "Seek": {"seek_zero", "seek_endpoint", "seek_bound", "seek_monotone", "seek_product_fits_u128"},
+    "Publication": {"publication_contract", "publication_revoked"},
+    "Geometry": {"destination_axis", "clip_axis", "nonempty_clip_axis", "intersect_axis", "intersect_clipped_axis", "visible_source_offsets"},
+    "Seek": {"seek_zero", "seek_empty_duration", "seek_endpoint", "seek_bound", "seek_rounding", "seek_exact", "seek_monotone", "seek_duration_monotone", "seek_product_fits_u128"},
 }
 
 
@@ -75,7 +75,7 @@ def run():
     for name, original in sources.items():
         if (PROOFS / (name + ".lean")).read_bytes() != original:
             raise RuntimeError(f"{name} changed during verification")
-    print("editor video: 10 required theorems, receipt counterexample and restored audit passed")
+    print(f"editor video: {sum(map(len, REQUIRED.values()))} required theorems, receipt counterexample and restored audit passed")
 
 
 if __name__ == "__main__":
