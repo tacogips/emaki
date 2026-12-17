@@ -436,4 +436,48 @@ theorem row_reveal_unique (r rows d : Nat) (h s x : Int) (hr : r < rows)
   exact nearest_unique s x a b h M (Int.natCast_nonneg _) (Int.ofNat_lt.mpr hab)
     hh (Int.le_trans (Int.sub_le_sub_right (Int.ofNat_le.mpr hb) h) (Int.le_max_right _ _)) hx hm best hne
 
+/-- Every successful movement has a representable absolute result and a local
+    row in the document, even when its last row is incomplete. -/
+theorem focusStep_result_row {start stop cols focus r : Nat} {d : Dir}
+    (h : focusStep start stop cols focus d = some r) :
+    let i := r - start
+    let row := i / cols
+    start ≤ r ∧ r < stop ∧ r ≤ 4294967295 ∧
+      row * cols ≤ i ∧ i < (row + 1) * cols ∧ row < rowCount (stop - start) cols := by
+  have valid : start ≤ r ∧ r < stop ∧ 0 < cols := by
+    cases d with
+    | left => have := focusStep_left h; omega
+    | right => have := focusStep_right h; omega
+    | up => have := focusStep_up h; omega
+    | down => have := focusStep_down h; omega
+  have bound : stop ≤ 4294967295 := by
+    unfold focusStep at h
+    split at h
+    · omega
+    · contradiction
+  obtain ⟨lo, hi, hc⟩ := valid
+  obtain ⟨a, b⟩ := row_bounds (r - start) cols hc
+  exact ⟨lo, hi, by omega, a, b, row_lt_rowCount hc (by omega)⟩
+
+theorem focusStep_invalid_iff (start stop cols focus : Nat) (d : Dir) :
+    focusStep start stop cols focus d = none ↔
+      cols = 0 ∨ focus < start ∨ stop ≤ focus ∨ 4294967295 < stop := by
+  unfold focusStep
+  split
+  · simp only [Option.some_ne_none, false_iff]
+    omega
+  · simp only [true_iff]
+    omega
+
+/-- Down past the available cells of a partial last row lands on the last
+    absolute page, including for nonzero document starts. -/
+theorem focusStep_down_saturates {start stop cols focus : Nat}
+    (hc : 0 < cols) (hs : start ≤ focus) (hf : focus < stop)
+    (hu : stop ≤ 4294967295) (hp : stop ≤ focus + cols) :
+    focusStep start stop cols focus .down = some (stop - 1) := by
+  unfold focusStep
+  rw [ite_eq_left ⟨hc, hs, hf, hu⟩]
+  simp only [stepSize, target, Option.some.injEq]
+  omega
+
 end CatalogView

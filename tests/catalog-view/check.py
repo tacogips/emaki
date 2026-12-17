@@ -422,9 +422,27 @@ def stage_audit(g):
     g.facts["test_sources"] = [str(p.relative_to(ROOT)) for p in TEST_SOURCES]
 
 
+def validate_lean_audit(output, minimum):
+    reports = re.findall(
+        r"^axiom audit ok: tests/catalog-view/proofs/Verified\.lean "
+        r"\(([0-9]+) declarations, ([0-9]+) theorems, only propext/Classical\.choice/Quot\.sound\)$",
+        output, re.M)
+    if len(reports) != 1 or not (int(reports[0][0]) >= int(reports[0][1]) >= minimum > 0):
+        raise Fail("expected one complete Raven axiom audit of Verified.lean")
+    return int(reports[0][1])
+
+
 def stage_lean(g, cases_path):
     proofs = HERE / "proofs"
-    text = (proofs / "Verified.lean").read_text()
+    inputs = {name: (proofs / name).read_bytes() for name in ("Verified.lean", "Oracle.lean")}
+    g.facts["lean_sources"] = {name: sha256(data) for name, data in inputs.items()}
+
+    def unchanged():
+        for name, data in inputs.items():
+            if (proofs / name).read_bytes() != data:
+                raise Fail(f"{name} changed between proof and oracle stages")
+
+    text = inputs["Verified.lean"].decode()
     code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", text, flags=re.S))
     if re.search(r"\b(sorry|admit|axiom|unsafe|native_decide|implemented_by|extern)\b|\bIO\b", code):
         raise Fail("Verified.lean uses sorry, admit, axiom, unsafe, native_decide, extern or IO")
@@ -432,11 +450,15 @@ def stage_lean(g, cases_path):
     olean = g.evidence / "olean"
     olean.mkdir()
     env = {"RAVEN_LEAN_OLEAN": str(olean), "LEAN_PATH": str(olean)}
-    g.run("lean-prove", [RAVEN / "raven", "lean", "prove", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
+    _, stdout, stderr = g.run("lean-prove", [RAVEN / "raven", "lean", "prove", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
+    g.facts["lean_audited"] = validate_lean_audit(stdout + "\n" + stderr, g.facts["lean_theorems"])
+    unchanged()
     g.run("lean-olean", ["lean", "--root=tests/catalog-view/proofs", "-DwarningAsError=true", "-o",
                          olean / "Verified.olean", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
+    unchanged()
     _, out, _ = g.run("lean-oracle", ["lean", "--run", "tests/catalog-view/proofs/Oracle.lean"],
                       stdin_path=cases_path, extra_env=env)
+    unchanged()
     return parse_results(out, "lean-oracle")
 
 

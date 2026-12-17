@@ -926,6 +926,37 @@ class GateTests(unittest.TestCase):
                 check.validate_replay_closure(report, driver, [mirror], base / "odin-root")
 
 
+class ProofAudit(unittest.TestCase):
+    def test_exact_report_required(self):
+        ok = ("axiom audit ok: tests/catalog-view/proofs/Verified.lean "
+              "(153 declarations, 118 theorems, only propext/Classical.choice/Quot.sound)")
+        self.assertEqual(check.validate_lean_audit(ok, 49), 118)
+        for bad in ("", ok + "\n" + ok, ok.replace("Verified", "Other"),
+                    ok.replace("118", "48"), ok.replace("153", "100"),
+                    ok.replace("Quot.sound", "sorryAx")):
+            with self.assertRaises(check.Fail):
+                check.validate_lean_audit(bad, 49)
+
+    def test_source_change_after_audit_fails_before_compilation(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(check, "HERE", Path(tmp)):
+            proofs = Path(tmp) / "proofs"
+            proofs.mkdir()
+            target = proofs / "Verified.lean"
+            target.write_text("theorem sample : True := by trivial")
+            (proofs / "Oracle.lean").write_text("import Verified")
+            gate = mock.Mock(evidence=Path(tmp), facts={})
+
+            def mutate(*args, **kwargs):
+                target.write_text("theorem replacement : True := by trivial")
+                return 0, ("axiom audit ok: tests/catalog-view/proofs/Verified.lean "
+                           "(1 declarations, 1 theorems, only propext/Classical.choice/Quot.sound)"), ""
+
+            gate.run.side_effect = mutate
+            with self.assertRaisesRegex(check.Fail, "Verified.lean changed"):
+                check.stage_lean(gate, Path(tmp) / "cases")
+            gate.run.assert_called_once()
+
+
 class WindowWork(unittest.TestCase):
     def test_all_positions_and_cost_bounds_required(self):
         rows = []
