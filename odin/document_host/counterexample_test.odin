@@ -1,6 +1,7 @@
 #+test
 package document_host
 
+import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:testing"
@@ -138,6 +139,12 @@ admission_and_checked_end_boundaries :: proc(t: ^testing.T) {
 	testing.expect(t, ok && end == max(u64))
 	_, ok = checked_end(6, 0, 5)
 	testing.expect(t, !ok, "start past limit even with zero length")
+	end, ok = checked_end(0, 0, 0)
+	testing.expect(t, ok && end == 0, "zero range at zero limit")
+	end, ok = checked_end(5, 5, 10)
+	testing.expect(t, ok && end == 10, "range ending exactly at the limit")
+	_, ok = checked_end(5, 6, 10)
+	testing.expect(t, !ok, "one past the limit from inside")
 }
 
 @(test)
@@ -247,6 +254,20 @@ index16_partial_allocation_failure_frees_first_array :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(track.bad_free_array), 0)
 		mem.tracking_allocator_destroy(&track)
 	}
+	// The empty index allocates the same two arrays (one sentinel entry
+	// each), so both ordinals fault cleanly with no leak.
+	for ordinal in 1 ..= 2 {
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		f := Faulty{inner = mem.tracking_allocator(&track), fail_at = ordinal, enabled = true}
+		idx, err := index16_build("", faulty_allocator(&f))
+		testing.expect_value(t, err, Error.Out_Of_Memory)
+		testing.expectf(t, f.hit, "empty ordinal %d was never requested", ordinal)
+		testing.expect(t, idx.bytes == nil && idx.units == nil)
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+		mem.tracking_allocator_destroy(&track)
+	}
 	// The unfaulted build through the same tracking allocator is leak-clean.
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
@@ -275,11 +296,17 @@ geometry_box_and_range_flooring_counterexamples :: proc(t: ^testing.T) {
 	testing.expect(t, iok && inner == Box{2, 3, 8, 9}, "containment returns the inner box")
 	_, tok := visible_intersection(Box{0, 0, 10, 10}, Box{10, 0, 20, 10})
 	testing.expect(t, !tok, "edge-touching boxes have no positive-area intersection")
+	r, ok = visible_intersection(Box{-10, -10, 0, 0}, Box{-5, -20, 5, 5})
+	testing.expect(t, ok && r == Box{-5, -10, 0, 0}, "negative-coordinate intersection is exact")
 
 	// Distance tie broken by byte also when the lower byte comes first.
 	stops := []Stop{{byte = 3, x = 50}, {byte = 5, x = 0}}
 	idx, idx_ok := choose_stop(stops, 25)
 	testing.expect(t, idx_ok && idx == 0)
+	// Equal distance and byte: primary beats secondary when it comes first.
+	stops = []Stop{{byte = 7, x = 4}, {byte = 7, x = 4, secondary = true, ordinal = 0}}
+	idx, idx_ok = choose_stop(stops, 4)
+	testing.expect(t, idx_ok && idx == 0, "primary beats secondary when it comes first")
 
 	// Largest coordinates strictly inside the lattice limit stay exact.
 	just_in := f64((1 << 42) - 1)
@@ -292,6 +319,10 @@ geometry_box_and_range_flooring_counterexamples :: proc(t: ^testing.T) {
 	testing.expect(t, kok && key == (1 << 52) - 512)
 	key, kok = lattice_key(-half_in)
 	testing.expect(t, kok && key == -((1 << 52) - 512))
+	key, kok = lattice_key(1)
+	testing.expect(t, kok && key == 1024, "unit coordinate keys to one lattice step")
+	key, kok = lattice_key(-1)
+	testing.expect(t, kok && key == -1024)
 
 	// A range wholly inside one surrogate pair collapses to the empty range
 	// at the pair start; a range running past the terminal unit clamps to it.
@@ -313,4 +344,95 @@ geometry_box_and_range_flooring_counterexamples :: proc(t: ^testing.T) {
 	testing.expect_value(t, units_at(euro, 1), u64(0))
 	testing.expect_value(t, units_at(euro, 2), u64(0))
 	testing.expect_value(t, units_at(euro, 3), u64(1))
+}
+
+// The binary searches that replaced the O(N) Band copies on the publish
+// path (row_window_rows / slot_window_rows in publication.odin) must agree
+// with a brute-force linear window over every clip in a touching-edge grid,
+// including the snapped slot tops at fractional scroll. The mutant anchors
+// in check.py sit on the two touching-edge comparisons; the grid clips at
+// exactly those edges kill them.
+@(test)
+publication_window_rows_counterexamples :: proc(t: ^testing.T) {
+	// Exact touching-edge cases first (also the mutant killing cases).
+	trio := [3]Stored_Row{{y = 0, h = 10}, {y = 10, h = 10}, {y = 20, h = 10}}
+	f, l := row_window_rows(trio[:0], 0, 100)
+	testing.expect(t, f == 0 && l == 0, "row window over no rows")
+	for clip in ([4][2]f64{{10, 10}, {20, 10}, {0, nan64()}, {nan64(), 10}}) {
+		f, l = row_window_rows(trio[:], clip[0], clip[1])
+		testing.expectf(t, f == 0 && l == 0, "empty row clip %v", clip)
+	}
+	f, l = row_window_rows(trio[:], 10, 20)
+	testing.expect(t, f == 1 && l == 2, "row clip touching both edges")
+	f, l = row_window_rows(trio[:], -5, 10)
+	testing.expect(t, f == 0 && l == 1, "row clip bottom touches second top")
+
+	// Brute-force agreement over a large band stack and a clip grid that
+	// lands on, inside, and between every edge class.
+	big := make([dynamic]Stored_Row, 0, 600)
+	defer delete(big)
+	for i in 0 ..< 600 {
+		append(&big, Stored_Row{y = f64(i) * 10, h = 10})
+	}
+	for top_i in -1 ..= 40 {
+		for bot_i in -1 ..= 40 {
+			ct, cb := f64(top_i) * 10, f64(bot_i) * 10
+			gf, gl := row_window_rows(big[:], ct, cb)
+			wf, wl := 600, 600
+			if ct < cb {
+				wf = 600
+				for row, i in big {
+					if row.y + row.h > ct { wf = i; break }
+				}
+				wl = wf
+				for wl < 600 && big[wl].y < cb { wl += 1 }
+			} else {
+				wf, wl = 0, 0
+			}
+			if gf != wf || gl != wl {
+				fmt.eprintln("row window mismatch:", top_i, bot_i, gf, gl, wf, wl)
+				testing.expect(t, false, "row_window_rows disagrees with brute force")
+			}
+		}
+	}
+
+	// Slot windows snap once at ceil(y - scroll) + scroll; the brute force
+	// recomputes that snapped band independently, then applies the same
+	// touching-edge exclusions in document coordinates.
+	slots := [4]Media_Slot{{y = 0, h = 10}, {y = 10, h = 10}, {y = 25, h = 10}, {y = 40, h = 5}}
+	for scroll in ([4]f64{0, 0.5, 9.5, 100}) {
+		for top_i in -1 ..= 10 {
+			for bot_i in -1 ..= 10 {
+				ct, cb := f64(top_i) * 5, f64(bot_i) * 5
+				gf, gl := slot_window_rows(slots[:], scroll, ct, cb)
+				wf, wl := 0, 0
+				if ct < cb {
+					wf, wl = len(slots), len(slots)
+					for slot, i in slots {
+						snapped := math.ceil(slot.y-scroll) + scroll
+						if snapped + slot.h > ct { wf = i; break }
+					}
+					wl = wf
+					for wl < len(slots) {
+						snapped := math.ceil(slots[wl].y-scroll) + scroll
+						if !(snapped < cb) { break }
+						wl += 1
+					}
+				}
+				if gf != wf || gl != wl {
+					fmt.eprintln("slot window mismatch:", scroll, top_i, bot_i, gf, gl, wf, wl)
+					testing.expect(t, false, "slot_window_rows disagrees with brute force")
+				}
+			}
+		}
+	}
+	// Integral scroll: a clip bottom exactly at a snapped top excludes the
+	// slot (the check.py mutant anchor), and a clip top exactly at a snapped
+	// bottom excludes it from below.
+	f, l = slot_window_rows(slots[:], 0, 0, 10)
+	testing.expect(t, f == 0 && l == 1, "slot clip bottom touches snapped top")
+	f, l = slot_window_rows(slots[:], 0, 10, 25)
+	testing.expect(t, f == 1 && l == 2, "slot clip edges touch snapped bands")
+	f, l = slot_window_rows(slots[:], 0, 45, 50)
+	testing.expect(t, f == 4 && l == 4, "slot clip below all snapped bands")
 }

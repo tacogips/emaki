@@ -33,15 +33,38 @@ shape key (owned display bytes, rebased spans/marks/blocks, width) matches exact
 selection backgrounds are rebuilt per line into owned background slices and
 painted on the published path, merging only touching/overlapping visual
 intervals so disjoint bidi selection pieces never paint over the glyphs
-between them. An unchanged prepare (same epoch, source version, model
+between them. Glyphless whitespace (spaces/tabs) falls back to the
+positive intervals between neighbouring bracketing position stops
+(positions are visual-x ordered) whose byte intervals overlap the
+selection, so whitespace-only selections paint instead of collapsing
+to dropped zero-width points. An unchanged prepare (same epoch, source version, model
 generation, selection, scroll, metrics, fit, live stamp) returns the stamp
 with no shaping, measure, publish or provider work (`warm_reuses`). A
-scroll-only, selection-only or scale-only change republishes through
-`surface_prepare_warm`: retained shapes and the Host's active measured
-index are reused with no per-line compare/shape/stage/measure, only the
-visible window (found by binary search over the retained line tops) is
-projected, and `fast_reuses` counts these. `lines_compared` /
-`lines_shaped` / `shaped_lines` count the cold path. Media stacks snap
+scroll-only or selection-only change republishes through
+`surface_prepare_warm`, gated on the current `host.row_ticket` still
+matching the ticket the retained index was published under: retained
+shapes and the Host's active measured index are reused with no per-line
+compare/shape/stage/measure, only the visible window (found by binary
+search over the retained line tops and snapped slot tops) is projected,
+elements are reused from a cache sorted once per (source epoch, DV
+version), and `fast_reuses` counts these. If `host.search`,
+`host.invalidate` or `host.invalidate_rows` retired the Host index
+behind the Surface's back, the ticket no longer matches (and
+`host.media_slots` reports none), so warm prepare declines with
+`handled=false` and the cold path restages from the retained shapes
+instead of failing with `.Layout`; owned media lists are only swapped
+into the Surface after `host.publish` succeeds, and marker splits
+binary-search the first candidate element instead of scanning every
+earlier element per run. A scale-only or width-only resize
+retires the old Host stamp immediately in `surface_resize` via
+`host.configure` (advancing the geometry epoch / row_revision) and
+takes the cold path; a scale-only change reuses the retained logical
+plans by exact shape key with no reshaping (`shaped_lines` unchanged).
+`lines_compared` / `lines_shaped` / `shaped_lines` count the cold path.
+In the Host, `publish` finds its visible row and slot windows by binary
+search directly over the stored rows and snapped slot bands
+(`row_window_rows`/`slot_window_rows` in `publication.odin`) instead of
+copying every band into a temporary slice. Media stacks snap
 once at `ceil(slot top - scroll)` (`media_geo` in `native/published.odin`,
 mirrored in `publication.odin` validation, hit search and bounds), so a
 fractional scroll cannot widen the clip a point beyond the raw slot.
@@ -154,7 +177,14 @@ backgrounds, exact `deps` directory memberships plus recursive
 direct-import scans (gputest/smoke forbids retained for native and
 example), and an explicit post-conversion registration recheck in
 `imp_client_character_index` (in addition to the existing
-`client_geometry_current` stamp recheck).
+`client_geometry_current` stamp recheck). This visit additionally
+repairs the warm-prepare ticket gate (search/invalidate/
+invalidate_rows fall back to cold instead of failing `.Layout`),
+scale-only resize retirement via `host.configure` in
+`surface_resize`, glyphless-whitespace selection intervals, and the
+O(N)/O(M) publish/warm scans (direct binary searches plus a
+once-per-epoch sorted-elements cache); see tests.md. All results
+remain pending the separate verify step.
 
 The finite window probe republishes the selection before asking AppKit
 for geometry. Intersecting the requested bytes with the first visual row

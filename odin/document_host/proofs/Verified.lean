@@ -165,6 +165,29 @@ theorem windowSpec_empty_clip {n : Nat} {y h : Nat → Int} {t b : Int}
   have hmem := mem_windowSpec.mp hi
   exact hempty hmem.2.1
 
+/-- No bands, no window: the binary-search cut indices of an empty stack
+    are both zero, matching `row_window_rows`/`slot_window_rows` on empty
+    installs. -/
+theorem windowSpec_no_bands {y h : Nat → Int} {t b : Int} :
+    windowSpec 0 y h t b = [] := by
+  simp [windowSpec]
+
+/-- The admitted window never exceeds the installed band count, whatever
+    the clip: production cut indices satisfy `first ≤ last ≤ n`. -/
+theorem windowSpec_length_le {n : Nat} {y h : Nat → Int} {t b : Int} :
+    (windowSpec n y h t b).length ≤ n := by
+  unfold windowSpec
+  have hle := List.length_filter_le (fun i => decide (t < b ∧ t < y i + h i ∧ y i < b)) (List.range n)
+  rw [List.length_range] at hle
+  exact hle
+
+/-- Clamping a window start into `[lo, hi]` stays inside the interval and
+    never exceeds its bottom, the arithmetic behind `max(lo, first)` in
+    the production window searches. -/
+theorem window_clamp_bounds (first lo hi : Int) (_hlo : lo ≤ hi) :
+    lo ≤ max first lo ∧ min (max first lo) hi ≤ hi ∧ max first lo ≤ max (max first lo) hi :=
+  by omega
+
 /-- A caret stop reduced to its comparison key: (distance, byte, secondary, ordinal).
     Production `choose_stop`/`stop_less` in geometry.odin minimises exactly this
     lexicographic key, with `sec01 = if secondary then 1 else 0` (primary wins). -/
@@ -470,5 +493,47 @@ theorem filter_eq_nil_of_all_gt (us : List Nat) (want : Nat)
   intro y hy
   have hnot : ¬ y ≤ want := by have := h y hy; omega
   simp [hnot]
+
+/-- Below the cap the count step is the plain shift-and-add, matching the
+    digit branch of `vim_step` before the `COUNT_MAX` clamp engages. -/
+theorem capCount_below_cap (c d : Nat) (h : c * 10 + d ≤ 10000) :
+    capCount c d = c * 10 + d := by
+  unfold capCount
+  omega
+
+/-- A zero-length range starting inside the limit is always contained. -/
+theorem checkedOk_zero_length (s limit : Nat) (h : s ≤ limit) :
+    checkedOk s 0 limit = true := by
+  unfold checkedOk
+  rw [decide_eq_true_iff]
+  exact ⟨h, Nat.zero_le _⟩
+
+/-- Fitting a slot to its own natural width keeps the width. -/
+theorem fitW_fit_self (w : Nat) : fitW w w true = w := by
+  simp [fitW]
+
+/-- Flooring a request naming the last unit of a three-element list lands
+    on that last unit's index. -/
+theorem floorPos_pair_last : floorPos [0, 1, 2] 2 = 2 := by
+  simp [floorPos]
+
+/-- A zero serial is never admitted, through the same soundness spec as
+    `admission_sound`. -/
+theorem admission_zero_serial_rejected (current candidate : PublicationIdentity)
+    (latest : Nat) (used : Bool) (h0 : candidate.serial = 0) :
+    admission current candidate latest used = false := by
+  unfold admission
+  rw [decide_eq_false_iff_not]
+  rintro ⟨_, _, _, hne⟩
+  exact hne h0
+
+/-- A zero-height stack step is always rejected, matching `stack_step`
+    requiring a positive step. -/
+theorem stackOk_zero_height_rejected (total limit : Nat) :
+    stackOk total 0 limit = false := by
+  unfold stackOk
+  rw [decide_eq_false_iff_not]
+  rintro ⟨h1, _⟩
+  omega
 
 end Emaki.DocumentHost
