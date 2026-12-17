@@ -217,3 +217,55 @@ index16_partial_allocation_failure_frees_first_array :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(track.allocation_map), 0)
 	testing.expect_value(t, len(track.bad_free_array), 0)
 }
+
+@(test)
+geometry_box_and_range_flooring_counterexamples :: proc(t: ^testing.T) {
+	// visible_intersection returns the exact max/min box (the oracle vectors
+	// already pin the ok flag; here the coordinates and idempotence are pinned).
+	r, ok := visible_intersection(Box{0, 0, 10, 10}, Box{5, 5, 20, 20})
+	testing.expect(t, ok && r == Box{5, 5, 10, 10})
+	r2, ok2 := visible_intersection(r, Box{5, 5, 20, 20})
+	testing.expect(t, ok2 && r2 == r, "intersection is idempotent")
+	inner, iok := visible_intersection(Box{2, 3, 8, 9}, Box{0, 0, 20, 20})
+	testing.expect(t, iok && inner == Box{2, 3, 8, 9}, "containment returns the inner box")
+	_, tok := visible_intersection(Box{0, 0, 10, 10}, Box{10, 0, 20, 10})
+	testing.expect(t, !tok, "edge-touching boxes have no positive-area intersection")
+
+	// Distance tie broken by byte also when the lower byte comes first.
+	stops := []Stop{{byte = 3, x = 50}, {byte = 5, x = 0}}
+	idx, idx_ok := choose_stop(stops, 25)
+	testing.expect(t, idx_ok && idx == 0)
+
+	// Largest coordinates strictly inside the lattice limit stay exact.
+	just_in := f64((1 << 42) - 1)
+	key, kok := lattice_key(just_in)
+	testing.expect(t, kok && key == (1 << 52) - 1024)
+	key, kok = lattice_key(-just_in)
+	testing.expect(t, kok && key == -((1 << 52) - 1024))
+	half_in := f64(1 << 42) - 0.5
+	key, kok = lattice_key(half_in)
+	testing.expect(t, kok && key == (1 << 52) - 512)
+	key, kok = lattice_key(-half_in)
+	testing.expect(t, kok && key == -((1 << 52) - 512))
+
+	// A range wholly inside one surrogate pair collapses to the empty range
+	// at the pair start; a range running past the terminal unit clamps to it.
+	idx16, ierr := index16_build("😀x")
+	testing.expect_value(t, ierr, Error.None)
+	defer index16_destroy(&idx16)
+	n, nerr := normalize16(idx16, {location = 0, length = 1})
+	testing.expect(t, nerr == .None && n.actual == Range16{} && n.from == 0 && n.to == 0)
+	n, nerr = normalize16(idx16, {location = 2, length = 999})
+	testing.expect(t, nerr == .None && n.actual.location == 2 && n.actual.length == 1 && n.from == 4 && n.to == 5)
+	testing.expect_value(t, units_at(idx16, 4), u64(2))
+	testing.expect_value(t, units_at(idx16, 5), u64(3))
+	testing.expect_value(t, units_at(idx16, 999), u64(3))
+
+	// Interior bytes of a three-byte scalar floor to its start.
+	euro, eerr := index16_build("€x")
+	testing.expect_value(t, eerr, Error.None)
+	defer index16_destroy(&euro)
+	testing.expect_value(t, units_at(euro, 1), u64(0))
+	testing.expect_value(t, units_at(euro, 2), u64(0))
+	testing.expect_value(t, units_at(euro, 3), u64(1))
+}

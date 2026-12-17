@@ -28,8 +28,9 @@ logical line separately, stages rows through the Host ticket protocol and
 publishes one text+media geometry. Per-line plans are reused when an exact
 shape key (owned display bytes, rebased spans/marks/blocks, width) matches exactly;
 selection backgrounds are rebuilt per line into owned background slices and
-painted on the published path. An unchanged prepare (same epoch, selection,
-scroll, metrics, fit, live stamp) returns the stamp with no shaping,
+painted on the published path. An unchanged prepare (same epoch, source
+version, model generation, selection, scroll, metrics, fit, live stamp)
+returns the stamp with no shaping,
 measure, publish or provider work (`warm_reuses`); `lines_compared` /
 `lines_shaped` / `shaped_lines` count the rest. `surface_encode_published`
 binary-searches the visible window with `row_window`, refuses more than
@@ -77,8 +78,11 @@ is not cloned (videos get default playback from the rich package itself).
 
 `proofs/Verified.lean` now also proves the `fitH` proportional-error bound
 (`q*w ≤ h*w' < (q+1)*w`), `fitH` exactness at `w' = w`, `filter_eq_take`
-for strictly increasing prefix lists (greatest-prefix characterization of
-`floorPos`), `floorPos` monotonicity, `visible_intersection` idempotence
+for strictly increasing prefix lists, the greatest-prefix characterization
+of `floorPos` (`floorPos_take_eq_filter`: the taken prefix of length
+`floorPos + 1` is exactly the units at most the request, with
+`floorPos_take_spec`/`floorPos_roundtrip_take` for membership and
+boundary round-trips), `floorPos` monotonicity, `visible_intersection` idempotence
 and translation invariance, the `windowSpec` interval property under
 ordered-band monotonicity, and the combined `chooseStop` membership +
 minimality spec. `proofs/Oracle.lean` emits `window`, `inter` and `stop`
@@ -89,9 +93,15 @@ compare in both modes.
 check.py now also runs single-change mutants against the publication replay
 (serial skip), the interaction replay (preferred-x goal reset) and the
 native path (transparent selection backgrounds must fail the published
-highlight readback), each with a clean baseline. The allocation sweep
-additionally faults rich clone, configure/sample/stage/measure/publish
-ordinals with the same retry-and-preserve contract. The deps gate requires
+highlight readback), each with a clean baseline. The test visit added three
+geometry mutants killed by the oracle vectors (fit minimum-one height,
+row_window touching bottom edge, visible_intersection touching edge) and
+empty-list Lean boundary theorems (`floorPos_nil`, `chooseStop_nil`,
+`filter_eq_nil_of_all_gt`); see tests.md. Pending the separate verify step. The allocation sweep
+additionally faults rich clone, lasso start/move/release,
+configure/sample/stage/measure/publish ordinals with the same
+retry-and-preserve contract, and the native surface test faults every
+recoverable `rich_layout` build ordinal and rebuilds cleanly. The deps gate requires
 `odin/document_host/native` (and Gekko window/gpu/text) in both the native
 and example closures, forbids it in the headless closures, and asserts
 exact directory membership. The window smoke uses the published
@@ -102,9 +112,25 @@ required).
 
 ## Verification status
 
-Pending the separate Riela verify step, which runs `check.py` in the
-foreground. Unexecuted in this implementation visit (file tools only): all
-groups. Report any result from that run against the fresh
-`.raven/document-host-*/commands.log` it prints; an incomplete manifest
-(`status: "incomplete"`) is not a pass. Per-run logs stay under the active
-Raven home; see tests.md for reproduction commands.
+Last completed verify run (audited in review.md): exit 0, 103 commands,
+manifest `status: "complete"` with all groups passed, log at
+`.raven/document-host-7x74pjer/commands.log`
+(mirrored to `.raven/document-host-workflow.log`). That run was then
+rejected on review findings; this visit addresses them (warm-frame key
+now includes source version/generation, client tests cover flipped
+conversion, next-responder forwarding, Shift/Ctrl modifier routing and
+an exact live character index, the allocation sweep faults lasso
+start/move/release, the native test faults every `rich_layout` build
+ordinal, and Lean gains the `floorPos` greatest-prefix theorems).
+
+The finite window probe republishes the selection before asking AppKit
+for geometry. Intersecting the requested bytes with the first visual row
+once preserves the logical UTF-16 range across multiple glyphs and visual
+reordering. The probe requires location 0 and length 3 for こんに. Its
+watchdog is joined and destroyed before allocator accounting.
+
+The debug window run observed eight native calls, nine independent edit
+rejections, two resizes, three completed GPU submissions and zero leaks
+or invalid frees. The client test drains deferred releases while the
+responder chain and counter are alive. Run the native tests on the main
+thread. The full verification and independent review remain pending.

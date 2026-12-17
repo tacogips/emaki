@@ -132,9 +132,9 @@ theorem floorPos_zero (us : List Nat) : floorPos us 0 ≤ us.length := by
   have := List.length_filter_le (fun u => decide (u ≤ 0)) us
   omega
 
-/-- The returned index is bounded for every request, not just zero. This does
-    not establish greatest-prefix correctness, which also needs ordering and a
-    zero sentinel. -/
+/-- The returned index is bounded for every request, not just zero.
+    Greatest-prefix correctness under ordering and a passing head is
+    proved below (`floorPos_take_eq_filter`, `floorPos_take_spec`). -/
 theorem floorPos_bounded (us : List Nat) (want : Nat) : floorPos us want ≤ us.length := by
   unfold floorPos
   have := List.length_filter_le (fun u => decide (u ≤ want)) us
@@ -350,6 +350,50 @@ theorem filter_eq_take_of_sorted (us : List Nat) (hsorted : us.Pairwise (· < ·
       rw [List.filter_cons, ite_eq_right (show ¬decide (x ≤ want) = true from by simp [hx]), hnil]
       simp
 
+/-- Greatest-prefix characterization of `floorPos`: when the head unit
+    passes the request, the taken prefix of length `floorPos + 1` is
+    exactly the filtered list of units at most the request. Together
+    with `filter_eq_take_of_sorted` this says the element at index
+    `floorPos` is the greatest unit at most the request, and the next
+    element (if any) exceeds it. -/
+theorem floorPos_succ_eq_filter_length (x : Nat) (xs : List Nat) (want : Nat) (hx : x ≤ want) :
+    floorPos (x :: xs) want + 1 =
+      ((x :: xs).filter (fun u => decide (u ≤ want))).length := by
+  have hhead : (x :: xs).filter (fun u => decide (u ≤ want)) =
+      x :: xs.filter (fun u => decide (u ≤ want)) := by
+    simp [hx]
+  unfold floorPos
+  rw [hhead, List.length_cons]
+  omega
+
+theorem floorPos_take_eq_filter (x : Nat) (xs : List Nat) (want : Nat) (hx : x ≤ want)
+    (hsorted : (x :: xs).Pairwise (· < ·)) :
+    (x :: xs).take (floorPos (x :: xs) want + 1) =
+      (x :: xs).filter (fun u => decide (u ≤ want)) := by
+  rw [filter_eq_take_of_sorted _ hsorted]
+  congr 1
+  exact floorPos_succ_eq_filter_length x xs want hx
+
+/-- Every element of the greatest prefix is at most the request, and
+    every element of the list at most the request lies in the prefix:
+    the prefix is exactly the units `≤ want`, so a request naming a
+    unit present in the list round-trips to that unit's index. -/
+theorem floorPos_take_spec (x : Nat) (xs : List Nat) (want : Nat) (hx : x ≤ want)
+    (hsorted : (x :: xs).Pairwise (· < ·)) (y : Nat) :
+    y ∈ (x :: xs).take (floorPos (x :: xs) want + 1) ↔ y ∈ (x :: xs) ∧ y ≤ want := by
+  rw [floorPos_take_eq_filter x xs want hx hsorted]
+  constructor
+  · intro hy
+    have hm := List.mem_filter.mp hy
+    exact ⟨hm.1, of_decide_eq_true hm.2⟩
+  · intro hy
+    exact List.mem_filter.mpr ⟨hy.1, by simp [hy.2]⟩
+
+theorem floorPos_roundtrip_take (x : Nat) (xs : List Nat) (want : Nat) (hx : x ≤ want)
+    (hsorted : (x :: xs).Pairwise (· < ·)) (hmem : want ∈ (x :: xs)) :
+    want ∈ (x :: xs).take (floorPos (x :: xs) want + 1) :=
+  (floorPos_take_spec x xs want hx hsorted want).mpr ⟨hmem, Nat.le_refl want⟩
+
 /-- Contained `visible_intersection` is idempotent, and translating both
     boxes by the same offset translates the intersection by that offset. -/
 theorem visible_intersection_idem (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 : Int) :
@@ -380,5 +424,25 @@ theorem windowSpec_interval {n : Nat} {y h : Nat → Int}
 theorem chooseStop_spec {l : List StopKey} {w : StopKey}
     (hw : chooseStop l = some w) : w ∈ l ∧ ∀ s ∈ l, ¬ lessKey s w := by
   refine ⟨chooseStop_mem hw, fun s hs => chooseStop_minimal hw hs⟩
+
+/-- Empty-list boundaries matching the production helpers: an empty unit
+    index floors every request to position 0 (`floor_prefix` on an empty
+    index), and an empty stop list has no winner (`choose_stop` empty). -/
+theorem floorPos_nil (want : Nat) : floorPos [] want = 0 := by
+  simp [floorPos]
+
+theorem chooseStop_nil : chooseStop ([] : List StopKey) = none :=
+  rfl
+
+/-- When every unit exceeds the request the filtered prefix is empty, so
+    `floorPos` is 0 by truncated subtraction; the greatest-prefix
+    characterization above applies only once the head unit passes. -/
+theorem filter_eq_nil_of_all_gt (us : List Nat) (want : Nat)
+    (h : ∀ u ∈ us, want < u) :
+    us.filter (fun u => decide (u ≤ want)) = [] := by
+  rw [List.filter_eq_nil_iff]
+  intro y hy
+  have hnot : ¬ y ≤ want := by have := h y hy; omega
+  simp [hnot]
 
 end Emaki.DocumentHost

@@ -6,6 +6,7 @@ package document_host_native
 // outline and frame poisoning through real Gekko readbacks. Expected pixels
 // come from the fixed synthetic media rects below, not from the dispatch.
 
+import "base:runtime"
 import "core:math"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
@@ -41,6 +42,41 @@ Provider_Rec :: struct {
 	last_logical:  [2]f64,
 	last_pixels:   [2]int,
 	last_scale:    [2]f64,
+}
+
+// One-shot allocation fault injector for rich_layout build probes below.
+Native_Faulty :: struct {
+	inner:   runtime.Allocator,
+	count:   int,
+	fail_at: int,
+	hit:     bool,
+	enabled: bool,
+}
+
+native_faulty_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+	f := (^Native_Faulty)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		if f.enabled {
+			f.count += 1
+			if f.count == f.fail_at {
+				f.hit = true
+				return nil, .Out_Of_Memory
+			}
+		}
+	}
+	return f.inner.procedure(f.inner.data, mode, size, alignment, old, old_size, loc)
+}
+
+native_faulty_allocator :: proc(f: ^Native_Faulty) -> runtime.Allocator {
+	return runtime.Allocator{procedure = native_faulty_proc, data = f}
 }
 
 record_request :: proc(rec: ^Provider_Rec, request: ^Block_Request) {
@@ -517,6 +553,59 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect(t, overlay_evict(c, OVERLAY_MAX_BYTES))
 		testing.expect_value(t, c.bytes, 0)
 	}
+	// Eviction skips pinned entries wherever they sit (not only at the
+	// head), accounts their cost out of the byte total, and refuses a
+	// single entry larger than the whole cache without mutating anything.
+	{
+		c2: Overlay_Cache
+		c2.entries = make([dynamic]^Sprite_Entry, 0, 3)
+		defer overlay_destroy(&c2)
+		keep_a := new(Sprite_Entry)
+		keep_a.pinned, keep_a.cost = true, 2
+		drop_b := new(Sprite_Entry)
+		drop_b.cost = 2
+		keep_c := new(Sprite_Entry)
+		keep_c.pinned, keep_c.cost = true, 2
+		append(&c2.entries, keep_a, drop_b, keep_c)
+		c2.bytes = 6
+		testing.expect(t, overlay_evict(&c2, OVERLAY_MAX_BYTES - 5))
+		testing.expect(t, len(c2.entries) == 2 && c2.entries[0] == keep_a && c2.entries[1] == keep_c)
+		testing.expect_value(t, c2.bytes, 4)
+		testing.expect(t, !overlay_evict(&c2, OVERLAY_MAX_BYTES + 1))
+		testing.expect(t, len(c2.entries) == 2 && c2.bytes == 4)
+	}
+	// Liang-Barsky clipping of the lasso overlay segments: exact cut
+	// points on each edge, a diagonal entering through the corner region,
+	// and wholly-outside / point segments.
+	{
+		cut_x0, cut_y0, cut_x1, cut_y1, cok := clip_segment(10, 10, 90, 50, 100, 100)
+		testing.expect(t, cok && cut_x0 == 10 && cut_y0 == 10 && cut_x1 == 90 && cut_y1 == 50)
+		_, _, _, _, cok = clip_segment(-20, 0, -10, 50, 100, 100)
+		testing.expect(t, !cok, "segment wholly left of the pane")
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(-10, 5, 30, 5, 100, 100)
+		testing.expect(t, cok && cut_x0 == 0 && cut_y0 == 5 && cut_x1 == 30 && cut_y1 == 5)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(90, 5, 110, 5, 100, 100)
+		testing.expect(t, cok && cut_x0 == 90 && cut_x1 == 100)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(5, -10, 5, 30, 100, 100)
+		testing.expect(t, cok && cut_x0 == 5 && cut_y0 == 0 && cut_y1 == 30)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(-10, -10, 10, 30, 100, 100)
+		testing.expect(t, cok && cut_x0 == 0 && cut_y0 == 10 && cut_x1 == 10 && cut_y1 == 30)
+		cut_x0, cut_y0, cut_x1, cut_y1, cok = clip_segment(5, 5, 5, 5, 100, 100)
+		testing.expect(t, cok && cut_x0 == 5 && cut_y0 == 5 && cut_x1 == 5 && cut_y1 == 5)
+		_, _, _, _, cok = clip_segment(-5, 5, -5, 5, 100, 100)
+		testing.expect(t, !cok, "point segment outside the pane")
+	}
+	// Hop label suffixes copy runes (including multibyte) until depth or
+	// the zero terminator, whichever comes first.
+	{
+		buf: [64]u8
+		tgt := host.Hop_Target{depth = 2, label = {'a', 'é', 0}}
+		testing.expect_value(t, hop_label_text(tgt, buf[:]), "aé")
+		tgt = host.Hop_Target{depth = 0, label = {'a', 'b', 'c'}}
+		testing.expect_value(t, hop_label_text(tgt, buf[:]), "")
+		tgt = host.Hop_Target{depth = 3, label = {'a', 0, 'b'}}
+		testing.expect_value(t, hop_label_text(tgt, buf[:]), "a")
+	}
 
 	// Upstream reproduction (documented in implementation.md):
 	// RL.layout_block passes viewport.w to push_block, so a 20pt block in a
@@ -539,6 +628,47 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		pv := rl.view(&plan)
 		testing.expect(t, len(pv.raw_media) >= 1 && pv.raw_media[0].rect.w == 200,
 			"RL.layout_block width bug reproduced (viewport width used)")
+	}
+	// RL allocation faults: fail every recoverable allocation ordinal of
+	// one rich_layout build in turn. Each injected failure must be
+	// requested, and the same workspace/plan must rebuild cleanly once
+	// the fault is removed (no poisoned plan is reused).
+	{
+		probe_font, probe_fst := t_.named_font("Helvetica")
+		testing.expect_value(t, probe_fst, t_.Status.Ok)
+		probe_content := rl.Content{text = "Hello wide world"}
+		probe_opts := rl.Options{
+			inputs = rl.Inputs{viewport = {0, 0, 200, 1 << 20}, wrap_width = 200, wrap = true},
+			font = t_.Text_Style_Spec{size = FONT_SIZE, weight = 400, line_height = LINE_HEIGHT, family = probe_font},
+		}
+		nf := Native_Faulty{inner = context.allocator}
+		baseline_ws: rl.Workspace
+		testing.expect_value(t, rl.workspace_init(&baseline_ws, native_faulty_allocator(&nf)), rl.Error.None)
+		baseline_plan: rl.Plan
+		nf.count, nf.fail_at, nf.hit, nf.enabled = 0, 0, false, true
+		testing.expect_value(t, rl.build(&baseline_plan, &baseline_ws, probe_content, probe_opts), rl.Error.None)
+		total_build := nf.count
+		testing.expect(t, total_build > 0, "RL build performs recoverable allocations")
+		rl.plan_destroy(&baseline_plan)
+		rl.workspace_destroy(&baseline_ws)
+		surfaced_build := 0
+		for ordinal in 1 ..= total_build {
+			ws: rl.Workspace
+			testing.expect_value(t, rl.workspace_init(&ws, native_faulty_allocator(&nf)), rl.Error.None)
+			plan: rl.Plan
+			nf.count, nf.fail_at, nf.hit, nf.enabled = 0, ordinal, false, true
+			ferr := rl.build(&plan, &ws, probe_content, probe_opts)
+			testing.expectf(t, nf.hit, "RL build ordinal %d was never requested", ordinal)
+			if ferr != .None {
+				surfaced_build += 1
+			}
+			nf.enabled = false
+			testing.expect_value(t, rl.build(&plan, &ws, probe_content, probe_opts), rl.Error.None)
+			testing.expect(t, len(rl.view(&plan).rows) > 0, "RL rebuild after fault shapes rows")
+			rl.plan_destroy(&plan)
+			rl.workspace_destroy(&ws)
+		}
+		testing.expectf(t, surfaced_build > 0, "no RL build ordinal surfaced an allocation error")
 	}
 	// Clip-edge pattern phase: shrink the pane to 30pt so the image slot
 	// (y0..y0+20) is cut at its first band bottom and the placeholder slot

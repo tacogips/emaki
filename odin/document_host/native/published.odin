@@ -261,7 +261,8 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	if s.prepared && s.has_stamp && s.warm_valid {
 		if snap_w, sok := host.snapshot(s.host); sok {
 			if scroll_w, wok := host.scroll_top(s.host); wok {
-				if snap_w.source_epoch == s.warm_epoch && snap_w.selection.anchor == s.warm_anchor &&
+				if snap_w.source_epoch == s.warm_epoch && snap_w.version == s.warm_version &&
+				   snap_w.generation == s.warm_generation && snap_w.selection.anchor == s.warm_anchor &&
 				   snap_w.selection.head == s.warm_head && scroll_w == s.warm_scroll &&
 				   s.width == s.warm_width && s.height == s.warm_height && s.scale == s.warm_scale && s.fit == s.warm_fit {
 					if _, fok := host.frame(s.host, s.stamp); fok {
@@ -618,6 +619,8 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	s.prepared = true
 	s.shaped_lines += rebuilt_lines
 	s.warm_epoch = snap.source_epoch
+	s.warm_version = snap.version
+	s.warm_generation = snap.generation
 	s.warm_anchor = snap.selection.anchor
 	s.warm_head = snap.selection.head
 	if sc, sok2 := host.scroll_top(s.host); sok2 {
@@ -863,7 +866,13 @@ text_bounds_in_rows :: proc(
 		}
 		return caret_x, cy0, caret_x, cy1, from_b, from_b, true
 	}
-	rep_from, rep_to = from_b, to_b
+	// A multi-glyph request covers the union of its glyphs. Intersect
+	// with the row once, independently of visual (including bidi) order.
+	rep_from = max(from_b, base + row.visual.bytes.from)
+	rep_to = min(to_b, base + row.visual.bytes.to)
+	if rep_from >= rep_to {
+		return 0, 0, 0, 0, 0, 0, false
+	}
 	found_any := false
 	ux0, ux1 := 0.0, 0.0
 	for g in row.ime.glyphs {
@@ -877,12 +886,6 @@ text_bounds_in_rows :: proc(
 				ux1 = f64(g.x1)
 			}
 			found_any = true
-			if gf > rep_from {
-				rep_from = gf
-			}
-			if gt < rep_to {
-				rep_to = gt
-			}
 		}
 	}
 	if !found_any {
@@ -952,7 +955,7 @@ surface_bounds16 :: proc(s: ^Surface, r: host.Range16) -> (x0, y0, x1, y1: f64, 
 			end_u = total_u
 		}
 	}
-	from_b, from_u := units16_to_byte(s.host, r.location)
+	from_b, _ := units16_to_byte(s.host, r.location)
 	to_b, _ := units16_to_byte(s.host, end_u)
 	rows: []rl.Row
 	base: uint
@@ -1010,6 +1013,6 @@ surface_bounds16 :: proc(s: ^Surface, r: host.Range16) -> (x0, y0, x1, y1: f64, 
 	}
 	act_from := byte_to_units16(s.host, rep_from)
 	act_to := byte_to_units16(s.host, rep_to)
-	_ = from_u
+	if act_to < act_from {return 0, 0, 0, 0, {}, false}
 	return bx0, by0, bx1, by1, {location = act_from, length = act_to - act_from}, true
 }

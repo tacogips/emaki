@@ -50,6 +50,8 @@ Surface :: struct {
 	// shaping, measure, publish or provider work.
 	warm_valid:     bool,
 	warm_epoch:     u64,
+	warm_version:   u64,
+	warm_generation: u64,
 	warm_anchor:    uint,
 	warm_head:      uint,
 	warm_scroll:    f32,

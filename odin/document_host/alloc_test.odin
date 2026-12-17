@@ -242,6 +242,28 @@ run_scenario :: proc(t: ^testing.T, f: ^Faulty, map_a: runtime.Allocator, sink: 
 		// Restore the entries source for the publish step below.
 		step(f, &out, &h, "a￼b", true, do_bind, &b2)
 	}
+	// Lasso faults: start/move/release allocate stroke state through the
+	// recoverable allocator; each failure is retried from the same stroke.
+	// No frame is published yet here, so release stays pending (never an
+	// emitted selection the scenario would have to release).
+	{
+		do_lasso_start :: proc(user: rawptr) -> Result {
+			return lasso_start((^Host)(user), {-10, -10})
+		}
+		do_lasso_move_a :: proc(user: rawptr) -> Result {
+			return lasso_move((^Host)(user), {50, -10})
+		}
+		do_lasso_move_b :: proc(user: rawptr) -> Result {
+			return lasso_move((^Host)(user), {50, 50})
+		}
+		do_lasso_release :: proc(user: rawptr) -> Result {
+			return lasso_release((^Host)(user), {-10, 50})
+		}
+		step(f, &out, &h, "one\ntwo", true, do_lasso_start, &h)
+		step(f, &out, &h, "one\ntwo", true, do_lasso_move_a, &h)
+		step(f, &out, &h, "one\ntwo", true, do_lasso_move_b, &h)
+		step(f, &out, &h, "one\ntwo", true, do_lasso_release, &h)
+	}
 	// Publication faults: configure/sample/stage/measure/publish each alloc
 	// through the fault allocator; every failure is counted and retried.
 	{

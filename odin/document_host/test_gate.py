@@ -546,11 +546,16 @@ document_host native_render: scale=2 size=400x200 ink=9603 highlight=3212/3840
 """
 smoke = """Metal API Validation Enabled
 smoke: first frame committed and settled (5 rows)
+smoke: native callbacks=8 direct_dispatches=9 synthetic_stimuli=5
 smoke: synthetic pointer, scroll, copy and edit rejection verified (selected "こんに")
 smoke: resized frame 400.0x240.0 settled with highlight [0, 3]; closing
+document_host window_smoke: leaks=0 bad_frees=0
 document_host window_smoke: ok frames=3 submitted=3 completed=3 resizes=2 real_events_ignored=0
 """
 for pixels, window_log, expected in (
+    (readbacks, smoke.replace("callbacks=8", "callbacks=0"), "missing or unordered"),
+    (readbacks, smoke.replace("leaks=0", "leaks=1"), "missing or unordered"),
+    (readbacks, smoke + "document_host window_smoke: leaks=2 bad_frees=0\n", "conflicting callback"),
     (readbacks.replace("draw replay ok", ""), smoke, "missing settlement replay"),
     (readbacks.replace("draw replay ok", "draw replay ok\ndraw replay ok"), smoke, "missing settlement replay"),
     (readbacks.replace("732/960", "0/960"), smoke, "invalid readback"),

@@ -220,9 +220,9 @@ adapter_handle_key :: proc(s: ^Surface, event: rawptr, shortcuts_only: bool) -> 
 		case 126:
 			return surface_key(s, {special = .Up, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
 		case 115:
-			return surface_key(s, {special = .Home, cmd = true, shift = shift}).consumed
+			return surface_key(s, {special = .Home, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
 		case 119:
-			return surface_key(s, {special = .End, cmd = true, shift = shift}).consumed
+			return surface_key(s, {special = .End, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
 		}
 		r := event_first_rune(event)
 		if r == 0 {
@@ -231,7 +231,9 @@ adapter_handle_key :: proc(s: ^Surface, event: rawptr, shortcuts_only: bool) -> 
 		res := surface_key(s, {rune = r, cmd = true, ctrl = ctrl, alt = alt, shift = shift})
 		return res.consumed || res.read_only
 	}
-	if shortcuts_only {
+	// Plain (unmodified or shift-only) keys belong to keyDown:;
+	// ctrl/alt-modified keys are recognized shortcuts offered here too.
+	if shortcuts_only && !ctrl && !alt {
 		return false
 	}
 	switch keycode {
@@ -244,9 +246,9 @@ adapter_handle_key :: proc(s: ^Surface, event: rawptr, shortcuts_only: bool) -> 
 	case 126:
 		return surface_key(s, {special = .Up, shift = shift, ctrl = ctrl, alt = alt}).consumed
 	case 115:
-		return surface_key(s, {special = .Home, shift = shift}).consumed
+		return surface_key(s, {special = .Home, shift = shift, ctrl = ctrl, alt = alt}).consumed
 	case 119:
-		return surface_key(s, {special = .End, shift = shift}).consumed
+		return surface_key(s, {special = .End, shift = shift, ctrl = ctrl, alt = alt}).consumed
 	case 51, 117: // deleteBackward / deleteForward keys
 		if ctrl || alt {
 			return false

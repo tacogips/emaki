@@ -470,6 +470,12 @@ MUTANTS = [
      "admission_rejects_every_stale_field", "admission_rejects_every_stale_field"),
     ("operator_yank_allowed", "vim.odin", "case 'd', 'c', 'y':", "case 'd', 'c':",
      "pending_operators_swallow_motions", "pending_operators_swallow_motions"),
+    ("fit_no_min_one", "geometry.odin", "fh = max(1, i64(q))", "fh = i64(q)",
+     "fit mismatch:", "lean_vectors_match_production_helpers"),
+    ("window_touching_bottom_included", "geometry.odin", "if bands[mid].y >= clip_bottom {",
+     "if bands[mid].y > clip_bottom {", "window mismatch:", "lean_vectors_match_production_helpers"),
+    ("inter_touching_visible", "geometry.odin", "return r, r.x0 < r.x1 && r.y0 < r.y1",
+     "return r, r.x0 <= r.x1 && r.y0 < r.y1", "inter mismatch:", "lean_vectors_match_production_helpers"),
 ]
 
 
@@ -705,7 +711,7 @@ def mutations_native_overlay():
         if which == "mutant":
             (tree / PKG / rel).write_text(src.replace(old, new))
         proc = run("odin", "test", tree / PKG / "native", "-vet", COLL.replace("=odin", "=" + str(tree / "odin")),
-                   "-o:none", "-debug", ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={test}",
+                   "-o:none", "-debug", "-define:ODIN_TEST_INLINE=true", TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={test}",
                    f"-out:{tree}/t", env=env, expect=0 if which == "clean" else None,
                    label=f"native mutant {which}")
         if which == "clean":
@@ -784,7 +790,7 @@ def native_render():
     traces, marker = DRAW_TRACES_CACHE
     env = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": traces}
     for mode, flags in MODES:
-        proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
+        proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, "-define:ODIN_TEST_INLINE=true", TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
                    env=env, label=f"native render {mode}")
         finished(proc.stdout, f"native -o:{mode}", 16)
         rows = re.findall(r"^document_host native_render: scale=([0-9]+) size=([0-9]+)x([0-9]+) ink=([0-9]+) highlight=([0-9]+)/([0-9]+)$",
@@ -805,14 +811,20 @@ def native_render():
         markers = [
             "Metal API Validation Enabled",
             "smoke: first frame committed and settled",
+            "smoke: native callbacks=8 direct_dispatches=9 synthetic_stimuli=5",
             'smoke: synthetic pointer, scroll, copy and edit rejection verified (selected "こんに")',
             "smoke: resized frame",
             "settled with highlight [0, 3]; closing",
+            "document_host window_smoke: leaks=0 bad_frees=0",
             "document_host window_smoke: ok",
         ]
         positions = [text.find(m) for m in markers]
         if any(text.count(m) != 1 for m in markers) or positions != sorted(positions):
             fail(f"window smoke -o:{mode}: missing or unordered native evidence")
+        for prefix, wanted in (("smoke: native callbacks=", markers[2]),
+                               ("document_host window_smoke: leaks=", markers[-2])):
+            if [line for line in text.splitlines() if line.startswith(prefix)] != [wanted]:
+                fail(f"window smoke -o:{mode}: conflicting callback or allocator evidence")
         results = re.findall(r"^document_host window_smoke: ok frames=([0-9]+) submitted=([0-9]+) completed=([0-9]+) resizes=([0-9]+) real_events_ignored=[0-9]+$",
                              text, re.MULTILINE)
         if len(results) != 1:

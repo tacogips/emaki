@@ -26,6 +26,21 @@ client_range :: proc(loc, length: u64) -> NS._NSRange {
 	return {NS.UInteger(loc), NS.UInteger(length)}
 }
 
+@(private)
+imp_flipped_view :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
+	return true
+}
+
+// Counts keyDown: forwards through the shared client ivar slot, which
+// here holds a raw ^int counter instead of a Surface.
+@(private)
+imp_counting_key_down :: proc "c" (self: rawptr, _: NS.SEL, _: rawptr) {
+	if slot, ok := client_slot(self); ok && slot^ != nil {
+		p := (^int)(rawptr(slot^))
+		p^ += 1
+	}
+}
+
 @(test)
 document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
@@ -109,6 +124,7 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	intrinsics.objc_send(nil, (^NS.Object)(vptr), "cut:", rawptr(nil))
 	intrinsics.objc_send(nil, (^NS.Object)(vptr), "paste:", rawptr(nil))
 	intrinsics.objc_send(nil, (^NS.Object)(vptr), "undo:", rawptr(nil))
+	intrinsics.objc_send(nil, (^NS.Object)(vptr), "redo:", rawptr(nil))
 	c->doCommandBySelector(intrinsics.objc_find_selector("deleteBackward:"))
 	after, _ := host.text(&h)
 	testing.expect(t, after == before && after == body)
@@ -154,7 +170,7 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", plain_x)))
 	before_focus, _ := host.text(&h)
 	// Cmd+Left maps to a logical-line special through the shortcut path.
-	cmd_left := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("\uf702"), NS.AT("\uf702"), false, 123)
+	cmd_left := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, client_str("\uf702"), client_str("\uf702"), false, 123)
 	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", cmd_left)))
 	after_cmd, _ := host.text(&h)
 	testing.expect_value(t, after_cmd, before_focus)
@@ -177,11 +193,87 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	testing.expect(t, live_rect.size.height > 0 && u64(probe.location) == 0 && u64(probe.length) == 1)
 	center := NS.Point{live_rect.origin.x + live_rect.size.width / 2, live_rect.origin.y + live_rect.size.height / 2}
 	live_idx := c->characterIndexForPoint(center)
-	testing.expect(t, u64(live_idx) <= 1, "live character index inside first scalar")
+	// The screen point must invert to exactly the panel point whose
+	// published hit is the expected index (no tautological range check).
+	bx0, by0, bx1, by1, _, bok := surface_bounds16(&s, {location = 0, length = 1})
+	testing.expect(t, bok)
+	expected_idx, eok := surface_character_index16(&s, (bx0 + bx1) / 2, (by0 + by1) / 2)
+	testing.expectf(t, eok && u64(live_idx) == expected_idx, "live character index %v != panel hit %v", u64(live_idx), expected_idx)
 	// Unfocused Escape is not consumed by the shortcut path.
 	testing.expect_value(t, host.dispatch(&h, host.Focus(false)).err, host.Error.None)
 	esc := AK.Event.keyEventWithType(.KeyDown, {0, 0}, {}, 0, 0, nil, NS.AT("\u001b"), NS.AT("\u001b"), false, 53)
 	testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", esc)))
+
+	// Modifier routing: Shift+Cmd+Left extends to the line start, Ctrl+R
+	// is a consumed read-only redo denial, and text is unchanged by both.
+	testing.expect_value(t, host.dispatch(&h, host.Focus(true)).err, host.Error.None)
+	testing.expect_value(t, host.set_selection16(&h, {location = 4, length = 0}, false).err, host.Error.None)
+	before_mod, _ := host.text(&h)
+	shift_cmd := transmute(AK.EventModifierFlags)NS.UInteger((1 << 20) | (1 << 17))
+	shift_cmd_left := AK.Event.keyEventWithType(.KeyDown, {0, 0}, shift_cmd, 0, 0, nil, client_str("\uf702"), client_str("\uf702"), false, 123)
+	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", shift_cmd_left)))
+	sel = c->selectedRange()
+	testing.expectf(t, u64(sel.location) == 0 && u64(sel.length) == 4, "Shift+Cmd+Left selection %v+%v", u64(sel.location), u64(sel.length))
+	ctrl_flags := transmute(AK.EventModifierFlags)NS.UInteger(1 << 18)
+	ctrl_r := AK.Event.keyEventWithType(.KeyDown, {0, 0}, ctrl_flags, 0, 0, nil, NS.AT("r"), NS.AT("r"), false, 15)
+	testing.expect(t, bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", ctrl_r)), "Ctrl+R redo denied but consumed")
+	after_mod, _ := host.text(&h)
+	testing.expect_value(t, after_mod, before_mod)
+
+	// Unknown modified shortcuts are forwarded to the next responder
+	// exactly once by keyDown:, never to interpretKeyEvents:.
+	{
+		rcount := 0
+		rcls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSResponder"), "EmakiDocumentClientNextResponder", 0)
+		testing.expect(t, rcls != nil)
+		if rcls != nil {
+			testing.expect(t, bool(ObjC.class_addIvar(rcls, CLIENT_IVAR, size_of(rawptr), 3, "^v")))
+			testing.expect(t, bool(ObjC.class_addMethod(rcls, ObjC.sel_registerName("keyDown:"), auto_cast imp_counting_key_down, "v@:@")))
+			ObjC.objc_registerClassPair(rcls)
+			rraw := intrinsics.objc_send(rawptr, (^NS.Object)(rcls), "alloc")
+			rview := intrinsics.objc_send(rawptr, (^NS.Object)(rraw), "init")
+			testing.expect(t, rview != nil)
+			if rview != nil {
+				// AppKit autoreleases the former next responder on detach.
+				// Drain that work while both endpoints and the counter live.
+				defer (^NS.Object)(rview)->release()
+				defer client_detach(rview)
+				NS.scoped_autoreleasepool()
+				if slot, sok := client_slot(rview); sok {
+					slot^ = (^Surface)(rawptr(&rcount))
+				}
+				intrinsics.objc_send(nil, (^NS.Object)(vptr), "setNextResponder:", rview)
+				cmd_q := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("q"), NS.AT("q"), false, 12)
+				testing.expect(t, !bool(intrinsics.objc_send(bool, (^NS.Object)(vptr), "performKeyEquivalent:", cmd_q)), "unknown Cmd+Q not consumed by shortcut path")
+				intrinsics.objc_send(nil, (^NS.Object)(vptr), "keyDown:", cmd_q)
+				testing.expect_value(t, rcount, 1)
+				intrinsics.objc_send(nil, (^NS.Object)(vptr), "setNextResponder:", rawptr(nil))
+			}
+			ObjC.objc_disposeClassPair(rcls)
+		}
+	}
+
+	// The flipped view takes top-left coordinates directly. AppKit converts
+	// them to bottom-left window coordinates exactly once, including height.
+	{
+		fcls := ObjC.objc_allocateClassPair(intrinsics.objc_find_class("NSView"), "EmakiDocumentClientFlippedView", 0)
+		testing.expect(t, fcls != nil)
+		if fcls != nil {
+			testing.expect(t, bool(ObjC.class_addMethod(fcls, ObjC.sel_registerName("isFlipped"), auto_cast imp_flipped_view, "B@:")))
+			ObjC.objc_registerClassPair(fcls)
+			fraw := intrinsics.objc_send(^AK.View, (^AK.View)(fcls), "alloc")
+			fview := intrinsics.objc_send(^AK.View, fraw, "initWithFrame:", NS.Rect{{0, 0}, {100, 20}})
+			testing.expect(t, fview != nil)
+			if fview != nil {
+				frect := client_panel_rect_to_screen(rawptr(fview), 0, 2, 10, 6)
+				testing.expectf(t, f64(frect.origin.y) == 20 - 2 - 6 && f64(frect.size.height) == 6, "flipped rect conversion y=%v", f64(frect.origin.y))
+				flx, fly, flok := client_screen_point_to_panel(rawptr(fview), f64(frect.origin.x) + 5, f64(frect.origin.y) + 3)
+				testing.expect(t, flok && flx == 5 && fly == 5, "flipped point conversion round trip")
+				(^NS.Object)(fview)->release()
+			}
+			ObjC.objc_disposeClassPair(fcls)
+		}
+	}
 
 	// Upstream reproduction (documented in implementation.md): the Gekko
 	// IME session mutates its document inside insert_text before any host

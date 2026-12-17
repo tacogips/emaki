@@ -68,6 +68,7 @@ Event :: struct {
 }
 
 App :: struct {
+	ctx: runtime.Context,
 	win:         ^window.Window,
 	stage:       Stage,
 	started:     time.Time,
@@ -318,7 +319,7 @@ settled :: proc(a: ^App, snap: window.Gpu_Snapshot) -> bool {
 }
 
 tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
-	context = runtime.default_context()
+	context = app.ctx
 	a := &app
 	if a.win == nil || a.stage == .Closing || a.failed {
 		return
@@ -431,7 +432,6 @@ send_input :: proc(a: ^App) -> bool {
 		return false
 	}
 	a.native_callbacks += 1
-	a.direct_dispatches += 0
 	if a.sink.copies != 1 || string(a.sink.last[:a.sink.n]) != "こんに" {
 		fail("copy did not reach the recording sink")
 		return false
@@ -448,7 +448,7 @@ send_input :: proc(a: ^App) -> bool {
 	}
 	before, _ := host.text(&a.h)
 	// insertText:/setMarkedText: always reject.
-	xs := NS.String.alloc()->initWithBytes(raw_data("x"), NS.UInteger(1), NS.UTF8StringEncoding)
+	xs := NS.String.alloc()->initWithBytes(raw_data(string("x")), NS.UInteger(1), NS.UTF8StringEncoding)
 	intrinsics.objc_send(nil, cv, "insertText:replacementRange:", NS.id(xs), NS._NSRange{0, 0})
 	a.native_callbacks += 1
 	intrinsics.objc_send(nil, cv, "setMarkedText:selectedRange:replacementRange:", NS.id(xs), NS._NSRange{0, 0}, NS._NSRange{0, 0})
@@ -458,13 +458,19 @@ send_input :: proc(a: ^App) -> bool {
 	a.native_callbacks += 1
 	intrinsics.objc_send(nil, cv, "paste:", rawptr(nil))
 	a.native_callbacks += 1
+	// Pointer selection invalidates the published frame. Refresh it before
+	// AppKit queries the new selection, using the window's allocator.
+	if _, err := native.surface_prepare_published(&a.surface); err != .None {
+		fail(fmt.tprintf("selection layout failed: %v", err))
+		return false
+	}
 	// firstRectForCharacterRange: + characterIndexForPoint: live round trip.
 	{
 		actual := NS._NSRange{999, 0}
 		rect := intrinsics.objc_send(NS.Rect, cv, "firstRectForCharacterRange:actualRange:", NS._NSRange{0, 3}, &actual)
 		a.native_callbacks += 1
-		if rect.size.height <= 0 || actual.location != 0 {
-			fail(fmt.tprintf("first rect missing (%v x %v, actual %v)", rect.size.width, rect.size.height, actual.location))
+		if rect.size.height <= 0 || actual.location != 0 || actual.length != 3 {
+			fail(fmt.tprintf("first rect missing (%v x %v, actual %v+%v)", rect.size.width, rect.size.height, actual.location, actual.length))
 			return false
 		}
 		center := NS.Point{rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2}
@@ -533,9 +539,11 @@ main :: proc() {
 		fmt.eprintln("usage: smoke --smoke (finite window smoke only)")
 		os.exit(2)
 	}
+	parent := context.allocator
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
 	context.allocator = mem.tracking_allocator(&track)
+	app.ctx = context
 	wd := thread.create_and_start(watchdog)
 	cfg := window.Config {
 		title = "document_host smoke", width = 320, height = 200, activate = false,
@@ -552,18 +560,17 @@ main :: proc() {
 		close   = h_close,
 	}
 	res := window.run(cfg, hooks, &app)
+	sync.atomic_store(&watchdog_cancel, 1)
+	thread.join(wd)
+	thread.destroy(wd)
+	context.allocator = parent
 	leaks := len(track.allocation_map)
 	bad_frees := len(track.bad_free_array)
 	fmt.printfln("document_host window_smoke: leaks=%d bad_frees=%d", leaks, bad_frees)
 	mem.tracking_allocator_destroy(&track)
 	if leaks != 0 || bad_frees != 0 {
-		ok := false
-		_ = ok
 		app.failed = true
 	}
-	sync.atomic_store(&watchdog_cancel, 1)
-	thread.join(wd)
-	thread.destroy(wd)
 	ok := window.result_ok(res) && !app.failed
 	if res.failure != .None {
 		fmt.eprintfln("document_host smoke: run failed: %v (%s)", res.failure, window.result_diag(&res))
