@@ -47,7 +47,14 @@ nonfinite_release_clears_hover_across_publication :: proc(t: ^testing.T) {
 	metrics := [?]Metric{{8, 16}}
 	testing.expect_value(t, stage(&s, {64, 64}, 1, rows[:], metrics[:]), Error.None)
 	_, _ = publish(&s)
-	_, _ = event(&s, {.Down, {12, 12}})
+	down, down_err := event(&s, {.Down, {12, 12}})
+	delivered_down := false
+	for effect in down.effects.items[:down.effects.count] {
+		if effect.kind == .Down && effect.positional && effect.id == 7 {
+			delivered_down = true
+		}
+	}
+	testing.expect(t, down_err == .None && delivered_down && inspect(&s).armed == 7 && inspect(&s).armed_action == 9)
 	r, err := event(&s, {.Up, {f32(math.nan_f64()), 12}})
 	snapshot := inspect(&s)
 	testing.expect(t, err == .None && !r.activated && r.effects.count == 1 && r.effects.items[0].kind == .Cancel && r.effects.items[0].id == 7)
@@ -337,6 +344,13 @@ gesture_release_and_action_change :: proc(t: ^testing.T) {
 	_, _ = event(&s, {.Move, {12, 12}})
 	r, _ = event(&s, {.Up, {12, 12}})
 	testing.expect(t, r.activated && r.activation.id == 7 && r.activation.action == 9)
+	delivered_up := false
+	for effect in r.effects.items[:r.effects.count] {
+		if effect.kind == .Up && effect.positional && effect.id == 7 {
+			delivered_up = true
+		}
+	}
+	testing.expect(t, delivered_up)
 	_, _ = event(&s, {.Down, {12, 12}})
 	items[0].action = 10
 	testing.expect_value(t, stage(&s, {64, 64}, 1, rows[:], metrics[:]), Error.None)

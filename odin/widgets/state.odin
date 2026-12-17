@@ -182,6 +182,9 @@ event :: proc(s: ^State, e: Event) -> (result: Result, err: Error) {
 	before := inspect(s)
 	w := &d.window
 	fx: ui.Effects
+	release_arm: ui.ID
+	release_action: Action
+	release_eligible := false
 	if !w.active && e.kind != .Activate && e.kind != .Deactivate { return result, .None }
 	switch e.kind {
 	case .Activate:
@@ -198,12 +201,6 @@ event :: proc(s: ^State, e: Event) -> (result: Result, err: Error) {
 		if w.capture != 0 || !ui.point_finite(e.point) { return result, .None }
 		d.has_pointer = true; d.pointer = e.point
 		fx = ui.input_down(w, e.point)
-		for effect in fx.items[:fx.count] {
-			if effect.kind == .Down {
-				b, found := find_box(d.live_boxes, effect.id)
-				if found { d.armed = effect.id; d.armed_action = b.action }
-			}
-		}
 	case .Move:
 		if !ui.point_finite(e.point) { return result, .None }
 		d.has_pointer = true; d.pointer = e.point
@@ -211,18 +208,39 @@ event :: proc(s: ^State, e: Event) -> (result: Result, err: Error) {
 	case .Up:
 		if w.capture == 0 { return result, .None }
 		arm, action := d.armed, d.armed_action
+		release_arm, release_action = arm, action
 		d.armed = 0; d.armed_action = 0
 		if ui.point_finite(e.point) {
 			d.has_pointer = true; d.pointer = e.point
 			pick := ui.window_pick(w, e.point)
 			b, found := find_box(d.live_boxes, arm)
 			if arm != 0 && w.capture == arm && pick.kind == .Target && pick.id == arm && found && b.visible && !b.disabled && b.action == action {
-				result.activated = true; result.activation = {s.generation, arm, action}
+				release_eligible = true
 			}
 		} else { d.has_pointer = false; d.pointer = {} }
 		fx = ui.input_up(w, e.point)
 	}
 	ui.deliver(w, fx, close_sink, &result.effects)
+	// Only effects delivered by Gekko may create a gesture arm.
+	if e.kind == .Down {
+		for effect in result.effects.items[:result.effects.count] {
+			if effect.kind == .Down {
+				b, found := find_box(d.live_boxes, effect.id)
+				if found { d.armed = effect.id; d.armed_action = b.action }
+			}
+		}
+	}
+	// Activation is based on the effect actually delivered by Gekko, not just
+	// the capture and pick observed before the input transition.
+	if release_eligible {
+		for effect in result.effects.items[:result.effects.count] {
+			if effect.kind == .Up && effect.positional && effect.id == release_arm {
+				result.activated = true
+				result.activation = {s.generation, release_arm, release_action}
+				break
+			}
+		}
+	}
 	repick(d)
 	after := inspect(s)
 	result.changed = before.active != after.active || before.focus != after.focus || before.capture != after.capture || before.armed != after.armed || before.hot != after.hot || before.pressed != after.pressed
