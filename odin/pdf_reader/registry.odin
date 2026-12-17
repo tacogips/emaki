@@ -241,7 +241,7 @@ registry_subscribe :: proc(reg: ^Registry, r: ^Reader) -> (tok: Token, err: Erro
 // Same reservation discipline as registry_subscribe, for a mailbox subscriber. The mailbox
 // must keep a stable address until it is unsubscribed.
 registry_subscribe_mailbox :: proc(reg: ^Registry, m: ^Mailbox) -> (tok: Token, err: Error) {
-	if m == nil {
+	if reg == nil || reg.self != reg || m == nil {
 		return {}, .Bad_Input
 	}
 	if reg.next_id == max(u64) {
@@ -262,6 +262,9 @@ registry_subscribe_mailbox :: proc(reg: ^Registry, m: ^Mailbox) -> (tok: Token, 
 // The release path for a consumer that no Reader owns: releases only that consumer, counts it
 // once and flushes drops through the shared sink. It never touches any other consumer.
 registry_release_consumer :: proc(reg: ^Registry, id: pc.Consumer_Id) {
+	if reg == nil || reg.self != reg {
+		return
+	}
 	pc.cache_release_consumer(reg.cache, id)
 	reg.consumer_releases += 1
 	registry_flush(reg)

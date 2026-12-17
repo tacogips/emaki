@@ -401,5 +401,8 @@ frame_complete_manual :: proc(id: Frame_Id, success: bool) -> bool {
 
 // Number of live frame ids of the registry (prepared or submitted, not yet freed).
 registry_frames :: proc(reg: ^Registry) -> int {
+	if reg == nil || reg.self != reg {
+		return 0
+	}
 	return len(reg.frames)
 }

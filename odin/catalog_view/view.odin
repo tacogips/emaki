@@ -712,15 +712,21 @@ set_viewport :: proc(h: Handle, pane: Bounds, target: rd.Frame_Params) -> (err: 
 	saved_completion := v.completion
 	defer if err != .None {v.completion = saved_completion}
 	begin(v)
+	// An identical target does not change the hit transform or require repainting.
+	// Still expire a borrowed completion above, as for every successful mutation.
+	if v.has_pane && v.has_target && v.pane == pane && v.target == target && !v.meta_stale {
+		return .None
+	}
 	op, ohp, ot, oht := v.pane, v.has_pane, v.target, v.has_target
 	old_clip := outer_clip(v)
+	old_frame := v.frame
 	v.pane, v.has_pane, v.target, v.has_target = pane, true, target, true
 	if lerr := commit_layout(v, v.scroll); lerr != .None {
 		v.pane, v.has_pane, v.target, v.has_target = op, ohp, ot, oht
 		return lerr
 	}
 	// The hit clip or origin may change even when the layout does not: retire Browse captures.
-	if outer_clip(v) != old_clip || op.x != pane.x || op.y != pane.y {
+	if v.frame == old_frame && (outer_clip(v) != old_clip || op.x != pane.x || op.y != pane.y) {
 		v.frame += 1
 		if v.has_layout {
 			v.layout.frame = v.frame // the retained layout must carry the advanced frame
@@ -728,6 +734,11 @@ set_viewport :: proc(h: Handle, pane: Bounds, target: rd.Frame_Params) -> (err: 
 	}
 	v.has_hover = false
 	v.dirty = true
+	// An empty clip cannot contribute thumbnail demand. Withdraw immediately,
+	// rather than retaining the old window until the next paint.
+	if rect_empty(outer_clip(v)) {
+		_ = publish(v, nil)
+	}
 	return .None
 }
 
@@ -774,6 +785,9 @@ set_range :: proc(h: Handle, pages: grid.Page_Range) -> (err: Error) {
 	// Even an equal document disarms a capture.
 	grid.set_document(&v.gesture, v.doc)
 	v.dirty = true
+	if v.doc.pages.start == v.doc.pages.end {
+		_ = publish(v, nil)
+	}
 	return .None
 }
 
@@ -853,10 +867,11 @@ set_highlights :: proc(h: Handle, hs: []pg.Page_Highlight) -> Error {
 		if !rd.color_valid(hl.rgba) {
 			return .Bad_Input
 		}
-		total += len(hl.rects)
-		if total > v.limits.max_rects {
+		// Check before addition: the configured limit may itself be max(int).
+		if len(hl.rects) > v.limits.max_rects - total {
 			return .Capacity
 		}
+		total += len(hl.rects)
 	}
 	fresh: []pg.Page_Highlight
 	if len(hs) > 0 {
@@ -927,7 +942,7 @@ snapshot :: proc(h: Handle) -> (s: State, err: Error) {
 		notifications = v.mailbox.notifications,
 		span          = v.span,
 		cells         = v.cells[:],
-		wanted        = v.demand[:],
+		wanted        = v.demand[:] if !v.consumer_off else nil,
 		token         = v.token,
 		effective_clip = outer_clip(v),
 		live_frames  = len(v.frames),
@@ -1433,9 +1448,13 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 		return .None
 	}
 	v.mailbox.waiting_for_readers = false
-	if len(keys) == 0 && v.consumer_off {
-		// The consumer is already outside the cache union: a withdrawal has nothing to remove
-		// and must not re-enable unprotected demand or clear shared deferrals.
+	if len(keys) == 0 {
+		// Withdraw without dispatching jobs on behalf of another consumer.
+		if len(v.demand) > 0 && !v.consumer_off {
+			pc.cache_set_visible(v.cache, v.consumer, false)
+			v.consumer_off = true
+		}
+		clear(&v.demand)
 		return .None
 	}
 	if v.consumer_off {

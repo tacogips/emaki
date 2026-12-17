@@ -7,10 +7,196 @@ package catalog_view
 
 import "base:intrinsics"
 import "core:testing"
+import "core:math"
 import grid "../page_catalog"
 import page "../page"
 import pc "../pdf_cache"
 import rd "../pdf_reader"
+
+invalid_dimensions_meta :: proc(state: rawptr, pg: u32) -> (page.Page_Meta, bool) {
+	switch pg {
+	case 0: return page.Page_Meta{width = 0, height = 800}, true
+	case 1: return page.Page_Meta{width = 600, height = 0}, true
+	case 2: return page.Page_Meta{width = -1, height = 800}, true
+	case 3: return page.Page_Meta{width = 600, height = -1}, true
+	}
+	return {}, false
+}
+
+nonfinite_dimensions_meta :: proc(state: rawptr, pg: u32) -> (page.Page_Meta, bool) {
+	switch pg {
+	case 0: return page.Page_Meta{width = math.nan_f32(), height = 800}, true
+	case 1: return page.Page_Meta{width = 600, height = math.nan_f32()}, true
+	case 2: return page.Page_Meta{width = math.inf_f32(1), height = 800}, true
+	case 3: return page.Page_Meta{width = 600, height = math.inf_f32(-1)}, true
+	}
+	return {}, false
+}
+
+// Non-finite dimensions must not enter layout arithmetic.
+@(test)
+test_nonfinite_dimensions_use_fallback_aspect :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 4) {return}
+	defer env_destroy(t, &env)
+	table := fix_table
+	table.page_meta = nonfinite_dimensions_meta
+	source := page.Page_Source{state = &env.fx, table = &table}
+	o: Owner
+	h, err := init(&o, &env.reg, source, DEFAULT_LIMITS, env.alloc)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(h)
+	testing.expect_value(t, set_card_size(h, 120), Error.None)
+	testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None)
+	s, _ := snapshot(h)
+	seen := 0
+	for cell in s.cells {
+		if cell.page < 4 && cell.ok {
+			seen += 1
+			testing.expect_value(t, cell.aspect, f64(0.75))
+		}
+	}
+	testing.expect_value(t, seen, 4)
+}
+
+// Invalid dimensions are treated like absent metadata, independently per page.
+@(test)
+test_invalid_dimensions_use_fallback_aspect :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 4) {return}
+	defer env_destroy(t, &env)
+	table := fix_table
+	table.page_meta = invalid_dimensions_meta
+	source := page.Page_Source{state = &env.fx, table = &table}
+	o: Owner
+	h, err := init(&o, &env.reg, source, DEFAULT_LIMITS, env.alloc)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(h)
+	testing.expect_value(t, set_card_size(h, 120), Error.None)
+	testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None)
+	s, _ := snapshot(h)
+	seen := 0
+	for cell in s.cells {
+		if cell.page < 4 && cell.ok {
+			seen += 1
+			testing.expect_value(t, cell.aspect, f64(0.75))
+		}
+	}
+	testing.expect_value(t, seen, 4)
+}
+
+// Capacity is checked across highlights, and rejection preserves the previous owned data.
+@(test)
+test_highlight_rectangle_limit_is_transactional :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	limits := DEFAULT_LIMITS
+	limits.max_rects = 1
+	o: Owner
+	h, err := init(&o, &env.reg, env_source(&env), limits, env.alloc)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(h)
+	rects := [1]page.Norm_Rect{}
+	hs := [2]page.Page_Highlight{
+		{id = 1, rects = rects[:], rgba = {1, 0, 0, 1}},
+		{id = 2, rects = rects[:], rgba = {0, 1, 0, 1}},
+	}
+	testing.expect_value(t, set_highlights(h, hs[:1]), Error.None)
+	testing.expect_value(t, set_highlights(h, hs[:]), Error.Capacity)
+	v := view_of(h)
+	testing.expect_value(t, v.rect_total, 1)
+	testing.expect_value(t, len(v.highlights), 1)
+	testing.expect_value(t, v.highlights[0].id, u64(1))
+}
+
+// An empty source must remain inert through layout, input, and frame ownership.
+@(test)
+test_empty_document_has_no_focus_hits_or_demand :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 0) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, err := init(&o, &env.reg, env_source(&env), DEFAULT_LIMITS, env.alloc)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(h)
+	testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None)
+	s, _ := snapshot(h)
+	testing.expect(t, !s.has_focus && len(s.cells) == 0, "empty document has no focus or cells")
+	r := key(h, .Down, true)
+	testing.expect(t, !r.consumed && r.event.kind == .None, "navigation bubbles")
+	_, hit_ok, hit_err := hit(h, grid.Point{10, 10})
+	testing.expect_value(t, hit_err, Error.None)
+	testing.expect(t, !hit_ok, "empty document has no hit")
+	id, perr := prepare(h, nil)
+	testing.expect_value(t, perr, Error.None)
+	s, _ = snapshot(h)
+	testing.expect_value(t, len(s.wanted), 0)
+	testing.expect(t, rd.frame_abort(id), "empty frame remains host-owned")
+}
+
+// The final row of [7,12) has only one card. Its missing right-hand slot
+// must not alias another page; absent metadata for page 8 uses a 3:4 fit.
+@(test)
+test_partial_final_row_hit_and_metadata_fallback :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	s, _ := snapshot(h)
+	found := false
+	for cell in s.cells {
+		if cell.page == 8 && cell.ok {
+			found = true
+			testing.expect_value(t, cell.aspect, f64(0.75))
+			testing.expect_value(t, cell.rect.right - cell.rect.left, f64(120))
+			testing.expect_value(t, cell.rect.bottom - cell.rect.top, f64(160))
+		}
+	}
+	testing.expect(t, found, "absent metadata page is in the visible window")
+	key(h, .Down, true)
+	key(h, .Down, true)
+	s, _ = snapshot(h)
+	testing.expect_value(t, s.focus, u32(11))
+	found = false
+	for cell in s.cells {
+		if cell.page != 11 || !cell.ok {continue}
+		found = true
+		y := (cell.rect.top + cell.rect.bottom) / 2
+		x := (cell.rect.left + cell.rect.right) / 2
+		got, hit_ok, err := hit(h, grid.Point{x, y})
+		testing.expect_value(t, err, Error.None)
+		testing.expect(t, hit_ok && got.page == 11, "last card hits its absolute page")
+		_, hole, hole_err := hit(h, grid.Point{x + 128, y})
+		testing.expect_value(t, hole_err, Error.None)
+		testing.expect(t, !hole, "partial final row has no right-hand card")
+	}
+	testing.expect(t, found, "last page is visible after navigation")
+}
+
+@(test)
+test_identical_viewport_keeps_hover_and_clean_frame :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	pointer_move(h, Capture_Id{}, grid.Point{10, 10})
+	before, _ := snapshot(h)
+	testing.expect(t, before.has_hover, "fixture has a hovered page")
+	take_dirty(h)
+	testing.expect_value(t, set_viewport(h, before.pane, target_params()), Error.None)
+	after, _ := snapshot(h)
+	dirty, _ := take_dirty(h)
+	testing.expect(t, after.has_hover, "unchanged viewport preserves hover")
+	testing.expect_value(t, after.frame, before.frame)
+	testing.expect(t, !dirty, "unchanged viewport does not request a repaint")
+}
 
 @(test)
 test_select_enter_is_inert_and_keeps_the_capture :: proc(t: ^testing.T) {
@@ -462,6 +648,110 @@ test_rejected_prepare_publishes_no_demand :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_hide_show_prepare_withdraws_then_republishes_wanted :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {
+		return
+	}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {
+		return
+	}
+	defer close(h)
+	id, err := prepare(h, nil)
+	testing.expect_value(t, err, Error.None)
+	s, _ := snapshot(h)
+	testing.expect(t, len(s.wanted) > 0, "a visible prepare publishes the window")
+	rd.frame_abort(id)
+	// Hiding withdraws by disabling the consumer: wanted is empty at once, no cache_request(nil).
+	testing.expect_value(t, set_visible(h, false), Error.None)
+	s, _ = snapshot(h)
+	testing.expect_value(t, len(s.wanted), 0)
+	// Showing alone publishes nothing; the next prepare re-enables the consumer and publishes.
+	testing.expect_value(t, set_visible(h, true), Error.None)
+	s, _ = snapshot(h)
+	testing.expect_value(t, len(s.wanted), 0)
+	id, err = prepare(h, nil)
+	testing.expect_value(t, err, Error.None)
+	s, _ = snapshot(h)
+	testing.expect(t, len(s.wanted) > 0, "prepare after show republishes the window")
+	rd.frame_abort(id)
+}
+
+// Empty geometry withdraws the old demand before another frame is prepared.
+@(test)
+test_empty_geometry_withdraws_wanted_immediately :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	id, err := prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	rd.frame_abort(id)
+	s, _ := snapshot(h)
+	testing.expect(t, len(s.wanted) > 0, "initial demand")
+	tp := target_params()
+	tp.clip.width = 0
+	testing.expect_value(t, set_viewport(h, PANE, tp), Error.None)
+	s, _ = snapshot(h)
+	testing.expect_value(t, len(s.wanted), 0)
+	testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None)
+	id, err = prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	rd.frame_abort(id)
+	s, _ = snapshot(h)
+	testing.expect(t, len(s.wanted) > 0, "demand restored")
+	testing.expect_value(t, set_range(h, grid.Page_Range{0, 0}), Error.None)
+	s, _ = snapshot(h)
+	testing.expect_value(t, len(s.wanted), 0)
+}
+
+// A hidden catalog must remove its pending job, and showing it must start fresh work.
+@(test)
+test_hide_show_reissues_cancelled_thumbnail :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	intrinsics.atomic_store(&env.fx.gate, true)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {
+		intrinsics.atomic_store(&env.fx.gate, false)
+		return
+	}
+	defer close(h)
+	// Defers are LIFO: release the worker before close and cache shutdown wait.
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	id, err := prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	rd.frame_abort(id)
+	s, _ := snapshot(h)
+	if !testing.expect(t, len(s.wanted) > 0, "initial demand") {return}
+	k := s.wanted[0]
+	core := pc.cache_core(&env.cache)
+	old := pc.inspect(core, k)
+	if !testing.expect_value(t, old.lookup, pc.Lookup.Pending) {return}
+	testing.expect_value(t, set_visible(h, false), Error.None)
+	testing.expect(t, pc.inspect(core, k).lookup != .Pending, "hide removes the pending job")
+	testing.expect_value(t, set_visible(h, true), Error.None)
+	id, err = prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	rd.frame_abort(id)
+	fresh := pc.inspect(core, k)
+	testing.expect_value(t, fresh.lookup, pc.Lookup.Pending)
+	testing.expect(t, fresh.generation != old.generation, "show starts a new generation")
+	intrinsics.atomic_store(&env.fx.gate, false)
+	if settle(t, &env) {
+		testing.expect_value(t, pc.inspect(core, k).lookup, pc.Lookup.Ready)
+	}
+}
+
+@(test)
 test_browse_press_is_retired_by_an_origin_move :: proc(t: ^testing.T) {
 	env: Env
 	if !env_init(t, &env, 12) {
@@ -490,6 +780,67 @@ test_browse_press_is_retired_by_an_origin_move :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_browse_press_is_retired_by_a_clip_change :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	down := pointer_down(h, grid.Point{20, 30})
+	testing.expect(t, down.capture.serial != 0, "press armed")
+	before, _ := snapshot(h)
+	testing.expect(t, before.has_hover, "press establishes hover")
+	tp := target_params()
+	tp.clip = {0, 0, 100, 100}
+	testing.expect_value(t, set_viewport(h, Bounds{0, 0, 248, 200}, tp), Error.None)
+	up := pointer_up(h, down.capture, grid.Point{150, 30})
+	testing.expect_value(t, up.reason, grid.Reason.Stale_Frame)
+	testing.expect(t, up.release_capture, "clip change retires the capture")
+	testing.expect(t, up.event.kind != .Page_Activated, "stale press does not activate")
+	after, _ := snapshot(h)
+	testing.expect(t, !after.has_hover, "stale release outside the clip clears hover")
+}
+
+@(test)
+test_viewport_geometry_and_origin_advance_one_frame :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {
+		return
+	}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {
+		return
+	}
+	defer close(h)
+	before, _ := snapshot(h)
+	tp := target_params()
+	tp.logical = {400, 400}
+	tp.pixels = {400, 400}
+	tp.clip = {0, 0, 400, 400}
+	testing.expect_value(t, set_viewport(h, Bounds{10, 20, 120, 200}, tp), Error.None)
+	after, _ := snapshot(h)
+	testing.expect_value(t, after.frame, before.frame + 1)
+}
+
+@(test)
+test_registry_extensions_reject_invalid_owner :: proc(t: ^testing.T) {
+	mailbox: rd.Mailbox
+	_, err := rd.registry_subscribe_mailbox(nil, &mailbox)
+	testing.expect_value(t, err, rd.Error.Bad_Input)
+	reg: rd.Registry
+	_, err = rd.registry_subscribe_mailbox(&reg, &mailbox)
+	testing.expect_value(t, err, rd.Error.Bad_Input)
+	testing.expect_value(t, rd.registry_frames(nil), 0)
+	testing.expect_value(t, rd.registry_frames(&reg), 0)
+	rd.registry_release_consumer(nil, pc.Consumer_Id(0))
+	rd.registry_release_consumer(&reg, pc.Consumer_Id(0))
+}
+
+@(test)
 test_select_press_survives_a_pane_origin_move :: proc(t: ^testing.T) {
 	env: Env
 	if !env_init(t, &env, 12) {
@@ -503,6 +854,18 @@ test_select_press_survives_a_pane_origin_move :: proc(t: ^testing.T) {
 	}
 	defer close(h)
 	testing.expect_value(t, set_mode(h, .Select), Error.None)
+	// Capture a control stroke before moving the pane. Its points are borrowed,
+	// so copy them before starting the next gesture.
+	control_down := pointer_down(h, grid.Point{20, 30})
+	testing.expect(t, control_down.capture.serial != 0, "control press armed")
+	pointer_move(h, control_down.capture, grid.Point{30, 40})
+	control := pointer_up(h, control_down.capture, grid.Point{30, 40})
+	testing.expect_value(t, control.event.kind, Event_Kind.Lasso_Done)
+	if len(control.event.points) != 3 {
+		testing.expect_value(t, len(control.event.points), 3)
+		return
+	}
+	expected := [3]page.Norm_Pt{control.event.points[0], control.event.points[1], control.event.points[2]}
 	down := pointer_down(h, grid.Point{20, 30})
 	testing.expect(t, down.capture.serial != 0, "select press armed")
 	tp := target_params()
@@ -517,6 +880,12 @@ test_select_press_survives_a_pane_origin_move :: proc(t: ^testing.T) {
 	testing.expect(t, !mv.release_capture, "a Select drag continues across an origin move")
 	up := pointer_up(h, down.capture, grid.Point{30, 40})
 	testing.expect(t, up.release_capture, "release completes the capture")
+	testing.expect_value(t, up.event.kind, Event_Kind.Lasso_Done)
+	if testing.expect_value(t, len(up.event.points), len(expected)) {
+		for point, i in up.event.points {
+			testing.expect_value(t, point, expected[i])
+		}
+	}
 }
 
 @(test)
@@ -555,16 +924,30 @@ test_card_size_clamps_instead_of_rejecting_finite_values :: proc(t: ^testing.T) 
 		return
 	}
 	defer close(h)
-	base, _ := snapshot(h)
-	base_cells := len(base.cells)
-	// Negative clamps to the minimum card (120), the same layout as the example.
-	testing.expect_value(t, set_card_size(h, -50), Error.None)
+	// Compare the complete first-cell geometry and scroll limit with the explicit
+	// endpoint, not just the number of cells. Snapshot slices are borrowed.
+	testing.expect_value(t, set_card_size(h, grid.MIN_CARD), Error.None)
 	s, _ := snapshot(h)
-	testing.expect_value(t, len(s.cells), base_cells)
-	// Huge clamps to the maximum card and stays valid.
+	if !testing.expect(t, len(s.cells) > 0 && s.cells[0].ok, "minimum card has a cell") {return}
+	min_rect, min_scroll := s.cells[0].rect, s.max_scroll
+	for value in ([]f64{-50, 0}) {
+		testing.expect_value(t, set_card_size(h, value), Error.None)
+		s, _ = snapshot(h)
+		if testing.expect(t, len(s.cells) > 0 && s.cells[0].ok, "clamped minimum has a cell") {
+			testing.expect_value(t, s.cells[0].rect, min_rect)
+			testing.expect_value(t, s.max_scroll, min_scroll)
+		}
+	}
+	testing.expect_value(t, set_card_size(h, grid.MAX_CARD), Error.None)
+	s, _ = snapshot(h)
+	if !testing.expect(t, len(s.cells) > 0 && s.cells[0].ok, "maximum card has a cell") {return}
+	max_rect, max_scroll := s.cells[0].rect, s.max_scroll
 	testing.expect_value(t, set_card_size(h, 1e9), Error.None)
 	s, _ = snapshot(h)
-	testing.expect(t, len(s.cells) >= 1, "layout survives the maximum card")
+	if testing.expect(t, len(s.cells) > 0 && s.cells[0].ok, "clamped maximum has a cell") {
+		testing.expect_value(t, s.cells[0].rect, max_rect)
+		testing.expect_value(t, s.max_scroll, max_scroll)
+	}
 }
 
 // A catalog launch refreshes the recency of a live reader's Ready demand, so every job the

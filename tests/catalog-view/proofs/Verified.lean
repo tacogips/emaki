@@ -184,6 +184,14 @@ theorem focusStep_none_of_zero_cols {start stop focus : Nat} (d : Dir) :
   unfold focusStep
   simp
 
+/-- Widening the local index and column count before addition fits in 64 bits. -/
+theorem focus_intermediate_bound {start stop focus cols : Nat}
+    (hs : stop ≤ 4294967295) (hf : start ≤ focus ∧ focus < stop)
+    (hc : cols ≤ 4294967295) :
+    (focus - start) + cols ≤ 8589934590 ∧
+      (focus - start) + cols < 18446744073709551616 := by
+  omega
+
 /-! ## Grid rows -/
 
 def rowCount (n cols : Nat) : Nat := (n + cols - 1) / cols
@@ -207,6 +215,29 @@ theorem row_lt_rowCount {i n cols : Nat} (hc : 0 < cols) (hi : i < n) :
     omega
   rw [e]
   omega
+
+/-- A row boundary computed from two u32-sized factors fits in u64.
+    The successor boundary requires the separate premise `r + 1 ≤ limit`. -/
+theorem row_product_u64 (r d : Nat) (hr : r ≤ 4294967295)
+    (hd : d ≤ 4294967295) : r * d < 18446744073709551616 := by
+  have bound : r * d ≤ 4294967295 * 4294967295 := Nat.mul_le_mul hr hd
+  omega
+
+theorem row_successor_product_u64 (r d : Nat) (hr : r + 1 ≤ 4294967295)
+    (hd : d ≤ 4294967295) : (r + 1) * d < 18446744073709551616 := by
+  exact row_product_u64 (r + 1) d hr hd
+
+/-- For a row within a representable document, both row boundaries and the
+    truncated maximum scroll are bounded by the document's total stride.
+    This is an integer bound; it makes no claim about f64 exactness. -/
+theorem document_row_product_bounds (r rows d height : Nat)
+    (hr : r < rows) (hrows : rows ≤ 4294967295) (hd : d ≤ 4294967295) :
+    r * d ≤ (r + 1) * d ∧ (r + 1) * d ≤ rows * d ∧
+    rows * d - height ≤ rows * d ∧ rows * d < 18446744073709551616 := by
+  have hnext : r + 1 ≤ rows := by omega
+  have hfirst : r * d ≤ (r + 1) * d := Nat.mul_le_mul_right d (by omega)
+  have hsecond : (r + 1) * d ≤ rows * d := Nat.mul_le_mul_right d hnext
+  exact ⟨hfirst, hsecond, Nat.sub_le _ _, row_product_u64 rows d hrows hd⟩
 
 /-! ## Nearest row reveal -/
 
@@ -253,6 +284,57 @@ theorem nearest_high (s a b h M : Int) (hM : 0 ≤ M)
   have := nlo_le_nhi a b h M hM
   unfold nearestAB clampI
   omega
+
+/-- The selected offset is the unique closest member of the optimal interval. -/
+def displacement (x y : Int) : Int := max (x - y) (y - x)
+
+/-- Length of the intersection of a row and viewport, in integer coordinates. -/
+def overlap (a b h x : Int) : Int := max 0 (min b (x + h) - max a x)
+
+/-- If the row can be reached within the legal scroll range, the optimal
+    offsets are exactly the clamped reveal interval. This includes a viewport
+    taller than the whole document (where the only legal offset is zero). -/
+theorem maximum_overlap_iff (a b h M x : Int)
+    (_hM : 0 ≤ M) (ha : 0 ≤ a) (hab : a ≤ b) (hh : 0 ≤ h)
+    (hfit : b - h ≤ M) (hx0 : 0 ≤ x) (hxM : x ≤ M)
+    (hpositive : 0 < min (b - a) h) :
+    overlap a b h x = min (b - a) h ↔ nlo a b h M ≤ x ∧ x ≤ nhi a b h M := by
+  unfold overlap nlo nhi clampI
+  omega
+
+theorem nearest_minimum (s a b h M t : Int) (hM : 0 ≤ M)
+    (htlo : nlo a b h M ≤ t) (hthi : t ≤ nhi a b h M) :
+    displacement (nearestAB s a b h M) s ≤ displacement t s := by
+  have horder := nlo_le_nhi a b h M hM
+  unfold displacement nearestAB clampI
+  omega
+
+theorem nearest_unique_minimum (s a b h M t : Int) (hM : 0 ≤ M)
+    (htlo : nlo a b h M ≤ t) (hthi : t ≤ nhi a b h M)
+    (hclosest : displacement t s ≤ displacement (nearestAB s a b h M) s) :
+    t = nearestAB s a b h M := by
+  have := nlo_le_nhi a b h M hM
+  unfold displacement nearestAB clampI at *
+  omega
+
+/-- Among legal offsets with maximum overlap, reveal selects the unique one
+    with minimum displacement.  The overlap characterization assumes a
+    positive row and viewport; empty geometry is handled separately. -/
+theorem nearest_optimal_unique (s a b h M t : Int)
+    (hM : 0 ≤ M) (ha : 0 ≤ a) (hab : a ≤ b) (hh : 0 ≤ h)
+    (hfit : b - h ≤ M) (ht0 : 0 ≤ t) (htM : t ≤ M)
+    (hpositive : 0 < min (b - a) h)
+    (ht : overlap a b h t = min (b - a) h) :
+    overlap a b h (nearestAB s a b h M) = min (b - a) h ∧
+    displacement (nearestAB s a b h M) s ≤ displacement t s ∧
+    (displacement t s ≤ displacement (nearestAB s a b h M) s →
+      t = nearestAB s a b h M) := by
+  have ht_bounds := (maximum_overlap_iff a b h M t hM ha hab hh hfit ht0 htM hpositive).mp ht
+  have hn_legal := nearest_legal s a b h M hM
+  have hn_bounds := nearest_between s a b h M hM
+  refine ⟨(maximum_overlap_iff a b h M _ hM ha hab hh hfit hn_legal.1 hn_legal.2 hpositive).mpr hn_bounds, ?_, ?_⟩
+  · exact nearest_minimum s a b h M t hM ht_bounds.1 ht_bounds.2
+  · exact nearest_unique_minimum s a b h M t hM ht_bounds.1 ht_bounds.2
 
 /-- A row that fits (viewport height h >= stride) ends fully inside the viewport. -/
 theorem nearest_contains_row (s a b h M : Int) (_hM : 0 ≤ M) (ha : 0 ≤ a) (_hab : a ≤ b)

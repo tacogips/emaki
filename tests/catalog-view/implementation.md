@@ -1,5 +1,397 @@
 # Catalog view implementation record
 
+## Non-finite metadata regression
+
+The reviewed fallback invariant now has a public snapshot regression for NaN
+and infinity in either metadata dimension. All four cases use the 3:4 fallback;
+the new test passed in the debug run. This is coverage only and does not repair
+the shared-cache protocol.
+
+Foreground verification used a private run under the hashed build root with
+`ODIN_BUILD_ROOT=/private/tmp/catalog-view-builds`. `mise run build:port-raven`
+exited 0 (`.raven/catalog-view-nonfinite-build.log`). The catalog gate exited 1
+(`.raven/catalog-view-nonfinite-check.log`; stage evidence and manifest under
+`.raven/catalog-view-run.5bycmm6o/`). Lean audit, oracle and numeric controls
+passed; 51 of 53 debug tests passed, with both GPU fixtures unavailable. Later
+catalog stages did not run. `mise run test:pdf-reader` exited 1 on unavailable
+GPU fixtures (`.raven/catalog-view-nonfinite-test-pdf-reader.log`);
+`mise run verify:packages` exited 0 (`.raven/catalog-view-nonfinite-verify-packages.log`);
+and `mise run test` exited 1 on unavailable terminal GPU fixtures
+(`.raven/catalog-view-nonfinite-test.log`). All logs include final exit markers.
+Cache-pressure isolation, public Quint replay, complete GPU controls and the
+remaining review findings still block acceptance. Recheck the geometry API and
+shared-cache assumptions at integration.
+
+## Empty geometry demand withdrawal
+
+The reviewed invariant is that an empty effective clip or page range has no
+thumbnail demand. `set_viewport` and `set_range` now withdraw the previous
+window immediately when either becomes empty, without waiting for `prepare`.
+The public-transition regression checks withdrawal and subsequent republishing.
+The existing withdrawal path can still clear shared cache deferrals; this change
+does not implement the required cache-pressure isolation protocol.
+
+Foreground verification: `mise run build:port-raven` exited 0 (complete log
+`.raven/catalog-view-current-agent-build.log`). The catalog gate exited 1
+(`.raven/catalog-view-current-agent-check.log`, complete stage evidence in
+`.raven/catalog-view-run.ew8k2ton/combined.log`). Lean, executable oracle and
+numeric controls passed; the debug native run executed 52 tests, including the
+new regression, with only the two GPU fixtures failing at `gt.init` with
+`Unavailable`. Optimized and later stages were not reached. Independent
+`mise run test:pdf-reader` exited 1 on unavailable GPU fixtures (complete log
+`.raven/catalog-view-current-agent-test-pdf-reader.log`); `mise run
+verify:packages` exited 0 (`.raven/catalog-view-current-agent-verify-packages.log`);
+and `mise run test` exited 1 on unavailable terminal GPU fixtures
+(`.raven/catalog-view-current-agent-test.log`). Quint catalog replay, cache
+pressure isolation, complete GPU evidence and the other review gaps remain
+open. Recheck geometry and shared-cache assumptions at integration.
+
+## Invalid dimension fallback regression
+
+The reviewed layout invariant is that nonpositive metadata dimensions use the
+same 3:4 aspect as absent metadata. A public snapshot regression now covers
+zero and negative width and height independently. It passed in the debug
+native run (51 tests, with the two GPU fixtures failing as unavailable).
+Non-finite metadata is not covered by this test.
+
+Foreground verification used a private run under a hashed build root in
+`/private/tmp`. The complete command log and exit markers are in
+`.raven/catalog-view-invalid-dimensions.log`. `mise run build:port-raven`
+exited 0; `check.py` exited 1 at the unavailable GPU fixtures, with complete
+stage evidence in `.raven/catalog-view-run.l49rzvok/combined.log`. Its Lean
+audit, oracle and numerical controls passed; optimized and later stages did
+not run. `mise run test:pdf-reader` exited 1 on unavailable GPU fixtures after
+100 reader replay traces passed; `mise run verify:packages` exited 0; and
+`mise run test` exited 1 on unavailable terminal GPU fixtures.
+
+The cache isolation protocol, catalog Quint replay, complete GPU evidence and
+other findings in `review.md` remain open. Recheck the geometry API and shared
+cache assumptions at integration. This regression does not establish acceptance.
+
+## Stale release hover regression
+
+The reviewed invariant is that a Browse release from a stale frame still
+releases host capture, cannot activate a page, and updates hover from the
+release position and current clip. The clip-change regression now releases
+outside the new clip and checks that hover clears. It passed in the debug
+native suite; this adds coverage and does not repair the cache protocol.
+
+Foreground verification: `mise run build:port-raven` exited 0 (complete log
+`.raven/catalog-view-this-turn-build.log`). The catalog gate exited 1
+(`.raven/catalog-view-this-turn-check.log`, with complete stage evidence in
+`.raven/catalog-view-run.nmqxxbg7/combined.log`): Lean and oracle stages
+passed, and 47 of 49 debug native tests passed; both GPU fixtures reported
+`Unavailable`. Optimized and later catalog stages did not run. Independent
+`mise run test:pdf-reader` exited 1 on unavailable GPU fixtures
+(`.raven/catalog-view-this-turn-test-pdf-reader.log`); `mise run
+verify:packages` exited 0 (`.raven/catalog-view-this-turn-verify-packages.log`);
+and `mise run test` exited 1 on unavailable terminal GPU fixtures
+(`.raven/catalog-view-this-turn-test.log`).
+
+Acceptance remains incomplete: cache-pressure isolation, Quint public
+transition replay, full GPU controls and remaining proof and closure gates
+need implementation and verification. Recheck the final geometry API and
+shared-cache behavior at integration.
+
+## Invalid key regression and verification
+
+The reviewed input invariant is that an invalid key enum is rejected without
+consumption when the view is focused, while unfocused input bubbles before
+argument validation. The existing navigation test now exercises both cases and
+checks that focus remains unchanged. This is a regression test only; it does
+not implement the missing shared-cache protocol.
+
+Foreground verification, with private scratch under the resolved hashed Odin
+build root, completed with the following statuses. The full command output and
+individual exit markers are in `.raven/catalog-view-turn-verification.log`.
+
+* `mise run build:port-raven`: exit 0.
+* `mise exec -- python -B tests/catalog-view/check.py`: exit 1. The Lean audit,
+  oracle comparison and numeric controls passed. The debug native suite ran
+  49 tests; only the two GPU fixtures failed, reporting `Unavailable`. The
+  new assertions passed. Complete stage output is in
+  `.raven/catalog-view-run.e9fk8__y/combined.log`; later catalog stages were
+  not reached.
+* `mise run test:pdf-reader`: exit 1; 22 GPU fixtures reported `Unavailable`.
+* `mise run verify:packages`: exit 0.
+* `mise run test`: exit 1; 13 terminal GPU fixtures reported `Unavailable`.
+
+Acceptance remains incomplete: registry-wide single-job scheduling and cache
+pressure isolation, public Quint replay and stale-completion coverage, full GPU
+overlay controls, and the remaining proof and dependency checks are not gated.
+The fail-closed acceptance guard remains in place. Recheck the geometry API and
+shared-cache assumptions at integration.
+
+## Highlight rectangle capacity retry
+
+Reviewed invariant: the sum of highlight rectangle counts never exceeds the
+configured capacity, and rejection leaves the previously owned highlights
+unchanged. `set_highlights` now checks each count against remaining capacity
+before adding it, avoiding signed integer overflow. The new transactional
+regression passed in the debug native run (49 tests, with only the two GPU
+fixture tests failing). This does not implement cache-pressure isolation.
+
+Foreground verification and complete output: `.raven/catalog-view-agent-verification.log`.
+`mise run build:port-raven` exited 0; the catalog gate exited 1 at debug native
+tests because both Gekko GPU fixtures returned `Unavailable` (stage evidence:
+`.raven/catalog-view-run.rot6y7rc/combined.log`). Its Lean audit, oracle and
+numeric controls passed; optimized tests and subsequent gate stages did not
+run. `mise run test:pdf-reader` exited 1 on unavailable GPU fixtures;
+`mise run verify:packages` exited 0; `mise run test` exited 1 on unavailable
+terminal GPU fixtures. Cache-pressure isolation, public Quint replay, complete
+GPU controls and the remaining integration obligations remain outstanding.
+Recheck the geometry package and shared-cache assumptions at integration.
+
+## Empty-document regression and current verification
+
+Reviewed invariant: an empty source has no focused page, cells, hit, or
+thumbnail demand; navigation bubbles and an empty prepared frame remains
+host-owned. Added `test_empty_document_has_no_focus_hits_or_demand`. It passed
+among the 48 debug tests, although the native stage failed on the two GPU
+fixtures reporting `Unavailable`.
+
+The matching `mise run build:port-raven` exited 0 (complete log
+`.raven/catalog-view-retry-build.log`). `check.py` exited 1 at `native-none`;
+the complete log is `.raven/catalog-view-run.mwg9d985/combined.log` and the
+wrapper status is in `.raven/catalog-view-retry-check.log`. Lean, executable
+oracle and numeric controls passed; optimized native, consumer and closure
+stages were not reached. `mise run test:pdf-reader` exited 1 on unavailable
+GPU fixtures after its parity, Lean and randomized replay stages; complete log
+`.raven/catalog-view-retry-test-pdf-reader.log`. `mise run verify:packages`
+exited 0 (log `.raven/catalog-view-retry-verify-packages.log`). `mise run test`
+exited 1 on unavailable terminal GPU fixtures (log
+`.raven/catalog-view-retry-test.log`).
+
+Acceptance remains incomplete: the shared-cache pressure isolation protocol,
+catalog Quint public-transition replay and full GPU overlay controls are not
+implemented or gated. The guard in `check.py` remains in place. Recheck the
+geometry package and shared-cache assumptions at integration.
+
+## Current retry: hide/show job regression
+
+Reviewed invariant: hiding a catalog removes its pending thumbnail demand; a
+subsequent show and prepare must issue a distinct generation and eventually
+make that thumbnail ready. Added `test_hide_show_reissues_cancelled_thumbnail`
+using the real cache, registry, worker gate and public view transitions. This
+does not establish shared-consumer isolation or the stale-result cases.
+
+The foreground build command was rejected before execution because its scratch
+cleanup used `rm -rf`; it produced no terminal status or complete log. The new
+test has not been compiled or run. The latest completed workflow gate remains
+exit 1, with complete output in
+`.raven/catalog-view-run.69zpzt7i/combined.log`. Quint replay, cache-pressure
+isolation, GPU overlay controls and the other acceptance gaps remain open.
+The verifier must run the ordered checks in the approved design and recheck
+the geometry and shared-cache assumptions at integration.
+
+## Maximum-overlap proof
+
+`Verified.lean` now characterizes maximum row and viewport intersection:
+for a reachable row with positive possible overlap, legal offsets attain the
+maximum exactly in the clamped reveal interval. This includes zero scroll
+when the viewport covers the document. It is an integer theorem, not a proof
+of floating-point rendering or degenerate zero overlap. Cache isolation,
+replay, and GPU gaps remain open; this result does not establish acceptance.
+
+The pinned Raven build exited 0; full output is
+`.raven/catalog-view-current-build.log`. The catalog gate exited 1; full
+output and stage evidence are in `.raven/catalog-view-current-check.log` and
+`.raven/catalog-view-run.3ah4wx65/combined.log`. The Lean audit, oracle and
+numeric controls passed, but both real GPU tests reported Gekko fixture
+`Unavailable` in this sandbox. The gate stopped at debug native tests; speed,
+consumer and closure stages were not reached. Independent reader and package
+checks and the full suite were not run in this attempt.
+
+## Shared target validation
+
+Reviewed invariant: reader and catalog frame preparation reject the same invalid
+target before requesting cache demand or creating a ticket, with the same error
+precedence. `reader_prepare` now calls the target validation already used by
+`prepare_pages`; both use the registry's cache, which is bound to the reader's
+cache at initialization. This removes the duplicated validation noted in the
+review. The change has not been compiled or tested.
+
+The foreground `mise run build:port-raven`, `mise run test:pdf-reader`,
+`mise run verify:packages`, and `mise run test` each exited 1 because Odin
+could not create its compiler temporary directory. The catalog check was not
+run because the matching Raven build failed. Complete output and exit statuses
+are in `.raven/catalog-view-shared-validation.log`. The prior workflow gate
+still fails closed; cache isolation, Quint replay, GPU overlay controls, and
+the remaining proof and closure checks remain outstanding. Recheck the final
+geometry API and shared-cache behavior at integration.
+
+## Current retry: compiler export symlink validation
+
+Invariant: a compiler source reached through any alias of the checkout must
+not escape the canonical checkout, including through an intermediate directory
+symlink. `validate_source_export` now checks resolved ancestors as well as the
+lexical paths. The self-test covers an intermediate-directory escape with
+different aliases for the source and checkout. The existing alias and source
+symlink controls also pass.
+
+`mise exec -- python -B tests/catalog-view/test_gate.py` exited 0 (9 tests);
+complete log and exit status: `.raven/catalog-view-harness-latest.log`.
+`mise run build:port-raven`, `mise run test:pdf-reader`, `mise run
+verify:packages`, and `mise run test` each exited 1 because Odin could not
+create its compiler temporary directory. The catalog gate was not run because
+the required matching Raven build failed. Complete outputs and statuses are
+in `.raven/catalog-view-implementation-latest.log`. The acceptance guard and
+the outstanding isolation, Quint replay, GPU, proof and integration gaps in
+the review remain. Recheck the final geometry API and cache behavior at
+integration; this harness fix does not resolve those gaps.
+
+## Current retry: row product bounds
+
+The reviewed arithmetic invariant is that a row boundary formed by multiplying
+two u32-bounded natural numbers is strictly below 2^64. `row_product_u64` proves
+that bound and `row_successor_product_u64` applies it to the next row when the
+successor itself is u32-bounded. The latter premise must be checked against the
+final geometry integration; these results do not establish the maximum-overlap
+reveal theorem or the complete cache isolation protocol.
+
+The foreground Lean check exited 0; complete output and status are in
+`.raven/catalog-view-retry-lean.log`. The required `mise run build:port-raven`
+exited 1 because Odin could not create its compiler temporary directory; its
+complete output and status are in `.raven/catalog-view-retry-build.log`. The
+catalog gate and independent checks were not run without a matching rebuilt
+Raven. The acceptance guard remains in place, and the Quint replay, cache
+isolation, GPU controls, integration checks and remaining proof obligations
+are still outstanding.
+
+## Current retry: widened focus bound
+
+Reviewed invariant: the local focus index plus a u32 column count fits in a
+u64 before the saturated focus step narrows its result. Added
+`focus_intermediate_bound` to `proofs/Verified.lean`. This does not establish
+the outstanding row-product or maximum-overlap theorems, nor does it change
+the catalog implementation.
+
+Verification remains incomplete. `mise run build:port-raven` exited 1 because
+Odin could not create its compiler temporary directory; the complete build
+output and status are in `.raven/catalog-view-current-verification.log`.
+The subsequent check used the old Raven binary and was interrupted while its
+Lean proof stage was running, so it has no final exit status and is not passing
+evidence. Its partial stage logs are in `.raven/catalog-view-run.tkbafgn8/`.
+`mise run test:pdf-reader`, `mise run verify:packages`, and `mise run test`
+each exited 1 on the compiler temporary-directory failure; complete output and
+statuses are in `.raven/catalog-view-independent-verification.log`. Private
+scratch was resolved under `ODIN_BUILD_ROOT=/private/tmp/catalog-view-builds`
+and cleaned after each attempt. The theorem itself has not been verified.
+The acceptance guard remains in place: shared-cache pressure isolation, public
+Quint replay, GPU overlay controls, remaining proofs and closure checks are
+still outstanding. Recheck the final geometry API and cache behavior at
+integration.
+
+## Current retry: lasso origin regression
+
+Reviewed invariant: a Select gesture projects all samples using the pane origin captured at press time, even if the pane moves before release. `test_select_press_survives_a_pane_origin_move` now compares the completed stroke against a copied control stroke made before moving the pane, including the `Lasso_Done` event and every normalized sample. The borrowed control samples are copied before the next mutation.
+
+Verification: `mise run build:port-raven` exited 1 because Odin could not create its compiler temporary directory. The catalog gate used the pre-existing Raven binary and exited 1 at `native-none`: 46 tests ran, with the two GPU tests failing because `gputest` reported `Unavailable`; the new lasso regression was not among the failures. Lean proof, oracle comparison and both numeric controls passed in this run, but these do not establish a matching rebuilt baseline. The complete combined log and individual stages are `.raven/catalog-view-implement-verification.log` and `.raven/catalog-view-run.ubfchuzv/`. `mise run test:pdf-reader`, `mise run verify:packages`, and `mise run test` each exited 1 on the compiler temporary-directory error. The acceptance gate remains incomplete: cache-pressure isolation, Quint public-transition replay, GPU overlay controls, and remaining Lean and closure checks are still outstanding. Recheck the geometry worker's final API and shared-cache behavior at integration.
+
+## Current retry: nearest-reveal uniqueness
+
+Reviewed invariant: among all offsets in the optimal reveal interval, the chosen
+offset is the unique one with minimum absolute displacement from the original
+scroll. `proofs/Verified.lean` now states and proves this as
+`nearest_unique_minimum`, using `displacement` to express absolute difference.
+This is an interval-clamping theorem; it does not prove the outstanding
+max-overlap equivalence or row-product bounds.
+
+The required `mise run build:port-raven` exited 1 before compiling because Odin
+could not create its temporary directory. Complete output and status:
+`.raven/catalog-view-current-build.log`. A catalog check was attempted using
+the pre-existing `.raven/raven`; its Lean proof, olean and Lean oracle stages
+exited 0, including the new theorem. The process was interrupted during the
+Odin oracle build, so the overall check is incomplete and is not a pass. Its
+output is `.raven/catalog-view-current-catalog.log`, and its stage logs are
+under `.raven/catalog-view-run.k52cqr8u/`; the interrupted outer wrapper did
+not record a numeric catalog exit status. The required matching rebuilt Raven
+and executable Lean/Odin comparison remain pending.
+
+Independent `mise run test:pdf-reader`, `mise run verify:packages`, and
+`mise run test` each exited 1 on the same compiler temporary-directory error;
+their complete outputs and statuses are respectively
+`.raven/catalog-view-current-reader.log`, `.raven/catalog-view-current-packages.log`,
+and `.raven/catalog-view-current-test.log`. Scratch was created under the
+resolved hashed build path using `ODIN_BUILD_ROOT=/private/tmp/catalog-view-builds`
+and removed on exit. Cache-pressure isolation, Quint public-transition replay,
+GPU overlay controls and the other gaps in the review remain blocking. Recheck
+the geometry worker's final API and shared-cache behavior at integration.
+
+## Registry guard correction and verification attempt
+
+`registry_subscribe_mailbox`, `registry_release_consumer`, and `registry_frames`
+now reject nil, uninitialized, and copied registry owners before dereferencing
+their fields. A catalog regression exercises nil and uninitialized owners. This
+is a narrow guard correction; it does not implement cache-pressure isolation.
+
+Verification is pending. `mise run build:port-raven` exited 1 because Odin could
+not create its compiler temporary directory. Complete output is in
+`.raven/catalog-view-implementation-build.log`. The catalog gate, independent
+reader/package gates, and `mise run test` were not run after this change. The
+cache isolation, Quint replay, GPU controls, Lean and closure gaps recorded in
+the review and the fail-closed check remain unresolved. The new guard test has
+not been compiled or executed.
+
+## Current retry: snapshot lifetime and clip regression
+
+The GPU test now saves the first page identity before `prepare`, because its
+snapshot cell slice is borrowed only until the next mutation. Added a Browse
+capture regression for a clip-only viewport change and stale release. Neither
+edit has been compiled or run.
+
+`mise run build:port-raven` exited 1: Odin could not create a temporary
+directory under `/private/tmp/catalog-view-odin-builds/emaki-93dde711cb38`.
+The command output was captured by the tool, not to a complete log file. The
+subsequent verification gates were not run. The isolation protocol, Quint
+replay, GPU controls, Lean extensions and other gaps in review.md remain open;
+the acceptance gate remains fail-closed.
+
+## Current retry: unchanged viewport
+
+Reviewed invariant: an identical viewport preserves the hit transform, hover, and clean
+paint state; a successful mutating entry still expires a borrowed completion. `set_viewport`
+now returns after `begin` when the validated pane and target are unchanged and metadata is
+current. Deferred metadata still takes the normal layout path. Added
+`test_identical_viewport_keeps_hover_and_clean_frame`.
+
+This edit is unverified. The foreground build command was rejected before execution by the
+shell command policy because its cleanup trap contained an `rm` command. It produced no log
+or terminal exit status; no verification command was run in this retry. The separate
+verification must run the full sequence in `design.md`. The cache-pressure protocol,
+Quint public-transition replay, full GPU overlay controls, remaining Lean proofs and closure
+audits, and acceptance coverage remain blocking. The prior workflow log's check.py exit 1
+and complete log `.raven/catalog-view-run.nulxg7cn/combined.log` document those gaps.
+Recheck the final geometry API and shared-cache behavior at integration.
+
+## Current retry: viewport frame correction (unverified)
+
+The reviewed invariant is that one viewport mutation advances the geometry frame at most once,
+while any changed layout, origin, or effective clip invalidates an older Browse press. When
+`commit_layout` already advanced the frame, `set_viewport` no longer advances it a second time
+for the same mutation. A regression test changes both the pane origin and width and expects one
+advance. This is a narrow correction; it does not resolve the blocking findings in `review.md`.
+
+Verification is pending. The initial `mise run build:port-raven` exited 1 because the compiler
+could not create its temporary directory under the default build root; that invocation's output
+was captured only in the tool transcript, not a complete log file. A second foreground build with
+`ODIN_BUILD_ROOT` under `.raven` also failed to create the compiler's temporary directory; its
+output is in `.raven/catalog-view-build-current.log`. The shell then exited 1 on zsh's read-only
+`status` variable, so the log has no completion marker and is not passing evidence. The private
+scratch directory was cleaned. No catalog tests or required independent gates were run in this
+retry. Cache-pressure isolation, Quint replay, GPU captures, the remaining Lean proofs, control
+audits, and acceptance coverage remain outstanding. Recheck the geometry worker's final API and
+invariants at integration.
+
+## Retry 27 (latest, unverified)
+
+Fixes for the three Retry 26 regressions in `odin/catalog_view/view.odin`. Not compiled or run: shell approval for `odin test` was refused, so the verifier must run it.
+- `publish` recovery: a `consumer_off` view on a visible pane replaces its demand while disabled, then re-enables the consumer and calls `cache_request` again so the jobs start. The old path called `cache_set_visible(true)` after the request and never dispatched, leaving placeholders permanently.
+- `registry_protect_readers` now runs after that launch, so in-flight generations are older than the refreshed reader ages.
+- `snapshot.wanted` is empty while `consumer_off` is set, so a hidden or disabled view no longer reports stale demand.
+
+Still absent: the full cache-pressure isolation protocol (quiescence gate, single-key launch, `age<=g`, credit repayment, `State.scheduled`), the Quint model and Rust-backend ITF replay, Gekko gputest verification, the extra Lean theorems, the `check.py` audits and the remaining regression and acceptance tests, including recovery tests for hide, show and prepare. The change is not complete and should not be approved on this evidence.
+
 ## Retry 25 (latest, unverified)
 
 One edit, not compiled or run (shell approval refused): `view.odin` `set_visible` no longer
@@ -345,3 +737,241 @@ by an unsubscribed visible reader has a newer age than the catalog jobs. Additio
 tests cover non-LIFO release, repeated release and recovery after a foreign
 consumer leaves. This is partial isolation. Single-key launch, physical queue
 credits and protection of demand changes during flight still need verification.
+## Retry 28
+
+Verifier run `.raven/catalog-view-run.5g7bt2mb` passed 20 `check.py` stages (39/39 native tests), `test:pdf-reader` (76/76) and `verify:packages`, so Retry 27 compiles and passes.
+
+Changes this turn (source edits only; NOT compiled or run, pending the verifier; native count would become 40):
+- `view.odin` `publish`: recovery from `consumer_off` now issues ONE `cache_request`. The consumer is re-enabled (`cache_set_visible(true)`, infallible, never dispatches) immediately before the single replacing request, so the old double request that dispatched peers and stripped shared deferrals is gone. A failed request or failed protection disables the consumer again.
+- `publish(v, nil)` no longer calls `cache_request(nil)`: it disables the consumer, sets `consumer_off` and clears `v.demand`, so inactive-prepare and hide withdraw without dispatching peers or clearing shared deferrals, and `State.wanted` becomes empty at once. `set_visible(false)` calls it.
+- New test `test_hide_show_prepare_withdraws_then_republishes_wanted` (hide empties wanted; show alone publishes nothing; the next prepare republishes).
+
+Still open and not attempted: quiescence gate, single-key launch, age<=g check, unsubscribed-reader/visible-catalog protection, reader-side touches, local refusal suppression, physical credit repayment, `State.scheduled`, withdrawal on geometry setters; Quint model and Rust-backend ITF replay with mutation controls; real Metal gputest verification; Lean extensions; check.py audits; remaining regression and acceptance-matrix tests. The change is not complete and should not be approved on this evidence.
+
+## Verification retry: GPU test coordinate type
+
+The previous gate stopped at `native-none` because the GPU test assigned the
+`u32` normalized scale to `u16` rectangle fields. The full-scale value is
+10,000 and fits; the test now explicitly converts both endpoints to `u16`.
+This does not address the outstanding isolation, model, proof, and acceptance
+gaps identified in `review.md` and the gate remains fail-closed.
+
+Verification is pending. `mise run build:port-raven` exited 1 because Odin
+could not create a temporary directory under the default build root. A retry
+using `ODIN_BUILD_ROOT=/private/tmp/catalog-view-odin-builds` also failed to
+create the compiler temporary directory; its output is recorded in
+`.raven/catalog-view-retry-build.log`. The shell then exited 1 on zsh's
+read-only `status` variable, so that shell exit must not be interpreted as a
+successful build. No catalog checks were run after this edit.
+
+## GPU failure cleanup retry
+
+The GPU fixture now releases its worker gate in a defer before view and cache
+teardown. This prevents a failed placeholder capture from leaving a blocked
+worker during cleanup. The existing explicit release before settling remains.
+This edit has not been compiled or executed.
+
+The foreground `mise run build:port-raven` prerequisite exited 1 because Odin
+could not create its compiler temporary directory under the private build root.
+The complete output and exit status are in `.raven/catalog-view-codex-build.log`.
+The catalog gate and independent checks were not run after the failed build.
+Cache-pressure isolation, public Quint replay, full GPU overlay controls, and
+the remaining proof and closure obligations remain open; acceptance fails.
+## Current implementation retry
+
+The card-size regression now compares first-cell geometry and maximum scroll at
+both explicit clamp endpoints, including negative and zero inputs. It remains
+uncompiled and unexecuted. Comments in `publish` now acknowledge that visibility
+changes can clear shared deferrals and recovery can dispatch peer work; the
+underlying isolation defect remains open.
+
+The foreground `mise run build:port-raven` exited 1 because Odin could not create
+its temporary directory. Complete output and exit status are in
+`.raven/catalog-view-current-build.log`. The hashed build root was resolved with
+`scripts/odin_paths.py` and the private run directory was removed. The catalog
+gate and independent checks were not run without the required successful build.
+Cache isolation, Quint replay, GPU overlay coverage, and remaining proof and
+closure obligations remain blocking; no acceptance claim is made.
+
+## Verification retry: card-size regression syntax
+
+The latest completed gate, `.raven/catalog-view-run.wowshxft/combined.log`,
+exited 1 at `native-none`: Odin rejected the unparenthesized slice literal in
+the card-size regression's range expression. The literal is now parenthesized;
+this change has not been compiled or tested.
+
+A foreground build attempt did not start: creating the private run directory
+under the root returned by `scripts/odin_paths.py` failed with `PermissionError`
+(operation not permitted), and the wrapper exited 1 before opening its intended
+build log. No new build log or verification result was produced. The catalog
+gate, independent reader and package checks, and `mise run test` remain pending.
+The cache isolation, Quint replay, GPU controls, proof, and closure gaps listed
+in `review.md` remain unresolved; the implementation is not ready for approval.
+
+## Linked-library audit retry
+
+The external consumer gate now runs `otool -L` and requires nonempty,
+well-formed, unique system-library entries. The harness self-test exercises
+the accepted form and rejects empty, malformed, duplicate and non-system
+entries. `python3 -B tests/catalog-view/test_gate.py` exited 0 (six tests);
+complete output and exit status: `.raven/catalog-view-gate-selftest.log`.
+
+The required build did not start: creating the private run directory under
+the root from `scripts/odin_paths.py` failed with `PermissionError` (operation
+not permitted). The wrapper exited 1 before opening its build log. Therefore
+the new audit has not been run against the actual consumer, and the catalog
+gate, independent reader and package checks, and `mise run test` remain
+pending. Cache isolation, Quint replay, GPU controls, proof and remaining
+closure obligations are still blocking; acceptance remains incomplete.
+
+
+## Compiler source-export audit retry
+
+The dependency gate now independently exports the Odin compiler's source list,
+checks individual local files against the dependency closure, rejects test
+sources and duplicate entries, and rejects checkout symlinks that resolve
+outside the checkout. The source list is retained in the gate evidence and
+manifest. The harness self-test includes a matching baseline and negative
+controls for malformed or empty exports, duplicate and missing files, a closure
+mismatch, a test-marked source, and an escaping symlink.
+
+`python3 -B tests/catalog-view/test_gate.py` exited 0 (8 tests); complete log
+and status: `.raven/catalog-view-source-audit-selftest.log`. The actual Odin
+export remains unverified. The attempted foreground build command was rejected
+before execution by automatic command review because its cleanup used `rm -rf`;
+there is no build log or exit status for that command. The catalog gate,
+independent reader and package checks, and `mise run test` remain pending after
+this change. Cache-pressure isolation, Quint replay, full GPU overlay controls,
+and remaining Lean and closure obligations still block acceptance.
+
+## Source-export symlink test retry
+
+The latest verification failed in `harness-selftest`: on macOS a temporary
+checkout path can contain a symlinked ancestor (for example `/var` resolving
+to `/private/var`). The source-export audit now checks containment against
+both the lexical checkout path and its resolved path before accepting an
+external compiler source. This retains the escaping-source rejection while
+allowing the negative control to exercise it through such an ancestor.
+
+`python3 -B tests/catalog-view/test_gate.py` passed all 8 tests, exit 0;
+complete log: `.raven/catalog-view-retry-selftest.log`. The required
+`mise run build:port-raven` failed, exit 1, because Odin could not create its
+temporary directory; complete log: `.raven/catalog-view-retry-build.log`.
+The catalog gate and independent checks have not been rerun. The substantive
+cache isolation, Quint replay, GPU controls and proof gaps documented above
+remain open; this retry does not establish acceptance.
+
+## Ordered GPU highlight retry
+
+The catalog GPU fixture now captures two overlapping translucent highlights in
+both input orders at each existing 1x and 2x scale. It compares the sampled
+pixel against an independent source-over calculation, requires the two orders
+to produce distinguishable pixels, and checks the inherited clip after the
+reversed draw. This is only part of the required GPU evidence: lasso, focus,
+hover, comprehensive regions and mutation controls remain outstanding.
+
+Verification is pending. `mise run build:port-raven` exited 1 with the complete
+log in `.raven/catalog-view-ordered-build.log`: Odin could not create its own
+temporary directory even after setting `ODIN_BUILD_ROOT` inside `.raven` and
+using a private run directory for TMPDIR, TMP and TEMP. The catalog gate and
+independent reader, package, and full-suite checks were not run after this edit.
+The preceding verification in `.raven/catalog-view-workflow.log` exited 1 at the
+intentional incomplete-acceptance gate. Cache-pressure isolation, Quint replay,
+remaining Lean obligations and the other previously documented gaps remain
+open. The new pixel assertions have not been validated on hardware.
+## Nearest displacement proof retry
+
+`Verified.lean` now proves `nearest_minimum`: among all offsets in the
+optimal interval, `nearestAB` has minimum displacement from the original
+offset. Together with `nearest_unique_minimum`, this establishes uniqueness
+of that minimum. This is an integer mathematical result; it does not prove
+floating-point correspondence or maximum overlap.
+
+`mise exec -- lean tests/catalog-view/proofs/Verified.lean` exited 0; complete
+log: `.raven/catalog-view-nearest-lean.log`. The pinned Raven proof audit was
+interrupted and exited 130; its output is in
+`.raven/catalog-view-nearest-audit.log`, so the audit remains pending.
+`mise run build:port-raven` exited 1 because Odin could not create its temporary
+directory; complete log and exit status: `.raven/catalog-view-foreground-build.log`.
+The required catalog gate, independent checks, and full suite were not run.
+Cache isolation, Quint replay, GPU controls, maximum-overlap proof and the
+other acceptance gaps in `review.md` remain open.
+
+## Maximum-overlap uniqueness retry
+
+`nearest_optimal_unique` combines the existing maximum-overlap
+characterization with the minimum-displacement and uniqueness lemmas. Under
+the stated positive geometry and reachability assumptions, it proves that
+the selected legal offset has maximum overlap and is the unique closest such
+offset. This is an integer result, not a floating-point or integration proof.
+
+`mise run build:port-raven` exited 0 (complete log:
+`.raven/catalog-view-optimal-build.log`). The catalog gate exited 1
+(`.raven/catalog-view-optimal-check.log`; complete stage logs and manifest in
+`.raven/catalog-view-run.vwn1haat/`). Its pinned Lean audit, executable
+oracle and numerical controls passed; the debug native suite failed both GPU
+tests because `gt.init` returned `Unavailable`. No pixel evidence was
+produced. `mise run test:pdf-reader` exited 1
+(`.raven/catalog-view-optimal-reader.log`), also at unavailable GPU fixtures;
+its 100 reader replay traces passed. `mise run verify:packages` exited 0
+(`.raven/catalog-view-optimal-packages.log`). `mise run test` exited 1
+(`.raven/catalog-view-optimal-full-test.log`) at unavailable terminal GPU
+fixtures. All commands ran in the foreground. The requested catalog replay,
+cache-pressure isolation, complete GPU controls and other gaps in `review.md`
+remain open; acceptance is not established.
+
+## Document row bounds retry
+
+`document_row_product_bounds` proves that for a row below the row count,
+both integer row boundaries are ordered and bounded by the total document
+stride, and that the natural-number maximum scroll and total stride fit the
+stated u64 bound when both factors fit u32. This does not establish floating
+point exactness or integration with the view.
+
+Foreground verification: `mise exec -- lean tests/catalog-view/proofs/Verified.lean`
+exited 0 (`.raven/catalog-view-row-bounds-lean.log`); `mise run build:port-raven`
+exited 0 (`.raven/catalog-view-row-bounds-build.log`); and `mise run
+verify:packages` exited 0 (`.raven/catalog-view-row-bounds-packages.log`).
+The catalog check exited 1 before the proof audit because creation of its
+private run directory was denied (`.raven/catalog-view-row-bounds-check.log`,
+manifest and stage logs under `.raven/catalog-view-run.6g69t9og/`). The
+independent reader check was interrupted during its Lean audit, exit 130
+(`.raven/catalog-view-row-bounds-reader.log`); its partial output is not a
+passing result. `mise run test` exited 1 because terminal GPU fixtures returned
+`Unavailable` (`.raven/catalog-view-row-bounds-test.log`). The requested
+cache-pressure isolation, Quint public replay, GPU evidence and other gaps
+remain open; this proof does not establish acceptance.
+
+# Worker-gate cleanup retry
+
+The hide/show reissue regression now opens its render gate on every exit,
+before closing the view and shutting down the cache. Previously an early
+assertion failure could leave the worker blocked and hang cleanup. This is a
+test-lifecycle fix; it does not implement the missing cache-pressure protocol.
+
+`python3 -B tests/catalog-view/test_gate.py` completed with exit 0 (10 tests);
+its complete terminal output is recorded in `.raven/catalog-view-gate-retry.log`.
+The attempted `mise run build:port-raven` wrapper was rejected before execution
+because its cleanup contained `rm -rf`; no build log or exit status exists.
+The required catalog verification and independent suites remain pending after
+this edit. The previous complete catalog log is `.raven/catalog-view-workflow.log`
+(exit 1), with the gaps reported there still open.
+
+## Partial-row hit regression
+
+Added a public `hit` regression for the nonzero range `[7,12)`: after
+navigating to its final row, page 11 is hittable and the empty right-hand
+slot is not. The same test checks the 0.75 aspect and 120 by 160 rectangle
+for page 8, whose fixture deliberately returns absent metadata. It does not
+cover other invalid metadata values or cache-pressure isolation.
+
+`mise run build:port-raven` exited 0 (complete log:
+`.raven/catalog-view-current-build.log`). The foreground catalog gate exited
+1 (complete log: `.raven/catalog-view-current-check.log`; stage logs and
+manifest: `.raven/catalog-view-run.7nmlnfxp/`). Lean audit, oracle and
+numerical controls passed. The debug native run executed 50 tests; the new
+regression passed, while both GPU tests failed because `gt.init` returned
+`Unavailable`. The gate stopped there; optimized tests, consumer and closure
+stages were not reached. The independent reader and package checks and full
+suite were not rerun. Cache-pressure isolation, Quint public replay, complete
+GPU evidence and the remaining review findings still block acceptance.

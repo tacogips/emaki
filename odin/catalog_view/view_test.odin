@@ -272,6 +272,13 @@ test_arrow_reveal_matches_the_design_example :: proc(t: ^testing.T) {
 	testing.expect(t, !r.consumed, "unfocused arrow bubbles")
 	r = key(h, .Other, true)
 	testing.expect(t, !r.consumed, "unmapped key bubbles")
+	// Invalid enum values are rejected only for input eligible for this view.
+	r = key(h, Key(255), true)
+	testing.expect_value(t, r.err, Error.Bad_Input)
+	testing.expect(t, !r.consumed, "invalid focused key is not consumed")
+	r = key(h, Key(255), false)
+	testing.expect_value(t, r.err, Error.None)
+	testing.expect(t, !r.consumed, "unfocused invalid key bubbles")
 	s, _ = snapshot(h)
 	testing.expect_value(t, s.focus, 9)
 }
