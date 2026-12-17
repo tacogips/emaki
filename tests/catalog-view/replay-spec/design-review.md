@@ -7,7 +7,7 @@
 
 **APPROVED (`approved: true`)**
 
-Independently reviewed the revised [design.md](file:///Users/taco/gits/tacogips/emaki/.raven/pin-consumers.joVWMuBf/model/tests/catalog-view/replay-spec/design.md) (118 lines) and [Replay.lean](file:///Users/taco/gits/tacogips/emaki/.raven/pin-consumers.joVWMuBf/model/tests/catalog-view/replay-spec/Replay.lean) (178 lines, SHA-256 `982550cc330ff46da67d0846c10c3fa9059eb633e3c4c79245a20c54dc45c77c`) against:
+Independently reviewed the revised [design.md](design.md) (118 lines) and [Replay.lean](Replay.lean) (178 lines, SHA-256 `982550cc330ff46da67d0846c10c3fa9059eb633e3c4c79245a20c54dc45c77c`) against:
 - `.riela/workflows/catalog-replay/README.md`, `tests/catalog-view/design.md`, `tests/catalog-view/design-review.md`, `tests/catalog-view/check.py`, `tests/catalog-view/test_gate.py`, and `tests/catalog-view/consumer/main.odin`,
 - `odin/catalog_view/{view,nav}.odin`, `odin/pdf_reader/{registry,reader,frame,pages,geometry}.odin`, `odin/pdf_cache/{cache,core,image}.odin`, `odin/pdf_cache/withdraw_integration.md`, `odin/page_catalog/{grid,gesture}.odin`, `odin/page/coords.odin`, and `odin/pdf_viewport/pdf_viewport.odin`,
 - Pinned Rust references `.raven/reference/page-catalog/{catalog_grid,catalog_view}.rs` (SHA-256 verified: `36c7c856620c6172cbe7cb91534e34e33d0b47846ade07403cf14c0e0bb15b62` and `ea367f86df111a62a4b539b0d68f232c3c0485aace4c2950e690670d1cf3a0b6`),

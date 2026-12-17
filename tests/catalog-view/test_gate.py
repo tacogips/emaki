@@ -785,10 +785,10 @@ class GateTests(unittest.TestCase):
 
     def test_replay_failure_parse_allows_spaces_in_trace_path(self):
         # Coordinator evidence lives under a path containing a space
-        # ("/Volumes/Samsung SSD/.../.raven/..."); the driver prints that
+        # in its directory name. The driver prints that
         # argv path on the STATE_MISMATCH line, so \S+ matching fails there.
         text = (
-            "/Volumes/Samsung SSD/builds/raven/model-x/catalog-replay-named.y/arrowsTest.itf.json"
+            "verification outputs/catalog-replay-named.y/arrowsTest.itf.json"
             " step 5 action key kind STATE_MISMATCH\n"
             "  field view.scroll: expected 136 actual 168\n"
             "  field view.cells[0].t: expected -136 actual -168\n"

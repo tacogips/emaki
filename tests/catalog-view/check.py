@@ -1961,7 +1961,7 @@ def _stage_log_text(g, name):
 
 def _parse_replay_failure(text):
     # The driver prints the trace argv path first; it may contain spaces
-    # (e.g. /Volumes/Samsung SSD/.../.raven/...), so match up to " step, not \S+.
+    # (e.g. a checkout with spaces), so match up to " step, not \S+.
     m = re.search(r"^(.+) step (\d+) action (\S+) kind STATE_MISMATCH$", text, re.M)
     fields = re.findall(r"^  field (\S+): expected (\S+) actual (.+)$", text, re.M)
     return (m, fields)
