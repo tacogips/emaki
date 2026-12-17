@@ -747,6 +747,7 @@ commit_window :: proc(v: ^View, cells: []Cell) -> Error {
 // consumer_off is left unchanged so publish stays synchronized with visibility.
 @(private)
 withdraw_changed_layout :: proc(v: ^View) {
+	rd.registry_catalog_withdraw(v.registry, &v.mailbox)
 	v.mailbox.protected_keys = nil
 	v.prepared_window = false
 	clear(&v.wanted)
@@ -1632,6 +1633,7 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 			}
 		}
 		if resident {
+			rd.registry_catalog_withdraw(v.registry, &v.mailbox)
 			v.mailbox.waiting_for_readers = false
 			return .None
 		}
@@ -1647,6 +1649,7 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 		// withdrawing whatever nonresident demand is safe to remove; the layout
 		// withdrawal helper clears wanted and would erase the pending window.
 		_ = withdraw_nonresident(v)
+		_ = rd.registry_catalog_turn(v.registry, v.token, false)
 		v.mailbox.waiting_for_readers = v.visible
 		return .None
 	}
@@ -1732,6 +1735,7 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 				v.consumer_off = false
 			}
 		}
+		_ = rd.registry_catalog_turn(v.registry, v.token, false)
 		v.mailbox.waiting_for_readers = v.visible
 		return .None
 	}
@@ -1776,6 +1780,11 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 		}
 	}
 	if !has_launch {
+		rd.registry_catalog_withdraw(v.registry, &v.mailbox)
+		return .None
+	}
+	if !rd.registry_catalog_turn(v.registry, v.token, true) {
+		v.mailbox.waiting_for_readers = true
 		return .None
 	}
 	physical := launch[:]
@@ -1787,7 +1796,8 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 	}
 	clear(&v.demand)
 	append(&v.demand, ..physical) // capacity max_cells reserved at init
-	if !rd.registry_catalog_charge(v.registry, v.source_id) {
+	if !rd.registry_catalog_charge(v.registry, v.source_id, v.token) {
+		rd.registry_catalog_withdraw(v.registry, &v.mailbox)
 		pc.withdraw_demand(core, v.consumer)
 		clear(&v.demand)
 		return .None
@@ -1846,6 +1856,7 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 	saved_completion := v.completion
 	defer if err != .None {
 		v.completion = saved_completion
+		rd.registry_catalog_withdraw(v.registry, &v.mailbox)
 		// A failed preparation must remain eligible for a retry, even if the
 		// caller cleared dirty before attempting to prepare this frame.
 		v.dirty = true

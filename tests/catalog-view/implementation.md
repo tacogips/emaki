@@ -1080,3 +1080,27 @@ independent reference and Odin query results agreed on 7,747 cases. Both
 staged arithmetic mutations produced their expected differences, and the
 restored and checkout queries agreed again. These results do not establish
 the remaining scheduling fairness requirements.
+
+### Fair dispatch across catalog windows
+
+Each successful mailbox subscription reserves a place in a FIFO owned by
+the registry. Only visible prepared windows with missing keys join it.
+A busy owner cannot reserve the next turn by redrawing. Each other mailbox
+can wait once. At quiescence a caller skips obsolete entries and yields to
+an older eligible waiter. Only a successful reservation removes the winner
+for dispatch. Withdrawal on hide, geometry change, failure or unsubscribe
+wakes the next waiter without fabricating a poll notification.
+
+In a fixed A/B/C paint order, the original code dispatched A's second
+thumbnail on the second turn. The regression expects B's first thumbnail
+and checks all twelve turns. Repeated redraws also reproduced a separate
+early-reservation defect. The withdrawal case verifies that B hiding and
+C closing let A resume without another worker result.
+
+The turns.qnt model uses three non-overlapping four-page windows. Prepare,
+drain and reset (hide then show a non-owner) are the only actions. The
+native test receives only operation bytes and observes real cache entries,
+dispatch credit and mailbox order. It checks the initial state and each
+following state against two directed and 100 randomized traces. The model
+assumes the host services dirty windows and polls submitted jobs. It does
+not guarantee progress across permanent reader deferral or a stalled host.

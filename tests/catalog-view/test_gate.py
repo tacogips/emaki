@@ -962,6 +962,28 @@ class ProofAudit(unittest.TestCase):
             gate.run.assert_called_once()
 
 
+class TurnReplay(unittest.TestCase):
+    def test_missing_reordered_or_wrong_owner_rejected(self):
+        expected = ["CATALOG_TURN 0 0 0 0 0 0 0 0", "CATALOG_TURN 0 1 2 2 0 0 0 0"]
+        text = "\n".join(expected)
+        self.assertEqual(check.verify_turns(text, expected), 2)
+        for bad in (expected[0], "\n".join(reversed(expected)), text.replace("2 2", "2 1")):
+            with self.assertRaises(check.Fail):
+                check.verify_turns(bad, expected)
+
+    def test_invalid_or_duplicate_waiters_rejected(self):
+        trace = {"#meta": {"format":"ITF", "status":"ok", "source":check.TURN_MODEL},
+                 "vars":["op", "owner", "queue", "ready"], "states":[]}
+        for i in range(41):
+            trace["states"].append({"#meta":{"index":i}, "op":_bi(7 if i else 0),
+                                    "owner":_bi(0), "queue":[], "ready":[_bi(0)]*3})
+        self.assertEqual(len(check.turn_rows(json.dumps(trace), 0)[0]), 41)
+        for queue in ([1, 1], [0], [4]):
+            trace["states"][-1]["queue"] = [_bi(x) for x in queue]
+            with self.assertRaises(check.Fail):
+                check.turn_rows(json.dumps(trace), 0)
+
+
 class WindowWork(unittest.TestCase):
     def test_all_positions_and_cost_bounds_required(self):
         rows = []

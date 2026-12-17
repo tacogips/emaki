@@ -7,6 +7,8 @@ package catalog_view
 
 import "base:intrinsics"
 import "core:testing"
+import "core:os"
+import "core:fmt"
 import "core:time"
 import "core:math"
 import grid "../page_catalog"
@@ -4276,4 +4278,167 @@ test_registry_destroy_waits_for_catalog_credit :: proc(t: ^testing.T) {
 	testing.expect(t, env.reg.catalog_credit_busy, "destroy preserves outstanding credit")
 	rd.registry_catalog_request_failed(&env.reg, FIX_ID)
 	testing.expect(t, !env.reg.catalog_credit_busy, "failed reservation returns credit")
+}
+
+@(private = "file")
+open_three_catalogs :: proc(t: ^testing.T, env: ^Env, owners: ^[3]Owner, views: ^[3]Handle) -> bool {
+	for &h, i in views^ {
+		err: Error
+		h, err = init(&owners^[i], &env.reg, env_source(env), DEFAULT_LIMITS, env.alloc)
+		if !testing.expect_value(t, err, Error.None) {return false}
+		if !testing.expect_value(t, set_card_size(h, 120), Error.None) {return false}
+		if !testing.expect_value(t, set_range(h, grid.Page_Range{u32(i*4), u32(i*4+4)}), Error.None) {return false}
+		if !testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None) {return false}
+	}
+	return true
+}
+
+// A host always paints in the same order. A completion must give the next
+// waiting window a chance before the first one can fill its entire range.
+@(test)
+test_catalog_rotation_under_fixed_host_order :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	env.fx.all_meta = true
+	owners: [3]Owner
+	views: [3]Handle
+	defer {
+		for h in views {close(h)}
+	}
+	if !open_three_catalogs(t, &env, &owners, &views) {return}
+	core := pc.cache_core(&env.cache)
+	for round in 0 ..< 12 {
+		for h in views {
+			ticket, err := prepare(h, nil)
+			if !testing.expect_value(t, err, Error.None) {return}
+			if !testing.expect(t, rd.frame_abort(ticket)) {return}
+		}
+		if !testing.expect_value(t, pc.job_count(core), 1) {return}
+		page_id := u32(4*(round%3) + round/3)
+		key := pc.Cache_Key{FIX_ID, page_id, .Thumbnail, 120}
+		if !testing.expectf(t, pc.inspect(core, key).lookup == .Pending,
+			"round %d should dispatch page %d, got %d", round, page_id, env.reg.catalog_launch_key.page) {return}
+		if !settle(t, &env) {return}
+	}
+	testing.expect_value(t, intrinsics.atomic_load(&env.fx.renders), 12)
+}
+
+// Remove the next two waiters without a worker completion. A denied peer
+// must be woken even if the host consumed its dirty bit after polling.
+@(test)
+test_catalog_turn_withdrawal_wakes_next :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	env.fx.all_meta = true
+	owners: [3]Owner
+	views: [3]Handle
+	defer {
+		for h in views {close(h)}
+	}
+	if !open_three_catalogs(t, &env, &owners, &views) {return}
+	for h in views {
+		for _ in 0 ..< 3 {
+			ticket, perr := prepare(h, nil)
+			if !testing.expect_value(t, perr, Error.None) {return}
+			if !testing.expect(t, rd.frame_abort(ticket)) {return}
+		}
+	}
+	if !settle(t, &env) {return}
+	// The first view wants another key but must wait behind both peers.
+	ticket, err := prepare(views[0], nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(ticket)) {return}
+	if !testing.expect_value(t, len(env.reg.catalog_waiters), 3) {return}
+	if !testing.expect_value(t, set_visible(views[1], false), Error.None) {return}
+	testing.expect_value(t, len(env.reg.catalog_waiters), 2)
+	before, _ := snapshot(views[0])
+	testing.expect(t, !before.dirty)
+	if !testing.expect(t, close(views[2])) {return}
+	after, _ := snapshot(views[0])
+	testing.expect(t, after.dirty)
+	testing.expect_value(t, after.notifications, before.notifications)
+	ticket, err = prepare(views[0], nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(ticket)) {return}
+	testing.expect_value(t, len(env.reg.catalog_waiters), 0)
+	testing.expect_value(t, env.reg.catalog_launch_key.page, u32(1))
+	if !settle(t, &env) {return}
+}
+
+// The input contains only actions. Read every result from the live cache,
+// registry and mailboxes, never from the model's expected state.
+@(private = "file")
+replay_turns :: proc(t: ^testing.T, trace: int, ops: []byte) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	env.fx.all_meta = true
+	owners: [3]Owner
+	views: [3]Handle
+	defer {
+		for h in views {close(h)}
+	}
+	if !open_three_catalogs(t, &env, &owners, &views) {return}
+	core := pc.cache_core(&env.cache)
+	for op, step in ops {
+		switch op {
+		case 0:
+			if !testing.expect_value(t, step, 0) {return}
+		case 1, 2, 3:
+			f, err := prepare(views[op-1], nil)
+			if !testing.expect_value(t, err, Error.None) {return}
+			if !testing.expect(t, rd.frame_abort(f)) {return}
+		case 4, 5, 6:
+			h := views[op-4]
+			if !testing.expect_value(t, set_visible(h, false), Error.None) {return}
+			if !testing.expect_value(t, set_visible(h, true), Error.None) {return}
+		case 7:
+			if !settle(t, &env) {return}
+		case:
+			testing.fail_now(t, "unrecognized catalog turn")
+		}
+		owner, order := 0, 0
+		ready: [3]int
+		for pg in 0 ..< 12 {
+			key := pc.Cache_Key{FIX_ID, u32(pg), .Thumbnail, 120}
+			#partial switch pc.inspect(core, key).lookup {
+			case .Pending:
+				if !testing.expect_value(t, owner, 0) {return}
+				owner = pg/4 + 1
+			case .Ready:
+				ready[pg/4] += 1
+			}
+		}
+		testing.expect_value(t, env.reg.catalog_credit_busy, owner != 0)
+		for waiter in env.reg.catalog_waiters {
+			id := 0
+			for &o, i in owners {
+				if waiter == &o.view.mailbox {id = i+1}
+			}
+			if !testing.expect(t, id != 0) {return}
+			order = 10*order + id
+		}
+		fmt.printf("CATALOG_TURN %d %d %d %d %d %d %d %d\n", trace, step, op, owner, order, ready[0], ready[1], ready[2])
+	}
+}
+
+@(test)
+test_catalog_turn_replay :: proc(t: ^testing.T) {
+	path := os.get_env("CATALOG_TURNS", context.temp_allocator)
+	defer free_all(context.temp_allocator)
+	if path == "" {return} // stage_native requires every trace row
+	data, err := os.read_entire_file_from_path(path, context.allocator)
+	if err != nil {testing.fail_now(t, "cannot read catalog operations")}
+	defer delete(data)
+	start, trace := 0, 0
+	for op, i in data {
+		if i > 0 && op == 0 {
+			replay_turns(t, trace, data[start:i])
+			start = i
+			trace += 1
+		}
+	}
+	replay_turns(t, trace, data[start:])
 }

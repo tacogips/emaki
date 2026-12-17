@@ -715,6 +715,82 @@ def check_window_work(text):
     return rows
 
 
+TURN_MODEL = "tests/catalog-view/turns.qnt"
+TURN_SCENARIOS = {
+    "rotationTest": [0, 1, 1, 2, 3, 7, 1, 2, 3, 7, 1, 2, 3],
+    "withdrawalTest": [0, 1, 2, 3, 7, 1, 5, 6, 1],
+}
+
+
+def turn_rows(data, number, scenario=None):
+    doc = _strict_json_loads(data)
+    meta = doc["#meta"]
+    states = doc["states"]
+    if (meta["format"], meta["status"], meta["source"]) != ("ITF", "ok", TURN_MODEL):
+        raise Fail("foreign catalog turn trace")
+    if doc["vars"] != ["op", "owner", "queue", "ready"] or not isinstance(states, list):
+        raise Fail("bad turn variables")
+    operations, rows = [], []
+    for step, s in enumerate(states):
+        if set(s) != {"#meta", *doc["vars"]} or s["#meta"]["index"] != step:
+            raise Fail("missing or reordered turn state")
+        values = [s["op"], s["owner"], *s["queue"], *s["ready"]]
+        if not all(_is_int(x) for x in values):
+            raise Fail("malformed turn integer")
+        op, owner = _int(s["op"]), _int(s["owner"])
+        queue, ready = list(map(_int, s["queue"])), list(map(_int, s["ready"]))
+        if not (0 <= op <= 7 and (op == 0) == (step == 0) and 0 <= owner <= 3
+                and len(queue) == len(set(queue)) and set(queue) <= {1, 2, 3}
+                and owner not in queue and len(ready) == 3 and all(0 <= n <= 4 for n in ready)):
+            raise Fail("invalid catalog turn state")
+        operations.append(op)
+        order = int("".join(map(str, queue)) or "0")
+        rows.append(f"CATALOG_TURN {number} {step} {op} {owner} {order} " + " ".join(map(str, ready)))
+    if scenario and operations != TURN_SCENARIOS[scenario]:
+        raise Fail(f"wrong turn witness for {scenario}")
+    if not scenario and len(operations) != REPLAY_DEPTH + 1:
+        raise Fail("truncated turn trace")
+    return bytes(operations), rows
+
+
+def stage_turns(g):
+    g.run("turn-check", [RAVEN / "raven", "quint", "check", TURN_MODEL])
+    named, random = g.evidence / "turn-named", g.evidence / "turn-random"
+    named.mkdir()
+    random.mkdir()
+    _, out, err = g.run("turn-named", ["quint", "test", TURN_MODEL, "--backend", "rust",
+                         "--max-samples=1", "--seed=12345", "--out-itf", named / "{test}.itf.json"])
+    reject_fallback_diagnostics(out + err, "turn-named")
+    _, out, err = g.run("turn-random", ["quint", "run", TURN_MODEL, "--backend", "rust",
+                         "--seed=12346", f"--max-steps={REPLAY_DEPTH}", "--invariant=safe",
+                         f"--max-samples={REPLAY_RANDOM_TRACES}", f"--n-traces={REPLAY_RANDOM_TRACES}",
+                         "--out-itf", random / "{seq}.itf.json"])
+    reject_fallback_diagnostics(out + err, "turn-random")
+    if "[ok] No violation found" not in out:
+        raise Fail("turn invariant check did not finish")
+    files = [(named_trace_path(named, n), n) for n in TURN_SCENARIOS]
+    files.extend((p, None) for p in validate_random_trace_dir(random, RAVEN))
+    ops, rows = bytearray(), []
+    for number, (path, scenario) in enumerate(files):
+        actions, states = turn_rows(path.read_bytes(), number, scenario)
+        ops.extend(actions)
+        rows.extend(states)
+    path = g.evidence / "turn-actions.bin"
+    path.write_bytes(ops)
+    g.facts["turn_actions_sha256"] = sha256(ops)
+    return path, rows
+
+
+def verify_turns(text, expected):
+    actual = [s for s in text.splitlines() if s.startswith("CATALOG_TURN")]
+    if len(actual) != len(expected):
+        raise Fail(f"expected {len(expected)} turn states, observed {len(actual)}")
+    for got, want in zip(actual, expected):
+        if got != want:
+            raise Fail(f"turn mismatch: {got}, expected {want}")
+    return len(actual)
+
+
 def stage_native(g, lean):
     import pixels
     import pixel_controls
@@ -724,6 +800,7 @@ def stage_native(g, lean):
     expected = native_test_inventory([p.read_text() for p in sources],
                                      (PKG / "gpu_test.odin").read_text())
     g.facts["native_tests_expected"] = expected
+    actions, turns = stage_turns(g)
     for mode in ("none", "speed"):
         folder = g.evidence / f"pixels-{mode}"
         folder.mkdir()
@@ -731,8 +808,9 @@ def stage_native(g, lean):
         _, out, err = g.run(f"native-{mode}", [
             "odin", "test", PKG, "-vet", "-debug", f"-o:{mode}", "-define:ODIN_TEST_TRACK_MEMORY=true",
             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{out_bin}"],
-            extra_env={"MTL_DEBUG_LAYER": "1", "CATALOG_PIXELS": str(folder)})
+            extra_env={"MTL_DEBUG_LAYER": "1", "CATALOG_PIXELS": str(folder), "CATALOG_TURNS": str(actions)})
         g.facts[f"native_{mode}_tests"] = validate_native_output(out + err, expected, f"native-{mode}")
+        g.facts[f"turn_states_{mode}"] = verify_turns(out + err, turns)
         g.facts[f"window_work_{mode}"] = check_window_work(out + err)
         g.facts[f"snapshots_{mode}"] = check_snapshots(out + err, lean, mode)
         g.facts[f"pixels_{mode}"] = pixels.verify(folder)

@@ -74,6 +74,7 @@ Registry :: struct {
 	cache:             ^pc.Page_Bitmap_Cache,
 	sink:              Drop_Sink,
 	subs:              [dynamic]Sub,
+	catalog_waiters:   [dynamic]^Mailbox, // FIFO, reserved by mailbox subscription
 	snapshot:          [dynamic]Token, // capacity reserved by subscribe
 	inflight:          [dynamic]^Ticket, // submitted, not yet retired
 	frames:            [dynamic]Frame_Rec, // live frame-id table: an index, owns nothing
@@ -82,6 +83,7 @@ Registry :: struct {
 	next_id:           u64,
 	// One physical catalog dispatch remains charged even after demand is withdrawn.
 	catalog_credit_busy: bool,
+	catalog_credit_owner: Token,
 	catalog_credit_source: u64,
 	// Retained independently of the launching mailbox until the next launch.
 	// A peer may keep this generation alive after the catalog unsubscribes.
@@ -121,6 +123,7 @@ registry_init :: proc(reg: ^Registry, cache: ^pc.Page_Bitmap_Cache, sink: Drop_S
 	reg.cache = cache
 	reg.sink = sink
 	reg.subs = make([dynamic]Sub, 0, 0, allocator)
+	reg.catalog_waiters = make([dynamic]^Mailbox, 0, 0, allocator)
 	reg.snapshot = make([dynamic]Token, 0, 0, allocator)
 	reg.inflight = make([dynamic]^Ticket, 0, 0, allocator)
 	reg.frames = make([dynamic]Frame_Rec, 0, 0, allocator)
@@ -140,6 +143,7 @@ registry_destroy :: proc(reg: ^Registry) {
 		return
 	}
 	delete(reg.subs)
+	delete(reg.catalog_waiters)
 	delete(reg.snapshot)
 	delete(reg.inflight)
 	delete(reg.frames)
@@ -302,7 +306,8 @@ registry_subscribe_mailbox :: proc(reg: ^Registry, m: ^Mailbox) -> (tok: Token, 
 		return {}, .Overflow
 	}
 	want := len(reg.subs) + 1
-	if reserve(&reg.subs, want) != .None || reserve(&reg.snapshot, want) != .None {
+	if reserve(&reg.subs, want) != .None || reserve(&reg.snapshot, want) != .None ||
+		reserve(&reg.catalog_waiters, want) != .None {
 		return {}, .Allocation
 	}
 	reg.next_id += 1
@@ -347,6 +352,7 @@ registry_unsubscribe :: proc(reg: ^Registry, tok: Token) -> bool {
 	}
 	for s, i in reg.subs {
 		if s.token == tok && tok.id != 0 {
+			registry_catalog_withdraw(reg, s.mailbox)
 			ordered_remove(&reg.subs, i)
 			return true
 		}
@@ -438,10 +444,78 @@ registry_owns_consumers :: proc(reg: ^Registry) -> bool {
 	return count == consumers
 }
 
-// Charge before publication: even an error can leave physical work in flight.
+// An unsubscribed mailbox cannot remain in the queue. Layout changes and
+// hiding also relinquish the old window's turn, without counting a poll.
+registry_catalog_withdraw :: proc(reg: ^Registry, m: ^Mailbox) {
+	if reg == nil || reg.self != reg || m == nil {return}
+	for waiter, i in reg.catalog_waiters {
+		if waiter != m {continue}
+		ordered_remove(&reg.catalog_waiters, i)
+		if i == 0 && len(reg.catalog_waiters) > 0 {
+			reg.catalog_waiters[0].dirty = true
+		}
+		return
+	}
+}
+
+@(private)
+catalog_missing :: proc(reg: ^Registry, m: ^Mailbox) -> bool {
+	core := pc.cache_core(reg.cache)
+	for key in m.protected_keys {
+		if pc.inspect(core, key).lookup == .Missing {return true}
+	}
+	return false
+}
+
+// Called after frame acquisition. A busy registry only records interest.
+// At quiescence, drop obsolete requests (a peer may have filled the window)
+// and grant exactly the head. Repeated prepares never move a waiter forward.
+registry_catalog_turn :: proc(reg: ^Registry, tok: Token, available: bool) -> bool {
+	if reg == nil || reg.self != reg || tok.id == 0 {return false}
+	// Repeated redraws by the current owner must not reserve the next
+	// dispatch before peers have had a chance to publish their windows.
+	if reg.catalog_credit_busy && reg.catalog_credit_owner == tok {return false}
+	m: ^Mailbox
+	for sub in reg.subs {
+		if sub.token == tok {m = sub.mailbox; break}
+	}
+	if m == nil {return false}
+	if !catalog_missing(reg, m) {
+		registry_catalog_withdraw(reg, m)
+		return false
+	}
+	queued := false
+	for waiter in reg.catalog_waiters {
+		if waiter == m {queued = true; break}
+	}
+	if !queued {append(&reg.catalog_waiters, m)}
+	if !available {return false}
+	for len(reg.catalog_waiters) > 0 {
+		head := reg.catalog_waiters[0]
+		if head == m {return true}
+		if catalog_missing(reg, head) {
+			head.dirty = true
+			return false
+		}
+		ordered_remove(&reg.catalog_waiters, 0)
+	}
+	return false
+}
+
 // The caller must have passed registry_catalog_quiescent on the owner thread.
-registry_catalog_charge :: proc(reg: ^Registry, source_id: u64) -> bool {
+registry_catalog_charge :: proc(reg: ^Registry, source_id: u64, tok: Token = {}) -> bool {
 	if !registry_catalog_quiescent(reg) {return false}
+	// Keep the turn through fallible demand staging. An allocation failure
+	// relinquishes it via withdrawal and wakes the next eligible window.
+	if len(reg.catalog_waiters) > 0 {
+		owner := false
+		for sub in reg.subs {
+			if sub.token == tok && sub.mailbox == reg.catalog_waiters[0] {owner = true; break}
+		}
+		if !owner {return false}
+		ordered_remove(&reg.catalog_waiters, 0)
+	} else if tok.id != 0 {return false}
+	reg.catalog_credit_owner = tok
 	reg.catalog_credit_busy = true
 	reg.catalog_credit_source = source_id
 	return true
