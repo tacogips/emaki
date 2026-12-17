@@ -587,7 +587,7 @@ fail_ns = {"log": manifest_log.append, "json": json,
            "PASSED": ["lean"], "PENDING": ["native integration"],
            "LOG": Path.cwd() / ".raven/control/commands.log",
            "COMMANDS": [{"status": 0}, {"status": 1}],
-           "RUN_DIR": Path("/private/tmp/control-run"),
+           "RUN_DIR": Path.cwd() / ".raven/control-run",
            "shutil": SimpleNamespace(rmtree=lambda path, ignore_errors: removed.append(path))}
 exec(compile(ast.Module(body=[fail_function], type_ignores=[]), "check.py", "exec"), fail_ns)
 try:
@@ -617,10 +617,12 @@ def main_control(pending):
              "odin_tests": group("odin"), "example": group("example"), "deps": group("deps"),
              "mutations_native": group("native mutations"),
              "quint_traces": group("quint", ("focused", "random")), "replay": group("replay"),
+             "publication_traces": group("publication traces", ("pub-focused", "pub-random")),
+             "publication_replay": group("publication replay"),
              "mutations_replay": group("replay mutations"), "allocation": group("allocation"),
              "native_render": group("native"), "PASSED": [], "PENDING": pending,
              "LOG": Path.cwd() / ".raven/control/commands.log", "COMMANDS": [1, 2],
-             "log": messages.append, "json": json, "RUN_DIR": Path("/private/tmp/control-run"),
+             "log": messages.append, "json": json, "RUN_DIR": Path.cwd() / ".raven/control-run",
              "shutil": SimpleNamespace(rmtree=lambda *args, **kwargs: None), "sys": sys}
     exec(compile(ast.Module(body=[main_function], type_ignores=[]), "check.py", "exec"), state)
     try:
@@ -629,7 +631,8 @@ def main_control(pending):
         code = error.code
     else:
         raise AssertionError("main did not exit")
-    assert invoked[-1] == "native", invoked
+    assert invoked[-7:] == ["quint", "replay", "publication traces", "publication replay",
+                            "replay mutations", "allocation", "native"], invoked
     return code, json.loads(messages[-1])
 
 code, result = main_control(["publication missing"])

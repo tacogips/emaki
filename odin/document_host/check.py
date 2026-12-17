@@ -47,13 +47,8 @@ NS = "Emaki.DocumentHost"
 # Requirements of design.md and review.md that no code or evidence yet satisfies. The gate must
 # not report "complete" while any remain; remove an entry only together with the check that proves it.
 PENDING = [
-    "host publication (configure, sample, measure, publish, invalidate, frame), lasso, Hop, end-pinning/initial_top (row hit testing, drag, vertical navigation and scroll wrappers exist in rows.odin, unverified)",
-    "rich source staging, below-line media stack, typed providers with fallback",
-    "native.Surface lifecycle and AppKit NSTextInputClient adapter checks",
-    "native_render probes derived from Host state; window smoke through production hit testing",
-    "Lean theorems and vectors for row_window, visible_intersection, choose_stop, admit, fitH bound",
-    "publication.qnt and cross-model replay dispatch",
-    "native dependency closure and deterministic work counters",
+    "Quint refresh, resize, lasso, Hop, input effects and stale-ticket coverage beyond the sample lifecycle",
+    "native_render remaining probes (independent Gekko line stops, bidi row secondary stops, provider clip-edge pattern phase)",
 ]
 
 HOME_ENV = dict(os.environ)
@@ -476,23 +471,26 @@ def build_replay(tree, tag, mode="none"):
     return exe
 
 
+def model_traces(model, itf, names, seed):
+    itf.mkdir()
+    spec = (ROOT / model).resolve()
+    run(RAVEN, "quint", "check", spec, cwd=itf, label=f"{model} typecheck")
+    run("quint", "test", spec, "--backend", "rust", "--match", "Test$", f"--seed={seed}",
+        "--out-itf", "{test}.itf.json", cwd=itf, label=f"{model} focused")
+    focused = [itf / (name + ".itf.json") for name in names]
+    if set(itf.glob("*.itf.json")) != set(focused) or len(set(focused)) != len(names):
+        fail(f"{model}: directed trace names differ from {names}")
+    run(RAVEN, "quint", "simulate", spec, "safe", "100", "40", seed,
+        cwd=itf, label=f"{model} random safe")
+    rand = sorted(itf.glob(".raven/traces.*/*.itf.json"))
+    if len(rand) != 100 or any(not t.is_file() or not t.stat().st_size for t in focused + rand):
+        fail(f"{model}: incomplete trace set ({len(rand)} randomized traces)")
+    return focused, rand
+
+
 def quint_traces():
     itf = OUT / "itf"
-    itf.mkdir()
-    run("quint", "typecheck", QNT, label="quint typecheck")
-    run("quint", "test", QNT, "--backend", "rust", "--out-itf", str(itf / "{test}.itf.json"), label="quint focused")
-    focused = [itf / (n + ".itf.json") for n in FOCUSED]
-    for f in focused:
-        if not f.is_file():
-            fail(f"missing focused trace {f}")
-    # The Rust evaluator splices the trace index at the first dot of the --out-itf path, which
-    # corrupted absolute paths under .raven; use a dot-free name relative to the itf directory.
-    run("quint", "run", (ROOT / QNT).resolve(), "--backend", "rust", "--invariant", "safe", "--max-samples", "60",
-        "--max-steps", "40", "--n-traces", "30", "--seed", "0x5eed", "--out-itf", "rand.itf.json",
-        cwd=itf, label="quint random safe")
-    rand = sorted(itf.glob("rand*.itf.json"))
-    if len(rand) < 20:
-        fail(f"randomized run wrote only {len(rand)} traces")
+    focused, rand = model_traces(QNT, itf, FOCUSED, "0x5eed")
     witnesses = []
     for inv in ("never_cap", "never_deny_g", "never_pending_gg", "never_ctrl_redo"):
         # As with random traces, use a dot-free directory-relative output path:
@@ -517,9 +515,9 @@ def quint_traces():
 def replay(focused, rand):
     executables = [build_replay(ROOT, "clean", mode) for mode in ("none", "speed")]
     for exe in executables:
-        proc = run(exe, *focused, *rand, label=f"replay clean {exe.name}")
+        proc = run(exe, "--model", "input", *focused, *rand, label=f"replay clean {exe.name}")
         m = re.search(r"coverage: traces=(\d+) steps=(\d+) moves=(\d+) denied=(\d+)", proc.stdout)
-        if not m or int(m.group(1)) < 26 or int(m.group(3)) == 0 or int(m.group(4)) == 0:
+        if not m or int(m.group(1)) != len(focused) + len(rand) or int(m.group(3)) == 0 or int(m.group(4)) == 0:
             fail(f"{exe.name}: replay did not witness progression")
     # A corrupted trace must be rejected with a state mismatch naming the corrupted field.
     bad = OUT / "itf/corrupt.itf.json"
@@ -631,7 +629,7 @@ def native_render():
     for mode, flags in MODES:
         proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
                    env=env, label=f"native render {mode}")
-        finished(proc.stdout, f"native -o:{mode}", 13)
+        finished(proc.stdout, f"native -o:{mode}", 15)
         rows = re.findall(r"^document_host native_render: scale=([0-9]+) size=([0-9]+)x([0-9]+) ink=([0-9]+) highlight=([0-9]+)/([0-9]+)$",
                           proc.stdout, re.MULTILINE)
         if ("Metal API Validation Enabled" not in proc.stdout or "Memory tracking is enabled" not in proc.stdout
@@ -670,6 +668,46 @@ def native_render():
     fail("native_render: reviewed Host-derived geometry, native input and frame settlement probes are missing")
 
 
+PUB_QNT = PKG / "publication.qnt"
+PUB_FOCUSED = ["publishTest", "staleAfterPublishTest", "needsLayoutTest", "replaceTest", "invalidateTest", "retryStageTest"]
+
+
+def publication_traces():
+    return model_traces(PUB_QNT, OUT / "pub-itf", PUB_FOCUSED, "0x9b11")
+
+
+def publication_replay(focused, rand, input_focused):
+    exes = [OUT / f"replay-clean-{mode}" for mode in ("none", "speed")]
+    for exe in exes:
+        proc = run(exe, "--model", "publication", *focused, *rand,
+                   label=f"publication replay clean {exe.name}")
+        m = re.search(r"coverage: traces=(\d+) steps=(\d+) published=(\d+) obsolete=(\d+) changed=(\d+) replaced=(\d+)", proc.stdout)
+        if (not m or int(m.group(1)) != len(focused) + len(rand) or int(m.group(2)) < 4000
+                or any(int(v) == 0 for v in m.groups()[2:])):
+            fail(f"{exe.name}: publication replay did not witness progression")
+    # Corrupt the serial field: the driver must reject with a serial mismatch.
+    bad = OUT / "pub-itf/corrupt.itf.json"
+    text = focused[0].read_text()
+    idx = text.rfind('"serial"')
+    pat = re.compile(r'("serial"\s*:\s*\{\s*"#bigint"\s*:\s*")(\d+)')
+    if idx < 0 or not pat.search(text, idx):
+        fail("publication trace shape unexpected for corruption")
+    bad.write_text(text[:idx] + pat.sub(lambda mm: mm.group(1) + str(int(mm.group(2)) + 1), text[idx:], count=1))
+    for exe in exes:
+        result = run(exe, "--model", "publication", bad, expect=None,
+                     label=f"publication replay corrupt {exe.name}")
+        if not replay_rejected(result, "serial"):
+            fail(f"publication corrupt {exe.name}: not rejected with serial STATE_MISMATCH")
+        cross = run(exe, "--model", "publication", input_focused[0], expect=None,
+                    label=f"publication replay cross-feed {exe.name}")
+        reverse = run(exe, "--model", "input", focused[0], expect=None,
+                      label=f"input replay cross-feed {exe.name}")
+        for result in (cross, reverse):
+            if result.returncode != 1 or ": BAD_TRACE step=0" not in result.stdout:
+                fail(f"cross-feed {exe.name}: expected trace schema rejection")
+    PASSED.append("publication_replay")
+
+
 def main():
     preflight()
     vectors = lean_and_vectors()
@@ -679,6 +717,8 @@ def main():
     mutations_native(vectors)
     focused, rand = quint_traces()
     replay(focused, rand)
+    pub_focused, pub_rand = publication_traces()
+    publication_replay(pub_focused, pub_rand, focused)
     mutations_replay(focused)
     PASSED.append("mutations")
     allocation()

@@ -1,6 +1,7 @@
 package main
 
-// Real Odin replay of odin/document_host/input.qnt ITF traces.
+// Replay input and publication ITF traces. A publication stamp is identified
+// by the sample that published it, independently of the view's pass serial.
 //
 // ITF is decoded here with core:encoding/json only. The replay never imports vendor/raven.
 // Each trace starts from the zero Vim_State. Only the decoded action fields (op, key, ctrl) reach
@@ -12,6 +13,9 @@ package main
 // Run: python3 -B odin/document_host/check.py   (quint test --backend rust writes the traces).
 
 import dh ".."
+import dv "../../document_view"
+import "../../heightmap"
+import "../../lasso"
 import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
@@ -211,6 +215,29 @@ compare :: proc(s: ^State, e: Row, f: ^Failure, step: int) -> bool {
 	return true
 }
 
+// ITF may reorder declarations. Each declared variable must occur exactly once.
+valid_schema :: proc(vars: json.Array, names: []string) -> bool {
+	if len(vars) != len(names) {
+		return false
+	}
+	for name in names {
+		count := 0
+		for v in vars {
+			key, ok := v.(json.String)
+			if !ok {
+				return false
+			}
+			if key == name {
+				count += 1
+			}
+		}
+		if count != 1 {
+			return false
+		}
+	}
+	return true
+}
+
 replay_trace :: proc(path: string, f: ^Failure) -> bool {
 	data, rerr := os.read_entire_file(path, context.allocator)
 	if rerr != nil {
@@ -228,8 +255,8 @@ replay_trace :: proc(path: string, f: ^Failure) -> bool {
 	}
 	vars, vars_ok := obj["vars"].(json.Array)
 	states, states_ok := obj["states"].(json.Array)
-	if !vars_ok || !states_ok || len(states) < 2 || len(vars) != len(VARS) - 0 {
-		return fail(f, "BAD_TRACE", 0, "", "missing vars or states, or fewer than two states")
+	if !vars_ok || !states_ok || len(states) < 2 || !valid_schema(vars, VARS) {
+		return fail(f, "BAD_TRACE", 0, "", "invalid schema or fewer than two states")
 	}
 	st := State{}
 	for v, i in states {
@@ -257,9 +284,336 @@ coverage_ok :: proc(c: Coverage) -> bool {
 
 REQUIRE_COVERAGE_AT :: 20 // traces
 
+// ---------------------------------------------------------------------------
+// Publication model replay (publication.qnt): drives real Host sample/stage/
+// measure/publish/invalidate/bind transitions and compares every projected
+// field after each step. Expected values never enter the driver state.
+
+VARS_PUB := []string {
+	"op", "old", "serial", "prevSerial", "gen", "open", "installed", "staged", "measured",
+	"settled", "stampSerial", "err", "again", "effect",
+}
+
+Pub_Row :: struct {
+	op:                                                 string,
+	old, open, installed, staged, measured, settled, again:        bool,
+	serial, prev_serial, gen, stamp_serial, err:        int,
+	effect:                                             string,
+}
+
+Pub_Coverage :: struct {
+	traces, steps, published, obsolete, changed, replaced: int,
+}
+
+pub_coverage: Pub_Coverage
+
+Pub_State :: struct {
+	stamp: dh.Stamp,
+	ready:                                                bool,
+	h:                                                    dh.Host,
+	cur, prev:                                            dh.Ticket,
+	serial, prev_serial, gen, stamp_serial, err:          int,
+	open, installed, staged, measured, settled, again:                bool,
+	op, effect:                                           string,
+	old:                                                  bool,
+}
+
+pub_err_code :: proc(e: dh.Error) -> int {
+	#partial switch e {
+	case .None:
+		return 0
+	case .Obsolete:
+		return 1
+	case .Needs_Layout:
+		return 2
+	case .Invalid_Data:
+		return 3
+	case:
+		return 9
+	}
+}
+
+decode_row_pub :: proc(v: json.Value, f: ^Failure, step: int) -> (r: Pub_Row, ok: bool) {
+	obj, is_obj := v.(json.Object)
+	if !is_obj {
+		return r, fail(f, "DECODE", step, "", "state is not an object")
+	}
+	for k in obj {
+		known := k == "#meta"
+		for name in VARS_PUB {
+			known = known || k == name
+		}
+		if !known {
+			return r, fail(f, "DECODE", step, k, "unexpected field")
+		}
+	}
+	for name in VARS_PUB {
+		if name not_in obj {
+			return r, fail(f, "DECODE", step, name, "missing field")
+		}
+	}
+	op, op_ok := obj["op"].(json.String)
+	effect, effect_ok := obj["effect"].(json.String)
+	if !op_ok || !effect_ok {
+		return r, fail(f, "DECODE", step, "op/effect", "wrong type")
+	}
+	r.op, r.effect = op, effect
+	bools := [?]struct {
+		name: string,
+		dst:  ^bool,
+	}{
+		{"old", &r.old}, {"open", &r.open}, {"installed", &r.installed}, {"staged", &r.staged},
+		{"measured", &r.measured}, {"settled", &r.settled}, {"again", &r.again},
+	}
+	for b in bools {
+		val, bok := obj[b.name].(json.Boolean)
+		if !bok {
+			return r, fail(f, "DECODE", step, b.name, "wrong type")
+		}
+		b.dst^ = val
+	}
+	ints := [?]struct {
+		name: string,
+		dst:  ^int,
+	}{
+		{"serial", &r.serial}, {"prevSerial", &r.prev_serial}, {"gen", &r.gen},
+		{"stampSerial", &r.stamp_serial}, {"err", &r.err},
+	}
+	for e in ints {
+		n, nok := int_of(obj[e.name])
+		if !nok {
+			return r, fail(f, "DECODE", step, e.name, "not a #bigint")
+		}
+		e.dst^ = n
+	}
+	return r, true
+}
+
+pub_apply_init :: proc(s: ^Pub_State, r: Pub_Row) -> bool {
+	if r.op != "init" || r.old || r.serial != 0 || r.open || r.staged || r.measured || r.settled || r.again {
+		return false
+	}
+	s^ = Pub_State{ready = true, op = "init", effect = "none"}
+	if dh.host_init(&s.h) != .None {
+		return false
+	}
+	if dh.bind(&s.h, dv.Text_Source{text = "abc"}).err != .None {
+		return false
+	}
+	if dh.configure(&s.h, {width = 100, height = 50, scale = 1}) != .None {
+		return false
+	}
+	pub_coverage.traces += 1
+	return true
+}
+
+pub_step :: proc(s: ^Pub_State, r: Pub_Row) -> bool {
+	if !s.ready || (r.old && r.op != "publish") {
+		return false
+	}
+	stops := []dh.Stop{{byte = 0, x = 0}, {byte = 3, x = 30}}
+	rows := []dh.Row{{y = 0, h = 27, start = 0, end = 3, stops = stops}}
+	updates := []heightmap.Text_Update{{line = 0, height = 27}}
+	runs := []dv.Run{{from = 0, to = 3, box = lasso.Box{0, 0, 30, 27}}}
+	visible := []dv.Layout_Row{{line = 0, from = 0, to = 3, box = lasso.Box{0, 0, 30, 27}, runs = runs}}
+	s.op, s.old, s.err, s.again, s.effect = r.op, r.old, 0, false, "none"
+	switch r.op {
+	case "sample":
+		s.prev = s.cur
+		s.prev_serial = s.serial
+		ticket, e := dh.sample(&s.h)
+		if e != .None {
+			return false
+		}
+		s.cur = ticket
+		s.serial = int(ticket.serial)
+		s.installed = false
+		s.effect = "sampled"
+	case "stage":
+		e := dh.stage_rows(&s.h, s.cur, rows)
+		s.err = pub_err_code(e)
+		#partial switch e {
+		case .None:
+			s.installed = true
+			s.staged = true
+			s.measured = false
+			s.effect = "staged"
+		case .Invalid_Data:
+			s.effect = "invalid"
+		case .Obsolete:
+			s.effect = "obsolete"
+		case:
+			return false
+		}
+	case "measure":
+		again, e := dh.measure(&s.h, s.cur, updates, true)
+		s.err = pub_err_code(e)
+		s.again = again && e == .None
+		#partial switch e {
+		case .None:
+			if again {
+				s.settled = true
+				s.effect = "changed"
+				pub_coverage.changed += 1
+			} else {
+				s.measured = true
+				s.staged = false
+				s.effect = "stable"
+			}
+		case .Obsolete:
+			s.effect = "obsolete"
+		case .Needs_Layout:
+			s.effect = "needsLayout"
+		case:
+			return false
+		}
+	case "publish":
+		tk := s.prev if r.old else s.cur
+		stamp, e := dh.publish(&s.h, tk, {viewport = {0, 0, 100, 50}, rows = visible})
+		s.err = pub_err_code(e)
+		#partial switch e {
+		case .None:
+			s.stamp = stamp
+			s.stamp_serial = int(tk.serial)
+			s.effect = "published"
+			pub_coverage.published += 1
+		case .Obsolete:
+			s.effect = "obsolete"
+			pub_coverage.obsolete += 1
+		case .Needs_Layout:
+			s.effect = "needsLayout"
+		case:
+			return false
+		}
+	case "invalidate":
+		if dh.invalidate(&s.h) != .None {
+			return false
+		}
+		s.staged = false
+		s.measured = false
+		s.installed = false
+		s.effect = "invalidated"
+	case "replace":
+		s.gen += 1
+		body := "xyz" if s.gen % 2 == 1 else "abc"
+		if dh.bind(&s.h, dv.Text_Source{text = body}).err != .None {
+			return false
+		}
+		s.staged = false
+		s.measured = false
+		s.settled = false
+		s.installed = false
+		s.effect = "replaced"
+		pub_coverage.replaced += 1
+	case:
+		return false
+	}
+	if s.err == 1 && r.op != "publish" {
+		pub_coverage.obsolete += 1
+	}
+	// Observe the live ticket and frame after every transition, including stale attempts.
+	s.open = dh.ticket_current(&s.h, s.cur)
+	if _, live := dh.frame(&s.h, s.stamp); !live {
+		s.stamp_serial = 0
+	}
+	pub_coverage.steps += 1
+	return true
+}
+
+compare_pub :: proc(s: ^Pub_State, e: Pub_Row, f: ^Failure, step: int) -> bool {
+	Check :: struct {
+		name:     string,
+		expected: int,
+		actual:   int,
+	}
+	checks := [?]Check {
+		{"serial", e.serial, s.serial},
+		{"prevSerial", e.prev_serial, s.prev_serial},
+		{"gen", e.gen, s.gen},
+		{"open", b2i(e.open), b2i(s.open)},
+		{"installed", b2i(e.installed), b2i(s.installed)},
+		{"staged", b2i(e.staged), b2i(s.staged)},
+		{"measured", b2i(e.measured), b2i(s.measured)},
+		{"settled", b2i(e.settled), b2i(s.settled)},
+		{"stampSerial", e.stamp_serial, s.stamp_serial},
+		{"err", e.err, s.err},
+		{"again", b2i(e.again), b2i(s.again)},
+		{"old", b2i(e.old), b2i(s.old)},
+	}
+	if e.op != s.op {
+		return fail(f, "STATE_MISMATCH", step, "op", fmt.aprintf("expected %q actual %q", e.op, s.op))
+	}
+	if e.effect != s.effect {
+		return fail(f, "STATE_MISMATCH", step, "effect", fmt.aprintf("expected %q actual %q", e.effect, s.effect))
+	}
+	for c in checks {
+		if c.expected != c.actual {
+			return fail(f, "STATE_MISMATCH", step, c.name, fmt.aprintf("expected %d actual %d", c.expected, c.actual))
+		}
+	}
+	return true
+}
+
+replay_trace_pub :: proc(path: string, f: ^Failure) -> bool {
+	data, rerr := os.read_entire_file(path, context.allocator)
+	if rerr != nil {
+		return fail(f, "READ", 0, "", path)
+	}
+	defer delete(data)
+	root, perr := json.parse(data, .JSON, false, context.allocator)
+	if perr != .None {
+		return fail(f, "PARSE", 0, "", path)
+	}
+	defer json.destroy_value(root)
+	obj, is_obj := root.(json.Object)
+	if !is_obj {
+		return fail(f, "BAD_TRACE", 0, "", "root is not an object")
+	}
+	vars, vars_ok := obj["vars"].(json.Array)
+	states, states_ok := obj["states"].(json.Array)
+	if !vars_ok || !states_ok || len(states) < 2 || !valid_schema(vars, VARS_PUB) {
+		return fail(f, "BAD_TRACE", 0, "", "invalid schema or fewer than two states")
+	}
+	st: Pub_State
+	defer if st.ready {
+		dh.host_destroy(&st.h)
+	}
+	for v, i in states {
+		row, ok := decode_row_pub(v, f, i)
+		if !ok {
+			return false
+		}
+		if i == 0 {
+			if !pub_apply_init(&st, row) {
+				return fail(f, "ACTION_REJECTED", i, "op", "init rejected")
+			}
+		} else if !pub_step(&st, row) {
+			return fail(f, "ACTION_REJECTED", i, "op", "step rejected")
+		}
+		if !compare_pub(&st, row, f, i) {
+			return false
+		}
+	}
+	return true
+}
+
+pub_coverage_ok :: proc(c: Pub_Coverage) -> bool {
+	return c.published > 0 && c.obsolete > 0 && c.changed > 0 && c.replaced > 0
+}
+
 main :: proc() {
-	if len(os.args) < 2 {
-		fmt.eprintfln("usage: %s TRACE...", os.args[0])
+	model := "input"
+	args := os.args[1:]
+	if len(args) >= 2 && args[0] == "--model" {
+		model = args[1]
+		args = args[2:]
+		if model != "input" && model != "publication" {
+			fmt.eprintfln("usage: %s [--model input|publication] TRACE...", os.args[0])
+			os.exit(2)
+		}
+	}
+	if len(args) < 1 {
+		fmt.eprintfln("usage: %s [--model input|publication] TRACE...", os.args[0])
 		os.exit(2)
 	}
 	track: mem.Tracking_Allocator
@@ -267,9 +621,10 @@ main :: proc() {
 	context.allocator = mem.tracking_allocator(&track)
 	code := 0
 	passed := 0
-	for path in os.args[1:] {
+	for path in args {
 		f: Failure
-		if replay_trace(path, &f) {
+		ok := replay_trace_pub(path, &f) if model == "publication" else replay_trace(path, &f)
+		if ok {
 			passed += 1
 		} else {
 			fmt.printfln("%s: %s step=%d field=%s %s", path, f.kind, f.step, f.field, f.text)
@@ -279,27 +634,39 @@ main :: proc() {
 			delete(f.text)
 		}
 	}
-	fmt.printfln(
-		"coverage: traces=%d steps=%d moves=%d denied=%d consumed=%d doc_start=%d capped=%d ctrl_redo=%d reject_g=%d reject_arg=%d",
-		coverage.traces,
-		coverage.steps,
-		coverage.moves,
-		coverage.denied,
-		coverage.consumed,
-		coverage.doc_start,
-		coverage.capped,
-		coverage.ctrl_redo,
-		coverage.reject_g,
-		coverage.reject_arg,
-	)
+	if model == "publication" {
+		fmt.printfln(
+			"coverage: traces=%d steps=%d published=%d obsolete=%d changed=%d replaced=%d",
+			pub_coverage.traces, pub_coverage.steps, pub_coverage.published,
+			pub_coverage.obsolete, pub_coverage.changed, pub_coverage.replaced,
+		)
+	} else {
+		fmt.printfln(
+			"coverage: traces=%d steps=%d moves=%d denied=%d consumed=%d doc_start=%d capped=%d ctrl_redo=%d reject_g=%d reject_arg=%d",
+			coverage.traces,
+			coverage.steps,
+			coverage.moves,
+			coverage.denied,
+			coverage.consumed,
+			coverage.doc_start,
+			coverage.capped,
+			coverage.ctrl_redo,
+			coverage.reject_g,
+			coverage.reject_arg,
+		)
+	}
 	if code == 0 {
-		fmt.printfln("Replayed %d traces (document_host_input) leaks=%d bad_frees=%d", passed, len(track.allocation_map), len(track.bad_free_array))
+		fmt.printfln("Replayed %d traces (document_host_%s) leaks=%d bad_frees=%d", passed, model, len(track.allocation_map), len(track.bad_free_array))
 	}
 	if len(track.allocation_map) > 0 || len(track.bad_free_array) > 0 {
 		fmt.eprintfln("memory error: %d leaked allocations, %d bad frees", len(track.allocation_map), len(track.bad_free_array))
 		code = 3
 	}
-	if code == 0 && coverage.traces >= REQUIRE_COVERAGE_AT && !coverage_ok(coverage) {
+	if code == 0 && model == "publication" && pub_coverage.traces >= REQUIRE_COVERAGE_AT && !pub_coverage_ok(pub_coverage) {
+		fmt.eprintln("coverage: a random run left an effect unexercised")
+		code = 1
+	}
+	if code == 0 && model == "input" && coverage.traces >= REQUIRE_COVERAGE_AT && !coverage_ok(coverage) {
 		fmt.eprintln("coverage: a random run left an effect unexercised")
 		code = 1
 	}
