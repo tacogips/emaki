@@ -79,9 +79,21 @@ def audit(base, previous, transcript):
         raise ValueError("duplicate passed group")
     if missing:
         raise ValueError("missing groups " + ", ".join(sorted(missing)))
-    for model, minimum in (("input", 106), ("publication", 117), ("interaction", 104)):
-        rows = re.findall(rf"(?m)^Replayed (\d+) traces \(document_host_{model}\) leaks=0 bad_frees=0$", end)
-        if sum(int(n) >= minimum for n in rows) < 2:
+    # A duplicated debug transcript must not stand in for the optimized run.
+    blocks = re.split(r"(?m)^\$ ", end)
+    for model, count in (("input", 110), ("publication", 117), ("interaction", 104)):
+        modes = {}
+        for block in blocks:
+            command, _, output = block.partition("\n")
+            match = re.search(rf"/replay-clean-(none|speed) --model {model} (.+)$", command)
+            if not match or not re.search(r"(?m)^Replayed ", output):
+                continue
+            summary = f"Replayed {count} traces (document_host_{model}) leaks=0 bad_frees=0"
+            if (match[1] in modes or re.findall(r"(?m)^Replayed .*", output) != [summary]
+                    or not re.search(r"(?m)^exit 0 \(expected 0\) in [\d.]+s \[end of command\]$", output)):
+                raise ValueError("missing replay evidence for " + model)
+            modes[match[1]] = match[2]
+        if set(modes) != {"none", "speed"} or modes["none"] != modes["speed"]:
             raise ValueError("missing replay evidence for " + model)
     paths = [p for p in base.glob("document-host-*/commands.log")
              if str(p) == data.get("log") and p.parent not in previous
