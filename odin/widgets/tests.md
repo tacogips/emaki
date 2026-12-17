@@ -10,7 +10,7 @@ Reproduce them on the current checkout for fresh workflow evidence.
 Keep per-run logs in the configured Raven output directory. Record only
 new findings here, superseding stale status notes.
 
-- State passed 60 tests and paint passed 9 tests in debug mode.
+- State passed 60 tests and paint passed 10 tests in debug mode.
 - The external example passed with unoptimized and optimized code. Its
   readback comparison checks that switching tools leaves playback unchanged
   and changing playback leaves the tool row unchanged.
@@ -29,8 +29,17 @@ new findings here, superseding stale status notes.
   half-opacity fills and glyphs on opaque black at both scales. A hover
   followed by leave before submission reuses the previous fill buffer.
   A retained hover requires one upload and changes the readback.
-- The verification runner passed 34 failure and evidence controls.
+- The third Metal test compares a reused label with an independent rendering
+  of just that row. It covers Japanese, smaller and larger crops, disabled
+  labels, changed content and empty intervening rows at both scales.
+- The dedicated partial-initialization test checks the three native acquisition
+  failures, cleanup counts and successful retries with hooks enabled.
+- The verification runner passed 35 failure and evidence controls.
+- tests/dependencies.py checks all three compiler closures, negative probes
+  and linked external clients. tests/benchmark/main.odin checks actual draws
+  for twelve workloads and reports timing samples and allocation deltas.
+  The repeated A workload exercises adjacent label reuse. Distinct labels
+  do not share shaped lines. These timings exclude native allocation counts.
 
-The complete workflow remains open. Run check.py with an empty evidence
-directory under Raven and inspect the per-stage command logs. Keep missing
-Quint, replay, dependency, GPU and benchmark evidence explicit.
+Keep the Quint, replay and independent native reference stages open until
+their required evidence is available. Run the full gate with fresh logs.

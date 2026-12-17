@@ -202,8 +202,9 @@ def main():
         ]
         lean_commands.append(base + ["python", "-B", "odin/widgets/tests/vectors/audit.py"])
         lean_ok = run_stage("lean", lean_commands, path, lean_env, timeout=900)
-        if lean_ok and not (modules / "Verified.olean").is_file():
-            print(f"FAIL: lean: missing output {modules / 'Verified.olean'}", file=sys.stderr)
+        if lean_ok and (not (modules / "Verified.olean").is_file() or
+                        (modules / "Verified.olean").stat().st_size == 0):
+            print(f"FAIL: lean: missing or empty output {modules / 'Verified.olean'}", file=sys.stderr)
             lean_ok = False
         if lean_ok:
             stages["lean"] = "lean.log"
@@ -214,9 +215,9 @@ def main():
         vectors_ok = run_stage("vectors", vectors, path, lean_env, timeout=900)
         if vectors_ok:
             absent = [name for name in ("oracle.txt", "inputs.txt", "none.txt", "speed.txt")
-                      if not (path / name).is_file()]
+                      if not (path / name).is_file() or (path / name).stat().st_size == 0]
             if absent:
-                print("FAIL: vectors: missing outputs " + ", ".join(absent), file=sys.stderr)
+                print("FAIL: vectors: missing or empty outputs " + ", ".join(absent), file=sys.stderr)
                 vectors_ok = False
             if "lean" not in stages:
                 print("FAIL: vectors: Lean stage did not pass", file=sys.stderr)
@@ -240,17 +241,28 @@ def main():
         for directory in forbidden:
             if (ROOT / directory).is_dir():
                 closure.extend(["--forbid", directory])
-        # This scan is only one part of the dependency and public API audit.
-        # Keep it runnable even though the remaining dependency probes are absent.
-        if not run_stage("deps-partial", [closure, ["mise", "exec", "--", "python", "-B",
-                                          "tests/gpu_boundary.py"],
-                                         ["mise", "exec", "--", "python", "-B",
-                                          "odin/widgets/test_directives.py"],
-                                         ["mise", "exec", "--", "python", "-B",
-                                          "odin/widgets/test_imports.py"],
-                                         ["mise", "exec", "--", "python", "-B", "-m", "unittest",
-                                          "odin/widgets/check_test.py"]], path):
-            failures.append("deps-partial")
+        # Keep the headless check independent of the full compiler and linker
+        # probes so one failure cannot prevent collecting the other diagnostics.
+        checks = [
+            closure,
+            base + ["python", "-B", "tests/gpu_boundary.py"],
+            base + ["python", "-B", "odin/widgets/test_directives.py"],
+            base + ["python", "-B", "odin/widgets/test_imports.py"],
+            base + ["python", "-B", "-m", "unittest", "odin/widgets/check_test.py"],
+            base + ["python", "-B", "odin/widgets/tests/dependencies.py", str(path)],
+            base + ["odin", "test", "odin/widgets/paint", "-vet", "-define:WIDGETS_TEST_HOOKS=true",
+                    "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+                    "-define:ODIN_TEST_NAMES=paint.partial_native_initialization",
+                    f"-out:{path / 'acquisition-faults'}"],
+        ]
+        deps_ok = run_stage("deps", checks, path, package_env, timeout=1500)
+        log = (path / "deps.log").read_text()
+        if (deps_ok and "verified widget dependencies, private probes and linked clients" in log.splitlines()
+                and re.search(r"^Finished 1 test in .* The test was successful[.]", log, re.M)):
+            stages["deps"] = "deps.log"
+            del missing["deps"]
+        else:
+            failures.append("deps")
         controls = [base + ["python", "-B", "odin/widgets/tests/witness/check.py", str(path)]]
         mutations_ok = run_stage("mutations", controls, path, timeout=1200)
         if mutations_ok and "verified edge and staleRelease deltas" not in (
@@ -267,7 +279,10 @@ def main():
                                   "-o:speed", "-collection:emaki=odin", f"-out:{path / 'benchmark'}"]]
         bench_ok = run_stage("benchmark", bench_commands, path, package_env, timeout=900)
         report = (path / "benchmark.log").read_text()
-        if bench_ok and valid_benchmark(report):
+        if bench_ok and not valid_benchmark(report):
+            print(f"FAIL: benchmark: invalid or incomplete measurements (log: {path / 'benchmark.log'})", file=sys.stderr)
+            bench_ok = False
+        if bench_ok:
             stages["benchmark"] = "benchmark.log"
             del missing["benchmark"]
         else:

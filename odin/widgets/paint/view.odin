@@ -37,6 +37,11 @@ View_Data :: struct {
 	uploaded_hot,uploaded_pressed: u64,
 }
 
+when #config(WIDGETS_TEST_HOOKS, false) {
+	@(private) test_failpoint: int
+	@(private) acquired, released: int
+}
+
 // Initialization publishes the handle only after every owner is ready.
 // All partial acquisitions are released in reverse order on failure.
 init :: proc(v: ^View, renderer: ^gpu.Renderer, allocator: runtime.Allocator) -> widgets.Error {
@@ -48,20 +53,35 @@ init :: proc(v: ^View, renderer: ^gpu.Renderer, allocator: runtime.Allocator) ->
 	d, alloc_err := new(View_Data, allocator)
 	if alloc_err != nil { return .Allocation }
 	d.allocator,d.renderer = allocator,renderer
+	painters := 0
+	has_pipeline := false
 	committed := false
 	defer if !committed {
-		for i := len(d.slots)-1; i >= 0; i -= 1 {
-			atlas.release(&d.slots[i].page)
+		for i := painters-1; i >= 0; i -= 1 {
 			shapes.destroy(&d.slots[i].painter)
+			when #config(WIDGETS_TEST_HOOKS, false) {released += 1}
 		}
-		atlas.destroy(&d.pipeline)
+		if has_pipeline {
+			atlas.destroy(&d.pipeline)
+			when #config(WIDGETS_TEST_HOOKS, false) {released += 1}
+		}
 		_, _ = widgets.close(&d.state)
 		free(d, allocator)
 	}
 	if err := widgets.init(&d.state, allocator); err != .None { return err }
+	when #config(WIDGETS_TEST_HOOKS, false) {
+		if test_failpoint == 1 {return .GPU}
+	}
 	if atlas.init(&d.pipeline, renderer) != .None { return .GPU }
+	has_pipeline = true
+	when #config(WIDGETS_TEST_HOOKS, false) {acquired += 1}
 	for &slot in d.slots {
+		when #config(WIDGETS_TEST_HOOKS, false) {
+			if test_failpoint == painters+2 {return .GPU}
+		}
 		if !shapes.init(&slot.painter, renderer) { return .GPU }
+		painters += 1
+		when #config(WIDGETS_TEST_HOOKS, false) {acquired += 1}
 	}
 	v.impl = d
 	committed = true
@@ -104,8 +124,10 @@ close :: proc(v: ^View) -> (result: widgets.Result, err: widgets.Error) {
 	for i := len(d.slots)-1; i >= 0; i -= 1 {
 		atlas.release(&d.slots[i].page)
 		shapes.destroy(&d.slots[i].painter)
+		when #config(WIDGETS_TEST_HOOKS, false) {released += 1}
 	}
 	atlas.destroy(&d.pipeline)
+	when #config(WIDGETS_TEST_HOOKS, false) {released += 1}
 	allocator := d.allocator
 	free(d, allocator)
 	v.impl = nil

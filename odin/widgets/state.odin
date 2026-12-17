@@ -71,6 +71,16 @@ stage :: proc(s: ^State, viewport: [2]f64, scale: int, rows: []Row, metrics: []M
 	keep := false
 	defer if !keep { delete(boxes, d.allocator) }
 	if err := build_boxes(viewport, scale, rows, metrics, boxes); err != .None { return err }
+	if err := build_scene(d, viewport, boxes); err != .None {return err}
+	d.staged_boxes = boxes
+	d.staged = true
+	keep = true
+	return .None
+}
+
+@(private)
+build_scene :: proc(d: ^State_Data, viewport: [2]f64, boxes: []Box) -> Error {
+	keep := false
 	frame_err := ui.begin_frame(&d.window, {0, 0, f32(viewport[0]), f32(viewport[1])})
 	if frame_err != .None { return scene_error(frame_err) }
 	defer if !keep { ui.abort_frame(&d.window) }
@@ -88,8 +98,6 @@ stage :: proc(s: ^State, viewport: [2]f64, scale: int, rows: []Row, metrics: []M
 		frame_err = ui.pop_clip(&d.window)
 		if frame_err != .None { return scene_error(frame_err) }
 	}
-	d.staged_boxes = boxes
-	d.staged = true
 	keep = true
 	return .None
 }

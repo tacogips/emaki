@@ -12,7 +12,7 @@ machine paths into tracked documents.
   Down arms a button. A positional Up only emits the previously recorded
   action for a matching captured, enabled and visible owner that was picked.
   Replacing that action during publication cancels the old gesture.
-- Paint measures every item, prepares a spare fill buffer and label atlas,
+- Paint shares adjacent equal shaped lines and measures every item, prepares a spare fill buffer and label atlas,
   then publishes. It keeps live data available through preparation failures.
   A ticket protects the encoded slot until the host retires it. Input can
   update the pointer and capture during this interval. The next encode
@@ -25,12 +25,15 @@ machine paths into tracked documents.
   activation serials. Gekko capture delivery and hit testing are explicit
   assumptions of the history model. Native equivalence still needs replay.
 
-## Remaining work
+## Verification and remaining work
 
-The independent vector comparison, proof audit and the two isolated
-mutation witnesses have passed on the host. Continue with widgets.qnt and
-the Odin replay package. Include resource ownership and the gesture history
-in design.md. The full dependency audit, native reference images, workload
-measurements and independent review remain open. The command runner owns
-the verification manifest. If a worker cannot write the host evidence
-directory, leave that stage to the host runner and continue source work.
+The executable harnesses live under tests/ as required by design.md.
+The vector comparison, proof audit, isolated mutation witnesses, linked
+consumer probes, dependency closures and benchmark have passed on the host.
+Each verification run must still create fresh evidence.
+
+Continue with widgets.qnt and production replay, including resource ownership
+and gesture history, then complete the independent native reference checks.
+The command runner owns the verification manifest. A sandboxed editing worker
+can continue source work while the host verification node builds and runs
+the checks under the configured Raven home.

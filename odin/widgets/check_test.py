@@ -74,13 +74,13 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("debug, speed, lean, vectors, deps-partial", result.stderr)
-            for name in ("lean", "deps-partial", "debug", "speed"):
+            self.assertIn("debug, speed, lean, vectors, deps", result.stderr)
+            for name in ("lean", "deps", "debug", "speed"):
                 log = (evidence / (name + ".log")).read_text()
-                count = 4 if name == "lean" else 5 if name == "deps-partial" else 4
+                count = 4 if name == "lean" else 7 if name == "deps" else 4
                 self.assertEqual(log.count("intentional command failure"), count)
                 self.assertEqual(log.count("exit status: 23"), count)
-            self.assertIn("tests/gpu_boundary.py", (evidence / "deps-partial.log").read_text())
+            self.assertIn("tests/gpu_boundary.py", (evidence / "deps.log").read_text())
             # Failure reporting must include the missing contracts as well as
             # failed executable checks, so a failed early command cannot hide
             # the remaining work from the coordinator.
@@ -103,9 +103,9 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root)
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("debug, speed, lean, vectors, deps-partial", result.stderr)
+            self.assertIn("debug, speed, lean, vectors, deps", result.stderr)
             for name, count in (("debug", 4), ("speed", 4),
-                                ("lean", 4), ("vectors", 1), ("deps-partial", 5)):
+                                ("lean", 4), ("vectors", 1), ("deps", 7)):
                 with self.subTest(stage=name):
                     log = (evidence / (name + ".log")).read_text()
                     self.assertEqual(log.count("command could not start:"), count)
@@ -135,8 +135,8 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("deps-partial: exit 17", result.stderr)
-            self.assertIn("exit status: 17", (evidence / "deps-partial.log").read_text())
+            self.assertIn("deps: exit 17", result.stderr)
+            self.assertIn("exit status: 17", (evidence / "deps.log").read_text())
             self.assertEqual((evidence / "speed.log").read_text().count("exit status: 0"), 4)
             self.assertFalse((evidence / "manifest.json").exists())
 
@@ -152,12 +152,12 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("deps-partial: exit 26", result.stderr)
-            log = (evidence / "deps-partial.log").read_text()
+            self.assertIn("deps: exit 26", result.stderr)
+            log = (evidence / "deps.log").read_text()
             self.assertIn("--require vendor/gekko/ui", log)
             self.assertIn("--forbid odin/widgets/paint", log)
             self.assertIn("exit status: 26", log)
-            self.assertEqual(log.count("exit status: 0"), 4)
+            self.assertEqual(log.count("exit status: 0"), 6)
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_directive_command_failure_is_reported_and_later_stages_run(self):
@@ -172,8 +172,8 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("deps-partial: exit 18", result.stderr)
-            self.assertIn("exit status: 18", (evidence / "deps-partial.log").read_text())
+            self.assertIn("deps: exit 18", result.stderr)
+            self.assertIn("exit status: 18", (evidence / "deps.log").read_text())
             self.assertEqual((evidence / "speed.log").read_text().count("exit status: 0"), 4)
             self.assertFalse((evidence / "manifest.json").exists())
 
@@ -288,7 +288,7 @@ class GateTest(unittest.TestCase):
             self.assertIn("lean: exit 24", result.stderr)
             self.assertIn("exit status: 22", (evidence / "speed.log").read_text())
             self.assertIn("exit status: 24", (evidence / "lean.log").read_text())
-            self.assertEqual((evidence / "deps-partial.log").read_text().count("exit status: 0"), 5)
+            self.assertEqual((evidence / "deps.log").read_text().count("exit status: 0"), 7)
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_failed_proof_does_not_skip_axiom_audit_or_dependency_checks(self):
@@ -309,7 +309,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(log.count("exit status: 0"), 3)
             self.assertIn("lean olean", log)
             self.assertIn("vectors/audit.py", log)
-            self.assertEqual((evidence / "deps-partial.log").read_text().count("exit status: 0"), 5)
+            self.assertEqual((evidence / "deps.log").read_text().count("exit status: 0"), 7)
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_timeout_is_logged_and_following_command_runs(self):
@@ -352,7 +352,7 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            for name in ("debug", "speed", "lean", "deps-partial"):
+            for name in ("debug", "speed", "lean", "deps"):
                 log = (evidence / (name + ".log")).read_text()
                 self.assertIn("unterminated\nexit status: 31\n", log)
             self.assertFalse((evidence / "manifest.json").exists())
@@ -370,7 +370,7 @@ class GateTest(unittest.TestCase):
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
             for name, count in (("debug", 4), ("speed", 4),
-                                ("lean", 4), ("vectors", 1), ("deps-partial", 5)):
+                                ("lean", 4), ("vectors", 1), ("deps", 7)):
                 log = (evidence / (name + ".log")).read_text()
                 self.assertEqual(log.count("exit status: 37"), count)
                 self.assertEqual(log.count("exit status: 0"), count)
@@ -585,8 +585,8 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("deps-partial: exit 27", result.stderr)
-            self.assertIn("exit status: 27", (evidence / "deps-partial.log").read_text())
+            self.assertIn("deps: exit 27", result.stderr)
+            self.assertIn("exit status: 27", (evidence / "deps.log").read_text())
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_import_audit_scans_production_files_and_ignores_test_files(self):
@@ -632,14 +632,34 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("lean: missing output", result.stderr)
-            self.assertIn("vectors: missing outputs oracle.txt, inputs.txt, none.txt, speed.txt", result.stderr)
+            self.assertIn("lean: missing or empty output", result.stderr)
+            self.assertIn("vectors: missing or empty outputs oracle.txt, inputs.txt, none.txt, speed.txt", result.stderr)
             self.assertIn("vectors: Lean stage did not pass", result.stderr)
             self.assertIn("mutations: missing verified edge and staleRelease deltas", result.stderr)
             for name in ("lean", "vectors", "quint", "replay", "deps", "native", "mutations", "benchmark"):
                 self.assertIn("missing required stage " + name + ":", result.stderr)
             for name in ("debug", "speed"):
                 self.assertNotIn("missing required stage " + name + ":", result.stderr)
+            self.assertFalse((evidence / "manifest.json").exists())
+
+    def test_actual_runner_rejects_empty_artifacts_and_invalid_benchmark(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "evidence"
+            evidence.mkdir()
+            fake = root / "mise"
+            fake.write_text('#!/bin/sh\ncase "$*" in\n'
+                            '*"lean olean"*) : > "$RAVEN_LEAN_OLEAN/Verified.olean";;\n'
+                            '*"tests/vectors/check.py"*) for f in oracle.txt inputs.txt none.txt speed.txt; do : > "$RIELA_WIDGET_EVIDENCE/$f"; done;;\n'
+                            'esac\nexit 0\n')
+            fake.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
+            result = self.invoke(evidence, env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("lean: missing or empty output", result.stderr)
+            self.assertIn("vectors: missing or empty outputs oracle.txt, inputs.txt, none.txt, speed.txt", result.stderr)
+            self.assertIn("benchmark: invalid or incomplete measurements", result.stderr)
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_actual_runner_uses_matching_modes_and_distinct_artifacts(self):
@@ -687,7 +707,7 @@ class GateTest(unittest.TestCase):
                 self.assertIn("no Metal device", log)
                 self.assertIn("exit status: 43", log)
                 self.assertIn("FAIL: " + name + ": exit 43:", result.stderr)
-            self.assertTrue((evidence / "deps-partial.log").exists())
+            self.assertTrue((evidence / "deps.log").exists())
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_package_commands_enable_metal_validation(self):
@@ -744,11 +764,11 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("deps-partial: exit 28", result.stderr)
-            log = (evidence / "deps-partial.log").read_text()
+            self.assertIn("deps: exit 28", result.stderr)
+            log = (evidence / "deps.log").read_text()
             self.assertIn("odin/widgets/check_test.py", log)
             self.assertIn("exit status: 28", log)
-            self.assertEqual(log.count("exit status: 0"), 4)
+            self.assertEqual(log.count("exit status: 0"), 6)
             self.assertFalse((evidence / "manifest.json").exists())
 
     def test_missing_executable_is_logged_and_later_commands_are_attempted(self):
@@ -761,7 +781,7 @@ class GateTest(unittest.TestCase):
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
             for name, count in (("debug", 4), ("speed", 4),
-                                ("lean", 4), ("vectors", 1), ("deps-partial", 5)):
+                                ("lean", 4), ("vectors", 1), ("deps", 7)):
                 log = (evidence / (name + ".log")).read_text()
                 self.assertEqual(log.count("command could not start:"), count)
                 self.assertEqual(log.count("exit status: 127"), count)

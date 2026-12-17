@@ -139,7 +139,7 @@ upload :: proc(s: ^Slot,work: ^Work) -> widgets.Error {
 }
 
 @(private)
-prepare :: proc(d: ^View_Data,s: ^Slot,lines: ^Lines,scale: int,work: ^Work) -> widgets.Error {
+prepare_slot :: proc(d: ^View_Data,s: ^Slot,lines: ^Lines,scale: int,work: ^Work) -> widgets.Error {
 	shelf: Shelf
 	last: Last_Label
 	for owner,i in lines.owners {
@@ -196,7 +196,7 @@ update :: proc(v: ^View, viewport: [2]f64, scale: int, rows: []widgets.Row,
 	s.colors = colors
 	s.pixels = {int(viewport.x*f64(scale)),int(viewport.y*f64(scale))}
 	d.work.lines = u64(lines.initialized)
-	if err := prepare(d,s,&lines,scale,&d.work); err != .None {return out,err}
+	if err := prepare_slot(d,s,&lines,scale,&d.work); err != .None {return out,err}
 	result,err := widgets.publish(&d.state)
 	if err != .None {return result,err}
 	// prepare uploaded the base colors for this newly published slot.
