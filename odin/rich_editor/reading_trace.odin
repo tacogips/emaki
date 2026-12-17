@@ -2,7 +2,6 @@
 package rich_editor
 
 import "core:fmt"
-import "base:intrinsics"
 import window "../../vendor/gekko/window"
 
 // The native test binary records the observations used by the live owner.
@@ -11,8 +10,6 @@ import window "../../vendor/gekko/window"
 TRACE_READING :: #config(EMAKI_TRACE_READING, false)
 
 when TRACE_READING {
-	import NS "core:sys/darwin/Foundation"
-
 	@(private)
 	Credit_Record :: struct {
 		sample: Session_Sample,
@@ -36,19 +33,6 @@ when TRACE_READING {
 		lost: window.Focus_State,
 		records: [SESSION_MAX_KEYS + 1]Credit_Record,
 		count:   int,
-	}
-
-	// Snapshot the first loss at delivery. After teardown the window
-	// no longer exists and AppKit activation may have changed.
-	@(private)
-	trace_focus_loss :: proc(s: ^Reading_Session, w: ^window.Window) {
-		if w == nil || s == nil || !s.seen_active || s.frozen || s.state.closed ||
-		   s.trace.lost_focus {return}
-		cls := intrinsics.objc_find_class("NSApplication")
-		app := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "sharedApplication")
-		s.trace.lost_focus = true
-		s.trace.lost = w.native_state.focus
-		s.trace.app_active = intrinsics.objc_send(bool, app, "isActive")
 	}
 
 	@(private)

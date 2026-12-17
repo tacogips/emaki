@@ -391,6 +391,21 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	}
 }
 
+when TRACE_READING {
+	// Snapshot the first loss at delivery. After teardown the window
+	// no longer exists and AppKit activation may have changed.
+	@(private)
+	trace_focus_loss :: proc(s: ^Reading_Session, w: ^window.Window) {
+		if w == nil || s == nil || !s.seen_active || s.frozen || s.state.closed ||
+		   s.trace.lost_focus {return}
+		cls := intrinsics.objc_find_class("NSApplication")
+		app := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "sharedApplication")
+		s.trace.lost_focus = true
+		s.trace.lost = w.native_state.focus
+		s.trace.app_active = intrinsics.objc_send(bool, app, "isActive")
+	}
+}
+
 host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	h := (^Host)(user)
 	if h.failed {
