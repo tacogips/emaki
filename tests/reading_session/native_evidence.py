@@ -64,3 +64,23 @@ def audit_native(log):
     require(list(groups) == list(SCENARIOS), "incomplete or unordered scenarios")
     for name, lines in groups.items():
         audit_session(name, lines)
+
+
+def audit_app(output, diagnostics, pinned=False):
+    lines = output.splitlines()
+    success = "native driver: quarantine verified" if pinned else "native driver: all scenarios passed"
+    require(lines and lines[-1] == success and lines.count(success) == 1,
+            "missing unique final driver success")
+    require(not any(line.startswith(("FAIL", "native driver:")) for line in lines[:-1]),
+            "driver reported failure")
+    require(re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ EmakiReader\[\d+:\d+\] Metal API Validation Enabled\n",
+        diagnostics), "missing Metal validation or unexpected diagnostics")
+    if pinned:
+        require([x for x in lines if x.startswith("scenario ")] == ["scenario main"], "pin scenario")
+        for label in ("unsafe painter refusal", "completed main before quarantine",
+                      "quarantined destroy refused", "quarantined retry refused", "quarantine remains pinned"):
+            require(lines.count("PASS " + label) == 1, "missing pin control: " + label)
+        audit_session("main", [x for x in lines if x.startswith(("CREDIT", "SESSION", "DEADLINE"))])
+    else:
+        audit_native(output)

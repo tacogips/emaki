@@ -1,6 +1,6 @@
 import unittest
 
-from native_evidence import SCENARIOS, audit_native, audit_session
+from native_evidence import SCENARIOS, audit_app, audit_native, audit_session
 
 
 def fixture():
@@ -22,6 +22,32 @@ def fixture():
 
 
 class NativeEvidence(unittest.TestCase):
+    def test_launcher_exit_alone_is_insufficient(self):
+        diagnostic = "2026-12-18 01:33:25.814 EmakiReader[53058:20908873] Metal API Validation Enabled\n"
+        terminal = "native driver: all scenarios passed"
+        lines = fixture()
+        ok = "\n".join(lines + [terminal])
+        audit_app(ok, diagnostic)
+        for bad in ("", "\n".join(lines), ok + "\npanic", ok + "\n" + terminal,
+                    "FAIL assertion\n" + ok, terminal, ok.replace("CREDIT 0", "CREDIT 1")):
+            with self.assertRaises(ValueError):
+                audit_app(bad, diagnostic)
+        for err in ("", diagnostic * 2, diagnostic + "error\n"):
+            with self.assertRaises(ValueError):
+                audit_app(ok, err)
+
+    def test_pin_control_requires_a_complete_presentation_and_refusal(self):
+        diagnostic = "2026-12-18 01:33:25.814 EmakiReader[53058:20908873] Metal API Validation Enabled\n"
+        lines = fixture()
+        lines = lines[:lines.index("scenario empty-second-window")] + [
+            "PASS unsafe painter refusal", "PASS completed main before quarantine",
+            "PASS quarantined destroy refused", "PASS quarantined retry refused",
+            "PASS quarantine remains pinned", "native driver: quarantine verified"]
+        audit_app("\n".join(lines), diagnostic, True)
+        for i in range(len(lines)):
+            with self.subTest(i=i), self.assertRaises(ValueError):
+                audit_app("\n".join(lines[:i] + lines[i+1:]), diagnostic, True)
+
     def test_complete(self):
         audit_native("\n".join(fixture()))
 

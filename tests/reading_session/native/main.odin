@@ -14,12 +14,14 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:sys/posix"
 import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import re "../../../odin/rich_editor"
 import typography "../../../odin/typography"
 
 MAX_SEEN :: 300
+PIN_CONTROL :: #config(EMAKI_READER_PIN_CONTROL, false)
 
 Driver :: struct {
 	keys_seen:    [MAX_SEEN]re.Reading_Key,
@@ -210,6 +212,9 @@ expect_keys :: proc(want: []re.Reading_Key, label: string) {
 }
 
 main :: proc() {
+	// LaunchServices owns the app process. Bound it independently of the
+	// external watchdog on open(1), even if AppKit stops servicing timers.
+	posix.alarm(170)
 	panel: re.Panel
 	if !make_panel(&panel, "第一章\n　これは最初の章です。") {
 		fmt.eprintln("panel init failed")
@@ -222,6 +227,19 @@ main :: proc() {
 	keys := [3]re.Reading_Key{.Next, .Page_Down, .Confirm}
 	r := re.run_reading_session(&panel, "第一章", &driver, handler, keys[:], 30000)
 	fmt.printfln("  result status=%v ok=%v safe=%v actions=%d presentations=%d last_seq=%d last_gen=%d", r.status, r.ok, r.safe, r.actions, r.presentations, r.last_sequence, r.last_generation)
+	when PIN_CONTROL {
+		// Only the private test copy holds a real painter ledger slot
+		// during teardown. Do not reuse or free the quarantined storage.
+		check(r.status == .Unsafe && !r.ok && !r.safe && r.err == .GPU, "unsafe painter refusal")
+		check(r.actions == 3 && r.presentations == 4, "completed main before quarantine")
+		check(re.destroy(&panel) == .Busy, "quarantined destroy refused")
+		retry := re.run_reading_session(&panel, "再試行", &driver, handler, {}, 30000)
+		check(retry.status == .Busy && !retry.ok && retry.err == .Busy, "quarantined retry refused")
+		check(re.destroy(&panel) == .Busy, "quarantine remains pinned")
+		if failures != 0 {os.exit(1)}
+		fmt.println("native driver: quarantine verified")
+		os.exit(0)
+	}
 	check(r.status == .Success && r.ok && r.safe, "main success")
 	check(r.actions == 3 && r.presentations == 4, "main counts N and N+1")
 	check(r.last_sequence >= 4, "main last sequence covers presentations")
