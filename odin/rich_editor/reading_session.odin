@@ -1,0 +1,536 @@
+#+build darwin
+package rich_editor
+
+// Finite reading sessions: consume a bounded sequence of Reading_Key actions,
+// crediting exactly one settled presentation before each key and one final
+// presentation before an explicit close. See tests/reading_session/design.md.
+// The pure Session_* procedures below are the production owner decisions: the
+// window adapter (window.odin) and the Quint replay adapter drive exactly
+// these transitions. Theorem scope is tests/reading_session/Session.lean.
+
+import "core:time"
+import NS "core:sys/darwin/Foundation"
+import window "../../vendor/gekko/window"
+
+Reading_Session_Status :: enum {
+	Incomplete,
+	Success,
+	Invalid,
+	Busy,
+	Allocation,
+	Handler,
+	Timeout,
+	Interrupted,
+	Overflow,
+	Host_Error,
+	Device,
+	Unsafe,
+}
+
+Reading_Session_Result :: struct {
+	status:                     Reading_Session_Status,
+	err:                        Error,
+	ok, safe:                   bool,
+	actions, presentations:     u32,
+	last_sequence:              u32,
+	last_generation:            u64,
+}
+
+SESSION_MAX_KEYS :: 256
+SESSION_MAX_TITLE :: 4096
+SESSION_MAX_TIMEOUT_MS :: 60000
+
+Session_Ticket :: struct {
+	epoch: u32,
+	gen:   u64,
+	inc:   u64,
+	seq:   u32,
+}
+
+Session_State :: struct {
+	n:                    u32,
+	cursor:               u32,
+	credits:              u32,
+	epoch:                u32,
+	last_seq:             u32,
+	last_gen:             u64,
+	closed:               bool, // close intent latched (Lean `closed`)
+	failed:               bool,
+	latest:               Session_Ticket,
+	retired:              Session_Ticket,
+}
+
+Session_Sample :: struct {
+	latest:    Session_Ticket,
+	retired:   Session_Ticket,
+	live_gen:  u64,
+	submitted: u32,
+	finished:  u32,
+	completed: u32,
+	errors:    u32,
+	stable:    bool,
+	drained:   bool,
+	clean:     bool,
+	active:    bool,
+	fatal:     bool,
+}
+
+Session_Decision :: enum {
+	None,
+	Dispatch_Key,
+	Request_Close,
+	Failed,
+}
+
+session_ticket_equal :: proc(a, b: Session_Ticket) -> bool {
+	return a.epoch == b.epoch && a.gen == b.gen && a.inc == b.inc && a.seq == b.seq
+}
+
+// Mirrors `eligible` in Session.lean exactly.
+session_eligible :: proc(s: Session_State, x: Session_Sample) -> bool {
+	return(
+		x.stable && x.drained && x.clean && x.active &&
+		session_ticket_equal(x.latest, x.retired) &&
+		x.retired.epoch == s.epoch &&
+		x.retired.gen == x.live_gen &&
+		x.retired.inc != 0 &&
+		s.last_seq < x.retired.seq &&
+		x.retired.seq == x.submitted &&
+		x.finished == x.submitted &&
+		x.completed == x.submitted &&
+		x.errors == 0 \
+	)
+}
+
+session_init_state :: proc(s: ^Session_State, n: u32) -> bool {
+	if n > SESSION_MAX_KEYS {
+		return false
+	}
+	s^ = Session_State{n = n}
+	return true
+}
+
+// A newly encoded attempt supersedes the latest-ticket view. The retirement
+// candidate is preserved but cannot be credited while it differs from latest.
+session_on_encode :: proc(s: ^Session_State, t: Session_Ticket) {
+	if s.failed || s.closed || t.inc == 0 {
+		return
+	}
+	s.latest = t
+}
+
+// A successful retirement becomes the candidate only when it is not older
+// than the current candidate: a late older completion cannot erase a newer
+// candidate. A failed execution is a device error and wins over everything.
+session_on_retire :: proc(s: ^Session_State, t: Session_Ticket, ok: bool) {
+	if t.inc == 0 || s.failed {
+		return
+	}
+	if !ok {
+		s.failed = true // a late device error vetoes even provisional close
+		return
+	}
+	if s.closed {
+		return
+	}
+	if s.retired.inc == 0 || s.retired.seq <= t.seq {
+		s.retired = t
+	}
+}
+
+// An abandoned attempt invalidates its own candidate and nothing else.
+session_on_abandon :: proc(s: ^Session_State, t: Session_Ticket) {
+	if session_ticket_equal(s.retired, t) {
+		s.retired = {}
+	}
+}
+
+// New published geometry: advance the epoch even for an equal generation and
+// discard the candidate. An in-flight attempt is never retagged.
+session_invalidate :: proc(s: ^Session_State) {
+	if s.failed || s.closed {
+		return
+	}
+	if s.epoch == max(u32) {
+		s.failed = true
+		return
+	}
+	s.epoch += 1
+	s.retired = {}
+}
+
+// Native close / interruption before close intent is absorbing failure.
+session_stop :: proc(s: ^Session_State) {
+	if !s.closed {
+		s.failed = true
+	}
+}
+
+// Decide once after a whole drain batch. Mirrors `step`/`spend` in
+// Session.lean: fatal evidence fails before progress, an ineligible sample
+// changes nothing, and an eligible sample reserves its credit immediately
+// (a rejected handler therefore leaves credits one ahead of cursor).
+session_observe :: proc(s: ^Session_State, x: Session_Sample) -> Session_Decision {
+	if s.failed {
+		return .Failed
+	}
+	if x.fatal || x.errors != 0 {
+		s.failed = true
+		return .Failed
+	}
+	if s.closed {
+		return .None
+	}
+	if !session_eligible(s^, x) {
+		return .None
+	}
+	if s.credits == max(u32) || x.retired.seq == max(u32) {
+		s.failed = true
+		return .Failed
+	}
+	s.credits += 1
+	s.last_seq = x.retired.seq
+	s.last_gen = x.retired.gen
+	s.retired = {}
+	if s.cursor == s.n {
+		s.closed = true
+		return .Request_Close
+	}
+	return .Dispatch_Key
+}
+
+// Complete a reserved dispatch. Success advances cursor and epoch and
+// discards the candidate; failure latches without counting the key.
+session_key_done :: proc(s: ^Session_State, ok: bool) -> bool {
+	if s.failed || s.closed {
+		return false
+	}
+	if !ok {
+		s.failed = true
+		return true
+	}
+	if s.cursor >= s.n || s.epoch == max(u32) {
+		s.failed = true
+		return true
+	}
+	s.cursor += 1
+	s.epoch += 1
+	s.retired = {}
+	return true
+}
+
+// Scalar preflight shared by the entry point and the differential vectors.
+// Returns (status, err); status Incomplete with err None means acceptable.
+session_args_check :: proc(
+	title_len: int,
+	n_keys: int,
+	timeout_ms: u32,
+	handler_nil: bool,
+	keys_wellformed: bool,
+) -> (
+	Reading_Session_Status,
+	Error,
+) {
+	if handler_nil {
+		return .Invalid, .Invalid
+	}
+	if title_len < 0 || title_len > SESSION_MAX_TITLE {
+		return .Invalid, .Invalid
+	}
+	if n_keys < 0 {
+		return .Invalid, .Invalid
+	}
+	if n_keys > SESSION_MAX_KEYS {
+		return .Overflow, .Overflow
+	}
+	if timeout_ms == 0 || timeout_ms > SESSION_MAX_TIMEOUT_MS {
+		return .Invalid, .Invalid
+	}
+	if !keys_wellformed {
+		return .Invalid, .Invalid
+	}
+	return .Incomplete, .None
+}
+
+// ---------------------------------------------------------------------------
+// Run-owned session context (borrowed by Host through return only)
+
+Session_Cause :: enum {
+	None,
+	Handler,
+	Timeout,
+	Interrupted,
+	Host,
+	Device,
+}
+
+Reading_Session :: struct {
+	state:                  Session_State,
+	keys:                   [SESSION_MAX_KEYS]Reading_Key,
+	handler:                Reading_Handler,
+	user:                   rawptr,
+	budget_ns:              i64,
+	start:                  time.Tick,
+	cause:                  Session_Cause,
+	seen_active:            bool,
+	frozen:                 bool,
+	close_hooks:            int,
+	close_reason:           window.Reason,
+	painter_destroy_failed: bool,
+	drained_final:          bool,
+	host_err:               Error,
+	host_failed:            bool,
+	leaked:                 bool,
+	quarantined:            bool,
+	gpu_failed_final:       u32,
+	timed_out:              bool,
+}
+
+session_expired :: proc(sess: ^Reading_Session) -> bool {
+	return time.tick_since(sess.start) >= time.Duration(sess.budget_ns)
+}
+
+session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
+	if sess.cause == .None {
+		sess.cause = cause
+	}
+	sess.state.failed = true
+}
+
+// Map the terminal snapshot to the public result. Safety is computed
+// independently of the first cause: any unproven release, GPU execution
+// error or drain timeout is Unsafe even when another cause came first.
+session_finish :: proc(
+	sess: ^Reading_Session,
+	result: window.Result,
+	live_gen: u64,
+	live_dirty: bool,
+) -> Reading_Session_Result {
+	st := sess.state
+	r := Reading_Session_Result {
+		err             = sess.host_err,
+		actions         = st.cursor,
+		presentations   = st.credits,
+		last_sequence   = st.last_seq,
+		last_generation = st.last_gen,
+	}
+	unsafe :=
+		sess.quarantined || sess.leaked || !sess.drained_final || sess.painter_destroy_failed ||
+		sess.gpu_failed_final > 0 || result.gpu.failed > 0 ||
+		result.failure == .Gpu || result.failure == .Drain_Timeout
+	if unsafe {
+		r.status = .Unsafe
+		if r.err == .None {
+			r.err = .GPU
+		}
+		return r
+	}
+	r.safe = true
+	timely := !sess.timed_out && !session_expired(sess)
+	success :=
+		sess.cause == .None && !st.failed && st.closed &&
+		st.cursor == st.n && st.credits == st.n + 1 &&
+		sess.close_hooks == 1 && sess.close_reason == .Requested &&
+		sess.host_err == .None && !sess.host_failed &&
+		result.failure == .None && result.reason == .Requested &&
+		result.gpu.settled && result.gpu.submitted == st.last_seq &&
+		st.last_gen == live_gen && !live_dirty
+	if success && timely {
+		r.status = .Success
+		r.ok = true
+		return r
+	}
+	if success {
+		r.status = .Timeout
+		return r
+	}
+	switch sess.cause {
+	case .Handler:
+		r.status = .Handler
+	case .Timeout:
+		r.status = .Timeout
+	case .Interrupted:
+		r.status = .Interrupted
+	case .Device:
+		r.status = .Device
+	case .Host:
+		r.status = .Host_Error
+	case .None:
+		if result.failure == .Renderer ||
+		   (result.failure == .Command_Buffer && result.gpu.submitted == 0) ||
+		   (sess.host_err == .GPU && result.gpu.submitted == 0 && result.failure == .None) ||
+		   (sess.host_err == .GPU && result.failure == .Init_Rejected) {
+			r.status = .Device
+			if r.err == .None {
+				r.err = .GPU
+			}
+		} else if sess.host_err == .Allocation {
+			r.status = .Allocation
+		} else if sess.host_err == .Overflow {
+			r.status = .Overflow
+		} else if sess.host_err != .None {
+			r.status = .Host_Error
+		} else if result.failure != .None {
+			r.status = .Host_Error
+			r.err = .GPU
+		} else {
+			r.status = .Incomplete
+		}
+	}
+	return r
+}
+
+run_reading_session :: proc(
+	p: ^Panel,
+	title: string,
+	user: rawptr,
+	handler: Reading_Handler,
+	keys: []Reading_Key,
+	timeout_ms: u32,
+) -> Reading_Session_Result {
+	r := Reading_Session_Result{status = .Invalid, err = .Invalid, safe = true}
+	if p == nil || !p.ready {
+		return r
+	}
+	wellformed := true
+	if len(keys) > 0 {
+		if raw_data(keys) == nil {
+			wellformed = false
+		} else {
+			for k in keys {
+				if int(k) < 0 || int(k) > int(Reading_Key.Cancel) {
+					wellformed = false
+				}
+			}
+		}
+	}
+	st, err := session_args_check(len(title), len(keys), timeout_ms, handler == nil, wellformed)
+	if st != .Incomplete {
+		r.status = st
+		r.err = err
+		return r
+	}
+	if !bool(NS.Thread.isMainThreadStatic()) {
+		return r
+	}
+	if p.busy != 0 || p.adapters != 0 || p.comp.active || p.dragging || p.media_attached {
+		r.status = .Busy
+		r.err = .Busy
+		return r
+	}
+	if !generation_ok(p) {
+		r.status = .Overflow
+		r.err = .Overflow
+		return r
+	}
+	sess: Reading_Session
+	_ = session_init_state(&sess.state, u32(len(keys)))
+	for k, i in keys {
+		sess.keys[i] = k
+	}
+	sess.handler = handler
+	sess.user = user
+	sess.drained_final = true // no frames exist until the adapter encodes
+	sess.budget_ns = i64(timeout_ms) * 1_000_000
+	sess.start = time.tick_now()
+	result, _ := run_window_impl(
+		p,
+		{title = title, width = 820, height = 720, activate = true},
+		{user = user, viewport = reading_viewport},
+		handler,
+		&sess,
+	)
+	return session_finish(&sess, result, p.generation, p.dirty)
+}
+
+// The single finite decision point, called from service_tick after the
+// whole drain/reconcile batch and outside draw. Order: host/device and
+// settlement failures, stopped/native close or interruption, deadline,
+// then progress. A tick is an opportunity to drain, never evidence.
+session_service :: proc(h: ^Host) {
+	sess := h.session
+	w := h.win
+	if sess == nil || w == nil || sess.frozen {
+		return
+	}
+	if h.failed || sess.state.failed {
+		if !sess.state.closed && sess.cause == .None {
+			sess.cause = .Host
+			if window.gpu_snapshot(w).failed > 0 {
+				sess.cause = .Device
+			}
+		}
+		return
+	}
+	snap := window.gpu_snapshot(w)
+	if snap.failed > 0 {
+		session_latch(sess, .Device)
+		window.request_close(w)
+		return
+	}
+	if w.stopped || w.phase != .Live {
+		if !sess.state.closed {
+			session_latch(sess, .Interrupted)
+		}
+		return
+	}
+	if session_expired(sess) {
+		sess.timed_out = true
+		session_latch(sess, .Timeout)
+		window.request_close(w)
+		return
+	}
+	if !sess.seen_active || !h.active {
+		return // wait for first active focus; the deadline keeps running
+	}
+	cm, cok := window.current_metrics(w)
+	sample := Session_Sample {
+		latest    = sess.state.latest,
+		retired   = sess.state.retired,
+		live_gen  = h.panel.generation,
+		submitted = snap.submitted,
+		finished  = snap.finished,
+		completed = snap.completed,
+		errors    = snap.failed,
+		stable    = cok && cm == h.metrics && !w.metrics_stale,
+		drained   = frames_drained(&h.frames),
+		clean     = !h.panel.dirty && h.panel.acked == h.panel.generation &&
+			is_current(h.panel) && !h.frames.deferred && !w.dirty && !w.deferred_display,
+		active    = h.active,
+		fatal     = h.failed,
+	}
+	switch session_observe(&sess.state, sample) {
+	case .Request_Close:
+		window.request_close(w)
+	case .Failed:
+		if sess.cause == .None {
+			sess.cause = .Host
+		}
+		window.request_close(w)
+	case .Dispatch_Key:
+		key := sess.keys[sess.state.cursor]
+		err := invoke_reading_key(h, key)
+		if err != .None {
+			_ = session_key_done(&sess.state, false)
+			session_latch(sess, .Handler)
+			fail(h, err)
+			return
+		}
+		_ = session_key_done(&sess.state, true)
+		if sess.state.failed {
+			return // interruption or host failure latched inside the handler
+		}
+		if session_expired(sess) {
+			sess.timed_out = true
+			session_latch(sess, .Timeout)
+			window.request_close(w)
+			return
+		}
+		// Demand one fresh display even when the generation is unchanged
+		// (a no-op key still needs its own settled presentation).
+		if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+			window.request_display(w)
+		}
+	case .None:
+	}
+}

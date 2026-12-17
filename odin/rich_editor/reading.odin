@@ -33,15 +33,24 @@ reading_key :: proc(ev: window.Key) -> (Reading_Key,bool) {
 	return {},false
 }
 
+// Shared guarded handler invocation: the ordinary physical path and the
+// finite service tick call exactly this helper with a decoded key. Callers
+// own the busy guard; this proc never touches h.busy or p.busy.
+invoke_reading_key :: proc(h: ^Host, key: Reading_Key) -> Error {
+	return h.read_key(h.client.user, h.panel, key)
+}
+
 @(private)
 host_read_key :: proc(w: ^window.Window, user: rawptr, ev: window.Key) -> bool {
 	h := (^Host)(user)
-	if h.failed || h.busy || h.frames.closing || h.read_key == nil || !h.active {return false}
+	if h.failed || h.busy || h.frames.closing || h.read_key == nil {return false}
+	if h.session != nil {return true} // consume physical keys during a finite run
+	if !h.active {return false}
 	key,ok := reading_key(ev)
 	if !ok {return false}
 	h.busy = true
 	defer h.busy = false
-	if err := h.read_key(h.client.user,h.panel,key); err != .None {
+	if err := invoke_reading_key(h,key); err != .None {
 		fail(h,err)
 	} else if h.panel.dirty && w != nil {
 		window.request_display(w)
