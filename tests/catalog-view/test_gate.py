@@ -68,6 +68,32 @@ def _synthetic_trace():
 
 
 class GateTests(unittest.TestCase):
+    def test_reference_fallback_pins_git_blob_and_rejects_corruption(self):
+        content = b"frozen grid"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(
+            check, "REFERENCE", {"catalog_grid.rs": check.sha256(content)}
+        ), mock.patch.object(check.subprocess, "run") as git:
+            directory = Path(tmp)
+            git.return_value.returncode = 0
+            git.return_value.stdout = content
+            self.assertEqual(check.audit_references(directory), check.REFERENCE)
+            self.assertEqual(git.call_args.args[0], ["git", "cat-file", "blob",
+                f"{check.BASELINE}:crates/emaki-pdf-gpui/src/catalog_grid.rs"])
+            git.return_value.stdout = b"wrong commit"
+            with self.assertRaisesRegex(check.Fail, "sha256"):
+                check.audit_references(directory)
+            git.return_value.returncode = 1
+            with self.assertRaisesRegex(check.Fail, "fetch baseline"):
+                check.audit_references(directory)
+            git.reset_mock()
+            export = directory / "catalog_grid.rs"
+            export.write_bytes(content)
+            self.assertEqual(check.audit_references(directory), check.REFERENCE)
+            export.write_bytes(b"corrupt export")
+            with self.assertRaisesRegex(check.Fail, "sha256"):
+                check.audit_references(directory)
+            git.assert_not_called()
+
     def test_withdrawal_regression_inventory_rejects_missing_and_hidden_cases(self):
         names = (
             "test_empty_clip_withdraws_exclusive_demand_under_peer_deferral",

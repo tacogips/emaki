@@ -47,6 +47,7 @@ RAVEN = ROOT / ".raven"
 SEED = 12345
 U32 = 0xFFFFFFFF
 U64 = 0xFFFFFFFFFFFFFFFF
+BASELINE = "6937479572a8e8fa83aecd514469fa73a44d409d"
 REFERENCE = {
     "catalog_grid.rs": "36c7c856620c6172cbe7cb91534e34e33d0b47846ade07403cf14c0e0bb15b62",
     "catalog_view.rs": "ea367f86df111a62a4b539b0d68f232c3c0485aace4c2950e690670d1cf3a0b6",
@@ -292,6 +293,29 @@ def require_same(cases, expected, got, name):
 # ---------------------------------------------------------------------------
 # Stages
 
+def audit_references(directory):
+    """Allow a pinned export for shallow clones. Never mask a broken export."""
+    digests = {}
+    for name, want in REFERENCE.items():
+        path = directory / name
+        if path.is_symlink() or path.exists():
+            if not path.is_file():
+                raise Fail(f"invalid catalog reference: {path}")
+            data = path.read_bytes()
+        else:
+            blob = f"{BASELINE}:crates/emaki-pdf-gpui/src/{name}"
+            proc = subprocess.run(["git", "cat-file", "blob", blob], cwd=ROOT,
+                                  capture_output=True, timeout=30)
+            if proc.returncode:
+                raise Fail(f"missing {blob}: fetch baseline history or supply {path}")
+            data = proc.stdout
+        have = sha256(data)
+        if have != want:
+            raise Fail(f"{name}: sha256 {have} differs from the approved {want}")
+        digests[name] = have
+    return digests
+
+
 def stage_tools(g):
     cli = RAVEN / "raven"
     if not (cli.is_file() and os.access(cli, os.X_OK)):
@@ -310,12 +334,7 @@ def stage_tools(g):
     if "4.36.0" not in out + err:
         raise Fail(f"Lean is not the pinned 4.36.0: {(out + err).strip()}")
     g.facts["lean"] = (out + err).strip()
-    ref = RAVEN / "reference" / "page-catalog"
-    for name, want in REFERENCE.items():
-        have = sha256((ref / name).read_bytes())
-        if have != want:
-            raise Fail(f"{name}: sha256 {have} differs from the approved {want}")
-    g.facts["reference_sha256"] = REFERENCE
+    g.facts["reference_sha256"] = audit_references(RAVEN / "reference" / "page-catalog")
     _, out, _ = g.run("odin-paths", [sys.executable, "-B", "scripts/odin_paths.py"])
     root = Path(out.strip())
     if not root.is_dir():
