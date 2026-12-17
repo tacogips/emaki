@@ -69,5 +69,19 @@ class TrackedImages(unittest.TestCase):
                 verify.validate_tracked(invalid)
 
 
+class FinalEvidence(unittest.TestCase):
+    def test_evidence_from_both_build_modes_and_each_control(self):
+        for task in ("verify:terminal-view-replay", "verify:terminal-host-replay",
+                     "verify:terminal-sensitivity", "test"):
+            lines = verify.GATES[task]
+            verify.validate(task, "\n".join(lines), 0)
+            for line in lines:
+                with self.assertRaises(ValueError):
+                    verify.validate(task, "\n".join(x for x in lines if x != line), 0)
+                if task != "test":
+                    with self.assertRaises(ValueError):
+                        verify.validate(task, "\n".join((*lines, line)), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

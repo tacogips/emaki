@@ -20,6 +20,15 @@ GATES = {
                               "Hop is showing", "pointer drag and wheel verified",
                               "committed, settled frame", "smoke: success"),
     "verify:packages": ("Files with remaining native GPU references: 0", "odin/editor_scene"),
+    **{f"verify:terminal-{domain}-replay": (
+        f"{domain} varied distinct input sequences 100",
+        f"Passed {domain} replay none", f"Passed {domain} replay speed",
+    ) for domain in ("view", "host")},
+    "verify:terminal-sensitivity": tuple(
+        f"{file} clean=0 mutant=1 restored=0"
+        for file in ("parity/Parity.lean", "view/rowcache.odin", "app/host.odin")
+    ),
+    "test": ("bin/raven verify", "tests/negative.py", "olean .raven/Grid.lean"),
 }
 
 
@@ -62,6 +71,10 @@ def validate(task, text, start):
     for marker in GATES[task]:
         if marker not in text:
             raise ValueError(f"{task} missing {marker}")
+    if task.endswith(("-replay", "-sensitivity")):
+        for line in GATES[task]:
+            if text.splitlines().count(line) != 1:
+                raise ValueError(f"{task} missing or duplicate evidence: {line}")
     if task == "verify:terminal-native":
         validate_vectors(text)
     if task == "verify:terminal-emphasis":
@@ -146,9 +159,10 @@ def main():
                 log = run / (task.replace(":", "-") + ".log")
                 print(task, log, file=out, flush=True)
                 start = time.time_ns()
+                timeout = 43200 if task == "test" else 7200 if task.endswith(("-replay", "-sensitivity")) else 1200
                 with log.open("x") as stream:
                     status = subprocess.run(["mise", "run", task], env=dict(os.environ, MISE_JOBS="1"),
-                                            stdout=stream, stderr=subprocess.STDOUT, timeout=1200).returncode
+                                            stdout=stream, stderr=subprocess.STDOUT, timeout=timeout).returncode
                 print("exit", status, file=out, flush=True)
                 if status:
                     break
