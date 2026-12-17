@@ -104,12 +104,26 @@ def evidence_path():
         raise ValueError('evidence must be a fresh empty directory under .raven')
     return p
 
+# One mise graph builds the optimized editor once for all three launches.
+# Each task still owns its independent process timeout.
+SMOKES = ['mise', 'run', 'smoke:mac', ':::', 'smoke:mac-vim', ':::', 'smoke:mac-hop']
+
+
 def command_timeout(stage, cmd):
     # test:mac includes two Lean checks, multiple Odin builds and two
     # independent Quint runs. Keep individual window smoke deadlines intact.
     if stage == 'native' and cmd == ['mise', 'run', 'test:mac']:
         return 900
+    if stage == 'editor' and cmd == SMOKES:
+        return 540
     return 600 if stage == 'mutations' else 180
+
+
+def editor_smokes_passed(text):
+    frames = re.findall(r'^emaki: smoke passed \([1-9]\d* steps, [1-9]\d* frames\)$', text, re.MULTILINE)
+    uploads = re.findall(r'^emaki: smoke-vim status bar rendered: uploads=[1-9]\d* '
+                         r'textures=[1-9]\d* cells=[1-9]\d* leases=0 readers=0$', text, re.MULTILINE)
+    return len(frames) == 3 and len(uploads) == 1
 
 
 def pixel_pair_passed(text):
@@ -220,8 +234,7 @@ def main():
                              '-define:ODIN_TEST_NAMES=main.test_vim_status_bar_pixels,main.test_vim_status_bar_pixels_narrow',
                              '-out:' + str(out / 'native-status-pixels')])
         else:
-            commands = [['mise', 'run', task] for task in
-                        ('test:vim-route', 'smoke:mac', 'smoke:mac-vim', 'smoke:mac-hop')]
+            commands = [['mise', 'run', 'test:vim-route'], SMOKES]
         metadata['commands'][stage] = commands
         metadata['command_statuses'][stage] = []
         status = 0
@@ -230,7 +243,7 @@ def main():
             for cmd in commands:
                 f.write('$ ' + ' '.join(cmd) + '\n'); f.flush()
                 try:
-                    env = dict(os.environ)
+                    env = dict(os.environ, MISE_JOBS="1")
                     if stage == 'replay':
                         env['VIM_STATUS_REPLAY_DIR'] = str(out / 'replay-traces')
                     if stage in ('native', 'editor'):
@@ -264,10 +277,10 @@ def main():
                 with log.open('a') as f:
                     f.write('FAIL: GPU status-bar pixel tests did not pass as a pair\n')
         if stage == 'editor':
-            if not re.search(r'smoke-vim status bar rendered: uploads=[1-9]', diagnostics):
+            if not editor_smokes_passed(diagnostics):
                 status = 1
                 with log.open('a') as f:
-                    f.write('FAIL: rendered Vim window smoke did not report a status-bar render\n')
+                    f.write('FAIL: expected three native smoke runs and one fully retired Vim status bar\n')
         if stage == 'quint':
             for witness in QUINT_WITNESSES:
                 if not re.search(r'\bok\s+' + re.escape(witness) + r'\s+passed\s+1\s+test\(s\)', diagnostics):

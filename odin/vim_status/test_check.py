@@ -46,6 +46,15 @@ class EvidencePathTests(unittest.TestCase):
                             ('native', 'test:metalview')]:
             self.assertEqual(check.command_timeout(stage, ['mise', 'run', task]), 180)
 
+    def test_editor_smokes(self):
+        summary = 'emaki: smoke passed (19 steps, 20 frames)\n'
+        rendered = 'emaki: smoke-vim status bar rendered: uploads=6 textures=6 cells=6 leases=0 readers=0\n'
+        self.assertTrue(check.editor_smokes_passed(summary * 3 + rendered))
+        for bad in (summary * 2 + rendered, summary * 3, summary * 3 + rendered * 2,
+                    summary * 3 + rendered.replace('leases=0', 'leases=1'),
+                    summary * 3 + rendered.replace('uploads=6', 'uploads=0')):
+            self.assertFalse(check.editor_smokes_passed(bad))
+
     def test_pixel_pair_summary(self):
         pair = 'Finished 2 tests in 79.602ms. All tests were successful.\n'
         self.assertTrue(check.pixel_pair_passed(pair))
