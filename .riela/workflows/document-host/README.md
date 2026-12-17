@@ -8,6 +8,31 @@ Implement an external consumer and a finite, real Gekko window smoke. Use real t
 
 Audit range and layout decisions in Lean via .raven/raven, independently evaluate proof vectors and check them in Odin. Use Quint with the Rust evaluator for focused and randomized input and publication traces. Replay against production transitions with every projected state and effect checked, witness meaningful progression and reject corrupt traces. Every mutation requires a clean baseline pass, a single intended change and the specific predicted mismatch. No success from unrelated errors. Follow AGENTS.md and available Odin and Raven skills. Only edit odin/document_host/, including check.py, design.md, design-review.md, implementation.md, tests.md and review.md. Do not change vendor, existing packages, workflows or git state. Use hashed scratch through scripts/odin_paths.py, and .raven for verification output. Inspect .raven/document-host-workflow.log and prior review on retries. If your shell is unavailable, complete the assigned source edits and document unchecked commands. The command node verifies independently.
 
+## Implementation order on retries
+
+Read the public surface and implementation map in odin/document_host/design.md
+and the outstanding requirements in check.py before editing. A failed
+native_render gate requires production code. Work through these dependencies
+in order, starting with the first missing behavior on every retry.
+
+1. Implement publication.odin on Host. Start with configure, sample, invalidate
+   and stale ticket rejection. Connect install_rows, measure, publish and frame
+   to the existing document view. Exercise these calls from the external
+   consumer. Test resampling, a rejected old ticket and failure atomicity.
+2. Finish source staging, interaction and layout using that publication path.
+   Prove the remaining decisions, run vectors and replay both input and
+   publication against the production transitions. Include work counters.
+3. Implement native.Surface and Darwin input. Replace fabricated selection
+   rectangles with Host results in the readback tests and route window events
+   through production hit testing and frame settlement. Check dependencies.
+4. Replace each pending entry and unconditional failure only with its real
+   executable checks. Preserve the complete evidence contract below.
+
+Each implementation visit must add missing production behavior or repair a
+specific failing check. Keep tests alongside it. If verification stops at a
+known missing feature, implement that feature or its next prerequisite before
+another round of unrelated edge cases or report updates.
+
 From the repository root, prepare the immutable Rust reference in a fresh directory before starting.
 
     mkdir -p .raven/document-reference
