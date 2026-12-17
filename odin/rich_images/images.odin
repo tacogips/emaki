@@ -15,6 +15,8 @@ MAX_BYTES :: 64 << 20
 
 @(private)
 Item :: struct {
+	key: u64,
+	active: bool,
 	width,height: u32,
 	bitmap: page.Rgba_Bitmap,
 	texture: ^gpu.Texture,
@@ -23,18 +25,78 @@ Item :: struct {
 Set :: struct {
 	items: [MAX_IMAGES]Item,
 	sources: [MAX_IMAGES]int,
-	count: int,
+	count,cursor: int,
+	hits,uploads: u64,
 	bytes: u64,
 	painter: images.Painter,
 	ready: bool,
 }
 
-add :: proc(s: ^Set, encoded: []byte) -> (id: u64, width,height: u32) {
-	if s == nil || s.count >= MAX_IMAGES || s.bytes >= MAX_BYTES {return}
+// Nonzero keys identify immutable resources within this Set only. Start a
+// fresh set or call clear before assigning keys from a different document.
+cached :: proc(s: ^Set, key: u64) -> (id: u64, width,height: u32) {
+	if s == nil || key == 0 || s.count >= MAX_IMAGES {return}
+	for &item,i in s.items {
+		if item.key != key {continue}
+		s.hits += 1
+		item.active = true
+		s.sources[s.count] = i
+		s.count += 1
+		return u64(s.count),item.width,item.height
+	}
+	return
+}
+
+@(private)
+discard :: proc(s: ^Set, item: ^Item) {
+	s.bytes -= u64(item.width)*u64(item.height)*4
+	gpu.release_texture(&item.texture)
+	page.bitmap_destroy(&item.bitmap)
+	item^ = {}
+}
+
+// Invalidate all slot IDs, keeping keyed bitmaps and textures available.
+// No old slot may be encoded after this point.
+begin_view :: proc(s: ^Set) {
+	for &item in s.items {
+		if item.key == 0 && item.width != 0 {discard(s,&item)}
+		item.active = false
+	}
+	s.count = 0
+}
+
+// The ring skips every entry pinned by this view. If the worst-case
+// thumbnail cannot fit, give the decoder the exact remaining budget.
+@(private)
+reserve :: proc(s: ^Set) -> int {
+	free_index := -1
+	for item,i in s.items {
+		if item.width == 0 {free_index = i;break}
+	}
+	for _ in 0..<MAX_IMAGES {
+		if free_index >= 0 && MAX_BYTES-s.bytes >= 1120*1120*4 {break}
+		i := s.cursor
+		s.cursor = (i+1)%MAX_IMAGES
+		item := &s.items[i]
+		if item.active || item.width == 0 {continue}
+		discard(s,item)
+		free_index = i
+	}
+	return free_index
+}
+
+add :: proc(s: ^Set, encoded: []byte, key: u64 = 0) -> (id: u64, width,height: u32) {
+	if s == nil || s.count >= MAX_IMAGES {return}
+	if key != 0 {
+		id,width,height = cached(s,key)
+		if id != 0 {return}
+	}
+	index := reserve(s)
+	if index < 0 {return}
 	bm,ok := page_images.thumbnail(encoded,1120,MAX_BYTES-s.bytes)
 	if !ok {return}
-	s.sources[s.count] = s.count
-	s.items[s.count] = {bitmap=bm,width=bm.width,height=bm.height}
+	s.sources[s.count] = index
+	s.items[index] = {key=key,active=true,bitmap=bm,width=bm.width,height=bm.height}
 	s.bytes += u64(len(bm.pixels))
 	s.count += 1
 	return u64(s.count),bm.width,bm.height
@@ -69,6 +131,7 @@ draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
 		tex,err := images.upload_rgba8(device,int(bm.width),int(bm.height),4*int(bm.width),bm.pixels)
 		if err != .None {return false}
 		item.texture = tex
+		s.uploads += 1
 		page.bitmap_destroy(bm)
 	}
 	draws := [1]images.Draw{{texture=item.texture,bounds=fit(req.slot,item.width,item.height),clip=req.clip}}
@@ -78,11 +141,10 @@ draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
 // Reset between documents, outside any paint callback. Keep the pipeline
 // warm for the next document on the same renderer.
 clear :: proc(s: ^Set) {
-	for &item in s.items[:s.count] {
-		gpu.release_texture(&item.texture)
-		page.bitmap_destroy(&item.bitmap)
+	for &item in s.items {
+		if item.width != 0 {discard(s,&item)}
 	}
-	s.count,s.bytes = 0,0
+	s.count,s.cursor = 0,0
 }
 
 destroy :: proc(s: ^Set) {

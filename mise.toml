@@ -909,8 +909,19 @@ run = [
   "odin test tests/rich_layout_integration -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich_layout_integration-speed",
 ]
 
+[tasks."test:rich-images"]
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d "$(.raven/raven home)/rich-images.XXXXXXXX")
+.raven/raven lean prove odin/rich_images/proofs/Cache.lean
+quint test odin/rich_images/cache.qnt --backend rust --seed=12345
+quint run odin/rich_images/cache.qnt --invariant=safe --max-samples=500 --max-steps=40 --backend rust --seed=12345 --verbosity=1
+odin test odin/rich_images -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
+'''
+
 [tasks."test:rich-paint"]
-depends = ["test:rich-layout"]
+depends = ["test:rich-layout", "test:rich-images"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = [
   ".raven/raven lean prove odin/rich_paint/proofs/Paint.lean",
