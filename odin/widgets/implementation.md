@@ -317,4 +317,3 @@ The Lean proof and axiom audit passed (exit 0), with complete log
 `.raven/widgets-implementation/release-run-suite.log`. The rendering,
 external consumer, Quint replay, vectors and verification gate remain
 incomplete; no hardware pass or manifest is claimed.
-

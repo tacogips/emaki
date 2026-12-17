@@ -1,1 +1,3 @@
 Read .riela/workflows/widgets/README.md in full first. Implement the approved design including the Lean and Quint logic. Write implementation.md. Inspect prior failure logs, tests and review findings, fixing underlying defects. Never weaken a verification condition.
+
+Work from the remaining gaps in the approved contract. Complete a missing production path in each iteration. Prioritize working Gekko input and capture, scene painting with labels, and a runnable external consumer. Then finish the gesture-history Lean proof and Quint model tied to production replay. Use focused checks during development. Do not spend the iteration expanding already-covered geometry cases or rerunning the repository aggregate. Record the current gap and next executable check concisely.

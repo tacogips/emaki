@@ -711,4 +711,3 @@ incomplete gate. Painting, the external consumer, Quint and replay, executable
 Lean vectors, isolated mutations, benchmark and native evidence remain
 missing. `check.py` remains fail-closed and no manifest or native pass is
 claimed. Aggregate verification belongs to the next workflow node.
-
