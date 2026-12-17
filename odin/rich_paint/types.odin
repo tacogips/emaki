@@ -108,6 +108,9 @@ Paint_Meta :: struct {
 // The callback must draw only inside `clip` / `clip_px`; the scissor is already set
 // to clip_px and the callback must restore it after switching pipelines.
 Media_Request :: struct {
+	// Borrowed only for this callback. Never store the frame target.
+	renderer: ^gpu.Renderer,
+	target: ^gpu.Texture,
 	id:      u64,
 	slot:    gpu.Rect, // full translated slot, never shrunk to the visible part
 	clip:    gpu.Rect, // raw slot ∩ published slot ∩ text mask ∩ ancestor clip

@@ -229,3 +229,23 @@ render_page :: proc(
 native_balance :: proc() -> int {
 	return native_live
 }
+
+// Decode the first oriented frame of a borrowed image without opening a
+// file. Refuse the destination before allocating it. Caller owns the bitmap.
+thumbnail :: proc(bytes: []u8, max_edge: u32, budget: u64, allocator := context.allocator) -> (page.Rgba_Bitmap, bool) {
+	if len(bytes) == 0 || len(bytes) > 16<<20 || max_edge == 0 || max_edge > 4096 {return {},false}
+	w,h,err := probe_image(bytes,true)
+	if !error_is_ok(err) {return {},false}
+	edge := max(w,h)
+	size := min(edge,max_edge)
+	tw := max(u32(1),u32(u64(w)*u64(size)/u64(edge)))
+	th := max(u32(1),u32(u64(h)*u64(size)/u64(edge)))
+	if target_bytes(tw,th) > budget {return {},false}
+	bm,failure,res := render_page(bytes,w,h,true,tw,th,nil,allocator)
+	defer page.render_error_destroy(&failure)
+	if res != .None || failure.kind != .None {
+		page.bitmap_destroy(&bm)
+		return {},false
+	}
+	return bm,true
+}

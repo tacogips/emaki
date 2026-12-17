@@ -1,6 +1,7 @@
 #+build darwin
 package rich_editor
 
+import rp "../rich_paint"
 import rc "../rich_commands"
 import rich "../rich"
 import window "../../vendor/gekko/window"
@@ -73,9 +74,9 @@ reading_viewport :: proc(user: rawptr, metrics: window.Metrics, active: bool) ->
 	return box
 }
 
-run_reader :: proc(p: ^Panel, title: string, user: rawptr, handler: Reading_Handler) -> (ok,safe: bool) {
+run_reader :: proc(p: ^Panel, title: string, user: rawptr, handler: Reading_Handler, media := rp.Media_Provider{}) -> (ok,safe: bool) {
 	if handler == nil {return false,true}
 	result,err := run_window(p,{title=title,width=820,height=720,activate=true},
-	                         {user=user,viewport=reading_viewport},handler)
+	                         {user=user,viewport=reading_viewport,media=media},handler)
 	return err == .None,window.result_ok(result) && err != .GPU
 }

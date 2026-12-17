@@ -10,7 +10,7 @@ import rp "../../odin/rich_paint"
 // Render the production panel, including IME, and keep the full drawable.
 // The parent owns submission and reads pixels only after the GPU finishes.
 // Returns owned BGRA bytes. This blocking capture is for test consumers.
-render :: proc(p: ^re.Panel, logical: [2]f64, pixels: [2]int) -> []u8 {
+render :: proc(p: ^re.Panel, logical: [2]f64, pixels: [2]int, media := rp.Media_Provider{}) -> []u8 {
 	fixture: gt.Fixture
 	if gt.init(&fixture) != .Ok {panic("GPU fixture init failed")}
 	defer {
@@ -28,7 +28,7 @@ render :: proc(p: ^re.Panel, logical: [2]f64, pixels: [2]int) -> []u8 {
 	capture: rf.Frame
 	if rf.begin(&capture, &fixture, pixels) != .Ok {panic("frame init failed")}
 	defer rf.release(&capture)
-	frame, _, err := re.encode_frame(p,&paint,capture.cmd,capture.pass,logical,{})
+	frame, _, err := re.encode_frame(p,&paint,capture.cmd,capture.pass,logical,media)
 	if err != .None {panic("panel encoding failed")}
 	token, se := rp.submit(&paint,frame)
 	if se != .None {panic("panel submission failed")}

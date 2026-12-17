@@ -71,6 +71,7 @@ encode_panel :: proc(p: ^Painter, panel: Panel_Handle, enc: ^gpu.Encoder) -> Err
 					break loop
 				}
 				request := Media_Request {
+					renderer = p.renderer, target = fr.target,
 					id      = op.id,
 					slot    = op.slot,
 					clip    = op.clip,
