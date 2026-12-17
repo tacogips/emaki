@@ -24,9 +24,12 @@ CARET_RECT_WIDTH :: f32(1)
 
 // Test window membership before narrowing: tiny negative coordinates can round
 // to negative zero in f32 and otherwise appear to lie on a zero-height seam.
+// Seam membership itself is tested after narrowing, on the same f32 value the
+// editor pointer/scroll handlers receive, so a point just below the seam in
+// f64 that rounds up to it in f32 is excluded from the editor pane.
 status_bar_hit :: proc(layout: vs.Split_Result, x, y: f64) -> bool {
 	return layout.present && x >= 0 && x < layout.logical.x && y >= 0 &&
-		y < layout.logical.y && y >= layout.editor.height
+		y < layout.logical.y && f32(y) >= f32(layout.editor.height)
 }
 
 committed_shaper :: proc(h: ^Host) -> editor_scene.Shaper {
@@ -55,10 +58,13 @@ refresh_geometry :: proc(h: ^Host) -> metalview.Error {
  p, layout, err := host_params(h, h.metrics)
  if err == .Suspended { h.geometry_valid = false; return metalview.prepare(&h.view, p) }
  if err != .None { h.geometry_valid = false; return err }
- // The committed stamp is authoritative even when this host-side cache has
- // not yet been populated (for example, after the first draw). Re-preparing
- // a fresh view can advance refinement just before Hop captures its geometry.
- if h.view.committed && metalview.geometry_fresh(&h.view, p) {
+ // Reuse committed geometry only when the tracked successful presence and
+ // metrics still match: narrowing or the scale tolerance in geometry_fresh
+ // can hide a change that still requires re-preparation. A host cache that
+ // was never populated (for example, after the first draw) cannot satisfy
+ // metrics_same against zero metrics, so it re-prepares once instead.
+ if h.view.committed && metalview.geometry_fresh(&h.view, p) && h.geometry_valid &&
+    h.geometry_present == layout.present && window.metrics_same(h.geometry_metrics, h.metrics) {
   h.geometry_valid = true; h.geometry_present = layout.present; h.geometry_metrics = h.metrics
   return .None
  }

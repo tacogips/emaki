@@ -9,6 +9,7 @@ package main
 // missing Metal device fails the fixture init explicitly; there is no skip path.
 
 import "core:math"
+import "core:fmt"
 import "core:testing"
 import gm "../../vendor/gekko/gpu"
 import gt "../../vendor/gekko/gputest"
@@ -157,4 +158,336 @@ test_vim_status_bar_pixels_narrow :: proc(t: ^testing.T) {
 	testing.expect(t, vspx_near(vspx_pixel(img, 120, 60, stats.seam + 1), theme.border), "narrow border row carries the theme border")
 	testing.expect(t, vspx_near(vspx_pixel(img, 120, 60, 59), theme.background), "narrow bottom row carries the theme background")
 	testing.expect(t, vspx_near(vspx_pixel(img, 120, 60, 2), {0, 0, 0, 1}), "narrow editor area keeps the clear color")
+}
+
+// A cleared target with no status emission: the absent-bar baseline.
+vspx_blank_render :: proc(t: ^testing.T, f: ^gt.Fixture, size: [2]int) -> ([]u8, bool) {
+	color: gt.Color
+	if st := gt.make_color(f, &color, size, .Private); !testing.expectf(t, st == .Ok, "gputest.make_color: %v", st) {return nil, false}
+	defer testing.expect_value(t, gt.release_color(&color), gt.Status.Ok)
+	k: gt.Command
+	cmd_done := false
+	defer if !cmd_done {testing.expect_value(t, gt.discard(&k), gt.Status.Ok)}
+	if st := gt.begin(f, &k, &color, size); !testing.expectf(t, st == .Ok, "gputest.begin: %v", st) {return nil, false}
+	enc, ost := gt.open(&k, .Clear, gm.Clear_Color{0, 0, 0, 1})
+	if !testing.expectf(t, ost == .Ok && enc != nil, "gputest.open: %v", ost) {return nil, false}
+	_ = enc
+	if st := gt.end(&k); !testing.expectf(t, st == .Ok, "gputest.end: %v", st) {return nil, false}
+	if st := gt.stage_bgra(&k, size); !testing.expectf(t, st == .Ok, "gputest.stage_bgra: %v", st) {return nil, false}
+	if st := gt.commit(&k); !testing.expectf(t, st == .Ok, "gputest.commit: %v", st) {return nil, false}
+	st := gt.wait(&k)
+	for st == .Pending {st = gt.wait(&k)}
+	if !testing.expectf(t, st == .Ok, "gputest.wait: %v", st) {return nil, false}
+	img, tst := gt.take_bgra(&k)
+	if !testing.expectf(t, tst == .Ok, "gputest.take_bgra: %v", tst) {return nil, false}
+	testing.expect_value(t, gt.close(&k), gt.Status.Ok)
+	cmd_done = true
+	return img, true
+}
+
+vspx_find_run :: proc(stats: vs.Emit_Stats, role: vs.Run_Role) -> (run: vs.Emitted_Run, found: bool) {
+	for i in 0..<stats.count {
+		if stats.runs[i].role == role {return stats.runs[i], true}
+	}
+	return {}, false
+}
+
+// Unboxed prompt modes, a custom theme, clipping/no-bleed oracles and the
+// absent-bar baseline at 2x.
+@(test)
+test_vim_status_bar_pixels_prompt_custom_and_baseline :: proc(t: ^testing.T) {
+	f: gt.Fixture
+	if st := gt.init(&f); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {return}
+	defer testing.expect_value(t, gt.destroy(&f), gt.Status.Ok)
+	renderer := gt.renderer(&f)
+	if !testing.expect(t, renderer != nil && gm.ready(renderer), "borrowed renderer is ready") {return}
+	p: vs.Presenter
+	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "status init: %v", e) {return}
+	defer testing.expect_value(t, vs.destroy(&p), vs.Error.None)
+	theme := vs.default_theme()
+	theme.background = {0.05, 0.05, 0.10, 1}
+	theme.border = {0.10, 0.80, 0.10, 1}
+	theme.badge_bg = {0.90, 0.10, 0.10, 1}
+	layout, lerr := vs.split({400, 200}, {800, 400}, true)
+	testing.expect_value(t, lerr, vs.Split_Error.None)
+
+	ab_snap, ab_err := vs.split({400, 200}, {800, 400}, false)
+	testing.expect_value(t, ab_err, vs.Split_Error.None)
+	testing.expect_value(t, ab_snap.seam, 400)
+	testing.expect_value(t, ab_snap.bar.height, f64(0))
+	blank, bok := vspx_blank_render(t, &f, {800, 400})
+	if !bok {return}
+	defer delete(blank)
+	// Baseline: the would-be bar rows carry only the clear color.
+	for y in ([3]int{layout.seam, layout.seam + 5, 399}) {
+		testing.expect(t, vspx_near(vspx_pixel(blank, 800, 400, y), {0, 0, 0, 1}), "absent baseline keeps the clear color in the bar rows")
+	}
+
+	// Ex prompt: unboxed prefix+body, no badge fill anywhere in the bar.
+	snap := vim.Snapshot{has_prompt = true, prompt_kind = .Ex, prompt_text = "wq"}
+	ticket, perr := vs.prepare_bar(&p, 0, snap, theme, layout)
+	if !testing.expectf(t, perr == .None, "prepare_bar prompt: %v", perr) {return}
+	img, stats, ok := vspx_render(t, &f, &p, ticket, {800, 400})
+	if !ok {return}
+	defer delete(img)
+	testing.expect(t, !stats.badge, "prompt mode is unboxed")
+	_, badge_found := vspx_find_run(stats, .Badge)
+	testing.expect(t, !badge_found, "prompt mode emits no badge run")
+	prefix, pok := vspx_find_run(stats, .Prefix)
+	body, bok2 := vspx_find_run(stats, .Body)
+	testing.expect(t, pok && bok2, "prompt emits prefix and body runs")
+	testing.expect_value(t, string(prefix.bytes[:prefix.length]), ":")
+	testing.expect_value(t, string(body.bytes[:body.length]), "wq")
+	testing.expect(t, vspx_near(vspx_pixel(img, 800, 400, 399), theme.background), "custom background at the bottom row")
+	testing.expect(t, vspx_near(vspx_pixel(img, 800, 400, stats.seam + 1), theme.border), "custom border row")
+	testing.expect(t, vspx_near(vspx_pixel(img, 800, 400, stats.seam - 1), {0, 0, 0, 1}), "no bleed above the seam")
+	_, body_ink := vspx_cell_counts(img, 800, body.scissor, theme.background)
+	testing.expect(t, body_ink > 0, "prompt body has ink inside its scissor")
+	badge_fill, _ := vspx_cell_counts(img, 800, {0, u32(stats.seam), 800, 400}, theme.badge_bg)
+	testing.expect_value(t, badge_fill, 0)
+	// No bleed right of the body cell: background, not ink or clear.
+	if int(body.scissor[2]) + 2 < 800 {
+		mid_y := int((body.scissor[1] + body.scissor[3]) / 2)
+		testing.expect(t, vspx_near(vspx_pixel(img, 800, int(body.scissor[2]) + 2, mid_y), theme.background), "no ink bleeds past the body scissor")
+	}
+	// The present bar differs from the absent baseline in its rows.
+	testing.expect(t, !vspx_near(vspx_pixel(img, 800, 400, 399), {0, 0, 0, 1}), "present bar rows differ from the absent baseline")
+
+	// Search prompts in both directions stay unboxed with their prefix.
+	for case_i in 0..<2 {
+		kind := vim.Prompt_Kind.Search_Forward if case_i == 0 else .Search_Backward
+		want_prefix := "/" if case_i == 0 else "?"
+		ssnap := vim.Snapshot{has_prompt = true, prompt_kind = kind, prompt_text = "foo"}
+		sticket, serr := vs.prepare_bar(&p, 1, ssnap, theme, layout)
+		if !testing.expectf(t, serr == .None, "prepare_bar search prompt: %v", serr) {return}
+		simg, sstats, sok := vspx_render(t, &f, &p, sticket, {800, 400})
+		if !sok {return}
+		defer delete(simg)
+		sbody, sfound := vspx_find_run(sstats, .Body)
+		testing.expect(t, !sstats.badge && sfound, "search prompt is unboxed")
+		testing.expect_value(t, string(sbody.bytes[:sbody.length]), "foo")
+		sprefix, _ := vspx_find_run(sstats, .Prefix)
+		testing.expect_value(t, string(sprefix.bytes[:sprefix.length]), want_prefix)
+	}
+
+	// Overlong prompt: bounded to 512 bytes, truncated, tail-anchored ink.
+	long_text: [600]u8
+	for &b in long_text { b = 'x' }
+	lsnap := vim.Snapshot{has_prompt = true, prompt_kind = .Search_Forward, prompt_text = string(long_text[:])}
+	lticket, lerr2 := vs.prepare_bar(&p, 2, lsnap, theme, layout)
+	if !testing.expectf(t, lerr2 == .None, "prepare_bar overlong prompt: %v", lerr2) {return}
+	limg, lstats, lok := vspx_render(t, &f, &p, lticket, {800, 400})
+	if !lok {return}
+	defer delete(limg)
+	lbody, lfound := vspx_find_run(lstats, .Body)
+	testing.expect(t, lfound && lbody.truncated && lbody.length <= 512, "overlong prompt body is bounded and truncated")
+	_, link := vspx_cell_counts(limg, 800, lbody.scissor, theme.background)
+	testing.expect(t, link > 0, "overlong prompt tail has ink inside its scissor")
+}
+
+// 1x, fractional and tiny geometries, plus a custom-theme badge fill oracle.
+@(test)
+test_vim_status_bar_pixels_scales :: proc(t: ^testing.T) {
+	f: gt.Fixture
+	if st := gt.init(&f); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {return}
+	defer testing.expect_value(t, gt.destroy(&f), gt.Status.Ok)
+	renderer := gt.renderer(&f)
+	if !testing.expect(t, renderer != nil && gm.ready(renderer), "borrowed renderer is ready") {return}
+	p: vs.Presenter
+	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "status init: %v", e) {return}
+	defer testing.expect_value(t, vs.destroy(&p), vs.Error.None)
+	theme := vs.default_theme()
+	theme.badge_bg = {0.90, 0.10, 0.10, 1}
+	cases := []struct { logical: [2]f64, pixels: [2]int } {
+		{{400, 200}, {400, 200}},
+		{{400, 200}, {600, 300}},
+		{{60, 30}, {60, 30}},
+		{{400, 200}, {800, 200}},
+		{{400, 200}, {400, 400}},
+	}
+	snap := vim.Snapshot{label = "NORMAL", pending = "2g"}
+	for c in cases {
+		layout, lerr := vs.split(c.logical, c.pixels, true)
+		testing.expect_value(t, lerr, vs.Split_Error.None)
+		ticket, perr := vs.prepare_bar(&p, 0, snap, theme, layout)
+		if !testing.expectf(t, perr == .None, "prepare_bar at %v: %v", c.pixels, perr) {return}
+		img, stats, ok := vspx_render(t, &f, &p, ticket, c.pixels)
+		if !ok {return}
+		defer delete(img)
+		w := c.pixels.x
+		testing.expect_value(t, stats.seam, layout.seam)
+		testing.expect(t, stats.badge && stats.draws == u64(stats.count), "scale case emits badge runs")
+		testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, stats.seam), theme.border), "border row at this scale")
+		testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, c.pixels.y - 1), theme.background), "bottom row at this scale")
+		testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, 2), {0, 0, 0, 1}), "editor area keeps the clear color at this scale")
+		badge, bfound := vspx_find_run(stats, .Badge)
+		testing.expect(t, bfound, "badge run present at this scale")
+		bfill, bink := vspx_cell_counts(img, w, badge.scissor, theme.badge_bg)
+		testing.expect(t, bfill > 0 && bink > 0, "custom badge fill and ink at this scale")
+		if stats.seam > 0 {
+			testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, stats.seam - 1), {0, 0, 0, 1}), "no bleed above the seam at this scale")
+		}
+	}
+}
+
+// One hundred unchanged emissions across rotating slots perform no line
+// builds, rasterizations, uploads or page allocations after the first frame.
+@(test)
+test_vim_status_bar_pixels_unchanged_zero_churn :: proc(t: ^testing.T) {
+	f: gt.Fixture
+	if st := gt.init(&f); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {return}
+	defer testing.expect_value(t, gt.destroy(&f), gt.Status.Ok)
+	renderer := gt.renderer(&f)
+	if !testing.expect(t, renderer != nil && gm.ready(renderer), "borrowed renderer is ready") {return}
+	p: vs.Presenter
+	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "status init: %v", e) {return}
+	defer testing.expect_value(t, vs.destroy(&p), vs.Error.None)
+	theme := vs.default_theme()
+	layout, lerr := vs.split({400, 200}, {800, 400}, true)
+	testing.expect_value(t, lerr, vs.Split_Error.None)
+	snap := vim.Snapshot{label = "NORMAL", has_message = true, message = "Pattern not found: z", pending = "2g"}
+	ticket, perr := vs.prepare_bar(&p, 0, snap, theme, layout)
+	if !testing.expectf(t, perr == .None, "prepare_bar first: %v", perr) {return}
+	img, _, ok := vspx_render(t, &f, &p, ticket, {800, 400})
+	if !ok {return}
+	defer delete(img)
+	base := vs.cache_stats(&p)
+	testing.expect(t, base.rasterizations > 0 && base.uploads > 0, "first frame rasterized and uploaded")
+	for i in 0..<100 {
+		uticket, uerr := vs.prepare_bar(&p, i % 4, snap, theme, layout)
+		if !testing.expectf(t, uerr == .None, "prepare_bar unchanged %d: %v", i, uerr) {return}
+		uimg, ustats, uok := vspx_render(t, &f, &p, uticket, {800, 400})
+		if !uok {return}
+		delete(uimg)
+		testing.expect(t, ustats.draws == u64(ustats.count) && ustats.count > 0, "unchanged frame still emits every run")
+		now := vs.cache_stats(&p)
+		testing.expect_value(t, now.rasterizations, base.rasterizations)
+		testing.expect_value(t, now.line_builds, base.line_builds)
+		testing.expect_value(t, now.uploads, base.uploads)
+		testing.expect_value(t, now.allocations, base.allocations)
+		testing.expect(t, now.hits > base.hits, "unchanged frames hit the cache")
+		testing.expect(t, now.occupied_leases == 0 && now.reader_bits == 0, "unchanged frames retire cleanly")
+		if !testing.expectf(t, now.rasterizations == base.rasterizations, "unchanged frame %d churned", i) {return}
+	}
+}
+
+// A thousand distinct edits across two scales keep the cache inside its
+// physical bounds: at most sixteen live textures and 32 MiB of texels.
+@(test)
+test_vim_status_bar_pixels_bounded_cache_stress :: proc(t: ^testing.T) {
+	f: gt.Fixture
+	if st := gt.init(&f); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {return}
+	defer testing.expect_value(t, gt.destroy(&f), gt.Status.Ok)
+	renderer := gt.renderer(&f)
+	if !testing.expect(t, renderer != nil && gm.ready(renderer), "borrowed renderer is ready") {return}
+	p: vs.Presenter
+	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "status init: %v", e) {return}
+	defer testing.expect_value(t, vs.destroy(&p), vs.Error.None)
+	theme := vs.default_theme()
+	layout_a, _ := vs.split({400, 200}, {800, 400}, true)
+	layout_b, _ := vs.split({400, 200}, {600, 300}, true)
+	layouts := [2]vs.Split_Result{layout_a, layout_b}
+	pending_buf: [16]u8
+	theme_alt := theme
+	theme_alt.text = {0.10, 0.90, 0.10, 1}
+	for i in 0..<1000 {
+		snap := vim.Snapshot{label = "NORMAL", pending = fmt.bprintf(pending_buf[:], "%dg", i)}
+		use_theme := theme if i % 250 < 125 else theme_alt
+		ticket, perr := vs.prepare_bar(&p, i % 4, snap, use_theme, layouts[i%2])
+		if !testing.expectf(t, perr == .None, "prepare_bar edit %d: %v", i, perr) {return}
+		testing.expect_value(t, vs.cancel(&p, ticket), vs.Error.None)
+		if i % 100 == 99 || i == 999 {
+			cs := vs.cache_stats(&p)
+			testing.expectf(t, cs.live_textures <= 16 && cs.valid_cells <= 16, "cache stays within sixteen pages at edit %d", i)
+			testing.expectf(t, cs.texel_bytes <= 32 * 1024 * 1024, "texel bytes stay bounded at edit %d", i)
+			testing.expectf(t, cs.occupied_leases == 0 && cs.reader_bits == 0, "edit %d left no leases or readers", i)
+		}
+	}
+	cs := vs.cache_stats(&p)
+	testing.expect(t, cs.evictions > 0, "stress actually evicted pages")
+	testing.expect(t, cs.uploads >= 1000, "stress actually uploaded distinct pages")
+}
+
+// Too_Large raster shrinking: an overlong badge label atomically replaces
+// with "?", and an overlong prompt body halves (suffix) until it fits.
+@(test)
+test_vim_status_bar_pixels_too_large_fallbacks :: proc(t: ^testing.T) {
+	f: gt.Fixture
+	if st := gt.init(&f); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {return}
+	defer testing.expect_value(t, gt.destroy(&f), gt.Status.Ok)
+	renderer := gt.renderer(&f)
+	if !testing.expect(t, renderer != nil && gm.ready(renderer), "borrowed renderer is ready") {return}
+	p: vs.Presenter
+	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "status init: %v", e) {return}
+	defer testing.expect_value(t, vs.destroy(&p), vs.Error.None)
+	theme := vs.default_theme()
+	layout, lerr := vs.split({200, 100}, {1600, 800}, true)
+	testing.expect_value(t, lerr, vs.Split_Error.None)
+
+	long_label: [400]u8
+	for &b in long_label { b = 'a' }
+	snap := vim.Snapshot{label = string(long_label[:])}
+	ticket, perr := vs.prepare_bar(&p, 0, snap, theme, layout)
+	if !testing.expectf(t, perr == .None, "prepare_bar long badge: %v", perr) {return}
+	img, stats, ok := vspx_render(t, &f, &p, ticket, {1600, 800})
+	if !ok {return}
+	defer delete(img)
+	badge, bfound := vspx_find_run(stats, .Badge)
+	testing.expect(t, bfound && badge.replaced, "oversized badge atoms to the ? fallback")
+	testing.expect_value(t, string(badge.bytes[:badge.length]), "?")
+
+	long_body: [500]u8
+	for &b in long_body { b = 'x' }
+	psnap := vim.Snapshot{has_prompt = true, prompt_kind = .Search_Forward, prompt_text = string(long_body[:])}
+	pticket, perr_p := vs.prepare_bar(&p, 1, psnap, theme, layout)
+	if !testing.expectf(t, perr_p == .None, "prepare_bar long prompt body: %v", perr_p) {return}
+	pimg, pstats, pok := vspx_render(t, &f, &p, pticket, {1600, 800})
+	if !pok {return}
+	defer delete(pimg)
+	body, body_found := vspx_find_run(pstats, .Body)
+	testing.expect(t, body_found && body.truncated && body.length < 500, "oversized prompt body shrinks with truncation")
+	for c in body.bytes[1:body.length] {
+		testing.expect_value(t, c, u8('x'))
+	}
+}
+
+// Cold equal-color duplicate runs share one page and one upload; a ticket
+// from before destroy+init stays stale afterwards.
+@(test)
+test_vim_status_bar_pixels_duplicate_sharing_and_stale :: proc(t: ^testing.T) {
+	f: gt.Fixture
+	if st := gt.init(&f); !testing.expectf(t, st == .Ok, "gputest.init: %v", st) {return}
+	defer testing.expect_value(t, gt.destroy(&f), gt.Status.Ok)
+	renderer := gt.renderer(&f)
+	if !testing.expect(t, renderer != nil && gm.ready(renderer), "borrowed renderer is ready") {return}
+	p: vs.Presenter
+	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "status init: %v", e) {return}
+	theme := vs.default_theme()
+	shared := [4]f32{0.42, 0.42, 0.42, 1}
+	theme.message_text = shared
+	theme.pending_text = shared
+	layout, lerr := vs.split({400, 200}, {800, 400}, true)
+	testing.expect_value(t, lerr, vs.Split_Error.None)
+	snap := vim.Snapshot{label = "NORMAL", has_message = true, message = "same", pending = "same"}
+	ticket, perr := vs.prepare_bar(&p, 0, snap, theme, layout)
+	if !testing.expectf(t, perr == .None, "prepare_bar duplicate: %v", perr) {return}
+	img, stats, ok := vspx_render(t, &f, &p, ticket, {800, 400})
+	if !ok {return}
+	defer delete(img)
+	msg, mfound := vspx_find_run(stats, .Message)
+	pend, pfound := vspx_find_run(stats, .Pending)
+	testing.expect(t, mfound && pfound, "message and pending runs emitted")
+	testing.expect_value(t, msg.size, pend.size)
+	after := vs.cache_stats(&p)
+	testing.expect_value(t, after.uploads, u64(2))
+	testing.expect_value(t, vs.destroy(&p), vs.Error.None)
+	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "re-init: %v", e) {return}
+	defer testing.expect_value(t, vs.destroy(&p), vs.Error.None)
+	_, emit_err := vs.emit(&p, ticket, nil, nil)
+	testing.expect(t, emit_err != .None && vs.register(&p, ticket) != .None &&
+		vs.cancel(&p, ticket) != .None && vs.retire(&p, ticket) != .None,
+		"pre-destroy ticket stays stale after re-init")
+	fresh, ferr := vs.prepare_bar(&p, 0, snap, theme, layout)
+	testing.expect_value(t, ferr, vs.Error.None)
+	testing.expect_value(t, vs.cancel(&p, fresh), vs.Error.None)
 }

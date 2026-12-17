@@ -16,11 +16,16 @@ test_status_bar_window_boundaries :: proc(t: ^testing.T) {
 	testing.expect(t, !status_bar_hit(layout, 0, 100))
 	// A point just inside the lower edge can round up in f32 and remains inside.
 	testing.expect(t, status_bar_hit(layout, 1, 99.999999999))
-	// Both values narrow to the same f32 seam; only the lower one is in the bar.
+	// Both values narrow to the same f32 seam; both are in the bar, because the
+	// editor handlers only ever see the narrowed f32 coordinate.
 	layout.editor.height = 75
 	testing.expect(t, f32(74.999999999) == f32(layout.editor.height))
-	testing.expect(t, !status_bar_hit(layout, 1, 74.999999999))
+	testing.expect(t, status_bar_hit(layout, 1, 74.999999999))
 	testing.expect(t, status_bar_hit(layout, 1, 75))
+	// A point whose narrowed value stays below the seam remains in the editor.
+	testing.expect(t, f32(74.99999) < f32(layout.editor.height))
+	testing.expect(t, !status_bar_hit(layout, 1, 74.99999))
+	testing.expect(t, !status_bar_hit(layout, 1, 0))
 	layout.present = false
 	testing.expect(t, !status_bar_hit(layout, 0, 0))
 }

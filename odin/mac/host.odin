@@ -77,6 +77,10 @@ Frame_Meta :: struct {
 	hop_live:  uint, // remaining labels while Choosing
 	hop_used:  uint, // typed label digits
 	hop_sel:   [2]uint, // anchor, head
+	// Vim status bar emission by value at encode time (zero when absent), so a
+	// completed frame can be checked for the runs it actually drew.
+	status_present: bool,
+	status:         vs.Emit_Stats,
 }
 
 // One stable slot per encoded frame. `state` is the only field a completion thread
