@@ -1058,3 +1058,25 @@ max_scroll from zero to 2656. The minimized regression requires empty geometry
 until layout succeeds. The corrected build passed 134 tests in each of debug
 and speed, and the debug replay passed 20 named and 100 random traces with
 zero leaks or invalid frees.
+
+### Shared jobs after the initiating catalog closes
+
+A second catalog can join a pending thumbnail. Closing the initiator then
+removes its mailbox while the physical job remains live. The registry now
+owns the single launch key and generation. Dispatch requires quiescence, so
+there cannot be two live catalog generations. Incoming protection compares
+the retained generation with the actual pending cache entry. This removes
+the per-publication mailbox scan. Poll credit remains separate from identity.
+
+The one-entry regression warms page 8, blocks page 9, joins the pending job,
+closes its initiator, then shows the page 8 window before painting. Before
+the fix page 8 became Missing and page 9 Ready. The corrected run retains
+the original generation of page 8 and defers page 9. Additional cases cover
+wakeup on consumer release and destruction while a reservation is outstanding.
+
+The focus proof now connects successful movement to a bounded local row,
+characterizes rejection and covers saturated down movement. The Lean,
+independent reference and Odin query results agreed on 7,747 cases. Both
+staged arithmetic mutations produced their expected differences, and the
+restored and checkout queries agreed again. These results do not establish
+the remaining scheduling fairness requirements.

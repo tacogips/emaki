@@ -1807,8 +1807,7 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 	// window. A single launch needs a single generation threshold.
 	job := pc.inspect(core, launch[0])
 	if job.lookup == .Pending {
-		v.mailbox.launch_key = launch[0]
-		v.mailbox.launch_generation = job.generation
+		rd.registry_catalog_launched(v.registry, launch[0], job.generation)
 		if _, pres := rd.registry_protect_readers_through(v.registry, job.generation); pres != .None {
 			// Cancel our demand without altering a peer's deferral or demand.
 			// A shared pending generation remains owned by its other consumers.

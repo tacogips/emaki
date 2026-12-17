@@ -3940,6 +3940,27 @@ test_failed_catalog_reservation_wakes_waiter :: proc(t: ^testing.T) {
 	testing.expect(t, !mailbox.waiting_for_readers && mailbox.dirty, "failed launch wakes waiter without a poll")
 }
 
+// A release can remove the reader demand blocking a catalog without a job
+// completion or a physical-credit repayment to generate a later notification.
+@(test)
+test_reader_release_wakes_catalog_without_credit :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	r: rd.Reader
+	if !testing.expect_value(t, rd.reader_init(&r, &env.cache, &env.reg, env_source(&env), env.alloc), rd.Error.None) {return}
+	defer rd.reader_release(&r)
+	mailbox: rd.Mailbox
+	token, err := rd.registry_subscribe_mailbox(&env.reg, &mailbox)
+	if !testing.expect_value(t, err, rd.Error.None) {return}
+	defer rd.registry_unsubscribe(&env.reg, token)
+	mailbox.waiting_for_readers = true
+	if !testing.expect(t, !env.reg.catalog_credit_busy, "fixture has no dispatch credit") {return}
+	if !testing.expect(t, rd.reader_release(&r), "reader releases its consumer") {return}
+	testing.expect(t, !mailbox.waiting_for_readers && mailbox.dirty, "release wakes waiter without a poll")
+	testing.expect_value(t, env.reg.polls, 0)
+}
+
 // A cancelled job can occupy a physical result slot after its logical key
 // disappears. Only the last consumer of that source runs the discard barrier.
 @(test)
@@ -4118,7 +4139,7 @@ test_incoming_prefetch_survives_catalog_then_yields_to_visible_page :: proc(t: ^
 // Block page 9 and expose a warm page 8 either side of the launch.
 @(test)
 test_unpainted_peer_window_protects_resident :: proc(t: ^testing.T) {
-	for during_launch in 0 ..< 2 {
+	for during_launch in 0 ..< 3 {
 		env: Env
 		if !env_init(t, &env, 12, false, 256 * 1024 * 1024, 1) {return}
 		defer env_destroy(t, &env)
@@ -4154,7 +4175,25 @@ test_unpainted_peer_window_protects_resident :: proc(t: ^testing.T) {
 		if !await_catalog_render(t, &env.fx, 2) {return}
 		job := pc.inspect(core, c)
 		if !testing.expect_value(t, job.lookup, pc.Lookup.Pending) {return}
-		if during_launch == 1 {
+		// A second catalog joins the pending work. Its launcher can close
+		// before the incoming resident becomes visible.
+		keeper: Owner
+		joined: Handle
+		defer if during_launch == 2 && joined.owner != nil {close(joined)}
+		if during_launch == 2 {
+			joined, err = init(&keeper, &env.reg, env_source(&env), DEFAULT_LIMITS, env.alloc)
+			if !testing.expect_value(t, err, Error.None) {return}
+			if !testing.expect_value(t, set_card_size(joined, 120), Error.None) {return}
+			if !testing.expect_value(t, set_range(joined, grid.Page_Range{9, 10}), Error.None) {return}
+			if !testing.expect_value(t, set_viewport(joined, PANE, target_params()), Error.None) {return}
+			ticket, terr := prepare(joined, nil)
+			if !testing.expect_value(t, terr, Error.None) {return}
+			if !testing.expect(t, rd.frame_abort(ticket)) {return}
+			if !testing.expect(t, close(h)) {return}
+			if !testing.expect_value(t, pc.inspect(core, c).lookup, pc.Lookup.Pending) {return}
+			testing.expect_value(t, pc.inspect(core, c).generation, job.generation)
+		}
+		if during_launch != 0 {
 			testing.expect_value(t, pc.inspect(core, p).age, warm.age)
 			if !testing.expect_value(t, set_visible(peer, true), Error.None) {return}
 		}
@@ -4188,4 +4227,53 @@ test_show_before_first_viewport_preserves_empty_geometry :: proc(t: ^testing.T) 
 	testing.expect_value(t, state.max_scroll, f64(0))
 	testing.expect(t, !state.has_layout && len(state.wanted) == 0 && state.meta_reads == 0)
 	testing.expect_value(t, pc.job_count(pc.cache_core(&env.cache)), 0)
+}
+
+// A shared pending generation outlives its launcher's mailbox. Its identity
+// remains available to the registry for incoming resident protection.
+@(test)
+test_shared_launch_identity_survives_catalog_close :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	a, b: Owner
+	h1, ok1 := open_example(t, &env, &a)
+	if !ok1 {return}
+	defer close(h1)
+	h2, ok2 := open_example(t, &env, &b)
+	if !ok2 {return}
+	defer close(h2)
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	intrinsics.atomic_store(&env.fx.gate, true)
+	f, err := prepare(h1, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(f)) {return}
+	state, serr := snapshot(h1)
+	if !testing.expect_value(t, serr, Error.None) || !testing.expect(t, len(state.wanted) > 0) {return}
+	core := pc.cache_core(&env.cache)
+	key := state.wanted[0]
+	job := pc.inspect(core, key)
+	if !testing.expect_value(t, job.lookup, pc.Lookup.Pending) {return}
+	f, err = prepare(h2, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(f)) {return}
+	if !testing.expect(t, close(h1)) {return}
+	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Pending)
+	testing.expect_value(t, env.reg.catalog_launch_key, key)
+	testing.expect_value(t, env.reg.catalog_launch_generation, job.generation)
+}
+
+// A reserved physical dispatch is registry-owned even before a subscriber or
+// frame exists. Destroying the registry at that point would lose the credit.
+@(test)
+test_registry_destroy_waits_for_catalog_credit :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	if !testing.expect(t, rd.registry_catalog_charge(&env.reg, FIX_ID), "reserve catalog credit") {return}
+	rd.registry_destroy(&env.reg)
+	testing.expect(t, env.reg.self == &env.reg, "reserved credit keeps registry alive")
+	testing.expect(t, env.reg.catalog_credit_busy, "destroy preserves outstanding credit")
+	rd.registry_catalog_request_failed(&env.reg, FIX_ID)
+	testing.expect(t, !env.reg.catalog_credit_busy, "failed reservation returns credit")
 }

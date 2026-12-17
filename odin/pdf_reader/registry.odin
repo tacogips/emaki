@@ -37,9 +37,6 @@ Mailbox :: struct {
 	// Borrowed from the subscriber until it withdraws or unsubscribes. Registry
 	// and subscriber operations are serialized on the owner thread.
 	protected_keys: []pc.Cache_Key,
-	// Physical launch identity; stale generations are ignored after completion.
-	launch_key: pc.Cache_Key,
-	launch_generation: u64,
 }
 
 @(private)
@@ -86,6 +83,10 @@ Registry :: struct {
 	// One physical catalog dispatch remains charged even after demand is withdrawn.
 	catalog_credit_busy: bool,
 	catalog_credit_source: u64,
+	// Retained independently of the launching mailbox until the next launch.
+	// A peer may keep this generation alive after the catalog unsubscribes.
+	catalog_launch_key: pc.Cache_Key,
+	catalog_launch_generation: u64,
 	polling:           bool,
 	// counters
 	polls:             int,
@@ -134,7 +135,7 @@ registry_destroy :: proc(reg: ^Registry) {
 	if reg == nil || reg.self != reg {
 		return
 	}
-	if reg.readers != nil || len(reg.bindings) != 0 || len(reg.subs) != 0 ||
+	if reg.catalog_credit_busy || reg.polling || reg.readers != nil || len(reg.bindings) != 0 || len(reg.subs) != 0 ||
 		reg.live_tickets != 0 || len(reg.inflight) != 0 || len(reg.frames) != 0 {
 		return
 	}
@@ -233,14 +234,16 @@ registry_unbind :: proc(reg: ^Registry, source_id: u64, consumer_released := fal
 			if consumer_released && b.refs == 1 && reg.catalog_credit_busy && reg.catalog_credit_source == source_id {
 				reg.catalog_credit_busy = false
 				reg.catalog_credit_source = 0
-				// The source barrier discarded the completion. No future poll
-				// can notify a catalog waiting for this physical slot.
-				wake_reconciled(reg)
 			}
 			b.refs -= 1
 			if b.refs <= 0 {
 				unordered_remove(&reg.bindings, i)
 			}
+			// A release can remove missing reader demand or relieve resident
+			// pressure even when it did not repay the physical dispatch credit.
+			// Wake after updating the binding count so a retry observes the new
+			// consumer set. No poll is guaranteed to follow a release.
+			if consumer_released {wake_reconciled(reg)}
 			return
 		}
 	}
@@ -458,6 +461,15 @@ registry_catalog_request_failed :: proc(reg: ^Registry, source_id: u64) {
 	}
 }
 
+// Record the physical generation in registry-owned storage: the initiating
+// catalog can close while another consumer still demands the same work.
+registry_catalog_launched :: proc(reg: ^Registry, key: pc.Cache_Key, generation: u64) {
+	if reg == nil || reg.self != reg || !reg.catalog_credit_busy ||
+		reg.catalog_credit_source != key.source_id || generation == 0 {return}
+	reg.catalog_launch_key = key
+	reg.catalog_launch_generation = generation
+}
+
 // Cache requests can fail after changing the published demand. Wait for
 // every owner to publish successfully or release before dispatching again.
 registry_demands_known :: proc(reg: ^Registry) -> bool {
@@ -506,21 +518,16 @@ wake_reconciled :: proc(reg: ^Registry) {
 }
 
 // Protect staged reader or catalog residents against currently pending catalog jobs.
-// The generation is rechecked against the cache before each touch; a stale
-// mailbox cannot extend the lifetime of a completed job. Owner-thread only.
+// Quiescence before dispatch guarantees at most one pending catalog generation.
+// Its lifetime is independent of the mailbox and the physical credit. Owner thread only.
 registry_protect_incoming :: proc(reg: ^Registry, keys: []pc.Cache_Key) -> page.Resource_Error {
 	if reg == nil || reg.self != reg {return .Overflow}
 	if len(keys) == 0 {return .None}
 	core := pc.cache_core(reg.cache)
-	through: u64
-	for sub in reg.subs {
-		if sub.mailbox == nil || sub.mailbox.launch_generation == 0 {continue}
-		ob := pc.inspect(core, sub.mailbox.launch_key)
-		if ob.lookup == .Pending && ob.generation == sub.mailbox.launch_generation {
-			through = max(through, ob.generation)
-		}
-	}
+	through := reg.catalog_launch_generation
 	if through == 0 {return .None}
+	launch := pc.inspect(core, reg.catalog_launch_key)
+	if launch.lookup != .Pending || launch.generation != through {return .None}
 	for key in keys {
 		ob := pc.inspect(core, key)
 		if ob.lookup != .Ready || ob.age > through {continue}

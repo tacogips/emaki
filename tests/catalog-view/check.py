@@ -670,6 +670,11 @@ def require_withdrawal_regressions(source):
         "test_dormant_geometry_joins_only_current_pending_key",
         "test_empty_window_removes_dormant_keys_without_disabling_consumer",
         "test_quiescent_catalog_redraw_preserves_reader_age",
+        "test_shared_launch_identity_survives_catalog_close",
+        "test_registry_destroy_waits_for_catalog_credit",
+        "test_reader_release_wakes_catalog_without_credit",
+        "test_incoming_prefetch_survives_catalog_then_yields_to_visible_page",
+        "test_unpainted_peer_window_protects_resident",
     ):
         match = re.search(r"^@\(test\)\s*" + name + r"\s*::\s*proc\s*\([^)]*\)\s*\{", code, re.M)
         if not match:

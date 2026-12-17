@@ -74,11 +74,16 @@ class GateTests(unittest.TestCase):
             "test_empty_range_withdraws_under_shared_deferral",
             "test_hidden_catalog_withdraws_exclusive_demand_under_peer_deferral",
             "test_nonempty_range_withdraws_exclusive_demand_under_peer_deferral",
-        "test_card_resize_withdraws_old_window",
-        "test_clip_change_withdraws_old_window",
-        "test_dormant_geometry_joins_only_current_pending_key",
-        "test_empty_window_removes_dormant_keys_without_disabling_consumer",
-        "test_quiescent_catalog_redraw_preserves_reader_age",
+            "test_card_resize_withdraws_old_window",
+            "test_clip_change_withdraws_old_window",
+            "test_dormant_geometry_joins_only_current_pending_key",
+            "test_empty_window_removes_dormant_keys_without_disabling_consumer",
+            "test_quiescent_catalog_redraw_preserves_reader_age",
+            "test_shared_launch_identity_survives_catalog_close",
+            "test_registry_destroy_waits_for_catalog_credit",
+            "test_reader_release_wakes_catalog_without_credit",
+            "test_incoming_prefetch_survives_catalog_then_yields_to_visible_page",
+            "test_unpainted_peer_window_protects_resident",
         )
         declarations = [f"@(test)\n{name} :: proc(t: ^testing.T) {{ testing.expect(t, actual) }}\n" for name in names]
         baseline = "".join(declarations)
