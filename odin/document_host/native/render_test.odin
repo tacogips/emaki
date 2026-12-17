@@ -75,40 +75,28 @@ render :: proc(t: ^testing.T, fixture: ^gt.Fixture, painter: ^rp.Painter, view: 
 	}
 	defer rf.release(tr)
 	clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
-	frame, err := rp.begin_frame(painter, tr.cmd, tr.pass, tr.target, LOGICAL, true, clear)
-	if !testing.expectf(t, err == .None, "begin_frame: %v", err) {
+	dst := Target{gt.renderer(fixture), tr.cmd, tr.pass, pixels, LOGICAL}
+	bad := dst
+	bad.pixels.x += 1
+	_, rejected := encode_document(painter, bad, view, clear)
+	if !testing.expect_value(t, rejected, rp.Error.Bad_Input) {
 		return
 	}
-	params := rp.Panel_Params {
-		bounds      = gpu.Rect{0, 0, LOGICAL.x, LOGICAL.y},
-		clip        = gpu.Rect{0, 0, LOGICAL.x, LOGICAL.y},
-		composition = rp.Color{0.2, 0.2, 0.9, 1},
-		cursor      = rp.Color{0, 0, 0, 1},
-		content_key = view.inputs.content_key,
-		font_key    = view.inputs.font_key,
-	}
-	handle, perr := rp.prepare_panel(painter, frame, view, &params)
-	if !testing.expectf(t, perr == .None, "prepare_panel: %v", perr) {
-		rp.abort(painter, frame)
+	frame, err := encode_document(painter, dst, view, clear)
+	if !testing.expectf(t, err == .None, "encode_document: %v", err) {
 		return
 	}
-	enc, st := gt.open(&tr.work, .Clear, clear)
-	if !testing.expect_value(t, st, gt.Status.Ok) {
-		rp.abort(painter, frame)
+	if !testing.expect_value(t, gt.stage_bgra(&tr.work, tr.size), gt.Status.Ok) ||
+	   !testing.expect_value(t, gt.commit(&tr.work), gt.Status.Ok) {
+		testing.expect_value(t, rp.abort(painter, frame), rp.Error.None)
 		return
 	}
-	eerr := rp.encode_panel(painter, handle, enc)
-	testing.expectf(t, eerr == .None, "encode_panel: %v", eerr)
-	testing.expect_value(t, gt.end(&tr.work), gt.Status.Ok)
+	tr.submitted = true
 	token, serr := rp.submit(painter, frame)
 	if !testing.expectf(t, serr == .None, "submit: %v", serr) {
+		gt.wait(&tr.work)
 		return
 	}
-	if !testing.expect_value(t, gt.stage_bgra(&tr.work, tr.size), gt.Status.Ok) {
-		return
-	}
-	testing.expect_value(t, gt.commit(&tr.work), gt.Status.Ok)
-	tr.submitted = true
 	status_ok := testing.expect_value(t, gt.wait(&tr.work), gt.Status.Ok)
 	testing.expect_value(t, rp.complete(painter, token), rp.Error.None)
 	if !status_ok {
@@ -141,15 +129,11 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 	layout: Layout
 	testing.expect_value(t, layout_init(&layout), Error.None)
 	defer layout_destroy(&layout)
-	view, lerr := layout_host(&layout, &h, i32(LOGICAL.x), i32(LOGICAL.y))
+	view, lerr := layout_host(&layout, &h, i32(LOGICAL.x), i32(LOGICAL.y), rl.Color{1, 0, 0, 1})
 	if !testing.expect_value(t, lerr, Error.None) {
 		return
 	}
 	testing.expect(t, len(view.rows) >= 3, "text shaped into at least three rows")
-
-	// Highlight over the selected three characters: 48 x 20 at the origin, from the known
-	// 16 point advance of a Japanese character, not from the shaped geometry.
-	view.backgrounds = []rl.Background{{rl.Rect{0, 0, 48, 20}, rp.Color{1, 0, 0, 1}}}
 
 	fixture: gt.Fixture
 	if !testing.expect_value(t, gt.init(&fixture), gt.Status.Ok) {

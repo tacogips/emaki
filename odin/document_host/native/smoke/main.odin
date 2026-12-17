@@ -5,8 +5,8 @@ package main
 // when every step below was observed:
 //   1. a frame built from real text shaping, rich_layout and rich_paint was committed and settled,
 //   2. synthetic native mouse events (sent only to this window's view, never the system queue)
-//      reach the pointer hook at the sent coordinates (0.01 point) and, through a hand-written
-//      probe mapping (16 point Japanese advance), select a range in the Host,
+//      reach the pointer hook at the sent coordinates (0.01 point) and, through the displayed
+//      rich layout, select a range in the Host,
 //   3. a synthetic Cmd+C Key_Input copies into a recording sink (never the system clipboard) and
 //      every edit selector, including paste, is rejected without altering the document,
 //   4. a synthetic scroll matches the native deltas,
@@ -31,14 +31,11 @@ import dv "../../../document_view"
 import gpu "../../../../vendor/gekko/gpu"
 import text "../../../../vendor/gekko/text"
 import window "../../../../vendor/gekko/window"
-import rl "../../../rich_layout"
 import rp "../../../rich_paint"
 
 DEADLINE :: 20 * time.Second
 PROCESS_DEADLINE :: 35 * time.Second
 TOLERANCE :: 0.01
-ADVANCE :: 16.0 // logical points of one Japanese character at the 16 point font
-ROW :: 20.0
 BODY :: "こんにちは\nHello wide text to wrap around the pane, continuing with enough extra words that the paragraph needs several wrapped rows even after the window grows wider"
 KEY_ESCAPE :: 53
 
@@ -98,7 +95,7 @@ App :: struct {
 	draw_size:   [2]f64,
 	highlight:   [2]u64, // UTF-16 location and length painted in the last frame
 	pending:     bool,
-	token:       rp.Token,
+	frame:       rp.Frame_Handle,
 	anchor:      int,
 	timer:       ^NS.Timer,
 	timer_block: ^NS.Block,
@@ -175,8 +172,11 @@ h_close :: proc(w: ^window.Window, user: rawptr, nat: window.Native, reason: win
 	}
 	if a.p_ready {
 		if a.pending {
-			rp.complete(&a.painter, a.token)
-			a.pending = false
+			// Gekko drains the window before close. A discarded draw has
+			// no submitted sequence and must release the reservation via abort.
+			if retire(a, window.gpu_snapshot(w)) != .None {
+				a.failed = true
+			}
 		}
 		if rp.painter_destroy(&a.painter) != .None {
 			a.failed = true
@@ -203,11 +203,6 @@ h_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	a.last_resize = m
 }
 
-// Probe mapping for the first row only: round(x / 16) characters, clamped to the line.
-probe_index :: proc(x: f64) -> int {
-	return clamp(int(x / ADVANCE + 0.5), 0, 5)
-}
-
 h_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	a := (^App)(user)
 	if window.synthetic_event(w) == nil {
@@ -220,9 +215,18 @@ h_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	}
 	#partial switch e.kind {
 	case .Down:
-		a.anchor = probe_index(e.x)
+		anchor, ok := native.index_at_point(&a.layout, e.x, e.y)
+		if !ok {
+			fail("pointer down outside shaped layout")
+			return
+		}
+		a.anchor = anchor
 	case .Drag, .Up:
-		head := probe_index(e.x)
+		head, ok := native.index_at_point(&a.layout, e.x, e.y)
+		if !ok {
+			fail("drag outside shaped layout")
+			return
+		}
 		lo, hi := min(a.anchor, head), max(a.anchor, head)
 		host.set_selection16(&a.h, host.Range16{u64(lo), u64(hi - lo)}, head < a.anchor)
 	}
@@ -260,7 +264,7 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	m := f.metrics
 	logical := [2]f64{m.width, m.height}
 	if a.pending {
-		return true // one outstanding frame; the timer retires it and requests another
+		return window.defer_frame(w)
 	}
 	view, lerr := native.layout_host(&a.layout, &a.h, i32(m.width), i32(m.height))
 	if lerr != .None {
@@ -268,52 +272,13 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	sel, _ := host.selection16(&a.h)
-	bg: [1]rl.Background
-	view.backgrounds = nil
-	if sel.length > 0 {
-		bg[0] = rl.Background{rl.Rect{f32(f64(sel.location) * ADVANCE), 0, f32(f64(sel.length) * ADVANCE), ROW}, rp.Color{1, 0, 0, 1}}
-		view.backgrounds = bg[:]
-	}
-	target := gpu.color_target(f.pass)
 	clear := gpu.Clear_Color{0.9, 0.85, 0.7, 1}
-	frame, err := rp.begin_frame(&a.painter, f.command_buffer, f.pass, target, logical, true, clear)
+	frame, err := native.encode_document(&a.painter, native.window_target(f), view, clear)
 	if err != .None {
-		fail(fmt.tprintf("begin_frame: %v", err))
+		fail(fmt.tprintf("encode_document: %v", err))
 		return false
 	}
-	params := rp.Panel_Params {
-		bounds      = gpu.Rect{0, 0, m.width, m.height},
-		clip        = gpu.Rect{0, 0, m.width, m.height},
-		composition = rp.Color{0.2, 0.2, 0.9, 1},
-		cursor      = rp.Color{0, 0, 0, 1},
-		content_key = view.inputs.content_key,
-		font_key    = view.inputs.font_key,
-	}
-	handle, perr := rp.prepare_panel(&a.painter, frame, view, &params)
-	if perr != .None {
-		rp.abort(&a.painter, frame)
-		fail(fmt.tprintf("prepare_panel: %v", perr))
-		return false
-	}
-	enc := gpu.begin_clear(f.renderer, f.command_buffer, f.pass, {m.pixel_w, m.pixel_h}, clear)
-	if enc == nil {
-		rp.abort(&a.painter, frame)
-		fail("begin_clear refused the window attachment")
-		return false
-	}
-	eerr := rp.encode_panel(&a.painter, handle, enc)
-	gpu.end_overlay(enc)
-	if eerr != .None {
-		rp.abort(&a.painter, frame)
-		fail(fmt.tprintf("encode_panel: %v", eerr))
-		return false
-	}
-	token, serr := rp.submit(&a.painter, frame)
-	if serr != .None {
-		fail(fmt.tprintf("submit: %v", serr))
-		return false
-	}
-	a.token, a.pending = token, true
+	a.frame, a.pending = frame, true
 	a.frames += 1
 	a.rows = len(view.rows)
 	a.drawn_rev = a.input_rev
@@ -321,6 +286,20 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	a.draw_size = logical
 	a.highlight = {sel.location, sel.length}
 	return true
+}
+
+// Only called after the completion barrier or drained close. The draw
+// callback returns before Gekko decides whether to commit the command.
+retire :: proc(a: ^App, snap: window.Gpu_Snapshot) -> rp.Error {
+	a.pending = false
+	if snap.submitted < a.draw_seq {
+		return rp.abort(&a.painter, a.frame)
+	}
+	token, err := rp.submit(&a.painter, a.frame)
+	if err != .None {
+		return err
+	}
+	return rp.complete(&a.painter, token)
 }
 
 settled :: proc(a: ^App, snap: window.Gpu_Snapshot) -> bool {
@@ -347,11 +326,10 @@ tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	// Retire the outstanding painter frame once its command buffer reached a terminal state.
 	if a.pending && snap.settled && snap.submitted >= a.draw_seq {
-		if err := rp.complete(&a.painter, a.token); err != .None {
+		if err := retire(a, snap); err != .None {
 			fail(fmt.tprintf("complete: %v", err))
 			return
 		}
-		a.pending = false
 	}
 	switch a.stage {
 	case .First_Frame:
