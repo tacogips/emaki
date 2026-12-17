@@ -451,7 +451,7 @@ test_vim_status_bar_pixels_too_large_fallbacks :: proc(t: ^testing.T) {
 	}
 }
 
-// Cold equal-color duplicate runs share one page and one upload; a ticket
+// Equal candidates share a page only within the same retry policy. A ticket
 // from before destroy+init stays stale afterwards.
 @(test)
 test_vim_status_bar_pixels_duplicate_sharing_and_stale :: proc(t: ^testing.T) {
@@ -464,11 +464,16 @@ test_vim_status_bar_pixels_duplicate_sharing_and_stale :: proc(t: ^testing.T) {
 	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "status init: %v", e) {return}
 	theme := vs.default_theme()
 	shared := [4]f32{0.42, 0.42, 0.42, 1}
+	theme.text = shared
 	theme.message_text = shared
 	theme.pending_text = shared
 	layout, lerr := vs.split({400, 200}, {800, 400}, true)
 	testing.expect_value(t, lerr, vs.Split_Error.None)
-	snap := vim.Snapshot{label = "NORMAL", has_message = true, message = "same", pending = "same"}
+	// All four glyph runs use the same bytes, scale and color. Prefix and
+	// message shorten from the right. Body and pending shorten from the left.
+	// One upload would incorrectly combine policies. Four would miss both hits.
+	snap := vim.Snapshot{has_prompt = true, prompt_kind = .Ex, prompt_text = ":",
+	                     has_message = true, message = ":", pending = ":"}
 	ticket, perr := vs.prepare_bar(&p, 0, snap, theme, layout)
 	if !testing.expectf(t, perr == .None, "prepare_bar duplicate: %v", perr) {return}
 	img, stats, ok := vspx_render(t, &f, &p, ticket, {800, 400})
@@ -477,9 +482,17 @@ test_vim_status_bar_pixels_duplicate_sharing_and_stale :: proc(t: ^testing.T) {
 	msg, mfound := vspx_find_run(stats, .Message)
 	pend, pfound := vspx_find_run(stats, .Pending)
 	testing.expect(t, mfound && pfound, "message and pending runs emitted")
-	testing.expect_value(t, msg.size, pend.size)
+	prefix, pre_ok := vspx_find_run(stats, .Prefix)
+	body, body_ok := vspx_find_run(stats, .Body)
+	testing.expect(t, pre_ok && body_ok, "prompt prefix and body emitted")
+	testing.expect_value(t, stats.count, 4)
+	testing.expect_value(t, msg.size, prefix.size)
+	testing.expect_value(t, pend.size, body.size)
 	after := vs.cache_stats(&p)
 	testing.expect_value(t, after.uploads, u64(2))
+	testing.expect_value(t, after.valid_cells, 2)
+	testing.expect_value(t, after.hits, u64(2))
+	testing.expect_value(t, after.misses, u64(2))
 	testing.expect_value(t, vs.destroy(&p), vs.Error.None)
 	if e := vs.init(&p, renderer, context.allocator); !testing.expectf(t, e == .None, "re-init: %v", e) {return}
 	defer testing.expect_value(t, vs.destroy(&p), vs.Error.None)
