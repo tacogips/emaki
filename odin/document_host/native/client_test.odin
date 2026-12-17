@@ -26,6 +26,22 @@ client_range :: proc(loc, length: u64) -> NS._NSRange {
 	return {NS.UInteger(loc), NS.UInteger(length)}
 }
 
+// Conversion selectors can reenter the adapter. Disarm before detaching so
+// additional isFlipped queries in the same conversion remain harmless.
+@(private)
+reenter_detach: bool
+
+@(private)
+imp_unflipped_reentry :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
+	if reenter_detach {
+		reenter_detach = false
+		if slot, ok := client_slot(self); ok {
+			slot^ = nil
+		}
+	}
+	return false
+}
+
 @(private)
 imp_flipped_view :: proc "c" (self: rawptr, _: NS.SEL) -> bool {
 	return true
@@ -52,6 +68,7 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 		ObjC.objc_disposeClassPair(cls)
 		return
 	}
+	testing.expect(t, bool(ObjC.class_addMethod(cls, ObjC.sel_registerName("isFlipped"), auto_cast imp_unflipped_reentry, "B@:")))
 	ObjC.objc_registerClassPair(cls)
 
 	raw := intrinsics.objc_send(^AK.View, (^AK.View)(cls), "alloc")
@@ -199,6 +216,29 @@ document_client_adapter_rejects_edits_and_reads_host_state :: proc(t: ^testing.T
 	testing.expect(t, bok)
 	expected_idx, eok := surface_character_index16(&s, (bx0 + bx1) / 2, (by0 + by1) / 2)
 	testing.expectf(t, eok && u64(live_idx) == expected_idx, "live character index %v != panel hit %v", u64(live_idx), expected_idx)
+	// The detached client must not return coordinates or text from the former binding.
+	reenter_detach = true
+	lost_idx := c->characterIndexForPoint(center)
+	testing.expect(t, !reenter_detach && bound_surface(vptr) == nil)
+	testing.expect(t, u64(lost_idx) == missing, "detached point conversion returned an index")
+	testing.expect_value(t, client_attach(vptr, &s), Client_Error.None)
+	reenter_detach = true
+	probe = client_range(9, 9)
+	lost_rect := c->firstRectForCharacterRange(client_range(0, 1), &probe)
+	testing.expect(t, !reenter_detach && bound_surface(vptr) == nil)
+	testing.expect(t, lost_rect == NS.Rect{} && u64(probe.location) == missing, "detached rectangle conversion returned geometry")
+	testing.expect_value(t, client_attach(vptr, &s), Client_Error.None)
+
+	// A reentrant resize can also publish new geometry on the same binding.
+	before_resize := s.stamp
+	testing.expect(t, client_geometry_current(vptr, &s, before_resize))
+	testing.expect_value(t, surface_resize(&s, 99, 20, 1), Error.None)
+	after_resize, resize_err := surface_prepare_published(&s)
+	testing.expect_value(t, resize_err, Error.None)
+	testing.expect(t, before_resize != after_resize)
+	testing.expect(t, !client_geometry_current(vptr, &s, before_resize))
+	testing.expect(t, client_geometry_current(vptr, &s, after_resize))
+
 	// Unfocused Escape is not consumed by the shortcut path.
 	testing.expect_value(t, host.dispatch(&h, host.Focus(false)).err, host.Error.None)
 	esc := AK.Event.keyEventWithType(.KeyDown, {0, 0}, {}, 0, 0, nil, NS.AT("\u001b"), NS.AT("\u001b"), false, 53)
