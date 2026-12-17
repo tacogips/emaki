@@ -15,6 +15,7 @@ MAX_BYTES :: 64 << 20
 
 @(private)
 Item :: struct {
+	width,height: u32,
 	bitmap: page.Rgba_Bitmap,
 	texture: ^gpu.Texture,
 }
@@ -31,7 +32,7 @@ add :: proc(s: ^Set, encoded: []byte) -> (id: u64, width,height: u32) {
 	if s == nil || s.count >= MAX_IMAGES || s.bytes >= MAX_BYTES {return}
 	bm,ok := page_images.thumbnail(encoded,1120,MAX_BYTES-s.bytes)
 	if !ok {return}
-	s.items[s.count].bitmap = bm
+	s.items[s.count] = {bitmap=bm,width=bm.width,height=bm.height}
 	s.bytes += u64(len(bm.pixels))
 	s.count += 1
 	return u64(s.count),bm.width,bm.height
@@ -59,7 +60,7 @@ draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
 		item.texture = tex
 		page.bitmap_destroy(bm)
 	}
-	draws := [1]images.Draw{{texture=item.texture,bounds=req.slot,clip=req.clip}}
+	draws := [1]images.Draw{{texture=item.texture,bounds=fit(req.slot,item.width,item.height),clip=req.clip}}
 	return images.emit_draws(&s.painter,enc,req.target,req.logical,draws[:]) == .None
 }
 
@@ -77,4 +78,13 @@ destroy :: proc(s: ^Set) {
 	clear(s)
 	if s.ready {images.painter_destroy(&s.painter)}
 	s^ = {}
+}
+
+// Block slots may span the entire column. Fit to the full slot before
+// clipping so scrolling never changes the scale or the image origin.
+@(private)
+fit :: proc(slot: gpu.Rect, width,height: u32) -> gpu.Rect {
+	scale := min(slot.width/f64(width),slot.height/f64(height))
+	w,h := f64(width)*scale,f64(height)*scale
+	return {slot.x+(slot.width-w)/2,slot.y+(slot.height-h)/2,w,h}
 }

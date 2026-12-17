@@ -22,3 +22,11 @@ bounded_pixels :: proc(t: ^testing.T) {
 	clear(&s)
 	testing.expect(t,s.count == 0 && s.bytes == 0)
 }
+
+@(test)
+letterbox :: proc(t: ^testing.T) {
+	wide := fit({10,10,180,32},64,32)
+	testing.expect(t,wide.x == 68 && wide.y == 10 && wide.width == 64 && wide.height == 32)
+	narrow := fit({2,4,32,50},64,32)
+	testing.expect(t,narrow.x == 2 && narrow.y == 21 && narrow.width == 32 && narrow.height == 16)
+}
