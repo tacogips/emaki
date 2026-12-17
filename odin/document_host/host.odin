@@ -181,6 +181,10 @@ State :: struct {
 	publication_live: dv.Live,
 	publication_revision: u64,
 	stats:           Stats,
+	hop_targets:     []Hop_Target,
+	hop_active:      bool,
+	hop_count:       int,
+	initial_top:     bool,
 }
 
 // Host is the zeroable opaque handle. Address-stable and move-only after init.
@@ -312,6 +316,7 @@ leave :: proc(s: ^State) {
 
 @(private)
 reset_transient :: proc(s: ^State) {
+	hop_clear(s)
 	s.vim = {}
 	s.mode = .Normal
 	s.pref_ok = false
@@ -337,6 +342,7 @@ retire_source_caches :: proc(s: ^State) {
 
 @(private)
 committed :: proc(s: ^State) -> lasso.Event {
+	s.initial_top = false
 	s.epoch += 1
 	retire_source_caches(s)
 	reset_transient(s)
@@ -452,6 +458,7 @@ bind :: proc(h: ^Host, src: dv.Source) -> Result {
 		return Result{err = from_dv(derr)}
 	}
 	s.epoch += 1
+	s.initial_top = true
 	retire_source_caches(s) // destroys the previous rich clone, if any
 	if staged.ready {
 		s.rich_store = staged
@@ -744,6 +751,7 @@ dispatch :: proc(h: ^Host, in_: Input) -> Result {
 	case Focus:
 		if !bool(v) {
 			changed := s.focused
+			hop_clear(s)
 			s.vim = {}
 			s.mode = .Normal
 			s.dragging = false
@@ -789,6 +797,7 @@ dispatch :: proc(h: ^Host, in_: Input) -> Result {
 @(private)
 key :: proc(s: ^State, k: Key_Input) -> Result {
 	if k.special == .Escape {
+		hop_clear(s)
 		s.vim = {}
 		s.mode = .Normal
 		s.dragging = false
@@ -803,6 +812,8 @@ key :: proc(s: ^State, k: Key_Input) -> Result {
 			lower += 'a' - 'A'
 		}
 		switch lower {
+		case 'j':
+			return start_hop(s)
 		case 'a':
 			return set_sel(s, document.Selection{0, uint(len(text_of(s)))})
 		case 'c':
@@ -818,6 +829,12 @@ key :: proc(s: ^State, k: Key_Input) -> Result {
 	}
 	if k.rune == 0 {
 		return {}
+	}
+	if s.hop_active && !k.alt && !k.ctrl { // Hop consumes label keys before Vim
+		return hop_key(s, k.rune)
+	}
+	if s.hop_active {
+		hop_clear(s)
 	}
 	if k.alt {
 		// Modified shortcuts terminate a pending Vim command even when the

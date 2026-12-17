@@ -12,6 +12,7 @@ lasso_start :: proc(h: ^Host, point: lasso.Point) -> Result {
 	defer leave(s)
 	ev, e := dv.start(&s.view, point, s.publication_live)
 	if e == .None {
+		hop_clear(s)
 		s.dragging = false
 		s.pref_ok = false
 	}

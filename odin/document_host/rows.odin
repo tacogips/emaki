@@ -49,6 +49,7 @@ Layout :: struct {
 
 @(private)
 layout_free :: proc(s: ^State) {
+	hop_clear(s) // geometry changes cancel Hop
 	if s.layout.ok {
 		delete(s.layout.rows, s.allocator)
 		delete(s.layout.stops, s.allocator)
@@ -603,6 +604,7 @@ pointer :: proc(h: ^Host, phase: Pointer_Phase, x, y: f64, shift := false) -> Re
 		if r.err != .None {
 			return r
 		}
+		hop_clear(s)
 		s.pref_ok = false
 		s.focused = true
 		s.vim = {}
@@ -747,6 +749,7 @@ scroll_to :: proc(h: ^Host, y: f32) -> Error {
 		return e
 	}
 	defer leave(s)
+	s.initial_top = false // explicit user scroll wins over the fresh-bind policy
 	return from_dv(dv.scroll_to(&s.view, y))
 }
 
@@ -774,6 +777,7 @@ scroll_by :: proc(h: ^Host, delta: f32) -> Error {
 	if !ok {
 		return .Missing_Source
 	}
+	s.initial_top = false
 	// Compute in f64 and saturate before narrowing; the model then clamps to
 	// its actual content extent without an intermediate f32 overflow.
 	target := clamp(f64(top) + f64(delta), -3.4028234663852886e38, 3.4028234663852886e38)

@@ -54,6 +54,11 @@ sample :: proc(h: ^Host) -> (Ticket, Error) {
 	defer leave(s)
 	if _, ok := dv.text(&s.view); !ok { return {}, .Missing_Source }
 	if !s.configured { return {}, .Invalid_Config }
+	if s.initial_top {
+		// Fresh-bind policy: start at the top, clearing any pending anchor
+		// correction even when already at zero (dv.scroll_to does both).
+		_ = dv.scroll_to(&s.view, 0)
+	}
 	if s.sample_serial == max(u64) { return {}, .Overflow }
 	s.sample_serial += 1
 	bump_stat(&s.stats.samples)
@@ -167,6 +172,7 @@ measure :: proc(h: ^Host, ticket: Ticket, updates: []heightmap.Text_Update, fina
 	}
 	// Only a stable final measurement may make staged navigation visible.
 	// Transfer ownership without allocating, after the model accepts the pass.
+	s.initial_top = false
 	layout_free(s)
 	s.layout = s.staged_layout
 	s.layout_measured = true
