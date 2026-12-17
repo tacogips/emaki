@@ -56,6 +56,8 @@ def validate(status, output, expected, mutation=False):
         raise ValueError(f"exit={status}, missing {[x for x in expected if x not in clean]}")
     if re.search(r"(?i)\b(skipped|inconclusive|timed out|panic|fatal error)\b", clean):
         raise ValueError("incomplete execution")
+    if re.search(r"(?i)\b(?:DVTFilePathFSEvents|DVTDeveloperPaths):\s*Failed\b", clean):
+        raise ValueError("native tool diagnostics")
     if not mutation and re.search(r"(?i)\[error\]|\bleaks=[1-9]|bad_frees=[1-9]|warning:|error:", clean):
         raise ValueError("unexpected diagnostics")
 

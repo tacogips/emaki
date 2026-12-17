@@ -178,11 +178,45 @@ class EvidenceBoundaryTests(unittest.TestCase):
 
 
 class StageTests(unittest.TestCase):
+    def test_stage_runner_records_and_rejects_native_diagnostics(self):
+        diagnostic = "DVTFilePathFSEvents: Failed to start fs event stream."
+        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+            folder = Path(tmp)
+            suite = gates.Suite(folder)
+            command = [sys.executable, "-c", "print('ok'); print(%r)" % diagnostic]
+            with self.assertRaisesRegex(ValueError, "native tool diagnostics"):
+                suite.run("native", command, "ok")
+            log = (folder / "native.log").read_text()
+            self.assertIn(diagnostic, log)
+            self.assertIn("exit 0", log)
+            self.assertNotIn("native", suite.logs)
+            self.assertFalse((folder / "manifest.json").exists())
+
+    def test_empty_stage_log_is_rejected(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+            folder = Path(tmp)
+            suite = gates.Suite(folder)
+            for name in gates.GROUPS:
+                (folder / name).write_text("exit 0")
+                suite.logs[name] = name
+            (folder / "native").write_text("")
+            with self.assertRaisesRegex(ValueError, "invalid log"):
+                suite.publish({})
+            self.assertFalse((folder / "manifest.json").exists())
+
     def test_diagnostics_and_missing_output(self):
         for status, output in [(1, "ok"), (0, ""), (0, "ok skipped"), (0, "ok leaks=1"),
                                (0, "ok [ERROR]"), (0, "ok warning: drift"), (0, "unrelated")]:
             with self.assertRaises(ValueError):
                 gates.validate(status, output, ["ok"])
+
+    def test_native_tool_diagnostics_are_not_success(self):
+        for diagnostic in (
+            "xcodebuild[123:456] DVTFilePathFSEvents: Failed to start fs event stream.",
+            "xcodebuild[123:456] DVTDeveloperPaths: Failed to get length of DARWIN_USER_CACHE_DIR",
+        ):
+            with self.subTest(diagnostic=diagnostic), self.assertRaises(ValueError):
+                gates.validate(0, "ok\n" + diagnostic, ["ok"])
 
     def test_old_log_fails_before_publication(self):
         with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
@@ -207,6 +241,18 @@ class StageTests(unittest.TestCase):
             target.write_text("exit 0")
             (folder / "editor").unlink()
             (folder / "editor").symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "invalid log"):
+                suite.publish({})
+            self.assertFalse((folder / "manifest.json").exists())
+
+    def test_hardlinked_stage_log_is_rejected(self):
+        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+            folder = Path(tmp)
+            suite = gates.Suite(folder)
+            for name in gates.GROUPS:
+                (folder / name).write_text("exit 0")
+                suite.logs[name] = name
+            os.link(folder / "editor", folder / "extra-link")
             with self.assertRaisesRegex(ValueError, "invalid log"):
                 suite.publish({})
             self.assertFalse((folder / "manifest.json").exists())
