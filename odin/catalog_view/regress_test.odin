@@ -2612,10 +2612,18 @@ test_browse_press_is_retired_by_clip_change :: proc(t: ^testing.T) {
 	tp.clip.x += 1
 	tp.clip.width -= 1
 	if !testing.expect_value(t, set_viewport(h, PANE, tp), Error.None) {return}
+	before, before_err := snapshot(h)
+	if !testing.expect_value(t, before_err, Error.None) {return}
+	if !testing.expect(t, !before.has_hover, "replaced hit frame clears hover") {return}
 	up := pointer_up(h, down.capture, grid.Point{20, 30})
 	testing.expect(t, up.event.kind != .Page_Activated, "a replaced hit frame cannot activate")
 	testing.expect_value(t, up.reason, grid.Reason.Stale_Frame)
 	testing.expect(t, up.release_capture, "stale release frees the host capture")
+	after, after_err := snapshot(h)
+	testing.expect_value(t, after_err, Error.None)
+	testing.expect(t, after.has_hover, "stale release updates hover in the current hit frame")
+	testing.expect_value(t, after.hover, u32(7))
+	testing.expect_value(t, after.capture.serial, u64(0))
 }
 
 // Scale changes replace thumbnail keys without changing the logical hit frame.
@@ -3675,6 +3683,59 @@ test_pressure_launch_has_one_physical_key :: proc(t: ^testing.T) {
 	testing.expect_value(t, physical, 1)
 }
 
+// Withdrawing a launch cancels its logical demand, but the worker still owns
+// a physical result. A second catalog sharing the source must wait until the
+// host processes that result; closing the first owner is not a source barrier.
+@(test)
+test_withdrawn_launch_keeps_credit_until_host_poll :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	env.fx.all_meta = true
+	first, second: Owner
+	h1, ok1 := open_example(t, &env, &first)
+	if !ok1 {return}
+	h2, ok2 := open_example(t, &env, &second)
+	if !ok2 {close(h1); return}
+	defer close(h2)
+	defer close(h1)
+	if !testing.expect_value(t, set_range(h1, grid.Page_Range{0, 1}), Error.None) {return}
+	if !testing.expect_value(t, set_range(h2, grid.Page_Range{9, 10}), Error.None) {return}
+	intrinsics.atomic_store(&env.fx.gate, true)
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	frame, err := prepare(h1, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(frame), "abort first frame") {return}
+	state, serr := snapshot(h1)
+	if !testing.expect_value(t, serr, Error.None) || !testing.expect_value(t, len(state.wanted), 1) {return}
+	key := state.wanted[0]
+	core := pc.cache_core(&env.cache)
+	if !testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Pending) {return}
+	if !testing.expect(t, env.reg.catalog_credit_busy, "launch charges physical credit") {return}
+	if !testing.expect_value(t, set_visible(h1, false), Error.None) {return}
+	if !testing.expect(t, env.reg.catalog_credit_busy, "withdrawal retains physical credit") {return}
+	if !testing.expect(t, close(h1), "first catalog closes") {return}
+	if !testing.expect(t, env.reg.catalog_credit_busy, "shared source keeps credit after close") {return}
+	frame, err = prepare(h2, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(frame), "abort blocked peer frame") {return}
+	peer, perr := snapshot(h2)
+	if !testing.expect_value(t, perr, Error.None) || !testing.expect_value(t, len(peer.wanted), 1) {return}
+	peer_key := peer.wanted[0]
+	testing.expect(t, !pc.demanded(core, peer_key), "peer cannot dispatch while credit is held")
+	intrinsics.atomic_store(&env.fx.gate, false)
+	if !wait_cancelled_result(t, &env) {return}
+	if !testing.expect(t, !env.reg.catalog_credit_busy, "host poll repays physical credit") {return}
+	frame, err = prepare(h2, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(frame), "abort peer frame") {return}
+	testing.expect_value(t, pc.inspect(core, peer_key).lookup, pc.Lookup.Pending)
+	testing.expect(t, env.reg.catalog_credit_busy, "peer launch charges a new credit")
+	if !settle(t, &env) {return}
+	testing.expect_value(t, pc.inspect(core, peer_key).lookup, pc.Lookup.Ready)
+	testing.expect(t, !env.reg.catalog_credit_busy, "completed peer launch repays credit")
+}
+
 // A catalog release helper must not release a live reader's consumer, even
 // after the reader has withdrawn its notification subscription.
 @(test)
@@ -3858,4 +3919,108 @@ test_reader_republishes_resident_during_catalog_launch :: proc(t: ^testing.T) {
 	intrinsics.atomic_store(&env.fx.gate, false)
 	if !settle(t, &env) {return}
 	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Ready)
+}
+
+// A pre-dispatch failure returns the credit without producing a poll event.
+// Waiting catalogs still need a repaint to retry when the registry is reconciled.
+@(test)
+test_failed_catalog_reservation_wakes_waiter :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	mailbox: rd.Mailbox
+	token, err := rd.registry_subscribe_mailbox(&env.reg, &mailbox)
+	if !testing.expect_value(t, err, rd.Error.None) {return}
+	defer rd.registry_unsubscribe(&env.reg, token)
+	if !testing.expect(t, rd.registry_catalog_charge(&env.reg, 123), "credit reserved") {return}
+	mailbox.waiting_for_readers = true
+	rd.registry_catalog_request_failed(&env.reg, 456)
+	testing.expect(t, mailbox.waiting_for_readers && !mailbox.dirty, "unrelated source cannot repay credit")
+	rd.registry_catalog_request_failed(&env.reg, 123)
+	testing.expect(t, !mailbox.waiting_for_readers && mailbox.dirty, "failed launch wakes waiter without a poll")
+}
+
+// A cancelled job can occupy a physical result slot after its logical key
+// disappears. Only the last consumer of that source runs the discard barrier.
+@(test)
+test_last_reader_discards_catalog_credit_without_poll :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	core := pc.cache_core(&env.cache)
+	shared, unrelated: rd.Reader
+	if !testing.expect_value(t, rd.reader_init(&shared, &env.cache, &env.reg, env_source(&env), env.alloc), rd.Error.None) {return}
+	defer rd.reader_release(&shared)
+	other := Fixture{count = 12}
+	table := fix_table
+	table.source_id = proc(_: rawptr) -> u64 {return FIX_ID + 1}
+	src := page.Page_Source{state = &other, table = &table}
+	if !testing.expect_value(t, rd.reader_init(&unrelated, &env.cache, &env.reg, src, env.alloc), rd.Error.None) {return}
+	defer rd.reader_release(&unrelated)
+	a, b: Owner
+	h, ok := open_example(t, &env, &a)
+	if !ok {return}
+	defer close(h)
+	intrinsics.atomic_store(&env.fx.gate, true)
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	id, err := prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(id)) {return}
+	start := time.tick_now()
+	for intrinsics.atomic_load(&env.fx.renders) == 0 {
+		if time.tick_since(start) > 10 * time.Second {
+			testing.expect(t, false, "worker did not enter the shared source")
+			return
+		}
+		time.sleep(time.Millisecond)
+	}
+	if !testing.expect_value(t, set_visible(h, false), Error.None) {return}
+	if !testing.expect(t, close(h)) {return}
+	testing.expect_value(t, pc.job_count(core), 0)
+	testing.expect_value(t, env.reg.consumer_releases, 1)
+	if !testing.expect(t, rd.reader_release(&unrelated)) {return}
+	testing.expect_value(t, env.reg.consumer_releases, 2)
+	if !testing.expect(t, !rd.registry_catalog_quiescent(&env.reg), "unrelated release cannot repay a cancelled render") {return}
+	peer, init_err := init(&b, &env.reg, src, DEFAULT_LIMITS, env.alloc)
+	if !testing.expect_value(t, init_err, Error.None) {return}
+	defer close(peer)
+	if !testing.expect_value(t, set_viewport(peer, PANE, target_params()), Error.None) {return}
+	if !testing.expect_value(t, set_range(peer, grid.Page_Range{7, 8}), Error.None) {return}
+	intrinsics.atomic_store(&other.gate, true)
+	defer intrinsics.atomic_store(&other.gate, false)
+	id, err = prepare(peer, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(id)) {return}
+	waiting, snap_err := snapshot(peer)
+	if !testing.expect_value(t, snap_err, Error.None) {return}
+	if !testing.expect_value(t, len(waiting.wanted), 1) {return}
+	key := waiting.wanted[0]
+	testing.expect_value(t, key.source_id, u64(FIX_ID + 1))
+	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Missing)
+	testing.expect_value(t, pc.job_count(core), 0)
+	dirty, derr := take_dirty(peer)
+	if !testing.expect_value(t, derr, Error.None) {return}
+	testing.expect(t, !dirty, "blocked prepare must not spin while the slot is occupied")
+	if !testing.expect(t, rd.reader_release(&shared)) {return}
+	dirty, derr = take_dirty(peer)
+	if !testing.expect_value(t, derr, Error.None) {return}
+	testing.expect(t, dirty, "last reader release must wake blocked peer without a poll")
+	dirty, derr = take_dirty(peer)
+	testing.expect_value(t, derr, Error.None)
+	testing.expect(t, !dirty, "wake is consumed exactly once")
+	testing.expect_value(t, env.reg.consumer_releases, 3)
+	if !testing.expect(t, rd.registry_catalog_quiescent(&env.reg), "last source release discards its slot") {return}
+	id, err = prepare(peer, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(id)) {return}
+	testing.expect_value(t, env.reg.polls, 0)
+	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Pending)
+	testing.expect_value(t, pc.job_count(core), 1)
+	intrinsics.atomic_store(&other.gate, false)
+	if !settle(t, &env) {return}
+	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Ready)
+	testing.expect_value(t, env.reg.processed_total, 1)
+	testing.expect_value(t, intrinsics.atomic_load(&other.renders), 1)
+	testing.expect(t, close(peer))
+	testing.expect_value(t, env.reg.consumer_releases, 4)
 }

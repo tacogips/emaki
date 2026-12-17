@@ -233,6 +233,9 @@ registry_unbind :: proc(reg: ^Registry, source_id: u64, consumer_released := fal
 			if consumer_released && b.refs == 1 && reg.catalog_credit_busy && reg.catalog_credit_source == source_id {
 				reg.catalog_credit_busy = false
 				reg.catalog_credit_source = 0
+				// The source barrier discarded the completion. No future poll
+				// can notify a catalog waiting for this physical slot.
+				wake_reconciled(reg)
 			}
 			b.refs -= 1
 			if b.refs <= 0 {
@@ -449,6 +452,9 @@ registry_catalog_request_failed :: proc(reg: ^Registry, source_id: u64) {
 	if reg.catalog_credit_busy && reg.catalog_credit_source == source_id {
 		reg.catalog_credit_busy = false
 		reg.catalog_credit_source = 0
+		// No worker result will arrive to wake catalogs blocked on this credit.
+		// Notify them now that the failed reservation has been repaid.
+		wake_reconciled(reg)
 	}
 }
 

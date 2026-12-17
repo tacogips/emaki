@@ -19,14 +19,15 @@ pt :: proc(nx, ny: f32) -> [2]f32 {
 
 @(test)
 test_init_rollback_registry :: proc(t: ^testing.T) {
-	e: Env
-	ok := env_init(t, &e, 5)
-	defer env_destroy(t, &e)
-	if !ok {
-		return
-	}
+	// A failed reserve can leave earlier buffers allocated. Start each
+	// position cold so binding, subscription and snapshot all get exercised.
 	failures := 0
+	succeeded := false
 	for n in 1 ..= 8 {
+		e: Env
+		ok := env_init(t, &e, 5)
+		defer env_destroy(t, &e)
+		if !ok {return}
 		r: Reader
 		arm(&e.reg_fa, n)
 		err := reader_init(&r, &e.cache, &e.reg, fixture_source(&e.fx), e.rd_alloc)
@@ -34,18 +35,23 @@ test_init_rollback_registry :: proc(t: ^testing.T) {
 		disarm(&e.reg_fa)
 		if failed {
 			failures += 1
-			testing.expectf(t, err != .None, "n=%d: the subscription failure is reported", n)
-			testing.expect_value(t, pc.consumer_count(pc.cache_core(&e.cache)), 0)
-			testing.expect_value(t, e.reg.consumer_releases, failures)
-			subs, _, _ := registry_pending(&e.reg)
-			testing.expect_value(t, subs, 0)
+			testing.expect_value(t, err, Error.Allocation)
 		} else {
-			testing.expect_value(t, err, Error.None)
+			if !testing.expect_value(t, err, Error.None) {return}
+			testing.expect_value(t, e.reg.consumer_releases, 0)
 			testing.expect(t, reader_release(&r))
-			break
+			succeeded = true
 		}
+		testing.expect_value(t, pc.consumer_count(pc.cache_core(&e.cache)), 0)
+		testing.expect_value(t, e.reg.consumer_releases, 1)
+		testing.expect_value(t, len(e.reg.bindings), 0)
+		testing.expect(t, e.reg.readers == nil)
+		subs, _, _ := registry_pending(&e.reg)
+		testing.expect_value(t, subs, 0)
+		if succeeded {break}
 	}
-	testing.expect(t, failures > 0, "the injector reached the registry")
+	testing.expect(t, failures >= 3, "binding, subscription and snapshot reserves")
+	testing.expect(t, succeeded, "sweep must reach a successful registration")
 }
 
 @(test)

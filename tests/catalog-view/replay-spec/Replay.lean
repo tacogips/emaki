@@ -175,4 +175,56 @@ theorem two_slots (xs ys : List Action) :
   dsimp
   omega
 
+-- One mailbox and the registry's single catalog launch credit.
+-- No polling occurs during these owner-thread transitions. The last
+-- consumer barrier has already discarded all work for the released source.
+structure Credit where
+  owner : Option Nat
+  blocked : Bool
+  dirty : Bool
+  deriving DecidableEq
+
+def notify (s : Credit) (known : Bool) : Credit :=
+  if known && s.blocked then { s with blocked := false, dirty := true } else s
+
+def unbind (s : Credit) (source refs : Nat) (released known : Bool) : Credit :=
+  if released = true ∧ refs = 1 ∧ s.owner = some source then
+    notify { s with owner := none } known
+  else s
+
+def takeDirty (s : Credit) : Bool × Credit :=
+  (s.dirty, { s with dirty := false })
+
+theorem unbind_preserves_credit (s : Credit) (source refs : Nat) (released known : Bool)
+    (h : released = false ∨ refs ≠ 1 ∨ s.owner ≠ some source) :
+    unbind s source refs released known = s := by
+  rcases h with h | h | h <;> simp [unbind, h]
+
+theorem unrelated_unbinds (owner : Nat) (s : Credit) (sources : List Nat)
+    (busy : s.owner = some owner) (other : owner ∉ sources) :
+    sources.foldl (fun state id => unbind state id 1 true true) s = s := by
+  induction sources with
+  | nil => rfl
+  | cons id ids ih =>
+    simp only [List.mem_cons, not_or] at other
+    have distinct : s.owner ≠ some id := by simp [busy, other.1]
+    simp only [List.foldl_cons, unbind_preserves_credit s id 1 true true
+      (Or.inr (Or.inr distinct))]
+    exact ih other.2
+
+theorem discard_wakes_once (owner : Nat) (s : Credit)
+    (busy : s.owner = some owner) (waiting : s.blocked = true) :
+    let freed := unbind s owner 1 true true
+    let first := takeDirty freed
+    let again := takeDirty (unbind first.2 owner 1 true true)
+    freed.owner = none ∧ first.1 = true ∧ again.1 = false ∧ again.2.blocked = false := by
+  simp [unbind, notify, takeDirty, busy, waiting]
+
+theorem deferred_wake (owner : Nat) (s : Credit)
+    (busy : s.owner = some owner) (waiting : s.blocked = true) :
+    let freed := unbind s owner 1 true false
+    freed.owner = none ∧ freed.dirty = s.dirty ∧ freed.blocked = true ∧
+      notify freed true = unbind s owner 1 true true := by
+  simp [unbind, notify, busy, waiting]
+
 end Replay
