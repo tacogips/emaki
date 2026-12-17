@@ -465,8 +465,18 @@ print("unsigned vector bounds controls passed")
 # Arithmetic at the u64 boundary must reject an overflow even though Python's
 # integers themselves do not overflow. Change only the expected result in each
 # negative control so a rejection must come from the independent comparison.
-u64_boundary = ["checked 18446744073709551615 1 18446744073709551615 0 0",
-                "stack 18446744073709551615 1 18446744073709551615 0 0"]
+# The mathematical reference accepts Nat. The Odin stack ABI takes
+# signed operands, so assert both the arithmetic and the decoder limit.
+u64_max = (1 << 64) - 1
+assert oracle_ns["ref_stack"](u64_max, 1, u64_max) == (0, 0)
+try:
+    compare([f"stack {u64_max} 1 {u64_max} 0 0"])
+except GateFailure as error:
+    assert "outside i64" in str(error), error
+else:
+    raise AssertionError("out-of-range stack operand reached Odin")
+u64_boundary = [f"checked {u64_max} 1 {u64_max} 0 0",
+                f"stack {i64_max} 1 {i64_max} 0 0"]
 compare(u64_boundary)
 for vector in u64_boundary:
     mutant = vector[:-3] + "1 0"
@@ -497,8 +507,7 @@ else:
     raise AssertionError("stack vector accepted despite exceeding its supplied limit")
 print("stack limit corruption rejected")
 
-# Document a known native-gate false positive without requiring a GPU: fabricated
-# marker lines alone are accepted, despite no readback, window or input activity.
+# Readback and smoke evidence are necessary but not sufficient for approval.
 native_render = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "native_render")
 native_calls = []
 def fake_native_run(*args, **kwargs):
@@ -512,16 +521,47 @@ def fake_native_run(*args, **kwargs):
     return SimpleNamespace(stdout="")
 native_ns = dict(run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
                  re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
-                 FAIL_BAD="", OUT=Path("/private/tmp"), MODES=(("none", ()),), PASSED=[])
+                 FAIL_BAD="", OUT=Path(".raven"), MODES=(("none", ()),), PASSED=[])
 exec(compile(ast.Module(body=[native_render], type_ignores=[]), "check.py", "exec"), native_ns)
 try:
     native_ns["native_render"]()
 except GateFailure as error:
-    assert "reviewed Host-derived geometry" in str(error), error
+    assert "missing tracked Metal readbacks" in str(error), error
 else:
     raise AssertionError("fabricated native marker output was credited")
-assert native_ns["PASSED"] == [] and native_calls == []
+assert native_ns["PASSED"] == [] and native_calls == ["native render none"]
 print("fabricated native markers rejected while reviewed probes are missing")
+readbacks = """Memory tracking is enabled
+Metal API Validation Enabled
+document_host native_render: scale=1 size=200x100 ink=2923 highlight=732/960
+document_host native_render: scale=2 size=400x200 ink=9603 highlight=3212/3840
+"""
+smoke = """Metal API Validation Enabled
+smoke: first frame committed and settled (5 rows)
+smoke: synthetic pointer, scroll, copy and edit rejection verified (selected "こんに")
+smoke: resized frame 400.0x240.0 settled with highlight [0, 3]; closing
+document_host window_smoke: ok frames=3 submitted=3 completed=3 resizes=2 real_events_ignored=0
+"""
+for pixels, window_log, expected in (
+    (readbacks.replace("732/960", "0/960"), smoke, "invalid readback"),
+    (readbacks.replace("400x200", "200x100"), smoke, "invalid readback"),
+    (readbacks, smoke.replace("こんに", "こん"), "unordered native evidence"),
+    (readbacks, smoke.replace("resizes=2", "resizes=1"), "incomplete settlement"),
+    (readbacks, smoke.replace("completed=3", "completed=2"), "incomplete settlement"),
+    (readbacks, smoke, "reviewed Host-derived geometry"),
+):
+    def synthetic_run(*args, label, **kwargs):
+        return SimpleNamespace(stdout=pixels if label.startswith("native render") else window_log)
+    native_ns["run"] = synthetic_run
+    try:
+        native_ns["native_render"]()
+    except GateFailure as error:
+        assert expected in str(error), error
+    else:
+        raise AssertionError("partial evidence credited as full Host acceptance")
+    assert native_ns["PASSED"] == []
+print("native readback, input, resize and settlement controls passed")
+
 
 # A replay that prints a mismatch but exits successfully did not reject the
 # corrupted input. Both the exit status and the specific mismatch are needed.

@@ -576,7 +576,7 @@ def allocation():
         proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={name}",
                    f"-out:{OUT}/alloc-{mode}", label=f"allocation sweep {mode}")
         finished(proc.stdout, f"allocation -o:{mode}", 1)
-        summaries = re.findall(r"^document_host allocation: baseline=(\d+) reached=(\d+) surfaced=(\d+) oom=(\d+) leaks=0 bad_frees=0$",
+        summaries = re.findall(r"^document_host allocation: baseline=([0-9]+) reached=([0-9]+) surfaced=([0-9]+) oom=([0-9]+) leaks=0 bad_frees=0$",
                                proc.stdout, re.MULTILINE)
         if len(re.findall(r"^document_host allocation:", proc.stdout, re.MULTILINE)) != 1:
             fail(f"allocation -o:{mode}: sweep did not reach every ordinal or surface a failure")
@@ -593,26 +593,46 @@ NATIVE = PKG / "native"
 
 
 def native_render():
-    """Offscreen 1x/2x readbacks, then the finite real Gekko window smoke. Credits native_render."""
-    # The current probes use fabricated selection geometry and bypass the native
-    # input and submission lifecycle. Their success markers cannot establish the
-    # reviewed native contract; do not credit this group until probes are fixed.
-    fail("native_render: reviewed Host-derived geometry, native input and frame settlement probes are missing")
+    """Collect real GPU evidence even while the full Host adapter remains incomplete."""
+    env = {"MTL_DEBUG_LAYER": "1"}
     for mode, flags in MODES:
         proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
-                   label=f"native render {mode}")
-        finished(proc.stdout, f"native -o:{mode}", 1)
-        if "document_host native_render: scale=1" not in proc.stdout or "scale=2" not in proc.stdout:
-            fail(f"native -o:{mode}: missing 1x/2x readback evidence")
+                   env=env, label=f"native render {mode}")
+        finished(proc.stdout, f"native -o:{mode}", 13)
+        rows = re.findall(r"^document_host native_render: scale=([0-9]+) size=([0-9]+)x([0-9]+) ink=([0-9]+) highlight=([0-9]+)/([0-9]+)$",
+                          proc.stdout, re.MULTILINE)
+        if ("Metal API Validation Enabled" not in proc.stdout or "Memory tracking is enabled" not in proc.stdout
+                or len(rows) != 2 or proc.stdout.count("document_host native_render:") != 2):
+            fail(f"native -o:{mode}: missing tracked Metal readbacks")
+        for scale, row in enumerate(rows, 1):
+            factor, width, height, ink, hits, total = map(int, row)
+            if ((factor, width, height) != (scale, 200 * scale, 100 * scale)
+                    or not 0 < ink <= width * height or not 0 < hits <= total <= width * height):
+                fail(f"native -o:{mode}: invalid readback {row}")
         exe = OUT / f"smoke-{mode}"
         run("odin", "build", NATIVE / "smoke", "-vet", COLL, *flags, f"-out:{exe}", label=f"build window smoke {mode}")
-        proc = run(exe, "--smoke", timeout=120, label=f"window smoke {mode}")
-        if not re.search(r"document_host window_smoke: ok frames=[1-9]\d* submitted=([1-9]\d*) completed=\1 ", proc.stdout):
-            fail(f"window smoke -o:{mode}: no ok verdict with settled nonzero submissions")
-        if "synthetic pointer, scroll, copy and edit rejection verified" not in proc.stdout:
-            fail(f"window smoke -o:{mode}: synthetic input steps were not observed")
-        log(f"native_render -o:{mode}: readbacks and window smoke ok")
-    PASSED.append("native_render")
+        text = run(exe, "--smoke", env=env, timeout=120, label=f"window smoke {mode}").stdout
+        markers = [
+            "Metal API Validation Enabled",
+            "smoke: first frame committed and settled",
+            'smoke: synthetic pointer, scroll, copy and edit rejection verified (selected "こんに")',
+            "smoke: resized frame",
+            "settled with highlight [0, 3]; closing",
+            "document_host window_smoke: ok",
+        ]
+        positions = [text.find(m) for m in markers]
+        if any(text.count(m) != 1 for m in markers) or positions != sorted(positions):
+            fail(f"window smoke -o:{mode}: missing or unordered native evidence")
+        results = re.findall(r"^document_host window_smoke: ok frames=([0-9]+) submitted=([0-9]+) completed=([0-9]+) resizes=([0-9]+) real_events_ignored=[0-9]+$",
+                             text, re.MULTILINE)
+        if len(results) != 1:
+            fail(f"window smoke -o:{mode}: missing submission counters")
+        frames, submitted, completed, resizes = map(int, results[0])
+        if not (frames >= submitted >= 2 and submitted == completed and resizes >= 2):
+            fail(f"window smoke -o:{mode}: incomplete settlement {results[0]}")
+        log(f"native_render -o:{mode}: checked readbacks, synthetic input, resize and GPU settlement")
+    # These probes alone do not prove the full reviewed native contract.
+    fail("native_render: reviewed Host-derived geometry, native input and frame settlement probes are missing")
 
 
 def main():
