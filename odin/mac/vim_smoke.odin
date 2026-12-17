@@ -84,11 +84,24 @@ Vim_Smoke :: struct {
 	scroll_0:   bool, // ... or at the top
 	want_status: bool, // the completed frame must carry a status-bar emission
 	want_badge:  bool, // ... boxed badge mode (false: unboxed prompt)
-	want_status_text: string, // substring of some emitted run's bytes
+	want_status_text: string, // exact prompt or substring of a badge-mode run
 	want_no_pending: bool, // ... and no pending-keys run
 	rev:        u64, // revision recorded by the previous step
 	text:       string, // owned copy of the document recorded by the previous step
 	keys:       int, // keys delivered through the wrapper
+}
+
+// Prompt prefixes and bodies have different truncation policies. Verify both
+// draw records in order, without treating a message or pending key as input.
+vim_smoke_prompt_matches :: proc(st: ^vs.Emit_Stats, want: string) -> bool {
+	if st.badge || st.count < 2 || st.count > len(st.runs) || len(want) < 2 {return false}
+	prefix, body := &st.runs[0], &st.runs[1]
+	if prefix.role != .Prefix || body.role != .Body ||
+	   prefix.truncated || body.truncated || prefix.replaced || body.replaced ||
+	   prefix.length != 1 || body.length != len(want)-1 || body.length > len(body.bytes) {
+		return false
+	}
+	return prefix.bytes[0] == want[0] && string(body.bytes[:body.length]) == want[1:]
 }
 
 vim_smoke_destroy :: proc(h: ^Host) {
@@ -230,7 +243,12 @@ vim_check_frame :: proc(h: ^Host) -> bool {
 			vim_smoke_fail(h, "badge mode emitted no badge run")
 			return false
 		}
-		if v.want_status_text != "" {
+		if !v.want_badge && v.want_status_text != "" {
+			if !vim_smoke_prompt_matches(&st, v.want_status_text) {
+				vim_smoke_fail(h, "the emitted prompt prefix and body differ from the typed command")
+				return false
+			}
+		} else if v.want_status_text != "" {
 			found := false
 			for i in 0..<st.count {
 				if strings.contains(string(st.runs[i].bytes[:st.runs[i].length]), v.want_status_text) { found = true }
