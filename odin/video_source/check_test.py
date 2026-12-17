@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from check import Gate, under_raven
+from deps import audit_editor_imports
 
 CHECK = Path(__file__).with_name("check.py")
 
@@ -18,6 +19,24 @@ class PreflightNegativeControls(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="video-preflight-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def test_platform_selection_stays_at_host(self):
+        host = self.root / "odin/editor_video/host.odin"
+        host.parent.mkdir(parents=True)
+        host.write_text('import "../media_playback/platform"')
+        audit_editor_imports(self.root)
+        for binding in ('import av "../media_playback/avfoundation"',
+                        'foreign import m "system:Metal.framework"',
+                        'foreign import web "system:WebKit.framework"'):
+            host.write_text(binding)
+            with self.assertRaises(ValueError):
+                audit_editor_imports(self.root)
+        host.unlink()
+        editor = self.root / "odin/rich_editor/panel.odin"
+        editor.parent.mkdir()
+        editor.write_text('import "../media_playback/platform"')
+        with self.assertRaises(ValueError):
+            audit_editor_imports(self.root)
 
     def test_external_evidence_root_and_escape(self):
         storage = self.root / "external volume"
