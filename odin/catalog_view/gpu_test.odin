@@ -1,0 +1,262 @@
+#+test
+#+build darwin
+package catalog_view
+
+// Real Metal pixel evidence at 1x and 2x through the published Gekko gputest fixture.
+// Covers: placeholder paper -> real thumbnail after the gated worker is released, exterior
+// clear color outside a fractional pane with an inherited clip, an ordered translucent
+// highlight, and a negative control proving the sampled regions are not all identical.
+// Run with MTL_DEBUG_LAYER=1 (tests/catalog-view/check.py sets it).
+
+import "base:intrinsics"
+import "core:mem"
+import "core:testing"
+import grid "../page_catalog"
+import page "../page"
+import pc "../pdf_cache"
+import rd "../pdf_reader"
+import gfx "../../vendor/gekko/gpu"
+import gt "../../vendor/gekko/gputest"
+import paths "../../vendor/gekko/paths"
+import text "../../vendor/gekko/text"
+
+GCLEAR :: [4]u8{51, 102, 153, 255}
+
+GRig :: struct {
+	fixture: gt.Fixture,
+	pp:      paths.Painter,
+	tp:      text.Painter,
+	gpu:     rd.Gpu,
+}
+
+grig_init :: proc(t: ^testing.T, r: ^GRig) -> bool {
+	if !testing.expect_value(t, gt.init(&r.fixture), gt.Status.Ok) {return false}
+	if e := paths.painter_init(&r.pp, gt.renderer(&r.fixture)); !testing.expectf(t, e == .None, "paths.painter_init %v", e) {
+		assert(gt.destroy(&r.fixture) == .Ok)
+		return false
+	}
+	if e := text.painter_init(&r.tp, gt.renderer(&r.fixture)); !testing.expectf(t, e == .None, "text.painter_init %v", e) {
+		paths.painter_destroy(&r.pp)
+		assert(gt.destroy(&r.fixture) == .Ok)
+		return false
+	}
+	if e := rd.gpu_init(&r.gpu, gt.renderer(&r.fixture), &r.pp, &r.tp); !testing.expectf(t, e == .None, "gpu_init %v", e) {
+		text.painter_destroy(&r.tp)
+		paths.painter_destroy(&r.pp)
+		assert(gt.destroy(&r.fixture) == .Ok)
+		return false
+	}
+	return true
+}
+
+grig_destroy :: proc(r: ^GRig) {
+	rd.gpu_destroy(&r.gpu)
+	text.painter_destroy(&r.tp)
+	paths.painter_destroy(&r.pp)
+	assert(gt.destroy(&r.fixture) == .Ok)
+}
+
+// Same as env_init but with the fixture's real Metal device behind the cache.
+genv_init :: proc(t: ^testing.T, e: ^Env, count: u32, device: ^gfx.Device) -> bool {
+	e^ = {}
+	mem.tracking_allocator_init(&e.tr, context.allocator)
+	e.alloc = mem.tracking_allocator(&e.tr)
+	e.fx.count = count
+	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = 256 * 1024 * 1024}, device, e.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
+		return false
+	}
+	if err := rd.registry_init(&e.reg, &e.cache, {}, e.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
+		pc.cache_shutdown(&e.cache)
+		return false
+	}
+	e.ok = true
+	return true
+}
+
+Readback :: struct {
+	w, h: int,
+	px:   []u8, // RGBA, temp allocated
+}
+
+draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int) -> (img: Readback, ok: bool) {
+	id, perr := prepare(h, &r.gpu)
+	if !testing.expect_value(t, perr, Error.None) {return}
+	w, hh := 248 * scale, 200 * scale
+	size := [2]int{w, hh}
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&r.fixture, &color, size, .Private), gt.Status.Ok) {
+		rd.frame_abort(id)
+		return
+	}
+	defer assert(gt.release_color(&color) == .Ok)
+	cmd: gt.Command
+	if !testing.expect_value(t, gt.begin(&r.fixture, &cmd, &color, size), gt.Status.Ok) {
+		rd.frame_abort(id)
+		return
+	}
+	enc, st := gt.open(&cmd, .Clear, gfx.Clear_Color{0.2, 0.4, 0.6, 1})
+	if !testing.expect_value(t, st, gt.Status.Ok) {
+		assert(gt.discard(&cmd) == .Ok)
+		rd.frame_abort(id)
+		return
+	}
+	eerr, partial := rd.frame_encode(id, enc, gt.target(&color))
+	if !testing.expectf(t, eerr == .None && !partial, "frame_encode %v partial %v", eerr, partial) {
+		assert(gt.end(&cmd) == .Ok)
+		assert(gt.discard(&cmd) == .Ok)
+		rd.frame_abort(id)
+		return
+	}
+	if !testing.expect_value(t, rd.frame_submit(id, gt.handle(&cmd)), rd.Error.None) {
+		assert(gt.end(&cmd) == .Ok)
+		assert(gt.discard(&cmd) == .Ok)
+		rd.frame_abort(id)
+		return
+	}
+	assert(gt.end(&cmd) == .Ok)
+	staged := gt.stage_bgra(&cmd, size)
+	assert(gt.commit(&cmd) == .Ok)
+	defer assert(gt.close(&cmd) == .Ok)
+	if !testing.expect_value(t, gt.wait(&cmd), gt.Status.Ok) || !testing.expect_value(t, staged, gt.Status.Ok) {
+		return
+	}
+	bytes, read := gt.take_bgra(&cmd, context.temp_allocator)
+	if !testing.expect_value(t, read, gt.Status.Ok) || !testing.expect_value(t, len(bytes), w * hh * 4) {
+		return
+	}
+	for i := 0; i < len(bytes); i += 4 {
+		bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]
+	}
+	// The completion handler may run a moment after waitUntilCompleted returns.
+	for _ in 0 ..< 20000 {
+		rd.registry_retire_done(&e.reg)
+		if e.reg.live_tickets == 0 {break}
+	}
+	return Readback{w, hh, bytes}, true
+}
+
+px_at :: proc(img: Readback, scale: int, lx, ly: f64) -> [4]u8 {
+	x, y := int(lx * f64(scale)), int(ly * f64(scale))
+	o := 4 * (y * img.w + x)
+	return {img.px[o], img.px[o + 1], img.px[o + 2], img.px[o + 3]}
+}
+
+close_to :: proc(a, b: [4]u8, tol: int) -> bool {
+	for i in 0 ..< 4 {
+		if abs(int(a[i]) - int(b[i])) > tol {return false}
+	}
+	return true
+}
+
+// Independent straight-alpha source-over reference for an opaque capture pixel.
+gblend :: proc(dst: [4]u8, src: [4]f32) -> [4]u8 {
+	out: [4]u8
+	for i in 0 ..< 3 {
+		v := src[i] * src[3] + (f32(dst[i]) / 255) * (1 - src[3])
+		out[i] = u8(clamp(v * 255 + 0.5, 0, 255))
+	}
+	out[3] = 255
+	return out
+}
+
+run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
+	rig: GRig
+	if !grig_init(t, &rig) {return}
+	defer grig_destroy(&rig)
+	env: Env
+	if !genv_init(t, &env, 12, gfx.borrow_device(gt.renderer(&rig.fixture))) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ierr := init(&o, &env.reg, env_source(&env), DEFAULT_LIMITS, env.alloc)
+	if !testing.expect_value(t, ierr, Error.None) {return}
+	defer close(h)
+
+	// Fractional pane inside the 248 x 200 target, clipped to a smaller inherited clip.
+	pane := Bounds{10.5, 8.25, 200, 160}
+	target := rd.Frame_Params {
+		logical = {248, 200},
+		pixels  = {248 * scale, 200 * scale},
+		clip    = {10.5, 8.25, 150.5, 120.5},
+	}
+	testing.expect_value(t, set_card_size(h, 60), Error.None)
+	testing.expect_value(t, set_viewport(h, pane, target), Error.None)
+	testing.expect_value(t, set_range(h, grid.Page_Range{1, 12}), Error.None)
+	s, _ := snapshot(h)
+	if !testing.expect(t, len(s.cells) > 0 && s.cells[0].ok, "a laid out first cell") {return}
+	cell := s.cells[0].rect
+	// Snapshot slices expire on the next mutation, including prepare. Save the
+	// scalar page identity before drawing instead of retaining the borrowed cell.
+	pg0 := s.cells[0].page
+	cx := pane.x + (cell.left + cell.right) / 2
+	cy := pane.y + (cell.top + cell.bottom) / 2
+	// A point well inside the pane but outside the inherited clip, and one outside the pane.
+	clipped_pt := [2]f64{pane.x + 190, pane.y + 150}
+	outside_pt := [2]f64{3, 3}
+
+	// Placeholder: the worker is gated, so no real thumbnail yet.
+	intrinsics.atomic_store(&env.fx.gate, true)
+	// A failed capture must not leave the worker blocked when the deferred view and
+	// cache cleanup run. Defers run in reverse order, so release it before close.
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	first, ok := draw(t, &rig, &env, h, scale)
+	if !ok {return}
+	placeholder := px_at(first, scale, cx, cy)
+	testing.expectf(t, !close_to(placeholder, GCLEAR, 2), "placeholder paper differs from clear: %v", placeholder)
+	testing.expectf(t, close_to(px_at(first, scale, outside_pt.x, outside_pt.y), GCLEAR, 2), "outside the pane is clear")
+	testing.expectf(t, close_to(px_at(first, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "outside the inherited clip is clear")
+
+	// Release the worker, let thumbnails land, and draw again.
+	intrinsics.atomic_store(&env.fx.gate, false)
+	if !settle(t, &env) {return}
+	second, ok2 := draw(t, &rig, &env, h, scale)
+	if !ok2 {return}
+	real := px_at(second, scale, cx, cy)
+	testing.expectf(t, !close_to(real, GCLEAR, 2), "thumbnail is not clear: %v", real)
+	testing.expectf(t, !close_to(real, placeholder, 3), "placeholder %v did not become a thumbnail %v", placeholder, real)
+	testing.expectf(t, close_to(px_at(second, scale, outside_pt.x, outside_pt.y), GCLEAR, 2), "outside the pane stays clear")
+	testing.expectf(t, close_to(px_at(second, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "outside the clip stays clear")
+
+	// A translucent highlight over the first page changes pixels inside the card only.
+	hs := []page.Page_Highlight {
+		{id = 1, page = pg0, rects = []page.Norm_Rect{{0, 0, u16(page.NORM_SCALE), u16(page.NORM_SCALE)}}, rgba = {1, 0, 0, 0.5}},
+	}
+	testing.expect_value(t, set_highlights(h, hs), Error.None)
+	third, ok3 := draw(t, &rig, &env, h, scale)
+	if !ok3 {return}
+	hl := px_at(third, scale, cx, cy)
+	testing.expectf(t, hl[0] > real[0] && !close_to(hl, real, 8), "highlight tint %v over %v", hl, real)
+	testing.expectf(t, close_to(px_at(third, scale, outside_pt.x, outside_pt.y), GCLEAR, 2), "highlight does not leak outside")
+	// Two overlapping records must retain input order. Both are translucent, so
+	// reversing them produces a different, independently calculated pixel.
+	blue := page.Page_Highlight{id = 2, page = pg0, rects = hs[0].rects, rgba = {0, 0, 1, 0.5}}
+	pair := [2]page.Page_Highlight{hs[0], blue}
+	red_color := [4]f32{1, 0, 0, 127.0 / 255}
+	blue_color := [4]f32{0, 0, 1, 127.0 / 255}
+	testing.expect_value(t, set_highlights(h, pair[:]), Error.None)
+	forward, fok := draw(t, &rig, &env, h, scale)
+	if !fok {return}
+	fp := px_at(forward, scale, cx, cy)
+	fwant := gblend(gblend(real, red_color), blue_color)
+	testing.expectf(t, close_to(fp, fwant, 3), "red then blue: got %v want %v", fp, fwant)
+	pair[0], pair[1] = pair[1], pair[0]
+	testing.expect_value(t, set_highlights(h, pair[:]), Error.None)
+	reverse, rok := draw(t, &rig, &env, h, scale)
+	if !rok {return}
+	rp := px_at(reverse, scale, cx, cy)
+	rwant := gblend(gblend(real, blue_color), red_color)
+	testing.expectf(t, close_to(rp, rwant, 3), "blue then red: got %v want %v", rp, rwant)
+	testing.expectf(t, !close_to(fp, rp, 8), "order control must distinguish %v from %v", fp, rp)
+	testing.expectf(t, close_to(px_at(reverse, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "ordered highlights respect inherited clip")
+	// Negative control: the clear region and the card are genuinely different evidence.
+	testing.expect(t, !close_to(hl, GCLEAR, 2), "control: card is not clear")
+}
+
+@(test)
+test_gpu_pixels_1x :: proc(t: ^testing.T) {
+	run_gpu_pixels(t, 1)
+}
+
+@(test)
+test_gpu_pixels_2x :: proc(t: ^testing.T) {
+	run_gpu_pixels(t, 2)
+}
