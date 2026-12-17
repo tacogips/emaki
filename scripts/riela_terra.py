@@ -1,4 +1,4 @@
-"""Start migrations on Terra. Existing Sonnet sessions can retry once on quota failure."""
+"""Start migrations on Muse Ember 1.1. Existing Sonnet sessions can retry once on quota failure."""
 import argparse
 import json
 import os
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-TERRA = "gpt-6.1-terra"
+IMPLEMENTER = "muse-ember-1.1"
 LIMIT = re.compile(
     r"\busage_limit(?:_reached|_exceeded)?\b|"
     r"(?:you['’]ve (?:hit|reached) (?:your|the) (?:weekly |session |claude )?(?:usage )?limit|"
@@ -75,7 +75,7 @@ def prepare(source, dest, step):
         if path.exists():
             node = json.loads(path.read_text())
             if sonnet(node):
-                node.update(executionBackend="codex-agent", model=TERRA)
+                node.update(executionBackend="muse-agent", model=IMPLEMENTER, effort="high")
                 (dest / "nodes" / path.name).write_text(json.dumps(node, indent=2) + "\n")
     return True
 
@@ -147,9 +147,9 @@ def main():
             for step in ("implement", "test"):
                 node = source / "nodes" / f"node-{step}.json"
                 if node.exists() and sonnet(json.loads(node.read_text())):
-                    overlay = Path(tempfile.mkdtemp(dir=root, prefix=name + "-terra."))
+                    overlay = Path(tempfile.mkdtemp(dir=root, prefix=name + "-ember."))
                     if not prepare(source, overlay / name, step):
-                        raise SystemExit("workflow changed while preparing Terra")
+                        raise SystemExit("workflow changed while preparing Ember")
                     defs = overlay
                     break
             return run(name, defs, log)
@@ -164,7 +164,7 @@ def main():
     retry.mkdir()  # atomic claim, even if two monitors observed the same failed session
     if not prepare(defs / name, retry / name, step):
         raise SystemExit("failed node is not pinned to Sonnet")
-    print(session, "Sonnet quota exhausted, switching to", TERRA, flush=True)
+    print(session, "Sonnet quota exhausted, switching to", IMPLEMENTER, flush=True)
     entry = retry_entry(retry / name, step)
     return run(name, retry, retry / "run.jsonl", "--entry-step", entry)
 
