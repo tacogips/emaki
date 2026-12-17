@@ -89,23 +89,26 @@ parity_header_status_requires_space :: proc(t: ^testing.T) {
 @(test)
 parity_header_only_builds_labels_with_space :: proc(t: ^testing.T) {
 	widths := [2]f64{20, 1200}
-	for width in widths {
-		g: Rig
-		if !rig_open(t, &g) {continue}
-		term.session_insert_text(&g.s, "x")
-		req, st, _ := term.session_submit(&g.s, 2)
-		if testing.expect_value(t, st, term.Submit_Status.Dispatched) {
-			_, ok := render(t, &g, width, LH, 1)
-			testing.expect(t, ok)
-			mode_found, hint_found := false, false
-			for key in g.v.labels {
-				if strings.has_prefix(key, "TERM: ") {mode_found = true}
-				if strings.has_prefix(key, HINT_TEXT) {hint_found = true}
+	scales := [2]f64{1, 2}
+	for scale in scales {
+		for width in widths {
+			g: Rig
+			if !rig_open(t, &g) {continue}
+			term.session_insert_text(&g.s, "x")
+			req, st, _ := term.session_submit(&g.s, 2)
+			if testing.expect_value(t, st, term.Submit_Status.Dispatched) {
+				_, ok := render(t, &g, width, LH, scale)
+				testing.expect(t, ok)
+				mode_found, hint_found := false, false
+				for key in g.v.labels {
+					if strings.has_prefix(key, "TERM: ") {mode_found = true}
+					if strings.has_prefix(key, HINT_TEXT) {hint_found = true}
+				}
+				testing.expect_value(t, mode_found, width == 1200)
+				testing.expect_value(t, hint_found, width == 1200)
+				term.request_destroy(&req)
 			}
-			testing.expect_value(t, mode_found, width == 1200)
-			testing.expect_value(t, hint_found, width == 1200)
-			term.request_destroy(&req)
+			rig_close(t, &g)
 		}
-		rig_close(t, &g)
 	}
 }

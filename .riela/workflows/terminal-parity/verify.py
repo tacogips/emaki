@@ -125,8 +125,16 @@ def validate_tracked(text):
         raise ValueError("incomplete tracked Metal test")
 
 
+IMAGE_MODES = ("none", "speed")
+IMAGE_TIMEOUT = 1200
+
+
+def task_timeout(task):
+    return 43200 if task == "test" else 7200 if task.endswith(("-replay", "-sensitivity")) else 1200
+
+
 def tracked_images(run, index):
-    for mode in ("none", "speed"):
+    for mode in IMAGE_MODES:
         log = run / f"tracked-images-{mode}.log"
         cmd = ["mise", "exec", "--", "odin", "test", "odin/terminal/view", "-vet", f"-o:{mode}",
                "-define:TERMINAL_TRACK_IMAGES=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -137,7 +145,7 @@ def tracked_images(run, index):
         with log.open("x") as stream:
             print(cmd, file=stream, flush=True)
             status = subprocess.run(cmd, env=dict(os.environ, MTL_DEBUG_LAYER="1", MISE_JOBS="1"),
-                                    stdout=stream, stderr=subprocess.STDOUT, timeout=1200).returncode
+                                    stdout=stream, stderr=subprocess.STDOUT, timeout=IMAGE_TIMEOUT).returncode
         print("exit", status, file=index, flush=True)
         if status:
             raise ValueError(f"tracked images {mode} failed with {status}")
@@ -159,7 +167,7 @@ def main():
                 log = run / (task.replace(":", "-") + ".log")
                 print(task, log, file=out, flush=True)
                 start = time.time_ns()
-                timeout = 43200 if task == "test" else 7200 if task.endswith(("-replay", "-sensitivity")) else 1200
+                timeout = task_timeout(task)
                 with log.open("x") as stream:
                     status = subprocess.run(["mise", "run", task], env=dict(os.environ, MISE_JOBS="1"),
                                             stdout=stream, stderr=subprocess.STDOUT, timeout=timeout).returncode

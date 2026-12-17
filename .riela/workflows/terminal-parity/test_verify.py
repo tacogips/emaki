@@ -1,3 +1,4 @@
+import json
 """Regression checks for stale sources and incomplete terminal oracle logs."""
 import os
 from pathlib import Path
@@ -9,6 +10,14 @@ import verify
 
 
 class Inputs(unittest.TestCase):
+    def test_verify_step_covers_serial_tasks_and_image_checks(self):
+        graph = json.loads(Path(__file__).with_name("workflow.json").read_text())
+        step = next(s for s in graph["steps"] if s["id"] == "verify")
+        seconds = sum(map(verify.task_timeout, verify.GATES))
+        seconds += len(verify.IMAGE_MODES) * verify.IMAGE_TIMEOUT
+        self.assertGreater(step["timeoutMs"], seconds * 1000)
+        self.assertGreater(graph["loop"]["budget"]["maxWallClockMs"], step["timeoutMs"])
+
     def test_changes_between_tasks(self):
         with tempfile.TemporaryDirectory(dir=".raven") as tmp:
             cwd = Path.cwd()

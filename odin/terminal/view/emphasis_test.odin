@@ -13,6 +13,7 @@ package terminal_view
 //   * invalidation: flipping only an attribute of the same bytes replaces the entry.
 
 import "core:math"
+import "core:fmt"
 import "core:testing"
 import "../../document"
 import term ".."
@@ -136,6 +137,7 @@ check_emphasis_pixels :: proc(t: ^testing.T, scale: f64) {
 		testing.expectf(t, st[i].mass > 0 && st[i].rows > 4, "row %d has sample ink (mass %v rows %d)", i, st[i].mass, st[i].rows)
 	}
 	plain, bold, italic, both := st[0], st[1], st[2], st[3]
+	fmt.printf("emphasis scale=%v plain=%v bold=%v italic=%v combined=%v\n", scale, plain, bold, italic, both)
 	slant :: proc(s: Ink_Stats) -> f64 {
 		return s.top_cx - s.bot_cx
 	}

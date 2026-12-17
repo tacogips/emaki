@@ -47,35 +47,37 @@ vim_prompt_header :: proc(t: ^testing.T) {
 		value := vim_prompt_suffix(&buf, vim.Snapshot{prompt_kind = kind, prompt_text = body})
 		testing.expect(t, value[0] == u8(vim.prompt_prefix(kind)) && value[1:] == long)
 	}
-	g: Rig
-	if !rig_open(t, &g) {return}
-	defer rig_close(t, &g)
-	term.session_key(&g.s, "escape", false)
-	idle, ok := render(t, &g, LW, LH, 1)
-	if !ok {return}
-	term.session_key(&g.s, "/", false)
-	term.session_key(&g.s, "日", false)
-	active, showing := render(t, &g, LW, LH, 1)
-	if !showing {return}
-	snap := term.session_vim_snapshot(&g.s)
-	testing.expect(t, snap.has_prompt && snap.prompt_text == "日")
-	label := view_label(&g.v, "/日", .Muted)
-	used := false
-	for draw in g.v.draws {
-		if label != nil && draw.sprite == &label.sprite {used = true}
-	}
-	testing.expect(t, used)
-	term.session_key(&g.s, "escape", false)
-	restored, ended := render(t, &g, LW, LH, 1)
-	if !ended {return}
-	changed := 0
-	for y in 0 ..< int(HEADER_H) {
-		for x in 0 ..< idle.w {
-			if pixel(idle,x,y) != pixel(active,x,y) {changed += 1}
-			if !testing.expect(t, pixel(idle,x,y) == pixel(restored,x,y)) {return}
+	for scale in ([2]f64{1, 2}) {
+		g: Rig
+		if !rig_open(t, &g) {return}
+		defer rig_close(t, &g)
+		term.session_key(&g.s, "escape", false)
+		idle, ok := render(t, &g, LW, LH, scale)
+		if !ok {return}
+		term.session_key(&g.s, "/", false)
+		term.session_key(&g.s, "日", false)
+		active, showing := render(t, &g, LW, LH, scale)
+		if !showing {return}
+		snap := term.session_vim_snapshot(&g.s)
+		testing.expect(t, snap.has_prompt && snap.prompt_text == "日")
+		label := view_label(&g.v, "/日", .Muted)
+		used := false
+		for draw in g.v.draws {
+			if label != nil && draw.sprite == &label.sprite {used = true}
 		}
+		testing.expect(t, used)
+		term.session_key(&g.s, "escape", false)
+		restored, ended := render(t, &g, LW, LH, scale)
+		if !ended {return}
+		changed := 0
+		for y in 0 ..< int(HEADER_H*scale) {
+			for x in 0 ..< idle.w {
+				if pixel(idle,x,y) != pixel(active,x,y) {changed += 1}
+				if !testing.expect(t, pixel(idle,x,y) == pixel(restored,x,y)) {return}
+			}
+		}
+		testing.expect(t, changed > 100)
 	}
-	testing.expect(t, changed > 100)
 }
 
 @(test)

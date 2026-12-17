@@ -85,6 +85,7 @@
     {
       "id": "verify",
       "nodeId": "verify",
+      "timeoutMs": 79200000,
       "role": "worker",
       "transitions": [
         {
@@ -123,7 +124,7 @@
     "required": false,
     "description": "Only an affirmative Neon review may terminate successfully.",
     "budget": {
-      "maxWallClockMs": 28800000,
+      "maxWallClockMs": 172800000,
       "onExceeded": "fail"
     }
   }

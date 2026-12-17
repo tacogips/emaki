@@ -59,8 +59,8 @@ watchdog_child :: proc(t: ^testing.T, mode: string) {
 }
 
 @(private = "file")
-watchdog_parent :: proc(t: ^testing.T, mode: string) {
-	log,err := os.create_temp_file(".raven",fmt.tprintf("terminal-watch-%s-*.log",mode))
+watchdog_parent :: proc(t: ^testing.T, mode, evidence_dir: string) {
+	log,err := os.create_temp_file(evidence_dir,fmt.tprintf("terminal-watch-%s-*.log",mode))
 	if !testing.expectf(t,err == nil,"watch log: %v",err) {return}
 	defer os.close(log)
 	fmt.println("terminal watchdog evidence",os.name(log))
@@ -107,8 +107,10 @@ when TERMINAL_FIXTURES {
 			watchdog_child(t,mode)
 			return
 		}
-		watchdog_parent(t,"expiry")
-		watchdog_parent(t,"control")
-		watchdog_parent(t,"arm")
+		evidence_dir,dir_err := os.make_directory_temp(".raven","terminal-watchdog-*",context.temp_allocator)
+		if !testing.expectf(t,dir_err == nil,"evidence directory: %v",dir_err) {return}
+		watchdog_parent(t,"expiry",evidence_dir)
+		watchdog_parent(t,"control",evidence_dir)
+		watchdog_parent(t,"arm",evidence_dir)
 	}
 }
