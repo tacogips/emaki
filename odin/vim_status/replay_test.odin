@@ -1,6 +1,7 @@
 #+test
 package vim_status
 
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -435,10 +436,12 @@ test_replay_random_traces :: proc(t: ^testing.T) {
 		}
 		q.destroy_failure(&f)
 		delete(path)
-		count += 1
+		if ok {count += 1}
 	}
 	for name in names { delete(name) }
 	delete(names)
 	delete(replay_dir)
-	testing.expectf(t, count >= 100, "expected at least 100 replay traces, got %d", count)
+	if testing.expectf(t, count >= 100, "expected at least 100 replay traces, got %d", count) {
+		fmt.println("Vim replay completed", count, "traces")
+	}
 }

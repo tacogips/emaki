@@ -126,6 +126,35 @@ def editor_smokes_passed(text):
     return len(frames) == 3 and len(uploads) == 1
 
 
+def replay_inventory(directory):
+    """Require every run and named witness before invoking either Odin build."""
+    random = {f'{i}.itf.json' for i in range(100)}
+    directed = set(QUINT_WITNESSES)
+    hashes = {}
+    for item in directory.glob('*.itf.json'):
+        if item.is_symlink() or not item.is_file() or item.stat().st_nlink != 1:
+            raise ValueError('aliased trace ' + item.name)
+        name = item.name
+        if name in random:
+            random.remove(name)
+            required = 61
+        else:
+            match = re.fullmatch(r'directed_(\w+)_\d+\.itf\.json', name)
+            if not match or match[1] not in directed:
+                raise ValueError('unknown or repeated trace ' + name)
+            directed.remove(match[1])
+            required = None
+        raw = item.read_bytes()
+        trace = json.loads(raw)
+        states = trace.get('states') if isinstance(trace, dict) else None
+        if not isinstance(states, list) or len(states) < 2 or (required and len(states) != required):
+            raise ValueError('incomplete trace ' + name)
+        hashes[name] = hashlib.sha256(raw).hexdigest()
+    if random or directed:
+        raise ValueError('missing traces ' + ', '.join(sorted(random | directed)))
+    return hashes
+
+
 def pixel_pair_passed(text):
     # Only the filtered pixel executable can supply this evidence. Other
     # test:mac prerequisites may independently have a two-test suite.
@@ -191,7 +220,8 @@ def main():
                          '-out:' + str(out / 'vectors-speed')]]
         elif stage == 'replay':
             trace_dir = out / 'replay-traces'
-            trace_dir.mkdir(exist_ok=True)
+            trace_dir.mkdir()
+            replay_hashes = None
             commands = [['mise', 'exec', '--', 'quint', 'run', 'odin/vim_status/cache.qnt', '--backend', 'rust',
                          '--seed=12345', '--max-steps=60', '--max-samples=100', '--n-traces=100',
                          '--invariants=safe', '--out-itf=' + str(trace_dir / '{seq}.itf.json')],
@@ -249,13 +279,30 @@ def main():
                     if stage in ('native', 'editor'):
                         env['MTL_DEBUG_LAYER'] = '1'
                         f.write('MTL_DEBUG_LAYER=1\n'); f.flush()
+                    replay_test = stage == 'replay' and cmd[3:5] == ['odin', 'test']
+                    if replay_test:
+                        current = replay_inventory(trace_dir)
+                        if replay_hashes is not None and current != replay_hashes:
+                            raise ValueError('replay inputs changed between builds')
+                        replay_hashes = current
+                        metadata['replay_sha256'] = current
                     start = f.tell()
                     rc = run_bounded(cmd, f, env, command_timeout(stage, cmd))
+                    if replay_test:
+                        f.seek(start)
+                        result = f.read()
+                        f.seek(0, os.SEEK_END)
+                        marker = f'Vim replay completed {len(replay_hashes)} traces'
+                        if (result.splitlines().count(marker) != 1
+                                or not re.search(r'^Finished 3 tests in .*All tests were successful\.$', result, re.M)
+                                or replay_inventory(trace_dir) != replay_hashes):
+                            f.write('FAIL: replay did not consume the full unchanged trace set\n')
+                            status = 1
                     if stage == 'native' and cmd == commands[-1]:
                         f.seek(start)
                         pixels_ok = rc == 0 and pixel_pair_passed(f.read())
                         f.seek(0, os.SEEK_END)
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     f.write(str(exc) + '\n'); rc = 127
                 f.write('exit status: ' + str(rc) + '\n'); f.flush()
                 metadata['command_statuses'][stage].append(rc)

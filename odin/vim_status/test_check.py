@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the production evidence path gate with real filesystem objects."""
+import json
 import os
 import sys
 from pathlib import Path
@@ -12,6 +13,25 @@ import mutation_check
 
 
 class EvidencePathTests(unittest.TestCase):
+    def test_replay_inventory(self):
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+            root = Path(directory)
+            for i in range(100):
+                (root / f'{i}.itf.json').write_text(json.dumps({'states': [{}] * 61}))
+            with self.assertRaisesRegex(ValueError, 'missing traces'):
+                check.replay_inventory(root)
+            for i, witness in enumerate(check.QUINT_WITNESSES):
+                (root / f'directed_{witness}_{i}.itf.json').write_text('{"states":[{},{}]}')
+            self.assertEqual(len(check.replay_inventory(root)), 100 + len(check.QUINT_WITNESSES))
+            extra = root / f'directed_{witness}_999.itf.json'
+            extra.write_text('{"states":[{},{}]}')
+            with self.assertRaisesRegex(ValueError, 'repeated trace'):
+                check.replay_inventory(root)
+            extra.unlink()
+            (root / '33.itf.json').write_text('{"states":[{},{}]}')
+            with self.assertRaisesRegex(ValueError, 'incomplete trace'):
+                check.replay_inventory(root)
+
     def test_stage_log_inventory(self):
         with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
             out = Path(directory)
