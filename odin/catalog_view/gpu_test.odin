@@ -13,6 +13,7 @@ import "core:mem"
 import "core:fmt"
 import "core:os"
 import "core:testing"
+import "core:time"
 import grid "../page_catalog"
 import page "../page"
 import pc "../pdf_cache"
@@ -81,6 +82,17 @@ Readback :: struct {
 	px:   []u8, // RGBA, temp allocated
 }
 
+// Metal can finish the command before the completion handler publishes
+// its signal. Bound the wait by elapsed time, independent of CPU speed.
+await_gpu_retirement :: proc(e: ^Env) {
+	start := time.tick_now()
+	for e.reg.live_tickets > 0 {
+		rd.registry_retire_done(&e.reg)
+		if e.reg.live_tickets == 0 || time.tick_since(start) >= 10 * time.Second {return}
+		time.sleep(500 * time.Microsecond)
+	}
+}
+
 draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int, label: string) -> (img: Readback, ok: bool) {
 	id, perr := prepare(h, &r.gpu)
 	if !testing.expect_value(t, perr, Error.None) {return}
@@ -130,11 +142,7 @@ draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int, label: str
 	for i := 0; i < len(bytes); i += 4 {
 		bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]
 	}
-	// The completion handler may run a moment after waitUntilCompleted returns.
-	for _ in 0 ..< 20000 {
-		rd.registry_retire_done(&e.reg)
-		if e.reg.live_tickets == 0 {break}
-	}
+	await_gpu_retirement(e)
 	// A completed command is not evidence that the registry has retired its
 	// ticket. Do not let a successful readback hide a leaked frame or lease.
 	if !testing.expect_value(t, e.reg.live_tickets, 0) {return}
@@ -385,4 +393,136 @@ test_gpu_pixels_1x :: proc(t: ^testing.T) {
 @(test)
 test_gpu_pixels_2x :: proc(t: ^testing.T) {
 	run_gpu_pixels(t, 2)
+}
+
+// A failed pass must never publish a paint or strand the thumbnail lease.
+// The encoder may already reference ticket resources. Discard before abort.
+@(test)
+test_catalog_gpu_failure_recovery :: proc(t: ^testing.T) {
+	rig: GRig
+	if !grig_init(t, &rig) {return}
+	defer grig_destroy(&rig)
+	e: Env
+	if !genv_init(t, &e, 12, gfx.borrow_device(gt.renderer(&rig.fixture))) {return}
+	defer env_destroy(t, &e)
+	o: Owner
+	h, err := init(&o, &e.reg, env_source(&e), DEFAULT_LIMITS, e.alloc)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(h)
+	params := rd.Frame_Params{logical = {248, 200}, pixels = {248, 200}, clip = {0, 0, 248, 200}}
+	testing.expect_value(t, set_viewport(h, {0, 0, 248, 200}, params), Error.None)
+	testing.expect_value(t, set_range(h, {1, 2}), Error.None)
+	warm, werr := prepare(h, nil)
+	if !testing.expect_value(t, werr, Error.None) {return}
+	testing.expect(t, rd.frame_abort(warm))
+	if !settle(t, &e) {return}
+	s, _ := snapshot(h)
+	if !testing.expect_value(t, len(s.wanted), 1) {return}
+	key := s.wanted[0]
+	core := pc.cache_core(&e.cache)
+	before := pc.inspect(core, key)
+	if !testing.expect_value(t, before.lookup, pc.Lookup.Ready) {return}
+	check_idle :: proc(t: ^testing.T, e: ^Env) {
+		testing.expect_value(t, e.reg.live_tickets, 0)
+		testing.expect_value(t, e.reg.live_leases, 0)
+		testing.expect_value(t, rd.registry_frames(&e.reg), 0)
+	}
+
+	rig.gpu.inject.fail_step_at = rig.gpu.steps + 1
+	failed, ferr := prepare(h, &rig.gpu)
+	rig.gpu.inject.fail_step_at = 0
+	if !testing.expect_value(t, ferr, Error.Injected) {
+		if ferr == .None {rd.frame_abort(failed)}
+		return
+	}
+	check_idle(t, &e)
+	stale := warm
+	sizes := [2][2]int{{247, 200}, {248, 200}}
+	for size in sizes {
+		id, perr := prepare(h, &rig.gpu)
+		if !testing.expect_value(t, perr, Error.None) {return}
+		testing.expect(t, !rd.frame_abort(stale))
+		testing.expect_value(t, e.reg.live_leases, 1)
+		{
+			defer testing.expect(t, rd.frame_abort(id))
+			color: gt.Color
+			if !testing.expect_value(t, gt.make_color(&rig.fixture, &color, size, .Private), gt.Status.Ok) {return}
+			defer assert(gt.release_color(&color) == .Ok)
+			cmd: gt.Command
+			if !testing.expect_value(t, gt.begin(&rig.fixture, &cmd, &color, size), gt.Status.Ok) {return}
+			defer assert(gt.discard(&cmd) == .Ok)
+			enc, st := gt.open(&cmd, .Clear, {})
+			if !testing.expect_value(t, st, gt.Status.Ok) {return}
+			defer assert(gt.end(&cmd) == .Ok)
+			rig.gpu.inject.fail_encode_at = 2
+			result, partial := rd.frame_encode(id, enc, gt.target(&color))
+			rig.gpu.inject.fail_encode_at = 0
+			if size == params.pixels {
+				testing.expect_value(t, result, rd.Error.Injected)
+				testing.expect(t, partial, "partial span must require command discard")
+			} else {
+				testing.expect_value(t, result, rd.Error.Bad_Input)
+				testing.expect(t, !partial)
+			}
+			testing.expect_value(t, rd.frame_submit(id, gt.handle(&cmd)), rd.Error.Bad_Input)
+		}
+		stale = id
+		check_idle(t, &e)
+		obs := pc.inspect(core, key)
+		testing.expect_value(t, obs.generation, before.generation)
+		testing.expect(t, !obs.painted)
+	}
+	// Hold both command buffers uncommitted until the owner is gone. Each
+	// ticket must keep its own lease even though both use the same image.
+	colors: [2]gt.Color
+	cmds: [2]gt.Command
+	ids: [2]rd.Frame_Id
+	submitted := 0
+	defer {
+		for i in 0 ..< submitted {
+			assert(gt.commit(&cmds[i]) == .Ok)
+		}
+		for i in 0 ..< submitted {
+			testing.expect_value(t, gt.wait(&cmds[i]), gt.Status.Ok)
+			assert(gt.close(&cmds[i]) == .Ok)
+			assert(gt.release_color(&colors[i]) == .Ok)
+		}
+		await_gpu_retirement(&e)
+		check_idle(t, &e)
+		for i in 0 ..< submitted {
+			_, live := rd.frame_status(ids[i])
+			testing.expect(t, !live)
+		}
+	}
+	for i in 0 ..< len(ids) {
+		id, perr := prepare(h, &rig.gpu)
+		if !testing.expect_value(t, perr, Error.None) {return}
+		defer if submitted == i {rd.frame_abort(id)}
+		ids[i] = id
+		color, cmd := &colors[i], &cmds[i]
+		if !testing.expect_value(t, gt.make_color(&rig.fixture, color, params.pixels, .Private), gt.Status.Ok) {return}
+		defer if submitted == i {assert(gt.release_color(color) == .Ok)}
+		if !testing.expect_value(t, gt.begin(&rig.fixture, cmd, color, params.pixels), gt.Status.Ok) {return}
+		defer if submitted == i {assert(gt.discard(cmd) == .Ok)}
+		enc, st := gt.open(cmd, .Clear, {})
+		if !testing.expect_value(t, st, gt.Status.Ok) {return}
+		defer assert(gt.end(cmd) == .Ok)
+		result, partial := rd.frame_encode(id, enc, gt.target(color))
+		if !testing.expect_value(t, result, rd.Error.None) {return}
+		testing.expect(t, !partial)
+		again, wrote := rd.frame_encode(id, enc, gt.target(color))
+		testing.expect_value(t, again, rd.Error.Bad_Input)
+		testing.expect(t, !wrote)
+		if !testing.expect_value(t, rd.frame_submit(id, gt.handle(cmd)), rd.Error.None) {return}
+		submitted += 1
+		testing.expect_value(t, rd.frame_submit(id, gt.handle(cmd)), rd.Error.Bad_Input)
+		testing.expect(t, !rd.frame_abort(id))
+	}
+	testing.expect(t, pc.inspect(core, key).painted)
+	testing.expect(t, close(h))
+	testing.expect(t, !close(h))
+	testing.expect_value(t, e.reg.live_leases, 2)
+	testing.expect_value(t, e.reg.live_tickets, 2)
+	testing.expect_value(t, rd.registry_frames(&e.reg), 2)
+	testing.expect_value(t, rd.registry_retire_done(&e.reg), 0)
 }

@@ -1004,5 +1004,22 @@ class WindowWork(unittest.TestCase):
                 check.check_window_work(invalid)
 
 
+class LifecycleDiagnostics(unittest.TestCase):
+    def test_require_exact_failed_test_and_ordered_causes(self):
+        import lifecycle_controls as lc
+        for name, _, _, _, diagnostics in lc.EDITS.values():
+            rows = [f"[ERROR] [fixture.odin:1:{name}()] {msg}" for msg in diagnostics]
+            output = "\n".join(["Memory tracking is enabled", *rows,
+                               "Finished 1 test in 1ms. The test failed.",
+                               " - catalog_view." + name])
+            self.assertEqual(lc.check_result(output, name, diagnostics), rows)
+            for wrong in (output.replace(name, "different_test"),
+                          output.replace(diagnostics[0], "bad allocation"),
+                          output.replace(rows[-1], ""), output + "\n" + rows[0],
+                          output.replace("1 test", "2 tests")):
+                with self.assertRaises(ValueError):
+                    lc.check_result(wrong, name, diagnostics)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -798,6 +798,7 @@ def verify_turns(text, expected):
 def stage_native(g, lean):
     import pixels
     import pixel_controls
+    import lifecycle_controls
 
     sources = [p for p in TEST_SOURCES if p.parent == PKG]
     require_withdrawal_regressions((PKG / "regress_test.odin").read_text())
@@ -819,6 +820,7 @@ def stage_native(g, lean):
         g.facts[f"snapshots_{mode}"] = check_snapshots(out + err, lean, mode)
         g.facts[f"pixels_{mode}"] = pixels.verify(folder)
     pixel_controls.exercise(g, ROOT, validate_native_output)
+    lifecycle_controls.exercise(g, ROOT)
 
 
 def stage_consumer(g):
