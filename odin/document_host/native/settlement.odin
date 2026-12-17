@@ -43,6 +43,18 @@ reserve_sequence :: proc(counter: ^u64) -> u64 {
 encode_draw :: proc(
 	d: ^Draw, painter: ^rp.Painter, dst: Target, view: rl.View, clear: gpu.Clear_Color, candidate: u32 = 0,
 ) -> (u64, rp.Error) {
+	return encode_draw_media(d, painter, dst, view, clear, candidate, {})
+}
+
+encode_draw_media :: proc(
+	d: ^Draw, painter: ^rp.Painter, dst: Target, view: rl.View, clear: gpu.Clear_Color, candidate: u32, media: rp.Media_Provider,
+) -> (u64, rp.Error) {
+	return encode_draw_panels(d, painter, dst, []Panel_View{{view = view}}, clear, candidate, media)
+}
+
+encode_draw_panels :: proc(
+	d: ^Draw, painter: ^rp.Painter, dst: Target, panels: []Panel_View, clear: gpu.Clear_Color, candidate: u32, media: rp.Media_Provider,
+) -> (u64, rp.Error) {
 	if d == nil || painter == nil {
 		return 0, .Bad_Input
 	}
@@ -53,7 +65,7 @@ encode_draw :: proc(
 	if seq == 0 {
 		return 0, .Overflow
 	}
-	frame, err := encode_document(painter, dst, view, clear)
+	frame, err := encode_document_panels(painter, dst, panels, clear, media)
 	if err != .None {
 		return 0, err
 	}

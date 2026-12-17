@@ -7,8 +7,11 @@ import "../lasso"
 
 // Metrics are the initial shaping inputs. More presentation inputs will be
 // needed before this can serve as the complete native Surface contract.
+// fit shrinks oversized media to the panel width (never upscaling); without
+// it natural media widths are reserved as-is.
 Metrics :: struct {
 	width, height, scale: f32,
+	fit:                  bool,
 }
 
 // A ticket is a value, never a borrowed pointer. Serial numbers are never
@@ -53,6 +56,7 @@ sample :: proc(h: ^Host) -> (Ticket, Error) {
 	if !s.configured { return {}, .Invalid_Config }
 	if s.sample_serial == max(u64) { return {}, .Overflow }
 	s.sample_serial += 1
+	bump_stat(&s.stats.samples)
 	s.sample_open = true
 	s.sample_installed = false
 	// A measurement can advance the model generation without changing the
@@ -84,6 +88,7 @@ staged_layout_free :: proc(s: ^State) {
 	if s.staged_layout.ok {
 		delete(s.staged_layout.rows, s.allocator)
 		delete(s.staged_layout.stops, s.allocator)
+		delete(s.staged_layout.media, s.allocator)
 	}
 	s.staged_layout = {}
 	s.sample_installed = false
@@ -91,21 +96,26 @@ staged_layout_free :: proc(s: ^State) {
 	s.staged_reuse_revision = 0
 }
 
-// Until media bands are represented in the staged index, each logical line's
-// measured height must be exactly the contiguous span occupied by its rows.
-// Check before calling the model so a bad batch cannot alter its heightmap.
+// Each logical line's measured height must be exactly its contiguous wrap
+// span plus the fitted media reserved in the staged index below its last
+// wrap, and the next line must start where that total ends. Text-only lines
+// have no slots, so the check stays the plain contiguous-span comparison.
+// Checked before calling the model so a bad batch cannot alter its heightmap.
 @(private)
 staged_heights_match :: proc(s: ^State, updates: []heightmap.Text_Update) -> bool {
 	count, ok := dv.line_count(&s.view)
 	if !ok || uint(len(updates)) != count { return false }
 	rows := s.staged_layout.rows
+	media := s.staged_layout.media
 	ri := 0
-	top: f64
+	mi := 0
+	expected_top: f64
 	for u, i in updates {
 		if u.line != uint(i) || ri >= len(rows) { return false }
 		lr, valid := dv.line_range(&s.view, u.line)
-		if !valid || rows[ri].start != lr.from || rows[ri].y != top { return false }
-		bottom := top
+		if !valid || rows[ri].start != lr.from || rows[ri].y != expected_top { return false }
+		line_top := rows[ri].y
+		bottom := line_top
 		for ri < len(rows) {
 			r := rows[ri]
 			if r.y != bottom || r.end > lr.to { return false }
@@ -113,10 +123,24 @@ staged_heights_match :: proc(s: ^State, updates: []heightmap.Text_Update) -> boo
 			ri += 1
 			if r.end == lr.to { break }
 		}
-		if rows[ri - 1].end != lr.to || f64(u.height) != bottom - top { return false }
-		top = bottom
+		if rows[ri - 1].end != lr.to { return false }
+		// Slots for this line stack in document order directly below the
+		// last wrap; any slot belonging to an earlier line was missed.
+		reserved := bottom - line_top
+		cursor := bottom
+		for mi < len(media) && media[mi].line == u.line {
+			slot := media[mi]
+			if slot.y != cursor || !(slot.h > 0) || !(slot.w > 0) ||
+			   slot.marker_from < lr.from || slot.marker_to > lr.to { return false }
+			cursor += slot.h
+			reserved += slot.h
+			mi += 1
+		}
+		if mi < len(media) && media[mi].line < u.line { return false }
+		if f64(u.height) != reserved { return false }
+		expected_top = line_top + reserved
 	}
-	return ri == len(rows)
+	return ri == len(rows) && mi == len(media)
 }
 
 // Measure only the currently sampled staged rows. A changing or nonfinal
@@ -130,6 +154,7 @@ measure :: proc(h: ^Host, ticket: Ticket, updates: []heightmap.Text_Update, fina
 	if !ticket_current_locked(s, ticket) { return false, .Obsolete }
 	if !s.staged_layout.ok { return false, .Needs_Layout }
 	if !staged_heights_match(s, updates) { return false, .Invalid_Data }
+	bump_stat(&s.stats.measures)
 	changed, current, e := dv.measure(&s.view, ticket.generation, updates, final)
 	if e != .None { return false, from_dv(e) }
 	if changed || !final {
@@ -187,6 +212,7 @@ stage_rows :: proc(h: ^Host, ticket: Ticket, rows: []Row) -> Error {
 	// even before the first measurement. No borrowed input survives staging.
 	s.staged_reuse_generation = dv.generation(&s.view)
 	s.staged_reuse_revision = s.row_revision
+	bump_stat(&s.stats.stages)
 	return .None
 }
 
@@ -208,6 +234,9 @@ invalidate :: proc(h: ^Host) -> Error {
 Geometry :: struct {
 	viewport: lasso.Box,
 	rows: []dv.Layout_Row,
+	// media must be exactly the visible fitted slots, in document order,
+	// each clipped to the viewport; nil is correct only when none intersect.
+	media: []dv.Media,
 }
 
 Stamp :: struct {
@@ -315,6 +344,38 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 			   r.x1 > b.x1 || r.y1 > b.y1 { return {}, .Invalid_Data }
 		}
 	}
+	// The frame must carry every intersecting fitted slot and no others, in
+	// document order, clipped exactly as its row bands are. Slots are
+	// y-ordered in a measured layout, so binary-search the visible window
+	// and match the supplied media against it by identity and clipped box.
+	slots := s.layout.media
+	mlo, mhi := 0, len(slots)
+	for mlo < mhi {
+		mid := mlo + (mhi - mlo) / 2
+		if slots[mid].y + slots[mid].h <= visible_top { mlo = mid + 1 } else { mhi = mid }
+	}
+	mfirst := mlo
+	for mlo < len(slots) && slots[mlo].y < visible_bottom { mlo += 1 }
+	matched := 0
+	for mi in mfirst ..< mlo {
+		slot := slots[mi]
+		if f64(viewport.x0) >= slot.w { continue } // clipped away horizontally
+		if matched >= len(geometry.media) { return {}, .Invalid_Data }
+		got := geometry.media[matched]
+		matched += 1
+		top := slot.y - f64(scroll)
+		bottom := top + slot.h
+		clipped_top := max(top, f64(viewport.y0))
+		clipped_bottom := min(bottom, f64(viewport.y1))
+		want := lasso.Box{
+			viewport.x0,
+			i32(math.floor(clipped_top)),
+			min(i32(slot.w), viewport.x1),
+			i32(math.ceil(clipped_bottom)),
+		}
+		if got.id != slot.id || got.box != want { return {}, .Invalid_Data }
+	}
+	if matched != len(geometry.media) { return {}, .Invalid_Data }
 	sel, sel_ok := dv.selection(&s.view)
 	if !sel_ok { return {}, .Unavailable }
 	live := dv.Live {
@@ -329,9 +390,10 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 		wrap = true,
 		selection = sel,
 	}
-	pass := dv.Pass{live = live, rows = geometry.rows}
+	pass := dv.Pass{live = live, rows = geometry.rows, media = geometry.media}
 	revision, e := dv.publish(&s.view, live, pass)
 	if e != .None { return {}, from_dv(e) }
+	bump_stat(&s.stats.publications)
 	s.publication_live = live
 	s.publication_revision = revision
 	return Stamp{s.lifetime, s.epoch, ticket.generation, s.row_revision, ticket.serial, revision}, .None

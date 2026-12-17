@@ -28,6 +28,40 @@ encode_document :: proc(
 	view: rl.View,
 	clear: gpu.Clear_Color,
 ) -> (rp.Frame_Handle, rp.Error) {
+	return encode_document_media(painter, dst, view, clear, {})
+}
+
+// Panel_View is one prepared panel: a view plus its target-space origin.
+Panel_View :: struct {
+	view:   rl.View,
+	origin: [2]f64,
+}
+
+// encode_document_media is encode_document with an explicit rich_paint media
+// provider (the Surface's typed block dispatch). The provider context must
+// outlive this call; encoding is synchronous.
+encode_document_media :: proc(
+	painter: ^rp.Painter,
+	dst: Target,
+	view: rl.View,
+	clear: gpu.Clear_Color,
+	media: rp.Media_Provider,
+) -> (rp.Frame_Handle, rp.Error) {
+	return encode_document_panels(painter, dst, []Panel_View{{view = view}}, clear, media)
+}
+
+// encode_document_panels prepares every panel before any encoder opens,
+// then encodes them in order on the preserving overlay pass.
+encode_document_panels :: proc(
+	painter: ^rp.Painter,
+	dst: Target,
+	panels: []Panel_View,
+	clear: gpu.Clear_Color,
+	media: rp.Media_Provider,
+) -> (rp.Frame_Handle, rp.Error) {
+	if len(panels) == 0 {
+		return {}, .Bad_Input
+	}
 	target := gpu.color_target(dst.pass)
 	if gpu.check_overlay(dst.renderer, dst.command, target, dst.pixels) != .None {
 		return {}, .Bad_Input
@@ -45,17 +79,23 @@ encode_document :: proc(
 		rp.abort(painter, frame)
 	}
 	bounds := gpu.Rect{0, 0, dst.logical.x, dst.logical.y}
-	params := rp.Panel_Params {
-		bounds      = bounds,
-		clip        = bounds,
-		composition = rp.Color{0.2, 0.2, 0.9, 1},
-		cursor      = rp.Color{0, 0, 0, 1},
-		content_key = view.inputs.content_key,
-		font_key    = view.inputs.font_key,
-	}
-	panel, perr := rp.prepare_panel(painter, frame, view, &params)
-	if perr != .None {
-		return {}, perr
+	handles := make([]rp.Panel_Handle, len(panels), context.temp_allocator)
+	for pv, i in panels {
+		params := rp.Panel_Params {
+			origin      = pv.origin,
+			bounds      = bounds,
+			clip        = bounds,
+			composition = rp.Color{0.2, 0.2, 0.9, 1},
+			cursor      = rp.Color{0, 0, 0, 1},
+			content_key = pv.view.inputs.content_key,
+			font_key    = pv.view.inputs.font_key,
+			media       = media,
+		}
+		panel, perr := rp.prepare_panel(painter, frame, pv.view, &params)
+		if perr != .None {
+			return {}, perr
+		}
+		handles[i] = panel
 	}
 	base := gpu.begin_clear(dst.renderer, dst.command, dst.pass, dst.pixels, clear)
 	if base == nil {
@@ -67,8 +107,10 @@ encode_document :: proc(
 		return {}, .Metal
 	}
 	defer gpu.end_overlay(enc)
-	if e := rp.encode_panel(painter, panel, enc); e != .None {
-		return {}, e
+	for panel in handles {
+		if e := rp.encode_panel(painter, panel, enc); e != .None {
+			return {}, e
+		}
 	}
 	owned = false
 	return frame, .None

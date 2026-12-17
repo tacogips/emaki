@@ -1,10 +1,12 @@
 package document_host
 
 import "core:math"
+import "core:slice"
 
 import "../document"
 import dv "../document_view"
 import "../heightmap"
+import "../rich"
 
 // Visual row model. A layout consumer (rich_layout / text shaping) installs the rows it
 // measured; the Host copies them, ties them to the source epoch, and answers hit tests and
@@ -25,10 +27,22 @@ Stored_Row :: struct {
 	wrap_index: uint,
 }
 
+// Media_Slot is one fitted below-line media band in unscrolled document
+// coordinates: y is the top of its reserved band below the owning line's
+// last wrap, w/h are the fitted (never upscaled under fit) sizes, and the
+// marker range is the absolute placeholder range in the committed text.
+Media_Slot :: struct {
+	id:                 u64,
+	line:               uint,
+	marker_from, marker_to: uint,
+	y, w, h:            f64,
+}
+
 @(private)
 Layout :: struct {
 	rows:  []Stored_Row,
 	stops: []Stop,
+	media: []Media_Slot,
 	epoch: u64,
 	ok:    bool,
 }
@@ -38,9 +52,19 @@ layout_free :: proc(s: ^State) {
 	if s.layout.ok {
 		delete(s.layout.rows, s.allocator)
 		delete(s.layout.stops, s.allocator)
+		delete(s.layout.media, s.allocator)
 	}
 	s.layout = {}
 	s.layout_measured = false
+}
+
+// media_slots borrows the active fitted slots in document order. It ends at
+// the next layout retirement or source replacement.
+media_slots :: proc(h: ^Host) -> ([]Media_Slot, bool) {
+	if h == nil || h.s == nil || h.s.busy || !layout_current(h.s) {
+		return nil, false
+	}
+	return h.s.layout.media, true
 }
 
 // Retire geometry when a consumer changes the width or scale used to shape it.
@@ -161,6 +185,139 @@ install_rows_checked :: proc(h: ^Host, host_lifetime, source_epoch: u64, rows: [
 	return install_rows_locked(s, rows)
 }
 
+// build_media_locked derives the below-line media stack for validated rows
+// from the cloned rich elements: document order (marker position, then id),
+// each slot stacked directly below the owning line's last wrap, sizes fitted
+// once from the floored natural dimensions to the configured width. Text-only
+// sources take the empty fast path and never require configured metrics.
+@(private)
+build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
+	if !s.rich_store.ready {
+		return nil, .None
+	}
+	items := rich.elements(&s.rich_store)
+	if len(items) == 0 {
+		return nil, .None
+	}
+	if !s.configured {
+		return nil, .Invalid_Data
+	}
+	avail_f := math.floor(f64(s.metrics.width))
+	if avail_f < 1 || avail_f > f64(max(i32)) {
+		return nil, .Invalid_Data
+	}
+	avail := i64(avail_f)
+	order, oerr := make([]rich.Rich_Element, len(items), s.allocator)
+	if oerr != nil {
+		return nil, .Out_Of_Memory
+	}
+	defer delete(order, s.allocator)
+	copy(order, items)
+	slice.sort_by(order, proc(a, b: rich.Rich_Element) -> bool {
+		if a.pos != b.pos {
+			return a.pos < b.pos
+		}
+		return a.id < b.id
+	})
+	items = order
+	out, merr := make([]Media_Slot, len(items), s.allocator)
+	if merr != nil {
+		return nil, .Out_Of_Memory
+	}
+	count, cok := dv.line_count(&s.view)
+	if !cok {
+		delete(out, s.allocator)
+		return nil, .Invalid_Data
+	}
+	scan_from := 0
+	cached_line: uint = max(uint)
+	cached_bottom: f64
+	cursor_line: uint = max(uint)
+	cursor: f64
+	for item, slot_i in items {
+		// Locate the logical line owning the whole marker by binary search.
+		lo, hi := uint(0), count
+		line: uint
+		found := false
+		for lo < hi {
+			mid := lo + (hi - lo) / 2
+			lr, lok := dv.line_range(&s.view, mid)
+			if !lok {
+				break
+			}
+			if item.pos < lr.from {
+				hi = mid
+			} else if item.pos + 3 > lr.to {
+				lo = mid + 1
+			} else {
+				line, found = mid, true
+				break
+			}
+		}
+		if !found {
+			delete(out, s.allocator)
+			return nil, .Invalid_Data
+		}
+		nw_f := math.floor(f64(item.metrics.width))
+		nh_f := math.floor(f64(item.metrics.height))
+		if nw_f < 1 || nh_f < 1 || nw_f > f64(max(i32)) || nh_f > f64(max(i32)) {
+			delete(out, s.allocator)
+			return nil, .Invalid_Data
+		}
+		fw, fh, fok := fit_slot(i64(nw_f), i64(nh_f), avail, s.metrics.fit)
+		if !fok {
+			delete(out, s.allocator)
+			return nil, .Invalid_Data
+		}
+		if line != cached_line {
+			lr, _ := dv.line_range(&s.view, line)
+			bottom := 0.0
+			ok_bottom := false
+			for scan_from < len(rows) && rows[scan_from].end <= lr.from {
+				scan_from += 1 // lines before this one carry no media here
+			}
+			for scan_from < len(rows) {
+				r := rows[scan_from]
+				if r.start >= lr.from && r.end <= lr.to {
+					bottom = r.y + r.h
+					ok_bottom = true
+					scan_from += 1
+				} else {
+					break
+				}
+			}
+			if !ok_bottom || scan_from == 0 || rows[scan_from - 1].end != lr.to {
+				delete(out, s.allocator)
+				return nil, .Invalid_Data
+			}
+			cached_line, cached_bottom = line, bottom
+		}
+		if line != cursor_line {
+			cursor_line, cursor = line, cached_bottom
+		}
+		y, h := cursor, f64(fh)
+		if _, yok := lattice_key(y); !yok {
+			delete(out, s.allocator)
+			return nil, .Invalid_Data
+		}
+		if _, bok := lattice_key(y + h); !bok {
+			delete(out, s.allocator)
+			return nil, .Invalid_Data
+		}
+		out[slot_i] = Media_Slot{
+			id = item.id,
+			line = line,
+			marker_from = item.pos,
+			marker_to = item.pos + 3,
+			y = y,
+			w = f64(fw),
+			h = h,
+		}
+		cursor = y + h
+	}
+	return out, .None
+}
+
 @(private)
 install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 	body, ok := dv.text(&s.view)
@@ -239,13 +396,21 @@ install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 	if total > max(int) / size_of(Stop) {
 		return .Overflow
 	}
+	// Derive media before freeing the previous layout, so a bad element or
+	// fitted size leaves the installed index untouched.
+	new_media, merr := build_media_locked(s, rows)
+	if merr != .None {
+		return merr
+	}
 	new_rows, e1 := make([]Stored_Row, len(rows), s.allocator)
 	if e1 != nil {
+		delete(new_media, s.allocator)
 		return .Out_Of_Memory
 	}
 	new_stops, e2 := make([]Stop, total, s.allocator)
 	if e2 != nil {
 		delete(new_rows, s.allocator)
+		delete(new_media, s.allocator)
 		return .Out_Of_Memory
 	}
 	at := 0
@@ -263,7 +428,8 @@ install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 		at += len(r.stops)
 	}
 	layout_free(s)
-	s.layout = Layout{new_rows, new_stops, s.epoch, true}
+	bump_stat(&s.stats.installs)
+	s.layout = Layout{rows = new_rows, stops = new_stops, media = new_media, epoch = s.epoch, ok = true}
 	s.row_revision += 1
 	s.pref_ok = false
 	return .None

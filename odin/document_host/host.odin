@@ -2,11 +2,15 @@ package document_host
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:math"
+import "core:slice"
 import "core:unicode/utf8"
 
+import "../decor"
 import "../document"
 import dv "../document_view"
 import "../lasso"
+import "../rich"
 import "../stream"
 import "../vim"
 
@@ -105,6 +109,32 @@ Result :: struct {
 	event:             lasso.Event, // cancellation from a committed replacement or refresh
 }
 
+// Stats are deterministic Host publication work counters. They saturate
+// rather than wrap. measures counts calls that reach the model measure;
+// publications counts successful publishes.
+Stats :: struct {
+	samples:      u64,
+	measures:     u64,
+	publications: u64,
+	installs:     u64,
+	stages:       u64,
+}
+
+@(private)
+bump_stat :: proc(c: ^u64) {
+	if c^ < max(u64) {
+		c^ += 1
+	}
+}
+
+// stats returns a snapshot of the publication work counters.
+stats :: proc(h: ^Host) -> (Stats, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return {}, false
+	}
+	return h.s.stats, true
+}
+
 Snapshot :: struct {
 	kind:         dv.Kind,
 	version:      u64,
@@ -131,6 +161,7 @@ State :: struct {
 	index:       Index16,
 	index_epoch: u64,
 	index_ok:    bool,
+	rich_store:  rich.Rich_Store, // cloned rich source; ready only for a Rich bind
 	busy:        bool,
 	layout:      Layout,
 	layout_measured: bool, // active rows passed a stable final sampled measurement
@@ -149,6 +180,7 @@ State :: struct {
 	sample_open: bool,
 	publication_live: dv.Live,
 	publication_revision: u64,
+	stats:           Stats,
 }
 
 // Host is the zeroable opaque handle. Address-stable and move-only after init.
@@ -246,6 +278,9 @@ host_destroy :: proc(h: ^Host) {
 	if s.index_ok {
 		index16_destroy(&s.index)
 	}
+	if s.rich_store.ready {
+		rich.store_destroy(&s.rich_store)
+	}
 	layout_free(s)
 	staged_layout_free(s)
 	dv.destroy(&s.view)
@@ -295,6 +330,9 @@ retire_source_caches :: proc(s: ^State) {
 	}
 	layout_free(s)
 	staged_layout_free(s)
+	if s.rich_store.ready {
+		rich.store_destroy(&s.rich_store)
+	}
 }
 
 @(private)
@@ -304,6 +342,73 @@ committed :: proc(s: ^State) -> lasso.Event {
 	reset_transient(s)
 	ev, _ := dv.escape(&s.view)
 	return ev
+}
+
+@(private)
+from_rich :: proc(e: rich.Error) -> Error {
+	switch e {
+	case .None:
+		return .None
+	case .Invalid_Utf8:
+		return .Invalid_Utf8
+	case .Overflow, .Id_Exhausted:
+		return .Overflow
+	case .Out_Of_Memory:
+		return .Out_Of_Memory
+	case .Invalid_Edit, .Invalid_Data:
+		return .Invalid_Data
+	}
+	return .Invalid_Data
+}
+
+// Every cloned element must anchor on a complete placeholder in the bound
+// text, with a unique id/anchor and a natural size of at least one point.
+@(private)
+validate_rich_elements :: proc(s: ^State, body: string, items: []rich.Rich_Element) -> Error {
+	n := uint(len(body))
+	for item in items {
+		if item.media == nil {
+			return .Invalid_Data
+		}
+		if item.display != .Inline && item.display != .Block {
+			return .Invalid_Data
+		}
+		if item.pos > n || n - item.pos < 3 || body[item.pos:item.pos + 3] != rich.PLACEHOLDER {
+			return .Invalid_Data
+		}
+		w, ht, asc := f64(item.metrics.width), f64(item.metrics.height), f64(item.metrics.ascent)
+		if math.is_nan(w) || math.is_inf(w) || math.is_nan(ht) || math.is_inf(ht) ||
+		   math.is_nan(asc) || math.is_inf(asc) ||
+		   math.floor(w) < 1 || math.floor(ht) < 1 ||
+		   math.floor(w) > f64(max(i32)) || math.floor(ht) > f64(max(i32)) {
+			return .Invalid_Data
+		}
+	}
+	if len(items) < 2 {
+		return .None
+	}
+	ids, e1 := make([]u64, len(items), s.allocator)
+	if e1 != nil {
+		return .Out_Of_Memory
+	}
+	defer delete(ids, s.allocator)
+	poss, e2 := make([]uint, len(items), s.allocator)
+	if e2 != nil {
+		return .Out_Of_Memory
+	}
+	defer delete(poss, s.allocator)
+	for item, i in items {
+		ids[i] = item.id
+		poss[i] = item.pos
+	}
+	slice.sort(ids)
+	slice.sort(poss)
+	for i in 1 ..< len(items) {
+		if ids[i] == ids[i - 1] || poss[i] == poss[i - 1] {
+			return .Invalid_Data
+		}
+	}
+	return .None
 }
 
 bind :: proc(h: ^Host, src: dv.Source) -> Result {
@@ -318,11 +423,22 @@ bind :: proc(h: ^Host, src: dv.Source) -> Result {
 		return Result{err = .Overflow}
 	}
 	// A rich source must have a live store before any rich accessor is used.
-	// Reject it before staging so the current source and its caches survive.
+	// Stage a clone and validate its elements before DV commit so rejection
+	// leaves the current source, its rich clone and its caches untouched.
+	staged: rich.Rich_Store
+	rich_body: string
 	switch v in src {
 	case dv.Rich_Source:
 		if v.store == nil || !v.store.ready {
 			return Result{err = .Invalid_Data}
+		}
+		if cerr := rich.store_clone(&staged, v.store, s.allocator); cerr != .None {
+			return Result{err = from_rich(cerr)}
+		}
+		rich_body = v.text
+		if verr := validate_rich_elements(s, rich_body, rich.elements(&staged)); verr != .None {
+			rich.store_destroy(&staged)
+			return Result{err = verr}
 		}
 	case dv.Text_Source:
 	case ^stream.Stream:
@@ -330,12 +446,59 @@ bind :: proc(h: ^Host, src: dv.Source) -> Result {
 	}
 	ev, derr := dv.set_source(&s.view, src)
 	if derr != .None {
+		if staged.ready {
+			rich.store_destroy(&staged)
+		}
 		return Result{err = from_dv(derr)}
 	}
 	s.epoch += 1
-	retire_source_caches(s)
+	retire_source_caches(s) // destroys the previous rich clone, if any
+	if staged.ready {
+		s.rich_store = staged
+	}
 	reset_transient(s)
 	return Result{event = ev, redraw = true}
+}
+
+// rich_spans borrows the cloned rich spans of the current source.
+rich_spans :: proc(h: ^Host) -> ([]rich.Rich_Span, bool) {
+	if h == nil || h.s == nil || h.s.busy || !h.s.rich_store.ready {
+		return nil, false
+	}
+	return rich.spans(&h.s.rich_store), true
+}
+
+// rich_blocks borrows the cloned rich block entries of the current source.
+rich_blocks :: proc(h: ^Host) -> ([]rich.Block_Entry, bool) {
+	if h == nil || h.s == nil || h.s.busy || !h.s.rich_store.ready {
+		return nil, false
+	}
+	return rich.blocks(&h.s.rich_store), true
+}
+
+// mark_count and mark_at borrow one decoration mark from the committed
+// model (Rich layer first, then Search, in registration order).
+mark_count :: proc(h: ^Host, layer: dv.Layer) -> (uint, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return 0, false
+	}
+	return dv.mark_count(&h.s.view, layer)
+}
+
+mark_at :: proc(h: ^Host, layer: dv.Layer, ordinal: uint) -> (decor.Mark, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return {}, false
+	}
+	return dv.mark_at(&h.s.view, layer, ordinal)
+}
+
+// rich_elements borrows the cloned rich elements of the current source. It
+// ends at the next successful source replacement or destroy.
+rich_elements :: proc(h: ^Host) -> ([]rich.Rich_Element, bool) {
+	if h == nil || h.s == nil || h.s.busy || !h.s.rich_store.ready {
+		return nil, false
+	}
+	return rich.elements(&h.s.rich_store), true
 }
 
 refresh_stream :: proc(h: ^Host, st: ^stream.Stream, version: u64) -> Result {

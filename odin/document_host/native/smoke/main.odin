@@ -31,7 +31,6 @@ import dv "../../../document_view"
 import gpu "../../../../vendor/gekko/gpu"
 import text "../../../../vendor/gekko/text"
 import window "../../../../vendor/gekko/window"
-import rp "../../../rich_paint"
 
 DEADLINE :: 20 * time.Second
 PROCESS_DEADLINE :: 35 * time.Second
@@ -74,12 +73,11 @@ App :: struct {
 	sink:        Sink,
 	h:           host.Host,
 	h_ready:     bool,
-	layout:      native.Layout,
-	l_ready:     bool,
+	surface:     native.Surface,
+	s_ready:     bool,
+	client_view: rawptr,
 	tp:          text.Painter,
 	tp_ready:    bool,
-	painter:     rp.Painter,
-	p_ready:     bool,
 	events:      [8]Event,
 	n_events:    int,
 	real_events: int, // native events ignored during the smoke
@@ -94,8 +92,6 @@ App :: struct {
 	draw_seq:    u32,
 	draw_size:   [2]f64,
 	highlight:   [2]u64, // UTF-16 location and length painted in the last frame
-	draw:        native.Draw,
-	anchor:      int,
 	timer:       ^NS.Timer,
 	timer_block: ^NS.Block,
 }
@@ -126,18 +122,21 @@ h_init :: proc(w: ^window.Window, user: rawptr, nat: window.Native, renderer: ^g
 	if host.bind(&a.h, dv.Text_Source{text = BODY}).err != .None || host.dispatch(&a.h, host.Focus(true)).err != .None {
 		return false
 	}
-	if native.layout_init(&a.layout) != .None {
-		return false
-	}
-	a.l_ready = true
 	if text.painter_init(&a.tp, renderer) != .None {
 		return false
 	}
 	a.tp_ready = true
-	if rp.painter_init(&a.painter, renderer, &a.tp, context.allocator) != .None {
+	if native.surface_init(&a.surface, &a.h) != .None {
 		return false
 	}
-	a.p_ready = true
+	a.s_ready = true
+	if native.surface_attach(&a.surface, renderer, &a.tp) != .None {
+		return false
+	}
+	a.client_view = rawptr(nat.view)
+	if native.client_attach(a.client_view, &a.surface) != .None {
+		return false
+	}
 	block := NS.Block_createLocalWithParam(nil, tick)
 	if block == nil {
 		return false
@@ -169,36 +168,36 @@ h_close :: proc(w: ^window.Window, user: rawptr, nat: window.Native, reason: win
 		fmt.eprintfln("document_host smoke: closed early in stage %v", a.stage)
 		a.failed = true
 	}
-	if a.p_ready {
-		if a.draw.sequence != 0 {
+	if a.client_view != nil {
+		native.client_detach(a.client_view)
+		a.client_view = nil
+	}
+	if a.s_ready {
+		if a.surface.draw.sequence != 0 {
 			// Gekko drains the window before close. A discarded draw has
 			// no submitted sequence and must release the reservation via abort.
-			if native.poll_window(&a.draw, a.draw.sequence, window.gpu_snapshot(w)) != .None {
+			if native.surface_poll_window(&a.surface, window.gpu_snapshot(w)) != .None {
 				a.failed = true
 			}
-			if a.draw.sequence != 0 {
+			if a.surface.draw.sequence != 0 {
 				a.failed = true
-				// Keep the painter, text painter and layout alive if settlement
+				// Keep the Surface, text painter and Host alive if settlement
 				// cannot be established. Releasing them here could retire GPU
 				// resources while a submitted command still references them.
 				return
 			}
 		}
-		if rp.painter_destroy(&a.painter) != .None {
+		if native.surface_destroy(&a.surface) != .None {
 			a.failed = true
-			// The painter still owns or borrows its dependencies when destroy
+			// The Surface still owns or borrows its dependencies when destroy
 			// fails. Keep them alive rather than tearing them down underneath it.
 			return
 		}
-		a.p_ready = false
+		a.s_ready = false
 	}
 	if a.tp_ready {
 		text.painter_destroy(&a.tp)
 		a.tp_ready = false
-	}
-	if a.l_ready {
-		native.layout_destroy(&a.layout)
-		a.l_ready = false
 	}
 	if a.h_ready {
 		host.host_destroy(&a.h)
@@ -210,8 +209,8 @@ h_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	a := (^App)(user)
 	a.resizes += 1
 	a.last_resize = m
-	if a.h_ready && host.set_viewport(&a.h, f32(m.height)) != .None {
-		fail("could not update Host viewport")
+	if a.s_ready && native.surface_resize(&a.surface, i32(m.width), i32(m.height), f32(m.scale)) != .None {
+		fail("could not resize Surface")
 	}
 }
 
@@ -226,28 +225,17 @@ h_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		a.n_events += 1
 	}
 	#partial switch e.kind {
-	case .Down:
-		anchor, ok := native.index_at_point(&a.layout, &a.h, e.x, e.y)
-		if !ok {
-			fail("pointer down outside shaped layout")
-			return
+	case .Down, .Drag, .Up:
+		phase := host.Pointer_Phase.Down
+		if e.kind == .Drag {
+			phase = .Drag
 		}
-		a.anchor = anchor
-		result := host.set_selection16(&a.h, host.Range16{u64(anchor), 0}, false)
+		if e.kind == .Up {
+			phase = .Up
+		}
+		result := native.surface_pointer(&a.surface, phase, e.x, e.y)
 		if result.err != .None {
-			fail("could not apply pointer selection")
-			return
-		}
-	case .Drag, .Up:
-		head, ok := native.index_at_point(&a.layout, &a.h, e.x, e.y)
-		if !ok {
-			fail("drag outside shaped layout")
-			return
-		}
-		lo, hi := min(a.anchor, head), max(a.anchor, head)
-		result := host.set_selection16(&a.h, host.Range16{u64(lo), u64(hi - lo)}, head < a.anchor)
-		if result.err != .None {
-			fail("could not apply drag selection")
+			fail("could not apply pointer selection through Surface")
 			return
 		}
 	}
@@ -263,7 +251,7 @@ h_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	}
 	a.last_scroll = e
 	a.scrolls += 1
-	if host.scroll_by(&a.h, f32(-e.dy)) != .None {
+	if native.surface_scroll(&a.surface, f32(-e.dy)) != .None {
 		fail("could not forward scroll to Host")
 		return
 	}
@@ -288,21 +276,25 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	a := (^App)(user)
 	m := f.metrics
 	logical := [2]f64{m.width, m.height}
-	if a.draw.sequence != 0 {
+	if a.surface.draw.sequence != 0 {
 		return window.defer_frame(w)
 	}
 	// Retire shaped hit geometry when the drawable scale changes, even if
 	// the logical content size stays the same.
-	view, lerr := native.layout_host(&a.layout, &a.h, i32(m.width), i32(m.height), scale = f32(m.scale))
+	if native.surface_resize(&a.surface, i32(m.width), i32(m.height), f32(m.scale)) != .None {
+		fail("surface_resize failed")
+		return false
+	}
+	view, lerr := native.surface_prepare(&a.surface)
 	if lerr != .None {
-		fail("layout_host failed")
+		fail("surface_prepare failed")
 		return false
 	}
 	sel, _ := host.selection16(&a.h)
 	clear := gpu.Clear_Color{0.9, 0.85, 0.7, 1}
-	_, err := native.encode_draw(&a.draw, &a.painter, native.window_target(f), view, clear, f.sequence)
+	_, err := native.surface_encode(&a.surface, native.window_target(f), clear, f.sequence)
 	if err != .None {
-		fail(fmt.tprintf("encode_document: %v", err))
+		fail(fmt.tprintf("surface_encode: %v", err))
 		return false
 	}
 	a.frames += 1
@@ -315,7 +307,7 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 }
 
 settled :: proc(a: ^App, snap: window.Gpu_Snapshot) -> bool {
-	return a.frames >= 1 && a.draw.sequence == 0 && snap.settled && snap.submitted > 0 && a.draw_seq == snap.submitted
+	return a.frames >= 1 && a.surface.draw.sequence == 0 && snap.settled && snap.submitted > 0 && a.draw_seq == snap.submitted
 }
 
 tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
@@ -332,8 +324,8 @@ tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 		return
 	}
 	snap := window.gpu_snapshot(w)
-	if a.draw.sequence != 0 {
-		err := native.poll_window(&a.draw, a.draw.sequence, snap)
+	if a.surface.draw.sequence != 0 {
+		err := native.surface_poll_window(&a.surface, snap)
 		if err != .None && err != .Busy {
 			fail(fmt.tprintf("poll_window: %v", err))
 			return
@@ -476,7 +468,10 @@ main :: proc() {
 		os.exit(2)
 	}
 	wd := thread.create_and_start(watchdog)
-	cfg := window.Config{title = "document_host smoke", width = 320, height = 200, activate = false}
+	cfg := window.Config {
+		title = "document_host smoke", width = 320, height = 200, activate = false,
+		key_mode = .Text_Client, installer = native.client_installer,
+	}
 	hooks := window.Hooks {
 		init    = h_init,
 		resize  = h_resize,
