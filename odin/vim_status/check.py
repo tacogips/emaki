@@ -15,7 +15,7 @@ RAVEN = ROOT / '.raven'
 STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', 'speed', 'deps', 'native', 'mutations', 'editor')
 # Deliberate coverage inventory: changes to either suite require reviewing this
 # count, so a silently omitted test cannot produce acceptance evidence.
-ODIN_TEST_COUNTS = (23, 23)
+ODIN_TEST_COUNTS = (23, 24)
 MUTANT_NAMES = ('search-backward-prefix', 'split-quarter-edge', 'lease-release-generation',
                 'cache-find-scale', 'suffix-pen-clamp', 'bounded-text-control-space',
                 'seam-rounding', 'victim-reader-protection', 'admission-publish-before-callback',

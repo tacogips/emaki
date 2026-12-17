@@ -885,3 +885,85 @@ test_native_hop_two_hosts_are_isolated :: proc(t: ^testing.T) {
 	h_key(b.view, "\x1b", 53, 0)
 	testing.expect_value(t, h_phase(b.h), hop.Phase.Idle)
 }
+
+// Vim status-bar host exclusions on the windowless native fixture (Vim on):
+// pointer/scroll deliveries inside the bar never reach the editor, a drag
+// that enters the bar loses capture instead of extending the selection,
+// tracked-geometry mismatches force re-preparation, and a suspended
+// (zero-size) geometry blocks Vim key dispatch before the engine.
+@(test)
+test_native_vim_status_host_exclusions :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true)
+	defer fixture_destroy(f)
+	h := f.h
+
+	// Geometry prepares and is tracked with the Vim bar present.
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect(t, h.geometry_valid && h.geometry_present, "tracked Vim geometry")
+	_, layout, lerr := host_params(h, h.metrics)
+	testing.expect_value(t, lerr, metalview.Error.None)
+	testing.expect(t, layout.present && layout.editor.height > 0 && layout.editor.height < layout.logical.y, "split with a bar")
+	bar_y := layout.editor.height + 5
+	testing.expect(t, status_bar_hit(layout, 10, bar_y), "probe point is in the bar")
+
+	sel0 := editor.engine_selection(&h.eng)
+	rev0 := editor.engine_revision(&h.eng)
+
+	// Pointer deliveries in the bar are inert (Edit mode: synthetic events pass the smoke filter).
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Down, x = 10, y = bar_y})
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = 10, y = bar_y})
+	host_pointer(nil, h, window.Pointer{kind = .Up, x = 10, y = bar_y})
+	h.mode = .Smoke
+	testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
+	testing.expect_value(t, editor.engine_revision(&h.eng), rev0)
+
+	// Scroll in the bar does not move the editor.
+	scroll0 := editor.engine_scroll_top(&h.eng)
+	h.smoke.injecting = true
+	host_scroll(nil, h, window.Scroll{x = 10, y = bar_y, dx = 0, dy = 60, precise = true})
+	h.smoke.injecting = false
+	testing.expect_value(t, editor.engine_scroll_top(&h.eng), scroll0)
+
+	// An editor Down at a measured offset selects there (the smoke Select pattern).
+	x1, top, hh, ok1 := point_of_offset(h, 1)
+	testing.expect(t, ok1, "geometry for offset 1")
+	ey := f64(top + hh * 0.5)
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
+	h.mode = .Smoke
+	sel1 := editor.engine_selection(&h.eng)
+	testing.expect(t, sel1.anchor == 1 && sel1.head == 1, "editor Down selected offset 1")
+
+	// Dragging into the bar cancels capture; the selection is not extended there.
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = bar_y})
+	testing.expect(t, !h.view.adapter.dragging, "drag into the bar cancelled capture")
+	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+	host_pointer(nil, h, window.Pointer{kind = .Up, x = f64(x1) + 0.25, y = ey})
+	h.mode = .Smoke
+	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+
+	// A tracked-metrics mismatch (one backing pixel) forces re-preparation and retracks.
+	h.metrics.pixel_w += 1
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect_value(t, h.geometry_metrics.pixel_w, h.metrics.pixel_w)
+	testing.expect(t, h.geometry_valid && h.geometry_present, "retracked after mismatch")
+	h.metrics.pixel_w -= 1
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+
+	// Zero-size (suspended) geometry blocks Vim dispatch before the engine.
+	saved := h.metrics
+	h.metrics = window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99}
+	h_key(f.view, "i", 34, 0)
+	snap, _ := editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Normal)
+	h.metrics = saved
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	h_key(f.view, "i", 34, 0)
+	snap, _ = editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Insert)
+	h_key(f.view, "\x1b", 53, 0)
+}
