@@ -214,6 +214,14 @@ def main():
                                          ["mise", "exec", "--", "python", "-B", "-m", "unittest",
                                           "odin/widgets/check_test.py"]], path):
             failures.append("deps-partial")
+        controls = [base + ["python", "-B", "odin/widgets/witness/check.py", str(path)]]
+        if (run_stage("mutations", controls, path, timeout=1200)
+                and "verified edge and staleRelease deltas" in
+                (path / "mutations.log").read_text().splitlines()):
+            stages["mutations"] = "mutations.log"
+            del missing["mutations"]
+        else:
+            failures.append("mutations")
         if failures:
             print("FAIL: stages failed: " + ", ".join(failures), file=sys.stderr)
         # Partial logs are deliberately not registered as completed stages.
