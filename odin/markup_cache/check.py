@@ -429,8 +429,11 @@ def stage_tsan():
     env = {"PATH": str(clang.parent) + os.pathsep + BASE_ENV["PATH"]}
     exe = OUT / "tsan-control"
     run("odin", "build", PKG / "tsan_control", "-vet", "-debug", "-sanitize:thread", f"-out:{exe}", env=env, label="build tsan control")
-    racy = run(exe, "race", expect=None, label="tsan racing control")
-    if racy.returncode == 0 or "ThreadSanitizer: data race" not in racy.stdout:
+    # Darwin can abort on a sanitizer finding. Require a distinct normal
+    # exit status plus the actual race report, never an arbitrary crash.
+    race_env = {"TSAN_OPTIONS": "abort_on_error=0:halt_on_error=1:exitcode=66"}
+    racy = run(exe, "race", expect=66, env=race_env, label="tsan racing control")
+    if "WARNING: ThreadSanitizer: data race" not in racy.stdout:
         fail("the intentionally racing control was not reported as ThreadSanitizer: data race")
     twin = run(exe, "sync", label="tsan synchronized twin")
     if "ThreadSanitizer" in twin.stdout or "tsan_control: sync counter=2" not in twin.stdout:
