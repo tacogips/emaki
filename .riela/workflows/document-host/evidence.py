@@ -3,7 +3,7 @@ import json
 import re
 
 GROUPS = {"lean", "vectors", "odin test", "example", "deps", "quint", "replay",
-          "mutations", "native_render", "allocation"}
+          "publication_replay", "interaction_replay", "mutations", "native_render", "allocation"}
 
 
 def audit(base, previous, transcript):
@@ -26,6 +26,10 @@ def audit(base, previous, transcript):
     missing = GROUPS.difference(passed)
     if missing:
         raise ValueError("missing groups " + ", ".join(sorted(missing)))
+    for model, minimum in (("input", 106), ("publication", 117), ("interaction", 104)):
+        rows = re.findall(rf"(?m)^Replayed (\d+) traces \(document_host_{model}\) leaks=0 bad_frees=0$", end)
+        if sum(int(n) >= minimum for n in rows) < 2:
+            raise ValueError("missing replay evidence for " + model)
     paths = [p for p in base.glob("document-host-*/commands.log")
              if str(p) == data.get("log") and p.parent not in previous
              and not p.is_symlink() and not p.parent.is_symlink()]

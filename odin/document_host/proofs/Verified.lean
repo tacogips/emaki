@@ -1,0 +1,279 @@
+/-
+  odin/document_host proofs: the integer decisions behind UTF-16 range checks, slot fitting,
+  stack accumulation, the Vim count cap and prefix flooring.
+
+  Each definition mirrors one production helper:
+
+  * `checkedOk`, `checkedEnd` - `checked_end` in ranges.odin;
+  * `fitW`, `fitH`            - `fit_slot` in geometry.odin (natural sizes are positive integers);
+  * `stackOk`                 - `stack_step` in geometry.odin;
+  * `capCount`                - the `COUNT_MAX` clamp in `vim_step` (vim.odin);
+  * `floorPos`                - `floor_prefix` in ranges.odin over a strictly increasing unit list.
+
+  NOT proved here: Unicode segmentation, native text metrics, float to lattice conversion, memory
+  safety and pixels. The Oracle vectors compare the Odin helpers on those inputs.
+-/
+
+namespace Emaki.DocumentHost
+
+def checkedOk (start len limit : Nat) : Bool := decide (start ≤ limit ∧ len ≤ limit - start)
+def checkedEnd (start len : Nat) : Nat := start + len
+
+theorem checkedOk_iff (start len limit : Nat) :
+    checkedOk start len limit = true ↔ start + len ≤ limit := by
+  unfold checkedOk
+  rw [decide_eq_true_iff]
+  constructor
+  · intro h
+    omega
+  · intro h
+    omega
+
+theorem checkedEnd_contained (start len limit : Nat) (h : checkedOk start len limit = true) :
+    start ≤ checkedEnd start len ∧ checkedEnd start len ≤ limit := by
+  have := (checkedOk_iff start len limit).mp h
+  unfold checkedEnd
+  omega
+
+def fitW (w avail : Nat) (fit : Bool) : Nat := if fit then min w avail else w
+
+def fitH (h w w' : Nat) : Nat := if w' = w then h else max 1 (h * w' / w)
+
+theorem fitW_le (w avail : Nat) (fit : Bool) : fitW w avail fit ≤ w := by
+  unfold fitW
+  split
+  · exact Nat.min_le_left _ _
+  · exact Nat.le_refl _
+
+theorem fitW_pos (w avail : Nat) (fit : Bool) (hw : 1 ≤ w) (ha : 1 ≤ avail) :
+    1 ≤ fitW w avail fit := by
+  unfold fitW
+  split
+  · exact Nat.le_min.mpr ⟨hw, ha⟩
+  · exact hw
+
+theorem fitH_pos (h w w' : Nat) (hh : 1 ≤ h) : 1 ≤ fitH h w w' := by
+  unfold fitH
+  split
+  · exact hh
+  · omega
+
+theorem fitH_le (h w w' : Nat) (hh : 1 ≤ h) (hw : w' ≤ w) : fitH h w w' ≤ h := by
+  unfold fitH
+  split
+  · exact Nat.le_refl _
+  · have hq : h * w' / w ≤ h := by
+      apply Nat.div_le_of_le_mul
+      rw [Nat.mul_comm w h]
+      exact Nat.mul_le_mul_left h hw
+    omega
+
+def stackOk (total h limit : Nat) : Bool := decide (1 ≤ h ∧ total + h ≤ limit)
+
+theorem stackOk_iff (total h limit : Nat) :
+    stackOk total h limit = true ↔ (1 ≤ h ∧ total + h ≤ limit) := by
+  unfold stackOk
+  rw [decide_eq_true_iff]
+
+theorem stackOk_grows (total h limit : Nat) (ok : stackOk total h limit = true) :
+    total < total + h ∧ total + h ≤ limit := by
+  have := (stackOk_iff total h limit).mp ok
+  omega
+
+def capCount (c d : Nat) : Nat := min (c * 10 + d) 10000
+
+theorem capCount_le (c d : Nat) : capCount c d ≤ 10000 := by
+  unfold capCount
+  exact Nat.min_le_right _ _
+
+/-- Each axis of `visible_intersection` is contained in both input intervals.
+    This is a containment property even when the intersection has no area; the
+    caller must separately require the lower endpoint to be strictly smaller. -/
+theorem intersection_axis_contained (a0 a1 b0 b1 : Int) :
+    a0 ≤ max a0 b0 ∧ b0 ≤ max a0 b0 ∧
+    min a1 b1 ≤ a1 ∧ min a1 b1 ≤ b1 := by
+  omega
+
+/-- The identity fields used by the publication admission helper. -/
+structure PublicationIdentity where
+  lifetime : Nat
+  sourceEpoch : Nat
+  generation : Nat
+  geometry : Nat
+  textRevision : Nat
+  serial : Nat
+  deriving DecidableEq
+
+def admission (current candidate : PublicationIdentity) (latest : Nat) (used : Bool) : Bool :=
+  decide (used = false ∧ candidate = current ∧ candidate.serial = latest ∧ candidate.serial ≠ 0)
+
+/-- Admission cannot accept a used, stale, or zero-serial ticket. -/
+theorem admission_sound (current candidate : PublicationIdentity) (latest : Nat) (used : Bool)
+    (h : admission current candidate latest used = true) :
+    used = false ∧ candidate = current ∧ candidate.serial = latest ∧ candidate.serial ≠ 0 := by
+  unfold admission at h
+  rw [decide_eq_true_iff] at h
+  exact h
+
+/-- A current, unused, newest nonzero ticket is admitted. -/
+theorem admission_complete (current candidate : PublicationIdentity) (latest : Nat) (used : Bool)
+    (h : used = false ∧ candidate = current ∧ candidate.serial = latest ∧ candidate.serial ≠ 0) :
+    admission current candidate latest used = true := by
+  unfold admission
+  rw [decide_eq_true_iff]
+  exact h
+
+/-- Number of prefix positions whose unit count is at most the request, minus one. For a list
+    that starts with 0 and is strictly increasing this is the greatest such position. -/
+def floorPos (us : List Nat) (want : Nat) : Nat := (us.filter (fun u => decide (u ≤ want))).length - 1
+
+theorem floorPos_zero (us : List Nat) : floorPos us 0 ≤ us.length := by
+  unfold floorPos
+  have := List.length_filter_le (fun u => decide (u ≤ 0)) us
+  omega
+
+/-- The returned index is bounded for every request, not just zero. This does
+    not establish greatest-prefix correctness, which also needs ordering and a
+    zero sentinel. -/
+theorem floorPos_bounded (us : List Nat) (want : Nat) : floorPos us want ≤ us.length := by
+  unfold floorPos
+  have := List.length_filter_le (fun u => decide (u ≤ want)) us
+  omega
+
+/-- `visible_intersection` has positive area exactly when both rectangles have positive area and overlap on both axes.
+    Production `visible_intersection` in geometry.odin returns this positive
+    intersection or ok = false. -/
+theorem visible_intersection_pos (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 : Int) :
+    (max ax0 bx0 < min ax1 bx1 ∧ max ay0 by0 < min ay1 by1) ↔
+    (ax0 < ax1 ∧ ay0 < ay1 ∧ bx0 < bx1 ∧ by0 < by1 ∧
+     ax0 < bx1 ∧ bx0 < ax1 ∧ ay0 < by1 ∧ by0 < ay1) := by
+  omega
+
+/-- Band tops/heights by index. The spec of `row_window` in geometry.odin:
+    indices below n whose band intersects the nonempty clip (t, b). -/
+def windowSpec (n : Nat) (y h : Nat → Int) (t b : Int) : List Nat :=
+  (List.range n).filter (fun i => decide (t < b ∧ t < y i + h i ∧ y i < b))
+
+theorem mem_windowSpec {n : Nat} {y h : Nat → Int} {t b : Int} {i : Nat} :
+    i ∈ windowSpec n y h t b ↔ i < n ∧ t < b ∧ t < y i + h i ∧ y i < b := by
+  simp only [windowSpec, List.mem_filter, List.mem_range, decide_eq_true_iff]
+
+/-- An empty or reversed clip admits no band. -/
+theorem windowSpec_empty_clip {n : Nat} {y h : Nat → Int} {t b : Int}
+    (hempty : ¬ t < b) (i : Nat) : i ∉ windowSpec n y h t b := by
+  intro hi
+  have hmem := mem_windowSpec.mp hi
+  exact hempty hmem.2.1
+
+/-- A caret stop reduced to its comparison key: (distance, byte, secondary, ordinal).
+    Production `choose_stop`/`stop_less` in geometry.odin minimises exactly this
+    lexicographic key, with `sec01 = if secondary then 1 else 0` (primary wins). -/
+structure StopKey where
+  dist : Nat
+  byte : Nat
+  sec01 : Nat
+  ord : Nat
+  deriving DecidableEq
+
+/-- Lexicographic strict order on numeric stop keys. -/
+def lessQ (d1 b1 s1 o1 d2 b2 s2 o2 : Nat) : Prop :=
+  d1 < d2 ∨ (d1 = d2 ∧ (b1 < b2 ∨ (b1 = b2 ∧ (s1 < s2 ∨ (s1 = s2 ∧ o1 < o2)))))
+
+def lessKey (a b : StopKey) : Prop :=
+  lessQ a.dist a.byte a.sec01 a.ord b.dist b.byte b.sec01 b.ord
+
+instance (a b : StopKey) : Decidable (lessKey a b) := by
+  unfold lessKey lessQ
+  infer_instance
+
+theorem lessKey_irrefl (a : StopKey) : ¬ lessKey a a := by
+  intro h
+  unfold lessKey lessQ at h
+  omega
+
+theorem lessKey_trans {a b c : StopKey} (h1 : lessKey a b) (h2 : lessKey b c) :
+    lessKey a c := by
+  unfold lessKey lessQ at *
+  omega
+
+theorem lessKey_asymm {a b : StopKey} (h1 : lessKey a b) : ¬ lessKey b a := by
+  intro h2
+  unfold lessKey lessQ at *
+  omega
+
+/-- The fold step of `choose_stop`: keep the better of incumbent and candidate. -/
+def stepBest (best s : StopKey) : StopKey :=
+  if lessKey s best then s else best
+
+theorem stepBest_mem {best s : StopKey} :
+    stepBest best s = best ∨ stepBest best s = s := by
+  unfold stepBest
+  split
+  · exact Or.inr rfl
+  · exact Or.inl rfl
+
+theorem foldl_mem (best : StopKey) (xs l : List StopKey) (hb : best ∈ l)
+    (hl : ∀ x ∈ xs, x ∈ l) : xs.foldl stepBest best ∈ l := by
+  induction xs generalizing best with
+  | nil => exact hb
+  | cons x xs ih =>
+    show xs.foldl stepBest (stepBest best x) ∈ l
+    apply ih
+    · cases stepBest_mem (best := best) (s := x) with
+      | inl h => rw [h]; exact hb
+      | inr h => rw [h]; exact hl x (by simp)
+    · intro y hy
+      exact hl y (List.mem_cons.mpr (Or.inr hy))
+
+theorem foldl_min (best : StopKey) (xs : List StopKey) (s : StopKey) :
+    s = best ∨ s ∈ xs → ¬ lessKey s (xs.foldl stepBest best) := by
+  induction xs generalizing best s with
+  | nil =>
+    simp only [List.foldl_nil, List.not_mem_nil, or_false]
+    rintro rfl
+    exact lessKey_irrefl _
+  | cons x xs ih =>
+    simp only [List.foldl_cons, List.mem_cons]
+    intro hs
+    by_cases h : lessKey x best
+    · rw [show stepBest best x = x from ite_eq_left h]
+      rcases hs with rfl | hx
+      · exact fun hl => ih x x (.inl rfl) (lessKey_trans h hl)
+      · exact ih x s hx
+    · rw [show stepBest best x = best from ite_eq_right h]
+      rcases hs with hb | hx | ht
+      · exact ih best s (.inl hb)
+      · subst s
+        have hn := ih best best (.inl rfl)
+        unfold lessKey lessQ at *
+        omega
+      · exact ih best s (.inr ht)
+
+/-- `choose_stop` over a nonempty stop list: fold from the head. -/
+def chooseStop : List StopKey → Option StopKey
+  | [] => none
+  | x :: xs => some (xs.foldl stepBest x)
+
+theorem chooseStop_mem {l : List StopKey} {w : StopKey}
+    (hw : chooseStop l = some w) : w ∈ l := by
+  cases l with
+  | nil => simp [chooseStop] at hw
+  | cons x xs =>
+    simp only [chooseStop, Option.some.injEq] at hw
+    rw [← hw]
+    exact foldl_mem x xs (x :: xs) (by simp) (fun y hy => List.mem_cons.mpr (Or.inr hy))
+
+/-- Winner minimality: no stop in the list is strictly better than the winner. -/
+theorem chooseStop_minimal {l : List StopKey} {w s : StopKey}
+    (hw : chooseStop l = some w) (hs : s ∈ l) : ¬ lessKey s w := by
+  cases l with
+  | nil => simp [chooseStop] at hw
+  | cons x xs =>
+    simp only [chooseStop, Option.some.injEq] at hw
+    rw [← hw]
+    apply foldl_min
+    cases List.mem_cons.mp hs with
+    | inl heq => exact Or.inl heq
+    | inr hmem => exact Or.inr hmem
+
+end Emaki.DocumentHost

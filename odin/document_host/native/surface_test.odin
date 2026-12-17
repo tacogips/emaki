@@ -1,0 +1,296 @@
+#+build darwin
+#+test
+package document_host_native
+
+// Surface lifecycle, typed provider dispatch, placeholder fallback, selected
+// outline and frame poisoning through real Gekko readbacks. Expected pixels
+// come from the fixed synthetic media rects below, not from the dispatch.
+
+import "core:math"
+import "core:testing"
+import NS "core:sys/darwin/Foundation"
+
+import host ".."
+import dv "../../document_view"
+import gpu "../../../vendor/gekko/gpu"
+import gt "../../../vendor/gekko/gputest"
+import text "../../../vendor/gekko/text"
+import rf "../../../tests/render_frame"
+import lasso "../../lasso"
+import rich "../../rich"
+import rp "../../rich_paint"
+
+Provider_Rec :: struct {
+	image_calls:   int,
+	fail_image:    bool,
+	last_id:       u64,
+	last_selected: bool,
+	last_from:     uint,
+	last_to:       uint,
+	last_src:      string,
+	last_slot_y:   f64,
+	last_slot_h:   f64,
+}
+
+record_image :: proc(user: rawptr, request: ^Block_Request, image: rich.Image) -> Provider_Result {
+	rec := (^Provider_Rec)(user)
+	rec.image_calls += 1
+	rec.last_id = request.id
+	rec.last_selected = request.selected
+	rec.last_from = request.marker_from
+	rec.last_to = request.marker_to
+	rec.last_src = image.src
+	rec.last_slot_y = request.media.slot.y
+	rec.last_slot_h = request.media.slot.height
+	if rec.fail_image {
+		return .Failed
+	}
+	// Patterned provider: 10pt stripes anchored at the full slot top, so
+	// band phase is fixed by the slot, not by the clip.
+	slot := request.media.slot
+	for band in 0 ..< 2 {
+		color: [4]f32 = {0, 1, 0, 1} if band == 0 else {0, 0, 1, 1}
+		bound := gpu.Rect{slot.x, slot.y + f64(band) * 10, slot.width, 10}
+		if !emit_block_quad(request, bound, color) {
+			return .Failed
+		}
+	}
+	return .Drawn
+}
+
+rp_color :: proc() -> [4]f32 {
+	return {0, 1, 0, 1}
+}
+
+render_surface :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, w: int, h: int, scale: int) -> (img: Image, ok: bool) {
+	pool := NS.AutoreleasePool.alloc()->init()
+	defer pool->drain()
+	pixels := [2]int{w * scale, h * scale}
+	tr := new(rf.Frame, context.temp_allocator)
+	if !testing.expect_value(t, rf.begin(tr, fixture, pixels), gt.Status.Ok) {
+		return
+	}
+	defer rf.release(tr)
+	clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
+	dst := Target{gt.renderer(fixture), tr.cmd, tr.pass, pixels, {f64(w), f64(h)}}
+	seq, err := surface_encode_published(s, dst, clear, 1)
+	if !testing.expectf(t, err == .None && seq != 0, "surface_encode_published: %v seq=%d", err, seq) {
+		return
+	}
+	if !testing.expect_value(t, gt.stage_bgra(&tr.work, tr.size), gt.Status.Ok) ||
+	   !testing.expect_value(t, gt.commit(&tr.work), gt.Status.Ok) {
+		testing.expect_value(t, surface_abandoned(s, seq), rp.Error.None)
+		return
+	}
+	tr.submitted = true
+	testing.expect_value(t, surface_poll_window(s, {submitted = 1}), rp.Error.Busy)
+	status_ok := testing.expect_value(t, gt.wait(&tr.work), gt.Status.Ok)
+	testing.expect_value(t, surface_poll_window(s, {submitted = 1, finished = 1, completed = 1, settled = true}), rp.Error.None)
+	testing.expect_value(t, s.draw.sequence, u64(0))
+	if !status_ok {
+		return
+	}
+	bytes, tst := gt.take_bgra(&tr.work, context.temp_allocator)
+	if !testing.expect_value(t, tst, gt.Status.Ok) {
+		return
+	}
+	if !testing.expect_value(t, len(bytes), pixels.x * pixels.y * 4) {
+		return
+	}
+	for i := 0; i < len(bytes); i += 4 {
+		bytes[i], bytes[i + 2] = bytes[i + 2], bytes[i]
+	}
+	return Image{w = pixels.x, h = pixels.y, px = bytes}, true
+}
+
+pixel_is :: proc(img: Image, x, y: int, rgb: [3]int) -> bool {
+	o := 4 * (y * img.w + x)
+	return int(img.px[o]) == rgb[0] && int(img.px[o + 1]) == rgb[1] && int(img.px[o + 2]) == rgb[2]
+}
+
+@(test)
+surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
+	// Pure dispatch decisions before any GPU work.
+	probe_img := rich.Rich_Element{id = 1, media = rich.Image{src = "x"}}
+	testing.expect_value(t, provider_action_for(Providers{}, probe_img), provider_action.Placeholder)
+	testing.expect_value(t, provider_action_for(Providers{image = record_image}, probe_img), provider_action.Call_Image)
+	bad_el := rich.Rich_Element{id = 2}
+	testing.expect_value(t, provider_action_for(Providers{}, bad_el), provider_action.Failed)
+
+	h: host.Host
+	testing.expect_value(t, host.host_init(&h), host.Error.None)
+	defer host.host_destroy(&h)
+	body := "a￼b￼c"
+	store: rich.Rich_Store
+	rich.store_init(&store)
+	defer rich.store_destroy(&store)
+	items := []rich.Rich_Element{
+		{id = 3, pos = 1, display = .Block, media = rich.Image{src = "img"}, metrics = {width = 30, height = 20}},
+		{id = 4, pos = 5, display = .Block, media = rich.Video{src = "clip", duration_ms = 100}, metrics = {width = 30, height = 20}},
+	}
+	testing.expect_value(t, rich.store_restore(&store, body, nil, nil, items), rich.Error.None)
+	testing.expect_value(t, host.bind(&h, dv.Rich_Source{text = body, store = &store}).err, host.Error.None)
+	rich.store_destroy(&store) // dispatch reads the Host clone
+	testing.expect_value(t, host.set_selection16(&h, {location = 1, length = 1}, false).err, host.Error.None)
+
+	fixture: gt.Fixture
+	if !testing.expect_value(t, gt.init(&fixture), gt.Status.Ok) {
+		return
+	}
+	defer testing.expect_value(t, gt.destroy(&fixture), gt.Status.Ok)
+	renderer := gt.renderer(&fixture)
+	tp: text.Painter
+	if e := text.painter_init(&tp, renderer); !testing.expectf(t, e == .None, "text.painter_init: %v", e) {
+		return
+	}
+	defer text.painter_destroy(&tp)
+
+	rec: Provider_Rec
+	s: Surface
+	testing.expect_value(t, surface_init(&s, &h, Providers{user = &rec, image = record_image}), Error.None)
+	defer surface_destroy(&s)
+	testing.expect_value(t, surface_init(&s, &h), Error.Layout)
+	testing.expect_value(t, surface_attach(&s, renderer, &tp), Error.None)
+	testing.expect_value(t, surface_attach(&s, renderer, &tp), Error.Bad_Input)
+	testing.expect_value(t, surface_resize(&s, 100, 60, 1), Error.None)
+	surface_set_fit(&s, true)
+	stamp, perr := surface_prepare_published(&s)
+	testing.expect_value(t, perr, Error.None)
+	// Geometry below comes from the Host's published slots, not hand-written rects.
+	slots, slots_ok := host.media_slots(&h)
+	testing.expect(t, slots_ok && len(slots) == 2)
+	if !slots_ok || len(slots) != 2 {
+		return
+	}
+	slot0, slot1 := slots[0], slots[1]
+	testing.expect(t, slot0.id == 3 && slot0.w == 30 && slot0.h == 20 && slot0.y > 0)
+	testing.expect(t, slot1.id == 4 && slot1.w == 30 && slot1.h == 20 && slot1.y == slot0.y + 20)
+	y0 := int(slot0.y)
+	y1 := int(slot1.y)
+	frame0, frame_ok := surface_frame(&s)
+	testing.expect(t, frame_ok)
+	found_media := 0
+	for target in frame0.targets {
+		if target.kind == .Media {
+			found_media += 1
+			testing.expect(t, target.box == lasso.Box{0, i32(math.floor(slot0.y)), 30, i32(math.ceil(slot0.y + 20))} || target.id == 4)
+		}
+	}
+	testing.expect_value(t, found_media, 2)
+	_ = stamp
+
+	for scale in ([2]int{1, 2}) {
+		img, ok := render_surface(t, &fixture, &s, 100, 60, scale)
+		if !ok {
+			return
+		}
+		testing.expect(t, pixel_is(img, 15 * scale, (y0 + 5) * scale, {0, 255, 0}), "image provider quad")
+		testing.expect(t, pixel_is(img, 15 * scale, (y0 + 15) * scale, {0, 0, 255}), "pattern second band anchored at slot top")
+		testing.expect(t, pixel_is(img, 0, y0 * scale, {0, 0, 0}), "selected outline corner")
+		testing.expect(t, pixel_is(img, 15 * scale, (y1 + 5) * scale, {255, 0, 255}), "nil video provider placeholder")
+		testing.expect(t, is_clear(img, 35 * scale, (y0 + 5) * scale), "clear right of image slot")
+		testing.expect(t, is_clear(img, 35 * scale, (y1 + 5) * scale), "clear right of placeholder slot")
+		testing.expect(t, is_clear(img, 90 * scale, 5 * scale), "clear beyond text row")
+	}
+	testing.expect_value(t, rec.image_calls, 2)
+	testing.expect(t, rec.last_id == 3 && rec.last_selected && rec.last_from == 1 && rec.last_to == 4 && rec.last_src == "img" &&
+		rec.last_slot_y == slot0.y && rec.last_slot_h == slot0.h)
+
+	// A Failed result poisons the encode: no sequence, Surface idle, and a
+	// later encode with the provider healed succeeds again.
+	rec.fail_image = true
+	{
+		pool := NS.AutoreleasePool.alloc()->init()
+		defer pool->drain()
+		tr := new(rf.Frame, context.temp_allocator)
+		if !testing.expect_value(t, rf.begin(tr, &fixture, {100, 60}), gt.Status.Ok) {
+			return
+		}
+		defer rf.release(tr)
+		clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
+		dst := Target{gt.renderer(&fixture), tr.cmd, tr.pass, {100, 60}, {100, 60}}
+		seq, serr := surface_encode_published(&s, dst, clear, 1)
+		testing.expect(t, seq == 0 && serr == .Encode)
+		testing.expect_value(t, s.draw.sequence, u64(0))
+	}
+	rec.fail_image = false
+	healed, healed_ok := render_surface(t, &fixture, &s, 100, 60, 1)
+	testing.expect(t, healed_ok && pixel_is(healed, 15, y0 + 5, {0, 255, 0}))
+	testing.expect_value(t, rec.image_calls, 4)
+	sstats, sstats_ok := surface_stats(&s)
+	testing.expect(t, sstats_ok && sstats.shaped_lines == 1 && sstats.panels_encoded >= 6 &&
+		sstats.provider_calls >= 5 && sstats.provider_fallbacks >= 3 &&
+		sstats.glyph_misses > 0 && sstats.glyph_uploads > 0)
+
+	// Detach is blocked while a draw is outstanding, then succeeds after
+	// abandonment; destroy is idempotent afterwards.
+	{
+		pool := NS.AutoreleasePool.alloc()->init()
+		defer pool->drain()
+		tr := new(rf.Frame, context.temp_allocator)
+		if !testing.expect_value(t, rf.begin(tr, &fixture, {100, 60}), gt.Status.Ok) {
+			return
+		}
+		defer rf.release(tr)
+		clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
+		dst := Target{gt.renderer(&fixture), tr.cmd, tr.pass, {100, 60}, {100, 60}}
+		seq, serr := surface_encode_published(&s, dst, clear, 1)
+		testing.expect(t, seq != 0 && serr == .None)
+		testing.expect_value(t, surface_detach(&s), Error.Busy)
+		testing.expect_value(t, surface_destroy(&s), Error.Busy)
+		testing.expect_value(t, surface_abandoned(&s, seq), rp.Error.None)
+	}
+	// Media hit testing through the published slots: nearer endpoint by x,
+	// marker selection on pointer down, and exact marker bounds.
+	hit_slot, hit_ok := surface_media_at_point(&s, 15, slot1.y + 5)
+	testing.expect(t, hit_ok && hit_slot.id == 4)
+	_, miss_ok := surface_media_at_point(&s, 35, slot1.y + 5)
+	testing.expect(t, !miss_ok)
+	left_u, left_ok := surface_character_index16(&s, 5, slot1.y + 5)
+	right_u, right_ok := surface_character_index16(&s, 25, slot1.y + 5)
+	testing.expect(t, left_ok && left_u == 3 && right_ok && right_u == 4)
+	bx0, by0, bx1, by1, media_actual, bounds_ok := surface_bounds16(&s, {location = 3, length = 1})
+	testing.expect(t, bounds_ok && bx0 == 0 && by0 == slot1.y && bx1 == 30 && by1 == slot1.y + 20 && media_actual.location == 3 && media_actual.length == 1)
+	// Text bounds from the per-line plans: first letter and the caret at 0.
+	tx0, ty0, tx1, ty1, text_actual, text_ok := surface_bounds16(&s, {location = 0, length = 1})
+	testing.expect(t, text_ok && tx0 == 0 && tx1 > tx0 && ty0 == 0 && ty1 > ty0 && text_actual.location == 0 && text_actual.length == 1)
+	cx0, cy0, cx1, cy1, caret_actual, caret_ok := surface_bounds16(&s, {location = 0, length = 0})
+	testing.expect(t, caret_ok && cx0 == 0 && cx1 == 0 && cy1 > cy0 && caret_actual.location == 0 && caret_actual.length == 0)
+	// Per-line hit testing agrees with the published rows.
+	text_idx, text_idx_ok := surface_index_at_point(&s, tx0 + (tx1 - tx0) * 0.25, (ty0 + ty1) * 0.5)
+	testing.expect(t, text_idx_ok && text_idx == 0)
+	pointer_r := surface_pointer(&s, host.Pointer_Phase.Down, 15, slot1.y + 5)
+	testing.expect(t, pointer_r.err == .None && pointer_r.consumed)
+	picked, picked_ok := host.selected_text(&h)
+	testing.expect(t, picked_ok && picked == "￼")
+
+	// Clip-edge pattern phase: shrink the pane to 30pt so the image slot
+	// (y0..y0+20) is cut at its first band bottom and the placeholder slot
+	// falls entirely below the pane. Bands stay anchored at the full slot.
+	testing.expect_value(t, surface_resize(&s, 100, 30, 1), Error.None)
+	_, clip_err := surface_prepare_published(&s)
+	testing.expect_value(t, clip_err, Error.None)
+	// Resizing a bottom-pinned view follows its last line. Reset the scroll
+	// explicitly to probe the upper clip in document coordinates.
+	testing.expect_value(t, host.scroll_to(&h, 0), host.Error.None)
+	_, clip_err = surface_prepare_published(&s)
+	testing.expect_value(t, clip_err, Error.None)
+	clipped, clipped_ok := render_surface(t, &fixture, &s, 100, 30, 1)
+	if clipped_ok {
+		testing.expect(t, pixel_is(clipped, 15, y0 + 5, {0, 255, 0}), "clip-edge first band")
+		testing.expect(t, pixel_is(clipped, 15, 29, {0, 255, 0}), "clip-edge phase at pane bottom")
+		magenta := 0
+		for yy in 0 ..< clipped.h {
+			for xx in 0 ..< clipped.w {
+				if pixel_is(clipped, xx, yy, {255, 0, 255}) {
+					magenta += 1
+				}
+			}
+		}
+		testing.expect_value(t, magenta, 0)
+	}
+
+	testing.expect_value(t, surface_detach(&s), Error.None)
+	testing.expect_value(t, surface_destroy(&s), Error.None)
+	testing.expect_value(t, surface_destroy(&s), Error.None)
+}
