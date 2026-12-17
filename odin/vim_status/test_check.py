@@ -125,7 +125,12 @@ class EvidencePathTests(unittest.TestCase):
 
     def test_mutation_table(self):
         self.assertEqual(tuple(m[0] for m in mutation_check.MUTANTS), check.MUTANT_NAMES)
-        self.assertEqual(set(check.MISSING), {'lean', 'quint'})
+        self.assertEqual(set(check.MISSING), set())
+        cache_qnt = (check.ROOT / 'odin/vim_status/cache.qnt').read_text()
+        for witness in check.QUINT_WITNESSES:
+            with self.subTest(witness=witness):
+                self.assertIn(f'run {witness} =', cache_qnt)
+        self.assertIn('capacityPressure', check.QUINT_WITNESSES)
         test_sources = ''.join(p.read_text() for p in check.ROOT.joinpath('odin/vim_status').glob('*_test.odin'))
         for name, rel, old, new, test, fragment in mutation_check.MUTANTS:
             with self.subTest(mutant=name):
