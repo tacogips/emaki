@@ -21,6 +21,17 @@ class Continuation(unittest.TestCase):
             expected = "verify" if step in ("accepted", "review") else step
             self.assertEqual(restart("flow", expired(step)), ("flow-session-9", expected))
 
+    def test_proof_gate_on_handoff(self):
+        for step in ("prove", "design-review"):
+            self.assertEqual(restart("flow", expired(step), has_proof_gate=True),
+                             ("flow-session-9", "prove"))
+        self.assertIsNone(restart("flow", expired("prove")))
+        self.assertEqual(restart("flow", expired("review"), has_proof_gate=True),
+                         ("flow-session-9", "verify"))
+        cancelled = expired("prove")
+        cancelled[2]["status"] = "cancelled"
+        self.assertIsNone(restart("flow", cancelled, has_proof_gate=True))
+
     def test_resumed_cli_wall_clock(self):
         items = expired("verify")
         for event in items[:3]:
