@@ -12,7 +12,7 @@ import term ".."
 @(test)
 shaped_caret_pixels :: proc(t: ^testing.T) {
 	g: Rig
-	if !rig_open(t, &g, 0, "e\u0301W\nאבג\nabc אבג xyz\n") {return}
+	if !rig_open(t, &g, 0, "e\u0301W\nאבג\nabc אבג xyz\nabc י\u05b8 xyz\nabc יא\u0301 xyz\n") {return}
 	defer rig_close(t, &g)
 	term.session_insert_text(&g.s, " tail אבג end")
 	term.session_key(&g.s, "escape", false)
@@ -20,14 +20,18 @@ shaped_caret_pixels :: proc(t: ^testing.T) {
 		needle: string,
 		start, end: int,
 		a, b: text.Affinity,
+		rtl: bool,
 	}
 	cases := [?]Case{
-		{"e\u0301W", 0, 3, .Primary, .Primary},
-		{"אבג", 0, 2, .Primary, .Primary},
-		{"abc אבג xyz", 4, 6, .Secondary, .Primary},
-		{"abc אבג xyz", 10, 11, .Secondary, .Primary},
-		{"tail אבג end", 5, 7, .Secondary, .Primary},
-		{"tail אבג end", 11, 12, .Secondary, .Primary},
+		{"e\u0301W", 0, 3, .Primary, .Primary, false},
+		{"אבג", 0, 2, .Primary, .Primary, true},
+		{"abc אבג xyz", 4, 6, .Secondary, .Primary, true},
+		{"abc אבג xyz", 10, 11, .Secondary, .Primary, false},
+		// The first visual glyph can be a displaced combining mark.
+		{"abc י\u05b8 xyz", 4, 8, .Secondary, .Primary, true},
+		{"abc יא\u0301 xyz", 6, 10, .Primary, .Primary, true},
+		{"tail אבג end", 5, 7, .Secondary, .Primary, true},
+		{"tail אבג end", 11, 12, .Secondary, .Primary, false},
 	}
 	for scale in ([2]f64{1, 2}) {
 		_, ready := render(t, &g, LW, LH, scale)
@@ -49,7 +53,8 @@ shaped_caret_pixels :: proc(t: ^testing.T) {
 				local := int(geo.off - geo.e.from)
 				a, ea := text.caret_at(&geo.e.line, local+sample.start, sample.a)
 				b, eb := text.caret_at(&geo.e.line, local+sample.end, sample.b)
-				if !testing.expect(t, ea == .None && eb == .None && abs(a.x-b.x) > 3) {return}
+				if !testing.expectf(t, ea == .None && eb == .None && abs(a.x-b.x) > 3, "%v %v %v %v %v", sample, a, b, ea, eb) {return}
+				testing.expectf(t, (a.x > b.x) == sample.rtl, "%v %v %v", sample, a, b)
 				h := g.v.row_h - ROW_GAP
 				y := geo.top + h - 2 if underline else geo.top
 				box := box_of(geo.x0 + min(a.x,b.x), y, abs(a.x-b.x), 2 if underline else h, scale)
@@ -63,6 +68,9 @@ shaped_caret_pixels :: proc(t: ^testing.T) {
 					for py in box.t..<box.b {
 						p, q := pixel(image,x,py), pixel(blur,x,py)
 						if (cyan(q) if underline else near(q, BLOCK_CARET)) {stale += 1}
+						// A vowel mark can cover part of the underline. Require a cyan shift
+						// from the same pixel without focus, even through antialiased ink.
+						if underline && p[1]-q[1] > 80 && p[2]-p[0] > 40 {covered = true}
 						if (cyan(p) if underline else near(p, BLOCK_CARET)) {covered = true}
 						if box.l <= x && x < box.r {
 							stem = max(stem, min(p[1], q[1]))
