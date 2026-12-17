@@ -51,3 +51,10 @@ mapping with exactly lean, vectors, quint, replay, debug, speed, consumer,
 native, mutations. Each value names a distinct nonempty relative log.
 Inspect .raven/reading-session-check.log on retry. Separate regression
 commands run the existing rich editor and package checks.
+
+Protect the live checkout and its nested repositories. Never remove or replace
+the workspace, .git, .riela, .raven, or vendor directories. Do not use recursive
+cleanup on paths derived from the working directory. For cleanup use only a
+private temporary directory created for that invocation under the hashed Odin
+build root. Preserve prior run logs. If the checkout is incomplete, stop and
+report the missing paths without attempting checkout repair.
