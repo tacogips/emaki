@@ -59,6 +59,24 @@ caret_x :: proc(e: ^Row_Entry, src_local: int) -> f64 {
 	return c.x
 }
 
+// The shaping engine may expose several byte stops at the same position (for
+// example a base character and its combining mark). Skip those stops so the
+// caret covers the shaped cluster rather than a one-point sliver.
+@(private)
+caret_cluster_bounds :: proc(stops: []text.Stop, offset: int, x, fallback: f64) -> (left, width: f64) {
+	lo, hi := 0, len(stops)
+	for lo < hi {
+		mid := lo + (hi-lo)/2
+		if stops[mid].byte_offset <= offset {lo = mid+1} else {hi = mid}
+	}
+	for stop in stops[lo:] {
+		if stop.primary != x {
+			return min(x, stop.primary), max(abs(stop.primary - x), 1)
+		}
+	}
+	return x, fallback
+}
+
 // view_draw is the window draw hook body: collect settled images, defer under
 // backpressure, then encode one frame. A false return fails the session without a
 // submission (the window abandons the frame).
@@ -264,27 +282,25 @@ build_frame :: proc(v: ^View, cmd: ^gm.Command, rpd: ^gm.Pass, w, h: f64) -> boo
 		// Caret: a focused block, bar or underline, never a glyph in the text.
 		if focused && r == head_row {
 			local := int(head - e.from)
-			cx := x0 + caret_x(e, local)
-			cw := v.char_w
-			if head < row_end {
-				nx: uint
-				if composing {
-					_, width := utf8.decode_rune_in_string(e.src[local:])
-					nx = head + uint(max(width, 1))
+			offset := src_to_disp(&e.layout, local)
+			cluster_x, cw := f64(0), v.char_w
+			if head < row_end && shape != .Bar {
+				a, b, known := text.cluster_edges(&e.line, offset)
+				if known && a != b {
+					cluster_x, cw = min(a, b), max(abs(a-b), 1)
 				} else {
-					nx = document.document_next_char_boundary(doc, head)
+					cluster_x, cw = caret_cluster_bounds(text.line_stops(&e.line), offset, caret_x_disp(e, offset), v.char_w)
 				}
-				if nx <= row_end {
-					cw = max(caret_x(e, int(nx - e.from)) - caret_x(e, local), 1)
-				}
+			} else {
+				cluster_x = caret_x_disp(e, offset)
 			}
 			switch shape {
 			case .Bar:
-				quad(v, cx, top, 2, v.row_h - ROW_GAP, content, CARET)
+				quad(v, x0 + cluster_x, top, 2, v.row_h - ROW_GAP, content, CARET)
 			case .Block:
-				quad(v, cx, top, cw, v.row_h - ROW_GAP, content, BLOCK_CARET)
+				quad(v, x0 + cluster_x, top, cw, v.row_h - ROW_GAP, content, BLOCK_CARET)
 			case .Underline:
-				quad(v, cx, top + v.row_h - ROW_GAP - 2, cw, 2, content, CARET)
+				quad(v, x0 + cluster_x, top + v.row_h - ROW_GAP - 2, cw, 2, content, CARET)
 			}
 		}
 		if e.sprite.texture != nil {
