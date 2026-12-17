@@ -16,7 +16,8 @@ machine paths into tracked documents.
   then publishes. It keeps live data available through preparation failures.
   A ticket protects the encoded slot until the host retires it. Input can
   update the pointer and capture during this interval. The next encode
-  refreshes dirty fills while reusing labels.
+  compares final hot and pressed owners to the last upload and reuses
+  both fill and label data when the visible interaction state is unchanged.
 - The example exercises separate Select controls and compares the two toolbar
   regions before and after Pen selection and Play/Pause changes.
 - The Lean definitions in proofs/Verified.lean include geometry, checked row
@@ -26,8 +27,10 @@ machine paths into tracked documents.
 
 ## Remaining work
 
-Implement the executable Lean oracle, compare the production Odin results
-by key, and implement the Quint model with production replay as specified
-in design.md. Use the existing Widgets.Row and Widgets.History definitions.
-Complete the missing native, mutation and benchmark evidence in check.py.
-Do not infer completion from isolated rendering or the axiom audit.
+The independent vector comparison, proof audit and the two isolated
+mutation witnesses have passed on the host. Continue with widgets.qnt and
+the Odin replay package. Include resource ownership and the gesture history
+in design.md. The full dependency audit, native reference images, workload
+measurements and independent review remain open. The command runner owns
+the verification manifest. If a worker cannot write the host evidence
+directory, leave that stage to the host runner and continue source work.

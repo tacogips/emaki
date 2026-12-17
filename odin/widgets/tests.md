@@ -1,5 +1,10 @@
 # Widget verification
 
+The runner reports missing Lean output, missing vector outputs and its Lean
+dependency, and a missing mutation witness explicitly even when their commands
+exit zero. The successful-command stand-in control exercises these failures
+through the actual runner and confirms that no manifest is written.
+
 The coordinator ran the following focused checks on the Metal host.
 Reproduce them on the current checkout for fresh workflow evidence.
 Keep per-run logs in the configured Raven output directory. Record only
@@ -14,13 +19,18 @@ new findings here, superseding stale status notes.
   fills and Japanese labels, overlap rejection, post-stage atlas overflow,
   target mismatch, busy updates and close, stale and double retirement.
 - Raven accepted the combined Verified.lean proof with an axiom audit of
-  182 theorems. This is evidence for the model, not a production replay.
+  182 theorems. The imported Oracle.lean passed its definition audit.
+- Lean generated 1,584 keyed cases. Both Odin build modes matched admission,
+  box geometry, pixel edges, capture eligibility and activation results.
+  Only the input columns are sent to Odin.
+- Two mutation controls passed clean and restored checks and detected
+  precisely the expected changes at edge step 3 and staleRelease step 4.
+- The second external Metal test checks empty and subpixel clips, padding,
+  half-opacity fills and glyphs on opaque black at both scales. A hover
+  followed by leave before submission reuses the previous fill buffer.
+  A retained hover requires one upload and changes the readback.
+- The verification runner passed 34 failure and evidence controls.
 
-Some isolated agent processes report no Metal device. Run the native checks
-in the Riela verification node on the host as in paint/README.md. A missing
-device must still fail the native stage. Continue independent proof, model,
-oracle and replay work when a focused agent process lacks GPU access.
-
-The complete workflow gate has not passed. Keep missing stages explicit
-until their checks run successfully. See design.md for the full matrix,
-including allocation, mutations, benchmark and replay requirements.
+The complete workflow remains open. Run check.py with an empty evidence
+directory under Raven and inspect the per-stage command logs. Keep missing
+Quint, replay, dependency, GPU and benchmark evidence explicit.

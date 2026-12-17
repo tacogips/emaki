@@ -175,16 +175,27 @@ def main():
             for op in ("prove", "audit", "olean")
         ]
         lean_commands.append(base + ["python", "-B", "odin/widgets/vectors/audit.py"])
-        if (run_stage("lean", lean_commands, path, lean_env, timeout=900)
-                and (modules / "Verified.olean").is_file()):
+        lean_ok = run_stage("lean", lean_commands, path, lean_env, timeout=900)
+        if lean_ok and not (modules / "Verified.olean").is_file():
+            print(f"FAIL: lean: missing output {modules / 'Verified.olean'}", file=sys.stderr)
+            lean_ok = False
+        if lean_ok:
             stages["lean"] = "lean.log"
             del missing["lean"]
         else:
             failures.append("lean")
         vectors = [base + ["python", "-B", "odin/widgets/vectors/check.py", str(path)]]
-        if (run_stage("vectors", vectors, path, lean_env, timeout=900)
-                and "lean" in stages and all((path / name).is_file()
-                for name in ("oracle.txt", "inputs.txt", "none.txt", "speed.txt"))):
+        vectors_ok = run_stage("vectors", vectors, path, lean_env, timeout=900)
+        if vectors_ok:
+            absent = [name for name in ("oracle.txt", "inputs.txt", "none.txt", "speed.txt")
+                      if not (path / name).is_file()]
+            if absent:
+                print("FAIL: vectors: missing outputs " + ", ".join(absent), file=sys.stderr)
+                vectors_ok = False
+            if "lean" not in stages:
+                print("FAIL: vectors: Lean stage did not pass", file=sys.stderr)
+                vectors_ok = False
+        if vectors_ok:
             stages["vectors"] = "vectors.log"
             del missing["vectors"]
         else:
@@ -215,9 +226,12 @@ def main():
                                           "odin/widgets/check_test.py"]], path):
             failures.append("deps-partial")
         controls = [base + ["python", "-B", "odin/widgets/witness/check.py", str(path)]]
-        if (run_stage("mutations", controls, path, timeout=1200)
-                and "verified edge and staleRelease deltas" in
-                (path / "mutations.log").read_text().splitlines()):
+        mutations_ok = run_stage("mutations", controls, path, timeout=1200)
+        if mutations_ok and "verified edge and staleRelease deltas" not in (
+                path / "mutations.log").read_text().splitlines():
+            print("FAIL: mutations: missing verified edge and staleRelease deltas", file=sys.stderr)
+            mutations_ok = False
+        if mutations_ok:
             stages["mutations"] = "mutations.log"
             del missing["mutations"]
         else:

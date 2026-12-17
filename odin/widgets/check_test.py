@@ -632,6 +632,10 @@ class GateTest(unittest.TestCase):
             env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
             result = self.invoke(evidence, env)
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("lean: missing output", result.stderr)
+            self.assertIn("vectors: missing outputs oracle.txt, inputs.txt, none.txt, speed.txt", result.stderr)
+            self.assertIn("vectors: Lean stage did not pass", result.stderr)
+            self.assertIn("mutations: missing verified edge and staleRelease deltas", result.stderr)
             for name in ("lean", "vectors", "quint", "replay", "deps", "native", "mutations", "benchmark"):
                 self.assertIn("missing required stage " + name + ":", result.stderr)
             for name in ("debug", "speed"):
