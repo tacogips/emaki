@@ -599,7 +599,9 @@ def write_evidence():
             if start >= 0 and end >= 0:
                 section = contents[start:end + 1]
                 sections.append(section)
-                if not section.endswith(f"=== stage {stage}: PASSED ===\n"):
+                if (not section.endswith(f"=== stage {stage}: PASSED ===\n")
+                        or not re.search(r"^\$ .+", section, re.MULTILINE)
+                        or not re.search(r"^exit 0$", section, re.MULTILINE)):
                     complete_sections = False
             else:
                 complete_sections = False

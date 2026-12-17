@@ -39,7 +39,7 @@ plan_admit :: proc "contextless" (l: Limits, charges: []int, used, charge: int) 
 	n := len(charges)
 	sum := 0
 	for c in charges {
-		if c < 0 || c > used - sum {
+		if c < 0 || c > l.entry || c > used - sum {
 			return {} // negative charge or sum exceeding the recorded total
 		}
 		sum += c
@@ -66,6 +66,9 @@ plan_admit :: proc "contextless" (l: Limits, charges: []int, used, charge: int) 
 // Sum of the exact PNG lengths of validated pages; false when it exceeds limit.
 @(private)
 charge_of :: proc "contextless" (lens: []int, limit: int) -> (sum: int, ok: bool) {
+	if limit < 0 {
+		return 0, false
+	}
 	for n in lens {
 		if n < 0 || n > limit - sum {
 			return 0, false

@@ -57,6 +57,8 @@ budget_fails_closed_on_inconsistent_input :: proc(t: ^testing.T) {
 	testing.expect(t, !plan_admit(PRODUCTION_LIMITS, {}, max(int), 1).ok)
 	testing.expect(t, !plan_admit(PRODUCTION_LIMITS, {1, -1}, 0, 0).ok)
 	testing.expect(t, !plan_admit(PRODUCTION_LIMITS, {}, 0, max(int)).ok)
+	// An already-invalid entry must not be preserved or used to plan eviction.
+	testing.expect(t, !plan_admit(PRODUCTION_LIMITS, {MAX_ENTRY_BYTES + 1}, MAX_ENTRY_BYTES + 1, 0).ok)
 }
 
 @(test)
@@ -71,6 +73,8 @@ budget_charge_fold_is_checked :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 	s, ok = charge_of({}, 0)
 	testing.expect(t, ok && s == 0)
+	_, ok = charge_of({}, -1)
+	testing.expect(t, !ok)
 }
 
 // ---- lookups ---------------------------------------------------------------------
