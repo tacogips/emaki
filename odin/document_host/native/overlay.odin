@@ -177,61 +177,61 @@ clip_segment :: proc(
 	return x0 + t0 * dx, y0 + t0 * dy, x0 + t1 * dx, y0 + t1 * dy, true
 }
 
-surface_overlay_draw :: proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Target, logical: [2]f64, pixels: [2]int) -> bool {
+// surface_overlay_prepare runs before any encoder opens: it rasterizes,
+// uploads and pins every text sprite the frame needs (streaming dots,
+// Hop labels) and batches the lasso quads. False means the working set
+// cannot fit the sprite cache; the caller refuses with .Limit before
+// encoding, so no upload or eviction ever happens mid-encoder.
+surface_overlay_prepare :: proc(user: rawptr) -> bool {
 	s := (^Surface)(user)
-	if s == nil || enc == nil || target == nil || !s.has_stamp {
+	if s == nil || !s.has_stamp || s.width < 1 || s.height < 1 {
 		return false
 	}
 	if _, ok := host.frame(s.host, s.stamp); !ok {
 		return false
 	}
 	scratch := context.temp_allocator
-	pane := gpu.Rect{0, 0, logical.x, logical.y}
+	pane := gpu.Rect{0, 0, f64(s.width), f64(s.height)}
 	// Lasso polyline: clipped segments rasterized as unit steps along the
 	// dominant axis, batched into one emit_quads call.
-	{
-		quads := make([dynamic]gpu.Quad, 0, 64, scratch)
-		for i := 0; ; i += 1 {
-			a_pt, b_pt, found := host.overlay_segment(s.host, i)
-			if !found { break }
-			cx0, cy0, cx1, cy1, cok := clip_segment(f64(a_pt.x), f64(a_pt.y), f64(b_pt.x), f64(b_pt.y), logical.x, logical.y)
-			if !cok {
-				continue
-			}
-			steps := int(max(abs(cx1 - cx0), abs(cy1 - cy0)))
-			if steps < 1 {
-				steps = 1
-			}
-			for k in 0 ..= steps {
-				if len(quads) >= OVERLAY_MAX_QUADS {
-					break
-				}
-				t := f64(k) / f64(steps)
-				append(&quads, gpu.Quad{bounds = {cx0 + (cx1-cx0)*t, cy0 + (cy1-cy0)*t, 1, 1}, clip = pane, rgba = {0.1, 0.2, 0.9, 1}})
-			}
+	quads := make([dynamic]gpu.Quad, 0, 64, scratch)
+	for i := 0; ; i += 1 {
+		a_pt, b_pt, found := host.overlay_segment(s.host, i)
+		if !found { break }
+		cx0, cy0, cx1, cy1, cok := clip_segment(f64(a_pt.x), f64(a_pt.y), f64(b_pt.x), f64(b_pt.y), f64(s.width), f64(s.height))
+		if !cok {
+			continue
+		}
+		steps := int(max(abs(cx1 - cx0), abs(cy1 - cy0)))
+		if steps < 1 {
+			steps = 1
+		}
+		for k in 0 ..= steps {
 			if len(quads) >= OVERLAY_MAX_QUADS {
 				break
 			}
+			t := f64(k) / f64(steps)
+			append(&quads, gpu.Quad{bounds = {cx0 + (cx1-cx0)*t, cy0 + (cy1-cy0)*t, 1, 1}, clip = pane, rgba = {0.1, 0.2, 0.9, 1}})
 		}
-		if len(quads) > 0 {
-			stats: gpu.Encode_Stats
-			gpu.emit_quads(s.renderer, enc, logical, pixels, quads[:], &stats)
+		if len(quads) >= OVERLAY_MAX_QUADS {
+			break
 		}
 	}
-	// Text overlays: streaming dots, then Hop labels (nearest painted last).
+	s.overlay_quads = quads[:]
+	// Text overlays: streaming dots over the visible window only, then
+	// Hop labels in reverse rank order so the nearest target (rank 0,
+	// emitted last) paints on top.
 	draws := make([dynamic]text.Draw, 0, 8, scratch)
 	scroll, scroll_ok := host.scroll_top(s.host)
 	if !scroll_ok {
 		return false
 	}
-	for li in 0 ..< len(s.layout.plans) {
+	vf, vl := visible_line_window(s, f64(scroll), f64(s.height))
+	for li in vf ..< vl {
 		if !host.streaming_indicator(s.host, uint(li)) {
 			continue
 		}
 		panel_top := s.layout.tops[li] - f64(scroll)
-		if panel_top + s.layout.heights[li] <= 0 || panel_top >= f64(s.height) {
-			continue
-		}
 		e := overlay_sprite(s, "●")
 		if e == nil {
 			return false
@@ -242,7 +242,8 @@ surface_overlay_draw :: proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Targe
 	}
 	if targets, tok := host.hop_targets(s.host); tok && len(targets) > 0 {
 		label_buf: [64]u8
-		for tgt in targets {
+		for ti := len(targets) - 1; ti >= 0; ti -= 1 {
+			tgt := targets[ti]
 			if tgt.depth <= 0 {
 				continue
 			}
@@ -262,8 +263,23 @@ surface_overlay_draw :: proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Targe
 			append(&draws, text.Draw{sprite = &e.sprite, baseline = {x0, y0 + FONT_SIZE_F64}, clip = pane})
 		}
 	}
-	if len(draws) > 0 {
-		if text.emit_draws(s.text_painter, enc, target, logical, draws[:], nil) != .None {
+	s.overlay_draws = draws[:]
+	return true
+}
+
+// surface_overlay_draw only emits the preflighted quads and pinned
+// sprites on the open encoder; it performs no upload or eviction.
+surface_overlay_draw :: proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Target, logical: [2]f64, pixels: [2]int) -> bool {
+	s := (^Surface)(user)
+	if s == nil || enc == nil || target == nil || !s.has_stamp {
+		return false
+	}
+	if len(s.overlay_quads) > 0 {
+		stats: gpu.Encode_Stats
+		gpu.emit_quads(s.renderer, enc, logical, pixels, s.overlay_quads, &stats)
+	}
+	if len(s.overlay_draws) > 0 {
+		if text.emit_draws(s.text_painter, enc, target, logical, s.overlay_draws, nil) != .None {
 			return false
 		}
 	}

@@ -400,6 +400,17 @@ client_screen_point_to_panel :: proc(view: rawptr, sx, sy: f64) -> (x: f64, y: f
 	return rel_x, y, true
 }
 
+// AppKit conversion can detach the view or replace its published layout.
+// Check the binding before dereferencing the previous Surface again.
+@(private)
+client_geometry_current :: proc(view: rawptr, s: ^Surface, stamp: host.Stamp) -> bool {
+	if bound_surface(view) != s || !s.has_stamp || s.stamp != stamp {
+		return false
+	}
+	_, current := host.frame(s.host, stamp)
+	return current
+}
+
 @(private)
 imp_client_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> NS.Rect {
 	context = runtime.default_context()
@@ -410,15 +421,20 @@ imp_client_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actu
 	if s == nil {
 		return {}
 	}
+	stamp := s.stamp
 	want := to_range16(r)
 	x0, y0, x1, y1, bounds_actual, ok := surface_bounds16(s, want)
 	if !ok {
 		return {}
 	}
+	rect := client_panel_rect_to_screen(self, x0, y0, x1 - x0, y1 - y0)
+	if !client_geometry_current(self, s, stamp) {
+		return {}
+	}
 	if actual != nil {
 		actual^ = from_range16(bounds_actual)
 	}
-	return client_panel_rect_to_screen(self, x0, y0, x1 - x0, y1 - y0)
+	return rect
 }
 
 @(private)
@@ -428,8 +444,9 @@ imp_client_character_index :: proc "c" (self: rawptr, _: NS.SEL, p: NS.Point) ->
 	if s == nil {
 		return NS.UInteger(CLIENT_NOT_FOUND)
 	}
+	stamp := s.stamp
 	lx, ly, cok := client_screen_point_to_panel(self, f64(p.x), f64(p.y))
-	if !cok {
+	if !cok || !client_geometry_current(self, s, stamp) {
 		return NS.UInteger(CLIENT_NOT_FOUND)
 	}
 	idx, ok := surface_character_index16(s, lx, ly)

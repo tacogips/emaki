@@ -65,6 +65,27 @@ hop_labels_rank_and_jump :: proc(t: ^testing.T) {
 	testing.expect(t, r.consumed)
 	_, still = hop_targets(&h)
 	testing.expect(t, !still)
+
+	// Pure label geometry: depth is the smallest d with len(HOP_KEYS)^d >= n,
+	// and labels count in base len(HOP_KEYS) over HOP_KEYS, most significant
+	// key first. The exact powers pin both boundaries.
+	testing.expect_value(t, hop_depth(0), 1)
+	testing.expect_value(t, hop_depth(1), 1)
+	testing.expect_value(t, hop_depth(26), 1)
+	testing.expect_value(t, hop_depth(27), 2)
+	testing.expect_value(t, hop_depth(676), 2)
+	testing.expect_value(t, hop_depth(677), 3)
+	testing.expect_value(t, hop_depth(HOP_MAX_TARGETS), 3)
+	lab := hop_label_for(0, 1)
+	testing.expect(t, lab[0] == 'a' && lab[1] == 0)
+	lab = hop_label_for(25, 1)
+	testing.expect(t, lab[0] == 'j' && lab[1] == 0)
+	lab = hop_label_for(26, 2)
+	testing.expect(t, lab[0] == 's' && lab[1] == 'a' && lab[2] == 0)
+	lab = hop_label_for(27, 2)
+	testing.expect(t, lab[0] == 's' && lab[1] == 's')
+	lab = hop_label_for(675, 2)
+	testing.expect(t, lab[0] == 'j' && lab[1] == 'j')
 }
 
 @(test)

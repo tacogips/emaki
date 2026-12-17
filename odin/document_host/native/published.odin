@@ -34,6 +34,78 @@ fail_published :: proc(s: ^Surface) -> Error {
 	return .Layout
 }
 
+// snapped_media_top quantizes a slot's panel-space top once at
+// ceil(slot.y - scroll). Reserved heights are integral, so the raw rect,
+// the clipped rect, DV geometry and hit search all derive from this one
+// base instead of independently rounding fractional edges.
+@(private)
+snapped_media_top :: proc(slot_y, scroll: f64) -> (i32, bool) {
+	t := math.ceil(slot_y - scroll)
+	if t < f64(min(i32)) || t > f64(max(i32)) {
+		return 0, false
+	}
+	return i32(t), true
+}
+
+// media_geo derives the DV box plus rich_paint raw/clip pair for one slot
+// from its snapped base. False when the slot has no positive snapped
+// intersection with the pane (or the arithmetic is unrepresentable).
+@(private)
+media_geo :: proc(slot: host.Media_Slot, scroll: f64, width, height: i32) -> (box: lasso.Box, raw: rl.Media, clip: rl.Media, ok: bool) {
+	top, tok := snapped_media_top(slot.y, scroll)
+	if !tok || !(slot.w > 0) || !(slot.h > 0) || slot.h != math.floor(slot.h) ||
+	   top < min(i32) || f64(top)+slot.h > f64(max(i32)) || slot.w > f64(max(i32)) {
+		return {}, {}, {}, false
+	}
+	bottom := top + i32(slot.h)
+	cw := min(i32(slot.w), width)
+	ct := max(top, 0)
+	cb := min(bottom, height)
+	if cw <= 0 || cb <= ct {
+		return {}, {}, {}, false
+	}
+	box = {0, ct, cw, cb}
+	raw = rl.Media{id = slot.id, rect = {0, top, i32(slot.w), i32(slot.h)}}
+	clip = rl.Media{id = slot.id, rect = {box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0}}
+	return box, raw, clip, true
+}
+
+// visible_line_window binary-searches the retained per-line tops for the
+// lines whose text band [tops[i], tops[i]+heights[i]) intersects
+// [scroll, scroll+height) in document space. No O(N) band slice is
+// built on warm or encode paths.
+@(private)
+visible_line_window :: proc(s: ^Surface, scroll: f64, height: f64) -> (int, int) {
+	n := len(s.layout.tops)
+	if n == 0 || len(s.layout.heights) < n {
+		return 0, 0
+	}
+	bottom := scroll + height
+	// First line whose bottom exceeds the clip top.
+	lo, hi := 0, n
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		b := s.layout.tops[mid] + s.layout.heights[mid]
+		if b > scroll {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	vf := lo
+	// First line whose top is at or below the clip bottom.
+	lo, hi = vf, n
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if s.layout.tops[mid] < bottom {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return vf, lo
+}
+
 // media_reserved computes fitted reserved heights per logical line from the
 // cloned rich elements, in document order. Scratch uses the temp allocator.
 @(private)
@@ -187,6 +259,11 @@ shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, block
 	          len(k.blocks) == len(blocks) && len(k.marks) == len(marks)
 }
 
+@(private)
+Sel_Span :: struct {
+	x0, x1: f64,
+}
+
 // Selection backgrounds for one shaped line: the plan backgrounds plus a
 // selection-color rect per row segment intersecting the directed selection
 // (glyph extents, markers excluded). Painted last, like rich_layout does.
@@ -206,8 +283,10 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 		if seg_lo >= seg_hi {
 			continue
 		}
-		ux0, ux1 := 0.0, 0.0
-		found := false
+		// Merge only touching/overlapping visual intervals: a mixed
+		// bidi row can hold disjoint selected pieces, and one spanning
+		// rect would paint the unselected glyphs between them.
+		spans := make([dynamic]Sel_Span, 0, len(row.ime.glyphs), context.temp_allocator)
 		for g in row.ime.glyphs {
 			gf := base + g.bytes.from
 			gt := base + g.bytes.to
@@ -224,26 +303,182 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 			if in_marker {
 				continue
 			}
-			if !found || f64(g.x0) < ux0 { ux0 = f64(g.x0) }
-			if !found || f64(g.x1) > ux1 { ux1 = f64(g.x1) }
-			found = true
+			append(&spans, Sel_Span{f64(g.x0), f64(g.x1)})
 		}
-		if !found {
+		if len(spans) == 0 {
 			for pp in row.positions {
 				ao := base + pp.offset
 				if ao >= seg_lo && ao <= seg_hi {
-					if !found || f64(pp.x) < ux0 { ux0 = f64(pp.x) }
-					if !found || f64(pp.x) > ux1 { ux1 = f64(pp.x) }
-					found = true
+					append(&spans, Sel_Span{f64(pp.x), f64(pp.x)})
 				}
 			}
 		}
-		if !found || ux1 <= ux0 {
+		if len(spans) == 0 {
 			continue
 		}
-		append(&out, rl.Background{rect = {f32(ux0), row.y, f32(ux1 - ux0), row.height}, color = rl.DEFAULT_SELECTION})
+		slice.sort_by(spans[:], proc(a, b: Sel_Span) -> bool { return a.x0 < b.x0 })
+		mx0, mx1 := spans[0].x0, spans[0].x1
+		flush :: proc(out: ^[dynamic]rl.Background, row: rl.Row, x0, x1: f64) {
+			if x1 > x0 {
+				append(out, rl.Background{rect = {f32(x0), row.y, f32(x1 - x0), row.height}, color = rl.DEFAULT_SELECTION})
+			}
+		}
+		for sp in spans[1:] {
+			if sp.x0 <= mx1 {
+				if sp.x1 > mx1 { mx1 = sp.x1 }
+			} else {
+				flush(&out, row, mx0, mx1)
+				mx0, mx1 = sp.x0, sp.x1
+			}
+		}
+		flush(&out, row, mx0, mx1)
 	}
 	return out
+}
+
+// surface_prepare_warm republishes after a scroll-only, selection-only or
+// scale-only change: retained per-line shapes and the Host's active
+// measured index are reused, no line is compared/shaped/staged/measured,
+// and only the visible window's rows, selection backgrounds and media
+// are projected. handled=false means the caller must take the cold path.
+@(private)
+surface_prepare_warm :: proc(s: ^Surface) -> (stamp: host.Stamp, err: Error, handled: bool) {
+	line_count, count_ok := host.line_count(s.host)
+	if !count_ok || int(line_count) != len(s.layout.plans) || len(s.layout.tops) != len(s.layout.plans) {
+		return {}, .None, false
+	}
+	slots, slots_ok := host.media_slots(s.host)
+	scroll, scroll_ok := host.scroll_top(s.host)
+	if !slots_ok || !scroll_ok {
+		return {}, fail_published(s), true
+	}
+	scratch := context.temp_allocator
+	vf, vl := visible_line_window(s, f64(scroll), f64(s.height))
+	snap_sel, _ := host.snapshot(s.host)
+	sel_lo := min(snap_sel.selection.anchor, snap_sel.selection.head)
+	sel_hi := max(snap_sel.selection.anchor, snap_sel.selection.head)
+	elements, _ := host.rich_elements(s.host)
+	sorted_els := sorted_elements(s)
+	geo_rows := make([dynamic]dv.Layout_Row, 0, 16, scratch)
+	geo_media := make([dynamic]dv.Media, 0, len(slots), scratch)
+	pub_raw_list := make([dynamic]rl.Media, 0, len(slots), scratch)
+	pub_clip_list := make([dynamic]rl.Media, 0, len(slots), scratch)
+	for li in vf ..< vl {
+		ln, lok := host.line(s.host, uint(li))
+		if !lok {
+			return {}, fail_published(s), true
+		}
+		if s.layout.sel_bgs[li] != nil {
+			delete(s.layout.sel_bgs[li])
+			s.layout.sel_bgs[li] = nil
+		}
+		s.layout.sel_bgs[li] = line_selection_backgrounds(s, li, ln.range.from, sel_lo, sel_hi, elements)
+		view := rl.view(&s.layout.plans[li])
+		if len(view.rows) == 0 {
+			return {}, fail_published(s), true
+		}
+		dy := s.layout.tops[li] - f64(scroll)
+		for vr, wrap in view.visible {
+			full_row := view.rows[wrap]
+			top := dy + f64(full_row.y)
+			ct := max(top, 0)
+			cb := min(top + f64(full_row.height), f64(s.height))
+			if cb <= ct {
+				continue
+			}
+			box := lasso.Box{0, i32(math.floor(ct)), s.width, i32(math.ceil(cb))}
+			runs := make([dynamic]dv.Run, 0, 4, scratch)
+			for run in vr.runs {
+				if run.bytes.from == run.bytes.to {
+					continue
+				}
+				abs_from := ln.range.from + run.bytes.from
+				abs_to := ln.range.from + run.bytes.to
+				ry0 := i32(math.floor(f64(run.rect.y) + dy))
+				seg_from := abs_from
+				for el in sorted_els {
+					if el.pos + 3 <= seg_from {
+						continue
+					}
+					if el.pos >= abs_to {
+						break
+					}
+					if el.pos > seg_from {
+						append_split_run(&runs, full_row, ln.range.from, ry0, run.rect.h, box, seg_from, min(el.pos, abs_to))
+					}
+					if el.pos + 3 > seg_from {
+						seg_from = el.pos + 3
+					}
+					if seg_from >= abs_to {
+						break
+					}
+				}
+				if seg_from < abs_to {
+					append_split_run(&runs, full_row, ln.range.from, ry0, run.rect.h, box, seg_from, abs_to)
+				}
+			}
+			append(&geo_rows, dv.Layout_Row{line = uint(li), wrap_index = uint(wrap), from = ln.range.from + full_row.visual.bytes.from, to = ln.range.from + full_row.visual.bytes.to, box = box, runs = runs[:]})
+		}
+	}
+	for slot in slots {
+		box, raw_m, clip_m, mok := media_geo(slot, f64(scroll), s.width, s.height)
+		if !mok {
+			continue
+		}
+		append(&geo_media, dv.Media{id = slot.id, box = box})
+		append(&pub_raw_list, raw_m)
+		append(&pub_clip_list, clip_m)
+	}
+	ticket, terr := host.sample(s.host)
+	if terr != .None {
+		return {}, fail_published(s), true
+	}
+	pub_free(s)
+	if len(pub_raw_list) > 0 {
+		raw_owned, e1 := make([]rl.Media, len(pub_raw_list), context.allocator)
+		clip_owned, e2 := make([]rl.Media, len(pub_clip_list), context.allocator)
+		if e1 != nil || e2 != nil {
+			delete(raw_owned, context.allocator)
+			delete(clip_owned, context.allocator)
+			return {}, fail_published(s), true
+		}
+		copy(raw_owned, pub_raw_list[:])
+		copy(clip_owned, pub_clip_list[:])
+		s.pub_raw, s.pub_clip = raw_owned, clip_owned
+	}
+	stamp_new, perr := host.publish(s.host, ticket, {viewport = {0, 0, s.width, s.height}, rows = geo_rows[:], media = geo_media[:]})
+	if perr == .Needs_Layout {
+		// The active index was retired behind our back; the cold path
+		// restages and remeasures from the retained shapes.
+		return {}, .None, false
+	}
+	if perr != .None {
+		return {}, fail_published(s), true
+	}
+	snap, snap_ok := host.snapshot(s.host)
+	ticket_now, ticket_err := host.row_ticket(s.host)
+	if !snap_ok || ticket_err != .None {
+		return {}, fail_published(s), true
+	}
+	s.layout.ticket = ticket_now
+	s.layout.width, s.layout.height, s.layout.scale = s.width, s.height, s.scale
+	s.layout.has_metrics = true
+	s.layout.host_lifetime = s.host_lifetime
+	s.layout.valid = true
+	s.stamp = stamp_new
+	s.has_stamp = true
+	s.prepared_epoch = snap.source_epoch
+	s.prepared = true
+	s.fast_reuses += 1
+	s.warm_epoch = snap.source_epoch
+	s.warm_version = snap.version
+	s.warm_generation = snap.generation
+	s.warm_anchor = snap.selection.anchor
+	s.warm_head = snap.selection.head
+	s.warm_scroll = scroll
+	s.warm_width, s.warm_height, s.warm_scale, s.warm_fit = s.width, s.height, s.scale, s.fit
+	s.warm_valid = true
+	return stamp_new, .None, true
 }
 
 surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
@@ -270,6 +505,18 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 						return s.stamp, .None
 					}
 				}
+			}
+		}
+	}
+	// Scroll/selection/scale-only change with retained shapes: republish
+	// the visible window from the active measured index without shaping,
+	// staging or measuring any line.
+	if s.warm_valid && s.layout.valid && len(s.layout.plans) > 0 &&
+	   s.width == s.warm_width && s.height == s.warm_height && s.fit == s.warm_fit {
+		if snap_f, sok := host.snapshot(s.host); sok &&
+		   snap_f.source_epoch == s.warm_epoch && snap_f.version == s.warm_version {
+			if stamp_f, ferr, handled := surface_prepare_warm(s); handled {
+				return stamp_f, ferr
 			}
 		}
 	}
@@ -571,20 +818,13 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		geo_rows[k] = dv.Layout_Row{line = row_line[ri2], wrap_index = row_wrap[ri2], from = r.start, to = r.end, box = box, runs = runs[:]}
 	}
 	for slot in slots {
-		if slot.y + slot.h <= f64(scroll) || slot.y >= f64(scroll) + f64(s.height) || !(slot.w > 0) {
+		box, raw_m, clip_m, mok := media_geo(slot, f64(scroll), s.width, s.height)
+		if !mok {
 			continue
 		}
-		top := slot.y - f64(scroll)
-		ct := max(top, 0)
-		cb := min(top + slot.h, f64(s.height))
-		cw := min(i32(slot.w), s.width)
-		if cw <= 0 || cb <= ct {
-			continue
-		}
-		box := lasso.Box{0, i32(math.floor(ct)), cw, i32(math.ceil(cb))}
 		append(&geo_media, dv.Media{id = slot.id, box = box})
-		append(&pub_raw_list, rl.Media{id = slot.id, rect = {0, i32(math.floor(top)), i32(slot.w), i32(slot.h)}})
-		append(&pub_clip_list, rl.Media{id = slot.id, rect = {box.x0, box.y0, box.x1 - box.x0, box.y1 - box.y0}})
+		append(&pub_raw_list, raw_m)
+		append(&pub_clip_list, clip_m)
 	}
 	pub_free(s)
 	if len(pub_raw_list) > 0 {
@@ -652,11 +892,7 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	scratch := context.temp_allocator
 	// Visible-line window by binary search over document tops, with the
 	// pre-encode panel limit and checked i32 viewport narrowing.
-	bands := make([]host.Band, len(s.layout.plans), scratch)
-	for li in 0 ..< len(s.layout.plans) {
-		bands[li] = {s.layout.tops[li], s.layout.heights[li]}
-	}
-	vf, vl := host.row_window(bands, f64(scroll), f64(scroll) + f64(s.height))
+	vf, vl := visible_line_window(s, f64(scroll), f64(s.height))
 	has_media_panel := len(s.pub_raw) > 0
 	panel_count := (vl - vf) + (1 if has_media_panel else 0)
 	if panel_count > 4096 + (1 if has_media_panel else 0) || vl - vf > 4096 {
@@ -693,12 +929,18 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	if len(panels) == 0 {
 		return 0, .Layout
 	}
-	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s))
+	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s), surface_overlay_prepare)
 	if err != .None {
 		if err == .Busy {
 			return 0, .Busy
 		}
 		overlay_release_pins(s)
+		if err == .Limit {
+			// Overlay working set cannot fit: refuse before encoding
+			// and retire the publication (design.md native paint).
+			fail_published(s)
+			return 0, .Limit
+		}
 		return 0, .Encode
 	}
 	s.panels_encoded += u64(len(panels))
@@ -736,9 +978,12 @@ surface_media_at_point :: proc(s: ^Surface, x, y: f64) -> (host.Media_Slot, bool
 	if !scroll_ok {
 		return {}, false
 	}
-	doc_y := y + f64(scroll)
 	for slot in slots {
-		if x >= 0 && x < slot.w && doc_y >= slot.y && doc_y < slot.y + slot.h {
+		top, tok := snapped_media_top(slot.y, f64(scroll))
+		if !tok {
+			continue
+		}
+		if x >= 0 && x < slot.w && y >= f64(top) && y < f64(top) + slot.h {
 			return slot, true
 		}
 	}
@@ -934,8 +1179,12 @@ surface_bounds16 :: proc(s: ^Surface, r: host.Range16) -> (x0, y0, x1, y1: f64, 
 		from_u := byte_to_units16(s.host, slot.marker_from)
 		to_u := byte_to_units16(s.host, slot.marker_to)
 		if r.location == from_u && r.length == to_u - from_u {
-			ty0 := max(slot.y - f64(scroll), 0)
-			ty1 := min(slot.y + slot.h - f64(scroll), f64(s.height))
+			stop, stok := snapped_media_top(slot.y, f64(scroll))
+			if !stok {
+				return 0, 0, 0, 0, {}, false
+			}
+			ty0 := max(f64(stop), 0)
+			ty1 := min(f64(stop) + slot.h, f64(s.height))
 			tx1 := min(slot.w, f64(s.width))
 			if ty1 > ty0 && tx1 > 0 {
 				return 0, ty0, tx1, ty1, r, true

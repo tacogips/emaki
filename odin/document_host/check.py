@@ -407,13 +407,16 @@ def deps():
     common = ("--collection", "emaki=odin", "--forbid-tests-under", "odin", "--forbid", "vendor/gekko",
               "--forbid", "vendor/raven", "--forbid", "odin/rich_layout", "--forbid", "odin/rich_paint",
               "--forbid", "odin/mac", "--forbid", "odin/terminal", "--forbid", "odin/metalview",
+              "--forbid", "vendor/gekko/gputest", "--forbid", PKG / "native" / "smoke",
               "--forbid", "odin/hop", "--forbid", PKG / "../document_view/darwin_oracle")
     lib = run(*base, PKG, *common, "--require", "odin/document_view", "--require", "odin/lasso",
               "--forbid", PKG / "example", "--forbid", PKG / "replay", "--forbid", PKG / "native",
               label="deps package")
     ex = run(*base, PKG / "example", *cleaned_common(common), "--require", PKG, "--require", "odin/document_view",
-             "--require", "odin/lasso", "--require", PKG / "native", "--require", "vendor/gekko/window",
-             "--require", "vendor/gekko/gpu", "--require", "vendor/gekko/text", "--forbid", PKG / "replay",
+             "--require", "odin/lasso", "--require", PKG / "native", "--require", "odin/rich_layout",
+             "--require", "odin/rich_paint", "--require", "vendor/gekko/window",
+             "--require", "vendor/gekko/gpu", "--require", "vendor/gekko/text",
+             "--require", "vendor/gekko/pasteboard", "--forbid", PKG / "replay",
              label="deps example")
     # Replay is the headless closure: no native package and no rich layout/paint or Gekko. It must
     # not import vendor/raven (ITF is decoded with core facilities), which `common` forbids.
@@ -439,6 +442,42 @@ def deps():
             fail(f"deps {what}: closure lacks odin/document_host/native: {sorted(dirs)}")
         if what in ("package", "replay") and "odin/document_host/native" in dirs:
             fail(f"deps {what}: closure must not contain odin/document_host/native: {sorted(dirs)}")
+    # Exact printed-directory membership: --require matches descendants, so
+    # verify the closure directories themselves against allowlists. The
+    # headless closures have an exact directory set; the native closures
+    # must stay inside their allowlist with every required directory
+    # present exactly.
+    headless = {str(PKG)} | {f"odin/{o}" for o in sorted(OWNERS)}
+    # rich_layout imports rich_commands, whose persistence layer uses
+    # rich_codec and drawing. Neither belongs in the headless host.
+    native_extra = {"odin/rich_codec", "odin/drawing", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
+                    "odin/text_cache", "odin/typography", "vendor/gekko/window", "vendor/gekko/gpu",
+                    "vendor/gekko/text", "vendor/gekko/pasteboard", "vendor/gekko/atlas",
+                    "vendor/gekko/metal", "vendor/gekko/paths"}
+    exact_dirs = {"package": headless,
+                  "replay": headless | {str(PKG / "replay")},
+                  "native": headless | native_extra | {str(PKG / "native")},
+                  "example": headless | native_extra | {str(PKG / "native"), str(PKG / "example")}}
+    closures = {what: {l.strip() for l in proc.stdout.splitlines()
+                       if l.strip() and not l.startswith(("exit ", "$ ")) and not l.startswith(("missing", "forbidden"))}
+                for what, proc in (("package", lib), ("example", ex), ("replay", rp), ("native", nat))}
+    for what in ("package", "replay"):
+        if closures[what] != exact_dirs[what]:
+            fail(f"deps {what}: directory closure {sorted(closures[what])} != exact {sorted(exact_dirs[what])}")
+    for what in ("native", "example"):
+        extra = closures[what] - exact_dirs[what]
+        if extra:
+            fail(f"deps {what}: directories outside allowlist {sorted(extra)} (closure {sorted(closures[what])})")
+        missing_exact = exact_dirs[what] - closures[what]
+        # Transitive Gekko/RL helpers may legitimately be absent on a
+        # given entry; the entry-point directories themselves must not be.
+        must_exact = {str(PKG), "odin/document_view", "odin/lasso", str(PKG / "native"),
+                      "odin/rich_layout", "odin/rich_paint", "vendor/gekko/window",
+                      "vendor/gekko/gpu", "vendor/gekko/text", "vendor/gekko/pasteboard"}
+        if what == "example":
+            must_exact.add(str(PKG / "example"))
+        if must_exact - closures[what]:
+            fail(f"deps {what}: missing exact directories {sorted(must_exact - closures[what])}; absent-optional {sorted(missing_exact)}")
     for f in sorted((ROOT / PKG).glob("*.odin")):
         if f.name.endswith("_test.odin"):
             continue
@@ -447,6 +486,25 @@ def deps():
                 fail(f"{f.name}: unexpected production import {imp}")
             if imp.startswith("../") and imp.split("/")[1] not in OWNERS:
                 fail(f"{f.name}: import {imp} is outside the approved owner set")
+    # Direct-import scans for the subpackages the compiler closure cannot
+    # distinguish by directory alone (test files and smoke are excluded;
+    # the smoke consumer is scanned only for oracle/replay leakage).
+    forbidden_tokens = ("darwin_oracle", "gputest", "vendor/raven", "fixtures",
+                        "odin/mac", "odin/terminal", "odin/metalview", "odin/hop")
+    for sub, banned in (("replay", forbidden_tokens + ("rich_layout", "rich_paint", "gekko", "/native", "/example")),
+                        ("native", forbidden_tokens + ("/replay", "/example", "/rich_codec", "/drawing", "emaki:drawing", "emaki:rich_codec")),
+                        ("example", forbidden_tokens + ("/replay", "smoke")),
+                        ("native/smoke", ("darwin_oracle", "gputest", "vendor/raven", "/replay"))):
+        subdir = ROOT / PKG / sub
+        if not subdir.is_dir():
+            continue
+        for f in sorted(subdir.rglob("*.odin")):
+            if f.name.endswith("_test.odin") or "smoke" in f.parts and sub == "native":
+                continue
+            for imp in re.findall(r'^import\s+(?:\w+\s+)?"([^"]+)"', f.read_text(), re.M):
+                for tok in banned:
+                    if tok in imp:
+                        fail(f"{sub}/{f.name}: forbidden direct import {imp} ({tok})")
     run(sys.executable, "-B", "tests/gpu_boundary.py", label="gpu boundary")
     # Reproduce both API limitations through public imports on the pinned
     # dependencies. This test-only package stays outside the host closure.
@@ -476,6 +534,14 @@ MUTANTS = [
      "if bands[mid].y > clip_bottom {", "window mismatch:", "lean_vectors_match_production_helpers"),
     ("inter_touching_visible", "geometry.odin", "return r, r.x0 < r.x1 && r.y0 < r.y1",
      "return r, r.x0 <= r.x1 && r.y0 < r.y1", "inter mismatch:", "lean_vectors_match_production_helpers"),
+    ("checked_end_boundary_strict", "ranges.odin", "length > limit - start", "length >= limit - start",
+     "checked mismatch:", "lean_vectors_match_production_helpers"),
+    ("fit_upscale_allowed", "geometry.odin", "fw = min(w, avail) if fit else w", "fw = avail if fit else w",
+     "fit mismatch:", "lean_vectors_match_production_helpers"),
+    ("window_touching_top_included", "geometry.odin", "if bands[mid].y + bands[mid].h > clip_top {",
+     "if bands[mid].y + bands[mid].h >= clip_top {", "window mismatch:", "lean_vectors_match_production_helpers"),
+    ("stop_byte_tie_inverted", "geometry.odin", "return s.byte < b.byte", "return s.byte > b.byte",
+     "stop mismatch:", "lean_vectors_match_production_helpers"),
 ]
 
 
