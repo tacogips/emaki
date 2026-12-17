@@ -33,6 +33,31 @@ class Fallback(unittest.TestCase):
                                  ("muse-agent", rt.IMPLEMENTER), str(path))
 
 
+    def test_refactor_only_changes_implementation(self):
+        src = Path(".riela/workflows/page-images")
+        with private_run() as tmp:
+            root = Path(tmp)
+            with mock.patch("sys.argv", ["riela_terra.py", "page-images", "--refactor",
+                                         "--log", str(root / "run.jsonl")]), \
+                 mock.patch.object(rt, "run", return_value=0) as launch, \
+                 mock.patch.object(rt.tempfile, "mkdtemp", return_value=tmp):
+                self.assertEqual(rt.main(), 0)
+            dst = launch.call_args.args[1] / src.name
+            impl = Path("nodes/node-implement.json")
+            node = json.loads((dst / impl).read_text())
+            self.assertEqual((node["executionBackend"], node["model"], node["effort"]),
+                             ("codex-agent", "gpt-6.1-terra", "high"))
+            prompt = Path(node["promptTemplateFile"])
+            self.assertIn("Preserve observable behavior", (dst / prompt).read_text())
+            for path in src.rglob("*"):
+                rel = path.relative_to(src)
+                if path.is_file() and rel not in (prompt, impl):
+                    self.assertEqual(path.read_bytes(), (dst / rel).read_bytes(), rel)
+            node.update(executionBackend="antigravity-agent", model="gemini-4-neon")
+            (dst / impl).write_text(json.dumps(node))
+            with self.assertRaisesRegex(SystemExit, "only overrides"):
+                rt.prepare_refactor(dst, root / "refused")
+
     def test_retry_renews_session_bound_proofs_before_editing(self):
         with private_run() as tmp:
             workflow = Path(tmp)

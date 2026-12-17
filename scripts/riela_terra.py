@@ -1,4 +1,4 @@
-"""Start migrations on Muse Ember 1.1. Existing Sonnet sessions can retry once on quota failure."""
+"""Use Ember for normal implementation and Terra for scoped, behavior-preserving refactors."""
 import argparse
 import json
 import os
@@ -80,6 +80,26 @@ def prepare(source, dest, step):
     return True
 
 
+def prepare_refactor(source, dest):
+    """Override only an Ember implementation. Keep native Neon optimization roles."""
+    rel = Path("nodes/node-implement.json")
+    if not (source / rel).is_file():
+        raise SystemExit("refactor mode requires an implement node")
+    node = json.loads((source / rel).read_text())
+    if (node.get("id"), node.get("executionBackend"), node.get("model")) != (
+            "implement", "muse-agent", IMPLEMENTER):
+        raise SystemExit("refactor mode only overrides a standard Ember implementation")
+    shutil.copytree(source, dest)
+    node.update(executionBackend="codex-agent", model="gpt-6.1-terra", effort="high")
+    (dest / rel).write_text(json.dumps(node, indent=2) + "\n")
+    prompt = (dest / node["promptTemplateFile"]).resolve(strict=True)
+    if not prompt.is_relative_to(dest.resolve()):
+        raise SystemExit("implementation prompt must be inside the workflow")
+    prompt.write_text(prompt.read_text().replace("Muse Ember 1.1", "GPT 6.1 Terra") +
+                      "\nKeep this refactor local. Preserve observable behavior and public APIs. "
+                      "Verify equivalence and report measurements for any claimed speedup.\n")
+
+
 def retry_entry(workflow, failed_step):
     # A new Riela execution cannot reuse the previous session's approval.
     steps = {step["id"] for step in json.loads((workflow / "workflow.json").read_text())["steps"]}
@@ -113,6 +133,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflow")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refactor", action="store_true",
+                      help="Use Terra high for a small optimization of existing code")
     mode.add_argument("--sonnet-first", action="store_true", help="Try the original workflow with one quota retry")
     mode.add_argument("--watch", type=int, help="PID of the existing Riela JSONL writer")
     parser.add_argument("--log", type=Path)
@@ -142,6 +164,10 @@ def main():
         code = 0 if last.get("status") == "completed" else 1
     else:
         log = args.log or Path(tempfile.mkdtemp(dir=root, prefix=name + ".")) / "run.jsonl"
+        if args.refactor:
+            overlay = Path(tempfile.mkdtemp(dir=root, prefix=name + "-refactor."))
+            prepare_refactor(defs / name, overlay / name)
+            return run(name, overlay, log)
         if not args.sonnet_first:
             source = defs / name
             for step in ("implement", "test"):
