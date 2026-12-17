@@ -188,13 +188,18 @@ class EvidencePathTests(unittest.TestCase):
         for name in check.PIXEL_TESTS:
             self.assertIn(name + ' :: proc', mac_pixels)
         self.assertIn('smoke-vim status bar rendered: uploads=', (check.ROOT / 'odin/mac/vim_smoke.odin').read_text())
+        hop_native = (check.ROOT / 'odin/mac/hop_native_test.odin').read_text()
+        self.assertIn('test_native_vim_status_host_exclusions :: proc', hop_native)
+        pass_hook = (check.ROOT / 'odin/metalview/pass_hook_test.odin').read_text()
+        self.assertIn('test_pass_hook_real_encode :: proc', pass_hook)
 
     def test_exact_suite_inventory(self):
         summary = lambda n: f'Finished {n} tests in 1ms. All tests were successful.\n'
-        self.assertTrue(check.exact_odin_test_counts(summary(23) + summary(23)))
+        self.assertTrue(check.exact_odin_test_counts(summary(23) + summary(24)))
         for output in (summary(18), summary(16) + summary(20),
-                       summary(22) + summary(23), summary(23) + summary(18),
-                       summary(23) + summary(23) + summary(1), ''):
+                       summary(22) + summary(24), summary(23) + summary(18),
+                       summary(23) + summary(23), summary(24) + summary(24),
+                       summary(23) + summary(24) + summary(1), ''):
             with self.subTest(output=output):
                 self.assertFalse(check.exact_odin_test_counts(output))
 
