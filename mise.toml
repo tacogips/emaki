@@ -996,6 +996,13 @@ run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
 python -B .agents/skills/odin-package-design/scripts/darwin_imports.py odin --portable rich --portable rich_commands --portable document
+# Only the provider selector binds AVFoundation. Cross-check the shared
+# scheduler and session without linking a decoder or a foreign SDK.
+python "$deps" odin/media_playback --require odin/rich --forbid odin/media_playback/platform --forbid odin/media_playback/avfoundation --forbid vendor/gekko
+python "$deps" odin/media_playback/platform --require odin/media_playback/avfoundation --forbid vendor/gekko
+for target in linux_amd64 windows_amd64; do
+    odin check odin/media_playback -no-entry-point -vet -target:"$target"
+done
 mkdir -p .raven
 work=$(mktemp -d .raven/gekko-consumer.XXXXXXXX)
 odin build tests/gekko_consumer -vet -collection:emaki=odin -out:"$work/consumer"
