@@ -10,7 +10,7 @@
 
 | Check | Command | Exit | Complete Log | Result |
 | --- | --- | ---: | --- | --- |
-| Root Raven Lean proof + axiom audit (`Session.lean` and `Provider.lean`) | `.raven/raven lean prove tests/reading_session/Session.lean && .raven/raven lean prove tests/reading_media/Provider.lean` | 0 | reviewer-local log | `Session.lean`: 144 declarations, 47 theorems; `Provider.lean`: 42 declarations, 21 theorems; only `propext/Classical.choice/Quot.sound` |
+| Root Raven Lean proof + axiom audit (`Session.lean` and `Provider.lean`) | `.raven/raven lean prove tests/reading_session/Session.lean && .raven/raven lean prove tests/reading_media/Provider.lean` | 0 | `local-review/task-39.log` | `Session.lean`: 144 declarations, 47 theorems; `Provider.lean`: 42 declarations, 21 theorems; only `propext/Classical.choice/Quot.sound` |
 
 The design agent's isolated proof logs (`tests/reading_media/.raven/session-local.log` and `tests/reading_media/.raven/provider.log`, exit 0) matched the exact declaration and theorem counts reproduced directly from the repository root with `.raven/raven`. `git status` confirms no tracked files, vendor files, workflow files, or `tests/reading_session` files were modified.
 

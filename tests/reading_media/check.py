@@ -49,6 +49,7 @@ ALLOWED_IMPORTS = {
 class Gate:
     def __init__(self):
         self.failures = []
+        self.last_problems = []
         self.evidence = self._fresh_evidence()
         self.logs = {}
         for name in STAGES:
@@ -91,14 +92,36 @@ class Gate:
             self.fail(stage, message)
         return bool(cond)
 
+    def evaluate(self, argv, code, text, expect=0, marker=None, forbid_marker=None):
+        """Shared verdict logic for every stage and negative control.
+
+        Returns a list of failure strings (empty means pass): timeouts and
+        skip markers always fail, even with exit 0 and a completion marker
+        present; exit must match `expect`; `marker` must appear and
+        `forbid_marker` must not."""
+        problems = []
+        shown = " ".join(argv)[:160]
+        if code == "timeout":
+            problems.append(f"timeout: {shown}")
+        if expect != "detect" and code != expect:
+            problems.append(f"exit {code}, expected {expect}: {shown}")
+        if re.search(r"\bSKIP\b", text or ""):
+            problems.append(f"skip marker present: {shown}")
+        if marker is not None and marker not in (text or ""):
+            problems.append(f"missing completion marker {marker!r}: {shown}")
+        if forbid_marker is not None and forbid_marker in (text or ""):
+            problems.append(f"forbidden marker {forbid_marker!r} present: {shown}")
+        return problems
+
     def run_step(self, stage, argv, cwd=None, env_extra=None, expect=0,
                  timeout=BUILD_TIMEOUT, marker=None, forbid_marker=None):
         """Run one foreground child; append argv/output/exit to the stage log.
 
         Returns (exit_code_or_'timeout'/'unstartable', output_text).
-        Missing required/forbidden markers are recorded as failures unless
-        expect is the string 'detect' (negative-control mode: the caller
-        asserts on the returned flags itself via the text)."""
+        Verdicts come from evaluate(): in real mode (expect is an int) every
+        problem is recorded as a gate failure. In 'detect' mode the caller
+        asserts a specific expected failure itself, so problems are exposed
+        as self.last_problems instead of being recorded."""
         argv = [str(a) for a in argv]
         work = str(cwd or REPO)
         env = dict(self.env)
@@ -111,41 +134,78 @@ class Gate:
             if env_extra:
                 log.write(f"# env {env_extra}\n")
             log.flush()
-            try:
-                proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT, env=env,
-                                        cwd=work, start_new_session=True, text=True)
-            except OSError as err:
-                log.write(f"\ncannot start: {err}\n")
-                code = "unstartable"
-                proc = None
-            if proc is not None:
+            if (len(argv) == 2 and Path(argv[0]).parent == self.scratch / "bin"
+                    and argv[1] != "resize"):
+                # Reading sessions require real active focus before accepting input.
+                # Use the same supervised handoff as the native session gate.
+                sys.path.insert(0, str(REPO / "tests/macos_activation"))
+                import foreground
                 try:
-                    out_text, _ = proc.communicate(timeout=timeout)
-                    code = proc.returncode
-                except subprocess.TimeoutExpired:
-                    log.write(f"\ntimeout after {timeout}s: killing process group\n")
-                    log.flush()
+                    if not hasattr(self, "launcher"):
+                        self.launcher = foreground.build(self.scratch)
+                    log.write(f"# foreground via {self.launcher}\n")
+                    result = foreground.run(self.launcher, argv, cwd=work, env=env, timeout=timeout)
+                    code = result.returncode
+                    out_text = (result.stdout + result.stderr).decode()
+                except subprocess.TimeoutExpired as error:
+                    code, out_text = "timeout", str(error)
+                except (OSError, subprocess.SubprocessError) as error:
+                    code, out_text = "unstartable", str(error)
+            else:
+                try:
+                    proc = subprocess.Popen(argv, stdout=subprocess.PIPE,
+                                            stderr=subprocess.STDOUT, env=env,
+                                            cwd=work, start_new_session=True, text=True)
+                except OSError as err:
+                    log.write(f"\ncannot start: {err}\n")
+                    code = "unstartable"
+                    proc = None
+                if proc is not None:
                     try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except OSError:
-                        pass
-                    out_text, _ = proc.communicate()
-                    code = "timeout"
+                        out_text, _ = proc.communicate(timeout=timeout)
+                        code = proc.returncode
+                    except subprocess.TimeoutExpired:
+                        log.write(f"\ntimeout after {timeout}s: killing process group\n")
+                        log.flush()
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except OSError:
+                            pass
+                        out_text, _ = proc.communicate()
+                        code = "timeout"
             log.write(out_text or "")
             if out_text and not out_text.endswith("\n"):
                 log.write("\n")
             log.write(f"\nexit status: {code} ({round(time.time() - started, 2)}s)\n")
         text = out_text or ""
+        problems = self.evaluate(argv, code, text, expect=expect, marker=marker,
+                                 forbid_marker=forbid_marker)
+        self.last_problems = problems
         if expect != "detect":
-            if code != expect:
-                self.fail(stage, f"exit {code}, expected {expect}: {' '.join(argv)[:160]}")
-            if marker is not None and marker not in text:
-                self.fail(stage, f"missing completion marker {marker!r}: {' '.join(argv)[:160]}")
-            if forbid_marker is not None and forbid_marker in text:
-                self.fail(stage, f"forbidden marker {forbid_marker!r} present: {' '.join(argv)[:160]}")
-        self.say(f"{'ok' if code == expect or expect == 'detect' else 'FAILED':6} {stage}: {' '.join(argv)[:100]} exit={code}")
+            for problem in problems:
+                self.fail(stage, problem)
+        passed = expect == "detect" or not problems
+        self.say(f"{'ok' if passed else 'FAILED':6} {stage}: {' '.join(argv)[:100]} exit={code}")
         return code, text
+
+    def scratch_gate(self, name):
+        """A fresh Gate sharing this gate's runner/verdict/finish logic but
+        its own evidence dir and failure list (negative controls)."""
+        g = Gate.__new__(Gate)
+        g.failures = []
+        g.last_problems = []
+        g.evidence = self.scratch / name
+        g.evidence.mkdir(parents=True, exist_ok=True)
+        g.logs = {}
+        for stage in STAGES:
+            p = g.evidence / f"{stage}.log"
+            p.write_text(f"# reading-media stage: {stage}\n$ scratch-probe\nexit status: 0\n",
+                         encoding="utf-8")
+            g.logs[stage] = p
+        g.scratch = self.scratch
+        g.tmp = self.tmp
+        g.env = dict(self.env)
+        return g
 
     # -- stages ---------------------------------------------------------------
 
@@ -210,11 +270,11 @@ class Gate:
 
     def stage_debug(self):
         self.run_modes("debug", getattr(self, "debug_bin", None),
-                       ("resize", "happy", "nilprovider", "observer"))
+                       ("resize", "happy", "steady", "nilprovider", "observer"))
 
     def stage_speed(self):
         self.run_modes("speed", getattr(self, "speed_bin", None),
-                       ("resize", "happy", "nilprovider", "observer"))
+                       ("resize", "happy", "steady", "nilprovider", "observer"))
 
     def stage_native(self):
         # Explicit bounded real-window run on macOS with Metal validation.
@@ -249,21 +309,26 @@ class Gate:
             self.run_modes("failures", item, ("resize",))
         # Forced draw failures: consumer asserts the exact Paint results.
         self.run_modes("failures", binary, ("fail-first", "fail-second"))
-        # Negative control 1: a skip/no-marker run must be detected.
-        code, text = self.run_step("failures", [sys.executable, "-c", "print('SKIP')"],
-                                   timeout=30, expect="detect")
-        detected_skip = code == 0 and "READING_MEDIA_OK" not in text
+        # Negative controls: route a skip-marker child (exit 0, completion
+        # marker present) and a timed-out child through a scratch gate's real
+        # verdict logic, then prove its finish() fails and withholds
+        # manifest.json. Neither child uses expect='detect'.
+        neg = self.scratch_gate("negcontrol")
+        neg.run_step("failures",
+                     [sys.executable, "-c",
+                      "print('SKIP'); print('READING_MEDIA_OK mode=neg')"],
+                     timeout=30, marker="READING_MEDIA_OK mode=neg")
+        neg.run_step("failures",
+                     [sys.executable, "-c", "import time; time.sleep(30)"],
+                     timeout=2, marker="READING_MEDIA_OK mode=neg")
+        neg_code = neg.finish()
+        withheld = not (neg.evidence / "manifest.json").exists()
         with open(self.logs["failures"], "a", encoding="utf-8") as f:
-            f.write(f"# negative control skip-marker detected={detected_skip}\n")
-        self.need("failures", detected_skip, "skip/no-marker negative control not detected")
-        # Negative control 2: a timeout must be killed, reaped and detected.
-        code, text = self.run_step("failures",
-                                   [sys.executable, "-c", "import time; time.sleep(30)"],
-                                   timeout=2, expect="detect")
-        detected_timeout = code == "timeout"
-        with open(self.logs["failures"], "a", encoding="utf-8") as f:
-            f.write(f"# negative control timeout detected={detected_timeout}\n")
-        self.need("failures", detected_timeout, "timeout negative control not detected")
+            f.write(f"# negative controls scratch failures={neg.failures}\n")
+            f.write(f"# negative controls finish exit={neg_code} manifest_withheld={withheld}\n")
+        self.need("failures",
+                  neg_code == 1 and len(neg.failures) >= 2 and withheld,
+                  "skip/timeout negative controls did not fail the scratch gate verdict or withhold manifest.json")
 
     def stage_mutations(self):
         stage = "mutations"
@@ -324,8 +389,10 @@ class Gate:
             ok = p.is_file() and p.stat().st_size > 0 and str(p) not in seen
             seen.add(str(p))
             if ok:
-                tail = p.read_text(encoding="utf-8", errors="replace").rstrip()
-                ok = "exit status:" in tail
+                lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+                last_cmd = max((i for i, l in enumerate(lines) if l.startswith("$ ")), default=-1)
+                last_exit = max((i for i, l in enumerate(lines) if l.startswith("exit status:")), default=-1)
+                ok = last_cmd >= 0 and last_exit > last_cmd
             self.need(name, ok, f"stage log incomplete or not distinct: {p}")
         if self.failures:
             self.say(f"GATE FAIL evidence={self.evidence}")
