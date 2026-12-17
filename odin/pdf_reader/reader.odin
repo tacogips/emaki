@@ -68,6 +68,8 @@ Drag :: struct {
 }
 
 Reader :: struct {
+	demand_uncertain: bool, // last request may have changed the cache before failing
+	live_prev, live_next: ^Reader, // linked only after successful initialization
 	self:          ^Reader, // identity: detects copies and uninitialized values
 	allocator:     runtime.Allocator,
 	source:        page.Page_Source,
@@ -185,10 +187,24 @@ reader_init :: proc(r: ^Reader, cache: ^pc.Page_Bitmap_Cache, reg: ^Registry, so
 	if merr != .None {
 		return merr
 	}
+	// Non-allocating conflict check first (cache_register traps on a conflicting binding);
+	// the allocating bind happens after the consumer exists so a bind failure unwinds like a
+	// subscription failure.
+	if !registry_source_compatible(reg, source) {
+		hm.destroy(&m)
+		return .Bad_Input
+	}
 	consumer, cres := pc.cache_register(cache, source)
 	if cres != .None {
 		hm.destroy(&m)
 		return error_from_resource(cres)
+	}
+	if berr := registry_bind(reg, source); berr != .None {
+		pc.cache_release_consumer(cache, consumer)
+		reg.consumer_releases += 1
+		registry_flush(reg)
+		hm.destroy(&m)
+		return berr
 	}
 	r.self = r
 	r.allocator = allocator
@@ -212,12 +228,18 @@ reader_init :: proc(r: ^Reader, cache: ^pc.Page_Bitmap_Cache, reg: ^Registry, so
 	tok, serr := registry_subscribe(reg, r)
 	if serr != .None {
 		pc.cache_release_consumer(cache, consumer)
+		registry_unbind(reg, sid)
 		reg.consumer_releases += 1
 		registry_flush(reg)
 		hm.destroy(&r.hmap)
 		r^ = {}
 		return serr
 	}
+	r.live_next = reg.readers
+	if reg.readers != nil {
+		reg.readers.live_prev = r
+	}
+	reg.readers = r
 	r.token = tok
 	r.subscribed = true
 	return .None
@@ -239,11 +261,22 @@ reader_release :: proc(r: ^Reader) -> bool {
 	r.released = true
 	reader_cancel_drag(r)
 	reg := r.registry
+	if r.live_prev != nil {
+		r.live_prev.live_next = r.live_next
+	} else {
+		reg.readers = r.live_next
+	}
+	if r.live_next != nil {
+		r.live_next.live_prev = r.live_prev
+	}
+	r.live_prev, r.live_next = nil, nil
 	if r.has_consumer {
 		r.has_consumer = false
 		pc.cache_release_consumer(r.cache, r.consumer)
+		registry_unbind(reg, r.source_id)
 		reg.consumer_releases += 1
 	}
+	if r.demand_uncertain { wake_reconciled(reg) }
 	registry_flush(reg)
 	hm.destroy(&r.hmap)
 	free_highlights(r.highlights, r.allocator)
@@ -430,12 +463,19 @@ reader_set_visible :: proc(r: ^Reader, v: bool) -> Error {
 	if e := check_live(r); e != .None {
 		return e
 	}
+	if v && !r.visible && r.demand_uncertain {
+		// Keep the consumer outside the union while removing stale keys.
+		if err := publish_demand(r, nil); err != .None { return err }
+	}
 	r.visible = v
 	pc.cache_set_visible(r.cache, r.consumer, v)
 	r.dirty = true
 	if !v {
 		reader_cancel_drag(r)
-		return publish_demand(r, nil)
+		err := publish_demand(r, nil)
+		// Also cover staging failures that precede cache_request.
+		if err != .None { r.demand_uncertain = true }
+		return err
 	}
 	return .None
 }
@@ -450,11 +490,16 @@ publish_demand :: proc(r: ^Reader, keys: []pc.Cache_Key) -> Error {
 	}
 	append(&staged, ..keys)
 	if res := pc.cache_request(r.cache, r.consumer, keys); res != .None {
+		r.demand_uncertain = true
 		delete(staged)
 		return error_from_resource(res)
 	}
 	delete(r.demand)
 	r.demand = staged
+	if r.demand_uncertain {
+		r.demand_uncertain = false
+		wake_reconciled(r.registry)
+	}
 	return .None
 }
 

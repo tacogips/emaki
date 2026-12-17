@@ -28,14 +28,44 @@ Drop_Sink :: struct {
 	drop:  pc.Drop_Proc,
 }
 
+// Stable notification target for a non-reader subscriber (the catalog view). The registry only
+// sets the flag and counts. No callback runs.
+Mailbox :: struct {
+	waiting_for_readers: bool,
+	dirty:         bool,
+	notifications: int,
+}
+
 @(private)
 Sub :: struct {
-	token:  Token,
-	reader: ^Reader,
+	token:   Token,
+	reader:  ^Reader,
+	mailbox: ^Mailbox, // exactly one of reader and mailbox is non-nil
+}
+
+// Registry-scoped identity of one prepared frame. Zero id is never issued.
+Frame_Id :: struct {
+	reg: ^Registry,
+	id:  u64,
+}
+
+@(private)
+Frame_Rec :: struct {
+	id:     u64,
+	ticket: ^Ticket,
+}
+
+@(private)
+Binding :: struct {
+	id:    u64,
+	state: rawptr,
+	table: ^page.Page_Source_Table,
+	refs:  int,
 }
 
 // Stable address required (readers keep a pointer). One per cache.
 Registry :: struct {
+	readers:           ^Reader, // stable live owners, independent of notification tokens
 	self:              ^Registry,
 	allocator:         runtime.Allocator,
 	cache:             ^pc.Page_Bitmap_Cache,
@@ -43,6 +73,9 @@ Registry :: struct {
 	subs:              [dynamic]Sub,
 	snapshot:          [dynamic]Token, // capacity reserved by subscribe
 	inflight:          [dynamic]^Ticket, // submitted, not yet retired
+	frames:            [dynamic]Frame_Rec, // live frame-id table: an index, owns nothing
+	bindings:          [dynamic]Binding, // live source bindings of consumers made through the registry
+	next_frame:        u64,
 	next_id:           u64,
 	polling:           bool,
 	// counters
@@ -63,7 +96,10 @@ registry_init :: proc(reg: ^Registry, cache: ^pc.Page_Bitmap_Cache, sink: Drop_S
 	if reg == nil || cache == nil {
 		return .Bad_Input
 	}
+	// Identity counters survive destroy/init in the same storage: ids are never reused.
+	nf, ni := reg.next_frame, reg.next_id
 	reg^ = {}
+	reg.next_frame, reg.next_id = nf, ni
 	reg.self = reg
 	reg.allocator = allocator
 	reg.cache = cache
@@ -71,6 +107,8 @@ registry_init :: proc(reg: ^Registry, cache: ^pc.Page_Bitmap_Cache, sink: Drop_S
 	reg.subs = make([dynamic]Sub, 0, 0, allocator)
 	reg.snapshot = make([dynamic]Token, 0, 0, allocator)
 	reg.inflight = make([dynamic]^Ticket, 0, 0, allocator)
+	reg.frames = make([dynamic]Frame_Rec, 0, 0, allocator)
+	reg.bindings = make([dynamic]Binding, 0, 0, allocator)
 	return .None
 }
 
@@ -83,7 +121,95 @@ registry_destroy :: proc(reg: ^Registry) {
 	delete(reg.subs)
 	delete(reg.snapshot)
 	delete(reg.inflight)
+	delete(reg.frames)
+	delete(reg.bindings)
+	nf, ni := reg.next_frame, reg.next_id
 	reg^ = {}
+	reg.next_frame, reg.next_id = nf, ni
+}
+
+// A source id live in the cache must always be presented with the same state and table
+// (cache_register traps otherwise). The registry tracks its own bindings through the public
+// API: every consumer creator (reader_init, the catalog view) calls registry_bind before
+// cache_register and registry_unbind after releasing the consumer. Consumers registered
+// behind the registry's back are not tracked. Fails closed on a nil or foreign registry.
+registry_source_compatible :: proc(reg: ^Registry, source: page.Page_Source) -> bool {
+	if reg == nil || reg.self != reg || source.table == nil || source.table.source_id == nil {
+		return false
+	}
+	sid := page.page_source_id(source)
+	for b in reg.bindings {
+		if b.id == sid {
+			return b.state == source.state && b.table == source.table
+		}
+	}
+	return true
+}
+
+// True when the registry can hold one more catalog frame. Lets a consumer refuse before it
+// publishes cache demand that a rejected prepare_pages would leave behind.
+registry_frame_room :: proc(reg: ^Registry) -> bool {
+	if reg == nil || reg.self != reg {
+		return false
+	}
+	return len(reg.frames) < MAX_REGISTRY_FRAMES && reg.next_frame != max(u64)
+}
+
+// True when every frame id has been used, so prepare_pages reports Overflow.
+registry_frame_ids_exhausted :: proc(reg: ^Registry) -> bool {
+	return reg != nil && reg.self == reg && reg.next_frame == max(u64)
+}
+
+// True when the source id is bound by a live consumer created through this registry.
+registry_source_live :: proc(reg: ^Registry, source_id: u64) -> bool {
+	if reg == nil || reg.self != reg {
+		return false
+	}
+	for b in reg.bindings {
+		if b.id == source_id {
+			return true
+		}
+	}
+	return false
+}
+
+// Records one more live consumer of the source. Bad_Input on a conflicting binding,
+// Allocation when storage cannot grow. A failure leaves the registry unchanged.
+registry_bind :: proc(reg: ^Registry, source: page.Page_Source) -> Error {
+	if reg == nil || reg.self != reg || source.table == nil || source.table.source_id == nil {
+		return .Bad_Input
+	}
+	sid := page.page_source_id(source)
+	for &b in reg.bindings {
+		if b.id == sid {
+			if b.state != source.state || b.table != source.table {
+				return .Bad_Input
+			}
+			b.refs += 1
+			return .None
+		}
+	}
+	if reserve(&reg.bindings, len(reg.bindings) + 1) != .None {
+		return .Allocation
+	}
+	append(&reg.bindings, Binding{id = sid, state = source.state, table = source.table, refs = 1})
+	return .None
+}
+
+// Drops one consumer reference. The binding disappears with its last consumer.
+registry_unbind :: proc(reg: ^Registry, source_id: u64) {
+	if reg == nil || reg.self != reg {
+		return
+	}
+	for &b, i in reg.bindings {
+		if b.id == source_id {
+			b.refs -= 1
+			if b.refs <= 0 {
+				unordered_remove(&reg.bindings, i)
+			}
+			return
+		}
+	}
 }
 
 // Live subscriptions, submitted tickets and unsubmitted tickets.
@@ -112,6 +238,35 @@ registry_subscribe :: proc(reg: ^Registry, r: ^Reader) -> (tok: Token, err: Erro
 	return tok, .None
 }
 
+// Same reservation discipline as registry_subscribe, for a mailbox subscriber. The mailbox
+// must keep a stable address until it is unsubscribed.
+registry_subscribe_mailbox :: proc(reg: ^Registry, m: ^Mailbox) -> (tok: Token, err: Error) {
+	if m == nil {
+		return {}, .Bad_Input
+	}
+	if reg.next_id == max(u64) {
+		return {}, .Overflow
+	}
+	want := len(reg.subs) + 1
+	if reserve(&reg.subs, want) != .None || reserve(&reg.snapshot, want) != .None {
+		return {}, .Allocation
+	}
+	reg.next_id += 1
+	tok = Token {
+		id = reg.next_id,
+	}
+	append(&reg.subs, Sub{token = tok, mailbox = m})
+	return tok, .None
+}
+
+// The release path for a consumer that no Reader owns: releases only that consumer, counts it
+// once and flushes drops through the shared sink. It never touches any other consumer.
+registry_release_consumer :: proc(reg: ^Registry, id: pc.Consumer_Id) {
+	pc.cache_release_consumer(reg.cache, id)
+	reg.consumer_releases += 1
+	registry_flush(reg)
+}
+
 // Idempotent. Suppresses later notifications; it never touches the cache consumer.
 registry_unsubscribe :: proc(reg: ^Registry, tok: Token) -> bool {
 	for s, i in reg.subs {
@@ -136,7 +291,12 @@ registry_subscribed :: proc(reg: ^Registry, tok: Token) -> bool {
 registry_deliver :: proc(reg: ^Registry, tok: Token) -> bool {
 	for s in reg.subs {
 		if s.token == tok && tok.id != 0 {
-			reader_notify(s.reader)
+			if s.reader != nil {
+				reader_notify(s.reader)
+			} else if s.mailbox != nil {
+				s.mailbox.notifications += 1
+				s.mailbox.dirty = true
+			}
 			reg.deliveries += 1
 			return true
 		}
@@ -165,4 +325,72 @@ registry_poll :: proc(reg: ^Registry) -> (processed: int, res: page.Resource_Err
 		}
 	}
 	return
+}
+
+// Cache-pressure protection (design.md "Protecting residents under pressure", step 3).
+// A catalog can protect only demand owned by this registry. Refuse a
+// foreign consumer even when it shares an already bound source.
+registry_owns_consumers :: proc(reg: ^Registry) -> bool {
+	if reg == nil || reg.self != reg {
+		return false
+	}
+	count := 0
+	for binding in reg.bindings {
+		count += binding.refs
+	}
+	return count == pc.consumer_count(pc.cache_core(reg.cache))
+}
+
+// Cache requests can fail after changing the published demand. Wait for
+// every owner to publish successfully or release before dispatching again.
+registry_demands_known :: proc(reg: ^Registry) -> bool {
+	for r := reg.readers; r != nil; r = r.live_next {
+		if r.demand_uncertain { return false }
+	}
+	return true
+}
+
+@(private)
+wake_reconciled :: proc(reg: ^Registry) {
+	if !registry_demands_known(reg) { return }
+	for sub in reg.subs {
+		if sub.mailbox != nil && sub.mailbox.waiting_for_readers {
+			sub.mailbox.waiting_for_readers = false
+			sub.mailbox.dirty = true
+		}
+	}
+}
+
+// Refreshes the recency of every Ready key a live, visible reader currently demands,
+// using only the public cache API (cache_get plus an immediate lease release). Called by a
+// catalog right after it published demand: the refreshed ages exceed the generation of every
+// job already in flight, so pick_victim(before=generation) skips those pages and a catalog
+// job cannot evict a live reader's resident page. Non-Ready keys are untouched. Returns the
+// number of keys refreshed; stops at the first lookup error and returns it (the caller must
+// then withdraw its demand).
+registry_protect_readers :: proc(reg: ^Registry) -> (touched: int, res: page.Resource_Error) {
+	if reg == nil || reg.self != reg {
+		return 0, .None
+	}
+	core := pc.cache_core(reg.cache)
+	for r := reg.readers; r != nil; r = r.live_next {
+		if !r.visible {
+			continue
+		}
+		for key in r.demand {
+			if pc.inspect(core, key).lookup != .Ready {
+				continue
+			}
+			look, lease, gres := pc.cache_get(reg.cache, key)
+			if gres != .None {
+				return touched, gres
+			}
+			if look == .Ready {
+				touched += 1
+			}
+			l := lease
+			pc.image_release(&l)
+		}
+	}
+	return touched, .None
 }

@@ -159,6 +159,7 @@ Ticket :: struct {
 	state:        Ticket_State,
 	encoded:      bool,
 	gpu_state:    int, // atomic: GPU_PENDING until the command buffer is terminal
+	frame_id:     u64, // nonzero while indexed in reg.frames
 	block:        ^NS.Block,
 	logical:      [2]f64,
 	pixels:       [2]int,
@@ -226,6 +227,10 @@ ticket_new :: proc(reg: ^Registry, gpu: ^Gpu, p: Frame_Params, allocator: runtim
 ticket_free :: proc(t: ^Ticket) {
 	a := t.allocator
 	reg := t.reg
+	if t.frame_id != 0 {
+		frame_unindex(reg, t.frame_id)
+		t.frame_id = 0
+	}
 	for &rec in t.leases {
 		pc.image_release(&rec.lease)
 		reg.live_leases -= 1
@@ -792,8 +797,13 @@ ticket_encode :: proc(t: ^Ticket, enc: ^gfx.Encoder, target: ^gfx.Texture) -> (e
 		}
 	}
 	for rec in t.leases {
+		// Mark only the generation that was actually drawn: after a same-key replacement the
+		// key-only mark would flag the newer, never drawn entry.
 		if rec.visible {
-			pc.cache_mark_painted(t.cache, rec.key)
+			obs := pc.inspect(pc.cache_core(t.cache), rec.key)
+			if obs.lookup == .Ready && obs.generation == pc.image_generation(rec.lease) {
+				pc.cache_mark_painted(t.cache, rec.key)
+			}
 		}
 	}
 	registry_flush(t.reg)
