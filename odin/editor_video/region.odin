@@ -103,7 +103,7 @@ encode_region :: proc(h: ^Host, token: Placement_Token, renderer: ^gpu.Renderer,
 can_submit :: proc(h: ^Host, key: Region_Handle) -> bool {
 	s, st := resolve_region(h,key)
 	if st != .Ok || !s.region.eligible || s.region.disposition != .Unsubmitted {return false}
-	return still_visible(h,s.region.placement) && vs.current(&s.bridge,key.receipt)
+	return placement_current(h,s.region.placement) && vs.current(&s.bridge,key.receipt)
 }
 
 // Report facts even if the placement became stale after submission.
@@ -125,7 +125,9 @@ report_region :: proc(h: ^Host, key: Region_Handle, disposition: Disposition) ->
 	case .Uncertain, .Submitted:
 		if !s.region.eligible || (prev != .Unsubmitted && !(prev == .Uncertain && disposition == .Submitted)) {return .Phase}
 	case .Completed, .Failed:
-		if prev != .Submitted {return .Phase}
+		// A terminal command result also resolves an uncertain submission;
+		// the owner need not manufacture an intermediate observation.
+		if prev != .Submitted && prev != .Uncertain {return .Phase}
 	}
 	s.region.disposition = disposition
 	return .Ok
@@ -141,7 +143,7 @@ poll_region :: proc(h: ^Host, key: Region_Handle) -> (pb.Status, bool) {
 	h.busy = false
 	if status != .Ok && status != .GPU_Error {return status,false}
 	s.region = {receipt = key.receipt}
-	return status, d.publishable(still_visible(h,rec.placement), key.receipt.stamp == s.visual.stamp, status == .Ok && rec.disposition == .Completed, publishable)
+	return status, d.publishable(placement_current(h,rec.placement), key.receipt.stamp == s.visual.stamp, status == .Ok && rec.disposition == .Completed, publishable)
 }
 
 // Drop renderer-specific state while retaining a paused playback session.

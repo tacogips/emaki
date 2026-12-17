@@ -36,7 +36,12 @@ refresh :: proc(s: ^Resident, result: mp.Status) -> bool {
 			next.stamp = frame.stamp
 			mp.release_frame(&frame)
 		}
-	} else if before.stamp.session_id != 0 && mp.display_current(&s.session, before.stamp) {
+	}
+	// A delivery may report display activity without making a new frame
+	// available. Preserve the old value only while playback still authorizes
+	// it; a seek, replacement, or failure invalidates that authority.
+	if s.key.state == .Live && next.stamp.session_id == 0 &&
+	   before.stamp.session_id != 0 && mp.display_current(&s.session, before.stamp) {
 		next.stamp = before.stamp
 	}
 	if next != before {s.token = {}}
@@ -48,9 +53,10 @@ refresh :: proc(s: ^Resident, result: mp.Status) -> bool {
 needs_turn :: proc(user: rawptr) -> bool {
 	h := (^Host)(user)
 	if !available(h) || h.closing {return false}
+	if h.retry_damage || h.reconcile_pending {return true}
 	for &s in h.residents {
 		if s.key.state != .Live && s.region.phase != .Vacant {continue}
-		if s.key.state == .Draining || (s.key.state == .Failed && (s.initialized || s.projected)) {return true}
+		if s.key.state == .Draining || (s.key.state == .Failed && (s.initialized || s.projected || s.bridge.self != nil)) {return true}
 		if s.key.state == .Live {
 			phase := mp.snapshot(&s.session).phase
 			if phase == .Probing || phase == .Decoding {return true}
@@ -66,6 +72,14 @@ turn :: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err:
 	if !available(h) || h.closing {return false, false, .Busy}
 	h.busy = true
 	defer h.busy = false
+	if can_publish && h.retry_damage {
+		changed = true
+		h.retry_damage = false
+	}
+	if can_publish && h.reconcile_pending {
+		reconcile = true
+		h.reconcile_pending = false
+	}
 	for &s in h.residents {
 		if can_publish && s.key.state == .Live {
 			phase := mp.snapshot(&s.session).phase
@@ -75,7 +89,9 @@ turn :: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err:
 		}
 		if s.key.state == .Draining || s.key.state == .Failed {
 			drain(&s)
-			if can_publish && s.key.state == .Free && h.blocked {reconcile = true}
+			if s.key.state == .Free && h.blocked {
+				if can_publish {reconcile = true} else {h.reconcile_pending = true}
+			}
 		}
 	}
 	if h.invalid {err = .Invalid}

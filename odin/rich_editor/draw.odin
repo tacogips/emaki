@@ -72,12 +72,16 @@ encode_frame :: proc(
 	if berr != .None {
 		return {}, 0, paint_error(berr)
 	}
-	gen = p.generation
 	handle, perr := prepare_locked(p, painter, f, provider)
 	if perr != .None {
 		_ = rp.abort(painter, f)
 		return {}, 0, perr
 	}
+	// Preparation can clamp scrolling and advance the visual generation.
+	// The ordered provider and returned damage must describe the layout that
+	// will actually be encoded, not the state before preparation.
+	gen = p.generation
+	if p.media_encode.active {p.media_encode.generation = gen}
 	pixels := gm.target_size(target)
 	enc := gm.begin_clear(painter.renderer, cmd, pass, pixels, clear)
 	if enc == nil {

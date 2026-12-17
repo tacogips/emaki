@@ -52,21 +52,31 @@ controls :: proc(batch: ^Chrome, req: ^rp.Media_Request, visual: Visual, failed:
 @(private)
 draw_video :: proc(user: rawptr, renderer: ^gpu.Renderer, enc: ^gpu.Encoder, req: ^rp.Media_Request, layout: u64) -> bool {
 	h := (^Host)(user)
-	if (!available(h) && !h.capture.encoding) || h.closing || h.invalid {return false}
+	if (!available(h) && !capture_callback(h)) || h.closing || h.invalid {return false}
 	was_busy := h.busy
 	h.busy = true
 	defer h.busy = was_busy
 	visual: Visual
 	failed := false
+	thumbnail: ^Thumbnail
 	for &s,i in h.residents {
 		if s.layout == 0 || s.key.id != req.id {continue}
 		if s.layout != layout || s.request != req^ {s.token = {};return true}
 		stage(h,i)
-		visual, failed = s.visual, s.key.state == .Failed
+		visual, failed, thumbnail = s.visual, s.key.state == .Failed, s.thumbnail
 		break
 	}
 	batch: Chrome
 	add_quad(&batch,req.clip,req.slot,{0.04,0.055,0.08,1})
+	gpu.emit_quads(renderer,enc,req.logical,req.pixels,batch.quads[:batch.count],nil)
+	if thumbnail != nil {
+		quads: [32]gpu.Quad
+		for first := 0; first < thumbnail.width*thumbnail.height; first += len(quads) {
+			n := poster_batch(thumbnail, req, first, &quads)
+			gpu.emit_quads(renderer,enc,req.logical,req.pixels,quads[:n],nil)
+		}
+	}
+	batch.count = 0
 	controls(&batch, req, visual, failed)
 	gpu.emit_quads(renderer,enc,req.logical,req.pixels,batch.quads[:batch.count],nil)
 	return gpu.set_clip(enc, req.pixels, req.clip_px)

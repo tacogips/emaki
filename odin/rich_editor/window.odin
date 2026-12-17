@@ -193,7 +193,7 @@ fail_on :: proc(h: ^Host, e: Error) {
 after_native :: proc(h: ^Host, r: Result) {
 	defer timer_ensure(h)
 	fail_on(h, r.err)
-	if (r.redraw || h.panel.dirty) && h.win != nil {
+	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
 		window.request_display(h.win)
 	}
 	free_all(context.temp_allocator)
@@ -211,7 +211,7 @@ settle :: proc(h: ^Host, r: Result) {
 		}
 		invalidate_input(h)
 	}
-	if (r.redraw || h.panel.dirty) && h.win != nil {
+	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
 		window.request_display(h.win)
 	}
 	if h.client.notify != nil {
@@ -296,13 +296,16 @@ host_bind :: proc(h: ^Host, screen: Screen, clip: Clipboard, view: rawptr) -> bo
 
 host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	h := (^Host)(user)
+	defer timer_ensure(h)
 	if h.failed {
 		return
 	}
 	h.metrics = metrics
 	h.have_metrics = true
 	resample(h)
-	window.request_display(w)
+	if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+		window.request_display(w)
+	}
 }
 
 host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
@@ -483,6 +486,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	if !h.panel.vp_valid {
+		h.frames.deferred = false
 		return window.defer_frame(w) // empty panel or clip: nothing to paint until a valid resize
 	}
 	if err := layout(h.panel); err != .None {
@@ -531,6 +535,11 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
+	if h.panel != nil && h.panel.media_attached && h.panel.media_observer.closing != nil {
+		h.panel.busy += 1
+		h.panel.media_observer.closing(h.panel.media_observer.user)
+		h.panel.busy -= 1
+	}
 	frames_close(&h.frames)
 	timer_invalidate(h)
 	// Detach the session from the view before anything it references goes away. The bridge is
@@ -598,19 +607,18 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	context = h.ctx
 	NS.scoped_autoreleasepool()
-	if h.win == nil || h.busy {
+	if h.win == nil || h.busy || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
+	h.busy = true
+	defer h.busy = false
 	drain_slots(h)
 	reconcile_now(h)
+	before := h.panel.generation
 	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
 		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
 	}
-	if h.frames.deferred && frames_occupied(&h.frames) < SLOT_COUNT {
-		h.frames.deferred = false
-		window.request_display(h.win)
-	}
-	if h.panel.dirty && frames_occupied(&h.frames) == 0 {
+	if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
 		window.request_display(h.win)
 	}
 	if !timer_needed(h) && h.timer != nil && !h.timer_dead {

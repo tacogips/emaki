@@ -84,7 +84,7 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	}
 	if !p.vp_valid {
 		p.built = false
-		if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), false)}
+		if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
 	return r
 }
@@ -144,7 +144,7 @@ build_locked :: proc(p: ^Panel) -> Error {
 	p.built = false
 	completed := false
 	defer {
-		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), false)}
+		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
 	for pass in 0 ..< 2 {
 		if e := rl.build_commands(&p.plan, &p.work, owner(p), build_options(p)); e != .None {

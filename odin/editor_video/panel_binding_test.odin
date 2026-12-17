@@ -17,6 +17,29 @@ import vs "../video_source"
 import fg "../media_playback/fixture_gen"
 
 @(test)
+attach_to_current_panel_schedules_reconciliation :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	font, status := typography.named_font("Helvetica")
+	if !testing.expect_value(t, status, .Ok) {return}
+	style := re.Style{font = {size = 16, weight = 400, line_height = 20, family = font}, font_key = 1, wrap = true}
+	p: re.Panel
+	if !testing.expect_value(t, re.init(&p, "", nil, style), .None) {return}
+	defer testing.expect_value(t, re.destroy(&p), .None)
+	vp := re.Viewport{bounds = {0,0,320,240}, clip = {0,0,320,240},
+		metrics = {width = 320, height = 240, pixel_w = 320, pixel_h = 240, scale = 1, revision = 1}}
+	if !testing.expect_value(t, re.configure(&p, vp, style).err, .None) {return}
+	if !testing.expect_value(t, re.layout(&p), .None) {return}
+	if !testing.expect(t, re.state(&p).current) {return}
+	h: Host
+	if !testing.expect_value(t, attach(&h, &p, runtime.heap_allocator()), .None) {return}
+	defer testing.expect_value(t, close(&h), .None)
+	before := re.state(&p).generation
+	testing.expect(t, h.reconcile_pending && needs_turn(&h))
+	testing.expect_value(t, service(&h), .None)
+	testing.expect(t, !h.reconcile_pending && re.state(&p).generation > before)
+}
+
+@(test)
 undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 	exercise_movie(t, {}, .Native_Direct)
 }
@@ -32,6 +55,8 @@ exercise_movie :: proc(t: ^testing.T, source: mp.Source, route: vs.Route) {
 	exe, err := os.get_executable_path(context.temp_allocator)
 	if !testing.expect(t, err == nil) {return}
 	path := fmt.tprintf("%s.%d.%v.mov", exe, os.get_pid(), route)
+	// A failed writer can still leave a partial file behind.
+	defer _ = os.remove(path)
 	frames: [10]fg.Frame_Spec
 	for &f, i in frames {
 		f.pts_value = 100*i64(i)
@@ -40,7 +65,6 @@ exercise_movie :: proc(t: ^testing.T, source: mp.Source, route: vs.Route) {
 	}
 	ok, why := fg.write_clip(path, {w = 100, h = 60, timescale = 1000, frames = frames[:], end_value = 1000})
 	if !testing.expectf(t, ok, "fixture %s", why) {return}
-	defer testing.expect(t, os.remove(path) == nil)
 
 	font, status := typography.named_font("Helvetica")
 	if !testing.expect_value(t, status, .Ok) {return}
@@ -68,6 +92,10 @@ exercise_movie :: proc(t: ^testing.T, source: mp.Source, route: vs.Route) {
 	id := re.state(&p).content.elements[0].id
 	old, present := binding(&h, id)
 	if !testing.expect(t, present && current(&h, old)) {return}
+	initial, found_initial := r.playback(&h.residents[old.slot].store, id)
+	if !testing.expect(t, found_initial) {return}
+	testing.expect_value(t, h.residents[old.slot].visual.state, initial.state)
+	testing.expect_value(t, h.residents[old.slot].visual.resume, initial.resume_state)
 	if !testing.expect(t, re.dispatch(&p, {kind = .Key, key = "z", mods = {.Command}}).changed) {return}
 	testing.expect(t, !current(&h, old))
 	if !testing.expect(t, re.dispatch(&p, {kind = .Key, key = "z", mods = {.Command,.Shift}}).changed) {return}
