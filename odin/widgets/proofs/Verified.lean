@@ -445,3 +445,131 @@ theorem restored_action_stays_cancelled (h : List Effect) (b : Button)
 #print axioms since_up
 #print axioms distinct_emissions
 end Widgets.History
+
+namespace Widgets.Row
+
+-- Integer stage after the host checked the finite raw metrics and rounded
+-- upwards. x and y are signed origins, widths and heights are ticks.
+structure Metric where
+  advance : Nat
+  height : Nat
+
+def width (m : Metric) := m.advance + 1024
+def gap : Nat := 256
+
+def next (xs : List Metric) : Nat :=
+  match xs with
+  | [] => 0
+  | m :: rest => width m + gap + next rest
+
+def extent (xs : List Metric) := next xs - gap
+
+def tallest (xs : List Metric) : Nat :=
+  match xs with
+  | [] => 0
+  | m :: rest => max m.height (tallest rest)
+
+def height (xs : List Metric) := if xs.isEmpty then 0 else tallest xs + 512
+
+theorem next_append (a b : List Metric) : next (a ++ b) = next a + next b := by
+  induction a with
+  | nil => simp [next]
+  | cons m ms ih => simp [next, ih, Nat.add_assoc]
+
+theorem next_sum (xs : List Metric) :
+    next xs = (xs.map width).sum + 256 * xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons m rest ih =>
+    simp only [next, gap, List.map_cons, List.sum_cons, List.length_cons]
+    omega
+
+theorem extent_formula (xs : List Metric) :
+    extent xs = (xs.map width).sum + 256 * (xs.length - 1) := by
+  unfold extent
+  rw [next_sum]
+  cases xs with
+  | nil => rfl
+  | cons m ms => simp only [List.length_cons, gap]; omega
+
+theorem uniform_height (xs : List Metric) (m : Metric) (member : m ∈ xs) :
+    m.height + 512 ≤ height xs := by
+  have h : m.height ≤ tallest xs := by
+    induction xs with
+    | nil => simp at member
+    | cons a rest ih =>
+      rcases List.mem_cons.mp member with rfl | hr
+      · exact Nat.le_max_left ..
+      · exact Nat.le_trans (ih hr) (Nat.le_max_right ..)
+  cases xs with
+  | nil => simp at member
+  | cons a rest => simp [height]; exact h
+
+def fits (x y : Int) (xs : List Metric) : Prop :=
+  -8388608 ≤ x ∧ -8388608 ≤ y ∧ extent xs ≤ 8388608 ∧ height xs ≤ 8388608 ∧
+  x + extent xs ≤ 8388608 ∧ y + height xs ≤ 8388608
+
+instance (x y : Int) (xs : List Metric) : Decidable (fits x y xs) := by
+  unfold fits
+  infer_instance
+
+-- Check one further prior on every iteration, including the empty row.
+def checked (x y : Int) (prior : List Metric) : List Metric → Bool
+  | [] => decide (fits x y prior)
+  | m :: rest => decide (fits x y prior) && checked x y (prior ++ [m]) rest
+
+theorem prefixes (x y : Int) (prior xs : List Metric) :
+    checked x y prior xs = true ↔
+      ∀ a b, xs = a ++ b → fits x y (prior ++ a) := by
+  induction xs generalizing prior with
+  | nil => simp [checked]
+  | cons m rest ih =>
+    rw [checked, Bool.and_eq_true, decide_eq_true_eq, ih]
+    constructor
+    · rintro ⟨here, later⟩ a b eq
+      cases a with
+      | nil => simpa using here
+      | cons a tail =>
+        simp only [List.cons_append, List.cons.injEq] at eq
+        obtain ⟨rfl, h⟩ := eq
+        simpa using later tail b h
+    · intro all
+      constructor
+      · simpa using all [] (m :: rest) rfl
+      · intro a b eq
+        simpa using all (m :: a) b (by simp [eq])
+
+theorem contained (x y : Int) (pre post : List Metric) (m : Metric)
+    (ok : fits x y (pre ++ m :: post)) :
+    x ≤ x + next pre ∧ x + next pre + width m ≤ x + extent (pre ++ m :: post) ∧
+    x + next pre + width m ≤ 8388608 ∧ m.advance ≤ 8388608 ∧ m.height ≤ 8388608 := by
+  have h := uniform_height (pre ++ m :: post) m (by simp)
+  unfold fits extent at ok
+  unfold extent
+  rw [next_append, next] at ok ⊢
+  unfold width at *
+  omega
+
+theorem gap_exact (x : Int) (pre : List Metric) (m : Metric) :
+    x + next (pre ++ [m]) = x + next pre + width m + 256 := by
+  rw [next_append]
+  simp only [next, gap]
+  omega
+
+-- Picking through any clip implies picking inside the full button.
+-- Two distinct positions cannot both contain the same coordinate.
+theorem unique_hit (x hit : Int) (pre middle : List Metric) (m : Metric)
+    (first : hit < x + next pre + width m)
+    (later : x + next ((pre ++ [m]) ++ middle) ≤ hit) : False := by
+  rw [next_append] at later
+  have h := gap_exact x pre m
+  omega
+
+theorem intermediate (x y : Int) (w advance : Nat)
+    (ox : -8388608 ≤ x ∧ x ≤ 8388608) (oy : -8388608 ≤ y ∧ y ≤ 8388608)
+    (acc : w ≤ 8388608) (metric : advance ≤ 8388608) :
+    -9223372036854775808 ≤ x-y ∧ x-y < 9223372036854775808 ∧
+    -9223372036854775808 ≤ x+w+256+advance+1024 ∧
+    x+w+256+advance+1024 < 9223372036854775808 := by omega
+
+end Widgets.Row
