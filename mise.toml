@@ -112,7 +112,7 @@ python -B odin/editor_video/verify_vectors.py
 work=$(mktemp -d .raven/inline-video.XXXXXXXX)
 for package in decisions .; do
     for flag in -debug -o:speed; do
-        odin test "odin/editor_video/$package" "$flag" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/test"
+        odin test "odin/editor_video/$package" "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/test"
     done
 done
 '''
