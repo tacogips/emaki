@@ -490,10 +490,10 @@ replace :: proc(h: Handle, source: pg.Page_Source) -> (nh: Handle, err: Error) {
 	nv.pane, nv.has_pane = old.pane, old.has_pane
 	nv.target, nv.has_target = old.target, old.has_target
 	nv.card = old.card
+	// Like set_visible(false), hide by keeping demand empty. The new
+	// registration has no dormant keys. Disabling it would also exclude
+	// the first demand published after show from the cache union.
 	nv.visible = old.visible
-	if !old.visible {
-		pc.cache_set_visible(nv.cache, nv.consumer, false)
-	}
 	if nv.mode != old.mode {
 		if out := grid.set_mode(&nv.gesture, old.mode); out.kind == .Invalid {
 			view_destroy(nv)

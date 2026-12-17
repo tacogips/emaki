@@ -2411,6 +2411,70 @@ test_hide_preserves_peer_pending_thumbnail :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_hidden_replacement_dispatches_only_after_show_and_prepare :: proc(t: ^testing.T) {
+	check_hidden_replacement(t, true)
+	check_hidden_replacement(t, false)
+}
+
+@(private)
+check_hidden_replacement :: proc(t: ^testing.T, same_source: bool) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	if !testing.expect_value(t, set_visible(h, false), Error.None) {return}
+	src := env_source(&env)
+	other := Fixture{count = 12}
+	table := fix_table
+	table.source_id = proc(_: rawptr) -> u64 {return FIX_ID + 1}
+	if !same_source {
+		src = page.Page_Source{state = &other, table = &table}
+	}
+	nh, err := replace(h, src)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(nh)
+	fx := (^Fixture)(src.state)
+	intrinsics.atomic_store(&fx.gate, true)
+	defer intrinsics.atomic_store(&fx.gate, false)
+	core := pc.cache_core(&env.cache)
+	_, stale := snapshot(h)
+	testing.expect_value(t, stale, Error.Stale)
+	frame, prep := prepare(nh, nil)
+	if !testing.expect_value(t, prep, Error.None) {return}
+	testing.expect(t, rd.frame_abort(frame))
+	hidden, herr := snapshot(nh)
+	testing.expect_value(t, herr, Error.None)
+	testing.expect(t, !hidden.visible && !hidden.demand_active && len(hidden.wanted) == 0)
+	testing.expect_value(t, pc.job_count(core), 0)
+	if !testing.expect_value(t, set_visible(nh, true), Error.None) {return}
+	testing.expect_value(t, pc.job_count(core), 0)
+	if !same_source {
+		if !testing.expect_value(t, set_range(nh, grid.Page_Range{7, 8}), Error.None) {return}
+	}
+	frame, prep = prepare(nh, nil)
+	if !testing.expect_value(t, prep, Error.None) {return}
+	testing.expect(t, rd.frame_abort(frame))
+	shown, serr := snapshot(nh)
+	if !testing.expect_value(t, serr, Error.None) {return}
+	if !testing.expect(t, shown.visible && shown.demand_active && len(shown.wanted) > 0) {return}
+	key := shown.wanted[0]
+	testing.expect_value(t, key.source_id, src.table.source_id(src.state))
+	if !same_source {
+		testing.expect_value(t, len(shown.wanted), 1)
+		testing.expect_value(t, key.page, u32(7))
+	}
+	testing.expect(t, pc.demanded(core, key), "shown replacement must contribute its wanted key")
+	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Pending)
+	intrinsics.atomic_store(&fx.gate, false)
+	if settle(t, &env) {
+		testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Ready)
+	}
+}
+
+@(test)
 test_hide_show_reissues_cancelled_thumbnail :: proc(t: ^testing.T) {
 	env: Env
 	if !env_init(t, &env, 12) {return}

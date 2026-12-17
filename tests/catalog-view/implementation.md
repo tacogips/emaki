@@ -1005,3 +1005,41 @@ The combined control run passed with each dependency read-only during
 compilation. All 22 hashes from the original checkout, staged baseline,
 three independent restorations, and final checkout capture matched. The
 compiler input checks require both view.odin and pages.odin in every run.
+
+### Hidden replacement and first visible demand
+
+A new registration starts enabled with no keys. Copying the hidden flag
+to the view is sufficient. Disabling its consumer separately left
+consumer_off false, so the next visible prepare reported active demand
+while the cache still ignored that consumer. Preserve the empty demand
+until visible prepare, as for ordinary hide/show.
+
+The native regression exercises both same-source replacement and a new
+source restricted to [7,8). It checks the stale handle, no dispatch while
+hidden or on show, then checks actual union membership and Pending before
+releasing the worker and requiring Ready. The shared catalog checkout ran
+129 tests in each build mode, including the parallel launch-credit test.
+
+The reduced Quint witness hidden-replace.itf.json has eight states. In an
+isolated copy of the catalog replay model and driver, allow a first hidden
+replacement while keeping the second-generation and invalid-source guards.
+Use this directed run with seed 12345.
+
+```quint
+  run hiddenReplaceTest = init.expect(safe)
+    .then(actCardS(A0)).then(actViewportS({ ...A0, panesel: 0 }))
+    .then(actVisibleS({ ...A0, vis: false }))
+    .then(actReplaceS({ ...A0, srcsel: 2 })).expect(not(view.visible) and view.gen == 2 and view.src == 2)
+    .then(actVisibleS({ ...A0, vis: true })).expect(worker.phase == 0)
+    .then(actRangeS({ ...A0, rangesel: 2 }))
+    .then(actPrepareS(A0)).expect(view.wanted == [thumbKey(2, 7)] and entryOf(cache, thumbKey(2, 7)).st == 1)
+```
+
+The old implementation (a0d395e) failed at step 7, prepare, with
+cache.pending false instead of true and zero jobs instead of one.
+The repaired implementation passed the same witness before and after
+the negative run with zero leaks and bad frees. The longer run also
+checked hidden frame abort, draining the worker, Ready and close.
+The separate general replay workflow still excludes hidden replacement
+until its model and driver are integrated with this fix. Its existing
+approval does not cover this extension.
