@@ -13,15 +13,20 @@ import q "../../vendor/raven/quint-odin"
 // The replay state is the production Lease_Table/Cache_Index plus the host
 // mirror the mac presenter maintains around them (sampled revision, damage,
 // published revision and begin/release/failure counters).  Every Quint
-// action is dispatched to the production transition procedures
-// (lease_begin, lease_pin, lease_advance, lease_release, cache_find) in the
-// same order presenter.odin/cache.odin sequence them; the pin action also
-// publishes the candidate key exactly where cache_admit publishes it after
-// a successful admission callback (here a no-GPU accept callback stands in
-// for page_replace, which needs a renderer; texture upload itself is
-// covered by the native fixtures, not this lifecycle replay).  Page
-// protection and duplicate-key guards are production invariants read back
-// through cache_find and the reader masks, never copied post-state.
+// action is dispatched to the production transitions: lease_begin,
+// lease_advance and lease_release for begin/advance/release/fail,
+// presenter.register/cancel/retire for publish/cancel/retire, and
+// cache_admit (with cache_victim inside it) for pin and uploadFail.  The
+// model's pin/uploadFail actions name a target page, while production
+// admission chooses by key; the adapter therefore runs production
+// cache_admit on a clone whose other pages are reader-protected, forcing
+// the production victim choice onto the named page, and commits the clone
+// only when production admitted exactly that page (pin) or invoked the
+// failing callback on it (uploadFail). A no-GPU accept/fail callback stands
+// in for page_replace, which needs a renderer; texture upload itself is
+// covered by the native fixtures, not this lifecycle replay. Page
+// protection and duplicate-key guards are production behavior read back
+// through the admitted page and the reader masks, never copied post-state.
 //
 // Reduced domain: the model has two pages and its generations stop at 3
 // (maxGeneration), where production has sixteen pages and max(u64).  The
@@ -64,6 +69,7 @@ REPLAY_SLOT_FIELDS := []string{"gen", "phase", "pins", "revision"}
 Replay_State :: struct {
 	leases:  Lease_Table,
 	cache:   Cache_Index,
+	presenter: Presenter,
 	sampled: [4]int,
 	created, released: int,
 	revision, published, failures: int,
@@ -150,26 +156,52 @@ replay_key_of :: proc(c: ^Cache_Index, page: int) -> int {
 	return int(c.keys[page].text[0] - '0')
 }
 
-same_replay_key :: proc(a, b: ^Cache_Key) -> bool {
-	return a.length == b.length && a.suffix == b.suffix && a.badge == b.badge &&
-		a.color == b.color && a.scale == b.scale &&
-		text_same_replay(a, b)
+replay_slot_ok :: proc(a: Replay_Action) -> bool {
+	return a.slot >= 0 && a.slot < 4
 }
 
-text_same_replay :: proc(a, b: ^Cache_Key) -> bool {
-	for i in 0 ..< a.length {
-		if a.text[i] != b.text[i] { return false }
-	}
+replay_admit_accept :: proc(user: rawptr, page: int, key: ^Cache_Key) -> bool {
+	_ = user; _ = page; _ = key
 	return true
 }
 
-replay_slot_ok :: proc(a: Replay_Action) -> bool {
-	return a.slot >= 0 && a.slot < 4
+replay_admit_fail :: proc(user: rawptr, page: int, key: ^Cache_Key) -> bool {
+	_ = page; _ = key
+	count := (^int)(user)
+	count^ += 1
+	return false
+}
+
+// Run a presenter transition on the mirrored lease table: sync the table in,
+// call the production presenter procedure, sync the table back out.
+replay_presenter_call :: proc(st: ^Replay_State, a: Replay_Action, gen: u64, kind: string) -> bool {
+	st.presenter.leases = st.leases
+	ticket := Ticket{owner = &st.presenter, slot = a.slot, generation = gen}
+	err := Error.None
+	switch kind {
+	case "publish": err = register(&st.presenter, ticket)
+	case "cancel": err = cancel(&st.presenter, ticket)
+	case "retire": err = retire(&st.presenter, ticket)
+	}
+	st.leases = st.presenter.leases
+	return err == .None
+}
+
+// Force production victim selection onto one page inside a clone by
+// reader-protecting every other page with the spare bit 7 (real slots use
+// bits 0..3), so a clone release still shows exactly which real readers it
+// cleared on the other pages.
+REPLAY_FAKE_READER :: u8(0x80)
+replay_protect_others :: proc(leases: ^Lease_Table, page: int) {
+	for q in 0..<len(leases.readers) {
+		if q != page { leases.readers[q] |= REPLAY_FAKE_READER }
+	}
 }
 
 replay_apply_init :: proc(st: ^Replay_State, a: Replay_Action) -> bool {
 	if a.op != "init" || st.ready { return false }
 	st^ = {}
+	st.presenter.ready = true
 	st.ready = true
 	st.action = a
 	st.ok = true
@@ -197,14 +229,21 @@ replay_apply_step :: proc(st: ^Replay_State, a: Replay_Action) -> bool {
 		}
 	case "pin":
 		if !replay_slot_ok(a) || a.page < 0 || a.page >= 2 || a.key <= 0 || a.key > 2 { return false }
+		// Production admission on a clone with every other page protected:
+		// cache_admit/cache_victim/pin decide, and only an admission onto
+		// exactly the model's page commits (sharing elsewhere, a protected
+		// page, or a stale generation all reject without touching state).
 		key := replay_key(a.key)
-		found := cache_find(&st.cache, &key)
-		protected := st.cache.valid[a.page] && !same_replay_key(&st.cache.keys[a.page], &key) &&
-			st.leases.readers[a.page] != 0
-		elsewhere := found >= 0 && found != a.page
-		if !protected && !elsewhere && lease_pin(&st.leases, a.slot, gen, a.page) {
-			st.cache.keys[a.page] = key
-			st.cache.valid[a.page] = true
+		clone_cache := st.cache
+		clone_leases := st.leases
+		replay_protect_others(&clone_leases, a.page)
+		keys := [1]Cache_Key{key}
+		pages: [1]int
+		if cache_admit(&clone_cache, &clone_leases, a.slot, gen, keys[:], pages[:], replay_admit_accept, nil) && pages[0] == a.page {
+			st.cache.keys[a.page] = clone_cache.keys[a.page]
+			st.cache.valid[a.page] = clone_cache.valid[a.page]
+			st.leases.slots[a.slot] = clone_leases.slots[a.slot]
+			st.leases.readers[a.page] = clone_leases.readers[a.page]
 			st.ok = true
 		}
 	case "advance":
@@ -219,7 +258,7 @@ replay_apply_step :: proc(st: ^Replay_State, a: Replay_Action) -> bool {
 		}
 	case "publish":
 		if !replay_slot_ok(a) { return false }
-		if lease_advance(&st.leases, a.slot, gen, .Emitted, .Registered) {
+		if replay_presenter_call(st, a, gen, "publish") {
 			st.ok = true
 			if st.sampled[a.slot] > st.published { st.published = st.sampled[a.slot] }
 			st.damage = st.damage && st.sampled[a.slot] != st.revision
@@ -233,9 +272,7 @@ replay_apply_step :: proc(st: ^Replay_State, a: Replay_Action) -> bool {
 		}
 	case "cancel", "retire":
 		if !replay_slot_ok(a) { return false }
-		phase := st.leases.slots[a.slot].phase
-		gate := a.op == "retire" ? phase == .Registered : (phase == .Ready || phase == .Emitted)
-		if gate && lease_release(&st.leases, a.slot, gen, phase) {
+		if replay_presenter_call(st, a, gen, a.op) {
 			st.ok = true
 			st.released += 1
 		}
@@ -254,16 +291,32 @@ replay_apply_step :: proc(st: ^Replay_State, a: Replay_Action) -> bool {
 		}
 	case "uploadFail":
 		if !replay_slot_ok(a) || a.page < 0 || a.page >= 2 { return false }
-		l := &st.leases.slots[a.slot]
-		if l.phase == .Preparing && l.generation == gen && st.leases.readers[a.page] == 0 {
+		// Production admission with a failing callback on a clone with every
+		// other page protected: the callback fires only when cache_victim
+		// selects the model's page (unreadered Preparing lease, matching
+		// generation). The production Preparing cleanup then releases the
+		// clone lease, exactly as prepare_bar's defer does after a failed
+		// admission, and only that page/lease commits.
+		clone_cache := st.cache
+		clone_leases := st.leases
+		replay_protect_others(&clone_leases, a.page)
+		probe := replay_key(9)
+		keys := [1]Cache_Key{probe}
+		pages: [1]int
+		calls := 0
+		admitted := cache_admit(&clone_cache, &clone_leases, a.slot, gen, keys[:], pages[:], replay_admit_fail, &calls)
+		if !admitted && calls == 1 && lease_release(&clone_leases, a.slot, gen, .Preparing) {
+			st.cache.keys[a.page] = clone_cache.keys[a.page]
 			st.cache.valid[a.page] = false
-			st.cache.keys[a.page] = {}
-			if lease_release(&st.leases, a.slot, gen, .Preparing) {
-				st.ok = true
-				st.released += 1
-				st.damage = true
-				st.failures += 1
-			}
+			st.leases.slots[a.slot] = clone_leases.slots[a.slot]
+			// The production release clears this slot from every page it
+			// pinned, not only the failed victim; commit the reduced pages
+			// with the clone-only fake protection bit stripped.
+			for q in 0..<2 { st.leases.readers[q] = clone_leases.readers[q] & ~REPLAY_FAKE_READER }
+			st.ok = true
+			st.released += 1
+			st.damage = true
+			st.failures += 1
 		}
 	case:
 		return false

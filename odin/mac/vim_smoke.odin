@@ -15,7 +15,11 @@ package main
 //
 // Steps: i (Bar), native insert, Escape (Block), d (Underline at an equal revision), Escape,
 // x, u, Ctrl-r, :w (smoke refusal), :q (explicit unsupported diagnostic), G and gg (scroll),
-// Japanese marked text and commit in Insert, marked Escape deferral, idle Escape.
+// 2g (live pending count at an equal revision), / search and failed search (message received
+// at an equal revision), Japanese marked text and commit in Insert, marked Escape deferral,
+// idle Escape. Completed frames also assert the status-bar emission recorded in Frame_Meta:
+// presence, seam, badge vs unboxed prompt, run scissors within the bar, draws, and the
+// emitted run bytes for the badge, prompt, message and pending keys.
 
 import "base:intrinsics"
 import "core:strings"
@@ -33,6 +37,10 @@ FLAG_CONTROL :: u64(1 << 18)
 KC_RETURN :: u16(36)
 KC_ESCAPE :: u16(53)
 KC_R :: u16(15)
+KC_2 :: u16(19)
+KC_G :: u16(5)
+KC_Z :: u16(6)
+KC_SLASH :: u16(44)
 
 // Each name labels the state entered after the action of the previous case: the tick in
 // `.Native_Type`, for example, delivers Escape and then waits in `.Escape_Insert` for the
@@ -52,6 +60,11 @@ Vim_Step :: enum u8 {
 	Prompt_Open_Q,
 	Prompt_Quit,
 	Goto_End,
+	Pending_Count,
+	Pending_Goto,
+	Count_Goto,
+	Search_Prompt,
+	Search_Failed,
 	Goto_Start,
 	Insert_Japanese,
 	Mark,
@@ -69,6 +82,10 @@ Vim_Smoke :: struct {
 	want_w:     f64, // exact caret width when > 0 (Bar)
 	scroll_gt:  bool, // the completed frame must be scrolled down
 	scroll_0:   bool, // ... or at the top
+	want_status: bool, // the completed frame must carry a status-bar emission
+	want_badge:  bool, // ... boxed badge mode (false: unboxed prompt)
+	want_status_text: string, // substring of some emitted run's bytes
+	want_no_pending: bool, // ... and no pending-keys run
 	rev:        u64, // revision recorded by the previous step
 	text:       string, // owned copy of the document recorded by the previous step
 	keys:       int, // keys delivered through the wrapper
@@ -177,8 +194,57 @@ vim_check_frame :: proc(h: ^Host) -> bool {
 		vim_smoke_fail(h, "the completed frame is not at the top")
 		return false
 	}
+	if v.want_status {
+		st := c.meta.status
+		if !c.meta.status_present || st.draws != u64(st.count) || st.count < 0 || st.count > len(st.runs) {
+			vim_smoke_fail(h, "the completed frame did not emit the status bar")
+			return false
+		}
+		if st.badge != v.want_badge {
+			vim_smoke_fail(h, "the completed frame carries the wrong status mode (badge vs prompt)")
+			return false
+		}
+		_, layout, lerr := host_params(h, h.metrics)
+		if lerr == .None && layout.present {
+			if st.seam != layout.seam {
+				vim_smoke_fail(h, "the completed frame's status seam differs from the layout seam")
+				return false
+			}
+			for i in 0..<st.count {
+				sc := st.runs[i].scissor
+				if int(sc[0]) < 0 || int(sc[1]) < st.seam || int(sc[2]) > layout.pixels.x || int(sc[3]) > layout.pixels.y || sc[0] > sc[2] || sc[1] > sc[3] {
+					vim_smoke_fail(h, "a status run scissor escapes the bar")
+					return false
+				}
+			}
+		}
+		badge_run := false
+		for i in 0..<st.count {
+			if st.runs[i].role == .Badge { badge_run = true }
+			if v.want_no_pending && st.runs[i].role == .Pending {
+				vim_smoke_fail(h, "the completed frame still carries pending keys")
+				return false
+			}
+		}
+		if v.want_badge && !badge_run {
+			vim_smoke_fail(h, "badge mode emitted no badge run")
+			return false
+		}
+		if v.want_status_text != "" {
+			found := false
+			for i in 0..<st.count {
+				if strings.contains(string(st.runs[i].bytes[:st.runs[i].length]), v.want_status_text) { found = true }
+			}
+			if !found {
+				vim_smoke_fail(h, "no emitted status run carries the expected text")
+				return false
+			}
+		}
+	}
 	v.want_caret, v.scroll_gt, v.scroll_0 = false, false, false
 	v.want_h, v.want_w = 0, 0
+	v.want_status, v.want_badge, v.want_no_pending = false, false, false
+	v.want_status_text = ""
 	return true
 }
 
@@ -226,6 +292,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		v.want_shape, v.want_caret, v.want_w = .Bar, true, VIM_SMOKE_BAR
+		v.want_status, v.want_badge, v.want_status_text = true, true, "INSERT"
 		vim_smoke_next(h, .Enter_Insert)
 
 	case .Enter_Insert:
@@ -236,6 +303,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		vim_remember(h)
 		v.want_shape = .Bar
+		v.want_status, v.want_badge, v.want_status_text = true, true, "INSERT"
 		vim_smoke_next(h, .Native_Type)
 
 	case .Native_Type:
@@ -254,6 +322,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		v.want_shape, v.want_caret = .Block, true
+		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
 		vim_smoke_next(h, .Escape_Insert)
 
 	case .Escape_Insert:
@@ -272,6 +341,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		v.want_shape, v.want_caret, v.want_h = .Underline, true, VIM_SMOKE_UNDERLINE
+		v.want_status, v.want_badge, v.want_status_text = true, true, "OP-PENDING"
 		vim_smoke_next(h, .Operator)
 
 	case .Operator:
@@ -333,6 +403,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		v.want_shape = .Block
+		v.want_status, v.want_badge, v.want_status_text = true, false, ":w"
 		vim_smoke_next(h, .Prompt_Open_W)
 
 	case .Prompt_Open_W:
@@ -373,6 +444,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		v.want_shape, v.scroll_gt = .Block, true
+		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
 		vim_smoke_next(h, .Prompt_Quit)
 
 	case .Prompt_Quit:
@@ -383,14 +455,88 @@ vim_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		v.want_shape, v.scroll_0 = .Block, true
+		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
 		vim_smoke_next(h, .Goto_End)
 
 	case .Goto_End:
+		// 2g: the live count prefix must reach the bar at an equal revision.
+		rev := editor.engine_revision(&h.eng)
+		if !vim_smoke_key(h, "2", KC_2, 0) {
+			vim_smoke_fail(h, "cannot create the 2 event")
+			return
+		}
+		snap, present := editor.engine_vim_snapshot(&h.eng)
+		if !present || snap.pending != "2" || editor.engine_revision(&h.eng) != rev {
+			vim_smoke_fail(h, "2 did not stage a live pending count at an equal revision")
+			return
+		}
+		v.want_shape = .Block
+		v.want_status, v.want_badge, v.want_status_text = true, true, "2"
+		vim_smoke_next(h, .Pending_Count)
+
+	case .Pending_Count:
+		rev := editor.engine_revision(&h.eng)
+		if !vim_smoke_key(h, "g", KC_G, 0) {
+			vim_smoke_fail(h, "cannot create the g event")
+			return
+		}
+		snap, present := editor.engine_vim_snapshot(&h.eng)
+		if !present || snap.pending != "2g" || editor.engine_revision(&h.eng) != rev {
+			vim_smoke_fail(h, "g did not extend the pending keys to 2g at an equal revision")
+			return
+		}
+		v.want_shape = .Block
+		v.want_status, v.want_badge, v.want_status_text = true, true, "2g"
+		vim_smoke_next(h, .Pending_Goto)
+
+	case .Pending_Goto:
+		rev := editor.engine_revision(&h.eng)
+		if !vim_smoke_key(h, "g", KC_G, 0) {
+			vim_smoke_fail(h, "cannot create the second g event")
+			return
+		}
+		snap, present := editor.engine_vim_snapshot(&h.eng)
+		if !present || snap.pending != "" || snap.mode != .Normal || editor.engine_revision(&h.eng) != rev {
+			vim_smoke_fail(h, "the second g did not complete 2g at an equal revision")
+			return
+		}
+		v.want_shape = .Block
+		v.want_status, v.want_badge, v.want_status_text, v.want_no_pending = true, true, "NORMAL", true
+		vim_smoke_next(h, .Count_Goto)
+
+	case .Count_Goto:
+		ok := vim_smoke_key(h, "/", KC_SLASH, 0)
+		for _ in 0..<4 { ok = vim_smoke_key(h, "z", KC_Z, 0) && ok }
+		if _, prompt, pt := vim_snapshot_mode(h); !ok || !prompt || pt != "zzzz" {
+			vim_smoke_fail(h, "the search prompt did not collect zzzz")
+			return
+		}
+		v.want_shape = .Block
+		v.want_status, v.want_badge, v.want_status_text = true, false, "/zzzz"
+		vim_smoke_next(h, .Search_Prompt)
+
+	case .Search_Prompt:
+		rev := editor.engine_revision(&h.eng)
+		if !vim_smoke_key(h, "\r", KC_RETURN, 0) {
+			vim_smoke_fail(h, "cannot create the Return event")
+			return
+		}
+		snap, present := editor.engine_vim_snapshot(&h.eng)
+		if !present || snap.message != "Pattern not found: zzzz" || editor.engine_revision(&h.eng) != rev {
+			vim_smoke_fail(h, "the failed search did not stage its message at an equal revision")
+			return
+		}
+		v.want_shape = .Block
+		v.want_status, v.want_badge, v.want_status_text = true, true, "Pattern not found: zzzz"
+		vim_smoke_next(h, .Search_Failed)
+
+	case .Search_Failed:
 		if !vim_smoke_key(h, "i", 34, 0) {
 			vim_smoke_fail(h, "cannot create the i event")
 			return
 		}
 		v.want_shape = .Bar
+		v.want_status, v.want_badge, v.want_status_text = true, true, "INSERT"
 		vim_smoke_next(h, .Goto_Start)
 
 	case .Goto_Start:
@@ -468,6 +614,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 			return
 		}
 		v.want_shape = .Block
+		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
 		vim_smoke_next(h, .Idle_Escape)
 
 	case .Idle_Escape:
@@ -479,8 +626,14 @@ vim_smoke_tick :: proc(h: ^Host) {
 		if snap.failed != 0 || !snap.settled || snap.submitted == 0 {
 			return // wait for the GPU to settle
 		}
-		// The completed window frames must have rendered the status bar through
+		// The last completed frame must carry its own recorded emission, and the
+		// completed window frames must have rendered the status bar through
 		// the production presenter: pages uploaded, leases retired, no readers left.
+		last, lok := last_completed(h)
+		if !lok || !last.meta.status_present || last.meta.status.draws != u64(last.meta.status.count) || last.meta.status.count == 0 || !last.meta.status.badge {
+			vim_smoke_fail(h, "the last completed frame did not record a badge status emission")
+			return
+		}
 		cs := vs.cache_stats(&h.vim_bar)
 		diag(h, "smoke-vim status bar rendered: uploads=%d textures=%d cells=%d leases=%d readers=%d", cs.uploads, cs.live_textures, cs.valid_cells, cs.occupied_leases, cs.reader_bits)
 		if cs.uploads == 0 || cs.live_textures == 0 || cs.valid_cells == 0 || cs.occupied_leases != 0 || cs.reader_bits != 0 {

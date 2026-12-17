@@ -337,7 +337,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		gm.end_overlay(enc)
 	}
 
-	if !register_frame(h, slot, tok, f.sequence, f.metrics, f.command_buffer, status_ticket, status_owned) {
+	if !register_frame(h, slot, tok, f.sequence, f.metrics, f.command_buffer, status_ticket, status_owned, ctx.stats) {
 		status_owned = false
 		return false
 	}
@@ -369,7 +369,7 @@ block_factory: Block_Factory = real_block
 // Publishes one encoded frame. The completion block is created first: a failure leaves no
 // counter, sequence or slot metadata behind and completes the token exactly once as failed.
 // `cmd` may be nil only when the factory fails (tests).
-register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, seq: u32, m: window.Metrics, cmd: ^gm.Command, ticket: vs.Ticket = {}, has_status: bool = false) -> bool {
+register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, seq: u32, m: window.Metrics, cmd: ^gm.Command, ticket: vs.Ticket = {}, has_status: bool = false, stats: vs.Emit_Stats = {}) -> bool {
 	blk := block_factory(slot)
 	if blk == nil || cmd == nil {
 		if blk != nil {blk->release()}
@@ -411,6 +411,8 @@ register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, 
 		hop_live  = h.hop_view.live,
 		hop_used  = h.hop_view.used,
 		hop_sel   = {sel.anchor, sel.head},
+		status_present = has_status,
+		status = stats if has_status else {},
 	}
 	slot.block = blk
 	intrinsics.atomic_store_explicit(&slot.state, SLOT_ENCODED, .Release)

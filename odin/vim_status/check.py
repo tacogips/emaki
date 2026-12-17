@@ -17,7 +17,16 @@ STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', 'speed', 'deps', 'nativ
 # count, so a silently omitted test cannot produce acceptance evidence.
 ODIN_TEST_COUNTS = (23, 23)
 MUTANT_NAMES = ('search-backward-prefix', 'split-quarter-edge', 'lease-release-generation',
-                'cache-find-scale', 'suffix-pen-clamp', 'bounded-text-control-space')
+                'cache-find-scale', 'suffix-pen-clamp', 'bounded-text-control-space',
+                'seam-rounding', 'victim-reader-protection', 'admission-publish-before-callback',
+                'utf8-suffix-cut', 'lease-generation-reuse')
+PIXEL_TESTS = ('test_vim_status_bar_pixels', 'test_vim_status_bar_pixels_narrow',
+               'test_vim_status_bar_pixels_prompt_custom_and_baseline',
+               'test_vim_status_bar_pixels_scales',
+               'test_vim_status_bar_pixels_unchanged_zero_churn',
+               'test_vim_status_bar_pixels_bounded_cache_stress',
+               'test_vim_status_bar_pixels_too_large_fallbacks',
+               'test_vim_status_bar_pixels_duplicate_sharing_and_stale')
 QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
                    'oldFramePreservesDamage', 'outOfOrderPublication',
                    'cancelPhases', 'stalePreparation', 'generationExhaustion',
@@ -163,12 +172,15 @@ def replay_inventory(directory):
     return hashes
 
 
-def pixel_pair_passed(text):
+def pixel_suite_passed(text):
     # Only the filtered pixel executable can supply this evidence. Other
-    # test:mac prerequisites may independently have a two-test suite.
+    # test:mac prerequisites may independently have a suite of this size.
     summaries = re.findall(r'^Finished .*$', text, re.MULTILINE)
     return len(summaries) == 1 and bool(re.fullmatch(
-        r'Finished 2 tests in \S+\. All tests were successful\.', summaries[0]))
+        r'Finished %d tests in \S+\. All tests were successful\.' % len(PIXEL_TESTS), summaries[0]))
+
+# Backwards-compatible name for the earlier two-test pixel pair.
+pixel_pair_passed = pixel_suite_passed
 
 
 def run_bounded(cmd, output, env, timeout):
@@ -269,7 +281,7 @@ def main():
             commands.append(['mise', 'exec', '--', 'odin', 'test', 'odin/mac', '-vet',
                              '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
                              '-define:ODIN_TEST_RANDOM_SEED=12345',
-                             '-define:ODIN_TEST_NAMES=main.test_vim_status_bar_pixels,main.test_vim_status_bar_pixels_narrow',
+                             '-define:ODIN_TEST_NAMES=' + ','.join('main.' + n for n in PIXEL_TESTS),
                              '-out:' + str(out / 'native-status-pixels')])
         else:
             commands = [['mise', 'run', 'test:vim-route'], SMOKES]
@@ -308,7 +320,7 @@ def main():
                             status = 1
                     if stage == 'native' and cmd == commands[-1]:
                         f.seek(start)
-                        pixels_ok = rc == 0 and pixel_pair_passed(f.read())
+                        pixels_ok = rc == 0 and pixel_suite_passed(f.read())
                         f.seek(0, os.SEEK_END)
                 except (OSError, ValueError) as exc:
                     f.write(str(exc) + '\n'); rc = 127
@@ -330,7 +342,7 @@ def main():
             if not pixels_ok:
                 status = 1
                 with log.open('a') as f:
-                    f.write('FAIL: GPU status-bar pixel tests did not pass as a pair\n')
+                    f.write('FAIL: GPU status-bar pixel tests did not pass as the reviewed suite\n')
         if stage == 'editor':
             if not editor_smokes_passed(diagnostics):
                 status = 1

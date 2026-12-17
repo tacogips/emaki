@@ -46,6 +46,23 @@ MUTANTS = (
     ('bounded-text-control-space', 'odin/vim_status/text_window.odin',
      "out.bytes[out.length] = ' '", "out.bytes[out.length] = '_'",
      'bounded_text_contract', 'expected string(got.bytes[:got.length]) to be a b c d, got a_b_c_d'),
+    ('seam-rounding', 'odin/vim_status/geometry.odin',
+     'seam = gpu.edge_to_pixel(f64(edge), logical.y, pixels.y)',
+     'seam = int(f64(edge) / logical.y * f64(pixels.y) + 0.5)',
+     'test_differential_vectors', 'sp.seam == 12 && sp.editor.height == 6.25'),
+    ('victim-reader-protection', 'odin/vim_status/cache.odin',
+     'if leases.readers[i] == 0 { return i }', 'return i',
+     'cache_reader_protection', 'cache_victim(&c, &leases) == -1'),
+    ('admission-publish-before-callback', 'odin/vim_status/cache.odin',
+     '   if !callback(user, page, &keys[i]) { return false }\n   c.keys[page] = keys[i]\n   c.valid[page] = true',
+     '   c.keys[page] = keys[i]\n   c.valid[page] = true\n   if !callback(user, page, &keys[i]) { return false }',
+     'cache_failed_admission_and_cancellation', 'cache_find(&c, &miss) to be -1'),
+    ('utf8-suffix-cut', 'odin/vim_status/text_window.odin',
+     '   lo -= width', '   lo -= 1',
+     'bounded_text_contract', 'expected string(got.bytes[:got.length]) to be'),
+    ('lease-generation-reuse', 'odin/vim_status/leases.odin',
+     'l.generation += 1', 'l.generation += 0',
+     'lease_lifetime', 'ok3 && next == 2'),
 )
 
 
@@ -64,7 +81,7 @@ def run_suite(work, label, odin):
            '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
            '-out:' + str(out_bin)]
     try:
-        result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=TIMEOUT)
+        result = subprocess.run(cmd, cwd=work, capture_output=True, text=True, errors='replace', timeout=TIMEOUT)
         rc, output = result.returncode, result.stdout + result.stderr
     except (OSError, subprocess.TimeoutExpired) as exc:
         rc, output = 127, str(exc) + '\n'
