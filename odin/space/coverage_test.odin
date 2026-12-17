@@ -1364,3 +1364,299 @@ test_frame_empty_and_zero_capacity :: proc(t: ^testing.T) {
 		testing.expect_value(t, pst, Status.Full)
 	}
 }
+@(test)
+test_tilted_camera_ray_reference :: proc(t: ^testing.T) {
+	// Independent basis/ray reference from design.md, hand-expanded here
+	// (no package helpers): B from yaw/pitch, R = unit(up x B), U = B x R,
+	// E = target + distance*B, F from height/FOV.
+	cams := [2]Camera {
+		{projection = .Perspective, target = {10, 20, -5}, yaw_deg = 35, pitch_deg = -20, distance = 700, fov_deg = 55, near = 10, far = 100000},
+		{projection = .Orthographic, target = {-3, 7, 11}, yaw_deg = -50, pitch_deg = 25, distance = 900, fov_deg = 70, near = 10, far = 100000},
+	}
+	vp := Viewport{origin = {30, 40}, width = 1200, height = 900}
+	clients := [3]Vec2{{30, 40}, {630, 490}, {1200, 900}}
+	for cam in cams {
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 1, 0, 0, cam, vp)
+		yawr := cam.yaw_deg * PI / 180
+		pitchr := cam.pitch_deg * PI / 180
+		bx := math.cos(pitchr) * math.sin(yawr)
+		by := math.sin(pitchr)
+		bz := math.cos(pitchr) * math.cos(yawr)
+		rl := math.sqrt(bz * bz + bx * bx)
+		rx, ry, rz := bz / rl, 0.0, -bx / rl
+		ux, uy, uz := by * rz - bz * ry, bz * rx - bx * rz, bx * ry - by * rx
+		ex := cam.target.x + cam.distance * bx
+		ey := cam.target.y + cam.distance * by
+		ez := cam.target.z + cam.distance * bz
+		focal := vp.height / (2 * math.tan(cam.fov_deg * PI / 180 / 2))
+		mx := vp.origin.x + vp.width / 2
+		my := vp.origin.y + vp.height / 2
+		for cl in clients {
+			dx := cl.x - mx
+			dy := cl.y - my
+			qx := (dx * rx - dy * ux) / focal
+			qy := (dx * ry - dy * uy) / focal
+			qz := (dx * rz - dy * uz) / focal
+			want_origin, want_dir: Vec3
+			if cam.projection == .Orthographic {
+				want_dir = {-bx, -by, -bz}
+				want_origin = Vec3 {
+					ex - cam.near * bx + cam.distance * qx,
+					ey - cam.near * by + cam.distance * qy,
+					ez - cam.near * bz + cam.distance * qz,
+				}
+			} else {
+				want_origin = Vec3{ex, ey, ez}
+				dvx, dvy, dvz := qx - bx, qy - by, qz - bz
+				dl := math.sqrt(dvx * dvx + dvy * dvy + dvz * dvz)
+				want_dir = Vec3{dvx / dl, dvy / dl, dvz / dl}
+			}
+			got, st := ray(&s, cl)
+			must_ok(t, st)
+			expect_vec3_close(t, got.origin, want_origin, 1e-6, "tilted ray origin")
+			expect_vec3_close(t, got.dir, want_dir, 1e-9, "tilted ray direction")
+			p := Vec3 {
+				got.origin.x + cam.distance * got.dir.x,
+				got.origin.y + cam.distance * got.dir.y,
+				got.origin.z + cam.distance * got.dir.z,
+			}
+			back, bst := project(&s, p)
+			must_ok(t, bst)
+			expect_vec2_close(t, back, cl, 1e-6, "tilted ray/project inverse")
+		}
+		destroy(&s)
+		scratch_destroy(&scr)
+	}
+}
+
+@(test)
+test_grazing_ray_plane_denominator_threshold :: proc(t: ^testing.T) {
+	// Ortho centre ray dir is -Z. A fixed plane rotated about Y by theta
+	// has normal (sin theta, 0, cos theta), so |dot(dir, N)| = cos(theta):
+	// 1e-9 (above the 1e-12 reject) hits, 1e-13 (below) misses.
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 0, 0, ortho_cam(1000), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	h := must_add(t, &s, fixed_plane({}, Quat{0, 0, 0, 1}, 100, 100))
+	grazing_q := proc(theta: f64) -> Quat {
+		return Quat{0, math.sin(theta / 2), 0, math.cos(theta / 2)}
+	}
+	must_ok(t, update(&s, h, fixed_plane({}, grazing_q(PI / 2 - 1e-9), 100, 100)))
+	loc, lst := to_local(&s, h, Vec2{1000, 1000})
+	must_ok(t, lst)
+	expect_vec2_close(t, loc, Vec2{50, 50}, 1e-6, "grazing above threshold hits centre")
+	must_ok(t, update(&s, h, fixed_plane({}, grazing_q(PI / 2 - 1e-13), 100, 100)))
+	_, mst := to_local(&s, h, Vec2{1000, 1000})
+	testing.expect_value(t, mst, Status.Miss)
+	must_ok(t, update(&s, h, fixed_plane({}, grazing_q(PI / 2), 100, 100)))
+	_, mst2 := to_local(&s, h, Vec2{1000, 1000})
+	testing.expect_value(t, mst2, Status.Miss)
+}
+
+@(test)
+test_viewport_resize_boundaries :: proc(t: ^testing.T) {
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 0, 0, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	must_ok(t, resize(&s, Viewport{width = 1e-6, height = 1e9}))
+	testing.expect_value(t, resize(&s, Viewport{width = 9e-7, height = 10}), Status.Invalid)
+	testing.expect_value(t, viewport_of(&s).width, 1e-6)
+	testing.expect_value(t, resize(&s, Viewport{width = 10, height = 1000000001}), Status.Invalid)
+	testing.expect_value(t, viewport_of(&s).height, 1e9)
+	must_ok(t, resize(&s, Viewport{origin = {1e9, -1e9}, width = 10, height = 10}))
+	testing.expect_value(t, resize(&s, Viewport{origin = {1000000001, 0}, width = 10, height = 10}), Status.Invalid)
+	testing.expect_value(t, viewport_of(&s).origin.x, 1e9)
+	testing.expect_value(t, resize(&s, Viewport{origin = {nan_f(), 0}, width = 10, height = 10}), Status.Invalid)
+	testing.expect_value(t, viewport_of(&s).origin.x, 1e9)
+}
+
+@(test)
+test_serial_exhaustion_precedence :: proc(t: ^testing.T) {
+	// A snapshot at the serial high-water mark restores, but issuance is
+	// Exhausted; capacity is checked before exhaustion and validation
+	// before capacity. Removing planes never resets the counter.
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 2, 0, 4, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	h := must_add(t, &s, billboard_plane({}, 20, 20))
+	snap, sst := snapshot(&s, context.allocator)
+	must_ok(t, sst)
+	defer snapshot_destroy(&snap)
+	snap.issued = max(u64)
+	r: Scene
+	defer destroy(&r)
+	must_ok(t, restore(&snap, &r, context.allocator, 2, 0, vp2000()))
+	testing.expect_value(t, issued_of(&r), max(u64))
+	nh, nst := add(&r, billboard_plane({}, 20, 20))
+	testing.expect_value(t, nst, Status.Exhausted)
+	testing.expect_value(t, u64(nh), u64(0))
+	testing.expect_value(t, issued_of(&r), max(u64))
+	must_ok(t, remove(&r, h))
+	_, est := add(&r, billboard_plane({}, 20, 20))
+	testing.expect_value(t, est, Status.Exhausted)
+	// Full scene at the same counter: valid plane is Full, invalid wins.
+	r1: Scene
+	defer destroy(&r1)
+	must_ok(t, restore(&snap, &r1, context.allocator, 1, 0, vp2000()))
+	_, fst := add(&r1, billboard_plane({}, 20, 20))
+	testing.expect_value(t, fst, Status.Full)
+	_, ist := add(&r1, billboard_plane({}, nan_f(), 20))
+	testing.expect_value(t, ist, Status.Invalid)
+}
+
+@(test)
+test_restore_invalid_viewport_camera_and_capacities :: proc(t: ^testing.T) {
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 2, 0, 4, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	h := must_add(t, &s, billboard_plane({}, 20, 20))
+	snap, sst := snapshot(&s, context.allocator)
+	must_ok(t, sst)
+	defer snapshot_destroy(&snap)
+	out: Scene
+	testing.expect_value(t, restore(&snap, &out, context.allocator, 2, 0, Viewport{width = 0, height = 600}), Status.Invalid)
+	testing.expect_value(t, restore(&snap, &out, context.allocator, 2, 0, Viewport{origin = {1000000001, 0}, width = 800, height = 600}), Status.Invalid)
+	testing.expect_value(t, restore(&snap, &out, context.allocator, -1, 0, vp2000()), Status.Invalid)
+	testing.expect_value(t, restore(&snap, &out, context.allocator, 2, -1, vp2000()), Status.Invalid)
+	testing.expect_value(t, issued_of(&out), u64(0))
+	snap.camera.fov_deg = 0
+	testing.expect_value(t, restore(&snap, &out, context.allocator, 2, 0, vp2000()), Status.Invalid)
+	snap.camera.fov_deg = 90
+	must_ok(t, restore(&snap, &out, context.allocator, 2, 0, vp2000()))
+	defer destroy(&out)
+	_, gst := get(&out, h)
+	must_ok(t, gst)
+}
+
+@(test)
+test_copied_owner_handles_rejected :: proc(t: ^testing.T) {
+	// Scene/Scratch are single-address owners: a shallow copy is rejected
+	// by every operation, and destroying the copy frees nothing.
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 2, 0, 4, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	h := must_add(t, &s, billboard_plane({}, 20, 20))
+	dup := s
+	_, ast := add(&dup, billboard_plane({}, 20, 20))
+	testing.expect_value(t, ast, Status.Invalid)
+	_, gst := get(&dup, h)
+	testing.expect_value(t, gst, Status.Invalid)
+	testing.expect_value(t, issued_of(&dup), u64(0))
+	destroy(&dup)
+	gp, gst2 := get(&s, h)
+	must_ok(t, gst2)
+	testing.expect_value(t, gp.width, 20.0)
+	dup_scr := scr
+	_, fst := frame(&s, &dup_scr)
+	testing.expect_value(t, fst, Status.Invalid)
+	scratch_destroy(&dup_scr)
+	fr, fst2 := frame(&s, &scr)
+	must_ok(t, fst2)
+	testing.expect(t, paint_eq(fr, []Handle{h}), "original scratch unaffected by copy destroy")
+}
+
+@(test)
+test_update_switches_billboard_to_fixed_axes :: proc(t: ^testing.T) {
+	// With yaw 90 the billboard right axis is -Z while a fixed identity
+	// plane's right axis is +X: updating kind changes mapping, not identity.
+	cam := ortho_cam(1000)
+	cam.yaw_deg = 90
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 0, 0, cam, vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	h := must_add(t, &s, billboard_plane({}, 100, 20))
+	rw, rst := resolve(&s, element_anchor(h, 1, 0.5))
+	must_ok(t, rst)
+	expect_vec3_close(t, rw, Vec3{0, 0, -50}, 1e-6, "billboard right edge at yaw 90")
+	must_ok(t, update(&s, h, fixed_plane({}, Quat{0, 0, 0, 1}, 100, 20)))
+	testing.expect_value(t, issued_of(&s), u64(1))
+	gp, gst := get(&s, h)
+	must_ok(t, gst)
+	testing.expect_value(t, gp.billboard, false)
+	testing.expect_value(t, gp.width, 100.0)
+	rw2, rst2 := resolve(&s, element_anchor(h, 1, 0.5))
+	must_ok(t, rst2)
+	expect_vec3_close(t, rw2, Vec3{50, 0, 0}, 1e-6, "fixed right edge after update")
+	centre, cst := to_client(&s, h, Vec2{50, 10})
+	must_ok(t, cst)
+	expect_vec2_close(t, centre, Vec2{1000, 1000}, 1e-9, "centre mapping unchanged by kind switch")
+}
+
+@(test)
+test_connector_cubic_occluded_midspan :: proc(t: ^testing.T) {
+	// Zero-tangent cubic lies on its chord behind a centred 20x20
+	// billboard (unit ortho projection): the occluded middle of every
+	// chord segment is suppressed, the ends stay visible.
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 1, 64, ortho_cam(1000), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	must_add(t, &s, billboard_plane({}, 20, 20))
+	must_ok(t, set_connectors(&s, []Connector{{
+		id = 4,
+		from = world_anchor({-40, 0, -100}),
+		to = world_anchor({40, 0, -100}),
+		kind = .Cubic,
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}}))
+	fr, fst := frame(&s, &scr)
+	must_ok(t, fst)
+	testing.expect(t, len(fr.spans) > 0, "cubic outside the occluder emits spans")
+	testing.expect(t, any_span_covers(fr, Vec3{-40, 0, -100}), "cubic left endpoint visible")
+	testing.expect(t, any_span_covers(fr, Vec3{-11, 0, -100}), "cubic left of occluder visible")
+	testing.expect(t, any_span_covers(fr, Vec3{11, 0, -100}), "cubic right of occluder visible")
+	testing.expect(t, any_span_covers(fr, Vec3{40, 0, -100}), "cubic right endpoint visible")
+	testing.expect(t, !any_span_covers(fr, Vec3{0, 0, -100}), "cubic middle occluded on every chord")
+	for sp in fr.spans {
+		testing.expect_value(t, sp.connector_id, u64(4))
+		testing.expect(t, sp.from_world.x <= -10 + 1e-6 || sp.from_world.x >= 10 - 1e-6, "no span starts inside the occluder")
+	}
+}
+
+@(test)
+test_scratch_reuse_after_full_failure :: proc(t: ^testing.T) {
+	// A Full frame/pick publishes nothing, and the same scratch succeeds
+	// once the scene fits again.
+	s: Scene
+	scr: Scratch
+	must_ok(t, init(&s, context.allocator, 3, 0, ortho_cam(), vp2000()))
+	defer destroy(&s)
+	must_ok(t, scratch_init(&scr, context.allocator, 1, 4))
+	defer scratch_destroy(&scr)
+	a := must_add(t, &s, billboard_plane({-100, 0, 0}, 40, 40))
+	b := must_add(t, &s, billboard_plane({100, 0, 0}, 40, 40))
+	fr, fst := frame(&s, &scr)
+	testing.expect_value(t, fst, Status.Full)
+	testing.expect_value(t, len(fr.records), 0)
+	testing.expect_value(t, len(fr.paint), 0)
+	_, pst := pick(&s, &scr, Vec2{900, 1000})
+	testing.expect_value(t, pst, Status.Full)
+	must_ok(t, set_visible(&s, b, false))
+	fr2, fst2 := frame(&s, &scr)
+	must_ok(t, fst2)
+	testing.expect(t, paint_eq(fr2, []Handle{a}), "same scratch frames after Full")
+	pk, pkst := pick(&s, &scr, Vec2{900, 1000})
+	must_ok(t, pkst)
+	testing.expect_value(t, pk.handle, a)
+	must_ok(t, set_visible(&s, b, true))
+	must_ok(t, set_visible(&s, a, false))
+	fr3, fst3 := frame(&s, &scr)
+	must_ok(t, fst3)
+	testing.expect(t, paint_eq(fr3, []Handle{b}), "scratch reused again after second Full-sized scene")
+}
