@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import runpy
 import sys
 import tempfile
 import unittest
@@ -21,6 +22,20 @@ class EvidenceTest(unittest.TestCase):
         return subprocess.run([sys.executable, "-B", str(CHECK)], cwd=ROOT, env=env,
                               capture_output=True, text=True, timeout=600)
 
+    def test_regression_entry_dispatches_once_and_checks_native_diagnostics(self):
+        for code, output, expected in ((0, "clean", 0), (1, "failed", 1),
+                                       (0, "", 1), (0, "gputest.init: Unavailable", 1)):
+            result = subprocess.CompletedProcess([], code, output)
+            with self.subTest(code=code, output=output), \
+                 patch.object(sys, "argv", [str(CHECK), "--unchanged-regressions"]), \
+                 patch.object(subprocess, "run", return_value=result) as command, \
+                 self.assertRaises(SystemExit) as stop:
+                runpy.run_path(str(CHECK), run_name="__main__")
+            self.assertEqual(stop.exception.code, expected)
+            command.assert_called_once()
+            self.assertEqual(command.call_args.args[0],
+                             ["mise", "run", "verify:video-region", ":::", "test:rich-editor"])
+
     def test_empty_environment_value_is_rejected(self):
         result = self.run_check("")
         self.assertNotEqual(result.returncode, 0)
@@ -29,7 +44,7 @@ class EvidenceTest(unittest.TestCase):
     def test_rejects_invalid_inputs_and_incomplete_host(self):
         (ROOT / ".raven").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="editor-video-test-", dir=ROOT / ".raven") as name:
-            base = Path(name)
+            base = Path(name).resolve()
             empty = base / "empty"
             empty.mkdir()
             nonempty = base / "nonempty"
@@ -59,15 +74,18 @@ class EvidenceTest(unittest.TestCase):
             spec = importlib.util.spec_from_file_location("check_for_evidence", CHECK)
             check = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(check)
-            names = ("deterministic_decisions", "decision_regressions", "proof_audit",
-                     "proof_vectors", "directed_quint_replay", "partial_quint_replay", "capacity_model", "partial_replay_controls",
+            names = ("checker_contracts", "deterministic_decisions", "decision_regressions", "proof_audit",
+                     "proof_vectors", "directed_quint_replay", "partial_quint_replay", "capacity_controls", "capacity_model", "partial_replay_controls",
                      "consumer_build_modes", "dependency_closure", "host_regressions", "editor_regressions",
-                     "unchanged_regressions")
+                     "shutdown_regression", "native_acceptance")
             from contextlib import ExitStack
             with ExitStack() as stack:
                 stack.enter_context(patch.dict(os.environ, {"EMAKI_EDITOR_VIDEO_EVIDENCE": str(empty)}))
                 mocks = [stack.enter_context(patch.object(check, n, return_value=n != "proof_vectors")) for n in names]
-                self.assertEqual(check.main(), 1)
+                with patch.object(check.subprocess, "run") as command:
+                    self.assertEqual(check.main(), 1)
+                    # Parent regressions belong to verify.py after a complete manifest.
+                    command.assert_not_called()
                 self.assertTrue(all(m.called for m in mocks))
             self.assertIn("stage vectors: FAIL", (empty / "vectors.log").read_text())
             self.assertIn("stage editor: PASS", (empty / "editor.log").read_text())

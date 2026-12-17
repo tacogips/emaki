@@ -539,7 +539,7 @@ def evidence_directory(value):
     if (not path.is_absolute() or str(path) != value or
             any(p in (".", "..") for p in value.split("/"))):
         raise ValueError("evidence path must be absolute without aliases or traversal")
-    base = ROOT / ".raven"
+    base = (ROOT / ".raven").resolve()
     if not path.is_relative_to(base) or path == base:
         raise ValueError("evidence directory must be strictly under .raven")
     current = Path(path.anchor)
@@ -573,8 +573,7 @@ def main():
               ("quint-directed", directed_quint_replay), ("quint-replay", partial_quint_replay), ("capacity-controls", capacity_controls), ("capacity-model", capacity_model), ("replay-controls", partial_replay_controls),
               ("consumer-modes", consumer_build_modes), ("deps", dependency_closure),
               ("host", host_regressions), ("shutdown", shutdown_regression), ("editor", editor_regressions),
-              ("native", native_acceptance),
-              ("unchanged-regressions", unchanged_regressions))
+              ("native", native_acceptance))
     for name, run in stages:
         log = evidence / (name + ".log")
         with log.open("x", buffering=1) as stream, contextlib.redirect_stdout(stream), contextlib.redirect_stderr(stream):
@@ -591,4 +590,8 @@ def main():
 
 
 if __name__ == "__main__":
+    # Only the command gate may run the parent checks after auditing the
+    # complete feature manifest. Preserve native output and diagnostic checks.
+    if sys.argv[1:] == ["--unchanged-regressions"]:
+        sys.exit(0 if unchanged_regressions() else 1)
     sys.exit(main())

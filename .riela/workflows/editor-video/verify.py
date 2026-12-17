@@ -19,12 +19,24 @@ def unique(pairs):
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = root / ".raven"
+base = (root / ".raven").resolve()
 base.mkdir(exist_ok=True)
 log = base / (name + "-check.log")
 commands = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_proofs.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_vectors.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/check.py']]
-regression = ['mise', 'run', 'verify:video-region', ':::', 'test:rich-editor']
+regression = ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/check.py', '--unchanged-regressions']
 groups = set("lean vectors quint replay debug speed deps native mutations editor".split())
+# Keep the entire serial job within the step deadline, including time to
+# report a failed verification to the workflow before Riela terminates it.
+deadline = time.monotonic() + 24600
+
+
+def remaining():
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("editor-video command budget exhausted")
+    return min(8200, seconds)
+
+
 passed = False
 with log.open("w") as out:
     try:
@@ -36,7 +48,7 @@ with log.open("w") as out:
                 env["EMAKI_EDITOR_VIDEO_EVIDENCE"] = str(evidence)
                 print("evidence", evidence, file=out)
             print(command, file=out, flush=True)
-            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=8200).returncode
+            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=remaining()).returncode
             print("exit", status, file=out, flush=True)
             if status:
                 break
@@ -73,7 +85,7 @@ with log.open("w") as out:
             # Do not spend a full native regression run on incomplete feature work.
             print(regression, file=out, flush=True)
             status = subprocess.run(regression, env=dict(os.environ, MISE_JOBS="1"),
-                                    stdout=out, stderr=subprocess.STDOUT, timeout=8200).returncode
+                                    stdout=out, stderr=subprocess.STDOUT, timeout=remaining()).returncode
             print("exit", status, file=out, flush=True)
             passed = status == 0
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
