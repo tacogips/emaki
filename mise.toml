@@ -82,7 +82,7 @@ PY
 
 [tasks."verify:video-source"]
 description = "Check decoded video uploads, clipped composition, shared command replay and cleanup"
-depends = ["build:port-raven"]
+depends = ["builds:prepare", "build:port-raven"]
 run = '''
 set -eu
 root=$(python3 -B scripts/odin_paths.py)
@@ -176,7 +176,7 @@ run = "python cli/build_paths.py --migrate"
 [tasks."build:cli"]
 depends = ["builds:prepare"]
 description = "Build bin/raven and its alias links from cli/ (clean-checkout bootstrap)"
-sources = ["cli/*.odin"]
+sources = ["cli/*.odin", "cli/build_paths.py"]
 outputs = ["bin/raven", "bin/raven-ir", "bin/raven-lean", "bin/raven-quint"]
 run = [
   "odin build cli -out:cli/raven-boot",
@@ -189,7 +189,7 @@ depends = ["build:cli"]
 run = "bin/raven ir build-worker"
 
 [tasks."test:heightmap"]
-depends = ["build:port-raven"]
+depends = ["builds:prepare", "build:port-raven"]
 run = [
   "odin test odin/heightmap -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/heightmap-test",
   "python tests/heightmap_guards/check.py",
@@ -198,6 +198,7 @@ run = [
 ]
 
 [tasks."build:port-raven"]
+depends = ["builds:prepare"]
 description = "Build the pinned verification CLI for the Odin port"
 run = [
   "mkdir -p .raven",
@@ -278,6 +279,7 @@ description = "Compare the pinned Gekko against 1aec62e with real editor row tex
 run = "sh tests/metal_bench/compare.sh"
 
 [tasks."build:mac"]
+depends = ["builds:prepare"]
 description = "Build native Emaki for macOS and Metal"
 run = ["mkdir -p .raven", "odin build odin/mac -vet -o:speed -out:.raven/emaki"]
 
@@ -426,6 +428,7 @@ run = [
 ]
 
 [tasks."build:diagram-window"]
+depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin build odin/diagram_window/app -vet -vet-packages:main,emaki_diagram_window -out:.raven/diagram-window",
@@ -482,6 +485,7 @@ run = [
 ]
 
 [tasks."bench:diagram-interleave"]
+depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin build odin/diagram_view/bench_interleave -vet -o:speed -out:.raven/diagram-interleave",
@@ -498,6 +502,7 @@ run = [
 ]
 
 [tasks."build:window-commands"]
+depends = ["builds:prepare"]
 run = [
   "mkdir -p .raven",
   "odin build odin/window_commands/cli -vet -vet-packages:main,emaki_window_commands -out:.raven/window-commands",
@@ -671,6 +676,7 @@ run = [
 ]
 
 [tasks."test:drawing-roundtrip"]
+depends = ["builds:prepare"]
 description = "Read back a Japanese canvas on Metal at 1x and 2x through gesture, history and persistence"
 env = { MTL_DEBUG_LAYER = "1" }
 run = [
@@ -713,6 +719,7 @@ run = [
 ]
 
 [tasks."build:drawing-window"]
+depends = ["builds:prepare"]
 description = "Build the macOS Metal drawing application"
 run = [
   "mkdir -p .raven",
@@ -750,6 +757,7 @@ run = [
 ]
 
 [tasks."parity:protocol"]
+depends = ["builds:prepare"]
 description = "Compare typed command effects with the Rust baseline and independently generated EMP/1 frames"
 run = "mkdir -p .raven && python -B tests/protocol_oracle/check.py"
 
@@ -917,6 +925,7 @@ run = [
 ]
 
 [tasks."parity:hop"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 mkdir -p .raven
@@ -955,6 +964,7 @@ done
 '''
 
 [tasks."parity:lasso"]
+depends = ["builds:prepare"]
 run = '''
 set -eu
 mkdir -p .raven
@@ -967,10 +977,11 @@ done
 '''
 
 [tasks."verify:editor-boundary"]
-depends = ["verify:packages"]
+depends = ["builds:prepare", "verify:packages"]
 run = "odin test odin/editor_scene -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/editor-scene-test"
 
 [tasks."verify:packages"]
+depends = ["builds:prepare"]
 description = "Verify the headless edit engine and the Gekko scene adapter separately"
 run = '''
 set -eu
@@ -1266,6 +1277,7 @@ done
 '''
 
 [tasks."reference:strip"]
+depends = ["builds:prepare"]
 description = "Restore the pinned carousel reducer, GPUI callers and Lean source for Riela"
 run = '''
 set -eu
@@ -1324,6 +1336,7 @@ quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 -
 '''
 
 [tasks."build:strip-window"]
+depends = ["builds:prepare"]
 description = "Build the Metal carousel with editor and canvas panes"
 run = '''
 mkdir -p .raven
@@ -1336,6 +1349,7 @@ depends = ["build:strip-window"]
 run = "MTL_DEBUG_LAYER=1 .raven/strip-window --smoke"
 
 [tasks."test:sprite-cache"]
+depends = ["builds:prepare"]
 description = "Test sprite ownership, cache lookup, eviction and external consumers"
 run = '''
 set -eu
@@ -1356,6 +1370,7 @@ depends = ["build:port-raven"]
 run = "python -B odin/sprite_cache/check.py"
 
 [tasks."test:strip-window"]
+depends = ["builds:prepare"]
 description = "Check carousel host behaviour without opening a native window"
 run = '''
 set -eu
@@ -1439,6 +1454,7 @@ quint run "$p/protocol.qnt" --invariant=safe --max-samples=1000 --max-steps=60 -
 '''
 
 [tasks."parity:chart-palette"]
+depends = ["builds:prepare"]
 description = "Compare deterministic light and dark colors with the original Rust chart palette"
 run = "mkdir -p .raven && python -B tests/chart_palette_oracle/check.py"
 
@@ -1448,6 +1464,7 @@ depends = ["build:port-raven"]
 run = ".raven/raven lean prove odin/chart_view/proofs/Chart.lean"
 
 [tasks."test:chart-interaction"]
+depends = ["builds:prepare"]
 description = "Exercise chart interaction in checked and optimized builds"
 run = '''
 set -eu
@@ -1492,6 +1509,7 @@ quint run "$model" --invariant=safe --max-samples=1000 --max-steps=60 --seed=123
 '''
 
 [tasks."test:terminal-core"]
+depends = ["builds:prepare"]
 description = "Check terminal editing, byte-split ANSI decoding and external API"
 run = '''
 set -eu
@@ -1579,6 +1597,7 @@ quint run "$p/lifetime.qnt" --invariant=safe --max-samples=1000 --max-steps=60 -
 '''
 
 [tasks."test:chart-painter"]
+depends = ["builds:prepare"]
 description = "Exercise Metal cache ownership, text measurement and generation limits"
 env = { MTL_DEBUG_LAYER = "1" }
 run = '''
@@ -1593,6 +1612,7 @@ done
 '''
 
 [tasks."smoke:chart-metal"]
+depends = ["builds:prepare"]
 description = "Drive the native chart window and require all GPU submissions to retire"
 env = { MTL_DEBUG_LAYER = "1" }
 run = '''
@@ -1644,6 +1664,7 @@ quint run "$p/native.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --s
 '''
 
 [tasks."test:terminal-native"]
+depends = ["builds:prepare"]
 description = "Check job ownership, text composition, native input and rendering"
 env = { MTL_DEBUG_LAYER = "1" }
 run = '''
@@ -1659,6 +1680,7 @@ odin test odin/terminal/process -vet -define:TERMINAL_FIXTURES=true -define:ODIN
 '''
 
 [tasks."smoke:terminal-native"]
+depends = ["builds:prepare"]
 description = "Exercise native IME, Hop and fake job delivery in a real Metal window"
 env = { MTL_DEBUG_LAYER = "1" }
 run = '''
