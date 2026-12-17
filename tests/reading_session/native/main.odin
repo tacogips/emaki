@@ -15,7 +15,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:time"
 import NS "core:sys/darwin/Foundation"
 import re "../../../odin/rich_editor"
 import typography "../../../odin/typography"
@@ -30,9 +29,8 @@ Driver :: struct {
 	fail_handler: bool,
 	next_text:    string,
 	confirm_text: string,
-	timer_mode:   int, // 0 none, 1 resize after first key, 2 close after delay
+	timer_mode:   int, // 0 none, 1 resize after first key, 2 close after first dispatch
 	timer_fired:  bool,
-	timer_start:  time.Time,
 	timer:        ^NS.Timer,
 	timer_block:  ^NS.Block,
 }
@@ -55,11 +53,8 @@ handler :: proc(user: rawptr, p: ^re.Panel, key: re.Reading_Key) -> re.Error {
 	i := d.n_keys
 	if i < MAX_SEEN {
 		d.keys_seen[i] = key
-		d.edge_clean[i] = !st.dirty && st.generation == p.generation && st.current
+		d.edge_clean[i] = !st.dirty && st.current && st.generation == p.generation && p.acked == st.generation
 		d.edge_gen[i] = st.generation
-		// acked is not in the public State snapshot; generation equality with
-		// a clean, current panel is the dispatch-time evidence available here.
-		d.edge_clean[i] = d.edge_clean[i] && !st.dirty
 	}
 	d.n_keys += 1
 	fmt.printfln("  handler key=%v gen=%d dirty=%v current=%v", key, st.generation, st.dirty, st.current)
@@ -124,7 +119,8 @@ timer_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 		fmt.printfln("  timer resized window to %.0fx%.0f", frame.size.width, frame.size.height)
 		d.timer_fired = true
 	case 2:
-		if time.since(d.timer_start) < 400 * time.Millisecond {
+		// Wait for a credited no-op rather than a wall-clock interval.
+		if d.n_keys == 0 {
 			return
 		}
 		w := app_window()
@@ -140,7 +136,6 @@ timer_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 timer_arm :: proc(mode: int) {
 	driver.timer_mode = mode
 	driver.timer_fired = false
-	driver.timer_start = time.now()
 	if mode == 0 {
 		return
 	}
@@ -230,6 +225,7 @@ main :: proc() {
 	check(r.status == .Success && r.ok && r.safe, "main success")
 	check(r.actions == 3 && r.presentations == 4, "main counts N and N+1")
 	check(r.last_sequence >= 4, "main last sequence covers presentations")
+	check(r.last_generation == panel.acked && panel.acked == panel.generation && !panel.dirty, "main final generation acknowledged")
 	expect_keys(keys[:], "main exact key order")
 	check(strings.contains(re.state(&panel).content.text, "第三章"), "main final Japanese text")
 
@@ -282,7 +278,13 @@ main :: proc() {
 	fmt.printfln("  result status=%v ok=%v safe=%v actions=%d presentations=%d timer_fired=%v", r.status, r.ok, r.safe, r.actions, r.presentations, driver.timer_fired)
 	check(driver.timer_fired, "close timer fired")
 	check(r.status == .Interrupted && !r.ok && r.safe, "early native close interrupts safe")
-	check(r.presentations < 257, "early close stopped before final presentation")
+	check(r.presentations > 0 && r.presentations < 257, "early close stopped before final presentation")
+	check(int(r.actions) == driver.n_keys && driver.n_keys > 0, "early close counts dispatched keys")
+	if driver.n_keys > 0 && driver.n_keys <= len(many) {
+		expect_keys(many[:driver.n_keys], "early close delivered prefix")
+	} else {
+		check(false, "early close bounded prefix")
+	}
 
 	// 7: safe destruction after every window has closed.
 	check(re.destroy(&panel) == .None, "destroy after sessions")
