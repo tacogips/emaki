@@ -1,0 +1,572 @@
+"""Package-scoped gate for odin/document_host.
+
+From the checkout root, with the pinned Raven executable already built (`mise run build:port-raven`):
+
+    mise exec -- python -B odin/document_host/check.py
+
+It never rebuilds Raven and never runs the repository-wide `mise run test`. Everything runs in the
+foreground in a fresh .raven/document-host-<nonce> directory. Each command's argv, cwd, duration,
+expected and actual status and complete combined output go to <out>/commands.log, mirrored to
+stdout, and a JSON manifest naming that absolute path is printed last.
+
+Groups credited in `passed` only after every check of the group succeeded:
+  lean         Raven Lean proofs, olean compile, axiom audit
+  vectors      Oracle.lean vectors compared with the production helpers by `odin test`
+  odin test    headless `odin test` in debug and speed with -vet and memory tracking
+  example      the external consumer in both modes, leaks=0, otool -L
+  deps         production dependency closure of package and example, GPU boundary scan
+
+  allocation   deterministic fault sweep over every recoverable allocation ordinal (alloc_test.odin)
+  native_render offscreen 1x/2x readbacks plus the finite real Gekko window smoke (native/smoke)
+
+Groups not credited are listed in `pending`; any pending group makes the status `incomplete` and
+the process exits 1. With none pending the status is `complete` and the exit code is 0.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path.cwd()
+PKG = Path("odin/document_host")
+RAVEN = ROOT / ".raven/raven"
+DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
+FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
+ONE = "-define:ODIN_TEST_THREADS=1"
+COLL = "-collection:emaki=odin"
+MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+NS = "Emaki.DocumentHost"
+# Requirements of design.md and review.md that no code or evidence yet satisfies. The gate must
+# not report "complete" while any remain; remove an entry only together with the check that proves it.
+PENDING = [
+    "host publication (configure, sample, measure, publish, invalidate, frame), lasso, Hop, end-pinning/initial_top (row hit testing, drag, vertical navigation and scroll wrappers exist in rows.odin, unverified)",
+    "rich source staging, below-line media stack, typed providers with fallback",
+    "native.Surface lifecycle and AppKit NSTextInputClient adapter checks",
+    "native_render probes derived from Host state; window smoke through production hit testing",
+    "Lean theorems and vectors for row_window, visible_intersection, choose_stop, admit, fitH bound",
+    "publication.qnt and cross-model replay dispatch",
+    "native dependency closure and deterministic work counters",
+]
+
+HOME_ENV = dict(os.environ)
+(ROOT / ".raven").mkdir(exist_ok=True)
+OUT = Path(tempfile.mkdtemp(prefix="document-host-", dir=ROOT / ".raven")).resolve()
+(OUT / "build").mkdir()
+_root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=True, text=True,
+                       stdout=subprocess.PIPE, env={**HOME_ENV, "ODIN_BUILD_ROOT": str(OUT / "build")}).stdout.strip()
+Path(_root).mkdir(parents=True, exist_ok=True)
+RUN_DIR = Path(tempfile.mkdtemp(prefix="run.", dir=_root)).resolve()
+BASE_ENV = {**HOME_ENV, "TMPDIR": str(RUN_DIR), "TMP": str(RUN_DIR), "TEMP": str(RUN_DIR)}
+LOG = OUT / "commands.log"
+COMMANDS = []
+PASSED = []
+
+
+def log(text):
+    print(text, flush=True)
+    with LOG.open("a") as f:
+        f.write(text + "\n")
+
+
+def fail(message):
+    log(f"GATE FAILED: {message}")
+    manifest = {"status": "incomplete", "passed": PASSED, "pending": PENDING,
+                "skipped": [], "log": str(LOG), "commands": len(COMMANDS)}
+    log(json.dumps(manifest))
+    shutil.rmtree(RUN_DIR, ignore_errors=True)
+    raise SystemExit(1)
+
+
+def run(*args, expect=0, cwd=None, timeout=1800, env=None, label=None):
+    argv = [str(a) for a in args]
+    cwd = Path(cwd) if cwd else ROOT
+    log(f"$ {' '.join(argv)}  (cwd {cwd})")
+    started = time.time()
+    try:
+        proc = subprocess.run(argv, cwd=cwd, env={**BASE_ENV, **(env or {})}, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        # subprocess.run has killed and reaped the child at this point. Preserve its
+        # partial output and account for the completed process before failing.
+        output = exc.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode(errors="replace")
+        log(output)
+        log(f"exit -1 (timeout after {timeout}s) in {time.time() - started:.1f}s [end of command]")
+        COMMANDS.append({"label": label or argv[0], "argv": argv, "status": -1})
+        fail(f"timeout after {timeout}s: {' '.join(argv)}")
+    took = time.time() - started
+    log(proc.stdout)
+    want = "nonzero" if expect is None else str(expect)
+    log(f"exit {proc.returncode} (expected {want}) in {took:.1f}s [end of command]")
+    COMMANDS.append({"label": label or argv[0], "argv": argv, "status": proc.returncode})
+    if proc.returncode < 0:
+        fail(f"terminated by signal {-proc.returncode}: {' '.join(argv)}")
+    if (expect is None and proc.returncode == 0) or (expect is not None and proc.returncode != expect):
+        fail(f"unexpected status {proc.returncode} (expected {want}): {' '.join(argv)}")
+    return proc
+
+
+def resolve_lean():
+    mise = shutil.which("mise", path=BASE_ENV.get("PATH"))
+    candidates = []
+    if mise:
+        p = subprocess.run([mise, "which", "lean"], cwd=ROOT, env=BASE_ENV, text=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL)
+        if p.returncode == 0 and p.stdout.strip():
+            candidates.append(p.stdout.strip())
+    for d in BASE_ENV.get("PATH", "").split(os.pathsep):
+        c = Path(d) / "lean"
+        if d and c.is_file() and os.access(c, os.X_OK):
+            candidates.append(str(c))
+    for c in dict.fromkeys(candidates):
+        if subprocess.run([c, "--version"], cwd=ROOT, env=BASE_ENV, stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            return c
+    fail("no working lean (install the mise pin: `mise install`)")
+
+
+LEAN = "lean"
+
+
+def preflight():
+    global LEAN
+    if sys.platform != "darwin":
+        fail("macOS is required")
+    LEAN = resolve_lean()
+    for t in ("odin", "otool", "quint"):
+        if shutil.which(t, path=BASE_ENV.get("PATH")) is None:
+            fail(f"missing required tool: {t}")
+    if "dev-2026-12" not in run("odin", "version").stdout:
+        fail("Odin dev-2026-12 is required")
+    if not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
+        fail("missing .raven/raven; build Raven first")
+    run(LEAN, "--version")
+    log(f"output {OUT}")
+
+
+def test_names():
+    names = []
+    files = sorted((ROOT / PKG).glob("*_test.odin"))
+    for f in files:
+        text = f.read_text()
+        if not text.startswith("#+test\n"):
+            fail(f"{f.name}: test sources must start with #+test")
+        names += re.findall(r"@\(test\)\s*\n\s*(\w+)\s*::", text)
+    attrs = sum(f.read_text().count("@(test)") for f in files)
+    if not names or len(names) != len(set(names)) or attrs != len(names):
+        fail("test names missing, duplicated or unrecognized")
+    return names
+
+
+def theorem_names(path):
+    text = re.sub(r"/-.*?-/", "", Path(path).read_text(), flags=re.S)
+    text = re.sub(r"--[^\n]*", "", text)
+    if re.search(r"\bsorry\b|\badmit\b|^\s*axiom\s|native_decide", text, re.M):
+        fail(f"{path}: sorry, admit, axiom or native_decide")
+    names = re.findall(r"^\s*theorem\s+([A-Za-z_][\w.']*)", text, re.M)
+    if not names or len(names) != len(set(names)):
+        fail(f"{path}: no theorems or duplicates")
+    return names
+
+
+# Independent integer references for the Oracle families. They share no code with Lean or Odin.
+def ref_checked(s, l, lim):
+    return (1, s + l) if s <= lim and l <= lim - s else (0, 0)
+
+
+def ref_fit(w, h, a, f):
+    if w < 1 or h < 1 or a < 1:
+        return (0, 0, 0)
+    fw = min(w, a) if f else w
+    fh = h if fw == w else max(1, h * fw // w)
+    return (1, fw, fh)
+
+
+def ref_stack(t, h, lim):
+    return (1, t + h) if h >= 1 and t + h <= lim else (0, 0)
+
+
+def ref_floor(r):
+    units = [0, 1, 2, 4, 5, 6, 8]
+    want = min(r, 8)
+    return max(i for i, u in enumerate(units) if u <= want)
+
+
+def cross_check(lines):
+    """Every Lean vector must agree with the Python reference before Odin sees it."""
+    for l in lines:
+        f = l.split()
+        arities = {"checked": 5, "fit": 7, "stack": 5, "floor": 2}
+        if f and f[0] not in arities:
+            fail(f"unknown vector family {f[0]}")
+        if not f or len(f) != arities[f[0]] + 1:
+            fail(f"malformed vector: {l!r}")
+        if any(not x.isascii() or not x.removeprefix("-").isdecimal() for x in f[1:]):
+            fail(f"malformed vector: {l!r}")
+        try:
+            n = [int(x) for x in f[1:]]
+        except ValueError:
+            fail(f"malformed vector: {l!r}")
+        if any(x < 0 or x > (1 << 64) - 1 for x in n):
+            fail(f"vector value outside u64: {l!r}")
+        if f[0] == "checked":
+            got = tuple(n[3:5])
+            want = ref_checked(*n[:3])
+        elif f[0] == "fit":
+            if n[3] not in (0, 1):
+                fail(f"invalid fit flag in vector: {l!r}")
+            got = tuple(n[4:7])
+            want = ref_fit(n[0], n[1], n[2], n[3] == 1)
+        elif f[0] == "stack":
+            got = tuple(n[3:5])
+            want = ref_stack(n[0], n[1], n[2])
+        elif f[0] == "floor":
+            got = (n[1],)
+            want = (ref_floor(n[0]),)
+        else:
+            fail(f"unknown vector family {f[0]}")
+        if got != want:
+            fail(f"Lean vector disagrees with the Python reference: {l!r} expected {want}")
+
+
+def lean_and_vectors():
+    verified = PKG / "proofs/Verified.lean"
+    names = theorem_names(verified)
+    src = (ROOT / verified).resolve()
+    olean, outdir = OUT / "lean/olean", OUT / "lean/out"
+    olean.mkdir(parents=True)
+    outdir.mkdir(parents=True)
+    env = {"RAVEN_TOOL_LEAN": LEAN, "RAVEN_LEAN_SRC": str(src.parent), "RAVEN_LEAN_OLEAN": str(olean),
+           "RAVEN_LEAN_OUT": str(outdir), "LEAN_PATH": str(olean)}
+    run(RAVEN, "lean", "prove", verified, env=env, label="raven lean prove")
+    run(LEAN, f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
+        env=env, label="lean olean")
+    audit = OUT / "lean/Axioms.lean"
+    audit.write_text("import Verified\n" + "".join(f"#print axioms {NS}.{n}\n" for n in names))
+    out = run(LEAN, audit, env=env, label="lean axioms").stdout
+    reports = re.findall(rf"'({re.escape(NS)}\.[\w.']+)' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", out)
+    if {r[0].removeprefix(NS + ".") for r in reports} != set(names):
+        fail("axiom report does not cover exactly the named theorems")
+    for name, _, axs in reports:
+        used = {a.strip() for a in axs.split(",") if a.strip()}
+        if not used <= ALLOWED_AXIOMS:
+            fail(f"{name} depends on {sorted(used - ALLOWED_AXIOMS)}")
+    log(f"lean: {len(names)} theorems audited")
+    PASSED.append("lean")
+    vec = run(LEAN, "--run", PKG / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
+    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("checked", "fit", "stack", "floor")]
+    families = {l.split(" ", 1)[0] for l in lines}
+    if families != {"checked", "fit", "stack", "floor"} or len(lines) != len(vec.splitlines()):
+        fail(f"vector output malformed or incomplete: {sorted(families)}")
+    if len(lines) != len(set(lines)):
+        fail("duplicate oracle vectors")
+    cross_check(lines)
+    path = OUT / "vectors.txt"
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def finished(output, what, want):
+    summaries = re.findall(r"Finished (\d+) tests?", output)
+    if len(summaries) != 1 or int(summaries[0]) != want:
+        fail(f"{what}: ran {summaries[0] if len(summaries) == 1 else 0} tests, expected {want}")
+    if (re.search(r"\b[1-9]\d* tests? failed\b", output) or
+            re.search(r"^\s*FAIL(?:ED)?\s*:", output, re.MULTILINE | re.IGNORECASE) or
+            not re.search(r"^Finished \d+ tests?[^\n]*\bAll tests were successful\.", output, re.MULTILINE)):
+        fail(f"{what}: failures reported")
+    if re.search(r"skipp", output, re.I):
+        fail(f"{what}: skipped tests reported")
+
+
+def odin_tests(vectors):
+    names = test_names()
+    expected = tuple(sum(line.startswith(family + " ") for line in vectors.read_text().splitlines())
+                     for family in ("checked", "fit", "stack", "floor"))
+    run("odin", "check", PKG, "-vet", "-no-entry-point", label="check package")
+    run("odin", "check", PKG / "example", "-vet", COLL, label="check example")
+    for mode, flags in MODES:
+        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/tests-{mode}",
+                   env={"DOCUMENT_HOST_VECTORS": str(vectors)}, label=f"tests {mode}")
+        finished(proc.stdout, f"tests -o:{mode}", len(names))
+        summaries = re.findall(r"document_host vectors: compared checked=(\d+) fit=(\d+) stack=(\d+) floor=(\d+)", proc.stdout)
+        if len(summaries) != 1 or tuple(map(int, summaries[0])) != expected or not all(expected):
+            fail(f"tests -o:{mode}: vector counts do not match oracle {expected}: "
+                 f"{summaries}")
+        log(f"tests -o:{mode}: {len(names)} tests; vectors {summaries[0]}")
+    PASSED.extend(["vectors", "odin test"])
+
+
+def example():
+    for mode, flags in MODES:
+        exe = OUT / f"example-{mode}"
+        run("odin", "build", PKG / "example", "-vet", COLL, *flags, f"-out:{exe}", label=f"build example {mode}")
+        proc = run(exe, label=f"example {mode}")
+        if "example: ok" not in proc.stdout or "example: leaks=0 bad_frees=0" not in proc.stdout:
+            fail(f"example -o:{mode}: missing success or clean tracking line")
+        libs = run("otool", "-L", exe, label="otool").stdout.splitlines()
+        found = {l.strip().split(" ")[0] for l in libs[1:] if l.strip().startswith("/")}
+        if found != {"/usr/lib/libSystem.B.dylib"}:
+            fail(f"example links beyond libSystem: {sorted(found)}")
+    PASSED.append("example")
+
+
+OWNERS = {"decor", "document", "document_view", "editor", "heightmap", "highlight", "lasso", "rich", "stream", "vim"}
+
+
+def deps():
+    base = (sys.executable, "-B", DEPS)
+    common = ("--collection", "emaki=odin", "--forbid-tests-under", "odin", "--forbid", "vendor/gekko",
+              "--forbid", "vendor/raven", "--forbid", "odin/rich_layout", "--forbid", "odin/rich_paint",
+              "--forbid", "odin/mac", "--forbid", "odin/terminal", "--forbid", "odin/metalview",
+              "--forbid", "odin/hop", "--forbid", PKG / "../document_view/darwin_oracle")
+    lib = run(*base, PKG, *common, "--require", "odin/document_view", "--require", "odin/lasso",
+              "--forbid", PKG / "example", "--forbid", PKG / "replay", "--forbid", PKG / "native",
+              label="deps package")
+    ex = run(*base, PKG / "example", *common, "--require", PKG, "--require", "odin/document_view",
+             "--require", "odin/lasso", label="deps example")
+    # Replay is the headless closure: no native package and no rich layout/paint or Gekko. It must
+    # not import vendor/raven (ITF is decoded with core facilities), which `common` forbids.
+    rp = run(*base, PKG / "replay", *common, "--require", PKG, "--require", "odin/document_view",
+             "--require", "odin/lasso", "--forbid", PKG / "native", "--forbid", PKG / "example",
+             label="deps replay")
+    # The native package is the only closure that may reach rich_layout, rich_paint and Gekko.
+    # Drop the paired "--forbid" flags that preceded the removed values.
+    cleaned, i = [], 0
+    while i < len(common):
+        if common[i] == "--forbid" and common[i + 1] in ("vendor/gekko", "odin/rich_layout", "odin/rich_paint"):
+            i += 2
+            continue
+        cleaned.append(common[i])
+        i += 1
+    ncommon = tuple(cleaned)
+    nat = run(*base, PKG / "native", *ncommon, "--require", PKG, "--require", "odin/rich_layout",
+              "--require", "odin/rich_paint", "--require", "vendor/gekko/window",
+              "--require", "vendor/gekko/gpu", "--require", "vendor/gekko/text",
+              "--require", "vendor/gekko/pasteboard", "--forbid", PKG / "replay",
+              "--forbid", PKG / "example", label="deps native")
+    for what, proc in (("package", lib), ("example", ex), ("replay", rp), ("native", nat)):
+        dirs = {l.strip() for l in proc.stdout.splitlines() if l.strip() and not l.startswith(("exit ", "$ "))}
+        for need in ("odin/document_view", "odin/lasso", "odin/vim"):
+            if need not in dirs:
+                fail(f"deps {what}: expected owner package {need}, closure {sorted(dirs)}")
+    for f in sorted((ROOT / PKG).glob("*.odin")):
+        if f.name.endswith("_test.odin"):
+            continue
+        for imp in re.findall(r'^import\s+(?:\w+\s+)?"([^"]+)"', f.read_text(), re.M):
+            if not imp.startswith(("base:", "core:", "../")):
+                fail(f"{f.name}: unexpected production import {imp}")
+            if imp.startswith("../") and imp.split("/")[1] not in OWNERS:
+                fail(f"{f.name}: import {imp} is outside the approved owner set")
+    run(sys.executable, "-B", "tests/gpu_boundary.py", label="gpu boundary")
+    PASSED.append("deps")
+
+
+# ---------------------------------------------------------------------------
+# Single-change native mutants. Each needs a clean baseline pass in an identical isolated tree.
+MUTANTS = [
+    ("floor_inclusive", "ranges.odin", "if idx.units[mid] <= want {", "if idx.units[mid] < want {",
+     "floor mismatch:"),
+    ("stack_off_by_one", "geometry.odin", "total > i64(max(i32)) - h", "total >= i64(max(i32)) - h",
+     "stack mismatch:"),
+    ("admit_stale_serial", "geometry.odin", " && candidate.serial == latest_serial", "",
+     "admission_rejects_every_stale_field"),
+    ("operator_yank_allowed", "vim.odin", "case 'd', 'c', 'y':", "case 'd', 'c':",
+     "pending_operators_swallow_motions"),
+]
+
+
+def mutations_native(vectors):
+    for name, rel, old, new, want in MUTANTS:
+        src = (ROOT / PKG / rel).read_text()
+        if src.count(old) != 1:
+            fail(f"mutant {name}: expected exactly one occurrence of {old!r} in {rel}")
+        results = {}
+        for which in ("clean", "mutant"):
+            tree = OUT / "mutants" / name / which
+            shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
+                            ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
+            if which == "mutant":
+                p = tree / "odin/document_host" / rel
+                p.write_text(src.replace(old, new))
+            proc = run("odin", "test", tree / PKG, "-vet", COLL.replace("=odin", f"={tree / 'odin'}"), "-o:none",
+                       "-debug", ONE, TRACK, FAIL_BAD, f"-out:{tree}/t", env={"DOCUMENT_HOST_VECTORS": str(vectors)},
+                       expect=0 if which == "clean" else None, label=f"mutant {name} {which}")
+            results[which] = proc.stdout
+        if want not in results["mutant"]:
+            fail(f"mutant {name}: failure did not name {want!r}")
+        log(f"mutation {name}: rejected with {want!r}")
+
+
+QNT = PKG / "input.qnt"
+FOCUSED = ["countedMoveTest", "ggTest", "operatorDeniedTest", "operatorArgumentTest", "ctrlRedoTest", "countCapTest"]
+
+
+def witness_violation(output, invariant):
+    # Quint prints the violated invariant on its own line after the violation marker.
+    # A diagnostic that merely mentions the requested invariant is not a witness.
+    return bool(re.search(r"\[violation\][^\n]*\n[ \t]*❌[ \t]*" + re.escape(invariant) + r"[ \t]*(?:\n|$)", output))
+
+
+def build_replay(tree, tag):
+    exe = OUT / f"replay-{tag}"
+    coll = COLL.replace("=odin", "=" + str(tree / "odin"))
+    run("odin", "build", tree / PKG / "replay", "-vet", coll, "-o:none", "-debug", f"-out:{exe}",
+        label=f"build replay {tag}")
+    return exe
+
+
+def quint_traces():
+    itf = OUT / "itf"
+    itf.mkdir()
+    run("quint", "typecheck", QNT, label="quint typecheck")
+    run("quint", "test", QNT, "--backend", "rust", "--out-itf", str(itf / "{test}.itf.json"), label="quint focused")
+    focused = [itf / (n + ".itf.json") for n in FOCUSED]
+    for f in focused:
+        if not f.is_file():
+            fail(f"missing focused trace {f}")
+    # The Rust evaluator splices the trace index at the first dot of the --out-itf path, which
+    # corrupted absolute paths under .raven; use a dot-free name relative to the itf directory.
+    run("quint", "run", (ROOT / QNT).resolve(), "--backend", "rust", "--invariant", "safe", "--max-samples", "60",
+        "--max-steps", "40", "--n-traces", "30", "--seed", "0x5eed", "--out-itf", "rand.itf.json",
+        cwd=itf, label="quint random safe")
+    rand = sorted(itf.glob("rand*.itf.json"))
+    if len(rand) < 20:
+        fail(f"randomized run wrote only {len(rand)} traces")
+    for inv in ("never_cap", "never_deny_g", "never_pending_gg", "never_ctrl_redo"):
+        w = run("quint", "run", QNT, "--backend", "rust", "--invariant", inv, "--max-samples", "400", "--max-steps", "30",
+                "--seed", "0x5eed", "--out-itf", str(itf / ("witness_" + inv + ".itf.json")), expect=None,
+                label="witness " + inv)
+        wtext = w.stdout
+        if w.returncode == 0 or not witness_violation(wtext, inv):
+            fail(f"witness {inv}: expected a [violation] naming the invariant, got exit {w.returncode}")
+    PASSED.append("quint")
+    return focused, rand
+
+
+def replay(focused, rand):
+    exe = build_replay(ROOT, "clean")
+    proc = run(exe, *focused, *rand, label="replay clean")
+    m = re.search(r"coverage: traces=(\d+) steps=(\d+) moves=(\d+) denied=(\d+)", proc.stdout)
+    if not m or int(m.group(1)) < 26 or int(m.group(3)) == 0 or int(m.group(4)) == 0:
+        fail("replay did not witness progression")
+    # A corrupted trace must be rejected with a state mismatch naming the corrupted field.
+    bad = OUT / "itf/corrupt.itf.json"
+    text = focused[0].read_text()
+    idx = text.rfind('"mcount"')
+    pat = re.compile(r'("mcount"\s*:\s*\{\s*"#bigint"\s*:\s*")(\d+)')
+    if idx < 0 or not pat.search(text, idx):
+        fail("trace shape unexpected for corruption")
+    bad.write_text(text[:idx] + pat.sub(lambda mm: mm.group(1) + str(int(mm.group(2)) + 1), text[idx:], count=1))
+    out = run(exe, bad, expect=None, label="replay corrupt").stdout
+    if "STATE_MISMATCH" not in out or "mcount" not in out:
+        fail("corrupt trace was not rejected with a mcount STATE_MISMATCH")
+    PASSED.append("replay")
+
+
+REPLAY_MUTANTS = [
+    ("replay_count_uncapped", "vim.odin", "min(st.count * 10 + u32(key - '0'), COUNT_MAX)",
+     "st.count * 10 + u32(key - '0')", "count"),
+    ("replay_gg_wrong_motion", "vim.odin", "motion = .Doc_Start, count = 1}", "motion = .Doc_End, count = 1}",
+     "motion"),
+    ("replay_ctrl_r_allowed", "vim.odin", "action = .Denied if key == 'r' else .Consumed", "action = .Consumed",
+     "act"),
+]
+
+
+def mutations_replay(focused):
+    for name, rel, old, new, field in REPLAY_MUTANTS:
+        src = (ROOT / PKG / rel).read_text()
+        if src.count(old) != 1:
+            fail(f"mutant {name}: expected exactly one occurrence of {old!r} in {rel}")
+        built = {}
+        for which in ("clean", "mutant"):
+            tree = OUT / "mutants" / name / which
+            shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
+                            ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs"))
+            shutil.copytree(ROOT / "vendor", tree / "vendor", symlinks=True)
+            if which == "mutant":
+                (tree / "odin/document_host" / rel).write_text(src.replace(old, new))
+            built[which] = build_replay(tree, name + "-" + which)
+        run(built["clean"], *focused, label=f"mutant {name} clean")
+        out = run(built["mutant"], *focused, expect=None, label=f"mutant {name} mutant").stdout
+        if "STATE_MISMATCH" not in out or field not in out:
+            fail(f"mutant {name}: failure did not report a STATE_MISMATCH on {field!r}")
+        log(f"mutation {name}: rejected with STATE_MISMATCH on {field!r}")
+
+
+def allocation():
+    name = "document_host.allocation_fault_sweep_every_ordinal"
+    for mode, flags in MODES:
+        proc = run("odin", "test", PKG, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={name}",
+                   f"-out:{OUT}/alloc-{mode}", label=f"allocation sweep {mode}")
+        finished(proc.stdout, f"allocation -o:{mode}", 1)
+        summaries = re.findall(r"^document_host allocation: baseline=(\d+) reached=(\d+) surfaced=(\d+) oom=(\d+) leaks=0 bad_frees=0$",
+                               proc.stdout, re.MULTILINE)
+        if len(re.findall(r"^document_host allocation:", proc.stdout, re.MULTILINE)) != 1:
+            fail(f"allocation -o:{mode}: sweep did not reach every ordinal or surface a failure")
+        if len(summaries) != 1:
+            fail(f"allocation -o:{mode}: sweep did not reach every ordinal or surface a failure")
+        baseline, reached, surfaced, oom = map(int, summaries[0])
+        if baseline < 9 or reached != baseline or surfaced != baseline or oom < baseline:
+            fail(f"allocation -o:{mode}: sweep did not reach every ordinal or surface a failure")
+        log(f"allocation -o:{mode}: ordinals {baseline} reached {reached} surfaced {surfaced}")
+    PASSED.append("allocation")
+
+
+NATIVE = PKG / "native"
+
+
+def native_render():
+    """Offscreen 1x/2x readbacks, then the finite real Gekko window smoke. Credits native_render."""
+    # The current probes use fabricated selection geometry and bypass the native
+    # input and submission lifecycle. Their success markers cannot establish the
+    # reviewed native contract; do not credit this group until probes are fixed.
+    fail("native_render: reviewed Host-derived geometry, native input and frame settlement probes are missing")
+    for mode, flags in MODES:
+        proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
+                   label=f"native render {mode}")
+        finished(proc.stdout, f"native -o:{mode}", 1)
+        if "document_host native_render: scale=1" not in proc.stdout or "scale=2" not in proc.stdout:
+            fail(f"native -o:{mode}: missing 1x/2x readback evidence")
+        exe = OUT / f"smoke-{mode}"
+        run("odin", "build", NATIVE / "smoke", "-vet", COLL, *flags, f"-out:{exe}", label=f"build window smoke {mode}")
+        proc = run(exe, "--smoke", timeout=120, label=f"window smoke {mode}")
+        if not re.search(r"document_host window_smoke: ok frames=[1-9]\d* submitted=([1-9]\d*) completed=\1 ", proc.stdout):
+            fail(f"window smoke -o:{mode}: no ok verdict with settled nonzero submissions")
+        if "synthetic pointer, scroll, copy and edit rejection verified" not in proc.stdout:
+            fail(f"window smoke -o:{mode}: synthetic input steps were not observed")
+        log(f"native_render -o:{mode}: readbacks and window smoke ok")
+    PASSED.append("native_render")
+
+
+def main():
+    preflight()
+    vectors = lean_and_vectors()
+    odin_tests(vectors)
+    example()
+    deps()
+    mutations_native(vectors)
+    focused, rand = quint_traces()
+    replay(focused, rand)
+    mutations_replay(focused)
+    PASSED.append("mutations")
+    allocation()
+    native_render()
+    manifest = {"status": "complete" if not PENDING else "incomplete", "passed": PASSED, "pending": PENDING, "skipped": [], "log": str(LOG),
+                "commands": len(COMMANDS)}
+    log(json.dumps(manifest))
+    shutil.rmtree(RUN_DIR, ignore_errors=True)
+    sys.exit(0 if not PENDING else 1)
+
+
+if __name__ == "__main__":
+    main()

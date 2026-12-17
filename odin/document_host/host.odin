@@ -1,0 +1,790 @@
+package document_host
+
+import "base:intrinsics"
+import "base:runtime"
+import "core:unicode/utf8"
+
+import "../document"
+import dv "../document_view"
+import "../lasso"
+import "../stream"
+import "../vim"
+
+Allocator :: runtime.Allocator
+
+Error :: enum u8 {
+	None,
+	Uninitialized,
+	Busy,
+	Missing_Source,
+	Wrong_Source,
+	Obsolete,
+	Unavailable,
+	Invalid_Config,
+	Invalid_Utf8,
+	Invalid_Data,
+	Overflow,
+	Out_Of_Memory,
+	Read_Only,
+	Copy_Failed,
+	Needs_Layout,
+}
+
+Copy_Sink :: struct {
+	user:  rawptr,
+	write: proc(user: rawptr, text: string) -> bool,
+}
+
+Config :: struct {
+	allocator:     Allocator, // recoverable allocations; zero means context.allocator
+	map_allocator: Allocator, // reliable allocator for heightmap storage; zero means allocator
+	vim_disabled:  bool, // Vim is on by default
+	sink:          Copy_Sink,
+}
+
+Mode :: enum u8 {
+	Normal,
+	Visual,
+}
+
+Special :: enum u8 {
+	None,
+	Escape,
+	Left,
+	Right,
+	Up,
+	Down,
+	Home,
+	End,
+}
+
+Key_Input :: struct {
+	rune:    rune, // printable key, zero for a special key
+	special: Special,
+	cmd:     bool,
+	ctrl:    bool,
+	alt:     bool,
+	shift:   bool,
+}
+
+Edit_Kind :: enum u8 {
+	Insert,
+	Mark,
+	Paste,
+	Cut,
+	Delete,
+	Drop,
+	Undo,
+	Redo,
+	Replace,
+}
+
+Platform_Selection :: struct {
+	range:    Range16,
+	reversed: bool,
+}
+
+Input :: union {
+	Focus,
+	Key_Input,
+	Edit_Kind, // explicit platform edit selector or text-system attempt
+	Platform_Selection,
+}
+
+Focus :: distinct bool
+
+Result :: struct {
+	err:               Error,
+	consumed:          bool,
+	selection_changed: bool,
+	copied:            bool,
+	copied_bytes:      int,
+	redraw:            bool,
+	read_only:         bool, // an edit attempt was rejected
+	needs_layout:      bool, // the key needs visual rows that are not published
+	event:             lasso.Event, // cancellation from a committed replacement or refresh
+}
+
+Snapshot :: struct {
+	kind:         dv.Kind,
+	version:      u64,
+	source_epoch: u64,
+	generation:   u64,
+	selection:    document.Selection,
+	mode:         Mode,
+	focused:      bool,
+	vim:          Vim_State,
+	stroke:       dv.Stroke,
+}
+
+@(private)
+State :: struct {
+	allocator:   Allocator,
+	view:        dv.View,
+	lifetime:    u64,
+	epoch:       u64,
+	focused:     bool,
+	vim_enabled: bool,
+	mode:        Mode,
+	vim:         Vim_State,
+	sink:        Copy_Sink,
+	index:       Index16,
+	index_epoch: u64,
+	index_ok:    bool,
+	busy:        bool,
+	layout:      Layout,
+	pref_x:      f64,
+	pref_ok:     bool,
+	pref_keep:   bool,
+	dragging:    bool,
+}
+
+// Host is the zeroable opaque handle. Address-stable and move-only after init.
+Host :: struct {
+	s: ^State,
+}
+
+@(private)
+lifetime_sequence: u64
+
+@(private)
+from_dv :: proc(e: dv.Error) -> Error {
+	switch e {
+	case .None:
+		return .None
+	case .Uninitialized:
+		return .Uninitialized
+	case .Missing_Source:
+		return .Missing_Source
+	case .Wrong_Source:
+		return .Wrong_Source
+	case .Obsolete:
+		return .Obsolete
+	case .Unavailable:
+		return .Unavailable
+	case .Invalid_Config:
+		return .Invalid_Config
+	case .Invalid_Utf8:
+		return .Invalid_Utf8
+	case .Invalid_Data:
+		return .Invalid_Data
+	case .Overflow:
+		return .Overflow
+	case .Out_Of_Memory:
+		return .Out_Of_Memory
+	}
+	return .Invalid_Data
+}
+
+host_init :: proc(h: ^Host, cfg: Config = {}) -> Error {
+	if h == nil {
+		return .Uninitialized
+	}
+	if h.s != nil {
+		return .Invalid_Config
+	}
+	a := cfg.allocator
+	if a.procedure == nil {
+		a = context.allocator
+	}
+	m := cfg.map_allocator
+	if m.procedure == nil {
+		m = a
+	}
+	// Mint the lifetime first: it is never reused, even after a failed init.
+	id := intrinsics.atomic_add(&lifetime_sequence, 1) + 1
+	if id == 0 {
+		return .Overflow
+	}
+	s, aerr := new(State, a)
+	if aerr != nil {
+		return .Out_Of_Memory
+	}
+	if e := dv.init(&s.view, a, m); e != .None {
+		free(s, a)
+		return from_dv(e)
+	}
+	s.allocator = a
+	s.lifetime = id
+	s.vim_enabled = !cfg.vim_disabled
+	s.sink = cfg.sink
+	h.s = s
+	return .None
+}
+
+host_destroy :: proc(h: ^Host) {
+	if h == nil || h.s == nil || h.s.busy {
+		return
+	}
+	s := h.s
+	if s.index_ok {
+		index16_destroy(&s.index)
+	}
+	layout_free(s)
+	dv.destroy(&s.view)
+	a := s.allocator
+	free(s, a)
+	h.s = nil
+}
+
+lifetime :: proc(h: ^Host) -> u64 {
+	return h.s.lifetime if h != nil && h.s != nil else 0
+}
+
+@(private)
+enter :: proc(h: ^Host) -> (s: ^State, err: Error) {
+	if h == nil || h.s == nil {
+		return nil, .Uninitialized
+	}
+	if h.s.busy {
+		return nil, .Busy
+	}
+	h.s.busy = true
+	return h.s, .None
+}
+
+@(private)
+leave :: proc(s: ^State) {
+	s.busy = false
+}
+
+@(private)
+reset_transient :: proc(s: ^State) {
+	s.vim = {}
+	s.mode = .Normal
+	s.pref_ok = false
+	s.dragging = false
+}
+
+@(private)
+committed :: proc(s: ^State) -> lasso.Event {
+	s.epoch += 1
+	reset_transient(s)
+	ev, _ := dv.escape(&s.view)
+	return ev
+}
+
+bind :: proc(h: ^Host, src: dv.Source) -> Result {
+	s, err := enter(h)
+	if err != .None {
+		return Result{err = err}
+	}
+	defer leave(s)
+	ev, derr := dv.set_source(&s.view, src)
+	if derr != .None {
+		return Result{err = from_dv(derr)}
+	}
+	s.epoch += 1
+	reset_transient(s)
+	return Result{event = ev, redraw = true}
+}
+
+refresh_stream :: proc(h: ^Host, st: ^stream.Stream, version: u64) -> Result {
+	return refresh(h, true, st, nil, version)
+}
+
+refresh_entries :: proc(h: ^Host, entries: []stream.Entry_View, version: u64) -> Result {
+	return refresh(h, false, nil, entries, version)
+}
+
+@(private)
+refresh :: proc(h: ^Host, is_stream: bool, st: ^stream.Stream, entries: []stream.Entry_View, version: u64) -> Result {
+	s, err := enter(h)
+	if err != .None {
+		return Result{err = err}
+	}
+	defer leave(s)
+	before := dv.version(&s.view)
+	derr: dv.Error
+	if is_stream {
+		derr = dv.refresh_stream(&s.view, st, version)
+	} else {
+		derr = dv.refresh_entries(&s.view, entries, version)
+	}
+	if derr != .None {
+		return Result{err = from_dv(derr)}
+	}
+	if dv.version(&s.view) == before { // equal version: successful no-op
+		return {}
+	}
+	return Result{event = committed(s), redraw = true}
+}
+
+snapshot :: proc(h: ^Host) -> (Snapshot, bool) {
+	if h == nil || h.s == nil {
+		return {}, false
+	}
+	s := h.s
+	sel, _ := dv.selection(&s.view)
+	return Snapshot {
+			kind = dv.source_kind(&s.view),
+			version = dv.version(&s.view),
+			source_epoch = s.epoch,
+			generation = dv.generation(&s.view),
+			selection = sel,
+			mode = s.mode,
+			focused = s.focused,
+			vim = s.vim,
+			stroke = dv.stroke(&s.view),
+		},
+		true
+}
+
+text :: proc(h: ^Host) -> (string, bool) {
+	if h == nil || h.s == nil {
+		return "", false
+	}
+	return dv.text(&h.s.view)
+}
+
+selected_text :: proc(h: ^Host) -> (string, bool) {
+	if h == nil || h.s == nil {
+		return "", false
+	}
+	return dv.selected_text(&h.s.view)
+}
+
+// index returns the scalar prefix index for the committed text, rebuilt lazily per epoch.
+@(private)
+index :: proc(s: ^State) -> (^Index16, Error) {
+	body, ok := dv.text(&s.view)
+	if !ok {
+		return nil, .Missing_Source
+	}
+	if s.index_ok && s.index_epoch == s.epoch {
+		return &s.index, .None
+	}
+	idx, err := index16_build(body, s.allocator)
+	if err != .None {
+		return nil, err
+	}
+	if s.index_ok {
+		index16_destroy(&s.index)
+	}
+	s.index, s.index_ok, s.index_epoch = idx, true, s.epoch
+	return &s.index, .None
+}
+
+length16 :: proc(h: ^Host) -> (u64, Error) {
+	s, err := enter(h)
+	if err != .None {
+		return 0, err
+	}
+	defer leave(s)
+	idx, ierr := index(s)
+	if ierr != .None {
+		return 0, ierr
+	}
+	return idx.units[len(idx.units) - 1], .None
+}
+
+selection16 :: proc(h: ^Host) -> (Range16, Error) {
+	s, err := enter(h)
+	if err != .None {
+		return {}, err
+	}
+	defer leave(s)
+	idx, ierr := index(s)
+	if ierr != .None {
+		return {}, ierr
+	}
+	sel, _ := dv.selection(&s.view)
+	a, b := units_at(idx^, min(sel.anchor, sel.head)), units_at(idx^, max(sel.anchor, sel.head))
+	return Range16{a, b - a}, .None
+}
+
+// substring returns the text of the normalized range and the actual range, never a partial scalar.
+substring :: proc(h: ^Host, r: Range16) -> (str: string, actual: Range16, err: Error) {
+	s, e := enter(h)
+	if e != .None {
+		return "", {}, e
+	}
+	defer leave(s)
+	idx, ierr := index(s)
+	if ierr != .None {
+		return "", {}, ierr
+	}
+	n, nerr := normalize16(idx^, r)
+	if nerr != .None {
+		return "", {}, nerr
+	}
+	body, _ := dv.text(&s.view)
+	return body[n.from:n.to], n.actual, .None
+}
+
+set_selection16 :: proc(h: ^Host, r: Range16, reversed: bool) -> Result {
+	s, err := enter(h)
+	if err != .None {
+		return Result{err = err}
+	}
+	defer leave(s)
+	return apply_platform_selection(s, r, reversed)
+}
+
+@(private)
+apply_platform_selection :: proc(s: ^State, r: Range16, reversed: bool) -> Result {
+	idx, ierr := index(s)
+	if ierr != .None {
+		return Result{err = ierr}
+	}
+	n, nerr := normalize16(idx^, r)
+	if nerr != .None {
+		return Result{err = nerr}
+	}
+	want := document.Selection{n.to, n.from} if reversed else document.Selection{n.from, n.to}
+	return set_sel(s, want)
+}
+
+@(private)
+set_sel :: proc(s: ^State, want: document.Selection) -> Result {
+	before, _ := dv.selection(&s.view)
+	if e := dv.set_selection(&s.view, want); e != .None {
+		return Result{err = from_dv(e)}
+	}
+	after, _ := dv.selection(&s.view)
+	changed := before != after
+	return Result{consumed = true, selection_changed = changed, redraw = changed}
+}
+
+// ---------------------------------------------------------------------------
+// Dispatch
+
+dispatch :: proc(h: ^Host, in_: Input) -> Result {
+	s, err := enter(h)
+	if err != .None {
+		return Result{err = err}
+	}
+	defer leave(s)
+	switch v in in_ {
+	case Focus:
+		if !bool(v) {
+			s.vim = {}
+			s.mode = .Normal
+			s.dragging = false
+			s.pref_ok = false
+			ev, _ := dv.escape(&s.view)
+			s.focused = false
+			return Result{consumed = true, event = ev}
+		}
+		changed := !s.focused
+		s.focused = true
+		return Result{consumed = true, redraw = changed}
+	case Edit_Kind:
+		// Edit selectors are inert even when unfocused. No clipboard, allocation or geometry.
+		return Result{consumed = true, read_only = true, err = .Read_Only}
+	case Platform_Selection:
+		if _, ok := dv.text(&s.view); !ok {
+			return Result{err = .Missing_Source}
+		}
+		return apply_platform_selection(s, v.range, v.reversed)
+	case Key_Input:
+		if _, ok := dv.text(&s.view); !ok {
+			return Result{err = .Missing_Source}
+		}
+		if !s.focused {
+			return {}
+		}
+		s.pref_keep = false
+		r := key(s, v)
+		if !s.pref_keep { // only consecutive vertical moves keep the preferred x
+			s.pref_ok = false
+		}
+		return r
+	}
+	return Result{err = .Invalid_Data}
+}
+
+@(private)
+key :: proc(s: ^State, k: Key_Input) -> Result {
+	if k.special == .Escape {
+		s.vim = {}
+		s.mode = .Normal
+		s.dragging = false
+		ev, _ := dv.escape(&s.view)
+		return Result{consumed = true, event = ev, redraw = true}
+	}
+	if k.cmd { // a modified app shortcut clears pending state before dispatch
+		s.vim = {}
+		// Shift changes the reported rune to upper case; the shortcut identity is the same.
+		lower := k.rune
+		if lower >= 'A' && lower <= 'Z' {
+			lower += 'a' - 'A'
+		}
+		switch lower {
+		case 'a':
+			return set_sel(s, document.Selection{0, uint(len(text_of(s)))})
+		case 'c':
+			return copy_selection(s)
+		case 'x', 'v', 'z':
+			return Result{consumed = true, read_only = true, err = .Read_Only}
+		}
+		return move_special(s, k)
+	}
+	if k.special != .None {
+		s.vim = {}
+		return move_special(s, k)
+	}
+	if k.rune == 0 {
+		return {}
+	}
+	if k.alt {
+		return {}
+	}
+	if k.ctrl {
+		if !s.vim_enabled {
+			return {}
+		}
+		step := vim_step(s.vim, k.rune, true)
+		s.vim = step.state
+		return Result{consumed = true, read_only = step.action == .Denied, err = .Read_Only if step.action == .Denied else .None}
+	}
+	if !s.vim_enabled { // unmodified printables are denied insertions
+		return Result{consumed = true, read_only = true, err = .Read_Only}
+	}
+	step := vim_step(s.vim, k.rune, false)
+	s.vim = step.state
+	switch step.action {
+	case .Consumed:
+		return Result{consumed = true}
+	case .Denied:
+		return Result{consumed = true, read_only = true, err = .Read_Only}
+	case .Move:
+		return vim_move(s, step.motion, step.count)
+	}
+	return {}
+}
+
+@(private)
+text_of :: proc(s: ^State) -> string {
+	body, _ := dv.text(&s.view)
+	return body
+}
+
+@(private)
+copy_selection :: proc(s: ^State) -> Result {
+	picked, _ := dv.selected_text(&s.view)
+	if len(picked) == 0 {
+		return Result{consumed = true}
+	}
+	if s.sink.write == nil || !s.sink.write(s.sink.user, picked) {
+		return Result{consumed = true, err = .Copy_Failed}
+	}
+	return Result{consumed = true, copied = true, copied_bytes = len(picked)}
+}
+
+// ---------------------------------------------------------------------------
+// Scalar navigation over the committed text
+
+@(private)
+prev_scalar :: proc(body: string, at: uint) -> uint {
+	if at == 0 {
+		return 0
+	}
+	i := at - 1
+	for i > 0 && (body[i] & 0xC0) == 0x80 {
+		i -= 1
+	}
+	return i
+}
+
+@(private)
+next_scalar :: proc(body: string, at: uint) -> uint {
+	if at >= uint(len(body)) {
+		return uint(len(body))
+	}
+	_, w := utf8.decode_rune_in_string(body[at:])
+	return at + uint(w)
+}
+
+@(private)
+line_edge :: proc(body: string, at: uint, end: bool) -> uint {
+	if !end {
+		i := at
+		for i > 0 && body[i - 1] != '\n' {
+			i -= 1
+		}
+		return i
+	}
+	i := at
+	for i < uint(len(body)) && body[i] != '\n' {
+		i += 1
+	}
+	return i
+}
+
+Class :: enum u8 {
+	Space,
+	Word,
+	Other,
+}
+
+@(private)
+class_at :: proc(body: string, at: uint) -> Class {
+	r, _ := utf8.decode_rune_in_string(body[at:])
+	if vim.is_white_space(r) {
+		return .Space
+	}
+	if vim.is_word_char(r) {
+		return .Word
+	}
+	return .Other
+}
+
+@(private)
+word_forward :: proc(body: string, at: uint) -> uint {
+	n := uint(len(body))
+	if at >= n {
+		return n
+	}
+	c := class_at(body, at)
+	i := at
+	if c != .Space {
+		for i < n && class_at(body, i) == c {
+			i = next_scalar(body, i)
+		}
+	}
+	for i < n && class_at(body, i) == .Space {
+		i = next_scalar(body, i)
+	}
+	return i
+}
+
+@(private)
+word_back :: proc(body: string, at: uint) -> uint {
+	i := at
+	for i > 0 {
+		p := prev_scalar(body, i)
+		if class_at(body, p) != .Space {
+			break
+		}
+		i = p
+	}
+	if i == 0 {
+		return 0
+	}
+	c := class_at(body, prev_scalar(body, i))
+	for i > 0 {
+		p := prev_scalar(body, i)
+		if class_at(body, p) != c {
+			break
+		}
+		i = p
+	}
+	return i
+}
+
+@(private)
+word_end :: proc(body: string, at: uint) -> uint {
+	n := uint(len(body))
+	i := next_scalar(body, at)
+	for i < n && class_at(body, i) == .Space {
+		i = next_scalar(body, i)
+	}
+	if i >= n {
+		return prev_scalar(body, n) if n > 0 && at < prev_scalar(body, n) else at
+	}
+	c := class_at(body, i)
+	for {
+		nx := next_scalar(body, i)
+		if nx >= n || class_at(body, nx) != c {
+			return i
+		}
+		i = nx
+	}
+}
+
+@(private)
+vim_move :: proc(s: ^State, m: Motion, count: u32) -> Result {
+	body := text_of(s)
+	sel, _ := dv.selection(&s.view)
+	head := sel.head
+	switch m {
+	case .Toggle_Visual:
+		if s.mode == .Visual {
+			s.mode = .Normal
+			return set_sel(s, document.Selection{head, head})
+		}
+		s.mode = .Visual
+		return set_sel(s, document.Selection{head, head})
+	case .Down, .Up:
+		return vertical(s, m == .Down, s.mode == .Visual, count)
+	case .None:
+		return Result{consumed = true}
+	case .Left, .Right, .Line_Start, .Line_End, .Word_Forward, .Word_Back, .Word_End, .Doc_Start, .Doc_End:
+	}
+	for _ in 0 ..< count {
+		next := head
+		switch m {
+		case .Left:
+			next = prev_scalar(body, head) // LF is a legal stop
+		case .Right:
+			next = next_scalar(body, head)
+		case .Line_Start:
+			next = line_edge(body, head, false)
+		case .Line_End:
+			next = line_edge(body, head, true)
+		case .Word_Forward:
+			next = word_forward(body, head)
+		case .Word_Back:
+			next = word_back(body, head)
+		case .Word_End:
+			next = word_end(body, head)
+		case .Doc_Start:
+			next = 0
+		case .Doc_End:
+			next = uint(len(body))
+		case .Down, .Up, .Toggle_Visual, .None:
+		}
+		if next == head {
+			break
+		}
+		head = next
+	}
+	anchor := sel.anchor if s.mode == .Visual else head
+	return set_sel(s, document.Selection{anchor, head})
+}
+
+@(private)
+move_special :: proc(s: ^State, k: Key_Input) -> Result {
+	body := text_of(s)
+	sel, _ := dv.selection(&s.view)
+	lo, hi := min(sel.anchor, sel.head), max(sel.anchor, sel.head)
+	head := sel.head
+	target := head
+	switch k.special {
+	case .Left:
+		if k.cmd {
+			target = line_edge(body, head, false)
+		} else if !k.shift && lo != hi {
+			return set_sel(s, document.Selection{lo, lo})
+		} else {
+			target = prev_scalar(body, head)
+		}
+	case .Right:
+		if k.cmd {
+			target = line_edge(body, head, true)
+		} else if !k.shift && lo != hi {
+			return set_sel(s, document.Selection{hi, hi})
+		} else {
+			target = next_scalar(body, head)
+		}
+	case .Up:
+		if k.cmd {
+			target = 0
+		} else {
+			return vertical(s, false, k.shift, 1)
+		}
+	case .Down:
+		if k.cmd {
+			target = uint(len(body))
+		} else {
+			return vertical(s, true, k.shift, 1)
+		}
+	case .Home, .End:
+		return row_edge(s, k.special == .End, k.shift)
+	case .Escape, .None:
+		return {}
+	}
+	anchor := sel.anchor if k.shift else target
+	return set_sel(s, document.Selection{anchor, target})
+}
