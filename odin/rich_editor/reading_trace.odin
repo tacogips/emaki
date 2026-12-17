@@ -20,7 +20,15 @@ when TRACE_READING {
 	}
 
 	@(private)
+	Deadline_Record :: struct {
+		observed: bool,
+		focus: window.Focus_State,
+		stale, dirty, deferred: bool,
+	}
+
+	@(private)
 	Reading_Trace :: struct {
+		deadline: Deadline_Record,
 		records: [SESSION_MAX_KEYS + 1]Credit_Record,
 		count:   int,
 	}
@@ -35,6 +43,14 @@ when TRACE_READING {
 				i, record.close, record.epoch, t.epoch, t.inc, t.gen, x.live_gen, record.ack,
 				t.seq, x.submitted, x.finished, x.completed, x.errors, x.stable, x.drained,
 				x.clean, x.active, x.fatal, x.latest == t,
+			)
+		}
+		// Report only the last known scalar state, after the owner has
+		// returned. No window or borrowed AppKit handles survive teardown.
+		if d := s.trace.deadline; d.observed {
+			fmt.printfln(
+				"DEADLINE key=%v responder=%v stale=%v dirty=%v deferred=%v",
+				d.focus.key, d.focus.responder, d.stale, d.dirty, d.deferred,
 			)
 		}
 		trace_summary(s, result)

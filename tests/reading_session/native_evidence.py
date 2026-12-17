@@ -56,6 +56,8 @@ def audit_native(log):
             current = line.removeprefix("scenario ")
             require(current not in groups, "duplicate scenario")
             groups[current] = []
+        elif line.startswith("DEADLINE"):
+            require(current == "timeout", f"{current}: unexpected {line}")
         elif line.startswith(("CREDIT", "SESSION")):
             require(current is not None, "record outside scenario")
             groups[current].append(line)

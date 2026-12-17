@@ -493,6 +493,9 @@ session_service :: proc(h: ^Host) {
 		return
 	}
 	if session_expired(sess) {
+		when TRACE_READING {
+			sess.trace.deadline = {true, w.native_state.focus, w.metrics_stale, w.dirty, w.deferred_display}
+		}
 		sess.timed_out = true
 		session_latch(sess, .Timeout)
 		window.request_close(w)

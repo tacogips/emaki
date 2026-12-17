@@ -34,6 +34,13 @@ class NativeEvidence(unittest.TestCase):
             with self.subTest(field=i), self.assertRaises(ValueError):
                 audit_native("\n".join(lines[:1] + [" ".join(changed)] + lines[2:]))
 
+    def test_deadline_cannot_be_hidden_by_success(self):
+        line = "DEADLINE key=false responder=true stale=false dirty=false deferred=false"
+        log = "\n".join(fixture())
+        audit_native(log.replace("scenario timeout", "scenario timeout\n" + line))
+        with self.assertRaisesRegex(ValueError, "main: unexpected DEADLINE key=false"):
+            audit_native(log.replace("scenario main", "scenario main\n" + line))
+
     def test_missing_repeated_or_unsettled(self):
         lines = fixture()
         for bad in (lines[:-1], lines + lines, [lines[1]] + lines, lines[:2] + lines[3:],
