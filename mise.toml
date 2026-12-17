@@ -57,6 +57,17 @@ description = "Check visible page ranges, hit testing and catalog gestures again
 depends = ["build:port-raven"]
 run = "python -B odin/page_catalog/check.py"
 
+[tasks."verify:widgets"]
+description = "Verify toolbar input, Lean layout, Quint replay, Metal output and allocation limits"
+depends = ["build:port-raven"]
+run = """
+set -eu
+home=$(.raven/raven home)
+evidence=$(mktemp -d "$home/widgets.XXXXXXXX")
+echo "Widget evidence in $evidence"
+RIELA_WIDGET_EVIDENCE="$evidence" python -B odin/widgets/check.py
+"""
+
 [tasks."verify:element-host"]
 description = "Check PDF and Markdown element lifetimes, Lean vectors, Quint replay and allocation failures"
 depends = ["build:port-raven"]
@@ -138,7 +149,7 @@ depends = ["build:port-raven"]
 run = "python -B odin/markup/check.py"
 
 [tasks.test]
-depends = ["test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:media-playback", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:media-playback", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "bin/raven verify",
   "python tests/build_paths.py",
