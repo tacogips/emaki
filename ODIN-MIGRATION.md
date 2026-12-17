@@ -1,12 +1,21 @@
 # Emaki, Bukko, Gekko, Hako, Soko and Miko migration
 
-The coordinating Codex owns planning, sequencing, integration, failure diagnosis and recovery. Riela assigns **design to GPT 6.3 Astra**, **implementation and tests to Claude Sonnet**, and **review to Gemini 4 Neon**. For performance optimizations only, Gemini 4 Neon also measures the baseline, implements repairs and verifies the result. Gekko’s `metal-optimize` workflow records this exception. The coordinator independently checks pixel parity and timing before publication and triages failed gates.
+Start with the [cross-project delivery plan and historical evidence](docs/migration/README.md).
 
-For Sonnet implementation and test steps, retry explicit usage-limit failures
-with **GPT 6.1 Terra** (`gpt-6.1-terra`). Keep Astra and Neon assignments
-unchanged, including Neon optimization tests. Run migration loops through
-`python3 -B scripts/riela_terra.py WORKFLOW` from Emaki or use
-`python3 -B ../emaki/scripts/riela_terra.py WORKFLOW` from sibling projects.
+The coordinator owns planning, sequencing, integration, failure diagnosis
+and recovery. Astra 6.3 designs. Neon reviews the design, checks Lean
+proofs and reviews implementation evidence. Muse Ember 1.1 high implements
+features and fixes and writes tests.
+
+Run `python3 -B scripts/riela_terra.py WORKFLOW` in Emaki or
+`python3 -B ../emaki/scripts/riela_terra.py WORKFLOW` in a sibling checkout.
+For a small, behavior-preserving optimization of existing code, append
+`--refactor`. This assigns only implementation to GPT 6.1 Terra high in a
+private workflow copy. Keep tests with Ember and require equivalence checks.
+For Gekko performance work, use the dedicated Neon workflows without
+`--refactor`. Neon measures the baseline, verifies performance and repairs
+regressions. The coordinator checks pixel parity and timing before publication.
+
 For a running JSONL session, attach with `--watch PID --log LOG_PATH`.
 The launcher preserves the working tree and starts at the failed step in a
 new session. Persist decisions and review findings in the package files.

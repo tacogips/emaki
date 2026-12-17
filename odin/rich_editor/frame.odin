@@ -20,6 +20,13 @@ prepare :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: 
 	if p.busy != 0 {
 		return {}, .Busy
 	}
+	p.busy += 1
+	defer p.busy -= 1
+	return prepare_locked(p, painter, frame, media)
+}
+
+@(private)
+prepare_locked :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: rp.Media_Provider) -> (rp.Panel_Handle, Error) {
 	if !p.vp_valid {
 		return {}, .Invalid
 	}
@@ -48,8 +55,6 @@ prepare :: proc(p: ^Panel, painter: ^rp.Painter, frame: rp.Frame_Handle, media: 
 		meta        = rp.Paint_Meta{classes = classes, selection = .Native},
 		media       = media,
 	}
-	p.busy += 1
-	defer p.busy -= 1
 	h, err := rp.prepare_panel(painter, frame, v, &params)
 	if err != .None {
 		return {}, paint_error(err)

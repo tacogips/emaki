@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -163,14 +164,17 @@ def run(out):
 
 if __name__ == "__main__":
     root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
-    (ROOT / ".raven").mkdir(exist_ok=True)
+    sys.path.insert(0, str(ROOT / "cli"))
+    from build_paths import active_home
+    base = active_home(ROOT)
+    base.mkdir(parents=True, exist_ok=True)
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path)
     out = parser.parse_args().output
     if out is None:
-        out = Path(tempfile.mkdtemp(prefix="skip-controls.", dir=ROOT / ".raven"))
+        out = Path(tempfile.mkdtemp(prefix="skip-controls.", dir=base))
     else:
-        require(out.is_absolute() and out.resolve().is_relative_to(ROOT / ".raven"), "invalid evidence path")
+        require(out.is_absolute() and out.parent.resolve(strict=True).is_relative_to(base), "invalid evidence path")
         out.mkdir(mode=0o700)
     print(out, flush=True)
     with tempfile.TemporaryDirectory(prefix="run.", dir=root) as scratch:

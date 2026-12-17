@@ -128,6 +128,25 @@ module cache {
     }
   }
 
+  // Full withdrawal: empty only slot c's demand (even when hidden), cancel jobs
+  // outside the new union, and keep exactly the deferrals still in it. No global
+  // retry reset when a resident leaves the union. Released or empty slots are no-ops.
+  pure def do_withdraw(s: St, c: int): St = {
+    val cn = s.cons.nth(c)
+    if (not(cn.alive) or cn.dem == Set()) s
+    else {
+      val s2 = { ...s, cons: s.cons.replaceAt(c, { alive: cn.alive, vis: cn.vis, dem: Set() }) }
+      val u = uni(s2.cons)
+      val dead = s.jobs.filter(j => not(u.contains(j.key)))
+      {
+        ...s2,
+        jobs: s.jobs.exclude(dead),
+        cancelled: s.cancelled.union(dead.map(j => j.gen)),
+        deferred: s.deferred.filter(k => u.contains(k))
+      }
+    }
+  }
+
   pure def do_vis(s: St, c: int, v: bool): St = {
     val cn = s.cons.nth(c)
     if (not(cn.alive) or cn.vis == v) s
@@ -344,6 +363,8 @@ module cache {
     commit("set_demand", c, ks, true, NOKEY, 0, 0, wrap(do_demand(cur, c, ks)))
   action a_vis(c: int, v: bool): bool =
     commit("set_visible", c, Set(), v, NOKEY, 0, 0, wrap(do_vis(cur, c, v)))
+  action a_withdraw(c: int): bool =
+    commit("withdraw_demand", c, Set(), true, NOKEY, 0, 0, wrap(do_withdraw(cur, c)))
   action a_start = all {
     do_start(cur).st.clock <= CLOCKMAX,
     commit("start", 0, Set(), true, NOKEY, 0, 0, do_start(cur)),
@@ -418,6 +439,11 @@ module cache {
     a_release(c)
   }
 
+  action s_withdraw = {
+    nondet c = 0.to(1).oneOf()
+    a_withdraw(c)
+  }
+
   action step = any {
     s_demand,
     s_demand,
@@ -432,6 +458,7 @@ module cache {
     s_paint,
     s_paint,
     s_release,
+    s_withdraw,
     a_maintain,
     a_pop,
     a_discard,
@@ -514,6 +541,9 @@ module cache {
       deferred.contains(in_key),
     },
     (op == "complete" and out_adm == "Stale") implies not(has_key(ents, in_key) and deferred.contains(in_key)),
+    op == "withdraw_demand" implies and {
+      cons.nth(in_c).dem == Set(), out_jobs == List(), out_adm == "", out_look == "",
+    },
     op == "fail" implies not(jobs.contains({ key: in_key, gen: in_gen })),
     op == "get" implies out_look != "",
   }
@@ -602,4 +632,134 @@ module cache {
       .then(a_release(1)).expect(safe and length(drops) == 1)
       .then(a_discard).expect(safe and length(drops) == 0 and discarded == Set(2) and length(delivered) == 1)
       .then(a_pop).expect(safe and length(delivered) == 1)
+
+  // Withdrawal keeps the shared deferral, drops the exclusive one, and is idempotent.
+  run shared_deferred_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB))).expect(safe)
+      .then(a_demand(1, Set(KA))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }] and clock == 2)
+      .then(a_fail(KA, 1)).expect(safe and deferred == Set(KA))
+      .then(a_fail(KB, 2)).expect(safe and deferred == Set(KA, KB))
+      .then(a_withdraw(0)).expect(safe and cons.nth(0).dem == Set() and deferred == Set(KA)
+        and jobs == Set() and cancelled == Set() and clock == 2)
+      .then(a_withdraw(0)).expect(safe and cons.nth(0).dem == Set() and deferred == Set(KA) and cancelled == Set())
+      .then(a_start).expect(safe and out_jobs == List() and clock == 2)
+
+  // A resident leaving the union does not clear a peer deferral that remains demanded.
+  run resident_loss_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB, KC))).expect(safe)
+      .then(a_demand(1, Set(KA, KB))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }, { key: KC, gen: 3 }])
+      .then(a_complete(KA, 1, 1)).expect(safe and out_adm == "Inserted")
+      .then(a_complete(KB, 2, 2)).expect(safe and out_adm == "Inserted" and live == 3)
+      .then(a_paint(KB)).expect(safe)
+      .then(a_complete(KC, 3, 2)).expect(safe and out_adm == "Inserted" and length(ents) == 2
+        and live == 3 and deferred == Set(KB) and length(drops) == 1 and drops.nth(0).reason == 1)
+      .then(a_withdraw(0)).expect(safe and cons.nth(0).dem == Set() and deferred == Set(KB)
+        and length(drops) == 1 and live == 3 and length(ents) == 2 and cancelled == Set())
+
+  // Only the job outside the new union is cancelled; a late completion is stale.
+  run pending_cancel_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB, KC))).expect(safe)
+      .then(a_demand(1, Set(KA, KB))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }, { key: KC, gen: 3 }])
+      .then(a_withdraw(0)).expect(safe and cancelled == Set(3)
+        and jobs == Set({ key: KA, gen: 1 }, { key: KB, gen: 2 }) and clock == 3)
+      .then(a_complete(KC, 3, 1)).expect(safe and out_adm == "Stale" and jobs.size() == 2 and length(ents) == 0)
+      .then(a_withdraw(0)).expect(safe and cancelled == Set(3) and jobs.size() == 2)
+
+  // Disjoint peer: withdrawing it cancels its pending job, keeps its resident,
+  // and preserves the other slot's peer-only deferral under pressure.
+  run disjoint_pressure_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB))).expect(safe)
+      .then(a_demand(1, Set(KC, KE))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }, { key: KC, gen: 3 }, { key: KE, gen: 4 }])
+      .then(a_complete(KA, 1, 1)).expect(safe and out_adm == "Inserted")
+      .then(a_complete(KB, 2, 2)).expect(safe and out_adm == "Inserted" and live == 3)
+      .then(a_paint(KB)).expect(safe)
+      .then(a_complete(KC, 3, 2)).expect(safe and out_adm == "Inserted" and length(ents) == 2
+        and live == 3 and deferred == Set(KB) and length(drops) == 1)
+      .then(a_withdraw(1)).expect(safe and cons.nth(1).dem == Set() and cancelled == Set(4)
+        and deferred == Set(KB) and live == 3 and length(ents) == 2 and length(drops) == 1 and jobs == Set())
+
+  // Hidden demand is stored, withdrawn while hidden, and showing cannot restore it.
+  run hidden_withdraw_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB, KC))).expect(safe)
+      .then(a_demand(1, Set(KA, KB))).expect(safe)
+      .then(a_vis(0, false)).expect(safe and cons.nth(0).dem == Set(KA, KB, KC) and not(cons.nth(0).vis))
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }] and clock == 2)
+      .then(a_fail(KA, 1)).expect(safe and deferred == Set(KA) and jobs == Set({ key: KB, gen: 2 }))
+      .then(a_withdraw(0)).expect(safe and cons.nth(0).dem == Set() and not(cons.nth(0).vis)
+        and deferred == Set(KA) and jobs == Set({ key: KB, gen: 2 }) and cancelled == Set() and clock == 2)
+      .then(a_vis(0, true)).expect(safe and cons.nth(0).dem == Set() and cons.nth(0).vis
+        and deferred == Set(KA) and jobs == Set({ key: KB, gen: 2 }) and cancelled == Set() and clock == 2)
+      .then(a_start).expect(safe and out_jobs == List() and clock == 2 and deferred == Set(KA))
+
+  // Late fail/complete of a withdrawn generation stay inert before and after a
+  // fresh demand restarts the same key at a new generation.
+  run withdraw_restart_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB))).expect(safe)
+      .then(a_demand(1, Set(KA))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }] and clock == 2)
+      .then(a_withdraw(0)).expect(safe and cancelled == Set(2)
+        and jobs == Set({ key: KA, gen: 1 }) and deferred == Set() and clock == 2)
+      .then(a_fail(KB, 2)).expect(safe and deferred == Set() and jobs == Set({ key: KA, gen: 1 }))
+      .then(a_complete(KB, 2, 1)).expect(safe and out_adm == "Stale" and jobs == Set({ key: KA, gen: 1 })
+        and length(ents) == 0)
+      .then(a_demand(0, Set(KB))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KB, gen: 3 }] and clock == 3)
+      .then(a_complete(KB, 2, 1)).expect(safe and out_adm == "Stale"
+        and jobs == Set({ key: KA, gen: 1 }, { key: KB, gen: 3 }) and length(ents) == 0)
+      .then(a_fail(KB, 2)).expect(safe and deferred == Set()
+        and jobs == Set({ key: KA, gen: 1 }, { key: KB, gen: 3 }))
+      .then(a_complete(KB, 3, 1)).expect(safe and out_adm == "Inserted" and length(ents) == 1)
+
+  // Empty, already-withdrawn, and released slots are no-ops; registrations stay.
+  run withdraw_noop_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA))).expect(safe)
+      .then(a_withdraw(1)).expect(safe and cons.nth(1).dem == Set() and clock == 0)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }] and clock == 1)
+      .then(a_release(1)).expect(safe and not(cons.nth(1).alive) and jobs == Set({ key: KA, gen: 1 }))
+      .then(a_withdraw(1)).expect(safe and not(cons.nth(1).alive) and cons.nth(1).dem == Set()
+        and jobs == Set({ key: KA, gen: 1 }) and cancelled == Set() and clock == 1)
+      .then(a_withdraw(0)).expect(safe and cons.nth(0).dem == Set() and cons.nth(0).vis
+        and cancelled == Set(1) and jobs == Set() and clock == 1)
+      .then(a_withdraw(0)).expect(safe and cancelled == Set(1) and jobs == Set() and clock == 1)
+
+  // A hidden peer does not retain the target's jobs: P(k) needs a visible peer.
+  // The hidden peer keeps its stored demand, and showing it starts fresh work.
+  run withdraw_hidden_peer_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB))).expect(safe)
+      .then(a_demand(1, Set(KA))).expect(safe)
+      .then(a_vis(1, false)).expect(safe and cons.nth(1).dem == Set(KA) and not(cons.nth(1).vis))
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 }] and clock == 2)
+      .then(a_withdraw(0)).expect(safe and cons.nth(0).dem == Set() and cons.nth(1).dem == Set(KA)
+        and not(cons.nth(1).vis) and cancelled == Set(1, 2) and jobs == Set() and clock == 2)
+      .then(a_vis(1, true)).expect(safe and cons.nth(1).dem == Set(KA) and cons.nth(1).vis
+        and cancelled == Set(1, 2) and jobs == Set() and clock == 2)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 3 }] and clock == 3)
+      .then(a_complete(KA, 1, 1)).expect(safe and out_adm == "Stale" and jobs == Set({ key: KA, gen: 3 }))
+      .then(a_complete(KA, 3, 1)).expect(safe and out_adm == "Inserted" and length(ents) == 1)
+
+  // Every exclusive job cancels at once; only the visibly shared job survives.
+  run withdraw_multi_cancel_run =
+    initWith([1, 1], 2, 4).expect(safe)
+      .then(a_demand(0, Set(KA, KB, KC, KE))).expect(safe)
+      .then(a_demand(1, Set(KA))).expect(safe)
+      .then(a_start).expect(safe and out_jobs == [{ key: KA, gen: 1 }, { key: KB, gen: 2 },
+        { key: KC, gen: 3 }, { key: KE, gen: 4 }] and clock == 4)
+      .then(a_withdraw(0)).expect(safe and cons.nth(0).dem == Set() and cons.nth(1).dem == Set(KA)
+        and cancelled == Set(2, 3, 4) and jobs == Set({ key: KA, gen: 1 }) and clock == 4)
+      .then(a_withdraw(0)).expect(safe and cancelled == Set(2, 3, 4) and jobs == Set({ key: KA, gen: 1 }))
+      .then(a_start).expect(safe and out_jobs == List() and clock == 4)
+      .then(a_complete(KB, 2, 1)).expect(safe and out_adm == "Stale" and jobs == Set({ key: KA, gen: 1 }))
+      .then(a_complete(KA, 1, 1)).expect(safe and out_adm == "Inserted" and length(ents) == 1)
 }

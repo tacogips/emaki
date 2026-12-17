@@ -80,7 +80,8 @@ encode_panel :: proc(p: ^Painter, panel: Panel_Handle, enc: ^gpu.Encoder) -> Err
 					scale   = fr.scale,
 				}
 				media_calls += 1
-				ok := rec.provider.draw(rec.provider.user, enc, &request)
+				draw := Media_Draw{request = request, renderer = p.renderer, target = fr.target}
+				ok := rec.provider.draw(rec.provider.user, enc, &draw)
 				// The callback may have switched pipelines and scissors: rebind the
 				// full target before anything else is drawn.
 				gpu.restore_full(enc, fr.pixels)

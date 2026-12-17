@@ -255,14 +255,30 @@ set_text_heights :: proc(hm: ^Heightmap, entries: []Text_Update) {
 	check_ready(hm)
 	alloc := hm.blocks.allocator
 
-	// Last valid duplicate wins; rejected values never overwrite a valid one.
+	// Document view has already checked line order. Count accepted rows so
+	// rejected updates do not increase the retained block capacity.
+	strictly_increasing := true
+	valid_count := 0
+	for e, i in entries {
+		if text_update_valid(hm, e) {
+			valid_count += 1
+		}
+		if i > 0 && e.line <= entries[i - 1].line {
+			strictly_increasing = false
+			break
+		}
+	}
+	if strictly_increasing {
+		merge_text_heights(hm, entries, valid_count)
+		return
+	}
+
+	// Fallback for unordered or duplicate input. Last valid duplicate wins;
+	// rejected values never overwrite a valid one.
 	agg := make(map[uint]f32, allocator = alloc)
 	defer delete(agg)
 	for e in entries {
-		if e.line >= hm.lines ||
-		   !is_finite(e.height) ||
-		   e.height <= 0 ||
-		   abs(e.height - hm.height_px) <= EPSILON {
+		if !text_update_valid(hm, e) {
 			continue
 		}
 		_, err := map_insert(&agg, e.line, e.height)
@@ -276,10 +292,27 @@ set_text_heights :: proc(hm: ^Heightmap, entries: []Text_Update) {
 		append(&picked, Text_Update{line = k, height = agg[k]})
 	}
 
+	merge_text_heights(hm, picked[:], len(picked))
+}
+
+// A text-height request is kept only when in range and finite, positive,
+// and more than EPSILON away from the default height.
+@(private)
+text_update_valid :: proc(hm: ^Heightmap, e: Text_Update) -> bool {
+	return e.line < hm.lines && is_finite(e.height) && e.height > 0 && abs(e.height - hm.height_px) > EPSILON
+}
+
+// Merge sorted, unique updates directly with the old widget spacing.
+@(private)
+merge_text_heights :: proc(hm: ^Heightmap, picked: []Text_Update, valid_count: int) {
 	old := hm.blocks[:]
-	next := make_dyn(Block_Entry, len(picked) + len(old), alloc)
+	ensure(valid_count <= max(int) - len(old), "heightmap: allocation size overflow")
+	next := make_dyn(Block_Entry, valid_count + len(old), hm.blocks.allocator)
 	i, j := 0, 0
 	for {
+		for i < len(picked) && !text_update_valid(hm, picked[i]) {
+			i += 1
+		}
 		for j < len(old) && old[j].above == 0 && old[j].below == 0 {
 			j += 1
 		}

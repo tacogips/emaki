@@ -284,4 +284,37 @@ theorem clampScroll_le_scroll (totalHeight viewportHeight scrollTop : Nat) :
     clampScroll totalHeight viewportHeight scrollTop ≤ scrollTop :=
   Nat.min_le_left _ _
 
+/-- The line key is the first component. The payload and its validity predicate
+    are opaque, so this argument also covers rejected floating-point updates. -/
+def lastValid {α : Type} (valid : Nat × α → Bool) (line : Nat) :
+    List (Nat × α) → Option (Nat × α)
+  | [] => none
+  | x :: xs => (lastValid valid line xs).or
+      (if valid x && x.1 == line then some x else none)
+
+theorem lastValid_after {α : Type} (valid : Nat × α → Bool) (line : Nat)
+    (xs : List (Nat × α)) (after : ∀ y ∈ xs, line < y.1) :
+    lastValid valid line xs = none := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [List.forall_mem_cons] at after
+    simp [lastValid, ih after.2, Nat.ne_of_gt after.1]
+
+/-- With strictly increasing line numbers, streaming the valid entries in
+    input order returns the same value per line as last-valid-wins lookup. -/
+theorem sorted_text_lookup {α : Type} (valid : Nat × α → Bool) (line : Nat)
+    (xs : List (Nat × α)) (ordered : xs.Pairwise (fun x y => x.1 < y.1)) :
+    (xs.filter valid).find? (fun x => x.1 == line) = lastValid valid line xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    obtain ⟨after, tail⟩ := List.pairwise_cons.mp ordered
+    by_cases ok : valid x = true
+    · by_cases hit : x.1 = line
+      · subst line
+        simp [lastValid, ok, lastValid_after valid x.1 xs after]
+      · simp [lastValid, ok, hit, ih tail]
+    · simp [lastValid, ok, ih tail]
+
 end Emaki.Heightmap

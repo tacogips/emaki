@@ -24,13 +24,39 @@ def legacy_workflow(source, dest):
 
 
 class Fallback(unittest.TestCase):
-    def test_direct_launch_uses_terra(self):
+    def test_direct_launch_uses_ember(self):
         for path in Path(".riela/workflows").glob("*/nodes/node-*.json"):
             node = json.loads(path.read_text())
             if node.get("id") in ("implement", "test") and node.get("model"):
+                self.assertEqual(node.get("effort"), "high", str(path))
                 self.assertEqual((node["executionBackend"], node["model"]),
-                                 ("codex-agent", rt.TERRA), str(path))
+                                 ("muse-agent", rt.IMPLEMENTER), str(path))
 
+
+    def test_refactor_only_changes_implementation(self):
+        src = Path(".riela/workflows/page-images")
+        with private_run() as tmp:
+            root = Path(tmp)
+            with mock.patch("sys.argv", ["riela_terra.py", "page-images", "--refactor",
+                                         "--log", str(root / "run.jsonl")]), \
+                 mock.patch.object(rt, "run", return_value=0) as launch, \
+                 mock.patch.object(rt.tempfile, "mkdtemp", return_value=tmp):
+                self.assertEqual(rt.main(), 0)
+            dst = launch.call_args.args[1] / src.name
+            impl = Path("nodes/node-implement.json")
+            node = json.loads((dst / impl).read_text())
+            self.assertEqual((node["executionBackend"], node["model"], node["effort"]),
+                             ("codex-agent", "gpt-6.1-terra", "high"))
+            prompt = Path(node["promptTemplateFile"])
+            self.assertIn("Preserve observable behavior", (dst / prompt).read_text())
+            for path in src.rglob("*"):
+                rel = path.relative_to(src)
+                if path.is_file() and rel not in (prompt, impl):
+                    self.assertEqual(path.read_bytes(), (dst / rel).read_bytes(), rel)
+            node.update(executionBackend="antigravity-agent", model="gemini-4-neon")
+            (dst / impl).write_text(json.dumps(node))
+            with self.assertRaisesRegex(SystemExit, "only overrides"):
+                rt.prepare_refactor(dst, root / "refused")
 
     def test_retry_renews_session_bound_proofs_before_editing(self):
         with private_run() as tmp:
@@ -47,7 +73,7 @@ class Fallback(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "design-review"):
                     rt.retry_entry(workflow, "implement")
 
-    def test_terra_on_first_attempt_without_retry(self):
+    def test_ember_on_first_attempt_without_retry(self):
         source = Path(".riela/workflows/page-images")
         with private_run() as root:
             with mock.patch("sys.argv", ["riela_terra.py", "page-images", "--log", root + "/run.jsonl"]), \
@@ -60,7 +86,8 @@ class Fallback(unittest.TestCase):
                 target = overlay / "nodes" / node.name
                 if node.name in ("node-implement.json", "node-test.json"):
                     data = json.loads(target.read_text())
-                    self.assertEqual((data["executionBackend"], data["model"]), ("codex-agent", rt.TERRA))
+                    self.assertEqual(data.get("effort"), "high")
+                    self.assertEqual((data["executionBackend"], data["model"]), ("muse-agent", rt.IMPLEMENTER))
                 else:
                     self.assertEqual(target.read_bytes(), node.read_bytes())
 
@@ -106,7 +133,7 @@ class Fallback(unittest.TestCase):
                           backendEventContent="usage_limit"), end))
         self.assertIsNone(check(start, quota, dict(end, failureKind="maxStepsExceeded")))
 
-    def test_retry_starts_at_failed_step_once_even_if_terra_also_fails(self):
+    def test_retry_starts_at_failed_step_once_even_if_ember_also_fails(self):
         source = Path(".riela/workflows/page-images").resolve()
         for step in ("implement", "test"):
             with self.subTest(step=step), private_run() as tmp:
@@ -134,12 +161,12 @@ class Fallback(unittest.TestCase):
                     self.assertEqual(retry[-2:], ["--entry-step", step])
                     overlay = Path(retry[retry.index("--workflow-definition-dir") + 1])
                     node = overlay / "page-images" / "nodes" / f"node-{step}.json"
-                    self.assertEqual(json.loads(node.read_text())["model"], rt.TERRA)
+                    self.assertEqual(json.loads(node.read_text())["model"], rt.IMPLEMENTER)
                     self.assertTrue((overlay / "run.jsonl").is_file())
                 finally:
                     os.chdir(previous)
 
-    def test_terra_overlay_keeps_review_and_original(self):
+    def test_ember_overlay_keeps_review_and_original(self):
         source = Path(".riela/workflows/page-images")
         with private_run() as tmp:
             legacy_workflow(source, Path(tmp) / "legacy")
@@ -152,7 +179,7 @@ class Fallback(unittest.TestCase):
                 new = clone/path.relative_to(source)
                 if path.name in ("node-implement.json", "node-test.json"):
                     self.assertTrue(rt.sonnet(json.loads(path.read_text())))
-                    self.assertEqual(json.loads(new.read_text())["model"], rt.TERRA)
+                    self.assertEqual(json.loads(new.read_text())["model"], rt.IMPLEMENTER)
                 else:
                     self.assertEqual(path.read_bytes(), new.read_bytes())
 

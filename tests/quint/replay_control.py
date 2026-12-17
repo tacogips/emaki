@@ -14,6 +14,14 @@ CASES = {
 }
 
 
+MODELS = {
+    "terminal": "odin/terminal/terminal.qnt",
+    "native": "odin/terminal/native_notes/native.qnt",
+    "chart": "odin/chart_view/chart.qnt",
+    "lifetime": "odin/chart_view/metal_notes/lifetime.qnt",
+}
+
+
 def verify(root, driver):
     name, step, action, field, value, changed = CASES[driver]
     source = root / (name + ".itf.json")
@@ -39,9 +47,17 @@ def verify(root, driver):
         if stage == "tamper":
             header = f"{probe} step {step} action {action} kind STATE_MISMATCH"
             diff = f"field {field}: expected {changed} actual {value}"
-            valid = (result.returncode == 1 and lines[:1] == [header]
-                     and [s for s in lines if s.startswith("field ")] == [diff]
-                     and sum(" kind " in s for s in lines) == 1)
+            # Reject a second diagnostic (including allocator faults) even if
+            # the expected counter mismatch was printed before the failure.
+            valid = (
+                result.returncode == 1 and len(lines) == 6
+                and lines[0] == header
+                and lines[1] == f"trace: source={MODELS[driver]} state_index={step}"
+                and lines[2].startswith('action: Action{op = "' + action + '",')
+                and lines[3] == "detail: implementation state differs from the model"
+                and lines[4] == diff
+                and lines[5] == f"replay: {root / 'replay'} {probe}"
+            )
         else:
             valid = result.returncode == 0 and lines == [
                 f"Replayed 1 traces ({driver}) leaks=0 bad_frees=0"]

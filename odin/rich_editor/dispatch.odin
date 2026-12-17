@@ -55,6 +55,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	p.busy += 1
 	defer p.busy -= 1
 
+	media_changed := false
 	before := observe(p)
 	r: Result
 	switch event.kind {
@@ -67,7 +68,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 			insert_text(p, event.text, &r)
 		}
 	case .Down:
-		pointer_down(p, event, &r)
+		pointer_down(p, event, &r, &media_changed)
 	case .Drag:
 		pointer_drag(p, event, &r)
 	case .Up:
@@ -162,6 +163,9 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	// A rejected or failed request that changed nothing visible keeps the layout current.
 	if r.changed || r.selection_changed || r.input_changed || r.redraw {
 		bump(p)
+		r.redraw = true
+	} else if media_changed {
+		visual_damage(p)
 		r.redraw = true
 	}
 	return r
@@ -562,7 +566,7 @@ hit_byte :: proc(p: ^Panel, x, y: f64) -> (uint, bool) {
 }
 
 @(private)
-pointer_down :: proc(p: ^Panel, ev: Event, r: ^Result) {
+pointer_down :: proc(p: ^Panel, ev: Event, r: ^Result, media_changed: ^bool) {
 	if !p.vp_valid || !inside_text_clip(p, ev.x, ev.y) {
 		return
 	}
@@ -571,10 +575,20 @@ pointer_down :: proc(p: ^Panel, ev: Event, r: ^Result) {
 		r.request_focus = true // never steal focus on hover or scroll; only a primary down asks
 		return
 	}
+	offer_media := !p.comp.active && ev.mods & {.Shift,.Control,.Option,.Command} == {} &&
+		p.media_attached && p.media_observer.press != nil
 	if !resolve_composition(p, r) {return}
 	if err := ensure_layout(p); err != .None {
 		r.err = merge(r.err, err)
 		return
+	}
+	if offer_media {
+		o := p.media_observer
+		if handled, changed := o.press(o.user, rl.view(&p.plan), rc.elements(owner(p)), p.vp, p.built_gen, ev.x, ev.y); handled {
+			p.dragging = false
+			media_changed^ = changed
+			return
+		}
 	}
 	pos, hit := hit_byte(p, ev.x, ev.y)
 	if !hit {

@@ -18,8 +18,48 @@ def cases(rows):
         gone=row['discarded'], discarded={'#set': []})
     yield 'live bytes', painted, lambda row: row.update(live={'#bigint': '99'})
 
+def check_withdrawal(directory, name, step, key, fields):
+    """Check the recorded effect of withdrawal against the real cache replay."""
+    exe = directory / 'replay'
+    source = directory / (name + '_run.itf.json')
+    probe = directory / (name + '-probe.json')
+    original = source.read_bytes()
+    trace = json.loads(original)
+    row = trace['states'][step]
+    if row['op'] != 'withdraw_demand' or len(row[key]['#set']) != 1:
+        raise AssertionError(f'{name} no longer witnesses withdrawal of {key}')
+    row[key] = {'#set': []}
+    changed = json.dumps(trace).encode()
+    for stage, data in [('pristine', original), ('tamper', changed), ('restored', original)]:
+        probe.write_bytes(data)
+        result = run([exe, probe], capture_output=True, text=True, timeout=60)
+        lines = [line.strip() for line in (result.stdout + result.stderr).splitlines()]
+        if stage == 'tamper':
+            valid = (
+                result.returncode == 1 and len(lines) == 5 + len(fields)
+                and lines[0] == f'{probe} step {step} action withdraw_demand kind STATE_MISMATCH'
+                and lines[1] == f'trace: source=odin/pdf_cache/cache.qnt state_index={step}'
+                and lines[2].startswith('action: Action{op = "withdraw_demand",')
+                and lines[3] == 'detail: implementation state differs from the model'
+                and lines[4:-1] == fields
+                and lines[-1] == f'replay: {exe} {probe}'
+            )
+        else:
+            valid = result.returncode == 0 and lines == ['Replayed 1 traces (pdf_cache) leaks=0 bad_frees=0']
+        if not valid or probe.read_bytes() != data or source.read_bytes() != original:
+            raise AssertionError((name, stage, result.returncode, lines))
+    print(f'{name} verified {key} mismatch at step {step} and clean restoration')
+
+
 def main(directory):
     exe = directory / 'replay'
+    observation = 'Observation{lookup = "%s", generation = 0, age = 0, bytes = 0, painted = false}'
+    check_withdrawal(directory, 'shared_deferred', 6, 'deferred', [
+        'field deferred: expected 0 actual 1',
+        'field key[0]: expected %s actual %s' % (observation % 'Missing', observation % 'Deferred'),
+    ])
+    check_withdrawal(directory, 'pending_cancel', 4, 'cancelled',
+                     ['field cancelled: expected [] actual [3]'])
     fixture = directory / 'close_run.itf.json'
     trace = json.loads(fixture.read_text())
     run([exe, fixture], check=True)

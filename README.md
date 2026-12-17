@@ -6,6 +6,15 @@ interaction logic. Applications compose these views and supply their own
 data and commands. Gekko supplies the underlying UI framework and rendering
 backend. See [package boundaries and imports](ODIN-PACKAGES.md).
 
+For inline playback on macOS, attach an [editor_video.Host](odin/editor_video/bindings.odin)
+to an initialized rich editor panel before layout. The default source reads
+[local H.264 MOV and MP4 files](odin/media_playback/formats.md) through
+AVFoundation. Audio is ignored. The [integration test](odin/editor_video/panel_binding_test.odin)
+shows insertion, undo, redo, playback and seeking. Keep the host at a stable
+address and keep the panel alive until `editor_video.close` returns `.None`.
+On `.Busy`, let outstanding work finish and retry on the owner thread.
+Run `mise run test:inline-video` for the decision proofs and macOS tests.
+
 For video inside a document, [video_source](odin/video_source/region/README.md)
 draws the current playback frame into a clipped rectangle. The host can
 combine multiple video layers and ordinary drawing on the same command.
@@ -14,6 +23,15 @@ For document thumbnails, [page_catalog](odin/page_catalog/design.md) computes
 visible pages, fits pages to cells and maps pointer gestures to page coordinates.
 The [consumer example](odin/page_catalog/consumer/consumer.odin) shows how to
 request only the visible page range. Run `mise run verify:page-catalog` to test it.
+
+The [catalog view](odin/catalog_view/view.odin) shares thumbnail demand
+with a PDF reader. The [consumer example](tests/catalog-view/consumer/main.odin)
+shows how to attach both views, navigate and release their shared resources.
+Run `mise run build:port-raven` followed by
+`mise exec -- python -B tests/catalog-view/check.py` on macOS with Metal.
+The gate reads the two Rust reference files from the commit pinned in
+[the parity inventory](ODIN-PARITY.md). Shallow clones can supply matching
+exports under `$(.raven/raven home)/reference/page-catalog/`.
 
 For search fields with a results list, [list_nav](odin/list_nav/design.md)
 routes keys around IME composition, steps the selection and checks that the

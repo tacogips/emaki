@@ -12,6 +12,28 @@ as a selection in a page, and Bukko chooses how to use the selection.
 Keep native GPU calls, shaders and GPU test instrumentation inside Gekko.
 This boundary applies to tests and benchmarks throughout the migration.
 
+## Platform selection
+
+macOS is the only implemented target. Keep product behavior in Odin packages
+that accept values and callbacks. Bind OS services in the outer host at
+construction time. Keep native implementations in target-specific files
+such as `source_darwin.odin`. Use one backend per build and avoid per-frame
+OS switches. Do not add no-op implementations for unsupported targets.
+
+For embedded video, pass `media_playback.Source` into the session. The editor
+host can supply a test source or use `media_playback/platform.source()`.
+The Darwin binding chooses AVFoundation. The scheduler, document state,
+transport commands and rich layout have no decoder dependency. The Darwin
+video bridge owns the CoreVideo conversion and lease. Gekko owns texture
+import, command submission and all Metal resources.
+
+When adding Windows or Linux, implement the same source contract in a
+target-specific file, starting with RGBA frames. A native image requires
+a compatible target-specific bridge and Gekko importer. Never reinterpret
+a foreign handle as a CoreVideo object. Keep the same cancellation, seek,
+lease and release tests for every provider. Run `python3 -B
+odin/video_source/deps.py` to check the macOS dependency boundaries.
+
 ## Using Gekko through Emaki on macOS
 
 Initialize Emaki recursively and register its Odin directory once from the

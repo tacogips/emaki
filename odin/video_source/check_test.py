@@ -8,7 +8,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from check import Gate
+from check import Gate, under_raven
+from deps import audit_editor_imports
 
 CHECK = Path(__file__).with_name("check.py")
 
@@ -18,6 +19,47 @@ class PreflightNegativeControls(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="video-preflight-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def test_platform_selection_stays_at_host(self):
+        host = self.root / "odin/editor_video/host.odin"
+        host.parent.mkdir(parents=True)
+        host.write_text('import "../media_playback/platform"')
+        audit_editor_imports(self.root)
+        for binding in ('import av "../media_playback/avfoundation"',
+                        'foreign import m "system:Metal.framework"',
+                        'foreign import web "system:WebKit.framework"'):
+            host.write_text(binding)
+            with self.assertRaises(ValueError):
+                audit_editor_imports(self.root)
+        host.unlink()
+        editor = self.root / "odin/rich_editor/panel.odin"
+        editor.parent.mkdir()
+        editor.write_text('import "../media_playback/platform"')
+        with self.assertRaises(ValueError):
+            audit_editor_imports(self.root)
+
+    def test_external_evidence_root_and_escape(self):
+        storage = self.root / "external volume"
+        storage.mkdir()
+        link = self.root / ".raven"
+        link.symlink_to(storage, target_is_directory=True)
+        child = link / "run"
+        child.mkdir()
+        nested = child / "commands"
+        nested.mkdir()
+        escape = child / "escape"
+        escape.symlink_to(self.root, target_is_directory=True)
+        with patch("check.ROOT", self.root):
+            self.assertTrue(under_raven(child, direct=True))
+            self.assertTrue(under_raven(child.resolve(), direct=True))
+            self.assertTrue(under_raven(nested))
+            self.assertFalse(under_raven(nested, direct=True))
+            self.assertFalse(under_raven(escape))
+            self.assertFalse(under_raven(link))
+            gate = Gate(child, {})
+            with patch.object(gate, "run", return_value=(str(child) + "\n", "")):
+                helper, _ = gate.helper("vectors", "vectors")
+                self.assertEqual(helper, storage.resolve() / "run")
 
     def run_check(self, value, check=CHECK):
         env = os.environ.copy()

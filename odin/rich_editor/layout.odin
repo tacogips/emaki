@@ -84,6 +84,7 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	}
 	if !p.vp_valid {
 		p.built = false
+		if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
 	}
 	return r
 }
@@ -141,6 +142,10 @@ layout :: proc(p: ^Panel) -> Error {
 @(private)
 build_locked :: proc(p: ^Panel) -> Error {
 	p.built = false
+	completed := false
+	defer {
+		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
+	}
 	for pass in 0 ..< 2 {
 		if e := rl.build_commands(&p.plan, &p.work, owner(p), build_options(p)); e != .None {
 			return layout_error(e)
@@ -154,8 +159,12 @@ build_locked :: proc(p: ^Panel) -> Error {
 		if want == p.scroll_y {
 			p.reveal = false
 			p.built = true
-			p.built_gen = p.generation
+			p.built_gen = p.layout_gen
 			p.built_vp = viewport_snapshot(p)
+			completed = true
+			if p.media_attached {
+				p.media_observer.layout(p.media_observer.user, view, rc.elements(owner(p)), p.vp, p.built_gen)
+			}
 			return .None
 		}
 		if pass == 1 {
@@ -236,4 +245,37 @@ view :: proc(p: ^Panel) -> (rl.View, bool) {
 @(private)
 line_height :: proc(p: ^Panel) -> f64 {
 	return f64(p.style.font.line_height)
+}
+
+// Position a zero-based logical line at the top, clamped to the final
+// viewport. The caller must have laid out the current document. Use the
+// measured heights so wrapped lines, empty paragraphs and blocks all count.
+// Like a wheel event, a change invalidates the layout until layout() runs.
+scroll_to_line :: proc(p: ^Panel, line: uint) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 || p.comp.active {return .Busy}
+	if !is_current(p) {return .Stale}
+	v := rl.view(&p.plan)
+	if line >= uint(len(v.heights)) {return .Invalid}
+	target: f32
+	for height in v.heights[:line] {target += height}
+	return scroll_to_offset(p,target)
+}
+
+// Restore a saved vertical position after a document swap. Clamp against
+// the current layout in case the viewport was resized in the meantime.
+scroll_to_offset :: proc(p: ^Panel, offset: f32) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 || p.comp.active {return .Busy}
+	if !is_current(p) {return .Stale}
+	if !finite64(f64(offset)) {return .Invalid}
+	target := clamp_scroll(p,rl.view(&p.plan),offset)
+	if target == p.scroll_y {return .None}
+	if !generation_ok(p) {return .Overflow}
+	p.busy += 1
+	defer p.busy -= 1
+	p.reveal = false
+	p.scroll_y = target
+	bump(p)
+	return .None
 }

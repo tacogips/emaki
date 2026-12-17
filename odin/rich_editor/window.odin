@@ -39,6 +39,7 @@ SLOT_ERR :: u32(3)
 TICK_INTERVAL :: 0.02
 CLOSE_WAIT_NS :: i64(3_000_000_000)
 
+@(private)
 Host_Slot :: struct {
 	state:     u32, // atomic; written last by the completion block
 	block:     ^NS.Block,
@@ -48,8 +49,11 @@ Host_Slot :: struct {
 	has_token: bool,
 	gen:       u64,
 	inc:       u64,
+	epoch:     u32, // session epoch captured before encoding
+	seq:       u32, // Gekko submission sequence of this attempt
 }
 
+@(private)
 Up_Item :: enum u8 {
 	Text_Painter,
 	Painter,
@@ -57,11 +61,13 @@ Up_Item :: enum u8 {
 	Session, // the session is attached to the view: detach before destroying it
 }
 
+@(private)
 Host :: struct {
 	ctx:          runtime.Context,
 	allocator:    runtime.Allocator,
 	panel:        ^Panel,
 	client:       Client,
+	read_key:     Reading_Handler,
 	bridge:       Bridge,
 	win:          ^window.Window,
 	native:       window.Native,
@@ -78,10 +84,13 @@ Host :: struct {
 	timer_block:  ^NS.Block,
 	timer_dead:   bool,
 	busy:         bool,
+	in_handler:   bool, // a Reading_Handler invocation is on the stack (see invoke_reading_key)
 	failed:       bool,
 	leaked:       bool,
 	err:          Error,
 	nested:       int,
+	session:      ^Reading_Session, // borrowed run-owned finite session, nil for ordinary runs
+	configure_err: Error, // last configure outcome seen by resample
 }
 
 // ---------------------------------------------------------------------------
@@ -89,7 +98,16 @@ Host :: struct {
 
 // run_window blocks on the main thread until the window closes. The Panel, allocator and
 // client contexts must outlive the call. The Host is heap allocated once and never moves.
-run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.Result, Error) {
+run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler = nil) -> (window.Result, Error) {
+	return run_window_impl(p, config, client, read_key, nil)
+}
+
+// Shared implementation for ordinary and finite runs. A non-nil session is
+// run-owned storage borrowed through return; the Host reference is cleared
+// before return even on quarantine. Quarantined finite storage keeps the
+// panel pinned and is never freed.
+@(private)
+run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
@@ -98,16 +116,22 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.
 	}
 	h, aerr := new(Host, p.allocator)
 	if aerr != nil {
+		if sess != nil {
+			sess.host_err = .Allocation
+			sess.drained_final = true
+		}
 		return window.Result{failure = .Bad_Config}, .Allocation
 	}
 	// Pin the panel for the whole run: destroy refuses while the adapter or any of its client
 	// callbacks (viewport, notify, media) can still touch it.
 	p.adapters += 1
-	defer p.adapters -= 1
+	p.reading = read_key != nil
 	h.ctx = context
 	h.allocator = p.allocator
 	h.panel = p
 	h.client = client
+	h.read_key = read_key
+	h.session = sess
 
 	cfg := config
 	cfg.key_mode = .Text_Client
@@ -121,6 +145,12 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.
 		draw    = host_draw,
 		close   = host_close,
 	}
+	if read_key != nil {
+		cfg.key_mode = .Normal
+		cfg.installer = nil
+		hooks.key = host_read_key
+		hooks.pointer = nil
+	}
 	result := window.run(cfg, hooks, h)
 	err := h.err
 	if !window.result_ok(result) && err == .None {
@@ -129,10 +159,34 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.
 	if h.failed && err == .None {
 		err = .Native
 	}
+	// Snapshot terminal evidence into run-owned session storage, then clear
+	// the Host borrow before any return path (including quarantine).
+	if h.up != {} {
+		h.leaked = true
+	}
+	if sess != nil {
+		sess.host_err = h.err
+		sess.host_failed = h.failed
+		sess.leaked = h.leaked
+		sess.up_remaining = h.up != {}
+		sess.drained_final = frames_drained(&h.frames)
+		sess.gpu_failed_final = result.gpu.failed
+		h.session = nil
+	}
 	if h.leaked {
 		// A completion that never arrived still points into the host: keep it allocated.
+		// Finite quarantine additionally keeps the panel pinned (reading
+		// disabled) so no dependent storage can be destroyed under it.
+		p.reading = false
+		if sess != nil {
+			sess.quarantined = true
+			return result, .GPU
+		}
+		p.adapters -= 1
 		return result, .GPU
 	}
+	p.reading = false
+	p.adapters -= 1
 	free(h, p.allocator) // the adapter pin guarantees no callback ran after window.run returned
 	return result, err
 }
@@ -191,8 +245,9 @@ fail_on :: proc(h: ^Host, e: Error) {
 // once, so only failure handling and the display request remain.
 @(private)
 after_native :: proc(h: ^Host, r: Result) {
+	defer timer_ensure(h)
 	fail_on(h, r.err)
-	if (r.redraw || h.panel.dirty) && h.win != nil {
+	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
 		window.request_display(h.win)
 	}
 	free_all(context.temp_allocator)
@@ -200,6 +255,7 @@ after_native :: proc(h: ^Host, r: Result) {
 
 @(private)
 settle :: proc(h: ^Host, r: Result) {
+	defer timer_ensure(h)
 	fail_on(h, r.err)
 	if r.changed || r.selection_changed || r.input_changed {
 		if .Session in h.up && !h.bridge.in_delivery {
@@ -209,7 +265,7 @@ settle :: proc(h: ^Host, r: Result) {
 		}
 		invalidate_input(h)
 	}
-	if (r.redraw || h.panel.dirty) && h.win != nil {
+	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
 		window.request_display(h.win)
 	}
 	if h.client.notify != nil {
@@ -225,8 +281,15 @@ resample :: proc(h: ^Host) {
 		return
 	}
 	vp := h.client.viewport(h.client.user, h.metrics, h.active)
-	vp.focused = vp.focused && h.active // effective focus needs an active window and a grant
+	vp.focused = h.read_key == nil && vp.focused && h.active // effective focus needs an active window and a grant
 	r := configure(h.panel, vp, h.panel.style)
+	h.configure_err = r.err
+	if h.session != nil && r.err != .None && !h.failed {
+		// Finite runs fail on configuration errors even where the ordinary
+		// path's fail_on is selective.
+		session_latch_at(h.session, .Host, "resample_host")
+		fail(h, r.err)
+	}
 	// An unchanged viewport is silent: resampling before a key equivalent that the panel then
 	// declines must not notify the client.
 	if r.err != .None || r.changed || r.selection_changed || r.input_changed || r.redraw {
@@ -256,13 +319,16 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		return false
 	}
 	h.up += {.Painter}
-	if !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
+	if h.read_key == nil && !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
 		return false
 	}
 	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {
 		h.err = .Native
 		h.failed = true
 		return false
+	}
+	if h.session != nil {
+		timer_ensure(h) // arm the service timer before the first draw
 	}
 	return true
 }
@@ -294,13 +360,50 @@ host_bind :: proc(h: ^Host, screen: Screen, clip: Clipboard, view: rawptr) -> bo
 
 host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	h := (^Host)(user)
+	defer timer_ensure(h)
 	if h.failed {
 		return
 	}
 	h.metrics = metrics
 	h.have_metrics = true
+	if h.session != nil {
+		if h.in_handler && !h.session.state.closed && !h.session.frozen {
+			// A resize delivered reentrantly from inside the reading
+			// handler interrupts the finite session and suppresses
+			// nested panel work (design: "inside a handler").
+			session_latch_at(h.session, .Interrupted, "resize_handler")
+			fail(h, .Closed)
+			return
+		}
+		if h.busy {
+			// Draw/service context (not the handler): new geometry
+			// invalidates the epoch now, but resampling is deferred to
+			// the owning draw/service path, which re-reads h.metrics.
+			session_invalidate(&h.session.state)
+			return
+		}
+		// New published geometry invalidates the epoch even at equal generation.
+		session_invalidate(&h.session.state)
+	}
 	resample(h)
-	window.request_display(w)
+	if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+		window.request_display(w)
+	}
+}
+
+when TRACE_READING {
+	// Snapshot the first loss at delivery. After teardown the window
+	// no longer exists and AppKit activation may have changed.
+	@(private)
+	trace_focus_loss :: proc(s: ^Reading_Session, w: ^window.Window) {
+		if w == nil || s == nil || !s.seen_active || s.frozen || s.state.closed ||
+		   s.trace.lost_focus {return}
+		cls := intrinsics.objc_find_class("NSApplication")
+		app := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "sharedApplication")
+		s.trace.lost_focus = true
+		s.trace.lost = w.native_state.focus
+		s.trace.app_active = intrinsics.objc_send(bool, app, "isActive")
+	}
 }
 
 host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
@@ -308,7 +411,45 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	if h.failed {
 		return
 	}
+	when TRACE_READING {
+		if !active {trace_focus_loss(h.session, w)}
+	}
 	h.active = active
+	if h.in_handler {
+		// Reentrant focus from inside the reading handler: never
+		// resample mid-handler. A finite run latches interruption
+		// (mirrors host_resize); an ordinary run defers resampling to
+		// the next non-busy hook, with h.active already recorded above.
+		if h.session != nil && !h.session.state.closed && !h.session.frozen {
+			session_latch_at(h.session, .Interrupted, "focus_handler")
+			fail(h, .Closed)
+		}
+		return
+	}
+	if h.busy {
+		// Draw/service context (not the handler): record the focus
+		// transition and defer resampling to the owning path. A loss
+		// after first activation still interrupts the finite session.
+		if h.session != nil && !h.session.state.closed && !h.session.frozen {
+			if active {
+				h.session.seen_active = true
+			} else if h.session.seen_active {
+				session_latch_at(h.session, .Interrupted, "focus_busy_loss")
+				fail(h, .Closed)
+			}
+		}
+		return
+	}
+	if h.session != nil && !h.session.state.closed && !h.session.frozen {
+		if active {
+			h.session.seen_active = true
+		} else if h.session.seen_active {
+			// Once active, focus loss interrupts the finite session.
+			session_latch_at(h.session, .Interrupted, "focus_loss")
+			fail(h, .Closed)
+			return
+		}
+	}
 	resample(h)
 }
 
@@ -342,8 +483,8 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 
 host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	h := (^Host)(user)
-	if h.failed || h.bridge.in_delivery {
-		return
+	if h.failed || h.bridge.in_delivery || h.session != nil {
+		return // physical scroll is disabled during finite runs
 	}
 	resample(h)
 	r := dispatch(h.panel, Event{kind = .Scroll, x = e.x, y = e.y, dy = e.dy, precise = e.precise, mods = e.modifiers}, h.bridge.clipboard)
@@ -381,17 +522,24 @@ drain_slots :: proc(h: ^Host) {
 		}
 		ok := st == SLOT_OK
 		gen := hs.gen
+		inc := hs.inc
+		epoch := hs.epoch
+		seq := hs.seq
 		// A completion proves the buffer was committed: transfer the pins before completing.
 		if !frames_confirm(&h.frames, i, hs.inc) {
 			retire_slot(h, i)
 			continue
 		}
+		settled_ok := ok
 		if hs.has_frame {
 			token, err := rp.submit(&h.painter, hs.frame)
 			if err != .None {
 				// Execution is proven finished (the completion arrived): release the pin
 				// instead of leaving the painter pinned for close.
-				_ = rp.abort(&h.painter, hs.frame)
+				if rp.abort(&h.painter, hs.frame) != .None {
+					h.leaked = true
+				}
+				settled_ok = false
 				fail(h, .Paint)
 			} else {
 				hs.token = token
@@ -401,13 +549,24 @@ drain_slots :: proc(h: ^Host) {
 		}
 		if hs.has_token {
 			if rp.complete(&h.painter, hs.token) != .None {
+				settled_ok = false
+				h.leaked = true
 				fail(h, .Paint)
 			}
 		}
 		res := frames_complete(&h.frames, i, hs.inc)
 		retire_slot(h, i)
 		if res == .Done {
-			_ = frame_finished(h.panel, gen, ok)
+			fres := frame_finished(h.panel, gen, settled_ok)
+			if fres == .Invalid {
+				settled_ok = false
+				fail(h, .Invalid)
+			}
+			// Only successful execution AND pin settlement can acknowledge.
+			// A stale generation preserves newer damage (frame_finished).
+			if h.session != nil {
+				session_on_retire(&h.session.state, Session_Ticket{epoch = epoch, gen = gen, inc = inc, seq = seq}, settled_ok)
+			}
 			if !ok {
 				fail(h, .GPU)
 			}
@@ -419,6 +578,12 @@ drain_slots :: proc(h: ^Host) {
 // is aborted (execution is ruled out) and its damage retained.
 @(private)
 reconcile :: proc(h: ^Host, submitted: u32) {
+	// Capture identities before frames_reconcile clears the slots.
+	tickets: [SLOT_COUNT]Session_Ticket
+	for i in 0 ..< SLOT_COUNT {
+		hs := &h.slots[i]
+		tickets[i] = Session_Ticket{epoch = hs.epoch, gen = hs.gen, inc = hs.inc, seq = hs.seq}
+	}
 	confirmed, abandoned := frames_reconcile(&h.frames, submitted)
 	for i in 0 ..< SLOT_COUNT {
 		hs := &h.slots[i]
@@ -436,7 +601,13 @@ reconcile :: proc(h: ^Host, submitted: u32) {
 		}
 		if i in abandoned {
 			if hs.has_frame {
-				_ = rp.abort(&h.painter, hs.frame)
+				if rp.abort(&h.painter, hs.frame) != .None {
+					h.leaked = true
+					fail(h, .Paint)
+				}
+			}
+			if h.session != nil {
+				session_on_abandon(&h.session.state, tickets[i])
 			}
 			retire_slot(h, i)
 			h.frames.deferred = true
@@ -446,18 +617,25 @@ reconcile :: proc(h: ^Host, submitted: u32) {
 
 @(private)
 reconcile_now :: proc(h: ^Host) {
-	if h.win != nil {
+	if h.win != nil && !h.win.in_draw {
 		reconcile(h, window.gpu_snapshot(h.win).submitted)
 	}
 }
 
 host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	h := (^Host)(user)
+	defer timer_ensure(h)
 	if h.failed {
 		return false
 	}
 	if h.busy {
 		h.nested += 1
+		if h.session != nil {
+			// Preserve deferred demand: a finite no-op presentation may
+			// leave the panel clean, and only `deferred` lets the service
+			// tick wake a `.Waiting` window once capacity returns.
+			h.frames.deferred = true
+		}
 		return window.defer_frame(w)
 	}
 	if .Painter not_in h.up || f.renderer != h.renderer || f.pass == nil || f.command_buffer == nil {
@@ -480,6 +658,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	if !h.panel.vp_valid {
+		h.frames.deferred = false
 		return window.defer_frame(w) // empty panel or clip: nothing to paint until a valid resize
 	}
 	if err := layout(h.panel); err != .None {
@@ -488,7 +667,10 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	idx, reserved := frames_reserve(&h.frames)
 	if !reserved {
-		timer_ensure(h)
+		if h.session != nil && frames_occupied(&h.frames) == 0 {
+			fail(h, .Overflow) // no recovery source: saturation, not pressure
+			return false
+		}
 		return window.defer_frame(w) // capacity pressure: retain damage, wake once on return
 	}
 	hs := &h.slots[idx]
@@ -498,20 +680,36 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, .GPU)
 		return false
 	}
+	// Capture the session epoch before encoding; never retag in flight.
+	sess_epoch: u32
+	if h.session != nil {
+		sess_epoch = h.session.state.epoch
+	}
 	logical := [2]f64{f.metrics.width, f.metrics.height}
 	frame, gen, err := encode_frame(h.panel, &h.painter, f.command_buffer, f.pass, logical, h.client.media)
 	if err != .None {
 		blk->release()
 		frames_cancel(&h.frames, idx)
 		if err == .Busy {
-			timer_ensure(h)
+			if h.session != nil {
+				if frames_occupied(&h.frames) > 0 {
+					// Preserve deferred demand so drain wakes Gekko once
+					// capacity returns (review carry-forward 1).
+					h.frames.deferred = true
+					return window.defer_frame(w)
+				}
+				fail(h, .Busy) // unexplained Busy with no recovery source fails closed
+				return false
+			}
 			return window.defer_frame(w)
 		}
 		fail(h, err)
 		return false
 	}
 	if !frames_encoded(&h.frames, idx, f.sequence, gen) {
-		_ = rp.abort(&h.painter, frame)
+		if rp.abort(&h.painter, frame) != .None {
+			h.leaked = true
+		}
 		blk->release()
 		frames_cancel(&h.frames, idx)
 		fail(h, .Overflow)
@@ -521,16 +719,45 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	hs.has_frame = true
 	hs.gen = gen
 	hs.inc = h.frames.slots[idx].inc
+	hs.epoch = sess_epoch
+	hs.seq = f.sequence
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	_ = gm.on_complete(f.command_buffer, blk) // both validated before publishing the slot
-	timer_ensure(h)
+	if !gm.on_complete(f.command_buffer, blk) {
+		// Both arguments were validated before publishing; fail closed and
+		// reject the draw so the buffer never commits without our handler.
+		if rp.abort(&h.painter, frame) != .None {
+			h.leaked = true
+		}
+		_ = frames_confirm(&h.frames, idx, hs.inc)
+		_ = frames_complete(&h.frames, idx, hs.inc)
+		retire_slot(h, idx)
+		fail(h, .GPU)
+		return false
+	}
+	if h.session != nil {
+		session_on_encode(&h.session.state, Session_Ticket{epoch = sess_epoch, gen = gen, inc = hs.inc, seq = f.sequence})
+	}
 	return true
 }
 
 host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
+	if h.session != nil {
+		// Freeze progress first; no close-time credit is ever granted here.
+		h.session.frozen = true
+		h.session.close_hooks += 1
+		h.session.close_reason = reason
+		if reason == .Native_Closed && !h.session.state.closed {
+			session_latch_at(h.session, .Interrupted, "close_native")
+		}
+	}
+	if h.panel != nil && h.panel.media_attached && h.panel.media_observer.closing != nil {
+		h.panel.busy += 1
+		h.panel.media_observer.closing(h.panel.media_observer.user)
+		h.panel.busy -= 1
+	}
 	frames_close(&h.frames)
 	timer_invalidate(h)
 	// Detach the session from the view before anything it references goes away. The bridge is
@@ -557,10 +784,16 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	}
 	if frames_drained(&h.frames) {
 		if .Painter in h.up {
-			_ = rp.painter_destroy(&h.painter)
-			h.up -= {.Painter}
+			if rp.painter_destroy(&h.painter) == .None {
+				h.up -= {.Painter}
+			} else {
+				h.leaked = true
+				if h.session != nil {
+					h.session.painter_destroy_failed = true
+				}
+			}
 		}
-		if .Text_Painter in h.up {
+		if .Text_Painter in h.up && .Painter not_in h.up {
 			gtext.painter_destroy(&h.tp)
 			h.up -= {.Text_Painter}
 		}
@@ -573,6 +806,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	h.win = nil
 	h.native = {}
 	h.renderer = nil
+	h.session = nil // completion blocks touch only stable Host_Slot storage
 }
 
 // ---------------------------------------------------------------------------
@@ -580,7 +814,15 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 
 @(private)
 timer_needed :: proc(h: ^Host) -> bool {
-	return !h.frames.closing && (h.frames.deferred || frames_occupied(&h.frames) > 0)
+	if h.frames.closing || h.failed {return false}
+	if h.session != nil && !h.session.frozen && !h.session.state.failed && !h.session.state.closed {return true}
+	if h.frames.deferred || frames_occupied(&h.frames) > 0 {return true}
+	p := h.panel
+	if p == nil || !p.media_attached || p.media_observer.needs_service == nil {return false}
+	if p.busy != 0 {return h.timer != nil && !h.timer_dead}
+	p.busy += 1
+	defer p.busy -= 1
+	return p.media_observer.needs_service(p.media_observer.user)
 }
 
 @(private)
@@ -591,17 +833,36 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	context = h.ctx
 	NS.scoped_autoreleasepool()
-	if h.win == nil || h.busy {
+	if h.win == nil || h.busy || h.win.in_draw || h.win.depth > 0 || !h.win.callbacks || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
+	h.busy = true
+	defer h.busy = false
 	drain_slots(h)
 	reconcile_now(h)
-	if h.frames.deferred && frames_occupied(&h.frames) < SLOT_COUNT {
-		h.frames.deferred = false
-		window.request_display(h.win)
+	if h.session != nil {
+		session_service(h)
 	}
-	if h.panel.dirty && frames_occupied(&h.frames) == 0 {
-		window.request_display(h.win)
+	before := h.panel.generation
+	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
+		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
+	}
+	if !h.failed && h.win != nil {
+		if h.session != nil {
+			waiting := !h.session.frozen && !h.session.state.failed && !h.session.state.closed
+			// Gekko pairs `.Waiting` with dirty=true, but a parked window
+			// is not queued: only request_display clears `.Waiting`. Check
+			// queue state before display_wake so a suppressed wake never
+			// consumes `deferred`.
+			queued := (h.win.dirty && h.win.frame_deferral != .Waiting) || h.win.deferred_display
+			if waiting && !queued {
+				if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+					window.request_display(h.win)
+				}
+			}
+		} else if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+			window.request_display(h.win)
+		}
 	}
 	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
 		h.timer->invalidate()

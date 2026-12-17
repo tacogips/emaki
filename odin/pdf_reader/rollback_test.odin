@@ -19,14 +19,15 @@ pt :: proc(nx, ny: f32) -> [2]f32 {
 
 @(test)
 test_init_rollback_registry :: proc(t: ^testing.T) {
-	e: Env
-	ok := env_init(t, &e, 5)
-	defer env_destroy(t, &e)
-	if !ok {
-		return
-	}
+	// A failed reserve can leave earlier buffers allocated. Start each
+	// position cold so binding, subscription and snapshot all get exercised.
 	failures := 0
+	succeeded := false
 	for n in 1 ..= 8 {
+		e: Env
+		ok := env_init(t, &e, 5)
+		defer env_destroy(t, &e)
+		if !ok {return}
 		r: Reader
 		arm(&e.reg_fa, n)
 		err := reader_init(&r, &e.cache, &e.reg, fixture_source(&e.fx), e.rd_alloc)
@@ -34,18 +35,23 @@ test_init_rollback_registry :: proc(t: ^testing.T) {
 		disarm(&e.reg_fa)
 		if failed {
 			failures += 1
-			testing.expectf(t, err != .None, "n=%d: the subscription failure is reported", n)
-			testing.expect_value(t, pc.consumer_count(pc.cache_core(&e.cache)), 0)
-			testing.expect_value(t, e.reg.consumer_releases, failures)
-			subs, _, _ := registry_pending(&e.reg)
-			testing.expect_value(t, subs, 0)
+			testing.expect_value(t, err, Error.Allocation)
 		} else {
-			testing.expect_value(t, err, Error.None)
+			if !testing.expect_value(t, err, Error.None) {return}
+			testing.expect_value(t, e.reg.consumer_releases, 0)
 			testing.expect(t, reader_release(&r))
-			break
+			succeeded = true
 		}
+		testing.expect_value(t, pc.consumer_count(pc.cache_core(&e.cache)), 0)
+		testing.expect_value(t, e.reg.consumer_releases, 1)
+		testing.expect_value(t, len(e.reg.bindings), 0)
+		testing.expect(t, e.reg.readers == nil)
+		subs, _, _ := registry_pending(&e.reg)
+		testing.expect_value(t, subs, 0)
+		if succeeded {break}
 	}
-	testing.expect(t, failures > 0, "the injector reached the registry")
+	testing.expect(t, failures >= 3, "binding, subscription and snapshot reserves")
+	testing.expect(t, succeeded, "sweep must reach a successful registration")
 }
 
 @(test)
@@ -295,4 +301,96 @@ test_selection_rollback_balances_leases :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expect(t, failures > 0, "the injector reached the selection")
+}
+
+// Fail after the first consumer has stored demand but before any job starts.
+// This leaves a real Missing key that makes an empty publication on the
+// second reader fallible too. Visibility must not bypass reconciliation.
+@(test)
+test_reconcile_before_show :: proc(t: ^testing.T) {
+	e: Env
+	ok := env_init(t, &e, 5)
+	defer env_destroy(t, &e)
+	if !ok { return }
+	a, b: Reader
+	if !new_reader(t, &e, &a, 500) { return }
+	defer reader_release(&a)
+	if !new_reader(t, &e, &b, 500) { return }
+	defer reader_release(&b)
+	defer disarm(&e.cache_fa)
+	k := pc.Cache_Key{source_id = FIXTURE_ID, page = 0, lod = .Thumbnail, width_px = 120}
+	box: Mailbox
+	token, err := registry_subscribe_mailbox(&e.reg, &box)
+	if !testing.expect_value(t, err, Error.None) { return }
+	defer registry_unsubscribe(&e.reg, token)
+	arm(&e.cache_fa, 2)
+	testing.expect(t, publish_demand(&a, []pc.Cache_Key{k}) != .None)
+	testing.expect(t, did_fail(&e.cache_fa))
+	testing.expect_value(t, pc.job_count(pc.cache_core(&e.cache)), 0)
+	arm(&e.cache_fa, 1)
+	testing.expect(t, reader_set_visible(&b, false) != .None)
+	testing.expect(t, did_fail(&e.cache_fa))
+	arm(&e.cache_fa, 1)
+	testing.expect(t, reader_set_visible(&b, true) != .None, "show must retry the failed withdrawal")
+	testing.expect(t, !b.visible, "failed reconciliation keeps the consumer hidden")
+	disarm(&e.cache_fa)
+	testing.expect(t, !registry_demands_known(&e.reg))
+	box.waiting_for_readers = true
+	testing.expect(t, reader_release(&a))
+	testing.expect(t, !box.dirty && box.waiting_for_readers)
+	testing.expect(t, !registry_demands_known(&e.reg))
+	testing.expect_value(t, reader_set_visible(&b, true), Error.None)
+	testing.expect(t, b.visible && len(b.demand) == 0)
+	testing.expect(t, registry_demands_known(&e.reg))
+	testing.expect(t, box.dirty && !box.waiting_for_readers)
+	testing.expect_value(t, box.notifications, 0)
+}
+
+// The inflight reservation is ticket_submit's only allocation and happens
+// before any state changes, so a failure must leave the frame Prepared and
+// abortable, with nothing appended to reg.inflight. Driven through the public
+// frame_submit on a prepare_pages frame, the same entry the catalog uses.
+@(test)
+test_frame_submit_inflight_rollback :: proc(t: ^testing.T) {
+	e: Env
+	ok := env_init(t, &e, 5)
+	defer env_destroy(t, &e)
+	if !ok {return}
+	r: Reader
+	if !new_reader(t, &e, &r, 500) {return}
+	defer reader_release(&r)
+	key := pc.Cache_Key{source_id = FIXTURE_ID, page = 0, lod = .Thumbnail, width_px = 120}
+	descs := [1]Page_Desc{{page = 0, key = key, has_key = true, bounds = {0, 0, 100, 100}, clip = {0, 0, 100, 100}}}
+	failures := 0
+	succeeded := false
+	for n in 1 ..= 8 {
+		id, perr := prepare_pages(&e.reg, nil, std_params(), descs[:], e.rd_alloc)
+		if !testing.expect_value(t, perr, Error.None) {return}
+		arm(&e.reg_fa, n)
+		err := frame_submit(id, nil)
+		failed := did_fail(&e.reg_fa)
+		disarm(&e.reg_fa)
+		if failed {
+			failures += 1
+			testing.expectf(t, err == .Allocation, "n=%d: inflight failure reports Allocation, got %v", n, err)
+			state, live := frame_status(id)
+			testing.expect(t, live && state == .Prepared, "failed submit leaves the frame prepared")
+			testing.expect_value(t, len(e.reg.inflight), 0)
+			testing.expect(t, frame_abort(id), "failed submit stays abortable")
+			testing.expect_value(t, registry_frames(&e.reg), 0)
+		} else {
+			testing.expect_value(t, err, Error.None)
+			state, live := frame_status(id)
+			testing.expect(t, live && state == .Submitted)
+			testing.expect_value(t, len(e.reg.inflight), 1)
+			testing.expect(t, frame_complete_manual(id, true))
+			testing.expect_value(t, registry_retire_done(&e.reg), 1)
+			_, live = frame_status(id)
+			testing.expect(t, !live, "retired frame id is stale")
+			succeeded = true
+			break
+		}
+	}
+	testing.expect(t, failures >= 1, "injector reached the inflight reserve")
+	testing.expect(t, succeeded, "sweep reaches a successful submit")
 }

@@ -10,6 +10,8 @@ package page_images
 // result; it is zero in production.
 
 import "core:c"
+import keys_io "../mac/imageio"
+import CF "core:sys/darwin/CoreFoundation"
 import "../page"
 
 foreign import libc "system:System"
@@ -87,14 +89,6 @@ foreign libc {
 	sys_errno :: proc() -> ^c.int ---
 }
 
-@(private)
-foreign cf {
-	kCFAllocatorNull: rawptr
-	kCFBooleanTrue: rawptr
-	kCFBooleanFalse: rawptr
-	kCFTypeDictionaryKeyCallBacks: [6]uintptr
-	kCFTypeDictionaryValueCallBacks: [5]uintptr // version, retain, release, copyDescription, equal
-}
 
 @(default_calling_convention = "c", private)
 foreign cf {
@@ -107,20 +101,8 @@ foreign cf {
 	CFNumberIsFloatType :: proc(n: rawptr) -> u8 ---
 	CFNumberGetTypeID :: proc() -> c.ulong ---
 	CFGetTypeID :: proc(obj: rawptr) -> c.ulong ---
-	CFStringGetCString :: proc(s: rawptr, buf: [^]u8, size: c.long, encoding: u32) -> u8 ---
 }
 
-@(private)
-foreign imageio {
-	kCGImageSourceShouldCacheImmediately: rawptr
-	kCGImageSourceShouldCache: rawptr
-	kCGImageSourceCreateThumbnailFromImageAlways: rawptr
-	kCGImageSourceCreateThumbnailWithTransform: rawptr
-	kCGImageSourceThumbnailMaxPixelSize: rawptr
-	kCGImagePropertyPixelWidth: rawptr
-	kCGImagePropertyPixelHeight: rawptr
-	kCGImagePropertyOrientation: rawptr
-}
 
 @(default_calling_convention = "c", private)
 foreign imageio {
@@ -133,10 +115,6 @@ foreign imageio {
 	CGImageSourceCreateThumbnailAtIndex :: proc(src: rawptr, index: c.size_t, options: rawptr) -> rawptr ---
 }
 
-@(private)
-foreign cg {
-	kCGColorSpaceSRGB: rawptr
-}
 
 @(default_calling_convention = "c", private)
 foreign cg {
@@ -229,7 +207,7 @@ make_dict :: proc(keys: []rawptr, values: []rawptr) -> rawptr {
 	if inject_fault() {
 		return nil
 	}
-	return acquire(CFDictionaryCreate(nil, raw_data(keys), raw_data(values), c.long(len(keys)), rawptr(&kCFTypeDictionaryKeyCallBacks), rawptr(&kCFTypeDictionaryValueCallBacks)))
+	return acquire(CFDictionaryCreate(nil, raw_data(keys), raw_data(values), c.long(len(keys)), rawptr(&CF.kTypeDictionaryKeyCallBacks), rawptr(&CF.kTypeDictionaryValueCallBacks)))
 }
 
 // ---------------------------------------------------------------------------
@@ -339,14 +317,16 @@ read_file :: proc(path: string, remaining: u64, allocator := context.allocator) 
 // ImageIO probing
 
 @(private)
-uti_allowed :: proc(uti: rawptr) -> (known: bool, allowed: bool) {
+uti_allowed :: proc(uti: rawptr, inline_raster := false) -> (known: bool, allowed: bool) {
 	buf: [64]u8
-	if CFStringGetCString(uti, &buf[0], c.long(len(buf)), KCF_STRING_UTF8) == 0 {
+	if !bool(CF.StringGetCString(CF.StringRef(uti), cstring(&buf[0]), c.long(len(buf)), CF.StringEncoding(KCF_STRING_UTF8))) {
 		return false, false // longer than any allowed identifier
 	}
 	name := string(cstring(&buf[0]))
 	switch name {
-	case "public.png", "public.jpeg", "org.webmproject.webp", "public.tiff":
+	case "com.compuserve.gif": return true,inline_raster
+	case "public.tiff": return true,!inline_raster
+	case "public.png", "public.jpeg", "org.webmproject.webp":
 		return true, true
 	}
 	return true, false
@@ -380,7 +360,7 @@ open_source :: proc(bytes: []u8, options: rawptr) -> (data: rawptr, src: rawptr)
 	if inject_fault() {
 		return nil, nil
 	}
-	data = acquire(CFDataCreateWithBytesNoCopy(nil, raw_data(bytes), c.long(len(bytes)), kCFAllocatorNull))
+	data = acquire(CFDataCreateWithBytesNoCopy(nil, raw_data(bytes), c.long(len(bytes)), rawptr(CF.kAllocatorNull)))
 	if data == nil {
 		return nil, nil
 	}
@@ -393,9 +373,9 @@ open_source :: proc(bytes: []u8, options: rawptr) -> (data: rawptr, src: rawptr)
 // Validate type, frame and properties of the first frame. Returns displayed dimensions
 // (width and height swapped for EXIF orientations 5 through 8).
 @(private)
-probe_image :: proc(bytes: []u8) -> (w, h: u32, err: Error) {
-	keys := [1]rawptr{kCGImageSourceShouldCache}
-	vals := [1]rawptr{kCFBooleanFalse}
+probe_image :: proc(bytes: []u8, inline_raster := false) -> (w, h: u32, err: Error) {
+	keys := [1]rawptr{keys_io.kCGImageSourceShouldCache}
+	vals := [1]rawptr{rawptr(CF.kBooleanFalse)}
 	opts := make_dict(keys[:], vals[:])
 	if opts == nil {
 		return 0, 0, error_status(.Invalid_Image)
@@ -411,7 +391,7 @@ probe_image :: proc(bytes: []u8) -> (w, h: u32, err: Error) {
 	if uti == nil {
 		return 0, 0, error_status(.Invalid_Image)
 	}
-	known, allowed := uti_allowed(uti)
+	known, allowed := uti_allowed(uti,inline_raster)
 	if !known || !allowed {
 		return 0, 0, error_status(.Unsupported_Type)
 	}
@@ -426,9 +406,9 @@ probe_image :: proc(bytes: []u8) -> (w, h: u32, err: Error) {
 		return 0, 0, error_status(.Invalid_Image)
 	}
 	defer release(props)
-	pw, pw_present, pw_ok := cf_integer(props, kCGImagePropertyPixelWidth)
-	ph, ph_present, ph_ok := cf_integer(props, kCGImagePropertyPixelHeight)
-	orient, o_present, o_ok := cf_integer(props, kCGImagePropertyOrientation)
+	pw, pw_present, pw_ok := cf_integer(props, keys_io.kCGImagePropertyPixelWidth)
+	ph, ph_present, ph_ok := cf_integer(props, keys_io.kCGImagePropertyPixelHeight)
+	orient, o_present, o_ok := cf_integer(props, keys_io.kCGImagePropertyOrientation)
 	if !pw_ok || !ph_ok || !o_ok || !pw_present || !ph_present {
 		return 0, 0, error_status(.Invalid_Image)
 	}

@@ -8,6 +8,31 @@ package rich_editor
 
 import gm "../../vendor/gekko/gpu"
 import rp "../rich_paint"
+import rc "../rich_commands"
+import rich "../rich"
+
+@(private)
+Media_Encode :: struct {
+	active: bool,
+	generation: u64,
+	fallback: rp.Media_Provider,
+}
+
+@(private)
+ordered_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Draw) -> bool {
+	p := (^Panel)(user)
+	scope := p.media_encode
+	if !scope.active || p.busy == 0 || scope.generation != p.generation || !p.media_attached {return false}
+	for el in rc.elements(owner(p)) {
+		if el.id != req.id {continue}
+		if _, video := el.media.(rich.Video); video {
+			o := p.media_observer
+			return o.draw_video(o.user, req.renderer, enc, &req.request, p.layout_gen)
+		}
+		return scope.fallback.draw == nil || scope.fallback.draw(scope.fallback.user, enc, req)
+	}
+	return false
+}
 
 BACKGROUND :: gm.Clear_Color{0.97, 0.97, 0.98, 1}
 
@@ -30,18 +55,32 @@ encode_frame :: proc(
 	if p == nil || painter == nil || cmd == nil || pass == nil {
 		return {}, 0, .Invalid
 	}
+	if !p.ready {return {}, 0, .Closed}
+	if p.busy != 0 {return {}, 0, .Busy}
+	p.busy += 1
+	defer p.busy -= 1
+	provider := media
+	if p.media_attached && p.media_observer.draw_video != nil {
+		p.media_encode = {active = true, generation = p.generation, fallback = media}
+		provider = {user = p, draw = ordered_media}
+	}
+	defer p.media_encode = {}
 	target := gm.color_target(pass)
 	if target == nil {return {}, 0, .GPU}
 	f, berr := rp.begin_frame(painter, cmd, pass, target, logical, true, clear)
 	if berr != .None {
 		return {}, 0, paint_error(berr)
 	}
-	gen = p.generation
-	handle, perr := prepare(p, painter, f, media)
+	handle, perr := prepare_locked(p, painter, f, provider)
 	if perr != .None {
 		_ = rp.abort(painter, f)
 		return {}, 0, perr
 	}
+	// Preparation can clamp scrolling and advance the visual generation.
+	// The ordered provider and returned damage must describe the layout that
+	// will actually be encoded, not the state before preparation.
+	gen = p.generation
+	if p.media_encode.active {p.media_encode.generation = gen}
 	pixels := gm.target_size(target)
 	enc := gm.begin_clear(painter.renderer, cmd, pass, pixels, clear)
 	if enc == nil {

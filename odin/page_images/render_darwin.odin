@@ -9,6 +9,9 @@ package page_images
 
 import "base:runtime"
 import "core:c"
+import CF "core:sys/darwin/CoreFoundation"
+import CG "core:sys/darwin/CoreGraphics"
+import keys_io "../mac/imageio"
 import "../page"
 
 @(private)
@@ -32,7 +35,7 @@ render_barrier: proc(stage: Render_Stage, row: int)
 @(private)
 Thumb_Obs :: struct {
 	requests:  int, // CGImageSourceCreateThumbnailAtIndex calls
-	max_pixel: u64, // kCGImageSourceThumbnailMaxPixelSize of the last request
+	max_pixel: u64, // keys_io.kCGImageSourceThumbnailMaxPixelSize of the last request
 	tw, th:    u64, // dimensions the last call returned
 }
 
@@ -123,12 +126,12 @@ render_page :: proc(
 	}
 	defer release(size_num)
 	keys := [4]rawptr {
-		kCGImageSourceCreateThumbnailFromImageAlways,
-		kCGImageSourceCreateThumbnailWithTransform,
-		kCGImageSourceShouldCacheImmediately,
-		kCGImageSourceThumbnailMaxPixelSize,
+		keys_io.kCGImageSourceCreateThumbnailFromImageAlways,
+		keys_io.kCGImageSourceCreateThumbnailWithTransform,
+		keys_io.kCGImageSourceShouldCacheImmediately,
+		keys_io.kCGImageSourceThumbnailMaxPixelSize,
 	}
-	vals := [4]rawptr{kCFBooleanTrue, kCFBooleanTrue, kCFBooleanTrue, size_num}
+	vals := [4]rawptr{rawptr(CF.kBooleanTrue), rawptr(CF.kBooleanTrue), rawptr(CF.kBooleanTrue), size_num}
 	opts := make_dict(keys[:], vals[:])
 	if opts == nil {
 		return backend_result(cancel, "thumbnail options unavailable", allocator)
@@ -184,7 +187,7 @@ render_page :: proc(
 
 	space: rawptr
 	if !inject_fault() {
-		space = acquire(CGColorSpaceCreateWithName(kCGColorSpaceSRGB))
+		space = acquire(CGColorSpaceCreateWithName(rawptr(CG.ColorSpaceSRGB)))
 	}
 	if space == nil {
 		return backend_result(cancel, "color space unavailable", allocator)
@@ -228,4 +231,24 @@ render_page :: proc(
 @(private)
 native_balance :: proc() -> int {
 	return native_live
+}
+
+// Decode the first oriented frame of a borrowed image without opening a
+// file. Refuse the destination before allocating it. Caller owns the bitmap.
+thumbnail :: proc(bytes: []u8, max_edge: u32, budget: u64, allocator := context.allocator) -> (page.Rgba_Bitmap, bool) {
+	if len(bytes) == 0 || len(bytes) > 16<<20 || max_edge == 0 || max_edge > 4096 {return {},false}
+	w,h,err := probe_image(bytes,true)
+	if !error_is_ok(err) {return {},false}
+	edge := max(w,h)
+	size := min(edge,max_edge)
+	tw := max(u32(1),u32(u64(w)*u64(size)/u64(edge)))
+	th := max(u32(1),u32(u64(h)*u64(size)/u64(edge)))
+	if target_bytes(tw,th) > budget {return {},false}
+	bm,failure,res := render_page(bytes,w,h,true,tw,th,nil,allocator)
+	defer page.render_error_destroy(&failure)
+	if res != .None || failure.kind != .None {
+		page.bitmap_destroy(&bm)
+		return {},false
+	}
+	return bm,true
 }

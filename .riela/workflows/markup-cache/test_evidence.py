@@ -1,15 +1,17 @@
 import json
 from pathlib import Path
-import tempfile
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import scratch_run
 
 from evidence import GROUPS, audit
 
 
 class EvidenceTests(unittest.TestCase):
     def test_reject_partial_success(self):
-        Path(".raven").mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=".raven") as tmp:
+        with scratch_run() as tmp:
             root = Path(tmp)
             with self.assertRaises(ValueError):
                 audit(root, "exit 0")

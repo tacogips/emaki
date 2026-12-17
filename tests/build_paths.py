@@ -1,6 +1,8 @@
 """Exercise per-checkout output links and safe migration in disposable trees."""
 import errno
 import hashlib
+import importlib.util
+from types import SimpleNamespace
 import os
 from pathlib import Path
 import sys
@@ -9,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cli"))
-from build_paths import checkout_dir, prepare
+from build_paths import active_home, checkout_dir, configured_dir, prepare
 
 
 class BuildPaths(unittest.TestCase):
@@ -22,6 +24,51 @@ class BuildPaths(unittest.TestCase):
         self.project.mkdir(parents=True)
         self.local = self.project / ".raven"
         self.target = checkout_dir(self.project, self.root)
+
+    def test_gate_scratch_under_linked_home(self):
+        prepare(self.project, self.root)
+        expected = self.target / "odin-build" / "same-123456789abc"
+        expected.mkdir(parents=True)
+        outside = self.target / "unrelated"
+        outside.mkdir()
+        link = expected.parent / "escape"
+        link.symlink_to(outside, target_is_directory=True)
+        for package in ("page_catalog", "list_nav"):
+            path = Path(__file__).resolve().parents[1] / "odin" / package / "check.py"
+            spec = importlib.util.spec_from_file_location(package, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module.RAVEN = self.local
+            with self.subTest(package=package):
+                gate = SimpleNamespace(env={}, facts={}, run=lambda *_: (0, str(expected), ""))
+                module.scratch_dir(gate)
+                self.assertEqual(gate.scratch.parent, expected)
+                for key in ("TMPDIR", "TMP", "TEMP"):
+                    self.assertEqual(gate.env[key], str(gate.scratch))
+                gate.run = lambda *_: (0, str(link), "")
+                with self.assertRaises(module.Fail):
+                    module.scratch_dir(gate)
+                self.assertFalse(list(outside.iterdir()))
+
+    def test_active_home_is_read_only_and_tracks_actual_storage(self):
+        with patch.dict(os.environ, RAVEN_BUILD_ROOT=str(self.root)):
+            self.assertEqual(active_home(self.project), self.target)
+            self.assertFalse(self.local.exists())
+            self.assertFalse(self.target.exists())
+            self.local.mkdir()
+            self.assertEqual(active_home(self.project), self.local)
+            self.assertNotEqual(active_home(self.project), configured_dir(self.project))
+            self.local.rmdir()
+            self.root.mkdir()
+            self.local.symlink_to(os.path.relpath(self.root, self.project))
+            self.assertEqual(active_home(self.project), self.root)
+            self.root.rmdir()
+            with self.assertRaises(FileNotFoundError):
+                active_home(self.project)
+            self.local.unlink()
+            self.local.write_text("not a directory")
+            with self.assertRaises(ValueError):
+                active_home(self.project)
 
     def test_checkout_identity(self):
         other = self.project.parents[1] / "two" / "same"

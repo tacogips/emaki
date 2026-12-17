@@ -527,9 +527,11 @@ Media_Log :: struct {
 	color:    Color,
 }
 
-media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Request) -> bool {
+media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, draw: ^Media_Draw) -> bool {
 	log := (^Media_Log)(user)
-	append(&log.requests, request^)
+	if draw.renderer != log.rig.renderer || draw.target == nil {return false}
+	request := draw.request
+	append(&log.requests, request)
 	if log.fail_at != 0 && len(log.requests) == log.fail_at {
 		return false
 	}
@@ -539,7 +541,7 @@ media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Request) -> 
 		clip   = request.clip,
 		rgba   = log.color,
 	}
-	gpu.emit_quads(log.rig.renderer, enc, request.logical, request.pixels, []gpu.Quad{quad}, nil)
+	gpu.emit_quads(draw.renderer, enc, request.logical, request.pixels, []gpu.Quad{quad}, nil)
 	return true
 }
 

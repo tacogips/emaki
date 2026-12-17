@@ -6,6 +6,7 @@ import os
 import re
 import statistics
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -13,6 +14,9 @@ from inputs import digest, inventory, transcript_hashes
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
+sys.path.insert(0, str(ROOT / "cli"))
+from build_paths import active_home
+
 ARMS = ("Legacy", "Full", "Clip")
 METRICS = ("encode", "commit_wait", "cycle")
 TIMEOUT = 300
@@ -172,15 +176,16 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.output is not None:
         output = args.output
-        if not output.is_absolute() or output.parent.resolve() != (ROOT / ".raven").resolve() and (ROOT / ".raven").resolve() not in output.parent.resolve().parents:
+        if not output.is_absolute() or not output.parent.resolve().is_relative_to(active_home(ROOT)):
             parser.error("output must be an absolute path under .raven")
         output.mkdir()
         print(output, flush=True)
         run(output, dict(os.environ, MTL_DEBUG_LAYER="1"))
         raise SystemExit(0)
     root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True).strip()
-    (ROOT / ".raven").mkdir(exist_ok=True)
-    directory = Path(tempfile.mkdtemp(prefix="region-cost.", dir=ROOT / ".raven"))
+    home = active_home(ROOT)
+    home.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix="region-cost.", dir=home))
     print(directory, flush=True)
     with tempfile.TemporaryDirectory(prefix="run.", dir=root) as scratch:
         run(directory, dict(os.environ, TMPDIR=scratch, TMP=scratch, TEMP=scratch, MTL_DEBUG_LAYER="1"))

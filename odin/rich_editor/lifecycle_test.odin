@@ -8,6 +8,23 @@ package rich_editor
 import "core:testing"
 
 @(test)
+display_wake_respects_viewport_and_capacity :: proc(t: ^testing.T) {
+	f: Frames
+	f.deferred = true
+	testing.expect(t, !display_wake(&f, false, true, true) && !f.deferred)
+	a, _ := frames_reserve(&f)
+	testing.expect(t, !display_wake(&f, true, true, false))
+	testing.expect(t, display_wake(&f, true, true, true))
+	b, _ := frames_reserve(&f)
+	testing.expect(t, !display_wake(&f, true, true, true) && f.deferred)
+	frames_cancel(&f, a)
+	testing.expect(t, display_wake(&f, true, true, false) && !f.deferred)
+	testing.expect(t, !display_wake(&f, true, true, false))
+	frames_cancel(&f, b)
+	testing.expect(t, display_wake(&f, true, true, false))
+}
+
+@(test)
 slots_saturate_and_defer :: proc(tt: ^testing.T) {
 	f: Frames
 	a, ok := frames_reserve(&f)

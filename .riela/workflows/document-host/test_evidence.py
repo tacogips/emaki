@@ -1,15 +1,18 @@
 """Exercise evidence admission without invoking Odin or accepting old logs."""
 import json
 from pathlib import Path
-import tempfile
+import sys
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import scratch_run
 
 from evidence import GROUPS, audit
 
 
 class Evidence(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(dir=".raven", prefix="document-host-evidence.")
+        directory = scratch_run()
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name).resolve()
         self.log = self.base / "document-host-test" / "commands.log"
@@ -45,5 +48,4 @@ class Evidence(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    Path(".raven").mkdir(exist_ok=True)
     unittest.main()

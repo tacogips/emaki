@@ -7,6 +7,9 @@ import sys
 
 from benchmark.inputs import PACKAGES, SHADERS, ROOT
 
+sys.path.insert(0, str(ROOT / "cli"))
+from build_paths import active_home
+
 REGION = "odin/video_source/region/"
 BRIDGE = "odin/video_source"
 DECISIONS = BRIDGE + "/decisions"
@@ -97,7 +100,7 @@ def verify(work):
 
 if __name__ == "__main__":
     folder = Path(sys.argv[1])
-    if not folder.is_absolute() or not folder.parent.resolve(strict=True).is_relative_to((ROOT / ".raven").resolve(strict=True)):
+    if not folder.is_absolute() or not folder.parent.resolve(strict=True).is_relative_to(active_home(ROOT)):
         raise ValueError("expected a new output directory under .raven")
     folder.mkdir(mode=0o700)
     verify(folder)
