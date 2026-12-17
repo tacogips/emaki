@@ -53,11 +53,13 @@ behind the Surface's back, the ticket no longer matches (and
 `host.media_slots` reports none), so warm prepare declines with
 `handled=false` and the cold path restages from the retained shapes
 instead of failing with `.Layout`; owned media lists are only swapped
-into the Surface after `host.publish` succeeds. A scale-only resize
+into the Surface after `host.publish` succeeds, and marker splits
+binary-search the first candidate element instead of scanning every
+earlier element per run. A scale-only or width-only resize
 retires the old Host stamp immediately in `surface_resize` via
 `host.configure` (advancing the geometry epoch / row_revision) and
-takes the cold path, which reuses the retained logical plans by exact
-shape key with no reshaping (`shaped_lines` unchanged).
+takes the cold path; a scale-only change reuses the retained logical
+plans by exact shape key with no reshaping (`shaped_lines` unchanged).
 `lines_compared` / `lines_shaped` / `shaped_lines` count the cold path.
 In the Host, `publish` finds its visible row and slot windows by binary
 search directly over the stored rows and snapped slot bands

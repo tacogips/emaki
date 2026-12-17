@@ -139,6 +139,12 @@ admission_and_checked_end_boundaries :: proc(t: ^testing.T) {
 	testing.expect(t, ok && end == max(u64))
 	_, ok = checked_end(6, 0, 5)
 	testing.expect(t, !ok, "start past limit even with zero length")
+	end, ok = checked_end(0, 0, 0)
+	testing.expect(t, ok && end == 0, "zero range at zero limit")
+	end, ok = checked_end(5, 5, 10)
+	testing.expect(t, ok && end == 10, "range ending exactly at the limit")
+	_, ok = checked_end(5, 6, 10)
+	testing.expect(t, !ok, "one past the limit from inside")
 }
 
 @(test)
@@ -248,6 +254,20 @@ index16_partial_allocation_failure_frees_first_array :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(track.bad_free_array), 0)
 		mem.tracking_allocator_destroy(&track)
 	}
+	// The empty index allocates the same two arrays (one sentinel entry
+	// each), so both ordinals fault cleanly with no leak.
+	for ordinal in 1 ..= 2 {
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		f := Faulty{inner = mem.tracking_allocator(&track), fail_at = ordinal, enabled = true}
+		idx, err := index16_build("", faulty_allocator(&f))
+		testing.expect_value(t, err, Error.Out_Of_Memory)
+		testing.expectf(t, f.hit, "empty ordinal %d was never requested", ordinal)
+		testing.expect(t, idx.bytes == nil && idx.units == nil)
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+		mem.tracking_allocator_destroy(&track)
+	}
 	// The unfaulted build through the same tracking allocator is leak-clean.
 	track: mem.Tracking_Allocator
 	mem.tracking_allocator_init(&track, context.allocator)
@@ -276,11 +296,17 @@ geometry_box_and_range_flooring_counterexamples :: proc(t: ^testing.T) {
 	testing.expect(t, iok && inner == Box{2, 3, 8, 9}, "containment returns the inner box")
 	_, tok := visible_intersection(Box{0, 0, 10, 10}, Box{10, 0, 20, 10})
 	testing.expect(t, !tok, "edge-touching boxes have no positive-area intersection")
+	r, ok = visible_intersection(Box{-10, -10, 0, 0}, Box{-5, -20, 5, 5})
+	testing.expect(t, ok && r == Box{-5, -10, 0, 0}, "negative-coordinate intersection is exact")
 
 	// Distance tie broken by byte also when the lower byte comes first.
 	stops := []Stop{{byte = 3, x = 50}, {byte = 5, x = 0}}
 	idx, idx_ok := choose_stop(stops, 25)
 	testing.expect(t, idx_ok && idx == 0)
+	// Equal distance and byte: primary beats secondary when it comes first.
+	stops = []Stop{{byte = 7, x = 4}, {byte = 7, x = 4, secondary = true, ordinal = 0}}
+	idx, idx_ok = choose_stop(stops, 4)
+	testing.expect(t, idx_ok && idx == 0, "primary beats secondary when it comes first")
 
 	// Largest coordinates strictly inside the lattice limit stay exact.
 	just_in := f64((1 << 42) - 1)
@@ -293,6 +319,10 @@ geometry_box_and_range_flooring_counterexamples :: proc(t: ^testing.T) {
 	testing.expect(t, kok && key == (1 << 52) - 512)
 	key, kok = lattice_key(-half_in)
 	testing.expect(t, kok && key == -((1 << 52) - 512))
+	key, kok = lattice_key(1)
+	testing.expect(t, kok && key == 1024, "unit coordinate keys to one lattice step")
+	key, kok = lattice_key(-1)
+	testing.expect(t, kok && key == -1024)
 
 	// A range wholly inside one surrogate pair collapses to the empty range
 	// at the pair start; a range running past the terminal unit clamps to it.

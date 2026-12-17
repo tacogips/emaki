@@ -549,6 +549,16 @@ MUTANTS = [
      "if snapped_slot_doc(slots[mid], scroll) >= clip_bottom {",
      "if snapped_slot_doc(slots[mid], scroll) > clip_bottom {", "slot window mismatch:",
      "publication_window_rows_counterexamples"),
+    ("row_window_rows_touching_bottom", "publication.odin", "if rows[mid].y >= clip_bottom {",
+     "if rows[mid].y > clip_bottom {", "row window mismatch:",
+     "publication_window_rows_counterexamples"),
+    ("slot_window_rows_touching_top", "publication.odin",
+     "if snapped_slot_doc(slots[mid], scroll) + slots[mid].h > clip_top {",
+     "if snapped_slot_doc(slots[mid], scroll) + slots[mid].h >= clip_top {", "slot window mismatch:",
+     "publication_window_rows_counterexamples"),
+    ("count_plus_one", "vim.odin", "min(st.count * 10 + u32(key - '0'), COUNT_MAX)",
+     "min(st.count * 10 + u32(key - '0') + 1, COUNT_MAX)", "count mismatch:",
+     "lean_vectors_match_production_helpers"),
 ]
 
 

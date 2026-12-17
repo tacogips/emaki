@@ -905,6 +905,15 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 			testing.expect(t, pixel_is(back_img, 15, 4, {0, 255, 0}),
 				"1x readback after scale back to 1x")
 		}
+		// A width-only change takes the same configure retirement: the
+		// live stamp dies at resize and the next prepare republishes live.
+		testing.expect_value(t, surface_resize(&s, 120, 24, 1), Error.None)
+		_, width_retired := host.frame(&h, back_stamp)
+		testing.expect(t, !width_retired, "width-only resize retires old stamp immediately")
+		width_stamp, width_err := surface_prepare_published(&s)
+		testing.expect_value(t, width_err, Error.None)
+		_, width_live := host.frame(&h, width_stamp)
+		testing.expect(t, width_live, "stamp live after width resize prepare")
 	}
 
 	// Whitespace-only selection: a shaped row whose selected bytes carry

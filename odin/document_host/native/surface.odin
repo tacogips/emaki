@@ -152,16 +152,18 @@ surface_resize :: proc(s: ^Surface, width, height: i32, scale: f32) -> Error {
 	if width < 0 || height < 0 || math.is_nan(scale) || math.is_inf(scale) || scale <= 0 {
 		return .Bad_Input
 	}
-	// A backing-scale change alone retires the Host publication and advances
-	// its geometry epoch (design.md): configure updates scale, bumps
-	// row_revision and invalidates the DV pair, so host.frame(old_stamp)
-	// is false immediately. The retained per-line plans (keyed by logical
-	// inputs) stay reusable on the next cold prepare; no reshaping needed.
-	scale_changed := s.has_metrics && s.scale != scale
+	// A backing-scale or width change alone retires the Host publication
+	// and advances its geometry epoch (design.md): configure updates the
+	// metrics, bumps row_revision and invalidates the DV pair, so
+	// host.frame(old_stamp) is false immediately. Height-only changes are
+	// retired by set_viewport below. The retained per-line plans (keyed by
+	// logical inputs and logical width) stay reusable on the next cold
+	// prepare; a scale-only change needs no reshaping.
+	geometry_changed := s.has_metrics && (s.width != width || s.scale != scale)
 	s.width, s.height, s.scale, s.has_metrics = width, height, scale, true
 	s.prepared = false
 	s.has_stamp = false
-	if scale_changed && width >= 1 && height >= 1 {
+	if geometry_changed && width >= 1 && height >= 1 {
 		if e := dh.configure(s.host, {width = f32(width), height = f32(height), scale = scale, fit = s.fit}); e != .None {
 			return .Host
 		}

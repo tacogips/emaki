@@ -309,19 +309,28 @@ visible_slot_window :: proc(slots: []host.Media_Slot, scroll: f64, height: f64) 
 	return vf, max(lo, vf)
 }
 
-// marker_overlaps reports whether any element in the document-sorted slice
-// has its 3-byte marker intersecting [gf, gt), by binary search on pos.
+// marker_first_after returns the index of the first element whose 3-byte
+// marker ends after `from`, by binary search on pos. Run splitting starts
+// there instead of scanning every earlier element for every run.
 @(private)
-marker_overlaps :: proc(sorted: []rich.Rich_Element, gf, gt: uint) -> bool {
+marker_first_after :: proc(sorted: []rich.Rich_Element, from: uint) -> int {
 	lo, hi := 0, len(sorted)
-	for lo < hi { // first element with pos+3 > gf
+	for lo < hi {
 		mid := lo + (hi - lo) / 2
-		if sorted[mid].pos + 3 > gf {
+		if sorted[mid].pos + 3 > from {
 			hi = mid
 		} else {
 			lo = mid + 1
 		}
 	}
+	return lo
+}
+
+// marker_overlaps reports whether any element in the document-sorted slice
+// has its 3-byte marker intersecting [gf, gt), by binary search on pos.
+@(private)
+marker_overlaps :: proc(sorted: []rich.Rich_Element, gf, gt: uint) -> bool {
+	lo := marker_first_after(sorted, gf)
 	for i := lo; i < len(sorted) && sorted[i].pos < gt; i += 1 {
 		if sorted[i].pos < gt && gf < sorted[i].pos + 3 {
 			return true
@@ -516,7 +525,7 @@ surface_prepare_warm :: proc(s: ^Surface) -> (stamp: host.Stamp, err: Error, han
 				abs_to := ln.range.from + run.bytes.to
 				ry0 := i32(math.floor(f64(run.rect.y) + dy))
 				seg_from := abs_from
-				for el in sorted_els {
+				for el in sorted_els[marker_first_after(sorted_els, seg_from):] {
 					if el.pos + 3 <= seg_from {
 						continue
 					}
@@ -587,7 +596,7 @@ surface_prepare_warm :: proc(s: ^Surface) -> (stamp: host.Stamp, err: Error, han
 	pub_free(s)
 	s.pub_raw, s.pub_clip = raw_owned, clip_owned
 	snap, snap_ok := host.snapshot(s.host)
-	ticket_now, ticket_err := host.row_ticket(s.host)
+	ticket_now, ticket_err = host.row_ticket(s.host)
 	if !snap_ok || ticket_err != .None {
 		return {}, fail_published(s), true
 	}
@@ -892,22 +901,44 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	if !slots_ok || !scroll_ok {
 		return {}, fail_published(s)
 	}
-	visible_idx := make([dynamic]int, 0, len(rows), scratch)
+	visible_idx := make([dynamic]int, 0, 16, scratch)
 	{
-		bands := make([]host.Band, len(rows), scratch)
-		for r, bi in rows {
-			bands[bi] = {r.y, r.h}
+		// Binary-search the row bands directly: no O(N) Band copy.
+		ct, cb := f64(scroll), f64(scroll) + f64(s.height)
+		vf, vl := 0, 0
+		if ct < cb {
+			lo, hi := 0, len(rows)
+			for lo < hi { // first row with bottom > clip top
+				mid := lo + (hi - lo) / 2
+				if rows[mid].y + rows[mid].h > ct {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			vf = lo
+			hi = len(rows)
+			for lo < hi { // first row with top >= clip bottom
+				mid := lo + (hi - lo) / 2
+				if rows[mid].y >= cb {
+					hi = mid
+				} else {
+					lo = mid + 1
+				}
+			}
+			vl = max(lo, vf)
 		}
-		vf, vl := host.row_window(bands, f64(scroll), f64(scroll) + f64(s.height))
 		for i in vf ..< vl {
 			append(&visible_idx, i)
 		}
 	}
 	sorted_els := sorted_cached
+	csf, csl := visible_slot_window(slots, f64(scroll), f64(s.height))
+	visible_slots := max(csl - csf, 0)
 	geo_rows := make([]dv.Layout_Row, len(visible_idx), scratch)
-	geo_media := make([dynamic]dv.Media, 0, len(slots), scratch)
-	pub_raw_list := make([dynamic]rl.Media, 0, len(slots), scratch)
-	pub_clip_list := make([dynamic]rl.Media, 0, len(slots), scratch)
+	geo_media := make([dynamic]dv.Media, 0, visible_slots, scratch)
+	pub_raw_list := make([dynamic]rl.Media, 0, visible_slots, scratch)
+	pub_clip_list := make([dynamic]rl.Media, 0, visible_slots, scratch)
 	for ri2, k in visible_idx {
 		r := rows[ri2]
 		li := int(row_line[ri2])
@@ -933,7 +964,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 			// Split at marker boundaries: emit the parts outside markers
 			// with x extents from shaped glyphs (or bracketing stops).
 			seg_from := abs_from
-			for el in sorted_els {
+			for el in sorted_els[marker_first_after(sorted_els, seg_from):] {
 				if el.pos + 3 <= seg_from {
 					continue
 				}
@@ -956,7 +987,6 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		}
 		geo_rows[k] = dv.Layout_Row{line = row_line[ri2], wrap_index = row_wrap[ri2], from = r.start, to = r.end, box = box, runs = runs[:]}
 	}
-	csf, csl := visible_slot_window(slots, f64(scroll), f64(s.height))
 	for slot in slots[csf:csl] {
 		box, raw_m, clip_m, mok := media_geo(slot, f64(scroll), s.width, s.height)
 		if !mok {
