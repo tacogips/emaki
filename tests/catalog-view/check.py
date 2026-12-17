@@ -18,11 +18,12 @@ fresh .raven/catalog-view-run.* directory, all failures fail closed):
               one mutation each, with the exact predicted difference set
   native      odin test of odin/catalog_view, debug -o:none and -o:speed, -vet, bounds checks,
               memory tracking and fail-on-bad-memory; expected test count from the sources
+  pixels      independent RGBA probes in both modes and staged order and clipping controls
   consumer    external consumer built with -collection:emaki=odin -vet and run
   deps        .agents/skills/odin-package-design/scripts/deps.py closure check
 
 NOT covered by this driver (see implementation.md, "Outstanding gaps"): Quint model and ITF
-replay, real GPU pixel captures, deterministic gated-worker stale-completion traces, the
+replay, deterministic gated-worker stale-completion traces, the
 large-document work measurements as a gate, and the cache-pressure protection policy.
 """
 
@@ -649,19 +650,26 @@ def require_withdrawal_regressions(source):
 
 
 def stage_native(g, lean):
+    import pixels
+    import pixel_controls
+
     sources = [p for p in TEST_SOURCES if p.parent == PKG]
     require_withdrawal_regressions((PKG / "regress_test.odin").read_text())
     expected = native_test_inventory([p.read_text() for p in sources],
                                      (PKG / "gpu_test.odin").read_text())
     g.facts["native_tests_expected"] = expected
     for mode in ("none", "speed"):
+        folder = g.evidence / f"pixels-{mode}"
+        folder.mkdir()
         out_bin = g.evidence / f"catalog_view_{mode}.test"
         _, out, err = g.run(f"native-{mode}", [
             "odin", "test", PKG, "-vet", "-debug", f"-o:{mode}", "-define:ODIN_TEST_TRACK_MEMORY=true",
             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{out_bin}"],
-            extra_env={"MTL_DEBUG_LAYER": "1"})
+            extra_env={"MTL_DEBUG_LAYER": "1", "CATALOG_PIXELS": str(folder)})
         g.facts[f"native_{mode}_tests"] = validate_native_output(out + err, expected, f"native-{mode}")
         g.facts[f"snapshots_{mode}"] = check_snapshots(out + err, lean, mode)
+        g.facts[f"pixels_{mode}"] = pixels.verify(folder)
+    pixel_controls.exercise(g, ROOT, validate_native_output)
 
 
 def stage_consumer(g):
@@ -835,7 +843,7 @@ def main():
         # These requirements need actual executable checks, not an inventory or a
         # passing partial suite. Remove this failure only when those checks exist.
         raise Fail("acceptance incomplete: Quint public-transition replay, cache-pressure isolation, "
-                   "full GPU overlay controls, and remaining Lean/closure checks are not gated")
+                   "and remaining Lean/closure checks are not gated")
     except Fail as exc:
         error = str(exc)
         g.say(f"FAIL: {error}")

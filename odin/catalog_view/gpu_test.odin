@@ -10,6 +10,8 @@ package catalog_view
 
 import "base:intrinsics"
 import "core:mem"
+import "core:fmt"
+import "core:os"
 import "core:testing"
 import grid "../page_catalog"
 import page "../page"
@@ -62,6 +64,7 @@ genv_init :: proc(t: ^testing.T, e: ^Env, count: u32, device: ^gfx.Device) -> bo
 	mem.tracking_allocator_init(&e.tr, context.allocator)
 	e.alloc = mem.tracking_allocator(&e.tr)
 	e.fx.count = count
+	e.fx.patches = true
 	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = 256 * 1024 * 1024}, device, e.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
 		return false
 	}
@@ -78,7 +81,7 @@ Readback :: struct {
 	px:   []u8, // RGBA, temp allocated
 }
 
-draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int) -> (img: Readback, ok: bool) {
+draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int, label: string) -> (img: Readback, ok: bool) {
 	id, perr := prepare(h, &r.gpu)
 	if !testing.expect_value(t, perr, Error.None) {return}
 	w, hh := 248 * scale, 200 * scale
@@ -136,6 +139,12 @@ draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int) -> (img: R
 	// ticket. Do not let a successful readback hide a leaked frame or lease.
 	if !testing.expect_value(t, e.reg.live_tickets, 0) {return}
 	if !testing.expect_value(t, e.reg.live_leases, 0) {return}
+	if dir := os.get_env("CATALOG_PIXELS", context.temp_allocator); dir != "" {
+		path := fmt.tprintf("%s/%dx-%s.rgba", dir, scale, label)
+		if !testing.expectf(t, os.write_entire_file(path, bytes) == nil, "capture %s", path) {
+			return
+		}
+	}
 	return Readback{w, hh, bytes}, true
 }
 
@@ -218,7 +227,7 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	// A failed capture must not leave the worker blocked when the deferred view and
 	// cache cleanup run. Defers run in reverse order, so release it before close.
 	defer intrinsics.atomic_store(&env.fx.gate, false)
-	first, ok := draw(t, &rig, &env, h, scale)
+	first, ok := draw(t, &rig, &env, h, scale, "paper")
 	if !ok {return}
 	placeholder := px_at(first, scale, cx, cy)
 	testing.expectf(t, !close_to(placeholder, GCLEAR, 2), "placeholder paper differs from clear: %v", placeholder)
@@ -228,7 +237,7 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	// Release the worker, let thumbnails land, and draw again.
 	intrinsics.atomic_store(&env.fx.gate, false)
 	if !settle(t, &env) {return}
-	second, ok2 := draw(t, &rig, &env, h, scale)
+	second, ok2 := draw(t, &rig, &env, h, scale, "image")
 	if !ok2 {return}
 	real := px_at(second, scale, cx, cy)
 	testing.expectf(t, !close_to(real, GCLEAR, 2), "thumbnail is not clear: %v", real)
@@ -246,13 +255,13 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	hover_color := [4]u8{0x19, 0x9c, 0x91, 255}
 	testing.expectf(t, close_to(px_at(second, scale, band_x, inner_y), focus_color, 3), "initial focus band")
 	pointer_move(h, {}, grid.Point{cx, cy})
-	hovered, hok := draw(t, &rig, &env, h, scale)
+	hovered, hok := draw(t, &rig, &env, h, scale, "hover")
 	if !hok {return}
 	testing.expectf(t, close_to(px_at(hovered, scale, band_x, outer_y), hover_color, 3), "hover outer band")
 	testing.expectf(t, close_to(px_at(hovered, scale, band_x, inner_y), focus_color, 3), "focus remains inside hover")
 	testing.expectf(t, !close_to(px_at(second, scale, band_x, outer_y), hover_color, 3), "hover negative control")
 	pointer_leave(h)
-	unhovered, uok := draw(t, &rig, &env, h, scale)
+	unhovered, uok := draw(t, &rig, &env, h, scale, "leave")
 	if !uok {return}
 	testing.expectf(t, close_to(px_at(unhovered, scale, band_x, outer_y), px_at(second, scale, band_x, outer_y), 3), "leaving removes hover")
 	testing.expectf(t, close_to(px_at(unhovered, scale, band_x, inner_y), focus_color, 3), "leaving preserves focus")
@@ -262,7 +271,7 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 		{id = 1, page = pg0, rects = []page.Norm_Rect{{0, 0, u16(page.NORM_SCALE), u16(page.NORM_SCALE)}}, rgba = {1, 0, 0, 0.5}},
 	}
 	testing.expect_value(t, set_highlights(h, hs), Error.None)
-	third, ok3 := draw(t, &rig, &env, h, scale)
+	third, ok3 := draw(t, &rig, &env, h, scale, "red")
 	if !ok3 {return}
 	hl := px_at(third, scale, cx, cy)
 	testing.expectf(t, hl[0] > real[0] && !close_to(hl, real, 8), "highlight tint %v over %v", hl, real)
@@ -274,19 +283,19 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	testing.expectf(t, close_to(px_at(third, scale, outside_pt.x, outside_pt.y), GCLEAR, 2), "highlight does not leak outside")
 	// Two overlapping records must retain input order. Both are translucent, so
 	// reversing them produces a different, independently calculated pixel.
-	blue := page.Page_Highlight{id = 2, page = pg0, rects = hs[0].rects, rgba = {0, 0, 1, 0.5}}
+	blue := page.Page_Highlight{id = 2, page = pg0, rects = []page.Norm_Rect{{1500, 1000, 9500, 9000}}, rgba = {0, 0, 1, 0.5}}
 	pair := [2]page.Page_Highlight{hs[0], blue}
 	red_color := [4]f32{1, 0, 0, 127.0 / 255}
 	blue_color := [4]f32{0, 0, 1, 127.0 / 255}
 	testing.expect_value(t, set_highlights(h, pair[:]), Error.None)
-	forward, fok := draw(t, &rig, &env, h, scale)
+	forward, fok := draw(t, &rig, &env, h, scale, "forward")
 	if !fok {return}
 	fp := px_at(forward, scale, cx, cy)
 	fwant := gblend(gblend(real, red_color), blue_color)
 	testing.expectf(t, close_to(fp, fwant, 3), "red then blue: got %v want %v", fp, fwant)
 	pair[0], pair[1] = pair[1], pair[0]
 	testing.expect_value(t, set_highlights(h, pair[:]), Error.None)
-	reverse, rok := draw(t, &rig, &env, h, scale)
+	reverse, rok := draw(t, &rig, &env, h, scale, "reverse")
 	if !rok {return}
 	rp := px_at(reverse, scale, cx, cy)
 	rwant := gblend(gblend(real, blue_color), red_color)
@@ -296,7 +305,7 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	// The selection stroke is open and is painted over the highlights. Use an
 	// L-shaped capture so the absent closing diagonal has an independent control.
 	testing.expect_value(t, set_mode(h, .Select), Error.None)
-	lasso_base, lbok := draw(t, &rig, &env, h, scale)
+	lasso_base, lbok := draw(t, &rig, &env, h, scale, "base")
 	if !lbok {return}
 	left := pane.x + cell.left
 	top := pane.y + cell.top
@@ -304,12 +313,12 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	height := cell.bottom - cell.top
 	a := grid.Point{left + width * 0.2, top + height * 0.2}
 	b := grid.Point{left + width * 0.8, top + height * 0.2}
-	c := grid.Point{left + width * 0.8, top + height * 0.8}
+	c := grid.Point{left + width * 0.8, top + height * 0.65}
 	down := pointer_down(h, a)
 	if !testing.expect(t, down.capture.serial != 0, "lasso capture armed") {return}
 	pointer_move(h, down.capture, b)
 	pointer_move(h, down.capture, c)
-	lasso, lok := draw(t, &rig, &env, h, scale)
+	lasso, lok := draw(t, &rig, &env, h, scale, "stroke")
 	if !lok {return}
 	// Search a small neighborhood on the horizontal segment to tolerate sample
 	// coverage at fractional logical coordinates. The center of the implied
@@ -340,9 +349,14 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	diagonal_x, diagonal_y := (a.x + c.x) / 2, (a.y + c.y) / 2
 	testing.expectf(t, close_to(px_at(lasso, scale, diagonal_x, diagonal_y), px_at(lasso_base, scale, diagonal_x, diagonal_y), 3), "lasso has no closing edge")
 	testing.expectf(t, close_to(px_at(lasso, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "lasso respects inherited clip")
+	// Extend the stroke through the bottom of the inherited clip so the
+	// second capture distinguishes a clipped endpoint from a missing segment.
+	pointer_move(h, down.capture, grid.Point{c.x, top + height * 0.90})
+	_, extended := draw(t, &rig, &env, h, scale, "clipped")
+	if !extended {return}
 	cancelled := cancel(h)
 	testing.expect(t, cancelled.release_capture, "cancel releases lasso capture")
-	after_cancel, acok := draw(t, &rig, &env, h, scale)
+	after_cancel, acok := draw(t, &rig, &env, h, scale, "cancel")
 	if !acok {return}
 	for dy in -2 ..= 2 {
 		for dx in -2 ..= 2 {

@@ -975,3 +975,20 @@ regression passed, while both GPU tests failed because `gt.init` returned
 stages were not reached. The independent reader and package checks and full
 suite were not rerun. Cache-pressure isolation, Quint public replay, complete
 GPU evidence and the remaining review findings still block acceptance.
+
+### Independent Metal captures
+
+The native stage now saves 11 RGBA frames at each of 1× and 2× in each
+build mode. The Python probes check asymmetric source patches, label ink,
+hover and focus, both highlight orders, the open lasso before and across
+the clip edge, and cancellation. Both native builds passed 127 tests each
+with Metal validation and memory tracking. The probes passed on all 44
+frames.
+
+The control stage builds a separate source mirror and checks compiler
+inputs. Reversing the highlight loop swapped both overlap images and failed
+both native cases. Replacing the inherited image clip with the full bounds
+passed the native assertions but failed the independent probe at (64,130)
+at both scales. After each restoration all 22 frame hashes matched the
+baseline. This verifies the overlay checks in isolation. The full gate
+still requires the remaining replay, pressure and proof checks.

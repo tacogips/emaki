@@ -20,6 +20,7 @@ import rd "../pdf_reader"
 FIX_ID :: u64(0xCA7A)
 
 Fixture :: struct {
+	patches: bool, // opaque asymmetric test image for hardware readback
 	all_meta: bool, // pressure fixtures need every thumbnail to be renderable
 	allow_first: bool, // release just the first job while the replacement waits
 	late_bitmap: bool, // immutable after the first request
@@ -89,8 +90,20 @@ fix_render :: proc(state: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, all
 	if res != .None {
 		return {}, {}, res
 	}
-	for i in 0 ..< len(bm.pixels) {
-		bm.pixels[i] = u8(0x80 + pg % 64)
+	if f.patches {
+		for y in 0 ..< int(h) {
+			for x in 0 ..< int(w) {
+				i := (y * int(w) + x) * 4
+				bm.pixels[i + 0] = 32 if x < int(w)/3 else 96
+				bm.pixels[i + 1] = 192 if y < int(h)/3 else 64
+				bm.pixels[i + 2] = u8(120 + pg % 64)
+				bm.pixels[i + 3] = 255
+			}
+		}
+	} else {
+		for i in 0 ..< len(bm.pixels) {
+			bm.pixels[i] = u8(0x80 + pg % 64)
+		}
 	}
 	if f.late_bitmap {
 		bm.pixels[0] = u8(ordinal)
