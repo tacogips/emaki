@@ -52,5 +52,22 @@ class Inputs(unittest.TestCase):
                     verify.validate_vectors("\n".join(invalid))
 
 
+class TrackedImages(unittest.TestCase):
+    def test_requires_the_instrumented_path(self):
+        evidence = [
+            "Metal API Validation Enabled", "Memory tracking is enabled.",
+            "EMPTY_ROW_IMAGES created=4 retired=2 released=4",
+            "Finished 1 test in 45ms. The test was successful.",
+        ]
+        valid = "\n".join(evidence)
+        verify.validate_tracked(valid)
+        for invalid in [valid.replace("released=4", "released=3"),
+                        valid.replace("retired=2", "retired=0"),
+                        valid.replace("created=4", "created=2"), valid + "\n" + evidence[2],
+                        *[valid.replace(line, "") for line in evidence]]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                verify.validate_tracked(invalid)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -100,6 +100,37 @@ def validate(task, text, start):
             raise ValueError(f"{task} missing Lean or Quint evidence")
 
 
+def validate_tracked(text):
+    evidence = re.findall(r"^EMPTY_ROW_IMAGES created=(\d+) retired=(\d+) released=(\d+)$", text, re.M)
+    if len(evidence) != 1 or text.count("EMPTY_ROW_IMAGES") != 1:
+        raise ValueError("missing or duplicate empty-row observer evidence")
+    created, retired, released = map(int, evidence[0])
+    if not (created == released == 2 * retired and retired > 0):
+        raise ValueError("incorrect empty-row image accounting")
+    if ("Metal API Validation Enabled" not in text or "Memory tracking is enabled" not in text
+            or len(re.findall(r"^Finished 1 test in .+? The test was successful\.$", text, re.M)) != 1):
+        raise ValueError("incomplete tracked Metal test")
+
+
+def tracked_images(run, index):
+    for mode in ("none", "speed"):
+        log = run / f"tracked-images-{mode}.log"
+        cmd = ["mise", "exec", "--", "odin", "test", "odin/terminal/view", "-vet", f"-o:{mode}",
+               "-define:TERMINAL_TRACK_IMAGES=true", "-define:ODIN_TEST_TRACK_MEMORY=true",
+               "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+               "-define:ODIN_TEST_NAMES=terminal_view.gpu_empty_row_work_counts",
+               f"-out:{run}/tracked-images-{mode}"]
+        print("tracked-images", mode, log, file=index, flush=True)
+        with log.open("x") as stream:
+            print(cmd, file=stream, flush=True)
+            status = subprocess.run(cmd, env=dict(os.environ, MTL_DEBUG_LAYER="1", MISE_JOBS="1"),
+                                    stdout=stream, stderr=subprocess.STDOUT, timeout=1200).returncode
+        print("exit", status, file=index, flush=True)
+        if status:
+            raise ValueError(f"tracked images {mode} failed with {status}")
+        validate_tracked(log.read_text())
+
+
 def main():
     os.chdir(Path(__file__).resolve().parents[3])
     base = Path(".raven")
@@ -122,6 +153,8 @@ def main():
                 if status:
                     break
                 validate(task, log.read_text(), start)
+                if task == "test:terminal-native":
+                    tracked_images(run, out)
                 check_inputs(original)
             else:
                 passed = True
