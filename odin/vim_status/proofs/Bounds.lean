@@ -793,3 +793,218 @@ theorem pixel_charge_division (width height : Nat)
 #print axioms write_length_accept
 #print axioms pixel_charge_division
 end VimStatus
+
+namespace VimStatus
+
+/-- Exact-arithmetic shadow of `edge_to_pixel(e, L, N) =
+    clamp(ceil((e / L) * N - 1 / 2), 0, N)` for natural `e`, `L`, `N`.
+    `ceil((2eN - L) / (2L))` is `0` after clamping when `2eN ≤ L`, and the
+    positive ceiling `(2eN + L - 1) / (2L)` otherwise.  This is the exact
+    rational projection; evaluating it in f64 and narrowing the logical edge
+    to f32 in `split` are IEEE behaviors kept outside the theorems and are
+    covered independently by the differential vectors. -/
+def projEdge (e L N : Nat) : Nat :=
+  min N (if 2 * e * N ≤ L then 0 else (2 * e * N + L - 1) / (2 * L))
+
+theorem projEdge_le (e L N : Nat) : projEdge e L N ≤ N := Nat.min_le_left ..
+
+theorem projEdge_mono (e₁ e₂ L N : Nat) (h : e₁ ≤ e₂) :
+    projEdge e₁ L N ≤ projEdge e₂ L N := by
+  have hmul : 2 * e₁ * N ≤ 2 * e₂ * N :=
+    Nat.mul_le_mul_right N (Nat.mul_le_mul_left 2 h)
+  unfold projEdge
+  by_cases h₂ : 2 * e₂ * N ≤ L
+  · have h₁ : 2 * e₁ * N ≤ L := by omega
+    simp [h₁, h₂]
+  · by_cases h₁ : 2 * e₁ * N ≤ L
+    · simp only [h₁, h₂, ↓reduceIte]
+      have h0 : min N 0 = 0 := by omega
+      rw [h0]
+      exact Nat.zero_le _
+    · simp only [h₁, h₂, ↓reduceIte]
+      have hdiv : (2 * e₁ * N + L - 1) / (2 * L) ≤ (2 * e₂ * N + L - 1) / (2 * L) :=
+        Nat.div_le_div_right (by omega)
+      omega
+
+/-- The split clamp `edge ≤ L * (N - 1) / N` keeps the projected seam below
+    the last pixel row, so the bar retains at least one pixel row. -/
+theorem projEdge_lt_of_split_clamp (e L N : Nat) (hL : 0 < L) (hN : 0 < N)
+    (hclamp : e * N ≤ (N - 1) * L) : projEdge e L N < N := by
+  unfold projEdge
+  by_cases hsmall : 2 * e * N ≤ L
+  · simp only [hsmall, ↓reduceIte]
+    omega
+  · simp only [hsmall, ↓reduceIte]
+    have hdiv : (2 * e * N + L - 1) / (2 * L) < N := by
+      apply Nat.div_lt_of_lt_mul
+      have h2 : 2 * e * N ≤ 2 * ((N - 1) * L) := by
+        rw [Nat.mul_assoc 2 e N]
+        exact Nat.mul_le_mul_left 2 hclamp
+      have hNL : N * L = (N - 1) * L + L := by
+        calc N * L = ((N - 1) + 1) * L := by rw [Nat.sub_add_cancel hN]
+          _ = (N - 1) * L + L := by rw [Nat.add_mul, Nat.one_mul]
+      have hN2 : (2 * L) * N = 2 * ((N - 1) * L) + 2 * L := by
+        calc (2 * L) * N = 2 * (L * N) := Nat.mul_assoc 2 L N
+          _ = 2 * (N * L) := by rw [Nat.mul_comm L N]
+          _ = 2 * ((N - 1) * L + L) := by rw [hNL]
+          _ = 2 * ((N - 1) * L) + 2 * L := Nat.mul_add 2 _ _
+      rw [hN2]
+      omega
+    exact Nat.lt_of_le_of_lt (Nat.min_le_right N _) hdiv
+
+/-- Integer shadow of the `split` edge clamp: at least a quarter of the
+    height survives the `height - 25` alternative, and the upper clamp is
+    the exact `(N - 1) / N` share used by production for `N ≥ 2`. -/
+def splitEdge (L N : Nat) : Nat :=
+  min (max (L - 25) (L / 4)) ((N - 1) * L / N)
+
+theorem splitEdge_positive (L N : Nat)
+    (hlower : 0 < max (L - 25) (L / 4)) (hup : (N - 1) * L / N ≠ 0) :
+    0 < splitEdge L N := by
+  unfold splitEdge
+  exact Nat.lt_min.mpr ⟨hlower, Nat.pos_of_ne_zero hup⟩
+
+theorem splitEdge_clamp (L N : Nat) :
+    splitEdge L N * N ≤ (N - 1) * L := by
+  unfold splitEdge
+  have hle : min (max (L - 25) (L / 4)) ((N - 1) * L / N) ≤ (N - 1) * L / N :=
+    Nat.min_le_right ..
+  have hmul := Nat.mul_le_mul_right N hle
+  exact Nat.le_trans hmul (Nat.div_mul_le_self _ _)
+
+theorem splitEdge_quarter (L N : Nat) :
+    L / 4 ≤ max (L - 25) (L / 4) ∧ splitEdge L N ≤ max (L - 25) (L / 4) :=
+  ⟨Nat.le_max_right .., Nat.min_le_left ..⟩
+
+/-- With the production clamp the exact seam stays inside the target and
+    the bar keeps a positive pixel height, for every positive logical
+    height and pixel height. -/
+theorem split_seam_inside (L N : Nat) (hL : 0 < L) (hN : 0 < N) :
+    projEdge (splitEdge L N) L N < N ∧ 0 < N - projEdge (splitEdge L N) L N := by
+  have h := projEdge_lt_of_split_clamp (splitEdge L N) L N hL hN
+    (splitEdge_clamp L N)
+  exact ⟨h, by omega⟩
+
+/-- Monotone projection, as `edge_to_pixel` requires: a larger logical edge
+    never projects to a smaller pixel, and both split edges partition the
+    pixel target (editor rows plus bar rows). -/
+theorem projEdge_partition (e L N : Nat) : projEdge e L N + (N - projEdge e L N) = N := by
+  have h := projEdge_le e L N
+  omega
+
+#print axioms projEdge_le
+#print axioms projEdge_mono
+#print axioms projEdge_lt_of_split_clamp
+#print axioms splitEdge_positive
+#print axioms splitEdge_clamp
+#print axioms splitEdge_quarter
+#print axioms split_seam_inside
+#print axioms projEdge_partition
+end VimStatus
+
+namespace VimStatus
+
+/-- UTF-8 encoding width of a code point by its range, and scalar validity
+    (below `0x110000`, excluding surrogates).  The Odin decoder is kept
+    outside the theorems; these width facts are the contract the sanitizer
+    and budget selection rely on for decoded scalars. -/
+def utf8Width (cp : Nat) : Nat :=
+  if cp < 0x80 then 1
+  else if cp < 0x800 then 2
+  else if cp < 0x10000 then 3
+  else if cp < 0x110000 then 4
+  else 0
+
+def validScalar (cp : Nat) : Prop :=
+  cp < 0x110000 ∧ ¬ (0xD800 ≤ cp ∧ cp ≤ 0xDFFF)
+
+theorem utf8Width_ranges (cp : Nat) :
+    (cp < 0x80 → utf8Width cp = 1) ∧
+    (0x80 ≤ cp ∧ cp < 0x800 → utf8Width cp = 2) ∧
+    (0x800 ≤ cp ∧ cp < 0x10000 → utf8Width cp = 3) ∧
+    (0x10000 ≤ cp ∧ cp < 0x110000 → utf8Width cp = 4) ∧
+    (0x110000 ≤ cp → utf8Width cp = 0) := by
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩
+  · unfold utf8Width
+    simp only [h, ↓reduceIte]
+  · obtain ⟨h1, h2⟩ := h
+    unfold utf8Width
+    have hn1 : ¬ cp < 0x80 := by omega
+    simp only [hn1, h2, ↓reduceIte]
+  · obtain ⟨h1, h2⟩ := h
+    unfold utf8Width
+    have hn1 : ¬ cp < 0x80 := by omega
+    have hn2 : ¬ cp < 0x800 := by omega
+    simp only [hn1, hn2, h2, ↓reduceIte]
+  · obtain ⟨h1, h2⟩ := h
+    unfold utf8Width
+    have hn1 : ¬ cp < 0x80 := by omega
+    have hn2 : ¬ cp < 0x800 := by omega
+    have hn3 : ¬ cp < 0x10000 := by omega
+    simp only [hn1, hn2, hn3, h2, ↓reduceIte]
+  · unfold utf8Width
+    have hn1 : ¬ cp < 0x80 := by omega
+    have hn2 : ¬ cp < 0x800 := by omega
+    have hn3 : ¬ cp < 0x10000 := by omega
+    have hn4 : ¬ cp < 0x110000 := by omega
+    simp only [hn1, hn2, hn3, hn4, ↓reduceIte]
+
+theorem utf8Width_pos_of_valid (cp : Nat) (h : validScalar cp) :
+    1 ≤ utf8Width cp ∧ utf8Width cp ≤ 4 := by
+  unfold validScalar at h
+  obtain ⟨hlo, _hsur⟩ := h
+  have hr := utf8Width_ranges cp
+  by_cases c1 : cp < 0x80
+  · rw [hr.1 c1]; omega
+  · by_cases c2 : cp < 0x800
+    · rw [hr.2.1 ⟨by omega, c2⟩]; omega
+    · by_cases c3 : cp < 0x10000
+      · rw [hr.2.2.1 ⟨by omega, c3⟩]; omega
+      · by_cases c4 : cp < 0x110000
+        · rw [hr.2.2.2.1 ⟨by omega, c4⟩]; omega
+        · omega
+
+theorem utf8Width_one_iff (cp : Nat) (h : validScalar cp) :
+    utf8Width cp = 1 ↔ cp < 0x80 := by
+  have hr := utf8Width_ranges cp
+  unfold validScalar at h
+  obtain ⟨hlo, _hsur⟩ := h
+  constructor
+  · intro hw
+    by_cases hlt : cp < 0x80
+    · exact hlt
+    · exfalso
+      have hge : 0x80 ≤ cp := by omega
+      by_cases c2 : cp < 0x800
+      · rw [hr.2.1 ⟨hge, c2⟩] at hw; omega
+      · by_cases c3 : cp < 0x10000
+        · rw [hr.2.2.1 ⟨by omega, c3⟩] at hw; omega
+        · by_cases c4 : cp < 0x110000
+          · rw [hr.2.2.2.1 ⟨by omega, c4⟩] at hw; omega
+          · omega
+  · exact fun hlt => hr.1 hlt
+
+/-- Sanitizing a decoded scalar (control scalars become one space width)
+    never expands its UTF-8 encoding, for every valid scalar. -/
+theorem sanitized_utf8_never_expands (cp : Nat) (h : validScalar cp) :
+    sanitizedWidth cp (utf8Width cp) ≤ utf8Width cp := by
+  have hw := utf8Width_pos_of_valid cp h
+  unfold sanitizedWidth
+  split <;> omega
+
+/-- Control scalars in the sanitizer ranges are exactly the code points
+    whose sanitized width is one byte, regardless of encoding width. -/
+theorem sanitized_control_width (cp : Nat)
+    (hc : cp ≤ 0x1f ∨ (0x7f ≤ cp ∧ cp ≤ 0x9f) ∨ cp = 0x2028 ∨ cp = 0x2029) :
+    sanitizedWidth cp (utf8Width cp) = 1 := by
+  unfold sanitizedWidth
+  by_cases hc' : cp ≤ 0x1f ∨ (0x7f ≤ cp ∧ cp ≤ 0x9f) ∨ cp = 0x2028 ∨ cp = 0x2029
+  · simp only [hc', ↓reduceIte]
+  · exact absurd hc hc'
+
+#print axioms utf8Width_ranges
+#print axioms utf8Width_pos_of_valid
+#print axioms utf8Width_one_iff
+#print axioms sanitized_utf8_never_expands
+#print axioms sanitized_control_width
+end VimStatus

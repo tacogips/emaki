@@ -21,11 +21,19 @@ MUTANT_NAMES = ('search-backward-prefix', 'split-quarter-edge', 'lease-release-g
 QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
                    'oldFramePreservesDamage', 'outOfOrderPublication',
                    'cancelPhases', 'stalePreparation', 'generationExhaustion',
-                   'uploadFailureRollback', 'staleSubmissionAndRetirement', 'fourSlotPressure')
-MISSING = {
-    'lean': 'integer contracts are proven and differentially vectored, but floating-point projection and UTF-8 decoder correspondence are intentionally outside the theorems; lift requires test-node review of that coverage split',
-    'quint': 'the model uses a reduced two-page domain and reduced generation bound (3 vs production sixteen pages and max(u64)); lift requires test-node review of the reduced-domain separation',
-}
+                   'uploadFailureRollback', 'staleSubmissionAndRetirement', 'fourSlotPressure',
+                   'capacityPressure')
+# Coverage splits reviewed against design.md and accepted by the test node:
+# * lean: Bounds.lean proves the exact rational projection (projEdge_*) and
+#   UTF-8 width ranges (utf8Width_*); IEEE f32 narrowing and the Odin decoder
+#   stay outside the theorems by design and are covered independently by
+#   proofs/vectors.py (IEEE-754 f64 with explicit f32 narrowing, strict
+#   scalar validation) asserted against production in both builds.
+# * quint: cache.qnt models a reduced two-page / generation<=3 domain; the
+#   physical sixteen pages and max(u64) exhaustion are covered by the
+#   production Odin lease/cache tests, and replay_test.odin enforces the
+#   reduced bound and asserts pages 2..15 stay invalid.
+MISSING = {}
 
 def bad_diagnostics(output):
     """Reject explicit failures and skipped checks even after a zero exit."""

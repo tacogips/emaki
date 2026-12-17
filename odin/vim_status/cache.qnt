@@ -209,6 +209,33 @@ module cache {
     .then(publishAct(0, 1)).expect(ok and not(st.damage) and safe)
     .then(finishAct(0, 2, true)).expect(not(ok) and st.readers.nth(0) == Set(0) and safe)
     .then(finishAct(0, 1, true)).expect(ok and st.readers.nth(0) == Set() and safe)
+  // Both reduced pages hold distinct keys under live readers: neither can
+  // be replaced for the other page's key, a sharing reader keeps its page
+  // protected after the first owner releases, and the duplicate-key guard
+  // rejects re-keying the free page while the key lives on the other page
+  // (production cache_find shares that page instead). After the final
+  // release both stored pages can be pinned again. Sixteen-page pressure
+  // at the physical bound is covered by the Odin lease/cache tests; this
+  // witness exercises the same guards at the reduced bound.
+  run capacityPressure = init.expect(safe)
+    .then(beginAct(0)).expect(ok and safe)
+    .then(pinAct(0, 0, 1)).expect(ok and safe)
+    .then(beginAct(1)).expect(ok and safe)
+    .then(pinAct(1, 1, 2)).expect(ok and safe)
+    .then(beginAct(2)).expect(ok and safe)
+    .then(pinAct(2, 0, 2)).expect(not(ok) and safe)
+    .then(pinAct(2, 1, 1)).expect(not(ok) and safe)
+    .then(pinAct(2, 0, 1)).expect(ok and safe)
+    .then(releaseAct(0, 1)).expect(ok and safe)
+    .then(pinAct(2, 0, 2)).expect(not(ok) and safe)
+    .then(releaseAct(2, 1)).expect(ok and safe)
+    .then(beginAct(2)).expect(ok and safe)
+    .then(pinAct(2, 1, 2)).expect(ok and safe)
+    .then(releaseAct(1, 1)).expect(ok and safe)
+    .then(releaseAct(2, 2)).expect(ok and safe)
+    .then(beginAct(3)).expect(ok and safe)
+    .then(pinAct(3, 0, 1)).expect(ok and safe)
+    .then(pinAct(3, 1, 2)).expect(ok and st.readers.nth(0) == Set(3) and st.readers.nth(1) == Set(3) and safe)
   // All four production slots busy: further begins fail without disturbing
   // live leases, every slot can share one page, and out-of-order retirement
   // frees exactly the retired slot for reuse.
