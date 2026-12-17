@@ -25,3 +25,14 @@ for mode in none speed; do
   odin test odin/widgets/example -collection:emaki=odin -vet -o:"$mode" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-$mode"
 done
 ```
+
+### Repeated labels
+
+During one update, adjacent labels with equal UTF-8 bytes share a shaped
+line. The font family, size and scale stay fixed for the update. Each item
+still has its own metrics, placement, clip, ID, action and draw. A matching
+line and disabled state may reuse a previously uploaded region if the new
+crop lies entirely inside it. A larger crop or a different text opacity
+requires another raster. These references expire before update returns.
+The lines counter counts actual shapes. The rasters and atlas_uploads
+counters count work performed, while encode reports all visible instances.

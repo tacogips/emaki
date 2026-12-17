@@ -12,6 +12,7 @@ Lines :: struct {
 	allocator: runtime.Allocator,
 	lines: []text.Line,
 	metrics: []widgets.Metric,
+	owners: []int,
 	initialized: int,
 }
 
@@ -19,6 +20,7 @@ Lines :: struct {
 lines_destroy :: proc(s: ^Lines) {
 	if s == nil { return }
 	for i := s.initialized-1; i >= 0; i -= 1 { text.line_destroy(&s.lines[i]) }
+	delete(s.owners, s.allocator)
 	delete(s.metrics, s.allocator)
 	delete(s.lines, s.allocator)
 	s^ = {}
@@ -40,21 +42,32 @@ lines_init :: proc(s: ^Lines, rows: []widgets.Row, count: int, family: string, s
 	if alloc_err != nil { return .Allocation }
 	s.metrics, alloc_err = make([]widgets.Metric, count, allocator)
 	if alloc_err != nil { lines_destroy(s); return .Allocation }
+	s.owners, alloc_err = make([]int, count, allocator)
+	if alloc_err != nil { lines_destroy(s); return .Allocation }
+	// Font and size are fixed within one publication. Adjacent equal UTF-8
+	// labels can borrow one shaped owner, even across an empty row. Only
+	// numeric indices survive this loop. Each item still gets its metrics.
+	previous: string
+	i := 0
 	for row in rows {
 		for item in row.items {
-			if s.initialized == count { lines_destroy(s); return .Invalid_Count }
-			i := s.initialized
-			err := text.line_init(&s.lines[i], item.label, family, size, allocator)
-			if err != .None {
-				lines_destroy(s)
-				if err == .Allocation { return .Allocation }
-				return .Text
+			if i == count { lines_destroy(s); return .Invalid_Count }
+			if i == 0 || item.label != previous {
+				err := text.line_init(&s.lines[s.initialized], item.label, family, size, allocator)
+				if err != .None {
+					lines_destroy(s)
+					if err == .Allocation { return .Allocation }
+					return .Text
+				}
+				s.initialized += 1
+				previous = item.label
 			}
-			s.initialized += 1
-			m := text.line_metrics(&s.lines[i])
+			s.owners[i] = s.initialized - 1
+			m := text.line_metrics(&s.lines[s.owners[i]])
 			s.metrics[i] = {m.advance, m.height}
+			i += 1
 		}
 	}
-	if s.initialized != count { lines_destroy(s); return .Invalid_Count }
+	if i != count { lines_destroy(s); return .Invalid_Count }
 	return .None
 }

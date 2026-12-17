@@ -67,3 +67,25 @@ lines_validate_count_across_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.initialized, 0)
 	lines_destroy(&s)
 }
+
+@(test)
+lines_share_only_identical_adjacent_labels :: proc(t: ^testing.T) {
+	items := [6]widgets.Item{
+		widgets.button(1,"",1), widgets.button(2,"",2),
+		widgets.button(3,"検索",3), widgets.disabled(widgets.button(4,"検索",4)),
+		widgets.button(5,"検索 ",5), widgets.button(6,"検索",6),
+	}
+	rows := [2]widgets.Row{
+		widgets.toolbar({0,0},{0,0,200,40},items[:3]),
+		widgets.toolbar({0,40},{0,40,200,80},items[3:]),
+	}
+	s: Lines
+	if !testing.expect_value(t,lines_init(&s,rows[:],len(items),"",14,context.allocator),widgets.Error.None) {return}
+	defer lines_destroy(&s)
+	testing.expect_value(t,s.initialized,4)
+	for owner,i in ([6]int{0,0,1,1,2,3}) {
+		testing.expect_value(t,s.owners[i],owner)
+		m := text.line_metrics(&s.lines[owner])
+		testing.expect_value(t,s.metrics[i],widgets.Metric{m.advance,m.height})
+	}
+}

@@ -194,7 +194,10 @@ workload :: proc(f: ^gt.Fixture, pal: ^decor.Palette, n, scale: int) {
 			elapsed := i64(time.tick_diff(start, time.tick_now()))
 			require(err == .None && paint.box_count(&h.v) == n, "update")
 			work := paint.last_update_work(&h.v)
-			require(work.lines == u64(n) && work.atlas_uploads == u64(n), "label uploads")
+			expected := u64(1) if n != 0 else u64(0)
+			if i == 2 && n > 1 {expected = 2}
+			require(work.lines == expected && work.rasters == expected && work.atlas_uploads == expected, "label reuse")
+			if i == 0 {fmt.printf("lines=%d rasters=%d atlas_uploads=%d\n",work.lines,work.rasters,work.atlas_uploads)}
 			switch i {
 			case 0: cold = usage(&h.m)
 			case 1: both = usage(&h.m)

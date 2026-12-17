@@ -61,12 +61,44 @@ color :: proc(c: Colors,b: widgets.Box,obs: widgets.Snapshot) -> decor.Rgba {
 	return c.hover if obs.hot == b.id else base
 }
 
+// Valid for one prepare call only. Family, size, scale and palette are
+// fixed for the call. Never retain borrowed label bytes in a render slot.
 @(private)
-label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]int,scale: int,shelf: ^Shelf,work: ^Work) -> widgets.Error {
+Last_Label :: struct {
+	valid, disabled: bool,
+	owner: int,
+	bearing, extent, crop: [2]int,
+	draw: atlas.Draw,
+}
+
+@(private)
+label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]int,scale: int,
+              shelf: ^Shelf,work: ^Work,owner: int,last: ^Last_Label) -> widgets.Error {
 	ink := s.colors.ink
 	if b.disabled {ink = decor.rgba_mul_alpha(ink,0.5)}
 	bm: text.Bitmap
 	f := f64(scale)
+	y := text.baseline_y(text.line_metrics(line),f64(b.rect.top)+4,f64(b.rect.height)-8)
+	pen := [2]int{int(math.floor((f64(b.rect.left)+8)*f+0.5)),int(math.floor(y*f+0.5))}
+	if last.valid && last.disabled == b.disabled && last.owner == owner {
+		// Recalculate the crop in bitmap coordinates. A partial upload can
+		// serve a smaller cut, but must never supply pixels it does not own.
+		placed := pen + last.bearing
+		start := [2]int{max(0,clip[0]-placed.x),max(0,clip[1]-placed.y)}
+		end := [2]int{min(last.extent.x,clip[2]-placed.x),min(last.extent.y,clip[3]-placed.y)}
+		if start.x >= end.x || start.y >= end.y {return .None}
+		delta := start - last.crop
+		if delta.x >= 0 && delta.y >= 0 &&
+		   end.x-last.crop.x <= int(last.draw.size.x) && end.y-last.crop.y <= int(last.draw.size.y) {
+			draw := last.draw
+			draw.atlas += [2]i32{i32(delta.x),i32(delta.y)}
+			draw.size = {i32(end.x-start.x),i32(end.y-start.y)}
+			draw.origin = {i32(placed.x+start.x),i32(placed.y+start.y)}
+			s.draws[s.nd] = draw
+			s.nd += 1
+			return .None
+		}
+	}
 	work.rasters += 1
 	if err := text.rasterize(&bm,line,ink,{f,f},d.allocator); err != .None {
 		if err == .Allocation {return .Allocation}
@@ -74,9 +106,7 @@ label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]in
 	}
 	defer text.bitmap_destroy(&bm)
 	if text.bitmap_empty(&bm) {return .None}
-	y := text.baseline_y(text.line_metrics(line),f64(b.rect.top)+4,f64(b.rect.height)-8)
-	left := int(math.floor((f64(b.rect.left)+8)*f+0.5))+bm.left
-	top := int(math.floor(y*f+0.5))+bm.top
+	left,top := pen.x+bm.left,pen.y+bm.top
 	x0,y0 := max(left,clip[0]),max(top,clip[1])
 	x1,y1 := min(left+bm.width,clip[2]),min(top+bm.height,clip[3])
 	if x0 >= x1 || y0 >= y1 {return .None}
@@ -91,6 +121,9 @@ label :: proc(d: ^View_Data,s: ^Slot,line: ^text.Line,b: widgets.Box,clip: [4]in
 	work.atlas_uploads += 1
 	s.draws[s.nd] = {atlas={i32(region.x),i32(region.y)},size={i32(w),i32(h)},origin={i32(x0),i32(y0)},
 	                  scissor={0,0,u32(s.pixels.x),u32(s.pixels.y)}}
+	last^ = {valid=true, disabled=b.disabled, owner=owner,
+	         bearing={bm.left,bm.top}, extent={bm.width,bm.height},
+	         crop={x0-left,y0-top}, draw=s.draws[s.nd]}
 	s.nd += 1
 	return .None
 }
@@ -108,7 +141,9 @@ upload :: proc(s: ^Slot,work: ^Work) -> widgets.Error {
 @(private)
 prepare :: proc(d: ^View_Data,s: ^Slot,lines: ^Lines,scale: int,work: ^Work) -> widgets.Error {
 	shelf: Shelf
-	for &line,i in lines.lines {
+	last: Last_Label
+	for owner,i in lines.owners {
+		line := &lines.lines[owner]
 		b,ok := widgets.staged_box(&d.state,i)
 		if !ok {return .Scene}
 		if !b.visible {continue}
@@ -126,7 +161,7 @@ prepare :: proc(d: ^View_Data,s: ^Slot,lines: ^Lines,scale: int,work: ^Work) -> 
 		s.fills[s.nf] = {box=mask,clip=mask,color=color(s.colors,b,{}),
 		                 a={4*f,0,0,0},b={x*f,y*f,(x+b.rect.width)*f,(y+b.rect.height)*f}}
 		s.nf += 1
-		if err := label(d,s,&line,b,clip,scale,&shelf,work); err != .None {return err}
+		if err := label(d,s,line,b,clip,scale,&shelf,work,owner,&last); err != .None {return err}
 	}
 	return upload(s,work)
 }
@@ -160,7 +195,7 @@ update :: proc(v: ^View, viewport: [2]f64, scale: int, rows: []widgets.Row,
 	if err := reserve_arrays(s,n,d.allocator); err != .None {return out,err}
 	s.colors = colors
 	s.pixels = {int(viewport.x*f64(scale)),int(viewport.y*f64(scale))}
-	d.work.lines = u64(n)
+	d.work.lines = u64(lines.initialized)
 	if err := prepare(d,s,&lines,scale,&d.work); err != .None {return out,err}
 	result,err := widgets.publish(&d.state)
 	if err != .None {return result,err}
