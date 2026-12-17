@@ -162,6 +162,13 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	if h.closing || h.failed {
 		return false
 	}
+	// AppKit may request another draw before the timer observes the retained
+	// frame. Keep this smoke-only retry pending until the timer has collected
+	// its owners and recorded the wakeup under test.
+	if h.mode == .Smoke && h.smoke.stage == .Pin_Retry &&
+	   h.view.pending_retry && !h.smoke.pin_wake {
+		return true
+	}
 	before := h.view.stats.frames_encoded
 	// Exercise the actual deferred window path without changing the host allocator.
 	inject := h.mode == .Smoke && h.smoke.stage == .Retry && h.smoke.retry_ticks < 2

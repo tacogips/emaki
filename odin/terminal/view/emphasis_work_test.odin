@@ -150,3 +150,58 @@ gpu_emphasis_per_row_work_counts :: proc(t: ^testing.T) {
 	testing.expect_value(t, rescaled.retired, u64(cold.rows + live_labels))
 	testing.expect_value(t, rescaled.shaped, u64(0))
 }
+
+// Empty rows still pass through raster/upload accounting, but have no image
+// ownership and therefore neither draw nor generate image-observer events.
+when TRACK_IMAGES {
+	Empty_Work_Images :: struct { created, retired, released: int }
+	empty_work_created :: proc(data, identity: rawptr) {
+		(^Empty_Work_Images)(data).created += 1
+	}
+	empty_work_retired :: proc(data, identity: rawptr) {
+		(^Empty_Work_Images)(data).retired += 1
+	}
+	empty_work_released :: proc(data, identity: rawptr) {
+		(^Empty_Work_Images)(data).released += 1
+	}
+}
+
+@(test)
+gpu_empty_row_work_counts :: proc(t: ^testing.T) {
+	g: Rig
+	if !rig_open(t, &g, transcript = "ink\n\n\nink") {return}
+	when TRACK_IMAGES {
+		images: Empty_Work_Images
+		g.v.observer = {&images, empty_work_created, empty_work_retired, empty_work_released}
+	}
+	defer rig_close(t, &g)
+	before := snapshot(&g)
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	cold := measure_work(t, &g, before)
+	if !testing.expect(t, cold.all > cold.rows && cold.rows > 0, "fixture requires both empty and textured rows") {return}
+	testing.expect_value(t, cold.raster, u64(cold.all))
+	testing.expect_value(t, cold.upload, u64(cold.all))
+	testing.expect_value(t, cold.sprites, u64(cold.all))
+	testing.expect_value(t, cold.draws, cold.rows)
+	when TRACK_IMAGES {testing.expect_value(t, images.created, cold.rows)}
+	before = snapshot(&g)
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	warm := measure_work(t, &g, before)
+	testing.expect_value(t, warm.raster + warm.upload + warm.sprites, u64(0))
+	testing.expect_value(t, warm.draws, cold.rows)
+	labels := 0
+	for _, label in g.v.labels {if sprite_live(label.sprite) {labels += 1}}
+	before = snapshot(&g)
+	if _, ok := render(t, &g, LW, LH, 2); !ok {return}
+	rescaled := measure_work(t, &g, before)
+	testing.expect_value(t, rescaled.all, cold.all)
+	testing.expect_value(t, rescaled.raster, u64(cold.all))
+	testing.expect_value(t, rescaled.upload, u64(cold.all))
+	testing.expect_value(t, rescaled.sprites, u64(cold.all))
+	testing.expect_value(t, rescaled.draws, cold.rows)
+	testing.expect_value(t, rescaled.retired, u64(cold.rows + labels))
+	when TRACK_IMAGES {
+		testing.expect_value(t, images.created, 2 * cold.rows)
+		testing.expect_value(t, images.retired, cold.rows)
+	}
+}
