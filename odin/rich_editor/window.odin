@@ -389,9 +389,15 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
-	if h.session != nil && h.busy && !h.session.state.closed && !h.session.frozen {
-		session_latch(h.session, .Interrupted)
-		fail(h, .Closed)
+	if h.busy {
+		// Reentrant focus during a handler/service/draw: never resample
+		// mid-handler. A finite run latches interruption (mirrors
+		// host_resize); an ordinary run defers resampling to the next
+		// non-busy hook, with h.active already recorded above.
+		if h.session != nil && !h.session.state.closed && !h.session.frozen {
+			session_latch(h.session, .Interrupted)
+			fail(h, .Closed)
+		}
 		return
 	}
 	if h.session != nil && !h.session.state.closed && !h.session.frozen {
@@ -781,7 +787,7 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	context = h.ctx
 	NS.scoped_autoreleasepool()
-	if h.win == nil || h.busy || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
+	if h.win == nil || h.busy || h.win.in_draw || h.win.depth > 0 || !h.win.callbacks || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
 	h.busy = true

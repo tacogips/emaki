@@ -263,6 +263,7 @@ session_args_check :: proc(
 // ---------------------------------------------------------------------------
 // Run-owned session context (borrowed by Host through return only)
 
+@(private)
 Session_Cause :: enum {
 	None,
 	Handler,
@@ -272,6 +273,7 @@ Session_Cause :: enum {
 	Device,
 }
 
+@(private)
 Reading_Session :: struct {
 	trace:                  Reading_Trace,
 	state:                  Session_State,
@@ -301,6 +303,7 @@ session_expired :: proc(sess: ^Reading_Session) -> bool {
 	return time.tick_since(sess.start) >= time.Duration(sess.budget_ns)
 }
 
+@(private)
 session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
 	if sess.cause == .None {
 		sess.cause = cause
@@ -481,11 +484,20 @@ session_service :: proc(h: ^Host) {
 	if sess == nil || w == nil || sess.frozen {
 		return
 	}
+	if w.in_draw || w.depth > 0 || !w.callbacks {
+		return // never decide inside Gekko draw/dispatch (mirrors service_tick)
+	}
 	if h.failed || sess.state.failed {
 		if !sess.state.closed && sess.cause == .None {
-			sess.cause = .Host
-			if window.gpu_snapshot(w).failed > 0 {
-				sess.cause = .Device
+			if h.err == .Allocation || h.err == .Overflow {
+				// Preserve the allocation/overflow classification:
+				// leave cause None so session_finish maps host_err
+				// to .Allocation/.Overflow instead of .Host_Error.
+			} else {
+				sess.cause = .Host
+				if window.gpu_snapshot(w).failed > 0 {
+					sess.cause = .Device
+				}
 			}
 		}
 		return
@@ -544,7 +556,7 @@ session_service :: proc(h: ^Host) {
 	case .Request_Close:
 		window.request_close(w)
 	case .Failed:
-		if sess.cause == .None {
+		if sess.cause == .None && h.err != .Allocation && h.err != .Overflow {
 			sess.cause = .Host
 		}
 		window.request_close(w)

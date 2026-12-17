@@ -39,7 +39,8 @@ VECTOR_TESTS = ",".join(
         "session_finish_unsafe_counters", "session_preflight_busy_nested",
         "session_allocator_failure", "session_timer_and_input_suppression",
         "session_reentrant_focus_resize", "session_pinned_teardown_retention",
-        "session_drain_pin_damage",
+        "session_drain_pin_damage", "reader_keys_full_mapping", "session_quarantine_painter_retained",
+        "session_service_preserves_allocation", "session_refusals_and_isolation", "session_host_reentrancy",
     ]
 )
 
@@ -59,8 +60,13 @@ def make_scratch() -> Path:
         return Path(tempfile.mkdtemp(prefix="run.", dir=root))
     except OSError:
         # Sandboxed shells may only write under $TMPDIR (itself a private
-        # run directory inside the build root); fall back to it there.
-        return Path(tempfile.mkdtemp(prefix="reading-session-run."))
+        # run directory inside the build root); fall back only there, and
+        # only when $TMPDIR really is inside the hashed build root.
+        # Scratch must never escape to a bare /tmp.
+        tmpdir = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
+        if not tmpdir.is_relative_to(root):
+            raise
+        return Path(tempfile.mkdtemp(prefix="reading-session-run.", dir=tmpdir))
 
 
 def sha256(path: Path) -> str:
@@ -404,13 +410,9 @@ def main() -> int:
         f"{name}: {'ok' if results[name].ok else 'FAIL'}" for name in STAGES
     )
     print(summary)
-    # Append a summary line to the retry log when it is writable.
-    try:
-        retry_log = ROOT / ".raven" / "reading-session-check.log"
-        with retry_log.open("a", encoding="utf-8") as fh:
-            fh.write(f"reading-session check: failed={failed or 'none'}\n")
-    except OSError:
-        pass
+    # Never append to .raven/reading-session-check.log here: the
+    # verify step holds that file open, and racing appends corrupt
+    # its evidence. Stage logs and this summary are the record.
     if failed:
         print(f"FAILURES: {failed}; manifest withheld", file=sys.stderr)
         return 1
