@@ -108,7 +108,7 @@ test_hop_smoke_replays_only_one_interrupted_chord :: proc(t: ^testing.T) {
 		testing.expect(t, !v.placement_cancel)
 		hop_smoke_interrupted(&v, v.want)
 		testing.expect(t, v.placement_cancel)
-		hop_smoke_resume(&v)
+		testing.expect(t, hop_smoke_resume(&v))
 		testing.expect_value(t, v.step, previous[i])
 		v.step = step
 		hop_smoke_interrupted(&v, v.want)
@@ -117,4 +117,25 @@ test_hop_smoke_replays_only_one_interrupted_chord :: proc(t: ^testing.T) {
 	v := Hop_Smoke{step = .Resize_Settle, want = {phase = .Choosing}}
 	hop_smoke_interrupted(&v, v.want)
 	testing.expect(t, !v.placement_cancel)
+}
+
+@(test)
+test_hop_smoke_resize_requires_fresh_completion :: proc(t: ^testing.T) {
+	h: Host
+	h.view.committed = true
+	h.frames_encoded = 5
+	h.smoke.base_enc = 4
+	testing.expect(t, smoke_ready(&h))
+	hop_smoke_resize(&h)
+	testing.expect(t, !smoke_ready(&h))
+	h.frames_encoded += 1
+	h.pending_frames = 1
+	testing.expect(t, !smoke_ready(&h))
+	h.pending_frames = 0
+	testing.expect(t, smoke_ready(&h))
+	hop_smoke_resize(&h)
+	testing.expect(t, !smoke_ready(&h))
+	v := Hop_Smoke{step = .Resize_Settle, placement_cancel = true}
+	testing.expect(t, !hop_smoke_resume(&v))
+	testing.expect_value(t, v.placement_replays, 0)
 }

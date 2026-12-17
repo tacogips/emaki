@@ -152,6 +152,16 @@ hop_phase_is :: proc(h: ^Host, want: hop.Phase) -> bool {
 	return hop.controller_phase(&h.hop) == want
 }
 
+// Invalidate the frame witness even for a backing-scale change or when
+// the logical size returns to the previous value before a tick. smoke_ready
+// also requires retirement of every frame encoded after this callback.
+hop_smoke_resize :: proc(h: ^Host) {
+	h.smoke.base_enc = h.frames_encoded
+	if hop_active(h) {
+		hop_smoke_interrupted(&h.hsmoke, hr.observe(&h.hop))
+	}
+}
+
 // Only a real resize delivered while the expected controller is still
 // active can interrupt a chord. Never recover a focus loss, an unrelated
 // phase mismatch, or the deliberate resize at the end of the script.
@@ -166,7 +176,8 @@ hop_smoke_interrupted :: proc(v: ^Hop_Smoke, current: hr.View) {
 	}
 }
 
-hop_smoke_resume :: proc(v: ^Hop_Smoke) {
+hop_smoke_resume :: proc(v: ^Hop_Smoke) -> bool {
+	if !v.placement_cancel || v.placement_replays != 0 {return false}
 	switch v.step {
 	case .Word_Open, .Word_Narrow: v.step = .Start
 	case .Line_Open:              v.step = .Word_Jump
@@ -177,10 +188,11 @@ hop_smoke_resume :: proc(v: ^Hop_Smoke) {
 	case .Resize_Open:            v.step = .Wheel_Done
 	case .Start, .Word_Jump, .Line_Escape, .Char_Escape, .Row_Jump, .Pointer_Done,
 	     .Wheel_Done, .Resize_Settle, .Finish:
-		return
+		return false
 	}
 	v.placement_cancel = false
 	v.placement_replays += 1
+	return true
 }
 
 hop_smoke_tick :: proc(h: ^Host) {
@@ -200,7 +212,10 @@ hop_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want = {}
 		if !hop_check_frame(h) {return}
-		hop_smoke_resume(v)
+		if !hop_smoke_resume(v) {
+			hop_smoke_fail(h, "unexpected window placement interruption")
+			return
+		}
 		fmt.eprintln("emaki: smoke-hop verified window placement cancellation, replaying from", v.step)
 	}
 	// The resize step races with the resize publication, so it checks its own frame below.
@@ -412,11 +427,13 @@ hop_smoke_tick :: proc(h: ^Host) {
 
 	case .Resize_Open:
 		v.width0, v.height0, v.rev0_m = h.metrics.width, h.metrics.height, h.metrics.revision
+		// AppKit may deliver host_resize synchronously inside resize_content_by.
+		v.step = .Resize_Settle
 		if !window.resize_content_by(h.win, 40, 24) {
 			hop_smoke_fail(h, "the window refused to resize")
 			return
 		}
-		hop_smoke_next(h, .Resize_Settle)
+		smoke_acted(h)
 
 	case .Resize_Settle:
 		if h.metrics.revision == v.rev0_m || h.metrics.width == v.width0 || h.metrics.height == v.height0 {
