@@ -60,6 +60,7 @@ TEST_SOURCES = [
     PKG / "view_test.odin",
     PKG / "regress_test.odin",
     PKG / "gpu_test.odin",
+    PKG / "rollback_test.odin",
     HERE / "oracle" / "main.odin",
 ]
 PRODUCTION_IMPORT_ALLOW = {
@@ -705,6 +706,61 @@ def require_withdrawal_regressions(source):
             raise Fail(f"required shared-deferral regression {name} has no live assertion")
 
 
+def _live_test_body(code, name, label):
+    match = re.search(r"^@\(test\)\s*" + re.escape(name) + r"\s*::\s*proc\s*\([^)]*\)\s*\{", code, re.M)
+    if not match:
+        raise Fail(f"required {label} {name} is missing")
+    depth, end = 1, match.end()
+    while end < len(code) and depth:
+        depth += (code[end] == "{") - (code[end] == "}")
+        end += 1
+    body = code[match.end():end - 1]
+    body = re.sub(r"\btesting\s*\.\s*expect\s*\(\s*t\s*,\s*true\s*(?=[,)])", "", body)
+    body = re.sub(r"\btesting\s*\.\s*expect_value\s*\(\s*t\s*,\s*(true|false)\s*,\s*\1\s*(?=[,)])", "", body)
+    if depth or not re.search(r"\btesting\s*\.\s*expect(?:_value)?\s*\(", body):
+        raise Fail(f"required {label} {name} has no live assertion")
+    return body
+
+
+def require_rollback_regressions(rollback_source, gpu_source, reader_rollback_source, frames):
+    """Keep the failing-allocator sweeps and GPU letterbox/clip probes counted.
+
+    The native inventory counts declarations dynamically, so deleting or
+    commenting out one of these tests would otherwise lower the expected
+    count and still pass. Name each required case and the live sweep/probe
+    markers that make it a rollback or letterbox test at all.
+    """
+    rollback_code = strip_comments_odin(rollback_source)
+    required = {
+        "test_init_rollback_sweeps": ("arm(", "did_fail("),
+        "test_replace_rollback_sweeps": ("arm(", "did_fail("),
+        "test_set_highlights_rollback_sweep": ("arm(", "did_fail("),
+        "test_prepare_registry_rollback_sweep": ("arm(", "did_fail("),
+        "test_prepare_cache_publish_rollback_sweep": ("arm(", "did_fail(", "job_count("),
+        "test_prepare_gpu_rollback_sweep": ("arm(", "did_fail(", "prepare(h, &rig.gpu)"),
+        "test_extract_failing_leases_balance_and_stay_consumed": ("fail_text", "fail_regions", "Error.Stale"),
+        "test_extract_select_lasso_rollback_sweep": ("arm(", "did_fail(", "Error.Stale"),
+    }
+    for name, markers in required.items():
+        body = _live_test_body(rollback_code, name, "rollback regression")
+        for marker in markers:
+            if marker not in body:
+                raise Fail(f"required rollback regression {name} lost its {marker} sweep")
+    reader_code = strip_comments_odin(reader_rollback_source)
+    body = _live_test_body(reader_code, "test_frame_submit_inflight_rollback", "rollback regression")
+    for marker in ("arm(", "frame_submit(", "frame_abort("):
+        if marker not in body:
+            raise Fail(f"required rollback regression test_frame_submit_inflight_rollback lost its {marker} sweep")
+    gpu_code = strip_comments_odin(gpu_source)
+    for marker in ('"letterbox"', '"letterbox-clip"', "landscape = true", "pane.x + 60",
+                   "outside the clip stays clear", "clipped portion of fitted image is clear",
+                   "inter-card gutter is clear", "top letterbox is clear"):
+        if marker not in gpu_code:
+            raise Fail(f"GPU letterbox/clip regression lost {marker!r}")
+    if "letterbox" not in frames or "letterbox-clip" not in frames:
+        raise Fail("GPU letterbox/clip regression lost its capture frames")
+
+
 def check_window_work(text):
     rows = []
     for line in text.splitlines():
@@ -810,6 +866,10 @@ def stage_native(g, lean):
 
     sources = [p for p in TEST_SOURCES if p.parent == PKG]
     require_withdrawal_regressions((PKG / "regress_test.odin").read_text())
+    require_rollback_regressions((PKG / "rollback_test.odin").read_text(),
+                                 (PKG / "gpu_test.odin").read_text(),
+                                 (ROOT / "odin" / "pdf_reader" / "rollback_test.odin").read_text(),
+                                 pixels.FRAMES)
     expected = native_test_inventory([p.read_text() for p in sources],
                                      (PKG / "gpu_test.odin").read_text())
     g.facts["native_tests_expected"] = expected

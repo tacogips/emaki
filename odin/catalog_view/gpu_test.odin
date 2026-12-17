@@ -226,8 +226,11 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	pg0 := s.cells[0].page
 	cx := pane.x + (cell.left + cell.right) / 2
 	cy := pane.y + (cell.top + cell.bottom) / 2
-	// A point well inside the pane but outside the inherited clip, and one outside the pane.
-	clipped_pt := [2]f64{pane.x + 190, pane.y + 150}
+	// A point inside cell 0's real image but below the inherited clip (the
+	// clip ends at y=128.75, the cell image runs to y=168.25), plus one
+	// outside the pane. Sampling cell 0 itself is what makes the pixels-clip
+	// control fail this native test and not only the Python probes.
+	clipped_pt := [2]f64{pane.x + 60, pane.y + 145}
 	outside_pt := [2]f64{3, 3}
 
 	// Placeholder: the worker is gated, so no real thumbnail yet.
@@ -381,6 +384,55 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 			testing.expectf(t, close_to(px_at(after_cancel, scale, x, y), px_at(lasso_base, scale, x, y), 3), "cancel removes lasso stroke")
 		}
 	}
+	// Letterbox and inter-card gutter: switch every page to a 2:1 landscape
+	// aspect so the fitted image (120x60) is centered in the 120x160 cell.
+	// The cell allocation above and below the fitted image, and the 8pt
+	// gutter between row 0 and row 1, must stay clear while the fitted
+	// image itself paints its known patches. The second capture then cuts
+	// the inherited clip through the fitted image: the clipped portion of
+	// the real image must be clear, the portion inside the clip unchanged.
+	testing.expect_value(t, set_highlights(h, nil), Error.None)
+	env.fx.landscape = true
+	pane2 := Bounds{10.5, 8.25, 200, 180}
+	target2 := rd.Frame_Params {
+		logical = {248, 200},
+		pixels  = {248 * scale, 200 * scale},
+		clip    = {10.5, 8.25, 200, 180},
+	}
+	testing.expect_value(t, set_viewport(h, pane2, target2), Error.None)
+	for _ in 0 ..< 3 {
+		wid, werr := prepare(h, nil)
+		if !testing.expect_value(t, werr, Error.None) {return}
+		testing.expect(t, rd.frame_abort(wid))
+		if !settle(t, &env) {return}
+	}
+	s2, _ := snapshot(h)
+	if !testing.expect(t, len(s2.cells) > 0 && s2.cells[0].ok, "letterbox cell laid out") {return}
+	fit := s2.cells[0].rect
+	pg1 := s2.cells[0].page
+	fcx := pane2.x + (fit.left + fit.right) / 2
+	fcy := pane2.y + (fit.top + fit.bottom) / 2
+	lb_top := [2]f64{fcx, pane2.y + fit.top / 2}
+	lb_bot := [2]f64{fcx, pane2.y + (fit.bottom + 160) / 2}
+	gutter_pt := [2]f64{fcx, pane2.y + 164}
+	patch_want := [4]u8{96, 64, u8(120 + pg1 % 64), 255}
+	scope, sok2 := draw(t, &rig, &env, h, scale, "letterbox")
+	if !sok2 {return}
+	testing.expectf(t, close_to(px_at(scope, scale, fcx, fcy), patch_want, 3), "fitted landscape image patch: %v want %v", px_at(scope, scale, fcx, fcy), patch_want)
+	testing.expectf(t, close_to(px_at(scope, scale, lb_top.x, lb_top.y), GCLEAR, 2), "top letterbox is clear: %v", px_at(scope, scale, lb_top.x, lb_top.y))
+	testing.expectf(t, close_to(px_at(scope, scale, lb_bot.x, lb_bot.y), GCLEAR, 2), "bottom letterbox is clear: %v", px_at(scope, scale, lb_bot.x, lb_bot.y))
+	testing.expectf(t, close_to(px_at(scope, scale, gutter_pt.x, gutter_pt.y), GCLEAR, 2), "inter-card gutter is clear: %v", px_at(scope, scale, gutter_pt.x, gutter_pt.y))
+	target3 := target2
+	target3.clip = {10.5, 8.25, 200, 100}
+	testing.expect_value(t, set_viewport(h, pane2, target3), Error.None)
+	scope_clip, sok3 := draw(t, &rig, &env, h, scale, "letterbox-clip")
+	if !sok3 {return}
+	clipped_img := [2]f64{fcx, pane2.y + fit.bottom - 5}
+	testing.expectf(t, close_to(px_at(scope_clip, scale, fcx, fcy), patch_want, 3), "image inside clip unchanged")
+	testing.expectf(t, close_to(px_at(scope_clip, scale, clipped_img.x, clipped_img.y), GCLEAR, 2), "clipped portion of fitted image is clear: %v", px_at(scope_clip, scale, clipped_img.x, clipped_img.y))
+	testing.expectf(t, close_to(px_at(scope_clip, scale, lb_bot.x, lb_bot.y), GCLEAR, 2), "letterbox below clip stays clear")
+	testing.expectf(t, close_to(px_at(scope_clip, scale, gutter_pt.x, gutter_pt.y), GCLEAR, 2), "gutter below clip stays clear")
+
 	// Negative control: the clear region and the card are genuinely different evidence.
 	testing.expect(t, !close_to(hl, GCLEAR, 2), "control: card is not clear")
 }

@@ -76,7 +76,15 @@ def exercise(g, root, validate):
             wanted = {"order": ["blue then red: got", "red then blue: got",
                                 "forward capture rejects reversed order",
                                 "reverse capture rejects forward order"] * 2,
-                      "hover": ["hover outer band"] * 2}.get(label, [])
+                      "hover": ["hover outer band"] * 2,
+                      # The native clipped_pt probe samples cell 0's real
+                      # image below the inherited clip, so the clip mutation
+                      # fails the Odin tests directly, not only pixels.py.
+                      "clip": ["outside the clip stays clear",
+                               "forward highlights respect inherited clip",
+                               "ordered highlights respect inherited clip",
+                               "lasso respects inherited clip",
+                               "clipped portion of fitted image is clear"] * 2}.get(label, [])
             found = [msg for line in errors for msg in set(wanted) if msg in line]
             if (not wanted or len(errors) != len(wanted) or sorted(found) != sorted(wanted)
                     or sorted(re.findall(r"^ - catalog_view.test_gpu_pixels_([12])x\s", text, re.M)) != ["1", "2"]

@@ -106,6 +106,75 @@ class GateTests(unittest.TestCase):
                 with self.assertRaisesRegex(check.Fail, "has no live assertion"):
                     check.require_withdrawal_regressions(baseline.replace(declaration, stub))
 
+    def test_rollback_and_letterbox_regression_inventory(self):
+        extras = {
+            "test_prepare_cache_publish_rollback_sweep": "x := job_count(core)",
+            "test_prepare_gpu_rollback_sweep": "id2, e2 := prepare(h, &rig.gpu)",
+            "test_extract_failing_leases_balance_and_stay_consumed":
+                "a := fail_text\nb := fail_regions\nr := Error.Stale",
+            "test_extract_select_lasso_rollback_sweep": "r := Error.Stale",
+        }
+        names = [
+            "test_init_rollback_sweeps",
+            "test_replace_rollback_sweeps",
+            "test_set_highlights_rollback_sweep",
+            "test_prepare_registry_rollback_sweep",
+            "test_prepare_cache_publish_rollback_sweep",
+            "test_prepare_gpu_rollback_sweep",
+            "test_extract_failing_leases_balance_and_stay_consumed",
+            "test_extract_select_lasso_rollback_sweep",
+        ]
+
+        def declaration(name, extra=None):
+            body = "arm(&fa, 1); testing.expect(t, did_fail(&fa) && actual)"
+            if extra is None:
+                extra = extras.get(name, "")
+            if extra:
+                body += "; " + extra
+            return f"@(test)\n{name} :: proc(t: ^testing.T) {{ {body} }}\n"
+
+        declarations = [declaration(name) for name in names]
+        rollback = "".join(declarations)
+        reader = ("@(test)\ntest_frame_submit_inflight_rollback :: proc(t: ^testing.T) "
+                  "{ arm(&fa, 1); err := frame_submit(id, nil); "
+                  "testing.expect(t, did_fail(&fa) && frame_abort(id) && actual) }\n")
+        gpu = "\n".join([
+            'a := "letterbox"', 'b := "letterbox-clip"', "env.fx.landscape = true",
+            "pt := pane.x + 60",
+            'testing.expectf(t, ok, "outside the clip stays clear")',
+            'testing.expectf(t, ok, "clipped portion of fitted image is clear")',
+            'testing.expectf(t, ok, "inter-card gutter is clear")',
+            'testing.expectf(t, ok, "top letterbox is clear")',
+        ]) + "\n"
+        frames = ["paper", "letterbox", "letterbox-clip"]
+        check.require_rollback_regressions(rollback, gpu, reader, frames)
+        for name, decl in zip(names, declarations):
+            for replacement in ("", "/*\n" + decl + "*/\n"):
+                with self.assertRaisesRegex(check.Fail, "required rollback regression .* is missing"):
+                    check.require_rollback_regressions(rollback.replace(decl, replacement), gpu, reader, frames)
+            stub = decl.rsplit("{", 1)[0] + "{ testing.expect(t, true) }\n"
+            with self.assertRaisesRegex(check.Fail, "has no live assertion"):
+                check.require_rollback_regressions(rollback.replace(decl, stub), gpu, reader, frames)
+            if name == "test_extract_failing_leases_balance_and_stay_consumed":
+                # The replacement must not still contain the marker as a
+                # substring (e.g. fail_text2), or the guard correctly passes.
+                for marker, replacement in (("fail_text", "text_fail"),
+                                            ("fail_regions", "regions_fail")):
+                    unmarked = decl.replace(marker, replacement, 1)
+                    with self.assertRaisesRegex(check.Fail, f"lost its {marker} sweep"):
+                        check.require_rollback_regressions(
+                            rollback.replace(decl, unmarked), gpu, reader, frames)
+            else:
+                unarmed = decl.replace("arm(", "arm2(", 1)
+                with self.assertRaisesRegex(check.Fail, "lost its arm\\( sweep"):
+                    check.require_rollback_regressions(rollback.replace(decl, unarmed), gpu, reader, frames)
+        with self.assertRaisesRegex(check.Fail, "required rollback regression test_frame_submit_inflight_rollback is missing"):
+            check.require_rollback_regressions(rollback, gpu, "", frames)
+        with self.assertRaisesRegex(check.Fail, "GPU letterbox/clip regression lost"):
+            check.require_rollback_regressions(rollback, gpu.replace('"letterbox-clip"', '"other"'), reader, frames)
+        with self.assertRaisesRegex(check.Fail, "lost its capture frames"):
+            check.require_rollback_regressions(rollback, gpu, reader, ["paper", "letterbox"])
+
     def test_oracle_staging_supplies_vendor_for_relative_imports(self):
         # Match the failed oracle-build layout, including an external .raven.
         # Inspect the real staging function immediately before compilation.

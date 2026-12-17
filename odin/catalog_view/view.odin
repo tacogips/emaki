@@ -728,9 +728,13 @@ commit_window :: proc(v: ^View, cells: []Cell) -> Error {
 				if !cell.ok {continue}
 				x0, x1 := v.pane.x + cell.rect.left, v.pane.x + cell.rect.right
 				y0, y1 := v.pane.y + cell.rect.top, v.pane.y + cell.rect.bottom
-				on_screen := pg.finite_f64(x0) && pg.finite_f64(x1) &&
-					pg.finite_f64(y0) && pg.finite_f64(y1) && x0 < x1 && y0 < y1 &&
+				collapsed := !pg.finite_f64(x0) || !pg.finite_f64(x1) ||
+					!pg.finite_f64(y0) || !pg.finite_f64(y1) || !(x0 < x1) || !(y0 < y1)
+				on_screen := !collapsed &&
 					!rect_empty(rect_intersect(gfx.Rect{x0, y0, x1 - x0, y1 - y0}, outer))
+				// Translation-collapsed cells are never paintable, so the
+				// overscan pass must not emit them as wanted keys either.
+				if collapsed {continue}
 				if (pass == 0) != on_screen {continue}
 				if key, ok := cell_key(v, cell, scale); ok {append(&v.staged, key)}
 			}

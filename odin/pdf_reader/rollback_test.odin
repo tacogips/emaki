@@ -345,3 +345,52 @@ test_reconcile_before_show :: proc(t: ^testing.T) {
 	testing.expect(t, box.dirty && !box.waiting_for_readers)
 	testing.expect_value(t, box.notifications, 0)
 }
+
+// The inflight reservation is ticket_submit's only allocation and happens
+// before any state changes, so a failure must leave the frame Prepared and
+// abortable, with nothing appended to reg.inflight. Driven through the public
+// frame_submit on a prepare_pages frame, the same entry the catalog uses.
+@(test)
+test_frame_submit_inflight_rollback :: proc(t: ^testing.T) {
+	e: Env
+	ok := env_init(t, &e, 5)
+	defer env_destroy(t, &e)
+	if !ok {return}
+	r: Reader
+	if !new_reader(t, &e, &r, 500) {return}
+	defer reader_release(&r)
+	key := pc.Cache_Key{source_id = FIXTURE_ID, page = 0, lod = .Thumbnail, width_px = 120}
+	descs := [1]Page_Desc{{page = 0, key = key, has_key = true, bounds = {0, 0, 100, 100}, clip = {0, 0, 100, 100}}}
+	failures := 0
+	succeeded := false
+	for n in 1 ..= 8 {
+		id, perr := prepare_pages(&e.reg, nil, std_params(), descs[:], e.rd_alloc)
+		if !testing.expect_value(t, perr, Error.None) {return}
+		arm(&e.reg_fa, n)
+		err := frame_submit(id, nil)
+		failed := did_fail(&e.reg_fa)
+		disarm(&e.reg_fa)
+		if failed {
+			failures += 1
+			testing.expectf(t, err == .Allocation, "n=%d: inflight failure reports Allocation, got %v", n, err)
+			state, live := frame_status(id)
+			testing.expect(t, live && state == .Prepared, "failed submit leaves the frame prepared")
+			testing.expect_value(t, len(e.reg.inflight), 0)
+			testing.expect(t, frame_abort(id), "failed submit stays abortable")
+			testing.expect_value(t, registry_frames(&e.reg), 0)
+		} else {
+			testing.expect_value(t, err, Error.None)
+			state, live := frame_status(id)
+			testing.expect(t, live && state == .Submitted)
+			testing.expect_value(t, len(e.reg.inflight), 1)
+			testing.expect(t, frame_complete_manual(id, true))
+			testing.expect_value(t, registry_retire_done(&e.reg), 1)
+			_, live = frame_status(id)
+			testing.expect(t, !live, "retired frame id is stale")
+			succeeded = true
+			break
+		}
+	}
+	testing.expect(t, failures >= 1, "injector reached the inflight reserve")
+	testing.expect(t, succeeded, "sweep reaches a successful submit")
+}

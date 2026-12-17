@@ -2,7 +2,8 @@
 import hashlib
 import stat
 
-FRAMES = "paper image hover leave red forward reverse base stroke clipped cancel".split()
+FRAMES = "paper image hover leave red forward reverse base stroke clipped cancel letterbox letterbox-clip".split()
+MAIN_FRAMES = FRAMES[:11]
 CLEAR = (51, 102, 153, 255)
 FOCUS = (49, 95, 212, 255)
 HOVER = (25, 156, 145, 255)
@@ -37,8 +38,8 @@ def audit(images, scale):
                 require(max(abs(a-b) for a,b in zip(actual, expected)) <= tolerance,
                         f"{label} offset {dx},{dy}: {actual} expected {expected}")
 
-    for name in FRAMES:
-        for x, y in ((2, 2), (136, 66), (176, 40), (64, 130), (215, 173)):
+    for name in MAIN_FRAMES:
+        for x, y in ((2, 2), (136, 66), (176, 40), (64, 130), (70, 150), (215, 173)):
             box(name, x, y, CLEAR)
     box("paper", 70, 77, (229, 229, 229, 255))
     ink = sum(1 for y in range(18*scale, 34*scale) for x in range(18*scale, 30*scale)
@@ -77,6 +78,20 @@ def audit(images, scale):
     box("stroke", 106, 119, pixel("base", 106, 119), 1)
     require(pixel("clipped", 106.5, 128)[2] > 150, "stroke stopped before clip")
     box("clipped", 106, 129, CLEAR, 1)
+    # Letterbox phase: 2:1 pages fit 120x60 into the 120x160 cell at
+    # (10.5, 8.25), fitted image y in [58.25, 118.25]. Cell allocation
+    # above/below the fit and the gutter at y in [168.25, 176.25] between
+    # row 0 and row 1 must stay clear; the fitted image paints patches.
+    for x, y in ((70, 30), (70, 140), (70, 172), (2, 2), (215, 190)):
+        box("letterbox", x, y, CLEAR)
+    box("letterbox", 60, 70, (96, 192, 121, 255))
+    box("letterbox", 100, 100, (96, 64, 121, 255))
+    # The inherited clip bottom (y=108.25) cuts the fitted image: its
+    # portion at y=113 is clear, the patch inside the clip is unchanged.
+    for x, y in ((70, 30), (70, 113), (70, 140), (70, 172)):
+        box("letterbox-clip", x, y, CLEAR)
+    box("letterbox-clip", 60, 70, (96, 192, 121, 255))
+    box("letterbox-clip", 100, 100, (96, 64, 121, 255))
     # Outward integer clip cover permits the last fractional antialias sample.
     for name, data in images.items():
         bottom = (515*scale + 3)//4

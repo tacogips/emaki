@@ -27,6 +27,11 @@ Fixture :: struct {
 	allow_through: int, // atomic upper bound on render ordinals allowed through the gate
 	allow_first: bool, // release just the first job while the replacement waits
 	late_bitmap: bool, // immutable after the first request
+	landscape: bool, // when set, every page reports a 2:1 landscape aspect
+	fail_text: bool, // atomic: text_layer returns a resource failure
+	fail_regions: bool, // atomic: image_regions returns a resource failure
+	has_text:  bool, // text_layer returns a one-block full-page layer
+	has_regions: bool, // image_regions returns one inner region
 	returned: int, // atomic count of completed bitmaps
 	count:     u32,
 	gate:      bool, // atomic: closed gate blocks every render until cancelled
@@ -36,6 +41,9 @@ Fixture :: struct {
 	text_rel:  int,
 	reg_acq:   int,
 	reg_rel:   int,
+	words:     [1]page.Word_Box,
+	blocks:    [1]page.Text_Block,
+	regions:   [1]page.Image_Region,
 }
 
 fix_id :: proc(state: rawptr) -> u64 {
@@ -56,6 +64,9 @@ fix_meta :: proc(state: rawptr, pg: u32) -> (page.Page_Meta, bool) {
 	if !f.all_meta && pg % 5 == 3 {
 		return {}, false // absent metadata: the view falls back to 0.75
 	}
+	if f.landscape {
+		return page.Page_Meta{width = 800, height = 400, kind = page.source_kind_pdf()}, true
+	}
 	return page.Page_Meta{width = 600, height = 800, kind = page.source_kind_pdf()}, true
 }
 
@@ -68,13 +79,31 @@ fix_release_regions :: proc(owner: rawptr) {
 }
 
 fix_text :: proc(state: rawptr, pg: u32, allocator: runtime.Allocator) -> (page.Text_Layer_Lease, bool, page.Resource_Error) {
-	return {}, false, .None
+	f := (^Fixture)(state)
+	if intrinsics.atomic_load(&f.fail_text) {
+		return {}, false, .Out_Of_Memory
+	}
+	if !f.has_text {
+		return {}, false, .None
+	}
+	intrinsics.atomic_add(&f.text_acq, 1)
+	f.words[0] = page.Word_Box{start = 0, end = 5, rect = page.Norm_Rect{0, 0, u16(page.NORM_SCALE), u16(page.NORM_SCALE)}}
+	f.blocks[0] = page.Text_Block{id = 1, text = "Alpha beta.", words = f.words[:]}
+	return page.Text_Layer_Lease{layer = page.Text_Layer{blocks = f.blocks[:]}, owner = f, release = fix_release_text}, true, .None
 }
 
 fix_regions :: proc(state: rawptr, pg: u32, allocator: runtime.Allocator) -> (page.Image_Region_Lease, page.Resource_Error) {
 	f := (^Fixture)(state)
+	if intrinsics.atomic_load(&f.fail_regions) {
+		return {}, .Out_Of_Memory
+	}
 	intrinsics.atomic_add(&f.reg_acq, 1)
-	return page.Image_Region_Lease{owner = f, release = fix_release_regions}, .None
+	lease := page.Image_Region_Lease{owner = f, release = fix_release_regions}
+	if f.has_regions {
+		f.regions[0] = page.Image_Region{id = 7, rect = page.Norm_Rect{2500, 2500, 7500, 7500}}
+		lease.regions = f.regions[:]
+	}
+	return lease, .None
 }
 
 fix_render :: proc(state: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, allocator: runtime.Allocator) -> (page.Rgba_Bitmap, page.Render_Error, page.Resource_Error) {
@@ -130,6 +159,12 @@ Env :: struct {
 	deny_cache_alloc: bool, // atomic; frees always pass through
 	tr:    mem.Tracking_Allocator,
 	alloc: mem.Allocator,
+	view_fa: Fail_Alloc,
+	reg_fa:  Fail_Alloc,
+	cache_fa: Fail_Alloc,
+	view_alloc:  mem.Allocator, // view owner allocator (injectable, rollback_test)
+	reg_alloc:   mem.Allocator, // registry allocator (injectable)
+	cache_alloc: mem.Allocator, // cache allocator (injectable)
 	cache: pc.Page_Bitmap_Cache,
 	reg:   rd.Registry,
 	fx:    Fixture,
@@ -186,6 +221,7 @@ env_destroy :: proc(t: ^testing.T, e: ^Env) {
 		testing.expectf(t, rd.registry_frames(&e.reg) == 0, "%d live frame ids at teardown", rd.registry_frames(&e.reg))
 		rd.registry_destroy(&e.reg)
 	}
+	testing.expectf(t, e.fx.text_acq == e.fx.text_rel, "text leases acquired %d released %d", e.fx.text_acq, e.fx.text_rel)
 	testing.expectf(t, e.fx.reg_acq == e.fx.reg_rel, "region leases acquired %d released %d", e.fx.reg_acq, e.fx.reg_rel)
 	testing.expectf(t, len(e.tr.allocation_map) == 0, "%d leaked allocations", len(e.tr.allocation_map))
 	testing.expectf(t, len(e.tr.bad_free_array) == 0, "%d bad frees", len(e.tr.bad_free_array))
