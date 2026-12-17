@@ -37,6 +37,10 @@ class PreflightNegativeControls(unittest.TestCase):
             self.assertFalse(under_raven(nested, direct=True))
             self.assertFalse(under_raven(escape))
             self.assertFalse(under_raven(link))
+            gate = Gate(child, {})
+            with patch.object(gate, "run", return_value=(str(child) + "\n", "")):
+                helper, _ = gate.helper("vectors", "vectors")
+                self.assertEqual(helper, storage.resolve() / "run")
 
     def run_check(self, value, check=CHECK):
         env = os.environ.copy()

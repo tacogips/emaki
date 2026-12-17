@@ -121,6 +121,19 @@ def configured_dir(project: Path) -> Path:
     return path.parent.resolve() / leaf
 
 
+def active_home(project: Path) -> Path:
+    """Read the current output location without preparing or migrating it."""
+    local = project.resolve(strict=True) / ".raven"
+    try:
+        local.lstat()
+    except FileNotFoundError:
+        return configured_dir(project)
+    home = local.resolve(strict=True)
+    if not home.is_dir():
+        raise ValueError(f"expected a directory at {local}")
+    return home
+
+
 def prepare(project: Path, root: Path | None = None, migrate: bool = False) -> None:
     project = project.resolve(strict=True)
     target = checkout_dir(project, root) if root is not None else configured_dir(project)
@@ -137,10 +150,13 @@ if __name__ == "__main__":
     parser.add_argument("--migrate", action="store_true", help="move existing outputs while no builds are running")
     parser.add_argument("--project", type=Path, help="checkout containing .raven")
     parser.add_argument("--print-path", action="store_true", help="print the configured destination without writing")
+    parser.add_argument("--print-home", action="store_true", help="print the active output directory without writing")
     args = parser.parse_args()
     try:
         project = args.project if args.project is not None else Path(__file__).resolve().parents[1]
-        if args.print_path:
+        if args.print_home:
+            print(active_home(project))
+        elif args.print_path:
             print(configured_dir(project))
         else:
             prepare(project, migrate=args.migrate)
