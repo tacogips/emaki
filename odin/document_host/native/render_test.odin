@@ -180,5 +180,42 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 			testing.expectf(t, total > ink_1x * 2, "2x ink %d should exceed twice the 1x ink %d", total, ink_1x)
 		}
 		fmt.printfln("document_host native_render: scale=%d size=%dx%d ink=%d highlight=%d/%d", s, img.w, img.h, total, got, box)
+
+		// A collapsed Host selection must remove the fill from the rendered frame.
+		// Rebuild the plan from Host state so this catches a layout path that paints
+		// the original selection unconditionally. The first image has already been
+		// inspected because a rebuild invalidates the borrowed view.
+		testing.expect_value(t, host.set_selection16(&h, {0, 0}, false).err, host.Error.None)
+		collapsed, cerr := layout_host(&layout, &h, i32(LOGICAL.x), i32(LOGICAL.y), rl.Color{1, 0, 0, 1})
+		if !testing.expect_value(t, cerr, Error.None) {
+			return
+		}
+		plain, plain_ok := render(t, &fixture, &painter, collapsed, scale)
+		if !plain_ok {
+			return
+		}
+		testing.expect_value(t, red(plain, 0, 0, plain.w, plain.h), 0)
+		testing.expectf(t, ink(plain, 0, 0, plain.w, plain.h) > 0, "scale %d: collapsed selection preserves text ink", s)
+
+		// Move the selection to the final two characters of the first line.
+		// A stale or hardcoded first-three-character highlight must not pass.
+		testing.expect_value(t, host.set_selection16(&h, {3, 2}, false).err, host.Error.None)
+		moved, merr := layout_host(&layout, &h, i32(LOGICAL.x), i32(LOGICAL.y), rl.Color{1, 0, 0, 1})
+		if !testing.expect_value(t, merr, Error.None) {
+			return
+		}
+		shifted, shifted_ok := render(t, &fixture, &painter, moved, scale)
+		if !shifted_ok {
+			return
+		}
+		shifted_red := red(shifted, 48 * s, 0, 80 * s, 20 * s)
+		testing.expectf(t, shifted_red * 10 >= 32 * 20 * s * s * 6, "scale %d: moved highlight covers %d pixels", s, shifted_red)
+		testing.expect_value(t, red(shifted, 0, 0, 48 * s, 20 * s), 0)
+		testing.expect_value(t, red(shifted, 0, 0, shifted.w, shifted.h) - shifted_red, 0)
+		testing.expect_value(t, host.set_selection16(&h, {0, 3}, false).err, host.Error.None)
+		view, lerr = layout_host(&layout, &h, i32(LOGICAL.x), i32(LOGICAL.y), rl.Color{1, 0, 0, 1})
+		if !testing.expect_value(t, lerr, Error.None) {
+			return
+		}
 	}
 }

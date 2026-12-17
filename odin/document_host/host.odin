@@ -133,10 +133,22 @@ State :: struct {
 	index_ok:    bool,
 	busy:        bool,
 	layout:      Layout,
+	layout_measured: bool, // active rows passed a stable final sampled measurement
+	staged_layout: Layout,
+	sample_installed: bool,
+	staged_reuse_generation: u64,
+	staged_reuse_revision: u64,
+	row_revision: u64, // changes on invalidation or successful row installation
 	pref_x:      f64,
 	pref_ok:     bool,
 	pref_keep:   bool,
 	dragging:    bool,
+	metrics:     Metrics,
+	configured:  bool,
+	sample_serial: u64,
+	sample_open: bool,
+	publication_live: dv.Live,
+	publication_revision: u64,
 }
 
 // Host is the zeroable opaque handle. Address-stable and move-only after init.
@@ -146,6 +158,20 @@ Host :: struct {
 
 @(private)
 lifetime_sequence: u64
+
+// Saturate permanently at exhaustion: wrapping would reuse a live or retired lifetime.
+@(private)
+next_lifetime :: proc(sequence: ^u64) -> (u64, bool) {
+	for {
+		old := intrinsics.atomic_load(sequence)
+		if old == max(u64) {
+			return 0, false
+		}
+		if _, swapped := intrinsics.atomic_compare_exchange_strong(sequence, old, old + 1); swapped {
+			return old + 1, true
+		}
+	}
+}
 
 @(private)
 from_dv :: proc(e: dv.Error) -> Error {
@@ -192,8 +218,8 @@ host_init :: proc(h: ^Host, cfg: Config = {}) -> Error {
 		m = a
 	}
 	// Mint the lifetime first: it is never reused, even after a failed init.
-	id := intrinsics.atomic_add(&lifetime_sequence, 1) + 1
-	if id == 0 {
+	id, minted := next_lifetime(&lifetime_sequence)
+	if !minted {
 		return .Overflow
 	}
 	s, aerr := new(State, a)
@@ -221,6 +247,7 @@ host_destroy :: proc(h: ^Host) {
 		index16_destroy(&s.index)
 	}
 	layout_free(s)
+	staged_layout_free(s)
 	dv.destroy(&s.view)
 	a := s.allocator
 	free(s, a)
@@ -228,7 +255,7 @@ host_destroy :: proc(h: ^Host) {
 }
 
 lifetime :: proc(h: ^Host) -> u64 {
-	return h.s.lifetime if h != nil && h.s != nil else 0
+	return h.s.lifetime if h != nil && h.s != nil && !h.s.busy else 0
 }
 
 @(private)
@@ -256,9 +283,24 @@ reset_transient :: proc(s: ^State) {
 	s.dragging = false
 }
 
+// Cached indices and geometry borrow their identity from the committed source.
+// Release them only after a replacement succeeds; failed replacements leave
+// the old source and its usable caches intact.
+@(private)
+retire_source_caches :: proc(s: ^State) {
+	if s.index_ok {
+		index16_destroy(&s.index)
+		s.index_ok = false
+		s.index_epoch = 0
+	}
+	layout_free(s)
+	staged_layout_free(s)
+}
+
 @(private)
 committed :: proc(s: ^State) -> lasso.Event {
 	s.epoch += 1
+	retire_source_caches(s)
 	reset_transient(s)
 	ev, _ := dv.escape(&s.view)
 	return ev
@@ -270,11 +312,28 @@ bind :: proc(h: ^Host, src: dv.Source) -> Result {
 		return Result{err = err}
 	}
 	defer leave(s)
+	// A source epoch identifies borrowed layout and index data. Never wrap it
+	// and accidentally make an old publication current again.
+	if s.epoch == max(u64) {
+		return Result{err = .Overflow}
+	}
+	// A rich source must have a live store before any rich accessor is used.
+	// Reject it before staging so the current source and its caches survive.
+	switch v in src {
+	case dv.Rich_Source:
+		if v.store == nil || !v.store.ready {
+			return Result{err = .Invalid_Data}
+		}
+	case dv.Text_Source:
+	case ^stream.Stream:
+	case []stream.Entry_View:
+	}
 	ev, derr := dv.set_source(&s.view, src)
 	if derr != .None {
 		return Result{err = from_dv(derr)}
 	}
 	s.epoch += 1
+	retire_source_caches(s)
 	reset_transient(s)
 	return Result{event = ev, redraw = true}
 }
@@ -295,6 +354,10 @@ refresh :: proc(h: ^Host, is_stream: bool, st: ^stream.Stream, entries: []stream
 	}
 	defer leave(s)
 	before := dv.version(&s.view)
+	want := dv.Kind.Stream if is_stream else dv.Kind.Entries
+	if s.epoch == max(u64) && dv.source_kind(&s.view) == want && version > before {
+		return Result{err = .Overflow}
+	}
 	derr: dv.Error
 	if is_stream {
 		derr = dv.refresh_stream(&s.view, st, version)
@@ -310,8 +373,36 @@ refresh :: proc(h: ^Host, is_stream: bool, st: ^stream.Stream, entries: []stream
 	return Result{event = committed(s), redraw = true}
 }
 
+// search replaces the literal query in the model. A changed query retires
+// shaped plans and deferred row tickets; a failed or identical query does not.
+search :: proc(h: ^Host, query: string) -> (uint, Result) {
+	s, err := enter(h)
+	if err != .None {
+		return 0, Result{err = err}
+	}
+	defer leave(s)
+	old, ok := dv.query(&s.view)
+	if !ok {
+		return 0, Result{err = .Missing_Source}
+	}
+	changed := old != query
+	if changed && s.row_revision == max(u64) {
+		return 0, Result{err = .Overflow}
+	}
+	count, e := dv.search(&s.view, query)
+	if e != .None {
+		return 0, Result{err = from_dv(e)}
+	}
+	if changed {
+		s.row_revision += 1
+		layout_free(s)
+		s.pref_ok = false
+	}
+	return count, Result{redraw = changed}
+}
+
 snapshot :: proc(h: ^Host) -> (Snapshot, bool) {
-	if h == nil || h.s == nil {
+	if h == nil || h.s == nil || h.s.busy {
 		return {}, false
 	}
 	s := h.s
@@ -331,17 +422,43 @@ snapshot :: proc(h: ^Host) -> (Snapshot, bool) {
 }
 
 text :: proc(h: ^Host) -> (string, bool) {
-	if h == nil || h.s == nil {
+	if h == nil || h.s == nil || h.s.busy {
 		return "", false
 	}
 	return dv.text(&h.s.view)
 }
 
 selected_text :: proc(h: ^Host) -> (string, bool) {
-	if h == nil || h.s == nil {
+	if h == nil || h.s == nil || h.s.busy {
 		return "", false
 	}
 	return dv.selected_text(&h.s.view)
+}
+
+// Line is a value snapshot of a logical line in the committed model. The
+// byte range excludes its LF; top is in unscrolled document coordinates.
+Line :: struct {
+	range: document.Range,
+	top:   f32,
+}
+
+line_count :: proc(h: ^Host) -> (uint, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return 0, false
+	}
+	return dv.line_count(&h.s.view)
+}
+
+line :: proc(h: ^Host, ordinal: uint) -> (Line, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return {}, false
+	}
+	range, range_ok := dv.line_range(&h.s.view, ordinal)
+	top, top_ok := dv.line_start(&h.s.view, ordinal)
+	if !range_ok || !top_ok {
+		return {}, false
+	}
+	return Line{range = range, top = top}, true
 }
 
 // index returns the scalar prefix index for the committed text, rebuilt lazily per epoch.
@@ -432,7 +549,12 @@ apply_platform_selection :: proc(s: ^State, r: Range16, reversed: bool) -> Resul
 		return Result{err = nerr}
 	}
 	want := document.Selection{n.to, n.from} if reversed else document.Selection{n.from, n.to}
-	return set_sel(s, want)
+	result := set_sel(s, want)
+	if result.err == .None {
+		// A platform selection interrupts a sequence of vertical moves.
+		s.pref_ok = false
+	}
+	return result
 }
 
 @(private)
@@ -458,13 +580,14 @@ dispatch :: proc(h: ^Host, in_: Input) -> Result {
 	switch v in in_ {
 	case Focus:
 		if !bool(v) {
+			changed := s.focused
 			s.vim = {}
 			s.mode = .Normal
 			s.dragging = false
 			s.pref_ok = false
 			ev, _ := dv.escape(&s.view)
 			s.focused = false
-			return Result{consumed = true, event = ev}
+			return Result{consumed = true, event = ev, redraw = changed}
 		}
 		changed := !s.focused
 		s.focused = true
@@ -478,6 +601,12 @@ dispatch :: proc(h: ^Host, in_: Input) -> Result {
 		}
 		return apply_platform_selection(s, v.range, v.reversed)
 	case Key_Input:
+		// Reject malformed native key tags before changing navigation state.
+		switch v.special {
+		case .None, .Escape, .Left, .Right, .Up, .Down, .Home, .End:
+		case:
+			return Result{err = .Invalid_Data}
+		}
 		if _, ok := dv.text(&s.view); !ok {
 			return Result{err = .Missing_Source}
 		}
@@ -486,7 +615,7 @@ dispatch :: proc(h: ^Host, in_: Input) -> Result {
 		}
 		s.pref_keep = false
 		r := key(s, v)
-		if !s.pref_keep { // only consecutive vertical moves keep the preferred x
+		if !s.pref_keep && r.err == .None { // failed operations preserve the previous goal
 			s.pref_ok = false
 		}
 		return r
@@ -528,9 +657,13 @@ key :: proc(s: ^State, k: Key_Input) -> Result {
 		return {}
 	}
 	if k.alt {
+		// Modified shortcuts terminate a pending Vim command even when the
+		// shortcut itself is passed on to the application.
+		s.vim = {}
 		return {}
 	}
 	if k.ctrl {
+		s.vim = {}
 		if !s.vim_enabled {
 			return {}
 		}
@@ -700,12 +833,13 @@ vim_move :: proc(s: ^State, m: Motion, count: u32) -> Result {
 	head := sel.head
 	switch m {
 	case .Toggle_Visual:
-		if s.mode == .Visual {
-			s.mode = .Normal
-			return set_sel(s, document.Selection{head, head})
+		result := set_sel(s, document.Selection{head, head})
+		if result.err == .None {
+			s.mode = .Normal if s.mode == .Visual else .Visual
+			// Mode is observable even when the selection was already collapsed.
+			result.redraw = true
 		}
-		s.mode = .Visual
-		return set_sel(s, document.Selection{head, head})
+		return result
 	case .Down, .Up:
 		return vertical(s, m == .Down, s.mode == .Visual, count)
 	case .None:

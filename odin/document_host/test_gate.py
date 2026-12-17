@@ -17,9 +17,78 @@ def fail(message):
     raise GateFailure(message)
 
 
+# The Python oracle must reject inputs that the Odin test cannot represent in
+# the signed arguments of fit_slot and stack_step, before Odin narrows them.
+oracle_names = {"cross_check", "ref_checked", "ref_fit", "ref_stack", "ref_floor"}
+oracle_nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in oracle_names]
+oracle_ns = {"fail": fail}
+exec(compile(ast.Module(body=oracle_nodes, type_ignores=[]), "check.py", "exec"), oracle_ns)
+oracle_ns["cross_check"](["fit 1 1 1 1 1 1 1", "stack 0 1 2147483647 1 1"])
+for vector in (
+    "fit 9223372036854775808 1 1 1 1 1 1",
+    "fit 1 9223372036854775808 1 1 1 1 1",
+    "fit 1 1 9223372036854775808 1 1 1 1",
+    "stack 9223372036854775808 1 2147483647 0 0",
+    "stack 0 9223372036854775808 2147483647 0 0",
+):
+    try:
+        oracle_ns["cross_check"]([vector])
+    except GateFailure as error:
+        assert "outside i64" in str(error), error
+    else:
+        raise AssertionError(f"out-of-range vector accepted: {vector}")
+
+# Test both sides of the signed boundary with otherwise correct reference
+# results. A rejection must be due to representability, not bad arithmetic.
+i64_max = (1 << 63) - 1
+for vector in (
+    f"fit {i64_max} 1 1 1 1 1 1",
+    f"fit 1 {i64_max} 1 1 1 1 {i64_max}",
+    f"fit 1 1 {i64_max} 1 1 1 1",
+    f"stack {i64_max} 1 {i64_max + 1} 1 {i64_max + 1}",
+    f"stack 0 {i64_max} {i64_max} 1 {i64_max}",
+):
+    oracle_ns["cross_check"]([vector])
+for vector in (
+    f"fit {i64_max + 1} 1 1 1 1 1 1",
+    f"fit 1 {i64_max + 1} 1 1 1 1 {i64_max + 1}",
+    f"fit 1 1 {i64_max + 1} 1 1 1 1",
+    f"stack {i64_max + 1} 1 {i64_max + 2} 1 {i64_max + 2}",
+    f"stack 0 {i64_max + 1} {i64_max + 1} 1 {i64_max + 1}",
+):
+    try:
+        oracle_ns["cross_check"]([vector])
+    except GateFailure as error:
+        assert "outside i64" in str(error), error
+    else:
+        raise AssertionError(f"unrepresentable but arithmetically valid vector accepted: {vector}")
+
+
+# Exercise each admission identity selector and ticket boundary against the
+# independent reference, then flip the expected bit as a negative control.
+for changed in range(8):
+    for latest in (0, 6, 7):
+        for used in (0, 1):
+            expected = int(changed == 0 and latest == 6 and used == 0)
+            oracle_ns["cross_check"]([f"admission {changed} {latest} {used} {expected}"])
+            try:
+                oracle_ns["cross_check"]([f"admission {changed} {latest} {used} {1 - expected}"])
+            except GateFailure as error:
+                assert "disagrees with the Python reference" in str(error), error
+            else:
+                raise AssertionError("flipped admission result accepted")
+for vector in ("admission 8 6 0 0", "admission 0 6 2 0", "admission 0 6 0 2"):
+    try:
+        oracle_ns["cross_check"]([vector])
+    except GateFailure as error:
+        assert "invalid admission vector" in str(error), error
+    else:
+        raise AssertionError(f"invalid admission vector accepted: {vector}")
+
+
 class Vectors:
     def read_text(self):
-        return "checked one\nchecked two\nfit one\nstack one\nfloor one\n"
+        return "checked one\nchecked two\nfit one\nstack one\nfloor one\ncount one\nadmission one\n"
 
 
 def exercise(summary):
@@ -31,10 +100,10 @@ def exercise(summary):
     ns["odin_tests"](Vectors())
 
 
-exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1")
+exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
 print("clean summary accepted")
 try:
-    exercise("document_host vectors: compared checked=1 fit=1 stack=1 floor=1")
+    exercise("document_host vectors: compared checked=1 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
 except GateFailure as error:
     assert "vector counts do not match oracle" in str(error), error
     print("single changed count rejected:", error)
@@ -42,8 +111,8 @@ else:
     raise AssertionError("incorrect count accepted")
 
 try:
-    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\n"
-             "document_host vectors: compared checked=1 fit=1 stack=1 floor=1")
+    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1\n"
+             "document_host vectors: compared checked=1 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
 except GateFailure as error:
     assert "vector counts do not match oracle" in str(error), error
     print("conflicting vector summaries rejected:", error)
@@ -52,13 +121,28 @@ else:
 
 # Even identical duplicates must not conceal repeated or mixed test output.
 try:
-    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\n"
-             "document_host vectors: compared checked=2 fit=1 stack=1 floor=1")
+    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1\n"
+             "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
 except GateFailure as error:
     assert "vector counts do not match oracle" in str(error), error
     print("duplicate matching vector summaries rejected:", error)
 else:
     raise AssertionError("duplicate matching vector summaries accepted")
+
+# Admission vectors must be accounted for in the Odin summary, including
+# exactly one summary and the full oracle count.
+for summary in (
+    "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1",
+    "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=0",
+    "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=2",
+):
+    try:
+        exercise(summary)
+    except GateFailure as error:
+        assert "vector counts do not match oracle" in str(error), error
+    else:
+        raise AssertionError(f"invalid admission summary accepted: {summary}")
+print("admission summary controls passed")
 
 witness = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "witness_violation")
 ns = {"re": re}
@@ -81,22 +165,144 @@ assert not check("[violation] Found an issue\n\n  ❌ never_cap\n", "never_cap")
 assert not check("[violation] Found an issue\n  ❌\n  never_cap\n", "never_cap")
 print("witness diagnostic isolation and literal-name controls passed")
 
+# Replay failures count only when the intended field is on the mismatch line.
+replay_check = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "replay_field_mismatch")
+ns = {"re": re}
+exec(compile(ast.Module(body=[replay_check], type_ignores=[]), "check.py", "exec"), ns)
+check = ns["replay_field_mismatch"]
+assert check("trace: STATE_MISMATCH step=2 field=count expected 1 actual 2\n", "count")
+assert not check("count-trace: STATE_MISMATCH step=2 field=mcount expected 1 actual 2\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=motion expected 1 actual 2\ncount\n", "count")
+assert not check("trace: DECODE step=2 field=count expected 1 actual 2\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=count_suffix expected 1 actual 2\n", "count")
+# Field names are literal and the expected and actual values must be present on
+# the diagnostic line, even when another line contains plausible values.
+assert check("trace: STATE_MISMATCH step=0 field=cursor.x expected 0 actual 1\n", "cursor.x")
+assert not check("trace: STATE_MISMATCH step=0 field=cursorXx expected 0 actual 1\n", "cursor.x")
+assert not check("trace: STATE_MISMATCH step=2 field=count expected 1\n actual 2\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=count expected  actual 2\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=count expected 1 actual \n", "count")
+assert not check("trace: STATE_MISMATCH step=-1 field=count expected 1 actual 2\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=count expected 1 actual 1\n", "count")
+assert not check("trace: STATE_MISMATCH step=٢ field=count expected 1 actual 2\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=count expected 1 actual 2 extra\n", "count")
+# Mixed output must not combine an equal target-field record with an unrelated
+# mismatch, but an actual target mismatch later in the output must be found.
+assert not check("trace one: STATE_MISMATCH step=1 field=count expected 7 actual 7\n"
+                 "trace two: STATE_MISMATCH step=2 field=motion expected 7 actual 8\n", "count")
+assert check("trace one: STATE_MISMATCH step=1 field=count expected 7 actual 7\n"
+             "trace two: STATE_MISMATCH step=2 field=count expected -1 actual 0\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=count expected -1 actual -1\n", "count")
+assert not check("trace: STATE_MISMATCH step=2 field=count expected 1 actual 2\n", "motion")
+print("replay mismatch field isolation controls passed")
+
+# A mutation diagnostic alone is insufficient if another test was the one
+# reported as failed by the runner.
+mutation_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "mutation_failure")
+mutation_ns = {"re": re}
+exec(compile(ast.Module(body=[mutation_node], type_ignores=[]), "check.py", "exec"), mutation_ns)
+mutation_check = mutation_ns["mutation_failure"]
+assert mutation_check("floor mismatch: floor 0 0\nFinished 1 test in 20.643ms. The test failed.\n - document_host.lean_vectors_match_production_helpers \texpected bad to be 0, got 11\n",
+                      "floor mismatch:", "lean_vectors_match_production_helpers")
+assert not mutation_check("floor mismatch: floor 0 0\nFinished 1 test in 20.643ms. The test was successful.\n - document_host.lean_vectors_match_production_helpers  failed\n",
+                          "floor mismatch:", "lean_vectors_match_production_helpers")
+assert mutation_check("floor mismatch: floor 1 1\nFinished 1 test in 1ms. 1 test failed.\n - document_host.lean_vectors_match_production_helpers  expected bad\n",
+                      "floor mismatch:", "lean_vectors_match_production_helpers")
+assert not mutation_check("floor mismatch: floor 1 1\nFinished 2 tests in 1ms. 1 test failed.\n - document_host.lean_vectors_match_production_helpers  expected bad\n",
+                          "floor mismatch:", "lean_vectors_match_production_helpers")
+# A single-test summary cannot substantiate a second failed-test entry. Nor
+# should duplicated or contradictory summaries be accepted as one run.
+for contradictory in (
+    "floor mismatch: floor 1 1\nFinished 1 test in 1ms. The test failed.\n - document_host.other  failed\n - document_host.lean_vectors_match_production_helpers  failed\n",
+    "floor mismatch: floor 1 1\nFinished 1 test in 1ms. The test failed.\n - document_host.lean_vectors_match_production_helpers  failed\n - document_host.lean_vectors_match_production_helpers  failed\n",
+    "floor mismatch: floor 1 1\nFinished 1 test in 1ms. The test was successful.\nFinished 1 test in 1ms. The test failed.\n - document_host.lean_vectors_match_production_helpers  failed\n",
+):
+    assert not mutation_check(contradictory, "floor mismatch:", "lean_vectors_match_production_helpers"), contradictory
+assert not mutation_check("floor mismatch: floor 1 1\n - document_host.other_test  failed\n",
+                          "floor mismatch:", "lean_vectors_match_production_helpers")
+assert not mutation_check(" - document_host.lean_vectors_match_production_helpers  failed\n",
+                          "floor mismatch:", "lean_vectors_match_production_helpers")
+assert not mutation_check("floor mismatch:\n - document_host.lean_vectors_match_production_helpers_extra  failed\n",
+                          "floor mismatch:", "lean_vectors_match_production_helpers")
+print("mutation diagnostic and failed-test controls passed")
+
+# A matching marker from a different failing test is not evidence that the
+# intended test detected the mutation. Keep the unrelated diagnostic and the
+# intended failure summary in separate blocks to expose cross-test attribution.
+assert not mutation_check(
+    "[document_host.other_test] floor mismatch: floor 1 1\n"
+    "[document_host.lean_vectors_match_production_helpers] unrelated assertion\n"
+    " - document_host.other_test  failed\n"
+    " - document_host.lean_vectors_match_production_helpers  failed\n",
+    "floor mismatch:", "lean_vectors_match_production_helpers")
+print("mutation diagnostic attribution control passed")
+
+# A marker in an unrelated informational line is not the failing assertion.
+# The runner still reports exactly the intended test, but for a different reason.
+assert not mutation_check(
+    "fixture name: floor mismatch: floor 1 1\n"
+    "[document_host.lean_vectors_match_production_helpers] unrelated assertion\n"
+    "Finished 1 test in 1ms. The test failed.\n"
+    " - document_host.lean_vectors_match_production_helpers  unrelated assertion\n",
+    "floor mismatch:", "lean_vectors_match_production_helpers")
+
+# Exercise the orchestration too: both trees must select the same sole test,
+# the clean run must pass, and the mutant must fail for that test and marker.
+mutation_runner = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "mutations_native")
+class FakePath:
+    def __init__(self, path):
+        self.path = path
+    def __truediv__(self, part):
+        return FakePath(self.path + "/" + str(part))
+    def __str__(self):
+        return self.path
+    def read_text(self):
+        return "before OLD after"
+    def write_text(self, text):
+        writes.append((self.path, text))
+
+writes, calls, completions = [], [], []
+def fake_mutation_run(*args, **kwargs):
+    calls.append((args, kwargs))
+    if kwargs["expect"] == 0:
+        return SimpleNamespace(stdout="clean")
+    return SimpleNamespace(stdout="predicted mismatch:\nFinished 1 test in 1ms. 1 test failed.\n - document_host.target  failed\n")
+
+mutation_env = dict(MUTANTS=[("probe", "file.odin", "OLD", "NEW", "predicted mismatch:", "target")],
+                    ROOT=FakePath("root"), PKG=FakePath("odin/document_host"), OUT=FakePath("out"),
+                    shutil=SimpleNamespace(copytree=lambda *a, **kw: None, ignore_patterns=lambda *a: None),
+                    run=fake_mutation_run, finished=lambda *a: completions.append(a),
+                    mutation_failure=mutation_check, fail=fail, log=lambda s: None,
+                    COLL="-collection:emaki=odin", ONE="threads", TRACK="track", FAIL_BAD="bad")
+exec(compile(ast.Module(body=[mutation_runner], type_ignores=[]), "check.py", "exec"), mutation_env)
+mutation_env["mutations_native"](FakePath("vectors"))
+assert len(calls) == 2 and len(completions) == 1 and completions[0][2] == 1
+for args, kwargs in calls:
+    assert "-define:ODIN_TEST_NAMES=document_host.target" in args, args
+    assert kwargs["env"] == {"DOCUMENT_HOST_VECTORS": "vectors"}, kwargs
+assert calls[0][1]["expect"] == 0 and calls[1][1]["expect"] is None
+assert writes == [("out/mutants/probe/mutant/odin/document_host/file.odin", "before NEW after")], writes
+print("mutation orchestration selects one test in clean and mutant trees")
+
 finished = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "finished")
 ns = {"re": re, "fail": fail}
 exec(compile(ast.Module(body=[finished], type_ignores=[]), "check.py", "exec"), ns)
 check_finished = ns["finished"]
-check_finished("Finished 1 test. All tests were successful.", "control", 1)
+check_finished("Finished 1 test in 14.376ms. The test was successful.", "control", 1)
+check_finished("Finished 65 tests in 12.253ms. All tests were successful.", "control", 65)
 for output, expected in (
+    ("Finished 1 test. All tests were successful.", "failures reported"),
+    ("Finished 1 test. The test was successful.\n1 test failed", "failures reported"),
     ("Finished 1 test.", "failures reported"),
-    ("Finished 1 test.\nUnrelated diagnostic: All tests were successful.", "failures reported"),
-    ("Finished 1 test. 1 test failed. All tests were successful.", "failures reported"),
-    ("Finished 1 test. All tests were successful. 1 test skipped.", "skipped tests reported"),
-    ("Finished 1 test. All tests were successful.\n2 tests failed", "failures reported"),
-    ("Finished 1 test. All tests were successful.\nFAIL: native probe", "failures reported"),
-    ("Finished 1 test. All tests were successful.\n  Failed: allocation probe", "failures reported"),
-    ("Finished 1 test. All tests were successful.\nSKIPPED: native probe", "skipped tests reported"),
-    ("Finished 0 tests. All tests were successful.", "ran 0 tests, expected 1"),
-    ("Finished 1 test. All tests were successful. Finished 2 tests.", "ran 0 tests, expected 1"),
+    ("Finished 1 test.\nUnrelated diagnostic: The test was successful.", "failures reported"),
+    ("Finished 1 test. 1 test failed. The test was successful.", "failures reported"),
+    ("Finished 1 test. The test was successful. 1 test skipped.", "skipped tests reported"),
+    ("Finished 1 test. The test was successful.\n2 tests failed", "failures reported"),
+    ("Finished 1 test. The test was successful.\nFAIL: native probe", "failures reported"),
+    ("Finished 1 test. The test was successful.\n  Failed: allocation probe", "failures reported"),
+    ("Finished 1 test. The test was successful.\nSKIPPED: native probe", "skipped tests reported"),
+    ("Finished 0 tests. The test was successful.", "ran 0 tests, expected 1"),
+    ("Finished 1 test. The test was successful. Finished 2 tests.", "ran 0 tests, expected 1"),
 ):
     try:
         check_finished(output, "control", 1)
@@ -105,6 +311,22 @@ for output, expected in (
     else:
         raise AssertionError(f"invalid test summary accepted: {output}")
 print("test completion and failure controls passed")
+
+# The allocation fix must preserve the same failure rules for multi-test runs.
+for output, expected in (
+    ("Finished 65 tests in 12ms. The test was successful.", "failures reported"),
+    ("Finished 65 tests in 12ms. All tests were successful.\n1 test failed", "failures reported"),
+    ("Finished 65 tests in 12ms. All tests were successful.\nFAILED: another test", "failures reported"),
+    ("Finished 65 tests in 12ms. All tests were successful.\n1 test skipped", "skipped tests reported"),
+    ("Finished 64 tests in 12ms. All tests were successful.", "ran 64 tests, expected 65"),
+):
+    try:
+        check_finished(output, "plural control", 65)
+    except GateFailure as error:
+        assert expected in str(error), error
+    else:
+        raise AssertionError(f"invalid plural test summary accepted: {output}")
+print("plural summary failure controls passed")
 
 # A passing allocation summary must account for every baseline ordinal.
 allocation = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "allocation")
@@ -136,6 +358,16 @@ for bad in (clean.replace("reached=26", "reached=25"),
     else:
         raise AssertionError(f"invalid allocation summary accepted: {bad}")
 print("allocation completeness and duplicate-summary controls passed")
+
+# Evidence emitted by the Odin runner uses ASCII decimal counters. Unicode
+# digit lookalikes must not be accepted as an authentic allocation summary.
+try:
+    allocation_control(clean.replace("baseline=26", "baseline=٢٦"))
+except GateFailure as error:
+    assert "sweep did not reach every ordinal or surface a failure" in str(error), error
+else:
+    raise AssertionError("non-ASCII allocation counter accepted")
+print("allocation counter encoding control passed")
 
 # Exercise the actual timeout path with a real child: output must survive and the
 # killed process must be counted before fail constructs the manifest.
@@ -200,10 +432,10 @@ oracle_ns = {"fail": fail}
 exec(compile(ast.Module(body=oracle_nodes, type_ignores=[]), "check.py", "exec"), oracle_ns)
 compare = oracle_ns["cross_check"]
 clean_vectors = ["checked 1 2 4 1 3", "fit 20 7 10 1 1 10 3",
-                 "stack 1 2 2147483647 1 3", "floor 3 2"]
+                 "stack 1 2 2147483647 1 3", "floor 3 2", "count 1000 1 10000"]
 compare(clean_vectors)
 for index, mutant in enumerate(("checked 1 2 4 1 4", "fit 20 7 10 1 1 10 4",
-                                "stack 1 2 2147483647 1 4", "floor 3 3")):
+                                "stack 1 2 2147483647 1 4", "floor 3 3", "count 1000 1 10001")):
     altered = clean_vectors.copy()
     altered[index] = mutant
     try:
@@ -291,6 +523,18 @@ else:
 assert native_ns["PASSED"] == [] and native_calls == []
 print("fabricated native markers rejected while reviewed probes are missing")
 
+# A replay that prints a mismatch but exits successfully did not reject the
+# corrupted input. Both the exit status and the specific mismatch are needed.
+replay_controls = [n for n in tree.body if isinstance(n, ast.FunctionDef) and
+                   n.name in ("replay_field_mismatch", "replay_rejected")]
+replay_ns = {"re": re}
+exec(compile(ast.Module(body=replay_controls, type_ignores=[]), "check.py", "exec"), replay_ns)
+diagnostic = "trace.itf.json: STATE_MISMATCH step=1 field=count expected 10 actual 11\n"
+assert replay_ns["replay_rejected"](SimpleNamespace(returncode=1, stdout=diagnostic), "count")
+assert not replay_ns["replay_rejected"](SimpleNamespace(returncode=0, stdout=diagnostic), "count")
+assert not replay_ns["replay_rejected"](SimpleNamespace(returncode=1, stdout=diagnostic), "motion")
+print("replay rejection requires a failing exit and the predicted mismatch")
+
 # An early failure must retain the outstanding requirements, completed command
 # count, and absolute transcript path; it must never produce a complete report.
 import json
@@ -355,7 +599,8 @@ print("top-level pending requirements control exit status and manifest")
 
 # Each family must reject both missing and extra fields before comparison.
 for vector in ("checked 1 2 4 1 3", "fit 1 1 1 1 1 1 1",
-               "stack 1 2 2147483647 1 3", "floor 0 0"):
+               "stack 1 2 2147483647 1 3", "floor 0 0", "count 1 0 10",
+               "admission 0 6 0 1"):
     for malformed in (vector + " 999", vector.rsplit(" ", 1)[0]):
         try:
             compare([malformed])
@@ -369,7 +614,8 @@ print("vector arity controls passed")
 # escape as an exception or be treated as a passing reference comparison.
 for malformed in ("checked 1 2 4 1 3.0", "fit 1 1 1 1 1 NaN 1",
                   "stack 1 2 2147483647 1 +", "floor zero 0",
-                  "floor +1 1", "floor 1_0 6", "floor ١ 1"):
+                  "floor +1 1", "floor 1_0 6", "floor ١ 1",
+                  "admission 0 6 0 1.0", "admission 0 ٦ 0 1"):
     try:
         compare([malformed])
     except GateFailure as error:
@@ -436,3 +682,26 @@ for start in range(4):
             else:
                 raise AssertionError(f'corrupt stack result accepted: {mutant}')
 print('small-domain stack comparison and result-flag mutations passed')
+
+# Count-vector boundaries: initial zero is a line-start command, while
+# subsequent zero digits and saturation must be checked independently.
+for vector in ("count 0 1 1", "count 1 0 10", "count 999 9 9999",
+               "count 1000 0 10000", "count 10000 9 10000"):
+    compare([vector])
+for vector in ("count 0 0 0", "count 10001 1 10000", "count 1 10 20"):
+    try:
+        compare([vector])
+    except GateFailure as error:
+        assert "invalid count vector" in str(error), error
+    else:
+        raise AssertionError(f"invalid count vector accepted: {vector}")
+for summary in ("document_host vectors: compared checked=2 fit=1 stack=1 floor=1",
+                "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=2",
+                "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1\ndocument_host vectors: compared count=1 admission=1"):
+    try:
+        exercise(summary)
+    except GateFailure as error:
+        assert "vector counts do not match oracle" in str(error), error
+    else:
+        raise AssertionError(f"invalid count summary accepted: {summary}")
+print("count boundary, corruption and summary controls passed")

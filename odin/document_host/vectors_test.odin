@@ -25,6 +25,34 @@ parse_u64s :: proc(fields: []string, out: []u64) -> bool {
 	return true
 }
 
+// The count oracle deliberately excludes an initial zero. Check that boundary
+// separately, and check that a later zero participates in a real key sequence.
+@(test)
+vim_count_zero_boundary_and_consumption :: proc(t: ^testing.T) {
+	initial := vim_step(Vim_State{}, '0', false)
+	testing.expect_value(t, initial.action, Vim_Action.Move)
+	testing.expect_value(t, initial.motion, Motion.Line_Start)
+	testing.expect_value(t, initial.count, u32(1))
+	testing.expect_value(t, initial.state.count, u32(0))
+
+	first := vim_step(Vim_State{}, '1', false)
+	testing.expect_value(t, first.action, Vim_Action.Consumed)
+	testing.expect_value(t, first.state.count, u32(1))
+	second := vim_step(first.state, '0', false)
+	testing.expect_value(t, second.action, Vim_Action.Consumed)
+	testing.expect_value(t, second.state.count, u32(10))
+	move := vim_step(second.state, 'l', false)
+	testing.expect_value(t, move.action, Vim_Action.Move)
+	testing.expect_value(t, move.motion, Motion.Right)
+	testing.expect_value(t, move.count, u32(10))
+	testing.expect_value(t, move.state.count, u32(0))
+
+	again := vim_step(move.state, '0', false)
+	testing.expect_value(t, again.action, Vim_Action.Move)
+	testing.expect_value(t, again.motion, Motion.Line_Start)
+	testing.expect_value(t, again.count, u32(1))
+}
+
 @(test)
 lean_vectors_match_production_helpers :: proc(t: ^testing.T) {
 	path := os.get_env("DOCUMENT_HOST_VECTORS", context.temp_allocator)
@@ -43,7 +71,7 @@ lean_vectors_match_production_helpers :: proc(t: ^testing.T) {
 	testing.expect_value(t, ierr, Error.None)
 	defer index16_destroy(&idx)
 
-	n_checked, n_fit, n_stack, n_floor, bad: int
+	n_checked, n_fit, n_stack, n_floor, n_count, n_admission, bad: int
 	text := string(data)
 	for line in strings.split_lines_iterator(&text) {
 		if len(line) == 0 {
@@ -105,12 +133,48 @@ lean_vectors_match_production_helpers :: proc(t: ^testing.T) {
 				fmt.eprintln("floor mismatch:", line)
 			}
 			n_floor += 1
+		case "count":
+			v: [3]u64
+			if !parse_u64s(fields[1:], v[:]) || v[0] > COUNT_MAX || v[1] > 9 || (v[0] == 0 && v[1] == 0) {
+				bad += 1
+				continue
+			}
+			step := vim_step(Vim_State{count = u32(v[0])}, '0' + rune(v[1]), false)
+			if step.action != .Consumed || u64(step.state.count) != v[2] {
+				bad += 1
+				fmt.eprintln("count mismatch:", line)
+			}
+			n_count += 1
+		case "admission":
+			v: [4]u64
+			if !parse_u64s(fields[1:], v[:]) || v[0] > 7 || v[2] > 1 || v[3] > 1 {
+				bad += 1
+				continue
+			}
+			current := Identity{1, 2, 3, 4, 5, 6}
+			if v[0] == 7 {
+				current.serial = 0
+			}
+			candidate := current
+			switch v[0] {
+			case 1: candidate.lifetime = 0
+			case 2: candidate.source_epoch = 0
+			case 3: candidate.generation = 0
+			case 4: candidate.geometry = 0
+			case 5: candidate.text_revision = 0
+			case 6: candidate.serial = 0
+			}
+			if admit(current, candidate, v[1], v[2] == 1) != (v[3] == 1) {
+				bad += 1
+				fmt.eprintln("admission mismatch:", line)
+			}
+			n_admission += 1
 		case:
 			bad += 1
 		}
 	}
 	testing.expect_value(t, bad, 0)
-	testing.expect(t, n_checked > 70 && n_fit > 200 && n_stack > 15 && n_floor == 13)
+	testing.expect(t, n_checked > 70 && n_fit > 200 && n_stack > 15 && n_floor == 13 && n_count == 27 && n_admission == 48)
 	fmt.printfln(
 		"document_host vectors: compared checked=%d fit=%d stack=%d floor=%d",
 		n_checked,
@@ -118,4 +182,5 @@ lean_vectors_match_production_helpers :: proc(t: ^testing.T) {
 		n_stack,
 		n_floor,
 	)
+	fmt.printfln("document_host vectors: compared count=%d admission=%d", n_count, n_admission)
 }

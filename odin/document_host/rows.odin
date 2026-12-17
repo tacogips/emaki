@@ -4,6 +4,7 @@ import "core:math"
 
 import "../document"
 import dv "../document_view"
+import "../heightmap"
 
 // Visual row model. A layout consumer (rich_layout / text shaping) installs the rows it
 // measured; the Host copies them, ties them to the source epoch, and answers hit tests and
@@ -38,6 +39,86 @@ layout_free :: proc(s: ^State) {
 		delete(s.layout.stops, s.allocator)
 	}
 	s.layout = {}
+	s.layout_measured = false
+}
+
+// Retire geometry when a consumer changes the width or scale used to shape it.
+// The active pointer capture survives reflow, but cannot sample until new rows
+// are installed. Callers must still discard deferred builds for old metrics.
+invalidate_rows :: proc(h: ^Host) -> Error {
+	s, err := enter(h)
+	if err != .None {
+		return err
+	}
+	defer leave(s)
+	if s.row_revision == max(u64) {
+		return .Overflow
+	}
+	s.row_revision += 1
+	layout_free(s)
+	s.pref_ok = false
+	return .None
+}
+
+// Row_Ticket identifies both the source and the metrics revision for deferred
+// shaping. Invalidation and a competing successful install retire the ticket.
+Row_Ticket :: struct {
+	lifetime, epoch, revision: u64,
+}
+
+row_ticket :: proc(h: ^Host) -> (Row_Ticket, Error) {
+	s, err := enter(h)
+	if err != .None {
+		return {}, err
+	}
+	defer leave(s)
+	if _, ok := dv.text(&s.view); !ok {
+		return {}, .Missing_Source
+	}
+	return Row_Ticket{s.lifetime, s.epoch, s.row_revision}, .None
+}
+
+// measure_rows forwards a complete height set to the model. The ticket guards
+// against applying measurements from a retired source or row installation. A
+// changed or nonfinal pass retires the copied geometry before it can be used
+// with the model's new heightmap; callers must shape and sample again.
+// This is an interim measurement operation, not the full publication protocol.
+measure_rows :: proc(h: ^Host, ticket: Row_Ticket, generation: u64, updates: []heightmap.Text_Update, final: bool) -> (bool, u64, Error) {
+	s, err := enter(h)
+	if err != .None {
+		return false, 0, err
+	}
+	defer leave(s)
+	if ticket.lifetime != s.lifetime || ticket.epoch != s.epoch || ticket.revision != s.row_revision {
+		return false, dv.generation(&s.view), .Obsolete
+	}
+	// A successful nonfinal or changed measurement must always be able to
+	// retire the ticket, including at revision exhaustion.
+	if s.row_revision == max(u64) {
+		return false, dv.generation(&s.view), .Overflow
+	}
+	changed, current, e := dv.measure(&s.view, generation, updates, final)
+	if e != .None {
+		return false, current, from_dv(e)
+	}
+	if changed || !final {
+		s.row_revision += 1
+		layout_free(s)
+		s.pref_ok = false
+	}
+	return changed, current, .None
+}
+
+install_rows_ticketed :: proc(h: ^Host, ticket: Row_Ticket, rows: []Row) -> Error {
+	s, err := enter(h)
+	if err != .None {
+		return err
+	}
+	defer leave(s)
+	if ticket.lifetime != s.lifetime || ticket.epoch != s.epoch || ticket.revision != s.row_revision {
+		return .Obsolete
+	}
+	return install_rows_locked(s, rows)
 }
 
 @(private)
@@ -45,20 +126,54 @@ on_boundary :: proc(body: string, b: uint) -> bool {
 	return b == uint(len(body)) || (b < uint(len(body)) && (body[b] & 0xC0) != 0x80)
 }
 
-// install_rows validates and copies rows for the current source epoch. On any error the
-// previous layout stays in place.
+// The copied stop buffer must be representable before allocating or indexing it.
+@(private)
+add_stop_count :: proc(total, count: int) -> (int, bool) {
+	if total < 0 || count < 0 || count > max(int) - total {
+		return 0, false
+	}
+	return total + count, true
+}
+
+// install_rows is for synchronous layout of the current source. Deferred work must
+// capture a row_ticket before shaping and use install_rows_ticketed.
 install_rows :: proc(h: ^Host, rows: []Row) -> Error {
 	s, err := enter(h)
 	if err != .None {
 		return err
 	}
 	defer leave(s)
+	return install_rows_locked(s, rows)
+}
+
+// Legacy source-only check. It cannot detect metric changes or competing installs;
+// deferred work should use install_rows_ticketed instead.
+install_rows_checked :: proc(h: ^Host, host_lifetime, source_epoch: u64, rows: []Row) -> Error {
+	s, err := enter(h)
+	if err != .None {
+		return err
+	}
+	defer leave(s)
+	if host_lifetime != s.lifetime || source_epoch != s.epoch {
+		return .Obsolete
+	}
+	return install_rows_locked(s, rows)
+}
+
+@(private)
+install_rows_locked :: proc(s: ^State, rows: []Row) -> Error {
 	body, ok := dv.text(&s.view)
 	if !ok {
 		return .Missing_Source
 	}
+	if s.row_revision == max(u64) {
+		return .Overflow
+	}
 	if len(rows) == 0 {
 		return .Invalid_Data
+	}
+	if len(rows) > max(int) / size_of(Stored_Row) {
+		return .Overflow
 	}
 	total := 0
 	prev_bottom := math.inf_f64(-1)
@@ -66,17 +181,32 @@ install_rows :: proc(h: ^Host, rows: []Row) -> Error {
 	for r, i in rows {
 		_, lok := lattice_key(r.y)
 		_, hok := lattice_key(r.y + r.h)
-		if !lok || !hok || !(r.h > 0) || r.y < prev_bottom {
+		// A positive mathematical height can round away at large y. Such a
+		// band has no representable interior and breaks bottom-based lookup.
+		if !lok || !hok || !(r.h > 0) || !(r.y + r.h > r.y) || r.y < prev_bottom {
 			return .Invalid_Data
 		}
 		if r.start > r.end || r.end > uint(len(body)) || !on_boundary(body, r.start) || !on_boundary(body, r.end) {
 			return .Invalid_Data
+		}
+		// A visual row belongs to one logical line. Separators are represented
+		// by the gap between rows, never by a row spanning multiple lines.
+		for b in body[r.start:r.end] {
+			if b == '\n' {
+				return .Invalid_Data
+			}
 		}
 		// Every visual row needs a legal caret position for hit testing and navigation.
 		if len(r.stops) == 0 {
 			return .Invalid_Data
 		}
 		if i > 0 && r.start < prev_end {
+			return .Invalid_Data
+		}
+		// A wrap must advance through the logical line. Empty rows are valid
+		// for empty lines, but cannot share a boundary with another row: that
+		// would give one caret byte multiple indistinguishable row owners.
+		if i > 0 && r.start == prev_end && (r.start == r.end || rows[i - 1].start == prev_end) {
 			return .Invalid_Data
 		}
 		// Adjacent wraps share a boundary; logical lines may omit only the LF
@@ -94,11 +224,19 @@ install_rows :: proc(h: ^Host, rows: []Row) -> Error {
 				return .Invalid_Data
 			}
 		}
-		total += len(r.stops)
+		next_total, count_ok := add_stop_count(total, len(r.stops))
+		if !count_ok {
+			return .Overflow
+		}
+		total = next_total
 		prev_bottom, prev_end = r.y + r.h, r.end
 	}
 	if rows[len(rows) - 1].end != uint(len(body)) {
 		return .Invalid_Data
+	}
+	// make converts the element count to a byte size.
+	if total > max(int) / size_of(Stop) {
+		return .Overflow
 	}
 	new_rows, e1 := make([]Stored_Row, len(rows), s.allocator)
 	if e1 != nil {
@@ -117,6 +255,7 @@ install_rows :: proc(h: ^Host, rows: []Row) -> Error {
 	}
 	layout_free(s)
 	s.layout = Layout{new_rows, new_stops, s.epoch, true}
+	s.row_revision += 1
 	s.pref_ok = false
 	return .None
 }
@@ -161,28 +300,50 @@ row_for_y :: proc(s: ^State, y: f64) -> int {
 @(private)
 row_of_byte :: proc(s: ^State, b: uint) -> int {
 	rows := s.layout.rows
-	best := 0
-	for r, i in rows {
-		if r.start <= b {
-			best = i
-		}
-		if r.start > b {
-			break
+	// install_rows guarantees nondecreasing starts. Use an upper bound so
+	// shared wrap boundaries still belong to the last matching row.
+	lo, hi := 0, len(rows)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if rows[mid].start <= b {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
 	}
-	return best
+	return max(lo - 1, 0)
 }
 
 @(private)
 stop_x :: proc(s: ^State, row: int, b: uint) -> (x: f64, ok: bool) {
 	stops := row_stops(s, s.layout.rows[row])
 	found := false
+	best: Stop
 	for st in stops {
-		if st.byte == b && (!found || !st.secondary) {
-			x, found = st.x, true
+		// A platform range may place the caret inside a shaped cluster. Use
+		// the preceding legal stop, preserving the usual affinity tie break.
+		// Equal metadata can still carry distinct x values; use the lower x so
+		// the vertical goal does not depend on the order supplied by a shaper.
+		if st.byte <= b && (!found || st.byte > best.byte ||
+			(st.byte == best.byte && ((best.secondary && !st.secondary) ||
+			(best.secondary == st.secondary && (st.ordinal < best.ordinal ||
+			(st.ordinal == best.ordinal && st.x < best.x)))))) {
+			best, found = st, true
 		}
 	}
-	return x, found
+	// A row can start inside a cluster and have no stop at or before the
+	// requested byte. Use its earliest stop instead of inventing x = 0.
+	if !found {
+		for st in stops {
+			if !found || st.byte < best.byte ||
+				(st.byte == best.byte && ((best.secondary && !st.secondary) ||
+				(best.secondary == st.secondary && (st.ordinal < best.ordinal ||
+				(st.ordinal == best.ordinal && st.x < best.x))))) {
+				best, found = st, true
+			}
+		}
+	}
+	return best.x, found
 }
 
 @(private)
@@ -230,8 +391,20 @@ pointer :: proc(h: ^Host, phase: Pointer_Phase, x, y: f64, shift := false) -> Re
 		return Result{err = e}
 	}
 	defer leave(s)
-	if !layout_current(s) {
-		return Result{err = .Needs_Layout, needs_layout = true}
+	switch phase {
+	case .Down, .Drag, .Up:
+	case:
+		return Result{err = .Invalid_Data}
+	}
+	was_dragging := s.dragging
+	// Orphaned continuations are ignored, including their coordinates. They
+	// cannot sample geometry or affect an existing selection.
+	if phase != .Down && !was_dragging {
+		return {}
+	}
+	// A release ends capture even when its coordinates cannot be sampled.
+	if phase == .Up {
+		s.dragging = false
 	}
 	if _, ok := lattice_key(x); !ok {
 		return Result{err = .Invalid_Data}
@@ -239,16 +412,26 @@ pointer :: proc(h: ^Host, phase: Pointer_Phase, x, y: f64, shift := false) -> Re
 	if _, ok := lattice_key(y); !ok {
 		return Result{err = .Invalid_Data}
 	}
+	// A valid new down supersedes capture even if layout is unavailable.
+	if phase == .Down {
+		s.dragging = false
+	}
+	if !layout_current(s) {
+		return Result{err = .Needs_Layout, needs_layout = true}
+	}
 	b, _ := pick_in_row(s, row_for_y(s, y), x)
 	switch phase {
 	case .Down:
+		sel, _ := dv.selection(&s.view)
+		anchor := sel.anchor if shift else b
+		r := set_sel(s, document.Selection{anchor, b})
+		if r.err != .None {
+			return r
+		}
 		s.pref_ok = false
 		s.focused = true
 		s.vim = {}
 		s.dragging = true
-		sel, _ := dv.selection(&s.view)
-		anchor := sel.anchor if shift else b
-		r := set_sel(s, document.Selection{anchor, b})
 		r.redraw = true
 		return r
 	case .Drag:
@@ -256,14 +439,21 @@ pointer :: proc(h: ^Host, phase: Pointer_Phase, x, y: f64, shift := false) -> Re
 			return {}
 		}
 		sel, _ := dv.selection(&s.view)
-		return set_sel(s, document.Selection{sel.anchor, b})
+		r := set_sel(s, document.Selection{sel.anchor, b})
+		if r.err == .None {
+			s.pref_ok = false
+		}
+		return r
 	case .Up:
-		if !s.dragging {
+		if !was_dragging {
 			return {}
 		}
-		s.dragging = false
 		sel, _ := dv.selection(&s.view)
-		return set_sel(s, document.Selection{sel.anchor, b})
+		r := set_sel(s, document.Selection{sel.anchor, b})
+		if r.err == .None {
+			s.pref_ok = false
+		}
+		return r
 	}
 	return {}
 }
@@ -278,6 +468,7 @@ vertical :: proc(s: ^State, down: bool, extend: bool, count: u32) -> Result {
 	sel, _ := dv.selection(&s.view)
 	row := row_of_byte(s, sel.head)
 	s.pref_keep = true
+	old_x, old_ok := s.pref_x, s.pref_ok
 	if !s.pref_ok {
 		x, ok := stop_x(s, row, sel.head)
 		if !ok {
@@ -297,11 +488,22 @@ vertical :: proc(s: ^State, down: bool, extend: bool, count: u32) -> Result {
 	head := sel.head
 	if target != row {
 		head, _ = pick_in_row(s, target, s.pref_x)
-	} else { // at the first or last row the caret goes to the document edge
-		head = s.layout.rows[0].start if !down else s.layout.rows[last].end
+	} else { // At the edge, stay on a shaped caret stop in that row.
+		stops := row_stops(s, s.layout.rows[row])
+		head = stops[0].byte
+		for st in stops {
+			if down {
+				head = max(head, st.byte)
+			} else {
+				head = min(head, st.byte)
+			}
+		}
 	}
 	anchor := sel.anchor if extend else head
 	r := set_sel(s, document.Selection{anchor, head})
+	if r.err != .None {
+		s.pref_x, s.pref_ok = old_x, old_ok
+	}
 	return r
 }
 
@@ -330,9 +532,12 @@ row_edge :: proc(s: ^State, end: bool, extend: bool) -> Result {
 			head = min(head, st.byte)
 		}
 	}
-	s.pref_ok = false
 	anchor := sel.anchor if extend else head
-	return set_sel(s, document.Selection{anchor, head})
+	r := set_sel(s, document.Selection{anchor, head})
+	if r.err == .None {
+		s.pref_ok = false
+	}
+	return r
 }
 
 // set_viewport sets the visible height. scroll_to moves the top; both use the model's
@@ -353,4 +558,34 @@ scroll_to :: proc(h: ^Host, y: f32) -> Error {
 	}
 	defer leave(s)
 	return from_dv(dv.scroll_to(&s.view, y))
+}
+
+// scroll_top reports the model’s clamped document-space viewport offset.
+// Like other Host queries, it is unavailable during reentry or without a source.
+scroll_top :: proc(h: ^Host) -> (f32, bool) {
+	if h == nil || h.s == nil || h.s.busy {
+		return 0, false
+	}
+	return dv.scroll_top(&h.s.view)
+}
+
+// An explicit relative scroll must reach the model even when it clamps to the
+// current position, so that a pending anchor correction is cancelled.
+scroll_by :: proc(h: ^Host, delta: f32) -> Error {
+	s, e := enter(h)
+	if e != .None {
+		return e
+	}
+	defer leave(s)
+	if math.is_nan(delta) || math.is_inf(delta) {
+		return .Invalid_Data
+	}
+	top, ok := dv.scroll_top(&s.view)
+	if !ok {
+		return .Missing_Source
+	}
+	// Compute in f64 and saturate before narrowing; the model then clamps to
+	// its actual content extent without an intermediate f32 overflow.
+	target := clamp(f64(top) + f64(delta), -3.4028234663852886e38, 3.4028234663852886e38)
+	return from_dv(dv.scroll_to(&s.view, f32(target)))
 }

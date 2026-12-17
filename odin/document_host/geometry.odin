@@ -12,7 +12,15 @@ lattice_key :: proc(x: f64) -> (key: i64, ok: bool) {
 	if math.is_nan(x) || math.is_inf(x) || abs(x) >= LATTICE_LIMIT / LATTICE {
 		return 0, false
 	}
-	return i64(math.floor(x * LATTICE + 0.5)), true
+	// Adding 0.5 directly can round an already integral odd key up at large
+	// magnitudes, where f64 spacing is 0.5. Split the integer and fraction
+	// first so that representable lattice points remain unchanged.
+	scaled := x * LATTICE
+	base := math.floor(scaled)
+	if scaled - base >= 0.5 {
+		base += 1
+	}
+	return i64(base), true
 }
 
 Stop :: struct {

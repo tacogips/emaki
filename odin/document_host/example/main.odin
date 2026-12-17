@@ -13,6 +13,8 @@ import "core:mem"
 import "core:os"
 import host "emaki:document_host"
 import dv "emaki:document_view"
+import "emaki:heightmap"
+import "emaki:lasso"
 
 failures := 0
 
@@ -43,6 +45,34 @@ run :: proc() {
 	defer host.host_destroy(&h)
 
 	check(host.bind(&h, dv.Text_Source{text = "こんにちは😀\nWorld"}).err == .None, "bind")
+	check(host.configure(&h, {width = 400, height = 200, scale = 1}) == .None, "configure")
+	old_ticket, old_err := host.sample(&h)
+	new_ticket, new_err := host.sample(&h)
+	check(old_err == .None && new_err == .None && !host.ticket_current(&h, old_ticket) && host.ticket_current(&h, new_ticket), "superseded ticket")
+	stops := []host.Stop{{byte = 0, x = 0}, {byte = 19, x = 100}, {byte = 20, x = 0}, {byte = 25, x = 50}}
+	rows := []host.Row{{y = 0, h = 20, start = 0, end = 19, stops = stops[:2]}, {y = 20, h = 20, start = 20, end = 25, stops = stops[2:]}}
+	check(host.stage_rows(&h, old_ticket, rows) == .Obsolete, "stale rows rejected")
+	check(host.stage_rows(&h, new_ticket, nil) == .Invalid_Data, "invalid rows rejected")
+	check(host.stage_rows(&h, new_ticket, rows) == .None, "rows staged")
+	updates := []heightmap.Text_Update{{line = 0, height = 20}, {line = 1, height = 20}}
+	resample, measure_err := host.measure(&h, new_ticket, updates, false)
+	check(measure_err == .None && resample && !host.ticket_current(&h, new_ticket), "measurement requires resample")
+	next_ticket, next_err := host.sample(&h)
+	check(next_err == .None, "resample")
+	_, stale_err := host.measure(&h, new_ticket, updates, true)
+	check(stale_err == .Obsolete, "stale measurement rejected")
+	resample, measure_err = host.measure(&h, next_ticket, updates, true)
+	check(measure_err == .None && !resample, "measure staged rows")
+	at, hit_err := host.hit(&h, 100, 5)
+	check(hit_err == .None && at == 19, "stable rows active")
+	runs := []dv.Run{{from = 0, to = 19, box = lasso.Box{0, 0, 100, 20}}}
+	visible := []dv.Layout_Row{{line = 0, from = 0, to = 19, box = lasso.Box{0, 0, 100, 20}, runs = runs}}
+	stamp, publish_err := host.publish(&h, next_ticket, {viewport = {0, 0, 400, 200}, rows = visible})
+	frame, frame_ok := host.frame(&h, stamp)
+	check(publish_err == .None && frame_ok && len(frame.targets) == 1, "published frame")
+	_, stale_publish := host.publish(&h, new_ticket, {viewport = {0, 0, 400, 200}, rows = visible})
+	check(stale_publish == .Obsolete, "stale publication rejected")
+	check(host.invalidate(&h) == .None && !host.ticket_current(&h, next_ticket), "invalidate ticket")
 	check(host.dispatch(&h, host.Focus(true)).err == .None, "focus")
 
 	n, _ := host.length16(&h)

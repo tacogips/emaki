@@ -5,6 +5,7 @@ import "core:testing"
 
 import "../document"
 import dv "../document_view"
+import "../rich"
 import "../stream"
 
 dv_sel :: proc(a, h: uint) -> document.Selection {
@@ -18,14 +19,19 @@ Recorder :: struct {
 	fail:  bool,
 	host:  ^Host, // set to prove reentry is rejected
 	reentry: Error,
+	query_available: bool,
 }
 
-record :: proc(user: rawptr, text: string) -> bool {
+record :: proc(user: rawptr, value: string) -> bool {
 	r := (^Recorder)(user)
 	r.calls += 1
-	r.n = copy(r.last[:], text)
+	r.n = copy(r.last[:], value)
 	if r.host != nil {
 		r.reentry = dispatch(r.host, Focus(true)).err
+		_, has_snapshot := snapshot(r.host)
+		_, has_text := text(r.host)
+		_, has_selection := selected_text(r.host)
+		r.query_available = has_snapshot || has_text || has_selection || lifetime(r.host) != 0
 	}
 	return !r.fail
 }
@@ -45,9 +51,191 @@ press :: proc(h: ^Host, r: rune, shift := false, cmd := false) -> Result {
 	return dispatch(h, Key_Input{rune = r, shift = shift, cmd = cmd})
 }
 
+@(test)
+focus_changes_request_redraw :: proc(t: ^testing.T) {
+	h: Host
+	testing.expect_value(t, host_init(&h), Error.None)
+	defer host_destroy(&h)
+	testing.expect(t, dispatch(&h, Focus(true)).redraw)
+	testing.expect(t, !dispatch(&h, Focus(true)).redraw)
+	testing.expect(t, dispatch(&h, Focus(false)).redraw)
+	s, ok := snapshot(&h)
+	testing.expect(t, ok && !s.focused)
+	testing.expect(t, !dispatch(&h, Focus(false)).redraw)
+}
+
 head_of :: proc(h: ^Host) -> uint {
 	s, _ := snapshot(h)
 	return s.selection.head
+}
+
+@(test)
+modified_shortcuts_clear_pending_operator :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "abc")
+	defer host_destroy(&h)
+	modified_keys := [2]Key_Input{{rune = 'q', alt = true}, {rune = 'q', ctrl = true}}
+	for modified in modified_keys {
+		testing.expect_value(t, set_selection16(&h, {0, 0}, false).err, Error.None)
+		testing.expect_value(t, press(&h, 'd').err, Error.Read_Only)
+		dispatch(&h, modified)
+		r := press(&h, 'l')
+		testing.expect_value(t, r.err, Error.None)
+		testing.expect_value(t, head_of(&h), uint(1))
+	}
+}
+
+@(test)
+visual_mode_toggle_requests_redraw_with_collapsed_selection :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "abc")
+	defer host_destroy(&h)
+	expected_modes := [2]Mode{.Visual, .Normal}
+	for expected in expected_modes {
+		r := press(&h, 'v')
+		s, ok := snapshot(&h)
+		testing.expect(t, ok && r.consumed && r.redraw && !r.selection_changed)
+		testing.expect_value(t, r.err, Error.None)
+		testing.expect_value(t, s.mode, expected)
+	}
+}
+
+@(test)
+unready_rich_source_preserves_previous_source :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "original")
+	defer host_destroy(&h)
+	testing.expect_value(t, set_selection16(&h, {1, 3}, false).err, Error.None)
+	before, _ := snapshot(&h)
+	store: rich.Rich_Store
+	sources := [2]dv.Rich_Source{{text = "replacement"}, {text = "replacement", store = &store}}
+	for source in sources {
+		testing.expect_value(t, bind(&h, source).err, Error.Invalid_Data)
+		after, ok := snapshot(&h)
+		body, text_ok := text(&h)
+		testing.expect(t, ok && text_ok)
+		testing.expect_value(t, body, "original")
+		testing.expect_value(t, after.source_epoch, before.source_epoch)
+		testing.expect_value(t, after.generation, before.generation)
+		testing.expect_value(t, after.selection, before.selection)
+	}
+}
+
+@(test)
+last_source_epoch_commits_once_and_preserves_cached_index :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "old")
+	defer host_destroy(&h)
+	h.s.epoch = max(u64) - 1
+	testing.expect_value(t, bind(&h, dv.Text_Source{text = "a😀"}).err, Error.None)
+	before, ok := snapshot(&h)
+	testing.expect(t, ok)
+	testing.expect_value(t, before.source_epoch, max(u64))
+	n, err := length16(&h)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, n, u64(3))
+	for _ in 0 ..< 2 {
+		testing.expect_value(t, bind(&h, dv.Text_Source{text = "different"}).err, Error.Overflow)
+		after, snapshot_ok := snapshot(&h)
+		body, text_ok := text(&h)
+		again, index_err := length16(&h)
+		testing.expect(t, snapshot_ok && text_ok)
+		testing.expect_value(t, after.source_epoch, before.source_epoch)
+		testing.expect_value(t, after.generation, before.generation)
+		testing.expect_value(t, body, "a😀")
+		testing.expect_value(t, index_err, Error.None)
+		testing.expect_value(t, again, u64(3))
+	}
+}
+
+@(test)
+source_epoch_exhaustion_preserves_source_and_selection :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "original")
+	defer host_destroy(&h)
+	testing.expect_value(t, set_selection16(&h, {1, 3}, false).err, Error.None)
+	h.s.epoch = max(u64)
+	before, _ := snapshot(&h)
+	for _ in 0 ..< 2 {
+		testing.expect_value(t, bind(&h, dv.Text_Source{text = "replacement"}).err, Error.Overflow)
+		after, _ := snapshot(&h)
+		body, ok := text(&h)
+		testing.expect(t, ok)
+		testing.expect_value(t, body, "original")
+		testing.expect_value(t, after.source_epoch, before.source_epoch)
+		testing.expect_value(t, after.selection, before.selection)
+		testing.expect_value(t, after.generation, before.generation)
+	}
+}
+
+@(test)
+exhausted_epoch_rejects_new_feed_but_allows_equal_version :: proc(t: ^testing.T) {
+	h: Host
+	testing.expect_value(t, host_init(&h), Error.None)
+	defer host_destroy(&h)
+	testing.expect_value(t, bind(&h, []stream.Entry_View{}).err, Error.None)
+	h.s.epoch = max(u64)
+	before, _ := snapshot(&h)
+	testing.expect_value(t, refresh_entries(&h, nil, 0).err, Error.None)
+	testing.expect_value(t, refresh_entries(&h, nil, 1).err, Error.Overflow)
+	testing.expect_value(t, refresh_stream(&h, nil, 1).err, Error.Wrong_Source)
+	after, _ := snapshot(&h)
+	testing.expect_value(t, after.source_epoch, before.source_epoch)
+	testing.expect_value(t, after.version, before.version)
+	testing.expect_value(t, after.generation, before.generation)
+}
+
+// A live producer may change before the Host is refreshed. The committed view
+// and its UTF-16 index must remain stable until a newer version is accepted.
+@(test)
+live_stream_refresh_commits_only_newer_versions :: proc(t: ^testing.T) {
+	producer: stream.Stream
+	stream.stream_init(&producer)
+	defer stream.stream_destroy(&producer)
+	id, start_err := stream.stream_start_stream(&producer)
+	testing.expect_value(t, start_err, stream.Error.None)
+	applied, append_err := stream.stream_append_by_id(&producer, id, "日😀")
+	testing.expect(t, applied)
+	testing.expect_value(t, append_err, stream.Error.None)
+
+	h: Host
+	testing.expect_value(t, host_init(&h), Error.None)
+	defer host_destroy(&h)
+	testing.expect_value(t, bind(&h, &producer).err, Error.None)
+	before, _ := snapshot(&h)
+	n, err := length16(&h)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, n, u64(3))
+
+	applied, append_err = stream.stream_append_by_id(&producer, id, "本")
+	testing.expect(t, applied)
+	testing.expect_value(t, append_err, stream.Error.None)
+	testing.expect_value(t, refresh_stream(&h, &producer, before.version).err, Error.None)
+	body, ok := text(&h)
+	testing.expect(t, ok)
+	testing.expect_value(t, body, "日😀")
+	n, err = length16(&h)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, n, u64(3))
+
+	testing.expect_value(t, refresh_stream(&h, &producer, before.version + 1).err, Error.None)
+	after, _ := snapshot(&h)
+	body, ok = text(&h)
+	testing.expect(t, ok)
+	testing.expect_value(t, body, "日😀本")
+	testing.expect_value(t, after.source_epoch, before.source_epoch + 1)
+	n, err = length16(&h)
+	testing.expect_value(t, err, Error.None)
+	testing.expect_value(t, n, u64(4))
+	testing.expect_value(t, refresh_stream(&h, &producer, before.version).err, Error.Obsolete)
+	body, ok = text(&h)
+	testing.expect(t, ok)
+	testing.expect_value(t, body, "日😀本")
 }
 
 @(test)
@@ -157,15 +345,62 @@ units_at_handles_unavailable_index :: proc(t: ^testing.T) {
 }
 
 @(test)
+normalize16_rejects_incomplete_index :: proc(t: ^testing.T) {
+	units := [2]u64{0, 1}
+	bytes := [1]uint{0}
+	_, err := normalize16(Index16{units = units[:]}, Range16{0, 1})
+	testing.expect_value(t, err, Error.Unavailable)
+	_, err = normalize16(Index16{units = units[:], bytes = bytes[:]}, Range16{0, 1})
+	testing.expect_value(t, err, Error.Unavailable)
+}
+
+@(test)
 copy_sink_reentry_is_busy :: proc(t: ^testing.T) {
 	h: Host
 	rec: Recorder
 	open(t, &h, &rec, "abc")
 	defer host_destroy(&h)
 	rec.host = &h
+	id := lifetime(&h)
+	testing.expect(t, id != 0)
 	dispatch(&h, Key_Input{rune = 'a', cmd = true})
 	dispatch(&h, Key_Input{rune = 'c', cmd = true})
 	testing.expect_value(t, rec.reentry, Error.Busy)
+	testing.expect(t, !rec.query_available)
+	testing.expect_value(t, lifetime(&h), id)
+	_, available := text(&h)
+	testing.expect(t, available)
+}
+
+@(test)
+copy_sink_failure_releases_read_guard :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "abc")
+	defer host_destroy(&h)
+	rec.host = &h
+	rec.fail = true
+	dispatch(&h, Key_Input{rune = 'a', cmd = true})
+	before, before_ok := snapshot(&h)
+	testing.expect(t, before_ok)
+	r := dispatch(&h, Key_Input{rune = 'c', cmd = true})
+	testing.expect_value(t, r.err, Error.Copy_Failed)
+	testing.expect(t, !r.copied && !rec.query_available)
+	testing.expect_value(t, rec.reentry, Error.Busy)
+	testing.expect_value(t, rec.calls, 1)
+	after, snapshot_ok := snapshot(&h)
+	body, text_ok := text(&h)
+	selection, selection_ok := selected_text(&h)
+	testing.expect(t, snapshot_ok && text_ok && selection_ok)
+	testing.expect_value(t, after.selection, before.selection)
+	testing.expect_value(t, after.source_epoch, before.source_epoch)
+	testing.expect_value(t, body, "abc")
+	testing.expect_value(t, selection, "abc")
+	rec.fail = false
+	r = dispatch(&h, Key_Input{rune = 'c', cmd = true})
+	testing.expect(t, r.copied && r.err == Error.None)
+	testing.expect_value(t, rec.calls, 2)
+	testing.expect_value(t, recorded(&rec), "abc")
 }
 
 @(test)
@@ -430,4 +665,100 @@ slot_fit_never_enlarges :: proc(t: ^testing.T) {
 	testing.expect_value(t, [2]i64{w, h}, [2]i64{1, 1})
 	_, _, ok = fit_slot(0, 5, 5, true)
 	testing.expect(t, !ok)
+}
+
+// Lifetime exhaustion is permanent; a failed mint must never wrap to a reused ID.
+@(test)
+lifetime_counter_saturates_without_reuse :: proc(t: ^testing.T) {
+	counter := max(u64) - 1
+	id, ok := next_lifetime(&counter)
+	testing.expect(t, ok)
+	testing.expect_value(t, id, max(u64))
+	for _ in 0 ..< 2 {
+		id, ok = next_lifetime(&counter)
+		testing.expect(t, !ok)
+		testing.expect_value(t, id, u64(0))
+		testing.expect_value(t, counter, max(u64))
+	}
+}
+
+// UTF-16 queries must preserve separators, including an empty final line.
+@(test)
+empty_and_separator_text_round_trips :: proc(t: ^testing.T) {
+	for body in ([4]string{"", "\n", "a\n", "a\r\nb\n"}) {
+		h: Host
+		rec: Recorder
+		open(t, &h, &rec, body)
+		n, err := length16(&h)
+		testing.expect_value(t, err, Error.None)
+		testing.expect_value(t, n, u64(len(body))) // all cases are ASCII
+		got, actual, sub_err := substring(&h, Range16{0, n})
+		testing.expect_value(t, sub_err, Error.None)
+		testing.expect_value(t, got, body)
+		testing.expect_value(t, actual, Range16{0, n})
+		end, end_range, end_err := substring(&h, Range16{n, 0})
+		testing.expect_value(t, end_err, Error.None)
+		testing.expect_value(t, end, "")
+		testing.expect_value(t, end_range, Range16{n, 0})
+		host_destroy(&h)
+	}
+}
+
+@(test)
+search_preserves_selection_and_retires_only_changed_query :: proc(t: ^testing.T) {
+	h: Host
+	rec: Recorder
+	open(t, &h, &rec, "ab\ncd ab\ncd")
+	defer host_destroy(&h)
+	testing.expect_value(t, set_selection16(&h, {1, 3}, true).err, Error.None)
+	before, _ := snapshot(&h)
+	ticket, e := row_ticket(&h)
+	testing.expect_value(t, e, Error.None)
+	count, result := search(&h, "b\nc")
+	testing.expect_value(t, result.err, Error.None)
+	testing.expect(t, result.redraw)
+	testing.expect_value(t, count, uint(2))
+	after, _ := snapshot(&h)
+	testing.expect_value(t, after.selection, before.selection)
+	testing.expect_value(t, install_rows_ticketed(&h, ticket, nil), Error.Obsolete)
+	current, _ := row_ticket(&h)
+	count, result = search(&h, "b\nc")
+	testing.expect_value(t, result.err, Error.None)
+	testing.expect(t, !result.redraw)
+	testing.expect_value(t, count, uint(2))
+	again, _ := row_ticket(&h)
+	testing.expect_value(t, again, current)
+	count, result = search(&h, "")
+	testing.expect_value(t, result.err, Error.None)
+	testing.expect_value(t, count, uint(0))
+	testing.expect(t, result.redraw)
+}
+
+@(test)
+line_queries_follow_the_committed_source :: proc(t: ^testing.T) {
+	h: Host
+	testing.expect_value(t, host_init(&h), Error.None)
+	defer host_destroy(&h)
+	_, available := line_count(&h)
+	testing.expect(t, !available)
+	testing.expect_value(t, bind(&h, dv.Text_Source{text = "a\nb\n"}).err, Error.None)
+	count, ok := line_count(&h)
+	testing.expect(t, ok)
+	testing.expect_value(t, count, uint(3))
+	first, found := line(&h, 0)
+	testing.expect(t, found)
+	testing.expect_value(t, first.range.from, uint(0))
+	testing.expect_value(t, first.range.to, uint(1))
+	last, found_last := line(&h, 2)
+	testing.expect(t, found_last)
+	testing.expect_value(t, last.range.from, uint(4))
+	testing.expect_value(t, last.range.to, uint(4))
+	_, missing := line(&h, 3)
+	testing.expect(t, !missing)
+	testing.expect_value(t, bind(&h, dv.Text_Source{text = "xy"}).err, Error.None)
+	count, ok = line_count(&h)
+	testing.expect(t, ok)
+	testing.expect_value(t, count, uint(1))
+	_, missing = line(&h, 2)
+	testing.expect(t, !missing)
 }

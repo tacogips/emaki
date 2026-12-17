@@ -8,6 +8,8 @@ import Verified
     fit     w h avail fit ok fw fh
     stack   total h limit ok sum
     floor   request position        over the fixed unit list [0,1,2,4,5,6,8]
+    count   previous digit capped   (except absent count followed by zero)
+    admission changed latest used expected (changed selects one identity field)
 -/
 
 open Emaki.DocumentHost
@@ -62,8 +64,35 @@ def stackVectors : List String := Id.run do
 
 def floorVectors : List String := (List.range 13).map floorVec
 
+def countVectors : List String := Id.run do
+  let mut out : List String := []
+  for c in [0, 1, 9, 999, 1000, 9999, 10000] do
+    for d in [0, 1, 5, 9] do
+      if c != 0 || d != 0 then
+        out := out ++ [s!"count {c} {d} {capCount c d}"]
+  return out
+
+def admissionVectors : List String := Id.run do
+  let mut out : List String := []
+  for changed in List.range 8 do
+    let current : PublicationIdentity := ⟨1, 2, 3, 4, 5, if changed = 7 then 0 else 6⟩
+    let candidate : PublicationIdentity := match changed with
+      | 1 => { current with lifetime := 0 }
+      | 2 => { current with sourceEpoch := 0 }
+      | 3 => { current with generation := 0 }
+      | 4 => { current with geometry := 0 }
+      | 5 => { current with textRevision := 0 }
+      | 6 => { current with serial := 0 }
+      | _ => current
+    for latest in [0, 6, 7] do
+      for used in [false, true] do
+        out := out ++ [s!"admission {changed} {latest} {bit used} {bit (admission current candidate latest used)}"]
+  return out
+
 def main : IO Unit := do
   for l in checkedVectors do IO.println l
   for l in fitVectors do IO.println l
   for l in stackVectors do IO.println l
   for l in floorVectors do IO.println l
+  for l in countVectors do IO.println l
+  for l in admissionVectors do IO.println l

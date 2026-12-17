@@ -96,7 +96,7 @@ Normalized16 :: struct {
 
 // normalize16 validates an unsigned range and floors both ends to scalar boundaries.
 normalize16 :: proc(idx: Index16, r: Range16) -> (n: Normalized16, err: Error) {
-	if len(idx.units) == 0 {
+	if len(idx.units) == 0 || len(idx.bytes) != len(idx.units) {
 		return {}, .Unavailable
 	}
 	if r.location == NS_NOT_FOUND {

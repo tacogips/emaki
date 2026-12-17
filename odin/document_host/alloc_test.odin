@@ -53,6 +53,61 @@ faulty_allocator :: proc(f: ^Faulty) -> runtime.Allocator {
 	return runtime.Allocator{procedure = faulty_proc, data = f}
 }
 
+// A failed replacement of copied row geometry must retain both the old hit
+// index and its ticket, including failure of the second allocation.
+@(test)
+row_install_allocation_failure_preserves_geometry :: proc(t: ^testing.T) {
+	f := Faulty{inner = context.allocator}
+	h: Host
+	testing.expect_value(t, host_init(&h, Config{allocator = faulty_allocator(&f)}), Error.None)
+	defer host_destroy(&h)
+	testing.expect_value(t, bind(&h, dv.Text_Source{text = "ab"}).err, Error.None)
+	old_stops := []Stop{{byte = 0, x = 0}, {byte = 2, x = 20}}
+	old_rows := []Row{{y = 0, h = 10, start = 0, end = 2, stops = old_stops}}
+	testing.expect_value(t, install_rows(&h, old_rows), Error.None)
+	new_stops := []Stop{{byte = 0, x = 0}, {byte = 1, x = 20}, {byte = 2, x = 40}}
+	new_rows := []Row{{y = 0, h = 10, start = 0, end = 2, stops = new_stops}}
+	ticket, e := row_ticket(&h)
+	testing.expect_value(t, e, Error.None)
+	for ordinal in 1 ..= 2 {
+		f.count, f.fail_at, f.hit, f.enabled = 0, ordinal, false, true
+		err := install_rows_ticketed(&h, ticket, new_rows)
+		f.enabled = false
+		testing.expect_value(t, err, Error.Out_Of_Memory)
+		testing.expect(t, f.hit)
+		current, current_err := row_ticket(&h)
+		testing.expect_value(t, current_err, Error.None)
+		testing.expect_value(t, current, ticket)
+		at, hit_err := hit(&h, 20, 5)
+		testing.expect_value(t, hit_err, Error.None)
+		testing.expect_value(t, at, uint(2))
+	}
+	testing.expect_value(t, install_rows_ticketed(&h, ticket, new_rows), Error.None)
+	at, hit_err := hit(&h, 20, 5)
+	testing.expect_value(t, hit_err, Error.None)
+	testing.expect_value(t, at, uint(1))
+}
+
+// A failed initialization consumes its lifetime and leaves the handle reusable.
+@(test)
+failed_init_retires_lifetime :: proc(t: ^testing.T) {
+	before: Host
+	testing.expect_value(t, host_init(&before), Error.None)
+	first := lifetime(&before)
+	host_destroy(&before)
+
+	f := Faulty{inner = context.allocator, fail_at = 1, enabled = true}
+	h: Host
+	testing.expect_value(t, host_init(&h, Config{allocator = faulty_allocator(&f)}), Error.Out_Of_Memory)
+	testing.expect(t, f.hit)
+	testing.expect_value(t, lifetime(&h), u64(0))
+	f.enabled = false
+	testing.expect_value(t, host_init(&h, Config{allocator = faulty_allocator(&f)}), Error.None)
+	defer host_destroy(&h)
+	// Other hosts may have minted IDs concurrently, so require a gap, not adjacency.
+	testing.expect(t, lifetime(&h) > first && lifetime(&h) - first > 1)
+}
+
 Outcome :: struct {
 	failures:  int, // operations that returned an error while the fault was armed
 	oom:       int, // of those, Out_Of_Memory
@@ -84,9 +139,21 @@ run_scenario :: proc(f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (
 	}
 	defer host_destroy(&h)
 
-	step :: proc(f: ^Faulty, out: ^Outcome, r: Result, retry: proc(rawptr) -> Result, user: rawptr) {
+	step :: proc(f: ^Faulty, out: ^Outcome, h: ^Host, expected: string, had_text: bool, retry: proc(rawptr) -> Result, user: rawptr) {
+		before, before_ok := snapshot(h)
+		r := retry(user)
 		if r.err == .None {
 			return
+		}
+		// A failed replacement must leave the committed source and selection
+		// intact, before the retry has a chance to hide a partial mutation.
+		after, after_ok := snapshot(h)
+		body, body_ok := text(h)
+		if !before_ok || !after_ok || body_ok != had_text || (had_text && body != expected) ||
+			after.source_epoch != before.source_epoch || after.version != before.version ||
+			after.generation != before.generation || after.kind != before.kind ||
+			after.selection != before.selection {
+			out.retries_ok = false
 		}
 		out.failures += 1
 		if r.err == .Out_Of_Memory {
@@ -109,8 +176,11 @@ run_scenario :: proc(f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (
 		return bind(b.h, b.src)
 	}
 	b1 := Bind{&h, dv.Text_Source{text = SCENARIO_TEXT}}
-	step(f, &out, bind(&h, b1.src), do_bind, &b1)
-	_ = dispatch(&h, Focus(true))
+	step(f, &out, &h, "", false, do_bind, &b1)
+	focus_result := dispatch(&h, Focus(true))
+	if focus_result.err != .None {
+		out.retries_ok = false
+	}
 
 	// Builds the UTF-16 index, which allocates.
 	n, ne := length16(&h)
@@ -127,7 +197,11 @@ run_scenario :: proc(f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (
 		}
 		f.enabled = was
 	}
-	_ = n
+	// The retry must produce the actual UTF-16 length, not merely succeed.
+	// Five Japanese scalars, one surrogate pair, LF, and five ASCII scalars.
+	if ne != .None || n != 13 {
+		out.retries_ok = false
+	}
 	sr := set_selection16(&h, {2, 3}, false)
 	if sr.err != .None {
 		out.failures += 1
@@ -148,9 +222,21 @@ run_scenario :: proc(f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (
 
 	entries := [2]stream.Entry_View{{id = 1, role = .User, content = "one"}, {id = 2, role = .Assistant, content = "two"}}
 	b2 := Bind{&h, dv.Source(entries[:])}
-	step(f, &out, bind(&h, b2.src), do_bind, &b2)
+	step(f, &out, &h, SCENARIO_TEXT, true, do_bind, &b2)
+	before_refresh, before_refresh_ok := snapshot(&h)
 	rr := refresh_entries(&h, entries[:], 1)
 	if rr.err != .None {
+		// A failed refresh must not partially commit its generation or selection.
+		after_refresh, after_refresh_ok := snapshot(&h)
+		body, body_ok := text(&h)
+		if !before_refresh_ok || !after_refresh_ok || !body_ok || body != "one\ntwo" ||
+			after_refresh.source_epoch != before_refresh.source_epoch ||
+			after_refresh.version != before_refresh.version ||
+			after_refresh.generation != before_refresh.generation ||
+			after_refresh.kind != before_refresh.kind ||
+			after_refresh.selection != before_refresh.selection {
+			out.retries_ok = false
+		}
 		out.failures += 1
 		if rr.err == .Out_Of_Memory {
 			out.oom += 1
@@ -163,7 +249,7 @@ run_scenario :: proc(f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (
 		f.enabled = was
 	}
 	b3 := Bind{&h, dv.Text_Source{text = "second 😀"}}
-	step(f, &out, bind(&h, b3.src), do_bind, &b3)
+	step(f, &out, &h, "one\ntwo", true, do_bind, &b3)
 
 	f.enabled = false
 	body, ok := text(&h)

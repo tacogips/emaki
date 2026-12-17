@@ -86,6 +86,43 @@ theorem capCount_le (c d : Nat) : capCount c d ≤ 10000 := by
   unfold capCount
   exact Nat.min_le_right _ _
 
+/-- Each axis of `visible_intersection` is contained in both input intervals.
+    This is a containment property even when the intersection has no area; the
+    caller must separately require the lower endpoint to be strictly smaller. -/
+theorem intersection_axis_contained (a0 a1 b0 b1 : Int) :
+    a0 ≤ max a0 b0 ∧ b0 ≤ max a0 b0 ∧
+    min a1 b1 ≤ a1 ∧ min a1 b1 ≤ b1 := by
+  omega
+
+/-- The identity fields used by the publication admission helper. -/
+structure PublicationIdentity where
+  lifetime : Nat
+  sourceEpoch : Nat
+  generation : Nat
+  geometry : Nat
+  textRevision : Nat
+  serial : Nat
+  deriving DecidableEq
+
+def admission (current candidate : PublicationIdentity) (latest : Nat) (used : Bool) : Bool :=
+  decide (used = false ∧ candidate = current ∧ candidate.serial = latest ∧ candidate.serial ≠ 0)
+
+/-- Admission cannot accept a used, stale, or zero-serial ticket. -/
+theorem admission_sound (current candidate : PublicationIdentity) (latest : Nat) (used : Bool)
+    (h : admission current candidate latest used = true) :
+    used = false ∧ candidate = current ∧ candidate.serial = latest ∧ candidate.serial ≠ 0 := by
+  unfold admission at h
+  rw [decide_eq_true_iff] at h
+  exact h
+
+/-- A current, unused, newest nonzero ticket is admitted. -/
+theorem admission_complete (current candidate : PublicationIdentity) (latest : Nat) (used : Bool)
+    (h : used = false ∧ candidate = current ∧ candidate.serial = latest ∧ candidate.serial ≠ 0) :
+    admission current candidate latest used = true := by
+  unfold admission
+  rw [decide_eq_true_iff]
+  exact h
+
 /-- Number of prefix positions whose unit count is at most the request, minus one. For a list
     that starts with 0 and is strictly increasing this is the greatest such position. -/
 def floorPos (us : List Nat) (want : Nat) : Nat := (us.filter (fun u => decide (u ≤ want))).length - 1
@@ -93,6 +130,14 @@ def floorPos (us : List Nat) (want : Nat) : Nat := (us.filter (fun u => decide (
 theorem floorPos_zero (us : List Nat) : floorPos us 0 ≤ us.length := by
   unfold floorPos
   have := List.length_filter_le (fun u => decide (u ≤ 0)) us
+  omega
+
+/-- The returned index is bounded for every request, not just zero. This does
+    not establish greatest-prefix correctness, which also needs ordering and a
+    zero sentinel. -/
+theorem floorPos_bounded (us : List Nat) (want : Nat) : floorPos us want ≤ us.length := by
+  unfold floorPos
+  have := List.length_filter_le (fun u => decide (u ≤ want)) us
   omega
 
 end Emaki.DocumentHost

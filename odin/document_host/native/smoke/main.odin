@@ -96,6 +96,8 @@ App :: struct {
 	highlight:   [2]u64, // UTF-16 location and length painted in the last frame
 	pending:     bool,
 	frame:       rp.Frame_Handle,
+	frame_submitted: bool,
+	frame_token: rp.Token,
 	anchor:      int,
 	timer:       ^NS.Timer,
 	timer_block: ^NS.Block,
@@ -176,10 +178,17 @@ h_close :: proc(w: ^window.Window, user: rawptr, nat: window.Native, reason: win
 			// no submitted sequence and must release the reservation via abort.
 			if retire(a, window.gpu_snapshot(w)) != .None {
 				a.failed = true
+				// Keep the painter, text painter and layout alive if settlement
+				// cannot be established. Releasing them here could retire GPU
+				// resources while a submitted command still references them.
+				return
 			}
 		}
 		if rp.painter_destroy(&a.painter) != .None {
 			a.failed = true
+			// The painter still owns or borrows its dependencies when destroy
+			// fails. Keep them alive rather than tearing them down underneath it.
+			return
 		}
 		a.p_ready = false
 	}
@@ -201,6 +210,9 @@ h_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	a := (^App)(user)
 	a.resizes += 1
 	a.last_resize = m
+	if a.h_ready && host.set_viewport(&a.h, f32(m.height)) != .None {
+		fail("could not update Host viewport")
+	}
 }
 
 h_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
@@ -215,20 +227,29 @@ h_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	}
 	#partial switch e.kind {
 	case .Down:
-		anchor, ok := native.index_at_point(&a.layout, e.x, e.y)
+		anchor, ok := native.index_at_point(&a.layout, &a.h, e.x, e.y)
 		if !ok {
 			fail("pointer down outside shaped layout")
 			return
 		}
 		a.anchor = anchor
+		result := host.set_selection16(&a.h, host.Range16{u64(anchor), 0}, false)
+		if result.err != .None {
+			fail("could not apply pointer selection")
+			return
+		}
 	case .Drag, .Up:
-		head, ok := native.index_at_point(&a.layout, e.x, e.y)
+		head, ok := native.index_at_point(&a.layout, &a.h, e.x, e.y)
 		if !ok {
 			fail("drag outside shaped layout")
 			return
 		}
 		lo, hi := min(a.anchor, head), max(a.anchor, head)
-		host.set_selection16(&a.h, host.Range16{u64(lo), u64(hi - lo)}, head < a.anchor)
+		result := host.set_selection16(&a.h, host.Range16{u64(lo), u64(hi - lo)}, head < a.anchor)
+		if result.err != .None {
+			fail("could not apply drag selection")
+			return
+		}
 	}
 	a.input_rev += 1
 	window.request_display(w)
@@ -242,6 +263,10 @@ h_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	}
 	a.last_scroll = e
 	a.scrolls += 1
+	if host.scroll_by(&a.h, f32(-e.dy)) != .None {
+		fail("could not forward scroll to Host")
+		return
+	}
 	a.input_rev += 1
 	window.request_display(w)
 }
@@ -266,7 +291,9 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	if a.pending {
 		return window.defer_frame(w)
 	}
-	view, lerr := native.layout_host(&a.layout, &a.h, i32(m.width), i32(m.height))
+	// Retire shaped hit geometry when the drawable scale changes, even if
+	// the logical content size stays the same.
+	view, lerr := native.layout_host(&a.layout, &a.h, i32(m.width), i32(m.height), scale = f32(m.scale))
 	if lerr != .None {
 		fail("layout_host failed")
 		return false
@@ -279,6 +306,8 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	}
 	a.frame, a.pending = frame, true
+	a.frame_submitted = false
+	a.frame_token = {}
 	a.frames += 1
 	a.rows = len(view.rows)
 	a.drawn_rev = a.input_rev
@@ -291,15 +320,33 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 // Only called after the completion barrier or drained close. The draw
 // callback returns before Gekko decides whether to commit the command.
 retire :: proc(a: ^App, snap: window.Gpu_Snapshot) -> rp.Error {
-	a.pending = false
-	if snap.submitted < a.draw_seq {
-		return rp.abort(&a.painter, a.frame)
+	// A submission counter alone is not a completion notification. Preserve
+	// the reservation until Gekko reports that all window work has settled.
+	if !a.pending || !snap.settled {
+		return .Busy
 	}
-	token, err := rp.submit(&a.painter, a.frame)
-	if err != .None {
+	if !a.frame_submitted && snap.submitted < a.draw_seq {
+		err := rp.abort(&a.painter, a.frame)
+		if err == .None {
+			a.pending = false
+		}
 		return err
 	}
-	return rp.complete(&a.painter, token)
+	if !a.frame_submitted {
+		token, err := rp.submit(&a.painter, a.frame)
+		if err != .None {
+			return err
+		}
+		a.frame_token = token
+		a.frame_submitted = true
+	}
+	err := rp.complete(&a.painter, a.frame_token)
+	if err == .None {
+		a.pending = false
+		a.frame_submitted = false
+		a.frame_token = {}
+	}
+	return err
 }
 
 settled :: proc(a: ^App, snap: window.Gpu_Snapshot) -> bool {
@@ -324,8 +371,9 @@ tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 		fail("GPU command buffer failed")
 		return
 	}
-	// Retire the outstanding painter frame once its command buffer reached a terminal state.
-	if a.pending && snap.settled && snap.submitted >= a.draw_seq {
+	// Once the window is settled, retire a committed frame or abort a draw
+	// that Gekko discarded before submission. tick runs after draw returns.
+	if a.pending && snap.settled {
 		if err := retire(a, snap); err != .None {
 			fail(fmt.tprintf("complete: %v", err))
 			return

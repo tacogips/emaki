@@ -205,7 +205,7 @@ def cross_check(lines):
     """Every Lean vector must agree with the Python reference before Odin sees it."""
     for l in lines:
         f = l.split()
-        arities = {"checked": 5, "fit": 7, "stack": 5, "floor": 2}
+        arities = {"checked": 5, "fit": 7, "stack": 5, "floor": 2, "count": 3, "admission": 4}
         if f and f[0] not in arities:
             fail(f"unknown vector family {f[0]}")
         if not f or len(f) != arities[f[0]] + 1:
@@ -222,16 +222,31 @@ def cross_check(lines):
             got = tuple(n[3:5])
             want = ref_checked(*n[:3])
         elif f[0] == "fit":
+            if any(x > (1 << 63) - 1 for x in n[:3]):
+                fail(f"fit input outside i64: {l!r}")
             if n[3] not in (0, 1):
                 fail(f"invalid fit flag in vector: {l!r}")
             got = tuple(n[4:7])
             want = ref_fit(n[0], n[1], n[2], n[3] == 1)
         elif f[0] == "stack":
+            if any(x > (1 << 63) - 1 for x in n[:2]):
+                fail(f"stack input outside i64: {l!r}")
             got = tuple(n[3:5])
             want = ref_stack(n[0], n[1], n[2])
         elif f[0] == "floor":
             got = (n[1],)
             want = (ref_floor(n[0]),)
+        elif f[0] == "count":
+            if n[0] > 10000 or n[1] > 9 or (n[0] == 0 and n[1] == 0):
+                fail(f"invalid count vector: {l!r}")
+            got = (n[2],)
+            want = (min(10000, n[0] * 10 + n[1]),)
+        elif f[0] == "admission":
+            changed, latest, used, result = n
+            if changed > 7 or used not in (0, 1) or result not in (0, 1):
+                fail(f"invalid admission vector: {l!r}")
+            got = (result,)
+            want = (int(changed == 0 and latest == 6 and used == 0),)
         else:
             fail(f"unknown vector family {f[0]}")
         if got != want:
@@ -263,9 +278,9 @@ def lean_and_vectors():
     log(f"lean: {len(names)} theorems audited")
     PASSED.append("lean")
     vec = run(LEAN, "--run", PKG / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
-    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("checked", "fit", "stack", "floor")]
+    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("checked", "fit", "stack", "floor", "count", "admission")]
     families = {l.split(" ", 1)[0] for l in lines}
-    if families != {"checked", "fit", "stack", "floor"} or len(lines) != len(vec.splitlines()):
+    if families != {"checked", "fit", "stack", "floor", "count", "admission"} or len(lines) != len(vec.splitlines()):
         fail(f"vector output malformed or incomplete: {sorted(families)}")
     if len(lines) != len(set(lines)):
         fail("duplicate oracle vectors")
@@ -279,9 +294,10 @@ def finished(output, what, want):
     summaries = re.findall(r"Finished (\d+) tests?", output)
     if len(summaries) != 1 or int(summaries[0]) != want:
         fail(f"{what}: ran {summaries[0] if len(summaries) == 1 else 0} tests, expected {want}")
+    success = (r"The test was successful\." if want == 1 else r"All tests were successful\.")
     if (re.search(r"\b[1-9]\d* tests? failed\b", output) or
             re.search(r"^\s*FAIL(?:ED)?\s*:", output, re.MULTILINE | re.IGNORECASE) or
-            not re.search(r"^Finished \d+ tests?[^\n]*\bAll tests were successful\.", output, re.MULTILINE)):
+            not re.search(r"^Finished \d+ tests?[^\n]*\b" + success, output, re.MULTILINE)):
         fail(f"{what}: failures reported")
     if re.search(r"skipp", output, re.I):
         fail(f"{what}: skipped tests reported")
@@ -290,7 +306,7 @@ def finished(output, what, want):
 def odin_tests(vectors):
     names = test_names()
     expected = tuple(sum(line.startswith(family + " ") for line in vectors.read_text().splitlines())
-                     for family in ("checked", "fit", "stack", "floor"))
+                     for family in ("checked", "fit", "stack", "floor", "count", "admission"))
     run("odin", "check", PKG, "-vet", "-no-entry-point", label="check package")
     run("odin", "check", PKG / "example", "-vet", COLL, label="check example")
     for mode, flags in MODES:
@@ -298,10 +314,12 @@ def odin_tests(vectors):
                    env={"DOCUMENT_HOST_VECTORS": str(vectors)}, label=f"tests {mode}")
         finished(proc.stdout, f"tests -o:{mode}", len(names))
         summaries = re.findall(r"document_host vectors: compared checked=(\d+) fit=(\d+) stack=(\d+) floor=(\d+)", proc.stdout)
-        if len(summaries) != 1 or tuple(map(int, summaries[0])) != expected or not all(expected):
+        counts = re.findall(r"document_host vectors: compared count=(\d+) admission=(\d+)", proc.stdout)
+        actual = tuple(map(int, summaries[0])) + tuple(map(int, counts[0])) if len(summaries) == 1 and len(counts) == 1 else ()
+        if actual != expected or not all(expected):
             fail(f"tests -o:{mode}: vector counts do not match oracle {expected}: "
-                 f"{summaries}")
-        log(f"tests -o:{mode}: {len(names)} tests; vectors {summaries[0]}")
+                 f"{actual}")
+        log(f"tests -o:{mode}: {len(names)} tests; vectors {actual}")
     PASSED.extend(["vectors", "odin test"])
 
 
@@ -374,18 +392,35 @@ def deps():
 # Single-change native mutants. Each needs a clean baseline pass in an identical isolated tree.
 MUTANTS = [
     ("floor_inclusive", "ranges.odin", "if idx.units[mid] <= want {", "if idx.units[mid] < want {",
-     "floor mismatch:"),
+     "floor mismatch:", "lean_vectors_match_production_helpers"),
     ("stack_off_by_one", "geometry.odin", "total > i64(max(i32)) - h", "total >= i64(max(i32)) - h",
-     "stack mismatch:"),
+     "stack mismatch:", "lean_vectors_match_production_helpers"),
     ("admit_stale_serial", "geometry.odin", " && candidate.serial == latest_serial", "",
-     "admission_rejects_every_stale_field"),
+     "admission_rejects_every_stale_field", "admission_rejects_every_stale_field"),
     ("operator_yank_allowed", "vim.odin", "case 'd', 'c', 'y':", "case 'd', 'c':",
-     "pending_operators_swallow_motions"),
+     "pending_operators_swallow_motions", "pending_operators_swallow_motions"),
 ]
 
 
+def mutation_failure(output, marker, test):
+    # The invocation selects only this test; require the runner to confirm that
+    # exactly one test ran and failed, as well as the predicted diagnostic.
+    # Contradictory summaries or extra failed-test entries cannot establish
+    # which test detected the mutation.
+    summaries = re.findall(r"^Finished [^\n]*$", output, re.MULTILINE)
+    failures = re.findall(r"^[ \t]*- document_host\.([^\s]+)[ \t]+[^\n]*$", output, re.MULTILINE)
+    # Vector diagnostics are emitted as standalone lines; test-name markers
+    # occur in Odin's error/failed-test records. An incidental mention in an
+    # informational line cannot establish the predicted failure.
+    marker_line = (re.search(r"^" + re.escape(marker), output, re.MULTILINE) if marker.endswith(":") else
+                   re.search(r"^.*(?:\[ERROR\]| - document_host\.)[^\n]*" + re.escape(marker), output, re.MULTILINE))
+    return (bool(marker_line) and len(summaries) == 1 and
+            bool(re.fullmatch(r"Finished 1 test in [^\n]+\. (?:1 test failed|The test failed)\.", summaries[0])) and
+            failures == [test])
+
+
 def mutations_native(vectors):
-    for name, rel, old, new, want in MUTANTS:
+    for name, rel, old, new, want, test in MUTANTS:
         src = (ROOT / PKG / rel).read_text()
         if src.count(old) != 1:
             fail(f"mutant {name}: expected exactly one occurrence of {old!r} in {rel}")
@@ -398,11 +433,14 @@ def mutations_native(vectors):
                 p = tree / "odin/document_host" / rel
                 p.write_text(src.replace(old, new))
             proc = run("odin", "test", tree / PKG, "-vet", COLL.replace("=odin", f"={tree / 'odin'}"), "-o:none",
-                       "-debug", ONE, TRACK, FAIL_BAD, f"-out:{tree}/t", env={"DOCUMENT_HOST_VECTORS": str(vectors)},
+                       "-debug", ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES=document_host.{test}",
+                       f"-out:{tree}/t", env={"DOCUMENT_HOST_VECTORS": str(vectors)},
                        expect=0 if which == "clean" else None, label=f"mutant {name} {which}")
+            if which == "clean":
+                finished(proc.stdout, f"mutant {name} clean", 1)
             results[which] = proc.stdout
-        if want not in results["mutant"]:
-            fail(f"mutant {name}: failure did not name {want!r}")
+        if not mutation_failure(results["mutant"], want, test):
+            fail(f"mutant {name}: failure did not name {want!r} and failed test {test!r}")
         log(f"mutation {name}: rejected with {want!r}")
 
 
@@ -416,11 +454,25 @@ def witness_violation(output, invariant):
     return bool(re.search(r"\[violation\][^\n]*\n[ \t]*❌[ \t]*" + re.escape(invariant) + r"[ \t]*(?:\n|$)", output))
 
 
-def build_replay(tree, tag):
-    exe = OUT / f"replay-{tag}"
+def replay_field_mismatch(output, field):
+    # Match the replay diagnostic itself, not a field name in a path or another
+    # diagnostic. The exact field matters for single-change negative controls.
+    matches = re.findall(r"^.*: STATE_MISMATCH step=[0-9]+ field=" + re.escape(field) +
+                         r" expected (\S+) actual (\S+)$", output, re.MULTILINE)
+    return any(expected != actual for expected, actual in matches)
+
+
+def replay_rejected(proc, field):
+    # A diagnostic is evidence of rejection only when the process also failed.
+    return proc.returncode != 0 and replay_field_mismatch(proc.stdout, field)
+
+
+def build_replay(tree, tag, mode="none"):
+    exe = OUT / f"replay-{tag}-{mode}"
     coll = COLL.replace("=odin", "=" + str(tree / "odin"))
-    run("odin", "build", tree / PKG / "replay", "-vet", coll, "-o:none", "-debug", f"-out:{exe}",
-        label=f"build replay {tag}")
+    flags = ("-o:none", "-debug") if mode == "none" else ("-o:speed",)
+    run("odin", "build", tree / PKG / "replay", "-vet", coll, *flags, f"-out:{exe}",
+        label=f"build replay {tag} -o:{mode}")
     return exe
 
 
@@ -441,23 +493,34 @@ def quint_traces():
     rand = sorted(itf.glob("rand*.itf.json"))
     if len(rand) < 20:
         fail(f"randomized run wrote only {len(rand)} traces")
+    witnesses = []
     for inv in ("never_cap", "never_deny_g", "never_pending_gg", "never_ctrl_redo"):
-        w = run("quint", "run", QNT, "--backend", "rust", "--invariant", inv, "--max-samples", "400", "--max-steps", "30",
-                "--seed", "0x5eed", "--out-itf", str(itf / ("witness_" + inv + ".itf.json")), expect=None,
+        # As with random traces, use a dot-free directory-relative output path:
+        # the Rust evaluator inserts its trace index at the first dot.
+        name = "witness_" + inv
+        w = run("quint", "run", (ROOT / QNT).resolve(), "--backend", "rust", "--invariant", inv, "--max-samples", "400", "--max-steps", "30",
+                "--seed", "0x5eed", "--out-itf", name + ".itf.json", cwd=itf, expect=None,
                 label="witness " + inv)
         wtext = w.stdout
         if w.returncode == 0 or not witness_violation(wtext, inv):
             fail(f"witness {inv}: expected a [violation] naming the invariant, got exit {w.returncode}")
+        traces = sorted(itf.glob(name + "*.itf.json"))
+        if not traces or any(not trace.is_file() or trace.stat().st_size == 0 for trace in traces):
+            fail(f"witness {inv}: missing or empty ITF trace")
+        witnesses.extend(traces)
     PASSED.append("quint")
-    return focused, rand
+    # Replay witnesses as well as focused and random traces. A diagnostic alone
+    # does not establish that the counterexample is decodable or reproducible.
+    return focused, rand + witnesses
 
 
 def replay(focused, rand):
-    exe = build_replay(ROOT, "clean")
-    proc = run(exe, *focused, *rand, label="replay clean")
-    m = re.search(r"coverage: traces=(\d+) steps=(\d+) moves=(\d+) denied=(\d+)", proc.stdout)
-    if not m or int(m.group(1)) < 26 or int(m.group(3)) == 0 or int(m.group(4)) == 0:
-        fail("replay did not witness progression")
+    executables = [build_replay(ROOT, "clean", mode) for mode in ("none", "speed")]
+    for exe in executables:
+        proc = run(exe, *focused, *rand, label=f"replay clean {exe.name}")
+        m = re.search(r"coverage: traces=(\d+) steps=(\d+) moves=(\d+) denied=(\d+)", proc.stdout)
+        if not m or int(m.group(1)) < 26 or int(m.group(3)) == 0 or int(m.group(4)) == 0:
+            fail(f"{exe.name}: replay did not witness progression")
     # A corrupted trace must be rejected with a state mismatch naming the corrupted field.
     bad = OUT / "itf/corrupt.itf.json"
     text = focused[0].read_text()
@@ -466,9 +529,10 @@ def replay(focused, rand):
     if idx < 0 or not pat.search(text, idx):
         fail("trace shape unexpected for corruption")
     bad.write_text(text[:idx] + pat.sub(lambda mm: mm.group(1) + str(int(mm.group(2)) + 1), text[idx:], count=1))
-    out = run(exe, bad, expect=None, label="replay corrupt").stdout
-    if "STATE_MISMATCH" not in out or "mcount" not in out:
-        fail("corrupt trace was not rejected with a mcount STATE_MISMATCH")
+    for exe in executables:
+        result = run(exe, bad, expect=None, label=f"replay corrupt {exe.name}")
+        if not replay_rejected(result, "mcount"):
+            fail(f"{exe.name}: corrupt trace was not rejected with a mcount STATE_MISMATCH")
     PASSED.append("replay")
 
 
@@ -487,7 +551,7 @@ def mutations_replay(focused):
         src = (ROOT / PKG / rel).read_text()
         if src.count(old) != 1:
             fail(f"mutant {name}: expected exactly one occurrence of {old!r} in {rel}")
-        built = {}
+        trees = {}
         for which in ("clean", "mutant"):
             tree = OUT / "mutants" / name / which
             shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
@@ -495,12 +559,15 @@ def mutations_replay(focused):
             shutil.copytree(ROOT / "vendor", tree / "vendor", symlinks=True)
             if which == "mutant":
                 (tree / "odin/document_host" / rel).write_text(src.replace(old, new))
-            built[which] = build_replay(tree, name + "-" + which)
-        run(built["clean"], *focused, label=f"mutant {name} clean")
-        out = run(built["mutant"], *focused, expect=None, label=f"mutant {name} mutant").stdout
-        if "STATE_MISMATCH" not in out or field not in out:
-            fail(f"mutant {name}: failure did not report a STATE_MISMATCH on {field!r}")
-        log(f"mutation {name}: rejected with STATE_MISMATCH on {field!r}")
+            trees[which] = tree
+        for mode in ("none", "speed"):
+            clean = build_replay(trees["clean"], name + "-clean", mode)
+            mutant = build_replay(trees["mutant"], name + "-mutant", mode)
+            run(clean, *focused, label=f"mutant {name} clean -o:{mode}")
+            result = run(mutant, *focused, expect=None, label=f"mutant {name} mutant -o:{mode}")
+            if not replay_rejected(result, field):
+                fail(f"mutant {name} -o:{mode}: failure did not report a STATE_MISMATCH on {field!r}")
+            log(f"mutation {name} -o:{mode}: rejected with STATE_MISMATCH on {field!r}")
 
 
 def allocation():
