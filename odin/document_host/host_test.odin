@@ -762,3 +762,57 @@ line_queries_follow_the_committed_source :: proc(t: ^testing.T) {
 	_, missing = line(&h, 2)
 	testing.expect(t, !missing)
 }
+
+@(test)
+rich_spans_and_blocks_are_validated_on_bind :: proc(t: ^testing.T) {
+	h: Host
+	testing.expect_value(t, host_init(&h), Error.None)
+	defer host_destroy(&h)
+	testing.expect_value(t, bind(&h, dv.Text_Source{text = "ab\ncd￼"}).err, Error.None)
+	before, _ := text(&h)
+	make_store :: proc(spans: []rich.Rich_Span, blocks: []rich.Block_Entry) -> rich.Rich_Store {
+		s: rich.Rich_Store
+		rich.store_init(&s)
+		for sp in spans { append(&s.spans, sp) }
+		for b in blocks { append(&s.blocks, b) }
+		return s
+	}
+	good_span := rich.Rich_Span{from = 0, to = 2, font_size = {true, 12}}
+	good_block := rich.Block_Entry{line = 1, layout = {align = .Center, indent = 1}}
+	cases := [][2]bool{}
+	_ = cases
+	bad_spans := [][]rich.Rich_Span{
+		{{from = 2, to = 2}},
+		{{from = 0, to = 99}},
+		{{from = 0, to = 2, font_size = {true, 0}}},
+		{{from = 0, to = 2, font_size = {true, -1}}},
+		{{from = 0, to = 2, color = {true, {0, 1, 0, 1}}}},
+	}
+	bad_blocks := [][]rich.Block_Entry{
+		{{line = 1, layout = {}}, {line = 0, layout = {}}},
+		{{line = 9, layout = {}}},
+		{{line = 0, layout = {indent = transmute(f32)u32(0x7FC00000)}}},
+	}
+	for spans in bad_spans {
+		st := make_store(spans, nil)
+		r := bind(&h, dv.Rich_Source{text = "ab\ncd￼", store = &st})
+		rich.store_destroy(&st)
+		testing.expect_value(t, r.err, Error.Invalid_Data)
+	}
+	for blocks in bad_blocks {
+		st := make_store(nil, blocks)
+		r := bind(&h, dv.Rich_Source{text = "ab\ncd￼", store = &st})
+		rich.store_destroy(&st)
+		testing.expect_value(t, r.err, Error.Invalid_Data)
+	}
+	after, _ := text(&h)
+	testing.expect_value(t, after, before)
+	// Valid spans/blocks bind and are exposed through the clone.
+	st := make_store([]rich.Rich_Span{good_span}, []rich.Block_Entry{good_block})
+	defer rich.store_destroy(&st)
+	testing.expect_value(t, bind(&h, dv.Rich_Source{text = "ab\ncd￼", store = &st}).err, Error.None)
+	spans, sok := rich_spans(&h)
+	testing.expect(t, sok && len(spans) == 1 && spans[0].from == 0 && spans[0].to == 2)
+	blocks, bok := rich_blocks(&h)
+	testing.expect(t, bok && len(blocks) == 1 && blocks[0].line == 1)
+}

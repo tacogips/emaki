@@ -420,6 +420,66 @@ validate_rich_elements :: proc(s: ^State, body: string, items: []rich.Rich_Eleme
 	return .None
 }
 
+// Rich spans and blocks are presentation data staged before DV commit.
+// Spans need strictly increasing scalar endpoints inside the text, finite
+// present colors/highlights and a finite strictly positive present font
+// size. Blocks need strictly increasing in-range logical lines, a known
+// alignment, finite indent/spacing and finite present background.
+@(private)
+rgba_finite :: proc(c: rich.Rgba) -> bool {
+	for v in c {
+		if math.is_nan(f64(v)) || math.is_inf(f64(v)) {
+			return false
+		}
+	}
+	return true
+}
+
+@(private)
+validate_rich_spans_blocks :: proc(body: string, spans: []rich.Rich_Span, blocks: []rich.Block_Entry) -> Error {
+	n := uint(len(body))
+	line_count: uint = 1
+	for b in body {
+		if b == '\n' {
+			line_count += 1
+		}
+	}
+	for span in spans {
+		if span.from >= span.to || span.to > n || !on_boundary(body, span.from) || !on_boundary(body, span.to) {
+			return .Invalid_Data
+		}
+		if span.font_size.present && (math.is_nan(f64(span.font_size.value)) || math.is_inf(f64(span.font_size.value)) || span.font_size.value <= 0) {
+			return .Invalid_Data
+		}
+		if span.color.present && !rgba_finite(span.color.value) {
+			return .Invalid_Data
+		}
+		if span.highlight.present && !rgba_finite(span.highlight.value) {
+			return .Invalid_Data
+		}
+	}
+	prev_line: uint
+	for entry, i in blocks {
+		if entry.line >= line_count || (i > 0 && entry.line <= prev_line) {
+			return .Invalid_Data
+		}
+		prev_line = entry.line
+		lay := entry.layout
+		if int(lay.align) > int(rich.Block_Align.Justify) {
+			return .Invalid_Data
+		}
+		for v in ([3]f32{lay.indent, lay.space_before, lay.space_after}) {
+			if math.is_nan(f64(v)) || math.is_inf(f64(v)) {
+				return .Invalid_Data
+			}
+		}
+		if lay.background.present && !rgba_finite(lay.background.value) {
+			return .Invalid_Data
+		}
+	}
+	return .None
+}
+
 bind :: proc(h: ^Host, src: dv.Source) -> Result {
 	s, err := enter(h)
 	if err != .None {
@@ -441,10 +501,17 @@ bind :: proc(h: ^Host, src: dv.Source) -> Result {
 		if v.store == nil || !v.store.ready {
 			return Result{err = .Invalid_Data}
 		}
-		if cerr := rich.store_clone(&staged, v.store, s.allocator); cerr != .None {
+		rich_body = v.text
+		if verr := validate_rich_spans_blocks(rich_body, rich.spans(v.store), rich.blocks(v.store)); verr != .None {
+			return Result{err = verr}
+		}
+		// Restore (deep-copy presentation rows) rather than store_clone:
+		// caller playback state is not copied, videos get default playback.
+		rich.store_init(&staged, s.allocator)
+		if cerr := rich.store_restore(&staged, rich_body, rich.spans(v.store), rich.blocks(v.store), rich.elements(v.store)); cerr != .None {
+			rich.store_destroy(&staged)
 			return Result{err = from_rich(cerr)}
 		}
-		rich_body = v.text
 		if verr := validate_rich_elements(s, rich_body, rich.elements(&staged)); verr != .None {
 			rich.store_destroy(&staged)
 			return Result{err = verr}
@@ -1107,4 +1174,29 @@ move_special :: proc(s: ^State, k: Key_Input) -> Result {
 	}
 	anchor := sel.anchor if k.shift else target
 	return set_sel(s, document.Selection{anchor, target})
+}
+
+// overlay_segment returns one pair by value. The controller alone owns
+// the accepted samples, including the final point while a release is pending.
+overlay_segment :: proc(h: ^Host, index: int) -> (lasso.Point, lasso.Point, bool) {
+	if h == nil || h.s == nil || h.s.busy {return {}, {}, false}
+	return dv.stroke_segment(&h.s.view, index)
+}
+
+// streaming_indicator reports whether `line` is the last line of a
+// streaming entry (the native dot is drawn there and nowhere else).
+streaming_indicator :: proc(h: ^Host, line: uint) -> bool {
+	if h == nil || h.s == nil || h.s.busy {
+		return false
+	}
+	id, _, ok := dv.block_of(&h.s.view, line)
+	if !ok {
+		return false
+	}
+	en, eok := dv.entry(&h.s.view, id)
+	if !eok || !en.streaming {
+		return false
+	}
+	last, lok := dv.last_line(&h.s.view, id)
+	return lok && last == line
 }

@@ -525,3 +525,13 @@ stroke :: proc(v: ^View) -> Stroke {
 	c := &v.s.ctl
 	return Stroke{lasso.controller_phase(c), lasso.controller_token(c), lasso.controller_ticks(c)}
 }
+
+// stroke_segment reads consecutive samples without lending mutable storage.
+// An absent or retired stroke has no segments. Check before adding one so
+// even the largest possible caller index cannot overflow.
+stroke_segment :: proc(v: ^View, index: int) -> (lasso.Point, lasso.Point, bool) {
+	if v == nil || v.s == nil || index < 0 {return {}, {}, false}
+	points := lasso.controller_points(&v.s.ctl)
+	if index >= len(points) - 1 {return {}, {}, false}
+	return points[index], points[index+1], true
+}

@@ -198,18 +198,37 @@ adapter_handle_key :: proc(s: ^Surface, event: rawptr, shortcuts_only: bool) -> 
 	ev := (^AK.Event)(event)
 	flags := transmute(u64)ev->modifierFlags()
 	keycode := u16(ev->keyCode())
-	if keycode == 53 { // Escape
-		surface_key(s, {special = .Escape})
-		return true
-	}
 	cmd := flags & (1 << 20) != 0
+	ctrl := flags & (1 << 18) != 0
+	alt := flags & (1 << 19) != 0
 	shift := flags & (1 << 17) != 0
+	if keycode == 53 { // Escape: only when focused
+		snap, ok := host.snapshot(s.host)
+		if !ok || !snap.focused {
+			return false
+		}
+		return surface_key(s, {special = .Escape}).consumed
+	}
 	if cmd {
+		switch keycode {
+		case 123:
+			return surface_key(s, {special = .Left, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
+		case 124:
+			return surface_key(s, {special = .Right, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
+		case 125:
+			return surface_key(s, {special = .Down, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
+		case 126:
+			return surface_key(s, {special = .Up, cmd = true, shift = shift, ctrl = ctrl, alt = alt}).consumed
+		case 115:
+			return surface_key(s, {special = .Home, cmd = true, shift = shift}).consumed
+		case 119:
+			return surface_key(s, {special = .End, cmd = true, shift = shift}).consumed
+		}
 		r := event_first_rune(event)
 		if r == 0 {
 			return false
 		}
-		res := surface_key(s, {rune = r, cmd = true})
+		res := surface_key(s, {rune = r, cmd = true, ctrl = ctrl, alt = alt, shift = shift})
 		return res.consumed || res.read_only
 	}
 	if shortcuts_only {
@@ -217,24 +236,27 @@ adapter_handle_key :: proc(s: ^Surface, event: rawptr, shortcuts_only: bool) -> 
 	}
 	switch keycode {
 	case 123:
-		return surface_key(s, {special = .Left, shift = shift}).consumed
+		return surface_key(s, {special = .Left, shift = shift, ctrl = ctrl, alt = alt}).consumed
 	case 124:
-		return surface_key(s, {special = .Right, shift = shift}).consumed
+		return surface_key(s, {special = .Right, shift = shift, ctrl = ctrl, alt = alt}).consumed
 	case 125:
-		return surface_key(s, {special = .Down, shift = shift}).consumed
+		return surface_key(s, {special = .Down, shift = shift, ctrl = ctrl, alt = alt}).consumed
 	case 126:
-		return surface_key(s, {special = .Up, shift = shift}).consumed
+		return surface_key(s, {special = .Up, shift = shift, ctrl = ctrl, alt = alt}).consumed
 	case 115:
 		return surface_key(s, {special = .Home, shift = shift}).consumed
 	case 119:
 		return surface_key(s, {special = .End, shift = shift}).consumed
 	case 51, 117: // deleteBackward / deleteForward keys
+		if ctrl || alt {
+			return false
+		}
 		host.dispatch(s.host, host.Edit_Kind.Delete)
 		return true
 	}
 	r := event_first_rune(event)
 	if r >= 0x20 && r != 0x7F {
-		res := surface_key(s, {rune = r})
+		res := surface_key(s, {rune = r, ctrl = ctrl, alt = alt, shift = shift})
 		return res.consumed || res.read_only
 	}
 	return false
@@ -340,6 +362,42 @@ imp_client_valid_attributes :: proc "c" (self: rawptr, _: NS.SEL) -> rawptr {
 	return rawptr(NS.Array.array())
 }
 
+// Panel-local top-left rect -> screen rect: bounds origin + isFlipped
+// inversion, then convertRect:toView:nil and convertRectToScreen:.
+@(private)
+client_panel_rect_to_screen :: proc(view: rawptr, x, y, rw, rh: f64) -> NS.Rect {
+	v := (^NS.Object)(view)
+	b := intrinsics.objc_send(NS.Rect, v, "bounds")
+	flipped := intrinsics.objc_send(bool, v, "isFlipped")
+	bx, by, bh := f64(b.origin.x), f64(b.origin.y), f64(b.size.height)
+	var_y := by + y if flipped else by + bh - y - rh
+	local := NS.Rect{{NS.Float(bx + x), NS.Float(var_y)}, {NS.Float(rw), NS.Float(rh)}}
+	win_r := intrinsics.objc_send(NS.Rect, v, "convertRect:toView:", local, rawptr(nil))
+	win := intrinsics.objc_send(rawptr, v, "window")
+	if win == nil {
+		return win_r
+	}
+	return intrinsics.objc_send(NS.Rect, (^NS.Object)(win), "convertRectToScreen:", win_r)
+}
+
+// Screen point -> panel-local top-left point (inverse of above).
+@(private)
+client_screen_point_to_panel :: proc(view: rawptr, sx, sy: f64) -> (x: f64, y: f64, ok: bool) {
+	v := (^NS.Object)(view)
+	pt := NS.Point{NS.Float(sx), NS.Float(sy)}
+	win := intrinsics.objc_send(rawptr, v, "window")
+	if win != nil {
+		pt = intrinsics.objc_send(NS.Point, (^NS.Object)(win), "convertPointFromScreen:", pt)
+	}
+	vp := intrinsics.objc_send(NS.Point, v, "convertPoint:fromView:", pt, rawptr(nil))
+	b := intrinsics.objc_send(NS.Rect, v, "bounds")
+	flipped := intrinsics.objc_send(bool, v, "isFlipped")
+	rel_x := f64(vp.x) - f64(b.origin.x)
+	rel_y := f64(vp.y) - f64(b.origin.y)
+	y = rel_y if flipped else f64(b.size.height) - rel_y
+	return rel_x, y, true
+}
+
 @(private)
 imp_client_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actual: ^NS._NSRange) -> NS.Rect {
 	context = runtime.default_context()
@@ -358,7 +416,7 @@ imp_client_first_rect :: proc "c" (self: rawptr, _: NS.SEL, r: NS._NSRange, actu
 	if actual != nil {
 		actual^ = from_range16(bounds_actual)
 	}
-	return {{NS.Float(x0), NS.Float(y0)}, {NS.Float(x1 - x0), NS.Float(y1 - y0)}}
+	return client_panel_rect_to_screen(self, x0, y0, x1 - x0, y1 - y0)
 }
 
 @(private)
@@ -368,7 +426,11 @@ imp_client_character_index :: proc "c" (self: rawptr, _: NS.SEL, p: NS.Point) ->
 	if s == nil {
 		return NS.UInteger(CLIENT_NOT_FOUND)
 	}
-	idx, ok := surface_character_index16(s, f64(p.x), f64(p.y))
+	lx, ly, cok := client_screen_point_to_panel(self, f64(p.x), f64(p.y))
+	if !cok {
+		return NS.UInteger(CLIENT_NOT_FOUND)
+	}
+	idx, ok := surface_character_index16(s, lx, ly)
 	if !ok {
 		return NS.UInteger(CLIENT_NOT_FOUND)
 	}
@@ -475,6 +537,16 @@ imp_client_key_down :: proc "c" (self: rawptr, _: NS.SEL, event: rawptr) {
 		return
 	}
 	if adapter_handle_key(s, event, false) {
+		return
+	}
+	ev := (^AK.Event)(event)
+	flags := transmute(u64)ev->modifierFlags()
+	if flags & ((1 << 20) | (1 << 18) | (1 << 19)) != 0 {
+		// Unknown modified app shortcuts go to the next responder once,
+		// never interpretKeyEvents:.
+		if nxt := intrinsics.objc_send(rawptr, (^NS.Object)(self), "nextResponder"); nxt != nil {
+			intrinsics.objc_send(nil, (^NS.Object)(nxt), "keyDown:", event)
+		}
 		return
 	}
 	// Remaining text-system events go through interpretKeyEvents: exactly

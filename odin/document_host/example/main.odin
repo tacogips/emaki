@@ -11,6 +11,7 @@ package main
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import native "emaki:document_host/native"
 import host "emaki:document_host"
 import dv "emaki:document_view"
 import "emaki:heightmap"
@@ -100,6 +101,17 @@ run :: proc() {
 	snap, _ := host.snapshot(&h)
 	check(snap.selection.head == uint(len(body)), "G reaches the end")
 
+	// Native consumer surface (no renderer attached in this headless run):
+	// init/resize/fit/destroy exercise the native package linkage.
+	{
+		surf: native.Surface
+		check(native.surface_init(&surf, &h) == native.Error.None, "native surface init")
+		check(native.surface_resize(&surf, 400, 200, 1) == native.Error.None, "native surface resize")
+		native.surface_set_fit(&surf, true)
+		_, stats_ok := native.surface_stats(&surf)
+		check(stats_ok, "native stats callable")
+		check(native.surface_destroy(&surf) == native.Error.None, "native surface destroy")
+	}
 	epoch := snap.source_epoch
 	check(host.bind(&h, dv.Text_Source{text = "second"}).err == .None, "replace")
 	snap, _ = host.snapshot(&h)

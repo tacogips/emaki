@@ -16,7 +16,9 @@ package main
 // Synthetic inputs are those for which window.synthetic_event is non-nil; a real event during
 // the smoke is counted and ignored. Exit 1 on any miss, 2 on bad arguments.
 
+import "base:intrinsics"
 import "base:runtime"
+import "core:mem"
 import "core:fmt"
 import "core:os"
 import "core:sync"
@@ -31,6 +33,7 @@ import dv "../../../document_view"
 import gpu "../../../../vendor/gekko/gpu"
 import text "../../../../vendor/gekko/text"
 import window "../../../../vendor/gekko/window"
+import rl "../../../rich_layout"
 
 DEADLINE :: 20 * time.Second
 PROCESS_DEADLINE :: 35 * time.Second
@@ -92,6 +95,8 @@ App :: struct {
 	draw_seq:    u32,
 	draw_size:   [2]f64,
 	highlight:   [2]u64, // UTF-16 location and length painted in the last frame
+	native_callbacks: int, // installed-view selector sends observed in smoke
+	direct_dispatches: int, // direct host.dispatch calls (reported separately)
 	timer:       ^NS.Timer,
 	timer_block: ^NS.Block,
 }
@@ -285,20 +290,22 @@ h_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail("surface_resize failed")
 		return false
 	}
-	view, lerr := native.surface_prepare(&a.surface)
-	if lerr != .None {
-		fail("surface_prepare failed")
+	if _, lerr := native.surface_prepare_published(&a.surface); lerr != .None {
+		fail(fmt.tprintf("surface_prepare_published failed: %v", lerr))
 		return false
 	}
 	sel, _ := host.selection16(&a.h)
 	clear := gpu.Clear_Color{0.9, 0.85, 0.7, 1}
-	_, err := native.surface_encode(&a.surface, native.window_target(f), clear, f.sequence)
+	_, err := native.surface_encode_published(&a.surface, native.window_target(f), clear, f.sequence)
 	if err != .None {
 		fail(fmt.tprintf("surface_encode: %v", err))
 		return false
 	}
 	a.frames += 1
-	a.rows = len(view.rows)
+	a.rows = 0
+	for i in 0 ..< len(a.surface.layout.plans) {
+		a.rows += len(rl.view(&a.surface.layout.plans[i]).rows)
+	}
 	a.drawn_rev = a.input_rev
 	a.draw_seq = f.sequence
 	a.draw_size = logical
@@ -411,15 +418,60 @@ send_input :: proc(a: ^App) -> bool {
 		fail(fmt.tprintf("selected %q, expected こんに", picked))
 		return false
 	}
-	// Synthetic Key_Input, not a native key event: copy goes only to the recording sink.
-	if !host.dispatch(&a.h, host.Key_Input{rune = 'c', cmd = true}).copied || a.sink.copies != 1 || string(a.sink.last[:a.sink.n]) != "こんに" {
+	// Native callbacks through the installed Darwin view selectors (never
+	// the system clipboard: copy goes only to the recording sink).
+	if a.client_view == nil {
+		fail("no installed client view")
+		return false
+	}
+	cv := (^NS.Object)(a.client_view)
+	cmd_c := AK.Event.keyEventWithType(.KeyDown, {0, 0}, transmute(AK.EventModifierFlags)NS.UInteger(1 << 20), 0, 0, nil, NS.AT("c"), NS.AT("c"), false, 7)
+	if !bool(intrinsics.objc_send(bool, cv, "performKeyEquivalent:", cmd_c)) {
+		fail("performKeyEquivalent: did not consume Cmd+C")
+		return false
+	}
+	a.native_callbacks += 1
+	a.direct_dispatches += 0
+	if a.sink.copies != 1 || string(a.sink.last[:a.sink.n]) != "こんに" {
 		fail("copy did not reach the recording sink")
 		return false
 	}
+	// attributedSubstringForProposedRange:actualRange: reads the selection.
+	{
+		actual := NS._NSRange{0, 0}
+		sub := intrinsics.objc_send(rawptr, cv, "attributedSubstringForProposedRange:actualRange:", NS._NSRange{0, 3}, &actual)
+		a.native_callbacks += 1
+		if sub == nil || actual.location != 0 || actual.length != 3 {
+			fail(fmt.tprintf("attributed substring missing (actual %v %v)", actual.location, actual.length))
+			return false
+		}
+	}
 	before, _ := host.text(&a.h)
-	for kind in host.Edit_Kind {
-		if host.dispatch(&a.h, kind).err != .Read_Only {
-			fail(fmt.tprintf("edit %v was not rejected", kind))
+	// insertText:/setMarkedText: always reject.
+	xs := NS.String.alloc()->initWithBytes(raw_data("x"), NS.UInteger(1), NS.UTF8StringEncoding)
+	intrinsics.objc_send(nil, cv, "insertText:replacementRange:", NS.id(xs), NS._NSRange{0, 0})
+	a.native_callbacks += 1
+	intrinsics.objc_send(nil, cv, "setMarkedText:selectedRange:replacementRange:", NS.id(xs), NS._NSRange{0, 0}, NS._NSRange{0, 0})
+	a.native_callbacks += 1
+	(^NS.Object)(xs)->release()
+	intrinsics.objc_send(nil, cv, "cut:", rawptr(nil))
+	a.native_callbacks += 1
+	intrinsics.objc_send(nil, cv, "paste:", rawptr(nil))
+	a.native_callbacks += 1
+	// firstRectForCharacterRange: + characterIndexForPoint: live round trip.
+	{
+		actual := NS._NSRange{999, 0}
+		rect := intrinsics.objc_send(NS.Rect, cv, "firstRectForCharacterRange:actualRange:", NS._NSRange{0, 3}, &actual)
+		a.native_callbacks += 1
+		if rect.size.height <= 0 || actual.location != 0 {
+			fail(fmt.tprintf("first rect missing (%v x %v, actual %v)", rect.size.width, rect.size.height, actual.location))
+			return false
+		}
+		center := NS.Point{rect.origin.x + rect.size.width / 2, rect.origin.y + rect.size.height / 2}
+		idx := intrinsics.objc_send(NS.UInteger, cv, "characterIndexForPoint:", center)
+		a.native_callbacks += 1
+		if u64(idx) > 3 {
+			fail(fmt.tprintf("character index %v outside selection", u64(idx)))
 			return false
 		}
 	}
@@ -428,6 +480,20 @@ send_input :: proc(a: ^App) -> bool {
 		fail("document or sink changed by edit attempts")
 		return false
 	}
+	// Direct dispatcher edit rejection, counted separately from natives.
+	for kind in host.Edit_Kind {
+		a.direct_dispatches += 1
+		if host.dispatch(&a.h, kind).err != .Read_Only {
+			fail(fmt.tprintf("edit %v was not rejected", kind))
+			return false
+		}
+	}
+	after, _ = host.text(&a.h)
+	if after != before || a.sink.copies != 1 {
+		fail("document or sink changed by direct edit attempts")
+		return false
+	}
+	fmt.printfln("smoke: native callbacks=%d direct_dispatches=%d synthetic_stimuli=5", a.native_callbacks, a.direct_dispatches)
 	native_scroll, ok := window.send_synthetic_scroll(w, -37, 23)
 	if !ok || a.scrolls != 1 {
 		fail("scroll was not delivered once")
@@ -467,6 +533,9 @@ main :: proc() {
 		fmt.eprintln("usage: smoke --smoke (finite window smoke only)")
 		os.exit(2)
 	}
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	context.allocator = mem.tracking_allocator(&track)
 	wd := thread.create_and_start(watchdog)
 	cfg := window.Config {
 		title = "document_host smoke", width = 320, height = 200, activate = false,
@@ -483,6 +552,15 @@ main :: proc() {
 		close   = h_close,
 	}
 	res := window.run(cfg, hooks, &app)
+	leaks := len(track.allocation_map)
+	bad_frees := len(track.bad_free_array)
+	fmt.printfln("document_host window_smoke: leaks=%d bad_frees=%d", leaks, bad_frees)
+	mem.tracking_allocator_destroy(&track)
+	if leaks != 0 || bad_frees != 0 {
+		ok := false
+		_ = ok
+		app.failed = true
+	}
 	sync.atomic_store(&watchdog_cancel, 1)
 	thread.join(wd)
 	thread.destroy(wd)

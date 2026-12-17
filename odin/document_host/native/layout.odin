@@ -22,6 +22,7 @@ Error :: enum u8 {
 	Busy,
 	Encode,
 	Paint,
+	Limit,
 }
 
 Layout :: struct {
@@ -38,6 +39,9 @@ Layout :: struct {
 	plans: []rl.Plan, // per-line plans from published prepare (owned)
 	tops: []f64, // document top per line for per-line plans
 	heights: []f64, // shaped text height per line (excluding media)
+	cache_keys: []Shape_Key, // per-line shape inputs; a plan is reused only on exact match
+	sel_bgs: [][dynamic]rl.Background, // per-line backgrounds incl. selection, owned
+	cache_width: i32,
 }
 
 layout_init :: proc(l: ^Layout) -> Error {
@@ -83,16 +87,42 @@ plans_clear :: proc(l: ^Layout) {
 		delete(l.heights, context.allocator)
 		l.heights = nil
 	}
+	if l.cache_keys != nil {
+		for &key in l.cache_keys {
+			delete(key.display)
+			delete(key.spans)
+			delete(key.blocks)
+			delete(key.marks)
+		}
+		delete(l.cache_keys, context.allocator)
+		l.cache_keys = nil
+	}
+	for bg in l.sel_bgs {
+		if bg != nil {
+			delete(bg)
+		}
+	}
+	if l.sel_bgs != nil {
+		delete(l.sel_bgs, context.allocator)
+		l.sel_bgs = nil
+	}
+	l.cache_width = 0
 }
 
-// plans_begin replaces per-line storage with zero plans for `count` lines.
+// plans_begin ensures per-line storage for `count` lines. When the count
+// already matches, existing plans are retained for exact reuse;
+// otherwise all plans are destroyed and fresh zero storage is allocated.
 @(private)
 plans_begin :: proc(l: ^Layout, count: int) -> bool {
-	plans_clear(l)
-	l.valid = false
 	if count < 0 {
 		return false
 	}
+	if len(l.plans) == count && count > 0 {
+		l.valid = false
+		return true
+	}
+	plans_clear(l)
+	l.valid = false
 	plans, e1 := make([]rl.Plan, count, context.allocator)
 	if e1 != nil {
 		return false
@@ -108,7 +138,22 @@ plans_begin :: proc(l: ^Layout, count: int) -> bool {
 		delete(tops, context.allocator)
 		return false
 	}
-	l.plans, l.tops, l.heights = plans, tops, heights
+	keys, e4 := make([]Shape_Key, count, context.allocator)
+	if e4 != nil {
+		delete(plans, context.allocator)
+		delete(tops, context.allocator)
+		delete(heights, context.allocator)
+		return false
+	}
+	bgs, e5 := make([][dynamic]rl.Background, count, context.allocator)
+	if e5 != nil {
+		delete(plans, context.allocator)
+		delete(tops, context.allocator)
+		delete(heights, context.allocator)
+		delete(keys, context.allocator)
+		return false
+	}
+	l.plans, l.tops, l.heights, l.cache_keys, l.sel_bgs = plans, tops, heights, keys, bgs
 	return true
 }
 

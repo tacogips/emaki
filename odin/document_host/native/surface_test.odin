@@ -19,6 +19,8 @@ import rf "../../../tests/render_frame"
 import lasso "../../lasso"
 import rich "../../rich"
 import rp "../../rich_paint"
+import rl "../../rich_layout"
+import t_ "../../typography"
 
 Provider_Rec :: struct {
 	image_calls:   int,
@@ -289,6 +291,27 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 	testing.expect(t, pointer_r.err == .None && pointer_r.consumed)
 	picked, picked_ok := host.selected_text(&h)
 	testing.expect(t, picked_ok && picked == "￼")
+	// Text Shift-click extends from the drag anchor (never collapses to it).
+	shift_r := surface_pointer(&s, host.Pointer_Phase.Down, 2, 5, true)
+	testing.expect(t, shift_r.err == .None && shift_r.consumed)
+	ext_text, _ := host.selected_text(&h)
+	testing.expect_value(t, ext_text, "a￼b")
+	testing.expect_value(t, surface_pointer(&s, host.Pointer_Phase.Down, 90, 5).err, host.Error.None)
+	testing.expect_value(t, surface_pointer(&s, host.Pointer_Phase.Up, 90, 5).err, host.Error.None)
+	// Re-anchor at the first character and publish the changed selection
+	// before hit-testing the next media slot.
+	testing.expect_value(t, surface_pointer(&s, host.Pointer_Phase.Down, 2, 5).err, host.Error.None)
+	_, refresh_err := surface_prepare_published(&s)
+	testing.expect_value(t, refresh_err, Error.None)
+	fwd_r := surface_pointer(&s, host.Pointer_Phase.Down, 15, slot1.y + 5, true)
+	testing.expect_value(t, fwd_r.err, host.Error.None)
+	fwd_text, _ := host.selected_text(&h)
+	testing.expect_value(t, fwd_text, "a￼b￼")
+
+	// Restore the video-only selection used by the provider and clip probes.
+	testing.expect_value(t, host.set_selection16(&h, {location = 3, length = 1}, false).err, host.Error.None)
+	_, refresh_err = surface_prepare_published(&s)
+	testing.expect_value(t, refresh_err, Error.None)
 
 	// Direct Media_Draw regression probes (the deps failure that stopped the
 	// previous run): surface_media_draw must satisfy rp.Media_Proc exactly,
@@ -364,6 +387,65 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		s.media_ctx.renderer = saved_ctx_renderer
 	}
 
+	// Changing style with unchanged text must invalidate the retained line.
+	{
+		l: Layout
+		if !testing.expect(t, plans_begin(&l, 1)) { return }
+		defer plans_clear(&l)
+		k := &l.cache_keys[0]
+		body := []u8{'x'}
+		spans := []rich.Rich_Span{{from = 0, to = 1, bold = {true, false}}}
+		shape_store(k, body, spans, nil, nil)
+		testing.expect(t, shape_matches(k, body, spans, nil, nil))
+		spans[0].bold.value = true
+		testing.expect(t, !shape_matches(k, body, spans, nil, nil))
+	}
+	// Growing the pointer array and evicting younger labels must keep
+	// the pinned sprite alive until draw retirement.
+	{
+		tmp: Surface
+		c := &tmp.overlay
+		c.entries = make([dynamic]^Sprite_Entry, 0, 1)
+		defer overlay_destroy(c)
+		first := new(Sprite_Entry)
+		first.pinned, first.cost = true, 1
+		append(&c.entries, first)
+		c.bytes = 1
+		for _ in 0 ..< 32 {
+			e := new(Sprite_Entry)
+			e.cost = 1
+			append(&c.entries, e)
+			c.bytes += 1
+		}
+		testing.expect(t, !overlay_evict(c, OVERLAY_MAX_BYTES))
+		testing.expect(t, len(c.entries) == 1 && c.entries[0] == first)
+		overlay_release_pins(&tmp)
+		testing.expect(t, overlay_evict(c, OVERLAY_MAX_BYTES))
+		testing.expect_value(t, c.bytes, 0)
+	}
+
+	// Upstream reproduction (documented in implementation.md):
+	// RL.layout_block passes viewport.w to push_block, so a 20pt block in a
+	// 200pt viewport gets a 200pt raw media rect instead of its own width.
+	{
+		ws: rl.Workspace
+		testing.expect_value(t, rl.workspace_init(&ws, context.allocator), rl.Error.None)
+		defer rl.workspace_destroy(&ws)
+		plan: rl.Plan
+		defer rl.plan_destroy(&plan)
+		font, fst := t_.named_font("Helvetica")
+		testing.expect_value(t, fst, t_.Status.Ok)
+		els := []rich.Rich_Element{{id = 9, pos = 1, display = .Block, media = rich.Image{src = "i"}, metrics = {width = 20, height = 10}}}
+		content := rl.Content{text = "a￼b", elements = els}
+		opts := rl.Options{
+			inputs = rl.Inputs{viewport = {0, 0, 200, 1 << 20}, wrap_width = 200, wrap = true},
+			font = t_.Text_Style_Spec{size = FONT_SIZE, weight = 400, line_height = LINE_HEIGHT, family = font},
+		}
+		testing.expect_value(t, rl.build(&plan, &ws, content, opts), rl.Error.None)
+		pv := rl.view(&plan)
+		testing.expect(t, len(pv.raw_media) >= 1 && pv.raw_media[0].rect.w == 200,
+			"RL.layout_block width bug reproduced (viewport width used)")
+	}
 	// Clip-edge pattern phase: shrink the pane to 30pt so the image slot
 	// (y0..y0+20) is cut at its first band bottom and the placeholder slot
 	// falls entirely below the pane. Bands stay anchored at the full slot.

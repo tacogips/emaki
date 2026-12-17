@@ -232,6 +232,41 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 			return
 		}
 	}
+	// Published per-line path: the selection highlight must be painted by
+	// surface_prepare_published/surface_encode_published (not only the
+	// legacy whole-text layout_host path above), and a warm second prepare
+	// must reuse the stamp with no reshaping.
+	{
+		s: Surface
+		testing.expect_value(t, surface_init(&s, &h), Error.None)
+		defer surface_destroy(&s)
+		testing.expect_value(t, surface_attach(&s, renderer, &tp), Error.None)
+		testing.expect_value(t, surface_resize(&s, i32(LOGICAL.x), i32(LOGICAL.y), 1), Error.None)
+		stamp1, e1 := surface_prepare_published(&s)
+		testing.expect_value(t, e1, Error.None)
+		testing.expect(t, len(s.layout.sel_bgs) > 0 && len(s.layout.sel_bgs[0]) > len(rl.view(&s.layout.plans[0]).backgrounds),
+			"published line carries selection backgrounds")
+		img, ok := render_surface(t, &fixture, &s, 200, 100, 1)
+		if ok {
+			box_ink := ink(img, 0, 0, 48, 20)
+			testing.expectf(t, box_ink > 48 * 20 / 2, "published highlight covers %d of box", box_ink)
+		}
+		shaped0 := s.shaped_lines
+		stamp2, e2 := surface_prepare_published(&s)
+		testing.expect_value(t, e2, Error.None)
+		testing.expect_value(t, stamp2, stamp1)
+		testing.expect_value(t, s.shaped_lines, shaped0)
+		testing.expect(t, s.warm_reuses >= 1, "warm prepare reused stamp")
+		// Collapsed selection: highlight disappears on the published path.
+		testing.expect_value(t, host.set_selection16(&h, {0, 0}, false).err, host.Error.None)
+		_, e3 := surface_prepare_published(&s)
+		testing.expect_value(t, e3, Error.None)
+		img2, ok2 := render_surface(t, &fixture, &s, 200, 100, 1)
+		if ok2 && ok {
+			testing.expect(t, ink(img2, 0, 0, 48, 20) < ink(img, 0, 0, 48, 20), "collapsed selection removes published highlight")
+		}
+		testing.expect_value(t, surface_detach(&s), Error.None)
+	}
 }
 
 // Discard one real command. Then inject a terminal failure snapshot only

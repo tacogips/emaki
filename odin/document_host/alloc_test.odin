@@ -14,6 +14,8 @@ import "core:mem"
 import "core:testing"
 
 import dv "../document_view"
+import "../heightmap"
+import "../rich"
 import "../stream"
 
 Faulty :: struct {
@@ -120,7 +122,7 @@ SCENARIO_TEXT :: "こんにちは😀\nWorld"
 
 // run_scenario drives the operations; an operation that fails is retried once with the fault
 // disarmed, so the end state is always the full scenario.
-run_scenario :: proc(f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (out: Outcome) {
+run_scenario :: proc(t: ^testing.T, f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (out: Outcome) {
 	h: Host
 	out.retries_ok = true
 	// Init is unarmed first only if it cannot fail; a faulted init is retried.
@@ -223,6 +225,101 @@ run_scenario :: proc(f: ^Faulty, map_a: runtime.Allocator, sink: ^Recorder) -> (
 	entries := [2]stream.Entry_View{{id = 1, role = .User, content = "one"}, {id = 2, role = .Assistant, content = "two"}}
 	b2 := Bind{&h, dv.Source(entries[:])}
 	step(f, &out, &h, SCENARIO_TEXT, true, do_bind, &b2)
+	// Rich clone faults: a rich bind stages spans/blocks/elements through
+	// the recoverable allocator before any DV commit.
+	{
+		rstore: rich.Rich_Store
+		rich.store_init(&rstore)
+		ritems := []rich.Rich_Element{{id = 7, pos = 1, display = .Block, media = rich.Image{src = "i"}, metrics = {width = 10, height = 10}}}
+		testing.expect_value(t, rich.store_restore(&rstore, "a￼b", []rich.Rich_Span{{from = 0, to = 1, font_size = {true, 12}}}, []rich.Block_Entry{{line = 0, layout = {}}}, ritems), rich.Error.None)
+		rb := Bind{&h, dv.Rich_Source{text = "a￼b", store = &rstore}}
+		step(f, &out, &h, "one\ntwo", true, do_bind, &rb)
+		rich.store_destroy(&rstore)
+		body_now, _ := text(&h)
+		if body_now != "a￼b" {
+			out.retries_ok = false
+		}
+		// Restore the entries source for the publish step below.
+		step(f, &out, &h, "a￼b", true, do_bind, &b2)
+	}
+	// Publication faults: configure/sample/stage/measure/publish each alloc
+	// through the fault allocator; every failure is counted and retried.
+	{
+		if ce := configure(&h, {width = 400, height = 200, scale = 1}); ce != .None {
+			out.failures += 1
+			if ce == .Out_Of_Memory { out.oom += 1 }
+			f.enabled = false
+			if configure(&h, {width = 400, height = 200, scale = 1}) != .None { out.retries_ok = false }
+			f.enabled = true
+		}
+		s1, se1 := sample(&h)
+		if se1 != .None {
+			out.failures += 1
+			if se1 == .Out_Of_Memory { out.oom += 1 }
+			f.enabled = false
+			s1, se1 = sample(&h)
+			f.enabled = true
+			if se1 != .None { out.retries_ok = false }
+		}
+		stops_a := []Stop{{byte = 0, x = 0}, {byte = 3, x = 30}}
+		stops_b := []Stop{{byte = 4, x = 0}, {byte = 7, x = 30}}
+		prows := []Row{{y = 0, h = 10, start = 0, end = 3, stops = stops_a}, {y = 10, h = 10, start = 4, end = 7, stops = stops_b}}
+		if ge := stage_rows(&h, s1, prows); ge != .None {
+			out.failures += 1
+			if ge == .Out_Of_Memory { out.oom += 1 }
+			f.enabled = false
+			if stage_rows(&h, s1, prows) != .None { out.retries_ok = false }
+			f.enabled = true
+		}
+		updates := []heightmap.Text_Update{{line = 0, height = 10}, {line = 1, height = 10}}
+		again_m, me := measure(&h, s1, updates, true)
+		if me != .None || again_m {
+			out.failures += 1
+			if me == .Out_Of_Memory { out.oom += 1 }
+			f.enabled = false
+			s2, se2 := sample(&h)
+			if se2 != .None { out.retries_ok = false } else {
+				// Staged rows survive a resample with identical inputs.
+				if stage_rows(&h, s2, prows) == .None {
+					_, me2 := measure(&h, s2, updates, true)
+					if me2 != .None { out.retries_ok = false }
+				} else {
+					_, me2 := measure(&h, s2, updates, true)
+					if me2 != .None { out.retries_ok = false }
+				}
+			}
+			f.enabled = true
+			s1 = s2
+		} else {
+			_ = s1
+		}
+		// Publish: a consumed ticket needs a fresh sample on retry (the
+		// measured index is reused cleanly).
+		{
+			tk, tkerr := sample(&h)
+			_ = tkerr
+			runs_a := []dv.Run{{from = 0, to = 3, box = {0, 0, 90, 10}}}
+			runs_b := []dv.Run{{from = 4, to = 7, box = {0, 10, 90, 20}}}
+			geo_rows := []dv.Layout_Row{
+				{line = 0, from = 0, to = 3, box = {0, 0, 90, 10}, runs = runs_a},
+				{line = 1, from = 4, to = 7, box = {0, 10, 90, 20}, runs = runs_b},
+			}
+			_, pe := publish(&h, tk, {viewport = {0, 0, 400, 200}, rows = geo_rows})
+			if pe != .None {
+				out.failures += 1
+				if pe == .Out_Of_Memory { out.oom += 1 }
+				f.enabled = false
+				tk2, tk2err := sample(&h)
+				if tk2err != .None {
+					out.retries_ok = false
+				} else if _, pe2 := publish(&h, tk2, {viewport = {0, 0, 400, 200}, rows = geo_rows}); pe2 != .None {
+					out.retries_ok = false
+				}
+				f.enabled = true
+			}
+		}
+	}
+
 	before_refresh, before_refresh_ok := snapshot(&h)
 	rr := refresh_entries(&h, entries[:], 1)
 	if rr.err != .None {
@@ -273,7 +370,7 @@ allocation_fault_sweep_every_ordinal :: proc(t: ^testing.T) {
 		enabled = true,
 	}
 	sink: Recorder
-	base := run_scenario(&f, mem.tracking_allocator(&mtrack), &sink)
+	base := run_scenario(t, &f, mem.tracking_allocator(&mtrack), &sink)
 	total := f.count
 	testing.expect_value(t, base.failures, 0)
 	testing.expect(t, base.final_ok, "baseline reaches the final document")
@@ -295,7 +392,7 @@ allocation_fault_sweep_every_ordinal :: proc(t: ^testing.T) {
 			enabled = true,
 		}
 		rec: Recorder
-		out := run_scenario(&ff, mem.tracking_allocator(&mt), &rec)
+		out := run_scenario(t, &ff, mem.tracking_allocator(&mt), &rec)
 		if ff.hit {
 			reached += 1
 		}

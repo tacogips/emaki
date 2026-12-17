@@ -78,9 +78,9 @@ sample :: proc(h: ^Host) -> (Ticket, Error) {
 // any state. Generation also rejects changes made through existing Host APIs.
 @(private)
 ticket_current_locked :: proc(s: ^State, ticket: Ticket) -> bool {
-	return s.sample_open && ticket.serial != 0 && ticket.serial == s.sample_serial &&
-		ticket.lifetime == s.lifetime && ticket.epoch == s.epoch &&
-		ticket.generation == dv.generation(&s.view) && ticket.revision == s.row_revision
+	current := Identity{s.lifetime, s.epoch, dv.generation(&s.view), s.row_revision, s.row_revision, s.sample_serial}
+	candidate := Identity{ticket.lifetime, ticket.epoch, ticket.generation, ticket.revision, ticket.revision, ticket.serial}
+	return admit(current, candidate, s.sample_serial, !s.sample_open)
 }
 
 ticket_current :: proc(h: ^Host, ticket: Ticket) -> bool {
@@ -291,16 +291,14 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 	// Find its first row by bottom edge, then inspect only the visible window;
 	// otherwise a caller could silently omit text while hit testing still sees it.
 	indexed := s.layout.rows
-	lo, hi := 0, len(indexed)
 	visible_top := f64(scroll) + f64(viewport.y0)
 	visible_bottom := f64(scroll) + f64(viewport.y1)
-	for lo < hi {
-		mid := lo + (hi - lo) / 2
-		if indexed[mid].y + indexed[mid].h <= visible_top { lo = mid + 1 } else { hi = mid }
+	bands := make([]Band, len(indexed), context.temp_allocator)
+	for row, bi in indexed {
+		bands[bi] = {row.y, row.h}
 	}
-	first := lo
-	for lo < len(indexed) && indexed[lo].y < visible_bottom { lo += 1 }
-	if len(geometry.rows) != lo - first { return {}, .Invalid_Data }
+	first, last := row_window(bands, visible_top, visible_bottom)
+	if len(geometry.rows) != last - first { return {}, .Invalid_Data }
 	for row, i in geometry.rows {
 		band := indexed[first + i]
 		if row.from != band.start || row.to != band.end || row.wrap_index != band.wrap_index {
@@ -355,15 +353,13 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 	// y-ordered in a measured layout, so binary-search the visible window
 	// and match the supplied media against it by identity and clipped box.
 	slots := s.layout.media
-	mlo, mhi := 0, len(slots)
-	for mlo < mhi {
-		mid := mlo + (mhi - mlo) / 2
-		if slots[mid].y + slots[mid].h <= visible_top { mlo = mid + 1 } else { mhi = mid }
+	slot_bands := make([]Band, len(slots), context.temp_allocator)
+	for slot, bi in slots {
+		slot_bands[bi] = {slot.y, slot.h}
 	}
-	mfirst := mlo
-	for mlo < len(slots) && slots[mlo].y < visible_bottom { mlo += 1 }
+	mfirst, mlast := row_window(slot_bands, visible_top, visible_bottom)
 	matched := 0
-	for mi in mfirst ..< mlo {
+	for mi in mfirst ..< mlast {
 		slot := slots[mi]
 		if f64(viewport.x0) >= slot.w { continue } // clipped away horizontally
 		if matched >= len(geometry.media) { return {}, .Invalid_Data }

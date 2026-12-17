@@ -50,6 +50,8 @@ encode_document_media :: proc(
 	return encode_document_panels(painter, dst, []Panel_View{{view = view}}, clear, media)
 }
 
+Overlay_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Target, logical: [2]f64, pixels: [2]int) -> bool
+
 // encode_document_panels prepares every panel before any encoder opens,
 // then encodes them in order on the preserving overlay pass.
 encode_document_panels :: proc(
@@ -58,6 +60,8 @@ encode_document_panels :: proc(
 	panels: []Panel_View,
 	clear: gpu.Clear_Color,
 	media: rp.Media_Provider,
+	overlay: Overlay_Proc = nil,
+	overlay_user: rawptr = nil,
 ) -> (rp.Frame_Handle, rp.Error) {
 	if len(panels) == 0 {
 		return {}, .Bad_Input
@@ -111,6 +115,9 @@ encode_document_panels :: proc(
 		if e := rp.encode_panel(painter, panel, enc); e != .None {
 			return {}, e
 		}
+	}
+	if overlay != nil && !overlay(overlay_user, enc, target, dst.logical, dst.pixels) {
+		return {}, .Metal
 	}
 	owned = false
 	return frame, .None

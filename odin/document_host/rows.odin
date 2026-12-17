@@ -234,7 +234,7 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 	cached_line: uint = max(uint)
 	cached_bottom: f64
 	cursor_line: uint = max(uint)
-	cursor: f64
+	stack_offset: i64
 	for item, slot_i in items {
 		// Locate the logical line owning the whole marker by binary search.
 		lo, hi := uint(0), count
@@ -294,9 +294,15 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 			cached_line, cached_bottom = line, bottom
 		}
 		if line != cursor_line {
-			cursor_line, cursor = line, cached_bottom
+			cursor_line, stack_offset = line, 0
 		}
-		y, h := cursor, f64(fh)
+		next_offset, sok := stack_step(stack_offset, fh)
+		if !sok {
+			delete(out, s.allocator)
+			return nil, .Invalid_Data
+		}
+		stack_offset = next_offset
+		y, h := cached_bottom + f64(stack_offset - fh), f64(fh)
 		if _, yok := lattice_key(y); !yok {
 			delete(out, s.allocator)
 			return nil, .Invalid_Data
@@ -314,7 +320,7 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 			w = f64(fw),
 			h = h,
 		}
-		cursor = y + h
+		_ = y + h
 	}
 	return out, .None
 }

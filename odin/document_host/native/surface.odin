@@ -43,6 +43,21 @@ Surface :: struct {
 	panels_encoded: u64,
 	provider_calls: u64,
 	provider_fallbacks: u64,
+	lines_compared: u64,
+	lines_reused:   u64,
+	warm_reuses:    u64,
+	// Warm-frame key: an unchanged prepare returns the live stamp with no
+	// shaping, measure, publish or provider work.
+	warm_valid:     bool,
+	warm_epoch:     u64,
+	warm_anchor:    uint,
+	warm_head:      uint,
+	warm_scroll:    f32,
+	warm_width:     i32,
+	warm_height:    i32,
+	warm_scale:     f32,
+	warm_fit:       bool,
+	overlay:        Overlay_Cache,
 }
 
 // Surface_Stats are deterministic Surface work counters. Glyph counters are
@@ -50,13 +65,14 @@ Surface :: struct {
 Surface_Stats :: struct {
 	shaped_lines, panels_encoded, provider_calls, provider_fallbacks: u64,
 	glyph_hits, glyph_misses, glyph_uploads: u64,
+	lines_compared, lines_reused, warm_reuses: u64,
 }
 
 surface_stats :: proc(s: ^Surface) -> (Surface_Stats, bool) {
 	if s == nil || !s.ready {
 		return {}, false
 	}
-	out := Surface_Stats{s.shaped_lines, s.panels_encoded, s.provider_calls, s.provider_fallbacks, 0, 0, 0}
+	out := Surface_Stats{s.shaped_lines, s.panels_encoded, s.provider_calls, s.provider_fallbacks, 0, 0, 0, s.lines_compared, s.lines_reused, s.warm_reuses}
 	if s.attached {
 		rp_stats := rp.painter_stats(&s.painter)
 		out.glyph_hits = rp_stats.glyph_hits
@@ -214,7 +230,11 @@ surface_abandoned :: proc(s: ^Surface, seq: u64) -> rp.Error {
 	if s == nil {
 		return .Bad_Input
 	}
-	return abandoned(&s.draw, seq)
+	err := abandoned(&s.draw, seq)
+	if err == .None {
+		overlay_release_pins(s)
+	}
+	return err
 }
 
 surface_submitted :: proc(s: ^Surface, seq: u64) -> rp.Error {
@@ -228,7 +248,11 @@ surface_settle :: proc(s: ^Surface, seq: u64, status: Terminal) -> rp.Error {
 	if s == nil {
 		return .Bad_Input
 	}
-	return settle(&s.draw, seq, status)
+	err := settle(&s.draw, seq, status)
+	if err == .None {
+		overlay_release_pins(s)
+	}
+	return err
 }
 
 // surface_poll_window reconciles the outstanding draw against a Gekko
@@ -237,7 +261,12 @@ surface_poll_window :: proc(s: ^Surface, snap: window.Gpu_Snapshot) -> rp.Error 
 	if s == nil {
 		return .Bad_Input
 	}
-	return poll_window(&s.draw, s.draw.sequence, snap)
+	seq := s.draw.sequence
+	err := poll_window(&s.draw, seq, snap)
+	if seq != 0 && s.draw.sequence == 0 {
+		overlay_release_pins(s)
+	}
+	return err
 }
 
 // surface_detach releases the painter borrow. An outstanding draw blocks
@@ -260,6 +289,8 @@ surface_detach :: proc(s: ^Surface) -> Error {
 	}
 	s.prepared = false
 	s.has_stamp = false
+	s.warm_valid = false
+	overlay_destroy(&s.overlay)
 	pub_free(s)
 	return .None
 }
@@ -318,8 +349,9 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 			r: dh.Result
 			if shift && s.has_anchor {
 				anchor_u := u64(s.drag_anchor)
-				lo, hi := min(anchor_u, from_u), max(anchor_u, from_u)
-				r = dh.set_selection16(s.host, {location = lo, length = hi - lo}, anchor_u > from_u)
+				far_u := to_u if anchor_u <= from_u else from_u
+				lo, hi := min(anchor_u, far_u), max(anchor_u, far_u)
+				r = dh.set_selection16(s.host, {location = lo, length = hi - lo}, anchor_u > far_u)
 			} else {
 				s.drag_anchor = int(from_u)
 				s.has_anchor = true
@@ -339,9 +371,14 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 	switch phase {
 	case .Down:
 		dh.dispatch(s.host, dh.Focus(true))
-		if !shift || !s.has_anchor {
-			s.drag_anchor = idx
+		if shift && s.has_anchor {
+			lo, hi := min(s.drag_anchor, idx), max(s.drag_anchor, idx)
+			s.has_anchor = true
+			r := dh.set_selection16(s.host, {location = u64(lo), length = u64(hi - lo)}, idx < s.drag_anchor)
+			r.consumed = true
+			return r
 		}
+		s.drag_anchor = idx
 		s.has_anchor = true
 		r := dh.set_selection16(s.host, {location = u64(s.drag_anchor), length = 0}, false)
 		r.consumed = true

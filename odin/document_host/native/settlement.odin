@@ -54,6 +54,7 @@ encode_draw_media :: proc(
 
 encode_draw_panels :: proc(
 	d: ^Draw, painter: ^rp.Painter, dst: Target, panels: []Panel_View, clear: gpu.Clear_Color, candidate: u32, media: rp.Media_Provider,
+	overlay: Overlay_Proc = nil, overlay_user: rawptr = nil,
 ) -> (u64, rp.Error) {
 	if d == nil || painter == nil {
 		return 0, .Bad_Input
@@ -65,7 +66,7 @@ encode_draw_panels :: proc(
 	if seq == 0 {
 		return 0, .Overflow
 	}
-	frame, err := encode_document_panels(painter, dst, panels, clear, media)
+	frame, err := encode_document_panels(painter, dst, panels, clear, media, overlay, overlay_user)
 	if err != .None {
 		return 0, err
 	}

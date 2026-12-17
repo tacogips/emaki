@@ -26,6 +26,7 @@ import t_ "../../typography"
 fail_published :: proc(s: ^Surface) -> Error {
 	s.prepared = false
 	s.has_stamp = false
+	s.warm_valid = false
 	s.layout.valid = false
 	plans_clear(&s.layout)
 	pub_free(s)
@@ -126,11 +127,13 @@ append_split_run :: proc(
 			return
 		}
 	}
-	rb := lasso.Box{i32(math.floor(ux0)), ry0, i32(math.ceil(ux1)), ry0 + rh}
-	clipped := lasso.Box{max(rb.x0, box.x0), max(rb.y0, box.y0), min(rb.x1, box.x1), min(rb.y1, box.y1)}
-	if clipped.x1 <= clipped.x0 || clipped.y1 <= clipped.y0 {
+	rb := host.Box{i64(i32(math.floor(ux0))), i64(ry0), i64(i32(math.ceil(ux1))), i64(ry0 + rh)}
+	want := host.Box{i64(box.x0), i64(box.y0), i64(box.x1), i64(box.y1)}
+	inter, iok := host.visible_intersection(rb, want)
+	if !iok {
 		return
 	}
+	clipped := lasso.Box{i32(inter.x0), i32(inter.y0), i32(inter.x1), i32(inter.y1)}
 	append(runs, dv.Run{from = from_b, to = to_b, box = clipped})
 }
 
@@ -152,6 +155,97 @@ sorted_elements :: proc(s: ^Surface) -> []rich.Rich_Element {
 	return sorted
 }
 
+// Width is invalidated across all lines by plans_begin's caller. Keep
+// exact owned inputs so padding, omitted style fields and hash collisions
+// cannot cause stale layout or paint.
+@(private)
+Shape_Key :: struct {
+	valid: bool,
+	display: [dynamic]u8,
+	spans: [dynamic]rich.Rich_Span,
+	blocks: [dynamic]rich.Block_Entry,
+	marks: [dynamic]dec.Mark,
+}
+
+@(private)
+shape_matches :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark) -> bool {
+	return k.valid && slice.equal(k.display[:], display) && slice.equal(k.spans[:], spans) &&
+	       slice.equal(k.blocks[:], blocks) && slice.equal(k.marks[:], marks)
+}
+
+@(private)
+shape_store :: proc(k: ^Shape_Key, display: []u8, spans: []rich.Rich_Span, blocks: []rich.Block_Entry, marks: []dec.Mark) {
+	clear(&k.display)
+	clear(&k.spans)
+	clear(&k.blocks)
+	clear(&k.marks)
+	append(&k.display, ..display)
+	append(&k.spans, ..spans)
+	append(&k.blocks, ..blocks)
+	append(&k.marks, ..marks)
+	k.valid = len(k.display) == len(display) && len(k.spans) == len(spans) &&
+	          len(k.blocks) == len(blocks) && len(k.marks) == len(marks)
+}
+
+// Selection backgrounds for one shaped line: the plan backgrounds plus a
+// selection-color rect per row segment intersecting the directed selection
+// (glyph extents, markers excluded). Painted last, like rich_layout does.
+@(private)
+line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel_hi: uint, elements: []rich.Rich_Element) -> [dynamic]rl.Background {
+	plan_view := rl.view(&s.layout.plans[li])
+	out := make([dynamic]rl.Background, 0, len(plan_view.backgrounds) + len(plan_view.rows), context.allocator)
+	append(&out, ..plan_view.backgrounds)
+	if sel_lo >= sel_hi {
+		return out
+	}
+	for row in plan_view.rows {
+		rf := base + row.visual.bytes.from
+		rt := base + row.visual.bytes.to
+		seg_lo := max(sel_lo, rf)
+		seg_hi := min(sel_hi, rt)
+		if seg_lo >= seg_hi {
+			continue
+		}
+		ux0, ux1 := 0.0, 0.0
+		found := false
+		for g in row.ime.glyphs {
+			gf := base + g.bytes.from
+			gt := base + g.bytes.to
+			if gf >= seg_hi || seg_lo >= gt {
+				continue
+			}
+			in_marker := false
+			for el in elements {
+				if el.pos < gt && gf < el.pos + 3 {
+					in_marker = true
+					break
+				}
+			}
+			if in_marker {
+				continue
+			}
+			if !found || f64(g.x0) < ux0 { ux0 = f64(g.x0) }
+			if !found || f64(g.x1) > ux1 { ux1 = f64(g.x1) }
+			found = true
+		}
+		if !found {
+			for pp in row.positions {
+				ao := base + pp.offset
+				if ao >= seg_lo && ao <= seg_hi {
+					if !found || f64(pp.x) < ux0 { ux0 = f64(pp.x) }
+					if !found || f64(pp.x) > ux1 { ux1 = f64(pp.x) }
+					found = true
+				}
+			}
+		}
+		if !found || ux1 <= ux0 {
+			continue
+		}
+		append(&out, rl.Background{rect = {f32(ux0), row.y, f32(ux1 - ux0), row.height}, color = rl.DEFAULT_SELECTION})
+	}
+	return out
+}
+
 surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	if s == nil || !s.ready || !s.has_metrics {
 		return {}, .Layout
@@ -161,6 +255,22 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	}
 	if host.lifetime(s.host) != s.host_lifetime {
 		return {}, .Host
+	}
+	// Warm-frame reuse: nothing that shapes, measures or publishes changed,
+	// so the live stamp is returned with zero shaping/provider work.
+	if s.prepared && s.has_stamp && s.warm_valid {
+		if snap_w, sok := host.snapshot(s.host); sok {
+			if scroll_w, wok := host.scroll_top(s.host); wok {
+				if snap_w.source_epoch == s.warm_epoch && snap_w.selection.anchor == s.warm_anchor &&
+				   snap_w.selection.head == s.warm_head && scroll_w == s.warm_scroll &&
+				   s.width == s.warm_width && s.height == s.warm_height && s.scale == s.warm_scale && s.fit == s.warm_fit {
+					if _, fok := host.frame(s.host, s.stamp); fok {
+						s.warm_reuses += 1
+						return s.stamp, .None
+					}
+				}
+			}
+		}
 	}
 	if e := host.configure(s.host, {width = f32(s.width), height = f32(s.height), scale = s.scale, fit = s.fit}); e != .None {
 		return {}, .Host
@@ -177,6 +287,13 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	if !plans_begin(&s.layout, int(line_count)) {
 		return {}, fail_published(s)
 	}
+	if s.layout.cache_width != s.width {
+		for i in 0 ..< len(s.layout.cache_keys) {
+			s.layout.cache_keys[i].valid = false
+		}
+		s.layout.cache_width = s.width
+	}
+	rebuilt_lines: u64
 	scratch := context.temp_allocator
 	elements, _ := host.rich_elements(s.host)
 	spans_all, _ := host.rich_spans(s.host)
@@ -267,14 +384,40 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 			spans = local_spans[:],
 			blocks = local_blocks[:],
 		}
-		if rl.build(&s.layout.plans[li], &s.layout.work, content, options) != .None {
-			return {}, fail_published(s)
+		key := &s.layout.cache_keys[li]
+		s.lines_compared += 1
+		if shape_matches(key, display, local_spans[:], local_blocks[:], local_marks[:]) {
+			s.lines_reused += 1
+		} else {
+			key.valid = false
+			if rl.build(&s.layout.plans[li], &s.layout.work, content, options) != .None {
+				return {}, fail_published(s)
+			}
+			shape_store(key, display, local_spans[:], local_blocks[:], local_marks[:])
+			rebuilt_lines += 1
+			if s.layout.sel_bgs[li] != nil {
+				delete(s.layout.sel_bgs[li])
+				s.layout.sel_bgs[li] = nil
+			}
 		}
 		line_views[li] = rl.view(&s.layout.plans[li])
 		if len(line_views[li].rows) == 0 {
 			return {}, fail_published(s)
 		}
 		total_rows += len(line_views[li].rows)
+	}
+	// Per-line backgrounds incl. the current selection (rebuilt every
+	// non-warm prepare; plans above are reused on exact shape match).
+	{
+		snap_sel, _ := host.snapshot(s.host)
+		sel_lo := min(snap_sel.selection.anchor, snap_sel.selection.head)
+		sel_hi := max(snap_sel.selection.anchor, snap_sel.selection.head)
+		for li in 0 ..< int(line_count) {
+			if s.layout.sel_bgs[li] != nil {
+				delete(s.layout.sel_bgs[li])
+			}
+			s.layout.sel_bgs[li] = line_selection_backgrounds(s, li, line_froms[li], sel_lo, sel_hi, elements)
+		}
 	}
 	// Derive Host rows: wraps contiguous per line, media reserved below the
 	// last wrap before the next line starts.
@@ -363,8 +506,13 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		return {}, fail_published(s)
 	}
 	visible_idx := make([dynamic]int, 0, len(rows), scratch)
-	for r, i in rows {
-		if r.y + r.h > f64(scroll) && r.y < f64(scroll) + f64(s.height) {
+	{
+		bands := make([]host.Band, len(rows), scratch)
+		for r, bi in rows {
+			bands[bi] = {r.y, r.h}
+		}
+		vf, vl := host.row_window(bands, f64(scroll), f64(scroll) + f64(s.height))
+		for i in vf ..< vl {
 			append(&visible_idx, i)
 		}
 	}
@@ -468,7 +616,15 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	s.has_stamp = true
 	s.prepared_epoch = snap.source_epoch
 	s.prepared = true
-	s.shaped_lines += u64(line_count)
+	s.shaped_lines += rebuilt_lines
+	s.warm_epoch = snap.source_epoch
+	s.warm_anchor = snap.selection.anchor
+	s.warm_head = snap.selection.head
+	if sc, sok2 := host.scroll_top(s.host); sok2 {
+		s.warm_scroll = sc
+	}
+	s.warm_width, s.warm_height, s.warm_scale, s.warm_fit = s.width, s.height, s.scale, s.fit
+	s.warm_valid = true
 	return stamp, .None
 }
 
@@ -491,20 +647,39 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	}
 	s.media_ctx.renderer = dst.renderer
 	scratch := context.temp_allocator
-	panels := make([dynamic]Panel_View, 0, 8, scratch)
+	// Visible-line window by binary search over document tops, with the
+	// pre-encode panel limit and checked i32 viewport narrowing.
+	bands := make([]host.Band, len(s.layout.plans), scratch)
 	for li in 0 ..< len(s.layout.plans) {
+		bands[li] = {s.layout.tops[li], s.layout.heights[li]}
+	}
+	vf, vl := host.row_window(bands, f64(scroll), f64(scroll) + f64(s.height))
+	has_media_panel := len(s.pub_raw) > 0
+	panel_count := (vl - vf) + (1 if has_media_panel else 0)
+	if panel_count > 4096 + (1 if has_media_panel else 0) || vl - vf > 4096 {
+		fail_published(s)
+		return 0, .Limit
+	}
+	panels := make([dynamic]Panel_View, 0, 8, scratch)
+	for li in vf ..< vl {
 		top := s.layout.tops[li]
-		if top + s.layout.heights[li] <= f64(scroll) || top >= f64(scroll) + f64(s.height) {
-			continue
-		}
 		l_off := top - f64(scroll)
 		view := rl.view(&s.layout.plans[li])
-		y0 := i32(math.floor(-l_off))
-		y1 := i32(math.ceil(f64(s.height) - l_off))
+		if li < len(s.layout.sel_bgs) && s.layout.sel_bgs[li] != nil {
+			view.backgrounds = s.layout.sel_bgs[li][:]
+		}
+		y0f := math.floor(-l_off)
+		y1f := math.ceil(f64(s.height) - l_off)
+		if y0f < f64(min(i32)) || y1f > f64(max(i32)) || y1f <= y0f {
+			fail_published(s)
+			return 0, .Limit
+		}
+		y0 := i32(y0f)
+		y1 := i32(y1f)
 		view.inputs.viewport = {0, y0, s.width, y1 - y0}
 		append(&panels, Panel_View{view = view, origin = {0, l_off}})
 	}
-	if len(s.pub_raw) > 0 {
+	if has_media_panel {
 		media_view := rl.View {
 			inputs = rl.Inputs{viewport = {0, 0, s.width, s.height}},
 			media = s.pub_clip,
@@ -515,11 +690,12 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	if len(panels) == 0 {
 		return 0, .Layout
 	}
-	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx))
+	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s))
 	if err != .None {
 		if err == .Busy {
 			return 0, .Busy
 		}
+		overlay_release_pins(s)
 		return 0, .Encode
 	}
 	s.panels_encoded += u64(len(panels))
