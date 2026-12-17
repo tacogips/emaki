@@ -12,7 +12,7 @@ import rp "../rich_paint"
 import mp "../media_playback"
 import vs "../video_source"
 import pb "../../vendor/gekko/pixel_buffer"
-import av "../media_playback/avfoundation"
+import "../media_playback/platform"
 
 Binding :: struct {
 	lifetime,incarnation,id,layout: u64,
@@ -68,7 +68,7 @@ attach :: proc(h: ^Host,p: ^re.Panel,allocator: runtime.Allocator,source := mp.S
 	if h == nil || p == nil || allocator.procedure == nil {return .Invalid}
 	if h.self != nil {return .Busy}
 	src := source
-	if src == {} {src = av.source_with_mode(.Prefer_Native)}
+	if src == {} {src = platform.source()}
 	if !mp.source_valid(src) || mp.output_valid(output) != .None {return .Invalid}
 	lifetime := new_lifetime()
 	if lifetime == 0 {return .Overflow}

@@ -12,7 +12,7 @@ import re "../rich_editor"
 import r "../rich"
 import typography "../typography"
 import mp "../media_playback"
-import av "../media_playback/avfoundation"
+import "../media_playback/platform"
 import vs "../video_source"
 import fg "../media_playback/fixture_gen"
 
@@ -23,7 +23,7 @@ undo_revokes_pending_clip_before_redo_and_playback :: proc(t: ^testing.T) {
 
 @(test)
 software_movie_uses_copy_region :: proc(t: ^testing.T) {
-	exercise_movie(t, av.source_with_mode(.Software), .Software_Copy)
+	exercise_movie(t, platform.source(.Software), .Software_Copy)
 }
 
 @(private)
