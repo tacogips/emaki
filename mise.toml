@@ -843,13 +843,16 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = [
   "python -B .agents/skills/odin-package-design/scripts/deps.py odin/pdf_cache --require vendor/gekko/images --require vendor/gekko/gpu --forbid vendor/gekko/window",
   ".raven/raven lean prove odin/pdf_cache/proofs/Cache.lean",
+  ".raven/raven lean prove odin/pdf_cache/proofs/Withdraw.lean",
   ".raven/raven quint check odin/pdf_cache/cache.qnt",
   '''set -eu
   traces=$(mktemp -d .raven/pdf-cache.XXXXXXXX)
   odin build odin/pdf_cache/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/pdf_cache/cache.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
-  test "$#" -ge 5
+  for name in shared pressure late failure close shared_deferred resident_loss pending_cancel disjoint_pressure hidden_withdraw withdraw_restart withdraw_noop withdraw_hidden_peer withdraw_multi_cancel; do
+    test -s "$traces/${name}_run.itf.json"
+  done
   "$traces/replay" "$@"
   python -B tests/pdf_cache_oracle/mutations.py "$traces"
   ''',
