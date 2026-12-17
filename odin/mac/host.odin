@@ -502,6 +502,9 @@ release_render :: proc(h: ^Host) {
 
 host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	h := (^Host)(user)
+	if h.smoke_hop && h.have_metrics && m.revision != h.metrics.revision && hop_active(h) {
+		hop_smoke_interrupted(&h.hsmoke, hr.observe(&h.hop))
+	}
 	hop_cancel(h) // resize, zero size and scale changes make every label stale
 	h.metrics = m
 	h.have_metrics = true

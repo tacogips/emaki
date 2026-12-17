@@ -95,3 +95,26 @@ test_title_reserves_space_for_the_hop_segment :: proc(t: ^testing.T) {
 	testing.expect_value(t, compose_title(h), "Emaki — notes.txt — saved")
 	h.path = ""
 }
+
+@(test)
+test_hop_smoke_replays_only_one_interrupted_chord :: proc(t: ^testing.T) {
+	for step, i in ([]Hop_Step{.Word_Open, .Word_Narrow, .Line_Open, .Char_Prompt, .Char_Query,
+	                            .Row_Prompt, .Pointer_Open, .Wheel_Open, .Resize_Open}) {
+		previous := [9]Hop_Step{.Start, .Start, .Word_Jump, .Line_Escape, .Line_Escape,
+		                         .Char_Escape, .Row_Jump, .Pointer_Done, .Wheel_Done}
+		v := Hop_Smoke{step = step, want = {phase = .Choosing, live = 2}}
+		hop_smoke_interrupted(&v, {})
+		hop_smoke_interrupted(&v, {phase = .Choosing, live = 1})
+		testing.expect(t, !v.placement_cancel)
+		hop_smoke_interrupted(&v, v.want)
+		testing.expect(t, v.placement_cancel)
+		hop_smoke_resume(&v)
+		testing.expect_value(t, v.step, previous[i])
+		v.step = step
+		hop_smoke_interrupted(&v, v.want)
+		testing.expect(t, !v.placement_cancel && v.placement_replays == 1)
+	}
+	v := Hop_Smoke{step = .Resize_Settle, want = {phase = .Choosing}}
+	hop_smoke_interrupted(&v, v.want)
+	testing.expect(t, !v.placement_cancel)
+}
