@@ -505,11 +505,12 @@ wake_reconciled :: proc(reg: ^Registry) {
 	}
 }
 
-// Protect newly published reader residents against currently pending catalog jobs.
+// Protect staged reader or catalog residents against currently pending catalog jobs.
 // The generation is rechecked against the cache before each touch; a stale
 // mailbox cannot extend the lifetime of a completed job. Owner-thread only.
-@(private)
-protect_incoming_reader :: proc(reg: ^Registry, keys: []pc.Cache_Key) -> page.Resource_Error {
+registry_protect_incoming :: proc(reg: ^Registry, keys: []pc.Cache_Key) -> page.Resource_Error {
+	if reg == nil || reg.self != reg {return .Overflow}
+	if len(keys) == 0 {return .None}
 	core := pc.cache_core(reg.cache)
 	through: u64
 	for sub in reg.subs {

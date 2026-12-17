@@ -1043,3 +1043,18 @@ checked hidden frame abort, draining the worker, Ready and close.
 The separate general replay workflow still excludes hidden replacement
 until its model and driver are integrated with this fix. Its existing
 approval does not cover this extension.
+
+### Protect the prepared window before first paint
+
+Prepare now stages cells and keys together. Only a successful prepare publishes
+the incoming window. Both the reader and the catalog protect that window at
+worker launch and during flight, without publishing new demand or refreshing
+resident ages on every poll. The worker regression checks that a warm prefetch
+survives older catalog work but yields to newer visible demand. Removing either
+peer protection or the prefetch priority check reproduced the targeted failures.
+
+Trace 85 (seed 12346) also exposed a show before the first viewport that changed
+max_scroll from zero to 2656. The minimized regression requires empty geometry
+until layout succeeds. The corrected build passed 134 tests in each of debug
+and speed, and the debug replay passed 20 named and 100 random traces with
+zero leaks or invalid frees.

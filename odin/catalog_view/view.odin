@@ -131,12 +131,6 @@ Cell :: struct {
 	ok:     bool,
 }
 
-@(private)
-Cell_Key :: struct {
-	key: pc.Cache_Key,
-	ok:  bool,
-}
-
 State :: struct {
 	generation:     u64,
 	source_id:      u64,
@@ -221,7 +215,8 @@ View :: struct {
 	wanted:        [dynamic]pc.Cache_Key, // logical window, independent of cache scheduling
 	join_scratch:  [dynamic]pc.Cache_Key, // pending-demand union, never aliases wanted
 	descs:         [dynamic]rd.Page_Desc, // reusable prepare scratch
-	ckeys:         [dynamic]Cell_Key, // reusable, parallel to cells
+	next_cells:    [dynamic]Cell, // inactive geometry until resident protection succeeds
+	prepared_window: bool, // expose wanted only after a successful prepare
 	staged:        [dynamic]pc.Cache_Key, // reusable demand staging
 	cap_origin:    grid.Point, // pane origin when the active capture began
 	gesture:      grid.Gesture, // bound at a stable heap address
@@ -333,7 +328,7 @@ view_free :: proc(v: ^View) {
 	delete(v.wanted)
 	delete(v.join_scratch)
 	delete(v.descs)
-	delete(v.ckeys)
+	delete(v.next_cells)
 	delete(v.staged)
 	delete(v.frames)
 	delete(v.storage, a)
@@ -366,7 +361,7 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 	descs, c3 := make([dynamic]rd.Page_Desc, 0, limits.max_cells, allocator)
 	frames, c4 := make([dynamic]rd.Frame_Id, 0, limits.max_live_frames, allocator)
 	storage, c5 := make([]pg.Norm_Pt, limits.max_points, allocator)
-	ckeys, c6 := make([dynamic]Cell_Key, 0, limits.max_cells, allocator)
+	next_cells, c6 := make([dynamic]Cell, 0, limits.max_cells, allocator)
 	staged, c7 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
 	wanted, c8 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
 	join_scratch, c9 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
@@ -375,7 +370,7 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 	node.descs = descs
 	node.frames = frames
 	node.storage = storage
-	node.ckeys = ckeys
+	node.next_cells = next_cells
 	node.staged = staged
 	node.wanted = wanted
 	node.join_scratch = join_scratch
@@ -626,7 +621,7 @@ same_geometry :: proc(a, b: grid.Layout) -> bool {
 // fallible (layout, capacity) is checked before the previous state is replaced, so an error
 // leaves the view as it was. The frame counter advances only when the geometry changed.
 @(private)
-commit_layout :: proc(v: ^View, scroll: f64) -> Error {
+commit_layout :: proc(v: ^View, scroll: f64, refresh_window := false) -> Error {
 	if !v.has_pane || !(v.pane.width > 0) {
 		if v.has_layout || len(v.cells) > 0 {
 			if v.frame == max(u64) {
@@ -666,6 +661,9 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 	// fallback aspect and are refreshed once the view becomes visible and unclipped.
 	defer_meta := !v.visible || rect_empty(outer_clip(v))
 	if v.has_layout && same_geometry(v.layout, next) && !(v.meta_stale && !defer_meta) {
+		if refresh_window {
+			if err := commit_window(v, v.cells[:]); err != .None {return err}
+		}
 		v.scroll = s
 		v.max_scroll = ms
 		return .None
@@ -682,14 +680,16 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 	if n > v.limits.max_cells {
 		return .Capacity
 	}
-	// Commit. Nothing below can fail.
-	resize(&v.cells, n)
+	// Keep the previous geometry live until incoming residents are protected.
+	resize(&v.next_cells, n)
 	for i in 0 ..< n {
 		id := span.start + u32(i)
 		aspect := FALLBACK_ASPECT if defer_meta else aspect_of(v, id)
 		r, rok := grid.page_rect(next, id, aspect)
-		v.cells[i] = Cell{page = id, aspect = aspect, rect = r, ok = rok}
+		v.next_cells[i] = Cell{page = id, aspect = aspect, rect = r, ok = rok}
 	}
+	if err := commit_window(v, v.next_cells[:]); err != .None {return err}
+	v.cells, v.next_cells = v.next_cells, v.cells
 	v.meta_stale = defer_meta
 	v.layout = next
 	v.has_layout = true
@@ -700,7 +700,45 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 	v.has_hover = false
 	v.dirty = true
 	v.layouts += 1
+	return .None
+}
+
+@(private)
+cell_key :: proc(v: ^View, cell: Cell, scale: f64) -> (pc.Cache_Key, bool) {
+	r := cell.rect
+	px, ok := thumb_width(r.right - r.left, r.bottom - r.top, scale)
+	if !ok {return {}, false}
+	return pc.Cache_Key{v.source_id, cell.page, .Thumbnail, px}, true
+}
+
+// Stage visible keys before overscan. The mailbox protects this bounded
+// window immediately, even when the host has not prepared a frame yet.
+// Only prepare publishes demand. No allocation is needed on the owner path.
+@(private)
+commit_window :: proc(v: ^View, cells: []Cell) -> Error {
+	clear(&v.staged)
+	outer := outer_clip(v)
+	if v.visible && !rect_empty(outer) {
+		scale := f64(v.target.pixels.x) / v.target.logical.x
+		for pass in 0 ..< 2 {
+			for cell in cells {
+				if !cell.ok {continue}
+				x0, x1 := v.pane.x + cell.rect.left, v.pane.x + cell.rect.right
+				y0, y1 := v.pane.y + cell.rect.top, v.pane.y + cell.rect.bottom
+				on_screen := pg.finite_f64(x0) && pg.finite_f64(x1) &&
+					pg.finite_f64(y0) && pg.finite_f64(y1) && x0 < x1 && y0 < y1 &&
+					!rect_empty(rect_intersect(gfx.Rect{x0, y0, x1 - x0, y1 - y0}, outer))
+				if (pass == 0) != on_screen {continue}
+				if key, ok := cell_key(v, cell, scale); ok {append(&v.staged, key)}
+			}
+		}
+		if res := rd.registry_protect_incoming(v.registry, v.staged[:]); res != .None {
+			return map_res(res)
+		}
+	}
 	withdraw_changed_layout(v)
+	v.wanted, v.staged = v.staged, v.wanted
+	v.mailbox.protected_keys = v.wanted[:]
 	return .None
 }
 
@@ -710,6 +748,7 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 @(private)
 withdraw_changed_layout :: proc(v: ^View) {
 	v.mailbox.protected_keys = nil
+	v.prepared_window = false
 	clear(&v.wanted)
 	pc.withdraw_demand(pc.cache_core(v.cache), v.consumer)
 	clear(&v.demand)
@@ -756,7 +795,9 @@ set_viewport :: proc(h: Handle, pane: Bounds, target: rd.Frame_Params) -> (err: 
 		v.pane, v.has_pane, v.target, v.has_target = op, ohp, ot, oht
 		return .Overflow
 	}
-	if lerr := commit_layout(v, v.scroll); lerr != .None {
+	refresh := outer_clip(v) != old_clip || op.x != pane.x || op.y != pane.y ||
+		(oht && (f64(ot.pixels.x) / ot.logical.x != sx || f64(ot.pixels.y) / ot.logical.y != sy))
+	if lerr := commit_layout(v, v.scroll, refresh); lerr != .None {
 		v.pane, v.has_pane, v.target, v.has_target = op, ohp, ot, oht
 		return lerr
 	}
@@ -766,16 +807,6 @@ set_viewport :: proc(h: Handle, pane: Bounds, target: rd.Frame_Params) -> (err: 
 		if v.has_layout {
 			v.layout.frame = v.frame // the retained layout must carry the advanced frame
 		}
-		// A clip or origin change also replaces the hit frame.  Retire the old
-		// window under the same no-shared-deferrals guard as a layout change.
-		withdraw_changed_layout(v)
-	}
-	// Thumbnail widths depend on target scale even when the hit geometry is
-	// unchanged. Retire the old logical window before another prepare can
-	// publish keys for the new scale; do not invalidate the gesture frame.
-	if v.frame == old_frame && oht &&
-		(f64(ot.pixels.x) / ot.logical.x != sx || f64(ot.pixels.y) / ot.logical.y != sy) {
-		withdraw_changed_layout(v)
 	}
 	// Scale or target-size changes can require repainting without changing hit geometry.
 	// Preserve hover unless the layout, pane origin, or effective clip changed.
@@ -840,9 +871,6 @@ set_range :: proc(h: Handle, pages: grid.Page_Range) -> (err: Error) {
 	// Even an equal document disarms a capture.
 	grid.set_document(&v.gesture, v.doc)
 	v.dirty = true
-	if old_doc.pages.start != v.doc.pages.start || old_doc.pages.end != v.doc.pages.end {
-		withdraw_changed_layout(v)
-	}
 	return .None
 }
 
@@ -873,12 +901,12 @@ set_visible :: proc(h: Handle, visible: bool) -> Error {
 		return .Stale
 	}
 	was_visible := v.visible
-	if visible && v.meta_stale && !v.visible {
+	if visible && !v.visible && v.has_layout {
 		// Deferred metadata is read before any state changes, so a failure leaves the view
 		// exactly as it was.
 		saved := v.completion
 		v.visible = true
-		if err := commit_layout(v, v.scroll); err != .None {
+		if err := commit_layout(v, v.scroll, true); err != .None {
 			v.visible = false
 			v.completion = saved
 			return err
@@ -1006,7 +1034,7 @@ snapshot :: proc(h: Handle) -> (s: State, err: Error) {
 		cells         = v.cells[:],
 		// Cache bookkeeping can outlive the logical window while withdrawal is
 		// deferred. An inactive view must not report those keys as wanted.
-		wanted        = v.wanted[:] if v.visible && v.doc.pages.start < v.doc.pages.end && !rect_empty(outer_clip(v)) else nil,
+		wanted        = v.wanted[:] if v.prepared_window && v.visible && v.doc.pages.start < v.doc.pages.end && !rect_empty(outer_clip(v)) else nil,
 		published_demand = v.demand[:],
 		demand_active = !v.consumer_off && len(v.demand) > 0,
 		token         = v.token,
@@ -1736,7 +1764,7 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 	}
 	// The logical window can contain many pages, but a quiescent catalog
 	// publication must launch at most one missing thumbnail. The staged window
-	// is ordered visible-first by prepare; keep it intact for State.wanted.
+	// is ordered visible-first by commit_window; keep it intact for State.wanted.
 	core := pc.cache_core(v.cache)
 	launch: [1]pc.Cache_Key
 	has_launch := false
@@ -1775,40 +1803,18 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 		rd.registry_catalog_request_failed(v.registry, v.source_id)
 		return map_res(res)
 	}
-	// A quiescent request may find every key already resident. In that case no
-	// catalog job can evict a reader, and touching reader pages would needlessly
-	// change their relative LRU order. Protect only when this request started work.
-	// This remains a partial protection mechanism; it does not replace the
-	// single-key pressure-isolation protocol described in the design.
-	latest_job: u64
-	for key in physical {
-		ob := pc.inspect(core, key)
-		if ob.lookup == .Pending {latest_job = max(latest_job, ob.generation)}
-	}
-	if latest_job != 0 {
+	// The registry visits all readers and catalog mailboxes, including this
+	// window. A single launch needs a single generation threshold.
+	job := pc.inspect(core, launch[0])
+	if job.lookup == .Pending {
 		v.mailbox.launch_key = launch[0]
-		v.mailbox.launch_generation = latest_job
-		if _, pres := rd.registry_protect_readers_through(v.registry, latest_job); pres != .None {
+		v.mailbox.launch_generation = job.generation
+		if _, pres := rd.registry_protect_readers_through(v.registry, job.generation); pres != .None {
 			// Cancel our demand without altering a peer's deferral or demand.
 			// A shared pending generation remains owned by its other consumers.
 			pc.withdraw_demand(core, v.consumer)
 			clear(&v.demand)
 			return map_res(pres)
-		}
-		// A catalog's own resident window is just as vulnerable as a reader's:
-		// the next completion must not replace an already displayed thumbnail.
-		// Refresh only entries old enough to be eligible victims of this job.
-		for key in keys {
-			ob := pc.inspect(core, key)
-			if ob.lookup != .Ready || ob.age > latest_job {continue}
-			look, lease, pres := pc.cache_get(v.cache, key)
-			pc.image_release(&lease)
-			if pres != .None || look != .Ready {
-				pc.withdraw_demand(core, v.consumer)
-				clear(&v.demand)
-				if pres == .None {return .Cache}
-				return map_res(pres)
-			}
 		}
 	}
 	return .None
@@ -1874,38 +1880,6 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 	active := input_live(v)
 	if active {
 		scale := f64(v.target.pixels.x) / v.target.logical.x
-		// One key per cell, computed once (capacity max_cells reserved at init).
-		clear(&v.ckeys)
-		for cell in v.cells {
-			ck: Cell_Key
-			if cell.ok {
-				px, kok := thumb_width(cell.rect.right - cell.rect.left, cell.rect.bottom - cell.rect.top, scale)
-				if kok {
-					ck = Cell_Key{key = pc.Cache_Key{source_id = v.source_id, page = cell.page, lod = .Thumbnail, width_px = px}, ok = true}
-				}
-			}
-			append(&v.ckeys, ck)
-		}
-		// Visible rows first, then overscan.
-		clear(&v.staged)
-		for pass in 0 ..< 2 {
-			for cell, i in v.cells {
-				if !v.ckeys[i].ok {
-					continue
-				}
-				// The inherited clip can exclude a cell even when its row lies in
-				// the viewport. Prioritize only cells that can actually contribute
-				// pixels to this frame; the remaining cells are still overscan.
-				x0, x1 := v.pane.x + cell.rect.left, v.pane.x + cell.rect.right
-				y0, y1 := v.pane.y + cell.rect.top, v.pane.y + cell.rect.bottom
-				on_screen := pg.finite_f64(x0) && pg.finite_f64(x1) &&
-					pg.finite_f64(y0) && pg.finite_f64(y1) && x0 < x1 && y0 < y1 &&
-					!rect_empty(rect_intersect(gfx.Rect{x0, y0, x1 - x0, y1 - y0}, outer))
-				if (pass == 0) == on_screen {
-					append(&v.staged, v.ckeys[i].key)
-				}
-			}
-		}
 		gs, gok := grid.gesture_state(&v.gesture)
 		// Highlights are sorted by page. Skip records before the visible window
 		// in logarithmic time; starting at zero would revisit the entire prefix
@@ -1923,7 +1897,7 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 			}
 			cursor = lo
 		}
-		for cell, ci in v.cells {
+		for cell in v.cells {
 			if !cell.ok {
 				continue
 			}
@@ -1944,7 +1918,7 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 				hover  = v.has_hover && v.hover == cell.page,
 				focus  = v.has_focus && v.focus == cell.page,
 			}
-			d.key, d.has_key = v.ckeys[ci].key, v.ckeys[ci].ok
+			d.key, d.has_key = cell_key(v, cell, scale)
 			// Forward cursor over the sorted highlights: no scan of the whole list per page.
 			for cursor < len(v.highlights) && v.highlights[cursor].page < cell.page {
 				cursor += 1
@@ -1970,20 +1944,15 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 	if active || len(v.demand) > 0 {
 		wanted: []pc.Cache_Key = nil
 		if active {
-			wanted = v.staged[:]
+			wanted = v.wanted[:]
 		}
 		if perr2 := publish(v, wanted); perr2 != .None {
 			rd.frame_abort(fid)
 			return {}, perr2
 		}
 	}
-	// Scheduling can be deferred by peer work; that does not change the
-	// window this successful frame wants. Publish only after all fallible work.
-	clear(&v.wanted)
-	if active {
-		append(&v.wanted, ..v.staged[:])
-	}
-	v.mailbox.protected_keys = v.wanted[:]
+	// Geometry may protect a resident without requesting or exposing it.
+	v.prepared_window = active
 	// Capacity of frames is max_live_frames and was checked above.
 	append(&v.frames, fid)
 	v.dirty = false

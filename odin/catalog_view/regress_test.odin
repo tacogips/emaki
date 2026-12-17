@@ -4024,3 +4024,168 @@ test_last_reader_discards_catalog_credit_without_poll :: proc(t: ^testing.T) {
 	testing.expect(t, close(peer))
 	testing.expect_value(t, env.reg.consumer_releases, 4)
 }
+
+// Permit one render at a time. Entry into the next render proves that the
+// previous result has reached the completion queue of this single worker.
+@(private)
+await_catalog_render :: proc(t: ^testing.T, fx: ^Fixture, ordinal: int) -> bool {
+	start := time.tick_now()
+	for intrinsics.atomic_load(&fx.renders) < ordinal {
+		if time.tick_since(start) > 10 * time.Second {
+			testing.expectf(t, false, "render %d did not start", ordinal)
+			return false
+		}
+		time.sleep(time.Millisecond)
+	}
+	return testing.expect_value(t, intrinsics.atomic_load(&fx.renders), ordinal)
+}
+
+@(test)
+test_incoming_prefetch_survives_catalog_then_yields_to_visible_page :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12, false, 256 * 1024 * 1024, 1) {return}
+	defer env_destroy(t, &env)
+	env.fx.all_meta = true
+	core := pc.cache_core(&env.cache)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	// Warm page 8, then switch the catalog to page 9. Page 8 must be
+	// resident but have no owner when the new catalog request starts.
+	if !testing.expect_value(t, set_range(h, grid.Page_Range{8, 9}), Error.None) {return}
+	frame, err := prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(frame)) {return}
+	if !settle(t, &env) {return}
+	p := pc.Cache_Key{FIX_ID, 8, .Thumbnail, 120}
+	c := pc.Cache_Key{FIX_ID, 9, .Thumbnail, 120}
+	v := pc.Cache_Key{FIX_ID, 7, .Thumbnail, 120}
+	if !testing.expect_value(t, pc.inspect(core, p).lookup, pc.Lookup.Ready) {return}
+	if !testing.expect_value(t, set_range(h, grid.Page_Range{9, 10}), Error.None) {return}
+	intrinsics.atomic_store(&env.fx.gate, true)
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	frame, err = prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(frame)) {return}
+	if !await_catalog_render(t, &env.fx, 2) {return}
+	catalog := pc.inspect(core, c)
+	if !testing.expect_value(t, catalog.lookup, pc.Lookup.Pending) {return}
+	if !testing.expect(t, !pc.demanded(core, p) && pc.inspect(core, p).age < catalog.generation) {return}
+
+	r: rd.Reader
+	if !testing.expect_value(t, rd.reader_init(&r, &env.cache, &env.reg, env_source(&env), env.alloc), rd.Error.None) {return}
+	defer rd.reader_release(&r)
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	if !testing.expect(t, rd.reader_unsubscribe(&r)) {return}
+	if !testing.expect_value(t, rd.reader_set_range(&r, 7, 9), rd.Error.None) {return}
+	if !testing.expect_value(t, rd.reader_set_bounds(&r, true, rd.Rect{0, 0, 248, 200}), rd.Error.None) {return}
+	ticket, terr := rd.reader_prepare(&r, nil, target_params(), env.alloc)
+	if !testing.expect_value(t, terr, rd.Error.None) {return}
+	if !testing.expect(t, rd.ticket_abort(ticket)) {return}
+	keys := rd.reader_snapshot(&r).demand
+	if !testing.expect_value(t, len(keys), 4) {return}
+	testing.expect_value(t, keys[0], v)
+	testing.expect_value(t, keys[2], p)
+	protected := pc.inspect(core, p)
+	visible := pc.inspect(core, v)
+	if !testing.expect_value(t, visible.lookup, pc.Lookup.Pending) {return}
+	if !testing.expect(t, catalog.generation < protected.age && protected.age < visible.generation,
+	                   "prefetch protection must precede visible dispatch") {return}
+
+	intrinsics.atomic_store(&env.fx.allow_through, 2)
+	if !await_catalog_render(t, &env.fx, 3) {return}
+	n, result := rd.registry_poll(&env.reg)
+	if !testing.expect_value(t, result, page.Resource_Error.None) {return}
+	if !testing.expect_value(t, n, 1) {return}
+	testing.expect_value(t, pc.inspect(core, c).lookup, pc.Lookup.Deferred)
+	testing.expect_value(t, pc.inspect(core, p).lookup, pc.Lookup.Ready)
+	testing.expect_value(t, pc.inspect(core, p).age, protected.age)
+	intrinsics.atomic_store(&env.fx.allow_through, 3)
+	if !await_catalog_render(t, &env.fx, 4) {return}
+	n, result = rd.registry_poll(&env.reg)
+	if !testing.expect_value(t, result, page.Resource_Error.None) {return}
+	if !testing.expect_value(t, n, 1) {return}
+	testing.expect_value(t, pc.inspect(core, v).lookup, pc.Lookup.Ready)
+	testing.expect_value(t, pc.inspect(core, p).lookup, pc.Lookup.Deferred)
+	testing.expect_value(t, pc.inspect(core, c).lookup, pc.Lookup.Deferred)
+	intrinsics.atomic_store(&env.fx.gate, false)
+	if !settle(t, &env) {return}
+	testing.expect_value(t, intrinsics.atomic_load(&env.fx.renders), 5)
+}
+
+// The visible geometry owns its residents before the host can paint it.
+// Block page 9 and expose a warm page 8 either side of the launch.
+@(test)
+test_unpainted_peer_window_protects_resident :: proc(t: ^testing.T) {
+	for during_launch in 0 ..< 2 {
+		env: Env
+		if !env_init(t, &env, 12, false, 256 * 1024 * 1024, 1) {return}
+		defer env_destroy(t, &env)
+		env.fx.all_meta = true
+		core := pc.cache_core(&env.cache)
+		a, b: Owner
+		h, ok := open_example(t, &env, &a)
+		if !ok {return}
+		defer close(h)
+		if !testing.expect_value(t, set_range(h, grid.Page_Range{8, 9}), Error.None) {return}
+		frame, err := prepare(h, nil)
+		if !testing.expect_value(t, err, Error.None) {return}
+		if !testing.expect(t, rd.frame_abort(frame)) {return}
+		if !settle(t, &env) {return}
+		p := pc.Cache_Key{FIX_ID, 8, .Thumbnail, 120}
+		c := pc.Cache_Key{FIX_ID, 9, .Thumbnail, 120}
+		warm := pc.inspect(core, p)
+		if !testing.expect_value(t, warm.lookup, pc.Lookup.Ready) {return}
+		if !testing.expect_value(t, set_range(h, grid.Page_Range{9, 10}), Error.None) {return}
+		peer, opened := open_example(t, &env, &b)
+		if !opened {return}
+		defer close(peer)
+		if !testing.expect_value(t, set_visible(peer, false), Error.None) {return}
+		if !testing.expect_value(t, set_range(peer, grid.Page_Range{8, 9}), Error.None) {return}
+		if during_launch == 0 {
+			if !testing.expect_value(t, set_visible(peer, true), Error.None) {return}
+		}
+		intrinsics.atomic_store(&env.fx.gate, true)
+		defer intrinsics.atomic_store(&env.fx.gate, false)
+		frame, err = prepare(h, nil)
+		if !testing.expect_value(t, err, Error.None) {return}
+		if !testing.expect(t, rd.frame_abort(frame)) {return}
+		if !await_catalog_render(t, &env.fx, 2) {return}
+		job := pc.inspect(core, c)
+		if !testing.expect_value(t, job.lookup, pc.Lookup.Pending) {return}
+		if during_launch == 1 {
+			testing.expect_value(t, pc.inspect(core, p).age, warm.age)
+			if !testing.expect_value(t, set_visible(peer, true), Error.None) {return}
+		}
+		state, serr := snapshot(peer)
+		if !testing.expect_value(t, serr, Error.None) {return}
+		testing.expect(t, !state.demand_active && len(state.wanted) == 0 && !pc.demanded(core, p))
+		testing.expectf(t, pc.inspect(core, p).age > job.generation, "unpainted resident protected, during=%d", during_launch)
+		intrinsics.atomic_store(&env.fx.gate, false)
+		if !settle(t, &env) {return}
+		testing.expect_value(t, pc.inspect(core, p).lookup, pc.Lookup.Ready)
+		testing.expect_value(t, pc.inspect(core, p).generation, warm.generation)
+		testing.expect_value(t, pc.inspect(core, c).lookup, pc.Lookup.Deferred)
+	}
+}
+
+// Reduced from seed 12346, trace 85. Showing before any viewport is
+// configured must not synthesize scroll bounds from the default card.
+@(test)
+test_show_before_first_viewport_preserves_empty_geometry :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, err := init(&o, &env.reg, env_source(&env), DEFAULT_LIMITS, env.alloc)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(h)
+	if !testing.expect_value(t, set_visible(h, false), Error.None) {return}
+	if !testing.expect_value(t, set_visible(h, true), Error.None) {return}
+	state, serr := snapshot(h)
+	if !testing.expect_value(t, serr, Error.None) {return}
+	testing.expect_value(t, state.max_scroll, f64(0))
+	testing.expect(t, !state.has_layout && len(state.wanted) == 0 && state.meta_reads == 0)
+	testing.expect_value(t, pc.job_count(pc.cache_core(&env.cache)), 0)
+}

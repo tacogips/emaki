@@ -468,7 +468,7 @@ reader_set_visible :: proc(r: ^Reader, v: bool) -> Error {
 		if err := publish_demand(r, nil); err != .None { return err }
 	}
 	if v && !r.visible {
-		if res := protect_incoming_reader(r.registry, r.demand[:]); res != .None {
+		if res := registry_protect_incoming(r.registry, r.demand[:]); res != .None {
 			return error_from_resource(res)
 		}
 	}
@@ -495,7 +495,7 @@ publish_demand :: proc(r: ^Reader, keys: []pc.Cache_Key) -> Error {
 	}
 	append(&staged, ..keys)
 	if r.visible {
-		if res := protect_incoming_reader(r.registry, keys); res != .None {
+		if res := registry_protect_incoming(r.registry, keys); res != .None {
 			delete(staged)
 			return error_from_resource(res)
 		}

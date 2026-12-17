@@ -22,6 +22,7 @@ FIX_ID :: u64(0xCA7A)
 Fixture :: struct {
 	patches: bool, // opaque asymmetric test image for hardware readback
 	all_meta: bool, // pressure fixtures need every thumbnail to be renderable
+	allow_through: int, // atomic upper bound on render ordinals allowed through the gate
 	allow_first: bool, // release just the first job while the replacement waits
 	late_bitmap: bool, // immutable after the first request
 	returned: int, // atomic count of completed bitmaps
@@ -78,7 +79,7 @@ fix_render :: proc(state: rawptr, pg, w, h: u32, cancel: ^page.Cancel_Token, all
 	intrinsics.atomic_add(&f.renders, 1)
 	ordinal := intrinsics.atomic_load(&f.renders) // one render worker
 	for intrinsics.atomic_load(&f.gate) {
-		if ordinal == 1 && intrinsics.atomic_load(&f.allow_first) {
+		if ordinal <= intrinsics.atomic_load(&f.allow_through) || (ordinal == 1 && intrinsics.atomic_load(&f.allow_first)) {
 			break
 		}
 		if !f.late_bitmap && cancel != nil && page.cancel_token_is_cancelled(cancel^) {
