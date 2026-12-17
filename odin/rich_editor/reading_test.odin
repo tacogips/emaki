@@ -31,3 +31,15 @@ reader_keys_and_damage :: proc(t: ^testing.T) {
 	updated,ok := view(p)
 	testing.expect(t,ok && updated.text == "第二章")
 }
+
+@(test)
+reader_contents_keys :: proc(t: ^testing.T) {
+	for code,i in ([4]u16{17,36,76,53}) {
+		keys := [4]Reading_Key{.Contents,.Confirm,.Confirm,.Cancel}
+		key,ok := reading_key({kind=.Down,key_code=code})
+		testing.expect(t,ok && key == keys[i])
+		_,repeat := reading_key({kind=.Down,key_code=code,is_repeat=true})
+		_,modified := reading_key({kind=.Down,key_code=code,modifiers={.Command}})
+		testing.expect(t,!repeat && !modified)
+	}
+}

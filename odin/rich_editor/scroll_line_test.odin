@@ -32,6 +32,12 @@ scroll_to_logical_line :: proc(t: ^testing.T) {
 	testing.expect_value(t, state(p).scroll_y, bottom)
 	testing.expect_value(t, layout(p), Error.None)
 	testing.expect_value(t, scroll_to_line(p, 0), Error.None)
+	testing.expect_value(t, scroll_to_offset(p, 8), Error.Stale)
+	testing.expect_value(t, layout(p), Error.None)
+	testing.expect_value(t, scroll_to_offset(p, 8), Error.None)
+	testing.expect_value(t, state(p).scroll_y, f32(8))
+	testing.expect_value(t, layout(p), Error.None)
+	testing.expect_value(t, scroll_to_offset(p, -1), Error.None)
 	after := state(p)
 	testing.expect(t, after.scroll_y == 0 && after.content.selection == before.content.selection &&
 	               after.content.revision == before.content.revision && !after.focused)

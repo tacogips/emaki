@@ -7,7 +7,7 @@ import window "../../vendor/gekko/window"
 
 // A reading window has no text client, pasteboard bridge or edit gestures.
 // It uses the same scrolling, damage tracking and in-flight frames as the editor.
-Reading_Key :: enum {Previous, Next, First, Last, Up, Down, Page_Up, Page_Down}
+Reading_Key :: enum {Previous, Next, First, Last, Up, Down, Page_Up, Page_Down, Contents, Confirm, Cancel}
 Reading_Handler :: #type proc(user: rawptr, p: ^Panel, key: Reading_Key) -> Error
 
 @(private)
@@ -16,6 +16,9 @@ reading_key :: proc(ev: window.Key) -> (Reading_Key,bool) {
 		return {},false
 	}
 	switch ev.key_code {
+	case 17: return .Contents,!ev.is_repeat // T
+	case 36,76: return .Confirm,!ev.is_repeat // Return or keypad Enter
+	case 53: return .Cancel,!ev.is_repeat
 	case 123: return .Previous,!ev.is_repeat
 	case 124: return .Next,!ev.is_repeat
 	case 115: return .First,!ev.is_repeat

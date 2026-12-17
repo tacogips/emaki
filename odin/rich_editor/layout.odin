@@ -259,7 +259,17 @@ scroll_to_line :: proc(p: ^Panel, line: uint) -> Error {
 	if line >= uint(len(v.heights)) {return .Invalid}
 	target: f32
 	for height in v.heights[:line] {target += height}
-	target = clamp_scroll(p, v, target)
+	return scroll_to_offset(p,target)
+}
+
+// Restore a saved vertical position after a document swap. Clamp against
+// the current layout in case the viewport was resized in the meantime.
+scroll_to_offset :: proc(p: ^Panel, offset: f32) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 || p.comp.active {return .Busy}
+	if !is_current(p) {return .Stale}
+	if !finite64(f64(offset)) {return .Invalid}
+	target := clamp_scroll(p,rl.view(&p.plan),offset)
 	if target == p.scroll_y {return .None}
 	if !generation_ok(p) {return .Overflow}
 	p.busy += 1
