@@ -131,6 +131,41 @@ test_nearest_offset_projection_properties :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_nearest_offset_maximum_row_does_not_wrap :: proc(t: ^testing.T) {
+	// The view uses u32 page indices, but the public query accepts a u64 row.
+	// Adding one in integer arithmetic would wrap or trap at this boundary.
+	r := nearest_offset(0, max(u64), 1, 1, f64(max(u64)))
+	testing.expect(t, r > 0, "maximum row must not wrap to the first row")
+}
+
+// Enumerate legal integer offsets independently of the projection formula.  For
+// each starting offset, reveal must choose the closest maximally visible row.
+@(test)
+test_nearest_offset_matches_exhaustive_row_overlap :: proc(t: ^testing.T) {
+	for stride in 1 ..= 5 {
+		for rows in 1 ..= 4 {
+			for height in 1 ..= 8 {
+				limit := max(0, rows * stride - height)
+				for row in 0 ..< rows {
+					for start in 0 ..= limit {
+						best_overlap, best_distance, best_offset := -1, limit + 1, -1
+						for candidate in 0 ..= limit {
+							overlap := max(0, min((row + 1) * stride, candidate + height) - max(row * stride, candidate))
+							distance := max(candidate - start, start - candidate)
+							if overlap > best_overlap || (overlap == best_overlap && distance < best_distance) {
+								best_overlap, best_distance, best_offset = overlap, distance, candidate
+							}
+						}
+						got := nearest_offset(f64(start), u64(row), f64(stride), f64(height), f64(limit))
+						testing.expectf(t, got == f64(best_offset), "stride %d rows %d height %d row %d start %d: got %v want %d", stride, rows, height, row, start, got, best_offset)
+					}
+				}
+			}
+		}
+	}
+}
+
+@(test)
 test_row_of :: proc(t: ^testing.T) {
 	doc := grid.document(1, 12, grid.Page_Range{7, 12})
 	row, ok := row_of(doc, 2, 11)

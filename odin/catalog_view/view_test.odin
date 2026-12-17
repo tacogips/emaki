@@ -131,7 +131,7 @@ cache_allocator :: proc(
 	return e.alloc.procedure(e.alloc.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
-env_init :: proc(t: ^testing.T, e: ^Env, count: u32, inject_cache := false) -> bool {
+env_init :: proc(t: ^testing.T, e: ^Env, count: u32, inject_cache := false, max_bytes: u64 = 256 * 1024 * 1024) -> bool {
 	e^ = {}
 	mem.tracking_allocator_init(&e.tr, context.allocator)
 	e.alloc = mem.tracking_allocator(&e.tr)
@@ -140,7 +140,7 @@ env_init :: proc(t: ^testing.T, e: ^Env, count: u32, inject_cache := false) -> b
 	if inject_cache {
 		cache_alloc = mem.Allocator{procedure = cache_allocator, data = e}
 	}
-	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = 256 * 1024 * 1024}, nil, cache_alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
+	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = max_bytes}, nil, cache_alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
 		return false
 	}
 	if err := rd.registry_init(&e.reg, &e.cache, {}, e.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
@@ -207,6 +207,28 @@ open_example :: proc(t: ^testing.T, e: ^Env, o: ^Owner) -> (Handle, bool) {
 	ok = testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None) && ok
 	ok = testing.expect_value(t, set_range(h, grid.Page_Range{7, 12}), Error.None) && ok
 	return h, ok
+}
+
+@(test)
+test_empty_document_prepares_without_metadata_or_jobs :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 0) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, err := init(&o, &env.reg, env_source(&env), DEFAULT_LIMITS, env.alloc)
+	if !testing.expect_value(t, err, Error.None) {return}
+	defer close(h)
+	if !testing.expect_value(t, set_viewport(h, PANE, target_params()), Error.None) {return}
+	s, serr := snapshot(h)
+	if !testing.expect_value(t, serr, Error.None) {return}
+	testing.expect(t, !s.has_focus, "empty document has no focus")
+	testing.expect_value(t, len(s.cells), 0)
+	frame, perr := prepare(h, nil)
+	if !testing.expect_value(t, perr, Error.None) {return}
+	testing.expect(t, rd.frame_abort(frame), "empty frame can be aborted")
+	testing.expect_value(t, intrinsics.atomic_load(&env.fx.metas), 0)
+	testing.expect_value(t, intrinsics.atomic_load(&env.fx.renders), 0)
+	testing.expect_value(t, pc.job_count(pc.cache_core(&env.cache)), 0)
 }
 
 @(test)
@@ -761,6 +783,13 @@ test_catalog_waits_for_reader_reconciliation :: proc(t: ^testing.T) {
 		testing.expect_value(t, pc.job_count(pc.cache_core(&e.cache)), 0)
 		before, _ := snapshot(h)
 		testing.expect(t, !before.dirty, "blocked view must not spin")
+		// A blocked cache publication must still expose the frame's logical
+		// window. Copy it because snapshot slices are borrowed across mutation.
+		wanted: [12]pc.Cache_Key
+		if !testing.expect(t, len(before.wanted) > 0 && len(before.wanted) <= len(wanted), "blocked frame has a bounded wanted window") { return }
+		wanted_count := len(before.wanted)
+		copy(wanted[:], before.wanted)
+		testing.expect_value(t, len(before.published_demand), 0)
 		if release {
 			testing.expect(t, rd.reader_release(&r))
 		} else {
@@ -772,6 +801,13 @@ test_catalog_waits_for_reader_reconciliation :: proc(t: ^testing.T) {
 		frame, perr = prepare(h, nil)
 		if !testing.expect_value(t, perr, Error.None) { return }
 		testing.expect(t, rd.frame_abort(frame))
+		reconciled, snap_err := snapshot(h)
+		if !testing.expect_value(t, snap_err, Error.None) { return }
+		if testing.expect_value(t, len(reconciled.wanted), wanted_count) {
+			for key, i in reconciled.wanted {
+				testing.expect_value(t, key, wanted[i])
+			}
+		}
 		testing.expect(t, pc.job_count(pc.cache_core(&e.cache)) > 0)
 		testing.expect(t, settle(t, &e))
 	}

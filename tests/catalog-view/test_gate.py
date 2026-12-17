@@ -9,6 +9,139 @@ import check
 
 
 class GateTests(unittest.TestCase):
+    def test_withdrawal_regression_inventory_rejects_missing_and_hidden_cases(self):
+        names = (
+            "test_empty_clip_withdraws_exclusive_demand_under_peer_deferral",
+            "test_empty_range_withdraws_under_shared_deferral",
+            "test_hidden_catalog_withdraws_exclusive_demand_under_peer_deferral",
+            "test_nonempty_range_withdraws_exclusive_demand_under_peer_deferral",
+        "test_card_resize_withdraws_old_window",
+        "test_clip_change_withdraws_old_window",
+        "test_dormant_geometry_joins_only_current_pending_key",
+        "test_empty_window_removes_dormant_keys_without_disabling_consumer",
+        "test_quiescent_catalog_redraw_preserves_reader_age",
+        )
+        declarations = [f"@(test)\n{name} :: proc(t: ^testing.T) {{ testing.expect(t, actual) }}\n" for name in names]
+        baseline = "".join(declarations)
+        check.require_withdrawal_regressions(baseline)
+        for declaration in declarations:
+            for replacement in ("", "/*\n" + declaration + "*/\n",
+                                "fixture := `\n" + declaration + "`\n"):
+                with self.assertRaisesRegex(check.Fail, "required shared-deferral regression .* is missing"):
+                    check.require_withdrawal_regressions(baseline.replace(declaration, replacement))
+            for body in ("", "// testing.expect(t, actual)\n", '`testing.expect(t, actual)`',
+                         "testing.expect(t, true)", "testing . expect ( t , true )",
+                         'testing.expect(t, true, "always passes")',
+                         "testing.expect_value(t, true, true)",
+                         'testing . expect_value ( t, false, false, "always equal" )'):
+                stub = declaration.replace("testing.expect(t, actual)", body)
+                with self.assertRaisesRegex(check.Fail, "has no live assertion"):
+                    check.require_withdrawal_regressions(baseline.replace(declaration, stub))
+
+    def test_oracle_staging_supplies_vendor_for_relative_imports(self):
+        # Match the failed oracle-build layout, including an external .raven.
+        # Inspect the real staging function immediately before compilation.
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            checkout = base / "checkout"
+            package = checkout / "odin" / "catalog_view"
+            package.mkdir(parents=True)
+            (package / "nav.odin").write_text("package catalog_view\n")
+            for name in ("pdf_reader", "pdf_cache"):
+                (checkout / "odin" / name).mkdir()
+            vendor = checkout / "vendor"
+            for name in ("paths", "images", "gpu", "text"):
+                (vendor / "gekko" / name).mkdir(parents=True)
+            here = checkout / "tests" / "catalog-view"
+            (here / "oracle").mkdir(parents=True)
+            (here / "oracle" / "main.odin").write_text("#+test\npackage main\n")
+            external = base / "external"
+            external.mkdir()
+            alias = checkout / ".raven"
+            alias.symlink_to(external, target_is_directory=True)
+            gate = mock.Mock()
+
+            def inspect_build(g, tag, staged_root, driver, binary, nav, *, production_alias):
+                self.assertEqual(tag, "oracle")
+                self.assertTrue(production_alias)
+                check.validate_oracle_alias(staged_root, driver, package, vendor)
+                for source_package, dependency in (("pdf_reader", "paths"),
+                                                   ("pdf_cache", "images"),
+                                                   ("catalog_view", "gpu"),
+                                                   ("pdf_reader", "text")):
+                    lexical = staged_root / "odin" / source_package / ".." / ".." / "vendor" / "gekko" / dependency
+                    self.assertEqual(lexical.resolve(), (vendor / "gekko" / dependency).resolve())
+                    self.assertTrue(lexical.is_dir())
+                (staged_root / "vendor").unlink()
+                with self.assertRaisesRegex(check.Fail, "vendor tree"):
+                    check.validate_oracle_alias(staged_root, driver, package, vendor)
+                raise check.Fail("reached oracle build boundary")
+
+            with mock.patch.multiple(check, ROOT=checkout, PKG=package, HERE=here, RAVEN=alias), \
+                 mock.patch.object(check, "build_oracle", side_effect=inspect_build):
+                with self.assertRaisesRegex(check.Fail, "reached oracle build boundary"):
+                    check.stage_oracle(gate, base / "cases.txt")
+
+    def test_oracle_alias_requires_checkout_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checkout = root / "checkout"
+            package = checkout / "odin" / "catalog_view"
+            package.mkdir(parents=True)
+            vendor = checkout / "vendor"
+            vendor.mkdir()
+            stage = root / "stage"
+            driver = stage / "x" / "y" / "oracle"
+            driver.mkdir(parents=True)
+            (stage / "odin").symlink_to(checkout / "odin", target_is_directory=True)
+            (stage / "vendor").symlink_to(vendor, target_is_directory=True)
+            check.validate_oracle_alias(stage, driver, package, vendor)
+            other = root / "other" / "catalog_view"
+            other.mkdir(parents=True)
+            with self.assertRaisesRegex(check.Fail, "does not resolve"):
+                check.validate_oracle_alias(stage, driver, other, vendor)
+            with self.assertRaisesRegex(check.Fail, "does not resolve"):
+                check.validate_oracle_alias(stage / "x", driver, package, vendor)
+            with self.assertRaisesRegex(check.Fail, "vendor tree"):
+                check.validate_oracle_alias(stage, driver, package, other)
+
+    def test_control_mirror_resolves_symlinked_raven_before_build(self):
+        # Exercise staging through the same alias shape as an external .raven.
+        # Stop at the build boundary: executable behavior belongs to check.py.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checkout = root / "checkout"
+            for name in ("page", "page_catalog", "catalog_view"):
+                (checkout / "odin" / name).mkdir(parents=True)
+            package = checkout / "odin" / "catalog_view"
+            (package / "nav.odin").write_text("package catalog_view\n")
+            here = checkout / "tests" / "catalog-view"
+            (here / "oracle").mkdir(parents=True)
+            (here / "oracle" / "main.odin").write_text("#+test\npackage main\n")
+            external = root / "external"
+            external.mkdir()
+            alias = checkout / ".raven"
+            alias.symlink_to(external, target_is_directory=True)
+            (external / "mirror").mkdir()
+            gate = mock.Mock()
+            gate.evidence = external
+
+            def inspect_build(g, tag, staged_root, driver, binary, nav):
+                self.assertEqual(tag, "control-baseline")
+                self.assertEqual(staged_root, staged_root.resolve())
+                self.assertEqual(driver, driver.resolve())
+                self.assertEqual(driver.parents[2], staged_root)
+                raise check.Fail("reached canonical build")
+
+            with mock.patch.object(check, "ROOT", checkout), \
+                 mock.patch.object(check, "PKG", package), \
+                 mock.patch.object(check, "HERE", here), \
+                 mock.patch.object(check, "RAVEN", alias), \
+                 mock.patch.object(check.tempfile, "mkdtemp", return_value=str(alias / "mirror")), \
+                 mock.patch.object(check, "build_oracle", side_effect=inspect_build):
+                with self.assertRaisesRegex(check.Fail, "reached canonical build"):
+                    check.stage_controls(gate, [], {}, {})
+
     def test_window_and_focus_references_against_enumerated_pages(self):
         # Derive slots from a concrete page list rather than the arithmetic
         # used by the oracle. Exercise empty/reversed windows and both ends.
@@ -48,6 +181,16 @@ class GateTests(unittest.TestCase):
             check.native_test_inventory([baseline + one], baseline)
         with self.assertRaisesRegex(check.Fail, "malformed or duplicated"):
             check.native_test_inventory([baseline + "@(test)\n"], baseline)
+
+    def test_gpu_source_must_be_part_of_counted_inventory(self):
+        gpu = ("@(test)\ntest_gpu_pixels_1x :: proc(t: ^testing.T) {}\n"
+               "@(test)\ntest_gpu_pixels_2x :: proc(t: ^testing.T) {}\n")
+        others = "".join(f"@(test)\nother{i} :: proc(t: ^testing.T) {{}}\n" for i in range(8))
+        self.assertEqual(check.native_test_inventory([others, gpu], gpu), 10)
+        decoys = others + "".join(
+            f"@(test)\ndecoy{i} :: proc(t: ^testing.T) {{}}\n" for i in range(2))
+        with self.assertRaisesRegex(check.Fail, "GPU test source is absent"):
+            check.native_test_inventory([decoys], gpu)
 
     def test_nested_comments_cannot_supply_gpu_inventory(self):
         one = "@(test)\ntest_gpu_pixels_1x :: proc(t: ^testing.T) {}\n"
@@ -141,6 +284,31 @@ class GateTests(unittest.TestCase):
                         guarded.write_text(invalid)
                         with self.assertRaises(check.Fail):
                             check.stage_audit(gate)
+
+    def test_source_audit_checks_indented_imports_without_counting_comments(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pkg = root / "odin" / "catalog_view"
+            here = root / "tests" / "catalog-view"
+            pkg.mkdir(parents=True)
+            (here / "consumer").mkdir(parents=True)
+            (here / "consumer" / "main.odin").write_text("package main\n")
+            nav = pkg / "nav.odin"
+            view = pkg / "view.odin"
+            nav.write_text('package catalog_view\n  import "core:math"\n'
+                           '/*\nimport "unapproved"\n*/\n')
+            view.write_text("package catalog_view\n")
+            source = pkg / "nav_test.odin"
+            source.write_text("#+test\npackage catalog_view\n")
+            gate = type("AuditGate", (), {"facts": {}})()
+            with mock.patch.multiple(check, ROOT=root, PKG=pkg, HERE=here,
+                                     TEST_SOURCES=[source]):
+                check.stage_audit(gate)
+                for declaration in ('  import "unapproved"',
+                                    '\timport alias "unapproved"'):
+                    nav.write_text("package catalog_view\n" + declaration + "\n")
+                    with self.assertRaisesRegex(check.Fail, "outside the allowlist"):
+                        check.stage_audit(gate)
 
     def test_source_export_requires_exact_local_closure_and_no_test_sources(self):
         import json
@@ -250,6 +418,12 @@ class GateTests(unittest.TestCase):
         self.assertEqual(check.validate_native_output(prefix + summary, 46, "baseline"), 46)
         with self.assertRaisesRegex(check.Fail, "test runner reported an error"):
             check.validate_native_output(prefix + "[ERROR] --- [2026-12-16] fixture failed\n" + summary, 46, "control")
+        # A success summary must not hide a later diagnostic, including a
+        # differently formatted or indented error from the native runner.
+        for diagnostic in ("[ERROR] fixture failed", "  [ERROR] fixture failed",
+                           "[FATAL] fixture failed"):
+            with self.assertRaisesRegex(check.Fail, "test runner reported an error"):
+                check.validate_native_output(prefix + summary + diagnostic + "\n", 46, "control")
         for evidence in (prefix, prefix + "Finished 46 tests in 1ms. 2 tests failed.\n",
                          prefix + summary + summary, prefix + summary + "1 test skipped\n",
                          prefix + summary + "Finished 46 tests in 1ms. 2 tests failed.\n",
@@ -325,6 +499,23 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(check.Fail):
                 check.require_same(inputs, reference, results, "invalid fixture")
 
+    def test_oracle_comparison_rejects_reordered_and_partial_results(self):
+        # A correct value set is insufficient: output must cover every input
+        # exactly once in input order, with the value belonging to each case.
+        cases = ["W 7 12 8 5", "W 7 12 9 5", "W 7 12 12 5"]
+        expected = {cases[0]: "S 1", cases[1]: "S 2", cases[2]: "N"}
+        baseline = "\n".join(f"{case} = {expected[case]}" for case in cases)
+        check.require_same(cases, expected, check.parse_results(baseline, "baseline"), "baseline")
+        reordered = "\n".join(f"{case} = {expected[case]}" for case in reversed(cases))
+        with self.assertRaisesRegex(check.Fail, "case order changed"):
+            check.require_same(cases, expected, check.parse_results(reordered, "reordered"), "reordered")
+        partial = "\n".join(f"{case} = {expected[case]}" for case in cases[:-1])
+        with self.assertRaisesRegex(check.Fail, "result set differs"):
+            check.require_same(cases, expected, check.parse_results(partial, "partial"), "partial")
+        substituted = baseline.replace(f"{cases[1]} = S 2", f"{cases[1]} = S 1")
+        with self.assertRaisesRegex(check.Fail, "mismatches"):
+            check.require_same(cases, expected, check.parse_results(substituted, "substituted"), "substituted")
+
     def test_consumer_marker_requires_one_final_exact_line(self):
         check.validate_consumer_output("cells=12\nconsumer: ok\n")
         for output in ("", "consumer: ok but failed\n", "error: consumer: ok\n",
@@ -365,6 +556,30 @@ class GateTests(unittest.TestCase):
                 escaped.symlink_to(outside, target_is_directory=True)
                 with self.assertRaises(check.Fail):
                     check.validate_closure("\n".join(required))
+
+
+    def test_public_snapshot_comparison_rejects_missing_reordered_and_changed_states(self):
+        # Baseline and single mutations exercise the actual snapshot comparator.
+        queries, expected = check.snapshot_path()
+        lean = {case: check.reference_of(case) for case in queries}
+        self.assertGreater(len(expected), 2)
+        baseline = "\n".join(expected) + "\n"
+        self.assertEqual(check.check_snapshots(baseline, lean, "baseline"), len(expected))
+        with self.assertRaisesRegex(check.Fail, "snapshots, expected"):
+            check.check_snapshots("\n".join(expected[:-1]), lean, "missing")
+        with self.assertRaisesRegex(check.Fail, "snapshots, expected"):
+            check.check_snapshots(baseline + expected[0] + "\n", lean, "duplicate")
+        index = next(i for i in range(len(expected) - 1) if expected[i] != expected[i + 1])
+        reordered = expected.copy()
+        reordered[index], reordered[index + 1] = reordered[index + 1], reordered[index]
+        with self.assertRaisesRegex(check.Fail, "snapshot .* expected"):
+            check.check_snapshots("\n".join(reordered), lean, "reordered")
+        changed = expected.copy()
+        fields = changed[index].split()
+        fields[-2] = str(int(fields[-2]) + 1)
+        changed[index] = " ".join(fields)
+        with self.assertRaisesRegex(check.Fail, "snapshot .* expected"):
+            check.check_snapshots("\n".join(changed), lean, "changed scroll")
 
 
 if __name__ == "__main__":

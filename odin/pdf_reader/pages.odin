@@ -61,8 +61,8 @@ validate_target :: proc(reg: ^Registry, gpu: ^Gpu, p: Frame_Params) -> (sx, sy: 
 	}
 	sx = f64(p.pixels.x) / p.logical.x
 	sy = f64(p.pixels.y) / p.logical.y
-	scale := f32(sx)
-	if !pg.finite_f64(sx) || !pg.finite_f64(sy) || !finite(scale) || !(scale > 0) || !(sy > 0) {
+	scale_x, scale_y := f32(sx), f32(sy)
+	if !pg.finite_f64(sx) || !pg.finite_f64(sy) || !finite(scale_x) || !finite(scale_y) || !(scale_x > 0) || !(scale_y > 0) {
 		return 0, 0, .Bad_Input
 	}
 	return sx, sy, .None
@@ -275,8 +275,16 @@ prepare_pages :: proc(reg: ^Registry, gpu: ^Gpu, p: Frame_Params, descs: []Page_
 		lh = p.logical.y,
 	}
 	b.scale2 = {sx, sy}
-	for d in descs {
+	for desc in descs {
+		// A descriptor cannot extend the host's inherited clip or the page.  Do
+		// this before acquiring a lease as well as before producing draw records.
+		d := desc
+		d.clip = rect_intersect(rect_intersect(d.clip, d.bounds), rect_intersect(p.clip, gfx.Rect{0, 0, p.logical.x, p.logical.y}))
 		if rect_empty(d.clip) {
+			continue
+		}
+		_, visible := gfx.quad_pixel_box(gfx.Quad{bounds = d.clip, clip = d.clip, rgba = {0, 0, 0, 1}}, p.logical.x, p.logical.y, p.pixels.x, p.pixels.y)
+		if !visible {
 			continue
 		}
 		// Capacity first, so a lease can never be orphaned by a failed append.

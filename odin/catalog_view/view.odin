@@ -157,7 +157,9 @@ State :: struct {
 	notifications:  int,
 	span:           grid.Page_Range, // visible pages including overscan
 	cells:          []Cell, // borrowed
-	wanted:         []pc.Cache_Key, // borrowed: last published demand
+	wanted:         []pc.Cache_Key, // borrowed: last successfully prepared logical window
+	published_demand: []pc.Cache_Key, // borrowed: keys still stored by this cache consumer
+	demand_active: bool, // whether those keys currently contribute to the cache union
 	token:          rd.Token, // mailbox subscription
 	effective_clip: gfx.Rect, // outer clip in target coordinates (empty before a pane exists)
 	samples:        []pg.Norm_Pt, // borrowed: active lasso samples, empty when idle
@@ -216,6 +218,8 @@ View :: struct {
 	span:          grid.Page_Range,
 	cells:         [dynamic]Cell, // reusable, capacity limits.max_cells
 	demand:        [dynamic]pc.Cache_Key, // reusable, last published demand
+	wanted:        [dynamic]pc.Cache_Key, // logical window, independent of cache scheduling
+	join_scratch:  [dynamic]pc.Cache_Key, // pending-demand union, never aliases wanted
 	descs:         [dynamic]rd.Page_Desc, // reusable prepare scratch
 	ckeys:         [dynamic]Cell_Key, // reusable, parallel to cells
 	staged:        [dynamic]pc.Cache_Key, // reusable demand staging
@@ -326,6 +330,8 @@ view_free :: proc(v: ^View) {
 	free_highlights(v)
 	delete(v.cells)
 	delete(v.demand)
+	delete(v.wanted)
+	delete(v.join_scratch)
 	delete(v.descs)
 	delete(v.ckeys)
 	delete(v.staged)
@@ -362,6 +368,8 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 	storage, c5 := make([]pg.Norm_Pt, limits.max_points, allocator)
 	ckeys, c6 := make([dynamic]Cell_Key, 0, limits.max_cells, allocator)
 	staged, c7 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
+	wanted, c8 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
+	join_scratch, c9 := make([dynamic]pc.Cache_Key, 0, limits.max_cells, allocator)
 	node.cells = cells
 	node.demand = demand
 	node.descs = descs
@@ -369,7 +377,9 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 	node.storage = storage
 	node.ckeys = ckeys
 	node.staged = staged
-	if c1 != .None || c2 != .None || c3 != .None || c4 != .None || c5 != .None || c6 != .None || c7 != .None {
+	node.wanted = wanted
+	node.join_scratch = join_scratch
+	if c1 != .None || c2 != .None || c3 != .None || c4 != .None || c5 != .None || c6 != .None || c7 != .None || c8 != .None || c9 != .None {
 		view_free(node)
 		return nil, .Allocation
 	}
@@ -619,11 +629,15 @@ same_geometry :: proc(a, b: grid.Layout) -> bool {
 commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 	if !v.has_pane || !(v.pane.width > 0) {
 		if v.has_layout || len(v.cells) > 0 {
+			if v.frame == max(u64) {
+				return .Overflow
+			}
 			v.has_layout = false
 			clear(&v.cells)
 			v.span = {}
 			v.has_hover = false
 			v.frame += 1
+			withdraw_changed_layout(v)
 		}
 		_, _, _, ms, ok := geometry(v)
 		if ok {
@@ -643,7 +657,7 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 		s = 0
 	}
 	s = min(s, ms)
-	next, lok := grid.layout(v.doc, grid.Viewport{v.pane.width, height, s}, v.card, GAP, v.frame + 1)
+	next, lok := grid.layout(v.doc, grid.Viewport{v.pane.width, height, s}, v.card, GAP, v.frame)
 	if !lok {
 		return .Geometry
 	}
@@ -656,6 +670,10 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 		v.max_scroll = ms
 		return .None
 	}
+	if v.frame == max(u64) {
+		return .Overflow
+	}
+	next.frame = v.frame + 1
 	span, sok := grid.visible_pages(next)
 	if !sok {
 		return .Geometry
@@ -682,7 +700,18 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 	v.has_hover = false
 	v.dirty = true
 	v.layouts += 1
+	withdraw_changed_layout(v)
 	return .None
+}
+
+// Full withdrawal on the owner thread: the core empties only this consumer's
+// stored demand, preserving shared deferrals and jobs still in the union.
+// consumer_off is left unchanged so publish stays synchronized with visibility.
+@(private)
+withdraw_changed_layout :: proc(v: ^View) {
+	clear(&v.wanted)
+	pc.withdraw_demand(pc.cache_core(v.cache), v.consumer)
+	clear(&v.demand)
 }
 
 // ---------------------------------------------------------------------------
@@ -714,13 +743,18 @@ set_viewport :: proc(h: Handle, pane: Bounds, target: rd.Frame_Params) -> (err: 
 	begin(v)
 	// An identical target does not change the hit transform or require repainting.
 	// Still expire a borrowed completion above, as for every successful mutation.
-	if v.has_pane && v.has_target && v.pane == pane && v.target == target && !v.meta_stale {
+	if v.has_pane && v.has_target && v.pane == pane && v.target == target &&
+		(!v.meta_stale || !v.visible || !(v.pane.width > 0) || rect_empty(outer_clip(v))) {
 		return .None
 	}
 	op, ohp, ot, oht := v.pane, v.has_pane, v.target, v.has_target
 	old_clip := outer_clip(v)
 	old_frame := v.frame
 	v.pane, v.has_pane, v.target, v.has_target = pane, true, target, true
+	if old_frame == max(u64) && (outer_clip(v) != old_clip || op.x != pane.x || op.y != pane.y) {
+		v.pane, v.has_pane, v.target, v.has_target = op, ohp, ot, oht
+		return .Overflow
+	}
 	if lerr := commit_layout(v, v.scroll); lerr != .None {
 		v.pane, v.has_pane, v.target, v.has_target = op, ohp, ot, oht
 		return lerr
@@ -731,11 +765,25 @@ set_viewport :: proc(h: Handle, pane: Bounds, target: rd.Frame_Params) -> (err: 
 		if v.has_layout {
 			v.layout.frame = v.frame // the retained layout must carry the advanced frame
 		}
+		// A clip or origin change also replaces the hit frame.  Retire the old
+		// window under the same no-shared-deferrals guard as a layout change.
+		withdraw_changed_layout(v)
 	}
-	v.has_hover = false
+	// Thumbnail widths depend on target scale even when the hit geometry is
+	// unchanged. Retire the old logical window before another prepare can
+	// publish keys for the new scale; do not invalidate the gesture frame.
+	if v.frame == old_frame && oht &&
+		(f64(ot.pixels.x) / ot.logical.x != sx || f64(ot.pixels.y) / ot.logical.y != sy) {
+		withdraw_changed_layout(v)
+	}
+	// Scale or target-size changes can require repainting without changing hit geometry.
+	// Preserve hover unless the layout, pane origin, or effective clip changed.
+	if v.frame != old_frame {
+		v.has_hover = false
+	}
 	v.dirty = true
-	// An empty clip cannot contribute thumbnail demand. Withdraw immediately,
-	// rather than retaining the old window until the next paint.
+	// An empty clip cannot contribute thumbnail demand. Publication withdraws
+	// only when the cache can preserve peer deferrals.
 	if rect_empty(outer_clip(v)) {
 		_ = publish(v, nil)
 	}
@@ -755,6 +803,12 @@ set_card_size :: proc(h: Handle, logical: f64) -> (err: Error) {
 	begin(v)
 	old := v.card
 	v.card = min(max(logical, grid.MIN_CARD), grid.MAX_CARD)
+	// An unchanged effective size does not require a layout or repaint. Keep
+	// the metadata refresh path when a visible pane can now read deferred
+	// metadata; successful calls still expire a borrowed completion above.
+	if v.card == old && (!v.meta_stale || !v.visible || !v.has_pane || !(v.pane.width > 0) || rect_empty(outer_clip(v))) {
+		return .None
+	}
 	if lerr := commit_layout(v, v.scroll); lerr != .None {
 		v.card = old
 		return lerr
@@ -785,8 +839,8 @@ set_range :: proc(h: Handle, pages: grid.Page_Range) -> (err: Error) {
 	// Even an equal document disarms a capture.
 	grid.set_document(&v.gesture, v.doc)
 	v.dirty = true
-	if v.doc.pages.start == v.doc.pages.end {
-		_ = publish(v, nil)
+	if old_doc.pages.start != v.doc.pages.start || old_doc.pages.end != v.doc.pages.end {
+		withdraw_changed_layout(v)
 	}
 	return .None
 }
@@ -817,6 +871,7 @@ set_visible :: proc(h: Handle, visible: bool) -> Error {
 	if v == nil {
 		return .Stale
 	}
+	was_visible := v.visible
 	if visible && v.meta_stale && !v.visible {
 		// Deferred metadata is read before any state changes, so a failure leaves the view
 		// exactly as it was.
@@ -829,26 +884,19 @@ set_visible :: proc(h: Handle, visible: bool) -> Error {
 		}
 	}
 	begin(v)
-	v.visible = visible
-	// A consumer disabled by a failed protection stays disabled: its unprotected demand must not
-	// rejoin the cache union until publish re-establishes protection and re-enables it.
-	// consumer_off survives hide and show: the core may still hold unprotected demand for this
-	// consumer, and only a successful non-empty publish re-enables it.
-	if !v.consumer_off {
-		pc.cache_set_visible(v.cache, v.consumer, visible)
+	// Repeating the current visibility is not a visibility transition. In particular,
+	// a redundant show must not dirty the view or disturb an active gesture.
+	if was_visible == visible {
+		return .None
 	}
-	v.dirty = true
+	v.visible = visible
 	if !visible {
+		withdraw_changed_layout(v)
 		grid.on_escape(&v.gesture)
 		v.has_hover = false
 		v.mailbox.waiting_for_readers = false
-		// The cache retains its own copy. Hide removes public demand immediately
-		// without issuing a request that could dispatch work for another view.
-		if len(v.demand) > 0 {
-			v.consumer_off = true
-			clear(&v.demand)
-		}
 	}
+	v.dirty = true
 	return .None
 }
 
@@ -859,14 +907,18 @@ set_highlights :: proc(h: Handle, hs: []pg.Page_Highlight) -> Error {
 	if v == nil {
 		return .Stale
 	}
+	// Validate the entire input before reporting capacity. A later malformed
+	// color must not be masked by an earlier oversized rectangle run.
+	for hl in hs {
+		if !rd.color_valid(hl.rgba) {
+			return .Bad_Input
+		}
+	}
 	if len(hs) > v.limits.max_highlights {
 		return .Capacity
 	}
 	total := 0
 	for hl in hs {
-		if !rd.color_valid(hl.rgba) {
-			return .Bad_Input
-		}
 		// Check before addition: the configured limit may itself be max(int).
 		if len(hl.rects) > v.limits.max_rects - total {
 			return .Capacity
@@ -923,6 +975,15 @@ snapshot :: proc(h: Handle) -> (s: State, err: Error) {
 	if v == nil {
 		return {}, .Stale
 	}
+	// The host can abort or retire a frame without calling back into the view.
+	// Count the registry's live capabilities rather than the owner's lazily
+	// pruned index, which may still contain stale IDs until the next prepare.
+	live_frames := 0
+	for id in v.frames {
+		if _, live := rd.frame_status(id); live {
+			live_frames += 1
+		}
+	}
 	s = State {
 		generation    = v.generation,
 		source_id     = v.source_id,
@@ -942,10 +1003,14 @@ snapshot :: proc(h: Handle) -> (s: State, err: Error) {
 		notifications = v.mailbox.notifications,
 		span          = v.span,
 		cells         = v.cells[:],
-		wanted        = v.demand[:] if !v.consumer_off else nil,
+		// Cache bookkeeping can outlive the logical window while withdrawal is
+		// deferred. An inactive view must not report those keys as wanted.
+		wanted        = v.wanted[:] if v.visible && v.doc.pages.start < v.doc.pages.end && !rect_empty(outer_clip(v)) else nil,
+		published_demand = v.demand[:],
+		demand_active = !v.consumer_off && len(v.demand) > 0,
 		token         = v.token,
 		effective_clip = outer_clip(v),
-		live_frames  = len(v.frames),
+		live_frames  = live_frames,
 		meta_reads    = v.meta_reads,
 		layouts       = v.layouts,
 		prepares      = v.prepares,
@@ -963,6 +1028,9 @@ take_dirty :: proc(h: Handle) -> (dirty: bool, err: Error) {
 	if v == nil {
 		return false, .Stale
 	}
+	// This is a mutating entry even when the dirty bit is already clear.
+	// Expire the borrowed lasso completion before returning to the caller.
+	begin(v)
 	dirty = v.dirty || v.mailbox.dirty
 	v.dirty = false
 	v.mailbox.dirty = false
@@ -1000,12 +1068,16 @@ wheel :: proc(h: Handle, pos: grid.Point, dy: f64, unit: rd.Scroll_Unit, hovered
 	if _, in_clip := local_point(v, pos); !in_clip {
 		return
 	}
+	// Nonfinite wheel input bubbles regardless of the unit supplied by the host.
+	if !pg.finite_f64(dy) {
+		return
+	}
 	if unit != .Pixels && unit != .Lines {
 		res.err = .Bad_Input
 		return
 	}
 	delta := dy * LINE_POINTS if unit == .Lines else dy
-	if !pg.finite_f64(dy) || !pg.finite_f64(delta) {
+	if !pg.finite_f64(delta) {
 		return
 	}
 	if !grid.wheel_consumes(-v.scroll, v.max_scroll, delta) {
@@ -1217,7 +1289,19 @@ pointer_down :: proc(h: Handle, pos: grid.Point) -> (res: Result) {
 	p, in_clip := local_point(v, pos)
 	if !in_clip {
 		// A new press retires the previous one even on a miss.
-		grid.on_down_aspect(&v.gesture, v.layout, grid.Point{-1, -1}, 0)
+		// Preserve nonfinite input so the gesture reports Bad_Point after retiring
+		// the old capture. A finite clip miss must not start a new gesture.
+		miss := grid.Point{-1, -1}
+		if !pg.finite_f64(pos.x) || !pg.finite_f64(pos.y) {
+			miss = pos
+		}
+		out := grid.on_down_aspect(&v.gesture, v.layout, miss, 0)
+		res.reason = out.reason
+		if out.kind == .Invalid || out.kind == .Overflow {
+			res.consumed = true
+			res.invalidate = true
+			v.dirty = true
+		}
 		if had.active {
 			res.release_capture = true
 			res.invalidate = true
@@ -1247,6 +1331,7 @@ pointer_down :: proc(h: Handle, pos: grid.Point) -> (res: Result) {
 	if out.kind == .Invalid || out.kind == .Overflow {
 		res.consumed = true
 		res.invalidate = true
+		v.dirty = true
 		set_hover(v, p, true, &res)
 		return
 	}
@@ -1282,6 +1367,11 @@ pointer_move :: proc(h: Handle, c: Capture_Id, pos: grid.Point) -> (res: Result)
 		return
 	}
 	if c.serial == 0 {
+		// Only the all-zero identity denotes an uncaptured hover. A malformed or
+		// stale identity must not mutate hover or invalidate a borrowed event.
+		if c.owner != nil || c.generation != 0 {
+			return
+		}
 		if !input_live(v) {
 			return
 		}
@@ -1351,6 +1441,9 @@ pointer_leave :: proc(h: Handle) -> (res: Result) {
 		res.err = .Stale
 		return
 	}
+	if !v.visible {
+		return
+	}
 	begin(v)
 	if v.has_hover {
 		v.has_hover = false
@@ -1364,6 +1457,9 @@ cancel :: proc(h: Handle) -> (res: Result) {
 	v := view_of(h)
 	if v == nil {
 		res.err = .Stale
+		return
+	}
+	if !v.visible {
 		return
 	}
 	begin(v)
@@ -1433,61 +1529,250 @@ thumb_width :: proc(w, h, scale: f64) -> (px: u32, ok: bool) {
 	return u32(x), true
 }
 
+// Remove obsolete nonresident work without resetting another consumer's deferrals.
+// A changed demand clears deferrals for every old key, so a deferred key in
+// this consumer prevents even a partial change. Retaining every ready key also
+// prevents the cache's resident-left reset. Mutations are owner-thread serialized.
 @(private)
-publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
-	if len(keys) > 0 && !rd.registry_owns_consumers(v.registry) {
-		return .Cache
+withdraw_nonresident :: proc(v: ^View) -> bool {
+	if len(v.demand) == 0 {return false}
+	core := pc.cache_core(v.cache)
+	if v.consumer_off {
+		// An invisible consumer contributes no residents to the union. Replacing
+		// its stored demand is safe only when none of its keys is deferred:
+		// set_demand clears deferrals matching the old keys even while invisible.
+		for key in v.demand {
+			if pc.inspect(core, key).lookup == .Deferred {return false}
+		}
+		if pc.set_demand(core, v.consumer, nil) != .None {return false}
+		clear(&v.demand)
+		return true
 	}
-	// Do not let even an empty request dispatch work on an unknown demand.
-	// Render resident images now and retry only when the registry wakes us.
-	if !rd.registry_demands_known(v.registry) {
+	ready := 0
+	for key in v.demand {
+		lookup := pc.inspect(core, key).lookup
+		if lookup == .Deferred {return false}
+		if lookup == .Ready {ready += 1}
+	}
+	if ready == len(v.demand) {return false}
+	if ready == 0 {
 		pc.cache_set_visible(v.cache, v.consumer, false)
 		v.consumer_off = true
-		clear(&v.demand)
-		v.mailbox.waiting_for_readers = v.visible && len(keys) > 0
+		// None of these keys is deferred or resident. Once dormant, clearing
+		// the stored set cannot remove a peer deferral or drop a resident from
+		// the union. Do not allow a later show to resurrect obsolete jobs.
+		if pc.set_demand(core, v.consumer, nil) == .None {
+			clear(&v.demand)
+		}
+		return true
+	}
+	// This scratch buffer is reserved to max_cells at initialization and is
+	// distinct from both the published demand and the staged wanted window.
+	// A rejected cache update therefore leaves both snapshots intact.
+	clear(&v.join_scratch)
+	for key in v.demand {
+		if pc.inspect(core, key).lookup == .Ready {
+			append(&v.join_scratch, key)
+		}
+	}
+	if pc.set_demand(core, v.consumer, v.join_scratch[:]) != .None {return false}
+	clear(&v.demand)
+	append(&v.demand, ..v.join_scratch[:])
+	return true
+}
+
+@(private)
+publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
+	if len(keys) == 0 {
+		withdraw_changed_layout(v)
+		v.mailbox.waiting_for_readers = false
+		return .None
+	}
+	// A fully resident, already published window needs no cache mutation even
+	// while another consumer has work or uncertain demand. In particular,
+	// withdrawing it in that case can discard useful ownership and later force
+	// a fresh shared-cache transition. The view's demand mirror preserves the
+	// order it published, so the common unchanged case is linear.
+	if !v.consumer_off && len(keys) == len(v.demand) {
+		core := pc.cache_core(v.cache)
+		resident := true
+		for key, i in keys {
+			if key != v.demand[i] || pc.inspect(core, key).lookup != .Ready {
+				resident = false
+				break
+			}
+		}
+		if resident {
+			v.mailbox.waiting_for_readers = false
+			return .None
+		}
+	}
+	// An unchanged resident window performs no cache transition. It remains
+	// safe to draw even if an independently registered consumer has appeared;
+	// only paths that might alter shared demand require exclusive accounting.
+	if !rd.registry_owns_consumers(v.registry) {
+		return .Cache
+	}
+	if !rd.registry_demands_known(v.registry) {
+		// keys aliases wanted during prepare. Preserve that logical window while
+		// withdrawing whatever nonresident demand is safe to remove; the layout
+		// withdrawal helper clears wanted and would erase the pending window.
+		_ = withdraw_nonresident(v)
+		v.mailbox.waiting_for_readers = v.visible
+		return .None
+	}
+	// A cache request can dispatch work for every consumer. Wait for existing
+	// jobs and reader demand to settle; leave an already published window alone
+	// so another prepare does not cancel its own in-flight work.
+	if !rd.registry_catalog_quiescent(v.registry) {
+		// Join already running generations without starting new work. Otherwise
+		// the consumer that started a shared job can cancel it on withdrawal,
+		// even though this view still wants the same thumbnail. Do not change
+		// demand only when the transition cannot remove a deferred key or a
+		// resident from the union. Unrelated peer deferrals do not prevent a
+		// pending generation from gaining another owner.
+		core := pc.cache_core(v.cache)
+		safe_join := true
+		if pc.deferred_count(core) > 0 {
+			for old in v.demand {
+				if pc.inspect(core, old).lookup == .Deferred {
+					safe_join = false
+					break
+				}
+				if !v.consumer_off {
+					retained := false
+					for key in keys {
+						if old == key {retained = true; break}
+					}
+					if !retained && pc.inspect(core, old).lookup == .Ready {
+						safe_join = false
+						break
+					}
+				}
+			}
+		}
+		if safe_join {
+			clear(&v.join_scratch)
+			// Dormant keys belong to the previous geometry. They must not be
+			// reactivated when joining a peer's in-flight generation.
+			if !v.consumer_off {
+				// A previous withdrawal can have been deferred while the cache
+				// contained deferrals. Retain only keys in this window when that
+				// guard later clears; otherwise an unrelated pending job can keep
+				// obsolete geometry demanded indefinitely.
+				for old in v.demand {
+					for key in keys {
+						if old == key {
+							append(&v.join_scratch, old)
+							break
+						}
+					}
+				}
+			}
+			for key in keys {
+				if pc.inspect(core, key).lookup != .Pending {continue}
+				found := false
+				for old in v.join_scratch {
+					if old == key {found = true; break}
+				}
+				if !found && len(v.join_scratch) < v.limits.max_cells {
+					append(&v.join_scratch, key)
+				}
+			}
+			// set_demand allocates even for an unchanged set. A redraw while a
+			// worker is pending should not fail merely to reinstall the same
+			// demand, nor touch the cache's shared transition machinery.
+			same := len(v.demand) == len(v.join_scratch)
+			if same {
+				for old, i in v.demand {
+					if old != v.join_scratch[i] {same = false; break}
+				}
+			}
+			if !same {
+				if res := pc.set_demand(core, v.consumer, v.join_scratch[:]); res != .None {
+					return map_res(res)
+				}
+				clear(&v.demand)
+				append(&v.demand, ..v.join_scratch[:])
+			}
+			if v.consumer_off && len(v.demand) > 0 {
+				// set_demand above replaces the dormant set before enabling it.
+				// The new set contains pending keys only; enabling it neither
+				// clears a deferred key nor starts jobs.
+				pc.cache_set_visible(v.cache, v.consumer, true)
+				v.consumer_off = false
+			}
+		}
+		v.mailbox.waiting_for_readers = v.visible
 		return .None
 	}
 	v.mailbox.waiting_for_readers = false
-	if len(keys) == 0 {
-		// Withdraw without dispatching jobs on behalf of another consumer.
-		if len(v.demand) > 0 && !v.consumer_off {
-			pc.cache_set_visible(v.cache, v.consumer, false)
-			v.consumer_off = true
-		}
-		clear(&v.demand)
-		return .None
-	}
 	if v.consumer_off {
-		// Visibility only changes union membership. Dispatch requires cache_request
-		// with an enabled consumer. Clear dormant keys first so none can rejoin.
-		if res := pc.cache_request(v.cache, v.consumer, nil); res != .None {
+		// Re-enabling a dormant consumer causes the cache to remove deferrals
+		// for its old keys. Wait until no shared deferrals remain instead of
+		// changing another consumer's retry state during recovery.
+		if pc.deferred_count(pc.cache_core(v.cache)) > 0 {
+			v.mailbox.waiting_for_readers = true
+			return .None
+		}
+		// Clear dormant keys without starting jobs for other consumers. cache_request
+		// also schedules the entire cache union, even for an invisible consumer.
+		if res := pc.set_demand(pc.cache_core(v.cache), v.consumer, nil); res != .None {
 			return map_res(res)
 		}
 		clear(&v.demand)
 		pc.cache_set_visible(v.cache, v.consumer, true)
 		v.consumer_off = false
 	}
-	if res := pc.cache_request(v.cache, v.consumer, keys); res != .None {
-		// cache_request installs the demand before it can fail, so the core may now hold
-		// unprotected demand. Keep this consumer out of the union (infallible, no dispatch).
-		pc.cache_set_visible(v.cache, v.consumer, false)
-		v.consumer_off = true
+	// cache_request replaces demand and schedules the entire cache union. In
+	// particular it can clear another consumer's deferred keys and immediately
+	// dispatch that consumer's work. Until the single-key isolation protocol is
+	// implemented, do neither while any shared deferral exists. Retain the old
+	// published demand and ask the registry to wake this view when it can retry.
+	if pc.deferred_count(pc.cache_core(v.cache)) > 0 {
+		v.mailbox.waiting_for_readers = true
+		return .None
+	}
+	// Publish the demand separately so bookkeeping remains exact even when
+	// cache_request fails after installing it but before dispatch completes.
+	// set_demand is transactional and does not start another consumer's jobs.
+	if res := pc.set_demand(pc.cache_core(v.cache), v.consumer, keys); res != .None {
 		return map_res(res)
 	}
 	clear(&v.demand)
-	append(&v.demand, ..keys) // capacity max_cells reserved at init, keys never exceed it
-	// Protect live readers' resident pages from the jobs just started: refresh their recency
-	// so every in-flight generation is older (rd.registry_protect_readers). A lookup failure
-	// disables this view's contribution without dispatching anything.
-	if len(keys) > 0 {
-		if _, pres := rd.registry_protect_readers(v.registry); pres != .None {
-			// Protection could not be established, so this view must not keep competing for
-			// the cache. Disable the consumer infallibly instead of issuing cache_request(nil):
-			// a withdrawal would clear shared deferrals and dispatch unrelated peers' jobs.
-			// v.demand keeps mirroring the demand held in the core, and the next publish on a
-			// visible view re-enables the consumer and replaces that demand.
+	append(&v.demand, ..keys) // capacity max_cells reserved at init
+	if res := pc.cache_request(v.cache, v.consumer, keys); res != .None {
+		// cache_request installs demand before it can fail. Withdraw only when
+		// doing so cannot erase shared deferred work.
+		// Disabling can clear unrelated deferrals when a resident leaves the
+		// demand union. Preserve the installed demand until withdrawal is safe.
+		if pc.deferred_count(pc.cache_core(v.cache)) == 0 {
 			pc.cache_set_visible(v.cache, v.consumer, false)
 			v.consumer_off = true
+		}
+		return map_res(res)
+	}
+	// A quiescent request may find every key already resident. In that case no
+	// catalog job can evict a reader, and touching reader pages would needlessly
+	// change their relative LRU order. Protect only when this request started work.
+	// This remains a partial protection mechanism; it does not replace the
+	// single-key pressure-isolation protocol described in the design.
+	core := pc.cache_core(v.cache)
+	latest_job: u64
+	for key in keys {
+		ob := pc.inspect(core, key)
+		if ob.lookup == .Pending {latest_job = max(latest_job, ob.generation)}
+	}
+	if latest_job != 0 {
+		if _, pres := rd.registry_protect_readers_through(v.registry, latest_job); pres != .None {
+			// Protection failed. Disable only when that operation preserves peer
+			// deferrals; v.demand continues to mirror the cache consumer.
+			// Keep peer deferrals intact if protection itself failed after the
+			// cache acquired deferrals. The demand mirror remains authoritative.
+			if pc.deferred_count(pc.cache_core(v.cache)) == 0 {
+				pc.cache_set_visible(v.cache, v.consumer, false)
+				v.consumer_off = true
+			}
 			return map_res(pres)
 		}
 	}
@@ -1519,7 +1804,12 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 	}
 	// A rejected prepare leaves a pending completion valid.
 	saved_completion := v.completion
-	defer if err != .None {v.completion = saved_completion}
+	defer if err != .None {
+		v.completion = saved_completion
+		// A failed preparation must remain eligible for a retry, even if the
+		// caller cleared dirty before attempting to prepare this frame.
+		v.dirty = true
+	}
 	begin(v)
 	if !v.has_target {
 		v.dirty = true
@@ -1568,14 +1858,36 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 				if !v.ckeys[i].ok {
 					continue
 				}
-				on_screen := cell.rect.top < v.layout.viewport.height && cell.rect.bottom > 0
+				// The inherited clip can exclude a cell even when its row lies in
+				// the viewport. Prioritize only cells that can actually contribute
+				// pixels to this frame; the remaining cells are still overscan.
+				x0, x1 := v.pane.x + cell.rect.left, v.pane.x + cell.rect.right
+				y0, y1 := v.pane.y + cell.rect.top, v.pane.y + cell.rect.bottom
+				on_screen := pg.finite_f64(x0) && pg.finite_f64(x1) &&
+					pg.finite_f64(y0) && pg.finite_f64(y1) && x0 < x1 && y0 < y1 &&
+					!rect_empty(rect_intersect(gfx.Rect{x0, y0, x1 - x0, y1 - y0}, outer))
 				if (pass == 0) == on_screen {
 					append(&v.staged, v.ckeys[i].key)
 				}
 			}
 		}
 		gs, gok := grid.gesture_state(&v.gesture)
+		// Highlights are sorted by page. Skip records before the visible window
+		// in logarithmic time; starting at zero would revisit the entire prefix
+		// on every frame when a large document is scrolled near its end.
 		cursor := 0
+		if len(v.cells) > 0 {
+			lo, hi := 0, len(v.highlights)
+			for lo < hi {
+				mid := lo + (hi - lo) / 2
+				if v.highlights[mid].page < v.cells[0].page {
+					lo = mid + 1
+				} else {
+					hi = mid
+				}
+			}
+			cursor = lo
+		}
 		for cell, ci in v.cells {
 			if !cell.ok {
 				continue
@@ -1629,6 +1941,12 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 			rd.frame_abort(fid)
 			return {}, perr2
 		}
+	}
+	// Scheduling can be deferred by peer work; that does not change the
+	// window this successful frame wants. Publish only after all fallible work.
+	clear(&v.wanted)
+	if active {
+		append(&v.wanted, ..v.staged[:])
 	}
 	// Capacity of frames is max_live_frames and was checked above.
 	append(&v.frames, fid)

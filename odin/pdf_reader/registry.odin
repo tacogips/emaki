@@ -96,6 +96,12 @@ registry_init :: proc(reg: ^Registry, cache: ^pc.Page_Bitmap_Cache, sink: Drop_S
 	if reg == nil || cache == nil {
 		return .Bad_Input
 	}
+	// Reinitializing live storage would orphan its subscriptions and frames.
+	// A copied registry also aliases that storage and must not become an owner.
+	// Destroyed and zero-initialized registries have a nil self pointer.
+	if reg.self != nil {
+		return .Bad_Input
+	}
 	// Identity counters survive destroy/init in the same storage: ids are never reused.
 	nf, ni := reg.next_frame, reg.next_id
 	reg^ = {}
@@ -112,10 +118,15 @@ registry_init :: proc(reg: ^Registry, cache: ^pc.Page_Bitmap_Cache, sink: Drop_S
 	return .None
 }
 
-// Frees the registry storage. Every reader must be released and every submitted ticket
-// retired first (`registry_pending` is zero); the cache is shut down by its owner afterwards.
+// Frees the registry storage only after its consumers, subscriptions and tickets are gone.
+// A premature destroy is a no-op: tickets and owners retain pointers into this registry.
+// The cache is shut down by its owner afterwards.
 registry_destroy :: proc(reg: ^Registry) {
 	if reg == nil || reg.self != reg {
+		return
+	}
+	if reg.readers != nil || len(reg.bindings) != 0 || len(reg.subs) != 0 ||
+		reg.live_tickets != 0 || len(reg.inflight) != 0 || len(reg.frames) != 0 {
 		return
 	}
 	delete(reg.subs)
@@ -185,6 +196,11 @@ registry_bind :: proc(reg: ^Registry, source: page.Page_Source) -> Error {
 			if b.state != source.state || b.table != source.table {
 				return .Bad_Input
 			}
+			// Never wrap a live binding count: an overflow could make a later
+			// unbind discard the identity while other consumers still own it.
+			if b.refs == max(int) {
+				return .Overflow
+			}
 			b.refs += 1
 			return .None
 		}
@@ -214,16 +230,30 @@ registry_unbind :: proc(reg: ^Registry, source_id: u64) {
 
 // Live subscriptions, submitted tickets and unsubmitted tickets.
 registry_pending :: proc(reg: ^Registry) -> (subs, inflight, live_tickets: int) {
+	if reg == nil || reg.self != reg {
+		return 0, 0, 0
+	}
 	return len(reg.subs), len(reg.inflight), reg.live_tickets
 }
 
 registry_flush :: proc(reg: ^Registry) {
+	if reg == nil || reg.self != reg {
+		return
+	}
 	pc.cache_flush(reg.cache, reg.sink.state, reg.sink.drop)
 }
 
 // Reserve first, publish second: a failure leaves the registry unchanged.
 registry_subscribe :: proc(reg: ^Registry, r: ^Reader) -> (tok: Token, err: Error) {
+	if reg == nil || reg.self != reg || r == nil {
+		return {}, .Bad_Input
+	}
 	if reg.next_id == max(u64) {
+		return {}, .Overflow
+	}
+	// Reserve sizes are signed ints. Do not wrap the requested capacity before
+	// either allocation, even if a corrupted or exhausted registry reaches it.
+	if len(reg.subs) == max(int) {
 		return {}, .Overflow
 	}
 	want := len(reg.subs) + 1
@@ -247,6 +277,9 @@ registry_subscribe_mailbox :: proc(reg: ^Registry, m: ^Mailbox) -> (tok: Token, 
 	if reg.next_id == max(u64) {
 		return {}, .Overflow
 	}
+	if len(reg.subs) == max(int) {
+		return {}, .Overflow
+	}
 	want := len(reg.subs) + 1
 	if reserve(&reg.subs, want) != .None || reserve(&reg.snapshot, want) != .None {
 		return {}, .Allocation
@@ -265,13 +298,24 @@ registry_release_consumer :: proc(reg: ^Registry, id: pc.Consumer_Id) {
 	if reg == nil || reg.self != reg {
 		return
 	}
+	// The cache treats an unknown or already released ID as a no-op. Keep
+	// registry accounting consistent with that idempotent release contract.
+	before := pc.consumer_count(pc.cache_core(reg.cache))
 	pc.cache_release_consumer(reg.cache, id)
+	if pc.consumer_count(pc.cache_core(reg.cache)) >= before {
+		// An unknown ID is a no-op, including for the shared drop queue.
+		// Flushing here could retire resources produced by a different consumer.
+		return
+	}
 	reg.consumer_releases += 1
 	registry_flush(reg)
 }
 
 // Idempotent. Suppresses later notifications; it never touches the cache consumer.
 registry_unsubscribe :: proc(reg: ^Registry, tok: Token) -> bool {
+	if reg == nil || reg.self != reg {
+		return false
+	}
 	for s, i in reg.subs {
 		if s.token == tok && tok.id != 0 {
 			ordered_remove(&reg.subs, i)
@@ -282,6 +326,9 @@ registry_unsubscribe :: proc(reg: ^Registry, tok: Token) -> bool {
 }
 
 registry_subscribed :: proc(reg: ^Registry, tok: Token) -> bool {
+	if reg == nil || reg.self != reg {
+		return false
+	}
 	for s in reg.subs {
 		if s.token == tok && tok.id != 0 {
 			return true
@@ -292,6 +339,9 @@ registry_subscribed :: proc(reg: ^Registry, tok: Token) -> bool {
 
 // Deliver one progress notification to the subscription. A stale token is dropped.
 registry_deliver :: proc(reg: ^Registry, tok: Token) -> bool {
+	if reg == nil || reg.self != reg {
+		return false
+	}
 	for s in reg.subs {
 		if s.token == tok && tok.id != 0 {
 			if s.reader != nil {
@@ -311,6 +361,11 @@ registry_deliver :: proc(reg: ^Registry, tok: Token) -> bool {
 // Poll the cache once and notify every subscriber that was live before the poll, also when
 // the poll reports an error. Notification is skipped only when nothing was processed.
 registry_poll :: proc(reg: ^Registry) -> (processed: int, res: page.Resource_Error) {
+	// A copy shares the cache and backing slices but does not own their
+	// completion queue. Reject it before touching either one.
+	if reg == nil || reg.self != reg {
+		return 0, .Overflow
+	}
 	ensure(!reg.polling, "reentrant registry poll")
 	reg.polling = true
 	defer reg.polling = false
@@ -337,18 +392,49 @@ registry_owns_consumers :: proc(reg: ^Registry) -> bool {
 	if reg == nil || reg.self != reg {
 		return false
 	}
+	consumers := pc.consumer_count(pc.cache_core(reg.cache))
 	count := 0
 	for binding in reg.bindings {
+		// Fail closed if the binding count is corrupt or cannot match the
+		// cache. Checking before addition also avoids signed overflow.
+		if binding.refs <= 0 || binding.refs > consumers - count {
+			return false
+		}
 		count += binding.refs
 	}
-	return count == pc.consumer_count(pc.cache_core(reg.cache))
+	return count == consumers
 }
 
 // Cache requests can fail after changing the published demand. Wait for
 // every owner to publish successfully or release before dispatching again.
 registry_demands_known :: proc(reg: ^Registry) -> bool {
+	// A copied or uninitialized registry cannot establish that all live
+	// consumer demands are known. Fail closed before traversing its readers.
+	if reg == nil || reg.self != reg {
+		return false
+	}
 	for r := reg.readers; r != nil; r = r.live_next {
 		if r.demand_uncertain { return false }
+	}
+	return true
+}
+
+// A catalog request schedules the entire cache union. Do not issue one while
+// a reader has unsatisfied demand: only that reader may retry its missing work.
+// Reader lifetime tracking is independent of subscription lifetime.
+registry_catalog_quiescent :: proc(reg: ^Registry) -> bool {
+	if !registry_demands_known(reg) {
+		return false
+	}
+	core := pc.cache_core(reg.cache)
+	if pc.job_count(core) != 0 || pc.deferred_count(core) != 0 {
+		return false
+	}
+	for r := reg.readers; r != nil; r = r.live_next {
+		if !r.visible {continue}
+		for key in r.demand {
+			if pc.inspect(core, key).lookup == .Missing {return false}
+		}
 	}
 	return true
 }
@@ -372,8 +458,16 @@ wake_reconciled :: proc(reg: ^Registry) {
 // number of keys refreshed; stops at the first lookup error and returns it (the caller must
 // then withdraw its demand).
 registry_protect_readers :: proc(reg: ^Registry) -> (touched: int, res: page.Resource_Error) {
+	return registry_protect_readers_through(reg, max(u64))
+}
+
+// Protect only reader residents old enough to be victims of a job at generation
+// `through`. Newer residents already survive that job and must retain their LRU age.
+registry_protect_readers_through :: proc(reg: ^Registry, through: u64) -> (touched: int, res: page.Resource_Error) {
 	if reg == nil || reg.self != reg {
-		return 0, .None
+		// A foreign registry cannot establish protection. Report failure so a
+		// caller cannot mistake an untouched cache for protected demand.
+		return 0, .Overflow
 	}
 	core := pc.cache_core(reg.cache)
 	for r := reg.readers; r != nil; r = r.live_next {
@@ -381,7 +475,8 @@ registry_protect_readers :: proc(reg: ^Registry) -> (touched: int, res: page.Res
 			continue
 		}
 		for key in r.demand {
-			if pc.inspect(core, key).lookup != .Ready {
+			ob := pc.inspect(core, key)
+			if ob.lookup != .Ready || ob.age > through {
 				continue
 			}
 			look, lease, gres := pc.cache_get(reg.cache, key)
