@@ -10,6 +10,10 @@ import Verified
     floor   request position        over the fixed unit list [0,1,2,4,5,6,8]
     count   previous digit capped   (except absent count followed by zero)
     admission changed latest used expected (changed selects one identity field)
+    window    clipTop clipBottom first last   over fixed bands [(0,10),(10,10),(25,10),(40,5)]
+    inter     enc(ax0) enc(ay0) enc(ax1) enc(ay1) enc(bx0) enc(by0) enc(bx1) enc(by1) ok x0 y0 x1 y1
+              (enc = value + 1000; ok box is the max/min intersection, fields 0 on miss)
+    stop      case winner                     over the fixed StopKey cases below
 -/
 
 open Emaki.DocumentHost
@@ -89,6 +93,69 @@ def admissionVectors : List String := Id.run do
         out := out ++ [s!"admission {changed} {latest} {bit used} {bit (admission current candidate latest used)}"]
   return out
 
+
+def bandY : Nat → Int
+  | 0 => 0
+  | 1 => 10
+  | 2 => 25
+  | _ => 40
+
+def bandH : Nat → Int
+  | 3 => 5
+  | _ => 10
+
+/-- Cut indices of the fixed bands for a clip, by direct search (the
+    production binary search in geometry.odin must agree on ordered bands). -/
+def rowWindowVec (t b : Int) : String :=
+  if ¬ t < b then s!"window {t + 1000} {b + 1000} 0 0"
+  else
+    let first := (List.range 4).findIdx (fun i => decide (t < bandY i + bandH i))
+    let last := (List.range 4).findIdx (fun i => decide (b ≤ bandY i))
+    s!"window {t + 1000} {b + 1000} {first} {last}"
+
+def windowVectors : List String :=
+  (List.range 12).flatMap (fun ti =>
+    (List.range 13).map (fun bi =>
+      rowWindowVec ((ti : Int) * 5 - 10) ((bi : Int) * 5 - 10)))
+
+def enc (v : Int) : Nat := (v + 1000).toNat
+
+def interVec (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 : Int) : String :=
+  let x0 := max ax0 bx0
+  let y0 := max ay0 by0
+  let x1 := min ax1 bx1
+  let y1 := min ay1 by1
+  if x0 < x1 ∧ y0 < y1 then
+    s!"inter {enc ax0} {enc ay0} {enc ax1} {enc ay1} {enc bx0} {enc by0} {enc bx1} {enc by1} 1 {enc x0} {enc y0} {enc x1} {enc y1}"
+  else
+    s!"inter {enc ax0} {enc ay0} {enc ax1} {enc ay1} {enc bx0} {enc by0} {enc bx1} {enc by1} 0 0 0 0 0"
+
+def interVectors : List String := [
+  interVec 0 0 10 10 5 5 20 20,
+  interVec 0 0 10 10 10 0 20 10,
+  interVec -5 -5 5 5 0 0 3 3,
+  interVec 0 0 0 0 0 0 10 10,
+  interVec 5 5 5 9 0 0 10 10,
+  interVec 0 0 10 10 20 20 30 30,
+  interVec -10 0 -5 10 -20 -10 0 10,
+  interVec 3 3 3 3 3 3 3 3,
+]
+
+def stopCases : List (List StopKey) := [
+  [⟨5, 10, 0, 0⟩, ⟨3, 20, 0, 1⟩, ⟨3, 15, 1, 2⟩],
+  [⟨2, 10, 1, 0⟩, ⟨2, 10, 0, 5⟩, ⟨2, 10, 0, 3⟩],
+  [⟨0, 5, 0, 0⟩],
+  [⟨7, 1, 0, 2⟩, ⟨7, 1, 0, 1⟩, ⟨9, 0, 0, 0⟩],
+]
+
+def stopWinner (l : List StopKey) : Nat :=
+  match chooseStop l with
+  | some w => (l.findIdx (fun s => decide (s = w)))
+  | none => 999
+
+def stopVectors : List String :=
+  (stopCases.zipIdx).map (fun (l, i) => s!"stop {i} {stopWinner l}")
+
 def main : IO Unit := do
   for l in checkedVectors do IO.println l
   for l in fitVectors do IO.println l
@@ -96,3 +163,6 @@ def main : IO Unit := do
   for l in floorVectors do IO.println l
   for l in countVectors do IO.println l
   for l in admissionVectors do IO.println l
+  for l in windowVectors do IO.println l
+  for l in interVectors do IO.println l
+  for l in stopVectors do IO.println l

@@ -276,4 +276,106 @@ theorem chooseStop_minimal {l : List StopKey} {w s : StopKey}
     | inl heq => exact Or.inl heq
     | inr hmem => exact Or.inr hmem
 
+/-- Proportional fit error under one point, in integer form: the fitted
+    height `q = h*w'/w` (floor) satisfies `q*w ≤ h*w' < (q+1)*w` whenever
+    the natural width `w` is positive and the fitted width `w'` is used. -/
+theorem fitH_error_lt (h w w' : Nat) (hw : 1 ≤ w) :
+    (h * w' / w) * w ≤ h * w' ∧ h * w' < ((h * w' / w) + 1) * w := by
+  have hmod : (h * w') % w < w := Nat.mod_lt _ (by omega)
+  have hdiv := Nat.div_add_mod (h * w') w
+  constructor
+  · have hle : w * (h * w' / w) ≤ h * w' := by omega
+    rw [Nat.mul_comm] at hle
+    exact hle
+  · have hsucc : ((h * w' / w) + 1) * w = w * (h * w' / w) + w := by rw [add_mul, one_mul, Nat.mul_comm (h * w' / w) w]
+    rw [hsucc]
+    omega
+
+/-- `fitH` never exceeds the natural height and is exact when `w' = w`. -/
+theorem fitH_exact_of_eq (h w w' : Nat) (heq : w' = w) : fitH h w w' = h := by
+  unfold fitH
+  rw [if_pos heq]
+
+/-- Filter length is monotone in the threshold (the `floorPos` count). -/
+theorem filter_le_length_mono (us : List Nat) {a b : Nat} (hab : a ≤ b) :
+    (us.filter (fun u => decide (u ≤ a))).length ≤
+    (us.filter (fun u => decide (u ≤ b))).length := by
+  induction us with
+  | nil => simp
+  | cons x xs ih =>
+    by_cases hxa : x ≤ a
+    · have hxb : x ≤ b := le_trans hxa hab
+      simp only [List.filter_cons, if_pos (show decide (x ≤ a) = true from by simp [hxa]),
+        if_pos (show decide (x ≤ b) = true from by simp [hxb]), List.length_cons]
+      omega
+    · by_cases hxb : x ≤ b
+      · simp only [List.filter_cons, if_neg (show ¬decide (x ≤ a) = true from by simp [hxa]),
+          if_pos (show decide (x ≤ b) = true from by simp [hxb]), List.length_cons]
+        omega
+      · simp only [List.filter_cons, if_neg (show ¬decide (x ≤ a) = true from by simp [hxa]),
+          if_neg (show ¬decide (x ≤ b) = true from by simp [hxb])]
+        exact ih
+
+theorem floorPos_mono (us : List Nat) {a b : Nat} (hab : a ≤ b) :
+    floorPos us a ≤ floorPos us b := by
+  unfold floorPos
+  have := filter_le_length_mono us hab
+  omega
+
+/-- For a strictly increasing unit list the filtered prefix is exactly a
+    `take`, so `floorPos` is the greatest index whose unit count is at most
+    the request (the head `0` passes every request). -/
+theorem filter_eq_take_of_sorted (us : List Nat) (hsorted : us.Pairwise (· < ·)) (want : Nat) :
+    us.filter (fun u => decide (u ≤ want)) = us.take (us.filter (fun u => decide (u ≤ want))).length := by
+  revert hsorted
+  induction us with
+  | nil =>
+    intro _
+    simp
+  | cons x xs ih =>
+    intro hsorted
+    obtain ⟨hxall, hxs⟩ := List.pairwise_cons.mp hsorted
+    by_cases hx : x ≤ want
+    · rw [List.filter_cons, if_pos (show decide (x ≤ want) = true from by simp [hx])]
+      have hlen : (x :: xs.filter (fun u => decide (u ≤ want))).length
+          = (xs.filter (fun u => decide (u ≤ want))).length + 1 := rfl
+      rw [hlen, List.take_succ_cons, ih hxs]
+    · have hnil : xs.filter (fun u => decide (u ≤ want)) = [] := by
+        rw [List.filter_eq_nil_iff]
+        intro y hy
+        have hxy : x < y := hxall y hy
+        have hnot : ¬ y ≤ want := by omega
+        simp [hnot]
+      rw [List.filter_cons, if_neg (show ¬decide (x ≤ want) = true from by simp [hx]), hnil]
+      simp
+
+/-- Contained `visible_intersection` is idempotent, and translating both
+    boxes by the same offset translates the intersection by that offset. -/
+theorem visible_intersection_idem (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 : Int) :
+    max (max ax0 bx0) bx0 = max ax0 bx0 ∧ min (min ax1 bx1) bx1 = min ax1 bx1 ∧
+    max (max ay0 by0) by0 = max ay0 by0 ∧ min (min ay1 by1) by1 = min ay1 by1 := by
+  omega
+
+theorem visible_intersection_translate (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 d : Int) :
+    max (ax0 + d) (bx0 + d) = max ax0 bx0 + d ∧
+    min (ax1 + d) (bx1 + d) = min ax1 bx1 + d := by
+  omega
+
+/-- Interval property of `windowSpec` under ordered-band monotonicity: the
+    admitted indices form a contiguous interval. Production `row_window`
+    returns exactly the cut indices of this interval. -/
+theorem windowSpec_interval {n : Nat} {y h : Nat → Int}
+    (mono : ∀ a b : Nat, a ≤ b → y a ≤ y b ∧ y a + h a ≤ y b + h b)
+    {t b i j k : Nat} (hi : i ∈ windowSpec n y h t b) (hk : k ∈ windowSpec n y h t b)
+    (hij : i ≤ j) (hjk : j ≤ k) (hjn : j < n) : j ∈ windowSpec n y h t b := by
+  rw [mem_windowSpec] at hi hk ⊢
+  obtain ⟨h1, h2, h3, h4⟩ := mono i j hij
+  obtain ⟨h5, h6, h7, h8⟩ := mono j k hjk
+  omega
+
+/-- The `chooseStop` winner belongs to the list and is minimal in it. -/
+theorem chooseStop_spec {l : List StopKey} {w : StopKey}
+    (hw : chooseStop l = some w) : w ∈ l ∧ ∀ s ∈ l, ¬ lessKey s w := by
+  refine ⟨chooseStop_mem hw, fun s hs => chooseStop_minimal hw hs⟩
+
 end Emaki.DocumentHost

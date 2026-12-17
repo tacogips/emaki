@@ -205,11 +205,33 @@ def ref_floor(r):
     return max(i for i, u in enumerate(units) if u <= want)
 
 
+def ref_window(top, bottom):
+    bands = [(0, 10), (10, 10), (25, 10), (40, 5)]
+    if not top < bottom:
+        return (0, 0)
+    first = next((i for i, (y, h) in enumerate(bands) if top < y + h), len(bands))
+    last = next((i for i, (y, h) in enumerate(bands) if bottom <= y), len(bands))
+    return (first, last)
+
+
+STOP_CASES = [
+    [(5, 10, 0, 0), (3, 20, 0, 1), (3, 15, 1, 2)],
+    [(2, 10, 1, 0), (2, 10, 0, 5), (2, 10, 0, 3)],
+    [(0, 5, 0, 0)],
+    [(7, 1, 0, 2), (7, 1, 0, 1), (9, 0, 0, 0)],
+]
+
+
+def ref_stop(case):
+    stops = STOP_CASES[case]
+    return min(range(len(stops)), key=lambda i: stops[i])
+
+
 def cross_check(lines):
     """Every Lean vector must agree with the Python reference before Odin sees it."""
     for l in lines:
         f = l.split()
-        arities = {"checked": 5, "fit": 7, "stack": 5, "floor": 2, "count": 3, "admission": 4}
+        arities = {"checked": 5, "fit": 7, "stack": 5, "floor": 2, "count": 3, "admission": 4, "window": 4, "inter": 13, "stop": 2}
         if f and f[0] not in arities:
             fail(f"unknown vector family {f[0]}")
         if not f or len(f) != arities[f[0]] + 1:
@@ -245,6 +267,19 @@ def cross_check(lines):
                 fail(f"invalid count vector: {l!r}")
             got = (n[2],)
             want = (min(10000, n[0] * 10 + n[1]),)
+        elif f[0] == "window":
+            got = tuple(n[2:4])
+            want = ref_window(n[0] - 1000, n[1] - 1000)
+        elif f[0] == "inter":
+            ax0, ay0, ax1, ay1, bx0, by0, bx1, by1 = (x - 1000 for x in n[:8])
+            x0, y0, x1, y1 = max(ax0, bx0), max(ay0, by0), min(ax1, bx1), min(ay1, by1)
+            got = tuple(n[8:13])
+            want = (1, x0 + 1000, y0 + 1000, x1 + 1000, y1 + 1000) if x0 < x1 and y0 < y1 else (0, 0, 0, 0, 0)
+        elif f[0] == "stop":
+            if n[0] >= len(STOP_CASES):
+                fail(f"invalid stop vector: {l!r}")
+            got = (n[1],)
+            want = (ref_stop(n[0]),)
         elif f[0] == "admission":
             changed, latest, used, result = n
             if changed > 7 or used not in (0, 1) or result not in (0, 1):
@@ -282,9 +317,9 @@ def lean_and_vectors():
     log(f"lean: {len(names)} theorems audited")
     PASSED.append("lean")
     vec = run(LEAN, "--run", PKG / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
-    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("checked", "fit", "stack", "floor", "count", "admission")]
+    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in ("checked", "fit", "stack", "floor", "count", "admission", "window", "inter", "stop")]
     families = {l.split(" ", 1)[0] for l in lines}
-    if families != {"checked", "fit", "stack", "floor", "count", "admission"} or len(lines) != len(vec.splitlines()):
+    if families != {"checked", "fit", "stack", "floor", "count", "admission", "window", "inter", "stop"} or len(lines) != len(vec.splitlines()):
         fail(f"vector output malformed or incomplete: {sorted(families)}")
     if len(lines) != len(set(lines)):
         fail("duplicate oracle vectors")
@@ -310,7 +345,7 @@ def finished(output, what, want):
 def odin_tests(vectors):
     names = test_names()
     expected = tuple(sum(line.startswith(family + " ") for line in vectors.read_text().splitlines())
-                     for family in ("checked", "fit", "stack", "floor", "count", "admission"))
+                     for family in ("checked", "fit", "stack", "floor", "count", "admission", "window", "inter", "stop"))
     run("odin", "check", PKG, "-vet", "-no-entry-point", label="check package")
     run("odin", "check", PKG / "example", "-vet", COLL, label="check example")
     for mode, flags in MODES:
@@ -318,7 +353,7 @@ def odin_tests(vectors):
                    env={"DOCUMENT_HOST_VECTORS": str(vectors)}, label=f"tests {mode}")
         finished(proc.stdout, f"tests -o:{mode}", len(names))
         summaries = re.findall(r"document_host vectors: compared checked=(\d+) fit=(\d+) stack=(\d+) floor=(\d+)", proc.stdout)
-        counts = re.findall(r"document_host vectors: compared count=(\d+) admission=(\d+)", proc.stdout)
+        counts = re.findall(r"document_host vectors: compared count=(\d+) admission=(\d+) window=(\d+) inter=(\d+) stop=(\d+)", proc.stdout)
         actual = tuple(map(int, summaries[0])) + tuple(map(int, counts[0])) if len(summaries) == 1 and len(counts) == 1 else ()
         if actual != expected or not all(expected):
             fail(f"tests -o:{mode}: vector counts do not match oracle {expected}: "
@@ -336,12 +371,29 @@ def example():
             fail(f"example -o:{mode}: missing success or clean tracking line")
         libs = run("otool", "-L", exe, label="otool").stdout.splitlines()
         found = {l.strip().split(" ")[0] for l in libs[1:] if l.strip().startswith("/")}
-        if found != {"/usr/lib/libSystem.B.dylib"}:
-            fail(f"example links beyond libSystem: {sorted(found)}")
+        allowed = {"/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/Metal.framework/Metal",
+                   "/System/Library/Frameworks/AppKit.framework/AppKit",
+                   "/System/Library/Frameworks/CoreText.framework/CoreText",
+                   "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+                   "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
+                   "/System/Library/Frameworks/Foundation.framework/Foundation"}
+        if not found <= allowed or "/usr/lib/libSystem.B.dylib" not in found:
+            fail(f"example links beyond the allowlist: {sorted(found)}")
     PASSED.append("example")
 
 
 OWNERS = {"decor", "document", "document_view", "editor", "heightmap", "highlight", "lasso", "rich", "stream", "vim"}
+
+
+def cleaned_common(common):
+    cleaned, i = [], 0
+    while i < len(common):
+        if common[i] == "--forbid" and common[i + 1] in ("vendor/gekko", "odin/rich_layout", "odin/rich_paint"):
+            i += 2
+            continue
+        cleaned.append(common[i])
+        i += 1
+    return tuple(cleaned)
 
 
 def deps():
@@ -353,8 +405,10 @@ def deps():
     lib = run(*base, PKG, *common, "--require", "odin/document_view", "--require", "odin/lasso",
               "--forbid", PKG / "example", "--forbid", PKG / "replay", "--forbid", PKG / "native",
               label="deps package")
-    ex = run(*base, PKG / "example", *common, "--require", PKG, "--require", "odin/document_view",
-             "--require", "odin/lasso", label="deps example")
+    ex = run(*base, PKG / "example", *cleaned_common(common), "--require", PKG, "--require", "odin/document_view",
+             "--require", "odin/lasso", "--require", PKG / "native", "--require", "vendor/gekko/window",
+             "--require", "vendor/gekko/gpu", "--require", "vendor/gekko/text", "--forbid", PKG / "replay",
+             label="deps example")
     # Replay is the headless closure: no native package and no rich layout/paint or Gekko. It must
     # not import vendor/raven (ITF is decoded with core facilities), which `common` forbids.
     rp = run(*base, PKG / "replay", *common, "--require", PKG, "--require", "odin/document_view",
@@ -362,14 +416,7 @@ def deps():
              label="deps replay")
     # The native package is the only closure that may reach rich_layout, rich_paint and Gekko.
     # Drop the paired "--forbid" flags that preceded the removed values.
-    cleaned, i = [], 0
-    while i < len(common):
-        if common[i] == "--forbid" and common[i + 1] in ("vendor/gekko", "odin/rich_layout", "odin/rich_paint"):
-            i += 2
-            continue
-        cleaned.append(common[i])
-        i += 1
-    ncommon = tuple(cleaned)
+    ncommon = cleaned_common(common)
     nat = run(*base, PKG / "native", *ncommon, "--require", PKG, "--require", "odin/rich_layout",
               "--require", "odin/rich_paint", "--require", "vendor/gekko/window",
               "--require", "vendor/gekko/gpu", "--require", "vendor/gekko/text",
@@ -380,6 +427,12 @@ def deps():
         for need in ("odin/document_view", "odin/lasso", "odin/vim"):
             if need not in dirs:
                 fail(f"deps {what}: expected owner package {need}, closure {sorted(dirs)}")
+        if "odin/document_host" not in dirs:
+            fail(f"deps {what}: closure lacks odin/document_host itself: {sorted(dirs)}")
+        if what in ("example", "native") and "odin/document_host/native" not in dirs:
+            fail(f"deps {what}: closure lacks odin/document_host/native: {sorted(dirs)}")
+        if what in ("package", "replay") and "odin/document_host/native" in dirs:
+            fail(f"deps {what}: closure must not contain odin/document_host/native: {sorted(dirs)}")
     for f in sorted((ROOT / PKG).glob("*.odin")):
         if f.name.endswith("_test.odin"):
             continue
@@ -389,6 +442,14 @@ def deps():
             if imp.startswith("../") and imp.split("/")[1] not in OWNERS:
                 fail(f"{f.name}: import {imp} is outside the approved owner set")
     run(sys.executable, "-B", "tests/gpu_boundary.py", label="gpu boundary")
+    # Reproduce both API limitations through public imports on the pinned
+    # dependencies. This test-only package stays outside the host closure.
+    for mode, flags in MODES:
+        probe = run("odin", "test", PKG / "upstream", "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD,
+                    f"-out:{OUT}/upstream-{mode}", label=f"upstream contracts {mode}")
+        finished(probe.stdout, f"upstream -o:{mode}", 2)
+        if "Memory tracking is enabled" not in probe.stdout:
+            fail(f"upstream -o:{mode}: missing allocation tracking")
     PASSED.append("deps")
 
 
@@ -577,6 +638,75 @@ def mutations_replay(focused):
             log(f"mutation {name} -o:{mode}: rejected with STATE_MISMATCH on {field!r}")
 
 
+PUB_MUTANTS = [
+    ("pub_serial_skip", "publication.odin", "s.sample_serial += 1", "s.sample_serial += 2", "serial"),
+]
+INT_MUTANTS = [
+    ("int_goal_reset", "rows.odin", "x, ok := stop_x(s, row, sel.head)", "x, ok := 0.0, true", "goalX"),
+]
+
+
+def mutations_model(focused, mutants, model, extra_argv):
+    for name, rel, old, new, field in mutants:
+        src = (ROOT / PKG / rel).read_text()
+        if src.count(old) != 1:
+            fail(f"mutant {name}: expected exactly one occurrence of {old!r} in {rel}")
+        trees = {}
+        for which in ("clean", "mutant"):
+            tree = OUT / "mutants" / name / which
+            shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
+                            ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs"))
+            shutil.copytree(ROOT / "vendor", tree / "vendor", symlinks=True)
+            if which == "mutant":
+                (tree / "odin/document_host" / rel).write_text(src.replace(old, new))
+            trees[which] = tree
+        for mode in ("none", "speed"):
+            clean = build_replay(trees["clean"], name + "-clean", mode)
+            mutant = build_replay(trees["mutant"], name + "-mutant", mode)
+            run(clean, *extra_argv, *focused, label=f"mutant {name} clean -o:{mode}")
+            result = run(mutant, *extra_argv, *focused, expect=None, label=f"mutant {name} mutant -o:{mode}")
+            if not replay_rejected(result, field):
+                fail(f"mutant {name} -o:{mode}: failure did not report a STATE_MISMATCH on {field!r}")
+            log(f"mutation {name} -o:{mode}: rejected with STATE_MISMATCH on {field!r}")
+
+
+DRAW_TRACES_CACHE = None
+
+
+def mutations_native_overlay():
+    """Single-change native mutant: selection backgrounds made transparent
+    must fail the published-path highlight probe in the render test."""
+    global DRAW_TRACES_CACHE
+    rel = "native/published.odin"
+    old = "color = rl.DEFAULT_SELECTION})"
+    new = "color = rl.Color{0, 0, 0, 0}})"
+    src = (ROOT / PKG / rel).read_text()
+    if src.count(old) != 1:
+        fail(f"native mutant: expected exactly one occurrence of {old!r} in {rel}")
+    if DRAW_TRACES_CACHE is None:
+        DRAW_TRACES_CACHE = draw_traces()
+    traces = DRAW_TRACES_CACHE
+    env = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": traces}
+    test = "document_host_native.host_text_renders_at_1x_and_2x_with_independent_probes"
+    for which in ("clean", "mutant"):
+        tree = OUT / "mutants" / "native_selection_bg" / which
+        shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
+                        ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
+        shutil.copytree(ROOT / "vendor", tree / "vendor", symlinks=True)
+        if which == "mutant":
+            (tree / PKG / rel).write_text(src.replace(old, new))
+        proc = run("odin", "test", tree / PKG / "native", "-vet", COLL.replace("=odin", "=" + str(tree / "odin")),
+                   "-o:none", "-debug", ONE, TRACK, FAIL_BAD, f"-define:ODIN_TEST_NAMES={test}",
+                   f"-out:{tree}/t", env=env, expect=0 if which == "clean" else None,
+                   label=f"native mutant {which}")
+        if which == "clean":
+            finished(proc.stdout, "native mutant clean", 1)
+        else:
+            if proc.returncode == 0 or "published highlight" not in proc.stdout:
+                fail("native mutant: failure did not name the published highlight probe")
+            log("mutation native_selection_bg: rejected with published highlight mismatch")
+
+
 def allocation():
     name = "document_host.allocation_fault_sweep_every_ordinal"
     for mode, flags in MODES:
@@ -634,7 +764,10 @@ def draw_traces():
 def native_render():
     """Credit native_render only on complete GPU evidence in both modes: all 16 native
     tests, tracked 1x/2x readbacks, settlement replay, and the finite window smoke."""
-    traces, marker = draw_traces()
+    global DRAW_TRACES_CACHE
+    if DRAW_TRACES_CACHE is None:
+        DRAW_TRACES_CACHE = draw_traces()
+    traces, marker = DRAW_TRACES_CACHE
     env = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": traces}
     for mode, flags in MODES:
         proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
@@ -770,6 +903,10 @@ def main():
     publication_replay(pub_focused, pub_rand, focused)
     interaction_replay()
     mutations_replay(focused)
+    mutations_model(pub_focused, PUB_MUTANTS, "publication", ["--model", "publication"])
+    int_focused = [OUT / "interaction-itf" / (n + ".itf.json") for n in ("retainedTest", "reverseCopyTest", "blurCaptureTest", "midpointTest")]
+    mutations_model(int_focused, INT_MUTANTS, "interaction", ["--model", "interaction"])
+    mutations_native_overlay()
     PASSED.append("mutations")
     allocation()
     native_render()

@@ -88,22 +88,22 @@ for vector in ("admission 8 6 0 0", "admission 0 6 2 0", "admission 0 6 0 2"):
 
 class Vectors:
     def read_text(self):
-        return "checked one\nchecked two\nfit one\nstack one\nfloor one\ncount one\nadmission one\n"
+        return "checked one\nchecked two\nfit one\nstack one\nfloor one\ncount one\nadmission one\nwindow one\ninter one\nstop one\n"
 
 
 def exercise(summary):
     ns = dict(test_names=lambda: ["case"], run=lambda *a, **kw: SimpleNamespace(stdout=summary),
               finished=lambda *a: None, fail=fail, re=re, PKG=Path("odin/document_host"),
               COLL="", MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="",
-              OUT=Path("/private/tmp"), PASSED=[], log=lambda s: None)
+              OUT=Path(".raven"), PASSED=[], log=lambda s: None)
     exec(compile(ast.Module(body=[function], type_ignores=[]), "check.py", "exec"), ns)
     ns["odin_tests"](Vectors())
 
 
-exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
+exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1")
 print("clean summary accepted")
 try:
-    exercise("document_host vectors: compared checked=1 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
+    exercise("document_host vectors: compared checked=1 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1")
 except GateFailure as error:
     assert "vector counts do not match oracle" in str(error), error
     print("single changed count rejected:", error)
@@ -111,8 +111,8 @@ else:
     raise AssertionError("incorrect count accepted")
 
 try:
-    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1\n"
-             "document_host vectors: compared checked=1 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
+    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1\n"
+             "document_host vectors: compared checked=1 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1")
 except GateFailure as error:
     assert "vector counts do not match oracle" in str(error), error
     print("conflicting vector summaries rejected:", error)
@@ -121,8 +121,8 @@ else:
 
 # Even identical duplicates must not conceal repeated or mixed test output.
 try:
-    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1\n"
-             "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1")
+    exercise("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1\n"
+             "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1")
 except GateFailure as error:
     assert "vector counts do not match oracle" in str(error), error
     print("duplicate matching vector summaries rejected:", error)
@@ -133,8 +133,8 @@ else:
 # exactly one summary and the full oracle count.
 for summary in (
     "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1",
-    "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=0",
-    "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=2",
+    "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=0 window=1 inter=1 stop=1",
+    "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=2 window=1 inter=1 stop=1",
 ):
     try:
         exercise(summary)
@@ -333,7 +333,7 @@ allocation = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.n
 def allocation_control(summary):
     ns = dict(run=lambda *a, **kw: SimpleNamespace(stdout=summary), finished=lambda *a: None,
               fail=fail, log=lambda s: None, re=re, PKG=Path("odin/document_host"), COLL="",
-              MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="", OUT=Path("/private/tmp"), PASSED=[])
+              MODES=(("none", ()),), ONE="", TRACK="", FAIL_BAD="", OUT=Path(".raven"), PASSED=[])
     exec(compile(ast.Module(body=[allocation], type_ignores=[]), "check.py", "exec"), ns)
     ns["allocation"]()
     assert ns["PASSED"] == ["allocation"]
@@ -520,7 +520,7 @@ def fake_native_run(*args, **kwargs):
         return SimpleNamespace(stdout="document_host window_smoke: ok frames=1 submitted=1 completed=1 "
                                "synthetic pointer, scroll, copy and edit rejection verified\n")
     return SimpleNamespace(stdout="")
-native_ns = dict(draw_traces=lambda: ("draw.txt", "draw replay ok"), run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
+native_ns = dict(DRAW_TRACES_CACHE=None, draw_traces=lambda: ("draw.txt", "draw replay ok"), run=fake_native_run, finished=lambda *a: None, fail=fail, log=lambda s: None,
                  re=re, NATIVE=Path("odin/document_host/native"), COLL="", ONE="", TRACK="",
                  FAIL_BAD="", OUT=Path(".raven"), MODES=(("none", ()),), PASSED=[])
 exec(compile(ast.Module(body=[native_render], type_ignores=[]), "check.py", "exec"), native_ns)
@@ -633,6 +633,9 @@ def main_control(pending):
              "publication_traces": group("publication traces", ("pub-focused", "pub-random")),
              "publication_replay": group("publication replay"),
              "interaction_replay": group("interaction replay"),
+             "OUT": Path(".raven"), "PUB_MUTANTS": [], "INT_MUTANTS": [],
+             "mutations_model": lambda _, __, name, flags: invoked.append(name + " mutations"),
+             "mutations_native_overlay": group("overlay mutations"),
              "mutations_replay": group("replay mutations"), "allocation": group("allocation"),
              "native_render": group("native"), "PASSED": [], "PENDING": pending,
              "LOG": Path.cwd() / ".raven/control/commands.log", "COMMANDS": [1, 2],
@@ -645,8 +648,9 @@ def main_control(pending):
         code = error.code
     else:
         raise AssertionError("main did not exit")
-    assert invoked[-8:] == ["quint", "replay", "publication traces", "publication replay",
-                            "interaction replay", "replay mutations", "allocation", "native"], invoked
+    assert invoked[-11:] == ["quint", "replay", "publication traces", "publication replay",
+                            "interaction replay", "replay mutations", "publication mutations",
+                            "interaction mutations", "overlay mutations", "allocation", "native"], invoked
     return code, json.loads(messages[-1])
 
 code, result = main_control(["publication missing"])
@@ -756,7 +760,7 @@ for vector in ("count 0 0 0", "count 10001 1 10000", "count 1 10 20"):
         raise AssertionError(f"invalid count vector accepted: {vector}")
 for summary in ("document_host vectors: compared checked=2 fit=1 stack=1 floor=1",
                 "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=2",
-                "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1\ndocument_host vectors: compared count=1 admission=1"):
+                "document_host vectors: compared checked=2 fit=1 stack=1 floor=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1\ndocument_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1"):
     try:
         exercise(summary)
     except GateFailure as error:
@@ -764,3 +768,13 @@ for summary in ("document_host vectors: compared checked=2 fit=1 stack=1 floor=1
     else:
         raise AssertionError(f"invalid count summary accepted: {summary}")
 print("count boundary, corruption and summary controls passed")
+
+for family in ("window", "inter", "stop"):
+    summary = ("document_host vectors: compared checked=2 fit=1 stack=1 floor=1\n"
+               "document_host vectors: compared count=1 admission=1 window=1 inter=1 stop=1")
+    try:
+        exercise(summary.replace(f"{family}=1", f"{family}=0"))
+    except GateFailure as error:
+        assert "vector counts do not match oracle" in str(error), error
+    else:
+        raise AssertionError(f"missing {family} coverage accepted")
