@@ -2,6 +2,7 @@
 #+build darwin
 package terminal_view
 
+import "core:fmt"
 import "core:testing"
 import "core:strings"
 import text "../../../vendor/gekko/text"
@@ -11,6 +12,7 @@ import "../../../vendor/gekko/ime"
 @(test)
 row_matches_layout :: proc(t: ^testing.T) {
 	parts := [?]string{"", "a", "日", "\t", "\u0301", "\x01", "\u0085", "\u2028"}
+	vector := 0
 	for prompt in parts {
 		for before in parts {
 			for insert in parts {
@@ -23,6 +25,15 @@ row_matches_layout :: proc(t: ^testing.T) {
 					}
 					defer layout_destroy(&layout)
 					n := len(layout.disp)
+					if #config(TERMINAL_BOUNDARY_VECTORS, false) {
+						flags: [5]u8
+						bounds := [5]int{0, 1, max(0, n-1), n, n+1}
+						for limit, i in bounds {
+							flags[i] = '1' if row_fits(prompt, before, insert, after, limit) else '0'
+						}
+						fmt.printfln("row %d %d %s", vector, n, string(flags[:]))
+					}
+					vector += 1
 					for bound in n-1 ..= n+1 {
 						if !testing.expect_value(t, row_fits(prompt, before, insert, after, bound), bound >= n) {
 							return

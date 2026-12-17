@@ -234,4 +234,5 @@ strip_vectors :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	geometry_vectors(t)
 }

@@ -1,4 +1,5 @@
 """Run real terminal gates. Only a fresh, fully executed suite may enter review."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,10 +23,47 @@ GATES = {
 }
 
 
+def inputs():
+    # Hash uncommitted sources too. A commit during verification is harmless
+    # if the working files and checked-out submodule revisions are unchanged.
+    files = {}
+    for root in ("odin", "tests", "scripts", ".riela/workflows/terminal-parity"):
+        for path in Path(root).rglob("*"):
+            if path.is_symlink():
+                files[str(path)] = "link " + os.readlink(path)
+            elif path.is_file() and path.suffix != ".pyc":
+                files[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+    files["mise.toml"] = hashlib.sha256(Path("mise.toml").read_bytes()).hexdigest()
+    for dep in ("vendor/gekko", "vendor/raven"):
+        files[dep] = subprocess.check_output(
+            ["git", "-C", dep, "rev-parse", "HEAD"], text=True).strip()
+    return files
+
+
+def check_inputs(original):
+    current = inputs()
+    changed = sorted(k for k in original.keys() | current.keys() if original.get(k) != current.get(k))
+    if changed:
+        raise ValueError("terminal verification inputs changed: " + ", ".join(changed))
+
+
+def validate_vectors(text):
+    for namespace, suite, count in [
+        ("HopCells", "", 3072), ("Parity", "", 6561), ("Parity", "", 243),
+        ("Parity", "tied-", 102), ("Parity", "revision-", 12), ("Parity", "row-", 4096),
+    ]:
+        for mode in ("none", "speed"):
+            line = f"{namespace} {suite}{mode} matched {count} Lean decisions"
+            if text.splitlines().count(line) != 1:
+                raise ValueError(f"missing or repeated boundary comparison: {line}")
+
+
 def validate(task, text, start):
     for marker in GATES[task]:
         if marker not in text:
             raise ValueError(f"{task} missing {marker}")
+    if task == "verify:terminal-native":
+        validate_vectors(text)
     if task == "verify:terminal-emphasis":
         matches = re.findall(r"^manifest: (.+)$", text, re.M)
         if len(matches) != 2 or matches[0] != matches[1]:
@@ -71,6 +109,8 @@ def main():
     passed = False
     with index.open("w") as out:
         try:
+            original = inputs()
+            (run / "inputs.json").write_text(json.dumps(original, sort_keys=True))
             for task in GATES:
                 log = run / (task.replace(":", "-") + ".log")
                 print(task, log, file=out, flush=True)
@@ -82,9 +122,10 @@ def main():
                 if status:
                     break
                 validate(task, log.read_text(), start)
+                check_inputs(original)
             else:
                 passed = True
-        except (ValueError, KeyError, TypeError, OSError, subprocess.TimeoutExpired) as exc:
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
             print(exc, file=out)
     print(json.dumps(dict(passed=passed, log=str(index))))
 

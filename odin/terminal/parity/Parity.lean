@@ -302,3 +302,77 @@ theorem editAdvancesOnce (s : Editable) (lo hi cap : Nat) (ins : List UInt8)
   rw [List.take_append_of_le_length hlen, List.take_take, Nat.min_eq_left front]
 
 end Parity
+
+namespace Parity
+
+-- Saturate by attempting every delivery through recordTied. Never construct
+-- an unreachable bucket with 33 members. Probe each prior identity and a fresh one.
+def admissionVectors : IO Unit := do
+  for n in [0, 1, 31, 32, 33] do
+    let seen := (List.range n).foldl (fun s k => (recordTied s k).1) []
+    for probe in List.range (n + 1) do
+      let (final, accepted) := recordTied seen probe
+      let ids := String.join (final.map fun k => s!" {k}")
+      IO.println s!"tied {n} {probe} {accepted} {final.length}{ids}"
+  let cap : Nat := 2^64 - 1
+  for cmd in ["run", "cd"] do
+    for rev in [0, 1, cap-3, cap-2, cap-1, cap] do
+      -- Use the unbounded side of twoRevisions to check Odin's subtraction.
+      let issued := decide (rev + 1 + 1 ≤ cap)
+      let submitted := if issued then rev + 1 else rev
+      let completed := if issued then submitted + 1 else submitted
+      IO.println s!"revision {cmd} {rev} {issued} {submitted} {completed}"
+
+end Parity
+
+namespace Parity
+
+-- In the same order as row_matches_layout. Distinct UTF-8 controls of
+-- lengths one, two and three all render as a single replacement.
+def rowVectors : IO Unit := do
+  let parts : List (List Atom) :=
+    [[], [.glyph 1 1], [.glyph 3 2], [.tab], [.glyph 2 0],
+     [.replacement], [.replacement], [.replacement]]
+  let mut i := 0
+  for prompt in parts do
+    for left in parts do
+      for inserted in parts do
+        for right in parts do
+          let n := (expand 0 (prompt ++ left ++ inserted ++ right)).length
+          let bounds := [0, 1, n - 1, n, n + 1]
+          let flags := String.join (bounds.map fun b => if n ≤ b then "1" else "0")
+          IO.println s!"row {i} {n} {flags}"
+          i := i + 1
+
+end Parity
+
+namespace Parity
+
+def geometryVectors : IO Unit := do
+  for limit in [0, 1, 7] do
+    for saved in [0, 1, limit-1, limit, limit+1] do
+      IO.println s!"strip restore {limit} {saved} {min saved limit}"
+  for width in [1, 4095, 4096, 4097, 262143, 262144, 262145] do
+    let origin := 17
+    let hi := origin + width
+    for a in [0, origin-1, origin, hi-1] do
+      for b in [hi, hi+1] do
+        let probes := [0, 1, width-1, width, width+1]
+        let flags := String.join (probes.map fun x =>
+          if x < width ∧ a ≤ origin+x ∧ origin+x < b then "1" else "0")
+        IO.println s!"strip rebase {width} {a} {b} {flags}"
+    for b in [origin+1, max (origin+1) (hi-1)] do
+      let flags := String.join ([0, 1, width-1, width, width+1].map fun x =>
+        if x < width ∧ origin+x < b then "1" else "0")
+      IO.println s!"strip rebase {width} 0 {b} {flags}"
+  for scale in [1, 2] do
+    for l in [0, 1, 37] do
+      for w in [0, 1, 4095, 4096, 4097, 8191, 8192] do
+        let r := l+w
+        let mid := stripEnd l r
+        let probes := [0, l, mid-1, mid, mid+1, r-1, r, r+1]
+        let flags := String.join (probes.map fun x =>
+          if l ≤ x ∧ x < mid then "L" else if mid ≤ x ∧ x < r then "R" else "-")
+        IO.println s!"strip partition {scale} {l} {w} {flags}"
+
+end Parity

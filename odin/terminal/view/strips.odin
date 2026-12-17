@@ -14,6 +14,14 @@ strip_end :: proc(a, right: int) -> int {
 }
 
 @(private)
+strip_clip :: #force_inline proc(target: Strip_Coverage, a, b: int) -> gm.Rect {
+	c, size, px := target.content, target.size, target.pixels
+	x := max(c.x, f64(a)*size.x/f64(px.x))
+	end := min(c.x+c.w, f64(b)*size.x/f64(px.x))
+	return {x, c.y, end-x, c.h}
+}
+
+@(private)
 prepare_strips :: proc(v: ^View, e: ^Row_Entry, target: Strip_Coverage) -> bool {
 	c, size, px := target.content, target.size, target.pixels
 	if !pixels_ok(px.x, px.y) || size.x <= 0 || size.y <= 0 {return false}
@@ -29,9 +37,7 @@ prepare_strips :: proc(v: ^View, e: ^Row_Entry, target: Strip_Coverage) -> bool 
 	a := box.left
 	for &slot in slots {
 		b := strip_end(a, box.right)
-		x := max(c.x, f64(a)*size.x/f64(px.x))
-		end := min(c.x+c.w, f64(b)*size.x/f64(px.x))
-		slot.clip = {x, c.y, end-x, c.h}
+		slot.clip = strip_clip(target, a, b)
 		q.clip = slot.clip
 		got, valid := gm.quad_pixel_box(q, size.x, size.y, px.x, px.y)
 		if !valid || got.left != a || got.right != b || got.top != box.top || got.bottom != box.bottom {
