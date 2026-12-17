@@ -33,6 +33,36 @@ nonfinite_dimensions_meta :: proc(state: rawptr, pg: u32) -> (page.Page_Meta, bo
 	return {}, false
 }
 
+// Exhaustion must not reuse a geometry frame or partially change its transform.
+@(test)
+test_layout_frame_exhaustion_is_transactional :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	v := view_of(h)
+	v.frame = max(u64) - 1
+	v.layout.frame = v.frame
+	last_pane := v.pane
+	last_pane.x += 1
+	testing.expect_value(t, set_viewport(h, last_pane, v.target), Error.None)
+	testing.expect_value(t, v.frame, max(u64))
+	testing.expect_value(t, v.layout.frame, max(u64))
+	testing.expect(t, v.pane == last_pane, "last available frame commits its transform")
+	old_pane, old_card, old_layout := v.pane, v.card, v.layout
+	testing.expect_value(t, set_card_size(h, old_card + 1), Error.Overflow)
+	testing.expect(t, v.card == old_card && v.layout == old_layout, "failed reflow preserves layout")
+	pane := old_pane
+	pane.x += 1
+	testing.expect_value(t, set_viewport(h, pane, v.target), Error.Overflow)
+	testing.expect(t, v.pane == old_pane && v.layout == old_layout, "failed origin change preserves transform")
+	testing.expect_value(t, set_viewport(h, old_pane, v.target), Error.None)
+	testing.expect_value(t, v.frame, max(u64))
+}
+
 // Non-finite dimensions must not enter layout arithmetic.
 @(test)
 test_nonfinite_dimensions_use_fallback_aspect :: proc(t: ^testing.T) {
@@ -381,6 +411,74 @@ snapshot_token :: proc(h: Handle) -> rd.Token {
 	return s.token
 }
 
+// A later stroke on the same page can reuse the samples buffer. An old event
+// must not consume the later completion, even when page and sample count match.
+@(test)
+test_old_lasso_cannot_consume_new_same_page_completion :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	testing.expect_value(t, set_mode(h, .Select), Error.None)
+	first_down := pointer_down(h, grid.Point{10, 10})
+	pointer_move(h, first_down.capture, grid.Point{60, 80})
+	first := pointer_up(h, first_down.capture, grid.Point{60, 80})
+	if !testing.expect_value(t, first.event.kind, Event_Kind.Lasso_Done) {return}
+	second_down := pointer_down(h, grid.Point{10, 10})
+	pointer_move(h, second_down.capture, grid.Point{60, 80})
+	second := pointer_up(h, second_down.capture, grid.Point{60, 80})
+	if !testing.expect_value(t, second.event.kind, Event_Kind.Lasso_Done) {return}
+	testing.expect_value(t, first.event.page, second.event.page)
+	testing.expect_value(t, len(first.event.points), len(second.event.points))
+	testing.expect(t, first.event.serial != second.event.serial, "each stroke has a distinct serial")
+	_, _, old_err := extract(h, first.event, env.alloc)
+	testing.expect_value(t, old_err, Error.Stale)
+	sel, found, new_err := extract(h, second.event, env.alloc)
+	testing.expect_value(t, new_err, Error.None)
+	if found {page.selection_destroy(&sel)}
+	_, _, repeat_err := extract(h, second.event, env.alloc)
+	testing.expect_value(t, repeat_err, Error.Stale)
+}
+
+@(test)
+test_take_dirty_expires_lasso_completion :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	testing.expect_value(t, set_mode(h, .Select), Error.None)
+	// Establish that this fixture can extract an identical completed stroke.
+	control_down := pointer_down(h, grid.Point{10, 10})
+	pointer_move(h, control_down.capture, grid.Point{60, 80})
+	control := pointer_up(h, control_down.capture, grid.Point{60, 80})
+	if !testing.expect_value(t, control.event.kind, Event_Kind.Lasso_Done) {return}
+	sel, found, control_err := extract(h, control.event, env.alloc)
+	if found {page.selection_destroy(&sel)}
+	if !testing.expect_value(t, control_err, Error.None) {return}
+	down := pointer_down(h, grid.Point{10, 10})
+	pointer_move(h, down.capture, grid.Point{60, 80})
+	up := pointer_up(h, down.capture, grid.Point{60, 80})
+	if !testing.expect_value(t, up.event.kind, Event_Kind.Lasso_Done) {return}
+	_, dirty_err := take_dirty(h)
+	testing.expect_value(t, dirty_err, Error.None)
+	_, _, err := extract(h, up.event, env.alloc)
+	testing.expect_value(t, err, Error.Stale)
+	// Expiring one completion must not prevent a later one from being used.
+	recovery_down := pointer_down(h, grid.Point{10, 10})
+	pointer_move(h, recovery_down.capture, grid.Point{60, 80})
+	recovery := pointer_up(h, recovery_down.capture, grid.Point{60, 80})
+	if !testing.expect_value(t, recovery.event.kind, Event_Kind.Lasso_Done) {return}
+	sel, found, err = extract(h, recovery.event, env.alloc)
+	if found {page.selection_destroy(&sel)}
+	testing.expect_value(t, err, Error.None)
+}
+
 @(test)
 test_press_origin_survives_a_pane_move_and_clip_changes_retire_browse :: proc(t: ^testing.T) {
 	env: Env
@@ -410,6 +508,20 @@ test_press_origin_survives_a_pane_move_and_clip_changes_retire_browse :: proc(t:
 	testing.expect_value(t, set_viewport(h, Bounds{10, 20, 248, 200}, tp), Error.None)
 	up := pointer_up(h, down.capture, grid.Point{20, 30})
 	testing.expect_value(t, up.event.kind, Event_Kind.Page_Activated) // an equal viewport keeps the press
+	// Changing only the inherited clip invalidates a Browse press even when the
+	// release remains inside both clips. The release must still refresh hover.
+	down = pointer_down(h, grid.Point{20, 30})
+	testing.expect(t, down.capture.serial != 0, "press before clip change")
+	before, _ = snapshot(h)
+	tp.clip = {15, 25, 380, 370}
+	testing.expect_value(t, set_viewport(h, Bounds{10, 20, 248, 200}, tp), Error.None)
+	after, _ = snapshot(h)
+	testing.expect(t, after.frame > before.frame, "clip change advances the frame")
+	up = pointer_up(h, down.capture, grid.Point{20, 30})
+	testing.expect(t, up.release_capture, "stale press releases capture")
+	testing.expect(t, up.event.kind != Event_Kind.Page_Activated, "stale press cannot activate")
+	after, _ = snapshot(h)
+	testing.expect(t, after.has_hover, "release refreshes hover after cancellation")
 	// A target scale outside f32 range is rejected before any demand is published.
 	bad := tp
 	bad.logical = {1e-300, 1e-300} // scale 4e302 overflows f32

@@ -73,7 +73,9 @@ focus_step :: proc(doc: grid.Document, cols: u32, focus: u32, dir: Dir) -> (next
 // oversized row keeps a viewport already inside it, otherwise exposes its nearest edge.
 nearest_offset :: proc(s: f64, row: u64, d, height, max_scroll: f64) -> f64 {
 	a := f64(row) * d
-	b := f64(row + 1) * d
+	// Convert before adding: the public query accepts u64, including its maximum.
+	// Actual grid rows are bounded by u32, so this is exact for view inputs.
+	b := (f64(row) + 1) * d
 	lo := min(a, b - height)
 	hi := max(a, b - height)
 	lo = min(max(lo, 0), max_scroll)

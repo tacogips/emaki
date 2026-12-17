@@ -9,6 +9,110 @@ import check
 
 
 class GateTests(unittest.TestCase):
+    def test_oracle_staging_supplies_vendor_for_relative_imports(self):
+        # Match the failed oracle-build layout, including an external .raven.
+        # Inspect the real staging function immediately before compilation.
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            checkout = base / "checkout"
+            package = checkout / "odin" / "catalog_view"
+            package.mkdir(parents=True)
+            (package / "nav.odin").write_text("package catalog_view\n")
+            for name in ("pdf_reader", "pdf_cache"):
+                (checkout / "odin" / name).mkdir()
+            vendor = checkout / "vendor"
+            for name in ("paths", "images", "gpu", "text"):
+                (vendor / "gekko" / name).mkdir(parents=True)
+            here = checkout / "tests" / "catalog-view"
+            (here / "oracle").mkdir(parents=True)
+            (here / "oracle" / "main.odin").write_text("#+test\npackage main\n")
+            external = base / "external"
+            external.mkdir()
+            alias = checkout / ".raven"
+            alias.symlink_to(external, target_is_directory=True)
+            gate = mock.Mock()
+
+            def inspect_build(g, tag, staged_root, driver, binary, nav, *, production_alias):
+                self.assertEqual(tag, "oracle")
+                self.assertTrue(production_alias)
+                check.validate_oracle_alias(staged_root, driver, package, vendor)
+                for source_package, dependency in (("pdf_reader", "paths"),
+                                                   ("pdf_cache", "images"),
+                                                   ("catalog_view", "gpu"),
+                                                   ("pdf_reader", "text")):
+                    lexical = staged_root / "odin" / source_package / ".." / ".." / "vendor" / "gekko" / dependency
+                    self.assertEqual(lexical.resolve(), (vendor / "gekko" / dependency).resolve())
+                    self.assertTrue(lexical.is_dir())
+                (staged_root / "vendor").unlink()
+                with self.assertRaisesRegex(check.Fail, "vendor tree"):
+                    check.validate_oracle_alias(staged_root, driver, package, vendor)
+                raise check.Fail("reached oracle build boundary")
+
+            with mock.patch.multiple(check, ROOT=checkout, PKG=package, HERE=here, RAVEN=alias), \
+                 mock.patch.object(check, "build_oracle", side_effect=inspect_build):
+                with self.assertRaisesRegex(check.Fail, "reached oracle build boundary"):
+                    check.stage_oracle(gate, base / "cases.txt")
+
+    def test_oracle_alias_requires_checkout_package(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checkout = root / "checkout"
+            package = checkout / "odin" / "catalog_view"
+            package.mkdir(parents=True)
+            vendor = checkout / "vendor"
+            vendor.mkdir()
+            stage = root / "stage"
+            driver = stage / "x" / "y" / "oracle"
+            driver.mkdir(parents=True)
+            (stage / "odin").symlink_to(checkout / "odin", target_is_directory=True)
+            (stage / "vendor").symlink_to(vendor, target_is_directory=True)
+            check.validate_oracle_alias(stage, driver, package, vendor)
+            other = root / "other" / "catalog_view"
+            other.mkdir(parents=True)
+            with self.assertRaisesRegex(check.Fail, "does not resolve"):
+                check.validate_oracle_alias(stage, driver, other, vendor)
+            with self.assertRaisesRegex(check.Fail, "does not resolve"):
+                check.validate_oracle_alias(stage / "x", driver, package, vendor)
+            with self.assertRaisesRegex(check.Fail, "vendor tree"):
+                check.validate_oracle_alias(stage, driver, package, other)
+
+    def test_control_mirror_resolves_symlinked_raven_before_build(self):
+        # Exercise staging through the same alias shape as an external .raven.
+        # Stop at the build boundary: executable behavior belongs to check.py.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            checkout = root / "checkout"
+            for name in ("page", "page_catalog", "catalog_view"):
+                (checkout / "odin" / name).mkdir(parents=True)
+            package = checkout / "odin" / "catalog_view"
+            (package / "nav.odin").write_text("package catalog_view\n")
+            here = checkout / "tests" / "catalog-view"
+            (here / "oracle").mkdir(parents=True)
+            (here / "oracle" / "main.odin").write_text("#+test\npackage main\n")
+            external = root / "external"
+            external.mkdir()
+            alias = checkout / ".raven"
+            alias.symlink_to(external, target_is_directory=True)
+            (external / "mirror").mkdir()
+            gate = mock.Mock()
+            gate.evidence = external
+
+            def inspect_build(g, tag, staged_root, driver, binary, nav):
+                self.assertEqual(tag, "control-baseline")
+                self.assertEqual(staged_root, staged_root.resolve())
+                self.assertEqual(driver, driver.resolve())
+                self.assertEqual(driver.parents[2], staged_root)
+                raise check.Fail("reached canonical build")
+
+            with mock.patch.object(check, "ROOT", checkout), \
+                 mock.patch.object(check, "PKG", package), \
+                 mock.patch.object(check, "HERE", here), \
+                 mock.patch.object(check, "RAVEN", alias), \
+                 mock.patch.object(check.tempfile, "mkdtemp", return_value=str(alias / "mirror")), \
+                 mock.patch.object(check, "build_oracle", side_effect=inspect_build):
+                with self.assertRaisesRegex(check.Fail, "reached canonical build"):
+                    check.stage_controls(gate, [], {}, {})
+
     def test_window_and_focus_references_against_enumerated_pages(self):
         # Derive slots from a concrete page list rather than the arithmetic
         # used by the oracle. Exercise empty/reversed windows and both ends.
@@ -48,6 +152,16 @@ class GateTests(unittest.TestCase):
             check.native_test_inventory([baseline + one], baseline)
         with self.assertRaisesRegex(check.Fail, "malformed or duplicated"):
             check.native_test_inventory([baseline + "@(test)\n"], baseline)
+
+    def test_gpu_source_must_be_part_of_counted_inventory(self):
+        gpu = ("@(test)\ntest_gpu_pixels_1x :: proc(t: ^testing.T) {}\n"
+               "@(test)\ntest_gpu_pixels_2x :: proc(t: ^testing.T) {}\n")
+        others = "".join(f"@(test)\nother{i} :: proc(t: ^testing.T) {{}}\n" for i in range(8))
+        self.assertEqual(check.native_test_inventory([others, gpu], gpu), 10)
+        decoys = others + "".join(
+            f"@(test)\ndecoy{i} :: proc(t: ^testing.T) {{}}\n" for i in range(2))
+        with self.assertRaisesRegex(check.Fail, "GPU test source is absent"):
+            check.native_test_inventory([decoys], gpu)
 
     def test_nested_comments_cannot_supply_gpu_inventory(self):
         one = "@(test)\ntest_gpu_pixels_1x :: proc(t: ^testing.T) {}\n"

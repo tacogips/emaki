@@ -619,6 +619,9 @@ same_geometry :: proc(a, b: grid.Layout) -> bool {
 commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 	if !v.has_pane || !(v.pane.width > 0) {
 		if v.has_layout || len(v.cells) > 0 {
+			if v.frame == max(u64) {
+				return .Overflow
+			}
 			v.has_layout = false
 			clear(&v.cells)
 			v.span = {}
@@ -643,7 +646,7 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 		s = 0
 	}
 	s = min(s, ms)
-	next, lok := grid.layout(v.doc, grid.Viewport{v.pane.width, height, s}, v.card, GAP, v.frame + 1)
+	next, lok := grid.layout(v.doc, grid.Viewport{v.pane.width, height, s}, v.card, GAP, v.frame)
 	if !lok {
 		return .Geometry
 	}
@@ -656,6 +659,10 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 		v.max_scroll = ms
 		return .None
 	}
+	if v.frame == max(u64) {
+		return .Overflow
+	}
+	next.frame = v.frame + 1
 	span, sok := grid.visible_pages(next)
 	if !sok {
 		return .Geometry
@@ -721,6 +728,10 @@ set_viewport :: proc(h: Handle, pane: Bounds, target: rd.Frame_Params) -> (err: 
 	old_clip := outer_clip(v)
 	old_frame := v.frame
 	v.pane, v.has_pane, v.target, v.has_target = pane, true, target, true
+	if old_frame == max(u64) && (outer_clip(v) != old_clip || op.x != pane.x || op.y != pane.y) {
+		v.pane, v.has_pane, v.target, v.has_target = op, ohp, ot, oht
+		return .Overflow
+	}
 	if lerr := commit_layout(v, v.scroll); lerr != .None {
 		v.pane, v.has_pane, v.target, v.has_target = op, ohp, ot, oht
 		return lerr
@@ -963,6 +974,9 @@ take_dirty :: proc(h: Handle) -> (dirty: bool, err: Error) {
 	if v == nil {
 		return false, .Stale
 	}
+	// This is a mutating entry even when the dirty bit is already clear.
+	// Expire the borrowed lasso completion before returning to the caller.
+	begin(v)
 	dirty = v.dirty || v.mailbox.dirty
 	v.dirty = false
 	v.mailbox.dirty = false

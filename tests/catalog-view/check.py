@@ -422,17 +422,18 @@ def stage_lean(g, cases_path):
     return parse_results(out, "lean-oracle")
 
 
-def build_oracle(g, tag, root, drv, binary, nav):
+def build_oracle(g, tag, root, drv, binary, nav, *, production_alias=False):
     root = root.resolve()
     driver = drv / "main.odin"
     staged = root / "odin/catalog_view/nav.odin"
-    if drv.resolve().parents[2] != root or staged.resolve() != staged or driver.resolve() != driver:
+    expected_staged = (PKG / "nav.odin").resolve() if production_alias else staged
+    if drv.resolve().parents[2] != root or staged.resolve() != expected_staged or driver.resolve() != driver:
         raise Fail(f"{tag}: noncanonical driver or implementation")
     original = (HERE / "oracle/main.odin").read_bytes()
     if not original.startswith(b"#+test\n"):
         raise Fail("missing test guard on oracle")
-    required = {driver: original.split(b"\n", 1)[1], staged: nav.encode()}
-    if root != ROOT:
+    required = {driver: original.split(b"\n", 1)[1], expected_staged: nav.encode()}
+    if root != ROOT and not production_alias:
         for package in ("page", "page_catalog"):
             for path in (ROOT / "odin" / package).glob("*.odin"):
                 if not path.name.endswith("_test.odin"):
@@ -447,30 +448,41 @@ def build_oracle(g, tag, root, drv, binary, nav):
     files = {Path(name).resolve() for name in json.loads(report.read_text())["source_files"]}
     if not required.keys() <= files:
         raise Fail(f"{tag}: missing compiled sources {required.keys() - files}")
-    if root != ROOT:
+    if root != ROOT and not production_alias:
         mixed = {p for p in files if p.is_relative_to(ROOT) and p not in required}
         if mixed:
             raise Fail(f"{tag}: mixed dependencies {mixed}")
     for path, content in required.items():
         if path.read_bytes() != content:
             raise Fail(f"{tag}: compiled source changed {path}")
-    g.facts[f"{tag}_digests"] = {str(path.relative_to(root)): sha256(data)
-                                 for path, data in required.items()}
+    g.facts[f"{tag}_digests"] = {str(path): sha256(data) for path, data in required.items()}
+
+
+def validate_oracle_alias(root, driver, package, vendor):
+    """Require the staged import to resolve to this checkout, even through .raven."""
+    root, driver, package = root.resolve(), driver.resolve(), package.resolve()
+    if driver.parents[2] != root or (driver / "../../../odin/catalog_view").resolve() != package:
+        raise Fail("staged oracle does not resolve to the checkout package")
+    if (root / "vendor").resolve() != vendor.resolve():
+        raise Fail("staged oracle does not resolve to the checkout vendor tree")
 
 
 def stage_oracle(g, cases_path):
-    """Stage the driver exactly three directories below the checkout root, minus its #+test line."""
-    run = Path(tempfile.mkdtemp(prefix="catalog-view-oracle.", dir=RAVEN))
-    drv = run / "oracle"
-    drv.mkdir()
+    """Stage a driver under .raven with imports bound to the real checkout."""
+    run = Path(tempfile.mkdtemp(prefix="catalog-view-oracle.", dir=RAVEN)).resolve()
+    (run / "odin").symlink_to(ROOT / "odin", target_is_directory=True)
+    # Relative imports may resolve through the lexical staged package path.
+    (run / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    drv = run / "x" / "y" / "oracle"
+    drv.mkdir(parents=True)
     src = (HERE / "oracle" / "main.odin").read_text().splitlines(keepends=True)
     if src[0].strip() != "#+test":
         raise Fail("oracle/main.odin lost #+test")
     (drv / "main.odin").write_text("".join(src[1:]))
-    if drv.resolve().parents[2] != ROOT or (drv / "../../../odin/catalog_view").resolve() != PKG:
-        raise Fail("staged oracle is not exactly three directories below the checkout root")
+    validate_oracle_alias(run, drv, PKG, ROOT / "vendor")
     binary = run / "oracle.bin"
-    build_oracle(g, "oracle", ROOT, drv, binary, (PKG / "nav.odin").read_text())
+    build_oracle(g, "oracle", run, drv, binary, (PKG / "nav.odin").read_text(),
+                 production_alias=True)
     g.facts["oracle_staged_sha256"] = sha256((drv / "main.odin").read_bytes())
     _, out, _ = g.run("oracle-run", [binary, "run", cases_path])
     return parse_results(out, "odin-oracle")
@@ -478,7 +490,7 @@ def stage_oracle(g, cases_path):
 
 def stage_controls(g, cases, expected, clean):
     """Matching baseline on a staged mirror, then one mutation at a time with an exact diff."""
-    mirror = Path(tempfile.mkdtemp(prefix="catalog-view-mirror.", dir=RAVEN))
+    mirror = Path(tempfile.mkdtemp(prefix="catalog-view-mirror.", dir=RAVEN)).resolve()
     for sub in ("odin/page", "odin/page_catalog"):
         shutil.copytree(ROOT / sub, mirror / sub, ignore=shutil.ignore_patterns("*_test.odin", "*.md", "*.py", "*.lean", "*.qnt"))
     cases_path = g.evidence / "cases.txt"
@@ -597,6 +609,8 @@ def native_test_inventory(sources, gpu_source):
     if expected < 10:
         raise Fail(f"only {expected} native tests found")
     gpu_source = strip_comments_odin(gpu_source, mask_literals=True)
+    if gpu_source not in cleaned:
+        raise Fail("GPU test source is absent from native test inventory")
     for name in ("test_gpu_pixels_1x", "test_gpu_pixels_2x"):
         if not re.search(r"^@\(test\)\s*" + name + r"\s*::\s*proc\b", gpu_source, re.M):
             raise Fail(f"required GPU test {name} is missing")
