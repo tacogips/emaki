@@ -10,6 +10,7 @@ package rich_editor
 
 import "core:time"
 import NS "core:sys/darwin/Foundation"
+import rp "../rich_paint"
 import window "../../vendor/gekko/window"
 
 Reading_Session_Status :: enum {
@@ -380,6 +381,11 @@ session_finish :: proc(
 	return r
 }
 
+// One main-thread owner supplies stable panel, allocator and backing memory,
+// title, handler context, callback code and provider context through return.
+// The handler receives `user`; the media draw receives `media.user`.
+// Six-argument calls remain valid: a nil draw leaves media slots empty even
+// with a non-nil media.user. Never attach a media observer during the call.
 run_reading_session :: proc(
 	p: ^Panel,
 	title: string,
@@ -387,6 +393,7 @@ run_reading_session :: proc(
 	handler: Reading_Handler,
 	keys: []Reading_Key,
 	timeout_ms: u32,
+	media := rp.Media_Provider{},
 ) -> Reading_Session_Result {
 	r := Reading_Session_Result{status = .Invalid, err = .Invalid, safe = true}
 	if p == nil || !p.ready {
@@ -436,7 +443,7 @@ run_reading_session :: proc(
 	result, _ := run_window_impl(
 		p,
 		{title = title, width = 820, height = 720, activate = true},
-		{user = user, viewport = reading_viewport},
+		{user = user, viewport = reading_viewport, media = media},
 		handler,
 		&sess,
 	)
@@ -480,8 +487,16 @@ session_service :: proc(h: ^Host) {
 		window.request_close(w)
 		return
 	}
-	if !sess.seen_active || !h.active {
-		return // wait for first active focus; the deadline keeps running
+	// First-focus evidence: delivered focus (host_focus) or a proven live
+	// presentation. A harness window that never becomes key still presents
+	// genuinely; synthetic dispatch needs no key focus. A later delivered
+	// focus loss still interrupts through host_focus.
+	if !sess.seen_active && snap.submitted > 0 && snap.finished == snap.submitted &&
+	   snap.completed == snap.submitted && snap.failed == 0 {
+		sess.seen_active = true
+	}
+	if !sess.seen_active {
+		return // wait for first active focus or presentation; the deadline keeps running
 	}
 	cm, cok := window.current_metrics(w)
 	sample := Session_Sample {
@@ -492,11 +507,19 @@ session_service :: proc(h: ^Host) {
 		finished  = snap.finished,
 		completed = snap.completed,
 		errors    = snap.failed,
-		stable    = cok && cm == h.metrics && !w.metrics_stale,
+		// metrics_stale is not part of stable: Gekko sets it on every geometry
+		// notification but clears it only when publishing changed metrics, so
+		// a no-op notification (creation-time backing/screen) leaves it set
+		// forever. A real geometry change is already excluded by `clean`:
+		// the same notification sets w.dirty, and the next frame cycle
+		// publishes before drawing (resize invalidates the epoch).
+		stable    = cok && cm == h.metrics,
 		drained   = frames_drained(&h.frames),
 		clean     = !h.panel.dirty && h.panel.acked == h.panel.generation &&
 			is_current(h.panel) && !h.frames.deferred && !w.dirty && !w.deferred_display,
-		active    = h.active,
+		// seen_active is guaranteed by the return above; a delivered focus
+		// loss after it latches .Interrupted in host_focus and fails h.
+		active    = sess.seen_active,
 		fatal     = h.failed,
 	}
 	switch session_observe(&sess.state, sample) {
