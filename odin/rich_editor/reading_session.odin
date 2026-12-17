@@ -83,11 +83,13 @@ Session_Decision :: enum {
 	Failed,
 }
 
+@(private)
 session_ticket_equal :: proc(a, b: Session_Ticket) -> bool {
 	return a.epoch == b.epoch && a.gen == b.gen && a.inc == b.inc && a.seq == b.seq
 }
 
 // Mirrors `eligible` in Session.lean exactly.
+@(private)
 session_eligible :: proc(s: Session_State, x: Session_Sample) -> bool {
 	return(
 		x.stable && x.drained && x.clean && x.active &&
@@ -161,6 +163,7 @@ session_invalidate :: proc(s: ^Session_State) {
 }
 
 // Native close / interruption before close intent is absorbing failure.
+@(private)
 session_stop :: proc(s: ^Session_State) {
 	if !s.closed {
 		s.failed = true
@@ -225,6 +228,7 @@ session_key_done :: proc(s: ^Session_State, ok: bool) -> bool {
 
 // Scalar preflight shared by the entry point and the differential vectors.
 // Returns (status, err); status Incomplete with err None means acceptable.
+@(private)
 session_args_check :: proc(
 	title_len: int,
 	n_keys: int,
@@ -286,11 +290,13 @@ Reading_Session :: struct {
 	host_err:               Error,
 	host_failed:            bool,
 	leaked:                 bool,
+	up_remaining:           bool,
 	quarantined:            bool,
 	gpu_failed_final:       u32,
 	timed_out:              bool,
 }
 
+@(private)
 session_expired :: proc(sess: ^Reading_Session) -> bool {
 	return time.tick_since(sess.start) >= time.Duration(sess.budget_ns)
 }
@@ -305,6 +311,7 @@ session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
 // Map the terminal snapshot to the public result. Safety is computed
 // independently of the first cause: any unproven release, GPU execution
 // error or drain timeout is Unsafe even when another cause came first.
+@(private)
 session_finish :: proc(
 	sess: ^Reading_Session,
 	result: window.Result,
@@ -320,8 +327,10 @@ session_finish :: proc(
 		last_generation = st.last_gen,
 	}
 	unsafe :=
-		sess.quarantined || sess.leaked || !sess.drained_final || sess.painter_destroy_failed ||
+		sess.quarantined || sess.leaked || sess.up_remaining || !sess.drained_final || sess.painter_destroy_failed ||
 		sess.gpu_failed_final > 0 || result.gpu.failed > 0 ||
+		result.gpu.finished != result.gpu.submitted ||
+		u64(result.gpu.completed) + u64(result.gpu.failed) != u64(result.gpu.finished) ||
 		result.failure == .Gpu || result.failure == .Drain_Timeout
 	if unsafe {
 		r.status = .Unsafe
@@ -465,6 +474,7 @@ run_reading_session :: proc(
 // whole drain/reconcile batch and outside draw. Order: host/device and
 // settlement failures, stopped/native close or interruption, deadline,
 // then progress. A tick is an opportunity to drain, never evidence.
+@(private)
 session_service :: proc(h: ^Host) {
 	sess := h.session
 	w := h.win
@@ -557,9 +567,20 @@ session_service :: proc(h: ^Host) {
 			window.request_close(w)
 			return
 		}
+		// Revalidate liveness after the handler before demanding display:
+		// the callback may have interrupted, failed, closed or lost the pin.
+		if h.failed || sess.frozen || h.win != w || w.stopped || w.phase != .Live ||
+		   h.panel == nil || !h.panel.ready || h.panel.adapters == 0 {
+			if !sess.state.closed {
+				cause := Session_Cause.Host if (h.failed || h.panel == nil || h.panel.adapters == 0) else Session_Cause.Interrupted
+				session_latch(sess, cause)
+			}
+			return
+		}
 		// Demand one fresh display even when the generation is unchanged
-		// (a no-op key still needs its own settled presentation).
-		if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+		// (a no-op key still needs its own settled presentation), unless a
+		// display is already queued in the window.
+		if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) && !w.dirty && !w.deferred_display {
 			window.request_display(w)
 		}
 	case .None:

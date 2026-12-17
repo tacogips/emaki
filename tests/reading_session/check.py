@@ -32,7 +32,16 @@ STAGES = ["lean", "vectors", "quint", "replay", "debug", "speed", "consumer", "n
 VECTOR_TESTS = ",".join(
     "rich_editor.session_vectors_" + n
     for n in ["progress", "gates", "stale", "traces", "preflight", "overflow", "finish"]
-) + ",rich_editor.reader_keys_and_damage,rich_editor.reader_contents_keys"
+) + "," + ",".join(
+    "rich_editor." + n
+    for n in [
+        "reader_keys_and_damage", "reader_contents_keys", "reader_key_map_full",
+        "session_finish_unsafe_counters", "session_preflight_busy_nested",
+        "session_allocator_failure", "session_timer_and_input_suppression",
+        "session_reentrant_focus_resize", "session_pinned_teardown_retention",
+        "session_drain_pin_damage",
+    ]
+)
 
 EVIDENCE = Path(os.environ.get("READING_SESSION_EVIDENCE") or ROOT / ".raven" / "reading-session-evidence")
 STAGE_DIR = EVIDENCE / "stages"
@@ -248,7 +257,7 @@ def stage_native(scratch: Path) -> Stage:
     shutil.copytree(HERE / "native", mirror / "tests/reading_session/native")
     host = mirror / "odin/rich_editor/window.odin"
     source = host.read_text()
-    anchor = "if rp.painter_destroy(&h.painter) != .None {"
+    anchor = "if rp.painter_destroy(&h.painter) == .None {"
     if source.count(anchor) != 1:
         raise ValueError("missing unique painter teardown")
     hold = """_, reserved := rp.ledger_begin(&h.painter.ledger)

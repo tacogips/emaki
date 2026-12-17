@@ -3,6 +3,7 @@
 package rich_editor
 
 import "core:testing"
+import window "../../vendor/gekko/window"
 
 @(test)
 reader_keys_and_damage :: proc(t: ^testing.T) {
@@ -30,6 +31,53 @@ reader_keys_and_damage :: proc(t: ^testing.T) {
 	testing.expect_value(t,layout(p),Error.None)
 	updated,ok := view(p)
 	testing.expect(t,ok && updated.text == "第二章")
+}
+
+@(test)
+reader_key_map_full :: proc(t: ^testing.T) {
+	// Shift-Space is Page_Up, plain Space is Page_Down; both allow repeat.
+	k, ok := reading_key({kind = .Down, key_code = 49})
+	testing.expect(t, ok && k == .Page_Down)
+	k, ok = reading_key({kind = .Down, key_code = 49, modifiers = {.Shift}})
+	testing.expect(t, ok && k == .Page_Up)
+	k, ok = reading_key({kind = .Down, key_code = 49, is_repeat = true})
+	testing.expect(t, ok && k == .Page_Down)
+	k, ok = reading_key({kind = .Down, key_code = 49, is_repeat = true, modifiers = {.Shift}})
+	testing.expect(t, ok && k == .Page_Up)
+	// Repeat-allowed navigation keys stay accepted on key repeat.
+	{
+		codes := [4]u16{126, 125, 116, 121}
+		wants := [4]Reading_Key{.Up, .Down, .Page_Up, .Page_Down}
+		for code, i in codes {
+			k, ok = reading_key({kind = .Down, key_code = code, is_repeat = true})
+			testing.expect(t, ok && k == wants[i])
+		}
+		// Next (124) is not repeat-allowed.
+		_, nok := reading_key({kind = .Down, key_code = 124, is_repeat = true})
+		testing.expect(t, !nok)
+	}
+	// Non-repeat keys are rejected on repeat: Previous, First, Last (and the
+	// Contents/Confirm/Cancel set covered by reader_contents_keys).
+	for code in ([3]u16{123, 115, 119}) {
+		_, rok := reading_key({kind = .Down, key_code = code, is_repeat = true})
+		testing.expect(t, !rok)
+		_, nok := reading_key({kind = .Down, key_code = code})
+		testing.expect(t, nok)
+	}
+	// Control and Option modifiers reject every representative key class.
+	for code in ([6]u16{124, 126, 49, 36, 17, 53}) {
+		for mods in ([2]window.Modifiers{{.Control}, {.Option}}) {
+			_, mok := reading_key({kind = .Down, key_code = code, modifiers = mods})
+			testing.expect(t, !mok)
+			_, sok := reading_key({kind = .Down, key_code = code, modifiers = mods | {.Shift}})
+			testing.expect(t, !sok)
+		}
+	}
+	// Command also rejects, and non-Down kinds never decode.
+	_, cmd_ok := reading_key({kind = .Down, key_code = 124, modifiers = {.Command}})
+	testing.expect(t, !cmd_ok)
+	_, up_ok := reading_key({kind = .Up, key_code = 124})
+	testing.expect(t, !up_ok)
 }
 
 @(test)

@@ -39,6 +39,7 @@ SLOT_ERR :: u32(3)
 TICK_INTERVAL :: 0.02
 CLOSE_WAIT_NS :: i64(3_000_000_000)
 
+@(private)
 Host_Slot :: struct {
 	state:     u32, // atomic; written last by the completion block
 	block:     ^NS.Block,
@@ -52,6 +53,7 @@ Host_Slot :: struct {
 	seq:       u32, // Gekko submission sequence of this attempt
 }
 
+@(private)
 Up_Item :: enum u8 {
 	Text_Painter,
 	Painter,
@@ -59,6 +61,7 @@ Up_Item :: enum u8 {
 	Session, // the session is attached to the view: detach before destroying it
 }
 
+@(private)
 Host :: struct {
 	ctx:          runtime.Context,
 	allocator:    runtime.Allocator,
@@ -102,6 +105,7 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: R
 // run-owned storage borrowed through return; the Host reference is cleared
 // before return even on quarantine. Quarantined finite storage keeps the
 // panel pinned and is never freed.
+@(private)
 run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
@@ -156,10 +160,14 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 	}
 	// Snapshot terminal evidence into run-owned session storage, then clear
 	// the Host borrow before any return path (including quarantine).
+	if h.up != {} {
+		h.leaked = true
+	}
 	if sess != nil {
 		sess.host_err = h.err
 		sess.host_failed = h.failed
 		sess.leaked = h.leaked
+		sess.up_remaining = h.up != {}
 		sess.drained_final = frames_drained(&h.frames)
 		sess.gpu_failed_final = result.gpu.failed
 		h.session = nil
@@ -381,6 +389,11 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
+	if h.session != nil && h.busy && !h.session.state.closed && !h.session.frozen {
+		session_latch(h.session, .Interrupted)
+		fail(h, .Closed)
+		return
+	}
 	if h.session != nil && !h.session.state.closed && !h.session.frozen {
 		if active {
 			h.session.seen_active = true
@@ -491,13 +504,14 @@ drain_slots :: proc(h: ^Host) {
 		if hs.has_token {
 			if rp.complete(&h.painter, hs.token) != .None {
 				settled_ok = false
+				h.leaked = true
 				fail(h, .Paint)
 			}
 		}
 		res := frames_complete(&h.frames, i, hs.inc)
 		retire_slot(h, i)
 		if res == .Done {
-			fres := frame_finished(h.panel, gen, ok)
+			fres := frame_finished(h.panel, gen, settled_ok)
 			if fres == .Invalid {
 				settled_ok = false
 				fail(h, .Invalid)
@@ -718,15 +732,16 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	}
 	if frames_drained(&h.frames) {
 		if .Painter in h.up {
-			if rp.painter_destroy(&h.painter) != .None {
+			if rp.painter_destroy(&h.painter) == .None {
+				h.up -= {.Painter}
+			} else {
 				h.leaked = true
 				if h.session != nil {
 					h.session.painter_destroy_failed = true
 				}
 			}
-			h.up -= {.Painter}
 		}
-		if .Text_Painter in h.up {
+		if .Text_Painter in h.up && .Painter not_in h.up {
 			gtext.painter_destroy(&h.tp)
 			h.up -= {.Text_Painter}
 		}
@@ -780,8 +795,16 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
 		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
 	}
-	if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
-		window.request_display(h.win)
+	if !h.failed && h.win != nil {
+		if h.session != nil {
+			waiting := !h.session.frozen && !h.session.state.failed && !h.session.state.closed
+			queued := h.win.dirty || h.win.deferred_display
+			if waiting && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) && !queued {
+				window.request_display(h.win)
+			}
+		} else if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+			window.request_display(h.win)
+		}
 	}
 	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
 		h.timer->invalidate()

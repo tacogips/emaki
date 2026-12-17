@@ -145,7 +145,8 @@ module session {
     else {
       ...m,
       slots: putP(m.slots, slot, FREE_SLOT),
-      finished: m.finished + 1, completed: m.completed + 1, failedCnt: m.failedCnt + 1,
+      submitted: if (t.st == 1) t.seq else m.submitted,
+      finished: m.finished + 1, failedCnt: m.failedCnt + 1,
       w: latch(m.w, 5), hostFailed: true
     }
 
@@ -314,9 +315,9 @@ module session {
   pure def outstandingBefore(t: Slot, seq: int): int =
     if (t.st == 2 and t.seq < seq) 1 else 0
   val inv_retired = x.w.retired.inc == 0 or
-    (x.completed > 0 and x.w.retired.seq > 0 and
+    (x.finished > 0 and x.w.retired.seq > 0 and
      x.w.retired.inc != x.slots.a.inc and x.w.retired.inc != x.slots.b.inc and
-     x.w.retired.seq <= x.completed + outstandingBefore(x.slots.a, x.w.retired.seq)
+     x.w.retired.seq <= x.finished + outstandingBefore(x.slots.a, x.w.retired.seq)
                                    + outstandingBefore(x.slots.b, x.w.retired.seq) and x.w.retired.seq <= x.submitted and
      x.w.retired.seq <= x.w.latest.seq and x.w.retired.inc < x.nextInc)
   val inv_latest = x.w.latest.inc == 0 or x.w.latest.inc < x.nextInc
@@ -400,7 +401,8 @@ module session {
     .then(encode_with(0, false)).then(commit_with(0))
     .then(demand_with(true, true)).then(encode_with(1, false))
     .then(retire_err_with(0)).then(tick_with(true, 0))
-    .expect(x.w.failed and x.w.cause == 5 and x.w.credits == 0 and x.failedCnt == 1)
+    .expect(x.w.failed and x.w.cause == 5 and x.w.credits == 0 and x.failedCnt == 1 and
+      x.completed == 0 and x.finished == 1 and x.submitted == 1)
   run duplicateRetireTest = init.then(init_with(1)).then(focus_with(true))
     .then(encode_with(0, false)).then(retire_ok_with(0)).then(retire_ok_with(0))
     .then(tick_with(true, 0))

@@ -292,12 +292,12 @@ apply_retire :: proc(s: ^State, a: Action, ok: bool) -> bool {
 		return false
 	}
 	s.slot_ep[i] = 0
-	s.completed += 1
 	s.finished += 1
+	if was_encoded {
+		s.submitted = t.seq // completion proves the buffer committed
+	}
 	if ok {
-		if was_encoded {
-			s.submitted = t.seq // completion proves the buffer committed
-		}
+		s.completed += 1
 		// frame_finished acknowledgement semantics on the panel stub.
 		if t.gen == s.gen {
 			s.dirty = false

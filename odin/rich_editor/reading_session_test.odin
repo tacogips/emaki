@@ -9,9 +9,13 @@ package rich_editor
 // tests/reading_session/session.qnt. Expected fields below are the vector
 // oracle; production outputs are derived only from the session_* procs.
 
+import "core:strings"
 import "core:testing"
 import "core:time"
+import rp "../rich_paint"
 import window "../../vendor/gekko/window"
+import gtext "../../vendor/gekko/text"
+import gt "../../vendor/gekko/gputest"
 
 vec_ticket :: proc(epoch: u32, gen: u64, inc: u64, seq: u32) -> Session_Ticket {
 	return Session_Ticket{epoch = epoch, gen = gen, inc = inc, seq = seq}
@@ -413,4 +417,385 @@ session_vectors_finish :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.status, Reading_Session_Status.Handler)
 		testing.expect(t, r.safe && !r.ok)
 	}
+}
+
+counting_reading_handler :: proc(user: rawptr, p: ^Panel, key: Reading_Key) -> Error {
+	(^int)(user)^ += 1
+	return .None
+}
+
+Nested_Ctx :: struct {
+	inner_status:   Reading_Session_Status,
+	destroy_err:    Error,
+	adapters_after: int,
+	ready_after:    bool,
+}
+
+nested_reading_handler :: proc(user: rawptr, p: ^Panel, key: Reading_Key) -> Error {
+	ctx := (^Nested_Ctx)(user)
+	r := run_reading_session(p, "nested", nil, counting_reading_handler, {}, 1000)
+	ctx.inner_status = r.status
+	ctx.destroy_err = destroy(p)
+	ctx.adapters_after = p.adapters
+	ctx.ready_after = p.ready
+	return .None
+}
+
+counting_viewport :: proc(user: rawptr, metrics: window.Metrics, active: bool) -> Viewport {
+	(^int)(user)^ += 1
+	return test_viewport(1, false)
+}
+
+expect_session_busy :: proc(t: ^testing.T, p: ^Panel) {
+	r := run_reading_session(p, "t", nil, counting_reading_handler, {}, 1000)
+	testing.expect_value(t, r.status, Reading_Session_Status.Busy)
+	testing.expect(t, r.safe && !r.ok)
+}
+
+@(test)
+session_finish_unsafe_counters :: proc(t: ^testing.T) {
+	// Residual acquired-resource bits are Unsafe.
+	{
+		sess := vec_finish_sess()
+		sess.up_remaining = true
+		r := session_finish(&sess, vec_finish_result(), 7, false)
+		testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+		testing.expect(t, !r.ok && !r.safe)
+	}
+	// Undrained Gekko counters (finished != submitted) are Unsafe.
+	{
+		sess := vec_finish_sess()
+		res := vec_finish_result()
+		res.gpu.finished = 1
+		r := session_finish(&sess, res, 7, false)
+		testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+		testing.expect(t, !r.safe)
+	}
+	// completed + failed != finished is Unsafe even when drained counts match.
+	{
+		sess := vec_finish_sess()
+		res := vec_finish_result()
+		res.gpu.completed = 1
+		r := session_finish(&sess, res, 7, false)
+		testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+		testing.expect(t, !r.safe)
+	}
+	{
+		sess := vec_finish_sess()
+		res := vec_finish_result()
+		res.gpu.failed = 1
+		res.gpu.completed = 1
+		r := session_finish(&sess, res, 7, false)
+		testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+		testing.expect(t, !r.safe)
+	}
+}
+
+@(test)
+session_preflight_busy_nested :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	p := &f.p
+	// Each ownership/conflict preflight refuses as Busy and safe.
+	p.busy = 1
+	expect_session_busy(t, p)
+	p.busy = 0
+	p.adapters = 1
+	expect_session_busy(t, p)
+	// Nested refusal inside an active (pinned) callback: destroy also refuses
+	// and the outer pin is undisturbed.
+	testing.expect_value(t, destroy(p), Error.Busy)
+	testing.expect(t, p.ready && p.adapters == 1)
+	// Literal reentrancy: from inside the finite handler (h.busy, outer pin
+	// held) a nested run and destroy both refuse without disturbing the pin.
+	{
+		ctx: Nested_Ctx
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		kh := Host{panel = p, session = &sess, busy = true, active = true, read_key = nested_reading_handler, client = {user = &ctx}}
+		testing.expect_value(t, invoke_reading_key(&kh, .Next), Error.None)
+		testing.expect_value(t, ctx.inner_status, Reading_Session_Status.Busy)
+		testing.expect_value(t, ctx.destroy_err, Error.Busy)
+		testing.expect_value(t, ctx.adapters_after, 1)
+		testing.expect(t, ctx.ready_after && p.ready && p.adapters == 1)
+	}
+	p.adapters = 0
+	p.focused = true
+	expect_session_busy(t, p)
+	p.focused = false
+	p.comp.active = true
+	expect_session_busy(t, p)
+	p.comp.active = false
+	p.dragging = true
+	expect_session_busy(t, p)
+	p.dragging = false
+	p.media_attached = true
+	expect_session_busy(t, p)
+	p.media_attached = false
+	// Inside a busy callback the panel guard refuses both nested entry points.
+	p.busy = 1
+	testing.expect_value(t, destroy(p), Error.Busy)
+	expect_session_busy(t, p)
+	testing.expect(t, p.ready)
+	p.busy = 0
+	testing.expect_value(t, destroy(p), Error.None)
+	// init again for fixture_destroy's repeatable destroy expectation.
+	testing.expect_value(t, init(p, "再開", nil, f.style), Error.None)
+	testing.expect_value(t, configure(p, test_viewport(1, false), f.style).err, Error.None)
+	testing.expect_value(t, layout(p), Error.None)
+}
+
+@(test)
+session_allocator_failure :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	p := &f.p
+	fs := Fail_State{backing = context.allocator, fail_at = 1}
+	saved := p.allocator
+	p.allocator = fail_allocator(&fs)
+	r := run_reading_session(p, "t", nil, counting_reading_handler, {}, 1000)
+	p.allocator = saved
+	testing.expect_value(t, r.status, Reading_Session_Status.Allocation)
+	testing.expect(t, r.safe && !r.ok)
+	testing.expect_value(t, p.adapters, 0)
+}
+
+@(test)
+session_timer_and_input_suppression :: proc(t: ^testing.T) {
+	text := strings.repeat("目次ページの行です\n", 40, context.temp_allocator)
+	f: Fixture
+	if !fixture_init(t, &f, text, 1, false) {return}
+	defer fixture_destroy(t, &f)
+	p := &f.p
+	// timer_needed: nil session is idle without deferred/occupied work.
+	h := Host{panel = p}
+	testing.expect(t, !timer_needed(&h))
+	h.frames.deferred = true
+	testing.expect(t, timer_needed(&h))
+	h.frames.deferred = false
+	idx, reserved := frames_reserve(&h.frames)
+	testing.expect(t, reserved)
+	testing.expect(t, timer_needed(&h))
+	frames_cancel(&h.frames, idx)
+	// Active finite session keeps the timer; closed/failed/frozen/host-failed stop it.
+	sess: Reading_Session
+	_ = session_init_state(&sess.state, 1)
+	h.session = &sess
+	testing.expect(t, timer_needed(&h))
+	sess.state.closed = true
+	testing.expect(t, !timer_needed(&h))
+	sess.state.closed = false
+	sess.state.failed = true
+	testing.expect(t, !timer_needed(&h))
+	sess.state.failed = false
+	sess.frozen = true
+	testing.expect(t, !timer_needed(&h))
+	sess.frozen = false
+	h.failed = true
+	testing.expect(t, !timer_needed(&h))
+	h.failed = false
+	h.session = nil
+	// Finite runs consume physical keys without invoking the handler.
+	calls := 0
+	kh := Host{panel = p, active = true, read_key = counting_reading_handler, client = {user = &calls}}
+	kh.session = &sess
+	testing.expect(t, host_read_key(nil, &kh, {kind = .Down, key_code = 124}))
+	testing.expect(t, host_read_key(nil, &kh, {kind = .Down, key_code = 0}))
+	testing.expect_value(t, calls, 0)
+	kh.session = nil
+	testing.expect(t, host_read_key(nil, &kh, {kind = .Down, key_code = 124}))
+	testing.expect_value(t, calls, 1)
+	// Finite runs ignore physical scroll; ordinary runs still scroll.
+	vp_calls := 0
+	sh := Host{
+		panel = p, active = true, have_metrics = true, metrics = test_metrics(1, 400, 300),
+		client = {user = &vp_calls, viewport = counting_viewport},
+	}
+	sh.session = &sess
+	before_y := p.scroll_y
+	before_vp := vp_calls
+	host_scroll(nil, &sh, {x = 20, y = 40, dy = -2})
+	testing.expect_value(t, p.scroll_y, before_y)
+	testing.expect_value(t, vp_calls, before_vp)
+	sh.session = nil
+	host_scroll(nil, &sh, {x = 20, y = 40, dy = -2})
+	testing.expect(t, p.scroll_y > before_y)
+}
+
+@(test)
+session_reentrant_focus_resize :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	p := &f.p
+	gen_before := p.generation
+	// Reentrant focus inside a busy callback latches Interrupted, no resample.
+	{
+		vp_calls := 0
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		sess.seen_active = true
+		h := Host{
+			panel = p, session = &sess, busy = true, active = true,
+			have_metrics = true, metrics = test_metrics(1, 400, 300),
+			client = {user = &vp_calls, viewport = counting_viewport},
+		}
+		host_focus(nil, &h, true)
+		testing.expect(t, sess.state.failed && sess.cause == .Interrupted && h.failed)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, p.generation, gen_before)
+	}
+	// Reentrant resize inside a busy callback latches Interrupted, no resample.
+	{
+		vp_calls := 0
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		h := Host{
+			panel = p, session = &sess, busy = true, active = true,
+			have_metrics = true, metrics = test_metrics(1, 400, 300),
+			client = {user = &vp_calls, viewport = counting_viewport},
+		}
+		host_resize(nil, &h, test_metrics(1, 400, 300))
+		testing.expect(t, sess.state.failed && sess.cause == .Interrupted && h.failed)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, p.generation, gen_before)
+	}
+	// Non-busy focus still resamples and records first active.
+	{
+		vp_calls := 0
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		h := Host{
+			panel = p, session = &sess, busy = false, active = false,
+			have_metrics = true, metrics = test_metrics(1, 400, 300),
+			client = {user = &vp_calls, viewport = counting_viewport},
+		}
+		host_focus(nil, &h, true)
+		testing.expect(t, !h.failed && sess.seen_active && !sess.state.failed)
+		testing.expect_value(t, vp_calls, 1)
+	}
+}
+
+@(test)
+session_pinned_teardown_retention :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	p := &f.p
+	fx: gt.Fixture
+	if !testing.expect_value(t, gt.init(&fx), gt.Status.Ok) {return}
+	h: Host
+	h.panel = p
+	h.allocator = context.allocator
+	if e := gtext.painter_init(&h.tp, gt.renderer(&fx)); !testing.expect_value(t, e, gtext.Error.None) {
+		testing.expect_value(t, gt.destroy(&fx), gt.Status.Ok)
+		return
+	}
+	h.up += {.Text_Painter}
+	if e := rp.painter_init(&h.painter, gt.renderer(&fx), &h.tp, context.allocator); !testing.expect_value(t, e, rp.Error.None) {
+		gtext.painter_destroy(&h.tp)
+		testing.expect_value(t, gt.destroy(&fx), gt.Status.Ok)
+		return
+	}
+	h.up += {.Painter}
+	sess: Reading_Session
+	_ = session_init_state(&sess.state, 0)
+	sess.drained_final = true
+	h.session = &sess
+	// Hold one ledger frame so painter_destroy is .Pinned (changing nothing).
+	handle, reserved := rp.ledger_begin(&h.painter.ledger)
+	testing.expect_value(t, reserved, rp.Error.None)
+	testing.expect_value(t, rp.painter_destroy(&h.painter), rp.Error.Pinned)
+	host_close(nil, &h, {}, .Native_Closed)
+	// Dependent storage is retained under the still-pinned painter.
+	testing.expect(t, .Painter in h.up && .Text_Painter in h.up)
+	testing.expect(t, h.leaked && sess.painter_destroy_failed)
+	testing.expect(t, !rp.ledger_idle(&h.painter.ledger))
+	// Cleanup: release the hold, then destroy in dependency order.
+	testing.expect_value(t, rp.abort(&h.painter, handle), rp.Error.None)
+	testing.expect_value(t, rp.painter_destroy(&h.painter), rp.Error.None)
+	gtext.painter_destroy(&h.tp)
+	testing.expect_value(t, gt.destroy(&fx), gt.Status.Ok)
+}
+
+@(test)
+session_drain_pin_damage :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	p := &f.p
+	fx: gt.Fixture
+	if !testing.expect_value(t, gt.init(&fx), gt.Status.Ok) {return}
+	h: Host
+	h.panel = p
+	h.allocator = context.allocator
+	if e := gtext.painter_init(&h.tp, gt.renderer(&fx)); !testing.expect_value(t, e, gtext.Error.None) {
+		testing.expect_value(t, gt.destroy(&fx), gt.Status.Ok)
+		return
+	}
+	h.up += {.Text_Painter}
+	if e := rp.painter_init(&h.painter, gt.renderer(&fx), &h.tp, context.allocator); !testing.expect_value(t, e, rp.Error.None) {
+		gtext.painter_destroy(&h.tp)
+		testing.expect_value(t, gt.destroy(&fx), gt.Status.Ok)
+		return
+	}
+	h.up += {.Painter}
+	gen := p.generation
+	// Case A: rp.submit fails for a bogus open frame; abort also fails.
+	{
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		h.session = &sess
+		h.failed = false
+		h.err = .None
+		h.leaked = false
+		p.dirty = true
+		p.acked = 0
+		idx, reserved := frames_reserve(&h.frames)
+		testing.expect(t, reserved)
+		testing.expect(t, frames_encoded(&h.frames, idx, 1, gen))
+		hs := &h.slots[idx]
+		hs.gen = gen
+		hs.inc = h.frames.slots[idx].inc
+		hs.seq = 1
+		hs.has_frame = true
+		hs.frame = {}
+		hs.state = SLOT_OK
+		drain_slots(&h)
+		testing.expect(t, p.dirty)
+		testing.expect_value(t, p.acked, u64(0))
+		testing.expect(t, h.failed && sess.state.failed)
+	}
+	// Case B: rp.complete fails for a bogus token; damage is retained.
+	{
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		h.session = &sess
+		h.failed = false
+		h.err = .None
+		h.leaked = false
+		h.frames = {}
+		h.slots = {}
+		p.dirty = true
+		p.acked = 0
+		idx, reserved := frames_reserve(&h.frames)
+		testing.expect(t, reserved)
+		testing.expect(t, frames_encoded(&h.frames, idx, 2, gen))
+		hs := &h.slots[idx]
+		hs.gen = gen
+		hs.inc = h.frames.slots[idx].inc
+		hs.seq = 2
+		hs.has_token = true
+		hs.token = {owner = 999999, slot = 77, gen = 13}
+		hs.state = SLOT_OK
+		drain_slots(&h)
+		testing.expect(t, p.dirty)
+		testing.expect_value(t, p.acked, u64(0))
+		testing.expect(t, h.failed && h.leaked && sess.state.failed)
+	}
+	testing.expect_value(t, rp.painter_destroy(&h.painter), rp.Error.None)
+	gtext.painter_destroy(&h.tp)
+	testing.expect_value(t, gt.destroy(&fx), gt.Status.Ok)
 }
