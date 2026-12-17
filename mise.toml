@@ -995,6 +995,7 @@ description = "Verify the headless edit engine and the Gekko scene adapter separ
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
+python -B .agents/skills/odin-package-design/scripts/darwin_imports.py odin --portable rich --portable rich_commands --portable document
 mkdir -p .raven
 work=$(mktemp -d .raven/gekko-consumer.XXXXXXXX)
 odin build tests/gekko_consumer -vet -collection:emaki=odin -out:"$work/consumer"
