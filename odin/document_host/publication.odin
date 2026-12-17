@@ -353,9 +353,15 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 	// y-ordered in a measured layout, so binary-search the visible window
 	// and match the supplied media against it by identity and clipped box.
 	slots := s.layout.media
+	// Media stacks quantize once at ceil(slot top in panel space); reserved
+	// heights are integral, so every slot derives from that snapped base
+	// (design.md projection rules). Independently floor/ceil-ing a
+	// fractional top and bottom would widen the clip by a point beyond
+	// the raw slot and rich_paint would reject the pair.
 	slot_bands := make([]Band, len(slots), context.temp_allocator)
 	for slot, bi in slots {
-		slot_bands[bi] = {slot.y, slot.h}
+		snapped_doc := math.ceil(slot.y-f64(scroll)) + f64(scroll)
+		slot_bands[bi] = {snapped_doc, slot.h}
 	}
 	mfirst, mlast := row_window(slot_bands, visible_top, visible_bottom)
 	matched := 0
@@ -365,16 +371,18 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 		if matched >= len(geometry.media) { return {}, .Invalid_Data }
 		got := geometry.media[matched]
 		matched += 1
-		top := slot.y - f64(scroll)
-		bottom := top + slot.h
-		clipped_top := max(top, f64(viewport.y0))
-		clipped_bottom := min(bottom, f64(viewport.y1))
+		snapped_top_f := math.ceil(slot.y - f64(scroll))
+		if snapped_top_f < f64(min(i32)) || snapped_top_f > f64(max(i32)) ||
+		   slot.h < 0 || snapped_top_f + slot.h > f64(max(i32)) { return {}, .Invalid_Data }
+		snapped_top := i32(snapped_top_f)
+		snapped_bottom := snapped_top + i32(slot.h)
 		want := lasso.Box{
 			viewport.x0,
-			i32(math.floor(clipped_top)),
+			max(snapped_top, viewport.y0),
 			min(i32(slot.w), viewport.x1),
-			i32(math.ceil(clipped_bottom)),
+			min(snapped_bottom, viewport.y1),
 		}
+		if want.y1 <= want.y0 || want.x1 <= want.x0 { return {}, .Invalid_Data }
 		if got.id != slot.id || got.box != want { return {}, .Invalid_Data }
 	}
 	if matched != len(geometry.media) { return {}, .Invalid_Data }

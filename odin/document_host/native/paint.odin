@@ -52,6 +52,10 @@ encode_document_media :: proc(
 
 Overlay_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, target: ^gpu.Target, logical: [2]f64, pixels: [2]int) -> bool
 
+// Overlay_Preflight_Proc uploads/pins overlay resources before any
+// encoder opens. False refuses the frame with rp.Error.Limit.
+Overlay_Preflight_Proc :: #type proc(user: rawptr) -> bool
+
 // encode_document_panels prepares every panel before any encoder opens,
 // then encodes them in order on the preserving overlay pass.
 encode_document_panels :: proc(
@@ -62,6 +66,7 @@ encode_document_panels :: proc(
 	media: rp.Media_Provider,
 	overlay: Overlay_Proc = nil,
 	overlay_user: rawptr = nil,
+	overlay_preflight: Overlay_Preflight_Proc = nil,
 ) -> (rp.Frame_Handle, rp.Error) {
 	if len(panels) == 0 {
 		return {}, .Bad_Input
@@ -100,6 +105,12 @@ encode_document_panels :: proc(
 			return {}, perr
 		}
 		handles[i] = panel
+	}
+	// Preflight overlays (sprite uploads/pins/eviction) before any
+	// encoder opens: a working set that cannot fit refuses here with
+	// .Limit instead of failing mid-encoder after the clear.
+	if overlay_preflight != nil && !overlay_preflight(overlay_user) {
+		return {}, .Limit
 	}
 	base := gpu.begin_clear(dst.renderer, dst.command, dst.pass, dst.pixels, clear)
 	if base == nil {

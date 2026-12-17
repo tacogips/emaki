@@ -19,6 +19,7 @@ import text "../../../vendor/gekko/text"
 import rf "../../../tests/render_frame"
 import rl "../../rich_layout"
 import rp "../../rich_paint"
+import stream "../../stream"
 
 CLEAR :: [4]f32{0.9, 0.85, 0.7, 1}
 LOGICAL :: [2]f64{200, 100}
@@ -265,7 +266,105 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 		if ok2 && ok {
 			testing.expect(t, ink(img2, 0, 0, 48, 20) < ink(img, 0, 0, 48, 20), "collapsed selection removes published highlight")
 		}
+		// Hop labels and the lasso polyline ride the overlay preflight on
+		// the published path: activating Hop uploads label sprites before
+		// encode, and an active stroke paints blue quads inside the
+		// encoder (none of which touches the encoder during upload).
+		{
+			overlay_before := len(s.overlay.entries)
+			testing.expect_value(t, host.dispatch(&h, host.Focus(true)).err, host.Error.None)
+			hop_r := host.dispatch(&h, host.Key_Input{rune = 'j', cmd = true})
+			testing.expect(t, hop_r.consumed && hop_r.err == .None, "hop activated on published layout")
+			hop_img, hop_ok := render_surface(t, &fixture, &s, 200, 100, 1)
+			if hop_ok {
+				testing.expect(t, len(s.overlay.entries) > overlay_before, "hop label sprites uploaded during preflight")
+				testing.expect(t, ink(hop_img, 0, 0, 200, 20) > 0, "hop frame has text ink")
+			}
+			testing.expect_value(t, host.lasso_start(&h, {2, 5}).err, host.Error.None)
+			testing.expect_value(t, host.lasso_move(&h, {60, 5}).err, host.Error.None)
+			lasso_img, lasso_ok := render_surface(t, &fixture, &s, 200, 100, 1)
+			if lasso_ok {
+				blue := 0
+				for xx in 0 ..< 200 {
+					o := 4 * (5 * lasso_img.w + xx)
+					if int(lasso_img.px[o + 2]) > 200 && int(lasso_img.px[o]) < 80 {
+						blue += 1
+					}
+				}
+				testing.expectf(t, blue >= 40, "lasso polyline paints %d blue pixels on row 5", blue)
+			}
+			testing.expect_value(t, host.dispatch(&h, host.Key_Input{special = .Escape}).err, host.Error.None)
+		}
 		testing.expect_value(t, surface_detach(&s), Error.None)
+	}
+	// Streaming dot: drawn while the entry streams, removed after it
+	// finishes and the Host refreshes. The 4096-line panel limit then
+	// refuses pre-encode with .Limit and retires the publication.
+	{
+		producer: stream.Stream
+		stream.stream_init(&producer)
+		defer stream.stream_destroy(&producer)
+		sid, serr := stream.stream_start_stream(&producer)
+		testing.expect_value(t, serr, stream.Error.None)
+		applied, aerr := stream.stream_append_by_id(&producer, sid, "streaming text")
+		testing.expect(t, applied)
+		testing.expect_value(t, aerr, stream.Error.None)
+		h2: host.Host
+		testing.expect_value(t, host.host_init(&h2), host.Error.None)
+		defer host.host_destroy(&h2)
+		testing.expect_value(t, host.bind(&h2, &producer).err, host.Error.None)
+		testing.expect(t, host.streaming_indicator(&h2, 0), "entry is streaming")
+		s2: Surface
+		testing.expect_value(t, surface_init(&s2, &h2), Error.None)
+		defer surface_destroy(&s2)
+		testing.expect_value(t, surface_attach(&s2, renderer, &tp), Error.None)
+		testing.expect_value(t, surface_resize(&s2, 200, 100, 1), Error.None)
+		_, e4 := surface_prepare_published(&s2)
+		testing.expect_value(t, e4, Error.None)
+		testing.expect(t, surface_overlay_prepare(rawptr(&s2)), "overlay preflight with streaming dot")
+		testing.expect_value(t, len(s2.overlay_draws), 1)
+		dot_img, dot_ok := render_surface(t, &fixture, &s2, 200, 100, 1)
+		if dot_ok {
+			testing.expect(t, ink(dot_img, 150, 0, 200, 20) > 0, "streaming dot ink at right edge")
+		}
+		ver_before, _ := host.snapshot(&h2)
+		testing.expect(t, stream.stream_finish_by_id(&producer, sid))
+		testing.expect_value(t, host.refresh_stream(&h2, &producer, ver_before.version + 1).err, host.Error.None)
+		testing.expect(t, !host.streaming_indicator(&h2, 0), "entry finished")
+		_, e5 := surface_prepare_published(&s2)
+		testing.expect_value(t, e5, Error.None)
+		testing.expect(t, surface_overlay_prepare(rawptr(&s2)), "overlay preflight after finish")
+		testing.expect_value(t, len(s2.overlay_draws), 0)
+		// Panel limit: expand the retained index to 4097 visible bands;
+		// encode must refuse with .Limit before touching any plan and
+		// retire the current publication.
+		{
+			saved_tops, saved_heights := s2.layout.tops, s2.layout.heights
+			fake_tops := make([]f64, 4097, context.allocator)
+			fake_heights := make([]f64, 4097, context.allocator)
+			for i in 0 ..< 4097 {
+				fake_tops[i] = f64(i) * 0.01
+				fake_heights[i] = 0.01
+			}
+			s2.layout.tops, s2.layout.heights = fake_tops, fake_heights
+			pool := NS.AutoreleasePool.alloc()->init()
+			defer pool->drain()
+			tr := new(rf.Frame, context.temp_allocator)
+			if testing.expect_value(t, rf.begin(tr, &fixture, {200, 100}), gt.Status.Ok) {
+				defer rf.release(tr)
+				dst := Target{renderer, tr.cmd, tr.pass, {200, 100}, {200, 100}}
+				seq_lim, err_lim := surface_encode_published(&s2, dst, {0, 0, 0, 1}, 1)
+				testing.expect(t, seq_lim == 0 && err_lim == .Limit, "4097 visible lines refused with Limit")
+				testing.expect(t, !s2.has_stamp, "limit refusal retired the publication")
+				_, frame_ok := surface_frame(&s2)
+				testing.expect(t, !frame_ok)
+			}
+			// fail_published freed the fake index and cleared the saved
+			// arrays' owner slot; release the saved arrays here.
+			delete(saved_tops, context.allocator)
+			delete(saved_heights, context.allocator)
+		}
+		testing.expect_value(t, surface_detach(&s2), Error.None)
 	}
 }
 

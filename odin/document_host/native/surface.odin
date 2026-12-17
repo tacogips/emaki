@@ -46,6 +46,7 @@ Surface :: struct {
 	lines_compared: u64,
 	lines_reused:   u64,
 	warm_reuses:    u64,
+	fast_reuses:    u64, // scroll/selection/scale-only republishes reusing shapes
 	// Warm-frame key: an unchanged prepare returns the live stamp with no
 	// shaping, measure, publish or provider work.
 	warm_valid:     bool,
@@ -60,6 +61,8 @@ Surface :: struct {
 	warm_scale:     f32,
 	warm_fit:       bool,
 	overlay:        Overlay_Cache,
+	overlay_quads:  []gpu.Quad, // per-encode scratch built by overlay preflight
+	overlay_draws:  []text.Draw, // pinned sprites for the pending encode
 }
 
 // Surface_Stats are deterministic Surface work counters. Glyph counters are
@@ -67,14 +70,14 @@ Surface :: struct {
 Surface_Stats :: struct {
 	shaped_lines, panels_encoded, provider_calls, provider_fallbacks: u64,
 	glyph_hits, glyph_misses, glyph_uploads: u64,
-	lines_compared, lines_reused, warm_reuses: u64,
+	lines_compared, lines_reused, warm_reuses, fast_reuses: u64,
 }
 
 surface_stats :: proc(s: ^Surface) -> (Surface_Stats, bool) {
 	if s == nil || !s.ready {
 		return {}, false
 	}
-	out := Surface_Stats{s.shaped_lines, s.panels_encoded, s.provider_calls, s.provider_fallbacks, 0, 0, 0, s.lines_compared, s.lines_reused, s.warm_reuses}
+	out := Surface_Stats{s.shaped_lines, s.panels_encoded, s.provider_calls, s.provider_fallbacks, 0, 0, 0, s.lines_compared, s.lines_reused, s.warm_reuses, s.fast_reuses}
 	if s.attached {
 		rp_stats := rp.painter_stats(&s.painter)
 		out.glyph_hits = rp_stats.glyph_hits

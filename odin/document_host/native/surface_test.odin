@@ -607,6 +607,53 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect_value(t, hop_label_text(tgt, buf[:]), "a")
 	}
 
+	// Selection backgrounds merge only touching visual intervals: spaced
+	// glyphs (as disjoint bidi pieces produce) stay separate rects, and
+	// touching glyphs merge into one.
+	{
+		bs: Surface
+		testing.expect_value(t, layout_init(&bs.layout), Error.None)
+		defer layout_destroy(&bs.layout)
+		testing.expect(t, plans_begin(&bs.layout, 1))
+		bfont, bfst := t_.named_font("Helvetica")
+		testing.expect_value(t, bfst, t_.Status.Ok)
+		bopts := rl.Options{
+			inputs = rl.Inputs{viewport = {0, 0, 200, 1 << 20}, wrap_width = 200, wrap = true},
+			font = t_.Text_Style_Spec{size = FONT_SIZE, weight = 400, line_height = LINE_HEIGHT, family = bfont},
+		}
+		testing.expect_value(t, rl.build(&bs.layout.plans[0], &bs.layout.work, rl.Content{text = "abc"}, bopts), rl.Error.None)
+		bview := rl.view(&bs.layout.plans[0])
+		if testing.expect(t, len(bview.rows) == 1 && len(bview.rows[0].ime.glyphs) >= 3, "three glyphs shaped") {
+			glyphs := bview.rows[0].ime.glyphs
+			for gi in 0 ..< 3 {
+				glyphs[gi].x0 = i32(gi) * 50
+				glyphs[gi].x1 = i32(gi) * 50 + 5
+			}
+			bgs := line_selection_backgrounds(&bs, 0, 0, 0, 3, nil)
+			defer delete(bgs)
+			sel_rects := 0
+			for bg in bgs {
+				if bg.color == rl.DEFAULT_SELECTION {
+					sel_rects += 1
+				}
+			}
+			testing.expect_value(t, sel_rects, 3)
+			for gi in 0 ..< 3 {
+				glyphs[gi].x0 = i32(gi) * 5
+				glyphs[gi].x1 = i32(gi) * 5 + 5
+			}
+			bgs2 := line_selection_backgrounds(&bs, 0, 0, 0, 3, nil)
+			defer delete(bgs2)
+			sel_rects = 0
+			for bg in bgs2 {
+				if bg.color == rl.DEFAULT_SELECTION {
+					sel_rects += 1
+				}
+			}
+			testing.expect_value(t, sel_rects, 1)
+		}
+	}
+
 	// Upstream reproduction (documented in implementation.md):
 	// RL.layout_block passes viewport.w to push_block, so a 20pt block in a
 	// 200pt viewport gets a 200pt raw media rect instead of its own width.
@@ -694,6 +741,49 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 			}
 		}
 		testing.expect_value(t, magenta, 0)
+	}
+
+	// Keep the entire text row offscreen. A full-height viewport would
+	// clamp this request to zero and never exercise the fractional edge.
+	testing.expect_value(t, surface_resize(&s, 100, 24, 1), Error.None)
+	fractional_top := f32(y0) + 0.5
+	testing.expect_value(t, host.scroll_to(&h, fractional_top), host.Error.None)
+	_, frac_err := surface_prepare_published(&s)
+	testing.expect_value(t, frac_err, Error.None)
+	actual_scroll, scroll_ok := host.scroll_top(&h)
+	testing.expect(t, scroll_ok && actual_scroll == fractional_top, "fractional scroll was clamped")
+	frac_frame, frac_frame_ok := surface_frame(&s)
+	testing.expect(t, frac_frame_ok)
+	media_count := 0
+	for target in frac_frame.targets {
+		if target.kind != .Media {continue}
+		media_count += 1
+		if target.id == 3 {
+			testing.expect_value(t, target.box, lasso.Box{0, 0, 30, 20})
+		} else {
+			testing.expect_value(t, target.id, 4)
+			testing.expect_value(t, target.box, lasso.Box{0, 20, 30, 24})
+		}
+	}
+	testing.expect_value(t, media_count, 2)
+	frac, frac_ok := render_surface(t, &fixture, &s, 100, 24, 1)
+	if frac_ok {
+		testing.expect(t, pixel_is(frac, 15, 5, {0, 255, 0}), "fractional scroll media band")
+		testing.expect(t, pixel_is(frac, 15, 19, {0, 0, 255}), "fractional scroll media second band at snapped bottom")
+	}
+	{
+		stats_before, _ := surface_stats(&s)
+		testing.expect_value(t, host.scroll_to(&h, f32(y0) + 1), host.Error.None)
+		_, warm_err := surface_prepare_published(&s)
+		testing.expect_value(t, warm_err, Error.None)
+		stats_after, _ := surface_stats(&s)
+		testing.expect(t, stats_after.fast_reuses > stats_before.fast_reuses, "scroll-only prepare took the warm fast path")
+		testing.expect_value(t, stats_after.shaped_lines, stats_before.shaped_lines)
+		testing.expect_value(t, stats_after.lines_compared, stats_before.lines_compared)
+		warmed, warmed_ok := render_surface(t, &fixture, &s, 100, 24, 1)
+		if warmed_ok {
+			testing.expect(t, pixel_is(warmed, 15, 4, {0, 255, 0}), "warm path media at snapped top after one pixel of scroll")
+		}
 	}
 
 	testing.expect_value(t, surface_detach(&s), Error.None)
