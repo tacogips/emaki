@@ -43,6 +43,24 @@ fractional_cuts_and_disabled_ink :: proc(t: ^testing.T) {
 			}
 			data := capture(&f, &v, 1 if mode >= 2 else 0, 1 if mode == 3 else 0)
 			defer delete(data)
+			if mode == 2 {
+				// Move over padding, leave, then submit. The final color is
+				// unchanged and must not trigger another instance upload.
+				_, move := paint.event(&v, {.Move, {1, 10}})
+				testing.expect(t, move == .None && paint.inspect(&v).hot == 7)
+				_, leave := paint.event(&v, {.Leave, {}})
+				testing.expect(t, leave == .None && paint.inspect(&v).hot == 0)
+				again := capture(&f, &v, 1, 0, 0)
+				defer delete(again)
+				testing.expect(t, string(data) == string(again))
+				_, move = paint.event(&v, {.Move, {1, 10}})
+				testing.expect_value(t, move, w.Error.None)
+				hover := capture(&f, &v, 1, 0, 1)
+				defer delete(hover)
+				testing.expect(t, string(data) != string(hover))
+				_, leave = paint.event(&v, {.Leave, {}})
+				testing.expect_value(t, leave, w.Error.None)
+			}
 			bad, fill, ink := 0,0,0
 			for i in 0..<len(data)/4 {
 				b,g,r,a := data[4*i],data[4*i+1],data[4*i+2],data[4*i+3]

@@ -33,7 +33,8 @@ View_Data :: struct {
 	live: int,
 	work: Work,
 	serial: u64,
-	pinned,dirty: bool,
+	pinned,upload_failed: bool,
+	uploaded_hot,uploaded_pressed: u64,
 }
 
 // Initialization publishes the handle only after every owner is ready.
@@ -88,9 +89,7 @@ event :: proc(v: ^View, e: widgets.Event) -> (widgets.Result, widgets.Error) {
 	if v == nil { return {}, .Not_Initialized }
 	if v.closed { return {generation = v.generation}, .Closed }
 	if v.impl == nil { return {generation = v.generation}, .Not_Initialized }
-	out,err := widgets.event(&v.impl.state,e)
-	if out.changed {v.impl.dirty = true}
-	return out,err
+	return widgets.event(&v.impl.state,e)
 }
 
 close :: proc(v: ^View) -> (result: widgets.Result, err: widgets.Error) {

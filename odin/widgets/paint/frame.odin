@@ -164,8 +164,8 @@ update :: proc(v: ^View, viewport: [2]f64, scale: int, rows: []widgets.Row,
 	if err := prepare(d,s,&lines,scale,&d.work); err != .None {return out,err}
 	result,err := widgets.publish(&d.state)
 	if err != .None {return result,err}
-	obs := widgets.inspect(&d.state)
-	d.dirty = obs.hot != 0 || obs.pressed != 0
+	// prepare uploaded the base colors for this newly published slot.
+	d.uploaded_hot,d.uploaded_pressed,d.upload_failed = 0,0,false
 	d.live,v.generation = 1-d.live,result.generation
 	return result,.None
 }
@@ -189,15 +189,17 @@ encode :: proc(v: ^View,enc: ^gpu.Encoder,target: ^gpu.Target,pixels: [2]int) ->
 	if !ok || extent != pixels || pixels != s.pixels {return {},{},.Invalid_Target}
 	if s.nf == 0 && s.nd == 0 {return}
 	if d.serial == max(u64) {return {},{},.Exhausted}
-	if d.dirty {
-		obs := widgets.inspect(&d.state)
+	// Intermediate events can change focus or cancel one another before
+	// submission. Only the final hot and pressed owners affect fill colors.
+	obs := widgets.inspect(&d.state)
+	if d.upload_failed || d.uploaded_hot != u64(obs.hot) || d.uploaded_pressed != u64(obs.pressed) {
 		for &fill,i in s.fills[:s.nf] {
 			b,found := widgets.box(&d.state,s.indices[i])
 			if !found {return {},{},.Scene}
 			fill.color = color(s.colors,b,obs)
 		}
-		if e := upload(s,&work); e != .None {return {},work,e}
-		d.dirty = false
+		if e := upload(s,&work); e != .None {d.upload_failed = true; return {},work,e}
+		d.uploaded_hot,d.uploaded_pressed,d.upload_failed = u64(obs.hot),u64(obs.pressed),false
 	}
 	prepared: atlas.Prepared
 	if s.nd != 0 {
