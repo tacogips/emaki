@@ -4,18 +4,26 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = (root / ".raven").resolve()
-base.mkdir(exist_ok=True)
+sys.path.insert(0, str(root / "scripts"))
+from raven_workflow import prepare_raven
+
+try:
+    base, build_output = prepare_raven(600)
+except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    print(json.dumps(dict(passed=False, error=str(error))))
+    raise SystemExit(0)
 log = base / (name + "-workflow.log")
-commands = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/video_source/region/check.py']]
+commands = [['mise', 'exec', '--', 'python', '-B', 'odin/video_source/region/check.py']]
 regression = ['python3', '-B', '.riela/workflows/video-source/verify.py']
 groups = set("lean vectors quint replay debug speed deps native mutations benchmark".split())
 passed = False
 with log.open("w") as out:
+    print("mise run build:port-raven", build_output, "exit 0", sep="\n", file=out)
     try:
         for index, command in enumerate(commands):
             env = dict(os.environ, MISE_JOBS="1")
@@ -24,7 +32,7 @@ with log.open("w") as out:
                 env["RIELA_VIDEO_EVIDENCE"] = str(evidence)
                 print("evidence", evidence, file=out)
             print(command, file=out, flush=True)
-            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=600 if index == 0 else 5700).returncode
+            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=5700).returncode
             print("exit", status, file=out, flush=True)
             if status:
                 break

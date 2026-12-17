@@ -1,14 +1,18 @@
 from pathlib import Path
+import sys
 import json
 import os
 import subprocess
 import tempfile
 from evidence import GROUPS, audit
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import prepare_storage
+
 # The CLI runs command nodes from the project root. Never read a prior verdict.
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
-Path(".raven").mkdir(exist_ok=True)
+prepare_storage()
 log = Path(".raven/markup-cache-workflow.log")
 commands = [['run', 'build:port-raven'], ['exec', '--', 'python', '-B', 'odin/markup_cache/check.py']]
 passed = False
