@@ -41,8 +41,8 @@ ROOT = Path(__file__).resolve().parents[3]
 PKG = ROOT / "odin" / "terminal" / "emphasis"
 VIEW = ROOT / "odin" / "terminal" / "view"
 RAVEN = ROOT / ".raven"
-EMPHASIS_SHA256 = "b2f009274180ecc851a6131e5fbc5939902fbcffa27471f347fb6e9b892082ed"
-EMPHASIS_COMMIT = "f36072af658ad75325ebd3e3d5a26fae08a82c7c"
+EMPHASIS_SHA256 = "ad790d07c7547d1426f6140fce25c5091f5c924fa340795fe0de69dedb065750"
+EMPHASIS_COMMIT = "732d9b46a2a05c4af71cf29c7b3268b04657794c"
 MODES = {"none": ["-debug", "-o:none"], "speed": ["-o:speed"]}
 TRACK = ["-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"]
 DIRECTED = [
