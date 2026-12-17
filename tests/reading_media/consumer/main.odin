@@ -28,6 +28,13 @@ live_allocs :: proc() -> int {
 	return len(cur_tracking.allocation_map)
 }
 
+// Cumulative allocations ever made (includes transient alloc/free pairs a
+// retained-count check cannot see).
+total_allocs :: proc() -> i64 {
+	if cur_tracking == nil {return -1}
+	return cur_tracking.total_allocation_count
+}
+
 check :: proc(cond: bool, msg: string) {
 	if !cond {
 		failures += 1
@@ -45,17 +52,6 @@ checkf :: proc(cond: bool, format: string, args: ..any) {
 
 // ---------------------------------------------------------------------------
 // Independent deterministic PNG encoder (stored zlib, own CRC). No fixtures.
-
-crc32_of :: proc(data: []u8) -> u32 {
-	c: u32 = 0xFFFF_FFFF
-	for b in data {
-		c ~= u32(b)
-		for _ in 0 ..< 8 {
-			c = (c >> 1) ~ (0xEDB8_8320 & (0 - (c & 1)))
-		}
-	}
-	return ~c
-}
 
 put_be32 :: proc(d: ^[dynamic]u8, v: u32) {
 	append(d, u8(v >> 24), u8(v >> 16), u8(v >> 8), u8(v))
@@ -88,7 +84,9 @@ png_solid_bytes :: proc(w, h: int, px: [4]u8) -> []u8 {
 		sum1 = (sum1 + u32(b)) % 65521
 		sum2 = (sum2 + sum1) % 65521
 	}
-	append(&z, u8((sum2 << 8 | sum1) >> 24), u8((sum2 << 8 | sum1) >> 16), u8((sum2 << 8 | sum1) >> 8), u8(sum2 << 8 | sum1))
+	// RFC 1950 Adler-32: (sum2 << 16) | sum1, big-endian.
+	adler := (sum2 << 16) | sum1
+	append(&z, u8(adler >> 24), u8(adler >> 16), u8(adler >> 8), u8(adler))
 
 	out: [dynamic]u8
 	append(&out, 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A)
@@ -185,7 +183,9 @@ Recorder :: struct {
 	first_phase1_done: bool,
 	reentry_checked: bool,
 	nested_status:   re.Reading_Session_Status,
-	nested_running:  bool,
+	nested_err:      re.Error,
+	nested_ok:       bool,
+	nested_safe:     bool,
 	nested_replace:  re.Error,
 	nested_destroy:  re.Error,
 	nested_side_effect: bool,
@@ -241,6 +241,9 @@ reading_handler :: proc(user: rawptr, p: ^re.Panel, key: re.Reading_Key) -> re.E
 	}
 	r.handler_calls += 1
 	if key != .Next {r.handler_bad_key = true}
+	// Only the first key replaces the store. Later keys are no-op redraws
+	// of the already-uploaded second image (steady-state mode).
+	if r.handler_calls > 1 {return .None}
 	r.snap0 = snapshot_view(p, 1)
 	st := re.state(p)
 	r.gen_at_entry = st.generation
@@ -249,7 +252,7 @@ reading_handler :: proc(user: rawptr, p: ^re.Panel, key: re.Reading_Key) -> re.E
 	r.current_at_entry = st.current
 	if count_draws(r, 1, 0) == 0 {
 		r.dropped = true
-		fmt.println("READING_MEDIA_PROVIDER_DROPPED no first provider draw before replacement uploads=0")
+		fmt.eprintfln("READING_MEDIA_PROVIDER_DROPPED no first provider draw before replacement uploads=%v", r.set.uploads if r.set != nil else 0)
 	}
 	r.replace_gen_before = st.generation
 	r.replace_err = re.replace_reading(p, rich.PLACEHOLDER, r.store2)
@@ -292,7 +295,9 @@ recorder_draw :: proc(
 			rp.Media_Provider{user = r, draw = recorder_draw},
 		)
 		r.nested_status = nested.status
-		r.nested_running = nested.status == .Busy
+		r.nested_err = nested.err
+		r.nested_ok = nested.ok
+		r.nested_safe = nested.safe
 		r.nested_replace = re.replace_reading(r.panel, rich.PLACEHOLDER, r.store2)
 		r.nested_destroy = re.destroy(r.panel)
 		if r.handler_calls != h_before || r.draw_calls != d_before {
@@ -304,10 +309,11 @@ recorder_draw :: proc(
 	// first draw of an id may lazily create the painter and upload.
 	steady := (draw.id == 1 && r.seen1) || (draw.id == 2 && r.seen2)
 	allocs_before := live_allocs()
+	total_before := total_allocs()
 	ok := r.orig.draw(r.orig.user, enc, draw)
-	if steady && allocs_before >= 0 {
+	if steady && allocs_before >= 0 && total_before >= 0 {
 		r.alloc_checked += 1
-		if live_allocs() > allocs_before {
+		if live_allocs() != allocs_before || total_allocs() != total_before {
 			r.alloc_bad = true
 		}
 	}
@@ -517,6 +523,7 @@ run_happy :: proc(do_tombstone: bool) {
 	check(e.rec.current_at_entry, "happy entry current")
 	check(e.rec.reentry_checked, "happy reentry checked")
 	check(e.rec.nested_status == .Busy, "happy nested session Busy")
+	check(e.rec.nested_err == .Busy && e.rec.nested_safe && !e.rec.nested_ok, "happy nested Busy safe !ok")
 	check(e.rec.nested_replace == .Busy, "happy nested replace Busy")
 	check(e.rec.nested_destroy == .Busy, "happy nested destroy Busy")
 	check(!e.rec.nested_side_effect, "happy no recursive handler/draw")
@@ -568,19 +575,72 @@ run_happy :: proc(do_tombstone: bool) {
 	}
 }
 
-run_nil_provider :: proc() {
+// Steady-state redraw: first Next replaces the store (id 1 -> id 2 upload);
+// the second Next is a no-op handler key that still demands a fresh settled
+// presentation, redrawing the already-uploaded id 2. That redraw must make
+// zero allocations, retained or transient.
+run_steady :: proc() {
 	e: Env
 	if !env_setup(&e) {return}
-	_ = provider_for(&e) // recorder exists but is NOT passed (6-arg arity below)
+	prov := provider_for(&e)
+	keys := [2]re.Reading_Key{.Next, .Next}
+	res := re.run_reading_session(&e.panel, "reading media steady", &e.hc, reading_handler, keys[:], 10000, prov)
+	pst := re.state(&e.panel)
+	fmt.eprintfln("steady result status=%v err=%v ok=%v safe=%v actions=%v presentations=%v last_seq=%v draws=%v uploads=%v handler=%v steady_alloc_checked=%v alloc_bad=%v panel_gen=%v acked=%v dirty=%v current=%v", res.status, res.err, res.ok, res.safe, res.actions, res.presentations, res.last_sequence, e.rec.draw_calls, e.set.uploads, e.rec.handler_calls, e.rec.alloc_checked, e.rec.alloc_bad, pst.generation, e.panel.acked, pst.dirty, pst.current)
+	check(res.status == .Success && res.err == .None && res.ok && res.safe, "steady success")
+	check(res.actions == 2, "steady actions=2")
+	check(res.presentations == 3, "steady presentations=3")
+	check(res.last_sequence >= 3, "steady last_sequence>=3")
+	check(e.rec.handler_calls == 2, "steady two handlers")
+	check(!e.rec.handler_bad_key && !e.rec.handler_bad_user, "steady handler key/user")
+	check(e.rec.replace_err == .None, "steady replace None")
+	check(!e.rec.dropped, "steady provider not dropped")
+	check(e.set.uploads == 2, "steady uploads still 2 after redraw")
+	check(count_draws(&e.rec, 1, 0) >= 1, "steady id1 drawn")
+	check(count_draws(&e.rec, 2, 1) >= 2, "steady id2 redrawn after upload")
+	check(e.rec.alloc_checked >= 1, "steady alloc checked at least once")
+	check(!e.rec.alloc_bad, "steady no retained/transient allocation across redraw")
+	check(!e.rec.overflow, "steady no recorder overflow")
+	verify_phase_geometry(&e.rec, 0, 1, e.rec.snap0, "steady-phase0")
+	e.rec.snap1 = snapshot_view(&e.panel, 2)
+	e.rec.got_snap1 = true
+	verify_phase_geometry(&e.rec, 1, 2, e.rec.snap1, "steady-phase1")
+	st := re.state(&e.panel)
+	check(!st.dirty && st.current, "steady final clean current")
+	check(res.last_generation == st.generation && e.panel.acked == st.generation, "steady final generation/ack")
+	draws_before := e.rec.draw_calls
+	env_teardown(&e)
+	check(e.rec.late_calls == 0, "steady no late callback after release")
+	check(e.rec.draw_calls == draws_before, "steady tombstone draws unchanged")
+}
+
+run_nil_variant :: proc(seven_arg: bool) {
+	e: Env
+	if !env_setup(&e) {return}
+	_ = provider_for(&e) // recorder exists but its draw is never invoked below
 	keys := [0]re.Reading_Key{}
-	res := re.run_reading_session(&e.panel, "nil provider", rawptr(nil), dummy_handler, keys[:], 10000)
+	res: re.Reading_Session_Result
+	if seven_arg {
+		// Non-nil media.user with a nil draw callback: slots stay empty.
+		res = re.run_reading_session(&e.panel, "nil draw", rawptr(nil), dummy_handler, keys[:], 10000, rp.Media_Provider{user = &e.rec, draw = nil})
+	} else {
+		res = re.run_reading_session(&e.panel, "nil provider", rawptr(nil), dummy_handler, keys[:], 10000)
+	}
 	nst := re.state(&e.panel)
-	fmt.eprintfln("nil result status=%v err=%v ok=%v safe=%v actions=%v presentations=%v uploads=%v draws=%v panel_gen=%v acked=%v dirty=%v current=%v", res.status, res.err, res.ok, res.safe, res.actions, res.presentations, e.set.uploads, e.rec.draw_calls, nst.generation, e.panel.acked, nst.dirty, nst.current)
+	fmt.eprintfln("nil result seven_arg=%v status=%v err=%v ok=%v safe=%v actions=%v presentations=%v last_seq=%v uploads=%v draws=%v panel_gen=%v acked=%v dirty=%v current=%v", seven_arg, res.status, res.err, res.ok, res.safe, res.actions, res.presentations, res.last_sequence, e.set.uploads, e.rec.draw_calls, nst.generation, e.panel.acked, nst.dirty, nst.current)
 	check(res.status == .Success && res.err == .None && res.ok && res.safe, "nil success")
 	check(res.actions == 0 && res.presentations == 1, "nil actions0 presentations1")
+	check(res.last_sequence >= 1, "nil last_sequence>=1")
 	check(e.set.uploads == 0, "nil no upload")
 	check(e.rec.draw_calls == 0, "nil no draw")
+	check(!nst.dirty && nst.current, "nil final clean current")
+	check(e.panel.acked == nst.generation && res.last_generation == nst.generation, "nil final ack/generation")
 	env_teardown(&e)
+}
+
+run_nil_provider :: proc() {
+	run_nil_variant(false)
+	run_nil_variant(true)
 }
 
 run_fail_first :: proc() {
@@ -596,9 +656,11 @@ run_fail_first :: proc() {
 	check(res.safe && !res.ok, "fail-first safe !ok")
 	check(res.actions == 0 && res.presentations == 0, "fail-first (0,0)")
 	check(e.rec.handler_calls == 0, "fail-first no handler")
-	check(e.rec.draw_calls >= 1, "fail-first real delegation happened")
+	check(e.rec.draw_calls == 1, "fail-first exactly one draw, no retry after rejection")
+	check(e.rec.delegate_calls == 1, "fail-first exactly one delegation")
 	check(e.set.uploads >= 1, "fail-first upload happened before rejection")
 	env_teardown(&e)
+	check(e.rec.late_calls == 0, "fail-first no later callback after release")
 }
 
 run_fail_second :: proc() {
@@ -614,8 +676,10 @@ run_fail_second :: proc() {
 	check(res.safe && !res.ok, "fail-second safe !ok")
 	check(res.actions == 1 && res.presentations == 1, "fail-second (1,1)")
 	check(e.rec.handler_calls == 1, "fail-second one handler")
-	check(count_draws(&e.rec, 2, 1) >= 1, "fail-second phase1 draw delegated")
+	check(count_draws(&e.rec, 2, 1) == 1, "fail-second exactly one phase1 draw, no retry after rejection")
+	check(e.rec.draw_calls == count_draws(&e.rec, 1, 0) + 1, "fail-second no draw beyond phase0 draws plus the rejected one")
 	env_teardown(&e)
+	check(e.rec.late_calls == 0, "fail-second no later callback after release")
 }
 
 // Observer callbacks (minimal, counting only)
@@ -701,6 +765,8 @@ main :: proc() {
 		resize_trace(mode == "resize-wrong")
 	case "happy":
 		run_happy(true)
+	case "steady":
+		run_steady()
 	case "nilprovider":
 		run_nil_provider()
 	case "fail-first":

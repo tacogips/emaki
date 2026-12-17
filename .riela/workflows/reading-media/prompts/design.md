@@ -1,0 +1,1 @@
+Read .riela/workflows/reading-media/README.md in full first. Write tests/reading_media/design.md and tests/reading_media/Provider.lean. Run mise run build:port-raven and .raven/raven lean prove tests/reading_media/Provider.lean before finishing. Specify state, bounds, ownership, real APIs, failure ordering and acceptance criteria. Resolve all prior design review findings.

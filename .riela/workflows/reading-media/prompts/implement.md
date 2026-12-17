@@ -1,0 +1,1 @@
+Read .riela/workflows/reading-media/README.md in full first. Implement the reviewed design, preserving reviewed proofs, preserving the existing model and replay contract. Fix underlying failures and review findings on retries. Write tests/reading_media/implementation.md.
