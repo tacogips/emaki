@@ -629,7 +629,7 @@ def native_render():
     for mode, flags in MODES:
         proc = run("odin", "test", NATIVE, "-vet", COLL, *flags, ONE, TRACK, FAIL_BAD, f"-out:{OUT}/native-{mode}",
                    env=env, label=f"native render {mode}")
-        finished(proc.stdout, f"native -o:{mode}", 15)
+        finished(proc.stdout, f"native -o:{mode}", 16)
         rows = re.findall(r"^document_host native_render: scale=([0-9]+) size=([0-9]+)x([0-9]+) ink=([0-9]+) highlight=([0-9]+)/([0-9]+)$",
                           proc.stdout, re.MULTILINE)
         if ("Metal API Validation Enabled" not in proc.stdout or "Memory tracking is enabled" not in proc.stdout

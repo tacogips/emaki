@@ -138,6 +138,7 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Req
 		return false
 	}
 	s := ctx.surface
+	s.provider_calls += 1
 	snap, snap_ok := host.snapshot(s.host)
 	if !snap_ok || snap.source_epoch != s.prepared_epoch {
 		return false // stale publication: fail closed
@@ -152,6 +153,7 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Req
 		}
 	}
 	if !els_ok || !found {
+		s.provider_fallbacks += 1
 		// Unknown or missing content still gets a visible placeholder.
 		request := Block_Request{
 			host_lifetime = host.lifetime(s.host),
@@ -201,6 +203,7 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Req
 	case .Drawn:
 		return emit_selected_outline(&request)
 	case .Unsupported:
+		s.provider_fallbacks += 1
 		return emit_placeholder(&request) && emit_selected_outline(&request)
 	case .Failed:
 		return false

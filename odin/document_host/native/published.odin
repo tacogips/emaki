@@ -468,6 +468,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	s.has_stamp = true
 	s.prepared_epoch = snap.source_epoch
 	s.prepared = true
+	s.shaped_lines += u64(line_count)
 	return stamp, .None
 }
 
@@ -521,6 +522,7 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 		}
 		return 0, .Encode
 	}
+	s.panels_encoded += u64(len(panels))
 	return seq, .None
 }
 

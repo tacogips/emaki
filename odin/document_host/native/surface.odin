@@ -39,6 +39,31 @@ Surface :: struct {
 	has_stamp:      bool,
 	pub_raw:        []rl.Media, // visible fitted slots, panel coords (owned)
 	pub_clip:       []rl.Media,
+	shaped_lines:   u64,
+	panels_encoded: u64,
+	provider_calls: u64,
+	provider_fallbacks: u64,
+}
+
+// Surface_Stats are deterministic Surface work counters. Glyph counters are
+// read live from rich_paint stats when attached.
+Surface_Stats :: struct {
+	shaped_lines, panels_encoded, provider_calls, provider_fallbacks: u64,
+	glyph_hits, glyph_misses, glyph_uploads: u64,
+}
+
+surface_stats :: proc(s: ^Surface) -> (Surface_Stats, bool) {
+	if s == nil || !s.ready {
+		return {}, false
+	}
+	out := Surface_Stats{s.shaped_lines, s.panels_encoded, s.provider_calls, s.provider_fallbacks, 0, 0, 0}
+	if s.attached {
+		rp_stats := rp.painter_stats(&s.painter)
+		out.glyph_hits = rp_stats.glyph_hits
+		out.glyph_misses = rp_stats.glyph_misses
+		out.glyph_uploads = rp_stats.uploads
+	}
+	return out, true
 }
 
 surface_init :: proc(s: ^Surface, h: ^dh.Host, providers := Providers{}) -> Error {

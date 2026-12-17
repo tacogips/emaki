@@ -28,6 +28,8 @@ Provider_Rec :: struct {
 	last_from:     uint,
 	last_to:       uint,
 	last_src:      string,
+	last_slot_y:   f64,
+	last_slot_h:   f64,
 }
 
 record_image :: proc(user: rawptr, request: ^Block_Request, image: rich.Image) -> Provider_Result {
@@ -38,11 +40,20 @@ record_image :: proc(user: rawptr, request: ^Block_Request, image: rich.Image) -
 	rec.last_from = request.marker_from
 	rec.last_to = request.marker_to
 	rec.last_src = image.src
+	rec.last_slot_y = request.media.slot.y
+	rec.last_slot_h = request.media.slot.height
 	if rec.fail_image {
 		return .Failed
 	}
-	if !emit_block_quad(request, request.media.slot, rp_color()) {
-		return .Failed
+	// Patterned provider: 10pt stripes anchored at the full slot top, so
+	// band phase is fixed by the slot, not by the clip.
+	slot := request.media.slot
+	for band in 0 ..< 2 {
+		color: [4]f32 = {0, 1, 0, 1} if band == 0 else {0, 0, 1, 1}
+		bound := gpu.Rect{slot.x, slot.y + f64(band) * 10, slot.width, 10}
+		if !emit_block_quad(request, bound, color) {
+			return .Failed
+		}
 	}
 	return .Drawn
 }
@@ -51,17 +62,17 @@ rp_color :: proc() -> [4]f32 {
 	return {0, 1, 0, 1}
 }
 
-render_surface :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, scale: int) -> (img: Image, ok: bool) {
+render_surface :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, w: int, h: int, scale: int) -> (img: Image, ok: bool) {
 	pool := NS.AutoreleasePool.alloc()->init()
 	defer pool->drain()
-	pixels := [2]int{100 * scale, 60 * scale}
+	pixels := [2]int{w * scale, h * scale}
 	tr := new(rf.Frame, context.temp_allocator)
 	if !testing.expect_value(t, rf.begin(tr, fixture, pixels), gt.Status.Ok) {
 		return
 	}
 	defer rf.release(tr)
 	clear := gpu.Clear_Color{f64(CLEAR[0]), f64(CLEAR[1]), f64(CLEAR[2]), f64(CLEAR[3])}
-	dst := Target{gt.renderer(fixture), tr.cmd, tr.pass, pixels, {100, 60}}
+	dst := Target{gt.renderer(fixture), tr.cmd, tr.pass, pixels, {f64(w), f64(h)}}
 	seq, err := surface_encode_published(s, dst, clear, 1)
 	if !testing.expectf(t, err == .None && seq != 0, "surface_encode_published: %v seq=%d", err, seq) {
 		return
@@ -169,11 +180,12 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 	_ = stamp
 
 	for scale in ([2]int{1, 2}) {
-		img, ok := render_surface(t, &fixture, &s, scale)
+		img, ok := render_surface(t, &fixture, &s, 100, 60, scale)
 		if !ok {
 			return
 		}
 		testing.expect(t, pixel_is(img, 15 * scale, (y0 + 5) * scale, {0, 255, 0}), "image provider quad")
+		testing.expect(t, pixel_is(img, 15 * scale, (y0 + 15) * scale, {0, 0, 255}), "pattern second band anchored at slot top")
 		testing.expect(t, pixel_is(img, 0, y0 * scale, {0, 0, 0}), "selected outline corner")
 		testing.expect(t, pixel_is(img, 15 * scale, (y1 + 5) * scale, {255, 0, 255}), "nil video provider placeholder")
 		testing.expect(t, is_clear(img, 35 * scale, (y0 + 5) * scale), "clear right of image slot")
@@ -181,7 +193,8 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect(t, is_clear(img, 90 * scale, 5 * scale), "clear beyond text row")
 	}
 	testing.expect_value(t, rec.image_calls, 2)
-	testing.expect(t, rec.last_id == 3 && rec.last_selected && rec.last_from == 1 && rec.last_to == 4 && rec.last_src == "img")
+	testing.expect(t, rec.last_id == 3 && rec.last_selected && rec.last_from == 1 && rec.last_to == 4 && rec.last_src == "img" &&
+		rec.last_slot_y == slot0.y && rec.last_slot_h == slot0.h)
 
 	// A Failed result poisons the encode: no sequence, Surface idle, and a
 	// later encode with the provider healed succeeds again.
@@ -201,9 +214,13 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect_value(t, s.draw.sequence, u64(0))
 	}
 	rec.fail_image = false
-	healed, healed_ok := render_surface(t, &fixture, &s, 1)
+	healed, healed_ok := render_surface(t, &fixture, &s, 100, 60, 1)
 	testing.expect(t, healed_ok && pixel_is(healed, 15, y0 + 5, {0, 255, 0}))
 	testing.expect_value(t, rec.image_calls, 4)
+	sstats, sstats_ok := surface_stats(&s)
+	testing.expect(t, sstats_ok && sstats.shaped_lines == 1 && sstats.panels_encoded >= 6 &&
+		sstats.provider_calls >= 5 && sstats.provider_fallbacks >= 3 &&
+		sstats.glyph_misses > 0 && sstats.glyph_uploads > 0)
 
 	// Detach is blocked while a draw is outstanding, then succeeds after
 	// abandonment; destroy is idempotent afterwards.
@@ -246,6 +263,32 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 	testing.expect(t, pointer_r.err == .None && pointer_r.consumed)
 	picked, picked_ok := host.selected_text(&h)
 	testing.expect(t, picked_ok && picked == "￼")
+
+	// Clip-edge pattern phase: shrink the pane to 30pt so the image slot
+	// (y0..y0+20) is cut at its first band bottom and the placeholder slot
+	// falls entirely below the pane. Bands stay anchored at the full slot.
+	testing.expect_value(t, surface_resize(&s, 100, 30, 1), Error.None)
+	_, clip_err := surface_prepare_published(&s)
+	testing.expect_value(t, clip_err, Error.None)
+	// Resizing a bottom-pinned view follows its last line. Reset the scroll
+	// explicitly to probe the upper clip in document coordinates.
+	testing.expect_value(t, host.scroll_to(&h, 0), host.Error.None)
+	_, clip_err = surface_prepare_published(&s)
+	testing.expect_value(t, clip_err, Error.None)
+	clipped, clipped_ok := render_surface(t, &fixture, &s, 100, 30, 1)
+	if clipped_ok {
+		testing.expect(t, pixel_is(clipped, 15, y0 + 5, {0, 255, 0}), "clip-edge first band")
+		testing.expect(t, pixel_is(clipped, 15, 29, {0, 255, 0}), "clip-edge phase at pane bottom")
+		magenta := 0
+		for yy in 0 ..< clipped.h {
+			for xx in 0 ..< clipped.w {
+				if pixel_is(clipped, xx, yy, {255, 0, 255}) {
+					magenta += 1
+				}
+			}
+		}
+		testing.expect_value(t, magenta, 0)
+	}
 
 	testing.expect_value(t, surface_detach(&s), Error.None)
 	testing.expect_value(t, surface_destroy(&s), Error.None)
