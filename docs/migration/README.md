@@ -176,9 +176,13 @@ The package names below include proposed boundaries.
 
 ## Riela orchestration and review
 
-Use Astra 6.3 for design, Neon for design review and Lean verification,
-Terra for implementation and tests while Sonnet is exhausted, then Neon for
-implementation review. Neon also measures and repairs optimization work.
+Use Astra 6.3 for design and Neon for design review, Lean verification
+and implementation review. Muse Ember 1.1 high handles implementation
+and tests. For small, behavior-preserving optimizations, assign the
+implementation step to GPT 6.1 Terra high with [the launcher's
+`--refactor` option](../../ODIN-MIGRATION.md). Keep Gekko performance
+measurement, verification and repairs with Neon. The historical route
+inventory records the assignments at capture time.
 The coordinator resolves conflicts, failed checks, stalled retries and
 integration. Pin external Odin dependencies with Git submodules.
 
