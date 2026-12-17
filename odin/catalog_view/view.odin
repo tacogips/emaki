@@ -1770,6 +1770,9 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 		// deferrals belonging to other live consumers.
 		pc.withdraw_demand(core, v.consumer)
 		clear(&v.demand)
+		// The cache wrapper enqueues tasks only after all fallible setup; an
+		// error leaves no physical task to repay this reservation by polling.
+		rd.registry_catalog_request_failed(v.registry, v.source_id)
 		return map_res(res)
 	}
 	// A quiescent request may find every key already resident. In that case no

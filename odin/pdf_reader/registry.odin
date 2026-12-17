@@ -441,6 +441,17 @@ registry_catalog_charge :: proc(reg: ^Registry, source_id: u64) -> bool {
 	return true
 }
 
+// cache_request returns an error only before publishing tasks to the worker;
+// it fails any jobs it created on those paths. The owner may repay the
+// reservation after that specific failure, while still on the owner thread.
+registry_catalog_request_failed :: proc(reg: ^Registry, source_id: u64) {
+	if reg == nil || reg.self != reg {return}
+	if reg.catalog_credit_busy && reg.catalog_credit_source == source_id {
+		reg.catalog_credit_busy = false
+		reg.catalog_credit_source = 0
+	}
+}
+
 // Cache requests can fail after changing the published demand. Wait for
 // every owner to publish successfully or release before dispatching again.
 registry_demands_known :: proc(reg: ^Registry) -> bool {

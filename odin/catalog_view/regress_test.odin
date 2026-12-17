@@ -14,6 +14,23 @@ import page "../page"
 import pc "../pdf_cache"
 import rd "../pdf_reader"
 
+// A cancelled logical job may still have a physical result in flight. Wait
+// for the registry to consume that result before expecting another dispatch.
+@(private = "file")
+wait_cancelled_result :: proc(t: ^testing.T, e: ^Env) -> bool {
+	start := time.tick_now()
+	for {
+		n, res := rd.registry_poll(&e.reg)
+		if !testing.expect_value(t, res, page.Resource_Error.None) {return false}
+		if n > 0 {return true}
+		if time.tick_since(start) > 10*time.Second {
+			testing.expect(t, false, "cancelled physical result was not processed")
+			return false
+		}
+		time.sleep(time.Millisecond)
+	}
+}
+
 // Host-owned frame capabilities can be aborted without another view mutation.
 // Observation must not count the stale entry retained for lazy pruning.
 @(test)
@@ -2164,6 +2181,7 @@ test_card_resize_withdraws_old_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, set_card_size(h, 240), Error.None)
 	testing.expect_value(t, len(v.demand), 0)
 	testing.expect(t, !v.consumer_off, "withdrawal keeps the consumer enabled")
+	if !wait_cancelled_result(t, &env) {return}
 	id, err = prepare(h, nil)
 	if !testing.expect_value(t, err, Error.None) {return}
 	rd.frame_abort(id)
@@ -2192,6 +2210,7 @@ test_clip_change_withdraws_old_window :: proc(t: ^testing.T) {
 	testing.expect_value(t, set_viewport(h, PANE, tp), Error.None)
 	testing.expect_value(t, len(v.demand), 0)
 	testing.expect(t, !v.consumer_off, "withdrawal keeps the consumer enabled")
+	if !wait_cancelled_result(t, &env) {return}
 	id, err = prepare(h, nil)
 	if !testing.expect_value(t, err, Error.None) {return}
 	rd.frame_abort(id)
@@ -2422,6 +2441,7 @@ test_hide_show_reissues_cancelled_thumbnail :: proc(t: ^testing.T) {
 	testing.expect_value(t, set_visible(h, true), Error.None)
 	testing.expect(t, pc.inspect(core, k).lookup != .Pending, "show alone must not restore stale demand")
 	testing.expect_value(t, pc.job_count(core), jobs_after_hide)
+	if !wait_cancelled_result(t, &env) {return}
 	id, err = prepare(h, nil)
 	if !testing.expect_value(t, err, Error.None) {return}
 	rd.frame_abort(id)
