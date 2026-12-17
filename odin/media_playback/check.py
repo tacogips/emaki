@@ -496,6 +496,8 @@ class Gate:
                 "cancel: next reports cancellation", "cancel: interrupt signalled and released exactly once",
                 "cancel: latched token cancels the first read", "cancel: latched registration signalled and released once",
                 "A: seek past end is immediate EOF", "corrupt file is rejected", "open rejects URLs",
+                "tail: estimated slot 21", "tail: recovered frame 9 at 900 ms",
+                "tail: cached seek to frame 9", "tail: opens 21 then 0 then 9",
                 "native handles balanced after all streams closed",
             })
         else:

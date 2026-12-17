@@ -3,9 +3,15 @@
 Package `odin/media_playback/avfoundation` exposes `source() -> media_playback.Source`.
 It reads local files only, through the macOS AVFoundation, CoreMedia and CoreVideo
 frameworks. It uses no FFmpeg, no shell command, no network and no third-party codec.
-Status: the mapping below passed the gate run `.raven/media-playback-check-20261216-065002-38fc1396`
-(111 native smoke checks). The later review repairs (checked reduced rationals in the selector, new VFR
-seek smoke checks) have not been rerun yet; the next `check.py` run verifies them.
+
+The [native checks](native_smoke/main.odin) exercise fractional frame timing,
+variable frame rate seeks, orientation and cancellation. The [end seek test](native_smoke/tail.odin)
+overrides only the reported duration of a one-second H.264 clip. At 10 Hz a
+2.2-second estimate places the first seek at slot 21. The decoder returns EOF,
+the session scans from zero to recover slot 9, and the next end seek opens
+slot 9 directly. This covers an inaccurate duration without requiring an
+audio track. Run `mise run verify:media-playback` for the provider suite.
+
 Rational timestamps are bounded: inputs, reduced differences and sums, and every value compared by the
 selector must satisfy `|num|, den < 2^62`, otherwise the provider returns `Overflow`.
 
