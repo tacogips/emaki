@@ -5,6 +5,54 @@ package stream_composer
 import "core:testing"
 import ime "../../vendor/gekko/ime"
 import ed "../editor"
+import gpu "../../vendor/gekko/gpu"
+import win "../../vendor/gekko/window"
+
+@(test)
+code_multiline_insertion_reveals_caret :: proc(t: ^testing.T) {
+	c: Composer
+	testing.expect_value(t,init(&c,{mode=.Code},context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	testing.expect_value(t,layout_test(&c).err,Error.None)
+	s,_ := access(&c)
+	r := insert_text(&c,"a\nb\nc\nd\ne\nf")
+	testing.expect(t,r.changed && r.err == .None)
+	testing.expect(t,ed.engine_scroll_top(&s.input.code) > 0)
+}
+
+@(test)
+invalid_utf8_delivery_records_error_and_preserves_draft :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		testing.expect_value(t,init(&c,{mode=mode,initial="keep"},context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		testing.expect_value(t,layout_test(&c).err,Error.None)
+		s,_ := access(&c)
+		for op in ([2]Delivery{.Insert,.Mark}) {
+			r := deliver(&c,op,"\xff",ime.MISSING,ime.MISSING)
+			testing.expect(t,r.handled && !r.changed && r.err == .Invalid)
+			testing.expect_value(t,text_session(s,s.input).last,ime.Error.Invalid_UTF8)
+			d,_ := draft(&c)
+			testing.expect(t,d.text == "keep" && !d.marked)
+		}
+		testing.expect_value(t,deliver(&c,.Insert,"!",ime.MISSING,ime.MISSING).err,Error.None)
+		testing.expect_value(t,text_session(s,s.input).last,ime.Error.None)
+	}
+}
+
+@(test)
+code_busy_delivery_records_session_error :: proc(t: ^testing.T) {
+	c: Composer
+	testing.expect_value(t,init(&c,{},context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	testing.expect_value(t,layout_test(&c).err,Error.None)
+	s,_ := access(&c)
+	s.input.input.code.in_native = true
+	r := deliver(&c,.Insert,"x",ime.MISSING,ime.MISSING)
+	s.input.input.code.in_native = false
+	testing.expect_value(t,r.err,Error.Busy)
+	testing.expect_value(t,s.input.input.text.last,ime.Error.Busy)
+}
 
 @(test)
 composition_gates_submission_cancel_and_focus_transfer :: proc(t: ^testing.T) {
@@ -23,6 +71,12 @@ composition_gates_submission_cancel_and_focus_transfer :: proc(t: ^testing.T) {
 		testing.expect_value(t,mark.err,Error.None)
 		d,_ = draft(&c)
 		testing.expect(t,d.marked && d.text == "aかんb")
+		// A rejected oversized resize must not commit the active composition.
+		box := gpu.Rect{0,0,320,20400}
+		metrics := win.Metrics{width=320,height=20400,scale=1,pixel_w=320,pixel_h=20400,revision=2}
+		testing.expect_value(t,configure(&c,box,box,metrics,false).err,Error.Overflow)
+		d,_ = draft(&c)
+		testing.expect(t,d.marked && d.focused && d.text == "aかんb")
 		blocked := key(&c,"enter",{.Command})
 		n,_ := history_count(&c)
 		testing.expect(t,blocked.handled && !blocked.submitted && !blocked.changed && n == 0)
@@ -66,4 +120,23 @@ readonly_draft_rejects_ime_but_can_send :: proc(t: ^testing.T) {
 	testing.expect(t,d.text == "定型文" && !d.marked)
 	testing.expect(t,key(&c,"enter",{.Command}).submitted)
 	testing.expect(t,!insert_text(&c,"不可").changed)
+}
+
+@(test)
+unrecognized_command_preserves_active_composition :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		testing.expect_value(t,init(&c,{mode=mode},context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		testing.expect_value(t,layout_test(&c).err,Error.None)
+		testing.expect_value(t,deliver(&c,.Mark,"漢",{1,0},ime.MISSING).err,Error.None)
+		before,_ := draft(&c)
+		testing.expect(t,before.marked && before.text == "漢")
+		r := key(&c,"q",{.Command})
+		after,_ := draft(&c)
+		testing.expect(t,!r.handled && r.err == .None && after.marked && after.text == before.text)
+		testing.expect_value(t,deliver(&c,.Cancel,"",ime.MISSING,ime.MISSING).err,Error.None)
+		after,_ = draft(&c)
+		testing.expect(t,!after.marked && after.text == "")
+	}
 }

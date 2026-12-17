@@ -4,14 +4,17 @@ import "core:mem"
 import q "../../../vendor/raven/quint-odin"
 
 // No pointers into the per-step decoder survive an action. The longest
-// generated payload fits 40 steps of four octets each.
-Payload :: struct {n: int, data: [160]u8}
+// generated payload fits 40 steps of four octets each; a copied span can
+// additionally cross up to three entry separators.
+Payload :: struct {n: int, data: [256]u8}
 Message :: struct {id: u64,user,live: bool,body: Payload}
 Log :: struct {n: int,items: [4]Message}
+Pos :: struct {id,off: int}
 View :: struct {
-	rich,opened,focus,marked: bool,
+	rich,opened,focus,marked,sel_on: bool,
 	epoch: int,
-	draft,redo: Payload,
+	draft,redo,clip: Payload,
+	first,last: Pos,
 	entries,events: Log,
 }
 Action :: struct {op: string,who,target,token,fault: int}
@@ -58,20 +61,32 @@ messages :: proc(v: q.Value) -> (r: Log,err: q.Decode_Error) {
 	return
 }
 
+pos :: proc(v: q.Value) -> (r: Pos,err: q.Decode_Error) {
+	item := q.expect_record(v) or_return
+	q.require_exact_fields(item,{"id","off"}) or_return
+	r.id = q.expect_int(q.field_value(item,"id"),int) or_return
+	r.off = q.expect_int(q.field_value(item,"off"),int) or_return
+	return
+}
+
 views :: proc(v: q.Value) -> (r: [2]View,err: q.Decode_Error) {
 	l := q.expect_list(v) or_return
 	if len(l)!=2 {return {},q.Decode_Fault{.Bad_Trace,"owner count",0}}
 	for el,i in l {
 		item := q.expect_record(el) or_return
-		q.require_exact_fields(item,{"rich","opened","epoch","focus","marked","draft","redo","entries","events"}) or_return
+		q.require_exact_fields(item,{"rich","opened","epoch","focus","marked","draft","redo","entries","events","selOn","first","last","clip"}) or_return
 		s := &r[i]
 		s.rich = q.expect_bool(q.field_value(item,"rich")) or_return
 		s.opened = q.expect_bool(q.field_value(item,"opened")) or_return
 		s.marked = q.expect_bool(q.field_value(item,"marked")) or_return
 		s.focus = q.expect_bool(q.field_value(item,"focus")) or_return
+		s.sel_on = q.expect_bool(q.field_value(item,"selOn")) or_return
 		s.epoch = q.expect_int(q.field_value(item,"epoch"),int) or_return
 		s.draft = payload(q.field_value(item,"draft")) or_return
 		s.redo = payload(q.field_value(item,"redo")) or_return
+		s.clip = payload(q.field_value(item,"clip")) or_return
+		s.first = pos(q.field_value(item,"first")) or_return
+		s.last = pos(q.field_value(item,"last")) or_return
 		s.entries = messages(q.field_value(item,"entries")) or_return
 		s.events = messages(q.field_value(item,"events")) or_return
 	}

@@ -56,6 +56,9 @@ Bundle :: struct {
 	input: Input_Session,
 	code: ed.Engine,
 	panel: re.Panel,
+	host: eh.Host,
+	report: []eh.Key,
+	reported,host_open: bool,
 }
 
 @(private)
@@ -118,6 +121,11 @@ panel_error :: proc(err: re.Error) -> Error {
 drop_bundle :: proc(s: ^Owner,b: ^Bundle) {
 	detach_view(s,b)
 	input_stop(s,b)
+	if b.report != nil {free_report(s,b.report)}
+	if b.host_open {
+		_ = eh.release(s.options.registry,b.host)
+		b.host_open,b.reported = false,false
+	}
 	if s.options.mode == .Code {
 		ed.engine_destroy(&b.code)
 	} else {
@@ -139,6 +147,12 @@ new_bundle :: proc(s: ^Owner,text: string,store: ^rich.Rich_Store) -> (^Bundle,E
 	}
 	if err != .None {free(b,s.a);return nil,err}
 	if err = input_start(s,b); err != .None {drop_bundle(s,b);return nil,err}
+	if custom_configured(s) {
+		he: eh.Error
+		b.host,he = eh.open(s.options.registry)
+		if he != .None {drop_bundle(s,b);return nil,host_error(he)}
+		b.host_open = true
+	}
 	if err = attach_view(s,b,s.surface); err != .None {drop_bundle(s,b);return nil,err}
 	if s.viewport.metrics.pixel_w > 0 {
 		if err = set_viewport(s,b,s.viewport); err != .None {
@@ -168,10 +182,12 @@ init :: proc(out: ^Composer,options: Options,allocator,map_allocator: runtime.Al
 	if o.mode == .Code {
 		o.style = {}
 		if o.code_wrap {return .Unsupported}
+		if o.registry != nil || o.custom != nil {return .Unsupported}
 		if o.store != nil {return .Invalid}
 		if o.code == {} {o.code = ed.config_default()}
 		if !finite_point(f64(o.code.font_size)) || o.code.font_size <= 0 {return .Invalid}
 	} else if o.mode == .Rich {
+		if (o.registry == nil) != (o.custom == nil) {return .Unsupported}
 		o.code = {}
 		if o.style == {} {
 			o.style.font = {size=16,weight=400,line_height=20}

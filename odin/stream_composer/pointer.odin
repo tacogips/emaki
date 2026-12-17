@@ -34,6 +34,12 @@ clamped_point :: proc(r: gpu.Rect,x,y: f64) -> (f64,f64) {
 }
 
 @(private)
+history_position :: proc(id,base,offset: u64) -> (Position,bool) {
+	if offset > max(u64)-base {return {},false}
+	return {id,base+offset},true
+}
+
+@(private)
 history_hit :: proc(t: ^Transcript,x,y: f64) -> (Position,bool) {
 	v := t.view
 	origin,ok := history_origin(v)
@@ -42,7 +48,7 @@ history_hit :: proc(t: ^Transcript,x,y: f64) -> (Position,bool) {
 	end := origin+20*f64(len(v.rows))
 	if y >= end {
 		row := v.rows[len(v.rows)-1]
-		return {row.entry.id,row.base+u64(len(row.entry.content))},true
+		return history_position(row.entry.id,row.base,u64(len(row.entry.content)))
 	}
 	i := clamp(int((y-origin)/20),0,len(v.rows)-1)
 	row := &v.rows[i]
@@ -51,24 +57,34 @@ history_hit :: proc(t: ^Transcript,x,y: f64) -> (Position,bool) {
 	if e != .None {return {},false}
 	at := mv.source_of_display(&line.display,caret.byte_offset)
 	if !mv.is_scalar_boundary(row.entry.content,at) {return {},false}
-	return {row.entry.id,row.base+u64(at)},true
+	return history_position(row.entry.id,row.base,u64(at))
 }
 
 @(private)
 history_pointer :: proc(s: ^Owner,event: win.Pointer) -> Result {
 	v := s.transcript.view
-	text := gpu.Rect{v.viewport.x+12,v.viewport.y,v.viewport.width-12,v.viewport.height}
-	if text.width <= 0 || text.height <= 0 || len(v.rows) == 0 {return {}}
+	text := clip_box({v.viewport.x+12,v.viewport.y,max(0,v.viewport.width-12),v.viewport.height},v.clip)
+	if text.width <= 0 || text.height <= 0 {return {}}
 	if event.kind == .Down && !contains_point(text,event.x,event.y) {return {}}
+	// An empty history still owns its text area and must take focus. There is
+	// no position to select or capture until an entry exists.
+	if len(v.rows) == 0 {
+		if event.kind == .Down {return focus_locked(s,.History)}
+		return {}
+	}
 	x,y := clamped_point(text,event.x,event.y)
 	pos,ok := history_hit(&s.transcript,x,y)
 	if !ok {return {err=.Layout}}
 	anchor := s.capture.anchor
+	focus_redraw := false
 	if event.kind == .Down {
-		if r := focus_locked(s,.History); r.err != .None {return r}
+		focused := focus_locked(s,.History)
+		if focused.err != .None {return focused}
+		focus_redraw = focused.redraw
 		anchor = v.first if .Shift in event.modifiers && v.selected else pos
 	}
 	r := select_locked(s,anchor,pos)
+	r.redraw = r.redraw || focus_redraw
 	if r.err == .None && event.kind == .Down {
 		s.capture = {true,.History,anchor}
 		r.redraw = true
@@ -78,6 +94,7 @@ history_pointer :: proc(s: ^Owner,event: win.Pointer) -> Result {
 
 @(private)
 editor_pointer :: proc(s: ^Owner,event: win.Pointer) -> Result {
+	focus_redraw := false
 	v := s.viewport
 	gutter := s.options.code.line_numbers if s.options.mode == .Code else s.options.style.gutter.enabled
 	box := v.bounds
@@ -86,14 +103,36 @@ editor_pointer :: proc(s: ^Owner,event: win.Pointer) -> Result {
 	if !s.usable || clip.width <= 0 || clip.height <= 0 {return {}}
 	if event.kind == .Down {
 		if !contains_point(clip,event.x,event.y) {return {}}
-		if r := focus_locked(s,.Editor); r.err != .None {return r}
-		if r := resolve_mark(s); r.err != .None {return r}
+		r := focus_locked(s,.Editor)
+		if r.err != .None {return r}
+		focus_redraw = r.redraw
+		if mark_result := resolve_mark(s); mark_result.err != .None {
+			mark_result.redraw = mark_result.redraw || focus_redraw
+			return mark_result
+		}
 	}
+	r := editor_pointer_focused(s,event,clip)
+	r.redraw = r.redraw || focus_redraw
+	return r
+}
+
+@(private)
+editor_pointer_focused :: proc(s: ^Owner,event: win.Pointer,clip: gpu.Rect) -> Result {
 	x,y := clamped_point(clip,event.x,event.y)
 	if s.options.mode == .Rich {
 		ev := re.Event{kind=.Drag,x=x,y=y,mods=event.modifiers}
 		if event.kind == .Down {ev.kind = .Down}
 		r := panel_dispatch(s,ev)
+		if event.kind == .Up && r.err == .None {
+			// The panel's Up ends capture but does not hit-test the release
+			// point. Apply the final drag first, then propagate release errors.
+			up := panel_dispatch(s,{kind=.Up,x=x,y=y,mods=event.modifiers})
+			r.handled = r.handled || up.handled
+			r.changed = r.changed || up.changed
+			r.redraw = r.redraw || up.redraw
+			r.err = up.err
+			if up.err == .None {s.capture = {}}
+		}
 		if event.kind == .Down && r.err == .None {
 			s.capture = {active=re.state(&s.input.panel).dragging,pane=.Editor}
 			r.redraw = true
@@ -129,7 +168,7 @@ pointer :: proc(c: ^Composer,event: win.Pointer) -> (outcome: Result) {
 	#partial switch event.kind {
 	case .Down:
 		cancel_capture(s)
-		v := s.transcript.view.viewport
+		v := s.transcript.view.clip
 		if contains_point(v,event.x,event.y) {pane = .History}
 		else if contains_point(s.viewport.clip,event.x,event.y) {pane = .Editor}
 		else {return {}}

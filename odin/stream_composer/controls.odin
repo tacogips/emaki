@@ -29,7 +29,11 @@ valid_box :: proc(r: gpu.Rect) -> bool {
 @(private)
 clip_box :: proc(a,b: gpu.Rect) -> gpu.Rect {
 	x,y := max(a.x,b.x),max(a.y,b.y)
-	return {x,y,max(0,min(a.x+a.width,b.x+b.width)-x),max(0,min(a.y+a.height,b.y+b.height)-y)}
+	right,bottom := min(a.x+a.width,b.x+b.width),min(a.y+a.height,b.y+b.height)
+	// An empty intersection has no visible origin. Canonicalizing it avoids
+	// treating movement of an entirely hidden ancestor as a viewport change.
+	if right <= x || bottom <= y {return {}}
+	return {x,y,right-x,bottom-y}
 }
 
 @(private)
@@ -55,6 +59,9 @@ configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metri
 	mid := f64(y+int(h))*sy
 	upper := gpu.Rect{f64(x)*sx,f64(y)*sy,f64(right-x)*sx,f64(h)*sy}
 	lower := gpu.Rect{upper.x,mid,upper.width,f64(bottom-y-int(h))*sy}
+	// Reject an unrepresentable history viewport before resolving an IME mark.
+	// transcript_apply enforces the same limit, but does so after focus loss.
+	if upper.height > 509*20 {return {err=.Overflow}}
 	v := re.Viewport{bounds=lower,clip=clip_box(lower,ancestor_clip),metrics=m}
 	gutter := s.options.code.line_numbers if s.options.mode == .Code else s.options.style.gutter.enabled
 	inset := 40.0 if gutter else 0.0
@@ -62,14 +69,15 @@ configure :: proc(c: ^Composer,bounds,ancestor_clip: gpu.Rect,metrics: win.Metri
 	            v.clip.width > 0 && v.clip.height > 0 && v.clip.x+v.clip.width > lower.x+inset
 	v.focused = active && s.pane == .Editor && usable
 	top := clip_box(upper,ancestor_clip)
-	if v == s.viewport && top == s.transcript.view.viewport && active == s.active {return {handled=true}}
+	if v == s.viewport && upper == s.transcript.view.viewport && top == s.transcript.view.clip && active == s.active {return {handled=true}}
 	if s.viewport.focused && !v.focused {
 		if r := resolve_mark(s); r.err != .None {return r}
 	}
-	if err := transcript_apply(&s.transcript,top); err != .None {
+	if err := transcript_apply(&s.transcript,upper); err != .None {
 		return {err=err}
 	}
 	if err := set_viewport(s,s.input,v); err != .None {return {err=err}}
+	s.transcript.view.clip = top
 	cancel_capture(s)
 	s.viewport,s.active,s.usable = v,active,usable
 	return {handled=true,redraw=true}
@@ -104,6 +112,8 @@ replace_code_selection :: proc(s: ^Owner,text: string) -> Result {
 	from,to := doc.selection_from(sel),doc.selection_to(sel)
 	if uint(len(text)) > uint(max(int))-from {return {err=.Overflow}}
 	changed,e := ed.engine_apply_edit(engine,{from,to,text},doc.selection_cursor(from+uint(len(text))),.Input_Type,true)
+	// Raw edits do not reveal the new caret; the editor's insertion helper does.
+	if e == .None && changed {ed.engine_scroll_to_caret(engine)}
 	return resync_after(s,{handled=true,changed=changed,redraw=changed,err=code_error(e)})
 }
 
@@ -126,7 +136,12 @@ key_locked :: proc(s: ^Owner,name: string,mods: win.Modifiers) -> Result {
 	}
 	if input_blocked(s) {
 		if strings.equal_fold(name,"escape") {return resolve_mark(s,true)}
-		if .Command not_in mods {return {}}
+		// Only composer shortcuts resolve the marked text. Unrecognized
+		// Command keys belong to the host and must leave composition intact.
+		shortcut := mods == {.Command} && (strings.equal_fold(name,"a") || strings.equal_fold(name,"c") ||
+		            strings.equal_fold(name,"x") || strings.equal_fold(name,"v") || strings.equal_fold(name,"z")) ||
+		            mods == {.Command,.Shift} && strings.equal_fold(name,"z")
+		if !shortcut {return {}}
 		if r := resolve_mark(s); r.err != .None {return r}
 	}
 	if s.options.mode == .Rich {return panel_dispatch(s,{kind=.Key,key=name,mods=mods})}
@@ -233,7 +248,7 @@ scroll :: proc(c: ^Composer,wheel: win.Scroll) -> (outcome: Result) {
 	}
 	if !s.active {return {}}
 	v := s.transcript.view.viewport
-	if contains_point(v,wheel.x,wheel.y) {
+	if contains_point(s.transcript.view.clip,wheel.x,wheel.y) {
 		if v.width <= 12 {return {}}
 		if wheel.dx == 0 && wheel.dy == 0 {return {handled=true}}
 		err := transcript_apply(&s.transcript,v,wheel=wheel)

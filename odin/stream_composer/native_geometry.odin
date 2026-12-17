@@ -11,6 +11,8 @@ import mv "../metalview"
 import rl "../rich_layout"
 import ime "../../vendor/gekko/ime"
 import win "../../vendor/gekko/window"
+import gpu "../../vendor/gekko/gpu"
+import ui "../../vendor/gekko/ui"
 
 @(private)
 current_input :: proc(s: ^Owner) -> bool {
@@ -21,6 +23,24 @@ current_input :: proc(s: ^Owner) -> bool {
 	return f64(b.size.width) == m.width && f64(b.size.height) == m.height
 }
 
+// Reject malformed native text measurements before clipping; min/max may
+// otherwise turn a NaN into an apparently valid screen rectangle.
+@(private)
+clip_native_candidate :: proc(r: rl.Rect, clip: gpu.Rect) -> (gpu.Rect,bool) {
+ box := gpu.Rect{f64(r.x),f64(r.y),f64(r.w),f64(r.h)}
+ if !valid_box(box) || !valid_box(clip) {return {},false}
+ box.width = max(box.width,1)
+ clipped := clip_box(box,clip)
+ return clipped,clipped.width > 0 && clipped.height > 0
+}
+
+@(private)
+valid_screen_rect :: proc(r: NS.Rect) -> bool {
+ x,y,w,h := f64(r.origin.x),f64(r.origin.y),f64(r.size.width),f64(r.size.height)
+ return finite_point(x) && finite_point(y) && finite_point(w) && finite_point(h) &&
+        w > 0 && h > 0 && finite_point(x+w) && finite_point(y+h)
+}
+
 // Both layout engines use top-left points. AppKit's view, window and
 // screen spaces can have different origins, even on the same display.
 @(private)
@@ -28,8 +48,8 @@ to_screen :: proc(user: rawptr,r: rl.Rect) -> (ime.Rect,bool) {
 	s := (^Owner)(user)
 	if !current_input(s) {return {},false}
 	v := s.viewport
-	clipped := clip_box({f64(r.x),f64(r.y),f64(max(r.w,1)),f64(r.h)},v.clip)
-	if clipped.width <= 0 || clipped.height <= 0 {return {},false}
+	clipped,visible := clip_native_candidate(r,v.clip)
+	if !visible {return {},false}
 	view := (^NS.Object)(s.host.native.view)
 	b := intrinsics.objc_send(NS.Rect,view,"bounds")
 	origin := NS.Point{b.origin.x+clipped.x,b.origin.y+clipped.y}
@@ -41,13 +61,28 @@ to_screen :: proc(user: rawptr,r: rl.Rect) -> (ime.Rect,bool) {
 	local := NS.Rect{origin=origin,size={clipped.width,clipped.height}}
 	wr := intrinsics.objc_send(NS.Rect,view,"convertRect:toView:",local,(^NS.Object)(nil))
 	rect := intrinsics.objc_send(NS.Rect,(^NS.Object)(s.host.native.window),"convertRectToScreen:",wr)
+	if !valid_screen_rect(rect) {return {},false}
 	return {rect.origin.x,rect.origin.y,rect.size.width,rect.size.height},true
+}
+
+@(private)
+finite_screen_point :: proc(p: ime.Point) -> bool {
+	return finite_point(p.x) && finite_point(p.y)
+}
+
+// A finite AppKit point may overflow when narrowed to the layout ABI.
+@(private)
+layout_point :: proc(x,y: f64) -> (rl.Point,bool) {
+ if !finite_point(x) || !finite_point(y) || abs(x) > f64(max(f32)) || abs(y) > f64(max(f32)) {return {},false}
+ return {f32(x),f32(y)},true
 }
 
 @(private)
 from_screen :: proc(user: rawptr,p: ime.Point) -> (rl.Point,bool) {
 	s := (^Owner)(user)
-	if !current_input(s) {return {},false}
+	// AppKit callers can supply arbitrary coordinates. Do not pass non-finite
+	// values into native conversion or into the layout engine.
+	if !finite_screen_point(p) || !current_input(s) {return {},false}
 	view := (^NS.Object)(s.host.native.view)
 	win_rect := intrinsics.objc_send(NS.Rect,(^NS.Object)(s.host.native.window),"convertRectFromScreen:",NS.Rect{origin={p.x,p.y}})
 	pt := intrinsics.objc_send(NS.Point,view,"convertPoint:fromView:",win_rect.origin,(^NS.Object)(nil))
@@ -59,8 +94,8 @@ from_screen :: proc(user: rawptr,p: ime.Point) -> (rl.Point,bool) {
 		x,y,ok = win.to_top_left(pt.x,pt.y,b.origin.x,b.origin.y,m.width,m.height)
 		if !ok {return {},false}
 	}
-	if !contains_point(s.viewport.clip,x,y) {return {},false}
-	return {f32(x),f32(y)},true
+	if !finite_point(x) || !finite_point(y) || !contains_point(s.viewport.clip,x,y) {return {},false}
+	return layout_point(x,y)
 }
 
 @(private)
@@ -75,6 +110,20 @@ code_geometry :: proc(sync: ^ms.Sync) -> ^Owner {
 		if prepare_input(s) != .None || !mv.geometry_fresh(&cv.view,p) {return nil}
 	}
 	return s
+}
+
+// Candidate geometry must stay inside the text content, including when a
+// scrolled row is only partly visible or the gutter occupies the pane.
+@(private)
+clip_code_caret :: proc(r: rl.Rect, content: ui.Rect) -> (rl.Rect, bool) {
+	box := gpu.Rect{f64(r.x), f64(r.y), f64(r.w), f64(r.h)}
+	viewport := gpu.Rect{f64(content.left), f64(content.top), f64(content.width), f64(content.height)}
+	// Refuse malformed measurement results before min/max clipping can turn
+	// a non-finite coordinate into apparently valid screen geometry.
+	if !valid_box(box) || !valid_box(viewport) {return {}, false}
+	clipped := clip_box(box, viewport)
+	if clipped.width <= 0 || clipped.height <= 0 {return {}, false}
+	return {f32(clipped.x), f32(clipped.y), f32(clipped.width), f32(clipped.height)}, true
 }
 
 @(private)
@@ -100,7 +149,9 @@ code_caret :: proc(user: rawptr,_: ime.View,lo,hi: int) -> (ime.Rect,int,bool) {
 	}
 	c := mv.committed_content(v)
 	top,height := mv.row_band(ed.engine_heightmap(engine),c.top,ed.engine_scroll_top(engine),row)
-	rect,found := to_screen(s,{c.left+min(a,b),top,max(abs(b-a),1),height})
+	local,visible := clip_code_caret({c.left+min(a,b),top,max(abs(b-a),1),height},c)
+	if !visible {return {},lo,false}
+	rect,found := to_screen(s,local)
 	return rect,end,found
 }
 

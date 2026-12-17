@@ -1,14 +1,44 @@
 // Two independent detached editors. Byte strings are literal UTF-8 octets.
 // Each draft is a single insertion so undo and redo have a one-item domain.
+// History selection endpoints are directed byte positions; copy joins crossed
+// entries with one LF and never moves the endpoints, so later appends past an
+// endpoint at the old end stay outside the copied span (left affinity).
 module stream_composer {
   type Msg = { id: int, user: bool, live: bool, body: List[int] }
+  type Pos = { id: int, off: int }
   type Owner = { rich: bool, opened: bool, epoch: int, focus: bool, marked: bool,
-    draft: List[int], redo: List[int], entries: List[Msg], events: List[Msg] }
+    draft: List[int], redo: List[int], entries: List[Msg], events: List[Msg],
+    selOn: bool, first: Pos, last: Pos, clip: List[int] }
   type Input = { op: str, who: int, target: int, token: int, fault: int }
   type Outcome = { changed: bool, receipt: int, failed: bool }
 
   pure def fresh(r: bool, epoch: int): Owner = { rich: r, opened: true,
-    epoch: epoch, focus: true, marked: false, draft: [], redo: [], entries: [], events: [] }
+    epoch: epoch, focus: true, marked: false, draft: [], redo: [], entries: [], events: [],
+    selOn: false, first: {id: 0, off: 0}, last: {id: 0, off: 0}, clip: [] }
+  pure def part(body: List[int], lo: int, hi: int): List[int] = {
+    val r = body.foldl({i: 0, out: []}, (acc, x) =>
+      { ...acc, i: acc.i + 1, out: if (acc.i >= lo and acc.i < hi) acc.out.append(x) else acc.out })
+    r.out
+  }
+  pure def copied(s: Owner): List[int] = {
+    val a = if (s.first.id > s.last.id or (s.first.id == s.last.id and s.first.off > s.last.off))
+      s.last else s.first
+    val b = if (s.first.id > s.last.id or (s.first.id == s.last.id and s.first.off > s.last.off))
+      s.first else s.last
+    val r = s.entries.foldl({j: 0, out: []}, (acc, e) =>
+      { ...acc, j: acc.j + 1, out: if (acc.j >= a.id and acc.j <= b.id)
+          acc.out.concat(if (acc.j > a.id) [10] else []).concat(part(e.body,
+            if (acc.j == a.id) a.off else 0, if (acc.j == b.id) b.off else e.body.length()))
+        else acc.out })
+    r.out
+  }
+  pure def boundary(body: List[int], off: int): bool =
+    if (off >= body.length()) off == body.length()
+    else if (body.nth(off) < 128) true else body.nth(off) >= 192
+  pure def validPos(s: Owner, p: Pos): bool =
+    if (p.id >= s.entries.length()) false
+    else if (p.off > s.entries.nth(p.id).body.length()) false
+    else boundary(s.entries.nth(p.id).body, p.off)
   pure val both = [fresh(false, 1), fresh(true, 1)]
   pure val idle = {changed: false, receipt: -1, failed: false}
   pure val done = { ...idle, changed: true }
@@ -54,11 +84,35 @@ module stream_composer {
         if (not(entry.live)) change(i, s, noop)
         else change(i, { ...s, entries: s.entries.replaceAt(id, nextEntry) }, done)
       }
+    } else if ((cmd == "select" or cmd == "selectrev") and not(s.marked)) {
+      if (id >= n) change(i, s, noop)
+      else {
+        val len = s.entries.nth(id).body.length()
+        val f = if (cmd == "select") {id: id, off: 0} else {id: id, off: len}
+        val l = if (cmd == "select") {id: id, off: len} else {id: id, off: 0}
+        val moved = s.focus or not(s.selOn) or s.first != f or s.last != l
+        change(i, { ...s, focus: false, selOn: true, first: f, last: l },
+          if (moved) done else noop)
+      }
+    } else if (cmd == "selectall" and not(s.marked)) {
+      if (n == 0) change(i, s, noop)
+      else {
+        val f = {id: 0, off: 0}
+        val l = {id: n - 1, off: s.entries.nth(n - 1).body.length()}
+        val moved = s.focus or not(s.selOn) or s.first != f or s.last != l
+        change(i, { ...s, focus: false, selOn: true, first: f, last: l },
+          if (moved) done else noop)
+      }
+    } else if (cmd == "copy") {
+      if (not(s.focus) and s.selOn and s.first != s.last)
+        change(i, { ...s, clip: copied(s) }, noop)
+      else change(i, s, noop)
     } else if (not(permitted)) change(i, s, noop)
     else if (cmd == "mark") all {
       s.draft == [], s.redo == [], change(i, { ...s, draft: bytes(2), marked: true }, done)
     }
     else if (cmd == "unmark") all { s.marked, change(i, { ...s, marked: false }, done) }
+    else if (cmd == "hostkey") change(i, s, noop)
     else if (s.marked) all { cmd == "submit", change(i, s, noop) }
     else if (cmd == "insert") all {
       s.draft == [], k != 0, change(i, { ...s, draft: b, redo: [] }, done)
@@ -85,7 +139,9 @@ module stream_composer {
       applyOne(w,"submit",0,0,0), applyOne(w,"start",0,0,0),
       applyOne(w,"append",id,k,0), applyOne(w,"finish",id,0,0),
       applyOne(w,"focus",0,0,0), applyOne(w,"undo",0,0,0), applyOne(w,"redo",0,0,0),
-      applyOne(w,"mark",0,0,0), applyOne(w,"unmark",0,0,0),
+      applyOne(w,"select",id,0,0), applyOne(w,"selectrev",id,0,0),
+      applyOne(w,"selectall",0,0,0), applyOne(w,"copy",0,0,0),
+      applyOne(w,"mark",0,0,0), applyOne(w,"unmark",0,0,0), applyOne(w,"hostkey",0,0,0),
       applyOne(w,"open",0,0,0), applyOne(w,"close",0,0,0)
     }
   }
@@ -99,7 +155,8 @@ module stream_composer {
       s.entries.nth(j).user implies not(s.entries.nth(j).live)
     }),
     s.events == s.entries.foldl([], (acc,m) => if (m.user) acc.append(m) else acc),
-    not(s.opened) implies (not(s.focus) and s.entries == [] and s.draft == [])
+    not(s.selOn) or (validPos(s, s.first) and validPos(s, s.last)),
+    not(s.opened) implies (not(s.focus) and s.entries == [] and s.draft == [] and not(s.selOn))
   }
   val safe = and {
     owners.indices().forall(j => consistent(owners.nth(j))),
@@ -113,6 +170,7 @@ module stream_composer {
   }
   run compositionTest = init
     .then(applyOne(0,"mark",0,0,0)).then(applyOne(1,"mark",0,0,0))
+    .then(applyOne(0,"hostkey",0,0,0)).then(applyOne(1,"hostkey",0,0,0))
     .then(applyOne(0,"submit",0,0,0)).then(applyOne(1,"submit",0,0,0))
     .then(applyOne(0,"unmark",0,0,0)).then(applyOne(1,"focus",0,0,0))
     .then(applyOne(0,"submit",0,0,0)).then(applyOne(1,"focus",0,0,0))
@@ -131,6 +189,14 @@ module stream_composer {
     .then(applyOne(0,"append",1,2,0)).then(applyOne(0,"append",0,4,0))
     .then(applyOne(0,"append",0,0,0)).then(applyOne(0,"finish",1,0,0))
     .then(applyOne(0,"append",1,3,0)).then(applyOne(0,"finish",99,0,0))
+  run selectionTest = init
+    .then(applyOne(0,"insert",0,2,0)).then(applyOne(0,"submit",0,0,0))
+    .then(applyOne(0,"start",0,0,0)).then(applyOne(0,"append",1,2,0))
+    .then(applyOne(0,"append",1,2,0)).then(applyOne(0,"focus",0,0,0))
+    .then(applyOne(0,"select",0,0,0)).then(applyOne(0,"copy",0,0,0))
+    .then(applyOne(0,"selectrev",1,0,0)).then(applyOne(0,"selectall",0,0,0))
+    .then(applyOne(0,"copy",0,0,0)).then(applyOne(0,"select",99,0,0))
+    .then(applyOne(0,"append",1,2,0)).then(applyOne(0,"copy",0,0,0))
   run lifecycleTest = init
     .then(applyOne(0,"insert",0,4,0)).then(applyOne(1,"insert",0,2,0))
     .then(applyOne(0,"focus",0,0,0)).then(applyOne(0,"submit",0,0,0))

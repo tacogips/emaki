@@ -14,7 +14,7 @@ Rig :: struct {
 	fault,epoch: int,
 	tripped,bad: bool,
 	events: Log,
-	redo: Payload,
+	redo,clip: Payload,
 }
 State :: struct {
 	rigs: [2]Rig,
@@ -42,6 +42,13 @@ capture :: proc(text: string) -> Payload {
 	return p
 }
 
+clip_write :: proc(user: rawptr,text: string) -> bool {
+	r := (^Rig)(user)
+	if len(text) > len(r.clip.data) {r.bad = true;return false}
+	r.clip = capture(text)
+	return true
+}
+
 notify :: proc(user: rawptr,event: sc.Event) {
 	r := (^Rig)(user)
 	v,ok,e := sc.history_by_id(&r.c,event.id)
@@ -58,7 +65,7 @@ notify :: proc(user: rawptr,event: sc.Event) {
 
 open_owner :: proc(r: ^Rig,i: int) -> bool {
 	r.backing = context.allocator
-	o := sc.Options{mode=.Rich if i == 1 else .Code,user=r,sink=notify}
+	o := sc.Options{mode=.Rich if i == 1 else .Code,user=r,sink=notify,clipboard={user=r,write=clip_write}}
 	if sc.init(&r.c,o,{procedure=inject,data=r},context.allocator) != .None {return false}
 	r.epoch += 1
 	h := 101 if i == 0 else 100
@@ -72,7 +79,7 @@ open_owner :: proc(r: ^Rig,i: int) -> bool {
 observe :: proc(st: ^State) -> bool {
 	for &r,i in st.rigs {
 		d,e := sc.draft(&r.c)
-		s := View{rich=i == 1,opened=e == .None,epoch=r.epoch,events=r.events,redo=r.redo}
+		s := View{rich=i == 1,opened=e == .None,epoch=r.epoch,events=r.events,redo=r.redo,clip=r.clip}
 		if r.bad {return false}
 		if e == .Closed {
 			_,closed := sc.next_id(&r.c)
@@ -82,6 +89,11 @@ observe :: proc(st: ^State) -> bool {
 			   d.selection.head != d.selection.anchor || d.undo != int(len(d.text)>0 && !(s.rich && d.marked)) ||
 			   d.redo != int(r.redo.n>0) {return false}
 			s.focus,s.draft,s.marked = d.focused,capture(d.text),d.marked
+			hv,he := sc.history_view(&r.c)
+			if he != .None {return false}
+			s.sel_on = hv.selected
+			s.first = {int(hv.first.id),int(hv.first.offset)}
+			s.last = {int(hv.last.id),int(hv.last.offset)}
 			n,ne := sc.history_count(&r.c)
 			id,ie := sc.next_id(&r.c)
 			if ne != .None || ie != .None || n>4 || id != u64(n) {return false}
@@ -110,7 +122,7 @@ apply_step :: proc(st: ^State,a: Action) -> bool {
 	if a.who < 0 || a.who > 1 || a.token < 0 || a.token > 4 || a.fault < 0 || a.fault > 2 ||
 	   a.target < 0 || (a.target > 4 && a.target != 99) {return false}
 	if a.fault != 0 && a.op != "submit" || a.token != 0 && a.op != "insert" && a.op != "append" ||
-	   a.target != 0 && a.op != "append" && a.op != "finish" {return false}
+	   a.target != 0 && a.op != "append" && a.op != "finish" && a.op != "select" && a.op != "selectrev" {return false}
 	r := &st.rigs[a.who]
 	st.actual.prev = st.actual.owners
 	st.actual.steps += 1
@@ -125,7 +137,7 @@ apply_step :: proc(st: ^State,a: Action) -> bool {
 		out.changed = true
 	case "close":
 		if sc.destroy(&r.c) != .None {return false}
-		r.events,r.redo = {},{}
+		r.events,r.redo,r.clip = {},{},{}
 		out.changed = pre.opened
 	case "start":
 		id,e := sc.start_stream(&r.c)
@@ -137,12 +149,55 @@ apply_step :: proc(st: ^State,a: Action) -> bool {
 		if a.op == "mark" {res = sc.deliver(&r.c,.Mark,"漢",{1,0},ime.MISSING)}
 		else {res = sc.deliver(&r.c,.Unmark,"",ime.MISSING,ime.MISSING)}
 		out.changed,err = res.changed,res.err
+	case "select","selectrev":
+		if pre.marked {return false}
+		if !pre.opened {
+			err = sc.select_history(&r.c,{u64(a.target),0},{u64(a.target),0}).err
+		} else if a.target >= pre.entries.n {
+			err = sc.select_history(&r.c,{u64(a.target),0},{u64(a.target),0}).err
+			if err != .Invalid {return false}
+			err = .None
+		} else {
+			v,ok,ve := sc.history_at(&r.c,uint(a.target))
+			if !ok || ve != .None {return false}
+			length := u64(len(v.content))
+			fres := sc.focus(&r.c,.History)
+			if fres.err != .None {return false}
+			f,l := sc.Position{u64(a.target),0},sc.Position{u64(a.target),length}
+			if a.op == "selectrev" {f,l = l,f}
+			res = sc.select_history(&r.c,f,l)
+			out.changed,err = fres.redraw || res.changed,res.err
+		}
+	case "selectall":
+		if pre.marked {return false}
+		if !pre.opened {
+			err = sc.key(&r.c,"a",{.Command}).err
+		} else if pre.entries.n == 0 {
+			if !pre.focus {
+				res = sc.key(&r.c,"a",{.Command})
+				if res.err != .None || res.changed {return false}
+			}
+		} else {
+			fres := sc.focus(&r.c,.History)
+			if fres.err != .None {return false}
+			res = sc.key(&r.c,"a",{.Command})
+			out.changed,err = fres.redraw || res.changed,res.err
+		}
+	case "copy":
+		if !pre.opened {
+			err = sc.key(&r.c,"c",{.Command}).err
+		} else if !pre.focus {
+			res = sc.key(&r.c,"c",{.Command})
+			out.changed,err = false,res.err
+			if res.changed {return false}
+		}
 	case "focus":
 		res = sc.focus(&r.c,.History if pre.focus else .Editor)
 		out.changed,err = res.redraw,res.err
-	case "insert","undo","redo","submit":
+	case "insert","undo","redo","submit","hostkey":
 		switch a.op {
 		case "insert": res = sc.insert_text(&r.c,texts[a.token])
+		case "hostkey": res = sc.key(&r.c,"q",{.Command})
 		case "undo": res = sc.key(&r.c,"z",{.Command})
 		case "redo": res = sc.key(&r.c,"z",{.Command,.Shift})
 		case "submit":

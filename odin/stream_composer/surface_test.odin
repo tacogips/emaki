@@ -8,6 +8,16 @@ import "core:time"
 import NS "core:sys/darwin/Foundation"
 import gt "../../vendor/gekko/gputest"
 import win "../../vendor/gekko/window"
+import policy "./decisions"
+
+@(test)
+discard_callback_is_not_submission :: proc(t: ^testing.T) {
+	testing.expect_value(t,retirement_decision(true,0),policy.Release.Abandon)
+	testing.expect_value(t,retirement_decision(true,2),policy.Release.Abandon)
+	testing.expect(t,retirement_decision(false,0) == policy.Release.Hold,"pending frame must remain held")
+	testing.expect_value(t,retirement_decision(false,1),policy.Release.Complete)
+	testing.expect_value(t,retirement_decision(false,2),policy.Release.Complete)
+}
 
 Retired :: struct {discarded,executed: int}
 record_release :: proc(user: rawptr,seq: u32,executed: bool) {
@@ -99,7 +109,7 @@ same_target_both_editors_with_inflight_sends_and_abandonment :: proc(t: ^testing
 			}
 			testing.expect(t,upper > 8 && lower > 8)
 		}
-		testing.expect(t,log.discarded == 1 && log.executed == 2)
+		testing.expect(t,log.discarded == 1 && log.executed == 2,"frame release notifications must distinguish discarded and executed frames")
 		testing.expect_value(t,detach_renderer(&c),Error.None)
 		d,_ := draft(&c)
 		testing.expect_value(t,d.text,"new draft")

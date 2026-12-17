@@ -6,6 +6,7 @@ import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import gt "../../vendor/gekko/gputest"
 import win "../../vendor/gekko/window"
+import re "../rich_editor"
 
 @(test)
 capture_stays_in_original_pane_until_release_or_resize :: proc(t: ^testing.T) {
@@ -43,12 +44,49 @@ capture_stays_in_original_pane_until_release_or_resize :: proc(t: ^testing.T) {
 		testing.expect(t,v.first == Position{1,6} && v.last == Position{0,0})
 		testing.expect(t,pointer(&c,{kind=.Down,x=46,y=70}).handled)
 		testing.expect(t,s.capture.active && s.pane == .Editor)
+		if mode == .Rich {testing.expect(t,re.state(&s.input.panel).dragging)}
 		testing.expect(t,pointer(&c,{kind=.Drag,x=400,y=10}).handled)
 		testing.expect(t,pointer(&c,{kind=.Up,x=180,y=10}).handled)
 		testing.expect(t,!s.capture.active && s.pane == .Editor)
+		if mode == .Rich {testing.expect(t,!re.state(&s.input.panel).dragging)}
 		testing.expect(t,pointer(&c,{kind=.Down,x=46,y=70}).handled)
 		m.revision += 1
 		testing.expect_value(t,configure(&c,{0,0,319,120},{0,0,319,120},m,true).err,Error.None)
 		testing.expect(t,!s.capture.active && !pointer(&c,{kind=.Up,x=20,y=10}).handled)
+		// A failed projection still leaves the prior focus transition visible.
+		// Force the checked generation limit before selecting a different point.
+		s.transcript.view.generation = max(u64)
+		r := pointer(&c,{kind=.Down,x=12,y=5})
+		testing.expect(t,r.err == .Overflow && r.redraw && s.pane == .History)
+		if mode == .Code {
+			// Losing the view after attachment forces a failure after focus moves.
+			// Restore it before teardown so its resources remain owned.
+			view := s.input.view
+			s.input.view = nil
+			r = pointer(&c,{kind=.Down,x=46,y=70})
+			s.input.view = view
+			testing.expect(t,r.err == .Closed && r.redraw && s.pane == .Editor)
+		}
 	}
+}
+
+@(test)
+history_hit_position_rejects_overflow :: proc(t: ^testing.T) {
+	p,ok := history_position(7,max(u64)-2,2)
+	testing.expect(t,ok && p == (Position{7,max(u64)}))
+	p,ok = history_position(7,max(u64)-2,3)
+	testing.expect(t,!ok && p == (Position{}))
+	// A detached Code composer has no renderer view. Focus must still be
+	// reported when the subsequent pointer operation returns Closed.
+	c: Composer
+	if !testing.expect_value(t,init(&c,{mode=.Code},context.allocator,context.allocator),Error.None) {return}
+	defer destroy(&c)
+	m := win.Metrics{width=320,height=120,pixel_w=320,pixel_h=120,scale=1,revision=1}
+	testing.expect_value(t,configure(&c,{0,0,320,120},{0,0,320,120},m,true).err,Error.None)
+	testing.expect(t,pointer(&c,{kind=.Down,x=12,y=5}).handled)
+	r := pointer(&c,{kind=.Down,x=46,y=70})
+	s,_ := access(&c)
+	testing.expect_value(t,r.err,Error.Closed)
+	testing.expect(t,r.redraw)
+	testing.expect_value(t,s.pane,Pane.Editor)
 }

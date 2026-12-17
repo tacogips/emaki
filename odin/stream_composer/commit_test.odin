@@ -72,3 +72,16 @@ test_submit_borrowed_history_survives_failure_and_retry :: proc(t: ^testing.T) {
   stream.stream_destroy(&s)
  }
 }
+
+// The second commit can fail after the private draft has been written.
+@(test)
+test_second_commit_failure_clears_private_draft :: proc(t: ^testing.T) {
+ f := Fail_Allocator{backing = context.allocator, fail_at = 1}
+ s: stream.Stream
+ stream.stream_init(&s, runtime.Allocator{procedure = fail_alloc, data = &f})
+ defer stream.stream_destroy(&s)
+ _, ok, err := submit_to_stream(&s, "rollback")
+ testing.expect(t, !ok && err == .Out_Of_Memory)
+ testing.expect(t, stream.stream_composer(&s) == "", "private draft must be cleared")
+ testing.expect(t, stream.stream_count(&s) == 0 && stream.stream_next_id(&s) == 0)
+}

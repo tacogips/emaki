@@ -38,6 +38,12 @@ select_history :: proc(c: ^Composer,first,last: Position) -> Result {
 }
 
 @(private)
+copy_separator_count :: proc(first,last: u64) -> (int,bool) {
+	if last < first || last-first > u64(max(int)) {return 0,false}
+	return int(last-first),true
+}
+
+@(private)
 copy_history :: proc(s: ^Owner) -> Error {
 	p := &s.transcript.projection
 	if !p.selected || p.first == p.last {return .None}
@@ -48,7 +54,8 @@ copy_history :: proc(s: ^Owner) -> Error {
 	store := &s.transcript.history.store
 	// Single-entry copies can directly borrow the committed byte span. For
 	// multiple entries measure only the selection, then allocate exactly once.
-	length := int(b.id-a.id)
+	length,valid := copy_separator_count(a.id,b.id)
+	if !valid {return .Overflow}
 	buf: []u8
 	defer if buf != nil {delete(buf,s.a)}
 	for pass in 0..<2 {
@@ -90,6 +97,14 @@ history_key :: proc(s: ^Owner,name: string,mods: win.Modifiers) -> Result {
 			last,_ := stream.stream_entry_at(store,n-1)
 			return select_locked(s,{0,0},{last.id,u64(len(last.content))})
 		}
+	}
+	// Leave unrelated command equivalents available to the host. Editing
+	// commands and submit remain consumed by this read-only pane.
+	if .Command in mods {
+		if strings.equal_fold(name,"x") || strings.equal_fold(name,"v") ||
+		   strings.equal_fold(name,"z") || strings.equal_fold(name,"enter") ||
+		   strings.equal_fold(name,"return") {return {handled=true}}
+		return {}
 	}
 	// Read-only history never forwards edits or submit to the draft.
 	return {handled=true}

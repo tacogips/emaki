@@ -43,11 +43,64 @@ inside the stream after its internal draft write. Every action compares the
 previous and resulting views. Redo content comes from the observed pre-undo
 draft and is checked on redo. The harness checks expected lengths before
 running the generic trace driver, which also supports reduced traces.
-Coverage includes five directed traces and 50 traces each for seeds 42 and
-137. Corrupt field, action and result controls run between successful passes.
+Coverage includes six directed traces and 50 traces each for seeds 42 and
+137. The selection trace covers directed whole-entry selection, reversed
+selection, select-all, LF-joined copy, an invalid target and left affinity
+after a later append. Corrupt field, action and result controls run between successful passes.
 The checks require zero leaks and bad frees.
+
+To run the integrated checker’s Quint inventory independently, provide a fresh
+absolute evidence directory under `.raven` and run `python3 -B
+odin/stream_composer/check.py --quint-stage`. This executes the same trace
+and failure-control checks as the integrated path; it does not publish a
+manifest or establish replay and native acceptance. The runner’s private
+scratch directory is created under the checkout-specific build root from
+`scripts/odin_paths.py`; where a sandboxed worker cannot write there, it
+falls back to a private run directory under `.raven` for that run only.
+
+The audited proof and its mutation controls, and the vector adapter and its
+controls, also have standalone entry points: use `--lean-stage` or
+`--vectors-stage` with a fresh absolute evidence directory under `.raven`.
+These run the same stages as the integrated checker and publish no manifest.
+
+Run `python3 -B odin/stream_composer/check.py --deps-stage` with a fresh
+absolute evidence directory under `.raven` to execute the integrated source
+closure, public/private visibility, direct import and linked-library checks.
+This stage does not publish a manifest or establish native acceptance.
+
+Run `python3 -B odin/stream_composer/check.py --replay-stage` with a fresh
+absolute evidence directory under `.raven` to run the integrated replay gate
+independently, including its Quint inventory and corrupt-input controls. It
+does not publish a manifest or establish native acceptance.
+
+For a worker/device split, compile the native mutation controls with
+`EMAKI_STREAM_COMPOSER_EVIDENCE=/absolute/fresh/.raven/path python3 -B odin/stream_composer/check.py --compile-native-mutations`.
+On the verification device, use another fresh evidence directory and run
+`python3 -B odin/stream_composer/check.py --native-mutation-handoff /absolute/worker/evidence/native-mutations`.
+The handoff requires the same checkout source fingerprints and exact compiled
+binary inventory; it executes clean, mutant and restored controls. Both
+evidence directories must be below this checkout's `.raven`. This standalone
+control does not publish an integrated manifest.
 
 This is detached input verification. It does not establish native AppKit
 selector routing, candidate window placement, pointer selection, actual
 Metal presentation, pending frame retirement or the complete acceptance
 suite in design.md. Keep these open for integration review.
+
+The ordinary native test inventory can also be handed off: run
+`--compile-native` with fresh evidence on the worker, then run
+`--native-test-handoff /absolute/worker/evidence/compile` with fresh evidence
+on the device. The device checks source and executable fingerprints before
+and after the tracked test run. This does not establish native window or pixel
+acceptance and does not publish a manifest.
+
+The checked package builds can be run separately with `--debug-stage` or
+`--speed-stage` and a fresh absolute evidence directory under `.raven`. Each
+uses the integrated inventory and does not publish a manifest.
+
+Run `python3 -B odin/stream_composer/check.py --native-stage` with a fresh
+absolute evidence directory under `.raven` on the verification device to run
+the same compilation, tracked native tests and window smoke as the integrated
+path. A worker without Metal should use `--compile-native` instead. Neither
+path publishes a manifest or establishes the remaining pixel and lifecycle
+acceptance requirements.

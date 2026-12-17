@@ -44,6 +44,49 @@ layout_test :: proc(c: ^Composer,active := true,width := 320.0) -> Result {
 }
 
 @(test)
+test_whitespace_submission_is_preserved :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		testing.expect_value(t,init(&c,{mode=mode},context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		testing.expect_value(t,layout_test(&c).err,Error.None)
+		testing.expect(t,insert_text(&c," \t").changed)
+		r := key(&c,"enter",{.Command})
+		testing.expect(t,r.submitted && r.err == .None, "whitespace submission must succeed")
+		if r.submitted {
+			entry,found,err := history_by_id(&c,r.id)
+			testing.expect(t,found && err == .None && entry.content == " \t")
+		}
+	}
+}
+
+@(test)
+test_unknown_stream_id_is_inert :: proc(t: ^testing.T) {
+ c: Composer
+ testing.expect_value(t,init(&c,{mode=.Code},context.allocator,context.allocator),Error.None)
+ defer destroy(&c)
+ id, err := start_stream(&c)
+ testing.expect(t,err == .None && id == 0)
+ ok, append_err := append_stream(&c,99,"wrong")
+ testing.expect(t,!ok && append_err == .None, "unknown stream ID must remain inert")
+ entry, found, read_err := history_by_id(&c,id)
+ testing.expect(t,found && read_err == .None && entry.content == "" && entry.streaming)
+}
+
+@(test)
+test_finished_stream_is_inert :: proc(t: ^testing.T) {
+	c: Composer
+	testing.expect_value(t,init(&c,{mode=.Code},context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	id, err := start_stream(&c)
+	testing.expect(t,err == .None)
+	ok, finish_err := finish_stream(&c,id)
+	testing.expect(t,ok && finish_err == .None)
+	ok, finish_err = finish_stream(&c,id)
+	testing.expect(t,!ok && finish_err == .None, "finished stream must remain inert")
+}
+
+@(test)
 public_composer_submits_once_and_exposes_only_committed_state :: proc(t: ^testing.T) {
 	for mode in ([2]Mode{.Code,.Rich}) {
 		c: Composer
@@ -123,6 +166,17 @@ submit_failure_preserves_draft_undo_and_projection_for_retry :: proc(t: ^testing
 	}
 }
 
+// A fractional pane with less than one text pixel must not admit submission.
+@(test)
+fractional_gutter_suspends_submission :: proc(t: ^testing.T) {
+	c: Composer
+	o := Options{mode=.Code,initial="送る"}
+	testing.expect_value(t,init(&c,o,context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	testing.expect_value(t,layout_test(&c,true,40.5).err,Error.None)
+	testing.expect(t,!key(&c,"enter",{.Command}).submitted, "fractional gutter must suspend submission")
+}
+
 @(test)
 detached_panes_route_focus_and_wheel_independently :: proc(t: ^testing.T) {
 	for mode in ([2]Mode{.Code,.Rich}) {
@@ -134,7 +188,9 @@ detached_panes_route_focus_and_wheel_independently :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t,init(&c,o,context.allocator,context.allocator),Error.None)
 		defer destroy(&c)
-		for w in ([2]f64{39,40}) {
+		// At 2x scale 40.5 points survives pixel alignment, but Rich's
+		// integer text area still has zero width. Both engines must suspend.
+		for w in ([3]f64{39,40,40.5}) {
 			testing.expect_value(t,layout_test(&c,true,w).err,Error.None)
 			testing.expect(t,!key(&c,"enter",{.Command}).submitted)
 			d,_ := draft(&c)
@@ -143,6 +199,11 @@ detached_panes_route_focus_and_wheel_independently :: proc(t: ^testing.T) {
 		testing.expect_value(t,layout_test(&c,true,41).err,Error.None)
 		d,_ := draft(&c)
 		testing.expect(t,d.focused)
+		testing.expect(t,pointer(&c,{kind=.Down,x=15,y=10}).handled)
+		d,_ = draft(&c)
+		testing.expect(t,!d.focused && d.text == "送る")
+		testing.expect(t,!insert_text(&c,"bad").changed && !key(&c,"enter",{.Command}).submitted)
+		testing.expect_value(t,focus(&c,.Editor).err,Error.None)
 		id,_ := start_stream(&c)
 		ok,e := append_stream(&c,id,"0\n1\n2\n3\n4\n5")
 		testing.expect(t,ok && e == .None)
@@ -190,5 +251,21 @@ init_and_reset_own_font_names_and_unwind_allocation_errors :: proc(t: ^testing.T
 			break
 		}
 		testing.expect(t,reached)
+	}
+}
+
+@(test)
+insert_accepts_borrowed_draft_as_input :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		testing.expect_value(t,init(&c,Options{mode=mode,initial="漢🙂"},context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		testing.expect_value(t,layout_test(&c).err,Error.None)
+		before,e := draft(&c)
+		testing.expect_value(t,e,Error.None)
+		r := insert_text(&c,before.text)
+		testing.expect(t,r.err == .None && r.changed)
+		after,ae := draft(&c)
+		testing.expect(t,ae == .None && after.text == "漢🙂漢🙂")
 	}
 }
