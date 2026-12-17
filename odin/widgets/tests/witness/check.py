@@ -44,7 +44,7 @@ def check(key, step, old, new, evidence):
 
     def compare(mode):
         binary, deps = work / mode, work / (mode + ".json")
-        run("odin", "build", src / "witness", "-vet", f"-collection:emaki={work}/odin",
+        run("odin", "build", src / "tests/witness", "-vet", f"-collection:emaki={work}/odin",
             f"-out:{binary}", "-export-dependencies:json", f"-export-dependencies-file:{deps}")
         files = {Path(f).resolve() for f in json.loads(deps.read_text())["source_files"]}
         if state.resolve() not in files or any(f.is_relative_to(ROOT / "odin/widgets") for f in files):

@@ -73,7 +73,7 @@ def main(out):
     src.write_text("\n".join(inputs) + "\n")
     for mode in ("none", "speed"):
         binary = out / ("compare-" + mode)
-        subprocess.run(["odin", "build", "odin/widgets/vectors", "-collection:emaki=odin",
+        subprocess.run(["odin", "build", "odin/widgets/tests/vectors", "-collection:emaki=odin",
                         "-vet", "-o:" + mode, f"-out:{binary}"], check=True)
         result = subprocess.check_output([binary, src], text=True)
         (out / (mode + ".txt")).write_text(result)

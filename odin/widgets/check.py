@@ -132,6 +132,32 @@ def run_stage(name, commands, evidence, env=None, timeout=300):
     return ok
 
 
+def valid_benchmark(report):
+    """Require each measured workload exactly once with its full timing sample."""
+    sizes = (0, 1, 16, 85, 86, 128)
+    expected = [(str(n), str(s)) for s in (1, 2) for n in sizes]
+    parts = re.split(r"^workload n=(\d+) scale=(\d+) pixels=", report, flags=re.M)
+    if list(zip(parts[1::3], parts[2::3])) != expected or not re.search(r"^device .+", parts[0], re.M):
+        return False
+    for (n, scale), block in zip(expected, parts[3::3]):
+        if re.findall(r"^verified n=(\d+) scale=(\d+)$", block, re.M) != [(n, scale)]:
+            return False
+        if not re.search(r"^observed .* checksum=[1-9]\d*$", block, re.M):
+            return False
+        changes = 0 if n == "0" else 100
+        if f"warm calls=0 bytes=0 fill_uploads={changes} encoders=100 submits=100" not in block.splitlines():
+            return False
+        for phase, count in (("event", 10000), ("update", 20), ("encode", 100), ("completed_frame", 100)):
+            samples = re.findall(rf"^raw_ns {phase} ([0-9 ]+)$", block, re.M)
+            if len(samples) != 1 or len(samples[0].split()) != count:
+                return False
+            values = sorted(map(int, samples[0].split()))
+            median, p95 = values[(count-1)//2], values[(count*95+99)//100-1]
+            if f"{phase} samples={count} median_ns={median} p95_ns={p95}" not in block.splitlines():
+                return False
+    return True
+
+
 def main():
     value = os.environ.get("RIELA_WIDGET_EVIDENCE")
     if not value:
@@ -174,7 +200,7 @@ def main():
             base + [".raven/raven", "lean", op, "odin/widgets/proofs/Verified.lean"]
             for op in ("prove", "audit", "olean")
         ]
-        lean_commands.append(base + ["python", "-B", "odin/widgets/vectors/audit.py"])
+        lean_commands.append(base + ["python", "-B", "odin/widgets/tests/vectors/audit.py"])
         lean_ok = run_stage("lean", lean_commands, path, lean_env, timeout=900)
         if lean_ok and not (modules / "Verified.olean").is_file():
             print(f"FAIL: lean: missing output {modules / 'Verified.olean'}", file=sys.stderr)
@@ -184,7 +210,7 @@ def main():
             del missing["lean"]
         else:
             failures.append("lean")
-        vectors = [base + ["python", "-B", "odin/widgets/vectors/check.py", str(path)]]
+        vectors = [base + ["python", "-B", "odin/widgets/tests/vectors/check.py", str(path)]]
         vectors_ok = run_stage("vectors", vectors, path, lean_env, timeout=900)
         if vectors_ok:
             absent = [name for name in ("oracle.txt", "inputs.txt", "none.txt", "speed.txt")
@@ -225,7 +251,7 @@ def main():
                                          ["mise", "exec", "--", "python", "-B", "-m", "unittest",
                                           "odin/widgets/check_test.py"]], path):
             failures.append("deps-partial")
-        controls = [base + ["python", "-B", "odin/widgets/witness/check.py", str(path)]]
+        controls = [base + ["python", "-B", "odin/widgets/tests/witness/check.py", str(path)]]
         mutations_ok = run_stage("mutations", controls, path, timeout=1200)
         if mutations_ok and "verified edge and staleRelease deltas" not in (
                 path / "mutations.log").read_text().splitlines():
@@ -236,6 +262,16 @@ def main():
             del missing["mutations"]
         else:
             failures.append("mutations")
+        bench_commands = [base + ["odin", "version"], base + ["sw_vers"],
+                          base + ["odin", "run", "odin/widgets/tests/benchmark", "-vet",
+                                  "-o:speed", "-collection:emaki=odin", f"-out:{path / 'benchmark'}"]]
+        bench_ok = run_stage("benchmark", bench_commands, path, package_env, timeout=900)
+        report = (path / "benchmark.log").read_text()
+        if bench_ok and valid_benchmark(report):
+            stages["benchmark"] = "benchmark.log"
+            del missing["benchmark"]
+        else:
+            failures.append("benchmark")
         if failures:
             print("FAIL: stages failed: " + ", ".join(failures), file=sys.stderr)
         # Partial logs are deliberately not registered as completed stages.
