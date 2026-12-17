@@ -358,6 +358,14 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	h.metrics = metrics
 	h.have_metrics = true
 	if h.session != nil {
+		if h.busy && !h.session.state.closed && !h.session.frozen {
+			// A resize delivered reentrantly from inside a client callback
+			// (the service tick or draw holds h.busy) interrupts the finite
+			// session and suppresses nested panel work.
+			session_latch(h.session, .Interrupted)
+			fail(h, .Closed)
+			return
+		}
 		// New published geometry invalidates the epoch even at equal generation.
 		session_invalidate(&h.session.state)
 	}

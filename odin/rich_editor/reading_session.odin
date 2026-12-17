@@ -200,9 +200,12 @@ session_observe :: proc(s: ^Session_State, x: Session_Sample) -> Session_Decisio
 }
 
 // Complete a reserved dispatch. Success advances cursor and epoch and
-// discards the candidate; failure latches without counting the key.
+// discards the candidate; failure latches without counting the key. A
+// successful callback counts even when an interruption latched during it
+// (the Lean `spend` records reservation and outcome atomically); the latch
+// then authorizes no further work, but the callback itself is not erased.
 session_key_done :: proc(s: ^Session_State, ok: bool) -> bool {
-	if s.failed || s.closed {
+	if s.closed {
 		return false
 	}
 	if !ok {
@@ -389,7 +392,13 @@ run_reading_session :: proc(
 	timeout_ms: u32,
 ) -> Reading_Session_Result {
 	r := Reading_Session_Result{status = .Invalid, err = .Invalid, safe = true}
-	if p == nil || !p.ready {
+	if p == nil {
+		return r
+	}
+	if !bool(NS.Thread.isMainThreadStatic()) {
+		return r // check affinity before touching panel fields
+	}
+	if !p.ready {
 		return r
 	}
 	wellformed := true
@@ -410,10 +419,7 @@ run_reading_session :: proc(
 		r.err = err
 		return r
 	}
-	if !bool(NS.Thread.isMainThreadStatic()) {
-		return r
-	}
-	if p.busy != 0 || p.adapters != 0 || p.comp.active || p.dragging || p.media_attached {
+	if p.busy != 0 || p.adapters != 0 || p.focused || p.comp.active || p.dragging || p.media_attached {
 		r.status = .Busy
 		r.err = .Busy
 		return r
