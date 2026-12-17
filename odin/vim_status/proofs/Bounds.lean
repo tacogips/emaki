@@ -405,8 +405,50 @@ theorem selected_suffix_is_suffix (budget : Nat) (xs : List Nat) :
   have hr := congrArg List.reverse h
   simpa [selectSuffixWidths] using hr
 
+-- The next width examined from the right cannot fit in the remaining budget.
+-- This is a property of decoded widths; it does not prove UTF-8 decoding.
+theorem suffix_next_does_not_fit (budget : Nat) (xs before : List Nat)
+    (h : xs = before ++ selectSuffixWidths budget xs) (hne : before ≠ []) :
+    budget - widthsSum (selectSuffixWidths budget xs) = 0 ∨
+      budget - widthsSum (selectSuffixWidths budget xs) < before.reverse.head! := by
+  have reversed := congrArg List.reverse h
+  have decomposition : xs.reverse = selectWidths budget xs.reverse ++ before.reverse := by
+    simpa [selectSuffixWidths] using reversed
+  have nonempty : before.reverse ≠ [] := by simpa using hne
+  have stop := selection_next_does_not_fit budget xs.reverse before.reverse decomposition nonempty
+  have sum_reverse : ∀ ys : List Nat, widthsSum ys.reverse = widthsSum ys := by
+    intro ys
+    have sum_eq : ∀ zs : List Nat, widthsSum zs = zs.sum := by
+      intro zs
+      induction zs with
+      | nil => rfl
+      | cons x rest ih => simp [widthsSum, ih]
+    simp [sum_eq]
+  simpa [selectSuffixWidths, sum_reverse] using stop
+
 #print axioms selected_suffix_fits
 #print axioms selected_suffix_is_suffix
+#print axioms suffix_next_does_not_fit
 
 #print axioms clamped_cells_ordered
+end VimStatus
+
+namespace VimStatus
+
+-- Suffix selection uses the same scalar budget as prefix selection, with the
+-- scalar order reversed before selection. Sanitization is applied only after
+-- restoring the original order; reversing does not change the byte charge.
+def selectSuffixScalars (budget : Nat) (xs : List (Nat × Nat)) : List (Nat × Nat) :=
+  (selectScalars budget xs.reverse).reverse
+
+theorem selected_suffix_sanitized_fits (budget : Nat) (xs : List (Nat × Nat))
+    (positive : ∀ x ∈ xs, 0 < x.2) :
+    ((selectSuffixScalars budget xs).map (fun x => sanitizedWidth x.1 x.2)).sum ≤ budget := by
+  have hp : ∀ x ∈ xs.reverse, 0 < x.2 := by
+    intro x hx
+    exact positive x (by simpa using hx)
+  have h := selected_sanitized_fits budget xs.reverse hp
+  simpa [selectSuffixScalars, List.map_reverse, List.sum_reverse] using h
+
+#print axioms selected_suffix_sanitized_fits
 end VimStatus

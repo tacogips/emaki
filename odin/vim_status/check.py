@@ -17,7 +17,8 @@ STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', 'speed', 'deps', 'nativ
 ODIN_TEST_COUNTS = (16, 19)
 QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
                    'oldFramePreservesDamage', 'outOfOrderPublication',
-                   'cancelPhases', 'stalePreparation')
+                   'cancelPhases', 'stalePreparation', 'generationExhaustion',
+                   'uploadFailureRollback')
 MISSING = {
     'lean': 'full geometry and text contracts and their proofs remain missing; the arithmetic bounds proof is only partial',
     'vectors': 'differential Lean vectors against production in both builds are missing',

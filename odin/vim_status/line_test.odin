@@ -49,9 +49,23 @@ bounded_text_contract :: proc(t: ^testing.T) {
   {"a猫z", 3, false, "a", true},
   {"a猫z", 3, true, "z", true},
   {"a猫z", 4, true, "猫z", true},
+  {"A😀B", 4, false, "A", true},
+  {"A😀B", 5, false, "A😀", true},
+  {"A😀B", 4, true, "B", true},
+  {"A😀B", 5, true, "😀B", true},
+  {"A😀B", 6, false, "A😀B", false},
+  {"A😀B", 6, true, "A😀B", false},
   {"\ufffd", 3, false, "\ufffd", false},
   {"\xffa", 1, true, "a", true},
   {"a\xff", 1, false, "a", true},
+  {"\xff", 0, false, "", true},
+  {"\xff", 0, true, "", true},
+  {"\xef\xbf\xbd", 3, true, "\ufffd", false},
+  {"猫a", 0, false, "", true},
+  {"猫a", 2, false, "", true},
+  {"a猫", 2, true, "", true},
+  {"\x00\u009f\u2029", 6, false, "   ", false},
+  {"", 0, true, "", false},
  }
  for c in cases {
   got, ok := bounded_text(c.source, c.budget, c.suffix)
@@ -62,6 +76,15 @@ bounded_text_contract :: proc(t: ^testing.T) {
  _, bad_prefix := bounded_text("a\xff", 2, false)
  _, bad_suffix := bounded_text("\xffa", 2, true)
  testing.expect(t, !bad_prefix && !bad_suffix)
+ // Invalid bytes are rejected when examined, including after a valid scalar.
+ _, bad_prefix_boundary := bounded_text("a\xff", 2, false)
+ _, bad_suffix_boundary := bounded_text("\xffa", 2, true)
+ _, incomplete_prefix := bounded_text("\xe7\x8c", 1, false)
+ _, incomplete_suffix := bounded_text("\xe7\x8c", 1, true)
+ testing.expect(t, !bad_prefix_boundary && !bad_suffix_boundary && !incomplete_prefix && !incomplete_suffix)
+ _, negative := bounded_text("a", -1, false)
+ _, too_large := bounded_text("a", 513, true)
+ testing.expect(t, !negative && !too_large)
 }
 
 @(test)
