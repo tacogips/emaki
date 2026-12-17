@@ -1,49 +1,17 @@
 package main
 
-import "core:mem"
-import rf "../render_frame"
-import gt "../../vendor/gekko/gputest"
-import text "../../vendor/gekko/text"
+import cap "../rich_capture"
 import re "../../odin/rich_editor"
-import rp "../../odin/rich_paint"
 
-// Render the production panel, including IME, and keep the full drawable.
-// The parent owns submission and reads pixels only after the GPU finishes.
-render :: proc(p: ^re.Panel, scale: int) -> []u32 {
-	fixture: gt.Fixture
-	if gt.init(&fixture) != .Ok {panic("GPU fixture init failed")}
-	defer {
-		if gt.destroy(&fixture) != .Ok {panic("GPU fixture still busy")}
-	}
-	r := gt.renderer(&fixture)
-	t: text.Painter
-	if text.painter_init(&t, r) != .None {panic("text painter init failed")}
-	defer text.painter_destroy(&t)
-	paint: rp.Painter
-	if rp.painter_init(&paint, r, &t, context.allocator, rp.DEFAULT_LIMITS) != .None {panic("paint init failed")}
-	defer {
-		if rp.painter_destroy(&paint) != .None {panic("paint cleanup failed")}
-	}
-	capture: rf.Frame
-	if rf.begin(&capture, &fixture, {600*scale, 400*scale}) != .Ok {panic("frame init failed")}
-	defer rf.release(&capture)
-	frame, _, err := re.encode_frame(p,&paint,capture.cmd,capture.pass,{600,400},{})
-	assert(err == .None)
-	token, se := rp.submit(&paint,frame)
-	assert(se == .None)
-	if rf.finish(&capture, true) != .Ok {panic("GPU capture failed")}
-	if rp.complete(&paint, token) != .None {panic("frame retirement failed")}
-	bytes, read := gt.take_bgra(&capture.work)
-	if read != .Ok {panic("pixel readback failed")}
-	defer delete(bytes)
-	out := make([]u32, capture.size.x * capture.size.y)
-	dst := mem.slice_to_bytes(out)
-	assert(len(bytes) == len(dst))
-	copy(dst, bytes)
-	return out
+render :: proc(p: ^re.Panel, scale: int) -> []u8 {
+	return cap.render(p, {600,400}, {600*scale,400*scale})
 }
 
-compare_shift :: proc(first, second: []u32, scale: int) {
+compare_shift :: proc(first_bytes, second_bytes: []u8, scale: int) {
+	count := 600*400*scale*scale
+	assert(len(first_bytes) == count*4 && len(second_bytes) == count*4)
+	first := cap.pixels_bgra(first_bytes)
+	second := cap.pixels_bgra(second_bytes)
 	width := 600*scale
 	ink := 0
 	for pixel, i in first {
