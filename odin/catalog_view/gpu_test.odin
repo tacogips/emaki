@@ -301,6 +301,14 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	rwant := gblend(gblend(real, blue_color), red_color)
 	testing.expectf(t, close_to(rp, rwant, 3), "blue then red: got %v want %v", rp, rwant)
 	testing.expectf(t, !close_to(fp, rp, 8), "order control must distinguish %v from %v", fp, rp)
+	// Compare each real capture to the wrong reference as well as to its
+	// matching reference. These controls fail if ordering or either overlay
+	// disappears, even when a capture differs from the unpainted image.
+	testing.expectf(t, !close_to(fp, rwant, 3), "forward capture rejects reversed order")
+	testing.expectf(t, !close_to(rp, fwant, 3), "reverse capture rejects forward order")
+	testing.expectf(t, !close_to(fp, gblend(real, red_color), 3), "forward capture rejects missing blue")
+	testing.expectf(t, !close_to(rp, gblend(real, blue_color), 3), "reverse capture rejects missing red")
+	testing.expectf(t, close_to(px_at(forward, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "forward highlights respect inherited clip")
 	testing.expectf(t, close_to(px_at(reverse, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "ordered highlights respect inherited clip")
 	// The selection stroke is open and is painted over the highlights. Use an
 	// L-shaped capture so the absent closing diagonal has an independent control.

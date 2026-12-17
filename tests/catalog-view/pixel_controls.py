@@ -11,9 +11,11 @@ PACKAGES = {Path("odin") / name for name in
 PACKAGES |= {Path("vendor/gekko") / name for name in
              "gpu gputest gputest/lifecycle images metal paths text".split()}
 TARGET = Path("odin/pdf_reader/pages.odin")
+VIEW = Path("odin/catalog_view/view.odin")
 EDITS = {
-    "order": ("\n\tfor h in d.highlights {", "\n\t#reverse for h in d.highlights {"),
-    "clip": ("texture = tex, bounds = d.bounds, clip = d.clip",
+    "hover": (VIEW, "hover  = v.has_hover && v.hover == cell.page,", "hover  = false,"),
+    "order": (TARGET, "\n\tfor h in d.highlights {", "\n\t#reverse for h in d.highlights {"),
+    "clip": (TARGET, "texture = tex, bounds = d.bounds, clip = d.clip",
              "texture = tex, bounds = d.bounds, clip = d.bounds"),
 }
 
@@ -33,7 +35,7 @@ def inventory(root, report, compiler, expected):
         if rel in local or rel not in expected or p.read_bytes() != expected[rel]:
             raise ValueError(f"unexpected staged source {rel}")
         local.add(rel)
-    if {p.parent for p in local} != PACKAGES or not {TARGET, Path("odin/catalog_view/gpu_test.odin")} <= local:
+    if {p.parent for p in local} != PACKAGES or not {TARGET, VIEW, Path("odin/catalog_view/gpu_test.odin")} <= local:
         raise ValueError("incomplete staged catalog closure")
     return {str(p): hashlib.sha256(expected[p]).hexdigest() for p in sorted(local)}
 
@@ -48,11 +50,9 @@ def exercise(g, root, validate):
         p = staged / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
-        if rel != TARGET:
-            p.chmod(0o444)
-    target = staged / TARGET
+        p.chmod(0o444)
 
-    def capture(label, expected, control=False):
+    def capture(label, expected, control=False, cwd=staged):
         folder = g.evidence / ("pixels-" + label)
         folder.mkdir()
         report = g.evidence / (label + "-sources.json")
@@ -61,22 +61,25 @@ def exercise(g, root, validate):
             "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
             "-define:ODIN_TEST_NAMES=catalog_view.test_gpu_pixels_1x,catalog_view.test_gpu_pixels_2x",
             "-export-dependencies:json", f"-export-dependencies-file:{report}",
-            f"-out:{g.evidence / 'pixel-tests'}"], cwd=staged,
+            f"-out:{g.evidence / 'pixel-tests'}"], cwd=cwd,
             extra_env={"MTL_DEBUG_LAYER": "1", "CATALOG_PIXELS": str(folder)}, ok=(0, 1) if control else (0,))
         text = out + err
-        if sources(staged) != expected:
+        if sources(cwd) != expected:
             raise ValueError("catalog control source drift")
-        digests = inventory(staged, report, compiler, expected)
-        if label == "order" and rc != 1:
-            raise ValueError("native order regression escaped")
+        digests = inventory(cwd, report, compiler, expected)
+        if label in ("order", "hover") and rc != 1:
+            raise ValueError(f"native {label} regression escaped")
         if rc == 0:
             validate(text, 2, label)
         else:
             errors = [line for line in text.splitlines() if line.startswith("[ERROR]")]
-            if (label != "order" or len(errors) != 4
+            wanted = {"order": ["blue then red: got", "red then blue: got",
+                                "forward capture rejects reversed order",
+                                "reverse capture rejects forward order"] * 2,
+                      "hover": ["hover outer band"] * 2}.get(label, [])
+            found = [msg for line in errors for msg in set(wanted) if msg in line]
+            if (not wanted or len(errors) != len(wanted) or sorted(found) != sorted(wanted)
                     or sorted(re.findall(r"^ - catalog_view.test_gpu_pixels_([12])x\s", text, re.M)) != ["1", "2"]
-                    or not all(
-                    "red then blue: got" in line or "blue then red: got" in line for line in errors)
                     or not re.search(r"^Finished 2 tests in .* All tests failed\.$", text, re.M)
                     or "Metal API Validation Enabled" not in text or "Memory tracking is enabled" not in text):
                 raise ValueError(f"unexpected catalog failure in {label}")
@@ -86,21 +89,27 @@ def exercise(g, root, validate):
             pixels.verify(folder)
         return folder, file_hashes
 
+    _, clean_hashes = capture("clean", original, cwd=root)
     baseline, hashes = capture("baseline", original)
-    for label, (before, after) in EDITS.items():
-        if original[TARGET].count(before.encode()) != 1:
+    if hashes != clean_hashes:
+        raise ValueError("staged captures differ from clean checkout")
+    for label, (rel, before, after) in EDITS.items():
+        target = staged / rel
+        if original[rel].count(before.encode()) != 1:
             raise ValueError(f"ambiguous catalog edit {label}")
-        changed = original[TARGET].replace(before.encode(), after.encode())
+        changed = original[rel].replace(before.encode(), after.encode())
         try:
+            target.chmod(0o644)
             target.write_bytes(changed)
-            folder, got = capture(label, {**original, TARGET: changed}, True)
+            target.chmod(0o444)
+            folder, got = capture(label, {**original, rel: changed}, True)
             if got.keys() != hashes.keys():
                 raise ValueError("missing mutant frames")
             for scale in (1, 2):
                 prefix = f"{scale}x-"
                 images = {name: (folder / (prefix + name + ".rgba")).read_bytes()
                           for name in pixels.FRAMES}
-                probe = "forward@33,34" if label == "order" else "image@64,130"
+                probe = {"order": "forward@33,34", "clip": "image@64,130", "hover": "hover@68,9"}[label]
                 try:
                     pixels.audit(images, scale)
                 except ValueError as exc:
@@ -114,7 +123,13 @@ def exercise(g, root, validate):
                     mutant = (folder / name).read_bytes()
                     if len(clean) != len(mutant):
                         raise ValueError("invalid mutant size")
-                    if label == "order":
+                    if label == "hover":
+                        if frame == "hover":
+                            if got[name] != hashes[prefix + "image.rgba"] or clean == mutant:
+                                raise ValueError("hover removal did not restore unhovered image")
+                        elif frame not in ("stroke", "clipped", "cancel") and clean != mutant:
+                            raise ValueError(f"unexpected hover edit effect on {name}")
+                    elif label == "order":
                         if frame in ("paper", "image", "hover", "leave", "red") and clean != mutant:
                             raise ValueError("unexpected change before highlight order")
                         if frame in ("forward", "reverse"):
@@ -132,8 +147,13 @@ def exercise(g, root, validate):
                                     pixels.CLEAR if y == 140 else expected):
                                 raise ValueError("unexpected image clip control")
         finally:
-            target.write_bytes(original[TARGET])
+            target.chmod(0o644)
+            target.write_bytes(original[rel])
+            target.chmod(0o444)
         _, restored = capture(label + "-restored", original)
         if restored != hashes:
             raise ValueError("restored catalog pixels differ")
         g.say(f"catalog {label}: 1x and 2x semantic mismatch and restoration verified")
+    _, final = capture("clean-after", original, cwd=root)
+    if final != clean_hashes:
+        raise ValueError("clean catalog changed after controls")

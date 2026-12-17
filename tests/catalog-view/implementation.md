@@ -992,3 +992,16 @@ passed the native assertions but failed the independent probe at (64,130)
 at both scales. After each restoration all 22 frame hashes matched the
 baseline. This verifies the overlay checks in isolation. The full gate
 still requires the remaining replay, pressure and proof checks.
+
+### Hover propagation and clean checkout comparison
+
+The follow-up control suppresses only the catalog cell hover flag in
+view.odin. Both native hover assertions failed and the independent probes
+rejected the missing outer band at (68,9) for both scales. The entire hover
+frame matched the unhovered image. The order mutation also has to trigger
+the two explicit reversed-reference checks added to each native test.
+
+The combined control run passed with each dependency read-only during
+compilation. All 22 hashes from the original checkout, staged baseline,
+three independent restorations, and final checkout capture matched. The
+compiler input checks require both view.odin and pages.odin in every run.
