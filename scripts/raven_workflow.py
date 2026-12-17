@@ -20,3 +20,25 @@ def prepare_raven(timeout=6500):
     if not base.is_dir():
         raise ValueError("Raven home is not a directory")
     return base, result.stdout or ""
+
+
+def prepare_storage():
+    """Configure .raven for checks that need a log before building the CLI."""
+    import json
+    try:
+        result = subprocess.run(["mise", "run", "builds:prepare"], capture_output=True,
+                                text=True, timeout=120)
+        if result.returncode:
+            raise ValueError(result.stderr or result.stdout or "storage setup failed")
+        if not Path(".raven").is_dir():
+            raise ValueError("storage setup did not prepare .raven")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(json.dumps(dict(passed=False, error=str(error))))
+        raise SystemExit(0)
+
+
+def scratch_run():
+    """Private mock data for route and evidence tests, without a Raven build."""
+    from tempfile import TemporaryDirectory
+    from odin_paths import build_dir
+    return TemporaryDirectory(dir=build_dir(Path(__file__).resolve().parents[1]), prefix="run.")

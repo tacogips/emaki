@@ -1,13 +1,17 @@
 from pathlib import Path
+import sys
 import fcntl
 import json
 import os
 import subprocess
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import prepare_storage
+
 # The CLI runs command nodes from the project root. Never read a prior verdict.
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
-Path(".raven").mkdir(exist_ok=True)
+prepare_storage()
 Path.home().joinpath(".builds/odin").mkdir(parents=True, exist_ok=True)
 log = Path(".raven/port-check.log")
 commands = [['run', 'build:port-raven'], ['exec', '--', 'odin', 'test', 'odin/bento_view/interaction', '-vet', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:.raven/loop-interaction'], ['exec', '--', 'python', '-B', 'odin/bento_view/check.py']]
