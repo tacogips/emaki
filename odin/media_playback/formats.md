@@ -15,6 +15,24 @@ audio track. Run `mise run verify:media-playback` for the provider suite.
 Rational timestamps are bounded: inputs, reduced differences and sums, and every value compared by the
 selector must satisfy `|num|, den < 2^62`, otherwise the provider returns `Overflow`.
 
+## Choosing a decoder
+
+The rich editor calls [attach](../editor_video/bindings.odin) once per host.
+Pass a `media_playback.Source` to inject a decoder, or omit it to use
+[platform.source](platform/source.odin). On macOS the [Darwin selector](platform/source_darwin.odin)
+chooses AVFoundation. The default mode prefers native frames and permits an
+RGBA fallback. Use `platform.source(.Software)` to require RGBA frames.
+
+To add an OS, provide its target-specific selector and implement the
+[Source contract](source.odin), including cancellation and frame release.
+Start with RGBA and a matching Gekko rendering backend. Enable native frames
+only when that backend can import them and retain their backing through GPU
+completion. Keep OS handles out of document data and editor commands.
+
+`mise run verify:packages` type-checks the shared session, frame decisions and
+editor decisions for Windows and Linux. Playback and rendering are currently
+implemented and tested on macOS only.
+
 ## Supported input
 
 * Self-contained, unprotected QuickTime MOV or MP4 with an AVFoundation-readable
