@@ -152,6 +152,18 @@ class EvidencePathTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(check.bad_diagnostics(text))
 
+    def test_failed_mutation_baseline_stops_before_any_edits(self):
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as directory:
+            work = Path(directory).resolve() / "isolated"
+            tool = str(Path(sys.executable).resolve())
+            with patch.object(mutation_check.subprocess, "check_output", return_value=tool + "\n") as lookup, \
+                    patch.object(mutation_check, "run_suite", return_value=(1, "build failed")) as run, \
+                    patch("builtins.print"):
+                self.assertEqual(mutation_check.main(["--work-dir", str(work)]), 1)
+            lookup.assert_called_once_with(["mise", "which", "odin"], cwd=mutation_check.ROOT,
+                                           text=True, timeout=mutation_check.TIMEOUT)
+            run.assert_called_once_with(work, "baseline", tool)
+
     def test_mutation_table(self):
         self.assertEqual(tuple(m[0] for m in mutation_check.MUTANTS), check.MUTANT_NAMES)
         self.assertEqual(set(check.MISSING), set())

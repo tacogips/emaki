@@ -58,9 +58,9 @@ def copy_closure(work):
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
 
 
-def run_suite(work, label):
+def run_suite(work, label, odin):
     out_bin = work.parent / ('mutations-' + label + '-bin')
-    cmd = ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:none',
+    cmd = [odin, 'test', 'odin/vim_status', '-vet', '-o:none',
            '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
            '-out:' + str(out_bin)]
     try:
@@ -109,15 +109,23 @@ def main(argv=None):
             print('FAIL: mutant source fragment is not unique in production: ' + rel)
             return 1
         pristine[rel] = text
-    rc, output = run_suite(work, 'baseline')
+    # Raven storage can be outside the checkout. Select the checkout's tool
+    # before entering the isolated work tree, which has no mise configuration.
+    odin = subprocess.check_output(['mise', 'which', 'odin'], cwd=ROOT, text=True,
+                                   timeout=TIMEOUT).strip()
+    if not Path(odin).is_absolute() or not Path(odin).is_file():
+        print('FAIL: mise did not resolve a local Odin compiler')
+        return 1
+    rc, output = run_suite(work, 'baseline', odin)
     if rc != 0 or f'Finished {EXPECTED_TESTS} tests' not in output or 'All tests were successful.' not in output:
-        failures.append('baseline suite did not pass on the isolated copy')
+        print('FAIL: baseline suite did not pass on the isolated copy')
+        return 1
     else:
         print(f'BASELINE-PASS finished {EXPECTED_TESTS} tests')
     for name, rel, old, new, test, fragment in MUTANTS:
         target = work / rel
         target.write_text(pristine[rel].replace(old, new))
-        rc, output = run_suite(work, 'mutant-' + name)
+        rc, output = run_suite(work, 'mutant-' + name, odin)
         killed = (rc != 0 and ('vim_status.' + test) in output and fragment in output)
         if killed:
             print(f'MUTANT-KILLED {name}: test vim_status.{test} reported the expected fragment')
@@ -125,7 +133,7 @@ def main(argv=None):
             failures.append(f'mutant {name} was not killed by vim_status.{test}')
             print(f'MUTANT-SURVIVED {name}: expected vim_status.{test} fragment in output')
         target.write_text(pristine[rel])
-    rc, output = run_suite(work, 'restored')
+    rc, output = run_suite(work, 'restored', odin)
     if rc != 0 or f'Finished {EXPECTED_TESTS} tests' not in output or 'All tests were successful.' not in output:
         failures.append('restored suite did not pass on the isolated copy')
     else:
