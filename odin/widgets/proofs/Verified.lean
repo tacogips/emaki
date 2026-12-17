@@ -317,3 +317,131 @@ theorem gesture_run_from_empty (ops : List GestureOp) :
 #print axioms gesture_run_bound
 #print axioms gesture_run_from_empty
 end Widgets
+
+namespace Widgets.History
+
+-- Newest effect first. Assume Gekko delivers Down only after acquisition
+-- (never for a duplicate), reports the captured owner on positional Up,
+-- and orders cancellation before blur, deactivation or close. The pick is
+-- the authoritative hit at release. Replacement rows have unique owners.
+-- Moves, leave/reentry and focus-only effects do not change the arm.
+structure Button where
+  owner : Nat
+  action : Nat
+  deriving DecidableEq
+
+structure Press where
+  button : Button
+  serial : Nat
+  deriving DecidableEq
+
+inductive Effect where
+  | down (b : Button)
+  | publish (enabledVisible : List Button)
+  | failed
+  | neutral
+  | cancel
+  | close
+  | up (captured picked : Nat) (positional active : Bool)
+
+structure State where
+  issued : Nat
+  armed : Option Press
+
+def step (s : State) : Effect → State
+  | .down b => ⟨s.issued + 1, some ⟨b, s.issued + 1⟩⟩
+  | .publish rows => {s with armed := s.armed.filter (fun p => decide (p.button ∈ rows))}
+  | .neutral | .failed => s
+  | .cancel | .close | .up .. => ⟨s.issued, none⟩
+
+def run : List Effect → State
+  | [] => ⟨0, none⟩
+  | e :: rest => step (run rest) e
+
+-- A history witness ends at the last delivered Down. Publication
+-- preserves it precisely while the same enabled, visible action remains.
+def continuous (b : Button) : List Effect → Prop
+  | [] => False
+  | .down other :: _ => b = other
+  | .publish rows :: rest => b ∈ rows ∧ continuous b rest
+  | .neutral :: rest | .failed :: rest => continuous b rest
+  | _ => False
+
+theorem live (history : List Effect) (p : Press) :
+    (run history).armed = some p ↔
+      continuous p.button history ∧ p.serial = (run history).issued := by
+  induction history with
+  | nil => simp [run, continuous]
+  | cons e rest ih =>
+    cases e with
+    | down b =>
+      cases p
+      simp [run, step, continuous, eq_comm]
+    | publish rows =>
+      simp [run, step, continuous, Option.filter_eq_some_iff, ih, and_comm, and_assoc]
+    | _ => simp [run, step, continuous, ih]
+
+def emit (s : State) (captured picked : Nat) (positional active : Bool) :=
+  s.armed.filter fun p =>
+    positional && active && captured == p.button.owner && picked == p.button.owner
+
+theorem eligible (h : List Effect) (p : Press) (c k : Nat) (pos active : Bool) :
+    emit (run h) c k pos active = some p ↔
+    continuous p.button h ∧ p.serial = (run h).issued ∧
+    pos = true ∧ active = true ∧ c = p.button.owner ∧ k = p.button.owner := by
+  simp [emit, Option.filter_eq_some_iff, live, and_assoc]
+
+theorem failed_stutters (h : List Effect) : run (.failed :: h) = run h := rfl
+
+theorem reorder (h : List Effect) (a b : List Button) (perm : a.Perm b) (p : Press) :
+    (run (.publish a :: h)).armed = some p ↔ (run (.publish b :: h)).armed = some p := by
+  rw [live, live]
+  simp [continuous, run, step, perm.mem_iff]
+
+theorem replaced (h : List Effect) (b : Button) (n : Nat) (different : n ≠ b.action) :
+    ¬ continuous b (.publish [⟨b.owner,n⟩] :: h) := by
+  cases b
+  simp_all [continuous, Ne.symm different]
+
+-- After any release, no live serial is as old as the consumed serial.
+theorem since_up (later h : List Effect) (c k : Nat) (pos active : Bool) :
+    let t := run (later ++ .up c k pos active :: h)
+    (run h).issued ≤ t.issued ∧ ∀ p, t.armed = some p → (run h).issued < p.serial := by
+  induction later with
+  | nil => simp [run, step]
+  | cons e rest ih =>
+    dsimp only at ih ⊢
+    simp only [List.cons_append, run]
+    cases e with
+    | down b =>
+      simp only [step, Option.some.injEq]
+      exact ⟨Nat.le.step ih.1, fun p hp => hp ▸ Nat.lt_succ_of_le ih.1⟩
+    | publish rows =>
+      exact ⟨ih.1, fun p hp => ih.2 p (Option.filter_eq_some_iff.mp hp).1⟩
+    | failed | neutral => exact ih
+    | _ => exact ⟨ih.1, by simp [step]⟩
+
+theorem distinct_emissions (later h : List Effect) (a b : Press)
+    (c k c' k' : Nat) (pos active pos' active' : Bool)
+    (first : emit (run h) c k pos active = some a)
+    (second : emit (run (later ++ .up c k pos active :: h)) c' k' pos' active' = some b) :
+    a.serial < b.serial := by
+  rw [((eligible ..).mp first).2.1]
+  exact (since_up later h c k pos active).2 b (Option.filter_eq_some_iff.mp second).1
+
+theorem restored_action_stays_cancelled (h : List Effect) (b : Button)
+    (replacement : List Button) (absent : b ∉ replacement) (p : Press)
+    (same : p.button = b) :
+    (run (.publish [b] :: .publish replacement :: h)).armed ≠ some p := by
+  rw [Ne, live]
+  simp [continuous, same, absent]
+
+#print axioms live
+#print axioms eligible
+#print axioms failed_stutters
+#print axioms reorder
+#print axioms replaced
+#print axioms restored_action_stays_cancelled
+#print axioms since_up
+#print axioms distinct_emissions
+end Widgets.History
