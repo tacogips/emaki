@@ -1,11 +1,70 @@
 """Independent checks for the catalog verification harness; no Odin toolchain needed."""
 
+import copy
+import json
 import unittest
 from unittest import mock
 from pathlib import Path
 import tempfile
 
 import check
+
+
+def _bi(n):
+    return {"#bigint": str(n)}
+
+
+def _synthetic_trace():
+    def args(**over):
+        out = {}
+        for k, v in check.ARGS_A0.items():
+            out[k] = _bi(v) if isinstance(v, int) and not isinstance(v, bool) else v
+        out.update(over)
+        return out
+
+    def state(seq, op, args_over=None):
+        view = {f: _bi(0) for f in (
+            "gen", "src", "card", "pw", "ph", "rstart", "rend", "mode", "scroll",
+            "maxscroll", "focus", "hover", "frame", "spans", "spane", "notif",
+            "layouts", "prepares", "metareads", "capsym", "cappage", "capl",
+            "capt", "capr", "capb", "capframe", "lastserial", "docid",
+            "laydocid", "laypw", "layph", "laycard")}
+        for f in ("closed", "haspane", "clipfull", "visible", "hasfocus",
+                  "hashover", "haslayout", "dirty", "dirtymb", "metastale",
+                  "capactive"):
+            view[f] = False
+        view.update({"gen": _bi(1), "src": _bi(1), "card": _bi(160),
+                     "rend": _bi(12), "visible": True, "hasfocus": True,
+                     "dirty": True, "docid": _bi(1), "laydocid": _bi(-1),
+                     "cells": [], "samples": [], "wanted": [], "published": []})
+        result = {f: _bi(0) for f in (
+            "err", "out", "capsym", "reason", "evkind", "evgen", "evsrc",
+            "evpage", "evserial", "hitpage")}
+        result["frameslot"] = _bi(-1)
+        for f in ("consumed", "reqfocus", "invalidate", "releasecap", "hitok"):
+            result[f] = False
+        result["points"] = []
+        key0 = {"src": _bi(0), "page": _bi(0), "w": _bi(0)}
+        slot = {"present": False, "id": _bi(0), "prev": _bi(0),
+                "phase": _bi(0), "signal": _bi(-1), "leases": _bi(0)}
+        counters = {f: _bi(0) for f in (
+            "deliveries", "stale", "polls", "processed", "tprep", "tsub",
+            "tret", "tabt", "liveleases", "acquired", "released")}
+        return {
+            "seq": _bi(seq), "op": op, "args": args(**(args_over or {})),
+            "result": result, "view": view,
+            "peer": {"rnotif": _bi(0), "rdirty": True, "rdemand": []},
+            "cache": {"entries": [], "attempts": _bi(0), "clock": _bi(0),
+                      "nextord": _bi(1)},
+            "frames": {"slots": [dict(slot), dict(slot)], "issuance": _bi(0)},
+            "counters": counters,
+            "worker": {"phase": _bi(0),
+                       "entered": {"key": key0, "gen": _bi(0), "ord": _bi(0)},
+                       "queue": [], "returned": [], "coopnext": False},
+        }
+
+    return {"#meta": {}, "vars": list(check.REPLAY_VARS),
+            "states": [state(0, "init"), state(1, "card")]}
 
 
 class GateTests(unittest.TestCase):
@@ -580,6 +639,291 @@ class GateTests(unittest.TestCase):
         changed[index] = " ".join(fields)
         with self.assertRaisesRegex(check.Fail, "snapshot .* expected"):
             check.check_snapshots("\n".join(changed), lean, "changed scroll")
+
+
+    def test_replay_darwin_guard_requires_exact_line_two(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "main.odin"
+            path.write_text("#+test\n#+build darwin\npackage main\n")
+            check.require_replay_guards(path)
+            for text in ("package main\n", "#+test\npackage main\n",
+                         "#+test\n// #+build darwin\npackage main\n",
+                         "#+test\n#+build darwin || linux\npackage main\n",
+                         "#+build darwin\n#+test\npackage main\n"):
+                path.write_text(text)
+                with self.assertRaises(check.Fail):
+                    check.require_replay_guards(path)
+
+    def test_itf_validator_accepts_synthetic_and_rejects_tampering(self):
+        good = _synthetic_trace()
+        check.validate_itf_trace(copy.deepcopy(good))
+        check.validate_itf_trace(json.dumps(good).encode())
+
+        def tamper(fn):
+            doc = copy.deepcopy(good)
+            fn(doc)
+            return doc
+
+        cases = [
+            tamper(lambda d: d["states"].pop()),                      # truncation
+            tamper(lambda d: d["states"].__setitem__(1, {**d["states"][1], "seq": _bi(5)})),
+            tamper(lambda d: d["states"][1].__setitem__("op", "bogus")),
+            tamper(lambda d: d["states"][1].__setitem__("op", "init")),
+            tamper(lambda d: d["states"][1]["view"].__setitem__("bogus", _bi(0))),
+            tamper(lambda d: d["states"][1]["counters"].pop("polls")),
+            tamper(lambda d: d["states"][1]["view"].__setitem__("scroll", {"#bigint": "01"})),
+            tamper(lambda d: d["states"][1]["args"].__setitem__("key", _bi(3))),
+            tamper(lambda d: d["states"][1]["view"].__setitem__("dirty", _bi(1))),
+            tamper(lambda d: d["states"][1]["args"].__setitem__("point", _bi(900))),
+            tamper(lambda d: d.__setitem__("vars", ["seq"])),
+            tamper(lambda d: d["states"][1]["frames"].__setitem__("slots", d["states"][1]["frames"]["slots"][:1])),
+        ]
+        for doc in cases:
+            with self.assertRaises(check.Fail):
+                check.validate_itf_trace(doc)
+        for raw in (b'{"vars":[],"vars":[],"states":[]}',
+                    b'{"vars":[],"states":[]} trailing',
+                    b'\xff\xfe{}',
+                    b'{"vars":[],"states":[]} {"x":1}'):
+            with self.assertRaises(check.Fail):
+                check.validate_itf_trace(raw)
+
+    def test_control_requires_one_precise_failure_and_clean_baseline(self):
+        path = "test data/hiddenReplaceTest.itf.json"
+        msg = (f"{path} step 7 action prepare kind STATE_MISMATCH\n"
+               "  field cache.pending: expected true actual false\n")
+        args = (path, 7, "prepare", "cache.pending", "true", "false")
+        check.require_control_divergence(msg, *args)
+        success = "Replayed 1 traces (catalog_view) leaks=0 bad_frees=0\n"
+        check.require_control_success(success, "", "baseline")
+        for bad in (msg.replace(path, "other"), msg.replace("prepare", "replace"),
+                    msg.replace("7", "6"), msg.replace("true", "false"), msg + msg,
+                    msg + success, "crash", msg + "leaks=1"):
+            with self.assertRaises(check.Fail):
+                check.require_control_divergence(bad, *args)
+        for out, err in (("", ""), (success * 2, ""), (success, msg)):
+            with self.assertRaises(check.Fail):
+                check.require_control_success(out, err, "baseline")
+
+    def test_replay_failure_parse_allows_spaces_in_trace_path(self):
+        # Coordinator evidence lives under a path containing a space
+        # ("/Volumes/Samsung SSD/.../.raven/..."); the driver prints that
+        # argv path on the STATE_MISMATCH line, so \S+ matching fails there.
+        text = (
+            "/Volumes/Samsung SSD/builds/raven/model-x/catalog-replay-named.y/arrowsTest.itf.json"
+            " step 5 action key kind STATE_MISMATCH\n"
+            "  field view.scroll: expected 136 actual 168\n"
+            "  field view.cells[0].t: expected -136 actual -168\n"
+        )
+        m, fields = check._parse_replay_failure(text)
+        self.assertIsNotNone(m)
+        self.assertEqual(int(m.group(2)), 5)
+        self.assertEqual(m.group(3), "key")
+        self.assertEqual(fields[0], ("view.scroll", "136", "168"))
+        plain = "traces/arrowsTest.itf.json step 8 action signal kind STATE_MISMATCH\n  field result.out: expected 0 actual 1\n"
+        m, fields = check._parse_replay_failure(plain)
+        self.assertIsNotNone(m)
+        self.assertEqual(int(m.group(2)), 8)
+        self.assertEqual(fields[0], ("result.out", "0", "1"))
+        m, _ = check._parse_replay_failure("x.itf.json step 5 action key kind OTHER\n")
+        self.assertIsNone(m)
+
+    def test_replay_manifest_requires_distinct_nonempty_stage_logs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            stages = {}
+            for name in check.REPLAY_EVIDENCE_STAGES:
+                (base / f"{name}.log").write_text(f"{name} finished\n")
+                stages[name] = f"{name}.log"
+            good = {"complete": True, "failures": [], "skipped": [], "stages": stages}
+            (base / "manifest.json").write_text(json.dumps(good))
+            check.validate_replay_manifest(base, good)
+            for mutate in (
+                lambda r: r["stages"].pop("lean"),
+                lambda r: r["stages"].__setitem__("lean", r["stages"]["worker"]),
+                lambda r: r["stages"].__setitem__("lean", "../outside.log"),
+                lambda r: r.__setitem__("complete", False),
+                lambda r: r.__setitem__("skipped", ["worker"]),
+                lambda r: r.__setitem__("failures", ["boom"]),
+            ):
+                report = copy.deepcopy(good)
+                mutate(report)
+                with self.assertRaises(check.Fail):
+                    check.validate_replay_manifest(base, report)
+            (base / "worker.log").write_text("")
+            with self.assertRaises(check.Fail):
+                check.validate_replay_manifest(base, good)
+            (base / "worker.log").write_text("finished\n")
+            (base / "link.log").symlink_to(base / "lean.log")
+            report = copy.deepcopy(good)
+            report["stages"]["worker"] = "link.log"
+            with self.assertRaises(check.Fail):
+                check.validate_replay_manifest(base, report)
+
+
+    def _padded_trace(self, nstates, op="card"):
+        # A schema-valid multi-state trace (init + repeated card rows), used
+        # to exercise witness/length/branch controls beyond the 2-state toy.
+        good = _synthetic_trace()
+        row = copy.deepcopy(good["states"][1])
+        states = [good["states"][0]]
+        for i in range(1, nstates):
+            r = copy.deepcopy(row)
+            r["seq"] = _bi(i)
+            r["op"] = op
+            states.append(r)
+        return {"#meta": {}, "vars": list(check.REPLAY_VARS), "states": states}
+
+    def test_named_witness_missing_truncated_and_wrong_order_rejected(self):
+        # Missing witness file.
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaises(check.Fail):
+                check.named_trace_path(Path(temp), "arrowsTest")
+        padded = self._padded_trace(20)
+        check.validate_itf_trace(copy.deepcopy(padded))
+        # Valid 2-state truncation passes generic validation but not the
+        # independent named manifest (length + input rows).
+        truncated = copy.deepcopy(padded)
+        truncated["states"] = truncated["states"][:2]
+        check.validate_itf_trace(copy.deepcopy(truncated))
+        with self.assertRaises(check.Fail):
+            check.validate_named_witness("arrowsTest", truncated)
+        with self.assertRaises(check.Fail):
+            check.validate_named_witness("arrowsTest", padded)
+        # Wrong branch witness: correct length/ops shape is not enough --
+        # a selectTest-shaped padded trace with reversed lasso samples at
+        # the up step must fail the branch predicate (sample order).
+        sel = self._padded_trace(13, op="up")
+        # Pad rows carry capsel 0; give the up rows valid canonical args.
+        for st in sel["states"][1:]:
+            st["args"]["capsel"] = _bi(1)
+        check.validate_itf_trace(copy.deepcopy(sel))
+        pts = [{"x": _bi(0), "y": _bi(10000)}, {"x": _bi(10000), "y": _bi(10000)}, {"x": _bi(5000), "y": _bi(5000)}]
+        sel["states"][9]["result"]["evkind"] = _bi(2)
+        sel["states"][9]["result"]["evgen"] = _bi(1)
+        sel["states"][9]["result"]["evsrc"] = _bi(1)
+        sel["states"][9]["result"]["evpage"] = _bi(7)
+        sel["states"][9]["result"]["evserial"] = _bi(1)
+        sel["states"][9]["result"]["points"] = pts
+        sel["states"][9]["view"]["gen"] = _bi(1)
+        sel["states"][9]["view"]["lastserial"] = _bi(1)
+        with self.assertRaises(check.Fail):
+            check.validate_named_branches("selectTest", check._plain(sel["states"]))
+    def test_hidden_replacement_requires_the_new_worker(self):
+        saved = (check.HERE / "hidden-replace.itf.json").read_bytes()
+        doc = check.validate_itf_trace(saved)
+        check.validate_named_witness("hiddenReplaceTest", doc)
+        rows = check._plain(doc["states"])
+        rows[7]["worker"]["entered"]["key"]["src"] = 1
+        with self.assertRaises(check.Fail):
+            check.validate_named_branches("hiddenReplaceTest", rows)
+        for field, value in (("gen", 2), ("card", 160)):
+            bad = copy.deepcopy(doc)
+            bad["states"][3]["view"][field] = {"#bigint": str(value)}
+            with self.assertRaisesRegex(check.Fail, "excluded replace"):
+                check.validate_itf_trace(bad)
+
+    def test_row_safe_rejects_bounds_ghost_and_frame_faults(self):
+        def tamper(fn):
+            doc = self._padded_trace(3)
+            fn(doc["states"][1])
+            return doc
+        cases = [
+            tamper(lambda st: st["view"].__setitem__("cells", [copy.deepcopy(st["view"]["cells"][0]) if st["view"]["cells"] else {"page": _bi(0), "ok": True, "l": _bi(0), "t": _bi(0), "r": _bi(1), "b": _bi(1)}] * 13)),
+            tamper(lambda st: st["view"].__setitem__("visible", False) or st["view"].__setitem__("wanted", [{"src": _bi(1), "page": _bi(7), "w": _bi(120)}])),
+            tamper(lambda st: (st["result"].__setitem__("evkind", _bi(1)), st["result"].__setitem__("evgen", _bi(2)), st["result"].__setitem__("evsrc", _bi(1)))),
+            tamper(lambda st: st["counters"].__setitem__("acquired", _bi(5))),
+            tamper(lambda st: st["frames"]["slots"][0].update({"present": True, "id": _bi(1), "phase": _bi(1)})),
+        ]
+        for doc in cases:
+            with self.assertRaises(check.Fail):
+                check.validate_itf_trace(doc)
+
+    def test_random_trace_dir_rejects_stale_and_foreign(self):
+        with tempfile.TemporaryDirectory() as temp:
+            raven = Path(temp) / ".raven"
+            raven.mkdir()
+            stale = raven / "traces.123"
+            stale.mkdir()
+            (stale / "only.itf.json").write_text("{}")
+            with self.assertRaisesRegex(check.Fail, "stale"):
+                check.validate_random_trace_dir(stale, raven)
+            foreign = Path(temp) / "elsewhere"
+            foreign.mkdir()
+            for i in range(check.REPLAY_RANDOM_TRACES):
+                (foreign / f"t{i}.itf.json").write_text("{}")
+            with self.assertRaises(check.Fail):
+                check.validate_random_trace_dir(foreign, raven)
+            good = raven / "traces.999"
+            good.mkdir()
+            for i in range(check.REPLAY_RANDOM_TRACES):
+                (good / f"t{i}.itf.json").write_text("{}")
+            self.assertEqual(len(check.validate_random_trace_dir(good, raven)), check.REPLAY_RANDOM_TRACES)
+
+    def test_rust_fallback_and_completion_markers_rejected(self):
+        check.reject_fallback_diagnostics("19 passing\nok arrowsTest (rust)", "t")
+        for text in ("falling back to the typescript evaluator\n19 passing",
+                     "FALLBACK enabled, replaying with TS",
+                     "downloaded quint evaluator"):
+            with self.assertRaises(check.Fail):
+                check.reject_fallback_diagnostics(text, "t")
+        check.require_marker("19 passing (1s)", "19 passing", "t")
+        with self.assertRaises(check.Fail):
+            check.require_marker("3 passing", "19 passing", "t")
+        with self.assertRaises(check.Fail):
+            check.require_marker("axiom audit failed", "axiom audit ok", "t")
+
+    def test_partial_stage_log_rejected(self):
+        check.require_complete_stage_log("$ quint test\nexit 0\n", "t")
+        for text in ("$ quint test\n19 passing\n", "$ quint test\nexit\n", "", "19 passing"):
+            with self.assertRaises(check.Fail):
+                check.require_complete_stage_log(text, "t")
+
+    def test_replay_staging_depth_escape_and_mixed_closure_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            def build(root, depth_parts, *, quint_odin=True, odin_target=None):
+                root.mkdir(parents=True, exist_ok=True)
+                (root / "odin").symlink_to(odin_target or (base / "real-odin"), target_is_directory=True)
+                (root / "vendor").mkdir()
+                if quint_odin:
+                    qo = root / "vendor" / "raven" / "quint-odin"
+                    qo.mkdir(parents=True)
+                drv = root.joinpath(*depth_parts) if depth_parts else root
+                drv.mkdir(parents=True, exist_ok=True)
+                (drv / "main.odin").write_text("package main\n")
+                return drv
+            real = base / "real-odin"
+            for pkg in ("catalog_view", "page_catalog", "page", "pdf_reader", "pdf_cache"):
+                (real / pkg).mkdir(parents=True)
+            # Depth-4 staging is rejected.
+            drv4 = build(base / "deep", ("a", "b", "c", "replay"))
+            with self.assertRaises(check.Fail):
+                check.validate_replay_staging(drv4, base / "deep")
+            # Depth-3 mirror staging without quint-odin is rejected.
+            drv3 = build(base / "mirror", ("x", "y", "replay"), quint_odin=False)
+            with self.assertRaises(check.Fail):
+                check.validate_replay_staging(drv3, base / "mirror")
+            # Escaped import: odin sibling lacks the required packages.
+            empty = base / "empty-odin"
+            empty.mkdir()
+            drvE = build(base / "esc", ("x", "y", "replay"), odin_target=empty)
+            with self.assertRaises(check.Fail):
+                check.validate_replay_staging(drvE, base / "esc")
+            # Mixed closure: a source from a second (checkout) root is
+            # rejected when only the mirror root is legitimate.
+            mirror = base / "cmirror"
+            (mirror / "odin" / "catalog_view").mkdir(parents=True)
+            (mirror / "odin" / "catalog_view" / "view.odin").write_text("package x\n")
+            driver = mirror / "x" / "y" / "replay" / "main.odin"
+            driver.parent.mkdir(parents=True)
+            driver.write_text("package main\n")
+            other = base / "checkout" / "odin" / "catalog_view"
+            other.mkdir(parents=True)
+            (other / "view.odin").write_text("package x\n")
+            report = json.dumps({"source_files": [str(driver), str(other / "view.odin")]})
+            with self.assertRaises(check.Fail):
+                check.validate_replay_closure(report, driver, [mirror], base / "odin-root")
 
 
 if __name__ == "__main__":
