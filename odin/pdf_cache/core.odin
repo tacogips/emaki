@@ -461,6 +461,26 @@ set_visible :: proc(c: ^Cache_Core, id: Consumer_Id, visible: bool) {
 	apply_change(c, resident_left, cons.demand, nil)
 }
 
+// Empty only the target's stored demand, keeping its registration, source and
+// visibility intact. Jobs and deferrals survive exactly when still in the new
+// visible union (shared keys included); other jobs are cancelled once. No
+// dispatch, eviction or clock advance, and no allocation. Missing ids and
+// empty sets are no-ops, including for hidden consumers.
+withdraw_demand :: proc(c: ^Cache_Core, id: Consumer_Id) {
+	idx := find_consumer(c, id)
+	if idx < 0 {
+		return
+	}
+	cons := &c.consumers[idx]
+	if len(cons.demand) == 0 {
+		return
+	}
+	old := cons.demand
+	cons.demand = nil
+	apply_change(c, false, nil, nil)
+	delete(old, c.allocator)
+}
+
 demanded :: proc(c: ^Cache_Core, key: Cache_Key) -> bool {
 	return union_has(c, key)
 }
