@@ -1,0 +1,1 @@
+Read .riela/workflows/reading-session/README.md in full first. Write tests/reading_session/design.md and tests/reading_session/Session.lean. Run mise run build:port-raven and .raven/raven lean prove tests/reading_session/Session.lean before finishing. Specify state, bounds, ownership, real APIs, failure ordering and acceptance criteria. Resolve all prior design review findings.

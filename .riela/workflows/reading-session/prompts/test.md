@@ -1,0 +1,1 @@
+Read .riela/workflows/reading-session/README.md in full first. Implement and execute independent tests and check.py as specified, fix test defects without weakening checks. Write tests/reading_session/tests.md.
