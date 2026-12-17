@@ -158,6 +158,43 @@ def valid_benchmark(report):
     return True
 
 
+def check_traces(path, stages, failures, missing):
+    base = ["mise", "exec", "--"]
+    spec = "odin/widgets/widgets.qnt"
+    itf = path / "itf"
+    commands = [
+        base + [".raven/raven", "quint", "check", spec],
+        base + ["quint", "test", spec, "--backend", "rust", "--match", "_run$"],
+        base + ["python", "-B", "odin/widgets/tests/export_traces.py", str(itf)],
+    ]
+    ok = run_stage("quint", commands, path, timeout=1800)
+    traces = sorted(str(p) for p in itf.glob("*.itf.json") if p.is_file() and not p.is_symlink())
+    if not ok or len(traces) != 221 or "21 passing" not in (path / "quint.log").read_text():
+        print("FAIL: incomplete widget scenarios or traces", file=sys.stderr)
+        failures.append("quint")
+        return
+    stages["quint"] = "quint.log"
+    del missing["quint"]
+    binary = str(path / "widget-replay")
+    runner = "odin/widgets/replay"
+    commands = [
+        base + [".raven/raven", "quint", "replay", *traces],
+        base + ["odin", "build", runner, "-vet", "-o:speed", "-out:" + binary],
+        [binary, *traces],
+        base + ["python", "-B", "odin/widgets/tests/replay_controls.py", str(path)],
+    ]
+    ok = run_stage("replay", commands, path, dict(os.environ, RAVEN_RUNNER=runner), timeout=900)
+    lines = (path / "replay.log").read_text().splitlines()
+    if (not ok or lines.count("Replayed 221 traces (widgets) leaks=0 bad_frees=0") != 2
+            or lines.count("widgets traces=221 steps=8140 activations=116") != 2
+            or "verified both widget replay controls" not in lines):
+        print("FAIL: incomplete widget replay evidence", file=sys.stderr)
+        failures.append("replay")
+        return
+    stages["replay"] = "replay.log"
+    del missing["replay"]
+
+
 def main():
     value = os.environ.get("RIELA_WIDGET_EVIDENCE")
     if not value:
@@ -287,6 +324,7 @@ def main():
             del missing["benchmark"]
         else:
             failures.append("benchmark")
+        check_traces(path, stages, failures, missing)
         if failures:
             print("FAIL: stages failed: " + ", ".join(failures), file=sys.stderr)
         # Partial logs are deliberately not registered as completed stages.
