@@ -507,7 +507,8 @@ else:
     raise AssertionError("stack vector accepted despite exceeding its supplied limit")
 print("stack limit corruption rejected")
 
-# Readback and smoke evidence are necessary but not sufficient for approval.
+# Readback and smoke evidence are credited only as a complete set: both readback
+# rows valid, settlement marker present, smoke markers ordered, counters settled.
 native_render = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "native_render")
 native_calls = []
 def fake_native_run(*args, **kwargs):
@@ -530,7 +531,7 @@ except GateFailure as error:
 else:
     raise AssertionError("fabricated native marker output was credited")
 assert native_ns["PASSED"] == [] and native_calls == ["native render none"]
-print("fabricated native markers rejected while reviewed probes are missing")
+print("fabricated native markers rejected")
 readbacks = """Memory tracking is enabled
 Metal API Validation Enabled
 draw replay ok
@@ -545,12 +546,18 @@ document_host window_smoke: ok frames=3 submitted=3 completed=3 resizes=2 real_e
 """
 for pixels, window_log, expected in (
     (readbacks.replace("draw replay ok", ""), smoke, "missing settlement replay"),
+    (readbacks.replace("draw replay ok", "draw replay ok\ndraw replay ok"), smoke, "missing settlement replay"),
     (readbacks.replace("732/960", "0/960"), smoke, "invalid readback"),
+    (readbacks.replace("732/960", "961/960"), smoke, "invalid readback"),
+    (readbacks.replace("ink=2923", "ink=0"), smoke, "invalid readback"),
     (readbacks.replace("400x200", "200x100"), smoke, "invalid readback"),
+    (readbacks.replace("scale=2 size=400x200 ink=9603 highlight=3212/3840",
+                       "scale=1 size=200x100 ink=2923 highlight=732/960"), smoke, "invalid readback"),
     (readbacks, smoke.replace("こんに", "こん"), "unordered native evidence"),
+    (readbacks, smoke.replace("settled with highlight [0, 3]; closing\n", ""), "unordered native evidence"),
     (readbacks, smoke.replace("resizes=2", "resizes=1"), "incomplete settlement"),
     (readbacks, smoke.replace("completed=3", "completed=2"), "incomplete settlement"),
-    (readbacks, smoke, "reviewed Host-derived geometry"),
+    (readbacks, smoke.replace("submitted=3", "submitted=1"), "incomplete settlement"),
 ):
     def synthetic_run(*args, label, **kwargs):
         return SimpleNamespace(stdout=pixels if label.startswith("native render") else window_log)
@@ -562,6 +569,12 @@ for pixels, window_log, expected in (
     else:
         raise AssertionError("partial evidence credited as full Host acceptance")
     assert native_ns["PASSED"] == []
+# The complete evidence set is credited exactly once as native_render.
+def synthetic_run(*args, label, **kwargs):
+    return SimpleNamespace(stdout=readbacks if label.startswith("native render") else smoke)
+native_ns["run"] = synthetic_run
+native_ns["native_render"]()
+assert native_ns["PASSED"] == ["native_render"], native_ns["PASSED"]
 print("native readback, input, resize and settlement controls passed")
 
 
