@@ -3,9 +3,30 @@
 package editor_video
 
 import "core:testing"
+import "core:sync"
 import vs "../video_source"
 import re "../rich_editor"
 import gt "../../vendor/gekko/gputest"
+
+@(test)
+uncertain_region_requires_terminal_evidence :: proc(t: ^testing.T) {
+	panel: re.Panel
+	host: Host
+	host.self, host.panel = &host, &panel
+	host.thread, host.lifetime = int(sync.current_thread_id()), 1
+	s := &host.residents[0]
+	s.incarnation = 2
+	s.region = {phase = .Bound, eligible = true}
+	key := Region_Handle{lifetime = 1, incarnation = 2, slot = 0}
+	testing.expect_value(t, report_region(&host,key,.Completed), .Phase)
+	testing.expect_value(t, report_region(&host,key,.Uncertain), .Ok)
+	testing.expect_value(t, report_region(&host,key,.Discarded), .Phase)
+	testing.expect_value(t, report_region(&host,key,.Completed), .Ok)
+	testing.expect_value(t, s.region.disposition, .Completed)
+	s.region.disposition = .Uncertain
+	testing.expect_value(t, report_region(&host,key,.Failed), .Ok)
+	testing.expect_value(t, s.region.disposition, .Failed)
+}
 
 @(private)
 check_region :: proc(t: ^testing.T, h: ^Host, token: Placement_Token, fixture: ^gt.Fixture, route: vs.Route) {
@@ -48,6 +69,13 @@ check_region :: proc(t: ^testing.T, h: ^Host, token: Placement_Token, fixture: ^
 			testing.expect_value(t, report_region(h,key,.Discarded), .Ok)
 			return
 		}
+		// A newer capture revokes the old retrieval token, but cannot revoke
+		// the immutable placement attached to this outstanding receipt.
+		saved_capture, saved_token := h.capture, h.residents[token.binding.slot].token
+		h.capture.serial += 1
+		h.residents[token.binding.slot].token = {}
+		testing.expect(t, !still_visible(h, token) && can_submit(h, key))
+		h.capture, h.residents[token.binding.slot].token = saved_capture, saved_token
 		if !testing.expect_value(t, gt.commit(&cmd), .Ok) {return}
 		testing.expect_value(t, report_region(h,key,.Uncertain), .Ok)
 		testing.expect_value(t, report_region(h,key,.Discarded), .Phase)

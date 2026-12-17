@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROOFS = Path(__file__).resolve().parent / "proofs"
 REQUIRED = {
     "Publication": {"publication_contract"},
-    "Geometry": {"destination_axis", "clip_axis", "nonempty_clip_axis", "intersect_axis"},
+    "Geometry": {"destination_axis", "clip_axis", "nonempty_clip_axis", "intersect_axis", "visible_source_offsets"},
     "Seek": {"seek_zero", "seek_endpoint", "seek_bound", "seek_monotone", "seek_product_fits_u128"},
 }
 
@@ -75,7 +75,7 @@ def run():
     for name, original in sources.items():
         if (PROOFS / (name + ".lean")).read_bytes() != original:
             raise RuntimeError(f"{name} changed during verification")
-    print("editor video: 10 required theorems, receipt counterexample and restored audit passed")
+    print("editor video: 11 required theorems, receipt counterexample and restored audit passed")
 
 
 if __name__ == "__main__":

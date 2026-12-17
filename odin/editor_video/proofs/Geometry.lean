@@ -35,7 +35,19 @@ theorem intersect_axis (lo hi target : Int)
   dsimp
   omega
 
+-- The region planner computes both forward and reversed source offsets from
+-- the first visible target pixel.  Besides being in range, those intermediate
+-- subtractions must fit i64 before the orientation is applied.
+theorem visible_source_offsets (lo hi first : Int)
+    (hlo : -(2^52) ≤ lo) (hhi : hi ≤ 2^52)
+    (hfirst : lo ≤ first ∧ first < hi) :
+    0 ≤ first - lo ∧ first - lo < hi - lo ∧
+    0 ≤ hi - first - 1 ∧ hi - first - 1 < hi - lo ∧
+    first - lo ≤ 2^63 - 1 ∧ hi - first ≤ 2^63 - 1 := by
+  omega
+
 #print axioms destination_axis
 #print axioms clip_axis
 #print axioms nonempty_clip_axis
 #print axioms intersect_axis
+#print axioms visible_source_offsets

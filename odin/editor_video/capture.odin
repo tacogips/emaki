@@ -17,7 +17,7 @@ Placement_Token :: struct {
 
 @(private)
 Capture :: struct {
-	serial, generation: u64,
+	serial: u64,
 	frame: rp.Frame_Handle,
 	encoding, pending: bool,
 }
@@ -35,18 +35,29 @@ stage :: proc(h: ^Host, index: int) {
 	if !mp.display_current(&s.session, s.visual.stamp) {return}
 	s.token = {
 		binding = {h.lifetime,s.incarnation,s.key.id,s.layout,index},
-		serial = h.capture.serial, generation = h.capture.generation,
+		serial = h.capture.serial, generation = re.state(h.panel).generation,
 		stamp = s.visual.stamp, request = s.request,
 	}
 }
 
 @(private)
-still_visible :: proc(h: ^Host, token: Placement_Token) -> bool {
+placement_current :: proc(h: ^Host, token: Placement_Token) -> bool {
 	if token.serial == 0 || !current(h,token.binding) {return false}
 	s := &h.residents[token.binding.slot]
 	panel := re.state(h.panel)
 	return panel.current && panel.generation == token.generation && s.request == token.request &&
 	       s.visual.stamp == token.stamp && mp.display_current(&s.session,token.stamp)
+}
+
+@(private)
+still_visible :: proc(h: ^Host, token: Placement_Token) -> bool {
+	if !placement_current(h,token) {return false}
+	s := &h.residents[token.binding.slot]
+	// A later capture revokes earlier placements even when the document,
+	// geometry and decoded stamp happen to be identical. Pending captures
+	// have not yet established a successful replacement placement.
+	if h.capture.pending || h.capture.encoding || token.serial != h.capture.serial || s.token != token {return false}
+	return true
 }
 
 placement :: proc(h: ^Host, id: u64) -> (Placement_Token, bool) {
@@ -65,7 +76,7 @@ encode_capture :: proc(h: ^Host, painter: ^rp.Painter, cmd: ^gpu.Command, pass: 
 	if !available(h) || h.closing || h.capture.pending || h.panel.busy != 0 {return {},0,0,.Busy}
 	clear_tokens(h)
 	if h.capture.serial == max(u64) {return {},0,0,.Overflow}
-	h.capture = {serial = h.capture.serial+1, generation = re.state(h.panel).generation, encoding = true}
+	h.capture = {serial = h.capture.serial+1, encoding = true}
 	h.busy = true
 	frame,generation,err = re.encode_frame(h.panel,painter,cmd,pass,logical,media,clear)
 	h.busy = false
