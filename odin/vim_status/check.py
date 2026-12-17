@@ -214,7 +214,7 @@ def main():
             failures.append(stage + ': ' + MISSING[stage])
             continue
         if stage == 'lean':
-            commands = [['mise', 'exec', '--', 'raven-lean', 'prove',
+            commands = [['mise', 'exec', '--', '.raven/raven', 'lean', 'prove',
                          'odin/vim_status/proofs/Bounds.lean']]
         elif stage == 'vectors':
             commands = [['python3', '-B', 'odin/vim_status/proofs/vectors.py', '--check'],
@@ -245,9 +245,9 @@ def main():
                          '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
                          '-out:' + str(out / 'replay-speed')]]
         elif stage == 'quint':
-            commands = [['mise', 'exec', '--', 'raven-quint', 'check', 'odin/vim_status/cache.qnt'],
+            commands = [['mise', 'exec', '--', '.raven/raven', 'quint', 'check', 'odin/vim_status/cache.qnt'],
                         ['mise', 'exec', '--', 'quint', 'test', 'odin/vim_status/cache.qnt', '--backend', 'rust', '--seed=12345', '--match', '^(' + '|'.join(QUINT_WITNESSES) + ')$'],
-                        ['mise', 'exec', '--', 'raven-quint', 'simulate', 'odin/vim_status/cache.qnt', 'safe', '100', '60', '12345']]
+                        ['mise', 'exec', '--', '.raven/raven', 'quint', 'simulate', 'odin/vim_status/cache.qnt', 'safe', '100', '60', '12345']]
         elif stage == 'mutations':
             commands = [['python3', '-B', 'odin/vim_status/mutation_check.py',
                          '--work-dir', str(out / 'mutations-work')]]
