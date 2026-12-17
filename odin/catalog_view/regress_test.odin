@@ -960,13 +960,16 @@ test_registry_consumer_count_requires_exact_match :: proc(t: ^testing.T) {
 	src := env_source(&env)
 	sid := page.page_source_id(src)
 	testing.expect(t, rd.registry_owns_consumers(&env.reg), "empty registry matches empty cache")
+	testing.expect(t, rd.registry_catalog_quiescent(&env.reg), "empty matching registry is quiescent")
 	if !testing.expect_value(t, rd.registry_bind(&env.reg, src), rd.Error.None) {return}
 	defer rd.registry_unbind(&env.reg, sid)
 	testing.expect(t, !rd.registry_owns_consumers(&env.reg), "binding without consumer is rejected")
+	testing.expect(t, !rd.registry_catalog_quiescent(&env.reg), "unmatched binding cannot establish quiescence")
 	first, err := pc.cache_register(&env.cache, src)
 	if !testing.expect_value(t, err, page.Resource_Error.None) {return}
 	defer pc.cache_release_consumer(&env.cache, first)
 	testing.expect(t, rd.registry_owns_consumers(&env.reg), "one binding matches one consumer")
+	testing.expect(t, rd.registry_catalog_quiescent(&env.reg), "matching idle consumer is quiescent")
 	if !testing.expect_value(t, rd.registry_bind(&env.reg, src), rd.Error.None) {return}
 	defer rd.registry_unbind(&env.reg, sid)
 	testing.expect(t, !rd.registry_owns_consumers(&env.reg), "extra reference is rejected")
@@ -977,8 +980,10 @@ test_registry_consumer_count_requires_exact_match :: proc(t: ^testing.T) {
 	third, third_err := pc.cache_register(&env.cache, src)
 	if !testing.expect_value(t, third_err, page.Resource_Error.None) {return}
 	testing.expect(t, !rd.registry_owns_consumers(&env.reg), "foreign same-source consumer is rejected")
+	testing.expect(t, !rd.registry_catalog_quiescent(&env.reg), "idle foreign consumer cannot establish quiescence")
 	pc.cache_release_consumer(&env.cache, third)
 	testing.expect(t, rd.registry_owns_consumers(&env.reg), "releasing foreign consumer restores agreement")
+	testing.expect(t, rd.registry_catalog_quiescent(&env.reg), "quiescence recovers after foreign release")
 }
 
 // A copied or absent registry must not acquire a reader subscription. The
@@ -2914,6 +2919,24 @@ test_quiescent_catalog_redraw_preserves_reader_age :: proc(t: ^testing.T) {
 	if !testing.expect(t, rd.frame_abort(frame)) {return}
 	if !settle(t, &e) {return}
 	core := pc.cache_core(&e.cache)
+	// A catalog prepare launches at most one missing key. Drain the logical
+	// window before measuring a redraw that is supposed to start no work.
+	resident := false
+	for _ in 0 ..< 16 {
+		window, werr := snapshot(h)
+		if !testing.expect_value(t, werr, Error.None) {return}
+		if !testing.expect(t, len(window.wanted) > 0, "catalog has a wanted window") {return}
+		resident = true
+		for wanted in window.wanted {
+			if pc.inspect(core, wanted).lookup != .Ready {resident = false; break}
+		}
+		if resident {break}
+		frame, perr = prepare(h, nil)
+		if !testing.expect_value(t, perr, Error.None) {return}
+		if !testing.expect(t, rd.frame_abort(frame)) {return}
+		if !settle(t, &e) {return}
+	}
+	if !testing.expect(t, resident, "catalog window became resident") {return}
 	state, serr := snapshot(h)
 	if !testing.expect_value(t, serr, Error.None) {return}
 	key: pc.Cache_Key
@@ -3538,4 +3561,217 @@ test_registry_destroy_waits_for_owner_and_frame :: proc(t: ^testing.T) {
 	_, live := rd.frame_status(frame)
 	testing.expect(t, live, "published frame keeps registry after owner closes")
 	testing.expect(t, rd.frame_abort(frame), "frame remains abortable")
+}
+
+// Under entry pressure, a catalog may launch only one physical thumbnail at
+// a time. The worker gate makes queued work observable before any completion.
+@(test)
+test_pressure_launch_has_one_physical_key :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12, false, 256 * 1024 * 1024, 2) {return}
+	defer env_destroy(t, &env)
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	intrinsics.atomic_store(&env.fx.gate, true)
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	frame, err := prepare(h, nil)
+	if !testing.expect_value(t, err, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(frame), "frame abort releases its ticket") {return}
+	state, state_err := snapshot(h)
+	if !testing.expect_value(t, state_err, Error.None) {return}
+	if !testing.expect(t, len(state.wanted) > 1, "pressure fixture has multiple wanted thumbnails") {return}
+	core := pc.cache_core(&env.cache)
+	testing.expect_value(t, pc.job_count(core), 1)
+	physical := 0
+	for key in state.wanted {
+		if pc.demanded(core, key) {physical += 1}
+	}
+	testing.expect_value(t, physical, 1)
+}
+
+// A catalog release helper must not release a live reader's consumer, even
+// after the reader has withdrawn its notification subscription.
+@(test)
+test_registry_catalog_release_preserves_unsubscribed_reader :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	r: rd.Reader
+	if !testing.expect_value(t, rd.reader_init(&r, &env.cache, &env.reg, env_source(&env), env.alloc), rd.Error.None) {return}
+	defer rd.reader_release(&r)
+	if !testing.expect(t, rd.reader_unsubscribe(&r), "reader unsubscribes") {return}
+	core := pc.cache_core(&env.cache)
+	before := pc.consumer_count(core)
+	rd.registry_release_consumer(&env.reg, r.consumer)
+	testing.expect_value(t, pc.consumer_count(core), before)
+	testing.expect(t, rd.reader_snapshot(&r).has_consumer, "reader still owns its consumer")
+	testing.expect_value(t, rd.reader_set_bounds(&r, true, rd.Rect{0, 0, 248, 200}), rd.Error.None)
+	ticket, err := rd.reader_prepare(&r, nil, target_params(), env.alloc)
+	if !testing.expect_value(t, err, rd.Error.None) {return}
+	testing.expect(t, rd.ticket_abort(ticket), "reader remains usable")
+}
+
+// Three wanted thumbnails in a two-entry cache must settle without evicting
+// either resident or relaunching the refused third key on every repaint.
+run_two_resident_pressure :: proc(t: ^testing.T, max_bytes: u64, max_entries: int, byte_limited: bool) {
+	env: Env
+	if !env_init(t, &env, 12, false, max_bytes, max_entries) {return}
+	defer env_destroy(t, &env)
+	// Page 8 normally has absent metadata to exercise layout fallback. The
+	// cache cannot render it, so use valid metadata to exercise admission.
+	env.fx.all_meta = true
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	if !testing.expect_value(t, set_range(h, grid.Page_Range{7, 10}), Error.None) {return}
+	core := pc.cache_core(&env.cache)
+	keys: [3]pc.Cache_Key
+	// Hold each physical job until its identity and the older residents' ages
+	// have been observed. The gate is always opened before teardown.
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	for iteration in 0 ..< 3 {
+		intrinsics.atomic_store(&env.fx.gate, true)
+		frame, err := prepare(h, nil)
+		if !testing.expect_value(t, err, Error.None) {return}
+		if !testing.expect(t, rd.frame_abort(frame), "abort pressure frame") {return}
+		state, serr := snapshot(h)
+		if !testing.expect_value(t, serr, Error.None) {return}
+		if !testing.expect_value(t, len(state.wanted), 3) {return}
+		for key, i in state.wanted {keys[i] = key}
+		if !testing.expect_value(t, pc.job_count(core), 1) {return}
+		pending := pc.inspect(core, keys[iteration])
+		if !testing.expect_value(t, pending.lookup, pc.Lookup.Pending) {return}
+		if !testing.expect(t, pending.generation != 0, "physical launch has a generation") {return}
+		for resident in 0 ..< iteration {
+			ob := pc.inspect(core, keys[resident])
+			if !testing.expect_value(t, ob.lookup, pc.Lookup.Ready) {return}
+			if !testing.expect(t, ob.age > pending.generation, "resident protected from pending admission") {return}
+		}
+		intrinsics.atomic_store(&env.fx.gate, false)
+		if !settle(t, &env) {return}
+		if !testing.expect_value(t, intrinsics.atomic_load(&env.fx.renders), iteration + 1) {return}
+		// Pinpoint whether a resident was lost on the second admission or the
+		// refused third admission; a final-state assertion alone cannot tell.
+		if !testing.expect_value(t, pc.inspect(core, keys[0]).lookup, pc.Lookup.Ready) {return}
+		if iteration >= 1 {
+			if !testing.expect_value(t, pc.inspect(core, keys[1]).lookup, pc.Lookup.Ready) {return}
+		}
+	}
+	if !testing.expect_value(t, pc.inspect(core, keys[0]).lookup, pc.Lookup.Ready) {return}
+	if !testing.expect_value(t, pc.inspect(core, keys[1]).lookup, pc.Lookup.Ready) {return}
+	before0 := pc.inspect(core, keys[0])
+	before1 := pc.inspect(core, keys[1])
+	if byte_limited {
+		// Verify the budget itself is binding: two images fit, three cannot.
+		if !testing.expect(t, before0.bytes > 0 && before0.bytes == before1.bytes, "equal nonempty resident images") {return}
+		if !testing.expect(t, before0.bytes * 2 <= max_bytes && max_bytes < before0.bytes * 3, "byte limit admits exactly two images") {return}
+	}
+	launches := intrinsics.atomic_load(&env.fx.renders)
+	for _ in 0 ..< 10 {
+		frame, err := prepare(h, nil)
+		if !testing.expect_value(t, err, Error.None) {return}
+		if !testing.expect(t, rd.frame_abort(frame), "abort repeated frame") {return}
+		if !settle(t, &env) {return}
+	}
+	testing.expect_value(t, intrinsics.atomic_load(&env.fx.renders), launches)
+	after0 := pc.inspect(core, keys[0])
+	after1 := pc.inspect(core, keys[1])
+	testing.expect_value(t, after0.lookup, pc.Lookup.Ready)
+	testing.expect_value(t, after1.lookup, pc.Lookup.Ready)
+	testing.expect_value(t, after0.generation, before0.generation)
+	testing.expect_value(t, after1.generation, before1.generation)
+}
+
+@(test)
+test_two_entry_pressure_settles_without_relaunch :: proc(t: ^testing.T) {
+	run_two_resident_pressure(t, 256 * 1024 * 1024, 2, false)
+}
+
+// Discover the real rendered byte size in a separate, unconstrained cache.
+// This avoids guessing the thumbnail dimensions or accepting a nonbinding limit.
+@(test)
+test_two_image_byte_pressure_settles_without_relaunch :: proc(t: ^testing.T) {
+	bytes: u64
+	{
+		env: Env
+		if !env_init(t, &env, 12) {return}
+		defer env_destroy(t, &env)
+		env.fx.all_meta = true
+		o: Owner
+		h, ok := open_example(t, &env, &o)
+		if !ok {return}
+		defer close(h)
+		if !testing.expect_value(t, set_range(h, grid.Page_Range{7, 10}), Error.None) {return}
+		frame, err := prepare(h, nil)
+		if !testing.expect_value(t, err, Error.None) {return}
+		if !testing.expect(t, rd.frame_abort(frame), "abort sizing frame") {return}
+		state, serr := snapshot(h)
+		if !testing.expect_value(t, serr, Error.None) || !testing.expect(t, len(state.wanted) > 0, "sizing key exists") {return}
+		key := state.wanted[0]
+		if !settle(t, &env) {return}
+		ob := pc.inspect(pc.cache_core(&env.cache), key)
+		if !testing.expect_value(t, ob.lookup, pc.Lookup.Ready) || !testing.expect(t, ob.bytes > 0 && ob.bytes <= max(u64) / 3, "valid image size") {return}
+		bytes = ob.bytes
+	}
+	run_two_resident_pressure(t, bytes * 2, 256, true)
+}
+
+// A reader that republishes a resident while a catalog job is pending must
+// protect that resident before the catalog completion can choose a victim.
+@(test)
+test_reader_republishes_resident_during_catalog_launch :: proc(t: ^testing.T) {
+	env: Env
+	if !env_init(t, &env, 12) {return}
+	defer env_destroy(t, &env)
+	env.fx.all_meta = true
+	r: rd.Reader
+	if !testing.expect_value(t, rd.reader_init(&r, &env.cache, &env.reg, env_source(&env), env.alloc), rd.Error.None) {return}
+	defer rd.reader_release(&r)
+	if !testing.expect_value(t, rd.reader_set_bounds(&r, true, rd.Rect{0, 0, 248, 200}), rd.Error.None) {return}
+	ticket, err := rd.reader_prepare(&r, nil, target_params(), env.alloc)
+	if !testing.expect_value(t, err, rd.Error.None) {return}
+	if !testing.expect(t, rd.ticket_abort(ticket), "abort reader frame") {return}
+	if !settle(t, &env) {return}
+	core := pc.cache_core(&env.cache)
+	key: pc.Cache_Key
+	found := false
+	for candidate in rd.reader_snapshot(&r).demand {
+		if pc.inspect(core, candidate).lookup == .Ready {
+			key = candidate
+			found = true
+			break
+		}
+	}
+	if !testing.expect(t, found, "reader has a resident key") {return}
+	if !testing.expect_value(t, rd.reader_set_visible(&r, false), rd.Error.None) {return}
+	o: Owner
+	h, ok := open_example(t, &env, &o)
+	if !ok {return}
+	defer close(h)
+	if !testing.expect_value(t, set_range(h, grid.Page_Range{9, 10}), Error.None) {return}
+	intrinsics.atomic_store(&env.fx.gate, true)
+	defer intrinsics.atomic_store(&env.fx.gate, false)
+	frame, ferr := prepare(h, nil)
+	if !testing.expect_value(t, ferr, Error.None) {return}
+	if !testing.expect(t, rd.frame_abort(frame), "abort catalog frame") {return}
+	state, serr := snapshot(h)
+	if !testing.expect_value(t, serr, Error.None) || !testing.expect(t, len(state.wanted) == 1, "one catalog key") {return}
+	pending := pc.inspect(core, state.wanted[0])
+	if !testing.expect_value(t, pending.lookup, pc.Lookup.Pending) {return}
+	before := pc.inspect(core, key)
+	if !testing.expect_value(t, before.lookup, pc.Lookup.Ready) {return}
+	if !testing.expect(t, before.age <= pending.generation, "resident requires protection") {return}
+	if !testing.expect_value(t, rd.reader_set_visible(&r, true), rd.Error.None) {return}
+	ticket, err = rd.reader_prepare(&r, nil, target_params(), env.alloc)
+	if !testing.expect_value(t, err, rd.Error.None) {return}
+	if !testing.expect(t, rd.ticket_abort(ticket), "abort republished reader frame") {return}
+	after := pc.inspect(core, key)
+	testing.expect_value(t, after.lookup, pc.Lookup.Ready)
+	testing.expect(t, after.age > pending.generation, "republished resident protected from pending launch")
+	intrinsics.atomic_store(&env.fx.gate, false)
+	if !settle(t, &env) {return}
+	testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Ready)
 }

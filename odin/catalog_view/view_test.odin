@@ -20,6 +20,7 @@ import rd "../pdf_reader"
 FIX_ID :: u64(0xCA7A)
 
 Fixture :: struct {
+	all_meta: bool, // pressure fixtures need every thumbnail to be renderable
 	allow_first: bool, // release just the first job while the replacement waits
 	late_bitmap: bool, // immutable after the first request
 	returned: int, // atomic count of completed bitmaps
@@ -47,7 +48,7 @@ fix_meta :: proc(state: rawptr, pg: u32) -> (page.Page_Meta, bool) {
 	if pg >= f.count {
 		return {}, false
 	}
-	if pg % 5 == 3 {
+	if !f.all_meta && pg % 5 == 3 {
 		return {}, false // absent metadata: the view falls back to 0.75
 	}
 	return page.Page_Meta{width = 600, height = 800, kind = page.source_kind_pdf()}, true
@@ -131,7 +132,7 @@ cache_allocator :: proc(
 	return e.alloc.procedure(e.alloc.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
-env_init :: proc(t: ^testing.T, e: ^Env, count: u32, inject_cache := false, max_bytes: u64 = 256 * 1024 * 1024) -> bool {
+env_init :: proc(t: ^testing.T, e: ^Env, count: u32, inject_cache := false, max_bytes: u64 = 256 * 1024 * 1024, max_entries: int = 256) -> bool {
 	e^ = {}
 	mem.tracking_allocator_init(&e.tr, context.allocator)
 	e.alloc = mem.tracking_allocator(&e.tr)
@@ -140,7 +141,7 @@ env_init :: proc(t: ^testing.T, e: ^Env, count: u32, inject_cache := false, max_
 	if inject_cache {
 		cache_alloc = mem.Allocator{procedure = cache_allocator, data = e}
 	}
-	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = max_bytes}, nil, cache_alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
+	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = max_entries, max_bytes = max_bytes}, nil, cache_alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
 		return false
 	}
 	if err := rd.registry_init(&e.reg, &e.cache, {}, e.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {

@@ -419,7 +419,7 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 	tok, serr := rd.registry_subscribe_mailbox(reg, &node.mailbox)
 	if serr != .None {
 		rd.registry_release_consumer(reg, consumer)
-		rd.registry_unbind(reg, node.source_id)
+		rd.registry_unbind(reg, node.source_id, true)
 		view_free(node)
 		return nil, map_rd(serr)
 	}
@@ -432,7 +432,7 @@ view_build :: proc(o: ^Owner, reg: ^rd.Registry, source: pg.Page_Source, limits:
 view_destroy :: proc(v: ^View) {
 	rd.registry_unsubscribe(v.registry, v.token)
 	rd.registry_release_consumer(v.registry, v.consumer)
-	rd.registry_unbind(v.registry, v.source_id)
+	rd.registry_unbind(v.registry, v.source_id, true)
 	view_free(v)
 }
 
@@ -709,6 +709,7 @@ commit_layout :: proc(v: ^View, scroll: f64) -> Error {
 // consumer_off is left unchanged so publish stays synchronized with visibility.
 @(private)
 withdraw_changed_layout :: proc(v: ^View) {
+	v.mailbox.protected_keys = nil
 	clear(&v.wanted)
 	pc.withdraw_demand(pc.cache_core(v.cache), v.consumer)
 	clear(&v.demand)
@@ -1733,23 +1734,42 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 		v.mailbox.waiting_for_readers = true
 		return .None
 	}
+	// The logical window can contain many pages, but a quiescent catalog
+	// publication must launch at most one missing thumbnail. The staged window
+	// is ordered visible-first by prepare; keep it intact for State.wanted.
+	core := pc.cache_core(v.cache)
+	launch: [1]pc.Cache_Key
+	has_launch := false
+	for key in keys {
+		if pc.inspect(core, key).lookup == .Missing {
+			launch[0] = key
+			has_launch = true
+			break
+		}
+	}
+	if !has_launch {
+		return .None
+	}
+	physical := launch[:]
 	// Publish the demand separately so bookkeeping remains exact even when
 	// cache_request fails after installing it but before dispatch completes.
 	// set_demand is transactional and does not start another consumer's jobs.
-	if res := pc.set_demand(pc.cache_core(v.cache), v.consumer, keys); res != .None {
+	if res := pc.set_demand(core, v.consumer, physical); res != .None {
 		return map_res(res)
 	}
 	clear(&v.demand)
-	append(&v.demand, ..keys) // capacity max_cells reserved at init
-	if res := pc.cache_request(v.cache, v.consumer, keys); res != .None {
-		// cache_request installs demand before it can fail. Withdraw only when
-		// doing so cannot erase shared deferred work.
-		// Disabling can clear unrelated deferrals when a resident leaves the
-		// demand union. Preserve the installed demand until withdrawal is safe.
-		if pc.deferred_count(pc.cache_core(v.cache)) == 0 {
-			pc.cache_set_visible(v.cache, v.consumer, false)
-			v.consumer_off = true
-		}
+	append(&v.demand, ..physical) // capacity max_cells reserved at init
+	if !rd.registry_catalog_charge(v.registry, v.source_id) {
+		pc.withdraw_demand(core, v.consumer)
+		clear(&v.demand)
+		return .None
+	}
+	if res := pc.cache_request(v.cache, v.consumer, physical); res != .None {
+		// The request may have installed demand before failing. Withdraw just
+		// this consumer's demand; unlike disabling it, this does not clear
+		// deferrals belonging to other live consumers.
+		pc.withdraw_demand(core, v.consumer)
+		clear(&v.demand)
 		return map_res(res)
 	}
 	// A quiescent request may find every key already resident. In that case no
@@ -1757,23 +1777,35 @@ publish :: proc(v: ^View, keys: []pc.Cache_Key) -> Error {
 	// change their relative LRU order. Protect only when this request started work.
 	// This remains a partial protection mechanism; it does not replace the
 	// single-key pressure-isolation protocol described in the design.
-	core := pc.cache_core(v.cache)
 	latest_job: u64
-	for key in keys {
+	for key in physical {
 		ob := pc.inspect(core, key)
 		if ob.lookup == .Pending {latest_job = max(latest_job, ob.generation)}
 	}
 	if latest_job != 0 {
+		v.mailbox.launch_key = launch[0]
+		v.mailbox.launch_generation = latest_job
 		if _, pres := rd.registry_protect_readers_through(v.registry, latest_job); pres != .None {
-			// Protection failed. Disable only when that operation preserves peer
-			// deferrals; v.demand continues to mirror the cache consumer.
-			// Keep peer deferrals intact if protection itself failed after the
-			// cache acquired deferrals. The demand mirror remains authoritative.
-			if pc.deferred_count(pc.cache_core(v.cache)) == 0 {
-				pc.cache_set_visible(v.cache, v.consumer, false)
-				v.consumer_off = true
-			}
+			// Cancel our demand without altering a peer's deferral or demand.
+			// A shared pending generation remains owned by its other consumers.
+			pc.withdraw_demand(core, v.consumer)
+			clear(&v.demand)
 			return map_res(pres)
+		}
+		// A catalog's own resident window is just as vulnerable as a reader's:
+		// the next completion must not replace an already displayed thumbnail.
+		// Refresh only entries old enough to be eligible victims of this job.
+		for key in keys {
+			ob := pc.inspect(core, key)
+			if ob.lookup != .Ready || ob.age > latest_job {continue}
+			look, lease, pres := pc.cache_get(v.cache, key)
+			pc.image_release(&lease)
+			if pres != .None || look != .Ready {
+				pc.withdraw_demand(core, v.consumer)
+				clear(&v.demand)
+				if pres == .None {return .Cache}
+				return map_res(pres)
+			}
 		}
 	}
 	return .None
@@ -1948,6 +1980,7 @@ prepare :: proc(h: Handle, gpu: ^rd.Gpu) -> (id: rd.Frame_Id, err: Error) {
 	if active {
 		append(&v.wanted, ..v.staged[:])
 	}
+	v.mailbox.protected_keys = v.wanted[:]
 	// Capacity of frames is max_live_frames and was checked above.
 	append(&v.frames, fid)
 	v.dirty = false

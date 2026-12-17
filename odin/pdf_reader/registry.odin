@@ -34,6 +34,12 @@ Mailbox :: struct {
 	waiting_for_readers: bool,
 	dirty:         bool,
 	notifications: int,
+	// Borrowed from the subscriber until it withdraws or unsubscribes. Registry
+	// and subscriber operations are serialized on the owner thread.
+	protected_keys: []pc.Cache_Key,
+	// Physical launch identity; stale generations are ignored after completion.
+	launch_key: pc.Cache_Key,
+	launch_generation: u64,
 }
 
 @(private)
@@ -77,6 +83,9 @@ Registry :: struct {
 	bindings:          [dynamic]Binding, // live source bindings of consumers made through the registry
 	next_frame:        u64,
 	next_id:           u64,
+	// One physical catalog dispatch remains charged even after demand is withdrawn.
+	catalog_credit_busy: bool,
+	catalog_credit_source: u64,
 	polling:           bool,
 	// counters
 	polls:             int,
@@ -213,12 +222,18 @@ registry_bind :: proc(reg: ^Registry, source: page.Page_Source) -> Error {
 }
 
 // Drops one consumer reference. The binding disappears with its last consumer.
-registry_unbind :: proc(reg: ^Registry, source_id: u64) {
+registry_unbind :: proc(reg: ^Registry, source_id: u64, consumer_released := false) {
 	if reg == nil || reg.self != reg {
 		return
 	}
 	for &b, i in reg.bindings {
 		if b.id == source_id {
+			// Only an actual last-consumer release executes the cache source barrier.
+			// A failed registration also unbinds, but has no such barrier.
+			if consumer_released && b.refs == 1 && reg.catalog_credit_busy && reg.catalog_credit_source == source_id {
+				reg.catalog_credit_busy = false
+				reg.catalog_credit_source = 0
+			}
 			b.refs -= 1
 			if b.refs <= 0 {
 				unordered_remove(&reg.bindings, i)
@@ -293,10 +308,17 @@ registry_subscribe_mailbox :: proc(reg: ^Registry, m: ^Mailbox) -> (tok: Token, 
 }
 
 // The release path for a consumer that no Reader owns: releases only that consumer, counts it
-// once and flushes drops through the shared sink. It never touches any other consumer.
+// once without draining the shared drop queue. It never touches any other consumer.
 registry_release_consumer :: proc(reg: ^Registry, id: pc.Consumer_Id) {
 	if reg == nil || reg.self != reg {
 		return
+	}
+	// This entry point is for non-reader owners. A live reader retains its
+	// consumer even when its notification subscription has been removed.
+	for r := reg.readers; r != nil; r = r.live_next {
+		if r.has_consumer && r.consumer == id {
+			return
+		}
 	}
 	// The cache treats an unknown or already released ID as a no-op. Keep
 	// registry accounting consistent with that idempotent release contract.
@@ -308,7 +330,8 @@ registry_release_consumer :: proc(reg: ^Registry, id: pc.Consumer_Id) {
 		return
 	}
 	reg.consumer_releases += 1
-	registry_flush(reg)
+	// Releasing one consumer must not drain the registry's shared drop queue.
+	// The host can flush it independently or dispose it at cache shutdown.
 }
 
 // Idempotent. Suppresses later notifications; it never touches the cache consumer.
@@ -378,6 +401,10 @@ registry_poll :: proc(reg: ^Registry) -> (processed: int, res: page.Resource_Err
 	reg.polls += 1
 	reg.processed_total += processed
 	if processed > 0 {
+		// Processing any one completion frees one physical queue slot. It does
+		// not imply that the catalog generation itself completed successfully.
+		reg.catalog_credit_busy = false
+		reg.catalog_credit_source = 0
 		for tok in reg.snapshot {
 			registry_deliver(reg, tok)
 		}
@@ -405,6 +432,15 @@ registry_owns_consumers :: proc(reg: ^Registry) -> bool {
 	return count == consumers
 }
 
+// Charge before publication: even an error can leave physical work in flight.
+// The caller must have passed registry_catalog_quiescent on the owner thread.
+registry_catalog_charge :: proc(reg: ^Registry, source_id: u64) -> bool {
+	if !registry_catalog_quiescent(reg) {return false}
+	reg.catalog_credit_busy = true
+	reg.catalog_credit_source = source_id
+	return true
+}
+
 // Cache requests can fail after changing the published demand. Wait for
 // every owner to publish successfully or release before dispatching again.
 registry_demands_known :: proc(reg: ^Registry) -> bool {
@@ -423,7 +459,9 @@ registry_demands_known :: proc(reg: ^Registry) -> bool {
 // a reader has unsatisfied demand: only that reader may retry its missing work.
 // Reader lifetime tracking is independent of subscription lifetime.
 registry_catalog_quiescent :: proc(reg: ^Registry) -> bool {
-	if !registry_demands_known(reg) {
+	// A quiet queue is not sufficient if an untracked consumer can own
+	// demand that the registry cannot inspect or protect.
+	if !registry_owns_consumers(reg) || !registry_demands_known(reg) || reg.catalog_credit_busy {
 		return false
 	}
 	core := pc.cache_core(reg.cache)
@@ -448,6 +486,33 @@ wake_reconciled :: proc(reg: ^Registry) {
 			sub.mailbox.dirty = true
 		}
 	}
+}
+
+// Protect newly published reader residents against currently pending catalog jobs.
+// The generation is rechecked against the cache before each touch; a stale
+// mailbox cannot extend the lifetime of a completed job. Owner-thread only.
+@(private)
+protect_incoming_reader :: proc(reg: ^Registry, keys: []pc.Cache_Key) -> page.Resource_Error {
+	core := pc.cache_core(reg.cache)
+	through: u64
+	for sub in reg.subs {
+		if sub.mailbox == nil || sub.mailbox.launch_generation == 0 {continue}
+		ob := pc.inspect(core, sub.mailbox.launch_key)
+		if ob.lookup == .Pending && ob.generation == sub.mailbox.launch_generation {
+			through = max(through, ob.generation)
+		}
+	}
+	if through == 0 {return .None}
+	for key in keys {
+		ob := pc.inspect(core, key)
+		if ob.lookup != .Ready || ob.age > through {continue}
+		look, lease, res := pc.cache_get(reg.cache, key)
+		pc.image_release(&lease)
+		if res != .None {return res}
+		// Do not publish unprotected demand if the resident disappeared.
+		if look != .Ready {return .Overflow}
+	}
+	return .None
 }
 
 // Refreshes the recency of every Ready key a live, visible reader currently demands,
@@ -480,14 +545,27 @@ registry_protect_readers_through :: proc(reg: ^Registry, through: u64) -> (touch
 				continue
 			}
 			look, lease, gres := pc.cache_get(reg.cache, key)
+			pc.image_release(&lease)
 			if gres != .None {
 				return touched, gres
 			}
-			if look == .Ready {
-				touched += 1
-			}
-			l := lease
-			pc.image_release(&l)
+			if look != .Ready {return touched, .Overflow}
+			touched += 1
+		}
+	}
+	// Catalogs retain their logical windows separately from physical demand.
+	// Protect resident keys in those windows as well as reader demand, so a
+	// new catalog completion cannot evict a peer's displayed thumbnail.
+	for sub in reg.subs {
+		if sub.mailbox == nil {continue}
+		for key in sub.mailbox.protected_keys {
+			ob := pc.inspect(core, key)
+			if ob.lookup != .Ready || ob.age > through {continue}
+			look, lease, gres := pc.cache_get(reg.cache, key)
+			pc.image_release(&lease)
+			if gres != .None {return touched, gres}
+			if look != .Ready {return touched, .Overflow}
+			touched += 1
 		}
 	}
 	return touched, .None

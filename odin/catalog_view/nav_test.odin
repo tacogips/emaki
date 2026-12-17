@@ -113,6 +113,19 @@ test_nearest_offset_example_from_the_design :: proc(t: ^testing.T) {
 	testing.expect_value(t, nearest_offset(0, 0, d, h, M), 0)
 }
 
+// Fractional viewport bounds must not be rounded to device pixels before
+// calculating the nearest legal scroll. These values use exactly representable
+// binary fractions so the expected values are independent of decimal parsing.
+@(test)
+test_nearest_offset_fractional_viewport :: proc(t: ^testing.T) {
+	d, h, limit := f64(168.5), f64(200.25), f64(305.25)
+	testing.expect_value(t, nearest_offset(0, 1, d, h, limit), 136.75)
+	testing.expect_value(t, nearest_offset(136.75, 2, d, h, limit), 305.25)
+	testing.expect_value(t, nearest_offset(305.25, 1, d, h, limit), 168.5)
+	// With a viewport taller than the document, zero is the only legal offset.
+	testing.expect_value(t, nearest_offset(12.5, 1, d, 600.25, 0), 0)
+}
+
 @(test)
 test_nearest_offset_projection_properties :: proc(t: ^testing.T) {
 	d, M := f64(168), f64(400)

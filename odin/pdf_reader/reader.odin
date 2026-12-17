@@ -228,7 +228,7 @@ reader_init :: proc(r: ^Reader, cache: ^pc.Page_Bitmap_Cache, reg: ^Registry, so
 	tok, serr := registry_subscribe(reg, r)
 	if serr != .None {
 		pc.cache_release_consumer(cache, consumer)
-		registry_unbind(reg, sid)
+		registry_unbind(reg, sid, true)
 		reg.consumer_releases += 1
 		registry_flush(reg)
 		hm.destroy(&r.hmap)
@@ -273,7 +273,7 @@ reader_release :: proc(r: ^Reader) -> bool {
 	if r.has_consumer {
 		r.has_consumer = false
 		pc.cache_release_consumer(r.cache, r.consumer)
-		registry_unbind(reg, r.source_id)
+		registry_unbind(reg, r.source_id, true)
 		reg.consumer_releases += 1
 	}
 	if r.demand_uncertain { wake_reconciled(reg) }
@@ -467,6 +467,11 @@ reader_set_visible :: proc(r: ^Reader, v: bool) -> Error {
 		// Keep the consumer outside the union while removing stale keys.
 		if err := publish_demand(r, nil); err != .None { return err }
 	}
+	if v && !r.visible {
+		if res := protect_incoming_reader(r.registry, r.demand[:]); res != .None {
+			return error_from_resource(res)
+		}
+	}
 	r.visible = v
 	pc.cache_set_visible(r.cache, r.consumer, v)
 	r.dirty = true
@@ -489,6 +494,12 @@ publish_demand :: proc(r: ^Reader, keys: []pc.Cache_Key) -> Error {
 		return .Allocation
 	}
 	append(&staged, ..keys)
+	if r.visible {
+		if res := protect_incoming_reader(r.registry, keys); res != .None {
+			delete(staged)
+			return error_from_resource(res)
+		}
+	}
 	if res := pc.cache_request(r.cache, r.consumer, keys); res != .None {
 		r.demand_uncertain = true
 		delete(staged)

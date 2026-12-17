@@ -132,6 +132,10 @@ draw :: proc(t: ^testing.T, r: ^GRig, e: ^Env, h: Handle, scale: int) -> (img: R
 		rd.registry_retire_done(&e.reg)
 		if e.reg.live_tickets == 0 {break}
 	}
+	// A completed command is not evidence that the registry has retired its
+	// ticket. Do not let a successful readback hide a leaked frame or lease.
+	if !testing.expect_value(t, e.reg.live_tickets, 0) {return}
+	if !testing.expect_value(t, e.reg.live_leases, 0) {return}
 	return Readback{w, hh, bytes}, true
 }
 
@@ -157,6 +161,22 @@ gblend :: proc(dst: [4]u8, src: [4]f32) -> [4]u8 {
 	}
 	out[3] = 255
 	return out
+}
+
+// Check the pixel oracle independently of a capture. In particular, an oracle
+// that ignores alpha or overlay order must not make the GPU comparisons pass.
+@(test)
+test_gpu_blend_reference_controls :: proc(t: ^testing.T) {
+	base := [4]u8{0, 0, 0, 255}
+	red := [4]f32{1, 0, 0, 0.5}
+	blue := [4]f32{0, 0, 1, 0.5}
+	red_then_blue := gblend(gblend(base, red), blue)
+	blue_then_red := gblend(gblend(base, blue), red)
+	testing.expect_value(t, gblend(base, red), [4]u8{128, 0, 0, 255})
+	testing.expect_value(t, red_then_blue, [4]u8{64, 0, 128, 255})
+	testing.expect_value(t, blue_then_red, [4]u8{128, 0, 64, 255})
+	testing.expect(t, !close_to(red_then_blue, blue_then_red, 3), "reversed overlay order must fail the pixel comparison")
+	testing.expect(t, !close_to(red_then_blue, base, 3), "missing overlays must fail the pixel comparison")
 }
 
 run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
@@ -216,6 +236,27 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	testing.expectf(t, close_to(px_at(second, scale, outside_pt.x, outside_pt.y), GCLEAR, 2), "outside the pane stays clear")
 	testing.expectf(t, close_to(px_at(second, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "outside the clip stays clear")
 
+	// Focus starts on the first page of the requested range. Hovering that
+	// same page must add the outer band without replacing the inset focus band.
+	// Sample away from corners and use the page geometry shared by hit testing.
+	band_x := pane.x + (cell.left + cell.right) / 2
+	outer_y := pane.y + cell.top + 1
+	inner_y := pane.y + cell.top + 4
+	focus_color := [4]u8{0x31, 0x5f, 0xd4, 255}
+	hover_color := [4]u8{0x19, 0x9c, 0x91, 255}
+	testing.expectf(t, close_to(px_at(second, scale, band_x, inner_y), focus_color, 3), "initial focus band")
+	pointer_move(h, {}, grid.Point{cx, cy})
+	hovered, hok := draw(t, &rig, &env, h, scale)
+	if !hok {return}
+	testing.expectf(t, close_to(px_at(hovered, scale, band_x, outer_y), hover_color, 3), "hover outer band")
+	testing.expectf(t, close_to(px_at(hovered, scale, band_x, inner_y), focus_color, 3), "focus remains inside hover")
+	testing.expectf(t, !close_to(px_at(second, scale, band_x, outer_y), hover_color, 3), "hover negative control")
+	pointer_leave(h)
+	unhovered, uok := draw(t, &rig, &env, h, scale)
+	if !uok {return}
+	testing.expectf(t, close_to(px_at(unhovered, scale, band_x, outer_y), px_at(second, scale, band_x, outer_y), 3), "leaving removes hover")
+	testing.expectf(t, close_to(px_at(unhovered, scale, band_x, inner_y), focus_color, 3), "leaving preserves focus")
+
 	// A translucent highlight over the first page changes pixels inside the card only.
 	hs := []page.Page_Highlight {
 		{id = 1, page = pg0, rects = []page.Norm_Rect{{0, 0, u16(page.NORM_SCALE), u16(page.NORM_SCALE)}}, rgba = {1, 0, 0, 0.5}},
@@ -225,6 +266,11 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	if !ok3 {return}
 	hl := px_at(third, scale, cx, cy)
 	testing.expectf(t, hl[0] > real[0] && !close_to(hl, real, 8), "highlight tint %v over %v", hl, real)
+	// Check the actual blend, not merely that the red channel increased. This
+	// catches an opaque fill and a wrong alpha as well as a missing overlay.
+	hl_want := gblend(real, [4]f32{1, 0, 0, 127.0 / 255})
+	testing.expectf(t, close_to(hl, hl_want, 3), "highlight blend %v, expected %v", hl, hl_want)
+	testing.expect(t, !close_to(hl_want, [4]u8{255, 0, 0, 255}, 3), "opaque highlight control differs")
 	testing.expectf(t, close_to(px_at(third, scale, outside_pt.x, outside_pt.y), GCLEAR, 2), "highlight does not leak outside")
 	// Two overlapping records must retain input order. Both are translucent, so
 	// reversing them produces a different, independently calculated pixel.
@@ -247,6 +293,64 @@ run_gpu_pixels :: proc(t: ^testing.T, scale: int) {
 	testing.expectf(t, close_to(rp, rwant, 3), "blue then red: got %v want %v", rp, rwant)
 	testing.expectf(t, !close_to(fp, rp, 8), "order control must distinguish %v from %v", fp, rp)
 	testing.expectf(t, close_to(px_at(reverse, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "ordered highlights respect inherited clip")
+	// The selection stroke is open and is painted over the highlights. Use an
+	// L-shaped capture so the absent closing diagonal has an independent control.
+	testing.expect_value(t, set_mode(h, .Select), Error.None)
+	lasso_base, lbok := draw(t, &rig, &env, h, scale)
+	if !lbok {return}
+	left := pane.x + cell.left
+	top := pane.y + cell.top
+	width := cell.right - cell.left
+	height := cell.bottom - cell.top
+	a := grid.Point{left + width * 0.2, top + height * 0.2}
+	b := grid.Point{left + width * 0.8, top + height * 0.2}
+	c := grid.Point{left + width * 0.8, top + height * 0.8}
+	down := pointer_down(h, a)
+	if !testing.expect(t, down.capture.serial != 0, "lasso capture armed") {return}
+	pointer_move(h, down.capture, b)
+	pointer_move(h, down.capture, c)
+	lasso, lok := draw(t, &rig, &env, h, scale)
+	if !lok {return}
+	// Search a small neighborhood on the horizontal segment to tolerate sample
+	// coverage at fractional logical coordinates. The center of the implied
+	// diagonal is far from both real segments and must remain unchanged.
+	changed := false
+	stroke_over_highlight := false
+	// Independent HSLA(0.58, 0.8, 0.5, 0.9) conversion. A fully
+	// covered sample must match source-over applied to the highlighted pixel;
+	// a stroke drawn underneath the highlights cannot satisfy this control.
+	stroke_color := [4]f32{0.1, 0.516, 0.9, 0.9}
+	for dy in -2 ..= 2 {
+		for dx in -2 ..= 2 {
+			x := (a.x + b.x) / 2 + f64(dx) / f64(scale)
+			y := a.y + f64(dy) / f64(scale)
+			baseline := px_at(lasso_base, scale, x, y)
+			actual := px_at(lasso, scale, x, y)
+			if !close_to(actual, baseline, 3) {
+				changed = true
+			}
+			want := gblend(baseline, stroke_color)
+			if !close_to(want, baseline, 8) && close_to(actual, want, 6) {
+				stroke_over_highlight = true
+			}
+		}
+	}
+	testing.expect(t, changed, "open lasso visibly overlays highlighted page")
+	testing.expect(t, stroke_over_highlight, "lasso source-over color is above highlights")
+	diagonal_x, diagonal_y := (a.x + c.x) / 2, (a.y + c.y) / 2
+	testing.expectf(t, close_to(px_at(lasso, scale, diagonal_x, diagonal_y), px_at(lasso_base, scale, diagonal_x, diagonal_y), 3), "lasso has no closing edge")
+	testing.expectf(t, close_to(px_at(lasso, scale, clipped_pt.x, clipped_pt.y), GCLEAR, 2), "lasso respects inherited clip")
+	cancelled := cancel(h)
+	testing.expect(t, cancelled.release_capture, "cancel releases lasso capture")
+	after_cancel, acok := draw(t, &rig, &env, h, scale)
+	if !acok {return}
+	for dy in -2 ..= 2 {
+		for dx in -2 ..= 2 {
+			x := (a.x + b.x) / 2 + f64(dx) / f64(scale)
+			y := a.y + f64(dy) / f64(scale)
+			testing.expectf(t, close_to(px_at(after_cancel, scale, x, y), px_at(lasso_base, scale, x, y), 3), "cancel removes lasso stroke")
+		}
+	}
 	// Negative control: the clear region and the card are genuinely different evidence.
 	testing.expect(t, !close_to(hl, GCLEAR, 2), "control: card is not clear")
 }
