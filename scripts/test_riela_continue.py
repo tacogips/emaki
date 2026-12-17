@@ -49,5 +49,40 @@ class Continuation(unittest.TestCase):
         self.assertIsNone(restart("flow", expired("test")[:-1]))
 
 
+class LocalTimeout(unittest.TestCase):
+    def events(self, step="implement"):
+        base = dict(sessionId="flow-session-10", workflowId="flow",
+                    currentStepId=step, nodeExecutions=1)
+        return [
+            dict(base, type="backend_event", backendEventChannel="lifecycle", backendEventType="stop",
+                 stepId=step, nodeId=step, status="running", executionId=step + "-attempt-1-exec-2"),
+            dict(base, type="session_completed", exitCode=1, status="failed"),
+            dict(sessionId=base["sessionId"], target="flow", failureKind="nodeTimeout",
+                 persistedSession=True, status="failed", exitCode=1,
+                 error='AdapterExecutionError(code: RielaCore.AdapterExecutionErrorCode.timeout, '
+                       'message: "local agent process exceeded deadline and was terminated", isRetryable: nil)'),
+        ]
+
+    def test_retries_same_worker_once(self):
+        for step in ("implement", "test"):
+            events = self.events(step)
+            self.assertEqual(restart("flow", events), ("flow-session-10", step))
+            self.assertIsNone(restart("flow", events, step))
+            self.assertEqual(restart("flow", events, "other"), ("flow-session-10", step))
+
+    def test_no_retry_on_partial_or_unrelated_failure(self):
+        for step in ("review", "accepted", "verify", "design", "design-review"):
+            self.assertIsNone(restart("flow", self.events(step)))
+        for index, key, value in [
+            (0, "backendEventType", "start"), (0, "stepId", "test"),
+            (0, "sessionId", "flow-session-9"), (1, "status", "cancelled"),
+            (1, "exitCode", 0), (1, "nodeExecutions", None), (2, "target", "other"), (2, "persistedSession", False),
+            (2, "failureKind", "backendFailure"), (2, "error", "idle timeout"),
+        ]:
+            events = self.events()
+            events[index][key] = value
+            self.assertIsNone(restart("flow", events))
+
+
 if __name__ == "__main__":
     unittest.main()
