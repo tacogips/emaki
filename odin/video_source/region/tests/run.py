@@ -8,6 +8,9 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "cli"))
+from build_paths import active_home
+
 TESTS = Path(__file__).resolve().parent
 REQUIRED_TESTS = frozenset({
     "region_guard_ownership_and_reentry",
@@ -223,6 +226,6 @@ def run(destination):
 
 if __name__ == "__main__":
     target = Path(sys.argv[1])
-    if not target.is_absolute() or not target.parent.resolve().is_relative_to((ROOT / ".raven").resolve()):
+    if not target.is_absolute() or not target.parent.resolve().is_relative_to(active_home(ROOT)):
         raise ValueError("expected new directory under .raven")
     run(target)
