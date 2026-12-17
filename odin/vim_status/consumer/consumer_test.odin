@@ -7,6 +7,45 @@ import status ".."
 import "../../vim"
 import "../../document"
 
+// Horizontal backing scale must not move the shared vertical seam.
+@(test)
+geometry_horizontal_scale_preserves_vertical_partition :: proc(t: ^testing.T) {
+ heights := []int{25, 600, 901}
+ widths := []int{400, 1200, 1600}
+ for height in heights {
+  base, err := status.split({800, 600}, {800, height}, true)
+  testing.expect_value(t, err, status.Split_Error.None)
+  for width in widths {
+   actual, actual_err := status.split({800, 600}, {width, height}, true)
+   testing.expect_value(t, actual_err, status.Split_Error.None)
+   testing.expect_value(t, actual.seam, base.seam)
+   testing.expect_value(t, actual.editor.y, base.editor.y)
+   testing.expect_value(t, actual.editor.height, base.editor.height)
+   testing.expect_value(t, actual.bar.y, base.bar.y)
+   testing.expect_value(t, actual.bar.height, base.bar.height)
+  }
+ }
+}
+
+// Pixel dimensions can change independently on the two axes while the
+// logical editor/bar boundary remains fixed.
+@(test)
+geometry_anisotropic_scale_changes :: proc(t: ^testing.T) {
+ cases := []struct {pixels: [2]int, scale: [2]f64, seam: int} {
+  {{800, 1200}, {1, 2}, 1150},
+  {{1600, 600}, {2, 1}, 575},
+  {{1200, 900}, {1.5, 1.5}, 862},
+ }
+ for c in cases {
+  result, err := status.split({800, 600}, c.pixels, true)
+  testing.expect_value(t, err, status.Split_Error.None)
+  testing.expect_value(t, result.scale, c.scale)
+  testing.expect_value(t, result.seam, c.seam)
+  testing.expect_value(t, result.editor.height, f64(575))
+  testing.expect_value(t, result.bar.height, f64(25))
+ }
+}
+
 // A line borrows the caller's snapshot strings; writing produces an owned copy.
 @(test)
 formatter_borrowed_snapshot :: proc(t: ^testing.T) {
@@ -102,6 +141,21 @@ controller_dispatch_lines :: proc(t: ^testing.T) {
   testing.expect_value(t, value.pending, c.pending)
   testing.expect_value(t, value.message, c.message)
  }
+ // Exercise the other search direction through the real controller as well.
+ backward := []struct {key, left: string}{{"?", "?"}, {"z", "?z"}, {"enter", "-- NORMAL --"}}
+ for c in backward {
+  _, _, err := vim.handle_key(&ctl, c.key, false, &doc, document.Selection{0, 0})
+  testing.expect_value(t, err, vim.Error.None)
+  value := status.line(vim.snapshot(&ctl))
+  buf: [64]u8
+  n, ok := status.write_left(value, buf[:])
+  testing.expect(t, ok)
+  testing.expect_value(t, string(buf[:n]), c.left)
+  if c.key == "enter" {
+   testing.expect_value(t, value.message, "Pattern not found: z")
+   testing.expect_value(t, value.pending, "")
+  }
+ }
 }
 
 // Fresh controllers reproduce the independent Rust test cases at 6937479.
@@ -158,12 +212,30 @@ geometry_validation_and_resize :: proc(t: ^testing.T) {
   {{100, 0}, {100, 0}, true, .Suspended},
   {{-1, 100}, {0, 100}, true, .Bad_Input},
   {{100, 100}, {-1, 100}, true, .Bad_Input},
+  {{math.nan_f64(), 100}, {100, 100}, true, .Bad_Input},
+  {{100, math.inf_f64(1)}, {100, 100}, true, .Bad_Input},
+  {{math.inf_f64(-1), 100}, {100, 100}, false, .Bad_Input},
+  {{1e300, 100}, {100, 100}, true, .Bad_Input},
   {{1, 1}, {65, 1}, true, .Bad_Input},
   {{1000, 1000}, {16385, 1000}, true, .Limit},
  }
  for c in cases {
   _, err := status.split(c.logical, c.pixels, c.present)
   testing.expect_value(t, err, c.err)
+ }
+ // A zero drawable suspends both presentation paths independently of axis.
+ for axis in 0..<2 {
+  presence := []bool{false, true}
+  for present in presence {
+   pixels := [2]int{100, 100}
+   pixels[axis] = 0
+   _, err := status.split({100, 100}, pixels, present)
+   testing.expect_value(t, err, status.Split_Error.Suspended)
+   logical := [2]f64{100, 100}
+   logical[axis] = 0
+   _, logical_err := status.split(logical, {100, 100}, present)
+   testing.expect_value(t, logical_err, status.Split_Error.Suspended)
+  }
  }
  sizes := []struct {logical: [2]f64, pixels: [2]int} {
   {{800, 600}, {800, 600}}, {{800, 600}, {1600, 1200}},
@@ -413,6 +485,46 @@ geometry_without_status_grid :: proc(t: ^testing.T) {
    testing.expect_value(t, result.editor.height, logical.y)
    testing.expect_value(t, result.bar.width, f64(0))
    testing.expect_value(t, result.bar.height, f64(0))
+  }
+ }
+}
+
+// The status presenter has a bounded drawable; the no-status path retains
+// the existing unrestricted editor behavior. Check the exact boundary.
+@(test)
+geometry_drawable_limit_boundary :: proc(t: ^testing.T) {
+ for axis in 0..<2 {
+  pixels := [2]int{100, 100}
+  logical := [2]f64{100, 100}
+  pixels[axis] = 16384
+  logical[axis] = 16384
+  _, err := status.split(logical, pixels, true)
+  testing.expect_value(t, err, status.Split_Error.None)
+  pixels[axis] = 16385
+  logical[axis] = 16385
+  _, err = status.split(logical, pixels, true)
+  testing.expect_value(t, err, status.Split_Error.Limit)
+  result, no_status_err := status.split(logical, pixels, false)
+  testing.expect_value(t, no_status_err, status.Split_Error.None)
+  testing.expect_value(t, result.seam, pixels.y)
+ }
+}
+
+// Both backing scales are independently bounded, with the limit inclusive,
+// regardless of whether the status bar is present.
+@(test)
+geometry_backing_scale_limit :: proc(t: ^testing.T) {
+ for axis in 0..<2 {
+  presence := []bool{false, true}
+  for present in presence {
+   pixels := [2]int{100, 100}
+   pixels[axis] = 6400
+   result, err := status.split({100, 100}, pixels, present)
+   testing.expect_value(t, err, status.Split_Error.None)
+   testing.expect_value(t, result.scale[axis], f64(64))
+   pixels[axis] = 6401
+   _, err = status.split({100, 100}, pixels, present)
+   testing.expect_value(t, err, status.Split_Error.Bad_Input)
   }
  }
 }

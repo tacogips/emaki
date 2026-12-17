@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -14,15 +15,14 @@ RAVEN = ROOT / '.raven'
 STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', 'speed', 'deps', 'native', 'mutations', 'editor')
 # Deliberate coverage inventory: changes to either suite require reviewing this
 # count, so a silently omitted test cannot produce acceptance evidence.
-ODIN_TEST_COUNTS = (16, 19)
+ODIN_TEST_COUNTS = (22, 23)
 QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
                    'oldFramePreservesDamage', 'outOfOrderPublication',
-                   'cancelPhases', 'stalePreparation')
+                   'cancelPhases', 'stalePreparation', 'generationExhaustion',
+                   'uploadFailureRollback', 'staleSubmissionAndRetirement', 'fourSlotPressure')
 MISSING = {
-    'lean': 'full geometry and text contracts and their proofs remain missing; the arithmetic bounds proof is only partial',
-    'vectors': 'differential Lean vectors against production in both builds are missing',
-    'quint': 'the reduced cache model does not cover the full presenter protocol or production replay',
-    'replay': 'production replay adapter and directed and random traces are missing',
+    'lean': 'integer contracts are proven and differentially vectored, but floating-point projection and UTF-8 decoder correspondence are intentionally outside the theorems; lift requires test-node review of that coverage split',
+    'quint': 'the model uses a reduced two-page domain and reduced generation bound (3 vs production sixteen pages and max(u64)); lift requires test-node review of the reduced-domain separation',
     'native': 'public Gekko pixel fixtures and native cache and lifetime verification under Metal validation are missing',
     'mutations': 'pristine, precisely failing mutant and restored controls are missing',
     'editor': 'rendered native Vim window assertions and complete input, geometry and lifecycle coverage are missing',
@@ -31,20 +31,37 @@ MISSING = {
 def bad_diagnostics(output):
     """Reject explicit failures and skipped checks even after a zero exit."""
     patterns = (
+        r'(?m)^\s*\[(?:FAIL(?:ED)?|ERROR)\](?:\s|$)',
+        r'(?m)^\s*(?:FAIL(?:ED)?|ERROR)\s*[:\[]',
+        r'(?m)^\s*FAILED\s*\(',
+        r'(?m)^\s*(?:FAIL|FAILED|ERROR|SKIP|SKIPPED)\s*$',
+        r'(?m)^\s*(?:panic|fatal error)\s*:',
+        r'(?m)^\s*(?:SKIP|SKIPPED|SKIPPING)\s+\S',
         r'gputest\.init:.*Unavailable',
         r'(?:gt|gputest)\.init\([^\n]*\).*Unavailable',
         r'\bno metal device\b',
-        r'(?<!no )memory leak|leaked allocation|native test.*failed',
+        r'(?<!no )memory leak|(?<!0 )leaked allocation|native test.*failed',
         r'\b[1-9][0-9]*\s+(?:memory\s+)?leaks?\b',
+        r'\b[1-9][0-9]*\s+leak\(s\)(?!\w)',
+        r'\b[1-9][0-9]*\s+(?:bytes?|blocks?)\s+leaked\b',
+        r'\b[1-9][0-9]*\s+leaked\s+(?:bytes?|blocks?)\b',
+        r'\b[1-9][0-9]*\s+(?:allocations?|resources?|objects?)\s+leaked\b',
+        r'\b[1-9][0-9]*\s+leaked\s+(?:allocations?|resources?|objects?)\b',
         r'\b(?:leaks?|bad frees?)\s*[:=]\s*[1-9][0-9]*\b',
+        r'\b[1-9][0-9]*\s+bad frees?\b',
         r'\b[1-9][0-9]*\s+(?:tests?|checks?)\s+failed\b',
+        r'\b[1-9][0-9]*\s+(?:tests?|checks?)\s+(?:were|was)\s+failed\b',
+        r'\b(?:failed|errors?)\s*[:=]\s*[1-9][0-9]*\b',
+        r'\b[1-9][0-9]*\s+(?:errors?|failures?)\b',
         r'\b(?:tests?|checks?)\s+failed\s*[:=]\s*[1-9][0-9]*\b',
         r'\b[1-9][0-9]*\s+(?:tests?|checks?)\(s\)\s+failed\b',
         r'\bvalidation error\b|\bmetal validation\b[^\n]*(?:error|failed)',
         r'(?<!0 )\b(?:tests?|checks?)\s+skipped\b(?!\s*[:=]\s*0\b)',
         r'\b[1-9][0-9]*\s+(?:tests?\s+)?skipped\b',
+        r'\b[1-9][0-9]*\s+skipped\s+(?:tests?|checks?)\b',
         r'\b[1-9][0-9]*\s+(?:tests?|checks?)\s+(?:was|were)\s+skipped\b',
         r'\b(?:tests?|checks?)\s+skipped\s*[:=]\s*[1-9][0-9]*\b',
+        r'\bskipped\s*=\s*[1-9][0-9]*\b',
         r'\b(?:skip|skipping)\s*[:\[]',
         r'\[\s*(?:skip|skipped)\s*\]',
         r'(?<!tests )(?<!checks )\bskipped\s*[:\[]',
@@ -53,6 +70,8 @@ def bad_diagnostics(output):
         r'\bskipped\s+[1-9][0-9]*\s+(?:tests?|checks?)(?:\(s\))?\b',
         r'\b0\s+(?:tests?|checks?)\s+(?:run|executed|passed)\b',
         r'\b0\s+(?:tests?|checks?)\(s\)\s+(?:run|executed|passed)\b',
+        r'\b0\s+(?:tests?|checks?)\s+(?:was|were)\s+(?:run|executed|passed)\b',
+        r'\b(?:ran|executed)\s+0\s+(?:tests?|checks?)(?:\(s\))?\b',
         r'\b(?:tests?|checks?)\s*[:=]\s*0\b',
     )
     return any(re.search(pattern, output, re.IGNORECASE) for pattern in patterns)
@@ -60,6 +79,18 @@ def bad_diagnostics(output):
 def exact_odin_test_counts(output):
     counts = re.findall(r'Finished\s+(\d+)\s+tests?\s+in\s+[^\n]*All tests were successful\.', output)
     return tuple(map(int, counts)) == ODIN_TEST_COUNTS
+
+def validate_stage_logs(out, stages):
+    """Check the files that a successful manifest would actually name."""
+    if set(stages) != set(STAGES) or len(set(stages.values())) != len(STAGES):
+        raise ValueError('stage log inventory is incomplete or duplicated')
+    for name in stages.values():
+        path = Path(name)
+        if path.is_absolute() or len(path.parts) != 1 or path.name != name:
+            raise ValueError('stage log must be a relative filename')
+        log = out / path
+        if log.is_symlink() or not log.is_file() or log.stat().st_size == 0 or log.stat().st_nlink != 1:
+            raise ValueError('stage log missing, empty, or aliased: ' + name)
 
 def evidence_path():
     raw = os.environ.get('EMAKI_VIM_STATUS_EVIDENCE', '')
@@ -73,6 +104,20 @@ def evidence_path():
     if not p.is_relative_to(RAVEN) or p == RAVEN or not p.is_dir() or any(p.iterdir()):
         raise ValueError('evidence must be a fresh empty directory under .raven')
     return p
+
+def run_bounded(cmd, output, env, timeout):
+    """Reap the entire foreground command group if a check exceeds its limit."""
+    process = subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT,
+                               env=env, preexec_fn=os.setpgrp)
+    try:
+        return process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        output.write('FAIL: command exceeded {} seconds and was terminated\n'.format(timeout))
+        output.flush()
+        return 124
+
 
 def main():
     try:
@@ -105,6 +150,33 @@ def main():
         if stage == 'lean':
             commands = [['mise', 'exec', '--', 'raven-lean', 'prove',
                          'odin/vim_status/proofs/Bounds.lean']]
+        elif stage == 'vectors':
+            commands = [['python3', '-B', 'odin/vim_status/proofs/vectors.py', '--check'],
+                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:none',
+                         '-define:ODIN_TEST_NAMES=test_differential_vectors',
+                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
+                         '-out:' + str(out / 'vectors-none')],
+                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:speed',
+                         '-define:ODIN_TEST_NAMES=test_differential_vectors',
+                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
+                         '-out:' + str(out / 'vectors-speed')]]
+        elif stage == 'replay':
+            trace_dir = out / 'replay-traces'
+            trace_dir.mkdir(exist_ok=True)
+            commands = [['mise', 'exec', '--', 'quint', 'run', 'odin/vim_status/cache.qnt', '--backend', 'rust',
+                         '--seed=12345', '--max-steps=60', '--max-samples=100', '--n-traces=100',
+                         '--invariants=safe', '--out-itf=' + str(trace_dir / '{seq}.itf.json')],
+                        ['mise', 'exec', '--', 'quint', 'test', 'odin/vim_status/cache.qnt', '--backend', 'rust',
+                         '--seed=12345', '--out-itf=' + str(trace_dir / 'directed_{test}_{seq}.itf.json'),
+                         '--match', '^(' + '|'.join(QUINT_WITNESSES) + ')$'],
+                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:none',
+                         '-define:ODIN_TEST_NAMES=test_replay_directed_traces,test_replay_altered_trace_rejected,test_replay_random_traces',
+                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
+                         '-out:' + str(out / 'replay-none')],
+                        ['mise', 'exec', '--', 'odin', 'test', 'odin/vim_status', '-vet', '-o:speed',
+                         '-define:ODIN_TEST_NAMES=test_replay_directed_traces,test_replay_altered_trace_rejected,test_replay_random_traces',
+                         '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-define:ODIN_TEST_RANDOM_SEED=12345',
+                         '-out:' + str(out / 'replay-speed')]]
         elif stage == 'quint':
             commands = [['mise', 'exec', '--', 'raven-quint', 'check', 'odin/vim_status/cache.qnt'],
                         ['mise', 'exec', '--', 'quint', 'test', 'odin/vim_status/cache.qnt', '--backend', 'rust', '--seed=12345', '--match', '^(' + '|'.join(QUINT_WITNESSES) + ')$'],
@@ -135,11 +207,12 @@ def main():
                 f.write('$ ' + ' '.join(cmd) + '\n'); f.flush()
                 try:
                     env = dict(os.environ)
+                    if stage == 'replay':
+                        env['VIM_STATUS_REPLAY_DIR'] = str(out / 'replay-traces')
                     if stage in ('native', 'editor'):
                         env['MTL_DEBUG_LAYER'] = '1'
                         f.write('MTL_DEBUG_LAYER=1\n'); f.flush()
-                    result = subprocess.run(cmd, stdout=f, stderr=subprocess.STDOUT, check=False, env=env)
-                    rc = result.returncode
+                    rc = run_bounded(cmd, f, env, 180)
                 except OSError as exc:
                     f.write(str(exc) + '\n'); rc = 127
                 f.write('exit status: ' + str(rc) + '\n'); f.flush()
@@ -185,6 +258,11 @@ def main():
     for name in sorted(inputs.keys() | final_inputs.keys()):
         if inputs.get(name) != final_inputs.get(name):
             failures.append('input changed during audit: ' + name)
+    stages = {stage: stage + '.log' for stage in STAGES}
+    try:
+        validate_stage_logs(out, stages)
+    except ValueError as exc:
+        failures.append(str(exc))
     (out / 'report.json').write_text(json.dumps(metadata, indent=2) + '\n')
     for failure in failures:
         print('FAIL:', failure)
@@ -193,8 +271,7 @@ def main():
         return 1
     # This process is run by the verify node. Publish only after all checks,
     # freshness checks and tool probes have succeeded.
-    manifest = dict(metadata, complete=True,
-                    stages={stage: stage + '.log' for stage in STAGES})
+    manifest = dict(metadata, complete=True, stages=stages)
     fd, temporary = tempfile.mkstemp(prefix='.manifest-', dir=out)
     try:
         with os.fdopen(fd, 'w') as f:
