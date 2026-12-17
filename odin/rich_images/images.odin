@@ -116,7 +116,7 @@ provider :: proc(s: ^Set) -> rp.Media_Provider {
 }
 
 @(private)
-draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
+draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	s := (^Set)(user)
 	if s == nil || req == nil || req.id == 0 || req.id > u64(s.count) {return false}
 	device := gpu.borrow_device(req.renderer)

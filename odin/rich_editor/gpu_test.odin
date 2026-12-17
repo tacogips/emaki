@@ -311,7 +311,7 @@ Media_Log :: struct {
 	failed: bool,
 }
 
-media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
+media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	log := (^Media_Log)(user)
 	log.calls += 1
 	log.clip = req.clip

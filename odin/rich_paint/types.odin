@@ -104,13 +104,10 @@ Paint_Meta :: struct {
 	edits:     []Background_Edit,
 }
 
-// What a media callback receives. All rectangles are target-space logical points.
+// Stable placement data. All rectangles are target-space logical points.
 // The callback must draw only inside `clip` / `clip_px`; the scissor is already set
 // to clip_px and the callback must restore it after switching pipelines.
 Media_Request :: struct {
-	// Borrowed only for this callback. Never store the frame target.
-	renderer: ^gpu.Renderer,
-	target: ^gpu.Texture,
 	id:      u64,
 	slot:    gpu.Rect, // full translated slot, never shrunk to the visible part
 	clip:    gpu.Rect, // raw slot ∩ published slot ∩ text mask ∩ ancestor clip
@@ -120,7 +117,15 @@ Media_Request :: struct {
 	scale:   [2]f64,
 }
 
-Media_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Request) -> bool
+// GPU references expire when the callback returns. Retain only request
+// for hit testing, recording or comparison with the next frame.
+Media_Draw :: struct {
+	using request: Media_Request,
+	renderer:      ^gpu.Renderer,
+	target:        ^gpu.Texture,
+}
+
+Media_Proc :: #type proc(user: rawptr, enc: ^gpu.Encoder, draw: ^Media_Draw) -> bool
 
 Media_Provider :: struct {
 	user: rawptr,

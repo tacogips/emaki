@@ -15,12 +15,11 @@ import rich "../rich"
 Media_Encode :: struct {
 	active: bool,
 	generation: u64,
-	renderer: ^gm.Renderer,
 	fallback: rp.Media_Provider,
 }
 
 @(private)
-ordered_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Request) -> bool {
+ordered_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Draw) -> bool {
 	p := (^Panel)(user)
 	scope := p.media_encode
 	if !scope.active || p.busy == 0 || scope.generation != p.generation || !p.media_attached {return false}
@@ -28,7 +27,7 @@ ordered_media :: proc(user: rawptr, enc: ^gm.Encoder, req: ^rp.Media_Request) ->
 		if el.id != req.id {continue}
 		if _, video := el.media.(rich.Video); video {
 			o := p.media_observer
-			return o.draw_video(o.user, scope.renderer, enc, req, p.layout_gen)
+			return o.draw_video(o.user, req.renderer, enc, &req.request, p.layout_gen)
 		}
 		return scope.fallback.draw == nil || scope.fallback.draw(scope.fallback.user, enc, req)
 	}
@@ -62,7 +61,7 @@ encode_frame :: proc(
 	defer p.busy -= 1
 	provider := media
 	if p.media_attached && p.media_observer.draw_video != nil {
-		p.media_encode = {active = true, generation = p.generation, renderer = painter.renderer, fallback = media}
+		p.media_encode = {active = true, generation = p.generation, fallback = media}
 		provider = {user = p, draw = ordered_media}
 	}
 	defer p.media_encode = {}

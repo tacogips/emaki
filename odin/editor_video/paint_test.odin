@@ -12,7 +12,7 @@ import gpu "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
 
 @(private)
-reject_video_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
+reject_video_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	return false
 }
 
