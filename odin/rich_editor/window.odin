@@ -62,6 +62,7 @@ Host :: struct {
 	allocator:    runtime.Allocator,
 	panel:        ^Panel,
 	client:       Client,
+	read_key:     Reading_Handler,
 	bridge:       Bridge,
 	win:          ^window.Window,
 	native:       window.Native,
@@ -89,7 +90,7 @@ Host :: struct {
 
 // run_window blocks on the main thread until the window closes. The Panel, allocator and
 // client contexts must outlive the call. The Host is heap allocated once and never moves.
-run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.Result, Error) {
+run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler = nil) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
@@ -103,11 +104,14 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.
 	// Pin the panel for the whole run: destroy refuses while the adapter or any of its client
 	// callbacks (viewport, notify, media) can still touch it.
 	p.adapters += 1
+	p.reading = read_key != nil
+	defer p.reading = false
 	defer p.adapters -= 1
 	h.ctx = context
 	h.allocator = p.allocator
 	h.panel = p
 	h.client = client
+	h.read_key = read_key
 
 	cfg := config
 	cfg.key_mode = .Text_Client
@@ -120,6 +124,12 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client) -> (window.
 		focus   = host_focus,
 		draw    = host_draw,
 		close   = host_close,
+	}
+	if read_key != nil {
+		cfg.key_mode = .Normal
+		cfg.installer = nil
+		hooks.key = host_read_key
+		hooks.pointer = nil
 	}
 	result := window.run(cfg, hooks, h)
 	err := h.err
@@ -227,7 +237,7 @@ resample :: proc(h: ^Host) {
 		return
 	}
 	vp := h.client.viewport(h.client.user, h.metrics, h.active)
-	vp.focused = vp.focused && h.active // effective focus needs an active window and a grant
+	vp.focused = h.read_key == nil && vp.focused && h.active // effective focus needs an active window and a grant
 	r := configure(h.panel, vp, h.panel.style)
 	// An unchanged viewport is silent: resampling before a key equivalent that the panel then
 	// declines must not notify the client.
@@ -258,7 +268,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		return false
 	}
 	h.up += {.Painter}
-	if !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
+	if h.read_key == nil && !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
 		return false
 	}
 	if !intrinsics.objc_send(bool, (^NS.Object)(native.window), "makeFirstResponder:", (^NS.Object)(native.view)) {

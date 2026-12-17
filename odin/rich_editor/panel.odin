@@ -140,6 +140,7 @@ Panel :: struct {
 	ready:         bool,
 	busy:          int,
 	adapters:      int, // active window adapters (and their callbacks): destroy refuses while > 0
+	reading:       bool,
 	media_observer: Media_Observer,
 	media_encode: Media_Encode,
 	media_attached: bool,
