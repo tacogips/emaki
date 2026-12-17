@@ -292,6 +292,7 @@ open_impl :: proc(
 	mp.Error,
 ) {
 	pool_scope()
+	if !sample_api_ready() {return {}, .Unsupported}
 	if info.w == 0 || info.h == 0 || info.rate == 0 {
 		return {}, .Metadata
 	}
@@ -413,7 +414,7 @@ stream_close :: proc(ctx: rawptr) {
 @(private)
 prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 	release_conv(st)
-	img := CMSampleBufferGetImageBuffer(st.held)
+	img := sample_api.image(st.held)
 	if img == nil {
 		return .Decode
 	}
@@ -549,7 +550,7 @@ convert_sample :: proc(st: ^Stream_State, b: ^Backing, img: rawptr, stride, span
 // Never substitute a rounded probe estimate or an asset-wide audio duration.
 @(private)
 end_time :: proc(st: ^Stream_State) -> (Rat, mp.Error) {
-	d := CMSampleBufferGetDuration(st.held)
+	d := sample_api.duration(st.held)
 	duration, err := cmtime_to_rat(d.value, d.timescale, d.flags)
 	if err != .None {duration = {}}
 	return sample_end(st.sel.held, duration, st.video_end, st.info.rate)
@@ -604,7 +605,7 @@ fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
 		}
 	}
 	when COUNTERS {sample_event(st, sample, .SampleIn)}
-	pt := CMSampleBufferGetPresentationTimeStamp(sample)
+	pt := sample_api.presentation(sample)
 	pts, pe := cmtime_to_rat(pt.value, pt.timescale, pt.flags)
 	if pe != .None {
 		drop_sample(st, sample)

@@ -319,6 +319,29 @@ dispose :: proc(s: ^Session) {
 	}
 }
 
+// Owner-only, non-blocking readiness check. The owner must not call this
+// concurrently with join_destroy; a true result does not transfer ownership.
+join_ready :: proc(s: ^Session) -> bool {
+	impl := impl_of(s)
+	if impl == nil {
+		return false
+	}
+	sync.mutex_lock(&impl.mu)
+	defer sync.mutex_unlock(&impl.mu)
+	if !impl.disposed || impl.consumer_held {
+		return false
+	}
+	if !impl.threaded {
+		return impl.svc_busy == 0 && !impl.active
+	}
+	for t in impl.threads {
+		if t != nil && !thread.is_done(t) {
+			return false
+		}
+	}
+	return true
+}
+
 join_destroy :: proc(s: ^Session) -> Status {
 	impl := impl_of(s)
 	if impl == nil {

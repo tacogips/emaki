@@ -9,6 +9,7 @@ package avfoundation
 
 import "base:intrinsics"
 import "core:dynlib"
+import "core:sync"
 
 // Use the system Objective-C entry point. Typed sends select the message ABI.
 foreign import objc_lib {
@@ -52,10 +53,36 @@ foreign cf_fw {
 	CFRelease :: proc "c" (obj: rawptr) ---
 }
 
-foreign cm_fw {
-	CMSampleBufferGetImageBuffer :: proc "c" (sample: rawptr) -> rawptr ---
-	CMSampleBufferGetPresentationTimeStamp :: proc "c" (sample: rawptr) -> CMTime ---
-	CMSampleBufferGetDuration :: proc "c" (sample: rawptr) -> CMTime ---
+// AppKit imports the vendor CoreMedia wrappers, whose image result is an
+// empty struct. Resolve the real pointer and CMTime signatures once, without
+// conflicting declarations or symbol lookups in the decode loop. The system
+// framework is linked above and lives for the duration of the process.
+@(private)
+sample_once: sync.Once
+@(private)
+sample_api: struct {
+	image: proc "c" (rawptr) -> rawptr,
+	presentation,duration: proc "c" (rawptr) -> CMTime,
+}
+
+@(private)
+load_sample_api :: proc() {
+	lib,ok := dynlib.load_library("/System/Library/Frameworks/CoreMedia.framework/CoreMedia")
+	if !ok {return}
+	defer dynlib.unload_library(lib)
+	image,a := dynlib.symbol_address(lib,"CMSampleBufferGetImageBuffer")
+	pts,b := dynlib.symbol_address(lib,"CMSampleBufferGetPresentationTimeStamp")
+	duration,c := dynlib.symbol_address(lib,"CMSampleBufferGetDuration")
+	if !a || !b || !c || image == nil || pts == nil || duration == nil {return}
+	sample_api = {cast(proc "c" (rawptr) -> rawptr)image,
+	              cast(proc "c" (rawptr) -> CMTime)pts,
+	              cast(proc "c" (rawptr) -> CMTime)duration}
+}
+
+@(private)
+sample_api_ready :: proc() -> bool {
+	sync.once_do(&sample_once,load_sample_api)
+	return sample_api.image != nil
 }
 
 foreign cv_fw {

@@ -191,6 +191,7 @@ fail_on :: proc(h: ^Host, e: Error) {
 // once, so only failure handling and the display request remain.
 @(private)
 after_native :: proc(h: ^Host, r: Result) {
+	defer timer_ensure(h)
 	fail_on(h, r.err)
 	if (r.redraw || h.panel.dirty) && h.win != nil {
 		window.request_display(h.win)
@@ -200,6 +201,7 @@ after_native :: proc(h: ^Host, r: Result) {
 
 @(private)
 settle :: proc(h: ^Host, r: Result) {
+	defer timer_ensure(h)
 	fail_on(h, r.err)
 	if r.changed || r.selection_changed || r.input_changed {
 		if .Session in h.up && !h.bridge.in_delivery {
@@ -453,6 +455,7 @@ reconcile_now :: proc(h: ^Host) {
 
 host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	h := (^Host)(user)
+	defer timer_ensure(h)
 	if h.failed {
 		return false
 	}
@@ -488,7 +491,6 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	idx, reserved := frames_reserve(&h.frames)
 	if !reserved {
-		timer_ensure(h)
 		return window.defer_frame(w) // capacity pressure: retain damage, wake once on return
 	}
 	hs := &h.slots[idx]
@@ -504,7 +506,6 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		blk->release()
 		frames_cancel(&h.frames, idx)
 		if err == .Busy {
-			timer_ensure(h)
 			return window.defer_frame(w)
 		}
 		fail(h, err)
@@ -524,7 +525,6 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
 	_ = gm.on_complete(f.command_buffer, blk) // both validated before publishing the slot
-	timer_ensure(h)
 	return true
 }
 
@@ -580,7 +580,14 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 
 @(private)
 timer_needed :: proc(h: ^Host) -> bool {
-	return !h.frames.closing && (h.frames.deferred || frames_occupied(&h.frames) > 0)
+	if h.frames.closing || h.failed {return false}
+	if h.frames.deferred || frames_occupied(&h.frames) > 0 {return true}
+	p := h.panel
+	if p == nil || !p.media_attached || p.media_observer.needs_service == nil {return false}
+	if p.busy != 0 {return h.timer != nil && !h.timer_dead}
+	p.busy += 1
+	defer p.busy -= 1
+	return p.media_observer.needs_service(p.media_observer.user)
 }
 
 @(private)
@@ -596,6 +603,9 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	drain_slots(h)
 	reconcile_now(h)
+	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
+		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
+	}
 	if h.frames.deferred && frames_occupied(&h.frames) < SLOT_COUNT {
 		h.frames.deferred = false
 		window.request_display(h.win)

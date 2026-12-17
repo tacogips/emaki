@@ -147,10 +147,22 @@ test_threaded_dispose_destroy_store_before_unblock :: proc(t: ^testing.T) {
 	testing.expect_value(t, seek_ms(&s, 300).kind, Status_Kind.OK)
 	testing.expect(t, sync.sema_wait_with_timeout(&f.reached, 5 * time.Second))
 	dispose(&s)
+	// Disposal does not make a blocked worker safe to join without waiting.
+	testing.expect(t, !join_ready(&s))
 	fixture_destroy(&fx)
 	intrinsics.atomic_store(&f.unblock, true)
 	sync.sema_post(&f.proceed)
+	ready := false
+	for _ in 0 ..< 5000 {
+		if join_ready(&s) {
+			ready = true
+			break
+		}
+		time.sleep(time.Millisecond)
+	}
+	testing.expect(t, ready)
 	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
+	testing.expect(t, !join_ready(&s))
 	testing.expect_value(t, ld(&f.made), ld(&f.released))
 	testing.expect_value(t, ld(&f.closes), f.n_opens)
 }

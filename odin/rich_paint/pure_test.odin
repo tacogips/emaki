@@ -8,7 +8,23 @@ package rich_paint
 
 import "core:math"
 import "core:testing"
+import rl "../rich_layout"
 import gpu "../../vendor/gekko/gpu"
+
+@(test)
+media_placement_preserves_slot_and_clips :: proc(tt: ^testing.T) {
+	raw := rl.IRect{0, 0, 40, 20}
+	pub := rl.IRect{5, 0, 30, 20}
+	slot, clip, box, valid, visible := media_placement(raw, pub, {10, 5}, gpu.Rect{20, 0, 20, 30}, {100, 100}, {200, 200})
+	testing.expect(tt, valid && visible)
+	testing.expect_value(tt, slot, gpu.Rect{10, 5, 40, 20})
+	testing.expect_value(tt, clip, gpu.Rect{20, 5, 20, 20})
+	testing.expect_value(tt, box, gpu.Pixel_Box{40, 10, 80, 50})
+	_, _, _, valid, visible = media_placement(raw, pub, {10, 5}, gpu.Rect{80, 0, 10, 10}, {100, 100}, {200, 200})
+	testing.expect(tt, valid && !visible)
+	_, _, _, valid, _ = media_placement(raw, rl.IRect{0, 0, 41, 20}, {10, 5}, gpu.Rect{0, 0, 100, 100}, {100, 100}, {200, 200})
+	testing.expect(tt, !valid)
+}
 
 // A deterministic generator (no global state) for property-style loops.
 Lcg :: struct {

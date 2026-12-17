@@ -6,6 +6,15 @@ interaction logic. Applications compose these views and supply their own
 data and commands. Gekko supplies the underlying UI framework and rendering
 backend. See [package boundaries and imports](ODIN-PACKAGES.md).
 
+For inline playback on macOS, attach an [editor_video.Host](odin/editor_video/bindings.odin)
+to an initialized rich editor panel before layout. The default source reads
+[local H.264 MOV and MP4 files](odin/media_playback/formats.md) through
+AVFoundation. Audio is ignored. The [integration test](odin/editor_video/panel_binding_test.odin)
+shows insertion, undo, redo, playback and seeking. Keep the host at a stable
+address and keep the panel alive until `editor_video.close` returns `.None`.
+On `.Busy`, let outstanding work finish and retry on the owner thread.
+Run `mise run test:inline-video` for the decision proofs and macOS tests.
+
 For video inside a document, [video_source](odin/video_source/region/README.md)
 draws the current playback frame into a clipped rectangle. The host can
 combine multiple video layers and ordinary drawing on the same command.

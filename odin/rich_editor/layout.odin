@@ -84,6 +84,7 @@ configure :: proc(p: ^Panel, viewport: Viewport, style: Style) -> Result {
 	}
 	if !p.vp_valid {
 		p.built = false
+		if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), false)}
 	}
 	return r
 }
@@ -141,6 +142,10 @@ layout :: proc(p: ^Panel) -> Error {
 @(private)
 build_locked :: proc(p: ^Panel) -> Error {
 	p.built = false
+	completed := false
+	defer {
+		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), false)}
+	}
 	for pass in 0 ..< 2 {
 		if e := rl.build_commands(&p.plan, &p.work, owner(p), build_options(p)); e != .None {
 			return layout_error(e)
@@ -154,8 +159,12 @@ build_locked :: proc(p: ^Panel) -> Error {
 		if want == p.scroll_y {
 			p.reveal = false
 			p.built = true
-			p.built_gen = p.generation
+			p.built_gen = p.layout_gen
 			p.built_vp = viewport_snapshot(p)
+			completed = true
+			if p.media_attached {
+				p.media_observer.layout(p.media_observer.user, view, rc.elements(owner(p)), p.vp, p.built_gen)
+			}
 			return .None
 		}
 		if pass == 1 {

@@ -345,6 +345,7 @@ test_duplicate_completion :: proc(t: ^testing.T) {
 
 @(test)
 test_busy_join :: proc(t: ^testing.T) {
+	testing.expect(t, !join_ready(nil))
 	f: Fake
 	fake_init(&f, 10, 1000, 10)
 	fx: Fixture
@@ -353,6 +354,7 @@ test_busy_join :: proc(t: ^testing.T) {
 	run: Run
 	s: Session
 	ready_session(t, &s, &f, &fx, &run)
+	testing.expect(t, !join_ready(&s))
 	testing.expect_value(t, seek_ms(&s, 200).kind, Status_Kind.OK)
 	_ = manual_run(&s, &run)
 	fr, ast := acquire_frame(&s)
@@ -362,9 +364,12 @@ test_busy_join :: proc(t: ^testing.T) {
 	testing.expect_value(t, ast2.kind, Status_Kind.Busy)
 	testing.expect(t, snapshot(&s).consumer_held)
 	dispose(&s)
+	testing.expect(t, !join_ready(&s))
 	testing.expect_value(t, join_destroy(&s).kind, Status_Kind.Busy)
 	release_frame(&fr)
+	testing.expect(t, join_ready(&s))
 	testing.expect_value(t, join_retry(&s), Status_Kind.OK)
+	testing.expect(t, !join_ready(&s))
 	testing.expect_value(t, ld(&f.made), ld(&f.released))
 
 	// A manual job that was taken but not released also keeps join busy.
@@ -378,8 +383,10 @@ test_busy_join :: proc(t: ^testing.T) {
 	_, tst2 := take_work(&s2)
 	testing.expect_value(t, tst2.kind, Status_Kind.Busy)
 	dispose(&s2)
+	testing.expect(t, !join_ready(&s2))
 	testing.expect_value(t, join_destroy(&s2).kind, Status_Kind.Busy)
 	job_release(&job)
+	testing.expect(t, join_ready(&s2))
 	testing.expect_value(t, join_destroy(&s2).kind, Status_Kind.OK)
 }
 
