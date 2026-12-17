@@ -277,7 +277,13 @@ host_close :: proc(h: ^Host) {
 	}
 	detached := host_detach_text(h)
 	if tp.runner_valid(h.runner) {
-		h.runner.shutdown(h.runner.ctx)
+		if !h.runner.shutdown(h.runner.ctx) {
+			// Keep the worker and any held result reachable for teardown retry.
+			h.win = nil
+			h.closed = true
+			host_fail(h, "terminal runner shutdown failed")
+			return
+		}
 		if h.has_held {
 			h.runner.release(h.runner.ctx, &h.held)
 			h.has_held = false

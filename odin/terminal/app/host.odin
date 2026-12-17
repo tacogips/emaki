@@ -200,7 +200,7 @@ host_use_fake :: proc(h: ^Host, respond: tp.Fake_Respond, user: rawptr = nil) {
 // interactive application calls this. A command still runs only through an explicit
 // fresh submit.
 host_use_real :: proc(h: ^Host) -> bool {
-	if !tp.adapter_init(&h.adapter, tp.Adapter_Config{env = .Inherit}) {
+	if !tp.adapter_init(&h.adapter, tp.Adapter_Config{env = .Inherit, shutdown_deadline = 35 * time.Second}) {
 		return false
 	}
 	h.up += {.Adapter}
@@ -221,7 +221,10 @@ host_teardown :: proc(h: ^Host) -> bool {
 		return false
 	}
 	if tp.runner_valid(h.runner) {
-		h.runner.shutdown(h.runner.ctx)
+		if !h.runner.shutdown(h.runner.ctx) {
+			host_fail(h, "terminal runner shutdown failed")
+			return false
+		}
 		if h.has_held {
 			h.runner.release(h.runner.ctx, &h.held)
 			h.has_held = false

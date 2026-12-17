@@ -12,6 +12,7 @@ import "base:runtime"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "core:time"
 import "core:unicode/utf8"
 import term ".."
 
@@ -27,6 +28,8 @@ Job :: struct {
 }
 
 Adapter_Config :: struct {
+	// Zero disables the process-wide fail-stop policy for library consumers.
+	shutdown_deadline: time.Duration,
 	exec:      Exec_Config,
 	env:       Env_Policy,
 	// Fixture hook: replace the default `/bin/sh -c command` with a fixed executable.
@@ -55,6 +58,7 @@ Adapter :: struct {
 	ops:     ^Ops,
 	stats:   Stats,
 	worker:  ^thread.Thread,
+	shutdown_watch: Shutdown_Watch,
 	up:      bit_set[Up;u8],
 	sh_argv: [3]string,
 	ready:   bool,
@@ -253,9 +257,11 @@ adapter_shutdown :: proc(ctx: rawptr) -> bool {
 
 @(private = "file")
 adapter_shutdown_impl :: proc(a: ^Adapter) {
-	if .Worker in a.up {
-		adapter_stop_worker(a)
-	}
+	if .Worker not_in a.up {return}
+	// Arm before taking the first lock. Disarm only after mailbox disposal.
+	watch := shutdown_arm(&a.shutdown_watch, a.cfg.shutdown_deadline)
+	defer shutdown_disarm(&a.shutdown_watch, watch)
+	adapter_stop_worker(a)
 	sync.mutex_lock(&a.mu)
 	if ledger_discard_published(&a.ledger) {
 		envelope_free(&a.env)
@@ -293,6 +299,9 @@ worker_main :: proc(t: ^thread.Thread) {
 		key, took := ledger_take(&a.ledger)
 		sync.mutex_unlock(&a.mu)
 		if !took {
+			when ODIN_TEST && #config(TERMINAL_FIXTURES, false) {
+				fixture_wait_for_shutdown(a)
+			}
 			return // shutdown with nothing queued
 		}
 		env := run_job(a, key)
