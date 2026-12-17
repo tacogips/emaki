@@ -450,6 +450,25 @@ def validate_capacity_trace(data, steps):
         previous = (live, draining)
 
 
+def capacity_controls():
+    """Require the independent capacity validator and runner rejection controls."""
+    command = ["mise", "exec", "--", "python", "-B", "-m", "unittest",
+               "discover", "-s", "odin/editor_video/tests", "-p", "test_capacity_runner.py", "-v"]
+    print("command:", " ".join(command), flush=True)
+    try:
+        result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, check=False)
+    except OSError as error:
+        print(f"capacity controls failed to start: {error}", file=sys.stderr)
+        return False
+    print(result.stdout, end="", flush=True)
+    print(f"exit {result.returncode}", flush=True)
+    lines = result.stdout.splitlines()
+    return (result.returncode == 0 and
+            sum(line.startswith("Ran 2 tests in ") for line in lines) == 1 and
+            bool(lines) and lines[-1] == "OK")
+
+
 def capacity_model():
     """Check directed and seeded Rust traces; production planner replay is separate."""
     with tempfile.TemporaryDirectory(prefix="editor-video-capacity-", dir=ROOT / ".raven") as name:
@@ -551,7 +570,7 @@ def main():
     stages = (("checker-contracts", checker_contracts),
               ("decisions", deterministic_decisions), ("decision-regressions", decision_regressions),
               ("lean", proof_audit), ("vectors", proof_vectors),
-              ("quint-directed", directed_quint_replay), ("quint-replay", partial_quint_replay), ("capacity-model", capacity_model), ("replay-controls", partial_replay_controls),
+              ("quint-directed", directed_quint_replay), ("quint-replay", partial_quint_replay), ("capacity-controls", capacity_controls), ("capacity-model", capacity_model), ("replay-controls", partial_replay_controls),
               ("consumer-modes", consumer_build_modes), ("deps", dependency_closure),
               ("host", host_regressions), ("shutdown", shutdown_regression), ("editor", editor_regressions),
               ("native", native_acceptance),

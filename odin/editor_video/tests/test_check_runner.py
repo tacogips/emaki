@@ -13,6 +13,21 @@ spec.loader.exec_module(check)
 
 
 class CheckerStages(unittest.TestCase):
+    def test_capacity_controls_require_complete_unskipped_summary(self):
+        good = 'Ran 2 tests in 1s\n\nOK\n'
+        for output, code, expected in ((good, 0, True), (good, 1, False),
+                                       ('', 0, False), (good + good, 0, False),
+                                       (good.replace('2 tests', '1 test'), 0, False),
+                                       (good.replace('OK', 'OK (skipped=1)'), 0, False)):
+            with self.subTest(output=output, code=code), mock.patch.object(
+                    check.subprocess, 'run', return_value=types.SimpleNamespace(stdout=output, returncode=code)) as run:
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(check.capacity_controls(), expected)
+                self.assertIn('test_capacity_runner.py', run.call_args.args[0])
+        with mock.patch.object(check.subprocess, 'run', side_effect=OSError('missing')):
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertFalse(check.capacity_controls())
+
     def test_checker_contracts_require_complete_unskipped_summary(self):
         good = 'mock output\nOK\nRan 13 tests in 1s\n\nOK\n'
         for output, code, expected in ((good, 0, True), (good, 1, False),

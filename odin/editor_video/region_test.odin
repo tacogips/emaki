@@ -69,12 +69,12 @@ check_region :: proc(t: ^testing.T, h: ^Host, token: Placement_Token, fixture: ^
 			testing.expect_value(t, report_region(h,key,.Discarded), .Ok)
 			return
 		}
-		// A newer capture revokes the old retrieval token, but cannot revoke
-		// the immutable placement attached to this outstanding receipt.
+		// A newer capture revokes submission authority even though the
+		// receipt remains owned until it is discarded or retired.
 		saved_capture, saved_token := h.capture, h.residents[token.binding.slot].token
 		h.capture.serial += 1
 		h.residents[token.binding.slot].token = {}
-		testing.expect(t, !still_visible(h, token) && can_submit(h, key))
+		testing.expect(t, !still_visible(h, token) && !can_submit(h, key))
 		h.capture, h.residents[token.binding.slot].token = saved_capture, saved_token
 		if !testing.expect_value(t, gt.commit(&cmd), .Ok) {return}
 		testing.expect_value(t, report_region(h,key,.Uncertain), .Ok)

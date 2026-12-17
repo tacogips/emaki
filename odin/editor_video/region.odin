@@ -103,7 +103,7 @@ encode_region :: proc(h: ^Host, token: Placement_Token, renderer: ^gpu.Renderer,
 can_submit :: proc(h: ^Host, key: Region_Handle) -> bool {
 	s, st := resolve_region(h,key)
 	if st != .Ok || !s.region.eligible || s.region.disposition != .Unsubmitted {return false}
-	return placement_current(h,s.region.placement) && vs.current(&s.bridge,key.receipt)
+	return still_visible(h,s.region.placement) && vs.current(&s.bridge,key.receipt)
 }
 
 // Report facts even if the placement became stale after submission.
@@ -143,7 +143,7 @@ poll_region :: proc(h: ^Host, key: Region_Handle) -> (pb.Status, bool) {
 	h.busy = false
 	if status != .Ok && status != .GPU_Error {return status,false}
 	s.region = {receipt = key.receipt}
-	return status, d.publishable(placement_current(h,rec.placement), key.receipt.stamp == s.visual.stamp, status == .Ok && rec.disposition == .Completed, publishable)
+	return status, d.publishable(still_visible(h,rec.placement), key.receipt.stamp == s.visual.stamp, status == .Ok && rec.disposition == .Completed, publishable)
 }
 
 // Drop renderer-specific state while retaining a paused playback session.
