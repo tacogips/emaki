@@ -367,6 +367,29 @@ publication_window_rows_counterexamples :: proc(t: ^testing.T) {
 	f, l = row_window_rows(trio[:], -5, 10)
 	testing.expect(t, f == 0 && l == 1, "row clip bottom touches second top")
 
+	// The cold Row path, stored rows, and public Band API share the same cuts.
+	cold := [3]Row{{y = 0.5, h = 0.5}, {y = 1, h = 1.5}, {y = 3, h = 0.25}}
+	stored := [3]Stored_Row{{y = 0.5, h = 0.5}, {y = 1, h = 1.5}, {y = 3, h = 0.25}}
+	bands := [3]Band{{y = 0.5, h = 0.5}, {y = 1, h = 1.5}, {y = 3, h = 0.25}}
+	// Expected half-open cuts are independent of the shared binary search.
+	clips := [10][2]f64{
+		{0, 0.5}, {0, 0.75}, {0.5, 1}, {1, 2.5}, {2.5, 3},
+		{3.25, 4}, {1, 1}, {2, 1}, {nan64(), 1}, {0, nan64()},
+	}
+	want := [len(clips)][2]int{
+		{0, 0}, {0, 1}, {0, 1}, {1, 2}, {2, 2},
+		{3, 3}, {0, 0}, {0, 0}, {0, 0}, {0, 0},
+	}
+	for clip, i in clips {
+		bf, bl := row_window(bands[:], clip[0], clip[1])
+		cf, cl := row_window_yh(cold[:], clip[0], clip[1])
+		sf, sl := row_window_rows(stored[:], clip[0], clip[1])
+		testing.expectf(t, bf == want[i][0] && bl == want[i][1], "row window cuts %v", clip)
+		testing.expectf(t, cf == bf && cl == bl && sf == bf && sl == bl, "row window equivalence %v", clip)
+	}
+	cf, cl := row_window_yh(cold[:0], 0, 1)
+	testing.expect(t, cf == 0 && cl == 0, "cold window over no rows")
+
 	// Brute-force agreement over a large band stack and a clip grid that
 	// lands on, inside, and between every edge class.
 	big := make([dynamic]Stored_Row, 0, 600)

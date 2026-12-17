@@ -99,6 +99,11 @@ Band :: struct {
 // row_window returns [first, last) of rows of ordered, disjoint, positive bands whose bottom
 // exceeds clip_top and whose top is below clip_bottom. An empty clip selects nothing.
 row_window :: proc(bands: []Band, clip_top, clip_bottom: f64) -> (first, last: int) {
+	return row_window_yh(bands, clip_top, clip_bottom)
+}
+
+// The same interval applies to any ordered rows with f64 y and h fields.
+row_window_yh :: proc(bands: []$T, clip_top, clip_bottom: f64) -> (first, last: int) {
 	if !(clip_top < clip_bottom) {
 		return 0, 0
 	}

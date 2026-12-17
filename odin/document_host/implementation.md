@@ -197,3 +197,11 @@ rejections, two resizes, three completed GPU submissions and zero leaks
 or invalid frees. The client test drains deferred releases while the
 responder chain and counter are alive. Run the native tests on the main
 thread. The full verification and independent review remain pending.
+
+### Visible row interval
+
+The public Band query, installed Stored_Row query, and cold native Row projection
+use the same generic binary search in geometry.odin. Cold publication iterates
+the half-open interval directly and writes at the row index minus its start.
+It allocates neither a copy of all bands nor a list of visible indices.
+Media slots retain their separate scroll-dependent pixel snapping.

@@ -253,29 +253,7 @@ Stamp :: struct {
 // binary search on the stored y/h, with no O(N) Band copy on the publish path.
 @(private)
 row_window_rows :: proc(rows: []Stored_Row, clip_top, clip_bottom: f64) -> (first, last: int) {
-	if !(clip_top < clip_bottom) {
-		return 0, 0
-	}
-	lo, hi := 0, len(rows)
-	for lo < hi { // first row with bottom > clip_top
-		mid := lo + (hi - lo) / 2
-		if rows[mid].y + rows[mid].h > clip_top {
-			hi = mid
-		} else {
-			lo = mid + 1
-		}
-	}
-	first = lo
-	hi = len(rows)
-	for lo < hi { // first row with top >= clip_bottom
-		mid := lo + (hi - lo) / 2
-		if rows[mid].y >= clip_bottom {
-			hi = mid
-		} else {
-			lo = mid + 1
-		}
-	}
-	return first, max(lo, first)
+	return row_window_yh(rows, clip_top, clip_bottom)
 }
 
 // snapped_slot_doc is a slot's top in document coordinates after the single

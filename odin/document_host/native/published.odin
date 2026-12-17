@@ -901,45 +901,15 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	if !slots_ok || !scroll_ok {
 		return {}, fail_published(s)
 	}
-	visible_idx := make([dynamic]int, 0, 16, scratch)
-	{
-		// Binary-search the row bands directly: no O(N) Band copy.
-		ct, cb := f64(scroll), f64(scroll) + f64(s.height)
-		vf, vl := 0, 0
-		if ct < cb {
-			lo, hi := 0, len(rows)
-			for lo < hi { // first row with bottom > clip top
-				mid := lo + (hi - lo) / 2
-				if rows[mid].y + rows[mid].h > ct {
-					hi = mid
-				} else {
-					lo = mid + 1
-				}
-			}
-			vf = lo
-			hi = len(rows)
-			for lo < hi { // first row with top >= clip bottom
-				mid := lo + (hi - lo) / 2
-				if rows[mid].y >= cb {
-					hi = mid
-				} else {
-					lo = mid + 1
-				}
-			}
-			vl = max(lo, vf)
-		}
-		for i in vf ..< vl {
-			append(&visible_idx, i)
-		}
-	}
+	vf, vl := host.row_window_yh(rows, f64(scroll), f64(scroll) + f64(s.height))
 	sorted_els := sorted_cached
 	csf, csl := visible_slot_window(slots, f64(scroll), f64(s.height))
 	visible_slots := max(csl - csf, 0)
-	geo_rows := make([]dv.Layout_Row, len(visible_idx), scratch)
+	geo_rows := make([]dv.Layout_Row, vl - vf, scratch)
 	geo_media := make([dynamic]dv.Media, 0, visible_slots, scratch)
 	pub_raw_list := make([dynamic]rl.Media, 0, visible_slots, scratch)
 	pub_clip_list := make([dynamic]rl.Media, 0, visible_slots, scratch)
-	for ri2, k in visible_idx {
+	for ri2 in vf ..< vl {
 		r := rows[ri2]
 		li := int(row_line[ri2])
 		top := r.y - f64(scroll)
@@ -985,7 +955,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 				append_split_run(&runs, full_row, line_froms[li], ry0, run.rect.h, box, seg_from, abs_to)
 			}
 		}
-		geo_rows[k] = dv.Layout_Row{line = row_line[ri2], wrap_index = row_wrap[ri2], from = r.start, to = r.end, box = box, runs = runs[:]}
+		geo_rows[ri2 - vf] = dv.Layout_Row{line = row_line[ri2], wrap_index = row_wrap[ri2], from = r.start, to = r.end, box = box, runs = runs[:]}
 	}
 	for slot in slots[csf:csl] {
 		box, raw_m, clip_m, mok := media_geo(slot, f64(scroll), s.width, s.height)
