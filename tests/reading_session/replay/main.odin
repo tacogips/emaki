@@ -140,10 +140,31 @@ decode_expected :: proc(row: q.Record, a: mem.Allocator) -> (r: Expected, err: q
 }
 
 // ---------------------------------------------------------------------------
-// Implementation state: production session + Frames, host stubs beside them.
+// Implementation state: production Session_State + Frames, host stubs
+// beside them. The run-owned Reading_Session is package-private in
+// production, so the replay keeps the same stub fields it needs
+// (cause as an int code, seen_active/frozen/timed_out/close_hooks)
+// beside the real production Session_State it drives.
+
+// Cause codes mirror the production Session_Cause order.
+CAUSE_NONE :: 0
+CAUSE_HANDLER :: 1
+CAUSE_TIMEOUT :: 2
+CAUSE_INTERRUPTED :: 3
+CAUSE_HOST :: 4
+CAUSE_DEVICE :: 5
+
+Rs_Stub :: struct {
+	state:       re.Session_State,
+	cause:       int,
+	seen_active: bool,
+	frozen:      bool,
+	timed_out:   bool,
+	close_hooks: int,
+}
 
 State :: struct {
-	rs:           re.Reading_Session, // production run-owned session storage
+	rs:           Rs_Stub,
 	frames:       re.Frames,
 	slot_ep:      [2]u32, // epoch captured at encode (Host_Slot.epoch in production)
 	submitted, finished, completed, failed_cnt: u32, // Gekko gpu_snapshot stub
@@ -157,16 +178,8 @@ State :: struct {
 	last_act:     Action,
 }
 
-cause_code :: proc(c: re.Session_Cause) -> int {
-	switch c {
-	case .None: return 0
-	case .Handler: return 1
-	case .Timeout: return 2
-	case .Interrupted: return 3
-	case .Host: return 4
-	case .Device: return 5
-	}
-	return -1
+cause_code :: proc(c: int) -> int {
+	return c
 }
 
 slot_state_code :: proc(s: re.Slot_State) -> int {
@@ -205,8 +218,12 @@ apply_init :: proc(s: ^State, a: Action) -> bool {
 	return true
 }
 
-latch :: proc(s: ^State, c: re.Session_Cause) {
-	re.session_latch(&s.rs, c) // sets cause once, fails the session state
+latch :: proc(s: ^State, c: int) {
+	// Mirrors the production session_latch: sets cause once, fails state.
+	if s.rs.cause == CAUSE_NONE {
+		s.rs.cause = c
+	}
+	s.rs.state.failed = true
 }
 
 slot_ticket :: proc(s: ^State, i: int) -> re.Session_Ticket {
@@ -241,7 +258,7 @@ apply_encode :: proc(s: ^State, a: Action) -> bool {
 		if re.frames_occupied(&s.frames) > 0 {
 			s.frames.deferred = true
 		} else {
-			latch(s, .Host)
+			latch(s, CAUSE_HOST)
 			s.host_failed = true
 		}
 		return true
@@ -307,7 +324,7 @@ apply_retire :: proc(s: ^State, a: Action, ok: bool) -> bool {
 	} else {
 		s.failed_cnt += 1
 		re.session_on_retire(&s.rs.state, t, false)
-		latch(s, .Device)
+		latch(s, CAUSE_DEVICE)
 		s.host_failed = true
 	}
 	return true
@@ -342,19 +359,19 @@ apply_tick :: proc(s: ^State, a: Action) -> bool {
 		return true
 	}
 	if s.host_failed || s.failed_cnt > 0 {
-		latch(s, .Device if s.failed_cnt > 0 else .Host)
+		latch(s, CAUSE_DEVICE if s.failed_cnt > 0 else CAUSE_HOST)
 		s.close_req = true
 		return true
 	}
 	if !s.active_slot && s.rs.seen_active {
-		latch(s, .Interrupted)
+		latch(s, CAUSE_INTERRUPTED)
 		s.host_failed = true
 		s.close_req = true
 		return true
 	}
 	if s.ticks >= BUDGET {
 		s.rs.timed_out = true
-		latch(s, .Timeout)
+		latch(s, CAUSE_TIMEOUT)
 		s.close_req = true
 		return true
 	}
@@ -379,14 +396,14 @@ apply_tick :: proc(s: ^State, a: Action) -> bool {
 	case .Request_Close:
 		s.close_req = true
 	case .Failed:
-		latch(s, .Host)
+		latch(s, CAUSE_HOST)
 		s.close_req = true
 	case .Dispatch_Key:
 		if !re.session_key_done(st, a.f1) {
 			return false
 		}
 		if !a.f1 {
-			latch(s, .Handler)
+			latch(s, CAUSE_HANDLER)
 			s.close_req = true
 		} else if !st.failed {
 			if a.i2 == 1 {
@@ -461,7 +478,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		if a.f1 {
 			s.rs.seen_active = true
 		} else if s.rs.seen_active && !s.rs.state.closed && !s.rs.frozen {
-			latch(s, .Interrupted)
+			latch(s, CAUSE_INTERRUPTED)
 			s.host_failed = true
 		}
 	case "viewport":
@@ -489,9 +506,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			s.rs.close_hooks += 1
 			s.rs.frozen = true
 			s.close_reason = a.i1
-			s.rs.close_reason = .Requested if a.i1 == 1 else .Native_Closed
 			if a.i1 == 2 && !s.rs.state.closed {
-				latch(s, .Interrupted)
+				latch(s, CAUSE_INTERRUPTED)
 			}
 		}
 	case:

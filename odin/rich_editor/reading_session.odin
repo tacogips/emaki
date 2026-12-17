@@ -258,6 +258,7 @@ session_args_check :: proc(
 // ---------------------------------------------------------------------------
 // Run-owned session context (borrowed by Host through return only)
 
+@(private)
 Session_Cause :: enum {
 	None,
 	Handler,
@@ -267,6 +268,7 @@ Session_Cause :: enum {
 	Device,
 }
 
+@(private)
 Reading_Session :: struct {
 	state:                  Session_State,
 	keys:                   [SESSION_MAX_KEYS]Reading_Key,
@@ -289,10 +291,12 @@ Reading_Session :: struct {
 	timed_out:              bool,
 }
 
+@(private)
 session_expired :: proc(sess: ^Reading_Session) -> bool {
 	return time.tick_since(sess.start) >= time.Duration(sess.budget_ns)
 }
 
+@(private)
 session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
 	if sess.cause == .None {
 		sess.cause = cause
@@ -303,6 +307,7 @@ session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
 // Map the terminal snapshot to the public result. Safety is computed
 // independently of the first cause: any unproven release, GPU execution
 // error or drain timeout is Unsafe even when another cause came first.
+@(private)
 session_finish :: proc(
 	sess: ^Reading_Session,
 	result: window.Result,
@@ -320,7 +325,9 @@ session_finish :: proc(
 	unsafe :=
 		sess.quarantined || sess.leaked || !sess.drained_final || sess.painter_destroy_failed ||
 		sess.gpu_failed_final > 0 || result.gpu.failed > 0 ||
-		result.failure == .Gpu || result.failure == .Drain_Timeout
+		result.failure == .Gpu || result.failure == .Drain_Timeout ||
+		result.gpu.finished != result.gpu.submitted ||
+		u64(result.gpu.completed) + u64(result.gpu.failed) != u64(result.gpu.finished)
 	if unsafe {
 		r.status = .Unsafe
 		if r.err == .None {
@@ -453,17 +460,27 @@ run_reading_session :: proc(
 // whole drain/reconcile batch and outside draw. Order: host/device and
 // settlement failures, stopped/native close or interruption, deadline,
 // then progress. A tick is an opportunity to drain, never evidence.
+@(private)
 session_service :: proc(h: ^Host) {
 	sess := h.session
 	w := h.win
 	if sess == nil || w == nil || sess.frozen {
 		return
 	}
+	if w.in_draw || w.depth > 0 || !w.callbacks {
+		return // never decide inside Gekko draw/dispatch (mirrors service_tick)
+	}
 	if h.failed || sess.state.failed {
 		if !sess.state.closed && sess.cause == .None {
-			sess.cause = .Host
-			if window.gpu_snapshot(w).failed > 0 {
-				sess.cause = .Device
+			if h.err == .Allocation || h.err == .Overflow {
+				// Preserve the allocation/overflow classification:
+				// leave cause None so session_finish maps host_err
+				// to .Allocation/.Overflow instead of .Host_Error.
+			} else {
+				sess.cause = .Host
+				if window.gpu_snapshot(w).failed > 0 {
+					sess.cause = .Device
+				}
 			}
 		}
 		return
@@ -509,7 +526,7 @@ session_service :: proc(h: ^Host) {
 	case .Request_Close:
 		window.request_close(w)
 	case .Failed:
-		if sess.cause == .None {
+		if sess.cause == .None && h.err != .Allocation && h.err != .Overflow {
 			sess.cause = .Host
 		}
 		window.request_close(w)

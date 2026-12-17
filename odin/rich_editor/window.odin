@@ -102,6 +102,7 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: R
 // run-owned storage borrowed through return; the Host reference is cleared
 // before return even on quarantine. Quarantined finite storage keeps the
 // panel pinned and is never freed.
+@(private)
 run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
@@ -381,6 +382,17 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 		return
 	}
 	h.active = active
+	if h.busy {
+		// Reentrant focus during a handler/service/draw: never resample
+		// mid-handler. A finite run latches interruption (mirrors
+		// host_resize); an ordinary run defers resampling to the next
+		// non-busy hook, with h.active already recorded above.
+		if h.session != nil && !h.session.state.closed && !h.session.frozen {
+			session_latch(h.session, .Interrupted)
+			fail(h, .Closed)
+		}
+		return
+	}
 	if h.session != nil && !h.session.state.closed && !h.session.frozen {
 		if active {
 			h.session.seen_active = true
@@ -497,7 +509,7 @@ drain_slots :: proc(h: ^Host) {
 		res := frames_complete(&h.frames, i, hs.inc)
 		retire_slot(h, i)
 		if res == .Done {
-			fres := frame_finished(h.panel, gen, ok)
+			fres := frame_finished(h.panel, gen, settled_ok)
 			if fres == .Invalid {
 				settled_ok = false
 				fail(h, .Invalid)
@@ -614,6 +626,23 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, .GPU)
 		return false
 	}
+	// Finite runs only: Gekko marks metrics stale on a geometry notification
+	// even when the sampled geometry is unchanged, and its frame cycle then
+	// settles without publishing, so stale would stick forever and no
+	// presentation could ever be credited (observed on the first window of a
+	// process, where drawable realization notifies after the initial publish).
+	// This frame sampled exactly the published geometry, so republish the
+	// same metrics: the equal-metrics path clears stale without invoking the
+	// resize hook or advancing the session epoch. A geometry change after
+	// this draw marks stale again and blocks credit until a frame encodes at
+	// the new geometry. Ordinary runs are untouched.
+	if h.session != nil && w.metrics_stale {
+		if cm, cok := window.current_metrics(w); cok &&
+			cm.width == f.metrics.width && cm.height == f.metrics.height &&
+			cm.scale == f.metrics.scale && cm.pixel_w == f.metrics.pixel_w && cm.pixel_h == f.metrics.pixel_h {
+			_ = window.window_publish_metrics(w, f.metrics)
+		}
+	}
 	// Capture the session epoch before encoding; never retag in flight.
 	sess_epoch: u32
 	if h.session != nil {
@@ -719,14 +748,21 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	if frames_drained(&h.frames) {
 		if .Painter in h.up {
 			if rp.painter_destroy(&h.painter) != .None {
+				// The rich painter still references h.tp: retain dependent
+				// storage (quarantine) and never destroy the text painter
+				// or clear .Painter while the rich painter is undestroyed.
 				h.leaked = true
 				if h.session != nil {
 					h.session.painter_destroy_failed = true
 				}
+			} else {
+				h.up -= {.Painter}
+				if .Text_Painter in h.up {
+					gtext.painter_destroy(&h.tp)
+					h.up -= {.Text_Painter}
+				}
 			}
-			h.up -= {.Painter}
-		}
-		if .Text_Painter in h.up {
+		} else if .Text_Painter in h.up {
 			gtext.painter_destroy(&h.tp)
 			h.up -= {.Text_Painter}
 		}
@@ -766,7 +802,7 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	context = h.ctx
 	NS.scoped_autoreleasepool()
-	if h.win == nil || h.busy || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
+	if h.win == nil || h.busy || h.win.in_draw || h.win.depth > 0 || !h.win.callbacks || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
 	h.busy = true

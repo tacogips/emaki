@@ -3,6 +3,7 @@
 package rich_editor
 
 import "core:testing"
+import window "../../vendor/gekko/window"
 
 @(test)
 reader_keys_and_damage :: proc(t: ^testing.T) {
@@ -30,6 +31,62 @@ reader_keys_and_damage :: proc(t: ^testing.T) {
 	testing.expect_value(t,layout(p),Error.None)
 	updated,ok := view(p)
 	testing.expect(t,ok && updated.text == "第二章")
+}
+
+@(test)
+reader_keys_full_mapping :: proc(t: ^testing.T) {
+	// Every ordinary navigation key, including Space and Shift-Space.
+	Case :: struct {
+		code: u16,
+		mods: window.Modifiers,
+		want: Reading_Key,
+	}
+	cases := []Case {
+		{123, {}, .Previous},
+		{124, {}, .Next},
+		{115, {}, .First},
+		{119, {}, .Last},
+		{126, {}, .Up},
+		{125, {}, .Down},
+		{116, {}, .Page_Up},
+		{121, {}, .Page_Down},
+		{49, {}, .Page_Down}, // Space
+		{49, {.Shift}, .Page_Up}, // Shift-Space
+		{17, {}, .Contents},
+		{36, {}, .Confirm},
+		{76, {}, .Confirm},
+		{53, {}, .Cancel},
+	}
+	for c in cases {
+		key, ok := reading_key({kind = .Down, key_code = c.code, modifiers = c.mods})
+		testing.expect(t, ok && key == c.want)
+	}
+	// Scroll/navigation keys accept repeats; discrete keys reject them.
+	for code in ([?]u16{126, 125, 116, 121, 49}) {
+		_, ok := reading_key({kind = .Down, key_code = code, is_repeat = true})
+		testing.expect(t, ok)
+	}
+	// Shift-Space repeats are Page_Up repeats.
+	{
+		key, ok := reading_key({kind = .Down, key_code = 49, is_repeat = true, modifiers = {.Shift}})
+		testing.expect(t, ok && key == .Page_Up)
+	}
+	for code in ([?]u16{123, 124, 115, 119, 17, 36, 76, 53}) {
+		_, ok := reading_key({kind = .Down, key_code = code, is_repeat = true})
+		testing.expect(t, !ok)
+	}
+	// Command, Control and Option all reject every key above.
+	for c in cases {
+		for mod in ([?]window.Modifier{.Command, .Control, .Option}) {
+			_, ok := reading_key({kind = .Down, key_code = c.code, modifiers = {mod}})
+			testing.expect(t, !ok)
+		}
+	}
+	// Releases and unknown codes never map.
+	_, ok_up := reading_key({kind = .Up, key_code = 124})
+	testing.expect(t, !ok_up)
+	_, ok_unknown := reading_key({kind = .Down, key_code = 0})
+	testing.expect(t, !ok_unknown)
 }
 
 @(test)
