@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-RAVEN = ROOT / '.raven'
+RAVEN = (ROOT / '.raven').resolve()
 STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', 'speed', 'deps', 'native', 'mutations', 'editor')
 # Deliberate coverage inventory: changes to either suite require reviewing this
 # count, so a silently omitted test cannot produce acceptance evidence.
@@ -96,7 +96,7 @@ def evidence_path():
     p = Path(raw)
     if not raw or not p.is_absolute() or '..' in p.parts:
         raise ValueError('EMAKI_VIM_STATUS_EVIDENCE must be an absolute path under .raven')
-    # Reject symlinks at every existing component, including .raven itself.
+    # The runner resolves the configured Raven home. Reject aliases below it.
     for parent in (p, *p.parents):
         if parent.is_symlink():
             raise ValueError(f'symlink in evidence path: {parent}')

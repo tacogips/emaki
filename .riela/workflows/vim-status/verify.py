@@ -5,6 +5,24 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+import sys
+
+
+def check_commands(report, expected):
+    for key in ("statuses", "commands", "command_statuses"):
+        if not isinstance(report[key], dict) or set(report[key]) != expected:
+            raise ValueError("incomplete " + key)
+    for stage in expected:
+        commands = report["commands"][stage]
+        exits = report["command_statuses"][stage]
+        status = report["statuses"][stage]
+        if (type(status) is not int or status != 0
+                or not isinstance(commands, list) or not commands
+                or not all(isinstance(cmd, list) and cmd and all(isinstance(arg, str) for arg in cmd)
+                           and cmd[0] for cmd in commands)
+                or not isinstance(exits, list) or len(exits) != len(commands)
+                or any(type(rc) is not int or rc != 0 for rc in exits)):
+            raise ValueError("missing or unsuccessful commands for " + stage)
 
 
 def unique(pairs):
@@ -19,28 +37,32 @@ def unique(pairs):
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = root / ".raven"
-base.mkdir(exist_ok=True)
+sys.path.insert(0, str(root / "scripts"))
+from raven_workflow import prepare_raven
+
+try:
+    base, build_log = prepare_raven()
+    if not base.samefile(root / ".raven"):
+        raise ValueError("Raven home and the checkout link disagree")
+except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+    print(json.dumps(dict(passed=False, error=str(error))))
+    raise SystemExit(0)
 log = base / (name + "-check.log")
-commands = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/vim_status/check.py']]
+command = ['mise', 'exec', '--', 'python', '-B', 'odin/vim_status/check.py']
 regression = ['mise', 'run', 'test:vim-route', ':::', 'test:mac', ':::', 'test:metalview', ':::', 'verify:packages', ':::', 'smoke:mac', ':::', 'smoke:mac-vim', ':::', 'smoke:mac-hop']
 groups = set("lean vectors quint replay debug speed deps native mutations editor".split())
 passed = False
 with log.open("w") as out:
+    print(build_log, file=out)
     try:
-        for index, command in enumerate(commands):
-            env = dict(os.environ, MISE_JOBS="1")
-            if index == len(commands) - 1:
-                evidence = Path(tempfile.mkdtemp(prefix=name + ".", dir=base))
-                start = time.time_ns()
-                env["EMAKI_VIM_STATUS_EVIDENCE"] = str(evidence)
-                print("evidence", evidence, file=out)
-            print(command, file=out, flush=True)
-            status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=8200).returncode
-            print("exit", status, file=out, flush=True)
-            if status:
-                break
-        else:
+        evidence = Path(tempfile.mkdtemp(prefix=name + ".", dir=base))
+        start = time.time_ns()
+        env = dict(os.environ, MISE_JOBS="1", EMAKI_VIM_STATUS_EVIDENCE=str(evidence))
+        print("evidence", evidence, file=out)
+        print(command, file=out, flush=True)
+        status = subprocess.run(command, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=8200).returncode
+        print("exit", status, file=out, flush=True)
+        if status == 0:
             manifest = evidence / "manifest.json"
             if manifest.is_symlink() or not manifest.is_file():
                 raise ValueError("missing fresh manifest")
@@ -50,6 +72,7 @@ with log.open("w") as out:
             report = json.loads(manifest.read_text(), object_pairs_hook=unique)
             if report["complete"] is not True or report["failures"] != [] or report["skipped"] != []:
                 raise ValueError("incomplete verification")
+            check_commands(report, groups)
             stages = report["stages"]
             if not isinstance(stages, dict) or set(stages) != groups:
                 raise ValueError("missing stage evidence")
