@@ -246,3 +246,26 @@ view :: proc(p: ^Panel) -> (rl.View, bool) {
 line_height :: proc(p: ^Panel) -> f64 {
 	return f64(p.style.font.line_height)
 }
+
+// Position a zero-based logical line at the top, clamped to the final
+// viewport. The caller must have laid out the current document. Use the
+// measured heights so wrapped lines, empty paragraphs and blocks all count.
+// Like a wheel event, a change invalidates the layout until layout() runs.
+scroll_to_line :: proc(p: ^Panel, line: uint) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 || p.comp.active {return .Busy}
+	if !is_current(p) {return .Stale}
+	v := rl.view(&p.plan)
+	if line >= uint(len(v.heights)) {return .Invalid}
+	target: f32
+	for height in v.heights[:line] {target += height}
+	target = clamp_scroll(p, v, target)
+	if target == p.scroll_y {return .None}
+	if !generation_ok(p) {return .Overflow}
+	p.busy += 1
+	defer p.busy -= 1
+	p.reveal = false
+	p.scroll_y = target
+	bump(p)
+	return .None
+}
