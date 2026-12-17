@@ -78,6 +78,11 @@ validate :: proc(viewport: [2]f64, scale: int, rows: []Row) -> Error {
 			c.right < c.left || c.bottom < c.top || c.right - c.left > 131072 || c.bottom - c.top > 131072 {
 			return .Invalid_Clip
 		}
+		left, _ := coordinate_ticks(c.left)
+		top, _ := coordinate_ticks(c.top)
+		right, _ := coordinate_ticks(c.right)
+		bottom, _ := coordinate_ticks(c.bottom)
+		if right - left > 1 << 23 || bottom - top > 1 << 23 { return .Invalid_Clip }
 		for item, ii in row.items {
 			if item.id == 0 { return .Zero_ID }
 			for prior, pi in rows[:ri+1] {

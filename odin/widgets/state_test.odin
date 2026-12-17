@@ -5,6 +5,26 @@ import "core:testing"
 import "core:mem"
 import "core:math"
 
+// Exhaustion rejects a replacement without disturbing the published scene.
+@(test)
+generation_exhaustion_preserves_scene :: proc(t: ^testing.T) {
+	s: State
+	testing.expect_value(t, init(&s, context.allocator), Error.None)
+	defer close(&s)
+	items := [?]Item{button(7, "x", 9)}
+	rows := [?]Row{toolbar({0, 0}, {0, 0, 64, 64}, items[:])}
+	metrics := [?]Metric{{8, 16}}
+	testing.expect_value(t, stage(&s, {64, 64}, 1, rows[:], metrics[:]), Error.None)
+	_, err := publish(&s)
+	testing.expect_value(t, err, Error.None)
+	s.generation = max(u64)
+	items[0] = button(8, "replacement", 10)
+	testing.expect_value(t, stage(&s, {64, 64}, 1, rows[:], metrics[:]), Error.Exhausted)
+	b, ok := box(&s, 0)
+	snapshot := inspect(&s)
+	testing.expect(t, ok && b.id == 7 && b.action == 9 && !snapshot.staged && snapshot.generation == max(u64))
+}
+
 // Leaving the host clears hover without consuming capture; reentry can still
 // complete the same gesture, whereas deactivation must cancel it.
 @(test)

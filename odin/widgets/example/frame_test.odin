@@ -38,11 +38,11 @@ painted_unicode_and_retirement :: proc(t: ^testing.T) {
 		testing.expect(t,failed == .Overlap && paint.inspect(&v) == before)
 		// This label fits the scene but not a 4096-pixel atlas shelf.
 		// Failure is after scene staging and must preserve the active slot.
-		wide := [1]w.Item{w.button(3,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",30)}
+		wide := [2]w.Item{w.button(4,"first",40), w.button(3,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",30)}
 		huge := [1]w.Row{w.toolbar({0,0},{0,0,8100,160},wide[:])}
 		_,overflow := paint.update(&v,{8100,160},1,huge[:],&pal,"",100)
 		testing.expect_value(t,overflow,w.Error.Capacity)
-		testing.expect(t,paint.inspect(&v) == before && paint.last_update_work(&v).rasters == 1)
+		testing.expect(t,paint.inspect(&v) == before && paint.last_update_work(&v).rasters == 2 && paint.last_update_work(&v).atlas_uploads > 0)
 		size := [2]int{160*scale,64*scale}
 		c: gt.Color
 		if !testing.expect_value(t,gt.make_color(&f,&c,size,.Private),gt.Status.Ok) {return}

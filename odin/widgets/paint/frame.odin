@@ -182,7 +182,8 @@ update :: proc(v: ^View, viewport: [2]f64, scale: int, rows: []widgets.Row,
 	for rgba in ([4]decor.Rgba{colors.selected,colors.base,colors.hover,colors.ink}) {
 		for x in rgba {if !(x >= 0 && x <= 1) {return out,.Invalid_Palette}}
 	}
-	if !(size_pt > 0 && size_pt <= 4096) || len(family) > 1024 || !utf8.valid_string(family) {return out,.Invalid_Font}
+	if !(size_pt > 0 && size_pt <= 4096) || len(family) < 0 || len(family) > 1024 ||
+	   (len(family) > 0 && raw_data(family) == nil) || !utf8.valid_string(family) {return out,.Invalid_Font}
 	if err := widgets.validate(viewport,scale,rows); err != .None {return out,err}
 	n := 0
 	for row in rows {n += len(row.items)}
@@ -233,11 +234,15 @@ encode :: proc(v: ^View,enc: ^gpu.Encoder,target: ^gpu.Target,pixels: [2]int) ->
 			if !found {return {},{},.Scene}
 			fill.color = color(s.colors,b,obs)
 		}
+		when #config(WIDGETS_TEST_HOOKS, false) {
+			if encode_failpoint == 1 {d.upload_failed = true; return {},work,.GPU}
+		}
 		if e := upload(s,&work); e != .None {d.upload_failed = true; return {},work,e}
 		d.uploaded_hot,d.uploaded_pressed,d.upload_failed = u64(obs.hot),u64(obs.pressed),false
 	}
 	prepared: atlas.Prepared
 	if s.nd != 0 {
+		when #config(WIDGETS_TEST_HOOKS, false) {if encode_failpoint == 2 {return {},work,.GPU}}
 		ae: atlas.Error
 		prepared,ae = atlas.preflight(&d.pipeline,enc,target,pixels,([^]atlas.Texture)(&s.page)[:1],s.draws[:s.nd])
 		if ae != .None {return {},work,.GPU}
@@ -246,9 +251,11 @@ encode :: proc(v: ^View,enc: ^gpu.Encoder,target: ^gpu.Target,pixels: [2]int) ->
 	d.pinned = true
 	ticket = {owner=v,serial=d.serial}
 	if s.nf > 0 {
+		when #config(WIDGETS_TEST_HOOKS, false) {if encode_failpoint == 3 {return ticket,work,.GPU}}
 		if !shapes.emit(&s.painter,enc,pixels,0,s.nf) {return ticket,work,.GPU}
 		work.fill_instances,work.fill_draws = u64(s.nf),1
 	}
+	when #config(WIDGETS_TEST_HOOKS, false) {if s.nd > 0 && encode_failpoint == 4 {return ticket,work,.GPU}}
 	if s.nd > 0 && atlas.emit_prepared(&prepared,0,s.nd,&work.stats) != .None {return ticket,work,.GPU}
 	return
 }

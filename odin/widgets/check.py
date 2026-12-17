@@ -161,11 +161,27 @@ def valid_benchmark(report):
 def package_test_evidence(report):
     """Each package test must actually run at least one successful test."""
     blocks = re.split(r"^command: ", report, flags=re.M)[1:]
-    tests = [block for block in blocks if re.match(
-        r"mise exec -- odin test odin/widgets(?:/paint|/example)? ", block)]
-    return len(tests) == 3 and all(re.search(
+    tests = [(match.group(1), block) for block in blocks
+             if (match := re.match(
+                 r"mise exec -- odin test (odin/widgets(?:/paint|/example)?) ", block))]
+    expected = {"odin/widgets", "odin/widgets/paint", "odin/widgets/example"}
+    return len(tests) == 3 and {name for name, _ in tests} == expected and all(len(re.findall(
         r"^Finished [1-9][0-9]* tests? in .* (?:All tests were successful|The test was successful)\.$",
-        block, re.M) for block in tests)
+        block, re.M)) == 1 for _, block in tests)
+
+
+def hook_test_evidence(report):
+    """Require the hook suite's own result, including its hook-only test."""
+    blocks = re.split(r"^command: ", report, flags=re.M)[1:]
+    hooks = [block for block in blocks if block.startswith(
+        "mise exec -- odin test odin/widgets/paint ") and
+        "-define:WIDGETS_TEST_HOOKS=true" in block.splitlines()[0]]
+    if len(hooks) != 1:
+        return False
+    counts = re.findall(r"^Finished ([0-9]+) tests in .* All tests were successful[.]$",
+                        hooks[0], re.M)
+    # Thirteen ordinary tests and two hook-only tests currently exist.
+    return len(counts) == 1 and int(counts[0]) >= 15
 
 
 def check_traces(path, stages, failures, missing):
@@ -303,16 +319,16 @@ def main():
             base + ["python", "-B", "odin/widgets/tests/dependencies.py", str(path)],
             base + ["odin", "test", "odin/widgets/paint", "-vet", "-define:WIDGETS_TEST_HOOKS=true",
                     "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                    "-define:ODIN_TEST_NAMES=paint.partial_native_initialization",
                     f"-out:{path / 'acquisition-faults'}"],
         ]
         deps_ok = run_stage("deps", checks, path, package_env, timeout=1500)
         log = (path / "deps.log").read_text()
         if (deps_ok and "verified widget dependencies, private probes and linked clients" in log.splitlines()
-                and re.search(r"^Finished 1 test in .* The test was successful[.]", log, re.M)):
+                and hook_test_evidence(log)):
             stages["deps"] = "deps.log"
             del missing["deps"]
         else:
+            print("FAIL: deps: dependency evidence or hook-enabled paint suite incomplete", file=sys.stderr)
             failures.append("deps")
         native_commands = [base + ["odin", "test", "odin/widgets/example", "-debug",
                            "-collection:emaki=odin", "-vet", "-define:ODIN_TEST_INLINE=true",

@@ -11,6 +11,38 @@ CHECK = Path(__file__).with_name("check.py").resolve()
 
 
 class GateTest(unittest.TestCase):
+    def test_hook_evidence_requires_hook_suite_count_in_its_own_command(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("widget_check_hooks", CHECK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        command = ("command: mise exec -- odin test odin/widgets/paint "
+                   "-define:WIDGETS_TEST_HOOKS=true\n")
+        def result(count):
+            return f"Finished {count} tests in 1ms. All tests were successful.\nexit status: 0\n"
+        self.assertTrue(module.hook_test_evidence(command + result(15)))
+        self.assertFalse(module.hook_test_evidence(command + result(14)))
+        self.assertFalse(module.hook_test_evidence(
+            "command: unrelated\n" + result(15) + command + result(14)))
+        self.assertFalse(module.hook_test_evidence((command + result(15)) * 2))
+
+    def test_package_evidence_requires_each_distinct_package(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("widget_check_packages", CHECK)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        def record(package):
+            return (f"command: mise exec -- odin test {package} -debug\n"
+                    "Finished 1 test in 1ms. The test was successful.\nexit status: 0\n")
+        packages = ("odin/widgets", "odin/widgets/paint", "odin/widgets/example")
+        self.assertTrue(module.package_test_evidence("".join(map(record, packages))))
+        self.assertFalse(module.package_test_evidence("".join(map(record, packages[:2] + packages[:1]))))
+        ambiguous = record(packages[0]).replace(
+            "exit status: 0\n",
+            "Finished 1 test in 2ms. The test was successful.\nexit status: 0\n")
+        self.assertFalse(module.package_test_evidence(
+            ambiguous + "".join(map(record, packages[1:]))))
+
     def invoke(self, value, env=None):
         env = dict(os.environ if env is None else env)
         if value is None:
@@ -81,6 +113,9 @@ class GateTest(unittest.TestCase):
                 self.assertEqual(log.count("intentional command failure"), count)
                 self.assertEqual(log.count("exit status: 23"), count)
             self.assertIn("tests/gpu_boundary.py", (evidence / "deps.log").read_text())
+            hook_log = (evidence / "deps.log").read_text()
+            self.assertIn("-define:WIDGETS_TEST_HOOKS=true", hook_log)
+            self.assertNotIn("-define:ODIN_TEST_NAMES=", hook_log)
             # Failure reporting must include the missing contracts as well as
             # failed executable checks, so a failed early command cannot hide
             # the remaining work from the coordinator.
@@ -139,6 +174,45 @@ class GateTest(unittest.TestCase):
             self.assertIn("exit status: 17", (evidence / "deps.log").read_text())
             self.assertEqual((evidence / "speed.log").read_text().count("exit status: 0"), 4)
             self.assertFalse((evidence / "manifest.json").exists())
+
+    def test_single_hook_test_does_not_complete_dependency_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            evidence = root / "evidence"
+            evidence.mkdir()
+            fake = root / "mise"
+            fake.write_text("#!/bin/sh\necho 'verified widget dependencies, private probes and linked clients'\necho 'Finished 1 test in 1ms. The test was successful.'\nexit 0\n")
+            fake.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
+            result = self.invoke(evidence, env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("deps: dependency evidence or hook-enabled paint suite incomplete", result.stderr)
+            self.assertIn("missing required stage deps:", result.stderr)
+            self.assertFalse((evidence / "manifest.json").exists())
+
+    def test_actual_runner_requires_hook_only_test_in_dependency_stage(self):
+        for count in (14, 15):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                evidence = root / "evidence"
+                evidence.mkdir()
+                fake = root / "mise"
+                fake.write_text(
+                    '#!/bin/sh\n'
+                    'case "$*" in\n'
+                    '*tests/dependencies.py*) echo "verified widget dependencies, private probes and linked clients";;\n'
+                    '*WIDGETS_TEST_HOOKS=true*) echo "Finished ' + str(count) +
+                    ' tests in 1ms. All tests were successful.";;\n'
+                    'esac\nexit 0\n')
+                fake.chmod(0o755)
+                env = os.environ.copy()
+                env["PATH"] = str(root) + os.pathsep + env.get("PATH", "")
+                result = self.invoke(evidence, env)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual("missing required stage deps:" in result.stderr, count == 14)
+                self.assertIn(f"Finished {count} tests", (evidence / "deps.log").read_text())
+                self.assertFalse((evidence / "manifest.json").exists())
 
     def test_native_diagnostic_failure_and_success_do_not_complete_stage(self):
         for status in (0, 29):

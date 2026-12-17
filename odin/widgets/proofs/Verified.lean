@@ -572,4 +572,14 @@ theorem intermediate (x y : Int) (w advance : Nat)
     -9223372036854775808 ≤ x+w+256+advance+1024 ∧
     x+w+256+advance+1024 < 9223372036854775808 := by omega
 
+#print axioms next_append
+#print axioms next_sum
+#print axioms extent_formula
+#print axioms uniform_height
+#print axioms prefixes
+#print axioms contained
+#print axioms gap_exact
+#print axioms unique_hit
+#print axioms intermediate
+
 end Widgets.Row

@@ -23,19 +23,24 @@ machine paths into tracked documents.
 - The Lean definitions in proofs/Verified.lean include geometry, checked row
   prefixes, retained gesture eligibility, action replacement and unique
   activation serials. Gekko capture delivery and hit testing are explicit
-  assumptions of the history model. Native equivalence still needs replay.
+  assumptions of the history model. The Quint replay exercises production
+  state transitions and compares the resulting observations.
 
 ## Verification and remaining work
 
-The executable harnesses live under tests/ as required by design.md.
-The vector comparison, proof audit, isolated mutation witnesses, linked
-consumer probes, dependency closures and benchmark have passed on the host.
-Each verification run must still create fresh evidence.
+The previous review verified the geometry and history proofs, Quint replay,
+consumer, native readback, mutation controls and benchmark on the prior checkout.
+The current changes add an atlas overflow case after a successful upload and
+hook-only encode failure controls. These changes still need focused hardware
+execution and fresh coordinator verification; previous evidence does not cover
+them. The hook gate requires at least 15 paint tests.
 
-The Quint model records the operation and its arguments at every step.
-The replay driver feeds only those arguments into the production state.
-It checks ordered effects, activations, table ownership and allocator health
-after each operation. The native reference test measures its own lines,
-computes rounded coverage and composites glyph pixels on black independently
-of the production draw list. Run check.py on a Metal host with a fresh
-RIELA_WIDGET_EVIDENCE directory under the configured Raven home.
+The invariant for encode failures is that failure before pinning leaves no
+ticket and permits retry, while failure after pinning returns the ticket and
+keeps the slot protected until retirement. The overflow case must preserve the
+published frame after partial preparation of the spare slot.
+
+Current gap: execute the new hardware controls and resolve any failures. Next
+check: run the hook-enabled paint tests and external consumer tests on a host
+with writable configured Odin and Raven roots, then hand the unchanged checkout
+to the coordinator for fresh verification.

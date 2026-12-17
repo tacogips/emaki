@@ -5,6 +5,27 @@ import "core:testing"
 import "core:math"
 
 @(test)
+validation_label_too_long :: proc(t: ^testing.T) {
+	// The length check must reject before scanning the label contents.
+	label := make([]byte, (1 << 24) + 1)
+	defer delete(label)
+	label[0] = 0xff
+	items := [?]Item{button(1, string(label), 0)}
+	rows := [?]Row{toolbar({0, 0}, {0, 0, 1, 1}, items[:])}
+	testing.expect_value(t, validate({1, 1}, 1, rows[:]), Error.Too_Long)
+}
+
+@(test)
+validation_rounded_clip_extent :: proc(t: ^testing.T) {
+	lo := f64(-65536.0 - 0.5/64.0 - 1.0/68719476736.0)
+	hi := f64(65536.0 - 0.5/64.0)
+	rows := [?]Row{toolbar({0, 0}, {lo, 0, hi, 1}, nil)}
+	testing.expect_value(t, validate({1, 1}, 1, rows[:]), Error.Invalid_Clip)
+	rows[0].clip = {0, lo, 1, hi}
+	testing.expect_value(t, validate({1, 1}, 1, rows[:]), Error.Invalid_Clip)
+}
+
+@(test)
 validation_every_two_bytes :: proc(t: ^testing.T) {
 	// Classify two bytes independently: either two ASCII scalars, or one
 	// shortest-form two-byte scalar. Error precedence follows byte order.

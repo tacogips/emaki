@@ -39,6 +39,7 @@ View_Data :: struct {
 
 when #config(WIDGETS_TEST_HOOKS, false) {
 	@(private) test_failpoint: int
+	@(private) encode_failpoint: int
 	@(private) acquired, released: int
 }
 

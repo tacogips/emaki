@@ -1,53 +1,31 @@
 # Widget verification
 
-The runner reports missing Lean output, missing vector outputs and its Lean
-dependency, and a missing mutation witness explicitly even when their commands
-exit zero. The successful-command stand-in control exercises these failures
-through the actual runner and confirms that no manifest is written.
+`check.py` runs commands for all ten required stages and publishes a manifest
+only when every stage and its evidence passes. Debug and speed run the widget,
+paint and external consumer tests and the runnable example. Dependency checks
+include the full hook-enabled paint suite. The hook result must belong to that
+command and report at least 15 successful tests: the current 13 ordinary paint
+tests plus the two hook-only tests. Update this floor if the suite is
+intentionally restructured.
 
-The coordinator ran the following focused checks on the Metal host.
-Reproduce them on the current checkout for fresh workflow evidence.
-Keep per-run logs in the configured Raven output directory. Record only
-new findings here, superseding stale status notes.
+`check_test.py` exercises the actual runner with failing commands, missing
+executables and invalid evidence, including checks that later commands still
+run and no manifest is published. Package evidence requires exactly one
+successful, nonempty test summary for each of the three packages; a duplicated
+summary is rejected. Its hook evidence controls reject an ordinary
+suite count, unrelated command output and duplicate hook command records.
+An additional actual-runner control supplies the dependency marker and either
+14 results or 15 hook-enabled results. It checks that only the latter
+clears the dependency-stage gate, while neither run publishes a manifest with
+the other evidence absent.
 
-- State passed 60 tests and paint passed 10 tests in debug mode.
-- The external example passed with unoptimized and optimized code. Its
-  readback comparison checks that switching tools leaves playback unchanged
-  and changing playback leaves the tool row unchanged.
-- The independent external frame test passed in debug and optimized modes
-  with Metal API validation and memory tracking. It checks 1x and 2x clipped
-  fills and Japanese labels, overlap rejection, post-stage atlas overflow,
-  target mismatch, busy updates and close, stale and double retirement.
-- Raven accepted the combined Verified.lean proof with an axiom audit of
-  182 theorems. The imported Oracle.lean passed its definition audit.
-- Lean generated 1,584 keyed cases. Both Odin build modes matched admission,
-  box geometry, pixel edges, capture eligibility and activation results.
-  Only the input columns are sent to Odin.
-- Two mutation controls passed clean and restored checks and detected
-  precisely the expected changes at edge step 3 and staleRelease step 4.
-- The second external Metal test checks empty and subpixel clips, padding,
-  half-opacity fills and glyphs on opaque black at both scales. A hover
-  followed by leave before submission reuses the previous fill buffer.
-  A retained hover requires one upload and changes the readback.
-- The third Metal test compares a reused label with an independent rendering
-  of just that row. It covers Japanese, smaller and larger crops, disabled
-  labels, changed content and empty intervening rows at both scales.
-- The dedicated partial-initialization test checks the three native acquisition
-  failures, cleanup counts and successful retries with hooks enabled.
-- The verification runner passed 36 failure and evidence controls.
-- tests/dependencies.py checks all three compiler closures, negative probes
-  and linked external clients. tests/benchmark/main.odin checks actual draws
-  for twelve workloads and reports timing samples and allocation deltas.
-  The repeated A workload exercises adjacent label reuse. Distinct labels
-  do not share shaped lines. These timings exclude native allocation counts.
-- tests/export_traces.py checks 21 directed sequences plus 200 random traces
-  from seeds 4701 and 4702. Both replay builds matched 8,140 operations with
-  116 activations. tests/replay_controls.py changes the edge and staleRelease
-  expectations and requires a field mismatch at the exact affected step.
-- example/reference_test.odin compares every pixel against independently
-  measured text and rounded fills at both scales. It checks four deliberate
-  reference errors and touching rows. The debug and speed example suites
-  passed all four tests with Metal API validation enabled.
+The paint suite covers serial exhaustion, empty encoding, zero and foreign
+tickets, and hook-only encode failure and retirement controls. The external
+consumer overflow case checks that a successful label upload precedes a later
+capacity failure, then reads back the retained frame. The new controls require
+fresh focused hardware execution and coordinator verification; earlier logs
+apply to the prior checkout only.
 
-The command runner requires fresh evidence from each stage before publishing
-a manifest. A zero exit alone cannot establish native or replay coverage.
+The package-summary negative control also needs execution in the next run.
+The test node could not create its log directory under the configured `.raven`
+target because the sandbox denied the write; no new passing result is claimed.
