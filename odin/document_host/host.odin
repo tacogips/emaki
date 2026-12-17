@@ -432,7 +432,12 @@ apply_platform_selection :: proc(s: ^State, r: Range16, reversed: bool) -> Resul
 		return Result{err = nerr}
 	}
 	want := document.Selection{n.to, n.from} if reversed else document.Selection{n.from, n.to}
-	return set_sel(s, want)
+	result := set_sel(s, want)
+	if result.err == .None {
+		// A platform selection interrupts a sequence of vertical moves.
+		s.pref_ok = false
+	}
+	return result
 }
 
 @(private)

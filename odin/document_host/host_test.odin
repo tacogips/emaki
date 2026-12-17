@@ -157,6 +157,16 @@ units_at_handles_unavailable_index :: proc(t: ^testing.T) {
 }
 
 @(test)
+normalize16_rejects_incomplete_index :: proc(t: ^testing.T) {
+	units := [2]u64{0, 1}
+	bytes := [1]uint{0}
+	_, err := normalize16(Index16{units = units[:]}, Range16{0, 1})
+	testing.expect_value(t, err, Error.Unavailable)
+	_, err = normalize16(Index16{units = units[:], bytes = bytes[:]}, Range16{0, 1})
+	testing.expect_value(t, err, Error.Unavailable)
+}
+
+@(test)
 copy_sink_reentry_is_busy :: proc(t: ^testing.T) {
 	h: Host
 	rec: Recorder

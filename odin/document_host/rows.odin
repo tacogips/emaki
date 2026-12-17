@@ -45,6 +45,15 @@ on_boundary :: proc(body: string, b: uint) -> bool {
 	return b == uint(len(body)) || (b < uint(len(body)) && (body[b] & 0xC0) != 0x80)
 }
 
+// The copied stop buffer must be representable before allocating or indexing it.
+@(private)
+add_stop_count :: proc(total, count: int) -> (int, bool) {
+	if total < 0 || count < 0 || count > max(int) - total {
+		return 0, false
+	}
+	return total + count, true
+}
+
 // install_rows validates and copies rows for the current source epoch. On any error the
 // previous layout stays in place.
 install_rows :: proc(h: ^Host, rows: []Row) -> Error {
@@ -66,7 +75,9 @@ install_rows :: proc(h: ^Host, rows: []Row) -> Error {
 	for r, i in rows {
 		_, lok := lattice_key(r.y)
 		_, hok := lattice_key(r.y + r.h)
-		if !lok || !hok || !(r.h > 0) || r.y < prev_bottom {
+		// A positive mathematical height can round away at large y. Such a
+		// band has no representable interior and breaks bottom-based lookup.
+		if !lok || !hok || !(r.h > 0) || !(r.y + r.h > r.y) || r.y < prev_bottom {
 			return .Invalid_Data
 		}
 		if r.start > r.end || r.end > uint(len(body)) || !on_boundary(body, r.start) || !on_boundary(body, r.end) {
@@ -94,7 +105,11 @@ install_rows :: proc(h: ^Host, rows: []Row) -> Error {
 				return .Invalid_Data
 			}
 		}
-		total += len(r.stops)
+		next_total, count_ok := add_stop_count(total, len(r.stops))
+		if !count_ok {
+			return .Overflow
+		}
+		total = next_total
 		prev_bottom, prev_end = r.y + r.h, r.end
 	}
 	if rows[len(rows) - 1].end != uint(len(body)) {
@@ -161,28 +176,35 @@ row_for_y :: proc(s: ^State, y: f64) -> int {
 @(private)
 row_of_byte :: proc(s: ^State, b: uint) -> int {
 	rows := s.layout.rows
-	best := 0
-	for r, i in rows {
-		if r.start <= b {
-			best = i
-		}
-		if r.start > b {
-			break
+	// install_rows guarantees nondecreasing starts. Use an upper bound so
+	// shared wrap boundaries still belong to the last matching row.
+	lo, hi := 0, len(rows)
+	for lo < hi {
+		mid := lo + (hi - lo) / 2
+		if rows[mid].start <= b {
+			lo = mid + 1
+		} else {
+			hi = mid
 		}
 	}
-	return best
+	return max(lo - 1, 0)
 }
 
 @(private)
 stop_x :: proc(s: ^State, row: int, b: uint) -> (x: f64, ok: bool) {
 	stops := row_stops(s, s.layout.rows[row])
 	found := false
+	best: Stop
 	for st in stops {
-		if st.byte == b && (!found || !st.secondary) {
-			x, found = st.x, true
+		// A platform range may place the caret inside a shaped cluster. Use
+		// the preceding legal stop, preserving the usual affinity tie break.
+		if st.byte <= b && (!found || st.byte > best.byte ||
+			(st.byte == best.byte && ((best.secondary && !st.secondary) ||
+			(best.secondary == st.secondary && st.ordinal < best.ordinal)))) {
+			best, found = st, true
 		}
 	}
-	return x, found
+	return best.x, found
 }
 
 @(private)
@@ -230,6 +252,17 @@ pointer :: proc(h: ^Host, phase: Pointer_Phase, x, y: f64, shift := false) -> Re
 		return Result{err = e}
 	}
 	defer leave(s)
+	switch phase {
+	case .Down, .Drag, .Up:
+	case:
+		return Result{err = .Invalid_Data}
+	}
+	// Release capture even if the final sample cannot be interpreted. A later
+	// drag must never continue a gesture after its pointer-up was delivered.
+	was_dragging := s.dragging
+	if phase == .Up {
+		s.dragging = false
+	}
 	if !layout_current(s) {
 		return Result{err = .Needs_Layout, needs_layout = true}
 	}
@@ -255,13 +288,14 @@ pointer :: proc(h: ^Host, phase: Pointer_Phase, x, y: f64, shift := false) -> Re
 		if !s.dragging {
 			return {}
 		}
+		s.pref_ok = false
 		sel, _ := dv.selection(&s.view)
 		return set_sel(s, document.Selection{sel.anchor, b})
 	case .Up:
-		if !s.dragging {
+		if !was_dragging {
 			return {}
 		}
-		s.dragging = false
+		s.pref_ok = false
 		sel, _ := dv.selection(&s.view)
 		return set_sel(s, document.Selection{sel.anchor, b})
 	}
@@ -297,8 +331,16 @@ vertical :: proc(s: ^State, down: bool, extend: bool, count: u32) -> Result {
 	head := sel.head
 	if target != row {
 		head, _ = pick_in_row(s, target, s.pref_x)
-	} else { // at the first or last row the caret goes to the document edge
-		head = s.layout.rows[0].start if !down else s.layout.rows[last].end
+	} else { // At the edge, stay on a shaped caret stop in that row.
+		stops := row_stops(s, s.layout.rows[row])
+		head = stops[0].byte
+		for st in stops {
+			if down {
+				head = max(head, st.byte)
+			} else {
+				head = min(head, st.byte)
+			}
+		}
 	}
 	anchor := sel.anchor if extend else head
 	r := set_sel(s, document.Selection{anchor, head})
