@@ -92,9 +92,29 @@ def bad_diagnostics(output):
     )
     return any(re.search(pattern, output, re.IGNORECASE) for pattern in patterns)
 
-def exact_odin_test_counts(output):
-    counts = re.findall(r'Finished\s+(\d+)\s+tests?\s+in\s+[^\n]*All tests were successful\.', output)
-    return tuple(map(int, counts)) == ODIN_TEST_COUNTS
+def check_test_inventory(package):
+    # Both suites use unconditional, top-level @(test) declarations. Catch
+    # drift early without deriving the acceptance threshold from the checkout.
+    for folder, expected in zip((package, package / 'consumer'), ODIN_TEST_COUNTS):
+        actual = sum(len(re.findall(r'^@\(test\)[ \t]*$', path.read_text(), re.M))
+                     for path in folder.glob('*.odin'))
+        if actual != expected:
+            raise ValueError(f'{folder.name}: expected {expected} reviewed tests, found {actual} declarations')
+
+
+def exact_odin_test_counts(outputs):
+    # Require one summary from each test process and none from the standalone run.
+    if len(outputs) != 3:
+        return False
+    for text, count in zip(outputs, (*ODIN_TEST_COUNTS, None)):
+        lines = re.findall(r'^Finished .*$', text, re.M)
+        if count is None:
+            return not lines
+        if len(lines) != 1 or not re.fullmatch(
+                rf'Finished {count} tests in \S+\. All tests were successful\.', lines[0]):
+            return False
+    return True
+
 
 def validate_stage_logs(out, stages):
     """Check the files that a successful manifest would actually name."""
@@ -200,6 +220,7 @@ def run_bounded(cmd, output, env, timeout):
 def main():
     try:
         out = evidence_path()
+        check_test_inventory(ROOT / 'odin/vim_status')
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -288,6 +309,7 @@ def main():
         metadata['commands'][stage] = commands
         metadata['command_statuses'][stage] = []
         status = 0
+        suite_outputs = []
         pixels_ok = False
         with log.open('w+') as f:
             for cmd in commands:
@@ -308,6 +330,10 @@ def main():
                         metadata['replay_sha256'] = current
                     start = f.tell()
                     rc = run_bounded(cmd, f, env, command_timeout(stage, cmd))
+                    if stage in ('debug', 'speed'):
+                        f.seek(start)
+                        suite_outputs.append(f.read())
+                        f.seek(0, os.SEEK_END)
                     if replay_test:
                         f.seek(start)
                         result = f.read()
@@ -328,7 +354,7 @@ def main():
                 metadata['command_statuses'][stage].append(rc)
                 if rc: status = 1
         diagnostics = log.read_text(errors='replace')
-        if stage in ('debug', 'speed') and not exact_odin_test_counts(diagnostics):
+        if stage in ('debug', 'speed') and not exact_odin_test_counts(suite_outputs):
             status = 1
             with log.open('a') as f:
                 f.write('FAIL: Odin suite counts or success summaries do not match the reviewed inventory\n')

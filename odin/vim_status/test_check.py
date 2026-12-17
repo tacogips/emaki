@@ -193,15 +193,27 @@ class EvidencePathTests(unittest.TestCase):
         pass_hook = (check.ROOT / 'odin/metalview/pass_hook_test.odin').read_text()
         self.assertIn('test_pass_hook_real_encode :: proc', pass_hook)
 
+    def test_source_inventory(self):
+        check.check_test_inventory(check.ROOT / 'odin/vim_status')
+        with tempfile.TemporaryDirectory(dir=check.RAVEN) as tmp:
+            root = Path(tmp)
+            (root / 'consumer').mkdir()
+            (root / 'main.odin').write_text('@(test)\n' * 23)
+            consumer = root / 'consumer' / 'suite.odin'
+            for count in (23, 25):
+                consumer.write_text('@(test)\n' * count)
+                with self.assertRaisesRegex(ValueError, 'consumer: expected 24'):
+                    check.check_test_inventory(root)
+
     def test_exact_suite_inventory(self):
         summary = lambda n: f'Finished {n} tests in 1ms. All tests were successful.\n'
-        self.assertTrue(check.exact_odin_test_counts(summary(23) + summary(24)))
-        for output in (summary(18), summary(16) + summary(20),
-                       summary(22) + summary(24), summary(23) + summary(18),
-                       summary(23) + summary(23), summary(24) + summary(24),
-                       summary(23) + summary(24) + summary(1), ''):
-            with self.subTest(output=output):
-                self.assertFalse(check.exact_odin_test_counts(output))
+        a, b = summary(23), summary(24)
+        self.assertTrue(check.exact_odin_test_counts([a, b, '']))
+        for outputs in ([a, a, ''], [b, b, ''], [b, a, ''], [a + b, '', ''],
+                        [a, '', b], [a, b, summary(1)], [a, b + 'Finished 1 test failed', ''],
+                        [a, b], [], [summary(22), b, ''], [a, summary(18), '']):
+            with self.subTest(outputs=outputs):
+                self.assertFalse(check.exact_odin_test_counts(outputs))
 
 
 if __name__ == '__main__':
