@@ -15,7 +15,9 @@ RAVEN = ROOT / '.raven'
 STAGES = ('lean', 'vectors', 'quint', 'replay', 'debug', 'speed', 'deps', 'native', 'mutations', 'editor')
 # Deliberate coverage inventory: changes to either suite require reviewing this
 # count, so a silently omitted test cannot produce acceptance evidence.
-ODIN_TEST_COUNTS = (22, 23)
+ODIN_TEST_COUNTS = (23, 23)
+MUTANT_NAMES = ('search-backward-prefix', 'split-quarter-edge', 'lease-release-generation',
+                'cache-find-scale', 'suffix-pen-clamp', 'bounded-text-control-space')
 QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
                    'oldFramePreservesDamage', 'outOfOrderPublication',
                    'cancelPhases', 'stalePreparation', 'generationExhaustion',
@@ -23,9 +25,6 @@ QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
 MISSING = {
     'lean': 'integer contracts are proven and differentially vectored, but floating-point projection and UTF-8 decoder correspondence are intentionally outside the theorems; lift requires test-node review of that coverage split',
     'quint': 'the model uses a reduced two-page domain and reduced generation bound (3 vs production sixteen pages and max(u64)); lift requires test-node review of the reduced-domain separation',
-    'native': 'public Gekko pixel fixtures and native cache and lifetime verification under Metal validation are missing',
-    'mutations': 'pristine, precisely failing mutant and restored controls are missing',
-    'editor': 'rendered native Vim window assertions and complete input, geometry and lifecycle coverage are missing',
 }
 
 def bad_diagnostics(output):
@@ -105,6 +104,22 @@ def evidence_path():
         raise ValueError('evidence must be a fresh empty directory under .raven')
     return p
 
+def command_timeout(stage, cmd):
+    # test:mac includes two Lean checks, multiple Odin builds and two
+    # independent Quint runs. Keep individual window smoke deadlines intact.
+    if stage == 'native' and cmd == ['mise', 'run', 'test:mac']:
+        return 900
+    return 600 if stage == 'mutations' else 180
+
+
+def pixel_pair_passed(text):
+    # Only the filtered pixel executable can supply this evidence. Other
+    # test:mac prerequisites may independently have a two-test suite.
+    summaries = re.findall(r'^Finished .*$', text, re.MULTILINE)
+    return len(summaries) == 1 and bool(re.fullmatch(
+        r'Finished 2 tests in \S+\. All tests were successful\.', summaries[0]))
+
+
 def run_bounded(cmd, output, env, timeout):
     """Reap the entire foreground command group if a check exceeds its limit."""
     process = subprocess.Popen(cmd, stdout=output, stderr=subprocess.STDOUT,
@@ -181,6 +196,9 @@ def main():
             commands = [['mise', 'exec', '--', 'raven-quint', 'check', 'odin/vim_status/cache.qnt'],
                         ['mise', 'exec', '--', 'quint', 'test', 'odin/vim_status/cache.qnt', '--backend', 'rust', '--seed=12345', '--match', '^(' + '|'.join(QUINT_WITNESSES) + ')$'],
                         ['mise', 'exec', '--', 'raven-quint', 'simulate', 'odin/vim_status/cache.qnt', 'safe', '100', '60', '12345']]
+        elif stage == 'mutations':
+            commands = [['python3', '-B', 'odin/vim_status/mutation_check.py',
+                         '--work-dir', str(out / 'mutations-work')]]
         elif stage in ('debug', 'speed'):
             mode = 'none' if stage == 'debug' else 'speed'
             commands = [['mise', 'exec', '--', 'odin', 'test', pkg, '-vet', '-o:' + mode,
@@ -196,13 +214,19 @@ def main():
                         ['mise', 'run', 'verify:packages']]
         elif stage == 'native':
             commands = [['mise', 'run', task] for task in ('test:mac', 'test:metalview')]
+            commands.append(['mise', 'exec', '--', 'odin', 'test', 'odin/mac', '-vet',
+                             '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                             '-define:ODIN_TEST_RANDOM_SEED=12345',
+                             '-define:ODIN_TEST_NAMES=main.test_vim_status_bar_pixels,main.test_vim_status_bar_pixels_narrow',
+                             '-out:' + str(out / 'native-status-pixels')])
         else:
             commands = [['mise', 'run', task] for task in
                         ('test:vim-route', 'smoke:mac', 'smoke:mac-vim', 'smoke:mac-hop')]
         metadata['commands'][stage] = commands
         metadata['command_statuses'][stage] = []
         status = 0
-        with log.open('w') as f:
+        pixels_ok = False
+        with log.open('w+') as f:
             for cmd in commands:
                 f.write('$ ' + ' '.join(cmd) + '\n'); f.flush()
                 try:
@@ -212,7 +236,12 @@ def main():
                     if stage in ('native', 'editor'):
                         env['MTL_DEBUG_LAYER'] = '1'
                         f.write('MTL_DEBUG_LAYER=1\n'); f.flush()
-                    rc = run_bounded(cmd, f, env, 180)
+                    start = f.tell()
+                    rc = run_bounded(cmd, f, env, command_timeout(stage, cmd))
+                    if stage == 'native' and cmd == commands[-1]:
+                        f.seek(start)
+                        pixels_ok = rc == 0 and pixel_pair_passed(f.read())
+                        f.seek(0, os.SEEK_END)
                 except OSError as exc:
                     f.write(str(exc) + '\n'); rc = 127
                 f.write('exit status: ' + str(rc) + '\n'); f.flush()
@@ -223,6 +252,22 @@ def main():
             status = 1
             with log.open('a') as f:
                 f.write('FAIL: Odin suite counts or success summaries do not match the reviewed inventory\n')
+        if stage == 'mutations':
+            for marker in ('BASELINE-PASS', 'RESTORED-PASS') + tuple('MUTANT-KILLED ' + name for name in MUTANT_NAMES):
+                if marker not in diagnostics:
+                    status = 1
+                    with log.open('a') as f:
+                        f.write('FAIL: missing mutation-control marker: ' + marker + '\n')
+        if stage == 'native':
+            if not pixels_ok:
+                status = 1
+                with log.open('a') as f:
+                    f.write('FAIL: GPU status-bar pixel tests did not pass as a pair\n')
+        if stage == 'editor':
+            if not re.search(r'smoke-vim status bar rendered: uploads=[1-9]', diagnostics):
+                status = 1
+                with log.open('a') as f:
+                    f.write('FAIL: rendered Vim window smoke did not report a status-bar render\n')
         if stage == 'quint':
             for witness in QUINT_WITNESSES:
                 if not re.search(r'\bok\s+' + re.escape(witness) + r'\s+passed\s+1\s+test\(s\)', diagnostics):

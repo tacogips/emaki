@@ -50,6 +50,39 @@ reject_alloc :: proc(data: rawptr, mode: runtime.Allocator_Mode, size, alignment
 
 // The page admission path must preserve the allocator failure for the public
 // presenter; no page or texture may be published on that failure.
+// Bitmap pixels are the production pre-upload values: red ink must land in
+// the red channel, blue ink in the blue channel, with transparent ground.
+@(test)
+test_raster_bitmap_ink_pixels :: proc(t: ^testing.T) {
+ cases := [2]struct{color: [4]f32, index: int}{{color = {1, 0, 0, 1}, index = 2}, {color = {0, 0, 1, 1}, index = 0}}
+ for ink in cases {
+  channel := ink.index
+  key: Cache_Key
+  copy(key.text[:], transmute([]u8)string("-- NORMAL --"))
+  key.length = len("-- NORMAL --")
+  key.color = ink.color
+  key.scale = {1, 1}
+  result, err := raster_candidate(&key, context.allocator)
+  testing.expect_value(t, err, text.Error.None)
+  if err != .None { continue }
+  defer text.bitmap_destroy(&result.bitmap)
+  bm := &result.bitmap
+  testing.expect(t, bm.width > 0 && bm.height > 0 && bm.stride >= bm.width * 4 && len(bm.pixels) >= bm.stride * bm.height)
+  ink_pixels, other_pixels, max_alpha := 0, 0, 0
+  for y in 0..<bm.height {
+   for x in 0..<bm.width {
+    px := bm.pixels[y*bm.stride+x*4:(y*bm.stride+x*4)+4]
+    if int(px[3]) > max_alpha { max_alpha = int(px[3]) }
+    if px[3] == 0 { continue }
+    ink_pixels += 1
+    for c in 0..<3 { if c != channel && px[c] > px[channel] { other_pixels += 1 } }
+   }
+  }
+  testing.expect(t, ink_pixels > 0 && ink_pixels < bm.width * bm.height)
+  testing.expect(t, max_alpha > 0 && other_pixels == 0)
+ }
+}
+
 @(test)
 test_page_reports_allocation_failure :: proc(t: ^testing.T) {
  key: Cache_Key

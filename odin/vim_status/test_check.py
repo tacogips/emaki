@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import check
+import mutation_check
 
 
 class EvidencePathTests(unittest.TestCase):
@@ -38,6 +39,18 @@ class EvidencePathTests(unittest.TestCase):
             os.link(out / stages['vectors'], log)
             with self.assertRaises(ValueError):
                 check.validate_stage_logs(out, stages)
+
+    def test_aggregate_deadline(self):
+        self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:mac']), 900)
+        for stage, task in [('editor', 'smoke:mac'), ('editor', 'smoke:mac-vim'),
+                            ('native', 'test:metalview')]:
+            self.assertEqual(check.command_timeout(stage, ['mise', 'run', task]), 180)
+
+    def test_pixel_pair_summary(self):
+        pair = 'Finished 2 tests in 79.602ms. All tests were successful.\n'
+        self.assertTrue(check.pixel_pair_passed(pair))
+        for bad in ('', pair * 2, pair.replace('2 tests', '1 test'), 'skipped ' + pair):
+            self.assertFalse(check.pixel_pair_passed(bad))
 
     def test_bounded_command(self):
         with tempfile.TemporaryFile(mode='w+') as log:
@@ -110,12 +123,30 @@ class EvidencePathTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertFalse(check.bad_diagnostics(text))
 
+    def test_mutation_table(self):
+        self.assertEqual(tuple(m[0] for m in mutation_check.MUTANTS), check.MUTANT_NAMES)
+        self.assertEqual(set(check.MISSING), {'lean', 'quint'})
+        test_sources = ''.join(p.read_text() for p in check.ROOT.joinpath('odin/vim_status').glob('*_test.odin'))
+        for name, rel, old, new, test, fragment in mutation_check.MUTANTS:
+            with self.subTest(mutant=name):
+                self.assertEqual((check.ROOT / rel).read_text().count(old), 1)
+                self.assertNotEqual(old, new)
+                self.assertIn(test + ' :: proc', test_sources)
+                summary = f'MUTANT-KILLED {name}: test vim_status.{test} reported the expected fragment'
+                self.assertFalse(check.bad_diagnostics(summary))
+        for marker in ('BASELINE-PASS finished 23 tests', 'RESTORED-PASS finished 23 tests'):
+            self.assertFalse(check.bad_diagnostics(marker))
+        mac_pixels = (check.ROOT / 'odin/mac/vim_status_pixels_test.odin').read_text()
+        for name in ('test_vim_status_bar_pixels :: proc', 'test_vim_status_bar_pixels_narrow :: proc'):
+            self.assertIn(name, mac_pixels)
+        self.assertIn('smoke-vim status bar rendered: uploads=', (check.ROOT / 'odin/mac/vim_smoke.odin').read_text())
+
     def test_exact_suite_inventory(self):
         summary = lambda n: f'Finished {n} tests in 1ms. All tests were successful.\n'
-        self.assertTrue(check.exact_odin_test_counts(summary(22) + summary(23)))
+        self.assertTrue(check.exact_odin_test_counts(summary(23) + summary(23)))
         for output in (summary(18), summary(16) + summary(20),
-                       summary(18) + summary(22), summary(23) + summary(18),
-                       summary(18) + summary(23) + summary(1), ''):
+                       summary(22) + summary(23), summary(23) + summary(18),
+                       summary(23) + summary(23) + summary(1), ''):
             with self.subTest(output=output):
                 self.assertFalse(check.exact_odin_test_counts(output))
 

@@ -22,6 +22,7 @@ import "core:strings"
 import NS "core:sys/darwin/Foundation"
 import "../editor"
 import "../vim"
+import vs "../vim_status"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
 import msync "sync"
@@ -477,6 +478,14 @@ vim_smoke_tick :: proc(h: ^Host) {
 		snap := window.gpu_snapshot(h.win)
 		if snap.failed != 0 || !snap.settled || snap.submitted == 0 {
 			return // wait for the GPU to settle
+		}
+		// The completed window frames must have rendered the status bar through
+		// the production presenter: pages uploaded, leases retired, no readers left.
+		cs := vs.cache_stats(&h.vim_bar)
+		diag(h, "smoke-vim status bar rendered: uploads=%d textures=%d cells=%d leases=%d readers=%d", cs.uploads, cs.live_textures, cs.valid_cells, cs.occupied_leases, cs.reader_bits)
+		if cs.uploads == 0 || cs.live_textures == 0 || cs.valid_cells == 0 || cs.occupied_leases != 0 || cs.reader_bits != 0 {
+			vim_smoke_fail(h, "completed frames did not render and retire the status bar")
+			return
 		}
 		v.step = .Finish
 		s.done = true
