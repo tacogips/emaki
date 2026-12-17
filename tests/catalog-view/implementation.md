@@ -1125,3 +1125,30 @@ one new attempt after pressure decreases. It also runs with a release that
 clears global deferrals between poll and prepare. A second regression covers
 the peer that consumed its poll delivery before cleanup. Before the wakeup
 fix the peer stayed clean indefinitely.
+
+### Integrated catalog acceptance
+
+The catalog gate now runs pressure regressions and five lifecycle controls
+after the full native tests. Each control compares compiler source digests
+between a clean build and a staged build, changes one source, requires the
+specific test and diagnostic sequence, restores the file and runs the
+staged and original builds again. The controls exercise incoming reader
+prefetch, existing and incoming catalog windows, partial command encoding
+and generation-aware paint marking. No control edits the live checkout.
+
+The device fixture evicts and reloads page 1 via page 2 in a one-entry
+cache between preparation and encoding. The old frame must leave the new
+generation unpainted. Two submitted frames retain independent leases after
+the view closes until the host commits and retires them. The fixture uses
+the Gekko public test API. Production imports are unchanged.
+
+The external host also opens a generated RGB PNG through page_images,
+attaches a Japanese OCR sidecar and selects the first word through the
+catalog pointer API. It checks both the raw UTF-8 span and expanded sentence.
+This exercises supplied OCR data, not recognition. The PDF-kind callback
+fixture remains synthetic. No PDF decoder is exercised by this host.
+
+The previous unconditional failure is replaced by checks on the current
+run's evidence, including the named and random replay, mutation outcomes,
+Lean audit, both native modes and production closure. A replay-only pass
+cannot approve the complete workflow. Independent review remains required.

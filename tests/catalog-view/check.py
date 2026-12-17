@@ -24,8 +24,8 @@ fresh .raven/catalog-view-run.* directory, all failures fail closed):
 
 The replay stage (stage_replay, also runnable alone via --replay-only) covers the Quint
 model, named/random ITF validation, the real gated-worker replay, closure vetting and
-precise mutation controls. NOT covered (see implementation.md, "Outstanding gaps"): the
-cache-pressure protection policy; the full gate therefore still fails closed.
+precise mutation controls. The full gate also requires native pressure and GPU lifecycle
+checks on clean, staged, deliberately changed and restored sources.
 """
 
 import hashlib
@@ -453,6 +453,14 @@ def stage_lean(g, cases_path):
     _, stdout, stderr = g.run("lean-prove", [RAVEN / "raven", "lean", "prove", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
     g.facts["lean_audited"] = validate_lean_audit(stdout + "\n" + stderr, g.facts["lean_theorems"])
     unchanged()
+    required = {"windowSlot_inverse", "windowSlot_unique", "windowSlot_no_wrap",
+                "focusStep_result_row", "focusStep_invalid_iff", "focusStep_down_saturates",
+                "nearest_idempotent", "optimal_iff_interval", "nearest_unique",
+                "row_products", "viewport_covers_document", "row_reveal_unique",
+                "refusal_slot_unique"}
+    missing = required - set(re.findall(r"^theorem\s+(\w+)", code, re.M))
+    if missing:
+        raise Fail(f"missing catalog proofs: {sorted(missing)}")
     g.run("lean-olean", ["lean", "--root=tests/catalog-view/proofs", "-DwarningAsError=true", "-o",
                          olean / "Verified.olean", "tests/catalog-view/proofs/Verified.lean"], extra_env=env)
     unchanged()
@@ -823,12 +831,58 @@ def stage_native(g, lean):
     lifecycle_controls.exercise(g, ROOT)
 
 
+# Rerun a fixed set from the original checkout after mutation controls.
+# Including the GPU case also makes validation of the device mandatory.
+PRESSURE_CASES = (
+    "test_pressure_launch_has_one_physical_key",
+    "test_withdrawn_launch_keeps_credit_until_host_poll",
+    "test_registry_catalog_release_preserves_unsubscribed_reader",
+    "test_two_entry_pressure_settles_without_relaunch",
+    "test_two_image_byte_pressure_settles_without_relaunch",
+    "test_reader_republishes_resident_during_catalog_launch",
+    "test_failed_catalog_reservation_wakes_waiter",
+    "test_reader_release_wakes_catalog_without_credit",
+    "test_last_reader_discards_catalog_credit_without_poll",
+    "test_incoming_prefetch_survives_catalog_then_yields_to_visible_page",
+    "test_unpainted_peer_window_protects_resident",
+    "test_failed_thumbnail_yields_to_following_page",
+    "test_deferred_cleanup_wakes_blocked_peer",
+    "test_catalog_gpu_failure_recovery",
+    "test_catalog_generation_replacement",
+)
+
+
+def stage_pressure(g):
+    names = ",".join("catalog_view." + name for name in PRESSURE_CASES)
+    _, out, err = g.run("pressure-after-controls", [
+        "odin", "test", PKG, "-vet", "-debug", "-o:none",
+        "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+        "-define:ODIN_TEST_NAMES=" + names, f"-out:{g.evidence / 'pressure.test'}"],
+        extra_env={"MTL_DEBUG_LAYER": "1"})
+    validate_native_output(out + err, len(PRESSURE_CASES), "pressure-after-controls")
+    g.facts["pressure_cases"] = PRESSURE_CASES
+
+
 def stage_consumer(g):
     run = Path(tempfile.mkdtemp(prefix="catalog-view-consumer.", dir=RAVEN))
     binary = run / "consumer"
     g.run("consumer-build", ["odin", "build", "tests/catalog-view/consumer", "-vet", "-collection:emaki=odin",
                              f"-out:{binary}"])
-    _, out, _ = g.run("consumer-run", [binary])
+    import struct
+    import zlib
+
+    def chunk(tag, payload):
+        return (struct.pack(">I", len(payload)) + tag + payload +
+                struct.pack(">I", zlib.crc32(tag + payload)))
+
+    image = run / "page.png"
+    rows = (bytes([0]) + bytes([31, 117, 211]) * 12) * 16
+    image.write_bytes(bytes.fromhex("89504e470d0a1a0a") +
+                      chunk(b"IHDR", struct.pack(">IIBBBBB", 12, 16, 8, 2, 0, 0, 0)) +
+                      chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    _, out, _ = g.run("consumer-run", [binary, image])
+    if out.splitlines().count("consumer: image-ocr=猫 犬") != 1:
+        raise Fail("image-deck OCR sentence evidence missing or duplicated")
     validate_consumer_output(out)
     g.facts["consumer_output"] = out.strip().splitlines()
     _, links, _ = g.run("consumer-linked-libraries", ["otool", "-L", binary])
@@ -2160,6 +2214,31 @@ def _replay_mutations(g, named):
     return lines
 
 
+def require_complete_catalog(facts):
+    """Only combine evidence produced by this invocation, never a prior manifest."""
+    replay = facts.get("replay", {})
+    if (replay.get("random_traces") != REPLAY_RANDOM_TRACES or
+            not all(replay.get("mutation_" + name) for name in ("hidden", "nav", "pages")) or
+            not all(replay.get(f"trace_{name}_sha256") for name in REPLAY_TESTS)):
+        raise Fail("incomplete catalog replay")
+    if (not facts.get("lean_audited") or not facts.get("production_sources_compiler") or
+            not facts.get("consumer_linked_libraries") or facts.get("pressure_cases") != PRESSURE_CASES):
+        raise Fail("missing proof, closure, consumer or pressure checks")
+    for mode in ("none", "speed"):
+        if (not facts.get("native_tests_expected") or
+                facts.get(f"native_{mode}_tests") != facts["native_tests_expected"] or
+                not all(facts.get(f"{item}_{mode}") for item in
+                        ("pixels", "snapshots", "turn_states", "window_work"))):
+            raise Fail(f"incomplete native evidence for {mode}")
+    for tag in ("generation", "partial", "retained", "incoming", "prefetch"):
+        phases = [facts.get(f"lifecycle-{tag}-{phase}", {}) for phase in
+                  ("clean", "base", "restored", "after", "mutant")]
+        clean = phases[0].get("sha256")
+        if (not clean or any(row.get("sha256") != clean or row.get("errors") != [] for row in phases[:4])
+                or not phases[4].get("errors") or phases[4].get("sha256") in (None, clean)):
+            raise Fail(f"incomplete lifecycle evidence for {tag}")
+
+
 def main():
     argv = sys.argv[1:]
     replay_only = "--replay-only" in argv
@@ -2175,7 +2254,7 @@ def main():
         if replay_only:
             stage_replay(g)
             verdict = "pass"
-            g.say("replay-only: pass (the full catalog gate remains incomplete)")
+            g.say("replay-only: pass (full catalog gate not requested)")
             return 0 if verdict == "pass" else 1
         cases, expected = make_cases()
         for line, want in DIRECTED.items():
@@ -2202,14 +2281,12 @@ def main():
         clean_after_controls = stage_oracle(g, cases_path)
         require_same(cases, expected, clean_after_controls, "odin-oracle-after-controls")
         stage_native(g, lean)
+        stage_pressure(g)
         stage_consumer(g)
         stage_deps(g)
         stage_replay(g)
-        # These requirements need actual executable checks, not an inventory or a
-        # passing partial suite. Remove this failure only when those checks exist.
-        # Replay approval alone never turns the full catalog gate green.
-        raise Fail("acceptance incomplete: cache-pressure isolation, "
-                   "and remaining Lean/closure checks are not gated")
+        require_complete_catalog(g.facts)
+        verdict = "pass"
     except Fail as exc:
         error = str(exc)
         g.say(f"FAIL: {error}")

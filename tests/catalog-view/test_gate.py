@@ -1005,10 +1005,35 @@ class WindowWork(unittest.TestCase):
 
 
 class LifecycleDiagnostics(unittest.TestCase):
+    def test_catalog_rejects_incomplete_and_unchanged_controls(self):
+        import lifecycle_controls as lc
+        replay = {f"trace_{name}_sha256": "trace" for name in check.REPLAY_TESTS}
+        replay.update(random_traces=check.REPLAY_RANDOM_TRACES,
+                      mutation_hidden=True, mutation_nav=True, mutation_pages=True)
+        facts = dict(replay=replay, lean_audited=50, production_sources_compiler=["view.odin"],
+                     consumer_linked_libraries=["system"], pressure_cases=check.PRESSURE_CASES,
+                     native_tests_expected=145)
+        for mode in ("none", "speed"):
+            facts[f"native_{mode}_tests"] = 145
+            for item in ("pixels", "snapshots", "turn_states", "window_work"):
+                facts[f"{item}_{mode}"] = 1
+        for tag in lc.EDITS:
+            for stage in ("clean", "base", "restored", "after"):
+                facts[f"lifecycle-{tag}-{stage}"] = dict(sha256="a", errors=[])
+            facts[f"lifecycle-{tag}-mutant"] = dict(sha256="b", errors=["expected"])
+        check.require_complete_catalog(facts)
+        for key in facts:
+            with self.subTest(key=key), self.assertRaises(check.Fail):
+                check.require_complete_catalog({k: v for k, v in facts.items() if k != key})
+        facts["lifecycle-generation-mutant"]["sha256"] = "a"
+        with self.assertRaisesRegex(check.Fail, "generation"):
+            check.require_complete_catalog(facts)
+
+
     def test_require_exact_failed_test_and_ordered_causes(self):
         import lifecycle_controls as lc
         for name, _, _, _, diagnostics in lc.EDITS.values():
-            rows = [f"[ERROR] [fixture.odin:1:{name}()] {msg}" for msg in diagnostics]
+            rows = [f"[ERROR] [fixture.odin:1:{lc.origin(name)}()] {msg}" for msg in diagnostics]
             output = "\n".join(["Memory tracking is enabled", *rows,
                                "Finished 1 test in 1ms. The test failed.",
                                " - catalog_view." + name])

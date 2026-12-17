@@ -60,13 +60,13 @@ grig_destroy :: proc(r: ^GRig) {
 }
 
 // Same as env_init but with the fixture's real Metal device behind the cache.
-genv_init :: proc(t: ^testing.T, e: ^Env, count: u32, device: ^gfx.Device) -> bool {
+genv_init :: proc(t: ^testing.T, e: ^Env, count: u32, device: ^gfx.Device, capacity := 256) -> bool {
 	e^ = {}
 	mem.tracking_allocator_init(&e.tr, context.allocator)
 	e.alloc = mem.tracking_allocator(&e.tr)
 	e.fx.count = count
 	e.fx.patches = true
-	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = 256, max_bytes = 256 * 1024 * 1024}, device, e.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
+	if res := pc.cache_init(&e.cache, pc.Cache_Config{max_entries = capacity, max_bytes = 256 * 1024 * 1024}, device, e.alloc); !testing.expectf(t, res == .None, "cache_init %v", res) {
 		return false
 	}
 	if err := rd.registry_init(&e.reg, &e.cache, {}, e.alloc); !testing.expectf(t, err == .None, "registry_init %v", err) {
@@ -399,11 +399,20 @@ test_gpu_pixels_2x :: proc(t: ^testing.T) {
 // The encoder may already reference ticket resources. Discard before abort.
 @(test)
 test_catalog_gpu_failure_recovery :: proc(t: ^testing.T) {
+	run_gpu_recovery(t, false)
+}
+
+@(test)
+test_catalog_generation_replacement :: proc(t: ^testing.T) {
+	run_gpu_recovery(t, true)
+}
+
+run_gpu_recovery :: proc(t: ^testing.T, replace: bool) {
 	rig: GRig
 	if !grig_init(t, &rig) {return}
 	defer grig_destroy(&rig)
 	e: Env
-	if !genv_init(t, &e, 12, gfx.borrow_device(gt.renderer(&rig.fixture))) {return}
+	if !genv_init(t, &e, 12, gfx.borrow_device(gt.renderer(&rig.fixture)), 1) {return}
 	defer env_destroy(t, &e)
 	o: Owner
 	h, err := init(&o, &e.reg, env_source(&e), DEFAULT_LIMITS, e.alloc)
@@ -473,7 +482,7 @@ test_catalog_gpu_failure_recovery :: proc(t: ^testing.T) {
 		testing.expect(t, !obs.painted)
 	}
 	// Hold both command buffers uncommitted until the owner is gone. Each
-	// ticket must keep its own lease even though both use the same image.
+	// ticket must keep its own lease even after replacement under the same key.
 	colors: [2]gt.Color
 	cmds: [2]gt.Command
 	ids: [2]rd.Frame_Id
@@ -499,6 +508,25 @@ test_catalog_gpu_failure_recovery :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, perr, Error.None) {return}
 		defer if submitted == i {rd.frame_abort(id)}
 		ids[i] = id
+		if replace && i == 0 {
+			// One cache entry. Cycle through page 2 and back using ordinary
+			// demand while the first ticket still owns page 1's original image.
+			for step in 0 ..< 2 {
+				pg := u32(2 - step)
+				if !testing.expect_value(t, set_range(h, {pg, pg + 1}), Error.None) {return}
+				tmp, terr := prepare(h, nil)
+				if !testing.expect_value(t, terr, Error.None) {return}
+				testing.expect(t, rd.frame_abort(tmp))
+				if !settle(t, &e) {return}
+				if step == 0 {
+					testing.expect_value(t, pc.inspect(core, key).lookup, pc.Lookup.Missing)
+				}
+			}
+			next := pc.inspect(core, key)
+			if !testing.expect_value(t, next.lookup, pc.Lookup.Ready) {return}
+			testing.expect(t, next.generation > before.generation && !next.painted)
+			testing.expect_value(t, e.reg.live_leases, 1)
+		}
 		color, cmd := &colors[i], &cmds[i]
 		if !testing.expect_value(t, gt.make_color(&rig.fixture, color, params.pixels, .Private), gt.Status.Ok) {return}
 		defer if submitted == i {assert(gt.release_color(color) == .Ok)}
@@ -510,6 +538,9 @@ test_catalog_gpu_failure_recovery :: proc(t: ^testing.T) {
 		result, partial := rd.frame_encode(id, enc, gt.target(color))
 		if !testing.expect_value(t, result, rd.Error.None) {return}
 		testing.expect(t, !partial)
+		if replace && i == 0 {
+			testing.expect(t, !pc.inspect(core, key).painted, "old ticket must not mark replacement")
+		}
 		again, wrote := rd.frame_encode(id, enc, gt.target(color))
 		testing.expect_value(t, again, rd.Error.Bad_Input)
 		testing.expect(t, !wrote)

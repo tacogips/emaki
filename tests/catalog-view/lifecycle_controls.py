@@ -16,6 +16,11 @@ def peer_errors(phase):
 
 
 EDITS = {
+    "generation": (
+        "test_catalog_generation_replacement", READER / "frame.odin",
+        "obs.lookup == .Ready && obs.generation == pc.image_generation(rec.lease)",
+        "obs.lookup == .Ready",
+        ("old ticket must not mark replacement",)),
     "prefetch": (
         "test_incoming_prefetch_survives_catalog_then_yields_to_visible_page",
         READER / "reader.odin",
@@ -39,13 +44,19 @@ EDITS = {
 }
 
 
+def origin(name):
+    if name in ("test_catalog_generation_replacement", "test_catalog_gpu_failure_recovery"):
+        return "run_gpu_recovery"
+    return name
+
+
 def check_result(text, name, diagnostics):
     errors = [line for line in text.splitlines() if line.startswith("[ERROR]")]
     if ("Memory tracking is enabled" not in text or
             not re.search(r"^Finished 1 test in .* The test failed\.$", text, re.M) or
             " - catalog_view." + name not in text or
             len(errors) != len(diagnostics) or
-            any(name not in line or msg not in line
+            any(f":{origin(name)}()]" not in line or msg not in line
                 for line, msg in zip(errors, diagnostics))):
         raise ValueError(f"unexpected failure for {name}: {errors}")
     return errors
@@ -63,18 +74,18 @@ def exercise(g, root):
         path.write_bytes(data)
         path.chmod(0o444)
 
-    def run(label, name, rel, expected, diagnostics=()):
+    def run(label, name, rel, expected, diagnostics=(), cwd=staged):
         report = g.evidence / (label + "-sources.json")
         _, out, err = g.run("lifecycle-" + label, [
             "odin", "test", "odin/catalog_view", "-vet", "-debug", "-o:none",
             "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
             "-define:ODIN_TEST_NAMES=catalog_view." + name,
             "-export-dependencies:json", f"-export-dependencies-file:{report}",
-            f"-out:{g.evidence / 'lifecycle-tests'}"], cwd=staged,
+            f"-out:{g.evidence / 'lifecycle-tests'}"], cwd=cwd,
             extra_env={"MTL_DEBUG_LAYER": "1"}, ok=(1,) if diagnostics else (0,))
         if mirror.sources(staged) != expected or mirror.sources(root) != original:
             raise ValueError("lifecycle control source drift")
-        digests = mirror.inventory(staged, report, compiler, expected)
+        digests = mirror.inventory(cwd, report, compiler, expected)
         text = out + err
         if (text.count("Memory tracking is enabled") != 1 or
                 len(re.findall(r"^Finished ", text, re.M)) != 1 or
@@ -95,7 +106,9 @@ def exercise(g, root):
         before = original[rel]
         if before.count(old.encode()) != 1:
             raise ValueError(f"ambiguous lifecycle edit {tag}")
-        clean = run(tag + "-base", name, rel, original)
+        clean = run(tag + "-clean", name, rel, original, cwd=root)
+        if run(tag + "-base", name, rel, original) != clean:
+            raise ValueError(f"staged compiler inputs differ for {tag}")
         changed = before.replace(old.encode(), new.encode())
         path = staged / rel
         try:
@@ -111,3 +124,5 @@ def exercise(g, root):
             path.chmod(0o444)
         if run(tag + "-restored", name, rel, original) != clean:
             raise ValueError(f"restored compiler inputs differ for {tag}")
+        if run(tag + "-after", name, rel, original, cwd=root) != clean:
+            raise ValueError(f"clean compiler inputs changed for {tag}")

@@ -18,6 +18,7 @@ import "core:time"
 import cv "emaki:catalog_view"
 import grid "emaki:page_catalog"
 import page "emaki:page"
+import pi "emaki:page_images"
 import pc "emaki:pdf_cache"
 import rd "emaki:pdf_reader"
 
@@ -74,6 +75,23 @@ fail :: proc(msg: string) -> ! {
 }
 
 main :: proc() {
+	if len(os.args) != 2 {fail("expected image fixture")}
+	exercise(page.Page_Source{state = &state, table = &table}, false)
+
+	deck, opened := pi.deck_open(os.args[1:])
+	if opened.status != .None || opened.res != .None {fail("image deck")}
+	defer pi.deck_destroy(&deck)
+	ocr := `{"version":1,"page_width":12,"page_height":16,"blocks":[{"text":"猫 犬","words":[{"text":"猫","rect":[0.1,0.1,0.2,0.2]},{"text":"犬","rect":[0.6,0.1,0.7,0.2]}]}]}`
+	doc, parsed := pi.parse_ocr_sidecar(ocr)
+	if parsed.status != .None || parsed.res != .None {fail("OCR parse")}
+	defer pi.ocr_destroy(&doc)
+	attached := pi.deck_attach_ocr(deck, 0, doc.view)
+	if attached.status != .None || attached.res != .None {fail("OCR attach")}
+	exercise(pi.deck_source(deck), true)
+	fmt.println("consumer: ok")
+}
+
+exercise :: proc(source: page.Page_Source, image: bool) {
 	cache: pc.Page_Bitmap_Cache
 	if pc.cache_init(&cache, pc.Cache_Config{max_entries = 64, max_bytes = 64 * 1024 * 1024}, nil) != .None {
 		fail("cache_init")
@@ -82,7 +100,6 @@ main :: proc() {
 	if rd.registry_init(&reg, &cache, {}) != .None {
 		fail("registry_init")
 	}
-	source := page.Page_Source{state = &state, table = &table}
 
 	reader: rd.Reader
 	if rd.reader_init(&reader, &cache, &reg, source) != .None {
@@ -140,6 +157,38 @@ main :: proc() {
 		fail("frame lifecycle")
 	}
 
+	if image {
+		if cv.set_mode(h, .Select) != .None {fail("select mode")}
+		view, serr := cv.snapshot(h)
+		if serr != .None || len(view.cells) != 1 || !view.cells[0].ok {fail("image cell")}
+		r := view.cells[0].rect
+		w, height := r.right - r.left, r.bottom - r.top
+		x0, x1 := r.left + w * 0.05, r.left + w * 0.25
+		y0, y1 := r.top + height * 0.05, r.top + height * 0.25
+		down := cv.pointer_down(h, {x0, y0})
+		cv.pointer_move(h, down.capture, {x1, y0})
+		cv.pointer_move(h, down.capture, {x1, y1})
+		up := cv.pointer_up(h, down.capture, {x0, y1})
+		if up.event.kind != .Lasso_Done || up.event.page != 0 {fail("image lasso")}
+		sel, found, result := cv.extract(h, up.event)
+		if result != .None || !found {fail("OCR extraction")}
+		defer page.selection_destroy(&sel)
+		// Lasso hits a single word. The public selection also includes its sentence.
+		if len(sel.raw_ranges) != 1 || sel.raw_ranges[0].start != 0 || sel.raw_ranges[0].end != len("猫") {
+			fail("OCR word boundary")
+		}
+		if len(sel.expanded_ranges) != 1 || sel.text != "猫 犬" {fail("OCR sentence")}
+		fmt.printfln("consumer: image-ocr=%s", sel.text)
+	}
+
+	// A terminal failure retires exactly once and releases the image.
+	retry, retry_err := cv.prepare(h, nil)
+	if retry_err != .None || reg.live_leases == 0 || rd.frame_submit(retry, nil) != .None ||
+	   !rd.frame_complete_manual(retry, false) || rd.frame_complete_manual(retry, true) ||
+	   rd.registry_retire_done(&reg) != 1 || reg.live_leases != 0 || rd.registry_frames(&reg) != 0 {
+		fail("failed frame retirement")
+	}
+
 	// Closing the catalog leaves the reader subscribed.
 	if !cv.close(h) {
 		fail("close")
@@ -152,5 +201,4 @@ main :: proc() {
 	rd.reader_release(&reader)
 	pc.cache_shutdown(&cache)
 	rd.registry_destroy(&reg)
-	fmt.println("consumer: ok")
 }
