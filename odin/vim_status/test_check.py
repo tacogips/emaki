@@ -47,10 +47,12 @@ class EvidencePathTests(unittest.TestCase):
             self.assertEqual(check.command_timeout(stage, ['mise', 'run', task]), 180)
 
     def test_pixel_pair_summary(self):
-        pair = 'Finished 2 tests in 79.602ms. All tests were successful.\n'
+        pair = f'Finished {len(check.PIXEL_TESTS)} tests in 79.602ms. All tests were successful.\n'
+        self.assertTrue(check.pixel_suite_passed(pair))
         self.assertTrue(check.pixel_pair_passed(pair))
-        for bad in ('', pair * 2, pair.replace('2 tests', '1 test'), 'skipped ' + pair):
-            self.assertFalse(check.pixel_pair_passed(bad))
+        for bad in ('', pair * 2, pair.replace(f'{len(check.PIXEL_TESTS)} tests', '1 test'),
+                    pair.replace(f'{len(check.PIXEL_TESTS)} tests', '2 tests'), 'skipped ' + pair):
+            self.assertFalse(check.pixel_suite_passed(bad))
 
     def test_bounded_command(self):
         with tempfile.TemporaryFile(mode='w+') as log:
@@ -142,8 +144,8 @@ class EvidencePathTests(unittest.TestCase):
         for marker in ('BASELINE-PASS finished 23 tests', 'RESTORED-PASS finished 23 tests'):
             self.assertFalse(check.bad_diagnostics(marker))
         mac_pixels = (check.ROOT / 'odin/mac/vim_status_pixels_test.odin').read_text()
-        for name in ('test_vim_status_bar_pixels :: proc', 'test_vim_status_bar_pixels_narrow :: proc'):
-            self.assertIn(name, mac_pixels)
+        for name in check.PIXEL_TESTS:
+            self.assertIn(name + ' :: proc', mac_pixels)
         self.assertIn('smoke-vim status bar rendered: uploads=', (check.ROOT / 'odin/mac/vim_smoke.odin').read_text())
 
     def test_exact_suite_inventory(self):
