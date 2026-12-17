@@ -140,4 +140,140 @@ theorem floorPos_bounded (us : List Nat) (want : Nat) : floorPos us want ≤ us.
   have := List.length_filter_le (fun u => decide (u ≤ want)) us
   omega
 
+/-- `visible_intersection` has positive area exactly when both rectangles have positive area and overlap on both axes.
+    Production `visible_intersection` in geometry.odin returns this positive
+    intersection or ok = false. -/
+theorem visible_intersection_pos (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 : Int) :
+    (max ax0 bx0 < min ax1 bx1 ∧ max ay0 by0 < min ay1 by1) ↔
+    (ax0 < ax1 ∧ ay0 < ay1 ∧ bx0 < bx1 ∧ by0 < by1 ∧
+     ax0 < bx1 ∧ bx0 < ax1 ∧ ay0 < by1 ∧ by0 < ay1) := by
+  omega
+
+/-- Band tops/heights by index. The spec of `row_window` in geometry.odin:
+    indices below n whose band intersects the nonempty clip (t, b). -/
+def windowSpec (n : Nat) (y h : Nat → Int) (t b : Int) : List Nat :=
+  (List.range n).filter (fun i => decide (t < b ∧ t < y i + h i ∧ y i < b))
+
+theorem mem_windowSpec {n : Nat} {y h : Nat → Int} {t b : Int} {i : Nat} :
+    i ∈ windowSpec n y h t b ↔ i < n ∧ t < b ∧ t < y i + h i ∧ y i < b := by
+  simp only [windowSpec, List.mem_filter, List.mem_range, decide_eq_true_iff]
+
+/-- An empty or reversed clip admits no band. -/
+theorem windowSpec_empty_clip {n : Nat} {y h : Nat → Int} {t b : Int}
+    (hempty : ¬ t < b) (i : Nat) : i ∉ windowSpec n y h t b := by
+  intro hi
+  have hmem := mem_windowSpec.mp hi
+  exact hempty hmem.2.1
+
+/-- A caret stop reduced to its comparison key: (distance, byte, secondary, ordinal).
+    Production `choose_stop`/`stop_less` in geometry.odin minimises exactly this
+    lexicographic key, with `sec01 = if secondary then 1 else 0` (primary wins). -/
+structure StopKey where
+  dist : Nat
+  byte : Nat
+  sec01 : Nat
+  ord : Nat
+  deriving DecidableEq
+
+/-- Lexicographic strict order on numeric stop keys. -/
+def lessQ (d1 b1 s1 o1 d2 b2 s2 o2 : Nat) : Prop :=
+  d1 < d2 ∨ (d1 = d2 ∧ (b1 < b2 ∨ (b1 = b2 ∧ (s1 < s2 ∨ (s1 = s2 ∧ o1 < o2)))))
+
+def lessKey (a b : StopKey) : Prop :=
+  lessQ a.dist a.byte a.sec01 a.ord b.dist b.byte b.sec01 b.ord
+
+instance (a b : StopKey) : Decidable (lessKey a b) := by
+  unfold lessKey lessQ
+  infer_instance
+
+theorem lessKey_irrefl (a : StopKey) : ¬ lessKey a a := by
+  intro h
+  unfold lessKey lessQ at h
+  omega
+
+theorem lessKey_trans {a b c : StopKey} (h1 : lessKey a b) (h2 : lessKey b c) :
+    lessKey a c := by
+  unfold lessKey lessQ at *
+  omega
+
+theorem lessKey_asymm {a b : StopKey} (h1 : lessKey a b) : ¬ lessKey b a := by
+  intro h2
+  unfold lessKey lessQ at *
+  omega
+
+/-- The fold step of `choose_stop`: keep the better of incumbent and candidate. -/
+def stepBest (best s : StopKey) : StopKey :=
+  if lessKey s best then s else best
+
+theorem stepBest_mem {best s : StopKey} :
+    stepBest best s = best ∨ stepBest best s = s := by
+  unfold stepBest
+  split
+  · exact Or.inr rfl
+  · exact Or.inl rfl
+
+theorem foldl_mem (best : StopKey) (xs l : List StopKey) (hb : best ∈ l)
+    (hl : ∀ x ∈ xs, x ∈ l) : xs.foldl stepBest best ∈ l := by
+  induction xs generalizing best with
+  | nil => exact hb
+  | cons x xs ih =>
+    show xs.foldl stepBest (stepBest best x) ∈ l
+    apply ih
+    · cases stepBest_mem (best := best) (s := x) with
+      | inl h => rw [h]; exact hb
+      | inr h => rw [h]; exact hl x (by simp)
+    · intro y hy
+      exact hl y (List.mem_cons.mpr (Or.inr hy))
+
+theorem foldl_min (best : StopKey) (xs : List StopKey) (s : StopKey) :
+    s = best ∨ s ∈ xs → ¬ lessKey s (xs.foldl stepBest best) := by
+  induction xs generalizing best s with
+  | nil =>
+    simp only [List.foldl_nil, List.not_mem_nil, or_false]
+    rintro rfl
+    exact lessKey_irrefl _
+  | cons x xs ih =>
+    simp only [List.foldl_cons, List.mem_cons]
+    intro hs
+    by_cases h : lessKey x best
+    · rw [show stepBest best x = x from ite_eq_left h]
+      rcases hs with rfl | hx
+      · exact fun hl => ih x x (.inl rfl) (lessKey_trans h hl)
+      · exact ih x s hx
+    · rw [show stepBest best x = best from ite_eq_right h]
+      rcases hs with hb | hx | ht
+      · exact ih best s (.inl hb)
+      · subst s
+        have hn := ih best best (.inl rfl)
+        unfold lessKey lessQ at *
+        omega
+      · exact ih best s (.inr ht)
+
+/-- `choose_stop` over a nonempty stop list: fold from the head. -/
+def chooseStop : List StopKey → Option StopKey
+  | [] => none
+  | x :: xs => some (xs.foldl stepBest x)
+
+theorem chooseStop_mem {l : List StopKey} {w : StopKey}
+    (hw : chooseStop l = some w) : w ∈ l := by
+  cases l with
+  | nil => simp [chooseStop] at hw
+  | cons x xs =>
+    simp only [chooseStop, Option.some.injEq] at hw
+    rw [← hw]
+    exact foldl_mem x xs (x :: xs) (by simp) (fun y hy => List.mem_cons.mpr (Or.inr hy))
+
+/-- Winner minimality: no stop in the list is strictly better than the winner. -/
+theorem chooseStop_minimal {l : List StopKey} {w s : StopKey}
+    (hw : chooseStop l = some w) (hs : s ∈ l) : ¬ lessKey s w := by
+  cases l with
+  | nil => simp [chooseStop] at hw
+  | cons x xs =>
+    simp only [chooseStop, Option.some.injEq] at hw
+    rw [← hw]
+    apply foldl_min
+    cases List.mem_cons.mp hs with
+    | inl heq => exact Or.inl heq
+    | inr hmem => exact Or.inr hmem
+
 end Emaki.DocumentHost
