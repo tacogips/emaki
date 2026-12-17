@@ -426,16 +426,22 @@ print("process exit and signal controls passed")
 
 # Verify the independent oracle comparison itself, with one changed result per
 # family. Each negative control must fail for the intended disagreement.
-oracle_names = {"ref_checked", "ref_fit", "ref_stack", "ref_floor", "cross_check"}
+oracle_names = {"ref_checked", "ref_fit", "ref_stack", "ref_floor", "ref_window", "ref_stop", "cross_check"}
 oracle_nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in oracle_names]
-oracle_ns = {"fail": fail}
+stop_cases = next(n.value for n in tree.body if isinstance(n, ast.Assign)
+                  and any(isinstance(t, ast.Name) and t.id == "STOP_CASES" for t in n.targets))
+oracle_ns = {"fail": fail, "STOP_CASES": ast.literal_eval(stop_cases)}
 exec(compile(ast.Module(body=oracle_nodes, type_ignores=[]), "check.py", "exec"), oracle_ns)
 compare = oracle_ns["cross_check"]
 clean_vectors = ["checked 1 2 4 1 3", "fit 20 7 10 1 1 10 3",
-                 "stack 1 2 2147483647 1 3", "floor 3 2", "count 1000 1 10000"]
+                 "stack 1 2 2147483647 1 3", "floor 3 2", "count 1000 1 10000",
+                 "window 1010 1025 1 2", "inter 995 995 1005 1005 1000 1000 1003 1003 1 1000 1000 1003 1003",
+                 "stop 1 2"]
 compare(clean_vectors)
 for index, mutant in enumerate(("checked 1 2 4 1 4", "fit 20 7 10 1 1 10 4",
-                                "stack 1 2 2147483647 1 4", "floor 3 3", "count 1000 1 10001")):
+                                "stack 1 2 2147483647 1 4", "floor 3 3", "count 1000 1 10001",
+                                "window 1010 1025 0 2", "inter 995 995 1005 1005 1000 1000 1003 1003 1 995 995 1003 1003",
+                                "stop 1 1")):
     altered = clean_vectors.copy()
     altered[index] = mutant
     try:

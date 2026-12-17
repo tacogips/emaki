@@ -287,14 +287,14 @@ theorem fitH_error_lt (h w w' : Nat) (hw : 1 ≤ w) :
   · have hle : w * (h * w' / w) ≤ h * w' := by omega
     rw [Nat.mul_comm] at hle
     exact hle
-  · have hsucc : ((h * w' / w) + 1) * w = w * (h * w' / w) + w := by rw [add_mul, one_mul, Nat.mul_comm (h * w' / w) w]
+  · have hsucc : ((h * w' / w) + 1) * w = w * (h * w' / w) + w := by rw [Nat.add_mul, Nat.one_mul, Nat.mul_comm (h * w' / w) w]
     rw [hsucc]
     omega
 
 /-- `fitH` never exceeds the natural height and is exact when `w' = w`. -/
 theorem fitH_exact_of_eq (h w w' : Nat) (heq : w' = w) : fitH h w w' = h := by
   unfold fitH
-  rw [if_pos heq]
+  rw [ite_eq_left heq]
 
 /-- Filter length is monotone in the threshold (the `floorPos` count). -/
 theorem filter_le_length_mono (us : List Nat) {a b : Nat} (hab : a ≤ b) :
@@ -304,16 +304,16 @@ theorem filter_le_length_mono (us : List Nat) {a b : Nat} (hab : a ≤ b) :
   | nil => simp
   | cons x xs ih =>
     by_cases hxa : x ≤ a
-    · have hxb : x ≤ b := le_trans hxa hab
-      simp only [List.filter_cons, if_pos (show decide (x ≤ a) = true from by simp [hxa]),
-        if_pos (show decide (x ≤ b) = true from by simp [hxb]), List.length_cons]
+    · have hxb : x ≤ b := Nat.le_trans hxa hab
+      simp only [List.filter_cons, ite_eq_left (show decide (x ≤ a) = true from by simp [hxa]),
+        ite_eq_left (show decide (x ≤ b) = true from by simp [hxb]), List.length_cons]
       omega
     · by_cases hxb : x ≤ b
-      · simp only [List.filter_cons, if_neg (show ¬decide (x ≤ a) = true from by simp [hxa]),
-          if_pos (show decide (x ≤ b) = true from by simp [hxb]), List.length_cons]
+      · simp only [List.filter_cons, ite_eq_right (show ¬decide (x ≤ a) = true from by simp [hxa]),
+          ite_eq_left (show decide (x ≤ b) = true from by simp [hxb]), List.length_cons]
         omega
-      · simp only [List.filter_cons, if_neg (show ¬decide (x ≤ a) = true from by simp [hxa]),
-          if_neg (show ¬decide (x ≤ b) = true from by simp [hxb])]
+      · simp only [List.filter_cons, ite_eq_right (show ¬decide (x ≤ a) = true from by simp [hxa]),
+          ite_eq_right (show ¬decide (x ≤ b) = true from by simp [hxb])]
         exact ih
 
 theorem floorPos_mono (us : List Nat) {a b : Nat} (hab : a ≤ b) :
@@ -336,17 +336,18 @@ theorem filter_eq_take_of_sorted (us : List Nat) (hsorted : us.Pairwise (· < ·
     intro hsorted
     obtain ⟨hxall, hxs⟩ := List.pairwise_cons.mp hsorted
     by_cases hx : x ≤ want
-    · rw [List.filter_cons, if_pos (show decide (x ≤ want) = true from by simp [hx])]
+    · rw [List.filter_cons, ite_eq_left (show decide (x ≤ want) = true from by simp [hx])]
       have hlen : (x :: xs.filter (fun u => decide (u ≤ want))).length
           = (xs.filter (fun u => decide (u ≤ want))).length + 1 := rfl
-      rw [hlen, List.take_succ_cons, ih hxs]
+      rw [hlen, List.take_succ_cons]
+      exact congrArg (List.cons x) (ih hxs)
     · have hnil : xs.filter (fun u => decide (u ≤ want)) = [] := by
         rw [List.filter_eq_nil_iff]
         intro y hy
         have hxy : x < y := hxall y hy
         have hnot : ¬ y ≤ want := by omega
         simp [hnot]
-      rw [List.filter_cons, if_neg (show ¬decide (x ≤ want) = true from by simp [hx]), hnil]
+      rw [List.filter_cons, ite_eq_right (show ¬decide (x ≤ want) = true from by simp [hx]), hnil]
       simp
 
 /-- Contained `visible_intersection` is idempotent, and translating both
@@ -358,7 +359,9 @@ theorem visible_intersection_idem (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 : Int) :
 
 theorem visible_intersection_translate (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 d : Int) :
     max (ax0 + d) (bx0 + d) = max ax0 bx0 + d ∧
-    min (ax1 + d) (bx1 + d) = min ax1 bx1 + d := by
+    min (ax1 + d) (bx1 + d) = min ax1 bx1 + d ∧
+    max (ay0 + d) (by0 + d) = max ay0 by0 + d ∧
+    min (ay1 + d) (by1 + d) = min ay1 by1 + d := by
   omega
 
 /-- Interval property of `windowSpec` under ordered-band monotonicity: the
@@ -369,8 +372,8 @@ theorem windowSpec_interval {n : Nat} {y h : Nat → Int}
     {t b i j k : Nat} (hi : i ∈ windowSpec n y h t b) (hk : k ∈ windowSpec n y h t b)
     (hij : i ≤ j) (hjk : j ≤ k) (hjn : j < n) : j ∈ windowSpec n y h t b := by
   rw [mem_windowSpec] at hi hk ⊢
-  obtain ⟨h1, h2, h3, h4⟩ := mono i j hij
-  obtain ⟨h5, h6, h7, h8⟩ := mono j k hjk
+  obtain ⟨_, h2⟩ := mono i j hij
+  obtain ⟨h5, _⟩ := mono j k hjk
   omega
 
 /-- The `chooseStop` winner belongs to the list and is minimal in it. -/

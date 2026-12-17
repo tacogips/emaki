@@ -777,16 +777,14 @@ rich_spans_and_blocks_are_validated_on_bind :: proc(t: ^testing.T) {
 		for b in blocks { append(&s.blocks, b) }
 		return s
 	}
-	good_span := rich.Rich_Span{from = 0, to = 2, font_size = {true, 12}}
+	good_span := rich.Rich_Span{from = 0, to = 2, font_size = {true, 12}, color = {true, {0, 1, 0, 1}}}
 	good_block := rich.Block_Entry{line = 1, layout = {align = .Center, indent = 1}}
-	cases := [][2]bool{}
-	_ = cases
 	bad_spans := [][]rich.Rich_Span{
 		{{from = 2, to = 2}},
 		{{from = 0, to = 99}},
 		{{from = 0, to = 2, font_size = {true, 0}}},
 		{{from = 0, to = 2, font_size = {true, -1}}},
-		{{from = 0, to = 2, color = {true, {0, 1, 0, 1}}}},
+		{{from = 0, to = 2, color = {true, {0, transmute(f32)u32(0x7FC00000), 0, 1}}}},
 	}
 	bad_blocks := [][]rich.Block_Entry{
 		{{line = 1, layout = {}}, {line = 0, layout = {}}},

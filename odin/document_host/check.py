@@ -624,7 +624,7 @@ def mutations_replay(focused):
             tree = OUT / "mutants" / name / which
             shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
                             ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs"))
-            shutil.copytree(ROOT / "vendor", tree / "vendor", symlinks=True)
+            (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
             if which == "mutant":
                 (tree / "odin/document_host" / rel).write_text(src.replace(old, new))
             trees[which] = tree
@@ -642,7 +642,9 @@ PUB_MUTANTS = [
     ("pub_serial_skip", "publication.odin", "s.sample_serial += 1", "s.sample_serial += 2", "serial"),
 ]
 INT_MUTANTS = [
-    ("int_goal_reset", "rows.odin", "x, ok := stop_x(s, row, sel.head)", "x, ok := 0.0, true", "goalX"),
+    ("int_pick_zero", "rows.odin", "x, ok := stop_x(s, row, sel.head)", "x, ok := 0.0, true", "anchor"),
+    ("int_goal_reset", "rows.odin", "head, _ = pick_in_row(s, target, s.pref_x)",
+     "head, _ = pick_in_row(s, target, s.pref_x)\n\t\ts.pref_x = 0", "goalX"),
 ]
 
 
@@ -656,7 +658,7 @@ def mutations_model(focused, mutants, model, extra_argv):
             tree = OUT / "mutants" / name / which
             shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
                             ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs"))
-            shutil.copytree(ROOT / "vendor", tree / "vendor", symlinks=True)
+            (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
             if which == "mutant":
                 (tree / "odin/document_host" / rel).write_text(src.replace(old, new))
             trees[which] = tree
@@ -685,14 +687,15 @@ def mutations_native_overlay():
         fail(f"native mutant: expected exactly one occurrence of {old!r} in {rel}")
     if DRAW_TRACES_CACHE is None:
         DRAW_TRACES_CACHE = draw_traces()
-    traces = DRAW_TRACES_CACHE
+    traces, _ = DRAW_TRACES_CACHE
     env = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": traces}
     test = "document_host_native.host_text_renders_at_1x_and_2x_with_independent_probes"
     for which in ("clean", "mutant"):
         tree = OUT / "mutants" / "native_selection_bg" / which
         shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
                         ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
-        shutil.copytree(ROOT / "vendor", tree / "vendor", symlinks=True)
+        (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+        shutil.copytree(ROOT / "tests/render_frame", tree / "tests/render_frame", symlinks=True)
         if which == "mutant":
             (tree / PKG / rel).write_text(src.replace(old, new))
         proc = run("odin", "test", tree / PKG / "native", "-vet", COLL.replace("=odin", "=" + str(tree / "odin")),
@@ -702,7 +705,12 @@ def mutations_native_overlay():
         if which == "clean":
             finished(proc.stdout, "native mutant clean", 1)
         else:
-            if proc.returncode == 0 or "published highlight" not in proc.stdout:
+            if (proc.returncode == 0 or
+                    not re.search(r"^\[ERROR\].*\[render_test\.odin:\d+:" + re.escape(test.split(".")[1])
+                                  + r"\(\)\] published highlight covers ", proc.stdout, re.MULTILINE) or
+                    re.findall(r"^[ \t]*- (document_host_native\.\S+)", proc.stdout, re.MULTILINE) != [test] or
+                    not re.search(r"^Finished 1 test in [^\n]+\. (?:1 test failed|The test failed)\.$",
+                                  proc.stdout, re.MULTILINE)):
                 fail("native mutant: failure did not name the published highlight probe")
             log("mutation native_selection_bg: rejected with published highlight mismatch")
 

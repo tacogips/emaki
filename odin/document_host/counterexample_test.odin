@@ -1,0 +1,219 @@
+#+test
+package document_host
+
+import "core:math"
+import "core:mem"
+import "core:testing"
+
+// Counterexample boundaries for the pure helpers behind the Lean proofs and
+// the UTF-16 index. Each case is an input the oracle vectors do not emit:
+// non-finite or out-of-lattice coordinates, saturated fit/stack arithmetic,
+// a zero serial, clips that only touch, surrogate-pair interiors, and a
+// failure of the second index allocation (which must free the first).
+
+nan64 :: proc() -> f64 {
+	return transmute(f64)u64(0x7FF8000000000000)
+}
+
+@(test)
+lattice_and_stop_reject_nonfinite_and_out_of_range :: proc(t: ^testing.T) {
+	for bad in ([5]f64{nan64(), math.inf_f64(1), math.inf_f64(-1), LATTICE_LIMIT / LATTICE, -(LATTICE_LIMIT / LATTICE)}) {
+		_, ok := lattice_key(bad)
+		testing.expectf(t, !ok, "lattice_key(%v) must reject", bad)
+	}
+	zero_key, zero_ok := lattice_key(-0.0)
+	testing.expect(t, zero_ok && zero_key == 0)
+
+	stops := []Stop{{byte = 5, x = 10}, {byte = 3, x = 10}}
+	_, ok := choose_stop(stops[:0], 0)
+	testing.expect(t, !ok, "empty stop list")
+	for probe in ([3]f64{nan64(), math.inf_f64(1), math.inf_f64(-1)}) {
+		_, probe_ok := choose_stop(stops, probe)
+		testing.expect(t, !probe_ok, "non-finite probe")
+	}
+	// A single non-finite stop anywhere rejects the whole choice, even last.
+	trailing_nan := []Stop{{byte = 1, x = 0}, {byte = 2, x = nan64()}}
+	_, ok = choose_stop(trailing_nan, 0)
+	testing.expect(t, !ok, "trailing NaN stop")
+	trailing_inf := []Stop{{byte = 1, x = 0}, {byte = 2, x = math.inf_f64(1)}}
+	_, ok = choose_stop(trailing_inf, 0)
+	testing.expect(t, !ok, "trailing infinite stop")
+
+	// Identical distance/byte/secondary: the lower ordinal wins in any order.
+	tied := []Stop{
+		{byte = 7, x = 4, ordinal = 9},
+		{byte = 7, x = 4, ordinal = 3},
+		{byte = 7, x = 4, ordinal = 5},
+	}
+	idx, idx_ok := choose_stop(tied, 4)
+	testing.expect(t, idx_ok && idx == 1)
+	// Equal distance and byte: primary beats secondary regardless of ordinal.
+	mixed := []Stop{
+		{byte = 7, x = 4, secondary = true, ordinal = 0},
+		{byte = 7, x = 4, ordinal = 99},
+	}
+	idx, idx_ok = choose_stop(mixed, 4)
+	testing.expect(t, idx_ok && idx == 1)
+}
+
+@(test)
+fit_and_stack_saturated_boundaries :: proc(t: ^testing.T) {
+	for args in ([6][3]i64{{0, 1, 1}, {1, 0, 1}, {1, 1, 0}, {-1, 1, 1}, {1, -1, 1}, {1, 1, -1}}) {
+		_, _, ok := fit_slot(args[0], args[1], args[2], true)
+		testing.expectf(t, !ok, "fit_slot(%v) must reject", args)
+	}
+	// The i128 intermediate keeps these exact where i64 multiplication wraps.
+	fw, fh, ok := fit_slot(max(i64), max(i64), 1, true)
+	testing.expect(t, ok && fw == 1 && fh == 1)
+	fw, fh, ok = fit_slot(3, max(i64), 1, true)
+	testing.expect(t, ok && fw == 1 && fh == max(i64) / 3)
+	// Without fit the available width is ignored entirely.
+	fw, fh, ok = fit_slot(2, 5, 1, false)
+	testing.expect(t, ok && fw == 2 && fh == 5)
+	// Fitting to a width at or above the natural width changes nothing.
+	fw, fh, ok = fit_slot(4, 7, 400, true)
+	testing.expect(t, ok && fw == 4 && fh == 7)
+
+	sum, sok := stack_step(i64(max(i32)) - 1, 1)
+	testing.expect(t, sok && sum == i64(max(i32)))
+	_, sok = stack_step(i64(max(i32)), 1)
+	testing.expect(t, !sok, "one past the i32 stack limit")
+	sum, sok = stack_step(0, i64(max(i32)))
+	testing.expect(t, sok && sum == i64(max(i32)))
+	_, sok = stack_step(i64(max(i32)), i64(max(i32)))
+	testing.expect(t, !sok)
+	_, sok = stack_step(-1, 1)
+	testing.expect(t, !sok, "negative running total")
+	for h in ([2]i64{0, -3}) {
+		_, sok = stack_step(0, h)
+		testing.expect(t, !sok, "non-positive step")
+	}
+}
+
+@(test)
+admission_and_checked_end_boundaries :: proc(t: ^testing.T) {
+	cur := Identity{lifetime = 1, source_epoch = 2, generation = 3, geometry = 4, text_revision = 5, serial = 6}
+	testing.expect(t, admit(cur, cur, 6, false))
+	testing.expect(t, !admit(cur, cur, 6, true), "used ticket")
+	testing.expect(t, !admit(cur, cur, 5, false), "older serial")
+	testing.expect(t, !admit(cur, cur, 7, false), "newer-than-latest serial")
+	// A zero serial never admits, even when candidate, current and latest agree.
+	zero := cur
+	zero.serial = 0
+	testing.expect(t, !admit(zero, zero, 0, false))
+	// Every identity field participates: flip one at a time.
+	for which in 0 ..< 6 {
+		cand := cur
+		switch which {
+		case 0: cand.lifetime = 9
+		case 1: cand.source_epoch = 9
+		case 2: cand.generation = 9
+		case 3: cand.geometry = 9
+		case 4: cand.text_revision = 9
+		case 5: cand.serial = 9
+		}
+		testing.expectf(t, !admit(cur, cand, cand.serial, false), "identity field %d must participate", which)
+	}
+
+	end, ok := checked_end(max(u64), 0, max(u64))
+	testing.expect(t, ok && end == max(u64))
+	_, ok = checked_end(max(u64), 1, max(u64))
+	testing.expect(t, !ok, "end wraps past u64")
+	end, ok = checked_end(0, max(u64), max(u64))
+	testing.expect(t, ok && end == max(u64))
+	_, ok = checked_end(6, 0, 5)
+	testing.expect(t, !ok, "start past limit even with zero length")
+}
+
+@(test)
+row_window_and_intersection_counterexamples :: proc(t: ^testing.T) {
+	bands := []Band{{y = 0, h = 10}, {y = 10, h = 10}, {y = 20, h = 10}}
+	first, last := row_window(bands[:0], 0, 100)
+	testing.expect(t, first == 0 && last == 0, "no bands")
+	for clip in ([4][2]f64{{nan64(), 10}, {0, nan64()}, {10, 10}, {20, 10}}) {
+		first, last = row_window(bands, clip[0], clip[1])
+		testing.expectf(t, first == 0 && last == 0, "empty/non-finite clip %v", clip)
+	}
+	// Touching edges are excluded on both sides.
+	first, last = row_window(bands, 10, 20)
+	testing.expect(t, first == 1 && last == 2)
+	first, last = row_window(bands, 0, 10)
+	testing.expect(t, first == 0 && last == 1)
+	first, last = row_window(bands, 30, 40)
+	testing.expect(t, first == 3 && last == 3, "clip below all bands")
+	first, last = row_window(bands, -40, 0)
+	testing.expect(t, first == 0 && last == 0, "clip above all bands")
+
+	// Inverted and point boxes are never visible intersections.
+	_, ok := visible_intersection(Box{x0 = 10, y0 = 0, x1 = 0, y1 = 10}, Box{x0 = -5, y0 = 0, x1 = 20, y1 = 10})
+	testing.expect(t, !ok, "inverted box")
+	_, ok = visible_intersection(Box{x0 = 5, y0 = 5, x1 = 5, y1 = 5}, Box{x0 = 0, y0 = 0, x1 = 9, y1 = 9})
+	testing.expect(t, !ok, "point box")
+}
+
+@(test)
+index16_surrogate_combining_and_overflow_counterexamples :: proc(t: ^testing.T) {
+	invalid := []u8{0xff, 0xfe}
+	_, err := index16_build(string(invalid))
+	testing.expect_value(t, err, Error.Invalid_Utf8)
+
+	empty, eerr := index16_build("")
+	testing.expect_value(t, eerr, Error.None)
+	defer index16_destroy(&empty)
+	testing.expect_value(t, floor_prefix(empty, 5), 0)
+	n, nerr := normalize16(empty, {})
+	testing.expect(t, nerr == .None && n.actual == Range16{} && n.from == 0 && n.to == 0)
+
+	// Surrogate pair: units are [0, 2, 3] over bytes [0, 4, 5]; unit 1 is
+	// the pair interior and floors to the scalar start.
+	idx, ierr := index16_build("😀x")
+	testing.expect_value(t, ierr, Error.None)
+	defer index16_destroy(&idx)
+	testing.expect_value(t, floor_prefix(idx, 1), 0)
+	testing.expect_value(t, floor_prefix(idx, 2), 1)
+	// A byte inside the pair floors to its start: units_at(2) is 0.
+	testing.expect_value(t, units_at(idx, 2), u64(0))
+	n, nerr = normalize16(idx, {location = 1, length = 1})
+	testing.expect(t, nerr == .None && n.actual.location == 0 && n.actual.length == 2 && n.from == 0 && n.to == 4)
+	n, nerr = normalize16(idx, {location = 99, length = 0})
+	testing.expect(t, nerr == .None && n.actual.location == 3 && n.actual.length == 0 && n.from == 5 && n.to == 5)
+
+	// Combining acute is its own scalar: units [0, 1, 2, 3], bytes [0, 1, 3, 4].
+	comb, cerr := index16_build("e\u0301x")
+	testing.expect_value(t, cerr, Error.None)
+	defer index16_destroy(&comb)
+	n, nerr = normalize16(comb, {location = 1, length = 1})
+	testing.expect(t, nerr == .None && n.actual.location == 1 && n.actual.length == 1 && n.from == 1 && n.to == 3)
+	n, nerr = normalize16(comb, {location = 2, length = 1})
+	testing.expect(t, nerr == .None && n.actual.location == 2 && n.actual.length == 1 && n.from == 3 && n.to == 4)
+
+	_, err = normalize16(idx, {location = NS_NOT_FOUND, length = 0})
+	testing.expect_value(t, err, Error.Invalid_Data)
+	_, err = normalize16(idx, {location = max(u64) - 1, length = 3})
+	testing.expect_value(t, err, Error.Overflow)
+}
+
+@(test)
+index16_partial_allocation_failure_frees_first_array :: proc(t: ^testing.T) {
+	for ordinal in 1 ..= 2 {
+		track: mem.Tracking_Allocator
+		mem.tracking_allocator_init(&track, context.allocator)
+		f := Faulty{inner = mem.tracking_allocator(&track), fail_at = ordinal, enabled = true}
+		idx, err := index16_build("ab😀", faulty_allocator(&f))
+		testing.expect_value(t, err, Error.Out_Of_Memory)
+		testing.expectf(t, f.hit, "ordinal %d was never requested", ordinal)
+		testing.expect(t, idx.bytes == nil && idx.units == nil)
+		testing.expect_value(t, len(track.allocation_map), 0)
+		testing.expect_value(t, len(track.bad_free_array), 0)
+		mem.tracking_allocator_destroy(&track)
+	}
+	// The unfaulted build through the same tracking allocator is leak-clean.
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	idx, err := index16_build("ab😀", mem.tracking_allocator(&track))
+	testing.expect_value(t, err, Error.None)
+	index16_destroy(&idx)
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}

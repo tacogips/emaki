@@ -272,32 +272,31 @@ run_scenario :: proc(t: ^testing.T, f: ^Faulty, map_a: runtime.Allocator, sink: 
 			f.enabled = true
 		}
 		updates := []heightmap.Text_Update{{line = 0, height = 10}, {line = 1, height = 10}}
-		again_m, me := measure(&h, s1, updates, true)
-		if me != .None || again_m {
-			out.failures += 1
-			if me == .Out_Of_Memory { out.oom += 1 }
-			f.enabled = false
-			s2, se2 := sample(&h)
-			if se2 != .None { out.retries_ok = false } else {
-				// Staged rows survive a resample with identical inputs.
-				if stage_rows(&h, s2, prows) == .None {
-					_, me2 := measure(&h, s2, updates, true)
-					if me2 != .None { out.retries_ok = false }
-				} else {
-					_, me2 := measure(&h, s2, updates, true)
-					if me2 != .None { out.retries_ok = false }
+		// The first measurement can change the height index. A fresh
+		// ticket reuses the staged rows and remains subject to fault injection.
+		for pass in 0 ..< 3 {
+			again, me := measure(&h, s1, updates, true)
+			if me != .None {
+				out.failures += 1
+				if me == .Out_Of_Memory { out.oom += 1 }
+				f.enabled = false
+				s1, se1 = sample(&h)
+				if se1 != .None || stage_rows(&h, s1, prows) != .None {
+					out.retries_ok = false
 				}
+				again, me = measure(&h, s1, updates, true)
+				f.enabled = true
+				if me != .None { out.retries_ok = false; break }
 			}
-			f.enabled = true
-			s1 = s2
-		} else {
-			_ = s1
+			if !again { break }
+			s1, se1 = sample(&h)
+			if pass == 2 || se1 != .None { out.retries_ok = false; break }
 		}
 		// Publish: a consumed ticket needs a fresh sample on retry (the
 		// measured index is reused cleanly).
 		{
 			tk, tkerr := sample(&h)
-			_ = tkerr
+			if tkerr != .None { out.retries_ok = false }
 			runs_a := []dv.Run{{from = 0, to = 3, box = {0, 0, 90, 10}}}
 			runs_b := []dv.Run{{from = 4, to = 7, box = {0, 10, 90, 20}}}
 			geo_rows := []dv.Layout_Row{
@@ -373,6 +372,7 @@ allocation_fault_sweep_every_ordinal :: proc(t: ^testing.T) {
 	base := run_scenario(t, &f, mem.tracking_allocator(&mtrack), &sink)
 	total := f.count
 	testing.expect_value(t, base.failures, 0)
+	testing.expect(t, base.retries_ok)
 	testing.expect(t, base.final_ok, "baseline reaches the final document")
 	testing.expect(t, total > 8, "baseline performs a meaningful number of allocations")
 	testing.expect_value(t, len(track.allocation_map), 0)

@@ -24,6 +24,9 @@ import t_ "../../typography"
 
 Provider_Rec :: struct {
 	image_calls:   int,
+	video_calls:   int,
+	canvas_calls:  int,
+	custom_calls:  int,
 	fail_image:    bool,
 	last_id:       u64,
 	last_selected: bool,
@@ -62,6 +65,30 @@ record_only_image :: proc(user: rawptr, request: ^Block_Request, image: rich.Ima
 	rec.image_calls += 1
 	record_request(rec, request)
 	rec.last_src = image.src
+	return .Drawn
+}
+
+record_only_video :: proc(user: rawptr, request: ^Block_Request, video: rich.Video) -> Provider_Result {
+	rec := (^Provider_Rec)(user)
+	rec.video_calls += 1
+	record_request(rec, request)
+	rec.last_src = video.src
+	return .Drawn
+}
+
+record_only_canvas :: proc(user: rawptr, request: ^Block_Request, canvas: rich.Canvas) -> Provider_Result {
+	_ = canvas
+	rec := (^Provider_Rec)(user)
+	rec.canvas_calls += 1
+	record_request(rec, request)
+	return .Drawn
+}
+
+record_only_custom :: proc(user: rawptr, request: ^Block_Request, custom: rich.Custom) -> Provider_Result {
+	_ = custom
+	rec := (^Provider_Rec)(user)
+	rec.custom_calls += 1
+	record_request(rec, request)
 	return .Drawn
 }
 
@@ -144,6 +171,44 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 	testing.expect_value(t, provider_action_for(Providers{image = record_image}, probe_img), provider_action.Call_Image)
 	bad_el := rich.Rich_Element{id = 2}
 	testing.expect_value(t, provider_action_for(Providers{}, bad_el), provider_action.Failed)
+	// Every concrete kind dispatches only to its own typed proc; a proc for
+	// a different kind must not cover it.
+	probe_vid := rich.Rich_Element{id = 11, media = rich.Video{src = "v"}}
+	probe_can := rich.Rich_Element{id = 12, media = rich.Canvas{}}
+	probe_cus := rich.Rich_Element{id = 13, media = rich.Custom{}}
+	testing.expect_value(t, provider_action_for(Providers{}, probe_vid), provider_action.Placeholder)
+	testing.expect_value(t, provider_action_for(Providers{image = record_image}, probe_vid), provider_action.Placeholder)
+	testing.expect_value(t, provider_action_for(Providers{video = record_only_video}, probe_vid), provider_action.Call_Video)
+	testing.expect_value(t, provider_action_for(Providers{}, probe_can), provider_action.Placeholder)
+	testing.expect_value(t, provider_action_for(Providers{canvas = record_only_canvas}, probe_can), provider_action.Call_Canvas)
+	testing.expect_value(t, provider_action_for(Providers{}, probe_cus), provider_action.Placeholder)
+	testing.expect_value(t, provider_action_for(Providers{custom = record_only_custom}, probe_cus), provider_action.Call_Custom)
+	testing.expect_value(t, provider_action_for(Providers{image = record_image, video = record_only_video, canvas = record_only_canvas, custom = record_only_custom}, bad_el), provider_action.Failed)
+
+	// Emit guards fail closed before any GPU call: nil request, renderer or
+	// encoder is a failure, a zero-size bounds is a no-op success, and an
+	// unselected outline needs no encoder at all.
+	{
+		dummy_r: gpu.Renderer
+		dummy_e: gpu.Encoder
+		guard_req := Block_Request{renderer = &dummy_r, encoder = &dummy_e}
+		guard_req.media.clip = {1, 1, 10, 10}
+		testing.expect(t, !emit_block_quad(nil, {0, 0, 5, 5}, PLACEHOLDER_COLOR))
+		no_renderer := guard_req
+		no_renderer.renderer = nil
+		testing.expect(t, !emit_block_quad(&no_renderer, {0, 0, 5, 5}, PLACEHOLDER_COLOR))
+		no_encoder := guard_req
+		no_encoder.encoder = nil
+		testing.expect(t, !emit_block_quad(&no_encoder, {0, 0, 5, 5}, PLACEHOLDER_COLOR))
+		testing.expect(t, emit_block_quad(&guard_req, {0, 0, 0, 5}, PLACEHOLDER_COLOR), "zero width is a no-op")
+		testing.expect(t, emit_block_quad(&guard_req, {0, 0, 5, 0}, PLACEHOLDER_COLOR), "zero height is a no-op")
+		testing.expect(t, !emit_placeholder(&no_encoder), "placeholder without encoder fails closed")
+		testing.expect(t, emit_selected_outline(&no_encoder), "unselected outline is a no-op")
+		selected_req := guard_req
+		selected_req.selected = true
+		selected_req.encoder = nil
+		testing.expect(t, !emit_selected_outline(&selected_req), "selected outline without encoder fails closed")
+	}
 
 	h: host.Host
 	testing.expect_value(t, host.host_init(&h), host.Error.None)
@@ -382,6 +447,35 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 			"unknown id with nil encoder must fail closed")
 		testing.expect_value(t, s.provider_fallbacks, fb0 + 1)
 		testing.expect_value(t, rec.image_calls, calls2)
+		// Video dispatch through the same Media_Draw entry: the video
+		// element (id 4, marker bytes 5..8) is the current selection, so a
+		// Drawn result still fails closed when the selected outline has no
+		// encoder to emit into. The typed proc must run exactly once.
+		{
+			s.providers = Providers{user = &rec, video = record_only_video}
+			s.media_ctx.renderer = dummy
+			vid_draw := rp.Media_Draw {
+				request  = rp.Media_Request{id = 4, slot = slot, clip = clip, clip_px = clip_px, logical = {100, 60}, pixels = {200, 120}, scale = {2, 2}},
+				renderer = dummy,
+			}
+			vcalls0, vpcalls0 := rec.video_calls, s.provider_calls
+			testing.expect(t, !probe(rawptr(&s.media_ctx), nil, &vid_draw),
+				"selected video Drawn without encoder must fail closed at the outline")
+			testing.expect_value(t, rec.video_calls, vcalls0 + 1)
+			testing.expect_value(t, s.provider_calls, vpcalls0 + 1)
+			testing.expect(t, rec.last_id == 4 && rec.last_selected && rec.last_from == 5 && rec.last_to == 8 && rec.last_src == "clip" &&
+				rec.last_renderer == dummy && rec.last_clip == clip,
+				"video Block_Request must carry the embedded request and selection")
+			// With no video proc the same element takes the placeholder
+			// path, which also fails closed without an encoder and must
+			// not call the video proc.
+			s.providers = Providers{user = &rec, image = record_only_image}
+			fb1 := s.provider_fallbacks
+			testing.expect(t, !probe(rawptr(&s.media_ctx), nil, &vid_draw),
+				"nil video provider placeholder without encoder must fail closed")
+			testing.expect_value(t, rec.video_calls, vcalls0 + 1)
+			testing.expect_value(t, s.provider_fallbacks, fb1 + 1)
+		}
 		s.providers = saved_providers
 		s.prepared_epoch = saved_epoch
 		s.media_ctx.renderer = saved_ctx_renderer

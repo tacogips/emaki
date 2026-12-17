@@ -116,7 +116,7 @@ def rowWindowVec (t b : Int) : String :=
 def windowVectors : List String :=
   (List.range 12).flatMap (fun ti =>
     (List.range 13).map (fun bi =>
-      rowWindowVec ((ti : Int) * 5 - 10) ((bi : Int) * 5 - 10)))
+      rowWindowVec (Int.ofNat ti * 5 - 10) (Int.ofNat bi * 5 - 10)))
 
 def enc (v : Int) : Nat := (v + 1000).toNat
 
@@ -133,11 +133,11 @@ def interVec (ax0 ay0 ax1 ay1 bx0 by0 bx1 by1 : Int) : String :=
 def interVectors : List String := [
   interVec 0 0 10 10 5 5 20 20,
   interVec 0 0 10 10 10 0 20 10,
-  interVec -5 -5 5 5 0 0 3 3,
+  interVec (-5) (-5) 5 5 0 0 3 3,
   interVec 0 0 0 0 0 0 10 10,
   interVec 5 5 5 9 0 0 10 10,
   interVec 0 0 10 10 20 20 30 30,
-  interVec -10 0 -5 10 -20 -10 0 10,
+  interVec (-10) 0 (-5) 10 (-20) (-10) 0 10,
   interVec 3 3 3 3 3 3 3 3,
 ]
 
