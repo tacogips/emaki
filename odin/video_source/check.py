@@ -30,6 +30,13 @@ PKG = ROOT / "odin/video_source"
 PYTHON = [sys.executable, "-B"]
 
 
+def under_raven(path, *, direct=False):
+    # A checkout can link its evidence root to per-checkout SSD storage.
+    base = (ROOT / ".raven").resolve(strict=True)
+    actual = path.resolve(strict=True)
+    return actual.parent == base if direct else base in actual.parents
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)
@@ -125,7 +132,7 @@ class Gate:
     def helper(self, stage, name, *markers):
         out, _ = self.run(stage, [*PYTHON, PKG / f"verify_{name}.py"], *markers, timeout=3600)
         work = Path(out.splitlines()[0])
-        require(work.resolve().parent == ROOT / ".raven" and work.is_dir(), "invalid helper directory")
+        require(work.is_dir() and not work.is_symlink() and under_raven(work, direct=True), "invalid helper directory")
         return work, out
 
     def logic(self):
@@ -274,7 +281,7 @@ def main() -> int:
         print("FAIL: verification harness is incomplete", file=sys.stderr)
         return 1
     try:
-        require(evidence.resolve().is_relative_to(ROOT / ".raven"), "use evidence under .raven")
+        require(under_raven(evidence), "use evidence under .raven")
         root = subprocess.check_output(["python3", "-B", "scripts/odin_paths.py"], cwd=ROOT, text=True, timeout=30).strip()
         with tempfile.TemporaryDirectory(prefix="run.", dir=root) as run:
             Gate(evidence, environment(Path(run))).verify()

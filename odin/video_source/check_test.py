@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from check import Gate
+from check import Gate, under_raven
 
 CHECK = Path(__file__).with_name("check.py")
 
@@ -18,6 +18,25 @@ class PreflightNegativeControls(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="video-preflight-")
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def test_external_evidence_root_and_escape(self):
+        storage = self.root / "external volume"
+        storage.mkdir()
+        link = self.root / ".raven"
+        link.symlink_to(storage, target_is_directory=True)
+        child = link / "run"
+        child.mkdir()
+        nested = child / "commands"
+        nested.mkdir()
+        escape = child / "escape"
+        escape.symlink_to(self.root, target_is_directory=True)
+        with patch("check.ROOT", self.root):
+            self.assertTrue(under_raven(child, direct=True))
+            self.assertTrue(under_raven(child.resolve(), direct=True))
+            self.assertTrue(under_raven(nested))
+            self.assertFalse(under_raven(nested, direct=True))
+            self.assertFalse(under_raven(escape))
+            self.assertFalse(under_raven(link))
 
     def run_check(self, value, check=CHECK):
         env = os.environ.copy()

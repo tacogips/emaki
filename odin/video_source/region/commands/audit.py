@@ -351,7 +351,7 @@ if __name__ == "__main__":
     from check import audit_quint_output, run_stage
 
     destination = Path(sys.argv[1])
-    if not destination.is_absolute() or not destination.resolve().is_relative_to(Path(__file__).resolve().parents[4] / ".raven"):
+    if not destination.is_absolute() or not destination.parent.resolve(strict=True).is_relative_to((Path(__file__).resolve().parents[4] / ".raven").resolve(strict=True)):
         raise ValueError("expected evidence path under .raven")
     destination.mkdir(mode=0o700)
     verify(destination, run_stage, audit_quint_output)

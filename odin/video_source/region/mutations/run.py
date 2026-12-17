@@ -170,7 +170,7 @@ if __name__ == "__main__":
     if out is None:
         out = Path(tempfile.mkdtemp(prefix="skip-controls.", dir=ROOT / ".raven"))
     else:
-        require(out.is_absolute() and out.resolve().is_relative_to(ROOT / ".raven"), "invalid evidence path")
+        require(out.is_absolute() and out.parent.resolve(strict=True).is_relative_to((ROOT / ".raven").resolve(strict=True)), "invalid evidence path")
         out.mkdir(mode=0o700)
     print(out, flush=True)
     with tempfile.TemporaryDirectory(prefix="run.", dir=root) as scratch:
