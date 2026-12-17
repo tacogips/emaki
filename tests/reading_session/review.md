@@ -4,41 +4,52 @@
 
 **Approved (`approved: true`)**.
 
-Every blocking finding from the prior rejected review has been resolved in `odin/rich_editor` and `tests/reading_session`, verified by direct code inspection, and backed by a fresh passing foreground run (`.raven/reading-session-check.log`, `.raven/reading-session.krnvzzy7/manifest.json`) that postdates all working-tree edits and passes all nine `check.py` stages plus the separate rich-editor and package regression suite with zero failures and zero skipped checks.
-
-## Fresh Evidence Audited
-
-All modified source files have modification timestamps `<= 2026-12-18 02:49:55`. The fresh verification run completed at `2026-12-18 03:07:38` (`manifest.json`) and `2026-12-18 03:16:29` (`.raven/reading-session-check.log`).
-
-| Check | Command / Path | Exit | Result |
-| --- | --- | ---: | --- |
-| Build Raven | `mise run build:port-raven` (`.raven/reading-session-check.log:1-7`) | 0 | `.raven/raven` built |
-| Reading session suite | `mise exec -- python -B tests/reading_session/check.py` (`READING_SESSION_EVIDENCE=.raven/reading-session.krnvzzy7`) | 0 | `manifest.json` valid: `complete: true`, `failures: []`, `skipped: []`, exact 9 stage keys mapped to distinct nonempty relative logs under `stages/` |
-| `lean` | `stages/lean.log` (480 B) | 0 | `Session.lean`: 144 declarations, 47 theorems, only `propext/Classical.choice/Quot.sound` |
-| `vectors` | `stages/vectors.log` (1999 B) | 0 | `Vectors.lean`: 170 declarations, 69 theorems; 17/17 Odin vector/key/session/GPU tests passed inline with `-vet` and memory tracking |
-| `quint` | `stages/quint.log` (1294 B) | 0 | `session.qnt` typechecked; 15/15 named `--backend rust` tests (`seed=12345`) passed with 15 ITF traces |
-| `replay` | `stages/replay.log` (2983 B) | 0 | 15 named traces + 2 trace-tampering controls (`abandonWake` step 5 `x.deferred`, `newestFirst` step 8 `x.w.credits` rejected & restored) + 100 random traces (`leaks=0 bad_frees=0`) |
-| `debug` | `stages/debug.log` (929 B) | 0 | 115/115 `odin/rich_editor` tests passed inline (`-vet -debug`, `MTL_DEBUG_LAYER=1`, memory tracking) |
-| `speed` | `stages/speed.log` (930 B) | 0 | 115/115 `odin/rich_editor` tests passed inline (`-vet -o:speed`, `MTL_DEBUG_LAYER=1`, memory tracking) |
-| `consumer` | `stages/consumer.log` (473 B) | 0 | External consumer compiled with `-vet` and verified `Invalid/ok=false/safe=true` on nil panel |
-| `native` | `stages/native.log` (6312 B) | 0 | 7/7 `test_native_evidence.py` tests; real Darwin/Metal `EmakiReader` (`MTL_DEBUG_LAYER=1`) passed `main` (Japanese text replacement, exact order, `N`/`N+1` settled frames), `empty-second-window`, `resize`, `handler-error`, `timeout`, `early-close`, destroy; physical painter-pin quarantine run (SHA-256 `af865387...` confirmed against current `window.odin`) passed all 5 quarantine assertions and strict `audit_app` checks |
-| `mutations` | `stages/mutations.log` (3956 B) | 0 | Pristine pass (exit 0) -> epoch-check mutation failed with exact predicted `session_eligible`/`session_observe`/`credits`/`last_seq` mismatches (exit 1) -> restored pass (exit 0) |
-| Regression | `mise run test:rich-editor ::: verify:packages` (`.raven/reading-session-check.log:41-3533`) | 0 | 4096 Rust parity checks (debug+speed), 534 Darwin files / 0 native GPU refs in portable packages, `Editor.lean` (245 decls / 157 theorems), `editor.qnt` (8/8 named + 100 random replay + 1000-sample rust run), 115/115 rich-editor tests (debug+speed, `MTL_DEBUG_LAYER=1`, memory tracking) |
+Both blocking defects from the prior review (`99edac5`, commit *Wake parked reading frames and close failed sessions with isolated regression checks*) are fixed in production code, covered by deterministic unit tests in `VECTOR_TESTS`, and guarded by pristine/mutant/restored mutation controls in `tests/reading_session/check.py`. A fresh foreground verification run on current HEAD (`reading-session-check.log`, `reading-session.42z7jeve/manifest.json`) exited `0` across Raven build, all nine `check.py` stages (including real Darwin/Metal windows, physical painter-pin quarantine, and 3 mutation controls), and the full `test:rich-editor ::: verify:packages` regression suite.
 
 ## Resolution of Prior Blocking Findings
 
-1. **Pinned-painter teardown retention (`odin/rich_editor/window.odin:733-752`)**: Resolved. `.Painter` is cleared from `h.up` only when `rp.painter_destroy(&h.painter) == .None`, and `gtext.painter_destroy(&h.tp)` executes only when `.Painter not_in h.up`. Verified by `session_pinned_teardown_retention` on Metal and the physical quarantine control in `stages/native.log`.
-2. **Pin-settlement damage acknowledgement (`odin/rich_editor/window.odin:487-527`)**: Resolved. `drain_slots` now passes `settled_ok` (requiring both GPU completion and `rp.submit`/`rp.complete` success) to `frame_finished(h.panel, gen, settled_ok)` and `session_on_retire`, and marks `h.leaked = true` if `rp.complete` fails. Verified by `session_drain_pin_damage` on Metal.
-3. **Residual resources and inconsistent GPU counters (`odin/rich_editor/window.odin:163-174`, `odin/rich_editor/reading_session.odin:329-341`)**: Resolved. `run_window_impl` treats any `h.up != {}` as `h.leaked = true` (quarantining `Host` and keeping the panel pinned) and snapshots `sess.up_remaining`. `session_finish` marks `Unsafe` (`safe = false`) on `sess.up_remaining`, `result.gpu.finished != result.gpu.submitted`, or `u64(result.gpu.completed) + u64(result.gpu.failed) != u64(result.gpu.finished)`. Verified by `session_finish_unsafe_counters`.
-4. **Reentrant `host_focus` under `h.busy` (`odin/rich_editor/window.odin:386-408`)**: Resolved. When `h.session != nil && h.busy && !h.session.state.closed && !h.session.frozen`, `host_focus` latches `.Interrupted`, calls `fail(h, .Closed)`, and returns without calling `resample(h)`, matching `host_resize`. Verified by `session_reentrant_focus_resize`.
-5. **Public API boundary (`odin/rich_editor/{reading_session,reading,window}.odin`)**: Resolved. `Host`, `Host_Slot`, `Up_Item`, `run_window_impl`, `invoke_reading_key`, `session_service`, `session_expired`, `session_finish`, `session_args_check`, `session_stop`, `session_ticket_equal`, and `session_eligible` are `@(private)`. No Metal handles, GPU resources, or mutable `Host` internals are exposed publicly.
-6. **Post-handler liveness revalidation and duplicate display wake (`odin/rich_editor/reading_session.odin:570-585`, `odin/rich_editor/window.odin:798-808`)**: Resolved. After `invoke_reading_key`, `session_service` revalidates host/window/panel liveness and pin state before demanding display and suppresses redundant `window.request_display` when `w.dirty || w.deferred_display` is already queued; `service_tick` applies the same queued/waiting suppression for finite sessions while preserving the `h.session == nil` path unchanged.
-7. **Test coverage and replay error-counter fidelity (`odin/rich_editor/{reading_test,reading_session_test}.odin`, `tests/reading_session/{session.qnt,replay/main.odin,check.py}`)**: Resolved.
-   - `reader_key_map_full` covers Shift-Space, repeat-allowed and non-repeat keys, `.Control`/`.Option`/`.Command` rejection, and non-`.Down` rejection.
-   - `reading_session_test.odin` adds and runs in `VECTOR_TESTS`: `session_timer_and_input_suppression`, `session_allocator_failure`, `session_preflight_busy_nested` (including literal nested `Reading_Handler` reentrancy), `session_finish_unsafe_counters`, `session_reentrant_focus_resize`, `session_pinned_teardown_retention`, and `session_drain_pin_damage`.
-   - `session.qnt` (`doRetireErr`, `inv_retired`, `failedOlderSlotTest`) and `replay/main.odin` (`apply_retire`) now match Gekko's `gpu_record` accounting (incrementing `finished` and `failedCnt`, advancing `submitted` for encoded slots, and incrementing `completed` only on success).
+### 1. Capacity-pressure `defer_frame` deadlock in `service_tick` and `session_service` — **Resolved**
 
-## Scope and Workspace Check
+- **Locations**: `odin/rich_editor/window.odin:631-640`, `851-862`; `odin/rich_editor/reading_session.odin:630-640`; `odin/rich_editor/reading_session_test.odin:1164-1234`, `1263-1285`; `tests/reading_session/check.py:49-51`, `350-353`.
+- **Verified fix**:
+  - Both `service_tick` (`window.odin:857-862`) and `session_service` post-handler wake (`reading_session.odin:635-640`) now define actively queued Gekko display state as `(w.dirty && w.frame_deferral != .Waiting) || w.deferred_display`, so a Gekko-parked `.Waiting` window is never misclassified as queued.
+  - Both paths evaluate `!queued` / `!display_queued` *before* calling `display_wake(...)`, preventing a suppressed wake from consuming and dropping `h.frames.deferred`.
+  - Reentrant `h.busy` deferral in `host_draw` (`window.odin:633-638`) now sets `h.frames.deferred = true` only when `h.session != nil`, preserving finite-session clean no-op presentation wakeup while leaving ordinary readers unchanged.
+- **Verified oracles**:
+  - `session_service_waiting_wakeup`, `session_host_draw_busy_deferred`, and `session_post_handler_waiting_wakeup` are wired into `VECTOR_TESTS` and ran in `vectors`, `debug`, and `speed`.
+  - The `wake` mutation control in `stage_mutations` reverts `(h.win.dirty && h.win.frame_deferral != .Waiting)` to `h.win.dirty` in an isolated `snapshot_odin` mirror and confirms `session_service_waiting_wakeup` fails with `expected win.frame_deferral to be None, got Waiting` and `expected ctx.displays to be 1, got 0`, then passes upon restoration.
 
-- `git status` confirms all modified files are confined to `odin/rich_editor` and `tests/reading_session`; no vendor, workflow, or dependency edits and no commits or pushes were made.
-- Minor non-blocking note: `reader_key_map_full` asserts that key codes `123`, `115`, and `119` decode on non-repeat and fail on repeat without also asserting their specific enum tags (`.Previous`, `.First`, `.Last`), though `reading.odin:23-26` maps them directly. Not a blocker.
+### 2. Missing close request when `sess.state.failed` latches without `h.failed` — **Resolved**
+
+- **Locations**: `odin/rich_editor/reading_session.odin:497-516`, `547-552`, `605-610`, `619-629`; `odin/rich_editor/reading_session_test.odin:1238-1259`, `1288-1309`; `tests/reading_session/check.py:50-51`, `354-357`.
+- **Verified fix**:
+  - `session_service` now calls `if !w.stopped { window.request_close(w) }` on entry when `h.failed || sess.state.failed` (`reading_session.odin:501-503`), after post-activation `resample` failure when `!sess.frozen` (`548-550`), after `session_key_done` exhaustion/overflow (`606-608`), and on post-handler liveness/pin-loss failure (`625-627`).
+  - Because `host_init` arms the repeating service timer before the first draw and `service_tick` calls `session_service(h)` before checking `timer_needed(h)`, any failure latched asynchronously (including `session_invalidate` epoch overflow in `host_resize`) now closes the live window before the timer invalidates.
+- **Verified oracles**:
+  - `session_service_failed_requests_close` and `session_post_handler_pin_loss_close` are wired into `VECTOR_TESTS` and ran in `vectors`, `debug`, and `speed`.
+  - The `close` mutation control in `stage_mutations` removes the `if !w.stopped { window.request_close(w) }` guard in `reading_session.odin` and confirms `session_service_failed_requests_close` fails with `expected win.stopped to be true` and `expected win.reason to be Requested`, then passes upon restoration.
+
+## Fresh Verification Evidence Audited
+
+All code files in `odin/rich_editor` and `tests/reading_session` have modification timestamps `<= 2026-12-18 06:30:07` (`tests.md` `06:34:17`). The fresh foreground verification run executed strictly afterward (`stages/lean.log` `06:35` through `manifest.json` `06:40:51`, full regression `reading-session-check.log` `06:48:56`). Scope check confirms `99edac5` touched only `odin/rich_editor` and `tests/reading_session` with no vendor, dependency, or workflow edits.
+
+| Check | Command / Evidence Path | Exit | Result |
+| --- | --- | ---: | --- |
+| Build Raven | `mise run build:port-raven` (`reading-session-check.log:1-7`) | 0 | `.raven/raven` built |
+| Reading session suite | `mise exec -- python -B tests/reading_session/check.py` (`READING_SESSION_EVIDENCE=.../reading-session.42z7jeve`) | 0 | `manifest.json` valid: `complete: true`, `failures: []`, `skipped: []`, exact 9 distinct nonempty relative stage logs |
+| `lean` | `stages/lean.log` (520 B) | 0 | `Session.lean`: 144 decls, 47 theorems, only `propext/Classical.choice/Quot.sound` |
+| `vectors` | `stages/vectors.log` (2504 B) | 0 | `Vectors.lean`: 170 decls, 69 theorems; 27/27 Odin vector/session/key/GPU/review-oracle tests passed inline with `-vet` and memory tracking |
+| `quint` | `stages/quint.log` (1354 B) | 0 | `session.qnt` typechecked; 15/15 named `--backend rust` tests (`seed=12345`), 15 ITF traces |
+| `replay` | `stages/replay.log` (3233 B) | 0 | 15 named traces + 2 tamper controls (`abandonWake` step 5 `x.deferred`, `newestFirst` step 8 `x.w.credits`) + 100 random traces (`leaks=0 bad_frees=0`) |
+| `debug` | `stages/debug.log` (949 B) | 0 | 125/125 `odin/rich_editor` tests passed inline (`-vet -debug`, `MTL_DEBUG_LAYER=1`, memory tracking) |
+| `speed` | `stages/speed.log` (951 B) | 0 | 125/125 `odin/rich_editor` tests passed inline (`-vet -o:speed`, `MTL_DEBUG_LAYER=1`, memory tracking) |
+| `consumer` | `stages/consumer.log` (1409 B) | 0 | External public consumer compiled with `-vet`, passed all 7 preflight rejections + panel integrity + repeatable destroy |
+| `native` | `stages/native.log` (7490 B) | 0 | 10/10 evidence unit tests; real Darwin/Metal `EmakiReader` (`MTL_DEBUG_LAYER=1`, single `Focus.app` activation handoff) passed all 6 scenarios with zero `FOCUS_LOST` and exact latch sites (`handler_error`, `service_timeout`, `close_native`); physical painter-pin quarantine run (SHA-256 `8b8dc8eb...` verified against current `window.odin` + hold) passed all 5 quarantine assertions |
+| `mutations` | `stages/mutations.log` (10937 B) | 0 | Isolated `snapshot_odin` mirror verified all 3 controls (`epoch`, `wake`, `close`): pristine pass (exit 0) -> exact diagnostic mutation failure (exit 1) -> restored pass (exit 0) with unchanged SHA-256 |
+| Regression | `mise run test:rich-editor ::: verify:packages` (`reading-session-check.log:41-3532`) | 0 | 4096 Rust key parity checks (debug+speed, Metal validation), 534 Darwin files / 0 native GPU refs in portable packages, `Editor.lean` (245/157), `editor.qnt` (8/8 named + 2 replay tests + IME regression + 100 random replay + 1000-sample rust run), 125/125 rich-editor tests (debug+speed, `MTL_DEBUG_LAYER=1`, memory tracking) |
+
+## Additional Requirements Verified
+
+- **Focus ownership**: Zero AppKit activation or window-ordering calls in `odin/rich_editor/`. Initial activation waits on Gekko's `w.native_state.focus.effective` with the original deadline running; post-activation focus loss interrupts across non-busy, busy, and in-handler paths; `tests/macos_activation/foreground.py` hands activation once without retries or simulated focus.
+- **Public API, encapsulation, and ordinary-reader preservation**: `Host`, `Host_Slot`, `Up_Item`, `run_window_impl`, `invoke_reading_key`, `Reading_Session`, `session_service`, `session_finish`, and trace internals remain `@(private)`. `run_reader` and `replace_reading` are preserved with no behavior changes in uninstrumented readers and no new per-frame heap allocations.
+- **Fail-closed safety vs. success reporting**: `session_finish` reports `ok` separately from `safe`, quarantines leaked/pinned teardown while keeping `p.adapters` pinned, and rejects inconsistent Gekko counters, GPU errors, or drain timeouts as `.Unsafe` (`safe = false`).

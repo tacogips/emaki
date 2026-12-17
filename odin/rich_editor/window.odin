@@ -84,6 +84,7 @@ Host :: struct {
 	timer_block:  ^NS.Block,
 	timer_dead:   bool,
 	busy:         bool,
+	in_handler:   bool, // a Reading_Handler invocation is on the stack (see invoke_reading_key)
 	failed:       bool,
 	leaked:       bool,
 	err:          Error,
@@ -286,7 +287,7 @@ resample :: proc(h: ^Host) {
 	if h.session != nil && r.err != .None && !h.failed {
 		// Finite runs fail on configuration errors even where the ordinary
 		// path's fail_on is selective.
-		session_latch(h.session, .Host)
+		session_latch_at(h.session, .Host, "resample_host")
 		fail(h, r.err)
 	}
 	// An unchanged viewport is silent: resampling before a key equivalent that the panel then
@@ -366,12 +367,19 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	h.metrics = metrics
 	h.have_metrics = true
 	if h.session != nil {
-		if h.busy && !h.session.state.closed && !h.session.frozen {
-			// A resize delivered reentrantly from inside a client callback
-			// (the service tick or draw holds h.busy) interrupts the finite
-			// session and suppresses nested panel work.
-			session_latch(h.session, .Interrupted)
+		if h.in_handler && !h.session.state.closed && !h.session.frozen {
+			// A resize delivered reentrantly from inside the reading
+			// handler interrupts the finite session and suppresses
+			// nested panel work (design: "inside a handler").
+			session_latch_at(h.session, .Interrupted, "resize_handler")
 			fail(h, .Closed)
+			return
+		}
+		if h.busy {
+			// Draw/service context (not the handler): new geometry
+			// invalidates the epoch now, but resampling is deferred to
+			// the owning draw/service path, which re-reads h.metrics.
+			session_invalidate(&h.session.state)
 			return
 		}
 		// New published geometry invalidates the epoch even at equal generation.
@@ -383,15 +391,53 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	}
 }
 
+when TRACE_READING {
+	// Snapshot the first loss at delivery. After teardown the window
+	// no longer exists and AppKit activation may have changed.
+	@(private)
+	trace_focus_loss :: proc(s: ^Reading_Session, w: ^window.Window) {
+		if w == nil || s == nil || !s.seen_active || s.frozen || s.state.closed ||
+		   s.trace.lost_focus {return}
+		cls := intrinsics.objc_find_class("NSApplication")
+		app := intrinsics.objc_send(^NS.Object, (^NS.Object)(rawptr(cls)), "sharedApplication")
+		s.trace.lost_focus = true
+		s.trace.lost = w.native_state.focus
+		s.trace.app_active = intrinsics.objc_send(bool, app, "isActive")
+	}
+}
+
 host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	h := (^Host)(user)
 	if h.failed {
 		return
 	}
+	when TRACE_READING {
+		if !active {trace_focus_loss(h.session, w)}
+	}
 	h.active = active
-	if h.session != nil && h.busy && !h.session.state.closed && !h.session.frozen {
-		session_latch(h.session, .Interrupted)
-		fail(h, .Closed)
+	if h.in_handler {
+		// Reentrant focus from inside the reading handler: never
+		// resample mid-handler. A finite run latches interruption
+		// (mirrors host_resize); an ordinary run defers resampling to
+		// the next non-busy hook, with h.active already recorded above.
+		if h.session != nil && !h.session.state.closed && !h.session.frozen {
+			session_latch_at(h.session, .Interrupted, "focus_handler")
+			fail(h, .Closed)
+		}
+		return
+	}
+	if h.busy {
+		// Draw/service context (not the handler): record the focus
+		// transition and defer resampling to the owning path. A loss
+		// after first activation still interrupts the finite session.
+		if h.session != nil && !h.session.state.closed && !h.session.frozen {
+			if active {
+				h.session.seen_active = true
+			} else if h.session.seen_active {
+				session_latch_at(h.session, .Interrupted, "focus_busy_loss")
+				fail(h, .Closed)
+			}
+		}
 		return
 	}
 	if h.session != nil && !h.session.state.closed && !h.session.frozen {
@@ -399,7 +445,7 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 			h.session.seen_active = true
 		} else if h.session.seen_active {
 			// Once active, focus loss interrupts the finite session.
-			session_latch(h.session, .Interrupted)
+			session_latch_at(h.session, .Interrupted, "focus_loss")
 			fail(h, .Closed)
 			return
 		}
@@ -584,6 +630,12 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	if h.busy {
 		h.nested += 1
+		if h.session != nil {
+			// Preserve deferred demand: a finite no-op presentation may
+			// leave the panel clean, and only `deferred` lets the service
+			// tick wake a `.Waiting` window once capacity returns.
+			h.frames.deferred = true
+		}
 		return window.defer_frame(w)
 	}
 	if .Painter not_in h.up || f.renderer != h.renderer || f.pass == nil || f.command_buffer == nil {
@@ -698,7 +750,7 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 		h.session.close_hooks += 1
 		h.session.close_reason = reason
 		if reason == .Native_Closed && !h.session.state.closed {
-			session_latch(h.session, .Interrupted)
+			session_latch_at(h.session, .Interrupted, "close_native")
 		}
 	}
 	if h.panel != nil && h.panel.media_attached && h.panel.media_observer.closing != nil {
@@ -781,7 +833,7 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	context = h.ctx
 	NS.scoped_autoreleasepool()
-	if h.win == nil || h.busy || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
+	if h.win == nil || h.busy || h.win.in_draw || h.win.depth > 0 || !h.win.callbacks || h.frames.closing || h.panel == nil || h.panel.busy != 0 || h.bridge.in_delivery {
 		return
 	}
 	h.busy = true
@@ -798,9 +850,15 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	if !h.failed && h.win != nil {
 		if h.session != nil {
 			waiting := !h.session.frozen && !h.session.state.failed && !h.session.state.closed
-			queued := h.win.dirty || h.win.deferred_display
-			if waiting && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) && !queued {
-				window.request_display(h.win)
+			// Gekko pairs `.Waiting` with dirty=true, but a parked window
+			// is not queued: only request_display clears `.Waiting`. Check
+			// queue state before display_wake so a suppressed wake never
+			// consumes `deferred`.
+			queued := (h.win.dirty && h.win.frame_deferral != .Waiting) || h.win.deferred_display
+			if waiting && !queued {
+				if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+					window.request_display(h.win)
+				}
 			}
 		} else if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
 			window.request_display(h.win)

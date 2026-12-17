@@ -263,6 +263,7 @@ session_args_check :: proc(
 // ---------------------------------------------------------------------------
 // Run-owned session context (borrowed by Host through return only)
 
+@(private)
 Session_Cause :: enum {
 	None,
 	Handler,
@@ -272,6 +273,7 @@ Session_Cause :: enum {
 	Device,
 }
 
+@(private)
 Reading_Session :: struct {
 	trace:                  Reading_Trace,
 	state:                  Session_State,
@@ -281,6 +283,7 @@ Reading_Session :: struct {
 	budget_ns:              i64,
 	start:                  time.Tick,
 	cause:                  Session_Cause,
+	latch_site:             string, // static label of the first latch; trace evidence only
 	seen_active:            bool,
 	frozen:                 bool,
 	close_hooks:            int,
@@ -301,11 +304,18 @@ session_expired :: proc(sess: ^Reading_Session) -> bool {
 	return time.tick_since(sess.start) >= time.Duration(sess.budget_ns)
 }
 
-session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
+@(private)
+session_latch_at :: proc(sess: ^Reading_Session, cause: Session_Cause, site: string) {
 	if sess.cause == .None {
 		sess.cause = cause
+		sess.latch_site = site
 	}
 	sess.state.failed = true
+}
+
+@(private)
+session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
+	session_latch_at(sess, cause, "latch")
 }
 
 // Map the terminal snapshot to the public result. Safety is computed
@@ -481,24 +491,39 @@ session_service :: proc(h: ^Host) {
 	if sess == nil || w == nil || sess.frozen {
 		return
 	}
+	if w.in_draw || w.depth > 0 || !w.callbacks {
+		return // never decide inside Gekko draw/dispatch (mirrors service_tick)
+	}
 	if h.failed || sess.state.failed {
+		// Fail closed: a latched failure without fail() (epoch/cursor
+		// overflow, post-handler pin loss) still owes the live window a
+		// close; the service timer stops once failed.
+		if !w.stopped {
+			window.request_close(w)
+		}
 		if !sess.state.closed && sess.cause == .None {
-			sess.cause = .Host
-			if window.gpu_snapshot(w).failed > 0 {
-				sess.cause = .Device
+			if h.err == .Allocation || h.err == .Overflow {
+				// Preserve the allocation/overflow classification:
+				// leave cause None so session_finish maps host_err
+				// to .Allocation/.Overflow instead of .Host_Error.
+			} else {
+				sess.cause = .Host
+				if window.gpu_snapshot(w).failed > 0 {
+					sess.cause = .Device
+				}
 			}
 		}
 		return
 	}
 	snap := window.gpu_snapshot(w)
 	if snap.failed > 0 {
-		session_latch(sess, .Device)
+		session_latch_at(sess, .Device, "service_device")
 		window.request_close(w)
 		return
 	}
 	if w.stopped || w.phase != .Live {
 		if !sess.state.closed {
-			session_latch(sess, .Interrupted)
+			session_latch_at(sess, .Interrupted, "service_stopped")
 		}
 		return
 	}
@@ -507,12 +532,31 @@ session_service :: proc(h: ^Host) {
 			sess.trace.deadline = {true, w.native_state.focus, w.metrics_stale, w.dirty, w.deferred_display}
 		}
 		sess.timed_out = true
-		session_latch(sess, .Timeout)
+		session_latch_at(sess, .Timeout, "service_timeout")
 		window.request_close(w)
 		return
 	}
-	if !sess.seen_active || !h.active {
-		return // wait for first active focus; the deadline keeps running
+	if !sess.seen_active {
+		// Gekko re-reads key/responder from the native objects on every
+		// focus sync, so its published state is ground truth even when
+		// the hook delivery itself was lost or deferred while busy.
+		if w.native_state.focus.effective {
+			sess.seen_active = true
+			h.active = true
+			resample(h)
+			if h.failed || sess.state.failed || sess.frozen {
+				if !sess.frozen && !w.stopped {
+					window.request_close(w)
+				}
+				return
+			}
+		} else {
+			// The platform owns activation. A background session must never
+			// take focus from another application on a service tick.
+			return // wait for first active focus; the deadline keeps running
+		}
+	} else if !h.active {
+		return
 	}
 	cm, cok := window.current_metrics(w)
 	sample := Session_Sample {
@@ -544,7 +588,7 @@ session_service :: proc(h: ^Host) {
 	case .Request_Close:
 		window.request_close(w)
 	case .Failed:
-		if sess.cause == .None {
+		if sess.cause == .None && h.err != .Allocation && h.err != .Overflow {
 			sess.cause = .Host
 		}
 		window.request_close(w)
@@ -553,17 +597,20 @@ session_service :: proc(h: ^Host) {
 		err := invoke_reading_key(h, key)
 		if err != .None {
 			_ = session_key_done(&sess.state, false)
-			session_latch(sess, .Handler)
+			session_latch_at(sess, .Handler, "handler_error")
 			fail(h, err)
 			return
 		}
 		_ = session_key_done(&sess.state, true)
 		if sess.state.failed {
+			if !w.stopped {
+				window.request_close(w)
+			}
 			return // interruption or host failure latched inside the handler
 		}
 		if session_expired(sess) {
 			sess.timed_out = true
-			session_latch(sess, .Timeout)
+			session_latch_at(sess, .Timeout, "post_handler_timeout")
 			window.request_close(w)
 			return
 		}
@@ -573,15 +620,23 @@ session_service :: proc(h: ^Host) {
 		   h.panel == nil || !h.panel.ready || h.panel.adapters == 0 {
 			if !sess.state.closed {
 				cause := Session_Cause.Host if (h.failed || h.panel == nil || h.panel.adapters == 0) else Session_Cause.Interrupted
-				session_latch(sess, cause)
+				session_latch_at(sess, cause, "post_handler")
+			}
+			if !w.stopped {
+				window.request_close(w)
 			}
 			return
 		}
 		// Demand one fresh display even when the generation is unchanged
 		// (a no-op key still needs its own settled presentation), unless a
-		// display is already queued in the window.
-		if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) && !w.dirty && !w.deferred_display {
-			window.request_display(w)
+		// display is already queued in the window. A `.Waiting` window is
+		// parked, not queued, and display_wake must not consume `deferred`
+		// when the wake is suppressed.
+		display_queued := (w.dirty && w.frame_deferral != .Waiting) || w.deferred_display
+		if !display_queued {
+			if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+				window.request_display(w)
+			}
 		}
 	case .None:
 	}

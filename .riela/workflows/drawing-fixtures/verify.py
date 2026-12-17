@@ -5,6 +5,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import prepare_storage
+
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 sys.path.insert(0, str(root / "tests"))
@@ -20,7 +23,7 @@ commands = [
      "--scale", "both", "--warmup", "1", "--pairs", "2", "--scroll-cycles", "1"],
 ]
 log = Path(".raven/drawing-fixtures-check.log")
-log.parent.mkdir(exist_ok=True)
+prepare_storage()
 passed = False
 with log.open("w") as out, tempfile.TemporaryDirectory(dir=".raven") as temp:
     try:

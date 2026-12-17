@@ -16,6 +16,8 @@ private temporary directory created for this invocation under the hashed
 Odin build root (scripts/odin_paths.py), and is removed afterwards.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import re
@@ -25,6 +27,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from odin_snapshot import snapshot_odin
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
@@ -39,12 +44,37 @@ VECTOR_TESTS = ",".join(
         "session_finish_unsafe_counters", "session_preflight_busy_nested",
         "session_allocator_failure", "session_timer_and_input_suppression",
         "session_reentrant_focus_resize", "session_pinned_teardown_retention",
-        "session_drain_pin_damage",
+        "session_drain_pin_damage", "reader_keys_full_mapping", "session_quarantine_painter_retained",
+        "session_service_preserves_allocation", "session_refusals_and_isolation", "session_host_reentrancy",
+        "session_service_waiting_wakeup", "session_host_draw_busy_deferred",
+        "session_service_failed_requests_close", "session_post_handler_waiting_wakeup",
+        "session_post_handler_pin_loss_close",
     ]
 )
 
-EVIDENCE = Path(os.environ.get("READING_SESSION_EVIDENCE") or ROOT / ".raven" / "reading-session-evidence")
-STAGE_DIR = EVIDENCE / "stages"
+STAGE_DIR: Path
+
+
+def fresh_evidence(home: Path, requested: str) -> Path:
+    home = home.resolve(strict=True)
+    if not requested:
+        return Path(tempfile.mkdtemp(prefix="reading-session.", dir=home))
+    path = Path(requested).expanduser().resolve()
+    if home not in path.parents or (path.exists() and any(path.iterdir())):
+        raise ValueError(f"READING_SESSION_EVIDENCE must be fresh under Raven home: {path}")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def prepare_evidence() -> Path:
+    global STAGE_DIR
+    location = subprocess.check_output([raven_bin(), "home"], cwd=ROOT, text=True, timeout=30).strip()
+    if not Path(location).is_absolute():
+        raise ValueError("raven home did not return an absolute directory")
+    directory = fresh_evidence(Path(location), os.environ.get("READING_SESSION_EVIDENCE", ""))
+    STAGE_DIR = directory / "stages"
+    STAGE_DIR.mkdir(mode=0o700)
+    return directory
 
 
 def make_scratch() -> Path:
@@ -59,8 +89,13 @@ def make_scratch() -> Path:
         return Path(tempfile.mkdtemp(prefix="run.", dir=root))
     except OSError:
         # Sandboxed shells may only write under $TMPDIR (itself a private
-        # run directory inside the build root); fall back to it there.
-        return Path(tempfile.mkdtemp(prefix="reading-session-run."))
+        # run directory inside the build root); fall back only there, and
+        # only when $TMPDIR really is inside the hashed build root.
+        # Scratch must never escape to a bare /tmp.
+        tmpdir = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
+        if not tmpdir.is_relative_to(root):
+            raise
+        return Path(tempfile.mkdtemp(prefix="reading-session-run.", dir=tmpdir))
 
 
 def sha256(path: Path) -> str:
@@ -241,7 +276,7 @@ def stage_consumer(scratch: Path) -> Stage:
 def stage_native(scratch: Path) -> Stage:
     st = Stage("native")
     if st.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE,
-               "-p", "test_native_evidence.py"], timeout=60) != 0:
+               "-p", "test_*evidence.py"], timeout=60) != 0:
         return st
     sys.path.insert(0, str(ROOT / "tests/macos_activation"))
     import foreground
@@ -252,8 +287,7 @@ def stage_native(scratch: Path) -> Stage:
         return st
     # Keep the deliberately pinned painter inside its own disposable process.
     mirror = scratch / "quarantine"
-    shutil.copytree(ROOT / "odin", mirror / "odin")
-    (mirror / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    snapshot_odin(ROOT, mirror)
     shutil.copytree(HERE / "native", mirror / "tests/reading_session/native")
     host = mirror / "odin/rich_editor/window.odin"
     source = host.read_text()
@@ -304,60 +338,62 @@ def run_app(st, scratch, project, pinned, helper):
 
 def stage_mutations(scratch: Path) -> Stage:
     st = Stage("mutations")
-    prod = ROOT / "odin" / "rich_editor" / "reading_session.odin"
-    original = prod.read_bytes()
-    digest = hashlib.sha256(original).hexdigest()
-    needle = "\t\tx.retired.epoch == s.epoch &&\n"
-    text = original.decode("utf-8")
-    if text.count(needle) != 1:
-        st.ok = False
-        st.note("mutation anchor not found exactly once; refusing to proceed")
-        return st
-    # Never rewrite the checkout. The baseline, mutant and restoration
-    # must compile against the same snapshot even when other jobs run.
-    mirror = scratch / "epoch-control"
-    shutil.copytree(ROOT / "odin", mirror / "odin")
-    for name in ("tests", "vendor"):
-        (mirror / name).symlink_to(ROOT / name, target_is_directory=True)
-    copy = mirror / prod.relative_to(ROOT)
-    if sha256(copy) != digest:
-        raise ValueError("source changed while copying the epoch control")
-    suite = "rich_editor.session_vectors_stale"
-
-    def clean(label):
-        start = len(st.lines)
-        code = st.run(odin_test_cmd(scratch / label, ["-debug"], suite), cwd=mirror, timeout=900)
-        log = "\n".join(st.lines[start:])
-        if code or "Finished 1 test in " not in log or "The test was successful." not in log:
+    mirror = scratch / "session-controls"
+    snapshot_odin(ROOT, mirror)
+    (mirror / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
+    controls = [
+        ("epoch", "reading_session.odin", "session_vectors_stale",
+         "\t\tx.retired.epoch == s.epoch &&\n", "\t\ttrue &&\n",
+         ("expected session_eligible(s, x) to be false, got true",
+          "expected session_observe(&ss, x) to be None, got Dispatch_Key",
+          "expected s.credits to be 0, got 1")),
+        ("wake", "window.odin", "session_service_waiting_wakeup",
+         "(h.win.dirty && h.win.frame_deferral != .Waiting)", "h.win.dirty",
+         ("expected win.frame_deferral to be None, got Waiting",
+          "expected ctx.displays to be 1, got 0")),
+        ("close", "reading_session.odin", "session_service_failed_requests_close",
+         "if !w.stopped {\n\t\t\twindow.request_close(w)\n\t\t}\n\t\tif !sess.state.closed",
+         "if !sess.state.closed",
+         ("expected win.stopped to be true", "expected win.reason to be Requested")),
+    ]
+    for label, filename, test, needle, replacement, expected in controls:
+        rel = Path("odin/rich_editor") / filename
+        prod, copy = ROOT / rel, mirror / rel
+        original = prod.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        text = original.decode("utf-8")
+        if text.count(needle) != 1 or sha256(copy) != digest:
+            st.note(f"{label}: expected a single mutation anchor in an unchanged snapshot")
             st.ok = False
-            st.note(f"{label}: expected one successful stale-session test")
-        return st.ok
-
-    if not clean("rich-editor-pristine"):
-        return st
-    mutant = Stage("mutations")
-    try:
-        copy.write_text(text.replace(needle, "\t\ttrue &&\n"), encoding="utf-8")
-        code = mutant.run(odin_test_cmd(scratch / "rich-editor-mutation", ["-debug"], suite),
-                          cwd=mirror, timeout=900)
-    finally:
-        copy.write_bytes(original)
-    st.lines.extend(mutant.lines)
-    log = "\n".join(mutant.lines)
-    expected = (
-        "expected session_eligible(s, x) to be false, got true",
-        "expected session_observe(&ss, x) to be None, got Dispatch_Key",
-        "expected s.credits to be 0, got 1",
-        "The test failed.",
-    )
-    if code != 1 or not all(message in log for message in expected):
-        st.ok = False
-        st.note("Expected stale epoch dispatch mismatch")
-    if sha256(copy) != digest or sha256(prod) != digest:
-        st.ok = False
-        st.note("The control or checkout differs from the pristine source")
-        return st
-    clean("rich-editor-restored")
+            return st
+        suite = "rich_editor." + test
+        for variant in ("pristine", "mutation", "restored"):
+            name = f"rich-editor-{label}-{variant}"
+            probe = Stage("mutations")
+            try:
+                if variant == "mutation":
+                    copy.write_text(text.replace(needle, replacement), encoding="utf-8")
+                code = probe.run(odin_test_cmd(scratch / name, ["-debug"], suite),
+                                 cwd=mirror, timeout=900)
+            finally:
+                if variant == "mutation":
+                    copy.write_bytes(original)
+            st.lines.extend(probe.lines)
+            log = "\n".join(probe.lines)
+            summaries = re.findall(r"^Finished .*", log, re.MULTILINE)
+            valid = len(summaries) == 1 and summaries[0].startswith("Finished 1 test in ")
+            if variant == "mutation":
+                diagnostics = [line for line in log.splitlines() if line.startswith("[ERROR]")
+                               and "[reading_session_test.odin:" in line]
+                valid = (valid and code == 1 and summaries[0].endswith("The test failed.")
+                         and re.findall(r"^[ \t]*- (rich_editor\.\S+)", log, re.MULTILINE) == [suite]
+                         and all(any(msg in line for line in diagnostics) for msg in expected))
+            else:
+                valid = valid and code == 0 and summaries[0].endswith("The test was successful.")
+            if not valid or sha256(copy) != digest or sha256(prod) != digest:
+                st.ok = False
+                st.note(f"{name}: unexpected test outcome, diagnostic or source change")
+                return st
     return st
 
 
@@ -368,10 +404,10 @@ def main() -> int:
     if not raven_bin().exists():
         print(f"raven binary missing at {raven_bin()}; build it first (mise run build:port-raven)", file=sys.stderr)
         return 2
-    STAGE_DIR.mkdir(parents=True, exist_ok=True)
+    evidence = prepare_evidence()
     scratch = make_scratch()
     print(f"scratch={scratch}")
-    print(f"evidence={EVIDENCE}")
+    print(f"evidence={evidence}")
     results: dict[str, Stage] = {}
     try:
         proj = isolated_project(scratch)
@@ -404,13 +440,9 @@ def main() -> int:
         f"{name}: {'ok' if results[name].ok else 'FAIL'}" for name in STAGES
     )
     print(summary)
-    # Append a summary line to the retry log when it is writable.
-    try:
-        retry_log = ROOT / ".raven" / "reading-session-check.log"
-        with retry_log.open("a", encoding="utf-8") as fh:
-            fh.write(f"reading-session check: failed={failed or 'none'}\n")
-    except OSError:
-        pass
+    # Never append to .raven/reading-session-check.log here: the
+    # verify step holds that file open, and racing appends corrupt
+    # its evidence. Stage logs and this summary are the record.
     if failed:
         print(f"FAILURES: {failed}; manifest withheld", file=sys.stderr)
         return 1
@@ -420,10 +452,10 @@ def main() -> int:
         "skipped": [],
         "stages": {name: f"stages/{name}.log" for name in STAGES},
     }
-    (EVIDENCE / "manifest.json").write_text(
+    (evidence / "manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
-    print(f"manifest written: {EVIDENCE / 'manifest.json'}")
+    print(f"manifest written: {evidence / 'manifest.json'}")
     return 0
 
 

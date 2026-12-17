@@ -1,0 +1,1 @@
+Read .riela/workflows/catalog-replay/README.md in full first. Implement the reviewed design, preserving reviewed proofs, including the model and replay adapter. Fix underlying failures and review findings on retries. Write tests/catalog-view/replay-spec/implementation.md.

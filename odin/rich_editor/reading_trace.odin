@@ -10,7 +10,6 @@ import window "../../vendor/gekko/window"
 TRACE_READING :: #config(EMAKI_TRACE_READING, false)
 
 when TRACE_READING {
-
 	@(private)
 	Credit_Record :: struct {
 		sample: Session_Sample,
@@ -29,6 +28,9 @@ when TRACE_READING {
 	@(private)
 	Reading_Trace :: struct {
 		deadline: Deadline_Record,
+		lost_focus: bool,
+		app_active: bool,
+		lost: window.Focus_State,
 		records: [SESSION_MAX_KEYS + 1]Credit_Record,
 		count:   int,
 	}
@@ -47,6 +49,10 @@ when TRACE_READING {
 		}
 		// Report only the last known scalar state, after the owner has
 		// returned. No window or borrowed AppKit handles survive teardown.
+		if s.trace.lost_focus {
+			fmt.printfln("FOCUS_LOST app_active=%v key=%v responder=%v",
+				s.trace.app_active, s.trace.lost.key, s.trace.lost.responder)
+		}
 		if d := s.trace.deadline; d.observed {
 			fmt.printfln(
 				"DEADLINE key=%v responder=%v stale=%v dirty=%v deferred=%v",
@@ -68,4 +74,7 @@ trace_summary :: proc(s: ^Reading_Session, result: window.Result) {
 		s.seen_active, g.submitted, g.finished, g.completed, g.failed, g.settled,
 		s.state.credits, result.reason, s.close_hooks,
 	)
+	if s.cause != .None {
+		fmt.printfln("LATCH cause=%v site=%s", s.cause, s.latch_site)
+	}
 }

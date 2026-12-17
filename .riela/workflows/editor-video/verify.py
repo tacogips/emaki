@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 import time
 
 
@@ -19,14 +20,21 @@ def unique(pairs):
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = root / ".raven"
-base.mkdir(exist_ok=True)
+sys.path.insert(0, str(root / "scripts"))
+from raven_workflow import prepare_raven
+
+try:
+    base, build_output = prepare_raven(8200)
+except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+    print(json.dumps(dict(passed=False, error=str(error))))
+    raise SystemExit(0)
 log = base / (name + "-check.log")
-commands = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_proofs.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_vectors.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/check.py']]
+commands = [['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_proofs.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/verify_vectors.py'], ['mise', 'exec', '--', 'python', '-B', 'odin/editor_video/check.py']]
 regression = ['mise', 'run', 'verify:video-region', ':::', 'test:rich-editor']
 groups = set("lean vectors quint replay debug speed deps native mutations editor".split())
 passed = False
 with log.open("w") as out:
+    print("mise run build:port-raven", build_output, "exit 0", sep="\n", file=out)
     try:
         for index, command in enumerate(commands):
             env = dict(os.environ, MISE_JOBS="1")

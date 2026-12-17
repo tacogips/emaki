@@ -58,3 +58,20 @@ cleanup on paths derived from the working directory. For cleanup use only a
 private temporary directory created for that invocation under the hashed Odin
 build root. Preserve prior run logs. If the checkout is incomplete, stop and
 report the missing paths without attempting checkout repair.
+
+### Focus ownership
+
+Gekko fronts the window at startup. Until the first effective focus event,
+wait with the original deadline running. Never call AppKit activation or
+window ordering from the session timer, service, or callbacks. A focus
+loss after activation must still interrupt the session. Keep the test
+launcher's single handoff and reject evidence obtained by repeated
+activation, simulated focus, or retrying until a foreground run passes.
+
+### Verification execution
+
+The verify command node executes the full gate after the agent steps.
+Do not duplicate full builds or launch native windows inside a sandbox.
+Use previous verification logs for diagnosis. Never override Raven home
+or create fallback binaries, logs or test directories in the source tree.
+Only a fresh command-node run and the reviewer's approval can pass a change.

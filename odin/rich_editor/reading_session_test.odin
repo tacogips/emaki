@@ -10,6 +10,7 @@ package rich_editor
 // oracle; production outputs are derived only from the session_* procs.
 
 import "core:strings"
+import NS "core:sys/darwin/Foundation"
 import "core:testing"
 import "core:time"
 import rp "../rich_paint"
@@ -417,6 +418,272 @@ session_vectors_finish :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.status, Reading_Session_Status.Handler)
 		testing.expect(t, r.safe && !r.ok)
 	}
+	// Inconsistent Gekko counters fail closed as Unsafe even when every
+	// other success condition holds (finished != submitted).
+	{
+		sess := vec_finish_sess()
+		res := vec_finish_result()
+		res.gpu.finished = 1
+		res.gpu.completed = 1
+		r := session_finish(&sess, res, 7, false)
+		testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+		testing.expect(t, !r.ok && !r.safe)
+	}
+	// completed + failed != finished is likewise Unsafe.
+	{
+		sess := vec_finish_sess()
+		res := vec_finish_result()
+		res.gpu.completed = 1
+		r := session_finish(&sess, res, 7, false)
+		testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+		testing.expect(t, !r.ok && !r.safe)
+	}
+	// A failed rich-painter destroy is Unsafe with consistent counters.
+	{
+		sess := vec_finish_sess()
+		sess.painter_destroy_failed = true
+		r := session_finish(&sess, vec_finish_result(), 7, false)
+		testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+		testing.expect(t, !r.ok && !r.safe)
+	}
+}
+
+// Physical quarantine: when rp.painter_destroy fails (a frame is still
+// pinned), host_close must retain the text painter and both up bits,
+// mark the leak, keep the panel pinned so destroy refuses, and the
+// result must be Unsafe. The rich painter is fabricated pinned (one
+// Open ledger frame) so no Metal device is needed; the only allocation
+// is the one-slot ledger slice, freed below, so tracking stays clean
+// without a special quarantine allocator.
+@(test)
+session_quarantine_painter_retained :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	sess: Reading_Session
+	testing.expect(t, session_init_state(&sess.state, 0))
+	sess.drained_final = true
+	sess.budget_ns = 60000 * 1_000_000
+	sess.start = time.tick_now()
+	h: Host
+	h.panel = &f.p
+	h.session = &sess
+	h.allocator = f.p.allocator
+	h.tp = gtext.Painter{ready = true}
+	h.painter = rp.Painter{ready = true, allocator = f.p.allocator, tp = &h.tp}
+	h.painter.ledger.ready = true
+	h.painter.ledger.frames = make([]rp.Ledger_Frame, 1, f.p.allocator)
+	h.painter.ledger.frames[0].phase = .Open
+	h.painter.ledger.frames[0].gen = 1
+	h.up = {.Painter, .Text_Painter}
+	f.p.adapters = 1 // run_window_impl pin, retained on quarantine
+	f.p.reading = true
+	host_close(nil, &h, {}, .Requested)
+	// Dependent storage retained: the text painter was not destroyed
+	// (gtext.painter_destroy would have zeroed it) and neither up bit
+	// was cleared.
+	testing.expect(t, h.tp.ready)
+	testing.expect(t, .Painter in h.up && .Text_Painter in h.up)
+	testing.expect(t, h.leaked && sess.painter_destroy_failed)
+	testing.expect(t, sess.frozen && sess.close_hooks == 1)
+	// Panel stays pinned: destroy refuses while the adapter pin lives.
+	testing.expect_value(t, destroy(&f.p), Error.Busy)
+	// Terminal classification is Unsafe, safe reported separately.
+	sess.leaked = h.leaked
+	r := session_finish(&sess, window.Result{gpu = window.Gpu_Snapshot{settled = true}}, f.p.generation, f.p.dirty)
+	testing.expect_value(t, r.status, Reading_Session_Status.Unsafe)
+	testing.expect(t, !r.ok && !r.safe)
+	// Cleanup of the fabricated pin only; then the panel destroys.
+	delete(h.painter.ledger.frames, f.p.allocator)
+	f.p.adapters = 0
+	fixture_destroy(t, &f)
+}
+
+// session_service must preserve .Allocation/.Overflow classification
+// (cause stays None so session_finish maps host_err) and must not
+// decide at all inside Gekko draw/dispatch.
+@(test)
+session_service_preserves_allocation :: proc(t: ^testing.T) {
+	for c in ([?]struct{e: Error, s: Reading_Session_Status}{{.Allocation, .Allocation}, {.Overflow, .Overflow}}) {
+		want_err := c.e
+		want_status := c.s
+		f: Fixture
+		if !fixture_init(t, &f, "x", 1, false) {return}
+		defer fixture_destroy(t, &f)
+		sess: Reading_Session
+		testing.expect(t, session_init_state(&sess.state, 1))
+		sess.drained_final = true
+		sess.budget_ns = 60000 * 1_000_000
+		sess.start = time.tick_now()
+		win: window.Window
+		win.callbacks = true
+		h := Host{panel = &f.p, session = &sess, win = &win, failed = true, err = want_err}
+		session_service(&h)
+		testing.expect_value(t, sess.cause, Session_Cause.None)
+		sess.host_err = want_err
+		r := session_finish(&sess, window.Result{gpu = window.Gpu_Snapshot{settled = true}}, f.p.generation, f.p.dirty)
+		testing.expect_value(t, r.status, want_status)
+		testing.expect(t, r.safe && !r.ok)
+	}
+	// Inside draw or a callback, or with callbacks off, service is a
+	// no-op even on host failure.
+	f2: Fixture
+	if !fixture_init(t, &f2, "x", 1, false) {return}
+	defer fixture_destroy(t, &f2)
+	for mode in 0 ..< 3 {
+		sess: Reading_Session
+		testing.expect(t, session_init_state(&sess.state, 1))
+		sess.budget_ns = 60000 * 1_000_000
+		sess.start = time.tick_now()
+		win: window.Window
+		win.callbacks = true
+		switch mode {
+		case 0: win.in_draw = true
+		case 1: win.depth = 1
+		case 2: win.callbacks = false
+		}
+		h := Host{panel = &f2.p, session = &sess, win = &win, failed = true, err = .Paint}
+		session_service(&h)
+		testing.expect_value(t, sess.cause, Session_Cause.None)
+		testing.expect(t, !sess.state.failed)
+	}
+}
+
+sess_count_handler :: proc(user: rawptr, p: ^Panel, key: Reading_Key) -> Error {
+	u := (^int)(user)
+	u^ += 1
+	return .None
+}
+
+sess_vp_count :: proc(user: rawptr, m: window.Metrics, active: bool) -> Viewport {
+	u := (^int)(user)
+	u^ += 1
+	return test_viewport(1, false)
+}
+
+// Nested/backpressure refusals, destroy refusal, allocator failure at
+// Host startup (partial startup publishes nothing and leaves the panel
+// untouched), and nil-session timer/input isolation.
+@(test)
+session_refusals_and_isolation :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	keys := [1]Reading_Key{.Next}
+	gen0 := f.p.generation
+	// Busy-family preflight: busy, pinned, focused, composing,
+	// dragging and media-attached panels all refuse a nested run.
+	for mode in 0 ..< 6 {
+		switch mode {
+		case 0: f.p.busy = 1
+		case 1: f.p.adapters = 1
+		case 2: f.p.focused = true
+		case 3: f.p.comp.active = true
+		case 4: f.p.dragging = true
+		case 5: f.p.media_attached = true
+		}
+		r := run_reading_session(&f.p, "t", nil, sess_count_handler, keys[:], 1000)
+		testing.expect_value(t, r.status, Reading_Session_Status.Busy)
+		testing.expect(t, r.safe && !r.ok)
+		// destroy() itself refuses only the busy/pinned/media modes;
+		// the focused/composing/dragging modes are run-refusals above.
+		if mode == 0 || mode == 1 || mode == 5 {
+			testing.expect_value(t, destroy(&f.p), Error.Busy)
+		}
+		f.p.busy = 0
+		f.p.adapters = 0
+		f.p.focused = false
+		f.p.comp.active = false
+		f.p.dragging = false
+		f.p.media_attached = false
+		testing.expect_value(t, f.p.generation, gen0)
+	}
+	// Allocator failure allocating the Host: Allocation, safe, and no
+	// pin or generation change leaked into the panel (partial startup).
+	{
+		fs := Fail_State{backing = context.allocator, fail_at = 1}
+		saved := f.p.allocator
+		f.p.allocator = fail_allocator(&fs)
+		r := run_reading_session(&f.p, "t", nil, sess_count_handler, keys[:], 1000)
+		f.p.allocator = saved
+		testing.expect_value(t, r.status, Reading_Session_Status.Allocation)
+		testing.expect(t, r.safe && !r.ok)
+		testing.expect_value(t, f.p.adapters, 0)
+		testing.expect_value(t, f.p.generation, gen0)
+	}
+	// Nil-session isolation: no service timer is needed, physical keys
+	// dispatch normally, and scroll reaches the panel.
+	{
+		calls := 0
+		h := Host{panel = &f.p, active = true, read_key = sess_count_handler}
+		h.client = Client{user = &calls}
+		testing.expect(t, !timer_needed(&h))
+		testing.expect(t, host_read_key(nil, &h, {kind = .Down, key_code = 124}))
+		testing.expect_value(t, calls, 1)
+		// A live finite session needs the timer; a frozen one does not.
+		sess: Reading_Session
+		testing.expect(t, session_init_state(&sess.state, 1))
+		h.session = &sess
+		testing.expect(t, timer_needed(&h))
+		// Physical keys are consumed without dispatch in a finite run.
+		testing.expect(t, host_read_key(nil, &h, {kind = .Down, key_code = 124}))
+		testing.expect_value(t, calls, 1)
+		// Scroll is suppressed in a finite run (generation untouched).
+		host_scroll(nil, &h, window.Scroll{dy = 3})
+		testing.expect_value(t, f.p.generation, gen0)
+		sess.frozen = true
+		testing.expect(t, !timer_needed(&h))
+		h.session = nil
+		// Ordinary scroll reaches dispatch (never the key handler).
+		host_scroll(nil, &h, window.Scroll{dy = 3})
+		testing.expect_value(t, calls, 1)
+	}
+}
+
+// Reentrant focus/resize during a handler (in_handler) must latch
+// interruption for a finite session and must never resample
+// mid-handler; an ordinary busy focus defers resampling.
+@(test)
+session_host_reentrancy :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	vp_calls := 0
+	// Finite, in-handler, active focus.
+	{
+		sess: Reading_Session
+		testing.expect(t, session_init_state(&sess.state, 1))
+		h := Host{panel = &f.p, session = &sess, busy = true, in_handler = true, have_metrics = true}
+		h.client = Client{user = &vp_calls, viewport = sess_vp_count}
+		gen0 := f.p.generation
+		host_focus(nil, &h, true)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, sess.cause, Session_Cause.Interrupted)
+		testing.expect(t, sess.state.failed && h.failed && h.active)
+		testing.expect_value(t, f.p.generation, gen0)
+	}
+	// Finite, in-handler, resize.
+	{
+		sess: Reading_Session
+		testing.expect(t, session_init_state(&sess.state, 1))
+		h := Host{panel = &f.p, session = &sess, busy = true, in_handler = true, have_metrics = true}
+		h.client = Client{user = &vp_calls, viewport = sess_vp_count}
+		host_resize(nil, &h, window.Metrics{})
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, sess.cause, Session_Cause.Interrupted)
+		testing.expect(t, sess.state.failed && h.failed)
+	}
+	// Ordinary, busy focus: recorded, not resampled; the next
+	// non-busy focus resamples exactly once.
+	{
+		h := Host{panel = &f.p, busy = true, have_metrics = true}
+		h.client = Client{user = &vp_calls, viewport = sess_vp_count}
+		host_focus(nil, &h, true)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect(t, h.active && !h.failed)
+		h.busy = false
+		host_focus(nil, &h, true)
+		testing.expect_value(t, vp_calls, 1)
+	}
 }
 
 counting_reading_handler :: proc(user: rawptr, p: ^Panel, key: Reading_Key) -> Error {
@@ -631,14 +898,14 @@ session_reentrant_focus_resize :: proc(t: ^testing.T) {
 	defer fixture_destroy(t, &f)
 	p := &f.p
 	gen_before := p.generation
-	// Reentrant focus inside a busy callback latches Interrupted, no resample.
+	// Reentrant focus inside the handler latches Interrupted, no resample.
 	{
 		vp_calls := 0
 		sess: Reading_Session
 		_ = session_init_state(&sess.state, 1)
 		sess.seen_active = true
 		h := Host{
-			panel = p, session = &sess, busy = true, active = true,
+			panel = p, session = &sess, busy = true, in_handler = true, active = true,
 			have_metrics = true, metrics = test_metrics(1, 400, 300),
 			client = {user = &vp_calls, viewport = counting_viewport},
 		}
@@ -647,13 +914,13 @@ session_reentrant_focus_resize :: proc(t: ^testing.T) {
 		testing.expect_value(t, vp_calls, 0)
 		testing.expect_value(t, p.generation, gen_before)
 	}
-	// Reentrant resize inside a busy callback latches Interrupted, no resample.
+	// Reentrant resize inside the handler latches Interrupted, no resample.
 	{
 		vp_calls := 0
 		sess: Reading_Session
 		_ = session_init_state(&sess.state, 1)
 		h := Host{
-			panel = p, session = &sess, busy = true, active = true,
+			panel = p, session = &sess, busy = true, in_handler = true, active = true,
 			have_metrics = true, metrics = test_metrics(1, 400, 300),
 			client = {user = &vp_calls, viewport = counting_viewport},
 		}
@@ -675,6 +942,41 @@ session_reentrant_focus_resize :: proc(t: ^testing.T) {
 		host_focus(nil, &h, true)
 		testing.expect(t, !h.failed && sess.seen_active && !sess.state.failed)
 		testing.expect_value(t, vp_calls, 1)
+	}
+	// Busy draw/service focus (not the handler): first activation is
+	// recorded and resampling deferred, never an interruption.
+	{
+		vp_calls := 0
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		h := Host{
+			panel = p, session = &sess, busy = true, active = false,
+			have_metrics = true, metrics = test_metrics(1, 400, 300),
+			client = {user = &vp_calls, viewport = counting_viewport},
+		}
+		// Before activation, a background notification is only a wait.
+		host_focus(nil, &h, false)
+		testing.expect(t, !h.active && !sess.seen_active && !h.failed && !sess.state.failed)
+		testing.expect_value(t, vp_calls, 0)
+		host_focus(nil, &h, true)
+		testing.expect(t, !h.failed && sess.seen_active && !sess.state.failed && h.active)
+		testing.expect_value(t, vp_calls, 0)
+		// Busy resize (not the handler): epoch invalidates, no resample,
+		// no interruption; the owning draw re-reads h.metrics.
+		epoch0 := sess.state.epoch
+		host_resize(nil, &h, test_metrics(1, 400, 300))
+		testing.expect(t, !h.failed && !sess.state.failed)
+		testing.expect_value(t, sess.state.epoch, epoch0 + 1)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, p.generation, gen_before)
+		// Losing focus after activation interrupts even while busy. Late
+		// key-window notifications cannot resume the failed session.
+		host_focus(nil, &h, false)
+		testing.expect(t, !h.active && h.failed && sess.state.failed && sess.cause == .Interrupted)
+		host_focus(nil, &h, true)
+		testing.expect(t, !h.active && h.failed && sess.state.failed && sess.cause == .Interrupted)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, p.generation, gen_before)
 	}
 }
 
@@ -798,4 +1100,210 @@ session_drain_pin_damage :: proc(t: ^testing.T) {
 	testing.expect_value(t, rp.painter_destroy(&h.painter), rp.Error.None)
 	gtext.painter_destroy(&h.tp)
 	testing.expect_value(t, gt.destroy(&fx), gt.Status.Ok)
+}
+
+// --- Review oracles: `.Waiting` wakeup and fail-closed close ---------------
+
+Fake_Display_Ctx :: struct {
+	displays: int,
+	host:     ^Host,
+	win:      ^window.Window,
+	drop_pin: bool,
+}
+
+fake_display :: proc(b: ^window.Backend, w: ^window.Window) {
+	(^Fake_Display_Ctx)(b.data).displays += 1
+}
+
+fake_quiesce :: proc(b: ^window.Backend, w: ^window.Window) {}
+
+waiting_handler :: proc(user: rawptr, p: ^Panel, key: Reading_Key) -> Error {
+	c := (^Fake_Display_Ctx)(user)
+	if c.drop_pin {
+		p.adapters = 0
+		return .None
+	}
+	// Simulate a nested capacity deferral inside the handler: Gekko parks
+	// the window in `.Waiting` (paired with dirty) and demand is deferred.
+	c.win.dirty = true
+	c.win.frame_deferral = .Waiting
+	c.host.frames.deferred = true
+	return .None
+}
+
+// Eligible settled state for one Dispatch_Key through session_service.
+vec_post_handler_setup :: proc(
+	t: ^testing.T,
+	f: ^Fixture,
+	sess: ^Reading_Session,
+	win: ^window.Window,
+	backend: ^window.Backend,
+	h: ^Host,
+) {
+	testing.expect(t, session_init_state(&sess.state, 1))
+	sess.budget_ns = 60000 * 1_000_000
+	sess.start = time.tick_now()
+	sess.seen_active = true
+	gen := f.p.generation
+	f.p.dirty = false
+	f.p.acked = gen
+	f.p.adapters = 1
+	ticket := Session_Ticket{epoch = 0, gen = gen, inc = 1, seq = 1}
+	sess.state.latest = ticket
+	sess.state.retired = ticket
+	win^ = {b = backend, phase = .Live, callbacks = true, metrics_valid = true}
+	win.gpu.submitted = 1
+	win.gpu.finished = 1
+	win.gpu.completed = 1
+	h^ = Host{ctx = context, panel = &f.p, session = sess, win = win, active = true, have_metrics = true}
+}
+
+// A `.Waiting` window saturated under slot pressure must retain
+// `frames.deferred` while saturated, then wake (clearing `.Waiting` and
+// invoking display) on the tick after a slot retires.
+@(test)
+session_service_waiting_wakeup :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	ctx: Fake_Display_Ctx
+	backend := window.Backend{data = rawptr(&ctx), display = fake_display, quiesce = fake_quiesce}
+	sess: Reading_Session
+	testing.expect(t, session_init_state(&sess.state, 1))
+	sess.budget_ns = 60000 * 1_000_000
+	sess.start = time.tick_now()
+	win: window.Window
+	win.b = &backend
+	win.phase = .Live
+	win.callbacks = true
+	win.dirty = true
+	win.frame_deferral = .Waiting
+	h := Host{ctx = context, panel = &f.p, session = &sess, win = &win}
+	ctx.host = &h
+	ctx.win = &win
+	f.p.dirty = true
+	a, oka := frames_reserve(&h.frames)
+	_, okb := frames_reserve(&h.frames)
+	_, okc := frames_reserve(&h.frames)
+	testing.expect(t, oka && okb && !okc && h.frames.deferred)
+	// Saturated: the tick must not consume `deferred` or wake Gekko.
+	service_tick(rawptr(&h), nil)
+	testing.expect_value(t, win.frame_deferral, window.Frame_Deferral.Waiting)
+	testing.expect_value(t, ctx.displays, 0)
+	testing.expect(t, h.frames.deferred)
+	// A slot retires: the next tick wakes the parked window exactly once.
+	frames_cancel(&h.frames, a)
+	service_tick(rawptr(&h), nil)
+	testing.expect_value(t, win.frame_deferral, window.Frame_Deferral.None)
+	testing.expect_value(t, ctx.displays, 1)
+	testing.expect(t, !h.frames.deferred)
+}
+
+// A finite `h.busy` deferral preserves `frames.deferred` (even for a clean
+// no-op presentation); an ordinary reader's does not change.
+@(test)
+session_host_draw_busy_deferred :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "x", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	ctx: Fake_Display_Ctx
+	backend := window.Backend{data = rawptr(&ctx), display = fake_display, quiesce = fake_quiesce}
+	win: window.Window
+	win.b = &backend
+	win.phase = .Live
+	win.callbacks = true
+	win.in_draw = true
+	win.depth = 1
+	win.draw_depth = 1
+	sess: Reading_Session
+	testing.expect(t, session_init_state(&sess.state, 1))
+	sess.budget_ns = 60000 * 1_000_000
+	sess.start = time.tick_now()
+	timer_anchor: NS.Timer
+	h := Host{ctx = context, panel = &f.p, session = &sess, win = &win, busy = true, timer = &timer_anchor}
+	testing.expect(t, host_draw(&win, &h, {}))
+	testing.expect_value(t, win.frame_deferral, window.Frame_Deferral.Requested)
+	testing.expect(t, h.frames.deferred && h.nested == 1)
+	// Ordinary reader: busy deferral leaves `deferred` untouched.
+	h.session = nil
+	h.frames.deferred = false
+	win.frame_deferral = .None
+	h.nested = 0
+	testing.expect(t, host_draw(&win, &h, {}))
+	testing.expect(t, !h.frames.deferred && h.nested == 1)
+}
+
+// A latched `sess.state.failed` without `h.failed` must still request close
+// of the live window from session_service.
+@(test)
+session_service_failed_requests_close :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "x", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	ctx: Fake_Display_Ctx
+	backend := window.Backend{data = rawptr(&ctx), display = fake_display, quiesce = fake_quiesce}
+	sess: Reading_Session
+	testing.expect(t, session_init_state(&sess.state, 1))
+	sess.budget_ns = 60000 * 1_000_000
+	sess.start = time.tick_now()
+	sess.state.failed = true // epoch/cursor overflow shape: no fail() ran
+	win: window.Window
+	win.b = &backend
+	win.phase = .Live
+	win.callbacks = true
+	h := Host{ctx = context, panel = &f.p, session = &sess, win = &win}
+	session_service(&h)
+	testing.expect(t, win.stopped)
+	testing.expect_value(t, win.reason, window.Reason.Requested)
+	testing.expect_value(t, sess.cause, Session_Cause.Host)
+}
+
+// Post-handler `.Waiting`: the fresh-presentation demand wakes Gekko and
+// clears `.Waiting` instead of consuming `deferred` against w.dirty.
+@(test)
+session_post_handler_waiting_wakeup :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	ctx: Fake_Display_Ctx
+	backend := window.Backend{data = rawptr(&ctx), display = fake_display, quiesce = fake_quiesce}
+	sess: Reading_Session
+	win: window.Window
+	h: Host
+	vec_post_handler_setup(t, &f, &sess, &win, &backend, &h)
+	ctx.host = &h
+	ctx.win = &win
+	h.read_key = waiting_handler
+	h.client = Client{user = &ctx}
+	session_service(&h)
+	testing.expect_value(t, sess.state.cursor, u32(1))
+	testing.expect(t, !sess.state.failed && !win.stopped)
+	testing.expect_value(t, win.frame_deferral, window.Frame_Deferral.None)
+	testing.expect_value(t, ctx.displays, 1)
+	testing.expect(t, !h.frames.deferred)
+	f.p.adapters = 0
+}
+
+// Post-handler pin loss latches failure and requests close in the same tick.
+@(test)
+session_post_handler_pin_loss_close :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, "第一章", 1, false) {return}
+	defer fixture_destroy(t, &f)
+	ctx: Fake_Display_Ctx
+	backend := window.Backend{data = rawptr(&ctx), display = fake_display, quiesce = fake_quiesce}
+	sess: Reading_Session
+	win: window.Window
+	h: Host
+	vec_post_handler_setup(t, &f, &sess, &win, &backend, &h)
+	ctx.host = &h
+	ctx.win = &win
+	ctx.drop_pin = true
+	h.read_key = waiting_handler
+	h.client = Client{user = &ctx}
+	session_service(&h)
+	testing.expect(t, sess.state.failed)
+	testing.expect_value(t, sess.cause, Session_Cause.Host)
+	testing.expect(t, win.stopped)
+	testing.expect_value(t, win.reason, window.Reason.Requested)
 }

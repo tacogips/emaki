@@ -175,3 +175,145 @@ device-bound `vectors`/`debug`/`speed` completions (including
 the real Darwin/Metal `native` scenarios and pinned-painter quarantine
 control, `mise run test:rich-editor ::: verify:packages` to completion,
 and publication of a fresh `manifest.json`.
+
+## Verification retry: native focus/resize and mutation mirror (foreground)
+
+The verify run of the merge tree failed two stages
+(`.raven/reading-session-check.log`, exit 1): `native` with 9 failures
+(resize interrupted after the second key; handler-error, timeout-shape
+and early-close windows never became key and timed out with
+`focus=false`, `credits=0`) and `mutations` crashing in
+`shutil.copytree` on the dangling `odin/gekko/lean-odin` symlink.
+The integrated checkout uses the following changes.
+
+- **Mutation/quarantine mirrors** use `scripts/odin_snapshot.py` to share
+  the exact Gekko checkout through the relative `odin/gekko` alias.
+  Other editor source links are copied as private files, so mutations
+  cannot write back through a link.
+- **Handler vs busy context** (`window.odin`, `reading.odin`): the
+  design interrupts only for a focus change or resize *inside a
+  handler*, but the adapter latched `.Interrupted` on any `h.busy`
+  focus/resize (draw/service included) and dropped first-activation
+  recording while busy. `invoke_reading_key` now marks `Host.in_handler`
+  around the callback; `host_focus`/`host_resize` latch only there.
+  In draw/service context a first activation is recorded, a busy
+  resize invalidates the epoch and defers resampling to the owning
+  draw/service path, and a post-activation focus loss still
+  interrupts. Ordinary (nil-session) paths are unchanged.
+- **First focus**. The service can observe Gekko's published effective
+  focus when a hook was deferred. Otherwise it waits with the original
+  deadline running. Gekko owns initial activation. The service never
+  promotes a background window or retries activation.
+- **Latch-site trace** (`reading_session.odin`, `reading_trace.odin`):
+  `session_latch_at` records the first latch site (string label, no
+  allocation); trace output adds a `LATCH cause=... site=...` line
+  after the `SESSION` summary so a future native failure names the
+  exact interrupt source. The `SESSION`/`CREDIT` formats audited by
+  `native_evidence.py` are unchanged.
+- **Tests** (`reading_session_test.odin`): the reentrancy cases now
+  set `in_handler` for the interrupt expectations, and
+  `session_reentrant_focus_resize` adds deferred busy cases (focus
+  recorded without resample/interruption; busy resize advances the
+  epoch exactly once without resampling).
+
+Observed in this sandbox (no Metal device, no LaunchServices;
+unsandboxed execution is refused here, so the device/window stages
+remain for the verify environment): full `check.py` run exit 1 with
+`lean`, `quint` (15/15 named, `--backend rust`), `replay` (named +
+tamper + 100 random, `leaks=0 bad_frees=0`), `consumer` and
+`mutations` (pristine pass → exact epoch-mutant mismatch → restored
+pass) ok; `vectors` 22 tests and `debug`/`speed` 120 tests fail only
+the 14 sandbox `gt.init … Unavailable` GPU tests (2 + 14, no other
+errors); `native` fails only at helper app launch
+(`kLSNoExecutableErr -10827`). Targeted reentrancy/vector tests and
+the external consumer pass with `-vet` and memory tracking, exit 0.
+No manifest is claimed by this run; publication still requires the
+verify environment's passing `native` stage (real Darwin/Metal
+windows, including the pinned-painter quarantine mirror, which now
+uses the same snapshot helper) plus the device-bound
+`vectors`/`debug`/`speed` completions.
+
+
+### Native integration check at 962a3fd
+
+The three focused tests for reentrancy, timers and input passed in both
+debug and speed builds with memory tracking. On macOS the main session
+and empty second session succeeded. Resize lost effective focus after
+one action (`LATCH cause=Interrupted site=focus_loss`). The handler-error
+and early-close scenarios subsequently timed out with a first responder
+but no key window. This run failed and supplies no evidence of quarantine
+success. Preserve the interruption and timeout checks during diagnosis.
+
+## Review retry: `.Waiting` deadlock and fail-closed close (7935cfc rejection)
+
+Addresses the two blocking findings in `tests/reading_session/review.md`.
+No vendor, workflow or dependency changes; no commit or push. Reviewed
+Lean/Quint proofs and the replay adapter are unchanged: the pure
+`Session_*` transitions they model are untouched (one retained damage
+bit beyond the wake decision).
+
+1. **Capacity-pressure `defer_frame` deadlock**:
+   - `odin/rich_editor/window.odin:857` (`service_tick` finite branch):
+     an actively queued display is now
+     `(w.dirty && w.frame_deferral != .Waiting) || w.deferred_display`,
+     and the queue check runs *before* `display_wake`, nested so a
+     suppressed wake never consumes `h.frames.deferred`. A parked
+     `.Waiting` window therefore wakes via `window.request_display`
+     (the only call that clears `.Waiting` in Gekko) once a slot
+     retires, instead of stranding until timeout.
+   - `odin/rich_editor/reading_session.odin:635` (post-handler fresh
+     display): same active-queue definition and ordering.
+   - `odin/rich_editor/window.odin:637` (`host_draw` reentrant `h.busy`
+     deferral): a finite session sets `h.frames.deferred = true` so a
+     no-op presentation (clean panel) still wakes on the next service
+     tick. Ordinary (nil-session) readers are unchanged.
+2. **Fail-closed gap**: `session_service` now calls
+   `window.request_close(w)` when `!w.stopped` on every latched-failure
+   return that previously stranded the live window while
+   `timer_needed` disables the service timer: the
+   `h.failed || sess.state.failed` entry (`reading_session.odin:502`),
+   the post-`resample` failure return (`:549`), the exhaustive
+   `session_key_done` failure (`:607`), and the post-handler liveness
+   failure (`:626`). `window_stop` guards `stopped`/`.New`/`.Closed`,
+   so the request is safe on every window state.
+
+### Tests added (`odin/rich_editor/reading_session_test.odin`, all wired into `VECTOR_TESTS` in `tests/reading_session/check.py`)
+
+- `session_service_waiting_wakeup` (`:1165`): a real `window.Window`
+  in Gekko's parked state (`dirty`, `frame_deferral == .Waiting`,
+  `.Live`, callbacks, fake `Backend`) saturated at `SLOT_COUNT`: the
+  tick retains `frames.deferred` and does not display; after a slot
+  retires the next production `service_tick` clears `.Waiting` and
+  invokes display exactly once.
+- `session_host_draw_busy_deferred` (`:1205`): finite busy deferral
+  sets `frames.deferred`; ordinary busy deferral does not.
+- `session_service_failed_requests_close` (`:1239`): live window with
+  `sess.state.failed && !h.failed` receives `request_close`
+  (`stopped`, reason `.Requested`).
+- `session_post_handler_waiting_wakeup` (`:1264`): Dispatch_Key whose
+  handler parks the window in `.Waiting` with deferred demand wakes
+  Gekko in the same dispatch instead of dropping `deferred`.
+- `session_post_handler_pin_loss_close` (`:1289`): handler dropping
+  the panel pin (`adapters == 0`) latches `.Host` and requests close
+  in the same tick.
+
+### Observed in this sandbox
+
+Targeted run of the five new tests (`-vet -debug`, memory tracking,
+`ODIN_TEST_FAIL_ON_BAD_MEMORY`): 5/5 passed, exit 0. Full
+`odin/rich_editor` debug suite: 125 tests, 111 passed; the 14 failures
+are all `gt.init … Unavailable` ("no Metal device available" in the
+sandbox), the same environmental class recorded above. Per the
+README verification-execution section, the full `check.py` gate
+(including real Darwin/Metal native windows) is left to the verify
+command node and is not duplicated here; no manifest is claimed.
+
+### Regression checks for deferred redraw and shutdown
+
+The mutation stage now isolates three changes in a private source copy.
+It drops the epoch check, counts a parked dirty window as queued, or
+omits the close request on latched session failure. Each change must
+fail its named test with the expected assertions. The same test must
+pass before the edit and after restoration. Both the checkout and the
+restored copy must match the original file digest. A targeted run passed
+all nine invocations with the expected exit sequence 0, 1, 0 per change.

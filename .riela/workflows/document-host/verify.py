@@ -1,15 +1,17 @@
 from pathlib import Path
+import sys
 import json
 import os
 import subprocess
-import sys
 from evidence import audit
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import prepare_storage
 
 # The CLI runs command nodes from the project root. Never read a prior verdict.
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
-# Prepare storage before opening the workflow log on a fresh checkout.
-subprocess.run(["mise", "run", "builds:prepare"], check=True, stdout=sys.stderr)
+prepare_storage()
 log = Path(".raven/document-host-workflow.log")
 commands = [['run', 'build:port-raven'], ['exec', '--', 'python', '-B', 'odin/document_host/check.py']]
 passed = False
