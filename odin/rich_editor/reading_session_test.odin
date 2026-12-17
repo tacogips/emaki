@@ -638,7 +638,7 @@ session_refusals_and_isolation :: proc(t: ^testing.T) {
 	}
 }
 
-// Reentrant focus/resize during a handler (h.busy) must latch
+// Reentrant focus/resize during a handler (in_handler) must latch
 // interruption for a finite session and must never resample
 // mid-handler; an ordinary busy focus defers resampling.
 @(test)
@@ -647,11 +647,11 @@ session_host_reentrancy :: proc(t: ^testing.T) {
 	if !fixture_init(t, &f, "第一章", 1, false) {return}
 	defer fixture_destroy(t, &f)
 	vp_calls := 0
-	// Finite, busy, active focus.
+	// Finite, in-handler, active focus.
 	{
 		sess: Reading_Session
 		testing.expect(t, session_init_state(&sess.state, 1))
-		h := Host{panel = &f.p, session = &sess, busy = true, have_metrics = true}
+		h := Host{panel = &f.p, session = &sess, busy = true, in_handler = true, have_metrics = true}
 		h.client = Client{user = &vp_calls, viewport = sess_vp_count}
 		gen0 := f.p.generation
 		host_focus(nil, &h, true)
@@ -660,11 +660,11 @@ session_host_reentrancy :: proc(t: ^testing.T) {
 		testing.expect(t, sess.state.failed && h.failed && h.active)
 		testing.expect_value(t, f.p.generation, gen0)
 	}
-	// Finite, busy, resize.
+	// Finite, in-handler, resize.
 	{
 		sess: Reading_Session
 		testing.expect(t, session_init_state(&sess.state, 1))
-		h := Host{panel = &f.p, session = &sess, busy = true, have_metrics = true}
+		h := Host{panel = &f.p, session = &sess, busy = true, in_handler = true, have_metrics = true}
 		h.client = Client{user = &vp_calls, viewport = sess_vp_count}
 		host_resize(nil, &h, window.Metrics{})
 		testing.expect_value(t, vp_calls, 0)
@@ -897,14 +897,14 @@ session_reentrant_focus_resize :: proc(t: ^testing.T) {
 	defer fixture_destroy(t, &f)
 	p := &f.p
 	gen_before := p.generation
-	// Reentrant focus inside a busy callback latches Interrupted, no resample.
+	// Reentrant focus inside the handler latches Interrupted, no resample.
 	{
 		vp_calls := 0
 		sess: Reading_Session
 		_ = session_init_state(&sess.state, 1)
 		sess.seen_active = true
 		h := Host{
-			panel = p, session = &sess, busy = true, active = true,
+			panel = p, session = &sess, busy = true, in_handler = true, active = true,
 			have_metrics = true, metrics = test_metrics(1, 400, 300),
 			client = {user = &vp_calls, viewport = counting_viewport},
 		}
@@ -913,13 +913,13 @@ session_reentrant_focus_resize :: proc(t: ^testing.T) {
 		testing.expect_value(t, vp_calls, 0)
 		testing.expect_value(t, p.generation, gen_before)
 	}
-	// Reentrant resize inside a busy callback latches Interrupted, no resample.
+	// Reentrant resize inside the handler latches Interrupted, no resample.
 	{
 		vp_calls := 0
 		sess: Reading_Session
 		_ = session_init_state(&sess.state, 1)
 		h := Host{
-			panel = p, session = &sess, busy = true, active = true,
+			panel = p, session = &sess, busy = true, in_handler = true, active = true,
 			have_metrics = true, metrics = test_metrics(1, 400, 300),
 			client = {user = &vp_calls, viewport = counting_viewport},
 		}
@@ -941,6 +941,41 @@ session_reentrant_focus_resize :: proc(t: ^testing.T) {
 		host_focus(nil, &h, true)
 		testing.expect(t, !h.failed && sess.seen_active && !sess.state.failed)
 		testing.expect_value(t, vp_calls, 1)
+	}
+	// Busy draw/service focus (not the handler): first activation is
+	// recorded and resampling deferred, never an interruption.
+	{
+		vp_calls := 0
+		sess: Reading_Session
+		_ = session_init_state(&sess.state, 1)
+		h := Host{
+			panel = p, session = &sess, busy = true, active = false,
+			have_metrics = true, metrics = test_metrics(1, 400, 300),
+			client = {user = &vp_calls, viewport = counting_viewport},
+		}
+		// Before activation, a background notification is only a wait.
+		host_focus(nil, &h, false)
+		testing.expect(t, !h.active && !sess.seen_active && !h.failed && !sess.state.failed)
+		testing.expect_value(t, vp_calls, 0)
+		host_focus(nil, &h, true)
+		testing.expect(t, !h.failed && sess.seen_active && !sess.state.failed && h.active)
+		testing.expect_value(t, vp_calls, 0)
+		// Busy resize (not the handler): epoch invalidates, no resample,
+		// no interruption; the owning draw re-reads h.metrics.
+		epoch0 := sess.state.epoch
+		host_resize(nil, &h, test_metrics(1, 400, 300))
+		testing.expect(t, !h.failed && !sess.state.failed)
+		testing.expect_value(t, sess.state.epoch, epoch0 + 1)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, p.generation, gen_before)
+		// Losing focus after activation interrupts even while busy. Late
+		// key-window notifications cannot resume the failed session.
+		host_focus(nil, &h, false)
+		testing.expect(t, !h.active && h.failed && sess.state.failed && sess.cause == .Interrupted)
+		host_focus(nil, &h, true)
+		testing.expect(t, !h.active && h.failed && sess.state.failed && sess.cause == .Interrupted)
+		testing.expect_value(t, vp_calls, 0)
+		testing.expect_value(t, p.generation, gen_before)
 	}
 }
 

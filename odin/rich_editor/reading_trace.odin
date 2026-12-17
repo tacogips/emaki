@@ -68,4 +68,7 @@ trace_summary :: proc(s: ^Reading_Session, result: window.Result) {
 		s.seen_active, g.submitted, g.finished, g.completed, g.failed, g.settled,
 		s.state.credits, result.reason, s.close_hooks,
 	)
+	if s.cause != .None {
+		fmt.printfln("LATCH cause=%v site=%s", s.cause, s.latch_site)
+	}
 }

@@ -283,6 +283,7 @@ Reading_Session :: struct {
 	budget_ns:              i64,
 	start:                  time.Tick,
 	cause:                  Session_Cause,
+	latch_site:             string, // static label of the first latch; trace evidence only
 	seen_active:            bool,
 	frozen:                 bool,
 	close_hooks:            int,
@@ -304,11 +305,17 @@ session_expired :: proc(sess: ^Reading_Session) -> bool {
 }
 
 @(private)
-session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
+session_latch_at :: proc(sess: ^Reading_Session, cause: Session_Cause, site: string) {
 	if sess.cause == .None {
 		sess.cause = cause
+		sess.latch_site = site
 	}
 	sess.state.failed = true
+}
+
+@(private)
+session_latch :: proc(sess: ^Reading_Session, cause: Session_Cause) {
+	session_latch_at(sess, cause, "latch")
 }
 
 // Map the terminal snapshot to the public result. Safety is computed
@@ -504,13 +511,13 @@ session_service :: proc(h: ^Host) {
 	}
 	snap := window.gpu_snapshot(w)
 	if snap.failed > 0 {
-		session_latch(sess, .Device)
+		session_latch_at(sess, .Device, "service_device")
 		window.request_close(w)
 		return
 	}
 	if w.stopped || w.phase != .Live {
 		if !sess.state.closed {
-			session_latch(sess, .Interrupted)
+			session_latch_at(sess, .Interrupted, "service_stopped")
 		}
 		return
 	}
@@ -519,12 +526,28 @@ session_service :: proc(h: ^Host) {
 			sess.trace.deadline = {true, w.native_state.focus, w.metrics_stale, w.dirty, w.deferred_display}
 		}
 		sess.timed_out = true
-		session_latch(sess, .Timeout)
+		session_latch_at(sess, .Timeout, "service_timeout")
 		window.request_close(w)
 		return
 	}
-	if !sess.seen_active || !h.active {
-		return // wait for first active focus; the deadline keeps running
+	if !sess.seen_active {
+		// Gekko re-reads key/responder from the native objects on every
+		// focus sync, so its published state is ground truth even when
+		// the hook delivery itself was lost or deferred while busy.
+		if w.native_state.focus.effective {
+			sess.seen_active = true
+			h.active = true
+			resample(h)
+			if h.failed || sess.state.failed || sess.frozen {
+				return
+			}
+		} else {
+			// The platform owns activation. A background session must never
+			// take focus from another application on a service tick.
+			return // wait for first active focus; the deadline keeps running
+		}
+	} else if !h.active {
+		return
 	}
 	cm, cok := window.current_metrics(w)
 	sample := Session_Sample {
@@ -565,7 +588,7 @@ session_service :: proc(h: ^Host) {
 		err := invoke_reading_key(h, key)
 		if err != .None {
 			_ = session_key_done(&sess.state, false)
-			session_latch(sess, .Handler)
+			session_latch_at(sess, .Handler, "handler_error")
 			fail(h, err)
 			return
 		}
@@ -575,7 +598,7 @@ session_service :: proc(h: ^Host) {
 		}
 		if session_expired(sess) {
 			sess.timed_out = true
-			session_latch(sess, .Timeout)
+			session_latch_at(sess, .Timeout, "post_handler_timeout")
 			window.request_close(w)
 			return
 		}
@@ -585,7 +608,7 @@ session_service :: proc(h: ^Host) {
 		   h.panel == nil || !h.panel.ready || h.panel.adapters == 0 {
 			if !sess.state.closed {
 				cause := Session_Cause.Host if (h.failed || h.panel == nil || h.panel.adapters == 0) else Session_Cause.Interrupted
-				session_latch(sess, cause)
+				session_latch_at(sess, cause, "post_handler")
 			}
 			return
 		}
