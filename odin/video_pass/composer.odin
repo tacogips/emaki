@@ -46,7 +46,7 @@ Authority :: struct {
 	panel: rawptr,
 	user: rawptr,
 	current: proc(user: rawptr, panel: rawptr, host, layout, damage: u64) -> bool,
-	resolve: proc(user: rawptr, req: rp.Media_Request, ordinal: int) -> (Placement, bool),
+	resolve: proc(user: rawptr, req: rp.Media_Request, ordinal: int, layout, damage: u64) -> (Placement, bool),
 }
 
 // Stable identity for reports after the owner has released its command.
@@ -114,7 +114,7 @@ matches :: proc(c: ^Composer, a: Authority) -> bool {
 	   a.current == nil || c.renderer^ != c.snapshot || !a.current(a.user, c.panel, c.host, b.layout, b.damage) {return false}
 	for e in b.entries[:b.count] {
 		if a.resolve == nil {return false}
-		p, ok := a.resolve(a.user, e.place.request, e.ordinal)
+		p, ok := a.resolve(a.user, e.place.request, e.ordinal, b.layout, b.damage)
 		if !ok || p != e.place {return false}
 	}
 	return true
@@ -136,7 +136,7 @@ encode_prepared :: proc(c: ^Composer, panel: rawptr, handle: rp.Panel_Handle, ta
 	return encode_locked(c, handle, target, layout, damage, hooks, serial)
 }
 
-Prepare :: proc(panel: rawptr, painter: ^rp.Painter, frame: rp.Frame_Handle, layout: u64) -> (rp.Panel_Handle, rp.Error)
+Prepare :: proc(panel: rawptr, painter: ^rp.Painter, frame: rp.Frame_Handle, layout, damage: u64) -> (rp.Panel_Handle, rp.Error)
 Leave :: proc(panel: rawptr)
 
 // On successful prepare, the binding holds its panel guard until leave.
@@ -159,7 +159,7 @@ encode_frame :: proc(c: ^Composer, panel: rawptr, cmd: ^gpu.Command, pass: ^gpu.
 	if !ok {return {status=.Exhausted}}
 	frame, err := rp.begin_frame(c.painter, cmd, pass, target, logical, clear, options.clear)
 	if err != .None {return {status=.Input, painter=err}}
-	handle, e := prepare(panel, c.painter, frame, layout)
+	handle, e := prepare(panel, c.painter, frame, layout, damage)
 	out := Report{frame=frame, damage=damage, status=.Input, painter=e}
 	if e == .None {
 		defer leave(panel)
@@ -182,16 +182,33 @@ encode_frame :: proc(c: ^Composer, panel: rawptr, cmd: ^gpu.Command, pass: ^gpu.
 @(private)
 encode_locked :: proc(c: ^Composer, handle: rp.Panel_Handle, target: rp.Scope_Target,
                       layout, damage: u64, hooks: Hooks, serial: u64) -> Report {
+	// Stage the new batch without destroying the retired tombstone: a
+	// pre-admission refusal (visit_panel rejects before the visitor runs)
+	// must leave the prior retired identity untouched so duplicate
+	// detection for that batch still reports .Duplicate, not .Stale.
+	saved_batch, saved_binding, saved_key := c.batch, c.binding, c.key
+	saved_state, saved_publication := c.state, c.publication
+	saved_size, saved_target := c.size, c.target
+	saved_terminal_ok, saved_terminal_seen, saved_active := c.terminal_ok, c.terminal_seen, c.active
 	c.batch = {key={c.owner, serial}, layout=layout, damage=damage, ordinal=-1}
 	c.binding = {handle.frame, c.owner, serial, uintptr(target.command)}
 	c.size, c.target = target.pixels, uintptr(target.target)
 	c.key = {c.batch.key, c.host, handle, c.binding.command, c.target}
 	c.state, c.publication = {}, {}
 	c.terminal_ok, c.terminal_seen = false, false
+	new_key, new_command := c.key, c.binding.command
 	w := Walk{b=&c.batch, target=target, hooks=hooks, ordinal=-1}
 	w.target.binding = c.binding
 	err := rp.visit_panel(c.painter, handle, w.target, visit, &w)
-	c.active = c.batch.accepted
+	if !c.batch.accepted {
+		c.batch, c.binding, c.key = saved_batch, saved_binding, saved_key
+		c.state, c.publication = saved_state, saved_publication
+		c.size, c.target = saved_size, saved_target
+		c.terminal_ok, c.terminal_seen, c.active = saved_terminal_ok, saved_terminal_seen, saved_active
+		return {key=new_key, command=new_command, frame=handle.frame, damage=damage,
+		        accepted=false, retired=true, stage=.Finish, ordinal=-1, painter=err, status=.Encoding}
+	}
+	c.active = true
 	if err != .None {
 		fail(&w, .Finish, err)
 		return report(c, .Encoding)

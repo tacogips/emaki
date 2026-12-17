@@ -1,8 +1,19 @@
 #+build darwin
 package video_source
 
-@(private)
 Fault :: enum { Control, Scratch, Acquire, Draw, Cancel }
+
+@(private)
+refusal: [Fault]int
+
+// Install refusals for the next `times` calls at `point` (test builds
+// only; the stored plan is consulted solely under ODIN_TEST). Existing
+// mutation control, published so consumer tests in other packages can
+// arm the same seam the bridge tests use. Callers must clear the plan
+// (times == 0) after returning every ticket.
+arm_refusal :: proc(point: Fault, times: int) {
+	when ODIN_TEST {refusal[point] = times}
+}
 
 // The plan exists only in test builds. Tests install it on the bridge owner
 // thread, and clear it after returning every ticket.

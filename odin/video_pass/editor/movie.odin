@@ -17,6 +17,7 @@ import vs "../../video_source"
 Movie :: struct {
 	self: ^Movie,
 	panel: ^re.Panel,
+	renderer: ^gpu.Renderer,
 	store: rich.Rich_Store,
 	session: mp.Session,
 	bridge: vs.Bridge,
@@ -75,7 +76,12 @@ movie_open :: proc(m: ^Movie, panel: ^re.Panel, id: u64, renderer: ^gpu.Renderer
 		st := vs.init(&m.bridge, &m.session, renderer, 1, allocator)
 		if st != .Ok {return st}
 		m.attached = true
-		m.place = {video=true, selected=true, request=req, source=video.src, bridge=&m.bridge,
+		m.renderer = renderer
+		// An empty source is an unsupported video: it stays an unselected
+		// placeholder (matte/controls, no import) instead of failing the
+		// frame. A present empty poster is a distinct key with no image:
+		// has_poster tracks presence, poster carries its (empty) bytes.
+		m.place = {video=true, selected=len(video.src) != 0, request=req, source=video.src, bridge=&m.bridge,
 		           has_poster=video.poster.present, poster=video.poster.value,
 		           layout=state.generation, damage=state.generation, incarnation=mp.session_id(&m.session)}
 		return .Ok
@@ -83,25 +89,46 @@ movie_open :: proc(m: ^Movie, panel: ^re.Panel, id: u64, renderer: ^gpu.Renderer
 	return .Input
 }
 
-// Use as Hooks.resolve. The application supplies its matte and controls via
-// Hooks.paint. A new display may reuse the same layout without a second probe.
-movie_resolve :: proc(user: rawptr, req: rp.Media_Request, ordinal: int) -> (vp.Placement, bool) {
+// Freeze the current display for the next batch. Use as Hooks.snapshot:
+// the walker invokes it once before the media scan, strictly outside
+// with_pass. This is the only place a consumer lease is taken to learn
+// readiness; the stamp is copied by value and balanced by release here.
+movie_snapshot :: proc(user: rawptr) {
 	m := (^Movie)(user)
-	if !vp.on_main_thread() || m == nil || m.self != m || !m.attached || m.closing {return {}, false}
+	if !vp.on_main_thread() || m == nil || m.self != m || !m.attached || m.closing {return}
 	s := re.state(m.panel)
-	if !s.current || s.generation != m.place.layout {return {}, false}
-	if req.id != m.place.request.id {return {}, true}
-	if req != m.place.request {return {}, false}
-	// Scan, emission and publication may all ask about the same display.
-	// Revalidate the stamp without taking another consumer lease.
-	if m.place.decoded && mp.display_current(&m.session, m.place.stamp) {return m.place, true}
+	if s.current {m.place.damage = s.generation}
+	if m.place.decoded && mp.display_current(&m.session, m.place.stamp) {return}
 	m.place.decoded, m.place.stamp = false, {}
 	frame, read := mp.acquire_frame(&m.session)
 	if read.kind == .OK {
 		m.place.decoded, m.place.stamp = true, frame.stamp
 		mp.release_frame(&frame)
 	}
-	return m.place, true
+}
+
+// Use as Hooks.resolve. Strictly read-only against the frozen snapshot:
+// scan, in-pass emission and publication checks may all ask about the
+// same display, and none may acquire/release a frame or mutate m.place
+// while with_pass is open. The application supplies matte and controls
+// via Hooks.paint. A damage-only advance reuses the confirmed geometry:
+// freshness is checked against damage, and the returned copy is stamped
+// with the batch (layout, damage) once the request geometry reconfirms.
+movie_resolve :: proc(user: rawptr, req: rp.Media_Request, ordinal: int, layout, damage: u64) -> (vp.Placement, bool) {
+	m := (^Movie)(user)
+	if !vp.on_main_thread() || m == nil || m.self != m || !m.attached || m.closing {return {}, false}
+	s := re.state(m.panel)
+	if !s.current || s.generation != damage || layout == 0 || layout > damage {return {}, false}
+	// The batch layout must be exactly the geometry generation confirmed
+	// at movie_open (or the last reconfirmed placement): a stale layout
+	// from before an undo/redo or relayout never matches, even when it is
+	// still <= damage. Only damage advances on reuse.
+	if layout != m.place.layout {return {}, false}
+	if req.id != m.place.request.id {return {}, true}
+	if req != m.place.request {return {}, false}
+	out := m.place
+	out.damage = damage
+	return out, true
 }
 
 // Retry Busy after retiring GPU work and pumping the event loop.

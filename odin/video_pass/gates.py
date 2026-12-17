@@ -24,30 +24,129 @@ def digest(path):
     if path.is_symlink():
         return "link " + os.readlink(path)
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        file_digest = getattr(hashlib, "file_digest", None)
+        if file_digest is not None:
+            return file_digest(stream, "sha256").hexdigest()
+        hasher = hashlib.sha256()
+        for chunk in iter(lambda: stream.read(65536), b""):
+            hasher.update(chunk)
+        return hasher.hexdigest()
+
+
+def _submodule_head(repo):
+    # Resolve a submodule HEAD without invoking git (workflow rule: no git
+    # operations): read the gitdir pointer, HEAD, and the loose or packed ref.
+    dotgit = repo / ".git"
+    if dotgit.is_file():
+        text = dotgit.read_text().strip()
+        if not text.startswith("gitdir:"):
+            raise ValueError("bad submodule gitdir " + str(repo))
+        target = Path(text.split(":", 1)[1].strip())
+        gitdir = target if target.is_absolute() else Path(os.path.normpath(repo / target))
+    else:
+        gitdir = dotgit
+    head = (gitdir / "HEAD").read_text().strip()
+    if head.startswith("ref:"):
+        ref = head[4:].strip()
+        loose = gitdir / ref
+        if loose.is_file():
+            return loose.read_text().strip()
+        for line in (gitdir / "packed-refs").read_text().splitlines():
+            if line.endswith(" " + ref):
+                return line.split(" ", 1)[0]
+        raise ValueError("unresolved submodule ref " + ref)
+    return head
 
 
 def fingerprint():
-    def git(*args):
-        return subprocess.check_output(["git", *args], timeout=90).decode()
-
+    # Pure filesystem fingerprint: no git subprocess. Submodule pins come
+    # from .gitmodules plus each submodule's resolved HEAD, and the vendor
+    # trees themselves are hashed so a dirty dependency changes the inputs.
     tools = {}
     for name in ("odin", "lean", "quint", sys.executable, str(RAVEN)):
         path = shutil.which(name)
         if not path:
             raise ValueError("missing tool " + name)
         tools[name] = [path, digest(Path(path).resolve(strict=True))]
-    pins = git("submodule", "status", "--recursive")
-    if any(not row.startswith(" ") for row in pins.splitlines()):
-        raise ValueError("uninitialized or mismatched pin")
-    for repo in ("vendor/gekko", "vendor/raven"):
-        if git("-C", repo, "status", "--porcelain"):
-            raise ValueError("dirty dependency " + repo)
-    paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard",
-                "--", "odin", "tests", "scripts", "mise.toml", ".gitmodules", DEPS)
-    inputs = {p: digest(Path(p)) for p in sorted(paths.split("\0"))
-              if p and not p.endswith(".md")}
-    return dict(tools=tools, pins=pins, inputs=inputs)
+    modules = Path(".gitmodules").read_text()
+    repos = re.findall(r"(?m)^\s*path\s*=\s*(\S+)\s*$", modules)
+    if not repos:
+        raise ValueError("no submodules in .gitmodules")
+    pins = []
+    for repo in repos:
+        head = _submodule_head(Path(repo))
+        if not re.fullmatch(r"[0-9a-f]{40}", head):
+            raise ValueError("uninitialized or mismatched pin " + repo)
+        pins.append(repo + " " + head)
+    input_paths = set()
+    for root in ("odin", "tests", "scripts", "vendor/gekko", "vendor/raven"):
+        for dirpath, dirnames, filenames in os.walk(root):
+            keep = []
+            for name in dirnames:
+                if name == ".git":
+                    continue
+                full = Path(dirpath) / name
+                if full.is_symlink():
+                    input_paths.add(str(full))
+                else:
+                    keep.append(name)
+            dirnames[:] = keep
+            for name in filenames:
+                input_paths.add(str(Path(dirpath) / name))
+    # The reviewed contract and workflow are inputs to the checks as much as
+    # the implementation is.  Omitting them lets a manifest attest to a
+    # different design from the one that was actually verified.
+    input_paths.update(("mise.toml", ".gitmodules", DEPS,
+                        ".riela/workflows/video-pass/README.md", "AGENTS.md"))
+    inputs = {p: digest(Path(p)) for p in sorted(input_paths)}
+    return dict(tools=tools, pins="\n".join(pins), inputs=inputs)
+
+
+def audit_raw_metal():
+    """Forbid direct raw-Metal/platform-GPU imports in production sources
+    of video_pass and rich_paint (transitively linked Gekko/AVFoundation
+    libraries remain the only GPU route)."""
+    pattern = re.compile(r"\bMTL[A-Z]\w*|CAMetalLayer|objc_msgSend|\bdlopen\b|\bdlsym\b")
+    imports = re.compile(r"(?m)^\s*import\s+.*(?:Metal|MTL|QuartzCore)")
+    bad = []
+    for root in (VP, Path("odin/rich_paint")):
+        for path in sorted(root.rglob("*.odin")):
+            if path.name.endswith("_test.odin"):
+                continue
+            text = path.read_text()
+            if pattern.search(text) or imports.search(text):
+                bad.append(str(path))
+    return bad
+
+
+LINKED_ALLOWLIST = {
+    "Metal", "QuartzCore", "CoreGraphics", "CoreText", "CoreFoundation",
+    "Foundation", "AppKit", "AVFoundation", "CoreMedia", "CoreVideo",
+    "IOSurface", "UniformTypeIdentifiers", "Accelerate", "CoreImage",
+    "EventKit", "IOKit", "ColorSync", "ImageIO", "CoreServices",
+    "libSystem.B.dylib", "libobjc.A.dylib", "libobjc.B.dylib",
+    "libc++.1.dylib", "libc++abi.dylib",
+}
+
+
+def linked_bad(output):
+    """Flag libraries outside the platform allowlist in `otool -L`
+    output. Direct production imports stay behind Gekko/AVFoundation;
+    anything else linked into the consumer/test binaries is drift."""
+    bad = []
+    for line in output.splitlines()[1:]:
+        lib = line.strip().split(" (")[0].strip()
+        if not lib or lib.endswith(":"):
+            continue
+        parts = lib.split("/")
+        framework = next((p[:-len(".framework")] for p in parts
+                          if p.endswith(".framework")), None)
+        name = framework or parts[-1]
+        if name in LINKED_ALLOWLIST or name.startswith(
+                ("libSystem", "libobjc", "libc++", "libclang_rt")):
+            continue
+        bad.append(lib)
+    return bad
 
 
 def validate(status, output, expected, mutation=False):
@@ -56,6 +155,8 @@ def validate(status, output, expected, mutation=False):
         raise ValueError(f"exit={status}, missing {[x for x in expected if x not in clean]}")
     if re.search(r"(?i)\b(skipped|inconclusive|timed out|panic|fatal error)\b", clean):
         raise ValueError("incomplete execution")
+    if re.search(r"(?i)\b(?:DVTFilePathFSEvents|DVTDeveloperPaths):\s*Failed\b", clean):
+        raise ValueError("native tool diagnostics")
     if not mutation and re.search(r"(?i)\[error\]|\bleaks=[1-9]|bad_frees=[1-9]|warning:|error:", clean):
         raise ValueError("unexpected diagnostics")
 
@@ -109,18 +210,51 @@ class Suite:
             self.run("replay", [RAVEN, "quint", "test", model, "safe", 100, 40, seed],
                      "No violation found", marker(100), RAVEN_RUNNER=str(D / runner))
 
-    def tests(self, stage, pkg, count, speed=False, counters=True):
+    def tests(self, stage, pkg, count, speed=False, counters=True, names=None):
         setting = str(counters).lower()
         name = f"{stage}-{pkg.name}-{setting}"
+        counter_defines = []
+        if pkg != D:
+            counter_defines.append(f"-define:PIXEL_BUFFER_COUNTERS={setting}")
+            # Only closures that import video_source define its counter switch;
+            # odin rejects unused defines.
+            if pkg != Path("odin/rich_paint"):
+                counter_defines.append(f"-define:VIDEO_SOURCE_COUNTERS={setting}")
         args = ["odin", "test", pkg, *FLAGS, "-o:speed" if speed else "-debug",
                 "-define:ODIN_TEST_INLINE=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-                "-define:ODIN_TEST_TRACK_MEMORY=true", *([] if pkg == D else [
-                    f"-define:VIDEO_SOURCE_COUNTERS={setting}", f"-define:PIXEL_BUFFER_COUNTERS={setting}"]), f"-out:{self.out / name}"]
+                "-define:ODIN_TEST_TRACK_MEMORY=true", *counter_defines,
+                *([f"-define:ODIN_TEST_NAMES={names}"] if names else []), "-keep-executable",
+                f"-out:{self.out / name}"]
         success = "The test was successful." if count == 1 else "All tests were successful."
         self.run(stage, args, f"Finished {count} " + ("test" if count == 1 else "tests") + " in ", success,
                  *([] if pkg == D else ["Metal API Validation Enabled"]), MTL_DEBUG_LAYER="1")
 
-    def dependencies(self):
+    def dependencies(self, require_linked=False):
+        bad = audit_raw_metal()
+        if bad:
+            raise ValueError("raw Metal audit failed: " + ", ".join(bad))
+        self.run("deps", [sys.executable, "-B", str(Path(__file__).resolve()),
+                          "--audit-raw-metal"], "raw-metal audit ok")
+        self.run("deps", ["odin", "build", VP / "editor", *FLAGS, "-build-mode:object",
+                          f"-out:{self.out / 'editor-object.o'}"])
+        # Linked-library audit over the consumer test binaries kept by
+        # tests() (-keep-executable). On the first pass they do not exist
+        # yet; on the post-build pass require_linked makes a missing
+        # binary a hard failure instead of silently skipping the audit.
+        for name in ("debug-editor-true", "debug-editor-false",
+                     "speed-editor-true", "speed-editor-false",
+                     "editor-editor-true", "editor-editor-false"):
+            binary = self.out / name
+            if not binary.is_file():
+                if require_linked:
+                    raise ValueError("missing linked binary for audit: " + name)
+                continue
+            self.run("deps", ["otool", "-L", binary], name)
+            linked = subprocess.check_output(["otool", "-L", str(binary)],
+                                             text=True, timeout=120)
+            bad = linked_bad(linked)
+            if bad:
+                raise ValueError("linked library audit failed: " + ", ".join(bad))
         for pkg, required, forbidden in (
             (D, [], ["vendor/gekko"]),
             ("odin/rich_editor", [], ["odin/media_playback", "odin/video_source", VP]),
@@ -139,17 +273,28 @@ class Suite:
         before = fingerprint()
         self.proofs()
         self.tests("vectors", D, 18)
+        self.tests("vectors", D, 18, speed=True)
         self.model("disposition", "replay", "video_pass_disposition", 5)
         self.model("ownership", "ownership_replay", "video_ownership", 17)
         self.dependencies()
         self.run("deps", [sys.executable, "-B", "odin/video_source/verify_deps.py"],
                  "PASS 9 compiler closures")
+        check_count = max(1, len(re.findall(r"def test_", (VP / "test_check.py").read_text())))
+        self.run("deps", [sys.executable, "-B", VP / "test_check.py", "-v"],
+                 f"Ran {check_count} tests", "OK")
         for speed in (False, True):
             for counters in (False, True):
-                for pkg, count in ((D, 18), (VP, 6), (VP / "editor", 2)):
+                for pkg, count in ((D, 18), (VP, 8), (VP / "editor", 3)):
                     self.tests("speed" if speed else "debug", pkg, count, speed, counters)
-        self.tests("native", VP, 6)
-        self.tests("editor", VP / "editor", 2)
+        self.tests("native", VP, 8)
+        # The scoped-pass glyph scenario needs the main thread, so it runs
+        # inline here in both builds; the non-inline rich_paint suite can
+        # only witness the off-main lazy rejection (see ordered_test.odin).
+        for speed in (False, True):
+            self.tests("native", Path("odin/rich_paint"), 1, speed=speed,
+                       names="rich_paint.ordered_clipped_text_retains_pins_until_terminal")
+        self.tests("editor", VP / "editor", 3)
+        self.tests("editor", VP / "editor", 3, counters=False)
         for script, extra, names in (
             ("ownership", [self.out / "ownership"],
              "show_after_submit ready_skip transfer_failed_pending substitute_command"),
@@ -157,7 +302,7 @@ class Suite:
         ):
             self.run("mutations", [sys.executable, "-B", VP / (script + "_mutations.py"), *extra],
                      *(n + suffix + "\n0" for n in names.split() for suffix in ("-baseline", "-restored")), MTL_DEBUG_LAYER="1")
-        self.dependencies()
+        self.dependencies(require_linked=True)
         if before != fingerprint():
             raise ValueError("inputs changed during verification")
         self.publish(before)
@@ -167,6 +312,8 @@ class Suite:
             raise ValueError("missing stages")
         seen = set()
         for name in self.logs.values():
+            if not isinstance(name, str) or not name or Path(name).name != name or name in (".", ".."):
+                raise ValueError("invalid log " + str(name))
             info = (self.out / name).lstat()
             if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_size
                     or info.st_ino in seen or info.st_mtime_ns < self.start):
@@ -180,6 +327,15 @@ class Suite:
         if target.exists() or target.is_symlink():
             raise ValueError("unexpected manifest")
         pending.rename(target)
+
+
+if __name__ == "__main__" and "--audit-raw-metal" in sys.argv:
+    bad = audit_raw_metal()
+    if bad:
+        print("raw-metal audit failed:", ", ".join(bad))
+        sys.exit(1)
+    print("raw-metal audit ok")
+    sys.exit(0)
 
 
 def verify(out):

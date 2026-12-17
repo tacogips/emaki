@@ -7,6 +7,12 @@ import NS "core:sys/darwin/Foundation"
 import gpu "../../vendor/gekko/gpu"
 import pb "../../vendor/gekko/pixel_buffer"
 
+foreign import ordered_system "system:System"
+@(private)
+foreign ordered_system {
+	pthread_main_np :: proc "c" () -> i32 ---
+}
+
 Ordered_Test :: struct {
 	target: Scope_Target,
 	cursor: Cursor,
@@ -43,6 +49,15 @@ ordered_visitor :: proc(cursor: Cursor,user: rawptr) -> Error {
 @(test)
 ordered_clipped_text_retains_pins_until_terminal :: proc(t: ^testing.T) {
 	NS.scoped_autoreleasepool()
+	// pb.with_pass admits only the main thread and rejects any other caller
+	// before touching its arguments. The non-inline rich_paint suite runs on
+	// worker threads, so there the scenario can only witness that lazy
+	// rejection; the full scenario runs inline in the video_pass checker
+	// native stage (odin/video_pass/gates.py).
+	if pthread_main_np() != 1 {
+		testing.expect_value(t, pb.with_pass(nil, nil, nil, {}, nil, nil), pb.Status.Owner)
+		return
+	}
 	r: Rig
 	if !rig_init(t,&r) {return}
 	defer rig_destroy(t,&r)

@@ -13,9 +13,6 @@ import pb "../../vendor/gekko/pixel_buffer"
 region_faults: struct {path, size: int}
 
 @(private)
-refusal: [Fault]int
-
-@(private)
 fault_probe :: proc(ctx: rawptr, path: string, out: mp.Output, c: ^mp.Cancel) -> (mp.Info, mp.Error) {
 	return {w = 1, h = 1, rate = 10, duration_ms = 100}, .None
 }

@@ -23,7 +23,13 @@ Placement :: struct {
 Stage :: enum {None, Scan, Import, Open, Paint, Ordinary, Matte, Poster, Video, Controls, Finish, Cleanup, Authorize, Transfer}
 Hooks :: struct {
 	user: rawptr,
-	resolve: proc(user: rawptr, req: rp.Media_Request, ordinal: int) -> (Placement, bool),
+	// snapshot runs once before the media scan, strictly outside with_pass.
+	// It freezes display readiness (decoded flag and stamp) for the batch.
+	// resolve is read-only against that frozen snapshot during scan, emission
+	// and publication checks: it must never acquire or release a frame, poll,
+	// or mutate host state while the pass is open.
+	snapshot: proc(user: rawptr),
+	resolve: proc(user: rawptr, req: rp.Media_Request, ordinal: int, layout, damage: u64) -> (Placement, bool),
 	paint: proc(user: rawptr, enc: ^gpu.Encoder, stage: Stage, req: rp.Media_Request, placement: Placement) -> bool,
 	media: rp.Media_Provider,
 }
@@ -77,11 +83,16 @@ fail :: proc(w: ^Walk, stage: Stage, err: rp.Error) -> rp.Error {
 @(private)
 resolve :: proc(w: ^Walk, req: rp.Media_Request, ordinal: int) -> (Placement, bool) {
 	if w.hooks.resolve == nil {return {}, true}
-	p, ok := w.hooks.resolve(w.hooks.user, req, ordinal)
+	p, ok := w.hooks.resolve(w.hooks.user, req, ordinal, w.b.layout, w.b.damage)
 	if !ok || !p.video {return p, ok && !p.selected && !p.decoded}
+	// A present empty poster (has_poster with no bytes) is a supported
+	// distinct key with no image, and an unselected/unsupported video may
+	// carry an empty source: both render as matte/controls placeholders.
+	// Only a selected video must name a nonempty source. Poster presence
+	// is never inferred from poster length.
 	if p.request != req || p.layout != w.b.layout || p.damage != w.b.damage ||
-	   len(p.source) == 0 || len(p.source) > 4096 || len(p.poster) > 4096 ||
-	   p.has_poster != (len(p.poster) != 0) || w.hooks.paint == nil {return {}, false}
+	   len(p.source) > 4096 || len(p.poster) > 4096 ||
+	   (p.selected && len(p.source) == 0) || w.hooks.paint == nil {return {}, false}
 	if !p.selected {return p, !p.decoded}
 	return p, p.slot >= 0 && p.slot < 2 && p.incarnation != 0 && p.bridge != nil
 }
@@ -132,6 +143,10 @@ visit :: proc(cursor: rp.Cursor, user: rawptr) -> (out: rp.Error) {
 		cancel_ready(b)
 		if out == .None {out = b.painter}
 	}
+	// Freeze every selected display before the scan (and long before
+	// with_pass): imports below and the in-pass walk then read only this
+	// snapshot, so no acquire/release can happen while the pass is open.
+	if w.hooks.snapshot != nil {w.hooks.snapshot(w.hooks.user)}
 	if err := rp.scan_media(cursor, scan, user); err != .None {return fail(w, .Scan, err)}
 	items: [2]vs.Pass_Item
 	n := 0
@@ -230,7 +245,7 @@ media :: proc(ctx: vs.Pass_Context, w: ^Walk) -> pb.Status {
 		if d.draw_bound(issued, st == .Ok) {entry.result.phase = .Bound}
 		entry.result.gpu = st
 		if st != .Ok {fail(w, .Video, .Metal); return st}
-	} else if !p.decoded && p.has_poster {
+	} else if !p.decoded && p.has_poster && len(p.poster) != 0 {
 		if st := emit(ctx, w, .Poster); st != .Ok {return st}
 	}
 	return emit(ctx, w, .Controls)
