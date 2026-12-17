@@ -22,6 +22,7 @@ Item :: struct {
 
 Set :: struct {
 	items: [MAX_IMAGES]Item,
+	sources: [MAX_IMAGES]int,
 	count: int,
 	bytes: u64,
 	painter: images.Painter,
@@ -32,10 +33,20 @@ add :: proc(s: ^Set, encoded: []byte) -> (id: u64, width,height: u32) {
 	if s == nil || s.count >= MAX_IMAGES || s.bytes >= MAX_BYTES {return}
 	bm,ok := page_images.thumbnail(encoded,1120,MAX_BYTES-s.bytes)
 	if !ok {return}
+	s.sources[s.count] = s.count
 	s.items[s.count] = {bitmap=bm,width=bm.width,height=bm.height}
 	s.bytes += u64(len(bm.pixels))
 	s.count += 1
 	return u64(s.count),bm.width,bm.height
+}
+
+// Give a second element its own slot ID without decoding or uploading again.
+reuse :: proc(s: ^Set, original: u64) -> (id: u64, width,height: u32) {
+	if s == nil || original == 0 || original > u64(s.count) || s.count >= MAX_IMAGES {return}
+	index := s.sources[int(original)-1]
+	s.sources[s.count] = index
+	s.count += 1
+	return u64(s.count),s.items[index].width,s.items[index].height
 }
 
 provider :: proc(s: ^Set) -> rp.Media_Provider {
@@ -52,7 +63,7 @@ draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
 		if err != .None {return false}
 		s.painter,s.ready = p,true
 	}
-	item := &s.items[int(req.id)-1]
+	item := &s.items[s.sources[int(req.id)-1]]
 	if item.texture == nil {
 		bm := &item.bitmap
 		tex,err := images.upload_rgba8(device,int(bm.width),int(bm.height),4*int(bm.width),bm.pixels)
