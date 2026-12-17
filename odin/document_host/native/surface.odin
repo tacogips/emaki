@@ -9,6 +9,7 @@ package document_host_native
 
 import "core:math"
 import dh ".."
+import rich "../../rich"
 import gpu "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
@@ -60,6 +61,12 @@ Surface :: struct {
 	warm_height:    i32,
 	warm_scale:     f32,
 	warm_fit:       bool,
+	// elements sorted once per (source epoch, DV version); the warm path
+	// reuses this instead of copying and sorting every element per frame.
+	els_cache:      []rich.Rich_Element,
+	els_epoch:     u64,
+	els_version:   u64,
+	els_valid:     bool,
 	overlay:        Overlay_Cache,
 	overlay_quads:  []gpu.Quad, // per-encode scratch built by overlay preflight
 	overlay_draws:  []text.Draw, // pinned sprites for the pending encode
@@ -145,9 +152,20 @@ surface_resize :: proc(s: ^Surface, width, height: i32, scale: f32) -> Error {
 	if width < 0 || height < 0 || math.is_nan(scale) || math.is_inf(scale) || scale <= 0 {
 		return .Bad_Input
 	}
+	// A backing-scale change alone retires the Host publication and advances
+	// its geometry epoch (design.md): configure updates scale, bumps
+	// row_revision and invalidates the DV pair, so host.frame(old_stamp)
+	// is false immediately. The retained per-line plans (keyed by logical
+	// inputs) stay reusable on the next cold prepare; no reshaping needed.
+	scale_changed := s.has_metrics && s.scale != scale
 	s.width, s.height, s.scale, s.has_metrics = width, height, scale, true
 	s.prepared = false
 	s.has_stamp = false
+	if scale_changed && width >= 1 && height >= 1 {
+		if e := dh.configure(s.host, {width = f32(width), height = f32(height), scale = scale, fit = s.fit}); e != .None {
+			return .Host
+		}
+	}
 	if height >= 1 {
 		if e := dh.set_viewport(s.host, f32(height)); e != .None {
 			return .Host
@@ -295,6 +313,7 @@ surface_detach :: proc(s: ^Surface) -> Error {
 	s.prepared = false
 	s.has_stamp = false
 	s.warm_valid = false
+	els_free(s)
 	overlay_destroy(&s.overlay)
 	pub_free(s)
 	return .None

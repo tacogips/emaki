@@ -165,6 +165,29 @@ theorem windowSpec_empty_clip {n : Nat} {y h : Nat → Int} {t b : Int}
   have hmem := mem_windowSpec.mp hi
   exact hempty hmem.2.1
 
+/-- No bands, no window: the binary-search cut indices of an empty stack
+    are both zero, matching `row_window_rows`/`slot_window_rows` on empty
+    installs. -/
+theorem windowSpec_no_bands {y h : Nat → Int} {t b : Int} :
+    windowSpec 0 y h t b = [] := by
+  simp [windowSpec]
+
+/-- The admitted window never exceeds the installed band count, whatever
+    the clip: production cut indices satisfy `first ≤ last ≤ n`. -/
+theorem windowSpec_length_le {n : Nat} {y h : Nat → Int} {t b : Int} :
+    (windowSpec n y h t b).length ≤ n := by
+  unfold windowSpec
+  have hle := List.length_filter_le (fun i => decide (t < b ∧ t < y i + h i ∧ y i < b)) (List.range n)
+  rw [List.length_range] at hle
+  exact hle
+
+/-- Clamping a window start into `[lo, hi]` stays inside the interval and
+    never exceeds its bottom, the arithmetic behind `max(lo, first)` in
+    the production window searches. -/
+theorem window_clamp_bounds (first lo hi : Int) (hlo : lo ≤ hi) :
+    lo ≤ max first lo ∧ min (max first lo) hi ≤ hi ∧ max first lo ≤ max (max first lo) hi := by
+  omega
+
 /-- A caret stop reduced to its comparison key: (distance, byte, secondary, ordinal).
     Production `choose_stop`/`stop_less` in geometry.odin minimises exactly this
     lexicographic key, with `sec01 = if secondary then 1 else 0` (primary wins). -/

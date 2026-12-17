@@ -807,7 +807,300 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		}
 	}
 
+	// host.search and host.invalidate bump row_revision and free the Host
+	// layout behind the Surface's back. The next published prepare must
+	// fall back to the cold path (retained shapes, restaged index), not
+	// fail with Error.Layout from the warm fast path.
+	{
+		stats_pre_search, _ := surface_stats(&s)
+		count, sres := host.search(&h, "b")
+		testing.expect(t, sres.err == host.Error.None && count == 1, "search for b")
+		search_stamp, search_err := surface_prepare_published(&s)
+		testing.expect_value(t, search_err, Error.None)
+		_, search_live := host.frame(&h, search_stamp)
+		testing.expect(t, search_live, "stamp live after search cold fallback")
+		stats_post_search, _ := surface_stats(&s)
+		testing.expect_value(t, stats_post_search.fast_reuses, stats_pre_search.fast_reuses)
+		// An identical query retires nothing: the next prepare still
+		// succeeds with a live stamp and reshapes no line.
+		count2, sres2 := host.search(&h, "b")
+		testing.expect(t, sres2.err == host.Error.None && count2 == 1 && !sres2.redraw, "identical search is a no-op")
+		again_stamp, again_err := surface_prepare_published(&s)
+		testing.expect_value(t, again_err, Error.None)
+		_, again_live := host.frame(&h, again_stamp)
+		testing.expect(t, again_live, "stamp live after identical search")
+		stats_again, _ := surface_stats(&s)
+		testing.expect_value(t, stats_again.shaped_lines, stats_post_search.shaped_lines)
+		testing.expect_value(t, host.invalidate(&h), host.Error.None)
+		inv_stamp, inv_err := surface_prepare_published(&s)
+		testing.expect_value(t, inv_err, Error.None)
+		_, inv_live := host.frame(&h, inv_stamp)
+		testing.expect(t, inv_live, "stamp live after invalidate cold fallback")
+		stats_post_inv, _ := surface_stats(&s)
+		testing.expect_value(t, stats_post_inv.fast_reuses, stats_again.fast_reuses)
+		testing.expect_value(t, host.invalidate_rows(&h), host.Error.None)
+		inv_rows_stamp, inv_rows_err := surface_prepare_published(&s)
+		testing.expect_value(t, inv_rows_err, Error.None)
+		_, inv_rows_live := host.frame(&h, inv_rows_stamp)
+		testing.expect(t, inv_rows_live, "stamp live after invalidate_rows cold fallback")
+		stats_post_inv_rows, _ := surface_stats(&s)
+		testing.expect_value(t, stats_post_inv_rows.fast_reuses, stats_post_inv.fast_reuses)
+		// Search marks paint after the cold restage: a byte inside the
+		// search hit must differ from the clear colour at 1x.
+		search_img, search_ok := render_surface(t, &fixture, &s, 100, 24, 1)
+		if search_ok {
+			non_clear := false
+			for yy in 0 ..< search_img.h {
+				for xx in 0 ..< search_img.w {
+					if !is_clear(search_img, xx, yy) {
+						non_clear = true
+					}
+				}
+			}
+			testing.expect(t, non_clear, "searched text paints after cold restage")
+		}
+	}
+
+	// Scale-only resize (1x -> 2x, same logical size): the old Host stamp
+	// is retired immediately by configure in surface_resize, the geometry
+	// epoch (stamp.revision / row_revision) advances, no line is reshaped,
+	// and the 2x readback succeeds through the published path.
+	{
+		old_stamp := s.stamp
+		_, old_live := host.frame(&h, old_stamp)
+		testing.expect(t, old_live, "stamp live before scale resize")
+		stats_scale0, _ := surface_stats(&s)
+		testing.expect_value(t, surface_resize(&s, 100, 24, 2), Error.None)
+		_, retired_live := host.frame(&h, old_stamp)
+		testing.expect(t, !retired_live, "scale-only resize retires old stamp immediately")
+		new_stamp, scale_err := surface_prepare_published(&s)
+		testing.expect_value(t, scale_err, Error.None)
+		testing.expect(t, new_stamp.revision > old_stamp.revision, "geometry epoch advances on scale change")
+		stats_scale1, _ := surface_stats(&s)
+		testing.expect_value(t, stats_scale1.shaped_lines, stats_scale0.shaped_lines)
+		scale_img, scale_ok := render_surface(t, &fixture, &s, 100, 24, 2)
+		if scale_ok {
+			// First media band (green) at its snapped top: scroll is
+			// y0+1, so the band covers panel y -1..9 (px y 8 at 2x).
+			testing.expect(t, pixel_is(scale_img, 30, 8, {0, 255, 0}),
+				"2x readback after scale-only resize")
+		}
+		// Resizing to the same scale retires nothing at the Host: the
+		// live stamp survives until the next prepare republishes.
+		testing.expect_value(t, surface_resize(&s, 100, 24, 2), Error.None)
+		_, same_scale_live := host.frame(&h, new_stamp)
+		testing.expect(t, same_scale_live, "same-scale resize does not retire the Host stamp")
+		// Scaling back 2x -> 1x retires again, advances the epoch again,
+		// still reshapes nothing, and reads back at 1x.
+		testing.expect_value(t, surface_resize(&s, 100, 24, 1), Error.None)
+		_, back_retired := host.frame(&h, new_stamp)
+		testing.expect(t, !back_retired, "scale back to 1x retires the 2x stamp immediately")
+		back_stamp, back_err := surface_prepare_published(&s)
+		testing.expect_value(t, back_err, Error.None)
+		testing.expect(t, back_stamp.revision > new_stamp.revision, "geometry epoch advances on scale back")
+		stats_back, _ := surface_stats(&s)
+		testing.expect_value(t, stats_back.shaped_lines, stats_scale0.shaped_lines)
+		back_img, back_ok := render_surface(t, &fixture, &s, 100, 24, 1)
+		if back_ok {
+			testing.expect(t, pixel_is(back_img, 15, 4, {0, 255, 0}),
+				"1x readback after scale back to 1x")
+		}
+	}
+
+	// Whitespace-only selection: a shaped row whose selected bytes carry
+	// no IME glyphs must still emit a positive-width selection rect from
+	// the bracketing position stops (previously zero-width {x,x} points
+	// were all dropped by flush).
+	{
+		ws_surf: Surface
+		testing.expect_value(t, layout_init(&ws_surf.layout), Error.None)
+		defer layout_destroy(&ws_surf.layout)
+		testing.expect(t, plans_begin(&ws_surf.layout, 1))
+		wfont, wfst := t_.named_font("Helvetica")
+		testing.expect_value(t, wfst, t_.Status.Ok)
+		wopts := rl.Options{
+			inputs = rl.Inputs{viewport = {0, 0, 200, 1 << 20}, wrap_width = 200, wrap = true},
+			font = t_.Text_Style_Spec{size = FONT_SIZE, weight = 400, line_height = LINE_HEIGHT, family = wfont},
+		}
+		testing.expect_value(t, rl.build(&ws_surf.layout.plans[0], &ws_surf.layout.work, rl.Content{text = "a \tb"}, wopts), rl.Error.None)
+		wview := rl.view(&ws_surf.layout.plans[0])
+		if testing.expect(t, len(wview.rows) == 1, "whitespace row shaped") {
+			// Unforced first: whatever glyphs shaping produced, selecting
+			// the space+tab bytes (1..3) must emit positive rects.
+			ubgs := line_selection_backgrounds(&ws_surf, 0, 0, 1, 3, nil)
+			defer delete(ubgs)
+			ucount, uwidth := 0, f32(0)
+			for bg in ubgs {
+				if bg.color == rl.DEFAULT_SELECTION {
+					ucount += 1
+					uwidth += bg.rect.w
+					testing.expect(t, bg.rect.w > 0, "unforced whitespace rect has positive width")
+				}
+			}
+			testing.expect(t, ucount >= 1 && uwidth > 0, "unforced whitespace selection paints")
+			// Force the glyphless path deterministically: with no glyphs,
+			// the bracketing-stop intervals for bytes 1..3 are two
+			// touching spans that merge into exactly one rect, strictly
+			// wider than the space-only interval and narrower than the
+			// whole-row interval.
+			wview.rows[0].ime.glyphs = nil
+			sel_widths: [4]f32
+			sel_counts: [4]int
+			for range2, probe in ([4][2]uint{{1, 3}, {1, 2}, {0, 4}, {2, 2}}) {
+				pbgs := line_selection_backgrounds(&ws_surf, 0, 0, range2[0], range2[1], nil)
+				for bg in pbgs {
+					if bg.color == rl.DEFAULT_SELECTION {
+						sel_counts[probe] += 1
+						sel_widths[probe] += bg.rect.w
+						testing.expect(t, bg.rect.w > 0, "glyphless whitespace rect has positive width")
+					}
+				}
+				delete(pbgs)
+			}
+			testing.expect_value(t, sel_counts[0], 1)
+			testing.expect(t, sel_widths[0] > sel_widths[1] && sel_widths[1] > 0,
+				"space+tab interval strictly wider than space-only")
+			testing.expect_value(t, sel_counts[2], 1)
+			testing.expect(t, sel_widths[2] > sel_widths[0], "whole-row interval wider than space+tab")
+			testing.expect_value(t, sel_counts[3], 0)
+		}
+	}
+
+	// Real shaped mixed RTL/LTR row: selecting "abc אב" (excluding the
+	// final Hebrew letter) yields disjoint selection rects, because the
+	// unselected final-letter glyph sits between the pieces visually.
+	{
+		bidi_surf: Surface
+		testing.expect_value(t, layout_init(&bidi_surf.layout), Error.None)
+		defer layout_destroy(&bidi_surf.layout)
+		testing.expect(t, plans_begin(&bidi_surf.layout, 1))
+		bfont2, bfst2 := t_.named_font("Helvetica")
+		testing.expect_value(t, bfst2, t_.Status.Ok)
+		bopts2 := rl.Options{
+			inputs = rl.Inputs{viewport = {0, 0, 400, 1 << 20}, wrap_width = 400, wrap = true},
+			font = t_.Text_Style_Spec{size = FONT_SIZE, weight = 400, line_height = LINE_HEIGHT, family = bfont2},
+		}
+		testing.expect_value(t, rl.build(&bidi_surf.layout.plans[0], &bidi_surf.layout.work, rl.Content{text = "abc אבג def"}, bopts2), rl.Error.None)
+		bview2 := rl.view(&bidi_surf.layout.plans[0])
+		if testing.expect(t, len(bview2.rows) == 1, "bidi row shaped") {
+			bbgs := line_selection_backgrounds(&bidi_surf, 0, 0, 0, 8, nil)
+			defer delete(bbgs)
+			sel_rects := [8]rl.Rect{}
+			sel_count := 0
+			for bg in bbgs {
+				if bg.color == rl.DEFAULT_SELECTION {
+					if sel_count < len(sel_rects) {
+						sel_rects[sel_count] = bg.rect
+					}
+					sel_count += 1
+					testing.expect(t, bg.rect.w > 0, "bidi selection rect has positive width")
+				}
+			}
+			testing.expect(t, sel_count >= 2, "mixed RTL/LTR selection is disjoint")
+			// Emitted rects are visual-x ordered and pairwise disjoint
+			// with a real gap: touching pieces would have merged.
+			for ri in 1 ..< min(sel_count, len(sel_rects)) {
+				testing.expect(t, sel_rects[ri].x > sel_rects[ri - 1].x + sel_rects[ri - 1].w,
+					"bidi selection rects are ordered with a gap")
+			}
+			// The contiguous LTR prefix alone ("abc") is one merged rect.
+			pbgs := line_selection_backgrounds(&bidi_surf, 0, 0, 0, 3, nil)
+			defer delete(pbgs)
+			prefix_count := 0
+			for bg in pbgs {
+				if bg.color == rl.DEFAULT_SELECTION {
+					prefix_count += 1
+				}
+			}
+			testing.expect_value(t, prefix_count, 1)
+		}
+	}
+
 	testing.expect_value(t, surface_detach(&s), Error.None)
 	testing.expect_value(t, surface_destroy(&s), Error.None)
 	testing.expect_value(t, surface_destroy(&s), Error.None)
+}
+
+// Warm scroll/selection republishes over a large offscreen tail do zero
+// compared/shaped-line work: the counters are identical for a 600-line
+// document as for a one-line document (publication and warm prepare
+// binary-search their visible windows instead of copying/scanning all
+// rows and slots).
+@(test)
+warm_prepare_large_tail_zero_work :: proc(t: ^testing.T) {
+	// The snapped slot window binary search (no O(M) scan): exact cut
+	// indices at integral and fractional scroll, touching edges excluded,
+	// and empty/above/below windows collapsing to the ends.
+	{
+		slots := [4]host.Media_Slot{{y = 0, h = 10}, {y = 10, h = 10}, {y = 25, h = 10}, {y = 40, h = 5}}
+		vf, vl := visible_slot_window(slots[:], 0, 20)
+		testing.expect(t, vf == 0 && vl == 2, "slot window at scroll 0")
+		vf, vl = visible_slot_window(slots[:], 0, 10)
+		testing.expect(t, vf == 0 && vl == 1, "slot window bottom touches snapped top")
+		vf, vl = visible_slot_window(slots[:], 0.5, 20)
+		testing.expect(t, vf == 0 && vl == 2, "slot window at fractional scroll 0.5")
+		vf, vl = visible_slot_window(slots[:], 9.5, 10)
+		testing.expect(t, vf == 0 && vl == 2, "slot window at fractional scroll 9.5")
+		vf, vl = visible_slot_window(slots[:], 100, 10)
+		testing.expect(t, vf == 4 && vl == 4, "slot window scrolled past all slots")
+		vf, vl = visible_slot_window(slots[:], -100, 10)
+		testing.expect(t, vf == 0 && vl == 0, "slot window above all slots")
+		vf, vl = visible_slot_window(slots[:0], 0, 20)
+		testing.expect(t, vf == 0 && vl == 0, "slot window over no slots")
+		vf, vl = visible_slot_window(slots[:], 0, 0)
+		testing.expect(t, vf == 0 && vl == 0, "slot window with zero height")
+	}
+	h: host.Host
+	if !testing.expect_value(t, host.host_init(&h), host.Error.None) {
+		return
+	}
+	defer host.host_destroy(&h)
+	body := make([dynamic]u8, 0, 4096)
+	defer delete(body)
+	for _ in 0 ..< 600 {
+		append(&body, 'x', '\n')
+	}
+	testing.expect_value(t, host.bind(&h, dv.Text_Source{text = string(body[:])}).err, host.Error.None)
+	s: Surface
+	if !testing.expect_value(t, surface_init(&s, &h), Error.None) {
+		return
+	}
+	defer surface_destroy(&s)
+	testing.expect_value(t, surface_resize(&s, 100, 60, 1), Error.None)
+	_, cold_err := surface_prepare_published(&s)
+	testing.expect_value(t, cold_err, Error.None)
+	base, base_ok := surface_stats(&s)
+	testing.expect(t, base_ok && base.shaped_lines >= 600, "600 lines shaped cold")
+	testing.expect_value(t, host.scroll_to(&h, 20), host.Error.None)
+	_, warm_err := surface_prepare_published(&s)
+	testing.expect_value(t, warm_err, Error.None)
+	after_scroll, _ := surface_stats(&s)
+	testing.expect(t, after_scroll.fast_reuses > base.fast_reuses, "scroll republish took warm path")
+	testing.expect_value(t, after_scroll.shaped_lines, base.shaped_lines)
+	testing.expect_value(t, after_scroll.lines_compared, base.lines_compared)
+	testing.expect_value(t, host.set_selection16(&h, {location = 100, length = 1}, false).err, host.Error.None)
+	_, sel_err := surface_prepare_published(&s)
+	testing.expect_value(t, sel_err, Error.None)
+	after_sel, _ := surface_stats(&s)
+	testing.expect(t, after_sel.fast_reuses > after_scroll.fast_reuses, "selection republish took warm path")
+	testing.expect_value(t, after_sel.shaped_lines, base.shaped_lines)
+	testing.expect_value(t, after_sel.lines_compared, base.lines_compared)
+	// Repeated alternating warm republishes stay on the warm path, keep
+	// every counter pinned, and retire each republish's owned selection
+	// backgrounds/media lists: under the tracked allocator a leak here
+	// fails the test at teardown.
+	prev_fast := after_sel.fast_reuses
+	for rep in 0 ..< 8 {
+		testing.expect_value(t, host.scroll_to(&h, f32(20 + rep * 3)), host.Error.None)
+		_, rep_scroll_err := surface_prepare_published(&s)
+		testing.expect_value(t, rep_scroll_err, Error.None)
+		testing.expect_value(t, host.set_selection16(&h, {location = u64(200 + rep * 17), length = 1}, false).err, host.Error.None)
+		_, rep_sel_err := surface_prepare_published(&s)
+		testing.expect_value(t, rep_sel_err, Error.None)
+		rep_stats, _ := surface_stats(&s)
+		testing.expect(t, rep_stats.fast_reuses > prev_fast, "repeated republish stays warm")
+		testing.expect_value(t, rep_stats.shaped_lines, base.shaped_lines)
+		testing.expect_value(t, rep_stats.lines_compared, base.lines_compared)
+		prev_fast = rep_stats.fast_reuses
+	}
 }

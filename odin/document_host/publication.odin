@@ -249,6 +249,73 @@ Stamp :: struct {
 	lifetime, epoch, generation, revision, serial, combined: u64,
 }
 
+// row_window_rows is row_window over the installed Stored_Row bands directly:
+// binary search on the stored y/h, with no O(N) Band copy on the publish path.
+@(private)
+row_window_rows :: proc(rows: []Stored_Row, clip_top, clip_bottom: f64) -> (first, last: int) {
+	if !(clip_top < clip_bottom) {
+		return 0, 0
+	}
+	lo, hi := 0, len(rows)
+	for lo < hi { // first row with bottom > clip_top
+		mid := lo + (hi - lo) / 2
+		if rows[mid].y + rows[mid].h > clip_top {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	first = lo
+	hi = len(rows)
+	for lo < hi { // first row with top >= clip_bottom
+		mid := lo + (hi - lo) / 2
+		if rows[mid].y >= clip_bottom {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return first, max(lo, first)
+}
+
+// snapped_slot_doc is a slot's top in document coordinates after the single
+// ceil(slot.y - scroll) quantisation: ceil(slot.y-scroll)+scroll. Reserved
+// heights are integral and slots are y-ordered, so snapped tops and snapped
+// bottoms (top + integral h) are both monotonic and binary-searchable.
+@(private)
+snapped_slot_doc :: proc(slot: Media_Slot, scroll: f64) -> f64 {
+	return math.ceil(slot.y-scroll) + scroll
+}
+
+// slot_window_rows binary-searches the visible slots by their snapped doc
+// bands, without copying all slots into a Band slice.
+@(private)
+slot_window_rows :: proc(slots: []Media_Slot, scroll, clip_top, clip_bottom: f64) -> (first, last: int) {
+	if !(clip_top < clip_bottom) {
+		return 0, 0
+	}
+	lo, hi := 0, len(slots)
+	for lo < hi { // first slot with snapped bottom > clip_top
+		mid := lo + (hi - lo) / 2
+		if snapped_slot_doc(slots[mid], scroll) + slots[mid].h > clip_top {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	first = lo
+	hi = len(slots)
+	for lo < hi { // first slot with snapped top >= clip_bottom
+		mid := lo + (hi - lo) / 2
+		if snapped_slot_doc(slots[mid], scroll) >= clip_bottom {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	return first, max(lo, first)
+}
+
 // Installation requires increasing, unique row starts. Locate a visible row
 // without scanning the offscreen tail for every row in a publication.
 @(private)
@@ -293,11 +360,7 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 	indexed := s.layout.rows
 	visible_top := f64(scroll) + f64(viewport.y0)
 	visible_bottom := f64(scroll) + f64(viewport.y1)
-	bands := make([]Band, len(indexed), context.temp_allocator)
-	for row, bi in indexed {
-		bands[bi] = {row.y, row.h}
-	}
-	first, last := row_window(bands, visible_top, visible_bottom)
+	first, last := row_window_rows(indexed, visible_top, visible_bottom)
 	if len(geometry.rows) != last - first { return {}, .Invalid_Data }
 	for row, i in geometry.rows {
 		band := indexed[first + i]
@@ -358,12 +421,7 @@ publish :: proc(h: ^Host, ticket: Ticket, geometry: Geometry) -> (Stamp, Error) 
 	// (design.md projection rules). Independently floor/ceil-ing a
 	// fractional top and bottom would widen the clip by a point beyond
 	// the raw slot and rich_paint would reject the pair.
-	slot_bands := make([]Band, len(slots), context.temp_allocator)
-	for slot, bi in slots {
-		snapped_doc := math.ceil(slot.y-f64(scroll)) + f64(scroll)
-		slot_bands[bi] = {snapped_doc, slot.h}
-	}
-	mfirst, mlast := row_window(slot_bands, visible_top, visible_bottom)
+	mfirst, mlast := slot_window_rows(slots, f64(scroll), visible_top, visible_bottom)
 	matched := 0
 	for mi in mfirst ..< mlast {
 		slot := slots[mi]

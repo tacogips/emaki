@@ -1,6 +1,7 @@
 #+test
 package document_host
 
+import "core:fmt"
 import "core:math"
 import "core:mem"
 import "core:testing"
@@ -313,4 +314,95 @@ geometry_box_and_range_flooring_counterexamples :: proc(t: ^testing.T) {
 	testing.expect_value(t, units_at(euro, 1), u64(0))
 	testing.expect_value(t, units_at(euro, 2), u64(0))
 	testing.expect_value(t, units_at(euro, 3), u64(1))
+}
+
+// The binary searches that replaced the O(N) Band copies on the publish
+// path (row_window_rows / slot_window_rows in publication.odin) must agree
+// with a brute-force linear window over every clip in a touching-edge grid,
+// including the snapped slot tops at fractional scroll. The mutant anchors
+// in check.py sit on the two touching-edge comparisons; the grid clips at
+// exactly those edges kill them.
+@(test)
+publication_window_rows_counterexamples :: proc(t: ^testing.T) {
+	// Exact touching-edge cases first (also the mutant killing cases).
+	trio := [3]Stored_Row{{y = 0, h = 10}, {y = 10, h = 10}, {y = 20, h = 10}}
+	f, l := row_window_rows(trio[:0], 0, 100)
+	testing.expect(t, f == 0 && l == 0, "row window over no rows")
+	for clip in ([4][2]f64{{10, 10}, {20, 10}, {0, nan64()}, {nan64(), 10}}) {
+		f, l = row_window_rows(trio[:], clip[0], clip[1])
+		testing.expectf(t, f == 0 && l == 0, "empty row clip %v", clip)
+	}
+	f, l = row_window_rows(trio[:], 10, 20)
+	testing.expect(t, f == 1 && l == 2, "row clip touching both edges")
+	f, l = row_window_rows(trio[:], -5, 10)
+	testing.expect(t, f == 0 && l == 1, "row clip bottom touches second top")
+
+	// Brute-force agreement over a large band stack and a clip grid that
+	// lands on, inside, and between every edge class.
+	big := make([dynamic]Stored_Row, 0, 600)
+	defer delete(big)
+	for i in 0 ..< 600 {
+		append(&big, Stored_Row{y = f64(i) * 10, h = 10})
+	}
+	for top_i in -1 ..= 40 {
+		for bot_i in -1 ..= 40 {
+			ct, cb := f64(top_i) * 10, f64(bot_i) * 10
+			gf, gl := row_window_rows(big[:], ct, cb)
+			wf, wl := 600, 600
+			if ct < cb {
+				wf = 600
+				for row, i in big {
+					if row.y + row.h > ct { wf = i; break }
+				}
+				wl = wf
+				for wl < 600 && big[wl].y < cb { wl += 1 }
+			} else {
+				wf, wl = 0, 0
+			}
+			if gf != wf || gl != wl {
+				fmt.eprintln("row window mismatch:", top_i, bot_i, gf, gl, wf, wl)
+				testing.expect(t, false, "row_window_rows disagrees with brute force")
+			}
+		}
+	}
+
+	// Slot windows snap once at ceil(y - scroll) + scroll; the brute force
+	// recomputes that snapped band independently, then applies the same
+	// touching-edge exclusions in document coordinates.
+	slots := [4]Media_Slot{{y = 0, h = 10}, {y = 10, h = 10}, {y = 25, h = 10}, {y = 40, h = 5}}
+	for scroll in ([4]f64{0, 0.5, 9.5, 100}) {
+		for top_i in -1 ..= 10 {
+			for bot_i in -1 ..= 10 {
+				ct, cb := f64(top_i) * 5, f64(bot_i) * 5
+				gf, gl := slot_window_rows(slots[:], scroll, ct, cb)
+				wf, wl := 0, 0
+				if ct < cb {
+					wf, wl = len(slots), len(slots)
+					for slot, i in slots {
+						snapped := math.ceil(slot.y-scroll) + scroll
+						if snapped + slot.h > ct { wf = i; break }
+					}
+					wl = wf
+					for wl < len(slots) {
+						snapped := math.ceil(slots[wl].y-scroll) + scroll
+						if !(snapped < cb) { break }
+						wl += 1
+					}
+				}
+				if gf != wf || gl != wl {
+					fmt.eprintln("slot window mismatch:", scroll, top_i, bot_i, gf, gl, wf, wl)
+					testing.expect(t, false, "slot_window_rows disagrees with brute force")
+				}
+			}
+		}
+	}
+	// Integral scroll: a clip bottom exactly at a snapped top excludes the
+	// slot (the check.py mutant anchor), and a clip top exactly at a snapped
+	// bottom excludes it from below.
+	f, l = slot_window_rows(slots[:], 0, 0, 10)
+	testing.expect(t, f == 0 && l == 1, "slot clip bottom touches snapped top")
+	f, l = slot_window_rows(slots[:], 0, 10, 25)
+	testing.expect(t, f == 1 && l == 2, "slot clip edges touch snapped bands")
+	f, l = slot_window_rows(slots[:], 0, 45, 50)
+	testing.expect(t, f == 4 && l == 4, "slot clip below all snapped bands")
 }
