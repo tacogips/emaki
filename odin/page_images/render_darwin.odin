@@ -9,6 +9,9 @@ package page_images
 
 import "base:runtime"
 import "core:c"
+import CF "core:sys/darwin/CoreFoundation"
+import CG "core:sys/darwin/CoreGraphics"
+import keys_io "../mac/imageio"
 import "../page"
 
 @(private)
@@ -32,7 +35,7 @@ render_barrier: proc(stage: Render_Stage, row: int)
 @(private)
 Thumb_Obs :: struct {
 	requests:  int, // CGImageSourceCreateThumbnailAtIndex calls
-	max_pixel: u64, // kCGImageSourceThumbnailMaxPixelSize of the last request
+	max_pixel: u64, // keys_io.kCGImageSourceThumbnailMaxPixelSize of the last request
 	tw, th:    u64, // dimensions the last call returned
 }
 
@@ -123,12 +126,12 @@ render_page :: proc(
 	}
 	defer release(size_num)
 	keys := [4]rawptr {
-		kCGImageSourceCreateThumbnailFromImageAlways,
-		kCGImageSourceCreateThumbnailWithTransform,
-		kCGImageSourceShouldCacheImmediately,
-		kCGImageSourceThumbnailMaxPixelSize,
+		keys_io.kCGImageSourceCreateThumbnailFromImageAlways,
+		keys_io.kCGImageSourceCreateThumbnailWithTransform,
+		keys_io.kCGImageSourceShouldCacheImmediately,
+		keys_io.kCGImageSourceThumbnailMaxPixelSize,
 	}
-	vals := [4]rawptr{kCFBooleanTrue, kCFBooleanTrue, kCFBooleanTrue, size_num}
+	vals := [4]rawptr{rawptr(CF.kBooleanTrue), rawptr(CF.kBooleanTrue), rawptr(CF.kBooleanTrue), size_num}
 	opts := make_dict(keys[:], vals[:])
 	if opts == nil {
 		return backend_result(cancel, "thumbnail options unavailable", allocator)
@@ -184,7 +187,7 @@ render_page :: proc(
 
 	space: rawptr
 	if !inject_fault() {
-		space = acquire(CGColorSpaceCreateWithName(kCGColorSpaceSRGB))
+		space = acquire(CGColorSpaceCreateWithName(rawptr(CG.ColorSpaceSRGB)))
 	}
 	if space == nil {
 		return backend_result(cancel, "color space unavailable", allocator)
