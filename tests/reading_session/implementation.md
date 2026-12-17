@@ -175,3 +175,71 @@ device-bound `vectors`/`debug`/`speed` completions (including
 the real Darwin/Metal `native` scenarios and pinned-painter quarantine
 control, `mise run test:rich-editor ::: verify:packages` to completion,
 and publication of a fresh `manifest.json`.
+
+## Verification retry: native focus/resize and mutation mirror (foreground)
+
+The verify run of the merge tree failed two stages
+(`.raven/reading-session-check.log`, exit 1): `native` with 9 failures
+(resize interrupted after the second key; handler-error, timeout-shape
+and early-close windows never became key and timed out with
+`focus=false`, `credits=0`) and `mutations` crashing in
+`shutil.copytree` on the dangling `odin/gekko/lean-odin` symlink.
+The integrated checkout uses the following changes.
+
+- **Mutation/quarantine mirrors** use `scripts/odin_snapshot.py` to share
+  the exact Gekko checkout through the relative `odin/gekko` alias.
+  Other editor source links are copied as private files, so mutations
+  cannot write back through a link.
+- **Handler vs busy context** (`window.odin`, `reading.odin`): the
+  design interrupts only for a focus change or resize *inside a
+  handler*, but the adapter latched `.Interrupted` on any `h.busy`
+  focus/resize (draw/service included) and dropped first-activation
+  recording while busy. `invoke_reading_key` now marks `Host.in_handler`
+  around the callback; `host_focus`/`host_resize` latch only there.
+  In draw/service context a first activation is recorded, a busy
+  resize invalidates the epoch and defers resampling to the owning
+  draw/service path, and a post-activation focus loss still
+  interrupts. Ordinary (nil-session) paths are unchanged.
+- **First focus**. The service can observe Gekko's published effective
+  focus when a hook was deferred. Otherwise it waits with the original
+  deadline running. Gekko owns initial activation. The service never
+  promotes a background window or retries activation.
+- **Latch-site trace** (`reading_session.odin`, `reading_trace.odin`):
+  `session_latch_at` records the first latch site (string label, no
+  allocation); trace output adds a `LATCH cause=... site=...` line
+  after the `SESSION` summary so a future native failure names the
+  exact interrupt source. The `SESSION`/`CREDIT` formats audited by
+  `native_evidence.py` are unchanged.
+- **Tests** (`reading_session_test.odin`): the reentrancy cases now
+  set `in_handler` for the interrupt expectations, and
+  `session_reentrant_focus_resize` adds deferred busy cases (focus
+  recorded without resample/interruption; busy resize advances the
+  epoch exactly once without resampling).
+
+Observed in this sandbox (no Metal device, no LaunchServices;
+unsandboxed execution is refused here, so the device/window stages
+remain for the verify environment): full `check.py` run exit 1 with
+`lean`, `quint` (15/15 named, `--backend rust`), `replay` (named +
+tamper + 100 random, `leaks=0 bad_frees=0`), `consumer` and
+`mutations` (pristine pass → exact epoch-mutant mismatch → restored
+pass) ok; `vectors` 22 tests and `debug`/`speed` 120 tests fail only
+the 14 sandbox `gt.init … Unavailable` GPU tests (2 + 14, no other
+errors); `native` fails only at helper app launch
+(`kLSNoExecutableErr -10827`). Targeted reentrancy/vector tests and
+the external consumer pass with `-vet` and memory tracking, exit 0.
+No manifest is claimed by this run; publication still requires the
+verify environment's passing `native` stage (real Darwin/Metal
+windows, including the pinned-painter quarantine mirror, which now
+uses the same snapshot helper) plus the device-bound
+`vectors`/`debug`/`speed` completions.
+
+
+### Native integration check at 962a3fd
+
+The three focused tests for reentrancy, timers and input passed in both
+debug and speed builds with memory tracking. On macOS the main session
+and empty second session succeeded. Resize lost effective focus after
+one action (`LATCH cause=Interrupted site=focus_loss`). The handler-error
+and early-close scenarios subsequently timed out with a first responder
+but no key window. This run failed and supplies no evidence of quarantine
+success. Preserve the interruption and timeout checks during diagnosis.
