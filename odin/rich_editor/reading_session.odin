@@ -495,6 +495,12 @@ session_service :: proc(h: ^Host) {
 		return // never decide inside Gekko draw/dispatch (mirrors service_tick)
 	}
 	if h.failed || sess.state.failed {
+		// Fail closed: a latched failure without fail() (epoch/cursor
+		// overflow, post-handler pin loss) still owes the live window a
+		// close; the service timer stops once failed.
+		if !w.stopped {
+			window.request_close(w)
+		}
 		if !sess.state.closed && sess.cause == .None {
 			if h.err == .Allocation || h.err == .Overflow {
 				// Preserve the allocation/overflow classification:
@@ -539,6 +545,9 @@ session_service :: proc(h: ^Host) {
 			h.active = true
 			resample(h)
 			if h.failed || sess.state.failed || sess.frozen {
+				if !sess.frozen && !w.stopped {
+					window.request_close(w)
+				}
 				return
 			}
 		} else {
@@ -594,6 +603,9 @@ session_service :: proc(h: ^Host) {
 		}
 		_ = session_key_done(&sess.state, true)
 		if sess.state.failed {
+			if !w.stopped {
+				window.request_close(w)
+			}
 			return // interruption or host failure latched inside the handler
 		}
 		if session_expired(sess) {
@@ -610,13 +622,21 @@ session_service :: proc(h: ^Host) {
 				cause := Session_Cause.Host if (h.failed || h.panel == nil || h.panel.adapters == 0) else Session_Cause.Interrupted
 				session_latch_at(sess, cause, "post_handler")
 			}
+			if !w.stopped {
+				window.request_close(w)
+			}
 			return
 		}
 		// Demand one fresh display even when the generation is unchanged
 		// (a no-op key still needs its own settled presentation), unless a
-		// display is already queued in the window.
-		if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) && !w.dirty && !w.deferred_display {
-			window.request_display(w)
+		// display is already queued in the window. A `.Waiting` window is
+		// parked, not queued, and display_wake must not consume `deferred`
+		// when the wake is suppressed.
+		display_queued := (w.dirty && w.frame_deferral != .Waiting) || w.deferred_display
+		if !display_queued {
+			if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+				window.request_display(w)
+			}
 		}
 	case .None:
 	}

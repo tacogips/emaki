@@ -630,6 +630,12 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	if h.busy {
 		h.nested += 1
+		if h.session != nil {
+			// Preserve deferred demand: a finite no-op presentation may
+			// leave the panel clean, and only `deferred` lets the service
+			// tick wake a `.Waiting` window once capacity returns.
+			h.frames.deferred = true
+		}
 		return window.defer_frame(w)
 	}
 	if .Painter not_in h.up || f.renderer != h.renderer || f.pass == nil || f.command_buffer == nil {
@@ -844,9 +850,15 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	if !h.failed && h.win != nil {
 		if h.session != nil {
 			waiting := !h.session.frozen && !h.session.state.failed && !h.session.state.closed
-			queued := h.win.dirty || h.win.deferred_display
-			if waiting && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) && !queued {
-				window.request_display(h.win)
+			// Gekko pairs `.Waiting` with dirty=true, but a parked window
+			// is not queued: only request_display clears `.Waiting`. Check
+			// queue state before display_wake so a suppressed wake never
+			// consumes `deferred`.
+			queued := (h.win.dirty && h.win.frame_deferral != .Waiting) || h.win.deferred_display
+			if waiting && !queued {
+				if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+					window.request_display(h.win)
+				}
 			}
 		} else if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
 			window.request_display(h.win)

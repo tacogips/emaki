@@ -243,3 +243,77 @@ one action (`LATCH cause=Interrupted site=focus_loss`). The handler-error
 and early-close scenarios subsequently timed out with a first responder
 but no key window. This run failed and supplies no evidence of quarantine
 success. Preserve the interruption and timeout checks during diagnosis.
+
+## Review retry: `.Waiting` deadlock and fail-closed close (7935cfc rejection)
+
+Addresses the two blocking findings in `tests/reading_session/review.md`.
+No vendor, workflow or dependency changes; no commit or push. Reviewed
+Lean/Quint proofs and the replay adapter are unchanged: the pure
+`Session_*` transitions they model are untouched (one retained damage
+bit beyond the wake decision).
+
+1. **Capacity-pressure `defer_frame` deadlock**:
+   - `odin/rich_editor/window.odin:857` (`service_tick` finite branch):
+     an actively queued display is now
+     `(w.dirty && w.frame_deferral != .Waiting) || w.deferred_display`,
+     and the queue check runs *before* `display_wake`, nested so a
+     suppressed wake never consumes `h.frames.deferred`. A parked
+     `.Waiting` window therefore wakes via `window.request_display`
+     (the only call that clears `.Waiting` in Gekko) once a slot
+     retires, instead of stranding until timeout.
+   - `odin/rich_editor/reading_session.odin:635` (post-handler fresh
+     display): same active-queue definition and ordering.
+   - `odin/rich_editor/window.odin:637` (`host_draw` reentrant `h.busy`
+     deferral): a finite session sets `h.frames.deferred = true` so a
+     no-op presentation (clean panel) still wakes on the next service
+     tick. Ordinary (nil-session) readers are unchanged.
+2. **Fail-closed gap**: `session_service` now calls
+   `window.request_close(w)` when `!w.stopped` on every latched-failure
+   return that previously stranded the live window while
+   `timer_needed` disables the service timer: the
+   `h.failed || sess.state.failed` entry (`reading_session.odin:502`),
+   the post-`resample` failure return (`:549`), the exhaustive
+   `session_key_done` failure (`:607`), and the post-handler liveness
+   failure (`:626`). `window_stop` guards `stopped`/`.New`/`.Closed`,
+   so the request is safe on every window state.
+
+### Tests added (`odin/rich_editor/reading_session_test.odin`, all wired into `VECTOR_TESTS` in `tests/reading_session/check.py`)
+
+- `session_service_waiting_wakeup` (`:1165`): a real `window.Window`
+  in Gekko's parked state (`dirty`, `frame_deferral == .Waiting`,
+  `.Live`, callbacks, fake `Backend`) saturated at `SLOT_COUNT`: the
+  tick retains `frames.deferred` and does not display; after a slot
+  retires the next production `service_tick` clears `.Waiting` and
+  invokes display exactly once.
+- `session_host_draw_busy_deferred` (`:1205`): finite busy deferral
+  sets `frames.deferred`; ordinary busy deferral does not.
+- `session_service_failed_requests_close` (`:1239`): live window with
+  `sess.state.failed && !h.failed` receives `request_close`
+  (`stopped`, reason `.Requested`).
+- `session_post_handler_waiting_wakeup` (`:1264`): Dispatch_Key whose
+  handler parks the window in `.Waiting` with deferred demand wakes
+  Gekko in the same dispatch instead of dropping `deferred`.
+- `session_post_handler_pin_loss_close` (`:1289`): handler dropping
+  the panel pin (`adapters == 0`) latches `.Host` and requests close
+  in the same tick.
+
+### Observed in this sandbox
+
+Targeted run of the five new tests (`-vet -debug`, memory tracking,
+`ODIN_TEST_FAIL_ON_BAD_MEMORY`): 5/5 passed, exit 0. Full
+`odin/rich_editor` debug suite: 125 tests, 111 passed; the 14 failures
+are all `gt.init … Unavailable` ("no Metal device available" in the
+sandbox), the same environmental class recorded above. Per the
+README verification-execution section, the full `check.py` gate
+(including real Darwin/Metal native windows) is left to the verify
+command node and is not duplicated here; no manifest is claimed.
+
+### Regression checks for deferred redraw and shutdown
+
+The mutation stage now isolates three changes in a private source copy.
+It drops the epoch check, counts a parked dirty window as queued, or
+omits the close request on latched session failure. Each change must
+fail its named test with the expected assertions. The same test must
+pass before the edit and after restoration. Both the checkout and the
+restored copy must match the original file digest. A targeted run passed
+all nine invocations with the expected exit sequence 0, 1, 0 per change.

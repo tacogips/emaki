@@ -46,6 +46,9 @@ VECTOR_TESTS = ",".join(
         "session_reentrant_focus_resize", "session_pinned_teardown_retention",
         "session_drain_pin_damage", "reader_keys_full_mapping", "session_quarantine_painter_retained",
         "session_service_preserves_allocation", "session_refusals_and_isolation", "session_host_reentrancy",
+        "session_service_waiting_wakeup", "session_host_draw_busy_deferred",
+        "session_service_failed_requests_close", "session_post_handler_waiting_wakeup",
+        "session_post_handler_pin_loss_close",
     ]
 )
 
@@ -335,59 +338,62 @@ def run_app(st, scratch, project, pinned, helper):
 
 def stage_mutations(scratch: Path) -> Stage:
     st = Stage("mutations")
-    prod = ROOT / "odin" / "rich_editor" / "reading_session.odin"
-    original = prod.read_bytes()
-    digest = hashlib.sha256(original).hexdigest()
-    needle = "\t\tx.retired.epoch == s.epoch &&\n"
-    text = original.decode("utf-8")
-    if text.count(needle) != 1:
-        st.ok = False
-        st.note("mutation anchor not found exactly once; refusing to proceed")
-        return st
-    # Never rewrite the checkout. The baseline, mutant and restoration
-    # must compile against the same snapshot even when other jobs run.
-    mirror = scratch / "epoch-control"
+    mirror = scratch / "session-controls"
     snapshot_odin(ROOT, mirror)
     (mirror / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
-    copy = mirror / prod.relative_to(ROOT)
-    if sha256(copy) != digest:
-        raise ValueError("source changed while copying the epoch control")
-    suite = "rich_editor.session_vectors_stale"
-
-    def clean(label):
-        start = len(st.lines)
-        code = st.run(odin_test_cmd(scratch / label, ["-debug"], suite), cwd=mirror, timeout=900)
-        log = "\n".join(st.lines[start:])
-        if code or "Finished 1 test in " not in log or "The test was successful." not in log:
+    controls = [
+        ("epoch", "reading_session.odin", "session_vectors_stale",
+         "\t\tx.retired.epoch == s.epoch &&\n", "\t\ttrue &&\n",
+         ("expected session_eligible(s, x) to be false, got true",
+          "expected session_observe(&ss, x) to be None, got Dispatch_Key",
+          "expected s.credits to be 0, got 1")),
+        ("wake", "window.odin", "session_service_waiting_wakeup",
+         "(h.win.dirty && h.win.frame_deferral != .Waiting)", "h.win.dirty",
+         ("expected win.frame_deferral to be None, got Waiting",
+          "expected ctx.displays to be 1, got 0")),
+        ("close", "reading_session.odin", "session_service_failed_requests_close",
+         "if !w.stopped {\n\t\t\twindow.request_close(w)\n\t\t}\n\t\tif !sess.state.closed",
+         "if !sess.state.closed",
+         ("expected win.stopped to be true", "expected win.reason to be Requested")),
+    ]
+    for label, filename, test, needle, replacement, expected in controls:
+        rel = Path("odin/rich_editor") / filename
+        prod, copy = ROOT / rel, mirror / rel
+        original = prod.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+        text = original.decode("utf-8")
+        if text.count(needle) != 1 or sha256(copy) != digest:
+            st.note(f"{label}: expected a single mutation anchor in an unchanged snapshot")
             st.ok = False
-            st.note(f"{label}: expected one successful stale-session test")
-        return st.ok
-
-    if not clean("rich-editor-pristine"):
-        return st
-    mutant = Stage("mutations")
-    try:
-        copy.write_text(text.replace(needle, "\t\ttrue &&\n"), encoding="utf-8")
-        code = mutant.run(odin_test_cmd(scratch / "rich-editor-mutation", ["-debug"], suite),
-                          cwd=mirror, timeout=900)
-    finally:
-        copy.write_bytes(original)
-    st.lines.extend(mutant.lines)
-    log = "\n".join(mutant.lines)
-    expected = (
-        "expected session_eligible(s, x) to be false, got true",
-        "expected session_observe(&ss, x) to be None, got Dispatch_Key",
-        "expected s.credits to be 0, got 1",
-        "The test failed.",
-    )
-    if code != 1 or not all(message in log for message in expected):
-        st.ok = False
-        st.note("Expected stale epoch dispatch mismatch")
-    if sha256(copy) != digest or sha256(prod) != digest:
-        st.ok = False
-        st.note("The control or checkout differs from the pristine source")
-        return st
-    clean("rich-editor-restored")
+            return st
+        suite = "rich_editor." + test
+        for variant in ("pristine", "mutation", "restored"):
+            name = f"rich-editor-{label}-{variant}"
+            probe = Stage("mutations")
+            try:
+                if variant == "mutation":
+                    copy.write_text(text.replace(needle, replacement), encoding="utf-8")
+                code = probe.run(odin_test_cmd(scratch / name, ["-debug"], suite),
+                                 cwd=mirror, timeout=900)
+            finally:
+                if variant == "mutation":
+                    copy.write_bytes(original)
+            st.lines.extend(probe.lines)
+            log = "\n".join(probe.lines)
+            summaries = re.findall(r"^Finished .*", log, re.MULTILINE)
+            valid = len(summaries) == 1 and summaries[0].startswith("Finished 1 test in ")
+            if variant == "mutation":
+                diagnostics = [line for line in log.splitlines() if line.startswith("[ERROR]")
+                               and "[reading_session_test.odin:" in line]
+                valid = (valid and code == 1 and summaries[0].endswith("The test failed.")
+                         and re.findall(r"^[ \t]*- (rich_editor\.\S+)", log, re.MULTILINE) == [suite]
+                         and all(any(msg in line for line in diagnostics) for msg in expected))
+            else:
+                valid = valid and code == 0 and summaries[0].endswith("The test was successful.")
+            if not valid or sha256(copy) != digest or sha256(prod) != digest:
+                st.ok = False
+                st.note(f"{name}: unexpected test outcome, diagnostic or source change")
+                return st
     return st
 
 
