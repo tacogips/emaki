@@ -784,3 +784,18 @@ for family in ("window", "inter", "stop"):
         assert "vector counts do not match oracle" in str(error), error
     else:
         raise AssertionError(f"missing {family} coverage accepted")
+
+link_check = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "check_example_links")
+scope = {"fail": fail}
+exec(compile(ast.Module(body=[link_check], type_ignores=[]), "check.py", "exec"), scope)
+links = ["example:", "/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)",
+         "/usr/lib/libobjc.A.dylib", "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit"]
+scope["check_example_links"](links)
+for bad in ("@rpath/unexpected.dylib", "/usr/lib/libSystem.B.dylib extra",
+            "/System/Library/Frameworks/AppKit.framework/Versions/C/Unexpected"):
+    try:
+        scope["check_example_links"](links + [bad])
+    except GateFailure as error:
+        assert "allowlist" in str(error)
+    else:
+        raise AssertionError(f"unexpected dependency accepted: {bad}")

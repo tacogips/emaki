@@ -362,6 +362,20 @@ def odin_tests(vectors):
     PASSED.extend(["vectors", "odin test"])
 
 
+def check_example_links(lines):
+    # otool reports the canonical install name, including framework versions.
+    # Preserve spaces and @rpath entries so non-system imports cannot disappear.
+    allowed = {"/usr/lib/libSystem.B.dylib", "/usr/lib/libobjc.A.dylib"}
+    versions = {"Metal": "A", "AppKit": "C", "CoreText": "A", "CoreGraphics": "A",
+                "QuartzCore": "A", "Foundation": "C", "CoreFoundation": "A"}
+    for name, version in versions.items():
+        base = f"/System/Library/Frameworks/{name}.framework"
+        allowed.update((f"{base}/{name}", f"{base}/Versions/{version}/{name}"))
+    found = {line.strip().split(" (compatibility version ", 1)[0] for line in lines[1:] if line.strip()}
+    if not found <= allowed or "/usr/lib/libSystem.B.dylib" not in found:
+        fail(f"example links beyond the allowlist: {sorted(found)}")
+
+
 def example():
     for mode, flags in MODES:
         exe = OUT / f"example-{mode}"
@@ -370,15 +384,7 @@ def example():
         if "example: ok" not in proc.stdout or "example: leaks=0 bad_frees=0" not in proc.stdout:
             fail(f"example -o:{mode}: missing success or clean tracking line")
         libs = run("otool", "-L", exe, label="otool").stdout.splitlines()
-        found = {l.strip().split(" ")[0] for l in libs[1:] if l.strip().startswith("/")}
-        allowed = {"/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/Metal.framework/Metal",
-                   "/System/Library/Frameworks/AppKit.framework/AppKit",
-                   "/System/Library/Frameworks/CoreText.framework/CoreText",
-                   "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
-                   "/System/Library/Frameworks/QuartzCore.framework/QuartzCore",
-                   "/System/Library/Frameworks/Foundation.framework/Foundation"}
-        if not found <= allowed or "/usr/lib/libSystem.B.dylib" not in found:
-            fail(f"example links beyond the allowlist: {sorted(found)}")
+        check_example_links(libs)
     PASSED.append("example")
 
 
