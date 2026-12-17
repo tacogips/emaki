@@ -1,4 +1,4 @@
-"""Follow a local Riela migration across explicit wall-clock expirations."""
+"""Follow a local Riela migration across confirmed session and local worker timeouts."""
 from collections import deque
 import fcntl
 import hashlib
@@ -11,7 +11,44 @@ import sys
 import time
 
 
-def restart(name, events):
+def worker_timeout(name, events):
+    """Retry only a terminated local agent. Never advance past an unfinished step."""
+    if len(events) < 3:
+        return
+    stop, end, error = events[-3:]
+    session = end.get("sessionId")
+    entry = end.get("currentStepId")
+    if (not isinstance(session, str) or not re.fullmatch(re.escape(name) + r"-session-[0-9]+", session)
+            or entry not in ("implement", "test") or end.get("workflowId") != name
+            or end.get("type") != "session_completed" or end.get("exitCode") != 1
+            or end.get("status") != "failed"):
+        return
+    if (error.get("sessionId") != session or error.get("target") != name
+            or error.get("exitCode") != 1 or error.get("status") != "failed"
+            or error.get("persistedSession") is not True or error.get("failureKind") != "nodeTimeout"
+            or not str(error.get("error")).startswith(
+                'AdapterExecutionError(code: RielaCore.AdapterExecutionErrorCode.timeout, '
+                'message: "local agent process exceeded deadline and was terminated",')):
+        return
+    count = end.get("nodeExecutions")
+    if type(count) is not int or count < 1:
+        return
+    if (stop.get("type") == "backend_event" and stop.get("backendEventChannel") == "lifecycle"
+            and stop.get("backendEventType") == "stop" and stop.get("sessionId") == session
+            and stop.get("workflowId") == name and stop.get("status") == "running"
+            and stop.get("stepId") == stop.get("currentStepId") == stop.get("nodeId") == entry
+            and stop.get("nodeExecutions") == count
+            and stop.get("executionId")):
+        return session, entry
+
+
+def restart(name, events, retried=None):
+    timeout = worker_timeout(name, events)
+    if timeout:
+        # Stop on a second timeout of the same worker without any intervening step.
+        if retried == timeout[1] and events[-2].get("nodeExecutions", 0) <= 1:
+            return
+        return timeout
     if len(events) < 4:
         return
     step, budget, end, error = events[-4:]
@@ -84,13 +121,16 @@ def follow(name, pid):
             time.sleep(15)
         if not os.path.samestat(stamp, log.stat()) or log.stat().st_size < stamp.st_size:
             raise ValueError("log replaced")
+        retried = None
         while True:
             with log.open() as stream:
-                pending = restart(name, [json.loads(s) for s in deque(stream, 4)])
+                events = [json.loads(s) for s in deque(stream, 4)]
+            pending = restart(name, events, retried)
             if not pending or original != signature(source):
                 print("no automatic continuation", log, flush=True)
                 return
             session, entry = pending
+            retried = entry if worker_timeout(name, events) else None
             claim = state / session
             claim.mkdir()
             log = claim / "run.jsonl"

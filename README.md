@@ -24,6 +24,15 @@ visible pages, fits pages to cells and maps pointer gestures to page coordinates
 The [consumer example](odin/page_catalog/consumer/consumer.odin) shows how to
 request only the visible page range. Run `mise run verify:page-catalog` to test it.
 
+The [catalog view](odin/catalog_view/view.odin) shares thumbnail demand
+with a PDF reader. The [consumer example](tests/catalog-view/consumer/main.odin)
+shows how to attach both views, navigate and release their shared resources.
+Run `mise run build:port-raven` followed by
+`mise exec -- python -B tests/catalog-view/check.py` on macOS with Metal.
+The gate reads the two Rust reference files from the commit pinned in
+[the parity inventory](ODIN-PARITY.md). Shallow clones can supply matching
+exports under `$(.raven/raven home)/reference/page-catalog/`.
+
 For search fields with a results list, [list_nav](odin/list_nav/design.md)
 routes keys around IME composition, steps the selection and checks that the
 displayed results still match the query before activation. See the
