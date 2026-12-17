@@ -205,8 +205,16 @@ run = [
   "odin build vendor/raven/cli -out:.raven/raven",
 ]
 
+[tasks."test:document-host-contracts"]
+description = "Check IME publication order and rich block sizing through public APIs"
+depends = ["builds:prepare"]
+run = [
+  "odin test tests/document_host_contracts -vet -debug -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-host-contracts-debug",
+  "odin test tests/document_host_contracts -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-host-contracts-speed",
+]
+
 [tasks."test:document"]
-depends = ["build:port-raven"]
+depends = ["build:port-raven", "test:document-host-contracts"]
 run = [
   "odin test odin/document -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-test",
   "python odin/document/check.py guards quint-verify",
