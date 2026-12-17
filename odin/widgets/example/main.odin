@@ -22,7 +22,7 @@ require :: proc(ok: bool) {
 
 // Return the production pixels after retiring the submitted frame. The
 // caller can compare the two rows independently across publications.
-capture :: proc(f: ^gt.Fixture, v: ^paint.View) -> []byte {
+capture :: proc(f: ^gt.Fixture, v: ^paint.View, fills: u64 = 5, labels: u64 = 5) -> []byte {
 	size := [2]int{256,80}
 	c: gt.Color
 	require(gt.make_color(f,&c,size,.Private) == .Ok)
@@ -35,14 +35,14 @@ capture :: proc(f: ^gt.Fixture, v: ^paint.View) -> []byte {
 	require(enc != nil)
 	ticket,work,err := paint.encode(v,enc,gpu.color_target(pass),size)
 	gpu.end_overlay(enc)
-	require(err == .None && ticket.serial != 0 && work.fill_instances == 5 &&
-	        work.fill_draws == 1 && work.stats.instances == 5)
+	require(err == .None && (ticket.serial != 0) == (fills != 0 || labels != 0) && work.fill_instances == fills &&
+	        work.fill_draws == (1 if fills > 0 else 0) && u64(work.stats.instances) == labels)
 	require(gt.stage_bgra(&cmd,size) == .Ok)
 	require(gt.commit(&cmd) == .Ok)
 	status := gt.wait(&cmd)
 	for status == .Pending {status = gt.wait(&cmd)}
 	require(status == .Ok)
-	require(paint.retire(v,ticket) == .None)
+	if ticket.serial != 0 {require(paint.retire(v,ticket) == .None)} else {require(ticket == {})}
 	data,read := gt.take_bgra(&cmd)
 	require(gt.close(&cmd) == .Ok)
 	require(read == .Ok && len(data) == 256*80*4)
