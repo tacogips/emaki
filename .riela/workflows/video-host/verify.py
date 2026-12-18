@@ -33,26 +33,47 @@ def contract():
 def supervised(log, command, timeout, *, launcher=None, **extra):
     print('$', *command, file=log, flush=True)
     deadline = time.monotonic() + timeout
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          env=dict(os.environ, MISE_JOBS='1', **extra),
-                          start_new_session=True) as proc:
+    # Do not block the child on a full pipe while AppKit is acquiring focus.
+    with tempfile.TemporaryFile(dir=Path(log.name).parent) as output, subprocess.Popen(
+            command, stdout=output, stderr=subprocess.STDOUT,
+            env=dict(os.environ, MISE_JOBS='1', **extra), start_new_session=True) as proc:
+        stage = 'child'
         try:
             if launcher is not None:
-                # Keep the target PID unreaped until the single activation handoff ends.
-                subprocess.run(['/usr/bin/open', '-W', '-n', launcher, '--args', str(proc.pid)],
-                               check=True, timeout=min(12, deadline - time.monotonic()))
-            raw, _ = proc.communicate(timeout=deadline - time.monotonic())
+                stage = 'activation'
+                cmd = ['/usr/bin/open', '-W', '-n', launcher, '--args', str(proc.pid)]
+                print('$', *cmd, file=log, flush=True)
+                # Do not reap the child until the helper has relinquished the PID.
+                with tempfile.TemporaryFile(dir=Path(log.name).parent) as diagnostics:
+                    try:
+                        subprocess.run(cmd, stdout=diagnostics, stderr=subprocess.STDOUT,
+                                       check=True, timeout=max(0, min(12, deadline - time.monotonic())))
+                    finally:
+                        diagnostics.seek(0)
+                        print(diagnostics.read().decode('utf-8', 'replace'), file=log, flush=True)
+                stage = 'child'
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
         except BaseException as exc:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-            raw, _ = proc.communicate()
-            print(raw.decode('utf-8', 'replace'), file=log)
-            print('timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'launch failed',
-                  timeout, file=log, flush=True)
+            except PermissionError:
+                # Darwin can refuse a signal to a group containing only a zombie.
+                # If the direct child is still live, ensure it cannot hang __exit__.
+                if proc.poll() is None:
+                    proc.kill()
+                    print('process group cleanup denied', file=log, flush=True)
+            proc.wait()
+            output.seek(0)
+            print(output.read().decode('utf-8', 'replace'), file=log)
+            if isinstance(exc, subprocess.TimeoutExpired):
+                print(stage, 'timeout', exc.timeout, file=log, flush=True)
+            else:
+                print(stage, type(exc).__name__, str(exc), file=log, flush=True)
             raise
-        text = raw.decode('utf-8', 'replace')
+        output.seek(0)
+        text = output.read().decode('utf-8', 'replace')
         print(text, file=log)
         print('exit', proc.returncode, file=log, flush=True)
         return subprocess.CompletedProcess(command, proc.returncode, text)
@@ -69,9 +90,10 @@ def run(log, command, required=None, **extra):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
 
-def consumer(log, binary, live):
+def consumer(log, binary, live, launcher=None):
     command = [str(binary)] + (['--live'] if live else [])
-    launcher = Path(binary).parent / 'Focus.app' if live else None
+    if live != (launcher is not None):
+        raise ValueError('activation helper required exactly for live playback')
     result = supervised(log, command, 60, launcher=launcher, MTL_DEBUG_LAYER='1')
     text = result.stdout
     if result.returncode or 'Metal API Validation Enabled' not in text or GPU_ERROR.search(text):
@@ -118,7 +140,7 @@ def verify(base, log, prove):
     run(log, ['python', '-B', '.agents/skills/odin-package-design/scripts/deps.py',
               PKG+'/consumer', '--collection', 'emaki=odin', '--require', PKG, '--require', 'odin/video_pass', '--require', 'odin/editor_video',
               '--require', 'odin/rich_editor', '--forbid-tests-under', PKG])
-    foreground.build(out, compile_odin=lambda argv: run(log, argv))
+    launcher = foreground.build(out, compile_odin=lambda argv: run(log, argv))
     for mode in ('none', 'speed'):
         flags = ['-vet', '-o:'+mode, '-collection:emaki=odin']
         run(log, ['odin', 'test', PKG, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345', '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_INLINE=true',
@@ -132,7 +154,7 @@ def verify(base, log, prove):
         binary = out / ('native-' + mode)
         run(log, ['odin', 'build', PKG+'/consumer', *flags, '-out:'+str(binary)])
         consumer(log, binary, False)
-        consumer(log, binary, True)
+        consumer(log, binary, True, launcher)
     run(log, [raven, 'quint', 'test', PKG+'/host.qnt', 'safe', '100', '60', '12345'],
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
     controls = out / 'controls'

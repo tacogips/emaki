@@ -76,14 +76,14 @@ class Admission(unittest.TestCase):
             with self.subTest(code=code, text=text), patch.object(
                     verify, "supervised", return_value=subprocess.CompletedProcess([], code, text)) as launch:
                 if code == 0 and text == ok:
-                    verify.consumer(self.log, "consumer", True)
+                    verify.consumer(self.log, "consumer", True, Path("Focus.app"))
                     self.assertEqual(launch.call_args.args[1], ["consumer", "--live"])
                     self.assertEqual(launch.call_args.args[2], 60)
                     self.assertEqual(launch.call_args.kwargs["launcher"], Path("Focus.app"))
                     self.assertEqual(launch.call_args.kwargs["MTL_DEBUG_LAYER"], "1")
                 else:
                     with self.assertRaises(ValueError):
-                        verify.consumer(self.log, "consumer", True)
+                        verify.consumer(self.log, "consumer", True, Path("Focus.app"))
 
     def test_consumer_requires_gpu_validation(self):
         ok = "Metal API Validation Enabled\nVIDEO_HOST_CONSUMER_OK\n"
@@ -111,7 +111,7 @@ class Admission(unittest.TestCase):
                 verify.supervised(self.log, [sys.executable, '-c', program], 1)
             kill.assert_called_once()
             self.assertEqual(kill.call_args.args[1], verify.signal.SIGKILL)
-        self.assertIn("partial\ufffd\ntimeout 1", Path(self.log.name).read_text())
+        self.assertIn("partial\ufffd\nchild timeout 0.", Path(self.log.name).read_text())
 
     def test_handoff_preserves_child_exit_and_cleans_up_on_error(self):
         app = self.root / 'Focus.app'
@@ -126,6 +126,32 @@ class Admission(unittest.TestCase):
                 verify.supervised(self.log, [sys.executable, '-c', 'import time;time.sleep(15)'], 5, launcher=app)
             with self.assertRaises(ChildProcessError):
                 verify.os.waitpid(int(handoff.call_args.args[0][-1]), verify.os.WNOHANG)
+
+    def test_handoff_output_and_actual_deadline(self):
+        def fail(cmd, **kw):
+            kw['stdout'].write(b'helper diagnostic')
+            raise subprocess.TimeoutExpired(cmd, 2)
+        with patch.object(subprocess, 'run', side_effect=fail):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                verify.supervised(self.log, [sys.executable, '-c', 'pass'], 60, launcher='Focus.app')
+        text = Path(self.log.name).read_text()
+        self.assertIn('helper diagnostic', text)
+        self.assertIn('activation timeout 2', text)
+
+    def test_child_can_write_before_activation(self):
+        flag = self.root / 'ready'
+        child = [sys.executable, '-c', 'import sys,pathlib; print("x"*262144,flush=True); pathlib.Path(sys.argv[1]).touch()', str(flag)]
+        def activate(cmd, **kw):
+            for _ in range(200):
+                if flag.exists():
+                    kw['stdout'].write(b'helper success')
+                    return
+                verify.time.sleep(0.01)
+            self.fail('child stalled before activation')
+        with patch.object(subprocess, 'run', side_effect=activate):
+            result = verify.supervised(self.log, child, 5, launcher='Focus.app')
+        self.assertEqual(result.stdout.strip(), 'x' * 262144)
+        self.assertIn('helper success', Path(self.log.name).read_text())
 
     def test_marker_and_status(self):
         for code, text in ((1, 'ok'), (0, ''), (0, 'not ok')):
