@@ -1,4 +1,7 @@
 """Exercise proof admission without accepting or modifying production evidence."""
+import contextlib
+import io
+import json
 import subprocess
 import sys
 import unittest
@@ -23,6 +26,37 @@ class Admission(unittest.TestCase):
         context = patch.multiple(verify, ROOT=self.root, INPUTS=(verify.PKG,))
         context.start()
         self.addCleanup(context.stop)
+
+    def test_standalone_protects_workflow_and_runs_full_suite(self):
+        (self.root / '.raven').mkdir()
+        base = self.root / '.raven'
+        evidence = [base / ('video-host-' + f) for f in ('contract.json', 'prove.log', 'verify.log')]
+        for p in evidence:
+            p.write_text('preserved')
+        output = io.StringIO()
+        with patch.object(verify, 'prepare_raven', return_value=(base, 'build')), \
+             patch.object(verify, 'run') as run, patch.object(verify, 'consumer') as launch, \
+             contextlib.redirect_stdout(output):
+            self.assertEqual(verify.cli(['--standalone']), 0)
+            log = Path(json.loads(output.getvalue())['log'])
+            self.assertEqual(log.parent.parent, base)
+            self.assertTrue(log.is_file())
+            self.assertEqual([c.args[2] for c in launch.call_args_list], [False, True] * 2)
+            commands = [c.args[1] for c in run.call_args_list]
+            self.assertEqual(commands[0][1:3], ['lean', 'prove'])
+            self.assertEqual(commands[-2][1:3], ['quint', 'test'])
+            self.assertIn(verify.PKG + '/controls.py', commands[-1])
+            run.side_effect = ValueError('proof failed')
+            self.assertEqual(verify.cli(['--standalone']), 1)
+            self.assertEqual(launch.call_count, 4)
+            self.assertEqual(json.loads(output.getvalue().splitlines()[-1])['passed'], False)
+        self.assertEqual([p.read_text() for p in evidence], ['preserved'] * 3)
+
+    def test_cli_rejects_mixed_or_unknown_flags(self):
+        with patch.object(verify, 'prepare_raven') as prepare, contextlib.redirect_stderr(io.StringIO()):
+            for args in (['--standalone', '--prove'], ['--prove'] * 2, ['--typo']):
+                self.assertEqual(verify.cli(args), 2)
+            prepare.assert_not_called()
 
     def test_proof_must_be_current(self):
         with patch.object(verify, 'run') as run, patch.object(verify, 'consumer') as launch:
