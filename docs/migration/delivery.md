@@ -39,6 +39,20 @@ a provider.
    route, command, exit, evidence directory and approval. Unclassified rows,
    missing credentials, skipped native cases and timeouts remain open.
 
+## Emaki integration evidence
+
+These package checks returned exit code 0 and `passed: true`. The paths
+refer to the Raven home of each tested checkout. Fresh runs generate new
+evidence. Run the commands from the repository root with mise enabled.
+
+| Integrated revision | Independent check and review | Open application work |
+|---|---|---|
+| `eb43be3` | `python3 -B .riela/workflows/document-host/verify.py` ran 155 commands in 12 groups on `83cc014`. See `document-host-workflow.log` and [Neon's review](../../odin/document_host/review.md). | Exercise the host in an application across split-pane suspension, zoom, resize and IME replacement. |
+| `3911d42` | `python3 -B .riela/workflows/space-core/verify.py --prove` establishes the design hashes. Run it again without `--prove` to check the package. The merged run in `space-core-verify.log` audited 25 Lean theorems, replayed 100 Quint traces and passed 74 tests in each build mode. See [Neon's review](../../odin/space/review.md). | Bind editable panels to planes and check composition, capture and save/load. Verify depth, alpha, resource retirement and native presentation separately in Gekko and its Emaki consumer. |
+
+The review commits describe the checked source revisions. Recheck the
+latest consumer pins and the repository suite before release.
+
 ## Noko first
 
 The pinned adapter, aicli, cliargs, flowgraph and pdfcli routes end at
@@ -72,7 +86,9 @@ new controller and in Noko where the same behavior is exposed.
 
 * required-loop-gate-failure and loop-ci-gate-check — a failed command or
   negative review cannot advance. Astra revises the design, Neon reviews
-  design and proofs, Terra implements and tests, Neon reviews the result.
+  design and proofs, Ember 1.1 high implements and tests, and Neon reviews
+  the result. Reserve Terra high for local behavior-preserving refactors.
+  Neon owns Gekko optimization measurements, verification and repairs.
 * loop-concurrency-lease and task-handover-orphan — prevent simultaneous
   writers. Confirm owner loss before resuming the last durable checkpoint.
 * loop-stall-guard and loop-budget-guard — retain repeated findings and the
