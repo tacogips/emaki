@@ -69,6 +69,18 @@ wait_state :: proc(h: ^vh.Host, id: u64, want: rich.Playback_State, what: string
 	must(false, what)
 }
 
+wait_decoded :: proc(h: ^vh.Host, id: u64, what: string) {
+	for _ in 0 ..< 10000 {
+		pump(h)
+		st, _, _, stamp, ok := vh.visual_snapshot(h, id)
+		if ok && stamp.session_id != 0 && st != .Loading && st != .Unavailable && st != .Unloaded {
+			return
+		}
+		time.sleep(time.Millisecond)
+	}
+	must(false, what)
+}
+
 wait_stamp_slot :: proc(h: ^vh.Host, id: u64, slot: u64, what: string) {
 	last: mp.Display_Stamp
 	stable := 0
@@ -298,7 +310,7 @@ live_service :: proc(user: rawptr, view: re.Service_View) -> re.Service_Action {
 	for ci in 0 ..< view.control_count {
 		rec := view.controls[ci]
 		if rec.id != ctx.id {continue}
-		if !rec.playing && ctx.toggles < 5 && ctx.ticks - ctx.last_toggle >= 5 {
+		if !rec.playing && ctx.toggles < 500 && ctx.ticks - ctx.last_toggle >= 5 {
 			ctx.toggles += 1
 			ctx.last_toggle = ctx.ticks
 			return {kind = .Down, x = rec.slot_rect.x + 12, y = rec.slot_rect.y + rec.slot_rect.height - 10}
@@ -325,6 +337,8 @@ live_main :: proc() {
 	frames: [4]fg.Frame_Spec
 	for &fr, i in frames {
 		fr = {pts_value = i64(i) * 100, quad = {{230, 30, 30}, {30, 200, 30}, {30, 30, 230}, {230, 230, 30}}, marker = {30, 230, 230}}
+		// Distinct content prevents a stale texture from passing a seek check.
+		fr.quad[0][0] = u8(230 - i * 60)
 	}
 	okf, why := fg.write_clip(path, {w = 64, h = 64, timescale = 1000, frames = frames[:], end_value = 400})
 	must(okf, fmt.tprintf("live fixture %s", why))
@@ -397,6 +411,8 @@ main :: proc() {
 	frames: [4]fg.Frame_Spec
 	for &fr, i in frames {
 		fr = {pts_value = i64(i) * 100, quad = {{230, 30, 30}, {30, 200, 30}, {30, 30, 230}, {230, 230, 30}}, marker = {30, 230, 230}}
+		// Distinct content prevents a stale texture from passing a seek check.
+		fr.quad[0][0] = u8(230 - i * 60)
 	}
 	okf, why := fg.write_clip(path, {w = 64, h = 64, timescale = 1000, frames = frames[:], end_value = 400})
 	must(okf, fmt.tprintf("fixture %s", why))
@@ -465,19 +481,12 @@ main :: proc() {
 	// Play, then pause for a stable display.
 	toggle_x := slot.x + 12
 	toggle_y := slot.y + slot.height - 10
-	playing := false
-	for _ in 0 ..< 10000 {
-		pump(&h)
-		st, _, _, _, vok := vh.visual_snapshot(&h, vid_id)
-		if vok && st == .Playing {
-			playing = true
-			break
-		}
-		_ = re.dispatch(&panel, {kind = .Down, x = toggle_x, y = toggle_y})
-		time.sleep(time.Millisecond)
-	}
-	must(playing, "never Playing")
-	_ = re.dispatch(&panel, {kind = .Down, x = toggle_x, y = toggle_y})
+	// A play request can enter Loading before the first decoded frame.
+	// Another toggle there cancels the pending play.
+	toggle := re.Event{kind = .Down, x = toggle_x, y = toggle_y}
+	must(re.dispatch(&panel, toggle).handled, "play dispatch")
+	wait_state(&h, vid_id, .Playing, "never Playing")
+	must(re.dispatch(&panel, toggle).handled, "pause dispatch")
 	wait_state(&h, vid_id, .Paused, "never Paused")
 
 	seek_to :: proc(ctx: ^Ctx, frac: f64, slot_index: u64, what: string) {
@@ -501,13 +510,16 @@ main :: proc() {
 	must(abs(int(corner[0]) - 250) <= 1 && abs(int(corner[1]) - 247) <= 1 && abs(int(corner[2]) - 247) <= 1 && corner[3] == 255, "clear corner")
 	// Ordinary image fallback quad present.
 	img_slot, iok := slot_of(&panel, img_id)
-	if iok && img_slot.width > 4 && img_slot.height > 4 {
+	must(iok && img_slot.width > 4 && img_slot.height > 4, "ordinary image slot")
+	{
 		c := px(px1, int(img_slot.x + 2), int(img_slot.y + 2))
 		must(abs(int(c[0]) - 51) <= 3 && abs(int(c[1]) - 230) <= 3 && abs(int(c[2]) - 26) <= 3, "image fallback pixel")
 	}
-	// Text ink somewhere in the first text rows.
+	// Both media elements were inserted at the initial caret before Hello.
+	text_top := int(slot.y + slot.height)
+	must(text_top >= 20 && text_top + 20 <= 460, "visible text row")
 	ink := 0
-	for y in 20 ..< 40 {
+	for y in text_top ..< text_top + 20 {
 		for x in 10 ..< 300 {
 			p := px(px1, x, y)
 			if int(p[0]) + int(p[1]) + int(p[2]) < 300 {ink += 1}
@@ -568,6 +580,7 @@ main :: proc() {
 		if re.state(&panel).current {break}
 		time.sleep(time.Millisecond)
 	}
+	wait_decoded(&h, vid_id, "no decoded stamp for scroll trial")
 	px5, _ := encode_trial(&ctx, .Normal)
 	slot_cut, _ := slot_of(&panel, vid_id)
 	below_y := int(slot_cut.y + slot_cut.height - 5)
