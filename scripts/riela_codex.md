@@ -27,6 +27,10 @@ Terra 6.1 implements and tests. All use medium effort. A rejected design routes
 back to design. A failed check or rejected implementation routes back to
 implementation. A session ending alone does not establish approval.
 
+Before launching, the runner checks recursive submodule revisions. It uses
+explicit checkout to initialize missing pins even if a local update policy
+skips them. It stops if a populated submodule points to a different commit.
+
 Each workflow directory in the run root holds validation, PID, JSONL events,
 stderr and exit status. Inspect the final accepted step, review evidence and
 test results before integrating. Temporary command logs are removed on exit.

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from riela_codex import prepare, write
 from riela_codex_followup import TASKS, VERIFY, generate
-from run_riela_codex import check_models, scratch
+from run_riela_codex import check_models, prepare_dependencies, scratch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +27,37 @@ class CodexProfile(unittest.TestCase):
                 self.assertEqual(Path(path), Path(path).resolve())
                 self.assertTrue(Path(path).parent.name.startswith(ROOT.name + '-'))
             self.assertFalse(Path(path).exists())
+
+    def test_skipped_submodule_is_pinned_without_resetting_local_commits(self):
+        env = dict(os.environ, GIT_ALLOW_PROTOCOL='file', GIT_CONFIG_NOSYSTEM='1',
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME='Fixture',
+                   GIT_AUTHOR_EMAIL='fixture@example.invalid', GIT_COMMITTER_NAME='Fixture',
+                   GIT_COMMITTER_EMAIL='fixture@example.invalid')
+
+        def git(repo, *args):
+            return subprocess.check_output(['git', *args], cwd=repo, env=env,
+                                           stderr=subprocess.PIPE, text=True).strip()
+
+        source, parent = self.root / 'source', self.root / 'parent'
+        for folder in (source, parent):
+            folder.mkdir()
+            git(folder, 'init', '-q')
+        git(source, 'commit', '--allow-empty', '-m', 'pinned')
+        git(parent, 'submodule', 'add', str(source), 'vendor/raven')
+        git(parent, 'commit', '-m', 'pin')
+        git(parent, 'submodule', 'deinit', 'vendor/raven')
+        git(parent, 'config', 'submodule.vendor/raven.update', 'none')
+        git(parent, 'submodule', 'update', '--init', '--recursive')
+        self.assertTrue(git(parent, 'submodule', 'status').startswith('-'))
+        prepare_dependencies(parent, env)
+        dependency = parent / 'vendor/raven'
+        self.assertEqual(git(dependency, 'rev-parse', 'HEAD'), git(source, 'rev-parse', 'HEAD'))
+        git(dependency, 'commit', '--allow-empty', '-m', 'local')
+        local = git(dependency, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            prepare_dependencies(parent, env)
+        self.assertEqual(git(dependency, 'rev-parse', 'HEAD'), local)
+        self.assertEqual(git(parent, 'config', 'submodule.vendor/raven.update'), 'none')
 
     def test_source_unchanged_and_commands_preserved(self):
         src = ROOT / '.riela/workflows/terminal-emphasis'

@@ -18,6 +18,27 @@ def scratch(checkout):
     return tempfile.TemporaryDirectory(dir=root, prefix='run.')
 
 
+def prepare_dependencies(cwd, env):
+    """Initialize missing submodules, preserving any locally selected revision."""
+    def git(*args):
+        return subprocess.check_output(['git', 'submodule', *args], cwd=cwd, env=env,
+                                       text=True, timeout=1800)
+
+    if not (cwd / '.gitmodules').is_file():
+        return
+    status = git('status', '--recursive').splitlines()
+    different = [line for line in status if not line.startswith((' ', '-'))]
+    if different:
+        raise ValueError(f'submodule revision differs from index: {different}')
+    if any(line.startswith('-') for line in status):
+        # Explicit checkout overrides a stale local submodule.<name>.update=none.
+        git('update', '--init', '--checkout', '--recursive')
+        remaining = [line for line in git('status', '--recursive').splitlines()
+                     if not line.startswith(' ')]
+        if remaining:
+            raise ValueError(f'incomplete submodules: {remaining}')
+
+
 def check_models(bundle):
     graph = json.loads((bundle / 'workflow.json').read_text())
     if graph['workflowId'] != bundle.name or graph['entryStepId'] != 'design':
@@ -62,6 +83,7 @@ def run(root, name, checkout):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         env = dict(os.environ, TMPDIR=temp, TMP=temp, TEMP=temp,
                    MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
+        prepare_dependencies(cwd, env)
         cmd = ['riela', 'workflow', 'validate', name, '--workflow-definition-dir', str(definitions)]
         validation = subprocess.run(cmd + ['--output', 'json'], cwd=cwd, env=env,
                                     capture_output=True, text=True, timeout=180)
