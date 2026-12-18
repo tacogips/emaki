@@ -8,17 +8,20 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(HERE.parent / 'document-host'))
+sys.path.insert(0, str(ROOT / 'tests/macos_activation'))
+import foreground
 from raven_workflow import prepare_raven
 from evidence import snapshot, unchanged
 
 PKG = 'odin/video_host'
 DESIGN = ('design.md', 'proofs/VideoHost.lean', 'host.qnt')
-INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'mise.toml', '.riela/workflows/video-host',
+INPUTS = ('odin', 'tests/macos_activation', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'mise.toml', '.riela/workflows/video-host',
           '.riela/workflows/document-host/evidence.py')
 
 
@@ -27,21 +30,27 @@ def contract():
             for name in DESIGN}
 
 
-def supervised(log, command, timeout, **extra):
+def supervised(log, command, timeout, *, launcher=None, **extra):
     print('$', *command, file=log, flush=True)
+    deadline = time.monotonic() + timeout
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           env=dict(os.environ, MISE_JOBS='1', **extra),
                           start_new_session=True) as proc:
         try:
-            raw, _ = proc.communicate(timeout=timeout)
-        except subprocess.TimeoutExpired:
+            if launcher is not None:
+                # Keep the target PID unreaped until the single activation handoff ends.
+                subprocess.run(['/usr/bin/open', '-W', '-n', launcher, '--args', str(proc.pid)],
+                               check=True, timeout=min(12, deadline - time.monotonic()))
+            raw, _ = proc.communicate(timeout=deadline - time.monotonic())
+        except BaseException as exc:
             try:
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             raw, _ = proc.communicate()
             print(raw.decode('utf-8', 'replace'), file=log)
-            print('timeout', timeout, file=log, flush=True)
+            print('timeout' if isinstance(exc, subprocess.TimeoutExpired) else 'launch failed',
+                  timeout, file=log, flush=True)
             raise
         text = raw.decode('utf-8', 'replace')
         print(text, file=log)
@@ -62,7 +71,8 @@ def run(log, command, required=None, **extra):
 
 def consumer(log, binary, live):
     command = [str(binary)] + (['--live'] if live else [])
-    result = supervised(log, command, 60, MTL_DEBUG_LAYER='1')
+    launcher = Path(binary).parent / 'Focus.app' if live else None
+    result = supervised(log, command, 60, launcher=launcher, MTL_DEBUG_LAYER='1')
     text = result.stdout
     if result.returncode or 'Metal API Validation Enabled' not in text or GPU_ERROR.search(text):
         raise ValueError('video consumer failed or lacks Metal validation')
@@ -108,6 +118,7 @@ def verify(base, log, prove):
     run(log, ['python', '-B', '.agents/skills/odin-package-design/scripts/deps.py',
               PKG+'/consumer', '--collection', 'emaki=odin', '--require', PKG, '--require', 'odin/video_pass', '--require', 'odin/editor_video',
               '--require', 'odin/rich_editor', '--forbid-tests-under', PKG])
+    foreground.build(out, compile_odin=lambda argv: run(log, argv))
     for mode in ('none', 'speed'):
         flags = ['-vet', '-o:'+mode, '-collection:emaki=odin']
         run(log, ['odin', 'test', PKG, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345', '-define:ODIN_TEST_THREADS=1', '-define:ODIN_TEST_INLINE=true',

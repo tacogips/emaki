@@ -7,7 +7,7 @@ import tempfile
 import time
 
 
-def build(directory):
+def build(directory, *, compile_odin=None):
     app = Path(directory).resolve() / "Focus.app"
     exe = app / "Contents/MacOS/Focus"
     exe.parent.mkdir(parents=True)
@@ -17,7 +17,10 @@ def build(directory):
         CFBundlePackageType="APPL",
     )))
     cmd = ["odin", "build", str(Path(__file__).resolve().parent), "-vet", f"-out:{exe}"]
-    subprocess.run(cmd, check=True, timeout=120)
+    if compile_odin is None:
+        subprocess.run(cmd, check=True, timeout=120)
+    else:
+        compile_odin(cmd)
     return app
 
 

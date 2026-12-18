@@ -79,6 +79,7 @@ class Admission(unittest.TestCase):
                     verify.consumer(self.log, "consumer", True)
                     self.assertEqual(launch.call_args.args[1], ["consumer", "--live"])
                     self.assertEqual(launch.call_args.args[2], 60)
+                    self.assertEqual(launch.call_args.kwargs["launcher"], Path("Focus.app"))
                     self.assertEqual(launch.call_args.kwargs["MTL_DEBUG_LAYER"], "1")
                 else:
                     with self.assertRaises(ValueError):
@@ -111,6 +112,20 @@ class Admission(unittest.TestCase):
             kill.assert_called_once()
             self.assertEqual(kill.call_args.args[1], verify.signal.SIGKILL)
         self.assertIn("partial\ufffd\ntimeout 1", Path(self.log.name).read_text())
+
+    def test_handoff_preserves_child_exit_and_cleans_up_on_error(self):
+        app = self.root / 'Focus.app'
+        with patch.object(subprocess, 'run') as handoff:
+            child = [sys.executable, '-c', 'print("child"); raise SystemExit(37)']
+            result = verify.supervised(self.log, child, 5, launcher=app)
+            self.assertEqual((result.returncode, result.stdout.strip()), (37, 'child'))
+            self.assertEqual(handoff.call_count, 1)
+            self.assertEqual(handoff.call_args.args[0][:-1], ['/usr/bin/open', '-W', '-n', app, '--args'])
+            handoff.side_effect = subprocess.CalledProcessError(1, 'open')
+            with self.assertRaises(subprocess.CalledProcessError):
+                verify.supervised(self.log, [sys.executable, '-c', 'import time;time.sleep(15)'], 5, launcher=app)
+            with self.assertRaises(ChildProcessError):
+                verify.os.waitpid(int(handoff.call_args.args[0][-1]), verify.os.WNOHANG)
 
     def test_marker_and_status(self):
         for code, text in ((1, 'ok'), (0, ''), (0, 'not ok')):
