@@ -236,7 +236,7 @@ fail_on :: proc(h: ^Host, e: Error) {
 	switch e {
 	case .Native, .Overflow, .Allocation:
 		fail(h, e)
-	case .None, .Invalid, .Closed, .Busy, .Clipboard, .Command, .Layout, .Stale, .Paint, .GPU:
+	case .None, .Invalid, .Closed, .Busy, .Clipboard, .Command, .Layout, .Stale, .Paint, .GPU, .Unsupported_Layout, .Oversized_Cluster:
 	}
 }
 
@@ -487,7 +487,7 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 		return // physical scroll is disabled during finite runs
 	}
 	resample(h)
-	r := dispatch(h.panel, Event{kind = .Scroll, x = e.x, y = e.y, dy = e.dy, precise = e.precise, mods = e.modifiers}, h.bridge.clipboard)
+	r := dispatch(h.panel, Event{kind = .Scroll, x = e.x, y = e.y, dx = e.dx, dy = e.dy, precise = e.precise, mods = e.modifiers}, h.bridge.clipboard)
 	settle(h, r)
 }
 

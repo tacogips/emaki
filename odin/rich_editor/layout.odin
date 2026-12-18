@@ -141,49 +141,113 @@ layout :: proc(p: ^Panel) -> Error {
 
 @(private)
 build_locked :: proc(p: ^Panel) -> Error {
+	saved_scroll_y := p.scroll_y
+	saved_scroll_y64 := p.scroll_y64
+	saved_scroll_x := p.scroll_x
+	saved_reveal := p.reveal
+	saved_layout_gen := p.layout_gen
+	saved_gen := p.generation
+	saved_dirty := p.dirty
+
 	p.built = false
 	completed := false
+	staged: rl.Plan
+	defer rl.plan_destroy(&staged)
 	defer {
-		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
+		if !completed {
+			p.scroll_y = saved_scroll_y
+			p.scroll_y64 = saved_scroll_y64
+			p.scroll_x = saved_scroll_x
+			p.reveal = saved_reveal
+			p.layout_gen = saved_layout_gen
+			p.generation = saved_gen
+			p.dirty = saved_dirty
+			p.built = false
+			if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
+		}
 	}
 	for pass in 0 ..< 2 {
-		if e := rl.build_commands(&p.plan, &p.work, owner(p), build_options(p)); e != .None {
+		if pass == 1 && p.work.long_cfg.fault == .Fail_Second_Pass {
+			return .Native
+		}
+		if e := rl.build_commands(&staged, &p.work, owner(p), build_options(p)); e != .None {
 			return layout_error(e)
 		}
-		view := rl.view(&p.plan)
-		want := p.scroll_y
+		view := rl.view(&staged)
+		want_y := p.scroll_y64
+		want_x := p.scroll_x
 		if p.reveal {
-			want = reveal_target(p, view)
+			want_y, want_x = reveal_target_xy(p, &staged, view)
 		}
-		want = clamp_scroll(p, view, want)
-		if want == p.scroll_y {
+		want_y = clamp_scroll_y64(p, view, want_y)
+		want_x = clamp_scroll_x64(p, view, want_x)
+		if want_y == p.scroll_y64 && want_x == p.scroll_x {
+			old := p.plan
+			p.plan = staged
+			staged = {}
+			rl.plan_destroy(&old)
 			p.reveal = false
 			p.built = true
 			p.built_gen = p.layout_gen
 			p.built_vp = viewport_snapshot(p)
 			completed = true
 			if p.media_attached {
-				p.media_observer.layout(p.media_observer.user, view, rc.elements(owner(p)), p.vp, p.built_gen)
+				p.media_observer.layout(p.media_observer.user, rl.view(&p.plan), rc.elements(owner(p)), p.vp, p.built_gen)
 			}
 			return .None
 		}
 		if pass == 1 {
 			break
 		}
-		p.scroll_y = want
+		p.scroll_y64 = want_y
+		p.scroll_y = f32(want_y)
+		p.scroll_x = want_x
 		p.reveal = false
-		bump(p)
+		p.layout_gen += 1
+		p.generation += 1
+		p.dirty = true
 	}
 	return .Layout
 }
 
 @(private)
-max_scroll :: proc(p: ^Panel, view: rl.View) -> f32 {
-	total: f32
-	for h in view.heights {
-		total += h
+max_scroll_y64 :: proc(p: ^Panel, view: rl.View) -> f64 {
+	total := view.content_height
+	if !(total > 0) {
+		for h in view.heights {
+			total += f64(h)
+		}
 	}
-	return max(0, total - f32(text_area(p).h))
+	return max(0.0, total - f64(text_area(p).h))
+}
+
+@(private)
+max_scroll_x64 :: proc(p: ^Panel, view: rl.View) -> f64 {
+	if p.style.wrap {
+		return 0.0
+	}
+	return max(0.0, view.content_width - f64(text_area(p).w))
+}
+
+@(private)
+clamp_scroll_y64 :: proc(p: ^Panel, view: rl.View, want: f64) -> f64 {
+	if !finite64(want) {
+		return 0.0
+	}
+	return clamp(want, 0.0, max_scroll_y64(p, view))
+}
+
+@(private)
+clamp_scroll_x64 :: proc(p: ^Panel, view: rl.View, want: f64) -> f64 {
+	if !finite64(want) || p.style.wrap {
+		return 0.0
+	}
+	return clamp(want, 0.0, max_scroll_x64(p, view))
+}
+
+@(private)
+max_scroll :: proc(p: ^Panel, view: rl.View) -> f32 {
+	return f32(max_scroll_y64(p, view))
 }
 
 @(private)
@@ -191,7 +255,7 @@ clamp_scroll :: proc(p: ^Panel, view: rl.View, want: f32) -> f32 {
 	if !finite32(want) {
 		return 0
 	}
-	return clamp(want, 0, max_scroll(p, view))
+	return f32(clamp_scroll_y64(p, view, f64(want)))
 }
 
 // The row that owns the head: the first row containing it, else the last row ending at it.
@@ -210,28 +274,39 @@ head_row :: proc(view: rl.View, head: uint) -> (int, bool) {
 	return fallback, fallback >= 0
 }
 
-// Move minimally so the full owning row fits; top-align an oversized row.
+// Move minimally so the full owning row (and horizontal caret for unwrapped) fits.
 @(private)
-reveal_target :: proc(p: ^Panel, view: rl.View) -> f32 {
+reveal_target_xy :: proc(p: ^Panel, plan: ^rl.Plan, view: rl.View) -> (want_y: f64, want_x: f64) {
+	want_y = p.scroll_y64
+	want_x = p.scroll_x
 	sel := rc.selection(owner(p))
-	idx, ok := head_row(view, sel.head)
-	if !ok {
-		return p.scroll_y
-	}
-	row := view.rows[idx]
 	area := text_area(p)
-	vh := f32(area.h)
-	top := row.y - f32(area.y) + p.scroll_y
-	bottom := top + row.height
-	switch {
-	case row.height > vh:
-		return top
-	case top < p.scroll_y:
-		return top
-	case bottom > p.scroll_y + vh:
-		return bottom - vh
+	vh := f64(area.h)
+	vw := f64(area.w)
+
+	loc := rl.locate_offset(plan, sel.head)
+	if !loc.found {
+		return want_y, want_x
 	}
-	return p.scroll_y
+	top := loc.top_y
+	bottom := top + f64(loc.height)
+	switch {
+	case f64(loc.height) > vh:
+		want_y = top
+	case top < p.scroll_y64:
+		want_y = top
+	case bottom > p.scroll_y64 + vh:
+		want_y = bottom - vh
+	}
+	if !p.style.wrap && vw > 0 {
+		margin := min(24.0, vw / 4.0)
+		if loc.x < p.scroll_x {
+			want_x = max(0.0, loc.x - margin)
+		} else if loc.x > p.scroll_x + vw - margin {
+			want_x = max(0.0, loc.x - vw + margin)
+		}
+	}
+	return want_y, want_x
 }
 
 // view returns the current layout for queries and paint, or false when stale.
@@ -265,17 +340,41 @@ scroll_to_line :: proc(p: ^Panel, line: uint) -> Error {
 // Restore a saved vertical position after a document swap. Clamp against
 // the current layout in case the viewport was resized in the meantime.
 scroll_to_offset :: proc(p: ^Panel, offset: f32) -> Error {
+	if !finite64(f64(offset)) {return .Invalid}
+	return scroll_to_offset_f64(p, f64(offset))
+}
+
+// Precise f64 vertical scroll setter for very tall wrapped documents.
+scroll_to_offset_f64 :: proc(p: ^Panel, offset: f64) -> Error {
 	if p == nil || !p.ready {return .Closed}
 	if p.busy != 0 || p.comp.active {return .Busy}
 	if !is_current(p) {return .Stale}
-	if !finite64(f64(offset)) {return .Invalid}
-	target := clamp_scroll(p,rl.view(&p.plan),offset)
-	if target == p.scroll_y {return .None}
+	if !finite64(offset) {return .Invalid}
+	target := clamp_scroll_y64(p, rl.view(&p.plan), offset)
+	if target == p.scroll_y64 {return .None}
 	if !generation_ok(p) {return .Overflow}
 	p.busy += 1
 	defer p.busy -= 1
 	p.reveal = false
-	p.scroll_y = target
+	p.scroll_y64 = target
+	p.scroll_y = f32(target)
+	bump(p)
+	return .None
+}
+
+// Horizontal scroll setter for unwrapped long lines, clamped to global content width.
+scroll_to_x :: proc(p: ^Panel, offset: f64) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 || p.comp.active {return .Busy}
+	if !is_current(p) {return .Stale}
+	if !finite64(offset) {return .Invalid}
+	target := clamp_scroll_x64(p, rl.view(&p.plan), offset)
+	if target == p.scroll_x {return .None}
+	if !generation_ok(p) {return .Overflow}
+	p.busy += 1
+	defer p.busy -= 1
+	p.reveal = false
+	p.scroll_x = target
 	bump(p)
 	return .None
 }

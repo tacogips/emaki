@@ -40,14 +40,18 @@ CG_Size :: struct {
 
 @(private = "file")
 UTF8_ENCODING :: CF.StringEncoding(0x08000100)
-@(private = "file")
+@(private)
+NUMBER_SINT32 :: CF.Index(3)
+@(private)
 NUMBER_FLOAT64 :: CF.Index(6)
 @(private = "file")
 TRAIT_ITALIC :: u32(1)
 @(private = "file")
 TRAIT_BOLD :: u32(2)
-@(private = "file")
+@(private)
 STATUS_RTL :: u32(1)
+@(private)
+STATUS_NON_MONOTONIC :: u32(2)
 
 @(default_calling_convention = "c")
 foreign coretext {
@@ -79,6 +83,8 @@ foreign coretext {
 	ct_run_attributes :: proc(run: rawptr) -> rawptr ---
 	@(link_name = "kCTKernAttributeName")
 	k_kern_attribute: rawptr
+	@(link_name = "kCTTypesetterOptionForcedEmbeddingLevel")
+	k_forced_embedding_level: rawptr
 }
 
 @(default_calling_convention = "c")
@@ -564,17 +570,27 @@ fill_lattice :: proc(ns: ^Native_Segment, units: []int) -> Error {
 	if len(units) == 0 || units[0] != 0 || units[len(units) - 1] != ns.total16 {
 		return .Native
 	}
+	if reserve(&ns.lattice_units, len(units)) != nil || reserve(&ns.lattice_bytes, len(units)) != nil {
+		return .Out_Of_Memory
+	}
+	s_units := ns.scalar_units[:]
+	s_bytes := ns.scalar_bytes[:]
+	s_len := len(s_units)
+	s_cur := 0
 	prev := -1
 	for raw_unit in units {
-		if raw_unit <= prev {
+		if raw_unit <= prev || raw_unit > ns.total16 {
 			return .Native
 		}
-		offset, ok := project_unit(ns, raw_unit)
-		if !ok {
+		u := uint(raw_unit)
+		for s_cur < s_len && s_units[s_cur] < u {
+			s_cur += 1
+		}
+		if s_cur >= s_len || s_units[s_cur] != u {
 			return .Native
 		}
 		prev = raw_unit
-		if !push(&ns.lattice_units, uint(raw_unit)) || !push(&ns.lattice_bytes, offset) {
+		if !push(&ns.lattice_units, u) || !push(&ns.lattice_bytes, s_bytes[s_cur]) {
 			return .Out_Of_Memory
 		}
 	}
@@ -587,6 +603,11 @@ fill_lattice :: proc(ns: ^Native_Segment, units: []int) -> Error {
 build_prefix :: proc(ns: ^Native_Segment, text: string) -> (has_controls: bool, ok: bool) {
 	clear(&ns.scalar_bytes)
 	clear(&ns.scalar_units)
+	if len(text) > 1024 {
+		if reserve(&ns.scalar_bytes, len(text) / 2 + 2) != nil || reserve(&ns.scalar_units, len(text) / 2 + 2) != nil {
+			return false, false
+		}
+	}
 	units: uint
 	index := 0
 	for index < len(text) {

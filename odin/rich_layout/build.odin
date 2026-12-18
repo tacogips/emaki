@@ -72,7 +72,7 @@ validate :: proc(data: Content, options: Options) -> Error {
 		return .Invalid_Data
 	}
 	inputs := options.inputs
-	if inputs.viewport.w < 0 || inputs.viewport.h < 0 || !finite32(inputs.scroll_y) {
+	if inputs.viewport.w < 0 || inputs.viewport.h < 0 || !finite32(inputs.scroll_y) || !finite64(inputs.scroll_x) || !finite64(inputs.scroll_y_f64) {
 		return .Invalid_Data
 	}
 	if inputs.wrap && inputs.wrap_width < 0 {
@@ -113,14 +113,26 @@ build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cac
 		return err
 	}
 	a := w.allocator
+	w.long_stats = {}
+	clear(&w.long_cuts)
 	stage: Plan_Data
 	plan_data_init(&stage, a)
 	err := build_stage(&stage, w, data, options, cache)
 	native_fonts_destroy(&w.fonts)
 	native_segment_release(&w.seg)
+	if err == .None && w.long_cfg.fault == .Cancel_Before_Swap {
+		err = .Native
+	}
 	if err != .None {
 		plan_data_destroy(&stage, a)
 		return err
+	}
+	if stage.pending_long_cache != nil {
+		if w.long_cache != nil {
+			long_index_release(w.long_cache)
+		}
+		w.long_cache = stage.pending_long_cache
+		stage.pending_long_cache = nil
 	}
 	old, old_allocator, was_live := p.data, p.allocator, p.live
 	p.data, p.allocator, p.live = stage, a, true
@@ -153,6 +165,9 @@ Builder :: struct {
 	line:            uint,
 	line_from:       uint,
 	y:               f32,
+	y_f64:           f64,
+	content_height:  f64,
+	content_width:   f64,
 	align:           r.Block_Align,
 	line_style:      dec.Line_Format_Style,
 	owner:           Owner,
@@ -173,18 +188,36 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 	}
 	stage.text = cloned
 
-	// Frozen UTF-16 prefix table of the whole text.
+	// Frozen UTF-16 prefix table of the whole text (UTF-8 already validated above).
+	if len(stage.text) > 1024 {
+		if reserve(&stage.scalar_bytes, len(stage.text) / 2 + 2) != nil || reserve(&stage.scalar_units, len(stage.text) / 2 + 2) != nil {
+			return .Out_Of_Memory
+		}
+	}
 	units: uint
 	index := 0
-	for index < len(stage.text) {
-		ch, size := utf8.decode_rune_in_string(stage.text[index:])
+	stxt := stage.text
+	slen := len(stxt)
+	for index < slen {
 		if !push(&stage.scalar_bytes, uint(index)) || !push(&stage.scalar_units, units) {
 			return .Out_Of_Memory
 		}
-		units += 2 if ch >= 0x10000 else 1
-		index += size
+		b0 := stxt[index]
+		if b0 < 0x80 {
+			index += 1
+			units += 1
+		} else if b0 < 0xE0 {
+			index += 2
+			units += 1
+		} else if b0 < 0xF0 {
+			index += 3
+			units += 1
+		} else {
+			index += 4
+			units += 2
+		}
 	}
-	if !push(&stage.scalar_bytes, uint(len(stage.text))) || !push(&stage.scalar_units, units) {
+	if !push(&stage.scalar_bytes, uint(slen)) || !push(&stage.scalar_units, units) {
 		return .Out_Of_Memory
 	}
 
@@ -255,7 +288,8 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		selection       = R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)},
 		base_style      = Style{weight = options.font.weight, italic = options.font.italic, color = options.foreground},
 		selection_color = DEFAULT_SELECTION,
-		y               = f32(inputs.viewport.y) - inputs.scroll_y,
+		y               = f32(f64(inputs.viewport.y) - effective_scroll_y(inputs)),
+		y_f64           = f64(inputs.viewport.y) - effective_scroll_y(inputs),
 		formats_sorted  = formats_sorted(options.formats),
 	}
 	builder.collapsed = data.selection.anchor == data.selection.head
@@ -376,36 +410,45 @@ layout_line :: proc(b: ^Builder, line: R) -> Error {
 	b.owner = caret_owner(b.head, w.markers[:])
 
 	stack := Paragraph_Stack{b.y, 0}
+	para_h64 := f64(0)
 	marker_index: uint
 	if len(segments) == 0 {
+		seg_h64: f64
 		err: Error
-		stack, err = layout_text(b, line, stack)
+		stack, seg_h64, err = layout_text(b, line, stack, b.y_f64 + para_h64)
 		if err != .None {
 			return err
 		}
+		para_h64 += seg_h64
 	}
 	for segment in segments {
 		switch segment.kind {
 		case .Block:
+			before_h := stack.height
 			err: Error
 			stack, err = layout_block(b, segment, window, marker_index, stack)
 			if err != .None {
 				return err
 			}
+			para_h64 += f64(stack.height - before_h)
 			marker_index += 1
 		case .Text:
+			seg_h64: f64
 			err: Error
-			stack, err = layout_text(b, segment.bytes, stack)
+			stack, seg_h64, err = layout_text(b, segment.bytes, stack, b.y_f64 + para_h64)
 			if err != .None {
 				return err
 			}
+			para_h64 += seg_h64
 		}
 	}
 	b.anchor_next = window_end
-	if !push(&b.stage.heights, stack.height) {
+	if !push(&b.stage.heights, stack.height) || !push(&b.stage.heights_f64, para_h64) {
 		return .Out_Of_Memory
 	}
-	b.y += stack.height
+	b.y_f64 += para_h64
+	b.y = f32(b.y_f64)
+	b.content_height += para_h64
 	return .None
 }
 
@@ -572,7 +615,7 @@ bg_less :: proc(lhs, rhs: Bg_Item) -> bool {
 
 // layout_text shapes and places every visual row of one text segment.
 @(private)
-layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph_Stack, Error) {
+layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack, stack_y_f64: f64) -> (Paragraph_Stack, f64, Error) {
 	w := b.w
 	a := b.a
 	stage := b.stage
@@ -586,7 +629,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 			to := min(token.to, segment_offset + uint(len(text_seg)))
 			if from < to {
 				if !push(&w.tokens, token) {
-					return stack, .Out_Of_Memory
+					return stack, 0, .Out_Of_Memory
 				}
 				w.tokens[len(w.tokens) - 1].from = from - segment_offset
 				w.tokens[len(w.tokens) - 1].to = to - segment_offset
@@ -595,39 +638,39 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	}
 	clear(&w.candidates)
 	if !sweep_collect(&w.spans_sweep, range.from, range.to, &w.candidates) {
-		return stack, .Out_Of_Memory
+		return stack, 0, .Out_Of_Memory
 	}
 	clear(&w.seg_spans)
 	for ordinal in w.candidates {
 		if !push(&w.seg_spans, b.data.spans[ordinal]) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 	clear(&w.candidates)
 	if !sweep_collect(&w.marks_sweep, range.from, range.to, &w.candidates) {
-		return stack, .Out_Of_Memory
+		return stack, 0, .Out_Of_Memory
 	}
 	clear(&w.seg_marks)
 	for ordinal in w.candidates {
 		if !push(&w.seg_marks, b.options.marks[ordinal]) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 
 	expanded, expand_err := expand_tabs(text_seg, a)
 	if expand_err != .None {
-		return stack, expand_err
+		return stack, 0, expand_err
 	}
 	defer expanded_destroy(&expanded, a)
 	styles := Styles{b.base_style, b.options.palette, b.line_style, w.tokens[:], w.seg_marks[:], w.seg_spans[:]}
 	runs, runs_err := colored_runs(expanded, range.from, styles, a)
 	if runs_err != .None {
-		return stack, runs_err
+		return stack, 0, runs_err
 	}
 	defer free_slice(runs, a)
 	sizes, sizes_err := size_ranges_for_segment(b.text, range, expanded, w.seg_spans[:], b.size, a)
 	if sizes_err != .None {
-		return stack, sizes_err
+		return stack, 0, sizes_err
 	}
 	defer free_slice(sizes, a)
 	fragments: []Size_Range
@@ -636,15 +679,34 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		fragment_err: Error
 		fragments, fragment_err = size_fragments(expanded.text, sizes, b.size, a)
 		if fragment_err != .None {
-			return stack, fragment_err
+			return stack, 0, fragment_err
 		}
 	}
 	sized := len(fragments) > 0
 	total := uint(len(expanded.text))
 
+	// Check prepared byte ceiling and route long segments to bounded shaping.
+	if total > 0 {
+		prep_bytes, prep_units, _ := count_prepared_bytes(expanded.text)
+		if prep_bytes > LONG_MAX_TEXT_BYTES {
+			return stack, 0, .Overflow
+		}
+		limits := resolve_long_limits(w.long_cfg)
+		if w.long_cfg.force_long || prep_bytes > limits.max_request_bytes || prep_units > limits.max_request_units {
+			next_stack, seg_h64, seg_w64, lerr := layout_text_long(b, range, text_seg, expanded, runs, fragments, sized, stack, stack_y_f64)
+			if lerr != .None {
+				return stack, 0, lerr
+			}
+			if seg_w64 > b.content_width {
+				b.content_width = seg_w64
+			}
+			return next_stack, seg_h64, .None
+		}
+	}
+
 	defer seg_end(b)
 	if err := seg_prepare(b, expanded.text, runs, fragments); err != .None {
-		return stack, err
+		return stack, 0, err
 	}
 
 	clear(&w.whitespace)
@@ -652,20 +714,20 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	for scan < len(expanded.text) {
 		ch, size := utf8.decode_rune_in_string(expanded.text[scan:])
 		if t.is_white_space(ch) && !push(&w.whitespace, uint(scan)) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 		scan += size
 	}
 	clear(&w.fragment_edges)
 	for fragment in fragments {
 		if !push(&w.fragment_edges, fragment.bytes.from) || !push(&w.fragment_edges, fragment.bytes.to) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 	clear(&w.boundaries)
 	for token in w.tokens {
 		if !push(&w.boundaries, range.from + token.from) || !push(&w.boundaries, range.from + token.to) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 	slice.sort(w.boundaries[:])
@@ -682,33 +744,33 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		hit_err: Error
 		lookup, hit_err = layout_lookup(b, layout_key, &fit_rows)
 		if hit_err != .None {
-			return stack, hit_err
+			return stack, 0, hit_err
 		}
 	}
 	if lookup != .Hit {
 		if !b.wrap {
 			if !push(&w.breaks, 0) || !push(&w.breaks, total) {
-				return stack, .Out_Of_Memory
+				return stack, 0, .Out_Of_Memory
 			}
 		} else if sized {
 			planned, planned_err := wrap_breaks(w.stops[:], w.whitespace[:], b.width, a)
 			if planned_err != .None {
-				return stack, planned_err
+				return stack, 0, planned_err
 			}
 			for offset in planned {
 				if !push(&w.breaks, offset) {
 					free_slice(planned, a)
-					return stack, .Out_Of_Memory
+					return stack, 0, .Out_Of_Memory
 				}
 			}
 			free_slice(planned, a)
 		} else if err := native_suggest_breaks(&w.seg, b.width, &w.breaks); err != .None {
-			return stack, err
+			return stack, 0, err
 		}
 		if is_justify && b.wrap {
 			rows, eligible, fit_err := plan_total_fit_rows(expanded.text, w.stops[:], b.width, a)
 			if fit_err != .None {
-				return stack, fit_err
+				return stack, 0, fit_err
 			}
 			if eligible {
 				// A proposal with an end off the caret lattice would split a
@@ -717,11 +779,11 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 					fit_rows = rows
 					clear(&w.breaks)
 					if !push(&w.breaks, 0) {
-						return stack, .Out_Of_Memory
+						return stack, 0, .Out_Of_Memory
 					}
 					for fit in fit_rows {
 						if !push(&w.breaks, fit.bytes.to) {
-							return stack, .Out_Of_Memory
+							return stack, 0, .Out_Of_Memory
 						}
 					}
 				} else {
@@ -734,11 +796,11 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		}
 	}
 	if len(w.breaks) == 0 && !push(&w.breaks, 0) {
-		return stack, .Out_Of_Memory
+		return stack, 0, .Out_Of_Memory
 	}
 	if len(w.breaks) == 1 {
 		if !push(&w.breaks, total) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 
@@ -761,19 +823,22 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 			plan.has_spacing = true
 		}
 		if !push(&w.row_plans, plan) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 		seg_height += height
 		if shown > widest {
 			widest = shown
 		}
 	}
+	if f64(widest) > b.content_width {
+		b.content_width = f64(widest)
+	}
 	natural := min(widest, b.width)
 	offset := alignment_offset(b.align, b.width, natural)
 	seg_y := stack_y(stack)
 	if background, has := b.line_style.background.?; has {
 		if !push(&stage.backgrounds, Background{Rect{f32(b.viewport.x) + offset, seg_y, b.width, seg_height}, background}) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 
@@ -781,12 +846,12 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	clear(&w.bg_items)
 	for span, local in w.seg_spans {
 		if span.highlight.present && !add_highlight(w, expanded, range.from, R{span.from, span.to}, uint(local), span.highlight.value) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 	for mark, local in w.seg_marks {
 		if background, has := mark.style.background.?; has && !add_highlight(w, expanded, range.from, R{mark.from, mark.to}, uint(1 << 32) + uint(local), background) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 	slice.sort_by(w.bg_items[:], bg_less)
@@ -797,7 +862,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 	for run in runs {
 		cumulative += run.len
 		if !push(&w.run_ends, cumulative) {
-			return stack, .Out_Of_Memory
+			return stack, 0, .Out_Of_Memory
 		}
 	}
 
@@ -809,7 +874,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		row_y := seg_y + height_so_far
 		err := layout_row(b, range, expanded, runs, fragments, plan, index, row_count, row_y, offset, sized, is_justify, &bg_cursor)
 		if err != .None {
-			return stack, err
+			return stack, 0, err
 		}
 		height_so_far += plan.height
 	}
@@ -817,7 +882,7 @@ layout_text :: proc(b: ^Builder, range: R, stack: Paragraph_Stack) -> (Paragraph
 		layout_publish(b)
 	}
 	b.row_index += u32(row_count)
-	return push_text(stack, seg_height), .None
+	return push_text(stack, seg_height), f64(seg_height), .None
 }
 
 // add_highlight records one (row, order) item per row the range intersects.
@@ -1273,15 +1338,17 @@ finalize :: proc(stage: ^Plan_Data, b: ^Builder, inputs: Inputs) -> Error {
 		stage.visible[index].runs = stage.vis_runs[span[0]:span[1]]
 	}
 	stage.view = View {
-		text        = stage.text,
-		inputs      = inputs,
-		faces       = stage.faces[:],
-		rows        = stage.rows[:],
-		heights     = stage.heights[:],
-		visible     = stage.visible[:],
-		media       = stage.media[:],
-		raw_media   = stage.raw_media[:],
-		backgrounds = stage.backgrounds[:],
+		text           = stage.text,
+		inputs         = inputs,
+		faces          = stage.faces[:],
+		rows           = stage.rows[:],
+		heights        = stage.heights[:],
+		visible        = stage.visible[:],
+		media          = stage.media[:],
+		raw_media      = stage.raw_media[:],
+		backgrounds    = stage.backgrounds[:],
+		content_height = b.content_height,
+		content_width  = b.content_width,
 	}
 	return .None
 }

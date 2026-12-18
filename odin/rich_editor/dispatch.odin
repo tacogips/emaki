@@ -13,14 +13,16 @@ import rc "../rich_commands"
 
 @(private)
 Observed :: struct {
-	sel:     document.Selection,
-	mark:    rc.Optional_Range,
-	rev:     u64,
-	prev:    u64,
-	active:  bool,
-	serial:  u64,
-	scroll:  f32,
-	len:     int,
+	sel:       document.Selection,
+	mark:      rc.Optional_Range,
+	rev:       u64,
+	prev:      u64,
+	active:    bool,
+	serial:    u64,
+	scroll:    f32,
+	scroll64:  f64,
+	scroll_x:  f64,
+	len:       int,
 }
 
 @(private)
@@ -34,6 +36,8 @@ observe :: proc(p: ^Panel) -> Observed {
 		active = p.comp.active,
 		serial = p.serial,
 		scroll = p.scroll_y,
+		scroll64 = p.scroll_y64,
+		scroll_x = p.scroll_x,
 		len = len(rc.text(o)),
 	}
 }
@@ -157,7 +161,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	if r.selection_changed {
 		r.input_changed = true
 	}
-	if after.scroll != before.scroll {
+	if after.scroll != before.scroll || after.scroll64 != before.scroll64 || after.scroll_x != before.scroll_x {
 		r.redraw = true
 	}
 	// A rejected or failed request that changed nothing visible keeps the layout current.
@@ -627,7 +631,7 @@ scroll_event :: proc(p: ^Panel, ev: Event, r: ^Result) {
 	}
 	r.handled = true
 	p.reveal = false // an explicit wheel cancels a pending reveal
-	if !finite64(ev.dy) {
+	if !finite64(ev.dy) || !finite64(ev.dx) {
 		r.err = .Invalid
 		return
 	}
@@ -635,15 +639,30 @@ scroll_event :: proc(p: ^Panel, ev: Event, r: ^Result) {
 		r.err = merge(r.err, err)
 		return
 	}
-	delta := ev.dy if ev.precise else ev.dy * line_height(p)
-	next := f64(p.scroll_y) - delta
-	if !finite64(next) || next > f64(max(f32)) || next < f64(min(f32)) {
+	view := rl.view(&p.plan)
+	delta_y := ev.dy if ev.precise else ev.dy * line_height(p)
+	next_y := p.scroll_y64 - delta_y
+	if !finite64(next_y) || next_y > f64(max(f32)) || next_y < f64(min(f32)) {
 		r.err = .Overflow
 		return
 	}
-	next = max(0, min(next, f64(max_scroll(p, rl.view(&p.plan)))))
-	if f32(next) != p.scroll_y {
-		p.scroll_y = f32(next)
+	next_y = max(0.0, min(next_y, max_scroll_y64(p, view)))
+	if next_y != p.scroll_y64 {
+		p.scroll_y64 = next_y
+		p.scroll_y = f32(next_y)
 		r.redraw = true
+	}
+	if !p.style.wrap && ev.dx != 0 {
+		delta_x := ev.dx if ev.precise else ev.dx * line_height(p)
+		next_x := p.scroll_x - delta_x
+		if !finite64(next_x) {
+			r.err = .Overflow
+			return
+		}
+		next_x = max(0.0, min(next_x, max_scroll_x64(p, view)))
+		if next_x != p.scroll_x {
+			p.scroll_x = next_x
+			r.redraw = true
+		}
 	}
 }
