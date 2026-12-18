@@ -178,7 +178,7 @@ done
 [tasks."verify:media-playback"]
 description = "Check AVFoundation playback, Lean vectors, Quint replay and publication guards"
 depends = ["build:port-raven"]
-run = "python -B odin/media_playback/check.py"
+run = ["python -B odin/media_playback/audio_tail/test_headers.py", "python -B odin/media_playback/check.py"]
 
 [tasks."verify:document-view"]
 description = "Check read-only document anchors, search, wrapped rows and combined selection"

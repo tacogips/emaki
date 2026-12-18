@@ -268,11 +268,13 @@ def find_child(data, start, end, kind):
     raise RuntimeError(f"missing {kind!r} atom")
 
 
-def _versioned_duration_field(data, box_start, header, kind):
+def _versioned_duration_field(data, box_start, header, end, kind):
+    need(box_start + header < end, f"truncated {kind} version")
     version = data[box_start + header]
     need(version in (0, 1), f"unsupported {kind} version {version}")
     field_off = (12 if version == 0 else 20) + 4
     size = 4 if version == 0 else 8
+    need(box_start + header + field_off + size <= end, f"truncated {kind} duration")
     return box_start + header + field_off, size
 
 
@@ -289,10 +291,10 @@ def track_duration_field(data, handler_kind):
             if k2 == b"hdlr":
                 handler = data[bs2 + hd2 + 8:bs2 + hd2 + 12]
             elif k2 == b"mdhd":
-                mdhd = (bs2, hd2)
+                mdhd = (bs2, hd2, _be2)
         if handler == handler_kind:
             need(mdhd is not None, f"{handler_kind!r} mdhd missing")
-            return _versioned_duration_field(data, mdhd[0], mdhd[1], b"mdhd")
+            return _versioned_duration_field(data, *mdhd, b"mdhd")
     raise RuntimeError(f"track {handler_kind!r} not found")
 
 
@@ -305,7 +307,7 @@ def movie_mvhd_duration_field(data):
     mh, _hh, me = find_child(data, 0, len(data), b"moov")
     for kind, bs, hd, _be in boxes_at(data, mh, me):
         if kind == b"mvhd":
-            return _versioned_duration_field(data, bs, hd, b"mvhd")
+            return _versioned_duration_field(data, bs, hd, _be, b"mvhd")
     raise RuntimeError("mvhd not found")
 
 
@@ -373,23 +375,15 @@ def track_mdhd_content(data, handler_kind):
 
 def track_timescale_field(data, handler_kind):
     """Absolute (offset, size) of the named track's mdhd timescale field."""
-    off, size = track_duration_field(data, handler_kind)
-    return off - size, size
+    off, _ = track_duration_field(data, handler_kind)
+    # Both versions store a 32-bit timescale immediately before duration.
+    return off - 4, 4
 
 
 def mvhd_timescale_duration(data):
     """(timescale, duration) raw fields of the movie mvhd header."""
-    mh, _hh, me = find_child(data, 0, len(data), b"moov")
-    for kind, bs, hd, _be in boxes_at(data, mh, me):
-        if kind == b"mvhd":
-            version = data[bs + hd]
-            need(version in (0, 1), f"unsupported mvhd version {version}")
-            base = (12 if version == 0 else 20)
-            size = 4 if version == 0 else 8
-            timescale = int.from_bytes(data[bs + hd + base:bs + hd + base + size], "big")
-            duration = int.from_bytes(data[bs + hd + base + size:bs + hd + base + 2 * size], "big")
-            return timescale, duration
-    raise RuntimeError("mvhd not found")
+    duration = movie_mvhd_duration_field(data)
+    return field_value(data, (duration[0] - 4, 4)), field_value(data, duration)
 
 
 def _track_child(data, handler_kind, wanted):
