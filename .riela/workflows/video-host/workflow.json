@@ -1,6 +1,6 @@
 {
   "workflowId": "video-host",
-  "description": "Verify spatial document editing, input ownership, IME projection and snapshot recovery",
+  "description": "Verify embedded video playback, ordered drawing, input routing and GPU retirement in the rich editor",
   "defaults": {
     "maxLoopIterations": 15,
     "nodeTimeoutMs": 3600000

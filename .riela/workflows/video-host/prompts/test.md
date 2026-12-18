@@ -5,3 +5,5 @@ Write executable tests and repair coverage gaps in the allowed files. Use the la
 Read .riela/workflows/video-host/README.md in full before acting. All scope, evidence and isolation requirements there apply. Work under odin/video_host/ only.
 
 Add independent numerical, counterexample, allocation failure, ownership and replay tests. Do not edit design.md, proofs/VideoHost.lean or host.qnt. Write tests.md with reproducible evidence. Do not modify production.
+
+On retries, update the existing focused regression tests. Add a new test only for an uncovered behavior. Do not append a new pass-numbered file or duplicate historical transcripts. Record evidence relative to .raven. A native crash is a failure and must be diagnosed without removing live playback or loosening any assertions.

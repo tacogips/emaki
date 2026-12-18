@@ -5,3 +5,5 @@ Write the implementation and fix defects in the allowed sources. A status report
 Read .riela/workflows/video-host/README.md in full before acting. All scope, evidence and isolation requirements there apply. Work only in the implementation paths explicitly permitted in README.md.
 
 Implement the approved design, public consumer, differential vectors, Quint replay and executable controls. Treat design.md, proofs/VideoHost.lean and host.qnt as immutable. Repair failed verification and review issues. Preserve independent tests. Write implementation.md.
+
+On retries, update the existing focused regression tests. Add a new test only for an uncovered behavior. Do not append a new pass-numbered file or duplicate historical transcripts. Record evidence relative to .raven. A native crash is a failure and must be diagnosed without removing live playback or loosening any assertions.
