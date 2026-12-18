@@ -1,6 +1,7 @@
 #+build darwin
 package rich_layout_integration
 
+import "core:strings"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import c "../../odin/rich_commands"
@@ -96,4 +97,44 @@ ime_window_offsets_and_stale_snapshots :: proc(test: ^testing.T) {
 	_, has_bounds := l.ime_bounds_window(&p,stale,{1,3},origin)
 	_, has_index := l.character_index_window(&p,stale,{start.x,start.y+1},origin)
 	testing.expect(test,!has_bounds && !has_index)
+}
+
+// The catalog resolver reaches shaped lines through the public API:
+// system-ui stops before Menlo, a missing name precedes Menlo, and a
+// workspace font refresh keeps building with the same faces.
+@(test)
+catalog_resolution_and_refresh_through_public_api :: proc(test: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	w: l.Workspace
+	testing.expect_value(test, l.workspace_init(&w, context.allocator), l.Error.None)
+	defer l.workspace_destroy(&w)
+	p: l.Plan
+	defer l.plan_destroy(&p)
+	font := t.default_scale().body
+	font.size = 13
+	font.family = t.Font_Slot{kind = .Named, name = "system-ui, Menlo"}
+	options := l.Options{
+		inputs = {viewport = {0, 0, 600, 100}, wrap_width = 600, font_key = 1},
+		font = font, foreground = {0, 0, 0, 1},
+	}
+	testing.expect_value(test, l.build(&p, &w, {text = "Public abc"}, options), l.Error.None)
+	for face in l.view(&p).faces {
+		testing.expect(test, !strings.has_prefix(face.postscript_name, "Menlo"))
+		testing.expect_value(test, face.size, f32(13))
+	}
+	font.family = t.Font_Slot{kind = .Named, name = "DefinitelyMissingFontXYZ, Menlo"}
+	options.font = font
+	testing.expect_value(test, l.build(&p, &w, {text = "Public abc"}, options), l.Error.None)
+	saw_menlo := false
+	for face in l.view(&p).faces {
+		saw_menlo = saw_menlo || strings.has_prefix(face.postscript_name, "Menlo")
+	}
+	testing.expect(test, saw_menlo)
+	testing.expect_value(test, l.workspace_refresh_fonts(&w), l.Error.None)
+	testing.expect_value(test, l.build(&p, &w, {text = "Public abc"}, options), l.Error.None)
+	saw_menlo = false
+	for face in l.view(&p).faces {
+		saw_menlo = saw_menlo || strings.has_prefix(face.postscript_name, "Menlo")
+	}
+	testing.expect(test, saw_menlo)
 }
