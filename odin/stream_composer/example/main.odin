@@ -10,6 +10,7 @@ import "core:fmt"
 import "core:strings"
 import "core:os"
 import "core:time"
+import "core:mem"
 import NS "core:sys/darwin/Foundation"
 import sc "emaki:stream_composer"
 import ed "emaki:editor"
@@ -32,6 +33,7 @@ Host :: struct {
 	deferred,failed,attached,closed: bool,
 	reply: u64,
 	clipboard: string,
+	track: mem.Tracking_Allocator,
 }
 
 // The finite probe uses a private clipboard so that its synthetic shortcuts do
@@ -272,7 +274,7 @@ geometry_probe :: proc(h: ^Host,visible: bool) -> bool {
 advance :: proc(h: ^Host) -> bool {
 	// request_close is asynchronous; timer callbacks can arrive before close.
 	// A completed probe must remain completed until the window is torn down.
-	if h.phase >= 7 {return true}
+	if h.phase >= 8 {return true}
 	c := &h.c
 	switch h.phase {
 	case 0:
@@ -326,6 +328,45 @@ advance :: proc(h: ^Host) -> bool {
 		d,de := sc.draft(c)
 		if !ok || e != .None || v.streaming || v.content != "Hello, 世界" ||
 		   de != .None || d.text != "次の質問" {return false}
+	case 7:
+		// Real native interaction: multiline insertion, synthetic pointer
+		// dispatch to each pane, wheel scrolling, and an AppKit resize.
+		if sc.focus(c,.Editor).err != .None {return false}
+		if !native_text(h,"行1\n行2",false) {return false}
+		d7,de7 := sc.draft(c)
+		if de7 != .None || !strings.contains(d7.text,"\n") {fmt.eprintln("multiline failed",d7.text);return false}
+		m7,valid7 := win.current_metrics(h.w)
+		if !valid7 {return false}
+		if !win.send_synthetic_mouse(h.w,.Down,60,m7.height*0.25) ||
+		   !win.send_synthetic_mouse(h.w,.Up,60,m7.height*0.25) {return false}
+		d7,_ = sc.draft(c)
+		if d7.focused {fmt.eprintln("history click kept editor focus");return false}
+		if !win.send_synthetic_mouse(h.w,.Down,60,m7.height*0.75) ||
+		   !win.send_synthetic_mouse(h.w,.Up,60,m7.height*0.75) {fmt.eprintln("editor click failed");return false}
+		d7,_ = sc.draft(c)
+		if !d7.focused {fmt.eprintln("editor click did not focus editor");return false}
+		// The synthetic CG scroll carries no location (window origin), so
+		// prove AppKit delivery here, then drive the pane-targeted wheel
+		// through the same window hook a located event would reach.
+		nat7,ok7 := win.send_synthetic_scroll(h.w,-3,0)
+		if !ok7 || nat7.dy != -3 {return false}
+		on_scroll(h.w,h,{x=60,y=m7.height*0.25,dy=-3})
+		if h.failed {return false}
+		hv7,he7 := sc.history_view(c)
+		if he7 != .None || hv7.following {fmt.eprintln("scroll did not lock history",hv7.following);return false}
+		intrinsics.objc_send(nil,h.view,"selectAll:",rawptr(nil))
+		intrinsics.objc_send(nil,h.view,"doCommandBySelector:",intrinsics.objc_find_selector("deleteBackward:"))
+		if !native_text(h,"次の質問",false) {return false}
+		d7,_ = sc.draft(c)
+		if d7.text != "次の質問" {fmt.eprintln("draft restore failed",d7.text);return false}
+		if !win.resize_content_by(h.w,-60,-40) {return false}
+		m8,valid8 := win.current_metrics(h.w)
+		if !valid8 || m8.height == m7.height || !refresh_geometry(h) {fmt.eprintln("resize failed",m7.height,m8.height);return false}
+		h.restore_sequence = h.sequence
+	case 8:
+		if !geometry_probe(h,true) {return false}
+		d8,de8 := sc.draft(c)
+		if de8 != .None || d8.text != "次の質問" {return false}
 		h.phase += 1
 		win.request_close(h.w)
 		return true
@@ -385,7 +426,7 @@ activation_retry_due :: proc(ticks: int) -> bool {
 // A late completion for a frame encoded before restoration cannot satisfy
 // the geometry probe, even if it increases the presentation count.
 ready_to_advance :: proc(h: ^Host) -> bool {
-	return h.shown > h.phase && (h.phase != 6 || h.presented_sequence > h.restore_sequence)
+	return h.shown > h.phase && (h.phase != 8 || h.presented_sequence > h.restore_sequence)
 }
 
 close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.Reason) {
@@ -413,20 +454,28 @@ close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.
 }
 
 run :: proc(mode: sc.Mode,vim: bool) -> bool {
-	h := Host{ctx=context,vim=vim}
+	h := Host{vim=vim}
+	mem.tracking_allocator_init(&h.track,context.allocator)
+	h.ctx = context
+	h.ctx.allocator = mem.tracking_allocator(&h.track)
 	o := sc.Options{mode=mode,user=&h,sink=submitted,release_frame=released,
 	                clipboard={user=&h,read=clipboard_read,write=clipboard_write}}
-	defer delete(h.clipboard,h.ctx.allocator)
 	if vim {o.code = ed.config_default();o.code.vim_enabled = true}
-	if sc.init(&h.c,o,{procedure=probe_allocator,data=&h},context.allocator) != .None {return false}
+	if sc.init(&h.c,o,{procedure=probe_allocator,data=&h},h.ctx.allocator) != .None {return false}
 	result := win.run({title="Emaki • Stream Composer",width=520,height=280,activate=true,key_mode=.Text_Client,installer=sc.install_input},
 	                  {init=init_window,draw=draw,focus=on_focus,pointer=on_pointer,scroll=on_scroll,close=close_window},&h)
 	err := sc.destroy(&h.c)
+	delete(h.clipboard,h.ctx.allocator)
+	leaks := len(h.track.allocation_map)
+	bad_frees := len(h.track.bad_free_array)
+	mem.tracking_allocator_destroy(&h.track)
 	fmt.println(mode,"phases",h.phase,"events",h.sent,"presented",h.shown,
-	            "discarded",h.discarded,"gpu",result.gpu,"closed",h.closed,"destroy",err)
+	            "discarded",h.discarded,"gpu",result.gpu,"closed",h.closed,"destroy",err,
+	            "leaks",leaks,"bad_frees",bad_frees)
 	if !win.result_ok(result) {fmt.eprintln(result.failure,win.result_diag(&result))}
-	return !h.failed && h.closed && h.phase == 7 && h.sent == 1 && h.shown >= 7 &&
-	       u32(h.shown) == result.gpu.submitted && win.result_ok(result) && err == .None
+	return !h.failed && h.closed && h.phase == 8 && h.sent == 1 && h.shown >= 8 &&
+	       u32(h.shown) == result.gpu.submitted && win.result_ok(result) && err == .None &&
+	       leaks == 0 && bad_frees == 0
 }
 
 main :: proc() {

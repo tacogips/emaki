@@ -58,7 +58,7 @@ Bundle :: struct {
 	panel: re.Panel,
 	host: eh.Host,
 	report: []eh.Key,
-	reported,host_open: bool,
+	reported,host_open,visible: bool,
 }
 
 @(private)
@@ -123,8 +123,9 @@ drop_bundle :: proc(s: ^Owner,b: ^Bundle) {
 	input_stop(s,b)
 	if b.report != nil {free_report(s,b.report)}
 	if b.host_open {
+		if b.visible { _ = set_bundle_visible(s,b,false) }
 		_ = eh.release(s.options.registry,b.host)
-		b.host_open,b.reported = false,false
+		b.host_open,b.reported,b.visible = false,false,false
 	}
 	if s.options.mode == .Code {
 		ed.engine_destroy(&b.code)

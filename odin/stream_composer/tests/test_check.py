@@ -319,8 +319,8 @@ class PreflightTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('composer_native_device', CHECK)
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
-        good = 'Memory tracking is enabled\nFinished 58 tests in 1ms. All tests were successful.\n'
-        cases = ((good, 0, True), (good, 1, False), (good.replace('58', '57'), 0, False),
+        good = 'Memory tracking is enabled\nFinished 67 tests in 1ms. All tests were successful.\n'
+        cases = ((good, 0, True), (good, 1, False), (good.replace('67', '66'), 0, False),
                  (good + good, 0, False), (good + 'warning: device\n', 0, False),
                  (good.replace('Memory tracking is enabled', ''), 0, False),
                  ('gputest.init: Unavailable\n', 1, False))
@@ -444,7 +444,7 @@ class PreflightTests(unittest.TestCase):
     def test_native_stderr_accepts_only_validation_startup_notice(self):
         program = ROOT / 'odin/stream_composer/tools/native_stderr.awk'
         notice = '2026-12-17 04:28:40.598 Composer[43870:10465838] Metal API Validation Enabled\n'
-        for data, expected in (('', 0), (notice, 0),
+        for data, expected in (('', 1), (notice, 0),
                                (notice + 'Metal validation error\n', 1),
                                ('Metal API Validation Enabled\n', 1),
                                (notice.replace('Enabled', 'Enabled warning'), 1)):
@@ -699,7 +699,7 @@ class PreflightTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('composer_check_builds', CHECK)
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
-        good = 'Memory tracking is enabled\nFinished 58 tests in 1ms. All tests were successful.\n'
+        good = 'Memory tracking is enabled\nFinished 67 tests in 1ms. All tests were successful.\n'
         for prior, result, failed in (
                 (4, subprocess.CompletedProcess([], 7, 'test failed'), 'debug'),
                 (4, subprocess.CompletedProcess([], 0, 'Finished 0 tests'), 'debug'),
@@ -710,8 +710,12 @@ class PreflightTests(unittest.TestCase):
                     results = []
                     if prior == 5:
                         results.extend([subprocess.CompletedProcess([], 0, good),
-                                        subprocess.CompletedProcess([], 0, good.replace('58 tests', '3 tests'))])
-                    results.extend([result, subprocess.CompletedProcess([], 0, good.replace('58 tests', '3 tests'))])
+                                        subprocess.CompletedProcess([], 0, good.replace('67 tests', '3 tests')),
+                                        subprocess.CompletedProcess([], 0, good.replace('67 tests', '10 tests')),
+                                        subprocess.CompletedProcess([], 0, good.replace('67 tests', '4 tests'))])
+                    results.extend([result, subprocess.CompletedProcess([], 0, good.replace('67 tests', '3 tests')),
+                                    subprocess.CompletedProcess([], 0, good.replace('67 tests', '10 tests')),
+                                    subprocess.CompletedProcess([], 0, good.replace('67 tests', '4 tests'))])
                     with mock.patch.dict(os.environ, {'EMAKI_STREAM_COMPOSER_EVIDENCE': name}), \
                          mock.patch.object(checker, 'lean_proof_stage', return_value=True), \
                  mock.patch.object(checker, 'notification_stage', return_value=True), \
@@ -729,11 +733,11 @@ class PreflightTests(unittest.TestCase):
         spec.loader.exec_module(checker)
         def good(count):
             return (f'Memory tracking is enabled\nFinished {count} tests in 1ms. All tests were successful.\n', 0)
-        baseline = [good(58), good(3)]
+        baseline = [good(67), good(3), good(10), good(4)]
         with tempfile.TemporaryDirectory(prefix='build-stage-stale-', dir=RAVEN) as name:
             stage = Path(name) / 'debug'
             stage.mkdir()
-            with mock.patch.object(checker, 'run_stage', side_effect=[good(37), baseline[1]]):
+            with mock.patch.object(checker, 'run_stage', side_effect=[good(37)] + baseline[1:]):
                 self.assertFalse(checker.build_stage(stage, 'debug'))
         for second, expected in [(baseline[1], True), (good(0), False), (good(4), False),
                                  (('failed', 1), False), ((good(3)[0] * 2, 0), False),
@@ -741,7 +745,7 @@ class PreflightTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix='build-stage-', dir=RAVEN) as name:
                 stage = Path(name) / 'debug'
                 stage.mkdir()
-                with mock.patch.object(checker, 'run_stage', side_effect=[baseline[0], second]):
+                with mock.patch.object(checker, 'run_stage', side_effect=[baseline[0], second] + baseline[2:]):
                     self.assertEqual(checker.build_stage(stage, 'debug'), expected)
                 self.assertIn('inputs unchanged: True', (Path(name) / 'debug.log').read_text())
 
@@ -902,8 +906,8 @@ class PreflightTests(unittest.TestCase):
         checker = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(checker)
         good = ('Finished 1 test in 1ms. The test was successful.\n', 0)
-        bad = ('[ERROR] [main_test.odin:1:completed_probe_is_terminal()] expected h.phase to be 7, got 8\n'
-               '[ERROR] [main_test.odin:2:completed_probe_is_terminal()] expected h.phase to be 7, got 9\n'
+        bad = ('[ERROR] [main_test.odin:1:completed_probe_is_terminal()] expected h.phase to be 8, got 9\n'
+               '[ERROR] [main_test.odin:2:completed_probe_is_terminal()] expected h.phase to be 8, got 10\n'
                'Finished 1 test in 1ms. The test failed.\n', 1)
         for results, expected in [([good, bad, good], True), ([good, good, good], False),
                                   ([good, ('compiler error', 1), good], False),

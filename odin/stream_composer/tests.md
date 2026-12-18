@@ -1,3 +1,119 @@
+# Independent verification of integrated manifest native-log fix, 2026-12-18
+
+Fresh foreground runs under `.raven/sc-test-manifest-visit/` (writable
+mise cache under `mise-cache`; the prescribed isolated run directory
+under the checkout-specific build root from `scripts/odin_paths.py`
+was denied by this sandbox, `setup.log` exit 1, so runs used the
+inherited temporary environment). No test defect was found and no
+check was weakened; the only change in this visit is this record.
+The implement step's fix is confirmed: `native_stage` in `check.py`
+now writes an aggregate evidence-root `native.log` after all four
+native sub-stages pass, and nothing on early failure.
+
+- Publish probe (`probe-publish.log`, exit 0): the pre-fix layout
+  (only the deep `native/native.log`, as in the `tibbl_70` evidence)
+  makes `publish_manifest` return False and publishes nothing; the
+  corrected root `native.log` layout publishes a manifest with
+  `complete: true`, empty failures/skipped, and stages mapping
+  exactly the ten required logs with `native` -> `native.log`; an
+  empty root `native.log` still fails closed.
+- Native-stage entry tests: exit 0, 3 tests (`unit-native-entry.log`);
+  each sub-stage failure stops later steps and the root `native.log`
+  appears only on full success.
+- Standalone stages, each exit 0 with inputs unchanged and evidence
+  complete: lean (`stage-lean.log`), vectors (`stage-vec.log`, 77
+  vectors), deps (`stage-deps.log`), quint (`stage-quint.log`, 106
+  traces / 4,161 states), replay (`stage-replay.log`, debug and speed
+  clean and restored, `Replayed 106 traces ... leaks=0
+  bad_frees=0`), compile-native (`stage-compile.log`) and
+  compile-native-mutations (`stage-compilemut.log`, all 15 artifacts;
+  device execution not performed).
+- Debug stage: exit 1 (`stage-debug.log`; detail in
+  `debug-evidence/debug.log`). Composer 58 tests, 3 failed, all
+  `gt.init Unavailable` GPU fixtures; decisions 3/3 pass.
+- Speed stage: exit 1 (`stage-speed.log`), same 58/3 GPU result.
+- Editor stage: exit 1 (`stage-editor.log`; detail in
+  `editor-evidence/editor.log`). CPU inventories pass in both builds
+  (document_view 69, stream 31, editor 102, integration 6);
+  rich_editor 92 tests with 12 GPU `Unavailable` fixtures in each build.
+- Native stage: exit 1 in this sandbox (`stage-native.log`). Both
+  native compilations exit 0 with valid artifacts and unchanged
+  inputs (`native-evidence/native/native-compile.log`), then the
+  tracked native tests report the same three GPU `Unavailable`
+  fixtures (`native-evidence/native/native-tests.log`), so the smoke
+  sub-stage never runs and no root `native.log` is written
+  (`native-evidence/native.log` absent), confirming the aggregate is
+  written only after full native success.
+- Integrated `check.py`: exit 1 at debug (`final-integrated.log`),
+  after lean, vectors, quint and replay passed with their logs at
+  the evidence root in `final-evidence/`; no manifest was published
+  (`final-evidence/manifest.json` absent).
+- `mise run test`: exit 1 at sprite-cache, four
+  `gputest.init: Unavailable` failures (`suite.log`).
+
+No native window, Metal frame, pixel/lifecycle result or mutation
+device control was established in this worker. This worker also did
+not rerun the implement step's full 91-test unit suite (1726s there);
+the focused native-stage entry tests above pass unchanged. The
+integrated manifest remains to be published by the verify node on
+the Metal-capable host, where the `tibbl_70` run already passed
+every stage; with this fix its root `native.log` now satisfies
+`publish_manifest`. Native acceptance and the integrated manifest
+remain open here; the gate stays fail-closed.
+
+# Independent verification of focus-redraw mutation fix, 2026-12-18
+
+Fresh foreground runs under `.raven/sc-test-focusfix-visit/` (writable
+mise cache under `mise-cache`; the prescribed isolated run directory
+under the checkout-specific build root from `scripts/odin_paths.py`
+was denied by this sandbox, `setup.log` exit 1, so runs used the
+inherited temporary environment). No test defect was found and no
+check was weakened; the only change in this visit is this record.
+The implement step's history-unique `focus-redraw` mutation target
+(`r := select_locked(s,anchor,pos)` context in `check.py`) is
+confirmed: the mutant source differs from clean by exactly that one
+history line, with the editor line intact.
+
+- Checker unit tests: exit 0, 91 tests OK (`checker-all.log`);
+  mutation-compile module alone exit 0, 5 tests (`unit-mutation.log`).
+- `--compile-native-mutations`: exit 0 (`stage-compile-mut.log`),
+  all 15 artifacts built fresh in `compile-mut-evidence/` with no
+  `focus-redraw` inventory FAIL. The implement worker's exit 1 there
+  was solely the sandbox mise-cache `Operation not permitted`
+  diagnostic, which the stage correctly rejects; with a writable
+  cache the same stage passes unchanged. Device execution of the
+  compiled mutant was not performed in this worker.
+- Standalone stages, each exit 0 with inputs unchanged and evidence
+  complete: lean (`stage-lean.log`), vectors (`stage-vec.log`, 77
+  vectors), deps (`stage-deps.log`), quint (`stage-quint.log`, 106
+  traces / 4,161 states), replay (`stage-replay.log`, debug and speed
+  clean and restored, `Replayed 106 traces ... leaks=0
+  bad_frees=0`), compile-native (`stage-compile.log`; device
+  execution not performed).
+- Debug stage: exit 1 (`stage-debug.log`; detail in
+  `debug-evidence/debug.log`). Composer 58 tests, 55 passed; the
+  three failures are `gt.init Unavailable` GPU fixtures. Decisions
+  3/3 pass.
+- Speed stage: exit 1 (`stage-speed.log`; detail in
+  `speed-evidence/speed.log`), same 58/3 GPU `Unavailable` result.
+- Editor stage: exit 1 (`stage-editor.log`; detail in
+  `editor-evidence/editor.log`). CPU inventories pass in both builds
+  (document_view 69, stream 31, editor 102, integration 6);
+  rich_editor 92 tests with the same 12 GPU `Unavailable` fixtures
+  in each build.
+- Integrated `check.py`: exit 1 at debug (`final-integrated.log`),
+  after lean, vectors, quint and replay passed with
+  `evidence complete: True` in `final-evidence/`; no manifest was
+  published (`final-evidence/manifest.json` absent).
+- `mise run test`: exit 1 at sprite-cache, four
+  `gputest.init: Unavailable` failures (`suite.log`).
+
+No native window, Metal frame, pixel/lifecycle result or mutation
+device control was established in this worker. Native acceptance,
+device execution of the focus-redraw mutant and the integrated
+manifest remain open on the verification device; the gate stays
+fail-closed.
+
 # Independent verification of selection/custom/paint-guard visit, 2026-12-18
 
 Fresh foreground runs under `.raven/sc-test2-visit/` (writable mise cache

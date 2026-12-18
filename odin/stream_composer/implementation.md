@@ -1,3 +1,181 @@
+## Review retry: large history, custom-element leaks, native interaction, evidence
+
+Addresses all five blocking findings in
+`odin/stream_composer/review.md` (verify log
+`.raven/stream-composer-check.log`, evidence `.raven/stream-composer.yr7v0tpt/`).
+
+**Custom elements (`custom.odin`, `owner.odin`, `surface.odin`).** The
+`filled == n` defer guard in `report_custom` leaked the staged keys and
+cloned kind/payload strings when `eh.report` failed; cleanup is now keyed
+on an explicit `transferred` flag, so staged storage is freed on every
+failure path and the prior report is retained. Visibility is tracked on
+the bundle (`visible`, apart from `reported`): `set_bundle_visible`
+retries a failed show on the next report of unchanged keys, hides mounted
+elements when the pane becomes non-usable in `encode_input`
+(`!s.usable`), and hides before host release in `drop_bundle`. New tests
+`custom_report_failure_frees_staged_and_retains_prior` (report failure
+with prior retention and no leak under test memory tracking, show retry,
+hide) and `encode_frame_drives_media_and_custom_providers` (real
+`encode_frame` GPU path forwarding Image slots to `Options.media` and
+Custom slots through the route to `Options.custom`, with pixel readback;
+GPU-only, runs on the verification device).
+
+**Rich reset.** `rich_submit_resets_store_style_align_spans_blocks_elements`
+drives a caller `Options.store`, `Toggle_Style` Bold, `Align` Center and
+an image element, then asserts submit clears text, spans, elements and
+undo/redo, that no bold span or centered block leaks into the fresh
+editor, and that fresh text inserts cleanly.
+
+**Large history (`large_history_test.odin`).** Three checked tests now
+report measured behaviour in the checker logs (`LARGE_HISTORY ...`
+lines): 100,000 entries / 200,000 rows through the Fenwick index with an
+independent low-bit prefix-step count (≤17, observed 6); a
+2,176,000-byte single entry grown in 64-byte chunks (8,501 rows) whose
+following 1-byte append makes 0 allocator calls; and 1,000 entries
+through the public `Composer` in both modes (visible projection bounded
+at 5 rows, locked reading anchor preserved across 50 later entries).
+Debug elapsed (this worker): 100k ≈ 2.25 s, multi-MiB ≈ 0.17 s,
+per-mode 1000-entry ≈ 2.1–2.5 s; speed 100k ≈ 0.56 s.
+
+**Native consumer and pixel oracle.** `example/main.odin` now wraps the
+composer allocators in a `mem.Tracking_Allocator` and fails on any leak
+or bad free at teardown (`leaks`/`bad_frees` printed). A new interaction
+phase drives multiline insertion, real synthetic pointer dispatch to
+both panes (`win.send_synthetic_mouse`), a synthetic scroll wheel
+delivery plus the pane-targeted wheel hook (the CG synthetic event
+carries no location), and an AppKit resize (`win.resize_content_by`)
+before the final geometry/close phase; phase numbering moved 7→8
+(`terminal_probe_control` in `check.py` and its unit test updated in
+step). `surface_test.odin` gains
+`surface_pane_isolation_seam_and_caret`: editor-only edits leave the
+upper pane byte-identical and history-only appends leave the lower pane
+byte-identical, with explicit seam-row checks. `tools/native_stderr.awk`
+now requires exactly one `Metal API Validation Enabled` line (empty
+stderr fails; verified directly: empty → exit 1, one notice → exit 0).
+
+**Checker inventory and evidence.** `build_stage` now also runs
+`odin/stream_composer/rows` (10) and `odin/stream_composer/example`
+(4) with memory tracking; the composer inventory is 67 (was 58) across
+`build_stage`, `native_test_stage` and the unit tests. Owner-level
+`owner_id_exhaustion_preserves_draft_and_history` (submit/start refuse
+with `Overflow` at `next_id == max(u64)`, draft and history preserved)
+and `empty_submit_is_unchanged_and_states_are_independent` (two
+concurrent instances, both modes, independent ID 0) were added.
+`tool_versions_lines()` records resolved paths, version commands and
+outputs for odin, lean, quint, raven, python, mise and otool (cached per
+process) in the debug/speed, lean, deps and native logs; `deps.log`,
+`native.log` and `lean.log` now include sub-log summaries (bytes,
+sha256, command/exit lines) instead of bare booleans. The deps
+direct-import allow-list gained `core:mem` for the example.
+`tools/check_vectors.py` now runs debug vectors with explicit
+`-o:none -debug` and `-define:ODIN_TEST_TRACK_MEMORY=true
+-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` in both builds and mutants.
+`editor_stage` documents that the document_view vector comparison is
+covered by `verify:document-view` and records
+`DOCUMENT_VIEW_VECTORS` passthrough state.
+
+Foreground evidence under `.raven/sc-final-run1/`:
+
+- New detached tests (7) exit 0 (`newtests2.log` after the scroll-pane
+  fix in `large1000.log`); speed subset exit 0 (`speed-subset.log`).
+- Full composer debug inventory: 67 tests, 62 passed; the 5 GPU
+  fixtures (3 pre-existing + the 2 new ones) report `Unavailable` in
+  this worker sandbox, which has no Metal device (`composer-full.log`).
+  No GPU pixel, isolation or provider result is claimed from this
+  worker; those tests compile under `-vet` and run on the verify device.
+- `rows` (10) and `example` (4) inventories exit 0 (`rows.log`,
+  `example2.log`).
+- Checker unit tests under mise Python: the three initially failing
+  tests now pass (`unit3.log`: stderr-empty, terminal control,
+  empty-directory); `test_native_stage_entry`/`test_deps_stage` pass
+  (`unit2.log`). The earlier full `test_check` run (51 tests) exposed
+  those three failures, all fixed above; its only other failure was
+  the same empty-directory sandbox artifact, now passing.
+- Standalone `--deps-stage` exit 1 in this sandbox (`deps-stage2.log`):
+  `direct_import_stage` passes after the `core:mem` allow-list fix;
+  dependency/visibility/linked-library stages reject the sandbox-only
+  `mise WARN` cache-write diagnostics (their sub-log commands exit 0).
+- Standalone `--vectors-stage` exit 1 in this sandbox (`vec-stage.log`):
+  the Lean compile itself exits 0 (`compile.log`); rejection is the
+  same sandbox `mise WARN` diagnostic in `clean_output`.
+- No integrated manifest was published from this worker; the verify
+  node on the Metal-capable host re-runs the full checker.
+
+## Integrated manifest native-log placement
+
+The last integrated run (`.raven/stream-composer.tibbl_70`, log
+`.raven/stream-composer-check.log`) passed every stage — lean, vectors,
+quint (106 traces), replay, debug and speed (58 composer tests each),
+deps, native window smoke (`NATIVE_OK vim/code/rich`), mutations and
+editor — and still failed with `FAIL: stage logs incomplete; no manifest
+published`. Corroboration against that evidence shows `native` was the
+only stage whose log sat one level too deep (`native/native.log` instead
+of the evidence-root `native.log` that `publish_manifest` requires),
+because `native_stage`'s sub-stages write beside their own subdirectories.
+`native_stage` now writes an aggregate `native.log` in the evidence root
+after all four sub-stages pass, listing each sub-log's presence; it writes
+nothing on an early sub-stage failure. `test_native_stage_entry` now
+drives `native_stage` through a real `native/` stage directory with
+log-writing mocks and asserts the root log appears only on full success.
+No production, Quint or Lean observable changed.
+
+Foreground evidence under `.raven/sc-manifest-fix/`:
+
+- Full checker unit suite exit 0 (`unit-all.log`): 91 tests OK under a
+  writable workspace `TMPDIR` and mise cache. The preceding run
+  (`unit.log`, 54 tests, 1 failure) used the sandbox-denied
+  `scripts/odin_paths.py` build root as `TMPDIR`; its sole failure,
+  `test_empty_directory_fails_without_publishing_manifest`, was that
+  unwritable-temp artifact and passes in the full run.
+- Standalone `--native-stage` exit 1 in this worker sandbox
+  (`native-stage3.log`): both native compilations exit 0 with valid
+  artifacts and unchanged inputs (`native-evidence3/native/`), then the
+  three Metal GPU fixtures report `Unavailable` because the sandbox has
+  no Metal device. An unsandboxed escalated run was denied (approval
+  prompts disabled), so no integrated manifest was published from this
+  worker; the verify node on the Metal-capable host — where the
+  `tibbl_70` run passed all ten stages — publishes it on retry with this
+  fix in place.
+
+## Native focus-redraw mutation target
+
+The integrated check failed at the mutation stage with `FAIL: production
+mutation inventory incomplete or controls failed`
+(`.raven/stream-composer-check.log`). Its evidence
+(`.raven/stream-composer.s9x6xjl1/mutations.log`) showed every detached
+control passing and only `native mutation compilation passed: False`. The
+compile log named the cause: `FAIL: mutation target inventory: focus-redraw`.
+The editor pointer path had gained its own focus-redraw preservation
+(`editor_pointer` in `pointer.odin`), so the plain mutation text
+`r.redraw = r.redraw || focus_redraw` occurred twice and the compile stage's
+exactly-one guard rejected it instead of building the history mutant. The
+target is now the history-unique context
+`r := select_locked(s,anchor,pos)` followed by that line, mutated to
+`r.redraw = r.redraw`, mirroring the editor-focus control's context. The
+editor path is unchanged and remains covered by the detached
+`editor_focus_redraw_control`; the checker mock fixture in
+`test_native_mutation_compile.py` carries the same context. No production,
+Quint or Lean observable changed.
+
+Foreground evidence under `.raven/sc-focus-mutant-retry/`:
+
+- Checker unit tests exit 0 (`unit.log`): 5 tests in
+  `test_native_mutation_compile` passed.
+- `--compile-native-mutations` built all 15 artifacts (5 cases x
+  clean/mutant/restored, `artifact valid: True` x15, inputs unchanged:
+  True, no focus-redraw FAIL) in
+  `compile-evidence/native-mutation-compile.log`; the stage still exited 1
+  in this sandbox because two builds emitted a mise cache
+  `Operation not permitted` warning for `~/.cache/mise`, which the stage's
+  diagnostic check rejects (`compile.log`). Focus-redraw clean/mutant/
+  restored sources were verified: only the history line differs and the
+  editor line stays intact in all three.
+- Detached `history_hit_position_rejects_overflow` test exit 0
+  (`focused.log`).
+- No GPU device execution ran in this worker, so the compiled mutant's
+  execution on the verification device and the integrated manifest remain
+  unverified; no manifest was published.
+
 ## Painted-frame row ceiling guard
 
 Scoped history drawing writes into preallocated per-frame storage: 512 pin

@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:time"
 import NS "core:sys/darwin/Foundation"
 import gt "../../vendor/gekko/gputest"
+import gpu "../../vendor/gekko/gpu"
 import win "../../vendor/gekko/window"
 import policy "./decisions"
 
@@ -113,5 +114,100 @@ same_target_both_editors_with_inflight_sends_and_abandonment :: proc(t: ^testing
 		testing.expect_value(t,detach_renderer(&c),Error.None)
 		d,_ := draft(&c)
 		testing.expect_value(t,d.text,"new draft")
+	}
+}
+
+// Render one retired frame and return a copy of its BGRA pixels.
+render_surface_pixels :: proc(t: ^testing.T,f: ^gt.Fixture,c: ^Composer,m: win.Metrics,seq: u32) -> []u8 {
+	size := [2]int{m.pixel_w,m.pixel_h}
+	box := gpu.Rect{0,0,m.width,m.height}
+	testing.expect_value(t,configure(c,box,box,m,true).err,Error.None)
+	color: gt.Color
+	if !testing.expect_value(t,gt.make_color(f,&color,size,.Private),gt.Status.Ok) {return nil}
+	defer gt.release_color(&color)
+	cmd: gt.Command
+	if !testing.expect_value(t,gt.begin(f,&cmd,&color,size),gt.Status.Ok) {return nil}
+	defer gt.close(&cmd)
+	pass,status := gt.pass(&cmd,.Clear)
+	if !testing.expect_value(t,status,gt.Status.Ok) {gt.discard(&cmd);return nil}
+	frame := win.Frame{renderer=gt.renderer(f),command_buffer=gt.handle(&cmd),pass=pass,metrics=m,sequence=seq}
+	_,err := encode_frame(c,frame)
+	if !testing.expect_value(t,err,Error.None) {gt.discard(&cmd);return nil}
+	testing.expect_value(t,gt.stage_bgra(&cmd,size),gt.Status.Ok)
+	testing.expect_value(t,gt.commit(&cmd),gt.Status.Ok)
+	testing.expect_value(t,gt.wait(&cmd),gt.Status.Ok)
+	for _ in 0..<1000 {
+		err = service(c)
+		if err != .Busy {break}
+		time.sleep(time.Millisecond)
+	}
+	if !testing.expect_value(t,err,Error.None) {return nil}
+	px,read := gt.take_bgra(&cmd)
+	if !testing.expect_value(t,read,gt.Status.Ok) {return nil}
+	out := make([]u8,len(px))
+	copy(out,px)
+	delete(px)
+	return out
+}
+
+row_diffs :: proc(a,b: []u8,size: [2]int,y0,y1: int) -> int {
+	n := 0
+	for y in y0..<y1 {
+		for i in 4*(y*size.x)..<4*((y+1)*size.x) {
+			if a[i] != b[i] {n += 1}
+		}
+	}
+	return n
+}
+
+dark_count :: proc(px: []u8,size: [2]int,y0,y1: int) -> int {
+	n := 0
+	for y in y0..<y1 {
+		for x in 50..<size.x {
+			i := 4*(y*size.x+x)
+			if px[i] < 140 && px[i+1] < 140 && px[i+2] < 140 {n += 1}
+		}
+	}
+	return n
+}
+
+@(test)
+surface_pane_isolation_seam_and_caret :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	f: gt.Fixture
+	if !testing.expect_value(t,gt.init(&f),gt.Status.Ok) {return}
+	defer gt.destroy(&f)
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		o := Options{mode=mode,initial="INPUT"}
+		if !testing.expect_value(t,init(&c,o,context.allocator,context.allocator),Error.None) {return}
+		defer destroy(&c)
+		if !testing.expect_value(t,attach_renderer(&c,gt.renderer(&f)),Error.None) {return}
+		defer detach_renderer(&c)
+		sid,_ := start_stream(&c)
+		ok,_ := append_stream(&c,sid,"HISTORY")
+		testing.expect(t,ok)
+		m := win.Metrics{width=320,height=120,pixel_w=320,pixel_h=120,scale=1,revision=1}
+		size := [2]int{320,120}
+		split := 60
+		a := render_surface_pixels(t,&f,&c,m,1)
+		if a == nil {return}
+		defer delete(a)
+		testing.expect(t,dark_count(a,size,0,split) > 8 && dark_count(a,size,split,size.y) > 8)
+		testing.expect(t,insert_text(&c,"XYZ").changed)
+		b := render_surface_pixels(t,&f,&c,m,2)
+		if b == nil {return}
+		defer delete(b)
+		testing.expect_value(t,row_diffs(a,b,size,0,split),0)
+		testing.expect(t,row_diffs(a,b,size,split,size.y) > 0,"editor change must redraw lower pane")
+		ok,_ = append_stream(&c,sid,"MORE")
+		testing.expect(t,ok)
+		cc := render_surface_pixels(t,&f,&c,m,3)
+		if cc == nil {return}
+		defer delete(cc)
+		testing.expect_value(t,row_diffs(b,cc,size,split,size.y),0)
+		testing.expect(t,row_diffs(b,cc,size,0,split) > 0,"history change must redraw upper pane")
+		testing.expect_value(t,row_diffs(a,b,size,split-1,split),0)
+		testing.expect(t,row_diffs(b,cc,size,split-1,split) > 0 || row_diffs(b,cc,size,0,split) > 0)
 	}
 }

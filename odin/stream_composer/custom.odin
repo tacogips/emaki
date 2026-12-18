@@ -61,7 +61,8 @@ report_custom :: proc(s: ^Owner,b: ^Bundle) -> Error {
 	staged,me := make([]eh.Key,n,s.a)
 	if me != nil {return .Allocation}
 	filled := 0
-	defer if filled < n {
+	transferred := false
+	defer if !transferred {
 		for k in staged[:filled] {
 			delete(k.kind,s.a)
 			delete(k.payload,s.a)
@@ -80,7 +81,8 @@ report_custom :: proc(s: ^Owner,b: ^Bundle) -> Error {
 	}
 	if b.reported && report_equal(staged,b.report) {
 		free_report(s,staged)
-		return .None
+		transferred = true
+		return set_bundle_visible(s,b,true)
 	}
 	if err := eh.report(s.options.registry,b.host,1,staged); err != .None {
 		return host_error(err)
@@ -88,9 +90,19 @@ report_custom :: proc(s: ^Owner,b: ^Bundle) -> Error {
 	// Install immediately; later drawing failure keeps this report.
 	if b.report != nil {free_report(s,b.report)}
 	b.report,b.reported,filled = staged,true,n
-	if err := eh.set_visible(s.options.registry,b.host,1,true); err != .None {
+	transferred = true
+	return set_bundle_visible(s,b,true)
+}
+
+// Track visibility apart from reporting so a failed show retries on the next
+// encode and a hidden/suspended pane hides mounted elements.
+@(private)
+set_bundle_visible :: proc(s: ^Owner,b: ^Bundle,want: bool) -> Error {
+	if b == nil || !b.host_open || b.visible == want {return .None}
+	if err := eh.set_visible(s.options.registry,b.host,1,want); err != .None {
 		return host_error(err)
 	}
+	b.visible = want
 	return .None
 }
 

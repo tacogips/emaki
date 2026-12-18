@@ -14,16 +14,28 @@ class NativeStageTests(unittest.TestCase):
     def test_each_failure_stops_later_steps(self):
         names = ('native_compile_stage', 'native_consumer_compile_stage',
                  'native_test_stage', 'native_smoke_stage')
+        logs = ('native-compile.log', 'native-consumer-compile.log',
+                'native-tests.log', 'native.log')
         for failed in range(5):
             with self.subTest(failed=failed), tempfile.TemporaryDirectory(dir=ROOT / '.raven') as name:
-                patches = [mock.patch.object(checker, n, return_value=(i != failed)) for i, n in enumerate(names)]
+                stage = Path(name) / 'native'
+                stage.mkdir()
+                def make(i):
+                    def run(*args):
+                        (args[0].parent / logs[i]).write_text('ok\n')
+                        return i != failed
+                    return run
+                patches = [mock.patch.object(checker, n, side_effect=make(i)) for i, n in enumerate(names)]
                 calls = [p.start() for p in patches]
                 try:
-                    self.assertEqual(checker.native_stage(Path(name)), failed == 4)
+                    self.assertEqual(checker.native_stage(stage), failed == 4)
                     for i, call in enumerate(calls):
                         self.assertEqual(call.call_count, int(i <= failed))
                     if failed >= 2:
-                        self.assertEqual(calls[2].call_args.args[1], Path(name) / 'compile/composer-native-tests')
+                        self.assertEqual(calls[2].call_args.args[1], stage / 'compile/composer-native-tests')
+                    # Integrated evidence keeps native.log beside the other
+                    # stage logs; it is written only after every sub-stage.
+                    self.assertEqual((Path(name) / 'native.log').is_file(), failed == 4)
                 finally:
                     for p in patches:
                         p.stop()

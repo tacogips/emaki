@@ -42,6 +42,51 @@ def run_stage(command, timeout, env=None):
     except OSError as error:
         return str(error), None
 
+_TOOL_VERSION_CACHE = None
+
+def tool_versions_lines():
+    """Resolved tool paths, version commands and first output lines (cached)."""
+    global _TOOL_VERSION_CACHE
+    if _TOOL_VERSION_CACHE is not None:
+        return list(_TOOL_VERSION_CACHE)
+    lines = []
+    raven = ROOT / '.raven/raven'
+    tools = (
+        ('odin', ['mise', 'exec', '--', 'odin', 'version']),
+        ('lean', ['mise', 'exec', '--', 'lean', '--version']),
+        ('quint', ['mise', 'exec', '--', 'quint', '--version']),
+        ('raven', [str(raven), '--version']),
+        ('python', [sys.executable, '--version']),
+        ('mise', ['mise', '--version']),
+        ('otool', ['otool', '--version']),
+    )
+    for name, argv in tools:
+        resolved = shutil.which(argv[0]) if name != 'raven' else (str(raven) if raven.is_file() else 'missing')
+        try:
+            result = subprocess.run(argv, cwd=ROOT, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, timeout=60)
+            first = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ''
+            code = result.returncode
+        except Exception as error:
+            first, code = str(error), -1
+        lines.append('tool ' + name + ': path=' + str(resolved) + ' command=' + repr(argv) +
+                     ' output=' + repr(first) + ' exit=' + str(code))
+    _TOOL_VERSION_CACHE = tuple(lines)
+    return lines
+
+def sublog_summary(path):
+    """Size, fingerprint and command/exit lines for one stage sub-log."""
+    try:
+        data = path.read_bytes()
+        text = data.decode('utf-8', errors='replace')
+        picked = [ln for ln in text.splitlines()
+                  if ln.startswith('command:') or ln.startswith('exit ') or
+                  ln.startswith('inputs unchanged') or ln.startswith('artifact valid')]
+        return (path.name + ': bytes=' + str(len(data)) + ' sha256=' + hashlib.sha256(data).hexdigest() +
+                ' lines=' + repr(picked))
+    except OSError as error:
+        return path.name + ': unreadable ' + str(error)
+
 LEAN_THEOREMS = '''submit_eligible issue_exact stale_inert settle_exact extent_checked
 split_partition anchor_bounded release_conditions release_once submission_failure_preserves
 submission_success_publishes submission_success_increments_count reset_before_notify
@@ -129,10 +174,14 @@ def notification_stage(stage):
                 'reset_before_notify accepted the original and rejected the stale observer',
                 'split_partition accepted the original and rejected the odd-height mutant']
     complete = notification_evidence(stage)
+    proof_log = stage.parent.parent / 'lean' / 'lean-proof.log'
+    if not proof_log.is_file():
+        proof_log = stage.parent / 'lean-proof.log'
     (stage.parent.parent / 'lean.log').write_text(
         'command: ' + repr(command) + '\ninput sha256: ' + repr(before) + '\n' + output +
         '\nexit ' + str(status) + '\ninputs unchanged: ' + str(unchanged) +
-        '\ncontrol logs complete: ' + str(complete) + '\n')
+        '\ncontrol logs complete: ' + str(complete) + '\n' +
+        sublog_summary(proof_log) + '\n' + '\n'.join(tool_versions_lines()) + '\n')
     return status == 0 and output.splitlines() == expected and complete and unchanged
 
 def vector_evidence(stage):
@@ -273,7 +322,7 @@ def direct_import_stage(stage):
     allowed = {
         'odin/stream_composer': set('''../../vendor/gekko/gpu ../../vendor/gekko/ime ../../vendor/gekko/text ../../vendor/gekko/ui ../../vendor/gekko/window ../document ../document_view ../editor ../editor_scene ../element_host ../heightmap ../mac/sync ../mac/vim_route ../metalview ../rich ../rich_editor ../rich_layout ../rich_paint ../stream ./decisions base:intrinsics base:runtime core:math core:strings core:sys/darwin/Foundation core:sys/darwin/ObjectiveC core:unicode/utf8'''.split()),
         'odin/stream_composer/decisions': set(),
-        'odin/stream_composer/example': set('''../../../vendor/gekko/gpu ../../../vendor/gekko/ime ../../../vendor/gekko/window base:intrinsics base:runtime core:fmt core:os core:strings core:sys/darwin/Foundation core:time emaki:editor emaki:stream_composer vendor:darwin/AppKit'''.split()),
+        'odin/stream_composer/example': set('''../../../vendor/gekko/gpu ../../../vendor/gekko/ime ../../../vendor/gekko/window base:intrinsics base:runtime core:fmt core:mem core:os core:strings core:sys/darwin/Foundation core:time emaki:editor emaki:stream_composer vendor:darwin/AppKit'''.split()),
     }
     lines = []
     ok = True
@@ -353,8 +402,13 @@ def deps_stage(stage):
                ('visibility_stage', visibility_stage(stage)),
                ('direct_import_stage', direct_import_stage(stage)),
                ('linked_library_stage', linked_library_stage(stage)))
-    (stage.parent / 'deps.log').write_text(
-        ''.join(name + ' passed: ' + str(ok) + '\n' for name, ok in results))
+    lines = []
+    for name, ok in results:
+        lines.append(name + ' passed: ' + str(ok))
+    for sub in ('source-closures.log', 'visibility.log', 'direct-imports.log', 'linked-libraries.log'):
+        lines.append(sublog_summary(stage / sub))
+    lines += tool_versions_lines()
+    (stage.parent / 'deps.log').write_text('\n'.join(lines) + '\n')
     return all(ok for _, ok in results)
 
 def native_compile_stage(stage):
@@ -404,8 +458,8 @@ def native_mutation_compile_stage(stage):
          'p.quads[p.q] = {{x+min(a.x,b.x),top,abs(a.x-b.x),20},v.viewport,{0.63,0.80,1,1}}',
          'stream_composer.history_gpu_clip_selection_pins_and_budget'),
         ('focus-redraw', 'pointer.odin',
-         'r.redraw = r.redraw || focus_redraw',
-         'r.redraw = r.redraw',
+         'r := select_locked(s,anchor,pos)\n\tr.redraw = r.redraw || focus_redraw',
+         'r := select_locked(s,anchor,pos)\n\tr.redraw = r.redraw',
          'stream_composer.capture_stays_in_original_pane_until_release_or_resize'),
         ('notification', 'surface.odin',
          's.options.release_frame(s.options.user,k.sequence,executed)',
@@ -600,7 +654,7 @@ def native_test_stage(stage, binary):
     (stage.parent / 'native-tests.log').write_text(
         'command: ' + repr(command) + '\ninput sha256: ' + repr(before) + '\n' +
         output + '\nexit ' + str(status) + '\ninputs unchanged: ' + str(unchanged) + '\n')
-    return (status == 0 and unchanged and summaries == ['58'] and
+    return (status == 0 and unchanged and summaries == ['67'] and
             'Memory tracking is enabled' in output and not
             re.search(r'(?i)\b(skip(?:ped)?|warning|error|unavailable|leak|bad free)\b|xcodebuild|mise WARN', output))
 
@@ -648,8 +702,10 @@ def build_stage(stage, mode):
              '-define:ODIN_TEST_TRACK_MEMORY=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
              '-define:ODIN_TEST_RANDOM_SEED=137']
     ok = True
-    for name, package, count in (('composer', 'odin/stream_composer', 58),
-                                 ('decisions', 'odin/stream_composer/decisions', 3)):
+    for name, package, count in (('composer', 'odin/stream_composer', 67),
+                                 ('decisions', 'odin/stream_composer/decisions', 3),
+                                 ('rows', 'odin/stream_composer/rows', 10),
+                                 ('example', 'odin/stream_composer/example', 4)):
         command = ['mise', 'exec', '--', 'odin', 'test', package, *flags, *options,
                    '-out:' + str(stage / name)]
         output, status = run_stage(command, 1200)
@@ -660,6 +716,7 @@ def build_stage(stage, mode):
             ok = False
     unchanged = before == fingerprint()
     lines.append('inputs unchanged: ' + str(unchanged))
+    lines += tool_versions_lines()
     (stage.parent / (mode + '.log')).write_text('\n'.join(lines) + '\n')
     return ok and unchanged
 
@@ -675,7 +732,14 @@ def editor_fingerprint():
 def editor_stage(stage):
     """Run the reviewed component and integration inventories in both builds."""
     before = editor_fingerprint()
-    lines = ['input sha256: ' + repr(before)]
+    # The document_view Lean-vector comparison needs a generated vector file;
+    # it is covered end-to-end by verify:document-view (odin/document_view/
+    # check.py) in the regression suite, not by this inventory run. If the
+    # caller supplies DOCUMENT_VIEW_VECTORS it is forwarded to the test.
+    vector_note = ('document_view vectors: DOCUMENT_VIEW_VECTORS=' +
+                   os.environ.get('DOCUMENT_VIEW_VECTORS', 'unset') +
+                   ' (vector comparison covered by verify:document-view)')
+    lines = ['input sha256: ' + repr(before), vector_note]
     ok = True
     flags = ['-collection:emaki=odin', '-vet', '-define:ODIN_TEST_THREADS=1',
              '-define:ODIN_TEST_INLINE=true',
@@ -1149,7 +1213,7 @@ def terminal_probe_control(stage):
         (copy / name).symlink_to(ROOT / name, target_is_directory=True)
     source = copy / 'odin/stream_composer/example/main.odin'
     original = source.read_text()
-    target = 'if h.phase >= 7 {return true}'
+    target = 'if h.phase >= 8 {return true}'
     if original.count(target) != 1:
         return False
     command = ['mise', 'exec', '--', 'odin', 'test', str(source.parent),
@@ -1158,7 +1222,7 @@ def terminal_probe_control(stage):
                '-out:' + str(stage / 'terminal-test')]
     results = []
     for label in ('clean', 'mutant', 'restored'):
-        source.write_text(original.replace(target, 'if h.phase >= 7 {h.phase += 1; return true}') if label == 'mutant' else original)
+        source.write_text(original.replace(target, 'if h.phase >= 8 {h.phase += 1; return true}') if label == 'mutant' else original)
         output, status = run_stage(command, 300)
         (stage / ('terminal-' + label + '.log')).write_text(
             'command: ' + repr(command) + '\n' + output + '\nexit ' + str(status) + '\n')
@@ -1167,8 +1231,8 @@ def terminal_probe_control(stage):
             valid = (status == 1 and 'Finished 1 test in ' in output and
                      'The test failed.' in output and output.count('[ERROR]') == 2 and
                      output.count(':completed_probe_is_terminal()]') == 2 and
-                     'expected h.phase to be 7, got 8' in output and
-                     'expected h.phase to be 7, got 9' in output)
+                     'expected h.phase to be 8, got 9' in output and
+                     'expected h.phase to be 8, got 10' in output)
         else:
             valid = status == 0 and bool(re.search(r'Finished 1 test in .*? The test was successful\.', output))
         results.append(valid and not diagnostic)
@@ -1698,7 +1762,23 @@ def native_stage(stage):
         return False
     smoke_dir = stage / 'smoke'
     smoke_dir.mkdir()
-    return native_smoke_stage(smoke_dir)
+    if not native_smoke_stage(smoke_dir):
+        return False
+    # publish_manifest looks for native.log beside the other stage logs in
+    # the evidence root; the sub-stages above write one level deeper.
+    sublogs = ('native-compile.log', 'native-consumer-compile.log',
+               'native-tests.log', 'native.log')
+    lines = ['native stage passed: True']
+    present = []
+    for name in sublogs:
+        path = stage / name
+        ok = path.is_file() and not path.is_symlink() and path.stat().st_size > 0
+        present.append(ok)
+        lines.append(name + ': ' + str(ok))
+        lines.append(sublog_summary(path))
+    lines += tool_versions_lines()
+    (stage.parent / 'native.log').write_text('\n'.join(lines) + '\n')
+    return all(present)
 
 def lean_stage(stage):
     """Run the audited proof and both independent mutation controls."""

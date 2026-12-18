@@ -69,13 +69,14 @@ def main(stage):
     decision = work / 'decisions.odin'
     decision.write_text(original)
     (work / 'vectors_test.odin').write_text(generated)
-    for label, options in [('debug', []), ('speed', ['-o:speed'])]:
-        output = run(['mise', 'exec', '--', 'odin', 'test', str(work), '-define:ODIN_TEST_THREADS=1', *options], stage / (label + '.log'))
+    memflags = ['-define:ODIN_TEST_TRACK_MEMORY=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true']
+    for label, options in [('debug', ['-o:none', '-debug']), ('speed', ['-o:speed'])]:
+        output = run(['mise', 'exec', '--', 'odin', 'test', str(work), '-define:ODIN_TEST_THREADS=1', *memflags, *options], stage / (label + '.log'))
         if not clean_test(output):
             raise RuntimeError(f'{label}: unexpected test inventory')
     # Exercise the generated expectations against an isolated, compilable fault.
     # A compiler failure or unrelated diagnostic cannot count as rejection.
-    command = ['mise', 'exec', '--', 'odin', 'test', str(work), '-define:ODIN_TEST_THREADS=1']
+    command = ['mise', 'exec', '--', 'odin', 'test', str(work), '-define:ODIN_TEST_THREADS=1', *memflags, '-o:none', '-debug']
     controls = [
         ('live', needle, 'return found && assistant', ['live 6']),
         ('rollback', 'if residual { return .Clear }',

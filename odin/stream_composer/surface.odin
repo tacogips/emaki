@@ -179,6 +179,9 @@ encode_input :: proc(s: ^Owner,f: win.Frame) -> Error {
 	k := &p.slot
 	b := s.input
 	if !s.usable {
+		if custom_configured(s) {
+			if ve := set_bundle_visible(s,b,false); ve != .None {return ve}
+		}
 		enc := gpu.begin_clear(f.renderer,f.command_buffer,f.pass,p.history.pixels,{1,1,1,1})
 		if enc == nil {return .Paint}
 		gpu.end_overlay(enc)

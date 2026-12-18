@@ -158,7 +158,7 @@ class NativeMutationCompileTests(unittest.TestCase):
                 src = root / 'odin/stream_composer'
                 src.mkdir(parents=True)
                 (src / 'history_paint.odin').write_text('p.quads[0] = {v.viewport,v.clip,{0.96,0.97,0.99,1}}\np.quads[p.q] = {{x+min(a.x,b.x),top,abs(a.x-b.x),20},clip,{0.63,0.80,1,1}}')
-                (src / 'pointer.odin').write_text('r.redraw = r.redraw || focus_redraw')
+                (src / 'pointer.odin').write_text('r := select_locked(s,anchor,pos)\n\tr.redraw = r.redraw || focus_redraw')
                 (src / 'surface.odin').write_text('s.options.release_frame(s.options.user,k.sequence,executed)')
                 (root / 'vendor/gekko').mkdir(parents=True)
                 (root / 'tests').mkdir()

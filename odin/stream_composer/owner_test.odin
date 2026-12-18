@@ -254,6 +254,84 @@ init_and_reset_own_font_names_and_unwind_allocation_errors :: proc(t: ^testing.T
 	}
 }
 
+// Owner-level ID exhaustion: at next_id == max(u64) submit and start must
+// refuse with Overflow while preserving draft, history and next_id.
+@(test)
+owner_id_exhaustion_preserves_draft_and_history :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		c: Composer
+		testing.expect_value(t,init(&c,{mode=mode},context.allocator,context.allocator),Error.None)
+		defer destroy(&c)
+		testing.expect_value(t,layout_test(&c).err,Error.None)
+		testing.expect(t,insert_text(&c,"keep me").changed)
+		s,_ := access(&c)
+		s.transcript.history.store.next_id = max(u64)
+		r := key(&c,"enter",{.Command})
+		testing.expect(t,r.handled && !r.submitted)
+		testing.expect_value(t,r.err,Error.Overflow)
+		d,_ := draft(&c)
+		testing.expect_value(t,d.text,"keep me")
+		nid,ne2 := next_id(&c)
+		n,_ := history_count(&c)
+		testing.expect(t,ne2 == .None && nid == max(u64) && n == 0)
+		_,se := start_stream(&c)
+		testing.expect_value(t,se,Error.Overflow)
+		d2,_ := draft(&c)
+		testing.expect_value(t,d2.text,"keep me")
+	}
+	// History staging refuses issuance at exhaustion independently.
+	h: History
+	history_init(&h,context.allocator)
+	defer history_destroy(&h)
+	h.store.next_id = max(u64)
+	u := History_Update{kind=.Start}
+	testing.expect_value(t,history_stage(&h,&u),Error.Overflow)
+	v := History_Update{kind=.Submit,chunk="x"}
+	testing.expect_value(t,history_stage(&h,&v),Error.Overflow)
+}
+
+// Two concurrent Composer instances (Rust parity): each issues ID 0
+// independently, drafts and streams never cross.
+@(test)
+empty_submit_is_unchanged_and_states_are_independent :: proc(t: ^testing.T) {
+	for mode in ([2]Mode{.Code,.Rich}) {
+		a,b: Composer
+		testing.expect_value(t,init(&a,{mode=mode},context.allocator,context.allocator),Error.None)
+		defer destroy(&a)
+		testing.expect_value(t,init(&b,{mode=mode},context.allocator,context.allocator),Error.None)
+		defer destroy(&b)
+		testing.expect_value(t,layout_test(&a).err,Error.None)
+		testing.expect_value(t,layout_test(&b).err,Error.None)
+		// Empty submit is a handled no-op on both.
+		ra := key(&a,"enter",{.Command})
+		rb := key(&b,"enter",{.Command})
+		testing.expect(t,ra.handled && !ra.submitted && ra.err == .None)
+		testing.expect(t,rb.handled && !rb.submitted && rb.err == .None)
+		testing.expect(t,insert_text(&a,"only a").changed)
+		testing.expect(t,insert_text(&b,"only b").changed)
+		sa := key(&a,"enter",{.Command})
+		sb := key(&b,"enter",{.Command})
+		testing.expect(t,sa.submitted && sa.id == 0 && sa.err == .None)
+		testing.expect(t,sb.submitted && sb.id == 0 && sb.err == .None)
+		ea,_,_ := history_by_id(&a,0)
+		eb,_,_ := history_by_id(&b,0)
+		testing.expect_value(t,ea.content,"only a")
+		testing.expect_value(t,eb.content,"only b")
+		ida,_ := start_stream(&a)
+		testing.expect_value(t,ida,u64(1))
+		ok,_ := append_stream(&a,ida,"reply a")
+		testing.expect(t,ok)
+		na,_ := history_count(&a)
+		nb,_ := history_count(&b)
+		testing.expect(t,na == 2 && nb == 1)
+		// Destroying a leaves b fully usable.
+		testing.expect_value(t,destroy(&a),Error.None)
+		testing.expect(t,insert_text(&b,"still here").changed)
+		s2 := key(&b,"enter",{.Command})
+		testing.expect(t,s2.submitted && s2.id == 1)
+	}
+}
+
 @(test)
 insert_accepts_borrowed_draft_as_input :: proc(t: ^testing.T) {
 	for mode in ([2]Mode{.Code,.Rich}) {
