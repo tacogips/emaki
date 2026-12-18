@@ -2,84 +2,75 @@
 
 ## Verdict
 
-**REJECTED (`approved: false`).**
+**APPROVED (`approved: true`)** with 5 non-blocking implementation notes.
 
-Independently reviewed `odin/video_host/design.md` (`de61958703964659055ca18cb74b08aaadabe70120a01ec5e2fbeff3770a57c9`), `odin/video_host/proofs/VideoHost.lean` (`39cf393bd18be4aa46f83c5a9e6d186317af93265d386048a89f63a0b18d5d0c`), `odin/video_host/host.qnt` (`4ea068169f2754636b1d177e1a7fe254e4edd9b954a14b14f2d13ecd55e8331e`), and `odin/video_host/dependency.md` against:
-- `.riela/workflows/video-host/README.md`, `verify.py`, and `.raven/video-host-contract.json` (all three SHA-256 digests match)
-- `odin/rich_editor/{window,panel,draw,frame,lifecycle,layout,dispatch,reading_session,reading,native}.odin` and all `rich_editor.Client` / `run_window` call sites across `odin/` and `tests/`
-- `odin/editor_video/{bindings,paint,region,capture,visual,placement,press}.odin`
-- `odin/video_pass/{composer,walk}.odin`, `odin/video_pass/editor/{binding,movie}.odin`, and `odin/video_source/bridge.odin`
-- `vendor/gekko/ime/appkit.odin`, `vendor/gekko/window/{session,appkit,backend,types}.odin`, and `vendor/gekko/window/retirement/design.md` (pinned `vendor/gekko` commit `f176a3d`)
-- Pinned toolchain verification (foreground, exit 0):
-  - Odin `dev-2026-12-nightly:709b1cf`, Quint `0.35.0`, `.raven/raven` (`raven-cli 1`)
-  - `.raven/raven lean prove odin/video_host/proofs/VideoHost.lean` -> `axiom audit ok: odin/video_host/proofs/VideoHost.lean (178 declarations, 76 theorems, only propext/Classical.choice/Quot.sound)` (matches `.raven/video-host-prove.log`)
-  - `.raven/raven quint check odin/video_host/host.qnt` -> exit 0
-  - `quint test odin/video_host/host.qnt` -> 8/8 passing (`earlyTest`, `reuseTest`, `staleTest`, `lostTokenTest`, `delayedTest`, `stickyTest`, `quarantineTest`, `discardDebtTest`)
-  - `quint run host.qnt --backend rust --init init --step step --invariant safe --seed 12345 --max-samples 100 --n-traces 100 --max-steps 60` -> 0 violations; accepted trace counts: `begin=98`, `authorize=97`, `submit=90`, `success=93`, `failure=58`, `discard=92`, `drained=95`, `publication=80`, `fault=46`, `quarantine=18`, `close=40`, `edit=40`, `seek=38`, `resize=38`; rejections exercised on every op (`authorize=71`, `begin=35`, `close=10`, `discard=72`, `drained=87`, `edit=9`, `failure=19`, `fault=53`, `pending=91`, `quarantine=13`, `resize=10`, `seek=12`, `submit=42`, `success=56`).
+Independently reviewed:
+- `odin/video_host/design.md` (SHA-256 `16c2d9af99a2902ecdb17af5a49583ac501c559fdca2f8350a66cdea8830c9df`)
+- `odin/video_host/proofs/VideoHost.lean` (SHA-256 `39cf393bd18be4aa46f83c5a9e6d186317af93265d386048a89f63a0b18d5d0c`)
+- `odin/video_host/host.qnt` (SHA-256 `4ea068169f2754636b1d177e1a7fe254e4edd9b954a14b14f2d13ecd55e8331e`)
+- `odin/video_host/dependency.md` (SHA-256 `ca59920823dae18e4b38a1b51c41aa536fb40df83dd40b90123a9db47ae92f34`)
 
----
+Checked against:
+- `.riela/workflows/video-host/README.md`, `.riela/workflows/video-host/verify.py`, and `.raven/video-host-contract.json` (all three contract SHA-256 digests match)
+- Repository commit `c3fb5eb1333979101cab5ef694605b047e1b45fc` and pinned `vendor/gekko` commit `dc548df4ebe9291b72203d8dd9ba973d4a2ccc9f`
+- `vendor/gekko/window/{retained,session,types,backend,appkit}.odin`, `vendor/gekko/window/retirement/{retirement.odin,design.md,design-review.md,implementation.md,tests.md,consumer/main.odin}`, and `vendor/gekko/ime/appkit.odin`
+- `odin/rich_editor/{window,panel,draw,frame,lifecycle,layout,dispatch,native,reading,reading_session}.odin` and all `rich_editor.Client` / `run_window` call sites across `odin/` and `tests/`
+- `odin/editor_video/{design.md,bindings.odin,paint.odin,region.odin,press.odin,visual.odin,capture.odin}`
+- `odin/video_pass/{design.md,implementation.md,composer.odin,walk.odin}`, `odin/video_pass/editor/{binding.odin,binding_test.odin,movie.odin}`
+- `odin/rich_paint/{ordered.odin,ownership.odin}` and `odin/video_source/bridge.odin`
 
-## Status of Prior Review Findings and Proof Artifacts
+## Independent Toolchain & Proof Verification
 
-- **`proofs/VideoHost.lean` and `host.qnt` (verified clean, non-blocking):** Lean proof imports `Std.Tactic` only with zero `sorry`/extra axioms and proves all safety contracts matching `design.md:97,103-105`. Quint model satisfies `safe` across all 8 directed tests and 100×60 seed-12345 traces with full phase/transition/rejection coverage.
-- **Prior Finding 1 (offscreen `service`/`reconcile_demand` + supervised playback/service ordering):** Substantially addressed in `design.md:14,18-26` (`video_host.service`, `video_host.reconcile_demand`, optional `on_service`/`service_user`, `Service_View`, `Service_Action`, `p.busy` gating with read-only `last_frame`, pre-`service_media` callback ordering). One narrow trampoline error-reporting gap remains (Finding 2 below).
-- **Prior Finding 2 (`key_equivalent`/`run_action` guards and `read_key`/`sess` exclusion):** Addressed in `design.md:13,30`. Independent audit of `vendor/gekko/ime/appkit.odin` and `odin/rich_editor/native.odin` found two additional unguarded `NSTextInputClient` layout-mutating callbacks (`bridge_caret` and `bridge_hit`) during `h.busy || w.in_draw` (Finding 3 below).
-- **Prior Finding 3 (`dependency.md` and `vendor/gekko/window/retirement/design.md` reconciliation):** `design.md:5,77-92` now explicitly reconciles with `dependency.md`, reviews `run_retained`, `disposition`, `reconcile`, `release`, and `retirement_progress`, and properly resolves `void release` vs fallible renderer-bound teardown (`vp.close`, ordered `editor_video` unbind + `vs.destroy` — verified in `odin/video_source/bridge.odin:73-82` that `vs.destroy` only requires `b.used == 0`, not worker join — `rp.painter_destroy`, `gtext.painter_destroy`, `timer_release`) in zero-debt `reconcile`. The pinned Gekko `f176a3d` framework gate itself remains blocked (Finding 1 below), and `re.progress_window`/`video_host.progress` drop `Retirement_Status` and `timed_out` (Finding 4 below).
+Executed in the foreground through terminal exit (all exit `0`):
+- Pinned Odin: `dev-2026-12-nightly:709b1cf`; pinned Quint: `0.35.0`
+- `.raven/raven lean prove odin/video_host/proofs/VideoHost.lean`:
+  - `axiom audit ok: odin/video_host/proofs/VideoHost.lean (178 declarations, 76 theorems, only propext/Classical.choice/Quot.sound)` (matches `/Volumes/Samsung SSD/builds/raven/video-host-5f9d5816fc518d56/video-host-prove.log`)
+- `.raven/raven quint check odin/video_host/host.qnt`: exit `0`
+- `mise exec -- quint test odin/video_host/host.qnt`: 8/8 passing (`earlyTest`, `reuseTest`, `staleTest`, `lostTokenTest`, `delayedTest`, `stickyTest`, `quarantineTest`, `discardDebtTest`)
+- `quint run host.qnt --backend rust --init init --step step --invariant safe --seed 12345 --max-samples 100 --n-traces 100 --max-steps 60` in a private temporary directory under `.raven/raven home`:
+  - 0 invariant violations across 100 traces × 60 steps
+  - Accepted trace counts: `authorize=97`, `begin=98`, `close=40`, `discard=92`, `drained=95`, `edit=40`, `failure=58`, `fault=46`, `publication=80`, `quarantine=18`, `resize=38`, `seek=38`, `submit=90`, `success=93`
+  - Rejected trace counts: `authorize=71`, `begin=35`, `close=10`, `discard=72`, `drained=87`, `edit=9`, `failure=19`, `fault=53`, `pending=91`, `quarantine=13`, `resize=10`, `seek=12`, `submit=42`, `success=56`
 
----
+## Resolution of Prior Blocking Findings
 
-## Blocking Findings
+1. **Pinned Gekko retained lifecycle (Resolved):** `vendor/gekko` is now pinned at `dc548df4ebe9291b72203d8dd9ba973d4a2ccc9f`, implementing `Retirement`, `Retirement_Status`, `Retirement_Report`, `Retained_Hooks`, `run_retained`, `retirement_progress`, `retained_backend` (`ak_retained_detach`), and `window_disposition` in `vendor/gekko/window/{retained,session,types,backend}.odin` with an approved independent design review (`vendor/gekko/window/retirement/design-review.md`). Inspection of `retained.odin:400-466` and `retirement.odin:56-76` confirms that returning `false` from `reconcile` at zero GPU debt feeds `.Hold`, preserving `Retained_Owner`, `user`, and the valid `^gm.Renderer` across `Pending` returns without rolling back completed host teardown stages, and only `true` at zero debt invokes `release` followed by `Returned -> Destroy -> ret_final_cleanup`. Performing fallible host teardown (`vp.close`, ordered `editor_video` unbind + `vs.destroy`, `rp.painter_destroy`, `gtext.painter_destroy`, `timer_release`) in zero-debt `reconcile` and leaving `release` infallible matches the pinned driver exactly.
+2. **`on_service` trampoline error return and control hit validation (Resolved):** `design.md:13,20,22-25` specifies `on_service(user) -> (Service_Action, re.Error)` on the ordered `Client` delegate. Under `video_host` and `panel.busy` guards, the trampoline validates `kind`, finiteness of both coordinates, and for `.Down` shares `editor_video/press.odin`'s read-only reverse-order sibling walk, `control_hit`, and non-empty clipped `rect_pixel_box` check without falling through occluders, returning `.Invalid` on malformed actions/misses and propagating reader errors. `rich_editor.service_tick` immediately calls `fail(h, err)` on any error before dispatch/pump, while dropping only previously valid `.Down` actions whose live focus/layout/generation/surface state went stale.
+3. **IME geometry query reentrancy guard in `bridge_caret` and `bridge_hit` (Resolved):** `design.md:33` adds a private optional geometry guard on `Bridge` (installed only by the ordered window adapter before `ime.attach`, kept valid through `detach`, never casting arbitrary `Bridge.user`), checked in `odin/rich_editor/native.odin` (`bridge_caret`, `bridge_hit`) before screen conversion, `layout(p)`, or projection access (including when `p.busy == 0`) and rechecked after screen callouts. While `h.busy || (h.win != nil && h.win.in_draw)` or admission is closed, both return `({}, 0, false)` / `(0, false)` without mutating `Panel` or `editor_video`, preserving standalone and plain bridge behavior when unset.
+4. **`Window_Outcome` report surface and main-thread preflight (Resolved):** `design.md:90,98-113` defines `re.Window_Outcome{status, timed_out, result, host_err}`, exposes `re.run_ordered_window`, `re.progress_window`, `re.window_outcome`, `video_host.run_window`, `video_host.progress`, and `video_host.outcome`, keeps the pending `window.Retirement` token private in `re.Window_Continuation`, preserves `re.run_window`'s legacy `(window.Result, Error)` ABI (projecting `Pending` to `.Busy` on the legacy surface only), and requires `NS.Thread.isMainThreadStatic()` preflight before any `Panel` or `Window_Continuation` read or mutation on ordered entry, progress, and outcome reads.
 
-### 1. Pinned Gekko `f176a3d` does not implement the required retained window lifecycle (`design.md:5,77-92` vs `.riela/workflows/video-host/README.md:35-37` and `odin/video_host/dependency.md:9-12`)
+## Gate-by-Gate Audit
 
-Independent inspection confirms:
-- `vendor/gekko` is pinned at `f176a3d`, where `vendor/gekko/window/retirement/` contains only specification and model files (`design.md`, `lifetime.qnt`, `proofs/`). No Odin implementation of `run_retained`, `retirement_progress`, `Retained_Hooks`, `Retirement`, `Retirement_Status`, or `Retirement_Report` exists in `vendor/gekko/window/`.
-- The only implemented native entry point (`vendor/gekko/window/appkit.odin:120-152`, `session.odin:505-543,582-614,671-679`) still has no `disposition` callback, sleeps unboundedly past `DRAIN_DEADLINE_NS` in `window_drain_blocking`, and unconditionally runs `void host_close`, `release_slot(w, .Renderer)` (`renderer_destroy`), and `free(w)`.
-- As required by `.riela/workflows/video-host/README.md:35-37`, `odin/video_host/dependency.md:9-12`, and `design.md:5` itself, live-window design approval MUST remain rejected (`approved: false`) until a reviewed Gekko implementation of the retained lifecycle is pinned (explicitly guaranteeing either that destroying renderer-dependent objects inside zero-debt `reconcile` with `false` deferral on partial failure preserves `renderer` and `user` across later `reconcile` turns, or providing a fallible/deferrable `release` hook).
+### 1. Public Boundary, Acyclicity, and Real Callers — Pass
+- Package graph is strictly acyclic and satisfies `odin-package-design` and `verify.py`: `rich_editor` imports none of `video_host`, `editor_video`, or `video_pass`; `video_host/decisions` is platform/device-free; `video_host` composes `video_host/decisions`, `rich_editor`, `editor_video`, `video_pass/editor`, and `video_pass`. No raw Metal handles, new platform bindings, duplicate renderer, or production readback enter the public boundary.
+- Audited all `rich_editor.Client` literals across `odin/` and `tests/`: every existing call site uses named fields (`reading.odin`, `reading_session.odin`, `reading_session_test.odin`, `round2_test.odin`, `window_test.odin`), so appending a zero-disabled ordered delegate field preserves source and ABI compatibility.
+- Finite reading exclusion is preserved at both `run_reading_session` (`panel.media_attached` -> `.Busy`) and `run_window_impl` (ordered `Client` with `read_key != nil || sess != nil` rejected as `Bad_Config`/`.Invalid` before allocation, pinning, or mode changes).
 
----
+### 2. Draw Path, Resident Loans, and `video_pass` / `editor_video` Integration — Pass
+- Single-slot ordered capacity gate (`frames_occupied >= 1` or active composer defers before reservation, keeping `lifecycle.odin` `SLOT_COUNT`, `display_wake`, and `editor.qnt` unchanged) matches `video_pass.Composer`'s single-batch ownership.
+- `video_pass/editor/binding.odin` `re.prepare` error mapping (`Busy`/`Allocation`/`Overflow`/`GPU`/`Stale`/`Closed`/`Invalid` -> `rp.*`, remaining -> `.Callback`) preserves standalone signatures, `0 < layout <= damage`, and existing `binding_test.odin`/`movie_test.odin` expectations.
+- `editor_video` loan pins protect participating residents (including fallback/poster visuals not checked by `Composer.matches`) in `bindings.drain`, `visual.needs_turn`, `bindings.retry`, and `region.release_renderer` without holding `h.busy` across turns, while `vs.destroy` (verified in `odin/video_source/bridge.odin:73-82` to require only `b.used == 0`, not worker join) cleanly releases renderer-bound bridges inside zero-debt `reconcile` before `video_host.close` drains `mp.join_ready`/`mp.join_destroy`.
+- Empty clipped content reporting `video=true, selected=false, decoded=false, has_poster=false` matches `walk.odin:96,109,244-253` so controls still paint without bridge setup, and present-empty posters stay distinct from missing thumbnails.
 
-### 2. `on_service` delegate trampoline lacks an error/failure return to enforce visible control hit-box validation (`design.md:13,20,24`)
+### 3. Precommit, Disposition, Early Terminal, and Quarantine — Pass
+- Removing late deferred `timer_ensure` on the post-authorize ordered draw path (`design.md:59`) eliminates post-`freeze_frame` callbacks/allocations before Gekko commit.
+- `accepted == false` with `out.stage == .Cleanup` (failed `rp.abort` in `composer.odin:175-177`) is explicitly recognized as a retained untagged painter quarantine fault (`design.md:58`).
+- `accepted == true` with pass error keeps `Frames` slot `.Reserved` in `Recording`, awaits `disposition(false)` -> `report_discard`, and retries via `vp.drain` until retired before cancelling `.Reserved`. Abandoned `.Encoded` slots delay `frames_reconcile` until discard retirement (safe because at most one ordered slot is occupied and `s.seq > submitted` holds after abandon).
+- Early terminal (`disposition(true)` + atomic `SLOT_OK`/`SLOT_ERR` already visible) delivers `vp.report_terminal` directly from `Uncertain` (which calls `transfer(c)` internally); detecting failed internal transfer via `Report.stage == .Transfer` is verified exact against `composer.odin:104,229,255,311`.
+- Unresolved painter quarantine (`release_terminal` failure) continues independent `Bound` ticket polling via `vp.drain` (`composer.odin:277-293`) before entering permanent model quarantine (`pinned = true`).
 
-- `design.md:20` defines `Service_Action` in `rich_editor` with `kind` in `{Continue, Close, Down}` plus two `f64` coordinates, and gives the ordered `Client` delegate trampoline signature `on_service(user) -> Service_Action` (no `re.Error` return and no failure variant).
-- `design.md:24` requires `service_tick` to enforce for `.Down`: *"require finite coordinates inside a visible control hit box, effective focus, current layout, idle panel and bridge, unchanged generations and surface epoch, no pending resample or stale metrics. Drop stale actions without replay, fail invalid kinds or coordinates."*
-- Because `rich_editor` does not import `editor_video` or `video_host` (`design.md:13`), `rich_editor` has no visibility into video control hit-box geometry (`odin/editor_video/press.odin:77-81`: bottom 20pt strip when `width >= 48 && height >= 32` with non-empty clipped pixel box). Only `video_host`'s `on_service` trampoline has the confirmed visible control snapshot needed to distinguish a valid control hit from an invalid coordinate outside any visible control box (or a snapshot/owner error).
-- With `on_service(user) -> Service_Action`, the trampoline cannot report a validation failure to `rich_editor.service_tick` so `rich_editor` immediately calls `fail(h, .Invalid)` and requests close.
+### 4. Reentrancy Suppression — Pass
+- Every AppKit/Gekko/IME entry point into `rich_editor.Host` (`host_resize`, `host_focus`, `host_pointer`, `host_scroll`, `wrap_key_down`, `wrap_do_command`, `wrap_cancel`, `wrap_insert`, `wrap_mark`, `wrap_unmark`, `key_equivalent`, `run_action`/`act_*`, `bridge_caret`, `bridge_hit`, `service_tick`, and `host_draw`) is accounted for under `h.busy || (h.win != nil && h.win.in_draw)` with deferred resample and checked `surface_epoch` invalidation.
 
-**Required resolution:**
-- Change the ordered `Client` delegate trampoline signature in `design.md:20` to return `(Service_Action, re.Error)` (or an equivalent explicit error channel). Validate `kind`, finite coordinates, and visible control hit-box containment against the snapshotted control records in `video_host`'s trampoline; have `rich_editor.service_tick` fail closed immediately on any non-`.None` error, invalid `kind`, or non-finite coordinates, while dropping only previously valid `.Down` actions whose focus/layout/damage/surface state went stale.
+### 5. Lean Proof, Quint Model, and Verification Plan — Pass
+- `proofs/VideoHost.lean` imports `Std.Tactic` only, has zero `sorry`/extra axioms, and proves `stale_ignored`, `release_contract`, `publication_contract`, `no_publication`, `exclusive`, `once`, `recording_excludes_submission`, `drain_contract`, and `publish_once` (with independently varying live keys and flags across arbitrary observation lists).
+- `host.qnt` models one outstanding attempt with `creates`/`releases`, monotone `submitted`, sticky `veto`, permanent `pinned` quarantine, stale serial/component mismatches, and live invalidations (`edit`, `seek`, `resize`, `close`); `safe` holds across all 8 directed tests and 100×60 seed-12345 traces with strong reachability and rejection coverage.
+- Executable correspondence (`design.md:125-127`) cleanly maps production `video_host/decisions` phases and facts to Lean vectors and Quint replay, and the verification plan aligns with `.riela/workflows/video-host/verify.py`.
 
----
+## Non-Blocking Implementation Notes
 
-### 3. Unguarded AppKit `NSTextInputClient` layout mutation in `bridge_caret` and `bridge_hit` during `h.busy || w.in_draw` (`design.md:30` vs `odin/rich_editor/native.odin:569-631` and `vendor/gekko/ime/appkit.odin:73-74`)
-
-- `design.md:30` suppresses `host_pointer`, `host_scroll`, `wrap_key_down`, `wrap_do_command`, `wrap_cancel`, `wrap_insert`, `wrap_mark`, `wrap_unmark`, `key_equivalent`, and `run_action` (`act_*`) when `h.busy || (h.win != nil && h.win.in_draw)`.
-- However, `ime.install(cls)` (`vendor/gekko/ime/appkit.odin:73-74`) also installs `firstRectForCharacterRange:actualRange:` (`imp_first_rect` -> `bridge_caret`, `odin/rich_editor/native.odin:569-604`) and `characterIndexForPoint:` (`imp_character_index` -> `bridge_hit`, `odin/rich_editor/native.odin:608-631`), neither of which is wrapped by `window.odin:1340-1378` (`install_class`).
-- Both `bridge_caret` (`native.odin:575-579`) and `bridge_hit` (`native.odin:618-620`) check only `p.busy == 0` and synchronously call `layout(p)` — which runs `build_locked(p)`, can clamp scroll (`bump(p)`), and invokes `p.media_observer.layout` -> `editor_video.observe(...)`, mutating `Panel` generations and revoking/admitting `editor_video` residents.
-- During the `window_frame_cycle` post-`host_draw` commit handoff (`w.in_draw == true`, `h.busy == false`, `p.busy == 0`) or during `host_draw`/`service_tick` whenever `h.busy == true` and `p.busy == 0`, an AppKit/TSM call to either selector can therefore mutate `Panel` and `editor_video` mid-handoff, violating `design.md:57`.
-
-**Required resolution:**
-- Extend the ordered `h.busy || (h.win != nil && h.win.in_draw)` suppression rule in `design.md:30` to `bridge_caret` and `bridge_hit` (returning `false` before `layout(p)` for owned ordered hosts while busy or in draw).
-
----
-
-### 4. `re.progress_window` and `video_host.progress`/`run_window` drop `Retirement_Status` and `timed_out` (`design.md:11,83,91` vs `vendor/gekko/window/types.odin:178-184` and `vendor/gekko/window/retirement/design.md:16-22,224-230`)
-
-- `vendor/gekko/window/types.odin:178-184` defines `window.Result` with only `{failure, reason, gpu, diag, diag_len}` — it has no `timed_out` or `Retirement_Status` field.
-- Under `vendor/gekko/window/retirement/design.md:16-22,224-230`, a prior failure (e.g., `.Gpu` or `.Draw_Rejected`) stays in `Result.failure` and is not overwritten by `.Drain_Timeout` when drain later expires; `timed_out: bool` and `status: Retirement_Status` (`Pending`, `Done`, `Wrong_Thread`, `Busy`, `Stale`, `Invalid`) are carried separately on `window.Retirement_Report`.
-- `design.md:91` requires *"Pending returns Busy with sticky failure and timed_out separately inspectable"* and *"Require Done, result_ok, no timeout or host failure and successful close for acceptance. Expose cached final outcome even after close."*
-- Yet `design.md:83` specifies `re.progress_window(&continuation) -> (window.Result, Error)` and `design.md:91` specifies `video_host.progress(h) -> (window.Result, re.Error)`, without defining any public report type or accessor exposing `Retirement_Status` or `timed_out`. As specified, neither `video_host` (consuming `re.progress_window`) nor callers (consuming `video_host.run_window`/`progress`) can observe `timed_out` when an earlier failure occupies `Result.failure`, or unambiguously distinguish `.Pending` from a recursive `.Busy` call error or a `.Done` run with a sticky `.Busy` host error.
-- Additionally, `design.md:83` should specify checking main-thread affinity before mutating `p.adapters` or writing `continuation^` in `run_window_impl` so an off-thread call (which `run_retained` rejects with `.Wrong_Thread`) never races with main-thread `Panel` or `Window_Continuation` state.
-
-**Required resolution:**
-- Specify a value report/return shape for `re.progress_window` and `video_host` (e.g., returning `(window.Retirement_Report, Error)` or exposing a value status/outcome struct with `status: window.Retirement_Status`, `timed_out: bool`, `result: window.Result`, and `host_err: re.Error` cached through and after `close`) so `Done`/`Pending`/call-error status and `timed_out` are unambiguously inspectable without overloading `re.Error.Busy`.
-- Require main-thread validation in `run_window_impl` before mutating `p.adapters` or reserving `continuation^` on the ordered branch.
-
----
-
-## Summary of Required Changes Before Re-review
-
-1. **Framework gate (hard blocker):** Pin a reviewed Gekko implementation of the retained window lifecycle (`run_retained`, `retirement_progress`, `Retained_Hooks`, `disposition`, `reconcile`, `release`, explicitly confirming zero-debt `reconcile` dependent teardown or fallible `release`) before approving live-window implementation.
-2. **Service trampoline error path:** Return `(Service_Action, re.Error)` from the ordered delegate's `on_service` trampoline so `video_host` can validate visible control hit-box containment and signal invalid kinds/coordinates to `rich_editor.service_tick` for immediate fail-closed shutdown.
-3. **IME geometry query guard:** Gate `bridge_caret` and `bridge_hit` (`odin/rich_editor/native.odin:569-631`) on `h.busy || (h.win != nil && h.win.in_draw)` for owned ordered hosts before `layout(p)`.
-4. **Retirement report surface & thread preflight:** Expose `window.Retirement_Status` and `timed_out` explicitly across `re.progress_window` and `video_host.progress`/cached outcome instead of collapsing them into `(window.Result, re.Error)`, and check main-thread affinity in `run_window_impl` before mutating `p.adapters` or `continuation^`.
+1. **Open the `disposition` pairing record before any early return in `host_draw`:** `window_frame_cycle` (`vendor/gekko/window/session.odin:509-553`) invokes `window_disposition` for every `call_draw`, including early `false` returns (`h.failed`, missing `.Painter`, invalid frame) and nested `h.busy` deferrals. Open the pairing record at entry to `host_draw` (with `has_ticket = false`, `seq = f.sequence`) so `disposition` always consumes the exact call pair without touching any earlier occupied slot.
+2. **Preserve the copied final `Window_Outcome` across idempotent `video_host.close(h)`:** Because `design.md:112` requires `video_host.outcome(h)` to remain readable after `close(h)` and `close(h)` is idempotent after success (`design.md:12`), do not wipe the cached outcome or closed sentinel with a full `h^ = {}` reset on close.
+3. **Retain a private `retained_renderer` pointer on `rich_editor.Host`:** Because `live.close` clears `h.win`, `h.native`, and `h.renderer` (`design.md:92`), store a private `retained_renderer: ^gm.Renderer` at `host_init` so `reconcile(user, renderer, snapshot)` can verify renderer identity (`design.md:93`) across zero-debt and partial-startup turns.
+4. **Keep `Service_View` non-failing when `!is_current(panel)`:** When `service_tick` fires before initial layout or after an edit invalidation (`!is_current(p)`), snapshot zero visible control records (without raising a reader error) so `.Continue` and `.Close` (e.g., deadline expiry before focus arrives) work normally while `.Down` fails as `.Invalid`.
+5. **Do not touch contract-stamped inputs during implementation:** `design.md`, `proofs/VideoHost.lean`, and `host.qnt` are hash-stamped in `.raven/video-host-contract.json` and checked by `verify.py`. Any change to those files requires a fresh proof and design-review pass.
