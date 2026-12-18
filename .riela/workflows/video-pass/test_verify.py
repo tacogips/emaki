@@ -12,23 +12,34 @@ from unittest.mock import patch
 
 
 def main():
-    Path(".raven").mkdir(exist_ok=True)
+    subprocess.run(["mise", "run", "builds:prepare"], check=True)
     source = Path(__file__).resolve()
     with tempfile.TemporaryDirectory(dir=".raven") as directory:
         root = Path(directory).resolve()
         verify = root / ".riela" / "workflows" / source.parent.name / "verify.py"
         verify.parent.mkdir(parents=True)
         shutil.copyfile(source.with_name("verify.py"), verify)
+        (root / "scripts").mkdir()
+        shutil.copyfile("scripts/raven_workflow.py", root / "scripts/raven_workflow.py")
+        external = root / "external builds"
+        external.mkdir()
+        (root / ".raven").symlink_to(external, target_is_directory=True)
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite"):
+            for case in ("valid", "home-mismatch", "build", "exit", "regression", "stale", "empty", "duplicate", "missing", "skip", "outside", "old", "linked", "redirect", "rewrite"):
                 calls = []
 
-                def run(command, *, env, **kwargs):
+                def run(command, *, env=None, **kwargs):
+                    if command == ["mise", "run", "builds:prepare"]:
+                        return subprocess.CompletedProcess(command, 0)
+                    if command == [".raven/raven", "home"]:
+                        home = root if case == "home-mismatch" else external
+                        return subprocess.CompletedProcess(command, 0, str(home) + "\n")
                     calls.append(command)
                     if "EMAKI_VIDEO_PASS_EVIDENCE" in env and case != "stale":
                         base = Path(env["EMAKI_VIDEO_PASS_EVIDENCE"])
+                        assert base.parent == external
                         groups = "lean vectors quint replay debug speed deps native mutations editor"
                         stages = {g: g + ".log" for g in groups.split()}
                         for log in stages.values():
@@ -64,7 +75,7 @@ def main():
                     runpy.run_path(str(verify), run_name="__main__")
                 gate = json.loads(output.getvalue())
                 expected = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/video_pass/check.py'], ['mise', 'run', 'verify:video-region', ':::', 'test:rich-editor', ':::', 'test:rich-paint']]
-                limit = 1 if case == "build" else 3 if case in ("valid", "regression") else 2
+                limit = 1 if case in ("build", "home-mismatch") else 3 if case in ("valid", "regression") else 2
                 if gate["passed"] is not (case == "valid") or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])

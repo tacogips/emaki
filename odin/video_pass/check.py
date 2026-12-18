@@ -8,7 +8,11 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RAVEN = ROOT / ".raven"
+sys.path.insert(0, str(ROOT / "cli"))
+from build_paths import active_home
+# Resolve the configured storage root only. Inspect every supplied component
+# below it with lstat so a linked run or ancestor cannot redirect evidence.
+RAVEN = active_home(ROOT)
 
 
 def evidence_directory(value):

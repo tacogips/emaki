@@ -13,6 +13,9 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "cli"))
+from build_paths import active_home
+RAVEN_HOME = active_home(ROOT)
 CHECK = ROOT / "odin/video_pass/check.py"
 
 
@@ -28,7 +31,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
         )
 
     def test_fresh_destination_reports_missing_tool_without_publishing(self):
-        raven = ROOT / ".raven"
+        raven = RAVEN_HOME
         with tempfile.TemporaryDirectory(prefix="video-pass-fresh-", dir=raven) as tmp:
             destination = Path(tmp)
             result = self.run_check(destination)
@@ -37,7 +40,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
             self.assertEqual(list(destination.iterdir()), [])
 
     def test_invalid_destinations_fail_without_manifest(self):
-        raven = ROOT / ".raven"
+        raven = RAVEN_HOME
         with tempfile.TemporaryDirectory(prefix="video-pass-boundary-", dir=raven) as tmp:
             base = Path(tmp)
             nonempty = base / "nonempty"
@@ -90,7 +93,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
         # would silently turn this "outside" fixture into an inside one.
         with tempfile.TemporaryDirectory(prefix="video-pass-outside-", dir="/tmp") as tmp:
             destination = Path(tmp)
-            self.assertNotIn(ROOT / ".raven", destination.parents)
+            self.assertNotIn(RAVEN_HOME, destination.parents)
             result = self.run_check(destination)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("strictly under .raven", result.stderr)
@@ -105,7 +108,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
             self.assertEqual(list(destination.iterdir()), [])
 
     def test_symlinked_ancestor_cannot_redirect_writes(self):
-        with tempfile.TemporaryDirectory(prefix="video-pass-ancestor-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="video-pass-ancestor-", dir=RAVEN_HOME) as tmp:
             base = Path(tmp)
             real = base / "real"
             real.mkdir()
@@ -119,7 +122,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
             self.assertEqual(list(destination.iterdir()), [])
 
     def test_hidden_existing_entry_prevents_publication(self):
-        with tempfile.TemporaryDirectory(prefix="video-pass-hidden-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="video-pass-hidden-", dir=RAVEN_HOME) as tmp:
             destination = Path(tmp)
             marker = destination / ".existing"
             marker.write_text("preserve", encoding="utf-8")
@@ -130,7 +133,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
             self.assertEqual(list(destination.iterdir()), [marker])
 
     def test_dangling_entry_makes_destination_nonempty(self):
-        with tempfile.TemporaryDirectory(prefix="video-pass-dangling-entry-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="video-pass-dangling-entry-", dir=RAVEN_HOME) as tmp:
             destination = Path(tmp)
             marker = destination / "dangling"
             marker.symlink_to(destination / "missing")
@@ -141,7 +144,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
             self.assertEqual(list(destination.iterdir()), [marker])
 
     def test_fresh_destination_does_not_touch_sibling(self):
-        with tempfile.TemporaryDirectory(prefix="video-pass-sibling-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="video-pass-sibling-", dir=RAVEN_HOME) as tmp:
             base = Path(tmp)
             destination = base / "evidence"
             destination.mkdir()
@@ -154,7 +157,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
             self.assertEqual(sibling.read_text(encoding="utf-8"), "sentinel")
 
     def test_missing_destination_is_not_created(self):
-        with tempfile.TemporaryDirectory(prefix="video-pass-missing-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="video-pass-missing-", dir=RAVEN_HOME) as tmp:
             destination = Path(tmp) / "missing" / "evidence"
             result = self.run_check(destination)
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -169,10 +172,10 @@ class EvidenceBoundaryTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         with self.assertRaisesRegex(ValueError, "must not contain NUL"):
-            module.evidence_directory(str(ROOT / ".raven") + "/bad\0name")
+            module.evidence_directory(str(RAVEN_HOME) + "/bad\0name")
 
     def test_checker_is_independent_of_callers_working_directory(self):
-        with tempfile.TemporaryDirectory(prefix="video-pass-cwd-", dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(prefix="video-pass-cwd-", dir=RAVEN_HOME) as tmp:
             destination = Path(tmp)
             env = os.environ.copy()
             env["EMAKI_VIDEO_PASS_EVIDENCE"] = str(destination)
@@ -188,7 +191,7 @@ class EvidenceBoundaryTests(unittest.TestCase):
 
 class StageTests(unittest.TestCase):
     def test_synthetic_complete_report_preserves_each_stage(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             folder = Path(tmp)
             suite = gates.Suite(folder)
             for name in gates.GROUPS:
@@ -205,7 +208,7 @@ class StageTests(unittest.TestCase):
             self.assertFalse((folder / ".pending").exists())
 
     def test_changed_inputs_prevent_publication(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             suite = gates.Suite(Path(tmp))
             with mock.patch.object(gates, "fingerprint", side_effect=[{"inputs": "before"}, {"inputs": "after"}]), \
                  mock.patch.object(suite, "proofs"), mock.patch.object(suite, "tests"), \
@@ -218,7 +221,7 @@ class StageTests(unittest.TestCase):
 
     def test_stage_runner_records_and_rejects_native_diagnostics(self):
         diagnostic = "DVTFilePathFSEvents: Failed to start fs event stream."
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             folder = Path(tmp)
             suite = gates.Suite(folder)
             command = [sys.executable, "-c", "print('ok'); print(%r)" % diagnostic]
@@ -237,7 +240,7 @@ class StageTests(unittest.TestCase):
             self.assertFalse((folder / "manifest.json").exists())
 
     def test_empty_stage_log_is_rejected(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             folder = Path(tmp)
             suite = gates.Suite(folder)
             for name in gates.GROUPS:
@@ -252,7 +255,7 @@ class StageTests(unittest.TestCase):
         # Python <3.11 has no hashlib.file_digest (e.g. system python3);
         # the fallback must produce the identical SHA-256, not fail.
         import hashlib
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             target = Path(tmp) / "data"
             data = b"video-pass fingerprint\x00" * 4096
             target.write_bytes(data)
@@ -262,7 +265,7 @@ class StageTests(unittest.TestCase):
                 self.assertEqual(gates.digest(target), expected)
 
     def test_named_test_run_adds_name_define(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             suite = gates.Suite(Path(tmp))
             captured = {}
             def fake_run(stage, args, *expected, **env):
@@ -298,7 +301,7 @@ class StageTests(unittest.TestCase):
                            ["baseline ok"], mutation=True)
 
     def test_old_log_fails_before_publication(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             folder = Path(tmp)
             suite = gates.Suite(folder)
             for name in gates.GROUPS:
@@ -310,7 +313,7 @@ class StageTests(unittest.TestCase):
             self.assertFalse((folder / "manifest.json").exists())
 
     def test_symlinked_stage_log_is_rejected(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             folder = Path(tmp)
             suite = gates.Suite(folder)
             for name in gates.GROUPS:
@@ -325,7 +328,7 @@ class StageTests(unittest.TestCase):
             self.assertFalse((folder / "manifest.json").exists())
 
     def test_hardlinked_stage_log_is_rejected(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             folder = Path(tmp)
             suite = gates.Suite(folder)
             for name in gates.GROUPS:
@@ -337,7 +340,7 @@ class StageTests(unittest.TestCase):
             self.assertFalse((folder / "manifest.json").exists())
 
     def test_missing_or_aliased_log(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             folder = Path(tmp)
             suite = gates.Suite(folder)
             with self.assertRaisesRegex(ValueError, "missing stages"):
@@ -349,7 +352,7 @@ class StageTests(unittest.TestCase):
             self.assertFalse((folder / "manifest.json").exists())
 
     def test_stage_log_must_be_a_relative_file_in_evidence_directory(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             base = Path(tmp)
             folder = base / "evidence"
             folder.mkdir()
@@ -381,7 +384,7 @@ class StageTests(unittest.TestCase):
         # Post-build pass: the kept editor binaries must exist, otherwise
         # the otool audit would silently skip every library. The first
         # (pre-build) pass tolerates their absence.
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             suite = gates.Suite(Path(tmp))
             suite.run = lambda *args, **kwargs: None
             with mock.patch.object(gates, "audit_raw_metal", return_value=[]):
@@ -393,7 +396,7 @@ class StageTests(unittest.TestCase):
     def test_verify_runs_editor_stage_in_both_counter_modes(self):
         # The post-build linked audit requires both editor-editor-true and
         # editor-editor-false; verify() must produce both binaries.
-        with tempfile.TemporaryDirectory(dir=ROOT / ".raven") as tmp:
+        with tempfile.TemporaryDirectory(dir=RAVEN_HOME) as tmp:
             suite = gates.Suite(Path(tmp))
             calls = []
             def fake_tests(*args, **kwargs):

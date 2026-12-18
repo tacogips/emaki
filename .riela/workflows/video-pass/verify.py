@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -19,8 +20,10 @@ def unique(pairs):
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 name = Path(__file__).parent.name
-base = root / ".raven"
-base.mkdir(exist_ok=True)
+sys.path.insert(0, str(root / "scripts"))
+from raven_workflow import prepare_storage
+prepare_storage()
+base = (root / ".raven").resolve(strict=True)
 log = base / (name + "-check.log")
 commands = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/video_pass/check.py']]
 regression = ['mise', 'run', 'verify:video-region', ':::', 'test:rich-editor', ':::', 'test:rich-paint']
@@ -31,6 +34,10 @@ with log.open("w") as out:
         for index, command in enumerate(commands):
             env = dict(os.environ, MISE_JOBS="1")
             if index == len(commands) - 1:
+                home = subprocess.run([".raven/raven", "home"], env=env, capture_output=True,
+                                      text=True, check=True, timeout=30).stdout.splitlines()
+                if len(home) != 1 or not Path(home[0]).is_absolute() or Path(home[0]).resolve(strict=True) != base:
+                    raise ValueError("Raven home changed during setup")
                 evidence = Path(tempfile.mkdtemp(prefix=name + ".", dir=base))
                 start = time.time_ns()
                 env["EMAKI_VIDEO_PASS_EVIDENCE"] = str(evidence)
@@ -76,6 +83,6 @@ with log.open("w") as out:
                                     stdout=out, stderr=subprocess.STDOUT, timeout=8200).returncode
             print("exit", status, file=out, flush=True)
             passed = status == 0
-    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
         print(error, file=out)
 print(json.dumps(dict(passed=passed, log=str(log))))
