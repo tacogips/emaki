@@ -11,3 +11,40 @@ models. The native entry points are still pending. Keep the live-window
 acceptance gate closed until a reviewed implementation is pinned and
 verified through an actual editor session. Never infer command completion
 from a timeout or discard from the return value of the draw hook.
+
+## Why the first model was rejected
+
+At `c13ba3b`, all five directed scenarios passed. A separate Quint run
+with seed 12345, 100 traces and 60 steps per trace satisfied `safe`.
+Counting traces with at least one accepted transition exposed a coverage
+gap. Only 41 started a batch, 11 reached authorization, one submitted and
+none published. All 100 closed. An invariant pass cannot establish that
+the simulation exercised the publication path.
+
+Reproduce with the checked-in model from that revision and a fresh
+directory from Raven. The counts exclude the initial state and rejected
+attempts. A trace is counted at most once for each operation.
+
+```sh
+set -eu
+home=$(.raven/raven home)
+d=$(mktemp -d "$home/video-host-initial.XXXXXXXX")
+git show c13ba3b:odin/video_host/host.qnt >"$d/host.qnt"
+mise exec -- sh -c 'cd "$1" && exec quint run host.qnt --backend rust --init init --step step --invariant safe --seed 12345 --max-samples 100 --n-traces 100 --max-steps 60 --out-itf video.itf.json' model "$d"
+python3 -B - "$d" <<'PY'
+import collections, json, pathlib, sys
+files = list(pathlib.Path(sys.argv[1]).glob("video*.itf.json"))
+assert len(files) == 100
+counts = collections.Counter()
+for path in files:
+    trace = json.loads(path.read_text())["states"][1:]
+    assert len(trace) == 60
+    counts.update({s["op"] for s in trace if s["accepted"]})
+    counts["publication"] += any(s["published"] for s in trace)
+print(counts)
+PY
+```
+
+Recheck the revised model with reached-state counts and directed
+witnesses for publication, rejection, stale outcomes and pending debt.
+Keep these historical counts separate from acceptance of a new model.
