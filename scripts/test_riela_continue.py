@@ -82,7 +82,7 @@ class Follow(unittest.TestCase):
                 Path(".raven").mkdir()
                 log = Path(".raven/previous.jsonl").resolve()
                 log.write_text("".join(json.dumps(e) + "\n" for e in expired("review")))
-                info = [f"n{Path.cwd()}\nn{log}\n", "riela workflow run flow"]
+                info = ["riela workflow run flow", f"n{Path.cwd()}\nn{log}\n", "riela workflow run flow"]
 
                 def launch(cmd, stdout, stderr):
                     self.assertEqual(cmd[:6], ["riela", "workflow", "run", "flow", "--entry-step", "verify"])
@@ -102,6 +102,16 @@ class Follow(unittest.TestCase):
                 self.assertIn("continuing flow-session-9 verify", (state / "monitor.log").read_text())
             finally:
                 os.chdir(original)
+
+
+    def test_foreign_live_workflow_is_rejected(self):
+        with patch("riela_continue.subprocess.check_output",
+                   return_value="riela workflow run flow --workflow-definition-dir /"):
+            with self.assertRaisesRegex(ValueError, "foreign workflow"):
+                follow("flow", 222)
+        for pid in (None, 0, 1, True):
+            with self.assertRaises(ValueError):
+                follow("flow", pid)
 
 
 class LocalTimeout(unittest.TestCase):
@@ -146,6 +156,7 @@ class LocalTimeout(unittest.TestCase):
                 events = failure("test")
                 events[-1][field] = val
                 self.assertIsNone(muse_quota("flow", events, source))
+            (root / ".riela/sessions").mkdir()
             log = root / ".raven/foo/run.jsonl"
             log.parent.mkdir(parents=True)
             log.write_text("".join(json.dumps(item) + "\n" for item in failure("test")))
@@ -161,7 +172,32 @@ class LocalTimeout(unittest.TestCase):
             prev = Path.cwd()
             try:
                 os.chdir(root)
-                with patch("riela_continue.subprocess.run", side_effect=launch) as run:
+                current = dict(workflowName="flow", sessionId="flow-session-10", status="failed",
+                               currentStepId="test", sessionStore=str(root / ".riela/sessions"))
+                with patch("riela_continue.subprocess.run", side_effect=launch) as run, patch(
+                        "riela_continue.subprocess.check_output") as latest:
+                    with self.assertRaises(ValueError):
+                        follow("flow", 2, terminal=log)
+                    for change in (dict(status="running"), dict(sessionId="flow-session-11"),
+                                   dict(currentStepId="implement"), dict(sessionStore="elsewhere")):
+                        latest.return_value = json.dumps(dict(current, **change))
+                        with self.assertRaises(ValueError):
+                            follow("flow", None, terminal=log)
+                    latest.return_value = json.dumps(current)
+                    def replace(*args, **kwargs):
+                        content = log.read_bytes()
+                        log.unlink()
+                        log.write_bytes(content)
+                        return json.dumps(current)
+                    latest.side_effect = replace
+                    with self.assertRaisesRegex(ValueError, "changed evidence"):
+                        follow("flow", None, terminal=log)
+                    latest.side_effect = None
+                    (nodes / "node-test.json").write_text(json.dumps(dict(muse, variables=None)))
+                    with self.assertRaisesRegex(ValueError, "variables"):
+                        follow("flow", None, terminal=log)
+                    (nodes / "node-test.json").write_text(json.dumps(muse))
+                    run.assert_not_called()
                     with self.assertRaises(SystemExit) as result:
                         follow("flow", None, terminal=log)
                     self.assertEqual(result.exception.code, 0)
