@@ -1,5 +1,8 @@
 """Launch the actual test as a supervised child and hand it AppKit activation once."""
 
+from contextlib import contextmanager
+import fcntl
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -24,19 +27,52 @@ def build(directory, *, compile_odin=None):
     return app
 
 
+@contextmanager
+def exclusive(argv, timeout):
+    """Serialize foreground children across checkouts within the caller's budget."""
+    deadline = time.monotonic() + timeout
+    # Use the shared build directory inode. No global scratch or stale lock file.
+    root = Path(os.environ.get("ODIN_BUILD_ROOT") or Path.home() / ".builds" / "odin")
+    root = root.expanduser().resolve()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                time.sleep(min(0.05, remaining))
+        if time.monotonic() >= deadline:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        yield deadline
+    finally:
+        os.close(fd)
+
+
 def run(app, argv, *, timeout, cwd, env):
     """Match subprocess.run(capture_output=True) including the real exit status.
 
     LaunchServices opens only the helper. It never opens test data or logs.
     Hold the child PID until the helper has finished, even for early exits.
     """
-    deadline = time.monotonic() + timeout
+    with exclusive(argv, timeout) as deadline:
+        return _run(app, argv, cwd, env, deadline)
+
+
+def _run(app, argv, cwd, env, deadline):
     with tempfile.TemporaryFile(dir=app.parent) as out, tempfile.TemporaryFile(dir=app.parent) as err:
         with subprocess.Popen(argv, cwd=cwd, env=env, stdout=out, stderr=err) as child:
             try:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, 0)
                 subprocess.run(["/usr/bin/open", "-W", "-n", app, "--args", str(child.pid)],
-                               timeout=min(12, deadline - time.monotonic()), check=True)
-                status = child.wait(timeout=deadline - time.monotonic())
+                               timeout=min(12, remaining), check=True)
+                status = child.wait(timeout=max(0, deadline - time.monotonic()))
             except BaseException:
                 child.kill()
                 child.wait()

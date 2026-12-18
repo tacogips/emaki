@@ -138,6 +138,7 @@ record :: proc(e: Event, kind: Event_Kind, emission_id: u64 = 0) {
 drop_sample :: proc(st: ^Stream_State, sample: rawptr) {
 	if sample == nil {return}
 	when COUNTERS {sample_event(st, sample, .SampleOut)}
+	if st.diag != nil {diag_add(&st.diag.live_samples, -1)}
 	release_obj(sample)
 }
 

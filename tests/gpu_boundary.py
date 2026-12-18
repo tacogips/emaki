@@ -7,7 +7,20 @@ SHADERS = {".metal", ".metallib", ".air"}
 SOURCE_EXTENSIONS = {".odin", ".m", ".mm", ".c", ".cc", ".cpp", ".h", ".hpp", ".swift"}
 
 ROOT = Path(__file__).resolve().parents[1]
+# A native view from the window host is still a Gekko-owned drawable.
+# Odin can send the same selector through Objective-C without a Metal import.
+DRAWABLE = (
+    r'drawableSize|setDrawableSize|currentDrawable|currentRenderPassDescriptor|'
+    r'nextDrawable|colorPixelFormat|framebufferOnly|'
+    r'autoResizeDrawable|setAutoResizeDrawable|setColorPixelFormat|setFramebufferOnly'
+)
 TOKENS = re.compile(
+    rf'->\s*(?:{DRAWABLE})\b|'
+    # Allow casts and calls in the receiver, but stop at the first top-level
+    # string so a later title argument cannot be mistaken for the selector.
+    rf'\b(?:objc_send|objc_find_selector|sel_registerName)\s*\('
+    rf'(?:[^;()"]|\((?:[^;()]|\([^;()]*\))*\))*"(?:{DRAWABLE}):?"|'
+    rf'@selector\(\s*(?:{DRAWABLE}):?\s*\)|'
     r'gekko[/:]metal\b|vendor:darwin/Metal\w*|metal_stdlib|\bMTL\.\w+|'
     r'\b(?:CAMetal\w+|MTL[A-Z]\w*|MetalKit|MetalPerformanceShaders\w*)\b|'
     r'(?:framework:|system:|-framework\s+|@import\s+|\bimport\s+|#[ \t]*(?:include|import)\s*[<"]|/)Metal(?:\b|\.framework)|'
@@ -47,6 +60,15 @@ def check_detector():
         (".odin", 'import backend "emaki:gekko/metal"'),
         (".odin", 'foreign import api "framework:Metal"'),
         (".odin", 'device->commandBuffer()'),
+        (".odin", 'view->setDrawableSize({width, height})'),
+        (".odin", 'view-> currentDrawable()'),
+        (".odin", 'intrinsics.objc_send(nil, view, "setDrawableSize:", size)'),
+        (".odin", 'ObjC.sel_registerName("currentRenderPassDescriptor")'),
+        (".odin", 'intrinsics.objc_send(nil, cast(^NS.Object)v, "setDrawableSize:", size)'),
+        (".odin", 'intrinsics.objc_send(nil, host.view(), "currentDrawable")'),
+        (".odin", 'intrinsics.objc_send(nil, view_at(index()), "nextDrawable")'),
+        (".odin", 'intrinsics.objc_find_selector("setDrawableSize:")'),
+        (".m", '@selector(setDrawableSize:)'),
         (".m", '#import <Metal/Metal.h>'),
         (".mm", 'auto layer = [CAMetalLayer layer];'),
         (".swift", 'import Metal'),
@@ -55,7 +77,10 @@ def check_detector():
     ):
         if not scan(suffix, sample):
             raise SystemExit(f"GPU detector missed {suffix} {sample}")
-    for sample in ('import ui "emaki:gekko/ui"', 'import "../metalview"', 'name = "Metal"', 's := "->commandBuffer"'):
+    for sample in ('import ui "emaki:gekko/ui"', 'import "../metalview"', 'name = "Metal"', 's := "->commandBuffer"',
+                   'label := "drawableSize"', 'v->drawableSizeHint()', 'v->bounds()',
+                   'intrinsics.objc_send(nil, v, "setTitle:", "drawableSize")',
+                   'intrinsics.objc_send(nil, v, "bounds")\nlabel := "drawableSize"'):
         if scan(".odin", sample):
             raise SystemExit(f"GPU detector rejected {sample}")
 

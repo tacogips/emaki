@@ -1,0 +1,1 @@
+Read .riela/workflows/audio-tail/README.md before acting. Astra: write design.md and proofs/Tail.lean under odin/media_playback/audio_tail. Prove concrete rational bounds and last-slot arithmetic. Map these to production, independent track evidence and the failure controls. On retry inspect audio-tail-prove.log and design-review.md. Do not implement yet.

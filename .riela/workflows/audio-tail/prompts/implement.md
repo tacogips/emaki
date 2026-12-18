@@ -1,0 +1,1 @@
+Read .riela/workflows/audio-tail/README.md before acting. Ember: implement the approved fixture, integration, independent controls, gate assertions and notes. On retry inspect the latest .raven/audio-tail-verify.log plus reviews, address failures and retain existing controls. Write audio_tail/implementation.md. Do not edit design or proofs.

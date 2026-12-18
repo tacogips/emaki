@@ -14,6 +14,8 @@ foreign import objc_lib {
 	"system:CoreMedia.framework",
 }
 foreign import cv_fw "system:CoreVideo.framework"
+foreign import cm_fw "system:CoreMedia.framework"
+foreign import cf_fw "system:CoreFoundation.framework"
 
 CMTime :: struct {
 	value:     i64,
@@ -25,6 +27,31 @@ CMTime :: struct {
 CGAffineTransform :: struct {
 	a, b, c, d, tx, ty: f64,
 }
+
+// AudioStreamBasicDescription (CoreAudioTypes, 40 bytes on arm64): offsets
+// 0 sample rate, 8 format id, 12 flags, 16 bytes/packet, 20 frames/packet,
+// 24 bytes/frame, 28 channels, 32 bits/channel, 36 reserved (zero).
+ASBD :: struct {
+	sample_rate:      f64,
+	format_id:        u32,
+	format_flags:     u32,
+	bytes_per_packet: u32,
+	frames_per_packet: u32,
+	bytes_per_frame:  u32,
+	channels:         u32,
+	bits_per_channel: u32,
+	reserved:         u32,
+}
+
+// CMSampleTimingInfo (72 bytes): duration, presentation time, decode time.
+Sample_Timing :: struct {
+	duration: CMTime,
+	pts:      CMTime,
+	dts:      CMTime,
+}
+
+// kCMTimeInvalid is the zero CMTime (value 0, timescale 0, flags 0).
+cmtime_invalid :: CMTime{0, 0, 0, 0}
 
 foreign objc_lib {
 	objc_msgSend :: proc "c" (self, op: rawptr, #c_vararg args: ..any) ---
@@ -41,6 +68,55 @@ foreign cv_fw {
 	CVPixelBufferGetBaseAddress :: proc "c" (buf: rawptr) -> rawptr ---
 	CVPixelBufferGetBytesPerRow :: proc "c" (buf: rawptr) -> uintptr ---
 	CVPixelBufferRelease :: proc "c" (buf: rawptr) ---
+}
+
+// Odin dev-2026-12 models CoreMedia.CVImageBufferRef as an empty
+// struct. The C ABI takes a pointer. Use typed function pointers so this
+// fixture can also link with clients importing vendor:darwin/CoreMedia.
+@(private)
+Image_Description :: proc "c" (alloc, image: rawptr, out: ^rawptr) -> i32
+@(private)
+Image_Sample :: proc "c" (alloc, image, desc: rawptr, timing: ^Sample_Timing, out: ^rawptr) -> i32
+
+foreign cm_fw {
+	CMVideoFormatDescriptionCreate :: proc "c" (alloc: rawptr, codec: u32, w, h: i32, ext: rawptr, out: ^rawptr) -> i32 ---
+	CMAudioFormatDescriptionCreate :: proc "c" (
+		alloc: rawptr,
+		asbd: ^ASBD,
+		layout_size: uintptr,
+		layout: rawptr,
+		cookie_size: uintptr,
+		cookie: rawptr,
+		ext: rawptr,
+		out: ^rawptr,
+	) -> i32 ---
+	CMSampleBufferCreateReady :: proc "c" (
+		alloc: rawptr,
+		data: rawptr,
+		desc: rawptr,
+		num_samples: i64,
+		num_timing: i64,
+		timing: ^Sample_Timing,
+		num_sizes: i64,
+		sizes: ^uintptr,
+		out: ^rawptr,
+	) -> i32 ---
+	CMBlockBufferCreateWithMemoryBlock :: proc "c" (
+		struct_alloc: rawptr,
+		memory_block: rawptr,
+		block_length: uintptr,
+		block_alloc: rawptr,
+		custom_source: rawptr,
+		offset: uintptr,
+		data_length: uintptr,
+		flags: u32,
+		out: ^rawptr,
+	) -> i32 ---
+	CMBlockBufferReplaceDataBytes :: proc "c" (src: rawptr, dst: rawptr, offset: uintptr, length: uintptr) -> i32 ---
+}
+
+foreign cf_fw {
+	CFRelease :: proc "c" (obj: rawptr) ---
 }
 
 PIXEL_FORMAT_BGRA :: u32(0x42475241)
@@ -126,6 +202,24 @@ send3 :: proc "contextless" (self: rawptr, name: cstring, a, b, c: rawptr) -> ra
 	return f(self, sel(name), a, b, c)
 }
 
+@(private)
+send_void :: proc "contextless" (self: rawptr, name: cstring) {
+	f := cast(proc "c" (rawptr, rawptr))entry()
+	f(self, sel(name))
+}
+
+@(private)
+send1_void :: proc "contextless" (self: rawptr, name: cstring, a: rawptr) {
+	f := cast(proc "c" (rawptr, rawptr, rawptr))entry()
+	f(self, sel(name), a)
+}
+
+@(private)
+send2_void :: proc "contextless" (self: rawptr, name: cstring, a, b: rawptr) {
+	f := cast(proc "c" (rawptr, rawptr, rawptr, rawptr))entry()
+	f(self, sel(name), a, b)
+}
+
 // appendPixelBuffer:withPresentationTime: with the CMTime passed by value and a
 // Darwin BOOL result.
 @(private)
@@ -162,7 +256,7 @@ mutable_dict :: proc "contextless" () -> rawptr {
 
 @(private)
 dict_set :: proc "contextless" (d, key, value: rawptr) {
-	send2(d, "setObject:forKey:", value, key)
+	send2_void(d, "setObject:forKey:", value, key)
 }
 
 // A global block literal for finishWritingWithCompletionHandler:. Completion is
@@ -195,6 +289,9 @@ init_finish_block :: proc() -> bool {
 		return false
 	}
 	isa, found := dynlib.symbol_address(lib, "_NSConcreteGlobalBlock")
+	// Balanced with the load above. libSystem is the dyld shared cache and
+	// stays resident, so the block isa remains valid after unloading.
+	dynlib.unload_library(lib)
 	if !found || isa == nil {
 		return false
 	}

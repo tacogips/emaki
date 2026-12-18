@@ -140,8 +140,10 @@ Cancel :: struct {
 	impl: rawptr,
 }
 
-// Interrupt wakes one blocked provider call. `signal` may run on any thread and
-// must be callable repeatedly; `release` drops the retained reference once.
+// Interrupt wakes one blocked provider call cooperatively. `signal` may run on
+// any thread and must be callable repeatedly; it only publishes cancellation
+// (a local read can finish after a signal). `release` drops the retained
+// reference once. Neither callback touches the native reader.
 Interrupt :: struct {
 	ctx:     rawptr,
 	signal:  proc(ctx: rawptr),

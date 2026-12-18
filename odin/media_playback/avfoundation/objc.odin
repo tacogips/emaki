@@ -199,6 +199,23 @@ send2_b :: proc "contextless" (self: rawptr, name: cstring, a, b: rawptr) -> boo
 	return f(self, sel(name), a, b) != 0
 }
 
+// Void sends for methods with no result (cancelReading, addOutput:,
+// setObject:forKey:): never cast through an invented pointer return.
+send_void :: proc "contextless" (self: rawptr, name: cstring) {
+	f := cast(proc "c" (rawptr, rawptr))msg_entry()
+	f(self, sel(name))
+}
+
+send1_void :: proc "contextless" (self: rawptr, name: cstring, a: rawptr) {
+	f := cast(proc "c" (rawptr, rawptr, rawptr))msg_entry()
+	f(self, sel(name), a)
+}
+
+send2_void :: proc "contextless" (self: rawptr, name: cstring, a, b: rawptr) {
+	f := cast(proc "c" (rawptr, rawptr, rawptr, rawptr))msg_entry()
+	f(self, sel(name), a, b)
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 
@@ -258,7 +275,7 @@ mutable_dict :: proc "contextless" () -> rawptr {
 }
 
 dict_set :: proc "contextless" (d, key, value: rawptr) {
-	send2(d, "setObject:forKey:", value, key)
+	send2_void(d, "setObject:forKey:", value, key)
 }
 
 file_url :: proc "contextless" (path: cstring) -> rawptr {

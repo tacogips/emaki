@@ -1,0 +1,2 @@
+Read .riela/workflows/audio-tail/README.md before acting. Neon: check design and proof transcript against production timing, native API ownership, real media, independent duration validation, risk of false positives and existing checks. Write only audio_tail/design-review.md.
+Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"actionable findings"}} using true only on explicit approval.

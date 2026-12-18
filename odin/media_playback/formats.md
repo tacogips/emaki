@@ -12,6 +12,16 @@ the session scans from zero to recover slot 9, and the next end seek opens
 slot 9 directly. This covers an inaccurate duration without requiring an
 audio track. Run `mise run verify:media-playback` for the provider suite.
 
+The [audio tail test](native_smoke/audio_tail.odin) covers the same seek
+against a real two-track movie: ten H.264 frames over one second plus 2.2
+seconds of linear PCM audio. The provider must report the 1000 ms video
+duration (never the asset duration), a seek to 2200 ms must end on slot 9
+with no recovery, and a repeated seek must reuse the cached exact end. An
+independent `AVAssetReader` pass checks both track durations, sample counts
+and the decoded PCM waveform. `audio_tail/controls.py` additionally proves
+the probe check fails when the provider is mutated to substitute the asset
+duration, in an isolated copy, for both build modes.
+
 Rational timestamps are bounded: inputs, reduced differences and sums, and every value compared by the
 selector must satisfy `|num|, den < 2^62`, otherwise the provider returns `Overflow`.
 
@@ -62,8 +72,8 @@ implemented and tested on macOS only.
 | Seek | A fresh reader starts at the beginning on every open and scans linearly to the requested slot with constant storage and a cancellation check per sample, discarding earlier samples without converting them. Cost is linear in the seek position. The pixels equal sequential decode. |
 | EOF | When the reader reports `completed` the final sample ends at its positive sample duration. If missing, use the exact video track end relative to its start when later than the final sample. Otherwise use one grid interval. It never extends to an audio tail. Past-the-end seek is an immediate sticky `EOF`; the driver's recovery handles it. |
 | Errors | A nil sample consults reader status: completed drains covered slots, failed is `Decode`, cancelled follows the token (`Cancelled` if latched, otherwise `Decode`), unexplained nil is `Decode`. Provider text is never borrowed. |
-| Cancellation | One retained interrupt (the reader) is registered before the first read; its `signal` calls `cancelReading`. Close unregisters and drains it before releasing the reader. |
-| Memory | At most four live converted buffers per stream; one held and one incoming native sample; no full-frame scratch. Frames from one sample share an immutable refcounted backing, released by the nonblocking `Frame.release`. Each probe, open, read, close and interrupt callback runs in its own autorelease pool. |
+| Cancellation | Cooperative only. A separate non-native interrupt cell (owner reference plus transferred callback reference, sticky atomic stop) is registered before the first read; `signal` publishes stop and never calls `cancelReading`, so a local read can finish after a signal and is then discarded. Only the opening thread operates on or releases the reader: close first drains the interrupt, then issues one `cancelReading` on the owner only if status is still Reading, then releases once. |
+| Memory | At most four live converted buffers per stream; one held and one incoming native sample; no full-frame scratch. Frames from one sample share an immutable refcounted backing, released by the nonblocking `Frame.release`. Each probe, open, read, close and interrupt callback runs in its own autorelease pool. The interrupt cell holds no reader or stream pointer and is freed by its final reference drop. |
 
 ## Deviations
 

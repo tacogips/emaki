@@ -505,6 +505,7 @@ main :: proc() {
 	// End-to-end through the session and a real rich.Video row.
 	session_smoke(a_path)
 	tail_smoke(a_path)
+	audio_tail_smoke(dir)
 
 	check(avfoundation.native_balance() == balance0, "native handles balanced after all streams closed")
 
