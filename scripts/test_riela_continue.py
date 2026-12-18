@@ -129,6 +129,12 @@ class LocalTimeout(unittest.TestCase):
         ]
 
     def test_quota_switch_only_on_exhaustion(self):
+        self.check_switch(live=False)
+
+    def test_live_quota_switch_with_custom_log(self):
+        self.check_switch(live=True)
+
+    def check_switch(self, live):
         with scratch_run() as tmp:
             root = Path(tmp).resolve()
             source = root / ".riela/workflows/flow"
@@ -199,7 +205,26 @@ class LocalTimeout(unittest.TestCase):
                     (nodes / "node-test.json").write_text(json.dumps(muse))
                     run.assert_not_called()
                     with self.assertRaises(SystemExit) as result:
-                        follow("flow", None, terminal=log)
+                        if live:
+                            previous = log.with_name("previous.jsonl")
+                            previous.write_bytes(log.read_bytes())
+                            with self.assertRaisesRegex(ValueError, "checkout-local"):
+                                follow("flow", None, terminal=previous)
+                            custom = root / ".raven/long path with spaces/definitions"
+                            import shutil
+                            shutil.copytree(source, custom / "flow")
+                            cmd = f"riela workflow run flow --workflow-definition-dir {custom} -o jsonl"
+                            latest.reset_mock()
+                            latest.side_effect = [cmd, f"n{root}\nn{previous}\n", cmd, json.dumps(current)]
+                            try:
+                                with patch("riela_continue.os.kill", side_effect=ProcessLookupError):
+                                    follow("flow", 333)
+                            finally:
+                                latest.side_effect = None
+                                for i in (0, 2):
+                                    self.assertEqual(latest.call_args_list[i].args[0][:2], ["ps", "-ww"])
+                        else:
+                            follow("flow", None, terminal=log)
                     self.assertEqual(result.exception.code, 0)
                     with self.assertRaises(FileExistsError):
                         follow("flow", None, terminal=log)

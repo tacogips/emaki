@@ -158,8 +158,8 @@ def check_latest(name, session, entry, store):
         raise ValueError("failed session is no longer current")
 
 
-def stopped_evidence(log):
-    if (not log.is_file() or log.is_symlink() or log.name != "run.jsonl"
+def stopped_evidence(log, *, supervised=False):
+    if (not log.is_file() or log.is_symlink() or (not supervised and log.name != "run.jsonl")
             or not log.resolve(strict=True).is_relative_to(Path(".raven").resolve(strict=True))):
         raise ValueError("expected a checkout-local Raven log")
     st = log.stat()
@@ -178,15 +178,15 @@ def follow(name, pid, *, terminal=None):
         if (terminal.parent / "definitions" / name / "workflow.json").is_file():
             defs = terminal.parent / "definitions"
     else:
-        raw_cmd = subprocess.check_output(["ps", "-p", str(pid), "-o", "command="], text=True).strip()
+        raw_cmd = subprocess.check_output(["ps", "-ww", "-p", str(pid), "-o", "command="], text=True).strip()
         cmd = raw_cmd.split()
         if "--workflow-definition-dir" in raw_cmd:
-            matches = re.findall(r"(?:^| )--workflow-definition-dir(?: |=)(.+?)(?= --|$)", raw_cmd)
+            matches = re.findall(r"(?:^| )--workflow-definition-dir(?: |=)(.+?)(?= -[a-zA-Z-]|$)", raw_cmd)
             if len(matches) != 1:
                 raise ValueError("ambiguous workflow definitions")
             defs = Path(matches[0])
     if defs.resolve(strict=True) != Path(".riela/workflows").resolve() and not defs.resolve().is_relative_to(
-            Path(".raven").resolve(strict=True)):
+            Path(".raven").resolve()):
         raise ValueError("foreign workflow definitions")
     source = defs / name
     if not source.resolve(strict=True).is_relative_to(defs.resolve()) or any(p.is_symlink() for p in source.rglob("*")):
@@ -206,7 +206,7 @@ def follow(name, pid, *, terminal=None):
         else:
             files = subprocess.check_output(["lsof", "-a", "-p", str(pid), "-d", "cwd,1", "-Fn"], text=True)
             cwd, log = [Path(s[1:]) for s in files.splitlines() if s.startswith("n")]
-            if raw_cmd != subprocess.check_output(["ps", "-p", str(pid), "-o", "command="], text=True).strip():
+            if raw_cmd != subprocess.check_output(["ps", "-ww", "-p", str(pid), "-o", "command="], text=True).strip():
                 raise ValueError("process changed")
             owned = cmd[1:4] == ["workflow", "run", name] or (
                 cmd[1:3] == ["session", "resume"] and len(cmd) >= 4
@@ -244,7 +244,7 @@ def follow(name, pid, *, terminal=None):
             if fallback:
                 observed = (observed.st_dev, observed.st_ino, observed.st_size,
                             observed.st_mtime_ns, observed.st_ctime_ns)
-                if observed != stopped_evidence(log):
+                if observed != stopped_evidence(log, supervised=True):
                     raise ValueError("changed evidence")
                 if claim.exists():
                     raise FileExistsError(claim)
@@ -252,7 +252,7 @@ def follow(name, pid, *, terminal=None):
                     prepared = Path(temp) / "prepared"
                     terra_copy(source, prepared / "definitions")
                     check_latest(name, session, entry, events[-1].get("sessionStore"))
-                    if stopped_evidence(log) != observed or original != signature(source):
+                    if stopped_evidence(log, supervised=True) != observed or original != signature(source):
                         raise ValueError("changed evidence or workflow")
                     prepared.rename(claim)
                 defs = claim / "definitions"
