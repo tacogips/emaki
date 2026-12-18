@@ -42,6 +42,27 @@ def run(log, command, required=None, **extra):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
 
+def live_window(log, binary):
+    print('$', binary, '--live', file=log, flush=True)
+    result = subprocess.run([str(binary), '--live'], timeout=60,
+                            env={**os.environ, 'MTL_DEBUG_LAYER': '1'},
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = result.stdout
+    print(text, 'exit', result.returncode, file=log, flush=True)
+    if result.returncode or 'Metal API Validation Enabled' not in text or re.search(
+            r'validate[^\n]*error|failed assertion|GPU Fault|Command buffer execution failed', text, re.I):
+        raise ValueError('native video window failed or lacks Metal validation')
+    lines = [line for line in text.splitlines() if 'VIDEO_HOST_WINDOW_OK' in line]
+    match = re.fullmatch(
+        r'VIDEO_HOST_WINDOW_OK first=([0-9]+) second=([0-9]+) submitted=([0-9]+) '
+        r'finished=([0-9]+) failed=0 detached=1', lines[0]) if len(lines) == 1 else None
+    if not match:
+        raise ValueError('missing or ambiguous native video window evidence')
+    first, second, submitted, finished = map(int, match.groups())
+    if first == second or max(first, second) >= 2**64 or not 2 <= submitted < 2**32 or finished != submitted:
+        raise ValueError('native playback did not advance or retire all commands')
+
+
 def verify(base, log, prove):
     stamp = base / 'video-host-contract.json'
     if prove:
@@ -81,6 +102,9 @@ def verify(base, log, prove):
                 r'^Finished [1-9]\d* tests? in .*All tests were successful\.', MTL_DEBUG_LAYER='1')
         run(log, ['odin', 'run', PKG+'/consumer', *flags, '-out:'+str(out / ('consumer-'+mode))],
             r'^VIDEO_HOST_CONSUMER_OK$', MTL_DEBUG_LAYER='1')
+        binary = out / ('native-' + mode)
+        run(log, ['odin', 'build', PKG+'/consumer', *flags, '-out:'+str(binary)])
+        live_window(log, binary)
     run(log, [raven, 'quint', 'test', PKG+'/host.qnt', 'safe', '100', '60', '12345'],
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
     controls = out / 'controls'

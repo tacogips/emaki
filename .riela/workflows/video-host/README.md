@@ -83,3 +83,25 @@ unrelated failures or timeouts as successful controls. Print
 VIDEO_HOST_CONTROLS_OK alone only after success. Neon audits the full
 change against cf39bf5, including all production hooks, evidence and logs.
 Read .raven/video-host-verify.log and review.md on retries.
+
+### Supervised acceptance protocol
+
+The coordinator runs the consumer without arguments for the offscreen
+oracle and again with `--live` in a separate process with a 60-second
+deadline. Implement both modes in consumer. Normal mode retains the
+VIDEO_HOST_CONSUMER_OK contract above. The live invocation must use
+video_host.run_window, a real panel and the generated local movie. No
+activation override, desktop capture, global input or user files. Use the
+reviewed service callback for control hits and close. The live mode must
+fail on any missing condition, including a missing focus/input path,
+fallback-only frames, service failure, timeout, unreleased loans or a
+failed window result. Use real terminal published Display_Stamp.slot
+values from two distinct decoded times on the same attachment. Finish
+retirement and detach, then print exactly one evidence line of this form
+with actual unsigned decimal values replacing the placeholders.
+
+    VIDEO_HOST_WINDOW_OK first=<slot> second=<slot> submitted=<count> finished=<count> failed=0 detached=1
+
+The submission count must be at least two and all commands must finish.
+Keep other diagnostics separate. Only the supervised verifier may open a
+window. Offscreen evidence by itself cannot satisfy live acceptance.

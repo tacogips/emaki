@@ -24,12 +24,13 @@ class Admission(unittest.TestCase):
         self.addCleanup(context.stop)
 
     def test_proof_must_be_current(self):
-        with patch.object(verify, 'run') as run:
+        with patch.object(verify, 'run') as run, patch.object(verify, 'live_window') as live:
             with self.assertRaises(FileNotFoundError):
                 verify.verify(self.root, self.log, False)
             verify.verify(self.root, self.log, True)
             self.assertEqual(run.call_count, 2)
             verify.verify(self.root, self.log, False)
+            self.assertEqual(live.call_count, 2)
             for name in verify.DESIGN:
                 path = self.pkg / name
                 path.write_text('changed')
@@ -56,6 +57,25 @@ class Admission(unittest.TestCase):
         with patch.object(verify, 'run', side_effect=lambda *_args: (self.pkg / 'file').touch()):
             with self.assertRaisesRegex(ValueError, 'inputs changed'):
                 verify.verify(self.root, self.log, True)
+
+    def test_live_window_requires_fresh_presentations_and_drain(self):
+        banner = "Metal API Validation Enabled\n"
+        line = "VIDEO_HOST_WINDOW_OK first=0 second=6 submitted=4 finished=4 failed=0 detached=1"
+        ok = banner + line
+        for code, text in ((0, ok), (1, ok), (0, line), (0, banner + "VIDEO_HOST_CONSUMER_OK"),
+                           (0, ok + "\n" + line), (0, ok.replace("second=6", "second=0")),
+                           (0, ok.replace("finished=4", "finished=3")),
+                           (0, ok.replace("=4", "=1")), (0, ok.replace("failed=0", "failed=1")),
+                           (0, ok.replace("detached=1", "detached=0")), (0, ok + "\nGPU Fault")):
+            with self.subTest(code=code, text=text), patch.object(
+                    subprocess, "run", return_value=subprocess.CompletedProcess([], code, text)) as launch:
+                if code == 0 and text == ok:
+                    verify.live_window(self.log, "consumer")
+                    self.assertEqual(launch.call_args.args[0], ["consumer", "--live"])
+                    self.assertEqual(launch.call_args.kwargs["timeout"], 60)
+                else:
+                    with self.assertRaises(ValueError):
+                        verify.live_window(self.log, "consumer")
 
     def test_consumer_requires_gpu_validation(self):
         ok = "Metal API Validation Enabled\nVIDEO_HOST_CONSUMER_OK\n"
