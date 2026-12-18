@@ -221,23 +221,24 @@ def stage_quint_replay():
                                      "-vet", f"-out:{replay_bin}"])
     expect(code == 0, f"replay build failed: {out[-1500:]}")
     code, out = run("replay-all", [replay_bin, *[str(t) for t in traces]])
-    expect(code == 0 and "Replayed 8 traces" in out, f"directed replay failed: {out[-1500:]}")
+    expect(code == 0 and out.strip() == "Replayed 8 traces", f"directed replay failed: {out[-1500:]}")
     # Tamper one expected field: post.releases in the last state.
     src = trace_dir / "earlyTest.itf.json"
     trace = json.loads(src.read_text(encoding="utf-8"))
     last = trace["states"][-1]
-    post = last["st"]["post"]
+    post = last["post"]
     post["releases"] = bump_int(post["releases"])
     tampered = EVIDENCE / "tampered.itf.json"
     tampered.write_text(json.dumps(trace), encoding="utf-8")
     code, out = run("replay-tampered", [replay_bin, tampered])
-    expect(code != 0, "tampered trace unexpectedly replayed")
-    expect("STATE_MISMATCH" in out and "field post" in out,
+    expect(code == 1, f"tampered replay unexpected exit {code}")
+    expect(f"step {len(trace['states']) - 1} action {last['op']} kind STATE_MISMATCH" in out and "field post:" in out,
            f"tamper mismatch must name the post field: {out[-1500:]}")
     malformed = EVIDENCE / "malformed.itf.json"
     malformed.write_text("{ not json", encoding="utf-8")
     code, out = run("replay-malformed", [replay_bin, malformed])
-    expect(code != 0, "malformed trace unexpectedly replayed")
+    expect(code == 1 and "step 0 action - kind PARSE" in out,
+           f"malformed replay must report a parse failure: exit={code}: {out[-1500:]}")
 
 
 def stage_odin_tests():
