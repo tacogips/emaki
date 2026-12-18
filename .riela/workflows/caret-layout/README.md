@@ -39,3 +39,21 @@ report median and p95. Require removal of the redundant shaping and improvement
 of the first-pass median on both long corpora. Record any end-to-end regression.
 Print BOUNDARY_LAYOUT_OK exactly once after all checks pass. Preserve existing
 rich-layout and Rust oracle suites. Give evidence paths relative to Raven home.
+
+## Exact-size validation on the reviewed Gekko revision
+
+Preserve the independently reviewed native_segment_boundaries split. The byte
+ceiling belongs to caret extraction, after control substitution. At exactly
+16 MiB retain the full supplementary-scalar case and check real boundary
+extraction, endpoints, ownership and counts. Test one byte over through
+native_segment_begin. Keep the full styled typesetter path in normal and
+mixed-script integration tests. In a separate diagnostic on macOS, a 16 MiB
+input reached CTTypesetterCreateWithAttributedString and returned nil in both
+builds. Native remains a genuine failure and must never count as layout success.
+Repeated U+10400 at this size spent over an hour searching fallback ranges.
+Do not bypass CoreText limits or claim this branch resolves fallback latency.
+
+Finish the missing check.py, baseline comparison, controls and implementation
+notes against the current pinned dependencies. Use the recorded baseline
+revision for unchanged probes. Check all existing tests including the exact
+ceiling and overflow, and require complete evidence before approval.
