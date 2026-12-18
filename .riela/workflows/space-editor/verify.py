@@ -48,8 +48,9 @@ def verify(base, log, prove):
     out = Path(tempfile.mkdtemp(dir=base, prefix='space-editor.'))
     print('Evidence', out, file=log, flush=True)
     raven = '.raven/raven'
-    run(log, [raven, 'lean', 'prove', PKG+'/proofs/SpaceEditor.lean'],
-        r'^axiom audit ok: .*Space\.lean .*\b[1-9]\d* theorems?\b')
+    source = PKG + '/' + DESIGN[1]
+    run(log, [raven, 'lean', 'prove', source],
+        r'^axiom audit ok: ' + re.escape(source) + r' .*\b[1-9]\d* theorems?\b')
     run(log, [raven, 'quint', 'check', PKG+'/editor.qnt'])
     if prove:
         unchanged(before, snapshot(ROOT, INPUTS))

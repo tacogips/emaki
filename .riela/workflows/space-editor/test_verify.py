@@ -41,6 +41,17 @@ class Admission(unittest.TestCase):
                 verify.verify(self.root, self.log, True)
             self.assertFalse((self.root / 'space-editor-contract.json').exists())
 
+    def test_proof_marker_names_exact_source(self):
+        with patch.object(verify, 'run') as run:
+            verify.verify(self.root, self.log, True)
+        _, command, pattern = run.call_args_list[0].args
+        expected = verify.PKG + '/' + verify.DESIGN[1]
+        self.assertEqual(command[-1], expected)
+        line = 'axiom audit ok: ' + expected + ' (21 declarations, 4 theorems, only standard axioms)'
+        self.assertRegex(line, pattern)
+        self.assertNotRegex(line.replace(expected, 'odin/space/proofs/Space.lean'), pattern)
+        self.assertNotRegex(line.replace('4 theorems', '0 theorems'), pattern)
+
     def test_mid_run_change(self):
         with patch.object(verify, 'run', side_effect=lambda *_args: (self.pkg / 'file').touch()):
             with self.assertRaisesRegex(ValueError, 'inputs changed'):
