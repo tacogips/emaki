@@ -99,7 +99,7 @@ Fixture :: struct {
 }
 
 @(private = "file")
-fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool) -> (f: ^Fixture) {
+fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool, text: string = FIXTURE_HOP_NATIVE) -> (f: ^Fixture) {
 	f = new(Fixture)
 	raw := intrinsics.objc_send(^AK.View, (^AK.View)(cls), "alloc")
 	f.view = rawptr(intrinsics.objc_send(^AK.View, raw, "initWithFrame:", NS.Rect{{0, 0}, {360, 200}}))
@@ -111,7 +111,7 @@ fixture_make :: proc(t: ^testing.T, cls: NS.Class, vim_on: bool) -> (f: ^Fixture
 	h.fs.dirfd = -1
 	cfg := editor.config_default()
 	cfg.vim_enabled = vim_on
-	if err := editor.engine_init(&h.eng, FIXTURE_HOP_NATIVE, cfg, h.allocator); err != .None {
+	if err := editor.engine_init(&h.eng, text, cfg, h.allocator); err != .None {
 		testing.fail_now(t, "engine_init failed")
 	}
 	ui.window_init(&h.scene, h.allocator)
@@ -884,4 +884,101 @@ test_native_hop_two_hosts_are_isolated :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.h.hop_own, hr.Own{code = 38, valid = true}) // only its own start is recorded
 	h_key(b.view, "\x1b", 53, 0)
 	testing.expect_value(t, h_phase(b.h), hop.Phase.Idle)
+}
+
+// Vim status-bar host exclusions on the windowless native fixture (Vim on):
+// pointer/scroll deliveries inside the bar never reach the editor, a drag
+// that enters the bar loses capture instead of extending the selection,
+// tracked-geometry mismatches force re-preparation, and a suspended
+// (zero-size) geometry blocks Vim key dispatch before the engine.
+@(test)
+test_native_vim_status_host_exclusions :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true, FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE + FIXTURE_HOP_NATIVE)
+	defer fixture_destroy(f)
+	h := f.h
+
+	// Geometry prepares and is tracked with the Vim bar present.
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect(t, h.geometry_valid && h.geometry_present, "tracked Vim geometry")
+	_, layout, lerr := host_params(h, h.metrics)
+	testing.expect_value(t, lerr, metalview.Error.None)
+	testing.expect(t, layout.present && layout.editor.height > 0 && layout.editor.height < layout.logical.y, "split with a bar")
+	bar_y := layout.editor.height + 5
+	testing.expect(t, status_bar_hit(layout, 10, bar_y), "probe point is in the bar")
+
+	sel0 := editor.engine_selection(&h.eng)
+	rev0 := editor.engine_revision(&h.eng)
+
+	// Pointer deliveries in the bar are inert (Edit mode: synthetic events pass the smoke filter).
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Down, x = 10, y = bar_y})
+	testing.expect(t, !h.view.adapter.dragging, "bar press did not capture")
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = 10, y = bar_y})
+	host_pointer(nil, h, window.Pointer{kind = .Up, x = 10, y = bar_y})
+	h.mode = .Smoke
+	testing.expect_value(t, editor.engine_selection(&h.eng), sel0)
+	testing.expect_value(t, editor.engine_revision(&h.eng), rev0)
+
+	// Scroll in the bar does not move the editor.
+	scroll0 := editor.engine_scroll_top(&h.eng)
+	h.smoke.injecting = true
+	wheel := window.Scroll{x = f64(h.view.content.left) + 50, y = bar_y, dy = -60, precise = true}
+	host_scroll(nil, h, wheel)
+	testing.expect_value(t, editor.engine_scroll_top(&h.eng), scroll0)
+	wheel.y = f64(h.view.content.top) + 20
+	host_scroll(nil, h, wheel)
+	testing.expect(t, editor.engine_scroll_top(&h.eng) > scroll0, "same delta scrolls inside the editor")
+	wheel.dy = 60
+	host_scroll(nil, h, wheel)
+	h.smoke.injecting = false
+	testing.expect_value(t, editor.engine_scroll_top(&h.eng), scroll0)
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+
+	// An editor Down at a measured offset selects there (the smoke Select pattern).
+	x1, top, hh, ok1 := point_of_offset(h, 1)
+	testing.expect(t, ok1, "geometry for offset 1")
+	x2, _, _, ok2 := point_of_offset(h, 2)
+	testing.expect(t, ok2 && x2 != x1, "distinct point for drag re-entry")
+	ey := f64(top + hh * 0.5)
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
+	h.mode = .Smoke
+	testing.expect(t, h.view.adapter.dragging, "editor press acquired capture")
+	sel1 := editor.engine_selection(&h.eng)
+	testing.expect(t, sel1.anchor == 1 && sel1.head == 1, "editor Down selected offset 1")
+
+	// Dragging into the bar cancels capture; the selection is not extended there.
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = bar_y})
+	testing.expect(t, !h.view.adapter.dragging, "drag into the bar cancelled capture")
+	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x2) + 0.25, y = ey})
+	testing.expect(t, !h.view.adapter.dragging, "drag re-entry did not restore capture")
+	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+	host_pointer(nil, h, window.Pointer{kind = .Up, x = f64(x2) + 0.25, y = ey})
+	h.mode = .Smoke
+	testing.expect_value(t, editor.engine_selection(&h.eng), sel1)
+
+	// A tracked-metrics mismatch (one backing pixel) forces re-preparation and retracks.
+	h.metrics.pixel_w += 1
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect_value(t, h.geometry_metrics.pixel_w, h.metrics.pixel_w)
+	testing.expect(t, h.geometry_valid && h.geometry_present, "retracked after mismatch")
+	h.metrics.pixel_w -= 1
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+
+	// Zero-size (suspended) geometry blocks Vim dispatch before the engine.
+	saved := h.metrics
+	h.metrics = window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99}
+	h_key(f.view, "i", 34, 0)
+	snap, _ := editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Normal)
+	h.metrics = saved
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	h_key(f.view, "i", 34, 0)
+	snap, _ = editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Insert)
+	h_key(f.view, "\x1b", 53, 0)
 }

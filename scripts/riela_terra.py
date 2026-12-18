@@ -1,4 +1,4 @@
-"""Start migrations on Terra. Existing Sonnet sessions can retry once on quota failure."""
+"""Use Ember for normal implementation and Terra for scoped, behavior-preserving refactors."""
 import argparse
 import json
 import os
@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import time
 
-TERRA = "gpt-6.1-terra"
+IMPLEMENTER = "muse-ember-1.1"
 LIMIT = re.compile(
     r"\busage_limit(?:_reached|_exceeded)?\b|"
     r"(?:you['’]ve (?:hit|reached) (?:your|the) (?:weekly |session |claude )?(?:usage )?limit|"
@@ -75,9 +75,29 @@ def prepare(source, dest, step):
         if path.exists():
             node = json.loads(path.read_text())
             if sonnet(node):
-                node.update(executionBackend="codex-agent", model=TERRA)
+                node.update(executionBackend="muse-agent", model=IMPLEMENTER, effort="high")
                 (dest / "nodes" / path.name).write_text(json.dumps(node, indent=2) + "\n")
     return True
+
+
+def prepare_refactor(source, dest):
+    """Override only an Ember implementation. Keep native Neon optimization roles."""
+    rel = Path("nodes/node-implement.json")
+    if not (source / rel).is_file():
+        raise SystemExit("refactor mode requires an implement node")
+    node = json.loads((source / rel).read_text())
+    if (node.get("id"), node.get("executionBackend"), node.get("model")) != (
+            "implement", "muse-agent", IMPLEMENTER):
+        raise SystemExit("refactor mode only overrides a standard Ember implementation")
+    shutil.copytree(source, dest)
+    node.update(executionBackend="codex-agent", model="gpt-6.1-terra", effort="high")
+    (dest / rel).write_text(json.dumps(node, indent=2) + "\n")
+    prompt = (dest / node["promptTemplateFile"]).resolve(strict=True)
+    if not prompt.is_relative_to(dest.resolve()):
+        raise SystemExit("implementation prompt must be inside the workflow")
+    prompt.write_text(prompt.read_text().replace("Muse Ember 1.1", "GPT 6.1 Terra") +
+                      "\nKeep this refactor local. Preserve observable behavior and public APIs. "
+                      "Verify equivalence and report measurements for any claimed speedup.\n")
 
 
 def retry_entry(workflow, failed_step):
@@ -113,6 +133,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("workflow")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--refactor", action="store_true",
+                      help="Use Terra high for a small optimization of existing code")
     mode.add_argument("--sonnet-first", action="store_true", help="Try the original workflow with one quota retry")
     mode.add_argument("--watch", type=int, help="PID of the existing Riela JSONL writer")
     parser.add_argument("--log", type=Path)
@@ -142,14 +164,18 @@ def main():
         code = 0 if last.get("status") == "completed" else 1
     else:
         log = args.log or Path(tempfile.mkdtemp(dir=root, prefix=name + ".")) / "run.jsonl"
+        if args.refactor:
+            overlay = Path(tempfile.mkdtemp(dir=root, prefix=name + "-refactor."))
+            prepare_refactor(defs / name, overlay / name)
+            return run(name, overlay, log)
         if not args.sonnet_first:
             source = defs / name
             for step in ("implement", "test"):
                 node = source / "nodes" / f"node-{step}.json"
                 if node.exists() and sonnet(json.loads(node.read_text())):
-                    overlay = Path(tempfile.mkdtemp(dir=root, prefix=name + "-terra."))
+                    overlay = Path(tempfile.mkdtemp(dir=root, prefix=name + "-ember."))
                     if not prepare(source, overlay / name, step):
-                        raise SystemExit("workflow changed while preparing Terra")
+                        raise SystemExit("workflow changed while preparing Ember")
                     defs = overlay
                     break
             return run(name, defs, log)
@@ -164,7 +190,7 @@ def main():
     retry.mkdir()  # atomic claim, even if two monitors observed the same failed session
     if not prepare(defs / name, retry / name, step):
         raise SystemExit("failed node is not pinned to Sonnet")
-    print(session, "Sonnet quota exhausted, switching to", TERRA, flush=True)
+    print(session, "Sonnet quota exhausted, switching to", IMPLEMENTER, flush=True)
     entry = retry_entry(retry / name, step)
     return run(name, retry, retry / "run.jsonl", "--entry-step", entry)
 

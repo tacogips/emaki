@@ -45,6 +45,19 @@ Complete_Result :: enum u8 {
 
 Slot_Set :: bit_set[0 ..< SLOT_COUNT]
 
+// Decide one display wake after accounting for outstanding frames. Invalid
+// viewports retain panel damage but cannot retain an obsolete capacity wake.
+display_wake :: proc(f: ^Frames, valid, dirty, fresh: bool) -> bool {
+	if !valid {f.deferred = false; return false}
+	occupied := frames_occupied(f)
+	if occupied >= SLOT_COUNT {
+		if dirty || fresh {f.deferred = true}
+		return false
+	}
+	if f.deferred {f.deferred = false; return true}
+	return (dirty && occupied == 0) || fresh
+}
+
 frames_reserve :: proc(f: ^Frames) -> (int, bool) {
 	if f.closing || f.failed || f.next_inc == max(u64) {
 		return -1, false

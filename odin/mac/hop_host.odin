@@ -194,7 +194,9 @@ hop_do_start :: proc(h: ^Host, chord: hr.Chord) {
 		return
 	}
 	h.hop_stats.starts += 1
-	st := hr.apply(&h.hop, .Start, chord, 0, prepare_params(h.metrics))
+	params, _, perr := host_params(h, h.metrics)
+	if perr != .None { hop_cancel(h); return }
+	st := hr.apply(&h.hop, .Start, chord, 0, params)
 	hop_settle(h, st)
 }
 
@@ -204,7 +206,9 @@ hop_do_feed :: proc(h: ^Host, r: rune) {
 		return
 	}
 	h.hop_stats.feeds += 1
-	st := hr.apply(&h.hop, .Feed, .None, r, prepare_params(h.metrics))
+	params, _, perr := host_params(h, h.metrics)
+	if perr != .None { hop_cancel(h); return }
+	st := hr.apply(&h.hop, .Feed, .None, r, params)
 	hop_settle(h, st)
 }
 

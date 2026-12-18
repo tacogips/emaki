@@ -68,7 +68,7 @@ Media_Ctx :: struct {
 	calls:    int,
 }
 
-patterned_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^rp.Media_Request) -> bool {
+patterned_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^rp.Media_Draw) -> bool {
 	ctx := (^Media_Ctx)(user)
 	ctx.calls += 1
 	slot := request.slot

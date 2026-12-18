@@ -14,12 +14,23 @@ import "../editor"
 import "../editor_scene"
 import "../heightmap"
 import "../metalview"
+import vs "../vim_status"
 import ime "../../vendor/gekko/ime"
 import ui "../../vendor/gekko/ui"
 import window "../../vendor/gekko/window"
 import msync "sync"
 
 CARET_RECT_WIDTH :: f32(1)
+
+// Test window membership before narrowing: tiny negative coordinates can round
+// to negative zero in f32 and otherwise appear to lie on a zero-height seam.
+// Seam membership itself is tested after narrowing, on the same f32 value the
+// editor pointer/scroll handlers receive, so a point just below the seam in
+// f64 that rounds up to it in f32 is excluded from the editor pane.
+status_bar_hit :: proc(layout: vs.Split_Result, x, y: f64) -> bool {
+	return layout.present && x >= 0 && x < layout.logical.x && y >= 0 &&
+		y < layout.logical.y && f32(y) >= f32(layout.editor.height)
+}
 
 committed_shaper :: proc(h: ^Host) -> editor_scene.Shaper {
 	return editor_scene.Shaper{user = &h.view.ctx, hit = metalview.shaper_hit, measure = metalview.shaper_measure}
@@ -30,17 +41,47 @@ prepare_params :: proc(m: window.Metrics) -> metalview.Prepare_Params {
 	return metalview.Prepare_Params{logical = {m.width, m.height}, pixels = {m.pixel_w, m.pixel_h}, viewport = r, bounds = r}
 }
 
-// Makes the committed geometry current for the last published metrics.
-ensure_ready :: proc(h: ^Host) -> bool {
-	if !h.have_metrics || .View not_in h.up || !window.metrics_valid(h.metrics) {
-		return false
-	}
-	p := prepare_params(h.metrics)
-	if h.view.committed && metalview.geometry_fresh(&h.view, p) {
-		return true
-	}
-	err := metalview.prepare(&h.view, p)
-	return err == .None && h.view.committed
+// The same narrowed split is used for the scene and the status pass.
+host_params :: proc(h: ^Host, m: window.Metrics) -> (metalview.Prepare_Params, vs.Split_Result, metalview.Error) {
+ p := prepare_params(m)
+ _, present := editor.engine_vim_snapshot(&h.eng)
+ layout, err := vs.split({m.width, m.height}, {m.pixel_w, m.pixel_h}, present)
+ if err == .Suspended { return p, {}, .Suspended }
+ if err != .None || !window.metrics_valid(m) { return p, {}, .Bad_Input }
+ p.viewport = ui.Rect{0, 0, f32(layout.editor.width), f32(layout.editor.height)}
+ p.bounds = p.viewport
+ return p, layout, .None
+}
+
+refresh_geometry :: proc(h: ^Host) -> metalview.Error {
+ if !h.have_metrics || .View not_in h.up { return .Not_Ready }
+ p, layout, err := host_params(h, h.metrics)
+ if err == .Suspended { h.geometry_valid = false; return metalview.prepare(&h.view, p) }
+ if err != .None { h.geometry_valid = false; return err }
+ // Reuse committed geometry only when the tracked successful presence and
+ // metrics still match: narrowing or the scale tolerance in geometry_fresh
+ // can hide a change that still requires re-preparation. A host cache that
+ // was never populated (for example, after the first draw) cannot satisfy
+ // metrics_same against zero metrics, so it re-prepares once instead.
+ if h.view.committed && metalview.geometry_fresh(&h.view, p) && h.geometry_valid &&
+    h.geometry_present == layout.present && window.metrics_same(h.geometry_metrics, h.metrics) {
+  h.geometry_valid = true; h.geometry_present = layout.present; h.geometry_metrics = h.metrics
+  return .None
+ }
+ err = metalview.prepare(&h.view, p)
+ if err != .None || !h.view.committed { h.geometry_valid = false; return err }
+ h.geometry_valid = true; h.geometry_present = layout.present; h.geometry_metrics = h.metrics
+ return .None
+}
+ensure_ready :: proc(h: ^Host) -> bool { return refresh_geometry(h) == .None }
+
+reveal_after_edit :: proc(h: ^Host) {
+ _, present := editor.engine_vim_snapshot(&h.eng)
+ if h.have_metrics && (present || (h.geometry_valid && h.geometry_present)) {
+  err := refresh_geometry(h)
+  if err != .None { if err != .Suspended { diag(h, "geometry refresh failed: %v", err) }; return }
+ }
+ editor.engine_scroll_to_caret(&h.eng)
 }
 
 // View-local (top-left origin) position of a document byte: x of the caret, row top and
@@ -110,8 +151,17 @@ host_caret_hook :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Re
 		}
 		x1 = px
 	}
-	// An empty request still gets a narrow caret rectangle.
-	r, rok := screen_rect(h, f64(x0), f64(top), f64(max(x1 - x0, CARET_RECT_WIDTH)), f64(hh))
+	// Clip Vim IME rectangles to the committed content, including the upper pane.
+	width := max(x1 - x0, CARET_RECT_WIDTH)
+	_, present := editor.engine_vim_snapshot(&h.eng)
+	if present {
+		c := metalview.committed_content(&h.view)
+		right, bottom := min(x0 + width, c.left + c.width), min(top + hh, c.top + c.height)
+		x0 = max(x0, c.left); top = max(top, c.top)
+		width = right - x0; hh = bottom - top
+		if width <= 0 || hh <= 0 { return {}, lo, false }
+	}
+	r, rok := screen_rect(h, f64(x0), f64(top), f64(width), f64(hh))
 	if !rok {
 		return {}, lo, false
 	}
@@ -140,7 +190,8 @@ host_hit_hook :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (offset: int, 
 	c := metalview.committed_content(&h.view)
 	scroll := editor.engine_scroll_top(&h.eng)
 	// Outside the text content area: gutter, margins and beyond are not hits.
-	if fx < c.left || fx > c.left + c.width || fy < c.top || fy > c.top + c.height {
+	_, present := editor.engine_vim_snapshot(&h.eng)
+	if fx < c.left || fy < c.top || (present && (fx >= c.left + c.width || fy >= c.top + c.height)) || (!present && (fx > c.left + c.width || fy > c.top + c.height)) {
 		return 0, false
 	}
 	hm := editor.engine_heightmap(&h.eng)

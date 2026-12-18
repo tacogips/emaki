@@ -133,6 +133,7 @@ prepare :: proc(v: ^View, p: Prepare_Params) -> (err: Error) {
 	if v == nil || !v.ready {
 		return .Not_Ready
 	}
+	if v.in_pass_hook {return .Bad_Input}
 	if !v.eng.ready || !gm.ready(v.renderer) || !v.painter.ready {
 		return .Not_Ready
 	}
@@ -485,6 +486,7 @@ encode :: proc(
 	if v == nil || !v.ready {
 		return {}, .Not_Ready
 	}
+	if v.in_pass_hook {return {}, .Bad_Input}
 	if !v.committed {
 		return {}, .Not_Prepared
 	}

@@ -12,20 +12,33 @@ from unittest.mock import patch
 
 
 def main():
-    Path(".raven").mkdir(exist_ok=True)
     source = Path(__file__).resolve()
-    with tempfile.TemporaryDirectory(dir=".raven") as directory:
+    scripts = source.parents[3] / "scripts"
+    scratch = subprocess.check_output(["python3", "-B", str(scripts / "odin_paths.py")], text=True).strip()
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="run.") as directory:
         root = Path(directory).resolve()
         verify = root / ".riela" / "workflows" / source.parent.name / "verify.py"
+        (root / "scripts").symlink_to(scripts, target_is_directory=True)
         verify.parent.mkdir(parents=True)
         shutil.copyfile(source.with_name("verify.py"), verify)
         previous = Path.cwd()
         os.chdir(root)
         try:
-            for case in ("valid", "build", "exit", "regression", "rejected", "invalid", "nonbool", "stale", "empty", "duplicate", "missing", "skip", "outside"):
+            for case in ("valid", "bad_home", "linked", "build", "exit", "regression", "rejected", "invalid", "nonbool", "stale", "empty", "duplicate", "missing", "skip", "outside"):
+                if case == "linked":
+                    target = root / "external builds"
+                    (root / ".raven").rename(target)
+                    (root / ".raven").symlink_to(target, target_is_directory=True)
                 calls = []
 
                 def run(command, *, env, **kwargs):
+                    if command == [".raven/raven", "home"]:
+                        value = "relative" if case == "bad_home" else str((root / ".raven").resolve())
+                        return subprocess.CompletedProcess(command, 0, stdout=value + "\n")
+                    if not calls:
+                        if case == "valid" and (root / ".raven").exists():
+                            raise AssertionError("created local storage before the build")
+                        (root / ".raven").mkdir(exist_ok=True)
                     calls.append(command)
                     if "RIELA_VIDEO_EVIDENCE" in env and case != "stale":
                         base = Path(env["RIELA_VIDEO_EVIDENCE"])
@@ -53,11 +66,15 @@ def main():
 
                 output = io.StringIO()
                 with patch("subprocess.run", run), contextlib.redirect_stdout(output):
-                    runpy.run_path(str(verify), run_name="__main__")
+                    try:
+                        runpy.run_path(str(verify), run_name="__main__")
+                    except SystemExit as exc:
+                        if exc.code != 0 or case not in ("build", "bad_home"):
+                            raise
                 gate = json.loads(output.getvalue())
                 expected = [['mise', 'run', 'build:port-raven'], ['mise', 'exec', '--', 'python', '-B', 'odin/video_source/region/check.py'], ['python3', '-B', '.riela/workflows/video-source/verify.py']]
-                limit = 1 if case == "build" else 3 if case in ("valid", "regression", "rejected", "invalid", "nonbool") else 2
-                if gate["passed"] is not (case == "valid") or calls != expected[:limit]:
+                limit = 1 if case in ("build", "bad_home") else 3 if case in ("valid", "linked", "regression", "rejected", "invalid", "nonbool") else 2
+                if gate["passed"] is not (case in ("valid", "linked")) or calls != expected[:limit]:
                     raise AssertionError((case, calls, gate))
                 print(case, gate["passed"])
         finally:

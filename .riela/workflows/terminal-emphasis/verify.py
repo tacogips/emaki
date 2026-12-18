@@ -2,10 +2,14 @@
 import json
 import os
 from pathlib import Path
+import sys
 import subprocess
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import prepare_storage
+
 log = Path(".raven/terminal-emphasis-workflow.log")
-log.parent.mkdir(exist_ok=True)
+prepare_storage()
 commands = [
     ["run", "build:port-raven"],
     ["exec", "--", "python", "-B", "odin/terminal/emphasis/check.py"],

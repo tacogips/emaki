@@ -42,6 +42,24 @@ irect_to_rect :: proc(r: rl.IRect, origin: [2]f64) -> gpu.Rect {
 	return gpu.Rect{f64(r.x) + origin.x, f64(r.y) + origin.y, f64(r.w), f64(r.h)}
 }
 
+// media_placement preserves the full slot while clipping its visible pixels.
+// Invalid raw/published pairs are distinct from valid but invisible placements.
+// The mask is already in window coordinates and includes the viewport and panel clips.
+media_placement :: proc(raw, published: rl.IRect, origin: [2]f64, mask: gpu.Rect, logical: [2]f64, pixels: [2]int) -> (slot, clip: gpu.Rect, box: gpu.Pixel_Box, valid, visible: bool) {
+	slot = irect_to_rect(raw, origin)
+	p := irect_to_rect(published, origin)
+	if !rect_finite(slot) || !rect_finite(p) || rect_empty(slot) || rect_empty(p) ||
+	   p.x < slot.x || p.y < slot.y || p.x + p.width > slot.x + slot.width || p.y + p.height > slot.y + slot.height {
+		return {}, {}, {}, false, false
+	}
+	if !rect_finite(mask) {
+		return {}, {}, {}, false, false
+	}
+	clip = rect_intersect(rect_intersect(slot, p), mask)
+	box, visible = rect_pixel_box(clip, logical.x, logical.y, pixels.x, pixels.y)
+	return slot, clip, box, true, visible
+}
+
 view_rect_to_rect :: proc(r: rl.Rect, origin: [2]f64) -> gpu.Rect {
 	return gpu.Rect{f64(r.x) + origin.x, f64(r.y) + origin.y, f64(r.w), f64(r.h)}
 }

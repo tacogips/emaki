@@ -17,6 +17,7 @@ import NS "core:sys/darwin/Foundation"
 import "../editor"
 import hop "../hop"
 import "../metalview"
+import vs "../vim_status"
 import gm "../../vendor/gekko/gpu"
 import ime "../../vendor/gekko/ime"
 import window "../../vendor/gekko/window"
@@ -42,6 +43,8 @@ release_slot :: proc(h: ^Host, s: ^Frame_Slot) {
 		s.block->release()
 		s.block = nil
 	}
+	s.has_status = false
+	s.status_ticket = {}
 	s.tok = {}
 	s.meta = {}
 	intrinsics.atomic_store_explicit(&s.state, SLOT_FREE, .Release)
@@ -59,6 +62,9 @@ token_complete :: proc(h: ^Host, tok: metalview.Frame_Token, ok: bool) {
 
 finish_slot :: proc(h: ^Host, s: ^Frame_Slot, ok: bool) {
 	token_complete(h, s.tok, ok)
+	if s.has_status && vs.retire(&h.vim_bar, s.status_ticket) != .None {
+		diag(h, "status retirement failed"); h.failed = true; h.leaked = true
+	}
 	if h.pending_frames > 0 {
 		h.pending_frames -= 1
 	}
@@ -109,6 +115,9 @@ drain_slots :: proc(h: ^Host, in_draw_seq: u32 = 0) {
 			if abandoned {
 				// Never committed: no completion will ever arrive for this buffer.
 				token_complete(h, s.tok, false)
+				if s.has_status && vs.retire(&h.vim_bar, s.status_ticket) != .None {
+					diag(h, "status abandonment failed"); h.failed = true; h.leaked = true
+				}
 				if h.pending_frames > 0 {
 					h.pending_frames -= 1
 				}
@@ -162,8 +171,12 @@ free_slot :: proc(h: ^Host) -> ^Frame_Slot {
 // Prepares the committed frame for these metrics; requests scene focus once the first
 // commit exists (focus changes are part of the next frame's stamp).
 ensure_prepared :: proc(h: ^Host, m: window.Metrics) -> metalview.Error {
-	p := prepare_params(m)
+	p, _, perr := host_params(h, m)
+	if perr == .Suspended { return metalview.prepare(&h.view, p) }
+	if perr != .None { return perr }
 	for _ in 0 ..< 2 {
+		p, _, perr = host_params(h, m)
+		if perr != .None { return perr }
 		if !h.view.committed || metalview.needs_redraw(&h.view, p) {
 			if err := metalview.prepare(&h.view, p); err != .None {
 				return err
@@ -244,7 +257,9 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	// Recheck any Hop session against the live facts after the reprepare and before
 	// exposure: a stale session is removed so this very frame already shows the latest state.
-	params := prepare_params(f.metrics)
+	params, layout, perr := host_params(h, f.metrics)
+	if perr != .None { return false }
+	if !metalview.geometry_fresh(&h.view, params) { return retain_damage(h) && window.defer_frame(w) }
 	hop.controller_sync(&h.hop, params)
 	hop_present_in_draw(h)
 	// One scene, one drawable, one command buffer: the controller encodes the base editor frame
@@ -256,7 +271,33 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		h.hop_stats.retire_defers += 1
 		return retain_damage(h) && window.defer_frame(w)
 	}
+	status_ticket: vs.Ticket
+	status_owned := false
+	defer if status_owned {
+		cancel_status(h, status_ticket)
+	}
+	ctx: Status_Hook_Context
+	if layout.present {
+		if .Vim_Status not_in h.up {
+			if err := vs.init(&h.vim_bar, h.renderer, h.allocator); err != .None { fail(h, "status init failed: %v", err); return false }
+			h.up += {.Vim_Status}
+		}
+		snap, present := editor.engine_vim_snapshot(&h.eng)
+		if !present { return retain_damage(h) && window.defer_frame(w) }
+		slot_index := -1
+		for i in 0..<MAX_SLOTS { if slot == &h.slots[i] { slot_index = i; break } }
+		ticket, err := vs.prepare_bar(&h.vim_bar, slot_index, snap, vs.default_theme(), layout)
+		if err != .None { fail(h, "status preparation failed: %v", err); return false }
+		status_ticket = ticket
+		status_owned = true
+		ctx = Status_Hook_Context{presenter = &h.vim_bar, ticket = ticket, logical = layout.logical, pixels = layout.pixels}
+		if metalview.set_pass_hook(&h.view, status_hook, rawptr(&ctx)) != .None { fail(h, "status hook installation failed"); return false }
+	}
 	tok, herr, eerr := hop.controller_encode(&h.hop, f.command_buffer, f.pass, target, params)
+	if layout.present {
+		if metalview.clear_pass_hook(&h.view) != .None { fail(h, "status hook cleanup failed"); if eerr == .None && herr == .None { token_complete(h, tok, false) }; return false }
+	}
+
 	if eerr != .None {
 		// Base failures return no token (pre-encode skips defer, nothing was submitted).
 		if eerr == .Suspended {
@@ -278,6 +319,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, "hop overlay failed: %v", herr)
 		return false
 	}
+	if layout.present && (!ctx.called || ctx.err != .None) { token_complete(h, tok, false); fail(h, "status emission failed: %v", ctx.err); return false }
 	hop_present_in_draw(h) // an encode that dropped a stale session already drew the base only
 	// Marked-text underline overlay in its own load pass over the composited target.
 	quads: [MAX_OVERLAY_QUADS]gm.Quad
@@ -295,9 +337,12 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		gm.end_overlay(enc)
 	}
 
-	if !register_frame(h, slot, tok, f.sequence, f.metrics, f.command_buffer) {
+	if !register_frame(h, slot, tok, f.sequence, f.metrics, f.command_buffer, status_ticket, status_owned, ctx.stats) {
+		status_owned = false
 		return false
 	}
+
+	status_owned = false
 
 	// Approximate syntax rows remain: one coalesced follow-up through the existing
 	// deferred-damage timer (never a draw-callback request, never when exact).
@@ -311,24 +356,44 @@ real_block :: proc(slot: ^Frame_Slot) -> ^NS.Block {
 	return NS.Block_createLocalWithParam(slot, slot_complete)
 }
 
+cancel_status :: proc(h: ^Host, ticket: vs.Ticket) {
+	if vs.cancel(&h.vim_bar, ticket) != .None {
+		diag(h, "status cancellation failed")
+		h.failed = true
+		h.leaked = true
+	}
+}
+
 block_factory: Block_Factory = real_block
 
 // Publishes one encoded frame. The completion block is created first: a failure leaves no
 // counter, sequence or slot metadata behind and completes the token exactly once as failed.
 // `cmd` may be nil only when the factory fails (tests).
-register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, seq: u32, m: window.Metrics, cmd: ^gm.Command) -> bool {
+register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, seq: u32, m: window.Metrics, cmd: ^gm.Command, ticket: vs.Ticket = {}, has_status: bool = false, stats: vs.Emit_Stats = {}) -> bool {
 	blk := block_factory(slot)
 	if blk == nil || cmd == nil {
 		if blk != nil {blk->release()}
 		token_complete(h, tok, false)
+		if has_status { cancel_status(h, ticket) }
 		fail(h, "cannot create the GPU completion block")
 		return false
+	}
+	if !gm.on_complete(cmd, blk) {
+		blk->release(); token_complete(h, tok, false)
+		if has_status { cancel_status(h, ticket) }
+		fail(h, "cannot register GPU completion"); return false
+	}
+	if has_status && vs.register(&h.vim_bar, ticket) != .None {
+		blk->release(); token_complete(h, tok, false); cancel_status(h, ticket)
+		fail(h, "cannot register status frame"); return false
 	}
 	// From here the token is owned by the slot.
 	h.frames_encoded += 1
 	h.pending_frames += 1
 	h.last_seq = seq
 	sel := editor.engine_selection(&h.eng)
+	slot.status_ticket = ticket
+	slot.has_status = has_status
 	slot.tok = tok
 	slot.meta = Frame_Meta {
 		seq       = seq,
@@ -346,10 +411,11 @@ register_frame :: proc(h: ^Host, slot: ^Frame_Slot, tok: metalview.Frame_Token, 
 		hop_live  = h.hop_view.live,
 		hop_used  = h.hop_view.used,
 		hop_sel   = {sel.anchor, sel.head},
+		status_present = has_status,
+		status = stats if has_status else {},
 	}
 	slot.block = blk
 	intrinsics.atomic_store_explicit(&slot.state, SLOT_ENCODED, .Release)
-	_ = gm.on_complete(cmd, blk) // both validated before publishing the slot
 	return true
 }
 
@@ -363,4 +429,21 @@ schedule_refinement :: proc(h: ^Host, pending: bool, retain: proc(h: ^Host) -> b
 		_ = retain(h)
 	}
 	return true
+}
+
+Status_Hook_Context :: struct {
+ presenter: ^vs.Presenter,
+ ticket: vs.Ticket,
+ logical: [2]f64,
+ pixels: [2]int,
+ called: bool,
+ err: vs.Error,
+ stats: vs.Emit_Stats,
+}
+status_hook :: proc(user: rawptr, enc: ^gm.Encoder, target: ^gm.Target, logical: [2]f64, pixels: [2]int) -> bool {
+ c := (^Status_Hook_Context)(user)
+ if c.called || c.logical != logical || c.pixels != pixels { c.err = .Invariant; return false }
+ c.called = true
+ c.stats, c.err = vs.emit(c.presenter, c.ticket, enc, target)
+ return c.err == .None
 }

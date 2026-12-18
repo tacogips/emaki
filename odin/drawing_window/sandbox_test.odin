@@ -8,6 +8,7 @@ package emaki_drawing_window
 
 import "core:c"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 
 foreign import libc_extra "system:System"
@@ -33,12 +34,19 @@ cstr :: proc(s: string) -> cstring {
 	return cs
 }
 
-// Creates a fresh 0700 sandbox directory and returns its relative path (temp allocated).
+// Creates a fresh 0700 sandbox directory and returns its resolved path (temp allocated).
 sandbox_make :: proc() -> string {
 	_ = sys_mkdir(".raven", 0o755)
+	// Raven may link its output root to per-checkout storage. Resolve just
+	// that root before creating fixtures. Leave all test paths below it
+	// untouched so file_open still rejects symlinks at any depth.
+	root, err := os.get_absolute_path(".raven", context.temp_allocator)
+	if err != nil {
+		return ""
+	}
 	rnd: [4]u8
 	sys_random(&rnd[0], len(rnd))
-	dir := fmt.tprintf(".raven/drawing-window-test-%02x%02x%02x%02x", rnd[0], rnd[1], rnd[2], rnd[3])
+	dir := fmt.tprintf("%s/drawing-window-test-%02x%02x%02x%02x", root, rnd[0], rnd[1], rnd[2], rnd[3])
 	if sys_mkdir(cstr(dir), 0o700) != 0 {
 		return ""
 	}

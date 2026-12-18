@@ -104,6 +104,20 @@ State :: struct {
 	generation:                          u64,
 }
 
+// Media_Observer is borrowed until detach. Callbacks run synchronously under the
+// panel mutation guard; view and elements are read-only borrows for that call.
+// invalidated revokes geometry authority, while layout publishes a fresh view.
+Media_Observer :: struct {
+	closing: proc(user: rawptr),
+	draw_video: proc(user: rawptr, renderer: ^gpu.Renderer, enc: ^gpu.Encoder, req: ^rp.Media_Request, layout: u64) -> bool,
+	press: proc(user: rawptr, view: rl.View, items: []rich.Rich_Element, viewport: Viewport, generation: u64, x,y: f64) -> (handled, changed: bool),
+	service: proc(user: rawptr, can_publish: bool) -> (changed, reconcile: bool, err: Error),
+	needs_service: proc(user: rawptr) -> bool,
+	user: rawptr,
+	invalidated: proc(user: rawptr, items: []rich.Rich_Element, replaced: bool),
+	layout: proc(user: rawptr, view: rl.View, items: []rich.Rich_Element, viewport: Viewport, generation: u64),
+}
+
 // One IME composition over a preview owner. The committed owner is never touched before the
 // composition is accepted.
 @(private)
@@ -126,6 +140,10 @@ Panel :: struct {
 	ready:         bool,
 	busy:          int,
 	adapters:      int, // active window adapters (and their callbacks): destroy refuses while > 0
+	reading:       bool,
+	media_observer: Media_Observer,
+	media_encode: Media_Encode,
+	media_attached: bool,
 	cmds:         rc.Rich_Commands,
 	preview:       rc.Rich_Commands,
 	comp:          Composition,
@@ -145,6 +163,7 @@ Panel :: struct {
 	dragging:      bool,
 	dirty:         bool,
 	generation:    u64,
+	layout_gen:    u64, // changes only when layout inputs may have changed
 	acked:         u64,
 	input_dead:    bool,
 	serial:        u64, // counts composition starts, so a replaced preview is a visible change
@@ -174,6 +193,7 @@ init :: proc(p: ^Panel, text: string, store: ^rich.Rich_Store, style: Style, all
 	}
 	p.style = style
 	p.generation = 1
+	p.layout_gen = 1
 	p.dirty = true
 	p.ready = true
 	return .None
@@ -183,7 +203,7 @@ destroy :: proc(p: ^Panel) -> Error {
 	if p == nil || !p.ready {
 		return .None
 	}
-	if p.busy != 0 || p.adapters != 0 {
+	if p.busy != 0 || p.adapters != 0 || p.media_attached {
 		return .Busy
 	}
 	discard_preview(p)
@@ -191,6 +211,88 @@ destroy :: proc(p: ^Panel) -> Error {
 	rl.workspace_destroy(&p.work)
 	rc.destroy(&p.cmds)
 	p^ = {}
+	return .None
+}
+
+// The observer must outlive attachment. A current layout is delivered immediately.
+attach_media_observer :: proc(p: ^Panel, observer: Media_Observer) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 || p.media_attached {return .Busy}
+	if observer.invalidated == nil || observer.layout == nil {return .Invalid}
+	p.media_observer = observer
+	p.media_attached = true
+	p.busy += 1
+	defer p.busy -= 1
+	if is_current(p) {
+		observer.layout(observer.user, rl.view(&p.plan), rc.elements(owner(p)), p.vp, p.built_gen)
+	} else {
+		observer.invalidated(observer.user, rc.elements(owner(p)), false)
+	}
+	return .None
+}
+
+// The guard spans both resident slots and any new admission. A service
+// turn damages the visual generation at most once and never rebuilds text.
+service_media :: proc(p: ^Panel, user: rawptr) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 {return .Busy}
+	o := p.media_observer
+	if !p.media_attached || o.user != user || o.service == nil {return .Invalid}
+	p.busy += 1
+	defer p.busy -= 1
+	can_publish := generation_ok(p)
+	changed, reconcile, err := o.service(user, can_publish)
+	if !can_publish {return .Overflow}
+	if reconcile && is_current(p) {
+		o.layout(user, rl.view(&p.plan), rc.elements(owner(p)), p.vp, p.built_gen)
+		changed = true
+	}
+	if changed {visual_damage(p)}
+	return err
+}
+
+// Revisit capacity-blocked demand without forcing a fresh layout.
+reconcile_media :: proc(p: ^Panel,user: rawptr) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 {return .Busy}
+	if !p.media_attached || p.media_observer.user != user {return .Invalid}
+	if !is_current(p) {return .Stale}
+	p.busy += 1
+	defer p.busy -= 1
+	p.media_observer.layout(user,rl.view(&p.plan),rc.elements(owner(p)),p.vp,p.built_gen)
+	return .None
+}
+
+detach_media_observer :: proc(p: ^Panel, user: rawptr) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 {return .Busy}
+	if !p.media_attached || p.media_observer.user != user {return .Invalid}
+	p.media_observer = {}
+	p.media_attached = false
+	return .None
+}
+
+// load_document replaces the committed document atomically. It cannot run while
+// a native adapter or composition owns references to the current document.
+load_document :: proc(p: ^Panel, input: string) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if p.busy != 0 || p.adapters != 0 || p.comp.active {return .Busy}
+	if p.input_dead {return .Native}
+	if !generation_ok(p) {return .Overflow}
+	p.busy += 1
+	defer p.busy -= 1
+	if e := rc.load_json(&p.cmds, input); e.code != .None {
+		#partial switch e.code {
+		case .Out_Of_Memory: return .Allocation
+		case .Overflow: return .Overflow
+		}
+		return .Command
+	}
+	p.reveal = false
+	p.dragging = false
+	p.has_pref = false
+	p.scroll_y = 0
+	bump(p, true)
 	return .None
 }
 
@@ -271,10 +373,18 @@ discard_preview :: proc(p: ^Panel) {
 // bump advances the checked visual generation and marks damage. The dispatch entry rejects
 // a nearly exhausted counter before any mutation, so bump itself cannot overflow.
 @(private)
-bump :: proc(p: ^Panel) {
+bump :: proc(p: ^Panel, replaced := false) {
+	if p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), replaced)}
+	visual_damage(p)
+	p.layout_gen += 1
+	p.built = false
+}
+
+// Caller must check generation_ok before causing damage.
+@(private)
+visual_damage :: proc(p: ^Panel) {
 	p.generation += 1
 	p.dirty = true
-	p.built = false
 }
 
 @(private)
@@ -343,7 +453,7 @@ snapshot_equal :: proc(a, b: Snapshot) -> bool {
 // is_current: generation, full viewport snapshot and the layout inputs all match.
 @(private)
 is_current :: proc(p: ^Panel) -> bool {
-	if !p.ready || !p.vp_valid || !p.built || p.built_gen != p.generation {
+	if !p.ready || !p.vp_valid || !p.built || p.built_gen != p.layout_gen {
 		return false
 	}
 	if !snapshot_equal(p.built_vp, viewport_snapshot(p)) {
@@ -371,7 +481,7 @@ live_inputs :: proc(p: ^Panel) -> rl.Inputs {
 	return rl.Inputs {
 		doc_version = rc.revision(o),
 		font_key = p.style.font_key,
-		content_key = p.generation,
+		content_key = p.layout_gen,
 		viewport = area,
 		scroll_y = p.scroll_y,
 		wrap_width = area.w,

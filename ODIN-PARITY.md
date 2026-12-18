@@ -126,10 +126,10 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/layout.rs`
 - [x] `crates/emaki-gpui/src/kit/list_nav.rs` → [Odin](odin/list_nav/) · [tests](odin/list_nav/check.py) · [review](odin/list_nav/review.md)
 - [x] `crates/emaki-gpui/src/kit/media/driver.rs` → [Playback reducer](odin/media_playback/scheduler.odin) · [worker](odin/media_playback/worker.odin) · [tests](odin/media_playback/scheduler_test.odin) · [review](odin/media_playback/review.md)
-- [ ] `crates/emaki-gpui/src/kit/media/ffmpeg_extra_tests.rs`
+- [ ] `crates/emaki-gpui/src/kit/media/ffmpeg_extra_tests.rs` → [3 Hz resume](odin/media_playback/native_smoke/main.odin) · [late seek and cached end](odin/media_playback/native_smoke/tail.odin). The native test supplies an extended duration over a real AVC clip. A file with a longer audio track remains untested.
 - [ ] `crates/emaki-gpui/src/kit/media/mod.rs` → [Source contract](odin/media_playback/source.odin) · [macOS format coverage](odin/media_playback/formats.md) · platform coverage remains partial
-- [ ] `crates/emaki-gpui/src/kit/media/tests.rs`
-- [ ] `crates/emaki-gpui/src/kit/media/view.rs` → [Playback consumer](odin/media_playback/consumer/main.odin) exercises video rows. Inline presentation and playback controls remain open.
+- [ ] `crates/emaki-gpui/src/kit/media/tests.rs` → [VFR seeks and cancellation](odin/media_playback/native_smoke/main.odin) · [blocked workers and recovery](odin/media_playback/barrier_test.odin)
+- [ ] `crates/emaki-gpui/src/kit/media/view.rs` → [Inline controls](odin/editor_video/press.odin) · [editor playback, undo and resize](odin/editor_video/panel_binding_test.odin) · [pixel checks](odin/editor_video/paint_test.odin). Native host acceptance and review remain open.
 - [ ] `crates/emaki-gpui/src/kit/mod.rs`
 - [ ] `crates/emaki-gpui/src/kit/pdf_embed.rs`
 - [ ] `crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs`
@@ -194,7 +194,7 @@ the corresponding Rust assertions remain open. See the [fixture mapping](odin/ma
 
 - [x] `crates/emaki-pdf-gpui/src/cache.rs` → [Odin](odin/pdf_cache/) · [tests](tests/pdf_cache_oracle/) · [review](odin/pdf_cache/review-r2.md)
 - [x] `crates/emaki-pdf-gpui/src/catalog_grid.rs` → [Odin](odin/page_catalog/) · [tests](odin/page_catalog/tests.md) · [review](odin/page_catalog/review.md)
-- [ ] `crates/emaki-pdf-gpui/src/catalog_view.rs`
+- [x] `crates/emaki-pdf-gpui/src/catalog_view.rs` → [Virtualized catalog](odin/catalog_view/view.odin) · [navigation](odin/catalog_view/nav.odin) · [tests](tests/catalog-view/check.py) · [review](tests/catalog-view/review.md)
 - [ ] `crates/emaki-pdf-gpui/src/embed.rs`
 - [ ] `crates/emaki-pdf-gpui/src/lib.rs`
 - [ ] `crates/emaki-pdf-gpui/src/overlay.rs`

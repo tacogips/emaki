@@ -53,6 +53,8 @@ Hop_Step :: enum u8 {
 
 Hop_Smoke :: struct {
 	start_revision: u64,
+	placement_cancel: bool,
+	placement_replays: int,
 	stable_since_ns: i64,
 	step:     Hop_Step,
 	text:     string, // owned copy of the fixture
@@ -150,9 +152,72 @@ hop_phase_is :: proc(h: ^Host, want: hop.Phase) -> bool {
 	return hop.controller_phase(&h.hop) == want
 }
 
+// Invalidate the frame witness even for a backing-scale change or when
+// the logical size returns to the previous value before a tick. smoke_ready
+// also requires retirement of every frame encoded after this callback.
+hop_smoke_resize :: proc(h: ^Host) {
+	h.smoke.base_enc = h.frames_encoded
+	if hop_active(h) {
+		hop_smoke_interrupted(&h.hsmoke, hr.observe(&h.hop))
+	}
+}
+
+// Only a real resize delivered while the expected controller is still
+// active can interrupt a chord. Never recover a focus loss, an unrelated
+// phase mismatch, or the deliberate resize at the end of the script.
+hop_smoke_interrupted :: proc(v: ^Hop_Smoke, current: hr.View) {
+	if current.phase == .Idle || current != v.want || v.placement_replays != 0 {return}
+	switch v.step {
+	case .Word_Open, .Word_Narrow, .Line_Open, .Char_Prompt, .Char_Query,
+	     .Row_Prompt, .Pointer_Open, .Wheel_Open, .Resize_Open:
+		v.placement_cancel = true
+	case .Start, .Word_Jump, .Line_Escape, .Char_Escape, .Row_Jump, .Pointer_Done,
+	     .Wheel_Done, .Resize_Settle, .Finish:
+	}
+}
+
+hop_smoke_resume :: proc(v: ^Hop_Smoke) -> bool {
+	if !v.placement_cancel || v.placement_replays != 0 {return false}
+	switch v.step {
+	case .Word_Open, .Word_Narrow: v.step = .Start
+	case .Line_Open:              v.step = .Word_Jump
+	case .Char_Prompt, .Char_Query: v.step = .Line_Escape
+	case .Row_Prompt:             v.step = .Char_Escape
+	case .Pointer_Open:           v.step = .Row_Jump
+	case .Wheel_Open:             v.step = .Pointer_Done
+	case .Resize_Open:            v.step = .Wheel_Done
+	case .Start, .Word_Jump, .Line_Escape, .Char_Escape, .Row_Jump, .Pointer_Done,
+	     .Wheel_Done, .Resize_Settle, .Finish:
+		return false
+	}
+	v.placement_cancel = false
+	v.placement_replays += 1
+	return true
+}
+
 hop_smoke_tick :: proc(h: ^Host) {
 	v := &h.hsmoke
 	s := &h.smoke
+	if v.placement_cancel {
+		// Verify the actual cancellation and a newly completed idle frame
+		// before replaying the whole chord. Preserve selection and revision
+		// expectations, the original deadline and all error counters.
+		if !hop_phase_is(h, .Idle) || !hop_unchanged(h) {
+			hop_smoke_fail(h, "window placement did not cancel Hop cleanly")
+			return
+		}
+		c, ok := last_completed(h)
+		if !ok || c.meta.seq < h.last_seq || c.meta.width != h.metrics.width || c.meta.height != h.metrics.height {
+			return
+		}
+		v.want = {}
+		if !hop_check_frame(h) {return}
+		if !hop_smoke_resume(v) {
+			hop_smoke_fail(h, "unexpected window placement interruption")
+			return
+		}
+		fmt.eprintln("emaki: smoke-hop verified window placement cancellation, replaying from", v.step)
+	}
 	// The resize step races with the resize publication, so it checks its own frame below.
 	if v.step != .Start && v.step != .Resize_Settle && !hop_check_frame(h) {
 		return
@@ -185,8 +250,13 @@ hop_smoke_tick :: proc(h: ^Host) {
 		if !ok || !c.ok || c.meta.width != h.metrics.width || c.meta.height != h.metrics.height || c.meta.seq < h.last_seq {
 			return
 		}
-		v.text = strings.clone(editor.engine_text(&h.eng), h.allocator)
-		v.rev = editor.engine_revision(&h.eng)
+		if v.placement_replays == 0 {
+			v.text = strings.clone(editor.engine_text(&h.eng), h.allocator)
+			v.rev = editor.engine_revision(&h.eng)
+		} else if !hop_unchanged(h) {
+			hop_smoke_fail(h, "the document changed during window placement")
+			return
+		}
 		if !hop_smoke_key(h, "j", HOP_KC_J, HOP_FLAG_COMMAND) {
 			hop_smoke_fail(h, "cannot create the Command-J event")
 			return
@@ -357,11 +427,13 @@ hop_smoke_tick :: proc(h: ^Host) {
 
 	case .Resize_Open:
 		v.width0, v.height0, v.rev0_m = h.metrics.width, h.metrics.height, h.metrics.revision
+		// AppKit may deliver host_resize synchronously inside resize_content_by.
+		v.step = .Resize_Settle
 		if !window.resize_content_by(h.win, 40, 24) {
 			hop_smoke_fail(h, "the window refused to resize")
 			return
 		}
-		hop_smoke_next(h, .Resize_Settle)
+		smoke_acted(h)
 
 	case .Resize_Settle:
 		if h.metrics.revision == v.rev0_m || h.metrics.width == v.width0 || h.metrics.height == v.height0 {
@@ -420,7 +492,8 @@ hop_smoke_verdict :: proc(h: ^Host) -> bool {
 		fmt.eprintfln("emaki: smoke-hop script stopped at %v after %d keys", h.hsmoke.step, h.hsmoke.keys)
 		ok = false
 	}
-	if st.starts != 7 || st.jumps != 2 || st.cancels != 5 || st.errors != 0 || st.blocked != 0 {
+	extra := h.hsmoke.placement_replays
+	if extra > 1 || st.starts != 7 + extra || st.jumps != 2 || st.cancels != 5 + extra || st.errors != 0 || st.blocked != 0 {
 		fmt.eprintfln(
 			"emaki: smoke-hop counters: starts %d jumps %d cancels %d errors %d blocked %d",
 			st.starts,

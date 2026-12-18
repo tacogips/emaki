@@ -1,0 +1,159 @@
+-- Differential vectors for the finite reading session, concatenated after
+-- Session.lean by tests/reading_session/check.py and proved by `decide`.
+-- Case numbers mirror odin/rich_editor/reading_session_test.odin, whose
+-- expected fields are compared against the production session_* procs.
+-- This fragment is not a standalone module.
+
+namespace ReadingSessionVec
+
+open ReadingSession
+
+def T (epoch gen inc seq : Nat) : Ticket :=
+  { epoch := epoch, generation := gen, inc := inc, seq := seq }
+
+def S (latest retired : Ticket) (live submitted finished completed errors : Nat)
+    (stable drained clean active fatal : Bool) : Sample :=
+  { latest := latest, retired := retired, liveGen := live,
+    submitted := submitted, finished := finished, completed := completed,
+    errors := errors, stable := stable, drained := drained, clean := clean,
+    active := active, fatal := fatal }
+
+-- An otherwise-eligible sample at one ticket.
+def G (epoch gen inc seq : Nat) : Sample :=
+  S (T epoch gen inc seq) (T epoch gen inc seq) gen seq seq seq 0 true true true true false
+
+
+-- Fieldwise equality (State derives Repr only in the reviewed file).
+def sameState (a b : State) : Bool :=
+  a.cursor == b.cursor && a.credits == b.credits && a.epoch == b.epoch &&
+  a.lastSeq == b.lastSeq && a.closed == b.closed && a.failed == b.failed
+
+-- 1: zero plan closes at the first presentation.
+theorem vec_01 :
+    sameState (step 0 {} (.observe (G 0 7 1 1) true)) { cursor := 0, credits := 1, epoch := 0, lastSeq := 1, closed := true, failed := false } = true := by
+  decide
+
+-- 2: one accepted key advances cursor and epoch.
+theorem vec_02 :
+    sameState (step 1 {} (.observe (G 0 7 3 1) true)) { cursor := 1, credits := 1, epoch := 1, lastSeq := 1, closed := false, failed := false } = true := by
+  decide
+
+-- 3: mid-plan at the 256 bound.
+theorem vec_03 :
+    sameState (step 256 { cursor := 255, credits := 255, epoch := 9, lastSeq := 41 }
+      (.observe (G 9 7 3 42) true)) { cursor := 256, credits := 256, epoch := 10, lastSeq := 42, closed := false, failed := false } = true := by
+  decide
+
+-- 4: final presentation at the 256 bound closes with 257 credits.
+theorem vec_04 :
+    sameState (step 256 { cursor := 256, credits := 256, epoch := 10, lastSeq := 42 }
+      (.observe (G 10 7 3 43) true)) { cursor := 256, credits := 257, epoch := 10, lastSeq := 43, closed := true, failed := false } = true := by
+  decide
+
+-- 19: a rejected handler consumes its prerequisite credit only.
+theorem vec_19 :
+    sameState (step 2 {} (.observe (G 0 7 3 5) false)) { cursor := 0, credits := 1, epoch := 0, lastSeq := 5, closed := false, failed := true } = true := by
+  decide
+
+-- Shared stale-state expectation for gates 5-8 and stale cases 11-18:
+-- the exact unchanged state {n:=2, epoch:=4, lastSeq:=2}.
+theorem vec_05 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 0 false true true true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+theorem vec_06 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 0 true false true true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+theorem vec_07 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 0 true true false true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+theorem vec_08 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 0 true true true false false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 9: fatal evidence fails before progress.
+theorem vec_09 :
+    (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 0 true true true true true) true)).failed = true ∧
+    (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 0 true true true true true) true)).credits = 0 := by
+  decide
+
+-- 10: a nonzero error count fails the session.
+theorem vec_10 :
+    (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 1 true true true true false) true)).failed = true ∧
+    (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 3 1 true true true true false) true)).credits = 0 := by
+  decide
+
+-- 11: latest differs from retired.
+theorem vec_11 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 4 3) (T 4 7 3 3) 7 3 3 3 0 true true true true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 12: stale epoch after a resize (mutation-control case).
+theorem vec_12 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 } (.observe (G 3 7 3 3) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 13: generation mismatch against the live panel.
+theorem vec_13 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 8 3 3) (T 4 8 3 3) 7 3 3 3 0 true true true true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 14: zero incarnation is absent evidence.
+theorem vec_14 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 } (.observe (G 4 7 0 3) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 15: replay of the last credited sequence.
+theorem vec_15 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 } (.observe (G 4 7 3 2) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 16: retired sequence ahead of submissions.
+theorem vec_16 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 2 2 2 0 true true true true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 17: finished lags submitted.
+theorem vec_17 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 2 3 0 true true true true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 18: completed lags submitted.
+theorem vec_18 :
+    sameState (step 2 { epoch := 4, lastSeq := 2 }
+      (.observe (S (T 4 7 3 3) (T 4 7 3 3) 7 3 3 2 0 true true true true false) true)) { epoch := 4, lastSeq := 2 } = true := by
+  decide
+
+-- 22: invalidation advances the epoch; the pre-resize sample is stale.
+theorem vec_22 :
+    sameState (step 2 (step 2 { epoch := 4, lastSeq := 2 } .invalidate)
+      (.observe (G 4 7 3 3) true)) { epoch := 5, lastSeq := 2 } = true := by
+  decide
+
+-- 20: the sequence fence is monotone over an intervening trace and a
+-- consumed sequence stays ineligible after further progress.
+theorem vec_20 :
+    sameState ([.observe (G 0 7 1 3) true, .invalidate, .observe (G 0 7 1 3) true,
+      .observe (G 2 7 2 4) true, .observe (G 3 7 2 4) true].foldl (step 2) {}) { cursor := 2, credits := 2, epoch := 3, lastSeq := 4, closed := false, failed := false } = true := by
+  decide
+
+-- 21: failure is absorbing over a later eligible observation.
+theorem vec_21 :
+    sameState ([.stop, .observe (G 0 7 1 1) true].foldl (step 1) {}) { cursor := 0, credits := 0, epoch := 0, lastSeq := 0, closed := false, failed := true } = true := by
+  decide
+
+end ReadingSessionVec

@@ -165,11 +165,11 @@ class Gate:
 
     def audit_imports(self):
         name = "import-audit"
-        allowed_prod = re.compile(r'^(core|base):[A-Za-z0-9_/]+$|^\.\./page$')
+        allowed_prod = re.compile(r'^(core|base):[A-Za-z0-9_/]+$|^\.\./(?:page|mac/imageio)$')
         allowed_foreign = {"system:System", "system:CoreFoundation.framework", "system:ImageIO.framework", "system:CoreGraphics.framework"}
         problems = []
         count = 0
-        for path in sorted((REPO / PKG).glob("*.odin")):
+        for path in sorted([*(REPO / PKG).glob("*.odin"), *(REPO / "odin/mac/imageio").glob("*.odin")]):
             if path.name.endswith("_test.odin"):
                 continue
             text = path.read_text(encoding="utf-8")
@@ -195,8 +195,8 @@ class Gate:
         name = "dependency-audit"
         chains = {
             "page": {"odin/page"},
-            "page_images": {"odin/page", PKG},
-            "consumer": {"odin/page", PKG, f"{PKG}/consumer"},
+            "page_images": {"odin/page", "odin/mac/imageio", PKG},
+            "consumer": {"odin/page", "odin/mac/imageio", PKG, f"{PKG}/consumer"},
         }
         entries = {"page": "odin/page", "page_images": PKG, "consumer": f"{PKG}/consumer"}
         page_tests = {}

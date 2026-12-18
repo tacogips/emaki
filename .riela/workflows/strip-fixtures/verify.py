@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from raven_workflow import prepare_storage
+
 root = Path(__file__).resolve().parents[3]
 os.chdir(root)
 sys.path.insert(0, str(root / "tests"))
@@ -23,7 +26,7 @@ required = {'odin/sprite_cache': ['emaki_sprite_cache.frame_sprites_match_the_in
 areas = ['odin/sprite_cache', 'odin/strip_window']
 commands = [['mise', 'run', 'test:strip-window']]
 log = Path(".raven/strip-fixtures-check.log")
-log.parent.mkdir(exist_ok=True)
+prepare_storage()
 passed = False
 with log.open("w") as out, tempfile.TemporaryDirectory(dir=".raven") as temp:
     try:

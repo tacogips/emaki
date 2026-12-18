@@ -17,7 +17,10 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
-RAVEN = ROOT / ".raven"
+sys.path.insert(0, str(ROOT / "cli"))
+from build_paths import active_home
+
+RAVEN = active_home(ROOT)
 REQUIRED = (
     "lean", "vectors", "quint", "replay", "debug", "speed", "deps",
     "native", "mutations", "benchmark",

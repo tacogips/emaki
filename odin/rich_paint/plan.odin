@@ -585,21 +585,11 @@ build_media :: proc(b: ^Build) -> Error {
 		}
 		matched += 1
 		pub := view.media[idx[lo].index]
-		slot := irect_to_rect(raw.rect, b.origin)
-		published := irect_to_rect(pub.rect, b.origin)
-		// The published slot is the raw slot clipped to the viewport.
-		if !rect_finite(slot) || !rect_finite(published) || rect_empty(slot) || rect_empty(published) {
+		slot, clip, box, valid, visible := media_placement(raw.rect, pub.rect, b.origin, b.text_mask, b.fr.logical, b.fr.pixels)
+		if !valid {
 			return .Mismatch
 		}
-		if published.x < slot.x || published.y < slot.y || published.x + published.width > slot.x + slot.width || published.y + published.height > slot.y + slot.height {
-			return .Mismatch
-		}
-		if !emit {
-				continue
-			}
-			clip := rect_intersect(rect_intersect(slot, published), b.text_mask)
-		box, visible := rect_pixel_box(clip, b.fr.logical.x, b.fr.logical.y, b.fr.pixels.x, b.fr.pixels.y)
-		if !visible {
+		if !emit || !visible {
 			continue
 		}
 		if err := ops_room(b); err != .None {

@@ -4,8 +4,8 @@ package main
 //
 // Inputs come only from the decoded action fields (op, consumer, demand keys, visibility,
 // key, generation, byte charge, and for "init" the consumer sources and limits). Every
-// transition runs through the PUBLIC pdf_cache core: set_demand, set_visible, jobs_to_start,
-// complete, fail, get, mark_painted, release_consumer, maintain, pop_drop and
+// transition runs through the PUBLIC pdf_cache core: set_demand, set_visible, withdraw_demand,
+// jobs_to_start, complete, fail, get, mark_painted, release_consumer, maintain, pop_drop and
 // discard_pending_as_window_closed. Nothing from the expected state is ever copied into the
 // implementation. Jobs returned by jobs_to_start are retained, with their cancel tokens, for
 // later cancellation observations; the demand input is copied by the core.
@@ -400,6 +400,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 	case "set_visible":
 		pc.set_visible(&s.core, s.users[a.c], a.vis)
+	case "withdraw_demand":
+		pc.withdraw_demand(&s.core, s.users[a.c])
 	case "start":
 		jobs, res := pc.jobs_to_start(&s.core)
 		if res != .None {
@@ -501,6 +503,22 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 			}
 		}
 		ok = q.check_field(diffs, fmt.tprintf("consumer[%d]", idx), e.cons[idx], got) && ok
+	}
+	{
+		// Ordered live registrations: slot order (by expected alive bits) must
+		// match the complete core consumer ID sequence, including length.
+		live_ids := make([dynamic]pc.Consumer_Id, 0, 2, context.temp_allocator)
+		for idx in 0 ..< 2 {
+			if e.cons[idx].alive {
+				append(&live_ids, s.users[idx])
+			}
+		}
+		ok = q.check_field(diffs, "consumer_ids_len", len(live_ids), len(s.core.consumers)) && ok
+		for id, i in live_ids {
+			if i < len(s.core.consumers) {
+				ok = q.check_field(diffs, fmt.tprintf("consumer_id[%d]", i), id, s.core.consumers[i].id) && ok
+			}
+		}
 	}
 	ok = q.check_field(diffs, "op", e.op, s.op) && ok
 	ok = q.check_field(diffs, "out_adm", e.out_adm, s.adm) && ok

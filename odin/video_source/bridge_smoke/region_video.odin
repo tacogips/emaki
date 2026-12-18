@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:slice"
 import mp "../../media_playback"
 import av "../../media_playback/avfoundation"
+import "../../media_playback/platform"
 import fg "../../media_playback/fixture_gen"
 import "../../rich"
 import vs ".."
@@ -60,7 +61,7 @@ authored_pixels :: proc(data: []u8, size: [2]int, rotated: bool, index: int) {
 	}
 }
 
-moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: [2]int, rotated,resized: bool, label: string) {
+moving_stream :: proc(f: ^gt.Fixture, path: string, mode: platform.Mode, size: [2]int, rotated,resized: bool, label: string) {
 	av.reset_counters()
 	vs.reset_counters()
 	pb.reset_counters()
@@ -75,7 +76,7 @@ moving_stream :: proc(f: ^gt.Fixture, path: string, mode: av.Output_Mode, size: 
 	out := mp.Output{rate = {true,10}}
 	if resized {out.w,out.h = {true,160},{true,96}}
 	session: mp.Session
-	check(mp.session_init_manual(&session,av.source_with_mode(mode),out,context.allocator) == .None,"session")
+	check(mp.session_init_manual(&session,platform.source(mode),out,context.allocator) == .None,"session")
 	check(mp.bind(&session,&store,id) == .None,"bind")
 	{
 		j, st := mp.take_work(&session)

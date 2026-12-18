@@ -12,16 +12,28 @@ Lean oracle. See [test evidence](tests.md).
   `line_start`, `line_top`, `total_height`, `line_at_height`, `max_scroll`,
   `clamp_scroll`, `visible_range`.
 - `heightmap_test.odin`: tests (listed below).
+- `ordered_test.odin` checks ordered and unordered updates, widget retention,
+  sparse capacity, rejected values, duplicate keys and revision stability.
 - `proofs/Heightmap.lean`: the Lean spec copied unchanged from
   `6937479:proofs/Emaki/Heightmap.lean`, plus five small lemmas
   (`lineStart_succ`, `lineStart_le_lineTop`, `lineAtHeight_empty`,
-  `lineAtHeight_ge_total`, `clampScroll_le_scroll`). The combined model passed the Raven axiom audit.
+  `lineAtHeight_ge_total`, `clampScroll_le_scroll`). The `sorted_text_lookup`
+  theorem proves that filtering strictly increasing updates and taking the
+  first matching line agrees with last-valid-wins lookup for an arbitrary
+  validity predicate. Floating-point validation and merge storage are tested
+  separately.
 
 ## Decisions
 
 - Rust `usize` maps to `uint`. A `#assert` requires a 64-bit `uint`, because the
   float-to-uint saturation bound is 2^64.
-- Correction pass (review.md findings 1 and 2). Batch setters now aggregate by
+- Document view supplies strictly increasing lines. For that input,
+  `set_text_heights` counts valid entries during the order check and merges
+  the borrowed slice directly with old widgets, skipping rejected heights.
+  This takes O(B + M) time for B existing blocks and M updates, with no
+  hashing, sorting or intermediate update array. Temporary block capacity
+  is bounded by B plus the number of valid entries.
+- Widget updates and unordered or repeated text updates aggregate by
   distinct line in a temporary `map[uint]` (map allocator, freed on return):
   widgets accumulate `above` and `below` separately in input order from zero
   (same f32 order as before and as the source), text heights are last-valid-wins.

@@ -222,8 +222,9 @@ def require_tools(g):
 
 def scratch_dir(g):
     _, out, _ = g.run("odin-paths", [sys.executable, "-B", "scripts/odin_paths.py"])
-    root = Path(out.strip())
-    if not root.is_dir() or RAVEN not in root.parents:
+    # odin_paths resolves the checkout's output link before adding its hash.
+    root = Path(out.strip()).resolve()
+    if not root.is_dir() or root.parent != RAVEN.resolve() / "odin-build":
         raise Fail(f"build root is not below .raven: {root}")
     g.scratch = Path(tempfile.mkdtemp(prefix="run.", dir=root))
     for key in ("TMPDIR", "TMP", "TEMP"):

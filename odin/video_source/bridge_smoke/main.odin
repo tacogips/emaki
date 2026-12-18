@@ -10,6 +10,7 @@ import vs "../"
 import mp "../../media_playback"
 import "../../rich"
 import av "../../media_playback/avfoundation"
+import "../../media_playback/platform"
 import fg "../../media_playback/fixture_gen"
 import gt "../../../vendor/gekko/gputest"
 import pb "../../../vendor/gekko/pixel_buffer"
@@ -35,7 +36,7 @@ pump :: proc(s: ^mp.Session) {
 start :: proc(s: ^mp.Session, producer: ^Producer, store: ^rich.Rich_Store, id: u64, decoded: bool) {
 	src := mp.Source{ctx = producer, probe = probe, open = open}
 	if decoded {
-		src = av.source_with_mode(.Prefer_Native if producer.direct else .Software)
+		src = platform.source(.Prefer_Native if producer.direct else .Software)
 	}
 	check(mp.session_init(s, src, {}, context.allocator) == .None, "init")
 	check(mp.bind(s, store, id) == .None, "bind")
@@ -199,7 +200,7 @@ main :: proc() {
 // At 20 Hz one 10 Hz sample yields two independently releasable originals.
 check_repeat :: proc(path: string, scaled: bool) {
 	av.reset_counters()
-	src := av.source_with_mode(.Prefer_Native)
+	src := platform.source()
 	token, ce := mp.cancel_new(context.allocator)
 	check(ce == .None, "cancel")
 	defer mp.cancel_free(token)

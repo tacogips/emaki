@@ -1,0 +1,1 @@
+Read .riela/workflows/reading-session/README.md in full first. Implement the reviewed design, preserving reviewed proofs, including the model and replay adapter. Fix underlying failures and review findings on retries. Write tests/reading_session/implementation.md.

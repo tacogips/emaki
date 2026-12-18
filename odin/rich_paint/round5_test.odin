@@ -534,9 +534,10 @@ STRIPE :: 10.0
 // patterned_draw paints horizontal stripes (red on even bands, blue on odd) anchored at the
 // top of the FULL slot. A callback that honors the contract draws the slot unscaled and lets
 // the clip crop it, so the stripe phase at the clip edge reveals how much was cropped.
-patterned_draw :: proc(user: rawptr, enc: ^gm.Encoder, request: ^Media_Request) -> bool {
+patterned_draw :: proc(user: rawptr, enc: ^gm.Encoder, draw: ^Media_Draw) -> bool {
 	log := (^Media_Log)(user)
-	append(&log.requests, request^)
+	request := draw.request
+	append(&log.requests, request)
 	n := int(request.slot.height / STRIPE)
 	quads := make([]gm.Quad, n, context.temp_allocator)
 	for k in 0 ..< n {

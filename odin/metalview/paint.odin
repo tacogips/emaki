@@ -672,5 +672,15 @@ encode_interleaved :: proc(
 		return .Encode
 	}
 	gm.emit_quads(v.renderer, enc, v.logical, {w, h}, fg, nil)
+	if v.pass_hook != nil {
+		if !invoke_pass_hook(v, enc, target) {return .Encode}
+	}
 	return .None
+}
+
+@(private)
+invoke_pass_hook :: proc(v: ^View, enc: ^gm.Encoder, target: ^gm.Target) -> bool {
+	v.in_pass_hook = true
+	defer v.in_pass_hook = false
+	return v.pass_hook(v.pass_hook_user, enc, target, v.logical, v.pixels)
 }
