@@ -2,6 +2,11 @@
 
 Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source files. Check a row only after mapping the behavior to Odin and recording the corresponding test and review evidence. Document retired fixtures separately.
 
+Run `python3 -B scripts/check_odin_parity.py` with the baseline in Git history
+to find omitted or duplicate sources and missing evidence links. The count
+describes source files. It does not measure feature completeness or rerun
+the referenced suites.
+
 ## crates/emaki-core
 
 - [x] `crates/emaki-core/src/canvas.rs` → [Odin](odin/drawing/) · [tests](tests/drawing_oracle/) · [review](odin/drawing/review.md)
@@ -132,9 +137,9 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/media/view.rs` → [Inline controls](odin/editor_video/press.odin) · [editor playback, undo and resize](odin/editor_video/panel_binding_test.odin) · [pixel checks](odin/editor_video/paint_test.odin). Native host acceptance and review remain open.
 - [ ] `crates/emaki-gpui/src/kit/mod.rs`
 - [ ] `crates/emaki-gpui/src/kit/pdf_embed.rs`
-- [ ] `crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs`
-- [ ] `crates/emaki-gpui/src/kit/pdf_embed/markdown.rs`
-- [ ] `crates/emaki-gpui/src/kit/pdf_embed/renderer.rs`
+- [x] `crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs` → [Revision changes, undo, visibility and release](odin/element_host/host.odin) · [tests](odin/element_host/lifecycle_test.odin) · [review](odin/element_host/review.md)
+- [x] `crates/emaki-gpui/src/kit/pdf_embed/markdown.rs` → [Whole-line PDF directives and fenced text](odin/element_host/markdown.odin) · [tests](odin/element_host/markdown_test.odin) · [review](odin/element_host/review.md)
+- [ ] `crates/emaki-gpui/src/kit/pdf_embed/renderer.rs` → [Provider and raster output](odin/element_host/pdf.odin) · [native integration](odin/element_host/host_integration/main.odin). The host test calls the renderer directly. Keep this row open until editor composition, invalidation and GPU retirement pass together.
 - [ ] `crates/emaki-gpui/src/kit/rich_editor.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/blocks.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/caret_rules.rs`
@@ -185,10 +190,12 @@ the corresponding Rust assertions remain open. See the [fixture mapping](odin/ma
 
 ## crates/emaki-page-images
 
-- [ ] `crates/emaki-page-images/src/deck.rs`
-- [ ] `crates/emaki-page-images/src/lib.rs`
-- [ ] `crates/emaki-page-images/src/ocr.rs`
-- [ ] `crates/emaki-page-images/tests/deck_ocr.rs`
+- [x] `crates/emaki-page-images/src/deck.rs` → [ImageIO deck and page leases](odin/page_images/deck_darwin.odin) · [tests](odin/page_images/native_test.odin) · [review](odin/page_images/review.md)
+- [x] `crates/emaki-page-images/src/lib.rs` → [Public package](odin/page_images/) · [tests](odin/page_images/consumer/main.odin) · [review](odin/page_images/review.md)
+- [x] `crates/emaki-page-images/src/ocr.rs` → [OCR text layers](odin/page_images/ocr.odin) · [tests](odin/page_images/ocr_test.odin) · [review](odin/page_images/review.md)
+- [x] `crates/emaki-page-images/tests/deck_ocr.rs` → [Sidecar codec](odin/page_images/ocr_json.odin) · [tests](odin/page_images/native_test.odin) · [review](odin/page_images/review.md) · [20,002 round trips](odin/page_images/ocr_test.odin)
+
+Run `mise run verify:page-images` on macOS. The [port decisions](odin/page_images/implementation.md) explain immutable input bytes, size checks at attachment and retention of prior text layers while readers hold leases. This package consumes OCR results. Bukko owns recognition and search persistence.
 
 ## crates/emaki-pdf-gpui
 
