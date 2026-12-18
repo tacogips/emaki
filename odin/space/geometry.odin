@@ -8,9 +8,21 @@ import "core:mem"
 
 CLIP_CAP :: 16
 
+// Classification precedence: Hidden, then Depth_Rejected (any corner
+// outside [near, far]), then Degenerate (projected area <= 1e-6), then
+// Side_Culled (bounding box wholly outside the viewport), else Displayed.
+Plane_Classification :: enum u8 {
+	Hidden,
+	Depth_Rejected,
+	Degenerate,
+	Side_Culled,
+	Displayed,
+}
+
 Plane_Record :: struct {
 	handle:       Handle,
 	plane:        Plane,
+	classification: Plane_Classification,
 	corners_client: [4]Vec2,
 	corners_world:  [4]Vec3,
 	depths:       [4]f64,
@@ -83,6 +95,17 @@ scratch_init :: proc(s: ^Scratch, allocator: mem.Allocator, plane_capacity, span
 		return .Exhausted
 	}
 	if plane_capacity > (max(int) - 2) / 3 {
+		return .Exhausted
+	}
+	// Every buffer size is validated before the first allocation.
+	if !alloc_size_ok(Plane_Record, plane_capacity) ||
+	   !alloc_size_ok(Handle, plane_capacity) ||
+	   !alloc_size_ok(int, plane_capacity) ||
+	   !alloc_size_ok(bool, plane_capacity * plane_capacity) ||
+	   !alloc_size_ok(Vec2, CLIP_CAP) ||
+	   !alloc_size_ok(f64, 3 * plane_capacity + 2) ||
+	   !alloc_size_ok(Vec3, plane_capacity) ||
+	   !alloc_size_ok(Connector_Span, span_capacity) {
 		return .Exhausted
 	}
 	records, st1 := alloc_checked(Plane_Record, plane_capacity, allocator)
@@ -484,6 +507,72 @@ raster_scale_of :: proc(basis: Basis, cam: Camera, plane: Plane, min_depth: f64)
 	return raster_of_ratio(basis.focal * plane.scale / denom)
 }
 
+// classify_plane fills rec (handle/plane preset by the caller via the
+// arguments) with projected corners and depths in perimeter order and
+// returns the classification in design.md precedence order: Hidden first,
+// then Depth_Rejected (any corner outside [near, far]), then Degenerate
+// (edge-on projected area <= 1e-6), then Side_Culled (bounding box wholly
+// outside the viewport), else Displayed. Corners are still recorded on a
+// best-effort basis for non-displayed planes; raster_scale is set for the
+// mapper-permitted classes (Side_Culled, Displayed).
+@(private = "package")
+classify_plane :: proc(basis: Basis, cam: Camera, vp: Viewport, plane: Plane, handle: Handle, rec: ^Plane_Record) -> Plane_Classification {
+	rec^ = Plane_Record{handle = handle, plane = plane}
+	rec.centre_depth = depth_of(basis, plane.centre)
+	a, c, aok := plane_axes(basis, plane)
+	if !aok {
+		rec.classification = Plane_Classification.Degenerate if plane.visible else Plane_Classification.Hidden
+		return rec.classification
+	}
+	local_corners := [4]Vec2{{0, 0}, {plane.width, 0}, {plane.width, plane.height}, {0, plane.height}}
+	min_depth := max(f64)
+	depth_bad := false
+	for i in 0 ..< 4 {
+		w := local_to_world(plane, a, c, local_corners[i])
+		if !vfinite(w) {
+			depth_bad = true
+			continue
+		}
+		client, d, in_range := cam_coords(basis, cam, w)
+		rec.corners_world[i] = w
+		rec.corners_client[i] = client
+		rec.depths[i] = d
+		if !in_range {
+			depth_bad = true
+		}
+		min_depth = min(min_depth, d)
+	}
+	if !plane.visible {
+		rec.classification = .Hidden
+		return .Hidden
+	}
+	if depth_bad {
+		rec.classification = .Depth_Rejected
+		return .Depth_Rejected
+	}
+	if abs(signed_area(rec.corners_client[:])) <= 1e-6 {
+		rec.classification = .Degenerate
+		return .Degenerate
+	}
+	minx := rec.corners_client[0].x
+	maxx := rec.corners_client[0].x
+	miny := rec.corners_client[0].y
+	maxy := rec.corners_client[0].y
+	for p in rec.corners_client {
+		minx = min(minx, p.x)
+		maxx = max(maxx, p.x)
+		miny = min(miny, p.y)
+		maxy = max(maxy, p.y)
+	}
+	rec.raster_scale = raster_scale_of(basis, cam, plane, min_depth)
+	if maxx < vp.origin.x || minx > vp.origin.x + vp.width || maxy < vp.origin.y || miny > vp.origin.y + vp.height {
+		rec.classification = .Side_Culled
+		return .Side_Culled
+	}
+	rec.classification = .Displayed
+	return .Displayed
+}
+
 // ---------------------------------------------------------------------------
 // Public mapping queries. These always use current camera/viewport values.
 
@@ -530,7 +619,7 @@ ray :: proc(s: ^Scene, client: Vec2) -> (Ray, Status) {
 	if !valid_scene(s) {
 		return {}, .Invalid
 	}
-	if !finite(client.x) || !finite(client.y) {
+	if !vec2_bounded(client) {
 		return {}, .Invalid
 	}
 	basis, ok := compute_basis(s.camera, s.viewport)
@@ -548,7 +637,7 @@ to_client :: proc(s: ^Scene, h: Handle, local: Vec2) -> (Vec2, Status) {
 	if !valid_scene(s) {
 		return {}, .Invalid
 	}
-	if !finite(local.x) || !finite(local.y) {
+	if !vec2_bounded(local) {
 		return {}, .Invalid
 	}
 	i := find_slot(s, h)
@@ -556,11 +645,18 @@ to_client :: proc(s: ^Scene, h: Handle, local: Vec2) -> (Vec2, Status) {
 		return {}, .Stale
 	}
 	plane := s.slots[i].plane
-	if !plane.visible {
-		return {}, .Hidden
-	}
 	basis, ok := compute_basis(s.camera, s.viewport)
 	if !ok {
+		return {}, .Miss
+	}
+	// Hidden, depth-rejected or degenerate planes have no mapper;
+	// side-culled planes still map.
+	rec: Plane_Record
+	cls := classify_plane(basis, s.camera, s.viewport, plane, h, &rec)
+	if cls == .Hidden {
+		return {}, .Hidden
+	}
+	if cls == .Depth_Rejected || cls == .Degenerate {
 		return {}, .Miss
 	}
 	a, c, aok := plane_axes(basis, plane)
@@ -582,7 +678,7 @@ to_local :: proc(s: ^Scene, h: Handle, client: Vec2) -> (Vec2, Status) {
 	if !valid_scene(s) {
 		return {}, .Invalid
 	}
-	if !finite(client.x) || !finite(client.y) {
+	if !vec2_bounded(client) {
 		return {}, .Invalid
 	}
 	i := find_slot(s, h)
@@ -590,11 +686,16 @@ to_local :: proc(s: ^Scene, h: Handle, client: Vec2) -> (Vec2, Status) {
 		return {}, .Stale
 	}
 	plane := s.slots[i].plane
-	if !plane.visible {
-		return {}, .Hidden
-	}
 	basis, ok := compute_basis(s.camera, s.viewport)
 	if !ok {
+		return {}, .Miss
+	}
+	rec: Plane_Record
+	cls := classify_plane(basis, s.camera, s.viewport, plane, h, &rec)
+	if cls == .Hidden {
+		return {}, .Hidden
+	}
+	if cls == .Depth_Rejected || cls == .Degenerate {
 		return {}, .Miss
 	}
 	a, c, aok := plane_axes(basis, plane)
@@ -625,8 +726,15 @@ resolve_with_basis :: proc(s: ^Scene, basis: Basis, anchor: Anchor) -> (Vec3, St
 		return {}, .Stale
 	}
 	plane := s.slots[i].plane
-	if !plane.visible {
+	// Side culling permits resolution; missing, hidden, depth-rejected or
+	// degenerate endpoints suppress the entire connector.
+	rec: Plane_Record
+	cls := classify_plane(basis, s.camera, s.viewport, plane, anchor.handle, &rec)
+	if cls == .Hidden {
 		return {}, .Hidden
+	}
+	if cls == .Depth_Rejected || cls == .Degenerate {
+		return {}, .Miss
 	}
 	a, c, ok := plane_axes(basis, plane)
 	if !ok {
@@ -654,7 +762,8 @@ resolve :: proc(s: ^Scene, anchor: Anchor) -> (Vec3, Status) {
 }
 
 // ---------------------------------------------------------------------------
-// Frame computation: displayed records (serial order), paint permutation via
+// Frame computation: all live records (serial order, with classification),
+// paint permutation via
 // overlap samples, then connector spans (connector.odin).
 
 @(private = "package")
@@ -802,10 +911,12 @@ higher_priority :: proc "contextless" (scr: ^Scratch, a, b: int) -> bool {
 
 // emit_paint: repeatedly take the first zero-indegree record in priority
 // order, or the first remaining record when every record is blocked (cycle).
+// scr.order[0..<n] holds record indices in priority order; graph is indexed
+// by record index with stride `total` (all live records).
 @(private = "package")
-emit_paint :: proc(scr: ^Scratch, n: int) -> int {
-	for i in 0 ..< n {
-		scr.counts[i] = 1
+emit_paint :: proc(scr: ^Scratch, n: int, total: int) -> int {
+	for oi in 0 ..< n {
+		scr.counts[scr.order[oi]] = 1
 	}
 	painted := 0
 	for painted < n {
@@ -816,8 +927,9 @@ emit_paint :: proc(scr: ^Scratch, n: int) -> int {
 				continue
 			}
 			blocked := false
-			for a in 0 ..< n {
-				if scr.counts[a] != 0 && scr.graph[a * n + cand] {
+			for oj in 0 ..< n {
+				a := scr.order[oj]
+				if scr.counts[a] != 0 && scr.graph[a * total + cand] {
 					blocked = true
 					break
 				}
@@ -845,75 +957,30 @@ emit_paint :: proc(scr: ^Scratch, n: int) -> int {
 	return painted
 }
 
+// compute_displayed records every live plane in serial order (scr.records)
+// and restricts paint ordering, picking and connector occlusion to the
+// Displayed subset (scr.order holds their record indices). Returns the
+// total live count and the displayed count.
 @(private = "package")
-compute_displayed :: proc(s: ^Scene, scr: ^Scratch) -> (int, Basis, Status) {
+compute_displayed :: proc(s: ^Scene, scr: ^Scratch) -> (int, int, Basis, Status) {
 	basis, bok := compute_basis(s.camera, s.viewport)
 	if !bok {
-		return 0, basis, .Miss
+		return 0, 0, basis, .Miss
 	}
 	vp := s.viewport
-	n := 0
+	total := 0
 	for slot in s.slots {
 		if !slot.occupied {
 			continue
 		}
-		plane := slot.plane
-		if !plane.visible {
-			continue
+		if total >= len(scr.records) {
+			return 0, 0, basis, .Full
 		}
-		a, c, aok := plane_axes(basis, plane)
-		if !aok {
-			continue
-		}
-		local_corners := [4]Vec2{{0, 0}, {plane.width, 0}, {plane.width, plane.height}, {0, plane.height}}
-		rec := Plane_Record{handle = Handle(slot.serial), plane = plane}
-		min_depth := max(f64)
-		rejected := false
-		for i in 0 ..< 4 {
-			w := local_to_world(plane, a, c, local_corners[i])
-			if !vfinite(w) {
-				rejected = true
-				break
-			}
-			client, d, in_range := cam_coords(basis, s.camera, w)
-			if !in_range {
-				rejected = true
-				break
-			}
-			rec.corners_world[i] = w
-			rec.corners_client[i] = client
-			rec.depths[i] = d
-			min_depth = min(min_depth, d)
-		}
-		if rejected {
-			continue
-		}
-		if abs(signed_area(rec.corners_client[:])) <= 1e-6 {
-			continue
-		}
-		minx := rec.corners_client[0].x
-		maxx := rec.corners_client[0].x
-		miny := rec.corners_client[0].y
-		maxy := rec.corners_client[0].y
-		for p in rec.corners_client {
-			minx = min(minx, p.x)
-			maxx = max(maxx, p.x)
-			miny = min(miny, p.y)
-			maxy = max(maxy, p.y)
-		}
-		if maxx < vp.origin.x || minx > vp.origin.x + vp.width || maxy < vp.origin.y || miny > vp.origin.y + vp.height {
-			continue
-		}
-		rec.centre_depth = depth_of(basis, plane.centre)
-		rec.raster_scale = raster_scale_of(basis, s.camera, plane, min_depth)
-		if n >= len(scr.records) {
-			return 0, basis, .Full
-		}
-		scr.records[n] = rec
-		n += 1
+		classify_plane(basis, s.camera, vp, slot.plane, Handle(slot.serial), &scr.records[total])
+		total += 1
 	}
 	// Serial order for pair evaluation.
-	for i in 1 ..< n {
+	for i in 1 ..< total {
 		key := scr.records[i]
 		j := i
 		for j > 0 && u64(scr.records[j - 1].handle) > u64(key.handle) {
@@ -922,24 +989,25 @@ compute_displayed :: proc(s: ^Scene, scr: ^Scratch) -> (int, Basis, Status) {
 		}
 		scr.records[j] = key
 	}
-	// Priority: exact descending centre depth, then ascending serial.
-	for i in 0 ..< n {
-		scr.order[i] = i
-	}
-	for i in 1 ..< n {
-		key := scr.order[i]
-		j := i
-		for j > 0 && higher_priority(scr, key, scr.order[j - 1]) {
-			scr.order[j] = scr.order[j - 1]
-			j -= 1
+	// Displayed subset in serial order (record indices).
+	disp := 0
+	for i in 0 ..< total {
+		if scr.records[i].classification == .Displayed {
+			if disp >= len(scr.order) {
+				return 0, 0, basis, .Full
+			}
+			scr.order[disp] = i
+			disp += 1
 		}
-		scr.order[j] = key
 	}
-	for i in 0 ..< n * n {
+	for i in 0 ..< total * total {
 		scr.graph[i] = false
 	}
-	for i in 0 ..< n {
-		for j in i + 1 ..< n {
+	// Overlap samples for displayed pairs in serial order.
+	for pi in 0 ..< disp {
+		for pj in pi + 1 ..< disp {
+			i := scr.order[pi]
+			j := scr.order[pj]
 			ra := scr.records[i]
 			rb := scr.records[j]
 			centroid, cok := overlap_centroid(scr, ra.corners_client, rb.corners_client)
@@ -967,40 +1035,50 @@ compute_displayed :: proc(s: ^Scene, scr: ^Scratch) -> (int, Basis, Status) {
 			}
 			larger := i if da > db else j
 			smaller := j if da > db else i
-			scr.graph[larger * n + smaller] = true
+			scr.graph[larger * total + smaller] = true
 		}
 	}
-	emit_paint(scr, n)
-	return n, basis, .Ok
+	// Priority: exact descending centre depth, then ascending serial.
+	for i in 1 ..< disp {
+		key := scr.order[i]
+		j := i
+		for j > 0 && higher_priority(scr, key, scr.order[j - 1]) {
+			scr.order[j] = scr.order[j - 1]
+			j -= 1
+		}
+		scr.order[j] = key
+	}
+	emit_paint(scr, disp, total)
+	return total, disp, basis, .Ok
 }
 
 frame :: proc(s: ^Scene, scr: ^Scratch) -> (Frame, Status) {
 	if !valid_scene(s) || !valid_scratch(scr) {
 		return {}, .Invalid
 	}
-	n, basis, st := compute_displayed(s, scr)
+	total, disp, basis, st := compute_displayed(s, scr)
 	if st != .Ok {
 		return {}, st
 	}
-	span_count, sst := process_connectors(s, scr, basis, n)
+	span_count, sst := process_connectors(s, scr, basis, disp)
 	if sst != .Ok {
 		return {}, sst
 	}
-	return Frame{records = scr.records[:n], paint = scr.paint[:n], spans = scr.spans[:span_count]}, .Ok
+	return Frame{records = scr.records[:total], paint = scr.paint[:disp], spans = scr.spans[:span_count]}, .Ok
 }
 
 pick :: proc(s: ^Scene, scr: ^Scratch, client: Vec2) -> (Pick_Result, Status) {
 	if !valid_scene(s) || !valid_scratch(scr) {
 		return {}, .Invalid
 	}
-	if !finite(client.x) || !finite(client.y) {
+	if !vec2_bounded(client) {
 		return {}, .Invalid
 	}
 	vp := s.viewport
 	if client.x < vp.origin.x || client.x >= vp.origin.x + vp.width || client.y < vp.origin.y || client.y >= vp.origin.y + vp.height {
 		return {}, .Miss
 	}
-	n, basis, st := compute_displayed(s, scr)
+	total, disp, basis, st := compute_displayed(s, scr)
 	if st != .Ok {
 		return {}, st
 	}
@@ -1008,10 +1086,10 @@ pick :: proc(s: ^Scene, scr: ^Scratch, client: Vec2) -> (Pick_Result, Status) {
 	if !rok {
 		return {}, .Miss
 	}
-	for pi := n - 1; pi >= 0; pi -= 1 {
+	for pi := disp - 1; pi >= 0; pi -= 1 {
 		h := scr.paint[pi]
 		rec_idx := -1
-		for i in 0 ..< n {
+		for i in 0 ..< total {
 			if scr.records[i].handle == h {
 				rec_idx = i
 				break

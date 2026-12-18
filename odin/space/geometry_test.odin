@@ -305,12 +305,12 @@ test_ordering_helper_lean_vectors :: proc(t: ^testing.T) {
 		must_ok(t, scratch_init(&scr, context.allocator, 2, 0))
 		defer scratch_destroy(&scr)
 		ordering_setup(&scr, []int{0, 1}, []int{1 * 2 + 0})
-		testing.expect_value(t, emit_paint(&scr, 2), 2)
+		testing.expect_value(t, emit_paint(&scr, 2, 2), 2)
 		testing.expect(t, scr.paint[0] == scr.records[1].handle && scr.paint[1] == scr.records[0].handle, "tilted paint reverses priority")
 		for i in 0 ..< 4 {
 			scr.graph[i] = false
 		}
-		emit_paint(&scr, 2)
+		emit_paint(&scr, 2, 2)
 		testing.expect(t, scr.paint[0] == scr.records[0].handle, "no-edge control keeps priority")
 	}
 	// Tied: equal samples give no edges; priority [2,0,1] paints as-is.
@@ -320,7 +320,7 @@ test_ordering_helper_lean_vectors :: proc(t: ^testing.T) {
 		must_ok(t, scratch_init(&scr, context.allocator, 3, 0))
 		defer scratch_destroy(&scr)
 		ordering_setup(&scr, []int{0, 1, 2}, nil)
-		emit_paint(&scr, 3)
+		emit_paint(&scr, 3, 3)
 		testing.expect(t, scr.paint[0] == Handle(1) && scr.paint[1] == Handle(2) && scr.paint[2] == Handle(3), "tied paint is ascending serial")
 	}
 	// Cyclic ring 0->1->2->0 with priority [2,0,1]: all blocked first, so
@@ -330,7 +330,7 @@ test_ordering_helper_lean_vectors :: proc(t: ^testing.T) {
 		must_ok(t, scratch_init(&scr, context.allocator, 3, 0))
 		defer scratch_destroy(&scr)
 		ordering_setup(&scr, []int{2, 0, 1}, []int{0 * 3 + 1, 1 * 3 + 2, 2 * 3 + 0})
-		emit_paint(&scr, 3)
+		emit_paint(&scr, 3, 3)
 		testing.expect(t, scr.paint[0] == Handle(3) && scr.paint[1] == Handle(1) && scr.paint[2] == Handle(2), "cyclic paint falls back to priority head")
 	}
 }
@@ -388,6 +388,66 @@ test_tied_priority_and_permutation :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_shuffled_permutation_invariance :: proc(t: ^testing.T) {
+	// The same five disjoint planes inserted in two orders (the second
+	// after slot reuse): distinct-depth identity order is invariant, and
+	// equal-depth ties follow ascending serial within each scene.
+	specs := [5]Vec3{{200, 0, 0}, {-600, 0, -300}, {300, 0, 0}, {-200, 0, -100}, {400, 0, 0}} // E1 Dfar E2 Dnear E3
+	build := proc(t: ^testing.T, s: ^Scene, scr: ^Scratch, specs: [5]Vec3, order: [5]int, reuse: bool) -> [5]Handle {
+		init_scene(t, s, scr, 8, 0, 0, ortho_cam(), vp2000())
+		if reuse {
+			f := must_add(t, s, billboard_plane({0, 5000, 0}, 10, 10))
+			must_ok(t, remove(s, f)) // frees slot 0 for reuse below
+		}
+		handles: [5]Handle
+		for spec_i, pos in order {
+			handles[spec_i] = must_add(t, s, billboard_plane(specs[spec_i], 40, 40))
+			_ = pos
+		}
+		return handles
+	}
+	// Program-order build: serials E1=1 Dfar=2 E2=3 Dnear=4 E3=5; paint is
+	// descending centre depth, ties ascending serial.
+	s1: Scene
+	scr1: Scratch
+	h1 := build(t, &s1, &scr1, specs, [5]int{0, 1, 2, 3, 4}, false)
+	defer destroy(&s1)
+	defer scratch_destroy(&scr1)
+	fr1, fst1 := frame(&s1, &scr1)
+	must_ok(t, fst1)
+	testing.expect(t, paint_eq(fr1, []Handle{h1[1], h1[3], h1[0], h1[2], h1[4]}), "program-order paint by depth then serial")
+	// Shuffled build over a reused slot: serials E3=2 Dnear=3 E2=4 Dfar=5 E1=6.
+	s2: Scene
+	scr2: Scratch
+	h2 := build(t, &s2, &scr2, specs, [5]int{4, 3, 2, 1, 0}, true)
+	defer destroy(&s2)
+	defer scratch_destroy(&scr2)
+	fr2, fst2 := frame(&s2, &scr2)
+	must_ok(t, fst2)
+	testing.expect(t, paint_eq(fr2, []Handle{h2[1], h2[3], h2[4], h2[2], h2[0]}), "shuffled paint by depth then serial")
+	// The distinct-depth subsequence (by spec identity) is invariant.
+	distinct_seq := proc(t: ^testing.T, s: ^Scene, fr: Frame, specs: [5]Vec3) -> [2]int {
+		seq: [2]int
+		n := 0
+		for h in fr.paint {
+			pl, _ := get(s, h)
+			if pl.centre.z == 0 {
+				continue
+			}
+			for sp, si in specs {
+				if sp == pl.centre {
+					seq[n] = si
+					n += 1
+				}
+			}
+		}
+		testing.expect_value(t, n, 2)
+		return seq
+	}
+	testing.expect_value(t, distinct_seq(t, &s1, fr1, specs), distinct_seq(t, &s2, fr2, specs))
+}
+
+@(test)
 test_hidden_pick_and_boundary_tolerance :: proc(t: ^testing.T) {
 	s: Scene
 	scr: Scratch
@@ -442,19 +502,32 @@ test_near_far_side_culling_and_edge_on :: proc(t: ^testing.T) {
 	fr, fst := frame(&s, &scr)
 	must_ok(t, fst)
 	testing.expect(t, paint_eq(fr, []Handle{shown}), "culled and rejected planes leave the stack")
-	_, rok := record_for(fr, straddle)
-	testing.expect(t, !rok, "far-straddling plane rejected entirely")
+	// Every live plane is recorded in serial order with its classification,
+	// even when it does not display.
+	testing.expect_value(t, len(fr.records), 5)
+	rec_shown, ok_shown := record_for(fr, shown)
+	testing.expect(t, ok_shown && rec_shown.classification == .Displayed, "shown plane displays")
+	rec_straddle, ok_straddle := record_for(fr, straddle)
+	testing.expect(t, ok_straddle && rec_straddle.classification == .Depth_Rejected, "far-straddling plane depth-rejected")
+	rec_behind, ok_behind := record_for(fr, behind)
+	testing.expect(t, ok_behind && rec_behind.classification == .Depth_Rejected, "behind-camera plane depth-rejected")
+	rec_side, ok_side := record_for(fr, side)
+	testing.expect(t, ok_side && rec_side.classification == .Side_Culled, "side plane side-culled")
+	rec_edge, ok_edge := record_for(fr, edge_on)
+	testing.expect(t, ok_edge && rec_edge.classification == .Degenerate, "edge-on plane degenerate")
 	// Side-culled plane still maps and resolves; it just does not display.
 	sc, sst := to_client(&s, side, Vec2{20, 20})
 	must_ok(t, sst)
 	testing.expect(t, sc.x > 2000, "side plane projects outside the viewport")
-	// Edge-on plane has no ray hit through its centre client point.
-	ec, est := to_client(&s, edge_on, Vec2{50, 50})
-	if est == .Ok {
-		_, lst := to_local(&s, edge_on, ec)
-		testing.expect_value(t, lst, Status.Miss)
-	}
-	_ = behind
+	// Edge-on and depth-rejected planes have no mapper at all.
+	_, est := to_client(&s, edge_on, Vec2{50, 50})
+	testing.expect_value(t, est, Status.Miss)
+	_, lst := to_local(&s, edge_on, Vec2{1000, 1000})
+	testing.expect_value(t, lst, Status.Miss)
+	_, bst := to_client(&s, behind, Vec2{20, 20})
+	testing.expect_value(t, bst, Status.Miss)
+	_, blst := to_local(&s, behind, Vec2{1000, 1000})
+	testing.expect_value(t, blst, Status.Miss)
 }
 
 @(test)
@@ -463,9 +536,10 @@ test_raster_scale_quarter_octave :: proc(t: ^testing.T) {
 	testing.expect_value(t, raster_of_ratio(1), 1.0)
 	expect_close(t, raster_of_ratio(1.1), math.pow(2, 0.25), 1e-12, "raster 1.1")
 	expect_close(t, raster_of_ratio(0.9), math.pow(2, -0.25), 1e-12, "raster 0.9")
-	// Just above the -1/8 octave boundary the half-up rule gives 1.0,
-	// where half-away-from-zero would give 2^(-1/4).
-	expect_close(t, raster_of_ratio(math.pow(2, -0.125) * 1.001), 1.0, 1e-12, "raster half-up boundary")
+	// Exact negative half-step: 4*log2(2^(-5/8)) = -2.5 exactly, so the
+	// half-up rule (floor(x+0.5)) gives 2^(-1/2) where half-away-from-zero
+	// (round) would give 2^(-3/4).
+	expect_close(t, raster_of_ratio(math.pow(2, -0.625)), math.pow(2, -0.5), 1e-12, "raster half-up boundary")
 	testing.expect_value(t, raster_of_ratio(100), 4.0)
 	testing.expect_value(t, raster_of_ratio(0.01), 0.25)
 	// Frame level: orthographic F=1000, distance=1000, scale=1.1 -> ratio 1.1.
@@ -506,7 +580,19 @@ test_miss_vs_invalid_and_resize :: proc(t: ^testing.T) {
 	_, hst := to_client(&s, h, Vec2{50, 50})
 	testing.expect_value(t, hst, Status.Hidden)
 	must_ok(t, set_visible(&s, h, true))
-	_, mst := to_client(&s, h, Vec2{1e10, 1e10}) // derived world beyond bound
+	// Out-of-bound inputs (beyond 1e9) are Invalid, not Miss.
+	_, ist := to_client(&s, h, Vec2{1e10, 0})
+	testing.expect_value(t, ist, Status.Invalid)
+	_, ilst := to_local(&s, h, Vec2{1e10, 0})
+	testing.expect_value(t, ilst, Status.Invalid)
+	_, irst := ray(&s, Vec2{1e10, 0})
+	testing.expect_value(t, irst, Status.Invalid)
+	_, ipst := pick(&s, &scr, Vec2{1e10, 0})
+	testing.expect_value(t, ipst, Status.Invalid)
+	// Bounded input whose derived world position exceeds the bound is Miss:
+	// a plane centred at x=1e9 mapped 50 units right derives x=1e9+50.
+	edge_h := must_add(t, &s, billboard_plane({1e9, 0, 0}, 100, 100))
+	_, mst := to_client(&s, edge_h, Vec2{100, 50})
 	testing.expect_value(t, mst, Status.Miss)
 	// Resize recomputes projection immediately.
 	before, _ := project(&s, {100, 0, 0})
@@ -519,4 +605,77 @@ test_miss_vs_invalid_and_resize :: proc(t: ^testing.T) {
 	must_ok(t, resize(&s, Viewport{origin = {200, 0}, width = 1000, height = 1000}))
 	off, _ := project(&s, {100, 0, 0})
 	expect_close(t, off.x, 750, 1e-9, "offset projection")
+}
+
+@(test)
+test_classification_precedence_and_mapper_suppression :: proc(t: ^testing.T) {
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 12, 4, 64, persp_cam(1000), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	shown := must_add(t, &s, billboard_plane({0, 0, 0}, 40, 40))
+	behind := must_add(t, &s, billboard_plane({0, 0, 2000}, 40, 40))
+	sang := 45 * PI / 180
+	far_straddle := must_add(t, &s, fixed_plane({0, 0, -99000}, Quat{math.sin(sang / 2), 0, 0, math.cos(sang / 2)}, 40, 4000))
+	edge_q := Quat{0, math.sin(45 * PI / 180), 0, math.cos(45 * PI / 180)} // 90 degrees about Y
+	edge_on := must_add(t, &s, fixed_plane({0, 0, 0}, edge_q, 100, 100))
+	side := must_add(t, &s, billboard_plane({5000, 0, 0}, 40, 40))
+	hidden_behind := must_add(t, &s, billboard_plane({0, 0, 2000}, 40, 40))
+	must_ok(t, set_visible(&s, hidden_behind, false))
+	edge_side := must_add(t, &s, fixed_plane({0, 5000, 0}, edge_q, 100, 100))
+	behind_edge := must_add(t, &s, fixed_plane({0, 0, 2000}, edge_q, 100, 100))
+
+	fr, fst := frame(&s, &scr)
+	must_ok(t, fst)
+	testing.expect_value(t, len(fr.records), 8)
+	for i in 1 ..< len(fr.records) {
+		testing.expect(t, u64(fr.records[i - 1].handle) < u64(fr.records[i].handle), "records in serial order")
+	}
+	testing.expect(t, paint_eq(fr, []Handle{shown}), "only the displayed plane paints")
+	class_of := proc(fr: Frame, h: Handle) -> Plane_Classification {
+		r, ok := record_for(fr, h)
+		return r.classification if ok else Plane_Classification.Hidden
+	}
+	testing.expect_value(t, class_of(fr, shown), Plane_Classification.Displayed)
+	testing.expect_value(t, class_of(fr, behind), Plane_Classification.Depth_Rejected)
+	testing.expect_value(t, class_of(fr, far_straddle), Plane_Classification.Depth_Rejected)
+	testing.expect_value(t, class_of(fr, edge_on), Plane_Classification.Degenerate)
+	testing.expect_value(t, class_of(fr, side), Plane_Classification.Side_Culled)
+	testing.expect_value(t, class_of(fr, hidden_behind), Plane_Classification.Hidden)
+	testing.expect_value(t, class_of(fr, edge_side), Plane_Classification.Degenerate)
+	testing.expect_value(t, class_of(fr, behind_edge), Plane_Classification.Depth_Rejected)
+
+	// Depth-rejected and degenerate planes have no mapper; side-culled do.
+	_, st1 := to_client(&s, far_straddle, Vec2{20, 2000})
+	testing.expect_value(t, st1, Status.Miss)
+	_, st2 := to_local(&s, behind, Vec2{1000, 1000})
+	testing.expect_value(t, st2, Status.Miss)
+	_, st3 := to_client(&s, edge_on, Vec2{50, 50})
+	testing.expect_value(t, st3, Status.Miss)
+	_, st4 := to_client(&s, hidden_behind, Vec2{20, 20})
+	testing.expect_value(t, st4, Status.Hidden)
+	sw, st5 := resolve(&s, element_anchor(side))
+	must_ok(t, st5)
+	expect_vec3_close(t, sw, Vec3{5000, 0, 0}, 1e-9, "side-culled anchor resolves")
+	_, st6 := resolve(&s, element_anchor(behind))
+	testing.expect_value(t, st6, Status.Miss)
+	_, st7 := resolve(&s, element_anchor(edge_on))
+	testing.expect_value(t, st7, Status.Miss)
+
+	// Connectors to depth-rejected or degenerate endpoints are suppressed
+	// entirely; a side-culled endpoint still emits clipped spans.
+	mk := proc(id: u64, from_h, to_h: Handle) -> Connector {
+		return Connector{id = id, from = element_anchor(from_h), to = element_anchor(to_h), kind = .Straight, stroke_width = 1, color = {1, 1, 1, 1}}
+	}
+	must_ok(t, set_connectors(&s, []Connector{mk(1, shown, behind), mk(2, shown, edge_on), mk(3, shown, side)}))
+	fr2, fst2 := frame(&s, &scr)
+	must_ok(t, fst2)
+	counts: [4]int
+	for sp in fr2.spans {
+		counts[int(sp.connector_id)] += 1
+	}
+	testing.expect_value(t, counts[1], 0)
+	testing.expect_value(t, counts[2], 0)
+	testing.expect(t, counts[3] > 0, "side-culled endpoint connector emits spans")
 }

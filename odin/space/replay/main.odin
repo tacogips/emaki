@@ -163,6 +163,23 @@ apply_step :: proc(st: ^State, a: Action) -> bool {
 	if a.id < 0 || a.arg < 0 {
 		return false
 	}
+	// Validate unused fields per operation (design.md): add, blur, cancel
+	// and unlink carry neither id nor arg; remove, hide, show and focus
+	// carry only id; up carries only arg (the pointer). Down and link use
+	// both fields. A non-zero unused field rejects the action.
+	if op == .Add || op == .Blur || op == .Cancel || op == .Unlink {
+		if a.id != 0 || a.arg != 0 {
+			return false
+		}
+	} else if op == .Remove || op == .Hide || op == .Show || op == .Focus {
+		if a.arg != 0 {
+			return false
+		}
+	} else if op == .Up {
+		if a.id != 0 {
+			return false
+		}
+	}
 	st.op = op
 	st.id = a.id
 	st.arg = a.arg

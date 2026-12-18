@@ -232,6 +232,13 @@ valid_scene :: proc "contextless" (s: ^Scene) -> bool {
 	return s != nil && s.magic == SCENE_MAGIC && s.self == s
 }
 
+// alloc_size_ok reports whether n elements of T fit in an int byte size.
+// Callers check every buffer before the first allocation (design.md).
+@(private = "package")
+alloc_size_ok :: proc($T: typeid, n: int) -> bool {
+	return n >= 0 && (n == 0 || size_of(T) <= max(int) / n)
+}
+
 @(private = "package")
 alloc_checked :: proc($T: typeid, n: int, a: mem.Allocator) -> ([]T, Status) {
 	if n < 0 {
@@ -401,6 +408,9 @@ init :: proc(s: ^Scene, allocator: mem.Allocator, plane_capacity, link_capacity:
 	}
 	if vst := validate_viewport(viewport); vst != .Ok {
 		return vst
+	}
+	if !alloc_size_ok(Slot, plane_capacity) || !alloc_size_ok(Connector, link_capacity) {
+		return .Exhausted
 	}
 	slots, ast := alloc_checked(Slot, plane_capacity, allocator)
 	if ast != .Ok {
@@ -728,8 +738,9 @@ zoom :: proc(s: ^Scene, factor: f64) -> Status {
 
 // ---------------------------------------------------------------------------
 // Interaction: one capture. Precedence for down is Stale, then Hidden, then
-// Busy, then a zero pointer (.Invalid). An unmatched up (including pointer
-// zero and idle) is .Wrong_Pointer.
+// Busy, then a zero pointer (.Invalid). Positive pointer IDs only: up
+// rejects pointer zero with .Invalid before any state check; an unmatched
+// nonzero up (including while idle) is .Wrong_Pointer.
 
 focus :: proc(s: ^Scene, h: Handle) -> Status {
 	if !valid_scene(s) {
@@ -779,6 +790,9 @@ down :: proc(s: ^Scene, h: Handle, pointer: u64) -> Status {
 
 up :: proc(s: ^Scene, pointer: u64) -> Status {
 	if !valid_scene(s) {
+		return .Invalid
+	}
+	if pointer == 0 {
 		return .Invalid
 	}
 	if s.pointer_id != 0 && pointer == s.pointer_id {
@@ -923,6 +937,9 @@ restore :: proc(snap: ^Snapshot, out: ^Scene, allocator: mem.Allocator, plane_ca
 	}
 	if len(snap.planes) > plane_capacity || len(snap.connectors) > link_capacity {
 		return .Full
+	}
+	if !alloc_size_ok(Slot, plane_capacity) || !alloc_size_ok(Connector, link_capacity) {
+		return .Exhausted
 	}
 	slots, ast := alloc_checked(Slot, plane_capacity, allocator)
 	if ast != .Ok {

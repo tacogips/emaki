@@ -357,9 +357,9 @@ test_emit_paint_cycles_dag_and_degenerate :: proc(t: ^testing.T) {
 		scr: Scratch
 		must_ok(t, scratch_init(&scr, context.allocator, 2, 0))
 		defer scratch_destroy(&scr)
-		testing.expect_value(t, emit_paint(&scr, 0), 0)
+		testing.expect_value(t, emit_paint(&scr, 0, 0), 0)
 		ordering_setup(&scr, []int{0}, []int{0})
-		testing.expect_value(t, emit_paint(&scr, 1), 1)
+		testing.expect_value(t, emit_paint(&scr, 1, 1), 1)
 		testing.expect_value(t, scr.paint[0], Handle(1))
 	}
 	// Four-cycle 0->1->2->3->0, priority [1,2,3,0]: the fallback takes the
@@ -369,7 +369,7 @@ test_emit_paint_cycles_dag_and_degenerate :: proc(t: ^testing.T) {
 		must_ok(t, scratch_init(&scr, context.allocator, 4, 0))
 		defer scratch_destroy(&scr)
 		ordering_setup(&scr, []int{1, 2, 3, 0}, []int{0 * 4 + 1, 1 * 4 + 2, 2 * 4 + 3, 3 * 4 + 0})
-		testing.expect_value(t, emit_paint(&scr, 4), 4)
+		testing.expect_value(t, emit_paint(&scr, 4, 4), 4)
 		testing.expect_value(t, scr.paint[0], Handle(2))
 		testing.expect_value(t, scr.paint[1], Handle(3))
 		testing.expect_value(t, scr.paint[2], Handle(4))
@@ -382,7 +382,7 @@ test_emit_paint_cycles_dag_and_degenerate :: proc(t: ^testing.T) {
 		must_ok(t, scratch_init(&scr, context.allocator, 4, 0))
 		defer scratch_destroy(&scr)
 		ordering_setup(&scr, []int{0, 1, 2, 3}, []int{0 * 4 + 1, 1 * 4 + 2, 2 * 4 + 3, 3 * 4 + 0, 0 * 4 + 2})
-		testing.expect_value(t, emit_paint(&scr, 4), 4)
+		testing.expect_value(t, emit_paint(&scr, 4, 4), 4)
 		for i in 0 ..< 4 {
 			testing.expect_value(t, scr.paint[i], Handle(i + 1))
 		}
@@ -394,7 +394,7 @@ test_emit_paint_cycles_dag_and_degenerate :: proc(t: ^testing.T) {
 		must_ok(t, scratch_init(&scr, context.allocator, 4, 0))
 		defer scratch_destroy(&scr)
 		ordering_setup(&scr, []int{0, 1, 2, 3}, []int{3 * 4 + 1, 3 * 4 + 2, 1 * 4 + 0, 2 * 4 + 0})
-		testing.expect_value(t, emit_paint(&scr, 4), 4)
+		testing.expect_value(t, emit_paint(&scr, 4, 4), 4)
 		testing.expect_value(t, scr.paint[0], Handle(4))
 		testing.expect_value(t, scr.paint[1], Handle(2))
 		testing.expect_value(t, scr.paint[2], Handle(3))
@@ -497,14 +497,14 @@ test_classification_depth_and_side_boundaries :: proc(t: ^testing.T) {
 		near_b := must_add(t, &s, billboard_plane({0, 0, 990}, 40, 40)) // depth == near, in view
 		fr, fst := frame(&s, &scr)
 		must_ok(t, fst)
-		_, ok_far := record_for(fr, far_b)
-		testing.expect(t, ok_far, "far-inclusive plane displays")
-		_, ok_straddle := record_for(fr, straddle)
-		testing.expect(t, !ok_straddle, "near-straddling plane rejected entirely")
-		_, ok_inside := record_for(fr, inside)
-		testing.expect(t, ok_inside, "plane wholly beyond near displays")
-		_, ok_near := record_for(fr, near_b)
-		testing.expect(t, ok_near, "near-inclusive plane displays")
+		rec_far, ok_far := record_for(fr, far_b)
+		testing.expect(t, ok_far && rec_far.classification == .Displayed, "far-inclusive plane displays")
+		rec_straddle, ok_straddle := record_for(fr, straddle)
+		testing.expect(t, ok_straddle && rec_straddle.classification == .Depth_Rejected, "near-straddling plane rejected entirely")
+		rec_inside, ok_inside := record_for(fr, inside)
+		testing.expect(t, ok_inside && rec_inside.classification == .Displayed, "plane wholly beyond near displays")
+		rec_near, ok_near := record_for(fr, near_b)
+		testing.expect(t, ok_near && rec_near.classification == .Displayed, "near-inclusive plane displays")
 		testing.expect_value(t, len(fr.paint), 3)
 		// Point depth boundaries just outside near/far are misses.
 		_, ms1 := project(&s, {0, 0, 990.000001})
@@ -644,6 +644,23 @@ test_restore_allocation_failure_and_exhausted :: proc(t: ^testing.T) {
 		testing.expect_value(t, f.calls, 0)
 		testing.expect_value(t, scratch_init(&scr2, fa, -1, 0), Status.Invalid)
 		testing.expect_value(t, f.live, 0)
+		// Nonzero plane capacity with an overflowing link/span capacity is
+		// rejected before any allocation (design.md: check sizes first).
+		fault_reset(&f, -1)
+		s3: Scene
+		testing.expect_value(t, init(&s3, fa, 2, max(int), default_camera(), vp2000()), Status.Exhausted)
+		testing.expect_value(t, f.calls, 0)
+		destroy(&s3)
+		fault_reset(&f, -1)
+		scr3: Scratch
+		testing.expect_value(t, scratch_init(&scr3, fa, 2, max(int)), Status.Exhausted)
+		testing.expect_value(t, f.calls, 0)
+		scratch_destroy(&scr3)
+		fault_reset(&f, -1)
+		out5: Scene
+		testing.expect_value(t, restore(&snap, &out5, fa, 4, max(int), vp2000()), Status.Exhausted)
+		testing.expect_value(t, f.calls, 0)
+		destroy(&out5)
 	}
 }
 
@@ -1064,7 +1081,9 @@ test_seeded_replay_against_model :: proc(t: ^testing.T) {
 		case 7: // up
 			p := u64(rng_next(&rng) % 3)
 			want := Status.Wrong_Pointer
-			if m.pointer != 0 && p == m.pointer {
+			if p == 0 {
+				want = .Invalid
+			} else if m.pointer != 0 && p == m.pointer {
 				want = .Ok
 				m.owner = 0
 				m.pointer = 0
@@ -1143,11 +1162,17 @@ test_paint_permutation_with_reuse_and_hidden :: proc(t: ^testing.T) {
 			testing.expectf(t, idx >= 1 && idx <= 12 && !seen[idx], "trial %d paint duplicate or stranger %v", trial, h)
 			seen[idx] = true
 		}
-		// Paint and records describe the same displayed set.
-		testing.expect_value(t, len(fr.paint), len(fr.records))
+		// Records cover every live plane; paint is exactly the Displayed subset.
+		testing.expect_value(t, len(fr.records), 10)
 		for r in fr.records {
-			testing.expectf(t, seen[int(u64(r.handle))], "trial %d record %v missing from paint", trial, r.handle)
+			if seen[int(u64(r.handle))] {
+				testing.expectf(t, r.classification == .Displayed, "trial %d painted record %v not displayed", trial, r.handle)
+			} else {
+				testing.expectf(t, r.classification != .Displayed, "trial %d displayed record %v missing from paint", trial, r.handle)
+			}
 		}
+		rec2, ok2 := record_for(fr, handles[1])
+		testing.expectf(t, ok2 && rec2.classification == .Hidden, "trial %d hidden record classified", trial)
 		// Hidden and removed serials never appear.
 		testing.expectf(t, !seen[2] && !seen[3] && !seen[5] && !seen[6], "trial %d hidden/removed serial in paint", trial)
 		destroy(&s)
@@ -1588,12 +1613,13 @@ test_update_switches_billboard_to_fixed_axes :: proc(t: ^testing.T) {
 	must_ok(t, gst)
 	testing.expect_value(t, gp.billboard, false)
 	testing.expect_value(t, gp.width, 100.0)
-	rw2, rst2 := resolve(&s, element_anchor(h, 1, 0.5))
-	must_ok(t, rst2)
-	expect_vec3_close(t, rw2, Vec3{50, 0, 0}, 1e-6, "fixed right edge after update")
-	centre, cst := to_client(&s, h, Vec2{50, 10})
-	must_ok(t, cst)
-	expect_vec2_close(t, centre, Vec2{1000, 1000}, 1e-9, "centre mapping unchanged by kind switch")
+	// The fixed identity plane at yaw 90 is edge-on to the view (its axes
+	// span X/Y while the view runs along X): degenerate planes have no
+	// mapper and do not resolve, unlike the billboard before the update.
+	_, rst2 := resolve(&s, element_anchor(h, 1, 0.5))
+	testing.expect_value(t, rst2, Status.Miss)
+	_, cst := to_client(&s, h, Vec2{50, 10})
+	testing.expect_value(t, cst, Status.Miss)
 }
 
 @(test)
@@ -1647,16 +1673,804 @@ test_scratch_reuse_after_full_failure :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(fr.paint), 0)
 	_, pst := pick(&s, &scr, Vec2{900, 1000})
 	testing.expect_value(t, pst, Status.Full)
+	// Records cover every live plane (hidden included), so hiding does not
+	// shrink the fit; removing the plane does.
 	must_ok(t, set_visible(&s, b, false))
+	_, hfst := frame(&s, &scr)
+	testing.expect_value(t, hfst, Status.Full)
+	must_ok(t, remove(&s, b))
 	fr2, fst2 := frame(&s, &scr)
 	must_ok(t, fst2)
 	testing.expect(t, paint_eq(fr2, []Handle{a}), "same scratch frames after Full")
 	pk, pkst := pick(&s, &scr, Vec2{900, 1000})
 	must_ok(t, pkst)
 	testing.expect_value(t, pk.handle, a)
-	must_ok(t, set_visible(&s, b, true))
-	must_ok(t, set_visible(&s, a, false))
-	fr3, fst3 := frame(&s, &scr)
-	must_ok(t, fst3)
-	testing.expect(t, paint_eq(fr3, []Handle{b}), "scratch reused again after second Full-sized scene")
+	c := must_add(t, &s, billboard_plane({100, 0, 0}, 40, 40))
+	_, fst3 := frame(&s, &scr)
+	testing.expect_value(t, fst3, Status.Full)
+	must_ok(t, remove(&s, c))
+	fr3, fst3b := frame(&s, &scr)
+	must_ok(t, fst3b)
+	testing.expect(t, paint_eq(fr3, []Handle{a}), "scratch reused again after second Full-sized scene")
+}
+
+cov_quat_mul :: proc(a, b: Quat) -> Quat {
+	// Hamilton product a*b (applies b first, then a).
+	return Quat {
+		a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+		a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+		a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+		a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+	}
+}
+
+cov_quat_axis_angle :: proc(axis: Vec3, ang: f64) -> Quat {
+	half := ang / 2
+	sn := math.sin(half)
+	return Quat{axis.x * sn, axis.y * sn, axis.z * sn, math.cos(half)}
+}
+
+@(test)
+test_true_3d_geometric_cycle :: proc(t: ^testing.T) {
+	// Three tilted strips whose pairwise overlap-centroid depths form the
+	// cycle A->C->B->A through the public frame/pick (ortho, eye z=1000,
+	// depth = 1000-z; larger depth paints first, edge larger->smaller):
+	//   A horizontal strip, z_A = x/2.          Overlap with B near (80,0):
+	//   B vertical strip,   z_B = -y/2.         depths A=960 < B=1000: B->A.
+	//   C diagonal strip along (2,-1), z_C=0    Overlap with A near (-80,0):
+	//   on its centreline.                      depths A=1040 > C=1000: A->C.
+	//                                           Overlap with B near (80,-80):
+	//                                           depths C=1000 > B=960: C->B.
+	// All centre depths are 1000, so priority is serial [A,B,C]; the cycle
+	// fallback paints A, then C (B still blocked by C), then B: [A,C,B].
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 3, 0, 0, ortho_cam(1000), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	ang_y := -math.atan2(f64(1), f64(2))
+	qa := cov_quat_axis_angle(Vec3{0, 1, 0}, ang_y)
+	ha := must_add(t, &s, fixed_plane({0, 0, 0}, qa, 240, 20))
+	qb := cov_quat_axis_angle(Vec3{1, 0, 0}, ang_y)
+	hb := must_add(t, &s, fixed_plane({80, 0, 0}, qb, 20, 240))
+	// C: tilt 45 degrees about X, then in-plane yaw by -atan2(1,2), so its
+	// long axis is (2,-1,0)/sqrt(5) and depths vary across the strip.
+	qc := cov_quat_mul(
+		cov_quat_axis_angle(Vec3{0, 0, 1}, -math.atan2(f64(1), f64(2))),
+		cov_quat_axis_angle(Vec3{1, 0, 0}, PI / 4),
+	)
+	a_ref := ref_quat_rotate(qc, {1, 0, 0})
+	expect_vec3_close(t, a_ref, Vec3{2 / math.sqrt(f64(5)), -1 / math.sqrt(f64(5)), 0}, 1e-12, "cycle strip C long axis")
+	c_ref := ref_quat_rotate(qc, {0, 1, 0})
+	expect_vec3_close(t, c_ref, Vec3{1 / math.sqrt(f64(10)), 2 / math.sqrt(f64(10)), 1 / math.sqrt(f64(2))}, 1e-12, "cycle strip C short axis")
+	hc := must_add(t, &s, fixed_plane({0, -40, 0}, qc, 240, 40))
+
+	fr, fst := frame(&s, &scr)
+	must_ok(t, fst)
+	testing.expectf(t, paint_eq(fr, []Handle{ha, hc, hb}), "3D cycle paint must be [A C B], got %v", fr.paint)
+	for r in fr.records {
+		testing.expect(t, r.classification == .Displayed, "cycle planes all display")
+	}
+	// Deterministic across repeated frames.
+	fr2, fst2 := frame(&s, &scr)
+	must_ok(t, fst2)
+	testing.expect(t, paint_eq(fr2, []Handle{ha, hc, hb}), "3D cycle paint is deterministic")
+	// Pick agrees with the paint stack (reverse scan) at each pairwise
+	// overlap: A/B overlap picks B (last painted eligible), A/C picks C,
+	// B/C picks B.
+	pk_ab, pst_ab := pick(&s, &scr, Vec2{1080, 1000})
+	must_ok(t, pst_ab)
+	testing.expect_value(t, pk_ab.handle, hb)
+	pk_ac, pst_ac := pick(&s, &scr, Vec2{920, 1000})
+	must_ok(t, pst_ac)
+	testing.expect_value(t, pk_ac.handle, hc)
+	pk_bc, pst_bc := pick(&s, &scr, Vec2{1080, 1080})
+	must_ok(t, pst_bc)
+	testing.expect_value(t, pk_bc.handle, hb)
+}
+
+@(test)
+test_records_serial_order_and_values_after_reuse :: proc(t: ^testing.T) {
+	// frame().records are in ascending serial order even when slot reuse
+	// makes slot order differ, and each record carries independently
+	// computed corners/depths/raster for its plane.
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 4, 0, 0, ortho_cam(1000), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	ha := must_add(t, &s, billboard_plane({-300, 0, 0}, 20, 20)) // serial 1, slot 0
+	hb := must_add(t, &s, billboard_plane({-100, 0, 0}, 20, 20)) // serial 2, slot 1
+	hc := must_add(t, &s, billboard_plane({100, 0, 0}, 20, 20)) // serial 3, slot 2
+	must_ok(t, remove(&s, hb))
+	hd := must_add(t, &s, billboard_plane({100, 50, -20}, 40, 20)) // serial 4, reuses slot 1
+	hs, _, hok := slot_at(&s, 1)
+	testing.expect(t, hok && hs == hd, "serial 4 reuses slot 1")
+	fr, fst := frame(&s, &scr)
+	must_ok(t, fst)
+	testing.expect_value(t, len(fr.records), 3)
+	// Serial order [1,3,4], not slot order [1,4,3].
+	testing.expect_value(t, fr.records[0].handle, ha)
+	testing.expect_value(t, fr.records[1].handle, hc)
+	testing.expect_value(t, fr.records[2].handle, hd)
+	// Independent record values for hd: ortho F=1000 over distance 1000,
+	// corner locals (0,0),(40,0),(40,20),(0,20) map around centre
+	// (100,50,-20) with A=+X, C=+Y, so world corners are (80,60),(120,60),
+	// (120,40),(80,40) at depth 1020 and client x=1000+wx, y=1000-wy.
+	rec, ok := record_for(fr, hd)
+	testing.expect(t, ok, "serial 4 record present")
+	testing.expect_value(t, rec.classification, Plane_Classification.Displayed)
+	testing.expect_value(t, rec.plane.width, 40.0)
+	expect_vec3_close(t, rec.corners_world[0], Vec3{80, 60, -20}, 1e-9, "corner 0 world")
+	expect_vec3_close(t, rec.corners_world[2], Vec3{120, 40, -20}, 1e-9, "corner 2 world")
+	expect_vec2_close(t, rec.corners_client[0], Vec2{1080, 940}, 1e-6, "corner 0 client")
+	expect_vec2_close(t, rec.corners_client[2], Vec2{1120, 960}, 1e-6, "corner 2 client")
+	for d in rec.depths {
+		expect_close(t, d, 1020, 1e-9, "corner depth")
+	}
+	expect_close(t, rec.centre_depth, 1020, 1e-9, "centre depth")
+	expect_close(t, rec.raster_scale, 1, 1e-12, "ortho raster ratio 1000/1000")
+}
+
+@(test)
+test_overlap_tie_threshold_tight_neighbours :: proc(t: ^testing.T) {
+	// Witness geometry with the overlap sample depth difference moved to
+	// just inside (9e-7) and just outside (1.2e-6) of the tie threshold
+	// 1e-9 * 960 = 9.6e-7. A threshold wrong by a factor of two either way
+	// flips one of these outcomes.
+	cases := [2]struct {
+		delta: f64,
+		inside: bool,
+	} {
+		{9e-7, true},
+		{1.2e-6, false},
+	}
+	for cs in cases {
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 2, 0, 0, ortho_cam(1000), vp2000())
+		h3 := must_add(t, &s, fixed_plane({80, 0, 40 - cs.delta}, Quat{0, 0, 0, 1}, 20, 20))
+		ang := -math.atan2(f64(1), f64(2))
+		q12 := Quat{0, math.sin(ang / 2), 0, math.cos(ang / 2)}
+		h12 := must_add(t, &s, fixed_plane({0, 0, 0}, q12, 100 * math.sqrt(f64(5)), 20))
+		fr, fst := frame(&s, &scr)
+		must_ok(t, fst)
+		pk, pst := pick(&s, &scr, Vec2{1080, 1000})
+		must_ok(t, pst)
+		if cs.inside {
+			testing.expectf(t, paint_eq(fr, []Handle{h12, h3}), "delta %v inside threshold keeps priority paint, got %v", cs.delta, fr.paint)
+			testing.expect_value(t, pk.handle, h3)
+		} else {
+			testing.expectf(t, paint_eq(fr, []Handle{h3, h12}), "delta %v outside threshold emits edge paint, got %v", cs.delta, fr.paint)
+			testing.expect_value(t, pk.handle, h12)
+		}
+		destroy(&s)
+		scratch_destroy(&scr)
+	}
+}
+
+@(test)
+test_pan_zoom_derived_bounds_and_clamps :: proc(t: ^testing.T) {
+	// Zoom clamps the derived distance at the 1e-6 floor (not just the
+	// 1e9 ceiling), and pan rejects a derived target past the coordinate
+	// bound atomically while a just-inside pan succeeds.
+	{
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 1, 0, 0, persp_cam(2), vp2000())
+		defer destroy(&s)
+		defer scratch_destroy(&scr)
+		must_ok(t, zoom(&s, 1e-6))
+		expect_close(t, camera_of(&s).distance, 2e-6, 1e-15, "zoom tiny factor unclamped")
+		must_ok(t, zoom(&s, 1e-6)) // derived 2e-12 clamps to the floor
+		testing.expect_value(t, camera_of(&s).distance, 1e-6)
+	}
+	{
+		s: Scene
+		scr: Scratch
+		// Ortho distance 1e9, F ~= 1000: pan k = distance/F ~= 1e6, so a
+		// 999-pixel pan moves the target ~9.99e8 (inside the bound) and a
+		// further 2 pixels would pass 1e9 (rejected, target preserved).
+		init_scene(t, &s, &scr, 1, 0, 0, ortho_cam(1e9), vp2000())
+		defer destroy(&s)
+		defer scratch_destroy(&scr)
+		must_ok(t, pan(&s, 999, 0))
+		expect_close(t, camera_of(&s).target.x, -9.99e8, 1.0, "pan just inside bound")
+		before := camera_of(&s).target
+		testing.expect_value(t, pan(&s, 2, 0), Status.Invalid)
+		testing.expect_value(t, camera_of(&s).target.x, before.x)
+		testing.expect_value(t, camera_of(&s).target.y, before.y)
+		testing.expect_value(t, pan(&s, 0, 2000), Status.Invalid)
+		testing.expect_value(t, camera_of(&s).target.y, 0.0)
+	}
+}
+
+@(test)
+test_ray_outside_viewport_is_valid :: proc(t: ^testing.T) {
+	// Rays are valid outside the half-open viewport; only pick requires
+	// the viewport. Literal origins/directions for both projections.
+	{
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 1, 0, 0, ortho_cam(1000), vp2000())
+		defer destroy(&s)
+		defer scratch_destroy(&scr)
+		r, st := ray(&s, Vec2{-500, 3000})
+		must_ok(t, st)
+		expect_vec3_close(t, r.origin, Vec3{-1500, -2000, 990}, 1e-6, "outside ortho ray origin")
+		expect_vec3_close(t, r.dir, Vec3{0, 0, -1}, 1e-12, "outside ortho ray dir")
+	}
+	{
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 1, 0, 0, persp_cam(1000), vp2000())
+		defer destroy(&s)
+		defer scratch_destroy(&scr)
+		must_add(t, &s, billboard_plane({}, 5000, 5000))
+		inv_sqrt5 := 1 / math.sqrt(f64(5))
+		r, st := ray(&s, Vec2{3000, 1000})
+		must_ok(t, st)
+		expect_vec3_close(t, r.origin, Vec3{0, 0, 1000}, 1e-9, "outside persp ray origin")
+		expect_vec3_close(t, r.dir, Vec3{2 * inv_sqrt5, 0, -inv_sqrt5}, 1e-9, "outside persp ray dir")
+		_, pst := pick(&s, &scr, Vec2{3000, 1000})
+		testing.expect_value(t, pst, Status.Miss)
+	}
+}
+
+@(test)
+test_restore_tampered_geometry_dead_link_and_destroyed :: proc(t: ^testing.T) {
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 2, 1, 4, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	a := must_add(t, &s, billboard_plane({-100, 0, 0}, 20, 20))
+	b := must_add(t, &s, billboard_plane({100, 0, 0}, 20, 20))
+	must_ok(t, set_connectors(&s, []Connector{{
+		id = 1,
+		from = element_anchor(a),
+		to = element_anchor(b),
+		kind = .Straight,
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}}))
+	snap, sst := snapshot(&s, context.allocator)
+	must_ok(t, sst)
+	defer snapshot_destroy(&snap)
+	out: Scene
+	defer destroy(&out)
+	// Tamper: connector endpoint serial absent from the snapshot planes.
+	snap.connectors[0].to.handle = Handle(999)
+	testing.expect_value(t, restore(&snap, &out, context.allocator, 2, 1, vp2000()), Status.Stale)
+	testing.expect_value(t, issued_of(&out), u64(0))
+	// Tamper: non-finite plane geometry.
+	snap.connectors[0].to.handle = b
+	snap.planes[0].plane.width = nan_f()
+	testing.expect_value(t, restore(&snap, &out, context.allocator, 2, 1, vp2000()), Status.Invalid)
+	testing.expect_value(t, issued_of(&out), u64(0))
+	// Untouched snapshot restores at exact-fit capacities, endpoints intact.
+	snap.planes[0].plane.width = 20
+	must_ok(t, restore(&snap, &out, context.allocator, 2, 1, vp2000()))
+	cc, cok := connector_at(&out, 0)
+	testing.expect(t, cok && cc.from.handle == a && cc.to.handle == b, "restored connector endpoints")
+	testing.expect_value(t, issued_of(&out), u64(2))
+	// A zero snapshot and a destroyed snapshot are both rejected.
+	zero_snap: Snapshot
+	out2: Scene
+	defer destroy(&out2)
+	testing.expect_value(t, restore(&zero_snap, &out2, context.allocator, 2, 1, vp2000()), Status.Invalid)
+	snap2, sst2 := snapshot(&s, context.allocator)
+	must_ok(t, sst2)
+	snapshot_destroy(&snap2)
+	testing.expect_value(t, restore(&snap2, &out2, context.allocator, 2, 1, vp2000()), Status.Invalid)
+	testing.expect_value(t, issued_of(&out2), u64(0))
+}
+
+@(test)
+test_fault_full_lifecycle_no_leak :: proc(t: ^testing.T) {
+	// One tracking allocator owns every block across init, scratch,
+	// snapshot, restore and frame; destroying everything (twice, plus
+	// zero owners) frees each block exactly once and leaks nothing.
+	f: Fault
+	a := fault_make(&f)
+	s: Scene
+	scr: Scratch
+	must_ok(t, init(&s, a, 3, 2, ortho_cam(), vp2000()))
+	must_ok(t, scratch_init(&scr, a, 3, 16))
+	x := must_add(t, &s, billboard_plane({-100, 0, 0}, 40, 40))
+	y := must_add(t, &s, billboard_plane({100, 0, 0}, 40, 40))
+	must_ok(t, set_connectors(&s, []Connector{{
+		id = 1,
+		from = element_anchor(x),
+		to = element_anchor(y),
+		kind = .Straight,
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}}))
+	snap, sst := snapshot(&s, a)
+	must_ok(t, sst)
+	r: Scene
+	must_ok(t, restore(&snap, &r, a, 3, 2, vp2000()))
+	fr, fst := frame(&r, &scr)
+	must_ok(t, fst)
+	testing.expect_value(t, len(fr.paint), 2)
+	destroy(&r)
+	snapshot_destroy(&snap)
+	scratch_destroy(&scr)
+	destroy(&s)
+	testing.expect(t, f.allocs > 0, "lifecycle allocated through the fault allocator")
+	testing.expect_value(t, f.live, 0)
+	testing.expect_value(t, f.allocs, f.frees)
+	// Idempotent destroys and zero owners free nothing further.
+	frees_before := f.frees
+	destroy(&r)
+	destroy(&s)
+	snapshot_destroy(&snap)
+	scratch_destroy(&scr)
+	zero_s: Scene
+	zero_scr: Scratch
+	destroy(&zero_s)
+	scratch_destroy(&zero_scr)
+	testing.expect_value(t, f.frees, frees_before)
+	testing.expect_value(t, f.live, 0)
+	// The zeroed scene owner is reusable through the same allocator.
+	must_ok(t, init(&s, a, 1, 0, default_camera(), vp2000()))
+	destroy(&s)
+	testing.expect_value(t, f.live, 0)
+	testing.expect_value(t, f.allocs, f.frees)
+}
+
+@(test)
+test_connector_perspective_world_fraction_endpoints :: proc(t: ^testing.T) {
+	// Perspective occlusion with varying chord depth: the visible span
+	// ends where the chord crosses the occluder's screen edges (client
+	// x=990 and 1010 for the 20-wide billboard at depth 1000, F=1000).
+	// Screen fractions convert back to world fractions by
+	// t = s*D0 / ((1-s)*D1 + s*D0) with D0=1100, D1=1300; treating the
+	// screen fraction as the world fraction would put the left end near
+	// x=-8.6 instead of the correct x~-11.7.
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 1, 16, persp_cam(1000), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	must_add(t, &s, billboard_plane({}, 20, 20))
+	must_ok(t, set_connectors(&s, []Connector{world_conn(1, {-40, 0, -100}, {40, 0, -300})}))
+	fr, fst := frame(&s, &scr)
+	must_ok(t, fst)
+	testing.expectf(t, len(fr.spans) == 2, "varying-depth chord has exactly 2 spans, got %d", len(fr.spans))
+	if len(fr.spans) != 2 {
+		return
+	}
+	d0, d1 := 1100.0, 1300.0
+	scr0 := 1000 + 1000 * (-40) / d0
+	scr1 := 1000 + 1000 * 40 / d1
+	want_at := proc(edge: f64, s0, s1, da, db: f64) -> (f64, f64) {
+		s := (edge - s0) / (s1 - s0)
+		tt := s * da / ((1 - s) * db + s * da)
+		return tt, s
+	}
+	tl, _ := want_at(990, scr0, scr1, d0, d1)
+	tr, _ := want_at(1010, scr0, scr1, d0, d1)
+	expect_vec3_close(t, fr.spans[0].from_world, Vec3{-40, 0, -100}, 1e-9, "left span start")
+	expect_close(t, fr.spans[0].to_world.x, -40 + 80 * tl, 1e-4, "left span end x (world fraction)")
+	expect_close(t, fr.spans[0].to_world.z, -100 - 200 * tl, 1e-4, "left span end z (world fraction)")
+	expect_close(t, fr.spans[0].to_client.x, 990, 1e-4, "left span end at screen edge")
+	expect_close(t, fr.spans[1].from_world.x, -40 + 80 * tr, 1e-4, "right span start x (world fraction)")
+	expect_close(t, fr.spans[1].from_world.z, -100 - 200 * tr, 1e-4, "right span start z (world fraction)")
+	expect_close(t, fr.spans[1].from_client.x, 1010, 1e-4, "right span start at screen edge")
+	expect_vec3_close(t, fr.spans[1].to_world, Vec3{40, 0, -300}, 1e-9, "right span end")
+	testing.expect(t, !any_span_covers(fr, Vec3{0, 0, -200}), "covered varying-depth middle suppressed")
+}
+
+@(test)
+test_default_camera_and_init_rejection_atomicity :: proc(t: ^testing.T) {
+	// Design defaults: perspective, origin target, distance 1200, zero
+	// angles, FOV 45, near 10, far 100000.
+	dc := default_camera()
+	testing.expect(t, dc.projection == .Perspective, "default camera is perspective")
+	expect_vec3_close(t, dc.target, Vec3{}, 0, "default target is the origin")
+	testing.expect_value(t, dc.yaw_deg, 0.0)
+	testing.expect_value(t, dc.pitch_deg, 0.0)
+	testing.expect_value(t, dc.distance, 1200.0)
+	testing.expect_value(t, dc.fov_deg, 45.0)
+	testing.expect_value(t, dc.near, 10.0)
+	testing.expect_value(t, dc.far, 100000.0)
+	// init rejects a bad camera, a bad viewport and negative capacities
+	// before any allocation, and the owner stays reusable.
+	{
+		f: Fault
+		fa := fault_make(&f)
+		s: Scene
+		bad := default_camera()
+		bad.fov_deg = 0
+		testing.expect_value(t, init(&s, fa, 2, 1, bad, vp2000()), Status.Invalid)
+		testing.expect_value(t, init(&s, fa, 2, 1, default_camera(), Viewport{width = 0, height = 600}), Status.Invalid)
+		testing.expect_value(t, init(&s, fa, 2, -1, default_camera(), vp2000()), Status.Invalid)
+		testing.expect_value(t, scratch_init(nil, fa, 1, 1), Status.Invalid)
+		testing.expect_value(t, f.calls, 0)
+		must_ok(t, init(&s, fa, 2, 1, default_camera(), vp2000()))
+		testing.expect(t, f.allocs > 0, "valid init allocates through the fault allocator")
+		destroy(&s)
+		testing.expect_value(t, f.live, 0)
+	}
+	// scratch_init on a live scratch is Invalid and leaves it usable;
+	// after destroy the same scratch owner reinitialises.
+	{
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 2, 0, 0, ortho_cam(), vp2000())
+		defer destroy(&s)
+		defer scratch_destroy(&scr)
+		h := must_add(t, &s, billboard_plane({}, 20, 20))
+		fr, fst := frame(&s, &scr)
+		must_ok(t, fst)
+		testing.expect(t, paint_eq(fr, []Handle{h}), "scratch frames before double init")
+		testing.expect_value(t, scratch_init(&scr, context.allocator, 2, 0), Status.Invalid)
+		fr2, fst2 := frame(&s, &scr)
+		must_ok(t, fst2)
+		testing.expect(t, paint_eq(fr2, []Handle{h}), "scratch still usable after rejected double init")
+		scratch_destroy(&scr)
+		must_ok(t, scratch_init(&scr, context.allocator, 2, 0))
+		fr3, fst3 := frame(&s, &scr)
+		must_ok(t, fst3)
+		testing.expect(t, paint_eq(fr3, []Handle{h}), "scratch reusable after destroy and reinit")
+	}
+}
+
+@(test)
+test_nil_and_zero_owner_query_rejection :: proc(t: ^testing.T) {
+	// Every status-returning operation on a never-initialised Scene is
+	// Invalid (never Stale/Miss/Ok), every by-value query returns zero,
+	// and the owner remains initialisable afterwards.
+	zero: Scene
+	h := Handle(7)
+	plane := billboard_plane({}, 20, 20)
+	_, ast := add(&zero, plane)
+	testing.expect_value(t, ast, Status.Invalid)
+	_, gst := get(&zero, h)
+	testing.expect_value(t, gst, Status.Invalid)
+	testing.expect_value(t, update(&zero, h, plane), Status.Invalid)
+	testing.expect_value(t, set_visible(&zero, h, true), Status.Invalid)
+	testing.expect_value(t, remove(&zero, h), Status.Invalid)
+	_, pst := project(&zero, {})
+	testing.expect_value(t, pst, Status.Invalid)
+	_, rst := ray(&zero, Vec2{1000, 1000})
+	testing.expect_value(t, rst, Status.Invalid)
+	_, cst := to_client(&zero, h, Vec2{10, 10})
+	testing.expect_value(t, cst, Status.Invalid)
+	_, lst := to_local(&zero, h, Vec2{1000, 1000})
+	testing.expect_value(t, lst, Status.Invalid)
+	_, rst2 := resolve(&zero, world_anchor({}))
+	testing.expect_value(t, rst2, Status.Invalid)
+	testing.expect_value(t, set_camera(&zero, persp_cam(1000)), Status.Invalid)
+	testing.expect_value(t, orbit(&zero, 1, 1), Status.Invalid)
+	testing.expect_value(t, pan(&zero, 1, 1), Status.Invalid)
+	testing.expect_value(t, zoom(&zero, 2), Status.Invalid)
+	testing.expect_value(t, resize(&zero, vp2000()), Status.Invalid)
+	testing.expect_value(t, set_connectors(&zero, nil), Status.Invalid)
+	testing.expect_value(t, focus(&zero, h), Status.Invalid)
+	testing.expect_value(t, blur(&zero), Status.Invalid)
+	testing.expect_value(t, down(&zero, h, 1), Status.Invalid)
+	testing.expect_value(t, up(&zero, 1), Status.Invalid)
+	testing.expect_value(t, cancel(&zero), Status.Invalid)
+	_, sst := snapshot(&zero, context.allocator)
+	testing.expect_value(t, sst, Status.Invalid)
+	testing.expect_value(t, issued_of(&zero), u64(0))
+	live_z, cap_z := counts(&zero)
+	testing.expect_value(t, live_z, 0)
+	testing.expect_value(t, cap_z, 0)
+	testing.expect_value(t, camera_of(&zero).distance, 0.0)
+	testing.expect_value(t, viewport_of(&zero).width, 0.0)
+	_, _, sok := slot_at(&zero, 0)
+	testing.expect(t, !sok, "zero scene has no slot 0")
+	testing.expect_value(t, connector_count(&zero), 0)
+	_, cok := connector_at(&zero, 0)
+	testing.expect(t, !cok, "zero scene has no connector 0")
+	zi := interaction_of(&zero)
+	testing.expect(t, zi.focus == 0 && zi.owner == 0 && zi.pointer == 0, "zero scene interaction is empty")
+	// Nil owners are rejected the same way by queries and frame paths.
+	_, nst1 := project(nil, {})
+	testing.expect_value(t, nst1, Status.Invalid)
+	_, nst2 := ray(nil, Vec2{1000, 1000})
+	testing.expect_value(t, nst2, Status.Invalid)
+	_, nst3 := get(nil, h)
+	testing.expect_value(t, nst3, Status.Invalid)
+	nh, nst4 := add(nil, plane)
+	testing.expect_value(t, nst4, Status.Invalid)
+	testing.expect_value(t, u64(nh), u64(0))
+	_, nst5 := snapshot(nil, context.allocator)
+	testing.expect_value(t, nst5, Status.Invalid)
+	// A valid scene with nil/zero scratch: frame and pick are Invalid.
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 0, 0, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	must_add(t, &s, plane)
+	_, nst6 := frame(nil, &scr)
+	testing.expect_value(t, nst6, Status.Invalid)
+	_, nst7 := frame(&s, nil)
+	testing.expect_value(t, nst7, Status.Invalid)
+	_, nst8 := pick(nil, &scr, Vec2{1000, 1000})
+	testing.expect_value(t, nst8, Status.Invalid)
+	_, nst9 := pick(&s, nil, Vec2{1000, 1000})
+	testing.expect_value(t, nst9, Status.Invalid)
+	zero_scr: Scratch
+	_, nst10 := frame(&s, &zero_scr)
+	testing.expect_value(t, nst10, Status.Invalid)
+	_, nst11 := pick(&s, &zero_scr, Vec2{1000, 1000})
+	testing.expect_value(t, nst11, Status.Invalid)
+	// The swept zero owner was not half-published by any rejected call.
+	must_ok(t, init(&zero, context.allocator, 1, 0, ortho_cam(), vp2000()))
+	destroy(&zero)
+}
+
+@(test)
+test_interaction_precedence_mirrors :: proc(t: ^testing.T) {
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 3, 0, 0, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	aa := must_add(t, &s, billboard_plane({-100, 0, 0}, 20, 20))
+	bb := must_add(t, &s, billboard_plane({100, 0, 0}, 20, 20))
+	// Busy beats a zero pointer on a visible live plane: down precedence
+	// is Stale, then Hidden, then Busy, then zero-pointer Invalid.
+	must_ok(t, down(&s, aa, 5))
+	testing.expect_value(t, down(&s, bb, 0), Status.Busy)
+	testing.expect_value(t, interaction_of(&s).pointer, u64(5))
+	testing.expect_value(t, interaction_of(&s).owner, aa)
+	// Hidden beats both Busy and the zero pointer.
+	must_ok(t, set_visible(&s, bb, false))
+	testing.expect_value(t, down(&s, bb, 0), Status.Hidden)
+	must_ok(t, set_visible(&s, bb, true))
+	// Cancel releases capture but preserves focus.
+	testing.expect_value(t, interaction_of(&s).focus, aa)
+	must_ok(t, cancel(&s))
+	inter := interaction_of(&s)
+	testing.expect(t, inter.owner == 0 && inter.pointer == 0 && inter.focus == aa, "cancel releases capture, keeps focus")
+	// While idle, a zero up is Invalid and a nonzero up is Wrong_Pointer.
+	testing.expect_value(t, up(&s, 0), Status.Invalid)
+	testing.expect_value(t, up(&s, 5), Status.Wrong_Pointer)
+	// Mirror of hide-owner: hiding the focused non-owner clears focus
+	// only and leaves capture untouched; showing restores neither.
+	must_ok(t, down(&s, aa, 7))
+	must_ok(t, focus(&s, bb))
+	must_ok(t, set_visible(&s, bb, false))
+	inter2 := interaction_of(&s)
+	testing.expect(t, inter2.focus == 0 && inter2.owner == aa && inter2.pointer == 7, "hide focused plane clears focus only")
+	must_ok(t, set_visible(&s, bb, true))
+	testing.expect_value(t, interaction_of(&s).focus, Handle(0))
+	must_ok(t, up(&s, 7))
+}
+
+@(test)
+test_perspective_raster_uses_min_corner_depth :: proc(t: ^testing.T) {
+	// Perspective raster is F*scale/minimum corner depth, not centre
+	// depth. A plane tilted 45 degrees about X (height 400) centred at
+	// the origin has centre depth 1000 (ratio 1, raster 1 by centre)
+	// but nearest corners at depth 1000 - 200*sin(45) ~= 858.6, whose
+	// ratio ~= 1.165 rounds half-up to the quarter octave 2^(1/4).
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 0, 0, persp_cam(1000), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	half := 22.5 * PI / 180
+	h := must_add(t, &s, fixed_plane({}, Quat{math.sin(half), 0, 0, math.cos(half)}, 20, 400))
+	fr, fst := frame(&s, &scr)
+	must_ok(t, fst)
+	rec, ok := record_for(fr, h)
+	testing.expect(t, ok && rec.classification == .Displayed, "tilted raster plane displays")
+	expect_close(t, rec.centre_depth, 1000, 1e-9, "centre depth is the camera distance")
+	min_depth := max(f64)
+	for d in rec.depths {
+		min_depth = min(min_depth, d)
+	}
+	expect_close(t, min_depth, 1000 - 200 * math.sqrt(f64(2)) / 2, 1e-6, "nearest corner depth")
+	expect_close(t, rec.raster_scale, math.pow(2, 0.25), 1e-12, "raster uses minimum corner depth")
+}
+
+@(test)
+test_pitch_clamp_boundary_projection_reference :: proc(t: ^testing.T) {
+	// Pitch input past the clamp (500) is stored at exactly 89 and yaw
+	// 180 is stored at exactly 180; projection at that near-singular
+	// boundary still matches the independent reference at points near
+	// the target.
+	cam := persp_cam(800)
+	cam.target = {10, 20, -5}
+	cam.yaw_deg = 180
+	cam.pitch_deg = 500
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 1, 0, 0, cam, vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	stored := camera_of(&s)
+	testing.expect_value(t, stored.pitch_deg, 89.0)
+	testing.expect_value(t, stored.yaw_deg, 180.0)
+	points := [4]Vec3{{10, 20, -5}, {20, 20, -5}, {10, 5, 15}, {-20, 45, -45}}
+	for p in points {
+		want := ref_project(stored, vp2000(), p)
+		got, st := project(&s, p)
+		must_ok(t, st)
+		expect_vec2_close(t, got, want, 1e-6, "pitch-boundary independent projection")
+	}
+}
+
+@(test)
+test_restore_reordered_snapshot_planes :: proc(t: ^testing.T) {
+	// Restore rebuilds slots in serial order even when the snapshot
+	// plane list itself is reordered (tampered order is not a
+	// validation failure: serials are still unique and present).
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 4, 0, 4, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	aa := must_add(t, &s, billboard_plane({-300, 0, 0}, 20, 20))
+	bb := must_add(t, &s, billboard_plane({-100, 0, 0}, 20, 20))
+	cc := must_add(t, &s, billboard_plane({100, 0, 0}, 20, 20))
+	snap, sst := snapshot(&s, context.allocator)
+	must_ok(t, sst)
+	defer snapshot_destroy(&snap)
+	testing.expect_value(t, len(snap.planes), 3)
+	tmp := snap.planes[0]
+	snap.planes[0] = snap.planes[2]
+	snap.planes[2] = tmp
+	testing.expect_value(t, snap.planes[0].serial, u64(3))
+	r: Scene
+	defer destroy(&r)
+	must_ok(t, restore(&snap, &r, context.allocator, 4, 0, vp2000()))
+	s0, _, ok0 := slot_at(&r, 0)
+	s1, _, ok1 := slot_at(&r, 1)
+	s2, _, ok2 := slot_at(&r, 2)
+	testing.expect(t, ok0 && s0 == aa, "reordered restore slot 0 is serial 1")
+	testing.expect(t, ok1 && s1 == bb, "reordered restore slot 1 is serial 2")
+	testing.expect(t, ok2 && s2 == cc, "reordered restore slot 2 is serial 3")
+	scr_r: Scratch
+	must_ok(t, scratch_init(&scr_r, context.allocator, 4, 0))
+	defer scratch_destroy(&scr_r)
+	fr, fst := frame(&r, &scr_r)
+	must_ok(t, fst)
+	testing.expect(t, paint_eq(fr, []Handle{aa, bb, cc}), "reordered restore paints in serial tie order")
+}
+
+@(test)
+test_resolve_and_connector_validation_boundaries :: proc(t: ^testing.T) {
+	s: Scene
+	scr: Scratch
+	init_scene(t, &s, &scr, 3, 2, 4, ortho_cam(), vp2000())
+	defer destroy(&s)
+	defer scratch_destroy(&scr)
+	h := must_add(t, &s, billboard_plane({}, 20, 20))
+	// resolve: out-of-bound world coordinates and fractions are Invalid;
+	// a bounded fraction whose derived world position passes the bound
+	// is Miss (distinguishing invalid input from a derived overflow).
+	_, rst1 := resolve(&s, world_anchor({1000000001, 0, 0}))
+	testing.expect_value(t, rst1, Status.Invalid)
+	_, rst2 := resolve(&s, world_anchor({0, 0, -1000000001}))
+	testing.expect_value(t, rst2, Status.Invalid)
+	_, rst3 := resolve(&s, Anchor{kind = .Element, handle = h, u = 1000000001, v = 0.5})
+	testing.expect_value(t, rst3, Status.Invalid)
+	_, rst4 := resolve(&s, element_anchor(h, 0.5, nan_f()))
+	testing.expect_value(t, rst4, Status.Invalid)
+	bad_kind := world_anchor({})
+	bad_kind.kind = transmute(Anchor_Kind)u8(99)
+	_, rst5 := resolve(&s, bad_kind)
+	testing.expect_value(t, rst5, Status.Invalid)
+	_, rst6 := resolve(&s, element_anchor(h, 1e9, 0.5))
+	testing.expect_value(t, rst6, Status.Miss)
+	// Connector shape neighbours: tangents and stroke width are bounded
+	// by 1e9 (inclusive); just past the bound preserves the old list.
+	base := world_conn(1, {}, {10, 0, 0})
+	bc := base
+	bc.tangent0 = {1000000001, 0, 0}
+	testing.expect_value(t, set_connectors(&s, []Connector{bc}), Status.Invalid)
+	bc = base
+	bc.tangent1 = {0, -1000000001, 0}
+	testing.expect_value(t, set_connectors(&s, []Connector{bc}), Status.Invalid)
+	bc = base
+	bc.stroke_width = 1000000001
+	testing.expect_value(t, set_connectors(&s, []Connector{bc}), Status.Invalid)
+	testing.expect_value(t, connector_count(&s), 0)
+	bc = base
+	bc.tangent0 = {1e9, 0, 0}
+	bc.tangent1 = {0, 1e9, 0}
+	bc.stroke_width = 1e9
+	must_ok(t, set_connectors(&s, []Connector{bc}))
+	testing.expect_value(t, connector_count(&s), 1)
+	// Plane neighbours on the remaining axes/dimension: centre y/z past
+	// the bound and height below 1e-6 are Invalid with no serial issued;
+	// height exactly 1e-6 is valid.
+	before := issued_of(&s)
+	_, pst1 := add(&s, billboard_plane({0, 1000000001, 0}, 20, 20))
+	testing.expect_value(t, pst1, Status.Invalid)
+	_, pst2 := add(&s, billboard_plane({0, 0, -1000000001}, 20, 20))
+	testing.expect_value(t, pst2, Status.Invalid)
+	_, pst3 := add(&s, billboard_plane({}, 20, 9e-7))
+	testing.expect_value(t, pst3, Status.Invalid)
+	testing.expect_value(t, issued_of(&s), before)
+	must_add(t, &s, billboard_plane({500, 0, 0}, 20, 1e-6))
+	testing.expect_value(t, issued_of(&s), before + 1)
+}
+
+@(test)
+test_depth_rejected_occluder_and_pick_fallthrough :: proc(t: ^testing.T) {
+	// A depth-rejected plane behind the eye would geometrically cover
+	// the chord/point, but only Displayed planes paint, occlude or pick.
+	{
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 2, 0, 0, ortho_cam(1000), vp2000())
+		defer destroy(&s)
+		defer scratch_destroy(&scr)
+		back := must_add(t, &s, billboard_plane({}, 100, 100))
+		behind_h := must_add(t, &s, billboard_plane({0, 0, 2000}, 5000, 5000))
+		fr, fst := frame(&s, &scr)
+		must_ok(t, fst)
+		testing.expect_value(t, len(fr.records), 2)
+		rec_b, ok_b := record_for(fr, behind_h)
+		testing.expect(t, ok_b && rec_b.classification == .Depth_Rejected, "behind-eye plane is depth-rejected")
+		testing.expect(t, paint_eq(fr, []Handle{back}), "behind-eye plane does not paint")
+		pk, pst := pick(&s, &scr, Vec2{1000, 1000})
+		must_ok(t, pst)
+		testing.expect_value(t, pk.handle, back)
+	}
+	{
+		s: Scene
+		scr: Scratch
+		init_scene(t, &s, &scr, 1, 1, 16, ortho_cam(1000), vp2000())
+		defer destroy(&s)
+		defer scratch_destroy(&scr)
+		behind_h := must_add(t, &s, billboard_plane({0, 0, 2000}, 5000, 5000))
+		must_ok(t, set_connectors(&s, []Connector{world_conn(1, {-40, 0, -100}, {40, 0, -100})}))
+		fr, fst := frame(&s, &scr)
+		must_ok(t, fst)
+		rec_b2, ok_b2 := record_for(fr, behind_h)
+		testing.expect(t, ok_b2 && rec_b2.classification == .Depth_Rejected, "occluder candidate is depth-rejected")
+		testing.expect_value(t, len(fr.paint), 0)
+		testing.expect(t, len(fr.spans) > 0, "chord behind a depth-rejected plane still emits")
+		testing.expect(t, any_span_covers(fr, Vec3{0, 0, -100}), "depth-rejected plane does not occlude the chord middle")
+		testing.expect(t, any_span_covers(fr, Vec3{-40, 0, -100}), "chord start visible")
+		testing.expect(t, any_span_covers(fr, Vec3{40, 0, -100}), "chord end visible")
+	}
+}
+
+@(test)
+test_empty_snapshot_allocation_free_and_miss_frame_no_heap :: proc(t: ^testing.T) {
+	f: Fault
+	fa := fault_make(&f)
+	s: Scene
+	scr: Scratch
+	must_ok(t, init(&s, fa, 1, 0, ortho_cam(), vp2000()))
+	must_ok(t, scratch_init(&scr, fa, 1, 0))
+	h := must_add(t, &s, billboard_plane({}, 20, 20))
+	must_ok(t, set_visible(&s, h, false))
+	// Repeated frames/picks that miss (hidden-only scene) also perform
+	// zero allocator calls: the no-heap rule covers failure paths too.
+	fault_reset(&f, -1)
+	for _ in 0 ..< 5 {
+		fr, fst := frame(&s, &scr)
+		must_ok(t, fst)
+		testing.expect_value(t, len(fr.records), 1)
+		testing.expect_value(t, len(fr.paint), 0)
+		_, pst := pick(&s, &scr, Vec2{1000, 1000})
+		testing.expect_value(t, pst, Status.Miss)
+	}
+	testing.expect_value(t, f.calls, 0)
+	// An empty snapshot allocates nothing, so even a fail-first
+	// allocator succeeds and stays at zero calls.
+	e: Scene
+	must_ok(t, init(&e, context.allocator, 1, 0, ortho_cam(), vp2000()))
+	defer destroy(&e)
+	fault_reset(&f, 0)
+	snap, sst := snapshot(&e, fa)
+	must_ok(t, sst)
+	testing.expect_value(t, f.calls, 0)
+	snapshot_destroy(&snap)
+	destroy(&s)
+	scratch_destroy(&scr)
+	testing.expect_value(t, f.live, 0)
 }

@@ -124,7 +124,7 @@ process_chord :: proc(s: ^Scene, scr: ^Scratch, basis: Basis, n: int, conn_id: u
 	nbp += 1
 	for k in 0 ..< n {
 		scr.cover_ok[k] = false
-		rec := scr.records[k]
+		rec := scr.records[scr.order[k]]
 		area_q := signed_area(rec.corners_client[:])
 		if area_q == 0 {
 			continue
@@ -212,7 +212,7 @@ process_chord :: proc(s: ^Scene, scr: ^Scratch, basis: Basis, n: int, conn_id: u
 		suppressed := false
 		for k in 0 ..< n {
 			if scr.cover_ok[k] && mid >= scr.cover_enter[k] && mid <= scr.cover_exit[k] {
-				sd := vdot(scr.normals[k], vsub(wmid, scr.records[k].plane.centre))
+				sd := vdot(scr.normals[k], vsub(wmid, scr.records[scr.order[k]].plane.centre))
 				if sd < -scr.biases[k] { suppressed = true }
 			}
 		}

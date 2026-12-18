@@ -43,10 +43,16 @@ plus by-value queries (`issued_of`, `counts`, `camera_of`, `viewport_of`,
   edits preserve all state including the issued counter (capacity is checked
   before a serial is issued). Failed queries return no usable value.
   Interaction precedence for `down` is Stale, then Hidden, then Busy, then a
-  zero pointer (`Invalid`); an unmatched `up` (including pointer zero while
+  zero pointer (`Invalid`); `up` rejects a zero pointer with `Invalid`
+  before any state check, and an unmatched nonzero `up` (including while
   idle) is `Wrong_Pointer`. `pan` rejects a derived target outside
   `[-1e9, 1e9]` atomically; derived world positions in `resolve`/`to_client`/
-  `to_local` outside the bound are `Miss`.
+  `to_local` outside the bound are `Miss`. All absolute input coordinates
+  (including `ray`/`to_client`/`to_local`/`pick` client and local inputs)
+  are bounded by `1e9`, beyond which the query is `Invalid`.
+  `init`/`restore`/`scratch_init` validate every buffer size (products
+  included) before the first allocation, so an overflowing capacity is
+  `Exhausted` with zero allocator calls.
 * Snapshots (version 1) deep-copy camera, live planes with serials (stored
   in serial order), the high-water mark and connectors. `restore` validates
   version, unique nonzero serials at most the high-water mark, geometry and
@@ -60,8 +66,16 @@ Right-handed world, `worldUp = (0,1,0)`, basis `B/R/U` and focal length as
 in design.md; perspective divides by depth, orthographic by camera distance;
 near/far are inclusive on corner depth. Classification is hidden first, then
 whole-plane depth rejection, then edge-on area `<= 1e-6`, then conservative
-side culling. Raster scale uses `floor(4*log2(v) + 0.5)` (half toward
-+infinity) clamped to `[0.25, 4]`, not Odin's round-half-away.
+side culling. `frame().records` holds every live plane in serial order with
+its `Plane_Classification` (`Hidden`, `Depth_Rejected`, `Degenerate`,
+`Side_Culled`, `Displayed`); scratch `records` capacity must cover all live
+planes. Only `Displayed` planes paint, pick, or occlude connectors.
+Hidden, depth-rejected or degenerate planes have no mapper
+(`to_client`/`to_local` return `Hidden`/`Miss`) and suppress the whole
+connector when they are an endpoint; side-culled planes still map and
+resolve. Raster scale uses `floor(4*log2(v) + 0.5)` (half toward
++infinity) clamped to `[0.25, 4]`, not Odin's round-half-away; the exact
+tie `v = 2^(-5/8)` (which gives `2^(-1/2)`, not `2^(-3/4)`) is tested.
 
 Paint order is one stack for drawing and picking: displayed pairs are
 sampled in ascending serial order by clipping projected quads (either
@@ -96,13 +110,19 @@ decodes only `op`, `id`, `arg`, creates the Scene with capacity 2 planes /
 unit-scale 20x20 billboards, link id 1 with centre anchors (actual stored
 endpoints verified through `connector_at`), and compares status plus every
 State field (`issued`, both slots with visibility, high-water mark, focus,
-owner, pointer, link presence) after init and every step. It prints exactly
+owner, pointer, link presence) after init and every step. Unused action
+fields are validated per operation (`add`/`blur`/`cancel`/`unlink` carry
+neither `id` nor `arg`, `remove`/`hide`/`show`/`focus` only `id`, `up` only
+`arg`); a non-zero unused field is rejected. It prints exactly
 `Replayed N traces` with the actual count.
 
 `controls.py <fresh-evidence-dir>` runs the three directed Quint tests with
 `--backend rust`, replays every witness, rejects a tampered `st.issued`
-with its precise field mismatch and a malformed trace, compares independent
-Python vectors with the Odin vector tests, and runs baseline/mutation/
+with its precise field mismatch, a trace with a non-zero unused action
+field, and a malformed trace, compares independent Python reference values
+(camera basis, projection, ray, witness hit/depth, raster tie) numerically
+against an Odin harness built and run inside the evidence directory (and
+the Odin vector tests), and runs baseline/mutation/
 restored tests on an isolated copy for ordering (reversed overlap edge),
 picking (forward scan) and clipping (omitted occlusion), requiring the
 intended diagnostic from a compiled, running test. It prints

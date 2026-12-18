@@ -337,7 +337,7 @@ test_interaction_capture_focus_precedence :: proc(t: ^testing.T) {
 	testing.expect_value(t, down(&s, b, 2), Status.Busy)
 	testing.expect_value(t, down(&s, Handle(999), 0), Status.Stale)
 	testing.expect_value(t, up(&s, 2), Status.Wrong_Pointer)
-	testing.expect_value(t, up(&s, 0), Status.Wrong_Pointer)
+	testing.expect_value(t, up(&s, 0), Status.Invalid) // zero pointer is Invalid, capture preserved
 	testing.expect_value(t, interaction_of(&s).pointer, u64(1))
 	must_ok(t, focus(&s, b)) // refocus leaves capture alone
 	testing.expect(t, interaction_of(&s).focus == b && interaction_of(&s).owner == a, "focus independent of capture")
