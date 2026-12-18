@@ -62,9 +62,13 @@ class EvidencePathTests(unittest.TestCase):
 
     def test_aggregate_deadline(self):
         self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:mac']), 900)
-        for stage, task in [('editor', 'smoke:mac'), ('editor', 'smoke:mac-vim'),
-                            ('native', 'test:metalview')]:
-            self.assertEqual(check.command_timeout(stage, ['mise', 'run', task]), 180)
+        self.assertEqual(check.command_timeout('mutations', ['python3', '-B', 'odin/vim_status/mutation_check.py']), 1500)
+        self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:metalview']), 180)
+        # czrsq3re regression: each smoke:mac* mise task rebuilt .raven/emaki
+        # (~137-180s each) under the old 180s limit, so smoke:mac and
+        # smoke:mac-vim timed out during compilation before any smoke ran.
+        self.assertEqual(check.command_timeout('editor', check.SMOKES), 540)
+        self.assertEqual(check.command_timeout('editor', ['mise', 'run', 'test:vim-route']), 300)
 
     def test_editor_smokes(self):
         summary = 'emaki: smoke passed (19 steps, 20 frames)\n'
@@ -82,6 +86,14 @@ class EvidencePathTests(unittest.TestCase):
         for bad in ('', pair * 2, pair.replace(f'{len(check.PIXEL_TESTS)} tests', '1 test'),
                     pair.replace(f'{len(check.PIXEL_TESTS)} tests', '2 tests'), 'skipped ' + pair):
             self.assertFalse(check.pixel_suite_passed(bad))
+        single = 'Finished 1 test in 1ms. The test was successful.\n'
+        self.assertTrue(check.suite_passed(single, 1))
+        self.assertFalse(check.suite_passed(single.replace('The test was successful.',
+                                                           'All tests were successful.'), 1))
+        host = f'Finished {len(check.HOST_TESTS)} tests in 1ms. All tests were successful.\n'
+        self.assertTrue(check.suite_passed(host, len(check.HOST_TESTS)))
+        for bad_count in (1, len(check.HOST_TESTS) - 1, len(check.HOST_TESTS) + 1):
+            self.assertFalse(check.suite_passed(host, bad_count))
 
     def test_bounded_command(self):
         with tempfile.TemporaryFile(mode='w+') as log:
@@ -167,7 +179,11 @@ class EvidencePathTests(unittest.TestCase):
             run.assert_called_once_with(work, "baseline", tool)
 
     def test_mutation_table(self):
-        self.assertEqual(tuple(m[0] for m in mutation_check.MUTANTS), check.MUTANT_NAMES)
+        self.assertEqual(tuple(m[0] for m in mutation_check.MUTANTS) +
+                         tuple(m[0] for m in mutation_check.MAC_MUTANTS) +
+                         tuple(m[0] for m in mutation_check.UNIT_MUTANTS) +
+                         tuple(m[0] for m in mutation_check.PIXEL_MUTANTS),
+                         check.MUTANT_NAMES)
         self.assertEqual(set(check.MISSING), set())
         cache_qnt = (check.ROOT / 'odin/vim_status/cache.qnt').read_text()
         for witness in check.QUINT_WITNESSES:
@@ -188,7 +204,62 @@ class EvidencePathTests(unittest.TestCase):
         for name in check.PIXEL_TESTS:
             self.assertIn(name + ' :: proc', mac_pixels)
         self.assertIn('smoke-vim status bar rendered: uploads=', (check.ROOT / 'odin/mac/vim_smoke.odin').read_text())
+        for mac_name, mac_rel, mac_old, mac_new, mac_fragment in mutation_check.MAC_MUTANTS:
+            self.assertIn(mac_name, check.MUTANT_NAMES)
+            self.assertEqual((check.ROOT / mac_rel).read_text().count(mac_old), 1, mac_name)
+            self.assertNotEqual(mac_old, mac_new, mac_name)
+            if mac_name != 'editor-equal-revision-damage-drop':
+                self.assertIn(mac_fragment, (check.ROOT / 'odin/mac/vim_smoke.odin').read_text() +
+                              (check.ROOT / 'odin/mac/frames.odin').read_text() +
+                              (check.ROOT / 'odin/vim_status/presenter.odin').read_text(), mac_name)
+            self.assertFalse(check.bad_diagnostics(
+                f'MUTANT-KILLED {mac_name}: smoke-vim reported the expected fragment'))
+        for pix_name, pix_rel, pix_old, pix_new, pix_fragment in mutation_check.PIXEL_MUTANTS:
+            self.assertIn(pix_name, check.MUTANT_NAMES)
+            self.assertEqual((check.ROOT / pix_rel).read_text().count(pix_old), 1, pix_name)
+            self.assertNotEqual(pix_old, pix_new, pix_name)
+            self.assertIn(pix_fragment, mac_pixels, pix_name)
+            self.assertIn(mutation_check.PIXEL_TEST + ' :: proc', mac_pixels)
+            self.assertFalse(check.bad_diagnostics(
+                f'MUTANT-KILLED {pix_name}: pixel test main.{mutation_check.PIXEL_TEST} '
+                'reported the expected fragment'))
+        # Badge ink must be measured against badge_bg/badge_text (review
+        # finding 2): dropping the assertion would let a presenter that
+        # paints badge glyphs in `text` pass the roles test unnoticed.
+        self.assertIn('vspx_cell_counts(bimg, 800, badge.scissor, theme.badge_bg, theme.badge_text)', mac_pixels)
+        self.assertIn('bfill > 0 && bink > 0', mac_pixels)
+        self.assertIn('badge renders in badge_text color on badge_bg', mac_pixels)
+        hop_native_unit = (check.ROOT / 'odin/mac/hop_native_test.odin').read_text()
+        host_src = (check.ROOT / 'odin/mac/host.odin').read_text()
+        # The counter must live inside request_damage itself (review
+        # finding 1): a detached increment outside it would still pass
+        # when the production call below is dropped or revision-gated.
+        self.assertRegex(host_src,
+                         r'request_damage :: proc\(h: \^Host\) \{\n\tif !h\.failed \{ h\.damage_requests \+= 1 \}')
+        for unit_name, unit_rel, unit_old, unit_new, unit_test_name, unit_fragment in mutation_check.UNIT_MUTANTS:
+            self.assertIn(unit_name, check.MUTANT_NAMES)
+            self.assertEqual((check.ROOT / unit_rel).read_text().count(unit_old), 1, unit_name)
+            self.assertNotEqual(unit_old, unit_new, unit_name)
+            # The mutant gates only the production call on a revision
+            # change; it must not delete the counter increment (that
+            # increment is inside request_damage, not at this call site).
+            self.assertNotIn('damage_requests', unit_new, unit_name)
+            self.assertIn('d.rev_after != d.rev_before', unit_new, unit_name)
+            self.assertIn(unit_new, (check.ROOT / unit_rel).read_text().replace(unit_old, unit_new), unit_name)
+            self.assertIn(unit_test_name + ' :: proc', hop_native_unit)
+            self.assertIn(unit_fragment, hop_native_unit)
+            self.assertIn('h.damage_requests > before', hop_native_unit)
+            self.assertNotIn('vim_damage_requests', hop_native_unit)
+            self.assertNotIn('vim_damage_requests', (check.ROOT / unit_rel).read_text())
+            self.assertFalse(check.bad_diagnostics(
+                f'MUTANT-KILLED {unit_name}: unit test main.{unit_test_name} '
+                'reported the expected fragment'))
+        for marker in ('PIXEL-BASELINE-PASS finished 1 test', 'PIXEL-RESTORED-PASS finished 1 test',
+                       'UNIT-BASELINE-PASS finished 1 test', 'UNIT-RESTORED-PASS finished 1 test'):
+            self.assertFalse(check.bad_diagnostics(marker))
         hop_native = (check.ROOT / 'odin/mac/hop_native_test.odin').read_text()
+        for name in check.HOST_TESTS:
+            self.assertIn(name + ' :: proc', hop_native)
         self.assertIn('test_native_vim_status_host_exclusions :: proc', hop_native)
         pass_hook = (check.ROOT / 'odin/metalview/pass_hook_test.odin').read_text()
         self.assertIn('test_pass_hook_real_encode :: proc', pass_hook)
