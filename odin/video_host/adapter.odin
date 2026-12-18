@@ -79,12 +79,23 @@ save_last :: proc(h: ^Host, err: re.Error, publish: bool) {
 
 @(private)
 update_live :: proc(h: ^Host, layout_now, damage_now, surface_now: u64) {
+	// Drive the verified Quint counters through the production events
+	// (edit/seek/resize/close) instead of overwriting them unchecked:
+	// any live movement after Begin makes the attempt stale.
+	if h.media.closing && !h.dec.closing {
+		_, _ = d.apply_event(&h.dec, .Close, 0, 0, true)
+	}
+	if layout_now != h.live_layout {
+		_, _ = d.apply_event(&h.dec, .Edit, 0, 0, true)
+	} else if damage_now != h.live_damage {
+		_, _ = d.apply_event(&h.dec, .Seek, 0, 0, true)
+	}
+	if surface_now != h.live_surface {
+		_, _ = d.apply_event(&h.dec, .Resize, 0, 0, true)
+	}
 	h.live_layout = layout_now
 	h.live_damage = damage_now
 	h.live_surface = surface_now
-	h.dec.layout = int(layout_now)
-	h.dec.damage = int(damage_now)
-	h.dec.surface = int(surface_now)
 }
 
 @(private)
@@ -192,6 +203,11 @@ ad_snapshot :: proc(user: rawptr) {
 	if h == nil || h.self != h {
 		return
 	}
+	if h.panel == nil || h.panel.busy != 1 {
+		h.freeze_ok = false
+		h.frozen_count = 0
+		return
+	}
 	count, ok := ev.ordered_freeze(&h.media, h.renderer, h.freeze_layout, h.frozen[:])
 	h.freeze_ok = ok
 	if ok {
@@ -209,6 +225,12 @@ ad_resolve :: proc(user: rawptr, req: rp.Media_Request, ordinal: int, layout, da
 	if !vp.on_main_thread() {
 		return {}, false
 	}
+	if !h.freeze_ok {
+		return {}, false
+	}
+	if h.panel == nil || (h.encoding && h.panel.busy != 1) || (!h.encoding && h.panel.busy != 0) {
+		return {}, false
+	}
 	st := re.state(h.panel)
 	if !st.current || st.generation != damage || layout == 0 || layout > damage {
 		return {}, false
@@ -218,11 +240,19 @@ ad_resolve :: proc(user: rawptr, req: rp.Media_Request, ordinal: int, layout, da
 		// Only videos are frozen. A miss also includes ordinary images,
 		// which the composer must forward to the caller's media provider.
 		video := false
+		seen := 0
 		for item in st.content.elements {
 			if item.id != req.id {continue}
-			if _, image := item.media.(rich.Image); image {return {}, true}
+			seen += 1
+			if seen > 1 {return {}, false}
 			_, video = item.media.(rich.Video)
-			break
+		}
+		if seen == 1 {
+			for item in st.content.elements {
+				if item.id != req.id {continue}
+				if _, image := item.media.(rich.Image); image {return {}, true}
+				break
+			}
 		}
 		if !video {return {}, false}
 		// Unsupported, excess or non-resident video: unselected frozen
@@ -238,7 +268,13 @@ ad_resolve :: proc(user: rawptr, req: rp.Media_Request, ordinal: int, layout, da
 		return {}, false
 	}
 	selected := place.decoded && place.content_visible && place.bridge != nil
-	if selected && !ev.ordered_matches(&h.media, place, layout) {
+	matched := ev.ordered_matches(&h.media, place, layout)
+	if selected && !matched {
+		return {}, false
+	}
+	if !selected && !matched {
+		// Fallback/poster residents are revalidated live: a stale pin
+		// is refused outright, never degraded to unselected chrome.
 		return {}, false
 	}
 	return vp.Placement{
@@ -264,6 +300,9 @@ ad_paint :: proc(user: rawptr, enc: ^gpu.Encoder, stage: vp.Stage, req: rp.Media
 	if h == nil || h.self != h || enc == nil || h.renderer == nil {
 		return false
 	}
+	if h.panel == nil || h.panel.busy != 1 {
+		return false
+	}
 	frozen, found := find_frozen(h, req.id)
 	#partial switch stage {
 	case .Matte:
@@ -283,6 +322,9 @@ ad_current :: proc(user: rawptr, panel: rawptr, host, layout, damage: u64) -> bo
 		return false
 	}
 	if host != h.attach_lifetime || layout != h.ticket.layout || damage != h.ticket.damage {
+		return false
+	}
+	if h.media.closing || h.dec.closing {
 		return false
 	}
 	st := re.state(h.panel)
@@ -423,17 +465,38 @@ ad_authorize_internal :: proc(h: ^Host, ticket: ^re.Frame_Ticket, surface_now: u
 		return .Invalid
 	}
 	update_live(h, layout_now, damage_now, surface_now)
+	// Every freshness/authority gate runs BEFORE authorize_commit
+	// freezes the painter: stale metrics/surface, a non-fresh live
+	// key, closing, a busy panel, a failed freeze, or any pinned
+	// resident (decoded or fallback) that no longer matches live
+	// authority vetoes authorization without freezing.
+	if metrics_stale || ticket.surface_epoch != surface_now || ticket.metrics_stale {
+		_, _ = d.apply_event(&h.dec, .Authorize, h.dec.serial, 0, false)
+		return .Stale
+	}
+	if h.panel != nil {
+		live_m := h.panel.vp.metrics
+		want_m := ticket.metrics
+		live_m.revision = 0
+		want_m.revision = 0
+		if live_m != want_m {
+			_, _ = d.apply_event(&h.dec, .Authorize, h.dec.serial, 0, false)
+			return .Stale
+		}
+	}
+	if h.panel == nil || h.panel.busy != 0 || !h.freeze_ok || h.media.closing || h.dec.closing || !d.fresh(h.dec) {
+		_, _ = d.apply_event(&h.dec, .Authorize, h.dec.serial, 0, false)
+		return .Stale
+	}
+	for place in h.frozen[:h.frozen_count] {
+		if !ev.ordered_matches(&h.media, place, layout_now) {
+			_, _ = d.apply_event(&h.dec, .Authorize, h.dec.serial, 0, false)
+			return .Stale
+		}
+	}
 	auth := make_authority(h)
 	st := vp.authorize_commit(&h.composer, h.rec_key, h.rec_cmd, h.rec_target, auth)
 	if st == .Ok {
-		if metrics_stale || ticket.surface_epoch != surface_now {
-			_, _ = d.apply_event(&h.dec, .Authorize, h.dec.serial, 0, false)
-			return .Stale
-		}
-		if !d.fresh(h.dec) {
-			_, _ = d.apply_event(&h.dec, .Authorize, h.dec.serial, 0, false)
-			return .Stale
-		}
 		_, _ = d.apply_event(&h.dec, .Authorize, h.dec.serial, 0, true)
 		save_last(h, .None, false)
 		return .None

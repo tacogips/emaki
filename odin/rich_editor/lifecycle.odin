@@ -36,7 +36,6 @@ Frames :: struct {
 	deferred: bool, // damage waits for capacity: wake once on return
 	closing:  bool,
 	failed:   bool,
-	capacity: int, // 0 = SLOT_COUNT (plain); 1 for a single-slot ordered host
 }
 
 Complete_Result :: enum u8 {
@@ -51,11 +50,7 @@ Slot_Set :: bit_set[0 ..< SLOT_COUNT]
 display_wake :: proc(f: ^Frames, valid, dirty, fresh: bool) -> bool {
 	if !valid {f.deferred = false; return false}
 	occupied := frames_occupied(f)
-	limit := SLOT_COUNT
-	if f.capacity > 0 {
-		limit = f.capacity
-	}
-	if occupied >= limit {
+	if occupied >= SLOT_COUNT {
 		if dirty || fresh {f.deferred = true}
 		return false
 	}

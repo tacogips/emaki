@@ -417,6 +417,7 @@ run_reading_session :: proc(
 	keys: []Reading_Key,
 	timeout_ms: u32,
 	media := rp.Media_Provider{},
+	backend: ^window.Backend = nil, // nil selects the AppKit backend
 ) -> Reading_Session_Result {
 	r := Reading_Session_Result{status = .Invalid, err = .Invalid, safe = true}
 	if p == nil {
@@ -468,7 +469,7 @@ run_reading_session :: proc(
 	sess.start = time.tick_now()
 	result, _ := run_window_impl(
 		p,
-		{title = title, width = 820, height = 720, activate = true},
+		{title = title, width = 820, height = 720, activate = true, backend = backend},
 		{user = user, viewport = reading_viewport, media = media},
 		handler,
 		&sess,

@@ -17,10 +17,12 @@ Stages, each logged inside the evidence directory:
   3. Odin decision tests (lean_vectors_and_counts,
      quint_directed_sequences) pass.
   4. Isolated mutation mirrors: a stale-publication mutant (publish drops
-     the live-key equality) and a double-retirement mutant (releases drops
-     the gone guard) must fail their named harness checks after compiling;
-     the restored pristine copy must pass. Build errors, timeouts and
-     unrelated failures never count.
+     the live-key equality), a double-retirement mutant (releases drops
+     the gone guard), and a production-path mutant (fresh always true,
+     which corrupts the apply_event publication pulse that
+     observe.odin/adapter.odin actually drive) must fail their named
+     harness checks after compiling; the restored pristine copy must
+     pass. Build errors, timeouts and unrelated failures never count.
 Prints VIDEO_HOST_CONTROLS_OK alone only after every stage passes.
 """
 
@@ -282,6 +284,36 @@ main :: proc() {
 		fmt.eprintfln("MISMATCH releases count must be exactly one")
 		os.exit(1)
 	}
+	// Production decision path (apply_event as driven by observe.odin):
+	// an edit between terminal success and drained must veto the
+	// publication pulse while still releasing exactly once.
+	s := d.initial_state()
+	d.apply_event(&s, .Begin, 1, 0, true)
+	d.apply_event(&s, .Authorize, 1, 0, true)
+	d.apply_event(&s, .Submit, 1, 0, true)
+	d.apply_event(&s, .Success, 1, 0, true)
+	d.apply_event(&s, .Edit, 1, 0, true)
+	_, pub2 := d.apply_event(&s, .Drained, 1, 0, true)
+	if pub2 || s.releases != 1 {
+		fmt.eprintfln("MISMATCH production publish stale-live must not publish")
+		os.exit(1)
+	}
+	// A fresh exact episode still publishes exactly once, and a second
+	// drained never releases or publishes again.
+	d.apply_event(&s, .Begin, 2, 0, true)
+	d.apply_event(&s, .Authorize, 2, 0, true)
+	d.apply_event(&s, .Submit, 2, 0, true)
+	d.apply_event(&s, .Success, 2, 0, true)
+	_, pub3 := d.apply_event(&s, .Drained, 2, 0, true)
+	if !pub3 || s.releases != 2 {
+		fmt.eprintfln("MISMATCH production publish exact must publish")
+		os.exit(1)
+	}
+	_, pub4 := d.apply_event(&s, .Drained, 2, 0, true)
+	if pub4 || s.releases != 2 {
+		fmt.eprintfln("MISMATCH production releases double drain")
+		os.exit(1)
+	}
 	fmt.println("MUTATION_HARNESS_OK")
 }
 '''
@@ -290,6 +322,9 @@ MUTATIONS = [
     ("stale-publication", "owner == live", "true", "MISMATCH publish"),
     ("double-retirement", "return p != .Gone && step(owner, supplied, p, f) == .Gone",
      "return step(owner, supplied, p, f) == .Gone", "MISMATCH releases"),
+    ("production-stale-publication",
+     "return !s.closing && s.layout == s.saved_layout && s.damage == s.saved_damage && s.surface == s.saved_surface",
+     "return true", "MISMATCH production publish"),
 ]
 
 

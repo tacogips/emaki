@@ -105,6 +105,9 @@ Host :: struct {
 	published:        [2]Published_Place,
 	published_count:  int,
 	last:             Last_Frame,
+	pub_layout:       u64,
+	pub_damage:       u64,
+	pub_surface:      u64,
 }
 
 @(private)
@@ -211,6 +214,13 @@ run_window :: proc(h: ^Host, config: window.Config, base: re.Client, on_service:
 		h.run_active = false
 		h.final_outcome = out
 		h.final_valid = true
+	} else if !h.cont.admitted {
+		// Pre-admission refusal: no token was taken, so roll back the
+		// run markers instead of bricking the host forever.
+		h.run_active = false
+		h.client_made = false
+		h.service_cb = nil
+		h.service_user = nil
 	}
 	return out
 }
@@ -223,9 +233,9 @@ progress :: proc(h: ^Host) -> re.Window_Outcome {
 	if h == nil || h.self != h {
 		return {status = .Invalid, host_err = .Invalid}
 	}
-	if h.final_valid && h.cont.done {
-		return h.final_outcome
-	}
+	// After Done the advancement capability is invalidated: progress
+	// reports Stale with a zero result (the cached final copy stays
+	// readable through outcome).
 	out := re.progress_window(&h.cont)
 	if out.status == .Done {
 		h.run_active = false
@@ -256,7 +266,17 @@ last_frame :: proc(h: ^Host) -> Last_Frame {
 	if h == nil || h.self != h {
 		return {}
 	}
-	return h.last
+	out := h.last
+	if out.publish && h.panel != nil {
+		st := re.state(h.panel)
+		if h.media.closing || h.dec.closing || st.generation != h.pub_damage ||
+		   re.layout_generation(h.panel) != h.pub_layout || h.live_surface != h.pub_surface {
+			out.publish = false
+			out.places = {}
+			out.place_count = 0
+		}
+	}
+	return out
 }
 
 // visual_snapshot copies the cached playback visual for one element id.
@@ -311,10 +331,18 @@ reconcile_demand_inner :: proc(h: ^Host) -> re.Error {
 // window ran). Idempotent after success; Busy while a run is pending or a
 // drain is unfinished — retry on later owner turns and retain all storage.
 close :: proc(h: ^Host) -> re.Error {
-	if h == nil || h.closed_ok {
+	if h == nil {
 		return .None
 	}
-	if h.self != h {
+	// A copied host is rejected even when the copy inherited the
+	// closed_ok flag of a successfully closed original.
+	if h.self != nil && h.self != h {
+		return .Invalid
+	}
+	if h.closed_ok {
+		return .None
+	}
+	if h.self == nil {
 		return .None
 	}
 	if !re.on_main_thread() {

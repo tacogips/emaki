@@ -2247,8 +2247,9 @@ ownership_client_second_install_and_run_window_guards_p6 :: proc(t: ^testing.T) 
 }
 
 // Ownership: the preserved final outcome is handed out by value, so
-// mutating a returned copy never disturbs the stored terminal outcome,
-// and progress returns that same stored copy once done.
+// mutating a returned copy never disturbs the stored terminal outcome.
+// Once done, progress reports Stale with a zero result while outcome
+// still returns the stored copy verbatim.
 @(test)
 ownership_final_outcome_copy_preserved_p6 :: proc(t: ^testing.T) {
 	h_p6f: Host
@@ -2256,18 +2257,22 @@ ownership_final_outcome_copy_preserved_p6 :: proc(t: ^testing.T) {
 	h_p6f.final_valid = true
 	h_p6f.final_outcome = {status = .Done, timed_out = true, host_err = .None}
 	h_p6f.cont.done = true
+	h_p6f.cont.outcome = h_p6f.final_outcome
 	out_p6 := outcome(&h_p6f)
 	prog_p6 := progress(&h_p6f)
 	want_st_p6 := re.Window_Outcome{}.status
+	want_prog_p6 := window.Retirement_Status.Stale
 	if re.on_main_thread() {
 		want_st_p6 = .Done
 	} else {
 		want_st_p6 = .Wrong_Thread
+		want_prog_p6 = .Wrong_Thread
 	}
 	testing.expect_value(t, out_p6.status, want_st_p6)
-	testing.expect_value(t, prog_p6.status, want_st_p6)
+	testing.expect_value(t, prog_p6.status, want_prog_p6)
 	if re.on_main_thread() {
-		testing.expect(t, out_p6.timed_out && prog_p6.timed_out)
+		testing.expect(t, out_p6.timed_out && !prog_p6.timed_out)
+		testing.expect_value(t, prog_p6.result, window.Result{})
 		testing.expect_value(t, out_p6.host_err, h_p6f.final_outcome.host_err)
 		testing.expect_value(t, prog_p6.host_err, h_p6f.final_outcome.host_err)
 		out_p6.timed_out = false

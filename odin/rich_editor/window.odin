@@ -113,6 +113,11 @@ Host :: struct {
 	disp_has:          bool,
 	deleg_dead:        bool,
 	released:          bool,
+	ord_discarded:     bool,
+	ord_snap_seen:     bool,
+	ord_snap_frozen:   bool,
+	ord_snap_finished: u32,
+	ord_snap_submitted: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -278,7 +283,8 @@ fail_on :: proc(h: ^Host, e: Error) {
 after_native :: proc(h: ^Host, r: Result) {
 	defer timer_ensure(h)
 	fail_on(h, r.err)
-	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
+	wake := ordered_display_wake(h, h.panel.vp_valid, h.panel.dirty, r.redraw) if is_ordered(h) else display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw)
+	if h.win != nil && wake {
 		window.request_display(h.win)
 	}
 	free_all(context.temp_allocator)
@@ -296,7 +302,7 @@ settle :: proc(h: ^Host, r: Result) {
 		}
 		invalidate_input(h)
 	}
-	if h.win != nil && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw) {
+	if h.win != nil && (ordered_display_wake(h, h.panel.vp_valid, h.panel.dirty, r.redraw) if is_ordered(h) else display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, r.redraw)) {
 		window.request_display(h.win)
 	}
 	if h.client.notify != nil {
@@ -367,7 +373,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		h.failed = true
 		return false
 	}
-	if h.session != nil {
+	if h.session != nil || (is_ordered(h) && h.client.delegate.on_service != nil) {
 		timer_ensure(h) // arm the service timer before the first draw
 	}
 	return true
@@ -403,7 +409,6 @@ host_bind :: proc(h: ^Host, screen: Screen, clip: Clipboard, view: rawptr) -> bo
 
 host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	h := (^Host)(user)
-	defer timer_ensure(h)
 	if h.failed {
 		return
 	}
@@ -417,15 +422,17 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 		h.surface_epoch += 1
 		h.pending_resample = true
 		if h.busy || (h.win != nil && h.win.in_draw) {
-			return
+			return // before resample, timer manipulation, notifications or display requests
 		}
 		h.pending_resample = false
 		resample(h)
-		if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+		if !h.failed && ordered_display_wake(h, h.panel.vp_valid, h.panel.dirty, true) {
 			window.request_display(w)
 		}
+		timer_ensure(h)
 		return
 	}
+	defer timer_ensure(h)
 	h.metrics = metrics
 	h.have_metrics = true
 	if h.session != nil {
@@ -953,7 +960,7 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 					window.request_display(h.win)
 				}
 			}
-		} else if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
+		} else if (ordered_display_wake(h, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) if is_ordered(h) else display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before)) {
 			window.request_display(h.win)
 		}
 	}

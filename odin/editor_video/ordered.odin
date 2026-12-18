@@ -146,6 +146,9 @@ ordered_unbind :: proc(h: ^Host, renderer: ^gpu.Renderer) -> re.Error {
 	if !h.ordered_bound {
 		return .Invalid
 	}
+	if h.bound_renderer != renderer {
+		return .Invalid
+	}
 	if h.active_loan != 0 || any_pinned(h) || h.capture.pending || h.capture.encoding {
 		return .Busy
 	}
@@ -180,6 +183,9 @@ ordered_reconcile_pending :: proc(h: ^Host) -> bool {
 // tests display_current once per candidate. Never acquires a frame.
 ordered_freeze :: proc(h: ^Host, renderer: ^gpu.Renderer, layout_gen: u64, out: []Frozen_Place) -> (int, bool) {
 	if !owner_thread(h) || !h.ordered_bound || h.active_loan == 0 || h.closing || renderer == nil || layout_gen == 0 {
+		return 0, false
+	}
+	if h.panel == nil || h.panel.busy != 1 {
 		return 0, false
 	}
 	view, live := re.view(h.panel)
@@ -271,7 +277,10 @@ ordered_matches :: proc(h: ^Host, place: Frozen_Place, layout_now: u64) -> bool 
 		return false
 	}
 	s := &h.residents[place.slot]
-	if !s.pinned || s.incarnation != place.incarnation || s.key.id != place.id || s.layout != layout_now || place.layout != layout_now {
+	if h.closing {
+		return false
+	}
+	if !s.pinned || s.incarnation != place.incarnation || s.key.id != place.id || s.request != place.request || s.layout != layout_now || place.layout != layout_now {
 		return false
 	}
 	if s.key.state != .Live && s.key.state != .Failed {
@@ -372,23 +381,26 @@ ordered_controls :: proc(h: ^Host, view: ^re.Service_View) -> re.Error {
 	count := 0
 	for raw, i in v.raw_media {
 		if count >= len(view.controls) {break}
+		for prior in v.raw_media[:i] {
+			if prior.id == raw.id {return .Invalid}
+		}
 		published := -1
 		for pub, j in v.media {
-			if pub.id == raw.id {
-				published = j
-				break
-			}
+			if pub.id != raw.id {continue}
+			if published >= 0 {return .Invalid}
+			published = j
 		}
 		if published < 0 {continue}
 		req, valid, visible := request_for_slot(v, h.panel.vp, raw, v.media[published])
 		if !valid {return .Invalid}
 		if !visible || req.clip.width <= 0 || req.clip.height <= 0 {continue}
 		is_video := false
+		seen_el := 0
 		for item in st.content.elements {
-			if item.id == raw.id {
-				_, is_video = item.media.(r.Video)
-				break
-			}
+			if item.id != raw.id {continue}
+			seen_el += 1
+			if seen_el > 1 {return .Invalid}
+			_, is_video = item.media.(r.Video)
 		}
 		if !is_video {continue}
 		for &s in h.residents {
@@ -399,7 +411,7 @@ ordered_controls :: proc(h: ^Host, view: ^re.Service_View) -> re.Error {
 					slot      = i,
 					slot_rect = req.slot,
 					clip      = req.clip,
-					playing   = s.visual.state == .Playing,
+					state     = s.visual.state,
 					position  = s.visual.position,
 					duration  = s.visual.duration,
 				}
@@ -421,6 +433,18 @@ ordered_validate_down :: proc(h: ^Host, view: re.Service_View, x, y: f64) -> re.
 		return .Invalid
 	}
 	st := re.state(h.panel)
+	for raw, i in v.raw_media {
+		for prior in v.raw_media[:i] {
+			if prior.id == raw.id {return .Invalid}
+		}
+		seen_pub := 0
+		for pub in v.media {
+			if pub.id == raw.id {
+				seen_pub += 1
+				if seen_pub > 1 {return .Invalid}
+			}
+		}
+	}
 	for i := len(v.raw_media) - 1; i >= 0; i -= 1 {
 		raw := v.raw_media[i]
 		for pub in v.media {
@@ -441,11 +465,12 @@ ordered_validate_down :: proc(h: ^Host, view: re.Service_View, x, y: f64) -> re.
 				return .Invalid
 			}
 			is_video := false
+			seen_el := 0
 			for item in st.content.elements {
-				if item.id == raw.id {
-					_, is_video = item.media.(r.Video)
-					break
-				}
+				if item.id != raw.id {continue}
+				seen_el += 1
+				if seen_el > 1 {return .Invalid}
+				_, is_video = item.media.(r.Video)
 			}
 			if !is_video {return .Invalid}
 			// The first covering slot must be exactly an offered record:

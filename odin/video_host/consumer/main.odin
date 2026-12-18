@@ -24,6 +24,9 @@ import rp "../../rich_paint"
 import ty "../../typography"
 import rich "../../rich"
 import vh "../"
+import ev "../../editor_video"
+import vs "../../video_source"
+import pb "../../../vendor/gekko/pixel_buffer"
 
 must :: proc(cond: bool, msg: string) {
 	if !cond {
@@ -55,6 +58,19 @@ slot_of :: proc(panel: ^re.Panel, id: u64) -> (gpu.Rect, bool) {
 pump :: proc(h: ^vh.Host) {
 	_ = vh.service(h)
 	_ = vh.reconcile_demand(h)
+}
+
+// Scroll back to the document top and settle to a current layout, so
+// slot geometry for the clip trials is deterministic regardless of
+// where earlier insert reveals left the scroll offset.
+scroll_to_top :: proc(panel: ^re.Panel, h: ^vh.Host) {
+	_ = re.dispatch(panel, {kind = .Scroll, x = 320, y = 240, dy = 1000000, precise = true})
+	must(re.layout(panel) == .None, "layout scroll top")
+	for _ in 0 ..< 10000 {
+		pump(h)
+		if re.state(panel).current {break}
+		time.sleep(time.Millisecond)
+	}
 }
 
 wait_state :: proc(h: ^vh.Host, id: u64, want: rich.Playback_State, what: string) {
@@ -195,7 +211,7 @@ Ctx :: struct {
 	id:       u64,
 }
 
-Trial_Mode :: enum {Normal, Edit_Midflight, Abandon}
+Trial_Mode :: enum {Normal, Edit_Midflight, Abandon, Remove_Midflight, GPU_Error}
 
 observe_retry :: proc(ctx: ^Ctx, ticket: re.Frame_Ticket) -> re.Observe_Result {
 	for _ in 0 ..< 10000 {
@@ -234,9 +250,38 @@ encode_trial :: proc(ctx: ^Ctx, mode: Trial_Mode) -> (pixels: []u8, ticket: re.F
 		must(r.changed, "undo between commit and observation")
 		must(re.layout(ctx.panel) == .None, "layout after undo")
 	}
+	if mode == .Remove_Midflight {
+		sel := re.dispatch(ctx.panel, {kind = .Key, key = "a", mods = {.Command}})
+		must(sel.handled || sel.changed, "select all before removal")
+		del := re.dispatch(ctx.panel, {kind = .Key, key = "backspace"})
+		must(del.changed, "explicit removal between commit and observation")
+		for item in re.state(ctx.panel).content.elements {
+			must(item.id != ctx.id, "video element must be removed in flight")
+		}
+		must(re.layout(ctx.panel) == .None, "layout after removal")
+	}
 	sub := vh.drive_observe(ctx.h, ticket, .Submitted)
 	must(sub.err == .None, fmt.tprintf("submitted err=%v", sub.err))
 	must(gt.wait(&tr.work) == .Ok, "wait")
+	if mode == .GPU_Error {
+		// Post-issue GPU failure evidence: the attempt retires exactly
+		// once, never publishes, and the preserved failure surfaces.
+		term := vh.drive_observe(ctx.h, ticket, .Terminal_Error)
+		if !term.retired {
+			for _ in 0 ..< 10000 {
+				term = vh.drive_observe(ctx.h, ticket, .Retry)
+				if term.retired {break}
+				time.sleep(time.Millisecond)
+			}
+		}
+		must(term.retired && !term.publish && term.err == .GPU,
+			fmt.tprintf("gpu error must retire unpublished with err GPU, got %v/%v/%v", term.retired, term.publish, term.err))
+		must(re.frame_finished(ctx.panel, ticket.damage, false) == .None, "gpu error ack retains damage")
+		px, st := gt.take_bgra(&tr.work, context.allocator)
+		must(st == .Ok && len(px) == 640 * 480 * 4, "take_bgra gpu")
+		rf.release(&tr)
+		return px, ticket
+	}
 	term := vh.drive_observe(ctx.h, ticket, .Terminal_Ok)
 	if !term.retired {
 		term = observe_retry(ctx, ticket)
@@ -307,16 +352,31 @@ px :: proc(pixels: []u8, x, y: int) -> [4]u8 {
 // commands finished, and vh.close drained the media host (detached).
 
 Live_Ctx :: struct {
-	h:           ^vh.Host,
-	id:          u64,
-	ticks:       int,
-	last_issue:  int,
-	issues:      int,
-	session:     u64,
-	first:       u64,
-	second:      u64,
-	have_first:  bool,
-	have_second: bool,
+	h:             ^vh.Host,
+	id:            u64,
+	ticks:         int,
+	last_issue:    int,
+	play_issues:   int,
+	pause_issues:  int,
+	seek_issues:   int,
+	session:       u64,
+	first:         u64,
+	second:        u64,
+	first_req:     u64,
+	second_req:    u64,
+	cur_stamp:     mp.Display_Stamp,
+	have_cur:      bool,
+	have_first:    bool,
+	have_second:   bool,
+	seek_issued:   bool,
+	focused_ticks: int,
+	rec_ticks:     int,
+	publish_ticks: int,
+	last_state:    int,
+	start:         time.Tick,
+	start_set:     bool,
+	focus_tick:    time.Tick,
+	focus_set:     bool,
 }
 
 live_service :: proc(user: rawptr, view: re.Service_View) -> re.Service_Action {
@@ -325,72 +385,154 @@ live_service :: proc(user: rawptr, view: re.Service_View) -> re.Service_Action {
 		return {kind = .Close}
 	}
 	ctx.ticks += 1
-	if ctx.ticks > 2000 {
+	// Monotonic deadlines, not a tick count: service ticks arrive on
+	// the 20ms timer regardless of focus, so a tick budget can expire
+	// almost entirely unfocused (retry-22 diag: 2001 ticks, only 22
+	// focused, play issued once, pause/seek never offered, clip ran
+	// to Ended). The absolute deadline bounds the focus-never-arrives
+	// case; the focused deadline bounds time after focus first
+	// arrives. Both stay inside the supervisor's 60s live budget and
+	// the live_main progress loop.
+	now := time.tick_now()
+	if !ctx.start_set {
+		ctx.start = now
+		ctx.start_set = true
+	}
+	if view.focused && !ctx.focus_set {
+		ctx.focus_tick = now
+		ctx.focus_set = true
+	}
+	if time.tick_since(ctx.start) > 40 * time.Second {
 		return {kind = .Close}
 	}
+	if ctx.focus_set && time.tick_since(ctx.focus_tick) > 25 * time.Second {
+		return {kind = .Close}
+	}
+	// Playback state comes from the offered Service_View snapshot
+	// (copied under the callback guard), never a live visual lookup.
+	state: rich.Playback_State
+	rec_found := false
+	for ci in 0 ..< view.control_count {
+		if view.controls[ci].id == ctx.id {
+			state = view.controls[ci].state
+			rec_found = true
+			break
+		}
+	}
+	if view.focused {ctx.focused_ticks += 1}
+	if rec_found {
+		ctx.rec_ticks += 1
+		ctx.last_state = int(state)
+	}
 	// Record terminal publications before returning any action.
+	// Publication itself only occurs for a stamp stable enough to
+	// copy, so any published stamp is genuine evidence; the seek
+	// gates below (not the offered playback state) keep a
+	// free-running Playing frame from masquerading as the seek
+	// result: the second stamp additionally requires an issued
+	// seek Down and a new request_gen on a distinct slot. (In
+	// speed mode a Playing frame can publish a different slot
+	// under the play job's request_gen before the pause lands;
+	// counting it as the seek result shared first_req ==
+	// second_req. Gating promotion on the offered Paused state
+	// instead starved recording entirely whenever the pause
+	// toggle had not yet landed, closing with no stamps at all.)
 	frame := vh.last_frame(ctx.h)
 	for place in frame.places[:frame.place_count] {
 		if !frame.publish || place.id != ctx.id {continue}
 		stamp := place.stamp
 		if stamp.session_id == 0 {continue}
+		ctx.publish_ticks += 1
 		if !ctx.have_first {
 			ctx.session = stamp.session_id
 			ctx.first = stamp.slot
+			ctx.first_req = stamp.id.request_gen
 			ctx.have_first = true
-		} else if !ctx.have_second && stamp.session_id == ctx.session && stamp.slot != ctx.first {
+		} else if !ctx.have_second && ctx.seek_issued && stamp.session_id == ctx.session && stamp.slot != ctx.first && stamp.id.request_gen != ctx.first_req {
 			ctx.second = stamp.slot
+			ctx.second_req = stamp.id.request_gen
 			ctx.have_second = true
+		}
+		if stamp.session_id == ctx.session {
+			ctx.cur_stamp = stamp
+			ctx.have_cur = true
 		}
 	}
 	if ctx.have_second {
 		return {kind = .Close}
 	}
-	state, _, _, stamp, ok := vh.visual_snapshot(ctx.h, ctx.id)
-	if !ok || !view.focused || !view.current {
+	if !rec_found || !view.focused || !view.current {
 		return {kind = .Continue}
 	}
-	if ctx.ticks - ctx.last_issue < 10 || ctx.issues >= 100 {
+	// Two ticks (40ms) between issues: a dispatched Down changes the
+	// playback state synchronously, so the next offered snapshot
+	// already reflects it and re-issue cannot double-toggle; a
+	// dropped Down is retried promptly instead of after 100ms.
+	if ctx.ticks - ctx.last_issue < 2 {
 		return {kind = .Continue}
 	}
 	for ci in 0 ..< view.control_count {
 		rec := view.controls[ci]
 		if rec.id != ctx.id {continue}
+		toggle_x := rec.slot_rect.x + 12
 		toggle_y := rec.slot_rect.y + rec.slot_rect.height - 10
+		// Never offer a Down outside the effective clip: validation
+		// refuses it as Invalid and fails the host, instead of the
+		// drop-and-reissue path a stale Down takes. Wait for
+		// geometry that actually contains the control strip.
+		toggle_in_clip := toggle_x >= rec.clip.x && toggle_x < rec.clip.x + rec.clip.width &&
+			toggle_y >= rec.clip.y && toggle_y < rec.clip.y + rec.clip.height
 		if !ctx.have_first {
-			// Play from Ready, then pause while Playing for a stable stamp.
-			if state == .Ready || state == .Playing {
-				ctx.issues += 1
+			// Play from Ready (or restart from Ended with no stamp
+			// yet), then pause while Playing; a Paused display
+			// publishes the first stamp on a later tick.
+			if state == .Ready || state == .Ended {
+				if !toggle_in_clip || ctx.play_issues >= 300 {return {kind = .Continue}}
+				ctx.play_issues += 1
 				ctx.last_issue = ctx.ticks
-				return {kind = .Down, x = rec.slot_rect.x + 12, y = toggle_y}
+				return {kind = .Down, x = toggle_x, y = toggle_y}
+			}
+			if state == .Playing {
+				if !toggle_in_clip || ctx.pause_issues >= 300 {return {kind = .Continue}}
+				ctx.pause_issues += 1
+				ctx.last_issue = ctx.ticks
+				return {kind = .Down, x = toggle_x, y = toggle_y}
 			}
 			return {kind = .Continue}
 		}
-		// Seek (while Paused) to a frame time distinct from the first slot.
-		// Track fractions map to slots as in the offscreen trials:
-		// 0.25 -> slot 1 and 0.75 -> slot 3 of the four-frame fixture.
+		// Seek to a frame time distinct from the first slot. Track
+		// fractions map to slots at 100ms per slot over the 2000ms
+		// live fixture: 0.25 -> slot 5 and 0.75 -> slot 15.
 		target_frac: f64 = 0.75
-		target_slot: u64 = 3
-		if ctx.first > 1 {
+		if ctx.first >= 15 {
 			target_frac = 0.25
-			target_slot = 1
 		}
-		if stamp.session_id == ctx.session && stamp.slot == target_slot {
-			return {kind = .Continue}
-		}
-		if state == .Playing || state == .Ready || state == .Ended {
-			// Pause a playing session (or restart an ended/ready one, which
-			// the next ticks then pause) so the seek lands on a stable stamp.
-			ctx.issues += 1
+		if state == .Playing {
+			// Pause first so the seek lands on a stable stamp.
+			if !toggle_in_clip || ctx.pause_issues >= 300 {return {kind = .Continue}}
+			ctx.pause_issues += 1
 			ctx.last_issue = ctx.ticks
-			return {kind = .Down, x = rec.slot_rect.x + 12, y = toggle_y}
+			return {kind = .Down, x = toggle_x, y = toggle_y}
+		}
+		if state == .Ready || state == .Ended {
+			// Restart an ended (or ready) session; the next ticks
+			// pause it, then seek from the stable Paused display.
+			if !toggle_in_clip || ctx.play_issues >= 300 {return {kind = .Continue}}
+			ctx.play_issues += 1
+			ctx.last_issue = ctx.ticks
+			return {kind = .Down, x = toggle_x, y = toggle_y}
 		}
 		if state != .Paused {
 			return {kind = .Continue}
 		}
-		ctx.issues += 1
+		seek_x := rec.slot_rect.x + 24 + (rec.slot_rect.width - 24) * target_frac
+		seek_in_clip := seek_x >= rec.clip.x && seek_x < rec.clip.x + rec.clip.width &&
+			toggle_y >= rec.clip.y && toggle_y < rec.clip.y + rec.clip.height
+		if !seek_in_clip || ctx.seek_issues >= 300 {return {kind = .Continue}}
+		ctx.seek_issues += 1
 		ctx.last_issue = ctx.ticks
-		return {kind = .Down, x = rec.slot_rect.x + 24 + (rec.slot_rect.width - 24) * target_frac, y = toggle_y}
+		ctx.seek_issued = true
+		return {kind = .Down, x = seek_x, y = toggle_y}
 	}
 	return {kind = .Continue}
 }
@@ -409,13 +551,19 @@ live_main :: proc() {
 	root, rerr := os.get_working_directory(context.temp_allocator)
 	must(rerr == nil, "live cwd")
 	path := fmt.tprintf("%s/.raven/video-host-live-%d.mov", root, os.get_pid())
-	frames: [4]fg.Frame_Spec
+	// A sufficiently long clip (design.md §27): 20 frames at 100ms
+	// spacing, 2000ms duration. The earlier 400ms fixture raced the
+	// 20ms service ticks in speed mode — playback reached Ended
+	// before the pause/seek Downs could land (retry-22 diag:
+	// play=1 pause=0 seek=0 last_state=Ended). Two seconds of
+	// playback leaves ample focused ticks for play -> pause -> seek.
+	frames: [20]fg.Frame_Spec
 	for &fr, i in frames {
 		fr = {pts_value = i64(i) * 100, quad = {{230, 30, 30}, {30, 200, 30}, {30, 30, 230}, {230, 230, 30}}, marker = {30, 230, 230}}
 		// Distinct content prevents a stale texture from passing a seek check.
-		fr.quad[0][0] = u8(230 - i * 60)
+		fr.quad[0][0] = u8(230 - i * 10)
 	}
-	okf, why := fg.write_clip(path, {w = 64, h = 64, timescale = 1000, frames = frames[:], end_value = 400})
+	okf, why := fg.write_clip(path, {w = 64, h = 64, timescale = 1000, frames = frames[:], end_value = 2000})
 	must(okf, fmt.tprintf("live fixture %s", why))
 	defer _ = os.remove(path)
 
@@ -449,13 +597,24 @@ live_main :: proc() {
 	ctx := Live_Ctx{h = &h, id = vid_id}
 	base := re.Client{viewport = live_viewport, media = {draw = fallback_draw}}
 	out := vh.run_window(&h, window.Config{activate = true, title = "video-host live", width = 820, height = 720}, base, live_service, &ctx)
-	for _ in 0 ..< 10000 {
+	for _ in 0 ..< 45000 {
 		if out.status == .Done {break}
 		must(out.status == .Pending, fmt.tprintf("live run status %v", out.status))
 		time.sleep(time.Millisecond)
 		out = vh.progress(&h)
 	}
 	must(out.status == .Done, "live run never Done")
+	must(!out.timed_out, "live run timed out")
+	if !ctx.have_first || !ctx.have_second || ctx.second_req == ctx.first_req {
+		fmt.eprintfln("VIDEO_HOST_LIVE_DIAG ticks=%d focused=%d rec=%d publishes=%d play=%d pause=%d seek=%d last_state=%d seek_issued=%v have_first=%v have_second=%v status=%v host_err=%v timed_out=%v submitted=%d finished=%d failed=%d",
+			ctx.ticks, ctx.focused_ticks, ctx.rec_ticks, ctx.publish_ticks,
+			ctx.play_issues, ctx.pause_issues, ctx.seek_issues, ctx.last_state,
+			ctx.seek_issued, ctx.have_first, ctx.have_second,
+			out.status, out.host_err, out.timed_out,
+			out.result.gpu.submitted, out.result.gpu.finished, out.result.gpu.failed)
+	}
+	must(ctx.second_req != ctx.first_req,
+		fmt.tprintf("live seek must carry a new request_gen first=%d second=%d", ctx.first_req, ctx.second_req))
 	must(out.host_err == .None, fmt.tprintf("live host err %v", out.host_err))
 	must(window.result_ok(out.result), "live window result not ok")
 	must(ctx.have_first && ctx.have_second && ctx.first != ctx.second,
@@ -521,7 +680,8 @@ main :: proc() {
 	must(re.configure(&panel, vp_full, style).err == .None, "configure")
 	ins_img := re.dispatch(&panel, {kind = .Insert_Element, media = rich.Image{src = "dot.png", alt = "dot"}})
 	must(ins_img.changed, "insert image")
-	ins_vid := re.dispatch(&panel, {kind = .Insert_Element, media = rich.Video{src = path}})
+	poster_path := fmt.tprintf("%s-poster", path)
+	ins_vid := re.dispatch(&panel, {kind = .Insert_Element, media = rich.Video{src = path, poster = {true, poster_path}}})
 	must(ins_vid.changed, "insert video")
 	must(re.layout(&panel) == .None, "layout")
 	img_id: u64
@@ -532,8 +692,14 @@ main :: proc() {
 	}
 	must(img_id != 0 && vid_id != 0, "element ids")
 
+	poster_thumb: ev.Thumbnail
+	poster_thumb.width = 2
+	poster_thumb.height = 2
+	for i in 0 ..< 4 {poster_thumb.cells[i] = {255, 0, 255, 255}}
+	posters := []ev.Preloaded_Poster{{path = poster_path, image = &poster_thumb}}
+
 	h: vh.Host
-	must(vh.attach(&h, &panel, context.allocator) == .None, "vh attach")
+	must(vh.attach(&h, &panel, context.allocator, {}, {}, posters) == .None, "vh attach")
 	defer {
 		for _ in 0 ..< 10000 {
 			if vh.close(&h) != .Busy {break}
@@ -552,6 +718,16 @@ main :: proc() {
 	wait_state(&h, vid_id, .Ready, "movie never Ready")
 	slot, sok := slot_of(&panel, vid_id)
 	must(sok, "video slot")
+
+	// Preloaded poster: before any play/seek there is no decoded
+	// stamp, so the content region must show the poster pixels.
+	px0, _ := encode_trial(&ctx, .Normal)
+	{
+		c := px(px0, int(slot.x + slot.width / 2), int(slot.y + slot.height / 4))
+		must(abs(int(c[0]) - 255) <= 2 && abs(int(c[1]) - 0) <= 2 && abs(int(c[2]) - 255) <= 2,
+			fmt.tprintf("poster pixel must be magenta, got %v", c))
+	}
+	delete(px0)
 
 	// Play, then pause for a stable display.
 	toggle_x := slot.x + 12
@@ -577,9 +753,25 @@ main :: proc() {
 	// Trial 1: seek to frame 1 (100ms), publish, pixel-compare.
 	seek_to(&ctx, 0.25, 1, "seek frame 1")
 	slot, _ = slot_of(&panel, vid_id)
-	px1, _ := encode_trial(&ctx, .Normal)
+	px1, tk1 := encode_trial(&ctx, .Normal)
 	defer delete(px1)
 	check_content(px1, ref100, stride100, slot, "trial1")
+	// Controls strip base color below the seek track.
+	{
+		sc := px(px1, int(slot.x + 60), int(slot.y + slot.height - 2))
+		must(abs(int(sc[0]) - 38) <= 3 && abs(int(sc[1]) - 28) <= 3 && abs(int(sc[2]) - 23) <= 3,
+			fmt.tprintf("controls strip pixel, got %v", sc))
+	}
+	// Stale settlement: a fabricated ticket and a duplicate terminal
+	// observation on the retired ticket are both refused as Stale.
+	{
+		bad_tk := tk1
+		bad_tk.seq += 999
+		sr := vh.drive_observe(&h, bad_tk, .Terminal_Ok)
+		must(sr.err == .Stale && !sr.retired, fmt.tprintf("stale ticket must be refused, got %v", sr.err))
+		dup := vh.drive_observe(&h, tk1, .Terminal_Ok)
+		must(dup.err == .Stale && !dup.retired, fmt.tprintf("duplicate terminal must be refused, got %v", dup.err))
+	}
 	// Untouched clear corner (BACKGROUND as BGRA).
 	corner := px(px1, 2, 2)
 	must(abs(int(corner[0]) - 250) <= 1 && abs(int(corner[1]) - 247) <= 1 && abs(int(corner[2]) - 247) <= 1 && corner[3] == 255, "clear corner")
@@ -628,6 +820,119 @@ main :: proc() {
 	_ = t3
 	must(stamp3.slot == 3, "repeated placement stamp")
 
+	// Occluding sibling: flow layout stacks block media disjointly, so a
+	// later sibling can cover the video only if its plan rect overlaps
+	// the video rect. Move the occluder image's raw+published plan rects
+	// onto the video control strip (the same slices production paint and
+	// press consume), then prove on the same command that the foreground
+	// sibling wins the covered pixels and that a Down on the covered
+	// toggle does not toggle playback. Geometry is restored afterwards
+	// and the occluder undone so later trials keep their layout.
+	{
+		must(re.dispatch(&panel, {kind = .Insert_Element, media = rich.Image{src = "occ.png", alt = "occ"}}).changed, "insert occluder image")
+		must(re.layout(&panel) == .None, "layout occluder")
+		occ_id: u64
+		for item in re.state(&panel).content.elements {
+			if im, is_img := item.media.(rich.Image); is_img && im.src == "occ.png" {occ_id = item.id}
+		}
+		must(occ_id != 0, "occluder id")
+		// Pump to a current layout before querying slots: slot_of
+		// reads re.view, which reports not-live (a zero rect) while
+		// the insert is still settling.
+		for _ in 0 ..< 10000 {
+			pump(&h)
+			if re.state(&panel).current {break}
+			time.sleep(time.Millisecond)
+		}
+		main_slot, mpre_ok := slot_of(&panel, vid_id)
+		must(mpre_ok, "main slot live for occluder trial")
+		plan_view, plan_live := re.view(&panel)
+		must(plan_live, "plan live for occluder trial")
+		origin := [2]f64{panel.vp.bounds.x, panel.vp.bounds.y}
+		occ_raw, occ_pub := -1, -1
+		for raw, i in plan_view.raw_media {
+			if raw.id == occ_id {occ_raw = i}
+		}
+		for pub, i in plan_view.media {
+			if pub.id == occ_id {occ_pub = i}
+		}
+		must(occ_raw >= 0 && occ_pub >= 0, "occluder plan rects")
+		saved_raw := plan_view.raw_media[occ_raw].rect
+		saved_pub := plan_view.media[occ_pub].rect
+		target := saved_raw
+		target.x = i32(main_slot.x - origin[0])
+		target.y = i32(main_slot.y + main_slot.height - 20 - origin[1])
+		target.w = 120
+		target.h = 20
+		plan_view.raw_media[occ_raw].rect = target
+		plan_view.media[occ_pub].rect = target
+		px8, _ := encode_trial(&ctx, .Normal)
+		// Foreground wins inside the overlap; the uncovered strip and
+		// the decoded content still match the paused frame 3 resident.
+		cov := px(px8, int(main_slot.x) + 30, int(main_slot.y + main_slot.height) - 10)
+		must(abs(int(cov[0]) - 51) <= 3 && abs(int(cov[1]) - 230) <= 3 && abs(int(cov[2]) - 26) <= 3,
+			fmt.tprintf("occluder foreground pixel, got %v", cov))
+		unc := px(px8, int(main_slot.x) + 250, int(main_slot.y + main_slot.height) - 2)
+		must(abs(int(unc[0]) - 38) <= 3 && abs(int(unc[1]) - 28) <= 3 && abs(int(unc[2]) - 23) <= 3,
+			fmt.tprintf("uncovered controls strip pixel, got %v", unc))
+		check_content(px8, ref300, stride300, main_slot, "occluder-main-video")
+		delete(px8)
+		// Hit occlusion: a Down on the covered toggle must not toggle.
+		// The press walk sees the occluding image first and does not
+		// handle the press, so the Down falls through to caret
+		// selection; the resulting generation change revokes the
+		// resident (visual_snapshot reports !ok/Unloaded) until it is
+		// re-admitted under the new layout. A toggle that did land
+		// would instead keep the live resident and show Playing
+		// during the settle pumps. Poll boundedly: fail iff Playing
+		// is ever observed, pass once the resident is live again in
+		// any non-Playing state (Paused if it survived, Ready if it
+		// was replaced after the fall-through).
+		covered_down := re.Event{kind = .Down, x = main_slot.x + 12, y = main_slot.y + main_slot.height - 10}
+		_ = re.dispatch(&panel, covered_down)
+		covered_ok := false
+		st_cov: rich.Playback_State
+		ok_cov := false
+		for cov_i in 0 ..< 10000 {
+			pump(&h)
+			st_cov, _, _, _, ok_cov = vh.visual_snapshot(&h, vid_id)
+			if ok_cov && st_cov == .Playing {
+				must(false, "covered toggle must not toggle")
+			}
+			if cov_i >= 50 && ok_cov && st_cov != .Unloaded {
+				covered_ok = true
+				break
+			}
+			if !ok_cov {
+				// Resident revoked by the fall-through caret move:
+				// rebuild layout so it can be re-admitted.
+				_ = re.layout(&panel)
+			}
+			time.sleep(time.Millisecond)
+		}
+		must(covered_ok, fmt.tprintf("covered toggle must not toggle, state=%v ok=%v", st_cov, ok_cov))
+		// Restore the real geometry; the same Down now toggles again.
+		plan_view.raw_media[occ_raw].rect = saved_raw
+		plan_view.media[occ_pub].rect = saved_pub
+		must(re.layout(&panel) == .None, "layout after occluder restore")
+		for _ in 0 ..< 10000 {
+			pump(&h)
+			if re.state(&panel).current {break}
+			time.sleep(time.Millisecond)
+		}
+		must(re.dispatch(&panel, covered_down).handled, "uncovered toggle after restore")
+		wait_state(&h, vid_id, .Playing, "uncovered toggle never played")
+		must(re.dispatch(&panel, covered_down).handled, "pause after uncovered toggle")
+		wait_state(&h, vid_id, .Paused, "never re-paused after occluder trial")
+		must(re.dispatch(&panel, {kind = .Key, key = "z", mods = {.Command}}).changed, "undo occluder")
+		must(re.layout(&panel) == .None, "layout after occluder undo")
+		for _ in 0 ..< 10000 {
+			pump(&h)
+			if re.state(&panel).current {break}
+			time.sleep(time.Millisecond)
+		}
+	}
+
 	// Edit in flight: undo between commit and observation vetoes publish.
 	seek_to(&ctx, 0.25, 1, "seek back frame 1")
 	px4, _ := encode_trial(&ctx, .Edit_Midflight)
@@ -644,7 +949,65 @@ main :: proc() {
 	// Abandonment: proven discard retires without publish.
 	_, _ = encode_trial(&ctx, .Abandon)
 
-	// Scroll clipping: a cut viewport never paints video below the clip.
+	// Repeated source with a distinct ID: a second element over the
+	// same file gets its own resident, transport and decoded stamp.
+	{
+		must(re.dispatch(&panel, {kind = .Insert_Element, media = rich.Video{src = path}}).changed, "insert second video")
+		must(re.layout(&panel) == .None, "layout second video")
+		vid2_id: u64
+		for item in re.state(&panel).content.elements {
+			if _, is_vid := item.media.(rich.Video); is_vid && item.id != vid_id {vid2_id = item.id}
+		}
+		must(vid2_id != 0 && vid2_id != vid_id, "second video distinct id")
+		ctx2 := ctx
+		ctx2.id = vid2_id
+		wait_state(&h, vid2_id, .Ready, "second movie never Ready")
+		slot2, sok2 := slot_of(&panel, vid2_id)
+		must(sok2, "second video slot")
+		tog2 := re.Event{kind = .Down, x = slot2.x + 12, y = slot2.y + slot2.height - 10}
+		must(re.dispatch(&panel, tog2).handled, "second play dispatch")
+		wait_state(&h, vid2_id, .Playing, "second never Playing")
+		must(re.dispatch(&panel, tog2).handled, "second pause dispatch")
+		wait_state(&h, vid2_id, .Paused, "second never Paused")
+		seek_to(&ctx2, 0.25, 1, "second seek frame 1")
+		slot2, _ = slot_of(&panel, vid2_id)
+		px6, _ := encode_trial(&ctx2, .Normal)
+		check_content(px6, ref100, stride100, slot2, "second-video")
+		delete(px6)
+		_, _, _, stamp2, ok2 := vh.visual_snapshot(&h, vid2_id)
+		must(ok2 && stamp2.slot == 1 && stamp2.session_id != 0, "second video decoded stamp")
+	}
+
+	// Unsupported video: fallback paint is matte plus controls with
+	// no decoded or poster content pixels.
+	{
+		must(re.dispatch(&panel, {kind = .Insert_Element, media = rich.Video{src = "/nonexistent/video-host-nope.mov"}}).changed, "insert unsupported video")
+		must(re.layout(&panel) == .None, "layout unsupported")
+		bad_id: u64
+		for item in re.state(&panel).content.elements {
+			if v, is_vid := item.media.(rich.Video); is_vid && v.src == "/nonexistent/video-host-nope.mov" {bad_id = item.id}
+		}
+		must(bad_id != 0, "unsupported id")
+		for _ in 0 ..< 10000 {
+			pump(&h)
+			break
+		}
+		px7, _ := encode_trial(&ctx, .Normal)
+		bad_slot, bok := slot_of(&panel, bad_id)
+		must(bok, "unsupported slot")
+		mc := px(px7, int(bad_slot.x + bad_slot.width / 2), int(bad_slot.y + bad_slot.height / 4))
+		must(abs(int(mc[0]) - 20) <= 3 && abs(int(mc[1]) - 14) <= 3 && abs(int(mc[2]) - 10) <= 3,
+			fmt.tprintf("unsupported matte pixel, got %v", mc))
+		sc := px(px7, int(bad_slot.x + 60), int(bad_slot.y + bad_slot.height - 2))
+		must(abs(int(sc[0]) - 38) <= 3 && abs(int(sc[1]) - 28) <= 3 && abs(int(sc[2]) - 23) <= 3,
+			fmt.tprintf("unsupported controls pixel, got %v", sc))
+		delete(px7)
+	}
+
+	// Scroll clipping: a cut viewport never paints video below the
+	// clip. Scroll to the top first so the main slot geometry is
+	// deterministic after the later insert reveals.
+	scroll_to_top(&panel, &h)
 	ensure_decoded(&ctx)
 	vp_cut := vp_full
 	vp_cut.clip = {10, 20, 600, 220}
@@ -660,7 +1023,8 @@ main :: proc() {
 	px5, _ := encode_trial(&ctx, .Normal)
 	slot_cut, _ := slot_of(&panel, vid_id)
 	below_y := int(slot_cut.y + slot_cut.height - 5)
-	if below_y >= 240 && below_y < 480 {
+	must(below_y >= 240 && below_y < 480, fmt.tprintf("clipped slot must extend below clip, below_y=%d", below_y))
+	{
 		bp := px(px5, int(slot_cut.x + 10), below_y)
 		must(abs(int(bp[0]) - 250) <= 1 && abs(int(bp[1]) - 247) <= 1 && abs(int(bp[2]) - 247) <= 1,
 			fmt.tprintf("below-clip pixel must be clear, got %v", bp))
@@ -668,6 +1032,46 @@ main :: proc() {
 	delete(px5)
 	must(re.configure(&panel, vp_full, style).err == .None, "restore configure")
 	must(re.layout(&panel) == .None, "restore layout")
+
+	// Negative-origin clipping: shifting the viewport origin above
+	// the framebuffer paints only the visible part of the frame,
+	// with source rows offset by the negative origin. From the
+	// document top the main slot starts at y=220 (the 200-tall
+	// leading image plus the 20pt origin), so a 320pt shift puts
+	// its top above the frame while its lower half stays visible
+	// for the pixel comparison.
+	scroll_to_top(&panel, &h)
+	ensure_decoded(&ctx)
+	vp_neg := vp_full
+	vp_neg.bounds.y -= 320
+	vp_neg.clip.y -= 320
+	vp_neg.metrics.revision += 1
+	must(re.configure(&panel, vp_neg, style).err == .None, "configure negative origin")
+	must(re.layout(&panel) == .None, "layout negative origin")
+	for _ in 0 ..< 10000 {
+		pump(&h)
+		if re.state(&panel).current {break}
+		time.sleep(time.Millisecond)
+	}
+	wait_decoded(&h, vid_id, "no decoded stamp for negative-origin trial")
+	slot_neg, nok := slot_of(&panel, vid_id)
+	must(nok && slot_neg.y < 0, fmt.tprintf("negative-origin slot must start above frame, y=%v", slot_neg.y))
+	px9, _ := encode_trial(&ctx, .Normal)
+	check_content(px9, ref100, stride100, slot_neg, "negative-origin")
+	delete(px9)
+	must(re.configure(&panel, vp_full, style).err == .None, "restore configure neg")
+	must(re.layout(&panel) == .None, "restore layout neg")
+
+	// Post-issue GPU error evidence retires unpublished (see
+	// encode_trial .GPU_Error) and surfaces .GPU.
+	ensure_decoded(&ctx)
+	px10, _ := encode_trial(&ctx, .GPU_Error)
+	delete(px10)
+
+	// Explicit removal in flight: deleting the whole document
+	// between commit and observation vetoes publication.
+	px11, _ := encode_trial(&ctx, .Remove_Midflight)
+	delete(px11)
 
 	// Drained shutdown and close.
 	for _ in 0 ..< 10000 {
@@ -679,6 +1083,33 @@ main :: proc() {
 		time.sleep(time.Millisecond)
 	}
 	must(h.media.self == nil, "media host drained on close")
+
+	// Counter balance: every retained pixel-buffer input/command and
+	// wrapper/upload was released, and no video-source scratch or
+	// ticket remains live after drained close. Upload leases are the
+	// checked copy path for sources without an IOSurface; AVFoundation
+	// frames here are IOSurface-backed and take the zero-copy wrapper
+	// path, so upload_made legitimately stays 0 while input/command/
+	// wrapper counts prove frames actually flowed and balanced.
+	{
+		pc := pb.counters()
+		must(pc.input_retained == pc.input_released && pc.input_retained > 0,
+			fmt.tprintf("pb input balance %d/%d", pc.input_retained, pc.input_released))
+		must(pc.command_retained == pc.command_released && pc.command_retained > 0,
+			fmt.tprintf("pb command balance %d/%d", pc.command_retained, pc.command_released))
+		must(pc.wrapper_made == pc.wrapper_released && pc.wrapper_made > 0,
+			fmt.tprintf("pb wrapper balance %d/%d", pc.wrapper_made, pc.wrapper_released))
+		must(pc.upload_made == pc.upload_released,
+			fmt.tprintf("pb upload balance %d/%d", pc.upload_made, pc.upload_released))
+		vc := vs.counters()
+		must(vc.scratch_live == 0 && vc.tickets_live == 0 && vc.upload_live_bytes == 0 &&
+			vc.scratch_allocs == vc.scratch_frees &&
+			vc.controls_made == vc.controls_freed &&
+			vc.consumer_acquires == vc.consumer_drops,
+			fmt.tprintf("vs live balance scratch=%d tickets=%d allocs=%d/%d controls=%d/%d acquires=%d/%d",
+				vc.scratch_live, vc.tickets_live, vc.scratch_allocs, vc.scratch_frees,
+				vc.controls_made, vc.controls_freed, vc.consumer_acquires, vc.consumer_drops))
+	}
 
 	fmt.println("VIDEO_HOST_CONSUMER_OK")
 }
