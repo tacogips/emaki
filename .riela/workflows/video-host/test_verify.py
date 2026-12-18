@@ -1,5 +1,6 @@
 """Exercise proof admission without accepting or modifying production evidence."""
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -24,13 +25,15 @@ class Admission(unittest.TestCase):
         self.addCleanup(context.stop)
 
     def test_proof_must_be_current(self):
-        with patch.object(verify, 'run') as run, patch.object(verify, 'live_window') as live:
+        with patch.object(verify, 'run') as run, patch.object(verify, 'consumer') as launch:
             with self.assertRaises(FileNotFoundError):
                 verify.verify(self.root, self.log, False)
             verify.verify(self.root, self.log, True)
             self.assertEqual(run.call_count, 2)
             verify.verify(self.root, self.log, False)
-            self.assertEqual(live.call_count, 2)
+            self.assertEqual([call.args[2] for call in launch.call_args_list], [False, True, False, True])
+            self.assertEqual(launch.call_args_list[0].args[1], launch.call_args_list[1].args[1])
+            self.assertEqual(launch.call_args_list[2].args[1], launch.call_args_list[3].args[1])
             for name in verify.DESIGN:
                 path = self.pkg / name
                 path.write_text('changed')
@@ -66,34 +69,52 @@ class Admission(unittest.TestCase):
                            (0, ok + "\n" + line), (0, ok.replace("second=6", "second=0")),
                            (0, ok.replace("finished=4", "finished=3")),
                            (0, ok.replace("=4", "=1")), (0, ok.replace("failed=0", "failed=1")),
-                           (0, ok.replace("detached=1", "detached=0")), (0, ok + "\nGPU Fault")):
+                           (0, ok.replace("detached=1", "detached=0")), (0, ok + "\nGPU Fault"),
+                           (0, ok + " junk"), (0, ok.replace("finished=4", "finished=5")),
+                           (0, ok.replace("second=6", f"second={2**64}")),
+                           (0, ok.replace("=4", f"={2**32}")), (0, ok + "\nGPU Address Fault Error")):
             with self.subTest(code=code, text=text), patch.object(
-                    subprocess, "run", return_value=subprocess.CompletedProcess([], code, text)) as launch:
+                    verify, "supervised", return_value=subprocess.CompletedProcess([], code, text)) as launch:
                 if code == 0 and text == ok:
-                    verify.live_window(self.log, "consumer")
-                    self.assertEqual(launch.call_args.args[0], ["consumer", "--live"])
-                    self.assertEqual(launch.call_args.kwargs["timeout"], 60)
+                    verify.consumer(self.log, "consumer", True)
+                    self.assertEqual(launch.call_args.args[1], ["consumer", "--live"])
+                    self.assertEqual(launch.call_args.args[2], 60)
+                    self.assertEqual(launch.call_args.kwargs["MTL_DEBUG_LAYER"], "1")
                 else:
                     with self.assertRaises(ValueError):
-                        verify.live_window(self.log, "consumer")
+                        verify.consumer(self.log, "consumer", True)
 
     def test_consumer_requires_gpu_validation(self):
         ok = "Metal API Validation Enabled\nVIDEO_HOST_CONSUMER_OK\n"
         for status, output in ((0, ok), (1, ok), (0, "VIDEO_HOST_CONSUMER_OK\n"),
                                (0, ok + "Command buffer execution failed\n"),
+                               (0, ok + "Execution of the command buffer was aborted due to an error during execution\n"),
+                               (0, ok + "GPU Hang Error\n"), (0, ok + "GPU Timeout Error\n"),
                                (0, ok + "failed assertion\n")):
             result = subprocess.CompletedProcess([], status, output)
-            with patch.object(subprocess, "run", return_value=result):
-                args = (self.log, ["odin", "run", "consumer"], "^VIDEO_HOST_CONSUMER_OK$")
+            with patch.object(verify, "supervised", return_value=result):
+                args = (self.log, "consumer", False)
                 if status == 0 and output == ok:
-                    verify.run(*args)
+                    verify.consumer(*args)
                 else:
                     with self.assertRaises(ValueError):
-                        verify.run(*args)
+                        verify.consumer(*args)
+
+    def test_timeout_preserves_output_and_kills_group(self):
+        child = "import time; time.sleep(15)"
+        program = ("import subprocess,sys,time; "
+                   f"subprocess.Popen([sys.executable, '-c', {child!r}]); "
+                   "sys.stdout.buffer.write(b'partial\\xff'); sys.stdout.flush(); time.sleep(15)")
+        with patch.object(verify.os, 'killpg', wraps=verify.os.killpg) as kill:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                verify.supervised(self.log, [sys.executable, '-c', program], 1)
+            kill.assert_called_once()
+            self.assertEqual(kill.call_args.args[1], verify.signal.SIGKILL)
+        self.assertIn("partial\ufffd\ntimeout 1", Path(self.log.name).read_text())
 
     def test_marker_and_status(self):
         for code, text in ((1, 'ok'), (0, ''), (0, 'not ok')):
-            with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], code, text)):
+            with patch.object(verify, 'supervised', return_value=subprocess.CompletedProcess([], code, text)):
                 with self.assertRaises(ValueError):
                     verify.run(self.log, ['test'], '^ok$')
 

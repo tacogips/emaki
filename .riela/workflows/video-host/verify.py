@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,33 +27,50 @@ def contract():
             for name in DESIGN}
 
 
-def run(log, command, required=None, **extra):
+def supervised(log, command, timeout, **extra):
     print('$', *command, file=log, flush=True)
-    result = subprocess.run(['mise', 'exec', '--', *command], text=True,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            env=dict(os.environ, MISE_JOBS='1', **extra), timeout=1800)
-    print(result.stdout, file=log)
-    print('exit', result.returncode, file=log, flush=True)
-    if command[:2] == ['odin', 'run'] and (
-            'Metal API Validation Enabled' not in result.stdout or
-            re.search(r'validate[^\n]*error|failed assertion|GPU Fault|Command buffer execution failed',
-                      result.stdout, re.I)):
-        raise ValueError('consumer missing Metal validation or reporting GPU errors')
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env=dict(os.environ, MISE_JOBS='1', **extra),
+                          start_new_session=True) as proc:
+        try:
+            raw, _ = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raw, _ = proc.communicate()
+            print(raw.decode('utf-8', 'replace'), file=log)
+            print('timeout', timeout, file=log, flush=True)
+            raise
+        text = raw.decode('utf-8', 'replace')
+        print(text, file=log)
+        print('exit', proc.returncode, file=log, flush=True)
+        return subprocess.CompletedProcess(command, proc.returncode, text)
+
+
+GPU_ERROR = re.compile(
+    r'validate[^\n]*error|failed assertion|GPU[^\n]*(?:Fault|Hang|Timeout|Error)|'
+    r'Command buffer[^\n]*(?:failed|aborted|error)', re.I)
+
+
+def run(log, command, required=None, **extra):
+    result = supervised(log, ['mise', 'exec', '--', *command], 1800, **extra)
     if result.returncode or (required and not re.search(required, result.stdout, re.M)):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
 
-def live_window(log, binary):
-    print('$', binary, '--live', file=log, flush=True)
-    result = subprocess.run([str(binary), '--live'], timeout=60,
-                            env={**os.environ, 'MTL_DEBUG_LAYER': '1'},
-                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+def consumer(log, binary, live):
+    command = [str(binary)] + (['--live'] if live else [])
+    result = supervised(log, command, 60, MTL_DEBUG_LAYER='1')
     text = result.stdout
-    print(text, 'exit', result.returncode, file=log, flush=True)
-    if result.returncode or 'Metal API Validation Enabled' not in text or re.search(
-            r'validate[^\n]*error|failed assertion|GPU Fault|Command buffer execution failed', text, re.I):
-        raise ValueError('native video window failed or lacks Metal validation')
-    lines = [line for line in text.splitlines() if 'VIDEO_HOST_WINDOW_OK' in line]
+    if result.returncode or 'Metal API Validation Enabled' not in text or GPU_ERROR.search(text):
+        raise ValueError('video consumer failed or lacks Metal validation')
+    if not live:
+        if text.split('\n').count('VIDEO_HOST_CONSUMER_OK') != 1:
+            raise ValueError('missing or ambiguous offscreen evidence')
+        return
+    lines = [line for line in text.split('\n') if 'VIDEO_HOST_WINDOW_OK' in line]
     match = re.fullmatch(
         r'VIDEO_HOST_WINDOW_OK first=([0-9]+) second=([0-9]+) submitted=([0-9]+) '
         r'finished=([0-9]+) failed=0 detached=1', lines[0]) if len(lines) == 1 else None
@@ -100,11 +118,10 @@ def verify(base, log, prove):
                       '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
                       '-out:'+str(out / (package.replace('/', '-')+'-'+mode))],
                 r'^Finished [1-9]\d* tests? in .*All tests were successful\.', MTL_DEBUG_LAYER='1')
-        run(log, ['odin', 'run', PKG+'/consumer', *flags, '-out:'+str(out / ('consumer-'+mode))],
-            r'^VIDEO_HOST_CONSUMER_OK$', MTL_DEBUG_LAYER='1')
         binary = out / ('native-' + mode)
         run(log, ['odin', 'build', PKG+'/consumer', *flags, '-out:'+str(binary)])
-        live_window(log, binary)
+        consumer(log, binary, False)
+        consumer(log, binary, True)
     run(log, [raven, 'quint', 'test', PKG+'/host.qnt', 'safe', '100', '60', '12345'],
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
     controls = out / 'controls'
