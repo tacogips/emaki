@@ -1,0 +1,2 @@
+Use file reading and editing tools only. Do not invoke the shell. Riela runs commands in verify.
+Read .riela/workflows/caret-layout/README.md before acting. Ember: independently strengthen layout equivalence, allocation and negative control tests. Preserve production, design and proof files. Write odin/rich_layout/boundary_layout/tests.md. Inspect latest .raven/caret-layout-verify.log if present. Never skip a failure.

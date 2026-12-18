@@ -1,0 +1,1 @@
+Read .riela/workflows/caret-layout/README.md before acting. Neon: implement the approved optimization, integration, independent controls, gate assertions and notes. On retry inspect the latest .raven/caret-layout-verify.log plus reviews, address failures and retain existing controls. Write odin/rich_layout/boundary_layout/implementation.md. Do not edit design or proofs.
