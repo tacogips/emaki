@@ -70,8 +70,15 @@ foreign cv_fw {
 	CVPixelBufferRelease :: proc "c" (buf: rawptr) ---
 }
 
+// Odin dev-2026-12 models CoreMedia.CVImageBufferRef as an empty
+// struct. The C ABI takes a pointer. Use typed function pointers so this
+// fixture can also link with clients importing vendor:darwin/CoreMedia.
+@(private)
+Image_Description :: proc "c" (alloc, image: rawptr, out: ^rawptr) -> i32
+@(private)
+Image_Sample :: proc "c" (alloc, image, desc: rawptr, timing: ^Sample_Timing, out: ^rawptr) -> i32
+
 foreign cm_fw {
-	CMVideoFormatDescriptionCreateForImageBuffer :: proc "c" (alloc: rawptr, image: rawptr, out: ^rawptr) -> i32 ---
 	CMVideoFormatDescriptionCreate :: proc "c" (alloc: rawptr, codec: u32, w, h: i32, ext: rawptr, out: ^rawptr) -> i32 ---
 	CMAudioFormatDescriptionCreate :: proc "c" (
 		alloc: rawptr,
@@ -81,13 +88,6 @@ foreign cm_fw {
 		cookie_size: uintptr,
 		cookie: rawptr,
 		ext: rawptr,
-		out: ^rawptr,
-	) -> i32 ---
-	CMSampleBufferCreateReadyWithImageBuffer :: proc "c" (
-		alloc: rawptr,
-		image: rawptr,
-		desc: rawptr,
-		timing: ^Sample_Timing,
 		out: ^rawptr,
 	) -> i32 ---
 	CMSampleBufferCreateReady :: proc "c" (
