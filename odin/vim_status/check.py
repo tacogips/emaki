@@ -136,11 +136,34 @@ def evidence_path():
         raise ValueError('evidence must be a fresh empty directory under .raven')
     return p
 
+def editor_commands():
+    # Build .raven/emaki once for the stage (mise build:mac) and reuse it
+    # for the three smokes, whose mise tasks each depend on build:mac.
+    # The python wrappers are identical to the smoke:mac* task bodies in
+    # mise.toml (same binary, args and inner timeouts); only the redundant
+    # rebuilds are dropped. In czrsq3re each rebuild took ~137-180s and
+    # crossed the old 180s per-command limit before any smoke binary ran.
+    def smoke(arg, timeout):
+        return [sys.executable, '-c',
+                "import subprocess; subprocess.run(['.raven/emaki','%s'],timeout=%d,check=True)" % (arg, timeout)]
+    return [['mise', 'run', 'test:vim-route'],
+            ['mise', 'run', 'build:mac'],
+            smoke('--smoke', 25), smoke('--smoke-vim', 35), smoke('--smoke-hop', 35)]
+
+
 def command_timeout(stage, cmd):
     # test:mac includes two Lean checks, multiple Odin builds and two
     # independent Quint runs. Keep individual window smoke deadlines intact.
     if stage == 'native' and cmd == ['mise', 'run', 'test:mac']:
         return 900
+    if stage == 'editor':
+        if cmd == ['mise', 'run', 'build:mac']:
+            return 600
+        if cmd == ['mise', 'run', 'test:vim-route']:
+            return 300
+        # Smoke wrappers enforce their own inner 25s/35s deadlines; this
+        # outer bound is only the harness kill guard.
+        return 120
     return 900 if stage == 'mutations' else 180
 
 
@@ -272,8 +295,7 @@ def main():
                              '-define:ODIN_TEST_NAMES=' + ','.join('metalview.' + n for n in PASS_HOOK_TESTS),
                              '-out:' + str(out / 'native-pass-hook')])
         else:
-            commands = [['mise', 'run', task] for task in
-                        ('test:vim-route', 'smoke:mac', 'smoke:mac-vim', 'smoke:mac-hop')]
+            commands = editor_commands()
         metadata['commands'][stage] = commands
         metadata['command_statuses'][stage] = []
         status = 0

@@ -43,9 +43,29 @@ class EvidencePathTests(unittest.TestCase):
     def test_aggregate_deadline(self):
         self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:mac']), 900)
         self.assertEqual(check.command_timeout('mutations', ['python3', '-B', 'odin/vim_status/mutation_check.py']), 900)
-        for stage, task in [('editor', 'smoke:mac'), ('editor', 'smoke:mac-vim'),
-                            ('native', 'test:metalview')]:
-            self.assertEqual(check.command_timeout(stage, ['mise', 'run', task]), 180)
+        self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:metalview']), 180)
+        # czrsq3re regression: each smoke:mac* mise task rebuilt .raven/emaki
+        # (~137-180s each) under the old 180s limit, so smoke:mac and
+        # smoke:mac-vim timed out during compilation before any smoke ran.
+        # The editor stage now builds once (600s) and reuses the binary;
+        # each wrapper is pinned byte-identical to its mise.toml task body.
+        commands = check.editor_commands()
+        self.assertEqual(commands[0], ['mise', 'run', 'test:vim-route'])
+        self.assertEqual(commands[1], ['mise', 'run', 'build:mac'])
+        self.assertEqual(sum(1 for c in commands if c == ['mise', 'run', 'build:mac']), 1)
+        for task in ('smoke:mac', 'smoke:mac-vim', 'smoke:mac-hop'):
+            self.assertNotIn(['mise', 'run', task], commands)
+        mise_toml = (check.ROOT / 'mise.toml').read_text()
+        for cmd, arg, inner in zip(commands[2:],
+                                   ('--smoke', '--smoke-vim', '--smoke-hop'), (25, 35, 35)):
+            with self.subTest(arg=arg):
+                expected = ("import subprocess; subprocess.run(['.raven/emaki','%s'],timeout=%d,check=True)"
+                            % (arg, inner))
+                self.assertEqual(cmd, [sys.executable, '-c', expected])
+                self.assertIn(expected, mise_toml)
+                self.assertEqual(check.command_timeout('editor', cmd), 120)
+        self.assertEqual(check.command_timeout('editor', commands[0]), 300)
+        self.assertEqual(check.command_timeout('editor', commands[1]), 600)
 
     def test_pixel_pair_summary(self):
         pair = f'Finished {len(check.PIXEL_TESTS)} tests in 79.602ms. All tests were successful.\n'
@@ -179,14 +199,34 @@ class EvidencePathTests(unittest.TestCase):
             self.assertFalse(check.bad_diagnostics(
                 f'MUTANT-KILLED {pix_name}: pixel test main.{mutation_check.PIXEL_TEST} '
                 'reported the expected fragment'))
+        # Badge ink must be measured against badge_bg/badge_text (review
+        # finding 2): dropping the assertion would let a presenter that
+        # paints badge glyphs in `text` pass the roles test unnoticed.
+        self.assertIn('vspx_cell_counts(bimg, 800, badge.scissor, theme.badge_bg, theme.badge_text)', mac_pixels)
+        self.assertIn('bfill > 0 && bink > 0', mac_pixels)
+        self.assertIn('badge renders in badge_text color on badge_bg', mac_pixels)
         hop_native_unit = (check.ROOT / 'odin/mac/hop_native_test.odin').read_text()
+        host_src = (check.ROOT / 'odin/mac/host.odin').read_text()
+        # The counter must live inside request_damage itself (review
+        # finding 1): a detached increment outside it would still pass
+        # when the production call below is dropped or revision-gated.
+        self.assertRegex(host_src,
+                         r'request_damage :: proc\(h: \^Host\) \{\n\tif !h\.failed \{ h\.damage_requests \+= 1 \}')
         for unit_name, unit_rel, unit_old, unit_new, unit_test_name, unit_fragment in mutation_check.UNIT_MUTANTS:
             self.assertIn(unit_name, check.MUTANT_NAMES)
             self.assertEqual((check.ROOT / unit_rel).read_text().count(unit_old), 1, unit_name)
             self.assertNotEqual(unit_old, unit_new, unit_name)
+            # The mutant gates only the production call on a revision
+            # change; it must not delete the counter increment (that
+            # increment is inside request_damage, not at this call site).
+            self.assertNotIn('damage_requests', unit_new, unit_name)
+            self.assertIn('d.rev_after != d.rev_before', unit_new, unit_name)
+            self.assertIn(unit_new, (check.ROOT / unit_rel).read_text().replace(unit_old, unit_new), unit_name)
             self.assertIn(unit_test_name + ' :: proc', hop_native_unit)
             self.assertIn(unit_fragment, hop_native_unit)
-            self.assertIn('vim_damage_requests', (check.ROOT / unit_rel).read_text())
+            self.assertIn('h.damage_requests > before', hop_native_unit)
+            self.assertNotIn('vim_damage_requests', hop_native_unit)
+            self.assertNotIn('vim_damage_requests', (check.ROOT / unit_rel).read_text())
             self.assertFalse(check.bad_diagnostics(
                 f'MUTANT-KILLED {unit_name}: unit test main.{unit_test_name} '
                 'reported the expected fragment'))

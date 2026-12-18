@@ -1082,18 +1082,18 @@ test_native_vim_status_equal_revision_damage :: proc(t: ^testing.T) {
 	h := f.h
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
 	rev := editor.engine_revision(&h.eng)
-	before := h.vim_damage_requests
+	before := h.damage_requests
 	h_key(f.view, "d", 2, 0)
 	snap, _ := editor.engine_vim_snapshot(&h.eng)
 	testing.expect_value(t, snap.mode, vim.Mode.Operator_Pending)
 	testing.expect_value(t, editor.engine_revision(&h.eng), rev)
-	testing.expectf(t, h.vim_damage_requests > before, "operator-pending at an equal revision requested damage (%d -> %d)", before, h.vim_damage_requests)
-	before = h.vim_damage_requests
+	testing.expectf(t, h.damage_requests > before, "operator-pending at an equal revision requested damage (%d -> %d)", before, h.damage_requests)
+	before = h.damage_requests
 	h_key(f.view, "\x1b", 53, 0)
 	snap, _ = editor.engine_vim_snapshot(&h.eng)
 	testing.expect_value(t, snap.mode, vim.Mode.Normal)
 	testing.expect_value(t, editor.engine_revision(&h.eng), rev)
-	testing.expectf(t, h.vim_damage_requests > before, "escape at an equal revision requested damage (%d -> %d)", before, h.vim_damage_requests)
+	testing.expectf(t, h.damage_requests > before, "escape at an equal revision requested damage (%d -> %d)", before, h.damage_requests)
 }
 
 // Caret clipping, hit boundary, and marked-underline intersection under Vim,
@@ -1180,21 +1180,40 @@ test_native_vim_status_reveal_and_failed_key :: proc(t: ^testing.T) {
 	_, layout, lerr := host_params(h, h.metrics)
 	testing.expect_value(t, lerr, metalview.Error.None)
 	editor.engine_set_viewport_height(&h.eng, f32(layout.editor.height))
+	// A tall document with the caret at its end. (Inserted newlines cannot
+	// build it: the IME session is single-line and rejects commit text
+	// containing a hard break, so the document is loaded whole instead.)
+	tall: [dynamic]u8
+	defer delete(tall)
+	for _ in 0 ..< 40 {
+		for c in "line\n" {append(&tall, u8(c))}
+	}
+	testing.expect_value(t, editor.engine_set_doc(&h.eng, string(tall[:])), editor.Error.None)
+	editor.engine_set_selection(&h.eng, document.selection_cursor(uint(len(tall))))
+	testing.expect(t, after_engine_change(h, false), "resync after loading the tall document")
 	h_key(f.view, "i", 34, 0)
 	snap, _ := editor.engine_vim_snapshot(&h.eng)
 	testing.expect_value(t, snap.mode, vim.Mode.Insert)
-	// Suspend, then insert thirty lines natively: the edit happens through
+	// Entering Insert is an engine Move, which scrolls to the caret inside
+	// the engine before any host geometry exists. Reset the scroll here so
+	// the suspended-insert assertion below isolates the host helper
+	// (host_sync_notify -> reveal_after_edit), whose refresh is suspended.
+	editor.engine_scroll_to(&h.eng, 0)
+	testing.expect_value(t, editor.engine_scroll_top(&h.eng), f32(0))
+	// Suspend, then insert natively: the edit happens through
 	// host_sync_notify(.Edited), but reveal is skipped under suspension.
 	host_resize(nil, h, window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99})
-	lines := ns_string("\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n")
-	intrinsics.objc_send(nil, (^NS.Object)(f.view), "insertText:replacementRange:", lines, H_NF)
-	ns_release(lines)
+	before := len(editor.engine_text(&h.eng))
+	x := ns_string("x")
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "insertText:replacementRange:", x, H_NF)
+	ns_release(x)
+	testing.expect_value(t, len(editor.engine_text(&h.eng)), before + 1)
 	testing.expect_value(t, editor.engine_scroll_top(&h.eng), f32(0))
 	// Resume: the same helper now reveals the caret at the document end.
 	host_resize(nil, h, saved)
 	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
 	reveal_after_edit(h)
-	testing.expect(t, editor.engine_scroll_top(&h.eng) > 0, "reveal scrolled to the caret after resume")
+	testing.expectf(t, editor.engine_scroll_top(&h.eng) > 0, "reveal scrolled to the caret after resume: scroll=%v viewport=%v head=%v lines=%v", editor.engine_scroll_top(&h.eng), editor.engine_viewport_height(&h.eng), editor.engine_selection(&h.eng).head, document.document_line_count(editor.engine_doc(&h.eng)))
 	// Failed (non-suspended) refresh: reveal leaves the scroll untouched.
 	editor.engine_set_selection(&h.eng, document.Selection{anchor = 0, head = 0})
 	scrolled := editor.engine_scroll_top(&h.eng)

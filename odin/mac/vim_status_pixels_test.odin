@@ -738,4 +738,8 @@ test_vim_status_bar_pixels_roles_and_gaps :: proc(t: ^testing.T) {
 	}
 	_, blink := vspx_cell_counts(bimg, 800, pend.scissor, theme.background, theme.pending_text)
 	testing.expect(t, blink > 0, "pending renders in pending color")
+	if bfound {
+		bfill, bink := vspx_cell_counts(bimg, 800, badge.scissor, theme.badge_bg, theme.badge_text)
+		testing.expect(t, bfill > 0 && bink > 0, "badge renders in badge_text color on badge_bg")
+	}
 }

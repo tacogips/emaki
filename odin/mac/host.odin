@@ -173,7 +173,7 @@ Host :: struct {
 	frames_encoded:  int,
 	frames_ok:       int,
 	frame_errors:    int,
-	vim_damage_requests: int, // equal-revision damage from vim_key_down_inner, windowless fixtures included
+	damage_requests: int, // every request_damage call, windowless fixtures included
 	last_seq:        u32,
 	completed:       [COMPLETED_RING]Completed,
 	completed_n:     int,
@@ -340,6 +340,7 @@ retain_damage :: proc(h: ^Host) -> bool {
 // Coalesced redraw request. At capacity the damage is retained and the service timer
 // retries when a completion frees a slot. Never an idle redraw loop.
 request_damage :: proc(h: ^Host) {
+	if !h.failed { h.damage_requests += 1 }
 	if h.win == nil || h.failed {
 		return
 	}

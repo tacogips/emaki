@@ -85,15 +85,16 @@ MAC_MUTANTS = (
      'atlas.emit_prepared(&prepared, 0, f.count, &as)', 'atlas.emit_prepared(&prepared, 0, 0, &as)',
      'encode failed'),
 )
-# Unit-level control: dropping the equal-revision request_damage after a
-# Vim key must fail the windowless host test that counts damage requests
-# from that exact call site (vim_damage_requests, not every request_damage,
-# so no other damage source in the key path can mask the drop) across an
-# operator-pending `d` at an unchanged revision.
+# Unit-level control: gating the equal-revision request_damage after a
+# Vim key on a revision change must fail the windowless host test that
+# counts damage requests inside request_damage itself (damage_requests).
+# Line 198 is the only request_damage call executed during `d` and Escape
+# in that test, so no other damage source in the key path can mask the
+# gate across an operator-pending `d` at an unchanged revision.
 UNIT_MUTANTS = (
     ('editor-equal-revision-damage-drop', 'odin/mac/vim_native.odin',
-     'h.vim_damage_requests += 1\n\trequest_damage(h) // modal presentation (shape, prompt, pending) can change at an equal revision',
-     '// equal-revision damage dropped by mutant',
+     'request_damage(h) // modal presentation (shape, prompt, pending) can change at an equal revision',
+     'if d.rev_after != d.rev_before { request_damage(h) } // modal presentation (shape, prompt, pending) can change at an equal revision',
      'test_native_vim_status_equal_revision_damage',
      'equal revision requested damage'),
 )
