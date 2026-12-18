@@ -84,6 +84,7 @@ the referenced suites.
 
 - [ ] `crates/emaki-gpui/src/app.rs`
 - [ ] `crates/emaki-gpui/src/color.rs`
+  - GPUI required an HSLA conversion. Odin passes RGBA directly in the [canvas](odin/drawing_view/build.odin), [toolbar](odin/widgets/paint/frame.odin) and [terminal](odin/terminal/view/style.odin). Leave this open until native terminal palette verification is complete.
 - [ ] `crates/emaki-gpui/src/fonts.rs`
 - [x] `crates/emaki-gpui/src/kit/bento.rs` → [Odin](odin/bento_view/) · [tests](odin/bento_view/tests.md) · [review](odin/bento_view/review-loop.md)
 - [x] `crates/emaki-gpui/src/kit/bento_grid.rs` → [Odin](odin/bento_grid/) · [tests](odin/bento_grid/tests.md) · [review](odin/bento_grid/review-r2.md)
@@ -159,7 +160,8 @@ the referenced suites.
 - [x] `crates/emaki-gpui/src/kit/text_cache.rs` → [Odin](odin/text_cache/) · [integration](odin/rich_layout/cache.odin) · [tests](odin/text_cache/tests.md) · [review](odin/text_cache/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/text_element.rs`
 - [ ] `crates/emaki-gpui/src/kit/vim_status.rs`
-- [ ] `crates/emaki-gpui/src/kit/widgets.rs`
+- [x] `crates/emaki-gpui/src/kit/widgets.rs` → [toolbar](odin/widgets/) · [paint](odin/widgets/paint/frame.odin) · [interaction tests](odin/widgets/state_test.odin) · [render tests](odin/widgets/tests/view/) · [review](odin/widgets/review.md)
+  - Run `mise run verify:widgets`. Hosts supply a palette and handle activation and pointer intent. Selected buttons use the selection color at rest. Disabled buttons suppress input and halve fill and label alpha individually.
 - [ ] `crates/emaki-gpui/src/lib.rs`
 - [ ] `crates/emaki-gpui/src/main.rs`
 - [ ] `crates/emaki-gpui/src/term_view.rs`
