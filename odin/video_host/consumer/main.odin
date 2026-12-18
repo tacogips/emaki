@@ -35,6 +35,13 @@ must :: proc(cond: bool, msg: string) {
 	}
 }
 
+// Stage markers go to stderr only (separate diagnostic lines): if a
+// native crash ever recurs, the last marker localizes the trial
+// instead of leaving a bare Metal-validation line in the log.
+stage :: proc(name: string) {
+	fmt.eprintfln("VIDEO_HOST_STAGE %s", name)
+}
+
 fallback_draw :: proc(user: rawptr, enc: ^gpu.Encoder, draw: ^rp.Media_Draw) -> bool {
 	stats: gpu.Encode_Stats
 	gpu.emit_quads(draw.renderer, enc, draw.request.logical, draw.request.pixels, []gpu.Quad{{draw.request.slot, draw.request.clip, {0.1, 0.9, 0.2, 1}}}, &stats)
@@ -333,6 +340,11 @@ check_content :: proc(pixels: []u8, ref: []u8, stride: int, slot: gpu.Rect, tag:
 }
 
 px :: proc(pixels: []u8, x, y: int) -> [4]u8 {
+	// Explicit bounds guard: under -o:speed an unchecked index is a
+	// native segfault with no diagnostic, here it is a named failure.
+	if x < 0 || y < 0 || 4 * (640 * y + x) + 3 >= len(pixels) {
+		must(false, "px out of bounds")
+	}
 	i := 4 * (640 * y + x)
 	return {pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]}
 }
@@ -719,6 +731,7 @@ main :: proc() {
 	slot, sok := slot_of(&panel, vid_id)
 	must(sok, "video slot")
 
+	stage("poster")
 	// Preloaded poster: before any play/seek there is no decoded
 	// stamp, so the content region must show the poster pixels.
 	px0, _ := encode_trial(&ctx, .Normal)
@@ -750,6 +763,7 @@ main :: proc() {
 		wait_stamp_slot(ctx.h, ctx.id, slot_index, what)
 	}
 
+	stage("seek_frames")
 	// Trial 1: seek to frame 1 (100ms), publish, pixel-compare.
 	seek_to(&ctx, 0.25, 1, "seek frame 1")
 	slot, _ = slot_of(&panel, vid_id)
@@ -820,6 +834,7 @@ main :: proc() {
 	_ = t3
 	must(stamp3.slot == 3, "repeated placement stamp")
 
+	stage("occluder")
 	// Occluding sibling: flow layout stacks block media disjointly, so a
 	// later sibling can cover the video only if its plan rect overlaps
 	// the video rect. Move the occluder image's raw+published plan rects
@@ -912,8 +927,31 @@ main :: proc() {
 		}
 		must(covered_ok, fmt.tprintf("covered toggle must not toggle, state=%v ok=%v", st_cov, ok_cov))
 		// Restore the real geometry; the same Down now toggles again.
-		plan_view.raw_media[occ_raw].rect = saved_raw
-		plan_view.media[occ_pub].rect = saved_pub
+		// The settle poll above rebuilds layout while the resident is
+		// revoked, which frees and reallocates the plan slices cached
+		// in plan_view: writing the saved rects through those stale
+		// slices is a use-after-free (the speed-mode segfault: in
+		// -o:none it happened to survive, in -o:speed the freed
+		// backing is reused and corrupts the heap). Settle to a
+		// current layout, re-query the view, and re-find the
+		// occluder indices by id before restoring.
+		for _ in 0 ..< 10000 {
+			pump(&h)
+			if re.state(&panel).current {break}
+			time.sleep(time.Millisecond)
+		}
+		fresh_view, fresh_live := re.view(&panel)
+		must(fresh_live, "plan live for occluder restore")
+		occ_raw2, occ_pub2 := -1, -1
+		for raw2, i2 in fresh_view.raw_media {
+			if raw2.id == occ_id {occ_raw2 = i2}
+		}
+		for pub2, i2 in fresh_view.media {
+			if pub2.id == occ_id {occ_pub2 = i2}
+		}
+		must(occ_raw2 >= 0 && occ_pub2 >= 0, "occluder plan rects for restore")
+		fresh_view.raw_media[occ_raw2].rect = saved_raw
+		fresh_view.media[occ_pub2].rect = saved_pub
 		must(re.layout(&panel) == .None, "layout after occluder restore")
 		for _ in 0 ..< 10000 {
 			pump(&h)
@@ -933,6 +971,7 @@ main :: proc() {
 		}
 	}
 
+	stage("edit_abandon")
 	// Edit in flight: undo between commit and observation vetoes publish.
 	seek_to(&ctx, 0.25, 1, "seek back frame 1")
 	px4, _ := encode_trial(&ctx, .Edit_Midflight)
@@ -949,6 +988,7 @@ main :: proc() {
 	// Abandonment: proven discard retires without publish.
 	_, _ = encode_trial(&ctx, .Abandon)
 
+	stage("second_unsupported")
 	// Repeated source with a distinct ID: a second element over the
 	// same file gets its own resident, transport and decoded stamp.
 	{
@@ -1004,6 +1044,7 @@ main :: proc() {
 		delete(px7)
 	}
 
+	stage("scroll_trials")
 	// Scroll clipping: a cut viewport never paints video below the
 	// clip. Scroll to the top first so the main slot geometry is
 	// deterministic after the later insert reveals.
@@ -1062,6 +1103,7 @@ main :: proc() {
 	must(re.configure(&panel, vp_full, style).err == .None, "restore configure neg")
 	must(re.layout(&panel) == .None, "restore layout neg")
 
+	stage("midflight_trials")
 	// Post-issue GPU error evidence retires unpublished (see
 	// encode_trial .GPU_Error) and surfaces .GPU.
 	ensure_decoded(&ctx)
@@ -1073,6 +1115,7 @@ main :: proc() {
 	px11, _ := encode_trial(&ctx, .Remove_Midflight)
 	delete(px11)
 
+	stage("shutdown")
 	// Drained shutdown and close.
 	for _ in 0 ..< 10000 {
 		if vh.drive_shutdown(&h) != .Busy {break}

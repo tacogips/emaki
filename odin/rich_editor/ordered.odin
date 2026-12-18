@@ -139,6 +139,7 @@ Window_Continuation :: struct {
 	run_id:   u64,
 	admitted: bool,
 	done:     bool,
+	quarantined: bool,
 }
 
 run_ordered_window :: proc(p: ^Panel, config: window.Config, client: Client) -> Window_Outcome {
@@ -231,9 +232,9 @@ run_ordered_entry :: proc(p: ^Panel, config: window.Config, client: Client, outc
 		if h.err == .None {
 			h.err = .Invalid
 		}
-		cont.done = true
+		cont.quarantined = true
 		cont.owner = report.owner
-		cont.outcome = {status = .Done, result = {failure = .Bad_Config}, host_err = .Invalid}
+		cont.outcome = {status = .Pending, timed_out = report.timed_out, result = report.result, host_err = .Invalid}
 		if outcome != nil {
 			outcome^ = cont.outcome
 		}
@@ -313,6 +314,9 @@ progress_window :: proc(cont: ^Window_Continuation) -> Window_Outcome {
 	if !cont.admitted {
 		return {status = .Invalid, host_err = .Invalid}
 	}
+	if cont.quarantined {
+		return cont.outcome
+	}
 	if cont.owner == 0 {
 		return {status = .Stale, host_err = cont.outcome.host_err}
 	}
@@ -334,6 +338,8 @@ progress_window :: proc(cont: ^Window_Continuation) -> Window_Outcome {
 					cont.host.err = .Invalid
 				}
 			}
+			cont.quarantined = true
+			cont.outcome = {status = .Pending, timed_out = rep.timed_out, result = rep.result, host_err = .Invalid}
 			return cont.outcome
 		}
 		he := cont.outcome.host_err
@@ -350,6 +356,8 @@ progress_window :: proc(cont: ^Window_Continuation) -> Window_Outcome {
 					cont.host.err = .Invalid
 				}
 			}
+			cont.quarantined = true
+			cont.outcome = {status = .Pending, timed_out = rep.timed_out, result = rep.result, host_err = .Invalid}
 			return cont.outcome
 		}
 		ordered_finish_done(cont, rep)
@@ -808,17 +816,17 @@ host_reconcile_ordered :: proc(user: rawptr, renderer: ^gm.Renderer, snapshot: w
 	h.busy = true
 	defer h.busy = false
 	// Snapshot consistency: finished never exceeds submitted, finished
-	// is monotone across turns, and submitted is frozen once a
-	// zero-debt snapshot has been observed.
+	// is monotone across turns, and submitted is frozen from the first turn.
 	if snapshot.finished > snapshot.submitted ||
 	   (h.ord_snap_seen && snapshot.finished < h.ord_snap_finished) ||
-	   (h.ord_snap_frozen && snapshot.submitted != h.ord_snap_submitted) {
+	   (h.ord_snap_seen && snapshot.submitted != h.ord_snap_submitted) {
 		if h.err == .None {
 			h.err = .Invalid
 		}
 		h.failed = true
 		return false
 	}
+	if !h.ord_snap_seen {h.ord_snap_submitted = snapshot.submitted}
 	h.ord_snap_seen = true
 	h.ord_snap_finished = snapshot.finished
 	if snapshot.finished == snapshot.submitted {

@@ -54,6 +54,7 @@ Host :: struct {
 	capture: Capture,
 	busy,closing,blocked,invalid,retry_damage,reconcile_pending: bool,
 	ordered_bound: bool,
+	ordered_freeze_status: pb.Status,
 	bound_renderer: ^gpu.Renderer,
 	loan_serial: u64,
 	active_loan: u64,

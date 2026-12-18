@@ -1618,3 +1618,77 @@ results remain pending the separate Riela verify step, which reruns
 the full check set from the consumer run onward in both compiler
 modes, including both supervised `--live` invocations, the 100-trace
 Quint replay, and `controls.py`.
+
+## Verification retry 36 repairs (speed-mode consumer segfault)
+
+The thirty-fifth verify run passed Lean (76 theorems, axiom audit
+ok), Quint check, the dependency closure, `odin test odin/video_host`
+(225 tests) and every baseline suite in both compiler modes, both
+offscreen and supervised live consumer runs in `none` mode
+(`VIDEO_HOST_CONSUMER_OK`, `VIDEO_HOST_WINDOW_OK first=0 second=15
+submitted=8 finished=8 failed=0 detached=1`), then the `speed`-mode
+offscreen consumer exited `-11` (SIGSEGV) immediately after the
+`Metal API Validation Enabled` line, with no
+`VIDEO_HOST_CONSUMER_FAIL` diagnostic (complete log
+`.raven/video-host-verify.log`, evidence directory
+`video-host.4gyr0ogc`). A native crash is a failure: it was
+diagnosed by inspection, no assertion was loosened, and live
+playback is untouched. Repairs, confined to
+`odin/video_host/consumer/main.odin` (the consumer itself, not
+production decisions):
+
+* **Use-after-free in the occluder trial (root cause).** The trial
+  caches `plan_view` slices from `rich_editor.view` and writes the
+  occluder's rects through them. The retry-35 covered-toggle poll
+  that follows calls `rich_editor.layout` repeatedly while the
+  resident is revoked; each rebuild frees and reallocates the
+  panel plan backing those cached slices. Restoring the saved
+  rects through the stale `plan_view` slices afterwards wrote
+  into freed memory: benign-looking under `-o:none`, heap
+  corruption and a bare segfault under `-o:speed`. The restore
+  now settles to a current layout, re-queries `rich_editor.view`,
+  re-finds the occluder indices by id in the fresh slices, and
+  only then writes the saved rects (asserting live view and
+  both indices). The covered-toggle, uncovered-toggle and
+  foreground-pixel assertions are unchanged.
+* **Stage markers.** A `stage` helper emits
+  `VIDEO_HOST_STAGE <name>` lines to stderr at each trial
+  boundary (poster, seek frames, occluder, edit/abandon, second/
+  unsupported, scroll trials, mid-flight trials, shutdown), so a
+  recurrence localizes to one trial instead of a bare Metal line.
+  These are separate diagnostics; the sole
+  `VIDEO_HOST_CONSUMER_OK` evidence line is unchanged.
+* **`px` bounds guard.** The pixel helper now refuses
+  out-of-frame coordinates with a named failure instead of an
+  unchecked index, so any future bounds defect in the consumer
+  reports `px out of bounds` rather than segfaulting silently
+  under `-o:speed`.
+
+No production file changed, and no contract input (`design.md`,
+`proofs/VideoHost.lean`, `host.qnt`) was touched. Local evidence
+for this fix, run in the foreground in this step: the `speed`
+consumer builds clean with `-vet` (exit 0; only the duplicate
+`-lobjc` linker warning) to `/tmp/video-host-native-speed`;
+`controls.py` passes every stage (vectors, directed replay,
+tamper/malformed rejection, mutation failing as designed and
+restored clean) ending `VIDEO_HOST_CONTROLS_OK`, exit 0, evidence
+in `/tmp/video-host-controls-evidence`. The GPU-dependent runs
+cannot execute in this sandbox and failed environmentally, not
+on code: the offscreen speed run stops at
+`VIDEO_HOST_CONSUMER_FAIL fixture startWriting`, exit 1, before
+any Metal work (AVAssetWriter XPC denied, the same limitation
+recorded at retry 23), and the 100-trace Raven replay cannot
+create its trace directory under the symlinked `.raven`
+(`Permission_Denied`). Terminal speed-mode offscreen and live
+consumer evidence, plus the full 100-trace replay, therefore
+remain with the separate coordinator verify step, which reruns
+the full check set from the consumer run onward in both compiler
+modes, including both supervised `--live` invocations and
+`controls.py`.
+
+
+## Review repair in progress
+
+The retained-window continuation now quarantines inconsistent driver reports as Pending, pins its host, and refuses further driver progress. Reconcile freezes the submitted count on its first snapshot, including positive-debt turns. Ordered media freeze records bridge setup failures and refuses the snapshot; the adapter propagates the corresponding error. The service guard regression now also probes the IME hit query. The vector control constructs a private Lean driver from the immutable proof and compares actual `#eval` results with the Odin harness, including unbounded keys and list counts.
+
+These edits are unverified in this implementation step: the requested Riela verify step must run all prescribed checks and retain complete logs under `.raven`. The prior `.raven/video-host-verify.log` predates these edits and is not evidence for them. The review-required directed integration cases for real staged shutdown deferral, positive debt and timeout lifecycle, valid Down followed by nested focus loss, and focused coverage of the three production repairs remain pending. No completion or approval is claimed.

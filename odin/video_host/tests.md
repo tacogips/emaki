@@ -2338,3 +2338,113 @@ retry-35 covered-toggle polling, 100-trace replay,
 `controls.py`) remain pending the separate Riela verify
 step. No production file was modified; `design.md`,
 `proofs/VideoHost.lean`, and `host.qnt` are untouched.
+
+## Retry-36 tests (appended to `pass35_test.odin`)
+
+The retry-35 verify log (complete log
+`.raven/video-host-verify.log`, evidence directory
+`video-host.4gyr0ogc`, exit 1; see `implementation.md`
+"Verification retry 36 repairs") passed Lean (76 theorems),
+Quint check, the dependency closure, `odin test
+odin/video_host` (225 tests) and every baseline in both
+modes plus both consumer modes in `-o:none`, then the
+`-o:speed` offscreen consumer segfaulted (`exit -11`) with
+no `VIDEO_HOST_CONSUMER_FAIL` diagnostic. The implement
+step diagnosed a consumer-only use-after-free (cached
+`plan_view` slices written through after layout rebuilds
+freed their backing), re-queries the view and re-finds the
+occluder indices by id before restoring, adds
+`VIDEO_HOST_STAGE` stderr markers, and bounds-guards `px`
+in `consumer/main.odin`; no assertion was loosened, live
+playback is unchanged, and no production file changed.
+That restore/`px`/stage logic lives in the separate
+consumer `main` package and is exercised only by the
+verify step's offscreen/live consumer invocations in both
+compiler modes (including the previously crashing
+`-o:speed` offscreen run), so no in-package regression can
+cover it directly. Per the retry instruction, no new
+pass-numbered file was created; five focused tests were
+appended to the existing `pass35_test.odin` (pure
+`decisions` only, reusing the in-package zero-budget
+`Indep_Fail_Allocator`) pinning the production analogue —
+a stale identity after counter movement must never act,
+and only an exact drain on a re-saved episode publishes:
+
+* `numerical_movement_then_stale_drains_p36` — Edit after
+  held-token Success moves layout/damage to 2/2;
+  stale-serial and mismatched drains are refused
+  state-identical (release unconsumed); the exact drain
+  releases once unpublished (outcome 5, token held). The
+  no-Edit control with the same stale attempts publishes.
+* `counterexample_length5_movement_stale_drains_p36` —
+  every length-5 sequence over {Edit; exact Drained; stale-
+  serial Drained; mismatched Drained} (1024 sequences) on a
+  held-token Succeeded machine against an independent
+  invariant oracle: stale drains always state-identical,
+  publication only on an exact drain with no prior counter
+  movement, releases/publications bounded at one, with
+  publication, publication-after-stale,
+  unpublished-after-movement and release-after-stale
+  witnesses.
+* `allocation_failure_movement_stale_drains_p36` — the
+  movement walk (unpublished) and the no-movement control
+  (published) under the zero-budget allocator: unchanged
+  whole-State literals, 0 allocation attempts.
+* `ownership_movement_stale_drains_independent_p36` —
+  interleaved machines at identical Succeeded states: the
+  moved machine's Edit and stale attempts leave the other
+  identical, the other's exact drain publishes, and the
+  moved machine then releases unpublished; final States
+  differ only in layout/damage.
+* `replay_movement_stale_drains_then_rebegin_p36` —
+  whole-State trace: movement, two refused stale drains,
+  one unpublished release, a further Edit, and a fresh
+  `Begin` re-saving counters (3,3,1) whose second episode
+  publishes exactly once (2 releases total).
+
+Oracles are hand-derived from `host.qnt` applyEvent/act
+(`fresh` = not closing with live counters equal to saved;
+stale serial/mismatch refused before any transition) and
+audited by inspection against `decisions.odin`, including
+every whole-State literal above. No shell was run in this
+file-only step, so compilation and all executable results
+(test compile onward: both modes, baselines, consumer
+offscreen + `--live` including the retry-36 stale-plan
+restore and `px` guard in `-o:speed`, 100-trace replay,
+`controls.py`) remain pending the separate Riela verify
+step (225 existing tests plus these 5 new tests = 230,
+unconfirmed until that run). No production file was
+modified; `design.md`, `proofs/VideoHost.lean`, and
+`host.qnt` are untouched.
+
+## Review-repair test additions
+
+The reviewed invariant is that an admitted owner stays pinned until the
+concrete delegate has closed the composer and unbound its media bridge;
+a quarantined continuation must preserve its cached failure without
+advancing or releasing that owner. The existing numerical,
+counterexample, allocation-failure, ownership and replay tests remain in
+place. This retry adds two focused cases to `directed2_test.odin`:
+
+- `directed_real_host_shutdown_resumes_after_unbind_busy` uses the
+  retained fake backend with the actual video host delegate. It holds the
+  panel busy across the first zero-debt shutdown, checks that composer
+  close succeeded while unbind, native release and adapter release remain
+  pending, then allows progress and checks completion and detachment.
+- `directed_quarantined_continuation_is_inert` checks repeated progress
+  and cached reads with a nonzero token, preserving Pending, timeout,
+  failure, host and adapter ownership.
+
+The latest prior complete verification log is
+`.raven/video-host-verify.log`, evidence `video-host.34xsi2io`; its
+checks exited 0 for the earlier revision, before the current production
+repairs and these tests. No executable checks were run in this file-only
+step. Compilation, both optimization modes, baseline suites, offscreen and
+supervised live consumer, Lean/Quint checks, 100-trace replay, controls,
+and `mise run test` remain pending the separate verification step.
+The real positive-debt and timeout lifecycle, early completion, valid
+control hit followed by nested focus loss, direct inconsistent-report
+injection, positive-debt snapshot mutation, and fatal bridge setup failure
+still require directed coverage. The existing service guard case invokes
+both IME geometry queries during service. No production or immutable
+contract file was modified by this test step.

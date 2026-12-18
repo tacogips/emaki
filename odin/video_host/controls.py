@@ -73,92 +73,83 @@ def run(name, cmd, cwd=None, env=None):
     return code, out
 
 
-# --- independent Lean semantics (proofs/VideoHost.lean) ----------------------
-# Phases: 0 idle, 1 recording, 2 uncertain, 3 submitted, 4 discarded,
-# 5 succeeded, 6 failed, 7 gone. Facts: 0 authorize, 1 abandon, 2 submit,
-# 3 success, 4 error, 5 drained.
-
-def advance(p, f):
-    if p == 1:
-        return 2 if f == 0 else 4 if f == 1 else p
-    if p == 2:
-        return {1: 4, 2: 3, 3: 5, 4: 6}.get(f, p)
-    if p == 3:
-        return {3: 5, 4: 6}.get(f, p)
-    if p in (4, 5, 6):
-        return 7 if f == 5 else p
-    return p
-
-
-def step(owner, supplied, p, f):
-    return advance(p, f) if owner == supplied else p
-
-
-def releases(owner, supplied, p, f):
-    return p != 7 and step(owner, supplied, p, f) == 7
-
-
-def publish(owner, supplied, live, p, f, token, pass_ok, open_now):
-    return bool(releases(owner, supplied, p, f) and p == 5 and owner == live
-                and token and pass_ok and open_now)
-
-
-K = (11, 22, 33, 44, 55, 66, 77)
-STALE = K[:6] + (78,)
-BIG = 2 ** 200 + 12345
-MAXK = (2 ** 64 - 1,) * 7
-HUGE = (BIG, BIG + 1, 0, 7, 8, 9, 10)
-
-
-def expected_lines():
-    lines = []
+# Lean evaluates the reviewed definitions; Python only constructs queries and
+# formats their output in the same order as the external Odin harness.
+def lean_vectors():
+    phase = [None, ".recording", ".uncertain", ".submitted", ".discarded", ".succeeded", ".failed", ".gone"]
+    fact = [".authorize", ".abandon", ".submit", ".success", ".error", ".drained"]
+    queries = []
+    labels = []
+    def add(label, *exprs):
+        labels.append(label)
+        queries.append("#eval [" + ", ".join(exprs) + "]")
+    def bit(expr):
+        return f"(if {expr} then 1 else 0 : Nat)"
     for p in range(8):
         for f in range(6):
-            lines.append(
-                f"step {p} {f} {step(K, STALE, p, f)} {int(releases(K, STALE, p, f))} "
-                f"{step(K, K, p, f)} {int(releases(K, K, p, f))} "
-                f"{step(MAXK, MAXK, p, f)} {int(releases(MAXK, MAXK, p, f))}"
-            )
+            if p == 0:  # Odin's vacant sentinel is outside Lean's Phase.
+                vals = ["0"] * 6
+            else:
+                vals = []
+                for owner, supplied in (("k", "stale"), ("k", "k"), ("maxk", "maxk")):
+                    args = f"{owner} {supplied} {phase[p]} {fact[f]}"
+                    vals += [f"phaseCode (step {args})", bit(f"releases {args}")]
+            add(f"step {p} {f}", *vals)
     for p in (5, 6, 4):
-        for live_is_k in (0, 1):
-            live = K if live_is_k else STALE
+        for live in (0, 1):
             for t in (0, 1):
                 for o in (0, 1):
-                    for a in (0, 1):
-                        lines.append(f"pub {p} {live_is_k} {t} {o} {a} "
-                                     f"{int(publish(K, K, live, p, 5, bool(t), bool(o), bool(a)))}")
+                    for active in (0, 1):
+                        flags = " ".join("true" if x else "false" for x in (t, o, active))
+                        add(f"pub {p} {live} {t} {o} {active}",
+                            bit(f"publish k k {'k' if live else 'stale'} {phase[p]} .drained {flags}"))
     for pinned in (0, 1):
         for retired in (0, 1):
-            lines.append(f"admit {pinned} {retired} {int(not pinned and retired)}")
-    # count checks over the fixed event lists shared with the harness.
-    def count_rel(owner, phase, events):
-        n, p = 0, phase
-        for key, fact in events:
-            if releases(owner, key, p, fact):
-                n += 1
-            p = step(owner, key, p, fact)
-        return n
-
-    def count_pub(owner, phase, events):
-        n, p = 0, phase
-        for key, fact, live, tok, ok, opn in events:
-            if publish(owner, key, live, p, fact, tok, ok, opn):
-                n += 1
-            p = step(owner, key, p, fact)
-        return n
-
-    ev = [(K, 0), (K, 3), (K, 5), (K, 5), (STALE, 5)]
-    lines.append(f"count_rel {count_rel(K, 1, ev)}")
-    lines.append(f"count_rel_gone {count_rel(K, 7, ev)}")
-    obs = [(K, 3, K, True, True, True), (K, 5, STALE, True, True, True), (K, 5, K, True, True, True)]
-    lines.append(f"count_pub {count_pub(K, 2, obs)}")
-    return lines
+            add(f"admit {pinned} {retired}", bit(f"admitDrain {'true' if pinned else 'false'} {'true' if retired else 'false'}"))
+    events = "[(k, .authorize), (k, .success), (k, .drained), (k, .drained), (stale, .drained)]"
+    observations = "[(k, .success, k, true, true, true), (k, .drained, stale, true, true, true), (k, .drained, k, true, true, true)]"
+    add("count_rel", f"count k .recording {events}")
+    add("count_rel_gone", f"count k .gone {events}")
+    add("count_pub", f"publications k .uncertain {observations}")
+    # Unbounded Nat values are evaluated by Lean separately from the u64 ABI.
+    add("huge", bit("releases huge huge .succeeded .drained"),
+        bit("releases huge huge .gone .drained"),
+        bit("publish huge huge maxk .succeeded .drained true true true"),
+        bit("publish huge huge huge .succeeded .drained true true true"))
+    prelude = '''
+open VideoHost
+def k : Key := ⟨11, 22, 33, 44, 55, 66, 77⟩
+def stale : Key := ⟨11, 22, 33, 44, 55, 66, 78⟩
+def maxk : Key := ⟨18446744073709551615, 18446744073709551615, 18446744073709551615, 18446744073709551615, 18446744073709551615, 18446744073709551615, 18446744073709551615⟩
+def huge : Key := ⟨1606938044258990275541962092341162602522202993782792835313721, 1606938044258990275541962092341162602522202993782792835313722, 0, 7, 8, 9, 10⟩
+def phaseCode : Phase → Nat
+  | .recording => 1 | .uncertain => 2 | .submitted => 3
+  | .discarded => 4 | .succeeded => 5 | .failed => 6 | .gone => 7
+'''
+    driver = EVIDENCE / "VideoHostVectors.lean"
+    driver.write_text((ROOT / PKG / "proofs/VideoHost.lean").read_text(encoding="utf-8") + prelude + "\n" + "\n".join(queries) + "\n", encoding="utf-8")
+    code, out = run("lean-vectors", ["mise", "exec", "--", "lean", driver])
+    expect(code == 0, f"Lean vector evaluation failed: {out[-1500:]}")
+    rows = out.splitlines()
+    expect(len(rows) == len(labels), f"Lean vector row count: {len(rows)} != {len(labels)}")
+    try:
+        values = [json.loads(row) for row in rows]
+    except json.JSONDecodeError as exc:
+        raise ControlError(f"invalid Lean vector output: {exc}") from exc
+    expect(values[-1] == [1, 0, 0, 1], f"unbounded Lean vector mismatch: {values[-1]}")
+    return [label + " " + " ".join(str(v) for v in row) for label, row in zip(labels[:-1], values[:-1])]
 
 
 def first_mismatch(expected, actual):
     for i, (e, a) in enumerate(zip(expected, actual)):
         if e != a:
-            field = e.split()[0]
+            left, right = e.split(), a.split()
+            col = next((j for j, (x, y) in enumerate(zip(left, right)) if x != y), min(len(left), len(right)))
+            names = {"pub": ["kind", "phase", "live", "token", "pass_ok", "open", "result"],
+                     "step": ["kind", "phase", "fact", "stale_step", "stale_release", "step", "release", "max_step", "max_release"],
+                     "admit": ["kind", "pinned", "retired", "result"]}
+            fields = names.get(left[0], ["kind", "result"])
+            field = left[0] + "." + (fields[col] if col < len(fields) else "length")
             return i, field, e, a
     if len(expected) != len(actual):
         return min(len(expected), len(actual)), "length", str(len(expected)), str(len(actual))
@@ -166,14 +157,6 @@ def first_mismatch(expected, actual):
 
 
 def stage_vectors():
-    # Python-only maximum-width evaluations (Lean Nat is unbounded; the
-    # production Odin keys are u64, covered by the harness below).
-    expect(releases(HUGE, HUGE, 5, 5), "huge key must release on drained")
-    expect(not releases(HUGE, HUGE, 7, 5), "huge key must not double-release")
-    expect(not step(HUGE, MAXK, 2, 3) == 5, "huge vs max-u64 keys are distinct")
-    expect(publish(HUGE, HUGE, HUGE, 5, 5, True, True, True), "huge publish")
-    expect(not publish(HUGE, HUGE, MAXK, 5, 5, True, True, True), "huge stale live must not publish")
-
     bin_path = EVIDENCE / "vectors-bin"
     code, out = run("vectors-build", ["mise", "exec", "--", "odin", "build", f"{PKG}/vectors",
                                       "-vet", "-o:none", f"-out:{bin_path}"])
@@ -181,7 +164,7 @@ def stage_vectors():
     code, out = run("vectors-run", [bin_path])
     expect(code == 0, f"vectors run failed: {out[-1500:]}")
     actual = [ln for ln in out.splitlines() if ln.startswith(("step ", "pub ", "admit ", "count_"))]
-    expected = expected_lines()
+    expected = lean_vectors()
     mm = first_mismatch(expected, actual)
     expect(mm is None, f"Lean/Odin vector mismatch at line {mm}")
     # Corrupt exactly one expected field; the comparison must name it.
@@ -191,7 +174,7 @@ def stage_vectors():
     parts[-1] = "1" if parts[-1] == "0" else "0"
     corrupted[idx] = " ".join(parts)
     mm = first_mismatch(corrupted, actual)
-    expect(mm is not None and mm[0] == idx and mm[1] == "pub",
+    expect(mm is not None and mm[0] == idx and mm[1] == "pub.result",
            f"corrupted expected field not detected exactly: {mm}")
 
 
