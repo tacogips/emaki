@@ -15,6 +15,9 @@ import rl "../rich_layout"
 import rp "../rich_paint"
 
 Test_Host :: struct {
+	expected_renderer: ^gpu.Renderer,
+	expected_target: ^gpu.Texture,
+	matched_target: bool,
 	c: ^Composer,
 	other: ^Composer,
 	order: [4]Stage,
@@ -72,10 +75,11 @@ test_paint :: proc(user: rawptr, enc: ^gpu.Encoder, stage: Stage, req: rp.Media_
 	return true
 }
 
-test_ordinary :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
+test_ordinary :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	h := (^Test_Host)(user)
 	if h != nil && h.fail_ordinary {return false}
-	return test_paint(user, enc, .Ordinary, req^, {})
+	h.matched_target = req.renderer != nil && req.target != nil && req.renderer == h.expected_renderer && req.target == h.expected_target
+	return test_paint(user, enc, .Ordinary, req.request, {})
 }
 
 @(test)
@@ -117,7 +121,9 @@ ordered_fallback_and_command_disposition :: proc(t: ^testing.T) {
 		counts_before: pb.Counters
 		_ = counts_before
 		when pb.COUNTERS {counts_before = pb.counters()}
+		h.expected_renderer, h.expected_target = r, tr.target
 		result := encode_prepared(&c, &h, panel, target, 3, 7, hooks)
+		if trial == 0 {testing.expect(t, h.matched_target)}
 		when pb.COUNTERS {
 			counts_after := pb.counters()
 			testing.expect(t, counts_after.encoder_begins == counts_before.encoder_begins+1 &&

@@ -203,20 +203,20 @@ combined_paint :: proc(user: rawptr, enc: ^gpu.Encoder, stage: vp.Stage, req: rp
 	return false
 }
 
-combined_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
+combined_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	h := (^Combined_Host)(user)
 	if h == nil || enc == nil || h.count >= len(h.order) {return false}
 	h.stages[h.count], h.order[h.count] = vp.Stage.Ordinary, req.id
 	h.count += 1
-	combined_quad(h, enc, req^, req.slot, {1, 0, 1, 1})
+	combined_quad(h, enc, req.request, req.slot, {1, 0, 1, 1})
 	return true
 }
 
-combined_oracle_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
+combined_oracle_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	h := (^Combined_Host)(user)
 	if h == nil || enc == nil {return false}
 	color := rp.Color{1, 0, 1, 1} if req.id != h.video_id else rp.Color{0, 1, 0, 1}
-	combined_quad(h, enc, req^, req.slot, color)
+	combined_quad(h, enc, req.request, req.slot, color)
 	return true
 }
 

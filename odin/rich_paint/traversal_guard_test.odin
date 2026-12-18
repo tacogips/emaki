@@ -117,7 +117,7 @@ guard_expect_unchanged :: proc(t: ^testing.T, p: ^Painter, before: Guard_Snap) {
 	testing.expect_value(t, after.pins, before.pins)
 }
 
-real_trim_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^Media_Request) -> bool {
+real_trim_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^Media_Draw) -> bool {
 	h := (^Real_Trim_Host)(user)
 	h.trimmed = painter_trim(h.p)
 	_, h.begin_err = begin_frame(h.p, nil, nil, nil, {})

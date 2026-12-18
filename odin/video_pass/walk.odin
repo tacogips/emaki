@@ -204,8 +204,10 @@ paint :: proc(r: ^gpu.Renderer, enc: ^gpu.Encoder, pixels: [2]int, parent: gpu.P
 	ok := true
 	if w.stage == .Ordinary {
 		m := w.hooks.media
-		req := w.effective
-		if m.draw != nil {ok = m.draw(m.user, enc, &req)}
+		if m.draw != nil {
+			draw := rp.Media_Draw{request=w.effective, renderer=w.target.renderer, target=w.target.target}
+			ok = m.draw(m.user, enc, &draw)
+		}
 	} else {
 		ok = w.hooks.paint(w.hooks.user, enc, w.stage, w.effective, w.place)
 	}

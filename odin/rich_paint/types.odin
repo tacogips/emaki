@@ -146,7 +146,7 @@ is_routing_provider :: proc(provider: Media_Provider) -> bool {
 }
 
 @(private)
-routing_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Request) -> bool {
+routing_draw :: proc(user: rawptr, enc: ^gpu.Encoder, request: ^Media_Draw) -> bool {
 	_ = user
 	_ = enc
 	_ = request

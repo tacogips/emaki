@@ -36,7 +36,7 @@ Decoded_Host :: struct {
 	ref_stride: int,
 }
 
-decoded_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Request) -> bool {
+decoded_fallback :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool {
 	h := (^Decoded_Host)(user)
 	if h == nil || enc == nil || h.renderer == nil {return false}
 	stats: gpu.Encode_Stats
