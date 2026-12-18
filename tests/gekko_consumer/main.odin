@@ -7,8 +7,27 @@ import ui "emaki:gekko/ui"
 import text "emaki:gekko/text"
 import paths "emaki:gekko/paths"
 import layout "emaki:gekko/layout"
+import editor "emaki:rich_editor"
+import window "emaki:gekko/window"
+import backdrop "emaki:gekko/window/backdrop"
+
+check_window :: proc() {
+	config := window.Config{width = 360, height = 220, appearance = {surface = .Blurred, transparent_titlebar = true}}
+	available: window.Appearance = backdrop.resolve(config.appearance, false, true)
+	assert(available == window.Appearance{valid = true, surface = .Blurred, transparent_titlebar = true})
+	reduced := backdrop.resolve(config.appearance, true, false)
+	assert(reduced == window.Appearance{valid = true, surface = .Opaque, fallback = .Reduced_Transparency})
+	unsupported := backdrop.resolve(config.appearance, false, false)
+	assert(unsupported == window.Appearance{valid = true, surface = .Opaque, fallback = .Unsupported_Material})
+
+	// The editor and consumer must share the same window types. Reject
+	// an absent panel before opening a native window or publishing state.
+	result, err := editor.run_window(nil, config, {})
+	assert(err == .Invalid && result.failure == .Bad_Config && !result.appearance.valid)
+}
 
 main :: proc() {
+	check_window()
 	r: gpu.Renderer
 	t: text.Painter
 	p: paths.Painter
