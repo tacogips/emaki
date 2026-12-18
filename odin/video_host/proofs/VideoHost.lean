@@ -109,4 +109,38 @@ theorem once (a : Key) (xs : List (Key × Fact)) (p : Phase) :
         simp [count, releases, hg, hn, bound]
       · simpa [count, releases, hg, hn] using bound
 
+theorem recording_excludes_submission (f : Fact) :
+    advance .recording f ≠ .submitted ∧ advance .recording f ≠ .succeeded ∧
+    advance .recording f ≠ .failed := by
+  cases f <;> decide
+
+-- A quarantine is permanent for this key. Even a claimed drain is refused.
+def admitDrain (pinned retired : Bool) : Bool := !pinned && retired
+
+theorem drain_contract (pinned retired : Bool) :
+    admitDrain pinned retired = true ↔ pinned = false ∧ retired = true := by
+  cases pinned <;> cases retired <;> decide
+
+-- Allow a different live key and eligibility flags at every observation.
+abbrev Observation := Key × Fact × Key × Bool × Bool × Bool
+
+def publications (a : Key) (p : Phase) : List Observation → Nat
+  | [] => 0
+  | (b, f, live, t, ok, opn) :: xs =>
+    (if publish a b live p f t ok opn then 1 else 0) +
+      publications a (step a b p f) xs
+
+theorem publish_once (a : Key) (xs : List Observation) (p : Phase) :
+    publications a p xs ≤ 1 := by
+  let events := fun (ys : List Observation) => ys.map (fun x => (x.1, x.2.1))
+  have bound : publications a p xs ≤ count a p (events xs) := by
+    induction xs generalizing p with
+    | nil => simp [events, publications, count]
+    | cons x xs ih =>
+      obtain ⟨b, f, live, t, ok, opn⟩ := x
+      simp only [publications, events, List.map_cons, count]
+      apply Nat.add_le_add _ (ih _)
+      cases h : releases a b p f <;> simp [publish, h] <;> split <;> decide
+  exact Nat.le_trans bound (Nat.le_trans (once a (events xs) p) (by split <;> decide))
+
 end VideoHost

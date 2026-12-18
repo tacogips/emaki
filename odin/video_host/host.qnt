@@ -4,11 +4,11 @@ module host {
   type State = { phase: int, serial: int, seq: int, submitted: int,
     layout: int, damage: int, surface: int, savedLayout: int,
     savedDamage: int, savedSurface: int, closing: bool, veto: bool,
-    token: bool, releases: int, creates: int, outcome: int }
+    pinned: bool, token: bool, releases: int, creates: int, outcome: int }
   pure val initial = { phase: 0, serial: 0, seq: 0, submitted: 0,
     layout: 1, damage: 1, surface: 1, savedLayout: 0,
     savedDamage: 0, savedSurface: 0, closing: false, veto: false,
-    token: false, releases: 0, creates: 0, outcome: 0 }
+    pinned: false, token: false, releases: 0, creates: 0, outcome: 0 }
   var pre: State
   var post: State
   var op: str
@@ -40,15 +40,17 @@ module host {
     else if (a == "discard" and (s.phase == 1 or s.phase == 2))
       { ...s, phase: 4, outcome: 4 }
     else if (a == "submit" and s.phase == 2)
-      { ...s, phase: 3, submitted: s.seq, token: ok, veto: not(ok) }
+      { ...s, phase: 3, submitted: s.seq, token: ok, veto: s.veto or not(ok) }
     else if ((a == "success" or a == "failure") and (s.phase == 2 or s.phase == 3)) {
       val transferred = if (s.phase == 2) ok else s.token
       val terminal = if (a == "success") 5 else 6
       { ...s, phase: terminal, submitted: s.seq, token: transferred,
-        veto: not(transferred), outcome: terminal }
+        veto: s.veto or not(transferred), outcome: terminal }
     }
-    else if (a == "fault" and s.phase >= 4) { ...s, veto: true }
-    else if (a == "drained" and s.phase >= 4)
+    else if (a == "fault" and s.phase >= 2) { ...s, veto: true }
+    else if (a == "quarantine" and s.phase >= 4)
+      { ...s, pinned: true, veto: true }
+    else if (a == "drained" and s.phase >= 4 and not(s.pinned))
       { ...s, phase: 7, releases: s.releases + 1, veto: s.veto or not(ok) }
     else s
 
@@ -66,12 +68,29 @@ module host {
     }
   }
   action step = {
-    nondet a = Set("begin", "authorize", "discard", "submit", "success",
-      "failure", "pending", "fault", "drained", "edit", "seek", "resize", "close").oneOf()
+    // Prefer the next protocol edge. Keep rare stop and adverse inputs
+    // independent of the callback key and of the transfer result.
+    nondet r = 0.to(99).oneOf()
     nondet k = 0.to(9).oneOf()
-    nondet ok = Set(true, false).oneOf()
+    nondet quality = 0.to(9).oneOf()
+    val p = post.phase
+    val a = if (r == 0) "close"
+      else if (r == 1) "edit"
+      else if (r == 2) "seek"
+      else if (r == 3) "resize"
+      else if (r == 4) "discard"
+      else if (r == 5) "drained"
+      else if (not(active(post))) "begin"
+      else if (p == 1) (if (post.veto or r < 15) "discard" else "authorize")
+      else if (r < 11) "fault"
+      else if (r < 21) "pending"
+      else if (p == 2 and r < 33) "discard"
+      else if (p == 2 and r < 80) "submit"
+      else if (p == 2 or p == 3) (if (r < 90 and r >= 80) "failure" else "success")
+      else if (r < 23) "quarantine"
+      else "drained"
     act(a, if (k == 9 and post.serial > 0) post.serial - 1 else post.serial,
-      if (k == 8) 1 else 0, ok)
+      if (k == 8) 1 else 0, quality > 0)
   }
 
   val safe = and {
@@ -84,6 +103,10 @@ module host {
       (post.seq == post.submitted and (post.token or post.veto)),
     (pre.phase == 3) implies (post.phase == 3 or post.phase == 5 or post.phase == 6),
     (pre.outcome != 0 and op != "begin") implies post.outcome == pre.outcome,
+    (pre.veto and op != "begin") implies post.veto,
+    post.pinned implies (post.veto and post.phase >= 4 and post.phase <= 6),
+    pre.pinned implies (post.pinned and post.releases == pre.releases and not(published)),
+    (pre.pinned and op == "drained") implies (post == pre and not(accepted)),
     (pre.closing) implies (post.closing and post.creates == pre.creates),
     (op == "pending" or not(accepted)) implies (post == pre and not(published)),
     (not(Set("begin","edit","seek","resize","close").contains(op)) and
@@ -119,4 +142,15 @@ module host {
     .then(act("success",1,0,true)).then(act("pending",1,0,true))
     .then(act("fault",1,0,false)).then(act("drained",1,0,true))
     .expect(post.releases == 1 and not(published))
+  run stickyTest = init.then(act("begin",1,0,true)).then(act("authorize",1,0,true))
+    .then(act("fault",1,0,true)).then(act("submit",1,0,true)).expect(post.veto)
+    .then(act("success",1,0,true)).then(act("drained",1,0,true))
+    .expect(post.veto and not(published) and post.releases == 1)
+  run quarantineTest = init.then(act("begin",1,0,true)).then(act("authorize",1,0,true))
+    .then(act("submit",1,0,false)).then(act("success",1,0,true))
+    .then(act("quarantine",1,0,true)).then(act("close",1,0,true))
+    .then(act("drained",1,0,true)).expect(post.pinned and not(accepted) and post.releases == 0)
+  run discardDebtTest = init.then(act("begin",1,0,false)).then(act("discard",1,0,true))
+    .then(act("quarantine",1,0,true)).then(act("drained",1,0,true))
+    .expect(post.pinned and post.phase == 4 and not(accepted) and post.releases == 0)
 }

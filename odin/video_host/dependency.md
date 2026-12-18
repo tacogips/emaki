@@ -48,3 +48,16 @@ PY
 Recheck the revised model with reached-state counts and directed
 witnesses for publication, rejection, stale outcomes and pending debt.
 Keep these historical counts separate from acceptance of a new model.
+
+## Revised model coverage
+
+For host.qnt SHA-256
+`4ea068169f2754636b1d177e1a7fe254e4edd9b954a14b14f2d13ecd55e8331e`,
+repeat the command above with the revised file copied into a fresh
+directory. Of 100 traces, 98 began a frame, 97 authorized one, 90
+submitted one, 80 published one and 18 reached quarantine. The groups
+overlap. All 6,000 steps satisfied `safe`. The eight directed tests
+passed, including delayed completion, sticky failure, quarantine and
+discard with debt. Lean checked 76 theorems. These checks concern the
+model only. Native retirement and actual frame publication still need
+separate evidence.
