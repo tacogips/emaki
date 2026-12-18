@@ -101,6 +101,17 @@ class Admission(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify.consumer(*args)
 
+    def test_only_foreground_playback_waits_for_exclusive_access(self):
+        with patch.dict(verify.os.environ, ODIN_BUILD_ROOT=str(self.root)):
+            with verify.foreground.exclusive(["another app"], 5):
+                cmd = [sys.executable, "-c", "print('offline')"]
+                self.assertEqual(verify.supervised(self.log, cmd, 3).stdout, "offline\n")
+                with patch.object(subprocess, "Popen") as spawn:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        verify.supervised(self.log, cmd, 0.05, launcher="Focus.app")
+                    spawn.assert_not_called()
+                self.assertIn("foreground timeout 0.05", Path(self.log.name).read_text())
+
     def test_timeout_preserves_output_and_kills_group(self):
         child = "import time; time.sleep(15)"
         program = ("import subprocess,sys,time; "

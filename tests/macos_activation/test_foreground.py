@@ -12,6 +12,67 @@ import foreground
 
 
 class Supervision(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        env = patch.dict(os.environ, ODIN_BUILD_ROOT=root.name)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_contended_child_never_starts(self):
+        with foreground.exclusive(["owner"], 5), patch.object(subprocess, "Popen") as spawn:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                foreground.run(Path("Focus.app"), ["blocked"], timeout=0.05, cwd=".", env=os.environ)
+            spawn.assert_not_called()
+
+    def test_competing_process_and_exception_release(self):
+        script = """import foreground,subprocess,sys
+try:
+    with foreground.exclusive(["other"], 0.1):
+        sys.exit(0)
+except subprocess.TimeoutExpired:
+    sys.exit(7)
+"""
+        def other():
+            return subprocess.run([sys.executable, "-B", "-c", script],
+                                  cwd=Path(__file__).parent, timeout=5).returncode
+
+        with self.assertRaisesRegex(RuntimeError, "forced"):
+            with foreground.exclusive(["owner"], 5):
+                self.assertEqual(other(), 7)
+                raise RuntimeError("forced")
+        self.assertEqual(other(), 0)
+
+    def test_wait_then_acquire_uses_original_deadline(self):
+        import fcntl
+        with patch.object(fcntl, "flock", side_effect=[BlockingIOError(), None]) as lock, \
+                patch.object(foreground.time, "sleep") as pause, \
+                patch.object(foreground.time, "monotonic", side_effect=[10, 11, 12]):
+            with foreground.exclusive(["queued"], 5) as deadline:
+                self.assertEqual(deadline, 15)
+        self.assertEqual(lock.call_count, 2)
+        pause.assert_called_once()
+
+    def test_expired_before_activation(self):
+        with patch.object(subprocess, "Popen") as proc, patch.object(subprocess, "run") as launch:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                foreground._run(Path(os.environ["ODIN_BUILD_ROOT"]) / "Focus.app",
+                                ["app"], ".", os.environ, 0)
+            launch.assert_not_called()
+            proc.return_value.__enter__.return_value.kill.assert_called_once()
+
+    def test_held_through_child_wait(self):
+        def wait(timeout):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                with foreground.exclusive(["other"], 0.05):
+                    self.fail("child still owns focus")
+            return 0
+        with patch.object(subprocess, "Popen") as proc, patch.object(subprocess, "run"):
+            proc.return_value.__enter__.return_value.wait.side_effect = wait
+            result = foreground.run(Path(os.environ["ODIN_BUILD_ROOT"]) / "Focus.app",
+                                    ["app"], timeout=5, cwd=".", env=os.environ)
+            self.assertEqual(result.returncode, 0)
+
     def test_actual_status_and_streams(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(subprocess, "run") as launcher:
             app = Path(folder) / "Focus.app"

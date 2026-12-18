@@ -1,4 +1,5 @@
 """Run independent command checks and only admit evidence for unchanged inputs."""
+from contextlib import ExitStack, nullcontext
 import hashlib
 import json
 import os
@@ -32,7 +33,21 @@ def contract():
 
 def supervised(log, command, timeout, *, launcher=None, **extra):
     print('$', *command, file=log, flush=True)
-    deadline = time.monotonic() + timeout
+    guard = (foreground.exclusive(command, timeout) if launcher is not None
+             else nullcontext(time.monotonic() + timeout))
+    with ExitStack() as stack:
+        try:
+            deadline = stack.enter_context(guard)
+        except subprocess.TimeoutExpired:
+            print('foreground timeout', timeout, file=log, flush=True)
+            raise
+        except OSError as error:
+            print('foreground', type(error).__name__, str(error), file=log, flush=True)
+            raise
+        return _child(log, command, timeout, deadline, launcher, extra)
+
+
+def _child(log, command, timeout, deadline, launcher, extra):
     # Do not block the child on a full pipe while AppKit is acquiring focus.
     with tempfile.TemporaryFile(dir=Path(log.name).parent) as output, subprocess.Popen(
             command, stdout=output, stderr=subprocess.STDOUT,
@@ -46,6 +61,8 @@ def supervised(log, command, timeout, *, launcher=None, **extra):
                 # Do not reap the child until the helper has relinquished the PID.
                 with tempfile.TemporaryFile(dir=Path(log.name).parent) as diagnostics:
                     try:
+                        if time.monotonic() >= deadline:
+                            raise subprocess.TimeoutExpired(cmd, 0)
                         subprocess.run(cmd, stdout=diagnostics, stderr=subprocess.STDOUT,
                                        check=True, timeout=max(0, min(12, deadline - time.monotonic())))
                     finally:
