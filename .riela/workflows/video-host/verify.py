@@ -84,8 +84,15 @@ GPU_ERROR = re.compile(
     r'Command buffer[^\n]*(?:failed|aborted|error)', re.I)
 
 
+REPLAY_OK = 'Replayed 100 traces (video_host) leaks=0 bad_frees=0'
+
+
 def run(log, command, required=None, **extra):
     result = supervised(log, ['mise', 'exec', '--', *command], 1800, **extra)
+    if 'RAVEN_RUNNER' in extra:
+        lines = [line for line in result.stdout.splitlines() if line.lstrip().startswith('Replayed')]
+        if lines != [REPLAY_OK]:
+            raise ValueError(f'invalid Quint replay summary: {lines}')
     if result.returncode or (required and not re.search(required, result.stdout, re.M)):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
@@ -156,7 +163,7 @@ def verify(base, log, prove):
         consumer(log, binary, False)
         consumer(log, binary, True, launcher)
     run(log, [raven, 'quint', 'test', PKG+'/host.qnt', 'safe', '100', '60', '12345'],
-        r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
+        RAVEN_RUNNER=PKG+'/replay')
     controls = out / 'controls'
     controls.mkdir()
     run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^VIDEO_HOST_CONTROLS_OK$')

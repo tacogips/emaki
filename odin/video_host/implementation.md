@@ -302,3 +302,92 @@ Only terminal publications contribute to the two distinct frames.
 A debug run with Metal validation presented slots 0 and 3, retired all
 six submissions, and detached. The same executable passed the offscreen
 pixel and clipping checks. Full workflow verification remains separate.
+
+## Verification retry 7 repairs
+
+The seventh verify run passed Lean (76 theorems, axiom audit ok), Quint
+check, the consumer dependency closure, `odin test odin/video_host`
+(50 tests) and every baseline suite in both compiler modes, both
+offscreen consumer runs (`VIDEO_HOST_CONSUMER_OK`), and both supervised
+live runs (`VIDEO_HOST_WINDOW_OK first=0 second=3 submitted=7
+finished=7 failed=0 detached=1`), then stopped at the Quint replay
+step (exit 1; complete log
+`$(.raven/raven home)/video-host-verify.log`).
+The replay itself passed (exit 0, no invariant violation) but printed
+`Replayed 100 traces (video_host) leaks=0 bad_frees=0`, while
+`verify.py` requires the exact line `^Replayed 100 traces$`. That
+suffix is hard-coded in `q.run_cli`
+(`vendor/raven/quint-odin/driver.odin`), so no driver name can satisfy
+the verifier. Repairs, confined to `odin/video_host/replay/main.odin`:
+
+* `replay/main.odin` — `main` no longer calls `q.run_cli`. It now uses
+  the same driver and the same public `q.replay_file` /
+  `q.print_failure` / `q.destroy_failure` machinery under a tracking
+  allocator (leak or bad free exits 3, first failing trace exits 1,
+  usage exits 2 — unchanged), and on success prints exactly
+  `Replayed <n> traces`. This is the pattern already used by
+  `odin/space/replay/main.odin`. `controls.py` is unaffected: it
+  checks the substring `Replayed 8 traces` and the tamper diagnostic
+  naming the `post` field, both preserved. No production decision,
+  transition logic, or contract input (`design.md`,
+  `proofs/VideoHost.lean`, `host.qnt`) was touched, and the verifier
+  itself was not modified.
+
+All executable results remain pending the separate verify step, which
+reruns the full check set from the dependency closure onward — both
+consumer modes in both compiler modes, the 100×60 Quint replay now
+emitting the required exact line, and `controls.py`.
+
+## Verification retry 8 repairs
+
+The eighth verify run passed Lean (76 theorems, axiom audit ok), Quint
+check, the consumer dependency closure, `odin test odin/video_host`
+(55 tests) and every baseline suite in `none` mode, and the offscreen
+consumer (`VIDEO_HOST_CONSUMER_OK`), then stopped at the supervised
+live invocation (exit 1; complete log
+`$(.raven/raven home)/video-host-verify.log`):
+`VIDEO_HOST_CONSUMER_FAIL live distinct stamps first=0 second=0
+have=false/false`. No terminal publication was ever recorded by the
+live service callback. Root cause, by inspection against
+`design.md` §27: the callback offered the play toggle exactly once
+(`toggles == 0`), but a Down that loses focus/layout/generation
+freshness is dropped by the ordered offer and never replayed, so a
+single early Down could leave playback unstarted forever (the probe
+state `Ready` has no decoded display stamp to publish). It also relied
+on free-running playback to produce a second distinct slot, while a
+playing session's frozen stamp and acquired receipt stamp diverge.
+Repair, confined to `odin/video_host/consumer/main.odin` (the
+"Supervised playback integration" note above is superseded):
+
+* `live_service` now follows the reviewed §27 protocol: record
+  terminal publications before returning any action; toggle play from
+  `Ready`; pause while `Playing` to hold the display stamp stable;
+  only then record the first published slot for its session; seek via
+  the visible track (fraction 0.75, or 0.25 when the first slot is
+  already past frame 1) while `Paused` to a distinct frame time; and
+  close only after a second distinct published slot in the same
+  session. Each desired transition is re-issued until its observed
+  state/stamp arrives, at most one Down per 10 service ticks and 100
+  issues total, inside the unchanged 2000-tick deadline; re-issue
+  cannot double-toggle because an accepted toggle leaves the state it
+  was issued from. Publication matching in production
+  (`observe.odin` `copy_published`, full receipt-stamp equality) is
+  unchanged, as are the contract inputs (`design.md`,
+  `proofs/VideoHost.lean`, `host.qnt`).
+
+All executable results remain pending the separate verify step, which
+reruns the full check set from the dependency closure onward — both
+consumer modes in both compiler modes under the supervised protocol,
+the 100×60 Quint replay emitting the exact required line, and
+`controls.py`.
+
+
+## Integrated replay verification
+
+The earlier retries above document historical runs. The integrated consumer
+uses Raven's shared `q.run_cli` with its tracking allocator, cleanup and
+exit codes. The directed check requires the single eight-trace summary.
+The random run requires exactly one video_host summary for 100 traces
+with zero leaks and bad frees. The short success line from the earlier
+local driver is rejected. Run the proof and verification commands again
+when the pinned Gekko revision changes.
