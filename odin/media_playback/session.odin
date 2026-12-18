@@ -1395,6 +1395,7 @@ job_release :: proc(j: ^Job) {
 	}
 	tok := impl.active_token
 	impl.active_token = nil
+	impl.cancel_req = false
 	impl.active = false
 	impl.active_id = {}
 	impl.action = {}

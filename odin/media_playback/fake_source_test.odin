@@ -426,6 +426,7 @@ manual_run :: proc(s: ^Session, run: ^Run) -> Status {
 		}
 	}
 	if have {
+		for service_claim(job.token) {}
 		stream.close(stream.ctx)
 	}
 	job_release(&job)
