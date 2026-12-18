@@ -8,7 +8,10 @@ package avfoundation
 import mp ".."
 import "base:intrinsics"
 import "base:runtime"
+import "core:fmt"
 import "core:strings"
+import "core:sync"
+import "core:time"
 
 MAX_LIVE_BACKINGS :: 4
 
@@ -43,6 +46,7 @@ Backing :: struct {
 	refs:   int,
 	shared: ^Shared,
 	alloc:  runtime.Allocator,
+	diag:   ^Observed,
 }
 
 // Each emitted frame gets its own reference in addition to the run owner.
@@ -72,6 +76,7 @@ backing_release :: proc(token: rawptr) {
 		add(&counts.emission_drops)
 		record(b.event, .Drop)
 	}
+	if b.diag != nil {diag_add(&b.diag.emission_drops)}
 	unref_backing(b)
 }
 
@@ -85,6 +90,7 @@ unref_backing :: proc(b: ^Backing) {
 				record(b.event, .Release)
 				add(&counts.released)
 			}
+			if b.diag != nil {diag_add(&b.diag.img_releases)}
 			release_obj(rawptr(b.native.handle))
 		} else {
 			free_pixels(b.bytes, a)
@@ -238,6 +244,10 @@ Stream_State :: struct {
 	sel:         Selector,
 	token:       ^mp.Cancel,
 	intr:        mp.Interrupt,
+	cell:        ^Interrupt_Cell,
+	diag:        ^Observed,
+	owner_tid:   int,
+	phase:       mp.Reader_Phase,
 	shared:      ^Shared,
 	held:        rawptr, // retained CMSampleBuffer awaiting its end time
 	conv:        ^Backing, // converted pixels of the sample being emitted
@@ -248,16 +258,99 @@ Stream_State :: struct {
 	failed:      mp.Error,
 }
 
-@(private)
-intr_signal :: proc(ctx: rawptr) {
-	pool_scope()
-	send(ctx, "cancelReading")
+// Interrupt_Cell is a small non-native cell allocated with the stream's
+// thread-safe allocator. It holds no reader, stream pointer or mutable slot
+// lookup: refs start at 2 (owner plus transferred callback), the handle is
+// atomic, and stop is sticky once published. Only the winning callback drop
+// decrements the callback reference; the final decrement frees the cell.
+Interrupt_Cell :: struct {
+	refs:   int,
+	handle: int, // mp.Reader_Handle as int, accessed atomically
+	stop:   int,
+	alloc:  runtime.Allocator,
+	diag:   ^Observed,
 }
 
 @(private)
-intr_release :: proc(ctx: rawptr) {
+cell_handle :: proc(cell: ^Interrupt_Cell) -> mp.Reader_Handle {
+	return mp.Reader_Handle(intrinsics.atomic_load(&cell.handle))
+}
+
+@(private)
+cell_stopped :: proc(cell: ^Interrupt_Cell) -> bool {
+	if cell == nil {
+		return false
+	}
+	return intrinsics.atomic_load(&cell.stop) != 0
+}
+
+@(private)
+cell_signal :: proc(ctx: rawptr) {
 	pool_scope()
-	release_obj(ctx)
+	cell := cast(^Interrupt_Cell)ctx
+	if cell == nil {
+		return
+	}
+	if cell.diag != nil {diag_add(&cell.diag.callbacks)}
+	for {
+		cur := cell_handle(cell)
+		nxt, _ := mp.reader_callback(cur, false)
+		if _, ok := intrinsics.atomic_compare_exchange_strong(&cell.handle, int(cur), int(nxt)); ok {
+			if nxt != .Released {
+				intrinsics.atomic_store(&cell.stop, 1)
+				if cell.diag != nil {diag_add(&cell.diag.stop_published)}
+			}
+			break
+		}
+	}
+}
+
+@(private)
+cell_release :: proc(ctx: rawptr) {
+	pool_scope()
+	cell := cast(^Interrupt_Cell)ctx
+	if cell == nil {
+		return
+	}
+	for {
+		cur := cell_handle(cell)
+		nxt, drop := mp.reader_callback(cur, true)
+		if _, ok := intrinsics.atomic_compare_exchange_strong(&cell.handle, int(cur), int(nxt)); ok {
+			if drop {
+				if cell.diag != nil {diag_add(&cell.diag.handle_drops)}
+				if intrinsics.atomic_sub(&cell.refs, 1) == 1 {
+					a := cell.alloc
+					free(cell, a)
+				}
+			}
+			break
+		}
+	}
+}
+
+// cell_unref_owner drops the owner reference (never via a callback decision).
+@(private)
+cell_unref_owner :: proc(cell: ^Interrupt_Cell) {
+	if cell == nil {
+		return
+	}
+	a := cell.alloc
+	if intrinsics.atomic_sub(&cell.refs, 1) == 1 {
+		free(cell, a)
+	}
+}
+
+@(private)
+new_cell :: proc(alloc: runtime.Allocator, diag: ^Observed) -> (^Interrupt_Cell, bool) {
+	cell, err := new(Interrupt_Cell, alloc)
+	if err != nil {
+		return nil, false
+	}
+	cell.refs = 2
+	cell.handle = int(mp.Reader_Handle.Live)
+	cell.alloc = alloc
+	cell.diag = diag
+	return cell, true
 }
 
 Output_Mode :: enum u8 { Software, Prefer_Native }
@@ -272,12 +365,12 @@ source_with_mode :: proc(mode: Output_Mode) -> mp.Source {
 
 @(private)
 open_native :: proc(ctx: rawptr, path: string, info: mp.Info, start_slot: u64, c: ^mp.Cancel) -> (mp.Stream, mp.Error) {
-	return open_impl(.Prefer_Native, path, info, start_slot, c)
+	return open_impl(.Prefer_Native, path, info, start_slot, c, nil)
 }
 
 @(private)
 open_proc :: proc(ctx: rawptr, path: string, info: mp.Info, start_slot: u64, c: ^mp.Cancel) -> (mp.Stream, mp.Error) {
-	return open_impl(.Software, path, info, start_slot, c)
+	return open_impl(.Software, path, info, start_slot, c, nil)
 }
 
 @(private)
@@ -287,6 +380,7 @@ open_impl :: proc(
 	info: mp.Info,
 	start_slot: u64,
 	c: ^mp.Cancel,
+	diag: ^Observed,
 ) -> (
 	mp.Stream,
 	mp.Error,
@@ -318,7 +412,7 @@ open_impl :: proc(
 		return {}, .Open
 	}
 	if mode == .Prefer_Native {disable_sample_copy(output)}
-	send1(reader, "addOutput:", output)
+	send1_void(reader, "addOutput:", output)
 
 	alloc := context.allocator
 	if fail_decoder(.State) {return {}, .Allocation}
@@ -338,6 +432,9 @@ open_impl :: proc(
 	sh.refs = 1
 	sh.alloc = alloc
 	st.alloc = alloc
+	st.diag = diag
+	st.owner_tid = int(sync.current_thread_id())
+	st.phase = .Ready
 	st.shared = sh
 	st.info = info
 	st.mode = mode
@@ -357,22 +454,31 @@ open_impl :: proc(
 	add(&counts.live_readers)
 	st.output = retain_obj(output)
 
+	// Allocate the cooperative interrupt cell before start; it is fully
+	// initialized before its ctx is published under the token mutex.
+	cell: ^Interrupt_Cell
+	cok := false
+	if !fail_decoder(.Cell) {cell, cok = new_cell(alloc, diag)}
+	if !cok {
+		destroy_state(st)
+		return {}, .Allocation
+	}
+	st.cell = cell
+	st.intr = mp.Interrupt{ctx = cell, signal = cell_signal, release = cell_release}
+
 	if !send_b(reader, "startReading") {
+		free(cell, alloc)
+		st.cell = nil
 		destroy_state(st)
 		return {}, .Open
 	}
+	if diag != nil {diag_add(&diag.starts)}
 
-	// One retained interrupt registered before any blocking read. Registration
-	// consumes it even when cancellation was already latched.
-	h := mp.Interrupt {
-		ctx     = retain_obj(reader),
-		signal  = intr_signal,
-		release = intr_release,
-	}
-	st.intr = h
-	if rerr := mp.register_interrupt(c, h); rerr == .Protocol {
-		st.intr = {}
-		destroy_state(st)
+	// Registration consumes the callback reference on every result. A latched
+	// token accepts the registration straight into the claim slot (Cancelled)
+	// and the stream is still returned; its first next reports Cancelled.
+	if rerr := mp.register_interrupt(c, st.intr); rerr == .Protocol {
+		rollback_started(st)
 		return {}, .Open
 	}
 	return mp.Stream{ctx = st, next = stream_next, close = stream_close}, .None
@@ -400,14 +506,88 @@ destroy_state :: proc(st: ^Stream_State) {
 	shared_unref(sh)
 }
 
+// native_cancel is the only cancelReading site: owner thread, after drain,
+// at most once per stream (guarded by the Destroy decision).
+@(private)
+native_cancel :: proc(st: ^Stream_State, reading: bool) {
+	if st.reader == nil {
+		return
+	}
+	if st.diag != nil {
+		diag_add(&st.diag.cancels)
+		if reading {diag_add(&st.diag.cancels_reading)}
+		if intrinsics.atomic_load(&st.diag.in_read) > 0 {
+			diag_add(&st.diag.cancels_in_read)
+			diag_add(&st.diag.overlap)
+		}
+	}
+	send_void(st.reader, "cancelReading")
+}
+
+// destroy_after_drain commits the Destroy decision once the interrupt is
+// drained, executes its effect, drops the owner cell reference and releases
+// all native objects exactly once.
+@(private)
+destroy_after_drain :: proc(st: ^Stream_State) {
+	running := st.reader != nil && send_i64(st.reader, "status") == 1
+	np, eff := mp.reader_decide(st.phase, .Destroy, true, false, true, running)
+	if eff != .Release && eff != .Cancel_Release {
+		fmt.eprintfln("media_playback: reader destroy refused (phase=%v effect=%v)", st.phase, eff)
+		return
+	}
+	st.phase = np
+	cell := st.cell
+	st.cell = nil
+	if eff == .Cancel_Release {
+		native_cancel(st, running)
+	}
+	cell_unref_owner(cell)
+	if st.diag != nil {diag_add(&st.diag.closes)}
+	destroy_state(st)
+}
+
+// rollback_started closes a started but unpublished reader with the same
+// close decisions; registration rejected it and released the callback
+// reference synchronously, so no interrupt is outstanding.
+@(private)
+rollback_started :: proc(st: ^Stream_State) {
+	np, eff := mp.reader_decide(st.phase, .Close, true, false, false, false)
+	if eff != .Drain {
+		fmt.eprintfln("media_playback: reader rollback refused (phase=%v effect=%v)", st.phase, eff)
+		return
+	}
+	st.phase = np
+	destroy_after_drain(st)
+}
+
 @(private)
 stream_close :: proc(ctx: rawptr) {
 	pool_scope()
 	st := cast(^Stream_State)ctx
-	// Unregister and drain every interrupt before releasing the reader.
+	if st == nil {
+		return
+	}
+	// Owner check before any mutable field: a foreign close has no error
+	// channel, so diagnose and refuse native access, leaving cleanup to the
+	// owner (caution: never read phase/failed/eof unsynchronized here).
+	if int(sync.current_thread_id()) != st.owner_tid {
+		if st.diag != nil {
+			diag_add(&st.diag.wrong_thread)
+			diag_add(&st.diag.overlap)
+		}
+		fmt.eprintfln("media_playback: reader close from a foreign thread refused")
+		return
+	}
+	np, eff := mp.reader_decide(st.phase, .Close, true, false, false, false)
+	if eff != .Drain {
+		fmt.eprintfln("media_playback: reader close refused (phase=%v effect=%v)", st.phase, eff)
+		return
+	}
+	st.phase = np
+	// Stop admission (Closing), then unregister and drain: after this returns
+	// the callback reference is gone and no callback can touch the cell.
 	mp.unregister_interrupt(st.token, st.intr)
-	send(st.reader, "cancelReading")
-	destroy_state(st)
+	destroy_after_drain(st)
 }
 
 // prepare_held retains or converts the held sample into a fresh backing.
@@ -441,6 +621,7 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 	if fail_decoder(.Backing) {return .Allocation}
 	b, nerr := new(Backing, st.alloc)
 	if nerr != nil {return .Allocation}
+	b.diag = st.diag
 	when COUNTERS {
 		serial, ok := reserve_id()
 		if !ok {
@@ -465,11 +646,13 @@ prepare_held :: proc(st: ^Stream_State) -> mp.Error {
 			add(&counts.retained)
 			record(b.event, .Retain)
 		}
+		if st.diag != nil {diag_add(&st.diag.retains)}
 		if fail_decoder(.Retain) {
 			when COUNTERS {
 				record(b.event, .Release)
 				add(&counts.released)
 			}
+			if st.diag != nil {diag_add(&st.diag.img_releases)}
 			release_obj(ref)
 			free(b, st.alloc)
 			return .Decode
@@ -570,10 +753,44 @@ queue_run :: proc(st: ^Stream_State, first, count: u64) -> mp.Error {
 	return .None
 }
 
+// copy_step performs only the native copy inside the admitted interval,
+// between the guard's in_read entry and exit accounting.
 @(private)
-fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
-	if fail_decoder(.Read) {return .Decode}
+copy_step :: proc(st: ^Stream_State) -> (rawptr, mp.Error) {
+	if fail_decoder(.Read) {return nil, .Decode}
+	d := st.diag
+	if d != nil {
+		if intrinsics.atomic_add(&d.in_read, 1) != 0 {diag_add(&d.overlap)}
+		if int(sync.current_thread_id()) != st.owner_tid {
+			diag_add(&d.wrong_thread)
+			diag_add(&d.overlap)
+		}
+		diag_add(&d.copy_entries)
+		if _, ok := intrinsics.atomic_compare_exchange_strong(&d.hook_armed, 1, 0); ok {
+			sync.sema_post(&d.hook_entered)
+			for _ in 0 ..< 2000 {
+				if sync.sema_wait_with_timeout(&d.hook_resume, 10 * time.Millisecond) {break}
+			}
+		}
+	}
+	if d != nil {observe_stack(d)}
 	sample := own_obj(send(st.output, "copyNextSampleBuffer"))
+	when COUNTERS {if sample != nil {sample_event(st, sample, .SampleIn)}}
+	if d != nil {
+		diag_add(&d.copy_exits)
+		intrinsics.atomic_sub(&d.in_read, 1)
+		if sample != nil {
+			diag_add(&d.reads)
+			diag_add(&d.live_samples)
+		}
+	}
+	return sample, .None
+}
+
+// process_fetched handles an accepted copy result: nil status handling, or
+// timestamp/selection/conversion of a nonnil sample.
+@(private)
+process_fetched :: proc(st: ^Stream_State, c: ^mp.Cancel, sample: rawptr) -> mp.Error {
 	if sample == nil {
 		status := send_i64(st.reader, "status")
 		switch status {
@@ -604,7 +821,6 @@ fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
 			return .Decode // failed, or unexplained nil while reading
 		}
 	}
-	when COUNTERS {sample_event(st, sample, .SampleIn)}
 	pt := sample_api.presentation(sample)
 	pts, pe := cmtime_to_rat(pt.value, pt.timescale, pt.flags)
 	if pe != .None {
@@ -630,6 +846,47 @@ fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
 	return .None
 }
 
+// guarded_fetch pairs Enter/Leave around every copy, including injected
+// failure and nil. Observed cancellation at Leave wins over the returned
+// sample or nil: the sample is dropped once and status/conversion skipped.
+@(private)
+guarded_fetch :: proc(st: ^Stream_State, c: ^mp.Cancel) -> mp.Error {
+	stopped := mp.cancelled(c) || cell_stopped(st.cell)
+	np, eff := mp.reader_decide(st.phase, .Enter, true, stopped, false, false)
+	st.phase = np
+	switch eff {
+	case .Discard:
+		return .Cancelled
+	case .Read:
+	case .Reject, .Accept, .Publish, .Drain, .Release, .Cancel_Release:
+		return .Protocol
+	}
+	sample: rawptr
+	cerr: mp.Error
+	{
+		pool_scope()
+		sample, cerr = copy_step(st)
+	}
+	stopped_after := mp.cancelled(c) || cell_stopped(st.cell)
+	np2, eff2 := mp.reader_decide(st.phase, .Leave, true, stopped_after, false, false)
+	st.phase = np2
+	if eff2 == .Discard {
+		if sample != nil {
+			if st.diag != nil {diag_add(&st.diag.cancelled_samples)}
+			drop_sample(st, sample)
+		}
+		if st.diag != nil {diag_add(&st.diag.cancelled_returns)}
+		return .Cancelled
+	}
+	if eff2 != .Accept {
+		return .Protocol
+	}
+	if cerr != .None {
+		return cerr
+	}
+	return process_fetched(st, c, sample)
+}
+
 @(private)
 failure :: proc(e: mp.Error) -> mp.Item {
 	if e == .Cancelled {
@@ -642,6 +899,21 @@ failure :: proc(e: mp.Error) -> mp.Item {
 stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 	pool_scope()
 	st := cast(^Stream_State)ctx
+	if st == nil {
+		return failure(.Protocol)
+	}
+	// Owner and token checks use only immutable fields, before any mutable
+	// stream field is read, so a foreign call cannot race the owner.
+	if int(sync.current_thread_id()) != st.owner_tid {
+		if st.diag != nil {
+			diag_add(&st.diag.wrong_thread)
+			diag_add(&st.diag.overlap)
+		}
+		return failure(.Protocol)
+	}
+	if c != st.token {
+		return failure(.Protocol)
+	}
 	for {
 		if st.failed != .None {
 			return failure(st.failed)
@@ -649,10 +921,18 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 		if st.eof {
 			return mp.Item{kind = .EOF} // sticky
 		}
-		if mp.cancelled(c) {
-			return mp.Item{kind = .Cancelled}
-		}
 		if st.emit_left > 0 {
+			stopped := mp.cancelled(c) || cell_stopped(st.cell)
+			np, eff := mp.reader_decide(st.phase, .Emit, true, stopped, false, false)
+			st.phase = np
+			if eff == .Discard {
+				if st.diag != nil {diag_add(&st.diag.cancelled_returns)}
+				return mp.Item{kind = .Cancelled}
+			}
+			if eff != .Publish {
+				st.failed = .Protocol
+				return failure(.Protocol)
+			}
 			emission, reserved := reserve_id()
 			if !reserved {
 				st.failed = .Overflow
@@ -666,6 +946,7 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 			pts, _ := mp.grid_ms(slot, st.info.rate)
 			b := st.conv
 			backing_emit_add(&b.refs)
+			if st.diag != nil {diag_add(&st.diag.emissions)}
 			serial: u64
 			when COUNTERS {
 				serial = b.event.backing_serial
@@ -692,16 +973,17 @@ stream_next :: proc(ctx: rawptr, c: ^mp.Cancel) -> mp.Item {
 			}
 		}
 		if st.finishing {
+			if mp.cancelled(c) || cell_stopped(st.cell) {
+				if st.diag != nil {diag_add(&st.diag.cancelled_returns)}
+				return mp.Item{kind = .Cancelled}
+			}
 			release_conv(st)
 			st.eof = true
 			continue
 		}
-		// Each fetch runs in its own pool so decoded samples never accumulate.
-		e: mp.Error
-		{
-			pool_scope()
-			e = fetch(st, c)
-		}
+		// Each guarded fetch runs its copy in its own pool so decoded samples
+		// never accumulate.
+		e := guarded_fetch(st, c)
 		if e == .Cancelled {
 			return mp.Item{kind = .Cancelled}
 		}

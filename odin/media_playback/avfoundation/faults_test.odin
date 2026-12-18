@@ -2,6 +2,7 @@
 #+test
 package avfoundation
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:os"
 import "core:sync"
@@ -98,7 +99,7 @@ test_decoder_failure_recovery :: proc(t: ^testing.T) {
 		nth := 1
 		switch point {
 		case .Settings: want = .Open
-		case .State, .Shared, .Backing: want = .Allocation
+		case .State, .Shared, .Cell, .Backing: want = .Allocation
 		case .Read: nth = 2 // fail with the previous sample held
 		case .Retain:
 		case .Pixels: mode, want = .Software, .Allocation
@@ -120,6 +121,25 @@ test_decoder_failure_recovery :: proc(t: ^testing.T) {
 	for i in 0 ..< 2 {
 		reset_counters()
 		decode_trial(t, path, .Prefer_Native, .None, i)
+		check_drain(t)
+	}
+	// A pre-existing registration forces Protocol after startReading. The
+	// rejected cell is released and rollback tears down only the new reader.
+	reset_counters()
+	{
+		token, ce := mp.cancel_new(context.allocator)
+		if !testing.expect_value(t, ce, mp.Error.None) {return}
+		defer mp.cancel_free(token)
+		incumbent := mp.Interrupt{}
+		if !testing.expect_value(t, mp.register_interrupt(token, incumbent), mp.Error.None) {return}
+		defer mp.unregister_interrupt(token, incumbent)
+		src := source()
+		info, pe := src.probe(src.ctx, path, {rate = {true, 10}}, token)
+		if !testing.expect_value(t, pe, mp.Error.None) {return}
+		diag: Observed
+		stream, oe := open_impl(.Software, path, info, 0, token, &diag)
+		testing.expect(t, oe == .Open && stream.ctx == nil, "registration protocol rolls back started reader")
+		testing.expect(t, intrinsics.atomic_load(&diag.starts) == 1 && intrinsics.atomic_load(&diag.closes) == 1, "rollback closes started reader once")
 		check_drain(t)
 	}
 }

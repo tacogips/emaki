@@ -2,7 +2,7 @@
 package avfoundation
 
 @(private)
-Decoder_Fault :: enum { Settings, State, Shared, Read, Backing, Retain, Pixels, Lock, Base, Convert, Unlock }
+Decoder_Fault :: enum { Settings, State, Shared, Cell, Read, Backing, Retain, Pixels, Lock, Base, Convert, Unlock }
 
 @(private)
 fail_decoder :: #force_inline proc(point: Decoder_Fault) -> bool {
