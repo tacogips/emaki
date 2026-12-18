@@ -42,7 +42,7 @@ def worker_timeout(name, events):
         return session, entry
 
 
-def restart(name, events, retried=None):
+def restart(name, events, retried=None, *, has_proof_gate=False):
     timeout = worker_timeout(name, events)
     if timeout:
         # Stop on a second timeout of the same worker without any intervening step.
@@ -78,6 +78,10 @@ def restart(name, events, retried=None):
     entry = end.get("currentStepId")
     if not entry or any(e.get("currentStepId") != entry for e in (step, budget)):
         return
+    if has_proof_gate and entry in ("prove", "design-review"):
+        # A proof stamp and audit transcript belong to the previous session.
+        # Recheck the design inputs before asking for a new verdict.
+        return session, "prove"
     if entry in ("review", "accepted"):
         entry = "verify"
     if entry in ("design", "design-review", "implement", "test", "verify"):
@@ -97,6 +101,7 @@ def follow(name, pid):
     graph = json.loads((source / "workflow.json").read_text())
     if graph["workflowId"] != name or graph["loop"]["kind"] != "design-implement-review":
         raise ValueError("unsupported workflow")
+    has_proof_gate = any(step["id"] == "prove" for step in graph["steps"])
     original = signature(source)
     state = Path(".raven") / ("continue-" + name)
     state.mkdir(exist_ok=True)
@@ -125,7 +130,7 @@ def follow(name, pid):
         while True:
             with log.open() as stream:
                 events = [json.loads(s) for s in deque(stream, 4)]
-            pending = restart(name, events, retried)
+            pending = restart(name, events, retried, has_proof_gate=has_proof_gate)
             if not pending or original != signature(source):
                 print("no automatic continuation", log, flush=True)
                 return
