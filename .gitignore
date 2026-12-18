@@ -21,3 +21,5 @@ __pycache__/
 
 /.riela/sessions/
 /.riela/retention/
+
+/ODIN-HANDOFF-*.md
