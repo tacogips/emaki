@@ -153,6 +153,22 @@ class Admission(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), 'x' * 262144)
         self.assertIn('helper success', Path(self.log.name).read_text())
 
+    def test_replay_requires_a_single_clean_host_summary(self):
+        summary = 'Replayed 100 traces (video_host) leaks=0 bad_frees=0'
+        def attempt(text, code=0):
+            result = subprocess.CompletedProcess([], code, '[ok] No violation found\n' + text + '\n')
+            with patch.object(verify, 'supervised', return_value=result):
+                verify.run(self.log, ['test'], RAVEN_RUNNER=verify.PKG+'/replay')
+        attempt(summary)
+        for invalid in ('', 'Replayed 100 traces', summary.replace('100', '99'),
+                        summary.replace('video_host', 'other'), summary.replace('leaks=0', 'leaks=1'),
+                        summary.replace('bad_frees=0', 'bad_frees=1'), summary+'\n'+summary,
+                        'Replayed 1 traces\n'+summary):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                attempt(invalid)
+        with self.assertRaises(ValueError):
+            attempt(summary, 1)
+
     def test_marker_and_status(self):
         for code, text in ((1, 'ok'), (0, ''), (0, 'not ok')):
             with patch.object(verify, 'supervised', return_value=subprocess.CompletedProcess([], code, text)):

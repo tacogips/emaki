@@ -221,7 +221,7 @@ def stage_quint_replay():
                                      "-vet", f"-out:{replay_bin}"])
     expect(code == 0, f"replay build failed: {out[-1500:]}")
     code, out = run("replay-all", [replay_bin, *[str(t) for t in traces]])
-    expect(code == 0 and out.strip() == "Replayed 8 traces", f"directed replay failed: {out[-1500:]}")
+    expect(code == 0 and out.strip() == "Replayed 8 traces (video_host) leaks=0 bad_frees=0", f"directed replay failed: {out[-1500:]}")
     # Tamper one expected field: post.releases in the last state.
     src = trace_dir / "earlyTest.itf.json"
     trace = json.loads(src.read_text(encoding="utf-8"))
