@@ -64,7 +64,7 @@ validate :: proc(data: Content, options: Options) -> Error {
 		return err
 	}
 	font := options.font
-	if !finite32(font.size) || !(font.size > 0) || !finite32(font.tracking) || !finite32(font.weight) {
+	if !finite32(font.size) || !(font.size > 0) || font.size > 4096 || !finite32(font.tracking) || !finite32(font.weight) || !finite32(font.line_height) {
 		return .Invalid_Data
 	}
 	height := t.resolved_line_height(font)
@@ -188,7 +188,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		return .Out_Of_Memory
 	}
 
-	if err := native_fonts_init(&w.fonts, options.font, a); err != .None {
+	if err := native_fonts_init(&w.fonts, options.font, a, &w.catalog); err != .None {
 		return err
 	}
 	// One epoch per cached build, after every fallible preflight step. An
@@ -253,7 +253,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		wrap            = inputs.wrap,
 		head            = data.selection.head,
 		selection       = R{min(data.selection.anchor, data.selection.head), max(data.selection.anchor, data.selection.head)},
-		base_style      = Style{weight = options.font.weight, italic = options.font.italic, color = options.foreground},
+		base_style      = Style{weight = clamped_css_weight(options.font.weight), italic = options.font.italic, color = options.foreground},
 		selection_color = DEFAULT_SELECTION,
 		y               = f32(inputs.viewport.y) - inputs.scroll_y,
 		formats_sorted  = formats_sorted(options.formats),

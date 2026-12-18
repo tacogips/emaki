@@ -409,7 +409,7 @@ shape_key_for :: proc(b: ^Builder, text: string, runs: []Text_Run, fragments: []
 		family   = b.w.fonts.family,
 		font_key = b.options.inputs.font_key,
 		size     = spec.size,
-		weight   = spec.weight,
+		weight   = clamped_css_weight(spec.weight),
 		italic   = spec.italic,
 		tracking = spec.tracking,
 		runs     = run_keys,

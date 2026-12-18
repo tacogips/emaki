@@ -7,6 +7,7 @@ package rich_layout
 
 import "core:slice"
 import dec "../decor"
+import fc "../font_catalog"
 import h "../highlight"
 import r "../rich"
 import tc "../text_cache"
@@ -134,6 +135,7 @@ Plan :: struct {
 // empty; nothing here survives as semantic state.
 Workspace :: struct {
 	allocator:    A,
+	catalog:      fc.Catalog,
 	fonts:        Native_Fonts,
 	seg:          Native_Segment,
 	anchors:      [dynamic]Anchor,
@@ -408,6 +410,46 @@ workspace_cache_clear :: proc(w: ^Workspace) -> Error {
 	return .None
 }
 
+// fc_error maps catalog errors onto the rich_layout error set; a stale
+// internal ticket is invalid data for a build.
+@(private)
+fc_error :: proc(err: fc.Error) -> Error {
+	switch err {
+	case .None:
+		return .None
+	case .Invalid_Data, .Stale:
+		return .Invalid_Data
+	case .Invalid_Utf8:
+		return .Invalid_Utf8
+	case .Overflow:
+		return .Overflow
+	case .Out_Of_Memory:
+		return .Out_Of_Memory
+	case .Native:
+		return .Native
+	}
+	return .Invalid_Data
+}
+
+@(private)
+clamped_css_weight :: proc(weight: f32) -> f32 {
+	return min(max(weight, f32(100)), f32(900))
+}
+
+// workspace_refresh_fonts stages a fresh native catalog publication and,
+// only on success, clears both cache tiers. Failure keeps the prior
+// catalog, cache and plans untouched. Call it between builds.
+workspace_refresh_fonts :: proc(w: ^Workspace) -> Error {
+	if w == nil || !w.ready {
+		return .Invalid_Data
+	}
+	catalog_refresh_count += 1
+	if err := fc.refresh(&w.catalog, w.allocator); err != .None {
+		return fc_error(err)
+	}
+	return workspace_cache_clear(w)
+}
+
 // workspace_cache_stats returns a value snapshot of the cache diagnostics.
 workspace_cache_stats :: proc(w: ^Workspace) -> tc.Stats {
 	if w == nil || !w.ready {
@@ -429,6 +471,7 @@ workspace_destroy :: proc(w: ^Workspace) {
 		tc.destroy(&w.cache)
 	}
 	native_fonts_destroy(&w.fonts)
+	fc.destroy(&w.catalog)
 	native_segment_destroy(&w.seg)
 	delete(w.anchors)
 	delete(w.anchor_elems)

@@ -19,6 +19,7 @@ import CF "core:sys/darwin/CoreFoundation"
 import CG "core:sys/darwin/CoreGraphics"
 import CT "core:sys/darwin/CoreText"
 import gt "../../vendor/gekko/text"
+import fc "../font_catalog"
 import t "../typography"
 
 foreign import coretext "system:CoreText.framework"
@@ -107,6 +108,10 @@ Cf_Ledger :: struct {
 @(private, thread_local)
 cf_ledger: Cf_Ledger
 
+// Counts catalog refresh attempts on this thread for native regression diagnostics.
+@(private, thread_local)
+catalog_refresh_count: u64
+
 @(private)
 cf_ledger_snapshot :: proc() -> Cf_Ledger {
 	return cf_ledger
@@ -164,6 +169,8 @@ Font_Entry :: struct {
 @(private)
 Native_Fonts :: struct {
 	allocator: A,
+	catalog:   ^fc.Catalog,
+	selection: fc.Selection,
 	family:    string,
 	base:      rawptr,
 	base_size: f32,
@@ -255,86 +262,135 @@ native_fonts_destroy :: proc(nf: ^Native_Fonts) {
 	nf^ = {}
 }
 
-// pick_family implements the CSS-style fallback of a family list: the first
-// name that CoreText resolves to a face of that very family wins; when none
-// does (generic names, absent families) the first name is used and CoreText's
-// own fallback applies. Only the allocator can fail.
+// verify_native_name checks a CoreText family name against the catalog
+// ticket with the identical key operation (never equal_fold): the name must
+// resolve to the very entry the selection holds.
 @(private)
-pick_family :: proc(names: []string, a: A) -> (int, Error) {
-	if len(names) < 2 {
-		return 0, .None
+verify_native_name :: proc(nf: ^Native_Fonts, name: string) -> Error {
+	if nf.catalog == nil {
+		return .Native
 	}
-	for name, index in names {
-		font := create_base_font(name, 12)
-		if font == nil {
-			continue
-		}
-		reference := cf_made(rawptr(CT.FontCopyFamilyName(CT.FontRef(font))))
-		cf_release(font)
-		resolved, err := cf_to_owned(reference, a)
-		cf_release(reference)
-		if err == .Out_Of_Memory {
-			return 0, err
-		}
-		if err != .None {
-			continue
-		}
-		matched := strings.equal_fold(resolved, name)
-		if len(resolved) > 0 {
-			delete(resolved, a)
-		}
-		if matched {
-			return index, .None
-		}
+	got, found, err := fc.lookup(nf.catalog, name)
+	if err != .None {
+		return fc_error(err)
 	}
-	return 0, .None
+	if !found || got.index != nf.selection.index {
+		return .Native
+	}
+	return .None
 }
 
-// native_fonts_init resolves the family list of the style (first name, else the
-// system UI face) and creates the base font. `a` must outlive nf.
+// verify_native_family checks the family CoreText actually resolved for a
+// font against the selection. System selections are not checked.
 @(private)
-native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A) -> Error {
+verify_native_family :: proc(nf: ^Native_Fonts, font: rawptr) -> Error {
+	if nf.selection.kind != .Installed {
+		return .None
+	}
+	reference := cf_made(rawptr(CT.FontCopyFamilyName(CT.FontRef(font))))
+	if reference == nil {
+		return .Native
+	}
+	resolved, err := cf_to_owned(reference, nf.allocator)
+	cf_release(reference)
+	if err != .None {
+		return err
+	}
+	verr := verify_native_name(nf, resolved)
+	if len(resolved) > 0 {
+		delete(resolved, nf.allocator)
+	}
+	return verr
+}
+
+// native_fonts_init resolves the style through the workspace catalog and
+// creates the base font. Numeric and UTF-8 preflight runs before any lazy
+// catalog refresh, so an invalid request never enumerates system fonts.
+// System bypasses the catalog with the same numeric policy. `a` must
+// outlive nf; the catalog is owned by the workspace (never by nf).
+@(private)
+native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A, catalog: ^fc.Catalog) -> Error {
 	nf^ = {}
 	nf.allocator = a
+	nf.catalog = catalog
 	nf.base_size = spec.size
 	nf.tracking = spec.tracking
-	nf.fonts = make([dynamic]Font_Entry, 0, 0, a)
-	nf.faces = make([dynamic]rawptr, 0, 0, a)
+	switch spec.family.kind {
+	case .System, .Sans, .Serif, .Mono, .Named:
+	case:
+		return .Invalid_Data
+	}
+	if !finite32(spec.size) || !(spec.size > 0) || spec.size > 4096 {
+		return .Invalid_Data
+	}
+	if !finite32(spec.weight) || !finite32(spec.tracking) || !finite32(spec.line_height) {
+		return .Invalid_Data
+	}
+	height := t.resolved_line_height(spec)
+	if !finite32(height) || !(height > 0) {
+		return .Invalid_Data
+	}
 	raw, present, status := t.family_list_for_slot(spec.family)
 	if status != .Ok {
-		native_fonts_destroy(nf)
 		return .Invalid_Utf8
 	}
 	if present {
-		list, list_status := t.parse_font_family_list(raw, a)
-		if list_status != .Ok {
-			native_fonts_destroy(nf)
-			if list_status == .Allocation_Failed {
-				return .Out_Of_Memory
+		if len(raw) > 64 * 1024 {
+			return .Overflow
+		}
+		for i in 0 ..< len(raw) {
+			if raw[i] == 0 {
+				return .Invalid_Data
 			}
+		}
+	}
+	nf.fonts = make([dynamic]Font_Entry, 0, 0, a)
+	nf.faces = make([dynamic]rawptr, 0, 0, a)
+	if present {
+		if catalog == nil {
+			native_fonts_destroy(nf)
 			return .Invalid_Data
 		}
-		if len(list.names) > 0 {
-			chosen, pick_err := pick_family(list.names, a)
-			if pick_err != .None {
-				t.destroy_family_list(&list)
+		if !fc.snapshot(catalog).ready {
+			catalog_refresh_count += 1
+			if rerr := fc.refresh(catalog, a); rerr != .None {
 				native_fonts_destroy(nf)
-				return pick_err
+				return fc_error(rerr)
 			}
-			cloned, clone_err := strings.clone(list.names[chosen], a)
+		}
+		sel, serr := fc.resolve(catalog, spec, {}, a)
+		if serr != .None {
+			native_fonts_destroy(nf)
+			return fc_error(serr)
+		}
+		nf.selection = sel
+		if sel.kind == .Installed {
+			canonical, rerr := fc.read(catalog, sel)
+			if rerr != .None {
+				native_fonts_destroy(nf)
+				return fc_error(rerr)
+			}
+			cloned, clone_err := strings.clone(canonical, a)
 			if clone_err != nil {
-				t.destroy_family_list(&list)
 				native_fonts_destroy(nf)
 				return .Out_Of_Memory
 			}
 			nf.family = cloned
 		}
-		t.destroy_family_list(&list)
+	} else {
+		nf.selection = fc.Selection{
+			kind = .System, size = spec.size, weight = clamped_css_weight(spec.weight),
+			italic = spec.italic, tracking = spec.tracking, line_height = spec.line_height,
+		}
 	}
 	nf.base = create_base_font(nf.family, f64(spec.size))
 	if nf.base == nil {
 		native_fonts_destroy(nf)
 		return .Native
+	}
+	if verr := verify_native_family(nf, nf.base); verr != .None {
+		native_fonts_destroy(nf)
+		return verr
 	}
 	nf.ready = true
 	return .None
@@ -366,6 +422,10 @@ font_for :: proc(nf: ^Native_Fonts, size: f32, bold, italic: bool) -> (rawptr, E
 			cf_release(sized)
 			font = traited
 		}
+	}
+	if verr := verify_native_family(nf, font); verr != .None {
+		cf_release(font)
+		return nil, verr
 	}
 	if !push(&nf.fonts, Font_Entry{size, bold, italic, font}) {
 		cf_release(font)
@@ -642,6 +702,12 @@ native_segment_begin :: proc(
 	line_err := gt.line_init(&line, native_text, nf.family, f64(nf.base_size), nf.allocator)
 	if line_err != .None {
 		return gekko_error(line_err)
+	}
+	if nf.selection.kind == .Installed {
+		if verr := verify_native_name(nf, line.family); verr != .None {
+			gt.line_destroy(&line)
+			return verr
+		}
 	}
 	for stop in gt.line_stops(&line) {
 		if stop.utf16_offset < 0 {
