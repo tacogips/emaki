@@ -24,7 +24,7 @@ Checked against:
 Executed in the foreground through terminal exit (all exit `0`):
 - Pinned Odin: `dev-2026-12-nightly:709b1cf`; pinned Quint: `0.35.0`
 - `.raven/raven lean prove odin/video_host/proofs/VideoHost.lean`:
-  - `axiom audit ok: odin/video_host/proofs/VideoHost.lean (178 declarations, 76 theorems, only propext/Classical.choice/Quot.sound)` (matches `/Volumes/Samsung SSD/builds/raven/video-host-5f9d5816fc518d56/video-host-prove.log`)
+  - `axiom audit ok: odin/video_host/proofs/VideoHost.lean (178 declarations, 76 theorems, only propext/Classical.choice/Quot.sound)` (matches `$(.raven/raven home)/video-host-prove.log`)
 - `.raven/raven quint check odin/video_host/host.qnt`: exit `0`
 - `mise exec -- quint test odin/video_host/host.qnt`: 8/8 passing (`earlyTest`, `reuseTest`, `staleTest`, `lostTokenTest`, `delayedTest`, `stickyTest`, `quarantineTest`, `discardDebtTest`)
 - `quint run host.qnt --backend rust --init init --step step --invariant safe --seed 12345 --max-samples 100 --n-traces 100 --max-steps 60` in a private temporary directory under `.raven/raven home`:
