@@ -575,20 +575,20 @@ class PreflightTests(unittest.TestCase):
             path = Path(name)
             result = self.run_check(path)
             self.assertNotEqual(result.returncode, 0)
-            self.assertTrue('integrated verification is not implemented' in result.stderr or
-                            'Lean proof audit failed' in result.stderr or
-                            'Lean notification control failed or inputs changed' in result.stderr or
-                            'vector control failed or inputs changed' in result.stderr or
-                            'Quint inventory failed or inputs changed' in result.stderr or
-                            'detached replay failed or inputs changed' in result.stderr or
-                            'test stage failed, had diagnostics, or inventory changed' in result.stderr or
-                            'Quint inputs or built Raven executable missing' in result.stderr)
-            if 'Lean proof audit failed' in result.stderr:
+            stage_failures = ('Lean proof audit or mutation controls failed',
+                              'vector control failed or inputs changed',
+                              'Quint inventory failed or inputs changed',
+                              'detached replay failed or inputs changed',
+                              'test stage failed, had diagnostics, or inventory changed',
+                              'dependency or visibility checks failed',
+                              'native compilation, tests, or window smoke failed',
+                              'production mutation inventory incomplete or controls failed',
+                              'editor regression stage failed, had diagnostics, or inventory changed',
+                              'stage logs incomplete; no manifest published')
+            self.assertTrue(any(message in result.stderr for message in stage_failures),
+                            result.stderr)
+            if 'Lean proof audit or mutation controls failed' in result.stderr:
                 self.assertTrue((path / 'lean/lean-proof.log').is_file())
-                self.assertFalse((path / 'manifest.json').exists())
-                return
-            if 'Lean notification control failed' in result.stderr:
-                self.assertIn('exit 1', (path / 'lean.log').read_text())
                 self.assertFalse((path / 'manifest.json').exists())
                 return
             if 'vector control failed' in result.stderr:
@@ -1025,25 +1025,30 @@ class PreflightTests(unittest.TestCase):
                     else:
                         dependency.write_text('changed')
                     return ('controls passed', 0)
-                with mock.patch.object(checker, 'ROOT', root), \
-                     mock.patch.object(checker, 'run_stage', side_effect=run), \
-                     mock.patch.object(checker, 'owner_rollback_control', return_value=True), \
-                     mock.patch.object(checker, 'finished_stream_control', return_value=True), \
-                     mock.patch.object(checker, 'wrong_id_control', return_value=True), \
-                     mock.patch.object(checker, 'whitespace_control', return_value=True), \
-                     mock.patch.object(checker, 'missing_pane_control', return_value=True), \
-                     mock.patch.object(checker, 'gutter_boundary_control', return_value=True), \
-                     mock.patch.object(checker, 'native_mutation_compile_stage', return_value=True), \
-                     mock.patch.object(checker, 'native_mutation_execute_stage', return_value=True), \
-                     mock.patch.multiple(checker, history_pixel_clip_control=mock.Mock(return_value=True), frame_notification_control=mock.Mock(return_value=True), retirement_control=mock.Mock(return_value=True)), \
-                     mock.patch.object(checker, 'key_equivalent_control', return_value=True), \
-                     mock.patch.object(checker, 'candidate_clip_control', return_value=True), \
-                     mock.patch.object(checker, 'native_candidate_validation_control', return_value=True), \
-                     mock.patch.object(checker, 'command_composition_control', return_value=True), \
-                     mock.patch.object(checker, 'terminal_probe_control', return_value=True), \
-                     mock.patch.object(checker, 'restored_frame_control', return_value=True), \
-                     mock.patch.multiple(checker, empty_history_focus_control=mock.Mock(return_value=True), caret_reveal_control=mock.Mock(return_value=True), visible_history_frame_control=mock.Mock(return_value=True), final_release_control=mock.Mock(return_value=True), editor_focus_redraw_control=mock.Mock(return_value=True), strip_cache_control=mock.Mock(return_value=True)):
+                control_names = ('owner_rollback_control', 'finished_stream_control',
+                                 'wrong_id_control', 'whitespace_control',
+                                 'missing_pane_control', 'gutter_boundary_control',
+                                 'history_pixel_clip_control', 'frame_notification_control',
+                                 'retirement_control', 'key_equivalent_control',
+                                 'candidate_clip_control', 'native_candidate_validation_control',
+                                 'terminal_probe_control', 'command_composition_control',
+                                 'restored_frame_control', 'empty_history_focus_control',
+                                 'caret_reveal_control', 'visible_history_frame_control',
+                                 'final_release_control', 'editor_focus_redraw_control',
+                                 'strip_cache_control')
+                patchers = [mock.patch.object(checker, 'ROOT', root),
+                            mock.patch.object(checker, 'run_stage', side_effect=run),
+                            mock.patch.object(checker, 'native_mutation_compile_stage', return_value=True),
+                            mock.patch.object(checker, 'native_mutation_execute_stage', return_value=True)]
+                patchers += [mock.patch.object(checker, name, return_value=True)
+                             for name in control_names]
+                for patcher in patchers:
+                    patcher.start()
+                try:
                     self.assertFalse(checker.mutation_stage(stage))
+                finally:
+                    for patcher in reversed(patchers):
+                        patcher.stop()
                 self.assertIn('inputs unchanged: False', (root / 'mutations.log').read_text())
 
     def test_editor_stage_requires_all_clean_exact_summaries(self):
@@ -1052,15 +1057,38 @@ class PreflightTests(unittest.TestCase):
         spec.loader.exec_module(checker)
         def good(count):
             return ('Memory tracking is enabled\nFinished %s tests in 1ms. All tests were successful.\n' % count, 0)
-        baseline = [good(n) for n in (69, 31, 92, 102, 6) * 2]
-        cases = [(baseline, True)]
+        def good_document_view(count):
+            return (good(count)[0] + 'document_view vectors: compared extend=900 localize=700 anchor=2100\n', 0)
+        # Call order: document_view olean, oracle, then ten test inventories
+        # (document-view first in each build).
+        preamble = [('olean ok\n', 0), ('extend 1 2 3\nlocalize 1 2 3\nanchor 1 2 3\n', 0)]
+        counts = (69, 31, 92, 102, 6) * 2
+        baseline = [good_document_view(counts[0])] + [good(n) for n in counts[1:5]] + \
+                   [good_document_view(counts[5])] + [good(n) for n in counts[6:]]
+        cases = [(preamble + baseline, True)]
         for index in range(len(baseline)):
             for bad in [('failed', 1), good(0),
                         (baseline[index][0] + 'warning: bad\n', 0),
                         (baseline[index][0] * 2, 0), ('timed out', 1)]:
                 results = baseline.copy()
                 results[index] = bad
-                cases.append((results, False))
+                cases.append((preamble + results, False))
+        # A document-view run without the vector comparison marker fails
+        # even when its count, status and tracking are clean.
+        for index in (0, 5):
+            results = baseline.copy()
+            results[index] = good(counts[index])
+            cases.append((preamble + results, False))
+            results = baseline.copy()
+            results[index] = (good(counts[index])[0] + 'document_view vectors: not provided\n', 0)
+            cases.append((preamble + results, False))
+        # Oracle generation failures fail closed in every form.
+        for bad_oracle in [('oracle failed\n', 1), ('timed out', None),
+                           ('extend 1\nlocalize 1\n', 0),
+                           ('extend 1\nextend 1\nlocalize 1\nanchor 1\n', 0)]:
+            cases.append(([preamble[0], bad_oracle] + baseline, False))
+        for bad_olean in [('olean failed\n', 1), ('timed out', None)]:
+            cases.append(([bad_olean, preamble[1]] + baseline, False))
         for results, expected in cases:
             with self.subTest(results=results):
                 with tempfile.TemporaryDirectory(prefix='editor-stage-', dir=RAVEN) as name:
@@ -1068,9 +1096,9 @@ class PreflightTests(unittest.TestCase):
                     stage.mkdir()
                     with mock.patch.object(checker, 'run_stage', side_effect=results) as run:
                         self.assertEqual(checker.editor_stage(stage), expected)
-                    self.assertEqual(run.call_count, 10)
+                    self.assertEqual(run.call_count, 12)
                     self.assertTrue(all('-define:ODIN_TEST_INLINE=true' in call.args[0]
-                                        for call in run.call_args_list))
+                                        for call in run.call_args_list[2:]))
                     self.assertIn('inputs unchanged: True', (Path(name) / 'editor.log').read_text())
 
     def test_rejects_nonempty_and_symlinked_evidence(self):

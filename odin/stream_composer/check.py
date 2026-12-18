@@ -732,15 +732,43 @@ def editor_fingerprint():
 def editor_stage(stage):
     """Run the reviewed component and integration inventories in both builds."""
     before = editor_fingerprint()
-    # The document_view Lean-vector comparison needs a generated vector file;
-    # it is covered end-to-end by verify:document-view (odin/document_view/
-    # check.py) in the regression suite, not by this inventory run. If the
-    # caller supplies DOCUMENT_VIEW_VECTORS it is forwarded to the test.
-    vector_note = ('document_view vectors: DOCUMENT_VIEW_VECTORS=' +
-                   os.environ.get('DOCUMENT_VIEW_VECTORS', 'unset') +
-                   ' (vector comparison covered by verify:document-view)')
-    lines = ['input sha256: ' + repr(before), vector_note]
+    lines = ['input sha256: ' + repr(before)]
     ok = True
+    # Generate the document_view Lean oracle vectors in this stage and pass
+    # them to the document_view tests. A run that reports vectors as not
+    # provided, or with a zero family count, fails below; the comparison is
+    # never silently skipped.
+    dv_proofs = ROOT / 'odin/document_view/proofs'
+    dv_olean = stage / 'document-view-olean'
+    dv_olean.mkdir(exist_ok=True)
+    dv_env = os.environ.copy()
+    dv_env.update(RAVEN_LEAN_SRC=str(dv_proofs), RAVEN_LEAN_OLEAN=str(dv_olean),
+                  LEAN_PATH=str(dv_olean), RAVEN_LEAN_OUT=str(stage / 'document-view-lean-out'))
+    olean_command = [str(ROOT / '.raven/raven'), 'lean', 'olean', str(dv_proofs / 'Verified.lean')]
+    output, status = run_stage(olean_command, 1200, env=dv_env)
+    lines += ['command: ' + repr(olean_command), output, 'exit ' + str(status)]
+    if status != 0 or re.search(r'(?i)\b(warning|error|sorry|admit|unavailable|skipped)\b|xcodebuild|mise WARN', output):
+        ok = False
+    oracle_command = ['mise', 'exec', '--', 'lean', '-DwarningAsError=true', '--run', str(dv_proofs / 'Oracle.lean')]
+    output, status = run_stage(oracle_command, 1200, env=dv_env)
+    lines += ['command: ' + repr(oracle_command), output, 'exit ' + str(status)]
+    vector_rows = [ln for ln in output.splitlines()
+                   if ln.split(' ', 1)[0] in ('extend', 'localize', 'anchor')]
+    vectors_path = stage / 'document-view-vectors.txt'
+    vectors_ok = (status == 0 and len(vector_rows) == len(output.splitlines()) and
+                  {ln.split(' ', 1)[0] for ln in vector_rows} == {'extend', 'localize', 'anchor'} and
+                  len(set(vector_rows)) == len(vector_rows) and
+                  not re.search(r'(?i)\b(warning|error|sorry|admit|unavailable|skipped)\b|xcodebuild|mise WARN', output))
+    if vectors_ok:
+        vectors_path.write_text('\n'.join(vector_rows) + '\n')
+        lines.append('document_view vectors: rows=' + str(len(vector_rows)) +
+                     ' sha256=' + hashlib.sha256(vectors_path.read_bytes()).hexdigest())
+    else:
+        lines.append('document_view vectors: generation failed')
+        ok = False
+    test_env = os.environ.copy()
+    if vectors_ok:
+        test_env['DOCUMENT_VIEW_VECTORS'] = str(vectors_path)
     flags = ['-collection:emaki=odin', '-vet', '-define:ODIN_TEST_THREADS=1',
              '-define:ODIN_TEST_INLINE=true',
              '-define:ODIN_TEST_TRACK_MEMORY=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true']
@@ -752,16 +780,23 @@ def editor_stage(stage):
                                      ('integration', 'tests/editor_integration', 6)):
             command = ['mise', 'exec', '--', 'odin', 'test', package, *flags, *options,
                        '-out:' + str(stage / (name + '-' + mode))]
-            output, status = run_stage(command, 1200)
+            output, status = run_stage(command, 1200,
+                                       env=test_env if name == 'document-view' else None)
             lines += ['command: ' + repr(command), output, 'exit ' + str(status)]
             summaries = re.findall(r'Finished (\d+) tests in .*? All tests were successful\.', output)
             valid = (status == 0 and summaries == [str(count)] and
                      'Memory tracking is enabled' in output and
                      not re.search(r'(?i)\b(skip(?:ped)?|warning|error|unavailable|leak|bad free)\b|xcodebuild|mise WARN', output))
+            if name == 'document-view':
+                compared = re.search(r'document_view vectors: compared extend=(\d+) localize=(\d+) anchor=(\d+)', output)
+                valid = (valid and vectors_ok and compared is not None and
+                         all(int(n) > 0 for n in compared.groups()) and
+                         'document_view vectors: not provided' not in output)
             if not valid:
                 ok = False
     unchanged = before == editor_fingerprint()
     lines.append('inputs unchanged: ' + str(unchanged))
+    lines += tool_versions_lines()
     (stage.parent / 'editor.log').write_text('\n'.join(lines) + '\n')
     return ok and unchanged
 
