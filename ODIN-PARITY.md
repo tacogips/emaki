@@ -158,7 +158,7 @@ the referenced suites.
 - [ ] `crates/emaki-gpui/src/kit/stream_composer.rs`
 - [x] `crates/emaki-gpui/src/kit/text_cache.rs` → [Odin](odin/text_cache/) · [integration](odin/rich_layout/cache.odin) · [tests](odin/text_cache/tests.md) · [review](odin/text_cache/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/text_element.rs`
-- [ ] `crates/emaki-gpui/src/kit/vim_status.rs`
+- [x] `crates/emaki-gpui/src/kit/vim_status.rs` → [status line](odin/vim_status/line.odin) · [theme](odin/vim_status/theme.odin) · [bar](odin/vim_status/presenter.odin) · [format tests](odin/vim_status/line_test.odin) · [native pixel tests](odin/mac/vim_status_pixels_test.odin) · [review](odin/vim_status/review.md) · [reveal review](odin/vim_status/reveal_review.md)
 - [ ] `crates/emaki-gpui/src/kit/widgets.rs`
 - [ ] `crates/emaki-gpui/src/lib.rs`
 - [ ] `crates/emaki-gpui/src/main.rs`
