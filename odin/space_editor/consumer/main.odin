@@ -149,8 +149,11 @@ main :: proc() {
 	fr, fst2 := se.frame(&h, recs, paints, spans, works)
 	check_st(fst2, "frame")
 	check(len(fr.paint) >= 2, "overlap paint has both planes")
+	// Paint is back-to-front: beta (z = 10) is strictly in front of
+	// root (z = 0), so beta must be the later of the pair in paint
+	// and therefore the foremost plane. Anything else is a failure,
+	// never a reason to edit the back document instead.
 	front_key := root_key
-	// Paint is back-to-front: the later of the overlapping pair wins.
 	for hd in fr.paint {
 		if u64(hd) == beta_key.serial {
 			front_key = beta_key
@@ -158,6 +161,7 @@ main :: proc() {
 			front_key = root_key
 		}
 	}
+	check(front_key == beta_key, "beta is the foremost plane in the overlap")
 	// Cross-check with a real pick through down(): the click lands on the
 	// front plane's panel point and focuses it.
 	front_pt := client_of(&h, front_key, 20, 10)
@@ -235,28 +239,28 @@ main :: proc() {
 	check(focus_serial(&h) == 0, "background tap blurred")
 
 	// Touch order A: editor first, second touch cancels capture, pinch.
-	tp1 := client_of(&h, beta_key, 10, 10)
+	// Use a beta-only point (panel x = 180 is past root's right edge)
+	// so the first touch must land on beta regardless of paint order.
+	tp1 := client_of(&h, beta_key, 180, 10)
 	check_st(se.touch_begin(&h, 11, tp1), "touch1 on editor")
 	check(focus_serial(&h) == beta_key.serial, "touch1 focused beta")
 	touch_inter, _ := se.interaction(&h)
-	if touch_inter.pointer == 11 {
-		check_st(se.touch_begin(&h, 12, space.Vec2{400, 300}), "touch2 starts pinch")
-		check(owner_serial(&h) == 0, "second touch cancelled editor capture")
-		check(focus_serial(&h) == beta_key.serial, "capture cancel kept focus")
-		cam_t1 := camera_of(&h)
-		check_st(se.touch_move(&h, 11, space.Vec2{tp1.x + 80, tp1.y}), "pinch move")
-		check(camera_of(&h).distance != cam_t1.distance, "pinch zoomed")
-		check_st(se.touch_end(&h, 11, space.Vec2{tp1.x + 80, tp1.y}), "pinch first lift")
-		cam_t2 := camera_of(&h)
-		check_st(se.touch_move(&h, 12, space.Vec2{700, 300}), "survivor move consumed")
-		check(camera_of(&h).distance == cam_t2.distance, "survivor produced no camera move")
-		check_st(se.touch_end(&h, 12, space.Vec2{700, 300}), "survivor lift")
-	} else {
-		// No drag captured on the first touch: lift it and continue. The
-		// pinch assertions above are the directed touch-order witness in
-		// the test suite; here a focus-only touch must still lift cleanly.
-		check_st(se.touch_end(&h, 11, tp1), "touch1 lift")
-	}
+	// The editor-first witness is unconditional: the first touch
+	// must capture beta under pointer 11 before the second touch
+	// cancels that capture and starts the pinch. No capture means
+	// the consumer fails here, never skips the pinch checks.
+	check(touch_inter.pointer == 11 && touch_inter.owner.serial == beta_key.serial, "touch1 captured beta dragging")
+	check_st(se.touch_begin(&h, 12, space.Vec2{400, 300}), "touch2 starts pinch")
+	check(owner_serial(&h) == 0, "second touch cancelled editor capture")
+	check(focus_serial(&h) == beta_key.serial, "capture cancel kept focus")
+	cam_t1 := camera_of(&h)
+	check_st(se.touch_move(&h, 11, space.Vec2{tp1.x + 80, tp1.y}), "pinch move")
+	check(camera_of(&h).distance != cam_t1.distance, "pinch zoomed")
+	check_st(se.touch_end(&h, 11, space.Vec2{tp1.x + 80, tp1.y}), "pinch first lift")
+	cam_t2 := camera_of(&h)
+	check_st(se.touch_move(&h, 12, space.Vec2{700, 300}), "survivor move consumed")
+	check(camera_of(&h).distance == cam_t2.distance, "survivor produced no camera move")
+	check_st(se.touch_end(&h, 12, space.Vec2{700, 300}), "survivor lift")
 
 	// Touch order B: background first, third finger ignored.
 	cam_u1 := camera_of(&h)
@@ -403,11 +407,26 @@ main :: proc() {
 	snap.host_snap.version = 1
 	check_live_state(&h, root_key, epoch_saved, root_text_saved, conn_saved)
 
-	// Over-capacity load into a smaller host is Full and changes nothing.
+	// Over-capacity load into a smaller, populated host/map is Full
+	// and changes nothing there: the small host's own panel, epoch
+	// and graph survive both the host load and the map load.
 	h2: se.Host
 	check_st(se.init(&h2, context.allocator, se.Capacities{planes = 1, links = 1, spans = 4}, cam, vp, style), "init small host")
+	m2: se.Map
+	check_st(se.map_init(&m2, &h2, context.allocator, 1, 4), "map_init small map")
+	small_root, small_st := se.map_add(&m2, {}, "smallroot", false)
+	check_st(small_st, "populate small map")
+	small_epoch, _ := se.current_epoch(&h2)
 	full_st := se.load(&h2, &snap.host_snap)
-	check(full_st == .Full, "over-capacity load is Full")
+	check(full_st == .Full, "over-capacity host load is Full")
+	model_st := se.map_load(&m2, &snap)
+	check(model_st == .Full, "over-capacity map load is Full")
+	small_epoch_after, _ := se.current_epoch(&h2)
+	check(small_epoch_after == small_epoch, "small host epoch unchanged after Full loads")
+	check(committed(&h2, small_root) == "smallroot", "populated small host text unchanged after Full loads")
+	small_n, _ := se.map_count(&m2)
+	check(small_n == 1, "populated small map count unchanged after Full loads")
+	se.map_destroy(&m2)
 	check_st(se.close(&h2), "close small host")
 	check_live_state(&h, root_key, epoch_saved, root_text_saved, conn_saved)
 

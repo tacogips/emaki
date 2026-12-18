@@ -146,7 +146,7 @@ check_token :: proc(st: ^Storage, token: Token) -> Status {
 }
 
 map_panel_point :: proc(st: ^Storage, b: ^Binding, point: space.Vec2) -> (space.Vec2, Status) {
-	if !bounded(point.x) || !bounded(point.y) {
+	if !panel_point_ok(point) {
 		return {}, .Invalid
 	}
 	local := local_from_panel(b.body, point)
@@ -177,22 +177,34 @@ clip_panel_rect :: proc(r: rl.Rect, pw, ph: f64) -> (rl.Rect, bool) {
 	return rl.Rect{left, top, right - left, bottom - top}, true
 }
 
-quad_of :: proc(st: ^Storage, b: ^Binding, r: rl.Rect) -> (Quad, bool) {
+// quad_of maps all four corners separately and propagates the
+// first mapping status, so a hidden plane reports Hidden instead
+// of collapsing to an empty quad or a Miss.
+quad_of :: proc(st: ^Storage, b: ^Binding, r: rl.Rect) -> (Quad, Status) {
 	x := f64(r.x)
 	y := f64(r.y)
 	w := f64(r.w)
 	h := f64(r.h)
 	tl, e1 := map_panel_point(st, b, space.Vec2{x, y})
+	if e1 != .Ok {
+		return {}, e1
+	}
 	tr, e2 := map_panel_point(st, b, space.Vec2{x + w, y})
+	if e2 != .Ok {
+		return {}, e2
+	}
 	br, e3 := map_panel_point(st, b, space.Vec2{x + w, y + h})
+	if e3 != .Ok {
+		return {}, e3
+	}
 	bl, e4 := map_panel_point(st, b, space.Vec2{x, y + h})
-	if e1 != .Ok || e2 != .Ok || e3 != .Ok || e4 != .Ok {
-		return {}, false
+	if e4 != .Ok {
+		return {}, e4
 	}
 	q := Quad{tl = tl, tr = tr, br = br, bl = bl}
 	q.min = space.Vec2{min(min(tl.x, tr.x), min(br.x, bl.x)), min(min(tl.y, tr.y), min(br.y, bl.y))}
 	q.max = space.Vec2{max(max(tl.x, tr.x), max(br.x, bl.x)), max(max(tl.y, tr.y), max(br.y, bl.y))}
-	return q, true
+	return q, .Ok
 }
 
 geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, marked_out: []Quad) -> (Geometry_Out, Status) {
@@ -209,6 +221,16 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 		return {}, lst
 	}
 	b := &st.bindings[idx]
+	plane, gst := space.get(&st.scene, b.handle)
+	if gst != .Ok {
+		return {}, map_space(gst)
+	}
+	// Hidden takes precedence over absent fragments: a hidden plane
+	// whose rects are all clipped away must still report Hidden,
+	// not an empty Ok geometry.
+	if !plane.visible {
+		return {}, .Hidden
+	}
 	if e := re.layout(&b.panel); e != .None {
 		return {}, map_panel(host, e)
 	}
@@ -216,44 +238,63 @@ geometry :: proc(host: ^Host, key: Key, token: Token, selection_out: []Quad, mar
 	if !ok {
 		return {}, .Miss
 	}
-	plane, gst := space.get(&st.scene, b.handle)
-	if gst != .Ok {
-		return {}, map_space(gst)
-	}
 	pw, ph := panel_size(b.body, plane)
 	out: Geometry_Out
+	// Visible-rect counts, so a too-small caller buffer is an
+	// explicit Full instead of a silent truncation. A nil buffer
+	// means the caller declined that output entirely.
+	sel_need := 0
+	mark_need := 0
 	for row in view.rows {
 		if row.caret.present && !out.caret_valid {
 			if cr, cok := clip_panel_rect(row.caret.value, pw, ph); cok {
-				if q, qok := quad_of(st, b, cr); qok {
+				q, qst := quad_of(st, b, cr)
+				if qst == .Hidden {
+					return {}, .Hidden
+				}
+				if qst == .Ok {
 					out.caret = q
 					out.caret_valid = true
 				}
 			}
 		}
 		for sr in row.selection {
-			if out.selection_count >= len(selection_out) {
-				break
-			}
 			if cr, cok := clip_panel_rect(sr, pw, ph); cok {
-				if q, qok := quad_of(st, b, cr); qok {
-					selection_out[out.selection_count] = q
-					out.selection_count += 1
+				q, qst := quad_of(st, b, cr)
+				if qst == .Hidden {
+					return {}, .Hidden
+				}
+				if qst == .Ok {
+					if sel_need < len(selection_out) {
+						selection_out[sel_need] = q
+					}
+					sel_need += 1
 				}
 			}
 		}
 		for mr in row.marked {
-			if out.marked_count >= len(marked_out) {
-				break
-			}
 			if cr, cok := clip_panel_rect(mr, pw, ph); cok {
-				if q, qok := quad_of(st, b, cr); qok {
-					marked_out[out.marked_count] = q
-					out.marked_count += 1
+				q, qst := quad_of(st, b, cr)
+				if qst == .Hidden {
+					return {}, .Hidden
+				}
+				if qst == .Ok {
+					if mark_need < len(marked_out) {
+						marked_out[mark_need] = q
+					}
+					mark_need += 1
 				}
 			}
 		}
 	}
+	if selection_out != nil && sel_need > len(selection_out) {
+		return {}, .Full
+	}
+	if marked_out != nil && mark_need > len(marked_out) {
+		return {}, .Full
+	}
+	out.selection_count = sel_need if selection_out != nil else 0
+	out.marked_count = mark_need if marked_out != nil else 0
 	return out, .Ok
 }
 
@@ -274,6 +315,26 @@ ime_bounds :: proc(host: ^Host, key: Key, token: Token, units: rc.UTF16_Range) -
 		return {}, .Invalid
 	}
 	b := &st.bindings[idx]
+	plane, gst := space.get(&st.scene, b.handle)
+	if gst != .Ok {
+		return {}, map_space(gst)
+	}
+	// Hidden outranks Miss: a hidden plane reports Hidden even when
+	// the requested range is out of range or scrolled off, instead
+	// of falling through to the bounds query and reporting Miss.
+	if !plane.visible {
+		return {}, .Hidden
+	}
+	// A range starting beyond the active text has no fragment: the
+	// underlying query clamps it to an end caret, which would falsely
+	// report a hit for absent text.
+	active := rc.text(&b.panel.cmds)
+	if b.panel.comp.active {
+		active = rc.text(&b.panel.preview)
+	}
+	if units.from > rc.byte_to_utf16(active, uint(len(active))) {
+		return {}, .Miss
+	}
 	if e := re.layout(&b.panel); e != .None {
 		return {}, map_panel(host, e)
 	}
@@ -281,17 +342,16 @@ ime_bounds :: proc(host: ^Host, key: Key, token: Token, units: rc.UTF16_Range) -
 	if !ok {
 		return {}, .Miss
 	}
-	plane, gst := space.get(&st.scene, b.handle)
-	if gst != .Ok {
-		return {}, map_space(gst)
-	}
 	pw, ph := panel_size(b.body, plane)
 	cr, cok := clip_panel_rect(r, pw, ph)
 	if !cok {
 		return {}, .Miss
 	}
-	q, qok := quad_of(st, b, cr)
-	if !qok {
+	q, qst := quad_of(st, b, cr)
+	if qst == .Hidden {
+		return {}, .Hidden
+	}
+	if qst != .Ok {
 		return {}, .Miss
 	}
 	return q, .Ok

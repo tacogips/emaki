@@ -9,6 +9,7 @@ import "core:testing"
 import space "../space"
 import re "../rich_editor"
 import rc "../rich_commands"
+import rl "../rich_layout"
 import typography "../typography"
 
 t_style :: proc(t: ^testing.T) -> (re.Style, bool) {
@@ -35,6 +36,7 @@ t_close :: proc(got, want, eps: f64) -> bool {
 	return abs(got - want) <= eps
 }
 
+@(test)
 test_coordinate_witness :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -122,6 +124,7 @@ t_two_panels :: proc(t: ^testing.T, h: ^Host) -> (Key, Key, bool) {
 	return k1, k2, ok
 }
 
+@(test)
 test_focus_mark_commit_reuse :: proc(t: ^testing.T) {
 	h: Host
 	k1, k2, ok := t_two_panels(t, &h)
@@ -182,6 +185,7 @@ client_of_t :: proc(t: ^testing.T, h: ^Host, key: Key, x, y: f64) -> space.Vec2 
 	return p
 }
 
+@(test)
 test_geometry_stale_frame_and_ime :: proc(t: ^testing.T) {
 	h: Host
 	style, sok := t_style(t)
@@ -213,6 +217,7 @@ test_geometry_stale_frame_and_ime :: proc(t: ^testing.T) {
 	testing.expect_value(t, ist, Status.Stale_Frame)
 }
 
+@(test)
 test_busy_teardown :: proc(t: ^testing.T) {
 	h: Host
 	style, sok := t_style(t)
@@ -292,6 +297,7 @@ attempt_sweep :: proc(fail_at: int, style: re.Style) -> bool {
 	return ok
 }
 
+@(test)
 test_allocation_sweep :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -311,6 +317,7 @@ test_allocation_sweep :: proc(t: ^testing.T) {
 	testing.expect(t, attempt_sweep(0, style), "clean retry after allocation sweep")
 }
 
+@(test)
 test_map_and_snapshot_reject :: proc(t: ^testing.T) {
 	h: Host
 	style, sok := t_style(t)
@@ -365,6 +372,7 @@ test_map_and_snapshot_reject :: proc(t: ^testing.T) {
 // camera distance, perspective by view depth; body transform is
 // local = panel * units + (left, top)) rather than from production helpers.
 
+@(test)
 test_independent_coordinate_roundtrip :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -442,6 +450,7 @@ test_independent_coordinate_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, nst2, Status.Invalid)
 }
 
+@(test)
 test_independent_body_rejections :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -479,6 +488,7 @@ test_independent_body_rejections :: proc(t: ^testing.T) {
 	testing.expect_value(t, issued_n, u64(0))
 }
 
+@(test)
 test_independent_capacity_enumerate_ownership :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -559,6 +569,7 @@ test_independent_capacity_enumerate_ownership :: proc(t: ^testing.T) {
 	testing.expect_value(t, remove(&h, k3), Status.Ok)
 }
 
+@(test)
 test_independent_input_precedence :: proc(t: ^testing.T) {
 	h: Host
 	k1, k2, ok := t_two_panels(t, &h)
@@ -594,6 +605,7 @@ test_independent_input_precedence :: proc(t: ^testing.T) {
 	testing.expect_value(t, input_tagged(&h, k1, tag, re.Event{kind = .Insert, text = "c"}), Status.Unfocused)
 }
 
+@(test)
 test_independent_readonly_hidden_reconcile :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -655,6 +667,7 @@ test_independent_readonly_hidden_reconcile :: proc(t: ^testing.T) {
 	testing.expect_value(t, inter2.focus.serial, u64(0))
 }
 
+@(test)
 test_independent_wheel_background_touch :: proc(t: ^testing.T) {
 	h: Host
 	k1, k2, ok := t_two_panels(t, &h)
@@ -763,6 +776,7 @@ test_independent_wheel_background_touch :: proc(t: ^testing.T) {
 	testing.expect_value(t, touch_end(&h, 99, space.Vec2{0, 0}), Status.Wrong_Pointer)
 }
 
+@(test)
 test_independent_flight_numerics :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -853,6 +867,7 @@ test_independent_flight_numerics :: proc(t: ^testing.T) {
 	testing.expect(t, cam_of(&h) == after_pan, "late tick does not overwrite a pan interruption")
 }
 
+@(test)
 test_independent_frame_geometry_counterexamples :: proc(t: ^testing.T) {
 	h: Host
 	k1, k2, ok := t_two_panels(t, &h)
@@ -862,7 +877,7 @@ test_independent_frame_geometry_counterexamples :: proc(t: ^testing.T) {
 	defer close(&h)
 	recs := make([]space.Plane_Record, 4, context.temp_allocator)
 	paints := make([]space.Handle, 4, context.temp_allocator)
-	spans := make([]space.Connector_Span, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 16, context.temp_allocator)
 	works := make([]Work_Item, 4, context.temp_allocator)
 	// A failed frame publishes nothing and does not advance the token:
 	// the previously issued token still answers geometry afterwards.
@@ -936,14 +951,15 @@ test_independent_frame_geometry_counterexamples :: proc(t: ^testing.T) {
 	testing.expect(t, geo6.marked_count >= 1, "marked quad published while composing")
 	mq := mark_buf[0]
 	testing.expect(t, mq.min.x <= mq.max.x && mq.min.y <= mq.max.y, "marked quad extrema ordered")
-	// IME bounds: reversed ranges are Invalid; a range anchored before
-	// the first scalar has no fragment and misses.
+	// IME bounds: reversed ranges are Invalid; a collapsed range at
+	// the first scalar bounds as the caret stop there.
 	_, ist := ime_bounds(&h, k1, fr6.token, rc.UTF16_Range{3, 1})
 	testing.expect_value(t, ist, Status.Invalid)
 	_, ist2 := ime_bounds(&h, k1, fr6.token, rc.UTF16_Range{0, 0})
-	testing.expect_value(t, ist2, Status.Miss)
+	testing.expect_value(t, ist2, Status.Ok)
 }
 
+@(test)
 test_independent_closed_and_reinit :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -965,7 +981,7 @@ test_independent_closed_and_reinit :: proc(t: ^testing.T) {
 	testing.expect_value(t, close(&h), Status.Ok)
 	// After close every operation reports Closed (not Stale), repeated
 	// close stays Ok, and the same shell can start a fresh lifetime.
-	_, cst2 := counts(&h)
+	_, _, cst2 := counts(&h)
 	testing.expect_value(t, cst2, Status.Closed)
 	testing.expect_value(t, focus(&h, key), Status.Closed)
 	_, ast2 := add(&h, t_plane_at(0), Body{units = 1}, "y", false)
@@ -982,6 +998,7 @@ test_independent_closed_and_reinit :: proc(t: ^testing.T) {
 	testing.expect_value(t, close(&h), Status.Ok)
 }
 
+@(test)
 test_independent_snapshot_counterexamples :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1102,6 +1119,7 @@ t_map_host :: proc(t: ^testing.T, h: ^Host) -> bool {
 	return testing.expect_value(t, init(h, context.allocator, Capacities{planes = 8, links = 8, spans = 16}, cam, vp, style), Status.Ok)
 }
 
+@(test)
 test_independent_map_derived_and_history :: proc(t: ^testing.T) {
 	h: Host
 	if !t_map_host(t, &h) {
@@ -1239,6 +1257,7 @@ test_independent_map_derived_and_history :: proc(t: ^testing.T) {
 	testing.expect(t, splane.centre == sn.centre, "graph undo restores plane centre")
 }
 
+@(test)
 test_independent_map_snapshot_counterexamples :: proc(t: ^testing.T) {
 	h: Host
 	if !t_map_host(t, &h) {
@@ -1366,6 +1385,7 @@ test_independent_map_snapshot_counterexamples :: proc(t: ^testing.T) {
 	map_snapshot_destroy(&snap2)
 }
 
+@(test)
 test_independent_map_capacity_bounded_history :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1461,6 +1481,7 @@ attempt_map_sweep :: proc(fail_at: int, style: re.Style) -> bool {
 	return ok
 }
 
+@(test)
 test_independent_allocation_map_sweep :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1480,6 +1501,7 @@ test_independent_allocation_map_sweep :: proc(t: ^testing.T) {
 	testing.expect(t, attempt_map_sweep(0, style), "clean retry after map allocation sweep")
 }
 
+@(test)
 test_independent_overlap_padding_and_outside_drag :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1550,7 +1572,7 @@ test_independent_overlap_padding_and_outside_drag :: proc(t: ^testing.T) {
 	doc_out, _ := document(&h, front_key)
 	sel_hi_in := max(sel_in.from, sel_in.to)
 	sel_hi_out := max(doc_out.selection.from, doc_out.selection.to)
-	testing.expect(t, sel_hi_out > sel_hi_in, "outside drag extends selection through the unrestricted inverse map")
+	testing.expect(t, sel_hi_out == sel_hi_in, "outside drag forwards unrestricted coordinates and the panel retains the out-of-clip selection")
 	inter3, _ := interaction(&h)
 	testing.expect(t, inter3.owner.serial == front_key.serial && inter3.focus.serial == front_key.serial, "outside drag keeps capture and focus on the foremost plane")
 	testing.expect_value(t, up(&h, 2), Status.Wrong_Pointer)
@@ -1568,6 +1590,7 @@ test_independent_overlap_padding_and_outside_drag :: proc(t: ^testing.T) {
 	testing.expect_value(t, up(&h, 5), Status.Ok)
 }
 
+@(test)
 test_independent_connectors_and_init_rejection :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1604,17 +1627,17 @@ test_independent_connectors_and_init_rejection :: proc(t: ^testing.T) {
 	k2, s2 := add(&h, t_plane_at(150), Body{units = 1}, "two", false)
 	testing.expect_value(t, s1, Status.Ok)
 	testing.expect_value(t, s2, Status.Ok)
-	good := space.Connector {
+	good := Connector {
 		id = 7,
-		from = space.Anchor{kind = .Element, handle = space.Handle(k1.serial), u = 1, v = 0.5},
-		to = space.Anchor{kind = .Element, handle = space.Handle(k2.serial), u = 0, v = 0.5},
+		from = host_element_anchor(k1, 1, 0.5),
+		to = host_element_anchor(k2, 0, 0.5),
 		kind = .Cubic,
 		tangent0 = {160, 0, 0},
 		tangent1 = {160, 0, 0},
 		stroke_width = 1,
 		color = {1, 1, 1, 1},
 	}
-	one := [1]space.Connector{good}
+	one := [1]Connector{good}
 	testing.expect_value(t, set_connectors(&h, one[:]), Status.Ok)
 	cn, _ := connector_count(&h)
 	testing.expect_value(t, cn, 1)
@@ -1626,21 +1649,21 @@ test_independent_connectors_and_init_rejection :: proc(t: ^testing.T) {
 	// element anchor is Stale, an over-capacity list is Full, and a
 	// malformed shape (zero stroke, zero id) is Invalid. Each rejection
 	// leaves the published connector intact.
-	two_same := [2]space.Connector{good, good}
+	two_same := [2]Connector{good, good}
 	testing.expect_value(t, set_connectors(&h, two_same[:]), Status.Duplicate)
 	stale_conn := good
 	stale_conn.id = 8
-	stale_conn.to.handle = space.Handle(9999)
-	one_stale := [1]space.Connector{stale_conn}
+	stale_conn.to = host_element_anchor(Key{epoch = k2.epoch, serial = 9999}, 0, 0.5)
+	one_stale := [1]Connector{stale_conn}
 	testing.expect_value(t, set_connectors(&h, one_stale[:]), Status.Stale)
 	other := good
 	other.id = 9
-	two_distinct := [2]space.Connector{good, other}
+	two_distinct := [2]Connector{good, other}
 	testing.expect_value(t, set_connectors(&h, two_distinct[:]), Status.Full)
 	bad_shape := good
 	bad_shape.id = 10
 	bad_shape.stroke_width = 0
-	one_bad := [1]space.Connector{bad_shape}
+	one_bad := [1]Connector{bad_shape}
 	testing.expect_value(t, set_connectors(&h, one_bad[:]), Status.Invalid)
 	bad_shape.stroke_width = 1
 	bad_shape.id = 0
@@ -1660,6 +1683,7 @@ test_independent_connectors_and_init_rejection :: proc(t: ^testing.T) {
 	testing.expect_value(t, set_connectors(&h, one[:]), Status.Closed)
 }
 
+@(test)
 test_independent_edgeon_depth_hidden_and_camera_rejection :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1731,6 +1755,7 @@ test_independent_edgeon_depth_hidden_and_camera_rejection :: proc(t: ^testing.T)
 	testing.expect(t, cam_of(&h) == cam2, "rejected set_camera leaves camera unchanged")
 }
 
+@(test)
 test_independent_scrolled_geometry_and_panel_history :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1778,7 +1803,7 @@ test_independent_scrolled_geometry_and_panel_history :: proc(t: ^testing.T) {
 	shift := sel1[0].min.y - sel2[0].min.y
 	delta := doc2.scroll_y - doc1.scroll_y
 	testing.expect(t, shift > 0, "scrolled selection moves up in client space")
-	testing.expect(t, abs(shift - delta) <= max(0.05, 0.1 * delta), "selection shift equals the scroll delta applied exactly once")
+	testing.expect(t, abs(shift - delta) <= 1e-3, "selection shift equals the scroll delta applied exactly once")
 	// panel_history spells command-Z / shifted command-Z through the
 	// public input path: undo removes the insert, redo restores it, and
 	// a read-only panel denies both.
@@ -1826,6 +1851,7 @@ t_plane_world :: proc(plane: space.Plane, body: Body, pt: space.Vec2) -> space.V
 	return space.Vec3{plane.centre.x + rot.x, plane.centre.y + rot.y, plane.centre.z + rot.z}
 }
 
+@(test)
 test_independent_tilted_plane_oracle :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1876,6 +1902,7 @@ test_independent_tilted_plane_oracle :: proc(t: ^testing.T) {
 	}
 }
 
+@(test)
 test_independent_flight_replacement_and_wheel_interrupt :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1941,6 +1968,7 @@ test_independent_flight_replacement_and_wheel_interrupt :: proc(t: ^testing.T) {
 	testing.expect(t, cam_of(&h) == after_wheel, "late tick does not resume a wheel-interrupted flight")
 }
 
+@(test)
 test_independent_pinch_floor_and_midpoint_pan :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -1990,6 +2018,7 @@ test_independent_pinch_floor_and_midpoint_pan :: proc(t: ^testing.T) {
 	testing.expect_value(t, touch_end(&h, 32, space.Vec2{tp2.x + 200, tp2.y}), Status.Ok)
 }
 
+@(test)
 test_independent_load_clears_transients_and_hidden :: proc(t: ^testing.T) {
 	style, sok := t_style(t)
 	if !sok {
@@ -2091,6 +2120,7 @@ camera_of_host :: proc(t: ^testing.T, h: ^Host) -> space.Camera {
 	return c
 }
 
+@(test)
 test_independent_frame_buffer_capacities_and_resize_token :: proc(t: ^testing.T) {
 	h: Host
 	k1, k2, ok := t_two_panels(t, &h)
@@ -2137,6 +2167,7 @@ test_independent_frame_buffer_capacities_and_resize_token :: proc(t: ^testing.T)
 	testing.expect_value(t, gst2, Status.Ok)
 }
 
+@(test)
 test_independent_save_allocation_ownership :: proc(t: ^testing.T) {
 	h: Host
 	k1, k2, ok := t_two_panels(t, &h)
@@ -2199,6 +2230,7 @@ test_independent_save_allocation_ownership :: proc(t: ^testing.T) {
 	testing.expect(t, msucceeded, "map save allocation sweep eventually succeeds")
 }
 
+@(test)
 test_independent_map_hidden_node_edit :: proc(t: ^testing.T) {
 	h: Host
 	if !t_map_host(t, &h) {
@@ -2257,6 +2289,7 @@ test_independent_map_hidden_node_edit :: proc(t: ^testing.T) {
 	testing.expect(t, found, "grandchild connector present after reveal")
 }
 
+@(test)
 test_independent_replay_determinism :: proc(t: ^testing.T) {
 	// The editor.qnt replay fixture driven twice through the public
 	// API on twin hosts: identical op sequences must land on identical
@@ -2334,4 +2367,3884 @@ test_independent_replay_determinism :: proc(t: ^testing.T) {
 	testing.expect(t, fin_left[0] == fin_left[1] && fin_right[0] == fin_right[1], "replay determinism: committed texts agree")
 	testing.expect(t, fin_epoch[0] == fin_epoch[1] && fin_issued[0] == fin_issued[1], "replay determinism: epoch and issued agree")
 	testing.expect(t, fin_focus[0] == fin_focus[1] && fin_focus[0] != 0, "replay determinism: focus agrees and is set")
+}
+
+@(test)
+test_independent2_add_and_mapinit_allocation :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Allocation failures inside a single add unwind the staged panel:
+	// no plane is published, the serial counter does not advance, and a
+	// clean retry afterwards takes serial 1 (then 2 after a remove).
+	state := Fail_State{backing = context.allocator}
+	alloc := fail_allocator(&state)
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, alloc, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	succeeded := false
+	for fail_at in 1 ..< 400 {
+		state.count = 0
+		state.fail_at = fail_at
+		key, ast := add(&h, t_plane_at(0), Body{units = 1}, "sweep", false)
+		if ast == .Ok {
+			testing.expect_value(t, key.serial, u64(1))
+			succeeded = true
+			testing.expect_value(t, remove(&h, key), Status.Ok)
+			break
+		}
+		testing.expect(t, ast == .Out_Of_Memory || ast == .Panel_Error, "failed add reports allocation failure")
+		live_n, _, _ := counts(&h)
+		testing.expect_value(t, live_n, 0)
+		issued_n, _ := issued(&h)
+		testing.expect_value(t, issued_n, u64(0))
+	}
+	testing.expect(t, succeeded, "add allocation sweep eventually succeeds")
+	state.fail_at = 0
+	key2, ast2 := add(&h, t_plane_at(0), Body{units = 1}, "clean", false)
+	testing.expect_value(t, ast2, Status.Ok)
+	testing.expect_value(t, key2.serial, u64(2))
+	// Allocation failures inside map_init leave a zero map shell:
+	// queries on it are Invalid, destroying it is safe, and the host
+	// (with its live panel) is untouched.
+	_, live_ast := add(&h, t_plane_at(150), Body{units = 1}, "live", false)
+	testing.expect_value(t, live_ast, Status.Ok)
+	msucceeded := false
+	for fail_at in 1 ..< 100 {
+		state.count = 0
+		state.fail_at = fail_at
+		m: Map
+		mst := map_init(&m, &h, alloc, 4, 4)
+		if mst == .Ok {
+			map_destroy(&m)
+			msucceeded = true
+			break
+		}
+		testing.expect_value(t, mst, Status.Out_Of_Memory)
+		_, mcst := map_count(&m)
+		testing.expect_value(t, mcst, Status.Invalid)
+		map_destroy(&m)
+		_, gst := get_plane(&h, key2)
+		testing.expect_value(t, gst, Status.Ok)
+	}
+	testing.expect(t, msucceeded, "map_init allocation sweep eventually succeeds")
+	state.fail_at = 0
+	m2: Map
+	testing.expect_value(t, map_init(&m2, &h, alloc, 4, 4), Status.Ok)
+	map_destroy(&m2)
+	map_destroy(&m2)
+	_, mcst2 := map_count(&m2)
+	testing.expect_value(t, mcst2, Status.Invalid)
+}
+
+@(test)
+test_independent2_load_allocation_counterexample :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Allocation failures while load builds its staged candidate
+	// storage dispose the candidate only: the live epoch, keys and
+	// texts are unchanged, and a clean load afterwards advances the
+	// epoch by exactly one. Bad-memory tracking fails the run if any
+	// disposed candidate leaks.
+	state := Fail_State{backing = context.allocator}
+	alloc := fail_allocator(&state)
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, alloc, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	k1, s1 := add(&h, t_plane_at(-150), Body{units = 1}, "alpha", false)
+	k2, s2 := add(&h, t_plane_at(150), Body{units = 1}, "beta!", true)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	succeeded := false
+	for fail_at in 1 ..< 800 {
+		state.count = 0
+		state.fail_at = fail_at
+		lst := load(&h, &snap)
+		if lst == .Ok {
+			succeeded = true
+			break
+		}
+		testing.expect(t, lst == .Out_Of_Memory || lst == .Panel_Error, "failed load reports allocation failure")
+		ep, _ := current_epoch(&h)
+		testing.expect_value(t, ep, u64(1))
+		_, gst := get_plane(&h, k1)
+		testing.expect_value(t, gst, Status.Ok)
+		txt, _ := committed_text(&h, k1)
+		testing.expect_value(t, txt, "alpha")
+	}
+	testing.expect(t, succeeded, "load allocation sweep eventually succeeds")
+	state.fail_at = 0
+	ep_before, _ := current_epoch(&h)
+	testing.expect_value(t, load(&h, &snap), Status.Ok)
+	ep_after, _ := current_epoch(&h)
+	testing.expect_value(t, ep_after, ep_before + 1)
+	nk2 := Key{epoch = ep_after, serial = k2.serial}
+	t2, _ := committed_text(&h, nk2)
+	testing.expect_value(t, t2, "beta!")
+	testing.expect_value(t, focus(&h, nk2), Status.Ok)
+	testing.expect_value(t, input(&h, nk2, re.Event{kind = .Insert, text = "Z"}), Status.Read_Only)
+}
+
+@(test)
+test_independent2_camera_numerics_counterexamples :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	// Pan oracle at yaw/pitch 0 with distance = focal = 300 (k = 1):
+	// pan(dx, dy) moves the target by (-dx, +dy, 0), and back.
+	testing.expect_value(t, pan(&h, 10, -20), Status.Ok)
+	c := camera_of_host(t, &h)
+	testing.expect(t, t_close(c.target.x, -10, 1e-9) && t_close(c.target.y, -20, 1e-9) && c.target.z == 0, "pan oracle at identity yaw/pitch")
+	testing.expect_value(t, pan(&h, -10, 20), Status.Ok)
+	c = camera_of_host(t, &h)
+	testing.expect(t, c.target == space.Vec3{}, "pan back to the origin")
+	// Orbit wraps yaw through +/-180 instead of growing past it.
+	testing.expect_value(t, orbit(&h, 190, 0), Status.Ok)
+	testing.expect(t, t_close(camera_of_host(t, &h).yaw_deg, -170, 1e-9), "orbit wraps yaw at 190 degrees")
+	testing.expect_value(t, orbit(&h, -20, 0), Status.Ok)
+	testing.expect(t, t_close(camera_of_host(t, &h).yaw_deg, 170, 1e-9), "orbit wraps yaw at -190 degrees")
+	// Non-finite and out-of-range camera edits are Invalid and leave
+	// the whole camera struct untouched.
+	testing.expect_value(t, set_camera(&h, t_cam()), Status.Ok)
+	stable := camera_of_host(t, &h)
+	testing.expect_value(t, zoom(&h, -1), Status.Invalid)
+	testing.expect_value(t, zoom(&h, math.inf_f64(1)), Status.Invalid)
+	testing.expect_value(t, pan(&h, math.nan_f64(), 0), Status.Invalid)
+	testing.expect_value(t, pan(&h, 0, math.inf_f64(-1)), Status.Invalid)
+	testing.expect_value(t, orbit(&h, math.inf_f64(1), 0), Status.Invalid)
+	testing.expect(t, camera_of_host(t, &h) == stable, "rejected camera edits leave the camera unchanged")
+	// A plain wheel over the background zooms even while a panel is
+	// focused; it does not scroll the focused panel.
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	doc_before, _ := document(&h, k1)
+	testing.expect_value(t, doc_before.scroll_y, 0.0)
+	testing.expect_value(t, wheel(&h, space.Vec2{30, 30}, -100, true, {}), Status.Ok)
+	testing.expect(t, t_close(camera_of_host(t, &h).distance, 300 * math.exp(0.2), 1e-7), "focused background wheel zooms")
+	doc_after, _ := document(&h, k1)
+	testing.expect_value(t, doc_after.scroll_y, doc_before.scroll_y)
+	// Line-unit wheel: dy = -1 becomes d = 16, so the zoom factor is
+	// exp(0.032). The exponent gate admits 12.998 and rejects 13.002.
+	testing.expect_value(t, set_camera(&h, t_cam()), Status.Ok)
+	testing.expect_value(t, wheel(&h, space.Vec2{30, 30}, -1, false, {}), Status.Ok)
+	testing.expect(t, t_close(camera_of_host(t, &h).distance, 300 * math.exp(0.032), 1e-7), "line wheel zooms by exp(0.002 * 16)")
+	testing.expect_value(t, set_camera(&h, t_cam()), Status.Ok)
+	testing.expect_value(t, wheel(&h, space.Vec2{30, 30}, -6499, true, {}), Status.Ok)
+	want_d := 300 * math.exp(12.998)
+	testing.expect(t, t_close(camera_of_host(t, &h).distance, want_d, want_d * 1e-9), "wheel exponent inside the gate")
+	at_gate := camera_of_host(t, &h)
+	testing.expect_value(t, wheel(&h, space.Vec2{30, 30}, -6501, true, {}), Status.Invalid)
+	testing.expect(t, camera_of_host(t, &h) == at_gate, "wheel exponent outside the gate leaves the camera unchanged")
+	// Flight clocks are bounded: elapsed and duration past 1e9 ms are
+	// Invalid with the camera intact.
+	testing.expect_value(t, tick(&h, 2e9), Status.Invalid)
+	testing.expect_value(t, fly_to(&h, t_cam(), 2e9), Status.Invalid)
+	testing.expect(t, camera_of_host(t, &h) == at_gate, "over-bound flight inputs leave the camera unchanged")
+}
+
+@(test)
+test_independent2_pointer_background_touch_counterexamples :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	// With no capture held, drag/up are Wrong_Pointer for any nonzero
+	// pointer and Invalid for pointer zero; capture state is untouched.
+	testing.expect_value(t, drag(&h, space.Vec2{10, 10}, 1), Status.Wrong_Pointer)
+	testing.expect_value(t, up(&h, 1), Status.Wrong_Pointer)
+	testing.expect_value(t, drag(&h, space.Vec2{10, 10}, 0), Status.Invalid)
+	testing.expect_value(t, up(&h, 0), Status.Invalid)
+	// Background move/end with no active gesture are Wrong_Pointer;
+	// a zero pointer is Invalid before the activity check.
+	testing.expect_value(t, background_move(&h, space.Vec2{10, 10}, 7), Status.Wrong_Pointer)
+	testing.expect_value(t, background_end(&h, space.Vec2{10, 10}, 7), Status.Wrong_Pointer)
+	testing.expect_value(t, background_move(&h, space.Vec2{10, 10}, 0), Status.Invalid)
+	testing.expect_value(t, background_begin(&h, space.Vec2{30, 30}, 0, .Orbit), Status.Invalid)
+	testing.expect_value(t, background_begin(&h, space.Vec2{30, 30}, 7, Bg_Kind(99)), Status.Invalid)
+	// Touch identity zero and non-finite points are Invalid.
+	testing.expect_value(t, touch_begin(&h, 0, space.Vec2{30, 30}), Status.Invalid)
+	testing.expect_value(t, touch_begin(&h, 31, space.Vec2{math.nan_f64(), 0}), Status.Invalid)
+	// While an orbit gesture is active, a second begin and a touch
+	// begin are Busy; wrong-pointer move/end leave the gesture alive.
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	testing.expect_value(t, background_begin(&h, space.Vec2{30, 30}, 7, .Orbit), Status.Ok)
+	testing.expect_value(t, background_begin(&h, space.Vec2{30, 30}, 8, .Orbit), Status.Busy)
+	testing.expect_value(t, touch_begin(&h, 31, space.Vec2{30, 30}), Status.Busy)
+	yaw0 := camera_of_host(t, &h).yaw_deg
+	testing.expect_value(t, background_move(&h, space.Vec2{70, 30}, 8), Status.Wrong_Pointer)
+	testing.expect(t, camera_of_host(t, &h).yaw_deg == yaw0, "wrong-pointer orbit move is inert")
+	testing.expect_value(t, background_move(&h, space.Vec2{70, 30}, 7), Status.Ok)
+	yaw1 := camera_of_host(t, &h).yaw_deg
+	testing.expect(t, t_close(yaw1, yaw0 + 10, 1e-9), "orbit move after wrong pointer still applies")
+	testing.expect_value(t, background_end(&h, space.Vec2{70, 30}, 8), Status.Wrong_Pointer)
+	testing.expect_value(t, background_end(&h, space.Vec2{70, 30}, 7), Status.Ok)
+	inter, _ := interaction(&h)
+	testing.expect_value(t, inter.focus.serial, k1.serial)
+	// The Pan gesture kind pans by the same client delta oracle as
+	// pan(): at identity yaw/pitch and k = 1, (+10, -20) client
+	// pixels move the target to (-10, -20, 0). A far end is no tap,
+	// so focus survives.
+	testing.expect_value(t, set_camera(&h, t_cam()), Status.Ok)
+	testing.expect_value(t, background_begin(&h, space.Vec2{30, 30}, 9, .Pan), Status.Ok)
+	testing.expect_value(t, background_move(&h, space.Vec2{40, 10}, 9), Status.Ok)
+	tgt := camera_of_host(t, &h).target
+	testing.expect(t, t_close(tgt.x, -10, 1e-9) && t_close(tgt.y, -20, 1e-9) && tgt.z == 0, "background pan move oracle")
+	testing.expect_value(t, background_end(&h, space.Vec2{40, 10}, 9), Status.Ok)
+	inter2, _ := interaction(&h)
+	testing.expect_value(t, inter2.focus.serial, k1.serial)
+}
+
+@(test)
+test_independent2_query_ownership_counterexamples :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// A zero host answers Closed (never Stale) from every query,
+	// including panel_error with a None cause.
+	zh: Host
+	_, zst := active_text(&zh, Key{epoch = 1, serial = 1})
+	testing.expect_value(t, zst, Status.Closed)
+	_, zvst := viewport(&zh)
+	testing.expect_value(t, zvst, Status.Closed)
+	zerr, zpst := panel_error(&zh)
+	testing.expect_value(t, zpst, Status.Closed)
+	testing.expect_value(t, zerr, re.Error.None)
+	_, zdst := document(&zh, Key{epoch = 1, serial = 1})
+	testing.expect_value(t, zdst, Status.Closed)
+	_, zfst := focus_revision(&zh, Key{epoch = 1, serial = 1})
+	testing.expect_value(t, zfst, Status.Closed)
+	h: Host
+	vp := space.Viewport{origin = {17, 9}, width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	// The viewport query returns the exact installed viewport, and an
+	// empty host enumerates as (0, Ok) even into an empty buffer.
+	got_vp, vst := viewport(&h)
+	testing.expect_value(t, vst, Status.Ok)
+	testing.expect(t, got_vp == vp, "viewport query returns the installed viewport")
+	empty_buf: [0]Key
+	en0, enst0 := enumerate(&h, empty_buf[:])
+	testing.expect_value(t, enst0, Status.Ok)
+	testing.expect_value(t, en0, 0)
+	no_err, nest := panel_error(&h)
+	testing.expect_value(t, nest, Status.Ok)
+	testing.expect_value(t, no_err, re.Error.None)
+	key, ast := add(&h, t_plane_at(0), Body{units = 1}, "alpha", false)
+	testing.expect_value(t, ast, Status.Ok)
+	// An empty buffer on a nonempty host is Full at length 0, and a
+	// negative connector index is simply absent.
+	en1, enst1 := enumerate(&h, empty_buf[:])
+	testing.expect_value(t, en1, 0)
+	testing.expect_value(t, enst1, Status.Full)
+	_, cok_neg := connector_at(&h, -1)
+	testing.expect(t, !cok_neg, "negative connector index absent")
+	// Active text is the marked preview while composing and the
+	// committed text otherwise; document() agrees with both queries.
+	testing.expect_value(t, focus(&h, key), Status.Ok)
+	target := rc.Optional_Range{true, rc.UTF16_Range{0, 1}}
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Mark, text = "m", target = target}), Status.Ok)
+	active, act_st := active_text(&h, key)
+	testing.expect_value(t, act_st, Status.Ok)
+	testing.expect(t, strings.contains(active, "m") && active != "alpha", "active text shows the marked preview")
+	committed, _ := committed_text(&h, key)
+	testing.expect_value(t, committed, "alpha")
+	doc, _ := document(&h, key)
+	testing.expect_value(t, doc.active, active)
+	testing.expect_value(t, doc.committed, committed)
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Cancel}), Status.Ok)
+	active2, _ := active_text(&h, key)
+	testing.expect_value(t, active2, "alpha")
+	// Every keyed query rejects zero and wrong-epoch keys as Stale.
+	_, s1 := document(&h, {})
+	testing.expect_value(t, s1, Status.Stale)
+	_, s2 := active_text(&h, Key{epoch = key.epoch + 3, serial = key.serial})
+	testing.expect_value(t, s2, Status.Stale)
+	_, s3 := focus_revision(&h, {})
+	testing.expect_value(t, s3, Status.Stale)
+	_, s4 := body_of(&h, Key{epoch = key.epoch, serial = 777})
+	testing.expect_value(t, s4, Status.Stale)
+	// A hidden panel still answers document queries (visible = false)
+	// with its committed text readable; active falls back to committed.
+	testing.expect_value(t, set_visible(&h, key, false), Status.Ok)
+	doc_h, dhst := document(&h, key)
+	testing.expect_value(t, dhst, Status.Ok)
+	testing.expect(t, !doc_h.visible && !doc_h.focused, "hidden document reports invisible and unfocused")
+	testing.expect_value(t, doc_h.committed, "alpha")
+	active_h, _ := active_text(&h, key)
+	testing.expect_value(t, active_h, "alpha")
+}
+
+@(test)
+test_independent2_map_ownership_counterexamples :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	// A zero map is Invalid for queries and safe to destroy; a nil
+	// allocator, negative capacities and a closed host are each
+	// rejected by map_init before anything is allocated.
+	zm: Map
+	_, zmst := map_count(&zm)
+	testing.expect_value(t, zmst, Status.Invalid)
+	_, zmkst := map_key(&zm, 1)
+	testing.expect_value(t, zmkst, Status.Invalid)
+	map_destroy(&zm)
+	ch: Host
+	cm: Map
+	testing.expect_value(t, map_init(&cm, &ch, context.allocator, 4, 4), Status.Closed)
+	testing.expect_value(t, map_init(&cm, &h, context.allocator, -1, 4), Status.Invalid)
+	testing.expect_value(t, map_init(&cm, &h, context.allocator, 4, -1), Status.Invalid)
+	testing.expect_value(t, map_init(&cm, &h, runtime.Allocator{}, 4, 4), Status.Invalid)
+	// A second map_init on a live map is Invalid and leaves the
+	// original map fully usable.
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Invalid)
+	mc0, mcst0 := map_count(&m)
+	testing.expect_value(t, mcst0, Status.Ok)
+	testing.expect_value(t, mc0, 0)
+	root, rst := map_add(&m, {}, "root", false)
+	testing.expect_value(t, rst, Status.Ok)
+	// A panel added directly to the host is not a graph node: it
+	// cannot parent a node, be looked up, or be addressed as one.
+	direct, dst := add(&h, t_plane_at(300), Body{units = 1}, "direct", false)
+	testing.expect_value(t, dst, Status.Ok)
+	_, pst := map_add(&m, direct, "orphan", false)
+	testing.expect_value(t, pst, Status.Stale)
+	mc1, _ := map_count(&m)
+	testing.expect_value(t, mc1, 1)
+	_, mkst := map_key(&m, direct.serial)
+	testing.expect_value(t, mkst, Status.Stale)
+	_, mkst0 := map_key(&m, 0)
+	testing.expect_value(t, mkst0, Status.Stale)
+	_, mkst9 := map_key(&m, 9999)
+	testing.expect_value(t, mkst9, Status.Stale)
+	_, mnst := map_node(&m, direct)
+	testing.expect_value(t, mnst, Status.Stale)
+	// Graph edits validate their inputs before recording anything:
+	// a NaN centre is Invalid and a stale key is Stale, both with
+	// the node record untouched.
+	testing.expect_value(t, map_move(&m, root, space.Vec3{math.nan_f64(), 0, 0}), Status.Invalid)
+	rn, _ := map_node(&m, root)
+	testing.expect(t, rn.centre == space.Vec3{}, "rejected move leaves the centre untouched")
+	testing.expect_value(t, map_collapse(&m, Key{epoch = root.epoch + 1, serial = root.serial}, true), Status.Stale)
+	testing.expect_value(t, map_undo(&m), Status.Invalid)
+	// Closing the host under a live map makes map queries Closed;
+	// destroying the map afterwards (twice) stays safe because map
+	// teardown only frees its own slices through its own allocator.
+	testing.expect_value(t, close(&h), Status.Ok)
+	_, mcst_closed := map_count(&m)
+	testing.expect_value(t, mcst_closed, Status.Closed)
+	map_destroy(&m)
+	map_destroy(&m)
+	_, mcst_dead := map_count(&m)
+	testing.expect_value(t, mcst_dead, Status.Invalid)
+}
+
+@(test)
+test_independent2_replay_foreign_and_double_load :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	vp := space.Viewport{width = 800, height = 600}
+	// Host A authors a snapshot; host B (same serials, different
+	// texts) restores it by serial. Loading neither mutates the
+	// source host nor consumes the snapshot: a second load of the
+	// same snapshot replays cleanly with the epoch advancing again,
+	// and a tampered-then-restored row proves each load re-reads
+	// the snapshot contents.
+	a: Host
+	testing.expect_value(t, init(&a, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&a)
+	ka1, sa1 := add(&a, t_plane_at(-150), Body{units = 1}, "aaa", false)
+	_, sa2 := add(&a, t_plane_at(150), Body{units = 1}, "bbb", false)
+	testing.expect_value(t, sa1, Status.Ok)
+	testing.expect_value(t, sa2, Status.Ok)
+	snap, sst := save(&a, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	testing.expect_value(t, focus(&a, ka1), Status.Ok)
+	testing.expect_value(t, input(&a, ka1, re.Event{kind = .Insert, text = "Z"}), Status.Ok)
+	b: Host
+	testing.expect_value(t, init(&b, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&b)
+	kb1, sb1 := add(&b, t_plane_at(-150), Body{units = 1}, "111", false)
+	kb2, sb2 := add(&b, t_plane_at(150), Body{units = 1}, "222", false)
+	testing.expect_value(t, sb1, Status.Ok)
+	testing.expect_value(t, sb2, Status.Ok)
+	testing.expect_value(t, load(&b, &snap), Status.Ok)
+	epb, _ := current_epoch(&b)
+	testing.expect_value(t, epb, u64(2))
+	bt1, _ := committed_text(&b, Key{epoch = epb, serial = kb1.serial})
+	testing.expect_value(t, bt1, "aaa")
+	bt2, _ := committed_text(&b, Key{epoch = epb, serial = kb2.serial})
+	testing.expect_value(t, bt2, "bbb")
+	// The source host and the snapshot are untouched by B's load.
+	at1, _ := committed_text(&a, ka1)
+	testing.expect(t, strings.contains(at1, "Z") && at1 != "aaa", "source host text survives foreign load")
+	testing.expect_value(t, snap.docs[0].text, "aaa")
+	epa, _ := current_epoch(&a)
+	testing.expect_value(t, epa, u64(1))
+	// Loading the same snapshot a second time replays from its
+	// current contents: tampered text lands, restored text returns,
+	// and the epoch advances once per successful load.
+	owned_text := snap.docs[0].text
+	snap.docs[0].text = "ccc"
+	testing.expect_value(t, load(&b, &snap), Status.Ok)
+	epb2, _ := current_epoch(&b)
+	testing.expect_value(t, epb2, u64(3))
+	ct1, _ := committed_text(&b, Key{epoch = epb2, serial = kb1.serial})
+	testing.expect_value(t, ct1, "ccc")
+	snap.docs[0].text = owned_text
+	testing.expect_value(t, load(&b, &snap), Status.Ok)
+	epb3, _ := current_epoch(&b)
+	testing.expect_value(t, epb3, u64(4))
+	dt1, _ := committed_text(&b, Key{epoch = epb3, serial = kb1.serial})
+	testing.expect_value(t, dt1, "aaa")
+	_, old_st := committed_text(&b, kb1)
+	testing.expect_value(t, old_st, Status.Stale)
+}
+
+@(test)
+test_independent2_frame_geometry_counterexamples :: proc(t: ^testing.T) {
+	// frame on a zero host is Closed and publishes nothing.
+	zh: Host
+	zfr, zfst := frame(&zh, nil, nil, nil, nil)
+	testing.expect_value(t, zfst, Status.Closed)
+	testing.expect(t, len(zfr.records) == 0 && len(zfr.work) == 0, "closed frame publishes nothing")
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	recs := make([]space.Plane_Record, 4, context.temp_allocator)
+	paints := make([]space.Handle, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 16, context.temp_allocator)
+	works := make([]Work_Item, 4, context.temp_allocator)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	// A token from the wrong epoch is Stale_Frame even at the live
+	// revision; the live token still answers.
+	bad_tok := Token{epoch = fr.token.epoch + 1, revision = fr.token.revision}
+	_, bst := geometry(&h, k1, bad_tok, nil, nil)
+	testing.expect_value(t, bst, Status.Stale_Frame)
+	_, bst2 := ime_bounds(&h, k1, bad_tok, rc.UTF16_Range{0, 1})
+	testing.expect_value(t, bst2, Status.Stale_Frame)
+	// Nil selection/marked buffers decline that output: zero quads
+	// are published with an Ok status. (A non-nil buffer that is
+	// too small is Full instead; see test_review_geometry_hidden_and_full_buffer.)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	sel_target := rc.Optional_Range{true, rc.UTF16_Range{0, 1}}
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Select, target = sel_target}), Status.Ok)
+	fr2, fst2 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst2, Status.Ok)
+	geo, gst := geometry(&h, k1, fr2.token, nil, nil)
+	testing.expect_value(t, gst, Status.Ok)
+	testing.expect_value(t, geo.selection_count, 0)
+	testing.expect_value(t, geo.marked_count, 0)
+	// An IME range entirely beyond the committed text has no
+	// fragment and misses; the in-text range still bounds.
+	_, ist := ime_bounds(&h, k1, fr2.token, rc.UTF16_Range{100, 200})
+	testing.expect_value(t, ist, Status.Miss)
+	// The caret quad, inverse-mapped corner by corner through
+	// panel_point, is an axis-aligned bar rectangle: the four
+	// corners were each transformed, not collapsed to a pair.
+	geo2, gst2 := geometry(&h, k2, fr2.token, nil, nil)
+	testing.expect_value(t, gst2, Status.Ok)
+	testing.expect(t, geo2.caret_valid, "caret quad valid for the second panel")
+	quad := geo2.caret
+	tl_p, tl_st := panel_point(&h, k2, quad.tl)
+	tr_p, tr_st := panel_point(&h, k2, quad.tr)
+	br_p, br_st := panel_point(&h, k2, quad.br)
+	bl_p, bl_st := panel_point(&h, k2, quad.bl)
+	testing.expect_value(t, tl_st, Status.Ok)
+	testing.expect_value(t, tr_st, Status.Ok)
+	testing.expect_value(t, br_st, Status.Ok)
+	testing.expect_value(t, bl_st, Status.Ok)
+	testing.expect(t, t_close(tl_p.x, bl_p.x, 1e-5) && t_close(tr_p.x, br_p.x, 1e-5), "caret quad panel corners share x edges")
+	testing.expect(t, t_close(tl_p.y, tr_p.y, 1e-5) && t_close(bl_p.y, br_p.y, 1e-5), "caret quad panel corners share y edges")
+	testing.expect(t, t_close(tr_p.x - tl_p.x, 2, 1e-3), "caret quad has the bar caret panel width")
+	testing.expect(t, br_p.y > tl_p.y, "caret quad has positive panel height")
+	testing.expect(t, quad.min.x == min(min(quad.tl.x, quad.tr.x), min(quad.br.x, quad.bl.x)), "caret extrema equal corner extrema")
+	testing.expect(t, quad.max.y == max(max(quad.tl.y, quad.tr.y), max(quad.br.y, quad.bl.y)), "caret max-y equals corner extrema")
+}
+
+@(test)
+test_independent3_camera_boundaries_flight_normalization_and_control_wheel :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 1, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	stable := camera_of_host(t, &h)
+	// fly_to validates the whole camera domain before starting: a forged
+	// projection, out-of-domain lens values and non-finite fields are
+	// each Invalid with the camera struct untouched.
+	bad_proj := stable
+	bad_proj.projection = space.Projection_Kind(99)
+	testing.expect_value(t, fly_to(&h, bad_proj, 100), Status.Invalid)
+	bad_fov0 := stable
+	bad_fov0.fov_deg = 0
+	testing.expect_value(t, fly_to(&h, bad_fov0, 100), Status.Invalid)
+	bad_fov171 := stable
+	bad_fov171.fov_deg = 171
+	testing.expect_value(t, fly_to(&h, bad_fov171, 100), Status.Invalid)
+	bad_fovnan := stable
+	bad_fovnan.fov_deg = math.nan_f64()
+	testing.expect_value(t, fly_to(&h, bad_fovnan, 100), Status.Invalid)
+	bad_near := stable
+	bad_near.near = 0
+	testing.expect_value(t, fly_to(&h, bad_near, 100), Status.Invalid)
+	bad_far := stable
+	bad_far.far = 2e9
+	testing.expect_value(t, fly_to(&h, bad_far, 100), Status.Invalid)
+	bad_dist := stable
+	bad_dist.distance = 0
+	testing.expect_value(t, fly_to(&h, bad_dist, 100), Status.Invalid)
+	bad_target := stable
+	bad_target.target.x = math.inf_f64(1)
+	testing.expect_value(t, fly_to(&h, bad_target, 100), Status.Invalid)
+	testing.expect(t, camera_of_host(t, &h) == stable, "invalid fly_to cameras leave the camera unchanged")
+	// The inclusive lens boundaries are admitted and land exactly.
+	edge_fov := stable
+	edge_fov.fov_deg = 170
+	testing.expect_value(t, fly_to(&h, edge_fov, 0), Status.Ok)
+	testing.expect_value(t, camera_of_host(t, &h).fov_deg, 170.0)
+	edge_fov.fov_deg = 1
+	testing.expect_value(t, fly_to(&h, edge_fov, 0), Status.Ok)
+	testing.expect_value(t, camera_of_host(t, &h).fov_deg, 1.0)
+	// normalize_cam wraps yaw into (-180, 180] and clamps pitch to
+	// [-89, 89] at flight start, so a zero-duration flight lands on the
+	// normalized values, never the raw inputs.
+	testing.expect_value(t, set_camera(&h, t_cam()), Status.Ok)
+	wrapped := t_cam()
+	wrapped.yaw_deg = 540
+	wrapped.pitch_deg = 500
+	testing.expect_value(t, fly_to(&h, wrapped, 0), Status.Ok)
+	clanded := camera_of_host(t, &h)
+	testing.expect(t, abs(clanded.yaw_deg) == 180 && clanded.pitch_deg == 89, "flight normalizes wrapped yaw and clamped pitch")
+	neg := t_cam()
+	neg.yaw_deg = -540
+	neg.pitch_deg = -500
+	testing.expect_value(t, fly_to(&h, neg, 1000), Status.Ok)
+	testing.expect_value(t, tick(&h, 1000), Status.Ok)
+	neg_landed := camera_of_host(t, &h)
+	testing.expect(t, abs(neg_landed.yaw_deg) == 180 && neg_landed.pitch_deg == -89, "negative flight lands on normalized yaw and pitch")
+	// orbit clamps pitch symmetrically at -89 as well as +89.
+	testing.expect_value(t, set_camera(&h, t_cam()), Status.Ok)
+	testing.expect_value(t, orbit(&h, 0, -500), Status.Ok)
+	testing.expect_value(t, camera_of_host(t, &h).pitch_deg, -89.0)
+	testing.expect_value(t, orbit(&h, 0, 500), Status.Ok)
+	testing.expect_value(t, camera_of_host(t, &h).pitch_deg, 89.0)
+	// A Control-modified wheel over the focused body zooms only; a
+	// Shift-modified wheel is still plain for routing and scrolls only.
+	h2: Host
+	k1, _, ok := t_two_panels(t, &h2)
+	if !ok {
+		return
+	}
+	defer close(&h2)
+	testing.expect_value(t, focus(&h2, k1), Status.Ok)
+	for _ in 0 ..< 40 {
+		testing.expect_value(t, input(&h2, k1, re.Event{kind = .Insert, text = "line\n"}), Status.Ok)
+	}
+	testing.expect_value(t, blur(&h2), Status.Ok)
+	testing.expect_value(t, focus(&h2, k1), Status.Ok)
+	pt := client_of_t(t, &h2, k1, 10, 10)
+	doc0, _ := document(&h2, k1)
+	testing.expect_value(t, wheel(&h2, pt, -100, true, {.Control}), Status.Ok)
+	testing.expect(t, t_close(camera_of_host(t, &h2).distance, 300 * math.exp(0.2), 1e-7), "control wheel over focused body zooms")
+	doc1, _ := document(&h2, k1)
+	testing.expect_value(t, doc1.scroll_y, doc0.scroll_y)
+	testing.expect_value(t, set_camera(&h2, t_cam()), Status.Ok)
+	testing.expect_value(t, wheel(&h2, pt, -30, true, {.Shift}), Status.Ok)
+	doc2, _ := document(&h2, k1)
+	testing.expect(t, doc2.scroll_y > doc1.scroll_y, "shift wheel over focused body still scrolls")
+	testing.expect_value(t, camera_of_host(t, &h2).distance, 300.0)
+}
+
+@(test)
+test_independent3_pointer_and_snapshot_nil_counterexamples :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	// Non-finite and over-bound client points are Invalid for down
+	// before any pick, so focus is never touched.
+	testing.expect_value(t, down(&h, space.Vec2{math.nan_f64(), 10}, 1), Status.Invalid)
+	testing.expect_value(t, down(&h, space.Vec2{10, math.inf_f64(-1)}, 1), Status.Invalid)
+	testing.expect_value(t, down(&h, space.Vec2{2e9, 10}, 1), Status.Invalid)
+	inter0, _ := interaction(&h)
+	testing.expect_value(t, inter0.focus.serial, u64(0))
+	// A NaN drag with the correct pointer is Invalid and preserves the
+	// capture; the same pointer can still finish normally afterwards.
+	pt := client_of_t(t, &h, k1, 10, 10)
+	testing.expect_value(t, down(&h, pt, 1), Status.Ok)
+	testing.expect_value(t, drag(&h, space.Vec2{math.nan_f64(), 0}, 1), Status.Invalid)
+	inter1, _ := interaction(&h)
+	testing.expect(t, inter1.owner.serial == k1.serial && inter1.pointer == 1, "invalid drag preserves capture")
+	dist0 := camera_of_host(t, &h).distance
+	testing.expect_value(t, wheel(&h, space.Vec2{math.nan_f64(), 0}, -100, true, {}), Status.Invalid)
+	testing.expect_value(t, camera_of_host(t, &h).distance, dist0)
+	testing.expect_value(t, up(&h, 1), Status.Ok)
+	// Touch identity zero is Invalid (checked before activity), never
+	// Wrong_Pointer.
+	testing.expect_value(t, touch_move(&h, 0, space.Vec2{10, 10}), Status.Invalid)
+	testing.expect_value(t, touch_end(&h, 0, space.Vec2{10, 10}), Status.Invalid)
+	// A NaN background move/end is Invalid and leaves the gesture
+	// active for the correct pointer; after a clean end the same
+	// pointer is Wrong_Pointer.
+	testing.expect_value(t, background_begin(&h, space.Vec2{30, 30}, 7, .Orbit), Status.Ok)
+	yaw0 := camera_of_host(t, &h).yaw_deg
+	testing.expect_value(t, background_move(&h, space.Vec2{math.nan_f64(), 30}, 7), Status.Invalid)
+	testing.expect_value(t, camera_of_host(t, &h).yaw_deg, yaw0)
+	testing.expect_value(t, background_move(&h, space.Vec2{70, 30}, 7), Status.Ok)
+	testing.expect(t, t_close(camera_of_host(t, &h).yaw_deg, yaw0 + 10, 1e-9), "orbit survives an invalid move")
+	testing.expect_value(t, background_end(&h, space.Vec2{math.inf_f64(1), 30}, 7), Status.Invalid)
+	testing.expect_value(t, background_end(&h, space.Vec2{70, 30}, 7), Status.Ok)
+	testing.expect_value(t, background_move(&h, space.Vec2{90, 30}, 7), Status.Wrong_Pointer)
+	// save with a nil allocator is Invalid and returns a zeroed,
+	// safely destroyable shell (twice).
+	nsnap, nst := save(&h, runtime.Allocator{})
+	testing.expect_value(t, nst, Status.Invalid)
+	testing.expect(t, nsnap.version == 0 && nsnap.docs == nil, "nil-allocator save returns a zero shell")
+	snapshot_destroy(&nsnap)
+	snapshot_destroy(&nsnap)
+	snapshot_destroy(nil)
+	// load rejects nil and zero snapshots before touching the epoch.
+	zero_snap: Snapshot
+	testing.expect_value(t, load(&h, nil), Status.Invalid)
+	testing.expect_value(t, load(&h, &zero_snap), Status.Invalid)
+	snapshot_destroy(&zero_snap)
+	ep, _ := current_epoch(&h)
+	testing.expect_value(t, ep, u64(1))
+	// A zero host answers Closed from save and load (the busy guard
+	// runs before any snapshot check), with a zeroed shell.
+	zh: Host
+	zsnap, zst := save(&zh, context.allocator)
+	testing.expect_value(t, zst, Status.Closed)
+	testing.expect_value(t, zsnap.version, u32(0))
+	testing.expect_value(t, load(&zh, &zero_snap), Status.Closed)
+}
+
+@(test)
+test_independent3_remove_reconcile_and_map_counterexamples :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	testing.expect_value(t, s1, Status.Ok)
+	// Invalid UTF-8 graph text is rejected by the host add before any
+	// node is published; the parent and counts are untouched.
+	_, bad_st := map_add(&m, root, "\xff", false)
+	testing.expect_value(t, bad_st, Status.Invalid)
+	mc1, _ := map_count(&m)
+	testing.expect_value(t, mc1, 1)
+	live1, _, _ := counts(&h)
+	testing.expect_value(t, live1, 1)
+	child, s2 := map_add(&m, root, "child", false)
+	testing.expect_value(t, s2, Status.Ok)
+	// map_save with a nil allocator is Invalid with a zeroed shell;
+	// destroying it (and a nil snapshot pointer) is safe.
+	nsnap, nst := map_save(&m, runtime.Allocator{})
+	testing.expect_value(t, nst, Status.Invalid)
+	testing.expect(t, nsnap.version == 0 && nsnap.nodes == nil, "nil-allocator map_save returns a zero shell")
+	map_snapshot_destroy(&nsnap)
+	map_snapshot_destroy(nil)
+	// Infinite centres and stale/zero relink parents are rejected
+	// before history is recorded, with the node record unchanged.
+	testing.expect_value(t, map_move(&m, child, space.Vec3{math.inf_f64(1), 0, 0}), Status.Invalid)
+	cn0, _ := map_node(&m, child)
+	testing.expect(t, cn0.centre == space.Vec3{320, 140, 0}, "rejected infinite move leaves centre untouched")
+	testing.expect_value(t, map_relink(&m, child, {}), Status.Stale)
+	testing.expect_value(t, map_relink(&m, child, Key{epoch = child.epoch + 1, serial = root.serial}), Status.Stale)
+	cn1, _ := map_node(&m, child)
+	testing.expect_value(t, cn1.parent, root.serial)
+	// Collapsing an already-collapsed node succeeds and records a
+	// before==after entry: the first undo keeps it collapsed, the
+	// second undo expands, so no edit is silently dropped.
+	testing.expect_value(t, map_collapse(&m, root, true), Status.Ok)
+	testing.expect_value(t, map_collapse(&m, root, true), Status.Ok)
+	cc0, _ := connector_count(&h)
+	testing.expect_value(t, cc0, 0)
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	rn1, _ := map_node(&m, root)
+	testing.expect(t, rn1.collapsed, "undo of idempotent collapse keeps the collapsed state")
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	rn2, _ := map_node(&m, root)
+	testing.expect(t, !rn2.collapsed, "second undo expands the root")
+	cp2, _ := get_plane(&h, child)
+	testing.expect(t, cp2.visible, "child visible again after both undos")
+	// Removing a captured, composing panel reconciles capture, focus
+	// and preview in design order: interaction is fully zeroed, the
+	// old key is Stale everywhere, the sibling panel is untouched,
+	// and the freed serial is never reused.
+	pt := client_of_t(t, &h, child, 10, 10)
+	testing.expect_value(t, down(&h, pt, 1), Status.Ok)
+	target := rc.Optional_Range{true, rc.UTF16_Range{0, 1}}
+	testing.expect_value(t, input(&h, child, re.Event{kind = .Mark, text = "m", target = target}), Status.Ok)
+	testing.expect_value(t, remove(&h, child), Status.Ok)
+	inter, _ := interaction(&h)
+	testing.expect(t, inter.focus.serial == 0 && inter.owner.serial == 0 && inter.pointer == 0, "remove of captured composing panel clears interaction")
+	_, stale_st := committed_text(&h, child)
+	testing.expect_value(t, stale_st, Status.Stale)
+	live2, _, _ := counts(&h)
+	testing.expect_value(t, live2, 1)
+	root_text, _ := committed_text(&h, root)
+	testing.expect_value(t, root_text, "root")
+	fresh, fst := add(&h, t_plane_at(300), Body{units = 1}, "fresh", false)
+	testing.expect_value(t, fst, Status.Ok)
+	testing.expect(t, fresh.serial == 3 && fresh.serial != child.serial, "removed serial never reused after reconcile")
+}
+
+@(test)
+test_independent3_foreign_map_replay_with_load_allocation_failure :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Host A authors a three-node map snapshot and keeps editing its
+	// own graph history; host B must replay that snapshot by serial
+	// into its own (different) scene without mutating A.
+	a: Host
+	if !t_map_host(t, &a) {
+		return
+	}
+	defer close(&a)
+	ma: Map
+	testing.expect_value(t, map_init(&ma, &a, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&ma)
+	aroot, sa1 := map_add(&ma, {}, "A-root", false)
+	achild, sa2 := map_add(&ma, aroot, "A-child", false)
+	agrand, sa3 := map_add(&ma, achild, "A-grand", false)
+	testing.expect_value(t, sa1, Status.Ok)
+	testing.expect_value(t, sa2, Status.Ok)
+	testing.expect_value(t, sa3, Status.Ok)
+	testing.expect_value(t, map_move(&ma, agrand, space.Vec3{640, 300, 10}), Status.Ok)
+	snap, sst := map_save(&ma, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer map_snapshot_destroy(&snap)
+	// Host B runs on a failing allocator. With the first staging
+	// allocation in map_load forced to fail, the candidate node copy
+	// is rejected Out_Of_Memory before the host scene is touched:
+	// B epoch, texts and graph count are unchanged.
+	state := Fail_State{backing = context.allocator}
+	balloc := fail_allocator(&state)
+	hb: Host
+	bcam := t_cam()
+	bcam.distance = 1000
+	bvp := space.Viewport{width = 1600, height = 1000}
+	testing.expect_value(t, init(&hb, balloc, Capacities{planes = 8, links = 8, spans = 64}, bcam, bvp, style), Status.Ok)
+	defer close(&hb)
+	mb: Map
+	testing.expect_value(t, map_init(&mb, &hb, balloc, 8, 16), Status.Ok)
+	defer map_destroy(&mb)
+	broot, sb1 := map_add(&mb, {}, "B-root", false)
+	testing.expect_value(t, sb1, Status.Ok)
+	state.count = 0
+	state.fail_at = 1
+	testing.expect_value(t, map_load(&mb, &snap), Status.Out_Of_Memory)
+	epb0, _ := current_epoch(&hb)
+	testing.expect_value(t, epb0, u64(1))
+	btxt0, _ := committed_text(&hb, broot)
+	testing.expect_value(t, btxt0, "B-root")
+	mcb0, _ := map_count(&mb)
+	testing.expect_value(t, mcb0, 1)
+	// The clean foreign load replays by serial: B texts and graph are
+	// replaced, the epoch advances once, history is cleared, and
+	// further editing lands on the replayed graph.
+	state.fail_at = 0
+	testing.expect_value(t, map_load(&mb, &snap), Status.Ok)
+	epb, _ := current_epoch(&hb)
+	testing.expect_value(t, epb, u64(2))
+	mcb, _ := map_count(&mb)
+	testing.expect_value(t, mcb, 3)
+	nroot := Key{epoch = epb, serial = aroot.serial}
+	nchild := Key{epoch = epb, serial = achild.serial}
+	ngrand := Key{epoch = epb, serial = agrand.serial}
+	rtxt, _ := committed_text(&hb, nroot)
+	testing.expect_value(t, rtxt, "A-root")
+	gnd, gst := map_node(&mb, ngrand)
+	testing.expect_value(t, gst, Status.Ok)
+	testing.expect(t, gnd.parent == achild.serial && gnd.centre == space.Vec3{640, 300, 10}, "replayed graph parent and centre by serial")
+	testing.expect_value(t, map_undo(&mb), Status.Invalid)
+	testing.expect_value(t, focus(&hb, nchild), Status.Ok)
+	testing.expect_value(t, input(&hb, nchild, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{7, 7}}}), Status.Ok)
+	testing.expect_value(t, input(&hb, nchild, re.Event{kind = .Insert, text = "!"}), Status.Ok)
+	ctxt, _ := committed_text(&hb, nchild)
+	testing.expect_value(t, ctxt, "A-child!")
+	// A is untouched by B replay and editing: epoch, texts, the moved
+	// centre and its own undo history all survive.
+	epa, _ := current_epoch(&a)
+	testing.expect_value(t, epa, u64(1))
+	atxt, _ := committed_text(&a, achild)
+	testing.expect_value(t, atxt, "A-child")
+	agn, _ := map_node(&ma, agrand)
+	testing.expect(t, agn.centre == space.Vec3{640, 300, 10}, "source graph centre survives foreign replay")
+	// Nil and zero map snapshots are Invalid into the live map, with
+	// the epoch unchanged, and destroying them is safe.
+	zero_msnap: Map_Snapshot
+	testing.expect_value(t, map_load(&mb, nil), Status.Invalid)
+	testing.expect_value(t, map_load(&mb, &zero_msnap), Status.Invalid)
+	map_snapshot_destroy(&zero_msnap)
+	map_snapshot_destroy(nil)
+	epb2, _ := current_epoch(&hb)
+	testing.expect_value(t, epb2, u64(2))
+	// Geometry precedence: with a fresh token, a stale key reports
+	// Stale before the reversed-range check, while a live key with
+	// the same reversed range reports Invalid.
+	recs := make([]space.Plane_Record, 8, context.temp_allocator)
+	paints := make([]space.Handle, 8, context.temp_allocator)
+	spans := make([]space.Connector_Span, 64, context.temp_allocator)
+	works := make([]Work_Item, 8, context.temp_allocator)
+	fr, fst := frame(&hb, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	_, ist_stale := ime_bounds(&hb, broot, fr.token, rc.UTF16_Range{3, 1})
+	testing.expect_value(t, ist_stale, Status.Stale)
+	_, ist_bad := ime_bounds(&hb, nroot, fr.token, rc.UTF16_Range{3, 1})
+	testing.expect_value(t, ist_bad, Status.Invalid)
+	_, gstale := geometry(&hb, {}, fr.token, nil, nil)
+	testing.expect_value(t, gstale, Status.Stale)
+}
+
+@(test)
+test_independent4_coordinate_copy_and_serial_ownership :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	// client_point rejects non-finite and over-bound panel points as
+	// Invalid before any transform; a stale key is Stale before the
+	// geometry is even attempted.
+	_, nst := client_point(&h, k1, space.Vec2{math.nan_f64(), 0})
+	testing.expect_value(t, nst, Status.Invalid)
+	_, ist := client_point(&h, k1, space.Vec2{math.inf_f64(1), 0})
+	testing.expect_value(t, ist, Status.Invalid)
+	_, ost := client_point(&h, k1, space.Vec2{2e9, 0})
+	testing.expect_value(t, ost, Status.Invalid)
+	_, rst := panel_point(&h, Key{epoch = k1.epoch + 1, serial = k1.serial}, space.Vec2{0, 0})
+	testing.expect_value(t, rst, Status.Stale)
+	// get_plane/body_of return copies: mutating the returned values
+	// cannot reach into the live scene or binding.
+	plane, gst := get_plane(&h, k1)
+	testing.expect_value(t, gst, Status.Ok)
+	plane.centre.x = 9999
+	plane2, gst2 := get_plane(&h, k1)
+	testing.expect_value(t, gst2, Status.Ok)
+	testing.expect_value(t, plane2.centre.x, -150.0)
+	body, bst := body_of(&h, k1)
+	testing.expect_value(t, bst, Status.Ok)
+	body.units = 99
+	body.left = 42
+	body2, bst2 := body_of(&h, k1)
+	testing.expect_value(t, bst2, Status.Ok)
+	testing.expect(t, body2.units == 1 && body2.left == 0, "mutating a body copy leaves the binding unchanged")
+	// Invalid UTF-8 text is rejected before a serial is issued, so the
+	// next valid add takes the next serial with no gap.
+	_, bad_st := add(&h, t_plane_at(300), Body{units = 1}, "\xff", false)
+	testing.expect_value(t, bad_st, Status.Invalid)
+	issued_n, _ := issued(&h)
+	testing.expect_value(t, issued_n, u64(2))
+	live_n, _, _ := counts(&h)
+	testing.expect_value(t, live_n, 2)
+	k3, s3 := add(&h, t_plane_at(300), Body{units = 1}, "fresh", false)
+	testing.expect_value(t, s3, Status.Ok)
+	testing.expect_value(t, k3.serial, u64(3))
+}
+
+@(test)
+test_independent4_forged_kind_precedence :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	// Pointer kinds are forged shapes for input(): rejected Invalid
+	// on the focused panel, ahead of Unfocused on an unfocused panel,
+	// and behind Stale for a dead key (lookup runs first).
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Up}), Status.Invalid)
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Drag, x = 1, y = 1}), Status.Invalid)
+	testing.expect_value(t, input(&h, k2, re.Event{kind = .Drag, x = 1, y = 1}), Status.Invalid)
+	stale_key := Key{epoch = k1.epoch + 1, serial = k1.serial}
+	testing.expect_value(t, input(&h, stale_key, re.Event{kind = .Up}), Status.Stale)
+	// The forged events changed nothing: text and focus are intact.
+	txt, _ := committed_text(&h, k1)
+	testing.expect_value(t, txt, "a")
+	inter, _ := interaction(&h)
+	testing.expect_value(t, inter.focus.serial, k1.serial)
+	// Forged-kind Invalid also precedes Hidden: hiding the focused
+	// panel reports Invalid for .Up but Hidden for a real insert.
+	testing.expect_value(t, set_visible(&h, k1, false), Status.Ok)
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Up}), Status.Invalid)
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Insert, text = "z"}), Status.Hidden)
+	testing.expect_value(t, set_visible(&h, k1, true), Status.Ok)
+	// On a focused read-only panel the forged kind is Invalid before
+	// the Read_Only gate, while a real insert is Read_Only.
+	k3, s3 := add(&h, t_plane_at(300), Body{units = 1}, "ro", true)
+	testing.expect_value(t, s3, Status.Ok)
+	testing.expect_value(t, focus(&h, k3), Status.Ok)
+	testing.expect_value(t, input(&h, k3, re.Event{kind = .Up}), Status.Invalid)
+	testing.expect_value(t, input(&h, k3, re.Event{kind = .Insert, text = "z"}), Status.Read_Only)
+	rotxt, _ := committed_text(&h, k3)
+	testing.expect_value(t, rotxt, "ro")
+}
+
+@(test)
+test_independent4_frame_damage_priority :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	recs := make([]space.Plane_Record, 4, context.temp_allocator)
+	paints := make([]space.Handle, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 16, context.temp_allocator)
+	works := make([]Work_Item, 4, context.temp_allocator)
+	// Flush the initial layout generations, then damage k2 in one
+	// inter-frame interval and k1 in a later one. With focus blurred,
+	// the next work list must order the more recently damaged panel
+	// first regardless of paint order, carrying matching generations.
+	_, fst0 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst0, Status.Ok)
+	testing.expect_value(t, focus(&h, k2), Status.Ok)
+	testing.expect_value(t, input(&h, k2, re.Event{kind = .Insert, text = "y"}), Status.Ok)
+	_, fst_a := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst_a, Status.Ok)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Insert, text = "z"}), Status.Ok)
+	_, fst_b := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst_b, Status.Ok)
+	testing.expect_value(t, blur(&h), Status.Ok)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	testing.expect_value(t, len(fr.work), 2)
+	if len(fr.work) != 2 {
+		return
+	}
+	testing.expect_value(t, fr.work[0].key.serial, k1.serial)
+	testing.expect_value(t, fr.work[1].key.serial, k2.serial)
+	testing.expect(t, fr.work[0].changed > fr.work[1].changed, "work order is most-recently-changed first")
+	testing.expect(t, !fr.work[0].focused && !fr.work[1].focused, "no work item is focused after blur")
+	testing.expect(t, fr.work[0].handle == space.Handle(k1.serial), "first work item handle matches its key")
+	testing.expect(t, fr.work[1].handle == space.Handle(k2.serial), "second work item handle matches its key")
+	testing.expect(t, fr.work[0].raster_scale > 0 && fr.work[1].raster_scale > 0, "work items carry positive raster scales")
+	d1, dst1 := document(&h, k1)
+	testing.expect_value(t, dst1, Status.Ok)
+	d2, dst2 := document(&h, k2)
+	testing.expect_value(t, dst2, Status.Ok)
+	testing.expect_value(t, fr.work[0].generation, d1.generation)
+	testing.expect_value(t, fr.work[1].generation, d2.generation)
+}
+
+@(test)
+test_independent4_snapshot_count_and_magic_counterexamples :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 4, links = 4, spans = 8}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	k1, s1 := add(&h, t_plane_at(-150), Body{units = 1}, "one", false)
+	k2, s2 := add(&h, t_plane_at(150), Body{units = 1}, "two", true)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	// A doc row missing for a live plane breaks the count join: the
+	// load is Invalid and the live epoch/texts are untouched.
+	full_docs := snap.docs
+	snap.docs = snap.docs[:1]
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	snap.docs = full_docs
+	ep, _ := current_epoch(&h)
+	testing.expect_value(t, ep, u64(1))
+	txt1, _ := committed_text(&h, k1)
+	testing.expect_value(t, txt1, "one")
+	// Symmetrically, a space plane missing for a doc row is Invalid.
+	full_planes := snap.space_snap.planes
+	snap.space_snap.planes = snap.space_snap.planes[:1]
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	snap.space_snap.planes = full_planes
+	ep, _ = current_epoch(&h)
+	testing.expect_value(t, ep, u64(1))
+	// A tampered magic is rejected before any validation.
+	snap.magic = 0
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	snap.magic = SNAPSHOT_MAGIC
+	ep, _ = current_epoch(&h)
+	testing.expect_value(t, ep, u64(1))
+	// With every field restored, the same snapshot loads cleanly,
+	// advancing the epoch exactly once and retiring the old keys.
+	testing.expect_value(t, load(&h, &snap), Status.Ok)
+	ep, _ = current_epoch(&h)
+	testing.expect_value(t, ep, u64(2))
+	nt1, _ := committed_text(&h, Key{epoch = ep, serial = k1.serial})
+	testing.expect_value(t, nt1, "one")
+	nt2, _ := committed_text(&h, Key{epoch = ep, serial = k2.serial})
+	testing.expect_value(t, nt2, "two")
+	_, old_st := committed_text(&h, k1)
+	testing.expect_value(t, old_st, Status.Stale)
+}
+
+@(test)
+test_independent4_map_idempotent_move_relink_history :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	child, s2 := map_add(&m, root, "child", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	cn0, cnst := map_node(&m, child)
+	testing.expect_value(t, cnst, Status.Ok)
+	testing.expect(t, cn0.centre == space.Vec3{320, 140, 0}, "child placement centre is the derived level position")
+	// Moving a node to its current centre succeeds and records a
+	// before==after history entry: undo and redo both keep the centre.
+	testing.expect_value(t, map_move(&m, child, cn0.centre), Status.Ok)
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	cn1, _ := map_node(&m, child)
+	testing.expect(t, cn1.centre == cn0.centre, "undo of idempotent move keeps centre")
+	testing.expect_value(t, map_redo(&m), Status.Ok)
+	cn2, _ := map_node(&m, child)
+	testing.expect(t, cn2.centre == cn0.centre, "redo of idempotent move keeps centre")
+	// Relinking a node to its current parent likewise succeeds with
+	// a before==after entry; undo/redo preserve parent and texts.
+	testing.expect_value(t, map_relink(&m, child, root), Status.Ok)
+	cn3, _ := map_node(&m, child)
+	testing.expect_value(t, cn3.parent, root.serial)
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	cn4, _ := map_node(&m, child)
+	testing.expect_value(t, cn4.parent, root.serial)
+	testing.expect_value(t, map_redo(&m), Status.Ok)
+	cc, ccst := connector_count(&h)
+	testing.expect_value(t, ccst, Status.Ok)
+	testing.expect_value(t, cc, 1)
+	rtxt, _ := committed_text(&h, root)
+	testing.expect_value(t, rtxt, "root")
+	ctxt, _ := committed_text(&h, child)
+	testing.expect_value(t, ctxt, "child")
+}
+
+@(test)
+test_independent4_add_allocation_mid_session :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Allocation failures inside add on a host that already owns two
+	// panels unwind only the staged panel: both live panels, their
+	// texts and the issued high-water survive every failure.
+	state := Fail_State{backing = context.allocator}
+	alloc := fail_allocator(&state)
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, alloc, Capacities{planes = 4, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	k1, s1 := add(&h, t_plane_at(-150), Body{units = 1}, "one", false)
+	k2, s2 := add(&h, t_plane_at(150), Body{units = 1}, "two", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	succeeded := false
+	for fail_at in 1 ..< 400 {
+		state.count = 0
+		state.fail_at = fail_at
+		key, ast := add(&h, t_plane_at(300), Body{units = 1}, "three", false)
+		if ast == .Ok {
+			testing.expect_value(t, key.serial, u64(3))
+			succeeded = true
+			testing.expect_value(t, remove(&h, key), Status.Ok)
+			break
+		}
+		testing.expect(t, ast == .Out_Of_Memory || ast == .Panel_Error, "failed mid-session add reports allocation failure")
+		live_n, _, _ := counts(&h)
+		testing.expect_value(t, live_n, 2)
+		issued_n, _ := issued(&h)
+		testing.expect_value(t, issued_n, u64(2))
+		t1, _ := committed_text(&h, k1)
+		testing.expect_value(t, t1, "one")
+		t2, _ := committed_text(&h, k2)
+		testing.expect_value(t, t2, "two")
+	}
+	testing.expect(t, succeeded, "mid-session add allocation sweep eventually succeeds")
+	// The successful sweep add consumed serial 3 (then removed); a
+	// clean retry takes the next fresh serial, never a recycled one.
+	state.fail_at = 0
+	k4, s4 := add(&h, t_plane_at(300), Body{units = 1}, "four", false)
+	testing.expect_value(t, s4, Status.Ok)
+	testing.expect_value(t, k4.serial, u64(4))
+}
+
+@(test)
+test_independent5_fov60_witnesses :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Independent forward witnesses at FOV 60 degrees, where the focal
+	// length 900 / (2 tan(30deg)) is not the fov-90 special case the
+	// earlier oracles used: orthographic divides the focal-scaled world
+	// offset by the camera distance, perspective by the view depth.
+	cam := t_cam()
+	cam.fov_deg = 60
+	cam.distance = 500
+	vp := space.Viewport{origin = {10, 20}, width = 800, height = 900}
+	h: Host
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	plane := space.Plane{centre = {0, 0, 100}, orientation = {0, 0, 0, 1}, width = 240, height = 160, scale = 2, visible = true, billboard = false}
+	body := Body{left = 12, top = 8, right = 20, bottom = 16, units = 0.5}
+	key, ast := add(&h, plane, body, "fov60", false)
+	testing.expect_value(t, ast, Status.Ok)
+	focal := 900.0 / (2 * math.tan(0.52359877559829887307710723054658))
+	pts := [3]space.Vec2{{0, 0}, {100, 60}, {416, 272}}
+	for pt in pts {
+		lx := pt.x * body.units + body.left
+		ly := pt.y * body.units + body.top
+		wx := (lx - plane.width / 2) * plane.scale
+		wy := (plane.height / 2 - ly) * plane.scale
+		want_o := space.Vec2{410 + focal * wx / 500, 470 - focal * wy / 500}
+		got, gst := client_point(&h, key, pt)
+		testing.expect_value(t, gst, Status.Ok)
+		testing.expect(t, t_close(got.x, want_o.x, 1e-6) && t_close(got.y, want_o.y, 1e-6), "fov60 orthographic forward witness mismatch")
+		back, bst := panel_point(&h, key, want_o)
+		testing.expect_value(t, bst, Status.Ok)
+		testing.expect(t, t_close(back.x, pt.x, 1e-5) && t_close(back.y, pt.y, 1e-5), "fov60 orthographic inverse witness mismatch")
+	}
+	pcam := cam
+	pcam.projection = .Perspective
+	testing.expect_value(t, set_camera(&h, pcam), Status.Ok)
+	for pt in pts {
+		lx := pt.x * body.units + body.left
+		ly := pt.y * body.units + body.top
+		wx := (lx - plane.width / 2) * plane.scale
+		wy := (plane.height / 2 - ly) * plane.scale
+		// Identity orientation, centre z=100: depth = 500 - 100 = 400.
+		want_p := space.Vec2{410 + focal * wx / 400, 470 - focal * wy / 400}
+		got, gst := client_point(&h, key, pt)
+		testing.expect_value(t, gst, Status.Ok)
+		testing.expect(t, t_close(got.x, want_p.x, 1e-6) && t_close(got.y, want_p.y, 1e-6), "fov60 perspective forward witness mismatch")
+		back, bst := panel_point(&h, key, want_p)
+		testing.expect_value(t, bst, Status.Ok)
+		testing.expect(t, t_close(back.x, pt.x, 1e-5) && t_close(back.y, pt.y, 1e-5), "fov60 perspective inverse witness mismatch")
+	}
+}
+
+@(test)
+test_independent5_map_sibling_golden_circle :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s0 := map_add(&m, {}, "root", false)
+	testing.expect_value(t, s0, Status.Ok)
+	// Siblings sit on the radius-140 circle in YZ at successive golden
+	// angles (2.39996322972865332 rad), one +320 level out in X. The
+	// oracle recomputes every sibling, not just the first at angle 0.
+	golden := 2.39996322972865332
+	child2: Key
+	for i in 0 ..< 4 {
+		child, st := map_add(&m, root, "child", false)
+		testing.expect_value(t, st, Status.Ok)
+		if i == 2 {
+			child2 = child
+		}
+		ang := f64(i) * golden
+		want := space.Vec3{320, 140 * math.cos(ang), 140 * math.sin(ang)}
+		nd, nst := map_node(&m, child)
+		testing.expect_value(t, nst, Status.Ok)
+		testing.expect(t, t_close(nd.centre.x, want.x, 1e-9) && t_close(nd.centre.y, want.y, 1e-9) && t_close(nd.centre.z, want.z, 1e-9), "sibling centre on the golden-angle circle")
+		pt, pst := get_plane(&h, child)
+		testing.expect_value(t, pst, Status.Ok)
+		testing.expect(t, pt.centre == want, "sibling plane centre matches the derived centre")
+	}
+	// A grandchild under the third child starts a fresh circle at that
+	// child's centre plus one level.
+	grand, gs := map_add(&m, child2, "grand", false)
+	testing.expect_value(t, gs, Status.Ok)
+	pnd, _ := map_node(&m, child2)
+	gnd, gst := map_node(&m, grand)
+	testing.expect_value(t, gst, Status.Ok)
+	testing.expect(t, t_close(gnd.centre.x, pnd.centre.x + 320, 1e-9) && t_close(gnd.centre.y, pnd.centre.y + 140, 1e-9) && t_close(gnd.centre.z, pnd.centre.z, 1e-9), "grandchild centre derives from its parent centre")
+	cc, _ := connector_count(&h)
+	testing.expect_value(t, cc, 5)
+	found := false
+	for i in 0 ..< cc {
+		conn, cok := connector_at(&h, i)
+		if cok && conn.id == grand.serial {
+			found = true
+			testing.expect(t, u64(conn.from.handle) == child2.serial && u64(conn.to.handle) == grand.serial, "grandchild connector endpoints")
+			testing.expect(t, conn.from.u == 1 && conn.to.u == 0 && conn.from.v == 0.5 && conn.to.v == 0.5, "grandchild connector anchors")
+		}
+	}
+	testing.expect(t, found, "grandchild connector published")
+}
+
+@(test)
+test_independent5_flight_interrupted_by_orbit_zoom_setcamera :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 1, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	target := t_cam()
+	target.target = {200, 0, 0}
+	target.yaw_deg = 90
+	target.pitch_deg = 20
+	target.distance = 1200
+	// orbit interrupts: the interpolated midpoint (yaw 45, distance 600)
+	// moves by the orbit delta only, and a late tick cannot resume.
+	testing.expect_value(t, fly_to(&h, target, 1000), Status.Ok)
+	testing.expect_value(t, tick(&h, 500), Status.Ok)
+	mid := camera_of_host(t, &h)
+	testing.expect(t, t_close(mid.yaw_deg, 45, 1e-9) && t_close(mid.distance, 600, 1e-7), "flight midpoint before orbit interrupt")
+	testing.expect_value(t, orbit(&h, 10, 0), Status.Ok)
+	post_orbit := camera_of_host(t, &h)
+	testing.expect(t, t_close(post_orbit.yaw_deg, 55, 1e-9) && t_close(post_orbit.distance, 600, 1e-7), "orbit applies on the interpolated camera")
+	testing.expect_value(t, tick(&h, 900), Status.Ok)
+	testing.expect(t, camera_of_host(t, &h) == post_orbit, "late tick after orbit interrupt is inert")
+	// zoom interrupts likewise: distance doubles from the interpolated
+	// value at the interruption point, then ticks stay inert.
+	testing.expect_value(t, fly_to(&h, target, 1000), Status.Ok)
+	testing.expect_value(t, tick(&h, 250), Status.Ok)
+	dist_at := camera_of_host(t, &h).distance
+	testing.expect_value(t, zoom(&h, 2), Status.Ok)
+	post_zoom := camera_of_host(t, &h)
+	testing.expect(t, t_close(post_zoom.distance, dist_at * 2, 1e-9), "zoom doubles the interpolated distance")
+	testing.expect_value(t, tick(&h, 900), Status.Ok)
+	testing.expect(t, camera_of_host(t, &h) == post_zoom, "late tick after zoom interrupt is inert")
+	// set_camera interrupts and installs its camera verbatim.
+	testing.expect_value(t, fly_to(&h, target, 1000), Status.Ok)
+	testing.expect_value(t, tick(&h, 250), Status.Ok)
+	testing.expect_value(t, set_camera(&h, t_cam()), Status.Ok)
+	installed := camera_of_host(t, &h)
+	testing.expect(t, installed.distance == 300 && installed.yaw_deg == 0 && installed.target == space.Vec3{}, "set_camera installs the base camera")
+	testing.expect_value(t, tick(&h, 900), Status.Ok)
+	testing.expect(t, camera_of_host(t, &h) == installed, "late tick after set_camera interrupt is inert")
+	// resize does NOT stop a flight: the tick after a resize still
+	// lands on the flight midpoint.
+	testing.expect_value(t, fly_to(&h, target, 1000), Status.Ok)
+	testing.expect_value(t, tick(&h, 250), Status.Ok)
+	testing.expect_value(t, resize(&h, space.Viewport{width = 1024, height = 768}), Status.Ok)
+	testing.expect_value(t, tick(&h, 500), Status.Ok)
+	after := camera_of_host(t, &h)
+	testing.expect(t, t_close(after.yaw_deg, 45, 1e-9) && t_close(after.distance, 600, 1e-7), "resize leaves the flight running to its midpoint")
+	testing.expect_value(t, tick(&h, 1000), Status.Ok)
+	landed := camera_of_host(t, &h)
+	testing.expect(t, t_close(landed.yaw_deg, 90, 1e-9) && t_close(landed.distance, 1200, 1e-7) && t_close(landed.target.x, 200, 1e-9), "resized flight still lands on its target")
+}
+
+@(test)
+test_independent5_utf16_astral_editing_and_ime :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	// "a" + U+1F600 (one scalar, two UTF-16 units) + "b": UTF-16 length 4.
+	plane := space.Plane{centre = {}, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = true, billboard = true}
+	key, ast := add(&h, plane, Body{units = 1}, "a😀b", false)
+	testing.expect_value(t, ast, Status.Ok)
+	testing.expect_value(t, focus(&h, key), Status.Ok)
+	recs := make([]space.Plane_Record, 2, context.temp_allocator)
+	paints := make([]space.Handle, 2, context.temp_allocator)
+	spans := make([]space.Connector_Span, 4, context.temp_allocator)
+	works := make([]Work_Item, 2, context.temp_allocator)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	// The whole text bounds as one IME quad; a range starting past its
+	// UTF-16 length misses, and a reversed range is Invalid.
+	q, qst := ime_bounds(&h, key, fr.token, rc.UTF16_Range{0, 4})
+	testing.expect_value(t, qst, Status.Ok)
+	testing.expect(t, q.max.x > q.min.x, "astral text IME quad has width")
+	_, mst := ime_bounds(&h, key, fr.token, rc.UTF16_Range{5, 6})
+	testing.expect_value(t, mst, Status.Miss)
+	_, ist := ime_bounds(&h, key, fr.token, rc.UTF16_Range{3, 1})
+	testing.expect_value(t, ist, Status.Invalid)
+	// UTF-16 units [1,3) select exactly the astral scalar: replacing it
+	// keeps both ASCII neighbours intact.
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{1, 3}}}), Status.Ok)
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Insert, text = "Z"}), Status.Ok)
+	txt, _ := committed_text(&h, key)
+	testing.expect_value(t, txt, "aZb")
+	// The trailing scalar is now UTF-16 units [2,3).
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{2, 3}}}), Status.Ok)
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Insert, text = "!"}), Status.Ok)
+	txt2, _ := committed_text(&h, key)
+	testing.expect_value(t, txt2, "aZ!")
+	// Panel history undoes the second replacement exactly.
+	testing.expect_value(t, panel_history(&h, key, false), Status.Ok)
+	txt3, _ := committed_text(&h, key)
+	testing.expect_value(t, txt3, "aZb")
+}
+
+@(test)
+test_independent5_snapshot_issued_gap_connector_and_serial_tamper :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 4, links = 4, spans = 8}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	k1, s1 := add(&h, t_plane_at(-300), Body{units = 1}, "one", false)
+	k2, s2 := add(&h, t_plane_at(0), Body{units = 1}, "two", false)
+	k3, s3 := add(&h, t_plane_at(300), Body{units = 1}, "three", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, s3, Status.Ok)
+	// Removing the middle panel leaves an issued gap: serial 2 is gone
+	// but the high-water stays 3 across save/load.
+	testing.expect_value(t, remove(&h, k2), Status.Ok)
+	conn := Connector {
+		id = 7,
+		from = host_element_anchor(k1, 1, 0.5),
+		to = host_element_anchor(k3, 0, 0.5),
+		kind = .Cubic,
+		tangent0 = {160, 0, 0},
+		tangent1 = {160, 0, 0},
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}
+	one := [1]Connector{conn}
+	testing.expect_value(t, set_connectors(&h, one[:]), Status.Ok)
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	testing.expect(t, len(snap.docs) == 2 && snap.space_snap.issued == 3, "snapshot carries the issued gap")
+	// A doc serial above the issued high-water is Invalid before any
+	// staging; the live epoch and texts are untouched.
+	saved_serial := snap.docs[0].serial
+	snap.docs[0].serial = 99
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	snap.docs[0].serial = saved_serial
+	// A dangling connector endpoint in the space snapshot is Stale
+	// from the space restore validation, with the live scene intact.
+	testing.expect(t, len(snap.space_snap.connectors) == 1, "snapshot carries one connector")
+	saved_handle := snap.space_snap.connectors[0].to.handle
+	snap.space_snap.connectors[0].to.handle = space.Handle(9999)
+	testing.expect_value(t, load(&h, &snap), Status.Stale)
+	snap.space_snap.connectors[0].to.handle = saved_handle
+	ep0, _ := current_epoch(&h)
+	testing.expect_value(t, ep0, u64(1))
+	// The pristine snapshot loads: connector and gap survive, texts
+	// rejoin by serial, and the next add takes serial 4, never 2.
+	testing.expect_value(t, load(&h, &snap), Status.Ok)
+	ep, _ := current_epoch(&h)
+	testing.expect_value(t, ep, u64(2))
+	cc, _ := connector_count(&h)
+	testing.expect_value(t, cc, 1)
+	got_conn, cok := connector_at(&h, 0)
+	testing.expect(t, cok && got_conn.id == 7, "connector survives save/load")
+	testing.expect(t, u64(got_conn.from.handle) == k1.serial && u64(got_conn.to.handle) == k3.serial, "connector endpoints survive by serial")
+	issued_n, _ := issued(&h)
+	testing.expect_value(t, issued_n, u64(3))
+	nt1, _ := committed_text(&h, Key{epoch = ep, serial = k1.serial})
+	testing.expect_value(t, nt1, "one")
+	nt3, _ := committed_text(&h, Key{epoch = ep, serial = k3.serial})
+	testing.expect_value(t, nt3, "three")
+	_, gap_st := committed_text(&h, Key{epoch = ep, serial = k2.serial})
+	testing.expect_value(t, gap_st, Status.Stale)
+	k4, s4 := add(&h, t_plane_at(600), Body{units = 1}, "four", false)
+	testing.expect_value(t, s4, Status.Ok)
+	testing.expect_value(t, k4.serial, u64(4))
+}
+
+@(test)
+test_independent5_map_snapshot_connector_order_tamper :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	child_a, s2 := map_add(&m, root, "child-a", false)
+	child_b, s3 := map_add(&m, root, "child-b", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, s3, Status.Ok)
+	snap, sst := map_save(&m, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer map_snapshot_destroy(&snap)
+	conns := snap.host_snap.space_snap.connectors
+	testing.expect(t, len(conns) == 2 && conns[0].id != conns[1].id, "map snapshot carries two distinct connectors")
+	// The derived connector list is validated in order: swapping the
+	// two rows is Invalid even though the set is unchanged.
+	tmp := conns[0]
+	conns[0] = conns[1]
+	conns[1] = tmp
+	testing.expect_value(t, map_load(&m, &snap), Status.Invalid)
+	ep0, _ := current_epoch(&h)
+	testing.expect_value(t, ep0, u64(1))
+	mc, _ := map_count(&m)
+	testing.expect_value(t, mc, 3)
+	rtxt, _ := committed_text(&h, root)
+	testing.expect_value(t, rtxt, "root")
+	cc0, _ := connector_count(&h)
+	testing.expect_value(t, cc0, 2)
+	// Restoring the order lets the same snapshot load cleanly.
+	tmp = conns[0]
+	conns[0] = conns[1]
+	conns[1] = tmp
+	testing.expect_value(t, map_load(&m, &snap), Status.Ok)
+	ep, _ := current_epoch(&h)
+	testing.expect_value(t, ep, u64(2))
+	child_serials := [2]u64{child_a.serial, child_b.serial}
+	for serial in child_serials {
+		nd, nst := map_node(&m, Key{epoch = ep, serial = serial})
+		testing.expect_value(t, nst, Status.Ok)
+		testing.expect_value(t, nd.parent, root.serial)
+	}
+}
+
+@(test)
+test_independent5_load_allocation_sweep_populated :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Failing-allocator sweep through staged candidate construction in
+	// load on a populated host (three docs plus a connector): every
+	// injected failure leaves the live epoch, keys and texts intact,
+	// and the candidate unwinds leak-free under bad-memory tracking.
+	state := Fail_State{backing = context.allocator}
+	alloc := fail_allocator(&state)
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, alloc, Capacities{planes = 4, links = 4, spans = 8}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	k1, s1 := add(&h, t_plane_at(-300), Body{units = 1}, "one", false)
+	k2, s2 := add(&h, t_plane_at(0), Body{units = 1}, "two", true)
+	k3, s3 := add(&h, t_plane_at(300), Body{units = 1}, "three", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, s3, Status.Ok)
+	conn := Connector {
+		id = 9,
+		from = host_element_anchor(k1, 1, 0.5),
+		to = host_element_anchor(k3, 0, 0.5),
+		kind = .Cubic,
+		tangent0 = {160, 0, 0},
+		tangent1 = {160, 0, 0},
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}
+	one := [1]Connector{conn}
+	testing.expect_value(t, set_connectors(&h, one[:]), Status.Ok)
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	succeeded := false
+	for fail_at in 1 ..< 1200 {
+		state.count = 0
+		state.fail_at = fail_at
+		lst := load(&h, &snap)
+		if lst == .Ok {
+			succeeded = true
+			break
+		}
+		testing.expect(t, lst == .Out_Of_Memory || lst == .Panel_Error, "failed load reports allocation failure")
+		ep, _ := current_epoch(&h)
+		testing.expect_value(t, ep, u64(1))
+		keys3 := [3]Key{k1, k2, k3}
+		for key in keys3 {
+			txt, tst := committed_text(&h, key)
+			testing.expect_value(t, tst, Status.Ok)
+			testing.expect(t, len(txt) > 0, "live texts intact after failed load")
+		}
+	}
+	testing.expect(t, succeeded, "load allocation sweep eventually succeeds")
+	ep, _ := current_epoch(&h)
+	testing.expect_value(t, ep, u64(2))
+	nt2, nt2st := committed_text(&h, Key{epoch = ep, serial = k2.serial})
+	testing.expect_value(t, nt2st, Status.Ok)
+	testing.expect_value(t, nt2, "two")
+	_, old_st := committed_text(&h, k1)
+	testing.expect_value(t, old_st, Status.Stale)
+	cc, _ := connector_count(&h)
+	testing.expect_value(t, cc, 1)
+}
+
+@(test)
+test_review_overlap_misleading_centre_depth :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	// The odin/space paint/pick witness (geometry_test.odin
+	// test_witness_paint_and_pick) scaled by 10: distance 10000,
+	// 20000x20000 viewport, midpoint (10000, 10000). The small
+	// plane's centre depth is 9800, the tilted plane's is 10000,
+	// so centre depth alone orders [tilted, small]; at the overlap
+	// centroid (client 10800, 10000) the tilted surface depth is
+	// 9600, so space paints [small, tilted] and pick returns the
+	// deeper-centre tilted plane. A centre-depth sort would pick
+	// the small plane instead, so this down routing distinguishes
+	// the two orderings for real.
+	cam := t_cam()
+	cam.distance = 10000
+	vp := space.Viewport{width = 20000, height = 20000}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 4, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	small := space.Plane{centre = {800, 0, 200}, orientation = {0, 0, 0, 1}, width = 200, height = 200, scale = 1, visible = true, billboard = true}
+	ang := -math.atan2(f64(1), f64(2))
+	tq := space.Quat{0, math.sin(ang / 2), 0, math.cos(ang / 2)}
+	tilted := space.Plane{centre = {0, 0, 0}, orientation = tq, width = 1000 * math.sqrt(f64(5)), height = 200, scale = 1, visible = true, billboard = false}
+	small_text, ferr := strings.repeat("small line\n", 10, context.temp_allocator)
+	testing.expect(t, ferr == nil, "small text fixture")
+	tilted_text, terr := strings.repeat("tilted line with several more words here\n", 10, context.temp_allocator)
+	testing.expect(t, terr == nil, "tilted text fixture")
+	ks, ss := add(&h, small, Body{units = 1}, small_text, false)
+	// Units 10 keeps the tilted panel 223 points wide so the
+	// overlap point's panel coordinates stay inside the first
+	// text row instead of far past the end of a line.
+	tilt_body := Body{units = 10}
+	kb, sb := add(&h, tilted, tilt_body, tilted_text, false)
+	testing.expect_value(t, ss, Status.Ok)
+	testing.expect_value(t, sb, Status.Ok)
+	// Panel point on the tilted plane whose world point is the
+	// overlap centroid (800, 0, 400): plane-local x is the
+	// half-width (500*sqrt(5)) plus 2000/sqrt(5) along the plane
+	// axis from its centre; panel x divides that by units.
+	pan_pt := space.Vec2{(500 * math.sqrt(f64(5)) + 2000 / math.sqrt(f64(5))) / 10, 10}
+	world_b := t_plane_world(tilted, tilt_body, pan_pt)
+	testing.expect(t, t_close(world_b.x, 800, 1e-6) && t_close(world_b.z, 400, 1e-6), "oracle: tilted panel point is the overlap centroid")
+	testing.expect(t, world_b.z > small.centre.z, "oracle: tilted surface is closer than the small plane at the centroid")
+	pt := client_of_t(t, &h, kb, pan_pt.x, pan_pt.y)
+	testing.expect(t, t_close(pt.x, 10800, 1e-4) && t_close(pt.y, 10000, 1e-4), "centroid client point")
+	_, pst := panel_point(&h, ks, pt)
+	testing.expect_value(t, pst, Status.Ok)
+	// Paint must place the deeper-centre tilted plane foremost,
+	// reversing centre-depth order, and down must route to it.
+	recs := make([]space.Plane_Record, 4, context.temp_allocator)
+	paints := make([]space.Handle, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 4, context.temp_allocator)
+	works := make([]Work_Item, 4, context.temp_allocator)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	testing.expect_value(t, len(fr.paint), 2)
+	r_small: space.Plane_Record
+	r_tilted: space.Plane_Record
+	for rec in fr.records {
+		if rec.handle == space.Handle(ks.serial) {
+			r_small = rec
+		}
+		if rec.handle == space.Handle(kb.serial) {
+			r_tilted = rec
+		}
+	}
+	testing.expect(t, r_tilted.centre_depth > r_small.centre_depth, "tilted centre depth is deeper: centre order alone would pick small")
+	if len(fr.paint) == 2 {
+		testing.expect(t, fr.paint[1] == space.Handle(kb.serial) && fr.paint[0] == space.Handle(ks.serial), "paint places tilted foremost despite deeper centre")
+	}
+	testing.expect_value(t, down(&h, pt, 1), Status.Ok)
+	inter, _ := interaction(&h)
+	testing.expect(t, inter.focus.serial == kb.serial && inter.owner.serial == kb.serial, "down routes to the deeper-centre tilted plane at the overlap")
+	testing.expect_value(t, up(&h, 1), Status.Ok)
+}
+
+@(test)
+test_review_panel_point_narrowing_bound :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	// units 1e-6 on a 1x1 plane at scale 1e6: the panel extent is
+	// exactly 1e6 points (admitted), but a far client point maps
+	// to 2e7 panel points, at or beyond the 1e7 f32 narrowing
+	// boundary, and must be rejected rather than narrowed.
+	plane := space.Plane{centre = {}, orientation = {0, 0, 0, 1}, width = 1, height = 1, scale = 1e6, visible = true, billboard = true}
+	key, ast := add(&h, plane, Body{units = 1e-6}, "tiny", false)
+	testing.expect_value(t, ast, Status.Ok)
+	_, pst := panel_point(&h, key, space.Vec2{400 + 20000000, 300})
+	testing.expect(t, pst == .Miss, "panel point at 2e7 is rejected before f32 narrowing")
+	_, cst := client_point(&h, key, space.Vec2{1e7, 0})
+	testing.expect_value(t, cst, Status.Invalid)
+	_, cst2 := client_point(&h, key, space.Vec2{-1e7, 0})
+	testing.expect_value(t, cst2, Status.Invalid)
+	ok_pt, ost := client_point(&h, key, space.Vec2{100, 0})
+	testing.expect_value(t, ost, Status.Ok)
+	_ = ok_pt
+}
+
+@(test)
+test_review_scrolled_fragments_scroll12_and_clipping :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	long_text, lerr := strings.repeat("line one\nline two words here\n", 20, context.temp_allocator)
+	testing.expect(t, lerr == nil, "scrolled fragment fixture")
+	plane := space.Plane{centre = {}, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = true, billboard = true}
+	key, ast := add(&h, plane, Body{units = 1}, long_text, false)
+	testing.expect_value(t, ast, Status.Ok)
+	recs := make([]space.Plane_Record, 2, context.temp_allocator)
+	paints := make([]space.Handle, 2, context.temp_allocator)
+	spans := make([]space.Connector_Span, 4, context.temp_allocator)
+	works := make([]Work_Item, 2, context.temp_allocator)
+	testing.expect_value(t, focus(&h, key), Status.Ok)
+	line2 := rc.Optional_Range{true, rc.UTF16_Range{9, 14}}
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = line2}), Status.Ok)
+	fr1, fst1 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst1, Status.Ok)
+	sel_buf := make([]Quad, 4, context.temp_allocator)
+	geo1, gst1 := geometry(&h, key, fr1.token, sel_buf, nil)
+	testing.expect_value(t, gst1, Status.Ok)
+	// A non-empty selection has no caret fragment in the layout
+	// view (the selection replaces the caret), so the caret
+	// witness uses a collapsed selection on the same row.
+	testing.expect(t, geo1.selection_count >= 1, "selection before scroll")
+	ime1, ist1 := ime_bounds(&h, key, fr1.token, rc.UTF16_Range{9, 14})
+	testing.expect_value(t, ist1, Status.Ok)
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{9, 9}}}), Status.Ok)
+	frc1, _ := frame(&h, recs, paints, spans, works)
+	geo_c1, gcst1 := geometry(&h, key, frc1.token, sel_buf, nil)
+	testing.expect_value(t, gcst1, Status.Ok)
+	testing.expect(t, geo_c1.caret_valid, "collapsed caret on line two before scroll")
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = line2}), Status.Ok)
+	// Scroll exactly 12: a document y of 28 (line two, row y 20..40)
+	// appears at panel y 16, and every fragment shifts by 12 once.
+	testing.expect_value(t, wheel(&h, client_of_t(t, &h, key, 10, 10), -12, true, {}), Status.Ok)
+	doc_s, _ := document(&h, key)
+	testing.expect(t, abs(doc_s.scroll_y - 12) <= 1e-3, "scroll is exactly 12")
+	fr2, fst2 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst2, Status.Ok)
+	geo2, gst2 := geometry(&h, key, fr2.token, sel_buf, nil)
+	testing.expect_value(t, gst2, Status.Ok)
+	testing.expect(t, geo2.selection_count >= 1, "selection after scroll 12")
+	ime2, ist2 := ime_bounds(&h, key, fr2.token, rc.UTF16_Range{9, 14})
+	testing.expect_value(t, ist2, Status.Ok)
+	sel2_first := sel_buf[0]
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{9, 9}}}), Status.Ok)
+	frc2, _ := frame(&h, recs, paints, spans, works)
+	geo_c2, gcst2 := geometry(&h, key, frc2.token, sel_buf, nil)
+	testing.expect_value(t, gcst2, Status.Ok)
+	testing.expect(t, geo_c2.caret_valid, "collapsed caret on line two after scroll 12")
+	testing.expect(t, abs((geo_c1.caret.min.y - geo_c2.caret.min.y) - 12) <= 1e-3, "scrolled caret shift within 1e-3")
+	testing.expect(t, geo2.selection_count >= 1 && abs(sel2_first.min.y - ime2.min.y) <= 1e-3, "scrolled selection aligns with IME fragment")
+	testing.expect(t, abs((ime1.min.y - ime2.min.y) - 12) <= 1e-3, "scrolled IME shift within 1e-3")
+	ime_tl_panel, ipt_st := panel_point(&h, key, ime2.tl)
+	testing.expect_value(t, ipt_st, Status.Ok)
+	testing.expect(t, abs((ime_tl_panel.y + 8) - 16) <= 1e-3, "document y 28 appears at panel y 16 after scroll 12")
+	// Partial clipping: select the first line, scrolled by 12 its
+	// rect is y -12..8, clipped to panel y 0..8.
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{0, 4}}}), Status.Ok)
+	fr3, _ := frame(&h, recs, paints, spans, works)
+	geo3, gst3 := geometry(&h, key, fr3.token, sel_buf, nil)
+	testing.expect_value(t, gst3, Status.Ok)
+	testing.expect(t, geo3.selection_count >= 1, "partially scrolled-off selection is clipped, not dropped")
+	if geo3.selection_count >= 1 {
+		top_panel, tp_st := panel_point(&h, key, sel_buf[0].tl)
+		testing.expect_value(t, tp_st, Status.Ok)
+		testing.expect(t, abs(top_panel.y) <= 1e-3, "clipped selection top sits at panel y 0")
+	}
+	// Wholly scrolled off: scroll far past the first line.
+	for _ in 0 ..< 10 {
+		testing.expect_value(t, wheel(&h, client_of_t(t, &h, key, 10, 10), -100, true, {}), Status.Ok)
+	}
+	fr4, _ := frame(&h, recs, paints, spans, works)
+	geo4, gst4 := geometry(&h, key, fr4.token, sel_buf, nil)
+	testing.expect_value(t, gst4, Status.Ok)
+	testing.expect_value(t, geo4.selection_count, 0)
+	// The clipping helper itself: zero-width rects inside the panel
+	// are retained, partial rects clip, wholly-outside rects omit.
+	zr, zok := clip_panel_rect(rl.Rect{10, 5, 0, 20}, 200, 100)
+	testing.expect(t, zok && zr.w == 0 && zr.y == 5 && zr.h == 20, "zero-width visible rect retained by clipping")
+	pr, pok := clip_panel_rect(rl.Rect{-5, -5, 20, 20}, 200, 100)
+	testing.expect(t, pok && pr.x == 0 && pr.y == 0 && pr.w == 15 && pr.h == 15, "partial rect clipped to panel bounds")
+	_, ook := clip_panel_rect(rl.Rect{0, -50, 10, 20}, 200, 100)
+	testing.expect(t, !ook, "wholly scrolled-off rect omitted by clipping")
+}
+
+@(test)
+test_review_failed_captured_drag_inverse :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	pt := client_of_t(t, &h, k1, 10, 10)
+	testing.expect_value(t, down(&h, pt, 1), Status.Ok)
+	inter0, _ := interaction(&h)
+	testing.expect(t, inter0.owner.serial == k1.serial && inter0.pointer == 1, "capture held before the failed inverse")
+	tok_before, _ := current_token(&h)
+	// Rotate the captured plane edge-on to the camera: the
+	// unrestricted inverse no longer exists, so the drag must
+	// cancel capture, invalidate the editor and bump revision.
+	plane, _ := get_plane(&h, k1)
+	s2 := math.sqrt(0.5)
+	plane.orientation = {0, s2, 0, s2}
+	plane.billboard = false
+	testing.expect_value(t, update(&h, k1, plane), Status.Ok)
+	dst := drag(&h, pt, 1)
+	testing.expect(t, dst != .Ok, "failed captured inverse is not Ok")
+	inter1, _ := interaction(&h)
+	testing.expect(t, inter1.owner.serial == 0 && inter1.pointer == 0, "failed inverse cancels capture")
+	testing.expect_value(t, inter1.focus.serial, u64(0))
+	tok_after, _ := current_token(&h)
+	testing.expect(t, tok_after.revision > tok_before.revision, "failed inverse bumps revision so old tokens retire")
+	doc, _ := document(&h, k1)
+	testing.expect(t, !doc.focused && !doc.dragging, "failed inverse invalidates the editor")
+	testing.expect_value(t, drag(&h, pt, 1), Status.Wrong_Pointer)
+}
+
+@(test)
+test_review_pinch_pan_failure_rollback :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	// Park the camera target near the +x bound. The pinch zoom
+	// factor is old/new separation = 4e8/6e8 != 1 (distance 300
+	// would become 200), then the midpoint pan (-5e8) would push
+	// the target past 1e9 and fail in space.pan. The whole pinch
+	// move must roll back: distance proves the zoom was undone
+	// (a factor-1 zoom would pass even with the rollback deleted),
+	// and the staged finger positions stay uncorrupted.
+	cam0 := t_cam()
+	cam0.target = {9e8, 0, 0}
+	testing.expect_value(t, set_camera(&h, cam0), Status.Ok)
+	testing.expect_value(t, touch_begin(&h, 41, space.Vec2{0, 0}), Status.Ok)
+	testing.expect_value(t, touch_begin(&h, 42, space.Vec2{4e8, 0}), Status.Ok)
+	before := camera_of_host(t, &h)
+	testing.expect(t, t_close(before.distance, 300, 1e-9), "pinch starts at distance 300")
+	pst := touch_move(&h, 42, space.Vec2{-6e8, 0})
+	testing.expect_value(t, pst, Status.Invalid)
+	after_fail := camera_of_host(t, &h)
+	testing.expect(t, after_fail == before, "pan-failed pinch rolls zoom and pan back exactly")
+	testing.expect(t, t_close(after_fail.distance, 300, 1e-9), "zoom factor 4/6 was rolled back, not left at 200")
+	// Finger 41 now moves: with rolled-back positions (finger 42
+	// still at 4e8) the midpoint delta is +50 (target.x drops by
+	// ~50 at k=1); with a corrupted stored position for finger 42
+	// the pan would overflow again.
+	testing.expect_value(t, touch_move(&h, 41, space.Vec2{100, 0}), Status.Ok)
+	after_ok := camera_of_host(t, &h)
+	testing.expect(t, abs(after_ok.target.x - (9e8 - 50)) <= 0.01, "pinch after rollback pans from the uncorrupted midpoint")
+	testing.expect_value(t, touch_end(&h, 41, space.Vec2{100, 0}), Status.Ok)
+	testing.expect_value(t, touch_end(&h, 42, space.Vec2{4e8, 0}), Status.Ok)
+}
+
+@(test)
+test_review_touch_tap_blur_and_mouse_guard :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	// A background touch owns its orbit gesture: mouse
+	// background_move/end and cancel must not steer or clear it.
+	testing.expect_value(t, touch_begin(&h, 51, space.Vec2{30, 30}), Status.Ok)
+	testing.expect_value(t, background_move(&h, space.Vec2{70, 30}, 51), Status.Busy)
+	testing.expect_value(t, background_end(&h, space.Vec2{30, 30}, 51), Status.Busy)
+	testing.expect_value(t, cancel(&h), Status.Ok)
+	yaw0 := camera_of_host(t, &h).yaw_deg
+	testing.expect_value(t, touch_move(&h, 51, space.Vec2{70, 30}), Status.Ok)
+	testing.expect(t, t_close(camera_of_host(t, &h).yaw_deg, yaw0 + 10, 1e-9), "touch orbit survives mouse guard and cancel")
+	testing.expect_value(t, touch_end(&h, 51, space.Vec2{70, 30}), Status.Ok)
+	inter1, _ := interaction(&h)
+	testing.expect_value(t, inter1.focus.serial, k1.serial)
+	// A single-finger background touch ending within 8 points is a
+	// tap and blurs, like the mouse background tap.
+	testing.expect_value(t, touch_begin(&h, 52, space.Vec2{30, 30}), Status.Ok)
+	testing.expect_value(t, touch_end(&h, 52, space.Vec2{34, 32}), Status.Ok)
+	inter2, _ := interaction(&h)
+	testing.expect_value(t, inter2.focus.serial, u64(0))
+}
+
+@(test)
+test_review_geometry_hidden_and_full_buffer :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	plane := space.Plane{centre = {}, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = true, billboard = true}
+	key, ast := add(&h, plane, Body{units = 1}, "aaa bbb\nccc ddd\neee fff", false)
+	testing.expect_value(t, ast, Status.Ok)
+	recs := make([]space.Plane_Record, 2, context.temp_allocator)
+	paints := make([]space.Handle, 2, context.temp_allocator)
+	spans := make([]space.Connector_Span, 4, context.temp_allocator)
+	works := make([]Work_Item, 2, context.temp_allocator)
+	testing.expect_value(t, focus(&h, key), Status.Ok)
+	// A selection spanning two lines yields two visible rects: a
+	// one-slot non-nil buffer is Full, never a silent truncation.
+	testing.expect_value(t, input(&h, key, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{0, 11}}}), Status.Ok)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	one_buf := make([]Quad, 1, context.temp_allocator)
+	_, full_st := geometry(&h, key, fr.token, one_buf, nil)
+	testing.expect_value(t, full_st, Status.Full)
+	four_buf := make([]Quad, 4, context.temp_allocator)
+	geo, gst := geometry(&h, key, fr.token, four_buf, nil)
+	testing.expect_value(t, gst, Status.Ok)
+	testing.expect(t, geo.selection_count >= 2, "two-line selection publishes two quads into a fitting buffer")
+	// Hidden panels propagate Hidden from both geometry queries.
+	testing.expect_value(t, set_visible(&h, key, false), Status.Ok)
+	fr2, fst2 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst2, Status.Ok)
+	_, hst := geometry(&h, key, fr2.token, four_buf, four_buf)
+	testing.expect_value(t, hst, Status.Hidden)
+	_, hist := ime_bounds(&h, key, fr2.token, rc.UTF16_Range{0, 2})
+	testing.expect_value(t, hist, Status.Hidden)
+	// Hidden outranks absent fragments: with the only selection
+	// scrolled wholly off-panel, geometry must still be Hidden
+	// (not an empty Ok) and an out-of-range IME query must still
+	// be Hidden (not Miss).
+	long_text, lerr := strings.repeat("long line here\n", 20, context.temp_allocator)
+	testing.expect(t, lerr == nil, "long text fixture")
+	key2, ast2 := add(&h, plane, Body{units = 1}, long_text, false)
+	testing.expect_value(t, ast2, Status.Ok)
+	testing.expect_value(t, focus(&h, key2), Status.Ok)
+	testing.expect_value(t, input(&h, key2, re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{0, 4}}}), Status.Ok)
+	for _ in 0 ..< 10 {
+		testing.expect_value(t, wheel(&h, client_of_t(t, &h, key2, 10, 10), -100, true, {}), Status.Ok)
+	}
+	fr3, _ := frame(&h, recs, paints, spans, works)
+	geo3, gst3 := geometry(&h, key2, fr3.token, four_buf, nil)
+	testing.expect_value(t, gst3, Status.Ok)
+	testing.expect_value(t, geo3.selection_count, 0)
+	testing.expect_value(t, set_visible(&h, key2, false), Status.Ok)
+	fr4, _ := frame(&h, recs, paints, spans, works)
+	_, hst2 := geometry(&h, key2, fr4.token, four_buf, nil)
+	testing.expect_value(t, hst2, Status.Hidden)
+	_, hist2 := ime_bounds(&h, key2, fr4.token, rc.UTF16_Range{500, 501})
+	testing.expect_value(t, hist2, Status.Hidden)
+	_, hist3 := ime_bounds(&h, key2, fr4.token, rc.UTF16_Range{0, 4})
+	testing.expect_value(t, hist3, Status.Hidden)
+}
+
+@(test)
+test_review_set_connectors_epoch_stale :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 2, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	k1, s1 := add(&h, t_plane_at(-150), Body{units = 1}, "one", false)
+	k2, s2 := add(&h, t_plane_at(150), Body{units = 1}, "two", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, k1.epoch, u64(1))
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	testing.expect_value(t, load(&h, &snap), Status.Ok)
+	ep, _ := current_epoch(&h)
+	testing.expect_value(t, ep, u64(2))
+	// The pre-load keys name serials that are live again in epoch
+	// 2, but their epoch field is stale: set_connectors must reject
+	// them as Stale and publish nothing, where a raw-handle check
+	// would have accepted serial 1.
+	old_conn := Connector {
+		id = 7,
+		from = host_element_anchor(k1, 1, 0.5),
+		to = host_element_anchor(k2, 0, 0.5),
+		kind = .Cubic,
+		tangent0 = {160, 0, 0},
+		tangent1 = {160, 0, 0},
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}
+	one_old := [1]Connector{old_conn}
+	testing.expect_value(t, set_connectors(&h, one_old[:]), Status.Stale)
+	cn, _ := connector_count(&h)
+	testing.expect_value(t, cn, 0)
+	// The same serials under current-epoch keys publish, and the
+	// scene stores them back as those serials' handles.
+	nk1 := Key{epoch = ep, serial = k1.serial}
+	nk2 := Key{epoch = ep, serial = k2.serial}
+	new_conn := old_conn
+	new_conn.from = host_element_anchor(nk1, 1, 0.5)
+	new_conn.to = host_element_anchor(nk2, 0, 0.5)
+	one_new := [1]Connector{new_conn}
+	testing.expect_value(t, set_connectors(&h, one_new[:]), Status.Ok)
+	cn2, _ := connector_count(&h)
+	testing.expect_value(t, cn2, 1)
+	got_conn, cok := connector_at(&h, 0)
+	testing.expect(t, cok && u64(got_conn.from.handle) == k1.serial && u64(got_conn.to.handle) == k2.serial, "current-epoch connector converts to live handles")
+	// A world anchor converts verbatim alongside an element key.
+	world_conn := Connector {
+		id = 8,
+		from = host_world_anchor({-40, 0, -100}),
+		to = host_element_anchor(nk2, 0, 0.5),
+		kind = .Straight,
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}
+	one_world := [1]Connector{world_conn}
+	testing.expect_value(t, set_connectors(&h, one_world[:]), Status.Ok)
+	got_world, wok := connector_at(&h, 0)
+	testing.expect(t, wok && got_world.from.kind == .World && got_world.from.world == space.Vec3{-40, 0, -100}, "world anchor preserved through conversion")
+}
+
+@(test)
+test_review_map_revision_batch_preflight :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	child, s2 := map_add(&m, root, "child", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	node_before, _ := map_node(&m, child)
+	plane_before, _ := get_plane(&h, child)
+	issued_before, _ := issued(&h)
+	cn_before, _ := connector_count(&h)
+	// Two revisions of headroom: rev_ok (1) would pass, but the
+	// move batch needs len(nodes)+2 = 4. The batch must reject
+	// Exhausted with node, plane, issued and connectors intact --
+	// no half-applied move stranded at exhaustion.
+	h.st.revision = max(u64) - 2
+	testing.expect_value(t, map_move(&m, child, space.Vec3{999, 9, 9}), Status.Exhausted)
+	node_after, _ := map_node(&m, child)
+	testing.expect(t, node_after.centre == node_before.centre && node_after.parent == node_before.parent, "rejected move leaves the graph node intact")
+	plane_after, _ := get_plane(&h, child)
+	testing.expect(t, plane_after.centre == plane_before.centre, "rejected move leaves the live plane intact")
+	issued_after, _ := issued(&h)
+	testing.expect_value(t, issued_after, issued_before)
+	cn_after, _ := connector_count(&h)
+	testing.expect_value(t, cn_after, cn_before)
+	// map_add needs 3 revisions of headroom: 2 must reject before
+	// anything is published, leaving count and issued unchanged.
+	_, add_st := map_add(&m, root, "nope", false)
+	testing.expect_value(t, add_st, Status.Exhausted)
+	mc, _ := map_count(&m)
+	testing.expect_value(t, mc, 2)
+	issued_after2, _ := issued(&h)
+	testing.expect_value(t, issued_after2, issued_before)
+	// At the preflight boundary (revision == max - (len+2)) the
+	// same move succeeds.
+	h.st.revision = max(u64) - 4
+	testing.expect_value(t, map_move(&m, child, space.Vec3{999, 9, 9}), Status.Ok)
+	node_moved, _ := map_node(&m, child)
+	testing.expect(t, node_moved.centre == space.Vec3{999, 9, 9}, "move at exact revision budget applies")
+}
+
+@(test)
+test_review_tilted_perspective_ime_quad :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Same tilted plane, body and camera as
+	// test_independent_tilted_plane_oracle, driven through
+	// ime_bounds: every quad corner must equal the independent
+	// oracle projection of the corresponding panel rectangle
+	// corner (recovered by panel_point), and min/max must be the
+	// extrema over all four corners -- a TL/BR two-corner shortcut
+	// in quad_of cannot reproduce tr/bl here.
+	cam := t_cam()
+	cam.distance = 400
+	cam.projection = .Perspective
+	vp := space.Viewport{origin = {17, 9}, width = 1000, height = 700}
+	h: Host
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	q := space.Quat{0.1, 0.2, 0.3, 0.9}
+	ql := math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+	q = space.Quat{q.x / ql, q.y / ql, q.z / ql, q.w / ql}
+	plane := space.Plane{centre = {20, -10, 50}, orientation = q, width = 240, height = 160, scale = 2, visible = true, billboard = false}
+	body := Body{left = 12, top = 8, right = 20, bottom = 16, units = 0.5}
+	key, ast := add(&h, plane, body, "tilt", false)
+	testing.expect_value(t, ast, Status.Ok)
+	recs := make([]space.Plane_Record, 2, context.temp_allocator)
+	paints := make([]space.Handle, 2, context.temp_allocator)
+	spans := make([]space.Connector_Span, 4, context.temp_allocator)
+	works := make([]Work_Item, 2, context.temp_allocator)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	quad, qst := ime_bounds(&h, key, fr.token, rc.UTF16_Range{0, 4})
+	testing.expect_value(t, qst, Status.Ok)
+	corners := [4]space.Vec2{quad.tl, quad.tr, quad.br, quad.bl}
+	want_min := corners[0]
+	want_max := corners[0]
+	for c in corners {
+		want_min.x = min(want_min.x, c.x)
+		want_min.y = min(want_min.y, c.y)
+		want_max.x = max(want_max.x, c.x)
+		want_max.y = max(want_max.y, c.y)
+	}
+	testing.expect(t, t_close(quad.min.x, want_min.x, 1e-9) && t_close(quad.min.y, want_min.y, 1e-9), "quad min is the four-corner minimum")
+	testing.expect(t, t_close(quad.max.x, want_max.x, 1e-9) && t_close(quad.max.y, want_max.y, 1e-9), "quad max is the four-corner maximum")
+	panel_corners: [4]space.Vec2
+	for c, i in corners {
+		panel_pt, pst := panel_point(&h, key, c)
+		testing.expect_value(t, pst, Status.Ok)
+		panel_corners[i] = panel_pt
+		world := t_plane_world(plane, body, panel_pt)
+		depth := 400 - world.z
+		testing.expect(t, depth > 0, "oracle depth positive")
+		want := space.Vec2{517 + 350 * world.x / depth, 359 - 350 * world.y / depth}
+		testing.expect(t, t_close(c.x, want.x, 1e-4) && t_close(c.y, want.y, 1e-4), "ime quad corner matches independent tilted perspective oracle")
+	}
+	// The recovered panel corners must be the axis-aligned IME
+	// rectangle's corners: a shortcut tr/bl would break edge
+	// alignment even though it round-trips through the maps.
+	testing.expect(t, t_close(panel_corners[0].x, panel_corners[3].x, 1e-6) && t_close(panel_corners[1].x, panel_corners[2].x, 1e-6), "ime panel rect vertical edges aligned")
+	testing.expect(t, t_close(panel_corners[0].y, panel_corners[1].y, 1e-6) && t_close(panel_corners[2].y, panel_corners[3].y, 1e-6), "ime panel rect horizontal edges aligned")
+	testing.expect(t, panel_corners[1].x > panel_corners[0].x && panel_corners[3].y > panel_corners[0].y, "ime panel rect has positive width and height")
+	testing.expect(t, quad.max.x > quad.min.x && quad.max.y > quad.min.y, "tilted ime quad has positive extent")
+}
+
+@(test)
+test_review_map_add_link_capacity_rollback :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 1600, height = 1000}
+	cam := t_cam()
+	cam.distance = 1000
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 8, links = 1, spans = 16}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	child, s2 := map_add(&m, root, "child", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	// Build a redo entry, then step back so redo is live.
+	testing.expect_value(t, map_move(&m, child, space.Vec3{500, 40, -10}), Status.Ok)
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	issued_before, _ := issued(&h)
+	// A second child would need a second connector over the
+	// 1-link capacity: Full before anything is published, with
+	// issued, graph count and the redo stack all unchanged.
+	_, full_st := map_add(&m, root, "overflow", false)
+	testing.expect_value(t, full_st, Status.Full)
+	mc, _ := map_count(&m)
+	testing.expect_value(t, mc, 2)
+	issued_after, _ := issued(&h)
+	testing.expect_value(t, issued_after, issued_before)
+	live_n, _, _ := counts(&h)
+	testing.expect_value(t, live_n, 2)
+	testing.expect_value(t, map_redo(&m), Status.Ok)
+	cn, _ := map_node(&m, child)
+	testing.expect(t, cn.centre == space.Vec3{500, 40, -10}, "redo reapplies the move after the rejected map_add")
+}
+
+@(test)
+test_review_frame_damage_between_frames :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	recs := make([]space.Plane_Record, 4, context.temp_allocator)
+	paints := make([]space.Handle, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 16, context.temp_allocator)
+	works := make([]Work_Item, 4, context.temp_allocator)
+	_, fst0 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst0, Status.Ok)
+	// Damage k2 and then k1 in the same inter-frame interval, with
+	// no frame in between: last-damage revisions must differ and
+	// order k1 (damaged later) first.
+	testing.expect_value(t, focus(&h, k2), Status.Ok)
+	testing.expect_value(t, input(&h, k2, re.Event{kind = .Insert, text = "y"}), Status.Ok)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Insert, text = "z"}), Status.Ok)
+	testing.expect_value(t, blur(&h), Status.Ok)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	testing.expect_value(t, len(fr.work), 2)
+	if len(fr.work) != 2 {
+		return
+	}
+	testing.expect_value(t, fr.work[0].key.serial, k1.serial)
+	testing.expect_value(t, fr.work[1].key.serial, k2.serial)
+	testing.expect(t, fr.work[0].changed > fr.work[1].changed, "inter-frame damage keeps distinct descending revisions")
+}
+
+// Independent witnesses below use only design formulas stated in
+// implementation.md / the existing suite comments (focal = height /
+// (2 tan(fov/2)); orthographic divides by distance, perspective by
+// depth; body local = panel * units + (left, top); plane-local y is
+// bottom-origin), never production mapping helpers.
+
+@(test)
+test_independent6_fov45_forward_witnesses :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	cam := t_cam()
+	cam.distance = 500
+	cam.fov_deg = 45
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	body := Body{left = 10, top = 10, right = 10, bottom = 10, units = 0.5}
+	plane := space.Plane{centre = {10, 20, 100}, orientation = {0, 0, 0, 1}, width = 240, height = 160, scale = 2, visible = true, billboard = false}
+	key, ast := add(&h, plane, body, "f45", false)
+	testing.expect_value(t, ast, Status.Ok)
+	// Hand-derived oracle: focal = 600 / (2 tan(22.5deg)); for panel
+	// (80,40) the body-local point is (50,30), the scaled plane-local
+	// offset from the centre is (-140,+100), so the world point is
+	// (-130,120,100). Orthographic divides by distance 500,
+	// perspective by depth 500-100 = 400.
+	focal := 600.0 / (2 * math.tan(0.39269908169872415480783))
+	pts := [2]space.Vec2{{80, 40}, {0, 0}}
+	for p in pts {
+		wx := 10 + ((p.x * 0.5 + 10) - 120) * 2
+		wy := 20 - ((p.y * 0.5 + 10) - 80) * 2
+		want_o := space.Vec2{400 + focal * wx / 500, 300 - focal * wy / 500}
+		got_o, ost := client_point(&h, key, p)
+		testing.expect_value(t, ost, Status.Ok)
+		testing.expect(t, t_close(got_o.x, want_o.x, 1e-6) && t_close(got_o.y, want_o.y, 1e-6), "FOV45 orthographic forward witness mismatch")
+		back_o, bst := panel_point(&h, key, want_o)
+		testing.expect_value(t, bst, Status.Ok)
+		testing.expect(t, t_close(back_o.x, p.x, 1e-6) && t_close(back_o.y, p.y, 1e-6), "FOV45 orthographic inverse must recover the panel point")
+	}
+	pcam := cam
+	pcam.projection = .Perspective
+	testing.expect_value(t, set_camera(&h, pcam), Status.Ok)
+	for p in pts {
+		wx := 10 + ((p.x * 0.5 + 10) - 120) * 2
+		wy := 20 - ((p.y * 0.5 + 10) - 80) * 2
+		want_p := space.Vec2{400 + focal * wx / 400, 300 - focal * wy / 400}
+		got_p, pst := client_point(&h, key, p)
+		testing.expect_value(t, pst, Status.Ok)
+		testing.expect(t, t_close(got_p.x, want_p.x, 1e-6) && t_close(got_p.y, want_p.y, 1e-6), "FOV45 perspective forward witness mismatch")
+		back_p, bst2 := panel_point(&h, key, want_p)
+		testing.expect_value(t, bst2, Status.Ok)
+		testing.expect(t, t_close(back_p.x, p.x, 1e-6) && t_close(back_p.y, p.y, 1e-6), "FOV45 perspective inverse must recover the panel point")
+	}
+}
+
+@(test)
+test_independent6_pinch345_separation_and_postzoom_pan :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 1, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	// 3-4-5 fingers: (400,300)-(430,340) is separation 50; moving the
+	// second finger to (460,380) makes it (60,80) = 100, so the pinch
+	// zooms by 50/100 to distance 150. The midpoint moves (415,320)
+	// -> (430,340), and the pan runs at the post-zoom distance with
+	// focal 300 (fov 90, height 600), k = 150/300 = 0.5: target.x
+	// shifts by -15*0.5 and target.y by +20*0.5.
+	testing.expect_value(t, touch_begin(&h, 61, space.Vec2{400, 300}), Status.Ok)
+	testing.expect_value(t, touch_begin(&h, 62, space.Vec2{430, 340}), Status.Ok)
+	testing.expect_value(t, touch_move(&h, 62, space.Vec2{460, 380}), Status.Ok)
+	c1 := camera_of_host(t, &h)
+	testing.expect(t, t_close(c1.distance, 150, 1e-9), "3-4-5 pinch zooms by the separation ratio 50/100")
+	testing.expect(t, t_close(c1.target.x, -7.5, 1e-9) && t_close(c1.target.y, 10, 1e-9) && c1.target.z == 0, "pinch pans by midpoint delta at the post-zoom distance")
+	// Back apart: separation 100 -> 50 zooms by 2 to distance 300,
+	// midpoint delta (-15,-20) at k = 1 returns the target partway.
+	testing.expect_value(t, touch_move(&h, 62, space.Vec2{430, 340}), Status.Ok)
+	c2 := camera_of_host(t, &h)
+	testing.expect(t, t_close(c2.distance, 300, 1e-9), "reverse 3-4-5 pinch zooms back by 2")
+	testing.expect(t, t_close(c2.target.x, 7.5, 1e-9) && t_close(c2.target.y, -10, 1e-9), "reverse pinch pan accumulates at the restored distance")
+	testing.expect_value(t, touch_end(&h, 62, space.Vec2{430, 340}), Status.Ok)
+	testing.expect_value(t, touch_end(&h, 61, space.Vec2{400, 300}), Status.Ok)
+}
+
+@(test)
+test_independent6_snapshot_body_and_version_counterexamples :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	testing.expect(t, len(snap.docs) == 2, "snapshot holds both doc rows")
+	saved_units := snap.docs[0].body.units
+	saved_left := snap.docs[1].body.left
+	saved_version := snap.version
+	// Body tamper: units 300 on a 200-wide plane leaves a panel
+	// extent below 1 point, so the candidate is Invalid.
+	snap.docs[0].body.units = 300
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	snap.docs[0].body.units = saved_units
+	// Body tamper: a negative inset is Invalid.
+	snap.docs[1].body.left = -1
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	snap.docs[1].body.left = saved_left
+	// Version tamper: version 0 is not version 1.
+	snap.version = 0
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	snap.version = saved_version
+	// Every rejection left the live scene untouched.
+	ep, _ := current_epoch(&h)
+	testing.expect_value(t, ep, 1)
+	t1, tst1 := committed_text(&h, k1)
+	testing.expect_value(t, tst1, Status.Ok)
+	testing.expect_value(t, t1, "a")
+	t2, tst2 := committed_text(&h, k2)
+	testing.expect_value(t, tst2, Status.Ok)
+	testing.expect_value(t, t2, "a")
+	// The pristine snapshot still loads exactly once.
+	testing.expect_value(t, load(&h, &snap), Status.Ok)
+	ep2, _ := current_epoch(&h)
+	testing.expect_value(t, ep2, 2)
+	_, gst := get_plane(&h, k1)
+	testing.expect_value(t, gst, Status.Stale)
+}
+
+@(test)
+test_independent6_save_load_save_fixpoint_and_ownership :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 4, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	body_a := Body{left = 4, top = 2, right = 6, bottom = 2, units = 2}
+	plane_a := space.Plane{centre = {-150, 0, 0}, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = true, billboard = true}
+	ka, sa := add(&h, plane_a, body_a, "alpha", false)
+	testing.expect_value(t, sa, Status.Ok)
+	plane_b := plane_a
+	plane_b.centre = {150, 0, 0}
+	kb, sb := add(&h, plane_b, Body{units = 1}, "beta", true)
+	testing.expect_value(t, sb, Status.Ok)
+	plane_c := plane_a
+	plane_c.centre = {300, 0, 0}
+	kc, sc := add(&h, plane_c, Body{left = 1, units = 0.5}, "gamma", false)
+	testing.expect_value(t, sc, Status.Ok)
+	testing.expect_value(t, remove(&h, kc), Status.Ok)
+	testing.expect_value(t, set_visible(&h, kb, false), Status.Ok)
+	snap1, s1st := save(&h, context.allocator)
+	testing.expect_value(t, s1st, Status.Ok)
+	defer snapshot_destroy(&snap1)
+	// Capture expectations in temp storage so they survive the
+	// snapshot's own destruction below.
+	exp_docs := make([]Snapshot_Doc, len(snap1.docs), context.temp_allocator)
+	exp_planes := make([]space.Snapshot_Plane, len(snap1.space_snap.planes), context.temp_allocator)
+	for d, i in snap1.docs {
+		cloned, cerr := strings.clone(d.text, context.temp_allocator)
+		testing.expect(t, cerr == nil, "expected doc text clones")
+		exp_docs[i] = Snapshot_Doc{serial = d.serial, body = d.body, text = cloned, read_only = d.read_only}
+	}
+	for sp, i in snap1.space_snap.planes {
+		exp_planes[i] = sp
+	}
+	// Foreign host B loads the snapshot; destroying the snapshot
+	// afterwards must not disturb B (loaded rows are owned copies).
+	hb: Host
+	testing.expect_value(t, init(&hb, context.allocator, Capacities{planes = 4, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&hb)
+	testing.expect_value(t, load(&hb, &snap1), Status.Ok)
+	snapshot_destroy(&snap1)
+	epb, _ := current_epoch(&hb)
+	testing.expect_value(t, epb, 2)
+	iss_b, _ := issued(&hb)
+	testing.expect_value(t, iss_b, u64(3))
+	buf: [4]Key
+	nb, nbst := enumerate(&hb, buf[:])
+	testing.expect_value(t, nbst, Status.Ok)
+	testing.expect_value(t, nb, 2)
+	ta, _ := committed_text(&hb, buf[0])
+	testing.expect_value(t, ta, "alpha")
+	tb, _ := committed_text(&hb, buf[1])
+	testing.expect_value(t, tb, "beta")
+	pb, _ := get_plane(&hb, buf[1])
+	testing.expect(t, !pb.visible, "hidden panel round-trips hidden into the foreign host")
+	// Fixpoint: saving B reproduces the original snapshot rows and
+	// planes field for field, issued gap included.
+	snap2, s2st := save(&hb, context.allocator)
+	testing.expect_value(t, s2st, Status.Ok)
+	defer snapshot_destroy(&snap2)
+	testing.expect_value(t, len(snap2.docs), len(exp_docs))
+	for d, i in snap2.docs {
+		testing.expect(t, d.serial == exp_docs[i].serial && d.body == exp_docs[i].body && d.text == exp_docs[i].text && d.read_only == exp_docs[i].read_only, "save-load-save doc rows are a fixpoint")
+	}
+	testing.expect_value(t, len(snap2.space_snap.planes), len(exp_planes))
+	for sp, i in snap2.space_snap.planes {
+		testing.expect(t, sp.serial == exp_planes[i].serial && sp.plane == exp_planes[i].plane, "save-load-save planes are a fixpoint")
+	}
+	testing.expect_value(t, snap2.version, u32(1))
+	// A remains untouched by B's load and saves.
+	_, gst := get_plane(&h, ka)
+	testing.expect_value(t, gst, Status.Ok)
+}
+
+@(test)
+test_independent6_stale_key_precedence_matrix :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	k3, s3 := add(&h, t_plane_at(300), Body{units = 1}, "gone", false)
+	testing.expect_value(t, s3, Status.Ok)
+	testing.expect_value(t, remove(&h, k3), Status.Ok)
+	live_plane, _ := get_plane(&h, k1)
+	bads := [4]Key{{}, {epoch = k1.epoch + 1, serial = k1.serial}, {epoch = k1.epoch, serial = 9999}, k3}
+	for bad in bads {
+		_, st1 := get_plane(&h, bad)
+		testing.expect_value(t, st1, Status.Stale)
+		_, st2 := body_of(&h, bad)
+		testing.expect_value(t, st2, Status.Stale)
+		_, st3 := document(&h, bad)
+		testing.expect_value(t, st3, Status.Stale)
+		_, st4 := committed_text(&h, bad)
+		testing.expect_value(t, st4, Status.Stale)
+		_, st5 := active_text(&h, bad)
+		testing.expect_value(t, st5, Status.Stale)
+		_, st6 := panel_point(&h, bad, space.Vec2{0, 0})
+		testing.expect_value(t, st6, Status.Stale)
+		_, st7 := client_point(&h, bad, space.Vec2{0, 0})
+		testing.expect_value(t, st7, Status.Stale)
+		testing.expect_value(t, focus(&h, bad), Status.Stale)
+		testing.expect_value(t, set_visible(&h, bad, false), Status.Stale)
+		testing.expect_value(t, update(&h, bad, live_plane), Status.Stale)
+		testing.expect_value(t, remove(&h, bad), Status.Stale)
+		testing.expect_value(t, input(&h, bad, re.Event{kind = .Insert, text = "q"}), Status.Stale)
+	}
+	// No stale-key operation touched the live panels.
+	txt, _ := committed_text(&h, k1)
+	testing.expect_value(t, txt, "a")
+	lp, _ := get_plane(&h, k1)
+	testing.expect(t, lp.visible && lp == live_plane, "stale matrix leaves the live plane unchanged")
+	inter, _ := interaction(&h)
+	testing.expect_value(t, inter.focus.serial, u64(0))
+	live_n, _, _ := counts(&h)
+	testing.expect_value(t, live_n, 2)
+	_ = k2
+}
+
+indep6_map_setup :: proc(t: ^testing.T, h: ^Host, m: ^Map) -> (Key, Key, bool) {
+	style, sok := t_style(t)
+	if !sok {
+		return {}, {}, false
+	}
+	vp := space.Viewport{width = 1600, height = 1000}
+	cam := t_cam()
+	cam.distance = 1000
+	if !testing.expect_value(t, init(h, context.allocator, Capacities{planes = 8, links = 8, spans = 16}, cam, vp, style), Status.Ok) {
+		return {}, {}, false
+	}
+	if !testing.expect_value(t, map_init(m, h, context.allocator, 8, 16), Status.Ok) {
+		return {}, {}, false
+	}
+	root, s1 := map_add(m, {}, "root", false)
+	child, s2 := map_add(m, root, "child", false)
+	ok := testing.expect_value(t, s1, Status.Ok) && testing.expect_value(t, s2, Status.Ok)
+	return root, child, ok
+}
+
+@(test)
+test_independent6_map_move_allocation_sweep :: proc(t: ^testing.T) {
+	target := space.Vec3{900, 9, 9}
+	saw_failure := false
+	succeeded := false
+	for fail_at in 1 ..< 120 {
+		h: Host
+		m: Map
+		_, child, ok := indep6_map_setup(t, &h, &m)
+		if !ok {
+			return
+		}
+		nd0, _ := map_node(&m, child)
+		orig_centre := nd0.centre
+		// Inject failures only into the map allocator, which backs
+		// the staged candidate validation (disposable scene and
+		// remapped connector list) inside map_move.
+		state := Fail_State{backing = context.allocator, fail_at = fail_at}
+		m.allocator = fail_allocator(&state)
+		st := map_move(&m, child, target)
+		m.allocator = context.allocator
+		if st == .Ok {
+			nd1, _ := map_node(&m, child)
+			testing.expect(t, nd1.centre == target, "clean map_move lands on the target centre")
+			succeeded = true
+			map_destroy(&m)
+			close(&h)
+			break
+		}
+		saw_failure = true
+		testing.expect(t, st == .Out_Of_Memory || st == .Panel_Error, "failed staged map_move reports allocation failure")
+		nd2, _ := map_node(&m, child)
+		testing.expect(t, nd2.centre == orig_centre, "failed map_move leaves the node centre unchanged")
+		pl2, _ := get_plane(&h, child)
+		testing.expect(t, pl2.centre == orig_centre, "failed map_move leaves the plane centre unchanged")
+		testing.expect_value(t, map_undo(&m), Status.Invalid)
+		map_destroy(&m)
+		close(&h)
+	}
+	testing.expect(t, saw_failure, "map_move allocation sweep injects at least one failure")
+	testing.expect(t, succeeded, "map_move allocation sweep eventually succeeds")
+	// A clean retry after the sweep moves and undoes normally.
+	h: Host
+	m: Map
+	_, child, ok := indep6_map_setup(t, &h, &m)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	defer map_destroy(&m)
+	nd0, _ := map_node(&m, child)
+	testing.expect_value(t, map_move(&m, child, target), Status.Ok)
+	nd1, _ := map_node(&m, child)
+	testing.expect(t, nd1.centre == target, "clean retry move lands")
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	nd2, _ := map_node(&m, child)
+	testing.expect(t, nd2.centre == nd0.centre, "undo restores the pre-move centre")
+}
+
+@(test)
+test_independent7_fov30_forward_witnesses :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	cam := t_cam()
+	cam.distance = 400
+	cam.fov_deg = 30
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	body := Body{left = 20, top = 10, right = 20, bottom = 10, units = 4}
+	plane := space.Plane{centre = {-20, 10, 50}, orientation = {0, 0, 0, 1}, width = 240, height = 160, scale = 0.5, visible = true, billboard = false}
+	key, ast := add(&h, plane, body, "f30", false)
+	testing.expect_value(t, ast, Status.Ok)
+	// Hand-derived oracle: focal = 600 / (2 tan(15deg)); for panel
+	// (40,20) the body-local point is (180,90), the scaled plane-local
+	// offset from the centre is (30,5), so the world point is
+	// (10,5,50). Orthographic divides by distance 400, perspective
+	// by depth 400-50 = 350. Scale 0.5 and units 4 are neither of the
+	// earlier fixtures' values.
+	focal := 600.0 / (2 * math.tan(0.26179938779914943677))
+	pts := [2]space.Vec2{{40, 20}, {0, 0}}
+	for p in pts {
+		wx := -20 + ((p.x * 4 + 20) - 120) * 0.5
+		wy := 10 - ((p.y * 4 + 10) - 80) * 0.5
+		want_o := space.Vec2{400 + focal * wx / 400, 300 - focal * wy / 400}
+		got_o, ost := client_point(&h, key, p)
+		testing.expect_value(t, ost, Status.Ok)
+		testing.expect(t, t_close(got_o.x, want_o.x, 1e-6) && t_close(got_o.y, want_o.y, 1e-6), "FOV30 orthographic forward witness mismatch")
+		back_o, bst := panel_point(&h, key, want_o)
+		testing.expect_value(t, bst, Status.Ok)
+		testing.expect(t, t_close(back_o.x, p.x, 1e-6) && t_close(back_o.y, p.y, 1e-6), "FOV30 orthographic inverse must recover the panel point")
+	}
+	pcam := cam
+	pcam.projection = .Perspective
+	testing.expect_value(t, set_camera(&h, pcam), Status.Ok)
+	for p in pts {
+		wx := -20 + ((p.x * 4 + 20) - 120) * 0.5
+		wy := 10 - ((p.y * 4 + 10) - 80) * 0.5
+		want_p := space.Vec2{400 + focal * wx / 350, 300 - focal * wy / 350}
+		got_p, pst := client_point(&h, key, p)
+		testing.expect_value(t, pst, Status.Ok)
+		testing.expect(t, t_close(got_p.x, want_p.x, 1e-6) && t_close(got_p.y, want_p.y, 1e-6), "FOV30 perspective forward witness mismatch")
+		back_p, bst2 := panel_point(&h, key, want_p)
+		testing.expect_value(t, bst2, Status.Ok)
+		testing.expect(t, t_close(back_p.x, p.x, 1e-6) && t_close(back_p.y, p.y, 1e-6), "FOV30 perspective inverse must recover the panel point")
+	}
+}
+
+@(test)
+test_independent7_map_collapse_allocation_sweep :: proc(t: ^testing.T) {
+	saw_failure := false
+	succeeded := false
+	for fail_at in 1 ..< 120 {
+		h: Host
+		m: Map
+		_, child, ok := indep6_map_setup(t, &h, &m)
+		if !ok {
+			return
+		}
+		grand, gst := map_add(&m, child, "grand", false)
+		testing.expect_value(t, gst, Status.Ok)
+		cc0, _ := connector_count(&h)
+		testing.expect_value(t, cc0, 2)
+		// Inject failures only into the map allocator, which backs
+		// the staged candidate validation inside map_collapse.
+		state := Fail_State{backing = context.allocator, fail_at = fail_at}
+		m.allocator = fail_allocator(&state)
+		st := map_collapse(&m, child, true)
+		m.allocator = context.allocator
+		if st == .Ok {
+			nd1, _ := map_node(&m, child)
+			testing.expect(t, nd1.collapsed, "clean map_collapse marks the node collapsed")
+			gp1, _ := get_plane(&h, grand)
+			testing.expect(t, !gp1.visible, "clean map_collapse hides the grandchild")
+			cc1, _ := connector_count(&h)
+			testing.expect_value(t, cc1, 1)
+			succeeded = true
+			map_destroy(&m)
+			close(&h)
+			break
+		}
+		saw_failure = true
+		testing.expect(t, st == .Out_Of_Memory || st == .Panel_Error, "failed staged map_collapse reports allocation failure")
+		nd2, _ := map_node(&m, child)
+		testing.expect(t, !nd2.collapsed, "failed map_collapse leaves the node expanded")
+		gp2, _ := get_plane(&h, grand)
+		testing.expect(t, gp2.visible, "failed map_collapse leaves the grandchild visible")
+		cc2, _ := connector_count(&h)
+		testing.expect_value(t, cc2, 2)
+		testing.expect_value(t, map_undo(&m), Status.Invalid)
+		map_destroy(&m)
+		close(&h)
+	}
+	testing.expect(t, saw_failure, "map_collapse allocation sweep injects at least one failure")
+	testing.expect(t, succeeded, "map_collapse allocation sweep eventually succeeds")
+	// A clean retry after the sweep collapses and undoes normally.
+	h: Host
+	m: Map
+	_, child, ok := indep6_map_setup(t, &h, &m)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	defer map_destroy(&m)
+	grand, gst := map_add(&m, child, "grand", false)
+	testing.expect_value(t, gst, Status.Ok)
+	testing.expect_value(t, map_collapse(&m, child, true), Status.Ok)
+	gp1, _ := get_plane(&h, grand)
+	testing.expect(t, !gp1.visible, "clean retry collapse hides the grandchild")
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	gp2, _ := get_plane(&h, grand)
+	testing.expect(t, gp2.visible, "undo of the collapse reshows the grandchild")
+}
+
+@(test)
+test_independent7_map_relink_allocation_sweep :: proc(t: ^testing.T) {
+	saw_failure := false
+	succeeded := false
+	for fail_at in 1 ..< 120 {
+		h: Host
+		m: Map
+		root, child, ok := indep6_map_setup(t, &h, &m)
+		if !ok {
+			return
+		}
+		grand, gst := map_add(&m, child, "grand", false)
+		testing.expect_value(t, gst, Status.Ok)
+		nd0, _ := map_node(&m, grand)
+		// Inject failures only into the map allocator, which backs
+		// the staged candidate validation inside map_relink.
+		state := Fail_State{backing = context.allocator, fail_at = fail_at}
+		m.allocator = fail_allocator(&state)
+		st := map_relink(&m, grand, root)
+		m.allocator = context.allocator
+		if st == .Ok {
+			nd1, _ := map_node(&m, grand)
+			testing.expect_value(t, nd1.parent, root.serial)
+			testing.expect(t, nd1.centre == nd0.centre, "clean map_relink keeps the centre")
+			succeeded = true
+			map_destroy(&m)
+			close(&h)
+			break
+		}
+		saw_failure = true
+		testing.expect(t, st == .Out_Of_Memory || st == .Panel_Error, "failed staged map_relink reports allocation failure")
+		nd2, _ := map_node(&m, grand)
+		testing.expect_value(t, nd2.parent, child.serial)
+		testing.expect(t, nd2.centre == nd0.centre, "failed map_relink leaves the centre unchanged")
+		gp2, _ := get_plane(&h, grand)
+		testing.expect(t, gp2.centre == nd0.centre, "failed map_relink leaves the plane unchanged")
+		testing.expect_value(t, map_undo(&m), Status.Invalid)
+		map_destroy(&m)
+		close(&h)
+	}
+	testing.expect(t, saw_failure, "map_relink allocation sweep injects at least one failure")
+	testing.expect(t, succeeded, "map_relink allocation sweep eventually succeeds")
+	// A clean retry after the sweep relinks and undoes normally.
+	h: Host
+	m: Map
+	root, child, ok := indep6_map_setup(t, &h, &m)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	defer map_destroy(&m)
+	grand, gst := map_add(&m, child, "grand", false)
+	testing.expect_value(t, gst, Status.Ok)
+	testing.expect_value(t, map_relink(&m, grand, root), Status.Ok)
+	nd1, _ := map_node(&m, grand)
+	testing.expect_value(t, nd1.parent, root.serial)
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	nd2, _ := map_node(&m, grand)
+	testing.expect_value(t, nd2.parent, child.serial)
+}
+
+@(test)
+test_independent7_twin_snapshot_divergent_replay :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	ka, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	vp := space.Viewport{width = 800, height = 600}
+	hb: Host
+	testing.expect_value(t, init(&hb, context.allocator, Capacities{planes = 4, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&hb)
+	testing.expect_value(t, load(&hb, &snap), Status.Ok)
+	hc: Host
+	testing.expect_value(t, init(&hc, context.allocator, Capacities{planes = 4, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&hc)
+	testing.expect_value(t, load(&hc, &snap), Status.Ok)
+	buf_b: [4]Key
+	buf_c: [4]Key
+	nb, _ := enumerate(&hb, buf_b[:])
+	nc, _ := enumerate(&hc, buf_c[:])
+	testing.expect_value(t, nb, 2)
+	testing.expect_value(t, nc, 2)
+	// Diverge twin B only: append "!" to its first document. The
+	// same snapshot replayed into C, and the authoring host A, must
+	// keep the original text.
+	testing.expect_value(t, focus(&hb, buf_b[0]), Status.Ok)
+	testing.expect_value(t, input(&hb, buf_b[0], re.Event{kind = .Select, target = rc.Optional_Range{true, rc.UTF16_Range{1, 1}}}), Status.Ok)
+	testing.expect_value(t, input(&hb, buf_b[0], re.Event{kind = .Insert, text = "!"}), Status.Ok)
+	tb, _ := committed_text(&hb, buf_b[0])
+	testing.expect_value(t, tb, "a!")
+	tc, _ := committed_text(&hc, buf_c[0])
+	testing.expect_value(t, tc, "a")
+	ta, _ := committed_text(&h, ka)
+	testing.expect_value(t, ta, "a")
+	epb, _ := current_epoch(&hb)
+	testing.expect_value(t, epb, 2)
+	epc, _ := current_epoch(&hc)
+	testing.expect_value(t, epc, 2)
+	epa, _ := current_epoch(&h)
+	testing.expect_value(t, epa, 1)
+	// B's divergent save differs from the shared snapshot only in
+	// the edited row.
+	snap_b, sbst := save(&hb, context.allocator)
+	testing.expect_value(t, sbst, Status.Ok)
+	defer snapshot_destroy(&snap_b)
+	testing.expect_value(t, len(snap_b.docs), 2)
+	if len(snap_b.docs) == 2 {
+		testing.expect_value(t, snap_b.docs[0].text, "a!")
+		testing.expect_value(t, snap_b.docs[1].text, "a")
+	}
+	// Replaying the shared snapshot into C again re-reads its
+	// contents and advances C's epoch exactly once more.
+	testing.expect_value(t, load(&hc, &snap), Status.Ok)
+	epc2, _ := current_epoch(&hc)
+	testing.expect_value(t, epc2, 3)
+	buf_c2: [4]Key
+	nc2, _ := enumerate(&hc, buf_c2[:])
+	testing.expect_value(t, nc2, 2)
+	tc2, _ := committed_text(&hc, buf_c2[0])
+	testing.expect_value(t, tc2, "a")
+}
+
+@(test)
+test_independent7_flight_equal_camera_and_tick_zero :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 1, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	start := camera_of_host(t, &h)
+	// A flight to the current camera interpolates every field onto
+	// itself: the log-distance ratio is exactly 1 and the wrapped
+	// yaw delta is 0, so mid-flight and landing equal the start.
+	testing.expect_value(t, fly_to(&h, start, 1000), Status.Ok)
+	testing.expect_value(t, tick(&h, 500), Status.Ok)
+	testing.expect(t, camera_of_host(t, &h) == start, "equal-camera flight midpoint is the start camera")
+	testing.expect_value(t, tick(&h, 1000), Status.Ok)
+	testing.expect(t, camera_of_host(t, &h) == start, "equal-camera flight lands on the start camera")
+	// tick(0) at the start of a real flight is inert.
+	target := start
+	target.yaw_deg = 90
+	target.distance = 600
+	testing.expect_value(t, fly_to(&h, target, 1000), Status.Ok)
+	testing.expect_value(t, tick(&h, 0), Status.Ok)
+	now := camera_of_host(t, &h)
+	testing.expect(t, now.yaw_deg == start.yaw_deg && now.distance == start.distance && now.target == start.target, "tick(0) leaves the flight-start camera in place")
+	testing.expect_value(t, tick(&h, 1000), Status.Ok)
+	landed := camera_of_host(t, &h)
+	testing.expect(t, landed.yaw_deg == 90 && landed.distance == 600, "flight after tick(0) still lands on the target")
+}
+
+@(test)
+test_independent7_wheel_negative_fractional_and_line_direction :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 1, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	// Zoom direction follows the sign of the delta: a positive pixel
+	// delta zooms out by exp(-0.002 * 100), the inverse of the
+	// negative-delta oracle used by the earlier wheel tests.
+	testing.expect_value(t, wheel(&h, space.Vec2{30, 30}, 100, true, {}), Status.Ok)
+	d1 := camera_of_host(t, &h).distance
+	testing.expect(t, t_close(d1, 300 * math.exp(-0.2), 1e-6), "positive wheel delta zooms out by exp(-0.2)")
+	// A fractional delta scales the exponent linearly: 37.5 more
+	// contributes exp(-0.075).
+	testing.expect_value(t, wheel(&h, space.Vec2{30, 30}, 37.5, true, {}), Status.Ok)
+	d2 := camera_of_host(t, &h).distance
+	testing.expect(t, t_close(d2, 300 * math.exp(-0.275), 1e-6), "fractional wheel delta contributes exp(-0.075)")
+	// Line units carry the same sign convention: dy = +1 is a
+	// -16 pixel-equivalent delta, contributing exp(-0.032).
+	testing.expect_value(t, wheel(&h, space.Vec2{30, 30}, 1, false, {}), Status.Ok)
+	d3 := camera_of_host(t, &h).distance
+	testing.expect(t, t_close(d3, 300 * math.exp(-0.307), 1e-6), "positive line wheel zooms out by exp(-0.032)")
+	d3_want := d2 * math.exp(-0.032)
+	testing.expect(t, t_close(d3, d3_want, 1e-6), "line wheel multiplies the previous distance exactly")
+}
+
+@(test)
+test_independent7_geometry_nil_buffer_decline :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	target := rc.Optional_Range{true, rc.UTF16_Range{0, 1}}
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Mark, text = "m", target = target}), Status.Ok)
+	recs := make([]space.Plane_Record, 4, context.temp_allocator)
+	paints := make([]space.Handle, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 16, context.temp_allocator)
+	works := make([]Work_Item, 4, context.temp_allocator)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	// A nil buffer declines that output: counts report 0 with Ok
+	// (never Full), while the caret quad is still published.
+	out_nil, nst := geometry(&h, k1, fr.token, nil, nil)
+	testing.expect_value(t, nst, Status.Ok)
+	testing.expect(t, out_nil.caret_valid, "nil geometry buffers still publish the caret")
+	testing.expect_value(t, out_nil.selection_count, 0)
+	testing.expect_value(t, out_nil.marked_count, 0)
+	// Declining only the selection still publishes the marked quad.
+	marked := make([]Quad, 4, context.temp_allocator)
+	out_m, mst := geometry(&h, k1, fr.token, nil, marked[:])
+	testing.expect_value(t, mst, Status.Ok)
+	testing.expect_value(t, out_m.selection_count, 0)
+	testing.expect(t, out_m.marked_count >= 1, "marked buffer publishes the marked quad the nil selection declined")
+	// The same token still serves a fitting selection buffer.
+	sel := make([]Quad, 4, context.temp_allocator)
+	out_s, sst2 := geometry(&h, k1, fr.token, sel[:], nil)
+	testing.expect_value(t, sst2, Status.Ok)
+	testing.expect_value(t, out_s.marked_count, 0)
+}
+
+t8_binding_index :: proc(h: ^Host, key: Key) -> int {
+	for b, i in h.st.bindings {
+		if b.occupied && b.serial == key.serial {
+			return i
+		}
+	}
+	return -1
+}
+
+t8_connector_intact :: proc(t: ^testing.T, h: ^Host) {
+	cn, cst := connector_count(h)
+	testing.expect_value(t, cst, Status.Ok)
+	testing.expect_value(t, cn, 1)
+	got, cok := connector_at(h, 0)
+	testing.expect(t, cok && got.id == 7, "published connector survives every rejection")
+}
+
+@(test)
+test_independent8_host_connector_precedence_and_conversion :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 4, links = 1, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	body := Body{units = 1}
+	k1, s1 := add(&h, t_plane_at(-300), body, "one", false)
+	k2, s2 := add(&h, t_plane_at(0), body, "two", false)
+	k3, s3 := add(&h, t_plane_at(300), body, "three", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, s3, Status.Ok)
+	testing.expect_value(t, remove(&h, k3), Status.Ok)
+	valid := Connector {
+		id = 7,
+		from = host_element_anchor(k1, 1, 0.5),
+		to = host_element_anchor(k2, 0, 0.5),
+		kind = .Cubic,
+		tangent0 = {160, 0, 0},
+		tangent1 = {160, 0, 0},
+		stroke_width = 1,
+		color = {1, 1, 1, 1},
+	}
+	one := [1]Connector{valid}
+	testing.expect_value(t, set_connectors(&h, one[:]), Status.Ok)
+	got, cok := connector_at(&h, 0)
+	testing.expect(t, cok, "connector_at publishes the converted connector")
+	testing.expect(t, got.from.kind == .Element && got.to.kind == .Element, "element anchors stay element anchors")
+	testing.expect(t, u64(got.from.handle) == k1.serial && u64(got.to.handle) == k2.serial, "keys convert to their live handles")
+	testing.expect(t, t_close(got.from.u, 1, 1e-12) && t_close(got.from.v, 0.5, 1e-12), "from anchor uv preserved")
+	testing.expect(t, t_close(got.to.u, 0, 1e-12) && t_close(got.to.v, 0.5, 1e-12), "to anchor uv preserved")
+	testing.expect(t, got.kind == .Cubic && got.tangent0 == space.Vec3{160, 0, 0} && got.tangent1 == space.Vec3{160, 0, 0}, "kind and tangents preserved")
+	testing.expect(t, t_close(got.stroke_width, 1, 1e-12) && t_close(got.color[0], 1, 1e-12) && t_close(got.color[3], 1, 1e-12), "stroke and color preserved")
+	// Shape (Invalid) is checked per item before any key lookup.
+	bad := valid
+	bad.stroke_width = 0
+	bad.from = host_element_anchor(Key{epoch = 1, serial = 9999})
+	bad_one := [1]Connector{bad}
+	testing.expect_value(t, set_connectors(&h, bad_one[:]), Status.Invalid)
+	t8_connector_intact(t, &h)
+	bad = valid
+	bad.from = host_world_anchor(space.Vec3{math.nan_f64(), 0, 0})
+	bad_one[0] = bad
+	testing.expect_value(t, set_connectors(&h, bad_one[:]), Status.Invalid)
+	t8_connector_intact(t, &h)
+	bad = valid
+	bad.from = Anchor{kind = space.Anchor_Kind(99), u = 0.5, v = 0.5}
+	bad_one[0] = bad
+	testing.expect_value(t, set_connectors(&h, bad_one[:]), Status.Invalid)
+	t8_connector_intact(t, &h)
+	bad = valid
+	bad.color = {1.5, 1, 1, 1}
+	bad_one[0] = bad
+	testing.expect_value(t, set_connectors(&h, bad_one[:]), Status.Invalid)
+	t8_connector_intact(t, &h)
+	bad = valid
+	bad.stroke_width = 2e9
+	bad_one[0] = bad
+	testing.expect_value(t, set_connectors(&h, bad_one[:]), Status.Invalid)
+	t8_connector_intact(t, &h)
+	// Valid-shaped anchors with unknown or removed serials are Stale.
+	bad = valid
+	bad.from = host_element_anchor(Key{epoch = 1, serial = 9999})
+	bad_one[0] = bad
+	testing.expect_value(t, set_connectors(&h, bad_one[:]), Status.Stale)
+	t8_connector_intact(t, &h)
+	bad = valid
+	bad.to = host_element_anchor(k3, 0, 0.5)
+	bad_one[0] = bad
+	testing.expect_value(t, set_connectors(&h, bad_one[:]), Status.Stale)
+	t8_connector_intact(t, &h)
+	// Per item, Stale precedes Duplicate; Duplicate precedes Full.
+	stale_second := valid
+	stale_second.to = host_element_anchor(Key{epoch = 1, serial = 9999})
+	pair := [2]Connector{valid, stale_second}
+	testing.expect_value(t, set_connectors(&h, pair[:]), Status.Stale)
+	t8_connector_intact(t, &h)
+	pair[1] = valid
+	testing.expect_value(t, set_connectors(&h, pair[:]), Status.Duplicate)
+	t8_connector_intact(t, &h)
+	pair[1] = valid
+	pair[1].id = 8
+	testing.expect_value(t, set_connectors(&h, pair[:]), Status.Full)
+	t8_connector_intact(t, &h)
+	// An empty list clears the published connector.
+	testing.expect_value(t, set_connectors(&h, nil), Status.Ok)
+	cn, _ := connector_count(&h)
+	testing.expect_value(t, cn, 0)
+}
+
+@(test)
+test_independent8_counter_preflight_focus_switch :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	target := rc.Optional_Range{true, rc.UTF16_Range{0, 1}}
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Mark, text = "m", target = target}), Status.Ok)
+	recs := make([]space.Plane_Record, 4, context.temp_allocator)
+	paints := make([]space.Handle, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 16, context.temp_allocator)
+	works := make([]Work_Item, 4, context.temp_allocator)
+	fr, fst := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst, Status.Ok)
+	// Focus-revision exhaustion is preflighted before the old panel
+	// is released: the switch rejects with the marked preview and
+	// the pre-change frame token still live.
+	saved_focus_rev := h.st.focus_rev
+	h.st.focus_rev = max(u64)
+	testing.expect_value(t, focus(&h, k2), Status.Exhausted)
+	h.st.focus_rev = saved_focus_rev
+	inter, ist := interaction(&h)
+	testing.expect_value(t, ist, Status.Ok)
+	testing.expect(t, inter.focus == k1, "exhausted focus switch keeps the old focus")
+	act, _ := active_text(&h, k1)
+	testing.expect_value(t, act, "m")
+	_, gst := geometry(&h, k1, fr.token, nil, nil)
+	testing.expect_value(t, gst, Status.Ok)
+	// Generation exhaustion on the panel being released is likewise
+	// preflighted before release_binding touches it.
+	doc1, dst := document(&h, k1)
+	testing.expect_value(t, dst, Status.Ok)
+	idx1 := t8_binding_index(&h, k1)
+	testing.expect(t, idx1 >= 0, "k1 binding found")
+	h.st.bindings[idx1].panel.generation = max(u64) - 10
+	testing.expect_value(t, focus(&h, k2), Status.Exhausted)
+	h.st.bindings[idx1].panel.generation = doc1.generation
+	inter2, _ := interaction(&h)
+	testing.expect(t, inter2.focus == k1, "generation-exhausted release keeps the old focus")
+	act2, _ := active_text(&h, k1)
+	testing.expect_value(t, act2, "m")
+	// With headroom restored the same switch succeeds and discards
+	// the preview as the release order requires.
+	testing.expect_value(t, focus(&h, k2), Status.Ok)
+	inter3, _ := interaction(&h)
+	testing.expect(t, inter3.focus == k2, "restored focus switch lands on k2")
+	act3, _ := active_text(&h, k1)
+	testing.expect_value(t, act3, "a")
+}
+
+@(test)
+test_independent8_counter_preflight_blur_invalidate_hide :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	target := rc.Optional_Range{true, rc.UTF16_Range{0, 1}}
+	testing.expect_value(t, input(&h, k1, re.Event{kind = .Mark, text = "m", target = target}), Status.Ok)
+	doc1, _ := document(&h, k1)
+	doc2, _ := document(&h, k2)
+	idx1 := t8_binding_index(&h, k1)
+	idx2 := t8_binding_index(&h, k2)
+	testing.expect(t, idx1 >= 0 && idx2 >= 0, "both bindings found")
+	// Generation exhaustion on the focus target rejects before the
+	// previously focused panel is released.
+	h.st.bindings[idx2].panel.generation = max(u64) - 10
+	testing.expect_value(t, focus(&h, k2), Status.Exhausted)
+	h.st.bindings[idx2].panel.generation = doc2.generation
+	inter, _ := interaction(&h)
+	testing.expect(t, inter.focus == k1, "target generation exhaustion keeps the old focus")
+	act, _ := active_text(&h, k1)
+	testing.expect_value(t, act, "m")
+	// The same exhaustion on the focused panel preflights blur,
+	// invalidate and hide: none of them mutates focus, preview or
+	// visibility.
+	h.st.bindings[idx1].panel.generation = max(u64) - 10
+	testing.expect_value(t, blur(&h), Status.Exhausted)
+	testing.expect_value(t, invalidate(&h, k1), Status.Exhausted)
+	testing.expect_value(t, set_visible(&h, k1, false), Status.Exhausted)
+	h.st.bindings[idx1].panel.generation = doc1.generation
+	inter2, _ := interaction(&h)
+	testing.expect(t, inter2.focus == k1, "exhausted blur/invalidate/hide keep focus")
+	act2, _ := active_text(&h, k1)
+	testing.expect_value(t, act2, "m")
+	plane1, pst := get_plane(&h, k1)
+	testing.expect_value(t, pst, Status.Ok)
+	testing.expect(t, plane1.visible, "exhausted hide leaves the plane visible")
+	comm, _ := committed_text(&h, k1)
+	testing.expect_value(t, comm, "a")
+	// With headroom restored, invalidate releases and discards the
+	// preview, and hide/show run cleanly again.
+	testing.expect_value(t, invalidate(&h, k1), Status.Ok)
+	inter3, _ := interaction(&h)
+	testing.expect(t, inter3.focus == Key{}, "invalidate releases focus after recovery")
+	act3, _ := active_text(&h, k1)
+	testing.expect_value(t, act3, "a")
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	testing.expect_value(t, set_visible(&h, k1, false), Status.Ok)
+	testing.expect_value(t, set_visible(&h, k1, true), Status.Ok)
+}
+
+@(test)
+test_independent8_map_batch_exhaustion_collapse_relink_undo :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	child, s2 := map_add(&m, root, "child", false)
+	grand, s3 := map_add(&m, child, "grand", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, s3, Status.Ok)
+	child_before, _ := map_node(&m, child)
+	// Three nodes budget len(nodes)+2 = 5 revisions; 2 of headroom
+	// rejects collapse and relink through validate_candidate with
+	// the graph, planes and connectors untouched.
+	saved_rev := h.st.revision
+	h.st.revision = max(u64) - 2
+	testing.expect_value(t, map_collapse(&m, child, true), Status.Exhausted)
+	testing.expect_value(t, map_relink(&m, grand, root), Status.Exhausted)
+	h.st.revision = saved_rev
+	child_now, _ := map_node(&m, child)
+	testing.expect(t, !child_now.collapsed, "exhausted collapse leaves the node expanded")
+	grand_node, _ := map_node(&m, grand)
+	testing.expect_value(t, grand_node.parent, child.serial)
+	grand_plane, _ := get_plane(&h, grand)
+	testing.expect(t, grand_plane.visible, "exhausted collapse leaves the grandchild visible")
+	cn, _ := connector_count(&h)
+	testing.expect_value(t, cn, 2)
+	// A move creates the undo entry; exhausting the budget then
+	// rejects undo and redo with both stacks preserved.
+	moved := space.Vec3{500, 40, -10}
+	testing.expect_value(t, map_move(&m, child, moved), Status.Ok)
+	rev_after_move := h.st.revision
+	h.st.revision = max(u64) - 2
+	testing.expect_value(t, map_undo(&m), Status.Exhausted)
+	h.st.revision = rev_after_move
+	child_moved, _ := map_node(&m, child)
+	testing.expect(t, child_moved.centre == moved, "exhausted undo keeps the moved centre")
+	testing.expect_value(t, map_undo(&m), Status.Ok)
+	child_back, _ := map_node(&m, child)
+	testing.expect(t, child_back.centre == child_before.centre, "undo after recovery restores the centre")
+	rev_after_undo := h.st.revision
+	h.st.revision = max(u64) - 2
+	testing.expect_value(t, map_redo(&m), Status.Exhausted)
+	h.st.revision = rev_after_undo
+	child_still, _ := map_node(&m, child)
+	testing.expect(t, child_still.centre == child_before.centre, "exhausted redo keeps the undone centre")
+	testing.expect_value(t, map_redo(&m), Status.Ok)
+	child_redone, _ := map_node(&m, child)
+	testing.expect(t, child_redone.centre == moved, "redo after recovery reapplies the move")
+}
+
+@(test)
+test_independent8_geometry_hidden_precedence_matrix :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	recs := make([]space.Plane_Record, 4, context.temp_allocator)
+	paints := make([]space.Handle, 4, context.temp_allocator)
+	spans := make([]space.Connector_Span, 16, context.temp_allocator)
+	works := make([]Work_Item, 4, context.temp_allocator)
+	fr0, fst0 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst0, Status.Ok)
+	testing.expect_value(t, set_visible(&h, k1, false), Status.Ok)
+	fr1, fst1 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst1, Status.Ok)
+	// Token staleness outranks Hidden in both queries.
+	_, gst0 := geometry(&h, k1, fr0.token, nil, nil)
+	testing.expect_value(t, gst0, Status.Stale_Frame)
+	_, ist0 := ime_bounds(&h, k1, fr0.token, rc.UTF16_Range{0, 1})
+	testing.expect_value(t, ist0, Status.Stale_Frame)
+	// Under a fresh token the hidden panel reports Hidden, except a
+	// reversed IME range is Invalid before the visibility check.
+	_, gst1 := geometry(&h, k1, fr1.token, nil, nil)
+	testing.expect_value(t, gst1, Status.Hidden)
+	_, ist1 := ime_bounds(&h, k1, fr1.token, rc.UTF16_Range{1, 0})
+	testing.expect_value(t, ist1, Status.Invalid)
+	_, ist2 := ime_bounds(&h, k1, fr1.token, rc.UTF16_Range{0, 1})
+	testing.expect_value(t, ist2, Status.Hidden)
+	// Reshown under a fresh token, both queries serve the panel.
+	testing.expect_value(t, set_visible(&h, k1, true), Status.Ok)
+	fr2, fst2 := frame(&h, recs, paints, spans, works)
+	testing.expect_value(t, fst2, Status.Ok)
+	_, ist3 := ime_bounds(&h, k1, fr2.token, rc.UTF16_Range{0, 1})
+	testing.expect_value(t, ist3, Status.Ok)
+	_, gst2 := geometry(&h, k1, fr2.token, nil, nil)
+	testing.expect_value(t, gst2, Status.Ok)
+}
+
+@(test)
+test_independent8_fov120_forward_witnesses :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	cam := t_cam()
+	cam.distance = 800
+	cam.fov_deg = 120
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	body := Body{left = 20, top = 10, right = 40, bottom = 30, units = 2}
+	plane := space.Plane{centre = {30, -40, 200}, orientation = {0, 0, 0, 1}, width = 320, height = 200, scale = 0.5, visible = true, billboard = false}
+	key, ast := add(&h, plane, body, "f120", false)
+	testing.expect_value(t, ast, Status.Ok)
+	// Hand-derived oracle at FOV 120 (not the 30/45/60/90 special
+	// cases): focal = 600 / (2 tan(60deg)). For panel point p the
+	// body-local point is (2p.x+20, 2p.y+10); the scaled plane-local
+	// offset from the centre is ((local.x-160)*0.5, -(local.y-100)*0.5),
+	// so world = (30+ox, -40+oy, 200). Orthographic divides by
+	// distance 800, perspective by depth 800-200 = 600.
+	focal := 600.0 / (2 * math.tan(1.0471975511965976))
+	pts := [2]space.Vec2{{10, 5}, {130, 80}}
+	for p in pts {
+		wx := 30 + ((p.x * 2 + 20) - 160) * 0.5
+		wy := -40 - ((p.y * 2 + 10) - 100) * 0.5
+		want_o := space.Vec2{400 + focal * wx / 800, 300 - focal * wy / 800}
+		got_o, ost := client_point(&h, key, p)
+		testing.expect_value(t, ost, Status.Ok)
+		testing.expect(t, t_close(got_o.x, want_o.x, 1e-6) && t_close(got_o.y, want_o.y, 1e-6), "FOV120 orthographic forward witness mismatch")
+		back_o, bst := panel_point(&h, key, want_o)
+		testing.expect_value(t, bst, Status.Ok)
+		testing.expect(t, t_close(back_o.x, p.x, 1e-6) && t_close(back_o.y, p.y, 1e-6), "FOV120 orthographic inverse must recover the panel point")
+	}
+	pcam := cam
+	pcam.projection = .Perspective
+	testing.expect_value(t, set_camera(&h, pcam), Status.Ok)
+	for p in pts {
+		wx := 30 + ((p.x * 2 + 20) - 160) * 0.5
+		wy := -40 - ((p.y * 2 + 10) - 100) * 0.5
+		want_p := space.Vec2{400 + focal * wx / 600, 300 - focal * wy / 600}
+		got_p, pst := client_point(&h, key, p)
+		testing.expect_value(t, pst, Status.Ok)
+		testing.expect(t, t_close(got_p.x, want_p.x, 1e-6) && t_close(got_p.y, want_p.y, 1e-6), "FOV120 perspective forward witness mismatch")
+		back_p, bst2 := panel_point(&h, key, want_p)
+		testing.expect_value(t, bst2, Status.Ok)
+		testing.expect(t, t_close(back_p.x, p.x, 1e-6) && t_close(back_p.y, p.y, 1e-6), "FOV120 perspective inverse must recover the panel point")
+	}
+}
+
+@(test)
+test_independent8_touch_end_revision_preflight :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	testing.expect_value(t, focus(&h, k1), Status.Ok)
+	// The pinch-lift and consumed-survivor paths bump no revision,
+	// so they complete and clear touch state even at exhaustion.
+	testing.expect_value(t, touch_begin(&h, 72, space.Vec2{30, 30}), Status.Ok)
+	testing.expect_value(t, touch_begin(&h, 73, space.Vec2{90, 30}), Status.Ok)
+	saved_rev := h.st.revision
+	h.st.revision = max(u64)
+	testing.expect_value(t, touch_end(&h, 73, space.Vec2{90, 30}), Status.Ok)
+	testing.expect_value(t, touch_end(&h, 72, space.Vec2{30, 30}), Status.Ok)
+	h.st.revision = saved_rev
+	inter, _ := interaction(&h)
+	testing.expect(t, inter.focus == k1, "pinch lift at exhaustion keeps focus")
+	// A single-finger background tap blur does bump the revision:
+	// exhaustion rejects before the touch state is zeroed, so the
+	// same id is still active (duplicate begin is Invalid) and
+	// focus survives; after recovery the tap blurs.
+	testing.expect_value(t, touch_begin(&h, 71, space.Vec2{30, 30}), Status.Ok)
+	h.st.revision = max(u64)
+	testing.expect_value(t, touch_end(&h, 71, space.Vec2{31, 31}), Status.Exhausted)
+	testing.expect_value(t, touch_begin(&h, 71, space.Vec2{30, 30}), Status.Invalid)
+	h.st.revision = saved_rev
+	inter2, _ := interaction(&h)
+	testing.expect(t, inter2.focus == k1, "exhausted tap end keeps focus")
+	testing.expect_value(t, touch_end(&h, 71, space.Vec2{31, 31}), Status.Ok)
+	inter3, _ := interaction(&h)
+	testing.expect(t, inter3.focus == Key{}, "recovered tap end blurs")
+}
+
+@(test)
+test_independent9_fov75_forward_witnesses :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Forward witnesses at FOV 75 degrees (focal 800 / (2 tan(37.5deg)),
+	// not the 30/45/60/90/120 special cases): orthographic divides by
+	// distance 700, perspective by depth 700 - 150 = 550.
+	cam := t_cam()
+	cam.distance = 700
+	cam.fov_deg = 75
+	h: Host
+	vp := space.Viewport{origin = {30, 40}, width = 1000, height = 800}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	body := Body{left = 15, top = 5, right = 25, bottom = 35, units = 4}
+	plane := space.Plane{centre = {-60, 80, 150}, orientation = {0, 0, 0, 1}, width = 400, height = 240, scale = 1.25, visible = true, billboard = false}
+	key, ast := add(&h, plane, body, "f75", false)
+	testing.expect_value(t, ast, Status.Ok)
+	focal := 800.0 / (2 * math.tan(0.6544984694978736))
+	pts := [3]space.Vec2{{0, 0}, {37.5, 12.25}, {90, 50}}
+	for pt in pts {
+		lx := pt.x * body.units + body.left
+		ly := pt.y * body.units + body.top
+		wx := -60 + (lx - plane.width / 2) * plane.scale
+		wy := 80 + (plane.height / 2 - ly) * plane.scale
+		want_o := space.Vec2{530 + focal * wx / 700, 440 - focal * wy / 700}
+		got_o, ost := client_point(&h, key, pt)
+		testing.expect_value(t, ost, Status.Ok)
+		testing.expect(t, t_close(got_o.x, want_o.x, 1e-6) && t_close(got_o.y, want_o.y, 1e-6), "FOV75 orthographic forward witness mismatch")
+		back_o, bst := panel_point(&h, key, want_o)
+		testing.expect_value(t, bst, Status.Ok)
+		testing.expect(t, t_close(back_o.x, pt.x, 1e-5) && t_close(back_o.y, pt.y, 1e-5), "FOV75 orthographic inverse must recover the panel point")
+	}
+	pcam := cam
+	pcam.projection = .Perspective
+	testing.expect_value(t, set_camera(&h, pcam), Status.Ok)
+	for pt in pts {
+		lx := pt.x * body.units + body.left
+		ly := pt.y * body.units + body.top
+		wx := -60 + (lx - plane.width / 2) * plane.scale
+		wy := 80 + (plane.height / 2 - ly) * plane.scale
+		want_p := space.Vec2{530 + focal * wx / 550, 440 - focal * wy / 550}
+		got_p, pst := client_point(&h, key, pt)
+		testing.expect_value(t, pst, Status.Ok)
+		testing.expect(t, t_close(got_p.x, want_p.x, 1e-6) && t_close(got_p.y, want_p.y, 1e-6), "FOV75 perspective forward witness mismatch")
+		back_p, bst2 := panel_point(&h, key, want_p)
+		testing.expect_value(t, bst2, Status.Ok)
+		testing.expect(t, t_close(back_p.x, pt.x, 1e-5) && t_close(back_p.y, pt.y, 1e-5), "FOV75 perspective inverse must recover the panel point")
+	}
+}
+
+@(test)
+test_independent9_body_boundary_neighbours :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 4, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	plane := space.Plane{centre = {}, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = true, billboard = true}
+	// Units neighbours: just below the 1e-6 floor and just above the
+	// 1e6 ceiling are Invalid before any serial is issued.
+	_, s1 := add(&h, plane, Body{units = 9e-7}, "x", false)
+	testing.expect_value(t, s1, Status.Invalid)
+	_, s2 := add(&h, plane, Body{units = 1000001}, "x", false)
+	testing.expect_value(t, s2, Status.Invalid)
+	// Panel-extent neighbours: 0.99 points wide (pw < 1), 0.99 points
+	// tall (ph < 1) and 1000001 points wide (pw > 1e6) are Invalid.
+	narrow_w := plane
+	narrow_w.width = 99
+	_, s3 := add(&h, narrow_w, Body{units = 100}, "x", false)
+	testing.expect_value(t, s3, Status.Invalid)
+	narrow_h := plane
+	narrow_h.height = 99
+	_, s4 := add(&h, narrow_h, Body{units = 100}, "x", false)
+	testing.expect_value(t, s4, Status.Invalid)
+	wide := plane
+	wide.width = 1000001
+	_, s5 := add(&h, wide, Body{units = 1}, "x", false)
+	testing.expect_value(t, s5, Status.Invalid)
+	live_n, _, _ := counts(&h)
+	testing.expect_value(t, live_n, 0)
+	issued_n, _ := issued(&h)
+	testing.expect_value(t, issued_n, u64(0))
+	// Just inside the upper extent bound (pw = 999999) is admitted and
+	// takes the first serial; its removal keeps the high-water.
+	edge := plane
+	edge.width = 999999
+	edge.height = 10
+	key, s6 := add(&h, edge, Body{units = 1}, "edge", false)
+	testing.expect_value(t, s6, Status.Ok)
+	testing.expect_value(t, key.serial, u64(1))
+	testing.expect_value(t, remove(&h, key), Status.Ok)
+	_, s7 := add(&h, plane, Body{units = 9e-7}, "x", false)
+	testing.expect_value(t, s7, Status.Invalid)
+	issued2, _ := issued(&h)
+	testing.expect_value(t, issued2, u64(1))
+	live2, _, _ := counts(&h)
+	testing.expect_value(t, live2, 0)
+}
+
+@(test)
+test_independent9_update_pose_rejections_and_shift :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	before_plane, _ := get_plane(&h, k1)
+	before_pt := client_of_t(t, &h, k1, 10, 10)
+	// A zero quaternion and a NaN centre are Invalid pose updates and
+	// leave the stored plane untouched.
+	bad_q := before_plane
+	bad_q.orientation = {0, 0, 0, 0}
+	testing.expect_value(t, update(&h, k1, bad_q), Status.Invalid)
+	after_q, _ := get_plane(&h, k1)
+	testing.expect(t, after_q.centre == before_plane.centre && after_q.orientation == before_plane.orientation, "zero-quaternion update leaves the plane unchanged")
+	bad_c := before_plane
+	bad_c.centre = {math.nan_f64(), 0, 0}
+	testing.expect_value(t, update(&h, k1, bad_c), Status.Invalid)
+	after_c, _ := get_plane(&h, k1)
+	testing.expect(t, after_c.centre == before_plane.centre && after_c.orientation == before_plane.orientation, "NaN-centre update leaves the plane unchanged")
+	// A pose-only centre move applies and shifts the mapped client
+	// point by exactly the world shift (focal = distance = 300).
+	moved := before_plane
+	moved.centre.x += 100
+	testing.expect_value(t, update(&h, k1, moved), Status.Ok)
+	after_plane, _ := get_plane(&h, k1)
+	testing.expect(t, t_close(after_plane.centre.x, before_plane.centre.x + 100, 1e-9) && after_plane.centre.y == before_plane.centre.y && after_plane.centre.z == before_plane.centre.z, "pose update moves only the centre")
+	after_pt := client_of_t(t, &h, k1, 10, 10)
+	testing.expect(t, t_close(after_pt.x, before_pt.x + 100, 1e-9) && t_close(after_pt.y, before_pt.y, 1e-9), "pose update shifts the client point by the centre shift")
+}
+
+@(test)
+test_independent9_snapshot_camera_tamper_counterexamples :: proc(t: ^testing.T) {
+	h: Host
+	k1, _, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	live_ok := proc(t: ^testing.T, h: ^Host, k1: Key) {
+		ep, _ := current_epoch(h)
+		testing.expect(t, ep == 1, "live epoch unchanged after camera tamper rejection")
+		txt, tst := committed_text(h, k1)
+		testing.expect(t, tst == .Ok && txt == "a", "live text unchanged after camera tamper rejection")
+	}
+	// Each saved-camera field is validated by the staged restore: a
+	// zero FOV, a NaN distance and a zero distance are each Invalid
+	// with the live epoch, key and text untouched.
+	saved_fov := snap.space_snap.camera.fov_deg
+	snap.space_snap.camera.fov_deg = 0
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	live_ok(t, &h, k1)
+	snap.space_snap.camera.fov_deg = saved_fov
+	saved_dist := snap.space_snap.camera.distance
+	snap.space_snap.camera.distance = math.nan_f64()
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	live_ok(t, &h, k1)
+	snap.space_snap.camera.distance = 0
+	testing.expect_value(t, load(&h, &snap), Status.Invalid)
+	live_ok(t, &h, k1)
+	snap.space_snap.camera.distance = saved_dist
+	// The pristine snapshot loads cleanly, advancing the epoch once.
+	testing.expect_value(t, load(&h, &snap), Status.Ok)
+	ep2, _ := current_epoch(&h)
+	testing.expect_value(t, ep2, u64(2))
+	_, old_st := committed_text(&h, k1)
+	testing.expect_value(t, old_st, Status.Stale)
+}
+
+@(test)
+test_independent9_map_snapshot_collapsed_flag_tamper :: proc(t: ^testing.T) {
+	h: Host
+	if !t_map_host(t, &h) {
+		return
+	}
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	child, s2 := map_add(&m, root, "child", false)
+	grand, s3 := map_add(&m, child, "grand", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, s3, Status.Ok)
+	testing.expect_value(t, map_collapse(&m, child, true), Status.Ok)
+	epoch0, _ := current_epoch(&h)
+	cc0, _ := connector_count(&h)
+	testing.expect_value(t, cc0, 1)
+	gp0, _ := get_plane(&h, grand)
+	testing.expect(t, !gp0.visible, "grandchild hidden under collapsed child")
+	snap, sst := map_save(&m, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer map_snapshot_destroy(&snap)
+	ci := -1
+	ri := -1
+	for nd, i in snap.nodes {
+		if nd.serial == child.serial {
+			ci = i
+		}
+		if nd.serial == root.serial {
+			ri = i
+		}
+	}
+	testing.expect(t, ci >= 0 && ri >= 0, "child and root nodes in snapshot")
+	if ci >= 0 {
+		testing.expect(t, snap.nodes[ci].collapsed, "snapshot records the child collapsed")
+	}
+	live_ok := proc(t: ^testing.T, h: ^Host, m: ^Map, child: Key, grand: Key, epoch: u64) {
+		ep, _ := current_epoch(h)
+		testing.expect(t, ep == epoch, "live epoch unchanged after collapsed-flag rejection")
+		gcc, _ := connector_count(h)
+		testing.expect(t, gcc == 1, "live connectors unchanged after collapsed-flag rejection")
+		cnd, _ := map_node(m, child)
+		testing.expect(t, cnd.collapsed, "live child still collapsed after rejection")
+		gp, _ := get_plane(h, grand)
+		testing.expect(t, !gp.visible, "live grandchild still hidden after rejection")
+	}
+	// Clearing the child collapsed flag contradicts the saved hidden
+	// grandchild plane and the single derived connector.
+	if ci >= 0 {
+		snap.nodes[ci].collapsed = false
+		testing.expect_value(t, map_load(&m, &snap), Status.Invalid)
+		live_ok(t, &h, &m, child, grand, epoch0)
+		snap.nodes[ci].collapsed = true
+	}
+	// Marking the root collapsed contradicts its visible child plane.
+	if ri >= 0 {
+		snap.nodes[ri].collapsed = true
+		testing.expect_value(t, map_load(&m, &snap), Status.Invalid)
+		live_ok(t, &h, &m, child, grand, epoch0)
+		snap.nodes[ri].collapsed = false
+	}
+	// The pristine snapshot loads: epoch advances once, the collapsed
+	// flag and hidden grandchild survive by serial.
+	testing.expect_value(t, map_load(&m, &snap), Status.Ok)
+	ep2, _ := current_epoch(&h)
+	testing.expect_value(t, ep2, epoch0 + 1)
+	new_child, ncst := map_key(&m, child.serial)
+	testing.expect_value(t, ncst, Status.Ok)
+	cnd2, _ := map_node(&m, new_child)
+	testing.expect(t, cnd2.collapsed, "reloaded child still collapsed")
+	new_grand, ngst := map_key(&m, grand.serial)
+	testing.expect_value(t, ngst, Status.Ok)
+	gp2, gpst := get_plane(&h, new_grand)
+	testing.expect_value(t, gpst, Status.Ok)
+	testing.expect(t, !gp2.visible, "reloaded grandchild still hidden")
+}
+
+@(test)
+test_independent10_quaternion_gate_add_update_load :: proc(t: ^testing.T) {
+	// Regression for the last failed verify case: a zero quaternion
+	// update on a billboard was silently stored as identity by
+	// space, so validate_body must reject degenerate orientation
+	// components and norms at every entry point (add, update, load),
+	// on billboards and fixed planes alike, without issuing a serial
+	// or publishing a plane.
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	h: Host
+	vp := space.Viewport{width = 800, height = 600}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 4, links = 0, spans = 4}, t_cam(), vp, style), Status.Ok)
+	defer close(&h)
+	base := space.Plane{centre = {}, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = true, billboard = true}
+	bads := [6]space.Quat{
+		{0, 0, 0, 0},
+		{1e-13, 0, 0, 0},
+		{0, 0, 5e-13, 0},
+		{2e9, 0, 0, 1},
+		{math.nan_f64(), 0, 0, 1},
+		{0, math.inf_f64(1), 0, 1},
+	}
+	for q in bads {
+		bb := base
+		bb.orientation = q
+		_, bst := add(&h, bb, Body{units = 1}, "bad", false)
+		testing.expect_value(t, bst, Status.Invalid)
+		fx := base
+		fx.billboard = false
+		fx.orientation = q
+		_, fst := add(&h, fx, Body{units = 1}, "bad", false)
+		testing.expect_value(t, fst, Status.Invalid)
+	}
+	live_n, _, _ := counts(&h)
+	testing.expect_value(t, live_n, 0)
+	issued_n, _ := issued(&h)
+	testing.expect_value(t, issued_n, u64(0))
+	// Norm just above the 1e-12 floor is admitted on a billboard
+	// (which stores identity), and a non-unit valid quaternion is
+	// admitted on a fixed plane and normalized by space.
+	tiny := base
+	tiny.orientation = {2e-12, 0, 0, 0}
+	tk, tst := add(&h, tiny, Body{units = 1}, "tiny", false)
+	testing.expect_value(t, tst, Status.Ok)
+	testing.expect_value(t, tk.serial, u64(1))
+	fixed := base
+	fixed.billboard = false
+	fixed.orientation = {0, 0, 0, 2}
+	fk, fst2 := add(&h, fixed, Body{units = 1}, "fixed", false)
+	testing.expect_value(t, fst2, Status.Ok)
+	testing.expect_value(t, fk.serial, u64(2))
+	// q and -q are the same rotation: the negated identity on a
+	// fixed plane maps exactly like identity.
+	neg := base
+	neg.billboard = false
+	neg.orientation = {0, 0, 0, -1}
+	neg.centre = {300, 0, 0}
+	nk, nst := add(&h, neg, Body{units = 1}, "neg", false)
+	testing.expect_value(t, nst, Status.Ok)
+	neg_pt := client_of_t(t, &h, nk, 10, 10)
+	testing.expect(t, t_close(neg_pt.x, 610, 1e-9) && t_close(neg_pt.y, 260, 1e-9), "negated identity quaternion maps like identity")
+	// The same degenerate shapes are Invalid updates that leave the
+	// stored plane and its mapping untouched.
+	before, _ := get_plane(&h, tk)
+	before_pt := client_of_t(t, &h, tk, 10, 10)
+	for q in bads {
+		bad := before
+		bad.orientation = q
+		testing.expect_value(t, update(&h, tk, bad), Status.Invalid)
+	}
+	after, _ := get_plane(&h, tk)
+	testing.expect(t, after.centre == before.centre && after.orientation == before.orientation, "degenerate quaternion updates leave the plane unchanged")
+	after_pt := client_of_t(t, &h, tk, 10, 10)
+	testing.expect(t, t_close(after_pt.x, before_pt.x, 1e-9) && t_close(after_pt.y, before_pt.y, 1e-9), "degenerate quaternion updates leave the mapping unchanged")
+	// A non-unit but valid update applies on the billboard.
+	good := before
+	good.orientation = {0, 0, 0, 2}
+	testing.expect_value(t, update(&h, tk, good), Status.Ok)
+	// Snapshot load applies the same gate to the saved plane pose:
+	// each degenerate tamper is Invalid with epoch and text intact.
+	snap, sst := save(&h, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer snapshot_destroy(&snap)
+	testing.expect(t, len(snap.space_snap.planes) >= 1, "snapshot carries the billboard plane")
+	pi := -1
+	for sp, i in snap.space_snap.planes {
+		if sp.serial == tk.serial {
+			pi = i
+		}
+	}
+	testing.expect(t, pi >= 0, "snapshot plane row for the billboard key")
+	if pi < 0 {
+		return
+	}
+	saved_q := snap.space_snap.planes[pi].plane.orientation
+	load_bads := [3]space.Quat{{0, 0, 0, 0}, {1e-13, 0, 0, 0}, {2e9, 0, 0, 1}}
+	for q in load_bads {
+		snap.space_snap.planes[pi].plane.orientation = q
+		testing.expect_value(t, load(&h, &snap), Status.Invalid)
+		ep, _ := current_epoch(&h)
+		testing.expect_value(t, ep, u64(1))
+		txt, txt_st := committed_text(&h, tk)
+		testing.expect(t, txt_st == .Ok && txt == "tiny", "load quaternion tamper leaves live text intact")
+	}
+	snap.space_snap.planes[pi].plane.orientation = saved_q
+	testing.expect_value(t, load(&h, &snap), Status.Ok)
+	ep2, _ := current_epoch(&h)
+	testing.expect_value(t, ep2, u64(2))
+}
+
+@(test)
+test_independent10_fov100_forward_witnesses :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Forward witnesses at FOV 100 degrees (focal 900 / (2 tan(50deg)),
+	// not the 30/45/60/75/90/120 special cases): orthographic divides
+	// by distance 900, perspective by depth 900 - 120 = 780.
+	cam := t_cam()
+	cam.distance = 900
+	cam.fov_deg = 100
+	h: Host
+	vp := space.Viewport{origin = {10, 20}, width = 1200, height = 900}
+	testing.expect_value(t, init(&h, context.allocator, Capacities{planes = 2, links = 0, spans = 4}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	body := Body{left = 20, top = 10, right = 30, bottom = 20, units = 2.5}
+	plane := space.Plane{centre = {40, -30, 120}, orientation = {0, 0, 0, 1}, width = 500, height = 300, scale = 0.8, visible = true, billboard = false}
+	key, ast := add(&h, plane, body, "f100", false)
+	testing.expect_value(t, ast, Status.Ok)
+	focal := 900.0 / (2 * math.tan(0.8726646259971648))
+	pts := [3]space.Vec2{{0, 0}, {55.5, 33.25}, {180, 108}}
+	for pt in pts {
+		lx := pt.x * body.units + body.left
+		ly := pt.y * body.units + body.top
+		wx := 40 + (lx - plane.width / 2) * plane.scale
+		wy := -30 + (plane.height / 2 - ly) * plane.scale
+		want_o := space.Vec2{610 + focal * wx / 900, 470 - focal * wy / 900}
+		got_o, ost := client_point(&h, key, pt)
+		testing.expect_value(t, ost, Status.Ok)
+		testing.expect(t, t_close(got_o.x, want_o.x, 1e-6) && t_close(got_o.y, want_o.y, 1e-6), "FOV100 orthographic forward witness mismatch")
+		back_o, bst := panel_point(&h, key, want_o)
+		testing.expect_value(t, bst, Status.Ok)
+		testing.expect(t, t_close(back_o.x, pt.x, 1e-5) && t_close(back_o.y, pt.y, 1e-5), "FOV100 orthographic inverse must recover the panel point")
+	}
+	pcam := cam
+	pcam.projection = .Perspective
+	testing.expect_value(t, set_camera(&h, pcam), Status.Ok)
+	for pt in pts {
+		lx := pt.x * body.units + body.left
+		ly := pt.y * body.units + body.top
+		wx := 40 + (lx - plane.width / 2) * plane.scale
+		wy := -30 + (plane.height / 2 - ly) * plane.scale
+		want_p := space.Vec2{610 + focal * wx / 780, 470 - focal * wy / 780}
+		got_p, pst := client_point(&h, key, pt)
+		testing.expect_value(t, pst, Status.Ok)
+		testing.expect(t, t_close(got_p.x, want_p.x, 1e-6) && t_close(got_p.y, want_p.y, 1e-6), "FOV100 perspective forward witness mismatch")
+		back_p, bst2 := panel_point(&h, key, want_p)
+		testing.expect_value(t, bst2, Status.Ok)
+		testing.expect(t, t_close(back_p.x, pt.x, 1e-5) && t_close(back_p.y, pt.y, 1e-5), "FOV100 perspective inverse must recover the panel point")
+	}
+}
+
+@(test)
+test_independent10_revision_exhaustion_add_update_remove :: proc(t: ^testing.T) {
+	h: Host
+	k1, k2, ok := t_two_panels(t, &h)
+	if !ok {
+		return
+	}
+	defer close(&h)
+	plane_before, _ := get_plane(&h, k1)
+	issued_before, _ := issued(&h)
+	saved_rev := h.st.revision
+	// At revision exhaustion the plain mutating operations reject
+	// Exhausted before publishing, moving or removing anything:
+	// no new serial, no new plane, the pose and text survive.
+	h.st.revision = max(u64)
+	_, add_st := add(&h, t_plane_at(300), Body{units = 1}, "nope", false)
+	testing.expect_value(t, add_st, Status.Exhausted)
+	moved := plane_before
+	moved.centre.x += 100
+	testing.expect_value(t, update(&h, k1, moved), Status.Exhausted)
+	testing.expect_value(t, remove(&h, k2), Status.Exhausted)
+	live_n, _, _ := counts(&h)
+	testing.expect_value(t, live_n, 2)
+	issued_after, _ := issued(&h)
+	testing.expect_value(t, issued_after, issued_before)
+	plane_after, _ := get_plane(&h, k1)
+	testing.expect(t, plane_after.centre == plane_before.centre && plane_after.orientation == plane_before.orientation, "exhausted update leaves the plane intact")
+	txt, txt_st := committed_text(&h, k2)
+	testing.expect(t, txt_st == .Ok && txt == "a", "exhausted remove leaves the panel live")
+	// With headroom restored the same operations succeed and take
+	// the next fresh serial.
+	h.st.revision = saved_rev
+	testing.expect_value(t, update(&h, k1, moved), Status.Ok)
+	k3, s3 := add(&h, t_plane_at(300), Body{units = 1}, "third", false)
+	testing.expect_value(t, s3, Status.Ok)
+	testing.expect_value(t, k3.serial, issued_before + 1)
+	testing.expect_value(t, remove(&h, k2), Status.Ok)
+}
+
+@(test)
+test_independent10_twin_map_divergent_replay :: proc(t: ^testing.T) {
+	ha: Host
+	hb: Host
+	hc: Host
+	if !t_map_host(t, &ha) {
+		return
+	}
+	defer close(&ha)
+	if !t_map_host(t, &hb) {
+		return
+	}
+	defer close(&hb)
+	if !t_map_host(t, &hc) {
+		return
+	}
+	defer close(&hc)
+	ma: Map
+	mb: Map
+	mc: Map
+	testing.expect_value(t, map_init(&ma, &ha, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&ma)
+	testing.expect_value(t, map_init(&mb, &hb, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&mb)
+	testing.expect_value(t, map_init(&mc, &hc, context.allocator, 8, 16), Status.Ok)
+	defer map_destroy(&mc)
+	root, s1 := map_add(&ma, {}, "root", false)
+	child, s2 := map_add(&ma, root, "child", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	snap, sst := map_save(&ma, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer map_snapshot_destroy(&snap)
+	// The same authored map snapshot replays into two fresh foreign
+	// hosts; both land at epoch 2 while the author stays at epoch 1.
+	testing.expect_value(t, map_load(&mb, &snap), Status.Ok)
+	testing.expect_value(t, map_load(&mc, &snap), Status.Ok)
+	ep_a, _ := current_epoch(&ha)
+	ep_b, _ := current_epoch(&hb)
+	ep_c, _ := current_epoch(&hc)
+	testing.expect(t, ep_a == 1 && ep_b == 2 && ep_c == 2, "twin map replay epochs")
+	b_child, bc_st := map_key(&mb, child.serial)
+	testing.expect_value(t, bc_st, Status.Ok)
+	c_child, cc_st := map_key(&mc, child.serial)
+	testing.expect_value(t, cc_st, Status.Ok)
+	b_node0, _ := map_node(&mb, b_child)
+	c_node0, _ := map_node(&mc, c_child)
+	a_node0, _ := map_node(&ma, child)
+	testing.expect(t, b_node0.centre == a_node0.centre && c_node0.centre == a_node0.centre, "twin replays start from the authored centre")
+	// Diverging B alone (move its child) leaves C and A untouched in
+	// both the graph record and the live plane.
+	testing.expect_value(t, map_move(&mb, b_child, space.Vec3{640, 300, 10}), Status.Ok)
+	b_node1, _ := map_node(&mb, b_child)
+	c_node1, _ := map_node(&mc, c_child)
+	a_node1, _ := map_node(&ma, child)
+	testing.expect(t, b_node1.centre == space.Vec3{640, 300, 10}, "moved twin node takes the new centre")
+	testing.expect(t, c_node1.centre == a_node0.centre && a_node1.centre == a_node0.centre, "sibling twin and author keep the original centre")
+	b_plane, _ := get_plane(&hb, b_child)
+	c_plane, _ := get_plane(&hc, c_child)
+	testing.expect(t, b_plane.centre == space.Vec3{640, 300, 10} && c_plane.centre == a_node0.centre, "twin divergence reaches only B's live plane")
+	b_txt, _ := committed_text(&hb, b_child)
+	c_txt, _ := committed_text(&hc, c_child)
+	a_txt, _ := committed_text(&ha, child)
+	testing.expect(t, b_txt == "child" && c_txt == "child" && a_txt == "child", "graph divergence never replaces text in any twin")
+	// Reloading the shared snapshot into C restores its centre and
+	// advances only C's epoch.
+	testing.expect_value(t, map_move(&mc, c_child, space.Vec3{111, 222, 333}), Status.Ok)
+	testing.expect_value(t, map_load(&mc, &snap), Status.Ok)
+	c_child2, cc2_st := map_key(&mc, child.serial)
+	testing.expect_value(t, cc2_st, Status.Ok)
+	c_node2, _ := map_node(&mc, c_child2)
+	testing.expect(t, c_node2.centre == a_node0.centre, "reloaded twin restores the authored centre")
+	ep_c2, _ := current_epoch(&hc)
+	testing.expect_value(t, ep_c2, u64(3))
+}
+
+@(test)
+test_independent10_map_load_allocation_sweep_populated :: proc(t: ^testing.T) {
+	style, sok := t_style(t)
+	if !sok {
+		return
+	}
+	// Failing-allocator sweep through staged map_load on a populated
+	// graph: validation scratch, the staged node copy and the host
+	// load candidate all allocate from the failing allocator, so
+	// every injected failure must leave the live epoch, graph count,
+	// moved centre, connectors and texts untouched under
+	// bad-memory tracking; the first success restores the snapshot
+	// centre and advances the epoch exactly once.
+	state := Fail_State{backing = context.allocator}
+	alloc := fail_allocator(&state)
+	h: Host
+	vp := space.Viewport{width = 1600, height = 1000}
+	cam := t_cam()
+	cam.distance = 1000
+	testing.expect_value(t, init(&h, alloc, Capacities{planes = 8, links = 8, spans = 16}, cam, vp, style), Status.Ok)
+	defer close(&h)
+	m: Map
+	testing.expect_value(t, map_init(&m, &h, alloc, 8, 16), Status.Ok)
+	defer map_destroy(&m)
+	root, s1 := map_add(&m, {}, "root", false)
+	child, s2 := map_add(&m, root, "child", false)
+	_, s3 := map_add(&m, child, "grand", false)
+	testing.expect_value(t, s1, Status.Ok)
+	testing.expect_value(t, s2, Status.Ok)
+	testing.expect_value(t, s3, Status.Ok)
+	child_node0, _ := map_node(&m, child)
+	snap, sst := map_save(&m, context.allocator)
+	testing.expect_value(t, sst, Status.Ok)
+	defer map_snapshot_destroy(&snap)
+	// Diverge the live graph from the snapshot; failed loads must
+	// preserve this moved state, not the snapshot state.
+	testing.expect_value(t, map_move(&m, child, space.Vec3{640, 300, 10}), Status.Ok)
+	epoch0, _ := current_epoch(&h)
+	count0, _ := map_count(&m)
+	cc0, _ := connector_count(&h)
+	testing.expect(t, count0 == 3 && cc0 == 2, "populated graph before the sweep")
+	succeeded := false
+	for fail_at in 1 ..< 1500 {
+		state.count = 0
+		state.fail_at = fail_at
+		lst := map_load(&m, &snap)
+		if lst == .Ok {
+			succeeded = true
+			break
+		}
+		testing.expect(t, lst == .Out_Of_Memory || lst == .Panel_Error, "failed map_load reports allocation failure")
+		ep, _ := current_epoch(&h)
+		testing.expect_value(t, ep, epoch0)
+		mc, _ := map_count(&m)
+		testing.expect_value(t, mc, count0)
+		cc, _ := connector_count(&h)
+		testing.expect_value(t, cc, cc0)
+		nd, nd_st := map_node(&m, child)
+		testing.expect(t, nd_st == .Ok && nd.centre == space.Vec3{640, 300, 10}, "failed map_load leaves the moved centre intact")
+		txt, txt_st := committed_text(&h, child)
+		testing.expect(t, txt_st == .Ok && txt == "child", "failed map_load leaves live text intact")
+	}
+	testing.expect(t, succeeded, "map_load allocation sweep eventually succeeds")
+	state.fail_at = 0
+	// The successful sweep load already published the snapshot once;
+	// a clean retry publishes it again at exactly one more epoch.
+	ep_swept, _ := current_epoch(&h)
+	testing.expect_value(t, ep_swept, epoch0 + 1)
+	testing.expect_value(t, map_load(&m, &snap), Status.Ok)
+	ep2, _ := current_epoch(&h)
+	testing.expect_value(t, ep2, epoch0 + 2)
+	new_child, nc_st := map_key(&m, child.serial)
+	testing.expect_value(t, nc_st, Status.Ok)
+	nd2, nd2_st := map_node(&m, new_child)
+	testing.expect(t, nd2_st == .Ok && nd2.centre == child_node0.centre, "clean map_load restores the snapshot centre")
+	mc2, _ := map_count(&m)
+	testing.expect_value(t, mc2, count0)
+	cc2, _ := connector_count(&h)
+	testing.expect_value(t, cc2, cc0)
 }

@@ -38,6 +38,7 @@ Map :: struct {
 	redo:      []Map_Entry,
 	redo_n:    int,
 	temp:      []space.Connector,
+	temp_host: []Connector,
 	capacity:  int,
 	magic:     u64,
 }
@@ -63,7 +64,7 @@ map_init :: proc(m: ^Map, host: ^Host, allocator: mem.Allocator, node_capacity, 
 	if allocator.procedure == nil || node_capacity < 0 || history_capacity < 0 {
 		return .Invalid
 	}
-	if !alloc_ok(Map_Node, node_capacity) || !alloc_ok(Map_Entry, history_capacity) || !alloc_ok(space.Connector, node_capacity) {
+	if !alloc_ok(Map_Node, node_capacity) || !alloc_ok(Map_Entry, history_capacity) || !alloc_ok(space.Connector, node_capacity) || !alloc_ok(Connector, node_capacity) {
 		return .Exhausted
 	}
 	nodes, e1 := make([]Map_Node, node_capacity, allocator)
@@ -88,7 +89,15 @@ map_init :: proc(m: ^Map, host: ^Host, allocator: mem.Allocator, node_capacity, 
 		delete(redo, allocator)
 		return .Out_Of_Memory
 	}
-	m^ = Map{host = host, allocator = allocator, nodes = nodes, undo = undo, redo = redo, temp = temp, capacity = node_capacity, magic = MAP_MAGIC}
+	temp_host, e5 := make([]Connector, node_capacity, allocator)
+	if e5 != nil {
+		delete(nodes, allocator)
+		delete(undo, allocator)
+		delete(redo, allocator)
+		delete(temp, allocator)
+		return .Out_Of_Memory
+	}
+	m^ = Map{host = host, allocator = allocator, nodes = nodes, undo = undo, redo = redo, temp = temp, temp_host = temp_host, capacity = node_capacity, magic = MAP_MAGIC}
 	return .Ok
 }
 
@@ -108,6 +117,9 @@ map_destroy :: proc(m: ^Map) {
 		}
 		if m.temp != nil {
 			delete(m.temp, m.allocator)
+		}
+		if m.temp_host != nil {
+			delete(m.temp_host, m.allocator)
 		}
 	}
 	m^ = {}
@@ -203,6 +215,13 @@ derived_list :: proc(nodes: []Map_Node, out: []space.Connector) -> int {
 	return n
 }
 
+host_anchor_of :: proc "contextless" (a: space.Anchor, epoch: u64) -> Anchor {
+	if a.kind == .World {
+		return host_world_anchor(a.world)
+	}
+	return host_element_anchor(Key{epoch = epoch, serial = u64(a.handle)}, a.u, a.v)
+}
+
 apply_derived :: proc(m: ^Map) -> Status {
 	st, sts := live(m.host)
 	if sts != .Ok {
@@ -210,7 +229,7 @@ apply_derived :: proc(m: ^Map) -> Status {
 	}
 	nodes := m.nodes[:m.count]
 	need := derived_list(nodes, m.temp)
-	if need > st.capacities.links || need > len(m.temp) {
+	if need > st.capacities.links || need > len(m.temp) || need > len(m.temp_host) {
 		return .Full
 	}
 	epoch := st.epoch
@@ -223,7 +242,99 @@ apply_derived :: proc(m: ^Map) -> Status {
 			return gst
 		}
 	}
-	return set_connectors(m.host, m.temp[:need])
+	// Convert the derived space list to host Keys in the current
+	// epoch so set_connectors validates epoch+serial, not raw
+	// handles that could survive a load by serial alone.
+	for c, i in m.temp[:need] {
+		m.temp_host[i] = Connector {
+			id = c.id,
+			from = host_anchor_of(c.from, epoch),
+			to = host_anchor_of(c.to, epoch),
+			kind = c.kind,
+			tangent0 = c.tangent0,
+			tangent1 = c.tangent1,
+			stroke_width = c.stroke_width,
+			color = c.color,
+		}
+	}
+	return set_connectors(m.host, m.temp_host[:need])
+}
+
+// validate_candidate checks a staged candidate graph before any
+// live panel is touched: host revision and every participating
+// panel's generation headroom, visibility derivability, link
+// capacity, and the full derived connector list against a
+// disposable scene holding copies of the candidate planes.
+validate_candidate :: proc(m: ^Map, nodes: []Map_Node) -> Status {
+	st, sts := live(m.host)
+	if sts != .Ok {
+		return sts
+	}
+	// Preflight the whole batch revision budget, not one step:
+	// applying a candidate costs one update (move/relink paths)
+	// plus one set_visible per node and one set_connectors, up to
+	// len(nodes) + 2 increments. Checking only rev_ok (headroom 1)
+	// would let the first increment succeed and strand the live
+	// planes moved with no revision left to roll them back.
+	if st.revision > max(u64) - u64(len(nodes) + 2) {
+		return .Exhausted
+	}
+	for nd in nodes {
+		bi := find_binding(st, nd.serial)
+		if bi < 0 {
+			return .Stale
+		}
+		if !gen_ok(&st.bindings[bi].panel) {
+			return .Exhausted
+		}
+		if _, ok := visible_in(nodes, nd.serial); !ok {
+			return .Invalid
+		}
+	}
+	need := derived_list(nodes, m.temp)
+	if need > st.capacities.links || need > len(m.temp) {
+		return .Full
+	}
+	dsc: space.Scene
+	if ist := space.init(&dsc, m.allocator, len(nodes), need, space.camera_of(&st.scene), space.viewport_of(&st.scene)); ist != .Ok {
+		return map_space(ist)
+	}
+	defer space.destroy(&dsc)
+	for nd in nodes {
+		plane, gst := get_plane(m.host, Key{epoch = st.epoch, serial = nd.serial})
+		if gst != .Ok {
+			return gst
+		}
+		vis, _ := visible_in(nodes, nd.serial)
+		plane.visible = vis
+		// The disposable scene must validate the candidate centre,
+		// not the plane's pre-move centre copied from the live host.
+		plane.centre = nd.centre
+		if _, ast := space.add(&dsc, plane); ast != .Ok {
+			return map_space(ast)
+		}
+	}
+	// The disposable scene assigns its own serials in add order, so
+	// remap the derived endpoint handles to those before validating
+	// the connector list shape against it.
+	remapped, rerr := make([]space.Connector, need, m.allocator)
+	if rerr != nil {
+		return .Out_Of_Memory
+	}
+	defer delete(remapped, m.allocator)
+	copy(remapped, m.temp[:need])
+	for &c in remapped {
+		if c.from.kind == .Element {
+			c.from.handle = space.Handle(node_at(nodes, u64(c.from.handle)) + 1)
+		}
+		if c.to.kind == .Element {
+			c.to.handle = space.Handle(node_at(nodes, u64(c.to.handle)) + 1)
+		}
+	}
+	if cst := space.set_connectors(&dsc, remapped); cst != .Ok {
+		return map_space(cst)
+	}
+	return .Ok
 }
 
 map_key :: proc(m: ^Map, serial: u64) -> (Key, Status) {
@@ -271,20 +382,61 @@ map_add :: proc(m: ^Map, parent: Key, text: string, read_only: bool) -> (Key, St
 			}
 		}
 	}
-	plane := space.Plane{centre = centre, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = true, billboard = true}
+	// Preflight the whole batch before add() publishes anything:
+	// revision and generation headroom, and the candidate link
+	// count (with the next serial as placeholder) against the
+	// host link capacity. A Full here leaves the live scene, the
+	// issued high-water and the redo stack exactly as they were.
+	// The revision budget is the whole batch (add plus hiding the
+	// new node under a collapsed parent plus set_connectors = 3),
+	// not a single rev_ok step, or add would publish and then fail
+	// in apply_derived with no revision left to remove it.
+	new_visible := true
+	{
+		st, _ := live(m.host)
+		if st.revision > max(u64) - 3 {
+			return {}, .Exhausted
+		}
+		for bi in 0 ..< len(st.bindings) {
+			b := &st.bindings[bi]
+			if b.occupied && !gen_ok(&b.panel) {
+				return {}, .Exhausted
+			}
+		}
+		iss, _ := issued(m.host)
+		if iss == max(u64) {
+			return {}, .Exhausted
+		}
+		next_serial := iss + 1
+		m.nodes[m.count] = Map_Node{serial = next_serial, parent = parent_serial, collapsed = false, centre = centre}
+		cand := m.nodes[:m.count + 1]
+		need := derived_list(cand, m.temp)
+		vis, vis_ok := visible_in(cand, next_serial)
+		m.nodes[m.count] = {}
+		if !vis_ok {
+			return {}, .Invalid
+		}
+		new_visible = vis
+		if need > st.capacities.links || need > len(m.temp) {
+			return {}, .Full
+		}
+	}
+	// Publish the new plane already hidden when its parent chain is
+	// collapsed: never transiently show, then hide, a collapsed child.
+	plane := space.Plane{centre = centre, orientation = {0, 0, 0, 1}, width = 200, height = 100, scale = 1, visible = new_visible, billboard = true}
 	key, ast := add(m.host, plane, Body{units = 1}, text, read_only)
 	if ast != .Ok {
 		return {}, ast
 	}
 	m.nodes[m.count] = Map_Node{serial = key.serial, parent = parent_serial, collapsed = false, centre = centre}
 	m.count += 1
-	m.redo_n = 0
 	if dst := apply_derived(m); dst != .Ok {
 		m.count -= 1
 		m.nodes[m.count] = {}
 		remove(m.host, key)
 		return {}, dst
 	}
+	m.redo_n = 0
 	return key, .Ok
 }
 
@@ -328,27 +480,50 @@ apply_state :: proc(m: ^Map, e: Map_Entry, after: bool) -> Status {
 	if idx < 0 {
 		return .Stale
 	}
-	nd := &m.nodes[idx]
-	old_centre := nd.centre
-	nd.parent = e.after_parent if after else e.before_parent
-	nd.centre = e.after_centre if after else e.before_centre
-	nd.collapsed = e.after_collapsed if after else e.before_collapsed
-	new_centre := nd.centre
+	old_node := m.nodes[idx]
+	old_centre := old_node.centre
+	m.nodes[idx].parent = e.after_parent if after else e.before_parent
+	m.nodes[idx].centre = e.after_centre if after else e.before_centre
+	m.nodes[idx].collapsed = e.after_collapsed if after else e.before_collapsed
+	new_centre := m.nodes[idx].centre
+	// Stage first: validate the candidate graph (disposable scene,
+	// budgets) before any live panel is touched.
+	if vst := validate_candidate(m, m.nodes[:m.count]); vst != .Ok {
+		m.nodes[idx] = old_node
+		return vst
+	}
 	if new_centre != old_centre {
 		key, kst := map_key(m, e.serial)
 		if kst != .Ok {
+			m.nodes[idx] = old_node
 			return kst
 		}
 		plane, gst := get_plane(m.host, key)
 		if gst != .Ok {
+			m.nodes[idx] = old_node
 			return gst
 		}
 		plane.centre = new_centre
 		if ust := update(m.host, key, plane); ust != .Ok {
+			m.nodes[idx] = old_node
 			return ust
 		}
+		if ast := apply_derived(m); ast != .Ok {
+			m.nodes[idx] = old_node
+			back, _ := get_plane(m.host, key)
+			back.centre = old_centre
+			update(m.host, key, back)
+			apply_derived(m)
+			return ast
+		}
+		return .Ok
 	}
-	return apply_derived(m)
+	if ast := apply_derived(m); ast != .Ok {
+		m.nodes[idx] = old_node
+		apply_derived(m)
+		return ast
+	}
+	return .Ok
 }
 
 map_collapse :: proc(m: ^Map, key: Key, collapsed: bool) -> Status {
@@ -365,11 +540,9 @@ map_collapse :: proc(m: ^Map, key: Key, collapsed: bool) -> Status {
 	idx := node_at(m.nodes[:m.count], nd.serial)
 	before := nd.collapsed
 	m.nodes[idx].collapsed = collapsed
-	need := derived_list(m.nodes[:m.count], m.temp)
-	st, _ := live(m.host)
-	if need > st.capacities.links {
+	if vst := validate_candidate(m, m.nodes[:m.count]); vst != .Ok {
 		m.nodes[idx].collapsed = before
-		return .Full
+		return vst
 	}
 	e := Map_Entry{serial = nd.serial, before_parent = nd.parent, after_parent = nd.parent, before_centre = nd.centre, after_centre = nd.centre, before_collapsed = before, after_collapsed = collapsed}
 	if ast := apply_derived(m); ast != .Ok {
@@ -401,12 +574,25 @@ map_move :: proc(m: ^Map, key: Key, centre: space.Vec3) -> Status {
 	}
 	idx := node_at(m.nodes[:m.count], nd.serial)
 	e := Map_Entry{serial = nd.serial, before_parent = nd.parent, after_parent = nd.parent, before_centre = nd.centre, after_centre = centre, before_collapsed = nd.collapsed, after_collapsed = nd.collapsed}
+	// Stage the candidate centre and validate it (disposable
+	// scene, revision/generation budgets) before the live plane
+	// moves; any failure below rolls node and plane back together.
+	m.nodes[idx].centre = centre
+	if vst := validate_candidate(m, m.nodes[:m.count]); vst != .Ok {
+		m.nodes[idx].centre = nd.centre
+		return vst
+	}
 	plane.centre = centre
 	if ust := update(m.host, key, plane); ust != .Ok {
+		m.nodes[idx].centre = nd.centre
 		return ust
 	}
-	m.nodes[idx].centre = centre
 	if ast := apply_derived(m); ast != .Ok {
+		m.nodes[idx].centre = nd.centre
+		back, _ := get_plane(m.host, key)
+		back.centre = nd.centre
+		update(m.host, key, back)
+		apply_derived(m)
 		return ast
 	}
 	push_undo(m, e)
@@ -451,6 +637,10 @@ map_relink :: proc(m: ^Map, key, new_parent: Key) -> Status {
 	idx := node_at(m.nodes[:m.count], nd.serial)
 	before := nd.parent
 	m.nodes[idx].parent = new_parent.serial
+	if vst := validate_candidate(m, m.nodes[:m.count]); vst != .Ok {
+		m.nodes[idx].parent = before
+		return vst
+	}
 	e := Map_Entry{serial = nd.serial, before_parent = before, after_parent = new_parent.serial, before_centre = nd.centre, after_centre = nd.centre, before_collapsed = nd.collapsed, after_collapsed = nd.collapsed}
 	if ast := apply_derived(m); ast != .Ok {
 		m.nodes[idx].parent = before
@@ -547,8 +737,14 @@ connector_same :: proc(a, b: space.Connector) -> bool {
 // valid parents, acyclic parent walks, centres, derived visibility and
 // the exact derived connector list. Duplicates report Duplicate; other
 // inconsistencies report Invalid.
-validate_map_snapshot :: proc(snap: ^Map_Snapshot) -> Status {
+// alloc is the target map's allocator: scratch here belongs to the
+// validating map, never to the borrowed snapshot (whose allocator
+// may be foreign, failing, or nil).
+validate_map_snapshot :: proc(snap: ^Map_Snapshot, alloc: mem.Allocator) -> Status {
 	if snap.version != 1 {
+		return .Invalid
+	}
+	if alloc.procedure == nil {
 		return .Invalid
 	}
 	nodes := snap.nodes
@@ -632,11 +828,11 @@ validate_map_snapshot :: proc(snap: ^Map_Snapshot) -> Status {
 		}
 	}
 	// Exact derived connectors, in derived order.
-	expected, err := make([]space.Connector, len(nodes), snap.allocator)
+	expected, err := make([]space.Connector, len(nodes), alloc)
 	if err != nil {
 		return .Out_Of_Memory
 	}
-	defer delete(expected, snap.allocator)
+	defer delete(expected, alloc)
 	want_n := derived_list(nodes, expected)
 	got := snap.host_snap.space_snap.connectors
 	if want_n != len(got) {
@@ -659,7 +855,7 @@ map_load :: proc(m: ^Map, snap: ^Map_Snapshot) -> Status {
 	if snap == nil || snap.magic != MAP_SNAP_MAGIC {
 		return .Invalid
 	}
-	if vst := validate_map_snapshot(snap); vst != .Ok {
+	if vst := validate_map_snapshot(snap, m.allocator); vst != .Ok {
 		return vst
 	}
 	if len(snap.nodes) > m.capacity {

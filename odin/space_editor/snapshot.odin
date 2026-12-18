@@ -182,6 +182,9 @@ dispose_candidate :: proc(cand: ^Storage) {
 	}
 	space.scratch_destroy(&cand.scratch)
 	space.destroy(&cand.scene)
+	if cand.connector_scratch != nil {
+		delete(cand.connector_scratch, a)
+	}
 	if cand.bindings != nil {
 		delete(cand.bindings, a)
 	}
@@ -225,6 +228,12 @@ load :: proc(host: ^Host, snap: ^Snapshot) -> Status {
 		return .Out_Of_Memory
 	}
 	cand.bindings = bindings
+	conn_scratch, cerr2 := make([]space.Connector, st.capacities.links, a)
+	if cerr2 != nil {
+		dispose_candidate(cand)
+		return .Out_Of_Memory
+	}
+	cand.connector_scratch = conn_scratch
 	vp := space.viewport_of(&st.scene)
 	if sst := space.restore(&snap.space_snap, &cand.scene, a, st.capacities.planes, st.capacities.links, vp); sst != .Ok {
 		dispose_candidate(cand)

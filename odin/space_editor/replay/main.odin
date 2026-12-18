@@ -291,29 +291,69 @@ compare :: proc(st: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool 
 	ok = q.check_field(diffs, "id", e.id, st.id) && ok
 	ok = q.check_field(diffs, "arg", e.arg, st.arg) && ok
 	ok = q.check_field(diffs, "status", e.status, status_name(st.status)) && ok
-	epoch, _ := se.current_epoch(&st.h)
-	issued_v, _ := se.issued(&st.h)
+	// Every public query below must answer Ok for the live fixture;
+	// a discarded error status would let a dead host compare equal.
+	epoch, epoch_st := se.current_epoch(&st.h)
+	ok = q.check_field(diffs, "st.query.epoch", "ok", status_name(epoch_st)) && ok
+	issued_v, issued_st := se.issued(&st.h)
+	ok = q.check_field(diffs, "st.query.issued", "ok", status_name(issued_st)) && ok
 	child := right_serial(st)
-	inter, _ := se.interaction(&st.h)
+	inter, inter_st := se.interaction(&st.h)
+	ok = q.check_field(diffs, "st.query.interaction", "ok", status_name(inter_st)) && ok
 	marked: u64 = 0
+	marked_n: u64 = 0
+	panel_focus: u64 = 0
+	panel_focus_n: u64 = 0
+	panel_drag: u64 = 0
+	panel_drag_n: u64 = 0
 	left_text := ""
 	right_text := ""
-	left_key := se.Key{epoch = epoch, serial = 1}
-	if t, tst := se.committed_text(&st.h, left_key); tst == .Ok {
-		left_text = t
-	}
-	if d, dst := se.document(&st.h, left_key); dst == .Ok && d.marked.present {
-		marked = 1
-	}
-	if child != 0 {
-		right_key := se.Key{epoch = epoch, serial = child}
-		if t, tst := se.committed_text(&st.h, right_key); tst == .Ok {
-			right_text = t
+	// Walk every live panel: unique focused/dragging/marked owners,
+	// each query status Ok, and active text "m" exactly while that
+	// panel holds the marked preview (committed text otherwise).
+	buf: [4]se.Key
+	live_n, enum_st := se.enumerate(&st.h, buf[:])
+	ok = q.check_field(diffs, "st.query.enumerate", "ok", status_name(enum_st)) && ok
+	for i in 0 ..< live_n {
+		key := buf[i]
+		doc, dst := se.document(&st.h, key)
+		ok = q.check_field(diffs, "st.query.document", "ok", status_name(dst)) && ok
+		if dst != .Ok {
+			continue
 		}
-		if d, dst := se.document(&st.h, right_key); dst == .Ok && d.marked.present {
-			marked = child
+		if doc.focused {
+			panel_focus_n += 1
+			panel_focus = key.serial
+		}
+		if doc.dragging {
+			panel_drag_n += 1
+			panel_drag = key.serial
+		}
+		if doc.marked.present {
+			marked_n += 1
+			marked = key.serial
+			ok = q.check_field(diffs, "st.active", "m", doc.active) && ok
+		} else {
+			ok = q.check_field(diffs, "st.active", doc.committed, doc.active) && ok
+		}
+		if key.serial == 1 {
+			left_text = doc.committed
+		} else if key.serial == child {
+			right_text = doc.committed
 		}
 	}
+	// Dual owners must diverge, never silently overwrite each other.
+	if marked_n > 1 {
+		marked = max(u64)
+	}
+	if panel_focus_n > 1 {
+		panel_focus = max(u64)
+	}
+	if panel_drag_n > 1 {
+		panel_drag = max(u64)
+	}
+	ok = q.check_field(diffs, "st.panelFocus", e.st.focus, panel_focus) && ok
+	ok = q.check_field(diffs, "st.panelDrag", e.st.owner, panel_drag) && ok
 	ok = q.check_field(diffs, "st.epoch", e.st.epoch, epoch) && ok
 	ok = q.check_field(diffs, "st.issued", e.st.issued, issued_v) && ok
 	ok = q.check_field(diffs, "st.child", e.st.child, child) && ok

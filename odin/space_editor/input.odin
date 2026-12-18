@@ -17,6 +17,9 @@ stop_flight :: proc(st: ^Storage) {
 }
 
 set_focus_panel :: proc(host: ^Host, st: ^Storage, idx: int) -> Status {
+	if st.focus_rev == max(u64) {
+		return .Exhausted
+	}
 	b := &st.bindings[idx]
 	plane, gst := space.get(&st.scene, b.handle)
 	if gst != .Ok {
@@ -44,14 +47,30 @@ focus_idx :: proc(host: ^Host, st: ^Storage, idx: int) -> Status {
 	if inter.focus == b.handle && b.panel.focused {
 		return .Ok
 	}
+	// Reject focus-revision exhaustion before releasing the old
+	// panel: set_focus_panel checks st.focus_rev == max(u64), and
+	// releasing first would leave the old panel blurred with no
+	// new focus taken and no revision bump to retire frame tokens.
+	if st.focus_rev == max(u64) {
+		return .Exhausted
+	}
 	if !gen_ok(&b.panel) {
 		return .Exhausted
 	}
 	// Release the previously focused panel first (capture, preview, focus).
+	// Preflight its generation headroom too: releasing it dispatches
+	// and reconfigures it, so starting without headroom would mutate
+	// the new panel's predecessors and then fail part-way.
+	released_old := false
 	if inter.focus != 0 && inter.focus != b.handle {
 		old := find_binding(st, u64(inter.focus))
 		if old >= 0 {
+			if !gen_ok(&st.bindings[old].panel) {
+				return .Exhausted
+			}
+			released_old = true
 			if sts := release_binding(host, st, old); sts != .Ok {
+				bump_rev(st)
 				return sts
 			}
 		}
@@ -59,7 +78,13 @@ focus_idx :: proc(host: ^Host, st: ^Storage, idx: int) -> Status {
 	if inter.owner != 0 && inter.owner != b.handle {
 		space.cancel(&st.scene)
 	}
-	return set_focus_panel(host, st, idx)
+	sf := set_focus_panel(host, st, idx)
+	if sf != .Ok && released_old {
+		// The old panel already lost focus/capture/preview: that is
+		// an effective change, so pre-change frame tokens retire.
+		bump_rev(st)
+	}
+	return sf
 }
 
 focus :: proc(host: ^Host, key: Key) -> Status {
@@ -68,6 +93,9 @@ focus :: proc(host: ^Host, key: Key) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	idx, lst := lookup(host, key)
 	if lst != .Ok {
 		return lst
@@ -97,10 +125,18 @@ blur :: proc(host: ^Host) -> Status {
 	if inter.focus == 0 && inter.owner == 0 {
 		return .Ok
 	}
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	first: Status = .Ok
 	if inter.focus != 0 {
 		idx := find_binding(st, u64(inter.focus))
 		if idx >= 0 {
+			// Multi-step release ahead: preflight generation
+			// headroom so exhaustion leaves focus untouched.
+			if !gen_ok(&st.bindings[idx].panel) {
+				return .Exhausted
+			}
 			first = release_binding(host, st, idx)
 		}
 	}
@@ -119,6 +155,9 @@ cancel :: proc(host: ^Host) -> Status {
 	st := host.st
 	inter := space.interaction_of(&st.scene)
 	if inter.owner != 0 {
+		if !rev_ok(st) {
+			return .Exhausted
+		}
 		idx := find_binding(st, u64(inter.owner))
 		if idx >= 0 {
 			r := re.dispatch(&st.bindings[idx].panel, re.Event{kind = .Up})
@@ -131,7 +170,11 @@ cancel :: proc(host: ^Host) -> Status {
 		space.cancel(&st.scene)
 		bump_rev(st)
 	}
-	st.bg.active = false
+	// A background gesture owned by an active touch is the touch
+	// layer's to end, never a mouse cancel's to clear from under it.
+	if st.touch.count == 0 {
+		st.bg.active = false
+	}
 	return .Ok
 }
 
@@ -141,6 +184,9 @@ invalidate :: proc(host: ^Host, key: Key) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	idx, lst := lookup(host, key)
 	if lst != .Ok {
 		return lst
@@ -148,6 +194,9 @@ invalidate :: proc(host: ^Host, key: Key) -> Status {
 	b := &st.bindings[idx]
 	first: Status = .Ok
 	if b.panel.focused || b.panel.dragging || space.interaction_of(&st.scene).owner == b.handle {
+		if !gen_ok(&b.panel) {
+			return .Exhausted
+		}
 		first = release_binding(host, st, idx)
 	}
 	r := re.dispatch(&b.panel, re.Event{kind = .Invalidate})
@@ -161,6 +210,9 @@ invalidate :: proc(host: ^Host, key: Key) -> Status {
 // down_internal routes a primary down. for_touch skips the background
 // gesture check because the touch layer owns that state.
 down_internal :: proc(host: ^Host, st: ^Storage, client: space.Vec2, pointer: u64, for_touch: bool) -> Status {
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if pointer == 0 {
 		return .Invalid
 	}
@@ -192,19 +244,30 @@ down_internal :: proc(host: ^Host, st: ^Storage, client: space.Vec2, pointer: u6
 	if !gen_ok(&b.panel) {
 		return .Exhausted
 	}
+	point := panel_from_local(b.body, pick.local)
+	if !panel_point_ok(point) {
+		return .Miss
+	}
 	inter := space.interaction_of(&st.scene)
 	same := inter.focus == b.handle && b.panel.focused
+	// Any focus transfer or preview cancellation from here on is an
+	// effective change even if the Down dispatch itself then fails:
+	// partial failures bump the revision so no frame token issued
+	// before the attempt stays valid against the new state.
+	mutated := false
 	if !same {
 		if sts := focus_idx(host, st, idx); sts != .Ok {
 			return sts
 		}
+		mutated = true
 	} else if b.panel.comp.active {
 		r := re.dispatch(&b.panel, re.Event{kind = .Cancel})
+		mutated = true
 		if r.err != .None {
+			bump_rev(st)
 			return map_panel(host, r.err)
 		}
 	}
-	point := panel_from_local(b.body, pick.local)
 	r := re.dispatch(&b.panel, re.Event{kind = .Down, x = point.x, y = point.y})
 	bumped := r.handled || r.changed || r.selection_changed || r.input_changed
 	if r.err != .None {
@@ -212,7 +275,7 @@ down_internal :: proc(host: ^Host, st: ^Storage, client: space.Vec2, pointer: u6
 			re.dispatch(&b.panel, re.Event{kind = .Up})
 			space.cancel(&st.scene)
 		}
-		if bumped {
+		if bumped || mutated {
 			bump_rev(st)
 		}
 		return map_panel(host, r.err)
@@ -220,6 +283,7 @@ down_internal :: proc(host: ^Host, st: ^Storage, client: space.Vec2, pointer: u6
 	if re.state(&b.panel).dragging {
 		if sst := space.down(&st.scene, b.handle, pointer); sst != .Ok {
 			re.dispatch(&b.panel, re.Event{kind = .Up})
+			bump_rev(st)
 			return map_space(sst)
 		}
 	}
@@ -253,6 +317,9 @@ drag :: proc(host: ^Host, client: space.Vec2, pointer: u64) -> Status {
 		space.cancel(&st.scene)
 		return .Stale
 	}
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	b := &st.bindings[idx]
 	if !bounded(client.x) || !bounded(client.y) {
 		return .Invalid
@@ -263,10 +330,19 @@ drag :: proc(host: ^Host, client: space.Vec2, pointer: u64) -> Status {
 		return map_space(sst)
 	}
 	point := panel_from_local(b.body, local)
+	if !panel_point_ok(point) {
+		// Outside the f32 narrowing domain: same reconciliation as
+		// a failed captured inverse, never a narrowed dispatch.
+		_ = invalidate_idx(host, st, idx)
+		return .Invalid
+	}
 	r2 := re.dispatch(&b.panel, re.Event{kind = .Drag, x = point.x, y = point.y})
 	if r2.err != .None {
 		if !re.state(&b.panel).dragging {
 			space.cancel(&st.scene)
+		}
+		if r2.handled || r2.changed || r2.selection_changed || r2.input_changed || r2.redraw {
+			bump_rev(st)
 		}
 		return map_panel(host, r2.err)
 	}
@@ -286,6 +362,9 @@ up :: proc(host: ^Host, pointer: u64) -> Status {
 	inter := space.interaction_of(&st.scene)
 	if inter.owner == 0 || inter.pointer != pointer {
 		return .Wrong_Pointer
+	}
+	if !rev_ok(st) {
+		return .Exhausted
 	}
 	idx := find_binding(st, u64(inter.owner))
 	first: Status = .Ok
@@ -310,6 +389,9 @@ invalidate_idx :: proc(host: ^Host, st: ^Storage, idx: int) -> Status {
 	if r.err != .None && first == .Ok {
 		first = map_panel(host, r.err)
 	}
+	// Capture was cancelled and the editor invalidated: that is an
+	// effective change, so previously issued frame tokens retire.
+	bump_rev(st)
 	return first
 }
 
@@ -385,6 +467,9 @@ input_inner :: proc(host: ^Host, st: ^Storage, key: Key, event: re.Event, untagg
 	if !gen_ok(&b.panel) {
 		return .Exhausted
 	}
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	r := re.dispatch(&b.panel, event)
 	if r.err != .None {
 		if r.changed || r.selection_changed || r.input_changed || r.redraw {
@@ -414,6 +499,9 @@ wheel :: proc(host: ^Host, client: space.Vec2, dy: f64, precise: bool, modified:
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if !bounded(client.x) || !bounded(client.y) || !finite(dy) {
 		return .Invalid
 	}
@@ -466,6 +554,9 @@ set_camera :: proc(host: ^Host, cam: space.Camera) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if sst := space.set_camera(&st.scene, cam); sst != .Ok {
 		return map_space(sst)
 	}
@@ -480,6 +571,9 @@ resize :: proc(host: ^Host, vp: space.Viewport) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if sst := space.resize(&st.scene, vp); sst != .Ok {
 		return map_space(sst)
 	}
@@ -493,6 +587,9 @@ orbit :: proc(host: ^Host, dyaw_deg, dpitch_deg: f64) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if sst := space.orbit(&st.scene, dyaw_deg, dpitch_deg); sst != .Ok {
 		return map_space(sst)
 	}
@@ -507,6 +604,9 @@ pan :: proc(host: ^Host, dx, dy: f64) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if sst := space.pan(&st.scene, dx, dy); sst != .Ok {
 		return map_space(sst)
 	}
@@ -521,6 +621,9 @@ zoom :: proc(host: ^Host, factor: f64) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if sst := space.zoom(&st.scene, factor); sst != .Ok {
 		return map_space(sst)
 	}
@@ -606,6 +709,9 @@ fly_to :: proc(host: ^Host, cam: space.Camera, duration_ms: f64) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if !valid_camera(cam) || !finite(duration_ms) || duration_ms < 0 || duration_ms > 1e9 {
 		return .Invalid
 	}
@@ -644,6 +750,9 @@ tick :: proc(host: ^Host, elapsed_ms: f64) -> Status {
 	if !st.flight.active {
 		return .Ok
 	}
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if elapsed_ms < st.flight.elapsed_ms {
 		return .Invalid
 	}
@@ -679,6 +788,9 @@ background_begin :: proc(host: ^Host, client: space.Vec2, pointer: u64, kind: Bg
 	if st.bg.active || st.touch.count > 0 || space.pointer_of(&st.scene) != 0 {
 		return .Busy
 	}
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	if kind != .Pan_Anywhere {
 		if _, pst := space.pick(&st.scene, &st.scratch, client); pst == .Ok {
 			return .Miss
@@ -701,11 +813,19 @@ background_move :: proc(host: ^Host, client: space.Vec2, pointer: u64) -> Status
 	if pointer == 0 || !bounded(client.x) || !bounded(client.y) {
 		return .Invalid
 	}
+	// No mouse takeover while a touch owns the background gesture:
+	// steering or clearing it here would strand the touch count.
+	if st.touch.count > 0 {
+		return .Busy
+	}
 	if !st.bg.active {
 		return .Wrong_Pointer
 	}
 	if pointer != st.bg.pointer {
 		return .Wrong_Pointer
+	}
+	if !rev_ok(st) {
+		return .Exhausted
 	}
 	dx := client.x - st.bg.last.x
 	dy := client.y - st.bg.last.y
@@ -736,6 +856,11 @@ background_end :: proc(host: ^Host, client: space.Vec2, pointer: u64) -> Status 
 	if pointer == 0 || !bounded(client.x) || !bounded(client.y) {
 		return .Invalid
 	}
+	// As in background_move: a touch-owned gesture ends only through
+	// the touch layer.
+	if st.touch.count > 0 {
+		return .Busy
+	}
 	if !st.bg.active {
 		return .Wrong_Pointer
 	}
@@ -749,6 +874,9 @@ background_end :: proc(host: ^Host, client: space.Vec2, pointer: u64) -> Status 
 		is_tap = false
 	}
 	was_orbit := st.bg.kind == .Orbit
+	if is_tap && was_orbit && space.interaction_of(&st.scene).focus != 0 && !rev_ok(st) {
+		return .Exhausted
+	}
 	st.bg = {}
 	if is_tap && was_orbit {
 		inter := space.interaction_of(&st.scene)
@@ -797,6 +925,9 @@ touch_begin :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 		return .Busy
 	}
 	if t.count == 1 {
+		if !rev_ok(st) {
+			return .Exhausted
+		}
 		// Second touch anywhere cancels editor capture before pinch and
 		// ends any orbit/pan; both touches are consumed by the pinch.
 		inter := space.interaction_of(&st.scene)
@@ -831,6 +962,9 @@ touch_begin :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 		return .Ok
 	} else if dsts != .Miss {
 		return dsts
+	}
+	if !rev_ok(st) {
+		return .Exhausted
 	}
 	stop_flight(st)
 	t.ids[0] = id
@@ -870,11 +1004,18 @@ touch_move :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 		return .Ok // third-finger moves ignored
 	}
 	if t.pinch && t.count == 2 {
+		if !rev_ok(st) {
+			return .Exhausted
+		}
 		old_sep := t.sep
 		old_mid := t.mid
-		t.pos[slot] = client
-		new_sep := touch_sep(t.pos[0], t.pos[1])
-		new_mid := touch_mid(t.pos[0], t.pos[1])
+		// Stage the new position in locals: t.pos only advances
+		// once zoom and pan have both succeeded, so a failure
+		// leaves pos, sep and mid mutually consistent.
+		staged := t.pos
+		staged[slot] = client
+		new_sep := touch_sep(staged[0], staged[1])
+		new_mid := touch_mid(staged[0], staged[1])
 		saved_cam := space.camera_of(&st.scene)
 		stop_flight(st)
 		a := max(old_sep, 1)
@@ -887,6 +1028,7 @@ touch_move :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 			space.set_camera(&st.scene, saved_cam)
 			return map_space(pst)
 		}
+		t.pos = staged
 		t.sep = new_sep
 		t.mid = new_mid
 		bump_rev(st)
@@ -896,21 +1038,29 @@ touch_move :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 		t.pos[slot] = client
 		return drag_inner_touch(host, st, client, id)
 	}
-	t.pos[slot] = client
 	if st.bg.active && st.bg.pointer == id {
+		if !rev_ok(st) {
+			return .Exhausted
+		}
 		dx := client.x - st.bg.last.x
 		dy := client.y - st.bg.last.y
 		stop_flight(st)
 		if sst := space.orbit(&st.scene, dx * 0.25, dy * 0.25); sst != .Ok {
 			return map_space(sst)
 		}
+		t.pos[slot] = client
 		st.bg.last = client
 		bump_rev(st)
+	} else {
+		t.pos[slot] = client
 	}
 	return .Ok
 }
 
 drag_inner_touch :: proc(host: ^Host, st: ^Storage, client: space.Vec2, pointer: u64) -> Status {
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	inter := space.interaction_of(&st.scene)
 	if inter.owner == 0 || inter.pointer != pointer {
 		return .Wrong_Pointer
@@ -927,10 +1077,17 @@ drag_inner_touch :: proc(host: ^Host, st: ^Storage, client: space.Vec2, pointer:
 		return map_space(sst)
 	}
 	point := panel_from_local(b.body, local)
+	if !panel_point_ok(point) {
+		_ = invalidate_idx(host, st, idx)
+		return .Invalid
+	}
 	r := re.dispatch(&b.panel, re.Event{kind = .Drag, x = point.x, y = point.y})
 	if r.err != .None {
 		if !re.state(&b.panel).dragging {
 			space.cancel(&st.scene)
+		}
+		if r.handled || r.changed || r.selection_changed || r.input_changed || r.redraw {
+			bump_rev(st)
 		}
 		return map_panel(host, r.err)
 	}
@@ -980,10 +1137,39 @@ touch_end :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 		return .Ok
 	}
 	was_editor := t.mode_editor
+	// A single-finger background touch is an orbit gesture; ending
+	// it within 8 points of its start is a tap and blurs, exactly
+	// like background_end. Decide before the touch state is zeroed.
+	bg_tap := false
+	bg_start := st.bg.start
+	if !was_editor && st.bg.active && st.bg.pointer == id {
+		tdx := client.x - bg_start.x
+		tdy := client.y - bg_start.y
+		bg_tap = tdx * tdx + tdy * tdy <= 64
+	}
+	// Preflight the revision budget before zeroing the touch or
+	// background state: the editor-lift and tap-blur paths below
+	// bump the revision, and discovering exhaustion only after
+	// clearing would strand the caller with the gesture gone but
+	// capture/focus still live.
+	needs_rev := false
+	if was_editor {
+		if space.interaction_of(&st.scene).pointer == id {
+			needs_rev = true
+		}
+	} else if bg_tap && space.interaction_of(&st.scene).focus != 0 {
+		needs_rev = true
+	}
+	if needs_rev && !rev_ok(st) {
+		return .Exhausted
+	}
 	st.touch = {}
 	if was_editor {
 		inter := space.interaction_of(&st.scene)
 		if inter.pointer == id {
+			if !rev_ok(st) {
+				return .Exhausted
+			}
 			idx := find_binding(st, u64(inter.owner))
 			if idx >= 0 {
 				re.dispatch(&st.bindings[idx].panel, re.Event{kind = .Up})
@@ -993,6 +1179,21 @@ touch_end :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 		}
 	} else if st.bg.active && st.bg.pointer == id {
 		st.bg = {}
+		if bg_tap {
+			inter := space.interaction_of(&st.scene)
+			if inter.focus != 0 {
+				if !rev_ok(st) {
+					return .Exhausted
+				}
+				idx := find_binding(st, u64(inter.focus))
+				if idx >= 0 {
+					_ = release_binding(host, st, idx)
+				} else {
+					space.blur(&st.scene)
+				}
+				bump_rev(st)
+			}
+		}
 	}
 	return .Ok
 }

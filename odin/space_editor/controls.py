@@ -213,6 +213,54 @@ def stage_tamper():
     code, out = run("replay-malformed", [replay_bin, malformed])
     expect(code != 0, "malformed trace unexpectedly replayed")
 
+    # Unused action fields must be zero: bump arg on a focus step
+    # (focus takes arg 0) and require rejection at exactly that
+    # step with ACTION_REJECTED, not just any non-zero exit.
+    src = EVIDENCE / "quint" / "focusTest.itf.json"
+    trace = json.loads(src.read_text(encoding="utf-8"))
+    hit_step = -1
+    for step_idx, st_row in enumerate(trace["states"]):
+        op = st_row.get("op")
+        if isinstance(op, dict):
+            op = op.get("#bigint", op)
+        if op == "focus":
+            st_row["arg"] = bump_int(st_row["arg"])
+            hit_step = step_idx
+            break
+    expect(hit_step >= 0, "focusTest trace has no focus step to tamper")
+    unused = EVIDENCE / "tampered-unused.itf.json"
+    unused.write_text(json.dumps(trace), encoding="utf-8")
+    code, out = run("replay-tampered-unused", [replay_bin, unused])
+    expect(code != 0, "non-zero unused arg on focus step unexpectedly replayed")
+    expect(
+        f"step {hit_step} action focus kind ACTION_REJECTED" in out,
+        f"unused-arg rejection missing intended step/kind: {out[-2000:]}",
+    )
+
+    # Repeated init: duplicate the init state as the second step.
+    # Step 1 is an init action the implementation must reject.
+    trace = json.loads(src.read_text(encoding="utf-8"))
+    trace["states"].insert(1, json.loads(json.dumps(trace["states"][0])))
+    repeated = EVIDENCE / "repeated-init.itf.json"
+    repeated.write_text(json.dumps(trace), encoding="utf-8")
+    code, out = run("replay-repeated-init", [replay_bin, repeated])
+    expect(code != 0, "repeated init unexpectedly replayed")
+    expect(
+        "step 1 action init kind ACTION_REJECTED" in out,
+        f"repeated-init rejection missing intended step/kind: {out[-2000:]}",
+    )
+
+    # Empty trace: no states at all. The driver reports BAD_TRACE
+    # at step 0 before any action is applied.
+    empty = EVIDENCE / "empty.itf.json"
+    empty.write_text(json.dumps({"states": []}), encoding="utf-8")
+    code, out = run("replay-empty", [replay_bin, empty])
+    expect(code != 0, "empty trace unexpectedly replayed")
+    expect(
+        "step 0 action - kind BAD_TRACE" in out,
+        f"empty-trace rejection missing intended step/kind: {out[-2000:]}",
+    )
+
 
 VECTOR_HARNESS = r'''
 package main
@@ -223,6 +271,7 @@ import "core:os"
 import se "../odin/space_editor"
 import space "../odin/space"
 import re "../odin/rich_editor"
+import rc "../odin/rich_commands"
 import typography "../odin/typography"
 
 check_st :: proc(st: se.Status, msg: string) {
@@ -233,7 +282,7 @@ check_st :: proc(st: se.Status, msg: string) {
 }
 
 emit :: proc(name: string, v: f64) {
-	fmt.printfln("%s %v", name, v)
+	fmt.printfln("%s %.10f", name, v)
 }
 
 main :: proc() {
@@ -289,8 +338,8 @@ main :: proc() {
 	for i in 0 ..< 4 {
 		got, gst := se.client_point(&h, rkey, corners[i])
 		check_st(gst, "rotated corner")
-		emit(names[i] + "_x", got.x)
-		emit(names[i] + "_y", got.y)
+		emit(fmt.tprintf("%s_x", names[i]), got.x)
+		emit(fmt.tprintf("%s_y", names[i]), got.y)
 	}
 
 	pcam := cam
@@ -304,32 +353,161 @@ main :: proc() {
 	check_st(pcst, "perspective witness")
 	emit("persp_x", pc.x)
 	emit("persp_y", pc.y)
+
+	// Tilted perspective quad: extrema land on opposite corners.
+	tq := space.Quat{0.1, 0.2, 0.3, 0.9}
+	tql := math.sqrt(tq.x * tq.x + tq.y * tq.y + tq.z * tq.z + tq.w * tq.w)
+	tq = space.Quat{tq.x / tql, tq.y / tql, tq.z / tql, tq.w / tql}
+	tilt_plane := plane
+	tilt_plane.billboard = false
+	tilt_plane.orientation = tq
+	tkey, tst3 := se.add(&h, tilt_plane, body, "tiltq", false)
+	check_st(tst3, "add tilted perspective plane")
+	tnames := [4]string{"tilt_tl", "tilt_tr", "tilt_br", "tilt_bl"}
+	for i in 0 ..< 4 {
+		got, gst := se.client_point(&h, tkey, corners[i])
+		check_st(gst, "tilted perspective corner")
+		emit(fmt.tprintf("%s_x", tnames[i]), got.x)
+		emit(fmt.tprintf("%s_y", tnames[i]), got.y)
+	}
+
+	// Tilted perspective IME quad through frame + ime_bounds: the
+	// production quad_of path, not just client_point. Emit each
+	// quad corner and the panel rectangle corner recovered from
+	// it, so the Python oracle can re-project all four corners
+	// independently and compare corners and extrema.
+	recs: [4]space.Plane_Record
+	paints: [4]space.Handle
+	spans: [4]space.Connector_Span
+	works: [4]se.Work_Item
+	fr, fst3 := se.frame(&h, recs[:], paints[:], spans[:], works[:])
+	check_st(fst3, "tilted frame")
+	quad, qst := se.ime_bounds(&h, tkey, fr.token, rc.UTF16_Range{0, 5})
+	check_st(qst, "tilted ime_bounds")
+	qcorners := [4]space.Vec2{quad.tl, quad.tr, quad.br, quad.bl}
+	qnames := [4]string{"tl", "tr", "br", "bl"}
+	for i in 0 ..< 4 {
+		emit(fmt.tprintf("tq_%s_x", qnames[i]), qcorners[i].x)
+		emit(fmt.tprintf("tq_%s_y", qnames[i]), qcorners[i].y)
+		rect_pt, qrst := se.panel_point(&h, tkey, qcorners[i])
+		check_st(qrst, "tilted quad panel_point")
+		emit(fmt.tprintf("tq_rect_%s_x", qnames[i]), rect_pt.x)
+		emit(fmt.tprintf("tq_rect_%s_y", qnames[i]), rect_pt.y)
+	}
+	emit("tq_min_x", quad.min.x)
+	emit("tq_min_y", quad.min.y)
+	emit("tq_max_x", quad.max.x)
+	emit("tq_max_y", quad.max.y)
 }
 '''
 
 
+def quat4(q):
+    x, y, z, w = q
+    n = math.sqrt(x * x + y * y + z * z + w * w)
+    x, y, z, w = x / n, y / n, z / n, w / n
+    return [
+        [1 - 2 * (y * y + z * z), 2 * (xy := x * y) - 2 * z * w, 2 * (x * z + y * w), 0],
+        [2 * (xy + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 0],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), 0],
+        [0, 0, 0, 1],
+    ]
+
+
+def mat4_vec(m, v):
+    return [sum(m[i][j] * v[j] for j in range(4)) for i in range(4)]
+
+
+def plane_world(panel, body, plane):
+    # Homogeneous plane transform: panel point -> plane-local ->
+    # scaled offset about the plane centre -> quaternion rotation
+    # -> world translation. Body is (left, top, right, bottom, units).
+    lx = panel[0] * body[4] + body[0]
+    ly = panel[1] * body[4] + body[1]
+    off = ((lx - plane["w"] / 2) * plane["s"], (plane["h"] / 2 - ly) * plane["s"], 0.0, 1.0)
+    rot = mat4_vec(quat4(plane["q"]), off)
+    c = plane["c"]
+    return (rot[0] + c[0], rot[1] + c[1], rot[2] + c[2])
+
+
+def project_h(world, vw, vh, origin, dist, perspective):
+    # Homogeneous projection at yaw/pitch 0, target origin: the
+    # perspective matrix carries w = dist - z, the orthographic
+    # matrix w = 1 with the world scaled by 1/dist. Divide by w.
+    focal = vh / (2 * math.tan(math.radians(90) / 2))
+    x, y, z = world
+    if perspective:
+        clip = mat4_vec(
+            [[focal, 0, 0, 0], [0, focal, 0, 0], [0, 0, 1, 0], [0, 0, -1, dist]],
+            [x, y, z, 1],
+        )
+    else:
+        clip = mat4_vec(
+            [[focal / dist, 0, 0, 0], [0, focal / dist, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]],
+            [x, y, z, 1],
+        )
+    cw = clip[3]
+    expect(abs(cw) > 0, "homogeneous w must be non-zero")
+    return (origin[0] + vw / 2 + clip[0] / cw, origin[1] + vh / 2 - clip[1] / cw)
+
+
 def stage_vectors():
-    # Independent witnesses from design.md (verified analytically in the
-    # design review). The orthographic case is recomputed arithmetically
-    # here: F=300, midpoint (450,320), client (330,260) -> local (40,30)
-    # -> panel ((40-10)/1.5, (30-6)/1.5) = (20,16).
+    # Every witness below is computed independently here with
+    # homogeneous 4x4 matrices (plane transform, then projection
+    # with homogeneous divide), never copied from the harness.
     focal = 600 / (2 * math.tan(math.radians(90) / 2))
     expect(abs(focal - 300) < 1e-9, "focal must be 300")
-    expect(abs((330 - 450) + 100 - 40) < 1e-12, "local x derivation")
-    expect(abs((40 - 10) / 1.5 - 20) < 1e-12, "panel x derivation")
-    expect(abs((30 - 6) / 1.5 - 16) < 1e-12, "panel y derivation")
+    body = (10.0, 6.0, 10.0, 6.0, 1.5)
+    base_plane = {"c": (0.0, 0.0, 0.0), "w": 200.0, "h": 120.0, "s": 2.0, "q": (0, 0, 0, 1)}
 
+    def panel_from_client(client, vw, vh, origin, dist):
+        # Inverse of the orthographic homogeneous projection for an
+        # identity-orientation plane, then the inverse body map.
+        f = vh / (2 * math.tan(math.radians(90) / 2))
+        wx = (client[0] - origin[0] - vw / 2) * dist / f
+        wy = -(client[1] - origin[1] - vh / 2) * dist / f
+        lx = wx / base_plane["s"] + base_plane["w"] / 2
+        ly = base_plane["h"] / 2 - wy / base_plane["s"]
+        return ((lx - body[0]) / body[4], (ly - body[1]) / body[4])
+
+    pp = panel_from_client((330, 260), 800, 600, (50, 20), 300)
+    out = panel_from_client((190, 260), 800, 600, (50, 20), 300)
+    cp = project_h(plane_world((20, 16), body, base_plane), 800, 600, (50, 20), 300, False)
+    rz = project_h(plane_world((20, 16), body, base_plane), 800, 1200, (50, 20), 300, False)
+    s2 = math.sqrt(0.5)
+    rot_plane = dict(base_plane, q=(0, 0, s2, s2))
+    corners = [(20, 16), (30, 16), (30, 20), (20, 20)]
+    corner_names = ["tl", "tr", "br", "bl"]
     want = {
-        "pp_x": 20.0, "pp_y": 16.0,
-        "cp_x": 330.0, "cp_y": 260.0,
-        "out_x": -80.0 / 3, "out_y": 16.0,
-        "rz_x": 210.0, "rz_y": 500.0,
-        "rot_tl_x": 390.0, "rot_tl_y": 440.0,
-        "rot_tr_x": 390.0, "rot_tr_y": 410.0,
-        "rot_br_x": 402.0, "rot_br_y": 410.0,
-        "rot_bl_x": 402.0, "rot_bl_y": 440.0,
-        "persp_x": 270.0, "persp_y": 230.0,
+        "pp_x": pp[0], "pp_y": pp[1],
+        "cp_x": cp[0], "cp_y": cp[1],
+        "out_x": out[0], "out_y": out[1],
+        "rz_x": rz[0], "rz_y": rz[1],
+        "persp_x": project_h(
+            plane_world((20, 16), body, dict(base_plane, c=(0.0, 0.0, 100.0))),
+            800, 600, (50, 20), 300, True,
+        )[0],
+        "persp_y": project_h(
+            plane_world((20, 16), body, dict(base_plane, c=(0.0, 0.0, 100.0))),
+            800, 600, (50, 20), 300, True,
+        )[1],
     }
+    for name, corner in zip(corner_names, corners):
+        got = project_h(plane_world(corner, body, rot_plane), 800, 600, (50, 20), 300, False)
+        want[f"rot_{name}_x"], want[f"rot_{name}_y"] = got
+    tilt_plane = dict(base_plane, q=(0.1, 0.2, 0.3, 0.9))
+    tilt_corners = []
+    for name, corner in zip(corner_names, corners):
+        got = project_h(plane_world(corner, body, tilt_plane), 800, 600, (50, 20), 300, True)
+        want[f"tilt_{name}_x"], want[f"tilt_{name}_y"] = got
+        tilt_corners.append(got)
+    # The tilted perspective quad's extrema sit on opposite
+    # corners (min-x TL, max-x BR, min-y TR, max-y BL), so a
+    # two-corner TL/BR shortcut cannot reproduce its bounds.
+    xs = [c[0] for c in tilt_corners]
+    ys = [c[1] for c in tilt_corners]
+    expect(xs.index(min(xs)) == 0 and xs.index(max(xs)) == 2, "tilt quad x extrema on opposite corners")
+    expect(ys.index(min(ys)) == 1 and ys.index(max(ys)) == 3, "tilt quad y extrema on opposite corners")
 
     vm = make_mirror("vecmirror")
     hdir = vm / "vectors"
@@ -358,6 +536,55 @@ def stage_vectors():
         expect(abs(got - expected) <= 1e-7 * max(1.0, abs(expected)),
                f"vector mismatch {key}: odin {got} python {expected}")
 
+    # Tilted perspective IME quad: the harness emitted the
+    # production quad_of corners plus the panel rectangle corner
+    # each came from. Re-project every panel corner through the
+    # independent homogeneous transform and compare all four
+    # client corners, then compare quad min/max against the
+    # four-corner extrema (and prove a TL/BR two-corner shortcut
+    # could not reproduce those extrema on this quad).
+    projected = []
+    for name in corner_names:
+        rx = vals.get(f"tq_rect_{name}_x")
+        ry = vals.get(f"tq_rect_{name}_y")
+        expect(rx is not None and ry is not None, f"harness did not emit tq_rect_{name}")
+        exp_pt = project_h(plane_world((rx, ry), body, tilt_plane), 800, 600, (50, 20), 300, True)
+        projected.append(exp_pt)
+        for axis, suffix in ((0, "x"), (1, "y")):
+            got = vals.get(f"tq_{name}_{suffix}")
+            expect(got is not None, f"harness did not emit tq_{name}_{suffix}")
+            expect(abs(got - exp_pt[axis]) <= 1e-7 * max(1.0, abs(exp_pt[axis])),
+                   f"tilted ime quad mismatch tq_{name}_{suffix}: odin {got} python {exp_pt[axis]}")
+    # The recovered panel corners must form the axis-aligned
+    # rectangle ime_bounds started from; a wrong tr/bl from a
+    # shortcut quad would break that alignment even though it
+    # round-trips through panel_point/client_point.
+    rects = [(vals[f"tq_rect_{n}_x"], vals[f"tq_rect_{n}_y"]) for n in corner_names]
+    def _close(a, b):
+        return abs(a - b) <= 1e-6 * max(1.0, abs(a), abs(b))
+    expect(_close(rects[0][0], rects[3][0]) and _close(rects[1][0], rects[2][0]), "tilted ime panel rect left/right edges aligned")
+    expect(_close(rects[0][1], rects[1][1]) and _close(rects[2][1], rects[3][1]), "tilted ime panel rect top/bottom edges aligned")
+    expect(rects[1][0] > rects[0][0] and rects[3][1] > rects[0][1], "tilted ime panel rect has positive width/height")
+    true_min = (min(p[0] for p in projected), min(p[1] for p in projected))
+    true_max = (max(p[0] for p in projected), max(p[1] for p in projected))
+    shortcut_min = (min(projected[0][0], projected[2][0]), min(projected[0][1], projected[2][1]))
+    shortcut_max = (max(projected[0][0], projected[2][0]), max(projected[0][1], projected[2][1]))
+    expect(
+        abs(true_min[0] - shortcut_min[0]) > 1e-7 or abs(true_min[1] - shortcut_min[1]) > 1e-7
+        or abs(true_max[0] - shortcut_max[0]) > 1e-7 or abs(true_max[1] - shortcut_max[1]) > 1e-7,
+        "tilted ime quad extrema coincide with the TL/BR shortcut; harness cannot detect it",
+    )
+    for label, got_key, exp_val in (
+        ("tq_min_x", "tq_min_x", true_min[0]),
+        ("tq_min_y", "tq_min_y", true_min[1]),
+        ("tq_max_x", "tq_max_x", true_max[0]),
+        ("tq_max_y", "tq_max_y", true_max[1]),
+    ):
+        got = vals.get(got_key)
+        expect(got is not None, f"harness did not emit {got_key}")
+        expect(abs(got - exp_val) <= 1e-7 * max(1.0, abs(exp_val)),
+               f"tilted ime quad extrema mismatch {label}: odin {got} python {exp_val}")
+
     tests = [
         "space_editor.test_coordinate_witness",
         "space_editor.test_allocation_sweep",
@@ -377,6 +604,7 @@ def stage_mutations():
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
     shutil.copytree(ROOT / "odin", mirror / "odin", ignore=ignore)
     (mirror / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    (mirror / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
     shutil.copyfile(ROOT / "mise.toml", mirror / "mise.toml")
     env = {"MISE_TRUSTED_CONFIG_PATHS": str(mirror)}
     rel = Path(PKG) / filename

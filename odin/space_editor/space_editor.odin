@@ -49,6 +49,39 @@ Key :: struct {
 	serial: u64,
 }
 
+// Anchor is the host-level connector endpoint: element anchors carry a
+// host Key (epoch plus serial), never a raw space.Handle, so a key from
+// before a load cannot validate against a same-serial plane after it.
+Anchor :: struct {
+	kind:  space.Anchor_Kind,
+	world: space.Vec3,
+	key:   Key,
+	u:     f64,
+	v:     f64,
+}
+
+host_world_anchor :: proc "contextless" (p: space.Vec3) -> Anchor {
+	return Anchor{kind = .World, world = p}
+}
+
+host_element_anchor :: proc "contextless" (key: Key, u := 0.5, v := 0.5) -> Anchor {
+	return Anchor{kind = .Element, key = key, u = u, v = v}
+}
+
+// Connector is the host-level connector list element accepted by
+// set_connectors; it is validated through lookup and converted to a
+// space.Connector only after every element Key is current.
+Connector :: struct {
+	id:           u64,
+	from:         Anchor,
+	to:           Anchor,
+	kind:         space.Connector_Kind,
+	tangent0:     space.Vec3,
+	tangent1:     space.Vec3,
+	stroke_width: f64,
+	color:        [4]f64,
+}
+
 // Body is the panel-local inset rectangle inside a plane, in plane-local
 // units: left/top/right/bottom are nonnegative insets and units (b) is the
 // uniform number of local units per panel point.
@@ -118,6 +151,10 @@ Storage :: struct {
 	scene:      space.Scene,
 	scratch:    space.Scratch,
 	bindings:   []Binding,
+	// connector_scratch holds the space-level conversion of the last
+	// validated host connector list; bounded by capacities.links and
+	// allocated once at init/load, never grown.
+	connector_scratch: []space.Connector,
 	style:      re.Style,
 	capacities: Capacities,
 	epoch:      u64,
@@ -285,7 +322,31 @@ rev_ok :: proc(st: ^Storage) -> bool {
 bump_rev :: proc(st: ^Storage) {
 	if st.revision < max(u64) {
 		st.revision += 1
+		// Stamp panel damage at the revision of the edit that caused
+		// it, not at the next frame: two panels damaged in sequence
+		// between frames keep distinct descending priorities.
+		for i in 0 ..< len(st.bindings) {
+			b := &st.bindings[i]
+			if b.occupied {
+				gen := re.state(&b.panel).generation
+				if gen != b.last_gen {
+					b.last_gen = gen
+					b.last_change = st.revision
+				}
+			}
+		}
 	}
+}
+
+// panel_coord_ok guards the f32 narrowing boundary in rich_layout:
+// panel coordinates must be finite and strictly below 1e7 in
+// magnitude before they are narrowed (design.md:89-90).
+panel_coord_ok :: proc "contextless" (v: f64) -> bool {
+	return finite(v) && abs(v) < 1e7
+}
+
+panel_point_ok :: proc "contextless" (p: space.Vec2) -> bool {
+	return panel_coord_ok(p.x) && panel_coord_ok(p.y)
 }
 
 gen_ok :: proc(p: ^re.Panel) -> bool {
@@ -332,6 +393,18 @@ key_of :: proc(st: ^Storage, handle: space.Handle) -> Key {
 }
 
 validate_body :: proc(body: Body, plane: space.Plane) -> Status {
+	// A pose quaternion must be well-formed at this boundary even on
+	// a billboard: zero or non-finite components are Invalid rather
+	// than silently replaced when space stores the identity. The
+	// 1e-12 norm floor mirrors space.normalize_plane for fixed planes.
+	q := plane.orientation
+	if !bounded(q.x) || !bounded(q.y) || !bounded(q.z) || !bounded(q.w) {
+		return .Invalid
+	}
+	qnorm := math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+	if !finite(qnorm) || qnorm < 1e-12 {
+		return .Invalid
+	}
 	if !bounded(body.left) || !bounded(body.top) || !bounded(body.right) || !bounded(body.bottom) {
 		return .Invalid
 	}
@@ -401,7 +474,7 @@ init :: proc(host: ^Host, allocator: mem.Allocator, capacities: Capacities, came
 	if capacities.planes < 0 || capacities.links < 0 || capacities.spans < 0 {
 		return .Invalid
 	}
-	if !alloc_ok(Storage, 1) || !alloc_ok(Binding, capacities.planes) {
+	if !alloc_ok(Storage, 1) || !alloc_ok(Binding, capacities.planes) || !alloc_ok(space.Connector, capacities.links) {
 		return .Exhausted
 	}
 	if !style_ok_local(style) {
@@ -422,13 +495,22 @@ init :: proc(host: ^Host, allocator: mem.Allocator, capacities: Capacities, came
 		return .Out_Of_Memory
 	}
 	storage.bindings = bindings
+	conn_scratch, cerr := make([]space.Connector, capacities.links, allocator)
+	if cerr != nil {
+		delete(bindings, allocator)
+		free(storage, allocator)
+		return .Out_Of_Memory
+	}
+	storage.connector_scratch = conn_scratch
 	if sst := space.init(&storage.scene, allocator, capacities.planes, capacities.links, camera, viewport); sst != .Ok {
+		delete(conn_scratch, allocator)
 		delete(bindings, allocator)
 		free(storage, allocator)
 		return map_space(sst)
 	}
 	if sst := space.scratch_init(&storage.scratch, allocator, capacities.planes, capacities.spans); sst != .Ok {
 		space.destroy(&storage.scene)
+		delete(conn_scratch, allocator)
 		delete(bindings, allocator)
 		free(storage, allocator)
 		return map_space(sst)
@@ -459,6 +541,9 @@ destroy_storage :: proc(st: ^Storage) {
 	}
 	space.scratch_destroy(&st.scratch)
 	space.destroy(&st.scene)
+	if st.connector_scratch != nil {
+		delete(st.connector_scratch, a)
+	}
 	if st.bindings != nil {
 		delete(st.bindings, a)
 	}
@@ -632,6 +717,9 @@ remove :: proc(host: ^Host, key: Key) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	idx, lst := lookup(host, key)
 	if lst != .Ok {
 		return lst
@@ -656,6 +744,9 @@ set_visible :: proc(host: ^Host, key: Key, visible: bool) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	idx, lst := lookup(host, key)
 	if lst != .Ok {
 		return lst
@@ -670,6 +761,12 @@ set_visible :: proc(host: ^Host, key: Key, visible: bool) -> Status {
 	}
 	first: Status = .Ok
 	if !visible {
+		// Hiding runs the multi-step release (Up, Cancel, configure)
+		// on the panel: preflight its generation headroom before any
+		// of that work starts, so exhaustion mutates nothing.
+		if !gen_ok(&b.panel) {
+			return .Exhausted
+		}
 		first = release_binding(host, st, idx)
 	}
 	if sst := space.set_visible(&st.scene, b.handle, visible); sst != .Ok {
@@ -686,6 +783,9 @@ update :: proc(host: ^Host, key: Key, plane: space.Plane) -> Status {
 	}
 	defer leave(host)
 	st := host.st
+	if !rev_ok(st) {
+		return .Exhausted
+	}
 	idx, lst := lookup(host, key)
 	if lst != .Ok {
 		return lst
@@ -708,7 +808,49 @@ update :: proc(host: ^Host, key: Key, plane: space.Plane) -> Status {
 	return .Ok
 }
 
-set_connectors :: proc(host: ^Host, list: []space.Connector) -> Status {
+// host_anchor_shape mirrors the space anchor shape gate for a host
+// anchor whose element Key has already been validated by lookup.
+host_anchor_shape_ok :: proc "contextless" (a: Anchor) -> bool {
+	if a.kind == .World {
+		return bounded(a.world.x) && bounded(a.world.y) && bounded(a.world.z)
+	}
+	return bounded(a.u) && bounded(a.v)
+}
+
+host_connector_shape_ok :: proc "contextless" (c: Connector) -> bool {
+	if c.id == 0 {
+		return false
+	}
+	if !host_anchor_shape_ok(c.from) || !host_anchor_shape_ok(c.to) {
+		return false
+	}
+	if c.kind != .Straight && c.kind != .Cubic {
+		return false
+	}
+	if !bounded(c.tangent0.x) || !bounded(c.tangent0.y) || !bounded(c.tangent0.z) ||
+	   !bounded(c.tangent1.x) || !bounded(c.tangent1.y) || !bounded(c.tangent1.z) {
+		return false
+	}
+	if !finite(c.stroke_width) || !(c.stroke_width > 0) || c.stroke_width > 1e9 {
+		return false
+	}
+	for ch in c.color {
+		if !finite(ch) || ch < 0 || ch > 1 {
+			return false
+		}
+	}
+	return true
+}
+
+convert_anchor :: proc(st: ^Storage, a: Anchor) -> space.Anchor {
+	if a.kind == .World {
+		return space.world_anchor(a.world)
+	}
+	idx := find_binding(st, a.key.serial)
+	return space.element_anchor(st.bindings[idx].handle, a.u, a.v)
+}
+
+set_connectors :: proc(host: ^Host, list: []Connector) -> Status {
 	if sts := enter(host); sts != .Ok {
 		return sts
 	}
@@ -717,7 +859,50 @@ set_connectors :: proc(host: ^Host, list: []space.Connector) -> Status {
 	if !rev_ok(st) {
 		return .Exhausted
 	}
-	if sst := space.set_connectors(&st.scene, list); sst != .Ok {
+	// Every element anchor carries a host Key: validate both epoch
+	// and serial through lookup before converting. A pre-load key
+	// whose serial happens to be live again in the new epoch is
+	// Stale here, because lookup checks the epoch field too. Per
+	// item, shape is Invalid, then keys are Stale, then duplicate
+	// ids are Duplicate; an over-capacity list is Full only after
+	// every item passes those checks, and the scene re-validates
+	// the converted list as a whole before publishing.
+	for c, i in list {
+		if !host_connector_shape_ok(c) {
+			return .Invalid
+		}
+		for a in ([2]Anchor{c.from, c.to}) {
+			if a.kind != .World && a.kind != .Element {
+				return .Invalid
+			}
+			if a.kind == .Element {
+				if _, lst := lookup(host, a.key); lst != .Ok {
+					return lst
+				}
+			}
+		}
+		for j in 0 ..< i {
+			if list[j].id == c.id {
+				return .Duplicate
+			}
+		}
+	}
+	if len(list) > st.capacities.links {
+		return .Full
+	}
+	for c, i in list {
+		st.connector_scratch[i] = space.Connector {
+			id = c.id,
+			from = convert_anchor(st, c.from),
+			to = convert_anchor(st, c.to),
+			kind = c.kind,
+			tangent0 = c.tangent0,
+			tangent1 = c.tangent1,
+			stroke_width = c.stroke_width,
+			color = c.color,
+		}
+	}
+	if sst := space.set_connectors(&st.scene, st.connector_scratch[:len(list)]); sst != .Ok {
 		return map_space(sst)
 	}
 	bump_rev(st)
@@ -911,7 +1096,7 @@ panel_point :: proc(host: ^Host, key: Key, client: space.Vec2) -> (space.Vec2, S
 		return {}, map_space(sst)
 	}
 	p := space.Vec2{(local.x - b.body.left) / b.body.units, (local.y - b.body.top) / b.body.units}
-	if !bounded(p.x) || !bounded(p.y) {
+	if !panel_point_ok(p) {
 		return {}, .Miss
 	}
 	return p, .Ok
@@ -928,7 +1113,7 @@ client_point :: proc(host: ^Host, key: Key, panel: space.Vec2) -> (space.Vec2, S
 		return {}, lst
 	}
 	b := &st.bindings[idx]
-	if !bounded(panel.x) || !bounded(panel.y) {
+	if !panel_point_ok(panel) {
 		return {}, .Invalid
 	}
 	local_x := panel.x * b.body.units + b.body.left
