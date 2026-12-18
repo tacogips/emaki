@@ -65,6 +65,55 @@ MUTANTS = (
      'lease_lifetime', 'ok3 && next == 2'),
 )
 
+# GPU/editor-level controls in the mac closure, each killed by the
+# --smoke-vim oracle on a Metal host; in a deviceless sandbox the baseline
+# smoke cannot pass and this phase reports that explicitly instead of
+# claiming a kill. editor-actual-emission suppresses the atlas draws
+# themselves; editor-status-stats-drop zeroes only the recorded telemetry
+# (killed by the visible-quads assertion, not by emission). The
+# equal-revision damage drop is killed by a unit oracle instead (below),
+# because smoke_acted requests damage itself after every step.
+# The test-only imports (vendor/raven/quint-odin, tests/render_frame) are
+# required for `odin test odin/mac` to compile in the isolated copy; the
+# smoke build alone does not need them.
+MAC_COPY_DIRS = ('odin', 'vendor/gekko', 'vendor/raven/quint-odin', 'tests/render_frame')
+MAC_MUTANTS = (
+    ('editor-status-stats-drop', 'odin/mac/frames.odin',
+     'status = stats if has_status else {},', 'status = {},',
+     'the completed frame emitted no visible status quads'),
+    ('editor-actual-emission-drop', 'odin/vim_status/presenter.odin',
+     'atlas.emit_prepared(&prepared, 0, f.count, &as)', 'atlas.emit_prepared(&prepared, 0, 0, &as)',
+     'encode failed'),
+)
+# Unit-level control: gating the equal-revision request_damage after a
+# Vim key on a revision change must fail the windowless host test that
+# counts damage requests inside request_damage itself (damage_requests).
+# Line 198 is the only request_damage call executed during `d` and Escape
+# in that test, so no other damage source in the key path can mask the
+# gate across an operator-pending `d` at an unchanged revision.
+UNIT_MUTANTS = (
+    ('editor-equal-revision-damage-drop', 'odin/mac/vim_native.odin',
+     'request_damage(h) // modal presentation (shape, prompt, pending) can change at an equal revision',
+     'if d.rev_after != d.rev_before { request_damage(h) } // modal presentation (shape, prompt, pending) can change at an equal revision',
+     'test_native_vim_status_equal_revision_damage',
+     'equal revision requested damage'),
+)
+UNIT_TEST = 'test_native_vim_status_equal_revision_damage'
+MAC_MUTANT = MAC_MUTANTS[0]
+# Pixel-level control in the same mac copy: painting the bar background with
+# the border color leaves emission statistics untouched, so only the GPU
+# pixel oracle (exact bottom-row color) can kill it.
+PIXEL_MUTANTS = (
+    ('bar-background-fill-swap', 'odin/vim_status/presenter.odin',
+     'add_quad(f, 0, layout.seam, layout.pixels.x, layout.pixels.y, theme.background)',
+     'add_quad(f, 0, layout.seam, layout.pixels.x, layout.pixels.y, theme.border)',
+     'bottom row carries the theme background'),
+)
+PIXEL_TEST = 'test_vim_status_bar_pixels'
+MAC_SMOKE_OK = 'smoke-vim status bar rendered: uploads='
+MAC_BUILD_TIMEOUT = 300
+MAC_RUN_TIMEOUT = 60
+
 
 def copy_closure(work):
     for rel in COPY_DIRS:
@@ -90,6 +139,56 @@ def run_suite(work, label, odin):
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
     print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}')
     return rc, output
+
+
+def run_mac_smoke(work, label):
+    out_bin = work.parent / ('mac-' + label + '-bin')
+    build = ['mise', 'exec', '--', 'odin', 'build', 'odin/mac', '-vet', '-o:speed',
+             '-out:' + str(out_bin)]
+    try:
+        result = subprocess.run(build, cwd=work, capture_output=True, text=True,
+                                errors='replace', timeout=MAC_BUILD_TIMEOUT)
+        rc, output = result.returncode, result.stdout + result.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        rc, output = 127, str(exc) + '\n'
+    if rc == 0:
+        try:
+            result = subprocess.run([str(out_bin), '--smoke-vim'], cwd=work,
+                                    capture_output=True, text=True, errors='replace',
+                                    timeout=MAC_RUN_TIMEOUT)
+            rc, output = result.returncode, output + result.stdout + result.stderr
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            rc, output = 127, output + str(exc) + '\n'
+    artifact = work / (label + '.log')
+    artifact.write_text('$ ' + ' '.join(build) + '\n$ ' + str(out_bin) + ' --smoke-vim\n' + output +
+                        'exit status: ' + str(rc) + '\n')
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}')
+    return rc, output
+
+
+def run_mac_test(work, label, test_name):
+    out_bin = work.parent / ('pixel-' + label + '-bin')
+    cmd = ['mise', 'exec', '--', 'odin', 'test', 'odin/mac', '-vet', '-o:none',
+           '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+           '-define:ODIN_TEST_RANDOM_SEED=12345',
+           '-define:ODIN_TEST_NAMES=main.' + test_name,
+           '-out:' + str(out_bin)]
+    try:
+        result = subprocess.run(cmd, cwd=work, capture_output=True, text=True,
+                                errors='replace', timeout=MAC_BUILD_TIMEOUT)
+        rc, output = result.returncode, result.stdout + result.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        rc, output = 127, str(exc) + '\n'
+    artifact = work / (label + '.log')
+    artifact.write_text('$ ' + ' '.join(cmd) + '\n' + output + 'exit status: ' + str(rc) + '\n')
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}')
+    return rc, output
+
+
+def pixel_suite_ok(rc, output):
+    return rc == 0 and 'Finished 1 test' in output and 'The test was successful.' in output
 
 
 def hash_tree(base, rel):
@@ -158,6 +257,109 @@ def main(argv=None):
     for rel in COPY_DIRS:
         if hash_tree(work, rel) != hash_tree(ROOT, rel):
             failures.append('isolated copy differs from production after restore: ' + rel)
+    # Editor-level phase on an isolated copy of the mac closure.
+    mac_texts = {}
+    for mac_name, mac_rel, mac_old, mac_new, mac_fragment in MAC_MUTANTS:
+        mac_text = (ROOT / mac_rel).read_text()
+        if mac_text.count(mac_old) != 1:
+            print('FAIL: editor mutant source fragment is not unique in production: ' + mac_rel)
+            return 1
+        mac_texts[mac_rel] = mac_text
+    mac_work = work / 'mac-copy'
+    try:
+        for rel in MAC_COPY_DIRS:
+            src = ROOT / rel
+            if not src.is_dir():
+                raise ValueError('missing production directory: ' + rel)
+            shutil.copytree(src, mac_work / rel,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    except (OSError, ValueError) as exc:
+        print('FAIL: ' + str(exc))
+        return 1
+    rc, output = run_mac_smoke(mac_work, 'editor-baseline')
+    if rc != 0 or MAC_SMOKE_OK not in output or 'smoke-vim check failed' in output:
+        failures.append('editor baseline smoke-vim did not pass on the isolated mac copy')
+    else:
+        print('EDITOR-BASELINE-PASS smoke-vim status bar rendered')
+    for mac_name, mac_rel, mac_old, mac_new, mac_fragment in MAC_MUTANTS:
+        mac_text = mac_texts[mac_rel]
+        target = mac_work / mac_rel
+        target.write_text(mac_text.replace(mac_old, mac_new))
+        rc, output = run_mac_smoke(mac_work, 'editor-mutant-' + mac_name)
+        killed = rc != 0 and mac_fragment in output
+        if killed:
+            print(f'MUTANT-KILLED {mac_name}: smoke-vim reported the expected fragment')
+        else:
+            failures.append(f'mutant {mac_name} was not killed by the smoke-vim oracle')
+            print(f'MUTANT-SURVIVED {mac_name}: expected smoke-vim fragment in output')
+        target.write_text(mac_text)
+    rc, output = run_mac_smoke(mac_work, 'editor-restored')
+    if rc != 0 or MAC_SMOKE_OK not in output or 'smoke-vim check failed' in output:
+        failures.append('restored smoke-vim did not pass on the isolated mac copy')
+    else:
+        print('EDITOR-RESTORED-PASS smoke-vim status bar rendered')
+    # Pixel-level phase on the same restored mac copy.
+    for pix_name, pix_rel, pix_old, pix_new, pix_fragment in PIXEL_MUTANTS:
+        pix_text = (ROOT / pix_rel).read_text()
+        if pix_text.count(pix_old) != 1:
+            print('FAIL: pixel mutant source fragment is not unique in production: ' + pix_rel)
+            return 1
+        mac_texts[pix_rel] = pix_text
+    rc, output = run_mac_test(mac_work, 'pixel-baseline', PIXEL_TEST)
+    if not pixel_suite_ok(rc, output):
+        failures.append('pixel baseline did not pass on the isolated mac copy')
+    else:
+        print('PIXEL-BASELINE-PASS finished 1 test')
+    for pix_name, pix_rel, pix_old, pix_new, pix_fragment in PIXEL_MUTANTS:
+        pix_text = mac_texts[pix_rel]
+        target = mac_work / pix_rel
+        target.write_text(pix_text.replace(pix_old, pix_new))
+        rc, output = run_mac_test(mac_work, 'pixel-mutant-' + pix_name, PIXEL_TEST)
+        killed = (rc != 0 and pix_fragment in output and PIXEL_TEST in output)
+        if killed:
+            print(f'MUTANT-KILLED {pix_name}: pixel test main.{PIXEL_TEST} reported the expected fragment')
+        else:
+            failures.append(f'mutant {pix_name} was not killed by the pixel oracle')
+            print(f'MUTANT-SURVIVED {pix_name}: expected pixel fragment in output')
+        target.write_text(pix_text)
+    rc, output = run_mac_test(mac_work, 'pixel-restored', PIXEL_TEST)
+    if not pixel_suite_ok(rc, output):
+        failures.append('restored pixel suite did not pass on the isolated mac copy')
+    else:
+        print('PIXEL-RESTORED-PASS finished 1 test')
+    # Unit-level phase: equal-revision damage drop on the same restored copy.
+    for unit_name, unit_rel, unit_old, unit_new, unit_test_name, unit_fragment in UNIT_MUTANTS:
+        unit_text = (ROOT / unit_rel).read_text()
+        if unit_text.count(unit_old) != 1:
+            print('FAIL: unit mutant source fragment is not unique in production: ' + unit_rel)
+            return 1
+        mac_texts[unit_rel] = unit_text
+    rc, output = run_mac_test(mac_work, 'unit-baseline', UNIT_TEST)
+    if not pixel_suite_ok(rc, output):
+        failures.append('unit baseline did not pass on the isolated mac copy')
+    else:
+        print('UNIT-BASELINE-PASS finished 1 test')
+    for unit_name, unit_rel, unit_old, unit_new, unit_test_name, unit_fragment in UNIT_MUTANTS:
+        unit_text = mac_texts[unit_rel]
+        target = mac_work / unit_rel
+        target.write_text(unit_text.replace(unit_old, unit_new))
+        rc, output = run_mac_test(mac_work, 'unit-mutant-' + unit_name, unit_test_name)
+        killed = (rc != 0 and unit_fragment in output and unit_test_name in output)
+        if killed:
+            print(f'MUTANT-KILLED {unit_name}: unit test main.{unit_test_name} reported the expected fragment')
+        else:
+            failures.append(f'mutant {unit_name} was not killed by the unit oracle')
+            print(f'MUTANT-SURVIVED {unit_name}: expected unit fragment in output')
+        target.write_text(unit_text)
+    rc, output = run_mac_test(mac_work, 'unit-restored', UNIT_TEST)
+    if not pixel_suite_ok(rc, output):
+        failures.append('restored unit suite did not pass on the isolated mac copy')
+    else:
+        print('UNIT-RESTORED-PASS finished 1 test')
+    for mac_rel, mac_text in mac_texts.items():
+        if hashlib.sha256((mac_work / mac_rel).read_bytes()).hexdigest() != \
+                hashlib.sha256((ROOT / mac_rel).read_bytes()).hexdigest():
+            failures.append('isolated mac copy differs from production after restore: ' + mac_rel)
     if failures:
         for failure in failures:
             print('FAIL: ' + failure)
