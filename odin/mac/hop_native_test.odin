@@ -24,7 +24,9 @@ import "../editor"
 import hop "../hop"
 import "../metalview"
 import "../vim"
+import vs "../vim_status"
 import gt "../../vendor/gekko/gputest"
+import gm "../../vendor/gekko/gpu"
 import rf "../../tests/render_frame"
 import ui "../../vendor/gekko/ui"
 import ime "../../vendor/gekko/ime"
@@ -965,5 +967,474 @@ test_native_vim_status_host_exclusions :: proc(t: ^testing.T) {
 	h_key(f.view, "i", 34, 0)
 	snap, _ = editor.engine_vim_snapshot(&h.eng)
 	testing.expect_value(t, snap.mode, vim.Mode.Insert)
+	h_key(f.view, "\x1b", 53, 0)
+}
+
+// Vim status lifecycle on the windowless fixture: zero-size suspend/resume
+// without a draw, the f32-seam drag, toggling Vim off with an in-flight
+// ticket, register_frame status cancellation, and busy teardown pinning.
+@(test)
+test_native_vim_status_lifecycle :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true)
+	defer fixture_destroy(f)
+	h := f.h
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect(t, h.geometry_valid, "geometry tracked before suspend")
+	saved := h.metrics
+	// Zero-size resize suspends without any draw and invalidates geometry.
+	host_resize(nil, h, window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99})
+	testing.expect(t, !h.geometry_valid, "suspension invalidates tracked geometry")
+	// The view keeps its stale committed frame (stamp invalidated) but is
+	// suspended: no encode, caret hook, or overlay may use it until resume.
+	testing.expect(t, h.view.suspended && !metalview.geometry_fresh(&h.view, prepare_params(h.metrics)), "suspension suspends the view with an invalid stamp")
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.Suspended)
+	// Resume without a draw: fresh metrics reprepare and Vim dispatch works.
+	host_resize(nil, h, saved)
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect(t, h.geometry_valid, "geometry retracked after resume")
+	h_key(f.view, "i", 34, 0)
+	snap, _ := editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Insert)
+	h_key(f.view, "\x1b", 53, 0)
+
+	// An editor Down selects; a Drag at the exact f32-narrowed seam is in
+	// the bar and cancels capture, while a point beyond the window is not
+	// a bar hit and does not fail the host.
+	x1, top, hh, ok1 := point_of_offset(h, 1)
+	testing.expect(t, ok1, "geometry for offset 1")
+	ey := f64(top + hh * 0.5)
+	_, layout0, lerr0 := host_params(h, h.metrics)
+	testing.expect_value(t, lerr0, metalview.Error.None)
+	seam_y := f64(f32(layout0.editor.height))
+	testing.expect(t, status_bar_hit(layout0, 10, seam_y), "f32 seam point is in the bar")
+	testing.expect(t, !status_bar_hit(layout0, 10, layout0.logical.y + 50), "beyond-window point is not in the bar")
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = seam_y})
+	testing.expect(t, !h.view.adapter.dragging, "seam drag cancelled capture")
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x1) + 0.25, y = layout0.logical.y + 50})
+	testing.expect(t, !h.failed, "beyond-window drag did not fail the host")
+	h.mode = .Smoke
+
+	// Presenter lifecycle against the fixture renderer.
+	testing.expect_value(t, vs.init(&h.vim_bar, gt.renderer(&f.fixture), h.allocator), vs.Error.None)
+	h.up += {.Vim_Status}
+	defer {
+		if .Vim_Status in h.up {
+			vs.destroy(&h.vim_bar)
+			h.up -= {.Vim_Status}
+		}
+	}
+	_, layout, lerr := host_params(h, h.metrics)
+	testing.expect_value(t, lerr, metalview.Error.None)
+	vsnap, vpresent := editor.engine_vim_snapshot(&h.eng)
+	testing.expect(t, vpresent, "snapshot present for lifecycle")
+	ticket, perr := vs.prepare_bar(&h.vim_bar, 0, vsnap, vs.default_theme(), layout)
+	if !testing.expectf(t, perr == .None, "prepare lifecycle ticket: %v", perr) {return}
+	// Toggling Vim off does not strand the in-flight ticket: it still cancels.
+	testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, false), editor.Error.None)
+	testing.expect_value(t, vs.cancel(&h.vim_bar, ticket), vs.Error.None)
+	testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, true), editor.Error.None)
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+
+	// register_frame block failure cancels the status lease exactly once.
+	_, layout, _ = host_params(h, h.metrics)
+	vsnap, _ = editor.engine_vim_snapshot(&h.eng)
+	ticket2, perr2 := vs.prepare_bar(&h.vim_bar, 1, vsnap, vs.default_theme(), layout)
+	if !testing.expectf(t, perr2 == .None, "prepare register-failure ticket: %v", perr2) {return}
+	block_factory = no_block
+	bslot := free_slot(h)
+	reg := register_frame(h, bslot, {}, 42, h.metrics, nil, ticket2, true, {})
+	block_factory = real_block
+	testing.expect(t, !reg, "block failure rejects the frame")
+	cs := vs.cache_stats(&h.vim_bar)
+	testing.expect(t, cs.occupied_leases == 0 && cs.reader_bits == 0, "status lease cancelled on register failure")
+	h.failed = false
+
+	// Busy teardown: release_render with a live ticket pins host and presenter.
+	vsnap, _ = editor.engine_vim_snapshot(&h.eng)
+	ticket3, perr3 := vs.prepare_bar(&h.vim_bar, 2, vsnap, vs.default_theme(), layout)
+	if !testing.expectf(t, perr3 == .None, "prepare teardown ticket: %v", perr3) {return}
+	release_render(h)
+	testing.expect(t, h.failed && h.leaked, "busy status teardown fails and leaks")
+	testing.expect(t, .Vim_Status in h.up && .View in h.up, "presenter and view stay pinned")
+	// Test cleanup only: cancel the ticket, unpin, and destroy here so the
+	// fixture teardown owns the rest (the Hop controller already went away
+	// inside release_render, so its bit stays clear).
+	testing.expect_value(t, vs.cancel(&h.vim_bar, ticket3), vs.Error.None)
+	h.failed = false
+	h.leaked = false
+	testing.expect_value(t, vs.destroy(&h.vim_bar), vs.Error.None)
+	h.up -= {.Vim_Status}
+}
+
+// Equal-revision modal transitions (operator-pending `d`, Escape back to
+// Normal) change no document bytes but must still request damage: the
+// caret shape and the status pending run change at the same revision.
+@(test)
+test_native_vim_status_equal_revision_damage :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true)
+	defer fixture_destroy(f)
+	h := f.h
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	rev := editor.engine_revision(&h.eng)
+	before := h.vim_damage_requests
+	h_key(f.view, "d", 2, 0)
+	snap, _ := editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Operator_Pending)
+	testing.expect_value(t, editor.engine_revision(&h.eng), rev)
+	testing.expectf(t, h.vim_damage_requests > before, "operator-pending at an equal revision requested damage (%d -> %d)", before, h.vim_damage_requests)
+	before = h.vim_damage_requests
+	h_key(f.view, "\x1b", 53, 0)
+	snap, _ = editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Normal)
+	testing.expect_value(t, editor.engine_revision(&h.eng), rev)
+	testing.expectf(t, h.vim_damage_requests > before, "escape at an equal revision requested damage (%d -> %d)", before, h.vim_damage_requests)
+}
+
+// Caret clipping, hit boundary, and marked-underline intersection under Vim,
+// plus the hook-level paths on the windowless fixture (no native window, so
+// screen conversion itself is covered by the smoke; the clipping/boundary
+// predicates the hooks delegate to are asserted exactly here).
+@(test)
+test_native_vim_status_caret_hit_and_overlay :: proc(t: ^testing.T) {
+	// Half-open under Vim, inclusive legacy edges without Vim.
+	c := ui.Rect{left = 40, top = 10, width = 300, height = 150}
+	testing.expect(t, hit_inside_content(true, 40, 10, c), "top-left corner is inside")
+	testing.expect(t, hit_inside_content(true, 339, 159, c), "last interior point is inside")
+	testing.expect(t, !hit_inside_content(true, 340, 159, c), "right edge excluded under Vim")
+	testing.expect(t, !hit_inside_content(true, 339, 160, c), "bottom edge excluded under Vim")
+	testing.expect(t, !hit_inside_content(true, 39, 100, c), "gutter excluded under Vim")
+	testing.expect(t, hit_inside_content(false, 340, 159, c), "right edge included without Vim")
+	testing.expect(t, hit_inside_content(false, 339, 160, c), "bottom edge included without Vim")
+	testing.expect(t, !hit_inside_content(false, 341, 159, c), "beyond right edge excluded without Vim")
+	// Caret clipping: partial intersections shrink, empty ones fail.
+	x, y, w, hh, ok := caret_clip(30, 5, 30, 20, c)
+	testing.expect(t, ok && x == 40 && y == 10 && w == 20 && hh == 15, "caret clipped to content")
+	_, _, _, _, ok = caret_clip(340, 10, 10, 20, c)
+	testing.expect(t, !ok, "caret at the right edge clips to empty under Vim bounds")
+	_, _, _, _, ok = caret_clip(30, 5, 5, 4, c)
+	testing.expect(t, !ok, "caret wholly in the gutter clips to empty")
+	_, _, _, _, ok = caret_clip(100, 200, 10, 20, c)
+	testing.expect(t, !ok, "caret below the content clips to empty")
+
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true)
+	defer fixture_destroy(f)
+	h := f.h
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	// Live marked text in Insert: the underline is emitted while the mark
+	// is inside the committed upper pane.
+	h_key(f.view, "i", 34, 0)
+	ms := ns_string("にほん")
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "setMarkedText:selectedRange:replacementRange:", ms, NS._NSRange{3, 0}, H_NF)
+	ns_release(ms)
+	testing.expect(t, msync.composing(&h.sync), "mark is live")
+	quads: [MAX_OVERLAY_QUADS]gm.Quad
+	testing.expect_value(t, overlay_quads(h, quads[:]), 1)
+	// The caret hook reaches clipping with a live mark; without a native
+	// window screen conversion cannot complete, so it reports not-ok
+	// rather than a bogus rectangle.
+	_, _, cok := host_caret_hook(&h.sync, {}, 0, 9)
+	testing.expect(t, !cok, "caret hook without a native window reports not-ok")
+	// Suspension uncommits the content: the underline intersection is
+	// empty and no quad (hence no preserving pass) is produced.
+	saved := h.metrics
+	host_resize(nil, h, window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99})
+	testing.expect_value(t, overlay_quads(h, quads[:]), 0)
+	host_resize(nil, h, saved)
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect_value(t, overlay_quads(h, quads[:]), 1)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "unmarkText")
+	// Hit hook without a native view/window is a clean miss.
+	off, hok := host_hit_hook(&h.sync, {}, ime.Point{50, 30})
+	testing.expect(t, !hok && off == 0, "hit hook without a native window misses")
+	h_key(f.view, "\x1b", 53, 0)
+}
+
+// reveal_after_edit across its call sites shares one helper: under a
+// suspended refresh the edit lands (native insert through
+// host_sync_notify(.Edited)) but the viewport does not scroll; under a
+// failed (non-suspended) refresh the scroll is likewise skipped and a
+// live Vim key is rejected before dispatch; with fresh geometry the
+// reveal scrolls exactly to the caret.
+@(test)
+test_native_vim_status_reveal_and_failed_key :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true)
+	defer fixture_destroy(f)
+	h := f.h
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	saved := h.metrics
+	// A committed frame publishes the editor-pane height into the engine
+	// (scene adapter_commit); the windowless fixture never draws, so
+	// establish the same viewport height the shipping host would have.
+	// Without it the engine keeps its 600pt default and a 30-line insert
+	// legitimately reveals nothing in the 200pt window.
+	_, layout, lerr := host_params(h, h.metrics)
+	testing.expect_value(t, lerr, metalview.Error.None)
+	editor.engine_set_viewport_height(&h.eng, f32(layout.editor.height))
+	h_key(f.view, "i", 34, 0)
+	snap, _ := editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Insert)
+	// Suspend, then insert thirty lines natively: the edit happens through
+	// host_sync_notify(.Edited), but reveal is skipped under suspension.
+	host_resize(nil, h, window.Metrics{width = 0, height = 0, scale = 1, pixel_w = 0, pixel_h = 0, revision = 99})
+	lines := ns_string("\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n")
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "insertText:replacementRange:", lines, H_NF)
+	ns_release(lines)
+	testing.expect_value(t, editor.engine_scroll_top(&h.eng), f32(0))
+	// Resume: the same helper now reveals the caret at the document end.
+	host_resize(nil, h, saved)
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	reveal_after_edit(h)
+	testing.expect(t, editor.engine_scroll_top(&h.eng) > 0, "reveal scrolled to the caret after resume")
+	// Failed (non-suspended) refresh: reveal leaves the scroll untouched.
+	editor.engine_set_selection(&h.eng, document.Selection{anchor = 0, head = 0})
+	scrolled := editor.engine_scroll_top(&h.eng)
+	h.metrics.pixel_w = -1
+	reveal_after_edit(h)
+	testing.expect_value(t, editor.engine_scroll_top(&h.eng), scrolled)
+	// Failed key preparation: a live Vim key is rejected before dispatch
+	// (mode unchanged), not delivered against stale geometry.
+	h_key(f.view, "\x1b", 53, 0)
+	snap, _ = editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Insert)
+	// Fresh geometry restores dispatch and reveal toward the caret.
+	h.metrics = saved
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	reveal_after_edit(h)
+	testing.expect_value(t, editor.engine_scroll_top(&h.eng), f32(0))
+	h_key(f.view, "\x1b", 53, 0)
+	snap, _ = editor.engine_vim_snapshot(&h.eng)
+	testing.expect_value(t, snap.mode, vim.Mode.Normal)
+}
+
+// Abandonment retirement: a registered status ticket whose frame was never
+// committed is retired by drain_slots (not by toggle, edit or another
+// slot), freeing its slot and lease exactly once.
+@(test)
+test_native_vim_status_abandonment_retires :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true)
+	defer fixture_destroy(f)
+	h := f.h
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect_value(t, vs.init(&h.vim_bar, gt.renderer(&f.fixture), h.allocator), vs.Error.None)
+	h.up += {.Vim_Status}
+	defer {
+		if .Vim_Status in h.up {
+			vs.destroy(&h.vim_bar)
+			h.up -= {.Vim_Status}
+		}
+	}
+	_, layout, lerr := host_params(h, h.metrics)
+	testing.expect_value(t, lerr, metalview.Error.None)
+	slot := free_slot(h)
+	if !testing.expect(t, slot != nil, "a free slot") {return}
+	slot_index := -1
+	for i in 0..<MAX_SLOTS { if slot == &h.slots[i] { slot_index = i } }
+	snap, present := editor.engine_vim_snapshot(&h.eng)
+	testing.expect(t, present, "snapshot present")
+	ticket, perr := vs.prepare_bar(&h.vim_bar, slot_index, snap, vs.default_theme(), layout)
+	if !testing.expectf(t, perr == .None, "prepare abandonment ticket: %v", perr) {return}
+	// Emit on a scratch target so the ticket reaches Emitted, then register
+	// it through a real render frame like host_draw does.
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&f.fixture, &color, layout.pixels, .Private), gt.Status.Ok) {return}
+	defer testing.expect_value(t, gt.release_color(&color), gt.Status.Ok)
+	k: gt.Command
+	if !testing.expect_value(t, gt.begin(&f.fixture, &k, &color, layout.pixels), gt.Status.Ok) {return}
+	enc, ost := gt.open(&k, .Clear, gm.Clear_Color{0, 0, 0, 1})
+	testing.expect_value(t, ost, gt.Status.Ok)
+	stats, eerr := vs.emit(&h.vim_bar, ticket, enc, gt.target(&color))
+	testing.expect_value(t, eerr, vs.Error.None)
+	testing.expect(t, stats.visible > 0 && stats.draws == u64(stats.count), "scratch emit drew the bar")
+	testing.expect_value(t, gt.discard(&k), gt.Status.Ok)
+	frame: rf.Frame
+	if !testing.expect_value(t, rf.begin(&frame, &f.fixture, {1, 1}), gt.Status.Ok) {return}
+	defer rf.release(&frame)
+	testing.expect(t, register_frame(h, slot, {}, 77, h.metrics, frame.cmd, ticket, true, stats), "registered with status ticket")
+	cs := vs.cache_stats(&h.vim_bar)
+	testing.expect(t, cs.occupied_leases == 1, "registered ticket holds its lease")
+	// The submission number was never reached: abandonment retires it.
+	h.deferred_damage = false
+	drain_slots(h, 77)
+	testing.expect_value(t, intrinsics.atomic_load_explicit(&slot.state, .Acquire), SLOT_FREE)
+	cs = vs.cache_stats(&h.vim_bar)
+	testing.expect(t, cs.occupied_leases == 0 && cs.reader_bits == 0, "abandonment retired the status ticket")
+	testing.expect_value(t, h.pending_frames, 0)
+	testing.expect(t, h.deferred_damage, "abandonment retained damage")
+}
+
+// Combined editor + status-bar rendering through the production pass hook
+// on a real metalview.View encode, compared against the absent-bar
+// baseline (Vim off, full editor) on the same fixture: editor ink and the
+// marked underline survive above the seam in both, while the bar rows
+// carry border/background/badge only when present.
+combined_ink_above :: proc(img: []u8, w, seam: int) -> int {
+	n := 0
+	for y in 10..<seam {
+		for x in 0..<w {
+			if !vspx_near(vspx_pixel(img, w, x, y), {0, 0, 0, 1}) {n += 1}
+		}
+	}
+	return n
+}
+
+combined_underline_ink :: proc(img: []u8, w, seam: int) -> int {
+	n := 0
+	for y in 0..<seam {
+		for x in 0..<w {
+			if vspx_near(vspx_pixel(img, w, x, y), UNDERLINE_RGBA) {n += 1}
+		}
+	}
+	return n
+}
+
+combined_select_first_line :: proc(t: ^testing.T, h: ^Host) {
+	x1, top, hh, ok1 := point_of_offset(h, 1)
+	testing.expect(t, ok1, "geometry for offset 1")
+	x2, _, _, ok2 := point_of_offset(h, 5)
+	testing.expect(t, ok2, "geometry for offset 5")
+	ey := f64(top + hh * 0.5)
+	h.mode = .Edit
+	host_pointer(nil, h, window.Pointer{kind = .Down, x = f64(x1) + 0.25, y = ey})
+	host_pointer(nil, h, window.Pointer{kind = .Drag, x = f64(x2) + 0.25, y = ey})
+	h.mode = .Smoke
+}
+
+combined_render :: proc(t: ^testing.T, f: ^Fixture, ticket: vs.Ticket, with_bar: bool) -> ([]u8, vs.Emit_Stats, bool) {
+	h := f.h
+	size := [2]int{h.metrics.pixel_w, h.metrics.pixel_h}
+	color: gt.Color
+	if !testing.expect_value(t, gt.make_color(&f.fixture, &color, size, .Private), gt.Status.Ok) {return nil, {}, false}
+	defer testing.expect_value(t, gt.release_color(&color), gt.Status.Ok)
+	k: gt.Command
+	cmd_done := false
+	defer if !cmd_done { gt.discard(&k) }
+	if !testing.expect_value(t, gt.begin(&f.fixture, &k, &color, size), gt.Status.Ok) {return nil, {}, false}
+	pass, pst := gt.pass(&k, .Clear)
+	if !testing.expect_value(t, pst, gt.Status.Ok) {return nil, {}, false}
+	ctx: Status_Hook_Context
+	if with_bar {
+		_, layout, lerr := host_params(h, h.metrics)
+		testing.expect_value(t, lerr, metalview.Error.None)
+		ctx = Status_Hook_Context{presenter = &h.vim_bar, ticket = ticket, logical = layout.logical, pixels = layout.pixels}
+		testing.expect_value(t, metalview.set_pass_hook(&h.view, status_hook, rawptr(&ctx)), metalview.Error.None)
+	}
+	tok, err := metalview.encode(&h.view, gt.handle(&k), pass, gt.target(&color))
+	if with_bar {
+		testing.expect_value(t, metalview.clear_pass_hook(&h.view), metalview.Error.None)
+	}
+	if !testing.expect_value(t, err, metalview.Error.None) {return nil, {}, false}
+	if with_bar {
+		testing.expect(t, ctx.called && ctx.err == .None, "status hook emitted inside the combined encode")
+		testing.expect_value(t, vs.register(&h.vim_bar, ticket), vs.Error.None)
+	}
+	// Marked underline in its own preserving pass, as host_draw does.
+	quads: [MAX_OVERLAY_QUADS]gm.Quad
+	if n := overlay_quads(h, quads[:]); n > 0 {
+		oenc := gm.begin_preserving(gt.handle(&k), pass, gt.target(&color))
+		if testing.expect(t, oenc != nil, "overlay encoder opens") {
+			gm.emit_quads(gt.renderer(&f.fixture), oenc, {h.metrics.width, h.metrics.height}, {h.metrics.pixel_w, h.metrics.pixel_h}, quads[:n], nil)
+			gm.end_overlay(oenc)
+		}
+	}
+	if !testing.expect_value(t, gt.stage_bgra(&k, size), gt.Status.Ok) {return nil, {}, false}
+	if !testing.expect_value(t, gt.commit(&k), gt.Status.Ok) {return nil, {}, false}
+	st := gt.wait(&k)
+	for st == .Pending {st = gt.wait(&k)}
+	if !testing.expect_value(t, st, gt.Status.Ok) {return nil, {}, false}
+	metalview.frame_complete(&h.view, tok, true)
+	if with_bar {
+		testing.expect_value(t, vs.retire(&h.vim_bar, ticket), vs.Error.None)
+	}
+	img, tst := gt.take_bgra(&k)
+	if !testing.expect_value(t, tst, gt.Status.Ok) {return nil, {}, false}
+	testing.expect_value(t, gt.close(&k), gt.Status.Ok)
+	cmd_done = true
+	return img, ctx.stats, true
+}
+
+@(test)
+test_native_vim_status_combined_pixels :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	cls := hop_test_class(t)
+	f := fixture_make(t, cls, true)
+	defer fixture_destroy(f)
+	h := f.h
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	testing.expect_value(t, vs.init(&h.vim_bar, gt.renderer(&f.fixture), h.allocator), vs.Error.None)
+	h.up += {.Vim_Status}
+	defer {
+		if .Vim_Status in h.up {
+			vs.destroy(&h.vim_bar)
+			h.up -= {.Vim_Status}
+		}
+	}
+	theme := vs.default_theme()
+	w := h.metrics.pixel_w
+	// Absent baseline: Vim off, full-height editor, no hook.
+	testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, false), editor.Error.None)
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	combined_select_first_line(t, h)
+	base_img, _, bok := combined_render(t, f, {}, false)
+	if !bok {return}
+	defer delete(base_img)
+	_, layout, lerr := host_params(h, h.metrics)
+	testing.expect_value(t, lerr, metalview.Error.None)
+	// Absent bar: the split seam is the full pixel height, not inside it.
+	testing.expect(t, !layout.present && layout.seam == h.metrics.pixel_h, "baseline split has no bar")
+
+	// Present: Vim on (fresh Normal), selection re-extended, marked text
+	// in Insert, reduced editor pane, bar emitted in the same pass.
+	testing.expect_value(t, editor.engine_set_vim_enabled(&h.eng, true), editor.Error.None)
+	testing.expect_value(t, refresh_geometry(h), metalview.Error.None)
+	combined_select_first_line(t, h)
+	h_key(f.view, "i", 34, 0)
+	ms := ns_string("にほん")
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "setMarkedText:selectedRange:replacementRange:", ms, NS._NSRange{3, 0}, H_NF)
+	ns_release(ms)
+	testing.expect(t, msync.composing(&h.sync), "mark live for combined render")
+	_, layout, lerr = host_params(h, h.metrics)
+	testing.expect_value(t, lerr, metalview.Error.None)
+	testing.expect(t, layout.present, "bar present for combined render")
+	seam := layout.seam
+	testing.expect(t, seam > 0 && seam < h.metrics.pixel_h, "present split seam inside target")
+	snap, present := editor.engine_vim_snapshot(&h.eng)
+	testing.expect(t, present, "snapshot present for combined render")
+	ticket, perr := vs.prepare_bar(&h.vim_bar, 0, snap, theme, layout)
+	if !testing.expectf(t, perr == .None, "prepare combined ticket: %v", perr) {return}
+	img, stats, cok := combined_render(t, f, ticket, true)
+	if !cok {return}
+	defer delete(img)
+	intrinsics.objc_send(nil, (^NS.Object)(f.view), "unmarkText")
+
+	testing.expect(t, combined_ink_above(base_img, w, seam) > 0, "baseline editor ink above the seam")
+	testing.expect(t, combined_ink_above(img, w, seam) > 0, "combined editor ink above the seam")
+	testing.expect(t, combined_underline_ink(img, w, seam) > 0, "combined underline above the seam")
+	// Bar rows: border at the seam, theme background at the bottom, badge
+	// ink; the baseline keeps the clear color at the bottom instead.
+	testing.expect_value(t, stats.seam, seam)
+	testing.expect(t, stats.badge && stats.visible > 0, "combined frame emitted the badge bar")
+	testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, seam), theme.border), "combined border row at the seam")
+	testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, h.metrics.pixel_h - 1), theme.background), "combined background at the bottom")
+	testing.expect(t, !vspx_near(vspx_pixel(base_img, w, w / 2, h.metrics.pixel_h - 1), theme.background), "baseline bottom is not the bar background")
+	badge, bfound := vspx_find_run(stats, .Badge)
+	testing.expect(t, bfound, "combined badge run present")
+	if bfound {
+		_, bink := vspx_cell_counts(img, w, badge.scissor, theme.badge_bg, theme.badge_text)
+		testing.expect(t, bink > 0, "combined badge has glyph ink")
+	}
+	// No bleed: the row above the seam is not the border color across the bar.
+	testing.expect(t, vspx_near(vspx_pixel(img, w, w / 2, seam - 1), {0, 0, 0, 1}) || !vspx_near(vspx_pixel(img, w, w / 2, seam - 1), theme.border), "no border bleed above the seam")
 	h_key(f.view, "\x1b", 53, 0)
 }

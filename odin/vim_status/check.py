@@ -19,14 +19,29 @@ ODIN_TEST_COUNTS = (23, 24)
 MUTANT_NAMES = ('search-backward-prefix', 'split-quarter-edge', 'lease-release-generation',
                 'cache-find-scale', 'suffix-pen-clamp', 'bounded-text-control-space',
                 'seam-rounding', 'victim-reader-protection', 'admission-publish-before-callback',
-                'utf8-suffix-cut', 'lease-generation-reuse')
+                'utf8-suffix-cut', 'lease-generation-reuse', 'editor-status-stats-drop',
+                'editor-actual-emission-drop', 'editor-equal-revision-damage-drop',
+                'bar-background-fill-swap')
 PIXEL_TESTS = ('test_vim_status_bar_pixels', 'test_vim_status_bar_pixels_narrow',
                'test_vim_status_bar_pixels_prompt_custom_and_baseline',
                'test_vim_status_bar_pixels_scales',
                'test_vim_status_bar_pixels_unchanged_zero_churn',
                'test_vim_status_bar_pixels_bounded_cache_stress',
                'test_vim_status_bar_pixels_too_large_fallbacks',
-               'test_vim_status_bar_pixels_duplicate_sharing_and_stale')
+               'test_vim_status_bar_pixels_duplicate_sharing_and_stale',
+               'test_vim_status_bar_pixels_independent_ink_mask',
+               'test_vim_status_bar_pixels_edges',
+               'test_vim_status_bar_pixels_roles_and_gaps')
+# Windowless native-host Vim tests (odin/mac/hop_native_test.odin). They run
+# inside test:mac, but only this separately filtered exact-count slice proves
+# each named test executed rather than merely compiling.
+HOST_TESTS = ('test_native_vim_status_host_exclusions', 'test_native_vim_status_lifecycle',
+              'test_native_vim_status_caret_hit_and_overlay',
+              'test_native_vim_status_reveal_and_failed_key',
+              'test_native_vim_status_equal_revision_damage',
+              'test_native_vim_status_abandonment_retires',
+              'test_native_vim_status_combined_pixels')
+PASS_HOOK_TESTS = ('test_pass_hook_real_encode',)
 QUINT_WITNESSES = ('sharingAndStale', 'editFailureAndRetire',
                    'oldFramePreservesDamage', 'outOfOrderPublication',
                    'cancelPhases', 'stalePreparation', 'generationExhaustion',
@@ -126,15 +141,22 @@ def command_timeout(stage, cmd):
     # independent Quint runs. Keep individual window smoke deadlines intact.
     if stage == 'native' and cmd == ['mise', 'run', 'test:mac']:
         return 900
-    return 600 if stage == 'mutations' else 180
+    return 900 if stage == 'mutations' else 180
 
 
-def pixel_suite_passed(text):
-    # Only the filtered pixel executable can supply this evidence. Other
+def suite_passed(text, count):
+    # Only a filtered executable slice can supply this evidence. Other
     # test:mac prerequisites may independently have a suite of this size.
     summaries = re.findall(r'^Finished .*$', text, re.MULTILINE)
-    return len(summaries) == 1 and bool(re.fullmatch(
-        r'Finished %d tests in \S+\. All tests were successful\.' % len(PIXEL_TESTS), summaries[0]))
+    if len(summaries) != 1:
+        return False
+    if count == 1:
+        return bool(re.fullmatch(r'Finished 1 test in \S+\. The test was successful\.', summaries[0]))
+    return bool(re.fullmatch(
+        r'Finished %d tests in \S+\. All tests were successful\.' % count, summaries[0]))
+
+def pixel_suite_passed(text):
+    return suite_passed(text, len(PIXEL_TESTS))
 
 # Backwards-compatible name for the earlier two-test pixel pair.
 pixel_pair_passed = pixel_suite_passed
@@ -239,15 +261,25 @@ def main():
                              '-define:ODIN_TEST_RANDOM_SEED=12345',
                              '-define:ODIN_TEST_NAMES=' + ','.join('main.' + n for n in PIXEL_TESTS),
                              '-out:' + str(out / 'native-status-pixels')])
+            commands.append(['mise', 'exec', '--', 'odin', 'test', 'odin/mac', '-vet',
+                             '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                             '-define:ODIN_TEST_RANDOM_SEED=12345',
+                             '-define:ODIN_TEST_NAMES=' + ','.join('main.' + n for n in HOST_TESTS),
+                             '-out:' + str(out / 'native-status-host')])
+            commands.append(['mise', 'exec', '--', 'odin', 'test', 'odin/metalview', '-vet',
+                             '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                             '-define:ODIN_TEST_RANDOM_SEED=12345',
+                             '-define:ODIN_TEST_NAMES=' + ','.join('metalview.' + n for n in PASS_HOOK_TESTS),
+                             '-out:' + str(out / 'native-pass-hook')])
         else:
             commands = [['mise', 'run', task] for task in
                         ('test:vim-route', 'smoke:mac', 'smoke:mac-vim', 'smoke:mac-hop')]
         metadata['commands'][stage] = commands
         metadata['command_statuses'][stage] = []
         status = 0
-        pixels_ok = False
+        native_slices = {}
         with log.open('w+') as f:
-            for cmd in commands:
+            for index, cmd in enumerate(commands):
                 f.write('$ ' + ' '.join(cmd) + '\n'); f.flush()
                 try:
                     env = dict(os.environ)
@@ -258,9 +290,9 @@ def main():
                         f.write('MTL_DEBUG_LAYER=1\n'); f.flush()
                     start = f.tell()
                     rc = run_bounded(cmd, f, env, command_timeout(stage, cmd))
-                    if stage == 'native' and cmd == commands[-1]:
+                    if stage == 'native':
                         f.seek(start)
-                        pixels_ok = rc == 0 and pixel_suite_passed(f.read())
+                        native_slices[index] = (rc, f.read())
                         f.seek(0, os.SEEK_END)
                 except OSError as exc:
                     f.write(str(exc) + '\n'); rc = 127
@@ -279,10 +311,18 @@ def main():
                     with log.open('a') as f:
                         f.write('FAIL: missing mutation-control marker: ' + marker + '\n')
         if stage == 'native':
-            if not pixels_ok:
-                status = 1
-                with log.open('a') as f:
-                    f.write('FAIL: GPU status-bar pixel tests did not pass as the reviewed suite\n')
+            # Slice indices follow the native command list above:
+            # 2 = filtered pixel suite, 3 = filtered host suite,
+            # 4 = filtered metalview pass-hook real-encode test.
+            filtered = ((2, len(PIXEL_TESTS), 'GPU status-bar pixel tests did not pass as the reviewed suite'),
+                        (3, len(HOST_TESTS), 'native Vim host tests did not pass as the reviewed suite'),
+                        (4, len(PASS_HOOK_TESTS), 'metalview real-encode pass-hook test did not pass as the single reviewed test'))
+            for index, count, message in filtered:
+                rc, text = native_slices.get(index, (1, ''))
+                if rc != 0 or not suite_passed(text, count):
+                    status = 1
+                    with log.open('a') as f:
+                        f.write('FAIL: ' + message + '\n')
         if stage == 'editor':
             if not re.search(r'smoke-vim status bar rendered: uploads=[1-9]', diagnostics):
                 status = 1

@@ -173,6 +173,7 @@ Host :: struct {
 	frames_encoded:  int,
 	frames_ok:       int,
 	frame_errors:    int,
+	vim_damage_requests: int, // equal-revision damage from vim_key_down_inner, windowless fixtures included
 	last_seq:        u32,
 	completed:       [COMPLETED_RING]Completed,
 	completed_n:     int,
@@ -511,7 +512,7 @@ host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	h.have_metrics = true
 	if .View in h.up {
 		p, _, err := host_params(h, m)
-		if err == .Suspended { _ = metalview.prepare(&h.view, p) }
+		if err == .Suspended { h.geometry_valid = false; _ = metalview.prepare(&h.view, p) }
 	}
 	invalidate_input_context(h)
 	request_damage(h) // composition is preserved across a resize

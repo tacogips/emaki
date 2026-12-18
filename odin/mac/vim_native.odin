@@ -194,6 +194,7 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, 
 		invalidate_input_context(h)
 	}
 	vim_refresh_status(h)
+	h.vim_damage_requests += 1
 	request_damage(h) // modal presentation (shape, prompt, pending) can change at an equal revision
 }
 
