@@ -48,8 +48,10 @@ evidence. Run the commands from the repository root with mise enabled.
 | Integrated revision | Independent check and review | Open application work |
 |---|---|---|
 | `eb43be3` | `python3 -B .riela/workflows/document-host/verify.py` ran 155 commands in 12 groups on `83cc014`. See `document-host-workflow.log` and [Neon's review](../../odin/document_host/review.md). | Exercise the host in an application across split-pane suspension, zoom, resize and IME replacement. |
-| `3911d42` | `python3 -B .riela/workflows/space-core/verify.py --prove` establishes the design hashes. Run it again without `--prove` to check the package. The merged run in `space-core-verify.log` audited 25 Lean theorems, replayed 100 Quint traces and passed 74 tests in each build mode. See [Neon's review](../../odin/space/review.md). | Bind editable panels to planes and check composition, capture and save/load. Verify depth, alpha, resource retirement and native presentation separately in Gekko and its Emaki consumer. |
+| `3911d42` | `python3 -B .riela/workflows/space-core/verify.py --prove` establishes the design hashes. Run it again without `--prove` to check the package. The merged run in `space-core-verify.log` audited 25 Lean theorems, replayed 100 Quint traces and passed 74 tests in each build mode. See [Neon's review](../../odin/space/review.md). | Panel binding and editing are covered in the following stage. Verify depth, alpha, resource retirement and native presentation separately in Gekko and its Emaki consumer. |
+| `5341fcb` | Run `python3 -B .riela/workflows/space-editor/verify.py --prove` followed by the same command without `--prove`. Require `passed` to be true in both outputs. The merged run audited 18 Lean theorems, passed 100 tests and the consumer in each build mode, replayed 100 Quint traces and rejected a missing body inset between passing controls. See [the editor review](../../odin/space_editor/review.md). | Input routing, composition, capture and save/load were exercised headlessly. Verify projected document pixels, cache retirement, native keyboard and IME placement on macOS. |
 | `ef02541` | On `cf39bf5`, `python3 -B .riela/workflows/video-pass/verify.py` passed all ten groups. The [composition review](../../odin/video_pass/review.md) and [implementation](../../odin/video_pass/implementation.md) cover the shared Gekko encoder, ordered callbacks, readback and ownership. The merge added only reader evidence tests and checks. All nine tests in `tests/reading_session/test_native_evidence.py` passed on the merge. | Verify the live editor on macOS. Play and seek inline, check that controls and IME input remain usable, then remove the video and close while a frame is pending. Check that delayed completion releases resources exactly once. |
+| `65044bb` | On `675171c`, run `python3 -B .riela/workflows/audio-tail/verify.py --prove` and repeat without `--prove`. See `audio-tail-verify.log` and [the review](../../odin/media_playback/audio_tail/review.md). All 52 media checks passed, including 41 Lean theorems, 2,020 vectors and 17 directed and 100 random Quint traces. The one-second video ended independently of the 2.2-second audio track. Seeking back to the final frame returned the expected pixels. | The fixture checks track timing and video output. Verify interrupted reads, frame retirement and inline controls through the live editor separately. |
 
 The review commits describe the checked source revisions. Recheck the
 latest consumer pins and the repository suite before release.
@@ -113,6 +115,11 @@ requires a completed step followed by a persisted wall-clock failure for the
 same session and an unchanged workflow definition. It starts the pending
 step in a new session. If review or acceptance was next, it re-runs verify
 first. Logs and per-session claims live under .raven/continue-<workflow>.
+The monitor records handoffs in `monitor.log` there before it writes to
+the terminal. A disconnected progress pipe does not interrupt the next
+launch. If a session directory exists without a run log, inspect the live
+writer and session store before restarting. An empty directory alone does
+not establish whether a command ran.
 A cancellation, ordinary failure, incomplete log or changed definition
 requires inspection. A successful restart alone never authorizes a merge.
 Stop the monitor before manually replacing the writer.

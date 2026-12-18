@@ -1,5 +1,12 @@
+import json
+import os
+from pathlib import Path
+import subprocess
 import unittest
-from riela_continue import restart
+from unittest.mock import patch
+
+from raven_workflow import scratch_run
+from riela_continue import follow, restart
 
 
 def expired(entry):
@@ -58,6 +65,43 @@ class Continuation(unittest.TestCase):
                 self.assertIsNone(restart("flow", items))
         self.assertIsNone(restart("flow", expired("unknown")))
         self.assertIsNone(restart("flow", expired("test")[:-1]))
+
+
+class Follow(unittest.TestCase):
+    def test_disconnected_progress_pipe_does_not_strand_a_claim(self):
+        with scratch_run() as directory:
+            original = Path.cwd()
+            os.chdir(directory)
+            try:
+                workflow = Path(".riela/workflows/flow")
+                workflow.mkdir(parents=True)
+                (workflow / "workflow.json").write_text(json.dumps({
+                    "workflowId": "flow", "loop": {"kind": "design-implement-review"},
+                    "steps": [{"id": "verify"}, {"id": "review"}],
+                }))
+                Path(".raven").mkdir()
+                log = Path(".raven/previous.jsonl").resolve()
+                log.write_text("".join(json.dumps(e) + "\n" for e in expired("review")))
+                info = [f"n{Path.cwd()}\nn{log}\n", "riela workflow run flow"]
+
+                def launch(cmd, stdout, stderr):
+                    self.assertEqual(cmd[:6], ["riela", "workflow", "run", "flow", "--entry-step", "verify"])
+                    stdout.write('{"status":"completed"}\n')
+                    return subprocess.CompletedProcess(cmd, 0)
+
+                with patch("riela_continue.subprocess.check_output", side_effect=info), \
+                     patch("riela_continue.os.kill", side_effect=ProcessLookupError), \
+                     patch("riela_continue.subprocess.run", side_effect=launch) as run, \
+                     patch("builtins.print", side_effect=[None, BrokenPipeError()]):
+                    with self.assertRaises(SystemExit) as end:
+                        follow("flow", 333)
+                self.assertEqual(end.exception.code, 0)
+                run.assert_called_once()
+                state = Path(".raven/continue-flow")
+                self.assertEqual(json.loads((state / "flow-session-9/run.jsonl").read_text())["status"], "completed")
+                self.assertIn("continuing flow-session-9 verify", (state / "monitor.log").read_text())
+            finally:
+                os.chdir(original)
 
 
 class LocalTimeout(unittest.TestCase):

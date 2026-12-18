@@ -275,6 +275,17 @@ editor_movie_play_seek_and_retire :: proc(t: ^testing.T) {
 			when vs.COUNTERS {testing.expect_value(t, vs.counters().tickets_live, u64(0))}
 			when pb.COUNTERS {
 				after := pb.counters()
+				// A route label alone cannot detect a redundant upload. Each
+				// trial imports one 64x64 frame, including the withdrawn edit.
+				copies := u64(0) if mode == .Prefer_Native else u64(1)
+				wrappers := 1 - copies
+				testing.expect_value(t, after.wrapper_made, counts.wrapper_made + wrappers)
+				testing.expect_value(t, after.wrapper_released, counts.wrapper_released + wrappers)
+				testing.expect_value(t, after.upload_made, counts.upload_made + copies)
+				testing.expect_value(t, after.upload_released, counts.upload_released + copies)
+				testing.expect_value(t, after.upload_calls, counts.upload_calls + copies)
+				testing.expect_value(t, after.upload_bytes, counts.upload_bytes + copies * 64 * 64 * 4)
+				testing.expect_value(t, after.base_reads, counts.base_reads + copies)
 				testing.expect(t, after.encoder_begins == counts.encoder_begins+1 && after.encoder_ends == counts.encoder_ends+1)
 				testing.expect(t, after.command_retained == counts.command_retained+1 && after.command_released == counts.command_released+1)
 				testing.expect(t, after.draw_requests == counts.draw_requests+1 && after.draw_calls == counts.draw_calls+1)
