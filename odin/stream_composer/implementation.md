@@ -1,3 +1,302 @@
+## Native smoke phases 7-8: arm-before-resize race and dead terminal case
+
+The integrated check (`.raven/stream-composer.btsxdmux`, log
+`.raven/stream-composer-check.log`, exit 1) passed lean, vectors, quint,
+replay, debug, speed and deps, then failed the window smoke's `vim`
+consumer at `Code phases 7 ... presented 9 ... closed true` with
+`waiting for active responder true true true` in `vim.err`. Two defects
+in the standalone probe (`example/main.odin` only; no production
+composer, Quint, Lean or replay observable changed):
+
+- **Phase 7 could stall forever in the resize await.** Phase 7 called
+  `win.resize_content_by` first and only afterwards seeded
+  `seen_w/seen_h` with the pre-resize size and armed `await_resize`.
+  AppKit delivers the resize synchronously inside `setContentSize`, and
+  the resulting frame cycle can publish the new metrics through
+  `on_resize` (setting `seen` to the target) before phase 7 resumes;
+  the later seed then overwrote the published size with the stale
+  baseline, and because the metrics were already published no later
+  `on_resize` ever corrected it, so `resize_reached` never held. Phase 7
+  now records the target, seeds `seen`, and arms `await_resize` BEFORE
+  requesting the resize, so a synchronous publish is retained. The
+  tick-bound failure now also prints a `probe stall` line (phase, shown,
+  presented/restore sequences, await flag, seen/target sizes) so a
+  remaining stall names its layer in the smoke stderr.
+- **The phase-8 case was unreachable.** `advance` began with
+  `if h.phase >= 8 {return true}`, so the terminal geometry case could
+  never run; the earlier `probe_complete` (`phase > 8`) and
+  `restore_frame_wait_and_completed_probe` fixes therefore never fired,
+  and `run` required `phase == 8`. The guard is now `h.phase > 8`
+  (phase 9 completed is terminal), `run` requires `phase == 9`, and
+  `completed_probe_is_terminal` pins phase 9. The checker terminal
+  control (`terminal_probe_control`) and its unit expectations moved
+  from got 9/10 to got 10/11, and `test_multiline_phase7_fixes` now
+  audits the guard, the phase-9 success requirement, the terminal
+  test, and the seed/arm-before-request ordering, including reversion
+  controls for arming after the resize request.
+
+Foreground evidence under `.raven/sc-phase8-fix/`:
+
+- Phase-7/restore-wait audit: `test_multiline_phase7_fixes.py` exit 0,
+  11 tests.
+- Example package: `odin test odin/stream_composer/example` with memory
+  tracking exit 0, 6 tests; `odin check -vet` exit 0
+  (`example-check.log`); `odin build` of the consumer exit 0
+  (`out/app`, `app-build.log`).
+- Mocked terminal control unit test exit 0
+  (`test_terminal_control_rejects_unrelated_failures`, 58s). The real
+  `terminal_probe_control` clean/mutant/restored runs behave exactly
+  as required (mutant errors `expected h.phase to be 9, got 10` and
+  `got 11`, `terminal-stage/`); it returns False in this sandbox only
+  because the control's diagnostic scan rejects the sandbox-only
+  `mise WARN` cache line also present in the clean log.
+- No native window result is claimed from this worker (the bundle
+  aborts in the sandbox; unsandboxed execution is denied here). The
+  verify host re-runs the smoke: phase 7 can no longer lose a
+  synchronous resize publish, and phase 8 now actually runs its
+  geometry probe and completes at phase 9.
+
+Source sha256: `example/main.odin`
+f7938ba37464527d111c79ee70fc805545a9077cd0f36876a3cd82c3fa377d45;
+`example/main_test.odin`
+2dddc7754c782fc6327151549e7b6372099dea788bf39eba67f442c3796fa983;
+`check.py`
+93166cbe02e4a250d20907b25ef604e735b34f588de5fb7f791b713b781778a2;
+`tests/test_check.py`
+8baeb1918361d8488970dcebdf7e8ce547505edb0d010596b175d1ca005ffdbe;
+`tests/test_multiline_phase7_fixes.py`
+4e0d2dcc90805102fd130a3e3de450318bb585fdfc79916058adbe1b7cc6d8ba.
+
+## Native smoke phase 8: restore-frame wait stall
+
+The integrated check (`.raven/stream-composer.uj9fv3cu`, log
+`.raven/stream-composer-check.log`, exit 1) passed lean, vectors, quint,
+replay, debug, speed, deps and all 68 native tests, then failed the
+window smoke's `vim` consumer: `vim.out` ended at `Code phases 8 ...
+presented 11 ... closed true destroy None leaks 0 bad_frees 0` with no
+`NATIVE_OK vim`, and `vim.err` carried the tick-bound diagnostic
+`waiting for active responder true true true` beside the Metal notice,
+which the stderr gate rejects. The resize await from the previous
+section holds; phases 0-7 completed (three `IME_GEOMETRY_OK` lines).
+
+Phase 8 was unreachable, not failing. The await takes
+`restore_sequence = h.sequence` (the last encoded frame) at the tick
+that first sees the resized metrics, by which time that frame may
+already be presented. Phase 8 requires `presented_sequence >
+restore_sequence`, but the only display request after the await is the
+one at the end of that `advance` call, which coalesces with the
+in-flight frame; no post-restore frame is ever requested, so the probe
+stalls until tick 300 fails it — even though its own diagnostics report
+key window, first responder and active app all true. The old
+same-tick resize check set the restore point before the resize frame
+was encoded, so that frame itself satisfied phase 8; the await moved
+the restore point past it.
+
+`tick` now keeps requesting a display while
+`awaiting_restore_frame(h)` holds (`phase == 8 && presented_sequence <=
+restore_sequence`), before the `ready_to_advance` check, so a
+post-restore frame is always requested until one presents. A completed
+probe (`probe_complete`, `phase > 8` after the phase-8 case requests
+close) returns from `tick` before the tick bound, matching the
+`advance` guard's stated intent that a completed probe remains
+completed until `close_window` invalidates the timer. The strict
+post-restore requirement is unchanged; no production composer, Quint
+or replay observable changed. The new
+`restore_frame_wait_and_completed_probe` example test covers the wait
+predicate at, below and past the restore point, non-phase-8 exclusion,
+and completion only past phase 8; the example inventory is now 6, with
+checker and audit count expectations updated in step and tick-wait
+source-shape controls (including reversion rejection) added to
+`test_multiline_phase7_fixes.py`.
+
+Foreground evidence under `.raven/sc-restore-wait/`:
+
+- Phase-7/restore-wait audit: `test_multiline_phase7_fixes.py` exit 0,
+  11 tests (`unit-multiline.log`).
+- Example package: `odin test odin/stream_composer/example` with memory
+  tracking exit 0, 6 tests (`example-test.log`); `odin check -vet`
+  exit 0 (`example-check.log`).
+- GPU-fix audit exit 0, 6 tests (`unit-gpu.log`); the build-stage
+  inventory test in `test_check` exit 0 (`unit-counts.log`).
+- Standalone `--replay-stage` exit 0 (`replay-stage.log`, evidence
+  `replay-evidence/`), confirming no Quint/replay observable moved.
+- No native window result is claimed from this worker (no Metal device
+  in the sandbox; LaunchServices refuses the bundle here). The verify
+  host re-runs the smoke; phase 8 now keeps requesting display until
+  its post-restore frame presents instead of stalling to the tick
+  bound.
+
+Source sha256: `example/main.odin`
+c5ce55429747847589e81bbba4218c572b9851a99c597335316d296b936c46f4;
+`example/main_test.odin`
+f61650ec5880f9952eb9de513113f3e0a72f023da5fd61e5b5ad936b808e068f;
+`check.py`
+9341ce5f01b94a6405d962c41760394cf405a4bec000d21c4b34ac617e8f2199;
+`tests/test_check.py`
+f8f97e53e6e1bec9f1a6ae32f4cc939b0e6de76aeb77c6c370df810bba942a02;
+`tests/test_gpu_test_fixes.py`
+17cc77e29314a4d5ff33e2724ff27cbb7c45932a2dc01f9e131d17a8cd3d651c;
+`tests/test_multiline_phase7_fixes.py`
+57ffb5673aa64dc4d66876c4748a26d17f29caafca58763b43150eb0fbe21ab4;
+`surface.md`
+29e0e6034270c238d9577846c63d768b31108344161b0c138637e55cf3859678.
+
+## Native smoke phase 7: asynchronous resize await
+
+The integrated check (`.raven/stream-composer.s_wee0cj`, log
+`.raven/stream-composer-check.log`, exit 1) passed lean, vectors, quint,
+replay, debug, speed, deps and all 68 native tests, then failed the window
+smoke's `vim` consumer at phase 7's resize step: `resize failed 721 721`
+(native/smoke/vim.err), with the consumer otherwise presenting 9 frames and
+closing cleanly. The multiline commit and wheel-lock fixes below hold;
+the remaining defect was the probe's synchronous resize assumption.
+
+`win.resize_content_by` calls `setContentSize`, which only marks window
+geometry stale. `win.current_metrics` returns the cached metrics that
+`window_publish_metrics` updates during the next frame cycle, so reading
+it later in the same timer tick deterministically returns the pre-resize
+size. The example now registers an `on_resize` hook recording the
+published width/height, requests the resize with targets
+`(m7.width-60, m7.height-40)` seeded from the stale baseline, and stays
+in phase 7 (`return true` without advancing) until
+`resize_reached(seen, target)` holds within the Gekko demo's half-point
+snap tolerance. Only then does it set `restore_sequence`, so phase 8
+still requires a frame presented after the resized frame. This mirrors
+the demo's await-resize stage and the existing phase 5/6 restore pattern.
+No production composer, Quint or replay observable changed; the defect
+was only in the standalone consumer. The new
+`resize_wait_requires_target_metrics` example test covers exact and
+snapped targets plus stale, single-axis and zero-baseline misses; the
+example inventory is now 5, with checker and audit count expectations
+updated in step and resize-await source-shape controls (including
+reversion rejection) added to `test_multiline_phase7_fixes.py`.
+
+Foreground evidence under `.raven/sc-resize-fix/`:
+
+- Phase-7 audit: `test_multiline_phase7_fixes.py` exit 0, 9 tests
+  (`unit-multiline.log`).
+- Example package: `odin test odin/stream_composer/example` with memory
+  tracking exit 0, 5 tests (`example-test.log`); `odin check -vet`
+  exit 0 (`example-check.log`).
+- GPU-fix audit exit 0, 6 tests (`unit-gpu.log`); the three inventory
+  tests in `test_check.py` exit 0 (`unit-counts.log`, 65s; the `FAIL:`
+  lines inside are the expected mocked-stage rejection diagnostics).
+- Standalone `--replay-stage` exit 0 (`replay-stage.log`, evidence
+  `replay-evidence/`), confirming no Quint/replay observable moved.
+- No native window result is claimed from this worker (no Metal device
+  in the sandbox; LaunchServices refuses the bundle here). The verify
+  host re-runs the smoke; phase 7 now waits for the published resize
+  instead of failing on the stale cache.
+
+Source sha256: `example/main.odin`
+ca9313648bbfdf2ff06527c1558b12633c65d0bcc34ad78fe68e1e40c3be78e3;
+`example/main_test.odin`
+80b8e0e39acb3d9e999152a451f590300230232b4fe22f1bab326e8404650b44;
+`check.py`
+9423334f427e8d074822a16a1de4a5542bbcc7420633f440977e077150148a95;
+`tests/test_check.py`
+392efea3f6fe6114057a98d85cae62a957f1abd9364276a8f791ab5484b7281c;
+`tests/test_multiline_phase7_fixes.py`
+faca4b1d150510f99bb5288f7c12eec135415a0979533ad396f11412617faca7;
+`tests/test_gpu_test_fixes.py`
+223dfa8c3ce3c0dfe75d9703d5fb22987609a0d5951069b273e8f9e5f4d3a30a;
+`surface.md`
+29e0e6034270c238d9577846c63d768b31108344161b0c138637e55cf3859678.
+
+## Native smoke phase 7: multiline commit, wheel lock, diagnostics
+
+The integrated check (`.raven/stream-composer._zyu866p`, log
+`.raven/stream-composer-check.log`) passed lean, vectors, quint, replay,
+debug, speed, deps and all 67 native tests, then failed the window smoke:
+the `vim` consumer stopped at `Code phases 7 ... presented 8` with no
+`NATIVE_OK` and no diagnostic. Phase 7 (pointer/scroll/resize interaction)
+had three defects, in dependency order:
+
+- **Multiline `insertText:` could never commit in Code mode.** The IME
+  session projects a single line and rejects LF/CR with `Hard_Break`, so
+  the phase's `native_text("行1\n行2")` settled `.Invalid` and returned
+  silently. `deliver_locked` now routes an idle Code `.Insert` carrying a
+  hard break and `ime.MISSING` replacement as one recorded
+  `replace_code_selection` edit (the same path `insert_text` uses when
+  not composing), settling the session `last` error to match. Explicit
+  UTF-16 replacement ranges and active composition keep the session path
+  and its refusal; Rich `bridge_insert` already accepted multiline.
+  `code_multiline_commit_bypasses_single_line_session` covers the LF/CRLF
+  commit, its single undo step, the explicit-range refusal, the
+  composing refusal with mark survival, and the Rich commit. The Quint
+  model is unchanged: its insert action already drives `insert_text`,
+  and an idle missing-replacement commit now agrees with it. Composer
+  inventory is now 68; checker count expectations updated in step.
+- **The wheel step could not lock history.** It used `dy=-3`, which in
+  `window.Scroll` convention moves toward the bottom (detached tests pin
+  positive `dy` toward older rows), and only two history rows existed, so
+  any step clamped back to `following`. Phase 7 now appends a 30-line
+  reply first and drives `dy=+3` at the history pane.
+- **Silent failures.** Every bare `return false` in phase 7 and the
+  pointer/scroll hook errors now print the step and error, so a remaining
+  native failure names its step in the smoke stderr.
+
+Foreground evidence under `.raven/sc-multiline-fix/`:
+
+- New test exit 0 (`focused.log`); full composer inventory 68 tests,
+  63 passed, the same five GPU fixtures `Unavailable` in this worker
+  (`full.log`, exit 1).
+- Example passes `odin check -vet` (exit 0, `example-check.log`).
+- Checker unit tests: `test_gpu_test_fixes` exit 0 (6 tests,
+  `unit-gpu.log`); the three inventory tests in `test_check` exit 0
+  (`unit-counts3.log`).
+- Standalone `--replay-stage` exit 0 (`replay-stage3.log`, evidence
+  `replay-evidence2/`; the first attempt, `replay-stage2.log`, exited 1
+  only because the sandbox `mise WARN` cache line made the output seven
+  lines), keeping the two-owner replay in sync after the delivery change.
+- No native window result is claimed from this worker (no Metal device;
+  direct launch stops at `gt.init` Unavailable and LaunchServices
+  refuses the bundle in the sandbox). The verify host re-runs the smoke;
+  phase 7 now reports its failing step if it still stops.
+
+## GPU test fixes: unfocused inserts and short-text pixel oracle
+
+The integrated check (`.raven/stream-composer.437l502p/debug.log`, exit 1)
+failed exactly two of 67 composer tests on the Metal host; lean, vectors,
+quint, replay and the other inventories passed before the debug stage
+stopped it.
+
+`encode_frame_drives_media_and_custom_providers` inserted text and both
+elements before calling `configure`. Inserts are dropped while
+`viewport.focused` is false, and the test asserted only `err == None`, so
+it encoded an empty editor: no media slot existed, hence
+`media_calls=route_calls=custom_calls=0` and no dark pixels. The test now
+configures first, asserts `.changed` on every insert, and encodes twice
+through a shared `render_custom_once` helper — after the Image block and
+again after the Custom block — because each block element is 200pt tall
+in a ~61pt pane and the second would be clipped away if both were
+inserted before one encode. The dark-pixel oracle now counts from x=12
+over a long text line instead of x=50 over `"hi "`.
+
+`surface_pane_isolation_seam_and_caret` used `"INPUT"`/`"HISTORY"`, whose
+glyphs end before the oracle's x=50 threshold. It now uses the passing
+same-target fixture's strings (`"INPUT こんにちは"`, `"HISTORY 履歴"`)
+and reports per-mode upper/lower dark counts on failure. No production,
+Quint, Lean or checker observable changed; test inventory is unchanged
+at 67.
+
+Foreground evidence under `.raven/sc-retry1/` (this worker's sandbox has
+no Metal device, so GPU fixtures stop at `gt.init` Unavailable; the
+verify host re-runs them):
+
+- Targeted tests exit 1 in the sandbox solely at `gt.init` Unavailable
+  (`run3.log`); the detached
+  `custom_elements_report_route_and_rotate_hosts_on_submit` passed in
+  the same run, and both edited GPU tests compile and reach `gt.init`.
+- Full composer debug inventory: 67 tests, 62 passed; the only failures
+  are the same five GPU fixtures reporting Unavailable (`full.log`,
+  exit 1). `example` inventory exit 0 (`example.log`, 4 tests).
+- Checker unit suite was terminated after 15 passing tests
+  (`unit2.log`) because its compiling controls exceed the sandbox
+  session budget; this change touches no checker code or inventory
+  counts, and the suite passed in full in the prior round. No GPU
+  pixel result is claimed from this worker.
+
 ## Review retry: large history, custom-element leaks, native interaction, evidence
 
 Addresses all five blocking findings in

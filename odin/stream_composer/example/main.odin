@@ -34,6 +34,8 @@ Host :: struct {
 	reply: u64,
 	clipboard: string,
 	track: mem.Tracking_Allocator,
+	await_resize: bool,
+	resize_w,resize_h,seen_w,seen_h: f64,
 }
 
 // The finite probe uses a private clipboard so that its synthetic shortcuts do
@@ -128,6 +130,18 @@ refresh_geometry :: proc(h: ^Host) -> bool {
 	return sc.configure(&h.c,box,box,m,h.active).err == .None
 }
 
+// Window sizing may snap to whole points, so the target matches within
+// half a point on each axis (the Gekko demo's near2 tolerance).
+resize_reached :: proc(w,h,tw,th: f64) -> bool {
+	return abs(w-tw) <= 0.5 && abs(h-th) <= 0.5
+}
+
+on_resize :: proc(w: ^win.Window,user: rawptr,m: win.Metrics) {
+	h := (^Host)(user)
+	h.seen_w,h.seen_h = m.width,m.height
+	win.request_display(w)
+}
+
 on_focus :: proc(w: ^win.Window,user: rawptr,active: bool) {
 	h := (^Host)(user)
 	h.active = active
@@ -141,7 +155,7 @@ on_pointer :: proc(w: ^win.Window,user: rawptr,event: win.Pointer) {
 	h := (^Host)(user)
 	if !h.attached || !refresh_geometry(h) {return}
 	r := sc.pointer(&h.c,event)
-	if r.err != .None {h.failed = true}
+	if r.err != .None {fmt.eprintln("pointer",event.kind,event.x,event.y,r.err);h.failed = true}
 	if r.redraw {win.request_display(w)}
 }
 
@@ -149,7 +163,7 @@ on_scroll :: proc(w: ^win.Window,user: rawptr,event: win.Scroll) {
 	h := (^Host)(user)
 	if !h.attached || !refresh_geometry(h) {return}
 	r := sc.scroll(&h.c,event)
-	if r.err != .None {h.failed = true}
+	if r.err != .None {fmt.eprintln("scroll",event.x,event.y,event.dx,event.dy,r.err);h.failed = true}
 	if r.redraw {win.request_display(w)}
 }
 
@@ -274,7 +288,7 @@ geometry_probe :: proc(h: ^Host,visible: bool) -> bool {
 advance :: proc(h: ^Host) -> bool {
 	// request_close is asynchronous; timer callbacks can arrive before close.
 	// A completed probe must remain completed until the window is torn down.
-	if h.phase >= 8 {return true}
+	if h.phase > 8 {return true}
 	c := &h.c
 	switch h.phase {
 	case 0:
@@ -331,38 +345,62 @@ advance :: proc(h: ^Host) -> bool {
 	case 7:
 		// Real native interaction: multiline insertion, synthetic pointer
 		// dispatch to each pane, wheel scrolling, and an AppKit resize.
-		if sc.focus(c,.Editor).err != .None {return false}
-		if !native_text(h,"行1\n行2",false) {return false}
-		d7,de7 := sc.draft(c)
-		if de7 != .None || !strings.contains(d7.text,"\n") {fmt.eprintln("multiline failed",d7.text);return false}
-		m7,valid7 := win.current_metrics(h.w)
-		if !valid7 {return false}
-		if !win.send_synthetic_mouse(h.w,.Down,60,m7.height*0.25) ||
-		   !win.send_synthetic_mouse(h.w,.Up,60,m7.height*0.25) {return false}
-		d7,_ = sc.draft(c)
-		if d7.focused {fmt.eprintln("history click kept editor focus");return false}
-		if !win.send_synthetic_mouse(h.w,.Down,60,m7.height*0.75) ||
-		   !win.send_synthetic_mouse(h.w,.Up,60,m7.height*0.75) {fmt.eprintln("editor click failed");return false}
-		d7,_ = sc.draft(c)
-		if !d7.focused {fmt.eprintln("editor click did not focus editor");return false}
-		// The synthetic CG scroll carries no location (window origin), so
-		// prove AppKit delivery here, then drive the pane-targeted wheel
-		// through the same window hook a located event would reach.
-		nat7,ok7 := win.send_synthetic_scroll(h.w,-3,0)
-		if !ok7 || nat7.dy != -3 {return false}
-		on_scroll(h.w,h,{x=60,y=m7.height*0.25,dy=-3})
-		if h.failed {return false}
-		hv7,he7 := sc.history_view(c)
-		if he7 != .None || hv7.following {fmt.eprintln("scroll did not lock history",hv7.following);return false}
-		intrinsics.objc_send(nil,h.view,"selectAll:",rawptr(nil))
-		intrinsics.objc_send(nil,h.view,"doCommandBySelector:",intrinsics.objc_find_selector("deleteBackward:"))
-		if !native_text(h,"次の質問",false) {return false}
-		d7,_ = sc.draft(c)
-		if d7.text != "次の質問" {fmt.eprintln("draft restore failed",d7.text);return false}
-		if !win.resize_content_by(h.w,-60,-40) {return false}
-		m8,valid8 := win.current_metrics(h.w)
-		if !valid8 || m8.height == m7.height || !refresh_geometry(h) {fmt.eprintln("resize failed",m7.height,m8.height);return false}
-		h.restore_sequence = h.sequence
+		if h.await_resize {
+			// setContentSize only marks geometry stale; the new metrics are
+			// published by the next frame cycle (on_resize). A same-tick
+			// current_metrics read still holds the pre-resize size, so
+			// stay in phase 7 until the resize hook reports the target.
+			if !resize_reached(h.seen_w,h.seen_h,h.resize_w,h.resize_h) {return true}
+			h.await_resize = false
+			h.restore_sequence = h.sequence
+		} else {
+			if sc.focus(c,.Editor).err != .None {fmt.eprintln("phase7 focus editor failed");return false}
+			if !native_text(h,"行1\n行2",false) {fmt.eprintln("phase7 multiline insert failed",sc.input_error(c));return false}
+			d7,de7 := sc.draft(c)
+			if de7 != .None || !strings.contains(d7.text,"\n") {fmt.eprintln("multiline failed",d7.text);return false}
+			m7,valid7 := win.current_metrics(h.w)
+			if !valid7 {fmt.eprintln("phase7 metrics failed");return false}
+			if !win.send_synthetic_mouse(h.w,.Down,60,m7.height*0.25) ||
+			   !win.send_synthetic_mouse(h.w,.Up,60,m7.height*0.25) {fmt.eprintln("history click delivery failed");return false}
+			d7,_ = sc.draft(c)
+			if d7.focused {fmt.eprintln("history click kept editor focus");return false}
+			if !win.send_synthetic_mouse(h.w,.Down,60,m7.height*0.75) ||
+			   !win.send_synthetic_mouse(h.w,.Up,60,m7.height*0.75) {fmt.eprintln("editor click delivery failed");return false}
+			d7,_ = sc.draft(c)
+			if !d7.focused {fmt.eprintln("editor click did not focus editor");return false}
+			// Grow history past one viewport so a wheel step can actually leave
+			// the bottom; two rows always clamp back to following.
+			long_id,long_err := sc.start_stream(c)
+			long_ok,append_err := sc.append_stream(c,long_id,"r01\nr02\nr03\nr04\nr05\nr06\nr07\nr08\nr09\nr10\nr11\nr12\nr13\nr14\nr15\nr16\nr17\nr18\nr19\nr20\nr21\nr22\nr23\nr24\nr25\nr26\nr27\nr28\nr29\nr30")
+			if long_err != .None || !long_ok || append_err != .None {fmt.eprintln("phase7 long reply failed",long_err,append_err);return false}
+			// The synthetic CG scroll carries no location (window origin), so
+			// prove AppKit delivery here, then drive the pane-targeted wheel
+			// through the same window hook a located event would reach. In
+			// window.Scroll convention a positive dy moves toward older rows.
+			nat7,ok7 := win.send_synthetic_scroll(h.w,-3,0)
+			if !ok7 || nat7.dy != -3 {fmt.eprintln("phase7 synthetic scroll failed",ok7,nat7.dy);return false}
+			on_scroll(h.w,h,{x=60,y=m7.height*0.25,dy=3})
+			if h.failed {fmt.eprintln("phase7 wheellock failed");return false}
+			hv7,he7 := sc.history_view(c)
+			if he7 != .None || hv7.following {fmt.eprintln("scroll did not lock history",hv7.following);return false}
+			intrinsics.objc_send(nil,h.view,"selectAll:",rawptr(nil))
+			intrinsics.objc_send(nil,h.view,"doCommandBySelector:",intrinsics.objc_find_selector("deleteBackward:"))
+			if !native_text(h,"次の質問",false) {fmt.eprintln("phase7 draft restore insert failed",sc.input_error(c));return false}
+			d7,_ = sc.draft(c)
+			if d7.text != "次の質問" {fmt.eprintln("draft restore failed",d7.text);return false}
+			// Arm the await BEFORE requesting the resize: AppKit can
+			// deliver the resize (and a frame cycle can publish the new
+			// metrics through on_resize) synchronously inside
+			// setContentSize. Seeding seen/target afterwards would
+			// overwrite the published size with the stale baseline and
+			// no later publish ever corrects it, stalling phase 7.
+			h.resize_w,h.resize_h = m7.width-60,m7.height-40
+			h.seen_w,h.seen_h = m7.width,m7.height
+			h.await_resize = true
+			if !win.resize_content_by(h.w,-60,-40) {fmt.eprintln("phase7 resize delivery failed");return false}
+			win.request_display(h.w)
+			return true
+		}
 	case 8:
 		if !geometry_probe(h,true) {return false}
 		d8,de8 := sc.draft(c)
@@ -381,12 +419,16 @@ tick :: proc "c" (user: rawptr,timer: ^NS.Timer) {
 	context = h.ctx
 	NS.scoped_autoreleasepool()
 	h.ticks += 1
+	if probe_complete(h) {win.request_close(h.w);return}
 	if h.ticks > 300 || h.failed {
 		if h.ticks > 300 && h.view != nil {
 			window := intrinsics.objc_send(^AK.Window,h.view,"window")
 			if window != nil {
 				fmt.eprintln("waiting for active responder",window->isKeyWindow(),rawptr(window->firstResponder()) == rawptr(h.view),AK.Application.sharedApplication()->isActive())
 			}
+		}
+		if h.ticks > 300 {
+			fmt.eprintln("probe stall phase",h.phase,"shown",h.shown,"presented",h.presented_sequence,"restore",h.restore_sequence,"await_resize",h.await_resize,"seen",h.seen_w,h.seen_h,"target",h.resize_w,h.resize_h,"sequence",h.sequence)
 		}
 		h.failed = true
 		win.request_close(h.w)
@@ -411,6 +453,7 @@ tick :: proc "c" (user: rawptr,timer: ^NS.Timer) {
 			return
 		}
 	}
+	if awaiting_restore_frame(h) {win.request_display(h.w)}
 	if ready_to_advance(h) && !advance(h) {h.failed = true}
 }
 
@@ -427,6 +470,23 @@ activation_retry_due :: proc(ticks: int) -> bool {
 // the geometry probe, even if it increases the presentation count.
 ready_to_advance :: proc(h: ^Host) -> bool {
 	return h.shown > h.phase && (h.phase != 8 || h.presented_sequence > h.restore_sequence)
+}
+
+// The resize await takes restore_sequence from the last encoded frame,
+// which may already be presented by the time the await completes. The
+// single request_display at the end of advance can then coalesce with
+// that in-flight frame and no post-restore frame is ever requested, so
+// phase 8 waits until the tick bound fails a completed probe. Keep
+// requesting a display while the post-restore frame is outstanding.
+awaiting_restore_frame :: proc(h: ^Host) -> bool {
+	return h.phase == 8 && h.presented_sequence <= h.restore_sequence
+}
+
+// Phase 8's case advances past 8 and requests close; a completed probe
+// must stay completed until close_window invalidates the timer, not be
+// failed by the tick bound while close is still in flight.
+probe_complete :: proc(h: ^Host) -> bool {
+	return h.phase > 8
 }
 
 close_window :: proc(w: ^win.Window,user: rawptr,native: win.Native,reason: win.Reason) {
@@ -463,7 +523,7 @@ run :: proc(mode: sc.Mode,vim: bool) -> bool {
 	if vim {o.code = ed.config_default();o.code.vim_enabled = true}
 	if sc.init(&h.c,o,{procedure=probe_allocator,data=&h},h.ctx.allocator) != .None {return false}
 	result := win.run({title="Emaki • Stream Composer",width=520,height=280,activate=true,key_mode=.Text_Client,installer=sc.install_input},
-	                  {init=init_window,draw=draw,focus=on_focus,pointer=on_pointer,scroll=on_scroll,close=close_window},&h)
+	                  {init=init_window,draw=draw,resize=on_resize,focus=on_focus,pointer=on_pointer,scroll=on_scroll,close=close_window},&h)
 	err := sc.destroy(&h.c)
 	delete(h.clipboard,h.ctx.allocator)
 	leaks := len(h.track.allocation_map)
@@ -473,7 +533,7 @@ run :: proc(mode: sc.Mode,vim: bool) -> bool {
 	            "discarded",h.discarded,"gpu",result.gpu,"closed",h.closed,"destroy",err,
 	            "leaks",leaks,"bad_frees",bad_frees)
 	if !win.result_ok(result) {fmt.eprintln(result.failure,win.result_diag(&result))}
-	return !h.failed && h.closed && h.phase == 8 && h.sent == 1 && h.shown >= 8 &&
+	return !h.failed && h.closed && h.phase == 9 && h.sent == 1 && h.shown >= 8 &&
 	       u32(h.shown) == result.gpu.submitted && win.result_ok(result) && err == .None &&
 	       leaks == 0 && bad_frees == 0
 }

@@ -35,6 +35,10 @@ through Launch Services with Metal validation. A direct CLI launch can
 lack key window status and cannot establish this result. Success requires
 an explicit marker after close, GPU settlement and owner destruction.
 
+Its resize step awaits the metrics published by the next frame cycle
+through the resize hook rather than trusting the cached metrics in the
+same tick as `setContentSize`.
+
 The example sends synthetic NSEvents and text-client selectors to its own
 AppKit view. It checks a Japanese mark and commit, repeat suppression,
 an injected failure inside stream entry creation after rebinding, keypad

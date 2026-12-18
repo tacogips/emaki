@@ -1,3 +1,392 @@
+# Independent test visit: phases 7-8 stall audit locks, 2026-12-18
+
+Focused foreground evidence under `.raven/sc-test-phase8/`
+(prescribed `root=$(python3 -B scripts/odin_paths.py)` run dir was
+denied by this sandbox, `mktemp` operation not permitted, so runs
+used the inherited temporary environment under `.raven`).
+This visit makes no production or `check.py` change and weakens no
+gate. It strengthens `tests/test_multiline_phase7_fixes.py` (still
+11 tests): the claimed `probe stall` diagnostic was previously
+unlocked, so removing it passed every audit. `audit_restore_wait`
+now requires the exact stall line (phase, shown, presented,
+restore, await_resize, seen, target, sequence) exactly once inside
+the tick-bound branch, and requires the reachable `case 8` body to
+advance `h.phase += 1` and request close. New reversions reject
+stall-line removal, loss of its await/seen/target fields, a renamed
+phase-8 case, and a phase-8 case that no longer advances.
+
+Latest verify evidence reviewed before editing:
+`.raven/stream-composer.btsxdmux/` (`stream-composer-check.log`
+exit 1) — lean/vectors/quint/replay/debug/speed/deps passed, then
+the native `vim` smoke stopped at `Code phases 7 ... presented 9`
+(`native/smoke/vim.out`, `waiting for active responder true true
+true` in `vim.err`). That is the stall the implement fix addresses.
+
+Reproducible focused commands (complete logs, final `exit` line):
+
+- `python -B odin/stream_composer/tests/test_multiline_phase7_fixes.py -v`
+  exit 0, 11 tests OK (`unit-multiline.log`; baseline before the
+  lock-strengthening was also exit 0, `unit-multiline-prefix.log`).
+- `mise exec -- odin test odin/stream_composer/example -collection:emaki=odin -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/sc-test-phase8/example-tests`
+  exit 0, 6/6 with memory tracking (`example-tests.log`).
+- `mise exec -- odin check odin/stream_composer/example -collection:emaki=odin -vet`
+  exit 0 (`example-check.log`).
+- `python -B odin/stream_composer/tests/test_gpu_test_fixes.py -v`
+  exit 0, 6 tests OK (`unit-gpu.log`).
+- `python -B odin/stream_composer/tests/test_check.py PreflightTests.test_terminal_control_rejects_unrelated_failures PreflightTests.test_build_stage_requires_both_exact_inventories PreflightTests.test_build_stages_reject_failure_and_false_success -v`
+  exit 0, 3 tests OK in 88s (`unit-counts.log`; the `FAIL:` lines
+  inside it are the expected mocked-stage rejection diagnostics
+  and the file ends with complete-log `exit 0`). An earlier
+  `unittest discover -k` invocation matched 0 tests and is not
+  counted as evidence.
+- Inventories re-counted from source: composer 68, decisions 3,
+  rows 10, example 6; all ten `STAGE_LOGS` unchanged, locked by the
+  audit. `check.py` `terminal_probe_control` still requires the
+  exact clean/mutant(`got 10`/`got 11`)/restored behaviour; the
+  real (unmocked) terminal control runs inside the full checker
+  on verify, as implement recorded under `.raven/sc-phase8-fix/`.
+
+Pending on verify (not passed here): full integrated `check.py`
+(all ten stages, real terminal control, manifest publication),
+the native window smoke (`code`/`rich`/`vim` through phases 7-9),
+native mutation/device controls, GPU pixel tests on a Metal host,
+the standalone replay stage, and `mise run test`. None is reported
+as passed here; the gate remains fail-closed until verify
+publishes fresh evidence. No native window result is claimed
+from this worker.
+
+Source sha256: `check.py`
+93166cbe02e4a250d20907b25ef604e735b34f588de5fb7f791b713b781778a2;
+`example/main.odin`
+f7938ba37464527d111c79ee70fc805545a9077cd0f36876a3cd82c3fa377d45;
+`example/main_test.odin`
+2dddc7754c782fc6327151549e7b6372099dea788bf39eba67f442c3796fa983;
+`tests/test_multiline_phase7_fixes.py`
+04ea1a0290bd07e937af32b3048423468fdc6f14747dc873e58d52754630d70a;
+`tests/test_check.py`
+8baeb1918361d8488970dcebdf7e8ce547505edb0d010596b175d1ca005ffdbe;
+`tests/test_gpu_test_fixes.py`
+17cc77e29314a4d5ff33e2724ff27cbb7c45932a2dc01f9e131d17a8cd3d651c.
+
+# Independent audit of phases 7-8 resize race and terminal case, 2026-12-18
+
+Latest verify evidence reviewed before editing:
+`.raven/stream-composer.btsxdmux/` (`stream-composer-check.log`
+exit 1) — lean, vectors, quint, replay, debug, speed and deps passed,
+then the native smoke's `vim` consumer stopped at
+`Code phases 7 events 1 presented 9 ... closed true` with
+`waiting for active responder true true true` (`native/smoke/vim.err`).
+
+Defects repaired in `example/main.odin` (probe only):
+
+- Phase 7 armed its resize await and seeded the stale
+  pre-resize size AFTER `resize_content_by`. A synchronous AppKit
+  resize + frame-cycle publish through `on_resize` inside
+  `setContentSize` was overwritten by the stale seed, and no later
+  publish corrected it, so `resize_reached` never held. Target/seed/
+  arm now precede the resize request; the tick bound prints a
+  `probe stall` diagnostic naming phase, sequences, await flag and
+  seen/target sizes.
+- `advance` guarded `h.phase >= 8`, making the terminal phase-8 case
+  unreachable and the earlier `probe_complete` fix inert. Guard is
+  now `h.phase > 8`, success requires `phase == 9`, and
+  `completed_probe_is_terminal` pins phase 9.
+
+Controls updated in step: `check.py` `terminal_probe_control`
+(mutant now `got 10`/`got 11`), `tests/test_check.py` terminal
+expectations, and `tests/test_multiline_phase7_fixes.py` (arm-before-
+request ordering, arm-after-request reversion, guard/phase-9 audits).
+
+Foreground evidence under `.raven/sc-phase8-fix/`: multiline audit
+exit 0 (11 tests); example tests exit 0 (6, memory tracking);
+`odin check -vet` exit 0; consumer build exit 0; mocked terminal
+control exit 0; real terminal control clean/mutant/restored behave
+as specified (sandbox `mise WARN` line is the only rejection cause
+locally). No native window result is claimed from this worker; the
+verify host re-runs the smoke. Inventories unchanged: composer 68,
+decisions 3, rows 10, example 6.
+
+# Independent audit of phase-8 restore-frame wait, 2026-12-18
+
+Focused foreground evidence under `.raven/sc-test-restorewait/`
+(writable mise cache under `mise-cache`; other mise state left at
+its installed defaults). This visit repairs one stale count in
+`odin/stream_composer/tests/test_check.py` and strengthens the
+restore-wait controls in
+`odin/stream_composer/tests/test_multiline_phase7_fixes.py`
+(still 11 tests). It makes no production or `check.py` change and
+weakens no gate. Full `check.py`, native window/device runs and
+`mise run test` are left to the following verify command and are
+labelled pending below, not passed here.
+
+Latest verify evidence reviewed before editing:
+`.raven/stream-composer.uj9fv3cu/` (`stream-composer-check.log`
+exit 1) — all 68 native tests passed (`native/native-tests.log`
+exit 0), and the native smoke reached phase 8 then timed out
+(`native/native.log`: `Code phases 8 events 1 presented 11`,
+`waiting for active responder true true true`, exit 1). That
+phase-8 stall is the defect the implement fix addresses:
+`restore_sequence` taken from an already-presented frame, with no
+new display ever requested.
+
+Defect found and repaired here: the
+`test_build_stages_reject_failure_and_false_success` control
+still fed the example package a `Finished 5 tests` summary after
+the inventory moved 5→6, so its debug stage rejected the count,
+the speed stage never ran, and the `prior=5`/`failed='speed'`
+subtest failed on the missing `speed.log` (pre-fix reproduction
+exit 1, `prefix-counts.log`). Both mock summaries now read
+`6 tests`, matching the `test_build_stage_requires_both_exact_inventories`
+baseline already at `good(6)`.
+
+- Multiline/phase-7/resize/restore audit:
+  `mise exec -- python -B odin/stream_composer/tests/test_multiline_phase7_fixes.py -v`
+  exit 0, 11 tests OK (`unit-audits.log`). Strengthened locks:
+  each tick restore-wait line must occur exactly once; the
+  `restore_frame_wait_and_completed_probe` Odin test is now
+  audited only within its own proc body (bounded at the next
+  `@(test)`), including every presented-sequence/phase
+  assignment. New reversion controls reject losing the
+  predicate's phase-8 gate, completing the probe at phase 8
+  (`>= 8`), and Odin-test mutations that accept
+  `presented_sequence=11` at the restore point or probe phase 8
+  itself (plus the implement step's line-removal, `<=`→`<`, and
+  unregister controls).
+- Checker inventory controls (the three 68-count tests in
+  `test_check.py`): exit 0, 3 tests OK in 73s (`unit-counts.log`;
+  the `FAIL:` lines inside it are the expected mocked-stage
+  rejection diagnostics, now including the speed-stage rejection
+  the repaired count reaches, and the file ends with
+  complete-log `exit 0`). GPU-fix audit exit 0, 6 tests
+  (`unit-audits.log`).
+- Example package: `odin test odin/stream_composer/example` with
+  memory tracking exit 0, 6/6 (`example.log`);
+  `odin check -vet` exit 0 (`example.log`). No native window
+  result is claimed from this worker.
+- Inventories re-counted from source: composer 68, decisions 3,
+  rows 10, example 6 (`@(test)` occurrences), matching `check.py`
+  (`build_stage` composer 68 / example 6, `native_test_stage`
+  summary `['68']`); all ten `STAGE_LOGS` stages unchanged and
+  locked by the audit.
+- Pending on verify: full integrated `check.py` (all ten stages,
+  manifest publication), the native window smoke (phase 8 now
+  re-requests display while `awaiting_restore_frame` holds), native
+  mutation/device controls, GPU pixel tests on a Metal host, the
+  standalone replay stage, and `mise run test`. None is reported
+  as passed here; the gate remains fail-closed until verify
+  publishes fresh evidence.
+
+Source sha256: `check.py`
+9341ce5f01b94a6405d962c41760394cf405a4bec000d21c4b34ac617e8f2199;
+`example/main.odin`
+c5ce55429747847589e81bbba4218c572b9851a99c597335316d296b936c46f4;
+`example/main_test.odin`
+f61650ec5880f9952eb9de513113f3e0a72f023da5fd61e5b5ad936b808e068f;
+`tests/test_multiline_phase7_fixes.py`
+cc97b9b6af1411f3ce84ccd15ad1d4be2917361a8c6e3bd8e4aa1288b6cc6471;
+`tests/test_check.py`
+4906f36c173c7ff4315d48556ea354eea976d2a20bf8948354d84d92cd4b187b;
+`tests/test_gpu_test_fixes.py`
+17cc77e29314a4d5ff33e2724ff27cbb7c45932a2dc01f9e131d17a8cd3d651c.
+
+# Independent audit of phase-7 resize await, 2026-12-18
+
+Focused foreground evidence under `.raven/sc-test-resize/`
+(writable mise cache under `mise-cache`). This visit strengthens
+`odin/stream_composer/tests/test_multiline_phase7_fixes.py`
+(resize controls added by implement, now 9 tests) and adds this
+record. It makes no production or `check.py` change and weakens no
+gate; fingerprints for `check.py`, `example/main.odin`,
+`example/main_test.odin`, `test_check.py` and
+`test_gpu_test_fixes.py` below match the implement step's record in
+`implementation.md`. Full `check.py`, native window/device runs and
+`mise run test` are left to the following verify command and are
+labelled pending below, not passed here.
+
+Latest verify evidence reviewed before editing:
+`.raven/stream-composer.s_wee0cj/native/smoke/vim.err` —
+`resize failed 721 721`, the same-tick stale-metrics read the
+implement fix replaces; that run passed all 68 native tests and
+stopped only at the phase-7 resize step.
+
+- Phase-7/resize audit:
+  `mise exec -- python -B odin/stream_composer/tests/test_multiline_phase7_fixes.py -v`
+  exit 0, 9 tests OK (`unit-multiline.log`). Strengthened locks:
+  the half-point tolerance formula, the `on_resize` hook's
+  `request_display`, Host await/target/seen fields, the unreached
+  `{return true}` stay-in-phase, clear-then-restore sequencing, and
+  the baseline seed before arming. New reversion controls reject
+  fall-through on unreached await, a zeroed seed, a widened
+  tolerance, and a display-less resize hook (plus the implement
+  step's disarm/guard/hook-unregister controls). Resize-test
+  coverage now also locks the negative-axis snap, single-axis
+  miss, arming and both host seen-size updates.
+- Example package: `odin test odin/stream_composer/example` with
+  memory tracking exit 0, 5/5 (`example-test.log`);
+  `odin check -vet` exit 0 (`example-check.log`).
+- Focused multiline Odin test exit 0, 1 test
+  (`focused-multiline.log`).
+- GPU-fix audit exit 0, 6 tests (`unit-gpu.log`); the three
+  inventory tests in `test_check.py` exit 0 in 58s
+  (`unit-counts.log`; the `FAIL:` lines inside it are the expected
+  mocked-stage rejection diagnostics, and the file ends with
+  complete-log `exit 0`).
+- Inventories re-counted from source: composer 68, decisions 3,
+  rows 10, example 5 (`@(test)` occurrences), matching `check.py`.
+- Pending on verify: full integrated `check.py` (all ten stages,
+  manifest publication), the native window smoke (phase 7 now
+  awaits the published resize instead of failing on the stale
+  cache), native mutation/device controls, GPU pixel tests on a
+  Metal host, and `mise run test`. None is reported as passed here;
+  the gate remains fail-closed until verify publishes fresh
+  evidence. No native window result is claimed from this worker.
+
+Source sha256: `check.py`
+9423334f427e8d074822a16a1de4a5542bbcc7420633f440977e077150148a95;
+`example/main.odin`
+ca9313648bbfdf2ff06527c1558b12633c65d0bcc34ad78fe68e1e40c3be78e3;
+`example/main_test.odin`
+80b8e0e39acb3d9e999152a451f590300230232b4fe22f1bab326e8404650b44;
+`tests/test_multiline_phase7_fixes.py`
+f117fcd437807ee57cb2c06faf615c37ce814a59d3731563a4a3cfb6fdf54449;
+`tests/test_check.py`
+392efea3f6fe6114057a98d85cae62a957f1abd9364276a8f791ab5484b7281c;
+`tests/test_gpu_test_fixes.py`
+223dfa8c3ce3c0dfe75d9703d5fb22987609a0d5951069b273e8f9e5f4d3a30a.
+
+# Independent audit of multiline-commit and phase-7 fixes, 2026-12-18
+
+Focused foreground evidence under `.raven/sc-test-multiline-phase7/`
+(writable mise cache under `mise-cache`; the prescribed isolated run
+under `root=$(python3 -B scripts/odin_paths.py)` was denied by this
+sandbox, `setup.log` exit 1, so runs used the inherited temporary
+environment, as in prior visits). This visit adds
+`odin/stream_composer/tests/test_multiline_phase7_fixes.py` (7 tests)
+and this record. It makes no production change and weakens no gate:
+`check.py` already carried the implement step's 68 bump
+(`build_stage` composer count 68, `native_test_stage` summary `['68']`)
+and `test_check.py` already expected 68; both are now locked by the new
+audit alongside the ten `STAGE_LOGS`. The `check.py` sha256 printed in
+the GPU-fix section below (`ac78edfa...`) predates that bump and is
+superseded by the fingerprint at the end of this section. Full
+`check.py`, native window/device runs and `mise run test` are left to
+the following verify command and are labelled pending below, not
+passed here.
+
+Latest verify evidence reviewed before editing:
+`.raven/stream-composer._zyu866p/` (`stream-composer-check.log`
+exit 1) — debug/speed inventories passed at the then-current 67, the
+native test binary passed 67/67 (`native/native-tests.log` exit 0),
+and the native smoke stopped at phase 7 (`native/native.log`:
+`Code phases 7 events 1 presented 8 ... exit 1`). That phase-7 stop
+and the Code-mode multiline `insertText:` refusal are the two defects
+the implement step then addressed; this audit locks those fixes.
+
+- Multiline audit:
+  `mise exec -- python -B odin/stream_composer/tests/test_multiline_phase7_fixes.py -v`
+  exit 0, 7 tests OK (`unit-multiline.log`). It locks in
+  `delivery.odin`: the divert guard
+  (`op == .Insert && repl == ime.MISSING && !input_blocked(s)` plus the
+  LF/CR scan), the single `replace_code_selection(s,payload)` edit, the
+  session-error bookkeeping, and the ordering Rich return -> text-input
+  allowance -> divert -> single-line session dispatch. In
+  `delivery_test.odin` it locks `@(test)` registration and coverage of
+  the LF/CRLF commit (`"a\nb\r\nc"`), one-edit undo (`Cmd-z`), the
+  explicit-range refusal (`Hard_Break`, draft untouched), the composing
+  refusal (marked text survives), and the Rich multiline commit.
+  Negative controls reject widening the guard to explicit ranges,
+  dropping `!input_blocked`, dropping the CR scan, replacing the edit
+  with a no-op, corrupting the session-error record, downgrading the
+  undo/refusal assertions, and unregistering the test.
+- Phase-7 audit (same run): locks the 30-line reply append
+  (`r01`..`r30`) ordered before the CG scroll probe (`dy=-3` delivery
+  check retained), the pane hook driven with `dy=3`, the wheel-lock
+  assertion, zero silent `{return false}` steps in case 7, and the
+  pointer/scroll hook diagnostics. Negative controls reject the
+  `dy=-3` hook revert, a shortened reply, a reintroduced silent
+  return, and swapping the CG probe direction. No native window
+  result is claimed from this worker.
+- Focused Odin run:
+  `mise exec -- odin test odin/stream_composer -collection:emaki=odin -define:ODIN_TEST_NAMES=stream_composer.code_multiline_commit_bypasses_single_line_session -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -out:.raven/sc-test-multiline-phase7/composer-multiline`
+  exit 0, 1 test successful (`focused-multiline.log`).
+- Example compile: `mise exec -- odin check odin/stream_composer/example -collection:emaki=odin -vet`
+  exit 0 (`example-check.log`).
+- Checker inventory controls (the three 68-count tests in
+  `test_check.py`): exit 0, 3 tests OK in 69.883s
+  (`unit-counts.log`; the `FAIL:` lines inside it are the expected
+  mocked-stage diagnostics of the rejection controls, and the file
+  ends with complete-log `exit 0`). The GPU-fix audit also re-ran
+  green: exit 0, 6 tests OK (`unit-gpu.log`).
+- Inventories re-counted from source: composer 68, decisions 3,
+  rows 10, example 4 (`@(test)` occurrences), matching `check.py`.
+- Noted for implement/verify, not changed here: the divert maps every
+  non-`None`/non-`Allocation` result from `replace_code_selection`
+  (including `.Overflow`) to `ime.Error.Invalid_Range` in
+  `text.last`. The focused test covers the `None` and refusal paths;
+  an overflow-path assertion would need implement-side error mapping
+  first.
+- Pending on verify: full integrated `check.py` (all ten stages,
+  manifest publication), the native window smoke (phase 7 with the
+  new wheel step and step diagnostics), native mutation/device
+  controls, GPU pixel tests on a Metal host, and `mise run test`.
+  None is reported as passed here; the gate remains fail-closed until
+  verify publishes fresh evidence.
+
+Source sha256: `check.py`
+3bb6be6ebf2119ac70d18b9914736e6161ead850f668ea1e48816bbeea4a25f7;
+`delivery.odin`
+633516aee98ad617c096aa7e1876d35fc4ee4a6d4e766c1db2d39d027461226a;
+`delivery_test.odin`
+eebc7f48269ae445ab7244ecb912e908c67bcfdd7c10661eaaca43b5d69d87a5;
+`example/main.odin`
+280bf55941b50ee14c83b439d4445ee82ac0c8b0e4f2777bcb2e5b6709a308a8;
+`tests/test_multiline_phase7_fixes.py`
+82b223192bd13af2375f0a0ad665844c569515a562bfa9c107a76b0b63052cf7;
+`tests/test_check.py`
+33b29f909b2d43fa6340e6f39cb297efb8e97b8b4f3334bc9c16f93cc9020583.
+
+# Independent audit of GPU fixture fixes (custom/surface), 2026-12-18
+
+Focused foreground evidence under `.raven/sc-test-gpufix/` (writable mise
+cache under `mise-cache`). This visit adds
+`odin/stream_composer/tests/test_gpu_test_fixes.py` (6 tests) and this
+record; `check.py` is unchanged and no gate was weakened. Full
+`check.py`, native device runs and `mise run test` are left to the
+following verify command and are labelled pending below, not passed here.
+
+- Checker audit: `mise exec -- python -B odin/stream_composer/tests/test_gpu_test_fixes.py -v`
+  exit 0, 6 tests OK (`unit.log`). It locks: configure before inserts,
+  `.changed` on all three inserts, two `render_custom_once` encodes
+  (seq 1 after Image with media assert, seq 2 after Custom with
+  route/custom assert), x>=12 dark oracle, surface strings identical to
+  the same-target fixture (`INPUT こんにちは` / `HISTORY 履歴`), per-mode
+  `expectf` with upper/lower counts, pane-isolation `row_diffs`, and
+  inventories 68/3/10/4 plus the ten `STAGE_LOGS`. Negative controls
+  reject `.changed` removal, single-encode, missing configure, narrowed
+  oracle, helper removal, short strings, `expectf` downgrade and lost
+  isolation diffs.
+- Existing build-entry control: exit 0, 1 test (`build-entry.log`).
+- Targeted Odin run: `odin test odin/stream_composer` with
+  `ODIN_TEST_THREADS=1`, memory tracking + fail-on-bad-memory, naming
+  the two edited GPU tests, the same-target GPU fixture and the detached
+  custom probe: exit 1 (`targeted.log`). All three GPU tests stop only
+  at `gt.init Unavailable`; the detached probe passes. This proves both
+  edited tests compile and reach `gt.init` in this sandbox, and that the
+  previously passing same-target fixture fails identically here, so no
+  Metal pixel result is claimed from this worker.
+- Pending on verify (Metal host): full integrated `check.py` (all ten
+  stages, manifest), native window/pixel/lifecycle acceptance, native
+  mutation device controls, and `mise run test`. None is reported as
+  passed here; the gate remains fail-closed until verify publishes fresh
+  evidence.
+
+Source sha256: `custom_test.odin`
+b03be7d7196e1302c9af6a84c29f8ebd74803d72ca736013aa37f4fa1dadf7f1;
+`surface_test.odin`
+a9c472c282435660689e2b78c829c966b86c08267eb7ec50991d36595ff2bee9;
+`check.py`
+ac78edf4510ec4825427cf77b5e9ba496d480876265a83bb72b13611e6470325.
+
 # Independent verification of integrated manifest native-log fix, 2026-12-18
 
 Fresh foreground runs under `.raven/sc-test-manifest-visit/` (writable

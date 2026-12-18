@@ -203,6 +203,35 @@ rich_submit_resets_store_style_align_spans_blocks_elements :: proc(t: ^testing.T
 	}
 }
 
+render_custom_once :: proc(t: ^testing.T,f: ^gt.Fixture,c: ^Composer,m: win.Metrics,size: [2]int,seq: u32) -> []u8 {
+	color: gt.Color
+	if !testing.expect_value(t,gt.make_color(f,&color,size,.Private),gt.Status.Ok) {return nil}
+	defer gt.release_color(&color)
+	cmd: gt.Command
+	if !testing.expect_value(t,gt.begin(f,&cmd,&color,size),gt.Status.Ok) {return nil}
+	defer gt.close(&cmd)
+	pass,status := gt.pass(&cmd,.Clear)
+	if !testing.expect_value(t,status,gt.Status.Ok) {gt.discard(&cmd);return nil}
+	frame := win.Frame{renderer=gt.renderer(f),command_buffer=gt.handle(&cmd),pass=pass,metrics=m,sequence=seq}
+	_,err := encode_frame(c,frame)
+	if !testing.expect_value(t,err,Error.None) {gt.discard(&cmd);return nil}
+	testing.expect_value(t,gt.stage_bgra(&cmd,size),gt.Status.Ok)
+	testing.expect_value(t,gt.commit(&cmd),gt.Status.Ok)
+	testing.expect_value(t,gt.wait(&cmd),gt.Status.Ok)
+	for _ in 0..<1000 {
+		err = service(c)
+		if err != .Busy {break}
+		time.sleep(time.Millisecond)
+	}
+	if !testing.expect_value(t,err,Error.None) {return nil}
+	px,read := gt.take_bgra(&cmd)
+	if !testing.expect_value(t,read,gt.Status.Ok) {return nil}
+	out := make([]u8,len(px))
+	copy(out,px)
+	delete(px)
+	return out
+}
+
 // Real encode_frame path: Image slots must reach Options.media and Custom
 // slots must reach the element_host route and Options.custom during GPU
 // encoding (not just the nil-encoder probe above).
@@ -225,47 +254,32 @@ encode_frame_drives_media_and_custom_providers :: proc(t: ^testing.T) {
 	defer destroy(&c)
 	testing.expect_value(t,attach_renderer(&c,gt.renderer(&f)),Error.None)
 	defer detach_renderer(&c)
-	testing.expect_value(t,insert_text(&c,"hi ").err,Error.None)
-	testing.expect_value(t,rich_event(&c,{kind=.Insert_Element,media=rich.Image{src="x"}}).err,Error.None)
-	testing.expect_value(t,rich_event(&c,{kind=.Insert_Element,media=rich.Custom{"probe","p"}}).err,Error.None)
+	// Configure before editing: inserts are dropped while the viewport is
+	// unfocused, so asserting only err == None would encode an empty editor
+	// and never reach a media slot. Each block element is 200pt tall in a
+	// ~60pt pane, so encode after each insertion while it is the visible one.
 	m := win.Metrics{width=320,height=121,pixel_w=320,pixel_h=121,scale=1,revision=1}
 	box := gpu.Rect{0,0,320,121}
 	testing.expect_value(t,configure(&c,box,box,m,true).err,Error.None)
 	size := [2]int{320,121}
-	color: gt.Color
-	if !testing.expect_value(t,gt.make_color(&f,&color,size,.Private),gt.Status.Ok) {return}
-	defer gt.release_color(&color)
-	cmd: gt.Command
-	if !testing.expect_value(t,gt.begin(&f,&cmd,&color,size),gt.Status.Ok) {return}
-	defer gt.close(&cmd)
-	pass,status := gt.pass(&cmd,.Clear)
-	if !testing.expect_value(t,status,gt.Status.Ok) {gt.discard(&cmd);return}
-	frame := win.Frame{renderer=gt.renderer(&f),command_buffer=gt.handle(&cmd),pass=pass,metrics=m,sequence=1}
-	_,err := encode_frame(&c,frame)
-	if !testing.expect_value(t,err,Error.None) {gt.discard(&cmd);return}
-	testing.expect_value(t,gt.stage_bgra(&cmd,size),gt.Status.Ok)
-	testing.expect_value(t,gt.commit(&cmd),gt.Status.Ok)
-	testing.expect_value(t,gt.wait(&cmd),gt.Status.Ok)
-	for _ in 0..<1000 {
-		err = service(&c)
-		if err != .Busy {break}
-		time.sleep(time.Millisecond)
-	}
-	testing.expect_value(t,err,Error.None)
+	testing.expect(t,insert_text(&c,"hi there this is a long line of text ").changed)
+	testing.expect(t,rich_event(&c,{kind=.Insert_Element,media=rich.Image{src="x"}}).changed)
+	px1 := render_custom_once(t,&f,&c,m,size,1)
+	if px1 == nil {return}
+	defer delete(px1)
 	testing.expectf(t,p.media_calls >= 1,"encode_frame must forward Image slots to Options.media, got %d",p.media_calls)
+	testing.expect(t,rich_event(&c,{kind=.Insert_Element,media=rich.Custom{"probe","p"}}).changed)
+	px := render_custom_once(t,&f,&c,m,size,2)
+	if px == nil {return}
+	defer delete(px)
 	testing.expectf(t,p.route_calls >= 1 && p.custom_calls >= 1,"encode_frame must route Custom slots, route=%d custom=%d",p.route_calls,p.custom_calls)
 	testing.expect_value(t,p.tag,eh.Result_Tag.Token)
-	px,read := gt.take_bgra(&cmd)
-	testing.expect_value(t,read,gt.Status.Ok)
-	if read == gt.Status.Ok {
-		defer delete(px)
-		lower := 0
-		for y in size.y/2..<size.y {
-			for x in 50..<size.x {
-				i := 4*(y*size.x+x)
-				if px[i] < 140 && px[i+1] < 140 && px[i+2] < 140 {lower += 1}
-			}
+	lower := 0
+	for y in size.y/2..<size.y {
+		for x in 12..<size.x {
+			i := 4*(y*size.x+x)
+			if px[i] < 140 && px[i+1] < 140 && px[i+2] < 140 {lower += 1}
 		}
-		testing.expect(t,lower > 8,"rich editor pane with media/custom must paint dark pixels")
 	}
+	testing.expect(t,lower > 8,"rich editor pane with media/custom must paint dark pixels")
 }

@@ -179,13 +179,16 @@ surface_pane_isolation_seam_and_caret :: proc(t: ^testing.T) {
 	defer gt.destroy(&f)
 	for mode in ([2]Mode{.Code,.Rich}) {
 		c: Composer
-		o := Options{mode=mode,initial="INPUT"}
+		// Same widths as the passing same-target fixture: the x>=50 dark
+		// oracle needs glyphs past x=50 in both panes, which short words
+		// ("INPUT"/"HISTORY") do not reach.
+		o := Options{mode=mode,initial="INPUT こんにちは"}
 		if !testing.expect_value(t,init(&c,o,context.allocator,context.allocator),Error.None) {return}
 		defer destroy(&c)
 		if !testing.expect_value(t,attach_renderer(&c,gt.renderer(&f)),Error.None) {return}
 		defer detach_renderer(&c)
 		sid,_ := start_stream(&c)
-		ok,_ := append_stream(&c,sid,"HISTORY")
+		ok,_ := append_stream(&c,sid,"HISTORY 履歴")
 		testing.expect(t,ok)
 		m := win.Metrics{width=320,height=120,pixel_w=320,pixel_h=120,scale=1,revision=1}
 		size := [2]int{320,120}
@@ -193,7 +196,7 @@ surface_pane_isolation_seam_and_caret :: proc(t: ^testing.T) {
 		a := render_surface_pixels(t,&f,&c,m,1)
 		if a == nil {return}
 		defer delete(a)
-		testing.expect(t,dark_count(a,size,0,split) > 8 && dark_count(a,size,split,size.y) > 8)
+		testing.expectf(t,dark_count(a,size,0,split) > 8 && dark_count(a,size,split,size.y) > 8,"mode %v first frame must paint both panes: upper=%d lower=%d",mode,dark_count(a,size,0,split),dark_count(a,size,split,size.y))
 		testing.expect(t,insert_text(&c,"XYZ").changed)
 		b := render_surface_pixels(t,&f,&c,m,2)
 		if b == nil {return}

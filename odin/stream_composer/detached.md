@@ -11,7 +11,10 @@ odd height the input gets the extra pixel. When the gutter covers the text
 area the pane suspends input. Wheel routing uses the hovered pane.
 
 Use insert_text for editor insertions and deliver for IME updates. The latter
-uses UTF-16 ranges in the projected line and ime.MISSING when omitted. The
+uses UTF-16 ranges in the projected line and ime.MISSING when omitted. An
+idle Code commit with a missing replacement and a hard break bypasses the
+single-line session as one recorded edit over the selection; explicit
+ranges and active composition keep the session refusal. The
 code engine delegates to mac/sync and the rich panel to rich_editor.Bridge.
 Cancel restores the original text. Moving focus to history resolves a mark.
 Command-Return consumes the shortcut while composition is active. A successful
