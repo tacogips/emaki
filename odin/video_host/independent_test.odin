@@ -1815,7 +1815,7 @@ numerical_multi_field_stale_masks_never_release_or_publish :: proc(t: ^testing.T
 	for mask_m5 in 1 ..< 128 {
 		stale_m5 := k_m5
 		for field_m5 in 0 ..< 7 {
-			if mask_m5 & (1 << field_m5) != 0 {
+			if mask_m5 & (1 << uint(field_m5)) != 0 {
 				stale_m5 = indep_flip(stale_m5, field_m5)
 			}
 		}
