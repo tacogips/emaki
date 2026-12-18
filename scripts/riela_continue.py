@@ -6,12 +6,13 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
 
 
-def worker_timeout(name, events):
+def failed_worker(name, events):
     """Retry only a terminated local agent. Never advance past an unfinished step."""
     if len(events) < 3:
         return
@@ -25,10 +26,7 @@ def worker_timeout(name, events):
         return
     if (error.get("sessionId") != session or error.get("target") != name
             or error.get("exitCode") != 1 or error.get("status") != "failed"
-            or error.get("persistedSession") is not True or error.get("failureKind") != "nodeTimeout"
-            or not str(error.get("error")).startswith(
-                'AdapterExecutionError(code: RielaCore.AdapterExecutionErrorCode.timeout, '
-                'message: "local agent process exceeded deadline and was terminated",')):
+            or error.get("persistedSession") is not True):
         return
     count = end.get("nodeExecutions")
     if type(count) is not int or count < 1:
@@ -40,6 +38,45 @@ def worker_timeout(name, events):
             and stop.get("nodeExecutions") == count
             and stop.get("executionId")):
         return session, entry
+
+
+def worker_timeout(name, events):
+    failed = failed_worker(name, events)
+    if failed and events[-1].get("failureKind") == "nodeTimeout" and str(events[-1].get("error")).startswith(
+            'AdapterExecutionError(code: RielaCore.AdapterExecutionErrorCode.timeout, '
+            'message: "local agent process exceeded deadline and was terminated",'):
+        return failed
+
+
+def muse_quota(name, events, source):
+    """Only a terminal Muse subscription error permits a change of backend."""
+    failed = failed_worker(name, events)
+    if not failed or events[-1].get("failureKind") != "adapterFailure":
+        return
+    message = str(events[-1].get("error"))
+    if (not message.startswith("AdapterExecutionError(code: RielaCore.AdapterExecutionErrorCode.providerError, ")
+            or "muse exited with status 1:" not in message or "API error 429" not in message
+            or "Subscription quota exhausted." not in message or "(rate_limit_error)" not in message):
+        return
+    node = source / "nodes" / ("node-" + failed[1] + ".json")
+    if json.loads(node.read_text()).get("executionBackend") == "muse-agent":
+        return failed
+
+
+def terra_copy(source, definitions):
+    """Override Muse workers for this recovery chain only. Retain non-Muse reviewers."""
+    dest = definitions / source.name
+    shutil.copytree(source, dest)
+    for step in ("implement", "test"):
+        path = dest / "nodes" / f"node-{step}.json"
+        if not path.exists():
+            continue
+        node = json.loads(path.read_text())
+        if node.get("executionBackend") != "muse-agent":
+            continue
+        node.update(executionBackend="codex-agent", model="gpt-6.1-terra", effort="high")
+        node.get("variables", {}).pop("museAdditionalArgs", None)
+        path.write_text(json.dumps(node, indent=2) + "\n")
 
 
 def restart(name, events, retried=None, *, has_proof_gate=False):
@@ -105,10 +142,16 @@ def report(state, *parts):
         pass
 
 
-def follow(name, pid):
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or pid <= 1:
+def follow(name, pid, *, terminal=None):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or (terminal is None and pid <= 1):
         raise ValueError("invalid workflow or PID")
     defs = Path(".riela/workflows")
+    if terminal is not None:
+        terminal = terminal.resolve(strict=True)
+        if terminal.name != "run.jsonl" or not terminal.is_relative_to(Path(".raven").resolve(strict=True)):
+            raise ValueError("expected a checkout-local Raven log")
+        if (terminal.parent / "definitions" / name / "workflow.json").is_file():
+            defs = terminal.parent / "definitions"
     source = defs / name
     graph = json.loads((source / "workflow.json").read_text())
     if graph["workflowId"] != name or graph["loop"]["kind"] != "design-implement-review":
@@ -119,30 +162,38 @@ def follow(name, pid):
     state.mkdir(exist_ok=True)
     with (state / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        files = subprocess.check_output(["lsof", "-a", "-p", str(pid), "-d", "cwd,1", "-Fn"], text=True)
-        cwd, log = [Path(s[1:]) for s in files.splitlines() if s.startswith("n")]
-        cmd = subprocess.check_output(["ps", "-p", str(pid), "-o", "command="], text=True).split()
-        owned = cmd[1:4] == ["workflow", "run", name] or (
-            cmd[1:3] == ["session", "resume"] and len(cmd) >= 4
-            and re.fullmatch(re.escape(name) + r"-session-[0-9]+", cmd[3]))
-        if (not cwd.samefile(Path.cwd()) or not log.is_file() or Path(cmd[0]).name != "riela"
-                or not owned):
-            raise ValueError("unrelated process")
-        stamp = log.stat()
-        report(state, "following", name, pid, log)
-        while True:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                break
-            time.sleep(15)
-        if not os.path.samestat(stamp, log.stat()) or log.stat().st_size < stamp.st_size:
-            raise ValueError("log replaced")
+        if terminal is not None:
+            log = terminal
+        else:
+            files = subprocess.check_output(["lsof", "-a", "-p", str(pid), "-d", "cwd,1", "-Fn"], text=True)
+            cwd, log = [Path(s[1:]) for s in files.splitlines() if s.startswith("n")]
+            cmd = subprocess.check_output(["ps", "-p", str(pid), "-o", "command="], text=True).split()
+            owned = cmd[1:4] == ["workflow", "run", name] or (
+                cmd[1:3] == ["session", "resume"] and len(cmd) >= 4
+                and re.fullmatch(re.escape(name) + r"-session-[0-9]+", cmd[3]))
+            if (not cwd.samefile(Path.cwd()) or not log.is_file() or Path(cmd[0]).name != "riela"
+                    or not owned):
+                raise ValueError("unrelated process")
+            stamp = log.stat()
+            report(state, "following", name, pid, log)
+            while True:
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    break
+                time.sleep(15)
+            if not os.path.samestat(stamp, log.stat()) or log.stat().st_size < stamp.st_size:
+                raise ValueError("log replaced")
         retried = None
         while True:
             with log.open() as stream:
                 events = [json.loads(s) for s in deque(stream, 4)]
-            pending = restart(name, events, retried, has_proof_gate=has_proof_gate)
+            fallback = muse_quota(name, events, defs / name)
+            if terminal is not None:
+                if not fallback or Path(events[-1].get("sessionStore", "")).resolve() != Path(".riela/sessions").resolve():
+                    raise ValueError("not a local terminal Muse quota failure")
+                terminal = None
+            pending = fallback or restart(name, events, retried, has_proof_gate=has_proof_gate)
             if not pending or original != signature(source):
                 report(state, "no automatic continuation", log)
                 return
@@ -150,6 +201,10 @@ def follow(name, pid):
             retried = entry if worker_timeout(name, events) else None
             claim = state / session
             claim.mkdir()
+            if fallback:
+                defs = claim / "definitions"
+                terra_copy(source, defs)
+                report(state, "switching exhausted Muse workers to Terra high", session)
             log = claim / "run.jsonl"
             report(state, "continuing", session, entry, log)
             command = ["riela", "workflow", "run", name, "--entry-step", entry,
@@ -162,4 +217,7 @@ def follow(name, pid):
 
 
 if __name__ == "__main__":
-    follow(sys.argv[1], int(sys.argv[2]))
+    if len(sys.argv) == 4 and sys.argv[2] == "--recover-muse":
+        follow(sys.argv[1], None, terminal=Path(sys.argv[3]))
+    else:
+        follow(sys.argv[1], int(sys.argv[2]))

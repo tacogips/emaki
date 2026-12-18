@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from raven_workflow import scratch_run
-from riela_continue import follow, restart
+from riela_continue import follow, restart, muse_quota
 
 
 def expired(entry):
@@ -117,6 +117,60 @@ class LocalTimeout(unittest.TestCase):
                  error='AdapterExecutionError(code: RielaCore.AdapterExecutionErrorCode.timeout, '
                        'message: "local agent process exceeded deadline and was terminated", isRetryable: nil)'),
         ]
+
+    def test_quota_switch_only_on_exhaustion(self):
+        with scratch_run() as tmp:
+            root = Path(tmp).resolve()
+            source = root / ".riela/workflows/flow"
+            nodes = source / "nodes"
+            nodes.mkdir(parents=True)
+            graph = dict(workflowId="flow", loop=dict(kind="design-implement-review"), steps=[])
+            (source / "workflow.json").write_text(json.dumps(graph))
+            muse = dict(executionBackend="muse-agent", model="muse-ember-1.1",
+                        variables=dict(museAdditionalArgs=["--disable-shell"], keep=True))
+            neon = dict(executionBackend="antigravity-agent", model="gemini-4-neon")
+            for name in ("implement", "review", "test"):
+                (nodes / f"node-{name}.json").write_text(json.dumps(muse if name == "test" else neon))
+            error = ('AdapterExecutionError(code: RielaCore.AdapterExecutionErrorCode.providerError, '
+                     'message: "muse exited with status 1: API error 429: Subscription quota exhausted. '
+                     '(rate_limit_error)")')
+            def failure(step):
+                events = self.events(step)
+                events[-1].update(failureKind="adapterFailure", error=error,
+                                  sessionStore=str(root / ".riela/sessions"))
+                return events
+            for step in ("implement", "review", "design", "verify"):
+                self.assertIsNone(muse_quota("flow", failure(step), source))
+            for field, val in (("error", error.replace("429", "503")), ("failureKind", "timeout"),
+                               ("error", "rate_limit_error"), ("sessionId", "flow-session-1")):
+                events = failure("test")
+                events[-1][field] = val
+                self.assertIsNone(muse_quota("flow", events, source))
+            log = root / ".raven/foo/run.jsonl"
+            log.parent.mkdir(parents=True)
+            log.write_text("".join(json.dumps(item) + "\n" for item in failure("test")))
+            def launch(cmd, **kwargs):
+                self.assertEqual(cmd[4:6], ["--entry-step", "test"])
+                new = Path(cmd[cmd.index("--workflow-definition-dir")+1]) / "flow/nodes"
+                for step in ("review", "implement"):
+                    self.assertEqual(json.loads((new / f"node-{step}.json").read_text()), neon)
+                updated = json.loads((new / "node-test.json").read_text())
+                self.assertEqual(updated, dict(executionBackend="codex-agent", model="gpt-6.1-terra",
+                                               effort="high", variables={"keep": True}))
+                return subprocess.CompletedProcess(cmd, 0)
+            prev = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch("riela_continue.subprocess.run", side_effect=launch) as run:
+                    with self.assertRaises(SystemExit) as result:
+                        follow("flow", None, terminal=log)
+                    self.assertEqual(result.exception.code, 0)
+                    with self.assertRaises(FileExistsError):
+                        follow("flow", None, terminal=log)
+                    run.assert_called_once()
+                self.assertEqual(json.loads((nodes / "node-test.json").read_text()), muse)
+            finally:
+                os.chdir(prev)
 
     def test_retries_same_worker_once(self):
         for step in ("implement", "test"):
