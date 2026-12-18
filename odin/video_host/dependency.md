@@ -1,16 +1,20 @@
 # Window retirement dependency
 
-The Gekko integration pin includes the proposed
-[retained window contract](../../vendor/gekko/window/retirement/design.md).
-Review candidate signatures, including disposition, reconcile, release
-and retirement_progress against the Emaki owner. Record any additional
-missing capability before the framework API is finalized.
+The Gekko integration pin now includes the
+[retained window implementation](../../vendor/gekko/window/retained.odin)
+at `dc548df`. Check the [public contract](../../vendor/gekko/window/retirement/design.md)
+and the [native consumer](../../vendor/gekko/window/retirement/consumer/main.odin)
+against the editor hooks. This replaces the design-only pin `f176a3d`.
+Carry the exact disposition, retirement status, owner and timeout flag
+through the editor. Keep the renderer alive until reconcile consents.
 
-At f176a3d the retirement layer is a specification with Lean and Quint
-models. The native entry points are still pending. Keep the live-window
-acceptance gate closed until a reviewed implementation is pinned and
-verified through an actual editor session. Never infer command completion
-from a timeout or discard from the return value of the draw hook.
+The standalone consumer passed Metal validation with the debug build,
+including deferral across the return from run_retained. Both directed
+retirement scenarios and 100 Quint traces passed. These checks do not
+establish editor integration. Keep the live-window acceptance gate closed
+until framework review and the real video editor session both pass.
+Never infer command completion from a timeout or discard from the
+return value of the draw hook.
 
 ## Why the first model was rejected
 
