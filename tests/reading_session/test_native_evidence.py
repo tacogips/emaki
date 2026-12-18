@@ -1,6 +1,6 @@
 import unittest
 
-from native_evidence import SCENARIOS, audit_app, audit_native, audit_session
+from native_evidence import SCENARIOS, audit_app, audit_native, audit_presentations, audit_session
 
 
 def fixture():
@@ -25,6 +25,19 @@ def fixture():
         elif early:
             lines.append("LATCH cause=Interrupted site=close_native")
     return lines
+
+
+class PresentationEvidence(unittest.TestCase):
+    def test_two_chapters(self):
+        first = "CREDIT 0 false 1 1 1 3 3 3 1 1 1 1 0 true true true true false true"
+        second = "CREDIT 1 true 2 2 2 4 4 4 3 3 3 3 0 true true true true false true"
+        end = "SESSION focus=true submitted=3 finished=3 completed=3 failed=0 settled=true credits=2 close=Requested hooks=1"
+        self.assertEqual(audit_presentations([first, second, end], 2), 3)
+        for lines in ([first, end], [first, first, end], [first, second, end.replace("focus=true", "focus=false")],
+                      [first, second, end.replace("completed=3", "completed=2")],
+                      [first, second, "FOCUS_LOST", end], [first, second, end, "LATCH cause=Timeout"]):
+            with self.assertRaises(ValueError):
+                audit_presentations(lines, 2)
 
 
 class NativeEvidence(unittest.TestCase):
