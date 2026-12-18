@@ -419,6 +419,15 @@ length_utf16 :: proc(p: ^Panel) -> uint {
 	return utf16_length(rc.text(owner(p)))
 }
 
+// layout_generation is the confirmed-geometry generation, distinct from the
+// damage generation exposed by state().generation.
+layout_generation :: proc(p: ^Panel) -> u64 {
+	if p == nil || !p.ready {
+		return 0
+	}
+	return p.layout_gen
+}
+
 selected_range :: proc(p: ^Panel) -> rc.UTF16_Range {
 	if p == nil || !p.ready {
 		return {}

@@ -74,7 +74,7 @@ placement :: proc(h: ^Host, id: u64) -> (Placement_Token, bool) {
 encode_capture :: proc(h: ^Host, painter: ^rp.Painter, cmd: ^gpu.Command, pass: ^gpu.Pass,
                        logical: [2]f64, media: rp.Media_Provider = {}, clear := re.BACKGROUND) ->
                        (frame: rp.Frame_Handle, generation, serial: u64, err: re.Error) {
-	if !available(h) || h.closing || h.capture.pending || h.panel.busy != 0 {return {},0,0,.Busy}
+	if !available(h) || h.closing || h.capture.pending || h.panel.busy != 0 || h.ordered_bound {return {},0,0,.Busy}
 	clear_tokens(h)
 	if h.capture.serial == max(u64) {return {},0,0,.Overflow}
 	h.capture = {serial = h.capture.serial+1, encoding = true}

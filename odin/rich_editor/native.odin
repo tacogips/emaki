@@ -66,6 +66,7 @@ Bridge :: struct {
 	cross:       bool, // implicit replacement of a selection outside the projected line
 	cross_comp:  bool, // the active composition replaced a multiline selection (session was reseeded)
 	cross_serial: u64, // panel serial of the composition that cross_comp describes
+	guard_host:   ^Host, // ordered geometry guard host; nil preserves plain behavior
 }
 
 bridge_init :: proc(b: ^Bridge, panel: ^Panel, screen: Screen, allocator := context.allocator) -> Error {
@@ -569,6 +570,9 @@ selector_event :: proc(name: string) -> (Event, bool) {
 bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect, actual_hi: int, ok: bool) {
 	b := (^Bridge)(user)
 	p := b.panel
+	if b.guard_host != nil && geom_blocked(b.guard_host) {
+		return {}, 0, false
+	}
 	if b.dead || p.input_dead || lo < 0 || hi < lo || b.screen.to_screen == nil {
 		return {}, 0, false
 	}
@@ -592,6 +596,9 @@ bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 	if !sok {
 		return {}, 0, false
 	}
+	if b.guard_host != nil && geom_blocked(b.guard_host) {
+		return {}, 0, false
+	}
 	// Report the endpoint the fragment really covers (a wrapped request ends at its first row).
 	actual := hi
 	if covered < units.to {
@@ -608,11 +615,17 @@ bridge_caret :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect,
 bridge_hit :: proc(user: rawptr, v: ime.View, pt: ime.Point) -> (offset: int, ok: bool) {
 	b := (^Bridge)(user)
 	p := b.panel
+	if b.guard_host != nil && geom_blocked(b.guard_host) {
+		return 0, false
+	}
 	if b.dead || p.input_dead || b.screen.from_screen == nil {
 		return 0, false
 	}
 	wp, wok := b.screen.from_screen(b.screen.user, pt)
 	if !wok {
+		return 0, false
+	}
+	if b.guard_host != nil && geom_blocked(b.guard_host) {
 		return 0, false
 	}
 	if p.busy == 0 && layout(p) != .None {

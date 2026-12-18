@@ -76,6 +76,7 @@ retry_bridge :: proc(h: ^Host, b: Binding, renderer: ^gpu.Renderer) -> pb.Status
 encode_region :: proc(h: ^Host, token: Placement_Token, renderer: ^gpu.Renderer, cmd: ^gpu.Command,
                       target: ^gpu.Target) -> (key: Region_Handle, result: vs.Result, encoded: bool) {
 	if st := owner_guard(h); st != .Ok {result.gpu = st; return}
+	if h.ordered_bound {result.gpu = .Busy; return}
 	live, found := placement(h, token.binding.id)
 	if !found || live != token {result.gpu = .Stale; return}
 	index := token.binding.slot
@@ -151,6 +152,7 @@ poll_region :: proc(h: ^Host, key: Region_Handle) -> (pb.Status, bool) {
 release_renderer :: proc(h: ^Host, renderer: ^gpu.Renderer) -> pb.Status {
 	if st := owner_guard(h); st != .Ok {return st}
 	if renderer == nil {return .Input}
+	if h.ordered_bound {return .Busy}
 	for &s in h.residents {
 		if s.bridge.renderer == renderer && s.region.phase != .Vacant {return .Busy}
 	}

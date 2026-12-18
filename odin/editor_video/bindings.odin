@@ -11,6 +11,7 @@ import rl "../rich_layout"
 import rp "../rich_paint"
 import mp "../media_playback"
 import vs "../video_source"
+import gpu "../../vendor/gekko/gpu"
 import pb "../../vendor/gekko/pixel_buffer"
 import "../media_playback/platform"
 
@@ -35,6 +36,8 @@ Resident :: struct {
 	session: mp.Session,
 	initialized,disposed,projected: bool,
 	failure: mp.Error,
+	pinned: bool,
+	pin_serial: u64,
 }
 
 Host :: struct {
@@ -50,6 +53,10 @@ Host :: struct {
 	residents: [2]Resident,
 	capture: Capture,
 	busy,closing,blocked,invalid,retry_damage,reconcile_pending: bool,
+	ordered_bound: bool,
+	bound_renderer: ^gpu.Renderer,
+	loan_serial: u64,
+	active_loan: u64,
 }
 
 @(private)
@@ -124,6 +131,7 @@ revoke :: proc(s: ^Resident) {
 
 @(private)
 drain :: proc(s: ^Resident) {
+	if s.pinned {return}
 	if s.region.phase != .Vacant {return}
 	if s.bridge.self != nil && vs.destroy(&s.bridge) != .Ok {return}
 	if s.initialized {
@@ -308,6 +316,7 @@ retry :: proc(h: ^Host, b: Binding) -> re.Error {
 	   !d.current_identity(h.lifetime,s.incarnation,s.key.state,b.lifetime,b.incarnation) {
 		return .Stale
 	}
+	if s.pinned || h.ordered_bound {return .Busy}
 	if s.key.state != .Failed {return .Invalid}
 	if s.initialized || s.projected || s.bridge.self != nil || s.region.phase != .Vacant {return .Busy}
 	s.layout = 0
@@ -340,6 +349,7 @@ close :: proc(h: ^Host) -> re.Error {
 	if h == nil || h.self == nil {return .None}
 	if !available(h) {return .Busy}
 	if h.panel.busy != 0 {return .Busy}
+	if h.ordered_bound {return .Busy}
 	h.closing = true
 	h.busy = true
 	done := true

@@ -29,6 +29,7 @@ Client :: struct {
 	viewport: proc(user: rawptr, metrics: window.Metrics, active: bool) -> Viewport,
 	notify:   proc(user: rawptr, result: Result),
 	media:    rp.Media_Provider,
+	delegate: Delegate, // zero-disabled ordered (retained) delegate; see ordered.odin
 }
 
 SLOT_FREE :: u32(0)
@@ -59,6 +60,7 @@ Up_Item :: enum u8 {
 	Painter,
 	Bridge, // bridge_init succeeded: its queue and session need bridge_destroy
 	Session, // the session is attached to the view: detach before destroying it
+	Delegate, // ordered delegate init entered: staged shutdown owed at teardown
 }
 
 @(private)
@@ -91,6 +93,26 @@ Host :: struct {
 	nested:       int,
 	session:      ^Reading_Session, // borrowed run-owned finite session, nil for ordinary runs
 	configure_err: Error, // last configure outcome seen by resample
+	// Ordered (retained) delegate state; inert for plain clients.
+	surface_epoch:     u64,
+	pending_resample:  bool,
+	retained_renderer: ^gm.Renderer,
+	run_id:            u64,
+	ord_stage:         Ord_Stage,
+	ord_ticket:        Frame_Ticket,
+	ord_has:           bool,
+	ord_slot:          int,
+	pair_open:         bool,
+	pair_seq:          u32,
+	pair_ticket:       Frame_Ticket,
+	pair_has:          bool,
+	disp_valid:        bool,
+	disp_seq:          u32,
+	disp_committed:    bool,
+	disp_ticket:       Frame_Ticket,
+	disp_has:          bool,
+	deleg_dead:        bool,
+	released:          bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -107,7 +129,16 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: R
 // before return even on quarantine. Quarantined finite storage keeps the
 // panel pinned and is never freed.
 @(private)
-run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session) -> (window.Result, Error) {
+run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, outcome: ^Window_Outcome = nil) -> (window.Result, Error) {
+	if delegate_enabled(client.delegate) {
+		if read_key != nil || sess != nil {
+			if outcome != nil {
+				outcome^ = {status = .Invalid, result = {failure = .Bad_Config}, host_err = .Invalid}
+			}
+			return window.Result{failure = .Bad_Config}, .Invalid
+		}
+		return run_ordered_entry(p, config, client, outcome)
+	}
 	if p == nil || !p.ready || client.viewport == nil {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
@@ -306,6 +337,7 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 	h.win = w
 	h.native = native
 	h.renderer = renderer
+	h.retained_renderer = renderer
 	NS.scoped_autoreleasepool()
 	if e := gtext.painter_init(&h.tp, renderer); e != .None {
 		h.err = .GPU
@@ -319,6 +351,14 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 		return false
 	}
 	h.up += {.Painter}
+	if delegate_enabled(h.client.delegate) && h.client.delegate.init != nil {
+		h.up += {.Delegate} // init entered: staged shutdown is owed even on partial failure
+		if derr := h.client.delegate.init(h.client.delegate.user, &h.painter, renderer); derr != .None {
+			h.err = derr
+			h.failed = true
+			return false
+		}
+	}
 	if h.read_key == nil && !host_bind(h, Screen{user = h, to_screen = screen_of_window, from_screen = window_of_screen}, production_clipboard(h), rawptr(native.view)) {
 		return false
 	}
@@ -349,6 +389,9 @@ host_bind :: proc(h: ^Host, screen: Screen, clip: Clipboard, view: rawptr) -> bo
 	h.bridge.user = h
 	h.bridge.notify = bridge_notify
 	h.bridge.invalidate = bridge_invalidate
+	if is_ordered(h) {
+		h.bridge.guard_host = h // geometry guard installed before ime.attach, kept through detach
+	}
 	if ime.attach(view, &h.bridge.session) != .None {
 		h.err = .Native
 		h.failed = true
@@ -362,6 +405,25 @@ host_resize :: proc(w: ^window.Window, user: rawptr, metrics: window.Metrics) {
 	h := (^Host)(user)
 	defer timer_ensure(h)
 	if h.failed {
+		return
+	}
+	if is_ordered(h) {
+		h.metrics = metrics
+		h.have_metrics = true
+		if h.surface_epoch == max(u64) {
+			fail(h, .Overflow)
+			return
+		}
+		h.surface_epoch += 1
+		h.pending_resample = true
+		if h.busy || (h.win != nil && h.win.in_draw) {
+			return
+		}
+		h.pending_resample = false
+		resample(h)
+		if !h.failed && display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, true) {
+			window.request_display(w)
+		}
 		return
 	}
 	h.metrics = metrics
@@ -411,6 +473,21 @@ host_focus :: proc(w: ^window.Window, user: rawptr, active: bool) {
 	if h.failed {
 		return
 	}
+	if is_ordered(h) {
+		h.active = active
+		if h.surface_epoch == max(u64) {
+			fail(h, .Overflow)
+			return
+		}
+		h.surface_epoch += 1
+		h.pending_resample = true
+		if h.busy || (h.win != nil && h.win.in_draw) {
+			return
+		}
+		h.pending_resample = false
+		resample(h)
+		return
+	}
 	when TRACE_READING {
 		if !active {trace_focus_loss(h.session, w)}
 	}
@@ -458,6 +535,9 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	if h.failed || h.bridge.in_delivery {
 		return
 	}
+	if ordered_blocked(h) {
+		return
+	}
 	ev := Event{x = e.x, y = e.y, mods = e.modifiers}
 	#partial switch e.kind {
 	case .Down:
@@ -485,6 +565,9 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	h := (^Host)(user)
 	if h.failed || h.bridge.in_delivery || h.session != nil {
 		return // physical scroll is disabled during finite runs
+	}
+	if ordered_blocked(h) {
+		return
 	}
 	resample(h)
 	r := dispatch(h.panel, Event{kind = .Scroll, x = e.x, y = e.y, dy = e.dy, precise = e.precise, mods = e.modifiers}, h.bridge.clipboard)
@@ -815,6 +898,10 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 @(private)
 timer_needed :: proc(h: ^Host) -> bool {
 	if h.frames.closing || h.failed {return false}
+	if is_ordered(h) {
+		if h.pending_resample {return true}
+		if h.client.delegate.on_service != nil {return true}
+	}
 	if h.session != nil && !h.session.frozen && !h.session.state.failed && !h.session.state.closed {return true}
 	if h.frames.deferred || frames_occupied(&h.frames) > 0 {return true}
 	p := h.panel
@@ -838,16 +925,22 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 	}
 	h.busy = true
 	defer h.busy = false
-	drain_slots(h)
-	reconcile_now(h)
-	if h.session != nil {
-		session_service(h)
+	skip_rest := false
+	if is_ordered(h) {
+		drain_slots_ordered(h)
+		skip_rest = ordered_service_offer(h)
+	} else {
+		drain_slots(h)
+		reconcile_now(h)
+		if h.session != nil {
+			session_service(h)
+		}
 	}
 	before := h.panel.generation
-	if !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
+	if !skip_rest && !h.failed && !h.frames.closing && h.panel != nil && h.panel.media_attached && h.panel.media_observer.service != nil {
 		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
 	}
-	if !h.failed && h.win != nil {
+	if !skip_rest && !h.failed && h.win != nil {
 		if h.session != nil {
 			waiting := !h.session.frozen && !h.session.state.failed && !h.session.state.closed
 			// Gekko pairs `.Waiting` with dirty=true, but a parked window
@@ -1072,6 +1165,9 @@ wrap_do_command :: proc "c" (self: rawptr, sel: NS.SEL, command: NS.SEL) {
 		return
 	}
 	context = h.ctx
+	if ordered_blocked(h) {
+		return
+	}
 	// Escape reaches the text client as doCommandBySelector:@selector(cancelOperation:).
 	is_cancel := command == intrinsics.objc_find_selector("cancelOperation:")
 	if !native_begin(h, .Cancel if is_cancel else .Command, ime.MISSING, ime.MISSING, "") {
@@ -1093,6 +1189,9 @@ wrap_cancel :: proc "c" (self: rawptr, sel: NS.SEL, sender: rawptr) {
 		return
 	}
 	context = h.ctx
+	if ordered_blocked(h) {
+		return
+	}
 	if !native_begin(h, .Cancel, ime.MISSING, ime.MISSING, "") {
 		return
 	}
@@ -1112,6 +1211,9 @@ wrap_insert :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, repl: NS._NSRan
 		return
 	}
 	context = h.ctx
+	if ordered_blocked(h) {
+		return
+	}
 	if !native_ready(h) {
 		return
 	}
@@ -1151,6 +1253,9 @@ wrap_mark :: proc "c" (self: rawptr, sel: NS.SEL, str: rawptr, selected: NS._NSR
 		return
 	}
 	context = h.ctx
+	if ordered_blocked(h) {
+		return
+	}
 	if !native_ready(h) {
 		return
 	}
@@ -1179,6 +1284,9 @@ wrap_unmark :: proc "c" (self: rawptr, sel: NS.SEL) {
 		return
 	}
 	context = h.ctx
+	if ordered_blocked(h) {
+		return
+	}
 	if !native_begin(h, .Unmark, ime.MISSING, ime.MISSING, "") {
 		return
 	}
@@ -1196,6 +1304,9 @@ wrap_key_down :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	h := host_of(self)
 	if h != nil && event != nil {
 		context = h.ctx
+		if ordered_blocked(h) {
+			return
+		}
 		if readline_key(h, event) {
 			return
 		}
@@ -1243,6 +1354,9 @@ key_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {
 	h := host_of(self)
 	if h != nil && event != nil {
 		context = h.ctx
+		if ordered_blocked(h) {
+			return false
+		}
 		flags := intrinsics.objc_send(u64, (^NS.Object)(event), "modifierFlags")
 		mods := window.modifiers_from_flags(flags)
 		if .Command in mods && !h.bridge.in_delivery && !h.failed {
@@ -1281,6 +1395,9 @@ run_action :: proc(self: rawptr, key: string, mods: window.Modifiers) {
 		return
 	}
 	context = h.ctx
+	if ordered_blocked(h) {
+		return
+	}
 	if h.failed || h.bridge.in_delivery {
 		return
 	}

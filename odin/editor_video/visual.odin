@@ -56,7 +56,7 @@ needs_turn :: proc(user: rawptr) -> bool {
 	if h.retry_damage || h.reconcile_pending {return true}
 	for &s in h.residents {
 		if s.key.state != .Live && s.region.phase != .Vacant {continue}
-		if s.key.state == .Draining || (s.key.state == .Failed && (s.initialized || s.projected || s.bridge.self != nil)) {return true}
+		if !s.pinned && (s.key.state == .Draining || (s.key.state == .Failed && (s.initialized || s.projected || s.bridge.self != nil))) {return true}
 		if s.key.state == .Live {
 			phase := mp.snapshot(&s.session).phase
 			if phase == .Probing || phase == .Decoding {return true}

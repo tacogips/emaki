@@ -21,7 +21,21 @@ prepare :: proc(panel: rawptr, painter: ^rp.Painter, frame: rp.Frame_Handle, lay
 	before := re.state(p)
 	if !before.current || before.generation != damage {return {}, .Stale}
 	handle, err := re.prepare(p, painter, frame, rp.routing_provider())
-	if err != .None {return {}, .Callback}
+	if err != .None {
+		switch err {
+		case .Busy: return {}, .Busy
+		case .Allocation: return {}, .Out_Of_Memory
+		case .Overflow: return {}, .Overflow
+		case .GPU: return {}, .Metal
+		case .Stale: return {}, .Stale
+		case .Closed: return {}, .Not_Ready
+		case .Invalid: return {}, .Bad_Input
+		case .None: return {}, .Callback
+		case .Clipboard, .Command, .Layout, .Native, .Paint:
+			return {}, .Callback
+		}
+		return {}, .Callback
+	}
 	after := re.state(p)
 	if !after.current || after.generation != damage || p.busy != 0 {return {}, .Stale}
 	p.busy += 1
