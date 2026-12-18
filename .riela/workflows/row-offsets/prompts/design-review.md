@@ -1,0 +1,2 @@
+Read .riela/workflows/row-offsets/README.md before acting. Neon: check design and proof transcript against production text mapping, Gekko API ownership, styled layout, independent position validation, risk of false positives and existing checks. Write only odin/rich_layout/row_offsets/design-review.md.
+Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"actionable findings"}} using true only on explicit approval.

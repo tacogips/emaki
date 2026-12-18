@@ -1,0 +1,1 @@
+Read .riela/workflows/row-offsets/README.md and verify.py. Astra: write design.md, proofs/RowOffsets.lean and mapping.qnt under odin/rich_layout/row_offsets. Inspect the pinned Gekko public interface and the real native_row. Specify the exact oracle and nonzero range handling. On retry read row-offsets-prove.log and design-review.md. Do not implement yet.
