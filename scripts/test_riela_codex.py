@@ -49,6 +49,9 @@ class CodexProfile(unittest.TestCase):
         write(node, dict(data, model='other'))
         with self.assertRaises(ValueError):
             check_models(dest)
+        write(node, dict(data, effort='high'))
+        with self.assertRaisesRegex(ValueError, 'medium'):
+            check_models(dest)
         write(node, data)
         graph = dest / 'workflow.json'
         data = json.loads(graph.read_text())

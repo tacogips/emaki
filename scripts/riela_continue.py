@@ -75,7 +75,7 @@ def terra_copy(source, definitions):
         node = json.loads(path.read_text())
         if node.get("executionBackend") != "muse-agent":
             continue
-        node.update(executionBackend="codex-agent", model="gpt-6.1-terra", effort="high")
+        node.update(executionBackend="codex-agent", model="gpt-6.1-terra", effort="medium")
         if not isinstance(node.get("variables", {}), dict):
             raise ValueError("expected a node variables object")
         node.get("variables", {}).pop("museAdditionalArgs", None)
@@ -256,7 +256,7 @@ def follow(name, pid, *, terminal=None):
                         raise ValueError("changed evidence or workflow")
                     prepared.rename(claim)
                 defs = claim / "definitions"
-                report(state, "switching exhausted Muse workers to Terra high", session)
+                report(state, "switching exhausted Muse workers to Terra medium", session)
             else:
                 claim.mkdir()
             log = claim / "run.jsonl"

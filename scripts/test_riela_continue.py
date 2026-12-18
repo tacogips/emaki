@@ -173,7 +173,7 @@ class LocalTimeout(unittest.TestCase):
                     self.assertEqual(json.loads((new / f"node-{step}.json").read_text()), neon)
                 updated = json.loads((new / "node-test.json").read_text())
                 self.assertEqual(updated, dict(executionBackend="codex-agent", model="gpt-6.1-terra",
-                                               effort="high", variables={"keep": True}))
+                                               effort="medium", variables={"keep": True}))
                 return subprocess.CompletedProcess(cmd, 0)
             prev = Path.cwd()
             try:

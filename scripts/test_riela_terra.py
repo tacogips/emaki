@@ -28,6 +28,10 @@ class Fallback(unittest.TestCase):
         for path in Path(".riela/workflows").glob("*/nodes/node-*.json"):
             node = json.loads(path.read_text())
             if node.get("id") in ("implement", "test") and node.get("model"):
+                if path.parents[1].name == "reader-interrupt":
+                    self.assertEqual((node["executionBackend"], node["model"], node.get("effort")),
+                                     ("codex-agent", "gpt-6.1-terra", "medium"))
+                    continue
                 self.assertEqual(node.get("effort"), "high", str(path))
                 self.assertEqual((node["executionBackend"], node["model"]),
                                  ("muse-agent", rt.IMPLEMENTER), str(path))
@@ -46,7 +50,7 @@ class Fallback(unittest.TestCase):
             impl = Path("nodes/node-implement.json")
             node = json.loads((dst / impl).read_text())
             self.assertEqual((node["executionBackend"], node["model"], node["effort"]),
-                             ("codex-agent", "gpt-6.1-terra", "high"))
+                             ("codex-agent", "gpt-6.1-terra", "medium"))
             prompt = Path(node["promptTemplateFile"])
             self.assertIn("Preserve observable behavior", (dst / prompt).read_text())
             for path in src.rglob("*"):

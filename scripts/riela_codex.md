@@ -23,7 +23,7 @@ and map `odin-followup-hako` to the Hako checkout instead. Supported follow-ups
 and their commands are listed in that script.
 
 Astra 6.3 designs. Sol 6.2 reviews both the design and the implementation.
-Terra 6.1 implements and tests. All use high effort. A rejected design routes
+Terra 6.1 implements and tests. All use medium effort. A rejected design routes
 back to design. A failed check or rejected implementation routes back to
 implementation. A session ending alone does not establish approval.
 

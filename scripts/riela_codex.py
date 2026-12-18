@@ -42,7 +42,7 @@ def prepare(src, root):
             continue
         model = MODELS[ident]
         assigned.add(ident)
-        spec.update(executionBackend='codex-agent', model=model, effort='high')
+        spec.update(executionBackend='codex-agent', model=model, effort='medium')
         for key in ('muse', 'antigravity', 'contributorMode'):
             spec.pop(key, None)
         write(path, spec)

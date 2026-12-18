@@ -32,6 +32,8 @@ def check_models(bundle):
             continue
         if node.get('executionBackend') != 'codex-agent' or node['id'] != item['id']:
             raise ValueError('unexpected worker')
+        if node.get('effort') != 'medium':
+            raise ValueError('expected medium reasoning effort')
         assigned[node['id']] = node['model']
     if assigned != MODELS:
         raise ValueError('unexpected model assignment')

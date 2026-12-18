@@ -90,7 +90,7 @@ def prepare_refactor(source, dest):
             "implement", "muse-agent", IMPLEMENTER):
         raise SystemExit("refactor mode only overrides a standard Ember implementation")
     shutil.copytree(source, dest)
-    node.update(executionBackend="codex-agent", model="gpt-6.1-terra", effort="high")
+    node.update(executionBackend="codex-agent", model="gpt-6.1-terra", effort="medium")
     (dest / rel).write_text(json.dumps(node, indent=2) + "\n")
     prompt = (dest / node["promptTemplateFile"]).resolve(strict=True)
     if not prompt.is_relative_to(dest.resolve()):
@@ -134,7 +134,7 @@ def main():
     parser.add_argument("workflow")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--refactor", action="store_true",
-                      help="Use Terra high for a small optimization of existing code")
+                      help="Use Terra medium for a small optimization of existing code")
     mode.add_argument("--sonnet-first", action="store_true", help="Try the original workflow with one quota retry")
     mode.add_argument("--watch", type=int, help="PID of the existing Riela JSONL writer")
     parser.add_argument("--log", type=Path)

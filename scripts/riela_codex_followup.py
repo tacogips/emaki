@@ -63,7 +63,7 @@ def generate(repo, root):
         nodes.append(dict(id=ident, nodeFile=path))
         if ident in MODELS:
             file = 'prompts/' + ident + '.md'
-            node = dict(id=ident, executionBackend='codex-agent', model=MODELS[ident], effort='high',
+            node = dict(id=ident, executionBackend='codex-agent', model=MODELS[ident], effort='medium',
                         agentSandbox='workspace-write', promptTemplateFile=file, variables={})
             instruction = 'Write review and planning notes only to the evidence directory. '
             if ident in ('design-review', 'review'):
