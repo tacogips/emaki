@@ -224,7 +224,7 @@ at_wait_ready :: proc(writer, input: rawptr) -> bool {
 }
 
 @(private)
-at_append_video :: proc(writer, input, desc: rawptr, frames: []Frame_Spec, i: int) -> (bool, string) {
+at_append_video :: proc(make_sample: Image_Sample, writer, input, desc: rawptr, frames: []Frame_Spec, i: int) -> (bool, string) {
 	if !at_wait_ready(writer, input) {
 		return false, "audio-tail video input stalled or writer failed"
 	}
@@ -254,7 +254,7 @@ at_append_video :: proc(writer, input, desc: rawptr, frames: []Frame_Spec, i: in
 		dts      = cmtime_invalid,
 	}
 	sample: rawptr
-	status := CMSampleBufferCreateReadyWithImageBuffer(nil, pb, desc, &timing, &sample)
+	status := make_sample(nil, pb, desc, &timing, &sample)
 	CVPixelBufferRelease(pb) // the ready sample retains the image buffer
 	if status != 0 || sample == nil {
 		return false, "audio-tail video sample"
@@ -322,6 +322,19 @@ write_audio_tail :: proc(path: string, frames: []Frame_Spec) -> (ok: bool, why: 
 	if len(frames) != AT_VIDEO_FRAMES || os.exists(path) {
 		return false, "audio-tail bad frames or existing path"
 	}
+	// Resolve once per clip, before creating any output or writer resources.
+	cm, loaded := dynlib.load_library("/System/Library/Frameworks/CoreMedia.framework/CoreMedia")
+	if !loaded {
+		return false, "CoreMedia"
+	}
+	defer dynlib.unload_library(cm)
+	desc_sym, desc_ok := dynlib.symbol_address(cm, "CMVideoFormatDescriptionCreateForImageBuffer")
+	sample_sym, sample_ok := dynlib.symbol_address(cm, "CMSampleBufferCreateReadyWithImageBuffer")
+	if !desc_ok || desc_sym == nil || !sample_ok || sample_sym == nil {
+		return false, "CoreMedia image-buffer functions"
+	}
+	make_desc := cast(Image_Description)desc_sym
+	make_sample := cast(Image_Sample)sample_sym
 	// The writer stamps its own 100/1000 grid (frame i at i*100 ms); reject a
 	// caller spec that declares any other presentation times instead of
 	// silently ignoring the declared values.
@@ -402,7 +415,7 @@ write_audio_tail :: proc(path: string, frames: []Frame_Spec) -> (ok: bool, why: 
 		if CVPixelBufferCreate(nil, uintptr(AT_W), uintptr(AT_H), PIXEL_FORMAT_BGRA, nil, &pb) != 0 || pb == nil {
 			return false, "audio-tail desc pixel buffer"
 		}
-		status := CMVideoFormatDescriptionCreateForImageBuffer(nil, pb, &video_desc)
+		status := make_desc(nil, pb, &video_desc)
 		CVPixelBufferRelease(pb)
 		if status != 0 || video_desc == nil {
 			if CMVideoFormatDescriptionCreate(nil, AT_CODEC_AVC1, AT_W, AT_H, nil, &video_desc) != 0 ||
@@ -449,7 +462,7 @@ write_audio_tail :: proc(path: string, frames: []Frame_Spec) -> (ok: bool, why: 
 	ai := 0
 	for vi < AT_VIDEO_FRAMES || ai < AT_AUDIO_BLOCKS {
 		if ai >= AT_AUDIO_BLOCKS || (vi < AT_VIDEO_FRAMES && vi <= ai) {
-			wok, wwhy := at_append_video(writer, video_input, video_desc, frames, vi)
+			wok, wwhy := at_append_video(make_sample, writer, video_input, video_desc, frames, vi)
 			if !wok {
 				return false, wwhy
 			}
