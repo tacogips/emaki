@@ -1,3 +1,63 @@
+# Test-node increment after comm-000333 (native duplicate + mutations timeout; desktop rerun pending)
+
+Re-reviewed the implement handoff against the last verify audit
+(`.raven/vim-status.1l2att0v/`: lean/vectors/quint/replay/debug/speed/
+deps/editor 0, native 1, mutations 124 at the 900s cap). Re-hashing
+that audit's `report.json` fingerprints against the current tree shows
+exactly five changed inputs: `odin/mac/vim_status_pixels_test.odin`
+(`theme.pending_text = shared` at line 508), `odin/vim_status/check.py`
+(mutations timeout 1500s), `odin/vim_status/mutation_check.py`
+(`-o:none` smoke builds, flushed progress), `odin/vim_status/test_check.py`
+(1500s assertion), and `implementation.md`. No production file changed,
+so no mutant fragment, oracle test, count, witness, or gate moved.
+
+Both root causes re-verified from source and the 1l2att0v artifacts:
+
+- **Duplicate sharing:** `default_theme()` (`theme.odin:12-15`) has
+  `text=.90`, `message_text=.80`, `pending_text=.90`. The test overrode
+  `text`/`message_text` to the shared `.42` but left `pending_text=.90`,
+  so the Pending run's cache key (color included, `presenter.odin:131`)
+  differed from the Body run's `.42` and could not share — exactly the
+  desktop's 3 uploads / 3 valid / 1 hit / 3 misses. Setting
+  `pending_text = shared` makes the stated all-same-color intent hold;
+  the 2/2/2/2 expectation is unchanged and no check was weakened.
+- **Mutations timeout:** the 1l2att0v work tree holds passing unit
+  baseline/restored logs, both editor-mutant smoke logs carrying their
+  expected fragments (`encode failed`;
+  `the completed frame emitted no visible status quads`), passing pixel
+  baseline/restored logs, and the pixel mutant killed by
+  `bottom row carries the theme background` — but only `unit-baseline.log`
+  in the final phase, i.e. the stage died during the unit-mutant build.
+  The stage log lost every marker because buffered stdout was discarded
+  on the 900s kill; the flush change preserves them now.
+
+Review note on `-o:none` for the mutation smoke builds: neither editor
+mutant is optimization-sensitive (both are killed by logic-level smoke
+assertions, and the pixel/unit phases already ran `-o:none`), the
+shipping `-o:speed` smokes remain covered by the editor stage's mise
+tasks, each isolated build keeps its 300s bound, and 1500s is stage
+headroom rather than a hang mask. Accepted as harness-only.
+
+Independent evidence in this node (`.raven/testnode-1l2att0v-fix/`,
+seed 12345, fail-on-bad-memory, foreground, no Metal device here):
+`test_check.py` 12 tests OK exit 0; package `odin/vim_status` 23/23 in
+both `-o:none` and `-o:speed` exit 0; `odin check odin/mac -vet` exit 0.
+The fixed duplicate pixel test compiles/vets clean under the exact
+filtered native invocation and stops at `gputest.init: Unavailable`
+before any assertion (exit 1, `dup-pixel.log`) — not a pass. Full
+`mutation_check.py` rerun: exit 1, wall 198s, all 11 unit mutants
+`MUTANT-KILLED` with named tests/fragments, `RESTORED-PASS`, and no
+restored-copy hash mismatch; every mac-phase run now builds in ~7s at
+`-o:none` (artifact timestamps) and fails only at device creation
+(`no Metal device available` / `gputest.init: Unavailable` /
+`no Metal renderer`), so no GPU-phase kill is claimed here.
+
+Explicitly handed to the verify node (owns the long foreground run and
+window activation): rerun fresh full `check.py` publication over the
+frozen inputs — expected delta from 1l2att0v is the native pixel slice
+11/11 with the duplicate test at 2/2/2/2 and the mutations stage
+completing all 15 mutants within budget. No manifest is claimed here.
+
 # Test-node increment after comm-000319 (Insert-Move scroll reset; desktop rerun pending)
 
 Re-reviewed the implement handoff against the last verify audit

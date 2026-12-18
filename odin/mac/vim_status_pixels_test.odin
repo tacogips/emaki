@@ -505,6 +505,7 @@ test_vim_status_bar_pixels_duplicate_sharing_and_stale :: proc(t: ^testing.T) {
 	shared := [4]f32{0.42, 0.42, 0.42, 1}
 	theme.text = shared
 	theme.message_text = shared
+	theme.pending_text = shared
 	layout, lerr := vs.split({400, 200}, {800, 400}, true)
 	testing.expect_value(t, lerr, vs.Split_Error.None)
 	// All four glyph runs use the same bytes, scale and color. Prefix and

@@ -170,7 +170,10 @@ def command_timeout(stage, cmd):
         return 540
     if stage == 'editor' and cmd == ['mise', 'run', 'test:vim-route']:
         return 300
-    return 900 if stage == 'mutations' else 180
+    # Mutations run 20+ isolated builds; the 900s budget was exhausted in
+    # the final unit phase on the verify desktop. 1500s bounds the stage
+    # while covering the full baseline/mutant/restored sequence.
+    return 1500 if stage == 'mutations' else 180
 
 
 def editor_smokes_passed(text):

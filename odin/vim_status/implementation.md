@@ -653,3 +653,59 @@ stage and reuse it across the three smokes — then rerun full
 `check.py` publication. Verify node: rerun the desktop suite over
 the frozen inputs; expected delta is only the editor stage going
 green (all other stages already passed in `czrsq3re`).
+
+## Retry: verify failure in `.raven/vim-status.1l2att0v` (native duplicate + mutations timeout)
+
+Fresh verify evidence (`.raven/vim-status-check.log`, evidence
+`.raven/vim-status.1l2att0v/report.json`) passed lean, vectors,
+quint, replay, debug, speed, deps and editor. Two failures remain:
+
+1. Native: `test_vim_status_bar_pixels_duplicate_sharing_and_stale`
+   expected uploads/valid/hits/misses = 2/2/2/2, got 3/3/1/3.
+   Root cause is the test setup, not production: it sets
+   `theme.text` and `theme.message_text` to the shared gray but not
+   `theme.pending_text`, so the pending run's cache key correctly
+   differs in color from the body run (the cache key includes color
+   by design; `cache-find-scale` and the role-color pixel tests
+   depend on it). The stated intent — all four runs share bytes,
+   scale and color, giving two uploads (right-shorten pair and
+   left-shorten pair) — now holds in the setup:
+   `theme.pending_text = shared` in
+   `odin/mac/vim_status_pixels_test.odin`. No production code or
+   expectation changed.
+2. Mutations: stage exceeded the 900s `command_timeout` in the
+   final unit phase. Evidence artifacts in the 1l2att0v
+   mutations-work tree show every killed mutant through the pixel
+   phase (both editor mutants killed by their expected smoke
+   fragments, pixel mutant killed, baselines/restores pass); the
+   four `-o:speed` mac smoke builds dominate (~3.5 min each). Fixes
+   in the harness (for test-node review): mutation smoke builds use
+   `-o:none` (measured ~5s isolated vs ~198s wall at speed; the
+   shipping speed smoke is already covered by the editor stage),
+   the mutations stage timeout is 1500s in `check.py` with the
+   matching assertion in `test_check.py`, and mutation progress
+   prints are flushed so a future kill still leaves markers.
+
+Local evidence this turn (sandbox has no Metal device, as in prior
+turns; GPU checks stop at device creation and are handed over):
+
+- `odin test odin/mac -vet ... -define:ODIN_TEST_NAMES=main.test_vim_status_bar_pixels_duplicate_sharing_and_stale`:
+  compiles/vets clean, fails only at `gputest.init: Unavailable`
+  before any assertion. Not a pass — verify desktop must rerun.
+- `odin test odin/vim_status -vet -o:none` seed 12345: 23/23 pass.
+- `python3 -B odin/vim_status/test_check.py`: 12 tests OK.
+- `python3 -B odin/vim_status/mutation_check.py --work-dir .raven/fixcheck/mutwork`
+  (log `.raven/fixcheck/mutation-local.log`): exit 1 solely from
+  sandbox device absence — all 11 vim_status mutants killed,
+  `RESTORED-PASS`, and GPU-phase baselines fail at
+  `no Metal device available` / `gputest.init: Unavailable`
+  (not at any oracle assertion). Full harness wall ~4 min locally,
+  vs >15 min at `-o:speed` on the desktop.
+
+Handed to the test/verify nodes: review the three harness/test
+deltas above (`vim_status_pixels_test.odin` pending_text setup,
+`mutation_check.py` `-o:none` + flush, `check.py`/`test_check.py`
+1500s mutations timeout), then rerun fresh full `check.py`
+publication. Expected delta from 1l2att0v: native duplicate test
+green (2/2/2/2) and mutations stage completes all 15 mutants
+within budget. No production behavior changed this retry.

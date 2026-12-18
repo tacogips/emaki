@@ -137,13 +137,15 @@ def run_suite(work, label, odin):
     artifact = work / (label + '.log')
     artifact.write_text('$ ' + ' '.join(cmd) + '\n' + output + 'exit status: ' + str(rc) + '\n')
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}')
+    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}', flush=True)
     return rc, output
 
 
 def run_mac_smoke(work, label):
     out_bin = work.parent / ('mac-' + label + '-bin')
-    build = ['mise', 'exec', '--', 'odin', 'build', 'odin/mac', '-vet', '-o:speed',
+    # -o:none keeps each isolated build to seconds; the shipping -o:speed
+    # smoke is already covered by the editor stage's mise smoke tasks.
+    build = ['mise', 'exec', '--', 'odin', 'build', 'odin/mac', '-vet', '-o:none',
              '-out:' + str(out_bin)]
     try:
         result = subprocess.run(build, cwd=work, capture_output=True, text=True,
@@ -163,7 +165,7 @@ def run_mac_smoke(work, label):
     artifact.write_text('$ ' + ' '.join(build) + '\n$ ' + str(out_bin) + ' --smoke-vim\n' + output +
                         'exit status: ' + str(rc) + '\n')
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}')
+    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}', flush=True)
     return rc, output
 
 
@@ -183,7 +185,7 @@ def run_mac_test(work, label, test_name):
     artifact = work / (label + '.log')
     artifact.write_text('$ ' + ' '.join(cmd) + '\n' + output + 'exit status: ' + str(rc) + '\n')
     digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}')
+    print(f'RUN {label}: exit status {rc}; artifact {artifact.name} sha256 {digest}', flush=True)
     return rc, output
 
 
@@ -204,10 +206,10 @@ def main(argv=None):
     raven = (ROOT / '.raven').resolve()
     resolved = work.resolve()
     if not resolved.is_relative_to(raven) or any(p.is_symlink() for p in (work, *work.parents)):
-        print('FAIL: mutation work directory must be a non-symlink path under .raven')
+        print('FAIL: mutation work directory must be a non-symlink path under .raven', flush=True)
         return 2
     if work.exists() and any(work.iterdir()):
-        print('FAIL: mutation work directory must be fresh and empty: ' + str(work))
+        print('FAIL: mutation work directory must be fresh and empty: ' + str(work), flush=True)
         return 2
     work.mkdir(parents=True, exist_ok=True)
     work = resolved
@@ -215,14 +217,14 @@ def main(argv=None):
     try:
         copy_closure(work)
     except (OSError, ValueError) as exc:
-        print('FAIL: ' + str(exc))
+        print('FAIL: ' + str(exc), flush=True)
         return 1
     # Pristine bytes for every mutated production file, taken from production.
     pristine = {}
     for _, rel, old, _, _, _ in MUTANTS:
         text = (ROOT / rel).read_text()
         if text.count(old) != 1:
-            print('FAIL: mutant source fragment is not unique in production: ' + rel)
+            print('FAIL: mutant source fragment is not unique in production: ' + rel, flush=True)
             return 1
         pristine[rel] = text
     # Raven storage can be outside the checkout. Select the checkout's tool
@@ -230,30 +232,30 @@ def main(argv=None):
     odin = subprocess.check_output(['mise', 'which', 'odin'], cwd=ROOT, text=True,
                                    timeout=TIMEOUT).strip()
     if not Path(odin).is_absolute() or not Path(odin).is_file():
-        print('FAIL: mise did not resolve a local Odin compiler')
+        print('FAIL: mise did not resolve a local Odin compiler', flush=True)
         return 1
     rc, output = run_suite(work, 'baseline', odin)
     if rc != 0 or f'Finished {EXPECTED_TESTS} tests' not in output or 'All tests were successful.' not in output:
-        print('FAIL: baseline suite did not pass on the isolated copy')
+        print('FAIL: baseline suite did not pass on the isolated copy', flush=True)
         return 1
     else:
-        print(f'BASELINE-PASS finished {EXPECTED_TESTS} tests')
+        print(f'BASELINE-PASS finished {EXPECTED_TESTS} tests', flush=True)
     for name, rel, old, new, test, fragment in MUTANTS:
         target = work / rel
         target.write_text(pristine[rel].replace(old, new))
         rc, output = run_suite(work, 'mutant-' + name, odin)
         killed = (rc != 0 and ('vim_status.' + test) in output and fragment in output)
         if killed:
-            print(f'MUTANT-KILLED {name}: test vim_status.{test} reported the expected fragment')
+            print(f'MUTANT-KILLED {name}: test vim_status.{test} reported the expected fragment', flush=True)
         else:
             failures.append(f'mutant {name} was not killed by vim_status.{test}')
-            print(f'MUTANT-SURVIVED {name}: expected vim_status.{test} fragment in output')
+            print(f'MUTANT-SURVIVED {name}: expected vim_status.{test} fragment in output', flush=True)
         target.write_text(pristine[rel])
     rc, output = run_suite(work, 'restored', odin)
     if rc != 0 or f'Finished {EXPECTED_TESTS} tests' not in output or 'All tests were successful.' not in output:
         failures.append('restored suite did not pass on the isolated copy')
     else:
-        print(f'RESTORED-PASS finished {EXPECTED_TESTS} tests')
+        print(f'RESTORED-PASS finished {EXPECTED_TESTS} tests', flush=True)
     for rel in COPY_DIRS:
         if hash_tree(work, rel) != hash_tree(ROOT, rel):
             failures.append('isolated copy differs from production after restore: ' + rel)
@@ -262,7 +264,7 @@ def main(argv=None):
     for mac_name, mac_rel, mac_old, mac_new, mac_fragment in MAC_MUTANTS:
         mac_text = (ROOT / mac_rel).read_text()
         if mac_text.count(mac_old) != 1:
-            print('FAIL: editor mutant source fragment is not unique in production: ' + mac_rel)
+            print('FAIL: editor mutant source fragment is not unique in production: ' + mac_rel, flush=True)
             return 1
         mac_texts[mac_rel] = mac_text
     mac_work = work / 'mac-copy'
@@ -274,13 +276,13 @@ def main(argv=None):
             shutil.copytree(src, mac_work / rel,
                             ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
     except (OSError, ValueError) as exc:
-        print('FAIL: ' + str(exc))
+        print('FAIL: ' + str(exc), flush=True)
         return 1
     rc, output = run_mac_smoke(mac_work, 'editor-baseline')
     if rc != 0 or MAC_SMOKE_OK not in output or 'smoke-vim check failed' in output:
         failures.append('editor baseline smoke-vim did not pass on the isolated mac copy')
     else:
-        print('EDITOR-BASELINE-PASS smoke-vim status bar rendered')
+        print('EDITOR-BASELINE-PASS smoke-vim status bar rendered', flush=True)
     for mac_name, mac_rel, mac_old, mac_new, mac_fragment in MAC_MUTANTS:
         mac_text = mac_texts[mac_rel]
         target = mac_work / mac_rel
@@ -288,28 +290,28 @@ def main(argv=None):
         rc, output = run_mac_smoke(mac_work, 'editor-mutant-' + mac_name)
         killed = rc != 0 and mac_fragment in output
         if killed:
-            print(f'MUTANT-KILLED {mac_name}: smoke-vim reported the expected fragment')
+            print(f'MUTANT-KILLED {mac_name}: smoke-vim reported the expected fragment', flush=True)
         else:
             failures.append(f'mutant {mac_name} was not killed by the smoke-vim oracle')
-            print(f'MUTANT-SURVIVED {mac_name}: expected smoke-vim fragment in output')
+            print(f'MUTANT-SURVIVED {mac_name}: expected smoke-vim fragment in output', flush=True)
         target.write_text(mac_text)
     rc, output = run_mac_smoke(mac_work, 'editor-restored')
     if rc != 0 or MAC_SMOKE_OK not in output or 'smoke-vim check failed' in output:
         failures.append('restored smoke-vim did not pass on the isolated mac copy')
     else:
-        print('EDITOR-RESTORED-PASS smoke-vim status bar rendered')
+        print('EDITOR-RESTORED-PASS smoke-vim status bar rendered', flush=True)
     # Pixel-level phase on the same restored mac copy.
     for pix_name, pix_rel, pix_old, pix_new, pix_fragment in PIXEL_MUTANTS:
         pix_text = (ROOT / pix_rel).read_text()
         if pix_text.count(pix_old) != 1:
-            print('FAIL: pixel mutant source fragment is not unique in production: ' + pix_rel)
+            print('FAIL: pixel mutant source fragment is not unique in production: ' + pix_rel, flush=True)
             return 1
         mac_texts[pix_rel] = pix_text
     rc, output = run_mac_test(mac_work, 'pixel-baseline', PIXEL_TEST)
     if not pixel_suite_ok(rc, output):
         failures.append('pixel baseline did not pass on the isolated mac copy')
     else:
-        print('PIXEL-BASELINE-PASS finished 1 test')
+        print('PIXEL-BASELINE-PASS finished 1 test', flush=True)
     for pix_name, pix_rel, pix_old, pix_new, pix_fragment in PIXEL_MUTANTS:
         pix_text = mac_texts[pix_rel]
         target = mac_work / pix_rel
@@ -317,28 +319,28 @@ def main(argv=None):
         rc, output = run_mac_test(mac_work, 'pixel-mutant-' + pix_name, PIXEL_TEST)
         killed = (rc != 0 and pix_fragment in output and PIXEL_TEST in output)
         if killed:
-            print(f'MUTANT-KILLED {pix_name}: pixel test main.{PIXEL_TEST} reported the expected fragment')
+            print(f'MUTANT-KILLED {pix_name}: pixel test main.{PIXEL_TEST} reported the expected fragment', flush=True)
         else:
             failures.append(f'mutant {pix_name} was not killed by the pixel oracle')
-            print(f'MUTANT-SURVIVED {pix_name}: expected pixel fragment in output')
+            print(f'MUTANT-SURVIVED {pix_name}: expected pixel fragment in output', flush=True)
         target.write_text(pix_text)
     rc, output = run_mac_test(mac_work, 'pixel-restored', PIXEL_TEST)
     if not pixel_suite_ok(rc, output):
         failures.append('restored pixel suite did not pass on the isolated mac copy')
     else:
-        print('PIXEL-RESTORED-PASS finished 1 test')
+        print('PIXEL-RESTORED-PASS finished 1 test', flush=True)
     # Unit-level phase: equal-revision damage drop on the same restored copy.
     for unit_name, unit_rel, unit_old, unit_new, unit_test_name, unit_fragment in UNIT_MUTANTS:
         unit_text = (ROOT / unit_rel).read_text()
         if unit_text.count(unit_old) != 1:
-            print('FAIL: unit mutant source fragment is not unique in production: ' + unit_rel)
+            print('FAIL: unit mutant source fragment is not unique in production: ' + unit_rel, flush=True)
             return 1
         mac_texts[unit_rel] = unit_text
     rc, output = run_mac_test(mac_work, 'unit-baseline', UNIT_TEST)
     if not pixel_suite_ok(rc, output):
         failures.append('unit baseline did not pass on the isolated mac copy')
     else:
-        print('UNIT-BASELINE-PASS finished 1 test')
+        print('UNIT-BASELINE-PASS finished 1 test', flush=True)
     for unit_name, unit_rel, unit_old, unit_new, unit_test_name, unit_fragment in UNIT_MUTANTS:
         unit_text = mac_texts[unit_rel]
         target = mac_work / unit_rel
@@ -346,25 +348,25 @@ def main(argv=None):
         rc, output = run_mac_test(mac_work, 'unit-mutant-' + unit_name, unit_test_name)
         killed = (rc != 0 and unit_fragment in output and unit_test_name in output)
         if killed:
-            print(f'MUTANT-KILLED {unit_name}: unit test main.{unit_test_name} reported the expected fragment')
+            print(f'MUTANT-KILLED {unit_name}: unit test main.{unit_test_name} reported the expected fragment', flush=True)
         else:
             failures.append(f'mutant {unit_name} was not killed by the unit oracle')
-            print(f'MUTANT-SURVIVED {unit_name}: expected unit fragment in output')
+            print(f'MUTANT-SURVIVED {unit_name}: expected unit fragment in output', flush=True)
         target.write_text(unit_text)
     rc, output = run_mac_test(mac_work, 'unit-restored', UNIT_TEST)
     if not pixel_suite_ok(rc, output):
         failures.append('restored unit suite did not pass on the isolated mac copy')
     else:
-        print('UNIT-RESTORED-PASS finished 1 test')
+        print('UNIT-RESTORED-PASS finished 1 test', flush=True)
     for mac_rel, mac_text in mac_texts.items():
         if hashlib.sha256((mac_work / mac_rel).read_bytes()).hexdigest() != \
                 hashlib.sha256((ROOT / mac_rel).read_bytes()).hexdigest():
             failures.append('isolated mac copy differs from production after restore: ' + mac_rel)
     if failures:
         for failure in failures:
-            print('FAIL: ' + failure)
+            print('FAIL: ' + failure, flush=True)
         return 1
-    print('Mutation controls passed: baseline, each mutant killed, restored source hash-identical to production.')
+    print('Mutation controls passed: baseline, each mutant killed, restored source hash-identical to production.', flush=True)
     return 0
 
 

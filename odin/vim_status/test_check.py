@@ -62,7 +62,7 @@ class EvidencePathTests(unittest.TestCase):
 
     def test_aggregate_deadline(self):
         self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:mac']), 900)
-        self.assertEqual(check.command_timeout('mutations', ['python3', '-B', 'odin/vim_status/mutation_check.py']), 900)
+        self.assertEqual(check.command_timeout('mutations', ['python3', '-B', 'odin/vim_status/mutation_check.py']), 1500)
         self.assertEqual(check.command_timeout('native', ['mise', 'run', 'test:metalview']), 180)
         # czrsq3re regression: each smoke:mac* mise task rebuilt .raven/emaki
         # (~137-180s each) under the old 180s limit, so smoke:mac and
