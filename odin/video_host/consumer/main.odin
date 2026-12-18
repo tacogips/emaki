@@ -69,6 +69,33 @@ wait_state :: proc(h: ^vh.Host, id: u64, want: rich.Playback_State, what: string
 	must(false, what)
 }
 
+// The undo/redo pair above restarts the resident session (the element is
+// revoked and re-admitted), so no frame is presented until a transport
+// command runs. Re-present frame 1 with a seek while the full viewport
+// still contains the seek track; under the cut clip the track hit would
+// be clipped away. A decoded stamp then survives the clip change because
+// the resident key (id/source/poster) is unchanged and the paused session
+// does not refresh its visual.
+ensure_decoded :: proc(ctx: ^Ctx) {
+	for _ in 0 ..< 10000 {
+		pump(ctx.h)
+		st, _, _, stamp, ok := vh.visual_snapshot(ctx.h, ctx.id)
+		if ok && stamp.session_id != 0 && stamp.slot == 1 && st != .Loading && st != .Unavailable && st != .Unloaded {
+			return
+		}
+		if ok && (st == .Ready || st == .Paused || st == .Playing || st == .Ended) {
+			slot, sok := slot_of(ctx.panel, ctx.id)
+			if sok {
+				x := slot.x + 24 + (slot.width - 24) * 0.25
+				y := slot.y + slot.height - 10
+				_ = re.dispatch(ctx.panel, {kind = .Down, x = x, y = y})
+			}
+		}
+		time.sleep(time.Millisecond)
+	}
+	must(false, "no decoded stamp before scroll trial")
+}
+
 wait_decoded :: proc(h: ^vh.Host, id: u64, what: string) {
 	for _ in 0 ..< 10000 {
 		pump(h)
@@ -278,7 +305,7 @@ Live_Ctx :: struct {
 	id:          u64,
 	ticks:       int,
 	toggles:     int,
-	last_toggle: int,
+	session:     u64,
 	first:       u64,
 	second:      u64,
 	have_first:  bool,
@@ -294,12 +321,15 @@ live_service :: proc(user: rawptr, view: re.Service_View) -> re.Service_Action {
 	if ctx.ticks > 2000 {
 		return {kind = .Close}
 	}
-	_, _, _, stamp, ok := vh.visual_snapshot(ctx.h, ctx.id)
-	if ok && stamp.session_id != 0 {
+	frame := vh.last_frame(ctx.h)
+	for place in frame.places[:frame.place_count] {
+		if !frame.publish || place.id != ctx.id {continue}
+		stamp := place.stamp
 		if !ctx.have_first {
+			ctx.session = stamp.session_id
 			ctx.first = stamp.slot
 			ctx.have_first = true
-		} else if stamp.slot != ctx.first && !ctx.have_second {
+		} else if stamp.session_id == ctx.session && stamp.slot != ctx.first {
 			ctx.second = stamp.slot
 			ctx.have_second = true
 		}
@@ -310,9 +340,9 @@ live_service :: proc(user: rawptr, view: re.Service_View) -> re.Service_Action {
 	for ci in 0 ..< view.control_count {
 		rec := view.controls[ci]
 		if rec.id != ctx.id {continue}
-		if !rec.playing && ctx.toggles < 500 && ctx.ticks - ctx.last_toggle >= 5 {
+		state, _, _, _, ok := vh.visual_snapshot(ctx.h, ctx.id)
+		if view.focused && view.current && ok && state == .Ready && ctx.toggles == 0 {
 			ctx.toggles += 1
-			ctx.last_toggle = ctx.ticks
 			return {kind = .Down, x = rec.slot_rect.x + 12, y = rec.slot_rect.y + rec.slot_rect.height - 10}
 		}
 		break
@@ -371,9 +401,9 @@ live_main :: proc() {
 	h: vh.Host
 	must(vh.attach(&h, &panel, context.allocator) == .None, "live vh attach")
 
-	ctx := Live_Ctx{h = &h, id = vid_id, last_toggle = -100}
+	ctx := Live_Ctx{h = &h, id = vid_id}
 	base := re.Client{viewport = live_viewport, media = {draw = fallback_draw}}
-	out := vh.run_window(&h, window.Config{title = "video-host live", width = 820, height = 720}, base, live_service, &ctx)
+	out := vh.run_window(&h, window.Config{activate = true, title = "video-host live", width = 820, height = 720}, base, live_service, &ctx)
 	for _ in 0 ..< 10000 {
 		if out.status == .Done {break}
 		must(out.status == .Pending, fmt.tprintf("live run status %v", out.status))
@@ -570,6 +600,7 @@ main :: proc() {
 	_, _ = encode_trial(&ctx, .Abandon)
 
 	// Scroll clipping: a cut viewport never paints video below the clip.
+	ensure_decoded(&ctx)
 	vp_cut := vp_full
 	vp_cut.clip = {10, 20, 600, 220}
 	vp_cut.metrics.revision += 1

@@ -37,17 +37,19 @@ copy_published :: proc(h: ^Host) {
 	if h.frozen_count == 0 {
 		return
 	}
-	for i in 0 ..< min(h.frozen_count, 2) {
-		if !h.issued[i] {continue}
-		f := h.frozen[i]
-		if !f.decoded {continue}
-		h.published[h.published_count] = {
-			id          = f.id,
-			slot        = f.slot,
-			incarnation = f.incarnation,
-			stamp       = h.issued_stamp[i],
+	h.published = {}
+	// Composer results are compacted to selected placements. A placeholder
+	// before a decoded video must not steal the latter's receipt.
+	for f in h.frozen[:h.frozen_count] {
+		if !f.decoded || f.stamp.session_id == 0 {continue}
+		for issued, i in h.issued {
+			if !issued || h.issued_stamp[i] != f.stamp {continue}
+			h.published[h.published_count] = {
+				id = f.id, slot = f.slot, incarnation = f.incarnation, stamp = f.stamp,
+			}
+			h.published_count += 1
+			break
 		}
-		h.published_count += 1
 	}
 }
 
@@ -71,11 +73,15 @@ finish_retired :: proc(h: ^Host, r: vp.Report, pass_ok: bool, fresh_now: bool) -
 	}
 	_, published := d.apply_event(&h.dec, .Drained, h.dec.serial, 0, pass_ok && fresh_now)
 	final_publish := published && r.publish
+	places: [2]Published_Place
+	count := 0
 	if final_publish {
 		copy_published(h)
+		places, count = h.published, h.published_count
 	}
 	retire_record(h)
 	save_last(h, .None, final_publish)
+	h.last.places, h.last.place_count = places, count
 	h.sticky = .None
 	return {retired = true, publish = final_publish, err = .None}
 }

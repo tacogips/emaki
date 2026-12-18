@@ -28,6 +28,9 @@ Published_Place :: struct {
 }
 
 Last_Frame :: struct {
+	// Value copies of decoded placements in this terminal publication only.
+	places:      [2]Published_Place,
+	place_count: int,
 	phase:      d.Phase,
 	ticket:     re.Frame_Ticket,
 	has_ticket: bool,
@@ -79,7 +82,6 @@ Host :: struct {
 	loan_serial:  u64,
 	issued:       [2]bool,
 	issued_stamp: [2]mp.Display_Stamp,
-	issued_ids:   [2]u64,
 
 	frozen:        [2]ev.Frozen_Place,
 	frozen_count:  int,

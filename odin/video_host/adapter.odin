@@ -374,13 +374,9 @@ ad_encode_internal :: proc(h: ^Host, panel: ^re.Panel, renderer: ^gpu.Renderer, 
 	h.published_count = 0
 	h.issued = {}
 	h.issued_stamp = {}
-	h.issued_ids = {}
 	for i in 0 ..< 2 {
 		h.issued[i] = res.results[i].phase == .Bound
 		h.issued_stamp[i] = res.results[i].receipt.stamp
-		if i < h.frozen_count {
-			h.issued_ids[i] = h.frozen[i].id
-		}
 	}
 	h.key = {
 		lifetime  = h.attach_lifetime,
