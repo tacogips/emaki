@@ -1,0 +1,2 @@
+Read .riela/workflows/audio-tail/README.md before acting. Neon: inspect all changes and new files, raw logs and both generated movies independently. Check each gate, safe ABI, no clock or duration substitution and that the previous recovery/cancellation/rotation tests remain intact. Write only audio_tail/review.md and reject unverified behavior.
+Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"actionable findings"}} using true only on explicit approval.
