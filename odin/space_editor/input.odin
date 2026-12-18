@@ -791,7 +791,9 @@ touch_begin :: proc(host: ^Host, id: u64, client: space.Vec2) -> Status {
 	if t.count >= 2 || t.survivor != 0 {
 		return .Ok // further touches are ignored, never promoted
 	}
-	if st.bg.active {
+	// The first background touch owns this orbit. Only an unrelated
+	// pointer gesture should keep the second touch out of the pinch.
+	if st.bg.active && (t.count != 1 || t.mode_editor || st.bg.pointer != t.ids[0]) {
 		return .Busy
 	}
 	if t.count == 1 {

@@ -13,6 +13,7 @@ package main
 // This headless gate cannot certify live AppKit keyboard/IME or the Gekko
 // texture pass; see space_editor implementation.md for that handoff.
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -79,6 +80,13 @@ committed :: proc(h: ^se.Host, key: se.Key) -> string {
 	return t
 }
 
+// Host text is a borrow. The expected value must survive edits and reload.
+snapshot_text :: proc(h: ^se.Host, key: se.Key) -> string {
+	text, err := strings.clone(committed(h, key), context.allocator)
+	check(err == nil, "copy committed text")
+	return text
+}
+
 camera_of :: proc(h: ^se.Host) -> space.Camera {
 	c, st := se.camera(h)
 	check_st(st, "camera")
@@ -105,7 +113,11 @@ main :: proc() {
 	vp := space.Viewport{width = 1600, height = 1000}
 
 	h: se.Host
-	check_st(se.init(&h, context.allocator, se.Capacities{planes = 16, links = 16, spans = 64}, cam, vp, style), "init host")
+	// Span budget: each visible cubic connector tessellates into 24
+	// chords and a chord crossing up to 4 displayed planes can split
+	// into up to 13 spans, so 3 connectors need up to 936 spans; a
+	// 64-span scratch correctly reported Full at the first frame.
+	check_st(se.init(&h, context.allocator, se.Capacities{planes = 16, links = 16, spans = 1024}, cam, vp, style), "init host")
 
 	m: se.Map
 	check_st(se.map_init(&m, &h, context.allocator, 16, 32), "map_init")
@@ -132,7 +144,7 @@ main :: proc() {
 
 	recs := make([]space.Plane_Record, 16, context.temp_allocator)
 	paints := make([]space.Handle, 16, context.temp_allocator)
-	spans := make([]space.Connector_Span, 64, context.temp_allocator)
+	spans := make([]space.Connector_Span, 1024, context.temp_allocator)
 	works := make([]se.Work_Item, 16, context.temp_allocator)
 	fr, fst2 := se.frame(&h, recs, paints, spans, works)
 	check_st(fst2, "frame")
@@ -165,7 +177,8 @@ main :: proc() {
 	check(focus_serial(&h) == front_key.serial, "focus kept after up")
 	check(se.up(&h, 1) == .Wrong_Pointer, "second up is wrong pointer")
 
-	orig_front := committed(&h, front_key)
+	orig_front := snapshot_text(&h, front_key)
+	defer delete(orig_front)
 	check(len(orig_front) > 0, "front text present")
 
 	// Marked preview is active-only; switching focus discards it.
@@ -183,7 +196,8 @@ main :: proc() {
 	check(!doc_after.marked.present, "mark cleared after focus switch")
 
 	// Commit and panel undo/redo on the second document.
-	orig_other := committed(&h, other_key)
+	orig_other := snapshot_text(&h, other_key)
+	defer delete(orig_other)
 	check_st(se.input(&h, other_key, re.Event{kind = .Commit, text = "x", target = target_range(0, 1)}), "commit x")
 	check(strings.has_prefix(committed(&h, other_key), "x"), "committed starts with x after commit")
 	check_st(se.input(&h, other_key, re.Event{kind = .Key, key = "z", mods = {.Command}}), "undo key")
@@ -351,7 +365,8 @@ main :: proc() {
 	check_st(se.input(&h, ro_key, re.Event{kind = .Select, target = target_range(0, 3)}), "read-only select allowed")
 
 	cam_saved := camera_of(&h)
-	root_text_saved := committed(&h, root_key)
+	root_text_saved := snapshot_text(&h, root_key)
+	defer delete(root_text_saved)
 	conn_saved, _ := se.connector_count(&h)
 	epoch_saved, _ := se.current_epoch(&h)
 	snap, snap_st := se.map_save(&m, context.allocator)
@@ -420,12 +435,20 @@ main :: proc() {
 	check_st(se.input(&h, new_root, re.Event{kind = .Insert, text = ">"}), "insert after reopen")
 	check(len(committed(&h, new_root)) == len_before + 1, "edit after reopen grew text")
 
-	// Clean and failed teardown, then repeated close.
+	// Clean and failed teardown, then repeated close. The failed
+	// teardown is witnessed through the public API alone: a probing
+	// allocator attempts close from inside save(), while the host is
+	// legitimately busy, and must be refused with Busy and state owned.
 	se.map_snapshot_destroy(&snap)
 	se.map_destroy(&m)
-	h.busy = 1
-	check(se.close(&h) == .Busy, "busy close refused with state owned")
-	h.busy = 0
+	probe: Close_Probe
+	probe.backing = context.allocator
+	probe.host = &h
+	probe_alloc := runtime.Allocator{procedure = close_probe_proc, data = &probe}
+	probe_snap, probe_st := se.save(&h, probe_alloc)
+	check_st(probe_st, "probe save")
+	check(probe.tried && probe.result == .Busy, "busy close refused with state owned")
+	se.snapshot_destroy(&probe_snap)
 	check_st(se.close(&h), "close after busy clears")
 	check_st(se.close(&h), "repeated close ok")
 
@@ -452,4 +475,34 @@ find_node_in_snap :: proc(s: ^se.Map_Snapshot, serial: u64) -> int {
 		}
 	}
 	return -1
+}
+
+// Close_Probe wraps the backing allocator and, on its first allocation,
+// attempts se.close on the host from inside whichever host operation is
+// running. That operation holds the host busy guard, so the close must
+// return Busy and leave every owned panel in place for the retry.
+Close_Probe :: struct {
+	backing: runtime.Allocator,
+	host:    ^se.Host,
+	tried:   bool,
+	result:  se.Status,
+}
+
+close_probe_proc :: proc(
+	data: rawptr,
+	mode: runtime.Allocator_Mode,
+	size, alignment: int,
+	old_memory: rawptr,
+	old_size: int,
+	loc := #caller_location,
+) -> ([]byte, runtime.Allocator_Error) {
+	probe := (^Close_Probe)(data)
+	if !probe.tried {
+		#partial switch mode {
+		case .Alloc, .Alloc_Non_Zeroed:
+			probe.tried = true
+			probe.result = se.close(probe.host)
+		}
+	}
+	return probe.backing.procedure(probe.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
