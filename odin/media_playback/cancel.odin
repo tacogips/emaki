@@ -133,7 +133,7 @@ register_interrupt :: proc(c: ^Cancel, h: Interrupt) -> Error {
 		return .Protocol
 	}
 	sync.mutex_lock(&st.mu)
-	if st.has_reg || st.has_claim {
+	if st.has_reg || st.has_claim || st.inflight {
 		sync.mutex_unlock(&st.mu)
 		if h.release != nil {
 			h.release(h.ctx)
