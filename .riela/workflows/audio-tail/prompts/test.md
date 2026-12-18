@@ -1,0 +1,1 @@
+Read .riela/workflows/audio-tail/README.md before acting. Ember: independently strengthen fixture, metadata and negative control tests. Preserve production, design and proof files. Write audio_tail/tests.md. Inspect latest .raven/audio-tail-verify.log if present. Never skip a failure.

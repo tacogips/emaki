@@ -12,6 +12,16 @@ the session scans from zero to recover slot 9, and the next end seek opens
 slot 9 directly. This covers an inaccurate duration without requiring an
 audio track. Run `mise run verify:media-playback` for the provider suite.
 
+The [audio tail test](native_smoke/audio_tail.odin) covers the same seek
+against a real two-track movie: ten H.264 frames over one second plus 2.2
+seconds of linear PCM audio. The provider must report the 1000 ms video
+duration (never the asset duration), a seek to 2200 ms must end on slot 9
+with no recovery, and a repeated seek must reuse the cached exact end. An
+independent `AVAssetReader` pass checks both track durations, sample counts
+and the decoded PCM waveform. `audio_tail/controls.py` additionally proves
+the probe check fails when the provider is mutated to substitute the asset
+duration, in an isolated copy, for both build modes.
+
 Rational timestamps are bounded: inputs, reduced differences and sums, and every value compared by the
 selector must satisfy `|num|, den < 2^62`, otherwise the provider returns `Overflow`.
 
