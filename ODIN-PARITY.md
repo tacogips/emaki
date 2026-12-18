@@ -159,7 +159,7 @@ the referenced suites.
 - [ ] `crates/emaki-gpui/src/kit/stream_composer.rs`
 - [x] `crates/emaki-gpui/src/kit/text_cache.rs` → [Odin](odin/text_cache/) · [integration](odin/rich_layout/cache.odin) · [tests](odin/text_cache/tests.md) · [review](odin/text_cache/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/text_element.rs`
-- [ ] `crates/emaki-gpui/src/kit/vim_status.rs`
+- [x] `crates/emaki-gpui/src/kit/vim_status.rs` → [status line](odin/vim_status/line.odin) · [theme](odin/vim_status/theme.odin) · [bar](odin/vim_status/presenter.odin) · [format tests](odin/vim_status/line_test.odin) · [native pixel tests](odin/mac/vim_status_pixels_test.odin) · [review](odin/vim_status/review.md) · [reveal review](odin/vim_status/reveal_review.md)
 - [x] `crates/emaki-gpui/src/kit/widgets.rs` → [toolbar](odin/widgets/) · [paint](odin/widgets/paint/frame.odin) · [interaction tests](odin/widgets/state_test.odin) · [render tests](odin/widgets/tests/view/) · [review](odin/widgets/review.md)
   - Run `mise run verify:widgets`. Hosts supply a palette and handle activation and pointer intent. Selected buttons use the selection color at rest. Disabled buttons suppress input and halve fill and label alpha individually.
 - [ ] `crates/emaki-gpui/src/lib.rs`

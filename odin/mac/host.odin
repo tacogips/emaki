@@ -173,6 +173,7 @@ Host :: struct {
 	frames_encoded:  int,
 	frames_ok:       int,
 	frame_errors:    int,
+	damage_requests: int, // every request_damage call, windowless fixtures included
 	last_seq:        u32,
 	completed:       [COMPLETED_RING]Completed,
 	completed_n:     int,
@@ -339,6 +340,7 @@ retain_damage :: proc(h: ^Host) -> bool {
 // Coalesced redraw request. At capacity the damage is retained and the service timer
 // retries when a completion frees a slot. Never an idle redraw loop.
 request_damage :: proc(h: ^Host) {
+	if !h.failed { h.damage_requests += 1 }
 	if h.win == nil || h.failed {
 		return
 	}
@@ -514,7 +516,7 @@ host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	h.have_metrics = true
 	if .View in h.up {
 		p, _, err := host_params(h, m)
-		if err == .Suspended { _ = metalview.prepare(&h.view, p) }
+		if err == .Suspended { h.geometry_valid = false; _ = metalview.prepare(&h.view, p) }
 	}
 	invalidate_input_context(h)
 	request_damage(h) // composition is preserved across a resize

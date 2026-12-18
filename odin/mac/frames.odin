@@ -197,6 +197,9 @@ ensure_prepared :: proc(h: ^Host, m: window.Metrics) -> metalview.Error {
 
 // Underline quads for the active mark, one per covered fragment on the head row.
 overlay_quads :: proc(h: ^Host, out: []gm.Quad) -> int {
+	if h.view.suspended || !h.view.committed {
+		return 0
+	}
 	v := ime.session_read(&h.sess)
 	if !v.has_mark || v.mark_hi <= v.mark_lo || h.sync.proj.joined {
 		return 0
@@ -210,8 +213,18 @@ overlay_quads :: proc(h: ^Host, out: []gm.Quad) -> int {
 	c := metalview.committed_content(&h.view)
 	y := top + hh - UNDERLINE_THICKNESS - 1
 	clip := gm.Rect{f64(c.left), f64(c.top), f64(c.width), f64(c.height)}
+	// Intersect the underline with the visible committed content (the upper
+	// pane under Vim): a mark scrolled below the seam or outside the content
+	// emits no quad, and callers skip the preserving pass entirely.
+	ix0 := max(x0, c.left)
+	iy0 := max(y, c.top)
+	ix1 := min(x1, c.left + c.width)
+	iy1 := min(y + UNDERLINE_THICKNESS, c.top + c.height)
+	if ix1 <= ix0 || iy1 <= iy0 {
+		return 0
+	}
 	out[0] = gm.Quad {
-		bounds = gm.Rect{f64(x0), f64(y), f64(x1 - x0), f64(UNDERLINE_THICKNESS)},
+		bounds = gm.Rect{f64(ix0), f64(iy0), f64(ix1 - ix0), f64(iy1 - iy0)},
 		clip   = clip,
 		rgba   = UNDERLINE_RGBA,
 	}
@@ -277,6 +290,11 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		cancel_status(h, status_ticket)
 	}
 	ctx: Status_Hook_Context
+	if layout.present && gm.target_size(target) != layout.pixels {
+		// Validate the drawable before acquiring status: a stale target
+		// defers without uploading or pinning any presenter pages.
+		return retain_damage(h) && window.defer_frame(w)
+	}
 	if layout.present {
 		if .Vim_Status not_in h.up {
 			if err := vs.init(&h.vim_bar, h.renderer, h.allocator); err != .None { fail(h, "status init failed: %v", err); return false }

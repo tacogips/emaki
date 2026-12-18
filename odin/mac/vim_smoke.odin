@@ -85,6 +85,10 @@ Vim_Smoke :: struct {
 	want_status: bool, // the completed frame must carry a status-bar emission
 	want_badge:  bool, // ... boxed badge mode (false: unboxed prompt)
 	want_status_text: string, // exact prompt or substring of a badge-mode run
+	want_run_role: vs.Run_Role, // role the expected text must appear in
+	want_run_role_ok: bool, // whether want_run_role is asserted
+	want_status_text2: string, // optional second expected run text
+	want_run_role2: vs.Run_Role, // role for the second expectation
 	want_no_pending: bool, // ... and no pending-keys run
 	rev:        u64, // revision recorded by the previous step
 	text:       string, // owned copy of the document recorded by the previous step
@@ -213,6 +217,10 @@ vim_check_frame :: proc(h: ^Host) -> bool {
 			vim_smoke_fail(h, "the completed frame did not emit the status bar")
 			return false
 		}
+		if st.visible == 0 {
+			vim_smoke_fail(h, "the completed frame emitted no visible status quads")
+			return false
+		}
 		if st.badge != v.want_badge {
 			vim_smoke_fail(h, "the completed frame carries the wrong status mode (badge vs prompt)")
 			return false
@@ -232,8 +240,12 @@ vim_check_frame :: proc(h: ^Host) -> bool {
 			}
 		}
 		badge_run := false
+		prefix_run := false
+		body_run := false
 		for i in 0..<st.count {
 			if st.runs[i].role == .Badge { badge_run = true }
+			if st.runs[i].role == .Prefix { prefix_run = true }
+			if st.runs[i].role == .Body { body_run = true }
 			if v.want_no_pending && st.runs[i].role == .Pending {
 				vim_smoke_fail(h, "the completed frame still carries pending keys")
 				return false
@@ -243,26 +255,48 @@ vim_check_frame :: proc(h: ^Host) -> bool {
 			vim_smoke_fail(h, "badge mode emitted no badge run")
 			return false
 		}
+		if !v.want_badge && !(prefix_run && body_run) {
+			vim_smoke_fail(h, "prompt mode emitted no prefix/body runs")
+			return false
+		}
+		if v.want_run_role_ok {
+			role_found := false
+			for i in 0..<st.count {
+				run := &st.runs[i]
+				if run.role == v.want_run_role && run.length >= 0 && run.length <= len(run.bytes) && strings.contains(string(run.bytes[:run.length]), v.want_status_text) { role_found = true }
+			}
+			if !role_found {
+				vim_smoke_fail(h, "no emitted status run of the expected role carries the expected text")
+				return false
+			}
+		}
+		if v.want_status_text2 != "" {
+			role2_found := false
+			for i in 0..<st.count {
+				run := &st.runs[i]
+				if run.role == v.want_run_role2 && run.length >= 0 && run.length <= len(run.bytes) && strings.contains(string(run.bytes[:run.length]), v.want_status_text2) { role2_found = true }
+			}
+			if !role2_found {
+				vim_smoke_fail(h, "no emitted status run of the expected role carries the second expected text")
+				return false
+			}
+		}
 		if !v.want_badge && v.want_status_text != "" {
 			if !vim_smoke_prompt_matches(&st, v.want_status_text) {
 				vim_smoke_fail(h, "the emitted prompt prefix and body differ from the typed command")
 				return false
 			}
-		} else if v.want_status_text != "" {
-			found := false
-			for i in 0..<st.count {
-				if strings.contains(string(st.runs[i].bytes[:st.runs[i].length]), v.want_status_text) { found = true }
-			}
-			if !found {
-				vim_smoke_fail(h, "no emitted status run carries the expected text")
-				return false
-			}
+		} else if !v.want_run_role_ok && v.want_status_text != "" {
+			vim_smoke_fail(h, "missing status role for badge-mode expectation")
+			return false
 		}
 	}
 	v.want_caret, v.scroll_gt, v.scroll_0 = false, false, false
 	v.want_h, v.want_w = 0, 0
 	v.want_status, v.want_badge, v.want_no_pending = false, false, false
 	v.want_status_text = ""
+	v.want_run_role_ok = false
+	v.want_status_text2 = ""
 	return true
 }
 
@@ -300,6 +334,10 @@ vim_smoke_tick :: proc(h: ^Host) {
 			vim_smoke_fail(h, "Vim must start in Normal with a block caret")
 			return
 		}
+		v.want_shape, v.want_caret = .Block, true
+		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
+		if !vim_check_frame(h) { return }
 		vim_remember(h)
 		if !vim_smoke_key(h, "i", 34, 0) {
 			vim_smoke_fail(h, "cannot create a key event")
@@ -311,6 +349,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape, v.want_caret, v.want_w = .Bar, true, VIM_SMOKE_BAR
 		v.want_status, v.want_badge, v.want_status_text = true, true, "INSERT"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Enter_Insert)
 
 	case .Enter_Insert:
@@ -322,6 +361,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		vim_remember(h)
 		v.want_shape = .Bar
 		v.want_status, v.want_badge, v.want_status_text = true, true, "INSERT"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Native_Type)
 
 	case .Native_Type:
@@ -341,6 +381,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape, v.want_caret = .Block, true
 		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Escape_Insert)
 
 	case .Escape_Insert:
@@ -360,6 +401,8 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape, v.want_caret, v.want_h = .Underline, true, VIM_SMOKE_UNDERLINE
 		v.want_status, v.want_badge, v.want_status_text = true, true, "OP-PENDING"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
+		v.want_status_text2, v.want_run_role2 = "d", .Pending
 		vim_smoke_next(h, .Operator)
 
 	case .Operator:
@@ -463,6 +506,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape, v.scroll_gt = .Block, true
 		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Prompt_Quit)
 
 	case .Prompt_Quit:
@@ -474,6 +518,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape, v.scroll_0 = .Block, true
 		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Goto_End)
 
 	case .Goto_End:
@@ -490,6 +535,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape = .Block
 		v.want_status, v.want_badge, v.want_status_text = true, true, "2"
+		v.want_run_role, v.want_run_role_ok = .Pending, true
 		vim_smoke_next(h, .Pending_Count)
 
 	case .Pending_Count:
@@ -505,6 +551,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape = .Block
 		v.want_status, v.want_badge, v.want_status_text = true, true, "2g"
+		v.want_run_role, v.want_run_role_ok = .Pending, true
 		vim_smoke_next(h, .Pending_Goto)
 
 	case .Pending_Goto:
@@ -520,6 +567,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape = .Block
 		v.want_status, v.want_badge, v.want_status_text, v.want_no_pending = true, true, "NORMAL", true
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Count_Goto)
 
 	case .Count_Goto:
@@ -546,6 +594,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape = .Block
 		v.want_status, v.want_badge, v.want_status_text = true, true, "Pattern not found: zzzz"
+		v.want_run_role, v.want_run_role_ok = .Message, true
 		vim_smoke_next(h, .Search_Failed)
 
 	case .Search_Failed:
@@ -555,6 +604,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape = .Bar
 		v.want_status, v.want_badge, v.want_status_text = true, true, "INSERT"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Goto_Start)
 
 	case .Goto_Start:
@@ -633,6 +683,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		}
 		v.want_shape = .Block
 		v.want_status, v.want_badge, v.want_status_text = true, true, "NORMAL"
+		v.want_run_role, v.want_run_role_ok = .Badge, true
 		vim_smoke_next(h, .Idle_Escape)
 
 	case .Idle_Escape:
@@ -648,7 +699,7 @@ vim_smoke_tick :: proc(h: ^Host) {
 		// completed window frames must have rendered the status bar through
 		// the production presenter: pages uploaded, leases retired, no readers left.
 		last, lok := last_completed(h)
-		if !lok || !last.meta.status_present || last.meta.status.draws != u64(last.meta.status.count) || last.meta.status.count == 0 || !last.meta.status.badge {
+		if !lok || !last.meta.status_present || last.meta.status.draws != u64(last.meta.status.count) || last.meta.status.count == 0 || last.meta.status.visible == 0 || !last.meta.status.badge {
 			vim_smoke_fail(h, "the last completed frame did not record a badge status emission")
 			return
 		}
