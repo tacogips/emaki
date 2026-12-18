@@ -17,6 +17,7 @@ import re "../rich_editor"
 import vp "../video_pass"
 import gpu "../../vendor/gekko/gpu"
 import window "../../vendor/gekko/window"
+import mp "../media_playback"
 
 @(private)
 indep_key :: proc() -> d.Key {
@@ -2327,4 +2328,497 @@ replay_fault_quarantine_idempotent_refusals_p6 :: proc(t: ^testing.T) {
 	testing.expect_value(t, s_p6, pre_q_p6)
 	testing.expect_value(t, s_p6.releases, 0)
 	testing.expect_value(t, s_p6.outcome, 4)
+}
+
+// ---------------------------------------------------------------------------
+// Seventh pass (after the retry-7 replay-line repair in implementation.md):
+// the verify log passed Lean, Quint check, the dependency closure, both
+// compiler modes of every suite, both consumer modes and both live runs,
+// then stopped only because the replay success line carried a suffix the
+// verifier's exact-line pattern rejects. Oracles below are again literal
+// tables / hand-derived states from proofs/VideoHost.lean and host.qnt.
+
+// Numerical: singleton counts over all 48 phase x fact pairs. Exactly
+// three exact pairs release (Discarded/Succeeded/Failed x Drained) and
+// exactly one publishes (Succeeded x Drained with exact live authority
+// and all flags); every stale singleton neither releases nor publishes.
+// Nil and empty event folds are both zero from every start phase.
+@(test)
+numerical_singleton_count_totals_p7 :: proc(t: ^testing.T) {
+	k_p7 := indep_key()
+	stale_p7 := indep_flip(k_p7, 2)
+	rel_total_p7 := 0
+	pub_total_p7 := 0
+	stale_total_p7 := 0
+	for start_p7 in 0 ..< 8 {
+		testing.expect_value(t, d.count_releases(k_p7, d.Phase(start_p7), nil), 0)
+		testing.expect_value(t, d.count_publications(k_p7, d.Phase(start_p7), nil), 0)
+		empty_ev_p7: [0]d.Key_Event
+		empty_obs_p7: [0]d.Observation
+		testing.expect_value(t, d.count_releases(k_p7, d.Phase(start_p7), empty_ev_p7[:]), 0)
+		testing.expect_value(t, d.count_publications(k_p7, d.Phase(start_p7), empty_obs_p7[:]), 0)
+		for fact_p7 in 0 ..< 6 {
+			ev_p7 := [1]d.Key_Event{{key = k_p7, fact = d.Fact(fact_p7)}}
+			obs_p7 := [1]d.Observation{{key = k_p7, fact = d.Fact(fact_p7), live = k_p7, token = true, pass_ok = true, open_now = true}}
+			want_rel_p7 := 1 if INDEP_ADVANCE[start_p7][fact_p7] == 7 && start_p7 != 7 else 0
+			want_pub_p7 := 1 if start_p7 == 5 && fact_p7 == 5 else 0
+			got_rel_p7 := d.count_releases(k_p7, d.Phase(start_p7), ev_p7[:])
+			got_pub_p7 := d.count_publications(k_p7, d.Phase(start_p7), obs_p7[:])
+			testing.expect_value(t, got_rel_p7, want_rel_p7)
+			testing.expect_value(t, got_pub_p7, want_pub_p7)
+			rel_total_p7 += got_rel_p7
+			pub_total_p7 += got_pub_p7
+			ev_stale_p7 := [1]d.Key_Event{{key = stale_p7, fact = d.Fact(fact_p7)}}
+			obs_stale_p7 := [1]d.Observation{{key = stale_p7, fact = d.Fact(fact_p7), live = k_p7, token = true, pass_ok = true, open_now = true}}
+			stale_total_p7 += d.count_releases(k_p7, d.Phase(start_p7), ev_stale_p7[:])
+			stale_total_p7 += d.count_publications(k_p7, d.Phase(start_p7), obs_stale_p7[:])
+		}
+	}
+	testing.expect_value(t, rel_total_p7, 3)
+	testing.expect_value(t, pub_total_p7, 1)
+	testing.expect_value(t, stale_total_p7, 0)
+}
+
+// Counterexample search at depth six over a four-symbol alphabet
+// (exact Success, exact Error, exact Drained, stale Drained): every
+// length-6 sequence from every start phase matches the independent
+// oracle folds and never releases or publishes twice, with a
+// release-without-publication witness (the Error -> Drained path).
+@(test)
+counterexample_length6_four_symbol_alphabet_p7 :: proc(t: ^testing.T) {
+	k_p7 := indep_key()
+	stale_p7 := indep_flip(k_p7, 5)
+	saw_rel_p7 := false
+	saw_pub_p7 := false
+	saw_rel_no_pub_p7 := false
+	for start_p7 in 0 ..< 8 {
+		for code_p7 in 0 ..< 4096 {
+			syms_p7: [6]int
+			tmp_p7 := code_p7
+			for i_p7 in 0 ..< 6 {
+				syms_p7[i_p7] = tmp_p7 % 4
+				tmp_p7 /= 4
+			}
+			ev_p7: [6]d.Key_Event
+			obs_p7: [6]d.Observation
+			for i_p7 in 0 ..< 6 {
+				key_p7 := k_p7
+				fact_p7 := d.Fact.Success
+				if syms_p7[i_p7] == 1 {fact_p7 = .Error}
+				if syms_p7[i_p7] == 2 {fact_p7 = .Drained}
+				if syms_p7[i_p7] == 3 {key_p7 = stale_p7; fact_p7 = .Drained}
+				ev_p7[i_p7] = {key = key_p7, fact = fact_p7}
+				obs_p7[i_p7] = {key = key_p7, fact = fact_p7, live = k_p7, token = true, pass_ok = true, open_now = true}
+			}
+			want_rel_p7, want_pub_p7 := indep_oracle_counts(k_p7, start_p7, ev_p7[:], obs_p7[:])
+			testing.expect_value(t, d.count_releases(k_p7, d.Phase(start_p7), ev_p7[:]), want_rel_p7)
+			testing.expect_value(t, d.count_publications(k_p7, d.Phase(start_p7), obs_p7[:]), want_pub_p7)
+			testing.expect(t, want_rel_p7 <= (0 if start_p7 == 7 else 1))
+			testing.expect(t, want_pub_p7 <= (0 if start_p7 == 7 else 1))
+			if want_rel_p7 > 0 {saw_rel_p7 = true}
+			if want_pub_p7 > 0 {saw_pub_p7 = true}
+			if want_rel_p7 > 0 && want_pub_p7 == 0 {saw_rel_no_pub_p7 = true}
+		}
+	}
+	testing.expect(t, saw_rel_p7 && saw_pub_p7 && saw_rel_no_pub_p7)
+}
+
+// Allocation failure: replay wire decoding. All 14 op names round-trip
+// to their enum ordinals and six malformed names (including the replay
+// action name "init", which is not an op) reject, all under a
+// zero-budget failing allocator with 0 allocation attempts; the fixed
+// count fold and a repeated apply_event walk are unchanged there.
+@(test)
+allocation_failure_op_decode_and_walk_p7 :: proc(t: ^testing.T) {
+	k_p7 := indep_key()
+	fa_p7 := Indep_Fail_Allocator{remaining = 0, inner = context.allocator}
+	old_p7 := context.allocator
+	context.allocator = runtime.Allocator{indep_fail_allocator_proc, &fa_p7}
+	names_p7 := [14]string{"begin", "close", "edit", "seek", "resize", "authorize", "discard", "submit", "success", "failure", "fault", "quarantine", "pending", "drained"}
+	bad_p7 := [6]string{"", "init", "Begin", "begin ", "drained0", "success\n"}
+	bad_ordinal_p7 := 0
+	bad_reject_p7 := 0
+	for i_p7 in 0 ..< 14 {
+		op_p7, ok_p7 := d.op_from_string(names_p7[i_p7])
+		if !ok_p7 || int(op_p7) != i_p7 {bad_ordinal_p7 += 1}
+	}
+	for i_p7 in 0 ..< 6 {
+		_, ok_p7 := d.op_from_string(bad_p7[i_p7])
+		if ok_p7 {bad_reject_p7 += 1}
+	}
+	ev_p7: [3]d.Key_Event
+	ev_p7[0] = {key = k_p7, fact = .Success}
+	ev_p7[1] = {key = k_p7, fact = .Drained}
+	ev_p7[2] = {key = k_p7, fact = .Drained}
+	obs_p7: [3]d.Observation
+	for i_p7 in 0 ..< 3 {
+		obs_p7[i_p7] = {key = k_p7, fact = ev_p7[i_p7].fact, live = k_p7, token = true, pass_ok = true, open_now = true}
+	}
+	rel_p7 := d.count_releases(k_p7, .Uncertain, ev_p7[:])
+	pub_p7 := d.count_publications(k_p7, .Uncertain, obs_p7[:])
+	s1_p7 := indep_walk_p7()
+	s2_p7 := indep_walk_p7()
+	context.allocator = old_p7
+	testing.expect_value(t, bad_ordinal_p7, 0)
+	testing.expect_value(t, bad_reject_p7, 0)
+	testing.expect_value(t, rel_p7, 1)
+	testing.expect_value(t, pub_p7, 1)
+	testing.expect_value(t, s1_p7, s2_p7)
+	testing.expect_value(t, s1_p7.releases, 1)
+	testing.expect_value(t, fa_p7.calls, 0)
+	testing.expect_value(t, fa_p7.remaining, 0)
+}
+
+@(private)
+indep_walk_p7 :: proc() -> d.State {
+	s_p7 := d.initial_state()
+	_, _ = d.apply_event(&s_p7, .Begin, 1, 0, true)
+	_, _ = d.apply_event(&s_p7, .Authorize, 1, 0, true)
+	_, _ = d.apply_event(&s_p7, .Submit, 1, 0, true)
+	_, _ = d.apply_event(&s_p7, .Success, 1, 0, true)
+	_, _ = d.apply_event(&s_p7, .Drained, 1, 0, true)
+	return s_p7
+}
+
+// Ownership: last_frame hands out a deep copy. Mutating every scalar
+// field of a returned copy (both places, ticket identity, count,
+// phase, publish flag) never disturbs the stored record; nil and zero
+// hosts return the empty record.
+@(test)
+ownership_last_frame_places_copy_independence_p7 :: proc(t: ^testing.T) {
+	h_p7: Host
+	h_p7.self = &h_p7
+	h_p7.last.places[0] = {id = 101, slot = 3, incarnation = 9}
+	h_p7.last.places[1] = {id = 102, slot = 4, incarnation = 10}
+	h_p7.last.place_count = 2
+	h_p7.last.phase = .Succeeded
+	h_p7.last.publish = true
+	h_p7.last.has_ticket = true
+	h_p7.last.ticket.active = true
+	h_p7.last.ticket.slot = 5
+	got_p7 := last_frame(&h_p7)
+	got_p7.places[0].slot = 999
+	got_p7.places[1].id = 999
+	got_p7.place_count = 0
+	got_p7.publish = false
+	got_p7.phase = .Gone
+	got_p7.ticket.slot = 999
+	stored_p7 := last_frame(&h_p7)
+	testing.expect_value(t, stored_p7.places[0].id, u64(101))
+	testing.expect_value(t, stored_p7.places[0].slot, 3)
+	testing.expect_value(t, stored_p7.places[1].slot, 4)
+	testing.expect_value(t, stored_p7.place_count, 2)
+	testing.expect(t, stored_p7.publish && stored_p7.has_ticket)
+	testing.expect_value(t, stored_p7.phase, d.Phase.Succeeded)
+	testing.expect_value(t, stored_p7.ticket.slot, 5)
+	nf_p7 := last_frame(nil)
+	testing.expect(t, nf_p7.place_count == 0 && !nf_p7.publish && !nf_p7.has_ticket)
+	testing.expect_value(t, nf_p7.phase, d.Phase.Idle)
+	z_p7: Host
+	zf_p7 := last_frame(&z_p7)
+	testing.expect(t, zf_p7.place_count == 0 && !zf_p7.publish && !zf_p7.has_ticket)
+	testing.expect_value(t, zf_p7.phase, d.Phase.Idle)
+}
+
+// Replay: a global counter movement (edit, seek or resize, each with a
+// junk callback key) between terminal success and drained releases
+// exactly once but never publishes, since the live counters no longer
+// match the saved representation. A further edit and a fresh begin
+// re-save the counters, and that second episode publishes on drain.
+// Whole hand-derived states are pinned at both drains.
+@(test)
+replay_global_movement_between_success_and_drain_p7 :: proc(t: ^testing.T) {
+	op_names_p7 := [3]string{"edit", "seek", "resize"}
+	want_layout_p7 := [3]int{2, 1, 1}
+	want_damage_p7 := [3]int{2, 2, 1}
+	want_surface_p7 := [3]int{1, 1, 2}
+	for gi_p7 in 0 ..< 3 {
+		s_p7 := d.initial_state()
+		_, _ = indep_step(t, &s_p7, "begin", 1, 0, true)
+		_, _ = indep_step(t, &s_p7, "authorize", 1, 0, true)
+		_, _ = indep_step(t, &s_p7, "submit", 1, 0, true)
+		_, _ = indep_step(t, &s_p7, "success", 1, 0, true)
+		acc_g_p7, _ := indep_step(t, &s_p7, op_names_p7[gi_p7], 999, 7, true)
+		testing.expect(t, acc_g_p7)
+		testing.expect_value(t, s_p7.layout, want_layout_p7[gi_p7])
+		testing.expect_value(t, s_p7.damage, want_damage_p7[gi_p7])
+		testing.expect_value(t, s_p7.surface, want_surface_p7[gi_p7])
+		acc_p7, pub_p7 := indep_step(t, &s_p7, "drained", 1, 0, true)
+		testing.expect(t, acc_p7 && !pub_p7)
+		testing.expect_value(t, s_p7.phase, 7)
+		testing.expect_value(t, s_p7.releases, 1)
+		testing.expect_value(t, s_p7.outcome, 5)
+		testing.expect(t, s_p7.token && !s_p7.veto)
+	}
+	{
+		s_p7 := d.initial_state()
+		_, _ = indep_step(t, &s_p7, "begin", 1, 0, true)
+		_, _ = indep_step(t, &s_p7, "authorize", 1, 0, true)
+		_, _ = indep_step(t, &s_p7, "submit", 1, 0, true)
+		_, _ = indep_step(t, &s_p7, "success", 1, 0, true)
+		_, _ = indep_step(t, &s_p7, "edit", 999, 7, true)
+		_, pub1_p7 := indep_step(t, &s_p7, "drained", 1, 0, true)
+		testing.expect(t, !pub1_p7)
+		testing.expect_value(t, s_p7, d.State{phase = 7, serial = 1, seq = 1, submitted = 1, layout = 2, damage = 2, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, token = true, releases = 1, creates = 1, outcome = 5})
+		_, _ = indep_step(t, &s_p7, "edit", 999, 0, true)
+		_, _ = indep_step(t, &s_p7, "begin", 999, 0, true)
+		_, _ = indep_step(t, &s_p7, "authorize", 2, 0, true)
+		_, _ = indep_step(t, &s_p7, "submit", 2, 0, true)
+		_, _ = indep_step(t, &s_p7, "success", 2, 0, true)
+		_, pub2_p7 := indep_step(t, &s_p7, "drained", 2, 0, true)
+		testing.expect(t, pub2_p7)
+		testing.expect_value(t, s_p7, d.State{phase = 7, serial = 2, seq = 2, submitted = 2, layout = 3, damage = 3, surface = 1, saved_layout = 3, saved_damage = 3, saved_surface = 1, token = true, releases = 2, creates = 2, outcome = 5})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Additional independent tests (eighth test-writing pass, after the
+// retry-8 supervised live-mode repair in implementation.md). The
+// retry-8 failure was a live-mode publication-matching failure: no
+// terminal publication was recorded because a dropped transport Down
+// never started playback and the frozen/receipt stamps diverged while
+// playing. Production matching (observe.odin copy_published, full
+// receipt-stamp equality) was unchanged by that repair and had no
+// direct in-package test; the tests below pin it, the pass_ok_for
+// gate that feeds it, and the remaining pure-operation corners.
+// Oracles are hand-derived from observe.odin, proofs/VideoHost.lean
+// and host.qnt, not from the consumer's live protocol (a separate
+// main package the verify step exercises under supervision).
+
+// Ownership: copy_published matches a decoded frozen place to an
+// issued receipt only on the FULL Display_Stamp (session, binding and
+// request generations, sequence and slot). A placeholder before a
+// decoded video must not steal the latter's receipt; a differing
+// sequence or a differing slot alone blocks the copy; a zero session
+// never copies; duplicate issued stamps copy a place once; two
+// decoded places copy in frozen order; frozen_count == 0 clears the
+// count.
+@(test)
+ownership_copy_published_full_stamp_match_p8 :: proc(t: ^testing.T) {
+	h_p8: Host
+	stamp_p8 := mp.Display_Stamp{session_id = 7, id = {binding_gen = 11, request_gen = 22}, sequence = 33, slot = 44}
+	stale_seq_p8 := stamp_p8
+	stale_seq_p8.sequence += 1
+	stale_slot_p8 := stamp_p8
+	stale_slot_p8.slot += 1
+	h_p8.frozen_count = 2
+	h_p8.frozen[0] = {id = 101, slot = 0, incarnation = 1, decoded = false, stamp = stamp_p8}
+	h_p8.frozen[1] = {id = 102, slot = 3, incarnation = 9, decoded = true, stamp = stamp_p8}
+	h_p8.issued[0] = true
+	h_p8.issued_stamp[0] = stale_seq_p8
+	h_p8.issued[1] = true
+	h_p8.issued_stamp[1] = stamp_p8
+	copy_published(&h_p8)
+	testing.expect_value(t, h_p8.published_count, 1)
+	testing.expect_value(t, h_p8.published[0].id, u64(102))
+	testing.expect_value(t, h_p8.published[0].slot, 3)
+	testing.expect_value(t, h_p8.published[0].incarnation, u64(9))
+	testing.expect_value(t, h_p8.published[0].stamp, stamp_p8)
+	// Slot-only divergence (the playing-session frozen/receipt case)
+	// blocks the copy even with the session otherwise equal.
+	h_p8.issued[1] = false
+	h_p8.issued_stamp[0] = stale_slot_p8
+	copy_published(&h_p8)
+	testing.expect_value(t, h_p8.published_count, 0)
+	// A decoded place whose stamp has a zero session is skipped even
+	// when an issued stamp compares equal to it.
+	zero_sess_p8 := stamp_p8
+	zero_sess_p8.session_id = 0
+	h_p8.frozen[1].stamp = zero_sess_p8
+	h_p8.issued_stamp[0] = zero_sess_p8
+	copy_published(&h_p8)
+	testing.expect_value(t, h_p8.published_count, 0)
+	// Two decoded places with distinct issued stamps copy in frozen
+	// order, the placeholder's stale-slot stamp included.
+	h_p8.frozen[0].decoded = true
+	h_p8.frozen[0].stamp = stale_slot_p8
+	h_p8.frozen[1].stamp = stamp_p8
+	h_p8.issued[0] = true
+	h_p8.issued_stamp[0] = stale_slot_p8
+	h_p8.issued[1] = true
+	h_p8.issued_stamp[1] = stamp_p8
+	copy_published(&h_p8)
+	testing.expect_value(t, h_p8.published_count, 2)
+	testing.expect_value(t, h_p8.published[0].id, u64(101))
+	testing.expect_value(t, h_p8.published[0].stamp, stale_slot_p8)
+	testing.expect_value(t, h_p8.published[1].id, u64(102))
+	testing.expect_value(t, h_p8.published[1].stamp, stamp_p8)
+	// Duplicate issued stamps still copy the single place once.
+	h_p8.frozen_count = 1
+	h_p8.issued_stamp[1] = stale_slot_p8
+	copy_published(&h_p8)
+	testing.expect_value(t, h_p8.published_count, 1)
+	testing.expect_value(t, h_p8.published[0].id, u64(101))
+	// No frozen places clears the count.
+	h_p8.frozen_count = 0
+	copy_published(&h_p8)
+	testing.expect_value(t, h_p8.published_count, 0)
+}
+
+// Ownership: pass_ok_for is the conjunction that feeds the drained
+// fact's good flag in finish_retired: held transfer, no sticky error
+// and a report at stage None. Exactly one of the eight combinations
+// passes; a Transfer-stage report (the early-terminal transfer
+// failure) and every other stage fail closed.
+@(test)
+ownership_pass_ok_for_gates_p8 :: proc(t: ^testing.T) {
+	pass_count_p8 := 0
+	for code_p8 in 0 ..< 8 {
+		h_p8: Host
+		h_p8.transfer_ok = (code_p8 & 1) != 0
+		h_p8.sticky = .None if (code_p8 & 2) != 0 else .Paint
+		r_p8 := vp.Report{stage = .None if (code_p8 & 4) != 0 else .Transfer}
+		want_p8 := code_p8 == 7
+		testing.expect_value(t, pass_ok_for(&h_p8, r_p8), want_p8)
+		if pass_ok_for(&h_p8, r_p8) {pass_count_p8 += 1}
+	}
+	testing.expect_value(t, pass_count_p8, 1)
+	h_p8: Host
+	h_p8.transfer_ok = true
+	h_p8.sticky = .None
+	for stage_p8 in ([5]vp.Stage{.Scan, .Paint, .Video, .Authorize, .Transfer}) {
+		testing.expect(t, !pass_ok_for(&h_p8, vp.Report{stage = stage_p8}))
+	}
+	testing.expect(t, pass_ok_for(&h_p8, vp.Report{stage = .None}))
+	h_p8.sticky = .Stale
+	testing.expect(t, !pass_ok_for(&h_p8, vp.Report{stage = .None}))
+}
+
+// Numerical: pending is a pure no-op in every phase, for exact and
+// stale serials and both good flags (host.qnt has no pending arm), on
+// a rich literal state whose counters must survive untouched; close
+// is accepted exactly once and is then state-identical.
+@(test)
+numerical_pending_and_close_idempotence_p8 :: proc(t: ^testing.T) {
+	for phase_p8 in 0 ..< 8 {
+		for serial_p8 in ([2]int{1, 999}) {
+			for good_p8 in ([2]bool{false, true}) {
+				s_p8 := d.State{phase = phase_p8, serial = 1, seq = 4, submitted = 3, layout = 5, damage = 6, surface = 7, saved_layout = 5, saved_damage = 6, saved_surface = 7, veto = true, token = true, releases = 3, creates = 4, outcome = 5}
+				pre_p8 := s_p8
+				acc_p8, pub_p8 := d.apply_event(&s_p8, .Pending, serial_p8, 0, good_p8)
+				testing.expect(t, !acc_p8 && !pub_p8)
+				testing.expect_value(t, s_p8, pre_p8)
+			}
+		}
+	}
+	s_p8 := d.initial_state()
+	_, _ = indep_step(t, &s_p8, "begin", 1, 0, true)
+	acc_c_p8, _ := indep_step(t, &s_p8, "close", 999, 9, true)
+	testing.expect(t, acc_c_p8 && s_p8.closing && s_p8.phase == 1)
+	pre_c_p8 := s_p8
+	acc_c2_p8, pub_c_p8 := indep_step(t, &s_p8, "close", 1, 0, false)
+	testing.expect(t, !acc_c2_p8 && !pub_c_p8)
+	testing.expect_value(t, s_p8, pre_c_p8)
+}
+
+// Counterexample search at depth seven over the no-success alphabet
+// (exact Abandon, exact Authorize, exact Drained) from the five
+// non-terminal starts Idle..Discarded: Succeeded is unreachable
+// without a Success fact, so no sequence can publish, while
+// Abandon -> Discarded -> Drained still releases exactly once.
+// Every sequence matches the independent oracle folds.
+@(test)
+counterexample_length7_no_success_never_publishes_p8 :: proc(t: ^testing.T) {
+	k_p8 := indep_key()
+	saw_rel_p8 := false
+	for start_p8 in 0 ..< 5 {
+		for code_p8 in 0 ..< 2187 {
+			syms_p8: [7]int
+			tmp_p8 := code_p8
+			for i_p8 in 0 ..< 7 {
+				syms_p8[i_p8] = tmp_p8 % 3
+				tmp_p8 /= 3
+			}
+			ev_p8: [7]d.Key_Event
+			obs_p8: [7]d.Observation
+			for i_p8 in 0 ..< 7 {
+				fact_p8 := d.Fact.Abandon
+				if syms_p8[i_p8] == 1 {fact_p8 = .Authorize}
+				if syms_p8[i_p8] == 2 {fact_p8 = .Drained}
+				ev_p8[i_p8] = {key = k_p8, fact = fact_p8}
+				obs_p8[i_p8] = {key = k_p8, fact = fact_p8, live = k_p8, token = true, pass_ok = true, open_now = true}
+			}
+			want_rel_p8, want_pub_p8 := indep_oracle_counts(k_p8, start_p8, ev_p8[:], obs_p8[:])
+			testing.expect_value(t, d.count_releases(k_p8, d.Phase(start_p8), ev_p8[:]), want_rel_p8)
+			testing.expect_value(t, d.count_publications(k_p8, d.Phase(start_p8), obs_p8[:]), want_pub_p8)
+			testing.expect_value(t, want_pub_p8, 0)
+			testing.expect(t, want_rel_p8 <= 1)
+			if want_rel_p8 > 0 {saw_rel_p8 = true}
+		}
+	}
+	testing.expect(t, saw_rel_p8)
+}
+
+// Allocation failure: the publication-matching seam stays pure under
+// a zero-budget failing allocator. copy_published run twice gives the
+// same single copy, and pass_ok_for passes exactly one of its eight
+// combinations, with 0 allocation attempts (assertions run after the
+// real allocator is restored).
+@(test)
+allocation_failure_copy_published_and_pass_ok_p8 :: proc(t: ^testing.T) {
+	h_p8: Host
+	stamp_p8 := mp.Display_Stamp{session_id = 7, id = {binding_gen = 11, request_gen = 22}, sequence = 33, slot = 44}
+	h_p8.frozen_count = 2
+	h_p8.frozen[0] = {id = 101, slot = 0, incarnation = 1, decoded = false, stamp = stamp_p8}
+	h_p8.frozen[1] = {id = 102, slot = 3, incarnation = 9, decoded = true, stamp = stamp_p8}
+	h_p8.issued[0] = true
+	h_p8.issued_stamp[0] = stamp_p8
+	fa_p8 := Indep_Fail_Allocator{remaining = 0, inner = context.allocator}
+	old_p8 := context.allocator
+	context.allocator = runtime.Allocator{indep_fail_allocator_proc, &fa_p8}
+	copy_published(&h_p8)
+	count_first_p8 := h_p8.published_count
+	copy_published(&h_p8)
+	pass_count_p8 := 0
+	for code_p8 in 0 ..< 8 {
+		h_p8.transfer_ok = (code_p8 & 1) != 0
+		h_p8.sticky = .None if (code_p8 & 2) != 0 else .Paint
+		r_p8 := vp.Report{stage = .None if (code_p8 & 4) != 0 else .Transfer}
+		if pass_ok_for(&h_p8, r_p8) {pass_count_p8 += 1}
+	}
+	context.allocator = old_p8
+	testing.expect_value(t, count_first_p8, 1)
+	testing.expect_value(t, h_p8.published_count, 1)
+	testing.expect_value(t, h_p8.published[0].id, u64(102))
+	testing.expect_value(t, h_p8.published[0].stamp, stamp_p8)
+	testing.expect_value(t, pass_count_p8, 1)
+	testing.expect_value(t, fa_p8.calls, 0)
+	testing.expect_value(t, fa_p8.remaining, 0)
+}
+
+// Replay: a fault taken in the terminal Succeeded phase (after
+// success, before drained) vetoes publication but not retirement --
+// the drain still releases exactly once, unpublished, with outcome
+// 5 and the token held. A stale-serial fault and a pending step are
+// refused state-identical first. The next begin clears veto, token
+// and outcome, and that episode publishes on drain. Whole
+// hand-derived states are pinned at both drains.
+@(test)
+replay_fault_between_success_and_drain_then_rebegin_p8 :: proc(t: ^testing.T) {
+	s_p8 := d.initial_state()
+	_, _ = indep_step(t, &s_p8, "begin", 1, 0, true)
+	_, _ = indep_step(t, &s_p8, "authorize", 1, 0, true)
+	_, _ = indep_step(t, &s_p8, "submit", 1, 0, true)
+	_, _ = indep_step(t, &s_p8, "success", 1, 0, true)
+	testing.expect_value(t, s_p8.phase, 5)
+	pre_p8 := s_p8
+	acc_stale_p8, _ := indep_step(t, &s_p8, "fault", 999, 0, true)
+	testing.expect(t, !acc_stale_p8)
+	testing.expect_value(t, s_p8, pre_p8)
+	acc_pend_p8, _ := indep_step(t, &s_p8, "pending", 1, 0, true)
+	testing.expect(t, !acc_pend_p8)
+	testing.expect_value(t, s_p8, pre_p8)
+	acc_f_p8, _ := indep_step(t, &s_p8, "fault", 1, 0, true)
+	testing.expect(t, acc_f_p8 && s_p8.veto && s_p8.phase == 5)
+	acc_d_p8, pub_d_p8 := indep_step(t, &s_p8, "drained", 1, 0, true)
+	testing.expect(t, acc_d_p8 && !pub_d_p8)
+	testing.expect_value(t, s_p8, d.State{phase = 7, serial = 1, seq = 1, submitted = 1, layout = 1, damage = 1, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, veto = true, token = true, releases = 1, creates = 1, outcome = 5})
+	_, _ = indep_step(t, &s_p8, "begin", 999, 0, true)
+	testing.expect_value(t, s_p8, d.State{phase = 1, serial = 2, seq = 2, submitted = 1, layout = 1, damage = 1, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, releases = 1, creates = 2})
+	_, _ = indep_step(t, &s_p8, "authorize", 2, 0, true)
+	_, _ = indep_step(t, &s_p8, "submit", 2, 0, true)
+	_, _ = indep_step(t, &s_p8, "success", 2, 0, true)
+	_, pub2_p8 := indep_step(t, &s_p8, "drained", 2, 0, true)
+	testing.expect(t, pub2_p8)
+	testing.expect_value(t, s_p8, d.State{phase = 7, serial = 2, seq = 2, submitted = 2, layout = 1, damage = 1, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, token = true, releases = 2, creates = 2, outcome = 5})
 }

@@ -294,9 +294,15 @@ px :: proc(pixels: []u8, x, y: int) -> [4]u8 {
 
 // --- supervised live window mode -------------------------------------------
 // `--live` runs the same panel/movie through vh.run_window in a real
-// native window. The service callback starts playback through the
-// transport toggle, records two distinct terminal Display_Stamp.slot
-// values for the same attachment, then requests close. The evidence
+// native window. Per design.md §27 the service callback: toggles play
+// from Ready, pauses while Playing so the display stamp is stable,
+// records a first terminal published Display_Stamp.slot, seeks via the
+// visible track to a frame time distinct from that slot, records the
+// second distinct published slot for the same session, then requests
+// close. A Down that loses freshness is dropped by the ordered offer,
+// so each desired transition is re-issued (spaced, bounded) until its
+// observed state/stamp arrives; a single-shot Down can be lost before
+// focus/layout settles and playback would never start. The evidence
 // line is printed only after Done, a successful result, all GPU
 // commands finished, and vh.close drained the media host (detached).
 
@@ -304,7 +310,8 @@ Live_Ctx :: struct {
 	h:           ^vh.Host,
 	id:          u64,
 	ticks:       int,
-	toggles:     int,
+	last_issue:  int,
+	issues:      int,
 	session:     u64,
 	first:       u64,
 	second:      u64,
@@ -321,15 +328,17 @@ live_service :: proc(user: rawptr, view: re.Service_View) -> re.Service_Action {
 	if ctx.ticks > 2000 {
 		return {kind = .Close}
 	}
+	// Record terminal publications before returning any action.
 	frame := vh.last_frame(ctx.h)
 	for place in frame.places[:frame.place_count] {
 		if !frame.publish || place.id != ctx.id {continue}
 		stamp := place.stamp
+		if stamp.session_id == 0 {continue}
 		if !ctx.have_first {
 			ctx.session = stamp.session_id
 			ctx.first = stamp.slot
 			ctx.have_first = true
-		} else if stamp.session_id == ctx.session && stamp.slot != ctx.first {
+		} else if !ctx.have_second && stamp.session_id == ctx.session && stamp.slot != ctx.first {
 			ctx.second = stamp.slot
 			ctx.have_second = true
 		}
@@ -337,15 +346,51 @@ live_service :: proc(user: rawptr, view: re.Service_View) -> re.Service_Action {
 	if ctx.have_second {
 		return {kind = .Close}
 	}
+	state, _, _, stamp, ok := vh.visual_snapshot(ctx.h, ctx.id)
+	if !ok || !view.focused || !view.current {
+		return {kind = .Continue}
+	}
+	if ctx.ticks - ctx.last_issue < 10 || ctx.issues >= 100 {
+		return {kind = .Continue}
+	}
 	for ci in 0 ..< view.control_count {
 		rec := view.controls[ci]
 		if rec.id != ctx.id {continue}
-		state, _, _, _, ok := vh.visual_snapshot(ctx.h, ctx.id)
-		if view.focused && view.current && ok && state == .Ready && ctx.toggles == 0 {
-			ctx.toggles += 1
-			return {kind = .Down, x = rec.slot_rect.x + 12, y = rec.slot_rect.y + rec.slot_rect.height - 10}
+		toggle_y := rec.slot_rect.y + rec.slot_rect.height - 10
+		if !ctx.have_first {
+			// Play from Ready, then pause while Playing for a stable stamp.
+			if state == .Ready || state == .Playing {
+				ctx.issues += 1
+				ctx.last_issue = ctx.ticks
+				return {kind = .Down, x = rec.slot_rect.x + 12, y = toggle_y}
+			}
+			return {kind = .Continue}
 		}
-		break
+		// Seek (while Paused) to a frame time distinct from the first slot.
+		// Track fractions map to slots as in the offscreen trials:
+		// 0.25 -> slot 1 and 0.75 -> slot 3 of the four-frame fixture.
+		target_frac: f64 = 0.75
+		target_slot: u64 = 3
+		if ctx.first > 1 {
+			target_frac = 0.25
+			target_slot = 1
+		}
+		if stamp.session_id == ctx.session && stamp.slot == target_slot {
+			return {kind = .Continue}
+		}
+		if state == .Playing || state == .Ready || state == .Ended {
+			// Pause a playing session (or restart an ended/ready one, which
+			// the next ticks then pause) so the seek lands on a stable stamp.
+			ctx.issues += 1
+			ctx.last_issue = ctx.ticks
+			return {kind = .Down, x = rec.slot_rect.x + 12, y = toggle_y}
+		}
+		if state != .Paused {
+			return {kind = .Continue}
+		}
+		ctx.issues += 1
+		ctx.last_issue = ctx.ticks
+		return {kind = .Down, x = rec.slot_rect.x + 24 + (rec.slot_rect.width - 24) * target_frac, y = toggle_y}
 	}
 	return {kind = .Continue}
 }
