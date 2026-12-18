@@ -12,13 +12,53 @@ class SpaceSuite(unittest.TestCase):
         scratch = suite.scratch_run()
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name)
-        self.base = self.root / ".raven"
+        self.home = self.root / "external home"
+        self.home.mkdir()
+        (self.root / ".raven").symlink_to(self.home, target_is_directory=True)
+        self.base = self.home / "standalone-test"
         self.base.mkdir()
+        prepared = patch.object(suite, "prepare_raven", return_value=(self.home, ""))
+        prepared.start()
+        self.addCleanup(prepared.stop)
         self.proof = self.base / "space-core-prove.log"
         self.verify = self.base / "space-core-verify.log"
         root = patch.object(suite, "ROOT", self.root)
         root.start()
         self.addCleanup(root.stop)
+
+    @patch("builtins.print")
+    def test_private_contract_and_logs(self, output):
+        for name in (*suite.WORKFLOWS, "reader-interrupt"):
+            stamp = name + "-contract.json"
+            live = [self.home / (name + suffix) for suffix in
+                    ("-contract.json", "-prove.log", "-verify.log")]
+            for path in live:
+                path.write_text("reviewed")
+
+            def verify(base, log, prove):
+                if prove:
+                    (base / stamp).write_text("fresh")
+                self.assertEqual((base / stamp).read_text(), "fresh")
+                print_text = "proof" if prove else "verification"
+                log.write(print_text)
+
+            with patch.object(suite.runpy, "run_path", return_value={"verify": verify}):
+                suite.stage(name, self.base, True)
+                suite.stage(name, self.base, False)
+                with self.assertRaises(FileExistsError):
+                    suite.stage(name, self.base, True)
+                alias = self.home / ("standalone-alias-" + name)
+                alias.symlink_to(self.base, target_is_directory=True)
+                for bad in (alias, self.home, self.root):
+                    with self.assertRaises(ValueError):
+                        suite.stage(name, bad, True)
+            for path in live:
+                self.assertEqual(path.read_text(), "reviewed")
+
+    def test_reject_other_home(self):
+        with patch.object(suite, "prepare_raven", return_value=(self.root, "")):
+            with self.assertRaisesRegex(ValueError, "home mismatch"):
+                suite.main()
 
     @patch.object(suite, "command")
     def test_rejects_failed_or_malformed_reports(self, run):
@@ -26,7 +66,7 @@ class SpaceSuite(unittest.TestCase):
                        '{"passed":1}', '{"passed":true}', '{"passed":true,"log":null}'):
             run.return_value.stdout = stdout
             with self.subTest(stdout=stdout), self.assertRaises(ValueError):
-                suite.run_gate("space-core", "prove", {})
+                suite.run_gate("space-core", "prove", {}, self.base)
 
     @patch.object(suite, "command")
     def test_evidence_must_be_fresh_nonempty_and_specific(self, run):
@@ -34,23 +74,23 @@ class SpaceSuite(unittest.TestCase):
         run.return_value.stdout = json.dumps(dict(passed=True, log=str(self.proof)))
         for phase in ("prove", "verify"):
             with self.assertRaises(ValueError):
-                suite.run_gate("space-core", phase, {})
+                suite.run_gate("space-core", phase, {}, self.base)
         def emit(log, body):
             log.write_text(body)
             return subprocess.CompletedProcess([], 0, json.dumps(dict(passed=True, log=str(log))))
         run.side_effect = lambda *args: emit(self.verify, "")
         with self.assertRaises(ValueError):
-            suite.run_gate("space-core", "verify", {})
+            suite.run_gate("space-core", "verify", {}, self.base)
         def wrong(*args):
             self.verify.write_text("verification")
             return emit(self.proof, "not verification")
         run.side_effect = wrong
         with self.assertRaisesRegex(ValueError, "wrong evidence"):
-            suite.run_gate("space-core", "verify", {})
+            suite.run_gate("space-core", "verify", {}, self.base)
         for phase, log in (("prove", self.proof), ("verify", self.verify)):
             log.unlink()
             run.side_effect = lambda *args: emit(log, "new evidence")
-            suite.run_gate("space-core", phase, {})
+            suite.run_gate("space-core", phase, {}, self.base)
             self.assertEqual("--prove" in run.call_args.args[0], phase == "prove")
 
     @patch("builtins.print")
@@ -69,7 +109,7 @@ class SpaceSuite(unittest.TestCase):
             events.append(cmd[-1])
             return subprocess.CompletedProcess(cmd, 0, "", "Ran 3 tests in 0.1s\nOK\n")
         run.side_effect = launch
-        gate.side_effect = lambda w, p, env: events.append((w, p))
+        gate.side_effect = lambda w, p, env, base: events.append((w, p))
         suite.main()
         self.assertEqual(events, [item for w in ("space-core", "space-editor", "space-paint")
                                  for item in (f".riela/workflows/{w}/test_verify.py",
