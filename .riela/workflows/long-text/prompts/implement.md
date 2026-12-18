@@ -1,0 +1,1 @@
+Read .riela/workflows/long-text/README.md before acting. Neon: implement the approved optimization, integration, independent controls, gate assertions and notes. On retry inspect the latest .raven/long-text-verify.log plus reviews, address failures and retain existing controls. Write odin/rich_layout/long_text/implementation.md. Do not edit design or proofs.

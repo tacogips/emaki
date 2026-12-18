@@ -1,0 +1,2 @@
+Read .riela/workflows/long-text/README.md before acting. Neon: inspect all changes and new files, raw logs and paired measurements independently. Check each gate, endpoint identity, control mapping, error rollback, absence of redundant shaping and preservation of styled geometry. Write only odin/rich_layout/long_text/review.md and reject unverified behavior.
+Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"actionable findings"}} using true only on explicit approval.
