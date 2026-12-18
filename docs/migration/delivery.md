@@ -114,6 +114,11 @@ requires a completed step followed by a persisted wall-clock failure for the
 same session and an unchanged workflow definition. It starts the pending
 step in a new session. If review or acceptance was next, it re-runs verify
 first. Logs and per-session claims live under .raven/continue-<workflow>.
+The monitor records handoffs in `monitor.log` there before it writes to
+the terminal. A disconnected progress pipe does not interrupt the next
+launch. If a session directory exists without a run log, inspect the live
+writer and session store before restarting. An empty directory alone does
+not establish whether a command ran.
 A cancellation, ordinary failure, incomplete log or changed definition
 requires inspection. A successful restart alone never authorizes a merge.
 Stop the monitor before manually replacing the writer.

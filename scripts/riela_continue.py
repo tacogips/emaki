@@ -93,6 +93,18 @@ def signature(directory):
             for p in sorted(directory.rglob("*")) if p.is_file() and "__pycache__" not in p.parts]
 
 
+def report(state, *parts):
+    """Keep the handoff trace even when the original progress pipe disappears."""
+    line = " ".join(map(str, parts))
+    with (state / "monitor.log").open("a", encoding="utf-8") as journal:
+        journal.write(line + "\n")
+    try:
+        print(line, flush=True)
+    except OSError:
+        # Only the progress stream is optional. Journal and Riela errors propagate.
+        pass
+
+
 def follow(name, pid):
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or pid <= 1:
         raise ValueError("invalid workflow or PID")
@@ -117,7 +129,7 @@ def follow(name, pid):
                 or not owned):
             raise ValueError("unrelated process")
         stamp = log.stat()
-        print("following", name, pid, log, flush=True)
+        report(state, "following", name, pid, log)
         while True:
             try:
                 os.kill(pid, 0)
@@ -132,14 +144,14 @@ def follow(name, pid):
                 events = [json.loads(s) for s in deque(stream, 4)]
             pending = restart(name, events, retried, has_proof_gate=has_proof_gate)
             if not pending or original != signature(source):
-                print("no automatic continuation", log, flush=True)
+                report(state, "no automatic continuation", log)
                 return
             session, entry = pending
             retried = entry if worker_timeout(name, events) else None
             claim = state / session
             claim.mkdir()
             log = claim / "run.jsonl"
-            print("continuing", session, entry, log, flush=True)
+            report(state, "continuing", session, entry, log)
             command = ["riela", "workflow", "run", name, "--entry-step", entry,
                        "--workflow-definition-dir", str(defs), "--working-dir", str(Path.cwd()),
                        "--max-steps", "800", "--max-loop-iterations", "200", "--output", "jsonl"]
