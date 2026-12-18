@@ -10,12 +10,16 @@ from unittest.mock import patch
 
 import foreground
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from raven_workflow import scratch_run
+
 
 class Supervision(unittest.TestCase):
     def setUp(self):
-        root = tempfile.TemporaryDirectory()
+        root = scratch_run()
         self.addCleanup(root.cleanup)
-        env = patch.dict(os.environ, ODIN_BUILD_ROOT=root.name)
+        env = patch.dict(os.environ, ODIN_BUILD_ROOT=root.name, TMPDIR=root.name,
+                         TMP=root.name, TEMP=root.name)
         env.start()
         self.addCleanup(env.stop)
 
@@ -74,7 +78,7 @@ except subprocess.TimeoutExpired:
             self.assertEqual(result.returncode, 0)
 
     def test_actual_status_and_streams(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(subprocess, "run") as launcher:
+        with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as folder, patch.object(subprocess, "run") as launcher:
             app = Path(folder) / "Focus.app"
             for code in (0, 1, 2, 37):
                 child = [sys.executable, "-c", f"import sys; print('out'); print('err',file=sys.stderr); sys.exit({code})"]
@@ -84,7 +88,7 @@ except subprocess.TimeoutExpired:
 
     def test_launch_failure_and_watchdog_reap_child(self):
         for error in (subprocess.CalledProcessError(1, "open"), None):
-            with self.subTest(error=error), tempfile.TemporaryDirectory() as folder, \
+            with self.subTest(error=error), tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as folder, \
                     patch.object(subprocess, "run", side_effect=error) as launcher:
                 with self.assertRaises(type(error) if error else subprocess.TimeoutExpired):
                     foreground.run(Path(folder) / "Focus.app", [sys.executable, "-c", "import signal; signal.pause()"],
