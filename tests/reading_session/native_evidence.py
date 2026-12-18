@@ -22,16 +22,25 @@ def require(ok, reason):
 
 def audit_session(name, lines):
     require(name in SCENARIOS, "unknown scenario")
+    return _audit_records(name, lines, SCENARIOS[name], name == "early-close",
+                          name in ("main", "empty-second-window", "resize"))
+
+
+def audit_presentations(lines, expected):
+    """Return the last credited sequence for a successful finite reader run."""
+    require(type(expected) is int and 1 <= expected <= 256, "invalid presentation count")
+    return _audit_records("reader", lines, expected, False, True)
+
+
+def _audit_records(name, lines, expected, early, success):
     require(lines and SUMMARY.fullmatch(lines[-1]), f"{name}: missing clean close")
     focus, submitted, finished, completed, count, reason = SUMMARY.fullmatch(lines[-1]).groups()
     count = int(count)
     require(submitted == finished == completed, f"{name}: incomplete GPU drain")
     require(count == len(lines) - 1, f"{name}: missing credit records")
-    early = name == "early-close"
-    require(1 <= count <= 256 if early else count == SCENARIOS[name], f"{name}: count")
+    require(1 <= count <= 256 if early else count == expected, f"{name}: count")
     require(reason == ("Native_Closed" if early else "Requested"), f"{name}: wrong close")
     require(not count or focus == "true", f"{name}: missing focus")
-    success = name in ("main", "empty-second-window", "resize")
     last = 0
     for index, line in enumerate(lines[:-1]):
         fields = line.split()
@@ -46,6 +55,7 @@ def audit_session(name, lines):
     require(last <= int(submitted), f"{name}: missing submission")
     if success:
         require(last == int(submitted), f"{name}: uncredited final frame")
+    return last
 
 
 # In particular, a focus interruption must not impersonate a native close.
