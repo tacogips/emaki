@@ -1469,8 +1469,3 @@ battery_replay_foreign_fail_destroy_exhaust_sequence :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, name_q, "Georgia")
 	c.generation = 3
 }
-
-
-
-
-

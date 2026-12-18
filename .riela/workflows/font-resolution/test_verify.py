@@ -1,4 +1,7 @@
 """Exercise proof admission without accepting or modifying production evidence."""
+import contextlib
+import io
+import json
 import subprocess
 import unittest
 from pathlib import Path
@@ -22,6 +25,36 @@ class Admission(unittest.TestCase):
         context = patch.multiple(verify, ROOT=self.root, INPUTS=(verify.PKG,))
         context.start()
         self.addCleanup(context.stop)
+
+    def test_standalone_isolated_and_exit_status(self):
+        base = self.root / '.raven'
+        base.mkdir()
+        files = [base / ('font-resolution-' + suffix)
+                 for suffix in ('contract.json', 'prove.log', 'verify.log')]
+        for path in files:
+            path.write_text('preserved')
+        output = io.StringIO()
+        with patch.object(verify, 'prepare_raven', return_value=(base, 'built')), \
+             patch.object(verify, 'run') as run, contextlib.redirect_stdout(output):
+            self.assertEqual(verify.cli(['--standalone']), 0)
+            result = json.loads(output.getvalue())
+            self.assertTrue(result['passed'])
+            self.assertEqual(Path(result['log']).parent.parent, base)
+            commands = [call.args[1] for call in run.call_args_list]
+            self.assertEqual(commands[0][1:3], ['lean', 'prove'])
+            self.assertEqual(commands[-3][1:3], ['quint', 'test'])
+            self.assertEqual(commands[-2], ['mise', 'run', 'test:rich-layout'])
+            self.assertIn(verify.PKG + '/controls.py', commands[-1])
+            run.side_effect = ValueError('failed proof')
+            self.assertEqual(verify.cli(['--standalone']), 1)
+            self.assertFalse(json.loads(output.getvalue().splitlines()[-1])['passed'])
+        self.assertEqual([p.read_text() for p in files], ['preserved'] * 3)
+
+    def test_invalid_cli_never_touches_logs(self):
+        with patch.object(verify, 'prepare_raven') as build, contextlib.redirect_stderr(io.StringIO()):
+            for args in (['--standalone', '--prove'], ['--prove'] * 2, ['--unknown']):
+                self.assertEqual(verify.cli(args), 2)
+            build.assert_not_called()
 
     def test_proof_must_be_current(self):
         with patch.object(verify, 'run') as run:

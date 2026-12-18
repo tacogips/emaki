@@ -190,4 +190,3 @@ darwin_refresh_sampled_failure_ordinals_preserve_publication :: proc(tt: ^testin
 	destroy(&c)
 	testing.expect_value(tt, state.live, 0)
 }
-

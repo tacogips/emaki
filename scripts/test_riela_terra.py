@@ -28,7 +28,7 @@ class Fallback(unittest.TestCase):
         for path in Path(".riela/workflows").glob("*/nodes/node-*.json"):
             node = json.loads(path.read_text())
             if node.get("id") in ("implement", "test") and node.get("model"):
-                if path.parents[1].name == "reader-interrupt":
+                if path.parents[1].name in ("reader-interrupt", "font-resolution"):
                     self.assertEqual((node["executionBackend"], node["model"], node.get("effort")),
                                      ("codex-agent", "gpt-6.1-terra", "medium"))
                     continue

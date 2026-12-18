@@ -37,13 +37,15 @@ def run(log, command, required=None, **extra):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
 
-def verify(base, log, prove):
+def verify(base, log, prove, *, standalone=False):
+    if standalone and prove:
+        raise ValueError('standalone runs the complete suite')
     stamp = base / 'font-resolution-contract.json'
     if prove:
         stamp.unlink(missing_ok=True)
     before = snapshot(ROOT, INPUTS)
     inputs = contract()
-    if not prove and (stamp.is_symlink() or json.loads(stamp.read_text()) != inputs):
+    if not prove and not standalone and (stamp.is_symlink() or json.loads(stamp.read_text()) != inputs):
         raise ValueError('contract changed since proof gate, repeat design and review')
     out = Path(tempfile.mkdtemp(dir=base, prefix='font-resolution.'))
     print('Evidence', out, file=log, flush=True)
@@ -80,19 +82,20 @@ def verify(base, log, prove):
     unchanged(before, snapshot(ROOT, INPUTS))
 
 
-def main(prove):
-    os.chdir(ROOT)
+def main(prove, standalone):
     result = dict(passed=False)
     try:
         base, build = prepare_raven()
         if not base.samefile('.raven'):
             raise ValueError('Raven home mismatch')
+        if standalone:
+            base = Path(tempfile.mkdtemp(dir=base, prefix='font-resolution-standalone.'))
         path = base / ('font-resolution-prove.log' if prove else 'font-resolution-verify.log')
         result['log'] = str(path)
         with path.open('w') as log:
             print(build, file=log)
             try:
-                verify(base, log, prove)
+                verify(base, log, prove, standalone=standalone)
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 print('FAIL', exc, file=log)
                 raise
@@ -100,7 +103,20 @@ def main(prove):
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         result['error'] = str(exc)
     print(json.dumps(result))
+    return int(standalone and not result['passed'])
+
+
+def cli(args):
+    if args not in ([], ['--prove'], ['--standalone']):
+        print('usage: verify.py [--prove | --standalone]', file=sys.stderr)
+        return 2
+    previous = Path.cwd()
+    try:
+        os.chdir(ROOT)
+        return main(args == ['--prove'], args == ['--standalone'])
+    finally:
+        os.chdir(previous)
 
 
 if __name__ == '__main__':
-    main('--prove' in sys.argv)
+    sys.exit(cli(sys.argv[1:]))
