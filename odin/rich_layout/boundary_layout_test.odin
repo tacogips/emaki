@@ -596,3 +596,78 @@ probes_track_boundary_calls_and_styled_lines_separately :: proc(tt: ^testing.T) 
 	testing.expect_value(tt, w.seg.probe.caret_boundaries - before_clear.caret_boundaries, u64(1))
 	testing.expect_value(tt, w.seg.probe.boundaries_freed - before_clear.boundaries_freed, u64(1))
 }
+
+@(test)
+gekko_error_mapping_covers_all_classes :: proc(tt: ^testing.T) {
+	testing.expect_value(tt, gekko_error(.None), Error.None)
+	testing.expect_value(tt, gekko_error(.Invalid_UTF8), Error.Invalid_Utf8)
+	testing.expect_value(tt, gekko_error(.Allocation), Error.Out_Of_Memory)
+	testing.expect_value(tt, gekko_error(.Too_Large), Error.Overflow)
+	testing.expect_value(tt, gekko_error(.Bad_Size), Error.Invalid_Data)
+	testing.expect_value(tt, gekko_error(.Bad_Input), Error.Invalid_Data)
+	testing.expect_value(tt, gekko_error(.Hard_Break), Error.Invalid_Data)
+	testing.expect_value(tt, gekko_error(.Inconsistent_Ranges), Error.Native)
+	testing.expect_value(tt, gekko_error(.Native), Error.Native)
+}
+
+@(test)
+store_allocator_fault_sweep_bypasses_cleanly_without_leaks :: proc(tt: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	ledger_before := cf_ledger_snapshot()
+	{
+		target_text := "alpha\tbeta 日本語 😀 שלום wrapped line for store fault sweep"
+		spans := []r.Rich_Span{{from = 0, to = 5, bold = {true, true}}}
+		opts := test_options(110)
+
+		oracle_w: Workspace
+		oracle_p: Plan
+		testing.expect_value(tt, workspace_init(&oracle_w, context.allocator), Error.None)
+		defer workspace_destroy(&oracle_w)
+		defer plan_destroy(&oracle_p)
+		testing.expect_value(tt, build(&oracle_p, &oracle_w, Content{text = target_text, spans = spans}, opts), Error.None)
+
+		reached_cached := false
+		for fail_at in 1 ..= 200 {
+			scratch, store: Tally
+			sa := tally_init(&scratch)
+			ca := tally_init(&store)
+			w: Workspace
+			p: Plan
+			testing.expect_value(tt, workspace_init_with_cache(&w, sa, ca, 16 << 20), Error.None)
+
+			store.calls = 0
+			store.fail_at = fail_at
+			err := build_with(&p, &w, Content{text = target_text, spans = spans}, opts, &w.cache)
+			store.fail_at = 0
+
+			testing.expect_value(tt, w.seg.probe.line_init, u64(0))
+			testing.expect_value(tt, w.seg.probe.caret_boundaries, w.seg.probe.boundaries_freed)
+			// Cache-only capture/admission failure may bypass and still publish a valid plan.
+			if err == .None {
+				testing.expect(tt, views_equal(tt, view(&p), view(&oracle_p), "store sweep"))
+				if workspace_cache_stats(&w).visible > 0 && store.calls < fail_at {
+					reached_cached = true
+				}
+			} else {
+				testing.expect_value(tt, err, Error.Out_Of_Memory)
+			}
+
+			// Unarmed retry must succeed and match oracle.
+			testing.expect_value(tt, build_with(&p, &w, Content{text = target_text, spans = spans}, opts, &w.cache), Error.None)
+			testing.expect(tt, views_equal(tt, view(&p), view(&oracle_p), "store sweep retry"))
+
+			plan_destroy(&p)
+			workspace_destroy(&w)
+			testing.expect_value(tt, scratch.live_bytes, 0)
+			testing.expect_value(tt, store.live_bytes, 0)
+			tally_destroy(&scratch)
+			tally_destroy(&store)
+			if reached_cached {
+				break
+			}
+		}
+		testing.expect(tt, reached_cached, "store fault sweep must reach full cached admission")
+	}
+	acq, rel := cf_ledger_balance(ledger_before, cf_ledger_snapshot())
+	testing.expect_value(tt, acq, rel)
+}

@@ -110,6 +110,21 @@ boundary_layout_public_and_cached_geometry_and_hit_tests :: proc(tt: ^testing.T)
 		testing.expect(tt, !hit_neg)
 		testing.expect(tt, !hit_far)
 
+		// IME window bounds and character index queries match positions.
+		origin := l.Point{12, 34}
+		ime_rect, ime_ok := l.ime_bounds_window(&p_pub, vp.inputs, c.UTF16_Range{from = 0, to = 3}, origin)
+		testing.expect(tt, ime_ok)
+		testing.expect(tt, ime_rect.h > 0)
+		_, ime_rev := l.ime_bounds_window(&p_pub, vp.inputs, c.UTF16_Range{from = 3, to = 0}, origin)
+		testing.expect(tt, !ime_rev)
+		if len(vp.rows) > 0 && len(vp.rows[0].positions) > 0 {
+			first_pos := vp.rows[0].positions[0]
+			first_mid_y := vp.rows[0].y + vp.rows[0].height * 0.5
+			got_u16, got_ok := l.character_index_window(&p_pub, vp.inputs, l.Point{first_pos.x + origin.x, first_mid_y + origin.y}, origin)
+			testing.expect(tt, got_ok)
+			testing.expect_value(tt, got_u16, first_pos.units)
+		}
+
 		testing.expect(tt, saw_rtl)
 		testing.expect(tt, saw_secondary)
 		testing.expect(tt, saw_selection)
