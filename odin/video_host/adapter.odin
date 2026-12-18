@@ -9,6 +9,7 @@ package video_host
 import "core:math"
 import d "decisions"
 import re "../rich_editor"
+import rich "../rich"
 import ev "../editor_video"
 import rp "../rich_paint"
 import gpu "../../vendor/gekko/gpu"
@@ -214,6 +215,16 @@ ad_resolve :: proc(user: rawptr, req: rp.Media_Request, ordinal: int, layout, da
 	}
 	place, found := find_frozen(h, req.id)
 	if !found {
+		// Only videos are frozen. A miss also includes ordinary images,
+		// which the composer must forward to the caller's media provider.
+		video := false
+		for item in st.content.elements {
+			if item.id != req.id {continue}
+			if _, image := item.media.(rich.Image); image {return {}, true}
+			_, video = item.media.(rich.Video)
+			break
+		}
+		if !video {return {}, false}
 		// Unsupported, excess or non-resident video: unselected frozen
 		// chrome (matte/controls), never an ordinary image.
 		return vp.Placement{
