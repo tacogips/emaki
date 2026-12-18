@@ -1,0 +1,26 @@
+# Workspace host test evidence
+
+This test step is restricted to file reads and edits. No commands or executable checks were run; compilation, test outcomes, and the final verify exit status for these edits are pending.
+
+The latest available prior log is `~/.builds/raven/emaki-3a6fb8a01c60403a/workspace-host-verify.log`. It records Lean audit exit 0 and Quint check exit 0, then dependency check exit 2 because `odin/workspace_host/consumer` does not exist. It ends with a FAIL record; the overall process exit status is not recorded in that log. Those results predate these edits. There was no failing ITF trace to minimize; the missing directory is an implementation gap, not a replay counterexample.
+
+## Tests prepared
+
+- `decision/replay_test.odin` adds a hand-calculated crossing sequence: changing keyboard focus and sending pointer events to another pane cannot transfer or end capture; the owner receives the final up exactly once. Every effect and pane state is checked. This is not Quint ITF replay and is uncompiled and unrun.
+- `ownership_test.odin` checks that duplicate-kind validation makes no allocation even with an allocator set to fail, and that the same workspace can subsequently initialize and destroy. `decision/independent_test.odin` adds independently calculated reversed intersection and containment vectors. These tests are uncompiled and unrun.
+- `decision/window_replay_test.odin` adds a hand-authored window blur and regain sequence, checking pane state and every effect, and verifies invalid visibility changes preserve an active capture. It also checks independent zoom endpoints and interior values. These are not Quint ITF replay and remain uncompiled and unrun.
+- `ownership_test.odin` adds failure of the first pane-box allocation after two complete rows of strings have been copied, followed by rollback and retry. Leak detection and the assumed allocation position require verification.
+- `decision/isolation_test.odin` adds a hand-authored replay in which two panes each issue serial 1, close, and retire independently; it checks both complete pane states and effects after each action, including a duplicate completion. This is not Quint ITF replay and has not been compiled or run.
+- `decision/independent_test.odin` also checks the upper and lower bounds on each independent metrics axis, including exact accepted endpoints. These vectors have not been compiled or run.
+- `ownership_test.odin` covers a stale focus callback followed by a real loss and gain, and two physical ticket slots retired in reverse order after close, including duplicate completions. `decision/independent_test.odin` adds corner-touch and fractional-overlap rectangle vectors. These additions have not been compiled or run.
+- `decision/contract_vectors_test.odin` adds independently calculated offset and clipped bands at 1x and 2x, duplicate-title ordering, snapshot ownership, and a hand-authored blur/capture/remount trace. These are pure decision tests, not rendered frame samples or Quint ITF replay.
+- `ownership_test.odin` also retries the same nonempty configuration after an injected initial allocation failure and exercises the focus observer with distinct observer and command contexts and a duplicate gain callback. `pane_focus` now suppresses duplicate gain notifications; compilation and the test result are pending verification.
+- `decision/independent_test.odin` contains independently calculated geometry, clipping and numeric vectors, including limits for logical size, pixels and scale, and a scripted capture and retirement case. Zero pixel axes require rejection at drawable validation; suspension is handled by the caller.
+- `decision/replay_test.odin` checks hand-authored expected effects and complete pane values after transitions, including capture across focus change, resize cancellation, stale and zero identities, two occupied slots and reverse completion after close. These are deterministic replay cases, not Quint ITF replay.
+- `ownership_test.odin` injects failures in the spec array, copied strings in both the first and second rows, and the first pane box allocation, checks rollback and retry, and checks that attachment or a pin prevents destruction. The bad-memory test runner is needed to detect leaks or invalid frees. Later component allocation failures and native ownership remain uncovered.
+
+## Reproduction and pending gates
+
+Run `.riela/workflows/workspace-host/verify.py` in the foreground through the Riela verify step and retain the complete `.raven/workspace-host-verify.log` and final process exit status. Run `mise run test` as well. The workflow checks Lean and Quint, package closure, GPU boundaries, host tests in both optimization modes, offscreen and live drivers, 100 model traces through the production replay runner, and mutation controls. Run portable decision tests separately with `mise exec -- odin test odin/workspace_host/decision -vet -o:none -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true` and repeat with `-o:speed`; capture complete logs and exit statuses under `.raven`.
+
+The consumer, native lifecycle, Quint replay runner and controls are missing. Consequently native, offscreen, live and model replay coverage cannot yet be established. All checks after the prior dependency failure remain pending.
