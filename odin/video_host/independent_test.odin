@@ -16,6 +16,7 @@ import d "decisions"
 import re "../rich_editor"
 import vp "../video_pass"
 import gpu "../../vendor/gekko/gpu"
+import window "../../vendor/gekko/window"
 
 @(private)
 indep_key :: proc() -> d.Key {
@@ -2085,4 +2086,245 @@ replay_seek_before_begin_publishes_after_representation :: proc(t: ^testing.T) {
 	_, pub_r5c := indep_step(t, &s_r5, "drained", 3, 0, true)
 	testing.expect(t, pub_r5c)
 	testing.expect_value(t, s_r5, d.State{phase = 7, serial = 3, seq = 2, submitted = 2, layout = 3, damage = 6, surface = 2, saved_layout = 3, saved_damage = 6, saved_surface = 2, token = true, releases = 3, creates = 3, outcome = 5})
+}
+
+// ---------------------------------------------------------------------------
+// Additional independent tests (sixth test-writing pass, after the
+// retry-6 compile repair in implementation.md). Oracles are literal
+// states and tables hand-derived from proofs/VideoHost.lean and
+// host.qnt applyEvent, not from production.
+
+// Numerical: a terminal fact taken directly from Uncertain (no submit)
+// still stamps submitted == seq; the callback good flag is the transfer
+// there, so good=false loses the token and vetoes, good=true keeps it.
+@(test)
+numerical_direct_terminal_from_uncertain_submitted_counter_p6 :: proc(t: ^testing.T) {
+	{
+		s_p6 := d.initial_state()
+		_, _ = indep_step(t, &s_p6, "begin", 1, 0, true)
+		_, _ = indep_step(t, &s_p6, "authorize", 1, 0, true)
+		acc_p6, _ := indep_step(t, &s_p6, "success", 1, 0, true)
+		testing.expect(t, acc_p6)
+		testing.expect_value(t, s_p6, d.State{phase = 5, serial = 1, seq = 1, submitted = 1, layout = 1, damage = 1, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, token = true, creates = 1, outcome = 5})
+		_, pub_p6 := indep_step(t, &s_p6, "drained", 1, 0, true)
+		testing.expect(t, pub_p6 && s_p6.releases == 1 && s_p6.phase == 7)
+	}
+	{
+		s_p6b := d.initial_state()
+		_, _ = indep_step(t, &s_p6b, "begin", 1, 0, true)
+		_, _ = indep_step(t, &s_p6b, "authorize", 1, 0, true)
+		_, _ = indep_step(t, &s_p6b, "success", 1, 0, false)
+		testing.expect_value(t, s_p6b, d.State{phase = 5, serial = 1, seq = 1, submitted = 1, layout = 1, damage = 1, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, veto = true, creates = 1, outcome = 5})
+		_, pub_p6b := indep_step(t, &s_p6b, "drained", 1, 0, true)
+		testing.expect(t, !pub_p6b && s_p6b.releases == 1)
+	}
+	{
+		s_p6c := d.initial_state()
+		_, _ = indep_step(t, &s_p6c, "begin", 1, 0, true)
+		_, _ = indep_step(t, &s_p6c, "authorize", 1, 0, true)
+		_, _ = indep_step(t, &s_p6c, "failure", 1, 0, true)
+		testing.expect_value(t, s_p6c, d.State{phase = 6, serial = 1, seq = 1, submitted = 1, layout = 1, damage = 1, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, token = true, creates = 1, outcome = 6})
+		_, pub_p6c := indep_step(t, &s_p6c, "drained", 1, 0, true)
+		testing.expect(t, !pub_p6c && s_p6c.releases == 1 && s_p6c.phase == 7)
+	}
+}
+
+// Counterexample search at depth six over a three-symbol alphabet
+// (exact Success, exact Drained, stale Drained): every length-6
+// sequence from every start phase matches the independent oracle folds
+// and never releases or publishes twice.
+@(test)
+counterexample_length6_drain_success_alphabet_p6 :: proc(t: ^testing.T) {
+	k_p6 := indep_key()
+	stale_p6 := indep_flip(k_p6, 4)
+	saw_rel_p6 := false
+	saw_pub_p6 := false
+	for start_p6 in 0 ..< 8 {
+		for a_p6 in 0 ..< 3 {
+			for b_p6 in 0 ..< 3 {
+				for c_p6 in 0 ..< 3 {
+					for d_p6 in 0 ..< 3 {
+						for e_p6 in 0 ..< 3 {
+							for f_p6 in 0 ..< 3 {
+								syms_p6 := [6]int{a_p6, b_p6, c_p6, d_p6, e_p6, f_p6}
+								ev_p6: [6]d.Key_Event
+								obs_p6: [6]d.Observation
+								for i_p6 in 0 ..< 6 {
+									sym_p6 := syms_p6[i_p6]
+									key_p6 := k_p6
+									fact_p6 := d.Fact.Success
+									if sym_p6 == 1 {fact_p6 = .Drained}
+									if sym_p6 == 2 {key_p6 = stale_p6; fact_p6 = .Drained}
+									ev_p6[i_p6] = {key = key_p6, fact = fact_p6}
+									obs_p6[i_p6] = {key = key_p6, fact = fact_p6, live = k_p6, token = true, pass_ok = true, open_now = true}
+								}
+								want_rel_p6, want_pub_p6 := indep_oracle_counts(k_p6, start_p6, ev_p6[:], obs_p6[:])
+								testing.expect_value(t, d.count_releases(k_p6, d.Phase(start_p6), ev_p6[:]), want_rel_p6)
+								testing.expect_value(t, d.count_publications(k_p6, d.Phase(start_p6), obs_p6[:]), want_pub_p6)
+								testing.expect(t, want_rel_p6 <= (0 if start_p6 == 7 else 1))
+								testing.expect(t, want_pub_p6 <= (0 if start_p6 == 7 else 1))
+								if want_rel_p6 > 0 {saw_rel_p6 = true}
+								if want_pub_p6 > 0 {saw_pub_p6 = true}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	testing.expect(t, saw_rel_p6 && saw_pub_p6)
+}
+
+// Allocation failure at the remaining offscreen seam guards: bind,
+// drive_authorize and drive_observe refuse nil and zero hosts, and
+// visual_snapshot of a zero host is inert, all before any allocation
+// attempt under a zero-budget failing allocator.
+@(test)
+allocation_failure_bind_and_drive_guards_p6 :: proc(t: ^testing.T) {
+	z_p6: Host
+	fa_p6 := Indep_Fail_Allocator{remaining = 0, inner = context.allocator}
+	old_p6 := context.allocator
+	context.allocator = runtime.Allocator{indep_fail_allocator_proc, &fa_p6}
+	err_bind_p6 := bind(nil, nil, nil)
+	err_auth_p6 := drive_authorize(nil, re.Frame_Ticket{})
+	err_auth_zero_p6 := drive_authorize(&z_p6, re.Frame_Ticket{})
+	obs_nil_p6 := drive_observe(nil, re.Frame_Ticket{}, .Retry)
+	obs_zero_p6 := drive_observe(&z_p6, re.Frame_Ticket{}, .Discard)
+	_, _, _, _, ok_visual_p6 := visual_snapshot(&z_p6, 7)
+	context.allocator = old_p6
+	testing.expect_value(t, err_bind_p6, re.Error.Invalid)
+	testing.expect_value(t, err_auth_p6, re.Error.Invalid)
+	testing.expect_value(t, err_auth_zero_p6, re.Error.Invalid)
+	testing.expect_value(t, obs_nil_p6.err, re.Error.Invalid)
+	testing.expect_value(t, obs_zero_p6.err, re.Error.Invalid)
+	testing.expect(t, !obs_nil_p6.retired && !obs_nil_p6.publish)
+	testing.expect(t, !obs_zero_p6.retired && !obs_zero_p6.publish)
+	testing.expect(t, !ok_visual_p6)
+	testing.expect_value(t, fa_p6.calls, 0)
+	testing.expect_value(t, fa_p6.remaining, 0)
+	testing.expect(t, z_p6.self == nil && z_p6.panel == nil)
+	testing.expect_value(t, z_p6.dec, d.State{})
+}
+
+// Ownership at the client/run_window seam: a second client installation
+// is Busy, a nil-viewport or already-delegated base client is Invalid
+// without marking the host made, and run_window on a nil or zero host
+// refuses with the thread-appropriate status and no state change.
+@(test)
+ownership_client_second_install_and_run_window_guards_p6 :: proc(t: ^testing.T) {
+	panel_p6 := new(re.Panel)
+	defer free(panel_p6)
+	h_p6: Host
+	h_p6.self = &h_p6
+	h_p6.panel = panel_p6
+	h_p6.thread = int(sync.current_thread_id())
+	_, err_plain_p6 := client(&h_p6, re.Client{})
+	testing.expect_value(t, err_plain_p6, re.Error.Invalid)
+	testing.expect(t, !h_p6.client_made)
+	base_p6: re.Client
+	base_p6.delegate.continuation = &h_p6.cont
+	_, err_delegated_p6 := client(&h_p6, base_p6)
+	testing.expect_value(t, err_delegated_p6, re.Error.Invalid)
+	testing.expect(t, !h_p6.client_made)
+	h_p6.client_made = true
+	_, err_second_p6 := client(&h_p6, re.Client{})
+	testing.expect_value(t, err_second_p6, re.Error.Busy)
+	want_rw_p6 := re.Window_Outcome{}.status
+	if re.on_main_thread() {
+		want_rw_p6 = .Invalid
+	} else {
+		want_rw_p6 = .Wrong_Thread
+	}
+	rw_nil_p6 := run_window(nil, window.Config{}, re.Client{})
+	testing.expect_value(t, rw_nil_p6.status, want_rw_p6)
+	testing.expect_value(t, rw_nil_p6.host_err, re.Error.Invalid)
+	z_rw_p6: Host
+	rw_zero_p6 := run_window(&z_rw_p6, window.Config{}, re.Client{})
+	testing.expect_value(t, rw_zero_p6.status, want_rw_p6)
+	testing.expect_value(t, rw_zero_p6.host_err, re.Error.Invalid)
+	testing.expect(t, !z_rw_p6.client_made && !z_rw_p6.run_active && z_rw_p6.self == nil)
+}
+
+// Ownership: the preserved final outcome is handed out by value, so
+// mutating a returned copy never disturbs the stored terminal outcome,
+// and progress returns that same stored copy once done.
+@(test)
+ownership_final_outcome_copy_preserved_p6 :: proc(t: ^testing.T) {
+	h_p6f: Host
+	h_p6f.self = &h_p6f
+	h_p6f.final_valid = true
+	h_p6f.final_outcome = {status = .Done, timed_out = true, host_err = .None}
+	h_p6f.cont.done = true
+	out_p6 := outcome(&h_p6f)
+	prog_p6 := progress(&h_p6f)
+	want_st_p6 := re.Window_Outcome{}.status
+	if re.on_main_thread() {
+		want_st_p6 = .Done
+	} else {
+		want_st_p6 = .Wrong_Thread
+	}
+	testing.expect_value(t, out_p6.status, want_st_p6)
+	testing.expect_value(t, prog_p6.status, want_st_p6)
+	if re.on_main_thread() {
+		testing.expect(t, out_p6.timed_out && prog_p6.timed_out)
+		testing.expect_value(t, out_p6.host_err, h_p6f.final_outcome.host_err)
+		testing.expect_value(t, prog_p6.host_err, h_p6f.final_outcome.host_err)
+		out_p6.timed_out = false
+		out_p6.host_err = .Stale
+		out_again_p6 := outcome(&h_p6f)
+		testing.expect(t, out_again_p6.timed_out)
+		testing.expect_value(t, out_again_p6.host_err, re.Error.None)
+		testing.expect_value(t, h_p6f.final_outcome.timed_out, true)
+		testing.expect_value(t, h_p6f.final_outcome.host_err, re.Error.None)
+	}
+}
+
+// Replay: close after terminal success still drains exactly once, but
+// the closing machine is never fresh, so the drain releases without
+// publishing even with token held and good=true (whole-State trace).
+@(test)
+replay_close_after_success_drain_releases_unpublished_p6 :: proc(t: ^testing.T) {
+	s_p6 := d.initial_state()
+	_, _ = indep_step(t, &s_p6, "begin", 1, 0, true)
+	_, _ = indep_step(t, &s_p6, "authorize", 1, 0, true)
+	_, _ = indep_step(t, &s_p6, "submit", 1, 0, true)
+	_, _ = indep_step(t, &s_p6, "success", 1, 0, true)
+	acc_p6, _ := indep_step(t, &s_p6, "close", 1, 0, true)
+	testing.expect(t, acc_p6 && s_p6.closing && s_p6.phase == 5)
+	testing.expect(t, !d.fresh(s_p6))
+	acc_d_p6, pub_p6 := indep_step(t, &s_p6, "drained", 1, 0, true)
+	testing.expect(t, acc_d_p6 && !pub_p6)
+	testing.expect_value(t, s_p6, d.State{phase = 7, serial = 1, seq = 1, submitted = 1, layout = 1, damage = 1, surface = 1, saved_layout = 1, saved_damage = 1, saved_surface = 1, closing = true, token = true, releases = 1, creates = 1, outcome = 5})
+	pre_p6 := s_p6
+	acc_d2_p6, pub2_p6 := indep_step(t, &s_p6, "drained", 1, 0, true)
+	testing.expect(t, !acc_d2_p6 && !pub2_p6)
+	testing.expect_value(t, s_p6, pre_p6)
+}
+
+// Replay: fault and quarantine are idempotent pulses. Repeating either
+// while its flags already hold changes nothing and is refused, and a
+// quarantined (pinned) attempt still refuses drained state-identical.
+@(test)
+replay_fault_quarantine_idempotent_refusals_p6 :: proc(t: ^testing.T) {
+	s_p6 := d.initial_state()
+	_, _ = indep_step(t, &s_p6, "begin", 1, 0, true)
+	_, _ = indep_step(t, &s_p6, "discard", 1, 0, true)
+	testing.expect_value(t, s_p6.phase, 4)
+	acc_f_p6, _ := indep_step(t, &s_p6, "fault", 1, 0, true)
+	testing.expect(t, acc_f_p6 && s_p6.veto)
+	pre_f_p6 := s_p6
+	acc_f2_p6, _ := indep_step(t, &s_p6, "fault", 1, 0, true)
+	testing.expect(t, !acc_f2_p6)
+	testing.expect_value(t, s_p6, pre_f_p6)
+	acc_q_p6, _ := indep_step(t, &s_p6, "quarantine", 1, 0, true)
+	testing.expect(t, acc_q_p6 && s_p6.pinned && s_p6.veto)
+	pre_q_p6 := s_p6
+	acc_q2_p6, _ := indep_step(t, &s_p6, "quarantine", 1, 0, true)
+	testing.expect(t, !acc_q2_p6)
+	testing.expect_value(t, s_p6, pre_q_p6)
+	acc_d_p6, pub_p6 := indep_step(t, &s_p6, "drained", 1, 0, true)
+	testing.expect(t, !acc_d_p6 && !pub_p6)
+	testing.expect_value(t, s_p6, pre_q_p6)
+	testing.expect_value(t, s_p6.releases, 0)
+	testing.expect_value(t, s_p6.outcome, 4)
 }
