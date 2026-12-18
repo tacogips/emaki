@@ -1,0 +1,34 @@
+# Running the Odin migration with Codex
+
+Use one isolated checkout per active feature. Run these commands from Emaki.
+The manifest maps each workflow name to its checkout. Keep it outside Git.
+Each run requires a fresh directory. Use the pinned Raven binary to locate it.
+
+```sh
+set -eu
+root=$(mktemp -d "$(.raven/raven home)/codex.XXXXXXXX")
+python3 -B scripts/riela_codex.py .riela/workflows/terminal-emphasis "$root/definitions"
+python3 -B - "$root" "$PWD" <<'PY'
+import json, sys
+from pathlib import Path
+(Path(sys.argv[1]) / 'jobs.json').write_text(json.dumps({'terminal-emphasis':sys.argv[2]}))
+PY
+python3 -B scripts/run_riela_codex.py "$root/jobs.json" --jobs 1
+```
+
+The profile copies an existing design-first workflow and retains the command
+nodes for proofs and verification. For a repository without a complete review
+loop, use `python3 -B scripts/riela_codex_followup.py hako "$root/definitions"`
+and map `odin-followup-hako` to the Hako checkout instead. Supported follow-ups
+and their commands are listed in that script.
+
+Astra 6.3 designs. Sol 6.2 reviews both the design and the implementation.
+Terra 6.1 implements and tests. All use high effort. A rejected design routes
+back to design. A failed check or rejected implementation routes back to
+implementation. A session ending alone does not establish approval.
+
+Each workflow directory in the run root holds validation, PID, JSONL events,
+stderr and exit status. Inspect the final accepted step, review evidence and
+test results before integrating. Temporary command logs are removed on exit.
+Check current processes and Riela session status before retrying a stopped job.
+Use `python3 -B scripts/test_riela_codex.py` for local regression tests.

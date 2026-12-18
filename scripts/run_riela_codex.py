@@ -1,0 +1,95 @@
+"""Run prepared bundles from ROOT/definitions using a JSON map of workflow names to checkouts."""
+import argparse
+import concurrent.futures
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from odin_paths import build_dir
+from riela_codex import MODELS
+
+
+def scratch(checkout):
+    # Codex rejects writable roots with symlink components, including TMPDIR.
+    root = build_dir(checkout).resolve(strict=True)
+    return tempfile.TemporaryDirectory(dir=root, prefix='run.')
+
+
+def check_models(bundle):
+    graph = json.loads((bundle / 'workflow.json').read_text())
+    if graph['workflowId'] != bundle.name or graph['entryStepId'] != 'design':
+        raise ValueError('not a design-first workflow')
+    assigned = {}
+    for item in graph['nodes']:
+        path = (bundle / item['nodeFile']).resolve(strict=True)
+        if not path.is_relative_to(bundle.resolve()):
+            raise ValueError('foreign node file')
+        node = json.loads(path.read_text())
+        if node.get('nodeType') == 'command':
+            continue
+        if node.get('executionBackend') != 'codex-agent' or node['id'] != item['id']:
+            raise ValueError('unexpected worker')
+        assigned[node['id']] = node['model']
+    if assigned != MODELS:
+        raise ValueError('unexpected model assignment')
+    steps = {step['id']: step for step in graph['steps']}
+    gates = [('design-review', 'approved', 'proof-gate' if 'proof-gate' in steps else 'implement', 'design'),
+             ('review', 'approved', 'accepted', 'implement'),
+             ('verify', 'passed', 'review', 'implement')]
+    if 'proof-gate' in steps:
+        gates.extend([('proof-gate', 'passed', 'implement', 'design-review'),
+                      ('proof-recheck', 'passed', 'verify', 'design-review')])
+    for name, label, accept, retry in gates:
+        routes = steps[name]['transitions']
+        if [(t.get('label'), t['toStepId']) for t in routes] != [(label, accept), (f'!({label})', retry)]:
+            raise ValueError(f'unexpected {name} gate')
+
+
+def run(root, name, checkout):
+    if not name or name in ('.', '..') or Path(name).name != name:
+        raise ValueError('invalid workflow name')
+    cwd = Path(checkout).resolve(strict=True)
+    definitions = root / 'definitions'
+    check_models(definitions / name)
+    job = root / name
+    job.mkdir(exist_ok=True)
+    with (job / 'lock').open('a') as lock, scratch(cwd) as temp:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        env = dict(os.environ, TMPDIR=temp, TMP=temp, TEMP=temp,
+                   MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
+        cmd = ['riela', 'workflow', 'validate', name, '--workflow-definition-dir', str(definitions)]
+        validation = subprocess.run(cmd + ['--output', 'json'], cwd=cwd, env=env,
+                                    capture_output=True, text=True, timeout=180)
+        (job / 'validation').write_text(validation.stdout + validation.stderr)
+        if validation.returncode or not json.loads(validation.stdout)['valid']:
+            raise ValueError(f'invalid workflow {name}')
+        cmd[2] = 'run'
+        with (job / 'run.jsonl').open('x') as out, (job / 'stderr').open('w') as err:
+            child = subprocess.Popen(cmd + ['--max-steps', '800', '--max-loop-iterations', '200',
+                                            '--output', 'jsonl'], cwd=cwd, env=env, stdout=out, stderr=err)
+            (job / 'pid').write_text(str(child.pid))
+            print('started', name, child.pid, flush=True)
+            code = child.wait()
+        (job / 'exit').write_text(str(code))
+        if code:
+            raise RuntimeError(f'{name} exited with {code}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('manifest', type=Path)
+    parser.add_argument('--jobs', type=int, default=2)
+    args = parser.parse_args()
+    root = args.manifest.resolve().parent
+    jobs = json.loads(args.manifest.read_text())
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        results = [pool.submit(run, root, name, path) for name, path in jobs.items()]
+        for result in results:
+            result.result()
+
+
+if __name__ == '__main__':
+    main()
