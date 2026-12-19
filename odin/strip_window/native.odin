@@ -660,6 +660,15 @@ register_extra_input :: proc(app: ^App) -> bool {
 	return false
 }
 
+// UI-thread ownership query for hosts that release their App after native_close.
+extra_input_registered :: proc(app: ^App) -> bool {
+	if app == nil {return false}
+	for entry in g_apps {
+		if entry == app {return true}
+	}
+	return false
+}
+
 unregister_extra_input :: proc(app: ^App) {
 	for i in 0 ..< len(g_apps) {
 		if g_apps[i] == app {

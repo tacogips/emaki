@@ -2,6 +2,7 @@
 package emaki_workspace_host
 
 import "core:time"
+import gm "../../vendor/gekko/gpu"
 import ime "../../vendor/gekko/ime"
 import "core:fmt"
 import sw "../strip_window"
@@ -20,12 +21,33 @@ attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 		}, now)
 		if st != .Ok {return .Component}
 		box.host_id, box.registered = id, true
+		when STARTUP_FIXTURE {
+			probe := ws.startup
+			probe.accepted += 1
+			if i == 0 && probe.partial {return .Component}
+		}
 	}
 	return focus(ws,requested,now)
 }
 
+workspace_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, renderer: ^gm.Renderer) -> bool {
+	app := (^sw.App)(user)
+	ws := (^Workspace)(app.cfg.user)
+	ws.init_entered = true
+	when STARTUP_FIXTURE {ws.startup.inits += 1}
+	return sw.native_init(w,user,native,renderer)
+}
+
 workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
-	return attach((^Workspace)(user),app,sw.now_ms(app)) == .None
+	ws := (^Workspace)(user)
+	when STARTUP_FIXTURE {ws.startup.setups += 1}
+	err := attach(ws,app,sw.now_ms(app))
+	if err != .None {
+		// native_init performs the actual stop on setup refusal.
+		if !ws.failed {ws.first_err = err}
+		ws.failed = true
+	}
+	return err == .None
 }
 
 workspace_metrics :: proc(ws: ^Workspace, m: win.Metrics) -> bool {
@@ -177,7 +199,17 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	ws.closed = true
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	service_text_client(ws)
+	when STARTUP_FIXTURE {
+		probe := ws.startup
+		probe.closes += 1
+		probe.entry = sw.extra_input_registered(app) && app.up_tp && app.win == w && app.renderer != nil && app.native.view == native.view &&
+		              native.view != nil && ime.bound_session(rawptr(native.view)) == nil
+	}
 	sw.native_close(w,user,native,reason)
+	ws.close_returned = true
+	when STARTUP_FIXTURE {
+		probe.exit = probe.entry && probe.released_live == 1 && session_clear(ws,app)
+	}
 	ws.attached = app.leaked
 	if !ws.attached {ws.app = nil}
 }
@@ -188,10 +220,23 @@ strip_config :: proc() -> sw.Host_Config {
 	return cfg
 }
 
+// After init, only the native close hook may unwind strip storage. Before
+// init there can be no native resources or registered child callbacks.
+session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
+	if sw.extra_input_registered(app) || app.host.owner != nil || app.host.nrecs != 0 || sw.lc_occupied(&app.host.lc) != 0 ||
+	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
+	   app.timer != nil || app.timer_block != nil || app.wake != nil || app.wake_block != nil ||
+	   app.old_wake != nil || app.old_block != nil || ws.ime_registered || ws.text_client.owner != nil {return false}
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil && (b.registered || b.bridge_up || b.session_attached || b.lease_debt != 0) {return false}
+	}
+	return true
+}
+
 run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok: bool) {
 	if !ws.modal_ok || ws.closed || ws.attached {return}
 	app := new(sw.App)
-	if app == nil {return}
+	if app == nil {report.first_err = .Allocation;return}
 	app.ctx, app.t0 = context, time.tick_now()._nsec
 	app.cfg = {user=ws,setup=workspace_setup,smoke=opts.smoke,host=strip_config()}
 	ws.driver = opts
@@ -199,23 +244,43 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	app.sprites = sc.Native{painter=&app.tp,allocator=context.allocator}
 	env := sw.Env{user=app,display=sw.env_display,close=sw.env_close,defer_frame=sw.env_defer,
 	              arm_wake=sw.env_arm,cancel_wake=sw.env_cancel,text=sc.native_backend(&app.sprites)}
-	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {free(app);return}
+	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {report.first_err = .Component;free(app);return}
 	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
 	                  key_mode=.Text_Client,installer=install_text_client}
 	if opts.smoke && opts.smoke_installer != nil {cfg.installer = opts.smoke_installer}
-	hooks := win.Hooks{init=sw.native_init,resize=workspace_resize,focus=workspace_focus,
+	when STARTUP_FIXTURE {
+		probe := ws.startup
+		if !probe.partial {cfg.backend = &probe.fake.b}
+	}
+	hooks := win.Hooks{init=workspace_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
 	                   draw=workspace_draw,close=workspace_close}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	result := win.run(cfg,hooks,app)
-	report = {submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
+	when STARTUP_FIXTURE {
+		probe.returned = !ws.init_entered || probe.exit
+	}
+	if !ws.init_entered {
+		ws.closed = true
+		_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
+		if app.host.owner != nil {
+			when STARTUP_FIXTURE {ws.startup.fallbacks += 1}
+			if !sw.host_destroy(&app.host) {app.leaked = true}
+		}
+	}
+	clear := !app.leaked && (!ws.init_entered || ws.close_returned) && session_clear(ws,app)
+	report = {window_failure=result.failure,cleanup_failed= !clear,submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
 	          failed=int(result.gpu.failed),released=ws.destroys,first_err=ws.first_err}
-	ok = win.result_ok(result) && !ws.failed && !app.leaked && !app.failed && !app.host.failed
+	ok = clear && win.result_ok(result) && !ws.failed && !app.leaked && !app.failed && !app.host.failed
 	if !ok {fmt.eprintfln("workspace %v %v %s %s",report,result.failure,win.result_diag(&result),app.diag[:app.diag_len])}
 	if !app.leaked && opts.verdict != nil {ok = opts.verdict(ws,app,result) && ok}
-	if !app.leaked && (app.host.owner == nil || sw.host_destroy(&app.host)) {
+	if clear {
+		ws.app,ws.attached = nil,false
 		free(app)
+		when STARTUP_FIXTURE {ws.startup.sessions_freed += 1}
 	} else {
+		// Preserve the owners if any callback or frame can still reach them.
+		ws.app,ws.attached = app,true
 		ok = false
 	}
 	return
@@ -238,4 +303,21 @@ workspace_tick :: proc(app: ^sw.App, user: rawptr, now: u64) -> bool {
 supervised_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	ws := (^Workspace)((^sw.App)(user).cfg.user)
 	return workspace_draw(w,user,ws.driver.smoke_frame(ws,frame))
+}
+
+STARTUP_FIXTURE :: #config(WORKSPACE_STARTUP_FIXTURE,false)
+
+// Only the dedicated startup executable supplies this observation record.
+when STARTUP_FIXTURE {
+	Startup_Probe :: struct {
+		partial: bool,
+		fake: win.Fake,
+		inits, setups, accepted, closes, fallbacks, sessions_freed, released_live: int,
+		permissions, local: [MAX_PANES]int,
+		entry, exit, returned: bool,
+	}
+
+	Startup_State :: ^Startup_Probe
+} else {
+	Startup_State :: struct {}
 }

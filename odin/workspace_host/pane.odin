@@ -336,6 +336,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	if b.spec_index < 0 || b.spec_index >= ws.nboxes || ws.boxes[b.spec_index] != b {return}
 	key := ws.dec_keys[b.spec_index]
 	if !b.registered || b.dead {return}
+	when STARTUP_FIXTURE {ws.startup.permissions[b.spec_index] += 1}
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
 	if b.space.active {diagram_disarm(b,true)}
@@ -367,6 +368,11 @@ service_retirement :: proc(b: ^Pane_Box) {
 	}
 	if !b.releasable || b.lease_debt != 0 {return}
 	ws.boxes[b.spec_index] = nil
+	when STARTUP_FIXTURE {
+		app := ws.app
+		if b.kind == .Rich && b.panel_ready && app != nil && app.up_tp && app.renderer != nil &&
+		   app.native.view != nil && !ws.close_returned {ws.startup.released_live += 1}
+	}
 	ws.destroys += 1
 	b.destroyed = true
 	box_destroy_local(b)
