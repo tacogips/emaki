@@ -100,6 +100,8 @@ Window_Options :: struct {
 }
 
 Report :: struct {
+	window_failure: window.Failure,
+	cleanup_failed: bool,
 	submitted: int,
 	finished:  int,
 	failed:    int,
@@ -137,6 +139,7 @@ Frame_Scope :: struct {
 
 Workspace :: struct {
 	driver: Window_Options,
+	startup: Startup_State,
 	allocator: runtime.Allocator,
 	cfg:       Config,
 	specs:     []Pane_Spec,
@@ -150,6 +153,7 @@ Workspace :: struct {
 
 	app:        ^sw.App,
 	attached:   bool,
+	init_entered, close_returned: bool,
 	closed:     bool,
 	failed:     bool,
 	first_err:  Error,
@@ -290,6 +294,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 init_unwind :: proc(ws: ^Workspace) {
 	for b in ws.boxes[:ws.nboxes] {
 		if b != nil {
+			when STARTUP_FIXTURE {ws.startup.local[b.spec_index] += 1}
 			box_destroy_local(b)
 		}
 	}
@@ -350,6 +355,7 @@ destroy :: proc(ws: ^Workspace) -> Error {
 	}
 	for b in ws.boxes[:ws.nboxes] {
 		if b != nil {
+			when STARTUP_FIXTURE {ws.startup.local[b.spec_index] += 1}
 			box_destroy_local(b)
 		}
 	}

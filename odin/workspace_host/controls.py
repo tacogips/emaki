@@ -39,6 +39,9 @@ if __name__ == "__main__":
         raise SystemExit("usage: controls.py OUTPUT_DIRECTORY")
     output = Path(sys.argv[1])
     output.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
+    import workspace_startup
+    workspace_startup.check(output / "startup")
     named_replay(output)
     check(output)
     print("WORKSPACE_HOST_CONTROLS_OK")
