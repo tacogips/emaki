@@ -444,3 +444,38 @@ gpu_repeated_lifecycle_has_no_leak :: proc(tt: ^testing.T) {
 		}
 	}
 }
+
+// Keep the selection identical in every frame. A history entry alone cannot
+// satisfy this check if the rich layout or painter ignores its decoration.
+@(test)
+gpu_format_shortcuts :: proc(tt: ^testing.T) {
+	rig: Rig
+	if !rig_init(tt, &rig) {return}
+	defer rig_destroy(tt, &rig)
+	for scale in ([2]f64{1, 2}) {
+		f: Fixture
+		if !frac_fixture(tt, &f, "Editor 文字", scale) {return}
+		defer fixture_destroy(tt, &f)
+		dispatch(&f.p, key("a", {.Command}))
+		if !testing.expect_value(tt, layout(&f.p), Error.None) {return}
+		base, ready := render_panel(tt, &rig, &f)
+		if !ready {return}
+		for ev in ([]Event{key("b", {.Command}), key("i", {.Command}), key("u", {.Command}), key("x", {.Command, .Shift})}) {
+			for action, i in ([2]Event{ev, key("z", {.Command})}) {
+				if !testing.expect(tt, dispatch(&f.p, action).changed) {return}
+				if !testing.expect_value(tt, layout(&f.p), Error.None) {return}
+				frame, ok := render_panel(tt, &rig, &f)
+				if !ok {return}
+				different := 0
+				for b, k in frame.px {
+					if b != base.px[k] {different += 1}
+				}
+				if i == 0 {
+					testing.expectf(tt, different > 30, "Command %s at %v× did not alter ink (%d bytes)", ev.key, scale, different)
+				} else {
+					testing.expectf(tt, different == 0, "undo %s at %v× changed %d bytes", ev.key, scale, different)
+				}
+			}
+		}
+	}
+}

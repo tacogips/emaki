@@ -103,6 +103,7 @@ win_key_event :: proc(chars: string, flags: u64) -> ^AK.Event {
 }
 
 FLAG_CAPS :: u64(1 << 16)
+FLAG_SHIFT :: u64(1 << 17)
 FLAG_CONTROL :: u64(1 << 18)
 FLAG_COMMAND :: u64(1 << 20)
 
@@ -424,6 +425,14 @@ run_win_keys_and_actions :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, r.notes, n0)
 	handled = intrinsics.objc_send(bool, view, "performKeyEquivalent:", win_key_event("\r", FLAG_COMMAND))
 	testing.expect(tt, handled && r.last.submitted, "Command-Return submits")
+
+	// Shift-Command-X is a format command. It must never fall through to Cut.
+	handled = intrinsics.objc_send(bool, view, "performKeyEquivalent:", win_key_event("X", FLAG_COMMAND | FLAG_SHIFT))
+	testing.expect(tt, handled && r.last.changed && r.clip.writes == 0)
+	testing.expect_value(tt, panel_text(&r.f), "\nnext")
+	spans := rc.spans(&r.f.p.cmds)
+	testing.expect(tt, len(spans) == 1 && spans[0].strike.present && spans[0].strike.value)
+	win_agree(tt, &r, "strike")
 
 	// Edit menu actions share the dispatch path.
 	win_select(&r, 0, 0)

@@ -83,3 +83,12 @@ Japanese text and caret on success. Each sweep includes a control with
 failure injection disabled. An isolated mutation that continued into
 copy_selection on acceptance failure was rejected at allocation 1
 (`.raven/co-cut-mutant.log`).
+
+## macOS inline formatting shortcuts
+
+- The AppKit view receives Shift-Command-X through performKeyEquivalent. The text and clipboard must remain intact, and a strike span must appear.
+- The headless test covers all four styles on a reversed Japanese and emoji selection, exact span bounds, undo, empty selection, redo and modified shortcuts.
+- The allocation sweep injects failure during Japanese IME acceptance. Neither the restored selection nor the committed caret may acquire a strike span.
+- With Metal validation enabled, the GPU test compares the same selection before formatting, after each shortcut and after undo at both 1× and 2×. Every style changes the rendered bytes. Undo restores the entire original frame.
+
+The Lean toggle lemmas and Quint history model cover the underlying style operations. Native key routing and GPU output are checked by Odin tests.

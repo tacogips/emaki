@@ -575,3 +575,33 @@ repeated_lifecycle_is_leak_free :: proc(tt: ^testing.T) {
 		fixture_destroy(tt, &f)
 	}
 }
+
+@(test)
+format_keys_preserve_directed_selection :: proc(tt: ^testing.T) {
+	f: Fixture
+	if !fixture_init(tt, &f, "a日本😀z") {return}
+	defer fixture_destroy(tt, &f)
+	last := uint(len("a日本😀"))
+	set_sel(&f, last, 1)
+	for ev in ([]Event{key("B", {.Command}), key("i", {.Command}), key("u", {.Command}), key("X", {.Command, .Shift})}) {
+		result := dispatch(&f.p, ev)
+		if !testing.expect(tt, result.handled && result.changed && result.redraw && result.err == .None) {return}
+		a, h := endpoints(&f)
+		testing.expect(tt, a == last && h == 1 && !result.selection_changed)
+	}
+	spans := rc.spans(&f.p.cmds)
+	if !testing.expect_value(tt, len(spans), 4) {return}
+	for span in spans {testing.expect(tt, span.from == 1 && span.to == last)}
+	testing.expect(tt, spans[0].bold.value && spans[1].italic.value && spans[2].underline.value && spans[3].strike.value)
+	testing.expect(tt, dispatch(&f.p, key("z", {.Command})).changed)
+	testing.expect_value(tt, len(rc.spans(&f.p.cmds)), 3)
+	set_sel(&f, 1, 1)
+	empty := dispatch(&f.p, key("b", {.Command}))
+	testing.expect(tt, empty.handled && !empty.changed)
+	testing.expect(tt, dispatch(&f.p, key("z", {.Command, .Shift})).changed)
+	testing.expect_value(tt, len(rc.spans(&f.p.cmds)), 4)
+	for ev in ([]Event{key("b", {.Command, .Option}), key("i", {.Command, .Shift}), key("u", {.Command, .Control}), key("x", {.Command, .Shift, .Option})}) {
+		testing.expect(tt, !dispatch(&f.p, ev).handled)
+	}
+	testing.expect_value(tt, panel_text(&f), "a日本😀z")
+}

@@ -111,11 +111,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 		}
 	case .Toggle_Style:
 		if p.focused {
-			r.handled = true
-			if !resolve_composition(p, &r) {break}
-			applied, err := rc.toggle_style(&p.cmds, event.style)
-			r.changed |= applied
-			r.err = merge(r.err, command_error(err))
+			format_selection(p, event.style, &r)
 		}
 	case .Align:
 		if p.focused {
@@ -174,6 +170,16 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 @(private)
 merge :: proc(a, b: Error) -> Error {
 	return a if a != .None else b
+}
+
+// Keyboard and toolbar formatting share composition acceptance and rich history.
+@(private)
+format_selection :: proc(p: ^Panel, style: rc.Inline_Style, r: ^Result) {
+	r.handled = true
+	if !resolve_composition(p, r) {return}
+	applied, err := rc.toggle_style(&p.cmds, style)
+	r.changed |= applied
+	r.err = merge(r.err, command_error(err))
 }
 
 // Resolve composition before unrelated edits or pointer selection.
@@ -377,7 +383,18 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 			r.handled = true
 			if !resolve_composition(p, r) {return}
 			copy_selection(p, clip, false, r)
+		case "b", "i", "u":
+			if shift || ctrl || alt {return}
+			style: rc.Inline_Style = .Bold
+			if key == "i" {style = .Italic}
+			if key == "u" {style = .Underline}
+			format_selection(p, style, r)
 		case "x":
+			if ctrl || alt {return}
+			if shift {
+				format_selection(p, .Strike, r)
+				return
+			}
 			r.handled = true
 			if !resolve_composition(p, r) {return}
 			copy_selection(p, clip, true, r)

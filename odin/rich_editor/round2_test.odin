@@ -120,6 +120,7 @@ Abort_Case :: enum {
 	Undo,
 	Paste,
 	Cut,
+	Strike,
 	Down,
 }
 
@@ -131,7 +132,7 @@ run_abort_sweep :: proc(tt: ^testing.T, which: Abort_Case) {
 		if !fixture_init(tt, &f, "abc", allocator = fail_allocator(&fs)) {return}
 		// A failed acceptance must restore a cuttable range, so an erroneous
 		// fall-through into copy_selection is visible on the clipboard.
-		set_sel(&f, 0 if which == .Cut else 3, 3)
+		set_sel(&f, 0 if which == .Cut || which == .Strike else 3, 3)
 		click: rl.Point // the glyph of 'a', measured while the layout is current
 		if which == .Down {
 			// set_sel invalidates the previous plan. Measure only after refreshing it.
@@ -161,6 +162,8 @@ run_abort_sweep :: proc(tt: ^testing.T, which: Abort_Case) {
 			r = dispatch(&f.p, key("v", {.Command}), mem_clipboard(&clip))
 		case .Cut:
 			r = dispatch(&f.p, key("x", {.Command}), mem_clipboard(&clip))
+		case .Strike:
+			r = dispatch(&f.p, key("X", {.Command, .Shift}), mem_clipboard(&clip))
 		case .Down:
 			r = dispatch(&f.p, Event{kind = .Down, x = f64(click.x), y = f64(click.y)})
 		}
@@ -185,9 +188,10 @@ run_abort_sweep :: proc(tt: ^testing.T, which: Abort_Case) {
 			if r.err == .None {
 				testing.expectf(tt, text == "abcかなXY", "n=%d: text %q", n, text)
 			}
-		case .Cut:
+		case .Cut, .Strike:
 			a, hd := endpoints(&f)
-			testing.expectf(tt, clip.writes == 0, "n=%d: cut wrote the clipboard", n)
+			testing.expectf(tt, clip.writes == 0, "n=%d: unexpected clipboard write", n)
+			testing.expectf(tt, len(rc.spans(&f.p.cmds)) == 0, "n=%d: formatted a restored selection", n)
 			if r.err != .None {
 				testing.expectf(tt, text == "abc" && a == 0 && hd == 3, "n=%d: selection not restored %q [%d,%d]", n, text, a, hd)
 			} else {
@@ -224,6 +228,11 @@ failed_acceptance_aborts_paste :: proc(tt: ^testing.T) {
 @(test)
 failed_acceptance_aborts_cut :: proc(tt: ^testing.T) {
 	run_abort_sweep(tt, .Cut)
+}
+
+@(test)
+failed_acceptance_aborts_strike :: proc(tt: ^testing.T) {
+	run_abort_sweep(tt, .Strike)
 }
 
 @(test)
