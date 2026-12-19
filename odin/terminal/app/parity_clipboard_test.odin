@@ -3,27 +3,83 @@
 package main
 
 import "core:testing"
+import tp "../process"
 import term ".."
 import tv "../view"
 
+// Results recorded by the reentry probes below. File-scope because the
+// probes run inside genuine host callbacks (clipboard IO, runner start)
+// where no test context is available.
+@(private = "file")
+reentry_probe: struct {
+	ran:         bool,
+	command_ok:  bool,
+	teardown_ok: bool,
+}
+
+@(private = "file")
+reenter_during_clipboard :: proc(user: rawptr) {
+	h := (^Host)(user)
+	reentry_probe.ran = true
+	reentry_probe.command_ok = host_command(h, .Select_All)
+	reentry_probe.teardown_ok = host_teardown(h)
+}
+
+@(private = "file")
+reenter_during_start :: proc(user: rawptr, key: tp.Key, command, cwd, path: string) -> tp.Fake_Response {
+	h := (^Host)(user)
+	reentry_probe.ran = true
+	reentry_probe.command_ok = host_command(h, .Select_All)
+	return tp.Fake_Response{stdout = "out\n"}
+}
+
+// Commands and teardown reject reentry from genuine callbacks: nested
+// during clipboard IO (in_command) and during runner start inside a Return
+// key dispatch (in_key). The native/hook depths are covered by the IME
+// hook injection in parity_text_ingress_test.odin and the trace driver's
+// enter/leave operations in parity_trace_test.odin.
 @(test)
 parity_commands_reject_callback_reentry :: proc(t: ^testing.T) {
-	h: Host
-	if !host_init(&h, .Smoke, "/work/proj", "/work", 1) {
-		testing.fail_now(t, "host_init failed")
+	// in_command: nested calls during a real Copy's clipboard write.
+	{
+		h: Host
+		if !host_init(&h, .Smoke, "/work/proj", "/work", 1) {
+			testing.fail_now(t, "host_init failed")
+		}
+		host_use_fake(&h, nil)
+		host_focus(&h, true)
+		term.session_insert_text(&h.sess, "original")
+		host_command(&h, .Select_All)
+		reentry_probe = {}
+		h.mem.on_op = reenter_during_clipboard
+		h.mem.on_op_user = &h
+		host_command(&h, .Copy) // returns false: a copy changes nothing on screen
+		testing.expect_value(t, h.stats.copies, 1)
+		testing.expect(t, reentry_probe.ran && !reentry_probe.command_ok, "nested command during clipboard IO must be refused")
+		testing.expect(t, !reentry_probe.teardown_ok, "teardown during clipboard IO must be refused")
+		testing.expect(t, host_teardown(&h))
 	}
-	host_use_fake(&h, nil)
-	host_focus(&h, true)
-	h.in_key = true
-	testing.expect(t, !host_command(&h, .Select_All))
-	h.in_key = false
-	h.in_native = 1
-	testing.expect(t, !host_command(&h, .Select_All))
-	h.in_native = 0
-	h.view.proj.in_hook = 1
-	testing.expect(t, !host_command(&h, .Select_All))
-	h.view.proj.in_hook = 0
-	testing.expect(t, host_teardown(&h))
+	// in_key: nested call during runner start inside a fresh Return.
+	{
+		h: Host
+		if !host_init(&h, .Smoke, "/work/proj", "/work", 1) {
+			testing.fail_now(t, "host_init failed")
+		}
+		host_use_fake(&h, reenter_during_start, &h)
+		if !tv.view_proj_start(&h.view) {
+			testing.fail_now(t, "projection init failed")
+		}
+		h.up += {.Proj}
+		host_focus(&h, true)
+		term.session_insert_text(&h.sess, "echo hi")
+		host_after(&h)
+		reentry_probe = {}
+		id := 0
+		testing.expect_value(t, host_key_input(&h, Key_Input{key_code = KEY_RETURN, timestamp = 1, identity = &id}), Disposition.Consumed)
+		testing.expect_value(t, h.stats.deliveries, 1)
+		testing.expect(t, reentry_probe.ran && !reentry_probe.command_ok, "nested command during Return dispatch must be refused")
+		testing.expect(t, host_teardown(&h))
+	}
 }
 
 @(test)
@@ -190,4 +246,61 @@ parity_clipboard_invalid_paste_is_atomic :: proc(t: ^testing.T) {
 	}
 	testing.expect_value(t, h.stats.pastes, 0)
 	testing.expect(t, host_teardown(&h))
+}
+
+// An explicit cut whose selection crosses the prompt start performs zero
+// clipboard writes: validation precedes any clipboard touch.
+@(test)
+parity_crossing_cut_zero_writes :: proc(t: ^testing.T) {
+	h: Host
+	if !host_init(&h, .Smoke, "/work/proj", "/work", 1) {
+		testing.fail_now(t, "host_init failed")
+	}
+	defer host_teardown(&h)
+	host_use_fake(&h, nil)
+	host_focus(&h, true)
+	term.session_insert_text(&h.sess, "original")
+	host_after(&h)
+	testing.expect(t, h.clip.write(h.clip.ctx, "SENTINEL"))
+	writes := h.mem.writes
+	rev := term.session_revision(&h.sess)
+	before := string(term.session_text(&h.sess))
+	// Directed selection from the transcript into the editable tail.
+	term.session_select(&h.sess, 0, term.session_prompt_start(&h.sess) + 2)
+	testing.expect(t, !host_command(&h, .Cut))
+	testing.expect_value(t, h.mem.writes, writes)
+	testing.expect_value(t, h.mem.data, "SENTINEL")
+	testing.expect_value(t, string(term.session_text(&h.sess)), before)
+	testing.expect_value(t, term.session_revision(&h.sess), rev)
+	testing.expect_value(t, h.stats.cuts, 0)
+}
+
+// A failed clipboard write preserves every document byte, the revision and
+// the directed selection, for both Cut and Copy.
+@(test)
+parity_failed_clipboard_write_preserves_document :: proc(t: ^testing.T) {
+	for cmd in ([2]Command{.Copy, .Cut}) {
+		h: Host
+		if !host_init(&h, .Smoke, "/work/proj", "/work", 1) {
+			testing.fail_now(t, "host_init failed")
+		}
+		host_use_fake(&h, nil)
+		host_focus(&h, true)
+		term.session_insert_text(&h.sess, "original")
+		host_after(&h)
+		testing.expect(t, h.clip.write(h.clip.ctx, "keepme"))
+		host_command(&h, .Select_All)
+		rev := term.session_revision(&h.sess)
+		sel := term.session_selection(&h.sess)
+		before := string(term.session_text(&h.sess))
+		h.mem.fail_write = true
+		testing.expectf(t, !host_command(&h, cmd), "command %v must fail closed", cmd)
+		testing.expect_value(t, string(term.session_text(&h.sess)), before)
+		testing.expect_value(t, term.session_revision(&h.sess), rev)
+		testing.expect(t, term.session_selection(&h.sess) == sel)
+		testing.expect_value(t, h.mem.data, "keepme")
+		testing.expect_value(t, h.stats.copies, 0)
+		testing.expect_value(t, h.stats.cuts, 0)
+		testing.expect(t, host_teardown(&h))
+	}
 }

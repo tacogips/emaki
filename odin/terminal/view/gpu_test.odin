@@ -220,11 +220,22 @@ Row_Geo :: struct {
 }
 
 locate :: proc(g: ^Rig, needle: string) -> (geo: Row_Geo, ok: bool) {
+	return locate_from(g, needle, 0)
+}
+
+// locate_from finds the first needle at or after byte offset `from`. Use it
+// when the same text appears earlier (e.g. an RTL run in both the transcript
+// and the prompt): plain locate would silently re-find the earlier row.
+locate_from :: proc(g: ^Rig, needle: string, from: uint) -> (geo: Row_Geo, ok: bool) {
 	txt := term.session_text(&g.s)
-	i := strings.index(txt, needle)
-	if i < 0 {
+	if int(from) > len(txt) {
 		return {}, false
 	}
+	rel := strings.index(txt[from:], needle)
+	if rel < 0 {
+		return {}, false
+	}
+	i := int(from) + rel
 	row := document.document_line_at_offset(term.session_document(&g.s), uint(i))
 	e := view_row_entry(&g.v, row)
 	c, cok := view_content(&g.v)
@@ -238,7 +249,8 @@ locate :: proc(g: ^Rig, needle: string) -> (geo: Row_Geo, ok: bool) {
 span_box :: proc(g: ^Rig, geo: Row_Geo, scale: f64) -> Box {
 	xa := caret_x(geo.e, int(geo.off - geo.e.from))
 	xb := caret_x(geo.e, int(geo.to - geo.e.from))
-	return box_of(geo.x0 + xa, geo.top, xb - xa, g.v.row_h - ROW_GAP, scale)
+	// RTL runs have decreasing caret x in byte order: span from min to max.
+	return box_of(geo.x0 + min(xa, xb), geo.top, abs(xb - xa), g.v.row_h - ROW_GAP, scale)
 }
 
 // outside_content counts non-background pixels in the pads around the content clip: the

@@ -7,6 +7,7 @@ package terminal_view
 // admission bound is exact, and an image is retired exactly once. Sprites are synthetic
 // (`ready` with a nil texture), as in retire_test.odin.
 
+import "core:fmt"
 import "core:testing"
 import text "../../../vendor/gekko/text"
 import window "../../../vendor/gekko/window"
@@ -189,4 +190,167 @@ invalid_warm_entry_is_never_reused :: proc(t: ^testing.T) {
 	e.invalid = false
 	testing.expect(t, entry_ensure_sprites(&v, &e), "valid warm entry was not reused")
 	testing.expect_value(t, v.stats.sprites_made, u64(0))
+}
+
+// E8: the pre-resize bound is exactly 17 slots (zero visible rows + 2*8 + 1),
+// and a shrink retains excess owners only while eviction is pin-refused;
+// growth stays forbidden until the cache is below the new bound.
+@(test)
+admission_bound_pre_resize_and_shrink_at_17 :: proc(t: ^testing.T) {
+	s: term.Session
+	v: View
+	open_view(t, &v, &s)
+	defer shut_view(&v, &s)
+	v.first, v.end = 0, 0
+	limit, ok := view_limit(&v)
+	testing.expect(t, ok)
+	testing.expect_value(t, limit, 17)
+	v.end = 1
+	limit, _ = view_limit(&v)
+	testing.expect_value(t, limit, 18)
+	v.retire_cap = 1
+	filler := text.Sprite{ready = true, width = 1}
+	testing.expect(t, retire_sprite(&v, &filler))
+	for i in 0 ..< 18 {
+		live_entry(&v, uint(i), 1)
+	}
+	// Shrink to the 17-slot bound while every owner is pin-refused.
+	v.end = 0
+	limit, _ = view_limit(&v)
+	testing.expect_value(t, limit, 17)
+	testing.expect(t, !view_admit(&v), "growth forbidden over shrunk bound")
+	testing.expect_value(t, len(v.cache), 18)
+	for _, e in v.cache {
+		testing.expect(t, e.sprite.ready)
+	}
+	// One settled collection frees exactly one eviction; the next is refused.
+	testing.expect_value(t, view_collect(&v, window.Gpu_Snapshot{settled = true}), 1)
+	view_evict(&v)
+	testing.expect_value(t, len(v.cache), 17)
+	testing.expect(t, !view_admit(&v), "still at bound with pin refused")
+	testing.expect_value(t, view_collect(&v, window.Gpu_Snapshot{settled = true}), 1)
+	testing.expect(t, view_admit(&v))
+	testing.expect_value(t, len(v.cache), 16)
+	for _, e in v.cache {
+		e.sprite = {}
+		e.sprite_ok = false
+	}
+}
+
+// E8: a long-to-short clear under pin refusal retains the blinking owners
+// (invalid, never a hit, no blink scheduled), a failed snapshot collects
+// nothing, and a later settled pass releases them without any lookup.
+@(test)
+blinking_clear_refusal_collects_only_on_settled_snapshot :: proc(t: ^testing.T) {
+	s: term.Session
+	v: View
+	open_view(t, &v, &s)
+	defer shut_view(&v, &s)
+	v.first, v.end = 0, 2
+	v.retire_cap = 1
+	filler := text.Sprite{ready = true, width = 1}
+	testing.expect(t, retire_sprite(&v, &filler))
+	a := live_entry(&v, 0, 4)
+	b := live_entry(&v, 1, 8)
+	a.has_blink, b.has_blink = true, true
+	testing.expect(t, view_has_blink(&v))
+	view_release_rows(&v) // the clear: pin refused, owners retained but invalid
+	testing.expect_value(t, len(v.cache), 2)
+	testing.expect(t, a.invalid && b.invalid && a.sprite.ready && b.sprite.ready)
+	testing.expect(t, !view_has_blink(&v), "invalidated blink rows schedule nothing")
+	testing.expect_value(t, view_collect(&v, window.Gpu_Snapshot{settled = false}), 0)
+	testing.expect_value(t, len(v.cache), 2)
+	view_release_rows(&v) // still refused, still no lookup required
+	testing.expect_value(t, len(v.cache), 2)
+	testing.expect_value(t, view_collect(&v, window.Gpu_Snapshot{settled = true}), 1)
+	view_release_rows(&v) // exactly one owner pins into the freed slot
+	testing.expect_value(t, len(v.cache), 1)
+	testing.expect_value(t, view_collect(&v, window.Gpu_Snapshot{settled = true}), 1)
+	view_release_rows(&v)
+	testing.expect_value(t, len(v.cache), 0)
+	testing.expect_value(t, v.stats.sprites_retired, u64(3))
+	testing.expect_value(t, view_collect(&v, window.Gpu_Snapshot{settled = true}), 1)
+}
+
+// E8 (GPU): pixel_w and pixel_h resize independently at stable logical
+// metrics; each asymmetric target encodes and rebuilds at its own scale.
+@(test)
+emphasis_independent_pixel_dimension_resize :: proc(t: ^testing.T) {
+	g: Rig
+	if !rig_open(t, &g, transcript = emphasis_output()) {return}
+	defer rig_close(t, &g)
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	encoded := g.v.stats.frames_encoded
+	// Width-only device change: scale becomes {2,1}, every textured sprite
+	// retires and rebuilds at the new scale, rows are not reshaped, and
+	// cache occupancy stays within the admission bound.
+	before := g.v.stats
+	g.rev += 1
+	m := window.Metrics{width = LW, height = LH, scale = 1, pixel_w = int(LW * 2), pixel_h = int(LH), revision = g.rev}
+	if !testing.expect(t, view_resize(&g.v, m)) {return}
+	testing.expect_value(t, g.v.m.width, f64(LW))
+	testing.expect_value(t, g.v.m.pixel_w, int(LW * 2))
+	testing.expect_value(t, g.v.m.pixel_h, int(LH))
+	testing.expectf(t, g.v.scale == [2]f64{2, 1}, "width-only scale %v tol={2,1}", g.v.scale)
+	testing.expect(t, encode_unsubmitted(t, &g), "width-only pixel target encodes")
+	testing.expect_value(t, g.v.stats.frames_encoded, encoded + 1)
+	testing.expectf(t, g.v.stats.sprites_retired > before.sprites_retired, "width-only retired %d > %d", g.v.stats.sprites_retired, before.sprites_retired)
+	testing.expectf(t, g.v.stats.sprites_made > before.sprites_made, "width-only made %d > %d", g.v.stats.sprites_made, before.sprites_made)
+	testing.expect_value(t, g.v.stats.rows_shaped, before.rows_shaped)
+	if limit, lok := view_limit(&g.v); testing.expect(t, lok) {
+		testing.expectf(t, len(g.v.cache) > 0 && len(g.v.cache) <= limit, "width-only occupancy %d bound %d", len(g.v.cache), limit)
+	}
+	fmt.printf("emphasis_resize width_only scale=%v retired_delta=%d made_delta=%d shaped_delta=0 occupancy=%d\n", g.v.scale, g.v.stats.sprites_retired - before.sprites_retired, g.v.stats.sprites_made - before.sprites_made, len(g.v.cache))
+	// Height-only device change on top of it: scale becomes {2,2} with the
+	// same retirement/rebuild/occupancy contract.
+	before = g.v.stats
+	g.rev += 1
+	m.pixel_h = int(LH * 2)
+	m.revision = g.rev
+	if !testing.expect(t, view_resize(&g.v, m)) {return}
+	testing.expectf(t, g.v.scale == [2]f64{2, 2}, "height-only scale %v tol={2,2}", g.v.scale)
+	testing.expect(t, encode_unsubmitted(t, &g), "height-only pixel target encodes")
+	testing.expect_value(t, g.v.stats.frames_encoded, encoded + 2)
+	testing.expectf(t, g.v.stats.sprites_retired > before.sprites_retired, "height-only retired %d > %d", g.v.stats.sprites_retired, before.sprites_retired)
+	testing.expectf(t, g.v.stats.sprites_made > before.sprites_made, "height-only made %d > %d", g.v.stats.sprites_made, before.sprites_made)
+	testing.expect_value(t, g.v.stats.rows_shaped, before.rows_shaped)
+	if limit, lok := view_limit(&g.v); testing.expect(t, lok) {
+		testing.expectf(t, len(g.v.cache) > 0 && len(g.v.cache) <= limit, "height-only occupancy %d bound %d", len(g.v.cache), limit)
+	}
+	fmt.printf("emphasis_resize height_only scale=%v retired_delta=%d made_delta=%d shaped_delta=0 occupancy=%d\n", g.v.scale, g.v.stats.sprites_retired - before.sprites_retired, g.v.stats.sprites_made - before.sprites_made, len(g.v.cache))
+	// Recovery at the ordinary square target.
+	img, ok := render(t, &g, LW, LH, 1)
+	if testing.expect(t, ok) {
+		testing.expect_value(t, outside_content(img, 1), 0)
+		testing.expectf(t, g.v.scale == [2]f64{1, 1}, "recovered scale %v tol={1,1}", g.v.scale)
+		jp, jok := locate(&g, "xx MMMMMM tail p")
+		testing.expect(t, jok && jp.e.sprite_ok)
+	}
+}
+
+// E8 (GPU): appending unrelated prompt text keeps transcript rows warm:
+// same entries, at most the prompt row reshaped/rasterized once.
+@(test)
+emphasis_unrelated_append_keeps_rows_warm :: proc(t: ^testing.T) {
+	g: Rig
+	if !rig_open(t, &g, transcript = emphasis_output()) {return}
+	defer rig_close(t, &g)
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	before_entries: [4]^Row_Entry
+	for needle, i in ROW_NEEDLES {
+		r, found := locate(&g, needle)
+		if !testing.expect(t, found) {return}
+		before_entries[i] = r.e
+	}
+	before := g.v.stats
+	term.session_insert_text(&g.s, "z")
+	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
+	for needle, i in ROW_NEEDLES {
+		r, found := locate(&g, needle)
+		if !testing.expect(t, found) {return}
+		testing.expectf(t, r.e == before_entries[i], "row %d entry replaced by unrelated append", i)
+		testing.expect(t, r.e.sprite_ok)
+	}
+	testing.expectf(t, g.v.stats.sprites_made - before.sprites_made <= 1, "append rasterized %d sprites, want <=1 (prompt row)", g.v.stats.sprites_made - before.sprites_made)
+	testing.expectf(t, g.v.stats.rows_shaped - before.rows_shaped <= 1, "append reshaped %d rows, want <=1", g.v.stats.rows_shaped - before.rows_shaped)
 }

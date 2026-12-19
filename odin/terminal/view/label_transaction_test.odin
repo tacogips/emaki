@@ -125,7 +125,7 @@ only_transient_failures_can_defer :: proc(t: ^testing.T) {
 	reject_frame(v, .Permanent)
 	testing.expect(t, v.failure == .Allocation)
 	testing.expect(t, !view_encode(v, nil, nil, 0, LH) && v.failure == .Permanent && !can_defer(v.failure))
-	testing.expect(t, !encode_unsubmitted(t, &g) && v.failure == .Encode && !can_defer(v.failure))
+	testing.expect(t, !encode_nil_command(t, &g) && v.failure == .Encode && !can_defer(v.failure))
 	if _, ok := render(t, &g, LW, LH, 1); !ok {return}
 	testing.expect(t, v.failure == .None)
 
