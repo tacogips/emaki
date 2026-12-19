@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -217,6 +218,28 @@ class CodexProfile(unittest.TestCase):
             data = json.loads(result)
             self.assertEqual(data['exitCode'], 0)
             self.assertEqual(data['passed'], observed == rows)
+
+    def test_verification_retries_survive_scratch_cleanup(self):
+        archive = self.root / 'run with spaces' / 'verification'
+        results = []
+        with scratch(self.root) as temp:
+            env = dict(os.environ, TMPDIR=temp, RIELA_VERIFICATION_DIR=str(archive))
+            for cmd in [['./missing-check'], [sys.executable, '-c', 'print("verified")']]:
+                result = json.loads(subprocess.check_output(
+                    [sys.executable, '-c', VERIFY, str(self.root), *cmd], cwd=self.root, env=env))
+                self.assertEqual(result['command'], cmd)
+                latest = Path(temp) / 'verify.log'
+                self.assertEqual(latest.read_bytes(), Path(result['log']).read_bytes())
+                latest.write_text('manual experiment')
+                results.append(result)
+        self.assertFalse(Path(temp).exists())
+        self.assertEqual([item['exitCode'] for item in results], [127, 0])
+        self.assertEqual([item['passed'] for item in results], [False, True])
+        self.assertEqual(len(list(archive.glob('attempt.*'))), 2)
+        for result in results:
+            log = Path(result['log'])
+            self.assertEqual(json.loads(log.with_name('result.json').read_text()), result)
+            self.assertEqual(hashlib.sha256(log.read_bytes()).hexdigest(), result['sha256'])
 
     def test_command_exit_determines_pass(self):
         for code in (0, 1, 124):

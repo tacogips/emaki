@@ -39,16 +39,24 @@ PROMPTS = {
     'test': 'Add meaningful regression tests for the approved design, including failure paths. Run focused tests and record commands and results in tests.md. Keep verification independent.',
     'review': 'Read the full git diff including untracked files, design and test notes and verification output. Check coverage, real behavior, command exit and any applicable proofs. Reject missing evidence or unrelated changes. Write findings to review.md.',
 }
-VERIFY = """import json,os,subprocess,sys
+VERIFY = """import hashlib,json,os,subprocess,sys,tempfile
 from pathlib import Path
 base=Path(sys.argv[1])
 base.mkdir(parents=True,exist_ok=True)
-log=Path(os.environ.get('TMPDIR',str(base)))/'verify.log'
+scratch=Path(os.environ.get('TMPDIR',str(base)))
+archive=Path(os.environ.get('RIELA_VERIFICATION_DIR',scratch/'verification'))
+archive.mkdir(parents=True,exist_ok=True)
+attempt=Path(tempfile.mkdtemp(prefix='attempt.',dir=archive))
+log=attempt/'verify.log'
 with log.open('w') as f:
     cmd=sys.argv[2:]
     if cmd[:2]==['swift','test']:
-        cmd.extend(['--scratch-path',str(log.parent/'swift-build')])
-    code=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT).returncode
+        cmd.extend(['--scratch-path',str(scratch/'swift-build')])
+    try:
+        code=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT).returncode
+    except OSError as error:
+        print(error,file=f)
+        code=127
 missing=[]
 if code==0 and cmd[:2]==['swift','test'] and base.name=='odin-followup-riela':
     lines=log.read_text().splitlines()
@@ -62,7 +70,16 @@ if code==0 and cmd[:2]==['swift','test'] and base.name=='odin-followup-riela':
     if missing:
         with log.open('a') as f:
             print('Missing successful Swift tests:', *missing, file=f)
-print(json.dumps(dict(passed=code==0 and not missing,exitCode=code,log=str(log),missing=missing)))
+digest=hashlib.sha256()
+with log.open('rb') as source,tempfile.NamedTemporaryFile(dir=scratch,delete=False) as copy:
+    for block in iter(lambda:source.read(1048576),b''):
+        digest.update(block)
+        copy.write(block)
+result=json.dumps(dict(passed=code==0 and not missing,exitCode=code,log=str(log),
+                       missing=missing,sha256=digest.hexdigest(),command=cmd))
+(attempt/'result.json').write_text(result)
+os.replace(copy.name,scratch/'verify.log')
+print(result)
 """
 
 
@@ -88,7 +105,9 @@ def generate(repo, root):
                 result = 'Return only JSON {"payload":{"summary":"work and evidence"}}.'
             (dest / file).write_text(f'{TASKS[repo]}\nRead applicable AGENTS.md and use project skills. '
                 f'No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. '
-                f'Create the evidence directory {evidence} under the checkout if absent. Verification log: $TMPDIR/verify.log. {instruction}{PROMPTS[ident]}\n{result}\n')
+                f'Create the evidence directory {evidence} under the checkout if absent. '
+                f'Use the verify step result and its log for the current attempt. $TMPDIR/verify.log is a read-only copy of the latest completed check. '
+                f'Keep manual experiments in separate files. {instruction}{PROMPTS[ident]}\n{result}\n')
         else:
             args = ['python3', '-B', '-c', VERIFY, str(evidence), *CHECKS.get(repo, ['mise', 'run', 'test'])]
             if ident == 'accepted':

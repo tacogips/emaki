@@ -144,6 +144,7 @@ def run(root, name, checkout):
     with (job / 'lock').open('a') as lock, scratch(cwd) as temp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         env = dict(os.environ, TMPDIR=temp, TMP=temp, TEMP=temp,
+                   RIELA_VERIFICATION_DIR=str((job / 'verification').resolve()),
                    MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
         prepare_dependencies(cwd, env)
         cmd = ['riela', 'workflow', 'validate', name, '--workflow-definition-dir', str(definitions)]

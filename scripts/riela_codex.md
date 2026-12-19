@@ -35,6 +35,10 @@ skips them. It stops if a populated submodule points to a different commit.
 
 Each workflow directory in the run root holds validation, PID, JSONL events,
 stderr and exit status. Inspect the final accepted step, review evidence and
-test results before integrating. Temporary command logs are removed on exit.
+test results before integrating. Generated follow-up checks retain each
+attempt under `<run>/<workflow>/verification/attempt.*/`. Match the log to
+the command, exit status, missing cases and SHA-256 recorded in `result.json`.
+The scratch copy at `$TMPDIR/verify.log` disappears on exit. Imported
+workflows keep their original verification commands and log policies.
 Check current processes and Riela session status before retrying a stopped job.
 Use `python3 -B scripts/test_riela_codex.py` for local regression tests.
