@@ -5,6 +5,26 @@ import sys
 from riela_codex import MODELS, split_design, write
 
 TASKS = {
+    'bukko-book-chat': (
+        'Wire Bukko ai_runtime.select_chat, ask_selected and reply_visible into the actual macOS '
+        'library_app/cmd and its PDF reader for opt-in book text chat. The runtime and its '
+        'view proof already exist. Design the new desktop integration. Compare the pinned '
+        'Rust turn_state and chat UI. Keep the existing Codex page-image consent route, '
+        'page notes, find and ordinary reader unchanged. Use the existing Miko runtime for '
+        'text including stored OCR. Keep disabled by default and require explicit provisioned '
+        'launch settings and isolated login home. Review the book, pages, text source, '
+        'history scope, model/provider and question before each send. Never dispatch from '
+        'open, indexing, switching, a background callback or stale approval. The presenter '
+        'must allow independent chats for the same page, switching, follow-up with retained '
+        'history and cancellation. Suppress stale previews and results across navigation, '
+        'reentry and teardown. Handle Japanese input. Use Emaki and its Gekko facade for '
+        'custom UI, with native macOS controls where suitable. No direct GPU or WebKit. '
+        'Use the existing test fixture process only. Never access real accounts or user books. '
+        'Add mise task test:book-chat exercising installed launcher and reader callbacks, '
+        'native controls, a real fixture child and negative controls with exact turn counts, '
+        'in both Odin build modes. Extend Lean and Quint and replay new decisions. '
+        'Document the opt-in command and user-visible limitations. No dependency changes.'),
+
     'pdf-window': (
         'Connect the existing Emaki pdf_bridge to editable native rich_editor.run_window. '
         'Expose a public window entry point that accepts an element_host.Provider from Bukko. '
@@ -35,6 +55,14 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
+    'bukko-book-chat': ['mise', 'exec', '--', 'python', '-B', '-c', '''
+import subprocess
+for task in ('test:book-chat', 'verify:chat-view', 'test:reader-chat', 'test:ai-runtime'):
+    subprocess.run(['mise', 'run', '--jobs', '1', task], check=True)
+subprocess.run(['python', '-B', '.agents/skills/odin-package-design/scripts/deps.py',
+                'odin/library_app/cmd', '--require', 'odin/ai_runtime',
+                '--forbid-tests-under', 'odin'], check=True)
+'''],
     'pdf-window': ['mise', 'exec', '--', 'python', '-B', '-c', """
 import json
 import subprocess
