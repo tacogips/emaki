@@ -14,7 +14,7 @@ import win "../../../vendor/gekko/window"
 // Only the smoke class intercepts interpretation. Its inherited keyDown:
 // still runs the actual session pin and the workspace dispatch bracket.
 smoke_install :: proc(cls: NS.Class) -> bool {
-	return host.install_text_client(cls) && bool(ObjC.class_addMethod(cls,
+	return host.install_text_client(cls) && install_navigation_probe(cls) && bool(ObjC.class_addMethod(cls,
 		ObjC.sel_registerName("interpretKeyEvents:"), auto_cast smoke_interpret, "v@:@"))
 }
 

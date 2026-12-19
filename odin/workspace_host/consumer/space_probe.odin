@@ -68,8 +68,9 @@ nested_space_up :: proc(id: sw.Pane_Id, user: rawptr, e: sw.Event) -> sw.Reply {
 		b := (^host.Pane_Box)(user)
 		serial := b.space.serial
 		ws,w := b.ws,b.ws.app.win
-		p.deferred = ws.app.host.busy && serial != 0 && observe_space_up(ws,true) &&
-		             b.space.pending == serial && b.graph.ctrl.space_held &&
+		counts := b.graph.counts
+		p.deferred = counts != nil && counts.disarm == 1 && ws.app.host.busy && serial != 0 && observe_space_up(ws,true) &&
+		             b.space.pending == serial && b.graph.ctrl.space_held && counts.disarm == 1 &&
 		             ws.st.callback_borrow.kind == 6 && ws.st.callback_borrow.token == ev.token &&
 		             win.send_synthetic_mouse(w,.Up,ev.window.x,ev.window.y) &&
 		             win.send_synthetic_mouse(w,.Up,ev.window.x+30,ev.window.y+10) &&
@@ -86,12 +87,14 @@ probe_space_release :: proc(ws: ^host.Workspace, b: ^host.Pane_Box, at: [2]f64) 
 	p := Space_Probe{ops=h.recs[i].ops}
 	space_probe = &p
 	defer space_probe = nil
-	if !observe_space_up(ws,true) || b.graph.ctrl.space_held || !observe_space_up(ws,false) {return false}
+	counts := b.graph.counts
+	if counts == nil || !observe_space_up(ws,true) || b.graph.ctrl.space_held || counts.disarm != 1 ||
+	   !observe_space_up(ws,false) || counts.disarm != 1 {return false}
 	if !win.send_synthetic_key(w,.Down,49," ") || !b.graph.ctrl.space_held {return false}
 	h.recs[i].ops.event = nested_space_up
 	defer h.recs[i].ops.event = p.ops.event
 	if !win.send_synthetic_mouse(w,.Down,at.x,at.y) || !p.deferred || h.child_cap.active ||
-	   b.space.pending != 0 || b.graph.ctrl.space_held {return false}
+	   b.space.pending != 0 || b.graph.ctrl.space_held || counts.disarm != 2 {return false}
 	return p.ups == 1 && p.first_up == at && ws.st.count == 0 && ws.st.held == 0 &&
 	       ws.st.authorization.kind == 0 && ws.st.callback_borrow.kind == 0 && b.pan_token == 0
 }

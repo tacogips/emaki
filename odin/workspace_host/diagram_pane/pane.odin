@@ -12,9 +12,13 @@ import gpu "../../../vendor/gekko/gpu"
 import paths "../../../vendor/gekko/paths"
 import text "../../../vendor/gekko/text"
 
+Input_Counts :: struct {down, move, up, zoom, fit, arm, disarm: int}
+
 // Keep Pane at one address. The controller and presenter borrow the same
 // published document. Navigation cannot publish edits into the command index.
 Pane :: struct {
+	// Optional, borrowed for one synchronous input dispatch.
+	counts: ^Input_Counts,
 	allocator: mem.Allocator,
 	catalog: cat.Load_Result,
 	session: cmd.Session,
@@ -67,6 +71,20 @@ init :: proc(p: ^Pane, batch: string, epoch: u64, allocator := context.allocator
 
 event :: proc(p: ^Pane, ev: input.Event) -> (ok, changed: bool) {
 	if .Controller not_in p.up {return}
+	if c := p.counts; c != nil {
+		#partial switch e in ev {
+		case input.Pointer_Down: c.down += 1
+		case input.Pointer_Move: c.move += 1
+		case input.Pointer_Up: c.up += 1
+		case input.Wheel: if e.zoom {c.zoom += 1}
+		case input.Key_Event:
+			#partial switch e.cmd {
+			case .Fit: c.fit += 1
+			case .Space_Down: c.arm += 1
+			case .Space_Up: c.disarm += 1
+			}
+		}
+	}
 	out: input.Outcome
 	defer input.outcome_destroy(&out)
 	status := input.handle_event(&p.ctrl, ev, &out, p.allocator)

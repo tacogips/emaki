@@ -8,6 +8,40 @@ IME = (
 )
 
 
+# Native pointer, key, scroll receipts and Diagram down, move, up, zoom,
+# fit, Space Down and Space Up deliveries, in completed frame order.
+NAVIGATION = (
+    (b"drag", b"2,1,0", b"1,1,0,0,0,1,0"),
+    (b"release", b"4,4,0", b"1,0,2,0,0,1,2"),
+    (b"zoom", b"2,0,1", b"0,0,0,1,0,0,0"),
+    (b"chrome", b"0,0,1", b"0,0,0,0,0,0,0"),
+    (b"fit", b"0,1,0", b"0,0,0,0,1,0,0"),
+    (b"displace", b"0,0,1", b"0,0,0,1,0,0,0"),
+    (b"settled", b"0,0,0", b"0,0,0,0,0,0,0"),
+    (b"draw-f", b"0,1,0", b"0,0,0,0,0,0,0"),
+    (b"draw-settled", b"0,0,0", b"0,0,0,0,0,0,0"),
+)
+
+
+def navigation(stderr, finished):
+    rows = [line for line in stderr.splitlines() if line.startswith(b"NAV ")]
+    if len(rows) != len(NAVIGATION):
+        raise ValueError("missing or duplicated Diagram observation")
+    previous, camera = 0, None
+    for row, (name, hooks, events) in zip(rows, NAVIGATION):
+        match = re.fullmatch(rb"NAV (\S+) frame=(\d+) camera=(\d+) normal_idle=true "
+                             rb"samples=(\d+) hooks=([\d,]+) events=([\d,]+)", row)
+        if not match or (match[1], match[5], match[6]) != (name, hooks, events):
+            raise ValueError(f"wrong input routing {row!r}")
+        if not previous < int(match[2]) <= finished or int(match[4]) != 2 + 2 * sum(map(int, hooks.split(b","))):
+            raise ValueError("missing completed frame or intermediate strip sample")
+        previous = int(match[2])
+        if camera is None or name == b"draw-f":
+            camera = match[3]
+        if match[3] != camera:
+            raise ValueError("strip moved during Diagram navigation")
+
+
 def verify(stdout, stderr):
     match = re.fullmatch(
         rb"WORKSPACE_LIVE_OK panes=5 submitted=([1-9][0-9]*) finished=([1-9][0-9]*) failed=0 released=5\n",
@@ -20,6 +54,7 @@ def verify(stdout, stderr):
         stderr, re.M,
     ):
         raise ValueError("Metal validation unavailable")
+    navigation(stderr, int(match[2]))
     reports = [line for line in stderr.splitlines() if line.startswith(b"workspace ")]
     expected = [b"workspace interaction passed for " + pane for pane in PANES]
     expected[2:2] = IME
@@ -43,6 +78,13 @@ def check_controls(stdout, stderr):
     ]
     cases.extend((stdout, stderr.replace(line + b"\n", b""))
                  for line in stderr.splitlines() if line.startswith(b"workspace "))
+    for row in stderr.splitlines():
+        if not row.startswith(b"NAV "):
+            continue
+        for key in (b"frame", b"samples", b"hooks", b"events"):
+            cases.append((stdout, stderr.replace(row, re.sub(key + rb"=[0-9,]+", key + b"=999999", row))))
+        cases.append((stdout, stderr.replace(row, row.replace(b"normal_idle=true", b"normal_idle=false"))))
+    cases.append((stdout, re.sub(rb"camera=\d+", b"camera=999999", stderr, count=1)))
     for index, case in enumerate(cases):
         try:
             verify(*case)
