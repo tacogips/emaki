@@ -11,7 +11,9 @@ Run :: struct {
 	panes, prior_panes: [2]dec.Pane,
 	state, prior: dec.State,
 	fx: dec.Outcome,
-	payloads, boxes: [2]int,
+	// Only the decision is observable here. Native teardown separately
+	// witnesses component destruction and the allocator freeing the box.
+	releases: [2]int,
 }
 
 integer :: proc(v: json.Value) -> (i128, bool) {
@@ -50,16 +52,18 @@ act :: proc(x: ^Run, row: q.Row) -> bool {
 	action, valid := reflect.enum_from_name(dec.Action,op)
 	if !valid {return false}
 	x.fx = dec.apply(&x.state,action,id,arg,inc,w)
+	matched := x.fx.release == 0
 	for p,j in x.panes {
 		if x.fx.release == p.key {
-			x.payloads[j] += 1
-			x.boxes[j] += 1
+			if matched {return false}
+			matched = true
+			x.releases[j] += 1
 		}
 		ready := !p.live && p.permitted && p.bridge_gone && !p.ime_pinned && p.x == 0 && p.y == 0 &&
 		         x.state.authorization.key != p.key && x.state.callback_borrow.key != p.key
-		if x.payloads[j] != int(ready) || x.boxes[j] != int(ready) || p.freed != ready {return false}
+		if x.releases[j] != int(ready) || p.freed != ready {return false}
 	}
-	return true
+	return matched
 }
 
 num :: proc(r: q.Row, name: string, actual: u64) -> bool {
