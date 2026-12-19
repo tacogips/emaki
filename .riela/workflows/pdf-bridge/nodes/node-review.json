@@ -1,0 +1,15 @@
+{
+  "agentSandbox": "workspace-write",
+  "id": "review",
+  "executionBackend": "codex-agent",
+  "model": "gpt-6.2-sol",
+  "promptTemplateFile": "prompts/review.md",
+  "variables": {},
+  "output": {
+    "description": "Return adapter JSON with when.approved true only for explicit approval and payload.findings containing the evidence and required fixes.",
+    "jsonSchema": {
+      "type": "object"
+    }
+  },
+  "effort": "medium"
+}
