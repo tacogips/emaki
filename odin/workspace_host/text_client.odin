@@ -20,12 +20,14 @@ Text_Client :: struct {
 text_screen :: proc(user: rawptr, r: rl.Rect) -> (ime.Rect,bool) {
 	ws := (^Workspace)(user)
 	if ws.app == nil || !ws.have_metrics {return {},false}
+	when QUERY_FIXTURE {query_calls[6] += 1}
 	return re.window_to_screen(ws.app.native,ws.metrics,r)
 }
 
 text_local :: proc(user: rawptr, pt: ime.Point) -> (rl.Point,bool) {
 	ws := (^Workspace)(user)
 	if ws.app == nil || !ws.have_metrics {return {},false}
+	when QUERY_FIXTURE {query_calls[7] += 1}
 	return re.screen_to_window(ws.app.native,ws.metrics,pt)
 }
 

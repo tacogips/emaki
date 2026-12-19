@@ -114,6 +114,10 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 			fmt.eprintfln("workspace retention failed at step %d",s.revisit)
 		}
 		win.request_close(app.win)
+		if s.complete && !stopped_queries(ws) {
+			fmt.eprintln("workspace stopped IME query check failed")
+			s.complete = false
+		}
 		return false
 	}
 	if !s.entered {

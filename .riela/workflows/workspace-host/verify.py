@@ -110,7 +110,7 @@ def verify(base, log, prove):
             r'^WORKSPACE_HOST_CONSUMER_OK$', MTL_DEBUG_LAYER='1')
         exe = out / mode / 'workspace'
         exe.parent.mkdir()
-        run(log, ['odin', 'build', PKG+'/consumer', *flags, '-out:'+str(exe)])
+        run(log, ['odin', 'build', PKG+'/consumer', *flags, '-define:WORKSPACE_QUERY_FIXTURE=true', '-out:'+str(exe)])
         check_live(log, app, exe)
     run(log, [raven, 'quint', 'test', PKG+'/workspace.qnt', 'safe', '100', '60', '12345'],
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
