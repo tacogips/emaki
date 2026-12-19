@@ -9,6 +9,11 @@ MODELS = {'design-revision': 'gpt-6.2-sol', 'design': 'gpt-6.3-astra', 'design-r
           'implement': 'gpt-6.1-terra', 'test': 'gpt-6.1-terra', 'review': 'gpt-6.2-sol'}
 
 
+SCRATCH = ("Use the runner's private TMPDIR for disposable probes and unique filenames. "
+           "Leave cleanup to the runner. Do not issue deletion commands or shell cleanup traps. "
+           "Keep required evidence under Raven. Never delegate a refused operation. ")
+
+
 def worker_models(steps):
     if 'optimize' in steps:
         return dict(MODELS, optimize=MODELS['implement'])
@@ -116,7 +121,7 @@ def prepare(src, root):
         if ident == 'design':
             text += ('Continue from the current checkout. Inspect existing work and prior review findings. '
                      'Preserve a valid reviewed design and proofs when they still meet the requirements.\n')
-        prompt.write_text(codex_file_access(spec, text))
+        prompt.write_text(codex_file_access(spec, text) + "\n" + SCRATCH + "\n")
         write(path, spec)
     if 'design-revision' not in steps:
         split_design(target, graph)

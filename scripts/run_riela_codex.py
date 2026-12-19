@@ -11,9 +11,12 @@ import sys
 from pathlib import Path
 import subprocess
 import tempfile
+import time
+
+from riela_recovery import next_entry, session
 
 from odin_paths import build_dir
-from riela_codex import worker_models, write
+from riela_codex import SCRATCH, worker_models, write
 
 
 def scratch(checkout):
@@ -175,16 +178,30 @@ def job_environment(cwd, job, temp):
                 MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
 
 
-def run(root, name, checkout):
-    if not name or name in ('.', '..') or Path(name).name != name:
-        raise ValueError('invalid workflow name')
-    cwd = Path(checkout).resolve(strict=True)
-    definitions = root / 'definitions'
-    check_models(definitions / name)
-    job = root / name
-    job.mkdir(exist_ok=True)
-    with (job / 'lock').open('a') as lock, scratch(cwd) as temp:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+def retry_definitions(definitions, name, attempt):
+    """Refresh scratch guidance for jobs generated before recovery support."""
+    source = definitions / name
+    check_models(source)
+    dest = attempt / 'source' / name
+    if any(p.is_symlink() for p in source.rglob('*')):
+        raise ValueError('aliased recovery bundle')
+    shutil.copytree(source, dest)
+    graph = json.loads((dest / 'workflow.json').read_text())
+    for item in graph['nodes']:
+        node = json.loads((dest / item['nodeFile']).read_text())
+        if node.get('executionBackend') != 'codex-agent':
+            continue
+        prompt = (dest / node['promptTemplateFile']).resolve(strict=True)
+        if not prompt.is_relative_to(dest.resolve()):
+            raise ValueError('foreign recovery prompt')
+        text = prompt.read_text()
+        if SCRATCH not in text:
+            prompt.write_text(text + '\n' + SCRATCH + '\n')
+    return dest.parent
+
+
+def launch(definitions, name, cwd, job, entry, lock):
+    with scratch(cwd) as temp:
         env = job_environment(cwd, job, temp)
         prepare_dependencies(cwd, env)
         definitions = verification_bundle(definitions / name, cwd, job, env).parent
@@ -195,28 +212,71 @@ def run(root, name, checkout):
         if validation.returncode or not json.loads(validation.stdout)['valid']:
             raise ValueError(f'invalid workflow {name}')
         cmd[2] = 'run'
-        cmd.extend(['--entry-step', design_entry(definitions / name, cwd)])
+        cmd.extend(['--entry-step', entry])
         with (job / 'run.jsonl').open('x') as out, (job / 'stderr').open('w') as err:
             child = subprocess.Popen(cmd + ['--max-steps', '800', '--max-loop-iterations', '200',
-                                            '--output', 'jsonl'], cwd=cwd, env=env, stdout=out, stderr=err)
+                                            '--output', 'jsonl'], cwd=cwd, env=env, stdout=out, stderr=err, pass_fds=(lock.fileno(),))
             (job / 'pid').write_text(str(child.pid))
             print('started', name, child.pid, flush=True)
             code = child.wait()
         (job / 'exit').write_text(str(code))
-        if code:
-            raise RuntimeError(f'{name} exited with {code}')
-        confirm_acceptance(name, job / 'run.jsonl')
+
+
+def accepted(name, attempt):
+    result = attempt / 'exit'
+    if not result.exists() or result.read_text().strip() != '0':
+        return False
+    try:
+        confirm_acceptance(name, attempt / 'run.jsonl')
+    except ValueError:
+        return False
+    return True
+
+
+def run(root, name, checkout, follow=False):
+    if not name or name in ('.', '..') or Path(name).name != name:
+        raise ValueError('invalid workflow name')
+    cwd = Path(checkout).resolve(strict=True)
+    definitions = root / 'definitions'
+    check_models(definitions / name)
+    job = root / name
+    job.mkdir(exist_ok=True)
+    with (job / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if follow else fcntl.LOCK_NB))
+        logs = [p for p in (job / 'run.jsonl', *job.glob('retry.*/run.jsonl')) if p.is_file()]
+        if follow:
+            if not logs:
+                raise ValueError('no previous run to follow')
+            attempt = max(logs, key=lambda p: p.stat().st_mtime_ns).parent
+            session(name, attempt, cwd)  # reject a manifest for a different checkout
+        else:
+            if logs:
+                raise FileExistsError('run exists, use --follow-existing')
+            attempt = job
+            launch(definitions, name, cwd, attempt, design_entry(definitions / name, cwd), lock)
+        delay = 15
+        while not accepted(name, attempt):
+            with scratch(cwd) as temp:
+                entry = next_entry(name, attempt, cwd, job_environment(cwd, attempt, temp))
+            print('retry', name, entry, 'after', attempt, flush=True)
+            time.sleep(delay)
+            delay = min(300, delay * 2)
+            attempt = Path(tempfile.mkdtemp(prefix='retry.', dir=job))
+            launch(retry_definitions(definitions, name, attempt), name, cwd, attempt, entry, lock)
+        print('accepted', name, attempt, flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('manifest', type=Path)
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--follow-existing', action='store_true',
+                        help='wait for an existing runner and reconcile its last attempt')
     args = parser.parse_args()
     root = args.manifest.resolve().parent
     jobs = json.loads(args.manifest.read_text())
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        results = [pool.submit(run, root, name, path) for name, path in jobs.items()]
+        results = [pool.submit(run, root, name, path, args.follow_existing) for name, path in jobs.items()]
         for result in results:
             result.result()
 

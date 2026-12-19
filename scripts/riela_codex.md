@@ -60,5 +60,21 @@ attempt under `<run>/<workflow>/verification/attempt.*/`. Match the log to
 the command, exit status, missing cases and SHA-256 recorded in `result.json`.
 The scratch copy at `$TMPDIR/verify.log` disappears on exit. Imported
 workflows keep their original verification commands and log policies.
-Check current processes and Riela session status before retrying a stopped job.
-Use `python3 -B scripts/test_riela_codex.py` for local regression tests.
+## Interrupted runs
+
+The runner keeps the original attempt and puts later attempts in separate
+`retry.*` directories under the same workflow. Each gets fresh scratch.
+To supervise an existing manifest after a launcher interruption, run
+`python3 -B scripts/run_riela_codex.py "$root/jobs.json" --follow-existing`.
+This waits for the job lock. Use the same checkout and original definitions.
+
+The runner checks the local Riela execution lock before querying session
+status. It waits during active execution, suspension and transient status
+failures. A stale running session must be unowned on two consecutive checks.
+Cancellation stops that job. Failed or incomplete results restart at Sol
+design revision or review, with delays from 15 seconds to five minutes.
+Fresh verification and approval are mandatory for every replacement session.
+A changed checkout, invalid definition or mismatched session requires inspection.
+
+Run `python3 -B scripts/test_riela_codex.py` and
+`python3 -B scripts/test_riela_recovery.py` for local regression tests.

@@ -24,11 +24,11 @@ def legacy_workflow(source, dest):
 
 
 class Fallback(unittest.TestCase):
-    def test_direct_launch_uses_ember(self):
+    def test_direct_launch_uses_assigned_profile(self):
         for path in Path(".riela/workflows").glob("*/nodes/node-*.json"):
             node = json.loads(path.read_text())
             if node.get("id") in ("implement", "test") and node.get("model"):
-                if path.parents[1].name == "reader-interrupt":
+                if path.parents[1].name in ("reader-interrupt", "pdf-bridge"):
                     self.assertEqual((node["executionBackend"], node["model"], node.get("effort")),
                                      ("codex-agent", "gpt-6.1-terra", "medium"))
                     continue

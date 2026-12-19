@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-from riela_codex import MODELS, split_design, write
+from riela_codex import MODELS, SCRATCH, split_design, write
 
 TASKS = {
     'bukko-book-chat': (
@@ -190,7 +190,7 @@ def generate(repo, root):
             else:
                 result = 'Return only JSON {"payload":{"summary":"work and evidence"}}.'
             (dest / file).write_text(f'{TASKS[repo]}\nRead applicable AGENTS.md and use project skills. '
-                f'No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. '
+                f'{SCRATCH}No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. '
                 f'Create the evidence directory {evidence} under the checkout if absent. '
                 f'{evidence_instruction(ident)}{instruction}{PROMPTS[ident]}\n{result}\n')
         else:
