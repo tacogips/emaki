@@ -203,6 +203,17 @@ class CodexProfile(unittest.TestCase):
         for repo in TASKS:
             check_models(self.root / generate(repo, self.root))
 
+    def test_pdf_window_rejects_missing_consumer_before_running_proofs(self):
+        program = CHECKS['pdf-window'][-1]
+        with patch.object(subprocess, 'check_output') as verify, patch.object(
+                subprocess, 'run', side_effect=subprocess.CalledProcessError(1, 'odin')
+        ) as compile_api:
+            with self.assertRaises(subprocess.CalledProcessError):
+                exec(program, {})
+            compile_api.assert_called_once_with(
+                ['odin', 'check', 'tests/pdf_window_api', '-vet'], check=True)
+            verify.assert_not_called()
+
     def test_pdf_window_requires_both_bridge_verdicts_and_native_tests(self):
         program = CHECKS['pdf-window'][-1]
         for verdicts in ((False,), (True, False), (True, True)):
@@ -212,10 +223,13 @@ class CodexProfile(unittest.TestCase):
                 if not all(verdicts):
                     with self.assertRaisesRegex(SystemExit, 'evidence rejected'):
                         exec(program, {})
-                    native.assert_not_called()
+                    native.assert_called_once_with(
+                        ['odin', 'check', 'tests/pdf_window_api', '-vet'], check=True)
                 else:
                     exec(program, {})
-                    self.assertEqual([c.args[0][-1] for c in native.call_args_list],
+                    self.assertEqual(native.call_args_list[0].args[0],
+                                     ['odin', 'check', 'tests/pdf_window_api', '-vet'])
+                    self.assertEqual([c.args[0][-1] for c in native.call_args_list[1:]],
                                      ['test:pdf-window', 'test:rich-editor'])
                     self.assertTrue(all(c.kwargs['check'] for c in native.call_args_list))
                 self.assertEqual(verify.call_count, len(verdicts))

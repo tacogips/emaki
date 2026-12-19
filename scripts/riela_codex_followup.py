@@ -16,7 +16,12 @@ TASKS = {
         'real Metal offscreen rendering of a PDF alongside editable text using the production path. '
         'Use existing bridge fixtures and extend Lean and Quint for new lifetime decisions. '
         'Keep this work in the Emaki checkout, no dependency changes or external services. '
-        'Add a focused mise task test:pdf-window. Check source and logs for actual results.'),
+        'Keep a public consumer in tests/pdf_window_api that type-checks a call to '
+        'pdf_bridge.run_window with the caller-owned provider. First run odin check '
+        'tests/pdf_window_api -vet. If it fails, complete the production integration '
+        'before running broad suites. A stub or a compile-only consumer cannot demonstrate '
+        'the rendering path. Have test:pdf-window exercise real rendering and teardown. '
+        'Check source and logs for actual results.'),
 
     'music-things': 'Audit and fix real-time transport, scheduler and ring boundary behavior after the pitch ports. Test zero-frame deferral and phase continuity with independent fixtures.',
     'hako': 'Audit and improve Japanese short-query recall and ranking for one and two characters. Cover reopen and concurrent consumers. Keep the pinned SQLite FTS5 dependency and avoid LGPL additions.',
@@ -33,6 +38,7 @@ CHECKS = {
     'pdf-window': ['mise', 'exec', '--', 'python', '-B', '-c', """
 import json
 import subprocess
+subprocess.run(['odin', 'check', 'tests/pdf_window_api', '-vet'], check=True)
 for flags in (['--prove'], []):
     evidence = subprocess.check_output(
         ['python', '-B', '.riela/workflows/pdf-bridge/verify.py', *flags], text=True)
