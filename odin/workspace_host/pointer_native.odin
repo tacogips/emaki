@@ -71,10 +71,11 @@ pointer_selector :: proc "c" (self: rawptr, sel: NS.SEL, event: ^AK.Event) {
 	if lost && app.host.child_cap.active {
 		queue_terminal(ws,{},-1,true)
 		drain_pointer(ws,now)
-		if phase == .Move {return}
+		return
 	}
 	if hover && app.host.child_cap.active {return}
 	if phase == .Down {
+		if app.host.child_cap.active {return}
 		if app.host.next_token == 0 || app.host.next_token == max(u64) {fail(ws,.Limit);return}
 		p.token = app.host.next_token
 		app.host.next_token += 1
