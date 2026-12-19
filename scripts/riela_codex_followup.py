@@ -14,12 +14,14 @@ TASKS = {
     'raven': 'Make original proof success mandatory before a mutation can count as detected. Require the intended theorem failure. Cover timeout and unrelated failure, and verify stage9 budget reporting.',
     'ign-template': 'Check generated odin-v1 projects for hashed checkout build isolation, Raven home use and package boundary instructions. Fix gaps and add a focused generated-project regression.',
     'mise-darwin': 'Check build storage configuration for Raven and Odin on a clean HOME. Cover paths with spaces and absence of accidental ~/builds. Test in a disposable directory without applying dotfiles.',
-    'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Preserve all other providers and never contact paid services from tests.',
+    'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
     'ign-template': ['ign', 'template', 'check', './odin-v1', '-v'],
     'mise-darwin': ['mise', 'exec', 'python@3.13', '--', 'python', '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_builds_storage.py'],
-    'riela': ['swift', 'test', '--filter', 'gatewayAdapterPreservesCLIExecutionControls'],
+    'riela': ['swift', 'test', '--no-parallel', '--filter',
+              'gatewayAdapterPreservesCLIExecutionControls|gatewayAdapterForwardsCodexModelAndEffort|'
+              'gatewayAdapterSurfacesCodexFailureAfterForwarding'],
 }
 ROUTES = {
     'design': ('design-review',),
@@ -47,7 +49,20 @@ with log.open('w') as f:
     if cmd[:2]==['swift','test']:
         cmd.extend(['--scratch-path',str(log.parent/'swift-build')])
     code=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT).returncode
-print(json.dumps(dict(passed=code==0,exitCode=code,log=str(log))))
+missing=[]
+if code==0 and cmd[:2]==['swift','test'] and base.name=='odin-followup-riela':
+    lines=log.read_text().splitlines()
+    for name,cases in [('gatewayAdapterPreservesCLIExecutionControls',0),
+                       ('gatewayAdapterForwardsCodexModelAndEffort',15),
+                       ('gatewayAdapterSurfacesCodexFailureAfterForwarding',3)]:
+        prefix='Test '+name+'('
+        suffix=(' with '+str(cases)+' test cases' if cases else '')+' passed after '
+        if not any(prefix in line and ')'+suffix in line for line in lines):
+            missing.append(name)
+    if missing:
+        with log.open('a') as f:
+            print('Missing successful Swift tests:', *missing, file=f)
+print(json.dumps(dict(passed=code==0 and not missing,exitCode=code,log=str(log),missing=missing)))
 """
 
 

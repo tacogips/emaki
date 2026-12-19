@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from riela_codex import prepare, write
-from riela_codex_followup import TASKS, VERIFY, generate
+from riela_codex_followup import CHECKS, TASKS, VERIFY, generate
 from run_riela_codex import design_entry, check_models, confirm_acceptance, prepare_dependencies, scratch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -198,6 +198,25 @@ class CodexProfile(unittest.TestCase):
         write(graph, data)
         with self.assertRaisesRegex(ValueError, 'design route'):
             check_models(dest)
+
+    def test_swift_zero_exit_requires_matrix_and_failure_cases(self):
+        swift = self.root / 'swift'
+        swift.write_text('#!/bin/sh\nprintf "%s" "$TRANSCRIPT"\n')
+        swift.chmod(0o700)
+        rows = [
+            'Test gatewayAdapterPreservesCLIExecutionControls() passed after 0.01 seconds.',
+            'Test gatewayAdapterForwardsCodexModelAndEffort(model:effort:) with 15 test cases passed after 0.01 seconds.',
+            'Test gatewayAdapterSurfacesCodexFailureAfterForwarding(model:) with 3 test cases passed after 0.01 seconds.',
+        ]
+        for row in rows:
+            self.assertIn(row.split('(')[0].split()[1], CHECKS['riela'][-1])
+        for observed in ([], rows[:1], rows[:2], [rows[0], rows[1].replace('15', '14'), rows[2]], rows):
+            result = subprocess.check_output(
+                [sys.executable, '-c', VERIFY, str(self.root / 'odin-followup-riela'), *CHECKS['riela']],
+                env=dict(os.environ, TMPDIR=str(self.root), PATH=str(self.root), TRANSCRIPT='\n'.join(observed)))
+            data = json.loads(result)
+            self.assertEqual(data['exitCode'], 0)
+            self.assertEqual(data['passed'], observed == rows)
 
     def test_command_exit_determines_pass(self):
         for code in (0, 1, 124):
