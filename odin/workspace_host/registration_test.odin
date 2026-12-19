@@ -35,37 +35,130 @@ visibility_matches_decision :: proc(t: ^testing.T) {
 	testing.expect_value(t,b.lease_debt,0)
 }
 
-@(test)
-stroke_and_cancel :: proc(t: ^testing.T) {
-	ws: Workspace
-	specs := [1]Pane_Spec{{kind=.Draw,title="Draw",width=strip.proportion(1,2)}}
-	if !testing.expect_value(t,init(&ws,{},specs[:]),Error.None) {return}
-	defer testing.expect_value(t,destroy(&ws),Error.None)
-	app: sw.App
+pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind) -> bool {
+	specs := [1]Pane_Spec{{kind=kind,title="Pointer",width=strip.proportion(1,2),doc_text="select this document text"}}
+	if !testing.expect_value(t,init(ws,{},specs[:]),Error.None) {return false}
 	h := &app.host
 	env := sw.Env{text={make=test_text,destroy=test_drop_text}}
-	if !testing.expect_value(t,sw.host_init(h,env,strip_config()),sw.Host_Status.Ok) {return}
-	defer {
-		sw.host_close(h)
-		testing.expect(t,sw.host_destroy(h))
-		ws.attached,ws.app = false,nil
-	}
+	if !testing.expect_value(t,sw.host_init(h,env,strip_config()),sw.Host_Status.Ok) {return false}
 	m := sw.Metrics_In{width=960,height=600,scale=1,pixel_w=960,pixel_h=600,revision=1}
 	sw.host_resize(h,m,0)
-	if !testing.expect_value(t,attach(&ws,&app,0),Error.None) {return}
+	if !testing.expect_value(t,attach(ws,app,0),Error.None) {return false}
 	b := ws.boxes[0]
 	h.recs[0].ops.draw = nil // real strip layout and input, no GPU needed
 	sw.host_focus(h,true,0)
 	ws.have_metrics = true
 	ws.frame = {valid=true,seq=1,slot=-1}
 	attempt,idx := sw.host_begin_attempt(h,0,1,m)
-	if !testing.expect(t,attempt == .Go) {return}
+	if !testing.expect(t,attempt == .Go) {return false}
 	testing.expect(t,sw.host_encoded(h,idx))
 	sw.host_end_attempt(h,0)
 	sw.host_reconcile(h,1)
 	if h.lc.slots[idx].state == .Submitted {_ = sw.host_complete(h,idx,h.lc.slots[idx].inc,true)}
-	frame_end(&ws)
-	if !testing.expect(t,ws.published && b.has_placement) {return}
+	frame_end(ws)
+	if !testing.expect(t,ws.published && b.has_placement) {return false}
+	return true
+}
+
+drop_pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App) {
+	h := &app.host
+	if h.owner == h {
+		sw.host_close(h)
+		testing.expect(t,sw.host_destroy(h))
+	}
+	ws.attached,ws.app = false,nil
+	testing.expect_value(t,destroy(ws),Error.None)
+}
+
+@(test)
+document_cancel_during_close :: proc(t: ^testing.T) {
+	for withheld in ([2]bool{false,true}) {
+		for inspect_return in ([2]bool{true,false}) {
+			ws: Workspace
+			app: sw.App
+			defer drop_pointer_fixture(t,&ws,&app)
+			if !pointer_fixture(t,&ws,&app,.Document) {return}
+			h,b := &app.host,ws.boxes[0]
+			at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+			if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+			_ = route_pointer(&ws,{phase=.Move,pos=at+{65,0},any_button=true},2)
+			if !testing.expect(t,h.child_cap.active && b.doc_drag && ws.st.held == 1) {return}
+			if withheld {h.recs[0].ops.event = nil}
+			if inspect_return {
+				ws.closed = true
+				_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
+				sw.host_close(h)
+				testing.expect(t,!h.busy && !h.child_cap.active && b.doc_drag == withheld)
+				testing.expect(t,ws.st.callback_borrow.kind == (0 if withheld else 7))
+				testing.expect(t,ws.st.authorization.kind == (7 if withheld else 0))
+				drain_pointer(&ws,3)
+			} else {
+				close(&ws)
+			}
+			testing.expect(t,ws.st.stopped && !b.doc_drag && !h.child_cap.active && b.capture_token == 0)
+			testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.authorization.kind == 0)
+			testing.expect(t,ws.failed == withheld && ws.first_err == (.Component if withheld else .None))
+			drain_pointer(&ws,4)
+			testing.expect(t,!route_pointer(&ws,{phase=.Up,pos=at},5) && ws.st.held == 0)
+		}
+	}
+}
+
+Close_Probe :: struct {
+	withheld, confirmed, nested: bool,
+	cancels: int,
+}
+
+// Reenter after the installed child has answered Down, before strip applies
+// the reply. host_leave must cancel under the original Down borrow.
+close_after_down :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
+	b := (^Pane_Box)(user)
+	ws := b.ws
+	p := (^Close_Probe)(context.user_ptr)
+	reply := pane_event(id,user,event)
+	if ev,ok := event.(sw.Pointer_Event); ok && ev.phase == .Down {
+		p.confirmed = b.doc_drag && ws.st.held == 1 && ws.st.callback_borrow.kind == 6
+		if p.withheld {ws.app.host.recs[0].ops.event = nil}
+		close(ws)
+		p.confirmed = p.confirmed && ws.app.host.pend_close && ws.st.authorization.kind == 7
+	} else if _,cancel := event.(sw.Cancel_Event); cancel {
+		p.cancels += 1
+		p.nested = ws.st.callback_borrow.kind == 6 && ws.st.authorization.kind == 0 &&
+		           ws.pointer.driving && !b.doc_drag && !ws.app.host.child_cap.active
+	}
+	return reply
+}
+
+@(test)
+document_close_under_down :: proc(t: ^testing.T) {
+	for withheld in ([2]bool{false,true}) {
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Document) {return}
+		h,b := &app.host,ws.boxes[0]
+		probe := Close_Probe{withheld=withheld}
+		h.recs[0].ops.event = close_after_down
+		at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+		{
+			context.user_ptr = &probe
+			_ = route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)
+		}
+		testing.expect(t,probe.confirmed && h.cnt.child_cancels == 1)
+		testing.expect(t,probe.cancels == (0 if withheld else 1) && probe.nested == !withheld)
+		testing.expect(t,ws.closed && ws.st.stopped && !b.doc_drag && !h.child_cap.active)
+		testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.authorization.kind == 0)
+		testing.expect(t,ws.failed == withheld && ws.first_err == (.Component if withheld else .None))
+	}
+}
+
+@(test)
+stroke_and_cancel :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Draw) {return}
+	h,b := &app.host,ws.boxes[0]
 	count := len(drawing.shapes(&b.doc))
 	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
 	hidden := pane_event(b.host_id,b,sw.Pointer_Event{phase=.Down,window={b.body_clip.x-1,at.y}})
