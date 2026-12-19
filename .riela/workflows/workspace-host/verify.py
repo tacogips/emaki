@@ -82,6 +82,11 @@ def verify(base, log, prove):
         tmp.write_text(json.dumps(inputs))
         tmp.replace(stamp)
         return
+    extension = out / 'StripReturn.lean'
+    extension.write_bytes((ROOT / source).read_bytes() +
+                          (ROOT / PKG / 'proofs/StripReturn.lean').read_bytes())
+    run(log, [raven, 'lean', 'prove', str(extension)],
+        r'^axiom audit ok: ' + re.escape(str(extension)) + r' .*\b276 theorems\b')
     for name in ('implementation.md', 'tests.md', 'design-review.md'):
         if not (ROOT / PKG / name).read_text().strip():
             raise ValueError('missing ' + name)
