@@ -203,6 +203,26 @@ class CodexProfile(unittest.TestCase):
         for repo in TASKS:
             check_models(self.root / generate(repo, self.root))
 
+    def test_pdf_window_requires_both_bridge_verdicts_and_native_tests(self):
+        program = CHECKS['pdf-window'][-1]
+        for verdicts in ((False,), (True, False), (True, True)):
+            with self.subTest(verdicts=verdicts), patch.object(
+                    subprocess, 'check_output', side_effect=[json.dumps({'passed': v}) for v in verdicts]
+            ) as verify, patch.object(subprocess, 'run') as native:
+                if not all(verdicts):
+                    with self.assertRaisesRegex(SystemExit, 'evidence rejected'):
+                        exec(program, {})
+                    native.assert_not_called()
+                else:
+                    exec(program, {})
+                    self.assertEqual([c.args[0][-1] for c in native.call_args_list],
+                                     ['test:pdf-window', 'test:rich-editor'])
+                    self.assertTrue(all(c.kwargs['check'] for c in native.call_args_list))
+                self.assertEqual(verify.call_count, len(verdicts))
+                self.assertEqual(verify.call_args_list[0].args[0][-1], '--prove')
+                if len(verdicts) == 2:
+                    self.assertNotIn('--prove', verify.call_args_list[1].args[0])
+
     def test_foreign_model_or_approval_bypass_rejected(self):
         dest = self.root / generate('soko', self.root)
         node = dest / 'nodes/node-review.json'
