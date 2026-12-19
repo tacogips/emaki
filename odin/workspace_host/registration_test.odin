@@ -234,3 +234,91 @@ test_text :: proc(_: rawptr, _: string, _: f64, _: [4]f32, _: [2]f64) -> (sw.Tex
 }
 
 test_drop_text :: proc(_: rawptr, _: ^gtext.Sprite) {}
+
+Resize_Probe :: struct {
+	withheld, deferred, pinned: bool,
+	observed, delivered: int,
+}
+
+resize_after_down :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
+	b := (^Pane_Box)(user)
+	ws := b.ws
+	h := &ws.app.host
+	p := (^Resize_Probe)(context.user_ptr)
+	if ev,ok := event.(sw.Pointer_Event); ok && ev.phase == .Down {
+		reply := pane_event(id,user,event)
+		workspace_resize(nil,ws.app,{width=900,height=600,scale=1,pixel_w=900,pixel_h=600,revision=2})
+		a := ws.st.authorization
+		p.deferred = h.pend_resize != nil && h.metrics.width == 960 && h.child_cap.active &&
+		             h.child_cap.id == id && h.child_cap.token == ev.token && reply.capture == .Acquire &&
+		             a.kind == 7 && a.key == 1 && a.token == ev.token && a.interval == b.capture_interval
+		return reply
+	}
+	if ev,cancel := event.(sw.Cancel_Event); cancel {
+		p.observed += 1
+		a := ws.st.authorization
+		// Inject permission at the adapter boundary. Strip has already
+		// removed the record of capture, but still owns its registration.
+		pane_destroy_cb(id,b)
+		pane_destroy_cb(id,b)
+		early := dec.apply(&ws.st,.endTerminalScope,a.key,0,a.token,a.interval)
+		p.pinned = !h.child_cap.active && h.busy && h.metrics.width == 900 && a.token == ev.token &&
+		           !early.terminal_missing && ws.st.authorization == a && ws.st.callback_borrow.kind == 6 &&
+		           b.doc_drag && b.lease_debt == 0 && ws.dec_storage[0].permitted && ws.destroys == 0
+		reply: sw.Reply
+		if !p.withheld {
+			reply = pane_event(id,user,event)
+			if reply.handled {p.delivered += 1}
+			duplicate := pane_event(id,user,event)
+			p.pinned = p.pinned && !duplicate.handled && !b.doc_drag
+		}
+		_ = dec.apply(&ws.st,.unwindCallback,a.key,0,a.token,a.interval)
+		_ = dec.apply(&ws.st,.unwindCallback,a.key,1,a.token+1,a.interval)
+		p.pinned = p.pinned && ws.st.callback_borrow.kind == 6 && ws.destroys == 0
+		return reply
+	}
+	return pane_event(id,user,event)
+}
+
+@(test)
+document_resize_under_down :: proc(t: ^testing.T) {
+	for withheld in ([2]bool{false,true}) {
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Document) {return}
+		h,b := &app.host,ws.boxes[0]
+		app.cfg.user = &ws
+		probe := Resize_Probe{withheld=withheld}
+		h.recs[0].ops.event = resize_after_down
+		input := sw.Pointer_In{phase=.Down,pos={b.body_clip.x+30,b.body_clip.y+16},token=1,click_count=1}
+		ws.pointer.driving = true
+		begin_pointer(&ws,input)
+		{
+			context.user_ptr = &probe
+			testing.expect(t,sw.host_pointer(h,input,1))
+		}
+		testing.expect(t,probe.deferred && probe.pinned && probe.observed == 1)
+		testing.expect(t,probe.delivered == (0 if withheld else 1))
+		testing.expect(t,ws.destroys == 0 && ws.st.callback_borrow.kind == 6 && !h.busy)
+		// Retire the injected registration's callbacks before exact unwind.
+		h.recs[0].ops = {}
+		h.recs[0].user = nil
+		finish_pointer(&ws)
+		ws.pointer.driving = false
+		if withheld {
+			a := ws.st.authorization
+			if !testing.expect(t,a.kind == 7 && dec.blocked(&ws.st) && ws.boxes[0] == b && ws.destroys == 0) {return}
+			testing.expect(t,b.doc_drag && !ws.failed)
+			expire_terminal(&ws,a)
+			testing.expect(t,ws.failed && ws.st.stopped && ws.first_err == .Component && !b.doc_drag)
+			testing.expect(t,ws.destroys == 0 && ws.st.callback_borrow.kind == 7)
+			expire_terminal(&ws,a)
+			finish_pointer(&ws)
+		}
+		drain_pointer(&ws,2)
+		service_retirements(&ws)
+		testing.expect(t,ws.failed == withheld && ws.destroys == 1 && ws.boxes[0] == nil)
+		testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.authorization.kind == 0)
+	}
+}
