@@ -19,6 +19,8 @@ import rp "../../rich_paint"
 Surface :: struct {
 	host:           ^dh.Host,
 	providers:      Providers,
+	// Immutable styling policy for a logical line, evaluated on cold layout only.
+	line_foreground: proc(display: string) -> rl.Color,
 	layout:         Layout,
 	painter:        rp.Painter,
 	draw:           Draw,
@@ -159,6 +161,11 @@ surface_resize :: proc(s: ^Surface, width, height: i32, scale: f32) -> Error {
 	// retired by set_viewport below. The retained per-line plans (keyed by
 	// logical inputs and logical width) stay reusable on the next cold
 	// prepare; a scale-only change needs no reshaping.
+	// A collapsed viewport cannot be configured, but must still revoke
+	// the last row ticket so external consumers cannot hit stale geometry.
+	if s.has_metrics && s.width > 0 && s.height > 0 && (width == 0 || height == 0) {
+		if dh.invalidate_rows(s.host) != .None {return .Host}
+	}
 	geometry_changed := s.has_metrics && (s.width != width || s.scale != scale)
 	s.width, s.height, s.scale, s.has_metrics = width, height, scale, true
 	s.prepared = false

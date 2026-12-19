@@ -7,6 +7,7 @@ import sw "../strip_window"
 import dec "./decision"
 
 TEARDOWN_FIXTURE :: #config(WORKSPACE_TEARDOWN_FIXTURE,false)
+teardown_trace :: fmt.eprintfln
 
 // Record the one outstanding Draw ticket alongside Document's input.
 // The Gekko completion barrier precedes close; strip retirement follows it.
@@ -73,6 +74,7 @@ teardown_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	for s,i in draw.slots {
 		if !s.active || s.sequence != frame.sequence {continue}
 		p.seq,p.inc,p.slot = s.sequence,s.incarnation,i
+		fmt.eprintfln("WORKSPACE_OBS draw seq=%d inc=%d slot=%d id=%d",s.sequence,s.incarnation,i,draw.host_id)
 		observe_step(p,2,held_at_close(ws) && draw.lease_debt == 1 && p.inc != 0)
 		if p.discard {win.request_close(w)}
 		break
@@ -86,6 +88,7 @@ teardown_disposition :: proc(user: rawptr, seq: u32, committed: bool) {
 	p := probe_of(ws)
 	if p.seq == 0 {return}
 	gpu := win.gpu_snapshot(app.win)
+	fmt.eprintfln("WORKSPACE_OBS disposition seq=%d committed=%v submitted=%d",seq,committed,gpu.submitted)
 	observe_step(p,3,seq == p.seq && committed == !p.discard && held_at_close(ws) &&
 	             gpu.submitted == (seq if committed else seq-1))
 	if committed {win.request_close(app.win)}

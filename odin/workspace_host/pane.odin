@@ -9,6 +9,7 @@ import paths "../../vendor/gekko/paths"
 import dec "./decision"
 import editor "../editor"
 import editor_scene "../editor_scene"
+import native_doc "../document_host/native"
 import doc_host "../document_host"
 import rich_editor "../rich_editor"
 import rich_paint "../rich_paint"
@@ -105,9 +106,8 @@ Pane_Box :: struct {
 	doc_host:   doc_host.Host,
 	doc_ready:  bool,
 	doc_source_text: string, // owned copy
-	doc_scroll: f32,
+	doc_surface: native_doc.Surface,
 	doc_drag:   bool,
-	doc_anchor: uint,
 
 	// Rich
 	panel:      rich_editor.Panel,
@@ -184,7 +184,10 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			b.code_ready = false
 		}
 	case .Document:
+		rich_destroy_painters(b)
 		if b.doc_ready {
+			context.allocator = a
+			_ = native_doc.surface_destroy(&b.doc_surface)
 			doc_host.host_destroy(&b.doc_host)
 			b.doc_ready = false
 		}
@@ -198,12 +201,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			_ = rich_editor.bridge_destroy(&b.bridge)
 			b.bridge_up = false
 		}
-		for i in 0 ..< 2 {
-			if b.rp_ready[i] {
-				_ = rich_paint.painter_destroy(&b.rich_painters[i])
-				b.rp_ready[i] = false
-			}
-		}
+		rich_destroy_painters(b)
 		if b.panel_ready {
 			_ = rich_editor.destroy(&b.panel)
 			b.panel_ready = false
@@ -231,6 +229,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 		i := b.spec_index
 		if p.permission[i] != 1 || b.lease_debt != 0 || !b.destroyed || b.host_id != p.ids[i] {p.bad = true}
 		p.destroyed[i] += 1
+		teardown_trace("WORKSPACE_OBS destroy index=%d id=%d debt=%d",i,b.host_id,b.lease_debt)
 	}
 	free(b, a)
 }
@@ -300,6 +299,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 	case .Code:
 		if b.code_ready {editor_scene.adapter_pointer_cancel(&b.adapter,&b.eng,code_shaper(b),&b.ui_win)}
 	case .Document:
+		b.doc_surface.has_anchor = false
 	}
 	b.doc_drag = false
 }
@@ -345,6 +345,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	when TEARDOWN_FIXTURE {
 		p := probe_of(ws)
 		p.permission[b.spec_index] += 1
+		teardown_trace("WORKSPACE_OBS permission index=%d id=%d",b.spec_index,id)
 		if p.step != 9 || !ws.app.up_tp || p.ids[b.spec_index] != id || dec.blocked(&ws.st) {p.bad = true}
 	}
 	when STARTUP_FIXTURE {ws.startup.permissions[b.spec_index] += 1}
@@ -444,6 +445,23 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 
 // Record the reservation before prepare. Its incarnation survives local
 // settlement so the same pane cannot pin twice during a single attempt.
+// The strip defers capacity pressure before composing. Once a visible pane
+// has a reservation, missing a ticket must roll back the entire attempt.
+// Let host_begin_attempt retire earlier custom operations before closing.
+pin_for_draw :: proc(b: ^Pane_Box, phys: int) -> ^Ticket_Slot {
+	if slot := ticket_pin(b,phys,true); slot != nil {return slot}
+	ws := b.ws
+	key := ws.dec_keys[b.spec_index]
+	ws.render_fault = {key=key, id=b.host_id, slot=phys, sequence=ws.frame.seq,
+	                   occupancy=dec.debt(dec.pane_of(&ws.st,key))}
+	if ws.app != nil && phys >= 0 && phys < len(ws.app.host.lc.slots) {
+		ws.render_fault.incarnation = ws.app.host.lc.slots[phys].inc
+	}
+	if !ws.failed {ws.first_err = .Render}
+	ws.failed = true
+	return nil
+}
+
 ticket_pin :: proc(b: ^Pane_Box, phys: int, clip_nonempty: bool) -> ^Ticket_Slot {
 	ws := b.ws
 	if phys < 0 || phys >= len(b.slots) || ws.app == nil || !ws.frame.valid || !clip_nonempty {return nil}
@@ -506,6 +524,7 @@ ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
 		p := probe_of(b.ws)
 		if p.seq != 0 && b.spec_index == 1 {
 			p.retired += 1
+			teardown_trace("WORKSPACE_OBS retire seq=%d inc=%d slot=%d id=%d result=%v",s.sequence,s.incarnation,s.phys,b.host_id,outcome)
 			observe_step(p,9,s.sequence == p.seq && s.incarnation == p.inc && s.phys == p.slot &&
 			             b.lease_debt == 0 && b.ws.destroys == 0 && b.ws.app.up_tp &&
 			             outcome == (.Discard if p.discard else .Success))

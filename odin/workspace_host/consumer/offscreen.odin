@@ -15,7 +15,7 @@ import sc "emaki:sprite_cache"
 import sw "emaki:strip_window"
 import host "emaki:workspace_host"
 
-capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, now: u64) -> (pixels: []u8, ok: bool) {
+capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, now: u64, hold: ^int = nil) -> (pixels: []u8, ok: bool) {
 	NS.scoped_autoreleasepool()
 	app := ws.app
 	h := &app.host
@@ -40,7 +40,7 @@ capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, n
 	ws.frame.slot = idx
 	// Intermediate animation frames still run the complete GPU lifecycle.
 	// Only the settled frame needs a full-size CPU readback.
-	sample := !h.anim
+	sample := !h.anim && hold == nil
 	if !sw.host_encode_slot(h,idx,app.renderer,&app.tp,cmd,pass,target) ||
 	   (sample && gt.stage_bgra(&k,size) != .Ok) || !sw.host_encoded(h,idx) {
 		sw.host_encode_failed(h,idx)
@@ -65,6 +65,11 @@ capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, n
 		st = gt.poll(&k)
 	}
 	sw.host_reconcile(h,seq)
+	// Hold only the terminal observation. The GPU has already finished.
+	if hold != nil && st == .Ok {
+		hold^ = idx
+		return nil, true
+	}
 	if sw.host_complete(h,idx,inc,st == .Ok) != .Done || st != .Ok {return nil, false}
 	if !sample {return nil, true}
 	px, result := gt.take_bgra(&k)

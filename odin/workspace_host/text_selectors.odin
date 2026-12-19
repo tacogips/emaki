@@ -100,7 +100,7 @@ client_exit :: proc(w: ^win.Window) {
 	ws := (^Workspace)(app.cfg.user)
 	if ws != nil && ws.app == app {
 		service_text_client(ws)
-		if !ws.closed && !ws.failed {sw.timer_ensure(app)}
+		if !ws.closed && !ws.failed {service_ensure(ws)}
 	}
 	win.dispatch_end(w)
 }

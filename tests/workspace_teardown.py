@@ -15,13 +15,45 @@ def accepted(mode, stdout, stderr):
         rb"steps=10 cancels=1 retired=1 checks=2 released=5\n", stdout)
     if not line or line[1] != mode.encode():
         return False
-    seq, submitted, finished = map(int, line.groups()[1:])
-    if submitted != finished or seq != submitted + (mode == "discard"):
+    seq, submitted, finished = line.groups()[1:]
+    if any(len(n) > 10 or int(n) > 0xffffffff for n in (seq, submitted, finished)):
         return False
-    return bool(re.search(rb"^.*teardown\[\d+:\d+\] Metal API Validation Enabled$", stderr, re.M)
-                and not re.search(rb"failed assertion|command buffer error|metal validation error|"
-                                  rb"GPU (fault|hang|timeout|error)|teardown order failure|"
-                                  rb"strip-window:|bad = true", stderr, re.I))
+    if submitted != finished or int(seq) != int(submitted) + (mode == "discard"):
+        return False
+    # The marker is only a summary. Require independent observations from
+    # the encode, disposition, retirement, per-pane callbacks and run return.
+    rows = stderr.splitlines()
+    if len(rows) != 16 or not re.fullmatch(
+            rb".*teardown\[\d+:\d+\] Metal API Validation Enabled", rows[0]):
+        return False
+    draw = re.fullmatch(
+        rb"WORKSPACE_OBS draw seq=(\d+) inc=([1-9]\d{0,19}) slot=([01]) id=(\d+)", rows[1])
+    if not draw or draw[1] != seq or int(draw[2]) >= 2**64:
+        return False
+    committed, outcome = (b"true", b"Success") if mode == "commit" else (b"false", b"Discard")
+    if rows[2] != b"WORKSPACE_OBS disposition seq=%s committed=%s submitted=%s" % (seq, committed, submitted):
+        return False
+    if rows[3] != b"WORKSPACE_OBS retire seq=%s inc=%s slot=%s id=%s result=%s" % (*draw.groups(), outcome):
+        return False
+    permitted, destroyed = {}, set()
+    for row in rows[4:14]:
+        grant = re.fullmatch(rb"WORKSPACE_OBS permission index=([0-4]) id=(0|[1-9]\d{0,19})", row)
+        if grant:
+            index, pane = grant.groups()
+            if index in permitted or pane in permitted.values() or int(pane) >= 2**64:
+                return False
+            permitted[index] = pane
+            continue
+        release = re.fullmatch(rb"WORKSPACE_OBS destroy index=([0-4]) id=(\d+) debt=0", row)
+        if not release or release[1] in destroyed or permitted.get(release[1]) != release[2]:
+            return False
+        destroyed.add(release[1])
+    if len(destroyed) != 5 or permitted.get(b"1") != draw[4]:
+        return False
+    return (rows[14] == (b"WORKSPACE_OBS gpu submitted=%s finished=%s completed=%s "
+                         b"failed=0 settled=true clear=true returned=true") % (submitted, finished, finished)
+            and rows[15] == (b"WORKSPACE_OBS final ok=true clean=true cleanup=None steps=10 "
+                             b"cancels=1 retired=1 checks=2 released=5 bad=false"))
 
 
 def check(output):
@@ -47,8 +79,23 @@ def check(output):
                      re.sub(rb"seq=\d+", b"seq=999999999999", out)]
         for key in (b"submitted", b"finished", b"steps", b"cancels", b"retired", b"checks", b"released"):
             negatives.append(re.sub(key + rb"=\d+", key + b"=0", out))
-        if any(accepted(mode, bad, err) for bad in negatives) or accepted(mode, out, b"") or \
-                accepted(mode, out, err + b"strip-window: a GPU frame failed"):
+        # A self-consistent but fabricated summary must disagree with GPU evidence.
+        other = int(re.search(rb"submitted=(\d+)", out)[1]) + 1
+        negatives.append(re.sub(rb"seq=\d+ submitted=\d+ finished=\d+",
+                                b"seq=%d submitted=%d finished=%d" %
+                                (other + (mode == "discard"), other, other), out))
+        lines = err.splitlines(keepends=True)
+        corrupt = [lines[0], err + err, err + b"strip-window: a GPU frame failed"]
+        for row in lines:
+            corrupt.extend((err.replace(row, b"", 1), err.replace(row, row + row, 1)))
+        for key in (b"inc", b"slot", b"id", b"index", b"seq", b"submitted", b"finished", b"completed"):
+            corrupt.append(re.sub(key + rb"=\d+", key + b"=999999", err, count=1))
+        for key in (b"clear", b"returned", b"settled", b"clean", b"ok"):
+            corrupt.append(err.replace(key + b"=true", key + b"=false"))
+        corrupt.append(err.replace(b"debt=0", b"debt=1", 1))
+        corrupt.append(err.replace(b"result=Success", b"result=Discard") if mode == "commit"
+                       else err.replace(b"result=Discard", b"result=Success"))
+        if any(accepted(mode, bad, err) for bad in negatives) or any(accepted(mode, out, bad) for bad in corrupt):
             raise ValueError(f"{mode} accepted inconsistent teardown evidence")
     print("WORKSPACE_TEARDOWN_CHECKED")
 

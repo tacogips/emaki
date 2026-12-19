@@ -391,3 +391,85 @@ document_wrong_interval_down_reply :: proc(t: ^testing.T) {
 	testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.authorization.kind == 0)
 	testing.expect(t,ws.st.offered == 0 && ws.st.held == 0)
 }
+
+Move_Revoke_Probe :: struct {
+	closing, stale_release, pending, protected, settled: bool,
+	cancels: int,
+}
+
+revoke_during_move :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
+	b := (^Pane_Box)(user)
+	ws := b.ws
+	h := &ws.app.host
+	p := (^Move_Revoke_Probe)(context.user_ptr)
+	if ev, ok := event.(sw.Pointer_Event); ok && ev.phase == .Move {
+		reply := pane_event(id, user, event)
+		saved := h.child_cap
+		if p.closing {
+			close(ws)
+		} else {
+			workspace_focus(nil, ws.app, false)
+		}
+		p.pending = h.busy && (h.pend_close if p.closing else h.pend_blur) &&
+		            h.child_cap == saved && saved.active && b.doc_drag && p.cancels == 0 &&
+		            ws.st.authorization.kind == 7 && ws.st.held == 0
+		if p.stale_release {
+			reply.capture = .Release
+			reply = move_release(b, ev.token, reply)
+		}
+		p.protected = reply.capture == .None && b.capture_token == saved.token
+		return reply
+	}
+	if ev, ok := event.(sw.Cancel_Event); ok {
+		p.cancels += 1
+		a := ws.st.authorization
+		saved := h.canceling
+		// Neither a busy host with no saved capture nor a loss receipt
+		// may spend the pending lifecycle cancellation.
+		h.canceling = {}
+		absent := pane_event(id, user, event)
+		h.canceling, h.cancel_loss = saved, true
+		loss := pane_event(id, user, event)
+		h.cancel_loss = false
+		p.protected = p.protected && !absent.handled && !loss.handled && b.doc_drag &&
+		              ws.st.authorization == a && saved.id == id && saved.token == ev.token
+		reply := pane_event(id, user, event)
+		p.settled = reply.handled && !b.doc_drag && ws.st.callback_borrow == a &&
+		            h.busy && !h.child_cap.active && !pane_event(id, user, event).handled
+		return reply
+	}
+	return pane_event(id, user, event)
+}
+
+@(test)
+document_move_revocation :: proc(t: ^testing.T) {
+	for closing in ([2]bool{false, true}) {
+		for stale in ([2]bool{false, true}) {
+			ws: Workspace
+			app: sw.App
+			defer drop_pointer_fixture(t, &ws, &app)
+			if !pointer_fixture(t, &ws, &app, .Document) {return}
+			app.cfg.user = &ws
+			h, b := &app.host, ws.boxes[0]
+			at := [2]f64{b.body_clip.x+30, b.body_clip.y+16}
+			if !testing.expect(t, route_pointer(&ws, {phase=.Down, pos=at, token=1, click_count=1}, 1)) {return}
+			testing.expect(t, validate_held_capture(&ws))
+			h.child_cap.token += 1
+			testing.expect(t, !validate_held_capture(&ws))
+			h.child_cap.token -= 1
+			b.capture_interval += 1
+			testing.expect(t, !validate_held_capture(&ws))
+			b.capture_interval -= 1
+			p := Move_Revoke_Probe{closing=closing, stale_release=stale}
+			h.recs[0].ops.event = revoke_during_move
+			{
+				context.user_ptr = &p
+				_ = route_pointer(&ws, {phase=.Move, pos=at+{45,0}, any_button=true}, 2)
+			}
+			h.recs[0].ops.event = pane_event
+			testing.expect(t, p.pending && p.protected && p.settled && p.cancels == 1)
+			testing.expect(t, !h.busy && !h.canceling.active && !h.cancel_loss && !h.child_cap.active)
+			testing.expect(t, !ws.failed && !dec.blocked(&ws.st) && !b.doc_drag && b.capture_token == 0)
+		}
+	}
+}
