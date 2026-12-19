@@ -261,15 +261,26 @@ close_fatal :: proc(reason: string) -> ! {
 workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	if w == nil || w.phase != .Draining || !w.stopped || w.callbacks || w.loop_active ||
+	   w.depth != 1 || w.in_draw || w.draw_depth != 0 || w.close_calls != 1 ||
+	   !w.init_entered || w.reason != reason || !win.gpu_snapshot(w).settled {
+		close_fatal("Gekko dispatch still active")
+	}
+	if w.user != user || w.acquired != win.SLOTS_ALL || w.b == nil || app.renderer == nil ||
+	   w.b.renderer(w.b,w) != app.renderer || w.b.native(w.b,w) != native ||
+	   native.view == nil || native.window == nil {
+		close_fatal("Gekko resource identity")
+	}
 	if !ws.init_entered || ws.close_returned || app.win != w || app.native != native ||
 	   (ws.attached && (ws.app != app || !sw.extra_input_registered(app))) {
 		close_fatal("native association")
 	}
-	if app.host.busy || ws.frame.valid || ws.pointer.driving || ws.pointer.draining || ws.text_client.servicing {
+	if app.host.busy || app.host.leaving != 0 || ws.frame.valid || ws.pointer.driving || ws.pointer.draining || ws.text_client.servicing {
 		close_fatal("dispatch still active")
 	}
 	when TEARDOWN_FIXTURE {
 		p := probe_of(ws)
+		teardown_trace("WORKSPACE_OBS close depth=%d stopped=%v settled=%v resources=true",w.depth,w.stopped,win.gpu_snapshot(w).settled)
 		observe_step(p,4,reason == .Requested && held_at_close(ws) && app.up_tp &&
 		             app.host.cnt.child_cancels == 0 && ws.boxes[1].lease_debt == 1 && win.gpu_snapshot(w).settled)
 	}
@@ -302,7 +313,9 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	   ws.pointer.lifecycle_borrow.kind != 0 || ws.pointer.call.borrow.kind != 0 {
 		close_fatal("capture still borrowed")
 	}
-	when TEARDOWN_FIXTURE {inject_close_fault(p,app)}
+	when TEARDOWN_FIXTURE {
+		if p.fault == "early" {inject_early_permission(p,ws)} else {inject_close_fault(p,app)}
+	}
 	if ws.ime_registered || ws.text_client.owner != nil ||
 	   (native.view != nil && ime.bound_session(rawptr(native.view)) != nil) {
 		close_fatal("IME still attached")
@@ -314,6 +327,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	if !session_clear(ws,app) {close_fatal("unreleased session resources")}
 	ws.close_returned = true
 	when TEARDOWN_FIXTURE {
+		teardown_trace("WORKSPACE_OBS painter released=%v boxes=%d",!app.up_tp,ws.destroys)
 		observe_step(p,10,!app.up_tp && ws.destroys == 5 && p.cancels == 1 && p.retired == 1 && !app.leaked)
 	}
 	when STARTUP_FIXTURE {
