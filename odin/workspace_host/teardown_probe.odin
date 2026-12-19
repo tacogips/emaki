@@ -15,6 +15,10 @@ teardown_trace :: fmt.eprintfln
 // The Gekko completion barrier precedes close; strip retirement follows it.
 Teardown_Probe :: struct {
 	discard, armed, bad: bool,
+	retry_key: u64,
+	retry_seq: u32,
+	retry_frames, retries: int,
+	retry_published: bool,
 	fault: string,
 	orphan: ime.Session,
 	seq: u32,
@@ -54,6 +58,25 @@ teardown_tick :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> bool {
 	if !h.active {workspace_focus(app.win,app,true);return true}
 	if !ws.published || h.lc.ack < h.lc.demand || sw.lc_occupied(&h.lc) != 0 ||
 	   !h.hits_ok || h.anim || h.sched.has || h.cnt.completions == 0 {return true}
+	// At idle, force a pinned draw and retire the consumer timer. The
+	// deferred draw must arrange its own wake before the pin is dropped.
+	if p.retry_key == 0 {
+		if dec.focus(&ws.st) != ws.dec_keys[2] {
+			if focus(ws,ws.dec_keys[2],now) != .None {p.bad = true;win.request_close(app.win)}
+			return true
+		}
+		p.retry_key = dec.focus(&ws.st)
+		_ = dec.apply(&ws.st,.imeBegin,p.retry_key,1,0,0)
+		if !has_ime_pin(ws) {p.bad = true;win.request_close(app.win);return false}
+		p.retry_frames = h.cnt.frames
+		sw.host_damage(h)
+		return false
+	}
+	if !p.retry_published {p.bad = true;win.request_close(app.win);return false}
+	if dec.focus(&ws.st) != ws.dec_keys[0] {
+		if focus(ws,ws.dec_keys[0],now) != .None {p.bad = true;win.request_close(app.win)}
+		return true
+	}
 	for b,i in ws.boxes[:ws.nboxes] {
 		p.ids[i] = b.host_id
 		for prev in p.ids[:i] {if prev == b.host_id {p.bad = true}}
@@ -72,6 +95,9 @@ teardown_tick :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> bool {
 teardown_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	ws := (^Workspace)((^sw.App)(user).cfg.user)
 	p := probe_of(ws)
+	if p.retry_key != 0 && p.retry_seq == 0 {
+		if ws.schedule.consumer || ws.schedule.service != nil || service_needed(ws) {p.bad = true}
+	}
 	ok := workspace_draw(w,user,frame)
 	if !ok || !p.armed || p.seq != 0 {return ok}
 	draw := ws.boxes[1]
@@ -90,6 +116,27 @@ teardown_disposition :: proc(user: rawptr, seq: u32, committed: bool) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	p := probe_of(ws)
+	if p.retry_key != 0 && !p.retry_published {
+		h,s := &app.host,&ws.schedule
+		if p.retry_seq == 0 {
+			p.retry_seq = seq
+			isolated := !committed && app.win.frame_deferral == .Waiting && ws.retry_display &&
+			            s.service != nil && !s.consumer && s.wheel == nil && !sw.host_needs_service(h) &&
+			            h.cnt.frames == p.retry_frames && has_ime_pin(ws)
+			fmt.eprintfln("WORKSPACE_OBS waiting seq=%d frames=%d isolated=%v",seq,h.cnt.frames,isolated)
+			if !isolated {p.bad = true;win.request_close(app.win);return}
+			_ = dec.apply(&ws.st,.imeEnd,p.retry_key,0,0,0)
+			return
+		}
+		p.retry_published = committed && seq == p.retry_seq && !ws.retry_display && !s.consumer &&
+		                    app.win.frame_deferral == .None && p.retries == 1 && ws.published &&
+		                    ws.published_generation == h.hits_gen && h.cnt.frames == p.retry_frames+1
+		fmt.eprintfln("WORKSPACE_OBS retry seq=%d frames=%d wakes=%d published=%v",seq,h.cnt.frames,p.retries,p.retry_published)
+		if !p.retry_published {p.bad = true;win.request_close(app.win);return}
+		s.consumer = true
+		service_ensure(ws)
+		return
+	}
 	if p.seq == 0 {return}
 	gpu := win.gpu_snapshot(app.win)
 	fmt.eprintfln("WORKSPACE_OBS disposition seq=%d committed=%v submitted=%d",seq,committed,gpu.submitted)
