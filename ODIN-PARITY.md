@@ -127,8 +127,11 @@ the referenced suites.
 - [x] `crates/emaki-gpui/src/kit/draw_canvas.rs` → [controller](odin/drawing_input/) · [Metal](odin/drawing_view/) · [window](odin/drawing_window/) · [tests](odin/drawing_window/tests.md) · [review](odin/drawing_window/review.md)
 - [x] `crates/emaki-gpui/src/kit/icon_button.rs` → [Odin](odin/bento_view/) · [tests](odin/bento_view/tests.md) · [review](odin/bento_view/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/input.rs`
-- [ ] `crates/emaki-gpui/src/kit/lasso_overlay.rs`
-- [ ] `crates/emaki-gpui/src/kit/lasso_surface.rs`
+- [ ] `crates/emaki-gpui/src/kit/lasso_overlay.rs` → [host](odin/document_host/lasso.odin) · [retry tests](odin/document_host/lasso_test.odin) · [overlay](odin/document_host/native/overlay.odin)
+  - Sol 6.2 found a native input gap in the December 19 source audit. The host accepts manually staged strokes. Verify real pointer capture and outside release, focus, Escape and replacement in both Document and editable Rich windows. Keep ordinary selection available with lasso mode off.
+  - Exercise publication retries separately from frame ticks. Require exactly one result or cancellation, including a two-tick timeout, and ignore retired callbacks. Check clipped text and media hit shading under a translucent stroke during drawing and pending extraction at both display scales.
+- [ ] `crates/emaki-gpui/src/kit/lasso_surface.rs` → [Document frame](odin/document_view/snapshot.odin) · [stamp checks](odin/document_host/publication.odin) · [snapshot tests](odin/document_view/snapshot_test.odin)
+  - The Document host already binds geometry and block text to one published revision. Complete the same contract for editable [Rich](odin/rich_editor/window.odin) and Code, including stale layout rejection after edits. Verify that a caller can attach a Code surface. The Rust demo mounted the overlay only on Document and Rich.
 - [ ] `crates/emaki-gpui/src/kit/layout.rs`
 - [x] `crates/emaki-gpui/src/kit/list_nav.rs` → [Odin](odin/list_nav/) · [tests](odin/list_nav/check.py) · [review](odin/list_nav/review.md)
 - [x] `crates/emaki-gpui/src/kit/media/driver.rs` → [Playback reducer](odin/media_playback/scheduler.odin) · [worker](odin/media_playback/worker.odin) · [tests](odin/media_playback/scheduler_test.odin) · [review](odin/media_playback/review.md)
