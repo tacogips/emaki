@@ -33,6 +33,15 @@ Before launching, the runner checks recursive submodule revisions. It uses
 explicit checkout to initialize missing pins even if a local update policy
 skips them. It stops if a populated submodule points to a different commit.
 
+For a linked `.raven`, run `mise run builds:prepare` in the checkout first
+where supported. The runner compares the resolved link with the checkout's
+configured Raven destination using `cli/build_paths.py --print-path`.
+A mismatch stops the launch. For a matching external destination the runner
+adds that directory to Codex workspace-write access for implementation,
+optimization and test steps in a job-local definition copy. Design, review
+and command steps retain their original scope. Existing sessions keep their
+launch settings.
+
 Each workflow directory in the run root holds validation, PID, JSONL events,
 stderr and exit status. Inspect the final accepted step, review evidence and
 test results before integrating. Generated follow-up checks retain each

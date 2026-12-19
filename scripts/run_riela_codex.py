@@ -6,18 +6,52 @@ import fcntl
 import json
 import os
 import re
+import shutil
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
 
 from odin_paths import build_dir
-from riela_codex import worker_models
+from riela_codex import worker_models, write
 
 
 def scratch(checkout):
     # Codex rejects writable roots with symlink components, including TMPDIR.
     root = build_dir(checkout).resolve(strict=True)
     return tempfile.TemporaryDirectory(dir=root, prefix='run.')
+
+
+def verification_bundle(bundle, cwd, job, env):
+    """Expose only the checkout's configured external Raven output to test writers."""
+    link = cwd / '.raven'
+    if not link.is_symlink():
+        return bundle
+    project = Path(__file__).resolve().parents[1]
+    python = [sys.executable] if sys.version_info >= (3, 11) else ['mise', 'exec', '--', 'python']
+    dest = subprocess.check_output(
+        [*python, '-B', 'cli/build_paths.py', '--project', str(cwd), '--print-path'],
+        cwd=project, env=env, text=True, timeout=60).rstrip('\n')
+    output = link.resolve(strict=True)
+    if not output.is_dir() or output != Path(dest):
+        raise ValueError('unexpected Raven output for checkout')
+    if output.is_relative_to(cwd):
+        return bundle
+    copy = job / 'definitions' / bundle.name
+    shutil.copytree(bundle, copy)
+    graph = json.loads((copy / 'workflow.json').read_text())
+    for item in graph['nodes']:
+        if item['id'] not in ('implement', 'optimize', 'test'):
+            continue
+        path = copy / item['nodeFile']
+        node = json.loads(path.read_text())
+        if node.get('agentSandbox') != 'workspace-write':
+            continue
+        args = node.setdefault('variables', {}).setdefault('codexAdditionalArgs', [])
+        args.extend(['--add-dir', str(output)])
+        write(path, node)
+    check_models(copy)
+    return copy
 
 
 def prepare_dependencies(cwd, env):
@@ -147,6 +181,7 @@ def run(root, name, checkout):
                    RIELA_VERIFICATION_DIR=str((job / 'verification').resolve()),
                    MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
         prepare_dependencies(cwd, env)
+        definitions = verification_bundle(definitions / name, cwd, job, env).parent
         cmd = ['riela', 'workflow', 'validate', name, '--workflow-definition-dir', str(definitions)]
         validation = subprocess.run(cmd + ['--output', 'json'], cwd=cwd, env=env,
                                     capture_output=True, text=True, timeout=180)

@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from riela_codex import prepare, write
 from riela_codex_followup import CHECKS, TASKS, VERIFY, generate
-from run_riela_codex import design_entry, check_models, confirm_acceptance, prepare_dependencies, scratch
+from run_riela_codex import (design_entry, check_models, confirm_acceptance, prepare_dependencies,
+                             scratch, verification_bundle)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,6 +29,33 @@ class CodexProfile(unittest.TestCase):
                 self.assertEqual(Path(path), Path(path).resolve())
                 self.assertTrue(Path(path).parent.name.startswith(ROOT.name + '-'))
             self.assertFalse(Path(path).exists())
+
+    def test_external_verification_access_is_scoped_to_the_checkout(self):
+        cwd = self.root / 'test project'
+        cwd.mkdir()
+        bundle = self.root / generate('hako', self.root)
+        job = self.root / 'job'
+        env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root / 'external volume'),
+                   MISE_TRUSTED_CONFIG_PATHS=str(cwd))
+        self.assertEqual(verification_bundle(bundle, cwd, job, env), bundle)
+        subprocess.run([sys.executable, '-B', str(ROOT / 'cli/build_paths.py'),
+                        '--project', str(cwd)], env=env, check=True)
+        link = cwd / '.raven'
+        copy = verification_bundle(bundle, cwd, job, env)
+        self.assertNotEqual(bundle, copy)
+        for source in (bundle / 'nodes').glob('*.json'):
+            target = copy / 'nodes' / source.name
+            node = json.loads(target.read_text())
+            if node['id'] in ('implement', 'test'):
+                self.assertEqual(node['variables'].pop('codexAdditionalArgs'),
+                                 ['--add-dir', str(link.resolve())])
+                self.assertEqual(node, json.loads(source.read_text()))
+            else:
+                self.assertEqual(source.read_bytes(), target.read_bytes())
+        link.unlink()
+        link.symlink_to(self.root)
+        with self.assertRaisesRegex(ValueError, 'unexpected Raven output'):
+            verification_bundle(bundle, cwd, job, env)
 
     def test_skipped_submodule_is_pinned_without_resetting_local_commits(self):
         env = dict(os.environ, GIT_ALLOW_PROTOCOL='file', GIT_CONFIG_NOSYSTEM='1',
