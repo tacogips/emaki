@@ -137,6 +137,10 @@ class CodexProfile(unittest.TestCase):
             self.assertEqual('Use the verify step result' in prompt, role == 'review')
             self.assertEqual('$TMPDIR/verify.log' in prompt, role == 'review')
             self.assertEqual('No previous log is required' in prompt, role in ('implement', 'test'))
+            self.assertEqual('not design defects' in prompt, role == 'design-review')
+            self.assertEqual('Raven write grant' in prompt, role == 'design-review')
+            self.assertEqual('implement the target and its backing code' in prompt,
+                             role in ('implement', 'test'))
         self.assertIn('Edit the production or regression source files', (prompts / 'implement.md').read_text())
         self.assertIn('add the reproducer now', (prompts / 'test.md').read_text())
 

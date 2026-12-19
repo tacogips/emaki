@@ -45,6 +45,13 @@ PROMPTS = {
 
 
 def evidence_instruction(ident):
+    if ident == 'design-review':
+        return ('Assess the proposed design before implementation. Require concrete invariants, '
+                'feasible executable checks and explicit failure handling. Missing future code, '
+                'tests or test results are not design defects. The final review requires them. '
+                'Design review does not receive the implementation worker’s Raven write grant. '
+                'A validated external .raven target is writable by implementation and test '
+                'workers and the verification command. Flag genuine path mismatches. ')
     if ident == 'review':
         return ('Use the verify step result and its log for the current attempt. '
                 '$TMPDIR/verify.log is a read-only copy of the latest completed check. '
@@ -52,6 +59,8 @@ def evidence_instruction(ident):
     if ident in ('implement', 'test'):
         return ('Verification runs after implementation and tests. No previous log is required. '
                 'Missing logs or unavailable commands never block independent source edits. '
+                'If a build target is missing, implement the target and its backing code. '
+                'Run focused checks after source edits. A status report alone cannot fix a failure. '
                 'Use separate scratch logs for focused checks and preserve the verifier output. ')
     return ''
 
