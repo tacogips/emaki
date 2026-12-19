@@ -1862,7 +1862,7 @@ d=$(mktemp -d "$(.raven/raven home)/workspace.XXXXXXXX")
 p=odin/workspace_host
 .raven/raven lean prove "$p/proofs/Workspace.lean"
 .raven/raven quint check "$p/workspace.qnt"
-quint test "$p/workspace.qnt" --backend rust --match 'Test$' --out-itf "$d/{test}.itf.json"
+quint test "$p/workspace.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/{test}.itf.json"
 python -B - "$p/workspace.qnt" "$d" <<'PY'
 from pathlib import Path
 import re
@@ -1882,8 +1882,10 @@ python -B tests/workspace_replay.py "$d"
 python -B tests/workspace_startup.py "$d/startup"
 python -B tests/workspace_teardown.py "$d/teardown"
 python -B "$p/decision_controls.py" "$d"
-for package in decision consumer/options diagram_pane . consumer; do
-  odin test "$p/$package" -collection:emaki=odin -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-${package##*/}"
+for mode in none speed; do
+  for package in decision consumer/options diagram_pane . consumer; do
+    odin test "$p/$package" -collection:emaki=odin -vet -o:$mode -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_RANDOM_SEED=12345 -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-$mode-${package##*/}"
+  done
 done
 '''
 
