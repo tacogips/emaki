@@ -54,6 +54,7 @@ Exp_S :: struct {
 	next_inc:  int,
 	created:   int,
 	released:  int,
+	cache_wait: int,
 	deferred:  bool,
 	req:       bool,
 	susp:      bool,
@@ -125,6 +126,7 @@ S_FIELDS := []string {
 	"nextInc",
 	"created",
 	"released",
+	"cacheWait",
 	"deferred",
 	"req",
 	"susp",
@@ -211,6 +213,7 @@ decode_snap :: proc(v: q.Value) -> (s: Exp_S, err: q.Decode_Error) {
 	s.next_inc = int_field(rec, "nextInc") or_return
 	s.created = int_field(rec, "created") or_return
 	s.released = int_field(rec, "released") or_return
+	s.cache_wait = int_field(rec, "cacheWait") or_return
 	s.deferred = bool_field(rec, "deferred") or_return
 	s.req = bool_field(rec, "req") or_return
 	s.susp = bool_field(rec, "susp") or_return
@@ -352,6 +355,7 @@ snapshot :: proc(s: ^State) -> Exp_S {
 	e.next_inc = int(lc.next_inc)
 	e.created = int(lc.created)
 	e.released = int(lc.released)
+	e.cache_wait = int(lc.cache_wait)
 	e.deferred = lc.deferred
 	e.req = lc.req
 	e.susp = lc.susp
@@ -733,6 +737,7 @@ compare_snap :: proc(diffs: ^[dynamic]q.Field_Diff, e: Exp_S, a: Exp_S) -> bool 
 	ok = f(diffs, "nextInc", e.next_inc, a.next_inc) && ok
 	ok = f(diffs, "created", e.created, a.created) && ok
 	ok = f(diffs, "released", e.released, a.released) && ok
+	ok = f(diffs, "cacheWait", e.cache_wait, a.cache_wait) && ok
 	ok = f(diffs, "deferred", e.deferred, a.deferred) && ok
 	ok = f(diffs, "req", e.req, a.req) && ok
 	ok = f(diffs, "susp", e.susp, a.susp) && ok
