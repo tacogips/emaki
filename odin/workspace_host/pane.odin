@@ -226,6 +226,12 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 
 	}
 	delete(b.rows)
+	when TEARDOWN_FIXTURE {
+		p := probe_of(b.ws)
+		i := b.spec_index
+		if p.permission[i] != 1 || b.lease_debt != 0 || !b.destroyed || b.host_id != p.ids[i] {p.bad = true}
+		p.destroyed[i] += 1
+	}
 	free(b, a)
 }
 
@@ -336,6 +342,11 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	if b.spec_index < 0 || b.spec_index >= ws.nboxes || ws.boxes[b.spec_index] != b {return}
 	key := ws.dec_keys[b.spec_index]
 	if !b.registered || b.dead {return}
+	when TEARDOWN_FIXTURE {
+		p := probe_of(ws)
+		p.permission[b.spec_index] += 1
+		if p.step != 9 || !ws.app.up_tp || p.ids[b.spec_index] != id || dec.blocked(&ws.st) {p.bad = true}
+	}
 	when STARTUP_FIXTURE {ws.startup.permissions[b.spec_index] += 1}
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
@@ -491,6 +502,15 @@ ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
 	fx := dec.apply(&b.ws.st,.retire,key,i128(s.serial),s.incarnation,u64(outcome))
 	if fx.done != 1 {fail(b.ws,.GPU); return}
 	b.lease_debt -= 1
+	when TEARDOWN_FIXTURE {
+		p := probe_of(b.ws)
+		if p.seq != 0 && b.spec_index == 1 {
+			p.retired += 1
+			observe_step(p,9,s.sequence == p.seq && s.incarnation == p.inc && s.phys == p.slot &&
+			             b.lease_debt == 0 && b.ws.destroys == 0 && b.ws.app.up_tp &&
+			             outcome == (.Discard if p.discard else .Success))
+		}
+	}
 	record_release(b,fx)
 	s.active, s.serial = false, 0
 	service_retirement(b)

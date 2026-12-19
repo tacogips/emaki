@@ -33,6 +33,13 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	ws := b.ws
 	key := ws.dec_keys[b.spec_index]
 	if ev, cancel := event.(sw.Cancel_Event); cancel {
+		when TEARDOWN_FIXTURE {
+			p := probe_of(ws)
+			p.cancels += 1
+			observe_step(p,6,b.spec_index == 0 && ev.token == p.token && b.doc_drag &&
+			             !ws.app.host.child_cap.active && ws.app.host.busy && ws.destroys == 0)
+			check_stopped(ws)
+		}
 		if !cancel_capture(b,ev.token) {return {}}
 		return {handled=true,damage=true,capture=.Release}
 	}

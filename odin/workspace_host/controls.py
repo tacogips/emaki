@@ -42,6 +42,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
     import workspace_startup
     workspace_startup.check(output / "startup")
+    import workspace_teardown
+    workspace_teardown.check(output / "teardown")
     named_replay(output)
     check(output)
     print("WORKSPACE_HOST_CONTROLS_OK")
