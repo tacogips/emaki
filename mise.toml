@@ -1832,7 +1832,7 @@ quint test "$p/window.qnt" --backend rust --match 'Test$' --out-itf "$d/{test}.i
 odin build "$p/window_replay" -vet -out:"$d/replay"
 "$d/replay" "$d/acquireTest.itf.json" "$d/staleTest.itf.json" "$d/abandonTest.itf.json"
 RAVEN_RUNNER="$p/window_replay" .raven/raven quint test "$p/window.qnt" safe 100 60 12345
-odin check tests/pdf_window_api -vet
+odin run tests/pdf_window_api -vet -out:"$d/api"
 MTL_DEBUG_LAYER=1 odin run odin/pdf_bridge/consumer -vet -collection:emaki=odin -out:"$d/consumer"
 '''
 

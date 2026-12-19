@@ -10,5 +10,6 @@ import window "../../vendor/gekko/window"
 main :: proc() {
 	panel: ^re.Panel
 	provider: eh.Provider
-	_, _ = bridge.run_window(panel, window.Config{}, re.Client{}, provider)
+	r,e,quarantined := bridge.run_window(panel, window.Config{}, re.Client{}, provider)
+	assert(r.failure == .Bad_Config && e == .Invalid && !quarantined)
 }

@@ -37,17 +37,21 @@ Adapter :: struct {
 	debt: bool,
 }
 
+// The third result is independent of the optional replacement controller.
+// If quarantined, completion may still reference the panel and provider.
+// Keep the panel, client, sources, allocator and provider backing alive
+// until process exit. An ordinary failure with false permits teardown.
 run_window :: proc(p: ^re.Panel, config: window.Config, client: re.Client, provider: eh.Provider,
-                   limits := DEFAULT_LIMITS, sources: ^Window_Sources = nil) -> (window.Result,re.Error) {
+                   limits := DEFAULT_LIMITS, sources: ^Window_Sources = nil) -> (result: window.Result, err: re.Error, quarantined: bool) {
 	bad := window.Result{failure=.Bad_Config}
 	if p == nil || !p.ready || client.viewport == nil || client.media.draw == rp.routing_provider().draw ||
-	   !provider_config_valid(provider,p.allocator,limits) {return bad,.Invalid}
+	   !provider_config_valid(provider,p.allocator,limits) {return bad,.Invalid,false}
 	if sources != nil {
-		if sources.activate == nil {return bad,.Invalid}
-		if sources.bound || sources.quarantined || sources.busy {return bad,.Busy}
+		if sources.activate == nil {return bad,.Invalid,false}
+		if sources.bound || sources.quarantined || sources.busy {return bad,.Busy,false}
 	}
-	a,err := new(Adapter,p.allocator)
-	if err != nil {return bad,.Allocation}
+	a,alloc_err := new(Adapter,p.allocator)
+	if alloc_err != nil {return bad,.Allocation,false}
 	a.provider,a.limits,a.sources,a.epoch = provider,limits,sources,1
 	layer := re.Window_Layer{user=a,open=adapter_open,encode=adapter_encode,current=adapter_current,
 	                         freeze=adapter_freeze,close=adapter_close}
@@ -55,12 +59,12 @@ run_window :: proc(p: ^re.Panel, config: window.Config, client: re.Client, provi
 		sources^ = {user=sources.user,activate=sources.activate,bound=true,requested=1}
 		layer.pending = adapter_pending
 	}
-	result,e,leaked := re.run_layer_window(p,config,client,layer)
+	result,err,quarantined = re.run_layer_window(p,config,client,layer)
 	if sources != nil {
-		sources.bound,sources.frozen,sources.quarantined = false,true,leaked
+		sources.bound,sources.frozen,sources.quarantined = false,true,quarantined
 	}
-	if !leaked {free(a,p.allocator)}
-	return result,e
+	if !quarantined {free(a,p.allocator)}
+	return
 }
 
 @(private)

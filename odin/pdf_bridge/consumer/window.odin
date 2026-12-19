@@ -2,6 +2,7 @@
 package main
 
 import "core:fmt"
+import "core:os"
 import "base:runtime"
 import "base:intrinsics"
 import bridge "emaki:pdf_bridge"
@@ -128,7 +129,11 @@ exercise_window :: proc(provider: eh.Provider, md: string) {
 		vp.focused = true
 		return vp
 	}}
-	result,err := bridge.run_window(window_panel,{title="PDF",width=800,height=2000,backend=&backend},client,provider,bridge.DEFAULT_LIMITS,&sources)
+	result,err,quarantined := bridge.run_window(window_panel,{title="PDF",width=800,height=2000,backend=&backend},client,provider,bridge.DEFAULT_LIMITS,&sources)
+	if quarantined {
+		fmt.eprintln("PDF window still owns provider storage")
+		os.exit(1)
+	}
 	if result.failure != .None || err != .None {fmt.eprintln("window error",result.failure,err)}
 	check(&c,result.failure == .None && err == .None && activated == 4,"window lifecycle")
 	check(&c,bridge.request_source_replacement(&sources) == .Closed && !sources.quarantined,"window closed")
