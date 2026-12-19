@@ -58,7 +58,9 @@ if __name__ == "__main__":
     import workspace_startup
     workspace_startup.check(output / "startup")
     import workspace_teardown
+    import workspace_drain
     workspace_teardown.check(output / "teardown")
+    workspace_drain.check(output / "drain")
     named_replay(output)
     check(output)
     print("WORKSPACE_HOST_CONTROLS_OK")
