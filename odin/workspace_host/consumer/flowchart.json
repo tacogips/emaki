@@ -1,0 +1,14 @@
+{"cmd":"apply_ops","ops":[
+    {"op":"add_element","id":"start","shape":"flowchart/rounded-rect","x":40,"y":40,"w":140,"h":70,"adj":{"adj":25000},"labels":{"main":"Start"}},
+    {"op":"add_element","id":"input","shape":"flowchart/parallelogram","x":240,"y":40,"w":150,"h":70,"labels":{"main":"Read Input"}},
+    {"op":"add_element","id":"valid","shape":"flowchart/diamond","x":450,"y":30,"w":140,"h":90,"labels":{"main":"Valid?"}},
+    {"op":"add_element","id":"process","shape":"flowchart/rect","x":650,"y":40,"w":140,"h":70,"labels":{"main":"Process"}},
+    {"op":"add_element","id":"save","shape":"flowchart/cylinder","x":650,"y":180,"w":140,"h":90,"labels":{"main":"Save DB"}},
+    {"op":"add_element","id":"done","shape":"flowchart/ellipse","x":450,"y":190,"w":140,"h":70,"labels":{"main":"Done"}},
+    {"op":"add_connector","from":{"el":"start","port":"e"},"to":{"el":"input","port":"w"},"routing":"straight"},
+    {"op":"add_connector","from":{"el":"input","port":"e"},"to":{"el":"valid","port":"w"},"routing":"straight"},
+    {"op":"add_connector","from":{"el":"valid","port":"e"},"to":{"el":"process","port":"w"},"routing":"orthogonal","label":"Yes"},
+    {"op":"add_connector","from":{"el":"valid","port":"s"},"to":{"el":"done","port":"n"},"routing":"straight","label":"No"},
+    {"op":"add_connector","from":{"el":"process","port":"s"},"to":{"el":"save","port":"n"},"routing":"orthogonal"},
+    {"op":"add_connector","from":{"el":"save","port":"w"},"to":{"el":"done","port":"e"},"routing":"straight"}
+]}
