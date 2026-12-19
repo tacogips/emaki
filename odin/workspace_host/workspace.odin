@@ -162,6 +162,7 @@ Workspace :: struct {
 	have_metrics: bool,
 	metrics_suspended: bool,
 	metrics_revision: u64,
+	schedule: Schedule,
 	published, retry_display: bool,
 	published_generation: u64,
 

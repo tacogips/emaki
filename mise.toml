@@ -1854,7 +1854,7 @@ run = "odin test tests/document_viewer -vet -define:ODIN_TEST_INLINE=true -defin
 
 [tasks."test:workspace-host"]
 description = "Verify five workspace panes and exercise the Metal consumer at 1x and 2x"
-depends = ["build:port-raven"]
+depends = ["verify:workspace-wake"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = '''
 set -eu
@@ -1913,4 +1913,19 @@ sys.path.insert(0, "tests")
 from workspace_live import check_controls
 print("Rejected inconsistent workspace reports", check_controls(result.stdout, result.stderr))
 PY
+'''
+
+[tasks."verify:workspace-wake"]
+description = "Check deferred controller wheel delivery and replay it through Odin"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d "$(.raven/raven home)/workspace-wake.XXXXXXXX")
+p=odin/workspace_host
+.raven/raven lean prove "$p/proofs/Wake.lean"
+.raven/raven quint check "$p/wake.qnt"
+quint test "$p/wake.qnt" --backend rust --match 'Test$' --out-itf "$d/{test}.itf.json"
+odin build "$p/wake_replay" -vet -out:"$d/replay"
+"$d/replay" "$d/deferredTest.itf.json" "$d/replaceTest.itf.json" "$d/staleTest.itf.json" "$d/stopTest.itf.json"
+RAVEN_RUNNER="$p/wake_replay" .raven/raven quint test "$p/wake.qnt" safe 100 60 12345
 '''

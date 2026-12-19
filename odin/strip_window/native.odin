@@ -576,6 +576,15 @@ native_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		return false
 	case .Go:
 	}
+	if !native_encode_attempt(app,w,f,idx,now) {return false}
+	timer_ensure(app)
+	return true
+}
+
+// Finish exactly one successful host_begin_attempt. Both native drivers
+// use Gekko's commit-aware completion registration, with no timer side effects.
+native_encode_attempt :: proc(app: ^App, w: ^window.Window, f: window.Frame, idx: int, now: u64) -> bool {
+	h := &app.host
 	hs := &h.slots[idx]
 	blk := NS.Block_createLocalWithParam(hs, slot_complete)
 	if blk == nil {
@@ -602,7 +611,6 @@ native_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
 	host_end_attempt(h, now)
-	timer_ensure(app)
 	return true
 }
 
