@@ -23,6 +23,11 @@ FAULTS = [
     (STACK, "rich_layout/build", "element := b.data.elements[w.anchor_elems[b.anchor_next + first]]",
      "if first+1 < len(window) && window[first+1].pos == window[first].pos {first += 1}\n\t"
      "element := b.data.elements[w.anchor_elems[b.anchor_next + first]]", "expected result.media[0].id"),
+    (STYLE, "rich_layout/build", "return build_with(p, w, content(commands), options, cache)",
+     "result := build_with(p, w, content(commands), options, cache)\n"
+     "\towned := c.spans(commands)\n"
+     "\tif len(owned) > 0 { owned[0].bold.value = !owned[0].bold.value }\n"
+     "\treturn result", "tab_span_precedence()] expected span to be Rich_Span"),
     (STYLE, "rich_layout/runs", "if span.bold.present {", "if span.bold.present && span.bold.value {",
      "expected piece.style.weight"),
     (STYLE, "rich_layout/runs", "if span.underline.present {",
