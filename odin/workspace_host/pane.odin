@@ -236,6 +236,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 
 pane_ops :: proc() -> sw.Pane_Ops {
 	return sw.Pane_Ops {
+		before_cancel = prepare_cancel,
 		visibility = pane_visibility,
 		layout     = pane_layout_cb,
 		draw       = pane_draw,
@@ -261,9 +262,13 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 	if b == nil || b.host_id != id {
 		return
 	}
+	key := b.ws.dec_keys[b.spec_index]
+	if tier == .Offscreen && b.ws.st.held == key && !validate_held_capture(b.ws) {
+		fail(b.ws,.Component)
+		return
+	}
 	b.tier = tier
 	b.has_tier = true
-	key := b.ws.dec_keys[b.spec_index]
 	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
 	if tier == .Offscreen {
 		b.synthetic = false
