@@ -10,6 +10,42 @@ import page "../page"
 import gpu "../../vendor/gekko/gpu"
 import dec "./decision"
 
+@(test)
+independent_batch_resize_reclaims_obsolete_residents :: proc(t: ^testing.T) {
+	r: DRig
+	limits := dec.Limits{max_keys = 64, max_payload = 4096, max_bytes = 16}
+	if !ind_init(t, &r, limits, context.allocator) {return}
+	defer drig_destroy(t, &r)
+	testing.expect_value(t, dec.sync(r.st, 1, []eh.Key{DKEY1, DKEY2}), dec.Error.None)
+	testing.expect(t, dec.paint(r.st, 1, ind_demand(DKEY1, 0, 1, 2), nil).authorized, "first resident")
+	testing.expect(t, dec.paint(r.st, 1, ind_demand(DKEY2, 0, 1, 2), nil).authorized, "second resident")
+	demands := []dec.Demand{ind_demand(DKEY1, 0, 1, 3), ind_demand(DKEY2, 0, 1, 3)}
+	outcomes := make([]dec.Outcome, 2, context.temp_allocator)
+	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
+	testing.expect(t, outcomes[0].authorized, "first resize reclaims obsolete second resident")
+	testing.expect(t, outcomes[1].authorized, "second resize is authorized")
+	testing.expect_value(t, r.up.frees, 2)
+}
+
+@(test)
+independent_batch_resize_preserves_later_exact_hit :: proc(t: ^testing.T) {
+	r: DRig
+	limits := dec.Limits{max_keys = 64, max_payload = 4096, max_bytes = 16}
+	if !ind_init(t, &r, limits, context.allocator) {return}
+	defer drig_destroy(t, &r)
+	testing.expect_value(t, dec.sync(r.st, 1, []eh.Key{DKEY1, DKEY2}), dec.Error.None)
+	testing.expect(t, dec.paint(r.st, 1, ind_demand(DKEY1, 0, 1, 2), nil).authorized, "first resident")
+	testing.expect(t, dec.paint(r.st, 1, ind_demand(DKEY2, 0, 1, 2), nil).authorized, "second resident")
+	demands := []dec.Demand{ind_demand(DKEY1, 0, 1, 3), ind_demand(DKEY2, 0, 1, 2)}
+	outcomes := make([]dec.Outcome, 2, context.temp_allocator)
+	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
+	testing.expect_value(t, outcomes[0].status, dec.Error.Limit)
+	testing.expect(t, outcomes[1].authorized, "later exact hit remains available")
+	testing.expect_value(t, r.up.frees, 0)
+	testing.expect_value(t, r.prov.renders, 2)
+	testing.expect_value(t, dec.stats(r.st).retained, u64(16))
+}
+
 // Independent tests added by the test step: numerical boundaries computed
 // by hand, precedence counterexamples for failure suppression, exact-cap
 // eviction/pinning, allocation-failure sweeps, ownership balance, and a

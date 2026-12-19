@@ -129,10 +129,7 @@ bridge_upload :: proc(user: rawptr, width, height: int, pixels: []u8) -> (rawptr
 	b := (^Bridge)(user)
 	device := gpu.borrow_device(b.renderer)
 	tex, err := images.upload_rgba8(device, width, height, 4 * width, pixels)
-	if err != .None || tex == nil {
-		return nil, false
-	}
-	return rawptr(tex), true
+	return rawptr(tex), err == .None && tex != nil
 }
 
 bridge_release :: proc(user: rawptr, tex: rawptr) {
@@ -462,6 +459,9 @@ encode :: proc(
 	pixels := gpu.target_size(target)
 	scale, scale_ok := text.scale_for_target(logical.x, logical.y, pixels.x, pixels.y)
 	if !scale_ok {
+		return {}, 0, dec.stats(&b.dec), .Invalid
+	}
+	if text.validate_pass_descriptor(painter.tp, cmd, pass, target, logical, true, re.BACKGROUND) != .None {
 		return {}, 0, dec.stats(&b.dec), .Invalid
 	}
 	if fallback.draw == rp.routing_provider().draw {

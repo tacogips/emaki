@@ -707,7 +707,7 @@ paint_locked :: proc(
 	ctx := eh.Context{host = s.host, rev = rev, key = row.key}
 	res, err := eh.render_element(&s.reg, ctx, req)
 	defer eh.result_destroy(&res)
-	if err == .Cancelled {
+	if cancelled_tok(cancel) || err == .Cancelled {
 		row.last_err = .Cancelled
 		out.status = .Cancelled
 		return out
@@ -743,7 +743,19 @@ paint_locked :: proc(
 		return out
 	}
 	tex, ok := s.upload(s.upload_user, int(bm.width), int(bm.height), bm.pixels)
-	if !ok || tex == nil {
+	if tex != nil {
+		sat_inc(&s.uploads)
+	}
+	if cancelled_tok(cancel) || !ok || tex == nil {
+		if tex != nil {
+			s.release_tex(s.upload_user, tex)
+			sat_inc(&s.releases)
+		}
+		if cancelled_tok(cancel) {
+			row.last_err = .Cancelled
+			out.status = .Cancelled
+			return out
+		}
 		record_failure(row, rev, d.page, d.width, d.height, .GPU)
 		out.status = .GPU
 		return out
@@ -758,7 +770,6 @@ paint_locked :: proc(
 	row.tex_width = d.width
 	row.tex_height = d.height
 	row.last_err = .None
-	sat_inc(&s.uploads)
 	out.authorized = true
 	out.tex = tex
 	out.bmp_width = bm.width
@@ -797,8 +808,22 @@ prepare :: proc(s: ^State, rev: u64, demands: []Demand, cancel: ^page.Cancel_Tok
 		if j < 0 || j >= len(pins) {
 			continue
 		}
-		demanded[j] = true
 		row := &s.rows[j]
+		// Invalid demands cannot authorize replacing their resident. Keep that
+		// resident protected while admitting other requests in this batch.
+		if !s.has_rev || rev != s.rev || !s.visible || cancelled_tok(cancel) ||
+		   d.page != row.page || d.width < 1 || d.width > 4096 ||
+		   d.height < 1 || d.height > 4096 {
+			demanded[j] = true
+			continue
+		}
+		full := u64(d.width) * u64(d.height) * 4
+		if full > s.limits.max_bytes ||
+		   (row.failed && row.failed_rev == rev && row.failed_page == d.page &&
+		    row.failed_width == d.width && row.failed_height == d.height) {
+			demanded[j] = true
+			continue
+		}
 		if row.has_tex && row.tex_rev == rev && row.tex_page == d.page &&
 		   row.tex_width == d.width && row.tex_height == d.height {
 			pins[j] = true

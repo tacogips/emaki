@@ -58,7 +58,9 @@ def run(name, cmd, cwd=None, env=None):
 def make_mirror(name):
     mirror = EVIDENCE / name
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
-    shutil.copytree(ROOT / "odin", mirror / "odin", ignore=ignore)
+    # Preserve links rather than dereferencing unrelated (possibly dangling)
+    # checkout links. Regular source files remain private to the mirror.
+    shutil.copytree(ROOT / "odin", mirror / "odin", ignore=ignore, symlinks=True)
     (mirror / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
     shutil.copyfile(ROOT / "mise.toml", mirror / "mise.toml")
     return mirror
@@ -394,9 +396,9 @@ def stage_replay_regression():
     ])
     expect(code == 0, f"replay regression build failed: {out[-2000:]}")
     traces = [ROOT / PKG / "tests" / name for name in
-              ("init_mounts_set.itf.json", "mounted_set.itf.json")]
+              ("init_mounts_set.itf.json", "mounted_set.itf.json", "init_counters.itf.json", "cancel_upload.itf.json")]
     code, out = run("replay-regression", [runner, *traces])
-    expect(code == 0 and out.splitlines().count("Replayed 2 traces") == 1,
+    expect(code == 0 and out.splitlines().count("Replayed 4 traces") == 1,
            f"replay regression failed: {out[-2000:]}")
 
 

@@ -107,6 +107,12 @@
           "shown": true,
           "uploaded": {
             "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
+            "#bigint": "0"
           }
         },
         "status": "init"
@@ -205,6 +211,12 @@
           },
           "shown": true,
           "uploaded": {
+            "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
             "#bigint": "0"
           }
         },
@@ -305,6 +317,12 @@
           "shown": true,
           "uploaded": {
             "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
+            "#bigint": "0"
           }
         },
         "status": "stale"
@@ -403,6 +421,12 @@
           },
           "shown": true,
           "uploaded": {
+            "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
             "#bigint": "0"
           }
         },
@@ -503,6 +527,12 @@
           "shown": true,
           "uploaded": {
             "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
+            "#bigint": "0"
           }
         },
         "status": "limit"
@@ -601,6 +631,12 @@
           },
           "shown": true,
           "uploaded": {
+            "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
             "#bigint": "0"
           }
         },
@@ -710,6 +746,12 @@
           "shown": true,
           "uploaded": {
             "#bigint": "1"
+          },
+          "attempts": {
+            "#bigint": "1"
+          },
+          "hits": {
+            "#bigint": "0"
           }
         },
         "status": "ok"

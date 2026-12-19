@@ -42,6 +42,8 @@ State_Exp :: struct {
 	bytes:    int,
 	failed:   Key_Exp,
 	reason:   string,
+	attempts: int,
+	hits:     int,
 	acquired: int,
 	dropped:  int,
 	uploaded: int,
@@ -73,7 +75,7 @@ Expected :: struct {
 
 VARS := []string{"op", "inp", "out"}
 KEY_FIELDS := []string{"rev", "pay", "idx", "width"}
-STATE_FIELDS := []string{"live", "shown", "rev", "pay", "idx", "mounts", "cached", "bytes", "failed", "reason", "acquired", "dropped", "uploaded", "freed"}
+STATE_FIELDS := []string{"live", "shown", "rev", "pay", "idx", "mounts", "cached", "bytes", "failed", "reason", "attempts", "hits", "acquired", "dropped", "uploaded", "freed"}
 IN_FIELDS := []string{"rev", "pay", "idx", "width", "fault"}
 OUT_FIELDS := []string{"post", "status", "effects", "drawn"}
 
@@ -104,6 +106,8 @@ decode_state :: proc(v: q.Value, a: mem.Allocator) -> (r: State_Exp, err: q.Deco
 	r.bytes = q.expect_int(q.field_value(rec, "bytes"), int) or_return
 	r.failed = decode_key(q.field_value(rec, "failed")) or_return
 	r.reason = q.expect_string(q.field_value(rec, "reason")) or_return
+	r.attempts = q.expect_int(q.field_value(rec, "attempts"), int) or_return
+	r.hits = q.expect_int(q.field_value(rec, "hits"), int) or_return
 	r.acquired = q.expect_int(q.field_value(rec, "acquired"), int) or_return
 	r.dropped = q.expect_int(q.field_value(rec, "dropped"), int) or_return
 	r.uploaded = q.expect_int(q.field_value(rec, "uploaded"), int) or_return
@@ -173,6 +177,8 @@ St :: struct {
 	obs_shown: bool,
 	obs_pay:  int,
 	obs_idx:  int,
+	obs_attempts: int,
+	obs_hits: int,
 	nested_status: string,
 }
 
@@ -191,6 +197,7 @@ RUp :: struct {
 	uploads: int,
 	frees:   int,
 	next:    int,
+	cancel:  ^page.Cancel_Token,
 }
 
 Alloc_Ctl :: struct {
@@ -343,6 +350,9 @@ r_upload :: proc(user: rawptr, width, height: int, pixels: []u8) -> (rawptr, boo
 	up.next += 1
 	tok^ = up.next
 	up.uploads += 1
+	if up.cancel != nil {
+		page.cancel_token_cancel(up.cancel^)
+	}
 	return rawptr(tok), true
 }
 
@@ -410,6 +420,9 @@ capture_obs :: proc(st: ^St, post: ^State_Exp) {
 	post.failed = {}
 	post.reason = ""
 	if post.live {
+		stats := dec.stats(&st.dec)
+		st.obs_attempts = int(stats.attempts)
+		st.obs_hits = int(stats.hits)
 		rev, _ := dec.committed(&st.dec)
 		post.rev = int(rev)
 		st.obs_rev = post.rev
@@ -460,6 +473,8 @@ capture_obs :: proc(st: ^St, post: ^State_Exp) {
 		st.obs_pay = 0
 		st.obs_idx = 0
 	}
+	post.attempts = st.obs_attempts
+	post.hits = st.obs_hits
 }
 
 apply_init :: proc(st: ^St, a: Action) -> bool {
@@ -558,7 +573,15 @@ apply_step :: proc(st: ^St, a: Action) -> bool {
 			page.cancel_token_cancel(tok)
 		}
 		d := dec.Demand{key = key_for(a.inp.pay), page = u64(a.inp.idx), width = a.inp.width, height = 1}
+		if a.inp.fault == "cancelUpload" {
+			st.up.cancel = &tok
+		}
 		oc := dec.paint(&st.dec, u64(a.inp.rev), d, &tok)
+		st.up.cancel = nil
+		if a.inp.fault == "cancelDraw" && oc.authorized {
+			oc.authorized = false
+			oc.status = .Cancelled
+		}
 		page.cancel_token_release(&tok)
 		st.status = status_name(oc.status)
 		if oc.authorized {
@@ -602,6 +625,8 @@ compare :: proc(st: ^St, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	ok = q.check_field(diffs, "out.post.bytes", p.bytes, post.bytes) && ok
 	ok = compare_key(diffs, "out.post.failed", p.failed, post.failed) && ok
 	ok = q.check_field(diffs, "out.post.reason", p.reason, post.reason) && ok
+	ok = q.check_field(diffs, "out.post.attempts", p.attempts, post.attempts) && ok
+	ok = q.check_field(diffs, "out.post.hits", p.hits, post.hits) && ok
 	ok = q.check_field(diffs, "out.post.acquired", p.acquired, post.acquired) && ok
 	ok = q.check_field(diffs, "out.post.dropped", p.dropped, post.dropped) && ok
 	ok = q.check_field(diffs, "out.post.uploaded", p.uploaded, post.uploaded) && ok

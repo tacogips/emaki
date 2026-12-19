@@ -107,6 +107,12 @@
           "shown": true,
           "uploaded": {
             "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
+            "#bigint": "0"
           }
         },
         "status": "init"
