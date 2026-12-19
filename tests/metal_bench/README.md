@@ -2,8 +2,10 @@
 
 Run `mise run bench:sprites` on macOS with the Gekko submodule history
 available. For an unpublished candidate, use
-`sh tests/metal_bench/compare.sh ../gekko`. The benchmark copies sources
-into a disposable directory under .raven. It loads the baseline text package
+`sh tests/metal_bench/compare.sh ../gekko`. The benchmark stages the editor test and links
+its dependencies inside a disposable directory under Raven's active build
+directory. The selected checkout supplies Gekko's GPU test fixture for target
+allocation, command submission, exact BGRA readback and GPU timestamps. It loads the baseline text package
 from Gekko 1aec62e alongside the candidate and shares the candidate's Metal
 quad renderer, editor scene, queue and sprite textures across both paths.
 
@@ -14,7 +16,8 @@ plus their line numbers. This exercises 60, 64, 66, 126, 128 and 130 sprites aro
 overlapping draws with repeated textures, scissor changes and three culled
 records spanning two batch boundaries. The CPU sample covers composite encoding. GPU
 timestamps cover one command buffer. Shaping, upload, readback and waiting
-are outside the measurements. With the same revision on both sides the
+are outside the measurements. The shell check requires both timing rows
+for each scale and sprite count, including when Odin reports success. With the same revision on both sides the
 result estimates run-to-run noise.
 
 ## Apple M4 acceptance run
