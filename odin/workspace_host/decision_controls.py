@@ -13,6 +13,14 @@ CASES = {
 }
 
 
+LOCATIONS = {"stale_focus": 12, "wrong_visibility": 21, "early_release": 34}
+
+
+def matches_failure(line, expected):
+    location = LOCATIONS[expected]
+    return bool(re.search(rf"(?:\[|[/\\])controls_test\.odin:{location}:{expected}\(\)\]\s+{expected}\s*$", line))
+
+
 def run(root, expected=None):
     label = expected or root.name
     exe = root / "runner"
@@ -38,13 +46,17 @@ def run(root, expected=None):
     else:
         errors = [line for line in log.splitlines() if "[ERROR]" in line]
         if (result.returncode != 1 or len(errors) != 1 or
-                not re.search(rf":{expected}\(\)\]\s+{expected}\s*$", errors[0]) or
+                not matches_failure(errors[0], expected) or
                 not re.search(r"Finished 3 tests in .*\. 1 test failed\.", log)):
             raise RuntimeError(log)
     print(label, "verified")
 
 
 def check(directory):
+    for name, line in LOCATIONS.items():
+        good = f"[ERROR] [controls_test.odin:{line}:{name}()] {name}"
+        if not matches_failure(good, name) or matches_failure(good.replace("controls_test.odin", "unrelated_test.odin"), name):
+            raise RuntimeError("failure location matcher rejected its control")
     base = Path(tempfile.mkdtemp(prefix="decision-controls.", dir=directory)).resolve()
     print("Decision control logs", base, flush=True)
     source = Path(__file__).resolve().parent / "decision"
