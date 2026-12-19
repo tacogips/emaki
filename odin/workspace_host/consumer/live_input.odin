@@ -1,6 +1,7 @@
 #+build darwin
 package main
 
+import "core:fmt"
 import win "../../../vendor/gekko/window"
 import host "emaki:workspace_host"
 import ctl "emaki:strip_controller"
@@ -91,10 +92,11 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			if cam.zoom != s.fit.zoom || abs(f64(cam.pan_x-s.fit.pan_x)+7200/z)>1 ||
 			   abs(f64(cam.pan_y-s.fit.pan_y)+3200/z)>1 {return false,false}
 			if !win.send_synthetic_mouse(w,.Up,at.x+72,at.y+32) || h.child_cap.active || b.pan_token != 0 {return false,false}
-			return false,win.send_synthetic_key(w,.Up,49," ",1<<17) && !c.space_held
+			return false,probe_space_release(ws,b,at)
 		case 2:
 			if !win.send_synthetic_mouse(w,.Down,at.x,at.y) || c.drag.kind == .Pan ||
 			   !win.send_synthetic_mouse(w,.Up,at.x,at.y) {return false,false}
+			fmt.eprintln("workspace Diagram Space Up passed immediate, deferred, unmatched forwarding and fresh press")
 			s.moved = cam
 			native,sent := win.send_synthetic_scroll(w,24,0,&at)
 			return false,sent && native.precise && native.dx == 0

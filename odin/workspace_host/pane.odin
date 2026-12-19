@@ -128,6 +128,7 @@ Pane_Box :: struct {
 	// Diagram
 	graph: graph.Pane,
 	pan_token: u64,
+	space: Space_Arm,
 
 }
 
@@ -285,7 +286,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 			graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = b.pan_token})
 			b.pan_token = 0
 		}
-		graph.event(&b.graph, di.Key_Event{cmd = .Focus_Lost})
+		diagram_disarm(b,b.dead || !b.focused || b.tier == .Offscreen || !b.ws.st.active)
 	case .Rich:
 		if b.panel_ready && !b.dead && !text_pinned(b) {
 			// Focus loss is delivered through configure on next layout; drop drag now via dispatch Cancel kind if available through Event{kind=.Cancel}.
@@ -305,6 +306,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	}
 	was := b.focused
 	b.focused = active
+	if !active && b.kind == .Diagram && was {pane_cancel_local(b)}
 	key := b.ws.dec_keys[b.spec_index]
 	if active {
 		_ = dec.apply(&b.ws.st,.select,key,0,0,0)
@@ -338,6 +340,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
 	cancel_capture(b)
+	if b.space.active {diagram_disarm(b,true)}
 	record_release(b, dec.apply(&ws.st,.permit,key,0,0,0))
 	service_retirement(b)
 }

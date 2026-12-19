@@ -11,7 +11,6 @@ import re "emaki:rich_editor"
 import drawing "emaki:drawing"
 import di "emaki:diagram_input"
 import dg "emaki:diagram"
-import graph "emaki:workspace_host/diagram_pane"
 import win "../../../vendor/gekko/window"
 
 Smoke :: struct {
@@ -74,7 +73,7 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 	case .Diagram:
 		cam := di.controller_camera(&b.graph.ctrl)
 		if !key(h,now,49," ") || !drag(h,now,at) {return false}
-		graph.event(&b.graph,di.Key_Event{cmd=.Space_Up})
+		if !host.diagram_space_up(ws) || b.graph.ctrl.space_held {return false}
 		if cam == di.controller_camera(&b.graph.ctrl) {return false}
 		if !sw.host_wheel(h,{pos=at,dy=24,precise=true},now) || di.controller_camera(&b.graph.ctrl).zoom == cam.zoom {return false}
 		return key(h,now,3,"f") && di.controller_camera(&b.graph.ctrl) == cam

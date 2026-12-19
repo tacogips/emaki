@@ -113,7 +113,8 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 		case .Diagram:
 			if ev.mods != {} || ev.is_repeat || ev.code != 49 && ev.code != 3 {return {}}
 			if !graph.layout(&b.graph,{b.body.w,b.body.h}) {return {}}
-			ok, changed := graph.event(&b.graph,di.Key_Event{cmd=.Space_Down if ev.code == 49 else .Fit})
+			if ev.code == 49 {return {handled=diagram_arm(b)}}
+			ok, changed := graph.event(&b.graph,di.Key_Event{cmd=.Fit})
 			return {handled=ok,damage=changed}
 		}
 	case sw.Text_Event:
@@ -163,7 +164,7 @@ diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event, local: [2]f64) -> sw
 	if ev.source != .Physical {return {}}
 	switch ev.phase {
 	case .Down:
-		if !b.graph.ctrl.space_held || ev.mods != {} {return {}}
+		if !b.space.active || b.space.pending != 0 || !b.graph.ctrl.space_held || ev.mods != {} {return {}}
 		ok, _ := graph.event(&b.graph,di.Pointer_Down{button=.Left,pos=local})
 		if !ok {return {}}
 		b.pan_token = di.controller_token(&b.graph.ctrl)
@@ -200,5 +201,6 @@ cancel_capture :: proc(b: ^Pane_Box) {
 
 unwind_callback :: proc(b: ^Pane_Box, down: i128, a: dec.Authority) {
 	record_release(b,dec.apply(&b.ws.st,.unwindCallback,a.key,down,a.token,a.interval))
+	service_space(b.ws)
 	service_retirement(b)
 }

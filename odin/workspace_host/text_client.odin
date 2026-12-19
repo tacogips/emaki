@@ -30,7 +30,7 @@ text_local :: proc(user: rawptr, pt: ime.Point) -> (rl.Point,bool) {
 }
 
 text_current :: proc(ws: ^Workspace, b: ^Pane_Box) -> bool {
-	if b == nil || ws.closed || ws.failed || ws.app == nil || ws.frame.valid ||
+	if b == nil || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil || ws.frame.valid ||
 	   !ws.have_metrics || ws.metrics_suspended || b.dead || !b.registered ||
 	   !b.focused || !b.panel_ready || ws.boxes[b.spec_index] != b ||
 	   dec.focus(&ws.st) != ws.dec_keys[b.spec_index] {return false}
@@ -60,6 +60,7 @@ service_text_client :: proc(ws: ^Workspace) {
 	if c.servicing {return}
 	c.servicing = true
 	defer c.servicing = false
+	service_space(ws)
 	service_retirements(ws)
 	if ws.app == nil || ws.app.native.view == nil {return}
 	old := c.owner

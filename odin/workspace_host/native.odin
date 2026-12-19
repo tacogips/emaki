@@ -7,8 +7,6 @@ import "core:fmt"
 import sw "../strip_window"
 import sc "../sprite_cache"
 import win "../../vendor/gekko/window"
-import graph "./diagram_pane"
-import di "../diagram_input"
 import dec "./decision"
 
 attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
@@ -53,6 +51,7 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	_ = workspace_metrics(ws,m)
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	sw.native_resize(w,user,m)
+	service_space(ws)
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
 }
 
@@ -111,7 +110,7 @@ composing :: proc(ws: ^Workspace) -> bool {
 
 focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
 	digit := focus_digit(key)
-	if digit == 0 || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
+	if digit == 0 || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
 	h := &ws.app.host
 	if !h.active || h.busy || !sw.host_accepting(h) {return false}
 	if ws.cfg.title_for_digit == nil {
@@ -123,18 +122,28 @@ focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
 	return target != 0 && focus(ws, target, now) == .None
 }
 
+workspace_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
+	ws := (^Workspace)((^sw.App)(user).cfg.user)
+	service_space(ws)
+	defer service_space(ws)
+	sw.native_pointer(w,user,e)
+}
+
+workspace_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
+	ws := (^Workspace)((^sw.App)(user).cfg.user)
+	if dec.blocked(&ws.st) {return}
+	defer service_space(ws)
+	sw.native_scroll(w,user,e)
+}
+
 workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	if sw.native_unscripted(app) {return false}
-	if key.kind == .Up && key.key_code == 49 {
-		for b in ws.boxes[:ws.nboxes] {
-			if b != nil && b.kind == .Diagram && b.graph.ctrl.space_held {
-				ok,_ := graph.event(&b.graph,di.Key_Event{cmd=.Space_Up})
-				return ok
-			}
-		}
-	}
+	if key.kind == .Up && key.key_code == 49 {return diagram_space_up(ws)}
+	if dec.blocked(&ws.st) {return false}
+	service_space(ws)
+	defer service_space(ws)
 	if .Command in key.modifiers {
 		if composing(ws) {return false}
 		if focus_digit(key) != 0 {
@@ -179,7 +188,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	                  key_mode=.Text_Client,installer=install_text_client}
 	if opts.smoke && opts.smoke_installer != nil {cfg.installer = opts.smoke_installer}
 	hooks := win.Hooks{init=sw.native_init,resize=workspace_resize,focus=workspace_focus,
-	                   key=workspace_key,pointer=sw.native_pointer,scroll=sw.native_scroll,
+	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
 	                   draw=workspace_draw,close=workspace_close}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	result := win.run(cfg,hooks,app)
