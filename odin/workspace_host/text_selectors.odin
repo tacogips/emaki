@@ -38,6 +38,11 @@ install_text_client :: proc(cls: NS.Class) -> bool {
 		if saved != nil {saved^ = old}
 		return true
 	}
+	for name in ([11]cstring{"mouseDown:","mouseDragged:","mouseUp:","mouseMoved:",
+			"rightMouseDown:","rightMouseDragged:","rightMouseUp:",
+			"otherMouseDown:","otherMouseDragged:","otherMouseUp:","magnifyWithEvent:"}) {
+		if !replace(cls,name,"v@:@",auto_cast pointer_selector) {return false}
+	}
 	if !replace(cls,"keyDown:","v@:@",auto_cast client_key,auto_cast &table.key) ||
 	   !replace(cls,"acceptsFirstResponder","B@:",auto_cast client_accepts) ||
 	   !replace(cls,"insertText:replacementRange:","v@:@{_NSRange=QQ}",auto_cast client_insert) ||
@@ -115,7 +120,7 @@ client_edit :: proc(self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, r
 	outer := !b.ws.st.panes[b.spec_index].ime_pinned
 	if outer {_ = dec.apply(&b.ws.st,.imeBegin,key,1,0,0)}
 	if !b.ws.st.panes[b.spec_index].ime_pinned {return}
-	defer if outer {_ = dec.apply(&b.ws.st,.imeEnd,key,0,0,0)}
+	defer if outer {record_release(b, dec.apply(&b.ws.st,.imeEnd,key,0,0,0))}
 	br := &b.bridge
 	err: ime.Error
 	result: re.Result
@@ -310,6 +315,6 @@ interpret_key :: proc(b: ^Pane_Box, self: rawptr, sel: NS.SEL, event: rawptr) {
 	if dec.blocked(s) || text_pinned(b) {return}
 	_ = dec.apply(s,.imeBegin,key,1,0,0)
 	if !s.panes[b.spec_index].ime_pinned {return}
-	defer _ = dec.apply(s,.imeEnd,key,0,0,0)
+	defer record_release(b, dec.apply(s,.imeEnd,key,0,0,0))
 	methods.key(self,sel,event)
 }

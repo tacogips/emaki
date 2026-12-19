@@ -14,12 +14,14 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(HERE.parent / 'document-host'))
 sys.path.insert(0, str(ROOT / 'tests/macos_activation'))
 import foreground
+sys.path.insert(0, str(ROOT / "tests"))
+import workspace_live
 from raven_workflow import prepare_raven
 from evidence import snapshot, unchanged
 
 PKG = 'odin/workspace_host'
 DESIGN = ('design.md', 'proofs/Workspace.lean', 'workspace.qnt')
-INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
+INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/workspace_live.py', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
           '.riela/workflows/document-host/evidence.py')
 
 
@@ -55,6 +57,8 @@ def check_live(log, app, exe):
             or 'Metal API Validation Enabled' not in text
             or re.search(r'failed assertion|command buffer error|metal validation error|GPU (?:fault|hang|timeout|error)', text, re.I)):
         raise ValueError('incomplete live workspace evidence')
+    rejected = workspace_live.check_controls(result.stdout, result.stderr)
+    print('Rejected inconsistent workspace reports', rejected, file=log, flush=True)
 
 
 def verify(base, log, prove):
@@ -95,7 +99,8 @@ def verify(base, log, prove):
             r'^Finished [1-9]\d* tests? in .*All tests were successful\.')
         run(log, ['odin', 'run', PKG+'/consumer', *flags, '-out:'+str(out / ('consumer-'+mode)), '--', '--offscreen'],
             r'^WORKSPACE_HOST_CONSUMER_OK$', MTL_DEBUG_LAYER='1')
-        exe = out / ('workspace-'+mode)
+        exe = out / mode / 'workspace'
+        exe.parent.mkdir()
         run(log, ['odin', 'build', PKG+'/consumer', *flags, '-out:'+str(exe)])
         check_live(log, app, exe)
     run(log, [raven, 'quint', 'test', PKG+'/workspace.qnt', 'safe', '100', '60', '12345'],

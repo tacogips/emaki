@@ -7,8 +7,6 @@ import "core:fmt"
 import sw "../strip_window"
 import sc "../sprite_cache"
 import win "../../vendor/gekko/window"
-import graph "./diagram_pane"
-import di "../diagram_input"
 import dec "./decision"
 
 attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
@@ -53,6 +51,8 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	_ = workspace_metrics(ws,m)
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	sw.native_resize(w,user,m)
+	drain_pointer(ws,sw.now_ms(app))
+	service_space(ws)
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
 }
 
@@ -111,7 +111,7 @@ composing :: proc(ws: ^Workspace) -> bool {
 
 focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
 	digit := focus_digit(key)
-	if digit == 0 || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
+	if digit == 0 || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
 	h := &ws.app.host
 	if !h.active || h.busy || !sw.host_accepting(h) {return false}
 	if ws.cfg.title_for_digit == nil {
@@ -123,18 +123,43 @@ focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
 	return target != 0 && focus(ws, target, now) == .None
 }
 
+workspace_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
+	ws := (^Workspace)((^sw.App)(user).cfg.user)
+	service_space(ws)
+	defer service_space(ws)
+	app := ws.app
+	if sw.native_unscripted(app) {return}
+	p := sw.Pointer_In{button=.Left,pos={e.x,e.y},mods=sw.mods_of_window(e.modifiers),click_count=u32(max(e.click_count,0))}
+	switch e.kind {
+	case .Down:
+		if app.host.next_token == 0 || app.host.next_token == max(u64) {fail(ws,.Limit);return}
+		p.phase,p.token = .Down,app.host.next_token
+		app.host.next_token += 1
+	case .Move,.Drag: p.phase,p.any_button = .Move,e.kind == .Drag
+	case .Up: p.phase = .Up
+	case .Enter,.Leave: return
+	}
+	_ = route_pointer(ws,p,sw.now_ms(app))
+	sw.timer_ensure(app)
+}
+
+workspace_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
+	ws := (^Workspace)((^sw.App)(user).cfg.user)
+	if dec.blocked(&ws.st) {return}
+	defer service_space(ws)
+	defer drain_pointer(ws,sw.now_ms(ws.app))
+	sw.native_scroll(w,user,e)
+}
+
 workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	if sw.native_unscripted(app) {return false}
-	if key.kind == .Up && key.key_code == 49 {
-		for b in ws.boxes[:ws.nboxes] {
-			if b != nil && b.kind == .Diagram && b.graph.ctrl.space_held {
-				ok,_ := graph.event(&b.graph,di.Key_Event{cmd=.Space_Up})
-				return ok
-			}
-		}
-	}
+	if key.kind == .Up && key.key_code == 49 {return diagram_space_up(ws)}
+	if dec.blocked(&ws.st) {return false}
+	service_space(ws)
+	defer service_space(ws)
+	defer drain_pointer(ws,sw.now_ms(app))
 	if .Command in key.modifiers {
 		if composing(ws) {return false}
 		if focus_digit(key) != 0 {
@@ -179,7 +204,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	                  key_mode=.Text_Client,installer=install_text_client}
 	if opts.smoke && opts.smoke_installer != nil {cfg.installer = opts.smoke_installer}
 	hooks := win.Hooks{init=sw.native_init,resize=workspace_resize,focus=workspace_focus,
-	                   key=workspace_key,pointer=sw.native_pointer,scroll=sw.native_scroll,
+	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
 	                   draw=workspace_draw,close=workspace_close}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	result := win.run(cfg,hooks,app)
@@ -204,6 +229,9 @@ workspace_tick :: proc(app: ^sw.App, user: rawptr, now: u64) -> bool {
 		win.request_display(app.win)
 	}
 	more := ws.driver.tick != nil && ws.driver.tick(ws,app,now)
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil && b.dead && !b.cleanup_failed {return true}
+	}
 	return more || ws.retry_display || ws.ime_pending_detach
 }
 

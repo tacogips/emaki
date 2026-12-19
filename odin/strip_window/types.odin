@@ -45,6 +45,7 @@ Pointer_Phase :: enum u8 {
 // Position values keep both coordinate systems. `local` is relative to the child's full
 // sampled bounds (clipping never shifts the origin); `window` is top-left logical points.
 Pointer_Event :: struct {
+	token: u64, // physical capture observed before dispatch, zero for replay
 	phase:       Pointer_Phase,
 	button:      ctl.Button,
 	local:       [2]f64,
@@ -80,7 +81,7 @@ Text_Event :: struct {
 }
 
 // The gesture owning a child was cancelled (blur, removal, resize, mode change, lost button).
-Cancel_Event :: struct {}
+Cancel_Event :: struct {token: u64}
 
 Event :: union {
 	Pointer_Event,
