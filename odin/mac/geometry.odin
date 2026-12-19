@@ -121,6 +121,24 @@ screen_rect :: proc(h: ^Host, x, top, w, hgt: f64) -> (r: ime.Rect, ok: bool) {
 	return ime.Rect{f64(scr.origin.x), f64(scr.origin.y), f64(scr.size.width), f64(scr.size.height)}, true
 }
 
+// Intersect a caret rectangle with committed content. Empty intersection
+// (a mark scrolled out of the visible upper pane) reports ok = false.
+caret_clip :: proc(x0, top, w, hh: f32, c: ui.Rect) -> (f32, f32, f32, f32, bool) {
+	right, bottom := min(x0 + w, c.left + c.width), min(top + hh, c.top + c.height)
+	nx, ntop := max(x0, c.left), max(top, c.top)
+	nw, nhh := right - nx, bottom - ntop
+	if nw <= 0 || nhh <= 0 { return 0, 0, 0, 0, false }
+	return nx, ntop, nw, nhh, true
+}
+
+// Half-open committed-content membership: under Vim the right/bottom edges
+// are excluded; the legacy non-Vim path keeps its inclusive edges.
+hit_inside_content :: proc(present: bool, fx, fy: f32, c: ui.Rect) -> bool {
+	if fx < c.left || fy < c.top { return false }
+	if present { return fx < c.left + c.width && fy < c.top + c.height }
+	return fx <= c.left + c.width && fy <= c.top + c.height
+}
+
 host_caret_hook :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Rect, actual_hi: int, ok: bool) {
 	s := (^msync.Sync)(user)
 	h := (^Host)(s.owner)
@@ -156,10 +174,9 @@ host_caret_hook :: proc(user: rawptr, v: ime.View, lo, hi: int) -> (rect: ime.Re
 	_, present := editor.engine_vim_snapshot(&h.eng)
 	if present {
 		c := metalview.committed_content(&h.view)
-		right, bottom := min(x0 + width, c.left + c.width), min(top + hh, c.top + c.height)
-		x0 = max(x0, c.left); top = max(top, c.top)
-		width = right - x0; hh = bottom - top
-		if width <= 0 || hh <= 0 { return {}, lo, false }
+		nx, ntop, nw, nhh, cok := caret_clip(x0, top, width, hh, c)
+		if !cok { return {}, lo, false }
+		x0, top, width, hh = nx, ntop, nw, nhh
 	}
 	r, rok := screen_rect(h, f64(x0), f64(top), f64(width), f64(hh))
 	if !rok {
@@ -191,7 +208,7 @@ host_hit_hook :: proc(user: rawptr, v: ime.View, p: ime.Point) -> (offset: int, 
 	scroll := editor.engine_scroll_top(&h.eng)
 	// Outside the text content area: gutter, margins and beyond are not hits.
 	_, present := editor.engine_vim_snapshot(&h.eng)
-	if fx < c.left || fy < c.top || (present && (fx >= c.left + c.width || fy >= c.top + c.height)) || (!present && (fx > c.left + c.width || fy > c.top + c.height)) {
+	if !hit_inside_content(present, fx, fy, c) {
 		return 0, false
 	}
 	hm := editor.engine_heightmap(&h.eng)

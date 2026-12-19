@@ -1,0 +1,101 @@
+"""Generate design, design review, implementation, test, verification and review for migration follow-ups."""
+from pathlib import Path
+import sys
+
+from riela_codex import MODELS, split_design, write
+
+TASKS = {
+    'music-things': 'Audit and fix real-time transport, scheduler and ring boundary behavior after the pitch ports. Test zero-frame deferral and phase continuity with independent fixtures.',
+    'hako': 'Audit and improve Japanese short-query recall and ranking for one and two characters. Cover reopen and concurrent consumers. Keep the pinned SQLite FTS5 dependency and avoid LGPL additions.',
+    'miko': 'Audit Codex turn cancellation, usage and terminal event delivery. Test duplicates and late events using local fake providers, including cleanup and exactly-once delivery.',
+    'odin-http-client': 'Audit and improve interrupted response cleanup, chunked body boundaries and bounded timeouts in the Odin client using loopback tests. Retain TLS validation and no curl runtime.',
+    'odin-graphql': 'Check input and execution limits on variables, aliases and nested selections. Add bounded regression coverage and deterministic errors for the Noko server.',
+    'soko': 'Verify and improve list pagination, object key encoding and local filesystem adapter parity against hermetic fixtures. No live storage requests.',
+    'raven': 'Make original proof success mandatory before a mutation can count as detected. Require the intended theorem failure. Cover timeout and unrelated failure, and verify stage9 budget reporting.',
+    'ign-template': 'Check generated odin-v1 projects for hashed checkout build isolation, Raven home use and package boundary instructions. Fix gaps and add a focused generated-project regression.',
+    'mise-darwin': 'Check build storage configuration for Raven and Odin on a clean HOME. Cover paths with spaces and absence of accidental ~/builds. Test in a disposable directory without applying dotfiles.',
+    'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Preserve all other providers and never contact paid services from tests.',
+}
+CHECKS = {
+    'ign-template': ['ign', 'template', 'check', './odin-v1', '-v'],
+    'mise-darwin': ['mise', 'exec', 'python@3.13', '--', 'python', '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_builds_storage.py'],
+    'riela': ['swift', 'test', '--filter', 'gatewayAdapterPreservesCLIExecutionControls'],
+}
+ROUTES = {
+    'design': ('design-review',),
+    'design-review': ('implement', 'design', 'approved'),
+    'implement': ('test',),
+    'test': ('verify',),
+    'verify': ('review', 'implement', 'passed'),
+    'review': ('accepted', 'implement', 'approved'),
+    'accepted': (),
+}
+PROMPTS = {
+    'design': 'Inspect current code, tests, migration plans and prior findings. Write a concrete invariant, affected paths, minimal fix and acceptance tests to design.md in the evidence directory. Include executable Lean and Quint obligations where applicable. Do not edit production code.',
+    'design-review': 'Review design.md against actual behavior, requirements and proof obligations. Write actionable findings or approval to design-review.md. Reject incomplete or untestable designs.',
+    'implement': 'Follow the approved design and implement the smallest complete correction. Address findings from review.md and verification logs if present. Preserve unrelated work and existing test coverage. Summarize changes in implementation.md.',
+    'test': 'Add meaningful regression tests for the approved design, including failure paths. Run focused tests and record commands and results in tests.md. Keep verification independent.',
+    'review': 'Read the full git diff including untracked files, design and test notes and verification output. Check coverage, real behavior, command exit and any applicable proofs. Reject missing evidence or unrelated changes. Write findings to review.md.',
+}
+VERIFY = """import json,os,subprocess,sys
+from pathlib import Path
+base=Path(sys.argv[1])
+base.mkdir(parents=True,exist_ok=True)
+log=Path(os.environ.get('TMPDIR',str(base)))/'verify.log'
+with log.open('w') as f:
+    cmd=sys.argv[2:]
+    if cmd[:2]==['swift','test']:
+        cmd.extend(['--scratch-path',str(log.parent/'swift-build')])
+    code=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT).returncode
+print(json.dumps(dict(passed=code==0,exitCode=code,log=str(log))))
+"""
+
+
+def generate(repo, root):
+    name = 'odin-followup-' + repo
+    dest = root / name
+    evidence = Path('docs') / name
+    (dest / 'nodes').mkdir(parents=True)
+    (dest / 'prompts').mkdir()
+    nodes, steps = [], []
+    for ident, route in ROUTES.items():
+        path = 'nodes/node-' + ident + '.json'
+        nodes.append(dict(id=ident, nodeFile=path))
+        if ident in MODELS:
+            file = 'prompts/' + ident + '.md'
+            node = dict(id=ident, executionBackend='codex-agent', model=MODELS[ident], effort='medium',
+                        agentSandbox='workspace-write', promptTemplateFile=file, variables={})
+            instruction = 'Write review and planning notes only to the evidence directory. '
+            if ident in ('design-review', 'review'):
+                node['output'] = dict(description='Return approval and findings', jsonSchema={'type':'object'})
+                result = 'Return only JSON {"when":{"approved":false},"payload":{"findings":"details"}} with true only on explicit approval.'
+            else:
+                result = 'Return only JSON {"payload":{"summary":"work and evidence"}}.'
+            (dest / file).write_text(f'{TASKS[repo]}\nRead applicable AGENTS.md and use project skills. '
+                f'No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. '
+                f'Create the evidence directory {evidence} under the checkout if absent. Verification log: $TMPDIR/verify.log. {instruction}{PROMPTS[ident]}\n{result}\n')
+        else:
+            args = ['python3', '-B', '-c', VERIFY, str(evidence), *CHECKS.get(repo, ['mise', 'run', 'test'])]
+            if ident == 'accepted':
+                args = ['echo', '{"accepted":true}']
+            node = dict(id=ident, nodeType='command', command=dict(executable='/usr/bin/env', arguments=args))
+        write(dest / path, node)
+        step = dict(id=ident, nodeId=ident, role='worker')
+        if len(route) == 1:
+            step['transitions'] = [dict(toStepId=route[0])]
+        elif route:
+            yes, no, label = route
+            step['transitions'] = [dict(toStepId=yes, label=label), dict(toStepId=no, label=f'!({label})')]
+        if ident == 'verify':
+            step['timeoutMs'] = 43200000
+        steps.append(step)
+    graph = dict(workflowId=name, description=TASKS[repo],
+          defaults=dict(maxLoopIterations=200, nodeTimeoutMs=3600000),
+          entryStepId='design', nodes=nodes, steps=steps)
+    split_design(dest, graph)
+    write(dest / 'workflow.json', graph)
+    return name
+
+
+if __name__ == '__main__':
+    generate(sys.argv[1], Path(sys.argv[2]).resolve())

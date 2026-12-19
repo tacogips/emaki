@@ -2,6 +2,11 @@
 
 Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source files. Check a row only after mapping the behavior to Odin and recording the corresponding test and review evidence. Document retired fixtures separately.
 
+Run `python3 -B scripts/check_odin_parity.py` with the baseline in Git history
+to find omitted or duplicate sources and missing evidence links. The count
+describes source files. It does not measure feature completeness or rerun
+the referenced suites.
+
 ## crates/emaki-core
 
 - [x] `crates/emaki-core/src/canvas.rs` → [Odin](odin/drawing/) · [tests](tests/drawing_oracle/) · [review](odin/drawing/review.md)
@@ -79,6 +84,7 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 
 - [ ] `crates/emaki-gpui/src/app.rs`
 - [ ] `crates/emaki-gpui/src/color.rs`
+  - GPUI required an HSLA conversion. Odin passes RGBA directly in the [canvas](odin/drawing_view/build.odin), [toolbar](odin/widgets/paint/frame.odin) and [terminal](odin/terminal/view/style.odin). Leave this open until native terminal palette verification is complete.
 - [ ] `crates/emaki-gpui/src/fonts.rs`
 - [x] `crates/emaki-gpui/src/kit/bento.rs` → [Odin](odin/bento_view/) · [tests](odin/bento_view/tests.md) · [review](odin/bento_view/review-loop.md)
 - [x] `crates/emaki-gpui/src/kit/bento_grid.rs` → [Odin](odin/bento_grid/) · [tests](odin/bento_grid/tests.md) · [review](odin/bento_grid/review-r2.md)
@@ -132,9 +138,9 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/media/view.rs` → [Inline controls](odin/editor_video/press.odin) · [editor playback, undo and resize](odin/editor_video/panel_binding_test.odin) · [pixel checks](odin/editor_video/paint_test.odin). Native host acceptance and review remain open.
 - [ ] `crates/emaki-gpui/src/kit/mod.rs`
 - [ ] `crates/emaki-gpui/src/kit/pdf_embed.rs`
-- [ ] `crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs`
-- [ ] `crates/emaki-gpui/src/kit/pdf_embed/markdown.rs`
-- [ ] `crates/emaki-gpui/src/kit/pdf_embed/renderer.rs`
+- [x] `crates/emaki-gpui/src/kit/pdf_embed/host_embeds.rs` → [Revision changes, undo, visibility and release](odin/element_host/host.odin) · [tests](odin/element_host/lifecycle_test.odin) · [review](odin/element_host/review.md)
+- [x] `crates/emaki-gpui/src/kit/pdf_embed/markdown.rs` → [Whole-line PDF directives and fenced text](odin/element_host/markdown.odin) · [tests](odin/element_host/markdown_test.odin) · [review](odin/element_host/review.md)
+- [ ] `crates/emaki-gpui/src/kit/pdf_embed/renderer.rs` → [Provider and raster output](odin/element_host/pdf.odin) · [native integration](odin/element_host/host_integration/main.odin). The host test calls the renderer directly. Keep this row open until editor composition, invalidation and GPU retirement pass together.
 - [ ] `crates/emaki-gpui/src/kit/rich_editor.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/blocks.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/caret_rules.rs`
@@ -153,8 +159,9 @@ Baseline `6937479572a8e8fa83aecd514469fa73a44d409d` contains 184 Rust source fil
 - [ ] `crates/emaki-gpui/src/kit/stream_composer.rs`
 - [x] `crates/emaki-gpui/src/kit/text_cache.rs` → [Odin](odin/text_cache/) · [integration](odin/rich_layout/cache.odin) · [tests](odin/text_cache/tests.md) · [review](odin/text_cache/review-loop.md)
 - [ ] `crates/emaki-gpui/src/kit/text_element.rs`
-- [ ] `crates/emaki-gpui/src/kit/vim_status.rs`
-- [ ] `crates/emaki-gpui/src/kit/widgets.rs`
+- [x] `crates/emaki-gpui/src/kit/vim_status.rs` → [status line](odin/vim_status/line.odin) · [theme](odin/vim_status/theme.odin) · [bar](odin/vim_status/presenter.odin) · [format tests](odin/vim_status/line_test.odin) · [native pixel tests](odin/mac/vim_status_pixels_test.odin) · [review](odin/vim_status/review.md) · [reveal review](odin/vim_status/reveal_review.md)
+- [x] `crates/emaki-gpui/src/kit/widgets.rs` → [toolbar](odin/widgets/) · [paint](odin/widgets/paint/frame.odin) · [interaction tests](odin/widgets/state_test.odin) · [render tests](odin/widgets/tests/view/) · [review](odin/widgets/review.md)
+  - Run `mise run verify:widgets`. Hosts supply a palette and handle activation and pointer intent. Selected buttons use the selection color at rest. Disabled buttons suppress input and halve fill and label alpha individually.
 - [ ] `crates/emaki-gpui/src/lib.rs`
 - [ ] `crates/emaki-gpui/src/main.rs`
 - [ ] `crates/emaki-gpui/src/term_view.rs`
@@ -185,10 +192,12 @@ the corresponding Rust assertions remain open. See the [fixture mapping](odin/ma
 
 ## crates/emaki-page-images
 
-- [ ] `crates/emaki-page-images/src/deck.rs`
-- [ ] `crates/emaki-page-images/src/lib.rs`
-- [ ] `crates/emaki-page-images/src/ocr.rs`
-- [ ] `crates/emaki-page-images/tests/deck_ocr.rs`
+- [x] `crates/emaki-page-images/src/deck.rs` → [ImageIO deck and page leases](odin/page_images/deck_darwin.odin) · [tests](odin/page_images/native_test.odin) · [review](odin/page_images/review.md)
+- [x] `crates/emaki-page-images/src/lib.rs` → [Public package](odin/page_images/) · [tests](odin/page_images/consumer/main.odin) · [review](odin/page_images/review.md)
+- [x] `crates/emaki-page-images/src/ocr.rs` → [OCR text layers](odin/page_images/ocr.odin) · [tests](odin/page_images/ocr_test.odin) · [review](odin/page_images/review.md)
+- [x] `crates/emaki-page-images/tests/deck_ocr.rs` → [Sidecar codec](odin/page_images/ocr_json.odin) · [tests](odin/page_images/native_test.odin) · [review](odin/page_images/review.md) · [20,002 round trips](odin/page_images/ocr_test.odin)
+
+Run `mise run verify:page-images` on macOS. The [port decisions](odin/page_images/implementation.md) explain immutable input bytes, size checks at attachment and retention of prior text layers while readers hold leases. This package consumes OCR results. Bukko owns recognition and search persistence.
 
 ## crates/emaki-pdf-gpui
 
