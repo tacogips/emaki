@@ -16,6 +16,7 @@ import "base:runtime"
 import "core:math"
 import rl "../rich_layout"
 import rc "../rich_commands"
+import codec "../rich_codec"
 import rp "../rich_paint"
 import rich "../rich"
 import typography "../typography"
@@ -270,6 +271,26 @@ detach_media_observer :: proc(p: ^Panel, user: rawptr) -> Error {
 	p.media_observer = {}
 	p.media_attached = false
 	return .None
+}
+
+// save_document snapshots the committed text and its rich store on the owner
+// thread, including from a submit notification. Never silently save behind
+// a live IME preview. On failure the previous encoding is still owned by dst.
+// Call codec.encoded_destroy after the final use, even after the panel closes.
+save_document :: proc(p: ^Panel, dst: ^codec.Encoded, allocator := context.allocator) -> Error {
+	if p == nil || !p.ready {return .Closed}
+	if dst == nil || allocator.procedure == nil {return .Invalid}
+	if p.busy != 0 || p.comp.active {return .Busy}
+	if p.input_dead {return .Native}
+	p.busy += 1
+	defer p.busy -= 1
+	e := rc.to_json(&p.cmds, dst, allocator)
+	#partial switch e.code {
+	case .None: return .None
+	case .Out_Of_Memory: return .Allocation
+	case .Overflow: return .Overflow
+	}
+	return .Command
 }
 
 // load_document replaces the committed document atomically. It cannot run while

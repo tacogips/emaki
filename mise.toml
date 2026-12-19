@@ -1020,11 +1020,28 @@ run = [
 env = { MTL_DEBUG_LAYER = "1" }
 run = "python -B tests/rich_editor_oracle/check.py"
 
+[tasks."example:rich-editor"]
+description = "Build the macOS rich text editor example"
+depends = ["builds:prepare"]
+run = "odin build examples/rich_editor -vet -out:.raven/emaki-editor"
+
+[tasks."live:rich-editor"]
+description = "Exercise a focused macOS editor and reopen its saved document"
+depends = ["builds:prepare"]
+run = """
+set -eu
+out=$(mktemp -d .raven/live-editor.XXXXXXXX)
+mkdir "$out/documents"
+odin build examples/rich_editor -build-mode:test -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_NAMES=main.native_save "-define:EMAKI_SAVE_TEST=$out/documents" -out:"$out/test"
+MTL_DEBUG_LAYER=1 python -B -c 'import subprocess, sys; sys.exit(subprocess.run([sys.argv[1]], timeout=25).returncode)' "$out/test"
+"""
+
 [tasks."test:rich-editor"]
 depends = ["build:port-raven", "parity:rich-editor"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = [
   ".raven/raven lean prove odin/rich_editor/proofs/Editor.lean",
+  "odin test examples/rich_editor -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-documents",
   ".raven/raven quint check odin/rich_editor/editor.qnt",
   "quint test odin/rich_editor/editor.qnt --match '_run$' --backend rust --seed=12345",
   "odin test odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-replay-tests",

@@ -157,3 +157,16 @@ odin build odin/rich_editor/replay -vet -vet-packages:main -out:"$d/replay"
 "$d/replay" "$d"/*_run.itf.json
 RAVEN_RUNNER=odin/rich_editor/replay .raven/raven quint test odin/rich_editor/editor.qnt safe 100 60 12345
 ```
+
+## Document snapshots
+
+Call `save_document` on the owner thread after dispatch or inside the
+submission notification. The caller owns a zero or previously encoded
+`rich_codec.Encoded` and a free-capable allocator. A successful call replaces
+that encoding without changing selection, history or layout generation.
+`rich_codec.json` borrows the result until replacement or
+`rich_codec.encoded_destroy`. The result may outlive the panel.
+
+An active composition or reentrant edit returns Busy. A rejected call or a
+codec error leaves the last successful encoding intact. Loading a document
+requires a detached panel. See the [macOS example](../../examples/rich_editor/README.md).
