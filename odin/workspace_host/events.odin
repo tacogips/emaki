@@ -41,6 +41,13 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			check_stopped(ws)
 		}
 		if !cancel_capture(b,ev.token) {return {}}
+		when TEARDOWN_FIXTURE {
+			r := ws.pointer.lifecycle_return
+			a := ws.st.callback_borrow
+			if r.source != .Close || a.kind != 7 || b.doc_drag {p.bad = true}
+			teardown_trace("WORKSPACE_OBS cancel id=%d key=%d token=%d interval=%d serial=%d",
+			               r.capture.id,a.key,a.token,a.interval,r.serial)
+		}
 		return {handled=true,damage=true,capture=.Release}
 	}
 	call := &ws.pointer.call

@@ -63,7 +63,7 @@ run :: proc(args: []string) -> int {
 
 when host.TEARDOWN_FIXTURE {
 	teardown :: proc(args: []string) -> int {
-		if len(args) != 1 || (args[0] != "commit" && args[0] != "discard" && args[0] != "refuse" && args[0] != "timeout" && args[0] != "ime") {return 2}
+		if len(args) != 1 || (args[0] != "commit" && args[0] != "early" && args[0] != "discard" && args[0] != "refuse" && args[0] != "timeout" && args[0] != "ime") {return 2}
 		opts,_ := opt.parse(nil)
 		specs,err := pane_inputs(opts,nil)
 		if err != .None {return 1}
@@ -77,7 +77,7 @@ when host.TEARDOWN_FIXTURE {
 		fmt.eprintfln("WORKSPACE_OBS final ok=%v clean=%v cleanup=%v steps=%d cancels=%d retired=%d checks=%d released=%d bad=%v",
 		              ok,clear,freed,p.step,p.cancels,p.retired,p.checks,report.released,p.bad)
 		if !ok || !clear || freed != .None || p.bad || p.step != 10 || p.checks != 2 ||
-		   p.permission != {1,1,1,1,1} || p.destroyed != {1,1,1,1,1} ||
+		   p.permission != {1,1,1,1,1} || p.released != p.permission || p.destroyed != {1,1,1,1,1} ||
 		   report.submitted != report.finished || report.submitted != int(p.seq)-int(p.discard) {return 1}
 		fmt.printfln("WORKSPACE_TEARDOWN_OK %s seq=%d submitted=%d finished=%d failed=%d steps=%d cancels=%d retired=%d checks=%d released=%d",
 			args[0],p.seq,report.submitted,report.finished,report.failed,p.step,p.cancels,p.retired,p.checks,report.released)

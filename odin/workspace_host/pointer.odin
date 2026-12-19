@@ -189,6 +189,10 @@ drain_pointer :: proc(ws: ^Workspace, now: u64) {
 		ws.pointer.lifecycle_borrow = {}
 		ws.pointer.lifecycle_return = {}
 		unwind_callback(b,0,a)
+		when TEARDOWN_FIXTURE {
+			teardown_trace("WORKSPACE_OBS unwind id=%d key=%d token=%d interval=%d serial=%d clear=%v",
+			               receipt.capture.id,a.key,a.token,a.interval,receipt.serial,!dec.blocked(&ws.st))
+		}
 	}
 	settle_revocation(ws,now)
 	if ws.closed || ws.failed || !sw.host_accepting(h) {return}

@@ -11,7 +11,7 @@ from macos_activation import foreground
 
 def accepted(mode, stdout, stderr):
     line = re.fullmatch(
-        rb"WORKSPACE_TEARDOWN_OK (commit|discard) seq=([1-9][0-9]*) "
+        rb"WORKSPACE_TEARDOWN_OK (commit|discard|early) seq=([1-9][0-9]*) "
         rb"submitted=([1-9][0-9]*) finished=([1-9][0-9]*) failed=0 "
         rb"steps=10 cancels=1 retired=1 checks=2 released=5\n", stdout)
     if not line or line[1] != mode.encode():
@@ -24,7 +24,7 @@ def accepted(mode, stdout, stderr):
     # The marker is only a summary. Require independent observations from
     # the encode, disposition, retirement, per-pane callbacks and run return.
     rows = stderr.splitlines()
-    if len(rows) != 18 or not re.fullmatch(
+    if len(rows) != 33 + (mode == "early") or not re.fullmatch(
             rb".*teardown\[\d+:\d+\] Metal API Validation Enabled", rows[0]):
         return False
     waiting = re.fullmatch(rb"WORKSPACE_OBS waiting seq=([1-9]\d*) frames=([1-9]\d*) isolated=true", rows[1])
@@ -33,18 +33,38 @@ def accepted(mode, stdout, stderr):
     if rows[2] != b"WORKSPACE_OBS retry seq=%s frames=%d wakes=1 published=true" % (
             waiting[1], int(waiting[2]) + 1):
         return False
-    rows = rows[:1] + rows[3:]
+    held = re.fullmatch(rb"WORKSPACE_OBS held id=(\d{1,20}) key=([1-9]\d{0,19}) token=([1-9]\d{0,19}) interval=([1-9]\d{0,19})", rows[3])
+    if not held or any(int(v) >= 2**64 for v in held.groups()):
+        return False
+    identity = rows[3].removeprefix(b"WORKSPACE_OBS held ")
+    if rows[6] != b"WORKSPACE_OBS close depth=1 stopped=true settled=true resources=true":
+        return False
+    if rows[7] != b"WORKSPACE_OBS cancel " + identity + b" serial=1":
+        return False
+    if rows[8] != b"WORKSPACE_OBS unwind " + identity + b" serial=1 clear=true":
+        return False
     draw = re.fullmatch(
-        rb"WORKSPACE_OBS draw seq=(\d+) inc=([1-9]\d{0,19}) slot=([01]) id=(\d+)", rows[1])
+        rb"WORKSPACE_OBS draw seq=(\d+) inc=([1-9]\d{0,19}) slot=([01]) id=(\d+)", rows[4])
     if not draw or draw[1] != seq or int(draw[2]) >= 2**64:
         return False
-    committed, outcome = (b"true", b"Success") if mode == "commit" else (b"false", b"Discard")
-    if rows[2] != b"WORKSPACE_OBS disposition seq=%s committed=%s submitted=%s" % (seq, committed, submitted):
+    committed, outcome = (b"true", b"Success") if mode != "discard" else (b"false", b"Discard")
+    if rows[5] != b"WORKSPACE_OBS disposition seq=%s committed=%s submitted=%s" % (seq, committed, submitted):
         return False
-    if rows[3] != b"WORKSPACE_OBS retire seq=%s inc=%s slot=%s id=%s result=%s" % (*draw.groups(), outcome):
+    transitions = rows[9:-3]
+    retire = b"WORKSPACE_OBS retire seq=%s inc=%s slot=%s id=%s result=%s" % (*draw.groups(), outcome)
+    if mode == "early":
+        if transitions[:3] != [b"WORKSPACE_OBS inject permission id=%s debt=1" % draw[4],
+                               b"WORKSPACE_OBS permission index=1 id=%s" % draw[4], retire]:
+            return False
+        transitions = transitions[1:]
+    elif transitions[0] != retire:
         return False
-    permitted, destroyed = {}, set()
-    for row in rows[4:14]:
+    permitted, released, destroyed, freed = {}, set(), set(), set()
+    retired = False
+    for row in transitions:
+        if row == retire and not retired:
+            retired = True
+            continue
         grant = re.fullmatch(rb"WORKSPACE_OBS permission index=([0-4]) id=(0|[1-9]\d{0,19})", row)
         if grant:
             index, pane = grant.groups()
@@ -52,15 +72,24 @@ def accepted(mode, stdout, stderr):
                 return False
             permitted[index] = pane
             continue
-        release = re.fullmatch(rb"WORKSPACE_OBS destroy index=([0-4]) id=(\d+) debt=0", row)
-        if not release or release[1] in destroyed or permitted.get(release[1]) != release[2]:
+        event = re.fullmatch(rb"WORKSPACE_OBS (release|destroy|freed) index=([0-4]) id=(\d+) (debt=0|detached=true)", row)
+        if not event or not retired:
             return False
-        destroyed.add(release[1])
-    if len(destroyed) != 5 or permitted.get(b"1") != draw[4]:
+        kind, index, pane, result = event.groups()
+        if permitted.get(index) != pane or (result == b"detached=true") != (kind == b"freed"):
+            return False
+        prior, current = {b"release": (permitted, released), b"destroy": (released, destroyed),
+                          b"freed": (destroyed, freed)}[kind]
+        if index not in prior or index in current:
+            return False
+        current.add(index)
+    if len(freed) != 5 or permitted.get(b"1") != draw[4] or permitted.get(b"0") != held[1]:
         return False
-    return (rows[14] == (b"WORKSPACE_OBS gpu submitted=%s finished=%s completed=%s "
+    if rows[-3] != b"WORKSPACE_OBS painter released=true boxes=5":
+        return False
+    return (rows[-2] == (b"WORKSPACE_OBS gpu submitted=%s finished=%s completed=%s "
                          b"failed=0 settled=true clear=true returned=true") % (submitted, finished, finished)
-            and rows[15] == (b"WORKSPACE_OBS final ok=true clean=true cleanup=None steps=10 "
+            and rows[-1] == (b"WORKSPACE_OBS final ok=true clean=true cleanup=None steps=10 "
                              b"cancels=1 retired=1 checks=2 released=5 bad=false"))
 
 
@@ -72,7 +101,7 @@ def check(output):
                     "-collection:emaki=odin", "-define:WORKSPACE_TEARDOWN_FIXTURE=true",
                     "-out:" + str(exe)], check=True, timeout=180)
     launcher = foreground.build(output)
-    for mode in ("commit", "discard"):
+    for mode in ("commit", "discard", "early"):
         result = foreground.run(launcher, [str(exe), mode], timeout=60, cwd=Path.cwd(),
                                 env=dict(os.environ, MTL_DEBUG_LAYER="1"))
         out, err = result.stdout, result.stderr
@@ -98,11 +127,20 @@ def check(output):
             corrupt.extend((err.replace(row, b"", 1), err.replace(row, row + row, 1)))
         for key in (b"inc", b"slot", b"id", b"index", b"seq", b"submitted", b"finished", b"completed"):
             corrupt.append(re.sub(key + rb"=\d+", key + b"=999999", err, count=1))
-        for key in (b"clear", b"returned", b"settled", b"clean", b"ok", b"published", b"isolated"):
+        for key in (b"clear", b"returned", b"settled", b"clean", b"ok", b"published", b"isolated", b"detached", b"stopped", b"resources"):
             corrupt.append(err.replace(key + b"=true", key + b"=false"))
+        for field in (b"token", b"key", b"interval", b"serial", b"depth"):
+            corrupt.append(re.sub(field + rb"=\d+", field + b"=0", err, count=1))
+        for first, second in ((b"cancel", b"unwind"), (b"release", b"destroy"), (b"destroy", b"freed"),
+                              (b"permission", b"retire")):
+            swapped = lines.copy()
+            i, j = (next(i for i, row in enumerate(lines) if row.startswith(b"WORKSPACE_OBS " + name + b" "))
+                    for name in (first, second))
+            swapped[i], swapped[j] = swapped[j], swapped[i]
+            corrupt.append(b"".join(swapped))
         corrupt.append(err.replace(b"wakes=1", b"wakes=2"))
         corrupt.append(err.replace(b"debt=0", b"debt=1", 1))
-        corrupt.append(err.replace(b"result=Success", b"result=Discard") if mode == "commit"
+        corrupt.append(err.replace(b"result=Success", b"result=Discard") if mode != "discard"
                        else err.replace(b"result=Discard", b"result=Success"))
         if any(accepted(mode, bad, err) for bad in negatives) or any(accepted(mode, out, bad) for bad in corrupt):
             raise ValueError(f"{mode} accepted inconsistent teardown evidence")
