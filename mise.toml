@@ -1861,6 +1861,8 @@ set -eu
 d=$(mktemp -d "$(.raven/raven home)/workspace.XXXXXXXX")
 p=odin/workspace_host
 .raven/raven lean prove "$p/proofs/Workspace.lean"
+cat "$p/proofs/Workspace.lean" "$p/proofs/StripReturn.lean" > "$d/StripReturn.lean"
+.raven/raven lean prove "$d/StripReturn.lean"
 .raven/raven quint check "$p/workspace.qnt"
 quint test "$p/workspace.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/{test}.itf.json"
 python -B - "$p/workspace.qnt" "$d" <<'PY'
