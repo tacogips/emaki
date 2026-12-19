@@ -1,0 +1,81 @@
+"""Run with mise exec -- python -B tests/rich_layout_integration/controls.py."""
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+PKG = Path("tests/rich_layout_integration")
+SIZE = "persisted_sizes_round_trip"
+IME = "clipped_marker_ime"
+STYLE = "tab_span_precedence"
+STACK = "segmented_stack"
+CASES = (SIZE, IME, STACK, STYLE)
+FAULTS = [
+    (SIZE, "rich_codec/decode", "if out.color, ok = opt_color_field(r, vals[:], SPAN_KEYS[:], 8); !ok {",
+     "if out.font_size.present {out.font_size.value = clamp(out.font_size.value,f32(1),f32(400))}\n\t"
+     "if out.color, ok = opt_color_field(r, vals[:], SPAN_KEYS[:], 8); !ok {", "expected span"),
+    (SIZE, "rich_layout/native", "size = fragments[fragment_index].size",
+     "size = fragments[fragment_index].size\n\t\t\tif size == 400 {size = 399}", "expected v.faces[glyph.face].size"),
+    (IME, "rich_layout/clip", "sub_i32(edge, x), visible.h", "sub_i32(edge, x), row.rect.h", "expected rect"),
+    (IME, "rich_layout/source", "owner.kind == .Marker_End && owner.index == index",
+     "owner.kind == .Marker_End || index < uint(len(markers))", "expected len(first.ime.stops)"),
+    (STACK, "rich_layout/build", "element := b.data.elements[w.anchor_elems[b.anchor_next + first]]",
+     "if first+1 < len(window) && window[first+1].pos == window[first].pos {first += 1}\n\t"
+     "element := b.data.elements[w.anchor_elems[b.anchor_next + first]]", "expected result.media[0].id"),
+    (STYLE, "rich_layout/runs", "if span.bold.present {", "if span.bold.present && span.bold.value {",
+     "expected piece.style.weight"),
+    (STYLE, "rich_layout/runs", "if span.underline.present {",
+     "if span.underline.present && span.underline.value {", "expected !piece.style.underline.present"),
+]
+
+
+def check(tree, name, cases, mode="none", failure=None):
+    args = ["odin", "test", str(PKG), "-vet", "-o:" + mode, "-define:ODIN_TEST_THREADS=1",
+            "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:" + str(tree / "cases"),
+            "-define:ODIN_TEST_NAMES=" + ",".join("rich_layout_integration." + c for c in cases)]
+    result = subprocess.run(args, cwd=tree, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    log = tree / (name + ".log")
+    log.write_text(result.stdout)
+    if failure:
+        first = next((line for line in result.stdout.splitlines() if "[ERROR]" in line), "")
+        if (result.returncode != 1 or failure not in first
+                or "Finished 1 test in " not in result.stdout):
+            raise SystemExit(f"Unexpected failure or surviving control in {log}\n{result.stdout[:1200]}")
+        if failure == "expected span":
+            for raw in (0, 800):
+                if f"font_size = Opt($T=f32){{present = true, value = {raw}}}" not in result.stdout:
+                    raise SystemExit(f"Missing raw size failure for {raw} in {log}")
+        print(name, first, flush=True)
+    else:
+        count = "1 test" if len(cases) == 1 else f"{len(cases)} tests"
+        if result.returncode or f"Finished {count} in " not in result.stdout or "successful." not in result.stdout:
+            raise SystemExit(f"Failed baseline or restoration in {log}\n{result.stdout[:1200]}")
+        print(name, count, "passed", flush=True)
+
+
+def main():
+    tree = Path(tempfile.mkdtemp(dir=(ROOT / ".raven").resolve(), prefix="rich-controls."))
+    print(tree, flush=True)
+    shutil.copytree(ROOT / PKG, tree / PKG)
+    shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True)
+    (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    for mode in ("none", "speed"):
+        check(tree, "baseline-" + mode, CASES, mode)
+    for i, (case, target, before, after, observation) in enumerate(FAULTS):
+        path = tree / "odin" / (target + ".odin")
+        if not path.resolve().is_relative_to(tree):
+            raise SystemExit(f"Expected isolated copy of {path}")
+        source = path.read_text()
+        if source.count(before) != 1:
+            raise SystemExit(f"Expected unique control site in {path}")
+        try:
+            path.write_text(source.replace(before, after))
+            check(tree, f"fault-{i}", [case], failure=observation)
+        finally:
+            path.write_text(source)
+        check(tree, f"restored-{i}", [case])
+
+
+if __name__ == "__main__":
+    main()
