@@ -22,6 +22,12 @@ loop, use `python3 -B scripts/riela_codex_followup.py hako "$root/definitions"`
 and map `odin-followup-hako` to the Hako checkout instead. Supported follow-ups
 and their commands are listed in that script.
 
+The mise-darwin follow-up runs standalone storage tests and then exercises
+the real build tools through `tests/check_build_consumers.py`. It looks for
+`../raven` and `../ign-template` relative to the mise-darwin checkout.
+Set `RIELA_RAVEN_CHECKOUT` and `RIELA_IGN_TEMPLATE_CHECKOUT` for other layouts.
+Missing consumers fail the integration check.
+
 Astra 6.3 writes the initial design once. If the runner finds an existing
 design, it starts at `design-revision`. Sol 6.2 revises designs after failed
 proofs or rejected reviews and sends them through the original proof and

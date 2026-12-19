@@ -13,12 +13,15 @@ TASKS = {
     'soko': 'Verify and improve list pagination, object key encoding and local filesystem adapter parity against hermetic fixtures. No live storage requests.',
     'raven': 'Make original proof success mandatory before a mutation can count as detected. Require the intended theorem failure. Cover timeout and unrelated failure, and verify stage9 budget reporting.',
     'ign-template': 'Check generated odin-v1 projects for hashed checkout build isolation, Raven home use and package boundary instructions. Fix gaps and add a focused generated-project regression.',
-    'mise-darwin': 'Check build storage configuration for Raven and Odin on a clean HOME. Cover paths with spaces and absence of accidental ~/builds. Test in a disposable directory without applying dotfiles.',
+    'mise-darwin': 'Check build storage configuration for Raven and Odin on a clean HOME. Keep standalone tests independent of other checkouts. Require tests/check_build_consumers.py with explicit Raven and ign-template checkout arguments to exercise the real loader and Odin wrapper offline. Cover paths with spaces, overrides, symlinks, compiler failure, cleanup and absence of accidental ~/builds. Test in a disposable directory without applying dotfiles.',
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
     'ign-template': ['ign', 'template', 'check', './odin-v1', '-v'],
-    'mise-darwin': ['mise', 'exec', 'python@3.13', '--', 'python', '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_builds_storage.py'],
+    'mise-darwin': ['sh', '-ec',
+                    'mise exec python@3.13 -- python -B -m unittest discover -s tests -p test_builds_storage.py\n'
+                    'mise exec python@3.13 -- python -B tests/check_build_consumers.py '
+                    '"${RIELA_RAVEN_CHECKOUT:-../raven}" "${RIELA_IGN_TEMPLATE_CHECKOUT:-../ign-template}"'],
     'riela': ['swift', 'test', '--no-parallel', '--filter',
               'gatewayAdapterPreservesCLIExecutionControls|gatewayAdapterForwardsCodexModelAndEffort|'
               'gatewayAdapterSurfacesCodexFailureAfterForwarding'],
