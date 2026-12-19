@@ -10,6 +10,7 @@ import dh "emaki:document_host"
 import re "emaki:rich_editor"
 import drawing "emaki:drawing"
 import di "emaki:diagram_input"
+import dg "emaki:diagram"
 import graph "emaki:workspace_host/diagram_pane"
 import win "../../../vendor/gekko/window"
 
@@ -18,6 +19,11 @@ Smoke :: struct {
 	index: int,
 	entered, complete: bool,
 	stage, interpretations: int,
+	action: int,
+	strip_camera: u64,
+	fit, moved: dg.Diagram_Camera,
+	wait_after: u64,
+	scroll: f32,
 	refused, stale_sent, stale_rejected: bool,
 	original, successor: win.Metrics,
 }
@@ -108,11 +114,22 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 		}
 		return true
 	}
-	if !exercise(ws,s.index,now) {
+	if s.wait_after != 0 && u64(h.cnt.completions) <= s.wait_after {return true}
+	done,ok := live_action(ws,s,now)
+	if !ok {
+		fmt.eprintfln("action %d failed",s.action)
 		fmt.eprintfln("workspace interaction failed for %v",ws.boxes[s.index].kind)
 		win.request_close(app.win)
 		return false
 	}
+	if !done {
+		s.action += 1
+		s.wait_after = u64(h.cnt.completions)
+		sw.host_damage(h)
+		sw.timer_ensure(app)
+		return true
+	}
+	s.action,s.wait_after = 0,0
 	fmt.eprintfln("workspace interaction passed for %v",ws.boxes[s.index].kind)
 	s.index += 1
 	s.entered = false
