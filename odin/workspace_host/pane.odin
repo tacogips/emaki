@@ -445,8 +445,8 @@ ticket_observation :: proc(b: ^Pane_Box, s: ^Ticket_Slot) -> sw.Retirement {
 		if lc.state != .Free {return .Pending}
 		return slot.retiring
 	}
-	if ws.frame.valid && ws.frame.seq == s.sequence &&
-	   ((lc.state == .Reserved && lc.inc == s.incarnation) || slot.retiring == .Discard) {
+	if slot.retiring == .Discard ||
+	   (ws.frame.valid && ws.frame.seq == s.sequence && lc.state == .Reserved && lc.inc == s.incarnation) {
 		return .Discard
 	}
 	return .Pending

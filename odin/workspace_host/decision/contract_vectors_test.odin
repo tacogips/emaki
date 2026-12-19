@@ -72,3 +72,12 @@ replay_blur_revokes_capture_and_restores_focus :: proc(t: ^testing.T) {
 		testing.expect_value(t, s.selected, u64(9))
 	}
 }
+
+// At the exact chrome/status boundary no body pixels remain.
+@(test)
+short_pane_band_boundaries :: proc(t: ^testing.T) {
+	chrome, status, body := pane_bands(Rect{10, 20, 80, 49}, true)
+	testing.expect_value(t, chrome, Rect{10, 20, 80, 24})
+	testing.expect_value(t, status, Rect{10, 44, 80, 25})
+	testing.expect_value(t, body, Rect{10, 44, 80, 0})
+}

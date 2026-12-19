@@ -162,3 +162,46 @@ intersection_containment_counterexample :: proc(t: ^testing.T) {
 	testing.expect_value(t, rect_intersect(outer, inner), inner)
 	testing.expect_value(t, rect_intersect(inner, outer), inner)
 }
+
+// Separating by a fractional gap on either axis must never create overlap.
+@(test)
+intersection_fractional_gap_counterexample :: proc(t: ^testing.T) {
+ a := Rect{-4, -3, 2, 5}
+ b := Rect{-1.75, -2, 3, 2}
+ c := Rect{-3, 2.25, 1, 1}
+ for other in ([2]Rect{b, c}) {
+  testing.expect_value(t, rect_intersect(a, other), Rect{})
+  testing.expect_value(t, rect_intersect(other, a), Rect{})
+ }
+}
+
+// Adjacent rectangles have no area even at negative fractional coordinates.
+@(test)
+intersection_negative_shared_edge :: proc(t: ^testing.T) {
+ a := Rect{-5.5, -3.25, 2.5, 4}
+ b := Rect{-3, -2, 7, 1}
+ testing.expect_value(t, rect_intersect(a, b), Rect{})
+ testing.expect_value(t, rect_intersect(b, a), Rect{})
+}
+
+// Fractional heights on either side of the combined chrome and status threshold.
+@(test)
+pane_bands_fractional_threshold :: proc(t: ^testing.T) {
+	chrome, status, body := pane_bands(Rect{2, 3, 40, 48.5}, true)
+	testing.expect_value(t, chrome, Rect{2, 3, 40, 24})
+	testing.expect_value(t, status, Rect{2, 27, 40, 24.5})
+	testing.expect_value(t, body, Rect{2, 27, 40, 0})
+	chrome, status, body = pane_bands(Rect{2, 3, 40, 49.5}, true)
+	testing.expect_value(t, chrome, Rect{2, 3, 40, 24})
+	testing.expect_value(t, status, Rect{2, 27.5, 40, 25})
+	testing.expect_value(t, body, Rect{2, 27, 40, 0.5})
+}
+
+// A rectangle that spans another only along x must remain disjoint along y.
+@(test)
+intersection_spanning_axis_counterexample :: proc(t: ^testing.T) {
+ a := Rect{-10, 3, 20, 2}
+ b := Rect{-1, -4, 2, 6}
+ testing.expect_value(t, rect_intersect(a, b), Rect{})
+ testing.expect_value(t, rect_intersect(b, a), Rect{})
+}

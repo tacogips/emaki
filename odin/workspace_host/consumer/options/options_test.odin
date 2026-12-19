@@ -48,3 +48,11 @@ bounded_file :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A too-small caller buffer is rejected before opening even a missing path.
+@(test)
+source_buffer_precedes_io :: proc(t: ^testing.T) {
+	text, err := read_source("/nonexistent/workspace-host-source", nil)
+	testing.expect_value(t, err, Read_Error.Buffer)
+	testing.expect_value(t, text, "")
+}

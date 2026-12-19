@@ -16,12 +16,22 @@ CASES = {
 def run(root, expected=None):
     label = expected or root.name
     exe = root / "runner"
-    subprocess.run(["odin", "build", str(root / "decision"), "-vet", "-build-mode:test",
-                    f"-out:{exe}"], check=True, timeout=120)
-    result = subprocess.run([exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, timeout=60)
+    build = ["odin", "build", str(root / "decision"), "-vet", "-build-mode:test",
+             f"-out:{exe}"]
+    commands = [build, [str(exe)]]
+    log_path = root / "result.log"
+    with log_path.open("w") as log_file:
+        for command in commands:
+            log_file.write(f"command: {command!r}\n")
+            log_file.flush()
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, timeout=120)
+            log_file.write(result.stdout)
+            log_file.write(f"\nexit: {result.returncode}\n")
+            log_file.flush()
+            if command is build and result.returncode:
+                raise RuntimeError(f"build failed; see {log_path}")
     log = result.stdout
-    (root / "result.log").write_text(log)
     if not expected:
         if result.returncode or "Finished 3 tests" not in log or "All tests were successful." not in log:
             raise RuntimeError(log)
