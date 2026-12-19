@@ -47,7 +47,10 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		}
 	case .Document:
 		switch s.action {
-		case 0: return false,drag(ws,at)
+		case 0:
+			if !probe_primary_recovery(ws,b,at) {return false,false}
+			fmt.eprintln("workspace Document recovered repeated Down and lost primary with controller-only Up")
+			return false,drag(ws,at)
 		case 1:
 			sel,err := dh.selection16(&b.doc_host)
 			if err != .None || sel.length == 0 {return false,false}
@@ -119,4 +122,32 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		}
 	}
 	return false,false
+}
+
+// A repeated press or a no-button move must cancel the original drag.
+// The eventual Up belongs only to the strip. Drive the installed selectors
+// so a second component Down cannot hide behind a correct final selection.
+probe_primary_recovery :: proc(ws: ^host.Workspace, b: ^host.Pane_Box, at: [2]f64) -> bool {
+	w,h := ws.app.win,&ws.app.host
+	for repeated in ([2]bool{true,false}) {
+		if !win.send_synthetic_mouse(w,.Down,at.x,at.y) ||
+		   !win.send_synthetic_mouse(w,.Drag,at.x+85,at.y+32) {return false}
+		sel,err := dh.selection16(&b.doc_host)
+		if err != .None || sel.length == 0 || !b.doc_drag || !h.child_cap.active ||
+		   h.child_cap.id != b.host_id || ws.st.held != ws.dec_keys[b.spec_index] ||
+		   ws.st.token != h.child_cap.token || b.capture_token != ws.st.token {return false}
+		press,inputs,cancels := ws.st.last_press,h.cnt.inputs,h.cnt.child_cancels
+		if !win.send_synthetic_mouse(w,.Down if repeated else .Move,at.x+18,at.y+14) {return false}
+		if h.child_cap.active || b.doc_drag || b.capture_token != 0 || ws.st.held != 0 ||
+		   ws.st.last_press != press || h.cnt.child_cancels != cancels+1 ||
+		   h.cnt.inputs != inputs+int(repeated) || ws.st.count != 0 {return false}
+		deliveries := h.cnt.child_events
+		if !win.send_synthetic_mouse(w,.Up,at.x+80,at.y+44) {return false}
+		after,status := dh.selection16(&b.doc_host)
+		if status != .None || after != sel || h.cnt.child_events != deliveries ||
+		   h.cnt.inputs != inputs+int(repeated)+1 || h.child_cap.active || b.doc_drag ||
+		   ws.st.authorization.kind != 0 || ws.st.callback_borrow.kind != 0 ||
+		   ws.st.count != 0 || ctl.pan_phase(&h.ctl) != .Idle {return false}
+	}
+	return true
 }

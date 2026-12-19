@@ -23,6 +23,7 @@ def verify(stdout, stderr):
     reports = [line for line in stderr.splitlines() if line.startswith(b"workspace ")]
     expected = [b"workspace interaction passed for " + pane for pane in PANES]
     expected[2:2] = IME
+    expected.insert(1, b"workspace Document recovered repeated Down and lost primary with controller-only Up")
     expected.insert(-1, b"workspace Diagram Space Up passed immediate, deferred, unmatched forwarding, nested duplicate mouse Up and fresh press")
     expected.append(b"workspace retained five panes through pan, blur, resize and focus switches")
     if reports != expected:
