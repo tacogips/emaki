@@ -34,4 +34,38 @@ theorem new_request_invalidates (encoded active requested : Nat) (sameKeys : Boo
     ¬ current encoded active (requested + 1) sameKeys := by
   unfold current at *
   omega
+inductive Attempt where
+  | stale | abandon | confirm | tick
+  deriving DecidableEq
+
+def retry (used : Bool) : Attempt → Option Bool
+  | .stale => if used then none else some true
+  | .confirm => some false
+  | .abandon | .tick => some used
+
+theorem first_stale : retry false .stale = some true := rfl
+
+theorem no_spin (events : List Attempt) (absent : Attempt.confirm ∉ events) :
+    (events.foldl (fun s e => s.bind (fun u => retry u e)) (some true)).bind
+      (fun u => retry u .stale) = none := by
+  induction events with
+  | nil => rfl
+  | cons e es ih =>
+    simp only [List.mem_cons, not_or] at absent
+    cases e with
+    | confirm => exact False.elim (absent.1 rfl)
+    | tick | abandon => exact ih absent.2
+    | stale =>
+      have stopped : ∀ xs : List Attempt, xs.foldl (fun s e =>
+          s.bind (fun u => retry u e)) (none : Option Bool) = none := by
+        intro xs
+        induction xs with
+        | nil => rfl
+        | cons _ _ h => exact h
+      change (es.foldl _ (none : Option Bool)).bind _ = none
+      rw [stopped]
+      rfl
+
+theorem confirmed_resets (used : Bool) :
+    (retry used .confirm).bind (fun u => retry u .stale) = some true := rfl
 end PdfWindow

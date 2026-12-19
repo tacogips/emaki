@@ -19,10 +19,11 @@ import NS "core:sys/darwin/Foundation"
 capture_window: rf.Frame
 sources: bridge.Window_Sources
 activated: u64
-replace_on_acquire: bool
+replace_on_acquire, exhaust_retry: bool
 window_panel: ^re.Panel
 
-exercise_window :: proc(provider: eh.Provider, md: string) {
+exercise_window :: proc(provider: eh.Provider, md: string, exhaust := false) {
+	activated,exhaust_retry = 0,exhaust
 	NS.scoped_autoreleasepool()
 	window_panel = make_panel(&c,md)
 	defer drop_panel(window_panel)
@@ -59,6 +60,9 @@ exercise_window :: proc(provider: eh.Provider, md: string) {
 	fake.loop_script = proc(w:^win.Window,f:^win.Fake) {
 		check(&c,win.window_deliver_focus(w,true),"editor focus")
 		before := c.renders
+		// Compare ink in the first text line independently of the PDF probe.
+		// Ignore the caret column and all pixels at or below the first page.
+		ink: [64][160]bool
 		for i in 0..<3 {
 			if i == 1 {
 				edit := re.dispatch(window_panel,{kind=.Insert,text="編集 "})
@@ -78,6 +82,18 @@ exercise_window :: proc(provider: eh.Provider, md: string) {
 				bytes := read_rgba(&c,&capture_window)
 				if bytes != nil {
 					r := slots_of(&c,window_panel)[0]
+					if i <= 1 {
+						changed,dark := 0,0
+						for y in 0..<min(len(ink),int(r.y)) {
+							for x in 4..<len(ink[y]) {
+								offset := 4*(800*y+x)
+								mark := bytes[offset] < 90 && bytes[offset+1] < 90 && bytes[offset+2] < 90
+								if mark {dark += 1}
+								if i == 0 {ink[y][x] = mark} else if ink[y][x] != mark {changed += 1}
+							}
+						}
+						check(&c,dark > 30 && (i == 0 || changed > 60),"window text ink after insertion")
+					}
 					fit := fit_rect(r,r.width,r.height,1)
 					if i == 2 {
 						probe(&c,bytes,800,fit,0.25,0.75,1,GREEN,"replacement PDF pixel")
@@ -110,6 +126,13 @@ exercise_window :: proc(provider: eh.Provider, md: string) {
 			loop := intrinsics.objc_send(Id,Id(intrinsics.objc_find_class("NSRunLoop")),"currentRunLoop")
 			intrinsics.objc_send(nil,loop,"runUntilDate:",date)
 			check(&c,f.counts[.Display] == displays+1,"one retry wake")
+			if exhaust_retry {
+				replace_on_acquire = true
+				rejected := win.window_frame_cycle(w)
+				check(&c,rejected == .Failed && !replace_on_acquire && sources.requested == 5,"second stale rejected")
+				check(&c,win.gpu_snapshot(w).submitted == prior,"no stale retry submitted")
+				return
+			}
 			check(&c,win.window_frame_cycle(w) == .Submitted,"service retry")
 		}
 		if capture_window.submitted && gt.wait(&capture_window.work) == .Ok {
@@ -134,8 +157,12 @@ exercise_window :: proc(provider: eh.Provider, md: string) {
 		fmt.eprintln("PDF window still owns provider storage")
 		os.exit(1)
 	}
-	if result.failure != .None || err != .None {fmt.eprintln("window error",result.failure,err)}
-	check(&c,result.failure == .None && err == .None && activated == 4,"window lifecycle")
+	if exhaust {
+		check(&c,result.failure == .Draw_Rejected && err == .Stale && activated == 4,"stale retry exhaustion")
+	} else {
+		if result.failure != .None || err != .None {fmt.eprintln("window error",result.failure,err)}
+		check(&c,result.failure == .None && err == .None && activated == 4,"window lifecycle")
+	}
 	check(&c,bridge.request_source_replacement(&sources) == .Closed && !sources.quarantined,"window closed")
 	check(&c,c.native == 0 && c.acquires == c.drops,"window releases leases")
 }

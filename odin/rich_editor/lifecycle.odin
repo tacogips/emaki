@@ -30,6 +30,7 @@ Frame_Slot :: struct {
 
 Frames :: struct {
 	single: bool,
+	stale_retry_used: bool,
 	slots:    [SLOT_COUNT]Frame_Slot,
 	next_inc: u64,
 	created:  u64, // encoded obligations
@@ -49,7 +50,7 @@ Slot_Set :: bit_set[0 ..< SLOT_COUNT]
 // Decide one display wake after accounting for outstanding frames. Invalid
 // viewports retain panel damage but cannot retain an obsolete capacity wake.
 display_wake :: proc(f: ^Frames, valid, dirty, fresh: bool) -> bool {
-	if !valid {f.deferred = false; return false}
+	if !valid || f.failed || f.closing {f.deferred = false; return false}
 	occupied := frames_occupied(f)
 	if occupied >= SLOT_COUNT || f.single && occupied > 0 {
 		if dirty || fresh {f.deferred = true}
@@ -94,6 +95,19 @@ frames_cancel :: proc(f: ^Frames, idx: int) {
 	}
 }
 
+// Called after a stale pre-encode reservation has been cancelled.
+// An abandoned command, an input event or a display tick proves no progress.
+frames_retry_stale :: proc(f: ^Frames) -> bool {
+	if !f.single || f.failed || f.closing || !frames_drained(f) {return false}
+	if f.stale_retry_used {
+		f.deferred = false
+		f.failed = true
+		return false
+	}
+	f.stale_retry_used,f.deferred = true,true
+	return true
+}
+
 // reconcile classifies Encoded slots after the draw that encoded them has unwound. `submitted`
 // is Gekko's submitted count: a sequence up to it was committed. Anything else was abandoned
 // (including a close between draw and commit) and is retired here.
@@ -105,6 +119,7 @@ frames_reconcile :: proc(f: ^Frames, submitted: u32) -> (confirmed, abandoned: S
 		}
 		if s.seq <= submitted { // sequences are 1-based: Gekko's submitted counter covers it
 			s.state = .Submitted
+			f.stale_retry_used = false
 			confirmed += {i}
 		} else {
 			f.released += 1
@@ -124,6 +139,7 @@ frames_confirm :: proc(f: ^Frames, idx: int, inc: u64) -> bool {
 	if s.inc != inc || (s.state != .Encoded && s.state != .Submitted) {
 		return false
 	}
+	f.stale_retry_used = false
 	s.state = .Submitted
 	return true
 }

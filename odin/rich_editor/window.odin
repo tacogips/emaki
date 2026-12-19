@@ -723,8 +723,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	if err != .None {
 		blk->release()
 		frames_cancel(&h.frames, idx)
-		if err == .Stale && h.frames.single {
-			h.frames.deferred = true
+		if err == .Stale && frames_retry_stale(&h.frames) {
 			return window.defer_frame(w)
 		}
 		if err == .Busy && !h.frames.single {
@@ -763,8 +762,9 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		// Both arguments were validated before publishing; fail closed and
 		// reject the draw so the buffer never commits without our handler.
 		abort_slot(h,frame)
-		_ = frames_confirm(&h.frames, idx, hs.inc)
-		_ = frames_complete(&h.frames, idx, hs.inc)
+		// No handler was installed and Gekko cannot submit the rejected draw.
+		// Retire this sequence as abandoned, never as a confirmation.
+		_,_ = frames_reconcile(&h.frames,f.sequence-1)
 		retire_slot(h, idx)
 		fail(h, .GPU)
 		return false

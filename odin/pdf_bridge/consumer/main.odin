@@ -550,6 +550,7 @@ main :: proc() {
 	drop_panel(c.p2)
 	drop_panel(c.p1)
 	exercise_window(provider,md1)
+	exercise_window(provider,md1,exhaust=true)
 	check(&c, rp.painter_destroy(&c.painter) == .None, "painter destroy")
 	gtext.painter_destroy(&c.tp)
 	check(&c, gt.destroy(&c.fx) == .Ok, "fixture destroy")

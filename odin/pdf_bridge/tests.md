@@ -21,3 +21,18 @@ Repeat these checks after changing the Gekko pin. Page and host tests also
 cover a real two-page PDF rendered with a crop at both display scales.
 The host integration checks pixel regions and native handle balance.
 These tests do not certify all providers or replace implementation review.
+
+## Editable PDF window
+
+Run `mise run test:pdf-window` on macOS. The owner can retry one stale
+preparation after cancelling its reservation. Only a proven submission
+restores that allowance. A second consecutive rejection stops the window
+with `.Stale`. The caller must still check the separate quarantine result.
+
+The Lean proof covers arbitrary sequences without confirmation. Quint
+traces exercise both confirmation paths, abandoned frames and exhaustion
+against the Odin slot operations. The Metal consumer scripts the display
+loop and uses the actual service timer for the retry. It checks PDF color,
+changed text pixels, submitted command counts and balanced provider leases
+after both normal and rejected draws. The test does not exercise physical
+keyboard input or desktop compositing.

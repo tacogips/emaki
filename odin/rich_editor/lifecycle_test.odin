@@ -100,3 +100,36 @@ encoded_requires_a_reservation :: proc(tt: ^testing.T) {
 	testing.expect(tt, !frames_confirm(&f, 0, 1), "unoccupied slot")
 	testing.expect_value(tt, frames_complete(&f, 7, 1), Complete_Result.Ignored)
 }
+
+@(test)
+stale_retry_needs_proven_progress :: proc(t: ^testing.T) {
+	for proof in 0..<3 {
+		f := Frames{single=true}
+		testing.expect(t,frames_retry_stale(&f) && display_wake(&f,true,true,false))
+		idx,ok := frames_reserve(&f)
+		if !testing.expect(t,ok && frames_encoded(&f,idx,1,7)) {return}
+		inc := f.slots[idx].inc
+		testing.expect(t,!frames_confirm(&f,idx,inc+1) && f.stale_retry_used)
+		testing.expect(t,!frames_retry_stale(&f) && !f.failed)
+		switch proof {
+		case 0:
+			_,abandoned := frames_reconcile(&f,0)
+			testing.expect(t,idx in abandoned && f.stale_retry_used)
+			testing.expect(t,!frames_retry_stale(&f) && f.failed)
+			testing.expect(t,!display_wake(&f,true,true,true))
+			_,again := frames_reserve(&f)
+			testing.expect(t,!again)
+		case 1,2:
+			if proof == 1 {
+				confirmed,_ := frames_reconcile(&f,1)
+				testing.expect(t,idx in confirmed)
+			} else {
+				testing.expect(t,frames_confirm(&f,idx,inc))
+			}
+			testing.expect(t,!f.stale_retry_used)
+			testing.expect(t,frames_complete(&f,idx,inc) == .Done)
+			testing.expect(t,frames_retry_stale(&f))
+		}
+		testing.expect(t,frames_drained(&f) && f.created == 1 && f.released == 1)
+	}
+}

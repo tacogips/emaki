@@ -26,8 +26,10 @@ act :: proc(x:^State,row:q.Row) -> bool {
 			epoch := x.s.requested
 			if pdf.request_source_replacement(&x.s) != .None || pdf.source_current(&x.s,epoch,epoch) {return false}
 			re.frames_cancel(f,idx)
-			f.deferred = true
+			retry := re.frames_retry_stale(f)
+			if retry == f.failed {return false}
 		}
+	case "halt": return f.failed
 	case "draw":
 		if i,ok := re.frames_reserve(f); ok {
 			x.captured = x.s.requested
@@ -64,9 +66,9 @@ matches :: proc(x:^State,row:q.Row) -> bool {
 		n,ok := q.integer(row[key])
 		if !ok || n < 0 || u64(n) != ([5]u64{phase,x.s.requested,x.captured,f.created,f.released})[i] {return false}
 	}
-	for key,i in ([3]string{"ack","deferred","wake"}) {
+	for key,i in ([5]string{"ack","deferred","wake","spent","stopped"}) {
 		v,ok := row[key].(bool)
-		if !ok || v != ([3]bool{x.ack,f.deferred,x.wake})[i] {return false}
+		if !ok || v != ([5]bool{x.ack,f.deferred,x.wake,f.stale_retry_used,f.failed})[i] {return false}
 	}
 	return re.frames_drained(f) == (phase == 0) && re.frames_occupied(f) <= 1
 }
@@ -76,7 +78,7 @@ main :: proc() {
 	m := q.Model(State){selector="op",matches=matches}
 	m.actions = make(type_of(m.actions))
 	defer delete(m.actions)
-	for k in ([9]string{"init","during","draw","request","submit","abandon","complete","tick","late"}) {m.actions[k] = act}
+	for k in ([10]string{"init","halt","during","draw","request","submit","abandon","complete","tick","late"}) {m.actions[k] = act}
 	for file in os.args[1:] {
 		x: State
 		if !q.replay(m,&x,file) {os.exit(1)}
