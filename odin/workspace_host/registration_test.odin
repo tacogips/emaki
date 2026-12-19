@@ -297,30 +297,19 @@ document_resize_under_down :: proc(t: ^testing.T) {
 		probe := Resize_Probe{withheld=withheld}
 		h.recs[0].ops.event = resize_after_down
 		input := sw.Pointer_In{phase=.Down,pos={b.body_clip.x+30,b.body_clip.y+16},token=1,click_count=1}
-		ws.pointer.driving = true
-		begin_pointer(&ws,input)
 		{
 			context.user_ptr = &probe
-			testing.expect(t,sw.host_pointer(h,input,1))
+			testing.expect(t,route_pointer(&ws,input,1))
 		}
-		testing.expect(t,probe.deferred && probe.pinned && probe.observed == 1)
-		testing.expect(t,probe.delivered == (0 if withheld else 1))
-		testing.expect(t,ws.destroys == 0 && ws.st.callback_borrow.kind == 6 && !h.busy)
-		// Retire the injected registration's callbacks before exact unwind.
+		// The injected permission retired this registration. Do not deliver
+		// a second destroy from the fixture's remaining strip record.
 		h.recs[0].ops = {}
 		h.recs[0].user = nil
-		finish_pointer(&ws)
-		ws.pointer.driving = false
-		if withheld {
-			a := ws.st.authorization
-			if !testing.expect(t,a.kind == 7 && dec.blocked(&ws.st) && ws.boxes[0] == b && ws.destroys == 0) {return}
-			testing.expect(t,b.doc_drag && !ws.failed)
-			expire_terminal(&ws,a)
-			testing.expect(t,ws.failed && ws.st.stopped && ws.first_err == .Component && !b.doc_drag)
-			testing.expect(t,ws.destroys == 0 && ws.st.callback_borrow.kind == 7)
-			expire_terminal(&ws,a)
-			finish_pointer(&ws)
-		}
+		testing.expect(t,probe.deferred && probe.pinned && probe.observed == 1)
+		testing.expect(t,probe.delivered == (0 if withheld else 1))
+		testing.expect(t,!h.busy && !ws.pointer.driving && !ws.pointer.draining)
+		testing.expect(t,ws.pointer.prepared == sw.Cancel_Receipt{})
+		if withheld {testing.expect(t,ws.st.stopped && ws.first_err == .Component)}
 		drain_pointer(&ws,2)
 		service_retirements(&ws)
 		testing.expect(t,ws.failed == withheld && ws.destroys == 1 && ws.boxes[0] == nil)
@@ -569,12 +558,12 @@ document_revocation_refuses_wrong_strip_token :: proc(t: ^testing.T) {
 	if !testing.expect(t, a.kind == 7 && cap.active) {return}
 	sw.host_leave(h, 2)
 	h.child_cap.token += 1
-	settle_revocation(&ws, 3)
+	drain_pointer(&ws, 3)
 	testing.expect(t, ws.failed && ws.first_err == .Component)
 	testing.expect(t, ws.st.authorization == a && ws.st.callback_borrow.kind == 0)
 	testing.expect(t, b.doc_drag && b.capture_token == cap.token && !b.destroyed)
 	h.child_cap = cap
-	settle_revocation(&ws, 4)
+	drain_pointer(&ws, 4)
 }
 
 @(test)
@@ -593,12 +582,12 @@ document_revocation_refuses_missing_strip_owner :: proc(t: ^testing.T) {
 	if !testing.expect(t, a.kind == 7 && cap.active) {return}
 	sw.host_leave(h, 2)
 	h.child_cap = {}
-	settle_revocation(&ws, 3)
+	drain_pointer(&ws, 3)
 	testing.expect(t, ws.failed && ws.first_err == .Component)
 	testing.expect(t, ws.st.authorization == a && ws.st.callback_borrow.kind == 0)
 	testing.expect(t, b.doc_drag && b.capture_token == cap.token && !b.destroyed)
 	h.child_cap = cap
-	settle_revocation(&ws, 4)
+	drain_pointer(&ws, 4)
 }
 
 @(test)
@@ -620,4 +609,101 @@ missing_cancel_requires_matching_return :: proc(t: ^testing.T) {
 	h.cancel_returned = saved
 	drain_pointer(&ws,4)
 	testing.expect(t,!b.doc_drag && !dec.blocked(&ws.st) && ws.pointer.prepared == sw.Cancel_Receipt{})
+}
+
+@(test)
+document_missing_terminal_requires_operation_return :: proc(t: ^testing.T) {
+	Case :: enum {Up, Loss, Revoke, Unprepared_Loss, Unprepared_Revoke, Wrong_Button}
+	for scenario in Case {
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Document) {return}
+		h,b := &app.host,ws.boxes[0]
+		at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+		if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+		cap := h.child_cap
+		h.recs[0].ops.event = nil
+		unprepared := scenario == .Unprepared_Loss || scenario == .Unprepared_Revoke
+		if unprepared {h.recs[0].ops.before_cancel = nil}
+		switch scenario {
+		case .Revoke,.Unprepared_Revoke:
+			if !testing.expect(t,sw.host_enter(h)) {return}
+			pane_visibility(b.host_id,b,.Offscreen)
+			sw.host_leave(h,2)
+		case .Loss,.Unprepared_Loss:
+			queue_terminal(&ws,{},-1,true)
+		case .Up,.Wrong_Button:
+			// The queue identifies a primary up. The corrupted payload releases
+			// another button and cannot consume the actual primary capture.
+			queue_terminal(&ws,{phase=.Up,pos=at,button=.Right if scenario == .Wrong_Button else .Left},0,false)
+		}
+		drain_pointer(&ws,3)
+		testing.expect(t,ws.failed && ws.first_err == .Component)
+		if unprepared || scenario == .Wrong_Button {
+			a := ws.st.authorization
+			testing.expect(t,a.kind != 0 && a.token == cap.token && b.doc_drag && !b.destroyed)
+			testing.expect(t,h.child_cap.active == (scenario == .Wrong_Button))
+			h.recs[0].ops = {}
+			h.recs[0].user = nil
+			pane_destroy_cb(b.host_id,b)
+			a.blocked = true
+			testing.expect(t,ws.dec_storage[0].permitted && ws.boxes[0] == b && ws.destroys == 0 &&
+			                 ws.st.authorization == a && b.lease_debt == 0)
+			// Fault injection stopped the host with an unprovable dispatch.
+			// End only this fixture's artificial scope after observing the pin.
+			h.child_cap = {}
+			expire_terminal(&ws,a)
+			finish_pointer(&ws)
+			testing.expect(t,ws.destroys == 1 && ws.boxes[0] == nil)
+		} else {
+			testing.expect(t,ws.boxes[0] == b && !b.doc_drag)
+		}
+		testing.expect(t,!dec.blocked(&ws.st) && !h.child_cap.active)
+	}
+}
+
+@(test)
+document_revocation_accepts_prepared_return :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t, &ws, &app)
+	if !pointer_fixture(t, &ws, &app, .Document) {return}
+	h, b := &app.host, ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30, b.body_clip.y+16}
+	if !testing.expect(t, route_pointer(&ws, {phase=.Down, pos=at, token=1, click_count=1}, 1)) {return}
+	if !testing.expect(t, sw.host_enter(h)) {return}
+	pane_visibility(b.host_id, b, .Offscreen)
+	sw.host_leave(h, 2)
+	h.recs[0].ops.event = nil
+	drain_pointer(&ws, 3)
+	testing.expect(t, ws.failed && ws.first_err == .Component && !dec.blocked(&ws.st) && !b.doc_drag)
+	// Permit cleanup if the regression is present.
+	if dec.blocked(&ws.st) {
+		ws.pointer.prepared = h.cancel_returned
+		drain_pointer(&ws, 4)
+	}
+}
+
+@(test)
+document_revocation_requires_preparation :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t, &ws, &app)
+	if !pointer_fixture(t, &ws, &app, .Document) {return}
+	h, b := &app.host, ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30, b.body_clip.y+16}
+	if !testing.expect(t, route_pointer(&ws, {phase=.Down, pos=at, token=1, click_count=1}, 1)) {return}
+	if !testing.expect(t, sw.host_enter(h)) {return}
+	pane_visibility(b.host_id, b, .Offscreen)
+	a := ws.st.authorization
+	sw.host_leave(h, 2)
+	h.recs[0].ops.before_cancel = nil
+	h.recs[0].ops.event = nil
+	drain_pointer(&ws, 3)
+	testing.expect(t, ws.failed && ws.st.authorization == a && b.doc_drag && !b.destroyed)
+	testing.expect(t, h.cancel_returned.source == .Revoke && ws.pointer.prepared == sw.Cancel_Receipt{})
+	// Restore the independently observed receipt solely to release the fixture.
+	ws.pointer.prepared = h.cancel_returned
+	drain_pointer(&ws, 4)
 }

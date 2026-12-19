@@ -163,6 +163,10 @@ settle_revocation :: proc(ws: ^Workspace, now: u64) {
 		fail(ws,.Component)
 		return
 	}
+	if ws.st.authorization == a && ws.pointer.prepared != receipt {
+		fail(ws,.Component)
+		return
+	}
 	ws.pointer.call.cancel = receipt
 	ws.pointer.prepared = {}
 	expire_terminal(ws,a)
@@ -200,20 +204,40 @@ drain_pointer :: proc(ws: ^Workspace, now: u64) {
 		e := ws.st.queue[0]
 		cap := h.child_cap
 		key := capture_key(ws,cap)
-		if ws.st.held != key || (key != 0 && ws.st.token != cap.token) {fail(ws,.Component);return}
+		if ws.st.held != key || !validate_held_capture(ws) {fail(ws,.Component);return}
 		p := ws.pointer.ups[e.button]
 		if e.kind != 3 {ws.pointer.ups[e.button] = {}}
 		fx := dec.apply(&ws.st,.drainTerminal,0,0,0,0)
 		child := e.interval == ws.st.interval && e.kind >= 2 && key != 0 && e.key == key && cap.token == e.token
 		if !child && fx.controller_up == 0 {continue}
 		ws.pointer.call = {phase=.Up,key=key,id=cap.id,token=cap.token,interval=e.interval}
+		previous := h.cancel_returned
+		released: sw.Child_Capture
 		if fx.controller_up != 0 {
-			_ = sw.host_pointer(h,p,now)
+			_,released = sw.host_pointer_with_return(h,p,now)
 		} else if child && sw.host_enter(h) {
 			sw.host_cancel_lost_child(h)
 			sw.host_leave(h,now)
 		}
-		if child {expire_terminal(ws,{key=key,token=cap.token,interval=e.interval,kind=e.kind})}
+		if child {
+			a := dec.Authority{key=key,token=cap.token,interval=e.interval,kind=e.kind}
+			// A missing callback may have been withheld or never attempted.
+			// Require independent evidence of the matching operation before
+			// spending its authorization, even when destruction is permitted.
+			if ws.pointer.call.borrow.kind == 0 {
+				if h.busy || h.leaving != 0 || h.child_cap.active {fail(ws,.Component);return}
+				if e.kind == 3 {
+					r := h.cancel_returned
+					if r == previous || r.source != .Loss || r.capture != cap || ws.pointer.prepared != r {
+						fail(ws,.Component)
+						return
+					}
+					ws.pointer.call.cancel = r
+					ws.pointer.prepared = {}
+				} else if released != cap {fail(ws,.Component);return}
+			}
+			expire_terminal(ws,a)
+		}
 		finish_pointer(ws)
 	}
 }

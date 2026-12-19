@@ -45,6 +45,18 @@ to_ctl_pointer :: proc(h: ^Host, p: Pointer_In, now: u64, over: bool) -> ctl.Poi
 // retained and applied when the running dispatch unwinds; other nested input is dropped
 // before any routing state changes.
 host_pointer :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
+	return dispatch_pointer(h,p,now,nil)
+}
+
+// Only the matching physical Up can return a capture. The receipt is local
+// to this dispatch, so a nested or deferred release cannot overwrite it.
+host_pointer_with_return :: proc(h: ^Host, p: Pointer_In, now: u64) -> (handled: bool, released: Child_Capture) {
+	handled = dispatch_pointer(h,p,now,&released)
+	return
+}
+
+@(private)
+dispatch_pointer :: proc(h: ^Host, p: Pointer_In, now: u64, released: ^Child_Capture) -> bool {
 	if !host_accepting(h) {
 		return false
 	}
@@ -65,7 +77,7 @@ host_pointer :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 	case .Move:
 		return route_move(h, p, now)
 	case .Up:
-		return route_up(h, p, now)
+		return route_up(h, p, now, released)
 	}
 	return false
 }
@@ -187,7 +199,7 @@ route_move :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 }
 
 @(private = "file")
-route_up :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
+route_up :: proc(h: ^Host, p: Pointer_In, now: u64, released: ^Child_Capture) -> bool {
 	res := ctl.pointer_up(&h.ctl, to_ctl_pointer(h, p, now, false))
 	consumed := res.consumed
 	host_apply(h, &res)
@@ -213,6 +225,7 @@ route_up :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 		time_ms     = now,
 	}
 	r := child_event(h, &h.recs[ri], ev)
+	if released != nil {released^ = held}
 	return r.handled || consumed
 }
 
