@@ -33,3 +33,20 @@ One [replay](camera_replay/main.odin) drives the real shared API with both
 scale conventions on each step, including repeated clamping and negative
 screen coordinates. This checks the common implementation. Native dispatch,
 event normalization, GPU output and persistence need each host's own tests.
+
+## Testing both consumers
+
+With recursive app checkouts and their native build prerequisites ready,
+run this in Emaki after `mise run verify:diagram-camera`.
+
+```sh
+mise exec -- python -B tests/shared_camera/check.py --bukko ../bukko --nodetto ../nodetto-app
+```
+
+The paths are arguments, so both checkouts can be anywhere. Each binary
+links just one app and its own pinned Emaki. The runner gives both binaries
+the same directed history and 100 random histories. Each action checks
+camera state against Quint and projected grip displacement independently.
+It then corrupts a different axis in each app's trace and requires both to
+reject step one. This tests Bukko canvas_window and Nodetto viewport. It
+does not test the OS input callback or interactive window in either app.
