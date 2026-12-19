@@ -1,0 +1,63 @@
+#+build darwin
+#+test
+package emaki_workspace_host
+
+import "core:testing"
+import sw "../strip_window"
+import win "../../vendor/gekko/window"
+
+@(test)
+rich_requires_matching_native_sample :: proc(t: ^testing.T) {
+	ws: Workspace
+	b := Pane_Box{ws = &ws}
+	pl := sw.Placement{logical = {800, 600}, pixels = {1600, 1200}, scale = {2, 2}}
+	m := win.Metrics{width = 800, height = 600, pixel_w = 1600, pixel_h = 1200, scale = 2, revision = 1}
+	_, available := rich_metrics_now(&b, pl)
+	testing.expect(t, !available)
+	testing.expect(t, workspace_metrics(&ws, m))
+	ws.frame = Frame_Scope{valid = true, metrics = m}
+	m.revision += 1
+	testing.expect(t, workspace_metrics(&ws, m))
+	_, stale := rich_metrics_now(&b, pl)
+	testing.expect(t, !stale)
+	ws.frame.metrics = m
+	got, fresh := rich_metrics_now(&b, pl)
+	testing.expect(t, fresh && got == m)
+	pl.pixels[0] -= 1
+	_, mismatch := rich_metrics_now(&b, pl)
+	testing.expect(t, !mismatch)
+	pl.pixels[0] += 1
+	pl.logical[1] -= 1
+	_, changed := rich_metrics_now(&b, pl)
+	testing.expect(t, !changed)
+	pl.logical[1] += 1
+	for bad in ([2]win.Metrics{{}, {width=800, height=600, pixel_w=1600, pixel_h=1200, scale=-1}}) {
+		testing.expect(t, workspace_metrics(&ws, m))
+		testing.expect(t, !workspace_metrics(&ws, bad))
+		_, reused := rich_metrics_now(&b, pl)
+		testing.expect(t, !reused)
+	}
+}
+
+@(test)
+number_commands_respect_modifiers_and_composition :: proc(t: ^testing.T) {
+	for code, i in ([5]u16{18, 19, 20, 21, 23}) {
+		key := win.Key{kind=.Down, modifiers={.Command}, key_code=code}
+		testing.expect_value(t, focus_digit(key), i+1)
+		key.modifiers += {.Caps_Lock}
+		testing.expect_value(t, focus_digit(key), i+1)
+		key.modifiers += {.Shift}
+		testing.expect_value(t, focus_digit(key), 0)
+		key.modifiers = {.Command}
+		key.is_repeat = true
+		testing.expect_value(t, focus_digit(key), 0)
+		key.is_repeat, key.kind = false, .Up
+		testing.expect_value(t, focus_digit(key), 0)
+	}
+	ws: Workspace
+	b := Pane_Box{kind=.Rich, panel_ready=true}
+	ws.boxes[0], ws.nboxes = &b, 1
+	testing.expect(t, !composing(&ws))
+	b.panel.comp.active = true
+	testing.expect(t, composing(&ws))
+}

@@ -208,7 +208,7 @@ description = "Verify AVFoundation cancellation, seek and playback regressions"
 run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space.py --reader"]
 
 [tasks.test]
-depends = ["test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -1851,3 +1851,57 @@ MTL_DEBUG_LAYER=1 odin run odin/pdf_bridge/consumer -vet -collection:emaki=odin 
 depends = ["builds:prepare"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = "odin test tests/document_viewer -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-viewer"
+
+[tasks."test:workspace-host"]
+description = "Verify five workspace panes and exercise the Metal consumer at 1x and 2x"
+depends = ["build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = '''
+set -eu
+d=$(mktemp -d "$(.raven/raven home)/workspace.XXXXXXXX")
+p=odin/workspace_host
+.raven/raven lean prove "$p/proofs/Workspace.lean"
+.raven/raven quint check "$p/workspace.qnt"
+quint test "$p/workspace.qnt" --backend rust --match 'Test$' --out-itf "$d/{test}.itf.json"
+python -B - "$p/workspace.qnt" "$d" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+model, traces = map(Path, sys.argv[1:])
+expected = set(re.findall(r"^\s*run\s+(\w+Test)\s*=", model.read_text(), re.M))
+actual = {p.name.removesuffix(".itf.json") for p in traces.glob("*.itf.json") if p.stat().st_size}
+if len(expected) < 43 or actual != expected:
+    raise SystemExit(f"workspace scenarios {len(expected)}, missing {expected - actual}, extra {actual - expected}")
+PY
+for package in decision consumer/options diagram_pane . consumer; do
+  odin test "$p/$package" -collection:emaki=odin -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-${package##*/}"
+done
+'''
+
+[tasks."manual:workspace-host"]
+description = "Open a native workspace and check focus, edits, drawing and diagram navigation"
+depends = ["build:port-raven"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = '''
+set -eu
+d=$(mktemp -d "$(.raven/raven home)/workspace-live.XXXXXXXX")
+odin build odin/workspace_host/consumer -collection:emaki=odin -vet -out:"$d/workspace"
+python -B - "$d" <<'PY'
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, "tests/macos_activation")
+import foreground
+
+d = Path(sys.argv[1]).resolve()
+result = foreground.run(foreground.build(d), [str(d / "workspace"), "--smoke"],
+                        cwd=Path.cwd(), env=os.environ, timeout=180)
+sys.stdout.buffer.write(result.stdout)
+sys.stderr.buffer.write(result.stderr)
+result.check_returncode()
+if b"WORKSPACE_LIVE_OK panes=5 " not in result.stdout:
+    raise SystemExit("missing workspace completion report")
+PY
+'''

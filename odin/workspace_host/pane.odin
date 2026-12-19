@@ -1,0 +1,485 @@
+#+build darwin
+package emaki_workspace_host
+
+import "base:runtime"
+import sw "../strip_window"
+import gm "../../vendor/gekko/gpu"
+import gtext "../../vendor/gekko/text"
+import paths "../../vendor/gekko/paths"
+import dec "./decision"
+import editor "../editor"
+import editor_scene "../editor_scene"
+import doc_host "../document_host"
+import rich_editor "../rich_editor"
+import rich_paint "../rich_paint"
+import drawing "../drawing"
+import drawing_input "../drawing_input"
+import drawing_view "../drawing_view"
+import graph "./diagram_pane"
+import di "../diagram_input"
+import diagram_view "../diagram_view"
+import ui "../../vendor/gekko/ui"
+
+CHROME_BG :: [4]f32{0.13, 0.15, 0.20, 1}
+CHROME_FOCUS :: [4]f32{0.36, 0.68, 1.0, 1}
+CHROME_TEXT :: [4]f32{0.92, 0.93, 0.95, 1}
+HINT_TEXT :: [4]f32{0.62, 0.66, 0.74, 1}
+
+gesture_hint :: proc(k: Kind) -> string {
+	switch k {
+	case .Code:
+		return "click · type · Esc normal"
+	case .Document:
+		return "drag select · wheel scroll"
+	case .Rich:
+		return "click · type · Cmd-Z undo"
+	case .Draw:
+		return "drag draw · 1 pen · 0 select"
+	case .Diagram:
+		return "Space + drag · Scroll to zoom · F to fit"
+	}
+	return ""
+}
+
+// One physical Custom_Op slot's ticket and kind-specific frame storage.
+Ticket_Slot :: struct {
+	box:    ^Pane_Box,
+	kind:   Kind,
+	serial: u64,
+	phys:   int,
+	active: bool,
+	// Draw (drawing_view)
+	dv_frame: drawing_view.Frame,
+	dv_sub:   drawing_view.Submission,
+	// Diagram
+	dg_sub:   diagram_view.Submission,
+	// Rich
+	rp_frame: rich_paint.Frame_Handle,
+	rp_gen:   u64,
+	rp_open:  bool,
+	rp_ok:    bool,
+}
+
+Pane_Box :: struct {
+	ws:         ^Workspace,
+	spec_index: int,
+	kind:       Kind,
+	allocator:  runtime.Allocator,
+	host_id:    sw.Pane_Id, // zero is a valid controller ID
+	registered: bool,
+	dead:       bool,
+
+	tier:           sw.Tier,
+	has_tier:       bool,
+	focused:        bool,
+	placement:      sw.Placement,
+	has_placement:  bool,
+	chrome:         dec.Rect,
+	status_rect:    dec.Rect,
+	body:           dec.Rect,
+	body_clip:      dec.Rect,
+	layout_gen:     u64,
+
+	lease_debt:  int,
+	releasable:  bool,
+	destroyed:   bool,
+	slots:       [2]Ticket_Slot,
+	renderer:    ^gm.Renderer,
+	tp:          ^gtext.Painter,
+	paths_painter: paths.Painter,
+	has_pp:      bool,
+
+	// Code
+	eng:        editor.Engine,
+	code_ready: bool,
+	adapter:    editor_scene.Adapter,
+	ui_win:     ui.Window,
+	ui_ready:   bool,
+	rows:       [dynamic]editor.Visible_Row,
+	hl_rev:     u64,
+
+	// Document
+	doc_host:   doc_host.Host,
+	doc_ready:  bool,
+	doc_source_text: string, // owned copy
+	doc_scroll: f32,
+	doc_drag:   bool,
+	doc_anchor: uint,
+
+	// Rich
+	panel:      rich_editor.Panel,
+	panel_ready: bool,
+	bridge:     rich_editor.Bridge,
+	bridge_up:  bool,
+	session_attached: bool,
+	rich_style: rich_editor.Style,
+	rich_painters: [2]rich_paint.Painter,
+	rp_ready:   [2]bool,
+
+	// Draw
+	doc:        drawing.Canvas_Doc,
+	draw_ready: bool,
+	ctrl:       drawing_input.Controller,
+	draw_seeded: bool,
+
+	// Diagram
+	graph: graph.Pane,
+	pan_token: u64,
+
+}
+
+box_new :: proc(ws: ^Workspace, index: int) -> (^Pane_Box, Error) {
+	a := ws.allocator
+	b, aerr := new(Pane_Box, a)
+	if aerr != nil || b == nil {
+		return nil, .Allocation
+	}
+	b.ws = ws
+	b.spec_index = index
+	b.kind = ws.specs[index].kind
+	b.allocator = a
+	b.slots[0].phys = 0
+	b.slots[1].phys = 1
+	for i in 0 ..< 2 {
+		b.slots[i].box = b
+		b.slots[i].kind = b.kind
+	}
+	b.rows = make([dynamic]editor.Visible_Row, 0, 32, a)
+	spec := ws.specs[index]
+	err: Error
+	switch b.kind {
+	case .Code:
+		err = code_init(b, spec)
+	case .Document:
+		err = document_init(b, spec)
+	case .Rich:
+		err = rich_init(b, spec)
+	case .Draw:
+		err = draw_init(b, spec)
+	case .Diagram:
+		if !graph.init(&b.graph, spec.diagram_ops, ws.dec_keys[index], a) {err = .Component}
+	}
+	if err != .None {
+		box_destroy_local(b)
+		return nil, err
+	}
+	return b, .None
+}
+
+// Local teardown before host registration (or after host destroy callback).
+box_destroy_local :: proc(b: ^Pane_Box) {
+	if b == nil {
+		return
+	}
+	a := b.allocator
+	switch b.kind {
+	case .Code:
+		if b.code_ready {
+			editor.engine_destroy(&b.eng)
+			b.code_ready = false
+		}
+	case .Document:
+		if b.doc_ready {
+			doc_host.host_destroy(&b.doc_host)
+			b.doc_ready = false
+		}
+		delete(b.doc_source_text, a)
+	case .Rich:
+		if b.session_attached {
+			// Best effort; native close detaches first in the live path.
+			if !rich_detach_session(b) {return}
+		}
+		if b.bridge_up {
+			_ = rich_editor.bridge_destroy(&b.bridge)
+			b.bridge_up = false
+		}
+		for i in 0 ..< 2 {
+			if b.rp_ready[i] {
+				_ = rich_paint.painter_destroy(&b.rich_painters[i])
+				b.rp_ready[i] = false
+			}
+		}
+		if b.panel_ready {
+			_ = rich_editor.destroy(&b.panel)
+			b.panel_ready = false
+		}
+	case .Draw:
+		for i in 0 ..< 2 {
+			_ = drawing_view.frame_destroy(&b.slots[i].dv_frame)
+		}
+		if b.has_pp {
+			paths.painter_destroy(&b.paths_painter)
+			b.has_pp = false
+		}
+		if b.draw_ready {
+			drawing_input.destroy(&b.ctrl)
+			drawing.canvas_destroy(&b.doc)
+			b.draw_ready = false
+		}
+	case .Diagram:
+		graph.destroy(&b.graph)
+
+	}
+	delete(b.rows)
+	free(b, a)
+}
+
+pane_ops :: proc() -> sw.Pane_Ops {
+	return sw.Pane_Ops {
+		visibility = pane_visibility,
+		layout     = pane_layout_cb,
+		draw       = pane_draw,
+		focus      = pane_focus,
+		event      = pane_event,
+		destroy    = pane_destroy_cb,
+	}
+}
+
+// The strip enumerates Active first. The verified state uses zero for
+// Offscreen, including unregistered panes.
+decision_tier :: proc(tier: sw.Tier) -> int {
+	switch tier {
+	case .Active: return 2
+	case .Overscan: return 1
+	case .Offscreen: return 0
+	}
+	return 0
+}
+
+pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
+	b := (^Pane_Box)(user)
+	if b == nil || b.host_id != id {
+		return
+	}
+	b.tier = tier
+	b.has_tier = true
+	key := b.ws.dec_keys[b.spec_index]
+	_ = dec.apply(&b.ws.st, dec.Input{op = .Tier, id = key, arg = decision_tier(tier)})
+	if tier == .Offscreen {
+		pane_cancel_local(b)
+		if b.kind == .Code && b.code_ready {
+			editor.engine_on_blur(&b.eng)
+		}
+		if b.kind == .Rich && b.panel_ready {
+			ime_pending_detach_hint(b)
+		}
+	}
+}
+
+ime_pending_detach_hint :: proc(b: ^Pane_Box) {
+	b.ws.ime_pending_detach = true
+}
+
+pane_cancel_local :: proc(b: ^Pane_Box) {
+	switch b.kind {
+	case .Draw:
+		if b.draw_ready {
+			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Cancel{})
+		}
+	case .Diagram:
+		if b.pan_token != 0 {
+			graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = b.pan_token})
+			b.pan_token = 0
+		}
+		graph.event(&b.graph, di.Key_Event{cmd = .Focus_Lost})
+	case .Rich:
+		if b.panel_ready {
+			// Focus loss is delivered through configure on next layout; drop drag now via dispatch Cancel kind if available through Event{kind=.Cancel}.
+			_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+		}
+	case .Code:
+		if b.code_ready {editor_scene.adapter_pointer_cancel(&b.adapter,&b.eng,code_shaper(b),&b.ui_win)}
+	case .Document:
+	}
+	b.doc_drag = false
+}
+
+pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
+	b := (^Pane_Box)(user)
+	if b == nil || b.host_id != id {
+		return
+	}
+	was := b.focused
+	b.focused = active
+	key := b.ws.dec_keys[b.spec_index]
+	if active {
+		_ = dec.apply(&b.ws.st, dec.Input{op = .Select, id = key})
+		if b.kind == .Code && b.code_ready && !was {
+			// caret visibility follows placement.focused at draw time
+		}
+		if !was && b.ws.cfg.observer.focus != nil {
+			b.ws.cfg.observer.focus(b.ws.cfg.observer.user, b.spec_index, key)
+		}
+	} else {
+		if b.kind == .Code && b.code_ready {
+			editor.engine_on_blur(&b.eng)
+		}
+		if b.kind == .Rich && b.panel_ready {
+			_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+		}
+	}
+}
+
+pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
+	b := (^Pane_Box)(user)
+	if b == nil || b.host_id != id {
+		return
+	}
+	// Host grants destroy permission exactly once. Settle any still-open
+	// Rich frames first (abort), then release local storage. The box
+	// allocation itself is freed here; the workspace keeps only counts.
+	ws := b.ws
+	if b.kind == .Rich {
+		for i in 0 ..< 2 {
+			s := &b.slots[i]
+			if s.rp_open && b.rp_ready[i] {
+				_ = rich_paint.abort(&b.rich_painters[i], s.rp_frame)
+				s.rp_open = false
+			}
+		}
+	}
+	ws.destroys += 1
+	b.destroyed = true
+	// Detach from workspace table before freeing.
+	for i in 0 ..< ws.nboxes {
+		if ws.boxes[i] == b {
+			ws.boxes[i] = nil
+		}
+	}
+	box_destroy_local(b)
+}
+
+compute_bands :: proc(b: ^Pane_Box, pl: sw.Placement) {
+	vim_present := false
+	if b.kind == .Code && b.code_ready {
+		_, vim_present = editor.engine_vim_snapshot(&b.eng)
+		// Reserve only when the spec enables Vim; snapshot presence follows
+		// enablement, but a disabled engine has no snapshot.
+		if !b.ws.specs[b.spec_index].vim {
+			vim_present = false
+		}
+	}
+	bounds := dec.Rect{pl.bounds.x, pl.bounds.y, pl.bounds.width, pl.bounds.height}
+	chrome, status, body := dec.pane_bands(bounds, vim_present)
+	b.chrome = chrome
+	b.status_rect = status
+	b.body = body
+	clip := dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height}
+	b.body_clip = dec.rect_intersect(body, clip)
+	b.layout_gen = pl.generation
+}
+
+pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
+	b := (^Pane_Box)(user)
+	if b == nil || b.host_id != id {
+		return
+	}
+	b.placement = pl
+	b.has_placement = true
+	compute_bands(b, pl)
+	switch b.kind {
+	case .Code:
+		if b.code_ready {
+			editor.engine_set_viewport_height(&b.eng, f32(max(b.body.h, 1)))
+		}
+	case .Document:
+		document_layout(b, pl)
+	case .Rich:
+		rich_layout_pane(b, pl)
+	case .Draw:
+		if b.draw_ready && b.body.w > 0 && b.body.h > 0 {
+			bnds := drawing_input.Bounds{origin = {0, 0}, size = {f32(b.body.w), f32(b.body.h)}}
+			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Set_Bounds{bounds = drawing.Opt(drawing_input.Bounds){present = true, value = bnds}})
+		}
+	case .Diagram:
+		// Camera fitting happens on first layout / fit requests.
+	}
+}
+
+// ticket_pin asks the decision core for a lease before preparing a custom
+// op. Returns the slot to use, or nil when capacity is full (defer by
+// painting chrome only; damage is retained by the host lifecycle).
+ticket_pin :: proc(b: ^Pane_Box, phys: int, clip_nonempty: bool) -> ^Ticket_Slot {
+	if phys < 0 || phys >= 2 {
+		return nil
+	}
+	s := &b.slots[phys]
+	if s.active {
+		return nil
+	}
+	key := b.ws.dec_keys[b.spec_index]
+	arg := 1 if clip_nonempty else 0
+	fx := dec.apply(&b.ws.st, dec.Input{op = .Draw, id = key, arg = arg})
+	if fx.pin == 0 {
+		return nil
+	}
+	s.serial = fx.pin
+	s.active = true
+	s.phys = phys
+	b.lease_debt += 1
+	return s
+}
+
+ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
+	if s == nil || !s.active {
+		return
+	}
+	key := b.ws.dec_keys[b.spec_index]
+	fx := dec.apply(&b.ws.st, dec.Input{op = .Finish, id = key, arg = int(s.serial)})
+	if fx.done == 1 {
+		b.lease_debt -= 1
+	}
+	if fx.release == key {
+		b.releasable = true
+	}
+	s.active = false
+	s.serial = 0
+}
+
+paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
+	// Temporarily narrow the canvas clip per band, restoring on every exit.
+	saved_clip := c.clip
+	ok := true
+	// Chrome band.
+	ch := dec.rect_intersect(b.chrome, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
+	if !dec.rect_empty(ch) {
+		c.clip = sw.Rect{ch.x, ch.y, ch.w, ch.h}
+		accent := CHROME_FOCUS if pl.focused else CHROME_BG
+		ok = sw.canvas_fill(c, sw.Rect{ch.x, ch.y, ch.w, ch.h}, accent) && ok
+		// Numbered shortcut + title, then the gesture hint after it; the
+		// chrome clip truncates hints before titles at narrow widths.
+		label := shortcut_label(b)
+		adv, lok := sw.canvas_text(c, label, ch.x + 6, ch.y, ch.h, 12, CHROME_TEXT)
+		ok = lok && ok
+		title := b.ws.specs[b.spec_index].title
+		tadv, tok := sw.canvas_text(c, title, ch.x + 6 + adv, ch.y, ch.h, 12, CHROME_TEXT)
+		ok = tok && ok
+		hint := gesture_hint(b.kind)
+		if len(hint) > 0 && ch.w > 200 {
+			_, _ = sw.canvas_text(c, hint, ch.x + 6 + adv + tadv + 10, ch.y, ch.h, 11, HINT_TEXT)
+		}
+		c.clip = saved_clip
+	}
+	return ok && !c.failed
+}
+
+shortcut_label :: proc(b: ^Pane_Box) -> string {
+	// Titles are exact; the digit equals display order (spec order here).
+	switch b.spec_index {
+	case 0:
+		return "1 "
+	case 1:
+		return "2 "
+	case 2:
+		return "3 "
+	case 3:
+		return "4 "
+	case 4:
+		return "5 "
+	}
+	return ""
+}
+
+to_sw_rect :: proc(r: dec.Rect) -> sw.Rect {
+	return sw.Rect{r.x, r.y, r.w, r.h}
+}

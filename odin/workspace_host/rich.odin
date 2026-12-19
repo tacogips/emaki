@@ -1,0 +1,277 @@
+#+build darwin
+package emaki_workspace_host
+
+import sw "../strip_window"
+import gm "../../vendor/gekko/gpu"
+import gtext "../../vendor/gekko/text"
+import window "../../vendor/gekko/window"
+import rich_editor "../rich_editor"
+import rich_paint "../rich_paint"
+import typography "../typography"
+import pasteboard "../../vendor/gekko/pasteboard"
+import ime "../../vendor/gekko/ime"
+import dec "./decision"
+
+RICH_BG :: [4]f32{0.97, 0.97, 0.98, 1}
+
+rich_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
+	font, st := typography.named_font("Helvetica")
+	if st != .Ok {
+		return .Component
+	}
+	b.rich_style = rich_editor.Style {
+		font        = typography.Text_Style_Spec{size = 16, weight = 400, line_height = 20, family = font},
+		font_key    = 1,
+		wrap        = true,
+		cursor      = .Bar,
+		foreground  = {0.08, 0.08, 0.10, 1},
+		caret       = {0, 0, 0, 1},
+		composition = {0.2, 0.2, 0.9, 1},
+	}
+	if rich_editor.init(&b.panel, spec.rich_text, nil, b.rich_style, b.allocator) != .None {
+		return .Component
+	}
+	b.panel_ready = true
+	return .None
+}
+
+rich_attach_painters :: proc(b: ^Pane_Box, renderer: ^gm.Renderer, tp: ^gtext.Painter) -> Error {
+	if renderer == nil || tp == nil {return .Component}
+	if b.renderer == renderer && b.tp == tp && b.rp_ready[0] && b.rp_ready[1] {
+		return .None
+	}
+	for i in 0 ..< 2 {
+		if b.rp_ready[i] {
+			_ = rich_paint.painter_destroy(&b.rich_painters[i])
+			b.rp_ready[i] = false
+		}
+	}
+	b.renderer = renderer
+	b.tp = tp
+	for i in 0 ..< 2 {
+		if rich_paint.painter_init(&b.rich_painters[i], renderer, tp, b.allocator) != .None {
+			return .Component
+		}
+		b.rp_ready[i] = true
+	}
+	return .None
+}
+
+// Placement has no native scale or revision. Never synthesize those
+// from drawable pixels, even during a resize or an offscreen run.
+rich_metrics_now :: proc(b: ^Pane_Box, pl: sw.Placement) -> (window.Metrics, bool) {
+	m, ok := current_metrics(b.ws)
+	if (!ok || pl.logical != [2]f64{m.width, m.height} || pl.pixels != [2]int{m.pixel_w, m.pixel_h}) {
+		return {}, false
+	}
+	if b.ws.frame.valid && b.ws.frame.metrics != m {
+		return {}, false
+	}
+	return m, true
+}
+
+rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
+	if !b.panel_ready || dec.rect_empty(b.body) {
+		return false
+	}
+	m, valid := rich_metrics_now(b, pl)
+	if !valid {return false}
+	clip_r := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
+	// Full logical/pixel extents must match Placement before use.
+	vp := rich_editor.Viewport {
+		bounds  = gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h},
+		clip    = gm.Rect{clip_r.x, clip_r.y, clip_r.w, clip_r.h},
+		metrics = m,
+		focused = pl.focused,
+	}
+	// A new strip generation alone does not invalidate the editor viewport.
+	// layout still checks for content changes after an edit.
+	if !b.panel.vp_valid || b.panel.vp != vp || b.panel.style != b.rich_style {
+		r := rich_editor.configure(&b.panel, vp, b.rich_style)
+		if r.err != .None {
+			rich_settle_result(b, r)
+			return false
+		}
+	}
+	if rich_editor.layout(&b.panel) != .None {
+		return false
+	}
+	return true
+}
+
+rich_layout_pane :: proc(b: ^Pane_Box, pl: sw.Placement) {
+	_ = rich_configure(b, pl)
+}
+
+rich_clipboard :: proc(b: ^Pane_Box) -> rich_editor.Clipboard {
+	return rich_editor.Clipboard{user = b, read = rich_clip_read, write = rich_clip_write}
+}
+
+rich_clip_read :: proc(user: rawptr) -> (string, bool, bool) {
+	_ = user
+	bytes, has, err := pasteboard.read_text(context.temp_allocator)
+	return string(bytes), has, err == .None
+}
+
+rich_clip_write :: proc(user: rawptr, value: string) -> bool {
+	_ = user
+	return pasteboard.write_text(value) == .None
+}
+
+rich_mods :: proc(m: sw.Mods) -> window.Modifiers {
+	r: window.Modifiers
+	if .Shift in m {
+		r += {.Shift}
+	}
+	if .Control in m {
+		r += {.Control}
+	}
+	if .Option in m {
+		r += {.Option}
+	}
+	if .Command in m {
+		r += {.Command}
+	}
+	return r
+}
+
+rich_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64, mods: sw.Mods) -> sw.Reply {
+	if !b.panel_ready {
+		return {}
+	}
+	// Ensure current geometry/focus before dispatch (mirrors resample+redispatch).
+	if !rich_configure(b, b.placement) {return {}}
+	kind: rich_editor.Kind
+	switch phase {
+	case .Down:
+		kind = .Down
+	case .Move:
+		kind = .Drag
+	case .Up:
+		kind = .Up
+	}
+	ev := rich_editor.Event{kind = kind, x = b.body.x + local[0], y = b.body.y + local[1], mods = rich_mods(mods)}
+	r := rich_editor.dispatch(&b.panel, ev, rich_clipboard(b))
+	if r.request_focus {
+		if !rich_configure(b, b.placement) {return {}}
+		if b.panel.focused {
+			r = rich_editor.dispatch(&b.panel, ev, rich_clipboard(b))
+		}
+	}
+	rich_settle_result(b, r)
+	cap: sw.Capture_Request
+	if phase == .Down && r.handled {
+		cap = .Acquire
+	}
+	if phase == .Up {
+		cap = .Release
+	}
+	return sw.Reply{handled = r.handled, damage = r.changed || r.selection_changed || r.redraw, capture = cap}
+}
+
+rich_settle_result :: proc(b: ^Pane_Box, r: rich_editor.Result) {
+	if r.err == .Allocation || r.err == .Native || r.err == .Overflow {
+		fail(b.ws, .Component)
+		return
+	}
+	if b.bridge_up && (r.changed || r.selection_changed || r.input_changed) && !b.bridge.in_delivery {
+		if rich_editor.bridge_sync(&b.bridge) != .None {
+			fail(b.ws, .Component)
+		}
+	}
+}
+
+rich_key_name :: proc(ev: sw.Key_Event) -> (string, bool) {
+	switch ev.code {
+	case 51:
+		return "backspace", true
+	case 117:
+		return "delete", true
+	case 36, 76:
+		return "enter", true
+	case 53:
+		return "escape", true
+	case 48:
+		return "tab", true
+	case 123:
+		return "left", true
+	case 124:
+		return "right", true
+	case 126:
+		return "up", true
+	case 125:
+		return "down", true
+	case 115:
+		return "home", true
+	case 119:
+		return "end", true
+	case 116:
+		return "pageup", true
+	case 121:
+		return "pagedown", true
+	}
+	return "", false
+}
+
+rich_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
+	if !b.panel_ready {
+		return {}
+	}
+	key_buf: [1]u8
+	name, ok := rich_key_name(ev)
+	if !ok {
+		// Printable/Command letters arrive through Text_Event or the IME
+		// bridge; Cmd+letter shortcuts are decoded from the key code here.
+		if .Command in ev.mods {
+			if r := rune_for_code(ev.code); r != 0 {
+				key_buf[0] = u8(r)
+				name = string(key_buf[:])
+				ok = true
+			}
+		}
+		if !ok {
+			return {}
+		}
+	}
+	if !rich_configure(b, b.placement) {return {}}
+	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Key, key = name, mods = rich_mods(ev.mods)}, rich_clipboard(b))
+	rich_settle_result(b, r)
+	return sw.Reply{handled = r.handled, damage = r.changed || r.selection_changed || r.redraw}
+}
+
+rich_text_event :: proc(b: ^Pane_Box, text: string) -> sw.Reply {
+	if !b.panel_ready {
+		return {}
+	}
+	if !rich_configure(b, b.placement) {return {}}
+	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Insert, text = text}, rich_clipboard(b))
+	rich_settle_result(b, r)
+	return sw.Reply{handled = r.handled, damage = r.changed || r.redraw}
+}
+
+rich_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
+	if !b.panel_ready {
+		return {}
+	}
+	if !rich_configure(b, b.placement) {return {}}
+	r := rich_editor.dispatch(
+		&b.panel,
+		rich_editor.Event{kind = .Scroll, x = b.body.x + ev.local[0], y = b.body.y + ev.local[1], dy = ev.dy * (20 if ev.lines else 1), precise = !ev.lines, mods = rich_mods(ev.mods)},
+		rich_clipboard(b),
+	)
+	rich_settle_result(b, r)
+	return sw.Reply{handled = r.handled, damage = r.changed || r.redraw}
+}
+
+// Custom_Op slot routines live in draw.odin (shared by live and offscreen).
+
+rich_detach_session :: proc(b: ^Pane_Box) -> bool {
+	if !b.session_attached {return true}
+	if b.ws.app == nil || b.bridge.in_delivery || ime.detach(rawptr(b.ws.app.native.view)) != .None {
+		fail(b.ws, .Busy)
+		return false
+	}
+	b.session_attached = false
+	b.ws.ime_registered = false
+	return true
+}

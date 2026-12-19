@@ -1,0 +1,178 @@
+#+build darwin
+package emaki_workspace_host
+
+import "core:time"
+import ime "../../vendor/gekko/ime"
+import "core:fmt"
+import sw "../strip_window"
+import sc "../sprite_cache"
+import win "../../vendor/gekko/window"
+import graph "./diagram_pane"
+import di "../diagram_input"
+import dec "./decision"
+
+attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
+	if !ws.modal_ok || ws.closed || ws.attached {return .Invalid}
+	ws.app, ws.attached = app, true
+	requested := ws.st.selected
+	for box, i in ws.boxes[:ws.nboxes] {
+		spec := ws.specs[i]
+		id, st := sw.host_add_pane(&app.host, {
+			kind=Pane_Kind(spec.kind), title=spec.title, width=spec.width, user=box, ops=pane_ops(),
+		}, now)
+		if st != .Ok {return .Component}
+		box.host_id, box.registered = id, true
+	}
+	return focus(ws,requested,now)
+}
+
+workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
+	return attach((^Workspace)(user),app,sw.now_ms(app)) == .None
+}
+
+workspace_metrics :: proc(ws: ^Workspace, m: win.Metrics) -> bool {
+	valid, suspended := validate_window_metrics(m)
+	ws.metrics_suspended = suspended
+	ws.have_metrics = valid
+	if valid {
+		ws.metrics, ws.metrics_revision = m,m.revision
+	}
+	return valid
+}
+
+workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
+	app := (^sw.App)(user)
+	ws := (^Workspace)(app.cfg.user)
+	_ = workspace_metrics(ws,m)
+	_ = dec.apply(&ws.st,{op=.Resize})
+	sw.native_resize(w,user,m)
+}
+
+workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
+	app := (^sw.App)(user)
+	ws := (^Workspace)(app.cfg.user)
+	if ws.frame.valid {return sw.native_draw(w,user,frame)}
+	if !workspace_metrics(ws,frame.metrics) {return sw.native_draw(w,user,frame)}
+	target := sw.target_of(sw.metrics_in(frame.metrics))
+	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,target,frame.metrics,-1,frame.sequence) {return false}
+	defer frame_end(ws)
+	return sw.native_draw(w,user,frame)
+}
+
+workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
+	app := (^sw.App)(user)
+	ws := (^Workspace)(app.cfg.user)
+	_ = dec.apply(&ws.st,{op=.Window,arg=1 if active else 0})
+	sw.native_focus(w,user,active)
+}
+
+// Only the top-row number keys are workspace commands. No strip
+// controller chord uses these key codes. Resolve them outside host_key,
+// which holds the host borrow while dispatching a focused pane event.
+focus_digit :: proc(key: win.Key) -> int {
+	if key.kind != .Down || key.is_repeat || (key.modifiers - {.Caps_Lock} != {.Command}) {return 0}
+	switch key.key_code {
+	case 18: return 1
+	case 19: return 2
+	case 20: return 3
+	case 21: return 4
+	case 23: return 5
+	}
+	return 0
+}
+
+composing :: proc(ws: ^Workspace) -> bool {
+	for b in ws.boxes[:ws.nboxes] {
+		if b == nil || b.kind != .Rich || !b.panel_ready {continue}
+		if b.panel.comp.active || (b.bridge_up && ime.has_marked_text(&b.bridge.session)) {return true}
+	}
+	return false
+}
+
+focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
+	digit := focus_digit(key)
+	if digit == 0 || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
+	h := &ws.app.host
+	if !h.active || h.busy || !sw.host_accepting(h) {return false}
+	if ws.cfg.title_for_digit == nil {
+		return digit <= ws.nboxes && focus(ws, ws.dec_keys[digit-1], now) == .None
+	}
+	title := ws.cfg.title_for_digit(ws.cfg.user, digit)
+	buf: [MAX_PANES]dec.Row
+	target := dec.lookup(title, rows_now(ws, buf[:]))
+	return target != 0 && focus(ws, target, now) == .None
+}
+
+workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
+	app := (^sw.App)(user)
+	ws := (^Workspace)(app.cfg.user)
+	if sw.native_unscripted(app) {return false}
+	if key.kind == .Up && key.key_code == 49 {
+		for b in ws.boxes[:ws.nboxes] {
+			if b != nil && b.kind == .Diagram && b.graph.ctrl.space_held {
+				ok,_ := graph.event(&b.graph,di.Key_Event{cmd=.Space_Up})
+				return ok
+			}
+		}
+	}
+	if .Command in key.modifiers {
+		if composing(ws) {return false}
+		if focus_digit(key) != 0 {
+			handled := focus_command(ws, key, sw.now_ms(app))
+			if handled {sw.timer_ensure(app)}
+			return handled
+		}
+	}
+	return sw.native_key(w,user,key)
+}
+
+workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
+	app := (^sw.App)(user)
+	ws := (^Workspace)(app.cfg.user)
+	ws.closed = true
+	sw.native_close(w,user,native,reason)
+	ws.attached = app.leaked
+	if !ws.attached {ws.app = nil}
+}
+
+strip_config :: proc() -> sw.Host_Config {
+	cfg := sw.host_default_config()
+	cfg.controller.min_width = 320
+	return cfg
+}
+
+run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok: bool) {
+	if !ws.modal_ok || ws.closed || ws.attached {return}
+	app := new(sw.App)
+	if app == nil {return}
+	app.ctx, app.t0 = context, time.tick_now()._nsec
+	app.cfg = {user=ws,setup=workspace_setup,smoke=opts.smoke,host=strip_config()}
+	ws.driver = opts
+	if opts.tick != nil {app.cfg.tick = workspace_tick}
+	app.sprites = sc.Native{painter=&app.tp,allocator=context.allocator}
+	env := sw.Env{user=app,display=sw.env_display,close=sw.env_close,defer_frame=sw.env_defer,
+	              arm_wake=sw.env_arm,cancel_wake=sw.env_cancel,text=sc.native_backend(&app.sprites)}
+	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {free(app);return}
+	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
+	                  key_mode=.Normal,installer=sw.install_extra_input}
+	hooks := win.Hooks{init=sw.native_init,resize=workspace_resize,focus=workspace_focus,
+	                   key=workspace_key,pointer=sw.native_pointer,scroll=sw.native_scroll,
+	                   draw=workspace_draw,close=workspace_close}
+	result := win.run(cfg,hooks,app)
+	report = {submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
+	          failed=int(result.gpu.failed),released=ws.destroys,first_err=ws.first_err}
+	ok = win.result_ok(result) && !ws.failed && !app.leaked && !app.failed && !app.host.failed
+	if !ok {fmt.eprintfln("workspace %v %v %s %s",report,result.failure,win.result_diag(&result),app.diag[:app.diag_len])}
+	if !app.leaked && opts.verdict != nil {ok = opts.verdict(ws,app,result) && ok}
+	if !app.leaked && (app.host.owner == nil || sw.host_destroy(&app.host)) {
+		free(app)
+	} else {
+		ok = false
+	}
+	return
+}
+
+workspace_tick :: proc(app: ^sw.App, user: rawptr, now: u64) -> bool {
+	ws := (^Workspace)(user)
+	return ws.driver.tick(ws,app,now)
+}

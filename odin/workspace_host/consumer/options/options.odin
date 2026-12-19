@@ -1,0 +1,68 @@
+package workspace_options
+
+import "core:os"
+import "core:strings"
+import "core:unicode/utf8"
+
+Mode :: enum {Interactive, Offscreen, Smoke}
+Options :: struct {
+	mode: Mode,
+	path, focus: string,
+	vim: bool,
+}
+
+// Borrow argv. The caller resolves the exact title against live panes.
+parse :: proc(args: []string) -> (opts: Options, ok: bool) {
+	opts.vim = true
+	literal, explicit_vim := false, false
+	for i := 0; i < len(args); i += 1 {
+		arg := args[i]
+		if len(arg) == 0 || !utf8.valid_string(arg) {return}
+		if !literal {
+			switch arg {
+			case "--":
+				if i+1 >= len(args) {return}
+				literal = true
+				continue
+			case "--vim":
+				if explicit_vim {return}
+				explicit_vim = true
+				continue
+			case "--focus":
+				i += 1
+				if opts.focus != "" || i >= len(args) {return}
+				title := args[i]
+				if title == "" || strings.has_prefix(title, "-") || !utf8.valid_string(title) {return}
+				opts.focus = "Draw" if title == "Canvas" else title
+				continue
+			case "--smoke", "--offscreen":
+				if opts.mode != .Interactive {return}
+				opts.mode = .Smoke if arg == "--smoke" else .Offscreen
+				continue
+			case:
+				if strings.has_prefix(arg, "-") {return}
+			}
+		}
+		if opts.path != "" {return}
+		opts.path = arg
+	}
+	return opts, true
+}
+
+MAX_BYTES :: 16 * 1024 * 1024
+Read_Error :: enum {None, Read, Too_Large, Encoding, Buffer}
+
+// Caller owns scratch and the returned text aliases it. Read through EOF
+// or the first byte over budget without a separate file-size check.
+read_source :: proc(path: string, scratch: []u8) -> (string, Read_Error) {
+	if len(scratch) < MAX_BYTES+1 {return "", .Buffer}
+	f, err := os.open(path)
+	if err != nil {return "", .Read}
+	defer os.close(f)
+	n, read_err := os.read_full(f, scratch[:MAX_BYTES+1])
+	if read_err != nil && read_err != .EOF {return "", .Read}
+	if n > MAX_BYTES {return "", .Too_Large}
+	text := string(scratch[:n])
+	if !utf8.valid_string(text) {return "", .Encoding}
+	return text, .None
+}

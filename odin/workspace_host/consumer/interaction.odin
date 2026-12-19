@@ -1,0 +1,106 @@
+#+build darwin
+package main
+
+import "core:fmt"
+import "core:strings"
+import sw "emaki:strip_window"
+import host "emaki:workspace_host"
+import ed "emaki:editor"
+import dh "emaki:document_host"
+import re "emaki:rich_editor"
+import drawing "emaki:drawing"
+import di "emaki:diagram_input"
+import graph "emaki:workspace_host/diagram_pane"
+import win "../../../vendor/gekko/window"
+
+Smoke :: struct {
+	start: u64,
+	index: int,
+	entered, complete: bool,
+}
+
+exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
+	b := ws.boxes[i]
+	h := &ws.app.host
+	if b == nil || !b.focused || !b.placement.visible || h.fchild != b.host_id {return false}
+	r := b.body_clip
+	if r.w < 140 || r.h < 84 {return false}
+	at := [2]f64{r.x+30,r.y+16}
+	key :: proc(h: ^sw.Host, now: u64, code: u16, text: string, mods: sw.Mods = {}) -> bool {
+		return sw.host_key(h,{code=code,text=text,mods=mods},now)
+	}
+	drag :: proc(h: ^sw.Host, now: u64, at: [2]f64) -> bool {
+		_ = sw.host_pointer(h,{phase=.Down,button=.Left,pos=at,token=now+1,click_count=1},now)
+		acquired := h.child_cap.active
+		_ = sw.host_pointer(h,{phase=.Move,button=.Left,pos=at+{72,32},any_button=true},now)
+		_ = sw.host_pointer(h,{phase=.Up,button=.Left,pos=at+{91,52}},now)
+		return acquired && !h.child_cap.active
+	}
+	switch b.kind {
+	case .Code:
+		if ed.engine_vim_enabled(&b.eng) && !key(h,now,34,"i") {return false}
+		if !key(h,now,7,"x") {return false}
+		if ed.engine_vim_enabled(&b.eng) && !key(h,now,53,"") {return false}
+		return len(ed.engine_text(&b.eng)) == len(ws.specs[i].code_text)+1
+	case .Document:
+		if !drag(h,now,at) {return false}
+		selection,err := dh.selection16(&b.doc_host)
+		return err == .None && selection.length > 0
+	case .Rich:
+		if !key(h,now,7,"x") || !strings.contains(re.state(&b.panel).content.text,"x") {return false}
+		if !key(h,now,6,"z",{.Command}) {return false}
+		return re.state(&b.panel).content.text == ws.specs[i].rich_text
+	case .Draw:
+		before := len(drawing.shapes(&b.doc))
+		if !key(h,now,29,"0") || b.doc.tool != .Select {return false}
+		point := [2]f64{b.body.x+36,b.body.y+92}
+		_ = sw.host_pointer(h,{phase=.Down,button=.Left,pos=point,token=now+2,click_count=1},now)
+		_ = sw.host_pointer(h,{phase=.Up,button=.Left,pos=point},now)
+		if !b.doc.selected_id.present || b.doc.selected_id.value != drawing.shapes(&b.doc)[0].id || h.child_cap.active {return false}
+		if !key(h,now,18,"1") || b.doc.tool != .Pen {return false}
+		return drag(h,now,at) && len(drawing.shapes(&b.doc)) == before+1
+	case .Diagram:
+		cam := di.controller_camera(&b.graph.ctrl)
+		if !key(h,now,49," ") || !drag(h,now,at) {return false}
+		graph.event(&b.graph,di.Key_Event{cmd=.Space_Up})
+		if cam == di.controller_camera(&b.graph.ctrl) {return false}
+		if !sw.host_wheel(h,{pos=at,dy=24,precise=true},now) || di.controller_camera(&b.graph.ctrl).zoom == cam.zoom {return false}
+		return key(h,now,3,"f") && di.controller_camera(&b.graph.ctrl) == cam
+	}
+	return false
+}
+
+tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
+	s := (^Smoke)(ws.cfg.user)
+	h := &app.host
+	if s.start == 0 {s.start = now+1}
+	if now > s.start+90000 || ws.failed || h.failed {
+		fmt.eprintfln("workspace smoke stopped at %d, failure %v",s.index,ws.first_err)
+		win.request_close(app.win)
+		return false
+	}
+	if !h.active {host.workspace_focus(app.win,app,true);return true}
+	if h.lc.ack < h.lc.demand || sw.lc_occupied(&h.lc) != 0 || !h.hits_ok || h.anim || h.sched.has || h.cnt.completions < 1 {return true}
+	if s.index == ws.nboxes {
+		s.complete = len(ed.engine_text(&ws.boxes[0].eng)) == len(ws.specs[0].code_text)+1 &&
+		             len(drawing.shapes(&ws.boxes[3].doc)) == 4
+		win.request_close(app.win)
+		return false
+	}
+	if !s.entered {
+		codes := [5]u16{18, 19, 20, 21, 23}
+		key := win.Key{kind=.Down, modifiers={.Command}, key_code=codes[s.index]}
+		if !host.focus_command(ws,key,now) {win.request_close(app.win);return false}
+		s.entered = true
+		return true
+	}
+	if !exercise(ws,s.index,now) {
+		fmt.eprintfln("workspace interaction failed for %v",ws.boxes[s.index].kind)
+		win.request_close(app.win)
+		return false
+	}
+	fmt.eprintfln("workspace interaction passed for %v",ws.boxes[s.index].kind)
+	s.index += 1
+	s.entered = false
+	return true
+}
