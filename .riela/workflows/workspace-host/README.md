@@ -1,5 +1,34 @@
 # Native Emaki workspace
 
+## Returning from implementation review
+
+On every implementation retry, read `odin/workspace_host/review.md` before
+choosing work. Check the reported files against the current checkout.
+The original consumer creation and syntax repairs are complete once both
+Odin checks pass. A verified command run followed by a rejected review
+requires changes to address the outstanding findings, even when there is
+no failing command.
+
+For the implementation step, start with the first unresolved production
+finding. Trace it from the installed hooks in `native.odin` through the
+actual event or lifecycle callbacks. For capture, compare the native press
+and strip observation with the decision token independently. For teardown,
+follow deferred permission through the last retirement. Implement the
+missing behavior before repeating control runs. Keep the frozen contract
+and the scope below. Record the changed production entry points and any
+remaining findings in `implementation.md`. A report, a rerun of passing
+commands or a change to expected output alone cannot resolve a defect.
+
+For the test step, exercise the changed path through its public boundary
+and retain a regression that distinguishes the previous behavior. Review
+must still assess every outstanding item and independent verification
+must still pass. The separate verify step owns long-running controls.
+If an agent cannot write to the Raven build directory, leave the controls
+to that step and continue with allowed source edits and type checks.
+Do not create extra scratch trees under package directories.
+
+## Scope and acceptance
+
 Read AGENTS.md and the Odin coding, package design, Raven Lean and Quint skills. Compare the pinned 6937479572a8e8fa83aecd514469fa73a44d409d crates/emaki-gpui/src/app.rs and demo fixtures with odin/strip_window, strip_controller, editor, editor_scene, document_view, document_host, rich_editor, rich_paint, drawing_view, diagram_presenter, diagram_view, vim_status and highlight. Use Git history as reference only. No Git mutations, vendor or workflow edits, new dependencies, network, private files or OS settings. Write under odin/workspace_host. Keep evidence under Raven home and use checkout-specific scratch. Do not edit other running workflows.
 
 Implement the central workspace assembly and the five core panes in a single live Gekko strip window. Deliver a reusable production package and a runnable consumer, defaulting to a useful interactive workspace. Preserve the separate mac editor entry point. The strip example currently alternates simplified panes. Use actual Emaki components and production rendering, never captured screenshots or text-only stand-ins. Keep app choices in the consumer, lifecycle and input routing reusable. Use Gekko public graphics APIs. No Metal or AppKit imports outside Gekko. Prefer existing public draw operations and submission callbacks. If an essential lower API is unavailable, document the exact missing operation and minimal reproducer, do not fork a renderer.
