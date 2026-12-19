@@ -46,6 +46,29 @@ class BuildPaths(unittest.TestCase):
         cli.write_text("#!/bin/sh\nexit 1\n")
         self.assertNotEqual(subprocess.run(command, cwd=self.project, env=env).returncode, 0)
 
+    def test_shell_home_uses_project_python_for_configured_cold_start(self):
+        repo = Path(__file__).resolve().parents[1]
+        (self.project / "cli").mkdir()
+        shutil.copyfile(repo / "cli/build_paths.py", self.project / "cli/build_paths.py")
+        (self.project / "mise.toml").touch()
+        (self.project / "raven").mkdir()
+        (self.project / "raven/config.toml").write_text(f'[build]\nbuild-dir = "{self.root}"\n')
+        # A shadowed system python3 must not run during the mise bootstrap.
+        for name, body in {
+            "python3": "exit 91",
+            "mise": 'test "$1 $2 $3" = "exec -- python" || exit 92\nshift 3\nexec "$TEST_PYTHON" "$@"',
+        }.items():
+            tool = self.project / name
+            tool.write_text("#!/bin/sh\n" + body + "\n")
+            tool.chmod(0o700)
+        env = dict(os.environ, XDG_CONFIG_HOME=str(self.project), TEST_PYTHON=sys.executable,
+                   PATH=str(self.project) + os.pathsep + os.environ["PATH"])
+        env.pop("RAVEN_BUILD_ROOT", None)
+        actual = subprocess.check_output(["sh", str(repo / "scripts/raven_home.sh")],
+                                         cwd=self.project, env=env, text=True)
+        self.assertEqual(actual, f"{self.target}\n")
+        self.assertEqual(self.local.resolve(), self.target)
+
     def test_gate_scratch_under_linked_home(self):
         prepare(self.project, self.root)
         expected = self.target / "odin-build" / "same-123456789abc"

@@ -4,8 +4,15 @@ set -eu
 if [ -x .raven/raven ]; then
     output=$(.raven/raven home)
 else
-    python3 -B cli/build_paths.py
-    output=$(python3 -B cli/build_paths.py --print-home)
+    # macOS may resolve python3 to Apple's older interpreter even when
+    # mise has installed the project Python. Reading Raven TOML needs 3.11+.
+    if [ -f mise.toml ] && command -v mise >/dev/null 2>&1; then
+        set -- mise exec -- python
+    else
+        set -- python3
+    fi
+    "$@" -B cli/build_paths.py
+    output=$("$@" -B cli/build_paths.py --print-home)
 fi
 case "$output" in
     /*) test -d "$output" ;;
