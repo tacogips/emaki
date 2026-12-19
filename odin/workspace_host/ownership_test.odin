@@ -1,0 +1,254 @@
+#+build darwin
+#+test
+package emaki_workspace_host
+
+import "core:mem"
+import "core:testing"
+import strip "../strip"
+import sw "../strip_window"
+import dec "./decision"
+
+Focus_Recorder :: struct { calls: int, index: int, key: u64 }
+record_focus :: proc(user: rawptr, index: int, key: u64) {
+	r := (^Focus_Recorder)(user)
+	r.calls += 1
+	r.index = index
+	r.key = key
+}
+
+// The observer's context is distinct from the command map's context. A
+// duplicate host gain must not produce a second focus notification.
+@(test)
+focus_observer_context_and_duplicate_gain :: proc(t: ^testing.T) {
+	observer, command_context: Focus_Recorder
+	ws: Workspace
+	ws.cfg.observer = Observer{user = &observer, focus = record_focus}
+	ws.cfg.user = &command_context
+	ws.dec_keys[0] = 11
+	ws.st = dec.init(ws.dec_storage[:1], ws.dec_keys[:1], 11)
+	b := Pane_Box{ws = &ws, host_id = sw.Pane_Id(3)}
+	pane_focus(b.host_id, &b, true)
+	pane_focus(b.host_id, &b, true)
+	testing.expect_value(t, observer.calls, 1)
+	testing.expect_value(t, observer.index, 0)
+	testing.expect_value(t, observer.key, u64(11))
+	testing.expect_value(t, command_context.calls, 0)
+	// An unrelated host ID cannot clear the latch; a real loss permits a
+	// later gain to notify exactly once again.
+	pane_focus(sw.Pane_Id(4), &b, false)
+	pane_focus(b.host_id, &b, true)
+	testing.expect_value(t, observer.calls, 1)
+	pane_focus(b.host_id, &b, false)
+	pane_focus(b.host_id, &b, true)
+	pane_focus(b.host_id, &b, true)
+	testing.expect_value(t, observer.calls, 2)
+}
+
+// Physical slots own distinct leases. Closing with both in flight cannot
+// release the pane until the final completion, even when callbacks repeat.
+@(test)
+physical_slots_retire_once_after_close :: proc(t: ^testing.T) {
+	ws: Workspace
+	ws.dec_keys[0] = 17
+	ws.st = dec.init(ws.dec_storage[:1], ws.dec_keys[:1], 17)
+	_ = dec.apply(&ws.st, dec.Input{.Tier, 17, 2})
+	b := Pane_Box{ws = &ws}
+	testing.expect(t, ticket_pin(&b, -1, true) == nil)
+	testing.expect(t, ticket_pin(&b, 0, false) == nil)
+	a := ticket_pin(&b, 0, true)
+	c := ticket_pin(&b, 1, true)
+	testing.expect(t, a != nil && c != nil)
+	if a == nil || c == nil { return }
+	testing.expect(t, a.serial == 1 && c.serial == 2 && b.lease_debt == 2)
+	testing.expect(t, ticket_pin(&b, 0, true) == nil)
+	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	ticket_finish(&b, c)
+	ticket_finish(&b, c)
+	testing.expect(t, b.lease_debt == 1 && !b.releasable)
+	ticket_finish(&b, a)
+	ticket_finish(&b, a)
+	testing.expect(t, b.lease_debt == 0 && b.releasable)
+	testing.expect(t, ws.dec_storage[0].retired == 2 && ws.dec_storage[0].freed)
+}
+
+Fault_Allocator :: struct { backing: mem.Allocator, calls, fail_at: int }
+fault_allocate :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	f := (^Fault_Allocator)(data)
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
+		f.calls += 1
+		if f.calls == f.fail_at { return nil, .Out_Of_Memory }
+	}
+	return f.backing.procedure(f.backing.data, mode, size, alignment, old_memory, old_size, loc)
+}
+
+// Validation precedes ownership transfer, even when the allocator would
+// fail its first request. The same workspace remains usable after rejection.
+@(test)
+invalid_configuration_does_not_allocate :: proc(t: ^testing.T) {
+	specs := [?]Pane_Spec{
+		{kind = .Code, title = "first", width = strip.proportion(1, 2)},
+		{kind = .Code, title = "duplicate", width = strip.proportion(1, 2)},
+	}
+	f := Fault_Allocator{backing = context.allocator, fail_at = 1}
+	a := mem.Allocator{procedure = fault_allocate, data = &f}
+	ws: Workspace
+	testing.expect_value(t, init(&ws, {}, specs[:], a), Error.Invalid)
+	testing.expect_value(t, f.calls, 0)
+	testing.expect_value(t, init(&ws, {}, nil, a), Error.Invalid)
+	testing.expect_value(t, f.calls, 0)
+	testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+	testing.expect_value(t, destroy(&ws), Error.None)
+	f.fail_at = 0
+	testing.expect_value(t, init(&ws, {}, specs[:1], a), Error.None)
+	testing.expect_value(t, destroy(&ws), Error.None)
+}
+
+// Retrying the same nonempty configuration after an allocation failure must
+// produce an owned workspace that can be destroyed normally.
+@(test)
+failed_init_retries_same_configuration :: proc(t: ^testing.T) {
+	specs := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "retry"}}
+	f := Fault_Allocator{backing = context.allocator, fail_at = 1}
+	a := mem.Allocator{procedure = fault_allocate, data = &f}
+	ws: Workspace
+	testing.expect_value(t, init(&ws, {}, specs[:], a), Error.Allocation)
+	testing.expect(t, !ws.modal_ok && ws.nboxes == 0)
+	f.fail_at = 0
+	testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+	if ws.modal_ok {
+		testing.expect_value(t, ws.specs[0].title, "Code")
+		testing.expect_value(t, ws.specs[0].code_text, "retry")
+	}
+	testing.expect_value(t, destroy(&ws), Error.None)
+}
+
+// The second row fails after the first row's strings have been retained.
+// Rollback must release both completed and partially copied rows.
+@(test)
+later_spec_string_failure_unwinds :: proc(t: ^testing.T) {
+	specs := [?]Pane_Spec{
+		{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "a", doc_text = "b", rich_text = "c", diagram_ops = "d"},
+		{kind = .Document, title = "Document", width = strip.proportion(1, 2), code_text = "e", doc_text = "f", rich_text = "g", diagram_ops = "h"},
+	}
+	for n in 7 ..= 11 {
+		f := Fault_Allocator{backing = context.allocator, fail_at = n}
+		a := mem.Allocator{procedure = fault_allocate, data = &f}
+		ws: Workspace
+		testing.expect_value(t, init(&ws, {}, specs[:], a), Error.Allocation)
+		testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+		testing.expect_value(t, destroy(&ws), Error.None)
+		f.fail_at = 0
+		testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+		testing.expect_value(t, destroy(&ws), Error.None)
+	}
+}
+
+// Both rows have been copied when allocation of the first pane box fails.
+// Rollback must free the complete spec array as well as all ten strings.
+@(test)
+first_box_failure_after_two_rows_unwinds :: proc(t: ^testing.T) {
+	specs := [?]Pane_Spec{
+		{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "a", doc_text = "b", rich_text = "c", diagram_ops = "d"},
+		{kind = .Document, title = "Document", width = strip.proportion(1, 2), code_text = "e", doc_text = "f", rich_text = "g", diagram_ops = "h"},
+	}
+	f := Fault_Allocator{backing = context.allocator, fail_at = 12}
+	a := mem.Allocator{procedure = fault_allocate, data = &f}
+	ws: Workspace
+	testing.expect_value(t, init(&ws, {}, specs[:], a), Error.Allocation)
+	testing.expect_value(t, f.calls, 12)
+	testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+	testing.expect_value(t, destroy(&ws), Error.None)
+	f.fail_at = 0
+	testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+	testing.expect_value(t, destroy(&ws), Error.None)
+}
+
+// Fail the spec array, each retained string, and the pane box allocation.
+// The test allocator detects leaks and invalid frees when the test ends.
+@(test)
+init_string_failure_unwinds_and_allows_retry :: proc(t: ^testing.T) {
+	specs := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2), code_text = "code", doc_text = "doc", rich_text = "rich", diagram_ops = "ops"}}
+	for n in 1 ..= 7 {
+		f := Fault_Allocator{backing = context.allocator, fail_at = n}
+		a := mem.Allocator{procedure = fault_allocate, data = &f}
+		ws: Workspace
+		err := init(&ws, {}, specs[:], a)
+		testing.expect_value(t, err, Error.Allocation)
+		testing.expect(t, !ws.modal_ok && ws.nboxes == 0 && len(ws.specs) == 0)
+		testing.expect_value(t, destroy(&ws), Error.None)
+		f.fail_at = 0
+		testing.expect_value(t, init(&ws, {}, specs[:], a), Error.None)
+		testing.expect_value(t, destroy(&ws), Error.None)
+	}
+}
+
+// A pinned or attached workspace cannot be destroyed. No owned box is freed
+// while either condition holds; the workspace remains destroyable later.
+@(test)
+destroy_waits_for_attachment_and_pin :: proc(t: ^testing.T) {
+	ws: Workspace
+	specs := [?]Pane_Spec{{kind = .Code, title = "Code", width = strip.proportion(1, 2)}}
+	testing.expect_value(t, init(&ws, {}, specs[:]), Error.None)
+	ws.attached = true
+	testing.expect_value(t, destroy(&ws), Error.Busy)
+	testing.expect(t, ws.modal_ok)
+	ws.attached = false
+	box := ws.boxes[0]
+	box.lease_debt = 1
+	testing.expect_value(t, destroy(&ws), Error.Busy)
+	testing.expect(t, ws.modal_ok && ws.boxes[0] == box)
+	box.lease_debt = 0
+	testing.expect_value(t, destroy(&ws), Error.None)
+	testing.expect_value(t, destroy(&ws), Error.None)
+}
+
+// A stale destroy for another host ID must not release the current box.
+@(test)
+stale_destroy_keeps_registered_box :: proc(t: ^testing.T) {
+	ws: Workspace
+	b := Pane_Box{ws = &ws, host_id = sw.Pane_Id(3)}
+	ws.boxes[0] = &b
+	ws.nboxes = 1
+	pane_destroy_cb(sw.Pane_Id(4), &b)
+	testing.expect(t, ws.boxes[0] == &b && ws.destroys == 0 && !b.destroyed)
+}
+
+// An old numeric index is not an alias for a different stable key. Closing
+// a pane also prevents a pre-attach focus from resurrecting its selection.
+@(test)
+focus_rejects_stale_keys_and_closed_panes :: proc(t: ^testing.T) {
+	ws: Workspace
+	ws.modal_ok = true
+	ws.nboxes = 1
+	ws.dec_keys[0] = 17
+	ws.st = dec.init(ws.dec_storage[:1], ws.dec_keys[:1], 17)
+	b := Pane_Box{ws = &ws}
+	ws.boxes[0] = &b
+	testing.expect_value(t, focus(&ws, 1, 0), Error.No_Pane)
+	testing.expect_value(t, ws.st.selected, u64(17))
+	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	testing.expect_value(t, focus(&ws, 17, 0), Error.Stale)
+	testing.expect_value(t, ws.st.selected, u64(0))
+}
+
+// Title fallback skips closed rows and reports an empty workspace when the
+// last row closes, even if its box has not yet retired.
+@(test)
+focus_title_skips_closed_rows :: proc(t: ^testing.T) {
+	ws: Workspace
+	ws.modal_ok = true
+	ws.nboxes = 2
+	ws.dec_keys[0], ws.dec_keys[1] = 17, 23
+	ws.st = dec.init(ws.dec_storage[:2], ws.dec_keys[:2], 17)
+	specs := [?]Pane_Spec{{title = "Code"}, {title = "Document"}}
+	ws.specs = specs[:]
+	a := Pane_Box{ws = &ws, spec_index = 0}
+	b := Pane_Box{ws = &ws, spec_index = 1}
+	ws.boxes[0], ws.boxes[1] = &a, &b
+	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	testing.expect_value(t, focus_title(&ws, "Code", 0), Error.None)
+	testing.expect_value(t, ws.st.selected, u64(23))
+	_ = dec.apply(&ws.st, dec.Input{.Close, 23, 0})
+	testing.expect_value(t, focus_title(&ws, "missing", 0), Error.No_Pane)
+}

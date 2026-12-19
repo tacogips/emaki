@@ -1,0 +1,544 @@
+#+build darwin
+package emaki_workspace_host
+
+// Central workspace assembly: five core panes in one live Gekko strip window.
+// The portable routing/lease decisions live in ./decision; this package owns
+// the platform adapters. See design.md (frozen) and implementation.md.
+
+import "base:runtime"
+import "core:strings"
+import strip "../strip"
+import carousel "../strip_controller"
+import sw "../strip_window"
+import hl "../highlight"
+import gm "../../vendor/gekko/gpu"
+import gtext "../../vendor/gekko/text"
+import paths "../../vendor/gekko/paths"
+import window "../../vendor/gekko/window"
+import dec "./decision"
+
+MAX_PANES :: 5
+SLOTS :: 2
+
+Error :: enum u8 {
+	None,
+	Invalid,
+	No_Pane,
+	Stale,
+	Busy,
+	Limit,
+	Allocation,
+	Component,
+	Render,
+	GPU,
+	Timeout,
+}
+
+Kind :: enum u8 {
+	Code,
+	Document,
+	Rich,
+	Draw,
+	Diagram,
+}
+
+Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
+	switch k {
+	case .Code:
+		return .Code_Editor
+	case .Document:
+		return .Document_View
+	case .Rich:
+		return .Rich_Editor
+	case .Draw:
+		return .Draw_Canvas
+	case .Diagram:
+		return .Diagram_Canvas
+	}
+	return .Custom
+}
+
+// Pane_Spec is one ordered pane definition. Only the seed fields for its
+// kind are read. Strings are copied by init.
+Pane_Spec :: struct {
+	kind:        Kind,
+	title:       string,
+	width:       strip.Width_Spec,
+	code_text:   string, // Code
+	language:    hl.Language_Id,
+	vim:         bool, // Code
+	doc_text:    string, // Document
+	rich_text:   string, // Rich
+	diagram_ops: string, // Diagram: literal apply_ops batch JSON
+}
+
+Observer :: struct {
+	user: rawptr,
+	// Called on the UI thread when effective focus moves to a pane.
+	focus: proc(user: rawptr, index: int, key: u64),
+}
+
+Config :: struct {
+	requested_title: string, // exact case-sensitive; unknown falls back to first live row
+	observer:        Observer,
+	// Consumer command map: Cmd+<digit> (1-based digit) returns that pane
+	// title in display order, or "" to ignore. Nil selects spec order.
+	title_for_digit: proc(user: rawptr, digit: int) -> string,
+	user:            rawptr,
+}
+
+Window_Options :: struct {
+	title:  string,
+	width:  f64,
+	height: f64,
+	smoke:  bool,
+	// Bounded driver hooks (smoke / offscreen), supplied by the consumer.
+	tick:    proc(ws: ^Workspace, app: ^sw.App, now: u64) -> bool,
+	verdict: proc(ws: ^Workspace, app: ^sw.App, r: window.Result) -> bool,
+}
+
+Report :: struct {
+	submitted: int,
+	finished:  int,
+	failed:    int,
+	released:  int, // pane destroy callbacks observed
+	first_err: Error,
+}
+
+Observation :: struct {
+	index:    int,
+	key:      u64,
+	host_id:  sw.Pane_Id,
+	kind:     Kind,
+	title:    string,
+	tier:     int,
+	selected: bool,
+	effective_focus: bool,
+	held:     bool,
+	issued:   u64,
+	retired:  u64,
+	debt:     int,
+}
+
+Frame_Scope :: struct {
+	valid:    bool,
+	cmd:      ^gm.Command,
+	pass:     ^gm.Pass,
+	renderer: ^gm.Renderer,
+	tp:       ^gtext.Painter,
+	target:   paths.Target,
+	metrics:  window.Metrics,
+	slot:     int, // physical strip slot (0 or 1), -1 offscene
+	seq:      u32,
+}
+
+Workspace :: struct {
+	allocator: runtime.Allocator,
+	cfg:       Config,
+	specs:     []Pane_Spec,
+	boxes:     [MAX_PANES]^Pane_Box,
+	nboxes:    int,
+	dec_storage: [MAX_PANES]dec.Pane,
+	dec_keys:  [MAX_PANES]u64,
+	st:        dec.State,
+	modal_ok:  bool, // decision storage published
+
+	app:        ^sw.App,
+	attached:   bool,
+	closed:     bool,
+	failed:     bool,
+	first_err:  Error,
+	frame:      Frame_Scope,
+	metrics:    window.Metrics,
+	have_metrics: bool,
+	metrics_suspended: bool,
+	metrics_revision: u64,
+
+	ticket_next: u64, // last issued workspace ticket serial (per pane in decision)
+	destroys:    int,
+	pending_focus_title: string,
+
+	// Rich IME state.
+	ime_pending_detach: bool,
+	ime_registered:     bool,
+}
+
+fail :: proc(ws: ^Workspace, e: Error) {
+	if ws == nil {
+		return
+	}
+	if !ws.failed {
+		ws.first_err = e
+	}
+	ws.failed = true
+	if ws.app != nil {
+		sw.host_fail(&ws.app.host)
+	}
+}
+
+// init validates specs (at most one of each core kind, titles present),
+// copies retained strings and creates stable pane boxes. The caller keeps
+// ws at a stable address until destroy; no copy after init.
+init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := context.allocator) -> Error {
+	if ws == nil || allocator.procedure == nil {
+		return .Invalid
+	}
+	if ws.modal_ok {
+		return .Busy
+	}
+	if len(specs) == 0 || len(specs) > MAX_PANES {
+		return .Invalid
+	}
+	seen: bit_set[Kind; u8]
+	for s in specs {
+		if len(s.title) == 0 || !utf8_valid(s.title) {
+			return .Invalid
+		}
+		if int(s.kind) > int(Kind.Diagram) {
+			return .Invalid
+		}
+		if s.kind in seen {
+			return .Invalid
+		}
+		seen += {s.kind}
+		if s.kind == .Diagram && len(s.diagram_ops) == 0 {
+			return .Invalid
+		}
+		if err := width_ok(s.width); err != .None {
+			return err
+		}
+	}
+	ws^ = Workspace{allocator = allocator, cfg = cfg}
+	completed := false
+	defer if !completed {
+		init_unwind(ws)
+	}
+	allocated, alloc_err := make([]Pane_Spec, len(specs), allocator)
+	if alloc_err != nil {
+		return .Allocation
+	}
+	ws.specs = allocated
+	for &dst, i in ws.specs {
+		src := specs[i]
+		// Do not put borrowed strings in the owned array: a later clone can
+		// fail, and unwind must only free allocations made by this workspace.
+		dst.kind = src.kind
+		dst.width = src.width
+		dst.language = src.language
+		dst.vim = src.vim
+		dst.title = clone_str(src.title, allocator) or_return .Allocation
+		dst.code_text = clone_str(src.code_text, allocator) or_return .Allocation
+		dst.doc_text = clone_str(src.doc_text, allocator) or_return .Allocation
+		dst.rich_text = clone_str(src.rich_text, allocator) or_return .Allocation
+		dst.diagram_ops = clone_str(src.diagram_ops, allocator) or_return .Allocation
+	}
+	// Decision storage: keys 1..n in spec order, first selected.
+	for i in 0 ..< len(specs) {
+		ws.dec_keys[i] = u64(i + 1)
+	}
+	sel: u64 = 1 if len(specs) > 0 else 0
+	ws.st = dec.init(ws.dec_storage[:len(specs)], ws.dec_keys[:len(specs)], sel)
+	ws.modal_ok = true
+	// Initial focus choice (before any driver cycles).
+	if len(specs) > 0 {
+		row_storage: [MAX_PANES]dec.Row
+		rows := row_storage[:len(specs)]
+		for &r, i in rows {
+			r = dec.Row{ws.dec_keys[i], ws.specs[i].title}
+		}
+		chosen := dec.choose(cfg.requested_title, rows)
+		ws.st.selected = chosen
+	}
+	for i in 0 ..< len(specs) {
+		box, err := box_new(ws, i)
+		if err != .None {
+			return err
+		}
+		ws.boxes[ws.nboxes] = box
+		ws.nboxes += 1
+	}
+	completed = true
+	return .None
+}
+
+// Called only before publication to the host, including partial string and
+// component initialization. Resetting permits a subsequent init attempt.
+init_unwind :: proc(ws: ^Workspace) {
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil {
+			box_destroy_local(b)
+		}
+	}
+	for &s in ws.specs {
+		delete(s.title, ws.allocator)
+		delete(s.code_text, ws.allocator)
+		delete(s.doc_text, ws.allocator)
+		delete(s.rich_text, ws.allocator)
+		delete(s.diagram_ops, ws.allocator)
+	}
+	delete(ws.specs, ws.allocator)
+	ws^ = Workspace{}
+}
+
+width_ok :: proc(w: strip.Width_Spec) -> Error {
+	switch w.kind {
+	case .Fixed:
+		if w.fixed == 0 {
+			return .Invalid
+		}
+	case .Proportion:
+		if w.den == 0 || w.num == 0 {
+			return .Invalid
+		}
+	case:
+		return .Invalid
+	}
+	return .None
+}
+
+utf8_valid :: proc(s: string) -> bool {
+	// core:unicode/utf8 is imported lazily by helpers below.
+	return utf8_valid_str(s)
+}
+
+clone_str :: proc(s: string, a: runtime.Allocator) -> (string, bool) {
+	if len(s) == 0 {
+		return "", true
+	}
+	c := strings.clone(s, a)
+	return c, len(c) == len(s)
+}
+
+// destroy frees detached, drained storage. Harmless on zero storage;
+// Busy while attached or while any pane still owes a lease.
+destroy :: proc(ws: ^Workspace) -> Error {
+	if ws == nil || !ws.modal_ok {
+		return .None
+	}
+	if ws.attached {
+		return .Busy
+	}
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil && b.lease_debt > 0 {
+			return .Busy
+		}
+	}
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil {
+			box_destroy_local(b)
+		}
+	}
+	for &s in ws.specs {
+		delete(s.title, ws.allocator)
+		delete(s.code_text, ws.allocator)
+		delete(s.doc_text, ws.allocator)
+		delete(s.rich_text, ws.allocator)
+		delete(s.diagram_ops, ws.allocator)
+	}
+	delete(ws.specs, ws.allocator)
+	ws^ = Workspace{}
+	return .None
+}
+
+// close requests shutdown once. Native close drains and destroys panes.
+close :: proc(ws: ^Workspace) {
+	if ws == nil || ws.closed {
+		return
+	}
+	ws.closed = true
+	ws.ime_pending_detach = true
+	_ = dec.apply(&ws.st, dec.Input{op = .Cancel})
+	if ws.app != nil {
+		sw.host_close(&ws.app.host)
+		if ws.app.win != nil {
+			window.request_close(ws.app.win)
+		}
+	}
+}
+
+box_index_of_key :: proc(ws: ^Workspace, key: u64) -> int {
+	for b, i in ws.boxes[:ws.nboxes] {
+		if b != nil && b.spec_index == i && ws.dec_keys[i] == key {
+			return i
+		}
+	}
+	return -1
+}
+
+box_of_key :: proc(ws: ^Workspace, key: u64) -> ^Pane_Box {
+	i := box_index_of_key(ws, key)
+	if i < 0 {
+		return nil
+	}
+	return ws.boxes[i]
+}
+
+rich_box :: proc(ws: ^Workspace) -> ^Pane_Box {
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil && b.kind == .Rich {
+			return b
+		}
+	}
+	return nil
+}
+
+// Before attachment, spec order is display order. Exclude closed and
+// destroyed panes so a title lookup cannot select a stale entry.
+rows_now :: proc(ws: ^Workspace, buf: []dec.Row) -> []dec.Row {
+	n := 0
+	for b, i in ws.boxes[:ws.nboxes] {
+		if n == len(buf) {
+			break
+		}
+		if b == nil || b.spec_index != i || !dec.live(&ws.st, ws.dec_keys[i]) {
+			continue
+		}
+		buf[n] = dec.Row{ws.dec_keys[i], ws.specs[i].title}
+		n += 1
+	}
+	return buf[:n]
+}
+
+observe :: proc(ws: ^Workspace, out: []Observation) -> int {
+	if ws == nil || !ws.modal_ok {
+		return 0
+	}
+	n := min(len(out), ws.nboxes)
+	for i in 0 ..< n {
+		b := ws.boxes[i]
+		p := dec.pane_of(&ws.st, ws.dec_keys[i])
+		out[i] = Observation {
+			index           = i,
+			key             = ws.dec_keys[i],
+			host_id         = b.host_id if b != nil else 0,
+			kind            = ws.specs[i].kind,
+			title           = ws.specs[i].title,
+			tier            = p.tier,
+			selected        = ws.st.selected == ws.dec_keys[i],
+			effective_focus = dec.focus(&ws.st) == ws.dec_keys[i],
+			held            = ws.st.held == ws.dec_keys[i],
+			issued          = p.issued,
+			retired         = p.retired,
+			debt            = dec.debt(p),
+		}
+	}
+	return n
+}
+
+// focus resolves the pane location immediately, focuses its column and
+// steps within the column stack if needed. Never uses host_open_pane.
+focus :: proc(ws: ^Workspace, key: u64, now: u64) -> Error {
+	if ws == nil || !ws.modal_ok {
+		return .Invalid
+	}
+	idx := box_index_of_key(ws, key)
+	if idx < 0 {
+		return .No_Pane
+	}
+	b := ws.boxes[idx]
+	if ws.closed || !dec.live(&ws.st, key) {
+		return .Stale
+	}
+	if ws.app == nil && b.host_id == 0 {
+		// Pre-attach: remember the choice for attach.
+		ws.st.selected = key
+		ws.pending_focus_title = ""
+		return .None
+	}
+	if ws.app == nil || b.host_id == 0 {
+		return .Stale
+	}
+	h := &ws.app.host
+	loc, ok := carousel.pane_location(&h.ctl, b.host_id)
+	if !ok {
+		return .Stale
+	}
+	if st := sw.host_command(h, strip.cmd_focus_column(loc.column), now); st != .Ok {
+		return .Component
+	}
+	// If the focused pane of that column is not this pane, step to it.
+	snap, sok := carousel.snapshot(&h.ctl)
+	if !sok || !snap.has_focus_pane {
+		return .Stale
+	}
+	if snap.focus_pane != b.host_id {
+		count, cok := carousel.column_panes(&h.ctl, loc.column)
+		if !cok {
+			return .Stale
+		}
+		have: i64 = -1
+		for ci in 0 ..< count {
+			if id, iok := carousel.column_pane(&h.ctl, loc.column, ci); iok && id == snap.focus_pane {
+				have = i64(ci)
+			}
+		}
+		step := i64(loc.index) - have
+		if have < 0 {
+			return .Stale
+		}
+		if step != 0 && sw.host_command(h, strip.cmd_focus_pane_step(step), now) != .Ok {
+			return .Component
+		}
+	}
+	snap, sok = carousel.snapshot(&h.ctl)
+	if !sok || !snap.has_focus_pane || snap.focus_pane != b.host_id {
+		return .Stale
+	}
+	_ = dec.apply(&ws.st, dec.Input{op = .Select, id = key})
+	sw.host_damage(h)
+	return .None
+}
+
+// focus_title resolves an exact title (first match wins, fallback first).
+focus_title :: proc(ws: ^Workspace, title: string, now: u64) -> Error {
+	if ws == nil || !ws.modal_ok {
+		return .Invalid
+	}
+	row_buf: [MAX_PANES]dec.Row
+	rows := rows_now(ws, row_buf[:])
+	key := dec.choose(title, rows)
+	if key == 0 {
+		return .No_Pane
+	}
+	return focus(ws, key, now)
+}
+
+queue_focus_title :: proc(ws: ^Workspace, title: string) {
+	ws.pending_focus_title = title
+}
+
+apply_pending_focus :: proc(ws: ^Workspace, now: u64) {
+	if len(ws.pending_focus_title) == 0 {
+		return
+	}
+	title := ws.pending_focus_title
+	ws.pending_focus_title = ""
+	_ = focus_title(ws, title, now)
+}
+
+// with_frame is handled by native wrappers; this validates and installs
+// the scope for one synchronous draw encode on both paths.
+frame_begin :: proc(ws: ^Workspace, cmd: ^gm.Command, pass: ^gm.Pass, renderer: ^gm.Renderer, tp: ^gtext.Painter, target: paths.Target, m: window.Metrics, slot: int, seq: u32) -> bool {
+	if ws.frame.valid {
+		return false
+	}
+	ws.frame = Frame_Scope{valid = true, cmd = cmd, pass = pass, renderer = renderer, tp = tp, target = target, metrics = m, slot = slot, seq = seq}
+	return true
+}
+
+frame_end :: proc(ws: ^Workspace) {
+	ws.frame = Frame_Scope{slot = -1}
+}
+
+// current_metrics returns the last validated window metrics, if any.
+current_metrics :: proc(ws: ^Workspace) -> (window.Metrics, bool) {
+	return ws.metrics, ws.have_metrics && !ws.metrics_suspended
+}
+
+validate_window_metrics :: proc(m: window.Metrics) -> (ok: bool, zero: bool) {
+	if m.pixel_w == 0 || m.pixel_h == 0 || m.width < 1 || m.height <= 0 {
+		return false, true
+	}
+	ok = sw.metrics_ok(sw.metrics_in(m)) && dec.metrics_bounds_ok(m.width, m.height, m.scale, m.pixel_w, m.pixel_h, {f64(m.pixel_w) / m.width, f64(m.pixel_h) / m.height})
+	return ok, false
+}
