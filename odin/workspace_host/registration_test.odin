@@ -35,9 +35,9 @@ visibility_matches_decision :: proc(t: ^testing.T) {
 	testing.expect_value(t,b.lease_debt,0)
 }
 
-pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind) -> bool {
+pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind, allocator := context.allocator) -> bool {
 	specs := [1]Pane_Spec{{kind=kind,title="Pointer",width=strip.proportion(1,2),doc_text="select this document text"}}
-	if !testing.expect_value(t,init(ws,{},specs[:]),Error.None) {return false}
+	if !testing.expect_value(t,init(ws,{},specs[:],allocator),Error.None) {return false}
 	h := &app.host
 	env := sw.Env{text={make=test_text,destroy=test_drop_text}}
 	if !testing.expect_value(t,sw.host_init(h,env,strip_config()),sw.Host_Status.Ok) {return false}
