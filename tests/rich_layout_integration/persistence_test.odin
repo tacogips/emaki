@@ -19,6 +19,7 @@ persisted_sizes_round_trip :: proc(t: ^testing.T) {
 		{from=3, to=4, font_size={true,24}},
 		{from=4, to=5},
 	}
+	wire := raw
 	store: r.Rich_Store
 	r.store_init(&store)
 	defer r.store_destroy(&store)
@@ -45,9 +46,11 @@ persisted_sizes_round_trip :: proc(t: ^testing.T) {
 		}
 		spans := c.spans(&editor)
 		if !testing.expect_value(t,len(spans),5) {return}
+		wire_ok := true
 		for span,i in spans {
-			if !testing.expect_value(t,span,raw[i]) {return}
+			if !testing.expect_value(t,span,wire[i]) {wire_ok = false}
 		}
+		if !wire_ok {return}
 		testing.expect_value(t,c.text(&editor),body)
 		before: [5]r.Rich_Span
 		copy(before[:],spans)
