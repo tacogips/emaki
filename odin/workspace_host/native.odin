@@ -90,6 +90,21 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
 }
 
+// A drawable can precede the resize callback. Authorize the terminal
+// pointer event before the strip can observe the new pixel dimensions.
+admit_draw_metrics :: proc(w: ^win.Window, app: ^sw.App, m: win.Metrics) -> bool {
+	ws := (^Workspace)(app.cfg.user)
+	if m.revision < ws.metrics_revision {
+		ws.published = false
+		ws.retry_display = !ws.metrics_suspended
+		return false
+	}
+	if !ws.have_metrics || ws.metrics != m {
+		workspace_resize(w,app,m)
+	}
+	return ws.have_metrics && ws.metrics == m && !ws.failed && !ws.closed
+}
+
 workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
@@ -97,19 +112,14 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	if ws.failed || app.failed || h.failed || frame.renderer == nil || frame.renderer != app.renderer ||
 	   frame.pass == nil || frame.command_buffer == nil {return false}
 	defer service_ensure(ws)
-	if frame.metrics.revision >= ws.metrics_revision {
-		if valid, suspended := validate_window_metrics(frame.metrics); !valid {
-			workspace_resize(w,user,frame.metrics)
-			return suspended && sw.host_defer_frame(h)
-		}
+	if !admit_draw_metrics(w,app,frame.metrics) {
+		return !ws.failed && !ws.closed && sw.host_defer_frame(h)
 	}
-	if ws.frame.valid || has_ime_pin(ws) || frame.metrics.revision < ws.metrics_revision {
-		if frame.metrics.revision < ws.metrics_revision {ws.published = false}
+	if ws.frame.valid || has_ime_pin(ws) {
 		ws.retry_display = !ws.metrics_suspended
 		return sw.host_defer_frame(h)
 	}
 	metrics := sw.metrics_in(frame.metrics)
-	if !workspace_metrics(ws,frame.metrics) {return sw.host_defer_frame(h)}
 	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,
 	                         sw.target_of(metrics),frame.metrics,-1,frame.sequence) {return false}
 	defer {
