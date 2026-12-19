@@ -21,7 +21,7 @@ from evidence import snapshot, unchanged
 
 PKG = 'odin/workspace_host'
 DESIGN = ('design.md', 'proofs/Workspace.lean', 'workspace.qnt')
-INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/workspace_live.py', 'tests/workspace_startup.py', 'tests/workspace_teardown.py', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
+INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/workspace_live.py', 'tests/workspace_replay.py', 'tests/workspace_startup.py', 'tests/workspace_teardown.py', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
           '.riela/workflows/document-host/evidence.py')
 
 
@@ -94,9 +94,13 @@ def verify(base, log, prove):
     app = foreground.build(out)
     for mode in ('none', 'speed'):
         flags = ['-vet', '-o:'+mode, '-collection:emaki=odin']
-        run(log, ['odin', 'test', PKG, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345',
-                  '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true', '-out:'+str(out / ('unit-'+mode))],
-            r'^Finished [1-9]\d* tests? in .*All tests were successful\.')
+        for package in ('decision', 'consumer/options', 'diagram_pane', '', 'consumer'):
+            target = PKG + '/' + package if package else PKG
+            binary = out / ('unit-' + mode + '-' + (package.replace('/', '-') or 'host'))
+            run(log, ['odin', 'test', target, *flags, '-define:ODIN_TEST_RANDOM_SEED=12345',
+                      '-define:ODIN_TEST_INLINE=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
+                      '-out:' + str(binary)], r'^Finished [1-9]\d* tests? in .*All tests were successful\.$',
+                MTL_DEBUG_LAYER='1')
         run(log, ['odin', 'run', PKG+'/consumer', *flags, '-out:'+str(out / ('consumer-'+mode)), '--', '--offscreen'],
             r'^WORKSPACE_HOST_CONSUMER_OK$', MTL_DEBUG_LAYER='1')
         exe = out / mode / 'workspace'
@@ -105,6 +109,7 @@ def verify(base, log, prove):
         check_live(log, app, exe)
     run(log, [raven, 'quint', 'test', PKG+'/workspace.qnt', 'safe', '100', '60', '12345'],
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
+    run(log, ['mise', 'run', '--jobs', '1', 'verify:workspace-wake'], r'^Replayed 100 traces$')
     controls = out / 'controls'
     controls.mkdir()
     run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^WORKSPACE_HOST_CONTROLS_OK$')

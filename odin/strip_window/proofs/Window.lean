@@ -22,7 +22,7 @@
   * only the exact current prepared descriptor is encoded (`encode_exact`);
   * a busy or abandoned attempt acknowledges nothing and creates no obligation (`retry_preserves`);
     a draw callback that finds the host busy retains its damage (`busy_draw_retains`) and the
-    wake is guaranteed once a slot is free (`busy_wake`);
+    wake is guaranteed once a slot and the retained text budget are free (`busy_wake`);
   * a drained or destroyed window owns no slot and a drained window is never pinned (part of `Inv`);
   * the content generation moves only in a live window (`gen_live`);
   * close admits nothing new: demand, generation and the incarnation counter are frozen outside
@@ -65,6 +65,7 @@ structure S where
   nextInc : Nat
   created : Nat
   released : Nat
+  cacheWait : Nat
   deferred : Nat
   req : Nat
   susp : Nat
@@ -76,7 +77,7 @@ structure S where
 def initS : S :=
   { phase := 1, gen := 1, dsc := 1, demand := 1, ack := 0, prepOk := 0,
     prepGen := 0, prepDsc := 0, s0 := Slot.empty, s1 := Slot.empty, nextInc := 1,
-    created := 0, released := 0, deferred := 0, req := 1, susp := 0, wakes := 0,
+    created := 0, released := 0, cacheWait := 0, deferred := 0, req := 1, susp := 0, wakes := 0,
     failed := 0, pinned := 0 }
 
 /-- One slot is well formed: bounded state and obligation, free slots carry nothing, reserved
@@ -85,6 +86,9 @@ def initS : S :=
 def SlotOk (n d : Nat) (x : Slot) : Prop :=
   x.st ≤ 3 ∧ x.ob ≤ 1 ∧ (x.st = 0 → x.ob = 0) ∧ (x.st = 1 → x.ob = 0) ∧
     (x.st ≠ 0 → 1 ≤ x.inc ∧ x.inc < n ∧ x.serial ≤ d)
+
+def CacheReady (s : S) : Prop :=
+  s.cacheWait = 0 ∨ (s.s0.inc ≠ s.cacheWait ∧ s.s1.inc ≠ s.cacheWait)
 
 def Inv (s : S) : Prop :=
   s.created = s.released + s.s0.ob + s.s1.ob ∧
@@ -152,9 +156,9 @@ inductive Step : S → S → Prop where
       Step s { s with prepOk := 1, prepGen := s.gen, prepDsc := s.dsc }
   /-- Busy or no capacity: release the reservation and retain the damage. -/
   | cancelRetry0 (s : S) :
-      s.phase = 1 → s.s0.st = 1 → Step s { s with s0 := Slot.empty, deferred := 1 }
+      s.phase = 1 → s.s0.st = 1 → Step s { s with s0 := Slot.empty, deferred := 1, cacheWait := if s.s1.ob = 1 then s.s1.inc else s.cacheWait }
   | cancelRetry1 (s : S) :
-      s.phase = 1 → s.s1.st = 1 → Step s { s with s1 := Slot.empty, deferred := 1 }
+      s.phase = 1 → s.s1.st = 1 → Step s { s with s1 := Slot.empty, deferred := 1, cacheWait := if s.s0.ob = 1 then s.s0.inc else s.cacheWait }
   /-- A permanent failure of the attempt: release, fail and close. -/
   | cancelFail0 (s : S) :
       s.phase = 1 → s.s0.st = 1 →
@@ -230,11 +234,11 @@ inductive Step : S → S → Prop where
       Step s { s with released := s.released + s.s1.ob, s1 := Slot.empty, failed := 1 }
   /-- `lc_tick`: capacity returned, exactly one wake for the retained damage. -/
   | wakeReq (s : S) :
-      s.phase = 1 → s.deferred = 1 → s.susp = 0 → (s.s0.st = 0 ∨ s.s1.st = 0) →
-      Step s { s with deferred := 0, wakes := s.wakes + 1, req := 1 }
+      s.phase = 1 → s.deferred = 1 → s.susp = 0 → (s.s0.st = 0 ∨ s.s1.st = 0) → CacheReady s →
+      Step s { s with cacheWait := 0, deferred := 0, wakes := s.wakes + 1, req := 1 }
   | wakeSusp (s : S) :
-      s.phase = 1 → s.deferred = 1 → s.susp = 1 → (s.s0.st = 0 ∨ s.s1.st = 0) →
-      Step s { s with deferred := 0, wakes := s.wakes + 1 }
+      s.phase = 1 → s.deferred = 1 → s.susp = 1 → (s.s0.st = 0 ∨ s.s1.st = 0) → CacheReady s →
+      Step s { s with cacheWait := 0, deferred := 0, wakes := s.wakes + 1 }
   /-- `lc_close`: stop admitting work and suppress retries. -/
   | close (s : S) :
       s.phase = 1 → Step s { s with phase := 2, req := 0, deferred := 0, susp := 0 }
@@ -306,14 +310,28 @@ theorem busy_draw_retains {s : S} (hp : s.phase = 1) :
       s'.created = s.created :=
   ⟨{ s with req := 0, deferred := 1 }, Step.beginBusy s hp, rfl, rfl, rfl, rfl, rfl⟩
 
-/-- The wake is guaranteed: after a busy draw, as soon as a slot is free (and drawing is not
+/-- The wake is guaranteed: after a busy draw, as soon as a slot and the cache are free (and drawing is not
     suspended) one `lc_tick` issues exactly one display request and clears the retained
     flag. The host reaches it on unwind and from the service timer. -/
-theorem busy_wake {s : S} (hp : s.phase = 1) (hs : s.susp = 0) (hf : s.s0.st = 0 ∨ s.s1.st = 0) :
+theorem busy_wake {s : S} (hc : CacheReady s) (hp : s.phase = 1) (hs : s.susp = 0) (hf : s.s0.st = 0 ∨ s.s1.st = 0) :
     ∃ s1 s2, Step s s1 ∧ Step s1 s2 ∧ s2.req = 1 ∧ s2.deferred = 0 ∧ s2.wakes = s.wakes + 1 :=
   ⟨{ s with req := 0, deferred := 1 },
-   { s with req := 1, deferred := 0, wakes := s.wakes + 1 },
-   Step.beginBusy s hp, Step.wakeReq { s with req := 0, deferred := 1 } hp rfl hs hf, rfl, rfl, rfl⟩
+   { s with req := 1, cacheWait := 0, deferred := 0, wakes := s.wakes + 1 },
+   Step.beginBusy s hp, Step.wakeReq { s with req := 0, deferred := 1 } hp rfl hs hf hc, rfl, rfl, rfl⟩
+
+/-- An unrelated completion cannot authorize a retry while the owner still holds pins. -/
+theorem cache_owner_blocks {s : S} (hi : s.cacheWait ≠ 0)
+    (owner : s.s0.inc = s.cacheWait ∨ s.s1.inc = s.cacheWait) :
+    ¬ CacheReady s := by
+  unfold CacheReady
+  omega
+
+theorem cache_released {s : S} (a : s.s0.inc ≠ s.cacheWait)
+    (b : s.s1.inc ≠ s.cacheWait) : CacheReady s := Or.inr ⟨a,b⟩
+
+theorem wake_requires_cache {s t : S} (step : Step s t) (wake : s.wakes < t.wakes) :
+    CacheReady s ∧ t.cacheWait = 0 ∧ t.deferred = 0 := by
+  cases step <;> simp [initS] at wake ⊢ <;> assumption
 
 /-- A busy or abandoned attempt neither acknowledges damage nor creates an obligation. -/
 theorem retry_preserves {s s' : S} (hs : Step s s') (hr : s'.deferred = 1 ∧ s.deferred = 0 ∧ s.phase = 1 ∧ s'.phase = 1) :

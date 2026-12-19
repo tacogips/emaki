@@ -58,6 +58,7 @@ Lifecycle :: struct {
 	next_inc:  u64,
 	created:   u64,
 	released:  u64,
+	cache_wait: u64, // older incarnation retaining sprites across a retryable rollback
 	deferred:  bool, // damage retained: waiting for capacity (one wake on return)
 	req:       bool, // a display request is outstanding (consumed by the next draw)
 	susp:      bool, // drawing suspended at zero extent until a valid resize
@@ -266,6 +267,11 @@ lc_cancel_draw :: proc(lc: ^Lifecycle, idx: int, retry: bool) {
 	lc.slots[idx] = Slot{}
 	if retry {
 		if lc.phase == .Live {
+			// Cancelling the reservation returns a slot, not the older
+			// submission's text pins. Reuse of that slot gets a fresh inc.
+			#assert(SLOT_COUNT == 2)
+			other := lc.slots[1-idx]
+			if other.has_sub {lc.cache_wait = other.inc}
 			lc.deferred = true
 		}
 		return
@@ -348,6 +354,12 @@ lc_complete :: proc(lc: ^Lifecycle, idx: int, inc: u64, ok: bool) -> Complete_Re
 lc_tick :: proc(lc: ^Lifecycle) -> bool {
 	if lc.phase != .Live || lc.failed || !lc.deferred || lc_free_slot(lc) < 0 {
 		return false
+	}
+	if lc.cache_wait != 0 {
+		for s in lc.slots {
+			if s.inc == lc.cache_wait {return false}
+		}
+		lc.cache_wait = 0
 	}
 	if lc.wakes == max(u64) {
 		lc_fail(lc) // the wake counter is used up: fail without wrapping, nothing else moves
