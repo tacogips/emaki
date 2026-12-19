@@ -229,6 +229,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 		i := b.spec_index
 		if p.permission[i] != 1 || b.lease_debt != 0 || !b.destroyed || b.host_id != p.ids[i] {p.bad = true}
 		p.destroyed[i] += 1
+		teardown_trace("WORKSPACE_OBS destroy index=%d id=%d debt=%d",i,b.host_id,b.lease_debt)
 	}
 	free(b, a)
 }
@@ -344,6 +345,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	when TEARDOWN_FIXTURE {
 		p := probe_of(ws)
 		p.permission[b.spec_index] += 1
+		teardown_trace("WORKSPACE_OBS permission index=%d id=%d",b.spec_index,id)
 		if p.step != 9 || !ws.app.up_tp || p.ids[b.spec_index] != id || dec.blocked(&ws.st) {p.bad = true}
 	}
 	when STARTUP_FIXTURE {ws.startup.permissions[b.spec_index] += 1}
@@ -522,6 +524,7 @@ ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
 		p := probe_of(b.ws)
 		if p.seq != 0 && b.spec_index == 1 {
 			p.retired += 1
+			teardown_trace("WORKSPACE_OBS retire seq=%d inc=%d slot=%d id=%d result=%v",s.sequence,s.incarnation,s.phys,b.host_id,outcome)
 			observe_step(p,9,s.sequence == p.seq && s.incarnation == p.inc && s.phys == p.slot &&
 			             b.lease_debt == 0 && b.ws.destroys == 0 && b.ws.app.up_tp &&
 			             outcome == (.Discard if p.discard else .Success))

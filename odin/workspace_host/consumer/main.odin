@@ -74,7 +74,8 @@ when host.TEARDOWN_FIXTURE {
 		report,ok := host.run_window(&ws,{title="Emaki teardown",width=980,height=640,smoke=true,tick=host.teardown_tick})
 		clear := ws.close_returned && ws.destroys == 5 && ws.app == nil && !ws.attached
 		freed := host.destroy(&ws)
-		fmt.eprintfln("teardown %v report %v clear=%v cleanup=%v",p,report,clear,freed)
+		fmt.eprintfln("WORKSPACE_OBS final ok=%v clean=%v cleanup=%v steps=%d cancels=%d retired=%d checks=%d released=%d bad=%v",
+		              ok,clear,freed,p.step,p.cancels,p.retired,p.checks,report.released,p.bad)
 		if !ok || !clear || freed != .None || p.bad || p.step != 10 || p.checks != 2 ||
 		   p.permission != {1,1,1,1,1} || p.destroyed != {1,1,1,1,1} ||
 		   report.submitted != report.finished || report.submitted != int(p.seq)-int(p.discard) {return 1}
