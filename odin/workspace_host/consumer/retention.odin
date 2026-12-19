@@ -37,7 +37,7 @@ retained :: proc(ws: ^host.Workspace, s: ^Smoke) -> bool {
 	if len(shapes) != 4 || shapes[3].id != s.stroke {return false}
 	path,pen := shapes[3].kind.(drawing.Freehand)
 	if !pen || len(path.points) < 2 || path.points[0] == path.points[len(path.points)-1] {return false}
-	return di.controller_camera(&ws.boxes[4].graph.ctrl) == s.fit
+	return di.controller_camera(&ws.boxes[4].graph.ctrl) == s.retained_camera
 }
 
 // Each call follows a settled draw. Pan the strip, cross the focus
@@ -61,12 +61,27 @@ revisit :: proc(ws: ^host.Workspace, s: ^Smoke) -> (done,ok: bool) {
 		if ws.metrics.width != s.before_resize.width+40 || ws.metrics.height != s.before_resize.height-24 ||
 		   ws.metrics.pixel_w == s.before_resize.pixel_w || ws.metrics.pixel_h == s.before_resize.pixel_h {return false,false}
 		return false,send_equivalent(ws,18,"1")
-	case 4,5,6,7,8:
+	case 4,5,6,7,8,9:
 		i := s.revisit-4
+		if s.revisit >= 8 {i -= 1}
 		b := ws.boxes[i]
 		if !b.focused || h.fchild != b.host_id || !b.placement.visible {return false,false}
 		if i == 4 {return true,true}
-		if i == 3 && (!win.send_synthetic_key(w,.Down,3,"f") || !retained(ws,s)) {return false,false}
+		if i == 3 {
+			graph := ws.boxes[4]
+			if graph.focused || matches_fit(s.retained_camera,graph.body.w,graph.body.h) ||
+			   !navigation_begin(ws,s) {return false,false}
+			if s.revisit == 7 {
+				s.strip_camera = snap.camera_x
+				valid_f := win.send_synthetic_key(w,.Down,3,"f") && retained(ws,s) &&
+				           navigation_check(ws,s,"draw-f",{key=1},{})
+				navigation_end(ws,s)
+				return false,valid_f
+			}
+			unchanged := snap.camera_x == s.strip_camera && navigation_check(ws,s,"draw-settled",{},{})
+			navigation_end(ws,s)
+			if !unchanged {return false,false}
+		}
 		codes,digits := [4]u16{19,20,21,23},"2345"
 		return false,send_equivalent(ws,codes[i],digits[i:i+1])
 	}

@@ -87,6 +87,8 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		if !valid || snap.mode.kind != .Normal || ctl.pan_phase(&h.ctl) != .Idle {return false,false}
 		if s.action == 0 {s.strip_camera = snap.camera_x}
 		if snap.camera_x != s.strip_camera {return false,false}
+		if !navigation_begin(ws,s) {return false,false}
+		defer navigation_end(ws,s)
 		c := &b.graph.ctrl
 		cam := di.controller_camera(c)
 		switch s.action {
@@ -96,29 +98,42 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			if !win.send_synthetic_key(w,.Down,49," ") || !c.space_held ||
 			   !win.send_synthetic_mouse(w,.Down,at.x,at.y) || c.drag.kind != .Pan ||
 			   b.pan_token == 0 || !h.child_cap.active {return false,false}
-			return false,win.send_synthetic_mouse(w,.Drag,at.x+72,at.y+32) && h.child_cap.active
+			return false,win.send_synthetic_mouse(w,.Drag,at.x+72,at.y+32) && h.child_cap.active &&
+			       navigation_check(ws,s,"drag",{pointer=2,key=1},{down=1,move=1,arm=1})
 		case 1:
 			z := dg.camera_zoom_f64(cam)
 			if cam.zoom != s.fit.zoom || abs(f64(cam.pan_x-s.fit.pan_x)+7200/z)>1 ||
 			   abs(f64(cam.pan_y-s.fit.pan_y)+3200/z)>1 {return false,false}
 			if !win.send_synthetic_mouse(w,.Up,at.x+72,at.y+32) || h.child_cap.active || b.pan_token != 0 {return false,false}
-			return false,probe_space_release(ws,b,at)
+			return false,probe_space_release(ws,b,at) &&
+			       navigation_check(ws,s,"release",{pointer=4,key=4},{down=1,up=2,arm=1,disarm=2})
 		case 2:
 			if !win.send_synthetic_mouse(w,.Down,at.x,at.y) || c.drag.kind == .Pan ||
 			   !win.send_synthetic_mouse(w,.Up,at.x,at.y) {return false,false}
 			fmt.eprintln("workspace Diagram Space Up passed immediate, deferred, unmatched forwarding, nested duplicate mouse Up and fresh press")
 			s.moved = cam
 			native,sent := win.send_synthetic_scroll(w,24,0,&at)
-			return false,sent && native.precise && native.dx == 0
+			return false,sent && native.precise && native.dx == 0 &&
+			       navigation_check(ws,s,"zoom",{pointer=2,scroll=1},{zoom=1})
 		case 3:
 			if cam.zoom == s.moved.zoom ||
 			   dg.camera_screen_to_world(cam,{3000,1600}) != dg.camera_screen_to_world(s.moved,{3000,1600}) {return false,false}
 			s.moved = cam
 			chrome := [2]f64{at.x,b.chrome.y+10}
 			_,sent := win.send_synthetic_scroll(w,24,0,&chrome)
-			return false,sent && di.controller_camera(c) == cam && win.send_synthetic_key(w,.Down,3,"f")
+			return false,sent && di.controller_camera(c) == cam && navigation_check(ws,s,"chrome",{scroll=1},{})
 		case 4:
-			return true,cam != s.moved && matches_fit(cam,b.body.w,b.body.h)
+			return false,cam == s.moved && win.send_synthetic_key(w,.Down,3,"f") &&
+			       navigation_check(ws,s,"fit",{key=1},{fit=1})
+		case 5:
+			if cam == s.moved || !matches_fit(cam,b.body.w,b.body.h) {return false,false}
+			// Leave the camera away from fit for the subsequent Draw focus probe.
+			_,sent := win.send_synthetic_scroll(w,24,0,&at)
+			return false,sent && navigation_check(ws,s,"displace",{scroll=1},{zoom=1})
+		case 6:
+			s.retained_camera = cam
+			return true,cam != s.fit && !matches_fit(cam,b.body.w,b.body.h) &&
+			       navigation_check(ws,s,"settled",{},{})
 		}
 	}
 	return false,false
