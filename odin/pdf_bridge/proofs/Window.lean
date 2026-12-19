@@ -69,3 +69,36 @@ theorem no_spin (events : List Attempt) (absent : Attempt.confirm ∉ events) :
 theorem confirmed_resets (used : Bool) :
     (retry used .confirm).bind (fun u => retry u .stale) = some true := rfl
 end PdfWindow
+
+namespace PdfWindow
+
+-- Classification after a successful top-level prepare. A valid page and
+-- a content placeholder both permit rendering. State errors reject it.
+inductive Severity where
+  | render | reject | gpu
+  deriving DecidableEq
+
+def combine (prior next : Severity) : Severity :=
+  match prior, next with
+  | .gpu, _ | _, .gpu => .gpu
+  | .reject, _ | _, .reject => .reject
+  | _, _ => .render
+
+theorem gpu_absorbs (xs : List Severity) : xs.foldl combine .gpu = .gpu := by
+  induction xs with
+  | nil => rfl
+  | cons _ _ ih => exact ih
+
+theorem upload_failure_wins (before after : List Severity) :
+    (before ++ .gpu :: after).foldl combine .render = .gpu := by
+  rw [List.foldl_append, List.foldl_cons]
+  cases before.foldl combine Severity.render <;> exact gpu_absorbs after
+
+theorem render_iff (xs : List Severity) (start : Severity) :
+    xs.foldl combine start = .render ↔ start = .render ∧ ∀ x ∈ xs, x = .render := by
+  induction xs generalizing start with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.foldl_cons, ih]
+    cases start <;> cases x <;> simp [combine]
+end PdfWindow

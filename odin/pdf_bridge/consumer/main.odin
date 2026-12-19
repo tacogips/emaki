@@ -183,6 +183,7 @@ src_render :: proc(
 }
 
 cg_acquire :: proc(user: rawptr, src: string, allocator: runtime.Allocator) -> (eh.Lease, eh.Error) {
+	if src == "no-memory.pdf" {return {},.Out_Of_Memory}
 	if len(src) == 0 || src[0] == '/' || strings.contains(src, "..") || strings.contains_rune(src, 0) {
 		return {}, .Invalid_Source
 	}
@@ -550,7 +551,9 @@ main :: proc() {
 	drop_panel(c.p2)
 	drop_panel(c.p1)
 	exercise_window(provider,md1)
-	exercise_window(provider,md1,exhaust=true)
+	exercise_window(provider,md1,.Exhaust)
+	exercise_window(provider,"Intro\n![[missing.pdf#page=1]]\n![[corrupt.pdf#page=1]]\n![[pages.pdf#page=1]]\n",.Resources)
+	exercise_window(provider,"Intro\n![[pages.pdf#page=1]]\n![[no-memory.pdf#page=1]]\n",.Allocation)
 	check(&c, rp.painter_destroy(&c.painter) == .None, "painter destroy")
 	gtext.painter_destroy(&c.tp)
 	check(&c, gt.destroy(&c.fx) == .Ok, "fixture destroy")

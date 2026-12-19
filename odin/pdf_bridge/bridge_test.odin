@@ -699,3 +699,15 @@ decision_limits_and_sweep :: proc(t: ^testing.T) {
 	}
 }
 
+
+@(test)
+window_batch_errors_before_submission :: proc(t:^testing.T) {
+	for e in ([9]Error{.None,.Missing,.Unavailable,.Invalid_Source,.Invalid_Spec,.Out_Of_Range,.Backend,.Callback,.Limit}) {
+		testing.expect_value(t,window_batch_error(.None,[]dec.Outcome{{status=e}}),Error.None)
+	}
+	for e in ([9]Error{.Busy,.Closed,.Invalid,.Stale,.Hidden,.Cancelled,.Out_Of_Memory,.Overflow,.Duplicate_Id}) {
+		testing.expect_value(t,window_batch_error(.None,[]dec.Outcome{{status=.Limit},{status=e}}),e)
+		testing.expect_value(t,window_batch_error(.None,[]dec.Outcome{{status=e},{status=.GPU}}),Error.GPU)
+	}
+	testing.expect_value(t,window_batch_error(.Limit,nil),Error.Limit)
+}

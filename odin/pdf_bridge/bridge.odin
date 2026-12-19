@@ -472,6 +472,24 @@ collect_demands :: proc(b: ^Bridge, panel: ^re.Panel, view: rl.View, logical: [2
 	return count
 }
 
+// Only individual content errors can leave a placeholder. A broken batch,
+// allocation failure or failed upload must not become a presentable frame.
+@(private)
+window_batch_error :: proc(prep: Error, outcomes: []dec.Outcome) -> Error {
+	if prep != .None {return prep}
+	failure := Error.None
+	for outcome in outcomes {
+		switch outcome.status {
+		case .None, .Missing, .Unavailable, .Invalid_Source, .Invalid_Spec, .Out_Of_Range,
+		     .Backend, .Callback, .Limit:
+		case .GPU: return .GPU
+		case .Busy, .Closed, .Invalid, .Stale, .Hidden, .Cancelled, .Out_Of_Memory, .Overflow, .Duplicate_Id:
+			if failure == .None {failure = outcome.status}
+		}
+	}
+	return failure
+}
+
 encode :: proc(
 	b: ^Bridge,
 	panel: ^re.Panel,
@@ -580,9 +598,8 @@ encode_impl :: proc(
 		// the panel, but a provider may edit it or stage a new mapping.
 		prep := dec.prepare(&b.dec, revision, b.demands[:count], cancel, b.outcomes[:count])
 		if a != nil {
-			if prep != .None {return {},0,dec.stats(&b.dec),prep}
-			for o in b.outcomes[:count] {
-				if o.status == .GPU {return {},0,dec.stats(&b.dec),.GPU}
+			if failure := window_batch_error(prep,b.outcomes[:count]); failure != .None {
+				return {},0,dec.stats(&b.dec),failure
 			}
 			if !source_current(a.sources,a.epoch,a.epoch) || !same_document(a,panel) {
 				return {},0,dec.stats(&b.dec),.Stale

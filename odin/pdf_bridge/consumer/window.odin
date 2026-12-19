@@ -19,11 +19,13 @@ import NS "core:sys/darwin/Foundation"
 capture_window: rf.Frame
 sources: bridge.Window_Sources
 activated: u64
-replace_on_acquire, exhaust_retry: bool
+replace_on_acquire: bool
+Window_Case :: enum { Normal, Exhaust, Resources, Allocation }
+window_case: Window_Case
 window_panel: ^re.Panel
 
-exercise_window :: proc(provider: eh.Provider, md: string, exhaust := false) {
-	activated,exhaust_retry = 0,exhaust
+exercise_window :: proc(provider: eh.Provider, md: string, scenario := Window_Case.Normal) {
+	activated,window_case = 0,scenario
 	NS.scoped_autoreleasepool()
 	window_panel = make_panel(&c,md)
 	defer drop_panel(window_panel)
@@ -59,6 +61,36 @@ exercise_window :: proc(provider: eh.Provider, md: string, exhaust := false) {
 	backend.frame_abandon = proc(b:^win.Backend,w:^win.Window) {rf.release(&capture_window)}
 	fake.loop_script = proc(w:^win.Window,f:^win.Fake) {
 		check(&c,win.window_deliver_focus(w,true),"editor focus")
+		if window_case == .Resources || window_case == .Allocation {
+			edit := re.dispatch(window_panel,{kind=.Insert,text="入力 "})
+			check(&c,edit.changed && edit.err == .None,"text beside unavailable PDF")
+			win.request_display(w)
+			outcome := win.window_frame_cycle(w)
+			if window_case == .Allocation {
+				check(&c,outcome == .Failed && win.gpu_snapshot(w).submitted == 0,"allocation failure cannot submit")
+				if capture_window.submitted {
+					_ = gt.wait(&capture_window.work)
+					rf.release(&capture_window)
+				}
+				return
+			}
+			check(&c,outcome == .Submitted,"unavailable PDF still allows text")
+			if capture_window.submitted && gt.wait(&capture_window.work) == .Ok {
+				bytes := read_rgba(&c,&capture_window)
+				if bytes != nil {
+					slots := slots_of(&c,window_panel)
+					check(&c,dark_count(&c,bytes,800,4,240,0,min(64,int(slots[0].y))) > 30,"text beside placeholders")
+					probe(&c,bytes,800,slots[0],0.25,0.5,1,BG,"missing PDF placeholder")
+					probe(&c,bytes,800,slots[1],0.25,0.5,1,BG,"corrupt PDF placeholder")
+					r := slots[2]
+					probe(&c,bytes,800,fit_rect(r,r.width,r.height,1),0.25,0.25,1,RED,"valid PDF after placeholders")
+					release_shot(bytes)
+				}
+				rf.release(&capture_window)
+			} else {check(&c,false,"placeholder frame completion")}
+			win.request_close(w)
+			return
+		}
 		before := c.renders
 		// Compare ink in the first text line independently of the PDF probe.
 		// Ignore the caret column and all pixels at or below the first page.
@@ -126,7 +158,7 @@ exercise_window :: proc(provider: eh.Provider, md: string, exhaust := false) {
 			loop := intrinsics.objc_send(Id,Id(intrinsics.objc_find_class("NSRunLoop")),"currentRunLoop")
 			intrinsics.objc_send(nil,loop,"runUntilDate:",date)
 			check(&c,f.counts[.Display] == displays+1,"one retry wake")
-			if exhaust_retry {
+			if window_case == .Exhaust {
 				replace_on_acquire = true
 				rejected := win.window_frame_cycle(w)
 				check(&c,rejected == .Failed && !replace_on_acquire && sources.requested == 5,"second stale rejected")
@@ -157,7 +189,11 @@ exercise_window :: proc(provider: eh.Provider, md: string, exhaust := false) {
 		fmt.eprintln("PDF window still owns provider storage")
 		os.exit(1)
 	}
-	if exhaust {
+	if scenario == .Resources {
+		check(&c,result.failure == .None && err == .None,"placeholder teardown")
+	} else if scenario == .Allocation {
+		check(&c,result.failure == .Draw_Rejected && err == .Allocation,"allocation failure propagated")
+	} else if scenario == .Exhaust {
 		check(&c,result.failure == .Draw_Rejected && err == .Stale && activated == 4,"stale retry exhaustion")
 	} else {
 		if result.failure != .None || err != .None {fmt.eprintln("window error",result.failure,err)}
