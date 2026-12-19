@@ -29,7 +29,7 @@ pointer_selector :: proc "c" (self: rawptr, sel: NS.SEL, event: ^AK.Event) {
 		sw.timer_ensure(app)
 	}
 	if sel == intrinsics.objc_find_selector("magnifyWithEvent:") {
-		if dec.blocked(&ws.st) || ws.pointer.driving || ws.pointer.draining || app.host.busy {return}
+		if ws.st.stopped || !ws.st.active || dec.blocked(&ws.st) || ws.pointer.driving || ws.pointer.draining || app.host.busy {return}
 		mag := intrinsics.objc_send(f64,(^NS.Object)(event),"magnification")
 		if finite64(mag) {_ = sw.host_pinch(&app.host,transmute(u64)event->phase() & 1 != 0,mag,now)}
 		return
@@ -47,7 +47,15 @@ pointer_selector :: proc "c" (self: rawptr, sel: NS.SEL, event: ^AK.Event) {
 	case intrinsics.objc_find_selector("rightMouseUp:"): phase,raw = .Up,1
 	case intrinsics.objc_find_selector("otherMouseDown:"),intrinsics.objc_find_selector("otherMouseDragged:"),intrinsics.objc_find_selector("otherMouseUp:"):
 		raw = intrinsics.objc_send(int,(^NS.Object)(event),"buttonNumber")
-		if raw < 2 || raw >= 64 {return}
+		if raw < 2 || raw >= 64 {
+			// Even an unsupported button can independently report that the
+			// primary button was lost while a child owns capture.
+			mask := intrinsics.objc_send(u64,(^NS.Object)(intrinsics.objc_find_class("NSEvent")),"pressedMouseButtons")
+			if mask & 1 == 0 && app.host.child_cap.active {
+				queue_terminal(ws,{},-1,true)
+			}
+			return
+		}
 		if sel == intrinsics.objc_find_selector("otherMouseDown:") {phase = .Down}
 		if sel == intrinsics.objc_find_selector("otherMouseUp:") {phase = .Up}
 	case: return

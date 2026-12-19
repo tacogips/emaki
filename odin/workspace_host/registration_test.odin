@@ -367,3 +367,27 @@ document_unanswered_down :: proc(t: ^testing.T) {
 		testing.expect(t,!route_pointer(&ws,{phase=.Down,pos=at,token=2,click_count=1},2))
 	}
 }
+
+wrong_interval_reply :: proc(s: ^dec.State, a: dec.Authority, outcome: i128) -> dec.Outcome {
+	return dec.apply(s,.downReply,a.key,outcome,a.token,a.interval+1)
+}
+
+interval_down_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
+	return dispatch_pane_event(id,user,event,wrong_interval_reply)
+}
+
+@(test)
+document_wrong_interval_down_reply :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	h,b := &app.host,ws.boxes[0]
+	h.recs[0].ops.event = interval_down_event
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	_ = route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)
+	testing.expect(t,ws.failed && ws.first_err == .Component && ws.st.stopped)
+	testing.expect(t,!h.child_cap.active && !b.doc_drag && b.capture_token == 0)
+	testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.authorization.kind == 0)
+	testing.expect(t,ws.st.offered == 0 && ws.st.held == 0)
+}
