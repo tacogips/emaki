@@ -1,6 +1,7 @@
 """Run prepared bundles from ROOT/definitions using a JSON map of workflow names to checkouts."""
 import argparse
 import concurrent.futures
+from collections import deque
 import fcntl
 import json
 import os
@@ -65,10 +66,45 @@ def check_models(bundle):
     if 'proof-gate' in steps:
         gates.extend([('proof-gate', 'passed', 'implement', 'design-review'),
                       ('proof-recheck', 'passed', 'verify', 'design-review')])
+    if 'prove' in steps:
+        gates.append(('prove', 'passed', 'design-review', 'design'))
+    for step, successor in [('design', 'prove' if 'prove' in steps else 'design-review'),
+                            ('implement', 'test'),
+                            ('test', 'proof-recheck' if 'proof-recheck' in steps else 'verify')]:
+        if steps[step]['transitions'] != [{'toStepId': successor}]:
+            raise ValueError(f'unexpected {step} route')
+    if steps['accepted'].get('transitions') or any(s['nodeId'] != s['id'] for s in graph['steps']):
+        raise ValueError('unexpected step binding or terminal route')
     for name, label, accept, retry in gates:
         routes = steps[name]['transitions']
         if [(t.get('label'), t['toStepId']) for t in routes] != [(label, accept), (f'!({label})', retry)]:
             raise ValueError(f'unexpected {name} gate')
+
+
+def confirm_acceptance(name, log):
+    """Require both successful command routing and the final explicit review decision."""
+    with log.open() as stream:
+        events = (json.loads(line) for line in stream if line.strip())
+        tail = deque((e for e in events if e.get('type') != 'backend_event'), maxlen=12)
+    if len(tail) < 2:
+        raise ValueError('incomplete run log')
+    final = tail.pop()
+    end = tail.pop()
+    result = final.get('result') or {}
+    session = result.get('session') or {}
+    sid = end.get('sessionId')
+    if (not sid or final.get('type') != 'run_result' or end.get('type') != 'session_completed'
+            or session.get('sessionId') != sid or session.get('currentStepId') != 'accepted'
+            or end.get('currentStepId') != 'accepted'
+            or any(e.get('workflowId') != name or e.get('status') != 'completed'
+                   or e.get('exitCode') != 0 for e in (end, result))
+            or (result.get('rootOutput') or {}).get('accepted') is not True):
+        raise ValueError('missing successful terminal approval')
+    routes = [(e.get('stepId'), e.get('currentStepId')) for e in tail
+              if e.get('type') == 'step_completed' and e.get('sessionId') == sid
+              and e.get('workflowId') == name]
+    if routes[-3:] != [('verify', 'review'), ('review', 'accepted'), ('accepted', 'accepted')]:
+        raise ValueError('missing verification or review transition')
 
 
 def run(root, name, checkout):
@@ -100,6 +136,7 @@ def run(root, name, checkout):
         (job / 'exit').write_text(str(code))
         if code:
             raise RuntimeError(f'{name} exited with {code}')
+        confirm_acceptance(name, job / 'run.jsonl')
 
 
 def main():

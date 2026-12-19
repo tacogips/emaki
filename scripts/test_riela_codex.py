@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from riela_codex import prepare, write
 from riela_codex_followup import TASKS, VERIFY, generate
-from run_riela_codex import check_models, prepare_dependencies, scratch
+from run_riela_codex import check_models, confirm_acceptance, prepare_dependencies, scratch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -90,6 +90,41 @@ class CodexProfile(unittest.TestCase):
         review['transitions'][1]['toStepId'] = 'accepted'
         write(graph, data)
         with self.assertRaises(ValueError):
+            check_models(dest)
+
+    def test_completion_requires_successful_verify_review_and_acceptance(self):
+        log = self.root / 'events'
+        common = dict(workflowId='flow', sessionId='flow-session-2')
+        steps = [dict(common, type='step_completed', stepId=step, currentStepId=to)
+                 for step, to in [('verify', 'review'), ('review', 'accepted'),
+                                  ('accepted', 'accepted')]]
+        end = dict(common, type='session_completed', currentStepId='accepted',
+                   status='completed', exitCode=0)
+        result = dict(workflowId='flow', session=dict(common, currentStepId='accepted'),
+                      status='completed', exitCode=0, rootOutput={'accepted': True})
+        final = dict(type='run_result', result=result)
+
+        def check(events):
+            log.write_text(''.join(json.dumps(e) + '\n' for e in events))
+            confirm_acceptance('flow', log)
+
+        noisy = [dict(type='backend_event')] * 200
+        check([steps[0], *noisy, *steps[1:], end, final])
+        for broken in [[], [end, final], [*steps, end], [*steps[1:], end, final],
+                       [steps[0], steps[2], end, final],
+                       [*steps, dict(end, sessionId='stale'), final],
+                       [*steps, dict(end, exitCode=1), final],
+                       [*steps, end, dict(final, result=dict(result, rootOutput={'accepted': False}))]]:
+            with self.assertRaises(ValueError):
+                check(broken)
+
+    def test_design_route_cannot_skip_review(self):
+        dest = self.root / generate('hako', self.root)
+        graph = dest / 'workflow.json'
+        data = json.loads(graph.read_text())
+        data['steps'][0]['transitions'] = [{'toStepId': 'implement'}]
+        write(graph, data)
+        with self.assertRaisesRegex(ValueError, 'design route'):
             check_models(dest)
 
     def test_command_exit_determines_pass(self):
