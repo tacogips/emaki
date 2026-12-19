@@ -4,7 +4,9 @@ package rich_editor
 
 import "base:intrinsics"
 import "core:fmt"
-import q "../../vendor/raven/quint-odin"
+import "core:encoding/json"
+import "core:os"
+import "core:strconv"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import gm "../../vendor/gekko/gpu"
@@ -82,10 +84,10 @@ Completion_Replay :: struct {
 	commands: [3]^gm.Command,
 }
 
-completion_step :: proc(r: ^Completion_Replay, row: q.Row) -> bool {
+completion_step :: proc(r: ^Completion_Replay, row: json.Object) -> bool {
 	h := &r.h
 	slot := &h.slots[0]
-	id, valid := q.integer(row["incoming"])
+	id, valid := completion_integer(row["incoming"])
 	if !valid || id < 0 || id > 2 {return false}
 	op, named := row["op"].(string)
 	if !named || op != "deliver" && id != 0 {return false}
@@ -109,12 +111,12 @@ completion_step :: proc(r: ^Completion_Replay, row: q.Row) -> bool {
 	return true
 }
 
-completion_matches :: proc(r: ^Completion_Replay, row: q.Row) -> bool {
+completion_matches :: proc(r: ^Completion_Replay, row: json.Object) -> bool {
 	h := &r.h
 	slot := &h.slots[0]
-	issued, a := q.integer(row["issued"])
-	released, b := q.integer(row["released"])
-	pending, c := q.integer(row["pending"])
+	issued, a := completion_integer(row["issued"])
+	released, b := completion_integer(row["released"])
+	pending, c := completion_integer(row["pending"])
 	ready, d := row["ready"].(bool)
 	if !a || !b || !c || !d || pending < 0 || pending > 2 {return false}
 	state := SLOT_OK if ready else SLOT_PENDING if pending != 0 else SLOT_FREE
@@ -125,11 +127,18 @@ completion_matches :: proc(r: ^Completion_Replay, row: q.Row) -> bool {
 	       intrinsics.atomic_load_explicit(&slot.state, .Acquire) == state
 }
 
+// This test is also compiled by downstream Odin tests. Keep the ITF
+// reader local so importing Emaki cannot link a second copy of Raven.
+completion_integer :: proc(value: json.Value) -> (i64, bool) {
+	if n, ok := value.(i64); ok {return n, true}
+	obj, valid := value.(json.Object)
+	if !valid || len(obj) != 1 {return 0, false}
+	raw, ok := obj["#bigint"].(string)
+	if !ok {return 0, false}
+	return strconv.parse_i64(raw, 10)
+}
+
 replay_completions :: proc(t: ^testing.T, commands: [3]^gm.Command) {
-	m := q.Model(Completion_Replay){selector = "op", matches = completion_matches}
-	m.actions = make(type_of(m.actions))
-	defer delete(m.actions)
-	for op in ([4]string{"init", "encode", "deliver", "drain"}) {m.actions[op] = completion_step}
 	for i in -1 ..< 100 {
 		// Only the damage fields are used by frame_finished. No painter pins
 		// or live callbacks outlast a trace ending mid-frame.
@@ -137,6 +146,23 @@ replay_completions :: proc(t: ^testing.T, commands: [3]^gm.Command) {
 		r := Completion_Replay{h = Host{panel = &panel}, commands = commands}
 		name := "reuse_run" if i < 0 else fmt.tprintf("%d", i)
 		path := fmt.tprintf("%s/completion-%s.itf.json", COMPLETION_DIR, name)
-		if !testing.expect(t, q.replay(m, &r, path)) {return}
+		bytes, err := os.read_entire_file(path, context.allocator)
+		if !testing.expect(t, err == nil, path) {return}
+		defer delete(bytes)
+		root, parse_err := json.parse(bytes, .JSON, true)
+		if !testing.expect(t, parse_err == nil, path) {return}
+		defer json.destroy_value(root)
+		obj, valid := root.(json.Object)
+		if !testing.expect(t, valid, path) {return}
+		rows, array := obj["states"].(json.Array)
+		if !testing.expect(t, array && len(rows) == (16 if i < 0 else 41), path) {return}
+		for item, step in rows {
+			row, record := item.(json.Object)
+			if !testing.expect(t, record, path) {return}
+			op, named := row["op"].(string)
+			if !testing.expectf(t, named && (op == "init") == (step == 0) &&
+			    completion_step(&r, row) && completion_matches(&r, row),
+			    "%s step %d action %s", path, step, op) {return}
+		}
 	}
 }
