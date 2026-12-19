@@ -167,6 +167,14 @@ def design_entry(bundle, cwd):
     return 'design'
 
 
+def job_environment(cwd, job, temp):
+    # mise writes task-sources even if the task itself only writes to .raven.
+    return dict(os.environ, TMPDIR=temp, TMP=temp, TEMP=temp,
+                MISE_STATE_DIR=str(Path(temp) / 'mise-state'),
+                RIELA_VERIFICATION_DIR=str((job / 'verification').resolve()),
+                MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
+
+
 def run(root, name, checkout):
     if not name or name in ('.', '..') or Path(name).name != name:
         raise ValueError('invalid workflow name')
@@ -177,9 +185,7 @@ def run(root, name, checkout):
     job.mkdir(exist_ok=True)
     with (job / 'lock').open('a') as lock, scratch(cwd) as temp:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        env = dict(os.environ, TMPDIR=temp, TMP=temp, TEMP=temp,
-                   RIELA_VERIFICATION_DIR=str((job / 'verification').resolve()),
-                   MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
+        env = job_environment(cwd, job, temp)
         prepare_dependencies(cwd, env)
         definitions = verification_bundle(definitions / name, cwd, job, env).parent
         cmd = ['riela', 'workflow', 'validate', name, '--workflow-definition-dir', str(definitions)]

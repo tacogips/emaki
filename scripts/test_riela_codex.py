@@ -10,7 +10,7 @@ from unittest.mock import patch
 from riela_codex import prepare, write
 from riela_codex_followup import CHECKS, TASKS, VERIFY, generate
 from run_riela_codex import (design_entry, check_models, confirm_acceptance, prepare_dependencies,
-                             scratch, verification_bundle)
+                             job_environment, scratch, verification_bundle)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,6 +29,21 @@ class CodexProfile(unittest.TestCase):
                 self.assertEqual(Path(path), Path(path).resolve())
                 self.assertTrue(Path(path).parent.name.startswith(ROOT.name + '-'))
             self.assertFalse(Path(path).exists())
+
+    def test_mise_task_sources_stay_in_private_job_scratch(self):
+        cwd = self.root / 'test project'
+        cwd.mkdir()
+        (cwd / 'mise.toml').write_text(
+            '[tasks.copy]\nsources=["input"]\noutputs=["output"]\nrun="cp input output"\n')
+        (cwd / 'input').write_text('test')
+        outside = self.root / 'external-state'
+        with patch.dict(os.environ, MISE_STATE_DIR=str(outside)):
+            env = job_environment(cwd, self.root / 'job', str(self.root))
+            subprocess.run(['mise', 'run', 'copy'], cwd=cwd, env=env, check=True)
+            self.assertEqual(os.environ['MISE_STATE_DIR'], str(outside))
+        self.assertEqual((cwd / 'output').read_text(), 'test')
+        self.assertFalse(outside.exists())
+        self.assertTrue(any((self.root / 'mise-state' / 'task-sources').iterdir()))
 
     def test_external_verification_access_is_scoped_to_the_checkout(self):
         cwd = self.root / 'test project'
@@ -122,6 +137,10 @@ class CodexProfile(unittest.TestCase):
             self.assertEqual('Use the verify step result' in prompt, role == 'review')
             self.assertEqual('$TMPDIR/verify.log' in prompt, role == 'review')
             self.assertEqual('No previous log is required' in prompt, role in ('implement', 'test'))
+            self.assertEqual('not design defects' in prompt, role == 'design-review')
+            self.assertEqual('Raven write grant' in prompt, role == 'design-review')
+            self.assertEqual('implement the target and its backing code' in prompt,
+                             role in ('implement', 'test'))
         self.assertIn('Edit the production or regression source files', (prompts / 'implement.md').read_text())
         self.assertIn('add the reproducer now', (prompts / 'test.md').read_text())
 
