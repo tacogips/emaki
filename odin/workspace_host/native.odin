@@ -196,10 +196,28 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	when TEARDOWN_FIXTURE {
+		p := probe_of(ws)
+		observe_step(p,4,reason == .Requested && held_at_close(ws) && app.up_tp &&
+		             app.host.cnt.child_cancels == 0 && ws.boxes[1].lease_debt == 1 && win.gpu_snapshot(w).settled)
+	}
 	ws.closed = true
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
+	when TEARDOWN_FIXTURE {
+		a := ws.st.authorization
+		observe_step(p,5,ws.st.stopped && ws.st.held == 0 && app.host.child_cap.active &&
+		             a.kind == 7 && a.key == p.key && a.token == p.token && a.interval == p.interval)
+	}
 	sw.host_close(&app.host)
+	when TEARDOWN_FIXTURE {
+		observe_step(p,7,!app.host.busy && !app.host.child_cap.active && !ws.boxes[0].doc_drag &&
+		             ws.st.callback_borrow.kind == 7 && ws.st.callback_borrow == a)
+	}
 	service_text_client(ws)
+	when TEARDOWN_FIXTURE {
+		observe_step(p,8,!dec.blocked(&ws.st) && ws.destroys == 0 && app.up_tp && ws.boxes[1].lease_debt == 1)
+		check_stopped(ws)
+	}
 	when STARTUP_FIXTURE {
 		probe := ws.startup
 		probe.closes += 1
@@ -208,6 +226,9 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	}
 	sw.native_close(w,user,native,reason)
 	ws.close_returned = true
+	when TEARDOWN_FIXTURE {
+		observe_step(p,10,!app.up_tp && ws.destroys == 5 && p.cancels == 1 && p.retired == 1 && !app.leaked)
+	}
 	when STARTUP_FIXTURE {
 		probe.exit = probe.entry && probe.released_live == 1 && session_clear(ws,app)
 	}
@@ -257,6 +278,9 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
 	                   draw=workspace_draw,close=workspace_close}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
+	when TEARDOWN_FIXTURE {
+		hooks.draw,hooks.disposition = teardown_draw,teardown_disposition
+	}
 	result := win.run(cfg,hooks,app)
 	when STARTUP_FIXTURE {
 		probe.returned = !ws.init_entered || probe.exit

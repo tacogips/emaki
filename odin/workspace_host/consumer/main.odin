@@ -7,7 +7,11 @@ import host "emaki:workspace_host"
 import opt "./options"
 
 main :: proc() {
-	os.exit(run(os.args[1:]))
+	when host.TEARDOWN_FIXTURE {
+		os.exit(teardown(os.args[1:]))
+	} else {
+		os.exit(run(os.args[1:]))
+	}
 }
 
 run :: proc(args: []string) -> int {
@@ -55,4 +59,27 @@ run :: proc(args: []string) -> int {
 		fmt.printfln("WORKSPACE_LIVE_OK panes=%d submitted=%d finished=%d failed=%d released=%d",len(specs),report.submitted,report.finished,report.failed,report.released)
 	}
 	return 0
+}
+
+when host.TEARDOWN_FIXTURE {
+	teardown :: proc(args: []string) -> int {
+		if len(args) != 1 || (args[0] != "commit" && args[0] != "discard") {return 2}
+		opts,_ := opt.parse(nil)
+		specs,err := pane_inputs(opts,nil)
+		if err != .None {return 1}
+		specs[0],specs[1],specs[3] = specs[1],specs[3],specs[0]
+		p := host.Teardown_Probe{discard=args[0]=="discard"}
+		ws: host.Workspace
+		if host.init(&ws,{user=&p},specs[:]) != .None {return 1}
+		report,ok := host.run_window(&ws,{title="Emaki teardown",width=980,height=640,smoke=true,tick=host.teardown_tick})
+		clear := ws.close_returned && ws.destroys == 5 && ws.app == nil && !ws.attached
+		freed := host.destroy(&ws)
+		fmt.eprintfln("teardown %v report %v clear=%v cleanup=%v",p,report,clear,freed)
+		if !ok || !clear || freed != .None || p.bad || p.step != 10 || p.checks != 2 ||
+		   p.permission != {1,1,1,1,1} || p.destroyed != {1,1,1,1,1} ||
+		   report.submitted != report.finished || report.submitted != int(p.seq)-int(p.discard) {return 1}
+		fmt.printfln("WORKSPACE_TEARDOWN_OK %s seq=%d submitted=%d finished=%d failed=%d steps=%d cancels=%d retired=%d checks=%d released=%d",
+			args[0],p.seq,report.submitted,report.finished,report.failed,p.step,p.cancels,p.retired,p.checks,report.released)
+		return 0
+	}
 }
