@@ -35,6 +35,8 @@ Error :: enum u8 {
 	Overflow,
 	Out_Of_Memory,
 	Native,
+	Unsupported_Layout,
+	Oversized_Cluster,
 }
 
 IRect :: struct {
@@ -88,6 +90,7 @@ Boundary :: struct {
 Expanded_Tabs :: struct {
 	text:       string,
 	boundaries: []Boundary,
+	identity:   bool,
 }
 
 Size_Range :: struct {
@@ -236,4 +239,7 @@ Inputs :: struct {
 	wrap:                                              bool,
 	marked:                                            Opt_Range,
 	selection:                                         d.Selection,
+	scroll_x:                                          f64,
+	scroll_y_f64:                                      f64,
+	has_scroll_y64:                                    bool,
 }

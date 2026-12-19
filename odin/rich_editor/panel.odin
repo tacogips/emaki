@@ -37,6 +37,8 @@ Error :: enum u8 {
 	Native,
 	Paint,
 	GPU,
+	Unsupported_Layout,
+	Oversized_Cluster,
 }
 
 Viewport :: struct {
@@ -82,7 +84,7 @@ Event :: struct {
 	kind:             Kind,
 	key, text:        string,
 	mods:             window.Modifiers,
-	x, y, dy:         f64,
+	x, y, dx, dy:     f64,
 	precise:          bool,
 	target, relative: rc.Optional_Range,
 	style:            rc.Inline_Style,
@@ -100,6 +102,8 @@ State :: struct {
 	content:                             rl.Content,
 	history:                             rc.History_State,
 	scroll_y:                            f32,
+	scroll_y_f64:                        f64,
+	scroll_x:                            f64,
 	focused, dragging, dirty, current:   bool,
 	generation:                          u64,
 }
@@ -129,10 +133,12 @@ Composition :: struct {
 
 @(private)
 Snapshot :: struct {
-	valid:  bool,
-	vp:     Viewport,
-	style:  Style,
-	scroll: f32,
+	valid:    bool,
+	vp:       Viewport,
+	style:    Style,
+	scroll:   f32,
+	scroll64: f64,
+	scroll_x: f64,
 }
 
 Panel :: struct {
@@ -156,6 +162,8 @@ Panel :: struct {
 	built_gen:     u64,
 	built_vp:      Snapshot,
 	scroll_y:      f32,
+	scroll_y64:    f64,
+	scroll_x:      f64,
 	reveal:        bool,
 	has_pref:      bool,
 	pref_col:      uint,
@@ -292,6 +300,8 @@ load_document :: proc(p: ^Panel, input: string) -> Error {
 	p.dragging = false
 	p.has_pref = false
 	p.scroll_y = 0
+	p.scroll_y64 = 0
+	p.scroll_x = 0
 	bump(p, true)
 	return .None
 }
@@ -350,6 +360,10 @@ layout_error :: proc(e: rl.Error) -> Error {
 		return .Native
 	case .Overflow:
 		return .Overflow
+	case .Unsupported_Layout:
+		return .Unsupported_Layout
+	case .Oversized_Cluster:
+		return .Oversized_Cluster
 	}
 	return .Layout
 }
@@ -404,6 +418,8 @@ state :: proc(p: ^Panel) -> State {
 		content = rl.content(o),
 		history = rc.history(&p.cmds),
 		scroll_y = p.scroll_y,
+		scroll_y_f64 = p.scroll_y64,
+		scroll_x = p.scroll_x,
 		focused = p.focused,
 		dragging = p.dragging,
 		dirty = p.dirty,
@@ -442,12 +458,12 @@ text_for_range :: proc(p: ^Panel, units: rc.UTF16_Range) -> (string, rc.UTF16_Ra
 
 @(private)
 viewport_snapshot :: proc(p: ^Panel) -> Snapshot {
-	return Snapshot{valid = p.vp_valid, vp = p.vp, style = p.style, scroll = p.scroll_y}
+	return Snapshot{valid = p.vp_valid, vp = p.vp, style = p.style, scroll = p.scroll_y, scroll64 = p.scroll_y64, scroll_x = p.scroll_x}
 }
 
 @(private)
 snapshot_equal :: proc(a, b: Snapshot) -> bool {
-	return a.valid == b.valid && a.vp == b.vp && a.scroll == b.scroll && a.style == b.style
+	return a.valid == b.valid && a.vp == b.vp && a.scroll == b.scroll && a.scroll64 == b.scroll64 && a.scroll_x == b.scroll_x && a.style == b.style
 }
 
 // is_current: generation, full viewport snapshot and the layout inputs all match.
@@ -484,6 +500,9 @@ live_inputs :: proc(p: ^Panel) -> rl.Inputs {
 		content_key = p.layout_gen,
 		viewport = area,
 		scroll_y = p.scroll_y,
+		scroll_x = p.scroll_x,
+		scroll_y_f64 = p.scroll_y64,
+		has_scroll_y64 = true,
 		wrap_width = area.w,
 		wrap = p.style.wrap,
 		marked = content.marked,
@@ -509,10 +528,9 @@ bounds_for_range_ex :: proc(p: ^Panel, units: rc.UTF16_Range) -> (rl.Rect, uint,
 	if p == nil || !p.ready || !is_current(p) || units.from > units.to {
 		return {}, 0, false
 	}
-	text := rc.text(owner(p))
 	view := rl.view(&p.plan)
-	lo := rc.utf16_to_byte(text, units.from)
-	hi := rc.utf16_to_byte(text, units.to)
+	lo := rl.utf16_to_byte(&p.plan, units.from)
+	hi := rl.utf16_to_byte(&p.plan, units.to)
 	origin := window_origin(p)
 	inputs := live_inputs(p)
 	if lo != hi {
@@ -525,7 +543,7 @@ bounds_for_range_ex :: proc(p: ^Panel, units: rc.UTF16_Range) -> (rl.Rect, uint,
 			if sub_lo >= sub_hi {
 				continue
 			}
-			sub := rc.UTF16_Range{rc.byte_to_utf16(text, sub_lo), rc.byte_to_utf16(text, sub_hi)}
+			sub := rc.UTF16_Range{rl.byte_to_utf16(&p.plan, sub_lo), rl.byte_to_utf16(&p.plan, sub_hi)}
 			r, ok := rl.ime_bounds_window(&p.plan, inputs, sub, origin)
 			if !ok {
 				continue
@@ -586,9 +604,23 @@ character_index :: proc(p: ^Panel, point: rl.Point) -> (uint, bool) {
 		return 0, false
 	}
 	if bytes, ok := media_hit(p, point); ok {
-		return rc.byte_to_utf16(rc.text(owner(p)), bytes), true
+		return rl.byte_to_utf16(&p.plan, bytes), true
 	}
 	return rl.character_index_window(&p.plan, live_inputs(p), point, window_origin(p))
+}
+
+set_long_config :: proc(p: ^Panel, cfg: rl.Long_Text_Config) {
+	if p == nil || !p.ready {
+		return
+	}
+	rl.workspace_set_long_config(&p.work, cfg)
+}
+
+long_stats :: proc(p: ^Panel) -> rl.Long_Text_Stats {
+	if p == nil || !p.ready {
+		return {}
+	}
+	return rl.workspace_long_stats(&p.work)
 }
 
 // media_hit maps a point over a visible media slot to the byte of its U+FFFC marker.

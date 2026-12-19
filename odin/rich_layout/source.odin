@@ -6,6 +6,7 @@ package rich_layout
 
 import "core:math"
 import "core:slice"
+import "core:strings"
 import "core:unicode/utf8"
 import t "../typography"
 
@@ -243,6 +244,9 @@ expand_tabs :: proc(src: string, a: A) -> (Expanded_Tabs, Error) {
 	if len(src) > max(int) / 8 {
 		return {}, .Overflow
 	}
+	if len(src) > int(LONG_REQUEST_MAX_BYTES) && strings.index_byte(src, '\t') < 0 {
+		return Expanded_Tabs{text = src, identity = true}, .None
+	}
 	column: uint
 	display_len: uint
 	scalars: uint
@@ -294,14 +298,16 @@ expand_tabs :: proc(src: string, a: A) -> (Expanded_Tabs, Error) {
 		bounds[count] = Boundary{uint(index), written}
 		count += 1
 	}
-	return Expanded_Tabs{string(text_buf), bounds}, .None
+	return Expanded_Tabs{text = string(text_buf), boundaries = bounds}, .None
 }
 
 expanded_destroy :: proc(e: ^Expanded_Tabs, a: A) {
-	if len(e.text) > 0 {
-		delete(e.text, a)
+	if !e.identity {
+		if len(e.text) > 0 {
+			delete(e.text, a)
+		}
+		free_slice(e.boundaries, a)
 	}
-	free_slice(e.boundaries, a)
 	e^ = {}
 }
 
@@ -333,8 +339,29 @@ boundary_display_le :: proc(bounds: []Boundary, v: uint) -> int {
 	return lo
 }
 
+@(private)
+identity_floor_utf8 :: proc(s: string, offset: uint) -> uint {
+	if offset >= uint(len(s)) {
+		return uint(len(s))
+	}
+	i := offset
+	for i > 0 && (s[i] & 0xC0) == 0x80 {
+		i -= 1
+	}
+	return i
+}
+
 // display_exact is the display offset of a source boundary, if it is one.
 display_exact :: proc(e: Expanded_Tabs, offset: uint) -> (uint, bool) {
+	if e.identity {
+		if offset > uint(len(e.text)) {
+			return 0, false
+		}
+		if offset == uint(len(e.text)) || (e.text[offset] & 0xC0) != 0x80 {
+			return offset, true
+		}
+		return 0, false
+	}
 	index := boundary_source_le(e.boundaries, offset) - 1
 	if index < 0 || e.boundaries[index].source != offset {
 		return 0, false
@@ -345,6 +372,9 @@ display_exact :: proc(e: Expanded_Tabs, offset: uint) -> (uint, bool) {
 // display floors a source offset to its predecessor boundary, clamping past
 // the end.
 display :: proc(e: Expanded_Tabs, offset: uint) -> uint {
+	if e.identity {
+		return identity_floor_utf8(e.text, offset)
+	}
 	if len(e.boundaries) == 0 {
 		return 0
 	}
@@ -355,6 +385,9 @@ display :: proc(e: Expanded_Tabs, offset: uint) -> uint {
 // source floors a display offset to its predecessor boundary, so the middle
 // of an expanded tab maps to the tab start.
 source :: proc(e: Expanded_Tabs, offset: uint) -> uint {
+	if e.identity {
+		return identity_floor_utf8(e.text, offset)
+	}
 	if len(e.boundaries) == 0 {
 		return 0
 	}
@@ -366,6 +399,22 @@ source :: proc(e: Expanded_Tabs, offset: uint) -> uint {
 // tab for any of its spaces). Offsets past the end clamp to the last source.
 @(private)
 source_cover_end :: proc(e: Expanded_Tabs, offset: uint) -> uint {
+	if e.identity {
+		start := identity_floor_utf8(e.text, offset)
+		if start >= uint(len(e.text)) {
+			return uint(len(e.text))
+		}
+		b := e.text[start]
+		sz := uint(1)
+		if b >= 0xF0 {
+			sz = 4
+		} else if b >= 0xE0 {
+			sz = 3
+		} else if b >= 0xC0 {
+			sz = 2
+		}
+		return min(start + sz, uint(len(e.text)))
+	}
 	if len(e.boundaries) == 0 {
 		return 0
 	}
@@ -378,6 +427,9 @@ source_cover_end :: proc(e: Expanded_Tabs, offset: uint) -> uint {
 
 @(private)
 last_source :: proc(e: Expanded_Tabs) -> uint {
+	if e.identity {
+		return uint(len(e.text))
+	}
 	if len(e.boundaries) == 0 {
 		return 0
 	}

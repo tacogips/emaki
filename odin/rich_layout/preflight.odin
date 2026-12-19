@@ -109,7 +109,7 @@ preflight :: proc(data: Content, options: Options) -> Error {
 		return .Invalid_Data
 	}
 	inputs := options.inputs
-	if !finite32(inputs.scroll_y) {
+	if !finite32(inputs.scroll_y) || !finite64(inputs.scroll_x) || !finite64(inputs.scroll_y_f64) {
 		return .Invalid_Data
 	}
 	if !finite_color(options.foreground) || !finite_palette(options.palette) {

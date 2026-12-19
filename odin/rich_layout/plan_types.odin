@@ -79,6 +79,8 @@ View :: struct {
 	visible:               []Visual_Row,
 	media, raw_media:      []Media,
 	backgrounds:           []Background,
+	content_height:        f64,
+	content_width:         f64,
 }
 
 Hit :: struct {
@@ -118,9 +120,12 @@ Plan_Data :: struct {
 	ime_rows:     [dynamic]Ime_Row,
 	offsets:      [dynamic]Row_Offsets,
 	vis_offsets:  [dynamic][2]int,
-	scalar_bytes: [dynamic]uint,
-	scalar_units: [dynamic]uint,
-	ready:        bool,
+	scalar_bytes:       [dynamic]uint,
+	scalar_units:       [dynamic]uint,
+	heights_f64:        [dynamic]f64,
+	long_refs:          [dynamic]Plan_Long_Ref,
+	pending_long_cache: ^Long_Seg_Index,
+	ready:              bool,
 }
 
 // Plan is a move-only owner; the zero value is an absent plan.
@@ -163,6 +168,10 @@ Workspace :: struct {
 	cache:        Text_Store, // shaping and wrap cache of the editor path
 	cache_alloc:  A,
 	sc:           Seg_Cache,
+	long_cache:   ^Long_Seg_Index, // immutable numeric index (one current revision per owner)
+	long_cfg:     Long_Text_Config,
+	long_stats:   Long_Text_Stats,
+	long_cuts:    [dynamic]Long_Cut_Decision,
 	ready:        bool,
 }
 
@@ -283,6 +292,8 @@ plan_data_init :: proc(stage: ^Plan_Data, a: A) {
 	stage.vis_offsets = make([dynamic][2]int, 0, 0, a)
 	stage.scalar_bytes = make([dynamic]uint, 0, 0, a)
 	stage.scalar_units = make([dynamic]uint, 0, 0, a)
+	stage.heights_f64 = make([dynamic]f64, 0, 0, a)
+	stage.long_refs = make([dynamic]Plan_Long_Ref, 0, 0, a)
 	stage.ready = true
 }
 
@@ -322,6 +333,14 @@ plan_data_destroy :: proc(stage: ^Plan_Data, a: A) {
 	delete(stage.vis_offsets)
 	delete(stage.scalar_bytes)
 	delete(stage.scalar_units)
+	delete(stage.heights_f64)
+	for ref in stage.long_refs {
+		long_index_release(ref.index)
+	}
+	delete(stage.long_refs)
+	if stage.pending_long_cache != nil {
+		long_index_release(stage.pending_long_cache)
+	}
 	stage^ = {}
 }
 
@@ -383,6 +402,7 @@ workspace_init_with_cache :: proc(w: ^Workspace, a: A, store_allocator: A, budge
 	w.sc.cand_faces = make([dynamic]rawptr, 0, 0, store_allocator)
 	w.sc.shape_map = make([dynamic]u32, 0, 0, a)
 	w.sc.layout_map = make([dynamic]u32, 0, 0, a)
+	w.long_cuts = make([dynamic]Long_Cut_Decision, 0, 0, a)
 	w.ready = true
 	status := tc.init(&w.cache, store_allocator, budget, shape_entry_destroy, layout_entry_destroy, shape_entry_cost, layout_entry_cost)
 	if status != .Ok {
@@ -404,6 +424,10 @@ workspace_cache_clear :: proc(w: ^Workspace) -> Error {
 	}
 	if w.cache.ready {
 		tc.clear_all(&w.cache)
+	}
+	if w.long_cache != nil {
+		long_index_release(w.long_cache)
+		w.long_cache = nil
 	}
 	return .None
 }
@@ -428,6 +452,11 @@ workspace_destroy :: proc(w: ^Workspace) {
 	if w.cache.ready {
 		tc.destroy(&w.cache)
 	}
+	if w.long_cache != nil {
+		long_index_release(w.long_cache)
+		w.long_cache = nil
+	}
+	delete(w.long_cuts)
 	native_fonts_destroy(&w.fonts)
 	native_segment_destroy(&w.seg)
 	delete(w.anchors)

@@ -336,41 +336,86 @@ geometry_emit :: proc(input: Row_Input, stops: []Stop, out: Geometry_Out) -> (sc
 		good = good && push(out.runs, Geom_Run{bytes, run_rect, is_composing(input, bytes)})
 	}
 
-	bounds := input.expanded.boundaries
-	first := max(boundary_display_le(bounds, range.from) - 1, 0)
-	for index := first; good && index + 1 < len(bounds); index += 1 {
-		before, after := bounds[index], bounds[index + 1]
-		if before.display >= range.to {
-			break
-		}
-		absolute := add_sat(input.line_start, before.source)
-		if before.display >= range.from {
-			at := count_less(input.marker_edges, absolute)
-			is_edge := at < len(input.marker_edges) && input.marker_edges[at] == absolute
-			if !is_edge {
-				stop_x := add_i32(origin, sat_i32(floor32(x_for_stops(stops, before.display))))
-				good = push(out.stops, Ime_Stop{absolute, stop_x})
+	if input.expanded.identity {
+		txt := input.expanded.text
+		cur := identity_floor_utf8(txt, range.from)
+		for good && cur < uint(len(txt)) && cur < range.to {
+			b0 := txt[cur]
+			sz := uint(1)
+			if b0 >= 0xF0 {
+				sz = 4
+			} else if b0 >= 0xE0 {
+				sz = 3
+			} else if b0 >= 0xC0 {
+				sz = 2
 			}
-		}
-		glyph_from, glyph_to := max(before.display, range.from), min(after.display, range.to)
-		if good && glyph_from < glyph_to {
-			x0, x1 := x_for_stops(stops, glyph_from), x_for_stops(stops, glyph_to)
-			if out.native != nil {
-				// Measured rows: every scalar of an indivisible cluster spans the
-				// whole cluster; bidi rows take the extent of the scalar's own CTRun.
-				x1 = x_for_stops_ceil(stops, glyph_to)
-				if bidi {
-					if left, right, found := bidi_glyph_extent(out.native, glyph_from, glyph_to); found {
-						x0, x1 = left, right
-					}
+			nxt := min(cur + sz, uint(len(txt)))
+			absolute := add_sat(input.line_start, cur)
+			if cur >= range.from {
+				at := count_less(input.marker_edges, absolute)
+				is_edge := at < len(input.marker_edges) && input.marker_edges[at] == absolute
+				if !is_edge {
+					stop_x := add_i32(origin, sat_i32(floor32(x_for_stops(stops, cur))))
+					good = push(out.stops, Ime_Stop{absolute, stop_x})
 				}
 			}
-			glyph := Ime_Glyph {
-				R{absolute, add_sat(input.line_start, after.source)},
-				add_i32(origin, sat_i32(floor32(x0))),
-				add_i32(origin, sat_i32(floor32(x1))),
+			glyph_from, glyph_to := max(cur, range.from), min(nxt, range.to)
+			if good && glyph_from < glyph_to {
+				x0, x1 := x_for_stops(stops, glyph_from), x_for_stops(stops, glyph_to)
+				if out.native != nil {
+					x1 = x_for_stops_ceil(stops, glyph_to)
+					if bidi {
+						if left, right, found := bidi_glyph_extent(out.native, glyph_from, glyph_to); found {
+							x0, x1 = left, right
+						}
+					}
+				}
+				glyph := Ime_Glyph {
+					R{absolute, add_sat(input.line_start, nxt)},
+					add_i32(origin, sat_i32(floor32(x0))),
+					add_i32(origin, sat_i32(floor32(x1))),
+				}
+				good = push(out.glyphs, glyph)
 			}
-			good = push(out.glyphs, glyph)
+			cur = nxt
+		}
+	} else {
+		bounds := input.expanded.boundaries
+		first := max(boundary_display_le(bounds, range.from) - 1, 0)
+		for index := first; good && index + 1 < len(bounds); index += 1 {
+			before, after := bounds[index], bounds[index + 1]
+			if before.display >= range.to {
+				break
+			}
+			absolute := add_sat(input.line_start, before.source)
+			if before.display >= range.from {
+				at := count_less(input.marker_edges, absolute)
+				is_edge := at < len(input.marker_edges) && input.marker_edges[at] == absolute
+				if !is_edge {
+					stop_x := add_i32(origin, sat_i32(floor32(x_for_stops(stops, before.display))))
+					good = push(out.stops, Ime_Stop{absolute, stop_x})
+				}
+			}
+			glyph_from, glyph_to := max(before.display, range.from), min(after.display, range.to)
+			if good && glyph_from < glyph_to {
+				x0, x1 := x_for_stops(stops, glyph_from), x_for_stops(stops, glyph_to)
+				if out.native != nil {
+					// Measured rows: every scalar of an indivisible cluster spans the
+					// whole cluster; bidi rows take the extent of the scalar's own CTRun.
+					x1 = x_for_stops_ceil(stops, glyph_to)
+					if bidi {
+						if left, right, found := bidi_glyph_extent(out.native, glyph_from, glyph_to); found {
+							x0, x1 = left, right
+						}
+					}
+				}
+				glyph := Ime_Glyph {
+					R{absolute, add_sat(input.line_start, after.source)},
+					add_i32(origin, sat_i32(floor32(x0))),
+					add_i32(origin, sat_i32(floor32(x1))),
+				}
+				good = push(out.glyphs, glyph)
+			}
 		}
 	}
 	if good && input.last_row {
