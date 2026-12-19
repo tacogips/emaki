@@ -1,0 +1,99 @@
+#+build darwin
+package main
+
+import "core:fmt"
+import host "emaki:workspace_host"
+
+// Independent of the placement and clip produced by the host. The fixture
+// has half-width columns with a 320 pt minimum, two 24 pt headers, and
+// a 25 pt Vim status line. Focus advances from left to right.
+Region_Frame :: struct {
+	px: []u8,
+	width, scale, left, span: int,
+}
+
+region_frame :: proc(px: []u8, width, scale, index: int) -> Region_Frame {
+	span := max(width/2,320)
+	return {px,width,scale,0 if index == 0 else width-span,span}
+}
+
+rgb_at :: proc(f: Region_Frame, x,y: int) -> [3]int {
+	i := (y*f.width*f.scale+x)*4
+	return {int(f.px[i+2]),int(f.px[i+1]),int(f.px[i])}
+}
+
+matches :: proc(f: Region_Frame, x,y,w,h: int, color: [3]int, tolerance := 4) -> int {
+	n := 0
+	for j in y*f.scale..<(y+h)*f.scale {
+		for i in (f.left+x)*f.scale..<(f.left+x+w)*f.scale {
+			p := rgb_at(f,i,j)
+			if abs(p.r-color.r) <= tolerance && abs(p.g-color.g) <= tolerance && abs(p.b-color.b) <= tolerance {n += 1}
+		}
+	}
+	return n
+}
+
+diagram_regions :: proc(f: Region_Frame) -> bool {
+	// FLOWCHART spans x=40..790 and y=30..270, with 24 pt side padding.
+	// Check the Start interior, then the open gap from Start to Read Input.
+	z := f64(f.span-48)/750
+	mid := int(344-75*z)
+	if matches(f,24+int(30*z),mid-5,8,10,{255,255,255},1) < 60*f.scale*f.scale {return false}
+	x0 := (f.left+24+int(150*z))*f.scale
+	x1 := (f.left+24+int(190*z))*f.scale
+	for x in x0..<x1 {
+		line := false
+		for y in (mid-2)*f.scale..<(mid+3)*f.scale {
+			if rgb_at(f,x,y).g < 190 {line = true}
+		}
+		if !line {return false}
+	}
+	return true
+}
+
+check_regions :: proc(b: ^host.Pane_Box, f: Region_Frame) -> bool {
+	r := b.body_clip
+	vim := b.kind == .Code && b.ws.specs[b.spec_index].vim
+	bottom := 615 if vim else 640
+	if r.x != f64(f.left) || r.y != 48 || r.w != f64(f.span) || r.h != f64(bottom-48) {return false}
+	sq := f.scale*f.scale
+	// Body paint must leave the focused header and bottom border untouched.
+	if matches(f,6,3,8,1,{43,77,133}) != 8*sq ||
+	   matches(f,f.span-24,26,12,2,{92,173,255}) != 24*sq ||
+	   matches(f,10,639,f.span-20,1,{92,173,255}) != (f.span-20)*sq {return false}
+	if f.left != 0 && matches(f,-30,26,12,2,{33,38,51}) != 24*sq {return false}
+	fmt.eprintfln("checking %v at %d pt, %dx",b.kind,f.width,f.scale)
+	switch b.kind {
+	case .Code:
+		if vim && (matches(f,4,617,120,20,{31,31,31}) < 900*sq ||
+		           matches(f,4,617,120,20,{225,225,225},50) < 3*sq) {return false}
+		if b.ws.specs[b.spec_index].code_text != SAMPLE {return true}
+		return matches(f,3,48,230,65,{255,209,89},12) >= 8*sq &&
+		       matches(f,3,48,280,65,{140,217,140},12) >= 5*sq
+	case .Document:
+		return matches(f,3,48,260,48,{140,77,20},20) >= 4*sq
+	case .Rich:
+		return matches(f,3,48,160,65,{20,20,26},30) >= 12*sq
+	case .Draw:
+		return matches(f,5,50,220,150,{136,192,208},10) >= 100*sq
+	case .Diagram:
+		return diagram_regions(f)
+	}
+	return false
+}
+
+// Compare only the edited area. An unrelated focus or header repaint
+// cannot stand in for an insertion, selection, new stroke or camera move.
+changed_region :: proc(f: Region_Frame, px: []u8, x,y,w,h,minimum: int) -> bool {
+	if len(f.px) != len(px) {return false}
+	after := f
+	after.px = px
+	n := 0
+	for j in y*f.scale..<(y+h)*f.scale {
+		for i in (f.left+x)*f.scale..<(f.left+x+w)*f.scale {
+			d := rgb_at(f,i,j)-rgb_at(after,i,j)
+			if abs(d.r)+abs(d.g)+abs(d.b) >= 52 {n += 1}
+		}
+	}
+	return n >= minimum*f.scale*f.scale
+}

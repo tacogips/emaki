@@ -2,6 +2,9 @@
 package main
 
 import "core:fmt"
+import dh "emaki:document_host"
+import re "emaki:rich_editor"
+import di "emaki:diagram_input"
 import NS "core:sys/darwin/Foundation"
 import gt "../../../vendor/gekko/gputest"
 import text "../../../vendor/gekko/text"
@@ -58,6 +61,7 @@ capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, n
 }
 
 sample_body :: proc(b: ^host.Pane_Box, px: []u8, m: win.Metrics) -> bool {
+	if !check_regions(b,region_frame(px,int(m.width),int(m.scale),b.spec_index)) {return false}
 	r := b.body_clip
 	scale := int(m.scale)
 	lo := [2]int{int(r.x)+2,int(r.y)+2}*scale
@@ -73,11 +77,24 @@ sample_body :: proc(b: ^host.Pane_Box, px: []u8, m: win.Metrics) -> bool {
 		}
 	}
 	fmt.eprintfln("pane=%v scale=%d dark=%d bright=%d",b.kind,scale,dark,bright)
+	if b.kind == .Diagram {return bright > 20} // connector and shape coverage checked by diagram_regions
 	if b.kind == .Code && b.ws.specs[b.spec_index].code_text == "" {return dark > 20}
 	return dark > 20 && bright > 20
 }
 
-offscreen :: proc(ws: ^host.Workspace) -> (ok: bool) {
+offscreen :: proc(specs: []host.Pane_Spec, title := "") -> bool {
+	for width in ([2]int{520,980}) {
+		for scale in 1..=2 {
+			instance: host.Workspace
+			if host.init(&instance,{requested_title=title},specs) != .None {return false}
+			ok := offscreen_case(&instance,width,scale)
+			if host.destroy(&instance) != .None || !ok {return false}
+		}
+	}
+	return true
+}
+
+offscreen_case :: proc(ws: ^host.Workspace,width,scale: int) -> (ok: bool) {
 	NS.scoped_autoreleasepool()
 	f: gt.Fixture
 	if gt.init(&f) != .Ok {return false}
@@ -99,8 +116,8 @@ offscreen :: proc(ws: ^host.Workspace) -> (ok: bool) {
 	if err := host.attach(ws,app,now); err != .None {fmt.eprintln("attach failed", err, ws.boxes[0].host_id);return false}
 	sw.host_focus(h,true,now)
 	seq := u32(0)
-	for scale in 1 ..= 2 {
-		m := win.Metrics{width=980,height=640,pixel_w=980*scale,pixel_h=640*scale,scale=f64(scale),revision=u64(scale)}
+	{
+		m := win.Metrics{width=f64(width),height=640,pixel_w=width*scale,pixel_h=640*scale,scale=f64(scale),revision=u64(scale)}
 		sw.host_resize(h,sw.metrics_in(m),now)
 		for b,i in ws.boxes[:ws.nboxes] {
 			if host.focus(ws,ws.dec_keys[i],now) != .None {return false}
@@ -118,11 +135,57 @@ offscreen :: proc(ws: ^host.Workspace) -> (ok: bool) {
 				fmt.eprintfln("failed pane=%v focused=%v body=%v",b.kind,b.focused,b.body_clip)
 				return false
 			}
-			if scale == 2 && !exercise(ws, i, now) {
+			if !exercise(ws,i,now) || !verify_edit(ws,&f,b,m,&seq,&now,region_frame(px,width,scale,i)) {
 				fmt.eprintfln("failed interaction %v",b.kind)
 				return false
 			}
 		}
 	}
 	return !ws.failed && !h.failed && h.lc.created == h.lc.released
+}
+
+verify_edit :: proc(ws: ^host.Workspace, f: ^gt.Fixture, b: ^host.Pane_Box, m: win.Metrics, seq: ^u32, now: ^u64, before: Region_Frame) -> bool {
+	h := &ws.app.host
+	at := [2]f64{f64(before.left+30),64}
+	// exercise has already undone the Rich insertion and fit the diagram.
+	// Repeat those changes so the edited frames are observable before undo.
+	if b.kind == .Rich {
+		if !sw.host_key(h,{code=7,text="x"},now^) || re.state(&b.panel).content.text == ws.specs[b.spec_index].rich_text {return false}
+	}
+	if b.kind == .Diagram {
+		cam := di.controller_camera(&b.graph.ctrl)
+		if !sw.host_wheel(h,{pos=at,dy=24,precise=true},now^) || di.controller_camera(&b.graph.ctrl).zoom == cam.zoom {return false}
+	}
+	now^ += 100
+	seq^ += 1
+	px,ok := capture(ws,f,m,seq^,now^)
+	defer delete(px)
+	if !ok || len(px) != len(before.px) {return false}
+	switch b.kind {
+	case .Code:
+		return changed_region(before,px,3,48,before.span-6,50,8)
+	case .Document:
+		if !changed_region(before,px,8,48,180,80,250) {return false}
+		top,valid := dh.scroll_top(&b.doc_host)
+		if !valid || !sw.host_wheel(h,{pos=at,dy=-64,precise=true},now^) {return false}
+		next,present := dh.scroll_top(&b.doc_host)
+		if !present || next <= top {return false}
+		now^ += 100
+		seq^ += 1
+		scrolled,drawn := capture(ws,f,m,seq^,now^)
+		defer delete(scrolled)
+		selected := before
+		selected.px = px
+		return drawn && changed_region(selected,scrolled,8,150,260,220,100)
+	case .Rich:
+		return changed_region(before,px,3,48,240,65,10) &&
+		       sw.host_key(h,{code=6,text="z",mods={.Command}},now^) &&
+		       re.state(&b.panel).content.text == ws.specs[b.spec_index].rich_text
+	case .Draw:
+		return changed_region(before,px,30,62,92,56,28)
+	case .Diagram:
+		return changed_region(before,px,12,240,before.span-24,210,100) &&
+		       sw.host_key(h,{code=3,text="f"},now^)
+	}
+	return false
 }
