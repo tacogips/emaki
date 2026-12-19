@@ -282,3 +282,54 @@ focus_title_skips_closed_rows :: proc(t: ^testing.T) {
 	_ = dec.apply(&ws.st, .close, 23, 0, 0, 0)
 	testing.expect_value(t, focus_title(&ws, "missing", 0), Error.No_Pane)
 }
+
+// Exhaust the title arena before each transfer, then sweep the backing
+// allocations for the same three registrations without a capacity limit.
+@(test)
+registration_capacity_preserves_ownership :: proc(t: ^testing.T) {
+	width := strip.proportion(1,2)
+	specs := [?]Pane_Spec{
+		{kind=.Document,title="Doc",width=width,doc_text="text"},
+		{kind=.Rich,title="Edit",width=width,rich_text="文"},
+		{kind=.Draw,title="Draw",width=width},
+	}
+	count := 0
+	for n := -3; n <= count; n += 1 {
+		limit := 11
+		limits := [3]int{2,6,10}
+		if n < 0 {limit = limits[n+3]}
+		ws: Workspace
+		app: sw.App
+		f := Fault_Allocator{backing=context.allocator}
+		a := mem.Allocator{procedure=fault_allocate,data=&f}
+		if !testing.expect_value(t,init(&ws,{},specs[:],a),Error.None) {return}
+		h := &app.host
+		cfg := strip_config()
+		cfg.limits.title_bytes = limit
+		if !testing.expect_value(t,sw.host_init(h,{text={make=test_text,destroy=test_drop_text}},cfg,a),sw.Host_Status.Ok) {return}
+		sw.host_resize(h,{width=960,height=600,scale=1,pixel_w=960,pixel_h=600,revision=1},0)
+		f.calls,f.fail_at = 0,max(n,0)
+		err := attach(&ws,&app,0)
+		f.fail_at = 0
+		accepted := h.nrecs
+		testing.expect_value(t,err,Error.None if n == 0 else Error.Component)
+		if n == 0 {
+			count = f.calls
+			testing.expect(t,count > 0 && accepted == len(specs))
+		} else if n < 0 {
+			testing.expect_value(t,accepted,n+3)
+		} else {
+			testing.expect(t,f.calls >= n && accepted < len(specs))
+		}
+		for b,i in ws.boxes[:ws.nboxes] {
+			testing.expect(t,b != nil && b.registered == (i < accepted))
+			if i < accepted {testing.expect(t,h.recs[i].user == b && h.recs[i].id == b.host_id)}
+		}
+		sw.host_close(h)
+		testing.expect(t,sw.host_destroy(h))
+		testing.expect_value(t,ws.destroys,accepted)
+		for b,i in ws.boxes[:ws.nboxes] {testing.expect(t,(b == nil) == (i < accepted))}
+		ws.attached,ws.app = false,nil
+		testing.expect_value(t,destroy(&ws),Error.None)
+	}
+}
