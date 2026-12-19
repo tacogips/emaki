@@ -5,12 +5,37 @@ from pathlib import Path
 import re
 import shutil
 
-MODELS = {'design': 'gpt-6.3-astra', 'design-review': 'gpt-6.2-sol',
+MODELS = {'design-revision': 'gpt-6.2-sol', 'design': 'gpt-6.3-astra', 'design-review': 'gpt-6.2-sol',
           'implement': 'gpt-6.1-terra', 'test': 'gpt-6.1-terra', 'review': 'gpt-6.2-sol'}
 
 
 def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
+
+
+def split_design(target, graph):
+    """Astra has no incoming edge. Revisions repeat the original proof path."""
+    steps = {s['id']: s for s in graph['steps']}
+    if 'design-revision' in steps:
+        return
+    initial = next(n for n in graph['nodes'] if n['id'] == 'design')
+    spec = json.loads((target / initial['nodeFile']).read_text())
+    prompt = (target / spec['promptTemplateFile']).read_text()
+    revision = 'design-revision'
+    node_file = 'nodes/node-design-revision.json'
+    prompt_file = 'prompts/design-revision.md'
+    spec.update(id=revision, model=MODELS[revision], promptTemplateFile=prompt_file)
+    write(target / node_file, spec)
+    (target / prompt_file).write_text(
+        'Revise the existing design using the latest proof or review findings. '
+        'Preserve resolved decisions and address all outstanding findings.\n' +
+        re.sub(r'(?i)gpt-6\.3-astra|\bastra\b', MODELS[revision], prompt))
+    graph['nodes'].append(dict(id=revision, nodeFile=node_file))
+    graph['steps'].append(dict(steps['design'], id=revision, nodeId=revision))
+    for step in graph['steps']:
+        for edge in step.get('transitions', []):
+            if edge['toStepId'] == 'design':
+                edge['toStepId'] = revision
 
 
 def prepare(src, root):
@@ -28,7 +53,6 @@ def prepare(src, root):
         if 'description' in section:
             section['description'] = re.sub(r'(?i)\b(?:gemini[- ](?:4[- ])?neon|neon)\b',
                                             'Codex', section['description'])
-    write(target / 'workflow.json', graph)
     assigned = set()
     for node in graph['nodes']:
         ident = node['id']
@@ -58,6 +82,10 @@ def prepare(src, root):
             text += ('Continue from the current checkout. Inspect existing work and prior review findings. '
                      'Preserve a valid reviewed design and proofs when they still meet the requirements.\n')
         prompt.write_text(text)
+    if 'design-revision' not in steps:
+        split_design(target, graph)
+        assigned.add('design-revision')
+    write(target / 'workflow.json', graph)
     if assigned != MODELS.keys():
         raise ValueError('incomplete Codex assignment')
     return target

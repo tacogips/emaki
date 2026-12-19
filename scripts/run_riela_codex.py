@@ -5,6 +5,7 @@ from collections import deque
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -60,15 +61,16 @@ def check_models(bundle):
     if assigned != MODELS:
         raise ValueError('unexpected model assignment')
     steps = {step['id']: step for step in graph['steps']}
-    gates = [('design-review', 'approved', 'proof-gate' if 'proof-gate' in steps else 'implement', 'design'),
+    gates = [('design-review', 'approved', 'proof-gate' if 'proof-gate' in steps else 'implement', 'design-revision'),
              ('review', 'approved', 'accepted', 'implement'),
              ('verify', 'passed', 'review', 'implement')]
     if 'proof-gate' in steps:
         gates.extend([('proof-gate', 'passed', 'implement', 'design-review'),
                       ('proof-recheck', 'passed', 'verify', 'design-review')])
     if 'prove' in steps:
-        gates.append(('prove', 'passed', 'design-review', 'design'))
+        gates.append(('prove', 'passed', 'design-review', 'design-revision'))
     for step, successor in [('design', 'prove' if 'prove' in steps else 'design-review'),
+                            ('design-revision', 'prove' if 'prove' in steps else 'design-review'),
                             ('implement', 'test'),
                             ('test', 'proof-recheck' if 'proof-recheck' in steps else 'verify')]:
         if steps[step]['transitions'] != [{'toStepId': successor}]:
@@ -107,6 +109,28 @@ def confirm_acceptance(name, log):
         raise ValueError('missing verification or review transition')
 
 
+def design_entry(bundle, cwd):
+    """Reuse an existing design even when the next session has a new log root."""
+    graph = json.loads((bundle / 'workflow.json').read_text())
+    node = next(n for n in graph['nodes'] if n['id'] == 'design')
+    spec = json.loads((bundle / node['nodeFile']).read_text())
+    prompt = (bundle / spec['promptTemplateFile']).read_text()
+    paths = {Path(base) / bundle.name.replace('-', '_') for base in ('odin', 'tests', 'text')}
+    paths.add(Path('docs') / bundle.name)
+    for directory in re.findall(r'(?<![\w./-])((?:odin|tests|text|docs)/[\w/-]+)', prompt):
+        paths.add(Path(directory).parent if directory.endswith('/design') else Path(directory))
+    # Some Gekko prompts delegate the feature directory to the local verifier.
+    readme = bundle / 'README.md'
+    if readme.is_file():
+        for folder in re.findall(r'(?<![\w./-])([\w-]+(?:/[\w-]+)*)/check\.py\b', readme.read_text()):
+            paths.add(Path(folder))
+    for folder in paths:
+        design = cwd / folder / 'design.md'
+        if design.is_file() and design.stat().st_size:
+            return 'design-revision'
+    return 'design'
+
+
 def run(root, name, checkout):
     if not name or name in ('.', '..') or Path(name).name != name:
         raise ValueError('invalid workflow name')
@@ -127,6 +151,7 @@ def run(root, name, checkout):
         if validation.returncode or not json.loads(validation.stdout)['valid']:
             raise ValueError(f'invalid workflow {name}')
         cmd[2] = 'run'
+        cmd.extend(['--entry-step', design_entry(definitions / name, cwd)])
         with (job / 'run.jsonl').open('x') as out, (job / 'stderr').open('w') as err:
             child = subprocess.Popen(cmd + ['--max-steps', '800', '--max-loop-iterations', '200',
                                             '--output', 'jsonl'], cwd=cwd, env=env, stdout=out, stderr=err)

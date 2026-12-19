@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-from riela_codex import MODELS, write
+from riela_codex import MODELS, split_design, write
 
 TASKS = {
     'music-things': 'Audit and fix real-time transport, scheduler and ring boundary behavior after the pitch ports. Test zero-frame deferral and phase continuity with independent fixtures.',
@@ -89,9 +89,11 @@ def generate(repo, root):
         if ident == 'verify':
             step['timeoutMs'] = 43200000
         steps.append(step)
-    write(dest / 'workflow.json', dict(workflowId=name, description=TASKS[repo],
+    graph = dict(workflowId=name, description=TASKS[repo],
           defaults=dict(maxLoopIterations=200, nodeTimeoutMs=3600000),
-          entryStepId='design', nodes=nodes, steps=steps))
+          entryStepId='design', nodes=nodes, steps=steps)
+    split_design(dest, graph)
+    write(dest / 'workflow.json', graph)
     return name
 
 

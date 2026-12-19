@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from riela_codex import prepare, write
 from riela_codex_followup import TASKS, VERIFY, generate
-from run_riela_codex import check_models, confirm_acceptance, prepare_dependencies, scratch
+from run_riela_codex import design_entry, check_models, confirm_acceptance, prepare_dependencies, scratch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -68,6 +68,36 @@ class CodexProfile(unittest.TestCase):
         for name in ('verify', 'accepted'):
             node = f'nodes/node-{name}.json'
             self.assertEqual((src / node).read_bytes(), (dest / node).read_bytes())
+
+    def test_existing_design_and_rejections_use_sol(self):
+        dest = self.root / generate('hako', self.root)
+        self.assertEqual(design_entry(dest, self.root), 'design')
+        evidence = self.root / 'docs' / dest.name
+        evidence.mkdir(parents=True)
+        (evidence / 'design.md').write_text('existing invariant')
+        self.assertEqual(design_entry(dest, self.root), 'design-revision')
+        node = json.loads((dest / 'nodes/node-design-revision.json').read_text())
+        self.assertEqual((node['model'], node['effort']), ('gpt-6.2-sol', 'medium'))
+        graph = json.loads((dest / 'workflow.json').read_text())
+        steps = {step['id']: step for step in graph['steps']}
+        self.assertEqual(steps['design-revision']['transitions'], steps['design']['transitions'])
+        steps['design-review']['transitions'][1]['toStepId'] = 'design'
+        write(dest / 'workflow.json', graph)
+        with self.assertRaisesRegex(ValueError, 'design-review gate'):
+            check_models(dest)
+
+    def test_failed_proof_revises_design_then_proves_again(self):
+        dest = self.root / generate('hako', self.root)
+        graph = json.loads((dest / 'workflow.json').read_text())
+        graph['nodes'].pop()
+        graph['steps'].pop()
+        graph['steps'][0]['transitions'] = [dict(toStepId='prove')]
+        graph['steps'].append(dict(id='prove', nodeId='prove', transitions=[
+            dict(toStepId='design-review', label='passed'), dict(toStepId='design', label='!(passed)')]))
+        from riela_codex import split_design
+        split_design(dest, graph)
+        self.assertEqual(graph['steps'][-2]['transitions'][1]['toStepId'], 'design-revision')
+        self.assertEqual(graph['steps'][-1]['transitions'], [dict(toStepId='prove')])
 
     def test_followups_use_only_codex(self):
         for repo in TASKS:
