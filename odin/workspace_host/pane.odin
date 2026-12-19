@@ -45,7 +45,8 @@ gesture_hint :: proc(k: Kind) -> string {
 Ticket_Slot :: struct {
 	box:    ^Pane_Box,
 	kind:   Kind,
-	serial: u64,
+	serial, incarnation: u64,
+	sequence: u32,
 	phys:   int,
 	active: bool,
 	// Draw (drawing_view)
@@ -396,44 +397,63 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 	}
 }
 
-// ticket_pin asks the decision core for a lease before preparing a custom
-// op. Returns the slot to use, or nil when capacity is full (defer by
-// painting chrome only; damage is retained by the host lifecycle).
+// Record the reservation before prepare. Its incarnation survives local
+// settlement so the same pane cannot pin twice during a single attempt.
 ticket_pin :: proc(b: ^Pane_Box, phys: int, clip_nonempty: bool) -> ^Ticket_Slot {
-	if phys < 0 || phys >= 2 {
-		return nil
-	}
+	ws := b.ws
+	if phys < 0 || phys >= len(b.slots) || ws.app == nil || !ws.frame.valid || !clip_nonempty {return nil}
+	res := ws.app.host.lc.slots[phys]
 	s := &b.slots[phys]
-	if s.active {
-		return nil
+	if s.active || res.state != .Reserved || res.inc == 0 || res.seq != ws.frame.seq ||
+	   s.incarnation == res.inc || (ws.frame.slot >= 0 && ws.frame.slot != phys) {return nil}
+	key := ws.dec_keys[b.spec_index]
+	p := dec.pane_of(&ws.st,key)
+	if b.lease_debt != dec.debt(p) {fail(ws,.GPU); return nil}
+	for other in b.slots {
+		if other.active && dec.classify(p, other.serial, other.incarnation, 1) != 1 {
+			fail(ws,.GPU)
+			return nil
+		}
 	}
-	key := b.ws.dec_keys[b.spec_index]
-	arg := 1 if clip_nonempty else 0
-	fx := dec.apply(&b.ws.st, dec.Input{op = .Draw, id = key, arg = arg})
-	if fx.pin == 0 {
-		return nil
-	}
-	s.serial = fx.pin
-	s.active = true
-	s.phys = phys
+	fx := dec.apply(&ws.st, .draw, key, 1, res.inc, 0)
+	if fx.limit {fail(ws,.Limit)}
+	if fx.pin == 0 {return nil}
+	s.serial, s.incarnation, s.sequence = fx.pin, res.inc, res.seq
+	s.active, s.phys, s.box = true, phys, b
 	b.lease_debt += 1
 	return s
 }
 
+// host_complete validates the incarnation before publishing Success or
+// Failure. Discard includes synchronous append refusal inside canvas_custom.
+ticket_observation :: proc(b: ^Pane_Box, s: ^Ticket_Slot) -> sw.Retirement {
+	ws := b.ws
+	if !s.active || ws.app == nil || s.box != b || s.phys < 0 || s.phys >= len(b.slots) ||
+	   s != &b.slots[s.phys] || ws.boxes[b.spec_index] != b {return .Pending}
+	h := &ws.app.host
+	slot := &h.slots[s.phys]
+	if !slot.live || slot.meta.seq != s.sequence || slot.inc != s.incarnation {return .Pending}
+	lc := h.lc.slots[s.phys]
+	if slot.sub {
+		if lc.state != .Free {return .Pending}
+		return slot.retiring
+	}
+	if ws.frame.valid && ws.frame.seq == s.sequence &&
+	   ((lc.state == .Reserved && lc.inc == s.incarnation) || slot.retiring == .Discard) {
+		return .Discard
+	}
+	return .Pending
+}
+
 ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
-	if s == nil || !s.active {
-		return
-	}
+	if s == nil || !s.active {return}
 	key := b.ws.dec_keys[b.spec_index]
-	fx := dec.apply(&b.ws.st, dec.Input{op = .Finish, id = key, arg = int(s.serial)})
-	if fx.done == 1 {
-		b.lease_debt -= 1
-	}
-	if fx.release == key {
-		b.releasable = true
-	}
-	s.active = false
-	s.serial = 0
+	outcome := ticket_observation(b,s)
+	fx := dec.apply(&b.ws.st,.retire,key,i128(s.serial),s.incarnation,u64(outcome))
+	if fx.done != 1 {fail(b.ws,.GPU); return}
+	b.lease_debt -= 1
+	if fx.release == key {b.releasable = true}
+	s.active, s.serial = false, 0
 }
 
 paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {

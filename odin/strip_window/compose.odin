@@ -101,6 +101,7 @@ host_begin_attempt :: proc(h: ^Host, now: u64, seq: u32, m: Metrics_In) -> (a: A
 		slot_retire(h, i) // never expected: an unretired list in a free slot
 	}
 	h.slots[i].live = true
+	h.slots[i].inc = h.lc.slots[i].inc
 	h.slots[i].meta = Frame_Meta {
 		seq = seq,
 	}
@@ -172,8 +173,10 @@ host_encode_failed :: proc(h: ^Host, idx: int) {
 
 // Retires everything a slot's list retains: custom operations (retire exactly once), cache
 // pins, then clears the list for reuse.
-slot_retire :: proc(h: ^Host, i: int) {
+slot_retire :: proc(h: ^Host, i: int, outcome: Retirement = .Discard) {
 	s := &h.slots[i]
+	s.retiring = outcome
+	defer s.retiring = .Pending
 	for k in 0 ..< len(s.list.customs) {
 		rec := s.list.customs[k]
 		rec.op.retire(rec.op.user)
@@ -204,7 +207,7 @@ host_complete :: proc(h: ^Host, idx: int, inc: u64, ok: bool) -> Complete_Result
 			h.cnt.commits += 1
 		}
 		h.cnt.completions += 1
-		slot_retire(h, idx)
+		slot_retire(h, idx, .Success if ok else .Failure)
 		if !ok {
 			host_fail(h)
 		}

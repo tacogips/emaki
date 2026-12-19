@@ -15,6 +15,8 @@ Pane :: struct {
 	issued:  u64,
 	retired: u64,
 	freed:   bool,
+	x_inc, y_inc: u64,
+	permitted, ime_pinned, bridge_gone: bool,
 }
 
 State :: struct {
@@ -22,6 +24,12 @@ State :: struct {
 	selected: u64,
 	active:   bool,
 	held:     u64,
+	token, offered, offer_token, last_token: u64,
+	press, last_press, interval: u64,
+	terminated, stopped: bool,
+	authorization, callback_borrow: Authority,
+	queue: [65]Terminal,
+	count: int,
 }
 
 Op :: enum u8 {
@@ -87,12 +95,12 @@ init :: proc(panes: []Pane, keys: []u64, selected: u64) -> State {
 	for &p, i in panes {
 		p = Pane{key = keys[i], live = true}
 	}
-	return State{panes = panes, selected = selected, active = true}
+	return State{panes = panes, selected = selected, active = true, interval = 1}
 }
 
 // snapshot is a value copy for replay comparison.
 snapshot :: proc(s: ^State) -> State {
-	out := State{selected = s.selected, active = s.active, held = s.held}
+	out := s^
 	if s.panes != nil {
 		out.panes = make([]Pane, len(s.panes))
 		copy(out.panes, s.panes)
@@ -195,7 +203,7 @@ change :: proc(p: Pane, o: Op, n: int) -> Pane {
 
 // apply is the one transition shared by production and replay. It mutates
 // st in place and returns the effects the model derives from (prior, next).
-apply :: proc(st: ^State, inp: Input) -> Effects {
+apply_short :: proc(st: ^State, inp: Input) -> Effects {
 	o, i, n := inp.op, inp.id, inp.arg
 	if o == .Tier && (n < 0 || n > 2) {
 		return QUIET

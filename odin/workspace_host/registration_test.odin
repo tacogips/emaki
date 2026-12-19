@@ -16,13 +16,20 @@ visibility_matches_decision :: proc(t: ^testing.T) {
 	defer testing.expect_value(t, destroy(&ws), Error.None)
 	b := ws.boxes[0]
 	b.host_id = 42
-	for tier in ([3]sw.Tier{.Active,.Overscan,.Offscreen}) {
+	app: sw.App
+	ws.app = &app
+	for tier,i in ([3]sw.Tier{.Active,.Overscan,.Offscreen}) {
 		pane_visibility(42,b,tier)
 		row := dec.pane_of(&ws.st,1)
 		testing.expect_value(t,row.tier,2 if tier == .Active else 1 if tier == .Overscan else 0)
+		reserve_fixture(&ws,0,u64(i+1))
 		token := ticket_pin(b,0,true)
 		testing.expect(t,(token != nil) == (tier != .Offscreen))
-		if token != nil {ticket_finish(b,token)}
+		if token != nil {
+			testing.expect_value(t,ticket_observation(b,token),sw.Retirement.Discard)
+			ticket_finish(b,token)
+			testing.expect(t,ticket_pin(b,0,true) == nil)
+		}
 	}
 	testing.expect_value(t,b.lease_debt,0)
 }

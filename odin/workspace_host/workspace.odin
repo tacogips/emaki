@@ -255,6 +255,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 	}
 	sel: u64 = 1 if len(specs) > 0 else 0
 	ws.st = dec.init(ws.dec_storage[:len(specs)], ws.dec_keys[:len(specs)], sel)
+	for &p, i in ws.st.panes {p.bridge_gone = specs[i].kind != .Rich}
 	ws.modal_ok = true
 	// Initial focus choice (before any driver cycles).
 	if len(specs) > 0 {

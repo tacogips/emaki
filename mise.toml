@@ -1874,6 +1874,11 @@ actual = {p.name.removesuffix(".itf.json") for p in traces.glob("*.itf.json") if
 if len(expected) < 43 or actual != expected:
     raise SystemExit(f"workspace scenarios {len(expected)}, missing {expected - actual}, extra {actual - expected}")
 PY
+export RAVEN_RUNNER="$p/replay"
+.raven/raven quint replay "$d"/*.itf.json
+.raven/raven quint test "$p/workspace.qnt" safe 100 60 12345
+odin build "$p/replay" -vet -out:"$d/replay"
+python -B tests/workspace_replay.py "$d"
 for package in decision consumer/options diagram_pane . consumer; do
   odin test "$p/$package" -collection:emaki=odin -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-${package##*/}"
 done
