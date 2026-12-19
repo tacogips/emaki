@@ -140,3 +140,52 @@ strip_title_busy_rollback :: proc(t: ^testing.T) {
 		testing.expect(t,b.lease_debt == 0 && sw.tc_pin_count(&h.cache) == 0)
 	}
 }
+
+import "core:mem"
+
+// Count a successful cold composition first, then refuse each allocation
+// in a new host so a warmed list or text cache cannot bypass the fault.
+@(test)
+cold_composition_failure_sweep :: proc(t: ^testing.T) {
+	count := 0
+	for n := 0; n <= count; n += 1 {
+		ws: Workspace
+		app: sw.App
+		specs := [?]Pane_Spec{{kind=.Draw,title="Title",width=strip.proportion(1,2)}}
+		if !testing.expect_value(t,init(&ws,{},specs[:]),Error.None) {return}
+		f := Fault_Allocator{backing=context.allocator}
+		a := mem.Allocator{procedure=fault_allocate,data=&f}
+		p := Title_Probe{ws=&ws}
+		h := &app.host
+		env := sw.Env{text={user=&p,make=title_make,destroy=test_drop_text}}
+		if !testing.expect_value(t,sw.host_init(h,env,strip_config(),a),sw.Host_Status.Ok) {return}
+		defer drop_pointer_fixture(t,&ws,&app)
+		m := sw.Metrics_In{width=960,height=600,scale=1,pixel_w=960,pixel_h=600,revision=1}
+		sw.host_resize(h,m,0)
+		if !testing.expect(t,attach(&ws,&app,0) == .None) {return}
+		b := ws.boxes[0]
+		h.recs[0].ops.draw = title_draw
+		sw.host_focus(h,true,0)
+		ws.have_metrics = true
+		ws.frame = {valid=true,seq=2,slot=-1}
+		f.calls,f.fail_at = 0,n
+		attempt,idx := sw.host_begin_attempt(h,2,2,m)
+		f.fail_at = 0
+		if n == 0 {
+			count = f.calls
+			testing.expect(t,count > 0 && p.title_saw_ticket && p.recorded == 1)
+			if !testing.expect_value(t,attempt,sw.Attempt.Go) {return}
+			testing.expect(t,sw.host_encoded(h,idx))
+			sw.host_end_attempt(h,2)
+			sw.host_reconcile(h,2)
+			testing.expect_value(t,sw.host_complete(h,idx,h.lc.slots[idx].inc,true),sw.Complete_Result.Done)
+		} else {
+			testing.expect(t,f.calls >= n)
+			testing.expect_value(t,attempt,sw.Attempt.Failed)
+			testing.expect(t,idx == -1 && !h.hits_ok && h.failed && h.lc.created == 0)
+		}
+		frame_end(&ws)
+		testing.expect(t,!h.busy && b.lease_debt == 0 && sw.lc_occupied(&h.lc) == 0)
+		testing.expect(t,sw.tc_pin_count(&h.cache) == 0 && ws.published == (n == 0))
+	}
+}
