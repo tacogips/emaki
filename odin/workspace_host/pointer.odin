@@ -12,11 +12,13 @@ Pointer_Call :: struct {
 	clip: dec.Rect,
 	phase: sw.Pointer_Phase,
 	borrow: dec.Authority,
+	cancel: sw.Cancel_Receipt,
 }
 
 Pointer_State :: struct {
 	call: Pointer_Call,
 	lifecycle_borrow: dec.Authority,
+	prepared, lifecycle_return: sw.Cancel_Receipt,
 	driving, draining: bool,
 	ups: [64]sw.Pointer_In,
 }
@@ -38,7 +40,8 @@ validate_held_capture :: proc(ws: ^Workspace) -> bool {
 	if b == nil || ws.app == nil {return false}
 	h := &ws.app.host
 	cap := h.child_cap
-	return h.owner == h && cap.active && cap.id == b.host_id && cap.button == .Left &&
+	i := sw.find_rec(h,b.host_id)
+	return h.owner == h && i >= 0 && h.recs[i].user == b && cap.active && cap.id == b.host_id && cap.button == .Left &&
 	       b.registered && cap.token != 0 && cap.token == ws.st.token &&
 	       b.capture_token == cap.token && b.capture_interval == ws.st.interval
 }
@@ -74,6 +77,10 @@ begin_pointer :: proc(ws: ^Workspace, p: sw.Pointer_In) {
 
 finish_pointer :: proc(ws: ^Workspace) {
 	call := ws.pointer.call
+	if call.cancel.source != .None {
+		h := &ws.app.host
+		if h.busy || h.leaving != 0 || h.cancel_returned != call.cancel {fail(ws,.Component);return}
+	}
 	ws.pointer.call = {}
 	if call.press != 0 {_ = dec.apply(&ws.st,.endPress,0,0,call.press,0)}
 	if call.borrow.kind != 0 {
@@ -119,7 +126,11 @@ settle_revocation :: proc(ws: ^Workspace, now: u64) {
 	h := &ws.app.host
 	cap := h.child_cap
 	ws.pointer.call = {key=a.key,id=cap.id,token=a.token,interval=a.interval}
-	if h.owner == h && cap.token == a.token && capture_key(ws,cap) == a.key && sw.host_enter(h) {
+	b := box_of_key(ws,a.key)
+	i := sw.find_rec(h,cap.id)
+	if h.owner == h && b != nil && i >= 0 && h.recs[i].user == b &&
+	   cap.token == a.token && b.capture_token == a.token && b.capture_interval == a.interval &&
+	   capture_key(ws,cap) == a.key && sw.host_enter(h) {
 		sw.host_cancel_child(h)
 		sw.host_leave(h,now)
 	}
@@ -130,18 +141,22 @@ settle_revocation :: proc(ws: ^Workspace, now: u64) {
 drain_pointer :: proc(ws: ^Workspace, now: u64) {
 	if ws.app == nil || ws.pointer.driving || ws.pointer.draining {return}
 	h := &ws.app.host
-	if h.busy {return}
+	if h.busy || h.leaving != 0 {return}
 	ws.pointer.draining = true
 	defer ws.pointer.draining = false
 	// Closing stops input, but still owes the terminal callback its unwind.
 	if a := ws.pointer.lifecycle_borrow; a.kind != 0 {
 		b := box_of_key(ws,a.key)
-		if h.canceling.active || h.child_cap.active || b == nil ||
+		receipt := ws.pointer.lifecycle_return
+		if receipt.source == .None || h.cancel_returned != receipt ||
+		   h.canceling.active || h.child_cap.active || b == nil ||
+		   receipt.capture.id != b.host_id || receipt.capture.token != a.token ||
 		   a != ws.st.callback_borrow || b.capture_interval != a.interval || b.capture_token != 0 {
 			fail(ws,.Component)
 			return
 		}
 		ws.pointer.lifecycle_borrow = {}
+		ws.pointer.lifecycle_return = {}
 		unwind_callback(b,0,a)
 	}
 	settle_revocation(ws,now)

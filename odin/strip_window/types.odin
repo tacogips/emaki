@@ -127,6 +127,8 @@ Draw_Status :: enum u8 {
 // Typed callbacks of one registered pane. Every callback receives the controller ID and the
 // registration userdata. A nil procedure means the capability is absent.
 Pane_Ops :: struct {
+	// Inspect the still-installed capture before the strip revokes it.
+	before_cancel: proc(id: Pane_Id, user: rawptr, receipt: Cancel_Receipt),
 	visibility: proc(id: Pane_Id, user: rawptr, tier: Tier),
 	layout:     proc(id: Pane_Id, user: rawptr, p: Placement),
 	draw:       proc(id: Pane_Id, user: rawptr, p: Placement, c: ^Canvas) -> Draw_Status,

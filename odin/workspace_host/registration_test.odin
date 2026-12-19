@@ -431,7 +431,11 @@ revoke_during_move :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.
 		h.canceling, h.cancel_loss = saved, true
 		loss := pane_event(id, user, event)
 		h.cancel_loss = false
-		p.protected = p.protected && !absent.handled && !loss.handled && b.doc_drag &&
+		source := h.cancel_current.source
+		h.cancel_current.source = .Pan
+		wrong := pane_event(id,user,event)
+		h.cancel_current.source = source
+		p.protected = p.protected && !wrong.handled && !absent.handled && !loss.handled && b.doc_drag &&
 		              ws.st.authorization == a && saved.id == id && saved.token == ev.token
 		reply := pane_event(id, user, event)
 		p.settled = reply.handled && !b.doc_drag && ws.st.callback_borrow == a &&
@@ -472,4 +476,74 @@ document_move_revocation :: proc(t: ^testing.T) {
 			testing.expect(t, !ws.failed && !dec.blocked(&ws.st) && !b.doc_drag && b.capture_token == 0)
 		}
 	}
+}
+
+@(test)
+document_remove_owns_cancel :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	h,b := &app.host,ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+	cap := h.child_cap
+	// A busy unrelated call cannot mint a cancellation from the saved token.
+	if !testing.expect(t,sw.host_enter(h)) {return}
+	h.child_cap,h.canceling = {},cap
+	reply := pane_event(b.host_id,b,sw.Cancel_Event{token=cap.token})
+	h.child_cap,h.canceling = cap,{}
+	sw.host_leave(h,2)
+	testing.expect(t,!reply.handled && b.doc_drag && validate_held_capture(&ws) && ws.st.held == 1)
+	if !testing.expect_value(t,sw.host_close_pane(h,cap.id,3),sw.Host_Status.Ok) {return}
+	receipt := h.cancel_returned
+	testing.expect(t,receipt.source == .Remove && receipt.capture == cap && receipt.serial == 1)
+	testing.expect(t,!b.doc_drag && b.dead && !b.destroyed && ws.st.callback_borrow.kind == 7)
+	testing.expect(t,ws.pointer.lifecycle_return == receipt && ws.st.held == 0)
+	drain_pointer(&ws,4)
+	testing.expect(t,!ws.failed && !dec.blocked(&ws.st) && h.cnt.child_cancels == 1)
+}
+
+@(test)
+document_offscreen_revocation :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	h,b := &app.host,ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+	cap := h.child_cap
+	if !testing.expect(t,sw.host_enter(h)) {return}
+	pane_visibility(b.host_id,b,.Offscreen)
+	drain_pointer(&ws,2)
+	testing.expect(t,ws.st.authorization.kind == 7 && h.child_cap == cap && b.doc_drag)
+	sw.host_leave(h,2)
+	drain_pointer(&ws,3)
+	testing.expect(t,h.cancel_returned.source == .Revoke && h.cancel_returned.capture == cap)
+	testing.expect(t,!ws.failed && !b.doc_drag && !dec.blocked(&ws.st) && !h.child_cap.active)
+}
+
+@(test)
+document_stale_cancel_return :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	h,b := &app.host,ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+	if !testing.expect(t,sw.host_enter(h)) {return}
+	sw.host_focus(h,false,2)
+	testing.expect(t,h.pend_blur && h.child_cap.active && b.doc_drag)
+	sw.host_leave(h,2)
+	saved := h.cancel_returned
+	a := ws.st.callback_borrow
+	testing.expect(t,!h.busy && h.leaving == 0 && saved.source == .Blur && a.kind == 7)
+	h.cancel_returned.serial -= 1
+	drain_pointer(&ws,3)
+	testing.expect(t,ws.failed && ws.first_err == .Component && ws.st.callback_borrow == a)
+	h.cancel_returned = saved
+	drain_pointer(&ws,4)
+	testing.expect(t,!dec.blocked(&ws.st) && ws.pointer.lifecycle_return == sw.Cancel_Receipt{})
 }
