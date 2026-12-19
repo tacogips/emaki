@@ -148,3 +148,20 @@ suspend_and_reject_before_strip :: proc(t: ^testing.T) {
 		testing.expect(t,!valid && !suspended)
 	}
 }
+
+// A suspended surface is distinct from malformed negative dimensions, and a
+// valid sample must become usable again after either kind of rejected sample.
+@(test)
+metrics_zero_negative_and_recovery :: proc(t: ^testing.T) {
+	base := win.Metrics{width=640, height=480, pixel_w=1280, pixel_h=960, scale=2, revision=1}
+	zero := base
+	zero.pixel_w = 0
+	ok, suspended := validate_window_metrics(zero)
+	testing.expect(t, !ok && suspended)
+	negative := base
+	negative.pixel_h = -1
+	ok, suspended = validate_window_metrics(negative)
+	testing.expect(t, !ok && !suspended)
+	ok, suspended = validate_window_metrics(base)
+	testing.expect(t, ok && !suspended)
+}

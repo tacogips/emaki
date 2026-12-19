@@ -102,6 +102,12 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 			workspace_resize(w,user,frame.metrics)
 			return suspended && sw.host_defer_frame(h)
 		}
+		// A drawable can arrive before its resize callback. Revoke capture
+		// through the same transition before strip metrics can cancel it.
+		if !ws.have_metrics || ws.metrics != frame.metrics {
+			workspace_resize(w,user,frame.metrics)
+			if ws.failed || ws.closed {return false}
+		}
 	}
 	if ws.frame.valid || has_ime_pin(ws) || frame.metrics.revision < ws.metrics_revision {
 		if frame.metrics.revision < ws.metrics_revision {ws.published = false}
