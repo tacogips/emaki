@@ -139,21 +139,24 @@ drain_pointer :: proc(ws: ^Workspace, now: u64) {
 }
 
 // Both native and offscreen drivers enter here, including nested releases.
-route_pointer :: proc(ws: ^Workspace, p: sw.Pointer_In, now: u64, raw := 0) -> bool {
+route_pointer :: proc(ws: ^Workspace, p: sw.Pointer_In, now: u64, raw := 0, lost_primary := false) -> bool {
 	if ws.app == nil || ws.closed || ws.failed || !ws.st.active {return false}
 	h := &ws.app.host
 	valid := finite64(p.pos.x) && finite64(p.pos.y)
-	if p.phase == .Up || !valid || (p.phase == .Move && !p.any_button && h.child_cap.active) {
-		queue_terminal(ws,p,raw if valid && p.phase == .Up else -1,!valid || p.phase != .Up)
+	// A valid Down can still arbitrate a strip gesture after primary loss.
+	// Keep its child disposition fixed even if draining clears the old owner.
+	recovery := lost_primary && h.child_cap.active
+	if p.phase == .Up || !valid || recovery || (p.phase == .Move && !p.any_button && h.child_cap.active) {
+		queue_terminal(ws,p,raw if valid && p.phase == .Up else -1,lost_primary || !valid || p.phase != .Up)
 		drain_pointer(ws,now)
-		return true
+		if !valid || p.phase != .Down {return true}
 	}
 	if h.busy || ws.pointer.driving || ws.pointer.draining {return false}
 	drain_pointer(ws,now)
 	if ws.failed || ws.closed || dec.blocked(&ws.st) {return false}
 	if p.phase == .Move && h.child_cap.active && p.button != h.child_cap.button {return false}
 	ws.pointer.driving = true
-	begin_pointer(ws,p)
+	if !recovery {begin_pointer(ws,p)}
 	handled := false
 	if !ws.failed {handled = sw.host_pointer(h,p,now)}
 	finish_pointer(ws)

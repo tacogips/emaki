@@ -115,8 +115,20 @@ stroke_and_cancel :: proc(t: ^testing.T) {
 	drain_pointer(&ws,8)
 	testing.expect(t,h.cnt.inputs == before+64 && ws.st.count == 0 && !h.child_cap.active)
 	testing.expect(t,len(drawing.shapes(&b.doc)) == count+1 && !ws.failed)
+	// A replacement press reaches the strip exactly once but may not
+	// start a second child stroke, including after a synchronous loss drain.
+	for lost,i in ([2]bool{false,true}) {
+		token := u64(4+2*i)
+		if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=token,click_count=1},9)) {return}
+		press,inputs,cancels := ws.st.last_press,h.cnt.inputs,h.cnt.child_cancels
+		_ = route_pointer(&ws,{phase=.Down,pos=at,token=token+1,click_count=1},9,0,lost)
+		testing.expect(t,h.cnt.inputs == inputs+1 && h.cnt.child_cancels == cancels+1)
+		testing.expect(t,ws.st.last_press == press && ws.st.held == 0 && !h.child_cap.active)
+		_ = route_pointer(&ws,{phase=.Up,pos=at},9)
+		testing.expect(t,len(drawing.shapes(&b.doc)) == count+1 && !ws.failed)
+	}
 	// Withholding the real Up callback expires the scope and aborts the stroke.
-	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=4,click_count=1},9)) {return}
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=8,click_count=1},9)) {return}
 	h.recs[0].ops.event = nil
 	_ = route_pointer(&ws,{phase=.Up,pos=at+{100,90}},10)
 	testing.expect(t,ws.failed && ws.first_err == .Component && ws.st.stopped)
