@@ -91,6 +91,11 @@ document_cancel_during_close :: proc(t: ^testing.T) {
 				testing.expect(t,!h.busy && !h.child_cap.active && b.doc_drag == withheld)
 				testing.expect(t,ws.st.callback_borrow.kind == (0 if withheld else 7))
 				testing.expect(t,ws.st.authorization.kind == (7 if withheld else 0))
+				if withheld {
+					receipt := h.cancel_returned
+					testing.expect(t, receipt.source == .Close && receipt.capture.token == b.capture_token)
+					testing.expect(t, ws.pointer.prepared == receipt && receipt.serial > 0)
+				}
 				drain_pointer(&ws,3)
 			} else {
 				close(&ws)
