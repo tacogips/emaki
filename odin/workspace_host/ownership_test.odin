@@ -101,9 +101,30 @@ physical_slots_retire_once_after_close :: proc(t: ^testing.T) {
 	testing.expect(t, ws.dec_storage[0].retired == 2 && ws.dec_storage[0].freed)
 }
 
-Fault_Allocator :: struct { backing: mem.Allocator, calls, fail_at: int }
+Fault_Allocator :: struct {
+	backing: mem.Allocator,
+	calls, fail_at: int,
+	watch: ^Pane_Box,
+	content: rawptr,
+	content_frees: int,
+	box_frees, retired_payloads: int,
+}
 fault_allocate :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
 	f := (^Fault_Allocator)(data)
+	if mode == .Free && f.content != nil && old_memory == f.content {f.content_frees += 1}
+	if mode == .Free && f.watch != nil && old_memory == f.watch {
+		// Inspect the registered box while the backing allocator still owns it.
+		// Count a second free without dereferencing the stale address.
+		f.box_frees += 1
+		if f.box_frees == 1 {
+			b := f.watch
+			if b.destroyed && b.ws.boxes[b.spec_index] == nil && b.ws.destroys == 1 &&
+			   !b.code_ready && !b.panel_ready && !b.panel.ready && !b.bridge_up && !b.session_attached &&
+			   (f.content == nil || f.content_frees == 1) {
+				f.retired_payloads += 1
+			}
+		}
+	}
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		f.calls += 1
@@ -375,11 +396,19 @@ registered_edit_failure_sweep :: proc(t: ^testing.T) {
 			app: sw.App
 			f := Fault_Allocator{backing=context.allocator}
 			a := mem.Allocator{procedure=fault_allocate,data=&f}
-			defer drop_pointer_fixture(t,&ws,&app)
+			defer {
+				drop_pointer_fixture(t,&ws,&app)
+				testing.expect_value(t,f.retired_payloads,1)
+				testing.expect_value(t,f.box_frees,1)
+			}
 			if !pointer_fixture(t,&ws,&app,kind,a) {return}
 			b := ws.boxes[0]
 			ws.metrics = {width=960,height=600,scale=1,pixel_w=960,pixel_h=600,revision=1}
 			if kind == .Rich && !testing.expect(t,rich_configure(b,b.placement)) {return}
+			f.watch = b
+			before := ed.engine_text(&b.eng) if kind == .Code else re.state(&b.panel).content.text
+			testing.expect_value(t,before,"")
+			testing.expect(t,b.code_ready if kind == .Code else b.panel_ready)
 			text :: "編集中"
 			f.calls,f.fail_at = 0,n
 			handled := sw.host_key(&app.host,{code=7,text=text},2)
