@@ -104,6 +104,7 @@ Expected :: struct {
 
 State :: struct {
 	unknown_order, unknown_hover: bool,
+	grip_hit: bool, // first-click query before a down changes capture
 	last_target: int, // last pointer input, never read from expected state
 	view:     ^bi.View,
 	ready:    bool,
@@ -626,6 +627,7 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		case "move":
 			kind = .Move
 		case "down":
+			s.grip_hit = bi.view_grip_at(s.view, x, y)
 			kind = .Down
 		case "drag":
 			kind = .Drag
@@ -800,6 +802,11 @@ compare :: proc(s: ^State, e: Expected, diffs: ^[dynamic]q.Field_Diff) -> bool {
 	}
 	ok = compare_st(diffs, "st", e.st, snap) && ok
 	ok = compare_st(diffs, "pre", e.pre, s.pre) && ok
+	if s.op == "down" {
+		// Quint rtDown emits Drag_Started (5) only for an idle, live grip.
+		starts_drag := e.effs.n == 1 && e.effs.items[0].k == 5
+		ok = q.check_field(diffs, "first_mouse.grip", starts_drag, s.grip_hit) && ok
+	}
 	ok = compare_effs(diffs, e.effs, s.effs) && ok
 	ok = q.check_field(diffs, "cons", e.cons, s.cons) && ok
 	ok = q.check_field(diffs, "stat", e.stat, s.stat) && ok

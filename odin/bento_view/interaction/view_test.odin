@@ -594,6 +594,27 @@ test_screen_hit_follows_scroll :: proc(t: ^testing.T) {
 // Grid integration
 
 @(test)
+test_activating_click_requires_current_idle_grip :: proc(t: ^testing.T) {
+	v: View
+	defer view_destroy(&v)
+	testing.expect(t, !view_grip_at(&v, 0, 0))
+	fx_view(t, &v, 100, FX_METRICS)
+	grip, ok := view_slot_rect(&v, grip_key(1))
+	if !testing.expect(t, ok) {return}
+	gx, gy := rect_center(grip)
+	rev := v.visual_rev
+	testing.expect(t, view_grip_at(&v, f64(gx), f64(gy)))
+	testing.expect(t, !view_grip_at(&v, 200, 240))
+	testing.expect(t, !view_grip_at(&v, -1, -1))
+	testing.expect(t, v.capture.kind == .Idle && v.visual_rev == rev)
+	v.stamp_valid = false
+	testing.expect(t, !view_grip_at(&v, f64(gx), f64(gy)) && !v.stamp_valid)
+	_ = ptr(&v, .Down, gx, gy)
+	testing.expect(t, v.capture.kind == .Pointer_Drag)
+	testing.expect(t, !view_grip_at(&v, f64(gx), f64(gy)))
+}
+
+@(test)
 test_pointer_drag_commit_reorders :: proc(t: ^testing.T) {
 	v: View
 	defer view_destroy(&v)

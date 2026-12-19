@@ -28,6 +28,7 @@ main :: proc() {
 	hooks := window.Hooks {
 		init    = host_init,
 		resize  = host_resize,
+		first_mouse = host_first_mouse,
 		pointer = host_pointer,
 		scroll  = host_scroll,
 		key     = host_key,

@@ -432,6 +432,17 @@ find_slot :: proc(v: ^View, k: Key) -> (s: ^Slot, ok: bool) {
 	return nil, false
 }
 
+// A first-click query must not rebuild layout, advance a revision, or
+// arm controls. Require the same clipped, topmost grip used by pointer_down.
+view_grip_at :: proc(v: ^View, x, y: f64) -> bool {
+	if v == nil || !v.ready || !v.have_metrics || v.suspended || !v.stamp_valid ||
+	   v.capture.kind != .Idle || !coord_ok(x, y) || current_stamp(v) != v.stamp {
+		return false
+	}
+	h := hit_test(v, f32(x), f32(y))
+	return h.ok && h.enabled && h.kind == .Grip
+}
+
 // view_slot_rect is the screen rectangle of a live interactive key. Tests and hosts use it
 // to aim synthetic events; production routing never reads it back.
 view_slot_rect :: proc(v: ^View, k: Key) -> (r: Rect, ok: bool) {

@@ -463,6 +463,13 @@ host_resize :: proc(w: ^window.Window, user: rawptr, m: window.Metrics) {
 	app_after(a, out)
 }
 
+host_first_mouse :: proc(w: ^window.Window, user: rawptr, x, y: f64) -> bool {
+	a := (^App)(user)
+	return a != nil && a.win == w && !a.close_asked && !a.busy && !a.in_draw &&
+	       a.view_ready && a.have_metrics && a.encoded > 0 && a.rendered_rev == a.metrics.revision &&
+	       bi.view_grip_at(&a.view, x, y)
+}
+
 host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 	a := (^App)(user)
 	if a.close_asked {

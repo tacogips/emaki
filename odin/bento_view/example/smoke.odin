@@ -1,9 +1,8 @@
 #+build darwin
 package main
 
-// Deterministic finite --smoke script. Every step is injected from the service timer through
-// the same adapter entry points native events use (so effects reach the host exactly as in
-// the GUI), then waits for one newly encoded frame through the real painter before the next
+// Deterministic finite --smoke script. The timer delivers pointer drags through NSWindow
+// and other inputs through the adapter. It waits for one newly encoded frame before the next
 // step. Each interaction asserts its own observable effect right after the injection. The run
 // ends only after the resized frame completed and the window reports a settled GPU state; the
 // verdict is computed in main from the window result and the script state.
@@ -58,6 +57,13 @@ Smoke :: struct {
 
 smoke_begin :: proc(a: ^App) {
 	a.smoke_state = Smoke{step = .Boot, started_ns = now_ns()}
+}
+
+// Drag scenarios must cross the AppKit hit test and capture boundary.
+@(private = "file")
+routed_pointer :: proc(a: ^App, kind: window.Pointer_Kind, x, y: f64) {
+	sent := window.send_synthetic_mouse(a.win, kind, x, y, through_window = true)
+	_ = require(a, sent, "could not send a window mouse event")
 }
 
 @(private = "file")
@@ -324,15 +330,15 @@ smoke_tick :: proc(a: ^App) {
 		after: [PANEL_COUNT]u64
 		n0 := order_of(a, before[:])
 		committed := a.ad.committed
-		pointer(a, .Move, gx, gy)
-		pointer(a, .Down, gx, gy)
-		pointer(a, .Drag, (gx + tx) * 0.5, (gy + ty) * 0.5)
-		pointer(a, .Drag, tx, ty)
+		routed_pointer(a, .Move, gx, gy)
+		routed_pointer(a, .Down, gx, gy)
+		routed_pointer(a, .Drag, (gx + tx) * 0.5, (gy + ty) * 0.5)
+		routed_pointer(a, .Drag, tx, ty)
 		snap, sok = bi.view_snapshot(v)
 		if !expect(a, sok && snap.dragging && snap.has_target && snap.has_ghost, "a drag over a card must show a preview") {
 			return
 		}
-		pointer(a, .Up, -40, -40) // released outside the window content: cancel
+		routed_pointer(a, .Up, -40, -40) // released outside the window content: cancel
 		snap, sok = bi.view_snapshot(v)
 		n1 := order_of(a, after[:])
 		if !expect(a, sok && !snap.dragging && a.ad.committed == committed && n0 == n1 && before == after, "a cancelled drag must keep the order") {
@@ -353,11 +359,11 @@ smoke_tick :: proc(a: ^App) {
 		gx, gy := center(g) // slot rects are screen space
 		tx, ty := center(bi.rect_offset(t, snap.origin.x, snap.origin.y)) // cell rects are content space
 		before := a.ad.committed
-		pointer(a, .Move, gx, gy)
-		pointer(a, .Down, gx, gy)
-		pointer(a, .Drag, (gx + tx) * 0.5, (gy + ty) * 0.5)
-		pointer(a, .Drag, tx, ty)
-		pointer(a, .Up, tx, ty)
+		routed_pointer(a, .Move, gx, gy)
+		routed_pointer(a, .Down, gx, gy)
+		routed_pointer(a, .Drag, (gx + tx) * 0.5, (gy + ty) * 0.5)
+		routed_pointer(a, .Drag, tx, ty)
+		routed_pointer(a, .Up, tx, ty)
 		if !expect(a, a.ad.committed > before, "releasing a drag over a card must commit") {
 			return
 		}
