@@ -383,3 +383,26 @@ theorem projected_nonempty (x0 x1 w d : Nat) (hx : x0 < x1)
   exact Nat.lt_of_le_of_lt lo (Nat.lt_of_lt_of_le strict hi)
 
 end Emaki.PdfReader
+
+namespace Emaki.PdfReader
+-- Coordinates in ordered discrete units. The last representable coordinate
+-- of this page is strictly below the next slot, including for a zero viewport.
+def resumeY (top last limit candidate : Nat) : Nat :=
+  max top (min last (min limit candidate))
+
+theorem resume_stays_on_page (top last next limit candidate : Nat)
+    (valid : top ≤ last) (boundary : last < next) :
+    top ≤ resumeY top last limit candidate ∧ resumeY top last limit candidate < next := by
+  unfold resumeY
+  omega
+
+theorem resume_exact (top last limit y : Nat) (lo : top ≤ y)
+    (hi : y ≤ last) (fits : y ≤ limit) : resumeY top last limit y = y := by
+  unfold resumeY
+  omega
+
+theorem resume_short_final_page (top last limit y : Nat) (short : limit ≤ top) :
+    resumeY top last limit y = top := by
+  unfold resumeY
+  omega
+end Emaki.PdfReader

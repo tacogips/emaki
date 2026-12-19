@@ -506,3 +506,37 @@ test_lasso_cancellation_rules :: proc(t: ^testing.T) {
 	testing.expect_value(t, reader_mouse_down(&r, at(0.1, 0.1)).err, Error.Released)
 	testing.expect(t, !reader_snapshot(&r).drag_active)
 }
+
+@(test)
+position_roundtrip :: proc(t: ^testing.T) {
+	e: Env
+	ok := env_init(t,&e,5)
+	defer env_destroy(t,&e)
+	if !ok {return}
+	r: Reader
+	if !new_reader(t,&e,&r,500) {return}
+	defer reader_release(&r)
+	reader_scroll(&r,-900.25,.Pixels)
+	pos,valid := reader_position(&r)
+	testing.expect(t,valid && pos == Position{1,100,84.25})
+	testing.expect(t,reader_go_to_page(&r,0))
+	testing.expect_value(t,reader_restore_position(&r,pos),Error.None)
+	testing.expect_value(t,reader_snapshot(&r).scroll_y,f32(900.25))
+	testing.expect_value(t,reader_set_zoom(&r,200),Error.None)
+	testing.expect(t,reader_go_to_page(&r,3))
+	testing.expect_value(t,reader_restore_position(&r,pos),Error.None)
+	testing.expect_value(t,reader_snapshot(&r).scroll_y,f32(1616+168.5))
+	for bad in ([4]Position{{5,100,0},{0,0,0},{1,401,0},{1,100,-1}}) {
+		testing.expect_value(t,reader_restore_position(&r,bad),Error.Bad_Input)
+		testing.expect_value(t,reader_snapshot(&r).scroll_y,f32(1616+168.5))
+	}
+	testing.expect_value(t,reader_set_zoom(&r,100),Error.None)
+	testing.expect_value(t,reader_restore_position(&r,{1,25,300}),Error.None)
+	y := reader_snapshot(&r).scroll_y
+	testing.expect(t,y < S2 && y > S2-1)
+	testing.expect_value(t,reader_set_layout(&r,.Single),Error.None)
+	testing.expect_value(t,reader_restore_position(&r,pos),Error.None)
+	testing.expect_value(t,reader_snapshot(&r).scroll_y,S1)
+	testing.expect_value(t,reader_set_range(&r,2,5),Error.None)
+	testing.expect_value(t,reader_restore_position(&r,pos),Error.Bad_Input)
+}
