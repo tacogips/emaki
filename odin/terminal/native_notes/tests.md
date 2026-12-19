@@ -4,7 +4,7 @@
 
 - `mise run verify:terminal-native` passed 98 Lean theorems, 14 named replays,
   100 generated replays and 1,000 random runs at depth 60.
-- `mise run test:terminal-native` passed 28 process, 27 view and 17 app
+- `mise run test:terminal-native` passed 28 process, 46 view and 17 app
   tests in both build modes, including 1× and 2× Metal readback.
 - The opt-in process suite passed 30 tests. `mise run smoke:terminal-native`
   passed Japanese IME, Hop, resize, drag, wheel and a settled completion frame.

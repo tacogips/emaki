@@ -50,7 +50,7 @@ the referenced suites.
 - [x] `crates/emaki-core/src/strip.rs` → [Odin](odin/strip/) · [Rust comparison](tests/strip_oracle/) · [tests](odin/strip/tests-r2.md) · [review](odin/strip/review-r2.md)
 - [x] `crates/emaki-core/src/strip/command_tests.rs` → [Odin](odin/strip/) · [Rust comparison](tests/strip_oracle/) · [tests](odin/strip/tests-r2.md) · [review](odin/strip/review-r2.md)
 - [x] `crates/emaki-core/src/strip/geometry.rs` → [Odin](odin/strip/) · [Rust comparison](tests/strip_oracle/) · [tests](odin/strip/tests-r2.md) · [review](odin/strip/review-r2.md)
-- [ ] `crates/emaki-core/src/term.rs`
+- [x] `crates/emaki-core/src/term.rs` → [Odin](odin/terminal/session.odin) · [tests](odin/terminal/tests.md) · [review](odin/terminal/parity-review.md)
 - [x] `crates/emaki-core/src/typography.rs` → [Odin](odin/typography/) · [tests](tests/typography_oracle/) · [review](odin/typography/review.md)
 - [x] `crates/emaki-core/src/vim.rs` → [Odin](odin/vim/) · [tests](tests/vim_oracle/) · [review](odin/vim/review.md)
 - [x] `crates/emaki-core/src/vim/motions.rs` → [Odin](odin/vim/) · [tests](tests/vim_oracle/) · [review](odin/vim/review.md)
@@ -171,7 +171,7 @@ the referenced suites.
   - Run `mise run verify:widgets`. Hosts supply a palette and handle activation and pointer intent. Selected buttons use the selection color at rest. Disabled buttons suppress input and halve fill and label alpha individually.
 - [ ] `crates/emaki-gpui/src/lib.rs`
 - [ ] `crates/emaki-gpui/src/main.rs`
-- [ ] `crates/emaki-gpui/src/term_view.rs`
+- [x] `crates/emaki-gpui/src/term_view.rs` → [Odin](odin/terminal/view/paint.odin) · [tests](odin/terminal/native_notes/tests.md) · [review](odin/terminal/parity-review.md)
 - [ ] `crates/emaki-gpui/tests/flowchart_library.rs`
 
 ## crates/emaki-markup
