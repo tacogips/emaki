@@ -492,6 +492,7 @@ class Gate:
             required = {f"{clip}: {case}" for clip in clips for case in (
                 "open", "frame count", "slots, times and pixels", "ends with EOF", "EOF is sticky")}
             required.update({
+                "B session: paused slot 1", "B session: resumed pixels", "B session: exact end",
                 "session: playback reaches Ended", "session: exact last slot 9", "session: joined",
                 "cancel: next reports cancellation", "cancel: interrupt signalled and released exactly once",
                 "cancel: latched token cancels the first read", "cancel: latched registration signalled and released once",

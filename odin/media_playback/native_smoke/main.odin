@@ -360,6 +360,61 @@ session_smoke :: proc(path: string) {
 	rich.store_destroy(&store)
 }
 
+// Reproducer: drive pause and play through the real session and rich row.
+// The independently decoded reference and release accounting are still needed.
+b_session_reproducer :: proc(path: string) {
+ store: rich.Rich_Store
+ rich.store_init(&store)
+ buf: rich.Text_Buffer
+ if rich.buffer_init(&buf, "x") != .None { return }
+ id, err := rich.append_element(&store, &buf, .Block, rich.Video{src = path}, rich.clamp_metrics(100, 60, 60))
+ if err != .None { rich.buffer_destroy(&buf); rich.store_destroy(&store); return }
+ s: mp.Session
+ if mp.session_init(&s, avfoundation.source(), rate_out(3), context.allocator) != .None { rich.buffer_destroy(&buf); rich.store_destroy(&store); return }
+ if mp.bind(&s, &store, id) == .None {
+  for _ in 0 ..< 4000 {
+   mp.pump(&s)
+   if mp.snapshot(&s).phase == .Idle { break }
+   time.sleep(5 * time.Millisecond)
+  }
+  check(mp.play(&s).kind == .OK, "B reproducer: play")
+  paused := false
+  for _ in 0 ..< 8000 {
+   mp.pump(&s)
+   f, st := mp.acquire_frame(&s)
+   if st.kind == .OK {
+    slot := f.slot
+    mp.release_frame(&f)
+    if slot == 1 {
+     paused = mp.pause(&s).kind == .OK
+     check(mp.play(&s).kind == .OK, "B reproducer: resume")
+     break
+    }
+   }
+   time.sleep(5 * time.Millisecond)
+  }
+  check(paused, "B reproducer: reached pause")
+  ended := false
+  for _ in 0 ..< 8000 {
+   mp.pump(&s)
+   f, st := mp.acquire_frame(&s)
+   if st.kind == .OK { mp.release_frame(&f) }
+   v, found := rich.playback(&store, id)
+   if found && v.state == .Ended { ended = true; break }
+   time.sleep(5 * time.Millisecond)
+  }
+  check(ended, "B reproducer: reached end")
+ }
+ mp.dispose(&s)
+ joined := false
+ for _ in 0 ..< 2000 {
+  if mp.join_destroy(&s).kind == .OK { joined = true; break }
+  time.sleep(5 * time.Millisecond)
+ }
+ check(joined, "B reproducer: joined")
+ if joined { rich.buffer_destroy(&buf); rich.store_destroy(&store) }
+}
+
 // ---------------------------------------------------------------------------
 
 main :: proc() {
@@ -425,6 +480,7 @@ main :: proc() {
 	rb := run_stream(src, b_path, b_info, 1, ident6, PERM_R0)
 	check(len(rb.got) == 5 && rb.got[0].slot == 1 && rb.got[0].pts == 333 && rb.got[4].slot == 5 && rb.got[4].pts == 1666, "B: resume at 333 ms through slot 5")
 	expect_run("B resume 1", rb, 1, 6)
+	b_session_reproducer(b_path)
 
 	// VFR clips mapped onto the 10 Hz grid.
 	v1_path := join(dir, "v1.mov")
