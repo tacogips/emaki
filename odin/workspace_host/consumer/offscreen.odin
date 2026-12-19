@@ -2,6 +2,8 @@
 package main
 
 import "core:fmt"
+import "core:os"
+import "core:time"
 import dh "emaki:document_host"
 import re "emaki:rich_editor"
 import di "emaki:diagram_input"
@@ -50,8 +52,18 @@ capture :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: u32, n
 	sw.host_end_attempt(h,now)
 	if gt.commit(&k) != .Ok {sw.host_reconcile(h,seq-1);return nil, false}
 	committed = true
-	st := gt.wait(&k)
-	for st == .Pending {st = gt.wait(&k)}
+	started := time.tick_now()
+	st := gt.poll(&k)
+	for st == .Pending {
+		if time.tick_since(started) >= 5*time.Second {
+			// A pending command still borrows stack-owned resources. End
+			// the isolated test process without unwinding their defers.
+			fmt.eprintfln("workspace GPU timeout at frame %d, slot %d",seq,idx)
+			os.exit(1)
+		}
+		time.sleep(100*time.Microsecond)
+		st = gt.poll(&k)
+	}
 	sw.host_reconcile(h,seq)
 	if sw.host_complete(h,idx,inc,st == .Ok) != .Done || st != .Ok {return nil, false}
 	if !sample {return nil, true}
@@ -161,6 +173,9 @@ verify_edit :: proc(ws: ^host.Workspace, f: ^gt.Fixture, b: ^host.Pane_Box, m: w
 	px,ok := capture(ws,f,m,seq^,now^)
 	defer delete(px)
 	if !ok || len(px) != len(before.px) {return false}
+	edited := before
+	edited.px = px
+	if !frame_guards(edited) {return false}
 	switch b.kind {
 	case .Code:
 		return changed_region(before,px,3,48,before.span-6,50,8)
@@ -174,9 +189,10 @@ verify_edit :: proc(ws: ^host.Workspace, f: ^gt.Fixture, b: ^host.Pane_Box, m: w
 		seq^ += 1
 		scrolled,drawn := capture(ws,f,m,seq^,now^)
 		defer delete(scrolled)
-		selected := before
-		selected.px = px
-		return drawn && changed_region(selected,scrolled,8,150,260,220,100)
+		if !drawn || len(scrolled) != len(px) {return false}
+		after_scroll := edited
+		after_scroll.px = scrolled
+		return frame_guards(after_scroll) && changed_region(edited,scrolled,8,150,260,220,100)
 	case .Rich:
 		return changed_region(before,px,3,48,240,65,10) &&
 		       sw.host_key(h,{code=6,text="z",mods={.Command}},now^) &&
