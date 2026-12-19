@@ -20,6 +20,18 @@ The example edits in memory. Closing the window discards changes.
 | Draw | Press 0 to select a shape or 1 to draw with the pen. |
 | Diagram | Hold Space and drag to pan, scroll to zoom, and press F to fit. |
 
+In Code, press Command-Shift-F to format the entire buffer. The host
+uses the filename to select Rust, TypeScript, JSON, Markdown or plain text.
+Command-Z restores the previous text and selection. Formatting an unchanged
+buffer creates no undo entry. Invalid JSON leaves the document untouched
+and shows a zero-based UTF-8 byte offset in the header when space permits.
+
+Code and Rich share Control-A/E for line boundaries, Control-B/F and
+Control-P/N for movement, Control-H/D for character deletion and Control-W
+for backward word deletion. Control-K and Control-U delete from the caret
+towards the end or start of the line. In Code these bindings apply while
+typing is enabled. Vim normal mode keeps its own bindings.
+
 The host maps Command-1 through Command-5 to the pane order above.
 The handler rejects repeats and suppresses focus changes during active
 Rich composition. The focused Rich pane attaches its native text session

@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_workspace_host
 
+import "core:fmt"
+import format "../format"
 import "../document"
 import "../readline"
 import ed "../editor"
@@ -14,6 +16,7 @@ code_shortcut :: proc(b: ^Pane_Box, ev: sw.Key_Event, clip: re.Clipboard) -> sw.
 	if ev.mods != {.Command} && ev.mods != {.Command,.Shift} {return {}}
 	key := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
 	shift := .Shift in ev.mods
+	if shift && key == 'f' {return code_format(b)}
 	if shift && key != 'z' {return {}}
 	e := &b.eng
 	read_only := ed.engine_is_read_only(e)
@@ -75,4 +78,34 @@ code_readline :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	if err != .None {fail(b.ws,.Component)}
 	if changed {ed.engine_scroll_to_caret(e)}
 	return {handled=true,damage=changed}
+}
+
+// Formatting observes the whole document. A diagnostic belongs to the
+// input revision only. Never replace malformed JSON with a partial result.
+code_format :: proc(b: ^Pane_Box) -> sw.Reply {
+	e := &b.eng
+	if ed.engine_is_read_only(e) {return {handled=true}}
+	src := ed.engine_text(e)
+	out,diag := format.format_document_checked(ed.engine_language(e),src,b.allocator)
+	defer format.output_destroy(&out)
+	was_visible := len(code_format_note(b)) > 0
+	b.format_note_len = 0
+	if diag.status != .None {
+		note := fmt.bprintf(b.format_note[:],"Byte %d · %s",diag.offset,diag.message)
+		b.format_note_len = len(note)
+		b.format_rev = ed.engine_revision(e)
+		return {handled=true,damage=true}
+	}
+	text := format.output_string(&out)
+	if text == src {return {handled=true,damage=was_visible}}
+	changed,err := ed.engine_apply_edit(e,{0,uint(len(src)),text},
+		document.selection_cursor(uint(len(text))),.Input_Type,true)
+	if err != .None {fail(b.ws,.Component)}
+	if changed {ed.engine_scroll_to_caret(e)}
+	return {handled=true,damage=changed}
+}
+
+code_format_note :: proc(b: ^Pane_Box) -> string {
+	if b.format_note_len == 0 || b.format_rev != ed.engine_revision(&b.eng) {return ""}
+	return string(b.format_note[:b.format_note_len])
 }

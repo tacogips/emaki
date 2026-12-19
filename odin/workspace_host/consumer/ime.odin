@@ -83,13 +83,13 @@ exercise_text_client :: proc(ws: ^host.Workspace,b: ^host.Pane_Box,now: u64) -> 
 
 // Send an NSEvent to the installed shortcut handler. One invocation is
 // permitted, and only for this view, selector and object.
-send_equivalent :: proc(ws: ^host.Workspace, code: u16, chars: string) -> bool {
+send_equivalent :: proc(ws: ^host.Workspace, code: u16, chars: string, shift := false) -> bool {
 	NS.scoped_autoreleasepool()
 	view := (^NS.Object)(ws.app.native.view)
 	text := test_string(chars)
 	event := intrinsics.objc_send(^NS.Object,(^NS.Object)(intrinsics.objc_find_class("NSEvent")),
 		"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
-		NS.UInteger(10),NS.Point{},NS.UInteger(1<<20),f64(0),
+		NS.UInteger(10),NS.Point{},NS.UInteger(1<<20 | (1<<17 if shift else 0)),f64(0),
 		NS.Integer(ws.app.native.window->windowNumber()),rawptr(nil),text,text,bool(false),code)
 	if event == nil {return false}
 	c := &ws.text_client

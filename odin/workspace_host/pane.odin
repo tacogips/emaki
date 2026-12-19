@@ -29,7 +29,7 @@ HINT_TEXT :: [4]f32{0.62, 0.66, 0.74, 1}
 gesture_hint :: proc(k: Kind) -> string {
 	switch k {
 	case .Code:
-		return "click · type · Esc normal"
+		return "⌘⇧F format · Esc normal"
 	case .Document:
 		return "drag select · wheel scroll"
 	case .Rich:
@@ -95,6 +95,9 @@ Pane_Box :: struct {
 
 	// Code
 	eng:        editor.Engine,
+	format_note: [128]u8,
+	format_note_len: int,
+	format_rev: u64,
 	code_ready: bool,
 	adapter:    editor_scene.Adapter,
 	ui_win:     ui.Window,
@@ -577,8 +580,14 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		tadv, tok := sw.canvas_text(c, title, ch.x + 6 + adv, ch.y, ch.h, 12, CHROME_TEXT)
 		ok = tok && ok
 		hint := gesture_hint(b.kind)
+		color := HINT_TEXT
+		if b.kind == .Code {
+			if note := code_format_note(b); len(note) > 0 {
+				hint, color = note, [4]f32{1,0.74,0.47,1}
+			}
+		}
 		if len(hint) > 0 && ch.w > 200 {
-			_, _ = sw.canvas_text(c, hint, ch.x + 6 + adv + tadv + 10, ch.y, ch.h, 11, HINT_TEXT)
+			_, _ = sw.canvas_text(c, hint, ch.x + 6 + adv + tadv + 10, ch.y, ch.h, 11, color)
 		}
 		c.clip = saved_clip
 	}

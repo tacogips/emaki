@@ -5,6 +5,7 @@ package emaki_workspace_host
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import ed "../editor"
+import hl "../highlight"
 import re "../rich_editor"
 import sw "../strip_window"
 
@@ -176,4 +177,84 @@ rich_readline_routing :: proc(t: ^testing.T) {
 	testing.expect_value(t,re.state(p).content.text,"foo ")
 	testing.expect(t,sw.host_key(h,{code=0,mods={.Control,.Shift}},3))
 	testing.expect_value(t,re.state(p).content.selection,{4,0})
+}
+
+@(test)
+code_format_undo :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code) {return}
+	h,e := &app.host,&ws.boxes[0].eng
+	if !testing.expect_value(t,ed.engine_set_language(e,.Json),ed.Error.None) {return}
+	input := "[\"猫\",1]"
+	formatted := "[\n  \"猫\",\n  1\n]\n"
+	if !testing.expect(t,sw.host_key(h,{text=input},1)) {return}
+	ed.engine_set_selection(e,{5,2})
+	fmt_key := sw.Key_In{code=7,shortcut='f',mods={.Command,.Shift}}
+	if !testing.expect(t,sw.host_key(h,fmt_key,2)) {return}
+	testing.expect_value(t,ed.engine_text(e),formatted)
+	testing.expect_value(t,ed.engine_selection(e),{uint(len(formatted)),uint(len(formatted))})
+	rev := ed.engine_revision(e)
+	testing.expect(t,sw.host_key(h,fmt_key,3))
+	testing.expect_value(t,ed.engine_revision(e),rev)
+	testing.expect(t,sw.host_key(h,{code=6,mods={.Command}},4))
+	testing.expect_value(t,ed.engine_selection(e),{5,2})
+	testing.expect_value(t,ed.engine_text(e),input)
+	ed.engine_set_read_only(e,true)
+	testing.expect(t,sw.host_key(h,fmt_key,5))
+	testing.expect_value(t,ed.engine_text(e),input)
+	ed.engine_set_read_only(e,false)
+	testing.expect(t,sw.host_key(h,{code=6,mods={.Command,.Shift}},6))
+	testing.expect_value(t,ed.engine_text(e),formatted)
+}
+
+@(test)
+code_format_invalid_json :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code) {return}
+	h,b := &app.host,ws.boxes[0]
+	e := &b.eng
+	if !testing.expect_value(t,ed.engine_set_language(e,.Json),ed.Error.None) {return}
+	input := "[\"猫\",]  "
+	if !testing.expect(t,sw.host_key(h,{text=input},1)) {return}
+	ed.engine_set_selection(e,{5,2})
+	rev := ed.engine_revision(e)
+	testing.expect(t,sw.host_key(h,{code=3,mods={.Command,.Shift}},2))
+	testing.expect_value(t,ed.engine_text(e),input)
+	testing.expect_value(t,ed.engine_revision(e),rev)
+	testing.expect_value(t,ed.engine_selection(e),{5,2})
+	testing.expect_value(t,code_format_note(b),"Byte 7 · expected JSON value")
+	testing.expect(t,sw.host_key(h,{code=6,mods={.Command}},3))
+	testing.expect_value(t,ed.engine_text(e),"")
+	testing.expect_value(t,code_format_note(b),"")
+}
+
+@(test)
+code_format_languages :: proc(t: ^testing.T) {
+	Case :: struct {lang: hl.Language_Id, before, after: string}
+	for c in ([4]Case{
+		{.Rust,"{\nx\n}\n","{\n    x\n}\n"},
+		{.TypeScript,"{\nx\n}\n","{\n    x\n}\n"},
+		{.Markdown,"a  \n\n\n b\n","a\n\n b\n"},
+		{.PlainText,"é \t\n  x","é\n  x"},
+	}) {
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Code) {return}
+		h,b := &app.host,ws.boxes[0]
+		e := &b.eng
+		if !testing.expect_value(t,ed.engine_set_language(e,c.lang),ed.Error.None) {return}
+		if !testing.expect(t,sw.host_key(h,{text=c.before},1)) {return}
+		testing.expect(t,sw.host_key(h,{code=3,mods={.Command,.Shift}},2))
+		testing.expect_value(t,ed.engine_text(e),c.after)
+		ed.engine_set_selection(e,{0,0})
+		testing.expect(t,!code_format(b).damage)
+		testing.expect_value(t,ed.engine_selection(e),{0,0})
+		testing.expect(t,sw.host_key(h,{code=6,mods={.Command}},3))
+		testing.expect_value(t,ed.engine_text(e),c.before)
+	}
 }

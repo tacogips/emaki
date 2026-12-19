@@ -40,6 +40,14 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			return false,win.send_synthetic_key(w,.Down,7,"x")
 		case 1:
 			if len(ed.engine_text(&b.eng)) != len(ws.specs[s.index].code_text)+1 {return false,false}
+			// Verify the installed AppKit equivalent handler, including layout
+			// decoding and the Shift modifier, without touching the pasteboard.
+			if !send_equivalent(ws,0,"a") || !win.send_synthetic_key(w,.Down,18,"1   ") ||
+			   ed.engine_text(&b.eng) != "1   " || !send_equivalent(ws,3,"F",true) {return false,false}
+			want := "1\n" if ed.engine_language(&b.eng) == .Json else "1"
+			if ed.engine_text(&b.eng) != want || !send_equivalent(ws,6,"z") ||
+			   ed.engine_text(&b.eng) != "1   " || !send_equivalent(ws,6,"z") ||
+			   len(ed.engine_text(&b.eng)) != len(ws.specs[s.index].code_text)+1 {return false,false}
 			if !vim {return true,true}
 			if !win.send_synthetic_key(w,.Down,53,"\x1b") {return false,false}
 			snap,enabled := ed.engine_vim_snapshot(&b.eng)
