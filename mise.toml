@@ -303,7 +303,7 @@ run = [
 ]
 
 [tasks."test:document"]
-depends = ["build:port-raven", "test:document-host-contracts"]
+depends = ["build:port-raven", "test:document-host-contracts", "test:document-viewer"]
 run = [
   "odin test odin/document -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-test",
   "python odin/document/check.py guards quint-verify",
@@ -1835,3 +1835,8 @@ RAVEN_RUNNER="$p/window_replay" .raven/raven quint test "$p/window.qnt" safe 100
 odin check tests/pdf_window_api -vet
 MTL_DEBUG_LAYER=1 odin run odin/pdf_bridge/consumer -vet -collection:emaki=odin -out:"$d/consumer"
 '''
+
+[tasks."test:document-viewer"]
+depends = ["builds:prepare"]
+env = { MTL_DEBUG_LAYER = "1" }
+run = "odin test tests/document_viewer -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-viewer"

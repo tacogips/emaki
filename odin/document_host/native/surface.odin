@@ -17,6 +17,7 @@ import rl "../../rich_layout"
 import rp "../../rich_paint"
 
 Surface :: struct {
+	display_window: ^window.Window, // optional redraw after a native keyboard action
 	host:           ^dh.Host,
 	providers:      Providers,
 	layout:         Layout,
@@ -434,7 +435,9 @@ surface_key :: proc(s: ^Surface, key: dh.Key_Input) -> dh.Result {
 	if s == nil || !s.ready {
 		return {err = .Uninitialized}
 	}
-	return dh.dispatch(s.host, key)
+	result := dh.dispatch(s.host, key)
+	if s.display_window != nil && (result.redraw || result.selection_changed) {window.request_display(s.display_window)}
+	return result
 }
 
 surface_scroll :: proc(s: ^Surface, delta: f32) -> dh.Error {

@@ -1,0 +1,153 @@
+#+build darwin
+package document_host_native
+
+import "base:runtime"
+import NS "core:sys/darwin/Foundation"
+import dh ".."
+import dv "../../document_view"
+import gpu "../../../vendor/gekko/gpu"
+import text "../../../vendor/gekko/text"
+import win "../../../vendor/gekko/window"
+
+Viewer_Result :: struct {
+	window: win.Result,
+	ok, safe: bool,
+}
+
+@(private)
+Viewer :: struct {
+	h: dh.Host,
+	s: Surface,
+	tp: text.Painter,
+	w: ^win.Window,
+	client: rawptr,
+	timer: ^NS.Timer,
+	block: ^NS.Block,
+	ctx: runtime.Context,
+	paint, attached, closed, failed: bool,
+}
+
+// Main-thread, synchronous read-only document. The host owns a copy of
+// the source. An unsettled frame pins that copy and its presentation.
+run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}) -> (out: Viewer_Result) {
+	out.safe = true
+	a,err := new(Viewer)
+	if err != nil {return}
+	defer if out.safe {free(a)}
+	if dh.host_init(&a.h,{sink=sink}) != .None {return}
+	defer if out.safe {dh.host_destroy(&a.h)}
+	if dh.bind(&a.h,source).err != .None {return}
+	cfg := config
+	cfg.key_mode,cfg.installer = .Text_Client,client_installer
+	a.ctx = context
+	out.window = win.run(cfg,{init=viewer_init,draw=viewer_draw,close=viewer_close,
+	                          pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
+	                          resize=viewer_resize},a)
+	out.safe = !a.attached && !a.paint
+	out.ok = out.safe && a.closed && !a.failed && win.result_ok(out.window)
+	return
+}
+
+@(private)
+viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> bool {
+	a := (^Viewer)(user)
+	a.w = w
+	if text.painter_init(&a.tp,r) != .None {return false}
+	a.paint = true
+	if surface_init(&a.s,&a.h) != .None {return false}
+	a.attached = true
+	if surface_attach(&a.s,r,&a.tp) != .None {return false}
+	if client_attach(rawptr(n.view),&a.s) != .None {return false}
+	a.client = rawptr(n.view)
+	a.s.display_window = w
+	a.block = NS.Block_createLocalWithParam(a,viewer_retry)
+	return a.block != nil
+}
+
+// Only arm a wake-up if a new draw actually overlapped the preceding one.
+// An idle document needs no polling.
+@(private)
+viewer_retry :: proc "c" (user:rawptr,timer:^NS.Timer) {
+	a := (^Viewer)(user)
+	context = a.ctx
+	if timer != a.timer {return}
+	a.timer = nil
+	timer->release()
+	win.request_display(a.w)
+}
+
+@(private)
+viewer_draw :: proc(w:^win.Window,user:rawptr,f:win.Frame) -> bool {
+	a := (^Viewer)(user)
+	if a.s.draw.sequence != 0 {
+		snap := win.gpu_snapshot(w)
+		err := surface_poll_window(&a.s,snap)
+		if err == .Busy {
+			if a.timer == nil {
+				a.timer = NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.008,false,auto_cast a.block)
+				if a.timer == nil {return false}
+				a.timer->retain()
+			}
+			return win.defer_frame(w)
+		}
+		if err != .None || snap.failed != 0 {return false}
+	}
+	m := f.metrics
+	if surface_resize(&a.s,i32(m.width),i32(m.height),f32(m.scale)) != .None {return false}
+	if _,err := surface_prepare_published(&a.s); err != .None {return false}
+	_,status := surface_encode_published(&a.s,window_target(f),{0.97,0.97,0.96,1},f.sequence)
+	return status == .None
+}
+
+@(private)
+viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
+	a := (^Viewer)(user)
+	a.closed = true
+	if a.timer != nil {a.timer->invalidate();a.timer->release();a.timer = nil}
+	if a.block != nil {a.block->release()}
+	if a.client != nil {client_detach(a.client)}
+	if a.attached {
+		a.s.display_window = nil
+		if a.s.draw.sequence != 0 && surface_poll_window(&a.s,win.gpu_snapshot(w)) != .None {a.failed = true}
+		if a.s.draw.sequence != 0 || surface_destroy(&a.s) != .None {return}
+		a.attached = false
+	}
+	if a.paint {text.painter_destroy(&a.tp);a.paint = false}
+}
+
+@(private)
+viewer_resize :: proc(w:^win.Window,user:rawptr,m:win.Metrics) {
+	a := (^Viewer)(user)
+	if a.attached && surface_resize(&a.s,i32(m.width),i32(m.height),f32(m.scale)) != .None {
+		a.failed = true
+		win.request_close(w)
+	}
+}
+
+@(private)
+viewer_focus :: proc(w:^win.Window,user:rawptr,active:bool) {
+	a := (^Viewer)(user)
+	dh.dispatch(&a.h,dh.Focus(active))
+	win.request_display(w)
+}
+
+@(private)
+viewer_scroll :: proc(w:^win.Window,user:rawptr,e:win.Scroll) {
+	a := (^Viewer)(user)
+	delta := f32(-e.dy) * (1 if e.precise else 40)
+	if surface_scroll(&a.s,delta) == .None {win.request_display(w)}
+}
+
+@(private)
+viewer_pointer :: proc(w:^win.Window,user:rawptr,e:win.Pointer) {
+	a := (^Viewer)(user)
+	phase: dh.Pointer_Phase
+	#partial switch e.kind {
+	case .Down: phase = .Down
+	case .Drag: phase = .Drag
+	case .Up: phase = .Up
+	case: return
+	}
+	result := surface_pointer(&a.s,phase,e.x,e.y,.Shift in e.modifiers)
+	if result.redraw || result.selection_changed || result.needs_layout {win.request_display(w)}
+}
