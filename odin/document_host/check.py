@@ -452,6 +452,8 @@ def deps():
     # rich_codec and drawing. Neither belongs in the headless host.
     native_extra = {"odin/rich_codec", "odin/drawing", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
                     "odin/text_cache", "odin/typography", "vendor/gekko/window", "vendor/gekko/gpu",
+                    # Gekko window imports these for AppKit transparency and frame lifetime.
+                    "vendor/gekko/window/backdrop", "vendor/gekko/window/retirement",
                     "vendor/gekko/text", "vendor/gekko/pasteboard", "vendor/gekko/atlas",
                     "vendor/gekko/metal", "vendor/gekko/paths"}
     exact_dirs = {"package": headless,
