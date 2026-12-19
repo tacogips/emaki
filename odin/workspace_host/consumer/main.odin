@@ -29,17 +29,16 @@ run :: proc(args: []string) -> int {
 		for spec in specs {known = known || spec.title == opts.focus}
 		if !known {fmt.eprintfln("unknown pane %q, opening Code", opts.focus)}
 	}
+	if opts.mode == .Offscreen {
+		if !offscreen(specs[:],opts.focus) {return 1}
+		fmt.println("WORKSPACE_HOST_CONSUMER_OK")
+		return 0
+	}
 	smoke: Smoke
 	ws: host.Workspace
 	if e := host.init(&ws, {requested_title=opts.focus,user=&smoke}, specs[:]); e != .None {
 		fmt.eprintfln("workspace initialization failed: %v", e)
 		return 1
-	}
-	if opts.mode == .Offscreen {
-		ok := offscreen(&ws)
-		if host.destroy(&ws) != .None || !ok {return 1}
-		fmt.println("WORKSPACE_HOST_CONSUMER_OK")
-		return 0
 	}
 	window := host.Window_Options{title="Emaki Workspace",width=1200,height=760,smoke=opts.mode == .Smoke}
 	if window.smoke {

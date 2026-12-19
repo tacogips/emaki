@@ -29,16 +29,19 @@ or resize invalidates queries immediately, including during key delivery.
 ## Verification
 
 * `mise run test:workspace-host` checks Lean proofs, Quint scenarios and
-  Odin tests. The offscreen consumer draws into Metal attachments at 1×
-  and 2× and checks the settled pane pixels. Intermediate animation
+  Odin tests. The offscreen consumer uses fresh workspaces at widths of
+  520 and 980 points at both 1× and 2×. It checks the focused pane against
+  independently calculated bounds, samples header and border pixels, and
+  inspects syntax colors, Vim status, article text, Rich text, sketch ink
+  and the first flowchart connector. It compares the affected pixels after
+  insertion, selection, scrolling, drawing and zoom. Intermediate animation
   frames complete on the GPU without a CPU pixel readback.
 * `mise run manual:workspace-host` opens and closes the actual window.
   Its driver exercises AppKit key equivalents and the strip input handlers.
   It sends Japanese marked text through native text selectors, tests cancellation,
   replacement, commit, undo and malformed UTF-16, and checks that six queries
   reject stale state during focus loss and resize inside key delivery.
-  It checks
-  the resulting editor text, selection, undo, shape selection and drawing,
+  It checks the resulting editor text, selection, undo, shape selection and drawing,
   diagram navigation, GPU completions and pane destruction.
 
 The replay executable drives the same decision.apply function as the
