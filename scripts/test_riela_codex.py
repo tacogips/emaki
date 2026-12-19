@@ -115,6 +115,16 @@ class CodexProfile(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'design-review gate'):
             check_models(dest)
 
+    def test_only_final_review_requires_a_completed_check(self):
+        prompts = self.root / generate('hako', self.root) / 'prompts'
+        for role in ('design', 'design-review', 'design-revision', 'implement', 'test', 'review'):
+            prompt = (prompts / (role + '.md')).read_text()
+            self.assertEqual('Use the verify step result' in prompt, role == 'review')
+            self.assertEqual('$TMPDIR/verify.log' in prompt, role == 'review')
+            self.assertEqual('No previous log is required' in prompt, role in ('implement', 'test'))
+        self.assertIn('Edit the production or regression source files', (prompts / 'implement.md').read_text())
+        self.assertIn('add the reproducer now', (prompts / 'test.md').read_text())
+
     def test_failed_proof_revises_design_then_proves_again(self):
         dest = self.root / generate('hako', self.root)
         graph = json.loads((dest / 'workflow.json').read_text())
@@ -268,6 +278,33 @@ class CodexProfile(unittest.TestCase):
             log = Path(result['log'])
             self.assertEqual(json.loads(log.with_name('result.json').read_text()), result)
             self.assertEqual(hashlib.sha256(log.read_bytes()).hexdigest(), result['sha256'])
+
+    def test_storage_requires_both_suites_and_preserves_checkout_arguments(self):
+        mise = self.root / 'mise'
+        mise.write_text("""#!/bin/sh
+set -eu
+shift 5
+case "$1" in
+    -m) echo standalone; exit "$UNIT_STATUS" ;;
+    tests/check_build_consumers.py)
+        test "$#" -eq 3
+        echo "$2"
+        echo "$3"
+        exit "$INTEGRATION_STATUS" ;;
+    *) exit 98 ;;
+esac
+""")
+        mise.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.defpath,
+                   RIELA_RAVEN_CHECKOUT='path with spaces/raven',
+                   RIELA_IGN_TEMPLATE_CHECKOUT='template checkout')
+        for unit, integration in [(0, 0), (7, 0), (0, 9)]:
+            result = subprocess.run(CHECKS['mise-darwin'], cwd=self.root, capture_output=True,
+                                    text=True, env=dict(env, UNIT_STATUS=str(unit),
+                                                        INTEGRATION_STATUS=str(integration)))
+            self.assertEqual(result.returncode, unit or integration, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), ['standalone'] if unit else
+                             ['standalone', 'path with spaces/raven', 'template checkout'])
 
     def test_command_exit_determines_pass(self):
         for code in (0, 1, 124):

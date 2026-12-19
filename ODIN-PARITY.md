@@ -152,13 +152,15 @@ the referenced suites.
 - [x] `crates/emaki-gpui/src/kit/rich_editor/commands.rs` → [Odin](odin/rich_commands/) · [tests](tests/rich_commands_oracle/) · [review](odin/rich_commands/review.md)
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/font_rules.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/history_tests.rs`
-- [ ] `crates/emaki-gpui/src/kit/rich_editor/layout_rules.rs`
+- [x] `crates/emaki-gpui/src/kit/rich_editor/layout_rules.rs` → [anchor validation and segmentation](odin/rich_layout/source.odin) · [Rust comparison](tests/rich_layout_oracle/) · [review](odin/rich_layout/review-r2.md)
+  - The [original Rust splitter](tests/rich_layout_oracle/reference.rs) and [Odin consumer](tests/rich_layout_oracle/main.odin) compare ordered element IDs and byte ranges across 1,024 inputs in both optimization modes. [Boundary tests](odin/rich_layout/independent_test.odin) cover overflow, partial markers and anchors outside the paragraph. [Lean](odin/rich_layout/proofs/Layout.lean) proves complete, disjoint coverage for valid ordered markers.
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/rich_text_element.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/rich_text_tests.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/row_geometry.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/row_map.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/sized_shape.rs`
-- [ ] `crates/emaki-gpui/src/kit/rich_editor/stack_rules.rs`
+- [x] `crates/emaki-gpui/src/kit/rich_editor/stack_rules.rs` → [paragraph stack](odin/rich_layout/source.odin) · [layout builder](odin/rich_layout/build.odin) · [stack tests](odin/rich_layout/pure_test.odin) · [review](odin/rich_layout/review-r2.md)
+  - The original text, block and text example starts at y=5, places the block at 17 and the next text at 36, and totals 43 units. The [native test](odin/rich_layout/native_test.odin) checks that the published plan contains both media and a block row. This row covers stack arithmetic. Editable host composition is tracked separately.
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/text_rows.rs`
 - [ ] `crates/emaki-gpui/src/kit/rich_editor/view.rs`
 - [ ] `crates/emaki-gpui/src/kit/stream_composer.rs`

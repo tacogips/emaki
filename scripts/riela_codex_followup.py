@@ -13,12 +13,15 @@ TASKS = {
     'soko': 'Verify and improve list pagination, object key encoding and local filesystem adapter parity against hermetic fixtures. No live storage requests.',
     'raven': 'Make original proof success mandatory before a mutation can count as detected. Require the intended theorem failure. Cover timeout and unrelated failure, and verify stage9 budget reporting.',
     'ign-template': 'Check generated odin-v1 projects for hashed checkout build isolation, Raven home use and package boundary instructions. Fix gaps and add a focused generated-project regression.',
-    'mise-darwin': 'Check build storage configuration for Raven and Odin on a clean HOME. Cover paths with spaces and absence of accidental ~/builds. Test in a disposable directory without applying dotfiles.',
+    'mise-darwin': 'Check build storage configuration for Raven and Odin on a clean HOME. Keep standalone tests independent of other checkouts. Require tests/check_build_consumers.py with explicit Raven and ign-template checkout arguments to exercise the real loader and Odin wrapper offline. Cover paths with spaces, overrides, symlinks, compiler failure, cleanup and absence of accidental ~/builds. Test in a disposable directory without applying dotfiles.',
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
     'ign-template': ['ign', 'template', 'check', './odin-v1', '-v'],
-    'mise-darwin': ['mise', 'exec', 'python@3.13', '--', 'python', '-B', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'test_builds_storage.py'],
+    'mise-darwin': ['sh', '-ec',
+                    'mise exec python@3.13 -- python -B -m unittest discover -s tests -p test_builds_storage.py\n'
+                    'mise exec python@3.13 -- python -B tests/check_build_consumers.py '
+                    '"${RIELA_RAVEN_CHECKOUT:-../raven}" "${RIELA_IGN_TEMPLATE_CHECKOUT:-../ign-template}"'],
     'riela': ['swift', 'test', '--no-parallel', '--filter',
               'gatewayAdapterPreservesCLIExecutionControls|gatewayAdapterForwardsCodexModelAndEffort|'
               'gatewayAdapterSurfacesCodexFailureAfterForwarding'],
@@ -35,10 +38,24 @@ ROUTES = {
 PROMPTS = {
     'design': 'Inspect current code, tests, migration plans and prior findings. Write a concrete invariant, affected paths, minimal fix and acceptance tests to design.md in the evidence directory. Include executable Lean and Quint obligations where applicable. Do not edit production code.',
     'design-review': 'Review design.md against actual behavior, requirements and proof obligations. Write actionable findings or approval to design-review.md. Reject incomplete or untestable designs.',
-    'implement': 'Follow the approved design and implement the smallest complete correction. Address findings from review.md and verification logs if present. Preserve unrelated work and existing test coverage. Summarize changes in implementation.md.',
-    'test': 'Add meaningful regression tests for the approved design, including failure paths. Run focused tests and record commands and results in tests.md. Keep verification independent.',
+    'implement': 'Edit the production or regression source files required by the approved design. Start with the first missing operation and complete the correction. On retry address review.md and the last failed command. Preserve unrelated work and existing coverage. Summarize actual edits and remaining gaps in implementation.md.',
+    'test': 'Write executable regression tests in the checkout for the approved design, including failure paths. If implementation is incomplete, add the reproducer now. Run focused tests and record commands and results in tests.md. Keep verification independent.',
     'review': 'Read the full git diff including untracked files, design and test notes and verification output. Check coverage, real behavior, command exit and any applicable proofs. Reject missing evidence or unrelated changes. Write findings to review.md.',
 }
+
+
+def evidence_instruction(ident):
+    if ident == 'review':
+        return ('Use the verify step result and its log for the current attempt. '
+                '$TMPDIR/verify.log is a read-only copy of the latest completed check. '
+                'Keep manual experiments in separate files. ')
+    if ident in ('implement', 'test'):
+        return ('Verification runs after implementation and tests. No previous log is required. '
+                'Missing logs or unavailable commands never block independent source edits. '
+                'Use separate scratch logs for focused checks and preserve the verifier output. ')
+    return ''
+
+
 VERIFY = """import hashlib,json,os,subprocess,sys,tempfile
 from pathlib import Path
 base=Path(sys.argv[1])
@@ -106,8 +123,7 @@ def generate(repo, root):
             (dest / file).write_text(f'{TASKS[repo]}\nRead applicable AGENTS.md and use project skills. '
                 f'No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. '
                 f'Create the evidence directory {evidence} under the checkout if absent. '
-                f'Use the verify step result and its log for the current attempt. $TMPDIR/verify.log is a read-only copy of the latest completed check. '
-                f'Keep manual experiments in separate files. {instruction}{PROMPTS[ident]}\n{result}\n')
+                f'{evidence_instruction(ident)}{instruction}{PROMPTS[ident]}\n{result}\n')
         else:
             args = ['python3', '-B', '-c', VERIFY, str(evidence), *CHECKS.get(repo, ['mise', 'run', 'test'])]
             if ident == 'accepted':
