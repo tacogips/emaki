@@ -71,6 +71,7 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	if m.revision < ws.metrics_revision {return}
 	changed := ws.metrics != m || !ws.have_metrics
 	_ = workspace_metrics(ws,m)
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	sw.native_resize(w,user,m)
 	drain_pointer(ws,sw.now_ms(app))
@@ -103,6 +104,7 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	sw.native_focus(w,user,active)
 	service_text_client(ws)
@@ -202,6 +204,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		             app.host.cnt.child_cancels == 0 && ws.boxes[1].lease_debt == 1 && win.gpu_snapshot(w).settled)
 	}
 	ws.closed = true
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	when TEARDOWN_FIXTURE {
 		a := ws.st.authorization

@@ -185,6 +185,10 @@ Host :: struct {
 	fchild_has:    bool,
 	fchild:        Pane_Id,
 	child_cap:     Child_Capture,
+	// Borrowed only during the synchronous Cancel callback, after child_cap
+	// has been cleared. A busy host by itself is not evidence of a Cancel.
+	canceling:     Child_Capture,
+	cancel_loss:   bool,
 	win_capture:   bool,
 	sched:         Sched,
 	replay_has:    bool,
@@ -671,13 +675,26 @@ child_event :: proc(h: ^Host, rec: ^Pane_Rec, e: Event) -> Reply {
 
 // Cancels a delivered child capture exactly once. No up without a delivered down.
 host_cancel_child :: proc(h: ^Host) {
-	if !h.child_cap.active {
+	deliver_child_cancel(h, false)
+}
+
+// A controller receipt for a missing button is distinct from a strip
+// lifecycle transition (resize, visibility, focus or close).
+host_cancel_lost_child :: proc(h: ^Host) {
+	deliver_child_cancel(h, true)
+}
+
+@(private)
+deliver_child_cancel :: proc(h: ^Host, loss: bool) {
+	if !h.child_cap.active || h.canceling.active {
 		return
 	}
 	saved := h.child_cap
 	h.child_cap = {}
 	if i := find_rec(h, saved.id); i >= 0 {
 		h.cnt.child_cancels += 1
+		h.canceling, h.cancel_loss = saved, loss
+		defer h.canceling, h.cancel_loss = {}, false
 		_ = child_event(h, &h.recs[i], Cancel_Event{token=saved.token})
 	}
 }

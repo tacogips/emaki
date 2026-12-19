@@ -378,6 +378,7 @@ close :: proc(ws: ^Workspace) {
 	}
 	ws.closed = true
 	ws.ime_pending_detach = true
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	if ws.app != nil {
 		sw.host_close(&ws.app.host)
