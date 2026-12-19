@@ -92,7 +92,7 @@ Fake_Live_Ctx :: struct {
 	idle_geom, idle_blocked, idle_caret_ok, idle_hit_ok: bool,
 	draw_geom, draw_blocked, draw_caret_ok, draw_hit_ok, draw_gen_same: bool,
 	svc_calls:    int,
-	svc_geom, svc_blocked, svc_caret_ok: bool,
+	svc_geom, svc_blocked, svc_caret_ok, svc_hit_ok: bool,
 	svc_keyeq, svc_run_gen_same: bool,
 	after_continue_stopped, after_close_stopped, close_gen_same: bool,
 	observer_calls, first_observer_at_offer, after_continue_observer, after_error_observer: int,
@@ -205,6 +205,8 @@ fake_del_service :: proc(user: rawptr, surface_epoch: u64) -> (re.Service_Action
 	ctx.svc_blocked = re.window_ordered_blocked(ctx.w)
 	_, _, cok := re.window_bridge_caret(ctx.w, {}, 0, 1)
 	ctx.svc_caret_ok = cok
+	_, hok := re.window_bridge_hit(ctx.w, {}, {0, 0})
+	ctx.svc_hit_ok = hok
 	ctx.svc_keyeq = re.window_key_equivalent(ctx.w, rawptr(uintptr(1)))
 	g0 := ctx.panel.generation
 	re.window_run_action(ctx.w, "x", {})
@@ -386,7 +388,7 @@ directed_fake_backend_live_guards :: proc(t: ^testing.T) {
 	// Service offer: busy guard held during the callback, Continue
 	// proceeds, Close stops the window in the same tick undispatched.
 	testing.expect_value(t, lctx.svc_calls, 2)
-	testing.expect(t, lctx.svc_geom && lctx.svc_blocked && !lctx.svc_caret_ok)
+	testing.expect(t, lctx.svc_geom && lctx.svc_blocked && !lctx.svc_caret_ok && !lctx.svc_hit_ok)
 	testing.expect(t, !lctx.svc_keyeq && lctx.svc_run_gen_same)
 	testing.expect(t, !lctx.after_continue_stopped && lctx.after_close_stopped && lctx.close_gen_same)
 	done := re.progress_window(&cont)
@@ -861,4 +863,77 @@ directed_validate_down_valid_clipped_occluded :: proc(t: ^testing.T) {
 	testing.expect_value(t, ev.ordered_validate_down(&h.media, offered, slot_vid.x + 200, ty), re.Error.None)
 	pv.raw_media[img_raw].rect = saved_img_raw
 	pv.media[img_pub].rect = saved_img_pub
+}
+
+// Exercise the concrete host shutdown, not a substitute delegate. Holding
+// the panel busy defers ordered_unbind after the real composer close.
+@(private)
+fake_video_defer_loop :: proc(w: ^window.Window, f: ^window.Fake) {
+	ctx := (^Fake_Live_Ctx)(f.user)
+	ctx.panel.busy = 1
+	window.request_close(w)
+}
+
+@(test)
+directed_real_host_shutdown_resumes_after_unbind_busy :: proc(t: ^testing.T) {
+	fixture: gt.Fixture
+	if !testing.expect_value(t, gt.init(&fixture), gt.Status.Ok) {return}
+	defer _ = gt.destroy(&fixture)
+	fp: Fake_Panel
+	if !testing.expect(t, fake_panel_init(&fp)) {return}
+	defer fake_panel_destroy(&fp)
+	h: Host
+	if !testing.expect_value(t, attach(&h, &fp.panel, context.allocator), re.Error.None) {return}
+	defer {
+		fp.panel.busy = 0
+		_ = close(&h)
+	}
+	fk: window.Fake
+	ctx := Fake_Live_Ctx{fx = &fixture, panel = &fp.panel}
+	cfg := fake_live_setup(&fk, &ctx)
+	fk.loop_script = fake_video_defer_loop
+	defer window.fake_destroy(&fk)
+	defer {
+		if ctx.win != nil {
+			ctx.win->release()
+			if ctx.view != nil {ctx.view->release()}
+		}
+	}
+	out := run_window(&h, cfg, re.Client{viewport = fake_viewport2})
+	testing.expect_value(t, out.status, window.Retirement_Status.Pending)
+	testing.expect_value(t, out.host_err, re.Error.None)
+	testing.expect(t, h.composer_inited && h.composer_closed)
+	testing.expect_value(t, h.shutdown_stage, 1)
+	testing.expect(t, h.media.ordered_bound && h.media.bound_renderer == gt.renderer(&fixture))
+	testing.expect(t, h.cont.host != nil && fp.panel.adapters == 1)
+	testing.expect_value(t, fk.counts[.Release], 0)
+	fp.panel.busy = 0
+	done := progress(&h)
+	testing.expect_value(t, done.status, window.Retirement_Status.Done)
+	testing.expect_value(t, done.host_err, re.Error.None)
+	testing.expect(t, h.composer_closed && !h.media.ordered_bound)
+	testing.expect_value(t, h.shutdown_stage, 2)
+	testing.expect(t, h.cont.host == nil && fp.panel.adapters == 0)
+	testing.expect(t, fk.counts[.Release] > 0)
+	testing.expect_value(t, close(&h), re.Error.None)
+}
+
+// A quarantined continuation must never use even an invalid nonzero token;
+// repeated progress and cached reads preserve the failure and pinned owner.
+@(test)
+directed_quarantined_continuation_is_inert :: proc(t: ^testing.T) {
+	panel: re.Panel
+	panel.adapters = 1
+	host: re.Host
+	cont := re.Window_Continuation{
+		admitted = true, quarantined = true, owner = 1, panel = &panel, host = &host,
+		outcome = {status = .Pending, timed_out = true, result = {failure = .Bad_Config}, host_err = .Invalid},
+	}
+	for _ in 0 ..< 3 {
+		got := re.progress_window(&cont)
+		testing.expect_value(t, got, cont.outcome)
+		testing.expect_value(t, re.window_outcome(&cont), cont.outcome)
+		testing.expect(t, !cont.done && cont.host == &host && cont.panel == &panel)
+		testing.expect_value(t, panel.adapters, 1)
+	}
 }

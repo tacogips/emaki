@@ -15,6 +15,7 @@ import rp "../rich_paint"
 import mp "../media_playback"
 import vs "../video_source"
 import gpu "../../vendor/gekko/gpu"
+import pb "../../vendor/gekko/pixel_buffer"
 
 Frozen_Place :: struct {
 	slot:            int,
@@ -104,6 +105,7 @@ ordered_loan_open :: proc(h: ^Host) -> (u64, bool) {
 	if h.loan_serial == max(u64) {
 		return 0, false
 	}
+	h.ordered_freeze_status = .Ok
 	h.loan_serial += 1
 	h.active_loan = h.loan_serial
 	return h.active_loan, true
@@ -194,6 +196,7 @@ ordered_freeze :: proc(h: ^Host, renderer: ^gpu.Renderer, layout_gen: u64, out: 
 	}
 	h.busy = true
 	defer h.busy = false
+	h.ordered_freeze_status = .Ok
 	st := re.state(h.panel)
 	count := 0
 	matched := 0
@@ -255,11 +258,14 @@ ordered_freeze :: proc(h: ^Host, renderer: ^gpu.Renderer, layout_gen: u64, out: 
 		}
 		if s.key.state == .Live && cov == .Visible && s.visual.stamp.session_id != 0 &&
 		   mp.display_current(&s.session, s.visual.stamp) {
-			if setup_bridge(h, s, renderer) == .Ok && s.bridge.self != nil {
-				place.decoded = true
-				place.stamp = s.visual.stamp
-				place.bridge = &s.bridge
+			bridge_status := setup_bridge(h, s, renderer)
+			if bridge_status != .Ok || s.bridge.self == nil {
+				h.ordered_freeze_status = bridge_status if bridge_status != .Ok else .Device
+				return 0, false
 			}
+			place.decoded = true
+			place.stamp = s.visual.stamp
+			place.bridge = &s.bridge
 		}
 		out[count] = place
 		count += 1
@@ -268,6 +274,11 @@ ordered_freeze :: proc(h: ^Host, renderer: ^gpu.Renderer, layout_gen: u64, out: 
 		return 0, false
 	}
 	return count, true
+}
+
+ordered_freeze_error :: proc(h: ^Host) -> pb.Status {
+	if !owner_thread(h) {return .Owner}
+	return h.ordered_freeze_status
 }
 
 // Live revalidation of a frozen place outside the pass: exact resident

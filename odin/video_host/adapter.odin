@@ -26,7 +26,8 @@ map_pb :: proc(st: pb.Status) -> re.Error {
 	if st == .Owner || st == .Input || st == .Phase || st == .Duplicate || st == .Dimensions {return .Invalid}
 	if st == .Stale {return .Stale}
 	if st == .Closed {return .Closed}
-	if st == .Exhausted {return .Overflow}
+	if st == .Exhausted || st == .Overflow {return .Overflow}
+	if st == .Allocation {return .Allocation}
 	if st == .Encoding {return .Paint}
 	if st == .GPU_Error || st == .Target || st == .Device {return .GPU}
 	if st == .Layout {return .Layout}
@@ -397,6 +398,7 @@ ad_encode_internal :: proc(h: ^Host, panel: ^re.Panel, renderer: ^gpu.Renderer, 
 			return false, false, .Paint
 		}
 		e := map_report(res)
+		if st := ev.ordered_freeze_error(&h.media); st != .Ok {e = map_pb(st)}
 		h.sticky = e
 		save_last(h, e, false)
 		return false, false, e
