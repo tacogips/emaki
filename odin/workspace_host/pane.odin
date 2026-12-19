@@ -268,13 +268,9 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 			editor.engine_on_blur(&b.eng)
 		}
 		if b.kind == .Rich && b.panel_ready {
-			ime_pending_detach_hint(b)
+			request_text_detach(b)
 		}
 	}
-}
-
-ime_pending_detach_hint :: proc(b: ^Pane_Box) {
-	b.ws.ime_pending_detach = true
 }
 
 pane_cancel_local :: proc(b: ^Pane_Box) {
@@ -322,7 +318,9 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 			editor.engine_on_blur(&b.eng)
 		}
 		if b.kind == .Rich && b.panel_ready {
-			_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+			if b.session_attached {request_text_detach(b)} else {
+				_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
+			}
 		}
 	}
 }

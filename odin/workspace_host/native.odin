@@ -55,7 +55,10 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	if !workspace_metrics(ws,frame.metrics) {return sw.native_draw(w,user,frame)}
 	target := sw.target_of(sw.metrics_in(frame.metrics))
 	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,target,frame.metrics,-1,frame.sequence) {return false}
-	defer frame_end(ws)
+	defer {
+		frame_end(ws)
+		service_text_client(ws)
+	}
 	return sw.native_draw(w,user,frame)
 }
 
@@ -64,6 +67,7 @@ workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	ws := (^Workspace)(app.cfg.user)
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	sw.native_focus(w,user,active)
+	service_text_client(ws)
 }
 
 // Only the top-row number keys are workspace commands. No strip
@@ -131,6 +135,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	ws := (^Workspace)(app.cfg.user)
 	ws.closed = true
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
+	service_text_client(ws)
 	sw.native_close(w,user,native,reason)
 	ws.attached = app.leaked
 	if !ws.attached {ws.app = nil}
@@ -155,7 +160,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	              arm_wake=sw.env_arm,cancel_wake=sw.env_cancel,text=sc.native_backend(&app.sprites)}
 	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {free(app);return}
 	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
-	                  key_mode=.Normal,installer=sw.install_extra_input}
+	                  key_mode=.Text_Client,installer=install_text_client}
 	hooks := win.Hooks{init=sw.native_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=sw.native_pointer,scroll=sw.native_scroll,
 	                   draw=workspace_draw,close=workspace_close}
@@ -175,5 +180,6 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 
 workspace_tick :: proc(app: ^sw.App, user: rawptr, now: u64) -> bool {
 	ws := (^Workspace)(user)
+	service_text_client(ws)
 	return ws.driver.tick(ws,app,now)
 }

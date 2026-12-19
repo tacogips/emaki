@@ -1,0 +1,115 @@
+#+build darwin
+package emaki_workspace_host
+
+import "base:intrinsics"
+import NS "core:sys/darwin/Foundation"
+import sw "../strip_window"
+import re "../rich_editor"
+import rl "../rich_layout"
+import dec "./decision"
+import ime "../../vendor/gekko/ime"
+
+Text_Client :: struct {
+	owner: ^Pane_Box,
+	servicing: bool,
+	// One exact selector invocation in a supervised window.
+	test_view, test_payload: rawptr,
+	test_sel: NS.SEL,
+}
+
+text_screen :: proc(user: rawptr, r: rl.Rect) -> (ime.Rect,bool) {
+	ws := (^Workspace)(user)
+	if ws.app == nil || !ws.have_metrics {return {},false}
+	return re.window_to_screen(ws.app.native,ws.metrics,r)
+}
+
+text_local :: proc(user: rawptr, pt: ime.Point) -> (rl.Point,bool) {
+	ws := (^Workspace)(user)
+	if ws.app == nil || !ws.have_metrics {return {},false}
+	return re.screen_to_window(ws.app.native,ws.metrics,pt)
+}
+
+text_current :: proc(ws: ^Workspace, b: ^Pane_Box) -> bool {
+	if b == nil || ws.closed || ws.failed || ws.app == nil || ws.frame.valid ||
+	   !ws.have_metrics || ws.metrics_suspended || b.dead || !b.registered ||
+	   !b.focused || !b.panel_ready || ws.boxes[b.spec_index] != b ||
+	   dec.focus(&ws.st) != ws.dec_keys[b.spec_index] {return false}
+	h := &ws.app.host
+	if !h.active || !h.hits_ok || !h.fchild_has || h.fchild != b.host_id || !sw.host_accepting(h) {return false}
+	i := sw.find_rec(h,b.host_id)
+	if i < 0 {return false}
+	rec := &h.recs[i]
+	return rec.user == b && rec.has_tier && rec.tier != .Offscreen && rec.has_placed &&
+	       rec.placed.visible && rec.placed.focused && rec.placed.generation == h.hits_gen &&
+	       rec.placed == b.placement && b.panel.focused && b.panel.vp_valid &&
+	       b.panel.vp.metrics == ws.metrics && !b.panel.input_dead && !b.bridge.dead
+}
+
+request_text_detach :: proc(b: ^Pane_Box) {
+	if !b.session_attached {return}
+	b.ws.ime_pending_detach = true
+	service_text_client(b.ws)
+}
+
+text_pinned :: proc(b: ^Pane_Box) -> bool {
+	return b.bridge.in_delivery || b.bridge.session.pins != 0 || b.bridge.session.busy != 0 || b.panel.busy != 0
+}
+
+service_text_client :: proc(ws: ^Workspace) {
+	c := &ws.text_client
+	if ws.app == nil || ws.app.native.view == nil || c.servicing {return}
+	c.servicing = true
+	defer c.servicing = false
+	old := c.owner
+	if old != nil && (ws.closed || ws.failed || !old.focused || !ws.st.active || old.dead) {
+		ws.ime_pending_detach = true
+	}
+	if ws.ime_pending_detach {
+		if old != nil {
+			if text_pinned(old) {return}
+			if old.panel.comp.active || ime.has_marked_text(&old.bridge.session) {
+				err, result := re.bridge_cancel(&old.bridge)
+				if err != .None || result.err != .None {
+					_ = re.dispatch(&old.panel, re.Event{kind=.Cancel})
+					_ = re.bridge_sync(&old.bridge)
+				}
+				if !ws.closed {sw.host_damage(&ws.app.host)}
+			}
+			if text_pinned(old) || !rich_detach_session(old) {return}
+			c.owner = nil
+		}
+		ws.ime_pending_detach = false
+	}
+	if ws.closed || ws.failed || ws.frame.valid || ws.app.host.busy {return}
+	b := box_of_key(ws,dec.focus(&ws.st))
+	if b == nil || b.kind != .Rich || !b.focused || !b.panel_ready || text_pinned(b) {return}
+	h := &ws.app.host
+	i := sw.find_rec(h,b.host_id)
+	if i < 0 || !h.hits_ok || !h.recs[i].has_placed {return}
+	pl := h.recs[i].placed
+	if !pl.visible || !pl.focused || pl.generation != h.hits_gen || !ws.have_metrics {return}
+	if pl != b.placement || b.panel.vp.metrics != ws.metrics {
+		b.placement = pl
+		compute_bands(b,pl)
+		if !rich_configure(b,pl) {return}
+	}
+	if !text_current(ws,b) {return}
+	if !b.bridge_up {
+		screen := re.Screen{user=ws,to_screen=text_screen,from_screen=text_local}
+		if re.bridge_init(&b.bridge,&b.panel,screen,b.allocator) != .None {fail(ws,.Component);return}
+		b.bridge_up = true
+		b.bridge.clipboard = rich_clipboard(b)
+	}
+	if c.owner == nil {
+		if re.bridge_sync(&b.bridge) != .None || ime.attach(rawptr(ws.app.native.view),&b.bridge.session) != .None {
+			fail(ws,.Component)
+			return
+		}
+		c.owner, b.session_attached, ws.ime_registered = b,true,true
+	}
+}
+
+text_invalidate :: proc(view: rawptr) {
+	input := intrinsics.objc_send(^NS.Object,(^NS.Object)(view),"inputContext")
+	if input != nil {intrinsics.objc_send(nil,input,"invalidateCharacterCoordinates")}
+}

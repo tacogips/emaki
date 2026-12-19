@@ -155,7 +155,7 @@ Workspace :: struct {
 	metrics_suspended: bool,
 	metrics_revision: u64,
 
-	ticket_next: u64, // last issued workspace ticket serial (per pane in decision)
+	text_client: Text_Client,
 	destroys:    int,
 	pending_focus_title: string,
 
