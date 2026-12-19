@@ -91,6 +91,11 @@ document_cancel_during_close :: proc(t: ^testing.T) {
 				testing.expect(t,!h.busy && !h.child_cap.active && b.doc_drag == withheld)
 				testing.expect(t,ws.st.callback_borrow.kind == (0 if withheld else 7))
 				testing.expect(t,ws.st.authorization.kind == (7 if withheld else 0))
+				if withheld {
+					receipt := h.cancel_returned
+					testing.expect(t, receipt.source == .Close && receipt.capture.token == b.capture_token)
+					testing.expect(t, ws.pointer.prepared == receipt && receipt.serial > 0)
+				}
 				drain_pointer(&ws,3)
 			} else {
 				close(&ws)
@@ -546,4 +551,51 @@ document_stale_cancel_return :: proc(t: ^testing.T) {
 	h.cancel_returned = saved
 	drain_pointer(&ws,4)
 	testing.expect(t,!dec.blocked(&ws.st) && ws.pointer.lifecycle_return == sw.Cancel_Receipt{})
+}
+
+@(test)
+document_revocation_refuses_wrong_strip_token :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t, &ws, &app)
+	if !pointer_fixture(t, &ws, &app, .Document) {return}
+	h, b := &app.host, ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30, b.body_clip.y+16}
+	if !testing.expect(t, route_pointer(&ws, {phase=.Down, pos=at, token=1, click_count=1}, 1)) {return}
+	if !testing.expect(t, sw.host_enter(h)) {return}
+	pane_visibility(b.host_id, b, .Offscreen)
+	a := ws.st.authorization
+	cap := h.child_cap
+	if !testing.expect(t, a.kind == 7 && cap.active) {return}
+	sw.host_leave(h, 2)
+	h.child_cap.token += 1
+	settle_revocation(&ws, 3)
+	testing.expect(t, ws.failed && ws.first_err == .Component)
+	testing.expect(t, ws.st.authorization == a && ws.st.callback_borrow.kind == 0)
+	testing.expect(t, b.doc_drag && b.capture_token == cap.token && !b.destroyed)
+	h.child_cap = cap
+	settle_revocation(&ws, 4)
+}
+
+@(test)
+document_revocation_refuses_missing_strip_owner :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t, &ws, &app)
+	if !pointer_fixture(t, &ws, &app, .Document) {return}
+	h, b := &app.host, ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30, b.body_clip.y+16}
+	if !testing.expect(t, route_pointer(&ws, {phase=.Down, pos=at, token=1, click_count=1}, 1)) {return}
+	if !testing.expect(t, sw.host_enter(h)) {return}
+	pane_visibility(b.host_id, b, .Offscreen)
+	a, cap := ws.st.authorization, h.child_cap
+	if !testing.expect(t, a.kind == 7 && cap.active) {return}
+	sw.host_leave(h, 2)
+	h.child_cap = {}
+	settle_revocation(&ws, 3)
+	testing.expect(t, ws.failed && ws.first_err == .Component)
+	testing.expect(t, ws.st.authorization == a && ws.st.callback_borrow.kind == 0)
+	testing.expect(t, b.doc_drag && b.capture_token == cap.token && !b.destroyed)
+	h.child_cap = cap
+	settle_revocation(&ws, 4)
 }

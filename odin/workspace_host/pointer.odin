@@ -125,14 +125,38 @@ settle_revocation :: proc(ws: ^Workspace, now: u64) {
 	if a.kind != 7 || ws.st.callback_borrow.kind != 0 {return}
 	h := &ws.app.host
 	cap := h.child_cap
+	// A lifecycle operation may already have returned without delivering its
+	// callback. Only its independently prepared, exact receipt permits expiry.
+	prepared := ws.pointer.prepared
+	if prepared.source != .None && prepared == h.cancel_returned && !cap.active &&
+	   !h.canceling.active && !h.busy && h.leaving == 0 {
+		b := box_of_key(ws,a.key)
+		if b != nil && prepared.capture.id == b.host_id &&
+		   prepared.capture.token == a.token && b.capture_token == a.token &&
+		   b.capture_interval == a.interval {
+			ws.pointer.prepared = {}
+			expire_terminal(ws,a)
+			finish_pointer(ws)
+			return
+		}
+	}
 	ws.pointer.call = {key=a.key,id=cap.id,token=a.token,interval=a.interval}
 	b := box_of_key(ws,a.key)
 	i := sw.find_rec(h,cap.id)
-	if h.owner == h && b != nil && i >= 0 && h.recs[i].user == b &&
-	   cap.token == a.token && b.capture_token == a.token && b.capture_interval == a.interval &&
-	   capture_key(ws,cap) == a.key && sw.host_enter(h) {
-		sw.host_cancel_child(h)
-		sw.host_leave(h,now)
+	if h.owner != h || b == nil || i < 0 || h.recs[i].user != b ||
+	   cap.token != a.token || b.capture_token != a.token || b.capture_interval != a.interval ||
+	   capture_key(ws,cap) != a.key || !sw.host_enter(h) {
+		fail(ws,.Component)
+		return
+	}
+	previous := h.cancel_returned
+	sw.host_cancel_child(h)
+	sw.host_leave(h,now)
+	receipt := h.cancel_returned
+	if h.busy || h.leaving != 0 || receipt == previous || receipt.source != .Revoke ||
+	   receipt.capture != cap {
+		fail(ws,.Component)
+		return
 	}
 	expire_terminal(ws,a)
 	finish_pointer(ws)
