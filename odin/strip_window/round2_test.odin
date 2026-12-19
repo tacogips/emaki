@@ -697,3 +697,38 @@ blur_during_pending_wheel_cancels_the_wake_and_keeps_one_settlement :: proc(t: ^
 	host_timer(h, 400) // a stale wake has no effect
 	testing.expect_value(t, h.cnt.timer_services, timers)
 }
+
+@(test)
+custom_retirement_observes_exact_attempt_across_sequence_reuse :: proc(t: ^testing.T) {
+	r := rig_ready(t, 3)
+	if r == nil {return}
+	defer rig_free(r)
+	h := &r.host
+	cp: Custom_Probe
+	r.probes[1].custom = &cp
+	previous: u64
+	for outcome, step in ([3]Retirement{.Discard, .Success, .Failure}) {
+		host_damage(h)
+		seq := u32(2 if step < 2 else 3)
+		a, i := rig_draw(r, u64(step+1), seq)
+		if !testing.expect_value(t,a,Attempt.Go) {return}
+		cp.slot = &h.slots[i]
+		inc := h.lc.slots[i].inc
+		testing.expect(t,inc > previous)
+		if step == 0 {
+			host_reconcile(h,1)
+		} else {
+			testing.expect_value(t,host_complete(h,i,previous,true),Complete_Result.Ignored)
+			testing.expect_value(t,cp.retired,step)
+			if step == 2 {host_reconcile(h,seq)}
+			testing.expect_value(t,host_complete(h,i,inc,outcome == .Success),Complete_Result.Done)
+		}
+		testing.expect_value(t,cp.retired,step+1)
+		testing.expect_value(t,cp.outcome,outcome)
+		testing.expect_value(t,cp.inc,inc)
+		testing.expect_value(t,cp.seq,seq)
+		testing.expect_value(t,cp.slot.retiring,Retirement.Pending)
+		testing.expect_value(t,cp.slot.inc,u64(0))
+		previous = inc
+	}
+}

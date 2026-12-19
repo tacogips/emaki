@@ -16,6 +16,10 @@ import gm "../../vendor/gekko/gpu"
 
 // A custom draw operation that only counts its retirement (no GPU work).
 Custom_Probe :: struct {
+	slot: ^Slot_Res,
+	outcome: Retirement,
+	inc: u64,
+	seq: u32,
 	prepared: int,
 	retired:  int,
 }
@@ -30,7 +34,11 @@ custom_encode :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Target, ta
 }
 
 custom_retire :: proc(user: rawptr) {
-	(^Custom_Probe)(user).retired += 1
+	p := (^Custom_Probe)(user)
+	p.retired += 1
+	if p.slot != nil {
+		p.outcome, p.inc, p.seq = p.slot.retiring, p.slot.inc, p.slot.meta.seq
+	}
 }
 
 Fake :: struct {

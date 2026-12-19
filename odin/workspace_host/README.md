@@ -45,3 +45,9 @@ each of these three observations fails at the expected step.
 The design describes the full migration target. The checks above do not
 establish that AppKit emits the right observation in every interleaving.
 The workflow still needs native callback and IME fault-injection coverage.
+
+The decision controls compile isolated copies with one change apiece.
+They allow a key to reach an unfocused pane, allow an offscreen draw,
+or allow destruction with an outstanding GPU lease. Each copy must
+fail only the corresponding assertion. The unchanged source must pass
+both before and after those runs.
