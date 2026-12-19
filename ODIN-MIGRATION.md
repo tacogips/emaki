@@ -3,24 +3,16 @@
 Start with the [cross-project delivery plan and historical evidence](docs/migration/README.md).
 
 The coordinator owns planning, sequencing, integration, failure diagnosis
-and recovery. Astra 6.3 designs. Neon reviews the design, checks Lean
-proofs and reviews implementation evidence. Muse Ember 1.1 high implements
-features and fixes and writes tests.
+and recovery. Use the [Codex-only Riela launcher](scripts/riela_codex.md)
+from Emaki with one isolated checkout per feature. Astra 6.3 writes the
+initial design once. Sol 6.2 handles design revisions, design review and
+implementation review. Terra 6.1 implements, optimizes and tests. All steps
+use medium effort. Preserve the proof, verification and acceptance gates.
 
-Run `python3 -B scripts/riela_terra.py WORKFLOW` in Emaki or
-`python3 -B ../emaki/scripts/riela_terra.py WORKFLOW` in a sibling checkout.
-For a small, behavior-preserving optimization of existing code, append
-`--refactor`. This assigns only implementation to GPT 6.1 Terra high in a
-private workflow copy. Keep tests with Ember and require equivalence checks.
-For Gekko performance work, use the dedicated Neon workflows without
-`--refactor`. Neon measures the baseline, verifies performance and repairs
-regressions. The coordinator checks pixel parity and timing before publication.
-
-For a running JSONL session, attach with `--watch PID --log LOG_PATH`.
-The launcher preserves the working tree and starts at the failed step in a
-new session. Persist decisions and review findings in the package files.
-Keep command failures and review rejections in the usual repair loop.
-See [the launcher instructions](.riela/workflows/page-images/README.md).
+Inspect the running process and its JSONL events before recovering a job.
+Use the current checkout's design and prior findings for revisions. Keep
+the original evidence and use a fresh run directory. The coordinator checks
+pixel parity and timing before publishing Gekko performance changes.
 
 The Rust baselines are Emaki 6937479572a8e8fa83aecd514469fa73a44d409d and Bukko de61b845157554df4256c8b072f969d11df87072. Use git show or isolated snapshots because both migration branches stage removal of Rust. Preserve existing index changes. Pin all external Odin packages as Git submodules. Use Odin dev-2026-12. Run verification with the Raven CLI built from each project’s pinned submodule. Develop Raven fixes in `../raven` and verify the new pin in each consumer.
 
@@ -89,7 +81,7 @@ Use matched Rust workloads before drawing cross-language conclusions.
 2. Target macOS only. Use AppKit windows and Metal rendering with CAMetalLayer or MTKView. Defer all other operating systems and graphics backends. Connect text shaping, layout, clipboard, IME, keyboard actions, focus and accessibility. Exercise overlaps, high DPI, resizing, teardown and frame latency on a native demo.
 3. Port Emaki documents, editing, selections, history, highlighting, stream, Vim, decorations, rich content and virtual scrolling. Bind Gekko widgets, diagrams, charts, media, page rendering and protocol. Compare serialized documents, commands and rendered fixtures with Rust.
 4. Integrate Bukko canvas, library, persistence, document popups and readers via pinned Gekko and Emaki modules. Port indexing, OCR, graph/search, client/server, AI chat, CLI and settings. Verify compatibility on disposable database copies and format fixtures.
-5. Inventory every Rust crate, feature, test and example against Odin equivalents. Check recursive clean builds, native interaction, memory ownership and performance. Require Neon review, resolved findings and passing mise run test in each checkout before cutover.
+5. Inventory every Rust crate, feature, test and example against Odin equivalents. Check recursive clean builds, native interaction, memory ownership and performance. Require Sol 6.2 review, resolved findings and passing mise run test in each checkout before cutover.
 
 For each slice record the source contracts before implementation. Use Raven Lean for proofs with axiom audit and Quint for state invariants plus actual Odin replay. Generated outputs belong under .raven. Keep minimized regression traces under tests. Track proof assumptions and sampled coverage separately.
 
@@ -110,9 +102,9 @@ blending and pixel rounding. Timings come from the device benchmark.
 
 ## Metal acceptance checks
 
-The optimization workflows in Gekko are `metal-optimize` for text and
-`window-backpressure` for frame deferral. Neon owns both the optimization
-and its separate verification pass. The coordinator also runs the Emaki
+Historical Gekko benchmarks include `metal-optimize` for text and
+`window-backpressure` for frame deferral. Use a reviewed workflow with
+an independent verification command for new optimizations. The coordinator also runs the Emaki
 comparison against Gekko 1aec62e with `mise run bench:sprites`. It compares
 BGRA readbacks at both scales and records CPU encoding and GPU timestamps
 separately. Treat p95 under concurrent workloads as noisy.

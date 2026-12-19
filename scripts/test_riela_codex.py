@@ -99,6 +99,30 @@ class CodexProfile(unittest.TestCase):
         self.assertEqual(graph['steps'][-2]['transitions'][1]['toStepId'], 'design-revision')
         self.assertEqual(graph['steps'][-1]['transitions'], [dict(toStepId='prove')])
 
+    def test_optimization_requires_terra_then_tests_and_verification(self):
+        src = self.root / generate('soko', self.root)
+        graph = json.loads((src / 'workflow.json').read_text())
+        graph['nodes'].append(dict(id='optimize', nodeFile='nodes/node-optimize.json'))
+        optimize = json.loads((src / 'nodes/node-implement.json').read_text())
+        write(src / 'nodes/node-optimize.json', dict(optimize, id='optimize', model='gemini-4-neon',
+                                                    promptTemplateFile='prompts/optimize.md'))
+        (src / 'prompts/optimize.md').write_text('Neon measures the implementation.')
+        graph['steps'].append(dict(id='optimize', nodeId='optimize', transitions=[dict(toStepId='test')]))
+        steps = {s['id']: s for s in graph['steps']}
+        steps['implement']['transitions'][0]['toStepId'] = 'optimize'
+        for gate in ('verify', 'review'):
+            steps[gate]['transitions'][1]['toStepId'] = 'test'
+        write(src / 'workflow.json', graph)
+        dest = prepare(src, self.root / 'prepared')
+        check_models(dest)
+        node = json.loads((dest / 'nodes/node-optimize.json').read_text())
+        self.assertEqual((node['model'], node['effort']), ('gpt-6.1-terra', 'medium'))
+        graph = json.loads((dest / 'workflow.json').read_text())
+        graph['steps'][-1]['transitions'][0]['toStepId'] = 'review'
+        write(dest / 'workflow.json', graph)
+        with self.assertRaisesRegex(ValueError, 'optimize route'):
+            check_models(dest)
+
     def test_followups_use_only_codex(self):
         for repo in TASKS:
             check_models(self.root / generate(repo, self.root))

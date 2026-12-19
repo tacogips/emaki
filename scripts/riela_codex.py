@@ -9,6 +9,12 @@ MODELS = {'design-revision': 'gpt-6.2-sol', 'design': 'gpt-6.3-astra', 'design-r
           'implement': 'gpt-6.1-terra', 'test': 'gpt-6.1-terra', 'review': 'gpt-6.2-sol'}
 
 
+def worker_models(steps):
+    if 'optimize' in steps:
+        return dict(MODELS, optimize=MODELS['implement'])
+    return MODELS
+
+
 def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + '\n')
 
@@ -53,6 +59,12 @@ def prepare(src, root):
         if 'description' in section:
             section['description'] = re.sub(r'(?i)\b(?:gemini[- ](?:4[- ])?neon|neon)\b',
                                             'Codex', section['description'])
+    models = worker_models(steps)
+    # Older workflows sent both kinds of implementation failure only to tests.
+    for gate in ('verify', 'review'):
+        for edge in steps[gate].get('transitions', []):
+            if edge.get('label') in ('!(approved)', '!(passed)') and edge['toStepId'] == 'test':
+                edge['toStepId'] = 'implement'
     assigned = set()
     for node in graph['nodes']:
         ident = node['id']
@@ -61,10 +73,10 @@ def prepare(src, root):
             raise ValueError('foreign node')
         spec = json.loads(path.read_text())
         if spec.get('nodeType') == 'command':
-            if ident in MODELS:
+            if ident in models:
                 raise ValueError('unexpected command worker')
             continue
-        model = MODELS[ident]
+        model = models[ident]
         assigned.add(ident)
         spec.update(executionBackend='codex-agent', model=model, effort='medium')
         for key in ('muse', 'antigravity', 'contributorMode'):
@@ -73,8 +85,11 @@ def prepare(src, root):
         prompt = target / spec['promptTemplateFile']
         if not prompt.resolve().is_relative_to(target.resolve()):
             raise ValueError('foreign prompt')
-        text = re.sub(r'(?i)\b(?:gemini[- ](?:4[- ])?neon|neon|muse[- ]ember(?:[- ]1\.1)?|sonnet)\b', lambda m: MODELS['review'] if 'neon' in m[0].lower() else MODELS['implement'],
-                      prompt.read_text())
+        legacy_reviewer = model if ident == 'optimize' else MODELS['review']
+        text = re.sub(r'(?i)\b(?:gemini[- ](?:4[- ])?neon|neon)\b',
+                      legacy_reviewer, prompt.read_text())
+        text = re.sub(r'(?i)\b(?:muse[- ]ember(?:[- ]1\.1)?|sonnet)\b',
+                      MODELS['implement'], text)
         text += ('\nUse only your assigned Codex model. Never launch other agents, commit, push, '
                  'or edit workflow routing. Keep existing verification and negative controls. '
                  'Preserve unrelated changes. Follow the step output schema exactly.\n')
@@ -86,7 +101,7 @@ def prepare(src, root):
         split_design(target, graph)
         assigned.add('design-revision')
     write(target / 'workflow.json', graph)
-    if assigned != MODELS.keys():
+    if assigned != models.keys():
         raise ValueError('incomplete Codex assignment')
     return target
 

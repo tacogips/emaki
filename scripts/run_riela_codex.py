@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 
 from odin_paths import build_dir
-from riela_codex import MODELS
+from riela_codex import worker_models
 
 
 def scratch(checkout):
@@ -58,9 +58,9 @@ def check_models(bundle):
         if node.get('effort') != 'medium':
             raise ValueError('expected medium reasoning effort')
         assigned[node['id']] = node['model']
-    if assigned != MODELS:
-        raise ValueError('unexpected model assignment')
     steps = {step['id']: step for step in graph['steps']}
+    if assigned != worker_models(steps):
+        raise ValueError('unexpected model assignment')
     gates = [('design-review', 'approved', 'proof-gate' if 'proof-gate' in steps else 'implement', 'design-revision'),
              ('review', 'approved', 'accepted', 'implement'),
              ('verify', 'passed', 'review', 'implement')]
@@ -69,9 +69,11 @@ def check_models(bundle):
                       ('proof-recheck', 'passed', 'verify', 'design-review')])
     if 'prove' in steps:
         gates.append(('prove', 'passed', 'design-review', 'design-revision'))
+    if 'optimize' in steps and steps['optimize']['transitions'] != [{'toStepId': 'test'}]:
+        raise ValueError('unexpected optimize route')
     for step, successor in [('design', 'prove' if 'prove' in steps else 'design-review'),
                             ('design-revision', 'prove' if 'prove' in steps else 'design-review'),
-                            ('implement', 'test'),
+                            ('implement', 'optimize' if 'optimize' in steps else 'test'),
                             ('test', 'proof-recheck' if 'proof-recheck' in steps else 'verify')]:
         if steps[step]['transitions'] != [{'toStepId': successor}]:
             raise ValueError(f'unexpected {step} route')

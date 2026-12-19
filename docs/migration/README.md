@@ -176,13 +176,12 @@ The package names below include proposed boundaries.
 
 ## Riela orchestration and review
 
-Use Astra 6.3 for design and Neon for design review, Lean verification
-and implementation review. Muse Ember 1.1 high handles implementation
-and tests. For small, behavior-preserving optimizations, assign the
-implementation step to GPT 6.1 Terra high with [the launcher's
-`--refactor` option](../../ODIN-MIGRATION.md). Keep Gekko performance
-measurement, verification and repairs with Neon. The historical route
-inventory records the assignments at capture time.
+Use the [Codex-only launcher](../../scripts/riela_codex.md) with medium
+effort. Astra 6.3 drafts new designs. Sol 6.2 revises designs and reviews
+both designs and implementations. Terra 6.1 implements features, measures
+and repairs optimizations and writes tests. Run Lean and Quint through
+the independent command gates. The historical route inventory records
+the assignments at capture time.
 The coordinator resolves conflicts, failed checks, stalled retries and
 integration. Pin external Odin dependencies with Git submodules.
 
@@ -209,5 +208,5 @@ and randomized traces against production Odin, and reject tampered traces.
 Use tracking and optimized builds, native checks where applicable and
 `mise run test`. Keep generated evidence under .raven. On failure, repair,
 rerun and return to review. Merge independently verified increments only
-with explicit Neon approval for the tested sources. Continue remaining
+with explicit Sol 6.2 approval for the tested sources. Continue remaining
 work after each merge and invalidate evidence affected by changed pins.
