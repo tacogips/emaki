@@ -4,6 +4,51 @@ package decision
 import "base:runtime"
 import "core:testing"
 import eh "../../element_host"
+import page "../../page"
+
+Release_Cancel_Rig :: struct {
+	token: ^page.Cancel_Token,
+	offer: int,
+	calls, releases: int,
+	released: rawptr,
+}
+
+release_cancel_upload :: proc(user: rawptr, width, height: int, pixels: []u8) -> (rawptr, bool) {
+	r := (^Release_Cancel_Rig)(user)
+	r.calls += 1
+	return rawptr(&r.offer), false
+}
+
+release_cancel_release :: proc(user: rawptr, tex: rawptr) {
+	r := (^Release_Cancel_Rig)(user)
+	r.releases += 1
+	r.released = tex
+	page.cancel_token_cancel(r.token^)
+}
+
+@(test)
+independent_release_cancellation_preserves_upload_verdict :: proc(t: ^testing.T) {
+	r: Rig
+	if !rig_init(t, &r) {return}
+	defer rig_destroy(t, &r)
+	tok, _ := page.cancel_token_create()
+	defer page.cancel_token_release(&tok)
+	fault := Release_Cancel_Rig{token = &tok}
+	r.st.upload_user = &fault
+	r.st.upload = release_cancel_upload
+	r.st.release_tex = release_cancel_release
+	testing.expect_value(t, sync(r.st, 1, []eh.Key{KEY1}), Error.None)
+	oc := paint(r.st, 1, demand(KEY1), &tok)
+	testing.expect_value(t, oc.status, Error.GPU)
+	testing.expect(t, !oc.authorized && oc.tex == nil && oc.charge == 0, "failed offer never published")
+	testing.expect(t, fault.calls == 1 && fault.releases == 1 && fault.released == rawptr(&fault.offer), "offered reference released exactly once")
+	testing.expect(t, page.cancel_token_is_cancelled(tok), "release callback cancelled token")
+	testing.expect_value(t, paint(r.st, 1, demand(KEY1), nil).status, Error.GPU)
+	testing.expect(t, fault.calls == 1 && r.prov.renders == 1, "clear token sees persistent upload failure")
+	testing.expect_value(t, destroy(r.st), Error.None)
+	testing.expect_value(t, destroy(r.st), Error.None)
+	testing.expect(t, fault.releases == 1 && r.prov.acquires == r.prov.drops, "repeated teardown balanced")
+}
 
 // Independent tests added by the test step for the headless decision core
 // (run with `odin test odin/pdf_bridge/decision`). Expectations are

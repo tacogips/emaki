@@ -31,7 +31,14 @@ Fake_Prov :: struct {
 	last_page: u32,
 }
 
-fake_table: page.Page_Source_Table
+fake_table := page.Page_Source_Table {
+	source_id = fs_id,
+	page_count = fs_count,
+	page_meta = fs_meta,
+	text_layer = fs_text,
+	image_regions = fs_regions,
+	render = fs_render,
+}
 
 fs_id :: proc(state: rawptr) -> u64 {
 	return 9
@@ -184,14 +191,7 @@ Rig :: struct {
 }
 
 rig_setup :: proc(tt: ^testing.T, r: ^Rig) -> bool {
-	fake_table = page.Page_Source_Table {
-		source_id     = fs_id,
-		page_count    = fs_count,
-		page_meta     = fs_meta,
-		text_layer    = fs_text,
-		image_regions = fs_regions,
-		render        = fs_render,
-	}
+
 	if !testing.expect_value(tt, gt.init(&r.fx), gt.Status.Ok) {
 		return false
 	}

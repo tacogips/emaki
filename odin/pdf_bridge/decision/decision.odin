@@ -727,12 +727,22 @@ paint_locked :: proc(
 		p.crop.x1 <= u32(d.width) && p.crop.y1 <= u32(d.height) &&
 		p.crop.x1 - p.crop.x0 == bm.width && p.crop.y1 - p.crop.y0 == bm.height
 	if !valid {
+		if cancelled_tok(cancel) {
+			row.last_err = .Cancelled
+			out.status = .Cancelled
+			return out
+		}
 		record_failure(row, rev, d.page, d.width, d.height, .Callback)
 		out.status = .Callback
 		return out
 	}
 	charge := cells * 4
 	if charge > full {
+		if cancelled_tok(cancel) {
+			row.last_err = .Cancelled
+			out.status = .Cancelled
+			return out
+		}
 		record_failure(row, rev, d.page, d.width, d.height, .Callback)
 		out.status = .Callback
 		return out
@@ -743,15 +753,16 @@ paint_locked :: proc(
 		return out
 	}
 	tex, ok := s.upload(s.upload_user, int(bm.width), int(bm.height), bm.pixels)
+	upload_cancelled := cancelled_tok(cancel)
 	if tex != nil {
 		sat_inc(&s.uploads)
 	}
-	if cancelled_tok(cancel) || !ok || tex == nil {
+	if upload_cancelled || !ok || tex == nil {
 		if tex != nil {
 			s.release_tex(s.upload_user, tex)
 			sat_inc(&s.releases)
 		}
-		if cancelled_tok(cancel) {
+		if upload_cancelled {
 			row.last_err = .Cancelled
 			out.status = .Cancelled
 			return out

@@ -11,20 +11,96 @@ import gpu "../../vendor/gekko/gpu"
 import dec "./decision"
 
 @(test)
+independent_cropped_book_parser_contract :: proc(t: ^testing.T) {
+	// The batch admission example depends on accepting both the range and crop.
+	// Keep this separate so a parser rejection cannot masquerade as eviction failure.
+	for input in ([]string{"s.pdf#pages=1-2&crop=0,0.375,1,0.625", "s.pdf#pages=2-3&crop=0,0.375,1,0.625"}) {
+		spec, err, res := page.pdf_embed_spec_parse(.Pdf_Book, input)
+		if err == .None && res == .None {
+			page.pdf_embed_spec_destroy(&spec)
+		}
+		testing.expectf(t, err == .None && res == .None, "cropped book %q: %v / %v", input, err, res)
+	}
+}
+
+@(test)
+independent_provider_instances_survive_other_teardown :: proc(t: ^testing.T) {
+	a, b: DRig
+	if !ind_init(t, &a, dec.DEFAULT_LIMITS, context.allocator) {return}
+	if !ind_init(t, &b, dec.DEFAULT_LIMITS, context.allocator) {
+		drig_destroy(t, &a)
+		return
+	}
+	defer drig_destroy(t, &b)
+	testing.expect_value(t, dec.sync(a.st, 1, []eh.Key{DKEY1}), dec.Error.None)
+	testing.expect_value(t, dec.sync(b.st, 1, []eh.Key{DKEY1}), dec.Error.None)
+	testing.expect(t, dec.paint(a.st, 1, ind_demand(DKEY1), nil).authorized, "first provider paints")
+	testing.expect(t, dec.paint(b.st, 1, ind_demand(DKEY1), nil).authorized, "second provider paints")
+	drig_destroy(t, &a)
+	testing.expect(t, a.prov.acquires == a.prov.drops && a.up.uploads == a.up.frees, "first owner balanced")
+	testing.expect(t, dec.paint(b.st, 1, ind_demand(DKEY1, 0, 1, 1), nil).authorized, "second provider remains usable after first teardown")
+	testing.expect_value(t, b.prov.renders, 2)
+}
+
+@(test)
 independent_batch_resize_reclaims_obsolete_residents :: proc(t: ^testing.T) {
 	r: DRig
 	limits := dec.Limits{max_keys = 64, max_payload = 4096, max_bytes = 16}
 	if !ind_init(t, &r, limits, context.allocator) {return}
 	defer drig_destroy(t, &r)
-	testing.expect_value(t, dec.sync(r.st, 1, []eh.Key{DKEY1, DKEY2}), dec.Error.None)
-	testing.expect(t, dec.paint(r.st, 1, ind_demand(DKEY1, 0, 1, 2), nil).authorized, "first resident")
-	testing.expect(t, dec.paint(r.st, 1, ind_demand(DKEY2, 0, 1, 2), nil).authorized, "second resident")
-	demands := []dec.Demand{ind_demand(DKEY1, 0, 1, 3), ind_demand(DKEY2, 0, 1, 3)}
+	a := eh.Key{id = 7, kind = "pdf-book", payload = "s.pdf#pages=1-2&crop=0,0.375,1,0.625"}
+	b := eh.Key{id = 8, kind = "pdf-book", payload = "s.pdf#pages=2-3&crop=0,0.375,1,0.625"}
+	testing.expect_value(t, dec.sync(r.st, 1, []eh.Key{a, b}), dec.Error.None)
+	testing.expect(t, dec.paint(r.st, 1, ind_demand(a, 0, 1, 2), nil).authorized, "first resident")
+	testing.expect(t, dec.paint(r.st, 1, ind_demand(b, 0, 1, 2), nil).authorized, "second resident")
+	demands := []dec.Demand{ind_demand(a, 0, 1, 3), ind_demand(b, 0, 1, 3)}
 	outcomes := make([]dec.Outcome, 2, context.temp_allocator)
 	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
 	testing.expect(t, outcomes[0].authorized, "first resize reclaims obsolete second resident")
-	testing.expect(t, outcomes[1].authorized, "second resize is authorized")
+	testing.expect(t, outcomes[1].authorized, "second resize fits after cropped first")
+	testing.expect(t, outcomes[0].charge == 4 && outcomes[1].charge == 4, "one cropped pixel each")
 	testing.expect_value(t, r.up.frees, 2)
+	testing.expect_value(t, dec.stats(r.st).retained, u64(8))
+	first_tex, second_tex := outcomes[0].tex, outcomes[1].tex
+	testing.expect_value(t, dec.set_visible(r.st, 1, false), dec.Error.None)
+	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
+	testing.expect(t, outcomes[0].status == .Hidden && outcomes[1].status == .Hidden, "hidden demands rejected")
+	testing.expect_value(t, dec.set_visible(r.st, 1, true), dec.Error.None)
+	tok, _ := page.cancel_token_create()
+	page.cancel_token_cancel(tok)
+	testing.expect_value(t, dec.prepare(r.st, 1, demands, &tok, outcomes), dec.Error.None)
+	testing.expect(t, outcomes[0].status == .Cancelled && outcomes[1].status == .Cancelled, "cancelled demands rejected")
+	page.cancel_token_release(&tok)
+	oversized := []dec.Demand{ind_demand(a, 0, 1, 5), ind_demand(b, 0, 1, 5)}
+	testing.expect_value(t, dec.prepare(r.st, 1, oversized, nil, outcomes), dec.Error.None)
+	testing.expect(t, outcomes[0].status == .Limit && outcomes[1].status == .Limit, "over-limit demands rejected")
+	testing.expect(t, r.up.frees == 2 && dec.stats(r.st).retained == 8, "rejected demands preserve residents")
+	renders, uploads, acquires := r.prov.renders, r.up.uploads, r.prov.acquires
+	hits := dec.stats(r.st).hits
+	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
+	testing.expect(t, outcomes[0].authorized && outcomes[1].authorized && outcomes[0].tex == first_tex && outcomes[1].tex == second_tex, "both repeated demands hit same generations")
+	testing.expect_value(t, dec.stats(r.st).hits, hits + 2)
+	testing.expect(t, r.prov.renders == renders && r.up.uploads == uploads && r.prov.acquires == acquires && r.up.frees == 2, "repeat has no resource churn")
+}
+
+@(test)
+independent_failed_resize_preserves_both_generations :: proc(t: ^testing.T) {
+	r: DRig
+	if !ind_init(t, &r, dec.Limits{max_keys = 64, max_payload = 4096, max_bytes = 8}, context.allocator) {return}
+	defer drig_destroy(t, &r)
+	testing.expect_value(t, dec.sync(r.st, 1, []eh.Key{DKEY1, DKEY2}), dec.Error.None)
+	a := dec.paint(r.st, 1, ind_demand(DKEY1, 0, 1, 1), nil)
+	b := dec.paint(r.st, 1, ind_demand(DKEY2, 0, 1, 1), nil)
+	testing.expect(t, a.authorized && b.authorized, "seed both generations")
+	demands := []dec.Demand{ind_demand(DKEY1, 0, 2, 1), ind_demand(DKEY2, 0, 1, 1)}
+	outcomes := make([]dec.Outcome, 2, context.temp_allocator)
+	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
+	testing.expect_value(t, outcomes[0].status, dec.Error.Limit)
+	testing.expect(t, outcomes[1].authorized && outcomes[1].tex == b.tex, "later generation remains authorized")
+	testing.expect(t, r.prov.renders == 2 && r.up.uploads == 2 && r.up.frees == 0 && dec.stats(r.st).retained == 8, "failed admission has no resource churn")
+	demands[0] = ind_demand(DKEY1, 0, 1, 1)
+	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
+	testing.expect(t, outcomes[0].authorized && outcomes[0].tex == a.tex && outcomes[1].authorized && outcomes[1].tex == b.tex, "original generations remain hits")
 }
 
 @(test)
@@ -53,19 +129,7 @@ independent_batch_resize_preserves_later_exact_hit :: proc(t: ^testing.T) {
 // reused from bridge_test.odin (same test package); expectations below are
 // derived from design.md, not from the production code under test.
 
-ind_table :: proc() {
-	fake_table = page.Page_Source_Table {
-		source_id     = fs_id,
-		page_count    = fs_count,
-		page_meta     = fs_meta,
-		text_layer    = fs_text,
-		image_regions = fs_regions,
-		render        = fs_render,
-	}
-}
-
 ind_init :: proc(tt: ^testing.T, r: ^DRig, limits: dec.Limits, allocator: runtime.Allocator) -> bool {
-	ind_table()
 	return drig_init(tt, r, limits, allocator)
 }
 
@@ -309,8 +373,7 @@ independent_alloc_sweep_paint_and_init :: proc(t: ^testing.T) {
 	// Init allocations: failure leaves a closed-but-reusable owner.
 	for fail_at in 1 ..= 16 {
 		r: DRig
-		ind_table()
-		r.st = new(dec.State)
+			r.st = new(dec.State)
 		r.up.alloc = context.allocator
 		fa := Fail_Alloc{backing = context.allocator, fail_at = fail_at}
 		provider := eh.Provider{user = &r.prov, acquire = fake_acquire, drop = fake_drop}
@@ -394,8 +457,7 @@ independent_closed_zero_and_nil :: proc(t: ^testing.T) {
 	}
 	for lim in bads {
 		r: DRig
-		ind_table()
-		r.st = new(dec.State)
+			r.st = new(dec.State)
 		r.up.alloc = context.allocator
 		provider := eh.Provider{user = &r.prov, acquire = fake_acquire, drop = fake_drop}
 		testing.expect_value(t, dec.init(r.st, provider, &r.up, dup_upload, dup_release, context.allocator, lim), dec.Error.Invalid)
@@ -602,6 +664,8 @@ independent_prepare_duplicate_and_wrong_rev :: proc(t: ^testing.T) {
 	outcomes := make([]dec.Outcome, 3, context.temp_allocator)
 	testing.expect_value(t, dec.prepare(r.st, 1, demands, nil, outcomes), dec.Error.None)
 	testing.expect(t, outcomes[0].authorized && outcomes[1].authorized && outcomes[2].authorized, "duplicate batch all authorized")
+	testing.expect(t, outcomes[0].tex == outcomes[1].tex, "duplicate demand selects the same texture generation")
+	testing.expect(t, outcomes[0].charge == 8 && outcomes[1].charge == 8, "duplicate outcomes report the same full charge")
 	testing.expect_value(t, r.prov.renders, 2)
 	st := dec.stats(r.st)
 	testing.expect(t, st.attempts == 2 && st.uploads == 2 && st.hits == 1 && st.retained == 16, "duplicate batch counters")
