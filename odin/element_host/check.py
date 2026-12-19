@@ -72,7 +72,7 @@ SWEEP_NAMES = ("registry", "pdf", "markdown")
 REPLAY_FLAGS = ("-vet", "-vet-packages:main", COLL)
 INTEGRATION_MARKERS = (
     "host_integration: ok", "host_integration: leaks=0 bad_frees=0", "real_pdf scale=1 ok", "real_pdf scale=2 ok",
-    "real_pdf crop ok", "real_pdf book page ok", "placement ok", "unavailable ok", "invalid_source ok",
+    "real_pdf crop ok", "real_pdf book page ok", "real_pdf cropped book ok", "placement ok", "unavailable ok", "invalid_source ok",
     "native handles balanced",
 )
 ALLOWED_PRODUCTION_OWNERS = {"page", "page_catalog", "rich", "document", "document_view"}

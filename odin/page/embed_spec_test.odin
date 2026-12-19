@@ -278,7 +278,10 @@ test_book_rejects :: proc(t: ^testing.T) {
 		"b.pdf#pages=all&",
 		"b.pdf#pages=all&&view=reader",
 		"b.pdf#page=1", // pdf-page key in a book
-		"b.pdf#pages=all&crop=0.1,0.1,0.5,0.5",
+		"b.pdf#crop=0.1,0.1,0.5,0.5", // pages still required
+		"b.pdf#pages=all&crop=0.1,0.1,0.5,0.5&crop=0,0,1,1",
+		"b.pdf#pages=1-2&crop=0,0,0,1",
+		"b.pdf#pages=all&crop=0,0,1,1.1",
 		"b.pdf#pages=all&bogus=1",
 	}
 	for s in bad {
@@ -438,4 +441,17 @@ test_crop_negative_zero_underflow :: proc(t: ^testing.T) {
 	crop, has := page.crop.?
 	testing.expect(t, has)
 	testing.expect_value(t, crop, Norm_Rect{0, 0, 5000, 5000})
+}
+
+@(test)
+book_crop_preserves_whole_book_selection :: proc(t: ^testing.T) {
+	spec, book, ok := parse_book_ok(t, "b.pdf#pages=all&crop=0.1,0.1,0.5,0.5", context.allocator)
+	if !ok {return}
+	defer pdf_embed_spec_destroy(&spec)
+	rect, present := book.crop.?
+	testing.expect(t, present)
+	testing.expect_value(t, rect, Norm_Rect{1000, 1000, 5000, 5000})
+	lo, hi, err := pdf_embed_spec_resolve(spec, 7)
+	testing.expect_value(t, err, Spec_Error.None)
+	testing.expect(t, lo == 0 && hi == 7 && book.view == .Reader)
 }
