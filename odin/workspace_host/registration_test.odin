@@ -322,3 +322,48 @@ document_resize_under_down :: proc(t: ^testing.T) {
 		testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.authorization.kind == 0)
 	}
 }
+
+wrong_down_reply :: proc(s: ^dec.State, a: dec.Authority, outcome: i128) -> dec.Outcome {
+	return dec.apply(s,.downReply,a.key,outcome,a.token+1,a.interval)
+}
+
+drop_down_reply :: proc(_: ^dec.State, _: dec.Authority, _: i128) -> dec.Outcome {
+	return {}
+}
+
+unanswered_down :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
+	b := (^Pane_Box)(user)
+	p := (^Close_Probe)(context.user_ptr)
+	reply: sw.Reply
+	if p.withheld {
+		reply = dispatch_pane_event(id,user,event,drop_down_reply)
+	} else {
+		reply = dispatch_pane_event(id,user,event,wrong_down_reply)
+	}
+	s := &b.ws.st
+	p.confirmed = s.stopped && b.ws.failed && s.callback_borrow.kind == 6 &&
+	              s.authorization.kind == 0 && !b.doc_drag && b.capture_token == 0 &&
+	              reply.capture == .Release && b.ws.app.host.busy
+	return reply
+}
+
+@(test)
+document_unanswered_down :: proc(t: ^testing.T) {
+	for withheld in ([2]bool{false,true}) {
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Document) {return}
+		h,b := &app.host,ws.boxes[0]
+		probe := Close_Probe{withheld=withheld}
+		h.recs[0].ops.event = unanswered_down
+		at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+		{
+			context.user_ptr = &probe
+			_ = route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)
+		}
+		testing.expect(t,probe.confirmed && ws.first_err == .Component && !h.child_cap.active)
+		testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.offered == 0 && ws.st.held == 0)
+		testing.expect(t,!route_pointer(&ws,{phase=.Down,pos=at,token=2,click_count=1},2))
+	}
+}

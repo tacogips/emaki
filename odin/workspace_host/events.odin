@@ -18,6 +18,16 @@ body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
 }
 
 pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
+	return dispatch_pane_event(id,user,event,confirm_down)
+}
+
+Down_Reply :: proc(s: ^dec.State, a: dec.Authority, outcome: i128) -> dec.Outcome
+
+confirm_down :: proc(s: ^dec.State, a: dec.Authority, outcome: i128) -> dec.Outcome {
+	return dec.apply(s,.downReply,a.key,outcome,a.token,a.interval)
+}
+
+dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $respond: Down_Reply) -> sw.Reply {
 	b := (^Pane_Box)(user)
 	if b == nil || b.host_id != id {return {}}
 	ws := b.ws
@@ -73,6 +83,7 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 				b.capture_token = ev.token
 			} else if dec.apply(&ws.st,.move,key,0,ev.token,0).delivered != key {return {}}
 		}
+		scope := call.borrow
 		local := ev.window - [2]f64{b.body.x,b.body.y}
 		reply: sw.Reply
 		switch b.kind {
@@ -91,11 +102,18 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 			reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
 		}
 		if ev.source == .Physical && ev.phase == .Down {
-			a := call.borrow
 			outcome: i128 = 3 if reply.capture == .Release else 2 if reply.capture == .Acquire else 1 if reply.handled else 0
-			effect := dec.apply(&ws.st,.downReply,key,outcome,a.token,a.interval)
-			if effect.offer_cleanup == key {pane_cancel_local(b)}
-			if effect.acquired != key {b.capture_token,reply.capture = 0,.Release}
+			effect := respond(&ws.st,scope,outcome)
+			// Expire only the unanswered offer. A confirmed reply already
+			// transferred it to the Down borrow, even if later revoked.
+			missing := ws.st.authorization.kind != 0 &&
+			           dec.apply(&ws.st,.endTerminalScope,scope.key,0,scope.token,scope.interval).terminal_missing
+			if missing {fail(ws,.Component)}
+			if missing || effect.offer_cleanup == key {
+				pane_cancel_local(b)
+				reply.damage = true
+			}
+			if missing || effect.acquired != key {b.capture_token,reply.capture = 0,.Release}
 		} else if ev.phase == .Move && reply.capture == .Release {
 			_ = dec.apply(&ws.st,.moveReply,key,3,ev.token,0)
 			b.capture_token = 0
