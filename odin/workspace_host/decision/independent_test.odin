@@ -133,3 +133,27 @@ intersection_fractional_negative_crossing :: proc(t: ^testing.T) {
  testing.expect_value(t, rect_intersect(a, b), expected)
  testing.expect_value(t, rect_intersect(b, a), expected)
 }
+
+// An unknown completion cannot retire another pane's in-flight resource.
+@(test)
+replay_unknown_completion_preserves_ownership :: proc(t: ^testing.T) {
+ storage: [2]Pane
+ st := init(storage[:], []u64{7, 9}, 7)
+ testing.expect_value(t, apply(&st, Input{.Tier, 7, 2}), Effects{mount = 7, gain = 7})
+ testing.expect_value(t, apply(&st, Input{.Draw, 7, 1}), Effects{pin = 1})
+ testing.expect_value(t, apply(&st, Input{.Close, 7, 0}), Effects{unmount = 7, blur = 7})
+ testing.expect_value(t, apply(&st, Input{.Finish, 9, 1}), Effects{})
+ testing.expect_value(t, apply(&st, Input{.Finish, 99, 1}), Effects{})
+ testing.expect(t, !storage[0].freed && storage[0].retired == 0 && storage[0].x == 1)
+ testing.expect_value(t, apply(&st, Input{.Finish, 7, 1}), Effects{done = 1, release = 7})
+ testing.expect(t, storage[0].freed && storage[0].retired == 1)
+}
+
+// Containment preserves the smaller rectangle even with negative origins.
+@(test)
+intersection_containment_counterexample :: proc(t: ^testing.T) {
+ outer := Rect{-12, -9, 30, 24}
+ inner := Rect{-7, -4, 2, 3}
+ testing.expect_value(t, rect_intersect(outer, inner), inner)
+ testing.expect_value(t, rect_intersect(inner, outer), inner)
+}
