@@ -29,6 +29,7 @@ Smoke :: struct {
 	scroll: f32,
 	refused, stale_sent, stale_rejected: bool,
 	original, successor: win.Metrics,
+	pixels: Pixel_Probe,
 }
 
 exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {

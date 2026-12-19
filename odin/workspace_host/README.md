@@ -53,7 +53,11 @@ Update the checkout with `git submodule update --init --recursive`.
 ## Verification
 
 * `mise run test:workspace-host` checks Lean proofs, Quint scenarios and
-  Odin tests. The offscreen consumer uses fresh workspaces at widths of
+  Odin tests. In both build modes the native Document fixture sends a mouse
+  press through the installed selector. It checks missing and wrong replies,
+  resize during dispatch, a withheld cancellation and scrolling the pane
+  offscreen. Each run must release all panes and finish every submitted frame.
+  The offscreen consumer uses fresh workspaces at widths of
   520 and 980 points at both 1× and 2×. It checks the focused pane against
   independently calculated bounds, samples header and border pixels, and
   inspects syntax colors, Vim status, article text, Rich text, sketch ink
@@ -65,6 +69,10 @@ Update the checkout with `git submodule update --init --recursive`.
   It sends Japanese marked text through native text selectors, tests cancellation,
   replacement, commit, undo and malformed UTF-16, and checks that six queries
   reject stale state during focus loss and resize inside key delivery.
+  With marked text active, the driver also shrinks the drawable by one pixel
+  and restores automatic sizing without changing the logical bounds. Before
+  each replacement frame, the old hit point and all six text queries must be
+  invalid. The same point and marked text must recover after GPU completion.
   It checks the resulting editor text, selection, undo, shape selection and drawing,
   diagram navigation, GPU completions and pane destruction.
   The driver moves Diagram away from its fitted view before pressing F
