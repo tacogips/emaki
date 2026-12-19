@@ -24,9 +24,16 @@ def accepted(mode, stdout, stderr):
     # The marker is only a summary. Require independent observations from
     # the encode, disposition, retirement, per-pane callbacks and run return.
     rows = stderr.splitlines()
-    if len(rows) != 16 or not re.fullmatch(
+    if len(rows) != 18 or not re.fullmatch(
             rb".*teardown\[\d+:\d+\] Metal API Validation Enabled", rows[0]):
         return False
+    waiting = re.fullmatch(rb"WORKSPACE_OBS waiting seq=([1-9]\d*) frames=([1-9]\d*) isolated=true", rows[1])
+    if not waiting or int(waiting[1]) >= int(seq):
+        return False
+    if rows[2] != b"WORKSPACE_OBS retry seq=%s frames=%d wakes=1 published=true" % (
+            waiting[1], int(waiting[2]) + 1):
+        return False
+    rows = rows[:1] + rows[3:]
     draw = re.fullmatch(
         rb"WORKSPACE_OBS draw seq=(\d+) inc=([1-9]\d{0,19}) slot=([01]) id=(\d+)", rows[1])
     if not draw or draw[1] != seq or int(draw[2]) >= 2**64:
@@ -91,8 +98,9 @@ def check(output):
             corrupt.extend((err.replace(row, b"", 1), err.replace(row, row + row, 1)))
         for key in (b"inc", b"slot", b"id", b"index", b"seq", b"submitted", b"finished", b"completed"):
             corrupt.append(re.sub(key + rb"=\d+", key + b"=999999", err, count=1))
-        for key in (b"clear", b"returned", b"settled", b"clean", b"ok"):
+        for key in (b"clear", b"returned", b"settled", b"clean", b"ok", b"published", b"isolated"):
             corrupt.append(err.replace(key + b"=true", key + b"=false"))
+        corrupt.append(err.replace(b"wakes=1", b"wakes=2"))
         corrupt.append(err.replace(b"debt=0", b"debt=1", 1))
         corrupt.append(err.replace(b"result=Success", b"result=Discard") if mode == "commit"
                        else err.replace(b"result=Discard", b"result=Success"))

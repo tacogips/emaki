@@ -190,6 +190,11 @@ schedule_bound :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool, w: ^win.Wind
 	service_text_client(ws)
 	if !schedule_live(ws) {return}
 	if ws.retry_display && !has_ime_pin(ws) {
+		when TEARDOWN_FIXTURE {
+			p := probe_of(ws)
+			if p.retry_seq != 0 && !p.retry_published && w.frame_deferral == .Waiting &&
+			   !s.consumer && !sw.host_needs_service(h) {p.retries += 1}
+		}
 		ws.retry_display = false
 		win.request_display(w)
 	}

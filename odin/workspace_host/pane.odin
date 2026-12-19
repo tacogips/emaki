@@ -359,6 +359,9 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	if b.space.active {diagram_disarm(b,true)}
 	record_release(b, dec.apply(&ws.st,.permit,key,0,0,0))
 	service_retirement(b)
+	// Pane removal can be the last host event. A pinned bridge still
+	// needs an independent retry even when all frame slots are free.
+	service_ensure(ws)
 }
 
 // Permission, callback unwind, bridge cleanup and retirement may occur in
