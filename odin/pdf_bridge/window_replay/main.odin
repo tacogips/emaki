@@ -19,6 +19,15 @@ act :: proc(x:^State,row:q.Row) -> bool {
 	f := &x.f
 	switch k {
 	case "init": x^ = {f={single=true},s={bound=true,requested=1}}
+	case "during":
+		if re.frames_occupied(f) == 0 {
+			idx,ok := re.frames_reserve(f)
+			if !ok {return false}
+			epoch := x.s.requested
+			if pdf.request_source_replacement(&x.s) != .None || pdf.source_current(&x.s,epoch,epoch) {return false}
+			re.frames_cancel(f,idx)
+			f.deferred = true
+		}
 	case "draw":
 		if i,ok := re.frames_reserve(f); ok {
 			x.captured = x.s.requested
@@ -67,7 +76,7 @@ main :: proc() {
 	m := q.Model(State){selector="op",matches=matches}
 	m.actions = make(type_of(m.actions))
 	defer delete(m.actions)
-	for k in ([8]string{"init","draw","request","submit","abandon","complete","tick","late"}) {m.actions[k] = act}
+	for k in ([9]string{"init","during","draw","request","submit","abandon","complete","tick","late"}) {m.actions[k] = act}
 	for file in os.args[1:] {
 		x: State
 		if !q.replay(m,&x,file) {os.exit(1)}

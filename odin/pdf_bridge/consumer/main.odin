@@ -215,7 +215,13 @@ cg_acquire :: proc(user: rawptr, src: string, allocator: runtime.Allocator) -> (
 		ctx_global.native -= 1
 		return {}, .Out_Of_Memory
 	}
-	state^ = Doc{activated == 2, allocator, doc, fnv(src)}
+	state^ = Doc{activated == 2 || activated == 3, allocator, doc, fnv(src)}
+	if replace_on_acquire {
+		replace_on_acquire = false
+		check(&c,bridge.request_source_replacement(&sources) == .None,"replacement during PDF acquisition")
+		edit := re.dispatch(window_panel,{kind=.Insert,text="再 "})
+		check(&c,edit.changed && edit.err == .None,"edit during PDF acquisition")
+	}
 	ctx_global.acquires += 1
 	return eh.Lease{handle = state, source = page.Page_Source{state = state, table = &table}}, .None
 }

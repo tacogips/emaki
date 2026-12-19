@@ -3,6 +3,7 @@ package main
 
 import "core:fmt"
 import "base:runtime"
+import "base:intrinsics"
 import bridge "emaki:pdf_bridge"
 import re "emaki:rich_editor"
 import eh "emaki:element_host"
@@ -17,6 +18,7 @@ import NS "core:sys/darwin/Foundation"
 capture_window: rf.Frame
 sources: bridge.Window_Sources
 activated: u64
+replace_on_acquire: bool
 window_panel: ^re.Panel
 
 exercise_window :: proc(provider: eh.Provider, md: string) {
@@ -89,6 +91,35 @@ exercise_window :: proc(provider: eh.Provider, md: string) {
 			rf.release(&capture_window)
 			check(&c,c.renders == before+(6 if i == 2 else 3),"window reuse and replacement")
 		}
+		// A provider can invalidate the source while its pixels are being
+		// prepared. No completion or presentation belongs to this attempt.
+		check(&c,bridge.request_source_replacement(&sources) == .None,"request third mapping")
+		replace_on_acquire = true
+		win.request_display(w)
+		prior := win.gpu_snapshot(w).submitted
+		stale := win.window_frame_cycle(w)
+		check(&c,!replace_on_acquire && activated == 3 && sources.requested == 4,"replacement observed")
+		check(&c,stale == .Skipped && win.gpu_snapshot(w).submitted == prior,"old pixels never submitted")
+		if stale == .Skipped {
+			// Let the editor's real service timer wake the parked Gekko
+			// window. A direct request_display here would hide a lost wake.
+			displays := f.counts[.Display]
+			Id :: ^NS.Object
+			date := intrinsics.objc_send(Id,Id(intrinsics.objc_find_class("NSDate")),"dateWithTimeIntervalSinceNow:",f64(0.15))
+			loop := intrinsics.objc_send(Id,Id(intrinsics.objc_find_class("NSRunLoop")),"currentRunLoop")
+			intrinsics.objc_send(nil,loop,"runUntilDate:",date)
+			check(&c,f.counts[.Display] == displays+1,"one retry wake")
+			check(&c,win.window_frame_cycle(w) == .Submitted,"service retry")
+		}
+		if capture_window.submitted && gt.wait(&capture_window.work) == .Ok {
+			bytes := read_rgba(&c,&capture_window)
+			if bytes != nil {
+				r := slots_of(&c,window_panel)[0]
+				probe(&c,bytes,800,fit_rect(r,r.width,r.height,1),0.25,0.25,1,RED,"retried PDF pixel")
+				release_shot(bytes)
+			}
+			rf.release(&capture_window)
+		} else {check(&c,false,"retry completion")}
 		win.request_close(w)
 	}
 	client := re.Client{viewport=proc(user:rawptr,m:win.Metrics,active:bool) -> re.Viewport {
@@ -99,7 +130,7 @@ exercise_window :: proc(provider: eh.Provider, md: string) {
 	}}
 	result,err := bridge.run_window(window_panel,{title="PDF",width=800,height=2000,backend=&backend},client,provider,bridge.DEFAULT_LIMITS,&sources)
 	if result.failure != .None || err != .None {fmt.eprintln("window error",result.failure,err)}
-	check(&c,result.failure == .None && err == .None && activated == 2,"window lifecycle")
+	check(&c,result.failure == .None && err == .None && activated == 4,"window lifecycle")
 	check(&c,bridge.request_source_replacement(&sources) == .Closed && !sources.quarantined,"window closed")
 	check(&c,c.native == 0 && c.acquires == c.drops,"window releases leases")
 }

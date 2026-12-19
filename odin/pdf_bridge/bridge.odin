@@ -576,15 +576,17 @@ encode_impl :: proc(
 	count := 0
 	if dec.is_visible(&b.dec) {
 		count = collect_demands(b, panel, view, logical, pixels, scale)
-		if a != nil {panel.busy += 1}
+		// Preparation borrows only bridge-owned demands. The window pins
+		// the panel, but a provider may edit it or stage a new mapping.
 		prep := dec.prepare(&b.dec, revision, b.demands[:count], cancel, b.outcomes[:count])
 		if a != nil {
-			panel.busy -= 1
 			if prep != .None {return {},0,dec.stats(&b.dec),prep}
 			for o in b.outcomes[:count] {
 				if o.status == .GPU {return {},0,dec.stats(&b.dec),.GPU}
 			}
-			if !same_document(a,panel) {return {},0,dec.stats(&b.dec),.Stale}
+			if !source_current(a.sources,a.epoch,a.epoch) || !same_document(a,panel) {
+				return {},0,dec.stats(&b.dec),.Stale
+			}
 			if le := re.layout(panel); le != .None {return {},0,dec.stats(&b.dec),map_re(le)}
 			fresh,ok := re.view(panel)
 			old := b.demands

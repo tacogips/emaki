@@ -891,18 +891,16 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 		fail_on(h, service_media(h.panel, h.panel.media_observer.user))
 	}
 	if !h.failed && h.win != nil {
+		// A parked window has dirty=true but is not queued. Only a new
+		// display request can wake it. Do not re-arm a wake already sent.
+		queued := (h.win.dirty && h.win.frame_deferral != .Waiting) || h.win.deferred_display
 		if .Layer in h.up && h.layer.pending != nil && h.layer.pending(h.layer.user) {
 			h.parked = false
-			h.frames.deferred = true
+			if !queued {h.frames.deferred = true}
 		}
 		if h.parked {return}
-		if h.session != nil {
-			waiting := !h.session.frozen && !h.session.state.failed && !h.session.state.closed
-			// Gekko pairs `.Waiting` with dirty=true, but a parked window
-			// is not queued: only request_display clears `.Waiting`. Check
-			// queue state before display_wake so a suppressed wake never
-			// consumes `deferred`.
-			queued := (h.win.dirty && h.win.frame_deferral != .Waiting) || h.win.deferred_display
+		if h.session != nil || h.frames.single {
+			waiting := h.session == nil || (!h.session.frozen && !h.session.state.failed && !h.session.state.closed)
 			if waiting && !queued {
 				if display_wake(&h.frames, h.panel.vp_valid, h.panel.dirty, h.panel.generation != before) {
 					window.request_display(h.win)
@@ -920,7 +918,7 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 
 @(private)
 timer_ensure :: proc(h: ^Host) {
-	if h.offscreen || !timer_needed(h) {
+	if !timer_needed(h) {
 		return
 	}
 	if h.timer != nil && h.timer_dead {
