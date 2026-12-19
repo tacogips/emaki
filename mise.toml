@@ -1907,13 +1907,8 @@ result = foreground.run(foreground.build(d), [str(d / "workspace"), "--smoke"],
 sys.stdout.buffer.write(result.stdout)
 sys.stderr.buffer.write(result.stderr)
 result.check_returncode()
-for marker in (
-    b"workspace IME rejected stale queries during pinned blur and resize, then recovered",
-    b"workspace IME passed mark, replace, cancel, commit, undo and malformed UTF-16",
-):
-    if marker not in result.stderr.splitlines():
-        raise SystemExit(f"missing workspace report {marker!r}")
-if b"WORKSPACE_LIVE_OK panes=5 " not in result.stdout:
-    raise SystemExit("missing workspace completion report")
+sys.path.insert(0, "tests")
+from workspace_live import check_controls
+print("Rejected inconsistent workspace reports", check_controls(result.stdout, result.stderr))
 PY
 '''
