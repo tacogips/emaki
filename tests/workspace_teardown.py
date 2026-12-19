@@ -97,6 +97,16 @@ def check(output):
                        else err.replace(b"result=Discard", b"result=Success"))
         if any(accepted(mode, bad, err) for bad in negatives) or any(accepted(mode, out, bad) for bad in corrupt):
             raise ValueError(f"{mode} accepted inconsistent teardown evidence")
+    # A strip refusal must never let the hook return native ownership.
+    result = foreground.run(launcher, [str(exe), "refuse"], timeout=60, cwd=Path.cwd(),
+                            env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+    report = result.stdout + result.stderr
+    (output / "refuse.log").write_bytes(report)
+    expected = b"WORKSPACE_CLOSE_FATAL strip destruction refused"
+    if (result.returncode != 70 or result.stderr.splitlines().count(expected) != 1
+            or b"WORKSPACE_OBS retire " not in report or b"WORKSPACE_OBS gpu " in report
+            or b"WORKSPACE_OBS final " in report or b"WORKSPACE_TEARDOWN_OK" in report):
+        raise ValueError(f"unexpected refusal result {result.returncode}: {report[-600:]!r}")
     print("WORKSPACE_TEARDOWN_CHECKED")
 
 

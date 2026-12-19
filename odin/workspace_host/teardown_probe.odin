@@ -12,7 +12,7 @@ teardown_trace :: fmt.eprintfln
 // Record the one outstanding Draw ticket alongside Document's input.
 // The Gekko completion barrier precedes close; strip retirement follows it.
 Teardown_Probe :: struct {
-	discard, armed, bad: bool,
+	discard, armed, bad, refuse_destroy: bool,
 	seq: u32,
 	inc, token, interval, key: u64,
 	slot: int,
