@@ -227,11 +227,15 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 	when TEARDOWN_FIXTURE {
 		p := probe_of(b.ws)
 		i := b.spec_index
-		if p.permission[i] != 1 || b.lease_debt != 0 || !b.destroyed || b.host_id != p.ids[i] {p.bad = true}
+		if p.permission[i] != 1 || p.released[i] != 1 || !b.ws.app.up_tp || b.lease_debt != 0 || !b.destroyed || b.host_id != p.ids[i] {p.bad = true}
 		p.destroyed[i] += 1
-		teardown_trace("WORKSPACE_OBS destroy index=%d id=%d debt=%d",i,b.host_id,b.lease_debt)
+		ws,id := b.ws,b.host_id
+		teardown_trace("WORKSPACE_OBS destroy index=%d id=%d debt=%d",i,id,b.lease_debt)
+		err := free(b,a)
+		teardown_trace("WORKSPACE_OBS freed index=%d id=%d detached=%v",i,id,err == nil && ws.boxes[i] == nil)
+	} else {
+		free(b,a)
 	}
-	free(b, a)
 }
 
 pane_ops :: proc() -> sw.Pane_Ops {
@@ -351,7 +355,8 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 		p := probe_of(ws)
 		p.permission[b.spec_index] += 1
 		teardown_trace("WORKSPACE_OBS permission index=%d id=%d",b.spec_index,id)
-		if p.step != 9 || !ws.app.up_tp || p.ids[b.spec_index] != id || dec.blocked(&ws.st) {p.bad = true}
+		expected := 8 if p.fault == "early" && b.spec_index == 1 else 9
+		if p.step != expected || !ws.app.up_tp || p.ids[b.spec_index] != id || dec.blocked(&ws.st) {p.bad = true}
 	}
 	when STARTUP_FIXTURE {ws.startup.permissions[b.spec_index] += 1}
 	b.dead = true
@@ -368,6 +373,11 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 // any order. The decision emits release once, even if native cleanup waits.
 record_release :: proc(b: ^Pane_Box, fx: dec.Outcome) {
 	if fx.release != 0 && fx.release == b.ws.dec_keys[b.spec_index] {
+		when TEARDOWN_FIXTURE {
+			p := probe_of(b.ws)
+			p.released[b.spec_index] += 1
+			teardown_trace("WORKSPACE_OBS release index=%d id=%d debt=%d",b.spec_index,b.host_id,b.lease_debt)
+		}
 		b.releasable = true
 	}
 }

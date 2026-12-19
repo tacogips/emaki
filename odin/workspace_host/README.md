@@ -26,6 +26,30 @@ Rich composition. The focused Rich pane attaches its native text session
 after the host publishes matching layout and window metrics. A focus loss
 or resize invalidates queries immediately, including during key delivery.
 
+## Integration dependencies
+
+The [design review](design-review.md) records the historical Gekko pin
+`3172f6a`. The workspace now uses `674b69d` through Emaki's submodule.
+Update the checkout with `git submodule update --init --recursive`.
+
+* The text client installs its own responder methods. Ordinary pointer
+  callbacks omit the button number, pressed-button mask and magnification.
+  [Gekko's responder adapter](../../vendor/gekko/window/responder_input.odin)
+  reads these synchronously. [Emaki](pointer_native.odin) decides when
+  loss of the primary button ends a capture. The adapter never redispatches
+  an event that already entered through the text client.
+* A submitted frame can outlive its draw callback. Gekko attaches the
+  completion handler on commit. The strip tracks each slot incarnation
+  through completion or discard. The workspace releases the pane only
+  after the last lease, text session and input callback have retired.
+* [Strip cancellation](../strip_window/host.odin) records which capture
+  returned from the outer dispatch. A missing callback alone cannot
+  authorize cleanup. The host compares the prepared and returned receipts
+  before clearing the drag. [StripReturn.lean](proofs/StripReturn.lean)
+  extends the original proof without changing the reviewed contract.
+* Document depends on [published composition](document_composition.md)
+  so the text, selection and hit positions use one measured layout.
+
 ## Verification
 
 * `mise run test:workspace-host` checks Lean proofs, Quint scenarios and
@@ -43,12 +67,18 @@ or resize invalidates queries immediately, including during key delivery.
   reject stale state during focus loss and resize inside key delivery.
   It checks the resulting editor text, selection, undo, shape selection and drawing,
   diagram navigation, GPU completions and pane destruction.
+  The driver moves Diagram away from its fitted view before pressing F
+  with Draw focused. It checks the native key count, zero Diagram dispatches
+  and unchanged cameras through the next completed frame.
 
 The replay executable drives the same decision.apply function as the
 host. It compares the state before each input, the new state and the
 effects for all named traces and 100 seeded random traces. Negative
 controls first replay an unmodified trace and then check that altering
-each of these three observations fails at the expected step.
+each of these three observations fails at the expected step. They also
+reject early, missing, misdirected and repeated release decisions.
+[Retirement tests](retirement_test.odin) independently watch the allocation
+holding the committed text and the pane box during IME and frame overlap.
 
 The design describes the full migration target. The checks above do not
 establish that AppKit emits the right observation in every interleaving.

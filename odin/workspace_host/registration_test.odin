@@ -588,7 +588,8 @@ document_revocation_refuses_missing_strip_owner :: proc(t: ^testing.T) {
 	if !testing.expect(t, route_pointer(&ws, {phase=.Down, pos=at, token=1, click_count=1}, 1)) {return}
 	if !testing.expect(t, sw.host_enter(h)) {return}
 	pane_visibility(b.host_id, b, .Offscreen)
-	a, cap := ws.st.authorization, h.child_cap
+	a := ws.st.authorization
+	cap := h.child_cap
 	if !testing.expect(t, a.kind == 7 && cap.active) {return}
 	sw.host_leave(h, 2)
 	h.child_cap = {}
@@ -598,4 +599,25 @@ document_revocation_refuses_missing_strip_owner :: proc(t: ^testing.T) {
 	testing.expect(t, b.doc_drag && b.capture_token == cap.token && !b.destroyed)
 	h.child_cap = cap
 	settle_revocation(&ws, 4)
+}
+
+@(test)
+missing_cancel_requires_matching_return :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	h,b := &app.host,ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+	h.recs[0].ops.event = nil
+	sw.host_focus(h,false,2)
+	saved,a := h.cancel_returned,ws.st.authorization
+	testing.expect(t,saved.source == .Blur && !h.child_cap.active && a.kind == 7 && b.doc_drag)
+	h.cancel_returned.serial -= 1
+	drain_pointer(&ws,3)
+	testing.expect(t,ws.failed && ws.st.authorization == a && b.doc_drag && !b.destroyed)
+	h.cancel_returned = saved
+	drain_pointer(&ws,4)
+	testing.expect(t,!b.doc_drag && !dec.blocked(&ws.st) && ws.pointer.prepared == sw.Cancel_Receipt{})
 }

@@ -125,39 +125,46 @@ settle_revocation :: proc(ws: ^Workspace, now: u64) {
 	if a.kind != 7 || ws.st.callback_borrow.kind != 0 {return}
 	h := &ws.app.host
 	cap := h.child_cap
-	// A lifecycle operation may already have returned without delivering its
-	// callback. Only its independently prepared, exact receipt permits expiry.
-	prepared := ws.pointer.prepared
-	if prepared.source != .None && prepared == h.cancel_returned && !cap.active &&
-	   !h.canceling.active && !h.busy && h.leaving == 0 {
-		b := box_of_key(ws,a.key)
-		if b != nil && prepared.capture.id == b.host_id &&
-		   prepared.capture.token == a.token && b.capture_token == a.token &&
-		   b.capture_interval == a.interval {
-			ws.pointer.prepared = {}
-			expire_terminal(ws,a)
-			finish_pointer(ws)
+	b := box_of_key(ws,a.key)
+	if h.owner != h || h.busy || h.leaving != 0 || b == nil || !b.registered ||
+	   b.capture_token != a.token || b.capture_interval != a.interval {
+		fail(ws,.Component)
+		return
+	}
+	// Close, blur or removal may already have cleared the strip capture.
+	// Only its unconsumed pre-cancel record and matching outer return
+	// prove that a missing event actually had a chance to run.
+	if !cap.active {
+		r := ws.pointer.prepared
+		if r.source == .None || r != h.cancel_returned || !r.capture.active ||
+		   r.capture.id != b.host_id || r.capture.token != a.token || r.capture.button != .Left {
+			fail(ws,.Component)
 			return
 		}
+		ws.pointer.call = {key=a.key,id=b.host_id,token=a.token,interval=a.interval,cancel=r}
+		ws.pointer.prepared = {}
+		expire_terminal(ws,a)
+		finish_pointer(ws)
+		return
 	}
-	ws.pointer.call = {key=a.key,id=cap.id,token=a.token,interval=a.interval}
-	b := box_of_key(ws,a.key)
 	i := sw.find_rec(h,cap.id)
-	if h.owner != h || b == nil || i < 0 || h.recs[i].user != b ||
-	   cap.token != a.token || b.capture_token != a.token || b.capture_interval != a.interval ||
+	if i < 0 || h.recs[i].user != b || cap.token != a.token ||
 	   capture_key(ws,cap) != a.key || !sw.host_enter(h) {
 		fail(ws,.Component)
 		return
 	}
+	ws.pointer.call = {key=a.key,id=cap.id,token=a.token,interval=a.interval}
 	previous := h.cancel_returned
 	sw.host_cancel_child(h)
 	sw.host_leave(h,now)
 	receipt := h.cancel_returned
 	if h.busy || h.leaving != 0 || receipt == previous || receipt.source != .Revoke ||
-	   receipt.capture != cap {
+	   receipt.capture != cap || h.child_cap.active {
 		fail(ws,.Component)
 		return
 	}
+	ws.pointer.call.cancel = receipt
+	ws.pointer.prepared = {}
 	expire_terminal(ws,a)
 	finish_pointer(ws)
 }
@@ -182,6 +189,10 @@ drain_pointer :: proc(ws: ^Workspace, now: u64) {
 		ws.pointer.lifecycle_borrow = {}
 		ws.pointer.lifecycle_return = {}
 		unwind_callback(b,0,a)
+		when TEARDOWN_FIXTURE {
+			teardown_trace("WORKSPACE_OBS unwind id=%d key=%d token=%d interval=%d serial=%d clear=%v",
+			               receipt.capture.id,a.key,a.token,a.interval,receipt.serial,!dec.blocked(&ws.st))
+		}
 	}
 	settle_revocation(ws,now)
 	if ws.closed || ws.failed || !sw.host_accepting(h) {return}

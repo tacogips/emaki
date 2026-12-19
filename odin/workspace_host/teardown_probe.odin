@@ -26,7 +26,7 @@ Teardown_Probe :: struct {
 	slot: int,
 	step, cancels, retired, checks: int,
 	ids: [5]sw.Pane_Id,
-	permission, destroyed: [5]int,
+	permission, released, destroyed: [5]int,
 }
 
 probe_of :: proc(ws: ^Workspace) -> ^Teardown_Probe {
@@ -87,6 +87,7 @@ teardown_tick :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> bool {
 	   !win.send_synthetic_mouse(app.win,.Drag,r.x+105,r.y+36) {p.bad = true}
 	p.key,p.token,p.interval = ws.dec_keys[0],b.capture_token,b.capture_interval
 	p.armed = true
+	teardown_trace("WORKSPACE_OBS held id=%d key=%d token=%d interval=%d",b.host_id,p.key,p.token,p.interval)
 	observe_step(p,1,held_at_close(ws) && p.token != 0 && h.cnt.child_cancels == 0)
 	sw.host_damage(h)
 	return true
@@ -165,6 +166,25 @@ check_stopped :: proc(ws: ^Workspace) {
 }
 
 when TEARDOWN_FIXTURE {
+	// Move the actual Draw destruction callback to the permission-first
+	// boundary. No input is possible and the outstanding Custom_Op still
+	// owns the ticket. The stock strip must not call this adapter twice.
+	inject_early_permission :: proc(p: ^Teardown_Probe, ws: ^Workspace) {
+		h,b := &ws.app.host,ws.boxes[1]
+		i := sw.find_rec(h,p.ids[1])
+		if p.bad || p.step != 8 || i < 0 || h.recs[i].focused || h.recs[i].refs != 1 ||
+		   h.recs[i].user != b || h.recs[i].ops.destroy != pane_destroy_cb ||
+		   b.lease_debt != 1 || !b.slots[p.slot].active || !ws.closed || !ws.st.stopped {
+			close_fatal("early permission preconditions")
+		}
+		cb := h.recs[i].ops.destroy
+		h.recs[i].ops,h.recs[i].user = {},nil
+		teardown_trace("WORKSPACE_OBS inject permission id=%d debt=%d",b.host_id,b.lease_debt)
+		cb(b.host_id,b)
+		if ws.boxes[1] != b || !b.dead || b.releasable || ws.destroys != 0 ||
+		   p.permission[1] != 1 || p.released[1] != 0 {close_fatal("early release")}
+	}
+
 	// Simulate a lost strip receipt only after Gekko has finished the
 	// submission and the real Metal callback has published its success.
 	inject_close_fault :: proc(p: ^Teardown_Probe, app: ^sw.App) {
