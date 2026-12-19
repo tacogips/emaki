@@ -183,7 +183,7 @@ service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
 
 app_tick :: proc(app: ^App) {
 	h := &app.host
-	if app.win == nil || h.busy {
+	if app.win == nil || h.busy || !window.deliverable(app.win) {
 		return
 	}
 	native_drain(app)
@@ -592,7 +592,7 @@ native_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		app.failed = true
 		return false
 	}
-	if !host_encoded(h, idx) {
+	if !window.on_frame_completion(w,blk) || !host_encoded(h, idx) {
 		blk->release()
 		host_encode_failed(h, idx)
 		host_end_attempt(h, now)
@@ -601,7 +601,6 @@ native_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	}
 	hs.block = blk
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
-	_ = gm.on_complete(f.command_buffer, blk) // both arguments validated above
 	host_end_attempt(h, now)
 	timer_ensure(app)
 	return true
