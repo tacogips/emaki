@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 base=6937479572a8e8fa83aecd514469fa73a44d409d
-mkdir -p .raven
-out=$(mktemp -d "$PWD/.raven/highlight-oracle.XXXXXX")
+raven_home=$(sh scripts/raven_home.sh)
+out=$(mktemp -d "$raven_home/highlight-oracle.XXXXXX")
 src=crates/emaki-core/src
 git -C "$(git rev-parse --show-toplevel)" archive "$base" "$src/doc.rs" "$src/highlight.rs" "$src/highlight" >"$out/baseline.tar"
 tar -xf "$out/baseline.tar" -C "$out"

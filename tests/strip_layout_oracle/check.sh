@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-mkdir -p .raven
-d=$(mktemp -d "$PWD/.raven/layout-parity.XXXXXXXX")
+raven_home=$(sh scripts/raven_home.sh)
+d=$(mktemp -d "$raven_home/layout-parity.XXXXXXXX")
 sh tests/strip_layout_oracle/reference.sh "$d"
 for mode in none speed; do
   odin build tests/strip_layout_oracle -vet -o:"$mode" -out:"$d/check"

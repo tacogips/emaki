@@ -5,6 +5,8 @@ import importlib.util
 from types import SimpleNamespace
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,6 +26,25 @@ class BuildPaths(unittest.TestCase):
         self.project.mkdir(parents=True)
         self.local = self.project / ".raven"
         self.target = checkout_dir(self.project, self.root)
+
+    def test_shell_oracle_home_before_and_after_bootstrap(self):
+        repo = Path(__file__).resolve().parents[1]
+        (self.project / "cli").mkdir()
+        shutil.copyfile(repo / "cli/build_paths.py", self.project / "cli/build_paths.py")
+        command = ["sh", str(repo / "scripts/raven_home.sh")]
+        env = dict(os.environ, RAVEN_BUILD_ROOT=str(self.root))
+        for bootstrapped in (False, True):
+            if bootstrapped:
+                # Exercise the CLI branch even on a pristine checkout.
+                cli = self.target / "raven"
+                cli.write_text('#!/bin/sh\n[ "$1" = home ] || exit 1\ncd .raven && pwd -P\n')
+                cli.chmod(0o700)
+                (self.project / "cli/build_paths.py").unlink()
+            actual = subprocess.check_output(command, cwd=self.project, env=env, text=True)
+            self.assertEqual(actual, f"{self.target}\n")
+            self.assertTrue(self.local.is_symlink())
+        cli.write_text("#!/bin/sh\nexit 1\n")
+        self.assertNotEqual(subprocess.run(command, cwd=self.project, env=env).returncode, 0)
 
     def test_gate_scratch_under_linked_home(self):
         prepare(self.project, self.root)

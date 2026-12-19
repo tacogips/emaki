@@ -3,8 +3,8 @@
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd)
 base=6937479572a8e8fa83aecd514469fa73a44d409d
-mkdir -p .raven
-out=$(mktemp -d "$PWD/.raven/route-parity.XXXXXX")
+raven_home=$(sh scripts/raven_home.sh)
+out=$(mktemp -d "$raven_home/route-parity.XXXXXX")
 git -C "$root" archive "$base" crates/emaki-diagram-core/src >"$out/base.tar"
 tar -xf "$out/base.tar" -C "$out"
 cp "$root/tests/router_oracle/reference.rs" "$out/main.rs"
@@ -23,7 +23,7 @@ path = "crates/emaki-diagram-core/src/lib.rs"
 name = "reference"
 path = "main.rs"
 TOML
-export CARGO_TARGET_DIR="$PWD/.raven/router-target"
+export CARGO_TARGET_DIR="$raven_home/router-target"
 mise x rust@1.100.1 -- cargo build --manifest-path "$out/Cargo.toml" --offline --quiet
 if [ "${1:-}" = --points-only ]; then
     exec "$CARGO_TARGET_DIR/debug/reference" --points-only

@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
-mkdir -p .raven
-d=$(mktemp -d "$PWD/.raven/gesture-parity.XXXXXXXX")
+raven_home=$(sh scripts/raven_home.sh)
+d=$(mktemp -d "$raven_home/gesture-parity.XXXXXXXX")
 sh tests/gesture_oracle/reference.sh "$d"
 for mode in none speed; do
   odin build tests/gesture_oracle -vet -o:"$mode" -out:"$d/check"

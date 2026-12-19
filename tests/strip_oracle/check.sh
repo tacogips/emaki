@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 base=6937479572a8e8fa83aecd514469fa73a44d409d
-mkdir -p .raven
-work=$(mktemp -d "$PWD/.raven/strip-oracle.XXXXXXXX")
+raven_home=$(sh scripts/raven_home.sh)
+work=$(mktemp -d "$raven_home/strip-oracle.XXXXXXXX")
 src=crates/emaki-core/src
 git -C "$(git rev-parse --show-toplevel)" archive "$base" "$src/strip.rs" "$src/strip" >"$work/baseline.tar"
 tar xf "$work/baseline.tar" -C "$work"
