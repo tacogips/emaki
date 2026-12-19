@@ -44,6 +44,27 @@ def split_design(target, graph):
                 edge['toStepId'] = revision
 
 
+def codex_file_access(spec, text):
+    """Translate Muse's file-only tool set to the Codex workspace interface."""
+    if spec['id'] not in ('implement', 'test', 'optimize'):
+        return text
+    spec.get('variables', {}).pop('museAdditionalArgs', None)
+    for prefix in (
+        'Use file reading and editing tools only in this step. Do not invoke the shell or request command approval.',
+        'Use file reading and editing tools only. Do not invoke the shell.',
+        'Use file tools only. Do not invoke the shell.',
+    ):
+        if text.startswith(prefix):
+            text = ('In this Codex step, perform file operations only. Use the local shell for '
+                    'file listing, searching and reading, and apply_patch or local file edits for '
+                    'writing within the assigned scope. This is how Codex performs the file-only '
+                    'work described in the workflow README. Leave all builds, tests and verification '
+                    'to the independent command gate. No network, git writes or permission changes.'
+                    + text[len(prefix):])
+            break
+    return re.sub(r'(?m)(^|\s)Ember:', r'\1Terra:', text)
+
+
 def prepare(src, root):
     target = root / src.name
     graph = json.loads((src / 'workflow.json').read_text())
@@ -81,7 +102,6 @@ def prepare(src, root):
         spec.update(executionBackend='codex-agent', model=model, effort='medium')
         for key in ('muse', 'antigravity', 'contributorMode'):
             spec.pop(key, None)
-        write(path, spec)
         prompt = target / spec['promptTemplateFile']
         if not prompt.resolve().is_relative_to(target.resolve()):
             raise ValueError('foreign prompt')
@@ -96,7 +116,8 @@ def prepare(src, root):
         if ident == 'design':
             text += ('Continue from the current checkout. Inspect existing work and prior review findings. '
                      'Preserve a valid reviewed design and proofs when they still meet the requirements.\n')
-        prompt.write_text(text)
+        prompt.write_text(codex_file_access(spec, text))
+        write(path, spec)
     if 'design-revision' not in steps:
         split_design(target, graph)
         assigned.add('design-revision')

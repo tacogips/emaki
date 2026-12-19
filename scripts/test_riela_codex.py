@@ -123,6 +123,24 @@ class CodexProfile(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'optimize route'):
             check_models(dest)
 
+    def test_muse_file_steps_support_codex_file_operations_only(self):
+        src = self.root / generate('soko', self.root)
+        node = Path('nodes/node-test.json')
+        prompt = Path('prompts/test.md')
+        spec = json.loads((src / node).read_text())
+        spec['variables'] = dict(museAdditionalArgs=['--disable-shell'], keep=True)
+        write(src / node, spec)
+        (src / prompt).write_text('Use file tools only. Do not invoke the shell. Ember: preserve test cases.')
+        dest = prepare(src, self.root / 'out')
+        self.assertEqual(json.loads((dest / node).read_text())['variables'], {'keep': True})
+        text = (dest / prompt).read_text()
+        self.assertIn('Use the local shell for file listing', text)
+        self.assertIn('independent command gate', text)
+        self.assertIn('Terra: preserve test cases.', text)
+        self.assertNotIn('Do not invoke the shell', text)
+        self.assertIn('Do not invoke the shell', (src / prompt).read_text())
+        check_models(dest)
+
     def test_followups_use_only_codex(self):
         for repo in TASKS:
             check_models(self.root / generate(repo, self.root))
