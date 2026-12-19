@@ -1,0 +1,122 @@
+{
+  "#meta": {
+    "format": "ITF",
+    "format-description": "https://apalache-mc.org/docs/adr/015adr-trace.html",
+    "source": "odin/pdf_bridge/bridge.qnt",
+    "status": "ok",
+    "description": "Created by Quint on Fri Dec 18 2026 19:44:25 GMT+0900 (Japan Standard Time)",
+    "timestamp": 1797590665033
+  },
+  "vars": [
+    "inp",
+    "op",
+    "out"
+  ],
+  "states": [
+    {
+      "#meta": {
+        "index": 0
+      },
+      "inp": {
+        "fault": "",
+        "idx": {
+          "#bigint": "0"
+        },
+        "pay": {
+          "#bigint": "0"
+        },
+        "rev": {
+          "#bigint": "0"
+        },
+        "width": {
+          "#bigint": "0"
+        }
+      },
+      "op": "init",
+      "out": {
+        "drawn": {
+          "idx": {
+            "#bigint": "0"
+          },
+          "pay": {
+            "#bigint": "0"
+          },
+          "rev": {
+            "#bigint": "0"
+          },
+          "width": {
+            "#bigint": "0"
+          }
+        },
+        "effects": [],
+        "post": {
+          "acquired": {
+            "#bigint": "0"
+          },
+          "bytes": {
+            "#bigint": "0"
+          },
+          "cached": {
+            "idx": {
+              "#bigint": "0"
+            },
+            "pay": {
+              "#bigint": "0"
+            },
+            "rev": {
+              "#bigint": "0"
+            },
+            "width": {
+              "#bigint": "0"
+            }
+          },
+          "dropped": {
+            "#bigint": "0"
+          },
+          "failed": {
+            "idx": {
+              "#bigint": "0"
+            },
+            "pay": {
+              "#bigint": "0"
+            },
+            "rev": {
+              "#bigint": "0"
+            },
+            "width": {
+              "#bigint": "0"
+            }
+          },
+          "freed": {
+            "#bigint": "0"
+          },
+          "idx": {
+            "#bigint": "0"
+          },
+          "live": true,
+          "mounts": {
+            "#set": []
+          },
+          "pay": {
+            "#bigint": "1"
+          },
+          "reason": "",
+          "rev": {
+            "#bigint": "1"
+          },
+          "shown": true,
+          "uploaded": {
+            "#bigint": "0"
+          },
+          "attempts": {
+            "#bigint": "0"
+          },
+          "hits": {
+            "#bigint": "0"
+          }
+        },
+        "status": "init"
+      }
+    }
+  ]
+}
