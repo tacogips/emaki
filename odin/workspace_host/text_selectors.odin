@@ -11,6 +11,13 @@ import sw "../strip_window"
 import re "../rich_editor"
 import dec "./decision"
 
+QUERY_FIXTURE :: #config(WORKSPACE_QUERY_FIXTURE, false)
+
+// Only the supervised consumer counts calls, on its AppKit thread.
+when QUERY_FIXTURE {
+	query_calls: [8]int // selected, marked, has, substring, rect, index, to/from screen
+}
+
 Client_Methods :: struct {
 	superclass: NS.Class,
 	key: proc "c" (rawptr,NS.SEL,rawptr),
@@ -191,6 +198,7 @@ client_selected :: proc "c" (self: rawptr, sel: NS.SEL) -> NS._NSRange {
 	context = w.ctx
 	defer win.dispatch_end(w)
 	if client_owner(w,self) == nil {return missing_range()}
+	when QUERY_FIXTURE {query_calls[0] += 1}
 	return methods.selected(self,sel)
 }
 
@@ -201,6 +209,7 @@ client_marked :: proc "c" (self: rawptr, sel: NS.SEL) -> NS._NSRange {
 	context = w.ctx
 	defer win.dispatch_end(w)
 	if client_owner(w,self) == nil {return missing_range()}
+	when QUERY_FIXTURE {query_calls[1] += 1}
 	return methods.marked(self,sel)
 }
 
@@ -211,6 +220,7 @@ client_has_mark :: proc "c" (self: rawptr, sel: NS.SEL) -> bool {
 	context = w.ctx
 	defer win.dispatch_end(w)
 	if client_owner(w,self) == nil {return false}
+	when QUERY_FIXTURE {query_calls[2] += 1}
 	return methods.has_mark(self,sel)
 }
 
@@ -222,6 +232,7 @@ client_substring :: proc "c" (self: rawptr, sel: NS.SEL, r: NS._NSRange, actual:
 	context = w.ctx
 	defer win.dispatch_end(w)
 	if client_owner(w,self) == nil {return nil}
+	when QUERY_FIXTURE {query_calls[3] += 1}
 	return methods.substring(self,sel,r,actual)
 }
 
@@ -233,6 +244,7 @@ client_rect :: proc "c" (self: rawptr, sel: NS.SEL, r: NS._NSRange, actual: ^NS.
 	context = w.ctx
 	defer win.dispatch_end(w)
 	if client_owner(w,self) == nil {return {}}
+	when QUERY_FIXTURE {query_calls[4] += 1}
 	return methods.rect(self,sel,r,actual)
 }
 
@@ -243,6 +255,7 @@ client_index :: proc "c" (self: rawptr, sel: NS.SEL, p: NS.Point) -> NS.UInteger
 	context = w.ctx
 	defer win.dispatch_end(w)
 	if client_owner(w,self) == nil {return NS.UInteger(ime.NOT_FOUND)}
+	when QUERY_FIXTURE {query_calls[5] += 1}
 	return methods.index(self,sel,p)
 }
 

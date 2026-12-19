@@ -1901,7 +1901,7 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = '''
 set -eu
 d=$(mktemp -d "$(.raven/raven home)/workspace-live.XXXXXXXX")
-odin build odin/workspace_host/consumer -collection:emaki=odin -vet -out:"$d/workspace"
+odin build odin/workspace_host/consumer -collection:emaki=odin -define:WORKSPACE_QUERY_FIXTURE=true -vet -out:"$d/workspace"
 python -B - "$d" <<'PY'
 import os
 from pathlib import Path

@@ -36,7 +36,10 @@ smoke_frame :: proc(ws: ^host.Workspace, frame: win.Frame) -> win.Frame {
 		} else {
 			if !s.stale_rejected {
 				s.stale_rejected = !ws.published && ws.metrics == s.successor &&
-				                   ws.boxes[2].panel.vp.metrics == s.original
+				                   ws.boxes[2].panel.vp.metrics == s.original &&
+				                   !host.current_body(ws.boxes[2],p.at) &&
+				                   refuses_queries((^NS.Object)(ws.app.native.view))
+				p.completions = u64(ws.app.host.cnt.completions)
 			}
 			f.metrics = s.successor
 		}
@@ -45,6 +48,25 @@ smoke_frame :: proc(ws: ^host.Workspace, frame: win.Frame) -> win.Frame {
 }
 
 refuses_queries :: proc(view: ^NS.Object) -> bool {
+	w := win.bound_window(view)
+	if w == nil {return false}
+	app := (^sw.App)(w.user)
+	ws := (^host.Workspace)(app.cfg.user)
+	layouts, generation, published := app.host.cnt.layout_calls,ws.published_generation,ws.published
+	when host.QUERY_FIXTURE {host.query_calls = {}}
+	if !missing_queries(view) {return false}
+	when host.QUERY_FIXTURE {
+		if host.query_calls != ([8]int{}) {return false}
+	}
+	return layouts == app.host.cnt.layout_calls && generation == ws.published_generation && published == ws.published
+}
+
+stopped_queries :: proc(ws: ^host.Workspace) -> bool {
+	view := (^NS.Object)(ws.app.native.view)
+	return ws.app.win.stopped && win.bound_window(view) == ws.app.win && refuses_queries(view)
+}
+
+missing_queries :: proc(view: ^NS.Object) -> bool {
 	nf := host.missing_range()
 	if intrinsics.objc_send(bool,view,"hasMarkedText") ||
 	   intrinsics.objc_send(NS._NSRange,view,"selectedRange") != nf ||
@@ -52,10 +74,43 @@ refuses_queries :: proc(view: ^NS.Object) -> bool {
 	r, actual := NS._NSRange{0,1}, NS._NSRange{}
 	sub := intrinsics.objc_send(^NS.Object,view,"attributedSubstringForProposedRange:actualRange:",r,&actual)
 	if sub != nil || actual != nf {return false}
+	if intrinsics.objc_send(^NS.Object,view,"attributedSubstringForProposedRange:actualRange:",r,(^NS._NSRange)(nil)) != nil {return false}
 	actual = {}
 	rect := intrinsics.objc_send(NS.Rect,view,"firstRectForCharacterRange:actualRange:",r,&actual)
 	if (rect != NS.Rect{}) || actual != nf {return false}
+	if intrinsics.objc_send(NS.Rect,view,"firstRectForCharacterRange:actualRange:",r,(^NS._NSRange)(nil)) != rect {return false}
 	return intrinsics.objc_send(NS.UInteger,view,"characterIndexForPoint:",NS.Point{}) == nf.location
+}
+
+// Round-trip the marked glyph through AppKit screen coordinates on each
+// publication. Neither query may depend on the optional actual-range output.
+current_queries :: proc(view: ^NS.Object) -> bool {
+	when host.QUERY_FIXTURE {host.query_calls = {}}
+	if !intrinsics.objc_send(bool,view,"hasMarkedText") {return false}
+	r := intrinsics.objc_send(NS._NSRange,view,"markedRange")
+	if r.length != 1 || r.location == host.missing_range().location {return false}
+	sel := intrinsics.objc_send(NS._NSRange,view,"selectedRange")
+	if sel.location != r.location+1 || sel.length != 0 {return false}
+	actual := host.missing_range()
+	rect: NS.Rect
+	for out in ([2]^NS._NSRange{&actual,nil}) {
+		sub := intrinsics.objc_send(^NS.AttributedString,view,"attributedSubstringForProposedRange:actualRange:",r,out)
+		if sub == nil || sub->string()->odinString() != "仮" || (out != nil && actual != r) {return false}
+		actual = host.missing_range()
+		got := intrinsics.objc_send(NS.Rect,view,"firstRectForCharacterRange:actualRange:",r,out)
+		if got.size.height <= 0 {return false}
+		if out != nil {
+			if actual.location != r.location || actual.length > r.length {return false}
+			rect = got
+		} else if got != rect {return false}
+	}
+	point := rect.origin
+	point.y += rect.size.height/2
+	if intrinsics.objc_send(NS.UInteger,view,"characterIndexForPoint:",point) != r.location {return false}
+	when host.QUERY_FIXTURE {
+		if host.query_calls != ([8]int{1,1,1,2,2,1,2,1}) {return false}
+	}
+	return true
 }
 
 smoke_interpret :: proc "c" (self: rawptr,_: NS.SEL,events: rawptr) {
@@ -69,7 +124,7 @@ smoke_interpret :: proc "c" (self: rawptr,_: NS.SEL,events: rawptr) {
 	view := (^NS.Object)(self)
 	session := ime.bound_session(self)
 	if session == nil || session.pins == 0 || !ws.st.panes[2].ime_pinned ||
-	   !intrinsics.objc_send(bool,view,"hasMarkedText") {return}
+	   !current_queries(view) {return}
 	if s.stage == 0 {
 		host.workspace_focus(w,app,false)
 	} else {
@@ -90,7 +145,8 @@ probe_interpretation :: proc(ws: ^host.Workspace,s: ^Smoke) -> bool {
 	if s.stage == 1 && s.pixels.phase != 3 {return pixel_step(ws,&s.pixels)}
 	if s.stage == 2 {
 		if !s.stale_rejected || ws.metrics != s.successor || b.panel.vp.metrics != s.successor ||
-		   !intrinsics.objc_send(bool,view,"hasMarkedText") {return false}
+		   u64(ws.app.host.cnt.completions) <= s.pixels.completions ||
+		   !host.current_body(b,s.pixels.at) || !current_queries(view) {return false}
 		c.test_view,c.test_payload,c.test_sel = view,nil,intrinsics.objc_find_selector("cancelOperation:")
 		intrinsics.objc_send(nil,view,"cancelOperation:",rawptr(nil))
 		s.stage += 1
@@ -145,7 +201,7 @@ pixel_step :: proc(ws: ^host.Workspace, p: ^Pixel_Probe) -> bool {
 		if !p.seen || count <= p.completions {return true}
 		if !p.rejected || ws.metrics != p.expected {return false}
 	}
-	if !host.composing(ws) || !intrinsics.objc_send(bool,view,"hasMarkedText") ||
+	if !host.composing(ws) || !current_queries(view) ||
 	   !host.current_body(b,p.at) || b.panel.vp.metrics != ws.metrics {return false}
 	p.phase += 1
 	if p.phase == 3 {
