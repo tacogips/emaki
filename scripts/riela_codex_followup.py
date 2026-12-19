@@ -5,6 +5,20 @@ import sys
 from riela_codex import MODELS, SCRATCH, split_design, write
 
 TASKS = {
+    'bukko-graph-camera': (
+        'Port the floating camera controls of the interactive graph window, distinct from '
+        'library_window. Read ODIN-PARITY.md, odin/canvas_window and canvas_view design, and '
+        'the Rust reference de61b845 src/ui/canvas_zoom_pill.rs and knowledge_view.rs. Render '
+        'minus, percentage, plus and fit controls in actual graph frames through the Gekko '
+        'pipeline. Use responsive full/compact/hidden layout with nonoverlapping hit regions, '
+        'and the existing camera math and revision tracking for both read-only and edit modes. '
+        'Prevent click through, stale capture on blur or resize, accidental save, node drag or '
+        'selection loss. Include a native smoke test with frame and event evidence, directed '
+        'and random Quint replay through the production controller, Lean bounds and negative '
+        'controls in a new mise run verify:graph-camera task. Preserve existing smoke checks. '
+        'Limit edits to odin/canvas_window, odin/canvas_view, tests/graph_camera, mise.toml and '
+        'evidence. Do not implement the minimap in this increment.'),
+
     'gekko-picking': (
         'Implement reusable allocation-free nearest point and stroke picking on an open polyline '
         'in paths for a diagram editor. Reuse paths.Point. Specify segment index, parameter, '
@@ -78,6 +92,7 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
+    'bukko-graph-camera': ['sh', '-ec', 'for task in verify:graph-camera test:canvas-window verify:canvas-drag smoke:canvas-window; do mise run --jobs 1 "$task"; done'],
     'gekko-picking': ['mise', 'run', '--jobs', '1', 'verify:picking'],
     'nodetto-app': ['mise', 'run', '--jobs', '1', 'verify:diagram'],
     'bukko-book-chat': ['mise', 'exec', '--', 'python', '-B', '-c', '''
