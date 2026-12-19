@@ -115,7 +115,14 @@ MUTATION = (
 def make_mirror(name):
     mirror = EVIDENCE / name
     ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
-    shutil.copytree(ROOT / "odin", mirror / "odin", ignore=ignore)
+    # Keep the relative Gekko alias pointing at the mirror's vendor mount.
+    def skip_vendor(directory, names):
+        skipped = ignore(directory, names)
+        if Path(directory) == ROOT / "odin":
+            skipped.add("gekko")
+        return skipped
+    shutil.copytree(ROOT / "odin", mirror / "odin", ignore=skip_vendor)
+    (mirror / "odin/gekko").symlink_to(os.readlink(ROOT / "odin/gekko"), target_is_directory=True)
     (mirror / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
     shutil.copyfile(ROOT / "mise.toml", mirror / "mise.toml")
     return mirror
@@ -600,12 +607,8 @@ def stage_vectors():
 
 def stage_mutations():
     filename, anchor, replacement, test, diagnostics = MUTATION
-    mirror = EVIDENCE / "mirror"
-    ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
-    shutil.copytree(ROOT / "odin", mirror / "odin", ignore=ignore)
-    (mirror / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
+    mirror = make_mirror("mirror")
     (mirror / "tests").symlink_to(ROOT / "tests", target_is_directory=True)
-    shutil.copyfile(ROOT / "mise.toml", mirror / "mise.toml")
     env = {"MISE_TRUSTED_CONFIG_PATHS": str(mirror)}
     rel = Path(PKG) / filename
     prod = ROOT / rel

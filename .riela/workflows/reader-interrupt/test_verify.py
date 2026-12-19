@@ -30,6 +30,9 @@ class Admission(unittest.TestCase):
             verify.verify(self.root, self.log, True)
             self.assertEqual(run.call_count, 2)
             verify.verify(self.root, self.log, False)
+            commands = [call.args[1] for call in run.call_args_list]
+            self.assertEqual(commands.count(['mise', 'run', 'verify:media-playback']), 1)
+            self.assertEqual(commands[-1], ['mise', 'run', 'verify:media-playback'])
             for name in verify.DESIGN:
                 path = self.pkg / name
                 path.write_text('changed')
