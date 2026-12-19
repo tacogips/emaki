@@ -59,6 +59,13 @@ rect_intersects :: proc "contextless" (a, b: World_Rect) -> bool {
 	return a.min_x <= b.max_x && a.max_x >= b.min_x && a.min_y <= b.max_y && a.max_y >= b.min_y
 }
 
+// Point picking uses the same boundary rule as a four-corner even-odd
+// path. Adjacent cards share exactly one owner of their seam. Spatial
+// candidate queries still include both sides of a closed box.
+rect_hit_half_open :: #force_inline proc "contextless" (r: World_Rect, x, y: f64) -> bool {
+	return x >= r.min_x && x < r.max_x && y >= r.min_y && y < r.max_y
+}
+
 rect_contains_point :: proc "contextless" (r: World_Rect, x, y: f64) -> bool {
 	return x >= r.min_x && x <= r.max_x && y >= r.min_y && y <= r.max_y
 }

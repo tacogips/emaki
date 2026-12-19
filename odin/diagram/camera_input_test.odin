@@ -63,3 +63,30 @@ camera_drag_ticks :: proc(t: ^testing.T) {
 	bad,ok := camera_drag_origin(initial,press,{120,math.INF_F64},100,100)
 	testing.expect(t,!ok && bad == initial)
 }
+
+@(test)
+rectangle_hits_match_even_odd :: proc(t:^testing.T) {
+	for x0 in -2..=2 {
+		for y0 in -2..=2 {
+			for w in 0..=3 {
+				for h in 0..=3 {
+					l,r := f64(x0),f64(x0+w)
+					a,b := f64(y0),f64(y0+h)
+					box := World_Rect{l,a,r,b}
+					points := [4][2]f64{{l,a},{r,a},{r,b},{l,b}}
+					for i in -1..=2*w+1 {
+						for j in -1..=2*h+1 {
+							x,y := l+f64(i)/2,a+f64(j)/2
+							hit := rect_hit_half_open(box,x,y)
+							testing.expect_value(t,hit,point_in_polygon_evenodd(x,y,points[:]))
+							if hit {testing.expect(t,rect_contains_point(box,x,y))}
+						}
+					}
+				}
+			}
+		}
+	}
+	box := World_Rect{0,0,100,60}
+	testing.expect(t,!rect_hit_half_open(box,100,30) && rect_contains_point(box,100,30))
+	testing.expect(t,!rect_hit_half_open(box,math.QNAN_F64,0))
+}

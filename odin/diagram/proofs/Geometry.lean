@@ -477,3 +477,27 @@ theorem drag_independent_of_pan (pos press cursor pan ticks scale : Int) :
   simp [dragged, h]
 
 end Emaki.Diagram
+
+namespace Emaki.Diagram
+
+def hitAxis (lo hi x : Int) : Prop := lo ≤ x ∧ x < hi
+
+/-- A vertical rectangle side contributes one crossing exactly when the
+query ray starts to its left and the half-open vertical range contains y.
+XOR of the two vertical crossings gives half-open containment. -/
+theorem rect_crossings (l r t b x y : Int) (width : l ≤ r) :
+    ((hitAxis t b y ∧ x < l) ↔ ¬(hitAxis t b y ∧ x < r)) ↔
+      hitAxis l r x ∧ hitAxis t b y := by
+  unfold hitAxis
+  omega
+
+theorem hit_is_candidate (l r x : Int) (h : hitAxis l r x) : ivOverlap l r x x := by
+  unfold hitAxis at h
+  unfold ivOverlap
+  omega
+
+theorem disjoint_at_seam (l m r x : Int) : ¬(hitAxis l m x ∧ hitAxis m r x) := by
+  unfold hitAxis
+  omega
+
+end Emaki.Diagram
