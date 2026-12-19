@@ -761,6 +761,17 @@ engine_apply_edit :: proc(
 // Replaces the ordered selection with `text` (Input_Type, recorded) and
 // collapses at start plus the inserted byte length.
 engine_insert_text :: proc(e: ^Engine, text: string) -> (applied: bool, err: Error) {
+	return replace_input(e, text, .Input_Type)
+}
+
+// Record one paste even for a multiline replacement of a reversed selection.
+engine_paste_text :: proc(e: ^Engine, text: string) -> (applied: bool, err: Error) {
+	if len(text) == 0 {return false, .None}
+	return replace_input(e, text, .Input_Paste)
+}
+
+@(private)
+replace_input :: proc(e: ^Engine, text: string, event: document.User_Event) -> (applied: bool, err: Error) {
 	check(e)
 	from := document.selection_from(e.selection)
 	to := document.selection_to(e.selection)
@@ -772,7 +783,7 @@ engine_insert_text :: proc(e: ^Engine, text: string) -> (applied: bool, err: Err
 		e,
 		document.Edit{from, to, text},
 		document.selection_cursor(from + n),
-		.Input_Type,
+		event,
 		true,
 	)
 	if applied {

@@ -399,7 +399,7 @@ host_key :: proc(h: ^Host, k: Key_In, now: u64) -> bool {
 	if ri < 0 || !h.recs[ri].has_tier || h.recs[ri].tier == .Offscreen {
 		return false // an unmounted child's input is suppressed; its focus is retained
 	}
-	kr := child_event(h, &h.recs[ri], Key_Event{key = ch.key, code = k.code, mods = k.mods, is_repeat = k.is_repeat})
+	kr := child_event(h, &h.recs[ri], Key_Event{key = ch.key, code = k.code, mods = k.mods, is_repeat = k.is_repeat, shortcut = k.shortcut})
 	if kr.handled {
 		return true
 	}

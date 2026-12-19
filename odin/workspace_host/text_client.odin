@@ -105,7 +105,7 @@ service_text_client :: proc(ws: ^Workspace) {
 		screen := re.Screen{user=ws,to_screen=text_screen,from_screen=text_local}
 		if re.bridge_init(&b.bridge,&b.panel,screen,b.allocator) != .None {fail(ws,.Component);return}
 		b.bridge_up = true
-		b.bridge.clipboard = rich_clipboard(b)
+		b.bridge.clipboard = workspace_clipboard(b)
 	}
 	if c.owner == nil {
 		if re.bridge_sync(&b.bridge) != .None || ime.attach(rawptr(ws.app.native.view),&b.bridge.session) != .None {

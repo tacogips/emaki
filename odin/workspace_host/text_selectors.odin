@@ -259,6 +259,16 @@ client_index :: proc "c" (self: rawptr, sel: NS.SEL, p: NS.Point) -> NS.UInteger
 	return methods.index(self,sel,p)
 }
 
+// Decode the active keyboard layout without allocating an NSString copy.
+// A nonletter must not fall back to the physical US key at the same position.
+shortcut_letter :: proc(chars: ^NS.String) -> rune {
+	if chars == nil || chars->length() != 1 {return -1}
+	r := rune(intrinsics.objc_send(u16,chars,"characterAtIndex:",NS.UInteger(0)))
+	if 'A' <= r && r <= 'Z' {return r + ('a'-'A')}
+	if 'a' <= r && r <= 'z' {return r}
+	return -1
+}
+
 client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 	ws := (^Workspace)(app.cfg.user)
 	if composing(ws) || ws.closed || ws.failed || app.host.busy {return false}
@@ -268,7 +278,9 @@ client_shortcut :: proc(app: ^sw.App, obj: ^NS.Object) -> bool {
 	if .Command not_in key.modifiers {return false}
 	now := sw.now_ms(app)
 	if focus_digit(key) > 0 {return focus_command(ws,key,now)}
-	return sw.host_key(&app.host,{code=key.key_code,mods=sw.mods_of_window(key.modifiers),is_repeat=key.is_repeat},now)
+	letter := shortcut_letter(intrinsics.objc_send(^NS.String,obj,"charactersIgnoringModifiers"))
+	return sw.host_key(&app.host,{code=key.key_code,mods=sw.mods_of_window(key.modifiers),
+	                              is_repeat=key.is_repeat,shortcut=letter},now)
 }
 
 client_equivalent :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) -> bool {

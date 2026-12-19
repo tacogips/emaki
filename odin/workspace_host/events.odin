@@ -218,6 +218,7 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 
 code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	extend := .Shift in ev.mods
+	if .Command in ev.mods {return code_shortcut(b,ev,workspace_clipboard(b))}
 	if ed.engine_vim_enabled(&b.eng) {
 		name, ctrl, kind := vr.decode_modal({key_code=ev.code,command=.Command in ev.mods,control=.Control in ev.mods,option=.Option in ev.mods,shift=extend})
 		if kind != .Unmapped {
@@ -226,13 +227,15 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 			if r.consumed {return {handled=true,damage=true}}
 		}
 	}
-	if .Command in ev.mods || .Control in ev.mods || .Option in ev.mods {return {}}
+	if .Control in ev.mods || .Option in ev.mods {return {}}
 	err: ed.Error
 	switch ev.code {
 	case 123: ed.engine_move_left(&b.eng,extend)
 	case 124: ed.engine_move_right(&b.eng,extend)
 	case 125: ed.engine_move_down(&b.eng,extend)
 	case 126: ed.engine_move_up(&b.eng,extend)
+	case 115: ed.engine_move_line_start(&b.eng,extend)
+	case 119: ed.engine_move_line_end(&b.eng,extend)
 	case 51: _,err = ed.engine_delete_backward(&b.eng)
 	case 117: _,err = ed.engine_delete_forward(&b.eng)
 	case 36,76: _,err = ed.engine_insert_text(&b.eng,"\n")

@@ -116,7 +116,7 @@ rich_layout_pane :: proc(b: ^Pane_Box, pl: sw.Placement) {
 	_ = rich_configure(b, pl)
 }
 
-rich_clipboard :: proc(b: ^Pane_Box) -> rich_editor.Clipboard {
+workspace_clipboard :: proc(b: ^Pane_Box) -> rich_editor.Clipboard {
 	return rich_editor.Clipboard{user = b, read = rich_clip_read, write = rich_clip_write}
 }
 
@@ -164,11 +164,11 @@ rich_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64, mods:
 		kind = .Up
 	}
 	ev := rich_editor.Event{kind = kind, x = b.body.x + local[0], y = b.body.y + local[1], mods = rich_mods(mods)}
-	r := rich_editor.dispatch(&b.panel, ev, rich_clipboard(b))
+	r := rich_editor.dispatch(&b.panel, ev, workspace_clipboard(b))
 	if r.request_focus {
 		if !rich_configure(b, b.placement) {return {}}
 		if b.panel.focused {
-			r = rich_editor.dispatch(&b.panel, ev, rich_clipboard(b))
+			r = rich_editor.dispatch(&b.panel, ev, workspace_clipboard(b))
 		}
 	}
 	rich_settle_result(b, r)
@@ -235,10 +235,10 @@ rich_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	key_buf: [1]u8
 	name, ok := rich_key_name(ev)
 	if !ok {
-		// Printable/Command letters arrive through Text_Event or the IME
-		// bridge; Cmd+letter shortcuts are decoded from the key code here.
+		// Keep layout-derived shortcuts separate from committed text.
 		if .Command in ev.mods {
-			if r := rune_for_code(ev.code); r != 0 {
+			r := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+			if 'a' <= r && r <= 'z' {
 				key_buf[0] = u8(r)
 				name = string(key_buf[:])
 				ok = true
@@ -249,7 +249,7 @@ rich_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 		}
 	}
 	if !rich_configure(b, b.placement) {return {}}
-	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Key, key = name, mods = rich_mods(ev.mods)}, rich_clipboard(b))
+	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Key, key = name, mods = rich_mods(ev.mods)}, workspace_clipboard(b))
 	rich_settle_result(b, r)
 	return sw.Reply{handled = r.handled, damage = r.changed || r.selection_changed || r.redraw}
 }
@@ -259,7 +259,7 @@ rich_text_event :: proc(b: ^Pane_Box, text: string) -> sw.Reply {
 		return {}
 	}
 	if !rich_configure(b, b.placement) {return {}}
-	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Insert, text = text}, rich_clipboard(b))
+	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Insert, text = text}, workspace_clipboard(b))
 	rich_settle_result(b, r)
 	return sw.Reply{handled = r.handled, damage = r.changed || r.redraw}
 }
@@ -272,7 +272,7 @@ rich_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
 	r := rich_editor.dispatch(
 		&b.panel,
 		rich_editor.Event{kind = .Scroll, x = b.body.x + ev.local[0], y = b.body.y + ev.local[1], dy = ev.dy * (20 if ev.lines else 1), precise = !ev.lines, mods = rich_mods(ev.mods)},
-		rich_clipboard(b),
+		workspace_clipboard(b),
 	)
 	rich_settle_result(b, r)
 	return sw.Reply{handled = r.handled, damage = r.changed || r.redraw}

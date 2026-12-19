@@ -55,6 +55,10 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 	case .Code:
 		if ed.engine_vim_enabled(&b.eng) && !key(h,now,34,"i") {return false}
 		if !key(h,now,7,"x") {return false}
+		// Exercise Command shortcuts through the real focused strip child.
+		// Keep the edited document in place for the pixel comparison.
+		if !key(h,now,6,"z",{.Command}) || ed.engine_text(&b.eng) != ws.specs[i].code_text {return false}
+		if !key(h,now,6,"Z",{.Command,.Shift}) {return false}
 		if ed.engine_vim_enabled(&b.eng) && !key(h,now,53,"") {return false}
 		return len(ed.engine_text(&b.eng)) == len(ws.specs[i].code_text)+1
 	case .Document:
