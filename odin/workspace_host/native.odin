@@ -52,13 +52,15 @@ workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
 
 workspace_metrics :: proc(ws: ^Workspace, m: win.Metrics) -> bool {
 	valid, suspended := validate_window_metrics(m)
-	if valid && m.revision < ws.metrics_revision {
+	if m.revision < ws.metrics_revision {
+		if !valid {ws.have_metrics = false}
 		ws.published = false
 		return false
 	}
 	if !valid || !ws.have_metrics || ws.metrics != m {ws.published = false}
 	ws.metrics_suspended = suspended
 	ws.have_metrics = valid
+	if suspended {ws.metrics_revision = m.revision}
 	if valid {
 		ws.metrics, ws.metrics_revision = m,m.revision
 	}
@@ -70,13 +72,19 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	ws := (^Workspace)(app.cfg.user)
 	if m.revision < ws.metrics_revision {return}
 	changed := ws.metrics != m || !ws.have_metrics
-	_ = workspace_metrics(ws,m)
+	valid := workspace_metrics(ws,m)
 	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	if ws.closed || ws.st.stopped || ws.failed {return}
 	if schedule_live(ws) {ws.schedule.started = true}
 	defer service_ensure(ws)
-	sw.host_resize(&app.host,sw.metrics_in(m),sw.now_ms(app))
+	if valid {
+		sw.host_resize(&app.host,sw.metrics_in(m),sw.now_ms(app))
+	} else {
+		app.host.hits_ok = false
+		ws.retry_display = false
+		if !ws.metrics_suspended {fail(ws,.Invalid)}
+	}
 	drain_pointer(ws,sw.now_ms(app))
 	service_space(ws)
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
@@ -89,17 +97,23 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	if ws.failed || app.failed || h.failed || frame.renderer == nil || frame.renderer != app.renderer ||
 	   frame.pass == nil || frame.command_buffer == nil {return false}
 	defer service_ensure(ws)
+	if frame.metrics.revision >= ws.metrics_revision {
+		if valid, suspended := validate_window_metrics(frame.metrics); !valid {
+			workspace_resize(w,user,frame.metrics)
+			return suspended && sw.host_defer_frame(h)
+		}
+	}
 	if ws.frame.valid || has_ime_pin(ws) || frame.metrics.revision < ws.metrics_revision {
 		if frame.metrics.revision < ws.metrics_revision {ws.published = false}
-		ws.retry_display = true
+		ws.retry_display = !ws.metrics_suspended
 		return sw.host_defer_frame(h)
 	}
 	metrics := sw.metrics_in(frame.metrics)
-	scoped := workspace_metrics(ws,frame.metrics)
-	if scoped && !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,
+	if !workspace_metrics(ws,frame.metrics) {return sw.host_defer_frame(h)}
+	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,
 	                         sw.target_of(metrics),frame.metrics,-1,frame.sequence) {return false}
 	defer {
-		if scoped {frame_end(ws)}
+		frame_end(ws)
 		if !h.busy {service_text_client(ws)}
 	}
 	if !h.busy {

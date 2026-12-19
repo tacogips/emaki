@@ -77,8 +77,8 @@ document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_
 	document_layout(b, pl)
 	if dec.rect_empty(b.body_clip) || b.doc_surface.width < 1 || b.doc_surface.height < 1 {return .Ok}
 	if !b.ws.frame.valid || rich_attach_painters(b, b.ws.frame.renderer, b.ws.frame.tp) != .None {return .Failed}
-	slot := ticket_pin(b, c.slot, true)
-	if slot == nil {return .Ok}
+	slot := pin_for_draw(b, c.slot)
+	if slot == nil {return .Failed}
 	return custom_submit(b, c, {user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc})
 }
 

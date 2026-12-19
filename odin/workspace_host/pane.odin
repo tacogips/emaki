@@ -443,6 +443,23 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 
 // Record the reservation before prepare. Its incarnation survives local
 // settlement so the same pane cannot pin twice during a single attempt.
+// The strip defers capacity pressure before composing. Once a visible pane
+// has a reservation, missing a ticket must roll back the entire attempt.
+// Let host_begin_attempt retire earlier custom operations before closing.
+pin_for_draw :: proc(b: ^Pane_Box, phys: int) -> ^Ticket_Slot {
+	if slot := ticket_pin(b,phys,true); slot != nil {return slot}
+	ws := b.ws
+	key := ws.dec_keys[b.spec_index]
+	ws.render_fault = {key=key, id=b.host_id, slot=phys, sequence=ws.frame.seq,
+	                   occupancy=dec.debt(dec.pane_of(&ws.st,key))}
+	if ws.app != nil && phys >= 0 && phys < len(ws.app.host.lc.slots) {
+		ws.render_fault.incarnation = ws.app.host.lc.slots[phys].inc
+	}
+	if !ws.failed {ws.first_err = .Render}
+	ws.failed = true
+	return nil
+}
+
 ticket_pin :: proc(b: ^Pane_Box, phys: int, clip_nonempty: bool) -> ^Ticket_Slot {
 	ws := b.ws
 	if phys < 0 || phys >= len(b.slots) || ws.app == nil || !ws.frame.valid || !clip_nonempty {return nil}

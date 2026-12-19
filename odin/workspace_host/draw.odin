@@ -88,9 +88,9 @@ rich_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 	if dec.rect_empty(b.body_clip) {
 		return .Ok
 	}
-	slot := ticket_pin(b, c.slot, true)
+	slot := pin_for_draw(b, c.slot)
 	if slot == nil {
-		return .Ok // capacity deferred: chrome/bg only, damage retained
+		return .Failed
 	}
 	op := sw.Custom_Op{user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc}
 	return custom_submit(b, c, op)
@@ -188,9 +188,9 @@ draw_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Stat
 	if dec.rect_empty(b.body_clip) {
 		return .Ok
 	}
-	slot := ticket_pin(b, c.slot, true)
+	slot := pin_for_draw(b, c.slot)
 	if slot == nil {
-		return .Ok
+		return .Failed
 	}
 	op := sw.Custom_Op{user = slot, prepare = draw_prepare_proc, encode = draw_encode_proc, retire = draw_retire_proc}
 	return custom_submit(b, c, op)
@@ -246,9 +246,9 @@ diagram_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_S
 	if dec.rect_empty(b.body_clip) {
 		return .Ok
 	}
-	slot := ticket_pin(b, c.slot, true)
+	slot := pin_for_draw(b, c.slot)
 	if slot == nil {
-		return .Ok
+		return .Failed
 	}
 	op := sw.Custom_Op{user = slot, prepare = diagram_prepare_proc, encode = diagram_encode_proc, retire = diagram_retire_proc}
 	return custom_submit(b, c, op)
