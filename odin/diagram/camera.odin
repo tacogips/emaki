@@ -32,7 +32,7 @@ camera_make :: proc "contextless" (pan_x, pan_y: i64, zoom: u32) -> Diagram_Came
 	return Diagram_Camera{pan_x, pan_y, clamp_zoom(zoom)}
 }
 
-@(private = "file")
+@(private)
 safe_zoom :: #force_inline proc "contextless" (z: u32) -> i128 {
 	if z == 0 {return MIN_ZOOM}
 	return i128(z)

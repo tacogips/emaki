@@ -401,3 +401,79 @@ theorem zoom_at_preserves_anchor (pan v zoom zoom' : Int) :
   omega
 
 end Emaki.Diagram
+
+namespace Emaki.Diagram
+
+/- Represent both coordinate conventions by a world-space origin. In the
+   following identities displacement is the inverse-scaled logical cursor.
+   It can be truncated (Bukko) or expressed in common units (Nodetto).
+   Floating-point roundoff is measured separately by the Odin tests. -/
+def reanchor (origin before after : Int) := origin + before - after
+
+theorem cursor_stable (origin before after : Int) :
+    reanchor origin before after + after = origin + before := by
+  unfold reanchor
+  omega
+
+theorem offset_convention (offset before after : Int) :
+    -reanchor (-offset) before after = after - (before - offset) := by
+  unfold reanchor
+  omega
+
+theorem repeated_zoom (origin a b c : Int) :
+    reanchor (reanchor origin a b) b c = reanchor origin a c := by
+  unfold reanchor
+  omega
+
+theorem fixed_application (pan v z z' : Int) :
+    reanchor pan (truncDiv (v * 10000) z) (truncDiv (v * 10000) z') =
+      zoomAtPan pan v z z' := by
+  unfold reanchor zoomAtPan screenToWorldAxis
+  omega
+
+def representable (v : Int) : Prop := -(2^63) ≤ v ∧ v < 2^63
+instance (v : Int) : Decidable (representable v) := by unfold representable; infer_instance
+
+def tryAnchor (origin before after : Int) : Option Int :=
+  if representable (origin + before) ∧ representable (reanchor origin before after)
+  then some (reanchor origin before after) else none
+
+theorem accepted_anchor (origin before after next : Int)
+    (h : tryAnchor origin before after = some next) :
+    representable next ∧ representable (next + after) ∧
+    next + after = origin + before := by
+  unfold tryAnchor at h
+  split at h
+  · rename_i valid
+    cases h
+    rw [cursor_stable]
+    exact ⟨valid.2, valid.1, rfl⟩
+  · contradiction
+
+end Emaki.Diagram
+
+namespace Emaki.Diagram
+
+/-- Logical points with a common integer denominator. Result is a world
+coordinate multiplied by the positive gesture zoom in ticks. -/
+def dragged (pos press cursor ticks scale : Int) :=
+  pos * ticks + (cursor - press) * scale
+
+theorem drag_preserves_grab (pos press cursor ticks scale : Int) :
+    cursor * scale - dragged pos press cursor ticks scale =
+    press * scale - pos * ticks := by
+  unfold dragged
+  rw [Int.sub_mul]
+  omega
+
+theorem drag_home (pos press ticks scale : Int) :
+    dragged pos press press ticks scale = pos * ticks := by
+  simp [dragged]
+
+theorem drag_independent_of_pan (pos press cursor pan ticks scale : Int) :
+    dragged pos (press + pan) (cursor + pan) ticks scale =
+    dragged pos press cursor ticks scale := by
+  have h : cursor + pan - (press + pan) = cursor - press := by omega
+  simp [dragged, h]
+
+end Emaki.Diagram

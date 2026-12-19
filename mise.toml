@@ -208,7 +208,7 @@ description = "Verify AVFoundation cancellation, seek and playback regressions"
 run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space.py --reader"]
 
 [tasks.test]
-depends = ["test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "test:diagram", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -1935,4 +1935,32 @@ quint test "$p/wake.qnt" --backend rust --match 'Test$' --out-itf "$d/{test}.itf
 odin build "$p/wake_replay" -vet -out:"$d/replay"
 "$d/replay" "$d/deferredTest.itf.json" "$d/replaceTest.itf.json" "$d/staleTest.itf.json" "$d/stopTest.itf.json"
 RAVEN_RUNNER="$p/wake_replay" .raven/raven quint test "$p/wake.qnt" safe 100 60 12345
+'''
+
+[tasks."verify:diagram-camera"]
+description = "Replay identical logical zooms with Bukko and Nodetto camera conventions"
+depends = ["test:diagram"]
+run = '''
+set -eu
+d=$(mktemp -d "$(.raven/raven home)/camera.XXXXXXXX")
+.raven/raven quint check odin/diagram/camera.qnt
+quint test odin/diagram/camera.qnt --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
+odin build odin/diagram/camera_replay -vet -out:"$d/replay"
+"$d/replay" "$d/limitsTest.itf.json"
+python -B - "$d" <<'PY'
+from pathlib import Path
+import json, subprocess, sys
+root = Path(sys.argv[1])
+for field in ('bx', 'ny'):
+    data = json.loads((root / 'limitsTest.itf.json').read_text())
+    value = data['states'][1][field]
+    value['#bigint'] = str(int(value['#bigint']) + 1)
+    target = root / (field + '.itf.json')
+    target.write_text(json.dumps(data))
+    run = subprocess.run([root / 'replay', target], capture_output=True, text=True)
+    if run.returncode != 1:
+        raise SystemExit(f'expected rejection of {field}, got {run}')
+    print('Rejected a one-hundredth error in', field)
+PY
+RAVEN_RUNNER=odin/diagram/camera_replay .raven/raven quint test odin/diagram/camera.qnt safe 100 60 12345
 '''
