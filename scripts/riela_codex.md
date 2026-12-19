@@ -22,10 +22,12 @@ loop, use `python3 -B scripts/riela_codex_followup.py hako "$root/definitions"`
 and map `odin-followup-hako` to the Hako checkout instead. Supported follow-ups
 and their commands are listed in that script.
 
-Astra 6.3 designs. Sol 6.2 reviews both the design and the implementation.
-Terra 6.1 implements and tests. All use medium effort. A rejected design routes
-back to design. A failed check or rejected implementation routes back to
-implementation. A session ending alone does not establish approval.
+Astra 6.3 writes the initial design once. If the runner finds an existing
+design, it starts at `design-revision`. Sol 6.2 revises designs after failed
+proofs or rejected reviews and sends them through the original proof and
+review steps. Sol 6.2 reviews both the design and the implementation.
+Terra 6.1 implements, tests and addresses failed implementation checks.
+All agents use medium effort. A session ending alone does not establish approval.
 
 Before launching, the runner checks recursive submodule revisions. It uses
 explicit checkout to initialize missing pins even if a local update policy
