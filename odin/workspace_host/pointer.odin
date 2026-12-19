@@ -177,6 +177,7 @@ drain_pointer :: proc(ws: ^Workspace, now: u64) {
 	if ws.app == nil || ws.pointer.driving || ws.pointer.draining {return}
 	h := &ws.app.host
 	if h.busy || h.leaving != 0 {return}
+	ws.click = {} // the strip never splits a pair across outer dispatches
 	ws.pointer.draining = true
 	defer ws.pointer.draining = false
 	// Closing stops input, but still owes the terminal callback its unwind.

@@ -146,7 +146,18 @@ Render_Fault :: struct {
 	occupancy: int,
 }
 
+Staged_Click :: struct {
+	owner: ^Pane_Box,
+	down: sw.Pointer_Event,
+	pair: carousel.Replay_Pair,
+	replay: int,
+	generation: u64,
+}
+
 Workspace :: struct {
+	click: Staged_Click,
+	admitted_clicks: u64,
+	published_metrics: window.Metrics,
 	render_fault: Render_Fault,
 	driver: Window_Options,
 	startup: Startup_State,
@@ -589,11 +600,15 @@ frame_end :: proc(ws: ^Workspace) {
 		if pl.generation != h.hits_gen || pl.id != b.host_id {return}
 		b.placement, b.has_placement = pl,true
 		compute_bands(b,pl)
+		if b.kind == .Code && pl.visible && !dec.rect_empty(b.body_clip) && !code_layout_adapter(b,pl) {
+			fail(ws,.Component)
+			return
+		}
 		if b.kind == .Rich && pl.visible && b.panel.vp.metrics != ws.metrics {
 			if text_pinned(b) || !rich_configure(b,pl) {return}
 		}
 	}
-	ws.published, ws.published_generation = true,h.hits_gen
+	ws.published, ws.published_generation, ws.published_metrics = true,h.hits_gen,ws.metrics
 }
 
 // current_metrics returns the last validated window metrics, if any.

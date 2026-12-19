@@ -3,6 +3,7 @@
 package emaki_workspace_host
 
 import "core:testing"
+import dh "../document_host"
 import sw "../strip_window"
 import dec "./decision"
 import strip "../strip"
@@ -35,9 +36,12 @@ visibility_matches_decision :: proc(t: ^testing.T) {
 	testing.expect_value(t,b.lease_debt,0)
 }
 
-pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind, allocator := context.allocator) -> bool {
-	specs := [1]Pane_Spec{{kind=kind,title="Pointer",width=strip.proportion(1,2),doc_text="select this document text"}}
-	if !testing.expect_value(t,init(ws,{},specs[:],allocator),Error.None) {return false}
+pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind, allocator := context.allocator, second := false) -> bool {
+	specs := [2]Pane_Spec{
+		{kind=kind,title="Pointer",width=strip.proportion(1,2),doc_text="select this document text"},
+		{kind=.Document,title="Other",width=strip.proportion(1,2),doc_text="other document text"},
+	}
+	if !testing.expect_value(t,init(ws,{},specs[:1+int(second)],allocator),Error.None) {return false}
 	h := &app.host
 	env := sw.Env{text={make=test_text,destroy=test_drop_text}}
 	if !testing.expect_value(t,sw.host_init(h,env,strip_config()),sw.Host_Status.Ok) {return false}
@@ -45,7 +49,7 @@ pointer_fixture :: proc(t: ^testing.T, ws: ^Workspace, app: ^sw.App, kind: Kind,
 	sw.host_resize(h,m,0)
 	if !testing.expect_value(t,attach(ws,app,0),Error.None) {return false}
 	b := ws.boxes[0]
-	h.recs[0].ops.draw = nil // real strip layout and input, no GPU needed
+	for i in 0..<ws.nboxes {h.recs[i].ops.draw = nil} // real strip layout, no GPU
 	sw.host_focus(h,true,0)
 	ws.have_metrics = true
 	ws.frame = {valid=true,seq=1,slot=-1}
@@ -660,5 +664,96 @@ document_missing_terminal_requires_operation_return :: proc(t: ^testing.T) {
 			testing.expect(t,ws.boxes[0] == b && !b.doc_drag)
 		}
 		testing.expect(t,!dec.blocked(&ws.st) && !h.child_cap.active)
+	}
+}
+
+// Exercise the strip's real replay path, including its busy/leave bracket.
+@(test)
+synthetic_publication_and_endpoints :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	b,h := ws.boxes[0],&app.host
+	r := b.body_clip
+	for mode in 0..<6 {
+		h.replay = {target=b.host_id,instance=h.ctl.instance,generation=h.ctl.epoch}
+		h.replay.down.pos = {f32(r.x+30),f32(r.y+16)}
+		h.replay.up.pos = {f32(r.x+60),f32(r.y+16)}
+		switch mode {
+		case 0: h.replay.down.pos.y = f32(r.y-1)
+		case 1: h.replay.up.pos.y = f32(r.y-1)
+		case 2: ws.metrics.revision += 1
+		case 3: ws.metrics_suspended = true
+		case 4: h.replay.generation += 1
+		}
+		before := h.cnt.replays
+		h.replay_has = true
+		sw.host_replay_run(h,1)
+		testing.expectf(t,h.cnt.replays == before + int(mode != 4),"mode %d must exercise the intended gate",mode)
+		ws.metrics = ws.published_metrics
+		ws.metrics_suspended = false
+		testing.expectf(t,ws.admitted_clicks == u64(mode == 5),"mode %d admitted %d",mode,ws.admitted_clicks)
+		sel,ok := dh.selection_bytes(&b.doc_host)
+		testing.expectf(t,ok && (sel.anchor < sel.head) == (mode == 5),"mode %d selection %v",mode,sel)
+		testing.expect(t,!b.doc_drag && !h.child_cap.active && ws.click.owner == nil)
+	}
+}
+
+@(test)
+synthetic_down_waits_for_matching_replay :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	b,h := ws.boxes[0],&app.host
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	h.replay = {target=b.host_id,instance=h.ctl.instance,generation=h.ctl.epoch}
+	h.replay.down.pos = {f32(at.x),f32(at.y)}
+	h.replay.up.pos = h.replay.down.pos
+	h.busy = true
+	down := sw.Pointer_Event{phase=.Down,source=.Synthetic,button=.Left,window=at}
+	up := down
+	up.phase = .Up
+	reply := pane_event(b.host_id,b,down)
+	testing.expect(t,!reply.handled && !reply.damage && !b.doc_drag && ws.click.owner == b)
+	h.cnt.replays += 1
+	_ = pane_event(b.host_id,b,up)
+	testing.expect(t,ws.click.owner == nil && ws.admitted_clicks == 0)
+	_ = pane_event(b.host_id,b,down)
+	h.busy = false
+	drain_pointer(&ws,1)
+	testing.expect(t,ws.click.owner == nil)
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},2)) {return}
+	cap := h.child_cap
+	h.replay_has = true
+	sw.host_replay_run(h,3)
+	testing.expect(t,ws.admitted_clicks == 0 && b.doc_drag && cap == h.child_cap)
+	_ = route_pointer(&ws,{phase=.Up,pos=at,token=1,click_count=1},4)
+}
+
+@(test)
+synthetic_pair_in_physical_unwind :: proc(t: ^testing.T) {
+	for capture in ([2]bool{false,true}) {
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Code,second=true) {return}
+		left,right,h := ws.boxes[0],ws.boxes[1],&app.host
+		at := [2]f64{left.body_clip.x+90,left.body_clip.y+16}
+		if capture && !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},2)) {return}
+		cap := h.child_cap
+		held := ws.st.authorization
+		r := right.body_clip
+		h.replay = {target=right.host_id,instance=h.ctl.instance,generation=h.ctl.epoch}
+		h.replay.down.pos = {f32(r.x+30),f32(r.y+16)}
+		h.replay.up.pos = {f32(r.x+70),f32(r.y+16)}
+		h.replay_has = true
+		_ = route_pointer(&ws,{phase=.Move,pos=at,any_button=capture},3)
+		sel,ok := dh.selection_bytes(&right.doc_host)
+		testing.expectf(t,ws.admitted_clicks == 1 && ok && sel.head > sel.anchor && !right.doc_drag,
+			"capture %v delivered %d dropped %d admitted %d selection %v",capture,h.cnt.replays,h.cnt.replays_dropped,ws.admitted_clicks,sel)
+		testing.expect(t,cap == h.child_cap && held == ws.st.authorization && left.adapter.dragging == capture)
+		if capture {_ = route_pointer(&ws,{phase=.Up,pos=at,token=1},4)}
 	}
 }

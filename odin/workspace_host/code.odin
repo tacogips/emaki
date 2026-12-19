@@ -52,7 +52,7 @@ code_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 			return .Component
 		}
 	}
-	ui.window_init(&b.ui_win)
+	ui.window_init(&b.ui_win,b.allocator)
 	b.ui_ready = true
 	id, ok := ui.window_allocate_id(&b.ui_win)
 	if !ok {
@@ -118,20 +118,21 @@ hit_byte :: proc(text: string, size, x: f64) -> int {
 	return caret.byte_offset
 }
 
-code_layout_adapter :: proc(b: ^Pane_Box, pl: sw.Placement) {
-	if !b.ui_ready || dec.rect_empty(b.body) {
-		return
-	}
+// Commit the input geometry with its publication. Pointer callbacks only
+// hit-test against this geometry, including both halves of a replay.
+code_layout_adapter :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
+	if !b.ui_ready || !b.code_ready || dec.rect_empty(b.body) {return false}
 	viewport := ui.Rect{0, 0, f32(pl.logical[0]), f32(pl.logical[1])}
 	content := ui.Rect{f32(b.body.x + CODE_GUTTER), f32(b.body.y), f32(max(b.body.w - CODE_GUTTER, 0)), f32(b.body.h)}
+	if b.adapter.has_geometry && b.adapter.content == content && b.input_viewport == viewport {return true}
 	if editor_scene.adapter_build(&b.adapter, &b.eng, &b.ui_win, viewport, content, code_shaper(b)) != .None {
 		editor_scene.adapter_discard(&b.adapter)
-		return
+		return false
 	}
-	if editor_scene.adapter_commit(&b.adapter, &b.eng, code_shaper(b), &b.ui_win) != .None {
-		editor_scene.adapter_discard(&b.adapter)
-	}
+	if editor_scene.adapter_commit(&b.adapter, &b.eng, code_shaper(b), &b.ui_win) != .None {return false}
+	b.input_viewport = viewport
 	b.adapter.caret_visible = false
+	return true
 }
 
 // code_draw paints the body (syntax, selection, gutter, caret) inside the

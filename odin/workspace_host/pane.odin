@@ -63,7 +63,7 @@ Ticket_Slot :: struct {
 }
 
 Pane_Box :: struct {
-	synthetic: bool,
+	input_viewport: ui.Rect,
 	ws:         ^Workspace,
 	spec_index: int,
 	kind:       Kind,
@@ -179,6 +179,10 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 	a := b.allocator
 	switch b.kind {
 	case .Code:
+		if b.ui_ready {
+			ui.window_close(&b.ui_win)
+			b.ui_ready = false
+		}
 		if b.code_ready {
 			editor.engine_destroy(&b.eng)
 			b.code_ready = false
@@ -275,7 +279,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 	b.has_tier = true
 	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
 	if tier == .Offscreen {
-		b.synthetic = false
+		if b.ws.click.owner == b {b.ws.click = {}}
 		if b.ws.st.authorization.key != key {
 			pane_cancel_local(b)
 		}
@@ -351,6 +355,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	if b.spec_index < 0 || b.spec_index >= ws.nboxes || ws.boxes[b.spec_index] != b {return}
 	key := ws.dec_keys[b.spec_index]
 	if !b.registered || b.dead {return}
+	if ws.click.owner == b {ws.click = {}}
 	when TEARDOWN_FIXTURE {
 		p := probe_of(ws)
 		p.permission[b.spec_index] += 1

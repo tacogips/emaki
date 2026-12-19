@@ -2,6 +2,7 @@
 package emaki_workspace_host
 
 import sw "../strip_window"
+import carousel "../strip_controller"
 import sl "../strip_layout"
 import ui "../../vendor/gekko/ui"
 import scene "../editor_scene"
@@ -52,6 +53,9 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	}
 	call := &ws.pointer.call
 	pe, pointer := event.(sw.Pointer_Event)
+	if pointer && pe.source == .Synthetic {
+		return replay_click(ws,b,pe,key)
+	}
 	up := pointer && pe.source == .Physical && pe.phase == .Up
 	if up {
 		if ws.app == nil || ws.app.host.child_cap.active || !ws.pointer.draining || call.phase != .Up || call.id != id || call.key != key ||
@@ -70,19 +74,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	case sw.Pointer_Event:
 		if !finite64(ev.window.x) || !finite64(ev.window.y) {return {}}
 		if ev.phase == .Down && (ev.button != .Left || !body_hit(b,ev.window)) {return {}}
-		if ev.source == .Synthetic {
-			if ws.app == nil {return {}}
-			if ev.phase == .Down {
-				pair := ws.app.host.replay
-				end := [2]f64{f64(pair.up.pos.x), f64(pair.up.pos.y)}
-				if pair.target != id || !body_hit(b,end) || pair.up.button != .Left {return {}}
-				b.synthetic = dec.apply(&ws.st,.synthetic,key,1,0,3).pair == key
-				if !b.synthetic {return {}}
-			} else {
-				if ev.phase != .Up || !b.synthetic {return {}}
-				b.synthetic = false
-			}
-		} else if !up {
+		if !up {
 			if ws.app == nil || !ws.pointer.driving || call.phase != ev.phase || call.key != key ||
 			   call.id != id || call.token == 0 || call.token != ev.token || call.interval != ws.st.interval ||
 			   ev.button != .Left {return {capture=.Release}}
@@ -98,23 +90,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			} else if dec.apply(&ws.st,.move,key,0,ev.token,0).delivered != key {return {}}
 		}
 		scope := call.borrow
-		local := ev.window - [2]f64{b.body.x,b.body.y}
-		reply: sw.Reply
-		switch b.kind {
-		case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods)
-		case .Rich: reply = rich_pointer(b,ev.phase,local,ev.mods)
-		case .Draw: reply = sketch_pointer(b,ev.phase,local)
-		case .Diagram: reply = diagram_pointer(b,ev,local)
-		case .Code:
-			code_layout_adapter(b,b.placement)
-			pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
-			switch ev.phase {
-			case .Down: scene.adapter_pointer_down(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-			case .Move: scene.adapter_pointer_move(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-			case .Up: scene.adapter_pointer_up(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-			}
-			reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
-		}
+		reply := component_pointer(b,ev)
 		if ev.source == .Physical && ev.phase == .Down {
 			outcome: i128 = 3 if reply.capture == .Release else 2 if reply.capture == .Acquire else 1 if reply.handled else 0
 			effect := respond(&ws.st,scope,outcome)
@@ -182,6 +158,61 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		}
 	}
 	return {}
+}
+
+replay_click :: proc(ws: ^Workspace, b: ^Pane_Box, ev: sw.Pointer_Event, key: u64) -> sw.Reply {
+	staged := ws.click
+	ws.click = {}
+	if ws.app == nil || ws.closed || ws.failed || b.dead || !b.registered ||
+	   ws.boxes[b.spec_index] != b || ev.button != .Left ||
+	   !finite64(ev.window.x) || !finite64(ev.window.y) {return {}}
+	h := &ws.app.host
+	pair := h.replay
+	if !h.busy || pair.target != b.host_id || !sw.host_accepting(h) {return {}}
+	if ev.phase == .Down {
+		ws.click = {b,ev,pair,h.cnt.replays,h.hits_gen}
+		return {}
+	}
+	if ev.phase != .Up || staged.owner != b || staged.replay != h.cnt.replays ||
+	   staged.pair != pair || staged.generation != h.hits_gen || !carousel.replay_valid(&h.ctl,pair) ||
+	   pair.down.button != .Left || pair.up.button != .Left ||
+	   staged.down.window != ([2]f64{f64(pair.down.pos.x),f64(pair.down.pos.y)}) ||
+	   ev.window != ([2]f64{f64(pair.up.pos.x),f64(pair.up.pos.y)}) {return {}}
+	if !ws.st.active || dec.blocked(&ws.st) || !dec.mounted(&ws.st,key) || !h.active ||
+	   (h.child_cap.active && h.child_cap.id == b.host_id) || ws.published_metrics != ws.metrics ||
+	   (ws.frame.valid && ws.frame.metrics != ws.metrics) ||
+	   !current_body(b,staged.down.window) || !current_body(b,ev.window) {return {}}
+	i := sw.find_rec(h,b.host_id)
+	if i < 0 {return {}}
+	rec := &h.recs[i]
+	if rec.user != b || !rec.has_placed || !rec.has_tier || rec.tier == .Offscreen ||
+	   !rec.placed.visible || rec.placed != b.placement {return {}}
+	if dec.apply(&ws.st,.synthetic,key,1,0,3).pair != key {return {}}
+	ws.admitted_clicks += 1
+	first := component_pointer(b,staged.down)
+	if !first.handled {return {damage=first.damage}}
+	second := component_pointer(b,ev)
+	return {handled=true,damage=first.damage || second.damage}
+}
+
+component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
+	local := ev.window - [2]f64{b.body.x,b.body.y}
+	reply: sw.Reply
+	switch b.kind {
+	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods)
+	case .Rich: reply = rich_pointer(b,ev.phase,local,ev.mods)
+	case .Draw: reply = sketch_pointer(b,ev.phase,local)
+	case .Diagram: reply = diagram_pointer(b,ev,local)
+	case .Code:
+		pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
+		switch ev.phase {
+		case .Down: scene.adapter_pointer_down(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
+		case .Move: scene.adapter_pointer_move(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
+		case .Up: scene.adapter_pointer_up(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
+		}
+		reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
+	}
+	return reply
 }
 
 code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
