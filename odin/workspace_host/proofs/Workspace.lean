@@ -113,6 +113,7 @@ structure Ledger where
   yInc : Nat
   issued : Nat
   retired : Nat
+  deriving DecidableEq
 
 def unitDebt (x : Nat) : Nat := if x = 0 then 0 else 1
 def debt (s : Ledger) : Nat := unitDebt s.x + unitDebt s.y
@@ -421,5 +422,86 @@ theorem stopped_input_is_inert (i j : Nat) (owner event : Capture)
     terminalPlan (admissionOpen true true) i j owner event kind up primary =
       ⟨false, false, false⟩ := by
   simp [admissionOpen, terminalPlan]
+
+-- A window blur that cannot advance the interval takes the stop path
+-- in the same transition. The receipt payload is immaterial to that decision.
+structure InputInterval where
+  serial : Nat
+  active : Bool
+  stopped : Bool
+  receipts : List Nat
+
+def intervalLimit (s : InputInterval) (gain : Bool) : Bool :=
+  !s.stopped && s.active && !gain && decide (maxSerial ≤ s.serial)
+
+def windowInterval (s : InputInterval) (gain : Bool) : InputInterval :=
+  if s.stopped then s
+  else if intervalLimit s gain then { s with active := false, stopped := true, receipts := [] }
+  else if s.active && !gain then { s with serial := s.serial + 1, active := false }
+  else { s with active := gain }
+
+theorem interval_last_successor (q : List Nat) :
+    windowInterval ⟨maxSerial - 1, true, false, q⟩ false =
+      ⟨maxSerial, false, false, q⟩ := by
+  simp [windowInterval, intervalLimit, maxSerial]
+
+theorem interval_ceiling_stops (q : List Nat) :
+    intervalLimit ⟨maxSerial, true, false, q⟩ false = true ∧
+    windowInterval ⟨maxSerial, true, false, q⟩ false =
+      ⟨maxSerial, false, true, []⟩ := by
+  simp [windowInterval, intervalLimit]
+
+theorem interval_stopped_is_sticky (s : InputInterval) (gain : Bool)
+    (h : s.stopped = true) :
+    windowInterval s gain = s ∧ intervalLimit s gain = false := by
+  simp [windowInterval, intervalLimit, h]
+
+theorem exhausted_interval_refuses_regain (q : List Nat) (eligible : Bool) :
+    let regained := windowInterval (windowInterval ⟨maxSerial, true, false, q⟩ false) true
+    admissionOpen regained.stopped eligible = false ∧ regained.active = false ∧
+      regained.receipts = [] := by
+  rw [(interval_ceiling_stops q).2]
+  simp [windowInterval, admissionOpen]
+
+-- Ticket Limit closes admission in the draw transition and preserves the
+-- existing ledger for retirement. Pressure preserves admission.
+def drawAdmission (s : InputInterval) (l : Ledger) (eligible : Bool) (inc : Nat) :
+    InputInterval × Ledger :=
+  if !admissionOpen s.stopped (eligible && decide (inc ≠ 0)) then (s, l)
+  else
+    match admit l with
+    | .limit => ({ s with active := false, stopped := true, receipts := [] }, l)
+    | .pressure => (s, l)
+    | .issued => (s, pin l inc)
+
+theorem ticket_limit_stops (s : InputInterval) (l : Ledger) (inc : Nat)
+    (hs : s.stopped = false) (hi : inc ≠ 0) (hl : admit l = .limit) :
+    drawAdmission s l true inc =
+      ({ s with active := false, stopped := true, receipts := [] }, l) := by
+  simp [drawAdmission, admissionOpen, hs, hi, hl]
+
+theorem ticket_pressure_preserves_admission (s : InputInterval) (l : Ledger)
+    (eligible : Bool) (inc : Nat) (hl : admit l = .pressure) :
+    drawAdmission s l eligible inc = (s, l) := by
+  unfold drawAdmission
+  split <;> simp [hl]
+
+theorem ticket_stops_other_draws (s : InputInterval) (l : Ledger)
+    (eligible : Bool) (inc : Nat) (hs : s.stopped = true) :
+    drawAdmission s l eligible inc = (s, l) := by
+  simp [drawAdmission, admissionOpen, hs]
+
+theorem ticket_ceiling_drains :
+    let s : InputInterval := ⟨1, true, false, [1]⟩
+    let empty : Ledger := ⟨0, 0, 0, 0, maxSerial - 1, maxSerial - 1⟩
+    let last := drawAdmission s empty true 7
+    let exhausted := drawAdmission last.1 last.2 true 8
+    let retired := settle exhausted.2 maxSerial 7 .success
+    last.2.x = maxSerial ∧ exhausted.1.stopped = true ∧
+      exhausted.1.receipts = [] ∧ exhausted.2 = last.2 ∧
+      settle exhausted.2 maxSerial 8 .success = exhausted.2 ∧
+      release 1 1 0 exhausted.2 = 0 ∧ release 1 1 0 retired = 1 ∧
+      retired.retired = maxSerial ∧ settle retired maxSerial 7 .success = retired := by
+  decide
 
 end Emaki.Workspace

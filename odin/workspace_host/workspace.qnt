@@ -9,7 +9,7 @@ module workspace {
   type State = { panes: List[Pane], selected: int, active: bool, stopped: bool, press: int, lastPress: int, terminated: bool, held: int, token: int, offered: int, offerToken: int, lastToken: int, interval: int, queue: List[Terminal] }
   type Effects = {
     mount: int, unmount: int, delivered: int, cancel: int, blur: int, gain: int,
-    pair: int, acquired: int, pin: int, limit: bool, pressure: bool, done: int, disposition: int, acknowledge: bool, release: int, controllerUp: int
+    pair: int, acquired: int, pin: int, limit: bool, pressure: bool, done: int, disposition: int, acknowledge: bool, release: int, controllerUp: int, intervalLimit: bool
   }
   pure val maxSerial = 18446744073709551615
   pure val fresh = {
@@ -19,7 +19,7 @@ module workspace {
     held: 0, token: 0, offered: 0, offerToken: 0, lastToken: 0, interval: 1, queue: [] }
   pure val quiet = {
     mount: 0, unmount: 0, delivered: 0, cancel: 0, blur: 0, gain: 0, pair: 0, acquired: 0, pin: 0,
-    limit: false, pressure: false, done: 0, disposition: 0, acknowledge: false, release: 0, controllerUp: 0
+    limit: false, pressure: false, done: 0, disposition: 0, acknowledge: false, release: 0, controllerUp: 0, intervalLimit: false
   }
   var op: str
   var id: int
@@ -80,13 +80,21 @@ module workspace {
   pure def revoked(s: State, i: int, o: str): bool =
     not(s.active) or not(mounted(s,i)) or o == "resize"
 
+  pure def intervalExhausted(s: State, o: str, n: int): bool =
+    not(s.stopped) and s.active and o == "window" and n == 0 and s.interval == maxSerial
+
+  pure def ticketExhausted(s: State, o: str, i: int, n: int, inc: int): bool =
+    not(s.stopped) and o == "draw" and known(i) and
+      eligible(pane(s,i),n,inc) and pane(s,i).issued == maxSerial
+
   pure def advanceCore(s: State, o: str, i: int, n: int, inc: int, w: int): State = {
     val rows = if (known(i) and (not(s.stopped) or Set("close","permit","retire","imeEnd","bridgeGone").contains(o))) s.panes.replaceAt(i - 1,change(pane(s,i),o,if (o == "imeBegin" and focus(s) != i) 0 else n,inc,w)) else s.panes
     val pick = if (o == "select" and not(s.stopped) and live(s,i)) i
       else if (o == "close" and i == s.selected and live(s,i)) 0 else s.selected
+    val stop = s.stopped or o == "shutdown" or intervalExhausted(s,o,n) or ticketExhausted(s,o,i,n,inc)
     val base = { ...s, panes: rows, selected: pick,
-      stopped: s.stopped or o == "shutdown",
-      active: if (s.stopped or o == "shutdown") false else if (o == "window") n == 1 else s.active }
+      stopped: stop,
+      active: if (stop) false else if (o == "window") n == 1 else s.active }
     val reply = o == "downReply" and i != 0 and i == s.offered and inc == s.offerToken
     val acquire = reply and retains(n) and not(revoked(base,i,o))
     val end = matches(s,i,inc) and (o == "up" or o == "cancel" or (o == "moveReply" and n == 3))
@@ -119,10 +127,10 @@ module workspace {
       pair: if (o == "synthetic" and pairOk(s,i,n,w)) i else 0,
       acquired: if (s.held == 0 and a.held != 0) a.held else 0,
       pin: if (p.issued != q.issued) q.issued else 0,
-      limit: draw and p.issued == maxSerial,
+      limit: ticketExhausted(s,o,i,n,inc),
       pressure: draw and p.issued < maxSerial and debt(p) == 2,
       done: q.retired - p.retired, disposition: disposition, acknowledge: disposition == 2,
-      release: if (q.freed and not(p.freed)) i else 0, controllerUp: 0 }
+      release: if (q.freed and not(p.freed)) i else 0, controllerUp: 0, intervalLimit: false }
   }
   pure def offeredOrHeld(s: State, i: int, t: int): bool =
     t > 0 and (matches(s,i,t) or (i != 0 and s.offered == i and s.offerToken == t))
@@ -170,9 +178,8 @@ module workspace {
     val clearPress = finish or not(core.active) or o == "resize"
     val terminate = receiptOp and st.press > 0 and w == st.press and
       (o == "queueLoss" or o == "queueUpLoss" or n == 0)
-    val queue = if (o == "shutdown") [] else if (drain) st.queue.slice(1,st.queue.length())
+    val queue = if (core.stopped) [] else if (drain) st.queue.slice(1,st.queue.length())
       else if (receiptOp) receipt(st,o,i,n,inc)
-      else if (o == "window" and n == 0 and st.interval == maxSerial) []
       else st.queue
     val interval = if (o == "window" and n == 0 and st.active and st.interval < maxSerial)
       st.interval + 1 else st.interval
@@ -181,12 +188,20 @@ module workspace {
       lastPress: if (begin) inc else st.lastPress,
       terminated: not(clearPress) and (st.terminated or terminate) }
     val f = coreEffects(st,a,coreOp,key,n,token,w)
-    all { st' = a, fx' = { ...f, controllerUp: if (drain and plan.controller) e.button + 1 else 0 } }
+    all { st' = a, fx' = { ...f, intervalLimit: intervalExhausted(st,o,n),
+      controllerUp: if (drain and plan.controller) e.button + 1 else 0 } }
   }
 
-  action init = all {
-    op' = "init", id' = 0, arg' = 0, incarnation' = 0, witness' = 0, st' = start, prior' = start, fx' = quiet,
+  // Trace inputs seed the interval and an empty key-1 ledger.
+  action initAt(interval: int, retiredTickets: int): bool = {
+    val seeded = { ...start, interval: interval,
+      panes: start.panes.replaceAt(0, { ...fresh, issued: retiredTickets, retired: retiredTickets }) }
+    all {
+      op' = "init", id' = 0, arg' = interval, incarnation' = retiredTickets, witness' = 0,
+      st' = seeded, prior' = seeded, fx' = quiet,
+    }
   }
+  action init = initAt(1,0)
   action fire(o: str, i: int, n: int, inc: int, w: int): bool = {
     all { op' = o, id' = i, arg' = n, incarnation' = inc, witness' = w,
       prior' = st, transition(o,i,n,inc,w) }
@@ -258,7 +273,10 @@ module workspace {
         st.held == (if (childUp or childCancel) 0 else prior.held),
         st.queue == (if (draining) prior.queue.slice(1,prior.queue.length()) else prior.queue),
       },
-      st.stopped == (prior.stopped or op == "shutdown"),
+      fx.intervalLimit == (not(prior.stopped) and prior.active and op == "window" and
+        arg == 0 and prior.interval == maxSerial),
+      st.stopped == (prior.stopped or op == "shutdown" or fx.intervalLimit or fx.limit),
+      not(fx.intervalLimit or fx.limit) or (st.interval == prior.interval and st.panes == prior.panes),
       not(st.stopped) or (not(st.active) and st.press == 0 and st.queue.length() == 0 and
         fx.delivered == 0 and fx.pair == 0 and fx.controllerUp == 0 and fx.pin == 0),
       st.press == 0 or (st.active and st.press == st.lastPress),
@@ -273,7 +291,9 @@ module workspace {
       st.queue.select(e => e.kind == 3).length() <= 1,
       st.queue.select(e => e.kind != 3 and e.button == 0).length() <= 1,
       st.queue.select(e => e.kind != 3 and e.button == 1).length() <= 1,
-      st.interval >= prior.interval and st.interval <= maxSerial,
+      st.interval >= 1 and st.interval <= maxSerial,
+      st.interval == (if (op == "window" and arg == 0 and prior.active and prior.interval < maxSerial)
+        prior.interval + 1 else prior.interval),
       fx.delivered == 0 or (mounted(prior,fx.delivered) and prior.active and
         (fx.delivered == id or childUp)),
       op != "down" or ((fx.delivered > 0) == (prior.active and prior.held == 0 and
@@ -462,7 +482,16 @@ module workspace {
     .then(fire("beginPress",0,0,2,0)).then(fire("down",1,1,2,2))
     .expect(safe and fx.delivered == 1 and st.offered == 1)
 
-  run controllerPhaseLossTest = init
+  run controllerPhaseLossOnlyTest = init
+    .then(fire("tier",1,2,0,0))
+    .then(fire("beginPress",0,0,1,0))
+    .then(fire("queueLoss",0,0,0,1))
+    .expect(safe and st.terminated and st.queue.length() == 0)
+    .then(fire("down",1,1,1,1))
+    .expect(safe and fx.delivered == 0 and st.offered == 0 and st.queue.length() == 0)
+    .then(drainOne).expect(safe and fx == quiet)
+
+  run controllerPhaseLossThenUpTest = init
     .then(fire("tier",1,2,0,0))
     .then(fire("beginPress",0,0,1,0))
     .then(fire("queueLoss",0,0,0,1))
@@ -504,4 +533,55 @@ module workspace {
     .then(fire("permit",1,0,0,0)).expect(safe and fx.release == 0)
     .then(fire("retire",1,1,7,2)).expect(safe and fx.done == 1 and fx.release == 1)
     .then(fire("retire",1,1,7,2)).expect(safe and fx == quiet)
+
+  run intervalExhaustionTest = initAt(maxSerial,0)
+    .expect(safe and st.active and not(st.stopped) and st.interval == maxSerial)
+    .then(fire("tier",1,2,0,0)).then(fire("draw",1,1,7,0))
+    .then(fire("beginPress",0,0,1,0)).then(fire("down",1,1,1,1))
+    .then(fire("downReply",1,1,1,0))
+    .then(fire("queueLoss",1,0,1,0)).then(fire("queueUp",1,0,1,0))
+    .expect(safe and st.queue.length() == 2)
+    .then(fire("window",0,0,0,0))
+    .expect(safe and st.stopped and fx.intervalLimit and fx.cancel == 1 and
+      st.queue.length() == 0 and debt(pane(st,1)) == 1)
+    .then(fire("window",0,1,0,0)).expect(safe and not(st.active) and fx == quiet)
+    .then(fire("window",0,0,0,0)).expect(safe and fx == quiet)
+    .then(fire("queueUp",1,0,1,0)).then(drainOne)
+    .expect(safe and st.queue.length() == 0 and fx == quiet)
+    .then(fire("beginPress",0,0,2,0)).then(fire("down",1,1,2,2))
+    .expect(safe and st.press == 0 and st.offered == 0 and fx == quiet)
+    .then(fire("key",1,0,0,0)).expect(safe and fx == quiet)
+    .then(fire("synthetic",1,1,0,3)).expect(safe and fx == quiet)
+    .then(fire("draw",1,1,8,0)).expect(safe and fx == quiet and debt(pane(st,1)) == 1)
+    .then(fire("close",1,0,0,0)).expect(safe and fx.release == 0)
+    .then(fire("permit",1,0,0,0)).expect(safe and fx.release == 0)
+    .then(fire("retire",1,1,7,2)).expect(safe and fx.done == 1 and fx.release == 1)
+    .then(fire("retire",1,1,7,2)).expect(safe and fx == quiet)
+
+  run ticketExhaustionTest = initAt(1,maxSerial - 1)
+    .expect(safe and st.active and fx == quiet and debt(pane(st,1)) == 0)
+    .then(fire("tier",1,2,0,0)).then(fire("tier",2,2,0,0))
+    .then(fire("draw",2,1,4,0)).then(fire("draw",2,1,5,0))
+    .then(fire("draw",2,1,6,0))
+    .expect(safe and fx.pressure and not(fx.limit) and st.active and not(st.stopped))
+    .then(fire("draw",1,1,7,0))
+    .expect(safe and fx.pin == maxSerial and st.active and debt(pane(st,1)) == 1)
+    .then(fire("beginPress",0,0,1,0)).then(fire("down",1,1,1,1))
+    .then(fire("downReply",1,1,1,0)).then(fire("queueUp",1,0,1,0))
+    .expect(safe and st.held == 1 and st.queue.length() == 1)
+    .then(fire("draw",1,1,8,0))
+    .expect(safe and fx.limit and not(fx.pressure) and st.stopped and
+      fx.cancel == 1 and fx.blur == 1 and st.queue.length() == 0 and st.panes == prior.panes)
+    .then(fire("window",0,1,0,0)).expect(safe and not(st.active) and fx == quiet)
+    .then(fire("key",1,0,0,0)).expect(safe and fx == quiet)
+    .then(fire("retire",2,1,4,2)).expect(safe and fx.done == 1 and fx.release == 0)
+    .then(fire("draw",2,1,9,0)).expect(safe and fx == quiet and debt(pane(st,2)) == 1)
+    .then(fire("draw",1,1,9,0)).expect(safe and fx == quiet)
+    .then(fire("close",1,0,0,0)).expect(safe and fx.release == 0)
+    .then(fire("permit",1,0,0,0)).expect(safe and fx.release == 0)
+    .then(fire("retire",1,maxSerial,8,2)).expect(safe and fx == quiet and debt(pane(st,1)) == 1)
+    .then(fire("retire",1,maxSerial,7,2))
+    .expect(safe and fx.done == 1 and fx.acknowledge and fx.release == 1 and
+      pane(st,1).retired == maxSerial)
+    .then(fire("retire",1,maxSerial,7,2)).expect(safe and fx == quiet)
 }
