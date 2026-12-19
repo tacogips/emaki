@@ -52,12 +52,14 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			sel,err := dh.selection16(&b.doc_host)
 			if err != .None || sel.length == 0 {return false,false}
 			top,valid := dh.scroll_top(&b.doc_host)
-			s.scroll = top
+			s.scroll,s.selection = top,sel
 			native,sent := win.send_synthetic_scroll(w,-64,0,&at)
 			return false,valid && sent && native.precise
 		case 2:
 			top,valid := dh.scroll_top(&b.doc_host)
-			return true,valid && top > s.scroll
+			if !valid || top <= s.scroll {return false,false}
+			s.scroll = top
+			return true,true
 		}
 	case .Rich:
 		if s.action == 0 {return false,exercise_text_client(ws,b,now)}
@@ -71,7 +73,11 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		case 1:
 			if !b.doc.selected_id.present || b.doc.selected_id.value != drawing.shapes(&b.doc)[0].id {return false,false}
 			return false,win.send_synthetic_key(w,.Down,18,"1") && b.doc.tool == .Pen && drag(ws,at)
-		case 2: return true,len(drawing.shapes(&b.doc)) == 4 && !h.child_cap.active
+		case 2:
+			shapes := drawing.shapes(&b.doc)
+			if len(shapes) != 4 || h.child_cap.active {return false,false}
+			s.stroke = shapes[3].id
+			return true,true
 		}
 	case .Diagram:
 		snap,valid := ctl.snapshot(&h.ctl)
@@ -82,6 +88,7 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		cam := di.controller_camera(c)
 		switch s.action {
 		case 0:
+			if !matches_fit(cam,b.body.w,b.body.h) {return false,false}
 			s.fit = cam
 			if !win.send_synthetic_key(w,.Down,49," ") || !c.space_held ||
 			   !win.send_synthetic_mouse(w,.Down,at.x,at.y) || c.drag.kind != .Pan ||
@@ -103,11 +110,12 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		case 3:
 			if cam.zoom == s.moved.zoom ||
 			   dg.camera_screen_to_world(cam,{3000,1600}) != dg.camera_screen_to_world(s.moved,{3000,1600}) {return false,false}
+			s.moved = cam
 			chrome := [2]f64{at.x,b.chrome.y+10}
 			_,sent := win.send_synthetic_scroll(w,24,0,&chrome)
 			return false,sent && di.controller_camera(c) == cam && win.send_synthetic_key(w,.Down,3,"f")
 		case 4:
-			return true,cam == s.fit
+			return true,cam != s.moved && matches_fit(cam,b.body.w,b.body.h)
 		}
 	}
 	return false,false

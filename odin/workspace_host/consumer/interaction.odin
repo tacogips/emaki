@@ -19,7 +19,10 @@ Smoke :: struct {
 	entered, complete: bool,
 	stage, interpretations: int,
 	action: int,
-	strip_camera: u64,
+	strip_camera, stroke: u64,
+	selection: dh.Range16,
+	revisit: int,
+	before_resize: win.Metrics,
 	fit, moved: dg.Diagram_Camera,
 	wait_after: u64,
 	scroll: f32,
@@ -77,7 +80,7 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 		if !host.diagram_space_up(ws) || b.graph.ctrl.space_held {return false}
 		if cam == di.controller_camera(&b.graph.ctrl) {return false}
 		if !sw.host_wheel(h,{pos=at,dy=24,precise=true},now) || di.controller_camera(&b.graph.ctrl).zoom == cam.zoom {return false}
-		return key(h,now,3,"f") && di.controller_camera(&b.graph.ctrl) == cam
+		return key(h,now,3,"f") && matches_fit(di.controller_camera(&b.graph.ctrl),b.body.w,b.body.h)
 	}
 	return false
 }
@@ -94,8 +97,21 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 	if !h.active {host.workspace_focus(app.win,app,true);return true}
 	if h.lc.ack < h.lc.demand || sw.lc_occupied(&h.lc) != 0 || !h.hits_ok || h.anim || h.sched.has || h.cnt.completions < 1 {return true}
 	if s.index == ws.nboxes {
-		s.complete = len(ed.engine_text(&ws.boxes[0].eng)) == len(ws.specs[0].code_text)+1 &&
-		             len(drawing.shapes(&ws.boxes[3].doc)) == 4
+		if s.wait_after != 0 && u64(h.cnt.completions) <= s.wait_after {return true}
+		done,ok := revisit(ws,s)
+		if ok && !done {
+			s.revisit += 1
+			s.wait_after = u64(h.cnt.completions)
+			sw.host_damage(h)
+			sw.timer_ensure(app)
+			return true
+		}
+		s.complete = done && ok
+		if s.complete {
+			fmt.eprintln("workspace retained five panes through pan, blur, resize and focus switches")
+		} else {
+			fmt.eprintfln("workspace retention failed at step %d",s.revisit)
+		}
 		win.request_close(app.win)
 		return false
 	}
