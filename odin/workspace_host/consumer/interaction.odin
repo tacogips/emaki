@@ -103,7 +103,6 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 			s.revisit += 1
 			s.wait_after = u64(h.cnt.completions)
 			sw.host_damage(h)
-			sw.timer_ensure(app)
 			return true
 		}
 		s.complete = done && ok
@@ -142,7 +141,6 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 		s.action += 1
 		s.wait_after = u64(h.cnt.completions)
 		sw.host_damage(h)
-		sw.timer_ensure(app)
 		return true
 	}
 	s.action,s.wait_after = 0,0

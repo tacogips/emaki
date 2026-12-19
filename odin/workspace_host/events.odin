@@ -122,8 +122,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			}
 			if missing || effect.acquired != key {b.capture_token,reply.capture = 0,.Release}
 		} else if ev.phase == .Move && reply.capture == .Release {
-			_ = dec.apply(&ws.st,.moveReply,key,3,ev.token,0)
-			b.capture_token = 0
+			reply = move_release(b, ev.token, reply)
 		} else if up {
 			b.capture_token = 0
 		}
@@ -228,15 +227,40 @@ diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event, local: [2]f64) -> sw
 
 // A lifecycle revocation already cleared held. Consume its exact callback
 // before running the child cancellation and retain the borrow until return.
+// A lifecycle edge may revoke a confirmed drag inside its Move. The strip
+// still owes Cancel on host_leave, so keep both physical identifiers alive.
+move_release :: proc(b: ^Pane_Box, token: u64, reply: sw.Reply) -> sw.Reply {
+	ws := b.ws
+	key := ws.dec_keys[b.spec_index]
+	a := ws.st.authorization
+	if a.kind == 7 && a.key == key && a.token == token && a.interval == b.capture_interval {
+		keep := reply
+		keep.capture = .None
+		return keep
+	}
+	_ = dec.apply(&ws.st, .moveReply, key, 3, token, 0)
+	b.capture_token = 0
+	return reply
+}
+
 cancel_capture :: proc(b: ^Pane_Box, token: u64) -> bool {
 	ws := b.ws
 	s := &ws.st
 	key := ws.dec_keys[b.spec_index]
 	if token == 0 || b.capture_token != token || ws.app == nil || ws.app.host.child_cap.active || !ws.app.host.busy {return false}
+	h := &ws.app.host
+	saved := h.canceling
+	if !saved.active || saved.id != b.host_id || saved.button != .Left || saved.token != token {return false}
 	interval := b.capture_interval
 	a := s.authorization
+	call := &ws.pointer.call
+	if h.cancel_loss {
+		if !ws.pointer.draining || call.id != saved.id || call.key != key || call.token != token ||
+		   call.interval != interval || a.kind != 3 {return false}
+	}
 	if a.kind == 7 || a.kind == 2 || a.kind == 3 {
-		fx := dec.apply(s,.terminalCallback,key,4,token,interval)
+		origin: i128 = 3 if h.cancel_loss else 4
+		fx := dec.apply(s,.terminalCallback,key,origin,token,interval)
 		if fx.terminal_delivery != 3 {return false}
 		b.capture_token = 0
 		pane_cancel_local(b)
@@ -244,7 +268,7 @@ cancel_capture :: proc(b: ^Pane_Box, token: u64) -> bool {
 			ws.pointer.call.borrow = {key=key,token=token,interval=interval,kind=a.kind}
 		} else if s.callback_borrow.kind == 7 {
 			// host_close and host_leave still own the registration here.
-			ws.pointer.lifecycle_borrow = {key=key,token=token,interval=interval,kind=7}
+			ws.pointer.lifecycle_borrow = s.callback_borrow
 		}
 		return true
 	}

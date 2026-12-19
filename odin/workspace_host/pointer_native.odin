@@ -26,7 +26,7 @@ pointer_selector :: proc "c" (self: rawptr, sel: NS.SEL, event: ^AK.Event) {
 	defer {
 		drain_pointer(ws,now)
 		service_space(ws)
-		sw.timer_ensure(app)
+		service_ensure(ws)
 	}
 	if sel == intrinsics.objc_find_selector("magnifyWithEvent:") {
 		if ws.st.stopped || !ws.st.active || dec.blocked(&ws.st) || ws.pointer.driving || ws.pointer.draining || app.host.busy {return}

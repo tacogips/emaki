@@ -29,6 +29,20 @@ capture_key :: proc(ws: ^Workspace, cap: sw.Child_Capture) -> u64 {
 	return 0
 }
 
+// Check the strip and component copies before a lifecycle transition clears
+// the decision owner. A provisional Down has no confirmed owner yet.
+validate_held_capture :: proc(ws: ^Workspace) -> bool {
+	key := ws.st.held
+	if key == 0 {return true}
+	b := box_of_key(ws, key)
+	if b == nil || ws.app == nil {return false}
+	h := &ws.app.host
+	cap := h.child_cap
+	return h.owner == h && cap.active && cap.id == b.host_id && cap.button == .Left &&
+	       b.registered && cap.token != 0 && cap.token == ws.st.token &&
+	       b.capture_token == cap.token && b.capture_interval == ws.st.interval
+}
+
 current_body :: proc(b: ^Pane_Box, pos: [2]f64) -> bool {
 	ws := b.ws
 	h := &ws.app.host
@@ -121,8 +135,14 @@ drain_pointer :: proc(ws: ^Workspace, now: u64) {
 	defer ws.pointer.draining = false
 	// Closing stops input, but still owes the terminal callback its unwind.
 	if a := ws.pointer.lifecycle_borrow; a.kind != 0 {
+		b := box_of_key(ws,a.key)
+		if h.canceling.active || h.child_cap.active || b == nil ||
+		   a != ws.st.callback_borrow || b.capture_interval != a.interval || b.capture_token != 0 {
+			fail(ws,.Component)
+			return
+		}
 		ws.pointer.lifecycle_borrow = {}
-		if b := box_of_key(ws,a.key); b != nil {unwind_callback(b,0,a)}
+		unwind_callback(b,0,a)
 	}
 	settle_revocation(ws,now)
 	if ws.closed || ws.failed || !sw.host_accepting(h) {return}
@@ -140,7 +160,7 @@ drain_pointer :: proc(ws: ^Workspace, now: u64) {
 		if fx.controller_up != 0 {
 			_ = sw.host_pointer(h,p,now)
 		} else if child && sw.host_enter(h) {
-			sw.host_cancel_child(h)
+			sw.host_cancel_lost_child(h)
 			sw.host_leave(h,now)
 		}
 		if child {expire_terminal(ws,{key=key,token=cap.token,interval=e.interval,kind=e.kind})}

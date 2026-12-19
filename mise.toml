@@ -1801,3 +1801,17 @@ d=$(mktemp -d .raven/bento-live.XXXXXXXX)
 odin build odin/bento_view/example -vet -o:speed -out:"$d/bento"
 python -c 'import subprocess,sys; subprocess.run([sys.argv[1], "--smoke"], check=True, timeout=60)' "$d/bento"
 '''
+[tasks."verify:workspace-wake"]
+description = "Check deferred controller wheel delivery and replay it through Odin"
+depends = ["build:port-raven"]
+run = '''
+set -eu
+d=$(mktemp -d "$(.raven/raven home)/workspace-wake.XXXXXXXX")
+p=odin/workspace_host
+.raven/raven lean prove "$p/proofs/Wake.lean"
+.raven/raven quint check "$p/wake.qnt"
+quint test "$p/wake.qnt" --backend rust --match 'Test$' --out-itf "$d/{test}.itf.json"
+odin build "$p/wake_replay" -vet -out:"$d/replay"
+"$d/replay" "$d/deferredTest.itf.json" "$d/replaceTest.itf.json" "$d/staleTest.itf.json" "$d/stopTest.itf.json"
+RAVEN_RUNNER="$p/wake_replay" .raven/raven quint test "$p/wake.qnt" safe 100 60 12345
+'''

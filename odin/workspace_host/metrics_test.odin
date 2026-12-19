@@ -118,3 +118,33 @@ resize_hook_withholds_oversized_metrics :: proc(t: ^testing.T) {
  testing.expect(t, !ws.have_metrics && !ws.published)
  testing.expect(t, app.host.metrics == before)
 }
+
+@(test)
+suspend_and_reject_before_strip :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	app.cfg.user = &ws
+	h,b := &app.host,ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+	prior := h.metrics
+	workspace_resize(nil,&app,{revision=2})
+	testing.expect(t,!ws.failed && ws.metrics_suspended && !ws.published && !h.hits_ok && h.metrics==prior)
+	testing.expect(t,!b.doc_drag && !h.child_cap.active && h.cnt.child_cancels==1)
+	m := win.Metrics{width=900,height=600,pixel_w=900,pixel_h=600,scale=1,revision=1}
+	workspace_resize(nil,&app,m)
+	testing.expect(t,ws.metrics_suspended && !ws.have_metrics && h.metrics==prior)
+	m.revision = 3
+	workspace_resize(nil,&app,m)
+	testing.expect(t,!ws.metrics_suspended && ws.have_metrics && !ws.published && h.metrics.width==900)
+	m.pixel_w,m.revision = 16385,4
+	workspace_resize(nil,&app,m)
+	testing.expect(t,ws.failed && ws.first_err==.Invalid && !ws.have_metrics && !h.hits_ok && h.metrics.pixel_w==900)
+	for width in ([2]f64{-1,0.5}) {
+		m.pixel_w,m.width = 1,width
+		valid,suspended := validate_window_metrics(m)
+		testing.expect(t,!valid && !suspended)
+	}
+}

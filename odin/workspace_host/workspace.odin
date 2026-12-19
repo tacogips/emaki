@@ -137,7 +137,17 @@ Frame_Scope :: struct {
 	prior_frames: int,
 }
 
+Render_Fault :: struct {
+	key: u64,
+	id: sw.Pane_Id,
+	slot: int,
+	sequence: u32,
+	incarnation: u64,
+	occupancy: int,
+}
+
 Workspace :: struct {
+	render_fault: Render_Fault,
 	driver: Window_Options,
 	startup: Startup_State,
 	allocator: runtime.Allocator,
@@ -162,6 +172,7 @@ Workspace :: struct {
 	have_metrics: bool,
 	metrics_suspended: bool,
 	metrics_revision: u64,
+	schedule: Schedule,
 	published, retry_display: bool,
 	published_generation: u64,
 
@@ -378,6 +389,7 @@ close :: proc(ws: ^Workspace) {
 	}
 	ws.closed = true
 	ws.ime_pending_detach = true
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	if ws.app != nil {
 		sw.host_close(&ws.app.host)
@@ -590,7 +602,9 @@ current_metrics :: proc(ws: ^Workspace) -> (window.Metrics, bool) {
 }
 
 validate_window_metrics :: proc(m: window.Metrics) -> (ok: bool, zero: bool) {
-	if m.pixel_w == 0 || m.pixel_h == 0 || m.width < 1 || m.height <= 0 {
+	if m.pixel_w < 0 || m.pixel_h < 0 || !finite64(m.width) || !finite64(m.height) ||
+	   !finite64(m.scale) || m.width < 0 || m.height < 0 {return false, false}
+	if m.pixel_w == 0 || m.pixel_h == 0 || m.width == 0 || m.height == 0 {
 		return false, true
 	}
 	ok = sw.metrics_ok(sw.metrics_in(m)) && dec.metrics_bounds_ok(m.width, m.height, m.scale, m.pixel_w, m.pixel_h, {f64(m.pixel_w) / m.width, f64(m.pixel_h) / m.height})

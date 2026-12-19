@@ -35,7 +35,7 @@ workspace_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, rendere
 	ws := (^Workspace)(app.cfg.user)
 	ws.init_entered = true
 	when STARTUP_FIXTURE {ws.startup.inits += 1}
-	return sw.native_init(w,user,native,renderer)
+	return sw.native_init(w,user,native,renderer) && stock_idle(app)
 }
 
 workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
@@ -52,13 +52,15 @@ workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
 
 workspace_metrics :: proc(ws: ^Workspace, m: win.Metrics) -> bool {
 	valid, suspended := validate_window_metrics(m)
-	if valid && m.revision < ws.metrics_revision {
+	if m.revision < ws.metrics_revision {
+		if !valid {ws.have_metrics = false}
 		ws.published = false
 		return false
 	}
 	if !valid || !ws.have_metrics || ws.metrics != m {ws.published = false}
 	ws.metrics_suspended = suspended
 	ws.have_metrics = valid
+	if suspended {ws.metrics_revision = m.revision}
 	if valid {
 		ws.metrics, ws.metrics_revision = m,m.revision
 	}
@@ -71,8 +73,18 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	if m.revision < ws.metrics_revision {return}
 	changed := ws.metrics != m || !ws.have_metrics
 	valid := workspace_metrics(ws,m)
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
-	if valid {sw.native_resize(w,user,m)}
+	if ws.closed || ws.st.stopped || ws.failed {return}
+	if schedule_live(ws) {ws.schedule.started = true}
+	defer service_ensure(ws)
+	if valid {
+		sw.host_resize(&app.host,sw.metrics_in(m),sw.now_ms(app))
+	} else {
+		app.host.hits_ok = false
+		ws.retry_display = false
+		if !ws.metrics_suspended {fail(ws,.Invalid)}
+	}
 	drain_pointer(ws,sw.now_ms(app))
 	service_space(ws)
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
@@ -81,35 +93,58 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
-	valid, _ := validate_window_metrics(frame.metrics)
-	if !valid {
-		_ = workspace_metrics(ws, frame.metrics)
-		return win.defer_frame(w)
+	h := &app.host
+	if ws.failed || app.failed || h.failed || frame.renderer == nil || frame.renderer != app.renderer ||
+	   frame.pass == nil || frame.command_buffer == nil {return false}
+	defer service_ensure(ws)
+	if frame.metrics.revision >= ws.metrics_revision {
+		if valid, suspended := validate_window_metrics(frame.metrics); !valid {
+			workspace_resize(w,user,frame.metrics)
+			return suspended && sw.host_defer_frame(h)
+		}
 	}
-	if ws.frame.valid {return sw.native_draw(w,user,frame)}
-	if frame.metrics.revision < ws.metrics_revision {
-		ws.published = false
-		// Deferral clears same-cycle display requests. Wake on the next
-		// service tick after Gekko has abandoned this stale drawable.
-		ws.retry_display, app.more_ticks = true,true
-		sw.timer_ensure(app)
-		return win.defer_frame(w)
+	if ws.frame.valid || has_ime_pin(ws) || frame.metrics.revision < ws.metrics_revision {
+		if frame.metrics.revision < ws.metrics_revision {ws.published = false}
+		ws.retry_display = !ws.metrics_suspended
+		return sw.host_defer_frame(h)
 	}
-	if !workspace_metrics(ws,frame.metrics) {return win.defer_frame(w)}
-	target := sw.target_of(sw.metrics_in(frame.metrics))
-	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,target,frame.metrics,-1,frame.sequence) {return false}
+	metrics := sw.metrics_in(frame.metrics)
+	if !workspace_metrics(ws,frame.metrics) {return sw.host_defer_frame(h)}
+	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,
+	                         sw.target_of(metrics),frame.metrics,-1,frame.sequence) {return false}
 	defer {
 		frame_end(ws)
-		service_text_client(ws)
+		if !h.busy {service_text_client(ws)}
 	}
-	return sw.native_draw(w,user,frame)
+	if !h.busy {
+		sw.native_drain(app)
+		if frame.sequence > 0 {
+			sw.host_reconcile(h,frame.sequence-1)
+			sw.native_release_abandoned(app)
+		}
+	}
+	if ws.closed || ws.failed {return false}
+	now := sw.now_ms(app)
+	attempt, idx := sw.host_begin_attempt(h,now,frame.sequence,metrics)
+	switch attempt {
+	case .Skip,.Suspend,.Nested,.Defer:
+		if sw.host_defer_frame(h) {return true}
+	case .Failed:
+	case .Go:
+		if sw.native_encode_attempt(app,w,frame,idx,now) {return true}
+	}
+	fail(ws,.Render)
+	return false
 }
 
 workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
-	sw.native_focus(w,user,active)
+	if ws.st.stopped || ws.closed || ws.failed {return}
+	defer service_ensure(ws)
+	sw.host_focus(&app.host,active,sw.now_ms(app))
 	service_text_client(ws)
 }
 
@@ -167,21 +202,27 @@ workspace_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
 	case .Enter,.Leave: return
 	}
 	_ = route_pointer(ws,p,sw.now_ms(app))
-	sw.timer_ensure(app)
+	service_ensure(ws)
 }
 
 workspace_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
 	ws := (^Workspace)((^sw.App)(user).cfg.user)
-	if dec.blocked(&ws.st) {return}
+	if dec.blocked(&ws.st) || ws.closed || ws.failed {return}
+	defer service_ensure(ws)
 	defer service_space(ws)
 	defer drain_pointer(ws,sw.now_ms(ws.app))
-	sw.native_scroll(w,user,e)
+	app := ws.app
+	if sw.native_unscripted(app) {return}
+	_ = sw.host_wheel(&app.host,{pos={e.x,e.y}, dx=e.dx, dy=e.dy, precise=e.precise,
+	                            mods=sw.mods_of_window(e.modifiers),
+	                            ended=sw.scroll_terminal(e.phase,e.momentum_phase)},sw.now_ms(app))
 }
 
 workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
-	if sw.native_unscripted(app) {return false}
+	if sw.native_unscripted(app) || ws.closed || ws.failed {return false}
+	defer service_ensure(ws)
 	if key.kind == .Up && key.key_code == 49 {return diagram_space_up(ws)}
 	if dec.blocked(&ws.st) {return false}
 	service_space(ws)
@@ -191,11 +232,12 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 		if composing(ws) {return false}
 		if focus_digit(key) != 0 {
 			handled := focus_command(ws, key, sw.now_ms(app))
-			if handled {sw.timer_ensure(app)}
 			return handled
 		}
 	}
-	return sw.native_key(w,user,key)
+	if key.kind != .Down {return false}
+	return sw.host_key(&app.host,{code=key.key_code,mods=sw.mods_of_window(key.modifiers),
+	                              is_repeat=key.is_repeat,text=sw.event_chars(key.event)},sw.now_ms(app))
 }
 
 workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
@@ -207,6 +249,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		             app.host.cnt.child_cancels == 0 && ws.boxes[1].lease_debt == 1 && win.gpu_snapshot(w).settled)
 	}
 	ws.closed = true
+	if !validate_held_capture(ws) {fail(ws,.Component)}
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	when TEARDOWN_FIXTURE {
 		a := ws.st.authorization
@@ -229,6 +272,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		probe.entry = sw.extra_input_registered(app) && app.up_tp && app.win == w && app.renderer != nil && app.native.view == native.view &&
 		              native.view != nil && ime.bound_session(rawptr(native.view)) == nil
 	}
+	schedule_stop(&ws.schedule)
 	sw.native_close(w,user,native,reason)
 	ws.close_returned = true
 	when TEARDOWN_FIXTURE {
@@ -250,6 +294,7 @@ strip_config :: proc() -> sw.Host_Config {
 // After init, only the native close hook may unwind strip storage. Before
 // init there can be no native resources or registered child callbacks.
 session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
+	if !stock_idle(app) || ws.schedule != (Schedule{}) {return false}
 	if sw.extra_input_registered(app) || app.host.owner != nil || app.host.nrecs != 0 || sw.lc_occupied(&app.host.lc) != 0 ||
 	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
 	   app.timer != nil || app.timer_block != nil || app.wake != nil || app.wake_block != nil ||
@@ -267,10 +312,10 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	app.ctx, app.t0 = context, time.tick_now()._nsec
 	app.cfg = {user=ws,setup=workspace_setup,smoke=opts.smoke,host=strip_config()}
 	ws.driver = opts
-	app.cfg.tick = workspace_tick
+	ws.schedule.consumer = opts.tick != nil
 	app.sprites = sc.Native{painter=&app.tp,allocator=context.allocator}
-	env := sw.Env{user=app,display=sw.env_display,close=sw.env_close,defer_frame=sw.env_defer,
-	              arm_wake=sw.env_arm,cancel_wake=sw.env_cancel,text=sc.native_backend(&app.sprites)}
+	env := sw.Env{user=app,display=sw.env_display,close=schedule_close,defer_frame=sw.env_defer,
+	              arm_wake=wheel_arm,cancel_wake=wheel_cancel,text=sc.native_backend(&app.sprites)}
 	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {report.first_err = .Component;free(app);return}
 	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
 	                  key_mode=.Text_Client,installer=install_text_client}
@@ -291,6 +336,7 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 		probe.returned = !ws.init_entered || probe.exit
 	}
 	if !ws.init_entered {
+		schedule_stop(&ws.schedule)
 		ws.closed = true
 		_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 		if app.host.owner != nil {
@@ -301,6 +347,10 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	clear := !app.leaked && (!ws.init_entered || ws.close_returned) && session_clear(ws,app)
 	report = {window_failure=result.failure,cleanup_failed= !clear,submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
 	          failed=int(result.gpu.failed),released=ws.destroys,first_err=ws.first_err}
+	when TEARDOWN_FIXTURE {
+		fmt.eprintfln("WORKSPACE_OBS gpu submitted=%d finished=%d completed=%d failed=%d settled=%v clear=%v returned=%v",
+		              result.gpu.submitted,result.gpu.finished,result.gpu.completed,result.gpu.failed,result.gpu.settled,clear,ws.close_returned)
+	}
 	ok = clear && win.result_ok(result) && !ws.failed && !app.leaked && !app.failed && !app.host.failed
 	if !ok {fmt.eprintfln("workspace %v %v %s %s",report,result.failure,win.result_diag(&result),app.diag[:app.diag_len])}
 	if !app.leaked && opts.verdict != nil {ok = opts.verdict(ws,app,result) && ok}
@@ -314,20 +364,6 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 		ok = false
 	}
 	return
-}
-
-workspace_tick :: proc(app: ^sw.App, user: rawptr, now: u64) -> bool {
-	ws := (^Workspace)(user)
-	service_text_client(ws)
-	if ws.retry_display && !ws.closed && !ws.failed {
-		ws.retry_display = false
-		win.request_display(app.win)
-	}
-	more := ws.driver.tick != nil && ws.driver.tick(ws,app,now)
-	for b in ws.boxes[:ws.nboxes] {
-		if b != nil && b.dead && !b.cleanup_failed {return true}
-	}
-	return more || ws.retry_display || ws.ime_pending_detach
 }
 
 supervised_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {

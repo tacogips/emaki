@@ -35,21 +35,34 @@ rich_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	return .None
 }
 
-rich_attach_painters :: proc(b: ^Pane_Box, renderer: ^gm.Renderer, tp: ^gtext.Painter) -> Error {
-	if renderer == nil || tp == nil {return .Component}
-	if b.renderer == renderer && b.tp == tp && b.rp_ready[0] && b.rp_ready[1] {
-		return .None
-	}
+rich_destroy_painters :: proc(b: ^Pane_Box) {
 	for i in 0 ..< 2 {
 		if b.rp_ready[i] {
 			_ = rich_paint.painter_destroy(&b.rich_painters[i])
 			b.rp_ready[i] = false
 		}
 	}
+}
+
+rich_attach_painters :: proc(b: ^Pane_Box, renderer: ^gm.Renderer, tp: ^gtext.Painter) -> Error {
+	if renderer == nil || tp == nil {return .Component}
+	if b.renderer == renderer && b.tp == tp && b.rp_ready[0] && b.rp_ready[1] {
+		return .None
+	}
+	// A renderer replacement must wait for all encoded panels to retire.
+	for slot in b.slots {
+		if slot.active {return .Component}
+	}
+	rich_destroy_painters(b)
+	limits := rich_paint.DEFAULT_LIMITS
+	if b.kind == .Document {
+		limits.max_frames = 1
+		limits.max_panels = 4096
+	}
 	b.renderer = renderer
 	b.tp = tp
 	for i in 0 ..< 2 {
-		if rich_paint.painter_init(&b.rich_painters[i], renderer, tp, b.allocator) != .None {
+		if rich_paint.painter_init(&b.rich_painters[i], renderer, tp, b.allocator, limits) != .None {
 			return .Component
 		}
 		b.rp_ready[i] = true
