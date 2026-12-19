@@ -92,6 +92,7 @@ check :: proc(c: ^Ctx, cond: bool, msg: string) {
 }
 
 Doc :: struct {
+	replaced: bool,
 	alloc: runtime.Allocator,
 	doc:   rawptr,
 	id:    u64,
@@ -118,7 +119,9 @@ src_count :: proc(state: rawptr) -> u32 {
 }
 
 src_meta :: proc(state: rawptr, p: u32) -> (page.Page_Meta, bool) {
-	pg := CGPDFDocumentGetPage((^Doc)(state).doc, cc.size_t(p) + 1)
+	// The replacement resolver exposes page two in place of page one.
+	index := u32(1) if (^Doc)(state).replaced && p == 0 else p
+	pg := CGPDFDocumentGetPage((^Doc)(state).doc, cc.size_t(index) + 1)
 	if pg == nil {
 		return {}, false
 	}
@@ -144,7 +147,9 @@ src_render :: proc(
 	if cancel != nil && page.cancel_token_is_cancelled(cancel^) {
 		return {}, page.Render_Error{kind = .Cancelled}, .None
 	}
-	pg := CGPDFDocumentGetPage((^Doc)(state).doc, cc.size_t(p) + 1)
+	// The replacement resolver exposes page two in place of page one.
+	index := u32(1) if (^Doc)(state).replaced && p == 0 else p
+	pg := CGPDFDocumentGetPage((^Doc)(state).doc, cc.size_t(index) + 1)
 	if pg == nil {
 		return {}, page.Render_Error{kind = .Page_Out_Of_Range}, .None
 	}
@@ -210,7 +215,7 @@ cg_acquire :: proc(user: rawptr, src: string, allocator: runtime.Allocator) -> (
 		ctx_global.native -= 1
 		return {}, .Out_Of_Memory
 	}
-	state^ = Doc{allocator, doc, fnv(src)}
+	state^ = Doc{activated == 2, allocator, doc, fnv(src)}
 	ctx_global.acquires += 1
 	return eh.Lease{handle = state, source = page.Page_Source{state = state, table = &table}}, .None
 }
@@ -291,6 +296,10 @@ encode_shot :: proc(c: ^Ctx, panel: ^re.Panel, rev: u64, scale: int) -> []u8 {
 		return nil
 	}
 	check(c, re.frame_finished(panel, gen, true) == .None, "frame_finished")
+	return read_rgba(c,&capture)
+}
+
+read_rgba :: proc(c: ^Ctx,capture: ^rf.Frame) -> []u8 {
 	bytes, read := gt.take_bgra(&capture.work, context.allocator)
 	check(c, read == .Ok, "take_bgra")
 	if read != .Ok {
@@ -534,6 +543,7 @@ main :: proc() {
 
 	drop_panel(c.p2)
 	drop_panel(c.p1)
+	exercise_window(provider,md1)
 	check(&c, rp.painter_destroy(&c.painter) == .None, "painter destroy")
 	gtext.painter_destroy(&c.tp)
 	check(&c, gt.destroy(&c.fx) == .Ok, "fixture destroy")

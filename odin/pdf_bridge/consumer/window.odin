@@ -1,0 +1,110 @@
+#+build darwin
+package main
+
+import "core:fmt"
+import "base:runtime"
+import bridge "emaki:pdf_bridge"
+import re "emaki:rich_editor"
+import eh "emaki:element_host"
+import win "../../../vendor/gekko/window"
+import gt "../../../vendor/gekko/gputest"
+import gpu "../../../vendor/gekko/gpu"
+import rf "../../../tests/render_frame"
+import NS "core:sys/darwin/Foundation"
+
+// Only the display loop is scripted. The editor host, command buffer,
+// completion handlers, PDF provider and BGRA readback are production paths.
+capture_window: rf.Frame
+sources: bridge.Window_Sources
+activated: u64
+window_panel: ^re.Panel
+
+exercise_window :: proc(provider: eh.Provider, md: string) {
+	NS.scoped_autoreleasepool()
+	window_panel = make_panel(&c,md)
+	defer drop_panel(window_panel)
+	fake: win.Fake
+	win.fake_init(&fake)
+	defer win.fake_destroy(&fake)
+	fake.metrics = window_panel.vp.metrics
+	sources = {activate=proc(user:rawptr,epoch:u64) {
+		check(&c,bridge.request_source_replacement(&sources) == .Busy,"no recursive activation")
+		activated = epoch
+	}}
+	backend := win.fake_backend(&fake)
+	backend.renderer = proc(b:^win.Backend,w:^win.Window) -> ^gpu.Renderer {return gt.renderer(&c.fx)}
+	backend.frame_begin = proc(b:^win.Backend,w:^win.Window,f:^win.Frame) -> win.Frame_Decision {
+		if rf.begin(&capture_window,&c.fx,{800,2000}) != .Ok {return .Fail}
+		f.command_buffer,f.pass,f.metrics = capture_window.cmd,capture_window.pass,win.fake_of(b).metrics
+		return .Draw
+	}
+	backend.frame_attach = proc(b:^win.Backend,w:^win.Window) -> bool {
+		if gt.stage_bgra(&capture_window.work,capture_window.size) != .Ok {return false}
+		block := NS.Block_createLocalWithParam(w,record_completion)
+		if block == nil {return false}
+		defer block->release()
+		return gpu.on_complete(capture_window.cmd,block)
+	}
+	backend.frame_commit = proc(b:^win.Backend,w:^win.Window) {
+		capture_window.submitted = gt.commit(&capture_window.work) == .Ok
+		if !capture_window.submitted {
+			win.fake_complete(w,false)
+			check(&c,false,"window commit")
+		}
+	}
+	backend.frame_abandon = proc(b:^win.Backend,w:^win.Window) {rf.release(&capture_window)}
+	fake.loop_script = proc(w:^win.Window,f:^win.Fake) {
+		check(&c,win.window_deliver_focus(w,true),"editor focus")
+		before := c.renders
+		for i in 0..<3 {
+			if i == 1 {
+				edit := re.dispatch(window_panel,{kind=.Insert,text="編集 "})
+				check(&c,edit.changed && edit.err == .None,"editable PDF neighbor")
+			}
+			win.request_display(w)
+			result := win.window_frame_cycle(w)
+			if result != .Submitted {fmt.eprintln("window frame",i,result);check(&c,false,"window submission");break}
+			if i == 1 {
+				// Request before waiting. Even a fast GPU completion has not
+				// been retired by the host while this owner turn is running.
+				drops := c.drops
+				check(&c,bridge.request_source_replacement(&sources) == .None,"replace source")
+				check(&c,activated == 0 && c.drops == drops,"retain active mapping during flight")
+			}
+			if capture_window.submitted && gt.wait(&capture_window.work) == .Ok {
+				bytes := read_rgba(&c,&capture_window)
+				if bytes != nil {
+					r := slots_of(&c,window_panel)[0]
+					fit := fit_rect(r,r.width,r.height,1)
+					if i == 2 {
+						probe(&c,bytes,800,fit,0.25,0.75,1,GREEN,"replacement PDF pixel")
+					} else {
+						probe(&c,bytes,800,fit,0.25,0.25,1,RED,"window PDF pixel")
+					}
+					release_shot(bytes)
+				}
+			} else {
+				check(&c,false,"window completion")
+			}
+			rf.release(&capture_window)
+			check(&c,c.renders == before+(6 if i == 2 else 3),"window reuse and replacement")
+		}
+		win.request_close(w)
+	}
+	client := re.Client{viewport=proc(user:rawptr,m:win.Metrics,active:bool) -> re.Viewport {
+		vp := window_panel.vp
+		vp.metrics = m
+		vp.focused = true
+		return vp
+	}}
+	result,err := bridge.run_window(window_panel,{title="PDF",width=800,height=2000,backend=&backend},client,provider,bridge.DEFAULT_LIMITS,&sources)
+	if result.failure != .None || err != .None {fmt.eprintln("window error",result.failure,err)}
+	check(&c,result.failure == .None && err == .None && activated == 2,"window lifecycle")
+	check(&c,bridge.request_source_replacement(&sources) == .Closed && !sources.quarantined,"window closed")
+	check(&c,c.native == 0 && c.acquires == c.drops,"window releases leases")
+}
+
+record_completion :: proc "c" (user: rawptr,cmd: ^gpu.Command) {
+	context = runtime.default_context()
+	win.fake_complete((^win.Window)(user),gpu.completed(cmd))
+}

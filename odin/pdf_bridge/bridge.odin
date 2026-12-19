@@ -17,6 +17,7 @@ import eh "../element_host"
 import page "../page"
 import rich "../rich"
 import rp "../rich_paint"
+import rl "../rich_layout"
 import re "../rich_editor"
 import gpu "../../vendor/gekko/gpu"
 import images "../../vendor/gekko/images"
@@ -45,6 +46,7 @@ Mode :: enum u8 {
 
 Scope :: struct {
 	active:   bool,
+	strict:   bool,
 	rev:      u64,
 	cancel:   ^page.Cancel_Token,
 	fallback: rp.Media_Provider,
@@ -138,6 +140,13 @@ bridge_release :: proc(user: rawptr, tex: rawptr) {
 	gpu.release_texture(&t)
 }
 
+// Shared preflight for callers that must reject invalid provider configuration
+// before creating graphics resources or acquiring a document.
+@(private)
+provider_config_valid :: proc(provider: eh.Provider, allocator: runtime.Allocator, limits: Limits) -> bool {
+	return provider.acquire != nil && provider.drop != nil && allocator.procedure != nil && dec.limits_valid(limits)
+}
+
 init :: proc(
 	b: ^Bridge,
 	panel: ^re.Panel,
@@ -161,10 +170,7 @@ init :: proc(
 	if renderer == nil || !gpu.ready(renderer) {
 		return .Invalid
 	}
-	if provider.acquire == nil || provider.drop == nil || allocator.procedure == nil {
-		return .Invalid
-	}
-	if !dec.limits_valid(limits) {
+	if !provider_config_valid(provider, allocator, limits) {
 		return .Invalid
 	}
 	b.busy = true
@@ -201,7 +207,7 @@ destroy :: proc(b: ^Bridge) -> Error {
 	b.busy = true
 	b.mode = .Closed
 	b.active = {}
-	_ = dec.destroy(&b.dec)
+	if e := dec.destroy(&b.dec); e != .None {return e}
 	images.painter_destroy(&b.painter)
 	b^ = {}
 	b.mode = .Closed
@@ -399,7 +405,7 @@ media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool
 		// the ordered callback and still resident in this revision.
 		if d.width != raster_dim(req.slot.width * req.scale.x) ||
 		   d.height != raster_dim(req.slot.height * req.scale.y) {
-			return true
+			return !scope.strict
 		}
 		rect, ok := fit(req.slot, oc.bmp_width, oc.bmp_height, req.scale)
 		if !ok {
@@ -426,6 +432,46 @@ media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool
 	return true
 }
 
+// collect_demands computes the ordered visible PDF batch without invoking provider callbacks.
+@(private)
+collect_demands :: proc(b: ^Bridge, panel: ^re.Panel, view: rl.View, logical: [2]f64, pixels: [2]int, scale: [2]f64) -> int {
+	count := 0
+	origin := [2]f64{panel.vp.bounds.x, panel.vp.bounds.y}
+	full := gpu.Rect{0, 0, logical.x, logical.y}
+	panel_clip := rp.rect_intersect(rp.rect_intersect(panel.vp.bounds, panel.vp.clip), full)
+	mask := rp.rect_intersect(rp.irect_to_rect(view.inputs.viewport, origin), panel_clip)
+	for raw in view.raw_media {
+		pub_idx := -1
+		for m, mi in view.media {
+			if m.id == raw.id {
+				pub_idx = mi
+				break
+			}
+		}
+		if pub_idx < 0 {
+			continue
+		}
+		pub := view.media[pub_idx]
+		slot, _, _, valid, visible := rp.media_placement(raw.rect, pub.rect, origin, mask, logical, pixels)
+		if !valid || !visible {
+			continue
+		}
+		j := dec.row_by_id(&b.dec, raw.id)
+		if j < 0 || count >= dec.MAX_KEYS {
+			continue
+		}
+		row := dec.row_view(&b.dec, j)
+		b.demands[count] = dec.Demand {
+			key    = row.key,
+			page   = row.page,
+			width  = raster_dim(slot.width * scale.x),
+			height = raster_dim(slot.height * scale.y),
+		}
+		count += 1
+	}
+	return count
+}
+
 encode :: proc(
 	b: ^Bridge,
 	panel: ^re.Panel,
@@ -437,6 +483,22 @@ encode :: proc(
 	fallback: rp.Media_Provider,
 	cancel: ^page.Cancel_Token,
 ) -> (frame: rp.Frame_Handle, gen: u64, diag: Stats, err: Error) {
+	return encode_impl(b,panel,revision,painter,cmd,pass,logical,fallback,cancel,nil)
+}
+
+@(private)
+encode_impl :: proc(
+	b: ^Bridge,
+	panel: ^re.Panel,
+	revision: u64,
+	painter: ^rp.Painter,
+	cmd: ^gpu.Command,
+	pass: ^gpu.Pass,
+	logical: [2]f64,
+	fallback: rp.Media_Provider,
+	cancel: ^page.Cancel_Token,
+	a: ^Adapter,
+) -> (frame: rp.Frame_Handle, gen: u64, diag: Stats, err: Error) {
 	if e := enter_bridge(b); e != .None {
 		return {}, 0, {}, e
 	}
@@ -447,7 +509,7 @@ encode :: proc(
 		return {}, 0, dec.stats(&b.dec), .Stale
 	}
 	cur_rev, has_rev := dec.committed(&b.dec)
-	if !has_rev || revision != cur_rev {
+	if !has_rev || (a == nil && revision != cur_rev) {
 		return {}, 0, dec.stats(&b.dec), .Stale
 	}
 	if painter == nil || !painter.ready || painter.renderer != b.renderer {
@@ -482,9 +544,28 @@ encode :: proc(
 	if limited {
 		return {}, 0, dec.stats(&b.dec), .Limit
 	}
-	if e := dec.sync(&b.dec, revision, buf[:n]); e != .None {
-		return {}, 0, dec.stats(&b.dec), e
+	if a != nil {
+		panel.busy += 1
+		if a.sources != nil {a.sources.busy = true}
 	}
+	sync_error := dec.sync(&b.dec,revision,buf[:n])
+	if a != nil {
+		if s := a.sources; s != nil {
+			if s.requested != a.epoch {
+				s.last_error = sync_error
+				if sync_error == .None {
+					a.epoch,s.failed_epoch = s.requested,0
+					s.activate(s.user,a.epoch)
+				} else if sync_error == .Out_Of_Memory {
+					s.failed_epoch = s.requested
+				}
+			}
+			s.busy = false
+		}
+		panel.busy -= 1
+	}
+	if sync_error != .None {return {},0,dec.stats(&b.dec),sync_error}
+	if a != nil && !same_document(a,panel) {return {},0,dec.stats(&b.dec),.Stale}
 	if e := re.layout(panel); e != .None {
 		return {}, 0, dec.stats(&b.dec), map_re(e)
 	}
@@ -494,49 +575,37 @@ encode :: proc(
 	}
 	count := 0
 	if dec.is_visible(&b.dec) {
-		origin := [2]f64{panel.vp.bounds.x, panel.vp.bounds.y}
-		full := gpu.Rect{0, 0, logical.x, logical.y}
-		panel_clip := rp.rect_intersect(rp.rect_intersect(panel.vp.bounds, panel.vp.clip), full)
-		mask := rp.rect_intersect(rp.irect_to_rect(view.inputs.viewport, origin), panel_clip)
-		for raw in view.raw_media {
-			pub_idx := -1
-			for m, mi in view.media {
-				if m.id == raw.id {
-					pub_idx = mi
-					break
-				}
+		count = collect_demands(b, panel, view, logical, pixels, scale)
+		if a != nil {panel.busy += 1}
+		prep := dec.prepare(&b.dec, revision, b.demands[:count], cancel, b.outcomes[:count])
+		if a != nil {
+			panel.busy -= 1
+			if prep != .None {return {},0,dec.stats(&b.dec),prep}
+			for o in b.outcomes[:count] {
+				if o.status == .GPU {return {},0,dec.stats(&b.dec),.GPU}
 			}
-			if pub_idx < 0 {
-				continue
+			if !same_document(a,panel) {return {},0,dec.stats(&b.dec),.Stale}
+			if le := re.layout(panel); le != .None {return {},0,dec.stats(&b.dec),map_re(le)}
+			fresh,ok := re.view(panel)
+			old := b.demands
+			if !ok || collect_demands(b,panel,fresh,logical,pixels,scale) != count {
+				return {},0,dec.stats(&b.dec),.Stale
 			}
-			pub := view.media[pub_idx]
-			slot, _, _, valid, visible := rp.media_placement(raw.rect, pub.rect, origin, mask, logical, pixels)
-			if !valid || !visible {
-				continue
+			for d,i in b.demands[:count] {
+				if d != old[i] {return {},0,dec.stats(&b.dec),.Stale}
 			}
-			j := dec.row_by_id(&b.dec, raw.id)
-			if j < 0 || count >= dec.MAX_KEYS {
-				continue
-			}
-			row := dec.row_view(&b.dec, j)
-			b.demands[count] = dec.Demand {
-				key    = row.key,
-				page   = row.page,
-				width  = raster_dim(slot.width * scale.x),
-				height = raster_dim(slot.height * scale.y),
-			}
-			count += 1
 		}
-		_ = dec.prepare(&b.dec, revision, b.demands[:count], cancel, b.outcomes[:count])
 	}
 	if _, ok2 := re.view(panel); !ok2 {
 		return {}, 0, dec.stats(&b.dec), .Stale
 	}
-	b.active = Scope{active = true, rev = revision, cancel = cancel, fallback = fallback, demands = b.demands[:count], outcomes = b.outcomes[:count]}
-	f, g, eerr := re.encode_frame(panel, painter, cmd, pass, logical, rp.Media_Provider{user = b, draw = media_draw})
+	b.active = Scope{active = true, strict = a != nil, rev = revision, cancel = cancel, fallback = fallback, demands = b.demands[:count], outcomes = b.outcomes[:count]}
+	debt: ^bool
+	if a != nil {debt = &a.debt}
+	f, g, eerr := re.encode_frame(panel, painter, cmd, pass, logical, rp.Media_Provider{user = b, draw = media_draw},re.BACKGROUND,debt)
 	b.active = {}
 	if eerr != .None {
-		return {}, 0, dec.stats(&b.dec), map_re(eerr)
+		return f, 0, dec.stats(&b.dec), map_re(eerr)
 	}
 	return f, g, dec.stats(&b.dec), .None
 }

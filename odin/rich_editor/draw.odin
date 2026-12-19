@@ -47,6 +47,7 @@ encode_frame :: proc(
 	logical: [2]f64,
 	media: rp.Media_Provider,
 	clear: gm.Clear_Color = BACKGROUND,
+	debt: ^bool = nil,
 ) -> (
 	frame: rp.Frame_Handle,
 	gen: u64,
@@ -73,7 +74,7 @@ encode_frame :: proc(
 	}
 	handle, perr := prepare_locked(p, painter, f, provider)
 	if perr != .None {
-		_ = rp.abort(painter, f)
+		if rp.abort(painter, f) != .None && debt != nil {debt^ = true; return f,0,.GPU}
 		return {}, 0, perr
 	}
 	// Preparation can clamp scrolling and advance the visual generation.
@@ -84,14 +85,14 @@ encode_frame :: proc(
 	pixels := gm.target_size(target)
 	enc := gm.begin_clear(painter.renderer, cmd, pass, pixels, clear)
 	if enc == nil {
-		_ = rp.abort(painter, f)
+		if rp.abort(painter, f) != .None && debt != nil {debt^ = true; return f,0,.GPU}
 		return {}, 0, .GPU
 	}
 	gm.restore_full(enc, pixels)
 	eerr := rp.encode_panel(painter, handle, enc)
 	gm.end_overlay(enc)
 	if eerr != .None {
-		_ = rp.abort(painter, f) // a poisoned frame can only be aborted
+		if rp.abort(painter, f) != .None && debt != nil {debt^ = true; return f,0,.GPU} // a poisoned frame can only be aborted
 		return {}, 0, paint_error(eerr)
 	}
 	return f, gen, .None

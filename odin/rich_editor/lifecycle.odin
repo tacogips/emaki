@@ -29,6 +29,7 @@ Frame_Slot :: struct {
 }
 
 Frames :: struct {
+	single: bool,
 	slots:    [SLOT_COUNT]Frame_Slot,
 	next_inc: u64,
 	created:  u64, // encoded obligations
@@ -50,7 +51,7 @@ Slot_Set :: bit_set[0 ..< SLOT_COUNT]
 display_wake :: proc(f: ^Frames, valid, dirty, fresh: bool) -> bool {
 	if !valid {f.deferred = false; return false}
 	occupied := frames_occupied(f)
-	if occupied >= SLOT_COUNT {
+	if occupied >= SLOT_COUNT || f.single && occupied > 0 {
 		if dirty || fresh {f.deferred = true}
 		return false
 	}
@@ -63,6 +64,7 @@ frames_reserve :: proc(f: ^Frames) -> (int, bool) {
 		return -1, false
 	}
 	for i in 0 ..< SLOT_COUNT {
+		if f.single && i > 0 {break}
 		if f.slots[i].state == .Free {
 			f.next_inc += 1
 			f.slots[i] = Frame_Slot{state = .Reserved, inc = f.next_inc}
