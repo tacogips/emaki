@@ -304,6 +304,35 @@ focus_title_skips_closed_rows :: proc(t: ^testing.T) {
 	testing.expect_value(t, focus_title(&ws, "missing", 0), Error.No_Pane)
 }
 
+
+// A discard published after the frame exits settles only the matching lease.
+@(test)
+discard_after_frame_exit_retires_matching_lease :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	ws.app = &app
+	ws.dec_keys[0] = 17
+	ws.st = dec.init(ws.dec_storage[:1], ws.dec_keys[:1], 17)
+	_ = dec.apply(&ws.st, .tier, 17, 2, 0, 0)
+	b := Pane_Box{ws = &ws}
+	ws.boxes[0] = &b
+	reserve_fixture(&ws, 0, 11)
+	s := ticket_pin(&b, 0, true)
+	testing.expect(t, s != nil)
+	if s == nil {return}
+	ws.frame.valid = false
+	app.host.lc.slots[0] = {}
+	app.host.slots[0].retiring = .Discard
+	app.host.slots[0].inc = 12
+	testing.expect_value(t, ticket_observation(&b, s), sw.Retirement.Pending)
+	app.host.slots[0].inc = 11
+	testing.expect_value(t, ticket_observation(&b, s), sw.Retirement.Discard)
+	ticket_finish(&b, s)
+	testing.expect(t, !s.active && b.lease_debt == 0 && ws.dec_storage[0].retired == 1)
+	ticket_finish(&b, s)
+	testing.expect_value(t, ws.dec_storage[0].retired, u64(1))
+}
+
 // Exhaust the title arena before each transfer, then sweep the backing
 // allocations for the same three registrations without a capacity limit.
 @(test)
