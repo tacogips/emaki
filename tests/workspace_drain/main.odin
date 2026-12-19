@@ -19,6 +19,7 @@ Case :: struct {
 	lock: sync.Mutex,
 	journal: ^os.File,
 	seq: int,
+	ready: bool,
 	active_frame: u32,
 	timer: ^NS.Timer,
 	block: ^NS.Block,
@@ -69,7 +70,11 @@ probe_close :: proc(w: ^win.Window, user: rawptr, _: win.Native, _: win.Reason) 
 
 probe_draw :: proc(w: ^win.Window, user: rawptr, f: win.Frame) -> bool {
 	c := (^Case)(user)
-	if c.active_frame == 0 && bool(win.native_window(w)->isKeyWindow()) &&
+	if !c.ready {
+		note(c,"probe.ready")
+		c.ready = true
+	}
+	if c.active_frame == 0 && os.exists("activated") && bool(win.native_window(w)->isKeyWindow()) &&
 	   bool(AK.RunningApplication.currentApplication()->isActive()) {
 		note(c,"probe.active")
 		c.active_frame = f.sequence
@@ -152,7 +157,7 @@ main :: proc() {
 	c.journal = file
 	defer os.close(file)
 	note(&c,"probe.start")
-	cfg := win.Config{title="Emaki drain verification",width=320,height=180,activate=true}
+	cfg := win.Config{title="Emaki drain verification",width=320,height=180,activate=false}
 	result := win.run(cfg,{init=probe_init,draw=probe_draw,close=probe_close},&c)
 	require(win.result_ok(result) && c.active_frame != 0 && result.gpu.settled && result.gpu.completed >= c.active_frame)
 	note(&c,"probe.settled")

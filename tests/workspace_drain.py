@@ -7,6 +7,7 @@ import plistlib
 import shlex
 import secrets
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from macos_activation import foreground
 
-START = ["probe.start", "probe.active", "probe.settled", "fault.init", "fault.loop",
+START = ["probe.start", "probe.ready", "probe.active", "probe.settled", "fault.init", "fault.loop",
          "fault.submit.1.0.0", "fault.detach", "fault.detached"]
 DEBT = START + ["fault.overdue.1.0.0"]
 LATE = DEBT + ["fault.complete", "fault.close", "fault.close_return", "fault.native",
@@ -87,6 +88,7 @@ def supervise(base, app, mode):
                 child = subprocess.Popen(argv, cwd=case, stdout=out, stderr=err,
                                          env=dict(os.environ, MTL_DEBUG_LAYER="1"))
                 record["pid"] = child.pid
+                wait_for(START[:2])
                 activation = subprocess.run(["/usr/bin/open", "-W", "-n", app, "--args", str(child.pid)],
                                             capture_output=True, timeout=min(12, remaining()))
                 (case / "activation.out").write_bytes(activation.stdout)
@@ -172,7 +174,7 @@ def sample_requests(base):
             pending.replace(result)
 
 
-def gui_supervisor(base, app):
+def gui_supervisor(base, app, runner=Path(__file__).resolve()):
     # A shell in launchd's Background session cannot receive AppKit focus.
     # Move the supervisor into Aqua. It still owns and reaps both children.
     if subprocess.check_output(["/bin/launchctl", "managername"]).strip() != b"Background":
@@ -185,7 +187,7 @@ def gui_supervisor(base, app):
         CFBundleName="Supervisor", CFBundleExecutable="Supervisor",
         CFBundleIdentifier="org.emaki.DrainSupervisor", CFBundleVersion="1",
         CFBundlePackageType="APPL", LSUIElement=True)))
-    cmd = ["/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()), "--cases", str(base)]
+    cmd = ["/usr/bin/python3", "-I", "-B", str(runner), "--cases", str(base)]
     script.write_text("#!/bin/sh\nexec " + shlex.join(cmd) + "\n")
     script.chmod(0o700)
     launch = ["/usr/bin/open", "-g", "-n", "--stdout", base / "supervisor.out",
@@ -207,6 +209,38 @@ def run_cases(base, app):
         supervise(base, app, mode)
 
 
+def launch_cases(base, app):
+    # LaunchServices cannot start the background script bundle on some
+    # removable volumes (LSOpen -10810). Only stage a launch copy in the
+    # per-user Darwin temp directory. Keep builds and evidence in Raven.
+    temp = Path(subprocess.check_output(["getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip())
+    if base.stat().st_dev == temp.stat().st_dev:
+        gui_supervisor(base, app)
+        return
+    with tempfile.TemporaryDirectory(dir=temp, prefix="emaki-drain.") as directory:
+        local = Path(directory).resolve() / ".raven"
+        local.mkdir(mode=0o700)
+        shutil.copy2(base / "drain", local / "drain")
+        shutil.copytree(base / "drain.dSYM", local / "drain.dSYM")
+        shutil.copytree(app, local / "Focus.app")
+        shutil.copy2(__file__, local / "workspace_drain.py")
+        (local / "macos_activation").mkdir()
+        shutil.copy2(foreground.__file__, local / "macos_activation/foreground.py")
+        try:
+            gui_supervisor(local, local / "Focus.app", local / "workspace_drain.py")
+        except Exception as exc:
+            raise RuntimeError(f"see retained evidence in {base}") from exc
+        finally:
+            for path in local.iterdir():
+                if path.name.startswith(("late.", "permanent.")):
+                    dest = shutil.copytree(path, base / path.name)
+                    result = dest / "result.json"
+                    if result.exists():
+                        result.write_text(result.read_text().replace(str(local), str(base)))
+                elif path.name in ("status", "supervisor.out", "supervisor.err"):
+                    shutil.copy2(path, base / path.name)
+
+
 def check(base):
     base = Path(base).resolve()
     base.mkdir(parents=True, exist_ok=True)
@@ -226,7 +260,7 @@ def check(base):
                    check=True, timeout=180)
     app = foreground.build(base)
     with foreground.exclusive([str(base / "drain")], 150):
-        gui_supervisor(base, app)
+        launch_cases(base, app)
     print("WORKSPACE_DRAIN_CHECKED")
 
 
