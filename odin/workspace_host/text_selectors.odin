@@ -38,6 +38,11 @@ install_text_client :: proc(cls: NS.Class) -> bool {
 		if saved != nil {saved^ = old}
 		return true
 	}
+	for name in ([11]cstring{"mouseDown:","mouseDragged:","mouseUp:","mouseMoved:",
+			"rightMouseDown:","rightMouseDragged:","rightMouseUp:",
+			"otherMouseDown:","otherMouseDragged:","otherMouseUp:","magnifyWithEvent:"}) {
+		if !replace(cls,name,"v@:@",auto_cast pointer_selector) {return false}
+	}
 	if !replace(cls,"keyDown:","v@:@",auto_cast client_key,auto_cast &table.key) ||
 	   !replace(cls,"acceptsFirstResponder","B@:",auto_cast client_accepts) ||
 	   !replace(cls,"insertText:replacementRange:","v@:@{_NSRange=QQ}",auto_cast client_insert) ||

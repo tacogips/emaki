@@ -12,7 +12,8 @@ import sw "emaki:strip_window"
 Space_Probe :: struct {
 	hooks: win.Hooks,
 	ops: sw.Pane_Ops,
-	receipts, forwards: int,
+	receipts, forwards, ups: int,
+	first_up: [2]f64,
 	consumed, deferred: bool,
 }
 space_probe: ^Space_Probe
@@ -58,12 +59,22 @@ observe_space_up :: proc(ws: ^host.Workspace, matched: bool) -> bool {
 
 nested_space_up :: proc(id: sw.Pane_Id, user: rawptr, e: sw.Event) -> sw.Reply {
 	p := space_probe
+	if ev,ok := e.(sw.Pointer_Event); ok && ev.phase == .Up {
+		p.ups += 1
+		p.first_up = ev.window
+	}
 	reply := p.ops.event(id,user,e)
 	if ev,ok := e.(sw.Pointer_Event); ok && ev.phase == .Down && reply.capture == .Acquire {
 		b := (^host.Pane_Box)(user)
 		serial := b.space.serial
-		p.deferred = b.ws.app.host.busy && serial != 0 && observe_space_up(b.ws,true) &&
-		             b.space.pending == serial && b.graph.ctrl.space_held
+		ws,w := b.ws,b.ws.app.win
+		p.deferred = ws.app.host.busy && serial != 0 && observe_space_up(ws,true) &&
+		             b.space.pending == serial && b.graph.ctrl.space_held &&
+		             ws.st.callback_borrow.kind == 6 && ws.st.callback_borrow.token == ev.token &&
+		             win.send_synthetic_mouse(w,.Up,ev.window.x,ev.window.y) &&
+		             win.send_synthetic_mouse(w,.Up,ev.window.x+30,ev.window.y+10) &&
+		             p.ups == 0 && ws.st.count == 1 && ws.app.host.pend_up == nil &&
+		             ws.app.host.child_cap.active && ws.pointer.ups[0].pos == ev.window
 	}
 	return reply
 }
@@ -79,7 +90,8 @@ probe_space_release :: proc(ws: ^host.Workspace, b: ^host.Pane_Box, at: [2]f64) 
 	if !win.send_synthetic_key(w,.Down,49," ") || !b.graph.ctrl.space_held {return false}
 	h.recs[i].ops.event = nested_space_up
 	defer h.recs[i].ops.event = p.ops.event
-	if !win.send_synthetic_mouse(w,.Down,at.x,at.y) || !p.deferred || !h.child_cap.active ||
+	if !win.send_synthetic_mouse(w,.Down,at.x,at.y) || !p.deferred || h.child_cap.active ||
 	   b.space.pending != 0 || b.graph.ctrl.space_held {return false}
-	return win.send_synthetic_mouse(w,.Up,at.x,at.y) && !h.child_cap.active
+	return p.ups == 1 && p.first_up == at && ws.st.count == 0 && ws.st.held == 0 &&
+	       ws.st.authorization.kind == 0 && ws.st.callback_borrow.kind == 0 && b.pan_token == 0
 }

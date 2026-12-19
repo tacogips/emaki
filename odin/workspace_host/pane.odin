@@ -128,6 +128,7 @@ Pane_Box :: struct {
 	// Diagram
 	graph: graph.Pane,
 	pan_token: u64,
+	capture_token, capture_interval: u64,
 	space: Space_Arm,
 
 }
@@ -261,9 +262,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
 	if tier == .Offscreen {
 		b.synthetic = false
-		if b.ws.st.authorization.key == key && b.ws.st.authorization.kind == 7 {
-			cancel_capture(b)
-		} else {
+		if b.ws.st.authorization.key != key {
 			pane_cancel_local(b)
 		}
 		if b.kind == .Code && b.code_ready {
@@ -339,7 +338,6 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	if !b.registered || b.dead {return}
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
-	cancel_capture(b)
 	if b.space.active {diagram_disarm(b,true)}
 	record_release(b, dec.apply(&ws.st,.permit,key,0,0,0))
 	service_retirement(b)

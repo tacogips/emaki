@@ -23,7 +23,7 @@ def verify(stdout, stderr):
     reports = [line for line in stderr.splitlines() if line.startswith(b"workspace ")]
     expected = [b"workspace interaction passed for " + pane for pane in PANES]
     expected[2:2] = IME
-    expected.insert(-1, b"workspace Diagram Space Up passed immediate, deferred, unmatched forwarding and fresh press")
+    expected.insert(-1, b"workspace Diagram Space Up passed immediate, deferred, unmatched forwarding, nested duplicate mouse Up and fresh press")
     if reports != expected:
         raise ValueError(f"unexpected workspace interaction reports {reports!r}")
 

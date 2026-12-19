@@ -145,6 +145,7 @@ Workspace :: struct {
 	dec_storage: [MAX_PANES]dec.Pane,
 	dec_keys:  [MAX_PANES]u64,
 	st:        dec.State,
+	pointer: Pointer_State,
 	modal_ok:  bool, // decision storage published
 
 	app:        ^sw.App,

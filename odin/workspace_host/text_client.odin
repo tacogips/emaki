@@ -60,6 +60,7 @@ service_text_client :: proc(ws: ^Workspace) {
 	if c.servicing {return}
 	c.servicing = true
 	defer c.servicing = false
+	if ws.app != nil {drain_pointer(ws,sw.now_ms(ws.app))}
 	service_space(ws)
 	service_retirements(ws)
 	if ws.app == nil || ws.app.native.view == nil {return}

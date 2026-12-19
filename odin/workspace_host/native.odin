@@ -51,6 +51,7 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	_ = workspace_metrics(ws,m)
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	sw.native_resize(w,user,m)
+	drain_pointer(ws,sw.now_ms(app))
 	service_space(ws)
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
 }
@@ -126,13 +127,27 @@ workspace_pointer :: proc(w: ^win.Window, user: rawptr, e: win.Pointer) {
 	ws := (^Workspace)((^sw.App)(user).cfg.user)
 	service_space(ws)
 	defer service_space(ws)
-	sw.native_pointer(w,user,e)
+	app := ws.app
+	if sw.native_unscripted(app) {return}
+	p := sw.Pointer_In{button=.Left,pos={e.x,e.y},mods=sw.mods_of_window(e.modifiers),click_count=u32(max(e.click_count,0))}
+	switch e.kind {
+	case .Down:
+		if app.host.next_token == 0 || app.host.next_token == max(u64) {fail(ws,.Limit);return}
+		p.phase,p.token = .Down,app.host.next_token
+		app.host.next_token += 1
+	case .Move,.Drag: p.phase,p.any_button = .Move,e.kind == .Drag
+	case .Up: p.phase = .Up
+	case .Enter,.Leave: return
+	}
+	_ = route_pointer(ws,p,sw.now_ms(app))
+	sw.timer_ensure(app)
 }
 
 workspace_scroll :: proc(w: ^win.Window, user: rawptr, e: win.Scroll) {
 	ws := (^Workspace)((^sw.App)(user).cfg.user)
 	if dec.blocked(&ws.st) {return}
 	defer service_space(ws)
+	defer drain_pointer(ws,sw.now_ms(ws.app))
 	sw.native_scroll(w,user,e)
 }
 
@@ -144,6 +159,7 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	if dec.blocked(&ws.st) {return false}
 	service_space(ws)
 	defer service_space(ws)
+	defer drain_pointer(ws,sw.now_ms(app))
 	if .Command in key.modifiers {
 		if composing(ws) {return false}
 		if focus_digit(key) != 0 {

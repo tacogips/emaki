@@ -96,7 +96,7 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		case 2:
 			if !win.send_synthetic_mouse(w,.Down,at.x,at.y) || c.drag.kind == .Pan ||
 			   !win.send_synthetic_mouse(w,.Up,at.x,at.y) {return false,false}
-			fmt.eprintln("workspace Diagram Space Up passed immediate, deferred, unmatched forwarding and fresh press")
+			fmt.eprintln("workspace Diagram Space Up passed immediate, deferred, unmatched forwarding, nested duplicate mouse Up and fresh press")
 			s.moved = cam
 			native,sent := win.send_synthetic_scroll(w,24,0,&at)
 			return false,sent && native.precise && native.dx == 0
