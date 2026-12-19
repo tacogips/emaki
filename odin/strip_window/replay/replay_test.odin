@@ -344,8 +344,8 @@ write_state :: proc(sb: ^strings.Builder, e: Exp_S) {
 	}
 	fmt.sbprintf(
 		sb,
-		`],"nextInc":%d,"created":%d,"released":%d,"deferred":%t,"req":%t,"susp":%t,"wakes":%d,"failed":%t,"pinned":%t,"violation":%t,"pg":%d,`,
-		e.next_inc, e.created, e.released, e.deferred, e.req, e.susp, e.wakes, e.failed, e.pinned, e.violation, e.pg,
+		`],"nextInc":%d,"created":%d,"released":%d,"cacheWait":%d,"deferred":%t,"req":%t,"susp":%t,"wakes":%d,"failed":%t,"pinned":%t,"violation":%t,"pg":%d,`,
+		e.next_inc, e.created, e.released, e.cache_wait, e.deferred, e.req, e.susp, e.wakes, e.failed, e.pinned, e.violation, e.pg,
 	)
 	fmt.sbprintf(
 		sb,

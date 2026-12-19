@@ -52,6 +52,7 @@ module window {
     nextInc: int,
     created: int,
     released: int,
+    cacheWait: int,
     deferred: bool,
     req: bool,
     susp: bool,
@@ -96,6 +97,7 @@ module window {
     nextInc: 1,
     created: 0,
     released: 0,
+    cacheWait: 0,
     deferred: false,
     req: true,
     susp: false,
@@ -196,6 +198,8 @@ module window {
       val s1 = {
         ...s,
         slots: s.slots.replaceAt(i, EMPTY),
+        cacheWait: if (not(failIt) and s.phase == 1 and slotAt(s,1-i).sub)
+          slotAt(s,1-i).inc else s.cacheWait,
         deferred: if (not(failIt) and s.phase == 1) true else s.deferred,
       }
       { s: if (failIt) failS(s1) else s1, ok: true }
@@ -248,9 +252,10 @@ module window {
   }
 
   pure def tickR(s: S): R = {
-    if (s.phase != 1 or s.failed or not(s.deferred) or freeSlot(s) < 0) reject(s)
+    val pinned = s.cacheWait != 0 and (slotAt(s,0).inc == s.cacheWait or slotAt(s,1).inc == s.cacheWait)
+    if (s.phase != 1 or s.failed or pinned or not(s.deferred) or freeSlot(s) < 0) reject(s)
     else {
-      { s: { ...s, deferred: false, wakes: s.wakes + 1, req: if (s.susp) s.req else true }, ok: not(s.susp) }
+      { s: { ...s, cacheWait: 0, deferred: false, wakes: s.wakes + 1, req: if (s.susp) s.req else true }, ok: not(s.susp) }
     }
   }
 
@@ -437,6 +442,7 @@ module window {
     st.ack <= st.demand,
     st.demand >= 1,
     st.nextInc >= 1,
+    st.cacheWait >= 0 and st.cacheWait < st.nextInc,
     not(st.hasPrep) or (st.pgen <= st.gen and st.pdsc <= st.dsc),
     slotOk(st, st.slots.nth(0)),
     slotOk(st, st.slots.nth(1)),
@@ -485,6 +491,17 @@ module window {
       .then(reconcileAct(3)).expect(safe)
       .then(completeAct(1, 2, true)).expect(safe and ok and st.ack == 2 and st.ack < st.demand)
       .then(completeAct(0, 3, true)).expect(safe and ok and st.ack == 3 and st.created == st.released)
+
+  run cacheRetryTest =
+    init.then(beginAct(1,true)).then(prepareAct(true)).then(encodeAct(0,true))
+      .then(reconcileAct(1)).then(changeAct(0)).then(beginAct(2,true))
+      .then(cancelAct(1,false)).expect(safe and st.cacheWait == 1 and st.deferred)
+      .then(tickAct).expect(not(ok) and st.wakes == 0)
+      .then(completeAct(0,2,true)).expect(not(ok) and st.ack == 0)
+      .then(tickAct).expect(not(ok) and st.deferred and st.created == 1)
+      .then(completeAct(0,1,true)).expect(ok and st.released == 1 and st.ack == 1)
+      .then(tickAct).expect(ok and st.wakes == 1 and st.cacheWait == 0 and st.req)
+      .then(tickAct).expect(not(ok) and st.wakes == 1 and safe)
 
   run staleCompletionTest =
     init.expect(safe)
