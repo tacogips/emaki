@@ -144,14 +144,15 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 rich_retire_proc :: proc(user: rawptr) {
 	s := (^Ticket_Slot)(user)
 	b := s.box
+	outcome := ticket_observation(b,s)
+	if outcome == .Pending {fail(b.ws,.GPU); return}
 	if s.rp_open {
 		painter := &b.rich_painters[s.phys]
-		if tok, err := rich_paint.submit(painter, s.rp_frame); err == .None {
-			// Terminal slot retirement proves the command buffer finished
-			// (completion) or will never execute (discard): submit+complete
-			// releases the atlas pins exactly once either way.
+		if outcome == .Discard {
+			_ = rich_paint.abort(painter,s.rp_frame)
+		} else if tok, err := rich_paint.submit(painter, s.rp_frame); err == .None {
 			_ = rich_paint.complete(painter, tok)
-			if s.rp_ok {
+			if s.rp_ok && outcome == .Success {
 				_ = rich_editor.frame_finished(&b.panel, s.rp_gen, true)
 			}
 		} else {

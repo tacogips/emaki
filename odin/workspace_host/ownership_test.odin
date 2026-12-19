@@ -54,25 +54,47 @@ focus_observer_context_and_duplicate_gain :: proc(t: ^testing.T) {
 
 // Physical slots own distinct leases. Closing with both in flight cannot
 // release the pane until the final completion, even when callbacks repeat.
+reserve_fixture :: proc(ws: ^Workspace, phys: int, inc: u64) {
+	ws.frame = {valid=true, seq=7, slot=phys}
+	ws.app.host.lc.slots[phys] = {state=.Reserved, seq=7, inc=inc}
+	ws.app.host.slots[phys] = {live=true, inc=inc, meta={seq=7}}
+}
+
 @(test)
 physical_slots_retire_once_after_close :: proc(t: ^testing.T) {
 	ws: Workspace
 	ws.dec_keys[0] = 17
 	ws.st = dec.init(ws.dec_storage[:1], ws.dec_keys[:1], 17)
-	_ = dec.apply(&ws.st, dec.Input{.Tier, 17, 2})
+	_ = dec.apply(&ws.st, .tier, 17, 2, 0, 0)
 	b := Pane_Box{ws = &ws}
+	app: sw.App
+	ws.app, ws.boxes[0] = &app, &b
+	ws.st.panes[0].bridge_gone = true
+	reserve_fixture(&ws,0,11)
 	testing.expect(t, ticket_pin(&b, -1, true) == nil)
 	testing.expect(t, ticket_pin(&b, 0, false) == nil)
 	a := ticket_pin(&b, 0, true)
+	reserve_fixture(&ws,1,12)
 	c := ticket_pin(&b, 1, true)
 	testing.expect(t, a != nil && c != nil)
 	if a == nil || c == nil { return }
 	testing.expect(t, a.serial == 1 && c.serial == 2 && b.lease_debt == 2)
 	testing.expect(t, ticket_pin(&b, 0, true) == nil)
-	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	_ = dec.apply(&ws.st, .close, 17, 0, 0, 0)
+	_ = dec.apply(&ws.st, .permit, 17, 0, 0, 0)
+	app.host.lc.slots = {}
+	app.host.slots[0].sub, app.host.slots[1].sub = true,true
+	app.host.slots[1].retiring = .Failure
+	testing.expect_value(t,ticket_observation(&b,c),sw.Retirement.Failure)
 	ticket_finish(&b, c)
 	ticket_finish(&b, c)
 	testing.expect(t, b.lease_debt == 1 && !b.releasable)
+	testing.expect_value(t,ticket_observation(&b,a),sw.Retirement.Pending)
+	app.host.slots[0].retiring = .Success
+	app.host.slots[0].inc = 13
+	testing.expect_value(t,ticket_observation(&b,a),sw.Retirement.Pending)
+	app.host.slots[0].inc = 11
+	testing.expect_value(t,ticket_observation(&b,a),sw.Retirement.Success)
 	ticket_finish(&b, a)
 	ticket_finish(&b, a)
 	testing.expect(t, b.lease_debt == 0 && b.releasable)
@@ -235,7 +257,7 @@ focus_rejects_stale_keys_and_closed_panes :: proc(t: ^testing.T) {
 	ws.boxes[0] = &b
 	testing.expect_value(t, focus(&ws, 1, 0), Error.No_Pane)
 	testing.expect_value(t, ws.st.selected, u64(17))
-	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	_ = dec.apply(&ws.st, .close, 17, 0, 0, 0)
 	testing.expect_value(t, focus(&ws, 17, 0), Error.Stale)
 	testing.expect_value(t, ws.st.selected, u64(0))
 }
@@ -254,9 +276,9 @@ focus_title_skips_closed_rows :: proc(t: ^testing.T) {
 	a := Pane_Box{ws = &ws, spec_index = 0}
 	b := Pane_Box{ws = &ws, spec_index = 1}
 	ws.boxes[0], ws.boxes[1] = &a, &b
-	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	_ = dec.apply(&ws.st, .close, 17, 0, 0, 0)
 	testing.expect_value(t, focus_title(&ws, "Code", 0), Error.None)
 	testing.expect_value(t, ws.st.selected, u64(23))
-	_ = dec.apply(&ws.st, dec.Input{.Close, 23, 0})
+	_ = dec.apply(&ws.st, .close, 23, 0, 0, 0)
 	testing.expect_value(t, focus_title(&ws, "missing", 0), Error.No_Pane)
 }

@@ -19,22 +19,43 @@ body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
 
 pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 	b := (^Pane_Box)(user)
-	if b == nil || b.host_id != id || b.dead || b.ws.closed {return {}}
+	if b == nil || b.host_id != id || b.dead {return {}}
 	ws := b.ws
 	key := ws.dec_keys[b.spec_index]
 	if _, cancel := event.(sw.Cancel_Event); cancel {
-		if ws.st.held == key {_ = dec.apply(&ws.st, {.Cancel,key,0})}
-		pane_cancel_local(b)
+		cancel_capture(b)
 		return {handled=true,damage=true,capture=.Release}
 	}
-	if !b.has_placement || !ws.st.active || !dec.mounted(&ws.st,key) {return {}}
+	if ws.closed || dec.blocked(&ws.st) || !b.has_placement || !ws.st.active || !dec.mounted(&ws.st,key) {return {}}
 	switch ev in event {
 	case sw.Cancel_Event:
 	case sw.Pointer_Event:
 		if !finite64(ev.window.x) || !finite64(ev.window.y) {return {}}
 		if ev.phase == .Down && (ev.button != .Left || !body_hit(b,ev.window)) {return {}}
-		op := dec.Op.Down if ev.phase == .Down else dec.Op.Move if ev.phase == .Move else dec.Op.Up
-		if dec.apply(&ws.st,{op,key,0}).delivered != key {return {}}
+		if ev.source == .Synthetic {
+			if ws.app == nil {return {}}
+			if ev.phase == .Down {
+				pair := ws.app.host.replay
+				end := [2]f64{f64(pair.up.pos.x), f64(pair.up.pos.y)}
+				if pair.target != id || !body_hit(b,end) || pair.up.button != .Left {return {}}
+				b.synthetic = dec.apply(&ws.st,.synthetic,key,1,0,3).pair == key
+				if !b.synthetic {return {}}
+			} else {
+				if ev.phase != .Up || !b.synthetic {return {}}
+				b.synthetic = false
+			}
+		} else if ev.phase == .Down {
+			if ws.app == nil {return {}}
+			cap := ws.app.host.child_cap
+			if !cap.active || cap.id != id || cap.button != .Left || cap.token == 0 {return {}}
+			if ws.st.last_press == max(u64) {fail(ws,.Limit); return {}}
+			press := ws.st.last_press + 1
+			_ = dec.apply(&ws.st,.beginPress,0,0,press,0)
+			if dec.apply(&ws.st,.down,key,1,cap.token,press).delivered != key {return {}}
+		} else {
+			action := dec.Action.move if ev.phase == .Move else dec.Action.up
+			if dec.apply(&ws.st,action,key,0,ws.st.token,0).delivered != key {return {}}
+		}
 		local := ev.window - [2]f64{b.body.x,b.body.y}
 		reply: sw.Reply
 		switch b.kind {
@@ -52,7 +73,16 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 			}
 			reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
 		}
-		if ev.phase == .Down && reply.capture != .Acquire {_ = dec.apply(&ws.st,{.Cancel,key,0})}
+		if ev.source == .Physical && ev.phase == .Down {
+			a := ws.st.authorization
+			outcome: i128 = 3 if reply.capture == .Release else 2 if reply.capture == .Acquire else 1 if reply.handled else 0
+			effect := dec.apply(&ws.st,.downReply,key,outcome,a.token,a.interval)
+			if effect.offer_cleanup == key {pane_cancel_local(b)}
+			_ = dec.apply(&ws.st,.unwindCallback,key,1,a.token,a.interval)
+			if effect.acquired != key {reply.capture = .Release}
+		} else if ev.phase == .Move && reply.capture == .Release {
+			_ = dec.apply(&ws.st,.moveReply,key,3,ws.st.token,0)
+		}
 		return reply
 	case sw.Wheel_Event:
 		if !body_hit(b,ev.window) || !finite64(ev.dx) || !finite64(ev.dy) || ev.dy == 0 {return {}}
@@ -74,12 +104,12 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 		}
 		return {handled=true,damage=true}
 	case sw.Key_Event:
-		if dec.apply(&ws.st,{.Key,key,0}).delivered != key {return {}}
+		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key {return {}}
 		switch b.kind {
 		case .Code: return code_key(b,ev)
 		case .Document: return document_key(b,ev)
 		case .Rich: return rich_key(b,ev)
-		case .Draw: return {}
+		case .Draw: return sketch_key(b,ev)
 		case .Diagram:
 			if ev.mods != {} || ev.is_repeat || ev.code != 49 && ev.code != 3 {return {}}
 			if !graph.layout(&b.graph,{b.body.w,b.body.h}) {return {}}
@@ -87,7 +117,7 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 			return {handled=ok,damage=changed}
 		}
 	case sw.Text_Event:
-		if dec.apply(&ws.st,{.Key,key,0}).delivered != key || len(ev.text) == 0 {return {}}
+		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
 		if b.kind == .Code {
 			if snap, enabled := ed.engine_vim_snapshot(&b.eng); enabled && snap.mode != .Insert && snap.mode != .Replace {
@@ -149,4 +179,21 @@ diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event, local: [2]f64) -> sw
 		return {handled=ok,damage=changed,capture=.Release}
 	}
 	return {}
+}
+
+// A lifecycle revocation already cleared held. Consume its exact callback
+// before running the child cancellation and retain the borrow until return.
+cancel_capture :: proc(b: ^Pane_Box) {
+	s := &b.ws.st
+	key := b.ws.dec_keys[b.spec_index]
+	a := s.authorization
+	if a.kind == 7 && a.key == key {
+		fx := dec.apply(s,.terminalCallback,key,4,a.token,a.interval)
+		if fx.terminal_delivery != 3 {return}
+		pane_cancel_local(b)
+		_ = dec.apply(s,.unwindCallback,key,0,a.token,a.interval)
+	} else if s.held == key {
+		_ = dec.apply(s,.cancel,key,0,s.token,0)
+		pane_cancel_local(b)
+	}
 }

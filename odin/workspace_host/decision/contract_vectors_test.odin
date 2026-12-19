@@ -38,10 +38,10 @@ ordered_duplicate_title_counterexample :: proc(t: ^testing.T) {
 snapshot_does_not_alias_live_state :: proc(t: ^testing.T) {
 	storage: [1]Pane
 	s := init(storage[:], []u64{42}, 42)
-	_ = apply(&s, Input{.Tier, 42, 2})
+	_ = fixture_step(&s, Input{.tier, 42, 2})
 	before := snapshot(&s)
 	defer delete(before.panes)
-	_ = apply(&s, Input{.Close, 42, 0})
+	_ = fixture_step(&s, Input{.close, 42, 0})
 	testing.expect_value(t, before.selected, u64(42))
 	testing.expect_value(t, before.panes[0], Pane{key = 42, tier = 2, live = true})
 	testing.expect(t, !storage[0].live && storage[0].freed)
@@ -54,19 +54,19 @@ replay_blur_revokes_capture_and_restores_focus :: proc(t: ^testing.T) {
 	storage: [1]Pane
 	s := init(storage[:], []u64{9}, 9)
 	steps := [?]struct {input: Input, effect: Effects, held: u64, active: bool}{
-		{{.Tier, 9, 1}, {mount = 9, gain = 9}, 0, true},
-		{{.Down, 9, 0}, {delivered = 9}, 9, true},
-		{{.Window, 0, 0}, {cancel = 9, blur = 9}, 0, false},
-		{{.Up, 9, 0}, {}, 0, false},
-		{{.Key, 9, 0}, {}, 0, false},
-		{{.Window, 0, 1}, {gain = 9}, 0, true},
-		{{.Key, 9, 0}, {delivered = 9}, 0, true},
-		{{.Tier, 9, 0}, {unmount = 9, blur = 9}, 0, true},
-		{{.Down, 9, 0}, {}, 0, true},
-		{{.Tier, 9, 2}, {mount = 9, gain = 9}, 0, true},
+		{{.tier, 9, 1}, {mount = 9, gain = 9}, 0, true},
+		{{.down, 9, 0}, {delivered = 9}, 9, true},
+		{{.window, 0, 0}, {cancel = 9, blur = 9}, 0, false},
+		{{.up, 9, 0}, {}, 0, false},
+		{{.key, 9, 0}, {}, 0, false},
+		{{.window, 0, 1}, {gain = 9}, 0, true},
+		{{.key, 9, 0}, {delivered = 9}, 0, true},
+		{{.tier, 9, 0}, {unmount = 9, blur = 9}, 0, true},
+		{{.down, 9, 0}, {}, 0, true},
+		{{.tier, 9, 2}, {mount = 9, gain = 9}, 0, true},
 	}
 	for step in steps {
-		testing.expect_value(t, apply(&s, step.input), step.effect)
+		testing.expect_value(t, fixture_step(&s, step.input), step.effect)
 		testing.expect_value(t, s.held, step.held)
 		testing.expect_value(t, s.active, step.active)
 		testing.expect_value(t, s.selected, u64(9))

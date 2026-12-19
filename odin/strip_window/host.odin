@@ -100,10 +100,15 @@ Frame_Meta :: struct {
 	has_focus:  bool,
 }
 
+// Published on the main thread only during the custom retire callbacks.
+// A discarded frame was never committed, including rollback during compose.
+Retirement :: enum u8 {Pending, Discard, Success, Failure}
+
 // One completion slot. `state` and the block are touched by the completion thread only
 // through the atomic state (draw/native files); everything else is main-thread.
 Slot_Res :: struct {
 	list:  Draw_List,
+	retiring: Retirement,
 	live:  bool, // the list holds payloads that must be retired
 	meta:  Frame_Meta,
 	state: u32, // atomic completion state

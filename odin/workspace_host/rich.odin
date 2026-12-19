@@ -36,7 +36,8 @@ rich_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 }
 
 rich_attach_painters :: proc(b: ^Pane_Box, renderer: ^gm.Renderer, tp: ^gtext.Painter) -> Error {
-	if b.renderer != nil && b.tp == tp {
+	if renderer == nil || tp == nil {return .Component}
+	if b.renderer == renderer && b.tp == tp && b.rp_ready[0] && b.rp_ready[1] {
 		return .None
 	}
 	for i in 0 ..< 2 {
@@ -56,45 +57,41 @@ rich_attach_painters :: proc(b: ^Pane_Box, renderer: ^gm.Renderer, tp: ^gtext.Pa
 	return .None
 }
 
-// rich_metrics_now returns validated window metrics for the panel viewport:
-// the live window metrics when available, else a checked synthetic sample
-// from the placement (offscreen fixtures use the real gputest metrics via
-// ws.metrics, set by the offscreen driver before attach).
-rich_metrics_now :: proc(b: ^Pane_Box, pl: sw.Placement) -> window.Metrics {
-	ws := b.ws
-	if ws.have_metrics {
-		return ws.metrics
+// Placement has no native scale or revision. Never synthesize those
+// from drawable pixels, even during a resize or an offscreen run.
+rich_metrics_now :: proc(b: ^Pane_Box, pl: sw.Placement) -> (window.Metrics, bool) {
+	m, ok := current_metrics(b.ws)
+	if (!ok || pl.logical != [2]f64{m.width, m.height} || pl.pixels != [2]int{m.pixel_w, m.pixel_h}) {
+		return {}, false
 	}
-	scale := pl.scale[0]
-	if !(scale > 0) {
-		scale = 1
+	if b.ws.frame.valid && b.ws.frame.metrics != m {
+		return {}, false
 	}
-	ws.metrics_revision += 1
-	return window.Metrics {
-		width    = pl.logical[0],
-		height   = pl.logical[1],
-		scale    = scale,
-		pixel_w  = pl.pixels[0],
-		pixel_h  = pl.pixels[1],
-		revision = ws.metrics_revision,
-	}
+	return m, true
 }
 
 rich_configure :: proc(b: ^Pane_Box, pl: sw.Placement) -> bool {
 	if !b.panel_ready || dec.rect_empty(b.body) {
 		return false
 	}
+	m, valid := rich_metrics_now(b, pl)
+	if !valid {return false}
 	clip_r := dec.rect_intersect(b.body, dec.Rect{pl.clip.x, pl.clip.y, pl.clip.width, pl.clip.height})
 	// Full logical/pixel extents must match Placement before use.
 	vp := rich_editor.Viewport {
 		bounds  = gm.Rect{b.body.x, b.body.y, b.body.w, b.body.h},
 		clip    = gm.Rect{clip_r.x, clip_r.y, clip_r.w, clip_r.h},
-		metrics = rich_metrics_now(b, pl),
+		metrics = m,
 		focused = pl.focused,
 	}
-	r := rich_editor.configure(&b.panel, vp, b.rich_style)
-	if r.err != .None {
-		return false
+	// A new strip generation alone does not invalidate the editor viewport.
+	// layout still checks for content changes after an edit.
+	if !b.panel.vp_valid || b.panel.vp != vp || b.panel.style != b.rich_style {
+		r := rich_editor.configure(&b.panel, vp, b.rich_style)
+		if r.err != .None {
+			rich_settle_result(b, r)
+			return false
+		}
 	}
 	if rich_editor.layout(&b.panel) != .None {
 		return false
@@ -143,7 +140,7 @@ rich_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64, mods:
 		return {}
 	}
 	// Ensure current geometry/focus before dispatch (mirrors resample+redispatch).
-	_ = rich_configure(b, b.placement)
+	if !rich_configure(b, b.placement) {return {}}
 	kind: rich_editor.Kind
 	switch phase {
 	case .Down:
@@ -156,7 +153,7 @@ rich_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64, mods:
 	ev := rich_editor.Event{kind = kind, x = b.body.x + local[0], y = b.body.y + local[1], mods = rich_mods(mods)}
 	r := rich_editor.dispatch(&b.panel, ev, rich_clipboard(b))
 	if r.request_focus {
-		_ = rich_configure(b, b.placement)
+		if !rich_configure(b, b.placement) {return {}}
 		if b.panel.focused {
 			r = rich_editor.dispatch(&b.panel, ev, rich_clipboard(b))
 		}
@@ -236,7 +233,7 @@ rich_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 			return {}
 		}
 	}
-	_ = rich_configure(b, b.placement)
+	if !rich_configure(b, b.placement) {return {}}
 	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Key, key = name, mods = rich_mods(ev.mods)}, rich_clipboard(b))
 	rich_settle_result(b, r)
 	return sw.Reply{handled = r.handled, damage = r.changed || r.selection_changed || r.redraw}
@@ -246,7 +243,7 @@ rich_text_event :: proc(b: ^Pane_Box, text: string) -> sw.Reply {
 	if !b.panel_ready {
 		return {}
 	}
-	_ = rich_configure(b, b.placement)
+	if !rich_configure(b, b.placement) {return {}}
 	r := rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Insert, text = text}, rich_clipboard(b))
 	rich_settle_result(b, r)
 	return sw.Reply{handled = r.handled, damage = r.changed || r.redraw}
@@ -256,7 +253,7 @@ rich_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
 	if !b.panel_ready {
 		return {}
 	}
-	_ = rich_configure(b, b.placement)
+	if !rich_configure(b, b.placement) {return {}}
 	r := rich_editor.dispatch(
 		&b.panel,
 		rich_editor.Event{kind = .Scroll, x = b.body.x + ev.local[0], y = b.body.y + ev.local[1], dy = ev.dy * (20 if ev.lines else 1), precise = !ev.lines, mods = rich_mods(ev.mods)},

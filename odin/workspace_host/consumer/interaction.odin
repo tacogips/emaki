@@ -30,7 +30,8 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 		return sw.host_key(h,{code=code,text=text,mods=mods},now)
 	}
 	drag :: proc(h: ^sw.Host, now: u64, at: [2]f64) -> bool {
-		_ = sw.host_pointer(h,{phase=.Down,button=.Left,pos=at,token=now+1,click_count=1},now)
+		_ = sw.host_pointer(h,{phase=.Down,button=.Left,pos=at,token=h.next_token,click_count=1},now)
+		h.next_token += 1
 		acquired := h.child_cap.active
 		_ = sw.host_pointer(h,{phase=.Move,button=.Left,pos=at+{72,32},any_button=true},now)
 		_ = sw.host_pointer(h,{phase=.Up,button=.Left,pos=at+{91,52}},now)
@@ -52,6 +53,13 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 		return re.state(&b.panel).content.text == ws.specs[i].rich_text
 	case .Draw:
 		before := len(drawing.shapes(&b.doc))
+		if !key(h,now,29,"0") || b.doc.tool != .Select {return false}
+		point := [2]f64{b.body.x+36,b.body.y+92}
+		_ = sw.host_pointer(h,{phase=.Down,button=.Left,pos=point,token=h.next_token,click_count=1},now)
+		h.next_token += 1
+		_ = sw.host_pointer(h,{phase=.Up,button=.Left,pos=point},now)
+		if !b.doc.selected_id.present || b.doc.selected_id.value != drawing.shapes(&b.doc)[0].id || h.child_cap.active {return false}
+		if !key(h,now,18,"1") || b.doc.tool != .Pen {return false}
 		return drag(h,now,at) && len(drawing.shapes(&b.doc)) == before+1
 	case .Diagram:
 		cam := di.controller_camera(&b.graph.ctrl)
@@ -82,7 +90,9 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 		return false
 	}
 	if !s.entered {
-		if host.focus(ws,ws.dec_keys[s.index],now) != .None {win.request_close(app.win);return false}
+		codes := [5]u16{18, 19, 20, 21, 23}
+		key := win.Key{kind=.Down, modifiers={.Command}, key_code=codes[s.index]}
+		if !host.focus_command(ws,key,now) {win.request_close(app.win);return false}
 		s.entered = true
 		return true
 	}

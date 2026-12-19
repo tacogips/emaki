@@ -2,6 +2,7 @@
 package emaki_workspace_host
 
 import "core:time"
+import ime "../../vendor/gekko/ime"
 import "core:fmt"
 import sw "../strip_window"
 import sc "../sprite_cache"
@@ -32,8 +33,9 @@ workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
 workspace_metrics :: proc(ws: ^Workspace, m: win.Metrics) -> bool {
 	valid, suspended := validate_window_metrics(m)
 	ws.metrics_suspended = suspended
+	ws.have_metrics = valid
 	if valid {
-		ws.metrics, ws.have_metrics, ws.metrics_revision = m,true,m.revision
+		ws.metrics, ws.metrics_revision = m,m.revision
 	}
 	return valid
 }
@@ -42,7 +44,7 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	_ = workspace_metrics(ws,m)
-	_ = dec.apply(&ws.st,{op=.Resize})
+	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	sw.native_resize(w,user,m)
 }
 
@@ -60,8 +62,45 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
-	_ = dec.apply(&ws.st,{op=.Window,arg=1 if active else 0})
+	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	sw.native_focus(w,user,active)
+}
+
+// Only the top-row number keys are workspace commands. No strip
+// controller chord uses these key codes. Resolve them outside host_key,
+// which holds the host borrow while dispatching a focused pane event.
+focus_digit :: proc(key: win.Key) -> int {
+	if key.kind != .Down || key.is_repeat || (key.modifiers - {.Caps_Lock} != {.Command}) {return 0}
+	switch key.key_code {
+	case 18: return 1
+	case 19: return 2
+	case 20: return 3
+	case 21: return 4
+	case 23: return 5
+	}
+	return 0
+}
+
+composing :: proc(ws: ^Workspace) -> bool {
+	for b in ws.boxes[:ws.nboxes] {
+		if b == nil || b.kind != .Rich || !b.panel_ready {continue}
+		if b.panel.comp.active || (b.bridge_up && ime.has_marked_text(&b.bridge.session)) {return true}
+	}
+	return false
+}
+
+focus_command :: proc(ws: ^Workspace, key: win.Key, now: u64) -> bool {
+	digit := focus_digit(key)
+	if digit == 0 || ws.closed || ws.failed || ws.app == nil || composing(ws) {return false}
+	h := &ws.app.host
+	if !h.active || h.busy || !sw.host_accepting(h) {return false}
+	if ws.cfg.title_for_digit == nil {
+		return digit <= ws.nboxes && focus(ws, ws.dec_keys[digit-1], now) == .None
+	}
+	title := ws.cfg.title_for_digit(ws.cfg.user, digit)
+	buf: [MAX_PANES]dec.Row
+	target := dec.lookup(title, rows_now(ws, buf[:]))
+	return target != 0 && focus(ws, target, now) == .None
 }
 
 workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
@@ -76,6 +115,14 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 			}
 		}
 	}
+	if .Command in key.modifiers {
+		if composing(ws) {return false}
+		if focus_digit(key) != 0 {
+			handled := focus_command(ws, key, sw.now_ms(app))
+			if handled {sw.timer_ensure(app)}
+			return handled
+		}
+	}
 	return sw.native_key(w,user,key)
 }
 
@@ -83,6 +130,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	ws.closed = true
+	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	sw.native_close(w,user,native,reason)
 	ws.attached = app.leaked
 	if !ws.attached {ws.app = nil}

@@ -11,19 +11,19 @@ window_blur_does_not_restore_capture :: proc(t: ^testing.T) {
 	s := init(panes[:], []u64{9}, 9)
 	mounted := Pane{key = 9, tier = 2, live = true}
 	steps := [?]struct {input: Input, effect: Effects, held: u64, active: bool}{
-		{{.Tier, 9, 2}, {mount = 9, gain = 9}, 0, true},
-		{{.Down, 9, 0}, {delivered = 9}, 9, true},
-		{{.Window, 0, 0}, {cancel = 9, blur = 9}, 0, false},
-		{{.Window, 0, 0}, {}, 0, false},
-		{{.Move, 9, 0}, {}, 0, false},
-		{{.Window, 0, 1}, {gain = 9}, 0, true},
-		{{.Up, 9, 0}, {}, 0, true},
-		{{.Key, 9, 0}, {delivered = 9}, 0, true},
-		{{.Down, 9, 0}, {delivered = 9}, 9, true},
-		{{.Up, 9, 0}, {delivered = 9}, 0, true},
+		{{.tier, 9, 2}, {mount = 9, gain = 9}, 0, true},
+		{{.down, 9, 0}, {delivered = 9}, 9, true},
+		{{.window, 0, 0}, {cancel = 9, blur = 9}, 0, false},
+		{{.window, 0, 0}, {}, 0, false},
+		{{.move, 9, 0}, {}, 0, false},
+		{{.window, 0, 1}, {gain = 9}, 0, true},
+		{{.up, 9, 0}, {}, 0, true},
+		{{.key, 9, 0}, {delivered = 9}, 0, true},
+		{{.down, 9, 0}, {delivered = 9}, 9, true},
+		{{.up, 9, 0}, {delivered = 9}, 0, true},
 	}
 	for step in steps {
-		testing.expect_value(t, apply(&s, step.input), step.effect)
+		testing.expect_value(t, fixture_step(&s, step.input), step.effect)
 		testing.expect_value(t, panes[0], mounted)
 		testing.expect_value(t, s.selected, u64(9))
 		testing.expect_value(t, s.held, step.held)
@@ -36,14 +36,14 @@ window_blur_does_not_restore_capture :: proc(t: ^testing.T) {
 invalid_visibility_preserves_capture :: proc(t: ^testing.T) {
 	panes: [1]Pane
 	s := init(panes[:], []u64{4}, 4)
-	_ = apply(&s, Input{.Tier, 4, 1})
-	_ = apply(&s, Input{.Down, 4, 0})
+	_ = fixture_step(&s, Input{.tier, 4, 1})
+	_ = fixture_step(&s, Input{.down, 4, 0})
 	for tier in ([?]int{-1, 3}) {
-		testing.expect_value(t, apply(&s, Input{.Tier, 4, tier}), QUIET)
+		testing.expect_value(t, fixture_step(&s, Input{.tier, 4, tier}), QUIET)
 		testing.expect_value(t, panes[0], Pane{key = 4, tier = 1, live = true})
 		testing.expect(t, s.active && s.selected == 4 && s.held == 4)
 	}
-	testing.expect_value(t, apply(&s, Input{.Up, 4, 0}), Effects{delivered = 4})
+	testing.expect_value(t, fixture_step(&s, Input{.up, 4, 0}), Effects{delivered = 4})
 }
 
 @(test)

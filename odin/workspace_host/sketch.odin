@@ -53,7 +53,25 @@ sketch_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64) -> 
 		return {}
 	}
 	reply := sw.Reply{handled=true, damage=.Redraw in result.events || .Changed in result.events}
-	if phase == .Down && input.state(&b.ctrl).left != 0 {reply.capture = .Acquire}
+	if phase == .Down {
+		reply.capture = .Acquire if input.state(&b.ctrl).left != 0 else .Release
+	}
 	if phase == .Up {reply.capture = .Release}
 	return reply
+}
+
+sketch_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
+	if (ev.mods != {}) || ev.is_repeat || !b.draw_ready || input.state(&b.ctrl).left != 0 {return {}}
+	tool: d.Draw_Tool
+	switch ev.code {
+	case 18: tool = .Pen
+	case 29: tool = .Select
+	case: return {}
+	}
+	result := input.dispatch(&b.ctrl, input.Set_Tool{tool=tool})
+	if result.err != .None {
+		fail(b.ws, .Component)
+		return {}
+	}
+	return {handled=true, damage=.Redraw in result.events}
 }
