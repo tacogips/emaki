@@ -9,6 +9,7 @@ import paths "../../vendor/gekko/paths"
 import dec "./decision"
 import editor "../editor"
 import editor_scene "../editor_scene"
+import native_doc "../document_host/native"
 import doc_host "../document_host"
 import rich_editor "../rich_editor"
 import rich_paint "../rich_paint"
@@ -105,9 +106,8 @@ Pane_Box :: struct {
 	doc_host:   doc_host.Host,
 	doc_ready:  bool,
 	doc_source_text: string, // owned copy
-	doc_scroll: f32,
+	doc_surface: native_doc.Surface,
 	doc_drag:   bool,
-	doc_anchor: uint,
 
 	// Rich
 	panel:      rich_editor.Panel,
@@ -184,7 +184,10 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			b.code_ready = false
 		}
 	case .Document:
+		rich_destroy_painters(b)
 		if b.doc_ready {
+			context.allocator = a
+			_ = native_doc.surface_destroy(&b.doc_surface)
 			doc_host.host_destroy(&b.doc_host)
 			b.doc_ready = false
 		}
@@ -198,12 +201,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			_ = rich_editor.bridge_destroy(&b.bridge)
 			b.bridge_up = false
 		}
-		for i in 0 ..< 2 {
-			if b.rp_ready[i] {
-				_ = rich_paint.painter_destroy(&b.rich_painters[i])
-				b.rp_ready[i] = false
-			}
-		}
+		rich_destroy_painters(b)
 		if b.panel_ready {
 			_ = rich_editor.destroy(&b.panel)
 			b.panel_ready = false
@@ -300,6 +298,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 	case .Code:
 		if b.code_ready {editor_scene.adapter_pointer_cancel(&b.adapter,&b.eng,code_shaper(b),&b.ui_win)}
 	case .Document:
+		b.doc_surface.has_anchor = false
 	}
 	b.doc_drag = false
 }

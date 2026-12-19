@@ -100,6 +100,9 @@ rich_prepare_proc :: proc(user: rawptr, viewport, clip: gm.Rect, target: paths.T
 	s := (^Ticket_Slot)(user)
 	b := s.box
 	compute_bands(b, b.placement)
+	if b.kind == .Document {
+		return document_prepare(b)
+	}
 	if !rich_configure(b, b.placement) {
 		return false
 	}
@@ -126,6 +129,14 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 	s.rp_frame = handle
 	s.rp_open = true
 	s.rp_ok = false
+	if b.kind == .Document {
+		s.rp_ok = document_encode(b, painter, handle, enc)
+		if !s.rp_ok {
+			_ = rich_paint.abort(painter, handle)
+			s.rp_open = false
+		}
+		return s.rp_ok
+	}
 	ph, perr := rich_editor.prepare(&b.panel, painter, handle, {})
 	if perr != .None {
 		_ = rich_paint.abort(painter, handle)
@@ -153,7 +164,7 @@ rich_retire_proc :: proc(user: rawptr) {
 			_ = rich_paint.abort(painter,s.rp_frame)
 		} else if tok, err := rich_paint.submit(painter, s.rp_frame); err == .None {
 			_ = rich_paint.complete(painter, tok)
-			if s.rp_ok && outcome == .Success {
+			if b.kind == .Rich && s.rp_ok && outcome == .Success {
 				_ = rich_editor.frame_finished(&b.panel, s.rp_gen, true)
 			}
 		} else {

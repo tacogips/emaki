@@ -344,6 +344,7 @@ marker_overlaps :: proc(sorted: []rich.Rich_Element, gf, gt: uint) -> bool {
 // cannot cause stale layout or paint.
 @(private)
 Shape_Key :: struct {
+	foreground: rl.Color,
 	valid: bool,
 	display: [dynamic]u8,
 	spans: [dynamic]rich.Rich_Span,
@@ -774,6 +775,9 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 			foreground = rl.Color{0, 0, 0, 1},
 			marks = local_marks[:],
 		}
+		if s.line_foreground != nil {
+			options.foreground = s.line_foreground(string(display))
+		}
 		content := rl.Content {
 			text = string(display),
 			spans = local_spans[:],
@@ -781,13 +785,14 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 		}
 		key := &s.layout.cache_keys[li]
 		s.lines_compared += 1
-		if shape_matches(key, display, local_spans[:], local_blocks[:], local_marks[:]) {
+		if key.foreground == options.foreground && shape_matches(key, display, local_spans[:], local_blocks[:], local_marks[:]) {
 			s.lines_reused += 1
 		} else {
 			key.valid = false
 			if rl.build(&s.layout.plans[li], &s.layout.work, content, options) != .None {
 				return {}, fail_published(s)
 			}
+			key.foreground = options.foreground
 			shape_store(key, display, local_spans[:], local_blocks[:], local_marks[:])
 			rebuilt_lines += 1
 			if s.layout.sel_bgs[li] != nil {
@@ -1018,24 +1023,21 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 	return stamp, .None
 }
 
-// surface_encode_published encodes one panel per visible text line (view
-// viewport covering the pane translated by -L, origin at L) plus the final
-// media-only panel, all through typed provider dispatch.
-surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Color, candidate: u32 = 0) -> (u64, Error) {
-	if s == nil || !s.ready || !s.attached || !s.prepared || !s.has_stamp {
-		return 0, .Layout
-	}
-	if dst.renderer != s.renderer {
-		return 0, .Bad_Input
+// surface_published_panels borrows the current measured lines for a synchronous
+// compositor. Views refer to the Surface and the temporary allocator. Consume
+// them before the next layout, input, resize or destruction. A media panel
+// requires the typed provider dispatch used by surface_encode_published.
+surface_published_panels :: proc(s: ^Surface) -> ([]Panel_View, Error) {
+	if s == nil || !s.ready || !s.prepared || !s.has_stamp {
+		return nil, .Layout
 	}
 	if _, ok := host.frame(s.host, s.stamp); !ok {
-		return 0, .Layout
+		return nil, .Layout
 	}
 	scroll, scroll_ok := host.scroll_top(s.host)
 	if !scroll_ok {
-		return 0, .Layout
+		return nil, .Layout
 	}
-	s.media_ctx.renderer = dst.renderer
 	scratch := context.temp_allocator
 	// Visible-line window by binary search over document tops, with the
 	// pre-encode panel limit and checked i32 viewport narrowing.
@@ -1044,9 +1046,9 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 	panel_count := (vl - vf) + (1 if has_media_panel else 0)
 	if panel_count > 4096 + (1 if has_media_panel else 0) || vl - vf > 4096 {
 		fail_published(s)
-		return 0, .Limit
+		return nil, .Limit
 	}
-	panels := make([dynamic]Panel_View, 0, 8, scratch)
+	panels := make([dynamic]Panel_View, 0, panel_count, scratch)
 	for li in vf ..< vl {
 		top := s.layout.tops[li]
 		l_off := top - f64(scroll)
@@ -1056,9 +1058,9 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 		}
 		y0f := math.floor(-l_off)
 		y1f := math.ceil(f64(s.height) - l_off)
-		if y0f < f64(min(i32)) || y1f > f64(max(i32)) || y1f <= y0f {
+		if y0f < f64(min(i32)) || y1f > f64(max(i32)) || y1f <= y0f || y1f - y0f > f64(max(i32)) {
 			fail_published(s)
-			return 0, .Limit
+			return nil, .Limit
 		}
 		y0 := i32(y0f)
 		y1 := i32(y1f)
@@ -1074,8 +1076,26 @@ surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Colo
 		append(&panels, Panel_View{view = media_view})
 	}
 	if len(panels) == 0 {
+		return nil, .Layout
+	}
+	return panels[:], .None
+}
+
+// surface_encode_published encodes one panel per visible text line (view
+// viewport covering the pane translated by -L, origin at L) plus the final
+// media-only panel, all through typed provider dispatch.
+surface_encode_published :: proc(s: ^Surface, dst: Target, clear: gpu.Clear_Color, candidate: u32 = 0) -> (u64, Error) {
+	if s == nil || !s.ready || !s.attached || !s.prepared || !s.has_stamp {
 		return 0, .Layout
 	}
+	if dst.renderer != s.renderer {
+		return 0, .Bad_Input
+	}
+	panels, perr := surface_published_panels(s)
+	if perr != .None {
+		return 0, perr
+	}
+	s.media_ctx.renderer = dst.renderer
 	seq, err := encode_draw_panels(&s.draw, &s.painter, dst, panels[:], clear, candidate, media_provider(&s.media_ctx), surface_overlay_draw, rawptr(s), surface_overlay_prepare)
 	if err != .None {
 		if err == .Busy {
