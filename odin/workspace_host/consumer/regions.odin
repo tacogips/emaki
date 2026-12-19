@@ -35,9 +35,15 @@ matches :: proc(f: Region_Frame, x,y,w,h: int, color: [3]int, tolerance := 4) ->
 
 diagram_regions :: proc(f: Region_Frame) -> bool {
 	// FLOWCHART spans x=40..790 and y=30..270, with 24 pt side padding.
-	// Check the Start interior, then the open gap from Start to Read Input.
+	// Check contrasting background, Start outline and fill, then the connector.
 	z := f64(f.span-48)/750
 	mid := int(344-75*z)
+	if matches(f,17,mid-3,4,6,{250,250,252},1) != 24*f.scale*f.scale {return false}
+	for y in (mid-3)*f.scale..<(mid+3)*f.scale {
+		// The centered stroke covers pixels on both sides of the edge.
+		x := (f.left+24)*f.scale
+		if min(rgb_at(f,x-1,y).g,rgb_at(f,x,y).g) >= 225 {return false}
+	}
 	if matches(f,24+int(30*z),mid-5,8,10,{255,255,255},1) < 60*f.scale*f.scale {return false}
 	x0 := (f.left+24+int(150*z))*f.scale
 	x1 := (f.left+24+int(190*z))*f.scale
@@ -51,17 +57,33 @@ diagram_regions :: proc(f: Region_Frame) -> bool {
 	return true
 }
 
-check_regions :: proc(b: ^host.Pane_Box, f: Region_Frame) -> bool {
-	r := b.body_clip
-	vim := b.kind == .Code && b.ws.specs[b.spec_index].vim
-	bottom := 615 if vim else 640
-	if r.x != f64(f.left) || r.y != 48 || r.w != f64(f.span) || r.h != f64(bottom-48) {return false}
+frame_guards :: proc(f: Region_Frame) -> bool {
 	sq := f.scale*f.scale
 	// Body paint must leave the focused header and bottom border untouched.
 	if matches(f,6,3,8,1,{43,77,133}) != 8*sq ||
 	   matches(f,f.span-24,26,12,2,{92,173,255}) != 24*sq ||
 	   matches(f,10,639,f.span-20,1,{92,173,255}) != (f.span-20)*sq {return false}
 	if f.left != 0 && matches(f,-30,26,12,2,{33,38,51}) != 24*sq {return false}
+	return true
+}
+
+// The fixture starts at the beginning of the first line. The 1-device-pixel
+// caret is black, unlike the adjacent foreground ink at RGB 20,20,26.
+rich_caret :: proc(f: Region_Frame) -> bool {
+	for y in 48*f.scale..<68*f.scale {
+		p := rgb_at(f,(f.left+2)*f.scale-1,y)
+		if max(p.r,p.g,p.b) > 5 {return false}
+	}
+	return true
+}
+
+check_regions :: proc(b: ^host.Pane_Box, f: Region_Frame) -> bool {
+	r := b.body_clip
+	vim := b.kind == .Code && b.ws.specs[b.spec_index].vim
+	bottom := 615 if vim else 640
+	if r.x != f64(f.left) || r.y != 48 || r.w != f64(f.span) || r.h != f64(bottom-48) {return false}
+	sq := f.scale*f.scale
+	if !frame_guards(f) {return false}
 	fmt.eprintfln("checking %v at %d pt, %dx",b.kind,f.width,f.scale)
 	switch b.kind {
 	case .Code:
@@ -73,7 +95,7 @@ check_regions :: proc(b: ^host.Pane_Box, f: Region_Frame) -> bool {
 	case .Document:
 		return matches(f,3,48,260,48,{140,77,20},20) >= 4*sq
 	case .Rich:
-		return matches(f,3,48,160,65,{20,20,26},30) >= 12*sq
+		return rich_caret(f) && matches(f,3,48,160,65,{20,20,26},30) >= 12*sq
 	case .Draw:
 		return matches(f,5,50,220,150,{136,192,208},10) >= 100*sq
 	case .Diagram:

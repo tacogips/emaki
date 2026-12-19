@@ -51,8 +51,6 @@ run :: proc(args: []string) -> int {
 	report, ok := host.run_window(&ws,window)
 	if host.destroy(&ws) != .None || !ok {return 1}
 	if window.smoke {
-		// Keep the sample article taller than the viewport for the wheel check.
-		window.width,window.height = 980,640
 		if !smoke.complete || report.submitted == 0 || report.submitted != report.finished || report.failed != 0 || report.released != len(specs) {return 1}
 		fmt.printfln("WORKSPACE_LIVE_OK panes=%d submitted=%d finished=%d failed=%d released=%d",len(specs),report.submitted,report.finished,report.failed,report.released)
 	}

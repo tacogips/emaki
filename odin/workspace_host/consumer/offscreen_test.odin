@@ -23,9 +23,37 @@ connector_gap :: proc(t: ^testing.T) {
 		for x in 275*scale..<297*scale {
 			px[(316*scale*520*scale+x)*4+1] = 144
 		}
+		for y in 313*scale..<319*scale {
+			for x in 217*scale..<221*scale {
+				o := (y*520*scale+x)*4
+				px[o],px[o+1],px[o+2] = 252,250,250
+			}
+		}
+		testing.expect(t,!diagram_regions(f),"connector alone cannot establish a Start shape")
+		for y in 313*scale..<319*scale {
+			px[(y*520*scale+224*scale)*4+1] = 200
+		}
 		if !testing.expect(t,diagram_regions(f)) {return}
 		px[(316*scale*520*scale+285*scale)*4+1] = 255
 		testing.expect(t,!diagram_regions(f))
 		testing.expect(t,!changed_region(f,px,12,240,296,210,1))
+	}
+}
+
+@(test)
+rich_caret_requires_continuous_ink :: proc(t: ^testing.T) {
+	for scale in 1..=2 {
+		px := make([]u8,520*640*scale*scale*4)
+		defer delete(px)
+		f := region_frame(px,520,scale,2)
+		for &v in px {v = 20}
+		testing.expect(t,!rich_caret(f))
+		for y in 48*scale..<68*scale {
+			o := (y*520*scale+(f.left+2)*scale-1)*4
+			px[o],px[o+1],px[o+2] = 0,0,0
+		}
+		testing.expect(t,rich_caret(f))
+		px[(55*scale*520*scale+(f.left+2)*scale-1)*4+1] = 20
+		testing.expect(t,!rich_caret(f))
 	}
 }
