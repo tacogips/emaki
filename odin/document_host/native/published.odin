@@ -381,12 +381,16 @@ Sel_Span :: struct {
 // selection-color rect per row segment intersecting the directed selection
 // (glyph extents, markers excluded). Painted last, like rich_layout does.
 @(private)
-line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel_hi: uint, elements: []rich.Rich_Element) -> [dynamic]rl.Background {
+line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel_hi: uint, elements: []rich.Rich_Element) -> ([dynamic]rl.Background, bool) {
 	plan_view := rl.view(&s.layout.plans[li])
-	out := make([dynamic]rl.Background, 0, len(plan_view.backgrounds) + len(plan_view.rows), context.allocator)
-	append(&out, ..plan_view.backgrounds)
+	out, alloc_err := make([dynamic]rl.Background, 0, len(plan_view.backgrounds) + len(plan_view.rows), context.allocator)
+	if alloc_err != nil {return nil, false}
+	complete := false
+	defer {if !complete {delete(out)}}
+	if _, err := append(&out, ..plan_view.backgrounds); err != nil {return nil, false}
 	if sel_lo >= sel_hi {
-		return out
+		complete = true
+		return out, true
 	}
 	for row in plan_view.rows {
 		rf := base + row.visual.bytes.from
@@ -399,7 +403,8 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 		// Merge only touching/overlapping visual intervals: a mixed
 		// bidi row can hold disjoint selected pieces, and one spanning
 		// rect would paint the unselected glyphs between them.
-		spans := make([dynamic]Sel_Span, 0, len(row.ime.glyphs), context.temp_allocator)
+		spans, span_err := make([dynamic]Sel_Span, 0, len(row.ime.glyphs), context.temp_allocator)
+		if span_err != nil {return nil, false}
 		for g in row.ime.glyphs {
 			gf := base + g.bytes.from
 			gt := base + g.bytes.to
@@ -409,7 +414,7 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 			if marker_overlaps(elements, gf, gt) {
 				continue
 			}
-			append(&spans, Sel_Span{f64(g.x0), f64(g.x1)})
+			if _, err := append(&spans, Sel_Span{f64(g.x0), f64(g.x1)}); err != nil {return nil, false}
 		}
 		if len(spans) == 0 {
 			// Glyphless whitespace (spaces/tabs shape no IME glyphs): use the
@@ -429,7 +434,7 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 					lo_x := min(f64(a.x), f64(b.x))
 					hi_x := max(f64(a.x), f64(b.x))
 					if hi_x > lo_x {
-						append(&spans, Sel_Span{lo_x, hi_x})
+						if _, err := append(&spans, Sel_Span{lo_x, hi_x}); err != nil {return nil, false}
 					}
 				}
 			}
@@ -439,22 +444,25 @@ line_selection_backgrounds :: proc(s: ^Surface, li: int, base: uint, sel_lo, sel
 		}
 		slice.sort_by(spans[:], proc(a, b: Sel_Span) -> bool { return a.x0 < b.x0 })
 		mx0, mx1 := spans[0].x0, spans[0].x1
-		flush :: proc(out: ^[dynamic]rl.Background, row: rl.Row, x0, x1: f64) {
+		flush :: proc(out: ^[dynamic]rl.Background, row: rl.Row, x0, x1: f64) -> bool {
 			if x1 > x0 {
-				append(out, rl.Background{rect = {f32(x0), row.y, f32(x1 - x0), row.height}, color = rl.DEFAULT_SELECTION})
+				_, err := append(out, rl.Background{rect = {f32(x0), row.y, f32(x1 - x0), row.height}, color = rl.DEFAULT_SELECTION})
+				return err == nil
 			}
+			return true
 		}
 		for sp in spans[1:] {
 			if sp.x0 <= mx1 {
 				if sp.x1 > mx1 { mx1 = sp.x1 }
 			} else {
-				flush(&out, row, mx0, mx1)
+				if !flush(&out, row, mx0, mx1) {return nil, false}
 				mx0, mx1 = sp.x0, sp.x1
 			}
 		}
-		flush(&out, row, mx0, mx1)
+		if !flush(&out, row, mx0, mx1) {return nil, false}
 	}
-	return out
+	complete = true
+	return out, true
 }
 
 // surface_prepare_warm republishes after a scroll-only or selection-only
@@ -502,7 +510,9 @@ surface_prepare_warm :: proc(s: ^Surface) -> (stamp: host.Stamp, err: Error, han
 			delete(s.layout.sel_bgs[li])
 			s.layout.sel_bgs[li] = nil
 		}
-		s.layout.sel_bgs[li] = line_selection_backgrounds(s, li, ln.range.from, sel_lo, sel_hi, sorted_els)
+		ok: bool
+		s.layout.sel_bgs[li], ok = line_selection_backgrounds(s, li, ln.range.from, sel_lo, sel_hi, sorted_els)
+		if !ok {return {}, fail_published(s), true}
 		view := rl.view(&s.layout.plans[li])
 		if len(view.rows) == 0 {
 			return {}, fail_published(s), true
@@ -794,6 +804,7 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 			}
 			key.foreground = options.foreground
 			shape_store(key, display, local_spans[:], local_blocks[:], local_marks[:])
+			if !key.valid {return {}, fail_published(s)}
 			rebuilt_lines += 1
 			if s.layout.sel_bgs[li] != nil {
 				delete(s.layout.sel_bgs[li])
@@ -817,7 +828,9 @@ surface_prepare_published :: proc(s: ^Surface) -> (host.Stamp, Error) {
 			if s.layout.sel_bgs[li] != nil {
 				delete(s.layout.sel_bgs[li])
 			}
-			s.layout.sel_bgs[li] = line_selection_backgrounds(s, li, line_froms[li], sel_lo, sel_hi, sorted_cached)
+			ok: bool
+			s.layout.sel_bgs[li], ok = line_selection_backgrounds(s, li, line_froms[li], sel_lo, sel_hi, sorted_cached)
+			if !ok {return {}, fail_published(s)}
 		}
 	}
 	// Derive Host rows: wraps contiguous per line, media reserved below the

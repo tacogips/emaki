@@ -650,7 +650,8 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 				glyphs[gi].x0 = i32(gi) * 50
 				glyphs[gi].x1 = i32(gi) * 50 + 5
 			}
-			bgs := line_selection_backgrounds(&bs, 0, 0, 0, 3, nil)
+			bgs, bgs_ok := line_selection_backgrounds(&bs, 0, 0, 0, 3, nil)
+			testing.expect(t, bgs_ok)
 			defer delete(bgs)
 			sel_rects := 0
 			for bg in bgs {
@@ -663,7 +664,8 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 				glyphs[gi].x0 = i32(gi) * 5
 				glyphs[gi].x1 = i32(gi) * 5 + 5
 			}
-			bgs2 := line_selection_backgrounds(&bs, 0, 0, 0, 3, nil)
+			bgs2, bgs2_ok := line_selection_backgrounds(&bs, 0, 0, 0, 3, nil)
+			testing.expect(t, bgs2_ok)
 			defer delete(bgs2)
 			sel_rects = 0
 			for bg in bgs2 {
@@ -936,7 +938,8 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		if testing.expect(t, len(wview.rows) == 1, "whitespace row shaped") {
 			// Unforced first: whatever glyphs shaping produced, selecting
 			// the space+tab bytes (1..3) must emit positive rects.
-			ubgs := line_selection_backgrounds(&ws_surf, 0, 0, 1, 3, nil)
+			ubgs, ubgs_ok := line_selection_backgrounds(&ws_surf, 0, 0, 1, 3, nil)
+			testing.expect(t, ubgs_ok)
 			defer delete(ubgs)
 			ucount, uwidth := 0, f32(0)
 			for bg in ubgs {
@@ -956,7 +959,8 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 			sel_widths: [4]f32
 			sel_counts: [4]int
 			for range2, probe in ([4][2]uint{{1, 3}, {1, 2}, {0, 4}, {2, 2}}) {
-				pbgs := line_selection_backgrounds(&ws_surf, 0, 0, range2[0], range2[1], nil)
+				pbgs, pbgs_ok := line_selection_backgrounds(&ws_surf, 0, 0, range2[0], range2[1], nil)
+				testing.expect(t, pbgs_ok)
 				for bg in pbgs {
 					if bg.color == rl.DEFAULT_SELECTION {
 						sel_counts[probe] += 1
@@ -992,7 +996,8 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect_value(t, rl.build(&bidi_surf.layout.plans[0], &bidi_surf.layout.work, rl.Content{text = "abc אבג def"}, bopts2), rl.Error.None)
 		bview2 := rl.view(&bidi_surf.layout.plans[0])
 		if testing.expect(t, len(bview2.rows) == 1, "bidi row shaped") {
-			bbgs := line_selection_backgrounds(&bidi_surf, 0, 0, 0, 8, nil)
+			bbgs, bbgs_ok := line_selection_backgrounds(&bidi_surf, 0, 0, 0, 8, nil)
+			testing.expect(t, bbgs_ok)
 			defer delete(bbgs)
 			sel_rects := [8]rl.Rect{}
 			sel_count := 0
@@ -1013,7 +1018,8 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 					"bidi selection rects are ordered with a gap")
 			}
 			// The contiguous LTR prefix alone ("abc") is one merged rect.
-			pbgs := line_selection_backgrounds(&bidi_surf, 0, 0, 0, 3, nil)
+			pbgs, pbgs_ok := line_selection_backgrounds(&bidi_surf, 0, 0, 0, 3, nil)
+			testing.expect(t, pbgs_ok)
 			defer delete(pbgs)
 			prefix_count := 0
 			for bg in pbgs {

@@ -333,3 +333,91 @@ registration_capacity_preserves_ownership :: proc(t: ^testing.T) {
 		testing.expect_value(t,destroy(&ws),Error.None)
 	}
 }
+
+import ed "../editor"
+import re "../rich_editor"
+
+@(test)
+registered_edit_failure_sweep :: proc(t: ^testing.T) {
+	for kind in ([2]Kind{.Code,.Rich}) {
+		count := 0
+		for n := 0; n <= count; n += 1 {
+			ws: Workspace
+			app: sw.App
+			f := Fault_Allocator{backing=context.allocator}
+			a := mem.Allocator{procedure=fault_allocate,data=&f}
+			defer drop_pointer_fixture(t,&ws,&app)
+			if !pointer_fixture(t,&ws,&app,kind,a) {return}
+			b := ws.boxes[0]
+			ws.metrics = {width=960,height=600,scale=1,pixel_w=960,pixel_h=600,revision=1}
+			if kind == .Rich && !testing.expect(t,rich_configure(b,b.placement)) {return}
+			text :: "編集中"
+			f.calls,f.fail_at = 0,n
+			handled := sw.host_key(&app.host,{code=7,text=text},2)
+			f.fail_at = 0
+			got := ed.engine_text(&b.eng) if kind == .Code else re.state(&b.panel).content.text
+			if n == 0 {
+				count = f.calls
+				testing.expect(t,count > 0 && handled && !ws.failed)
+				testing.expect_value(t,got,text)
+			} else {
+				testing.expect(t,f.calls >= n && ws.failed && ws.first_err == .Component)
+				testing.expect_value(t,got,"")
+			}
+			testing.expect(t,!app.host.busy && b.lease_debt == 0 && ws.destroys == 0)
+		}
+	}
+}
+
+@(test)
+registered_document_prepare_failure_sweep :: proc(t: ^testing.T) {
+	count := 0
+	for n := 0; n <= count; n += 1 {
+		ws: Workspace
+		app: sw.App
+		f := Fault_Allocator{backing=context.allocator}
+		a := mem.Allocator{procedure=fault_allocate,data=&f}
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Document,a) {return}
+		b := ws.boxes[0]
+		f.calls,f.fail_at = 0,n
+		ok := document_prepare(b)
+		f.fail_at = 0
+		if n == 0 {
+			count = f.calls
+			testing.expect(t,count > 0 && ok && b.doc_surface.prepared)
+		} else {
+			testing.expect(t,f.calls >= n)
+			testing.expect_value(t,ok,false)
+			testing.expect(t,!b.doc_surface.prepared)
+			testing.expect(t,document_prepare(b) && b.doc_surface.prepared)
+		}
+	}
+}
+
+import dh "../document_host"
+
+@(test)
+selection_failure_invalidates_published_stamp :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	f := Fault_Allocator{backing=context.allocator}
+	a := mem.Allocator{procedure=fault_allocate,data=&f}
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document,a) {return}
+	b := ws.boxes[0]
+	if !testing.expect(t,document_prepare(b)) {return}
+	s := &b.doc_surface
+	old := s.stamp
+	if !testing.expect_value(t,dh.set_selection16(&b.doc_host,{location=1,length=3},false).err,dh.Error.None) {return}
+	shaped := s.lines_compared
+	f.calls,f.fail_at = 0,1
+	ok := document_prepare(b)
+	f.fail_at = 0
+	_,valid := dh.frame(&b.doc_host,old)
+	testing.expect(t,!ok && !valid && !s.prepared && !s.has_stamp && !s.warm_valid)
+	testing.expect_value(t,s.lines_compared,shaped)
+	if !testing.expect(t,document_prepare(b)) {return}
+	_,fresh := dh.frame(&b.doc_host,s.stamp)
+	testing.expect(t,fresh && s.prepared && len(s.layout.sel_bgs[0]) > 0)
+}
