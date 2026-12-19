@@ -1,0 +1,58 @@
+"""Mutate isolated copies of the real portable workspace decisions."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+CASES = {
+    "stale_focus": ("i == before_focus", "true"),
+    "wrong_visibility": ("!p.live || p.tier == 0 || n != 1", "!p.live || n != 1"),
+    "early_release": ("debt(p) == 0 &&", "true &&"),
+}
+
+
+def run(root, expected=None):
+    label = expected or root.name
+    exe = root / "runner"
+    subprocess.run(["odin", "build", str(root / "decision"), "-vet", "-build-mode:test",
+                    f"-out:{exe}"], check=True, timeout=120)
+    result = subprocess.run([exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, timeout=60)
+    log = result.stdout
+    (root / "result.log").write_text(log)
+    if not expected:
+        if result.returncode or "Finished 3 tests" not in log or "All tests were successful." not in log:
+            raise RuntimeError(log)
+    else:
+        errors = [line for line in log.splitlines() if "[ERROR]" in line]
+        if (result.returncode != 1 or len(errors) != 1 or
+                not re.search(rf":{expected}\(\)\]\s+{expected}\s*$", errors[0]) or
+                not re.search(r"Finished 3 tests in .*\. 1 test failed\.", log)):
+            raise RuntimeError(log)
+    print(label, "verified")
+
+
+def check(directory):
+    base = Path(tempfile.mkdtemp(prefix="decision-controls.", dir=directory)).resolve()
+    print("Decision control logs", base, flush=True)
+    source = Path(__file__).resolve().parent / "decision"
+    pristine = (source / "protocol.odin").read_text()
+    for label in ["baseline", *CASES, "restored"]:
+        root = base / label
+        package = root / "decision"
+        package.mkdir(parents=True)
+        for path in source.glob("*.odin"):
+            if not path.name.endswith("_test.odin") or path.name == "controls_test.odin":
+                shutil.copyfile(path, package / path.name)
+        if label in CASES:
+            old, new = CASES[label]
+            if pristine.count(old) != 1:
+                raise ValueError(f"ambiguous mutation for {label}")
+            (package / "protocol.odin").write_text(pristine.replace(old, new))
+        run(root, label if label in CASES else None)
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]))
