@@ -117,6 +117,14 @@ Slot_Res :: struct {
 	sub:   bool, // the lifecycle recorded a release obligation
 }
 
+Cancel_Source :: enum {None, Loss, Revoke, Remove, Mode, Metrics, Blur, Close, Replace, Pan, Missing}
+
+Cancel_Receipt :: struct {
+	capture: Child_Capture,
+	source: Cancel_Source,
+	serial: int,
+}
+
 Child_Capture :: struct {
 	active: bool,
 	id:     Pane_Id,
@@ -189,6 +197,8 @@ Host :: struct {
 	// has been cleared. A busy host by itself is not evidence of a Cancel.
 	canceling:     Child_Capture,
 	cancel_loss:   bool,
+	cancel_current, cancel_pending, cancel_returned: Cancel_Receipt,
+	leaving: int,
 	win_capture:   bool,
 	sched:         Sched,
 	replay_has:    bool,
@@ -413,7 +423,20 @@ host_enter :: proc(h: ^Host) -> bool {
 // then the items that invalidate hits and replays (blur and a gain that followed it, the
 // newest resize), then the retained terminal pointer up, the queued synthetic click and
 // the queued actions.
+// A deferred close or resize can finish inside an outer leave. Only the
+// outermost return releases the caller's borrow of the child registration.
+@(private)
+finish_leave :: proc(h: ^Host) {
+	h.leaving -= 1
+	if h.leaving == 0 && h.cancel_pending.source != .None {
+		h.cancel_returned = h.cancel_pending
+		h.cancel_pending = {}
+	}
+}
+
 host_leave :: proc(h: ^Host, now: u64) {
+	h.leaving += 1
+	defer finish_leave(h)
 	h.busy = false
 	if h.pend_close {
 		h.pend_close = false
@@ -527,7 +550,7 @@ host_apply :: proc(h: ^Host, res: ^carousel.Result, damage := true) {
 		case .Focus_Changed, .Camera_Target:
 		case .Mode_Changed:
 			h.hits_ok = false
-			host_cancel_child(h)
+			deliver_child_cancel(h, .Mode)
 		case .Pane_Removed:
 			host_detach(h, e.pane)
 		}
@@ -594,7 +617,7 @@ host_detach :: proc(h: ^Host, id: Pane_Id) {
 		return
 	}
 	if h.child_cap.active && h.child_cap.id == id {
-		host_cancel_child(h)
+		deliver_child_cancel(h, .Remove)
 	}
 	if h.replay_has && h.replay.target == id {
 		h.replay_has = false
@@ -675,25 +698,33 @@ child_event :: proc(h: ^Host, rec: ^Pane_Rec, e: Event) -> Reply {
 
 // Cancels a delivered child capture exactly once. No up without a delivered down.
 host_cancel_child :: proc(h: ^Host) {
-	deliver_child_cancel(h, false)
+	deliver_child_cancel(h, .Revoke)
 }
 
 // A controller receipt for a missing button is distinct from a strip
 // lifecycle transition (resize, visibility, focus or close).
 host_cancel_lost_child :: proc(h: ^Host) {
-	deliver_child_cancel(h, true)
+	deliver_child_cancel(h, .Loss)
 }
 
 @(private)
-deliver_child_cancel :: proc(h: ^Host, loss: bool) {
-	if !h.child_cap.active || h.canceling.active {
+deliver_child_cancel :: proc(h: ^Host, source: Cancel_Source) {
+	if !h.busy || !h.child_cap.active || h.canceling.active || h.cancel_current.source != .None {
 		return
 	}
 	saved := h.child_cap
+	i := find_rec(h, saved.id)
+	if i < 0 {h.child_cap = {}; return}
+	h.cnt.child_cancels += 1
+	h.cancel_current = {saved, source, h.cnt.child_cancels}
+	defer h.cancel_current = {}
+	if before := h.recs[i].ops.before_cancel; before != nil {
+		before(saved.id, h.recs[i].user, h.cancel_current)
+	}
 	h.child_cap = {}
-	if i := find_rec(h, saved.id); i >= 0 {
-		h.cnt.child_cancels += 1
-		h.canceling, h.cancel_loss = saved, loss
+	{
+		h.cancel_pending = h.cancel_current
+		h.canceling, h.cancel_loss = saved, source == .Loss
 		defer h.canceling, h.cancel_loss = {}, false
 		_ = child_event(h, &h.recs[i], Cancel_Event{token=saved.token})
 	}
@@ -814,13 +845,13 @@ host_metrics_apply :: proc(h: ^Host, m: Metrics_In) {
 	h.hits_ok = false
 	valid := metrics_ok(m)
 	if valid && (!had || old.width != m.width || old.height != m.height) {
-		host_cancel_child(h) // the child's drag basis changed
+		deliver_child_cancel(h, .Metrics) // the child's drag basis changed
 		clip: Maybe(gest.Rect)
 		clip = h.cfg.clip
 		res := carousel.measure(&h.ctl, gest.Pos{}, u64(m.width), m.height, clip)
 		host_apply(h, &res)
 	} else if had && (old.scale != m.scale || old.pixel_w != m.pixel_w || old.pixel_h != m.pixel_h) {
-		host_cancel_child(h)
+		deliver_child_cancel(h, .Metrics)
 	}
 	if lc_resize(&h.lc, valid) {
 		host_request_display(h)
@@ -883,7 +914,7 @@ host_focus :: proc(h: ^Host, active: bool, now: u64) {
 		h.replay_has = false
 		h.cnt.replays_dropped += 1
 	}
-	host_cancel_child(h)
+	deliver_child_cancel(h, .Blur)
 	res := carousel.deactivate(&h.ctl, now)
 	host_apply(h, &res, false)
 	host_reconcile_focus(h)
@@ -945,6 +976,8 @@ host_close :: proc(h: ^Host) {
 		h.pend_close = true
 		return
 	}
+	h.leaving += 1
+	defer finish_leave(h)
 	lc_close(&h.lc)
 	if h.replay_has {
 		h.replay_has = false
@@ -957,7 +990,7 @@ host_close :: proc(h: ^Host) {
 	h.npend_actions = 0
 	if h.child_cap.active {
 		h.busy = true
-		host_cancel_child(h)
+		deliver_child_cancel(h, .Close)
 		h.busy = false
 	}
 	host_cancel_wake(h)

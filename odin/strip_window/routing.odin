@@ -82,7 +82,7 @@ snapshot_focus :: proc(h: ^Host) -> (id: Pane_Id, has: bool) {
 @(private = "file")
 route_down :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 	if h.child_cap.active && h.child_cap.button == p.button {
-		host_cancel_child(h) // a lost release of the same button: close the old sequence first
+		deliver_child_cancel(h, .Replace) // a lost release of the same button: close the old sequence first
 	}
 	// Geometry staleness is the controller's call (it answers .Stale for an in-strip press
 	// against an old generation): only occlusion and the clip decide `over_strip` here.
@@ -99,7 +99,7 @@ route_down :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 		h.cnt.stale += 1
 	}
 	if acquired && h.child_cap.active {
-		host_cancel_child(h) // the strip took the sequence (pan) over a held child button
+		deliver_child_cancel(h, .Pan) // the strip took the sequence (pan) over a held child button
 	}
 	if status != .Ok || consumed || !over || !has_hit {
 		return consumed
@@ -157,7 +157,7 @@ route_move :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 		return consumed
 	}
 	if !p.any_button {
-		host_cancel_child(h) // the button was lost
+		deliver_child_cancel(h, .Missing) // the button was lost
 		return consumed
 	}
 	if consumed {

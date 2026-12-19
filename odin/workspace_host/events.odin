@@ -243,44 +243,84 @@ move_release :: proc(b: ^Pane_Box, token: u64, reply: sw.Reply) -> sw.Reply {
 	return reply
 }
 
+// Authorize only the registered strip operation, while both copies of the
+// capture still exist. Removal precedes the later destruction permission.
+prepare_cancel :: proc(id: sw.Pane_Id, user: rawptr, receipt: sw.Cancel_Receipt) {
+	b := (^Pane_Box)(user)
+	if b == nil || b.host_id != id || b.ws.app == nil {return}
+	ws := b.ws
+	h := &ws.app.host
+	key := ws.dec_keys[b.spec_index]
+	cap := receipt.capture
+	i := sw.find_rec(h,id)
+	if !h.busy || h.owner != h || i < 0 || h.recs[i].user != b || !b.registered ||
+	   receipt != h.cancel_current || !cap.active || cap != h.child_cap || cap.id != id ||
+	   cap.button != .Left || cap.token == 0 || cap.token != b.capture_token {return}
+	a := ws.st.authorization
+	call := ws.pointer.call
+	exact := ws.pointer.draining && call.id == id && call.key == key &&
+	         call.token == cap.token && call.interval == b.capture_interval
+	if receipt.source == .None || (receipt.source == .Loss && (!exact || a.kind != 3)) ||
+	   (receipt.source == .Revoke && (!exact || a.kind != 7)) ||
+	   ((a.kind == 2 || a.kind == 3) && !exact) {return}
+	if ws.st.held == key {
+		if !validate_held_capture(ws) {fail(ws,.Component);return}
+		// Losing the drag basis to strip arbitration invalidates the same
+		// press and capture as a geometry change, without changing focus.
+		switch receipt.source {
+		case .Remove: _ = dec.apply(&ws.st,.close,key,0,0,0)
+		case .Blur: _ = dec.apply(&ws.st,.window,0,0,0,0)
+		case .Close: _ = dec.apply(&ws.st,.shutdown,0,0,0,0)
+		case .Mode,.Pan,.Replace,.Missing,.Metrics: _ = dec.apply(&ws.st,.resize,0,0,0,0)
+		case .None,.Loss,.Revoke: return
+		}
+	}
+	ws.pointer.prepared = receipt
+}
+
 cancel_capture :: proc(b: ^Pane_Box, token: u64) -> bool {
 	ws := b.ws
 	s := &ws.st
 	key := ws.dec_keys[b.spec_index]
 	if token == 0 || b.capture_token != token || ws.app == nil || ws.app.host.child_cap.active || !ws.app.host.busy {return false}
 	h := &ws.app.host
+	receipt := ws.pointer.prepared
+	if receipt.source == .None || receipt != h.cancel_current || receipt.capture != h.canceling ||
+	   h.cancel_loss != (receipt.source == .Loss) {return false}
 	saved := h.canceling
 	if !saved.active || saved.id != b.host_id || saved.button != .Left || saved.token != token {return false}
 	interval := b.capture_interval
 	a := s.authorization
 	call := &ws.pointer.call
-	if h.cancel_loss {
-		if !ws.pointer.draining || call.id != saved.id || call.key != key || call.token != token ||
-		   call.interval != interval || a.kind != 3 {return false}
-	}
+	in_call := ws.pointer.draining && call.id == saved.id && call.key == key &&
+	           call.token == token && call.interval == interval
+	if (a.kind == 2 || a.kind == 3 || receipt.source == .Revoke) && !in_call {return false}
+	if h.cancel_loss && a.kind != 3 {return false}
 	if a.kind == 7 || a.kind == 2 || a.kind == 3 {
 		origin: i128 = 3 if h.cancel_loss else 4
 		fx := dec.apply(s,.terminalCallback,key,origin,token,interval)
 		if fx.terminal_delivery != 3 {return false}
+		ws.pointer.prepared = {}
 		b.capture_token = 0
-		pane_cancel_local(b)
-		if ws.pointer.draining && ws.pointer.call.id == b.host_id {
+		if in_call {
+			ws.pointer.call.cancel = receipt
 			ws.pointer.call.borrow = {key=key,token=token,interval=interval,kind=a.kind}
 		} else if s.callback_borrow.kind == 7 {
 			// host_close and host_leave still own the registration here.
 			ws.pointer.lifecycle_borrow = s.callback_borrow
+			ws.pointer.lifecycle_return = receipt
+		} else if s.callback_borrow.kind == 6 {
+			ws.pointer.call.cancel = receipt
 		}
+		pane_cancel_local(b)
 		return true
 	}
 	if s.offered == key && s.offer_token == token {
+		ws.pointer.prepared = {}
 		_ = dec.apply(s,.cancel,key,0,token,0)
 		return true
 	}
-	if s.held != key || s.token != token {return false}
-	_ = dec.apply(s,.cancel,key,0,token,0)
-	b.capture_token = 0
-	pane_cancel_local(b)
-	return true
+	return false
 }
 
 unwind_callback :: proc(b: ^Pane_Box, down: i128, a: dec.Authority) {
