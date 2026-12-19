@@ -1882,6 +1882,7 @@ python -B tests/workspace_replay.py "$d"
 python -B tests/workspace_startup.py "$d/startup"
 python -B tests/workspace_teardown.py "$d/teardown"
 python -B tests/workspace_drain.py "$d/drain"
+python -B "$p/decision_controls_test.py"
 python -B "$p/decision_controls.py" "$d"
 for mode in none speed; do
   for package in decision consumer/options diagram_pane . consumer; do

@@ -13,28 +13,59 @@ CASES = {
 }
 
 
+def assertion_line(name):
+    source = Path(__file__).with_name("decision") / "controls_test.odin"
+    lines = [i for i, line in enumerate(source.read_text().splitlines(), 1)
+             if line.strip().startswith("testing.expect(") and line.endswith(f', "{name}")')]
+    if len(lines) != 1:
+        raise ValueError(f"expected one assertion for {name}, found {lines}")
+    return lines[0]
+
+
+LOCATIONS = {name: assertion_line(name) for name in CASES}
+
+
+def matches_failure(line, expected):
+    location = LOCATIONS[expected]
+    return bool(re.search(rf"(?:\[|[/\\])controls_test\.odin:{location}:{expected}\(\)\]\s+{expected}\s*$", line))
+
+
 def run(root, expected=None):
     label = expected or root.name
     exe = root / "runner"
-    subprocess.run(["odin", "build", str(root / "decision"), "-vet", "-build-mode:test",
-                    f"-out:{exe}"], check=True, timeout=120)
-    result = subprocess.run([exe], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, timeout=60)
+    build = ["odin", "build", str(root / "decision"), "-vet", "-build-mode:test",
+             f"-out:{exe}"]
+    commands = [build, [str(exe)]]
+    log_path = root / "result.log"
+    with log_path.open("w") as log_file:
+        for command in commands:
+            log_file.write(f"command: {command!r}\n")
+            log_file.flush()
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, timeout=120)
+            log_file.write(result.stdout)
+            log_file.write(f"\nexit: {result.returncode}\n")
+            log_file.flush()
+            if command is build and result.returncode:
+                raise RuntimeError(f"build failed; see {log_path}")
     log = result.stdout
-    (root / "result.log").write_text(log)
     if not expected:
-        if result.returncode or "Finished 3 tests" not in log or "All tests were successful." not in log:
+        if result.returncode or "[ERROR]" in log or "Finished 3 tests" not in log or "All tests were successful." not in log:
             raise RuntimeError(log)
     else:
         errors = [line for line in log.splitlines() if "[ERROR]" in line]
         if (result.returncode != 1 or len(errors) != 1 or
-                not re.search(rf":{expected}\(\)\]\s+{expected}\s*$", errors[0]) or
+                not matches_failure(errors[0], expected) or
                 not re.search(r"Finished 3 tests in .*\. 1 test failed\.", log)):
             raise RuntimeError(log)
     print(label, "verified")
 
 
 def check(directory):
+    for name, line in LOCATIONS.items():
+        good = f"[ERROR] [controls_test.odin:{line}:{name}()] {name}"
+        if not matches_failure(good, name) or matches_failure(good.replace("controls_test.odin", "unrelated_test.odin"), name):
+            raise RuntimeError("failure location matcher rejected its control")
     base = Path(tempfile.mkdtemp(prefix="decision-controls.", dir=directory)).resolve()
     print("Decision control logs", base, flush=True)
     source = Path(__file__).resolve().parent / "decision"
