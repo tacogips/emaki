@@ -654,7 +654,7 @@ def native_test_stage(stage, binary):
     (stage.parent / 'native-tests.log').write_text(
         'command: ' + repr(command) + '\ninput sha256: ' + repr(before) + '\n' +
         output + '\nexit ' + str(status) + '\ninputs unchanged: ' + str(unchanged) + '\n')
-    return (status == 0 and unchanged and summaries == ['67'] and
+    return (status == 0 and unchanged and summaries == ['68'] and
             'Memory tracking is enabled' in output and not
             re.search(r'(?i)\b(skip(?:ped)?|warning|error|unavailable|leak|bad free)\b|xcodebuild|mise WARN', output))
 
@@ -702,10 +702,10 @@ def build_stage(stage, mode):
              '-define:ODIN_TEST_TRACK_MEMORY=true', '-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true',
              '-define:ODIN_TEST_RANDOM_SEED=137']
     ok = True
-    for name, package, count in (('composer', 'odin/stream_composer', 67),
+    for name, package, count in (('composer', 'odin/stream_composer', 68),
                                  ('decisions', 'odin/stream_composer/decisions', 3),
                                  ('rows', 'odin/stream_composer/rows', 10),
-                                 ('example', 'odin/stream_composer/example', 4)):
+                                 ('example', 'odin/stream_composer/example', 6)):
         command = ['mise', 'exec', '--', 'odin', 'test', package, *flags, *options,
                    '-out:' + str(stage / name)]
         output, status = run_stage(command, 1200)
@@ -1248,7 +1248,7 @@ def terminal_probe_control(stage):
         (copy / name).symlink_to(ROOT / name, target_is_directory=True)
     source = copy / 'odin/stream_composer/example/main.odin'
     original = source.read_text()
-    target = 'if h.phase >= 8 {return true}'
+    target = 'if h.phase > 8 {return true}'
     if original.count(target) != 1:
         return False
     command = ['mise', 'exec', '--', 'odin', 'test', str(source.parent),
@@ -1257,7 +1257,7 @@ def terminal_probe_control(stage):
                '-out:' + str(stage / 'terminal-test')]
     results = []
     for label in ('clean', 'mutant', 'restored'):
-        source.write_text(original.replace(target, 'if h.phase >= 8 {h.phase += 1; return true}') if label == 'mutant' else original)
+        source.write_text(original.replace(target, 'if h.phase > 8 {h.phase += 1; return true}') if label == 'mutant' else original)
         output, status = run_stage(command, 300)
         (stage / ('terminal-' + label + '.log')).write_text(
             'command: ' + repr(command) + '\n' + output + '\nexit ' + str(status) + '\n')
@@ -1266,8 +1266,8 @@ def terminal_probe_control(stage):
             valid = (status == 1 and 'Finished 1 test in ' in output and
                      'The test failed.' in output and output.count('[ERROR]') == 2 and
                      output.count(':completed_probe_is_terminal()]') == 2 and
-                     'expected h.phase to be 8, got 9' in output and
-                     'expected h.phase to be 8, got 10' in output)
+                     'expected h.phase to be 9, got 10' in output and
+                     'expected h.phase to be 9, got 11' in output)
         else:
             valid = status == 0 and bool(re.search(r'Finished 1 test in .*? The test was successful\.', output))
         results.append(valid and not diagnostic)

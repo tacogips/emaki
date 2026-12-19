@@ -39,11 +39,55 @@ activation_retries_remain_available_after_focus_loss :: proc(t: ^testing.T) {
 
 @(test)
 completed_probe_is_terminal :: proc(t: ^testing.T) {
-	h := Host{phase = 8}
+	// Phase 8 is the final geometry case; it completes the probe by
+	// advancing to 9 and requesting close. Only phase 9 is terminal.
+	h := Host{phase = 9}
 	testing.expect(t, advance(&h))
-	testing.expect_value(t, h.phase, 8)
+	testing.expect_value(t, h.phase, 9)
 	testing.expect(t, advance(&h))
-	testing.expect_value(t, h.phase, 8)
+	testing.expect_value(t, h.phase, 9)
+}
+
+@(test)
+resize_wait_requires_target_metrics :: proc(t: ^testing.T) {
+	// Exact target and sub-half-point snap reach; stale pre-resize metrics,
+	// single-axis misses and the zero baseline do not.
+	testing.expect(t,resize_reached(460,681,460,681))
+	testing.expect(t,resize_reached(460.4,680.6,460,681))
+	testing.expect(t,resize_reached(459.6,681.4,460,681))
+	testing.expect(t,!resize_reached(520,721,460,681))
+	testing.expect(t,!resize_reached(460,721,460,681))
+	testing.expect(t,!resize_reached(520,681,460,681))
+	testing.expect(t,!resize_reached(0,0,460,681))
+	testing.expect(t,!resize_reached(460.6,681,460,681))
+	h := Host{}
+	testing.expect(t,!h.await_resize)
+	h.await_resize = true
+	h.seen_w,h.seen_h = 520,721
+	h.resize_w,h.resize_h = 460,681
+	testing.expect(t,!resize_reached(h.seen_w,h.seen_h,h.resize_w,h.resize_h))
+	h.seen_w,h.seen_h = 460,681
+	testing.expect(t,resize_reached(h.seen_w,h.seen_h,h.resize_w,h.resize_h))
+}
+
+@(test)
+restore_frame_wait_and_completed_probe :: proc(t: ^testing.T) {
+	// Phase 8 keeps requesting a display until a frame presented after
+	// the restore point; other phases never wait on the restore sequence.
+	h := Host{phase=8, shown=9, restore_sequence=11, presented_sequence=11}
+	testing.expect(t, awaiting_restore_frame(&h))
+	h.presented_sequence = 10
+	testing.expect(t, awaiting_restore_frame(&h))
+	h.presented_sequence = 12
+	testing.expect(t, !awaiting_restore_frame(&h))
+	h.phase = 7
+	h.presented_sequence = 11
+	testing.expect(t, !awaiting_restore_frame(&h))
+	// Only the phase-8 case itself completes the probe.
+	h.phase = 8
+	testing.expect(t, !probe_complete(&h))
+	h.phase = 9
+	testing.expect(t, probe_complete(&h))
 }
 
 @(test)

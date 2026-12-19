@@ -1,6 +1,7 @@
 #+build darwin
 package stream_composer
 
+import "core:strings"
 import "core:unicode/utf8"
 import ed "../editor"
 import re "../rich_editor"
@@ -101,6 +102,19 @@ deliver_locked :: proc(s: ^Owner,op: Delivery,payload: string,selected,repl: ime
 	}
 	if (op == .Mark || op == .Insert) && !ed.engine_allows_text_input(&b.code) {return {handled=true}}
 	sync := &b.input.code
+	// The IME session projects one line, so a hard break can never commit
+	// through it. An idle commit with no explicit replacement range targets
+	// the document selection, exactly like insert_locked: route it as one
+	// recorded multiline edit. Explicit ranges and active composition keep
+	// the session path (and its Hard_Break refusal) unchanged.
+	if op == .Insert && repl == ime.MISSING && !input_blocked(s) &&
+	   (strings.contains(payload,"\n") || strings.contains(payload,"\r")) {
+		r := replace_code_selection(s,payload)
+		if r.err == .None {b.input.text.last = .None}
+		else if r.err == .Allocation {b.input.text.last = .Allocation}
+		else {b.input.text.last = .Invalid_Range}
+		return {handled=true,changed=r.changed,redraw=r.redraw,err=r.err}
+	}
 	if sync.dead {return {handled=true,err=.Native}}
 	rev := ed.engine_revision(&b.code)
 	sel := ed.engine_selection(&b.code)

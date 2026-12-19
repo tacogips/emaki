@@ -21,6 +21,50 @@ code_multiline_insertion_reveals_caret :: proc(t: ^testing.T) {
 }
 
 @(test)
+code_multiline_commit_bypasses_single_line_session :: proc(t: ^testing.T) {
+	c: Composer
+	testing.expect_value(t,init(&c,{mode=.Code,initial="keep"},context.allocator,context.allocator),Error.None)
+	defer destroy(&c)
+	testing.expect_value(t,layout_test(&c).err,Error.None)
+	s,_ := access(&c)
+	// An idle commit (missing replacement) carrying hard breaks is one
+	// recorded edit over the selection, in both LF and CRLF forms.
+	r := deliver(&c,.Insert,"a\nb\r\nc",ime.MISSING,ime.MISSING)
+	testing.expect(t,r.handled && r.changed && r.err == .None)
+	testing.expect_value(t,text_session(s,s.input).last,ime.Error.None)
+	d,_ := draft(&c)
+	testing.expect_value(t,d.text,"a\nb\r\nckeep")
+	testing.expect_value(t,key(&c,"z",{.Command}).changed,true)
+	d,_ = draft(&c)
+	testing.expect_value(t,d.text,"keep")
+	// An explicit replacement range stays in projected-line coordinates:
+	// the session refuses the hard break and the draft is untouched.
+	r = deliver(&c,.Insert,"x\ny",{0,0},{0,0})
+	testing.expect(t,r.handled && !r.changed && r.err == .Invalid)
+	testing.expect_value(t,text_session(s,s.input).last,ime.Error.Hard_Break)
+	d,_ = draft(&c)
+	testing.expect_value(t,d.text,"keep")
+	// While composing, a hard-break commit is refused and the mark survives.
+	testing.expect_value(t,deliver(&c,.Mark,"かん",ime.MISSING,ime.MISSING).err,Error.None)
+	r = deliver(&c,.Insert,"x\ny",ime.MISSING,ime.MISSING)
+	testing.expect(t,r.handled && r.err == .Invalid)
+	d,_ = draft(&c)
+	testing.expect(t,d.marked && d.text == "かんkeep")
+	testing.expect_value(t,deliver(&c,.Cancel,"",ime.MISSING,ime.MISSING).err,Error.None)
+	d,_ = draft(&c)
+	testing.expect_value(t,d.text,"keep")
+	// Rich commits already accept multiline payloads through the bridge.
+	c2: Composer
+	testing.expect_value(t,init(&c2,{mode=.Rich},context.allocator,context.allocator),Error.None)
+	defer destroy(&c2)
+	testing.expect_value(t,layout_test(&c2).err,Error.None)
+	r = deliver(&c2,.Insert,"行1\n行2",ime.MISSING,ime.MISSING)
+	testing.expect(t,r.handled && r.changed && r.err == .None)
+	d,_ = draft(&c2)
+	testing.expect_value(t,d.text,"行1\n行2")
+}
+
+@(test)
 invalid_utf8_delivery_records_error_and_preserves_draft :: proc(t: ^testing.T) {
 	for mode in ([2]Mode{.Code,.Rich}) {
 		c: Composer
