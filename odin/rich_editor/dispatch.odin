@@ -6,7 +6,7 @@ package rich_editor
 
 import "core:strings"
 import "core:unicode/utf8"
-import vim "../vim"
+import "../readline"
 import document "../document"
 import rl "../rich_layout"
 import rc "../rich_commands"
@@ -264,81 +264,6 @@ delete_directional :: proc(p: ^Panel, backward: bool, r: ^Result) {
 }
 
 @(private)
-kill_to_line_end :: proc(p: ^Panel, r: ^Result) {
-	doc := &p.cmds.doc
-	head := document.document_clamp_char_boundary(doc, rc.selection(&p.cmds).head)
-	line_end := document.document_line_range(doc, document.document_line_at_offset(doc, head)).to
-	to: uint
-	switch {
-	case head < line_end:
-		to = line_end
-	case head < document.document_len(doc):
-		to = document.document_next_char_boundary(doc, head)
-	case:
-		return
-	}
-	edit_range(p, head, to, .Delete_Forward, r)
-}
-
-@(private)
-kill_to_line_start :: proc(p: ^Panel, r: ^Result) {
-	doc := &p.cmds.doc
-	head := document.document_clamp_char_boundary(doc, rc.selection(&p.cmds).head)
-	start := document.document_line_range(doc, document.document_line_at_offset(doc, head)).from
-	if head <= start {
-		return
-	}
-	edit_range(p, start, head, .Delete_Backward, r)
-}
-
-// Share the exact Unicode classes already checked against the Rust toolchain.
-
-// Skip whitespace backwards, then consume one contiguous word or punctuation run.
-@(private)
-prev_word_boundary :: proc(text: string, head: uint) -> uint {
-	i := int(head)
-	for i > 0 {
-		r, w := utf8.decode_last_rune_in_string(text[:i])
-		if !vim.is_white_space(r) {
-			break
-		}
-		i -= w
-	}
-	if i == 0 {
-		return 0
-	}
-	first, w := utf8.decode_last_rune_in_string(text[:i])
-	target := vim.is_word_char(first)
-	i -= w
-	for i > 0 {
-		r, rw := utf8.decode_last_rune_in_string(text[:i])
-		if vim.is_white_space(r) || vim.is_word_char(r) != target {
-			break
-		}
-		i -= rw
-	}
-	return uint(i)
-}
-
-@(private)
-delete_word_backward :: proc(p: ^Panel, r: ^Result) {
-	sel := rc.selection(&p.cmds)
-	from, to := document.selection_from(sel), document.selection_to(sel)
-	if from == to {
-		head := document.document_clamp_char_boundary(&p.cmds.doc, sel.head)
-		if head == 0 {
-			return
-		}
-		from = prev_word_boundary(rc.text(&p.cmds), head)
-		to = head
-	}
-	if from == to {
-		return
-	}
-	edit_range(p, from, to, .Delete_Backward, r)
-}
-
-@(private)
 key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 	if !p.focused {
 		return
@@ -412,45 +337,18 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 		}
 		return // Shift-Command-F and other Command shortcuts pass through unhandled
 	}
-	if ctrl && !alt {
-		name := ""
-		switch key {
-		case "a":
-			name = "home"
-		case "e":
-			name = "end"
-		case "f":
-			name = "right"
-		case "b":
-			name = "left"
-		case "p":
-			name = "up"
-		case "n":
-			name = "down"
-		case "h":
-			name = "backspace"
-		case "d":
-			name = "delete"
-		case "k":
-			r.handled = true
-			if !resolve_composition(p, r) {return}
-			kill_to_line_end(p, r)
-			return
-		case "u":
-			r.handled = true
-			if !resolve_composition(p, r) {return}
-			kill_to_line_start(p, r)
-			return
-		case "w":
-			r.handled = true
-			if !resolve_composition(p, r) {return}
-			delete_word_backward(p, r)
-			return
-		}
+	if ctrl && !alt && len(key) == 1 {
+		name := readline.command(rune(key[0]))
 		if name != "" {
 			r.handled = true
 			if !resolve_composition(p, r) {return}
-			named_key(p, name, shift, r)
+			switch name {
+			case "kill-end", "kill-start", "delete-word":
+				from, to, event := readline.deletion(&p.cmds.doc, rc.selection(&p.cmds), name)
+				if from != to {edit_range(p, from, to, event, r)}
+			case:
+				named_key(p, name, shift, r)
+			}
 			return
 		}
 	}

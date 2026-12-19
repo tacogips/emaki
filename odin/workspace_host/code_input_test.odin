@@ -106,3 +106,74 @@ code_clipboard_transactions :: proc(t: ^testing.T) {
 	testing.expect_value(t,ed.engine_selection(e),{8,1})
 	testing.expect(t,!ws.failed)
 }
+
+@(test)
+code_readline_commands :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code) {return}
+	h,e := &app.host,&ws.boxes[0].eng
+	if !testing.expect(t,sw.host_key(h,{text="a猫\nb_文!!　"},1)) {return}
+	if !testing.expect(t,sw.host_key(h,{code=2,shortcut='a',mods={.Control}},2)) {return}
+	testing.expect_value(t,ed.engine_selection(e),{5,5})
+	testing.expect(t,sw.host_key(h,{code=14,mods={.Control,.Shift}},3))
+	testing.expect_value(t,ed.engine_selected_text(e),"b_文!!　")
+	testing.expect(t,sw.host_key(h,{code=13,mods={.Control}},4))
+	testing.expect_value(t,ed.engine_text(e),"a猫\n")
+	testing.expect(t,sw.host_key(h,{code=6,mods={.Command}},5))
+	ed.engine_set_selection(e,{15,15})
+	testing.expect(t,sw.host_key(h,{code=13,mods={.Control}},6))
+	testing.expect_value(t,ed.engine_text(e),"a猫\nb_文")
+	testing.expect(t,sw.host_key(h,{code=13,mods={.Control}},7))
+	testing.expect_value(t,ed.engine_text(e),"a猫\n")
+	testing.expect(t,sw.host_key(h,{code=11,mods={.Control}},8))
+	testing.expect(t,sw.host_key(h,{code=40,mods={.Control}},9))
+	testing.expect_value(t,ed.engine_text(e),"a猫")
+	testing.expect(t,sw.host_key(h,{code=32,mods={.Control}},10))
+	testing.expect_value(t,ed.engine_text(e),"")
+	testing.expect(t,sw.host_key(h,{code=48,text="\t"},11))
+	testing.expect_value(t,ed.engine_text(e),"\t")
+	testing.expect(t,!sw.host_key(h,{code=4,mods={.Control,.Option}},12))
+	testing.expect(t,!sw.host_key(h,{code=4,shortcut=-1,mods={.Control}},13))
+	ed.engine_set_read_only(e,true)
+	testing.expect(t,!sw.host_key(h,{code=4,mods={.Control}},14))
+	testing.expect_value(t,ed.engine_text(e),"\t")
+}
+
+@(test)
+code_readline_vim_precedence :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code) {return}
+	h,e := &app.host,&ws.boxes[0].eng
+	if !testing.expect_value(t,ed.engine_set_vim_enabled(e,true),ed.Error.None) {return}
+	testing.expect(t,sw.host_key(h,{code=34,text="i"},1))
+	testing.expect(t,sw.host_key(h,{text="cat 猫"},2))
+	testing.expect(t,sw.host_key(h,{code=13,mods={.Control}},3))
+	testing.expect_value(t,ed.engine_text(e),"cat ")
+	testing.expect(t,sw.host_key(h,{code=33,shortcut=shortcut_letter(NS.AT("["),true),mods={.Control}},4))
+	testing.expect(t,!ed.engine_allows_text_input(e))
+	_ = sw.host_key(h,{code=13,mods={.Control}},5)
+	testing.expect_value(t,ed.engine_text(e),"cat ")
+	testing.expect(t,sw.host_key(h,{code=32,text="u"},6))
+	testing.expect_value(t,ed.engine_text(e),"cat 猫")
+	testing.expect(t,sw.host_key(h,{code=15,mods={.Control}},7))
+	testing.expect_value(t,ed.engine_text(e),"cat ")
+}
+
+@(test)
+rich_readline_routing :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Rich) {return}
+	h,p := &app.host,&ws.boxes[0].panel
+	ws.metrics = {width=960,height=600,scale=1,pixel_w=960,pixel_h=600,revision=1}
+	if !testing.expect(t,sw.host_key(h,{text="foo 猫"},1)) {return}
+	testing.expect(t,sw.host_key(h,{code=0,shortcut='w',mods={.Control}},2))
+	testing.expect_value(t,re.state(p).content.text,"foo ")
+	testing.expect(t,sw.host_key(h,{code=0,mods={.Control,.Shift}},3))
+	testing.expect_value(t,re.state(p).content.selection,{4,0})
+}

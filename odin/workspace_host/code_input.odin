@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_workspace_host
 
+import "../document"
+import "../readline"
 import ed "../editor"
 import re "../rich_editor"
 import sw "../strip_window"
@@ -45,5 +47,32 @@ code_shortcut :: proc(b: ^Pane_Box, ev: sw.Key_Event, clip: re.Clipboard) -> sw.
 		return {}
 	}
 	if err != .None {fail(b.ws,.Component)}
+	return {handled=true,damage=changed}
+}
+
+code_readline :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
+	key := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+	name := readline.command(key)
+	e := &b.eng
+	extend := .Shift in ev.mods
+	changed := true
+	err: ed.Error
+	switch name {
+	case "home": ed.engine_move_line_start(e,extend)
+	case "end": ed.engine_move_line_end(e,extend)
+	case "left": ed.engine_move_left(e,extend)
+	case "right": ed.engine_move_right(e,extend)
+	case "up": ed.engine_move_up(e,extend)
+	case "down": ed.engine_move_down(e,extend)
+	case "backspace": changed,err = ed.engine_delete_backward(e)
+	case "delete": changed,err = ed.engine_delete_forward(e)
+	case "kill-end","kill-start","delete-word":
+		from,to,event := readline.deletion(ed.engine_doc(e),ed.engine_selection(e),name)
+		if from == to {return {handled=true}}
+		changed,err = ed.engine_apply_edit(e,{from,to,""},document.selection_cursor(from),event,true)
+	case: return {}
+	}
+	if err != .None {fail(b.ws,.Component)}
+	if changed {ed.engine_scroll_to_caret(e)}
 	return {handled=true,damage=changed}
 }

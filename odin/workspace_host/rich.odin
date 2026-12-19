@@ -236,7 +236,7 @@ rich_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	name, ok := rich_key_name(ev)
 	if !ok {
 		// Keep layout-derived shortcuts separate from committed text.
-		if .Command in ev.mods {
+		if .Command in ev.mods || .Control in ev.mods && .Option not_in ev.mods {
 			r := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
 			if 'a' <= r && r <= 'z' {
 				key_buf[0] = u8(r)

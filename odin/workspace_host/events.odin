@@ -219,8 +219,18 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	extend := .Shift in ev.mods
 	if .Command in ev.mods {return code_shortcut(b,ev,workspace_clipboard(b))}
+	if .Control in ev.mods && .Option not_in ev.mods && ed.engine_allows_text_input(&b.eng) {
+		if reply := code_readline(b,ev); reply.handled {return reply}
+	}
 	if ed.engine_vim_enabled(&b.eng) {
-		name, ctrl, kind := vr.decode_modal({key_code=ev.code,command=.Command in ev.mods,control=.Control in ev.mods,option=.Option in ev.mods,shift=extend})
+		// Preserve modal Ctrl-R and Ctrl-[ without replaying committed text.
+		chars := ""
+		if .Control in ev.mods {
+			letter := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+			if letter == 'r' {chars = "r"}
+			if letter == '[' {chars = "["}
+		}
+		name, ctrl, kind := vr.decode_modal({key_code=ev.code,chars=chars,control=.Control in ev.mods,option=.Option in ev.mods,shift=extend})
 		if kind != .Unmapped {
 			r := vr.dispatch_key(&b.eng,name,ctrl)
 			if r.err != .None {fail(b.ws,.Component)}
@@ -238,6 +248,9 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	case 119: ed.engine_move_line_end(&b.eng,extend)
 	case 51: _,err = ed.engine_delete_backward(&b.eng)
 	case 117: _,err = ed.engine_delete_forward(&b.eng)
+	case 48:
+		if !ed.engine_allows_text_input(&b.eng) {return {}}
+		_,err = ed.engine_insert_text(&b.eng,"\t")
 	case 36,76: _,err = ed.engine_insert_text(&b.eng,"\n")
 	case: return {}
 	}
