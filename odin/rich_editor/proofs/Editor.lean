@@ -565,4 +565,13 @@ theorem request_iff (f m c x k : Bool) :
 theorem preview_never_saved (f c x k : Bool) :
     request f true c x k = false := by
   simp [request]
+-- Formatting remains a separate policy from persistence key delivery.
+def saveEnabled (plain optIn : Bool) := plain || optIn
+
+theorem rich_save_opt_in (optIn : Bool) :
+    saveEnabled false optIn = optIn := rfl
+
+theorem opted_preview_blocked (plain focused command extra key : Bool) :
+    (saveEnabled plain true && request focused true command extra key) = false := by
+  simp [preview_never_saved]
 end Emaki.Source

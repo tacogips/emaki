@@ -354,7 +354,7 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 		ime_cancel(p, r)
 		return
 	}
-	if p.source_mode && cmd && (key == "s" || key == "enter") {
+	if (p.source_mode || p.save_shortcut) && cmd && (key == "s" || key == "enter") {
 		if ctrl || alt || shift {return}
 		r.handled = true
 		r.submitted = !p.comp.active

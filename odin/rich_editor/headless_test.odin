@@ -636,3 +636,25 @@ source_save_respects_focus_and_composition :: proc(tt:^testing.T) {
 	_ = dispatch(&p,key("escape"))
 	testing.expect(tt,dispatch(&p,save).submitted)
 }
+
+@(test)
+rich_save_keeps_formatting_and_blocks_composition :: proc(t:^testing.T) {
+	style,ok := test_style(t)
+	if !ok {return}
+	p: Panel
+	if !testing.expect_value(t,init(&p,"本文",nil,style),Error.None) {return}
+	defer destroy(&p)
+	p.save_shortcut = true
+	testing.expect_value(t,configure(&p,test_viewport(1),style).err,Error.None)
+	_ = dispatch(&p,key("a",{.Command}))
+	testing.expect(t,dispatch(&p,key("b",{.Command})).changed)
+	testing.expect(t,len(rc.spans(&p.cmds)) > 0)
+	_ = dispatch(&p,{kind=.Mark,text="入力"})
+	for name in ([2]string{"s","enter"}) {
+		r := dispatch(&p,key(name,{.Command}))
+		testing.expect(t,r.handled && !r.submitted && marked_range(&p).present)
+	}
+	_ = dispatch(&p,key("escape"))
+	save := dispatch(&p,key("s",{.Command}))
+	testing.expect(t,save.submitted && !save.changed && len(rc.spans(&p.cmds)) > 0)
+}

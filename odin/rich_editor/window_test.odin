@@ -426,7 +426,7 @@ run_win_keys_and_actions :: proc(tt: ^testing.T) {
 	handled = intrinsics.objc_send(bool, view, "performKeyEquivalent:", win_key_event("\r", FLAG_COMMAND))
 	testing.expect(tt, handled && r.last.submitted, "Command-Return submits")
 
-	// Command-S belongs only to a source panel. The native notification
+	// Rich panels must opt in to Command-S. The native notification
 	// must reach the application exactly once without mutating the selection.
 	n0 = r.notes
 	handled = intrinsics.objc_send(bool,view,"performKeyEquivalent:",win_key_event("s",FLAG_COMMAND))
@@ -435,6 +435,10 @@ run_win_keys_and_actions :: proc(tt: ^testing.T) {
 	handled = intrinsics.objc_send(bool,view,"performKeyEquivalent:",win_key_event("s",FLAG_COMMAND))
 	testing.expect(tt,handled && r.notes == n0+1 && r.last.submitted && !r.last.changed)
 	r.f.p.source_mode = false
+	r.f.p.save_shortcut = true
+	handled = intrinsics.objc_send(bool,view,"performKeyEquivalent:",win_key_event("s",FLAG_COMMAND))
+	testing.expect(tt,handled && r.notes == n0+2 && r.last.submitted && !r.last.changed)
+	r.f.p.save_shortcut = false
 
 	// Shift-Command-X is a format command. It must never fall through to Cut.
 	handled = intrinsics.objc_send(bool, view, "performKeyEquivalent:", win_key_event("X", FLAG_COMMAND | FLAG_SHIFT))

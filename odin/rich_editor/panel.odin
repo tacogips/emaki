@@ -143,6 +143,7 @@ Panel :: struct {
 	adapters:      int, // active window adapters (and their callbacks): destroy refuses while > 0
 	reading:       bool,
 	source_mode:   bool, // plain source with an explicit save shortcut
+	save_shortcut: bool, // opt rich documents into composition-safe Command-S and Command-Return
 	media_observer: Media_Observer,
 	media_encode: Media_Encode,
 	media_attached: bool,
