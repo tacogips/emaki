@@ -302,12 +302,10 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	   ws.pointer.lifecycle_borrow.kind != 0 || ws.pointer.call.borrow.kind != 0 {
 		close_fatal("capture still borrowed")
 	}
+	when TEARDOWN_FIXTURE {inject_close_fault(p,app)}
 	if ws.ime_registered || ws.text_client.owner != nil ||
 	   (native.view != nil && ime.bound_session(rawptr(native.view)) != nil) {
 		close_fatal("IME still attached")
-	}
-	when TEARDOWN_FIXTURE {
-		if p.refuse_destroy {app.host.leaked = true}
 	}
 	sw.native_close(w,user,native,reason)
 	if app.host.lc.pinned {close_fatal("strip completion deadline exceeded")}

@@ -63,12 +63,12 @@ run :: proc(args: []string) -> int {
 
 when host.TEARDOWN_FIXTURE {
 	teardown :: proc(args: []string) -> int {
-		if len(args) != 1 || (args[0] != "commit" && args[0] != "discard" && args[0] != "refuse") {return 2}
+		if len(args) != 1 || (args[0] != "commit" && args[0] != "discard" && args[0] != "refuse" && args[0] != "timeout" && args[0] != "ime") {return 2}
 		opts,_ := opt.parse(nil)
 		specs,err := pane_inputs(opts,nil)
 		if err != .None {return 1}
 		specs[0],specs[1],specs[3] = specs[1],specs[3],specs[0]
-		p := host.Teardown_Probe{discard=args[0]=="discard",refuse_destroy=args[0]=="refuse"}
+		p := host.Teardown_Probe{discard=args[0]=="discard",fault=args[0]}
 		ws: host.Workspace
 		if host.init(&ws,{user=&p},specs[:]) != .None {return 1}
 		report,ok := host.run_window(&ws,{title="Emaki teardown",width=980,height=640,smoke=true,tick=host.teardown_tick})
