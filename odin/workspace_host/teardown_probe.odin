@@ -2,6 +2,8 @@
 package emaki_workspace_host
 
 import "core:fmt"
+import "base:intrinsics"
+import ime "../../vendor/gekko/ime"
 import win "../../vendor/gekko/window"
 import sw "../strip_window"
 import dec "./decision"
@@ -13,6 +15,8 @@ teardown_trace :: fmt.eprintfln
 // The Gekko completion barrier precedes close; strip retirement follows it.
 Teardown_Probe :: struct {
 	discard, armed, bad: bool,
+	fault: string,
+	orphan: ime.Session,
 	seq: u32,
 	inc, token, interval, key: u64,
 	slot: int,
@@ -111,4 +115,34 @@ check_stopped :: proc(ws: ^Workspace) {
 		p.bad = true
 	}
 	p.checks += 1
+}
+
+when TEARDOWN_FIXTURE {
+	// Simulate a lost strip receipt only after Gekko has finished the
+	// submission and the real Metal callback has published its success.
+	inject_close_fault :: proc(p: ^Teardown_Probe, app: ^sw.App) {
+		if p.fault == "commit" || p.fault == "discard" {return}
+		snap := win.gpu_snapshot(app.win)
+		slot := &app.host.slots[p.slot]
+		if p.bad || p.step != 8 || !snap.settled || snap.submitted != p.seq ||
+		   snap.finished != p.seq || snap.failed != 0 || slot.inc != p.inc || !slot.sub ||
+		   intrinsics.atomic_load_explicit(&slot.state,.Acquire) != sw.SLOT_OK {
+			close_fatal("missing injection preconditions")
+		}
+		switch p.fault {
+		case "refuse":
+			app.host.leaked = true
+		case "timeout":
+			intrinsics.atomic_store_explicit(&slot.state,sw.SLOT_PENDING,.Release)
+		case "ime":
+			view := rawptr(app.native.view)
+			if ime.session_init(&p.orphan,"",0,0,{},nil) != .None ||
+			   ime.attach(view,&p.orphan) != .None || ime.bound_session(view) != &p.orphan {
+				close_fatal("IME injection refused")
+			}
+		case:
+			close_fatal("unknown injection")
+		}
+		fmt.eprintfln("WORKSPACE_OBS fault=%s settled=true seq=%d finished=%d",p.fault,p.seq,snap.finished)
+	}
 }

@@ -2,6 +2,7 @@
 package emaki_workspace_host
 
 import "core:time"
+import "core:os"
 import gm "../../vendor/gekko/gpu"
 import ime "../../vendor/gekko/ime"
 import "core:fmt"
@@ -90,6 +91,21 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
 }
 
+// A drawable can precede the resize callback. Authorize the terminal
+// pointer event before the strip can observe the new pixel dimensions.
+admit_draw_metrics :: proc(w: ^win.Window, app: ^sw.App, m: win.Metrics) -> bool {
+	ws := (^Workspace)(app.cfg.user)
+	if m.revision < ws.metrics_revision {
+		ws.published = false
+		ws.retry_display = !ws.metrics_suspended
+		return false
+	}
+	if !ws.have_metrics || ws.metrics != m {
+		workspace_resize(w,app,m)
+	}
+	return ws.have_metrics && ws.metrics == m && !ws.failed && !ws.closed
+}
+
 workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
@@ -97,25 +113,14 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	if ws.failed || app.failed || h.failed || frame.renderer == nil || frame.renderer != app.renderer ||
 	   frame.pass == nil || frame.command_buffer == nil {return false}
 	defer service_ensure(ws)
-	if frame.metrics.revision >= ws.metrics_revision {
-		if valid, suspended := validate_window_metrics(frame.metrics); !valid {
-			workspace_resize(w,user,frame.metrics)
-			return suspended && sw.host_defer_frame(h)
-		}
-		// A drawable can arrive before its resize callback. Revoke capture
-		// through the same transition before strip metrics can cancel it.
-		if !ws.have_metrics || ws.metrics != frame.metrics {
-			workspace_resize(w,user,frame.metrics)
-			if ws.failed || ws.closed {return false}
-		}
+	if !admit_draw_metrics(w,app,frame.metrics) {
+		return !ws.failed && !ws.closed && sw.host_defer_frame(h)
 	}
-	if ws.frame.valid || has_ime_pin(ws) || frame.metrics.revision < ws.metrics_revision {
-		if frame.metrics.revision < ws.metrics_revision {ws.published = false}
+	if ws.frame.valid || has_ime_pin(ws) {
 		ws.retry_display = !ws.metrics_suspended
 		return sw.host_defer_frame(h)
 	}
 	metrics := sw.metrics_in(frame.metrics)
-	if !workspace_metrics(ws,frame.metrics) {return sw.host_defer_frame(h)}
 	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,
 	                         sw.target_of(metrics),frame.metrics,-1,frame.sequence) {return false}
 	defer {
@@ -246,9 +251,23 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 	                              is_repeat=key.is_repeat,text=sw.event_chars(key.event)},sw.now_ms(app))
 }
 
+// Returning from this hook authorizes immediate release of the view and
+// renderer. Keeping the Odin allocation alive cannot extend those borrows.
+close_fatal :: proc(reason: string) -> ! {
+	fmt.eprintfln("WORKSPACE_CLOSE_FATAL %s",reason)
+	os.exit(70)
+}
+
 workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	if !ws.init_entered || ws.close_returned || app.win != w || app.native != native ||
+	   (ws.attached && (ws.app != app || !sw.extra_input_registered(app))) {
+		close_fatal("native association")
+	}
+	if app.host.busy || ws.frame.valid || ws.pointer.driving || ws.pointer.draining || ws.text_client.servicing {
+		close_fatal("dispatch still active")
+	}
 	when TEARDOWN_FIXTURE {
 		p := probe_of(ws)
 		observe_step(p,4,reason == .Requested && held_at_close(ws) && app.up_tp &&
@@ -262,6 +281,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		observe_step(p,5,ws.st.stopped && ws.st.held == 0 && app.host.child_cap.active &&
 		             a.kind == 7 && a.key == p.key && a.token == p.token && a.interval == p.interval)
 	}
+	schedule_stop(&ws.schedule)
 	sw.host_close(&app.host)
 	when TEARDOWN_FIXTURE {
 		observe_step(p,7,!app.host.busy && !app.host.child_cap.active && !ws.boxes[0].doc_drag &&
@@ -278,8 +298,20 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 		probe.entry = sw.extra_input_registered(app) && app.up_tp && app.win == w && app.renderer != nil && app.native.view == native.view &&
 		              native.view != nil && ime.bound_session(rawptr(native.view)) == nil
 	}
-	schedule_stop(&ws.schedule)
+	if app.host.busy || app.host.child_cap.active || ws.st.held != 0 || dec.blocked(&ws.st) ||
+	   ws.pointer.lifecycle_borrow.kind != 0 || ws.pointer.call.borrow.kind != 0 {
+		close_fatal("capture still borrowed")
+	}
+	when TEARDOWN_FIXTURE {inject_close_fault(p,app)}
+	if ws.ime_registered || ws.text_client.owner != nil ||
+	   (native.view != nil && ime.bound_session(rawptr(native.view)) != nil) {
+		close_fatal("IME still attached")
+	}
 	sw.native_close(w,user,native,reason)
+	if app.host.lc.pinned {close_fatal("strip completion deadline exceeded")}
+	if app.leaked {close_fatal("strip destruction refused")}
+	if native.view != nil && ime.bound_session(rawptr(native.view)) != nil {close_fatal("IME rebound")}
+	if !session_clear(ws,app) {close_fatal("unreleased session resources")}
 	ws.close_returned = true
 	when TEARDOWN_FIXTURE {
 		observe_step(p,10,!app.up_tp && ws.destroys == 5 && p.cancels == 1 && p.retired == 1 && !app.leaked)
@@ -287,8 +319,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	when STARTUP_FIXTURE {
 		probe.exit = probe.entry && probe.released_live == 1 && session_clear(ws,app)
 	}
-	ws.attached = app.leaked
-	if !ws.attached {ws.app = nil}
+	ws.attached,ws.app = false,nil
 }
 
 strip_config :: proc() -> sw.Host_Config {
@@ -305,6 +336,9 @@ session_clear :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
 	   app.win != nil || app.renderer != nil || app.native.view != nil || app.up_tp ||
 	   app.timer != nil || app.timer_block != nil || app.wake != nil || app.wake_block != nil ||
 	   app.old_wake != nil || app.old_block != nil || ws.ime_registered || ws.text_client.owner != nil {return false}
+	for slot in app.host.slots {
+		if slot.block != nil || slot.live {return false}
+	}
 	for b in ws.boxes[:ws.nboxes] {
 		if b != nil && (b.registered || b.bridge_up || b.session_attached || b.lease_debt != 0) {return false}
 	}

@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import sys
 
 from macos_activation import foreground
@@ -97,6 +98,26 @@ def check(output):
                        else err.replace(b"result=Discard", b"result=Success"))
         if any(accepted(mode, bad, err) for bad in negatives) or any(accepted(mode, out, bad) for bad in corrupt):
             raise ValueError(f"{mode} accepted inconsistent teardown evidence")
+    for mode, diagnostic in (("refuse", "strip destruction refused"),
+                             ("timeout", "strip completion deadline exceeded"),
+                             ("ime", "IME still attached")):
+        start = time.monotonic()
+        result = foreground.run(launcher, [str(exe), mode], timeout=60, cwd=Path.cwd(),
+                                env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+        elapsed = time.monotonic() - start
+        report = result.stdout + result.stderr
+        (output / (mode + ".log")).write_bytes(report)
+        expected = ("WORKSPACE_CLOSE_FATAL " + diagnostic).encode()
+        witness = re.findall(rb"^WORKSPACE_OBS fault=(\w+) settled=true seq=([1-9]\d*) finished=(\d+)$",
+                             result.stderr, re.M)
+        if (result.returncode != 70 or result.stderr.splitlines().count(expected) != 1
+                or len(witness) != 1 or witness[0][0] != mode.encode() or witness[0][1] != witness[0][2]
+                or report.count(b"WORKSPACE_OBS retire ") != int(mode == "refuse")
+                or (mode == "timeout" and elapsed < 3)
+                or any(token in report for token in (b"WORKSPACE_OBS gpu ", b"WORKSPACE_OBS final ",
+                                                    b"WORKSPACE_OBS destroy ", b"WORKSPACE_TEARDOWN_OK"))):
+            raise ValueError(f"unexpected {mode} result {result.returncode}: {report[-600:]!r}")
+        print("WORKSPACE_FAULT_CHECKED", mode, diagnostic)
     print("WORKSPACE_TEARDOWN_CHECKED")
 
 

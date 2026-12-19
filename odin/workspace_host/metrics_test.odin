@@ -165,3 +165,54 @@ metrics_zero_negative_and_recovery :: proc(t: ^testing.T) {
 	ok, suspended = validate_window_metrics(base)
 	testing.expect(t, ok && !suspended)
 }
+
+@(test)
+drawable_precedes_resize_under_capture :: proc(t: ^testing.T) {
+	for scenario in 0..<4 {
+		pixels,busy := scenario%2 == 1,scenario >= 2
+		ws: Workspace
+		app: sw.App
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Document) {return}
+		app.cfg.user = &ws
+		h,b := &app.host,ws.boxes[0]
+		old := win.Metrics{width=960,height=600,pixel_w=960,pixel_h=600,scale=1,revision=1}
+		ws.metrics,ws.metrics_revision = old,old.revision
+		at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+		if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=1,click_count=1},1)) {return}
+		if !testing.expect(t,ws.st.held != 0 && h.child_cap.active && b.doc_drag) {return}
+		testing.expect(t,admit_draw_metrics(nil,&app,old) && ws.published && b.doc_drag)
+		next := old
+		next.revision += 1
+		if pixels {next.pixel_w += 1}
+		if busy && !testing.expect(t,sw.host_enter(h)) {return}
+		admitted := admit_draw_metrics(nil,&app,next)
+		if busy {
+			a := ws.st.authorization
+			testing.expect(t,h.pend_resize != nil && h.child_cap.active && h.cnt.child_cancels == 0)
+			testing.expect(t,ws.st.held == 0 && a.kind == 7 && a.token == 1 && b.doc_drag)
+			testing.expect(t,route_pointer(&ws,{phase=.Up,pos=at,token=1},2))
+			testing.expect(t,ws.st.count == 1 && ws.st.authorization == a && b.doc_drag)
+			sw.host_leave(h,2)
+			// A pixel change cancels during strip resize. Revision alone
+			// requires the workspace to settle the original capture.
+			testing.expect(t,h.metrics.revision == next.revision && h.child_cap.active == !pixels)
+			drain_pointer(&ws,2)
+			testing.expect(t,ws.st.count == 0 && !h.busy)
+		}
+		if !testing.expect(t,admitted) {return}
+		testing.expect(t,!ws.published && !b.doc_drag && !h.child_cap.active && h.cnt.child_cancels == 1)
+		testing.expect(t,ws.st.held == 0 && ws.st.authorization.kind == 0 && ws.st.callback_borrow.kind == 0)
+		testing.expect(t,!admit_draw_metrics(nil,&app,old) && ws.retry_display && ws.metrics == next)
+		testing.expect(t,h.metrics == sw.metrics_in(next) && !ws.published && !ws.failed)
+		ws.frame = {valid=true,seq=2,slot=-1,metrics=next,prior_frames=h.cnt.frames}
+		a,i := sw.host_begin_attempt(h,2,2,sw.metrics_in(next))
+		if !testing.expect_value(t,a,sw.Attempt.Go) {return}
+		testing.expect(t,sw.host_encoded(h,i))
+		sw.host_end_attempt(h,2)
+		sw.host_reconcile(h,2)
+		if h.lc.slots[i].state == .Submitted {_ = sw.host_complete(h,i,h.lc.slots[i].inc,true)}
+		frame_end(&ws)
+		testing.expect(t,ws.published && b.placement.pixels.x == next.pixel_w && h.cnt.child_cancels == 1)
+	}
+}

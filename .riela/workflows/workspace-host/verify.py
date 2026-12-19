@@ -21,7 +21,7 @@ from evidence import snapshot, unchanged
 
 PKG = 'odin/workspace_host'
 DESIGN = ('design.md', 'proofs/Workspace.lean', 'workspace.qnt')
-INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/workspace_live.py', 'tests/workspace_replay.py', 'tests/workspace_startup.py', 'tests/workspace_teardown.py', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
+INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/workspace_live.py', 'tests/workspace_replay.py', 'tests/workspace_startup.py', 'tests/workspace_teardown.py', 'tests/workspace_drain.py', 'tests/workspace_drain', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
           '.riela/workflows/document-host/evidence.py')
 
 
@@ -110,6 +110,7 @@ def verify(base, log, prove):
     run(log, [raven, 'quint', 'test', PKG+'/workspace.qnt', 'safe', '100', '60', '12345'],
         r'^Replayed 100 traces$', RAVEN_RUNNER=PKG+'/replay')
     run(log, ['mise', 'run', '--jobs', '1', 'verify:workspace-wake'], r'^Replayed 100 traces$')
+    run(log, ['mise', 'run', '--jobs', '1', 'verify:strip-window'], r'^Replayed 100 traces \(window\) leaks=0 bad_frees=0$')
     controls = out / 'controls'
     controls.mkdir()
     run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^WORKSPACE_HOST_CONTROLS_OK$')
