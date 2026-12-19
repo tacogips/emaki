@@ -175,10 +175,10 @@ theorem read_only_replace_closed (pend : Pend) (k : Key) :
 /-! ## Ex save eligibility -/
 
 inductive Ex where
-  | none | save | readOnly | unsupported
+  | none | save | readOnly | unsupported | format
   deriving DecidableEq, Repr
 
-/-- Mirror of `classify_ex` over `name` (empty, w/write, other) and "arguments empty". -/
+/-- Standalone default of `classify_ex` over `name` (empty, w/write, other) and "arguments empty". -/
 def exAction (ro nameEmpty nameIsWrite argsEmpty : Bool) : Ex :=
   if nameEmpty = true then Ex.none
   else if nameIsWrite = true ∧ argsEmpty = true then (if ro = true then Ex.readOnly else Ex.save)
@@ -194,6 +194,22 @@ theorem save_needs_plain_write (ro nameEmpty nameIsWrite argsEmpty : Bool) :
 theorem unsupported_never_saves (ro nameEmpty argsEmpty : Bool) :
     exAction ro nameEmpty false argsEmpty ≠ Ex.save := by
   cases ro <;> cases nameEmpty <;> cases argsEmpty <;> decide
+
+/-- Workspace enables the formatter explicitly. The name and trimmed
+argument predicates are computed while the engine still owns the prompt. -/
+def hostEx (allowFormat ro empty isWrite isFormat argsEmpty : Bool) : Ex :=
+  if !empty && allowFormat && isFormat && argsEmpty then
+    if ro then Ex.readOnly else Ex.format
+  else exAction ro empty isWrite argsEmpty
+
+theorem format_iff (enabled ro empty write fmt plain : Bool) :
+    hostEx enabled ro empty write fmt plain = Ex.format ↔
+    enabled = true ∧ ro = false ∧ empty = false ∧ fmt = true ∧ plain = true := by
+  cases enabled <;> cases ro <;> cases empty <;> cases write <;> cases fmt <;> cases plain <;> decide
+
+theorem disabled_host_unchanged (ro empty write fmt plain : Bool) :
+    hostEx false ro empty write fmt plain = exAction ro empty write plain := by
+  cases empty <;> rfl
 
 /-! ## Damage independent of the revision -/
 

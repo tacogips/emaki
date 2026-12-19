@@ -435,6 +435,8 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 			case .None:
 			case .Save:
 				s.sav += 1
+			case .Format:
+				return false // the standalone host never enables formatting
 			case .Read_Only, .Unsupported:
 				s.err += 1
 			}

@@ -258,3 +258,35 @@ code_format_languages :: proc(t: ^testing.T) {
 		testing.expect_value(t,ed.engine_text(e),c.before)
 	}
 }
+
+@(test)
+code_vim_format :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code) {return}
+	h,e := &app.host,&ws.boxes[0].eng
+	if !testing.expect_value(t,ed.engine_set_language(e,.Json),ed.Error.None) {return}
+	input := "[\"猫\",1]"
+	formatted := "[\n  \"猫\",\n  1\n]\n"
+	if !testing.expect(t,sw.host_key(h,{text=input},1)) {return}
+	if !testing.expect_value(t,ed.engine_set_vim_enabled(e,true),ed.Error.None) {return}
+	now := u64(2)
+	commands := []string{":format other",":format",":format"}
+	for command, i in commands {
+		before := ed.engine_revision(e)
+		for j in 0..<len(command) {
+			testing.expect(t,sw.host_key(h,{text=command[j:j+1]},now))
+			now += 1
+		}
+		testing.expect_value(t,ed.engine_revision(e),before)
+		testing.expect(t,sw.host_key(h,{code=36},now))
+		now += 1
+		testing.expect_value(t,ed.engine_text(e),input if i == 0 else formatted)
+		if i != 1 {testing.expect_value(t,ed.engine_revision(e),before)}
+	}
+	testing.expect(t,sw.host_key(h,{text="u"},now))
+	testing.expect_value(t,ed.engine_text(e),input)
+	testing.expect(t,sw.host_key(h,{code=15,mods={.Control}},now+1))
+	testing.expect_value(t,ed.engine_text(e),formatted)
+}

@@ -148,8 +148,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
 		if b.kind == .Code {
 			if snap, enabled := ed.engine_vim_snapshot(&b.eng); enabled && snap.mode != .Insert && snap.mode != .Replace {
-				d := vr.dispatch_key(&b.eng, ev.text, false)
-				if d.err != .None {fail(ws,.Component)}
+				_ = code_modal(b,ev.text,false)
 				return {handled=true,damage=true}
 			}
 			changed, err := ed.engine_insert_text(&b.eng,ev.text)
@@ -216,6 +215,21 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	return reply
 }
 
+// The reducer owns the prompt. Act only on a complete, classified command,
+// once its borrowed arguments have been consumed by the route.
+code_modal :: proc(b: ^Pane_Box, name: string, ctrl: bool) -> bool {
+	d := vr.dispatch_key(&b.eng,name,ctrl,allow_format=true)
+	if d.err != .None {
+		fail(b.ws,.Component)
+		return true
+	}
+	if d.ex == .Format {
+		_ = code_format(b)
+		return true
+	}
+	return d.consumed
+}
+
 code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	extend := .Shift in ev.mods
 	if .Command in ev.mods {return code_shortcut(b,ev,workspace_clipboard(b))}
@@ -232,9 +246,7 @@ code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 		}
 		name, ctrl, kind := vr.decode_modal({key_code=ev.code,chars=chars,control=.Control in ev.mods,option=.Option in ev.mods,shift=extend})
 		if kind != .Unmapped {
-			r := vr.dispatch_key(&b.eng,name,ctrl)
-			if r.err != .None {fail(b.ws,.Component)}
-			if r.consumed {return {handled=true,damage=true}}
+			if code_modal(b,name,ctrl) {return {handled=true,damage=true}}
 		}
 	}
 	if .Control in ev.mods || .Option in ev.mods {return {}}

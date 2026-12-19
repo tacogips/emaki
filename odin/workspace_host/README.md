@@ -20,7 +20,8 @@ The example edits in memory. Closing the window discards changes.
 | Draw | Press 0 to select a shape or 1 to draw with the pen. |
 | Diagram | Hold Space and drag to pan, scroll to zoom, and press F to fit. |
 
-In Code, press Command-Shift-F to format the entire buffer. The host
+In Code, press Command-Shift-F or enter `:format` in Vim mode to format
+the entire buffer. The Ex command takes no arguments. The host
 uses the filename to select Rust, TypeScript, JSON, Markdown or plain text.
 Command-Z restores the previous text and selection. Formatting an unchanged
 buffer creates no undo entry. Invalid JSON leaves the document untouched

@@ -174,6 +174,9 @@ test_ex_classification :: proc(t: ^testing.T) {
 	testing.expect_value(t, classify_ex("q", "", false), Ex_Action.Unsupported)
 	testing.expect_value(t, classify_ex("wq", "", false), Ex_Action.Unsupported)
 	testing.expect_value(t, classify_ex("format", "", false), Ex_Action.Unsupported)
+	testing.expect_value(t, classify_ex("format", " ", false, true), Ex_Action.Format)
+	testing.expect_value(t, classify_ex("format", "", true, true), Ex_Action.Read_Only)
+	testing.expect_value(t, classify_ex("format", "file", false, true), Ex_Action.Unsupported)
 
 	buf: [MSG_MAX]u8
 	m := ex_message(buf[:], .Unsupported, "q", "")

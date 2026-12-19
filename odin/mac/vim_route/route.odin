@@ -209,6 +209,7 @@ Ex_Action :: enum u8 {
 	Save, // argument-free :w / :write on a writable document
 	Read_Only, // a write on a read-only document
 	Unsupported,
+	Format, // only for hosts that provide a formatter
 }
 
 MSG_MAX :: 96
@@ -224,9 +225,12 @@ trim_ascii :: proc(s: string) -> string {
 	return s[a:b]
 }
 
-classify_ex :: proc(name, args: string, read_only: bool) -> Ex_Action {
+classify_ex :: proc(name, args: string, read_only: bool, allow_format := false) -> Ex_Action {
 	if len(name) == 0 {
 		return .None
+	}
+	if allow_format && name == "format" && len(trim_ascii(args)) == 0 {
+		return .Read_Only if read_only else .Format
 	}
 	if (name == "w" || name == "write") && len(trim_ascii(args)) == 0 {
 		return .Read_Only if read_only else .Save
@@ -251,7 +255,7 @@ append_bounded :: proc(buf: []u8, n: ^int, s: string) {
 ex_message :: proc(buf: []u8, action: Ex_Action, name, args: string) -> string {
 	n := 0
 	switch action {
-	case .None, .Save:
+	case .None, .Save, .Format:
 		return ""
 	case .Read_Only:
 		append_bounded(buf, &n, "E45: the document is read-only")
@@ -292,7 +296,7 @@ dispatch_message :: proc(d: ^Dispatch) -> string {
 }
 
 // One engine call. Never replays: on error the engine is unchanged.
-dispatch_key :: proc(eng: ^editor.Engine, key: string, ctrl: bool) -> (d: Dispatch) {
+dispatch_key :: proc(eng: ^editor.Engine, key: string, ctrl: bool, allow_format := false) -> (d: Dispatch) {
 	snap, present := editor.engine_vim_snapshot(eng)
 	if !present {
 		return
@@ -329,7 +333,7 @@ dispatch_key :: proc(eng: ^editor.Engine, key: string, ctrl: bool) -> (d: Dispat
 	d.restored =
 		d.rev_after != d.rev_before && tr.kind == .Reset && tr.old_revision == d.rev_before && tr.new_revision == d.rev_after
 	if has_ex {
-		d.ex = classify_ex(ex.name, ex.args, ro)
+		d.ex = classify_ex(ex.name, ex.args, ro, allow_format)
 		m := ex_message(d.msg[:], d.ex, ex.name, ex.args)
 		d.msg_len = len(m)
 	}

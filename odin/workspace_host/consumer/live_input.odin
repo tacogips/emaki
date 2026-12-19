@@ -46,10 +46,21 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			   ed.engine_text(&b.eng) != "1   " || !send_equivalent(ws,3,"F",true) {return false,false}
 			want := "1\n" if ed.engine_language(&b.eng) == .Json else "1"
 			if ed.engine_text(&b.eng) != want || !send_equivalent(ws,6,"z") ||
-			   ed.engine_text(&b.eng) != "1   " || !send_equivalent(ws,6,"z") ||
+			   ed.engine_text(&b.eng) != "1   " {return false,false}
+			if vim {
+				if !win.send_synthetic_key(w,.Down,53,"\x1b") {return false,false}
+				command := ":format"
+				codes := [7]u16{41,3,31,15,46,0,17}
+				for code,i in codes {
+					if !win.send_synthetic_key(w,.Down,code,command[i:i+1]) {return false,false}
+				}
+				if ed.engine_text(&b.eng) != "1   " || !win.send_synthetic_key(w,.Down,36,"\r") ||
+				   ed.engine_text(&b.eng) != want || !win.send_synthetic_key(w,.Down,32,"u") ||
+				   ed.engine_text(&b.eng) != "1   " {return false,false}
+			}
+			if !send_equivalent(ws,6,"z") ||
 			   len(ed.engine_text(&b.eng)) != len(ws.specs[s.index].code_text)+1 {return false,false}
 			if !vim {return true,true}
-			if !win.send_synthetic_key(w,.Down,53,"\x1b") {return false,false}
 			snap,enabled := ed.engine_vim_snapshot(&b.eng)
 			return true,enabled && snap.mode == .Normal
 		}

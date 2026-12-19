@@ -185,6 +185,8 @@ vim_key_down_inner :: proc(h: ^Host, s: ^msync.Sync, self: rawptr, sel: NS.SEL, 
 		case .None:
 		case .Save:
 			run_command(h, Cmd_Req{.Save, false}) // existing save path; its result is feedback
+		case .Format:
+			set_status(h, "unsupported command: :format")
 		case .Read_Only, .Unsupported:
 			set_status(h, vr.dispatch_message(&d)) // no IO, no quit
 		}
