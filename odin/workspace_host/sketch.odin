@@ -53,7 +53,9 @@ sketch_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64) -> 
 		return {}
 	}
 	reply := sw.Reply{handled=true, damage=.Redraw in result.events || .Changed in result.events}
-	if phase == .Down && input.state(&b.ctrl).left != 0 {reply.capture = .Acquire}
+	if phase == .Down {
+		reply.capture = .Acquire if input.state(&b.ctrl).left != 0 else .Release
+	}
 	if phase == .Up {reply.capture = .Release}
 	return reply
 }

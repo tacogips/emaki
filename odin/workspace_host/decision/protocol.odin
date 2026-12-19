@@ -26,8 +26,6 @@ Outcome :: struct {
 	limit, pressure, acknowledge, interval_limit, terminal_missing: bool,
 }
 
-apply :: proc{apply_short, transition}
-
 blocked :: proc(s: ^State) -> bool {
 	return s.authorization.kind != 0 || s.callback_borrow.kind != 0
 }
@@ -106,8 +104,7 @@ exact :: proc(a: Authority, i, inc, w: u64) -> bool {
 	return a.kind != 0 && a.key == i && a.token == inc && a.interval == w
 }
 
-@(private)
-transition :: proc(s: ^State, op: Action, id: u64, n: i128, incarnation, w: u64) -> (f: Outcome) {
+apply :: proc(s: ^State, op: Action, id: u64, n: i128, incarnation, w: u64) -> (f: Outcome) {
 	auth, borrow := s.authorization, s.callback_borrow
 	open := !blocked(s)
 	held, held_token, offer, offered_token := s.held, s.token, s.offered, s.offer_token

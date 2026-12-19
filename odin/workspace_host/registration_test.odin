@@ -45,7 +45,10 @@ stroke_and_cancel :: proc(t: ^testing.T) {
 	pane_visibility(7,b,.Active)
 	pane_layout_cb(7,b,{bounds={150,20,500,360},clip={210,20,440,360},visible=true,tier=.Active,focused=true})
 	count := len(drawing.shapes(&b.doc))
+	app: sw.App
+	ws.app = &app
 	for pass in 0 ..< 2 {
+		app.host.child_cap = {active=true,id=7,button=.Left,token=u64(pass+1)}
 		hidden := pane_event(7,b,sw.Pointer_Event{phase=.Down,window={170,90}})
 		testing.expect(t,!hidden.handled && ws.st.held == 0)
 		reply := pane_event(7,b,sw.Pointer_Event{phase=.Down,window={240,90}})

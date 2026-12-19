@@ -44,7 +44,7 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	_ = workspace_metrics(ws,m)
-	_ = dec.apply(&ws.st,{op=.Resize})
+	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	sw.native_resize(w,user,m)
 }
 
@@ -62,7 +62,7 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
-	_ = dec.apply(&ws.st,{op=.Window,arg=1 if active else 0})
+	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	sw.native_focus(w,user,active)
 }
 
@@ -130,6 +130,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	ws.closed = true
+	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	sw.native_close(w,user,native,reason)
 	ws.attached = app.leaked
 	if !ws.attached {ws.app = nil}

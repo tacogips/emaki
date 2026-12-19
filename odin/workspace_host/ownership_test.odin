@@ -65,7 +65,7 @@ physical_slots_retire_once_after_close :: proc(t: ^testing.T) {
 	ws: Workspace
 	ws.dec_keys[0] = 17
 	ws.st = dec.init(ws.dec_storage[:1], ws.dec_keys[:1], 17)
-	_ = dec.apply(&ws.st, dec.Input{.Tier, 17, 2})
+	_ = dec.apply(&ws.st, .tier, 17, 2, 0, 0)
 	b := Pane_Box{ws = &ws}
 	app: sw.App
 	ws.app, ws.boxes[0] = &app, &b
@@ -257,7 +257,7 @@ focus_rejects_stale_keys_and_closed_panes :: proc(t: ^testing.T) {
 	ws.boxes[0] = &b
 	testing.expect_value(t, focus(&ws, 1, 0), Error.No_Pane)
 	testing.expect_value(t, ws.st.selected, u64(17))
-	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	_ = dec.apply(&ws.st, .close, 17, 0, 0, 0)
 	testing.expect_value(t, focus(&ws, 17, 0), Error.Stale)
 	testing.expect_value(t, ws.st.selected, u64(0))
 }
@@ -276,9 +276,9 @@ focus_title_skips_closed_rows :: proc(t: ^testing.T) {
 	a := Pane_Box{ws = &ws, spec_index = 0}
 	b := Pane_Box{ws = &ws, spec_index = 1}
 	ws.boxes[0], ws.boxes[1] = &a, &b
-	_ = dec.apply(&ws.st, dec.Input{.Close, 17, 0})
+	_ = dec.apply(&ws.st, .close, 17, 0, 0, 0)
 	testing.expect_value(t, focus_title(&ws, "Code", 0), Error.None)
 	testing.expect_value(t, ws.st.selected, u64(23))
-	_ = dec.apply(&ws.st, dec.Input{.Close, 23, 0})
+	_ = dec.apply(&ws.st, .close, 23, 0, 0, 0)
 	testing.expect_value(t, focus_title(&ws, "missing", 0), Error.No_Pane)
 }

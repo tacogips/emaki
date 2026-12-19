@@ -68,23 +68,23 @@ replay_capture_retirement_counterexample :: proc(t: ^testing.T) {
 	storage: [2]Pane
 	st := init(storage[:], []u64{1, 2}, 1)
 	steps := [?]struct {input: Input, effect: Effects, selected, held: u64}{
-		{{.Tier, 1, 2}, {mount = 1, gain = 1}, 1, 0},
-		{{.Down, 1, 0}, {delivered = 1}, 1, 1},
-		{{.Tier, 1, 0}, {unmount = 1, cancel = 1, blur = 1}, 1, 0},
-		{{.Move, 1, 0}, {}, 1, 0},
-		{{.Tier, 1, 1}, {mount = 1, gain = 1}, 1, 0},
-		{{.Draw, 1, 1}, {pin = 1}, 1, 0},
-		{{.Draw, 1, 1}, {pin = 2}, 1, 0},
-		{{.Finish, 1, 1}, {done = 1}, 1, 0},
-		{{.Draw, 1, 1}, {pin = 3}, 1, 0},
-		{{.Finish, 1, 1}, {}, 1, 0},
-		{{.Close, 1, 0}, {unmount = 1, blur = 1}, 0, 0},
-		{{.Finish, 1, 3}, {done = 1}, 0, 0},
-		{{.Finish, 1, 2}, {done = 1, release = 1}, 0, 0},
-		{{.Finish, 1, 2}, {}, 0, 0},
+		{{.tier, 1, 2}, {mount = 1, gain = 1}, 1, 0},
+		{{.down, 1, 0}, {delivered = 1}, 1, 1},
+		{{.tier, 1, 0}, {unmount = 1, cancel = 1, blur = 1}, 1, 0},
+		{{.move, 1, 0}, {}, 1, 0},
+		{{.tier, 1, 1}, {mount = 1, gain = 1}, 1, 0},
+		{{.draw, 1, 1}, {pin = 1}, 1, 0},
+		{{.draw, 1, 1}, {pin = 2}, 1, 0},
+		{{.retire, 1, 1}, {done = 1}, 1, 0},
+		{{.draw, 1, 1}, {pin = 3}, 1, 0},
+		{{.retire, 1, 1}, {}, 1, 0},
+		{{.close, 1, 0}, {unmount = 1, blur = 1}, 0, 0},
+		{{.retire, 1, 3}, {done = 1}, 0, 0},
+		{{.retire, 1, 2}, {done = 1, release = 1}, 0, 0},
+		{{.retire, 1, 2}, {}, 0, 0},
 	}
 	for step in steps {
-		fx := apply(&st, step.input)
+		fx := fixture_step(&st, step.input)
 		testing.expect_value(t, fx, step.effect)
 		testing.expect_value(t, st.selected, step.selected)
 		testing.expect_value(t, st.held, step.held)
@@ -132,4 +132,33 @@ intersection_fractional_negative_crossing :: proc(t: ^testing.T) {
  expected := Rect{-1.25, -2.25, 2.75, 1.25}
  testing.expect_value(t, rect_intersect(a, b), expected)
  testing.expect_value(t, rect_intersect(b, a), expected)
+}
+
+// A completion from a different pane or incarnation cannot pay this debt.
+@(test)
+replay_unknown_completion_preserves_ownership :: proc(t: ^testing.T) {
+	storage: [2]Pane
+	s := init(storage[:], []u64{7,9}, 7)
+	storage[0].bridge_gone = true
+	_ = apply(&s,.tier,7,2,0,0)
+	testing.expect_value(t, apply(&s,.draw,7,1,4,0).pin, u64(1))
+	_ = apply(&s,.close,7,0,0,0)
+	_ = apply(&s,.permit,7,0,0,0)
+	for id in ([2]u64{9,99}) {
+		testing.expect_value(t,apply(&s,.retire,id,1,4,2),Outcome{})
+	}
+	testing.expect_value(t,apply(&s,.retire,7,1,3,2),Outcome{})
+	testing.expect_value(t,apply(&s,.retire,7,1,4,0),Outcome{})
+	testing.expect(t,!storage[0].freed && storage[0].retired == 0 && storage[0].x == 1)
+	f := apply(&s,.retire,7,1,4,2)
+	testing.expect(t,f.acknowledge && f.done == 1 && f.release == 7)
+	testing.expect(t,storage[0].freed && storage[0].retired == 1)
+}
+
+@(test)
+intersection_containment_counterexample :: proc(t: ^testing.T) {
+	outer := Rect{-12, -9, 30, 24}
+	inner := Rect{-7, -4, 2, 3}
+	testing.expect_value(t, rect_intersect(outer, inner), inner)
+	testing.expect_value(t, rect_intersect(inner, outer), inner)
 }

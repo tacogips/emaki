@@ -36,7 +36,12 @@ input session still need end-to-end coverage.
   the resulting editor text, selection, undo, shape selection and drawing,
   diagram navigation, GPU completions and pane destruction.
 
-The design describes the full migration target. The model checks do not
-establish equivalence to every native event. Differential replay of the
-Quint traces and the fault-injection controls remain separate acceptance
-work in the workspace workflow.
+The replay executable drives the same decision.apply function as the
+host. It compares the state before each input, the new state and the
+effects for all named traces and 100 seeded random traces. Negative
+controls first replay an unmodified trace and then check that altering
+each of these three observations fails at the expected step.
+
+The design describes the full migration target. The checks above do not
+establish that AppKit emits the right observation in every interleaving.
+The workflow still needs native callback and IME fault-injection coverage.

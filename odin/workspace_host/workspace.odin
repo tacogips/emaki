@@ -365,7 +365,7 @@ close :: proc(ws: ^Workspace) {
 	}
 	ws.closed = true
 	ws.ime_pending_detach = true
-	_ = dec.apply(&ws.st, dec.Input{op = .Cancel})
+	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	if ws.app != nil {
 		sw.host_close(&ws.app.host)
 		if ws.app.win != nil {
@@ -502,7 +502,7 @@ focus :: proc(ws: ^Workspace, key: u64, now: u64) -> Error {
 	if !sok || !snap.has_focus_pane || snap.focus_pane != b.host_id {
 		return .Stale
 	}
-	_ = dec.apply(&ws.st, dec.Input{op = .Select, id = key})
+	_ = dec.apply(&ws.st,.select,key,0,0,0)
 	sw.host_damage(h)
 	return .None
 }

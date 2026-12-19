@@ -62,6 +62,7 @@ Ticket_Slot :: struct {
 }
 
 Pane_Box :: struct {
+	synthetic: bool,
 	ws:         ^Workspace,
 	spec_index: int,
 	kind:       Kind,
@@ -255,9 +256,14 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 	b.tier = tier
 	b.has_tier = true
 	key := b.ws.dec_keys[b.spec_index]
-	_ = dec.apply(&b.ws.st, dec.Input{op = .Tier, id = key, arg = decision_tier(tier)})
+	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
 	if tier == .Offscreen {
-		pane_cancel_local(b)
+		b.synthetic = false
+		if b.ws.st.authorization.key == key && b.ws.st.authorization.kind == 7 {
+			cancel_capture(b)
+		} else {
+			pane_cancel_local(b)
+		}
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
 		}
@@ -304,7 +310,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	b.focused = active
 	key := b.ws.dec_keys[b.spec_index]
 	if active {
-		_ = dec.apply(&b.ws.st, dec.Input{op = .Select, id = key})
+		_ = dec.apply(&b.ws.st,.select,key,0,0,0)
 		if b.kind == .Code && b.code_ready && !was {
 			// caret visibility follows placement.focused at draw time
 		}
@@ -326,19 +332,22 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	if b == nil || b.host_id != id {
 		return
 	}
-	// Host grants destroy permission exactly once. Settle any still-open
-	// Rich frames first (abort), then release local storage. The box
-	// allocation itself is freed here; the workspace keeps only counts.
 	ws := b.ws
+	if b.spec_index < 0 || b.spec_index >= ws.nboxes || ws.boxes[b.spec_index] != b {return}
+	key := ws.dec_keys[b.spec_index]
+	b.dead = true
+	_ = dec.apply(&ws.st,.close,key,0,0,0)
+	cancel_capture(b)
 	if b.kind == .Rich {
-		for i in 0 ..< 2 {
-			s := &b.slots[i]
-			if s.rp_open && b.rp_ready[i] {
-				_ = rich_paint.abort(&b.rich_painters[i], s.rp_frame)
-				s.rp_open = false
-			}
+		if !rich_detach_session(b) {return}
+		if b.bridge_up {
+			if rich_editor.bridge_destroy(&b.bridge) != .None {fail(ws,.Busy);return}
+			b.bridge_up = false
 		}
+		_ = dec.apply(&ws.st,.bridgeGone,key,1,0,0)
 	}
+	fx := dec.apply(&ws.st,.permit,key,0,0,0)
+	if fx.release != key || b.lease_debt != 0 {fail(ws,.Busy);return}
 	ws.destroys += 1
 	b.destroyed = true
 	// Detach from workspace table before freeing.
