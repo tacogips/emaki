@@ -48,6 +48,11 @@ optimization and test steps in a job-local definition copy. Design, review
 and command steps retain their original scope. Existing sessions keep their
 launch settings.
 
+The runner sets `MISE_STATE_DIR` inside each job's private temporary
+directory. Tasks with source tracking can write their state there without
+requiring write access to the user's mise state. Task history and freshness
+records expire with the job. Verification receipts remain in the run root.
+
 Each workflow directory in the run root holds validation, PID, JSONL events,
 stderr and exit status. Inspect the final accepted step, review evidence and
 test results before integrating. Generated follow-up checks retain each
