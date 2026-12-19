@@ -11,6 +11,7 @@ structure Key where
   layout : Nat
   damage : Nat
   placements : Nat
+  geometry : Nat := 0
   deriving DecidableEq
 
 inductive Phase where
@@ -372,22 +373,229 @@ theorem same_metrics_retirement (old current : Key) (e : Evidence)
   · simp [retire, releases, step, advance]
   · simp [visible, publish, ne]
 
--- None is permanent exhaustion for this window. Equal confirmation can
--- refresh cached metrics, but does not write the generation.
-def invalidateGeometry (generation : Option Nat) : Option Nat :=
-  generation.bind fun n => if n < 2^64 - 1 then some (n + 1) else none
+-- A missing state is irreversible exhaustion. A startup publication is
+-- provisional. Discovery revokes authority before abandonment can reenter.
+inductive GeometryPhase where
+  | startupPending | startupResize | startupRefused
+  | unpublished | drawablePending | changePending (known : Bool)
+  | viewportPending | ready
+  deriving DecidableEq, Repr
 
-def confirmEqualGeometry (generation : Option Nat) : Option Nat := generation
+abbrev Geometry := Option (Nat × GeometryPhase)
 
-theorem equal_confirmation_advances (n : Nat) (below : n < 2^64 - 1) :
-    confirmEqualGeometry (invalidateGeometry (some n)) = some (n + 1) ∧
-    confirmEqualGeometry (invalidateGeometry (some n)) ≠ some n := by
-  simp [confirmEqualGeometry, invalidateGeometry, below]
+inductive DrawablePath where
+  | equal | changed
+  deriving DecidableEq, Repr
 
-theorem geometry_exhaustion_is_permanent :
-    confirmEqualGeometry (invalidateGeometry (some (2^64 - 1))) = none ∧
-    confirmEqualGeometry (invalidateGeometry none) = none := by
-  simp [confirmEqualGeometry, invalidateGeometry]
+def advanceGeometry (n : Nat) (next : GeometryPhase) : Geometry :=
+  if n < 2^64 - 1 then some (n + 1, next) else none
+
+def invalidateGeometry (g : Geometry) : Geometry :=
+  match g with
+  | some (_, .startupRefused) => g
+  | some (n, phase) =>
+    advanceGeometry n (match phase with
+      | .startupPending | .startupResize => phase
+      | .unpublished | .changePending false => .unpublished
+      | _ => .drawablePending)
+  | none => none
+
+def finishStartup (g : Geometry) (captured : Nat) (valid : Bool) : Geometry × Bool :=
+  match g with
+  | some (n, .startupPending) =>
+    if valid then
+      if captured = n then (some (n, .startupResize), true) else (some (n, .unpublished), false)
+    else (some (n, .startupRefused), false)
+  | _ => (g, false)
+
+def finishStartupResize (g : Geometry) : Geometry :=
+  match g with
+  | some (n, .startupResize) => some (n, .drawablePending)
+  | _ => g
+
+-- An otherwise deliverable dirty frame request, before any backend borrow.
+def frameCycleAdmitted (g : Geometry) : Bool :=
+  match g with
+  | none | some (_, .startupPending) | some (_, .startupResize)
+  | some (_, .startupRefused) => false
+  | _ => true
+
+def confirmDrawable (g : Geometry) (captured : Nat) (valid : Bool)
+    (path : DrawablePath) : Geometry :=
+  match g with
+  | some (n, phase) =>
+    if frameCycleAdmitted g = true ∧ captured = n ∧ valid = true then
+      match path with
+      | .equal => if phase = .drawablePending then some (n, .viewportPending) else g
+      | .changed =>
+        match phase with
+        | .startupPending | .startupResize | .startupRefused => g
+        | .unpublished => advanceGeometry n (.changePending false)
+        | .changePending known => advanceGeometry n (.changePending known)
+        | _ => advanceGeometry n (.changePending true)
+    else g
+  | none => none
+
+def publishChanged (g : Geometry) (captured : Nat) (valid : Bool) : Geometry :=
+  match g with
+  | some (n, .changePending _) =>
+    if captured = n ∧ valid = true then some (n, .drawablePending) else g
+  | _ => g
+
+def resampleGeometry (g : Geometry) (captured : Nat) (valid : Bool) : Geometry :=
+  match g with
+  | some (n, .viewportPending) =>
+    if captured = n ∧ valid = true then some (n, .ready) else g
+  | _ => g
+
+def geometryReady (g : Geometry) : Bool :=
+  match g with
+  | some (_, .ready) => true
+  | _ => false
+
+def geometryCheckpoint (g : Geometry) (c : Checkpoint) : Checkpoint :=
+  match g with
+  | some (generation, phase) =>
+    { c with live := { c.live with geometry := generation },
+             allowed := c.allowed && geometryReady (some (generation, phase)) }
+  | none => { c with allowed := false }
+
+theorem drawable_confirms_only_sampled (n older : Nat) (older_ne : older ≠ n)
+    (path : DrawablePath) :
+    confirmDrawable (some (n, .drawablePending)) older true path = some (n, .drawablePending) ∧
+    confirmDrawable (some (n, .drawablePending)) n false path = some (n, .drawablePending) := by
+  cases path <;> simp [confirmDrawable, frameCycleAdmitted, older_ne]
+
+theorem confirmation_requires_resample (n : Nat) (older : Nat) (stale : older ≠ n) :
+    let pending : Geometry := some (n, .drawablePending)
+    let confirmed := confirmDrawable pending n true .equal
+    geometryReady pending = false ∧ resampleGeometry pending n true = pending ∧
+    confirmed = some (n, .viewportPending) ∧ geometryReady confirmed = false ∧
+    resampleGeometry confirmed older true = confirmed ∧
+    resampleGeometry confirmed n true = some (n, .ready) := by
+  simp [confirmDrawable, frameCycleAdmitted, resampleGeometry, geometryReady, stale]
+
+theorem startup_race_leaves_provisional_metrics_unpublished (n : Nat) (below : n < 2^64 - 1) :
+    let invalidated := invalidateGeometry (some (n, .startupPending))
+    finishStartup invalidated n true = (some (n + 1, .unpublished), false) ∧
+    confirmDrawable (some (n + 1, .unpublished)) (n + 1) true .equal =
+      some (n + 1, .unpublished) := by
+  simp [invalidateGeometry, advanceGeometry, below, finishStartup, confirmDrawable, frameCycleAdmitted]
+
+theorem startup_publication_requires_drawable (n : Nat) :
+    let published := finishStartup (some (n, .startupPending)) n true
+    let afterResize := finishStartupResize published.1
+    published = (some (n, .startupResize), true) ∧
+    frameCycleAdmitted published.1 = false ∧
+    geometryReady published.1 = false ∧ resampleGeometry published.1 n true = published.1 ∧
+    frameCycleAdmitted afterResize = true ∧ geometryReady afterResize = false := by
+  simp [finishStartup, finishStartupResize, frameCycleAdmitted, geometryReady, resampleGeometry]
+
+theorem startup_frame_requests_preserve_invalidation (n : Nat) (below : n < 2^64 - 1)
+    (phase : GeometryPhase) (startup : phase = .startupPending ∨ phase = .startupResize)
+    (captured : Nat) (valid : Bool) (path : DrawablePath) :
+    let before := some (n, phase)
+    let notified := invalidateGeometry before
+    frameCycleAdmitted before = false ∧
+    notified = some (n + 1, phase) ∧ frameCycleAdmitted notified = false ∧
+    confirmDrawable notified captured valid path = notified := by
+  rcases startup with h | h <;> subst phase <;>
+    simp [invalidateGeometry, advanceGeometry, below, frameCycleAdmitted, confirmDrawable]
+
+theorem invalid_startup_is_terminal (n sampled retry : Nat) (valid : Bool)
+    (path : DrawablePath) :
+    let refused := (finishStartup (some (n, .startupPending)) sampled false).1
+    refused = some (n, .startupRefused) ∧
+    finishStartup refused retry true = (refused, false) ∧
+    finishStartupResize refused = refused ∧ invalidateGeometry refused = refused ∧
+    frameCycleAdmitted refused = false ∧ confirmDrawable refused retry valid path = refused ∧
+    publishChanged refused retry valid = refused ∧ resampleGeometry refused retry valid = refused ∧
+    geometryReady refused = false := by
+  simp [finishStartup, finishStartupResize, invalidateGeometry, frameCycleAdmitted,
+    confirmDrawable, publishChanged, resampleGeometry, geometryReady]
+
+theorem changed_requires_reacquisition (n : Nat) (below : n < 2^64 - 1) :
+    let discovered := confirmDrawable (some (n, .ready)) n true .changed
+    let published := publishChanged discovered (n + 1) true
+    discovered = some (n + 1, .changePending true) ∧ geometryReady discovered = false ∧
+    confirmDrawable discovered (n + 1) true .equal = discovered ∧
+    published = some (n + 1, .drawablePending) ∧ geometryReady published = false ∧
+    resampleGeometry published (n + 1) true = published ∧
+    confirmDrawable published (n + 1) true .equal = some (n + 1, .viewportPending) := by
+  simp [confirmDrawable, frameCycleAdmitted, advanceGeometry, publishChanged, resampleGeometry, geometryReady, below]
+
+theorem changed_callouts_cannot_confirm_superseded_geometry (n : Nat) (below : n < 2^64 - 1) :
+    let duringAbandon := invalidateGeometry (some (n, .changePending true))
+    let duringResize := invalidateGeometry (some (n, .drawablePending))
+    publishChanged duringAbandon n true = duringAbandon ∧
+    confirmDrawable duringResize n true .equal = duringResize ∧
+    resampleGeometry duringResize n true = duringResize ∧
+    geometryReady duringAbandon = false ∧ geometryReady duringResize = false := by
+  simp [invalidateGeometry, advanceGeometry, below, publishChanged, confirmDrawable, frameCycleAdmitted,
+    resampleGeometry, geometryReady]
+
+theorem abandoned_first_tuple_is_not_a_comparison_tuple (n : Nat) (below : n < 2^64 - 1) :
+    let raced := invalidateGeometry (some (n, .changePending false))
+    raced = some (n + 1, .unpublished) ∧
+    confirmDrawable raced (n + 1) true .equal = raced := by
+  simp [invalidateGeometry, advanceGeometry, confirmDrawable, frameCycleAdmitted, below]
+
+theorem changed_discovery_at_limit_exhausts (phase : GeometryPhase)
+    (entered : frameCycleAdmitted (some (2^64 - 1, phase)) = true) :
+    confirmDrawable (some (2^64 - 1, phase)) (2^64 - 1) true .changed = none := by
+  cases phase <;> simp_all [confirmDrawable, frameCycleAdmitted, advanceGeometry]
+
+theorem geometry_exhaustion_is_permanent (phase : GeometryPhase)
+    (live : phase ≠ .startupRefused) (captured : Nat) (valid : Bool) (path : DrawablePath) :
+    let exhausted := invalidateGeometry (some (2^64 - 1, phase))
+    exhausted = none ∧ invalidateGeometry exhausted = none ∧
+    confirmDrawable exhausted captured valid path = none ∧
+    publishChanged exhausted captured valid = none ∧
+    finishStartup exhausted captured valid = (none, false) ∧
+    resampleGeometry exhausted captured valid = none ∧ geometryReady exhausted = false := by
+  cases phase <;> simp_all [invalidateGeometry, advanceGeometry, confirmDrawable,
+    publishChanged, finishStartup, resampleGeometry, geometryReady]
+
+theorem unready_geometry_denies_authority (g : Geometry) (e : Evidence) (a : Key)
+    (p : Phase) (c : Checkpoint) (unready : geometryReady g = false) :
+    finalizeCopy e a a a p true true true (geometryCheckpoint g c) = false ∧
+    acknowledge a true (geometryCheckpoint g c) = false ∧
+    readApproved a (some a) (geometryCheckpoint g c) = false := by
+  cases g with
+  | none => simp [geometryCheckpoint, finalizeCopy, acknowledge, readApproved, readCopy, checkCopy]
+  | some pair =>
+    obtain ⟨n, phase⟩ := pair
+    simp [geometryCheckpoint, unready, finalizeCopy, acknowledge, readApproved, readCopy, checkCopy]
+
+theorem unready_geometry_allows_historical_retirement (g : Geometry) (e : Evidence) (a : Key)
+    (p : Phase) (cleanup : eligible e p = true) (c : Checkpoint)
+    (unready : geometryReady g = false) :
+    readApproved a (some a) (geometryCheckpoint g c) = false ∧
+    retire e a a p = true ∧ retire e a a (step a a p .drained) = false := by
+  have refused := unready_geometry_denies_authority g e a p c unready
+  have retired : retire e a a p = true := by
+    cases p <;> simp_all [retire, eligible, paired, releases, step, advance]
+  have gone : step a a p .drained = .gone := by
+    cases p <;> simp_all [eligible, paired, step, advance]
+  exact ⟨refused.2.2, retired, by simp [gone, retire, eligible, paired]⟩
+
+theorem exhausted_geometry_allows_historical_retirement (e : Evidence) (a : Key)
+    (p : Phase) (cleanup : eligible e p = true) (phase : GeometryPhase)
+    (live : phase ≠ .startupRefused) (captured : Nat) (valid : Bool) (path : DrawablePath) (c : Checkpoint) :
+    let confirmed := confirmDrawable (invalidateGeometry (some (2^64 - 1, phase))) captured valid path
+    geometryReady confirmed = false ∧ readApproved a (some a) (geometryCheckpoint confirmed c) = false ∧
+    retire e a a p = true ∧ retire e a a (step a a p .drained) = false := by
+  have closed := (geometry_exhaustion_is_permanent phase live captured valid path).2.2.1
+  rw [closed]
+  exact ⟨rfl, unready_geometry_allows_historical_retirement none e a p cleanup c rfl⟩
+
+theorem changed_publication_and_historical_retirement (n : Nat) (below : n < 2^64 - 1)
+    (e : Evidence) (a : Key) (p : Phase) (cleanup : eligible e p = true) (c : Checkpoint) :
+    let published := publishChanged (confirmDrawable (some (n, .ready)) n true .changed) (n + 1) true
+    readApproved a (some a) (geometryCheckpoint published c) = false ∧
+    retire e a a p = true ∧ retire e a a (step a a p .drained) = false := by
+  exact unready_geometry_allows_historical_retirement _ e a p cleanup c
+    (changed_requires_reacquisition n below).2.2.2.2.1
 
 -- This is permission to call the private damage writer. Its successful
 -- return is an additional condition for storing approval.
@@ -396,5 +604,61 @@ theorem stale_geometry_denies_damage_and_approval (a : Key) (installed : Bool)
     acknowledge a installed now = false ∧ approval a installed now = none := by
   have ne : a ≠ now.live := fun eq => changed (congrArg Key.surface eq)
   simp [approval, acknowledge, checkCopy, ne]
+
+def reacquireGeometry (n : Nat) (path : DrawablePath) : Geometry :=
+  let live : Geometry := some (n, .ready)
+  let pending := match path with
+    | .equal => invalidateGeometry live
+    | .changed => publishChanged (confirmDrawable live n true .changed) (n + 1) true
+  resampleGeometry (confirmDrawable pending (n + 1) true .equal) (n + 1) true
+
+theorem reacquisition_revokes_exact_ticket (n : Nat) (below : n < 2^64 - 1)
+    (path : DrawablePath) (a : Key) (saved : a.geometry = n)
+    (e : Evidence) (p : Phase) (cleanup : eligible e p = true) :
+    let g := reacquireGeometry n path
+    let before := geometryCheckpoint (some (n, .ready)) ⟨a, a, true⟩
+    let after := geometryCheckpoint g ⟨a, a, true⟩
+    readApproved a (some a) before = true ∧
+    geometryReady g = true ∧ after.live.geometry = n + 1 ∧
+    finalizeCopy e a a a p true true true after = false ∧
+    acknowledge a true after = false ∧ approval a true after = none ∧
+    readApproved a (some a) after = false ∧
+    retire e a a p = true ∧ retire e a a (step a a p .drained) = false := by
+  have ready : reacquireGeometry n path = some (n + 1, .ready) := by
+    cases path <;> simp [reacquireGeometry, invalidateGeometry, confirmDrawable,
+      frameCycleAdmitted, publishChanged, resampleGeometry, advanceGeometry, below]
+  have agrees : { a with geometry := n } = a := by cases a; simp_all
+  have differs : a ≠ { a with geometry := n + 1 } := by
+    intro eq
+    have gen := congrArg Key.geometry eq
+    simp [saved] at gen
+  have retired := unready_geometry_allows_historical_retirement none e a p cleanup
+    ⟨a, a, true⟩ rfl
+  simp [ready, geometryCheckpoint, geometryReady, agrees, differs, finalizeCopy,
+    acknowledge, approval, readApproved, readCopy, checkCopy, retired.2.1, retired.2.2]
+
+-- A stopped renderer return forbids frame acquisition. A stopped frame
+-- return can still carry one candidate requiring abandonment.
+def acquisitionAfterRenderer (live : Bool) : Bool := live
+
+def acquisitionAfterFrame (live hasCandidate : Bool) : Bool × Bool :=
+  (live && hasCandidate, !live && hasCandidate)
+
+theorem stopped_acquisition_boundary (hasCandidate : Bool) :
+    acquisitionAfterRenderer false = false ∧
+    acquisitionAfterFrame false hasCandidate = (false, hasCandidate) := by
+  cases hasCandidate <;> decide
+
+def authorizeAfterCleanup (a : Key) (g : Geometry) (live : Bool) (c : Checkpoint) : Bool :=
+  checkCopy a live (geometryCheckpoint g c)
+
+theorem cleanup_revokes_authorization (a : Key) (g : Geometry) (c : Checkpoint)
+    (live : Bool) (unready : geometryReady g = false) :
+    authorizeAfterCleanup a g false c = false ∧ authorizeAfterCleanup a g live c = false := by
+  cases g with
+  | none => simp [authorizeAfterCleanup, geometryCheckpoint, checkCopy]
+  | some pair =>
+    obtain ⟨n, phase⟩ := pair
+    simp [authorizeAfterCleanup, geometryCheckpoint, checkCopy, unready]
 
 end VideoHost
