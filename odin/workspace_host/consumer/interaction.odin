@@ -17,6 +17,9 @@ Smoke :: struct {
 	start: u64,
 	index: int,
 	entered, complete: bool,
+	stage, interpretations: int,
+	refused, stale_sent, stale_rejected: bool,
+	original, successor: win.Metrics,
 }
 
 exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
@@ -48,6 +51,7 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 		selection,err := dh.selection16(&b.doc_host)
 		return err == .None && selection.length > 0
 	case .Rich:
+		if ws.app.win != nil && !exercise_text_client(ws,b,now) {return false}
 		if !key(h,now,7,"x") || !strings.contains(re.state(&b.panel).content.text,"x") {return false}
 		if !key(h,now,6,"z",{.Command}) {return false}
 		return re.state(&b.panel).content.text == ws.specs[i].rich_text
@@ -91,9 +95,17 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 	}
 	if !s.entered {
 		codes := [5]u16{18, 19, 20, 21, 23}
-		key := win.Key{kind=.Down, modifiers={.Command}, key_code=codes[s.index]}
-		if !host.focus_command(ws,key,now) {win.request_close(app.win);return false}
+		digits := "12345"
+		if !send_equivalent(ws,codes[s.index],digits[s.index:s.index+1]) {win.request_close(app.win);return false}
 		s.entered = true
+		return true
+	}
+	if s.index == 2 && s.stage < 3 {
+		if !probe_interpretation(ws,s) {
+			fmt.eprintfln("IME lifetime failure stage=%d calls=%d refused=%v stale=%v rejected=%v",s.stage,s.interpretations,s.refused,s.stale_sent,s.stale_rejected)
+			win.request_close(app.win)
+			return false
+		}
 		return true
 	}
 	if !exercise(ws,s.index,now) {

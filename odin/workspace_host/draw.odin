@@ -22,6 +22,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 	if b.tier == .Offscreen || !pl.visible {
 		return .Ok
 	}
+	b.placement, b.has_placement = pl,true
 	compute_bands(b, pl)
 	if !paint_chrome(b, c, pl) {
 		return .Failed

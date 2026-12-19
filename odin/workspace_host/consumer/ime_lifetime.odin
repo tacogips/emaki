@@ -1,0 +1,111 @@
+#+build darwin
+package main
+
+import "base:intrinsics"
+import NS "core:sys/darwin/Foundation"
+import ObjC "core:sys/darwin/ObjectiveC"
+import "core:fmt"
+import host "emaki:workspace_host"
+import sw "emaki:strip_window"
+import re "emaki:rich_editor"
+import ime "../../../vendor/gekko/ime"
+import win "../../../vendor/gekko/window"
+
+// Only the smoke class intercepts interpretation. Its inherited keyDown:
+// still runs the actual session pin and the workspace dispatch bracket.
+smoke_install :: proc(cls: NS.Class) -> bool {
+	return host.install_text_client(cls) && bool(ObjC.class_addMethod(cls,
+		ObjC.sel_registerName("interpretKeyEvents:"), auto_cast smoke_interpret, "v@:@"))
+}
+
+smoke_frame :: proc(ws: ^host.Workspace, frame: win.Frame) -> win.Frame {
+	s := (^Smoke)(ws.cfg.user)
+	f := frame
+	if s.successor.revision != 0 && frame.metrics == s.original {
+		if !s.stale_sent {
+			s.stale_sent = true
+		} else {
+			if !s.stale_rejected {
+				s.stale_rejected = !ws.published && ws.metrics == s.successor &&
+				                   ws.boxes[2].panel.vp.metrics == s.original
+			}
+			f.metrics = s.successor
+		}
+	}
+	return f
+}
+
+refuses_queries :: proc(view: ^NS.Object) -> bool {
+	nf := host.missing_range()
+	if intrinsics.objc_send(bool,view,"hasMarkedText") ||
+	   intrinsics.objc_send(NS._NSRange,view,"selectedRange") != nf ||
+	   intrinsics.objc_send(NS._NSRange,view,"markedRange") != nf {return false}
+	r, actual := NS._NSRange{0,1}, NS._NSRange{}
+	sub := intrinsics.objc_send(^NS.Object,view,"attributedSubstringForProposedRange:actualRange:",r,&actual)
+	if sub != nil || actual != nf {return false}
+	actual = {}
+	rect := intrinsics.objc_send(NS.Rect,view,"firstRectForCharacterRange:actualRange:",r,&actual)
+	if (rect != NS.Rect{}) || actual != nf {return false}
+	return intrinsics.objc_send(NS.UInteger,view,"characterIndexForPoint:",NS.Point{}) == nf.location
+}
+
+smoke_interpret :: proc "c" (self: rawptr,_: NS.SEL,events: rawptr) {
+	w := win.bound_window(self)
+	if w == nil || events == nil {return}
+	context = w.ctx
+	app := (^sw.App)(w.user)
+	ws := (^host.Workspace)(app.cfg.user)
+	s := (^Smoke)(ws.cfg.user)
+	s.interpretations += 1
+	view := (^NS.Object)(self)
+	session := ime.bound_session(self)
+	if session == nil || session.pins == 0 || !ws.st.panes[2].ime_pinned ||
+	   !intrinsics.objc_send(bool,view,"hasMarkedText") {return}
+	if s.stage == 0 {
+		host.workspace_focus(w,app,false)
+	} else {
+		if ws.metrics.revision == max(u64) {return}
+		s.original, s.successor = ws.metrics,ws.metrics
+		s.successor.revision += 1
+		host.workspace_resize(w,app,s.successor)
+	}
+	s.refused = session.pins != 0 && ime.bound_session(self) == session && refuses_queries(view)
+}
+
+probe_interpretation :: proc(ws: ^host.Workspace,s: ^Smoke) -> bool {
+	NS.scoped_autoreleasepool()
+	b := ws.boxes[2]
+	view := (^NS.Object)(ws.app.native.view)
+	c := &ws.text_client
+	if c.owner != b || !ws.published {return false}
+	if s.stage == 2 {
+		if !s.stale_rejected || ws.metrics != s.successor || b.panel.vp.metrics != s.successor ||
+		   !intrinsics.objc_send(bool,view,"hasMarkedText") {return false}
+		c.test_view,c.test_payload,c.test_sel = view,nil,intrinsics.objc_find_selector("cancelOperation:")
+		intrinsics.objc_send(nil,view,"cancelOperation:",rawptr(nil))
+		s.stage += 1
+		fmt.eprintln("workspace IME rejected stale queries during pinned blur and resize, then recovered")
+		return !host.composing(ws) && re.state(&b.panel).content.text == ws.specs[2].rich_text
+	}
+	obj := test_string("仮")
+	c.test_view,c.test_payload,c.test_sel = view,obj,intrinsics.objc_find_selector("setMarkedText:selectedRange:replacementRange:")
+	intrinsics.objc_send(nil,view,"setMarkedText:selectedRange:replacementRange:",obj,NS._NSRange{1,0},host.missing_range())
+	if !host.composing(ws) {return false}
+	cs := test_string("\r")
+	event := intrinsics.objc_send(^NS.Object,(^NS.Object)(intrinsics.objc_find_class("NSEvent")),
+		"keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:",
+		NS.UInteger(10),NS.Point{},NS.UInteger(0),f64(0),NS.Integer(ws.app.native.window->windowNumber()),
+		rawptr(nil),cs,cs,bool(false),u16(36))
+	if event == nil {return false}
+	s.refused = false
+	c.test_view,c.test_payload,c.test_sel = view,event,intrinsics.objc_find_selector("keyDown:")
+	intrinsics.objc_send(nil,view,"keyDown:",event)
+	if s.interpretations != s.stage+1 || !s.refused || b.bridge.session.pins != 0 || ws.st.panes[2].ime_pinned {return false}
+	if s.stage == 0 {
+		if c.owner != nil || ime.bound_session(view) != nil || host.composing(ws) ||
+		   re.state(&b.panel).content.text != ws.specs[2].rich_text {return false}
+		host.workspace_focus(ws.app.win,ws.app,true)
+	}
+	s.stage += 1
+	return true
+}

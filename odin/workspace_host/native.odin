@@ -32,6 +32,11 @@ workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
 
 workspace_metrics :: proc(ws: ^Workspace, m: win.Metrics) -> bool {
 	valid, suspended := validate_window_metrics(m)
+	if valid && m.revision < ws.metrics_revision {
+		ws.published = false
+		return false
+	}
+	if !valid || !ws.have_metrics || ws.metrics != m {ws.published = false}
 	ws.metrics_suspended = suspended
 	ws.have_metrics = valid
 	if valid {
@@ -43,19 +48,33 @@ workspace_metrics :: proc(ws: ^Workspace, m: win.Metrics) -> bool {
 workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	if m.revision < ws.metrics_revision {return}
+	changed := ws.metrics != m || !ws.have_metrics
 	_ = workspace_metrics(ws,m)
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
 	sw.native_resize(w,user,m)
+	if changed && ws.have_metrics {sw.host_damage(&app.host)}
 }
 
 workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
 	if ws.frame.valid {return sw.native_draw(w,user,frame)}
+	if frame.metrics.revision < ws.metrics_revision {
+		ws.published = false
+		// Deferral clears same-cycle display requests. Wake on the next
+		// service tick after Gekko has abandoned this stale drawable.
+		ws.retry_display, app.more_ticks = true,true
+		sw.timer_ensure(app)
+		return win.defer_frame(w)
+	}
 	if !workspace_metrics(ws,frame.metrics) {return sw.native_draw(w,user,frame)}
 	target := sw.target_of(sw.metrics_in(frame.metrics))
 	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,target,frame.metrics,-1,frame.sequence) {return false}
-	defer frame_end(ws)
+	defer {
+		frame_end(ws)
+		service_text_client(ws)
+	}
 	return sw.native_draw(w,user,frame)
 }
 
@@ -64,6 +83,7 @@ workspace_focus :: proc(w: ^win.Window, user: rawptr, active: bool) {
 	ws := (^Workspace)(app.cfg.user)
 	if dec.apply(&ws.st,.window,0,i128(active),0,0).interval_limit {fail(ws,.Limit)}
 	sw.native_focus(w,user,active)
+	service_text_client(ws)
 }
 
 // Only the top-row number keys are workspace commands. No strip
@@ -131,6 +151,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	ws := (^Workspace)(app.cfg.user)
 	ws.closed = true
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
+	service_text_client(ws)
 	sw.native_close(w,user,native,reason)
 	ws.attached = app.leaked
 	if !ws.attached {ws.app = nil}
@@ -149,16 +170,18 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	app.ctx, app.t0 = context, time.tick_now()._nsec
 	app.cfg = {user=ws,setup=workspace_setup,smoke=opts.smoke,host=strip_config()}
 	ws.driver = opts
-	if opts.tick != nil {app.cfg.tick = workspace_tick}
+	app.cfg.tick = workspace_tick
 	app.sprites = sc.Native{painter=&app.tp,allocator=context.allocator}
 	env := sw.Env{user=app,display=sw.env_display,close=sw.env_close,defer_frame=sw.env_defer,
 	              arm_wake=sw.env_arm,cancel_wake=sw.env_cancel,text=sc.native_backend(&app.sprites)}
 	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {free(app);return}
 	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
-	                  key_mode=.Normal,installer=sw.install_extra_input}
+	                  key_mode=.Text_Client,installer=install_text_client}
+	if opts.smoke && opts.smoke_installer != nil {cfg.installer = opts.smoke_installer}
 	hooks := win.Hooks{init=sw.native_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=sw.native_pointer,scroll=sw.native_scroll,
 	                   draw=workspace_draw,close=workspace_close}
+	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	result := win.run(cfg,hooks,app)
 	report = {submitted=int(result.gpu.submitted),finished=int(result.gpu.finished),
 	          failed=int(result.gpu.failed),released=ws.destroys,first_err=ws.first_err}
@@ -175,5 +198,16 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 
 workspace_tick :: proc(app: ^sw.App, user: rawptr, now: u64) -> bool {
 	ws := (^Workspace)(user)
-	return ws.driver.tick(ws,app,now)
+	service_text_client(ws)
+	if ws.retry_display && !ws.closed && !ws.failed {
+		ws.retry_display = false
+		win.request_display(app.win)
+	}
+	more := ws.driver.tick != nil && ws.driver.tick(ws,app,now)
+	return more || ws.retry_display || ws.ime_pending_detach
+}
+
+supervised_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
+	ws := (^Workspace)((^sw.App)(user).cfg.user)
+	return workspace_draw(w,user,ws.driver.smoke_frame(ws,frame))
 }

@@ -61,3 +61,17 @@ number_commands_respect_modifiers_and_composition :: proc(t: ^testing.T) {
 	b.panel.comp.active = true
 	testing.expect(t, composing(&ws))
 }
+
+@(test)
+older_frame_cannot_republish_after_revision_only_resize :: proc(t: ^testing.T) {
+	ws: Workspace
+	original := win.Metrics{width=640, height=480, pixel_w=1280, pixel_h=960, scale=2, revision=4}
+	latest := original
+	latest.revision += 1
+	testing.expect(t,workspace_metrics(&ws,original))
+	ws.published = true
+	testing.expect(t,workspace_metrics(&ws,latest))
+	testing.expect(t,!ws.published)
+	testing.expect(t,!workspace_metrics(&ws,original))
+	testing.expect(t,ws.have_metrics && ws.metrics == latest && !ws.published)
+}

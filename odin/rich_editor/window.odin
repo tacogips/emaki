@@ -929,17 +929,22 @@ timer_release :: proc(h: ^Host) {
 @(private)
 screen_of_window :: proc(user: rawptr, r: rl.Rect) -> (ime.Rect, bool) {
 	h := (^Host)(user)
-	if h.native.view == nil || h.native.window == nil || !h.have_metrics {
+	if !h.have_metrics {return {}, false}
+	return window_to_screen(h.native,h.metrics,r)
+}
+
+window_to_screen :: proc(native: window.Native, metrics: window.Metrics, r: rl.Rect) -> (ime.Rect, bool) {
+	if native.view == nil || native.window == nil || !window.metrics_valid(metrics) {
 		return {}, false
 	}
-	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "bounds")
-	u, v, ok := window.from_top_left(f64(r.x), f64(r.y + r.h), f64(b.origin.x), f64(b.origin.y), h.metrics.width, h.metrics.height)
+	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "bounds")
+	u, v, ok := window.from_top_left(f64(r.x), f64(r.y + r.h), f64(b.origin.x), f64(b.origin.y), metrics.width, metrics.height)
 	if !ok {
 		return {}, false
 	}
 	local := NS.Rect{origin = {NS.Float(u), NS.Float(v)}, size = {NS.Float(r.w), NS.Float(r.h)}}
-	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "convertRect:toView:", local, (^NS.Object)(nil))
-	scr := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.window), "convertRectToScreen:", win_r)
+	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "convertRect:toView:", local, (^NS.Object)(nil))
+	scr := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.window), "convertRectToScreen:", win_r)
 	return ime.Rect{f64(scr.origin.x), f64(scr.origin.y), f64(scr.size.width), f64(scr.size.height)}, true
 }
 
@@ -947,14 +952,19 @@ screen_of_window :: proc(user: rawptr, r: rl.Rect) -> (ime.Rect, bool) {
 @(private)
 window_of_screen :: proc(user: rawptr, p: ime.Point) -> (rl.Point, bool) {
 	h := (^Host)(user)
-	if h.native.view == nil || h.native.window == nil || !h.have_metrics {
+	if !h.have_metrics {return {}, false}
+	return screen_to_window(h.native,h.metrics,p)
+}
+
+screen_to_window :: proc(native: window.Native, metrics: window.Metrics, p: ime.Point) -> (rl.Point, bool) {
+	if native.view == nil || native.window == nil || !window.metrics_valid(metrics) {
 		return {}, false
 	}
 	scr := NS.Rect{origin = {NS.Float(p.x), NS.Float(p.y)}, size = {0, 0}}
-	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.window), "convertRectFromScreen:", scr)
-	loc := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "convertRect:fromView:", win_r, (^NS.Object)(nil))
-	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(h.native.view), "bounds")
-	x, y, ok := window.to_top_left(f64(loc.origin.x), f64(loc.origin.y), f64(b.origin.x), f64(b.origin.y), h.metrics.width, h.metrics.height)
+	win_r := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.window), "convertRectFromScreen:", scr)
+	loc := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "convertRect:fromView:", win_r, (^NS.Object)(nil))
+	b := intrinsics.objc_send(NS.Rect, (^NS.Object)(native.view), "bounds")
+	x, y, ok := window.to_top_left(f64(loc.origin.x), f64(loc.origin.y), f64(b.origin.x), f64(b.origin.y), metrics.width, metrics.height)
 	if !ok {
 		return {}, false
 	}
