@@ -267,16 +267,54 @@ rich_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
 
 // Custom_Op slot routines live in draw.odin (shared by live and offscreen).
 
+rich_cleanup_failure :: proc(b: ^Pane_Box) -> bool {
+	if b.dead {b.cleanup_failed = true}
+	fail(b.ws,.Component)
+	return false
+}
+
 rich_detach_session :: proc(b: ^Pane_Box) -> bool {
-	if !b.session_attached {return true}
-	if b.ws.app == nil || b.bridge.in_delivery ||
-	   ime.bound_session(rawptr(b.ws.app.native.view)) != &b.bridge.session ||
-	   ime.detach(rawptr(b.ws.app.native.view)) != .None {
-		fail(b.ws, .Busy)
-		return false
+	if text_pinned(b) {return false}
+	ws := b.ws
+	view: rawptr
+	if ws.app != nil {view = rawptr(ws.app.native.view)}
+	session := &b.bridge.session
+	if view != nil && ime.bound_session(view) == session {
+		err := ime.detach(view)
+		if err == .Busy {return false}
+		if err != .None {return rich_cleanup_failure(b)}
 	}
-	if b.ws.text_client.owner == b {b.ws.text_client.owner = nil}
+	if session.bound || (view != nil && ime.bound_session(view) == session) {
+		return rich_cleanup_failure(b)
+	}
+	if ws.text_client.owner == b {
+		ws.text_client.owner = nil
+		ws.ime_registered = false
+	}
 	b.session_attached = false
-	b.ws.ime_registered = false
+	return true
+}
+
+rich_retire :: proc(b: ^Pane_Box) -> bool {
+	if text_pinned(b) {return false}
+	if b.bridge_up && (b.panel.comp.active || ime.has_marked_text(&b.bridge.session)) {
+		err, result := rich_editor.bridge_cancel(&b.bridge)
+		if err == .Busy || result.err == .Busy {return false}
+		if err != .None || result.err != .None {return rich_cleanup_failure(b)}
+	} else if b.panel.comp.active {
+		result := rich_editor.dispatch(&b.panel, rich_editor.Event{kind=.Cancel})
+		if result.err == .Busy {return false}
+		if result.err != .None {return rich_cleanup_failure(b)}
+	}
+	if b.panel.comp.active || (b.bridge_up && ime.has_marked_text(&b.bridge.session)) {
+		return rich_cleanup_failure(b)
+	}
+	if !rich_detach_session(b) {return false}
+	if b.bridge_up {
+		err := rich_editor.bridge_destroy(&b.bridge)
+		if err == .Busy {return false}
+		if err != .None {return rich_cleanup_failure(b)}
+		b.bridge_up = false
+	}
 	return true
 }

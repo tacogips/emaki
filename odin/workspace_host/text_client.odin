@@ -30,7 +30,7 @@ text_local :: proc(user: rawptr, pt: ime.Point) -> (rl.Point,bool) {
 }
 
 text_current :: proc(ws: ^Workspace, b: ^Pane_Box) -> bool {
-	if b == nil || ws.closed || ws.failed || ws.app == nil || ws.frame.valid ||
+	if b == nil || dec.blocked(&ws.st) || ws.closed || ws.failed || ws.app == nil || ws.frame.valid ||
 	   !ws.have_metrics || ws.metrics_suspended || b.dead || !b.registered ||
 	   !b.focused || !b.panel_ready || ws.boxes[b.spec_index] != b ||
 	   dec.focus(&ws.st) != ws.dec_keys[b.spec_index] {return false}
@@ -57,10 +57,15 @@ text_pinned :: proc(b: ^Pane_Box) -> bool {
 
 service_text_client :: proc(ws: ^Workspace) {
 	c := &ws.text_client
-	if ws.app == nil || ws.app.native.view == nil || c.servicing {return}
+	if c.servicing {return}
 	c.servicing = true
 	defer c.servicing = false
+	if ws.app != nil {drain_pointer(ws,sw.now_ms(ws.app))}
+	service_space(ws)
+	service_retirements(ws)
+	if ws.app == nil || ws.app.native.view == nil {return}
 	old := c.owner
+	if old != nil && old.dead {return}
 	if old != nil && (ws.closed || ws.failed || !old.focused || !ws.st.active || old.dead) {
 		ws.ime_pending_detach = true
 	}

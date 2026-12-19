@@ -145,6 +145,7 @@ Workspace :: struct {
 	dec_storage: [MAX_PANES]dec.Pane,
 	dec_keys:  [MAX_PANES]u64,
 	st:        dec.State,
+	pointer: Pointer_State,
 	modal_ok:  bool, // decision storage published
 
 	app:        ^sw.App,
@@ -341,8 +342,9 @@ destroy :: proc(ws: ^Workspace) -> Error {
 	if ws.attached {
 		return .Busy
 	}
+	service_retirements(ws)
 	for b in ws.boxes[:ws.nboxes] {
-		if b != nil && b.lease_debt > 0 {
+		if b != nil && (b.registered || b.lease_debt > 0) {
 			return .Busy
 		}
 	}

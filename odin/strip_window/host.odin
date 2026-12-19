@@ -678,7 +678,7 @@ host_cancel_child :: proc(h: ^Host) {
 	h.child_cap = {}
 	if i := find_rec(h, saved.id); i >= 0 {
 		h.cnt.child_cancels += 1
-		_ = child_event(h, &h.recs[i], Cancel_Event{})
+		_ = child_event(h, &h.recs[i], Cancel_Event{token=saved.token})
 	}
 }
 

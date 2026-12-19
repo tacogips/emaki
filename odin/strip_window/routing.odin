@@ -125,7 +125,8 @@ route_down :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 		return false
 	}
 	ev := Pointer_Event {
-		phase       = .Down,
+		token = p.token,
+		phase = .Down,
 		button      = p.button,
 		local       = {p.pos[0] - hit.rect.x, p.pos[1] - hit.rect.y},
 		window      = p.pos,
@@ -169,7 +170,8 @@ route_move :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 	}
 	b := h.recs[ri].placed.bounds
 	ev := Pointer_Event {
-		phase   = .Move,
+		token = h.child_cap.token,
+		phase = .Move,
 		button  = h.child_cap.button,
 		local   = {p.pos[0] - b.x, p.pos[1] - b.y},
 		window  = p.pos,
@@ -200,7 +202,8 @@ route_up :: proc(h: ^Host, p: Pointer_In, now: u64) -> bool {
 	}
 	b := h.recs[ri].placed.bounds
 	ev := Pointer_Event {
-		phase       = .Up,
+		token = held.token,
+		phase = .Up,
 		button      = p.button,
 		local       = {p.pos[0] - b.x, p.pos[1] - b.y},
 		window      = p.pos,

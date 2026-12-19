@@ -19,14 +19,28 @@ body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
 
 pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 	b := (^Pane_Box)(user)
-	if b == nil || b.host_id != id || b.dead {return {}}
+	if b == nil || b.host_id != id {return {}}
 	ws := b.ws
 	key := ws.dec_keys[b.spec_index]
-	if _, cancel := event.(sw.Cancel_Event); cancel {
-		cancel_capture(b)
+	if ev, cancel := event.(sw.Cancel_Event); cancel {
+		if !cancel_capture(b,ev.token) {return {}}
 		return {handled=true,damage=true,capture=.Release}
 	}
-	if ws.closed || dec.blocked(&ws.st) || !b.has_placement || !ws.st.active || !dec.mounted(&ws.st,key) {return {}}
+	call := &ws.pointer.call
+	pe, pointer := event.(sw.Pointer_Event)
+	up := pointer && pe.source == .Physical && pe.phase == .Up
+	if up {
+		if ws.app == nil || ws.app.host.child_cap.active || !ws.pointer.draining || call.phase != .Up || call.id != id || call.key != key ||
+		   pe.button != .Left || pe.token == 0 || pe.token != call.token {return {}}
+		fx := dec.apply(&ws.st,.terminalCallback,key,2,pe.token,call.interval)
+		if fx.terminal_delivery == 0 {return {}}
+		call.borrow = {key=key,token=pe.token,interval=call.interval,kind=2}
+		if fx.terminal_delivery == 3 || b.dead || ws.closed || !finite64(pe.window.x) || !finite64(pe.window.y) {
+			pane_cancel_local(b)
+			return {handled=true,damage=true,capture=.Release}
+		}
+	}
+	if b.dead || ws.closed || (!up && dec.blocked(&ws.st)) || !b.has_placement || !ws.st.active || !dec.mounted(&ws.st,key) {return {}}
 	switch ev in event {
 	case sw.Cancel_Event:
 	case sw.Pointer_Event:
@@ -44,17 +58,20 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 				if ev.phase != .Up || !b.synthetic {return {}}
 				b.synthetic = false
 			}
-		} else if ev.phase == .Down {
-			if ws.app == nil {return {}}
+		} else if !up {
+			if ws.app == nil || !ws.pointer.driving || call.phase != ev.phase || call.key != key ||
+			   call.id != id || call.token == 0 || call.token != ev.token || call.interval != ws.st.interval ||
+			   ev.button != .Left {return {capture=.Release}}
 			cap := ws.app.host.child_cap
-			if !cap.active || cap.id != id || cap.button != .Left || cap.token == 0 {return {}}
-			if ws.st.last_press == max(u64) {fail(ws,.Limit); return {}}
-			press := ws.st.last_press + 1
-			_ = dec.apply(&ws.st,.beginPress,0,0,press,0)
-			if dec.apply(&ws.st,.down,key,1,cap.token,press).delivered != key {return {}}
-		} else {
-			action := dec.Action.move if ev.phase == .Move else dec.Action.up
-			if dec.apply(&ws.st,action,key,0,ws.st.token,0).delivered != key {return {}}
+			if !cap.active || cap.id != id || cap.button != .Left || cap.token != ev.token {return {}}
+			if ev.phase == .Down {
+				if call.press == 0 || call.clip != b.body_clip || call.generation != ws.app.host.hits_gen ||
+				   !current_body(b,ev.window) {return {capture=.Release}}
+				if dec.apply(&ws.st,.down,key,1,ev.token,call.press).delivered != key {return {capture=.Release}}
+				call.borrow = {key=key,token=ev.token,interval=call.interval,kind=6}
+				b.capture_interval = call.interval
+				b.capture_token = ev.token
+			} else if dec.apply(&ws.st,.move,key,0,ev.token,0).delivered != key {return {}}
 		}
 		local := ev.window - [2]f64{b.body.x,b.body.y}
 		reply: sw.Reply
@@ -74,14 +91,16 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 			reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
 		}
 		if ev.source == .Physical && ev.phase == .Down {
-			a := ws.st.authorization
+			a := call.borrow
 			outcome: i128 = 3 if reply.capture == .Release else 2 if reply.capture == .Acquire else 1 if reply.handled else 0
 			effect := dec.apply(&ws.st,.downReply,key,outcome,a.token,a.interval)
 			if effect.offer_cleanup == key {pane_cancel_local(b)}
-			_ = dec.apply(&ws.st,.unwindCallback,key,1,a.token,a.interval)
-			if effect.acquired != key {reply.capture = .Release}
+			if effect.acquired != key {b.capture_token,reply.capture = 0,.Release}
 		} else if ev.phase == .Move && reply.capture == .Release {
-			_ = dec.apply(&ws.st,.moveReply,key,3,ws.st.token,0)
+			_ = dec.apply(&ws.st,.moveReply,key,3,ev.token,0)
+			b.capture_token = 0
+		} else if up {
+			b.capture_token = 0
 		}
 		return reply
 	case sw.Wheel_Event:
@@ -113,7 +132,8 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 		case .Diagram:
 			if ev.mods != {} || ev.is_repeat || ev.code != 49 && ev.code != 3 {return {}}
 			if !graph.layout(&b.graph,{b.body.w,b.body.h}) {return {}}
-			ok, changed := graph.event(&b.graph,di.Key_Event{cmd=.Space_Down if ev.code == 49 else .Fit})
+			if ev.code == 49 {return {handled=diagram_arm(b)}}
+			ok, changed := graph.event(&b.graph,di.Key_Event{cmd=.Fit})
 			return {handled=ok,damage=changed}
 		}
 	case sw.Text_Event:
@@ -163,7 +183,7 @@ diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event, local: [2]f64) -> sw
 	if ev.source != .Physical {return {}}
 	switch ev.phase {
 	case .Down:
-		if !b.graph.ctrl.space_held || ev.mods != {} {return {}}
+		if !b.space.active || b.space.pending != 0 || !b.graph.ctrl.space_held || ev.mods != {} {return {}}
 		ok, _ := graph.event(&b.graph,di.Pointer_Down{button=.Left,pos=local})
 		if !ok {return {}}
 		b.pan_token = di.controller_token(&b.graph.ctrl)
@@ -183,17 +203,38 @@ diagram_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event, local: [2]f64) -> sw
 
 // A lifecycle revocation already cleared held. Consume its exact callback
 // before running the child cancellation and retain the borrow until return.
-cancel_capture :: proc(b: ^Pane_Box) {
-	s := &b.ws.st
-	key := b.ws.dec_keys[b.spec_index]
+cancel_capture :: proc(b: ^Pane_Box, token: u64) -> bool {
+	ws := b.ws
+	s := &ws.st
+	key := ws.dec_keys[b.spec_index]
+	if token == 0 || b.capture_token != token || ws.app == nil || ws.app.host.child_cap.active || !ws.app.host.busy {return false}
+	interval := b.capture_interval
 	a := s.authorization
-	if a.kind == 7 && a.key == key {
-		fx := dec.apply(s,.terminalCallback,key,4,a.token,a.interval)
-		if fx.terminal_delivery != 3 {return}
+	if a.kind == 7 || a.kind == 2 || a.kind == 3 {
+		fx := dec.apply(s,.terminalCallback,key,4,token,interval)
+		if fx.terminal_delivery != 3 {return false}
+		b.capture_token = 0
 		pane_cancel_local(b)
-		_ = dec.apply(s,.unwindCallback,key,0,a.token,a.interval)
-	} else if s.held == key {
-		_ = dec.apply(s,.cancel,key,0,s.token,0)
-		pane_cancel_local(b)
+		if ws.pointer.draining && ws.pointer.call.id == b.host_id {
+			ws.pointer.call.borrow = {key=key,token=token,interval=interval,kind=a.kind}
+		} else if s.callback_borrow.kind == 7 {
+			unwind_callback(b,0,{key=key,token=token,interval=interval,kind=7})
+		}
+		return true
 	}
+	if s.offered == key && s.offer_token == token {
+		_ = dec.apply(s,.cancel,key,0,token,0)
+		return true
+	}
+	if s.held != key || s.token != token {return false}
+	_ = dec.apply(s,.cancel,key,0,token,0)
+	b.capture_token = 0
+	pane_cancel_local(b)
+	return true
+}
+
+unwind_callback :: proc(b: ^Pane_Box, down: i128, a: dec.Authority) {
+	record_release(b,dec.apply(&b.ws.st,.unwindCallback,a.key,down,a.token,a.interval))
+	service_space(b.ws)
+	service_retirement(b)
 }

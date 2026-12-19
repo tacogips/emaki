@@ -6,6 +6,7 @@ import "core:testing"
 import sw "../strip_window"
 import dec "./decision"
 import strip "../strip"
+import gtext "../../vendor/gekko/text"
 import drawing "../drawing"
 
 @(test)
@@ -40,28 +41,91 @@ stroke_and_cancel :: proc(t: ^testing.T) {
 	specs := [1]Pane_Spec{{kind=.Draw,title="Draw",width=strip.proportion(1,2)}}
 	if !testing.expect_value(t,init(&ws,{},specs[:]),Error.None) {return}
 	defer testing.expect_value(t,destroy(&ws),Error.None)
-	b := ws.boxes[0]
-	b.host_id = 7
-	pane_visibility(7,b,.Active)
-	pane_layout_cb(7,b,{bounds={150,20,500,360},clip={210,20,440,360},visible=true,tier=.Active,focused=true})
-	count := len(drawing.shapes(&b.doc))
 	app: sw.App
-	ws.app = &app
+	h := &app.host
+	env := sw.Env{text={make=test_text,destroy=test_drop_text}}
+	if !testing.expect_value(t,sw.host_init(h,env,strip_config()),sw.Host_Status.Ok) {return}
+	defer {
+		sw.host_close(h)
+		testing.expect(t,sw.host_destroy(h))
+		ws.attached,ws.app = false,nil
+	}
+	m := sw.Metrics_In{width=960,height=600,scale=1,pixel_w=960,pixel_h=600,revision=1}
+	sw.host_resize(h,m,0)
+	if !testing.expect_value(t,attach(&ws,&app,0),Error.None) {return}
+	b := ws.boxes[0]
+	h.recs[0].ops.draw = nil // real strip layout and input, no GPU needed
+	sw.host_focus(h,true,0)
+	ws.have_metrics = true
+	ws.frame = {valid=true,seq=1,slot=-1}
+	attempt,idx := sw.host_begin_attempt(h,0,1,m)
+	if !testing.expect(t,attempt == .Go) {return}
+	testing.expect(t,sw.host_encoded(h,idx))
+	sw.host_end_attempt(h,0)
+	sw.host_reconcile(h,1)
+	if h.lc.slots[idx].state == .Submitted {_ = sw.host_complete(h,idx,h.lc.slots[idx].inc,true)}
+	frame_end(&ws)
+	if !testing.expect(t,ws.published && b.has_placement) {return}
+	count := len(drawing.shapes(&b.doc))
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	hidden := pane_event(b.host_id,b,sw.Pointer_Event{phase=.Down,window={b.body_clip.x-1,at.y}})
+	testing.expect(t,!hidden.handled && ws.st.held == 0)
 	for pass in 0 ..< 2 {
-		app.host.child_cap = {active=true,id=7,button=.Left,token=u64(pass+1)}
-		hidden := pane_event(7,b,sw.Pointer_Event{phase=.Down,window={170,90}})
-		testing.expect(t,!hidden.handled && ws.st.held == 0)
-		reply := pane_event(7,b,sw.Pointer_Event{phase=.Down,window={240,90}})
-		testing.expect(t,reply.capture == .Acquire && ws.st.held == 1)
-		_ = pane_event(7,b,sw.Pointer_Event{phase=.Move,window={310,145}})
+		token := u64(pass+1)
+		if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=token,click_count=1},1+u64(pass)*3)) {return}
+		testing.expect(t,h.child_cap.active && ws.st.held == 1 && ws.st.token == token)
+		_ = route_pointer(&ws,{phase=.Move,pos=at+{70,55},any_button=true},2+u64(pass)*3)
 		if pass == 0 {
-			pane_visibility(7,b,.Offscreen)
-			pane_visibility(7,b,.Active)
-			_ = pane_event(7,b,sw.Pointer_Event{phase=.Up,window={340,180}})
-			testing.expect(t,len(drawing.shapes(&b.doc)) == count && ws.st.held == 0)
+			pane_visibility(b.host_id,b,.Offscreen)
+			testing.expect(t,ws.st.authorization.kind == 7 && ws.st.held == 0)
+			drain_pointer(&ws,3)
+			testing.expect(t,!h.child_cap.active && !ws.failed)
+			pane_visibility(b.host_id,b,.Active)
+			_ = route_pointer(&ws,{phase=.Up,pos=at+{100,90}},4)
+			testing.expect(t,len(drawing.shapes(&b.doc)) == count && ws.st.authorization.kind == 0)
 		} else {
-			_ = pane_event(7,b,sw.Pointer_Event{phase=.Up,window={340,180}})
-			testing.expect(t,len(drawing.shapes(&b.doc)) == count+1 && ws.st.held == 0)
+			testing.expect(t,sw.host_enter(h))
+			_ = pane_event(b.host_id,b,sw.Cancel_Event{token=1})
+			_ = pane_event(b.host_id,b,sw.Pointer_Event{phase=.Up,token=1,window=at})
+			testing.expect(t,ws.st.held == 1 && ws.st.token == token)
+			_ = route_pointer(&ws,{phase=.Up,pos=at+{100,90}},5)
+			_ = route_pointer(&ws,{phase=.Up,pos=at},6)
+			testing.expect(t,ws.st.count == 1 && ws.pointer.ups[0].pos == at+{100,90} && h.pend_up == nil)
+			sw.host_leave(h,6)
+			drain_pointer(&ws,6)
+			testing.expect(t,len(drawing.shapes(&b.doc)) == count+1 && ws.st.held == 0 && !ws.failed)
 		}
 	}
+	// A loss wins before the primary Up. Every raw button still owes
+	// one controller receipt, even though buttons 3..63 share a category.
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=3,click_count=1},7)) {return}
+	testing.expect(t,sw.host_enter(h))
+	queue_terminal(&ws,{},-1,true)
+	for raw in 0 ..< 64 {
+		p := sw.Pointer_In{phase=.Up,button=auto_cast min(3,raw),pos={f64(raw)+1,20}}
+		queue_terminal(&ws,p,raw,false)
+		queue_terminal(&ws,{phase=.Up,pos=at},raw,false)
+	}
+	testing.expect(t,ws.st.count == 65 && ws.st.queue[0].kind == 3)
+	for raw in 0 ..< 64 {
+		testing.expect(t,ws.st.queue[raw+1].button == u64(raw) && ws.pointer.ups[raw].pos.x == f64(raw)+1)
+	}
+	before := h.cnt.inputs
+	sw.host_leave(h,8)
+	drain_pointer(&ws,8)
+	testing.expect(t,h.cnt.inputs == before+64 && ws.st.count == 0 && !h.child_cap.active)
+	testing.expect(t,len(drawing.shapes(&b.doc)) == count+1 && !ws.failed)
+	// Withholding the real Up callback expires the scope and aborts the stroke.
+	if !testing.expect(t,route_pointer(&ws,{phase=.Down,pos=at,token=4,click_count=1},9)) {return}
+	h.recs[0].ops.event = nil
+	_ = route_pointer(&ws,{phase=.Up,pos=at+{100,90}},10)
+	testing.expect(t,ws.failed && ws.first_err == .Component && ws.st.stopped)
+	testing.expect(t,ws.st.callback_borrow.kind == 0 && ws.st.authorization.kind == 0)
+	testing.expect(t,len(drawing.shapes(&b.doc)) == count+1)
 }
+
+test_text :: proc(_: rawptr, _: string, _: f64, _: [4]f32, _: [2]f64) -> (sw.Text_Made,bool) {
+	return {sprite={ready=true},bytes=64,ascent=10,descent=3,advance=7},true
+}
+
+test_drop_text :: proc(_: rawptr, _: ^gtext.Sprite) {}
