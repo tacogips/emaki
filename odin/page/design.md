@@ -48,7 +48,7 @@ explicit and clamp only the high edge. Validate separately when bounds matter.
 ## Embed grammar and resolution
 
 Use tagged `PdfEmbedSpec` variants Page(src, page, optional crop) and
-Book(src, PageSel, EmbedView). Preserve case-sensitive strings exactly.
+Book(src, PageSel, EmbedView, optional crop). Preserve case-sensitive strings exactly.
 Split once at the first `#`. Require nonempty src, with no trimming, URL
 decoding, suffix check or path rewriting. A present fragment must be nonempty.
 Scan all `&` parts including empty ones, splitting each at its first `=`.
@@ -58,12 +58,12 @@ duplicates, malformed tails and extraneous fields in any order.
 | Kind | Required | Optional | Defaults |
 | --- | --- | --- | --- |
 | `pdf-page` | `page=N` | `crop=x0,y0,x1,y1` | absent crop |
-| `pdf-book` | `pages=all` or `pages=A-B` if fragment present | `view=reader` or `view=catalog` | All and Reader without fragment, Reader without view |
+| `pdf-book` | `pages=all` or `pages=A-B` if fragment present | `view=reader` or `view=catalog`, optional `crop=x0,y0,x1,y1` | All and Reader without fragment, Reader without view |
 
 N, A and B are positive decimal u32. Allow leading zeros and one leading
 `+` on each integer. Check before multiply-add, require ASCII digits and
 A ≤ B. Reject whitespace, prefixes, separators and trailing junk. Split the
-range on the first hyphen. A view alone is invalid. Parse exactly four crop
+range on the first hyphen. A view or crop alone is invalid. A book crop applies to each selected page independently. Parse exactly four crop
 components into fixed storage. Match Rust f64 decimal syntax including signs,
 `.5`, `1.`, and signed exponents, requiring full consumption. Reject hex,
 underscores, whitespace, nonfinite values and overflow to infinity. Test

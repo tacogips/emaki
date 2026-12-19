@@ -6,7 +6,7 @@
 //                                 at most once; empty parts, missing '=' and unknown keys fail
 //
 //   pdf-page   page=N [crop=x0,y0,x1,y1]
-//   pdf-book   pages=all | pages=A-B  [view=reader|view=catalog]
+//   pdf-book   pages=all | pages=A-B  [view=reader|view=catalog] [crop=x0,y0,x1,y1]
 //              without a fragment: pages=All, view=Reader. A view alone is invalid.
 //
 // N, A, B are positive decimal u32 (leading zeros and one leading '+' allowed, overflow and
@@ -54,6 +54,7 @@ Pdf_Embed_Book :: struct {
 	src:   string, // owned
 	pages: Page_Sel,
 	view:  Embed_View,
+	crop:  Maybe(Norm_Rect), // same normalized region on each selected page
 }
 
 Pdf_Embed_Body :: union {
@@ -208,60 +209,52 @@ pdf_embed_spec_parse :: proc(kind: Embed_Kind, input: string, allocator := conte
 				return {}, .Invalid, .None
 			}
 
-			switch kind {
-			case .Pdf_Page:
-				switch key {
-				case "page":
-					if page_seen {
-						return {}, .Invalid, .None
-					}
-					page_seen = true
-					n, n_ok := parse_pos_u32(val)
-					if !n_ok {
-						return {}, .Invalid, .None
-					}
-					page_no = n
-				case "crop":
-					if crop_seen {
-						return {}, .Invalid, .None
-					}
-					crop_seen = true
-					rect, rect_ok := parse_crop(val)
-					if !rect_ok {
-						return {}, .Invalid, .None
-					}
-					crop = rect
+			switch key {
+			case "crop":
+				if crop_seen {
+					return {}, .Invalid, .None
+				}
+				crop_seen = true
+				rect, rect_ok := parse_crop(val)
+				if !rect_ok {
+					return {}, .Invalid, .None
+				}
+				crop = rect
+			case "page":
+				if kind != .Pdf_Page || page_seen {
+					return {}, .Invalid, .None
+				}
+				page_seen = true
+				n, n_ok := parse_pos_u32(val)
+				if !n_ok {
+					return {}, .Invalid, .None
+				}
+				page_no = n
+			case "pages":
+				if kind != .Pdf_Book || pages_seen {
+					return {}, .Invalid, .None
+				}
+				pages_seen = true
+				sel, sel_ok := parse_page_sel(val)
+				if !sel_ok {
+					return {}, .Invalid, .None
+				}
+				pages = sel
+			case "view":
+				if kind != .Pdf_Book || view_seen {
+					return {}, .Invalid, .None
+				}
+				view_seen = true
+				switch val {
+				case "reader":
+					view = .Reader
+				case "catalog":
+					view = .Catalog
 				case:
 					return {}, .Invalid, .None
 				}
-			case .Pdf_Book:
-				switch key {
-				case "pages":
-					if pages_seen {
-						return {}, .Invalid, .None
-					}
-					pages_seen = true
-					sel, sel_ok := parse_page_sel(val)
-					if !sel_ok {
-						return {}, .Invalid, .None
-					}
-					pages = sel
-				case "view":
-					if view_seen {
-						return {}, .Invalid, .None
-					}
-					view_seen = true
-					switch val {
-					case "reader":
-						view = .Reader
-					case "catalog":
-						view = .Catalog
-					case:
-						return {}, .Invalid, .None
-					}
-				case:
-					return {}, .Invalid, .None
-				}
+			case:
+				return {}, .Invalid, .None
 			}
 
 			if final {
@@ -291,7 +284,7 @@ pdf_embed_spec_parse :: proc(kind: Embed_Kind, input: string, allocator := conte
 	case .Pdf_Page:
 		spec.body = Pdf_Embed_Page{src = owned, page = page_no, crop = crop}
 	case .Pdf_Book:
-		spec.body = Pdf_Embed_Book{src = owned, pages = pages, view = view}
+		spec.body = Pdf_Embed_Book{src = owned, pages = pages, view = view, crop = crop}
 	}
 	return spec, .None, .None
 }

@@ -24,6 +24,8 @@ md_table := [?]Md_Case {
 		{"spec example", "日\r\n![[a.pdf]]\n![[b.PDF#page=2]]", "日\r\n￼\n￼", {5, 9}},
 		{"japanese", "日本語\n![[資料/ファイル.pdf#page=2]]\n終", "日本語\n￼\n終", {10}},
 		{"crop before page", "![[a.pdf#crop=0,0,0.5,0.5&page=2]]", "￼", {0}},
+		{"cropped book", "![[a.pdf#crop=0,0,1,0.5&pages=2-3]]", "\uFFFC", {0}},
+		{"empty book crop", "![[a.pdf#pages=all&crop=0,0,0,1]]", "![[a.pdf#pages=all&crop=0,0,0,1]]", {}},
 		{"book catalog", "![[a.pdf#pages=all&view=catalog]]", "￼", {0}},
 		{"book range", "x\n![[a.pdf#pages=2-3]]\n", "x\n￼\n", {2}},
 		{"mixed endings", "a\n![[a.pdf]]\r\nb\r\n![[b.pdf]]", "a\n￼\r\nb\r\n￼", {2, 10}},

@@ -725,3 +725,26 @@ pdf_provider_reentry_is_busy_during_acquire_and_drop :: proc(t: ^testing.T) {
 	testing.expect_value(t, g.fx.nested_other, 0)
 	pdf_rig_free(t, &g)
 }
+
+@(test)
+book_crop_is_applied_to_each_selected_page :: proc(t: ^testing.T) {
+	g: Pdf_Rig
+	pdf_rig_init(t, &g, 4)
+	defer pdf_rig_free(t, &g)
+	k := pdf_report(&g, "pdf-book", "doc.pdf#crop=0.25,0.375,0.75,0.625&pages=2-3&view=catalog")
+	for local in 0 ..< u64(2) {
+		res, err := pdf_render(&g, k, 4, 3, local)
+		if !testing.expect_value(t, err, Error.None) {return}
+		defer result_destroy(&res)
+		testing.expect_value(t, res.pdf.index, local + 1)
+		testing.expect_value(t, res.pdf.view, page.Embed_View.Catalog)
+		testing.expect(t, res.pdf.cropped)
+		testing.expect_value(t, res.pdf.crop, page.Px_Rect{1, 1, 3, 2})
+		if !testing.expect(t, res.pdf.bitmap.width == 2 && res.pdf.bitmap.height == 1) {return}
+		testing.expect_value(t, px(res.pdf.bitmap, 0, 0), [4]u8{1, 1, u8(local+1), 255})
+		testing.expect_value(t, px(res.pdf.bitmap, 1, 0), [4]u8{2, 1, u8(local+1), 255})
+	}
+	testing.expect_value(t, g.fx.acquires, 1)
+	_, err := pdf_render(&g, k, 4, 3, 2)
+	testing.expect_value(t, err, Error.Out_Of_Range)
+}

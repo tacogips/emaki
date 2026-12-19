@@ -140,6 +140,7 @@ pdf_mount :: proc(user: rawptr, ctx: Context, allocator: runtime.Allocator) -> (
 	case page.Pdf_Embed_Book:
 		slot.kind = .Pdf_Book
 		slot.view = b.view
+		slot.crop = b.crop
 	case nil:
 	}
 	return slot, .None

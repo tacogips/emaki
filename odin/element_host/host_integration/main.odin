@@ -536,6 +536,35 @@ run :: proc() {
 		}
 	}
 
+	// Reuse the same mounted book for both local indices. Sample the
+	// asymmetric upper-right quadrant of each real PDF page.
+	{
+		before := failures
+		book := [1]eh.Key{{93, "pdf-book", "pages.pdf#pages=2-3&crop=0.5,0,1,0.5"}}
+		expect(eh.report(&reg, h2, 2, book[:]) == .None, "report cropped book")
+		for scale in 1 ..= 2 {
+			w, hgt := u32(600*scale), u32(480*scale)
+			for local in 0 ..< u64(2) {
+				res, err := render_key(&reg, h2, 2, book[0], w, hgt, local)
+				defer eh.result_destroy(&res)
+				expect(err == .None && res.tag == .Pdf, "book crop render")
+				if err != .None || res.tag != .Pdf {continue}
+				expect(res.pdf.index == local+1 && res.pdf.cropped, "book crop page")
+				expect(res.pdf.crop == page.Px_Rect{w/2, 0, w, hgt/2}, "book crop rectangle")
+				expect(res.pdf.bitmap.width == w/2 && res.pdf.bitmap.height == hgt/2, "book crop dimensions")
+				if local == 0 {
+					expect_px(res.pdf.bitmap, 0.5, 0.5, YELLOW, "cropped second page")
+				} else {
+					expect_px(res.pdf.bitmap, 0.2, 0.1, MAGENTA, "cropped third page strip")
+					expect_px(res.pdf.bitmap, 0.2, 0.8, WHITE, "cropped third page body")
+				}
+			}
+		}
+		if failures == before {
+			fmt.println("real_pdf cropped book ok")
+		}
+	}
+
 	expect(eh.report(&reg, h, 2, nil) == .None, "empty replacement")
 	expect(eh.release(&reg, h) == .None, "release first host")
 	expect(eh.release(&reg, h2) == .None, "release second host")
