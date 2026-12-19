@@ -71,7 +71,8 @@ This waits for the job lock. Use the same checkout and original definitions.
 The runner checks the local Riela execution lock before querying session
 status. It waits during active execution, suspension and transient status
 failures. A stale running session must be unowned on two consecutive checks.
-Cancellation stops that job. Failed or incomplete results restart at Sol
+An empty or interrupted first event can restart at design revision only
+when the launcher recorded the child exit. Cancellation stops that job. Failed or incomplete results restart at Sol
 design revision or review, with delays from 15 seconds to five minutes.
 Fresh verification and approval are mandatory for every replacement session.
 A changed checkout, invalid definition or mismatched session requires inspection.

@@ -15,7 +15,13 @@ def session(name, attempt, cwd):
         context = records.readline()
     if not start and (attempt / 'exit').exists():
         return None  # launcher reaped the child before Riela emitted a session
-    first = json.loads(start)
+    try:
+        first = json.loads(start)
+    except (UnicodeError, json.JSONDecodeError):
+        # Only the launcher can attest that the writer actually exited.
+        if not start.endswith(b'\n') and (attempt / 'exit').is_file():
+            return None
+        raise
     sid = first.get('sessionId')
     if (first.get('type') != 'session_started' or first.get('workflowId') != name
             or not isinstance(sid, str) or not re.fullmatch(re.escape(name) + r'-session-[0-9]+', sid)):

@@ -59,6 +59,17 @@ class Reconcile(unittest.TestCase):
             with self.assertRaises(ValueError):
                 recovery.inspect(*args)
 
+    def test_torn_first_event_requires_reaped_writer(self):
+        args = self.name, self.job, self.cwd, {}
+        self.log.write_bytes(b'{"type":"session_started","note":"\xe3')
+        with self.assertRaises(UnicodeError):
+            recovery.next_entry(*args)
+        (self.job / "exit").write_text("-9")
+        self.assertEqual(recovery.next_entry(*args), "design-revision")
+        self.log.write_bytes(b'{"type":\n')
+        with self.assertRaises(ValueError):
+            recovery.next_entry(*args)
+
     def test_wait_and_cancel(self):
         args = self.name, self.job, self.cwd, {}
         states = [('running', 'review'), ('owned', None), ('unknown', None),
