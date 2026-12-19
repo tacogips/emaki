@@ -34,6 +34,24 @@ theorem new_request_invalidates (encoded active requested : Nat) (sameKeys : Boo
     ¬ current encoded active (requested + 1) sameKeys := by
   unfold current at *
   omega
+
+-- A candidate is still private until both its committed document and
+-- ordered media keys agree with the source observed at publication.
+def publishable (ticketRev committedRev encoded active requested : Nat)
+    (sameKeys : Bool) : Prop :=
+  ticketRev = committedRev ∧ current encoded active requested sameKeys
+
+theorem publication_rejects_change (ticketRev committedRev encoded active requested : Nat)
+    (sameKeys : Bool)
+    (changed : ticketRev ≠ committedRev ∨ encoded ≠ active ∨ active ≠ requested ∨ sameKeys = false) :
+    ¬ publishable ticketRev committedRev encoded active requested sameKeys := by
+  rintro ⟨r, e, a, k⟩
+  simp [r, e, a, k] at changed
+
+theorem unchanged_publishable (rev epoch : Nat) :
+    publishable rev rev epoch epoch epoch true := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
 inductive Attempt where
   | stale | abandon | confirm | tick
   deriving DecidableEq

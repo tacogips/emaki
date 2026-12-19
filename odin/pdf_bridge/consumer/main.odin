@@ -552,6 +552,7 @@ main :: proc() {
 	drop_panel(c.p1)
 	exercise_window(provider,md1)
 	exercise_window(provider,md1,.Exhaust)
+	exercise_window(provider,"candidate text",.Late)
 	exercise_window(provider,"Intro\n![[missing.pdf#page=1]]\n![[corrupt.pdf#page=1]]\n![[pages.pdf#page=1]]\n",.Resources)
 	exercise_window(provider,"Intro\n![[pages.pdf#page=1]]\n![[no-memory.pdf#page=1]]\n",.Allocation)
 	check(&c, rp.painter_destroy(&c.painter) == .None, "painter destroy")

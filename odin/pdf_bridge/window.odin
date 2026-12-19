@@ -15,6 +15,7 @@ Window_Sources :: struct {
 	activate: proc(user: rawptr, epoch: u64),
 	requested, failed_epoch: u64,
 	last_error: Error,
+	last_encode: Stats, // Snapshot of the most recent encode attempt, including failures.
 	bound, busy, frozen, quarantined: bool,
 }
 
@@ -108,7 +109,11 @@ same_document :: proc(a: ^Adapter,p: ^re.Panel) -> bool {
 adapter_current :: proc(user: rawptr,p: ^re.Panel,t: re.Layer_Ticket) -> bool {
 	a := (^Adapter)(user)
 	rev,ok := dec.committed(&a.b.dec)
-	return ok && rev == t.revision && source_current(a.sources,a.epoch,t.epoch) && same_document(a,p)
+	return ok && ticket_current(a.sources,a.epoch,rev,t,same_document(a,p))
+}
+
+ticket_current :: proc(s: ^Window_Sources, active, committed: u64, t: re.Layer_Ticket, same_keys: bool) -> bool {
+	return t.revision == committed && source_current(s,active,t.epoch) && same_keys
 }
 
 @(private)
@@ -126,7 +131,8 @@ adapter_encode :: proc(user: rawptr,p: ^re.Panel,painter: ^rp.Painter,cmd: ^gpu.
 		if rev == max(u64) {return {err=.Overflow}}
 		rev += 1
 	}
-	f,g,_,e := encode_impl(&a.b,p,rev,painter,cmd,pass,logical,fallback,nil,a)
+	f,g,diag,e := encode_impl(&a.b,p,rev,painter,cmd,pass,logical,fallback,nil,a)
+	if s != nil {s.last_encode = diag}
 	return {frame=f,generation=g,ticket={rev,a.epoch},err=editor_error(e),debt=a.debt,
 	        park=s != nil && s.failed_epoch == s.requested}
 }

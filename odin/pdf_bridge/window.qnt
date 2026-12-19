@@ -16,7 +16,8 @@ module window {
   }
   action send(k: str): bool = {
     val superseded = k == "during" and phase == 0
-    val exhausted = superseded and spent
+    val invalid = superseded or ((k == "keys" or k == "revision") and phase == 0)
+    val exhausted = invalid and spent
     val begin = k == "draw" and phase == 0
     val submit = k == "submit" and phase == 1
     val abandon = k == "abandon" and phase == 1
@@ -25,7 +26,7 @@ module window {
     val tick = k == "tick"
     all {
       op' = k,
-      spent' = if (done or submit) false else spent or superseded,
+      spent' = if (done or submit) false else spent or invalid,
       stopped' = (stopped or exhausted),
       wanted' = wanted + (if (k == "request" or superseded) 1 else 0),
       captured' = if (begin) wanted else captured,
@@ -33,18 +34,25 @@ module window {
       pins' = pins + (if (begin) 1 else 0),
       released' = released + (if (done or abandon) 1 else 0),
       ack' = (done and not(stale)),
-      deferred' = if (exhausted) false else if (tick) phase != 0 else superseded or deferred or stale or (k == "draw" and phase != 0),
+      deferred' = if (exhausted) false else if (tick) phase != 0 else invalid or deferred or stale or (k == "draw" and phase != 0),
       wake' = (tick and phase == 0)
     }
   }
   action step = {
-    nondet k = Set("during","draw","submit","complete","abandon","request","tick","late").oneOf()
+    nondet k = Set("during","keys","revision","draw","submit","complete","abandon","request","tick","late").oneOf()
     send(if (stopped) "halt" else k)
   }
   val safe = pins - released == (if (phase == 0) 0 else 1)
     and (ack implies (captured == wanted and phase == 0))
     and (wake implies phase == 0)
     and (stopped implies (spent and phase == 0 and not(wake) and not(deferred)))
+  run publicationTest = init.then(send("keys"))
+    .expect(safe and spent and deferred and pins == 0 and wanted == 1)
+    .then(send("tick")).expect(wake)
+    .then(send("draw")).then(send("submit")).then(send("complete"))
+    .expect(safe and ack and not(spent) and pins == 1 and released == 1)
+    .then(send("revision")).expect(deferred and spent and not(ack))
+    .then(send("keys")).expect(safe and stopped and pins == 1 and wanted == 1)
   run exhaustedTest = init.then(send("during")).then(send("tick")).expect(wake and spent)
     .then(send("draw")).then(send("abandon")).then(send("during")).expect(stopped and safe)
   run resetTest = init.then(send("during")).then(send("draw")).then(send("complete"))

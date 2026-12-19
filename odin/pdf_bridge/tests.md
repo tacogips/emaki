@@ -36,3 +36,19 @@ loop and uses the actual service timer for the retry. It checks PDF color,
 changed text pixels, submitted command counts and balanced provider leases
 after both normal and rejected draws. The test does not exercise physical
 keyboard input or desktop compositing.
+
+The publication test checks the document revision, active and requested
+source epochs and ordered keys before publishing the painter handle. Lean
+proves that a mismatch prevents publication. Quint replays key changes and
+revision changes at constant source epoch through the Odin predicate and
+slot cancellation path. The Metal fixture also invalidates a real encoded
+handle at the last host check. It requires zero submissions, retained damage,
+one timer wake and a successful replacement frame.
+
+The editable window fixture selects the first letter by pointer drag,
+replaces the selection through the host's bound text session and moves
+the viewport eight points in each direction. It compares unselected glyph
+pixels before and after the edit and again after returning to the original
+scroll position. The PDF must follow the viewport without changing lease,
+raster, upload or release counts. These checks run with a scripted display
+loop and real Metal command buffers.

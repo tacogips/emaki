@@ -737,6 +737,13 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		err = .GPU
 	}
 	h.parked = encoded.park
+	// A layer can be invalidated while encoding. The handle is still
+	// unsubmitted here. Abort it before publishing any completion slot.
+	if err == .None && !encoded.park && .Layer in h.up &&
+	   !h.layer.current(h.layer.user,h.panel,encoded.ticket) {
+		abort_slot(h,frame)
+		err = .Paint if h.leaked else .Stale
+	}
 	if encoded.park && !encoded.debt {
 		blk->release()
 		frames_cancel(&h.frames,idx)
@@ -1453,4 +1460,17 @@ install_class :: proc(cls: NS.Class) -> bool {
 	loc.ready = true
 	saved = loc
 	return true
+}
+
+// Exercise the bound text session on a scripted backend without an AppKit
+// view. The caller owns the window loop, just as for window_deliver_scroll.
+offscreen_insert :: proc(w: ^window.Window, payload: string) -> bool {
+	if w == nil || w.stopped || w.hooks.draw != host_draw || w.user == nil {return false}
+	h := (^Host)(w.user)
+	if h.win != w || !h.offscreen || h.busy || h.failed || .Bridge not_in h.up ||
+	   .Session in h.up || h.bridge.in_delivery || h.session != nil {return false}
+	if bridge_sync(&h.bridge) != .None {return false}
+	e,r := bridge_insert(&h.bridge,payload,ime.MISSING)
+	after_native(h,r)
+	return e == .None && r.changed && r.err == .None && !h.failed
 }
