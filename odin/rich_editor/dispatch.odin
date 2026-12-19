@@ -176,6 +176,7 @@ merge :: proc(a, b: Error) -> Error {
 @(private)
 format_selection :: proc(p: ^Panel, style: rc.Inline_Style, r: ^Result) {
 	r.handled = true
+	if p.source_mode {return}
 	if !resolve_composition(p, r) {return}
 	applied, err := rc.toggle_style(&p.cmds, style)
 	r.changed |= applied
@@ -351,6 +352,12 @@ key_event :: proc(p: ^Panel, ev: Event, clip: Clipboard, r: ^Result) {
 	if p.comp.active && key == "escape" && !cmd && !ctrl && !alt {
 		r.handled = true
 		ime_cancel(p, r)
+		return
+	}
+	if p.source_mode && cmd && (key == "s" || key == "enter") {
+		if ctrl || alt || shift {return}
+		r.handled = true
+		r.submitted = !p.comp.active
 		return
 	}
 	if cmd && key == "enter" {

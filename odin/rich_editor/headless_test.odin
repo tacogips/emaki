@@ -605,3 +605,34 @@ format_keys_preserve_directed_selection :: proc(tt: ^testing.T) {
 	}
 	testing.expect_value(tt, panel_text(&f), "a日本😀z")
 }
+
+@(test)
+source_save_respects_focus_and_composition :: proc(tt:^testing.T) {
+	style,ok := test_style(tt)
+	if !ok {return}
+	p: Panel
+	if !testing.expect_value(tt,init_source(&p,"本文",style),Error.None) {return}
+	defer destroy(&p)
+	save := key("s",{.Command})
+	testing.expect(tt,!dispatch(&p,save).handled)
+	testing.expect_value(tt,configure(&p,test_viewport(1),style).err,Error.None)
+	for name in ([2]string{"s","enter"}) {
+		r := dispatch(&p,key(name,{.Command}))
+		testing.expect(tt,r.handled && r.submitted && !r.changed)
+		testing.expect(tt,!dispatch(&p,key(name,{.Command,.Shift})).handled)
+	}
+	_ = dispatch(&p,key("a",{.Command}))
+	for name in ([3]string{"b","i","u"}) {
+		r := dispatch(&p,key(name,{.Command}))
+		testing.expect(tt,r.handled && !r.changed && !r.submitted)
+	}
+	testing.expect(tt,len(rc.spans(&p.cmds)) == 0)
+	_ = dispatch(&p,{kind=.Mark,text="かな"})
+	for name in ([2]string{"s","enter"}) {
+		r := dispatch(&p,key(name,{.Command}))
+		testing.expect(tt,r.handled && !r.submitted && marked_range(&p).present)
+	}
+	testing.expect_value(tt,rc.text(&p.cmds),"本文")
+	_ = dispatch(&p,key("escape"))
+	testing.expect(tt,dispatch(&p,save).submitted)
+}

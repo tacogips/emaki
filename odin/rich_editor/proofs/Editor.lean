@@ -551,3 +551,18 @@ theorem u2b_append (pre ws : Scalars) (hp : Pos pre) :
     omega
 
 end Emaki.Editor
+
+namespace Emaki.Source
+-- Only a focused, settled source buffer can request persistence.
+def request (focused marked command extra saveKey : Bool) : Bool :=
+  focused && !marked && command && !extra && saveKey
+
+theorem request_iff (f m c x k : Bool) :
+    request f m c x k = true ↔
+      f = true ∧ m = false ∧ c = true ∧ x = false ∧ k = true := by
+  simp [request, and_assoc]
+
+theorem preview_never_saved (f c x k : Bool) :
+    request f true c x k = false := by
+  simp [request]
+end Emaki.Source

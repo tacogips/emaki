@@ -142,6 +142,7 @@ Panel :: struct {
 	busy:          int,
 	adapters:      int, // active window adapters (and their callbacks): destroy refuses while > 0
 	reading:       bool,
+	source_mode:   bool, // plain source with an explicit save shortcut
 	media_observer: Media_Observer,
 	media_encode: Media_Encode,
 	media_attached: bool,
@@ -173,6 +174,15 @@ Panel :: struct {
 
 // ---------------------------------------------------------------------------
 // Lifetime
+
+// Source editors persist UTF-8 only. Suppress formatting commands that
+// cannot survive a reopen, and submit on Command-S or Command-Return.
+// The client owns persistence and decides how to report a failed save.
+init_source :: proc(p: ^Panel, text: string, style: Style, allocator := context.allocator) -> Error {
+	if e := init(p,text,nil,style,allocator); e != .None {return e}
+	p.source_mode = true
+	return .None
+}
 
 init :: proc(p: ^Panel, text: string, store: ^rich.Rich_Store, style: Style, allocator := context.allocator) -> Error {
 	if p == nil || p.ready || allocator.procedure == nil {

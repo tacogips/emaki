@@ -170,3 +170,13 @@ that encoding without changing selection, history or layout generation.
 An active composition or reentrant edit returns Busy. A rejected call or a
 codec error leaves the last successful encoding intact. Loading a document
 requires a detached panel. See the [macOS example](../../examples/rich_editor/README.md).
+
+### Plain source shortcut policy
+
+Use `init_source` for a UTF-8 source window. It creates a text-only panel
+and consumes inline formatting commands without creating unsavable styles.
+Command-S and Command-Return send a single `Result.submitted` notification
+when the panel has focus and no marked text. During composition these
+shortcuts are consumed without committing or cancelling the preview.
+Modified variants pass through. The client owns storage and conflict
+handling. Ordinary rich panels retain their existing shortcuts.
