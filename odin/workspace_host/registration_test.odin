@@ -707,3 +707,59 @@ document_revocation_requires_preparation :: proc(t: ^testing.T) {
 	ws.pointer.prepared = h.cancel_returned
 	drain_pointer(&ws, 4)
 }
+
+// A synthetic Down must remain staged until the matching Up has been
+// validated against the same current workspace publication.
+@(test)
+synthetic_down_does_not_open_document_drag :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	b := ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	app.host.replay.target = b.host_id
+	app.host.replay.up.pos = {f32(at.x),f32(at.y)}
+	app.host.replay.up.button = .Left
+	_ = pane_event(b.host_id,b,sw.Pointer_Event{phase=.Down,source=.Synthetic,button=.Left,window=at})
+	testing.expect(t,!b.doc_drag, "synthetic Down must not reach the component before pair validation")
+}
+
+// An invalid replay endpoint must not disturb an independently owned press.
+@(test)
+synthetic_invalid_endpoint_preserves_physical_capture :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t, &ws, &app)
+	if !pointer_fixture(t, &ws, &app, .Document) {return}
+	b := ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30, b.body_clip.y+16}
+	if !testing.expect(t, route_pointer(&ws, {phase=.Down, pos=at, token=1, click_count=1}, 1)) {return}
+	cap := app.host.child_cap
+	a := ws.st.authorization
+	app.host.replay.target = b.host_id
+	app.host.replay.up.pos = {f32(b.body_clip.x-1), f32(b.body_clip.y-1)}
+	app.host.replay.up.button = .Left
+	_ = pane_event(b.host_id, b, sw.Pointer_Event{phase=.Down, source=.Synthetic, button=.Left, window=at})
+	testing.expect(t, app.host.child_cap == cap && ws.st.authorization == a && b.doc_drag,
+		"invalid synthetic pair must preserve the physical owner and gesture")
+	_ = route_pointer(&ws, {phase=.Up, pos=at, token=1, click_count=1}, 2)
+}
+
+// A Down from an earlier replay must not be paired with a later Up.
+@(test)
+synthetic_stale_replay_does_not_open_document_drag :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t, &ws, &app)
+	if !pointer_fixture(t, &ws, &app, .Document) {return}
+	b := ws.boxes[0]
+	at := [2]f64{b.body_clip.x+30, b.body_clip.y+16}
+	app.host.replay.target = b.host_id
+	app.host.replay.up.pos = {f32(at.x), f32(at.y)}
+	app.host.replay.up.button = .Left
+	_ = pane_event(b.host_id, b, sw.Pointer_Event{phase=.Down, source=.Synthetic, button=.Left, window=at})
+	app.host.cnt.replays += 1
+	_ = pane_event(b.host_id, b, sw.Pointer_Event{phase=.Up, source=.Synthetic, button=.Left, window=at})
+	testing.expect(t, !b.doc_drag && !b.synthetic, "stale replay must consume staging without delivering the pair")
+}

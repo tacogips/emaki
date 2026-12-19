@@ -64,6 +64,8 @@ Ticket_Slot :: struct {
 
 Pane_Box :: struct {
 	synthetic: bool,
+	synthetic_down: sw.Pointer_Event,
+	synthetic_replay: int,
 	ws:         ^Workspace,
 	spec_index: int,
 	kind:       Kind,

@@ -72,16 +72,25 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if ev.phase == .Down && (ev.button != .Left || !body_hit(b,ev.window)) {return {}}
 		if ev.source == .Synthetic {
 			if ws.app == nil {return {}}
+			h := &ws.app.host
 			if ev.phase == .Down {
-				pair := ws.app.host.replay
-				end := [2]f64{f64(pair.up.pos.x), f64(pair.up.pos.y)}
-				if pair.target != id || !body_hit(b,end) || pair.up.button != .Left {return {}}
-				b.synthetic = dec.apply(&ws.st,.synthetic,key,1,0,3).pair == key
-				if !b.synthetic {return {}}
-			} else {
-				if ev.phase != .Up || !b.synthetic {return {}}
-				b.synthetic = false
+				b.synthetic = true
+				b.synthetic_down = ev
+				b.synthetic_replay = h.cnt.replays
+				return {}
 			}
+			down := b.synthetic_down
+			staged := b.synthetic && b.synthetic_replay == h.cnt.replays
+			b.synthetic = false
+			if ev.phase != .Up || !staged || h.replay.target != id ||
+			   down.button != .Left || ev.button != .Left ||
+			   (h.child_cap.active && h.child_cap.id == id) ||
+			   !current_body(b,down.window) || !current_body(b,ev.window) {return {}}
+			if dec.apply(&ws.st,.synthetic,key,1,0,3).pair != key {return {}}
+			first := component_pointer(b,down)
+			if !first.handled {return {}}
+			second := component_pointer(b,ev)
+			return {handled=first.handled || second.handled,damage=first.damage || second.damage}
 		} else if !up {
 			if ws.app == nil || !ws.pointer.driving || call.phase != ev.phase || call.key != key ||
 			   call.id != id || call.token == 0 || call.token != ev.token || call.interval != ws.st.interval ||
@@ -98,23 +107,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 			} else if dec.apply(&ws.st,.move,key,0,ev.token,0).delivered != key {return {}}
 		}
 		scope := call.borrow
-		local := ev.window - [2]f64{b.body.x,b.body.y}
-		reply: sw.Reply
-		switch b.kind {
-		case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods)
-		case .Rich: reply = rich_pointer(b,ev.phase,local,ev.mods)
-		case .Draw: reply = sketch_pointer(b,ev.phase,local)
-		case .Diagram: reply = diagram_pointer(b,ev,local)
-		case .Code:
-			code_layout_adapter(b,b.placement)
-			pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
-			switch ev.phase {
-			case .Down: scene.adapter_pointer_down(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-			case .Move: scene.adapter_pointer_move(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-			case .Up: scene.adapter_pointer_up(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
-			}
-			reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
-		}
+		reply := component_pointer(b,ev)
 		if ev.source == .Physical && ev.phase == .Down {
 			outcome: i128 = 3 if reply.capture == .Release else 2 if reply.capture == .Acquire else 1 if reply.handled else 0
 			effect := respond(&ws.st,scope,outcome)
@@ -182,6 +175,27 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		}
 	}
 	return {}
+}
+
+component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
+	local := ev.window - [2]f64{b.body.x,b.body.y}
+	reply: sw.Reply
+	switch b.kind {
+	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods)
+	case .Rich: reply = rich_pointer(b,ev.phase,local,ev.mods)
+	case .Draw: reply = sketch_pointer(b,ev.phase,local)
+	case .Diagram: reply = diagram_pointer(b,ev,local)
+	case .Code:
+		code_layout_adapter(b,b.placement)
+		pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}
+		switch ev.phase {
+		case .Down: scene.adapter_pointer_down(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
+		case .Move: scene.adapter_pointer_move(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
+		case .Up: scene.adapter_pointer_up(&b.adapter,&b.eng,code_shaper(b),&b.ui_win,pt)
+		}
+		reply = {handled=true,damage=true,capture=.Acquire if ev.phase == .Down else .Release if ev.phase == .Up else .None}
+	}
+	return reply
 }
 
 code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
