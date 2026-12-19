@@ -1,4 +1,5 @@
 import json
+import runpy
 from pathlib import Path
 import subprocess
 import unittest
@@ -25,6 +26,24 @@ class SpaceSuite(unittest.TestCase):
         root = patch.object(suite, "ROOT", self.root)
         root.start()
         self.addCleanup(root.stop)
+
+    def test_mirrors_keep_vendor_alias_and_isolate_mutations(self):
+        source = self.root / "odin"
+        source.mkdir()
+        vendor = self.root / "vendor/gekko"
+        vendor.mkdir(parents=True)
+        (vendor / "lean-odin").symlink_to("vendor/raven/lean-odin")
+        (source / "gekko").symlink_to("../vendor/gekko")
+        (source / "editable.odin").write_text("original")
+        (self.root / "mise.toml").touch()
+        for package in ("space_editor", "space_paint"):
+            controls = Path(__file__).resolve().parents[1] / "odin" / package / "controls.py"
+            make = runpy.run_path(str(controls))["make_mirror"]
+            with patch.dict(make.__globals__, ROOT=self.root, EVIDENCE=self.base):
+                mirror = make(package)
+            self.assertTrue((mirror / "odin/gekko").samefile(vendor))
+            (mirror / "odin/editable.odin").write_text("mutated")
+            self.assertEqual((source / "editable.odin").read_text(), "original")
 
     @patch("builtins.print")
     def test_private_contract_and_logs(self, output):
