@@ -5,6 +5,24 @@ import sys
 from riela_codex import MODELS, split_design, write
 
 TASKS = {
+    'pdf-window': (
+        'Connect the existing Emaki pdf_bridge to editable native rich_editor.run_window. '
+        'Expose a public window entry point that accepts an element_host.Provider from Bukko. '
+        'Keep the editor independent of PDF types, retain the plain editor and read-only paths, '
+        'and use the same Gekko command, pass, painter, completion and teardown as ordinary frames. '
+        'Avoid uploading or remounting unchanged PDFs on typing, scrolling or selection. '
+        'Reject stale frames when PDF keys change and release providers exactly once after safe draining. '
+        'Cover initialization failure, missing resources, replacement, GPU failure, shutdown, and '
+        'real Metal offscreen rendering of a PDF alongside editable text using the production path. '
+        'Use existing bridge fixtures and extend Lean and Quint for new lifetime decisions. '
+        'Keep this work in the Emaki checkout, no dependency changes or external services. '
+        'Keep a public consumer in tests/pdf_window_api that type-checks a call to '
+        'pdf_bridge.run_window with the caller-owned provider. First run odin check '
+        'tests/pdf_window_api -vet. If it fails, complete the production integration '
+        'before running broad suites. A stub or a compile-only consumer cannot demonstrate '
+        'the rendering path. Have test:pdf-window exercise real rendering and teardown. '
+        'Check source and logs for actual results.'),
+
     'music-things': 'Audit and fix real-time transport, scheduler and ring boundary behavior after the pitch ports. Test zero-frame deferral and phase continuity with independent fixtures.',
     'hako': 'Audit and improve Japanese short-query recall and ranking for one and two characters. Cover reopen and concurrent consumers. Keep the pinned SQLite FTS5 dependency and avoid LGPL additions.',
     'miko': 'Audit Codex turn cancellation, usage and terminal event delivery. Test duplicates and late events using local fake providers, including cleanup and exactly-once delivery.',
@@ -17,6 +35,20 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
+    'pdf-window': ['mise', 'exec', '--', 'python', '-B', '-c', """
+import json
+import subprocess
+subprocess.run(['odin', 'check', 'tests/pdf_window_api', '-vet'], check=True)
+for flags in (['--prove'], []):
+    evidence = subprocess.check_output(
+        ['python', '-B', '.riela/workflows/pdf-bridge/verify.py', *flags], text=True)
+    print(evidence, flush=True)
+    if json.loads(evidence).get('passed') is not True:
+        raise SystemExit('PDF bridge evidence rejected')
+for task in ('test:pdf-window', 'test:rich-editor'):
+    subprocess.run(['mise', 'run', '--jobs', '1', task], check=True)
+"""],
+
     'ign-template': ['ign', 'template', 'check', './odin-v1', '-v'],
     'mise-darwin': ['sh', '-ec',
                     'mise exec python@3.13 -- python -B -m unittest discover -s tests -p test_builds_storage.py\n'
