@@ -24,6 +24,7 @@ def verify(stdout, stderr):
     expected = [b"workspace interaction passed for " + pane for pane in PANES]
     expected[2:2] = IME
     expected.insert(-1, b"workspace Diagram Space Up passed immediate, deferred, unmatched forwarding, nested duplicate mouse Up and fresh press")
+    expected.append(b"workspace retained five panes through pan, blur, resize and focus switches")
     if reports != expected:
         raise ValueError(f"unexpected workspace interaction reports {reports!r}")
 

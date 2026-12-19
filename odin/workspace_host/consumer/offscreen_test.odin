@@ -57,3 +57,18 @@ rich_caret_requires_continuous_ink :: proc(t: ^testing.T) {
 		testing.expect(t,!rich_caret(f))
 	}
 }
+
+@(test)
+diagram_fit_rejects_wrong_camera :: proc(t: ^testing.T) {
+	// With both axes at the margin the drawing is exactly 1:1.
+	testing.expect(t,matches_fit({1600,600,10000},798,288))
+	testing.expect(t,!matches_fit({1601,600,10000},798,288))
+	testing.expect(t,!matches_fit({1600,599,10000},798,288))
+	testing.expect(t,!matches_fit({1600,600,9999},798,288))
+	testing.expect(t,!matches_fit({1600,600,10001},798,288))
+	// Half scale, constrained by width and height respectively.
+	testing.expect(t,matches_fit({-800,-13800,5000},423,288))
+	testing.expect(t,matches_fit({-38300,-1800,5000},798,168))
+	testing.expect(t,!matches_fit({-800,-13800,5000},798,168))
+	testing.expect(t,!matches_fit({0,0,500},48,48))
+}
