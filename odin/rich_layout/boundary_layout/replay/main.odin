@@ -49,29 +49,43 @@ boundary_alloc_proc :: proc(
 	return a.backing.procedure(a.backing.data, mode, size, alignment, old_memory, old_size, loc)
 }
 
+Piece_Snapshot :: struct {
+	display:    rl.R,
+	origin:     rl.Point,
+	style:      rl.Style,
+	rtl:        bool,
+	glyphs_ptr: rawptr,
+	glyphs:     []rl.Glyph,
+}
+
 Plan_Snapshot :: struct {
-	live:          bool,
-	text_ptr:      rawptr,
-	text_copy:     string,
-	rows_ptr:      rawptr,
-	rows_len:      int,
-	faces_ptr:     rawptr,
-	faces_len:     int,
-	heights_ptr:   rawptr,
-	heights_len:   int,
-	pos_ptr:       rawptr,
-	positions:     []rl.Position,
-	pieces_ptr:    rawptr,
-	pieces_len:    int,
-	glyphs_ptr:    rawptr,
-	glyphs:        []rl.Glyph,
-	ime_stops_ptr: rawptr,
-	ime_stops:     []rl.Ime_Stop,
-	segment:       rl.R,
-	display:       rl.R,
-	y, height:     f32,
-	baseline:      f32,
-	origin_x:      f32,
+	live:           bool,
+	text_ptr:       rawptr,
+	text_copy:      string,
+	rows_ptr:       rawptr,
+	rows_len:       int,
+	faces_ptr:      rawptr,
+	faces:          []rl.Face,
+	heights_ptr:    rawptr,
+	heights:        []f32,
+	pos_ptr:        rawptr,
+	positions:      []rl.Position,
+	pieces_ptr:     rawptr,
+	pieces:         []Piece_Snapshot,
+	ime_stops_ptr:  rawptr,
+	ime_stops:      []rl.Ime_Stop,
+	ime_glyphs_ptr: rawptr,
+	ime_glyphs:     []rl.Ime_Glyph,
+	selection_ptr:  rawptr,
+	selection:      []rl.Rect,
+	marked_ptr:     rawptr,
+	marked:         []rl.Rect,
+	segment:        rl.R,
+	display:        rl.R,
+	y, height:      f32,
+	baseline:       f32,
+	origin_x:       f32,
+	caret:          type_of(rl.Row{}.caret),
 }
 
 snapshot_take :: proc(p: ^rl.Plan) -> Plan_Snapshot {
@@ -89,9 +103,19 @@ snapshot_take :: proc(p: ^rl.Plan) -> Plan_Snapshot {
 	snap.rows_ptr = raw_data(v.rows)
 	snap.rows_len = len(v.rows)
 	snap.faces_ptr = raw_data(v.faces)
-	snap.faces_len = len(v.faces)
+	if len(v.faces) > 0 {
+		snap.faces = make([]rl.Face, len(v.faces))
+		for face, i in v.faces {
+			name_buf := make([]u8, len(face.postscript_name))
+			copy(name_buf, face.postscript_name)
+			snap.faces[i] = rl.Face{postscript_name = string(name_buf), size = face.size}
+		}
+	}
 	snap.heights_ptr = raw_data(v.heights)
-	snap.heights_len = len(v.heights)
+	if len(v.heights) > 0 {
+		snap.heights = make([]f32, len(v.heights))
+		copy(snap.heights, v.heights)
+	}
 	if len(v.rows) > 0 {
 		row := v.rows[0]
 		snap.segment = row.segment
@@ -100,24 +124,49 @@ snapshot_take :: proc(p: ^rl.Plan) -> Plan_Snapshot {
 		snap.height = row.height
 		snap.baseline = row.baseline
 		snap.origin_x = row.origin_x
+		snap.caret = row.caret
 		snap.pos_ptr = raw_data(row.positions)
 		if len(row.positions) > 0 {
 			snap.positions = make([]rl.Position, len(row.positions))
 			copy(snap.positions, row.positions)
 		}
 		snap.pieces_ptr = raw_data(row.pieces)
-		snap.pieces_len = len(row.pieces)
 		if len(row.pieces) > 0 {
-			snap.glyphs_ptr = raw_data(row.pieces[0].glyphs)
-			if len(row.pieces[0].glyphs) > 0 {
-				snap.glyphs = make([]rl.Glyph, len(row.pieces[0].glyphs))
-				copy(snap.glyphs, row.pieces[0].glyphs)
+			snap.pieces = make([]Piece_Snapshot, len(row.pieces))
+			for piece, i in row.pieces {
+				ps := Piece_Snapshot{
+					display    = piece.display,
+					origin     = piece.origin,
+					style      = piece.style,
+					rtl        = piece.rtl,
+					glyphs_ptr = raw_data(piece.glyphs),
+				}
+				if len(piece.glyphs) > 0 {
+					ps.glyphs = make([]rl.Glyph, len(piece.glyphs))
+					copy(ps.glyphs, piece.glyphs)
+				}
+				snap.pieces[i] = ps
 			}
 		}
 		snap.ime_stops_ptr = raw_data(row.ime.stops)
 		if len(row.ime.stops) > 0 {
 			snap.ime_stops = make([]rl.Ime_Stop, len(row.ime.stops))
 			copy(snap.ime_stops, row.ime.stops)
+		}
+		snap.ime_glyphs_ptr = raw_data(row.ime.glyphs)
+		if len(row.ime.glyphs) > 0 {
+			snap.ime_glyphs = make([]rl.Ime_Glyph, len(row.ime.glyphs))
+			copy(snap.ime_glyphs, row.ime.glyphs)
+		}
+		snap.selection_ptr = raw_data(row.selection)
+		if len(row.selection) > 0 {
+			snap.selection = make([]rl.Rect, len(row.selection))
+			copy(snap.selection, row.selection)
+		}
+		snap.marked_ptr = raw_data(row.marked)
+		if len(row.marked) > 0 {
+			snap.marked = make([]rl.Rect, len(row.marked))
+			copy(snap.marked, row.marked)
 		}
 	}
 	return snap
@@ -127,9 +176,20 @@ snapshot_destroy :: proc(snap: ^Plan_Snapshot) {
 	if len(snap.text_copy) > 0 {
 		delete(snap.text_copy)
 	}
+	for face in snap.faces {
+		delete(face.postscript_name)
+	}
+	delete(snap.faces)
+	delete(snap.heights)
 	delete(snap.positions)
-	delete(snap.glyphs)
+	for ps in snap.pieces {
+		delete(ps.glyphs)
+	}
+	delete(snap.pieces)
 	delete(snap.ime_stops)
+	delete(snap.ime_glyphs)
+	delete(snap.selection)
+	delete(snap.marked)
 	snap^ = {}
 }
 
@@ -159,31 +219,49 @@ snapshot_matches :: proc(snap: ^Plan_Snapshot, p: ^rl.Plan) -> bool {
 	if raw_data(v.rows) != snap.rows_ptr || len(v.rows) != snap.rows_len {
 		return false
 	}
-	if raw_data(v.faces) != snap.faces_ptr || len(v.faces) != snap.faces_len {
+	if raw_data(v.faces) != snap.faces_ptr || len(v.faces) != len(snap.faces) {
 		return false
 	}
-	if raw_data(v.heights) != snap.heights_ptr || len(v.heights) != snap.heights_len {
+	for i in 0 ..< len(v.faces) {
+		if v.faces[i] != snap.faces[i] {
+			return false
+		}
+	}
+	if raw_data(v.heights) != snap.heights_ptr || !slices_equal(v.heights, snap.heights) {
 		return false
 	}
 	if len(v.rows) > 0 {
 		row := v.rows[0]
 		if row.segment != snap.segment || row.display != snap.display ||
 		   row.y != snap.y || row.height != snap.height ||
-		   row.baseline != snap.baseline || row.origin_x != snap.origin_x {
+		   row.baseline != snap.baseline || row.origin_x != snap.origin_x ||
+		   row.caret != snap.caret {
 			return false
 		}
 		if raw_data(row.positions) != snap.pos_ptr || !slices_equal(row.positions, snap.positions) {
 			return false
 		}
-		if raw_data(row.pieces) != snap.pieces_ptr || len(row.pieces) != snap.pieces_len {
+		if raw_data(row.pieces) != snap.pieces_ptr || len(row.pieces) != len(snap.pieces) {
 			return false
 		}
-		if len(row.pieces) > 0 {
-			if raw_data(row.pieces[0].glyphs) != snap.glyphs_ptr || !slices_equal(row.pieces[0].glyphs, snap.glyphs) {
+		for piece, i in row.pieces {
+			ps := snap.pieces[i]
+			if piece.display != ps.display || piece.origin != ps.origin ||
+			   piece.style != ps.style || piece.rtl != ps.rtl ||
+			   raw_data(piece.glyphs) != ps.glyphs_ptr || !slices_equal(piece.glyphs, ps.glyphs) {
 				return false
 			}
 		}
 		if raw_data(row.ime.stops) != snap.ime_stops_ptr || !slices_equal(row.ime.stops, snap.ime_stops) {
+			return false
+		}
+		if raw_data(row.ime.glyphs) != snap.ime_glyphs_ptr || !slices_equal(row.ime.glyphs, snap.ime_glyphs) {
+			return false
+		}
+		if raw_data(row.selection) != snap.selection_ptr || !slices_equal(row.selection, snap.selection) {
+			return false
+		}
+		if raw_data(row.marked) != snap.marked_ptr || !slices_equal(row.marked, snap.marked) {
 			return false
 		}
 	}
