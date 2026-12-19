@@ -3,6 +3,7 @@
 package emaki_workspace_host
 
 import "core:testing"
+import "core:mem"
 import dec "./decision"
 import strip "../strip"
 import sw "../strip_window"
@@ -15,8 +16,15 @@ registered_release_orders :: proc(t: ^testing.T) {
 		ws: Workspace
 		app: sw.App
 		specs := [?]Pane_Spec{{kind=.Rich,title="Draft",width=strip.proportion(1,2),rich_text="文"}}
-		if !testing.expect_value(t,init(&ws,{},specs[:]),Error.None) {return}
+		f := Fault_Allocator{backing=context.allocator}
+		a := mem.Allocator{procedure=fault_allocate,data=&f}
+		if !testing.expect_value(t,init(&ws,{},specs[:],a),Error.None) {return}
 		b := ws.boxes[0]
+		// Watch the committed text allocation independently of the IME preview
+		// and the box. Both must survive while either lease is outstanding.
+		f.watch = b
+		f.content = raw_data(re.state(&b.panel).content.text)
+		testing.expect(t,f.content != nil)
 		ws.app = &app
 		b.registered, b.host_id = true, 42
 		testing.expect_value(t,destroy(&ws),Error.Busy)
@@ -51,9 +59,11 @@ registered_release_orders :: proc(t: ^testing.T) {
 		b.bridge.in_delivery = true
 		service_text_client(&ws)
 		testing.expect(t,ws.boxes[0] == b && b.bridge_up && b.panel.comp.active)
+		testing.expect(t,f.content_frees == 0 && f.box_frees == 0)
 		b.bridge.in_delivery = false
 		service_text_client(&ws)
 		if !frame_first {
+			testing.expect(t,f.content_frees == 0 && f.box_frees == 0)
 			testing.expect(t,ws.destroys == 0 && !b.bridge_up && !b.panel.comp.active && b.lease_debt == 1)
 			ticket_finish(b,slot)
 		}
@@ -61,6 +71,9 @@ registered_release_orders :: proc(t: ^testing.T) {
 		testing.expect(t,ws.text_client.owner == nil && ws.boxes[0] == nil && ws.destroys == 1)
 		testing.expect(t,!ws.failed && ws.dec_storage[0].freed && ws.dec_storage[0].retired == 1)
 		testing.expect_value(t,destroy(&ws),Error.None)
+		testing.expect_value(t,f.content_frees,1)
+		testing.expect_value(t,f.retired_payloads,1)
+		testing.expect_value(t,f.box_frees,1)
 	}
 }
 
