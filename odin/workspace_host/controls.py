@@ -57,6 +57,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests"))
     import workspace_startup
     workspace_startup.check(output / "startup")
+    import workspace_input
+    workspace_input.check(output / "input")
     import workspace_teardown
     import workspace_drain
     workspace_teardown.check(output / "teardown")

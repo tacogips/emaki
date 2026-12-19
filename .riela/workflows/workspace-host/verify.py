@@ -21,7 +21,7 @@ from evidence import snapshot, unchanged
 
 PKG = 'odin/workspace_host'
 DESIGN = ('design.md', 'proofs/Workspace.lean', 'workspace.qnt')
-INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/workspace_live.py', 'tests/workspace_replay.py', 'tests/workspace_startup.py', 'tests/workspace_teardown.py', 'tests/workspace_drain.py', 'tests/workspace_drain', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
+INPUTS = ('odin', 'vendor/gekko', 'vendor/raven', '.agents/skills/odin-package-design', 'scripts', 'tests/gpu_boundary.py', 'tests/workspace_live.py', 'tests/workspace_replay.py', 'tests/workspace_startup.py', 'tests/workspace_input.py', 'tests/workspace_teardown.py', 'tests/workspace_drain.py', 'tests/workspace_drain', 'tests/macos_activation', 'mise.toml', '.riela/workflows/workspace-host',
           '.riela/workflows/document-host/evidence.py')
 
 

@@ -3,6 +3,7 @@ import re
 
 PANES = (b"Code", b"Document", b"Rich", b"Draw", b"Diagram")
 IME = (
+    b"workspace IME and hits rejected stale drawable pixels and recovered on both frames",
     b"workspace IME rejected stale queries during pinned blur and resize, then recovered",
     b"workspace IME passed mark, replace, cancel, commit, undo and malformed UTF-16",
 )
