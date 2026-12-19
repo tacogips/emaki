@@ -93,3 +93,139 @@ timer_ingress :: proc(t: ^testing.T) {
 	schedule_bound(&app,s.wheel,true,&w)
 	testing.expect(t,h.cnt.timer_services == start+2 && !h.sched.has && w.depth == 0 && stock_idle(&app))
 }
+
+import gm "../../vendor/gekko/gpu"
+import paths "../../vendor/gekko/paths"
+import re "../rich_editor"
+import strip "../strip"
+
+Timer_Display :: struct {
+	app: ^sw.App,
+	fake: ^win.Fake,
+	before, requests, retired: int,
+	inside: bool,
+}
+
+timer_display :: proc(user: rawptr) {
+	p := (^Timer_Display)(context.user_ptr)
+	sw.env_display(user)
+	w := p.app.win
+	p.requests += 1
+	p.inside = p.inside && w.depth == 1 && w.deferred_display && p.fake.counts[.Display] == p.before
+}
+
+timer_retire :: proc(user: rawptr) {
+	p := (^Timer_Display)(user)
+	p.retired += 1
+	sw.host_request_display(&p.app.host)
+	sw.host_request_display(&p.app.host)
+}
+
+timer_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_Status {
+	if !sw.canvas_custom(c, {
+		user=context.user_ptr,
+		prepare=proc(user: rawptr, viewport, clip: gm.Rect, target: paths.Target) -> bool {return true},
+		encode=proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture, target: paths.Target) -> bool {return true},
+		retire=timer_retire,
+	}) {return .Failed}
+	return .Ok
+}
+
+@(test)
+timer_completion_and_wheel_display :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	for wheel in ([2]bool{false,true}) {
+		ws: Workspace
+		app: sw.App
+		f: win.Fake
+		win.fake_init(&f)
+		defer win.fake_destroy(&f)
+		defer drop_pointer_fixture(t,&ws,&app)
+		if !pointer_fixture(t,&ws,&app,.Document) {return}
+		w := win.Window{b=&f.b,user=&app,phase=.Live,callbacks=true}
+		app.cfg.user,app.win = &ws,&w
+		h,s := &app.host,&ws.schedule
+		defer {schedule_stop(s);app.win=nil}
+		h.env.user,h.env.display = &app,sw.env_display
+		h.env.arm_wake,h.env.cancel_wake = wheel_arm,wheel_cancel
+		s.started = true
+		p := Timer_Display{app=&app,fake=&f,inside=true}
+		context.user_ptr = &p
+		if wheel {
+			for _ in 0..<3 {
+				_,status := sw.host_add_pane(h,{kind=.Custom,title="Extra",width=strip.proportion(1,2)},1)
+				if !testing.expect_value(t,status,sw.Host_Status.Ok) {return}
+			}
+			_ = sw.host_wheel(h,{pos={10,100},dx= -100,precise=true},10)
+			if !testing.expect(t,s.wheel != nil && h.sched.has) {return}
+		} else {
+			h.recs[0].ops.draw = timer_draw
+			sw.host_damage(h)
+		}
+		attempt,idx := sw.host_begin_attempt(h,11,2,h.metrics)
+		if !testing.expect_value(t,attempt,sw.Attempt.Go) {return}
+		testing.expect(t,sw.host_encoded(h,idx))
+		sw.host_end_attempt(h,11)
+		sw.host_reconcile(h,2)
+		if wheel {
+			if h.lc.slots[idx].state == .Submitted {_ = sw.host_complete(h,idx,h.lc.slots[idx].inc,true)}
+		} else {
+			h.slots[idx].state = sw.SLOT_OK
+			service_ensure(&ws)
+		}
+		tx := s.wheel if wheel else s.service
+		if !testing.expect(t,tx != nil && w.depth == 0) {return}
+		p.before = f.counts[.Display]
+		h.env.display = timer_display
+		queue_terminal(&ws,{phase=.Up,button=.Left,pos={20,100}},0,false)
+		before, wake, sched := h.cnt,s.wake,h.sched
+		terminal,slot := ws.st.queue[0],h.lc.slots[idx]
+		testing.expect_value(t,ws.st.count,1)
+		w.stopped = true
+		schedule_bound(&app,tx,wheel,&w)
+		testing.expect(t,ws.st.count == 1 && ws.st.queue[0] == terminal && h.lc.slots[idx] == slot)
+		testing.expect(t,h.cnt == before && s.wake == wake && h.sched == sched && p.retired == 0 &&
+		               p.requests == 0 && f.counts[.Display] == p.before && w.depth == 0)
+		w.stopped = false
+		schedule_bound(&app,tx,wheel,&w)
+		if wheel {
+			testing.expect(t,h.cnt.timer_services == before.timer_services+1 && !h.sched.has && s.wheel == nil)
+			testing.expect_value(t,p.requests,1)
+		} else {
+			testing.expect(t,h.cnt.completions == before.completions+1 && p.retired == 1 && s.service == nil)
+			testing.expect_value(t,p.requests,2)
+		}
+		testing.expect_value(t,ws.st.count,0)
+		testing.expect(t,p.inside && !w.deferred_display && w.depth == 0)
+		testing.expect_value(t,f.counts[.Display],p.before+1)
+	}
+}
+
+@(test)
+rich_removal_arms_cleanup :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	ws: Workspace
+	app: sw.App
+	f: win.Fake
+	win.fake_init(&f)
+	defer win.fake_destroy(&f)
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Rich) {return}
+	w := win.Window{b=&f.b,user=&app,phase=.Live,callbacks=true}
+	app.cfg.user,app.win = &ws,&w
+	h,s,b := &app.host,&ws.schedule,ws.boxes[0]
+	defer {schedule_stop(s);app.win=nil}
+	s.started = true
+	if !b.bridge_up {
+		if !testing.expect_value(t,re.bridge_init(&b.bridge,&b.panel,{},b.allocator),re.Error.None) {return}
+		b.bridge_up = true
+	}
+	b.bridge.session.pins = 1
+	testing.expect(t,!sw.host_needs_service(h) && s.service == nil && !s.consumer)
+	testing.expect_value(t,sw.host_close_pane(h,b.host_id,1),sw.Host_Status.Ok)
+	b.bridge.session.pins = 0
+	testing.expect(t,!sw.host_needs_service(h) && b.dead && b.bridge_up && ws.destroys == 0)
+	testing.expect(t,s.service != nil && s.wheel == nil && !s.consumer)
+	schedule_bound(&app,s.service,false,&w)
+	testing.expect(t,!ws.failed && ws.boxes[0] == nil && ws.destroys == 1 && s.service == nil)
+}
