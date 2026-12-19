@@ -218,7 +218,8 @@ cancel_capture :: proc(b: ^Pane_Box, token: u64) -> bool {
 		if ws.pointer.draining && ws.pointer.call.id == b.host_id {
 			ws.pointer.call.borrow = {key=key,token=token,interval=interval,kind=a.kind}
 		} else if s.callback_borrow.kind == 7 {
-			unwind_callback(b,0,{key=key,token=token,interval=interval,kind=7})
+			// host_close and host_leave still own the registration here.
+			ws.pointer.lifecycle_borrow = {key=key,token=token,interval=interval,kind=7}
 		}
 		return true
 	}

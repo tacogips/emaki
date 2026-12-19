@@ -16,6 +16,7 @@ Pointer_Call :: struct {
 
 Pointer_State :: struct {
 	call: Pointer_Call,
+	lifecycle_borrow: dec.Authority,
 	driving, draining: bool,
 	ups: [64]sw.Pointer_In,
 }
@@ -92,7 +93,10 @@ expire_terminal :: proc(ws: ^Workspace, a: dec.Authority) {
 	if !f.terminal_missing {return}
 	ws.pointer.call.borrow = a
 	fail(ws,.Component)
-	if b := box_of_key(ws,a.key); b != nil {pane_cancel_local(b)}
+	if b := box_of_key(ws,a.key); b != nil {
+		b.capture_token = 0
+		pane_cancel_local(b)
+	}
 }
 
 settle_revocation :: proc(ws: ^Workspace, now: u64) {
@@ -101,7 +105,7 @@ settle_revocation :: proc(ws: ^Workspace, now: u64) {
 	h := &ws.app.host
 	cap := h.child_cap
 	ws.pointer.call = {key=a.key,id=cap.id,token=a.token,interval=a.interval}
-	if cap.token == a.token && capture_key(ws,cap) == a.key && sw.host_enter(h) {
+	if h.owner == h && cap.token == a.token && capture_key(ws,cap) == a.key && sw.host_enter(h) {
 		sw.host_cancel_child(h)
 		sw.host_leave(h,now)
 	}
@@ -110,12 +114,18 @@ settle_revocation :: proc(ws: ^Workspace, now: u64) {
 }
 
 drain_pointer :: proc(ws: ^Workspace, now: u64) {
-	if ws.app == nil || ws.closed || ws.failed || ws.pointer.driving || ws.pointer.draining {return}
+	if ws.app == nil || ws.pointer.driving || ws.pointer.draining {return}
 	h := &ws.app.host
-	if h.busy || !sw.host_accepting(h) {return}
+	if h.busy {return}
 	ws.pointer.draining = true
 	defer ws.pointer.draining = false
+	// Closing stops input, but still owes the terminal callback its unwind.
+	if a := ws.pointer.lifecycle_borrow; a.kind != 0 {
+		ws.pointer.lifecycle_borrow = {}
+		if b := box_of_key(ws,a.key); b != nil {unwind_callback(b,0,a)}
+	}
 	settle_revocation(ws,now)
+	if ws.closed || ws.failed || !sw.host_accepting(h) {return}
 	for ws.st.count > 0 && !dec.blocked(&ws.st) && !ws.closed && !ws.failed {
 		e := ws.st.queue[0]
 		cap := h.child_cap

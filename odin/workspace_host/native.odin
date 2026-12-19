@@ -198,6 +198,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	ws := (^Workspace)(app.cfg.user)
 	ws.closed = true
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
+	sw.host_close(&app.host)
 	service_text_client(ws)
 	when STARTUP_FIXTURE {
 		probe := ws.startup

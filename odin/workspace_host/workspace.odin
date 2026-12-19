@@ -381,6 +381,7 @@ close :: proc(ws: ^Workspace) {
 	_ = dec.apply(&ws.st,.shutdown,0,0,0,0)
 	if ws.app != nil {
 		sw.host_close(&ws.app.host)
+		drain_pointer(ws,sw.now_ms(ws.app))
 		if ws.app.win != nil {
 			window.request_close(ws.app.win)
 		}
