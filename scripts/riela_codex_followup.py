@@ -5,6 +5,29 @@ import sys
 from riela_codex import MODELS, SCRATCH, split_design, write
 
 TASKS = {
+    'gekko-picking': (
+        'Implement reusable allocation-free nearest point and stroke picking on an open polyline '
+        'in paths for a diagram editor. Reuse paths.Point. Specify segment index, parameter, '
+        'squared distance, tolerance in logical screen points and stable ties. Handle empty, '
+        'degenerate, invalid and extreme coordinates without false hits. Keep app selection, '
+        'document types and Metal private to their owners. Inspect existing helpers first. '
+        'Expose a small documented Odin API and a runnable consumer test with transformed '
+        'connectors at multiple zooms. Prove the projection clamp and tie rule with Raven Lean '
+        'and compare the real Odin code to an independent oracle. Add mise run verify:picking '
+        'running the proof and focused tests in debug and speed modes. No renderer changes.'),
+    'nodetto-app': (
+        'Migrate the first native macOS diagram editing journey to Odin dev-2026-12. Read '
+        'docs/odin-migration.md, the relevant design-docs and impl-plans, packages/core, ir, '
+        'ui-solid and desktop. Implement a runnable native window in odin/cmd/nodetto using '
+        'vendor/gekko only for rendering and platform input. Show two nodes and their connector. '
+        'Support pointer selection, node drag with live connector update, cancel on blur, '
+        'undo/redo and cursor-anchored zoom. No webview or Metal imports. Separate pure editor '
+        'state and Gekko event/paint adapter. Leave stroke picking to the concurrent Gekko task. '
+        'Add mise run verify:diagram requiring Raven Lean invariants, directed and random Quint '
+        'traces replayed against production Odin, negative controls, debug and speed tests and '
+        'native smoke checking real input routing and rendered output. Do not replace legacy tests. '
+        'Keep changes within odin, tests/odin, mise.toml and evidence. Report toolkit gaps.'),
+
     'bukko-book-chat': (
         'Wire Bukko ai_runtime.select_chat, ask_selected and reply_visible into the actual macOS '
         'library_app/cmd and its PDF reader for opt-in book text chat. The runtime and its '
@@ -55,6 +78,8 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
+    'gekko-picking': ['mise', 'run', '--jobs', '1', 'verify:picking'],
+    'nodetto-app': ['mise', 'run', '--jobs', '1', 'verify:diagram'],
     'bukko-book-chat': ['mise', 'exec', '--', 'python', '-B', '-c', '''
 import subprocess
 for task in ('test:book-chat', 'verify:chat-view', 'test:reader-chat', 'test:ai-runtime'):
