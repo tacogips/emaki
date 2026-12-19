@@ -7,6 +7,7 @@ import r "../../odin/rich"
 import dec "../../odin/decor"
 import h "../../odin/highlight"
 import l "../../odin/rich_layout"
+import c "../../odin/rich_commands"
 
 @(test)
 tab_span_precedence :: proc(t: ^testing.T) {
@@ -57,9 +58,19 @@ tab_span_precedence :: proc(t: ^testing.T) {
 		opt.tokens = [][]h.Line_Token{tokens[:]}
 		opt.marks = marks[:]
 		opt.formats = formats[:]
+		store: r.Rich_Store
+		r.store_init(&store)
+		defer r.store_destroy(&store)
+		if !testing.expect_value(t,r.store_restore(&store,body,spans[:],nil,nil),r.Error.None) {return}
+		editor: c.Rich_Commands
+		if !testing.expect_value(t,c.init(&editor,body,&store),c.Error.None) {return}
+		defer c.destroy(&editor)
+		owned_before: [2]r.Rich_Span
+		if !testing.expect_value(t,len(c.spans(&editor)),2) {return}
+		copy(owned_before[:],c.spans(&editor))
 		p: l.Plan
 		defer l.plan_destroy(&p)
-		if !testing.expect_value(t,l.build(&p,&w,{text=body,spans=spans[:]},opt),l.Error.None) {return}
+		if !testing.expect_value(t,l.build_commands(&p,&w,&editor,opt),l.Error.None) {return}
 		v := l.view(&p)
 		if !testing.expect_value(t,len(v.rows),1) {return}
 		row := v.rows[0]
@@ -109,6 +120,9 @@ tab_span_precedence :: proc(t: ^testing.T) {
 			testing.expect_value(t,run.len,lengths[i])
 			testing.expect_value(t,run.style,want[i])
 		}
+		owned_after := c.spans(&editor)
+		if !testing.expect_value(t,len(owned_after),2) {return}
+		for span,i in owned_after {testing.expect_value(t,span,owned_before[i])}
 		testing.expect_value(t,spans,pre_spans)
 		testing.expect_value(t,marks,pre_marks)
 		testing.expect_value(t,formats,pre_formats)
