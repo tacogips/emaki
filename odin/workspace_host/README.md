@@ -22,8 +22,9 @@ The example edits in memory. Closing the window discards changes.
 
 The host maps Command-1 through Command-5 to the pane order above.
 The handler rejects repeats and suppresses focus changes during active
-Rich composition. AppKit key-equivalent delivery and the native text
-input session still need end-to-end coverage.
+Rich composition. The focused Rich pane attaches its native text session
+after the host publishes matching layout and window metrics. A focus loss
+or resize invalidates queries immediately, including during key delivery.
 
 ## Verification
 
@@ -32,7 +33,11 @@ input session still need end-to-end coverage.
   and 2× and checks the settled pane pixels. Intermediate animation
   frames complete on the GPU without a CPU pixel readback.
 * `mise run manual:workspace-host` opens and closes the actual window.
-  Its driver calls the focus command and strip input handlers. It checks
+  Its driver exercises AppKit key equivalents and the strip input handlers.
+  It sends Japanese marked text through native text selectors, tests cancellation,
+  replacement, commit, undo and malformed UTF-16, and checks that six queries
+  reject stale state during focus loss and resize inside key delivery.
+  It checks
   the resulting editor text, selection, undo, shape selection and drawing,
   diagram navigation, GPU completions and pane destruction.
 
@@ -44,7 +49,7 @@ each of these three observations fails at the expected step.
 
 The design describes the full migration target. The checks above do not
 establish that AppKit emits the right observation in every interleaving.
-The workflow still needs native callback and IME fault-injection coverage.
+Physical keyboard input and the system IME candidate window still need manual verification.
 
 The decision controls compile isolated copies with one change apiece.
 They allow a key to reach an unfocused pane, allow an offscreen draw,

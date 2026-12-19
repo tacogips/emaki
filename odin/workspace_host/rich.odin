@@ -177,6 +177,8 @@ rich_settle_result :: proc(b: ^Pane_Box, r: rich_editor.Result) {
 	if b.bridge_up && (r.changed || r.selection_changed || r.input_changed) && !b.bridge.in_delivery {
 		if rich_editor.bridge_sync(&b.bridge) != .None {
 			fail(b.ws, .Component)
+		} else if b.session_attached && b.ws.app != nil {
+			text_invalidate(rawptr(b.ws.app.native.view))
 		}
 	}
 }
@@ -267,10 +269,13 @@ rich_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
 
 rich_detach_session :: proc(b: ^Pane_Box) -> bool {
 	if !b.session_attached {return true}
-	if b.ws.app == nil || b.bridge.in_delivery || ime.detach(rawptr(b.ws.app.native.view)) != .None {
+	if b.ws.app == nil || b.bridge.in_delivery ||
+	   ime.bound_session(rawptr(b.ws.app.native.view)) != &b.bridge.session ||
+	   ime.detach(rawptr(b.ws.app.native.view)) != .None {
 		fail(b.ws, .Busy)
 		return false
 	}
+	if b.ws.text_client.owner == b {b.ws.text_client.owner = nil}
 	b.session_attached = false
 	b.ws.ime_registered = false
 	return true

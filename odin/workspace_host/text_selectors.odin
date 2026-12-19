@@ -112,9 +112,10 @@ client_edit :: proc(self: rawptr, sel: NS.SEL, payload: rawptr, op: Text_Edit, r
 	b := client_owner(w,self)
 	if b == nil || app.host.busy || dec.blocked(&b.ws.st) {return}
 	key := b.ws.dec_keys[b.spec_index]
-	_ = dec.apply(&b.ws.st,.imeBegin,key,1,0,0)
+	outer := !b.ws.st.panes[b.spec_index].ime_pinned
+	if outer {_ = dec.apply(&b.ws.st,.imeBegin,key,1,0,0)}
 	if !b.ws.st.panes[b.spec_index].ime_pinned {return}
-	defer _ = dec.apply(&b.ws.st,.imeEnd,key,0,0,0)
+	defer if outer {_ = dec.apply(&b.ws.st,.imeEnd,key,0,0,0)}
 	br := &b.bridge
 	err: ime.Error
 	result: re.Result
@@ -279,7 +280,7 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 	mods := win.modifiers_from_flags(intrinsics.objc_send(u64,obj,"modifierFlags"))
 	b := client_owner(w,self)
 	if b != nil && composing(b.ws) {
-		methods.key(self,sel,event)
+		interpret_key(b,self,sel,event)
 		return
 	}
 	if .Command not_in mods {
@@ -293,10 +294,22 @@ client_key :: proc "c" (self: rawptr, sel: NS.SEL, event: rawptr) {
 		}
 		if sw.host_key(&app.host,k,sw.now_ms(app)) {return}
 		if b != nil && b == client_owner(w,self) {
-			methods.key(self,sel,event)
+			interpret_key(b,self,sel,event)
 			return
 		}
 	}
 	next := intrinsics.objc_send(^NS.Object,(^NS.Object)(self),"nextResponder")
 	if next != nil {intrinsics.objc_send(nil,next,"keyDown:",event)}
+}
+
+// Keep the registration borrowed for the entire synchronous AppKit call,
+// including nested edit callbacks and a possible focus change.
+interpret_key :: proc(b: ^Pane_Box, self: rawptr, sel: NS.SEL, event: rawptr) {
+	s := &b.ws.st
+	key := b.ws.dec_keys[b.spec_index]
+	if dec.blocked(s) || text_pinned(b) {return}
+	_ = dec.apply(s,.imeBegin,key,1,0,0)
+	if !s.panes[b.spec_index].ime_pinned {return}
+	defer _ = dec.apply(s,.imeEnd,key,0,0,0)
+	methods.key(self,sel,event)
 }

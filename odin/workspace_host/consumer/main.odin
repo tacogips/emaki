@@ -42,7 +42,11 @@ run :: proc(args: []string) -> int {
 		return 0
 	}
 	window := host.Window_Options{title="Emaki Workspace",width=1200,height=760,smoke=opts.mode == .Smoke}
-	if window.smoke {window.tick = tick}
+	if window.smoke {
+		window.tick = tick
+		window.smoke_installer = smoke_install
+		window.smoke_frame = smoke_frame
+	}
 	report, ok := host.run_window(&ws,window)
 	if host.destroy(&ws) != .None || !ok {return 1}
 	if window.smoke {

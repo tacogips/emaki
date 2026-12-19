@@ -92,6 +92,8 @@ Window_Options :: struct {
 	width:  f64,
 	height: f64,
 	smoke:  bool,
+	smoke_installer: window.Class_Installer,
+	smoke_frame: proc(ws: ^Workspace, frame: window.Frame) -> window.Frame,
 	// Bounded driver hooks (smoke / offscreen), supplied by the consumer.
 	tick:    proc(ws: ^Workspace, app: ^sw.App, now: u64) -> bool,
 	verdict: proc(ws: ^Workspace, app: ^sw.App, r: window.Result) -> bool,
@@ -130,6 +132,7 @@ Frame_Scope :: struct {
 	metrics:  window.Metrics,
 	slot:     int, // physical strip slot (0 or 1), -1 offscene
 	seq:      u32,
+	prior_frames: int,
 }
 
 Workspace :: struct {
@@ -154,6 +157,8 @@ Workspace :: struct {
 	have_metrics: bool,
 	metrics_suspended: bool,
 	metrics_revision: u64,
+	published, retry_display: bool,
+	published_generation: u64,
 
 	text_client: Text_Client,
 	destroys:    int,
@@ -540,12 +545,34 @@ frame_begin :: proc(ws: ^Workspace, cmd: ^gm.Command, pass: ^gm.Pass, renderer: 
 	if ws.frame.valid {
 		return false
 	}
-	ws.frame = Frame_Scope{valid = true, cmd = cmd, pass = pass, renderer = renderer, tp = tp, target = target, metrics = m, slot = slot, seq = seq}
+	if ws.app == nil || !ws.have_metrics || ws.metrics != m {return false}
+	ws.frame = Frame_Scope{prior_frames=ws.app.host.cnt.frames, valid = true, cmd = cmd, pass = pass, renderer = renderer, tp = tp, target = target, metrics = m, slot = slot, seq = seq}
 	return true
 }
 
 frame_end :: proc(ws: ^Workspace) {
+	scope := ws.frame
 	ws.frame = Frame_Scope{slot = -1}
+	if ws.app == nil || !scope.valid || !ws.have_metrics || scope.metrics != ws.metrics {return}
+	h := &ws.app.host
+	if h.cnt.frames == scope.prior_frames {return}
+	ws.published = false
+	if !h.hits_ok || h.failed || ws.failed || ws.closed {return}
+	for b in ws.boxes[:ws.nboxes] {
+		if b == nil || !b.registered || b.dead {continue}
+		i := sw.find_rec(h,b.host_id)
+		if i < 0 {continue}
+		rec := &h.recs[i]
+		if !rec.used || rec.dying || rec.user != b || !rec.has_tier || !rec.has_placed || rec.tier == .Offscreen {continue}
+		pl := rec.placed
+		if pl.generation != h.hits_gen || pl.id != b.host_id {return}
+		b.placement, b.has_placement = pl,true
+		compute_bands(b,pl)
+		if b.kind == .Rich && pl.visible && b.panel.vp.metrics != ws.metrics {
+			if text_pinned(b) || !rich_configure(b,pl) {return}
+		}
+	}
+	ws.published, ws.published_generation = true,h.hits_gen
 }
 
 // current_metrics returns the last validated window metrics, if any.

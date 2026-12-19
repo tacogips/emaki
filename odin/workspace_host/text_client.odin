@@ -35,7 +35,7 @@ text_current :: proc(ws: ^Workspace, b: ^Pane_Box) -> bool {
 	   !b.focused || !b.panel_ready || ws.boxes[b.spec_index] != b ||
 	   dec.focus(&ws.st) != ws.dec_keys[b.spec_index] {return false}
 	h := &ws.app.host
-	if !h.active || !h.hits_ok || !h.fchild_has || h.fchild != b.host_id || !sw.host_accepting(h) {return false}
+	if !ws.published || ws.published_generation != h.hits_gen || !h.active || !h.hits_ok || !h.fchild_has || h.fchild != b.host_id || !sw.host_accepting(h) {return false}
 	i := sw.find_rec(h,b.host_id)
 	if i < 0 {return false}
 	rec := &h.recs[i]
@@ -80,7 +80,7 @@ service_text_client :: proc(ws: ^Workspace) {
 		}
 		ws.ime_pending_detach = false
 	}
-	if ws.closed || ws.failed || ws.frame.valid || ws.app.host.busy {return}
+	if !ws.published || ws.closed || ws.failed || ws.frame.valid || ws.app.host.busy {return}
 	b := box_of_key(ws,dec.focus(&ws.st))
 	if b == nil || b.kind != .Rich || !b.focused || !b.panel_ready || text_pinned(b) {return}
 	h := &ws.app.host

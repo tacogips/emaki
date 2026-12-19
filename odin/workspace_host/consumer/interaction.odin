@@ -17,6 +17,9 @@ Smoke :: struct {
 	start: u64,
 	index: int,
 	entered, complete: bool,
+	stage, interpretations: int,
+	refused, stale_sent, stale_rejected: bool,
+	original, successor: win.Metrics,
 }
 
 exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
@@ -95,6 +98,14 @@ tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 		digits := "12345"
 		if !send_equivalent(ws,codes[s.index],digits[s.index:s.index+1]) {win.request_close(app.win);return false}
 		s.entered = true
+		return true
+	}
+	if s.index == 2 && s.stage < 3 {
+		if !probe_interpretation(ws,s) {
+			fmt.eprintfln("IME lifetime failure stage=%d calls=%d refused=%v stale=%v rejected=%v",s.stage,s.interpretations,s.refused,s.stale_sent,s.stale_rejected)
+			win.request_close(app.win)
+			return false
+		}
 		return true
 	}
 	if !exercise(ws,s.index,now) {
