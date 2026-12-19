@@ -41,8 +41,16 @@ CLOSE_WAIT_NS :: i64(3_000_000_000)
 
 @(private)
 Host_Slot :: struct {
-	ticket: Layer_Ticket,
+	using data: Slot_Data,
+	pending:   ^gm.Command, // borrowed command identity, claimed once by the matching callback
 	state:     u32, // atomic; written last by the completion block
+}
+
+// Owner-only fields can be reset together without a non-atomic write to
+// the fields observed by the Metal callback.
+@(private)
+Slot_Data :: struct {
+	ticket:    Layer_Ticket,
 	block:     ^NS.Block,
 	frame:     rp.Frame_Handle,
 	has_frame: bool, // open, pinned, not yet submitted
@@ -515,9 +523,22 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 // ---------------------------------------------------------------------------
 // Draw and completion
 
+@(private)
+arm_completion :: proc(s: ^Host_Slot, cmd: ^gm.Command) {
+	intrinsics.atomic_store_explicit(&s.state, SLOT_PENDING, .Release)
+	intrinsics.atomic_store_explicit(&s.pending, cmd, .Release)
+}
+
+@(private)
 slot_complete :: proc "c" (user: rawptr, cmd: ^gm.Command) {
 	context = runtime.default_context()
 	s := (^Host_Slot)(user)
+	// Metal keeps the callback's command alive through this invocation.
+	// Claim it once, before publishing status. A notification for another
+	// live buffer cannot retire the current frame or acknowledge its damage.
+	if cmd == nil {return}
+	_, claimed := intrinsics.atomic_compare_exchange_strong_explicit(&s.pending, cmd, nil, .Acq_Rel, .Acquire)
+	if !claimed {return}
 	ok := gm.completed(cmd)
 	intrinsics.atomic_store_explicit(&s.state, SLOT_OK if ok else SLOT_ERR, .Release)
 }
@@ -529,7 +550,8 @@ retire_slot :: proc(h: ^Host, i: int) {
 	if hs.block != nil {
 		hs.block->release()
 	}
-	hs^ = {}
+	hs.data = {}
+	intrinsics.atomic_store_explicit(&hs.pending, nil, .Release)
 	intrinsics.atomic_store_explicit(&hs.state, SLOT_FREE, .Release)
 }
 
@@ -757,7 +779,7 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	hs.epoch = sess_epoch
 	hs.seq = f.sequence
 	hs.block = blk
-	intrinsics.atomic_store_explicit(&hs.state, SLOT_PENDING, .Release)
+	arm_completion(hs, f.command_buffer)
 	if !gm.on_complete(f.command_buffer, blk) {
 		// Both arguments were validated before publishing; fail closed and
 		// reject the draw so the buffer never commits without our handler.

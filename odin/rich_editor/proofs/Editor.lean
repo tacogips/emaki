@@ -575,3 +575,24 @@ theorem opted_preview_blocked (plain focused command extra key : Bool) :
     (saveEnabled plain true && request focused true command extra key) = false := by
   simp [preview_never_saved]
 end Emaki.Source
+
+namespace Emaki.Completion
+-- A live command has a nonzero identity. A successful claim replaces
+-- that identity with zero before publishing either terminal status.
+def claim (pending incoming : Nat) : Nat × Bool :=
+  if incoming ≠ 0 ∧ pending = incoming then (0, true) else (pending, false)
+
+theorem unrelated_preserves (pending incoming : Nat) (h : pending ≠ incoming) :
+    claim pending incoming = (pending, false) := by simp [claim, h]
+
+theorem empty_ignores (incoming : Nat) : claim 0 incoming = (0, false) := by
+  unfold claim
+  split
+  · omega
+  · rfl
+
+theorem cannot_claim_twice (cmd later : Nat) (h : cmd ≠ 0) :
+    claim cmd cmd = (0, true) ∧ claim (claim cmd cmd).1 later = (0, false) := by
+  have first : claim cmd cmd = (0, true) := by simp [claim, h]
+  exact ⟨first, by rw [first]; exact empty_ignores later⟩
+end Emaki.Completion
