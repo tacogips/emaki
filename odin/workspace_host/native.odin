@@ -70,9 +70,9 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 	ws := (^Workspace)(app.cfg.user)
 	if m.revision < ws.metrics_revision {return}
 	changed := ws.metrics != m || !ws.have_metrics
-	_ = workspace_metrics(ws,m)
+	valid := workspace_metrics(ws,m)
 	_ = dec.apply(&ws.st,.resize,0,0,0,0)
-	sw.native_resize(w,user,m)
+	if valid {sw.native_resize(w,user,m)}
 	drain_pointer(ws,sw.now_ms(app))
 	service_space(ws)
 	if changed && ws.have_metrics {sw.host_damage(&app.host)}
@@ -81,6 +81,11 @@ workspace_resize :: proc(w: ^win.Window, user: rawptr, m: win.Metrics) {
 workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	valid, _ := validate_window_metrics(frame.metrics)
+	if !valid {
+		_ = workspace_metrics(ws, frame.metrics)
+		return win.defer_frame(w)
+	}
 	if ws.frame.valid {return sw.native_draw(w,user,frame)}
 	if frame.metrics.revision < ws.metrics_revision {
 		ws.published = false
@@ -90,7 +95,7 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 		sw.timer_ensure(app)
 		return win.defer_frame(w)
 	}
-	if !workspace_metrics(ws,frame.metrics) {return sw.native_draw(w,user,frame)}
+	if !workspace_metrics(ws,frame.metrics) {return win.defer_frame(w)}
 	target := sw.target_of(sw.metrics_in(frame.metrics))
 	if !frame_begin(ws,frame.command_buffer,frame.pass,frame.renderer,&app.tp,target,frame.metrics,-1,frame.sequence) {return false}
 	defer {
