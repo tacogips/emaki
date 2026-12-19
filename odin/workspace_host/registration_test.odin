@@ -732,6 +732,43 @@ synthetic_down_waits_for_matching_replay :: proc(t: ^testing.T) {
 	_ = route_pointer(&ws,{phase=.Up,pos=at,token=1,click_count=1},4)
 }
 
+// A delayed pair must not survive losing and regaining window focus,
+// even if its strip generation, target, coordinates and replay id match.
+@(test)
+synthetic_activation_interval :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	b,h := ws.boxes[0],&app.host
+	at := [2]f64{b.body_clip.x+30,b.body_clip.y+16}
+	h.replay = {target=b.host_id,instance=h.ctl.instance,generation=h.ctl.epoch}
+	h.replay.down.pos = {f32(at.x),f32(at.y)}
+	h.replay.up.pos = h.replay.down.pos
+	h.busy = true
+	down := sw.Pointer_Event{phase=.Down,source=.Synthetic,button=.Left,window=at}
+	up := down
+	up.phase = .Up
+	_ = pane_event(b.host_id,b,down)
+	testing.expect(t,ws.click.owner == b)
+	start := ws.st.interval
+	_ = dec.apply(&ws.st,.window,0,0,0,0)
+	_ = dec.apply(&ws.st,.window,0,1,0,0)
+	testing.expect(t,ws.st.active && ws.st.interval == start+1)
+	stale := pane_event(b.host_id,b,up)
+	testing.expect(t,!stale.handled && !stale.damage && ws.admitted_clicks == 0 && ws.click.owner == nil)
+	_ = dec.apply(&ws.st,.window,0,0,0,0)
+	_ = pane_event(b.host_id,b,down)
+	testing.expect(t,ws.click.owner == nil)
+	_ = dec.apply(&ws.st,.window,0,1,0,0)
+	_ = pane_event(b.host_id,b,up)
+	testing.expect(t,ws.admitted_clicks == 0 && !b.doc_drag)
+	_ = pane_event(b.host_id,b,down)
+	_ = pane_event(b.host_id,b,up)
+	h.busy = false
+	testing.expect(t,ws.admitted_clicks == 1 && !b.doc_drag && !h.child_cap.active)
+}
+
 @(test)
 synthetic_pair_in_physical_unwind :: proc(t: ^testing.T) {
 	for capture in ([2]bool{false,true}) {

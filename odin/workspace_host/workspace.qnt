@@ -515,6 +515,19 @@ module workspace {
     .then(fire("up",1,0,3,0))
     .expect(safe and st.held == 0 and fx.delivered == 1)
 
+  // The adapter supplies the current-pair witness in n. Re-activation
+  // restores key input but cannot revalidate the previous interval.
+  run syntheticActivationTest = init
+    .then(fire("tier",2,2,0,0))
+    .expect(st.active and st.interval == 1)
+    .then(fire("window",0,0,0,0))
+    .then(fire("window",0,1,0,0))
+    .expect(safe and st.active and st.interval == 2)
+    .then(fire("synthetic",2,if (st.interval == 1) 1 else 0,0,3))
+    .expect(safe and fx.pair == 0)
+    .then(fire("synthetic",2,if (st.interval == 2) 1 else 0,0,3))
+    .expect(safe and fx.pair == 2)
+
   run syntheticEndpointsTest = init
     .then(fire("tier",1,2,0,0))
     .then(fire("tier",2,2,0,0))

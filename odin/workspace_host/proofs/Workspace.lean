@@ -299,7 +299,7 @@ theorem stale_terminal_keeps_owner (owner : Capture) (key token : Nat)
     (h : token ≠ owner.token) : endCapture owner key token = some owner := by
   simp [endCapture, captureMatch, Ne.symm h]
 
--- One pair effect commits both admissions. Geometry produces the three witnesses.
+-- One pair effect commits both admissions. Current includes the activation interval.
 def syntheticPair (current downInside upInside : Bool) (key held : Nat) : Nat :=
   if current && downInside && upInside && decide (key ≠ held) then key else 0
 
@@ -307,6 +307,11 @@ theorem synthetic_pair_exact (c d u : Bool) (k h : Nat) (hk : k ≠ 0) :
     syntheticPair c d u k h = k ↔ c = true ∧ d = true ∧ u = true ∧ k ≠ h := by
   unfold syntheticPair
   split <;> simp_all [Bool.and_eq_true] <;> grind
+
+theorem synthetic_after_focus_loss (saved now key held : Nat) (d u : Bool)
+    (lost : saved < now) :
+    syntheticPair (decide (saved = now)) d u key held = 0 := by
+  simp [syntheticPair, Nat.ne_of_lt lost]
 
 -- Close, permission and zero debt authorize release. The prerequisites persist
 -- across cleanup retries, and a consumed authorization cannot emit again.

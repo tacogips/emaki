@@ -151,7 +151,7 @@ Staged_Click :: struct {
 	down: sw.Pointer_Event,
 	pair: carousel.Replay_Pair,
 	replay: int,
-	generation: u64,
+	generation, interval: u64,
 }
 
 Workspace :: struct {

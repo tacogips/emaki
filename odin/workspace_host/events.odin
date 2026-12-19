@@ -168,9 +168,10 @@ replay_click :: proc(ws: ^Workspace, b: ^Pane_Box, ev: sw.Pointer_Event, key: u6
 	   !finite64(ev.window.x) || !finite64(ev.window.y) {return {}}
 	h := &ws.app.host
 	pair := h.replay
-	if !h.busy || pair.target != b.host_id || !sw.host_accepting(h) {return {}}
+	if !h.busy || pair.target != b.host_id || !sw.host_accepting(h) ||
+	   !ws.st.active || !h.active || dec.blocked(&ws.st) || !dec.mounted(&ws.st,key) {return {}}
 	if ev.phase == .Down {
-		ws.click = {b,ev,pair,h.cnt.replays,h.hits_gen}
+		ws.click = {b,ev,pair,h.cnt.replays,h.hits_gen,ws.st.interval}
 		return {}
 	}
 	if ev.phase != .Up || staged.owner != b || staged.replay != h.cnt.replays ||
@@ -178,7 +179,7 @@ replay_click :: proc(ws: ^Workspace, b: ^Pane_Box, ev: sw.Pointer_Event, key: u6
 	   pair.down.button != .Left || pair.up.button != .Left ||
 	   staged.down.window != ([2]f64{f64(pair.down.pos.x),f64(pair.down.pos.y)}) ||
 	   ev.window != ([2]f64{f64(pair.up.pos.x),f64(pair.up.pos.y)}) {return {}}
-	if !ws.st.active || dec.blocked(&ws.st) || !dec.mounted(&ws.st,key) || !h.active ||
+	if staged.interval != ws.st.interval ||
 	   (h.child_cap.active && h.child_cap.id == b.host_id) || ws.published_metrics != ws.metrics ||
 	   (ws.frame.valid && ws.frame.metrics != ws.metrics) ||
 	   !current_body(b,staged.down.window) || !current_body(b,ev.window) {return {}}
