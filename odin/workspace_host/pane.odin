@@ -84,6 +84,7 @@ Pane_Box :: struct {
 
 	lease_debt:  int,
 	releasable:  bool,
+	retiring, cleanup_failed: bool,
 	destroyed:   bool,
 	slots:       [2]Ticket_Slot,
 	renderer:    ^gm.Renderer,
@@ -286,7 +287,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		}
 		graph.event(&b.graph, di.Key_Event{cmd = .Focus_Lost})
 	case .Rich:
-		if b.panel_ready {
+		if b.panel_ready && !b.dead && !text_pinned(b) {
 			// Focus loss is delivered through configure on next layout; drop drag now via dispatch Cancel kind if available through Event{kind=.Cancel}.
 			_ = rich_editor.dispatch(&b.panel, rich_editor.Event{kind = .Cancel})
 		}
@@ -333,28 +334,47 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 	ws := b.ws
 	if b.spec_index < 0 || b.spec_index >= ws.nboxes || ws.boxes[b.spec_index] != b {return}
 	key := ws.dec_keys[b.spec_index]
+	if !b.registered || b.dead {return}
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
 	cancel_capture(b)
-	if b.kind == .Rich {
-		if !rich_detach_session(b) {return}
-		if b.bridge_up {
-			if rich_editor.bridge_destroy(&b.bridge) != .None {fail(ws,.Busy);return}
-			b.bridge_up = false
-		}
-		_ = dec.apply(&ws.st,.bridgeGone,key,1,0,0)
+	record_release(b, dec.apply(&ws.st,.permit,key,0,0,0))
+	service_retirement(b)
+}
+
+// Permission, callback unwind, bridge cleanup and retirement may occur in
+// any order. The decision emits release once, even if native cleanup waits.
+record_release :: proc(b: ^Pane_Box, fx: dec.Outcome) {
+	if fx.release != 0 && fx.release == b.ws.dec_keys[b.spec_index] {
+		b.releasable = true
 	}
-	fx := dec.apply(&ws.st,.permit,key,0,0,0)
-	if fx.release != key || b.lease_debt != 0 {fail(ws,.Busy);return}
+}
+
+service_retirement :: proc(b: ^Pane_Box) {
+	if !b.dead || !b.registered || b.retiring || b.cleanup_failed {return}
+	ws := b.ws
+	key := ws.dec_keys[b.spec_index]
+	p := dec.pane_of(&ws.st,key)
+	if !p.permitted || p.ime_pinned || ws.st.callback_borrow.key == key ||
+	   ws.st.authorization.key == key {return}
+	if b.kind == .Rich && !p.bridge_gone {
+		b.retiring = true
+		ok := rich_retire(b)
+		b.retiring = false
+		if !ok {return}
+		record_release(b, dec.apply(&ws.st,.bridgeGone,key,1,0,0))
+	}
+	if !b.releasable || b.lease_debt != 0 {return}
+	ws.boxes[b.spec_index] = nil
 	ws.destroys += 1
 	b.destroyed = true
-	// Detach from workspace table before freeing.
-	for i in 0 ..< ws.nboxes {
-		if ws.boxes[i] == b {
-			ws.boxes[i] = nil
-		}
-	}
 	box_destroy_local(b)
+}
+
+service_retirements :: proc(ws: ^Workspace) {
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil {service_retirement(b)}
+	}
 }
 
 compute_bands :: proc(b: ^Pane_Box, pl: sw.Placement) {
@@ -425,6 +445,8 @@ ticket_pin :: proc(b: ^Pane_Box, phys: int, clip_nonempty: bool) -> ^Ticket_Slot
 	fx := dec.apply(&ws.st, .draw, key, 1, res.inc, 0)
 	if fx.limit {fail(ws,.Limit)}
 	if fx.pin == 0 {return nil}
+	// The native frame starts before strip_window chooses its reservation.
+	ws.frame.slot = phys
 	s.serial, s.incarnation, s.sequence = fx.pin, res.inc, res.seq
 	s.active, s.phys, s.box = true, phys, b
 	b.lease_debt += 1
@@ -445,8 +467,11 @@ ticket_observation :: proc(b: ^Pane_Box, s: ^Ticket_Slot) -> sw.Retirement {
 		if lc.state != .Free {return .Pending}
 		return slot.retiring
 	}
-	if ws.frame.valid && ws.frame.seq == s.sequence &&
-	   ((lc.state == .Reserved && lc.inc == s.incarnation) || slot.retiring == .Discard) {
+	// A cleared reservation may outlive with_frame. Only slot_retire
+	// publishes this witness, scoped to the matching attempt above.
+	if lc.state == .Free && slot.retiring == .Discard {return .Discard}
+	if ws.frame.valid && ws.frame.seq == s.sequence && ws.frame.slot == s.phys &&
+	   lc.state == .Reserved && lc.inc == s.incarnation {
 		return .Discard
 	}
 	return .Pending
@@ -459,8 +484,9 @@ ticket_finish :: proc(b: ^Pane_Box, s: ^Ticket_Slot) {
 	fx := dec.apply(&b.ws.st,.retire,key,i128(s.serial),s.incarnation,u64(outcome))
 	if fx.done != 1 {fail(b.ws,.GPU); return}
 	b.lease_debt -= 1
-	if fx.release == key {b.releasable = true}
+	record_release(b,fx)
 	s.active, s.serial = false, 0
+	service_retirement(b)
 }
 
 paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {

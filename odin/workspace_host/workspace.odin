@@ -341,8 +341,9 @@ destroy :: proc(ws: ^Workspace) -> Error {
 	if ws.attached {
 		return .Busy
 	}
+	service_retirements(ws)
 	for b in ws.boxes[:ws.nboxes] {
-		if b != nil && b.lease_debt > 0 {
+		if b != nil && (b.registered || b.lease_debt > 0) {
 			return .Busy
 		}
 	}

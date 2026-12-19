@@ -204,6 +204,9 @@ workspace_tick :: proc(app: ^sw.App, user: rawptr, now: u64) -> bool {
 		win.request_display(app.win)
 	}
 	more := ws.driver.tick != nil && ws.driver.tick(ws,app,now)
+	for b in ws.boxes[:ws.nboxes] {
+		if b != nil && b.dead && !b.cleanup_failed {return true}
+	}
 	return more || ws.retry_display || ws.ime_pending_detach
 }
 

@@ -57,10 +57,13 @@ text_pinned :: proc(b: ^Pane_Box) -> bool {
 
 service_text_client :: proc(ws: ^Workspace) {
 	c := &ws.text_client
-	if ws.app == nil || ws.app.native.view == nil || c.servicing {return}
+	if c.servicing {return}
 	c.servicing = true
 	defer c.servicing = false
+	service_retirements(ws)
+	if ws.app == nil || ws.app.native.view == nil {return}
 	old := c.owner
+	if old != nil && old.dead {return}
 	if old != nil && (ws.closed || ws.failed || !old.focused || !ws.st.active || old.dead) {
 		ws.ime_pending_detach = true
 	}

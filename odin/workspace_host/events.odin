@@ -78,7 +78,7 @@ pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event) -> sw.Reply {
 			outcome: i128 = 3 if reply.capture == .Release else 2 if reply.capture == .Acquire else 1 if reply.handled else 0
 			effect := dec.apply(&ws.st,.downReply,key,outcome,a.token,a.interval)
 			if effect.offer_cleanup == key {pane_cancel_local(b)}
-			_ = dec.apply(&ws.st,.unwindCallback,key,1,a.token,a.interval)
+			unwind_callback(b,1,a)
 			if effect.acquired != key {reply.capture = .Release}
 		} else if ev.phase == .Move && reply.capture == .Release {
 			_ = dec.apply(&ws.st,.moveReply,key,3,ws.st.token,0)
@@ -191,9 +191,14 @@ cancel_capture :: proc(b: ^Pane_Box) {
 		fx := dec.apply(s,.terminalCallback,key,4,a.token,a.interval)
 		if fx.terminal_delivery != 3 {return}
 		pane_cancel_local(b)
-		_ = dec.apply(s,.unwindCallback,key,0,a.token,a.interval)
+		unwind_callback(b,0,a)
 	} else if s.held == key {
 		_ = dec.apply(s,.cancel,key,0,s.token,0)
 		pane_cancel_local(b)
 	}
+}
+
+unwind_callback :: proc(b: ^Pane_Box, down: i128, a: dec.Authority) {
+	record_release(b,dec.apply(&b.ws.st,.unwindCallback,a.key,down,a.token,a.interval))
+	service_retirement(b)
 }
