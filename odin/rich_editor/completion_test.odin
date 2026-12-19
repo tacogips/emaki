@@ -3,6 +3,8 @@
 package rich_editor
 
 import "base:intrinsics"
+import "core:fmt"
+import q "../../vendor/raven/quint-odin"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import gm "../../vendor/gekko/gpu"
@@ -46,8 +48,9 @@ test_command_bound_completion :: proc(t: ^testing.T) {
 		if !testing.expect_value(t, st, gt.Status.Ok) {return}
 		testing.expect_value(t, gt.end(&k), gt.Status.Ok)
 	}
-	expected := gt.handle(&work[1])
-	testing.expect(t, expected != nil && expected != gt.handle(&work[0]))
+	commands := [3]^gm.Command{nil, gt.handle(&work[0]), gt.handle(&work[1])}
+	expected := commands[2]
+	testing.expect(t, expected != nil && expected != commands[1])
 	arm_completion(slot, expected)
 	for &k, i in work {
 		testing.expect(t, gm.on_complete(gt.handle(&k), blk))
@@ -66,4 +69,74 @@ test_command_bound_completion :: proc(t: ^testing.T) {
 	slot_complete(slot, expected)
 	testing.expect_value(t, intrinsics.atomic_load_explicit(&slot.state, .Acquire), SLOT_FREE)
 	testing.expect(t, h.frames.released == 1 && !h.failed)
+	// Replay delayed deliveries while both completed buffers are still retained.
+	when COMPLETION_DIR != "" {
+		replay_completions(t, commands)
+	}
+}
+
+COMPLETION_DIR :: #config(EMAKI_COMPLETION_DIR, "")
+
+Completion_Replay :: struct {
+	h: Host,
+	commands: [3]^gm.Command,
+}
+
+completion_step :: proc(r: ^Completion_Replay, row: q.Row) -> bool {
+	h := &r.h
+	slot := &h.slots[0]
+	id, valid := q.integer(row["incoming"])
+	if !valid || id < 0 || id > 2 {return false}
+	op, named := row["op"].(string)
+	if !named || op != "deliver" && id != 0 {return false}
+	switch op {
+	case "init":
+		return h.frames.created == 0
+	case "encode":
+		seq := h.frames.created + 1
+		i, ok := frames_reserve(&h.frames)
+		if !ok || i != 0 || seq > 2 || !frames_encoded(&h.frames, i, u32(seq), seq) {return false}
+		h.panel.generation, h.panel.dirty = seq, true
+		slot.gen, slot.inc, slot.seq = seq, h.frames.slots[i].inc, u32(seq)
+		arm_completion(slot, r.commands[seq])
+	case "deliver":
+		slot_complete(slot, r.commands[id])
+	case "drain":
+		drain_slots(h)
+	case:
+		return false
+	}
+	return true
+}
+
+completion_matches :: proc(r: ^Completion_Replay, row: q.Row) -> bool {
+	h := &r.h
+	slot := &h.slots[0]
+	issued, a := q.integer(row["issued"])
+	released, b := q.integer(row["released"])
+	pending, c := q.integer(row["pending"])
+	ready, d := row["ready"].(bool)
+	if !a || !b || !c || !d || pending < 0 || pending > 2 {return false}
+	state := SLOT_OK if ready else SLOT_PENDING if pending != 0 else SLOT_FREE
+	return !h.failed && h.frames.created == u64(issued) && h.frames.released == u64(released) &&
+	       frames_outstanding(&h.frames) == u64(issued - released) &&
+	       h.panel.acked == u64(released) && h.panel.dirty == (issued != released) &&
+	       intrinsics.atomic_load_explicit(&slot.pending, .Acquire) == r.commands[pending] &&
+	       intrinsics.atomic_load_explicit(&slot.state, .Acquire) == state
+}
+
+replay_completions :: proc(t: ^testing.T, commands: [3]^gm.Command) {
+	m := q.Model(Completion_Replay){selector = "op", matches = completion_matches}
+	m.actions = make(type_of(m.actions))
+	defer delete(m.actions)
+	for op in ([4]string{"init", "encode", "deliver", "drain"}) {m.actions[op] = completion_step}
+	for i in -1 ..< 100 {
+		// Only the damage fields are used by frame_finished. No painter pins
+		// or live callbacks outlast a trace ending mid-frame.
+		panel := Panel{ready = true}
+		r := Completion_Replay{h = Host{panel = &panel}, commands = commands}
+		name := "reuse_run" if i < 0 else fmt.tprintf("%d", i)
+		path := fmt.tprintf("%s/completion-%s.itf.json", COMPLETION_DIR, name)
+		if !testing.expect(t, q.replay(m, &r, path)) {return}
+	}
 }

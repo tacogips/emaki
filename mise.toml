@@ -1048,8 +1048,19 @@ run = [
   "odin run odin/rich_editor/replay -vet -vet-packages:main -out:.raven/editor-ime-regression -- odin/rich_editor/tests/ime-copy.json",
   "RAVEN_RUNNER=odin/rich_editor/replay .raven/raven quint test odin/rich_editor/editor.qnt safe 100 60 12345",
   "quint run odin/rich_editor/editor.qnt --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 --backend rust",
-  "odin test odin/rich_editor -vet -define:ODIN_TEST_INLINE=true -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-debug",
-  "odin test odin/rich_editor -vet -define:ODIN_TEST_INLINE=true -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-speed",
+  '''
+set -eu
+model=odin/rich_editor/completion.qnt
+out=$(mktemp -d "$(.raven/raven home)/editor-completion.XXXXXXXX")
+.raven/raven quint check "$model"
+quint test "$model" --match reuse_run --backend rust --seed=12345 --out-itf "$out/completion-{test}.itf.json"
+quint run "$model" --invariant=safe --backend rust --seed=12345 --max-steps=40 --max-samples=100 --n-traces=100 --out-itf "$out/completion-{seq}.itf.json"
+for mode in debug speed; do
+  flag=-debug
+  if [ "$mode" = speed ]; then flag=-o:speed; fi
+  odin test odin/rich_editor -vet "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:EMAKI_COMPLETION_DIR="$out" -out:"$out/rich-editor-$mode"
+done
+''',
 ]
 
 [tasks."parity:hop"]

@@ -595,4 +595,11 @@ theorem cannot_claim_twice (cmd later : Nat) (h : cmd ≠ 0) :
     claim cmd cmd = (0, true) ∧ claim (claim cmd cmd).1 later = (0, false) := by
   have first : claim cmd cmd = (0, true) := by simp [claim, h]
   exact ⟨first, by rw [first]; exact empty_ignores later⟩
+
+theorem late_after_reuse (previous current : Nat)
+    (live : current ≠ 0) (distinct : current ≠ previous) :
+    claim current previous = (current, false) ∧
+    claim (claim current previous).1 current = (0, true) := by
+  rw [unrelated_preserves current previous distinct]
+  simp [claim, live]
 end Emaki.Completion
