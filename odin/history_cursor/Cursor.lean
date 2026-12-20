@@ -37,4 +37,20 @@ theorem inverse (pos count : Nat) (h : pos ≤ count) (back : Bool) (i next : Na
   cases back <;> simp [seek] at s ⊢ <;> omega
 
 theorem swapTwice {α : Type} (x y : α) : Prod.swap (Prod.swap (x,y)) = (x,y) := rfl
+-- Prefer undo, then retain the closest redo entries up to the new limit.
+theorem resize (pos count limit : Nat) (h : pos ≤ count) :
+    let drop := pos - min pos limit
+    let kept := min count limit
+    drop + min pos limit = pos ∧ min pos limit ≤ kept ∧
+    drop + kept ≤ count ∧ kept ≤ limit ∧
+    kept - min pos limit = min (count - pos) (limit - min pos limit) := by
+  dsimp
+  omega
+
+-- Removing a prefix only advances the origin. Logical indexes still address
+-- the same retained payloads, including across a wrap.
+theorem trim (n first drop i : Nat) (a : first < n) (h : drop + i < n) :
+    slot n (slot n first drop) i = slot n first (drop + i) := by
+  unfold slot
+  repeat' first | omega | split
 end Emaki.HistoryCursor

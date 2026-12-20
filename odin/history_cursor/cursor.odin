@@ -22,7 +22,7 @@ Ring :: struct($N: int, $T: typeid) where N > 0 {
 	first, position, count: int,
 }
 
-@(private)
+// Physical slot given 0 <= first,i < capacity. Avoid overflow of first+i.
 slot :: #force_inline proc "contextless" (capacity, first, i: int) -> int {
 	tail := capacity - first
 	return first+i if i < tail else i-tail
@@ -47,4 +47,12 @@ step :: proc "contextless" (r: ^Ring($N,$T), current: ^T, direction: Direction) 
 	current^, r.values[j] = r.values[j], current^
 	r.position = next
 	return true
+}
+
+// Retain the latest undo entries first, then the nearest redo entries.
+// The caller owns the storage and can rotate the origin by drop.
+retain :: proc (pos, count, limit: int) -> (drop, next, kept: int) {
+	assert(0 <= pos && pos <= count && limit >= 0)
+	next = min(pos, limit)
+	return pos-next, next, min(count, limit)
 }
