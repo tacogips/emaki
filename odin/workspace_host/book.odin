@@ -239,12 +239,13 @@ book_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 		return book_catalog_reply(b,cv.key(p.pages.catalog,k,true))
 	}
 	r := &p.pages.reader
+	if tool,ok := rd.tool_shortcut(ev.code); ok {
+		if ev.is_repeat || r.drag.active {return {handled=true}}
+		return {handled=true,damage=book_choose(p,tool)}
+	}
 	next := r.cur
 	switch ev.code {
 	case 53: return {handled=true,damage=book_clear_selection(p)}
-	case 11: return {handled=true,damage=book_choose(p,.Browse)}
-	case 17: return {handled=true,damage=book_choose(p,.Text_Drag)}
-	case 37: return {handled=true,damage=book_choose(p,.Lasso)}
 	case 116,126: if next > 0 {next -= 1}
 	case 121,125: if next+1 < r.count {next += 1}
 	case: return {}

@@ -47,11 +47,8 @@ book_clear_selection :: proc(p: ^Book) -> bool {
 
 book_select :: proc(p: ^Book, event: ^rd.Event) -> bool {
 	if event.kind != .Selection_Extracted {return book_clear_selection(p)}
-	sel := &event.selection
-	rects := sel.rects[:]
-	crop,has_crop := sel.crop_rect.(pg.Norm_Rect)
-	fallback := [1]pg.Norm_Rect{crop}
-	if has_crop && len(rects)==0 {rects = fallback[:]}
+	fallback: [1]pg.Norm_Rect
+	rects := rd.selection_rects(event,&fallback)
 	highlights := [1]pg.Page_Highlight{{id=1,page=event.pageno,rects=rects,rgba={0.22,0.55,0.96,0.32}}}
 	if rd.reader_set_highlights(&p.pages.reader,highlights[:]) != .None {return false}
 	rd.event_destroy(&p.selection)
