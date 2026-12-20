@@ -17,6 +17,8 @@ Book :: struct {
 	capture: cv.Capture_Id,
 	live, focus_reader: bool,
 	reader_key: u64,
+	pressed: int,
+	selection: rd.Event,
 }
 
 Book_Frame :: struct {
@@ -48,6 +50,7 @@ book_attach :: proc(ws: ^Workspace, app: ^sw.App) -> bool {
 book_close :: proc(p: ^Book) -> bool {
 	if !p.live {return true}
 	if !pair.close(&p.pages) {return false}
+	rd.event_destroy(&p.selection)
 	rd.gpu_destroy(&p.gpu)
 	paths.painter_destroy(&p.paths)
 	p.live = false
@@ -80,7 +83,7 @@ book_visibility :: proc(b: ^Pane_Box, visible: bool) {
 book_cancel :: proc(b: ^Pane_Box) {
 	p := &b.ws.book
 	if !p.live {return}
-	if b.kind == .Reader {rd.reader_cancel_drag(&p.pages.reader)}
+	if b.kind == .Reader {p.pressed = 0; rd.reader_cancel_drag(&p.pages.reader)}
 	if b.kind == .Catalog {
 		_ = cv.cancel(p.pages.catalog)
 		p.capture = {}
@@ -150,6 +153,7 @@ book_catalog_reply :: proc(b: ^Pane_Box, reply: cv.Result) -> sw.Reply {
 	if reply.capture.serial != 0 {p.capture = reply.capture; r.capture = .Acquire}
 	if reply.release_capture {p.capture = {};r.capture = .Release}
 	if pair.activate(&p.pages,reply.event) {
+		if !book_clear_selection(p) {fail(b.ws,.Component)}
 		// Focus only after the strip exits the child callback.
 		p.focus_reader = true
 		r.handled,r.damage = true,true
@@ -169,6 +173,19 @@ book_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 		case .Up: return book_catalog_reply(b,cv.pointer_up(h,p.capture,{ev.window.x,ev.window.y}))
 		}
 	}
+	if ev.phase == .Down {
+		if i := book_tool_at(b,ev.window); i >= 0 {
+			p.pressed = i+1
+			return {handled=true,damage=true,capture=.Acquire}
+		}
+	}
+	if p.pressed != 0 {
+		if ev.phase != .Up {return {handled=true}}
+		i := p.pressed-1
+		p.pressed = 0
+		if i == book_tool_at(b,ev.window) && !book_choose(p,rd.Tool(i)) {fail(b.ws,.Component)}
+		return {handled=true,damage=true,capture=.Release}
+	}
 	r := &p.pages.reader
 	pos := [2]f32{f32(ev.window.x),f32(ev.window.y)}
 	out: rd.Input_Result
@@ -178,6 +195,8 @@ book_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	case .Up: out = rd.reader_mouse_up(r)
 	}
 	defer rd.event_destroy(&out.event)
+	if out.err != .None {fail(b.ws,.Component)}
+	if ev.phase == .Up && out.consumed && !book_select(p,&out.event) {fail(b.ws,.Component)}
 	reply := sw.Reply{handled=out.consumed,damage=out.invalidate}
 	if ev.phase == .Down && out.consumed {reply.capture = .Acquire}
 	if ev.phase == .Up {reply.capture = .Release}
@@ -197,7 +216,15 @@ book_wheel :: proc(b: ^Pane_Box, ev: sw.Wheel_Event) -> sw.Reply {
 
 book_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	p := &b.ws.book
-	if !p.live || ev.mods != {} {return {}}
+	if !p.live {return {}}
+	if b.kind == .Reader && ev.mods == {.Command} && !ev.is_repeat {
+		letter := ev.shortcut if ev.shortcut != 0 else rune_for_code(ev.code)
+		if letter != 'c' || len(p.selection.selection.text) == 0 {return {}}
+		clip := workspace_clipboard(b)
+		if clip.write != nil {_ = clip.write(clip.user,p.selection.selection.text)}
+		return {handled=true}
+	}
+	if ev.mods != {} {return {}}
 	if b.kind == .Catalog {
 		k: cv.Key
 		switch ev.code {
@@ -214,10 +241,15 @@ book_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	r := &p.pages.reader
 	next := r.cur
 	switch ev.code {
+	case 53: return {handled=true,damage=book_clear_selection(p)}
+	case 11: return {handled=true,damage=book_choose(p,.Browse)}
+	case 17: return {handled=true,damage=book_choose(p,.Text_Drag)}
+	case 37: return {handled=true,damage=book_choose(p,.Lasso)}
 	case 116,126: if next > 0 {next -= 1}
 	case 121,125: if next+1 < r.count {next += 1}
 	case: return {}
 	}
 	changed := next != r.cur && rd.reader_go_to_page(r,next)
+	if changed && !book_clear_selection(p) {fail(b.ws,.Component)}
 	return {handled=true,damage=changed}
 }

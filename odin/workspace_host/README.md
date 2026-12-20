@@ -19,7 +19,7 @@ The example edits in memory. Closing the window discards changes.
 | Rich | Type text and use Command-Z to undo an edit. |
 | Draw | Press 0 to select a shape or 1 to draw with the pen. |
 | Diagram | Hold Space and drag to pan, scroll to zoom, and press F to fit. |
-| Reader | Command-6 focuses the reader. Scroll or use Up and Down to navigate. |
+| Reader | Command-6 focuses the reader. Scroll or use Up and Down to navigate. Choose Browse, Text or Lasso (B, T or L). Command-C copies selected text and Escape clears the selection. |
 | Catalog | Command-7 focuses the thumbnails. Click a page or use arrows and Enter. |
 
 The example embeds a five-page PDF. Reader and Catalog borrow the same source

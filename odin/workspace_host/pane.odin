@@ -334,7 +334,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	}
 	was := b.focused
 	b.focused = active
-	if !active && b.kind == .Diagram && was {pane_cancel_local(b)}
+	if !active && was && (b.kind == .Diagram || b.kind == .Reader || b.kind == .Catalog) {pane_cancel_local(b)}
 	key := b.ws.dec_keys[b.spec_index]
 	if active {
 		_ = dec.apply(&b.ws.st,.select,key,0,0,0)
@@ -595,6 +595,10 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 			if note := code_format_note(b); len(note) > 0 {
 				hint, color = note, [4]f32{0.26,0.08,0.05,1} if pl.focused else [4]f32{1,0.74,0.47,1}
 			}
+		}
+		if b.kind == .Reader {
+		ok = book_toolbar(b,c) && ok
+		if b.chrome.w >= 270 {hint = ""}
 		}
 		if len(hint) > 0 && ch.w > 200 {
 			_, _ = sw.canvas_text(c, hint, ch.x + 6 + adv + tadv + 10, ch.y, ch.h, 11, color)

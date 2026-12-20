@@ -13,6 +13,10 @@ import graph "./diagram_pane"
 import di "../diagram_input"
 import dec "./decision"
 
+pointer_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
+	return body_hit(b,point) || book_tool_at(b,point) >= 0
+}
+
 body_hit :: proc(b: ^Pane_Box, point: [2]f64) -> bool {
 	r := b.body_clip
 	return point.x >= r.x && point.x < r.x+r.w && point.y >= r.y && point.y < r.y+r.h
@@ -73,7 +77,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 	case sw.Cancel_Event:
 	case sw.Pointer_Event:
 		if !finite64(ev.window.x) || !finite64(ev.window.y) {return {}}
-		if ev.phase == .Down && (ev.button != .Left || !body_hit(b,ev.window)) {return {}}
+		if ev.phase == .Down && (ev.button != .Left || !pointer_hit(b,ev.window)) {return {}}
 		if !up {
 			if ws.app == nil || !ws.pointer.driving || call.phase != ev.phase || call.key != key ||
 			   call.id != id || call.token == 0 || call.token != ev.token || call.interval != ws.st.interval ||

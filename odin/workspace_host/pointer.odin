@@ -51,7 +51,7 @@ current_body :: proc(b: ^Pane_Box, pos: [2]f64) -> bool {
 	h := &ws.app.host
 	if !ws.have_metrics || ws.metrics_suspended || !ws.published || !h.hits_ok ||
 	   ws.published_generation != h.hits_gen || b.dead || !b.registered ||
-	   !b.has_placement || b.placement.generation != h.hits_gen || !body_hit(b,pos) {return false}
+	   !b.has_placement || b.placement.generation != h.hits_gen || !pointer_hit(b,pos) {return false}
 	hit,ok := sw.host_hit_at(h,pos)
 	return ok && hit.id == b.host_id
 }

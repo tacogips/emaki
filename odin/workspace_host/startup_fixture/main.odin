@@ -3,17 +3,19 @@ package main
 
 import "core:fmt"
 import "core:os"
+import pdf "emaki:pdf_source"
+import demo "../consumer/demo"
 import host "emaki:workspace_host"
 import strip "emaki:strip"
 import win "../../../vendor/gekko/window"
 
 main :: proc() {
-	if len(os.args) != 2 || (os.args[1] != "preinit" && os.args[1] != "partial") {os.exit(2)}
-	if !exercise(os.args[1] == "partial") {os.exit(1)}
+	if len(os.args) != 2 || (os.args[1] != "preinit" && os.args[1] != "partial" && os.args[1] != "reader") {os.exit(2)}
+	if !exercise(os.args[1] != "preinit",os.args[1] == "reader") {os.exit(1)}
 	fmt.println("WORKSPACE_STARTUP_OK",os.args[1])
 }
 
-exercise :: proc(partial: bool) -> bool {
+exercise :: proc(partial,reader: bool) -> bool {
 	probe := host.Startup_Probe{partial=partial}
 	win.fake_init(&probe.fake)
 	defer win.fake_destroy(&probe.fake)
@@ -24,10 +26,22 @@ exercise :: proc(partial: bool) -> bool {
 		{kind=.Document,title="Document",doc_text="Owned",width=strip.proportion(1,2)},
 	}
 	ws: host.Workspace
-	if host.init(&ws,{},specs[:]) != .None {return false}
+	cfg: host.Config
+	doc: pdf.Source
+	if reader {
+		src,e,res := demo.open()
+		if e != .None || res != .None {return false}
+		doc = src
+		cfg.book = pdf.page_source(doc)
+		specs[1] = {kind=.Reader,title="Reader",width=strip.proportion(1,2)}
+		specs[2] = {kind=.Catalog,title="Catalog",width=strip.proportion(1,2)}
+		probe.stop_after = 1
+	}
+	defer if doc.state != nil {pdf.close(&doc)}
+	if host.init(&ws,cfg,specs[:]) != .None {return false}
 	ws.startup = &probe
 	report,ok := host.run_window(&ws,{title="Emaki startup",width=800,height=600,smoke=true})
-	stopped := ws.closed && ws.st.stopped && !ws.attached && ws.app == nil
+	stopped := !ws.book.live && !ws.book.gpu.ready && ws.book.pages.self == nil && ws.closed && ws.st.stopped && !ws.attached && ws.app == nil
 	freed := host.destroy(&ws)
 	fmt.eprintfln("startup failure=%v setup_error=%v init=%d setup=%d accepted=%d close=%d fallback=%d session_free=%d live_release=%d permission=%v local=%v entry=%v exit=%v returned=%v stopped=%v cleanup=%v",
 		report.window_failure,report.first_err,probe.inits,probe.setups,probe.accepted,probe.closes,probe.fallbacks,
@@ -35,10 +49,15 @@ exercise :: proc(partial: bool) -> bool {
 	if ok || !stopped || freed != .None || report.cleanup_failed || !probe.returned || probe.sessions_freed != 1 ||
 	   report.submitted != 0 || report.finished != 0 || report.failed != 0 {return false}
 	if partial {
-		return report.window_failure == .Init_Rejected && report.first_err == .Component && report.released == 1 &&
-		       probe.inits == 1 && probe.setups == 1 && probe.accepted == 1 && probe.closes == 1 &&
+		expected := probe.stop_after+1
+		perm,local: [host.MAX_PANES]int
+		for i in 0..<len(specs) {
+			if i < expected {perm[i] = 1} else {local[i] = 1}
+		}
+		return report.window_failure == .Init_Rejected && report.first_err == .Component && report.released == expected &&
+		       probe.inits == 1 && probe.setups == 1 && probe.accepted == expected && probe.closes == 1 &&
 		       probe.fallbacks == 0 && probe.entry && probe.exit && probe.released_live == 1 &&
-		       probe.permissions == {1,0,0,0,0} && probe.local == {0,1,1,0,0}
+		       probe.permissions == perm && probe.local == local
 	}
 	acquired,released: [win.Slot]int
 	for e in probe.fake.ledger {
@@ -49,5 +68,5 @@ exercise :: proc(partial: bool) -> bool {
 	return report.window_failure == .Block && report.first_err == .None && report.released == 0 &&
 	       acquired == {.Renderer=1,.Block=0,.View=0,.Delegates=0,.Timer=0} && released == acquired && probe.fallbacks == 1 &&
 	       probe.inits == 0 && probe.setups == 0 && probe.accepted == 0 && probe.closes == 0 &&
-	       probe.permissions == {} && probe.local == {1,1,1,0,0}
+	       probe.permissions == {} && probe.local == {1,1,1,0,0,0,0}
 }

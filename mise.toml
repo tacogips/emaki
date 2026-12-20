@@ -1973,7 +1973,7 @@ pdf.check_returncode()
 import re
 frames = re.fullmatch(rb"WORKSPACE_LIVE_OK panes=7 submitted=([1-9][0-9]*) finished=([1-9][0-9]*) failed=0 released=7\n", pdf.stdout)
 stages = re.findall(rb"^PDF stage=(\d+) page=(\d+) focus=(true|false)/(true|false) uploads=([0-9]+) valid=true$", pdf.stderr, re.M)
-expected = [(0,1,0), (0,0,1), (0,0,1), (1,1,0), (2,1,0), (2,0,0), (2,1,0), (2,0,1), (0,1,0), (0,1,0)]
+expected = [(0,1,0), (0,0,1), (0,0,1), (1,1,0), (2,1,0), (2,0,0), (2,1,0), (2,0,1)] + [(0,1,0)]*9
 actual = [(int(page), a==b"true", b==b"true") for _,page,a,b,_ in stages]
 if (not frames or frames[1]!=frames[2] or actual!=expected or
     any(int(row[0])!=i or int(row[4])<2 for i,row in enumerate(stages))):

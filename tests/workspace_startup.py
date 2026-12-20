@@ -1,4 +1,4 @@
-"""Require both production startup unwind paths in separate processes."""
+"""Require production startup unwind paths including partial PDF registration in separate processes."""
 import os
 from pathlib import Path
 import re
@@ -18,10 +18,10 @@ def check(output):
     print(command, flush=True)
     subprocess.run(command, check=True, timeout=120)
     launcher = foreground.build(output)
-    for name in ("preinit", "partial"):
+    for name in ("preinit", "partial", "reader"):
         argv = [str(exe), name]
         print(argv, flush=True)
-        if name == "partial":
+        if name != "preinit":
             result = foreground.run(launcher, argv, timeout=60, cwd=Path.cwd(),
                                     env=dict(os.environ, MTL_DEBUG_LAYER="1"))
         else:
@@ -32,7 +32,7 @@ def check(output):
         result.check_returncode()
         if result.stdout != f"WORKSPACE_STARTUP_OK {name}\n".encode():
             raise ValueError(f"missing or ambiguous {name} evidence")
-        if name == "partial" and not re.search(
+        if name != "preinit" and not re.search(
                 rb"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+ startup\[\d+:\d+\] Metal API Validation Enabled$",
                 result.stderr, re.M):
             raise ValueError("partial attach requires native Metal validation")

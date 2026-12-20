@@ -31,7 +31,7 @@ attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 		when STARTUP_FIXTURE {
 			probe := ws.startup
 			probe.accepted += 1
-			if i == 0 && probe.partial {return .Component}
+			if i == probe.stop_after && probe.partial {return .Component}
 		}
 	}
 	return focus(ws,requested,now)
@@ -439,6 +439,7 @@ STARTUP_FIXTURE :: #config(WORKSPACE_STARTUP_FIXTURE,false)
 when STARTUP_FIXTURE {
 	Startup_Probe :: struct {
 		partial: bool,
+		stop_after: int,
 		fake: win.Fake,
 		inits, setups, accepted, closes, fallbacks, sessions_freed, released_live: int,
 		permissions, local: [MAX_PANES]int,
