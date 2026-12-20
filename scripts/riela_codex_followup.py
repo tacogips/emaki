@@ -5,6 +5,16 @@ import sys
 from riela_codex import MODELS, SCRATCH, split_design, write
 
 TASKS = {
+    'neko-input': (
+        'Build a reusable allocation-free streaming terminal key decoder for Neko in Odin. '
+        'Emit typed arrows, page navigation, home/end, escape, control keys and UTF-8 text. '
+        'Handle fragmented CSI, bounded malformed input, escape timeouts and bracketed paste '
+        'without treating pasted text as commands. Keep terminal IO, clocks and application '
+        'actions outside the decoder. Use Lean bounds, directed and random Quint replay against '
+        'the actual decoder, chunk-boundary tests and a mutation check. Limit edits to input/, '
+        'tests/input/, mise.toml, README.md and workflow evidence. Add mise run verify:input '
+        'and include it in mise run test without dropping existing checks.'
+    ),
     'bukko-graph-camera': (
         'Port the floating camera controls of the interactive graph window, distinct from '
         'library_window. Read ODIN-PARITY.md, odin/canvas_window and canvas_view design, and '
@@ -92,6 +102,7 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
+    'neko-input': ['mise', 'run', '--jobs', '1', 'test'],
     'bukko-graph-camera': ['sh', '-ec', 'for task in verify:graph-camera test:canvas-window verify:canvas-drag smoke:canvas-window; do mise run --jobs 1 "$task"; done'],
     'gekko-picking': ['mise', 'run', '--jobs', '1', 'verify:picking'],
     'nodetto-app': ['mise', 'run', '--jobs', '1', 'verify:diagram'],
