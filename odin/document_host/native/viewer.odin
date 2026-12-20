@@ -4,6 +4,7 @@ package document_host_native
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import dh ".."
+import rp "../../rich_paint"
 import dv "../../document_view"
 import gpu "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
@@ -18,6 +19,7 @@ Viewer_Result :: struct {
 Viewer :: struct {
 	h: dh.Host,
 	strokes: Lasso_Sink,
+	preview: rp.Media_Provider,
 	lasso_copy: dh.Copy_Sink,
 	s: Surface,
 	tp: text.Painter,
@@ -33,14 +35,16 @@ Viewer :: struct {
 // the source. With retain_lasso and a copy sink, Option-drag selects text
 // until a new selection or Escape. Only a copy command writes to the sink.
 // An unsettled frame pins that copy and its presentation.
-run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false) -> (out: Viewer_Result) {
+run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, previews: []dh.Preview = nil, provider: rp.Media_Provider = {}) -> (out: Viewer_Result) {
 	out.safe = true
 	a,err := new(Viewer)
 	if err != nil {return}
 	defer if out.safe {free(a)}
 	if dh.host_init(&a.h,{sink=sink}) != .None {return}
 	defer if out.safe {dh.host_destroy(&a.h)}
-	if dh.bind(&a.h,source).err != .None {return}
+	if len(previews) > 0 && provider.draw == nil {return}
+	a.preview = provider
+	if dh.bind_previews(&a.h,source,previews).err != .None {return}
 	cfg := config
 	cfg.key_mode,cfg.installer = .Text_Client,client_installer
 	a.ctx = context
@@ -62,6 +66,8 @@ viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> b
 	a.paint = true
 	if surface_init(&a.s,&a.h) != .None {return false}
 	a.attached = true
+	a.s.preview = a.preview
+	if a.preview.draw != nil {a.s.fit = true}
 	a.s.lasso_sink = a.strokes
 	a.s.lasso_copy = a.lasso_copy
 	if surface_attach(&a.s,r,&a.tp) != .None {return false}

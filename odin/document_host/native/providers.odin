@@ -143,6 +143,7 @@ surface_media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, media: ^rp.Media_Dra
 	if !snap_ok || snap.source_epoch != s.prepared_epoch {
 		return false // stale publication: fail closed
 	}
+	if s.preview.draw != nil {return s.preview.draw(s.preview.user,enc,media)}
 	elements, els_ok := host.rich_elements(s.host)
 	found := false
 	el: rich.Rich_Element

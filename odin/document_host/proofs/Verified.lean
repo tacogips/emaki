@@ -536,4 +536,22 @@ theorem stackOk_zero_height_rejected (total limit : Nat) :
   rintro ⟨h1, _⟩
   omega
 
+/-- A nonempty source range contained by a logical line can never
+    belong to a disjoint line. The placement search may discard the
+    opposite half even for a single-byte path or a multibyte path. -/
+theorem preview_search (a b lo hi x y : Nat)
+    (valid : a < b) (left : lo ≤ a) (right : b ≤ hi) :
+    (y ≤ lo → y < b) ∧ (hi ≤ x → a < x) ∧
+    (x ≤ a → b ≤ y → ¬ (y ≤ lo ∨ hi ≤ x)) := by
+  omega
+
+/-- Extracting the selected destination from a line preserves its
+    absolute offset and length without adding placeholder bytes. -/
+theorem preview_selection (lo a b hi : Nat)
+    (left : lo ≤ a) (valid : a < b) (right : b ≤ hi) :
+    lo + (a - lo) = a ∧ (b - lo) - (a - lo) = b - a ∧
+    checkedOk (a - lo) (b - a) (hi - lo) = true := by
+  rw [checkedOk_iff]
+  omega
+
 end Emaki.DocumentHost

@@ -111,23 +111,11 @@ visible_line_window :: proc(s: ^Surface, scroll: f64, height: f64) -> (int, int)
 @(private)
 media_reserved :: proc(s: ^Surface, line_count: uint) -> ([]f64, bool) {
 	reserved := make([]f64, int(line_count), context.temp_allocator)
-	elements, ok := host.rich_elements(s.host)
-	if !ok || len(elements) == 0 {
-		return reserved, true
-	}
+	elements := host.media_anchors(s.host)
+	if len(elements) == 0 {return reserved,true}
 	avail_f := math.floor(f64(s.width))
-	if avail_f < 1 || avail_f > f64(max(i32)) {
-		return nil, false
-	}
-	sorted := make([]rich.Rich_Element, len(elements), context.temp_allocator)
-	copy(sorted, elements)
-	slice.sort_by(sorted, proc(a, b: rich.Rich_Element) -> bool {
-		if a.pos != b.pos {
-			return a.pos < b.pos
-		}
-		return a.id < b.id
-	})
-	for el in sorted {
+	if avail_f < 1 || avail_f > f64(max(i32)) {return nil,false}
+	for el in elements {
 		lo, hi := uint(0), line_count
 		line: uint
 		found := false
@@ -137,9 +125,9 @@ media_reserved :: proc(s: ^Surface, line_count: uint) -> ([]f64, bool) {
 			if !lok {
 				break
 			}
-			if el.pos < ln.range.from {
+			if el.from < ln.range.from {
 				hi = mid
-			} else if el.pos + 3 > ln.range.to {
+			} else if el.to > ln.range.to {
 				lo = mid + 1
 			} else {
 				line, found = mid, true
@@ -149,8 +137,8 @@ media_reserved :: proc(s: ^Surface, line_count: uint) -> ([]f64, bool) {
 		if !found {
 			return nil, false
 		}
-		nw := math.floor(f64(el.metrics.width))
-		nh := math.floor(f64(el.metrics.height))
+		nw := math.floor(f64(el.width))
+		nh := math.floor(f64(el.height))
 		if nw < 1 || nh < 1 || nw > f64(max(i32)) || nh > f64(max(i32)) {
 			return nil, false
 		}

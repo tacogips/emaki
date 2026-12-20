@@ -1,12 +1,10 @@
 package document_host
 
 import "core:math"
-import "core:slice"
 
 import "../document"
 import dv "../document_view"
 import "../heightmap"
-import "../rich"
 
 // Visual row model. A layout consumer (rich_layout / text shaping) installs the rows it
 // measured; the Host copies them, ties them to the source epoch, and answers hit tests and
@@ -30,7 +28,7 @@ Stored_Row :: struct {
 // Media_Slot is one fitted below-line media band in unscrolled document
 // coordinates: y is the top of its reserved band below the owning line's
 // last wrap, w/h are the fitted (never upscaled under fit) sizes, and the
-// marker range is the absolute placeholder range in the committed text.
+// marker range is the absolute preview or placeholder range in the committed text.
 Media_Slot :: struct {
 	id:                 u64,
 	line:               uint,
@@ -187,16 +185,13 @@ install_rows_checked :: proc(h: ^Host, host_lifetime, source_epoch: u64, rows: [
 }
 
 // build_media_locked derives the below-line media stack for validated rows
-// from the cloned rich elements: document order (marker position, then id),
+// from committed source anchors in document order,
 // each slot stacked directly below the owning line's last wrap, sizes fitted
 // once from the floored natural dimensions to the configured width. Text-only
 // sources take the empty fast path and never require configured metrics.
 @(private)
 build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
-	if !s.rich_store.ready {
-		return nil, .None
-	}
-	items := rich.elements(&s.rich_store)
+	items := s.anchors
 	if len(items) == 0 {
 		return nil, .None
 	}
@@ -208,19 +203,6 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 		return nil, .Invalid_Data
 	}
 	avail := i64(avail_f)
-	order, oerr := make([]rich.Rich_Element, len(items), s.allocator)
-	if oerr != nil {
-		return nil, .Out_Of_Memory
-	}
-	defer delete(order, s.allocator)
-	copy(order, items)
-	slice.sort_by(order, proc(a, b: rich.Rich_Element) -> bool {
-		if a.pos != b.pos {
-			return a.pos < b.pos
-		}
-		return a.id < b.id
-	})
-	items = order
 	out, merr := make([]Media_Slot, len(items), s.allocator)
 	if merr != nil {
 		return nil, .Out_Of_Memory
@@ -236,7 +218,7 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 	cursor_line: uint = max(uint)
 	stack_offset: i64
 	for item, slot_i in items {
-		// Locate the logical line owning the whole marker by binary search.
+		// Locate the logical line owning the whole media range by binary search.
 		lo, hi := uint(0), count
 		line: uint
 		found := false
@@ -246,9 +228,9 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 			if !lok {
 				break
 			}
-			if item.pos < lr.from {
+			if item.from < lr.from {
 				hi = mid
-			} else if item.pos + 3 > lr.to {
+			} else if item.to > lr.to {
 				lo = mid + 1
 			} else {
 				line, found = mid, true
@@ -259,8 +241,8 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 			delete(out, s.allocator)
 			return nil, .Invalid_Data
 		}
-		nw_f := math.floor(f64(item.metrics.width))
-		nh_f := math.floor(f64(item.metrics.height))
+		nw_f := math.floor(f64(item.width))
+		nh_f := math.floor(f64(item.height))
 		if nw_f < 1 || nh_f < 1 || nw_f > f64(max(i32)) || nh_f > f64(max(i32)) {
 			delete(out, s.allocator)
 			return nil, .Invalid_Data
@@ -314,8 +296,8 @@ build_media_locked :: proc(s: ^State, rows: []Row) -> ([]Media_Slot, Error) {
 		out[slot_i] = Media_Slot{
 			id = item.id,
 			line = line,
-			marker_from = item.pos,
-			marker_to = item.pos + 3,
+			marker_from = item.from,
+			marker_to = item.to,
 			y = y,
 			w = f64(fw),
 			h = h,

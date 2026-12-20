@@ -164,6 +164,7 @@ State :: struct {
 	index:       Index16,
 	index_epoch: u64,
 	index_ok:    bool,
+	anchors: []Media_Anchor,
 	rich_store:  rich.Rich_Store, // cloned rich source; ready only for a Rich bind
 	busy:        bool,
 	layout:      Layout,
@@ -285,6 +286,8 @@ host_destroy :: proc(h: ^Host) {
 	if s.index_ok {
 		index16_destroy(&s.index)
 	}
+	delete(s.anchors,s.allocator)
+	s.anchors = nil
 	if s.rich_store.ready {
 		rich.store_destroy(&s.rich_store)
 	}
@@ -338,6 +341,8 @@ retire_source_caches :: proc(s: ^State) {
 	}
 	layout_free(s)
 	staged_layout_free(s)
+	delete(s.anchors,s.allocator)
+	s.anchors = nil
 	if s.rich_store.ready {
 		rich.store_destroy(&s.rich_store)
 	}
@@ -480,7 +485,33 @@ validate_rich_spans_blocks :: proc(body: string, spans: []rich.Rich_Span, blocks
 	return .None
 }
 
+// Preview ranges refer to real UTF-8 source bytes. Their 1-based ordinal
+// identifies the drawing. No replacement characters enter the document.
+Preview :: struct {
+	from, to: uint,
+	width, height: i32,
+}
+
+Media_Anchor :: struct {
+	using range: Preview,
+	id: u64,
+}
+
+media_anchors :: proc(h: ^Host) -> []Media_Anchor {
+	if h == nil || h.s == nil || h.s.busy {return nil}
+	return h.s.anchors
+}
+
+bind_previews :: proc(h: ^Host, src: dv.Text_Source, previews: []Preview) -> Result {
+	return bind_source(h,src,previews)
+}
+
 bind :: proc(h: ^Host, src: dv.Source) -> Result {
+	return bind_source(h,src,nil)
+}
+
+@(private)
+bind_source :: proc(h: ^Host, src: dv.Source, previews: []Preview) -> Result {
 	s, err := enter(h)
 	if err != .None {
 		return Result{err = err}
@@ -520,8 +551,39 @@ bind :: proc(h: ^Host, src: dv.Source) -> Result {
 	case ^stream.Stream:
 	case []stream.Entry_View:
 	}
+	anchors: []Media_Anchor
+	if staged.ready {
+		items := rich.elements(&staged)
+		if len(items) > 0 {
+			mem,e := make([]Media_Anchor,len(items),s.allocator)
+			if e != nil {rich.store_destroy(&staged);return {err=.Out_Of_Memory}}
+			for el,i in items {
+				mem[i] = {{el.pos,el.pos+3,i32(math.floor(f64(el.metrics.width))),i32(math.floor(f64(el.metrics.height)))},el.id}
+			}
+			slice.sort_by(mem,proc(a,b: Media_Anchor)->bool {return a.from < b.from})
+			anchors = mem
+		}
+	} else if len(previews) > 0 {
+		body := src.(dv.Text_Source).text
+		last: uint
+		for r in previews {
+			if r.from < last || r.from >= r.to || r.to > uint(len(body)) || r.width <= 0 || r.height <= 0 ||
+			   body[r.from]&0xc0 == 0x80 || (r.to < uint(len(body)) && body[r.to]&0xc0 == 0x80) {
+				return {err=.Invalid_Data}
+			}
+			for b in transmute([]u8)body[r.from:r.to] {
+				if b == 10 || b == 13 {return {err=.Invalid_Data}}
+			}
+			last = r.to
+		}
+		mem,e := make([]Media_Anchor,len(previews),s.allocator)
+		if e != nil {return {err=.Out_Of_Memory}}
+		for r,i in previews {mem[i] = {r,u64(i+1)}}
+		anchors = mem
+	}
 	ev, derr := dv.set_source(&s.view, src)
 	if derr != .None {
+		delete(anchors,s.allocator)
 		if staged.ready {
 			rich.store_destroy(&staged)
 		}
@@ -530,6 +592,7 @@ bind :: proc(h: ^Host, src: dv.Source) -> Result {
 	s.epoch += 1
 	s.initial_top = true
 	retire_source_caches(s) // destroys the previous rich clone, if any
+	s.anchors = anchors
 	if staged.ready {
 		s.rich_store = staged
 	}

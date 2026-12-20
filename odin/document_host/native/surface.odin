@@ -18,6 +18,7 @@ import rl "../../rich_layout"
 import rp "../../rich_paint"
 
 Surface :: struct {
+	preview: rp.Media_Provider,
 	lasso_sink: Lasso_Sink,
 	// Only run_viewer installs this on a single, immutable text source.
 	lasso_copy: dh.Copy_Sink,
