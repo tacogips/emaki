@@ -5,6 +5,7 @@ package rich_images
 // layout. Upload each visible bitmap once on the window's retained command
 // buffer. No archive, file or decoder is touched from the paint callback.
 import "../page"
+import "../media_layout"
 import "../page_images"
 import rp "../rich_paint"
 import gpu "../../vendor/gekko/gpu"
@@ -157,7 +158,6 @@ destroy :: proc(s: ^Set) {
 // clipping so scrolling never changes the scale or the image origin.
 @(private)
 fit :: proc(slot: gpu.Rect, width,height: u32) -> gpu.Rect {
-	scale := min(slot.width/f64(width),slot.height/f64(height))
-	w,h := f64(width)*scale,f64(height)*scale
-	return {slot.x+(slot.width-w)/2,slot.y+(slot.height-h)/2,w,h}
+	r,_ := media_layout.contain({slot.x,slot.y,slot.width,slot.height},width,height)
+	return {r.x,r.y,r.width,r.height}
 }
