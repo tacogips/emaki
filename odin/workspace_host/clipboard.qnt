@@ -1,6 +1,11 @@
 // Model a workspace with an explicit board and two editors sharing it.
 // A rejected operation never retries on the system pasteboard.
 module clipboard {
+  var actionName: str
+  var codePane: bool
+  var command: int
+  var availableBoard: bool
+  var success: bool
   var code: int
   var rich: int
   var board: int
@@ -9,6 +14,7 @@ module clipboard {
   var blockedChange: bool
 
   action init = all {
+    actionName' = "init", codePane' = true, command' = 0, availableBoard' = true, success' = true,
     code' = 1, rich' = 2, board' = 0,
     writes' = 0, deletions' = 0, blockedChange' = false
   }
@@ -19,6 +25,7 @@ module clipboard {
     val paste = op == 2 and supported and accepted and board != 0
     val edited = if (remove) 0 else if (paste) board else value
     all {
+      actionName' = "edit", codePane' = isCode, command' = op, availableBoard' = supported, success' = accepted,
       code' = if (isCode) edited else code,
       rich' = if (isCode) rich else edited,
       board' = if (publish) value else board,

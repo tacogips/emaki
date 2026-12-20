@@ -1886,14 +1886,24 @@ set -eu
 d=$(mktemp -d "$(.raven/raven home)/workspace.XXXXXXXX")
 p=odin/workspace_host
 odin test "$p/consumer/demo" -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/demo"
+odin test "$p/reading" -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/reading"
+.raven/raven lean prove "$p/proofs/Reading.lean"
+mkdir -p "$d/nav-traces"
+.raven/raven quint check "$p/reading/pair.qnt"
+quint test "$p/reading/pair.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/nav-traces/{test}.itf.json"
+RAVEN_RUNNER="$p/navigation_replay" .raven/raven quint test "$p/reading/pair.qnt" safe 100 60 12345
 .raven/raven lean prove "$p/proofs/Navigation.lean"
 .raven/raven quint check "$p/diagram_pane/fit.qnt"
-quint test "$p/diagram_pane/fit.qnt" --backend rust --seed=12345 --match 'Test$'
-.raven/raven quint test "$p/diagram_pane/fit.qnt" safe 100 60 12345
+quint test "$p/diagram_pane/fit.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/nav-traces/{test}.itf.json"
+RAVEN_RUNNER="$p/navigation_replay" .raven/raven quint test "$p/diagram_pane/fit.qnt" safe 100 60 12345
+odin build "$p/navigation_replay" -vet -vet-packages:main -out:"$d/navigation"
+python3 -B "$p/navigation_replay/controls.py" "$d/navigation" "$d/nav-traces"
 .raven/raven lean prove "$p/proofs/Clipboard.lean"
+mkdir -p "$d/clip-traces"
 .raven/raven quint check "$p/clipboard.qnt"
-quint test "$p/clipboard.qnt" --backend rust --seed=12345 --match 'Test$'
-.raven/raven quint test "$p/clipboard.qnt" safe 100 60 12345
+quint test "$p/clipboard.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/clip-traces/{test}.itf.json"
+RAVEN_RUNNER="$p/clipboard_replay" .raven/raven quint replay "$d/clip-traces"/*.itf.json
+RAVEN_RUNNER="$p/clipboard_replay" .raven/raven quint test "$p/clipboard.qnt" safe 100 60 12345
 .raven/raven lean prove "$p/proofs/Workspace.lean"
 cat "$p/proofs/Workspace.lean" "$p/proofs/StripReturn.lean" > "$d/StripReturn.lean"
 .raven/raven lean prove "$d/StripReturn.lean"

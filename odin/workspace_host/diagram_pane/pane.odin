@@ -1,6 +1,7 @@
 #+build darwin
 package workspace_diagram
 
+import dec "../decision"
 import "core:mem"
 import cat "../../diagram_catalog"
 import cmd "../../diagram_command"
@@ -105,7 +106,7 @@ event :: proc(p: ^Pane, ev: input.Event) -> (ok, changed: bool) {
 layout :: proc(p: ^Pane, size: [2]f64) -> bool {
 	if .Controller not_in p.up || size.x <= 0 || size.y <= 0 {return false}
 	if input.controller_set_viewport(&p.ctrl, size) != .Ok {return false}
-	if !p.manual_camera && p.fit_size != size && p.ctrl.drag.kind == .None {
+	if dec.refit_on_layout(p.manual_camera, p.fit_size != size, p.ctrl.drag.kind != .None) {
 		ok, _ := event(p, input.Key_Event{cmd = .Fit})
 		if !ok {return false}
 	}
