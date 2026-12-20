@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 
-from riela_codex import MODELS, SCRATCH, split_design, write
+from riela_codex import MODELS, SCRATCH, review_policy, split_design, write
 
 TASKS = {
     'gauge-parity': (
@@ -215,10 +215,10 @@ ROUTES = {
 }
 PROMPTS = {
     'design': 'Inspect current code, tests, migration plans and prior findings. Write a concrete invariant, affected paths, minimal fix and acceptance tests to design.md in the evidence directory. Include executable Lean and Quint obligations where applicable. Do not edit production code.',
-    'design-review': 'Review design.md against actual behavior, requirements and proof obligations. Write actionable findings or approval to design-review.md. Reject incomplete or untestable designs.',
+    'design-review': 'Review design.md against actual behavior, requirements and proof obligations. Write actionable findings or approval to design-review.md. Report blockers or explicitly approve under the shared review rule.',
     'implement': 'Edit the production or regression source files required by the approved design. Start with the first missing operation and complete the correction. On retry address review.md and the last failed command. Preserve unrelated work and existing coverage. Summarize actual edits and remaining gaps in implementation.md.',
     'test': 'Write executable regression tests in the checkout for the approved design, including failure paths. If implementation is incomplete, add the reproducer now. Run focused tests and record commands and results in tests.md. Keep verification independent.',
-    'review': 'Read the full git diff including untracked files, design and test notes and verification output. Check coverage, real behavior, command exit and any applicable proofs. Reject missing evidence or unrelated changes. Write findings to review.md.',
+    'review': 'Read the full git diff including untracked files, design and test notes and verification output. Check coverage, real behavior, command exit and any applicable proofs. Report blockers or explicitly approve under the shared review rule. Write findings to review.md.',
 }
 
 
@@ -391,10 +391,10 @@ def generate(repo, root):
                 result = 'Return only JSON {"when":{"approved":false},"payload":{"findings":"details"}} with true only on explicit approval.'
             else:
                 result = 'Return only JSON {"payload":{"summary":"work and evidence"}}.'
-            (dest / file).write_text(f'{TASKS[repo]}\nRead applicable AGENTS.md and use project skills. '
+            (dest / file).write_text(review_policy(ident, f'{TASKS[repo]}\nRead applicable AGENTS.md and use project skills. '
                 f'{SCRATCH}No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. '
                 f'Create the evidence directory {evidence} under the checkout if absent. '
-                f'{evidence_instruction(ident)}{instruction}{PROMPTS[ident]}\n{result}\n')
+                f'{evidence_instruction(ident)}{instruction}{PROMPTS[ident]}\n{result}\n'))
         else:
             args = ['python3', '-B', '-c', VERIFY, str(evidence), __import__('json').dumps(PROFILES.get(repo)), *CHECKS.get(repo, ['mise', 'run', 'test'])]
             if ident == 'accepted':
