@@ -20,7 +20,9 @@ selection_rects :: proc(event: ^Event, scratch: ^[1]page.Norm_Rect) -> []page.No
 	if event == nil || event.kind != .Selection_Extracted {return nil}
 	s := &event.selection
 	if len(s.rects) != 0 {return s.rects[:]}
-	if crop,ok := s.crop_rect.?; ok && scratch != nil {
+	crop,ok := s.crop_rect.?
+	if !ok {crop = event.region}
+	if page.norm_rect_has_area(crop) && scratch != nil {
 		scratch[0] = crop
 		return scratch[:]
 	}

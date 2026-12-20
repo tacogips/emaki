@@ -449,6 +449,11 @@ test_empty_and_image_selection :: proc(t: ^testing.T) {
 	testing.expect_value(t, up.event.pageno, u32(2))
 	testing.expect_value(t, up.event.selection.text, "")
 	testing.expect_value(t, len(up.event.selection.image_regions), 1)
+	testing.expect_value(t,up.event.region,page.Norm_Rect{6250,6250,8750,8750})
+	scratch: [1]page.Norm_Rect
+	feedback := selection_rects(&up.event,&scratch)
+	testing.expect(t,len(feedback) == 1 && feedback[0] == up.event.region)
+	testing.expect(t,up.event.selection.crop_rect == nil)
 	event_destroy(&up.event)
 	// Page 3 has no text layer at all.
 	reader_go_to_page(&r, 3)

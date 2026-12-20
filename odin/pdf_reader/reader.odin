@@ -32,6 +32,9 @@ Event_Kind :: enum u8 {
 // An owned event. `selection` is valid only for Selection_Extracted and is moved out of the
 // reader; `pageno` is the new page for Page_Changed and the anchor page for a selection.
 Event :: struct {
+	// Normalized drag bounds survive even when the hit list includes an
+	// image, whose own extent may be much larger than the selected area.
+	region: page.Norm_Rect,
 	kind:      Event_Kind,
 	pageno:    u32,
 	selection: page.Selection_Extracted,
@@ -789,6 +792,11 @@ reader_mouse_up :: proc(r: ^Reader) -> (res: Input_Result) {
 		return
 	}
 	sel, ok, serr := reader_selection(r)
+	region: page.Norm_Rect
+	if ok {
+		buf: [4]page.Norm_Pt
+		region, _ = page.norm_bounding_box(drag_polygon(r,&buf))
+	}
 	pageno := r.drag.pageno
 	reader_cancel_drag(r)
 	r.dirty = true
@@ -801,6 +809,7 @@ reader_mouse_up :: proc(r: ^Reader) -> (res: Input_Result) {
 	if ok {
 		res.event = Event {
 			kind      = .Selection_Extracted,
+			region    = region,
 			pageno    = pageno,
 			selection = sel,
 		}
