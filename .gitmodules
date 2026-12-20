@@ -4,3 +4,6 @@
 [submodule "vendor/raven"]
 	path = vendor/raven
 	url = https://github.com/tacogips/raven.git
+[submodule "vendor/odin-pdf"]
+	path = vendor/odin-pdf
+	url = https://github.com/tacogips/odin-pdf.git

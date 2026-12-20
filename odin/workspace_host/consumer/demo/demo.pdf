@@ -1,0 +1,151 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 5 /Kids [5 0 R 8 0 R 15 0 R 19 0 R 23 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<<  /Length 140 >>
+stream
+BT /F1 16 Tf 60 700 Td (Alpha beta gamma delta epsilon) Tj 0 -24 Td (continues here.) Tj ET
+BT /F1 16 Tf 330 700 Td (Separate column.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800]  /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+7 0 obj
+<<  /Length 140 >>
+stream
+BT /F1 16 Tf 60 700 Td (Alpha beta gamma delta epsilon) Tj 0 -24 Td (continues here.) Tj ET
+BT /F1 16 Tf 330 700 Td (Separate column.) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [30 40 570 760] /Rotate 90 /Resources << /Font << /F1 6 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<<  /Length 361 >>
+stream
+/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def
+/CMapName /FixtureUnicode def
+/CMapType 2 def
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+3 beginbfchar
+<0001> <65E5>
+<0002> <672C>
+<0003> <8A9E>
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end end
+endstream
+endobj
+10 0 obj
+<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiKakuGo-W5 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 0 >> /DW 1000 /W [1 [1000 1000 1000]] >>
+endobj
+11 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiKakuGo-W5 /Encoding /Identity-H /DescendantFonts [10 0 R] /ToUnicode 9 0 R >>
+endobj
+12 0 obj
+<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 0 >> /DW 1000 /W [1 [1000 1000 1000]] >>
+endobj
+13 0 obj
+<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /Identity-H /DescendantFonts [12 0 R] >>
+endobj
+14 0 obj
+<<  /Length 87 >>
+stream
+BT /F1 24 Tf 60 700 Td <000100020003> Tj ET
+BT /F2 24 Tf 60 650 Td <FFFFFFFFFFFF> Tj ET
+endstream
+endobj
+15 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 11 0 R /F2 13 0 R >> >> /Contents 14 0 R >>
+endobj
+16 0 obj
+<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 192 >>
+stream
+‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2
+endstream
+endobj
+17 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im 16 0 R >> >> /Length 6 >>
+stream
+/Im Do
+endstream
+endobj
+18 0 obj
+<<  /Length 123 >>
+stream
+q 0 0 600 800 re W n q 120 0 0 160 60 560 cm /Im Do Q q 120 0 0 160 240 560 cm /Fm Do Q q 120 0 0 160 420 560 cm /Fm Do Q Q
+endstream
+endobj
+19 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /XObject << /Im 16 0 R /Fm 17 0 R >> >> /Contents 18 0 R >>
+endobj
+20 0 obj
+<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 192 >>
+stream
+‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2‹2d‹‹2d‹‹2d‹‹2d‹d‹‹2d‹‹2d‹‹2d‹‹2
+endstream
+endobj
+21 0 obj
+<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im 20 0 R >> >> /Length 6 >>
+stream
+/Im Do
+endstream
+endobj
+22 0 obj
+<<  /Length 33 >>
+stream
+q 360 0 0 480 120 160 cm /Im Do Q
+endstream
+endobj
+23 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /XObject << /Im 20 0 R /Fm 21 0 R >> >> /Contents 22 0 R >>
+endobj
+xref
+0 24
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000148 00000 n 
+0000000218 00000 n 
+0000000410 00000 n 
+0000000537 00000 n 
+0000000607 00000 n 
+0000000799 00000 n 
+0000000961 00000 n 
+0000001374 00000 n 
+0000001563 00000 n 
+0000001705 00000 n 
+0000001891 00000 n 
+0000002013 00000 n 
+0000002152 00000 n 
+0000002292 00000 n 
+0000002629 00000 n 
+0000002774 00000 n 
+0000002950 00000 n 
+0000003093 00000 n 
+0000003430 00000 n 
+0000003575 00000 n 
+0000003660 00000 n 
+trailer
+<< /Size 24 /Root 1 0 R >>
+startxref
+3803
+%%EOF

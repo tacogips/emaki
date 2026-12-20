@@ -208,7 +208,7 @@ description = "Verify AVFoundation cancellation, seek and playback regressions"
 run = ["python -B scripts/test_verify_space.py", "python -B scripts/verify_space.py --reader"]
 
 [tasks.test]
-depends = ["test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
+depends = ["test:workspace-host", "test:pdf-window", "build:port-raven", "test:macos-activation", "test:video-pass", "test:inline-video", "verify:video-source", "verify:terminal-emphasis", "verify:element-host", "verify:widgets", "verify:document-view", "verify:markup", "verify:page-catalog", "verify:list-nav", "verify:page-images", "verify:text-cache", "test:sprite-cache", "verify:diagram-watch", "verify:bento-view", "verify:bento-grid", "verify:terminal-native", "test:terminal-native", "verify:chart-lifetime", "test:chart-painter", "verify:terminal-core", "test:terminal-core", "verify:chart-interaction", "test:chart-interaction", "verify:chart-geometry", "parity:chart-palette", "verify:protocol", "test:protocol", "verify:strip-window", "test:strip-window", "test:strip-controller-host", "test:strip-layout", "test:gesture", "verify:format", "test:strip", "test:format-native", "build:cli", "test:heightmap", "test:lasso", "test:diff", "test:rich", "test:drawing", "test:rich-codec", "test:rich-commands", "test:rich-editor", "test:rich-paint", "test:justify", "test:typography", "test:charts", "test:pdf-source", "test:pdf-reader", "test:pdf-cache", "test:drawing-input", "test:drawing-view", "test:drawing-window", "test:document", "test:editor-integration", "test:metalview", "test:metal-styles", "test:page", "test:mac", "verify:diagram-camera", "test:diagram-view", "test:diagram-presenter", "test:diagram-input", "test:diagram-command", "test:diagram-shared", "test:diagram-window", "test:window-commands", "test:decor", "test:vim", "verify:hop", "test:vim-binding", "test:editor-styles", "test:vim-route", "test:stream", "test:diagram-edit", "test:diagram-svg", "test:diagram-io", "test:diagram-catalog", "test:highlight"]
 run = [
   "mise run verify:space",
   "mise run verify:reader-guard",
@@ -945,6 +945,31 @@ run = "python -B tests/drawing_bench/check.py"
 [tasks."bench:drawing-metal"]
 description = "Verify pixel parity and measure three alternating Metal runs with bootstrap intervals"
 run = "python -B tests/drawing_bench/check.py --suite"
+
+[tasks."test:pdf-source"]
+description = "Verify page geometry, text and raster ownership against the native macOS backend"
+depends = ["build:port-raven", "test:pdf-replay"]
+run = [
+  ".raven/raven lean prove odin/pdf_source/proofs/Pdf.lean",
+  "odin test odin/pdf_source -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-source-tests",
+  "odin test odin/pdf_source -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/pdf-source-speed",
+]
+
+[tasks."test:pdf-replay"]
+depends = ["build:port-raven"]
+run = [
+  ".raven/raven quint check odin/pdf_source/pdf.qnt",
+  '''set -eu
+  traces=$(mktemp -d .raven/pdf-replay.XXXXXXXX)
+  odin build odin/pdf_source/replay -vet -vet-packages:main -out:"$traces/replay"
+  quint test odin/pdf_source/pdf.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
+  set -- "$traces"/*_run.itf.json
+  test "$#" -ge 4
+  "$traces/replay" "$@"
+  python -B odin/pdf_source/replay/controls.py "$traces/replay" "$traces"
+  ''',
+  "RAVEN_RUNNER=odin/pdf_source/replay .raven/raven quint test odin/pdf_source/pdf.qnt safe 100 60 12345",
+]
 
 [tasks."test:pdf-reader"]
 depends = ["test:pdf-viewport", "build:port-raven"]
@@ -1860,6 +1885,7 @@ run = '''
 set -eu
 d=$(mktemp -d "$(.raven/raven home)/workspace.XXXXXXXX")
 p=odin/workspace_host
+odin test "$p/consumer/demo" -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/demo"
 .raven/raven lean prove "$p/proofs/Navigation.lean"
 .raven/raven quint check "$p/diagram_pane/fit.qnt"
 quint test "$p/diagram_pane/fit.qnt" --backend rust --seed=12345 --match 'Test$'
