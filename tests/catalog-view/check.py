@@ -41,6 +41,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from catalog_capture import run_capture
 HERE = ROOT / "tests" / "catalog-view"
 PKG = ROOT / "odin" / "catalog_view"
 RAVEN = ROOT / ".raven"
@@ -113,8 +115,7 @@ class Gate:
         started = time.time()
         stdin = open(stdin_path, "rb") if stdin_path else subprocess.DEVNULL
         try:
-            proc = subprocess.run([str(a) for a in argv], cwd=cwd, env=env, stdin=stdin,
-                                  capture_output=True, timeout=timeout)
+            proc = run_capture([str(a) for a in argv], cwd=cwd, env=env, stdin=stdin, timeout=timeout)
         except subprocess.TimeoutExpired as exc:
             record.update(status="timeout", exit=None)
             log.write_bytes(b"TIMEOUT\n" + (exc.stdout or b"") + b"\n--- stderr ---\n" + (exc.stderr or b""))
@@ -2110,7 +2111,7 @@ def _stage_replay_inner(g, evidence, logs):
     _, rout, _ = g.run("replay-random", [RAVEN / "raven", "quint", "test", "tests/catalog-view/model.qnt",
                                          "safe", str(REPLAY_RANDOM_TRACES), str(REPLAY_DEPTH),
                                          str(REPLAY_SEED_RANDOM)],
-                       extra_env={"RAVEN_RUNNER": str(drv)})
+                       extra_env={"RAVEN_RUNNER": str(drv), "RAVEN_QUINT_KEEP_ALL": "1"})
     require_complete_stage_log(_stage_log_text(g, "replay-random"), "replay-random")
     reject_fallback_diagnostics(rout, "replay-random")
     hits = re.findall(r"^ITF directory (.+) \(seed 12346\)$", rout, re.M)

@@ -47,6 +47,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from catalog_capture import run_capture
 PKG = ROOT / "odin" / "page_catalog"
 RAVEN = ROOT / ".raven"
 EVALUATOR = Path.home() / ".quint" / "rust-evaluator-v0.8.0" / "quint_evaluator"
@@ -142,7 +144,7 @@ class Gate:
         started = time.time()
         stdin = open(stdin_path, "rb") if stdin_path else subprocess.DEVNULL
         try:
-            proc = subprocess.run(argv, cwd=cwd, env=use_env, stdin=stdin, capture_output=True, timeout=timeout)
+            proc = run_capture(argv, cwd=cwd, env=use_env, stdin=stdin, timeout=timeout)
             rc, out, err = proc.returncode, proc.stdout, proc.stderr
         except subprocess.TimeoutExpired as exc:
             record.update(status="timeout", exit=None, elapsed_s=round(time.time() - started, 3))
@@ -723,7 +725,7 @@ def stage_quint(g):
     random_seed = 12346 if g.seed == 20261216 else g.seed + 1
     traces, steps = 100, 40
     _, out, _ = g.run("raven-test-random", [RAVEN / "raven", "quint", "test", spec, "safe", str(traces), str(steps),
-                                            str(random_seed)], extra_env=runner)
+                                            str(random_seed)], extra_env={**runner, "RAVEN_QUINT_KEEP_ALL": "1"})
     g.raven_random_out = out
     m = re.search(r"ITF directory (\S+) \(seed (\d+)\)", out)
     if not m or int(m.group(2)) != random_seed:
