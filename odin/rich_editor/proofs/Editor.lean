@@ -603,3 +603,30 @@ theorem late_after_reuse (previous current : Nat)
   rw [unrelated_preserves current previous distinct]
   simp [claim, live]
 end Emaki.Completion
+
+namespace SourcePreview
+
+structure Line where
+  bytes : Nat
+  units : Nat
+  height : Nat
+
+def reserve (row : Line) (extra : Nat) : Line :=
+  {row with height := row.height + extra}
+
+def totals : List Line → Nat × Nat × Nat
+  | [] => (0,0,0)
+  | r :: rs => let tail := totals rs
+               (r.bytes + tail.1, r.units + tail.2.1, r.height + tail.2.2)
+
+theorem source_offsets_stable (prior suffix : List Line) (row : Line) (extra : Nat) :
+    let before := totals (prior ++ row :: suffix)
+    totals (prior ++ reserve row extra :: suffix) =
+      (before.1, before.2.1, before.2.2 + extra) := by
+  induction prior with
+  | nil => simp [totals, reserve, Nat.add_assoc, Nat.add_comm]
+  | cons r rs ih =>
+    dsimp only at ih
+    simp only [List.cons_append, totals, ih, Nat.add_assoc]
+
+end SourcePreview

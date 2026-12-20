@@ -109,6 +109,7 @@ lose_focus :: proc(p: ^Panel, r: ^Result) -> Error {
 @(private)
 build_options :: proc(p: ^Panel) -> rl.Options {
 	return rl.Options {
+		previews = p.preview_slots,
 		inputs = live_inputs(p),
 		font = p.style.font,
 		cursor = p.style.cursor,
@@ -144,7 +145,16 @@ build_locked :: proc(p: ^Panel) -> Error {
 	p.built = false
 	completed := false
 	defer {
+		p.slots_current = completed
 		if !completed && p.media_attached {p.media_observer.invalidated(p.media_observer.user, rc.elements(owner(p)), true)}
+	}
+	if src := p.source_previews; p.source_mode && src.resolve != nil {
+		body := rc.text(owner(p))
+		// A resize or scroll can reuse the bindings of the last complete
+		// plan. A failed build must never reuse bindings for another body.
+		if !p.slots_current || rl.view(&p.plan).text != body {
+			p.preview_slots = src.resolve(src.user,body)
+		}
 	}
 	for pass in 0 ..< 2 {
 		if e := rl.build_commands(&p.plan, &p.work, owner(p), build_options(p)); e != .None {

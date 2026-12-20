@@ -12,7 +12,15 @@ import r "../rich"
 import tc "../text_cache"
 import t "../typography"
 
+// A preview adds height after the visual rows of its source line. Its
+// one-based ordinal is the media provider ID. It consumes no document bytes.
+Line_Preview :: struct {
+	at: uint,
+	height: f32,
+}
+
 Options :: struct {
+	previews: []Line_Preview,
 	inputs:     Inputs,
 	font:       t.Text_Style_Spec,
 	cursor:     Cursor,

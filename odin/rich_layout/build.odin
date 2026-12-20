@@ -88,6 +88,13 @@ validate :: proc(data: Content, options: Options) -> Error {
 			return .Invalid_Data
 		}
 	}
+	if len(options.previews) > 0 && len(data.elements) != 0 {return .Invalid_Data}
+	for preview,i in options.previews {
+		if preview.at >= uint(len(data.text)) || (data.text[preview.at] & 0xc0) == 0x80 ||
+		   data.text[preview.at] == '\n' || !finite32(preview.height) ||
+		   preview.height <= 0 || preview.height > 16384 ||
+		   (i > 0 && options.previews[i-1].at >= preview.at) {return .Invalid_Data}
+	}
 	for element in data.elements {
 		if !finite32(element.metrics.height) || !finite32(element.metrics.width) {
 			return .Invalid_Data
@@ -152,6 +159,7 @@ Builder :: struct {
 	selection_color: Color,
 	line:            uint,
 	line_from:       uint,
+	preview_next:    int,
 	y:               f32,
 	align:           r.Block_Align,
 	line_style:      dec.Line_Format_Style,
@@ -402,6 +410,20 @@ layout_line :: proc(b: ^Builder, line: R) -> Error {
 		}
 	}
 	b.anchor_next = window_end
+	for b.preview_next < len(b.options.previews) {
+		preview := b.options.previews[b.preview_next]
+		if preview.at >= line.to {break}
+		if preview.at < line.from {return .Invalid_Data}
+		b.preview_next += 1
+		id := u64(b.preview_next)
+		next,rect := push_block(stack,b.viewport.x,b.viewport.w,preview.height)
+		stack = next
+		if clipped,visible := clipped_media(rect,b.viewport); visible {
+			if !push(&b.stage.media,Media{id,clipped}) || !push(&b.stage.raw_media,Media{id,rect}) {
+				return .Out_Of_Memory
+			}
+		}
+	}
 	if !push(&b.stage.heights, stack.height) {
 		return .Out_Of_Memory
 	}

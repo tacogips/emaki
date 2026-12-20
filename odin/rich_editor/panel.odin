@@ -136,7 +136,18 @@ Snapshot :: struct {
 	scroll: f32,
 }
 
+// Resolve only from memory. The returned slice must remain valid until
+// the next call or panel destruction. The UTF-8 input is borrowed for this
+// call only, including the current marked-text preview.
+Source_Previews :: struct {
+	user: rawptr,
+	resolve: proc(user: rawptr, text: string) -> []rl.Line_Preview,
+}
+
 Panel :: struct {
+	source_previews: Source_Previews,
+	preview_slots: []rl.Line_Preview,
+	slots_current: bool,
 	allocator:     runtime.Allocator,
 	ready:         bool,
 	busy:          int,
@@ -179,9 +190,10 @@ Panel :: struct {
 // Source editors persist UTF-8 only. Suppress formatting commands that
 // cannot survive a reopen, and submit on Command-S or Command-Return.
 // The client owns persistence and decides how to report a failed save.
-init_source :: proc(p: ^Panel, text: string, style: Style, allocator := context.allocator) -> Error {
+init_source :: proc(p: ^Panel, text: string, style: Style, allocator := context.allocator, previews := Source_Previews{}) -> Error {
 	if e := init(p,text,nil,style,allocator); e != .None {return e}
 	p.source_mode = true
+	p.source_previews = previews
 	return .None
 }
 
@@ -633,6 +645,9 @@ media_hit :: proc(p: ^Panel, point: rl.Point) -> (uint, bool) {
 	for m in view.media {
 		r := m.rect
 		if lx >= f32(r.x) && lx < f32(r.x + r.w) && ly >= f32(r.y) && ly < f32(r.y + r.h) {
+			if p.source_mode && m.id > 0 && m.id <= u64(len(p.preview_slots)) {
+				return p.preview_slots[m.id-1].at,true
+			}
 			for el in rc.elements(owner(p)) {
 				if el.id == m.id {
 					return el.pos, true
