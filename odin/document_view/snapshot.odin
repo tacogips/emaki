@@ -535,3 +535,10 @@ stroke_segment :: proc(v: ^View, index: int) -> (lasso.Point, lasso.Point, bool)
 	if index >= len(points) - 1 {return {}, {}, false}
 	return points[index], points[index+1], true
 }
+
+// Test the same signed polygon as extraction without copying its points or
+// lending controller storage to the renderer.
+stroke_overlaps :: proc(v: ^View, box: lasso.Box) -> bool {
+	if v == nil || v.s == nil {return false}
+	return lasso.overlaps(lasso.controller_points(&v.s.ctl), box)
+}

@@ -791,6 +791,7 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 	testing.expect_value(t, media_count, 2)
 	frac, frac_ok := render_surface(t, &fixture, &s, 100, 24, 1)
 	if frac_ok {
+		check_media_preview(t, &fixture, &s, frac, 1)
 		testing.expect(t, pixel_is(frac, 15, 5, {0, 255, 0}), "fractional scroll media band")
 		testing.expect(t, pixel_is(frac, 15, 19, {0, 0, 255}), "fractional scroll media second band at snapped bottom")
 	}
@@ -882,6 +883,7 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 		testing.expect_value(t, stats_scale1.shaped_lines, stats_scale0.shaped_lines)
 		scale_img, scale_ok := render_surface(t, &fixture, &s, 100, 24, 2)
 		if scale_ok {
+			check_media_preview(t, &fixture, &s, scale_img, 2)
 			// First media band (green) at its snapped top: scroll is
 			// y0+1, so the band covers panel y -1..9 (px y 8 at 2x).
 			testing.expect(t, pixel_is(scale_img, 30, 8, {0, 255, 0}),
@@ -1118,4 +1120,25 @@ warm_prepare_large_tail_zero_work :: proc(t: ^testing.T) {
 		testing.expect_value(t, rep_stats.lines_compared, base.lines_compared)
 		prev_fast = rep_stats.fast_reuses
 	}
+}
+
+// Cross only a corner of the first media target. Its interior should be
+// tinted even outside the polygon, while the unselected neighbour stays put.
+check_media_preview :: proc(t: ^testing.T, fixture: ^gt.Fixture, s: ^Surface, before: Image, scale: int) {
+	testing.expect_value(t, host.lasso_start(s.host, {-4,1}).err, host.Error.None)
+	for pt in ([3]lasso.Point{{5,1},{5,8},{-4,8}}) {
+		testing.expect_value(t, host.lasso_move(s.host, pt).err, host.Error.None)
+	}
+	after, ok := render_surface(t, fixture, s, 100, 24, scale)
+	if ok {
+		offset := 4*(4*scale*after.w+15*scale)
+		testing.expectf(t, after.px[offset+1] < 255 && after.px[offset+1] > 140 &&
+		                 after.px[offset+2] > 20, "scale %d tinted green media %v", scale, after.px[offset:offset+3])
+		for xy in ([2][2]int{{15,22},{33,4}}) {
+			k := 4*scale*(xy.y*after.w+xy.x)
+			for c in 0..<4 {testing.expect_value(t, after.px[k+c], before.px[k+c])}
+		}
+	}
+	r := host.dispatch(s.host, host.Key_Input{special = .Escape})
+	testing.expect_value(t, r.event.kind, lasso.Event_Kind.Cancelled)
 }

@@ -5,6 +5,18 @@ import sys
 from riela_codex import MODELS, SCRATCH, split_design, write
 
 TASKS = {
+    'rich-lasso': (
+        'Implement Option-drag lasso selection for the actual editable macOS Rich editor. '
+        'Inspect examples/rich_editor/main.odin, odin/rich_editor, odin/lasso/layout, '
+        'odin/document_host/native/viewer_lasso.odin and the Rust kit lasso_surface.rs and '
+        'lasso_overlay.rs reference. Use the existing lasso controller and Gekko. Preserve '
+        'ordinary selection, IME and undo. Cancel on blur, escape or document replacement. '
+        'Show clipped text and media hit previews and deliver exactly one result or cancellation. '
+        'Exercise actual AppKit events through Gekko and 1x/2x readbacks, a Lean ownership '
+        'property, directed and random Quint production replay and a negative control. '
+        'Add mise run verify:rich-lasso. Limit edits to odin/rich_editor, examples/rich_editor, '
+        'tests/rich_lasso, mise.toml and evidence. No changes to the read-only viewer.'
+    ),
     'neko-input': (
         'Build a reusable allocation-free streaming terminal key decoder for Neko in Odin. '
         'Emit typed arrows, page navigation, home/end, escape, control keys and UTF-8 text. '
@@ -102,6 +114,7 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
+    'rich-lasso': ['mise', 'run', '--jobs', '1', 'verify:rich-lasso', 'test:rich-editor'],
     'neko-input': ['mise', 'run', '--jobs', '1', 'test'],
     'bukko-graph-camera': ['sh', '-ec', 'for task in verify:graph-camera test:canvas-window verify:canvas-drag smoke:canvas-window; do mise run --jobs 1 "$task"; done'],
     'gekko-picking': ['mise', 'run', '--jobs', '1', 'verify:picking'],

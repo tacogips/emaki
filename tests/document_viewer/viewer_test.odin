@@ -8,17 +8,27 @@ import "core:os"
 import "core:testing"
 import NS "core:sys/darwin/Foundation"
 import AK "vendor:darwin/AppKit"
+import "../../odin/lasso"
 import native "../../odin/document_host/native"
 
 TITLE :: "Emaki read-only viewer check"
 BODY :: "# 東京😀\n\nSecond line of text"
-Probe :: struct {ctx: runtime.Context, ticks,copies: int, exact: bool}
+Probe :: struct {ctx: runtime.Context, ticks,copies: int, exact: bool, results, cancelled: int, picked: bool}
 
 capture :: proc(user:rawptr, text:string) -> bool {
 	p := (^Probe)(user)
 	p.copies += 1
 	p.exact = text == BODY
 	return true
+}
+
+capture_stroke :: proc(user: rawptr, e: lasso.Event) {
+	p := (^Probe)(user)
+	if e.kind == .Emitted {
+		p.results += 1
+		p.picked = len(e.selection.text) > 0 && e.token != 0
+	}
+	if e.kind == .Cancelled {p.cancelled += 1}
 }
 
 tick :: proc "c" (user:rawptr,timer:^NS.Timer) {
@@ -48,7 +58,24 @@ tick :: proc "c" (user:rawptr,timer:^NS.Timer) {
 			intrinsics.objc_send(nil,v,"copy:",rawptr(nil))
 			return
 		}
-		if p.ticks >= 9 {
+		if p.ticks == 7 || p.ticks == 9 {
+			v := (^NS.Object)(w->contentView())
+			points := [4][2]f64{{1,419},{600,419},{600,250},{-10,250}}
+			for xy,j in points {
+				flags: AK.EventModifierFlags
+				if j == 0 {flags = transmute(AK.EventModifierFlags)u64(1<<19)}
+				kind := AK.EventType.LeftMouseDragged
+				if j == 0 {kind = .LeftMouseDown}
+				if j == 3 {kind = .LeftMouseUp}
+				ev := AK.Event.mouseEventWithType(kind,{xy.x,xy.y},flags,0,w->windowNumber(),nil,NS.Integer(j+10),1,1)
+				if j == 0 {intrinsics.objc_send(nil,v,"mouseDown:",ev)}
+				else if j == 3 {intrinsics.objc_send(nil,v,"mouseUp:",ev)}
+				else {intrinsics.objc_send(nil,v,"mouseDragged:",ev)}
+				if p.ticks == 9 {break} // close with an unfinished capture
+			}
+			return
+		}
+		if p.ticks >= 11 {
 			timer->invalidate()
 			w->performClose(nil)
 		}
@@ -68,8 +95,11 @@ open_copy_close :: proc(t:^testing.T) {
 	timer->retain()
 	defer timer->release()
 	defer timer->invalidate()
-	r := native.run_viewer({text=BODY,language=.Markdown},{title=TITLE,width=640,height=420},{&p,capture})
+	r := native.run_viewer({text=BODY,language=.Markdown},{title=TITLE,width=640,height=420},{&p,capture},{&p,capture_stroke})
 	testing.expect(t,r.ok && r.safe)
 	testing.expect(t,r.window.gpu.submitted >= 3 && r.window.gpu.submitted == r.window.gpu.finished)
 	testing.expect(t,p.copies == 1 && p.exact)
+	testing.expect_value(t,p.results,1)
+	testing.expect_value(t,p.cancelled,1)
+	testing.expect(t,p.picked)
 }

@@ -17,6 +17,7 @@ Viewer_Result :: struct {
 @(private)
 Viewer :: struct {
 	h: dh.Host,
+	strokes: Lasso_Sink,
 	s: Surface,
 	tp: text.Painter,
 	w: ^win.Window,
@@ -29,7 +30,7 @@ Viewer :: struct {
 
 // Main-thread, synchronous read-only document. The host owns a copy of
 // the source. An unsettled frame pins that copy and its presentation.
-run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}) -> (out: Viewer_Result) {
+run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}) -> (out: Viewer_Result) {
 	out.safe = true
 	a,err := new(Viewer)
 	if err != nil {return}
@@ -40,6 +41,7 @@ run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sin
 	cfg := config
 	cfg.key_mode,cfg.installer = .Text_Client,client_installer
 	a.ctx = context
+	a.strokes = strokes
 	out.window = win.run(cfg,{init=viewer_init,draw=viewer_draw,close=viewer_close,
 	                          pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
 	                          resize=viewer_resize},a)
@@ -56,6 +58,7 @@ viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> b
 	a.paint = true
 	if surface_init(&a.s,&a.h) != .None {return false}
 	a.attached = true
+	a.s.lasso_sink = a.strokes
 	if surface_attach(&a.s,r,&a.tp) != .None {return false}
 	if client_attach(rawptr(n.view),&a.s) != .None {return false}
 	a.client = rawptr(n.view)
@@ -93,9 +96,11 @@ viewer_draw :: proc(w:^win.Window,user:rawptr,f:win.Frame) -> bool {
 		if err != .None || snap.failed != 0 {return false}
 	}
 	m := f.metrics
-	if surface_resize(&a.s,i32(m.width),i32(m.height),f32(m.scale)) != .None {return false}
+	if !viewer_metrics(a,m) {return false}
 	if _,err := surface_prepare_published(&a.s); err != .None {return false}
+	again := viewer_retry_stroke(&a.s)
 	_,status := surface_encode_published(&a.s,window_target(f),{0.97,0.97,0.96,1},f.sequence)
+	if again && status == .None {win.request_display(w)}
 	return status == .None
 }
 
@@ -108,6 +113,7 @@ viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
 	if a.client != nil {client_detach(a.client)}
 	if a.attached {
 		a.s.display_window = nil
+		cancel_lasso(&a.s)
 		if a.s.draw.sequence != 0 && surface_poll_window(&a.s,win.gpu_snapshot(w)) != .None {a.failed = true}
 		if a.s.draw.sequence != 0 || surface_destroy(&a.s) != .None {return}
 		a.attached = false
@@ -116,9 +122,18 @@ viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
 }
 
 @(private)
+viewer_metrics :: proc(a: ^Viewer, m: win.Metrics) -> bool {
+	s := &a.s
+	if s.width != i32(m.width) || s.height != i32(m.height) || s.scale != f32(m.scale) {
+		cancel_lasso(s)
+	}
+	return surface_resize(s,i32(m.width),i32(m.height),f32(m.scale)) == .None
+}
+
+@(private)
 viewer_resize :: proc(w:^win.Window,user:rawptr,m:win.Metrics) {
 	a := (^Viewer)(user)
-	if a.attached && surface_resize(&a.s,i32(m.width),i32(m.height),f32(m.scale)) != .None {
+	if a.attached && !viewer_metrics(a,m) {
 		a.failed = true
 		win.request_close(w)
 	}
@@ -127,7 +142,8 @@ viewer_resize :: proc(w:^win.Window,user:rawptr,m:win.Metrics) {
 @(private)
 viewer_focus :: proc(w:^win.Window,user:rawptr,active:bool) {
 	a := (^Viewer)(user)
-	dh.dispatch(&a.h,dh.Focus(active))
+	result := dh.dispatch(&a.h,dh.Focus(active))
+	deliver_lasso(&a.s,result.event)
 	win.request_display(w)
 }
 
@@ -148,6 +164,7 @@ viewer_pointer :: proc(w:^win.Window,user:rawptr,e:win.Pointer) {
 	case .Up: phase = .Up
 	case: return
 	}
+	if viewer_stroke(&a.s,e) {win.request_display(w);return}
 	result := surface_pointer(&a.s,phase,e.x,e.y,.Shift in e.modifiers)
 	if result.redraw || result.selection_changed || result.needs_layout {win.request_display(w)}
 }

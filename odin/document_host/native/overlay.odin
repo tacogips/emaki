@@ -187,7 +187,8 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 	if s == nil || !s.has_stamp || s.width < 1 || s.height < 1 {
 		return false
 	}
-	if _, ok := host.frame(s.host, s.stamp); !ok {
+	frame, current := host.frame(s.host, s.stamp)
+	if !current {
 		return false
 	}
 	scratch := context.temp_allocator
@@ -195,6 +196,19 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 	// Lasso polyline: clipped segments rasterized as unit steps along the
 	// dominant axis, batched into one emit_quads call.
 	quads := make([dynamic]gpu.Quad, 0, 64, scratch)
+	// Use the published, clipped text and media targets for previews. Keep
+	// at least half the batch available for the stroke itself.
+	if _, _, polygon := host.overlay_segment(s.host, 1); polygon {
+		for target in frame.targets {
+			if len(quads) >= OVERLAY_MAX_QUADS/2 {break}
+			b := target.box
+			if !host.overlay_hit(s.host,b) {continue}
+			w, h := f64(b.x1)-f64(b.x0), f64(b.y1)-f64(b.y0)
+			if w <= 0 || h <= 0 {continue}
+			append(&quads, gpu.Quad{bounds = {f64(b.x0), f64(b.y0), w, h},
+			                         clip = pane, rgba = {0.1, 0.35, 0.95, 0.22}})
+		}
+	}
 	for i := 0; ; i += 1 {
 		a_pt, b_pt, found := host.overlay_segment(s.host, i)
 		if !found { break }
@@ -211,7 +225,7 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 				break
 			}
 			t := f64(k) / f64(steps)
-			append(&quads, gpu.Quad{bounds = {cx0 + (cx1-cx0)*t, cy0 + (cy1-cy0)*t, 1, 1}, clip = pane, rgba = {0.1, 0.2, 0.9, 1}})
+			append(&quads, gpu.Quad{bounds = {cx0 + (cx1-cx0)*t, cy0 + (cy1-cy0)*t, 1, 1}, clip = pane, rgba = {0.1, 0.2, 0.9, 0.88}})
 		}
 		if len(quads) >= OVERLAY_MAX_QUADS {
 			break

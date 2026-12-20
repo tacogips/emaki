@@ -54,3 +54,7 @@ lasso_retry :: proc(h: ^Host, lifetime_id, token: u64, tick: bool) -> Result {
 	}
 	return Result{err = from_dv(e), event = ev, redraw = ev.kind != .None}
 }
+
+overlay_hit :: proc(h: ^Host, box: lasso.Box) -> bool {
+	return h != nil && h.s != nil && !h.s.busy && dv.stroke_overlaps(&h.s.view, box)
+}

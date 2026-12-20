@@ -295,6 +295,31 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 			}
 			testing.expect_value(t, host.dispatch(&h, host.Key_Input{special = .Escape}).err, host.Error.None)
 		}
+		for scale in 1..=2 {
+			testing.expect_value(t, surface_resize(&s, 200, 100, f32(scale)), Error.None)
+			_, prep := surface_prepare_published(&s)
+			testing.expect_value(t, prep, Error.None)
+			plain, plain_ok := render_surface(t, &fixture, &s, 200, 100, scale)
+			testing.expect_value(t, host.lasso_start(&h, {-4,-4}).err, host.Error.None)
+			for pt in ([3][2]i32{{42,-4},{42,19},{-4,19}}) {
+				testing.expect_value(t, host.lasso_move(&h, {pt.x,pt.y}).err, host.Error.None)
+			}
+			preview, preview_ok := render_surface(t, &fixture, &s, 200, 100, scale)
+			if plain_ok && preview_ok {
+				changed, outside := 0, 0
+				for y in 1..<17*scale {
+					for x in 0..<200*scale {
+						k := 4*(y*preview.w+x)
+						if preview.px[k] != plain.px[k] {
+							if x < 32*scale {changed += 1}
+							if x > 90*scale {outside += 1}
+						}
+					}
+				}
+				testing.expectf(t, changed > 150*scale*scale && outside == 0, "scale %d preview changed=%d outside=%d", scale,changed,outside)
+			}
+			testing.expect_value(t, host.dispatch(&h, host.Key_Input{special = .Escape}).err, host.Error.None)
+		}
 		testing.expect_value(t, surface_detach(&s), Error.None)
 	}
 	// Streaming dot: drawn while the entry streams, removed after it

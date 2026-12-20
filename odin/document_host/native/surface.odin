@@ -17,6 +17,7 @@ import rl "../../rich_layout"
 import rp "../../rich_paint"
 
 Surface :: struct {
+	lasso_sink: Lasso_Sink,
 	display_window: ^window.Window, // optional redraw after a native keyboard action
 	host:           ^dh.Host,
 	providers:      Providers,
@@ -443,6 +444,7 @@ surface_key :: proc(s: ^Surface, key: dh.Key_Input) -> dh.Result {
 		return {err = .Uninitialized}
 	}
 	result := dh.dispatch(s.host, key)
+	if s.lasso_sink.receive != nil {deliver_lasso(s, result.event)}
 	if s.display_window != nil && (result.redraw || result.selection_changed) {window.request_display(s.display_window)}
 	return result
 }
