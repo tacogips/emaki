@@ -449,8 +449,9 @@ def deps():
     # present exactly.
     headless = {str(PKG)} | {f"odin/{o}" for o in sorted(OWNERS)}
     # rich_layout imports rich_commands, whose persistence layer uses
-    # rich_codec and drawing. Neither belongs in the headless host.
-    native_extra = {"odin/rich_codec", "odin/drawing", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
+    # rich_codec and drawing. Drawing uses history_cursor for undo and redo.
+    # Keep all three outside the headless host.
+    native_extra = {"odin/rich_codec", "odin/drawing", "odin/history_cursor", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
                     "odin/text_cache", "odin/typography", "vendor/gekko/window", "vendor/gekko/gpu",
                     # Gekko window imports these for AppKit transparency and frame lifetime.
                     "vendor/gekko/window/backdrop", "vendor/gekko/window/retirement",
