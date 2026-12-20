@@ -328,6 +328,7 @@ def generate(repo, root):
         steps.append(step)
     graph = dict(workflowId=name, description=TASKS[repo],
           defaults=dict(maxLoopIterations=200, nodeTimeoutMs=3600000),
+          loop=dict(convergence=dict(enabled=False)),
           entryStepId='design', nodes=nodes, steps=steps)
     split_design(dest, graph)
     write(dest / 'workflow.json', graph)

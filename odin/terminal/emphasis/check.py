@@ -553,7 +553,7 @@ def stage_replay(g, directed, sampled):
 
 
 def copy_closure(g, tag, dirs):
-    tree = g.evidence / "mut" / tag
+    tree = g.scratch / "mut" / tag
     for d in dirs:
         if d == "vendor" or d.startswith("vendor/"):
             continue  # vendored packages are shared read-only through the symlink below
@@ -692,7 +692,7 @@ def stage_controls(g, lean_rows, lean_env):
             g.run(f"control-{m['id']}-replay-restored", [restored, g.evidence / "itf" / "test" / f"{m['replay']}.itf.json"])
         records.append(record)
     # Lean: mutate only the mapping so the slant theorem must fail; baseline passed above.
-    lean_dir = g.evidence / "mut" / "lean"
+    lean_dir = g.scratch / "mut" / "lean"
     lean_dir.mkdir(parents=True)
     src = (PKG / "Mapping.lean").read_text()
     old = "(if s.italic then oblique else 0)"

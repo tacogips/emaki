@@ -16,7 +16,7 @@ import time
 from riela_recovery import next_entry, session
 
 from odin_paths import build_dir
-from riela_codex import SCRATCH, worker_models, write
+from riela_codex import ignore_bundle_artifacts, inline_bundle_readme, normalize_scratch, worker_models, write
 
 
 def scratch(checkout):
@@ -26,35 +26,80 @@ def scratch(checkout):
 
 
 def verification_bundle(bundle, cwd, job, env):
-    """Expose only the checkout's configured external Raven output to test writers."""
-    link = cwd / '.raven'
-    if not link.is_symlink():
-        return bundle
+    """Initialize configured Raven links and validate every sandbox grant."""
     project = Path(__file__).resolve().parents[1]
     python = [sys.executable] if sys.version_info >= (3, 11) else ['mise', 'exec', '--', 'python']
-    dest = subprocess.check_output(
-        [*python, '-B', 'cli/build_paths.py', '--project', str(cwd), '--print-path'],
-        cwd=project, env=env, text=True, timeout=60).rstrip('\n')
-    output = link.resolve(strict=True)
-    if not output.is_dir() or output != Path(dest):
-        raise ValueError('unexpected Raven output for checkout')
-    if output.is_relative_to(cwd):
-        return bundle
-    copy = job / 'definitions' / bundle.name
-    shutil.copytree(bundle, copy)
-    graph = json.loads((copy / 'workflow.json').read_text())
+    config = cwd / 'mise.toml'
+    managed = False
+    if config.is_file():
+        probe = 'import sys,tomllib; print("builds:prepare" in tomllib.load(open(sys.argv[1], "rb")).get("tasks", {}))'
+        managed = subprocess.check_output([*python, '-c', probe, str(config)], cwd=project, env=env, text=True).strip() == 'True'
+    link = cwd / '.raven'
+    output = None
+    if managed or link.is_symlink():
+        helper = [*python, '-B', str(project / 'cli/build_paths.py'), '--project', str(cwd)]
+        expected = Path(subprocess.check_output(helper + ['--print-path'], cwd=project, env=env, text=True, timeout=60).removesuffix('\n'))
+        def check(path, dest):
+            if path.is_symlink():
+                try:
+                    valid = path.resolve(strict=True) == dest and path.is_dir()
+                except (OSError, RuntimeError):
+                    valid = False
+                if not valid:
+                    raise ValueError(f'Raven output conflict: {path}; expected {dest}. Inspect configuration and reconcile existing output when idle.')
+            elif path.exists():
+                raise ValueError(f'Raven output conflict: {path}; expected {dest}. Inspect configuration and reconcile existing output when idle.')
+        if managed:
+            check(link, expected)
+            check(cwd / '_apalache-out', expected / '_apalache-out')
+            if expected.is_symlink() or (expected.exists() and not expected.is_dir()):
+                raise ValueError(f'Raven output conflict: {expected}; expected a real directory at {expected}. Inspect configuration and reconcile existing output when idle.')
+            child_dest = expected / '_apalache-out'
+            if child_dest.is_symlink() or (child_dest.exists() and not child_dest.is_dir()):
+                raise ValueError(f'Raven output conflict: {child_dest}; expected a real directory at {child_dest}. Inspect configuration and reconcile existing output when idle.')
+            subprocess.run(helper, cwd=project, env=env, check=True, timeout=60)
+            check(link, expected)
+            check(cwd / '_apalache-out', expected / '_apalache-out')
+            if not link.is_symlink() or not (cwd / '_apalache-out').is_symlink():
+                raise ValueError('Raven setup did not create required links')
+        else:
+            check(link, expected)
+        if not expected.is_relative_to(cwd):
+            output = expected
+    graph = json.loads(checked_input(bundle, 'workflow.json').read_text())
     for item in graph['nodes']:
-        if item['id'] not in ('implement', 'optimize', 'test'):
-            continue
-        path = copy / item['nodeFile']
+        path = checked_input(bundle, item['nodeFile']).resolve(strict=True)
+        if not path.is_relative_to(bundle.resolve()):
+            raise ValueError('foreign node file')
         node = json.loads(path.read_text())
-        if node.get('agentSandbox') != 'workspace-write':
-            continue
-        args = node.setdefault('variables', {}).setdefault('codexAdditionalArgs', [])
-        args.extend(['--add-dir', str(output)])
-        write(path, node)
-    check_models(copy)
-    return copy
+        variables = node.get('variables', {})
+        args = variables.get('codexAdditionalArgs', [])
+        eligible = (item['id'] in ('implement', 'test', 'optimize') and
+                    node.get('executionBackend') == 'codex-agent' and node.get('agentSandbox') == 'workspace-write')
+        result = []
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == '--add-dir' or arg.startswith('--add-dir='):
+                if arg == '--add-dir':
+                    i += 1
+                    if i >= len(args) or args[i].startswith('-'):
+                        raise ValueError(f"{item['id']}: malformed --add-dir")
+                    operand = args[i]
+                else:
+                    operand = arg.partition('=')[2]
+                if not eligible or output is None or operand != str(output):
+                    raise ValueError(f"{item['id']}: invalid --add-dir {operand}")
+            else:
+                result.append(arg)
+            i += 1
+        if eligible and output is not None:
+            result.extend(['--add-dir', str(output)])
+        if result != args:
+            node.setdefault('variables', {})['codexAdditionalArgs'] = result
+            write(path, node)
+    check_models(bundle)
+    return bundle
 
 
 def prepare_dependencies(cwd, env):
@@ -78,13 +123,25 @@ def prepare_dependencies(cwd, env):
             raise ValueError(f'incomplete submodules: {remaining}')
 
 
+def checked_input(bundle, relative):
+    path = bundle / relative
+    if bundle.is_symlink() or Path(relative).is_absolute() or '..' in Path(relative).parts:
+        raise ValueError(f'unsafe bundle input: {path}')
+    current = bundle
+    for part in Path(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f'symlink bundle input: {current}')
+    return path
+
+
 def check_models(bundle):
-    graph = json.loads((bundle / 'workflow.json').read_text())
+    graph = json.loads(checked_input(bundle, 'workflow.json').read_text())
     if graph['workflowId'] != bundle.name or graph['entryStepId'] != 'design':
         raise ValueError('not a design-first workflow')
     assigned = {}
     for item in graph['nodes']:
-        path = (bundle / item['nodeFile']).resolve(strict=True)
+        path = checked_input(bundle, item['nodeFile']).resolve(strict=True)
         if not path.is_relative_to(bundle.resolve()):
             raise ValueError('foreign node file')
         node = json.loads(path.read_text())
@@ -139,7 +196,8 @@ def confirm_acceptance(name, log):
             or end.get('currentStepId') != 'accepted'
             or any(e.get('workflowId') != name or e.get('status') != 'completed'
                    or e.get('exitCode') != 0 for e in (end, result))
-            or (result.get('rootOutput') or {}).get('accepted') is not True):
+            or (result.get('rootOutput') or {}).get('accepted') is not True
+            or 'loopGuardOutcome' in result['rootOutput']):
         raise ValueError('missing successful terminal approval')
     routes = [(e.get('stepId'), e.get('currentStepId')) for e in tail
               if e.get('type') == 'step_completed' and e.get('sessionId') == sid
@@ -150,16 +208,16 @@ def confirm_acceptance(name, log):
 
 def design_entry(bundle, cwd):
     """Reuse an existing design even when the next session has a new log root."""
-    graph = json.loads((bundle / 'workflow.json').read_text())
+    graph = json.loads(checked_input(bundle, 'workflow.json').read_text())
     node = next(n for n in graph['nodes'] if n['id'] == 'design')
-    spec = json.loads((bundle / node['nodeFile']).read_text())
-    prompt = (bundle / spec['promptTemplateFile']).read_text()
+    spec = json.loads(checked_input(bundle, node['nodeFile']).read_text())
+    prompt = checked_input(bundle, spec['promptTemplateFile']).read_text()
     paths = {Path(base) / bundle.name.replace('-', '_') for base in ('odin', 'tests', 'text')}
     paths.add(Path('docs') / bundle.name)
     for directory in re.findall(r'(?<![\w./-])((?:odin|tests|text|docs)/[\w/-]+)', prompt):
         paths.add(Path(directory).parent if directory.endswith('/design') else Path(directory))
     # Some Gekko prompts delegate the feature directory to the local verifier.
-    readme = bundle / 'README.md'
+    readme = checked_input(bundle, 'README.md')
     if readme.is_file():
         for folder in re.findall(r'(?<![\w./-])([\w-]+(?:/[\w-]+)*)/check\.py\b', readme.read_text()):
             paths.add(Path(folder))
@@ -181,11 +239,15 @@ def job_environment(cwd, job, temp):
 def retry_definitions(definitions, name, attempt):
     """Refresh scratch guidance for jobs generated before recovery support."""
     source = definitions / name
+    if source.is_symlink():
+        raise ValueError(f'symlink bundle root: {source}')
     check_models(source)
     dest = attempt / 'source' / name
-    if any(p.is_symlink() for p in source.rglob('*')):
-        raise ValueError('aliased recovery bundle')
-    shutil.copytree(source, dest)
+    shutil.copytree(source, dest, ignore=ignore_bundle_artifacts)
+    check_models(dest)
+    readme = dest / 'README.md'
+    if readme.is_file():
+        readme.write_text(normalize_scratch(readme.read_text()))
     graph = json.loads((dest / 'workflow.json').read_text())
     for item in graph['nodes']:
         node = json.loads((dest / item['nodeFile']).read_text())
@@ -195,8 +257,7 @@ def retry_definitions(definitions, name, attempt):
         if not prompt.is_relative_to(dest.resolve()):
             raise ValueError('foreign recovery prompt')
         text = prompt.read_text()
-        if SCRATCH not in text:
-            prompt.write_text(text + '\n' + SCRATCH + '\n')
+        prompt.write_text(normalize_scratch(inline_bundle_readme(text, dest)))
     return dest.parent
 
 
@@ -204,22 +265,65 @@ def launch(definitions, name, cwd, job, entry, lock):
     with scratch(cwd) as temp:
         env = job_environment(cwd, job, temp)
         prepare_dependencies(cwd, env)
+        definitions = retry_definitions(definitions, name, Path(temp))
         definitions = verification_bundle(definitions / name, cwd, job, env).parent
         cmd = ['riela', 'workflow', 'validate', name, '--workflow-definition-dir', str(definitions)]
-        validation = subprocess.run(cmd + ['--output', 'json'], cwd=cwd, env=env,
-                                    capture_output=True, text=True, timeout=180)
-        (job / 'validation').write_text(validation.stdout + validation.stderr)
+        try:
+            validation = subprocess.run(cmd + ['--output', 'json'], cwd=cwd, env=env,
+                                        capture_output=True, text=True, timeout=180)
+        except subprocess.TimeoutExpired as exc:
+            def decoded(value):
+                return value.decode(errors='replace') if isinstance(value, bytes) else (value or '')
+            with (job / 'validation').open('x') as transcript:
+                transcript.write(decoded(exc.stdout) + decoded(exc.stderr))
+                transcript.write('\nValidation timed out after 180 seconds.\n')
+            raise
+        with (job / 'validation').open('x') as transcript:
+            transcript.write(validation.stdout + validation.stderr)
+            transcript.write(f'\nValidation exit status: {validation.returncode}\n')
         if validation.returncode or not json.loads(validation.stdout)['valid']:
             raise ValueError(f'invalid workflow {name}')
         cmd[2] = 'run'
         cmd.extend(['--entry-step', entry])
-        with (job / 'run.jsonl').open('x') as out, (job / 'stderr').open('w') as err:
-            child = subprocess.Popen(cmd + ['--max-steps', '800', '--max-loop-iterations', '200',
-                                            '--output', 'jsonl'], cwd=cwd, env=env, stdout=out, stderr=err, pass_fds=(lock.fileno(),))
-            (job / 'pid').write_text(str(child.pid))
-            print('started', name, child.pid, flush=True)
-            code = child.wait()
+        out = (job / 'run.jsonl').open('x')
+        try:
+            err = (job / 'stderr').open('x')
+        except BaseException:
+            out.close()
+            (job / 'run.jsonl').unlink()
+            raise
+        with out, err:
+            # A step budget must never route an unapproved change directly to accepted.
+            try:
+                child = subprocess.Popen(cmd + ['--disable-default-loop-guard',
+                                                '--max-steps', '800', '--max-loop-iterations', '200',
+                                                '--output', 'jsonl'], cwd=cwd, env=env, stdout=out, stderr=err, pass_fds=(lock.fileno(),))
+            except BaseException as exc:
+                try:
+                    err.write(f'Worker startup failed: {exc}\n')
+                    err.flush()
+                finally:
+                    (job / 'run.jsonl').unlink()
+                raise
+            error = None
+            try:
+                (job / 'pid').write_text(str(child.pid))
+                print('started', name, child.pid, flush=True)
+            except BaseException as exc:
+                error = exc
+            finally:
+                while True:
+                    try:
+                        code = child.wait()
+                        break
+                    except BaseException as exc:
+                        if error is None:
+                            error = exc
         (job / 'exit').write_text(str(code))
+        (job / 'evidence').write_text(f'exit: {code}\nrun.jsonl: run.jsonl\nstderr: stderr\n')
+        if error is not None:
+            raise error
+
 
 
 def accepted(name, attempt):
@@ -252,7 +356,8 @@ def run(root, name, checkout, follow=False):
         else:
             if logs:
                 raise FileExistsError('run exists, use --follow-existing')
-            attempt = job
+            attempt = (Path(tempfile.mkdtemp(prefix='retry.', dir=job))
+                       if (job / 'validation').exists() else job)
             launch(definitions, name, cwd, attempt, design_entry(definitions / name, cwd), lock)
         delay = 15
         while not accepted(name, attempt):
@@ -262,7 +367,7 @@ def run(root, name, checkout, follow=False):
             time.sleep(delay)
             delay = min(300, delay * 2)
             attempt = Path(tempfile.mkdtemp(prefix='retry.', dir=job))
-            launch(retry_definitions(definitions, name, attempt), name, cwd, attempt, entry, lock)
+            launch(definitions, name, cwd, attempt, entry, lock)
         print('accepted', name, attempt, flush=True)
 
 

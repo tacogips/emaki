@@ -4,12 +4,14 @@ import os
 from pathlib import Path
 import sys
 import subprocess
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from raven_workflow import prepare_storage
 
-log = Path(".raven/terminal-emphasis-workflow.log")
 prepare_storage()
+fd, name = tempfile.mkstemp(prefix="terminal-emphasis-workflow-", suffix=".log", dir=".raven")
+log = Path(name)
 commands = [
     ["run", "build:port-raven"],
     ["exec", "--", "python", "-B", "odin/terminal/emphasis/check.py"],
@@ -18,7 +20,7 @@ commands = [
     ["run", "verify:packages"],
 ]
 passed = False
-with log.open("w") as out:
+with os.fdopen(fd, "w") as out:
     try:
         for args in commands:
             print("$ mise", *args, file=out, flush=True)

@@ -6,7 +6,9 @@ Each run requires a fresh directory. Use the pinned Raven binary to locate it.
 
 ```sh
 set -eu
-root=$(mktemp -d "$(.raven/raven home)/codex.XXXXXXXX")
+mise run build:port-raven
+output=$(.raven/raven home)
+root=$(mktemp -d "$output/codex.XXXXXXXX")
 python3 -B scripts/riela_codex.py .riela/workflows/terminal-emphasis "$root/definitions"
 python3 -B - "$root" "$PWD" <<'PY'
 import json, sys
@@ -15,6 +17,13 @@ from pathlib import Path
 PY
 python3 -B scripts/run_riela_codex.py "$root/jobs.json" --jobs 1
 ```
+
+The runner disables the default loop guard. A depleted step budget can
+otherwise redirect an unfinished implementation directly to the terminal
+step. Only a passing verification followed by an explicit approval is
+accepted. Keep command transcripts and session evidence under the run
+directory. Put disposable source copies in the runner's private TMPDIR.
+Exclude nested verification outputs and workflow sessions from copies.
 
 The profile copies an existing design-first workflow and retains the command
 nodes for proofs and verification. For a repository without a complete review
@@ -39,10 +48,11 @@ Before launching, the runner checks recursive submodule revisions. It uses
 explicit checkout to initialize missing pins even if a local update policy
 skips them. It stops if a populated submodule points to a different commit.
 
-For a linked `.raven`, run `mise run builds:prepare` in the checkout first
-where supported. The runner compares the resolved link with the checkout's
-configured Raven destination using `cli/build_paths.py --print-path`.
-A mismatch stops the launch. For a matching external destination the runner
+After dependencies are ready, the runner initializes Raven links automatically
+for checkouts declaring a `builds:prepare` task. Existing real paths, dangling
+links, and links to an unexpected destination stop the launch with a conflict
+diagnostic; existing output is preserved. Workflow definitions are staged in
+the job’s private temporary directory and removed when the job finishes. For a matching external destination the runner
 adds that directory to Codex workspace-write access for implementation,
 optimization and test steps in a job-local definition copy. Design, review
 and command steps retain their original scope. Existing sessions keep their
