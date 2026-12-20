@@ -74,3 +74,23 @@ rollback :: proc(t: ^testing.T) {
 	testing.expect(t, !init(&p, "{", 1) && p.up == {})
 	testing.expect(t, init(&p, BATCH, 2))
 }
+
+@(test)
+overview_then_normal_tracks_fit_until_navigation :: proc(t: ^testing.T) {
+	p,reference: Pane
+	defer destroy(&p)
+	defer destroy(&reference)
+	if !testing.expect(t,init(&p,BATCH,1) && init(&reference,BATCH,2)) {return}
+	small,full := [2]f64{220,400},[2]f64{490,520}
+	testing.expect(t,layout(&p,small) && layout(&reference,full))
+	overview,normal := input.controller_camera(&p.ctrl),input.controller_camera(&reference.ctrl)
+	testing.expect(t,overview.zoom < normal.zoom)
+	testing.expect(t,layout(&p,full) && input.controller_camera(&p.ctrl) == normal)
+	ok,changed := event(&p,input.Wheel{pos={82,90},delta={0,32},zoom=true})
+	manual := input.controller_camera(&p.ctrl)
+	testing.expect(t,ok && changed && manual != normal)
+	testing.expect(t,layout(&p,small) && input.controller_camera(&p.ctrl) == manual)
+	ok,_ = event(&p,input.Key_Event{cmd=.Fit})
+	testing.expect(t,ok && input.controller_camera(&p.ctrl) == overview)
+	testing.expect(t,layout(&p,full) && input.controller_camera(&p.ctrl) == normal)
+}

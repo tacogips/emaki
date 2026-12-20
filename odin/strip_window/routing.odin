@@ -374,6 +374,27 @@ text_permitted :: proc(text: string, mods: Mods) -> bool {
 	return true
 }
 
+// Only arrows are positional when AppKit supplied layout information.
+// Zero identifies callers without layout data. A negative sentinel means
+// the layout was decoded but the character is not a strip binding.
+strip_shortcut :: proc "contextless" (k: Key_In) -> ctl.Key {
+	if .Command not_in k.mods || k.shortcut == 0 || k.code == 123 || k.code == 124 {
+		return key_from_code(k.code)
+	}
+	switch k.shortcut {
+	case 'h': return .H
+	case 'j': return .J
+	case 'k': return .K
+	case 'l': return .L
+	case 'r': return .R
+	case 'f': return .F
+	case 'o': return .O
+	case ',': return .Comma
+	case '.': return .Period
+	}
+	return .Other
+}
+
 // A key down. Chords go to the controller first (a consumed shortcut produces no text);
 // unconsumed keys and permitted text reach the effective focused child once each.
 host_key :: proc(h: ^Host, k: Key_In, now: u64) -> bool {
@@ -383,7 +404,7 @@ host_key :: proc(h: ^Host, k: Key_In, now: u64) -> bool {
 	defer host_leave(h, now)
 	h.cnt.inputs += 1
 	ch := ctl.Chord {
-		key  = key_from_code(k.code),
+		key  = strip_shortcut(k),
 		mods = ctl_mods(k.mods),
 	}
 	res := ctl.key(&h.ctl, ch, h.active)

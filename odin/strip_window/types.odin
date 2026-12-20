@@ -72,7 +72,7 @@ Key_Event :: struct {
 	code:    u16,
 	mods:    Mods,
 	is_repeat: bool,
-	shortcut: rune, // layout shortcut (letter or Ctrl-[), 0 if unavailable, -1 if unmapped
+	shortcut: rune, // layout shortcut (letter, comma, period or Ctrl-[), 0 if unavailable, -1 if unmapped
 }
 
 // Committed character input. `text` is borrowed from the native callback: copy it inside
@@ -189,7 +189,7 @@ Key_In :: struct {
 	mods:      Mods,
 	is_repeat: bool,
 	text:      string, // borrowed UTF-8 characters of the event (may be empty)
-	shortcut: rune, // layout shortcut (letter or Ctrl-[), 0 if unavailable, -1 if unmapped
+	shortcut: rune, // layout shortcut (letter, comma, period or Ctrl-[), 0 if unavailable, -1 if unmapped
 }
 
 // ---- Gekko sink ---------------------------------------------------------------------------------

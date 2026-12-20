@@ -512,6 +512,16 @@ native_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	timer_ensure(app)
 }
 
+// Decode the active keyboard layout without allocating an NSString copy.
+// An unmapped character must not fall back to the physical US key at the same position.
+layout_shortcut :: proc(chars: ^NS.String, control := false) -> rune {
+	if chars == nil || chars->length() != 1 {return -1}
+	r := rune(intrinsics.objc_send(u16,chars,"characterAtIndex:",NS.UInteger(0)))
+	if 'A' <= r && r <= 'Z' {return r + ('a'-'A')}
+	if 'a' <= r && r <= 'z' || control && r == '[' || !control && (r == ',' || r == '.') {return r}
+	return -1
+}
+
 event_chars :: proc(ev: ^AK.Event) -> string {
 	if ev == nil {
 		return ""
@@ -527,17 +537,27 @@ event_chars :: proc(ev: ^AK.Event) -> string {
 	return string(c)
 }
 
-native_key :: proc(w: ^window.Window, user: rawptr, k: window.Key) -> bool {
-	app := (^App)(user)
-	if k.kind != .Down || native_unscripted(app) {
-		return false
-	}
+// Text borrows the native event for the duration of the callback.
+event_key :: proc(k: window.Key) -> Key_In {
 	ki := Key_In {
 		code      = k.key_code,
 		mods      = mods_of_window(k.modifiers),
 		is_repeat = k.is_repeat,
 		text      = event_chars(k.event),
 	}
+	if .Command in ki.mods && k.event != nil {
+		chars := intrinsics.objc_send(^NS.String,(^NS.Object)(k.event),"charactersIgnoringModifiers")
+		ki.shortcut = layout_shortcut(chars)
+	}
+	return ki
+}
+
+native_key :: proc(w: ^window.Window, user: rawptr, k: window.Key) -> bool {
+	app := (^App)(user)
+	if k.kind != .Down || native_unscripted(app) {
+		return false
+	}
+	ki := event_key(k)
 	consumed := host_key(&app.host, ki, now_ms(app))
 	timer_ensure(app)
 	return consumed

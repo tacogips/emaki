@@ -247,8 +247,7 @@ workspace_key :: proc(w: ^win.Window, user: rawptr, key: win.Key) -> bool {
 		}
 	}
 	if key.kind != .Down {return false}
-	return sw.host_key(&app.host,{code=key.key_code,mods=sw.mods_of_window(key.modifiers),
-	                              is_repeat=key.is_repeat,text=sw.event_chars(key.event)},sw.now_ms(app))
+	return sw.host_key(&app.host,sw.event_key(key),sw.now_ms(app))
 }
 
 // Returning from this hook authorizes immediate release of the view and

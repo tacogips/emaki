@@ -657,3 +657,28 @@ child_failure_fails_the_attempt_and_releases_the_slot :: proc(t: ^testing.T) {
 	testing.expect(t, r.fake.closes >= 1)
 	testing.expect_value(t, tc_pin_count(&h.cache), 0)
 }
+
+@(test)
+layout_shortcuts_precede_physical_letters :: proc(t: ^testing.T) {
+	r := rig_ready(t,3)
+	if r == nil {return}
+	defer rig_free(r)
+	h := &r.host
+	p := &r.probes[0]
+	p.reply = Reply{handled=true}
+	before := probe_count(p,.Event)
+	// A remapped Copy on physical L belongs to the editor, not FocusRight.
+	testing.expect(t,host_key(h,{code=37,mods={.Command},shortcut='c'},5))
+	testing.expect_value(t,focus_column(r),u64(0))
+	testing.expect_value(t,probe_count(p,.Event),before+1)
+	// An explicitly unmapped layout cannot accidentally toggle Overview.
+	testing.expect(t,host_key(h,{code=31,mods={.Command},shortcut=-1},6))
+	snap,_ := ctl.snapshot(&h.ctl)
+	testing.expect_value(t,snap.mode.kind,strip.Mode_Kind.Normal)
+	testing.expect_value(t,probe_count(p,.Event),before+2)
+	// Inverse mapping. A character on a non-strip key can move focus.
+	testing.expect(t,host_key(h,{code=8,mods={.Command},shortcut='l'},7))
+	testing.expect_value(t,focus_column(r),u64(1))
+	testing.expect(t,host_key(h,{code=123,mods={.Command},shortcut=-1},8))
+	testing.expect_value(t,focus_column(r),u64(0))
+}

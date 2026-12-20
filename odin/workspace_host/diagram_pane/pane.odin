@@ -30,7 +30,10 @@ Pane :: struct {
 	tp: ^text.Painter,
 	epoch: u64,
 	up: bit_set[Resource],
-	fitted: bool,
+	// Initially follow the pane dimensions. A user camera change detaches
+	// the fit until an explicit Fit, even if that Fit has zero delta.
+	manual_camera: bool,
+	fit_size: [2]f64,
 }
 Resource :: enum {Catalog, Session, Controller, Presenter, Painter, View}
 
@@ -88,16 +91,23 @@ event :: proc(p: ^Pane, ev: input.Event) -> (ok, changed: bool) {
 	out: input.Outcome
 	defer input.outcome_destroy(&out)
 	status := input.handle_event(&p.ctrl, ev, &out, p.allocator)
+	if status == .Ok {
+		if key,is_key := ev.(input.Key_Event); is_key && key.cmd == .Fit {
+			p.manual_camera = false
+			p.fit_size = p.ctrl.viewport
+		} else if out.camera_changed {
+			p.manual_camera = true
+		}
+	}
 	return status == .Ok, out.camera_changed
 }
 
 layout :: proc(p: ^Pane, size: [2]f64) -> bool {
 	if .Controller not_in p.up || size.x <= 0 || size.y <= 0 {return false}
 	if input.controller_set_viewport(&p.ctrl, size) != .Ok {return false}
-	if !p.fitted {
+	if !p.manual_camera && p.fit_size != size && p.ctrl.drag.kind == .None {
 		ok, _ := event(p, input.Key_Event{cmd = .Fit})
 		if !ok {return false}
-		p.fitted = true
 	}
 	return true
 }

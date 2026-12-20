@@ -65,6 +65,8 @@ def verify(stdout, stderr):
     for pane in (b"Code", b"Rich"):
         index = expected.index(b"workspace interaction passed for " + pane)
         expected.insert(index, b"workspace clipboard " + pane + b" rejected cut, copied once, pasted once and restored")
+    expected.insert(1, b"workspace columns preserved edit through cycle, maximize, swap, stack, resize and expel")
+    expected.insert(2, b"workspace overview rejected edge and interrupted drags, then reordered once")
     if reports != expected:
         raise ValueError(f"unexpected workspace interaction reports {reports!r}")
 

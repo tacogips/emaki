@@ -1860,6 +1860,10 @@ run = '''
 set -eu
 d=$(mktemp -d "$(.raven/raven home)/workspace.XXXXXXXX")
 p=odin/workspace_host
+.raven/raven lean prove "$p/proofs/Navigation.lean"
+.raven/raven quint check "$p/diagram_pane/fit.qnt"
+quint test "$p/diagram_pane/fit.qnt" --backend rust --seed=12345 --match 'Test$'
+.raven/raven quint test "$p/diagram_pane/fit.qnt" safe 100 60 12345
 .raven/raven lean prove "$p/proofs/Clipboard.lean"
 .raven/raven quint check "$p/clipboard.qnt"
 quint test "$p/clipboard.qnt" --backend rust --seed=12345 --match 'Test$'

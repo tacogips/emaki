@@ -52,7 +52,8 @@ probe_clipboard :: proc(ws: ^host.Workspace, s: ^Smoke, b: ^host.Pane_Box) -> bo
 	   !p.matched || p.writes != 1 || p.reads != 0 || text(b) != p.expected {return false}
 	// A failed cut must leave both the document and its selection intact.
 	p^ = {expected=string(bytes)}
-	if !send_equivalent(ws,8,"c") ||
+	// Deliberately place C on the physical L key to exercise strip priority.
+	if !send_equivalent(ws,37,"c") ||
 	   !p.matched || p.writes != 1 || p.reads != 0 || text(b) != p.expected {return false}
 	if !send_equivalent(ws,9,"v") || text(b) != PASTE_SAMPLE || !send_equivalent(ws,6,"z") ||
 	   text(b) != p.expected || p.reads != 1 || p.writes != 1 {return false}

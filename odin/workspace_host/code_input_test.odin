@@ -24,11 +24,11 @@ code_focused_commands :: proc(t: ^testing.T) {
 		chars := NS.String.alloc()->initWithOdinString(letter)
 		if !testing.expect(t,chars != nil) {return}
 		defer chars->release()
-		testing.expect_value(t,shortcut_letter(chars),rune(-1))
-		testing.expect(t,!sw.host_key(h,{code=0,mods={.Command},shortcut=shortcut_letter(chars)},2))
+		testing.expect_value(t,sw.layout_shortcut(chars),rune(-1))
+		testing.expect(t,!sw.host_key(h,{code=0,mods={.Command},shortcut=sw.layout_shortcut(chars)},2))
 	}
 	testing.expect_value(t,ed.engine_selected_text(e),"")
-	if !testing.expect(t,sw.host_key(h,{code=7,mods={.Command},shortcut=shortcut_letter(NS.AT("A"))},2)) {return}
+	if !testing.expect(t,sw.host_key(h,{code=7,mods={.Command},shortcut=sw.layout_shortcut(NS.AT("A"))},2)) {return}
 	testing.expect_value(t,ed.engine_selected_text(e),"日本😀")
 	testing.expect(t,sw.host_key(h,{code=7,text="x"},3))
 	testing.expect_value(t,ed.engine_text(e),"x")
@@ -154,7 +154,7 @@ code_readline_vim_precedence :: proc(t: ^testing.T) {
 	testing.expect(t,sw.host_key(h,{text="cat 猫"},2))
 	testing.expect(t,sw.host_key(h,{code=13,mods={.Control}},3))
 	testing.expect_value(t,ed.engine_text(e),"cat ")
-	testing.expect(t,sw.host_key(h,{code=33,shortcut=shortcut_letter(NS.AT("["),true),mods={.Control}},4))
+	testing.expect(t,sw.host_key(h,{code=33,shortcut=sw.layout_shortcut(NS.AT("["),true),mods={.Control}},4))
 	testing.expect(t,!ed.engine_allows_text_input(e))
 	_ = sw.host_key(h,{code=13,mods={.Control}},5)
 	testing.expect_value(t,ed.engine_text(e),"cat ")

@@ -15,6 +15,7 @@ import win "../../../vendor/gekko/window"
 
 Smoke :: struct {
 	board: Clipboard_Probe,
+	columns: Column_Probe,
 	start: u64,
 	index: int,
 	entered, complete: bool,

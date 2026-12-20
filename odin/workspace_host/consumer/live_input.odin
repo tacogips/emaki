@@ -17,6 +17,7 @@ import dg "emaki:diagram"
 live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool) {
 	b := ws.boxes[s.index]
 	h,w := &ws.app.host,ws.app.win
+	if s.index == 0 && s.action >= 2 {return column_step(ws,s)}
 	if !b.focused || !b.placement.visible || h.fchild != b.host_id {return false,false}
 	r := b.body_clip
 	if r.w < 140 || r.h < 100 {return false,false}
@@ -61,9 +62,12 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			}
 			if !send_equivalent(ws,6,"z") ||
 			   len(ed.engine_text(&b.eng)) != len(ws.specs[s.index].code_text)+1 {return false,false}
-			if !vim {return true,true}
-			snap,enabled := ed.engine_vim_snapshot(&b.eng)
-			return true,enabled && snap.mode == .Normal
+			if vim {
+				snap,enabled := ed.engine_vim_snapshot(&b.eng)
+				if !enabled || snap.mode != .Normal {return false,false}
+			}
+			s.columns = {code=b,doc=ws.boxes[1],width=b.placement.bounds.width}
+			return false,true
 		}
 	case .Document:
 		switch s.action {
