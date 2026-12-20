@@ -414,3 +414,8 @@ registry_frames :: proc(reg: ^Registry) -> int {
 	}
 	return len(reg.frames)
 }
+
+// See ticket_retire_external. Stale ids cannot retire a later frame.
+frame_retire_external :: proc(id: Frame_Id) -> bool {
+	return ticket_retire_external(frame_lookup(id))
+}

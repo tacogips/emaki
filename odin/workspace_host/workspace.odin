@@ -18,7 +18,9 @@ import paths "../../vendor/gekko/paths"
 import window "../../vendor/gekko/window"
 import dec "./decision"
 
-MAX_PANES :: 5
+import page "../page"
+
+MAX_PANES :: 7
 SLOTS :: 2
 
 Error :: enum u8 {
@@ -41,6 +43,8 @@ Kind :: enum u8 {
 	Rich,
 	Draw,
 	Diagram,
+	Reader,
+	Catalog,
 }
 
 Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
@@ -53,6 +57,8 @@ Pane_Kind :: proc(k: Kind) -> carousel.Pane_Kind {
 		return .Rich_Editor
 	case .Draw:
 		return .Draw_Canvas
+	case .Reader: return .Pdf_Reader
+	case .Catalog: return .Pdf_Catalog
 	case .Diagram:
 		return .Diagram_Canvas
 	}
@@ -80,6 +86,8 @@ Observer :: struct {
 }
 
 Config :: struct {
+	// Borrow until destroy. Reader and Catalog must be adjacent, in that order.
+	book: page.Page_Source,
 	// Borrow user until destroy. Only an omitted board selects AppKit.
 	// Missing operations on an explicit board remain unavailable.
 	clipboard: Maybe(re.Clipboard),
@@ -159,6 +167,7 @@ Staged_Click :: struct {
 }
 
 Workspace :: struct {
+	book: Book,
 	click: Staged_Click,
 	admitted_clicks: u64,
 	published_metrics: window.Metrics,
@@ -231,7 +240,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		if len(s.title) == 0 || !utf8_valid(s.title) {
 			return .Invalid
 		}
-		if int(s.kind) > int(Kind.Diagram) {
+		if int(s.kind) > int(Kind.Catalog) {
 			return .Invalid
 		}
 		if s.kind in seen {
@@ -244,6 +253,10 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 		if err := width_ok(s.width); err != .None {
 			return err
 		}
+	}
+	for s, i in specs {
+		if s.kind == .Reader && (cfg.book.table == nil || i+1 >= len(specs) || specs[i+1].kind != .Catalog) {return .Invalid}
+		if s.kind == .Catalog && (i == 0 || specs[i-1].kind != .Reader) {return .Invalid}
 	}
 	ws^ = Workspace{allocator = allocator, cfg = cfg}
 	completed := false

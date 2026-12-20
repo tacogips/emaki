@@ -695,3 +695,12 @@ cache_uploads :: proc(c: ^Page_Bitmap_Cache) -> int {
 cache_payloads :: proc(c: ^Page_Bitmap_Cache) -> int {
 	return len(c.images)
 }
+
+// Keep the native service timer alive until the last worker result is polled.
+// A worker handing off a result updates all three fields under this mutex.
+cache_needs_poll :: proc(c: ^Page_Bitmap_Cache) -> bool {
+	if c == nil || c.life != .On {return false}
+	sync.mutex_lock(&c.mu)
+	defer sync.mutex_unlock(&c.mu)
+	return c.running || len(c.queue) > 0 || len(c.done) > 0
+}

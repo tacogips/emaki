@@ -1,7 +1,7 @@
 # Emaki workspace on macOS
 
-The example opens one native Gekko window with five independently editable
-or navigable panes. From the Emaki checkout, build and run it with
+The example opens one native Gekko window with five editor panes and a stacked
+Reader and Catalog column. From the Emaki checkout, build and run it with
 
 ```sh
 mise run build:port-raven
@@ -19,6 +19,16 @@ The example edits in memory. Closing the window discards changes.
 | Rich | Type text and use Command-Z to undo an edit. |
 | Draw | Press 0 to select a shape or 1 to draw with the pen. |
 | Diagram | Hold Space and drag to pan, scroll to zoom, and press F to fit. |
+| Reader | Command-6 focuses the reader. Scroll or use Up and Down to navigate. |
+| Catalog | Command-7 focuses the thumbnails. Click a page or use arrows and Enter. |
+
+The example embeds a five-page PDF. Reader and Catalog borrow the same source
+and bitmap cache until the last render retires. When opening the sample fails,
+interactive startup retains the five editors. The smoke and offscreen drivers
+keep their original five-pane routes and exercise the PDF column separately
+with `--focus Reader`. The PDF offscreen run checks text and checkerboard pixels
+at both display scales. Set `WORKSPACE_PDF_EVIDENCE` to a private directory
+under the Raven build directory to retain the raw BGRA frames.
 
 In Code, press Command-Shift-F or enter `:format` in Vim mode to format
 the entire buffer. The Ex command takes no arguments. The host

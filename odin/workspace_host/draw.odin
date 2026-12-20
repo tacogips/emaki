@@ -36,6 +36,7 @@ pane_draw :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement, c: ^sw.Canvas)
 		return rich_draw(b, pl, c)
 	case .Draw:
 		return draw_draw(b, pl, c)
+	case .Reader, .Catalog: return book_draw(b, pl, c)
 	case .Diagram:
 		return diagram_draw(b, pl, c)
 	}

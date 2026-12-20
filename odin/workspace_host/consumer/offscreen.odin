@@ -127,6 +127,7 @@ offscreen_case :: proc(ws: ^host.Workspace,width,scale: int) -> (ok: bool) {
 	defer {
 		sw.host_close(h)
 		if !sw.host_destroy(h) || ws.destroys != ws.nboxes {ok = false}
+		if !host.book_close(&ws.book) {ok = false}
 		ws.attached, ws.app = false,nil
 	}
 	now := u64(1)
@@ -136,6 +137,7 @@ offscreen_case :: proc(ws: ^host.Workspace,width,scale: int) -> (ok: bool) {
 	{
 		m := win.Metrics{width=f64(width),height=640,pixel_w=width*scale,pixel_h=640*scale,scale=f64(scale),revision=u64(scale)}
 		sw.host_resize(h,sw.metrics_in(m),now)
+		if ws.book.live {return book_pixels(ws,&f,m)}
 		for b,i in ws.boxes[:ws.nboxes] {
 			if host.focus(ws,ws.dec_keys[i],now) != .None {return false}
 			px: []u8
@@ -182,6 +184,7 @@ verify_edit :: proc(ws: ^host.Workspace, f: ^gt.Fixture, b: ^host.Pane_Box, m: w
 	edited.px = px
 	if !frame_guards(edited) {return false}
 	switch b.kind {
+	case .Reader, .Catalog: return false
 	case .Code:
 		return changed_region(before,px,3,48,before.span-6,50,8)
 	case .Document:

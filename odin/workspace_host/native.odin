@@ -2,6 +2,7 @@
 package emaki_workspace_host
 
 import "core:time"
+import strip "../strip"
 import "core:os"
 import gm "../../vendor/gekko/gpu"
 import ime "../../vendor/gekko/ime"
@@ -15,6 +16,7 @@ attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 	if !ws.modal_ok || ws.closed || ws.attached {return .Invalid}
 	ws.app, ws.attached = app, true
 	requested := ws.st.selected
+	if !book_attach(ws,app) {return .Component}
 	for box, i in ws.boxes[:ws.nboxes] {
 		spec := ws.specs[i]
 		id, st := sw.host_add_pane(&app.host, {
@@ -22,6 +24,10 @@ attach :: proc(ws: ^Workspace, app: ^sw.App, now: u64) -> Error {
 		}, now)
 		if st != .Ok {return .Component}
 		box.host_id, box.registered = id, true
+		if box.kind == .Catalog {
+			if sw.host_command(&app.host,strip.cmd_focus_step(-1),now) != .Ok ||
+			   sw.host_command(&app.host,strip.cmd_consume_right_into_focused(),now) != .Ok {return .Component}
+		}
 		when STARTUP_FIXTURE {
 			probe := ws.startup
 			probe.accepted += 1
@@ -170,6 +176,8 @@ focus_digit :: proc(key: win.Key) -> int {
 	case 20: return 3
 	case 21: return 4
 	case 23: return 5
+	case 22: return 6
+	case 26: return 7
 	}
 	return 0
 }
@@ -322,6 +330,7 @@ workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason
 	sw.native_close(w,user,native,reason)
 	if app.host.lc.pinned {close_fatal("strip completion deadline exceeded")}
 	if app.leaked {close_fatal("strip destruction refused")}
+	if !book_close(&ws.book) {close_fatal("PDF frames still live")}
 	if native.view != nil && ime.bound_session(rawptr(native.view)) != nil {close_fatal("IME rebound")}
 	if !session_clear(ws,app) {close_fatal("unreleased session resources")}
 	ws.close_returned = true

@@ -792,3 +792,14 @@ ticket_encode :: proc(t: ^Ticket, enc: ^gfx.Encoder, target: ^gfx.Texture) -> (e
 	t.encoded = true
 	return .None, false
 }
+
+// For a host that owns completion for an entire command buffer. The caller
+// retains the encoded ticket until that buffer reaches terminal status.
+// Never combine this path with ticket_submit or call it on discard.
+ticket_retire_external :: proc(t: ^Ticket) -> bool {
+	if t == nil || t.self != t || t.state != .Prepared || !t.encoded {return false}
+	t.reg.tickets_submitted += 1
+	t.reg.tickets_retired += 1
+	ticket_free(t)
+	return true
+}

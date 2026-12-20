@@ -116,6 +116,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if !finite64(dy) {return {}}
 		local := ev.window - [2]f64{b.body.x,b.body.y}
 		switch b.kind {
+		case .Reader, .Catalog: return book_wheel(b,ev)
 		case .Diagram:
 			if ev.shift || .Shift in ev.mods || abs(ev.dx) > abs(ev.dy) {return {}}
 			ok, changed := graph.event(&b.graph,di.Wheel{pos=local,delta={0,dy},zoom=true})
@@ -136,6 +137,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		case .Document: return document_key(b,ev)
 		case .Rich: return rich_key(b,ev)
 		case .Draw: return sketch_key(b,ev)
+		case .Reader, .Catalog: return book_key(b,ev)
 		case .Diagram:
 			if ev.mods != {} || ev.is_repeat || ev.code != 49 && ev.code != 3 {return {}}
 			if !graph.layout(&b.graph,{b.body.w,b.body.h}) {return {}}
@@ -202,6 +204,7 @@ component_pointer :: proc(b: ^Pane_Box, ev: sw.Pointer_Event) -> sw.Reply {
 	case .Document: reply = document_pointer(b,ev.phase,local,.Shift in ev.mods)
 	case .Rich: reply = rich_pointer(b,ev.phase,local,ev.mods)
 	case .Draw: reply = sketch_pointer(b,ev.phase,local)
+	case .Reader, .Catalog: reply = book_pointer(b, ev)
 	case .Diagram: reply = diagram_pointer(b,ev,local)
 	case .Code:
 		pt := ui.Point{f32(ev.window.x),f32(ev.window.y)}

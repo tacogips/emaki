@@ -72,3 +72,8 @@ diagram_fit_rejects_wrong_camera :: proc(t: ^testing.T) {
 	testing.expect(t,!matches_fit({-800,-13800,5000},798,168))
 	testing.expect(t,!matches_fit({0,0,500},48,48))
 }
+
+@(test)
+embedded_reader_and_catalog :: proc(t: ^testing.T) {
+	testing.expect_value(t, run([]string{"--offscreen","--focus","Reader"}), 0)
+}

@@ -95,7 +95,7 @@ has_ime_pin :: proc(ws: ^Workspace) -> bool {
 }
 
 service_needed :: proc(ws: ^Workspace) -> bool {
-	if sw.host_needs_service(&ws.app.host) || ws.schedule.consumer || ws.schedule.wake.due ||
+	if book_busy(&ws.book) || sw.host_needs_service(&ws.app.host) || ws.schedule.consumer || ws.schedule.wake.due ||
 	   ws.st.count != 0 || ws.retry_display || ws.ime_pending_detach {return true}
 	for b in ws.boxes[:ws.nboxes] {
 		if b != nil && b.dead && !b.cleanup_failed {return true}
@@ -184,6 +184,7 @@ schedule_bound :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool, w: ^win.Wind
 	sw.native_reconcile(app)
 	if !schedule_live(ws) {return}
 	sw.host_tick(h)
+	if schedule_live(ws) {book_service(ws)}
 	if !schedule_live(ws) {return}
 	if s.wake.due {wheel_dispatch(ws,false,false)}
 	if !schedule_live(ws) {return}

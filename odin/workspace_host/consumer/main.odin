@@ -2,6 +2,8 @@
 package main
 
 import "core:fmt"
+import demo "./demo"
+import pdf "emaki:pdf_source"
 import "core:os"
 import host "emaki:workspace_host"
 import opt "./options"
@@ -23,24 +25,45 @@ run :: proc(args: []string) -> int {
 	scratch: []u8
 	if opts.path != "" {scratch = make([]u8, opt.MAX_BYTES+1)}
 	defer delete(scratch)
-	specs, err := pane_inputs(opts, scratch)
+	base, err := pane_inputs(opts, scratch)
 	if err != .None {
 		fmt.eprintfln("cannot read source: %v", err)
 		return 1
 	}
+	storage: [host.MAX_PANES]host.Pane_Spec
+	copy(storage[:],base[:])
+	specs := storage[:len(base)]
+	doc: pdf.Source
+	reading := opts.mode == .Interactive || (opts.focus == "Reader" || opts.focus == "Catalog")
+	if reading {
+		src, open_err, resource := demo.open()
+		if open_err == .None && resource == .None {
+			doc = src
+			storage[len(base)] = {kind=.Reader,title="Reader",width=base[0].width}
+			storage[len(base)+1] = {kind=.Catalog,title="Catalog",width=base[0].width}
+			specs = storage[:]
+		} else {
+			fmt.eprintfln("PDF unavailable: %v %v", open_err, resource)
+			if opts.mode == .Smoke {return 1}
+		}
+	}
+	defer if doc.state != nil {pdf.close(&doc)}
 	if opts.focus != "" {
 		known := false
 		for spec in specs {known = known || spec.title == opts.focus}
 		if !known {fmt.eprintfln("unknown pane %q, opening Code", opts.focus)}
 	}
 	if opts.mode == .Offscreen {
-		if !offscreen(specs[:],opts.focus) {return 1}
+		if reading {
+			if doc.state == nil || !book_offscreen(specs,doc) {return 1}
+		} else if !offscreen(specs[:],opts.focus) {return 1}
 		fmt.println("WORKSPACE_HOST_CONSUMER_OK")
 		return 0
 	}
 	smoke: Smoke
 	ws: host.Workspace
 	cfg := host.Config{requested_title=opts.focus,user=&smoke}
+	if doc.state != nil {cfg.book = pdf.page_source(doc)}
 	if opts.mode == .Smoke {cfg.clipboard = probe_board(&smoke.board)}
 	if e := host.init(&ws, cfg, specs[:]); e != .None {
 		fmt.eprintfln("workspace initialization failed: %v", e)
@@ -53,6 +76,11 @@ run :: proc(args: []string) -> int {
 		window.tick = tick
 		window.smoke_installer = smoke_install
 		window.smoke_frame = smoke_frame
+		if reading {
+			window.tick = book_tick
+			window.smoke_installer = nil
+			window.smoke_frame = nil
+		}
 	}
 	report, ok := host.run_window(&ws,window)
 	if host.destroy(&ws) != .None || !ok {return 1}

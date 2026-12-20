@@ -54,6 +54,7 @@ exercise :: proc(ws: ^host.Workspace, i: int, now: u64) -> bool {
 		return acquired && !h.child_cap.active
 	}
 	switch b.kind {
+	case .Reader, .Catalog: return false
 	case .Code:
 		if ed.engine_vim_enabled(&b.eng) && !key(h,now,34,"i") {return false}
 		if !key(h,now,7,"x") {return false}

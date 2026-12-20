@@ -1878,7 +1878,7 @@ env = { MTL_DEBUG_LAYER = "1" }
 run = "odin test tests/document_viewer -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-viewer"
 
 [tasks."test:workspace-host"]
-description = "Verify five workspace panes and exercise the Metal consumer at 1x and 2x"
+description = "Verify the workspace and its PDF column at 1x and 2x"
 depends = ["verify:workspace-wake"]
 env = { MTL_DEBUG_LAYER = "1" }
 run = '''
@@ -1955,7 +1955,8 @@ sys.path.insert(0, "tests/macos_activation")
 import foreground
 
 d = Path(sys.argv[1]).resolve()
-result = foreground.run(foreground.build(d), [str(d / "workspace"), "--smoke"],
+helper = foreground.build(d)
+result = foreground.run(helper, [str(d / "workspace"), "--smoke"],
                         cwd=Path.cwd(), env=os.environ, timeout=180)
 sys.stdout.buffer.write(result.stdout)
 sys.stderr.buffer.write(result.stderr)
@@ -1963,6 +1964,20 @@ result.check_returncode()
 sys.path.insert(0, "tests")
 from workspace_live import check_controls
 print("Rejected inconsistent workspace reports", check_controls(result.stdout, result.stderr))
+# Start in a directory without sample data. The PDF must be embedded.
+pdf = foreground.run(helper, [str(d / "workspace"), "--smoke", "--focus", "Reader"],
+                     cwd=d, env=os.environ, timeout=90)
+sys.stdout.buffer.write(pdf.stdout)
+sys.stderr.buffer.write(pdf.stderr)
+pdf.check_returncode()
+import re
+frames = re.fullmatch(rb"WORKSPACE_LIVE_OK panes=7 submitted=([1-9][0-9]*) finished=([1-9][0-9]*) failed=0 released=7\n", pdf.stdout)
+stages = re.findall(rb"^PDF stage=(\d+) page=(\d+) focus=(true|false)/(true|false) uploads=([0-9]+) valid=true$", pdf.stderr, re.M)
+expected = [(0,1,0), (0,0,1), (0,0,1), (1,1,0), (2,1,0), (2,0,0), (2,1,0), (2,0,1), (0,1,0), (0,1,0)]
+actual = [(int(page), a==b"true", b==b"true") for _,page,a,b,_ in stages]
+if (not frames or frames[1]!=frames[2] or actual!=expected or
+    any(int(row[0])!=i or int(row[4])<2 for i,row in enumerate(stages))):
+    raise SystemExit("Missing PDF navigation, focus, cache or retirement evidence")
 PY
 '''
 

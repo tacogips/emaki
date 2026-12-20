@@ -36,6 +36,8 @@ gesture_hint :: proc(k: Kind) -> string {
 		return "click · type · Cmd-Z undo"
 	case .Draw:
 		return "drag draw · 1 pen · 0 select"
+	case .Reader: return "↑ ↓ pages · wheel scroll"
+	case .Catalog: return "Arrows select · Enter opens page"
 	case .Diagram:
 		return "Space + drag · Scroll to zoom · F to fit"
 	}
@@ -44,6 +46,7 @@ gesture_hint :: proc(k: Kind) -> string {
 
 // One physical Custom_Op slot's ticket and kind-specific frame storage.
 Ticket_Slot :: struct {
+	book: Book_Frame,
 	box:    ^Pane_Box,
 	kind:   Kind,
 	serial, incarnation: u64,
@@ -164,6 +167,7 @@ box_new :: proc(ws: ^Workspace, index: int) -> (^Pane_Box, Error) {
 		err = rich_init(b, spec)
 	case .Draw:
 		err = draw_init(b, spec)
+	case .Reader, .Catalog:
 	case .Diagram:
 		if !graph.init(&b.graph, spec.diagram_ops, ws.dec_keys[index], a) {err = .Component}
 	}
@@ -226,6 +230,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			drawing.canvas_destroy(&b.doc)
 			b.draw_ready = false
 		}
+	case .Reader, .Catalog:
 	case .Diagram:
 		graph.destroy(&b.graph)
 
@@ -278,6 +283,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		fail(b.ws,.Component)
 		return
 	}
+	book_visibility(b, tier != .Offscreen)
 	b.tier = tier
 	b.has_tier = true
 	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
@@ -301,6 +307,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 		if b.draw_ready {
 			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Cancel{})
 		}
+	case .Reader, .Catalog: book_cancel(b)
 	case .Diagram:
 		if b.pan_token != 0 {
 			graph.event(&b.graph, di.Pointer_Exit{button = .Left, token = b.pan_token})
@@ -367,6 +374,7 @@ pane_destroy_cb :: proc(id: sw.Pane_Id, user: rawptr) {
 		if p.step != expected || !ws.app.up_tp || p.ids[b.spec_index] != id || dec.blocked(&ws.st) {p.bad = true}
 	}
 	when STARTUP_FIXTURE {ws.startup.permissions[b.spec_index] += 1}
+	book_visibility(b,false)
 	b.dead = true
 	_ = dec.apply(&ws.st,.close,key,0,0,0)
 	if b.space.active {diagram_disarm(b,true)}
@@ -464,6 +472,7 @@ pane_layout_cb :: proc(id: sw.Pane_Id, user: rawptr, pl: sw.Placement) {
 			bnds := drawing_input.Bounds{origin = {0, 0}, size = {f32(b.body.w), f32(b.body.h)}}
 			_ = drawing_input.dispatch(&b.ctrl, drawing_input.Set_Bounds{bounds = drawing.Opt(drawing_input.Bounds){present = true, value = bnds}})
 		}
+	case .Reader, .Catalog:
 	case .Diagram:
 		// Camera fitting happens on first layout / fit requests.
 	}
@@ -574,16 +583,17 @@ paint_chrome :: proc(b: ^Pane_Box, c: ^sw.Canvas, pl: sw.Placement) -> bool {
 		// Numbered shortcut + title, then the gesture hint after it; the
 		// chrome clip truncates hints before titles at narrow widths.
 		label := shortcut_label(b)
-		adv, lok := sw.canvas_text(c, label, ch.x + 6, ch.y, ch.h, 12, CHROME_TEXT)
+		ink := CHROME_BG if pl.focused else CHROME_TEXT
+		adv, lok := sw.canvas_text(c, label, ch.x + 6, ch.y, ch.h, 12, ink)
 		ok = lok && ok
 		title := b.ws.specs[b.spec_index].title
-		tadv, tok := sw.canvas_text(c, title, ch.x + 6 + adv, ch.y, ch.h, 12, CHROME_TEXT)
+		tadv, tok := sw.canvas_text(c, title, ch.x + 6 + adv, ch.y, ch.h, 12, ink)
 		ok = tok && ok
 		hint := gesture_hint(b.kind)
-		color := HINT_TEXT
+		color := CHROME_BG if pl.focused else HINT_TEXT
 		if b.kind == .Code {
 			if note := code_format_note(b); len(note) > 0 {
-				hint, color = note, [4]f32{1,0.74,0.47,1}
+				hint, color = note, [4]f32{0.26,0.08,0.05,1} if pl.focused else [4]f32{1,0.74,0.47,1}
 			}
 		}
 		if len(hint) > 0 && ch.w > 200 {
@@ -607,6 +617,8 @@ shortcut_label :: proc(b: ^Pane_Box) -> string {
 		return "4 "
 	case 4:
 		return "5 "
+	case 5: return "6 "
+	case 6: return "7 "
 	}
 	return ""
 }
