@@ -44,6 +44,8 @@ Surface :: struct {
 	attached:       bool,
 	drag_anchor:    int,
 	has_anchor:     bool,
+	media_press:    bool,
+	press_x, press_y: f64,
 	fit:            bool, // fit media to panel width in published prepares
 	stamp:          dh.Stamp,
 	has_stamp:      bool,
@@ -380,6 +382,15 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 	case:
 		return {err = .Invalid_Data}
 	}
+	// Selecting the range invalidates the published frame. A matching
+	// release must not re-hit blank text below the selected image.
+	if s.media_press {
+		s.media_press = false
+		if phase == .Up && s.has_anchor && x == s.press_x && y == s.press_y {
+			s.has_anchor = false
+			return {consumed=true}
+		}
+	}
 	// Media slots are tested before text: a down on a slot selects its
 	// whole marker range.
 	if phase == .Down {
@@ -398,6 +409,7 @@ surface_pointer :: proc(s: ^Surface, phase: dh.Pointer_Phase, x, y: f64, shift :
 				s.has_anchor = true
 				r = dh.set_selection16(s.host, {location = from_u, length = to_u - from_u}, false)
 			}
+			s.media_press,s.press_x,s.press_y = r.err == .None,x,y
 			r.consumed = true
 			return r
 		}
