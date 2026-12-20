@@ -37,18 +37,30 @@ def inventory():
                        'icon.Budget', 'ratio.Budget', 'filter.agent', 'filter.period'}
 
 
+def backend(case):
+    prefix = case.split('.')[0]
+    if prefix in ('Cli','Command','Tui','WebApi','GraphQl','Library','service'):
+        return prefix
+    return 'AppKit'
+
+
 def check(folder, cases):
     failures = []
     for case in sorted(cases):
         try:
             row = json.loads((folder / f'{case}.json').read_text())
-            if row['case'] != case or row['passed'] is not True or row['backend'] != 'AppKit':
+            if row['case'] != case or row['passed'] is not True or row['backend'] != backend(case):
                 raise ValueError('missing native success')
             if not row['actions'] or not isinstance(row['actions'], list) or not all(
                     isinstance(a, str) and a.strip() for a in row['actions']):
                 raise ValueError('no interaction')
             if not row['expected'] or row['expected'] != row['observed']:
                 raise ValueError('outcome mismatch')
+            if backend(case) != 'AppKit':
+                trace = folder / f'{case}.log'
+                if trace.is_symlink() or not trace.read_bytes().strip() or type(row.get('exitCode')) is not int or row['exitCode'] != 0:
+                    raise ValueError('missing successful driver transcript')
+                continue
             images = []
             for phase in ('before', 'after'):
                 image = folder / f'{case}.{phase}.png'
@@ -75,9 +87,16 @@ def check(folder, cases):
 
 
 def main():
-    cases = inventory()
-    print(json.dumps(dict(reference=BASE, required=sorted(cases))), flush=True)
-    if sys.argv[1:] == ['--inventory']:
+    profile = sys.argv[1] if sys.argv[1:2] in (['noko'], ['emaki'], ['bukko']) else 'gauge'
+    if profile == 'gauge':
+        cases = inventory()
+        revision = BASE
+    else:
+        from migration_inventory import cases_for, BASES
+        cases = cases_for(profile)
+        revision = BASES[profile]
+    print(json.dumps(dict(reference=revision, required=sorted(cases))), flush=True)
+    if sys.argv[-1:] == ['--inventory']:
         return
     root = Path(subprocess.check_output(['.raven/raven', 'home'], text=True).strip())
     folder = Path(tempfile.mkdtemp(prefix='native-parity.', dir=root))
@@ -86,7 +105,7 @@ def main():
     code = 1
     if runner.is_file():
         result = subprocess.run([sys.executable, '-B', str(runner), str(folder), *sorted(cases)],
-                                env={**os.environ, 'GAUGE_FIXTURES_ONLY': '1'}, timeout=3600)
+                                env={**os.environ, 'GAUGE_FIXTURES_ONLY': '1', 'PARITY_FIXTURES_ONLY': '1'}, timeout=3600)
         code = result.returncode
     else:
         print('Missing native runner', runner)
@@ -96,7 +115,8 @@ def main():
     print(f'{len(cases)} required, {len(errors)} missing or failed, native exit {code}')
     if errors or code:
         sys.exit(1)
-    for task in ['verify:menu-usage', 'verify:dashboard-panels', 'verify:chart-pan', 'test']:
+    tasks = ['verify:menu-usage', 'verify:dashboard-panels', 'verify:chart-pan'] if profile == 'gauge' else []
+    for task in [*tasks, 'test']:
         subprocess.run(['mise', 'run', '--jobs', '1', task], check=True)
 
 

@@ -96,3 +96,18 @@ needs two PNG captures and a JSON record with the case ID, AppKit backend,
 nonempty actions, independently derived expected and observed results and
 a boolean pass verdict. Review the captures and driver code before approval.
 Missing records, failed commands or rejection return to implementation.
+
+The same workflow is available as `emaki-parity`, `bukko-parity` and
+`noko-parity`. Run `python3 -B /path/to/emaki/scripts/gauge_parity.py noko --inventory`
+in the corresponding checkout, substituting the project name. Keep the
+pinned Rust commit available. Inventory counts are lower bounds on audit
+scope. They measure neither implementation progress nor verified behavior.
+
+For Command, Cli, GraphQl, Library, WebApi, Tui and service cases, use
+the case prefix as the backend and provide a nonempty `<case>.log` in
+place of screenshots. The JSON must include integer `exitCode` zero for
+the test driver, even when asserting the application rejected bad input.
+Record the actual application response in observed. Reviewers must trace
+the assertions to the original handler, including negative paths. The
+evidence checker can compare records but cannot infer semantic correctness
+or independence of the expected result from a matching JSON value.

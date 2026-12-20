@@ -212,6 +212,25 @@ class CodexProfile(unittest.TestCase):
         self.assertIn('before.png', check(self.root, [case])[0])
         self.assertIn('refreshPixels', CHECKS['gauge-parity'][-1])
 
+    def test_cross_project_parity_requires_driver_success_and_transcript(self):
+        from gauge_parity import check
+        for project in ('emaki', 'bukko', 'noko'):
+            command = CHECKS[project + '-parity']
+            self.assertEqual(command[-1], project)
+            compile(command[-2], project, 'exec')
+        for case in ('Cli.validate', 'Tui.resize', 'service.import', 'GraphQl.run'):
+            record = self.root / (case + '.json')
+            log = self.root / (case + '.log')
+            row = dict(case=case, passed=True, backend=case.split('.')[0],
+                       actions=['run'], expected={'status': 'ok'}, observed={'status': 'ok'}, exitCode=0)
+            write(record, row)
+            self.assertTrue(check(self.root, [case]))
+            log.write_text('driver ran')
+            self.assertEqual(check(self.root, [case]), [])
+            for code in (False, 1, None):
+                write(record, dict(row, exitCode=code))
+                self.assertTrue(check(self.root, [case]))
+
     def test_followups_use_only_codex(self):
         for repo in TASKS:
             check_models(self.root / generate(repo, self.root))

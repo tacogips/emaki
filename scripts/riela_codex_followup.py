@@ -168,6 +168,42 @@ for task in ('test:pdf-window', 'test:rich-editor'):
               'gatewayAdapterPreservesCLIExecutionControls|gatewayAdapterForwardsCodexModelAndEffort|'
               'gatewayAdapterSurfacesCodexFailureAfterForwarding'],
 }
+def parity_program():
+    # Embed the inventory in the independent verification node. An application
+    # patch cannot remove obligations or replace the gate on the next retry.
+    inventory = Path(__file__).with_name('migration_inventory.py').read_text()
+    gate = Path(__file__).with_name('gauge_parity.py').read_text()
+    return inventory.split("if __name__ ==", 1)[0] + gate.replace(
+        "        from migration_inventory import cases_for, BASES", "")
+
+
+for project in ('emaki', 'bukko', 'noko'):
+    from migration_inventory import BASES
+    key = project + '-parity'
+    TASKS[key] = (
+        f'Audit and fix the entire {project} Odin migration against Rust {BASES[project]}. '
+        'Read the original handlers, designs and implementation plans. Map each original user action to '
+        'the new code, alternative equivalent interaction, missing behavior and executable evidence. '
+        'Read the complete reference inventory in tests/native_parity/inventory.txt or the latest verify log. '
+        'The inventory is a minimum. Expand each module into its real user journeys. Prioritize missing '
+        'functionality over compatibility, test live success, cancellation, error, restart, persistence and '
+        'interactions across features. Use Raven Lean and Quint plus real application tests. '
+        'Write tests/native_parity/run.py taking a fresh output directory and all required case IDs as argv. '
+        'Return nonzero for any failure. Write <case>.json with case, backend, passed boolean, actions as '
+        'a nonempty array of strings, independently derived expected and observed results. For IDs starting '
+        'with Cli, Command, Tui, GraphQl, WebApi, Library or service the backend equals that prefix. '
+        'Run the actual command, pseudo-terminal, public API or loopback server in isolation. Capture '
+        '<case>.log and the test driver exitCode integer. Other IDs require backend AppKit and actual '
+        '<case>.before.png and <case>.after.png from native actions in the host app or toolkit example. '
+        'No production accounts, external requests or personal data. Preserve the gate and inventory. '
+        'Review actual traces and native captures. Reject self-reporting, placeholders and skipped cases. '
+        'Fix omissions in batches until the gate and full tests pass. No commits by workers.'
+    )
+    build = 'noko:raven' if project == 'noko' else 'build:port-raven'
+    CHECKS[key] = ['sh', '-ec', f'mise run --jobs 1 {build} && exec python3 -B -c "$1" "$2"',
+                   'native-parity', parity_program(), project]
+
+
 ROUTES = {
     'design': ('design-review',),
     'design-review': ('implement', 'design', 'approved'),
