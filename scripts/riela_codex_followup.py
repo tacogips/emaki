@@ -15,6 +15,7 @@ TASKS = {
         'drive native window or menu events on a private fixture instance. Capture <case>.before.png and '
         '<case>.after.png from the actual UI (status icon crop for refreshPixels), and <case>.json containing '
         'case, backend="AppKit", passed boolean, actions array of strings, expected and observed values. '
+        'For mutations capture the same region at the same scale and dimensions with asymmetric content and events away from limits. '
         'Compute expected values independently of the production implementation. Test live 1x/2x updates, '
         'absence and recovery. Never edit real settings, login items or user data. Use isolated fixture adapters. '
         'Review original vs new captures, reject simulated screenshots, self-reported success, missing evidence, '
@@ -53,7 +54,7 @@ TASKS = {
         'Prevent click through, stale capture on blur or resize, accidental save, node drag or '
         'selection loss. Include a native smoke test with frame and event evidence, directed '
         'and random Quint replay through the production controller, Lean bounds and negative '
-        'controls in a new mise run verify:graph-camera task. Preserve existing smoke checks. '
+        'controls in a new mise run verify:graph-camera task. Write frame.png, events.json (a nonempty event array), quint-directed.log, quint-random.log, lean.log and negative-controls.log to the empty RIELA_GRAPH_CAMERA_EVIDENCE_DIR. Review frame and event correspondence, replay, bounds and controls. Preserve existing smoke checks. '
         'Limit edits to odin/canvas_window, odin/canvas_view, tests/graph_camera, mise.toml and '
         'evidence. Do not implement the minimap in this increment.'),
 
@@ -195,6 +196,7 @@ for project in ('emaki', 'bukko', 'noko'):
         'Run the actual command, pseudo-terminal, public API or loopback server in isolation. Capture '
         '<case>.log and the test driver exitCode integer. Other IDs require backend AppKit and actual '
         '<case>.before.png and <case>.after.png from native actions in the host app or toolkit example. '
+        'For mutations capture the same region at the same scale and dimensions with asymmetric content and events away from limits. '
         'No production accounts, external requests or personal data. Preserve the gate and inventory. '
         'Review actual traces and native captures. Reject self-reporting, placeholders and skipped cases. '
         'Fix omissions in batches until the gate and full tests pass. No commits by workers.'
@@ -203,6 +205,10 @@ for project in ('emaki', 'bukko', 'noko'):
     CHECKS[key] = ['sh', '-ec', f'mise run --jobs 1 {build} && exec python3 -B -c "$1" "$2"',
                    'native-parity', parity_program(), project]
 
+
+SCOPED_REVIEWS = frozenset(('emaki-parity', 'bukko-parity', 'noko-parity', 'gauge-parity',
+    'rich-lasso', 'pdf-window', 'bukko-graph-camera', 'bukko-book-chat',
+    'gekko-picking', 'neko-input', 'nodetto-app', 'ign-template', 'mise-darwin'))
 
 ROUTES = {
     'design': ('design-review',),
@@ -262,20 +268,378 @@ PROFILES = {
     }.items()},
 }
 
-VERIFY = """import hashlib,json,os,stat,subprocess,sys,tempfile
+BUILD_PATHS = Path(__file__).resolve().parents[1].joinpath('cli/build_paths.py').read_text()
+
+VERIFY = """import contextlib,errno,fcntl,hashlib,json,os,secrets,shutil,stat,subprocess,sys,tempfile,time,threading
 from pathlib import Path
+deadline=time.monotonic()+12*60*60-120
+_original_run=subprocess.run
+def bounded_run(args, **kwargs):
+    remaining=deadline-time.monotonic()
+    if remaining<=0:
+        raise subprocess.TimeoutExpired(args, 0)
+    # A pipe keeps communicate waiting until inherited output descriptors close,
+    # even when the immediate wrapper exits before its descendants.
+    sink=kwargs.get('stdout')
+    capture=sink is not None and sink not in (subprocess.PIPE, subprocess.DEVNULL)
+    if capture:
+        kwargs['stdout']=subprocess.PIPE
+    process=subprocess.Popen(args, start_new_session=True, **kwargs)
+    reader=None
+    capture_errors=[]
+    def leader_exited():
+        if hasattr(os, 'waitid'):
+            return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        listing=_original_run(['/bin/ps', '-o', 'state=', '-p', str(process.pid)],
+                              capture_output=True, text=True, timeout=5)
+        state=listing.stdout.strip()
+        if listing.returncode or not state:
+            raise RuntimeError('cannot inspect verification process')
+        return state.startswith('Z')
+    def signal_group(sig):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            if sys.platform != 'darwin' or not leader_exited():
+                raise
+            try:
+                listing=_original_run(['/bin/ps', '-axo', 'pgid=,pid=,state='],
+                                      capture_output=True, text=True, check=True, timeout=5)
+                for line in listing.stdout.splitlines():
+                    fields=line.split()
+                    if len(fields)!=3:
+                        raise ValueError('invalid ps output')
+                    pgid,pid=int(fields[0]),int(fields[1])
+                    if pgid==process.pid and (pid!=process.pid or not fields[2].startswith('Z')):
+                        raise ValueError('process group still has members')
+            except (OSError, ValueError, subprocess.SubprocessError):
+                raise PermissionError('cannot establish that process group is gone')
+    if capture:
+        def drain():
+            try:
+                while True:
+                    chunk=process.stdout.read(65536)
+                    if not chunk:
+                        break
+                    sink.write(chunk.decode(errors='replace') if isinstance(chunk, bytes) else chunk)
+                    sink.flush()
+            except (OSError, ValueError) as error:
+                capture_errors.append(error)
+        reader=threading.Thread(target=drain, daemon=True)
+        reader.start()
+    try:
+        if capture:
+            while not leader_exited():
+                if capture_errors:
+                    break
+                if time.monotonic() >= deadline:
+                    raise subprocess.TimeoutExpired(args, remaining)
+                time.sleep(min(0.1, max(0, deadline-time.monotonic())))
+        else:
+            stdout,stderr=process.communicate(timeout=remaining)
+    except subprocess.TimeoutExpired:
+        signal_group(15)
+        if reader:
+            reader.join(5)
+        else:
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        signal_group(9)
+        process.wait()
+        if reader:
+            reader.join(5)
+            if reader.is_alive():
+                raise RuntimeError('verification output remains open after timeout')
+        raise
+    # A successful leader may leave children holding the evidence log open.
+    signal_group(9)
+    if capture:
+        process.wait()
+    if reader:
+        reader.join(5)
+        if reader.is_alive():
+            raise RuntimeError('verification output remains open')
+        if capture_errors:
+            raise RuntimeError('verification output capture failed: '+str(capture_errors[0]))
+    if capture:
+        stdout=None
+    return subprocess.CompletedProcess(args, process.returncode, stdout, None if capture else stderr)
+subprocess.run=bounded_run
 base=Path(sys.argv[1])
-base.mkdir(parents=True,exist_ok=True)
-scratch=Path(os.environ.get('TMPDIR',str(base)))
-archive=Path(os.environ.get('RIELA_VERIFICATION_DIR',scratch/'verification'))
-archive.mkdir(parents=True,exist_ok=True)
-attempt=Path(tempfile.mkdtemp(prefix='attempt.',dir=archive))
+def private_dir(path, private=True):
+    if not path.is_absolute() or path != Path(os.path.abspath(str(path))):
+        raise ValueError('path must be absolute and normalized')
+    current=Path(path.anchor)
+    for part in path.parts[1:]:
+        current=current/part
+        info=os.lstat(current)
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError('linked path component')
+    info=os.stat(path)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode & (0o077 if private else 0o022):
+        raise ValueError('directory has unsafe ownership or permissions')
+    return path
+def inspect_raven(checkout):
+    raven=checkout/'.raven'
+    info=os.lstat(raven)
+    if not stat.S_ISLNK(info.st_mode):
+        return private_dir(raven, private=False)
+    link=Path(os.readlink(raven))
+    current=Path(link.anchor) if link.is_absolute() else raven.parent
+    for part in link.parts[1:] if link.is_absolute() else link.parts:
+        if part == '..':
+            current=current.parent
+        elif part != '.':
+            current=current/part
+            if stat.S_ISLNK(os.lstat(current).st_mode):
+                raise ValueError('linked Raven target component')
+    target=private_dir(current, private=False)
+    if target == checkout or checkout in target.parents or target in checkout.parents:
+        raise ValueError('Raven target overlaps checkout')
+    if raven.resolve(strict=True) != target:
+        raise ValueError('Raven link resolves elsewhere')
+    return target
+def raven_dir(checkout, scratch):
+    raven=checkout/'.raven'
+    info=os.lstat(raven)
+    admitted=inspect_raven(checkout)
+    admitted_info=os.stat(admitted)
+    if not stat.S_ISLNK(info.st_mode):
+        return admitted
+    env=os.environ.copy()
+    env.update({name:str(scratch) for name in ('TMPDIR','TMP','TEMP')})
+    env['MISE_STATE_DIR']=str(scratch/'mise-state')
+    if sys.version_info >= (3, 11):
+        python=sys.executable
+    else:
+        result=subprocess.run(['mise','where','python@3.13'],cwd=str(scratch),env=env,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        if result.returncode:
+            raise ValueError('installed TOML-capable Python unavailable')
+        python=str(Path(result.stdout.strip())/'bin'/'python3')
+    probe="namespace={'__name__':'embedded_build_paths'}; exec(compile("+repr(BUILD_PATHS_SOURCE)+", 'build_paths.py', 'exec'), namespace); print(namespace['configured_dir'](Path(sys.argv[1])))"
+    probe='from pathlib import Path; import sys; '+probe
+    result=subprocess.run([python,'-I','-B','-c',probe,str(checkout)],cwd=str(scratch),env=env,
+                          stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+    if result.returncode:
+        raise ValueError('configured Raven lookup failed: '+result.stderr.strip())
+    target=Path(result.stdout[:-1] if result.stdout.endswith('\\n') else result.stdout)
+    private_dir(target, private=False)
+    if target != admitted or inspect_raven(checkout) != admitted:
+        raise ValueError('configured Raven destination differs from admitted target')
+    if target == checkout or checkout in target.parents or target in checkout.parents:
+        raise ValueError('Raven target overlaps checkout')
+    link=Path(os.readlink(raven))
+    after=os.lstat(raven)
+    if (info.st_dev, info.st_ino) != (after.st_dev, after.st_ino) or not stat.S_ISLNK(after.st_mode):
+        raise ValueError('Raven link changed during lookup')
+    if not link.is_absolute():
+        link=raven.parent/link
+    if link.resolve(strict=True) != target:
+        raise ValueError('Raven link does not match configured target')
+    target_info=os.stat(target)
+    resolved_info=os.stat(raven)
+    if ((target_info.st_dev, target_info.st_ino) != (resolved_info.st_dev, resolved_info.st_ino) or
+        (target_info.st_dev, target_info.st_ino) != (admitted_info.st_dev, admitted_info.st_ino)):
+        raise ValueError('Raven destination changed during lookup')
+    return target
+try:
+    scratch_value=os.environ.get('TMPDIR','')
+    checkout=Path.cwd().resolve()
+    build_root=Path(os.environ.get('ODIN_BUILD_ROOT') or Path.home()/'.builds'/'odin').expanduser().resolve()
+    if build_root == Path.home().resolve() or build_root == checkout or checkout in build_root.parents:
+        raise ValueError('unsafe Odin build root')
+    build_name=checkout.name+'-'+hashlib.sha256(os.fsencode(checkout)).hexdigest()[:12]
+    odin_parent=build_root/build_name
+    archive_value=os.environ.get('RIELA_VERIFICATION_DIR','')
+    # Reject protected destinations before creating even the build parent.
+    protected=[]
+    if archive_value:
+        archive_path=Path(archive_value).resolve()
+        protected.extend((archive_path, archive_path.parent, archive_path.parent.parent))
+    raven_path=checkout/'.raven'
+    if os.path.lexists(raven_path):
+        try:
+            protected.append(raven_path.resolve())
+        except (OSError, RuntimeError):
+            if not archive_value or (scratch_value and Path(scratch_value).parent != odin_parent):
+                raise ValueError('invalid Raven destination')
+    for destination in protected:
+        if (build_root == destination or destination in build_root.parents or
+            odin_parent == destination or destination in odin_parent.parents):
+            raise ValueError('Odin build root overlaps protected storage')
+    existing=build_root
+    missing=[]
+    while not existing.exists():
+        missing.append(existing)
+        existing=existing.parent
+    private_dir(existing, private=False)
+    for component in reversed(missing):
+        component.mkdir(mode=0o700, exist_ok=True)
+        private_dir(component)
+    private_dir(build_root, private=False)
+    if os.path.lexists(odin_parent):
+        private_dir(odin_parent, private=False)
+    else:
+        odin_parent.mkdir(mode=0o700)
+        private_dir(odin_parent, private=False)
+    needs_raven=not archive_value or (scratch_value and Path(scratch_value).parent != odin_parent)
+    raven_identity=os.lstat(raven_path) if needs_raven and os.path.lexists(raven_path) else None
+    admitted=inspect_raven(checkout) if raven_identity is not None else None
+    admitted_identity=os.stat(admitted) if admitted is not None else None
+    if scratch_value:
+        scratch=Path(scratch_value)
+        if (not scratch.is_absolute() or scratch != Path(os.path.abspath(str(scratch))) or
+            scratch.parent not in (odin_parent, admitted) or not scratch.name.startswith('run.')):
+            raise ValueError('TMPDIR must be a runner run directory')
+        if (scratch == checkout or checkout in scratch.parents or scratch in checkout.parents) and scratch.parent != admitted:
+            raise ValueError('TMPDIR overlaps checkout')
+        private_dir(scratch.parent, private=False)
+        if os.path.lexists(scratch):
+            private_dir(scratch)
+    probe_run=None
+    if admitted is not None:
+        probe_run=Path(tempfile.mkdtemp(prefix='run.', dir=odin_parent))
+        probe_identity=os.lstat(probe_run)
+        raven=raven_dir(checkout, probe_run)
+        current_link=os.lstat(raven_path)
+        current_target=os.stat(raven)
+        if ((raven_identity.st_dev, raven_identity.st_ino) != (current_link.st_dev, current_link.st_ino) or
+            (admitted_identity.st_dev, admitted_identity.st_ino) != (current_target.st_dev, current_target.st_ino) or
+            raven != admitted):
+            raise ValueError('Raven destination changed since scratch admission')
+    else:
+        raven=None
+    owned_fallback=not scratch_value
+    if owned_fallback:
+        scratch=Path(tempfile.mkdtemp(prefix='run.', dir=odin_parent))
+        scratch_identity=os.lstat(scratch)
+    archive_value=os.environ.get('RIELA_VERIFICATION_DIR','')
+    if not archive_value:
+        if raven is None:
+            raise ValueError('Raven destination was not admitted')
+        archive=raven/'verification'
+    else:
+        archive=Path(archive_value)
+        if archive.name!='verification':
+            raise ValueError('archive must be a verification leaf')
+        job=archive.parent
+        workflow=base.name
+        job_root=job.parent if job.name.startswith('retry.') else job
+        if job_root.name != workflow or (job != job_root and (job.parent != job_root or len(job.name) <= len('retry.'))):
+            raise ValueError('archive is outside runner workflow layout')
+        private_dir(job_root, private=False)
+        private_dir(job, private=False)
+        record=job/'run.jsonl'
+        record_info=os.lstat(record)
+        if not stat.S_ISREG(record_info.st_mode) or record_info.st_uid!=os.getuid() or record_info.st_nlink!=1:
+            raise ValueError('invalid runner record')
+        with record.open('rb') as stream:
+            lines=stream.read().splitlines(keepends=True)
+        import re
+        events=[json.loads(line) for line in lines if line.endswith(b'\\n')]
+        start=events[0] if events else {}
+        sid=start.get('sessionId')
+        workflow=base.name
+        if start.get('type')!='session_started' or start.get('workflowId')!=workflow or not isinstance(sid,str) or not re.fullmatch(re.escape(workflow)+r'-session-[0-9]+',sid):
+            raise ValueError('invalid runner identity')
+        for event in events[1:]:
+            kind=event.get('type')
+            if kind=='session_started':
+                raise ValueError('contradictory runner start')
+            if kind=='run_context' and (event.get('sessionId')!=sid or event.get('workflowName')!=workflow or Path(event.get('sessionStore','')).resolve()!=(checkout/'.riela/sessions').resolve()):
+                raise ValueError('runner context mismatch')
+            if kind=='step_started' and event.get('sessionId',sid)!=sid:
+                raise ValueError('runner step identity mismatch')
+        relevant=[event for event in events if event.get('type') in ('step_started','session_completed','session_failed','session_cancelled')]
+        if relevant and (relevant[-1].get('type')!='step_started' or relevant[-1].get('stepId')!='verify'):
+            raise ValueError('runner is not executing verify')
+        latest=subprocess.run(['riela','session','latest','--workflow',workflow,'--scope','project','--output','json'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        if latest.returncode:
+            raise ValueError('runner session unavailable')
+        current=json.loads(latest.stdout)
+        if current.get('sessionId')!=sid or current.get('workflowName')!=workflow or current.get('currentStepId')!='verify' or current.get('status')!='running' or Path(current.get('sessionStore','')).resolve()!=(checkout/'.riela/sessions').resolve():
+            raise ValueError('runner session mismatch')
+    if checkout in archive.parents and archive.parent != checkout/'.raven':
+        raise ValueError('archive overlaps checkout')
+    if archive == scratch or scratch in archive.parents or archive in scratch.parents:
+        raise ValueError('archive overlaps scratch')
+    try:
+        scratch.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    private_dir(scratch)
+    scratch_identity=os.lstat(scratch)
+    scratch_fd=os.open(scratch,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    scratch_open=os.fstat(scratch_fd)
+    if (scratch_open.st_dev,scratch_open.st_ino)!=(scratch_identity.st_dev,scratch_identity.st_ino):
+        raise ValueError('scratch changed during admission')
+    if not archive.exists():
+        private_dir(archive.parent, private=False)
+        archive.mkdir(mode=0o700)
+    private_dir(archive, private=False)
+    archive_fd=os.open(archive,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    archive_open=os.fstat(archive_fd)
+    archive_identity=os.lstat(archive)
+    if (archive_open.st_dev,archive_open.st_ino)!=(archive_identity.st_dev,archive_identity.st_ino):
+        raise ValueError('archive changed during admission')
+    if archive == scratch or scratch in archive.parents or archive in scratch.parents:
+        raise ValueError('archive overlaps scratch')
+    attempt=Path(tempfile.mkdtemp(prefix='attempt.',dir=archive))
+    attempt_identity=os.lstat(attempt)
+    attempt_fd=os.open(attempt,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    attempt_open=os.fstat(attempt_fd)
+    if (attempt_open.st_dev,attempt_open.st_ino)!=(attempt_identity.st_dev,attempt_identity.st_ino):
+        raise ValueError('attempt changed during admission')
+    log_fd=os.open('verify.log',os.O_CREAT|os.O_EXCL|os.O_RDWR|os.O_NOFOLLOW,0o600,dir_fd=attempt_fd)
+    log_identity=os.fstat(log_fd)
+    if not stat.S_ISREG(log_identity.st_mode):
+        raise ValueError('transcript is not a regular file')
+    work=Path(tempfile.mkdtemp(prefix='verify.',dir=scratch))
+    work_identity=os.lstat(work)
+    for name in ('TMPDIR','TMP','TEMP'):
+        os.environ[name]=str(work)
+    state=work/'mise-state'
+    state.mkdir(mode=0o700)
+    state_identity=os.lstat(state)
+    os.environ['MISE_STATE_DIR']=str(state)
+except (OSError,ValueError,RuntimeError) as exc:
+    print(json.dumps({'passed':False,'exitCode':127,'error':'scratch/archive admission: '+str(exc)}))
+    sys.exit(0)
 log=attempt/'verify.log'
-with log.open('w') as f:
+errors=[]
+@contextlib.contextmanager
+def transcript():
+    stream=os.fdopen(os.dup(log_fd),'w',buffering=1)
+    try:
+        yield stream
+    finally:
+        try:
+            stream.close()
+        except OSError as error:
+            errors.append('transcript close failed: '+str(error))
+@contextlib.contextmanager
+def transcript_reader():
+    with os.fdopen(os.dup(log_fd),'rb') as stream:
+        stream.seek(0)
+        yield stream
+@contextlib.contextmanager
+def transcript_append():
+    with os.fdopen(os.dup(log_fd),'a') as stream:
+        stream.seek(0,os.SEEK_END)
+        yield stream
+swift_identity=None
+with transcript() as f:
     profile=json.loads(sys.argv[2])
     cmd=sys.argv[3:]
     if cmd[:2]==['swift','test']:
-        cmd.extend(['--scratch-path',str(scratch/'swift-build')])
+        (work/'swift-build').mkdir(mode=0o700)
+        swift_identity=os.lstat(work/'swift-build')
+        cmd.extend(['--scratch-path',str(work/'swift-build')])
     try:
         managed=False
         print('Command:', json.dumps(cmd), file=f, flush=True)
@@ -338,37 +702,304 @@ with log.open('w') as f:
             bootstrap=['mise','run','--jobs','1',profile[1]]
             print('Bootstrap:', json.dumps(bootstrap), file=f, flush=True)
             code=subprocess.run(bootstrap,stdout=f,stderr=subprocess.STDOUT).returncode
-            launch=['mise','exec','--','.raven/raven','builds','run','--',*cmd]
-        if code==0:
+            inner=cmd
+            preamble='mise run --jobs 1 '+profile[1]+' && exec python3 -B -c "$1"'
+            if cmd[:3]==['sh','-ec',preamble] or cmd[:3]==['sh','-ec',preamble+' "$2"']:
+                inner=['sh','-ec',cmd[2].split(' && ',1)[1],*cmd[3:]]
+            launch=['mise','exec','--','.raven/raven','builds','run','--',*inner]
+        if code==0 and base.name=='odin-followup-bukko-graph-camera':
+            camera=attempt/'graph-camera'
+            camera.mkdir()
+            camera_identity=os.stat(camera).st_dev,os.stat(camera).st_ino
+            prefix=['mise','exec','--','.raven/raven','builds','run','--'] if managed else []
+            env=os.environ.copy()
+            env['RIELA_GRAPH_CAMERA_EVIDENCE_DIR']=str(camera.resolve())
+            task=prefix+['mise','run','--jobs','1','verify:graph-camera']
+            print('Launch:',json.dumps(task),file=f,flush=True)
+            code=subprocess.run(task,env=env,stdout=f,stderr=subprocess.STDOUT).returncode
+            if code==0:
+                try:
+                    camera_stat=os.lstat(camera)
+                    if not stat.S_ISDIR(camera_stat.st_mode) or (camera_stat.st_dev,camera_stat.st_ino)!=camera_identity:
+                        raise RuntimeError('evidence directory replaced')
+                    if (camera/'frame.png').is_symlink():
+                        raise RuntimeError('linked frame')
+                    for name in ('frame.png','events.json','quint-directed.log','quint-random.log','lean.log','negative-controls.log'):
+                        path=camera/name
+                        if not stat.S_ISREG(os.lstat(path).st_mode) or not path.stat().st_size:
+                            raise RuntimeError('invalid evidence: '+name)
+                        print('Evidence:',path.relative_to(attempt),file=f,flush=True)
+                    events=json.loads((camera/'events.json').read_text())
+                    if not isinstance(events,list) or not events:
+                        raise RuntimeError('events.json must contain a nonempty array')
+                    with (camera/'frame.png').open('rb') as frame:
+                        if frame.read(8) != bytes.fromhex('89504e470d0a1a0a'):
+                            raise RuntimeError('frame.png is not PNG')
+                    image=subprocess.run(['sips','-s','format','bmp',str(camera/'frame.png'),'--out',str(attempt/'decoded.bmp')],stdout=f,stderr=subprocess.STDOUT)
+                    if image.returncode:
+                        raise RuntimeError('frame.png cannot be decoded')
+                except (OSError, ValueError, RuntimeError) as error:
+                    print('Graph-camera evidence rejected:',error,file=f,flush=True)
+                    code=1
+            if code==0:
+                for name in ('test:canvas-window','verify:canvas-drag','smoke:canvas-window'):
+                    task=prefix+['mise','run','--jobs','1',name]
+                    print('Launch:',json.dumps(task),file=f,flush=True)
+                    code=subprocess.run(task,stdout=f,stderr=subprocess.STDOUT).returncode
+                    if code:
+                        break
+        elif code==0:
             print('Launch:', json.dumps(launch), file=f, flush=True)
             code=subprocess.run(launch,stdout=f,stderr=subprocess.STDOUT).returncode
+    except subprocess.TimeoutExpired as error:
+        errors.append('Deadline exceeded: '+str(error))
+        code=124
     except (OSError, RuntimeError) as error:
-        print(error,file=f)
+        errors.append(str(error))
         code=127
+    if errors:
+        try:
+            print(*errors, sep='\\n', file=f, flush=True)
+        except OSError:
+            pass
+if errors and code==0:
+    code=127
 missing=[]
 if code==0 and cmd[:2]==['swift','test'] and base.name=='odin-followup-riela':
-    lines=log.read_text().splitlines()
     for name,cases in [('gatewayAdapterPreservesCLIExecutionControls',0),
                        ('gatewayAdapterForwardsCodexModelAndEffort',15),
                        ('gatewayAdapterSurfacesCodexFailureAfterForwarding',3)]:
-        prefix='Test '+name+'('
-        suffix=(' with '+str(cases)+' test cases' if cases else '')+' passed after '
-        if not any(prefix in line and ')'+suffix in line for line in lines):
+        prefix=('Test '+name+'(').encode()
+        suffix=(')'+(' with '+str(cases)+' test cases' if cases else '')+' passed after ').encode()
+        found=False
+        active=False
+        tail=b''
+        with transcript_reader() as source:
+            for chunk in iter(lambda: source.read(65536),b''):
+                for part in chunk.splitlines(keepends=True):
+                    text=tail+part
+                    if not active and prefix in text:
+                        active=True
+                        text=text.split(prefix,1)[1]
+                    if active and suffix in text:
+                        found=True
+                        break
+                    if part.endswith((b'\\n',b'\\r')):
+                        active=False
+                        tail=b''
+                    else:
+                        tail=text[-max(len(prefix),len(suffix)):]
+                if found:
+                    break
+        if not found:
             missing.append(name)
     if missing:
-        with log.open('a') as f:
-            print('Missing successful Swift tests:', *missing, file=f)
-digest=hashlib.sha256()
-with log.open('rb') as source,tempfile.NamedTemporaryFile(dir=scratch,delete=False) as copy:
-    for block in iter(lambda:source.read(1048576),b''):
-        digest.update(block)
-        copy.write(block)
-result=json.dumps(dict(passed=code==0 and not missing,exitCode=code,log=str(log),
-                       missing=missing,sha256=digest.hexdigest(),command=cmd))
-(attempt/'result.json').write_text(result)
-os.replace(copy.name,scratch/'verify.log')
+        try:
+            with transcript_append() as f:
+                print('Missing successful Swift tests:', *missing, file=f)
+        except OSError as error:
+            errors.append('Swift diagnostic write failed: '+str(error))
+latest=scratch/'verify.log'
+lock=None
+lock_error=None
+try:
+    if owned_fallback:
+        raise StopIteration
+    fd=os.open('.verify.lock',os.O_CREAT|os.O_WRONLY|os.O_NOFOLLOW|os.O_NONBLOCK,0o600,dir_fd=scratch_fd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise RuntimeError('verification publication lock must be a regular file')
+    lock=os.fdopen(fd,'a')
+    lock_deadline=time.monotonic()+30
+    while True:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if time.monotonic()>=lock_deadline:
+                raise RuntimeError('verification publication lock timed out')
+            time.sleep(0.05)
+except StopIteration:
+    pass
+except (OSError,RuntimeError) as error:
+    lock_error=error
+staged=[]
+def stage_file(directory_fd, source):
+    while True:
+        name='.verify-'+secrets.token_hex(16)
+        try:
+            fd=os.open(name,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600,dir_fd=directory_fd)
+            break
+        except FileExistsError:
+            continue
+    staged.append((directory_fd,name))
+    with os.fdopen(fd,'wb') as f:
+        shutil.copyfileobj(source,f,1024*1024)
+        f.flush()
+        os.fsync(f.fileno())
+    return name
+def stage(directory_fd, data):
+    import io
+    return stage_file(directory_fd,io.BytesIO(data))
+def make_result(passed):
+    digest=hashlib.sha256()
+    with transcript_reader() as f:
+        for chunk in iter(lambda: f.read(1024*1024), b''):
+            digest.update(chunk)
+    digest=digest.hexdigest()
+    return json.dumps(dict(passed=passed,exitCode=code,log=str(log),
+                           missing=missing,sha256=digest,command=cmd,errors=errors))
+def commit_result(result):
+    os.replace(stage(attempt_fd,result.encode()),'result.json',src_dir_fd=attempt_fd,dst_dir_fd=attempt_fd)
+def check_publication_identity():
+    # Check the exposed names as well as the objects held open at admission.
+    for path, fd, admitted, kind in ((scratch, scratch_fd, scratch_open, stat.S_ISDIR),
+                                      (attempt, attempt_fd, attempt_open, stat.S_ISDIR)):
+        current=os.lstat(path)
+        opened=os.fstat(fd)
+        if (not kind(current.st_mode) or
+            (current.st_dev,current.st_ino)!=(admitted.st_dev,admitted.st_ino) or
+            (opened.st_dev,opened.st_ino)!=(admitted.st_dev,admitted.st_ino)):
+            raise RuntimeError('publication directory changed: '+str(path))
+        # Reject symlinks in every exposed ancestor, including replaced parents.
+        private_dir(path, private=False)
+    current=os.stat('verify.log',dir_fd=attempt_fd,follow_symlinks=False)
+    opened=os.fstat(log_fd)
+    if (not stat.S_ISREG(current.st_mode) or
+        (current.st_dev,current.st_ino)!=(log_identity.st_dev,log_identity.st_ino) or
+        (opened.st_dev,opened.st_ino)!=(log_identity.st_dev,log_identity.st_ino)):
+        raise RuntimeError('publication transcript changed')
+replaced=False
+published_identity=None
+prior=None
+try:
+    check_publication_identity()
+    if lock_error is not None:
+        raise RuntimeError(str(lock_error))
+    if owned_fallback:
+        result=make_result(code==0 and not missing)
+        check_publication_identity()
+        commit_result(result)
+        check_publication_identity()
+    else:
+        try:
+            prior_fd=os.open('verify.log',os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=scratch_fd)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(prior_fd,'rb') as source:
+                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+                    raise RuntimeError('latest verification log is not a regular file')
+                prior=stage_file(scratch_fd,source)
+        result=make_result(code==0 and not missing)
+        with transcript_reader() as source:
+            latest_stage=stage_file(scratch_fd,source)
+        result_stage=stage(attempt_fd,result.encode())
+        check_publication_identity()
+        published_identity=os.stat(latest_stage,dir_fd=scratch_fd,follow_symlinks=False)
+        os.replace(latest_stage,'verify.log',src_dir_fd=scratch_fd,dst_dir_fd=scratch_fd)
+        replaced=True
+        check_publication_identity()
+        os.replace(result_stage,'result.json',src_dir_fd=attempt_fd,dst_dir_fd=attempt_fd)
+        check_publication_identity()
+except Exception as error:
+    rollback_error=None
+    if replaced:
+        try:
+            current=os.stat('verify.log',dir_fd=scratch_fd,follow_symlinks=False)
+            if (current.st_dev,current.st_ino)!=(published_identity.st_dev,published_identity.st_ino):
+                raise RuntimeError('latest log changed before rollback')
+            if prior is None:
+                os.unlink('verify.log',dir_fd=scratch_fd)
+            else:
+                os.replace(prior,'verify.log',src_dir_fd=scratch_fd,dst_dir_fd=scratch_fd)
+        except (OSError,RuntimeError) as rollback:
+            rollback_error=rollback
+    errors.append('Publication failed: '+str(error))
+    if rollback_error:
+        errors.append('Rollback failed: '+str(rollback_error))
+    try:
+        with transcript_append() as f:
+            print(*errors[-(2 if rollback_error else 1):], sep='\\n', file=f)
+    except OSError:
+        pass
+    try:
+        private_dir(archive, private=False)
+        current=os.lstat(archive)
+        if (current.st_dev,current.st_ino)!=(archive_open.st_dev,archive_open.st_ino):
+            raise RuntimeError('archive changed during publication')
+        name='attempt.'+secrets.token_hex(16)
+        os.mkdir(name,0o700,dir_fd=archive_fd)
+        recovery_fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=archive_fd)
+        with transcript_reader() as source:
+            copied=stage_file(recovery_fd,source)
+        os.replace(copied,'verify.log',src_dir_fd=recovery_fd,dst_dir_fd=recovery_fd)
+        log=archive/name/'verify.log'
+        result=make_result(False)
+        os.replace(stage(recovery_fd,result.encode()),'result.json',src_dir_fd=recovery_fd,dst_dir_fd=recovery_fd)
+        current=os.lstat(archive/name)
+        opened=os.fstat(recovery_fd)
+        if (current.st_dev,current.st_ino)!=(opened.st_dev,opened.st_ino) or not stat.S_ISDIR(current.st_mode):
+            raise RuntimeError('recovery attempt changed')
+    except (OSError,RuntimeError) as persistence:
+        print('Evidence persistence failed: '+str(persistence),file=sys.stderr)
+        raise
+    if rollback_error:
+        print('Rollback failed: '+str(rollback_error),file=sys.stderr)
+finally:
+    for directory_fd,name in staged:
+        try:
+            os.unlink(name,dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
+    if lock is not None:
+        lock.close()
+# Only known disposable trees are removed, and only while their root identities match.
+def cleanup_owned(path, identity, recursive=False):
+    current=os.lstat(path)
+    if (current.st_dev,current.st_ino)!=(identity.st_dev,identity.st_ino) or not stat.S_ISDIR(current.st_mode):
+        raise RuntimeError('owned directory replaced: '+str(path))
+    if recursive:
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise RuntimeError('safe recursive cleanup unavailable')
+        shutil.rmtree(path)
+    else:
+        os.rmdir(path)
+if json.loads(result)['passed']:
+    try:
+        check_publication_identity()
+    except (OSError,ValueError,RuntimeError) as error:
+        errors.append('Publication failed: '+str(error))
+        with transcript_append() as f:
+            print(errors[-1], file=f)
+        result=make_result(False)
+        commit_result(result)
+if json.loads(result)['passed']:
+    disposable=[(state,state_identity,True)]
+    if probe_run is not None:
+        disposable.append((probe_run,probe_identity,True))
+    if swift_identity is not None:
+        disposable.append((work/'swift-build',swift_identity,True))
+    for path,identity,recursive in disposable:
+        try:
+            cleanup_owned(path,identity,recursive)
+        except (OSError,RuntimeError) as error:
+            print('Cleanup failed: '+str(error),file=sys.stderr)
+    for path,identity in ((work,work_identity), *(([(scratch,scratch_identity)] if owned_fallback else []))):
+        try:
+            cleanup_owned(path,identity)
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                print('Cleanup failed: '+str(error),file=sys.stderr)
+        except RuntimeError as error:
+            print('Cleanup failed: '+str(error),file=sys.stderr)
+os.close(log_fd)
+os.close(attempt_fd)
+os.close(scratch_fd)
+os.close(archive_fd)
 print(result)
 """
+VERIFY = VERIFY.replace("BUILD_PATHS_SOURCE", repr(BUILD_PATHS))
 
 
 def generate(repo, root):
@@ -387,7 +1018,9 @@ def generate(repo, root):
                         agentSandbox='workspace-write', promptTemplateFile=file, variables={})
             instruction = 'Write review and planning notes only to the evidence directory. '
             if ident in ('design-review', 'review'):
-                node['output'] = dict(description='Return approval and findings', jsonSchema={'type':'object'})
+                schema = {'type': 'object', 'properties': {'findings': {'type': 'string'}},
+                          'required': ['findings']}
+                node['output'] = dict(description='Return approval and findings', jsonSchema=schema)
                 result = 'Return only JSON {"when":{"approved":false},"payload":{"findings":"details"}} with true only on explicit approval.'
             else:
                 result = 'Return only JSON {"payload":{"summary":"work and evidence"}}.'
