@@ -54,10 +54,16 @@ sample :: proc(h: ^Host) -> (Ticket, Error) {
 	defer leave(s)
 	if _, ok := dv.text(&s.view); !ok { return {}, .Missing_Source }
 	if !s.configured { return {}, .Invalid_Config }
+	// Validate reuse before the fresh-bind correction. An initially short
+	// estimate can pin to the bottom as media expands. Returning to zero
+	// advances generation but changes no shape inputs. Never revive rows
+	// already invalidated by another generation or row revision.
+	reusable := s.staged_layout.ok && s.staged_reuse_generation == dv.generation(&s.view) &&
+	            s.staged_reuse_revision == s.row_revision
 	if s.initial_top {
 		// Fresh-bind policy: start at the top, clearing any pending anchor
 		// correction even when already at zero (dv.scroll_to does both).
-		_ = dv.scroll_to(&s.view, 0)
+		if e := dv.scroll_to(&s.view, 0); e != .None {return {}, from_dv(e)}
 	}
 	if s.sample_serial == max(u64) { return {}, .Overflow }
 	s.sample_serial += 1
@@ -66,8 +72,9 @@ sample :: proc(h: ^Host) -> (Ticket, Error) {
 	s.sample_installed = false
 	// A measurement can advance the model generation without changing the
 	// shape inputs. Retain that staged copy only for precisely that state.
-	if !s.staged_layout.ok || s.staged_reuse_generation != dv.generation(&s.view) ||
-	   s.staged_reuse_revision != s.row_revision {
+	if reusable {
+		s.staged_reuse_generation = dv.generation(&s.view)
+	} else {
 		staged_layout_free(s)
 	}
 	dv.invalidate(&s.view)

@@ -162,6 +162,13 @@ initial_top_clears_on_settle_and_explicit_scroll_and_pins_at_end :: proc(t: ^tes
 			{line = 0, height = f32(height)}, {line = 1, height = f32(height)}, {line = 2, height = f32(height)},
 		})
 	}
+	// Estimated rows fit entirely. Actual rows overflow after measurement.
+	// The first sample must remain at the top and reuse the measured rows.
+	testing.expect_value(t, configure(&h, {width = 100, height = 100, scale = 1}), Error.None)
+	stage3(t, &h, 200)
+	initial, ok := scroll_top(&h)
+	testing.expect(t, ok && initial == 0 && !h.s.initial_top)
+	testing.expect_value(t, configure(&h, {width = 100, height = 20, scale = 1}), Error.None)
 	stage3(t, &h, 20)
 	testing.expect(t, !h.s.initial_top)
 	top, _ := scroll_top(&h)
