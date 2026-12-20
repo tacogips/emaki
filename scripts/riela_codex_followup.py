@@ -5,6 +5,22 @@ import sys
 from riela_codex import MODELS, SCRATCH, split_design, write
 
 TASKS = {
+    'gauge-parity': (
+        'Audit the whole macOS AI Usage Gauge migration against Rust commit f30689398f1c79a65fde283a91ebb981c1e15643. '
+        'Independently trace every settings, tray, dashboard, drag, chart, filter, offline and restart path through '
+        'the original UI handlers, design plans, model, data acquisition and persisted state. Record the inventory '
+        'and uncovered controls in design.md. Check controls beyond the minimum inventory, including command paths, '
+        'all aggregation cycles, login, folders, directories, visibility and providers. Fix actual omissions. '
+        'Implement tests/native_parity/run.py invoked with a fresh Raven folder then case IDs. For EVERY case '
+        'drive native window or menu events on a private fixture instance. Capture <case>.before.png and '
+        '<case>.after.png from the actual UI (status icon crop for refreshPixels), and <case>.json containing '
+        'case, backend="AppKit", passed boolean, actions array of strings, expected and observed values. '
+        'Compute expected values independently of the production implementation. Test live 1x/2x updates, '
+        'absence and recovery. Never edit real settings, login items or user data. Use isolated fixture adapters. '
+        'Review original vs new captures, reject simulated screenshots, self-reported success, missing evidence, '
+        'skips, identical icon pixels after changing quota and untested alternative UX. Use Raven Lean and Quint. '
+        'The command gate also runs the complete test suite. Focus on the first uncovered action on each retry.'
+    ),
     'rich-lasso': (
         'Implement Option-drag lasso selection for the actual editable macOS Rich editor. '
         'Inspect examples/rich_editor/main.odin, odin/rich_editor, odin/lasso/layout, '
@@ -114,6 +130,8 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
+    'gauge-parity': ['sh', '-ec', 'mise run --jobs 1 build:port-raven && exec python3 -B -c "$1"',
+                     'native-parity', Path(__file__).with_name('gauge_parity.py').read_text()],
     'rich-lasso': ['sh', '-ec', 'mise run --jobs 1 verify:rich-lasso && mise run --jobs 1 test:rich-editor'],
     'neko-input': ['mise', 'run', '--jobs', '1', 'test'],
     'bukko-graph-camera': ['sh', '-ec', 'for task in verify:graph-camera test:canvas-window verify:canvas-drag smoke:canvas-window; do mise run --jobs 1 "$task"; done'],

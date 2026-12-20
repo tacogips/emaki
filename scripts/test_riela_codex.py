@@ -199,6 +199,19 @@ class CodexProfile(unittest.TestCase):
         self.assertIn('Do not invoke the shell', (src / prompt).read_text())
         check_models(dest)
 
+    def test_gauge_parity_requires_fresh_case_evidence(self):
+        from gauge_parity import check
+        case = 'icon.ClaudeWeekly'
+        self.assertEqual(len(check(self.root, [case])), 1)
+        row = dict(case=case, passed=True, backend='AppKit', actions=['toggle'],
+                   expected={'enabled': True}, observed={'enabled': False})
+        write(self.root / (case + '.json'), row)
+        self.assertIn('outcome mismatch', check(self.root, [case])[0])
+        row['observed'] = row['expected']
+        write(self.root / (case + '.json'), row)
+        self.assertIn('before.png', check(self.root, [case])[0])
+        self.assertIn('refreshPixels', CHECKS['gauge-parity'][-1])
+
     def test_followups_use_only_codex(self):
         for repo in TASKS:
             check_models(self.root / generate(repo, self.root))

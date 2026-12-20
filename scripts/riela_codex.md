@@ -79,3 +79,20 @@ A changed checkout, invalid definition or mismatched session requires inspection
 
 Run `python3 -B scripts/test_riela_codex.py` and
 `python3 -B scripts/test_riela_recovery.py` for local regression tests.
+
+## AI Usage Gauge native coverage
+
+Generate the independent audit with the follow-up key `gauge-parity`. Use
+a clean AI Usage Gauge checkout with the original Rust history available.
+Run `python3 -B /path/to/emaki/scripts/gauge_parity.py --inventory` from
+that checkout to see the minimum case IDs. These come from the pinned Rust
+settings, tray and dashboard sources plus cross-feature regression cases.
+The design and review must also inspect actions outside this list.
+
+The verification node embeds the gate from Emaki, so editing the application
+cannot remove its required cases. Each attempt creates a fresh Raven folder.
+The native runner gets the folder and all case IDs as arguments. Each case
+needs two PNG captures and a JSON record with the case ID, AppKit backend,
+nonempty actions, independently derived expected and observed results and
+a boolean pass verdict. Review the captures and driver code before approval.
+Missing records, failed commands or rejection return to implementation.
