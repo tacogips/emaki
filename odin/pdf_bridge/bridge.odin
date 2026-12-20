@@ -648,10 +648,15 @@ encode_impl :: proc(
 	return f, g, dec.stats(&b.dec), .None
 }
 
+Media_Page :: struct {
+	key: eh.Key,
+	first, count, index: u32,
+}
+
 // Borrow the provider only through the corresponding encode. Keep the
 // bridge and textures alive until GPU completion before preparing again.
 begin_media :: proc(b: ^Bridge, revision: u64, elements: []rich.Rich_Element, view: rl.View,
-                    bounds, clip: gpu.Rect, logical: [2]f64, pixels: [2]int, fallback: rp.Media_Provider) -> (rp.Media_Provider, Error) {
+                    bounds, clip: gpu.Rect, logical: [2]f64, pixels: [2]int, fallback: rp.Media_Provider, pages: []Media_Page = nil) -> (rp.Media_Provider, Error) {
 	if e := enter_bridge(b); e != .None {return {},e}
 	if b.panel != nil {return {},.Invalid}
 	scale, ok := text.scale_for_target(logical.x,logical.y,pixels.x,pixels.y)
@@ -662,6 +667,12 @@ begin_media :: proc(b: ^Bridge, revision: u64, elements: []rich.Rich_Element, vi
 	n, limited := element_keys(elements,keys[:])
 	if limited {return {},.Limit}
 	if e := dec.sync(&b.dec,revision,keys[:n]); e != .None {return {},e}
+	// Apply the pane's selection to this idle slot only. Other slots may
+	// still be sampling the previous page.
+	for choice in pages {
+		if choice.index >= choice.count {return {},.Out_Of_Range}
+		if e := dec.set_page(&b.dec,revision,choice.key,u64(choice.index)); e != .None {return {},e}
+	}
 	count := collect_view(b,bounds,clip,view,logical,pixels,scale)
 	demands, outcomes := b.demands[:count], b.outcomes[:count]
 	prep := dec.prepare(&b.dec,revision,demands,nil,outcomes)

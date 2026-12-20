@@ -100,6 +100,7 @@ book_pixels :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics) -> bool
 				if os.write_entire_file(name,px) != nil {return false}
 			}
 			if !embed_pixels(px,m,title) {return false}
+			if title == "Document" && !turn_pages(ws,f,m,&seq,&now) {return false}
 			break
 		}
 	}
@@ -128,6 +129,69 @@ embed_pixels :: proc(px: []u8, m: win.Metrics, title: string) -> bool {
 		if (i == 3 || i == 4) && missing < 15000*s*s {return false}
 		// The invalid crop and the fenced directive stay readable text.
 		if i >= 5 && (ink < 120*s*s || missing+white > 100*s*s) {return false}
+	}
+	return true
+}
+
+// Input coordinates come from the stock 980x640 scene, independent of the
+// hit-test helper. The two pages have different text and orientation.
+turn_pages :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics, seq: ^u32, now: ^u64) -> bool {
+	h := &ws.app.host
+	b := ws.boxes[1]
+	if len(b.doc_pages) != 1 || b.doc_pages[0].index != 0 {return false}
+	for event,i in ([5][3]int{{28,28,0},{186,28,0},{186,186,1},{186,186,1},{28,28,0}}) {
+		_ = host.route_pointer(ws,{phase=.Down,button=.Left,pos={f64(event[0]),492},token=h.next_token,click_count=1},now^)
+		h.next_token += 1
+		if !h.child_cap.active {fmt.eprintln("embed capture failed",i);return false}
+		_ = host.route_pointer(ws,{phase=.Up,button=.Left,pos={f64(event[1]),492}},now^)
+		if h.child_cap.active || b.doc_pages[0].index != u32(event[2]) {fmt.eprintln("embed release failed",i);return false}
+		now^ += 100
+		seq^ += 1
+		sw.host_damage(h)
+		px,ok := capture(ws,f,m,seq^,now^)
+		defer delete(px)
+		if !ok || len(px) != m.pixel_w*m.pixel_h*4 {return false}
+		if !range_pixels(px,m,event[2]) {return false}
+		if i == 2 {
+			if dir := os.get_env_alloc("WORKSPACE_PDF_EVIDENCE",context.temp_allocator); dir != "" {
+				name := fmt.tprintf("%s/Document-next-%dx.bgra",dir,int(m.scale))
+				if os.write_entire_file(name,px) != nil {return false}
+			}
+			// Scroll the toolbar away and back. No edit or navigation
+			// event should be needed to restore the selected page.
+			for dy in ([2]f64{-780,780}) {
+				if !sw.host_wheel(h,{pos={48,160},dy=dy,precise=true},now^) {return false}
+				now^ += 100
+				seq^ += 1
+				scrolled,drawn := capture(ws,f,m,seq^,now^)
+				defer delete(scrolled)
+				if !drawn || len(scrolled) != len(px) || b.doc_pages[0].index != 1 {return false}
+				if dy > 0 && !range_pixels(scrolled,m,1) {return false}
+			}
+		}
+	}
+	return true
+}
+
+// Below the toolbar the rotated English column and the three horizontal
+// glyphs should be mutually exclusive. An old cached texture, blank paper
+// or the original punctuation-only CID mapping cannot satisfy both probes.
+range_pixels :: proc(px: []u8, m: win.Metrics, index: int) -> bool {
+	s := int(m.scale)
+	for span,i in ([4][2]int{{132,142},{143,154},{155,167},{410,470}}) {
+		ink := 0
+		for y in 510*s..<600*s {
+			for x in span.x*s..<span.y*s {
+				k := (y*m.pixel_w+x)*4
+				if max(px[k],px[k+1],px[k+2]) < 150 {ink += 1}
+			}
+		}
+		expected := (i == 3) == (index == 0)
+		threshold := 150 if i == 3 else 16
+		if (expected && ink < threshold*s*s) || (!expected && ink != 0) {
+			fmt.eprintln("unexpected PDF glyph region",index,i,ink,s)
+			return false
+		}
 	}
 	return true
 }

@@ -20,7 +20,7 @@ embed_media :: proc(b: ^Pane_Box, phys: int, elements: []rich.Rich_Element, view
 		}
 		b.embeds[phys] = bridge
 	}
-	media, status := pb.begin_media(b.embeds[phys],1,elements,view,bounds,clip,b.placement.logical,b.placement.pixels,{draw=embed_missing})
+	media, status := pb.begin_media(b.embeds[phys],1,elements,view,bounds,clip,b.placement.logical,b.placement.pixels,{draw=embed_missing},b.doc_pages[:])
 	return media,status == .None
 }
 

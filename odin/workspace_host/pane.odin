@@ -119,6 +119,8 @@ Pane_Box :: struct {
 	doc_source_text: string, // owned copy
 	doc_surface: native_doc.Surface,
 	doc_drag:   bool,
+	doc_pages: [dynamic]pb.Media_Page,
+	doc_press: Page_Press,
 
 	// Rich
 	panel:      rich_editor.Panel,
@@ -207,6 +209,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			doc_host.host_destroy(&b.doc_host)
 			b.doc_ready = false
 		}
+		delete(b.doc_pages)
 		if b.doc_markdown.ready {eh.markdown_destroy(&b.doc_markdown)}
 		delete(b.doc_source_text, a)
 	case .Rich:
@@ -329,6 +332,7 @@ pane_cancel_local :: proc(b: ^Pane_Box) {
 	case .Code:
 		if b.code_ready {editor_scene.adapter_pointer_cancel(&b.adapter,&b.eng,code_shaper(b),&b.ui_win)}
 	case .Document:
+		b.doc_press = {}
 		b.doc_surface.has_anchor = false
 	}
 	b.doc_drag = false

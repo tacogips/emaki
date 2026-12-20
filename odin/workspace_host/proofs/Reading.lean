@@ -36,3 +36,29 @@ theorem preserves_binding_and_bounds (r : Reader) (origin : Binding) (p : Nat)
   · exact ⟨rfl, live⟩
 
 end Emaki.Reading
+
+namespace Emaki.Embed
+
+-- A range uses zero-based local indices. The selected index belongs to
+-- the pane, independent of which frame slot is free.
+def turn (i count : Nat) (down up : Int) : Nat :=
+  if down ≠ up then i
+  else if up = 1 ∧ i + 1 < count then i + 1
+  else if up = -1 ∧ 0 < i then i - 1
+  else i
+
+theorem inside (i count : Nat) (down up : Int) (h : i < count) :
+    turn i count down up < count := by
+  unfold turn
+  repeat' first | split | omega
+
+theorem mismatch (i count : Nat) (down up : Int) (h : down ≠ up) :
+    turn i count down up = i := by simp [turn, h]
+
+theorem roundtrip (i count : Nat) (h : i + 1 < count) :
+    turn (turn i count 1 1) count (-1) (-1) = i := by
+  simp [turn, h]
+
+theorem last (n : Nat) : turn n (n + 1) 1 1 = n := by simp [turn]
+
+end Emaki.Embed

@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:strings"
 import sw "emaki:strip_window"
 import host "emaki:workspace_host"
+import dh "emaki:document_host"
 import cv "emaki:catalog_view"
 import pc "emaki:pdf_cache"
 import win "../../../vendor/gekko/window"
@@ -27,7 +28,7 @@ book_tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 	         a.body.x == b.body.x && a.body.y < b.body.y && info.source_id == p.reader.source_id &&
 	         p.reader.count == 5 && pc.cache_uploads(&p.cache) >= 2
 	valid := visible
-	if s.stage == 5 {valid = e == .None && !p.reader.visible && !info.visible}
+	if s.stage == 5 || s.stage == 17 || s.stage == 18 || s.stage == 20 || s.stage == 21 {valid = e == .None && !p.reader.visible && !info.visible}
 	fmt.eprintfln("PDF stage=%d page=%d focus=%v/%v uploads=%d valid=%v",s.stage,p.reader.cur,a.focused,b.focused,pc.cache_uploads(&p.cache),valid)
 	click :: proc(w: ^win.Window,x,y:f64) -> bool {
 		return win.send_synthetic_mouse(w,.Down,x,y) && win.send_synthetic_mouse(w,.Up,x,y)
@@ -87,12 +88,33 @@ book_tick :: proc(ws: ^host.Workspace, app: ^sw.App, now: u64) -> bool {
 		case 15:
 			valid = strings.contains(ws.book.selection.selection.text,"Alpha") && click(w,x+106,y-12)
 		case 16:
-			s.complete = p.reader.tool == .Browse && ws.book.selection.kind == .None &&
-			             len(p.reader.highlights) == 0 && s.board.writes == 1
+			valid = p.reader.tool == .Browse && ws.book.selection.kind == .None &&
+			             len(p.reader.highlights) == 0 && s.board.writes == 1 &&
+			             host.focus_title(ws,"Document",now) == .None
+		case 17,18,20,21:
+			doc := ws.boxes[1]
+			slots,ok := dh.media_slots(&doc.doc_host)
+			valid = doc.focused && ok && len(slots) == 3 && len(doc.doc_pages) == 1
+			if !valid {break}
+			selection := doc.doc_pages[0].index
+			fmt.eprintfln("Range stage=%d selection=%d",s.stage,selection)
+			if s.stage == 17 || s.stage == 20 {
+				button := 186 if s.stage == 17 else 28
+				valid = selection == (0 if s.stage == 17 else 1) &&
+				        click(w,doc.body.x+f64(button),doc.body.y+slots[1].y+16) && !h.child_cap.active
+			} else if s.stage == 18 {
+				valid = selection == 1 && host.focus_title(ws,"Reader",now) == .None
+			} else {
+				s.complete = selection == 0 && p.reader.cur == 0
+			}
+		case 19:
+			doc := ws.boxes[1]
+			valid = a.focused && doc.tier == .Offscreen && doc.embeds[0] == nil && doc.embeds[1] == nil &&
+			        host.focus_title(ws,"Document",now) == .None
 		}
 	}
 	if !valid {fmt.eprintfln("PDF failed action=%d tool=%v selection=%v",s.stage,p.reader.tool,ws.book.selection.kind)}
-	if !valid || s.stage == 16 {win.request_close(w);return false}
+	if !valid || s.stage == 21 {win.request_close(w);return false}
 	s.stage += 1
 	return true
 }

@@ -26,3 +26,5 @@ if __name__ == "__main__":
     check(runner, folder, "pendingTest", "pending")
     check(runner, folder, "reopenTest", "current")
     check(runner, folder, "overviewTest", "camera")
+    check(runner, folder, "embedRangeTest", "selected")
+    check(runner, folder, "embedCancelTest", "held")

@@ -26,7 +26,9 @@ The example embeds a five-page PDF. Reader and Catalog borrow the same source
 and bitmap cache until the last render retires. Document and Rich use the
 same open document through an exact-name grant for `demo.pdf`. Each physical
 frame slot retains its embedded textures until GPU completion. The Document
-sample shows a cropped first page and the first page of the 2–3 range.
+sample shows a cropped first page and an embedded range. Click the arrows
+above the range to move between pages 2 and 3. Moving off the button
+before release cancels the change. Scrolling preserves the selection.
 Invalid crops and fenced references stay literal. Both editors mark missing
 pages with a tinted block. When opening the sample fails,
 interactive startup retains the five editors. The smoke and offscreen drivers

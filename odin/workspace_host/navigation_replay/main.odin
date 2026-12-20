@@ -7,7 +7,8 @@ import dec "../decision"
 import q "../../../vendor/raven/quint-odin"
 
 State :: struct {
-	pair, live: bool,
+	pair, live, embed: bool,
+	held: int,
 	generation, queued: u64,
 	requested, current, pending: int,
 	manual, dragging: bool,
@@ -27,11 +28,25 @@ number :: proc(v: json.Value) -> int {
 act :: proc(s: ^State, r: q.Row) -> bool {
 	switch r["op"].(string) {
 	case "init":
-		if "generation" in r {
+		if "selected" in r {
+			s^ = {embed=true}
+		} else if "generation" in r {
 			s^ = {pair=true, generation=1, live=true}
 		} else {
 			s^ = {viewport=1, camera=1}
 		}
+	case "press":
+		d := number(r["button"])
+		if !s.embed || s.held != 0 || (d != 1 && d != -1) {return false}
+		s.held = d
+	case "release":
+		d := number(r["button"])
+		if !s.embed || d < -1 || d > 1 {return false}
+		s.current = int(dec.turn_embed(u32(s.current),2,s.held,d))
+		s.held = 0
+	case "hide":
+		if !s.embed {return false}
+		s.held = 0
 	case "layout":
 		s.viewport = number(r["viewport"])
 		s.dragging = r["dragging"].(bool)
@@ -63,6 +78,7 @@ act :: proc(s: ^State, r: q.Row) -> bool {
 }
 
 matches :: proc(s: ^State, r: q.Row) -> bool {
+	if s.embed {return s.current == number(r["selected"]) && s.held == number(r["held"])}
 	if s.pair {
 		return s.live == r["live"].(bool) && int(s.generation) == number(r["generation"]) &&
 		       s.pending == number(r["pending"]) && s.current == number(r["current"]) &&
@@ -77,7 +93,7 @@ main :: proc() {
 	m := q.Model(State){selector="op",matches=matches}
 	m.actions = make(type_of(m.actions))
 	defer delete(m.actions)
-	for op in ([]string{"init","layout","navigate","fitNow","queue","dispatch","frame","closePair","reopen"}) {
+	for op in ([]string{"init","press","release","hide","layout","navigate","fitNow","queue","dispatch","frame","closePair","reopen"}) {
 		m.actions[op] = act
 	}
 	for file in os.args[1:] {

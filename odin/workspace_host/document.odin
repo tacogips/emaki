@@ -54,6 +54,7 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	}
 	native_doc.surface_set_fit(&b.doc_surface,true)
 	b.doc_surface.line_foreground = document_foreground
+	if !document_ranges(b) {return .Allocation}
 	return .None
 }
 
@@ -87,7 +88,9 @@ document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_
 	if !b.ws.frame.valid || rich_attach_painters(b, b.ws.frame.renderer, b.ws.frame.tp) != .None {return .Failed}
 	slot := pin_for_draw(b, c.slot)
 	if slot == nil {return .Failed}
-	return custom_submit(b, c, {user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc})
+	result := custom_submit(b, c, {user = slot, prepare = rich_prepare_proc, encode = rich_encode_proc, retire = rich_retire_proc})
+	if result == .Ok && !draw_ranges(b,c) {return .Failed}
+	return result
 }
 
 // Borrow the exact measured rows used for hit testing. Only the clip moves
@@ -129,7 +132,11 @@ document_encode :: proc(b: ^Pane_Box, phys: int, painter: ^rp.Painter, frame: rp
 
 document_pointer :: proc(b: ^Pane_Box, phase: sw.Pointer_Phase, local: [2]f64, shift: bool) -> sw.Reply {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	if !b.doc_ready || (phase != .Down && !b.doc_drag) {return {}}
+	if !b.doc_ready {return {}}
+	if b.doc_press.direction != 0 || (phase == .Down && !shift) {
+		if reply := range_pointer(b,phase,local); reply.handled {return reply}
+	}
+	if phase != .Down && !b.doc_drag {return {}}
 	context.allocator = b.allocator
 	s := &b.doc_surface
 	if !document_prepare(b) {

@@ -45,9 +45,9 @@ begincmap
 <0000> <FFFF>
 endcodespacerange
 3 beginbfchar
-<0001> <65E5>
-<0002> <672C>
-<0003> <8A9E>
+<0CD4> <65E5>
+<0E8A> <672C>
+<07A0> <8A9E>
 endbfchar
 endcmap
 CMapName currentdict /CMap defineresource pop
@@ -69,7 +69,7 @@ endobj
 14 0 obj
 <<  /Length 87 >>
 stream
-BT /F1 24 Tf 60 700 Td <000100020003> Tj ET
+BT /F1 24 Tf 60 700 Td <0CD40E8A07A0> Tj ET
 BT /F2 24 Tf 60 650 Td <FFFFFFFFFFFF> Tj ET
 endstream
 endobj

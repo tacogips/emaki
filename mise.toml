@@ -1892,6 +1892,9 @@ mkdir -p "$d/nav-traces"
 .raven/raven quint check "$p/reading/pair.qnt"
 quint test "$p/reading/pair.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/nav-traces/{test}.itf.json"
 RAVEN_RUNNER="$p/navigation_replay" .raven/raven quint test "$p/reading/pair.qnt" safe 100 60 12345
+.raven/raven quint check "$p/reading/embed.qnt"
+quint test "$p/reading/embed.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/nav-traces/{test}.itf.json"
+RAVEN_RUNNER="$p/navigation_replay" .raven/raven quint test "$p/reading/embed.qnt" safe 100 60 12345
 .raven/raven lean prove "$p/proofs/Navigation.lean"
 .raven/raven quint check "$p/diagram_pane/fit.qnt"
 quint test "$p/diagram_pane/fit.qnt" --backend rust --seed=12345 --match 'Test$' --out-itf "$d/nav-traces/{test}.itf.json"
@@ -1974,6 +1977,10 @@ import re
 frames = re.fullmatch(rb"WORKSPACE_LIVE_OK panes=7 submitted=([1-9][0-9]*) finished=([1-9][0-9]*) failed=0 released=7\n", pdf.stdout)
 stages = re.findall(rb"^PDF stage=(\d+) page=(\d+) focus=(true|false)/(true|false) uploads=([0-9]+) valid=true$", pdf.stderr, re.M)
 expected = [(0,1,0), (0,0,1), (0,0,1), (1,1,0), (2,1,0), (2,0,0), (2,1,0), (2,0,1)] + [(0,1,0)]*9
+expected += [(0,0,0), (0,0,0), (0,1,0), (0,0,0), (0,0,0)]
+ranges = re.findall(rb"^Range stage=(\d+) selection=(\d+)$", pdf.stderr, re.M)
+if [(int(stage),int(index)) for stage,index in ranges] != [(17,0),(18,1),(20,1),(21,0)]:
+    raise SystemExit("Missing embedded page transition or restore")
 actual = [(int(page), a==b"true", b==b"true") for _,page,a,b,_ in stages]
 if (not frames or frames[1]!=frames[2] or actual!=expected or
     any(int(row[0])!=i or int(row[4])<2 for i,row in enumerate(stages))):

@@ -246,3 +246,17 @@ pdf_draw_element :: proc(user: rawptr, ctx: Context, slot_ptr: rawptr, req: Requ
 	}
 	return out, .None
 }
+
+// Resolve a range using the same grant and validation as a mounted element.
+// Only the half-open page numbers escape this short metadata lease.
+pdf_range :: proc(provider: Provider, key: Key, allocator: runtime.Allocator) -> (page_catalog.Page_Range, Error) {
+	if allocator.procedure == nil {return {},.Invalid}
+	pdf: Pdf_Renderer
+	if err := pdf_init(&pdf,provider); err != .None {return {},err}
+	defer pdf_destroy(&pdf)
+	ptr, err := pdf_mount(&pdf,{key=key},allocator)
+	if err != .None {return {},err}
+	defer pdf_retire(&pdf,ptr)
+	slot := (^Pdf_Slot)(ptr)
+	return {slot.lo,slot.hi},.None
+}

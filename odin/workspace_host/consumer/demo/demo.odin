@@ -7,7 +7,10 @@ import pdf "../../../pdf_source"
 import page "../../../page"
 
 // Generated once by demo_pdf in crates/emaki-pdf-hayro/src/sample.rs at
-// 6937479572a8e8fa83aecd514469fa73a44d409d. No Rust toolchain at runtime.
+// 6937479572a8e8fa83aecd514469fa73a44d409d. The mapped run on page 3
+// and its ToUnicode source codes use Adobe-Japan1 CIDs 3284, 3722, 1952
+// for 日本語. The original 1,2,3 extracted correctly but drew punctuation.
+// The intentionally unmapped second run is unchanged.
 @(private)
 DOCUMENT :: #load("demo.pdf", []u8)
 
