@@ -29,6 +29,10 @@ def inventory():
     required = {f'{group}.{item}' for group, items in [
         ('settings', toggles), ('cycle', cycles), ('dashboard', grid), ('tray', tray)
     ] for item in items}
+    # Product requirements beyond the Rust baseline.
+    vendors.update({'ClaudeCredit', 'CodexCredit'})
+    required.update({'settings.menuIndependence', 'settings.creditBalanceOnly',
+                     'settings.creditDisabled', 'settings.creditAfterQuotaRefresh'})
     required.update(f'{action}.{vendor}' for vendor in vendors
                     for action in ('menuUsage', 'icon', 'ratio', 'refreshPixels'))
     return required | {'drag.exitReturn', 'drag.releaseOutside', 'drag.restart', 'drag.pair',

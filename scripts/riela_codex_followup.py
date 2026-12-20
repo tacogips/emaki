@@ -10,7 +10,7 @@ TASKS = {
         'Independently trace every settings, tray, dashboard, drag, chart, filter, offline and restart path through '
         'the original UI handlers, design plans, model, data acquisition and persisted state. Record the inventory '
         'and uncovered controls in design.md. Check controls beyond the minimum inventory, including command paths, '
-        'all aggregation cycles, login, folders, directories, visibility and providers. Fix actual omissions. '
+        'all aggregation cycles, login, folders, directories, visibility and providers. Also test Claude and Codex credit, including disabled credit, balance without percentage, preserving balance across quota refresh and independent expanded-menu vs status icon settings after restart. Fix actual omissions. '
         'Implement tests/native_parity/run.py invoked with a fresh Raven folder then case IDs. For EVERY case '
         'drive native window or menu events on a private fixture instance. Capture <case>.before.png and '
         '<case>.after.png from the actual UI (status icon crop for refreshPixels), and <case>.json containing '
