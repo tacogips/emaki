@@ -1,6 +1,8 @@
 #+build darwin
 package demo
 
+import "base:runtime"
+import eh "../../../element_host"
 import pdf "../../../pdf_source"
 import page "../../../page"
 
@@ -14,3 +16,24 @@ DOCUMENT :: #load("demo.pdf", []u8)
 open :: proc() -> (pdf.Source, pdf.Open_Error, page.Resource_Error) {
 	return pdf.open_bytes(DOCUMENT)
 }
+
+// The workspace owns the document until all panes and leases are gone.
+// A Markdown reference never authorizes a new file or network operation.
+provider :: proc(doc: ^pdf.Source) -> eh.Provider {
+	return {user=doc,acquire=acquire,drop=drop}
+}
+
+@(private)
+acquire :: proc(user: rawptr, name: string, _: runtime.Allocator) -> (eh.Lease,eh.Error) {
+	doc := (^pdf.Source)(user)
+	if name != "demo.pdf" || doc == nil || doc.state == nil {return {},.Unavailable}
+	return {handle=user,source=pdf.page_source(doc^)},.None
+}
+
+@(private)
+drop :: proc(user, handle: rawptr) {
+	assert(user == handle)
+}
+
+MARKDOWN :: "# PDF embeds\n\n![[demo.pdf#page=1&crop=0.1,0.1,0.9,0.5]]\n\n![[demo.pdf#pages=2-3&view=catalog]]\n\n![[demo.pdf#page=1&crop=-0.2,0.1,0.5,0.8]]\n\n![[demo.pdf#page=99]]\n\n```\n![[demo.pdf#page=1]]\n```\n"
+RICH :: "PDF page\n\n![[demo.pdf#page=1]]\n\nUnavailable page\n\n![[demo.pdf#page=99]]\n"

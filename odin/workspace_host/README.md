@@ -23,7 +23,12 @@ The example edits in memory. Closing the window discards changes.
 | Catalog | Command-7 focuses the thumbnails. Click a page or use arrows and Enter. |
 
 The example embeds a five-page PDF. Reader and Catalog borrow the same source
-and bitmap cache until the last render retires. When opening the sample fails,
+and bitmap cache until the last render retires. Document and Rich use the
+same open document through an exact-name grant for `demo.pdf`. Each physical
+frame slot retains its embedded textures until GPU completion. The Document
+sample shows a cropped first page and the first page of the 2–3 range.
+Invalid crops and fenced references stay literal. Both editors mark missing
+pages with a tinted block. When opening the sample fails,
 interactive startup retains the five editors. The smoke and offscreen drivers
 keep their original five-pane routes and exercise the PDF column separately
 with `--focus Reader`. The PDF offscreen run checks text and checkerboard pixels

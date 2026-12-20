@@ -1,6 +1,7 @@
 #+build darwin
 package emaki_workspace_host
 
+import pb "../pdf_bridge"
 import sw "../strip_window"
 import gm "../../vendor/gekko/gpu"
 import gtext "../../vendor/gekko/text"
@@ -28,7 +29,9 @@ rich_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 		caret       = {0, 0, 0, 1},
 		composition = {0.2, 0.2, 0.9, 1},
 	}
-	if rich_editor.init(&b.panel, spec.rich_text, nil, b.rich_style, b.allocator) != .None {
+	if b.ws.cfg.embeds.acquire != nil {
+		if pb.init_markdown(&b.panel,spec.rich_text,b.rich_style,b.allocator) != .None {return .Component}
+	} else if rich_editor.init(&b.panel, spec.rich_text, nil, b.rich_style, b.allocator) != .None {
 		return .Component
 	}
 	b.panel_ready = true
@@ -37,6 +40,7 @@ rich_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 
 rich_destroy_painters :: proc(b: ^Pane_Box) {
 	for i in 0 ..< 2 {
+		embed_drop(b,i)
 		if b.rp_ready[i] {
 			_ = rich_paint.painter_destroy(&b.rich_painters[i])
 			b.rp_ready[i] = false

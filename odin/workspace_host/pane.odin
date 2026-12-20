@@ -1,6 +1,9 @@
 #+build darwin
 package emaki_workspace_host
 
+import eh "../element_host"
+import pb "../pdf_bridge"
+
 import "base:runtime"
 import sw "../strip_window"
 import gm "../../vendor/gekko/gpu"
@@ -111,6 +114,8 @@ Pane_Box :: struct {
 	// Document
 	doc_host:   doc_host.Host,
 	doc_ready:  bool,
+	doc_markdown: eh.Markdown,
+	embeds: [2]^pb.Bridge,
 	doc_source_text: string, // owned copy
 	doc_surface: native_doc.Surface,
 	doc_drag:   bool,
@@ -202,6 +207,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			doc_host.host_destroy(&b.doc_host)
 			b.doc_ready = false
 		}
+		if b.doc_markdown.ready {eh.markdown_destroy(&b.doc_markdown)}
 		delete(b.doc_source_text, a)
 	case .Rich:
 		if b.session_attached {
@@ -288,6 +294,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 	b.has_tier = true
 	_ = dec.apply(&b.ws.st,.tier,key,i128(decision_tier(tier)),0,0)
 	if tier == .Offscreen {
+		for slot,i in b.slots {if !slot.active {embed_drop(b,i)}}
 		if b.ws.click.owner == b {b.ws.click = {}}
 		if b.ws.st.authorization.key != key {
 			pane_cancel_local(b)

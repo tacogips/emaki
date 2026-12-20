@@ -39,6 +39,8 @@ run :: proc(args: []string) -> int {
 		src, open_err, resource := demo.open()
 		if open_err == .None && resource == .None {
 			doc = src
+			storage[1].doc_text = demo.MARKDOWN
+			storage[2].rich_text = demo.RICH
 			storage[len(base)] = {kind=.Reader,title="Reader",width=base[0].width}
 			storage[len(base)+1] = {kind=.Catalog,title="Catalog",width=base[0].width}
 			specs = storage[:]
@@ -55,7 +57,7 @@ run :: proc(args: []string) -> int {
 	}
 	if opts.mode == .Offscreen {
 		if reading {
-			if doc.state == nil || !book_offscreen(specs,doc) {return 1}
+			if doc.state == nil || !book_offscreen(specs,&doc) {return 1}
 		} else if !offscreen(specs[:],opts.focus) {return 1}
 		fmt.println("WORKSPACE_HOST_CONSUMER_OK")
 		return 0
@@ -63,7 +65,7 @@ run :: proc(args: []string) -> int {
 	smoke: Smoke
 	ws: host.Workspace
 	cfg := host.Config{requested_title=opts.focus,user=&smoke}
-	if doc.state != nil {cfg.book = pdf.page_source(doc)}
+	if doc.state != nil {cfg.book = pdf.page_source(doc); cfg.embeds = demo.provider(&doc)}
 	if opts.mode == .Smoke {cfg.clipboard = probe_board(&smoke.board)}
 	if e := host.init(&ws, cfg, specs[:]); e != .None {
 		fmt.eprintfln("workspace initialization failed: %v", e)

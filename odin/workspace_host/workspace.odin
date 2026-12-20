@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_workspace_host
 
+import eh "../element_host"
+
 // Central workspace assembly: five core panes in one live Gekko strip window.
 // The portable routing/lease decisions live in ./decision; this package owns
 // the platform adapters. See design.md (frozen) and implementation.md.
@@ -86,6 +88,9 @@ Observer :: struct {
 }
 
 Config :: struct {
+	// Optional immutable Markdown PDF grants, borrowed through destroy.
+	// With no provider Document and Rich retain literal seed text.
+	embeds: eh.Provider,
 	// Borrow until destroy. Reader and Catalog must be adjacent, in that order.
 	book: page.Page_Source,
 	// Borrow user until destroy. Only an omitted board selects AppKit.
@@ -232,6 +237,7 @@ init :: proc(ws: ^Workspace, cfg: Config, specs: []Pane_Spec, allocator := conte
 	if ws.modal_ok {
 		return .Busy
 	}
+	if (cfg.embeds.acquire == nil) != (cfg.embeds.drop == nil) {return .Invalid}
 	if len(specs) == 0 || len(specs) > MAX_PANES {
 		return .Invalid
 	}

@@ -1,6 +1,9 @@
 #+build darwin
 package emaki_workspace_host
 
+import eh "../element_host"
+import pb "../pdf_bridge"
+
 import "base:runtime"
 import "core:strings"
 import sw "../strip_window"
@@ -35,6 +38,10 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	}
 	b.doc_ready = true
 	src := doc_view.Source(doc_view.Text_Source{text = b.doc_source_text, language = hl.Language_Id.Markdown})
+	if b.ws.cfg.embeds.acquire != nil {
+		if eh.markdown_init(&b.doc_markdown,b.doc_source_text,b.allocator) != .None {return .Component}
+		src = eh.markdown_source(&b.doc_markdown)
+	}
 	r := doc_host.bind(&b.doc_host, src)
 	if r.err != .None {
 		doc_host.host_destroy(&b.doc_host)
@@ -45,6 +52,7 @@ document_init :: proc(b: ^Pane_Box, spec: Pane_Spec) -> Error {
 	if native_doc.surface_init(&b.doc_surface, &b.doc_host) != .None {
 		return .Component
 	}
+	native_doc.surface_set_fit(&b.doc_surface,true)
 	b.doc_surface.line_foreground = document_foreground
 	return .None
 }
@@ -84,7 +92,7 @@ document_draw :: proc(b: ^Pane_Box, pl: sw.Placement, c: ^sw.Canvas) -> sw.Draw_
 
 // Borrow the exact measured rows used for hit testing. Only the clip moves
 // when the strip pans across the document, never the line origin within it.
-document_encode :: proc(b: ^Pane_Box, painter: ^rp.Painter, frame: rp.Frame_Handle, enc: ^gm.Encoder) -> bool {
+document_encode :: proc(b: ^Pane_Box, phys: int, painter: ^rp.Painter, frame: rp.Frame_Handle, enc: ^gm.Encoder) -> bool {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	context.allocator = b.allocator
 	s := &b.doc_surface
@@ -93,6 +101,7 @@ document_encode :: proc(b: ^Pane_Box, painter: ^rp.Painter, frame: rp.Frame_Hand
 	if dec.rect_empty(clip) {return true}
 	panels, err := native_doc.surface_published_panels(s)
 	if err != .None {return false}
+	defer pb.end_media(b.embeds[phys])
 	handles := make([]rp.Panel_Handle, len(panels), context.temp_allocator)
 	for pv, i in panels {
 		params := rp.Panel_Params {
@@ -101,6 +110,12 @@ document_encode :: proc(b: ^Pane_Box, painter: ^rp.Painter, frame: rp.Frame_Hand
 			clip = {clip.x, clip.y, clip.w, clip.h},
 			content_key = pv.view.inputs.content_key,
 			font_key = pv.view.inputs.font_key,
+		}
+		if len(pv.view.raw_media) > 0 {
+			els, ok := doc_host.rich_elements(&b.doc_host)
+			if !ok {return false}
+			params.media, ok = embed_media(b,phys,els,pv.view,params.bounds,params.clip)
+			if !ok {return false}
 		}
 		ph, perr := rp.prepare_panel(painter, frame, pv.view, &params)
 		if perr != .None {return false}

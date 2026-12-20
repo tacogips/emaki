@@ -1,6 +1,8 @@
 #+build darwin
 package emaki_workspace_host
 
+import pb "../pdf_bridge"
+
 import sw "../strip_window"
 import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
@@ -131,14 +133,28 @@ rich_encode_proc :: proc(user: rawptr, enc: ^gm.Encoder, attachment: ^gm.Texture
 	s.rp_open = true
 	s.rp_ok = false
 	if b.kind == .Document {
-		s.rp_ok = document_encode(b, painter, handle, enc)
+		s.rp_ok = document_encode(b, s.phys, painter, handle, enc)
 		if !s.rp_ok {
 			_ = rich_paint.abort(painter, handle)
 			s.rp_open = false
 		}
 		return s.rp_ok
 	}
-	ph, perr := rich_editor.prepare(&b.panel, painter, handle, {})
+	media: rich_paint.Media_Provider
+	if b.ws.cfg.embeds.acquire != nil {
+		view, ok := rich_editor.view(&b.panel)
+		if ok {
+			p := &b.panel
+			media, ok = embed_media(b,s.phys,rich_editor.state(p).content.elements,view,p.vp.bounds,p.vp.clip)
+		}
+		if !ok {
+			_ = rich_paint.abort(painter,handle)
+			s.rp_open = false
+			return false
+		}
+	}
+	defer pb.end_media(b.embeds[s.phys])
+	ph, perr := rich_editor.prepare(&b.panel, painter, handle, media)
 	if perr != .None {
 		_ = rich_paint.abort(painter, handle)
 		s.rp_open = false
@@ -174,6 +190,7 @@ rich_retire_proc :: proc(user: rawptr) {
 		s.rp_open = false
 		s.rp_ok = false
 	}
+	if b.has_tier && b.tier == .Offscreen {embed_drop(b,s.phys)}
 	ticket_finish(b, s)
 }
 

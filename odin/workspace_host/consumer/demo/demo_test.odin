@@ -42,3 +42,19 @@ stock_pages :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+only_the_granted_name_resolves :: proc(t: ^testing.T) {
+	doc, err, resource := open()
+	testing.expect(t, err == .None && resource == .None)
+	if err != .None || resource != .None {return}
+	defer pdf.close(&doc)
+	provider := provider(&doc)
+	for name in ([]string{"", "./demo.pdf", "../demo.pdf", "Demo.pdf", "file:///demo.pdf", "demo.pdf#page=1"}) {
+		lease,status := provider.acquire(provider.user,name,context.allocator)
+		testing.expect(t,status == .Unavailable && lease.handle == nil)
+	}
+	lease,status := provider.acquire(provider.user,"demo.pdf",context.allocator)
+	testing.expect(t,status == .None && lease.source == pdf.page_source(doc))
+	if status == .None {provider.drop(provider.user,lease.handle)}
+}

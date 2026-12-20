@@ -4,6 +4,7 @@ package main
 import "core:fmt"
 import "core:os"
 import "core:time"
+import demo "./demo"
 import host "emaki:workspace_host"
 import sw "emaki:strip_window"
 import pdf "emaki:pdf_source"
@@ -11,10 +12,10 @@ import rd "emaki:pdf_reader"
 import gt "../../../vendor/gekko/gputest"
 import win "../../../vendor/gekko/window"
 
-book_offscreen :: proc(specs: []host.Pane_Spec, doc: pdf.Source) -> bool {
+book_offscreen :: proc(specs: []host.Pane_Spec, doc: ^pdf.Source) -> bool {
 	for scale in 1..=2 {
 		ws: host.Workspace
-		if host.init(&ws,{requested_title="Reader",book=pdf.page_source(doc)},specs) != .None {return false}
+		if host.init(&ws,{requested_title="Reader",book=pdf.page_source(doc^),embeds=demo.provider(doc)},specs) != .None {return false}
 		ok := offscreen_case(&ws,980,scale)
 		if host.destroy(&ws) != .None || !ok {return false}
 	}
@@ -81,5 +82,52 @@ book_pixels :: proc(ws: ^host.Workspace, f: ^gt.Fixture, m: win.Metrics) -> bool
 			}
 		}
 	}
+	for title in ([3]string{"Document","Rich","Document-end"}) {
+		if title == "Document-end" {
+			if !sw.host_wheel(h,{pos={48,160},dy=-2000,precise=true},now) {return false}
+		} else if host.focus_title(ws,title,now) != .None {return false}
+		for j in 0..<100 {
+			now += 150
+			seq += 1
+			sw.host_damage(h)
+			px,ok := capture(ws,f,m,seq,now)
+			defer delete(px)
+			if !ok || ws.failed || h.failed {fmt.eprintln("failed embed",title,j);return false}
+			if px == nil {if j == 99 {return false};continue}
+			if len(px) != m.pixel_w*m.pixel_h*4 {return false}
+			if dir := os.get_env_alloc("WORKSPACE_PDF_EVIDENCE",context.temp_allocator); dir != "" {
+				name := fmt.tprintf("%s/%s-%dx.bgra",dir,title,scale)
+				if os.write_entire_file(name,px) != nil {return false}
+			}
+			if !embed_pixels(px,m,title) {return false}
+			break
+		}
+	}
 	return h.lc.created == h.lc.released
+}
+
+// Probe the actual text inside each paper rectangle. White paper alone,
+// the editor label and the unavailable-page background cannot substitute.
+embed_pixels :: proc(px: []u8, m: win.Metrics, title: string) -> bool {
+	s := int(m.scale)
+	if m.width != 980 || m.height != 640 {return false}
+	for rect,i in ([7][4]int{{20,190,470,340},{20,485,470,634},{510,90,970,495},{520,580,950,625},{20,230,470,525},{12,145,465,178},{12,575,465,627}}) {
+		if (title == "Document-end") != (i >= 4) {continue}
+		ink,white,missing := 0,0,0
+		for y in rect[1]*s..<rect[3]*s {
+			for x in rect[0]*s..<rect[2]*s {
+				k := (y*m.pixel_w+x)*4
+				b,g,r := px[k],px[k+1],px[k+2]
+				if max(r,g,b) < 135 {ink += 1}
+				if min(r,g,b) > 251 {white += 1}
+				if r > 225 && r < 242 && g > 205 && g < 220 && b > 195 && b < 211 {missing += 1}
+			}
+		}
+		fmt.eprintfln("Embed %s scale=%d region=%d ink=%d white=%d missing=%d",title,s,i,ink,white,missing)
+		if i < 3 && (ink < 50*s*s || white < 30000*s*s) {return false}
+		if (i == 3 || i == 4) && missing < 15000*s*s {return false}
+		// The invalid crop and the fenced directive stay readable text.
+		if i >= 5 && (ink < 120*s*s || missing+white > 100*s*s) {return false}
+	}
+	return true
 }

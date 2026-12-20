@@ -155,16 +155,23 @@ init :: proc(
 	allocator: runtime.Allocator,
 	limits: Limits,
 ) -> Error {
-	if b == nil {
-		return .Invalid
-	}
-	if b.busy {
-		return .Busy
-	}
+	if b != nil && b.busy {return .Busy}
+	if panel == nil || !panel.ready {return .Invalid}
+	return init_common(b,panel,renderer,provider,allocator,limits)
+}
+
+// init_media supports a borrowed layout in an existing render pass.
+// Use one bridge per in-flight slot. The source revision and its mappings
+// must remain immutable until the slot retires.
+init_media :: proc(b: ^Bridge, renderer: ^gpu.Renderer, provider: eh.Provider, allocator: runtime.Allocator, limits: Limits) -> Error {
+	return init_common(b,nil,renderer,provider,allocator,limits)
+}
+
+@(private)
+init_common :: proc(b: ^Bridge, panel: ^re.Panel, renderer: ^gpu.Renderer, provider: eh.Provider, allocator: runtime.Allocator, limits: Limits) -> Error {
+	if b == nil {return .Invalid}
+	if b.busy {return .Busy}
 	if b.mode == .Live {
-		return .Invalid
-	}
-	if panel == nil || !panel.ready {
 		return .Invalid
 	}
 	if renderer == nil || !gpu.ready(renderer) {
@@ -218,7 +225,11 @@ destroy :: proc(b: ^Bridge) -> Error {
 // panel_keys reads the active owner's PDF anchors (including IME preview)
 // into a borrowed key slice inside buf. Returns count and over-limit flag.
 panel_keys :: proc(panel: ^re.Panel, buf: []eh.Key) -> (n: int, limited: bool) {
-	elements := re.state(panel).content.elements
+	return element_keys(re.state(panel).content.elements,buf)
+}
+
+@(private)
+element_keys :: proc(elements: []rich.Rich_Element, buf: []eh.Key) -> (n: int, limited: bool) {
 	for el in elements {
 		custom, is_custom := el.media.(rich.Custom)
 		if !is_custom {
@@ -399,6 +410,9 @@ media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool
 		// Observe cancellation even when preparation did not authorize an offer
 		// or the ordered callback no longer matches its dimensions.
 		if !dec.authorize_draw(&b.dec, scope.rev, d, oc, scope.cancel) {
+			if b.panel == nil && oc.status != .None && scope.fallback.draw != nil {
+				return scope.fallback.draw(scope.fallback.user,enc,req)
+			}
 			return true
 		}
 		// A prepared result is usable only for the exact raster requested by
@@ -435,10 +449,15 @@ media_draw :: proc(user: rawptr, enc: ^gpu.Encoder, req: ^rp.Media_Draw) -> bool
 // collect_demands computes the ordered visible PDF batch without invoking provider callbacks.
 @(private)
 collect_demands :: proc(b: ^Bridge, panel: ^re.Panel, view: rl.View, logical: [2]f64, pixels: [2]int, scale: [2]f64) -> int {
+	return collect_view(b,panel.vp.bounds,panel.vp.clip,view,logical,pixels,scale)
+}
+
+@(private)
+collect_view :: proc(b: ^Bridge, bounds, clip: gpu.Rect, view: rl.View, logical: [2]f64, pixels: [2]int, scale: [2]f64) -> int {
+	origin := [2]f64{bounds.x, bounds.y}
 	count := 0
-	origin := [2]f64{panel.vp.bounds.x, panel.vp.bounds.y}
 	full := gpu.Rect{0, 0, logical.x, logical.y}
-	panel_clip := rp.rect_intersect(rp.rect_intersect(panel.vp.bounds, panel.vp.clip), full)
+	panel_clip := rp.rect_intersect(rp.rect_intersect(bounds, clip), full)
 	mask := rp.rect_intersect(rp.irect_to_rect(view.inputs.viewport, origin), panel_clip)
 	for raw in view.raw_media {
 		pub_idx := -1
@@ -627,4 +646,33 @@ encode_impl :: proc(
 		return f, 0, dec.stats(&b.dec), map_re(eerr)
 	}
 	return f, g, dec.stats(&b.dec), .None
+}
+
+// Borrow the provider only through the corresponding encode. Keep the
+// bridge and textures alive until GPU completion before preparing again.
+begin_media :: proc(b: ^Bridge, revision: u64, elements: []rich.Rich_Element, view: rl.View,
+                    bounds, clip: gpu.Rect, logical: [2]f64, pixels: [2]int, fallback: rp.Media_Provider) -> (rp.Media_Provider, Error) {
+	if e := enter_bridge(b); e != .None {return {},e}
+	if b.panel != nil {return {},.Invalid}
+	scale, ok := text.scale_for_target(logical.x,logical.y,pixels.x,pixels.y)
+	if !ok {return {},.Invalid}
+	b.busy = true
+	defer if !b.active.active {b.busy = false}
+	keys: [dec.MAX_KEYS]eh.Key
+	n, limited := element_keys(elements,keys[:])
+	if limited {return {},.Limit}
+	if e := dec.sync(&b.dec,revision,keys[:n]); e != .None {return {},e}
+	count := collect_view(b,bounds,clip,view,logical,pixels,scale)
+	demands, outcomes := b.demands[:count], b.outcomes[:count]
+	prep := dec.prepare(&b.dec,revision,demands,nil,outcomes)
+	if e := window_batch_error(prep,outcomes); e != .None {return {},e}
+	b.active = {active=true,strict=true,rev=revision,fallback=fallback,demands=demands,outcomes=outcomes}
+	return {user=b,draw=media_draw},.None
+}
+
+end_media :: proc(b: ^Bridge) {
+	if b != nil && b.panel == nil && b.active.active {
+		b.active = {}
+		b.busy = false
+	}
 }
