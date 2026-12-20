@@ -163,11 +163,12 @@ python -B odin/video_source/region/mutations/run.py --output "$evidence/skip-con
 description = "Check editor video decisions, AVFoundation and Gekko integration on macOS"
 depends = ["build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1", MTL_DEBUG_LAYER_ERROR_MODE = "nslog" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 python -B odin/editor_video/verify_proofs.py
 python -B odin/editor_video/verify_vectors.py
-work=$(mktemp -d .raven/inline-video.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 for package in decisions .; do
     for flag in -debug -o:speed; do
         odin test "odin/editor_video/$package" "$flag" -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_TRACK_MEMORY=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$work/test"
@@ -266,11 +267,11 @@ run = "python cli/build_paths.py --migrate"
 [tasks."build:cli"]
 depends = ["builds:prepare"]
 description = "Build bin/raven and its alias links from cli/ (clean-checkout bootstrap)"
-sources = ["cli/*.odin", "cli/build_paths.py"]
+sources = ["vendor/raven/cli/*.odin", "vendor/raven/ir/args/*.odin", "vendor/raven/cli/run_dir.py", "vendor/raven/cli/raven-builds.md", "cli/build_paths.py"]
 outputs = ["bin/raven", "bin/raven-ir", "bin/raven-lean", "bin/raven-quint"]
 run = [
-  "odin build cli -out:cli/raven-boot",
-  "cli/raven-boot install bin",
+  "odin build cli -out:.raven/raven-boot",
+  ".raven/raven-boot install bin",
 ]
 
 [tasks."build:ir"]
@@ -661,13 +662,14 @@ run = "python -B tests/diff_oracle/check.py"
 
 [tasks."test:diff"]
 depends = ["parity:diff", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   "odin test odin/diff -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/diff-tests",
   ".raven/raven lean prove odin/diff/proofs/Diff.lean",
   ".raven/raven quint check odin/diff/diff.qnt",
   "odin build odin/diff/replay -vet -vet-packages:main -out:.raven/diff-replay",
   """
-  traces=$(mktemp -d .raven/diff.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   quint test odin/diff/diff.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/diff-replay "$traces"/*_run.itf.json
   """,
@@ -681,13 +683,14 @@ run = "python -B tests/rich_oracle/check.py"
 [tasks."test:rich"]
 description = "Check span and anchor mapping, embedded media, playback and allocation failures"
 depends = ["parity:rich", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   "odin test odin/rich -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-tests",
   ".raven/raven lean prove odin/rich/proofs/Rich.lean",
   ".raven/raven quint check odin/rich/rich.qnt",
   "odin build odin/rich/replay -vet -vet-packages:main -out:.raven/rich-replay",
   """
-  traces=$(mktemp -d .raven/rich.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   quint test odin/rich/rich.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/rich-replay tests/regression/rich-reset.itf.json "$traces"/*_run.itf.json
   """,
@@ -700,6 +703,7 @@ run = "python -B tests/drawing_oracle/check.py"
 
 [tasks."test:drawing"]
 depends = ["parity:drawing", "verify:history-cursor", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   "odin test odin/drawing -debug -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-debug",
   "odin test odin/drawing -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-speed",
@@ -708,7 +712,7 @@ run = [
   "odin build odin/drawing/replay -debug -vet -vet-packages:main -out:.raven/drawing-replay-debug",
   "odin build odin/drawing/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-replay-speed",
   """
-  traces=$(mktemp -d .raven/drawing.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   quint test odin/drawing/drawing.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-replay-debug "$traces"/*_run.itf.json
   .raven/drawing-replay-speed "$traces"/*_run.itf.json
@@ -722,6 +726,7 @@ run = "python -B tests/codec_oracle/check.py"
 
 [tasks."test:rich-codec"]
 depends = ["parity:rich-codec", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   "odin test odin/rich_codec -debug -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-codec-debug",
   "odin test odin/rich_codec -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-codec-speed",
@@ -731,7 +736,7 @@ run = [
   "odin build odin/rich_codec/replay -debug -vet -vet-packages:main -out:.raven/rich-codec-replay-debug",
   "odin build odin/rich_codec/replay -o:speed -vet -vet-packages:main -out:.raven/rich-codec-replay-speed",
   """
-  traces=$(mktemp -d .raven/rich-codec.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   quint test odin/rich_codec/codec.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/rich-codec-replay-debug "$traces"/*_run.itf.json
   .raven/rich-codec-replay-speed "$traces"/*_run.itf.json
@@ -757,6 +762,7 @@ run = "python -B tests/drawing_input_oracle/check.py"
 
 [tasks."test:drawing-input"]
 depends = ["parity:drawing-input", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   ".raven/raven lean prove odin/drawing_input/proofs/Input.lean",
   "odin test odin/drawing_input -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-input-tests",
@@ -765,7 +771,7 @@ run = [
   "odin build odin/drawing_input/replay -debug -vet -vet-packages:main -out:.raven/drawing-input-replay-debug",
   "odin build odin/drawing_input/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-input-replay-speed",
   """
-  traces=$(mktemp -d .raven/drawing-input.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   quint test odin/drawing_input/input.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-input-replay-debug "$traces"/*_run.itf.json tests/regression/drawing-pen.itf.json
   .raven/drawing-input-replay-speed "$traces"/*_run.itf.json tests/regression/drawing-pen.itf.json
@@ -787,6 +793,7 @@ run = [
 [tasks."test:drawing-view"]
 depends = ["build:port-raven", "test:drawing-roundtrip"]
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   "odin test odin/drawing_view -debug -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-view-tests",
   "odin test odin/drawing_view -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-view-tests-speed",
@@ -796,7 +803,7 @@ run = [
   "odin build odin/drawing_view/replay -debug -vet -vet-packages:main -out:.raven/drawing-view-replay-debug",
   "odin build odin/drawing_view/replay -o:speed -vet -vet-packages:main -out:.raven/drawing-view-replay-speed",
   """
-  traces=$(mktemp -d .raven/drawing-view.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   quint test odin/drawing_view/frame.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-view-replay-debug "$traces"/*_run.itf.json
   .raven/drawing-view-replay-speed "$traces"/*_run.itf.json
@@ -837,6 +844,7 @@ run = "python -B tests/drawing-layout/check.py"
 [tasks."test:drawing-window"]
 env = { MTL_DEBUG_LAYER = "1" }
 depends = ["build:drawing-window", "build:port-raven", "verify:drawing-layout"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   ".raven/raven lean prove odin/drawing_window/Window.lean",
   "odin test odin/drawing_window -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-window-tests",
@@ -845,7 +853,7 @@ run = [
   "odin test odin/drawing_window/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-window-replay-tests",
   "odin build odin/drawing_window/replay -vet -vet-packages:main -out:.raven/drawing-window-replay",
   '''set -eu
-  traces=$(mktemp -d .raven/drawing-window.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   quint test odin/drawing_window/window.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   .raven/drawing-window-replay "$traces"/*_run.itf.json
   python -B tests/codec_oracle/window_tamper.py .raven/drawing-window-replay "$traces"
@@ -865,12 +873,13 @@ run = "python -B tests/rich_commands_oracle/check.py"
 
 [tasks."test:rich-commands"]
 depends = ["parity:rich-commands", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   ".raven/raven lean prove odin/rich_commands/proofs/Commands.lean",
   ".raven/raven quint check odin/rich_commands/commands.qnt",
   "odin test odin/rich_commands/replay -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-commands-replay-tests",
   '''set -eu
-  traces=$(mktemp -d .raven/rich-commands.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   odin build odin/rich_commands/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/rich_commands/commands.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
@@ -913,13 +922,14 @@ run = "python -B tests/pdf_cache_oracle/check.py"
 [tasks."test:pdf-cache"]
 depends = ["parity:pdf-cache", "build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   "python -B .agents/skills/odin-package-design/scripts/deps.py odin/pdf_cache --require vendor/gekko/images --require vendor/gekko/gpu --forbid vendor/gekko/window",
   ".raven/raven lean prove odin/pdf_cache/proofs/Cache.lean",
   ".raven/raven lean prove odin/pdf_cache/proofs/Withdraw.lean",
   ".raven/raven quint check odin/pdf_cache/cache.qnt",
   '''set -eu
-  traces=$(mktemp -d .raven/pdf-cache.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   odin build odin/pdf_cache/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/pdf_cache/cache.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
@@ -958,10 +968,11 @@ run = [
 
 [tasks."test:pdf-replay"]
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   ".raven/raven quint check odin/pdf_source/pdf.qnt",
   '''set -eu
-  traces=$(mktemp -d .raven/pdf-replay.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   odin build odin/pdf_source/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/pdf_source/pdf.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
@@ -975,12 +986,13 @@ run = [
 [tasks."test:pdf-reader"]
 depends = ["test:pdf-viewport", "build:port-raven"]
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   "python -B .agents/skills/odin-package-design/scripts/deps.py odin/pdf_reader --require vendor/gekko/images --require vendor/gekko/gpu --forbid vendor/gekko/window",
   ".raven/raven lean prove odin/pdf_reader/proofs/Reader.lean",
   ".raven/raven quint check odin/pdf_reader/reader.qnt",
   '''set -eu
-  traces=$(mktemp -d .raven/pdf-reader.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   odin build odin/pdf_reader/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/pdf_reader/reader.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
@@ -1012,9 +1024,10 @@ run = [
 
 [tasks."test:rich-images"]
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d "$(.raven/raven home)/rich-images.XXXXXXXX")
+d="$RAVEN_RUN_DIR"
 .raven/raven lean prove odin/rich_images/proofs/Cache.lean
 quint test odin/rich_images/cache.qnt --backend rust --seed=12345
 quint run odin/rich_images/cache.qnt --invariant=safe --max-samples=500 --max-steps=40 --backend rust --seed=12345 --verbosity=1
@@ -1024,11 +1037,12 @@ odin test odin/rich_images -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"
 [tasks."test:rich-paint"]
 depends = ["test:rich-layout", "test:rich-images"]
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   ".raven/raven lean prove odin/rich_paint/proofs/Paint.lean",
   ".raven/raven quint check odin/rich_paint/paint.qnt",
   '''set -eu
-  traces=$(mktemp -d .raven/rich_paint.XXXXXXXX)
+  traces="$RAVEN_RUN_DIR"
   odin build odin/rich_paint/replay -vet -vet-packages:main -out:"$traces/replay"
   quint test odin/rich_paint/paint.qnt --match '_run$' --backend rust --seed=12345 --out-itf "$traces/{test}.itf.json"
   set -- "$traces"/*_run.itf.json
@@ -1065,6 +1079,7 @@ MTL_DEBUG_LAYER=1 python -B -c 'import subprocess, sys; sys.exit(subprocess.run(
 [tasks."test:rich-editor"]
 depends = ["build:port-raven", "parity:rich-editor"]
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   ".raven/raven lean prove odin/rich_editor/proofs/Editor.lean",
   "odin test examples/rich_editor -vet -define:ODIN_TEST_INLINE=true -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/rich-editor-documents",
@@ -1077,7 +1092,7 @@ run = [
   '''
 set -eu
 model=odin/rich_editor/completion.qnt
-out=$(mktemp -d "$(.raven/raven home)/editor-completion.XXXXXXXX")
+out="$RAVEN_RUN_DIR"
 .raven/raven quint check "$model"
 quint test "$model" --match reuse_run --backend rust --seed=12345 --out-itf "$out/completion-{test}.itf.json"
 quint run "$model" --invariant=safe --backend rust --seed=12345 --max-steps=40 --max-samples=100 --n-traces=100 --out-itf "$out/completion-{seq}.itf.json"
@@ -1090,11 +1105,12 @@ done
 ]
 
 [tasks."parity:hop"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-work=$(mktemp -d .raven/hop-oracle.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 sh tests/hop_oracle/reference.sh "$work"
 for mode in none speed; do
   odin build tests/hop_oracle -vet -o:"$mode" -out:"$work/query"
@@ -1129,11 +1145,12 @@ done
 '''
 
 [tasks."parity:lasso"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-work=$(mktemp -d .raven/lasso-oracle.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 sh tests/lasso_oracle/reference.sh "$work"
 for mode in none speed; do
   odin build tests/lasso_oracle -vet -o:"$mode" -out:"$work/query"
@@ -1146,8 +1163,9 @@ depends = ["builds:prepare", "verify:packages"]
 run = "odin test odin/editor_scene -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/editor-scene-test"
 
 [tasks."verify:packages"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Verify the headless edit engine and the Gekko scene adapter separately"
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -1163,7 +1181,7 @@ for target in linux_amd64 windows_amd64; do
     done
 done
 mkdir -p .raven
-work=$(mktemp -d .raven/gekko-consumer.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 odin build tests/gekko_consumer -vet -collection:emaki=odin -out:"$work/consumer"
 "$work/consumer"
 python -B tests/gekko_boundary.py
@@ -1200,9 +1218,10 @@ python "$deps" odin/editor_scene --require odin/editor --require vendor/gekko/ui
 
 [tasks."test:lasso"]
 depends = ["build:port-raven", "parity:lasso"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-work=$(mktemp -d .raven/lasso.XXXXXXXX)
+work="$RAVEN_RUN_DIR"
 python .agents/skills/odin-package-design/scripts/deps.py odin/lasso --forbid-tests-under odin --forbid vendor/gekko --forbid odin/rich_layout
 .raven/raven lean prove odin/lasso/proofs/Lasso.lean
 .raven/raven quint check odin/lasso/session.qnt
@@ -1235,9 +1254,10 @@ run = """python -c "import subprocess; subprocess.run(['.raven/emaki','--smoke-h
 
 [tasks."verify:mac-hop"]
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/mac-hop.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 odin test odin/mac/hop_route -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/routes"
 .raven/raven lean prove odin/mac/proofs/Hop.lean
 .raven/raven quint check odin/mac/hop_route.qnt
@@ -1273,9 +1293,10 @@ run = [
 
 [tasks."test:format-native"]
 depends = ["parity:format", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = """
 set -eu
-out=$(mktemp -d .raven/format-native.XXXXXXXX)
+out="$RAVEN_RUN_DIR"
 sh odin/format/oracle/check.sh
 sh odin/format/oracle/visibility_check.sh
 .raven/raven lean prove odin/format/proofs/Format.lean
@@ -1291,9 +1312,10 @@ run = "sh tests/strip_oracle/check.sh"
 [tasks."verify:format"]
 description = "Replay syntax formatting, allocation failures and diagnostic ownership through the public API"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/format-itf.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 .raven/raven quint check odin/format/format.qnt
 quint test odin/format/format.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 for name in plain markdown rust typescript nestedJson escapeOffset releaseDiagnostic fallback rollbackRelease; do
@@ -1321,9 +1343,10 @@ quint run odin/format/format.qnt --invariant=safe --max-samples=1000 --max-steps
 
 [tasks."test:strip"]
 depends = ["parity:strip", "verify:strip"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/strip-native.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   odin test odin/strip -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
 done
@@ -1332,9 +1355,10 @@ done
 [tasks."verify:strip"]
 description = "Check carousel geometry proofs and replay command sequences against Odin"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/strip-itf.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 .raven/raven lean prove odin/strip/proofs/Strip.lean
 .raven/raven quint check odin/strip/strip.qnt
 quint test odin/strip/strip.qnt --match 'Test$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
@@ -1355,9 +1379,10 @@ run = "sh tests/gesture_oracle/check.sh"
 [tasks."test:gesture"]
 description = "Test carousel drag capture, click validity and glide motion"
 depends = ["parity:gesture", "verify:gesture"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/gesture-native.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   odin test odin/strip_gesture -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
 done
@@ -1370,9 +1395,10 @@ run = "sh tests/strip_layout_oracle/check.sh"
 [tasks."test:strip-layout"]
 description = "Test layout and camera ownership through the public frame API"
 depends = ["parity:strip-layout", "verify:strip-layout"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/layout-consumer.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   odin test odin/strip_layout/consumer -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/tests"
 done
@@ -1381,9 +1407,10 @@ done
 [tasks."verify:gesture"]
 description = "Audit gesture proofs and replay ownership, delayed releases and velocity edges"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/gesture-itf.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 q=odin/strip_gesture/gesture.qnt
 .raven/raven lean prove odin/strip_gesture/proofs/Gesture.lean
 .raven/raven quint check "$q"
@@ -1417,9 +1444,10 @@ quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 -
 [tasks."verify:strip-layout"]
 description = "Audit layout proofs and replay divider, camera and overview cases"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/layout-itf.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 q=odin/strip_layout/layout.qnt
 .raven/raven lean prove odin/strip_layout/proofs/Layout.lean
 .raven/raven quint check "$q"
@@ -1442,10 +1470,11 @@ quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 -
 [tasks."test:strip-controller-host"]
 depends = ["verify:strip-controller"]
 description = "Check independent carousel timers and allocation-free host frames across windows"
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/controller-host.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   odin test odin/strip_controller/consumer -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/consumer"
   odin run tests/strip_controller_host -vet -o:$mode -out:"$d/host"
@@ -1477,9 +1506,10 @@ fi
 [tasks."verify:strip-controller"]
 description = "Check carousel identity, wheel settlement and click ownership against the public controller"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/controller-itf.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 q=odin/strip_controller/controller.qnt
 .raven/raven lean prove odin/strip_controller/proofs/Controller.lean
 .raven/raven quint check "$q"
@@ -1525,12 +1555,13 @@ depends = ["build:strip-window"]
 run = "MTL_DEBUG_LAYER=1 .raven/strip-window --smoke"
 
 [tasks."test:sprite-cache"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Test sprite ownership, cache lookup, eviction and external consumers"
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/sprite-tests.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   for package in . consumer replay; do
     odin test "odin/sprite_cache/$package" -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -define:ODIN_TEST_THREADS=1 -out:"$d/tests"
@@ -1546,12 +1577,13 @@ depends = ["build:port-raven"]
 run = "python -B odin/sprite_cache/check.py"
 
 [tasks."test:strip-window"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Check carousel host behaviour without opening a native window"
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/strip-window.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   for package in . consumer example; do
     odin test "odin/strip_window/$package" -vet -o:$mode -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/host"
@@ -1562,9 +1594,10 @@ done
 [tasks."verify:strip-window"]
 description = "Check the carousel GPU submission lifecycle and replay completion interleavings"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/strip-window-itf.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 p=odin/strip_window
 q=$p/window.qnt
 odin test "$p/replay" -vet -vet-packages:main -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/replay-tests"
@@ -1582,10 +1615,11 @@ quint run "$q" --invariant=safe --max-samples=1000 --max-steps=60 --seed=12345 -
 
 [tasks."test:protocol"]
 description = "Exercise direct and encoded commands with allocator faults, history and media restoration"
-depends = ["parity:protocol"]
+depends = ["parity:protocol", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/protocol-native.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 odin test odin/protocol -vet -debug -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/debug"
 odin test odin/protocol -vet -o:speed -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/speed"
 '''
@@ -1640,12 +1674,13 @@ depends = ["build:port-raven"]
 run = ".raven/raven lean prove odin/chart_view/proofs/Chart.lean"
 
 [tasks."test:chart-interaction"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Exercise chart interaction in checked and optimized builds"
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/chart-interaction.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   odin test odin/chart_view/tests/consumer -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/consumer-$mode"
   odin test odin/chart_view/interaction -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/test-$mode"
@@ -1656,9 +1691,10 @@ done
 [tasks."verify:chart-interaction"]
 description = "Check chart gestures, capture, pinning and tooltip state"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/chart-quint.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 model=odin/chart_view/chart.qnt
 .raven/raven quint check "$model"
 quint test "$model" --match '_run$' --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
@@ -1673,12 +1709,13 @@ quint run "$model" --invariant=safe --max-samples=1000 --max-steps=60 --seed=123
 '''
 
 [tasks."test:terminal-core"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Check terminal editing, byte-split ANSI decoding and external API"
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/terminal-core.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 python -B tests/terminal_oracle/check.py
 odin build odin/terminal/consumer -vet -out:"$d/consumer"
 "$d/consumer"
@@ -1690,10 +1727,11 @@ done
 [tasks."verify:terminal-core"]
 description = "Check the terminal prompt boundary, history and request lifecycle"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 p=odin/terminal
-d=$(mktemp -d .raven/terminal-verify.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 .raven/raven lean prove "$p/proofs/Verified.lean"
 .raven/raven quint check "$p/terminal.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
@@ -1710,11 +1748,12 @@ quint run "$p/terminal.qnt" --invariant=safe --max-samples=1000 --max-steps=60 -
 [tasks."verify:chart-lifetime"]
 description = "Verify the Metal frame reservation and retirement protocol"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 python -B tests/quint/test_replay_control.py
 p=odin/chart_view/metal_notes
-d=$(mktemp -d .raven/chart-life.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 .raven/raven lean prove "$p/Lifetime.lean"
 .raven/raven quint check "$p/lifetime.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
@@ -1729,13 +1768,14 @@ quint run "$p/lifetime.qnt" --invariant=safe --max-samples=1000 --max-steps=60 -
 '''
 
 [tasks."test:chart-painter"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Exercise Metal cache ownership, text measurement and generation limits"
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/chart-painter.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   for package in odin/chart_view odin/chart_view/tests/render_consumer odin/chart_view/example; do
     odin test "$package" -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/${package##*/}-$mode"
@@ -1744,13 +1784,14 @@ done
 '''
 
 [tasks."smoke:chart-metal"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Drive the native chart window and require all GPU submissions to retire"
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/chart-live.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 odin build odin/chart_view/example -vet -o:speed -out:"$d/chart"
 python - "$d/chart" <<'PYTHON'
 import subprocess, sys
@@ -1766,10 +1807,11 @@ run = "python -B odin/terminal/emphasis/check.py"
 [tasks."verify:terminal-native"]
 description = "Verify native dispatch, cancellation and frame retirement"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 p=odin/terminal/native_notes
-d=$(mktemp -d .raven/native-life.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 .raven/raven lean prove "$p/Lifetime.lean"
 .raven/raven quint check "$p/native.qnt"
 odin build "$p/replay" -vet -vet-packages:main -out:"$d/replay"
@@ -1784,13 +1826,14 @@ quint run "$p/native.qnt" --invariant=safe --max-samples=1000 --max-steps=60 --s
 '''
 
 [tasks."test:terminal-native"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Check job ownership, text composition, native input and rendering"
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/native-tests.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 for mode in none speed; do
   for pkg in process view app; do
     odin test "odin/terminal/$pkg" -vet -o:"$mode" -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/$pkg-$mode"
@@ -1800,13 +1843,14 @@ odin test odin/terminal/process -vet -define:TERMINAL_FIXTURES=true -define:ODIN
 '''
 
 [tasks."smoke:terminal-native"]
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
 description = "Exercise native IME, Hop and fake job delivery in a real Metal window"
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 mkdir -p .raven
-d=$(mktemp -d .raven/native-live.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 odin build odin/terminal/app -vet -o:speed -out:"$d/terminal"
 "$d/terminal" --smoke
 '''
@@ -1814,9 +1858,10 @@ odin build odin/terminal/app -vet -o:speed -out:"$d/terminal"
 [tasks."verify:bento-grid"]
 description = "Check grid layout, stable selection and pointer capture against Lean and Quint"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/bento.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 p=odin/bento_grid
 q=$p/grid.qnt
 deps=.agents/skills/odin-package-design/scripts/deps.py
@@ -1848,10 +1893,11 @@ run = "python -B odin/bento_view/check.py"
 [tasks."smoke:bento-view"]
 description = "Drive the Metal Bento demo and check every submitted frame retires"
 env = { MTL_DEBUG_LAYER = "1" }
-depends = ["builds:prepare"]
+depends = ["builds:prepare", "build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d .raven/bento-live.XXXXXXXX)
+d="$RAVEN_RUN_DIR"
 odin build odin/bento_view/example -vet -o:speed -out:"$d/bento"
 python -c 'import subprocess,sys; subprocess.run([sys.argv[1], "--smoke"], check=True, timeout=60)' "$d/bento"
 '''
@@ -1859,9 +1905,10 @@ python -c 'import subprocess,sys; subprocess.run([sys.argv[1], "--smoke"], check
 [tasks."test:pdf-window"]
 description = "Check the public editable PDF window entry point"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d "$(.raven/raven home)/pdf-window.XXXXXXXX")
+d="$RAVEN_RUN_DIR"
 p=odin/pdf_bridge
 .raven/raven lean prove "$p/proofs/Window.lean"
 .raven/raven quint check "$p/window.qnt"
@@ -1882,9 +1929,10 @@ run = "odin test tests/document_viewer -vet -define:ODIN_TEST_INLINE=true -defin
 description = "Verify the workspace and its PDF column at 1x and 2x"
 depends = ["verify:workspace-wake"]
 env = { MTL_DEBUG_LAYER = "1" }
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d "$(.raven/raven home)/workspace.XXXXXXXX")
+d="$RAVEN_RUN_DIR"
 p=odin/workspace_host
 odin test "$p/consumer/demo" -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/demo"
 odin test "$p/reading" -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:"$d/reading"
@@ -1992,9 +2040,10 @@ PY
 [tasks."verify:workspace-wake"]
 description = "Check deferred controller wheel delivery and replay it through Odin"
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d "$(.raven/raven home)/workspace-wake.XXXXXXXX")
+d="$RAVEN_RUN_DIR"
 p=odin/workspace_host
 .raven/raven lean prove "$p/proofs/Wake.lean"
 .raven/raven quint check "$p/wake.qnt"
@@ -2007,9 +2056,10 @@ RAVEN_RUNNER="$p/wake_replay" .raven/raven quint test "$p/wake.qnt" safe 100 60 
 [tasks."verify:diagram-camera"]
 description = "Replay identical logical zooms with Bukko and Nodetto camera conventions"
 depends = ["test:diagram"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
-d=$(mktemp -d "$(.raven/raven home)/camera.XXXXXXXX")
+d="$RAVEN_RUN_DIR"
 .raven/raven quint check odin/diagram/camera.qnt
 quint test odin/diagram/camera.qnt --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
 odin build odin/diagram/camera_replay -vet -out:"$d/replay"
@@ -2034,12 +2084,13 @@ RAVEN_RUNNER=odin/diagram/camera_replay .raven/raven quint test odin/diagram/cam
 
 [tasks."verify:history-cursor"]
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = [
   ".raven/raven lean prove odin/history_cursor/Cursor.lean",
   ".raven/raven quint check odin/history_cursor/history.qnt",
   """
   set -eu
-  dir=$(mktemp -d "$(.raven/raven home)/history.XXXXXXXX")
+  dir="$RAVEN_RUN_DIR"
   quint test odin/history_cursor/history.qnt --backend rust --seed=12345 --out-itf "$dir/{test}.itf.json"
   odin build odin/history_cursor/replay -vet -out:"$dir/replay"
   python -B odin/history_cursor/check_wrap.py "$dir"
@@ -2049,10 +2100,11 @@ run = [
 
 [tasks."verify:lasso-copy"]
 depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
 run = '''
 set -eu
 home=$(.raven/raven home)
-d=$(mktemp -d "${home:?}/lasso-copy.XXXXXXXX")
+d="$RAVEN_RUN_DIR"
 .raven/raven lean prove odin/lasso/proofs/Retained.lean
 .raven/raven quint check odin/lasso/retained.qnt
 quint test odin/lasso/retained.qnt --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
