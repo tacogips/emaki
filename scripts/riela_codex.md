@@ -121,3 +121,8 @@ Record the actual application response in observed. Reviewers must trace
 the assertions to the original handler, including negative paths. The
 evidence checker can compare records but cannot infer semantic correctness
 or independence of the expected result from a matching JSON value.
+# Raven verification scratch
+
+Raven may clean up designated disposable outputs written under `RAVEN_RUN_DIR`.
+Existing `.raven` paths explicitly used by a child, including proof outputs,
+are outside that cleanup scope.

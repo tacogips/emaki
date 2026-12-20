@@ -243,7 +243,26 @@ def evidence_instruction(ident):
     return ''
 
 
-VERIFY = """import hashlib,json,os,subprocess,sys,tempfile
+PROFILES = {
+    'emaki-parity': (['vendor/raven'], 'build:port-raven'),
+    'bukko-parity': (['vendor/raven'], 'build:port-raven'),
+    'noko-parity': (['vendor/raven'], 'noko:raven'),
+    'gauge-parity': (['vendor/raven'], 'build:port-raven'),
+    'rich-lasso': (['vendor/raven'], 'build:port-raven'),
+    'pdf-window': (['vendor/raven'], 'build:port-raven'),
+    'bukko-graph-camera': (['vendor/raven'], 'build:port-raven'),
+    'bukko-book-chat': (['vendor/raven'], 'build:port-raven'),
+    'gekko-picking': (['vendor/raven'], 'build:raven'),
+    'neko-input': (['vendor/raven'], 'build:raven'),
+    'nodetto-app': (['vendor/emaki', 'vendor/gekko', 'vendor/raven'], 'build:raven'),
+    **{name: (['vendor/raven'], target) for name, target in {
+        'music-things': 'build:port-raven', 'soko': 'build:port-raven',
+        'odin-http-client': 'build:port-raven', 'hako': 'build:raven',
+        'miko': 'build:raven', 'odin-graphql': 'build:raven',
+    }.items()},
+}
+
+VERIFY = """import hashlib,json,os,stat,subprocess,sys,tempfile
 from pathlib import Path
 base=Path(sys.argv[1])
 base.mkdir(parents=True,exist_ok=True)
@@ -253,12 +272,77 @@ archive.mkdir(parents=True,exist_ok=True)
 attempt=Path(tempfile.mkdtemp(prefix='attempt.',dir=archive))
 log=attempt/'verify.log'
 with log.open('w') as f:
-    cmd=sys.argv[2:]
+    profile=json.loads(sys.argv[2])
+    cmd=sys.argv[3:]
     if cmd[:2]==['swift','test']:
         cmd.extend(['--scratch-path',str(scratch/'swift-build')])
     try:
-        code=subprocess.run(cmd,stdout=f,stderr=subprocess.STDOUT).returncode
-    except OSError as error:
+        managed=False
+        print('Command:', json.dumps(cmd), file=f, flush=True)
+        configured=False
+        if profile:
+            try:
+                os.lstat('mise.toml')
+            except FileNotFoundError:
+                pass
+            else:
+                try:
+                    configured=stat.S_ISREG(os.stat('mise.toml').st_mode)
+                except FileNotFoundError:
+                    raise RuntimeError('mise.toml is not a file')
+                if not configured:
+                    raise RuntimeError('mise.toml is not a file')
+        if configured:
+            print('Designated gitlink chain:', json.dumps(profile[0]), file=f, flush=True)
+            checkout=Path('.')
+            commit=None
+            heads=[]
+            for index,link in enumerate(profile[0]):
+                if index==0:
+                    entry=subprocess.run(['git','-C',str(checkout),'ls-files','--stage','-z','--',link],
+                                         stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                else:
+                    entry=subprocess.run(['git','-C',str(checkout),'ls-tree','-z',commit,'--',link],
+                                         stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                if entry.returncode:
+                    raise RuntimeError('gitlink selection failed: '+entry.stderr)
+                records=entry.stdout.split('\\0')
+                records=[record for record in records if record]
+                metadata,separator,path=(records[0].partition('\\t') if len(records)==1 else ('','',''))
+                fields=metadata.split()
+                if path!=link or not separator or len(fields)!=3 or fields[0]!='160000' or (index==0 and fields[2]!='0'):
+                    raise RuntimeError('missing designated gitlink: '+link)
+                commit=fields[1] if index==0 else fields[2]
+                checkout=checkout/link
+                root=subprocess.run(['git','-C',str(checkout),'rev-parse','--show-toplevel'],
+                                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                if root.returncode or Path(root.stdout.strip()).resolve()!=checkout.resolve():
+                    raise RuntimeError('designated checkout missing: '+str(checkout))
+                head=subprocess.run(['git','-C',str(checkout),'rev-parse','HEAD'],
+                                    stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+                heads.append((head.returncode,head.stdout.strip(),commit))
+            marker=subprocess.run(['git','-C',str(checkout),'ls-tree',commit,'--','cli/run_dir.odin'],
+                                  stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            if marker.returncode:
+                raise RuntimeError('marker inspection failed: '+marker.stderr)
+            fields=marker.stdout.split()
+            if fields and (len(fields)!=4 or fields[0] not in ('100644','100755') or fields[1]!='blob'):
+                raise RuntimeError('invalid Raven marker')
+            managed=bool(fields)
+            if managed and any(status or head!=pin for status,head,pin in heads):
+                raise RuntimeError('designated Raven checkout does not match pin')
+            print('Designated Raven source:', checkout, 'managed:', managed, file=f, flush=True)
+        launch=cmd
+        code=0
+        if managed:
+            bootstrap=['mise','run','--jobs','1',profile[1]]
+            print('Bootstrap:', json.dumps(bootstrap), file=f, flush=True)
+            code=subprocess.run(bootstrap,stdout=f,stderr=subprocess.STDOUT).returncode
+            launch=['mise','exec','--','.raven/raven','builds','run','--',*cmd]
+        if code==0:
+            print('Launch:', json.dumps(launch), file=f, flush=True)
+            code=subprocess.run(launch,stdout=f,stderr=subprocess.STDOUT).returncode
+    except (OSError, RuntimeError) as error:
         print(error,file=f)
         code=127
 missing=[]
@@ -312,7 +396,7 @@ def generate(repo, root):
                 f'Create the evidence directory {evidence} under the checkout if absent. '
                 f'{evidence_instruction(ident)}{instruction}{PROMPTS[ident]}\n{result}\n')
         else:
-            args = ['python3', '-B', '-c', VERIFY, str(evidence), *CHECKS.get(repo, ['mise', 'run', 'test'])]
+            args = ['python3', '-B', '-c', VERIFY, str(evidence), __import__('json').dumps(PROFILES.get(repo)), *CHECKS.get(repo, ['mise', 'run', 'test'])]
             if ident == 'accepted':
                 args = ['echo', '{"accepted":true}']
             node = dict(id=ident, nodeType='command', command=dict(executable='/usr/bin/env', arguments=args))

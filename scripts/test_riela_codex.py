@@ -1433,7 +1433,7 @@ class CodexProfile(unittest.TestCase):
             self.assertIn(row.split('(')[0].split()[1], CHECKS['riela'][-1])
         for observed in ([], rows[:1], rows[:2], [rows[0], rows[1].replace('15', '14'), rows[2]], rows):
             result = subprocess.check_output(
-                [sys.executable, '-c', VERIFY, str(self.root / 'odin-followup-riela'), *CHECKS['riela']],
+                [sys.executable, '-c', VERIFY, str(self.root / 'odin-followup-riela'), 'null', *CHECKS['riela']],
                 env=dict(os.environ, TMPDIR=str(self.root), RIELA_VERIFICATION_DIR=str(self.root / 'verification'), PATH=str(self.root), TRANSCRIPT='\n'.join(observed)))
             data = json.loads(result)
             self.assertEqual(data['exitCode'], 0)
@@ -1446,7 +1446,7 @@ class CodexProfile(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, RIELA_VERIFICATION_DIR=str(archive))
             for cmd in [['./missing-check'], [sys.executable, '-c', 'print("verified")']]:
                 result = json.loads(subprocess.check_output(
-                    [sys.executable, '-c', VERIFY, str(self.root), *cmd], cwd=self.root, env=env))
+                    [sys.executable, '-c', VERIFY, str(self.root), 'null', *cmd], cwd=self.root, env=env))
                 self.assertEqual(result['command'], cmd)
                 latest = Path(temp) / 'verify.log'
                 self.assertEqual(latest.read_bytes(), Path(result['log']).read_bytes())
@@ -1488,15 +1488,236 @@ esac
             self.assertEqual(result.stdout.splitlines(), ['standalone'] if unit else
                              ['standalone', 'path with spaces/raven', 'template checkout'])
 
+    def test_generated_verifier_profiles_match_client_map(self):
+        expected = {
+            'emaki-parity': 'build:port-raven', 'bukko-parity': 'build:port-raven',
+            'noko-parity': 'noko:raven', 'gauge-parity': 'build:port-raven',
+            'rich-lasso': 'build:port-raven', 'pdf-window': 'build:port-raven',
+            'bukko-graph-camera': 'build:port-raven', 'bukko-book-chat': 'build:port-raven',
+            'gekko-picking': 'build:raven', 'neko-input': 'build:raven',
+            'nodetto-app': 'build:raven', 'music-things': 'build:port-raven',
+            'soko': 'build:port-raven', 'odin-http-client': 'build:port-raven',
+            'hako': 'build:raven', 'miko': 'build:raven', 'odin-graphql': 'build:raven',
+        }
+        for repo, target in expected.items():
+            with self.subTest(repo=repo):
+                dest = self.root / generate(repo, self.root)
+                node = json.loads((dest / 'nodes/node-verify.json').read_text())
+                args = node['command']['arguments']
+                chain = (['vendor/emaki', 'vendor/gekko', 'vendor/raven']
+                         if repo == 'nodetto-app' else ['vendor/raven'])
+                self.assertEqual(json.loads(args[5]), [chain, target])
+                self.assertEqual(args[6:], CHECKS.get(repo, ['mise', 'run', 'test']))
+
+    def test_managed_launch_and_bootstrap_failure(self):
+        self.root = self.root / 'checkout with spaces'
+        self.root.mkdir()
+        raven = self.root / 'vendor' / 'raven'
+        (raven / 'cli').mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(self.root)], check=True)
+        subprocess.run(['git', 'init', '-q', str(raven)], check=True)
+        def commit(message):
+            subprocess.run(['git', '-C', str(raven), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(raven), '-c', 'user.name=Test',
+                            '-c', 'user.email=test@example.com', 'commit', '-qm', message], check=True)
+            return subprocess.check_output(['git', '-C', str(raven), 'rev-parse', 'HEAD'], text=True).strip()
+        (raven / 'cli' / 'old').write_text('old')
+        old = commit('old')
+        (raven / 'cli' / 'run_dir.odin').write_text('')
+        current = commit('managed')
+        (self.root / 'mise.toml').write_text('')
+        def pin(revision):
+            subprocess.run(['git', '-C', str(self.root), 'update-index', '--add',
+                            '--cacheinfo', '160000,' + revision + ',vendor/raven'], check=True)
+        mise = self.root / 'mise'
+        mise.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$CALLS\"\nif [ \"$1\" = run ]; then exit \"$BOOT_STATUS\"; fi\nshift 6\nexec \"$@\"\n")
+        mise.chmod(0o700)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.defpath,
+                   TMPDIR=str(self.root), RIELA_VERIFICATION_DIR=str(self.root / 'archive'),
+                   CALLS=str(self.root / 'calls'))
+        cmd = [sys.executable, '-c', 'import sys;print(sys.argv[1])', 'a b;$']
+        args = [sys.executable, '-c', VERIFY, str(self.root),
+                json.dumps([['vendor/raven'], 'build:raven']), *cmd]
+        def run(status='0'):
+            return json.loads(subprocess.check_output(args, cwd=self.root,
+                                                       env=dict(env, BOOT_STATUS=status)))
+        self.assertEqual(run()['exitCode'], 127)  # A configured checkout must have a pin.
+        subprocess.run(['git', '-C', str(self.root), 'update-index', '--add',
+                        '--cacheinfo', '160000,' + current + ',vendor/raven/descendant'], check=True)
+        self.assertEqual(run()['exitCode'], 127)
+        self.assertFalse((self.root / 'calls').exists())
+        subprocess.run(['git', '-C', str(self.root), 'update-index', '--force-remove',
+                        'vendor/raven/descendant'], check=True)
+        pin(current)
+        for status in ('0', '9'):
+            result = run(status)
+            self.assertEqual(result['exitCode'], int(status))
+            self.assertEqual(result['command'], cmd)
+            self.assertIn('Bootstrap:', Path(result['log']).read_text())
+        calls = (self.root / 'calls').read_text().splitlines()
+        self.assertEqual(calls, ['run', '--jobs', '1', 'build:raven',
+                                 'exec', '--', '.raven/raven', 'builds', 'run', '--', *cmd,
+                                 'run', '--jobs', '1', 'build:raven'])
+        proof = self.root / '.raven' / 'proof.log'
+        proof.parent.mkdir(exist_ok=True)
+        failing = [sys.executable, '-c',
+                   'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("proof"); print("child output"); sys.exit(8)',
+                   str(proof)]
+        result = json.loads(subprocess.check_output(
+            [sys.executable, '-c', VERIFY, str(self.root),
+             json.dumps([['vendor/raven'], 'build:raven']), *failing],
+            cwd=self.root, env=dict(env, BOOT_STATUS='0')))
+        self.assertEqual(result['exitCode'], 8)
+        self.assertEqual(proof.read_text(), 'proof')
+        self.assertIn('child output', Path(result['log']).read_text())
+        # Exercise the generated Neko command through a deterministic stand-in for
+        # Raven's lifecycle; Raven itself is covered by the integration gate.
+        wrapper = self.root / '.raven' / 'raven'
+        wrapper.write_text('''#!/usr/bin/env python3
+import os, pathlib, shutil, subprocess, sys, tempfile
+assert sys.argv[1:4] == ['builds', 'run', '--']
+run = tempfile.mkdtemp(prefix='run.', dir='.raven')
+env = dict(os.environ, RAVEN_RUN_DIR=os.path.abspath(run))
+code = subprocess.run(sys.argv[4:], env=env).returncode
+if code == 0 and env.get('RAVEN_KEEP_TEST_SCRATCH') != '1':
+    shutil.rmtree(run)
+sys.exit(code)
+''')
+        wrapper.chmod(0o700)
+        mise.write_text('#!/bin/sh\nif [ "$1" = run ]; then [ "$*" = "run --jobs 1 build:raven" ]; exit $?; fi\nshift 2\nexec "$@"\n')
+        generated = self.root / generate('neko-input', self.root)
+        emitted = json.loads((generated / 'nodes/node-verify.json').read_text())['command']['arguments']
+        child = self.root / 'child with spaces'
+        child.write_text('''#!/usr/bin/env python3
+import os, pathlib, sys
+p = pathlib.Path(os.environ['RAVEN_RUN_DIR'])
+(p / 'scratch').write_text('disposable')
+with open(os.environ['RUNS'], 'a') as f: print(p, file=f)
+pathlib.Path('.raven/proof.log').write_text('durable')
+print('child argv:', __import__('json').dumps(sys.argv[1:]))
+sys.exit(int(os.environ['CHILD_STATUS']))
+''')
+        child.chmod(0o700)
+        runs = self.root / 'run paths'
+        sibling = self.root / '.raven' / 'unrelated'
+        sibling.write_text('preserve')
+        child_args = ['space ; $', '', 'line\nbreak', '-leading']
+        for status, keep in [('0', '0'), ('8', '0'), ('0', '1')]:
+            result = json.loads(subprocess.check_output(
+                ['/usr/bin/env', *emitted[:6], str(child), *child_args], cwd=self.root,
+                env=dict(env, RUNS=str(runs), CHILD_STATUS=status, RAVEN_KEEP_TEST_SCRATCH=keep)))
+            self.assertEqual(result['exitCode'], int(status))
+            self.assertIn('child argv: ' + json.dumps(child_args), Path(result['log']).read_text())
+            self.assertEqual(sibling.read_text(), 'preserve')
+            self.assertEqual(hashlib.sha256(Path(result['log']).read_bytes()).hexdigest(), result['sha256'])
+            self.assertEqual(proof.read_text(), 'durable')
+        paths = [Path(p) for p in runs.read_text().splitlines()]
+        self.assertEqual(len(set(paths)), 3)
+        self.assertFalse(paths[0].exists())
+        self.assertTrue(all((p / 'scratch').exists() for p in paths[1:]))
+        # Restore the argument-recording mock for the older-pin assertions.
+        mise.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$CALLS\"\nif [ \"$1\" = run ]; then exit \"$BOOT_STATUS\"; fi\nshift 6\nexec \"$@\"\n")
+        pin(old)
+        self.assertEqual(run()['exitCode'], 0)  # The worktree may be newer than an older pin.
+        subprocess.run(['git', '-C', str(raven), 'checkout', '-q', old], check=True)
+        before = (self.root / 'calls').read_text()
+        (raven / 'cli' / 'run_dir.odin').write_text('loose marker')
+        (self.root / '.raven').mkdir(exist_ok=True)
+        (self.root / '.raven' / 'raven').write_text('stale binary')
+        self.assertEqual(run()['exitCode'], 0)
+        self.assertEqual((self.root / 'calls').read_text(), before)
+        pin(current)
+        self.assertEqual(run()['exitCode'], 127)
+
+    def test_non_odin_profile_ignores_mise_configuration(self):
+        (self.root / 'mise.toml').write_text('')
+        env = dict(os.environ, TMPDIR=str(self.root),
+                   RIELA_VERIFICATION_DIR=str(self.root / 'archive'))
+        command = [sys.executable, '-c', 'print("direct profile")']
+        result = json.loads(subprocess.check_output(
+            [sys.executable, '-c', VERIFY, str(self.root), 'null', *command],
+            cwd=self.root, env=env))
+        self.assertEqual(result['exitCode'], 0)
+        self.assertEqual(result['command'], command)
+        log = Path(result['log']).read_text()
+        self.assertIn('direct profile', log)
+        self.assertNotIn('Bootstrap:', log)
+
+    def test_dangling_mise_configuration_fails_closed(self):
+        config = self.root / 'mise.toml'
+        env = dict(os.environ, TMPDIR=str(self.root),
+                   RIELA_VERIFICATION_DIR=str(self.root / 'archive'))
+        args = [sys.executable, '-c', VERIFY, str(self.root),
+                json.dumps([['vendor/raven'], 'build:raven']),
+                sys.executable, '-c', 'print("direct")']
+        direct = json.loads(subprocess.check_output(args, cwd=self.root, env=env))
+        self.assertEqual(direct['exitCode'], 0)
+        config.symlink_to('missing-config')
+        failed = json.loads(subprocess.check_output(args, cwd=self.root, env=env))
+        self.assertEqual(failed['exitCode'], 127)
+        self.assertIn('mise.toml is not a file', Path(failed['log']).read_text())
+
+    def test_nested_gitlink_selection_and_wrapper_failure(self):
+        root = self.root
+        paths = [root, root / 'vendor/emaki', root / 'vendor/emaki/vendor/gekko',
+                 root / 'vendor/emaki/vendor/gekko/vendor/raven']
+        for path in paths:
+            path.mkdir(parents=True, exist_ok=True)
+            subprocess.run(['git', 'init', '-q', str(path)], check=True)
+        (paths[-1] / 'cli').mkdir()
+        (paths[-1] / 'cli/run_dir.odin').write_text('')
+        for index in reversed(range(len(paths))):
+            path = paths[index]
+            if index < len(paths) - 1:
+                child = paths[index + 1]
+                revision = subprocess.check_output(['git', '-C', str(child), 'rev-parse', 'HEAD'], text=True).strip()
+                link = str(child.relative_to(path))
+                subprocess.run(['git', '-C', str(path), 'update-index', '--add', '--cacheinfo',
+                                '160000,' + revision + ',' + link], check=True)
+            else:
+                subprocess.run(['git', '-C', str(path), 'add', '.'], check=True)
+            subprocess.run(['git', '-C', str(path), '-c', 'user.name=Test', '-c',
+                            'user.email=test@example.com', 'commit', '-qm', 'fixture'], check=True)
+        (root / 'vendor/gekko').symlink_to('emaki/vendor/gekko')
+        (root / 'mise.toml').write_text('')
+        mise = root / 'mise'
+        mise.write_text('#!/bin/sh\nif [ "$1" = run ]; then [ "$*" = "run --jobs 1 build:raven" ] && test -f vendor/gekko/vendor/raven/cli/run_dir.odin; exit $?; fi\nexit 23\n')
+        mise.chmod(0o700)
+        command = [sys.executable, '-c', 'raise SystemExit(0)', 'space ; $']
+        env = dict(os.environ, PATH=str(root) + os.pathsep + os.defpath, TMPDIR=str(root),
+                   RIELA_VERIFICATION_DIR=str(root / 'durable logs'))
+        profile = [['vendor/emaki', 'vendor/gekko', 'vendor/raven'], 'build:raven']
+        result = json.loads(subprocess.check_output([sys.executable, '-c', VERIFY, str(root),
+                                                    json.dumps(profile), *command], cwd=root, env=env))
+        self.assertEqual(result['exitCode'], 23)
+        self.assertEqual(result['command'], command)
+        log = Path(result['log']).read_text()
+        self.assertIn('Bootstrap:', log)
+        self.assertIn('Launch:', log)
+        self.assertIn('builds', log)
+        generated = root / generate('nodetto-app', root)
+        emitted = json.loads((generated / 'nodes/node-verify.json').read_text())['command']['arguments']
+        emitted_result = json.loads(subprocess.check_output(
+            ['/usr/bin/env', *emitted], cwd=root, env=env))
+        self.assertEqual(emitted_result['exitCode'], 23)
+        self.assertEqual(emitted_result['command'], emitted[6:])
+        self.assertIn('Launch:', Path(emitted_result['log']).read_text())
+        subprocess.run(['git', '-C', str(paths[1]), '-c', 'user.name=Test', '-c',
+                        'user.email=test@example.com', 'commit', '--allow-empty', '-qm', 'drift'], check=True)
+        result = json.loads(subprocess.check_output([sys.executable, '-c', VERIFY, str(root),
+                                                    json.dumps(profile), *command], cwd=root, env=env))
+        self.assertEqual(result['exitCode'], 127)
+        self.assertNotIn('Bootstrap:', Path(result['log']).read_text())
+
     def test_command_exit_determines_pass(self):
         for code in (0, 1, 124):
-            result = subprocess.check_output([sys.executable, '-c', VERIFY, str(self.root),
+            result = subprocess.check_output([sys.executable, '-c', VERIFY, str(self.root), 'null',
                        sys.executable, '-c', f'print("passed");raise SystemExit({code})'],
                        env=dict(os.environ, TMPDIR=str(self.root), RIELA_VERIFICATION_DIR=str(self.root / 'verification')), text=True)
             data = json.loads(result)
             self.assertEqual(data['passed'], code == 0)
             self.assertEqual(data['exitCode'], code)
-            self.assertEqual(Path(data['log']).read_text(), 'passed\n')
+            self.assertIn('passed\n', Path(data['log']).read_text())
 
 
 if __name__ == '__main__':
