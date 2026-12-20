@@ -773,12 +773,18 @@ DRAW_TRACES_CACHE = None
 
 
 def mutations_native_overlay():
-    """Single-change native mutant: selection backgrounds made transparent
-    must fail the published-path highlight probe in the render test."""
+    """Require an intact baseline, then the precise missing-paint failure."""
+    check_overlay_mutant("native_selection_bg", "native/published.odin",
+                         "color = rl.DEFAULT_SELECTION})", "color = rl.Color{0, 0, 0, 0}})",
+                         r"published highlight covers ")
+    check_overlay_mutant("native_lasso_preview", "native/overlay.odin",
+                         "if !host.overlay_hit(s.host,b) {continue}",
+                         "if host.overlay_hit(s.host,b) {continue}",
+                         r"scale [12] preview changed=")
+
+
+def check_overlay_mutant(name, rel, old, new, diagnostic):
     global DRAW_TRACES_CACHE
-    rel = "native/published.odin"
-    old = "color = rl.DEFAULT_SELECTION})"
-    new = "color = rl.Color{0, 0, 0, 0}})"
     src = (ROOT / PKG / rel).read_text()
     if src.count(old) != 1:
         fail(f"native mutant: expected exactly one occurrence of {old!r} in {rel}")
@@ -788,7 +794,7 @@ def mutations_native_overlay():
     env = {"MTL_DEBUG_LAYER": "1", "DOCUMENT_DRAW_TRACES": traces}
     test = "document_host_native.host_text_renders_at_1x_and_2x_with_independent_probes"
     for which in ("clean", "mutant"):
-        tree = OUT / "mutants" / "native_selection_bg" / which
+        tree = OUT / "mutants" / name / which
         shutil.copytree(ROOT / "odin", tree / "odin", symlinks=True,
                         ignore=shutil.ignore_patterns("*.md", "darwin_oracle", "proofs", "replay"))
         (tree / "vendor").symlink_to(ROOT / "vendor", target_is_directory=True)
@@ -804,12 +810,12 @@ def mutations_native_overlay():
         else:
             if (proc.returncode == 0 or
                     not re.search(r"^\[ERROR\].*\[render_test\.odin:\d+:" + re.escape(test.split(".")[1])
-                                  + r"\(\)\] published highlight covers ", proc.stdout, re.MULTILINE) or
+                                  + r"\(\)\] " + diagnostic, proc.stdout, re.MULTILINE) or
                     re.findall(r"^[ \t]*- (document_host_native\.\S+)", proc.stdout, re.MULTILINE) != [test] or
                     not re.search(r"^Finished 1 test in [^\n]+\. (?:1 test failed|The test failed)\.$",
                                   proc.stdout, re.MULTILINE)):
-                fail("native mutant: failure did not name the published highlight probe")
-            log("mutation native_selection_bg: rejected with published highlight mismatch")
+                fail(f"{name}: failure did not name the expected readback probe")
+            log(f"mutation {name}: rejected with expected readback mismatch")
 
 
 def allocation():

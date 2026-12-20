@@ -13,7 +13,7 @@ import native "../../odin/document_host/native"
 
 TITLE :: "Emaki read-only viewer check"
 BODY :: "# 東京😀\n\nSecond line of text"
-Probe :: struct {ctx: runtime.Context, ticks,copies: int, exact: bool, results, cancelled: int, picked: bool}
+Probe :: struct {ctx: runtime.Context, ticks,copies: int, exact: bool, results, cancelled: int, picked: bool, after_escape, after_blur: int}
 
 capture :: proc(user:rawptr, text:string) -> bool {
 	p := (^Probe)(user)
@@ -58,7 +58,7 @@ tick :: proc "c" (user:rawptr,timer:^NS.Timer) {
 			intrinsics.objc_send(nil,v,"copy:",rawptr(nil))
 			return
 		}
-		if p.ticks == 7 || p.ticks == 9 {
+		if p.ticks == 7 || p.ticks == 9 || p.ticks == 11 || p.ticks == 13 {
 			v := (^NS.Object)(w->contentView())
 			points := [4][2]f64{{1,419},{600,419},{600,250},{-10,250}}
 			for xy,j in points {
@@ -71,11 +71,27 @@ tick :: proc "c" (user:rawptr,timer:^NS.Timer) {
 				if j == 0 {intrinsics.objc_send(nil,v,"mouseDown:",ev)}
 				else if j == 3 {intrinsics.objc_send(nil,v,"mouseUp:",ev)}
 				else {intrinsics.objc_send(nil,v,"mouseDragged:",ev)}
-				if p.ticks == 9 {break} // close with an unfinished capture
+				if p.ticks == 9 {
+					esc := AK.Event.keyEventWithType(.KeyDown,{0,0},{},0,w->windowNumber(),nil,NS.AT("\u001b"),NS.AT("\u001b"),false,53)
+					intrinsics.objc_send(nil,v,"keyDown:",esc)
+					intrinsics.objc_send(nil,v,"keyDown:",esc) // no duplicate cancellation
+					break
+				}
+				if p.ticks == 11 {
+					p.after_escape = p.cancelled
+					delegate := intrinsics.objc_send(^NS.Object,w,"delegate")
+					note := NS.Notification.notificationWithName_object(NS.AT("NSWindowDidResignKeyNotification"),NS.id(w))
+					intrinsics.objc_send(nil,delegate,"windowDidResignKey:",note)
+					break
+				}
+				if p.ticks == 13 {
+					p.after_blur = p.cancelled
+					break
+				} // close with an unfinished capture
 			}
 			return
 		}
-		if p.ticks >= 11 {
+		if p.ticks >= 15 {
 			timer->invalidate()
 			w->performClose(nil)
 		}
@@ -100,6 +116,8 @@ open_copy_close :: proc(t:^testing.T) {
 	testing.expect(t,r.window.gpu.submitted >= 3 && r.window.gpu.submitted == r.window.gpu.finished)
 	testing.expect(t,p.copies == 1 && p.exact)
 	testing.expect_value(t,p.results,1)
-	testing.expect_value(t,p.cancelled,1)
+	testing.expect_value(t,p.after_escape,1)
+	testing.expect_value(t,p.after_blur,2)
+	testing.expect_value(t,p.cancelled,3)
 	testing.expect(t,p.picked)
 }
