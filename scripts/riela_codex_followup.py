@@ -114,7 +114,7 @@ TASKS = {
     'riela': 'Check the Codex model and reasoning effort forwarding regression test. Exercise Astra 6.3, Sol 6.2 and Terra via the stub executor. Keep gatewayAdapterPreservesCLIExecutionControls and run gatewayAdapterForwardsCodexModelAndEffort for all 15 model/effort pairs (low, medium, high, xhigh, absent) and gatewayAdapterSurfacesCodexFailureAfterForwarding for all three models. Preserve all other providers and never contact paid services from tests.',
 }
 CHECKS = {
-    'rich-lasso': ['mise', 'run', '--jobs', '1', 'verify:rich-lasso', 'test:rich-editor'],
+    'rich-lasso': ['sh', '-ec', 'mise run --jobs 1 verify:rich-lasso && mise run --jobs 1 test:rich-editor'],
     'neko-input': ['mise', 'run', '--jobs', '1', 'test'],
     'bukko-graph-camera': ['sh', '-ec', 'for task in verify:graph-camera test:canvas-window verify:canvas-drag smoke:canvas-window; do mise run --jobs 1 "$task"; done'],
     'gekko-picking': ['mise', 'run', '--jobs', '1', 'verify:picking'],

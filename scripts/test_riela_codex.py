@@ -214,6 +214,20 @@ class CodexProfile(unittest.TestCase):
                 ['odin', 'check', 'tests/pdf_window_api', '-vet'], check=True)
             verify.assert_not_called()
 
+    def test_rich_lasso_runs_distinct_tasks_and_requires_both(self):
+        # A second task name appended to mise run is a positional argument.
+        probe = self.root / "mise"
+        probe.write_text('#!/bin/sh\necho "$@"\ntest "$4" != "$FAIL"\n')
+        probe.chmod(0o755)
+        tasks = ["verify:rich-lasso", "test:rich-editor"]
+        for fail in ("", *tasks):
+            env = dict(os.environ, PATH=str(self.root), FAIL=fail)
+            result = subprocess.run(["/bin/sh", *CHECKS["rich-lasso"][1:]], env=env,
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, not fail)
+            expected = tasks[:1] if fail == tasks[0] else tasks
+            self.assertEqual(result.stdout.splitlines(), ["run --jobs 1 " + t for t in expected])
+
     def test_pdf_window_requires_both_bridge_verdicts_and_native_tests(self):
         program = CHECKS['pdf-window'][-1]
         for verdicts in ((False,), (True, False), (True, True)):
