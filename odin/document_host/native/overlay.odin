@@ -16,6 +16,7 @@ import "core:strings"
 import "core:unicode/utf8"
 
 import host ".."
+import "../../lasso"
 import gpu "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
 
@@ -198,11 +199,14 @@ surface_overlay_prepare :: proc(user: rawptr) -> bool {
 	quads := make([dynamic]gpu.Quad, 0, 64, scratch)
 	// Use the published, clipped text and media targets for previews. Keep
 	// at least half the batch available for the stroke itself.
-	if _, _, polygon := host.overlay_segment(s.host, 1); polygon {
+	_, _, polygon := host.overlay_segment(s.host, 1)
+	if polygon || len(s.picked.text) > 0 {
 		for target in frame.targets {
 			if len(quads) >= OVERLAY_MAX_QUADS/2 {break}
 			b := target.box
-			if !host.overlay_hit(s.host,b) {continue}
+			if polygon {
+				if !host.overlay_hit(s.host,b) {continue}
+			} else if !lasso.selection_marks(&s.picked, target) {continue}
 			w, h := f64(b.x1)-f64(b.x0), f64(b.y1)-f64(b.y0)
 			if w <= 0 || h <= 0 {continue}
 			append(&quads, gpu.Quad{bounds = {f64(b.x0), f64(b.y0), w, h},

@@ -19,13 +19,16 @@ deliver_lasso :: proc(s: ^Surface, event: lasso.Event) {
 	if s.lasso_sink.receive != nil {s.lasso_sink.receive(s.lasso_sink.user, event)}
 	if event.kind == .Emitted {
 		owned := event.selection
+		if s.lasso_copy.write != nil && len(owned.text) > 0 {
+			lasso.selection_take(&s.picked, &owned)
+		}
 		lasso.selection_destroy(&owned)
 	}
 }
 
 @(private)
 cancel_lasso :: proc(s: ^Surface) {
-	if s.lasso_sink.receive == nil {return}
+	if s.lasso_sink.receive == nil && s.lasso_copy.write == nil {return}
 	snap, ok := dh.snapshot(s.host)
 	if ok && snap.stroke.phase != .Idle {
 		surface_key(s, {special = .Escape})
@@ -45,16 +48,26 @@ sample :: proc(x,y: f64) -> (lasso.Point, bool) {
 // pane bounds. Drag and Up retain signed outside samples in logical points.
 @(private)
 viewer_stroke :: proc(s: ^Surface, e: win.Pointer) -> bool {
-	if s.lasso_sink.receive == nil {return false}
+	if s.lasso_sink.receive == nil && s.lasso_copy.write == nil {return false}
 	snap, ok := dh.snapshot(s.host)
 	if !ok {return false}
 	point, valid := sample(e.x, e.y)
 	r: dh.Result
 	if e.kind == .Down {
 		if snap.stroke.phase != .Idle {cancel_lasso(s)}
-		if .Option not_in e.modifiers {return false}
+		if .Option not_in e.modifiers {
+			if len(s.picked.text) > 0 {
+				lasso.selection_destroy(&s.picked)
+				if s.display_window != nil {win.request_display(s.display_window)}
+			}
+			return false
+		}
 		if !valid || e.x < 0 || e.y < 0 || e.x >= f64(s.width) || e.y >= f64(s.height) {return true}
 		if dh.dispatch(s.host, dh.Focus(true)).err != .None {return true}
+		if s.lasso_copy.write != nil {
+			if dh.set_selection16(s.host, {}, false).err != .None {return true}
+			lasso.selection_destroy(&s.picked)
+		}
 		s.has_anchor = false
 		r = dh.lasso_start(s.host, point)
 	} else {
@@ -77,7 +90,7 @@ viewer_stroke :: proc(s: ^Surface, e: win.Pointer) -> bool {
 // is free. A retired token cannot consume the next stroke's retry budget.
 @(private)
 viewer_retry_stroke :: proc(s: ^Surface) -> bool {
-	if s.lasso_sink.receive == nil {return false}
+	if s.lasso_sink.receive == nil && s.lasso_copy.write == nil {return false}
 	snap, ok := dh.snapshot(s.host)
 	if !ok || snap.stroke.phase != .Pending {return false}
 	id := dh.lifetime(s.host)

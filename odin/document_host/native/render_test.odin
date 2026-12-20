@@ -318,7 +318,28 @@ host_text_renders_at_1x_and_2x_with_independent_probes :: proc(t: ^testing.T) {
 				}
 				testing.expectf(t, changed > 150*scale*scale && outside == 0, "scale %d preview changed=%d outside=%d", scale,changed,outside)
 			}
-			testing.expect_value(t, host.dispatch(&h, host.Key_Input{special = .Escape}).err, host.Error.None)
+			s.lasso_copy = {write = proc(_: rawptr, _: string) -> bool {return false}}
+			r := host.lasso_release(&h, {-4, -4})
+			testing.expect_value(t, r.err, host.Error.None)
+			deliver_lasso(&s, r.event)
+			testing.expect_value(t, s.picked.text, "こんにちは")
+			testing.expect_value(t, surface_key(&s, {cmd = true, rune = 'c'}).err, host.Error.Copy_Failed)
+			held, held_ok := render_surface(t, &fixture, &s, 200, 100, scale)
+			if plain_ok && held_ok {
+				// The sentence extends to x=80, beyond the stroke's right edge.
+				changed, next_row := 0, 0
+				for y in 1..<17*scale {
+					for x in 48*scale..<80*scale {
+						k := 4*(y*held.w+x)
+						if held.px[k] != plain.px[k] {changed += 1}
+						k += 4*20*scale*held.w
+						if held.px[k] != plain.px[k] {next_row += 1}
+					}
+				}
+				testing.expectf(t, changed > 150*scale*scale && next_row == 0, "scale %d retained changed=%d next=%d", scale,changed,next_row)
+			}
+			testing.expect_value(t, surface_key(&s, {special = .Escape}).err, host.Error.None)
+			testing.expect(t, len(s.picked.text) == 0)
 		}
 		testing.expect_value(t, surface_detach(&s), Error.None)
 	}

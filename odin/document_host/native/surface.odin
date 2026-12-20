@@ -9,6 +9,7 @@ package document_host_native
 
 import "core:math"
 import dh ".."
+import "../../lasso"
 import rich "../../rich"
 import gpu "../../../vendor/gekko/gpu"
 import text "../../../vendor/gekko/text"
@@ -18,6 +19,9 @@ import rp "../../rich_paint"
 
 Surface :: struct {
 	lasso_sink: Lasso_Sink,
+	// Only run_viewer installs this on a single, immutable text source.
+	lasso_copy: dh.Copy_Sink,
+	picked: lasso.Selection,
 	display_window: ^window.Window, // optional redraw after a native keyboard action
 	host:           ^dh.Host,
 	providers:      Providers,
@@ -349,6 +353,7 @@ surface_destroy :: proc(s: ^Surface) -> Error {
 	if e := surface_detach(s); e != .None {
 		return e
 	}
+	lasso.selection_destroy(&s.picked)
 	layout_destroy(&s.layout)
 	s^ = {}
 	return .None
@@ -443,7 +448,20 @@ surface_key :: proc(s: ^Surface, key: dh.Key_Input) -> dh.Result {
 	if s == nil || !s.ready {
 		return {err = .Uninitialized}
 	}
+	if len(s.picked.text) > 0 && key.cmd && (key.rune == 'c' || key.rune == 'C') {
+		snap, ok := dh.snapshot(s.host)
+		if !ok || !snap.focused {return {}}
+		if !lasso.selection_copy(&s.picked, s.lasso_copy.user, s.lasso_copy.write) {
+			return {consumed = true, err = .Copy_Failed}
+		}
+		return {consumed = true, copied = true, copied_bytes = len(s.picked.text)}
+	}
 	result := dh.dispatch(s.host, key)
+	if len(s.picked.text) > 0 && (key.special == .Escape || result.selection_changed ||
+	   (key.cmd && (key.rune == 'a' || key.rune == 'A'))) {
+		lasso.selection_destroy(&s.picked)
+		result.redraw = true
+	}
 	if s.lasso_sink.receive != nil {deliver_lasso(s, result.event)}
 	if s.display_window != nil && (result.redraw || result.selection_changed) {window.request_display(s.display_window)}
 	return result

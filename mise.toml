@@ -303,7 +303,7 @@ run = [
 ]
 
 [tasks."test:document"]
-depends = ["build:port-raven", "test:document-host-contracts", "test:document-viewer"]
+depends = ["build:port-raven", "test:document-host-contracts", "test:document-viewer", "verify:lasso-copy"]
 run = [
   "odin test odin/document -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/document-test",
   "python odin/document/check.py guards quint-verify",
@@ -1979,3 +1979,17 @@ run = [
   """,
   "RAVEN_RUNNER=odin/history_cursor/replay .raven/raven quint test odin/history_cursor/history.qnt safe 100 60 12345",
 ]
+
+[tasks."verify:lasso-copy"]
+depends = ["build:port-raven"]
+run = '''
+set -eu
+home=$(.raven/raven home)
+d=$(mktemp -d "${home:?}/lasso-copy.XXXXXXXX")
+.raven/raven lean prove odin/lasso/proofs/Retained.lean
+.raven/raven quint check odin/lasso/retained.qnt
+quint test odin/lasso/retained.qnt --backend rust --seed=12345 --out-itf "$d/{test}.itf.json"
+odin build tests/lasso_retained -vet -out:"$d/replay"
+"$d/replay" "$d/retryTest.itf.json"
+RAVEN_RUNNER=tests/lasso_retained .raven/raven quint test odin/lasso/retained.qnt safe 100 60 12345
+'''

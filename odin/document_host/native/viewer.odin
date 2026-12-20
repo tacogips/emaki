@@ -18,6 +18,7 @@ Viewer_Result :: struct {
 Viewer :: struct {
 	h: dh.Host,
 	strokes: Lasso_Sink,
+	lasso_copy: dh.Copy_Sink,
 	s: Surface,
 	tp: text.Painter,
 	w: ^win.Window,
@@ -29,8 +30,10 @@ Viewer :: struct {
 }
 
 // Main-thread, synchronous read-only document. The host owns a copy of
-// the source. An unsettled frame pins that copy and its presentation.
-run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}) -> (out: Viewer_Result) {
+// the source. With retain_lasso and a copy sink, Option-drag selects text
+// until a new selection or Escape. Only a copy command writes to the sink.
+// An unsettled frame pins that copy and its presentation.
+run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false) -> (out: Viewer_Result) {
 	out.safe = true
 	a,err := new(Viewer)
 	if err != nil {return}
@@ -42,6 +45,7 @@ run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sin
 	cfg.key_mode,cfg.installer = .Text_Client,client_installer
 	a.ctx = context
 	a.strokes = strokes
+	if retain_lasso {a.lasso_copy = sink}
 	out.window = win.run(cfg,{init=viewer_init,draw=viewer_draw,close=viewer_close,
 	                          pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
 	                          resize=viewer_resize},a)
@@ -59,6 +63,7 @@ viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> b
 	if surface_init(&a.s,&a.h) != .None {return false}
 	a.attached = true
 	a.s.lasso_sink = a.strokes
+	a.s.lasso_copy = a.lasso_copy
 	if surface_attach(&a.s,r,&a.tp) != .None {return false}
 	if client_attach(rawptr(n.view),&a.s) != .None {return false}
 	a.client = rawptr(n.view)
