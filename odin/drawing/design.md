@@ -13,7 +13,7 @@ runtime behavior, `palette.rs` in that directory for channel conversion,
 intro mentions SVG but defines no exporter. The port covers every type,
 operation and test defined there. Rendering, gestures, SVG, JSON, media
 attachment, Bukko, diagram, CLI and host integration belong elsewhere.
-Production imports only Odin standard packages. Follow the ownership and
+Production uses the pure history_cursor.seek operation and Odin standard packages. Follow the ownership and
 color conventions of `../rich/rich.odin` without importing rich.
 
 ## Frozen public API

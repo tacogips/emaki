@@ -136,3 +136,21 @@ in application code, native shims, tests and benchmarks. Every match fails
 the build. Use Gekko diagnostics for offscreen targets and readback.
 The lexical scan complements the Odin dependency checks in
 `mise run verify:packages`. Neither check detects every indirect native call.
+
+## Shared edit positions
+
+Use `history_cursor.seek` to plan an undo or redo of a linear edit sequence
+with a cursor between entries. Drawing retains ownership of shape buffers.
+Only publish the next cursor after applying the edit. A no-op or cancelled
+gesture leaves the redo suffix intact.
+
+For a fixed number of self-contained, freely copyable snapshots, use
+`history_cursor.Ring` as in Nodetto. Record the prior value once per commit.
+The ring overwrites the oldest entry without moving retained documents.
+Never store a resource that needs destruction in this ring. Text history
+owns strings and tracks byte budgets. Diagram sessions own revision regions.
+Keep those policies and store acknowledgements in their respective owners.
+
+Run `mise run verify:history-cursor` for the Lean index proofs and Quint
+replay of both stacks. `mise run test:drawing` also compares real drawings
+and histories against Rust.

@@ -22,6 +22,7 @@
 // the list and the entries; they are never cloned for history.
 package drawing
 
+import history "../history_cursor"
 import "base:runtime"
 import "core:math"
 import "core:slice"
@@ -878,10 +879,11 @@ swap_list :: proc "contextless" (s: ^Store, e: ^Edit) {
 
 undo :: proc(c: ^Canvas_Doc) -> bool {
 	s := &c.store
-	if s.cursor == 0 {
+	index, next, ok := history.seek(s.cursor, s.edit_count, .Undo)
+	if !ok {
 		return false
 	}
-	e := &s.edits[s.cursor - 1]
+	e := &s.edits[index]
 	switch e.kind {
 	case .Add:
 		e.shape = list_remove(s, e.index)
@@ -893,16 +895,17 @@ undo :: proc(c: ^Canvas_Doc) -> bool {
 	case .Clear:
 		swap_list(s, e)
 	}
-	s.cursor -= 1
+	s.cursor = next
 	return true
 }
 
 redo :: proc(c: ^Canvas_Doc) -> bool {
 	s := &c.store
-	if s.cursor == s.edit_count {
+	index, next, ok := history.seek(s.cursor, s.edit_count, .Redo)
+	if !ok {
 		return false
 	}
-	e := &s.edits[s.cursor]
+	e := &s.edits[index]
 	switch e.kind {
 	case .Add:
 		list_insert(s, e.index, e.shape)
@@ -914,6 +917,6 @@ redo :: proc(c: ^Canvas_Doc) -> bool {
 	case .Clear:
 		swap_list(s, e)
 	}
-	s.cursor += 1
+	s.cursor = next
 	return true
 }

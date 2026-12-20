@@ -698,7 +698,7 @@ description = "Compare canvas histories, hit tests and camera transforms with Ru
 run = "python -B tests/drawing_oracle/check.py"
 
 [tasks."test:drawing"]
-depends = ["parity:drawing", "build:port-raven"]
+depends = ["parity:drawing", "verify:history-cursor", "build:port-raven"]
 run = [
   "odin test odin/drawing -debug -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-debug",
   "odin test odin/drawing -o:speed -vet -define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true -out:.raven/drawing-speed",
@@ -1964,3 +1964,18 @@ for field in ('bx', 'ny'):
 PY
 RAVEN_RUNNER=odin/diagram/camera_replay .raven/raven quint test odin/diagram/camera.qnt safe 100 60 12345
 '''
+
+[tasks."verify:history-cursor"]
+depends = ["build:port-raven"]
+run = [
+  ".raven/raven lean prove odin/history_cursor/Cursor.lean",
+  ".raven/raven quint check odin/history_cursor/history.qnt",
+  """
+  set -eu
+  dir=$(mktemp -d "$(.raven/raven home)/history.XXXXXXXX")
+  quint test odin/history_cursor/history.qnt --backend rust --seed=12345 --out-itf "$dir/{test}.itf.json"
+  odin build odin/history_cursor/replay -vet -out:"$dir/replay"
+  python -B odin/history_cursor/check_wrap.py "$dir"
+  """,
+  "RAVEN_RUNNER=odin/history_cursor/replay .raven/raven quint test odin/history_cursor/history.qnt safe 100 60 12345",
+]
