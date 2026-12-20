@@ -477,6 +477,11 @@ session_quarantine_painter_retained :: proc(t: ^testing.T) {
 	h.up = {.Painter, .Text_Painter}
 	f.p.adapters = 1 // run_window_impl pin, retained on quarantine
 	f.p.reading = true
+	host_quiesce(&h, .Requested)
+	host_quiesce(&h, .Native_Closed)
+	testing.expect(t, h.quiesced && sess.frozen && sess.close_hooks == 0)
+	testing.expect_value(t, sess.close_reason, window.Reason.Requested)
+	testing.expect(t, h.tp.ready && .Painter in h.up && .Text_Painter in h.up)
 	host_close(nil, &h, {}, .Requested)
 	// Dependent storage retained: the text painter was not destroyed
 	// (gtext.painter_destroy would have zeroed it) and neither up bit

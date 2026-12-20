@@ -46,7 +46,7 @@ run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sin
 	a.ctx = context
 	a.strokes = strokes
 	if retain_lasso {a.lasso_copy = sink}
-	out.window = win.run(cfg,{init=viewer_init,draw=viewer_draw,close=viewer_close,
+	out.window = win.run(cfg,{init=viewer_init,draw=viewer_draw,quiesce=viewer_quiesce,close=viewer_close,
 	                          pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
 	                          resize=viewer_resize},a)
 	out.safe = !a.attached && !a.paint
@@ -109,16 +109,25 @@ viewer_draw :: proc(w:^win.Window,user:rawptr,f:win.Frame) -> bool {
 	return status == .None
 }
 
+// Finish input while host state is live, even when a submitted Metal frame
+// has not completed yet. Release the frame and painter only from close.
+@(private)
+viewer_quiesce :: proc(user:rawptr,reason:win.Reason) {
+	a := (^Viewer)(user)
+	if a.timer != nil {a.timer->invalidate();a.timer->release();a.timer = nil}
+	if a.attached {
+		a.s.display_window = nil
+		cancel_lasso(&a.s)
+	}
+}
+
 @(private)
 viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
 	a := (^Viewer)(user)
 	a.closed = true
-	if a.timer != nil {a.timer->invalidate();a.timer->release();a.timer = nil}
 	if a.block != nil {a.block->release()}
 	if a.client != nil {client_detach(a.client)}
 	if a.attached {
-		a.s.display_window = nil
-		cancel_lasso(&a.s)
 		if a.s.draw.sequence != 0 && surface_poll_window(&a.s,win.gpu_snapshot(w)) != .None {a.failed = true}
 		if a.s.draw.sequence != 0 || surface_destroy(&a.s) != .None {return}
 		a.attached = false

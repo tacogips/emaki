@@ -74,6 +74,7 @@ Up_Item :: enum u8 {
 @(private)
 Host :: struct {
 	layer: Window_Layer,
+	quiesced: bool,
 	frame_debt: rp.Frame_Handle,
 	token_debt: rp.Token,
 	offscreen: bool,
@@ -161,6 +162,7 @@ run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_k
 		scroll  = host_scroll,
 		focus   = host_focus,
 		draw    = host_draw,
+		quiesce = host_quiesce,
 		close   = host_close,
 	}
 	if read_key != nil {
@@ -804,26 +806,35 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 	return true
 }
 
-host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
+host_quiesce :: proc(user: rawptr, reason: window.Reason) {
 	h := (^Host)(user)
-	NS.scoped_autoreleasepool()
+	if h.quiesced {return}
+	h.quiesced = true
+	timer_invalidate(h)
+	// The event loop has unwound. Stop producers without releasing any
+	// resources that a submitted command can still reference.
 	if h.session != nil {
-		// Freeze progress first; no close-time credit is ever granted here.
 		h.session.frozen = true
-		h.session.close_hooks += 1
 		h.session.close_reason = reason
 		if reason == .Native_Closed && !h.session.state.closed {
 			session_latch_at(h.session, .Interrupted, "close_native")
 		}
 	}
 	if .Layer in h.up {h.layer.freeze(h.layer.user)}
+}
+
+@(private)
+host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reason: window.Reason) {
+	h := (^Host)(user)
+	NS.scoped_autoreleasepool()
+	host_quiesce(user, reason) // also covers direct teardown of a partial host
+	if h.session != nil {h.session.close_hooks += 1}
 	if h.panel != nil && h.panel.media_attached && h.panel.media_observer.closing != nil {
 		h.panel.busy += 1
 		h.panel.media_observer.closing(h.panel.media_observer.user)
 		h.panel.busy -= 1
 	}
 	frames_close(&h.frames)
-	timer_invalidate(h)
 	// Detach the session from the view before anything it references goes away. The bridge is
 	// independent of GPU state: destroy it as soon as it is detached (also after a failed
 	// attach, where init stopped between bridge_init and attach).
