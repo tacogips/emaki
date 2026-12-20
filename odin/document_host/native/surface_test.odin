@@ -409,6 +409,10 @@ surface_typed_providers_fallback_outline_and_poisoning :: proc(t: ^testing.T) {
 	fwd_text, _ := host.selected_text(&h)
 	testing.expect_value(t, fwd_text, "a￼b￼")
 
+	released := surface_pointer(&s,host.Pointer_Phase.Up,15,slot1.y + 5)
+	held,_ := host.selected_text(&h)
+	testing.expect(t,released.consumed && !s.has_anchor && held == fwd_text && len(held) > 0)
+
 	// Restore the video-only selection used by the provider and clip probes.
 	testing.expect_value(t, host.set_selection16(&h, {location = 3, length = 1}, false).err, host.Error.None)
 	_, refresh_err = surface_prepare_published(&s)
