@@ -290,3 +290,25 @@ code_vim_format :: proc(t: ^testing.T) {
 	testing.expect(t,sw.host_key(h,{code=15,mods={.Control}},now+1))
 	testing.expect_value(t,ed.engine_text(e),formatted)
 }
+
+@(test)
+workspace_board_is_exclusive :: proc(t: ^testing.T) {
+	ws: Workspace
+	b := Pane_Box{ws=&ws}
+	native := workspace_clipboard(&b)
+	testing.expect(t,native.read == rich_clip_read && native.write == rich_clip_write)
+	for mask in 0..<4 {
+		board := re.Clipboard{user=&ws}
+		if mask & 1 != 0 {board.read = proc(_:rawptr) -> (string,bool,bool) {return "",false,false}}
+		if mask & 2 != 0 {board.write = proc(_:rawptr,_:string) -> bool {return false}}
+		ws.cfg.clipboard = board
+		for kind in ([2]Kind{.Code,.Rich}) {
+			b.kind = kind
+			got := workspace_clipboard(&b)
+			testing.expect(t,got.user == board.user && got.read == board.read && got.write == board.write)
+		}
+	}
+	b.ws = nil
+	detached := workspace_clipboard(&b)
+	testing.expect(t,detached.read == nil && detached.write == nil)
+}

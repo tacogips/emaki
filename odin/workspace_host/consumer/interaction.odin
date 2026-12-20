@@ -14,6 +14,7 @@ import dg "emaki:diagram"
 import win "../../../vendor/gekko/window"
 
 Smoke :: struct {
+	board: Clipboard_Probe,
 	start: u64,
 	index: int,
 	entered, complete: bool,

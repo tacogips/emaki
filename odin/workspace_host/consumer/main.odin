@@ -40,7 +40,9 @@ run :: proc(args: []string) -> int {
 	}
 	smoke: Smoke
 	ws: host.Workspace
-	if e := host.init(&ws, {requested_title=opts.focus,user=&smoke}, specs[:]); e != .None {
+	cfg := host.Config{requested_title=opts.focus,user=&smoke}
+	if opts.mode == .Smoke {cfg.clipboard = probe_board(&smoke.board)}
+	if e := host.init(&ws, cfg, specs[:]); e != .None {
 		fmt.eprintfln("workspace initialization failed: %v", e)
 		return 1
 	}

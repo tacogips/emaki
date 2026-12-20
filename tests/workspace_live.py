@@ -62,6 +62,9 @@ def verify(stdout, stderr):
     expected.insert(1, b"workspace Document recovered repeated Down and lost primary with controller-only Up")
     expected.insert(-1, b"workspace Diagram Space Up passed immediate, deferred, unmatched forwarding, nested duplicate mouse Up and fresh press")
     expected.append(b"workspace retained five panes through pan, blur, resize and focus switches")
+    for pane in (b"Code", b"Rich"):
+        index = expected.index(b"workspace interaction passed for " + pane)
+        expected.insert(index, b"workspace clipboard " + pane + b" rejected cut, copied once, pasted once and restored")
     if reports != expected:
         raise ValueError(f"unexpected workspace interaction reports {reports!r}")
 

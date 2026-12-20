@@ -8,6 +8,7 @@ package emaki_workspace_host
 import "base:runtime"
 import "core:strings"
 import strip "../strip"
+import re "../rich_editor"
 import carousel "../strip_controller"
 import sw "../strip_window"
 import hl "../highlight"
@@ -79,6 +80,9 @@ Observer :: struct {
 }
 
 Config :: struct {
+	// Borrow user until destroy. Only an omitted board selects AppKit.
+	// Missing operations on an explicit board remain unavailable.
+	clipboard: Maybe(re.Clipboard),
 	requested_title: string, // exact case-sensitive; unknown falls back to first live row
 	observer:        Observer,
 	// Consumer command map: Cmd+<digit> (1-based digit) returns that pane

@@ -40,6 +40,7 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 			return false,win.send_synthetic_key(w,.Down,7,"x")
 		case 1:
 			if len(ed.engine_text(&b.eng)) != len(ws.specs[s.index].code_text)+1 {return false,false}
+			if !probe_clipboard(ws,s,b) {return false,false}
 			// Verify the installed AppKit equivalent handler, including layout
 			// decoding and the Shift modifier, without touching the pasteboard.
 			if !send_equivalent(ws,0,"a") || !win.send_synthetic_key(w,.Down,18,"1   ") ||
@@ -85,7 +86,7 @@ live_action :: proc(ws: ^host.Workspace, s: ^Smoke, now: u64) -> (done,ok: bool)
 		}
 	case .Rich:
 		if s.action == 0 {return false,exercise_text_client(ws,b,now)}
-		return true,!host.composing(ws) && re.state(&b.panel).content.text == ws.specs[s.index].rich_text
+		return true,!host.composing(ws) && re.state(&b.panel).content.text == ws.specs[s.index].rich_text && probe_clipboard(ws,s,b)
 	case .Draw:
 		switch s.action {
 		case 0:
