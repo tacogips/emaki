@@ -16,6 +16,7 @@ Counting :: struct {
 	count:   int,
 	live:    int,
 	largest: int, // biggest single request seen, refused or not
+	requests: [8]int,
 	mu:      sync.Mutex,
 }
 
@@ -45,6 +46,9 @@ counting_proc :: proc(
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed:
 		c.count += 1
+		if c.count <= len(c.requests) {
+			c.requests[c.count - 1] = size
+		}
 		c.largest = max(c.largest, size)
 		if c.fail_at != 0 && c.count == c.fail_at {
 			return nil, .Out_Of_Memory

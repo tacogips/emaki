@@ -4,6 +4,7 @@ package pdf_source
 import "core:testing"
 import "core:unicode/utf8"
 import page "../page"
+import scalar "../../vendor/odin-pdf/scalar"
 
 // UTF-16 units of a UTF-8 string, built independently of the production decoder.
 units_of :: proc(s: string, allocator := context.allocator) -> []u16 {
@@ -72,9 +73,13 @@ decode_builds_exact_boundaries :: proc(t: ^testing.T) {
 decode_rejects_isolated_surrogates :: proc(t: ^testing.T) {
 	bad := [][]u16{{0xD800}, {0xDC00}, {0x61, 0xD800, 0x62}, {0xDC00, 0xD800}, {0xD800, 0xD800, 0xDC00}}
 	for units in bad {
-		_, ok, res := utf16_decode(units, context.allocator)
+		counting: Counting
+		allocator := counting_make(&counting, 0)
+		_, ok, res := utf16_decode(units, allocator)
 		testing.expect(t, !ok)
 		testing.expect_value(t, res, page.Resource_Error.None)
+		testing.expect_value(t, counting.count, 0)
+		testing.expect_value(t, counting.live, 0)
 	}
 	empty, ok, res := utf16_decode(nil, context.allocator)
 	defer decoded_destroy(&empty, context.allocator)
@@ -82,6 +87,20 @@ decode_rejects_isolated_surrogates :: proc(t: ^testing.T) {
 	testing.expect_value(t, res, page.Resource_Error.None)
 	testing.expect_value(t, len(empty.text), 0)
 	testing.expect_value(t, len(empty.boundaries), 1)
+}
+
+@(test)
+decode_requests_exact_storage :: proc(t: ^testing.T) {
+	units := []u16{0x41, 0xd83d, 0xde00, 0x65e5, 0x672c}
+	counting: Counting
+	allocator := counting_make(&counting, 0)
+	d, ok, res := utf16_decode(units, allocator)
+	testing.expect(t, ok && res == .None)
+	testing.expect_value(t, counting.count, 2)
+	testing.expect_value(t, counting.requests[0], 5 * size_of(Boundary))
+	testing.expect_value(t, counting.requests[1], 11)
+	decoded_destroy(&d, allocator)
+	testing.expect_value(t, counting.live, 0)
 }
 
 @(test)
@@ -184,4 +203,59 @@ trim_and_hash_helpers :: proc(t: ^testing.T) {
 	testing.expect_value(t, fnv1a_64([]u8{'a'}), u64(0xaf63dc4c8601ec8c))
 	testing.expect_value(t, fnv1a_64(transmute([]u8)string("foobar")), u64(0x85944171f73967e8))
 	testing.expect(t, fnv1a_64([]u8{1, 2, 3}) != fnv1a_64([]u8{1, 2, 4}))
+}
+
+@(test)
+scalar_public_prefix_limits :: proc(t: ^testing.T) {
+ units := []u16{0x41, 0xd83d, 0xde00, 0x65e5, 0x672c}
+ expected := []u8{0x41, 0xf0, 0x9f, 0x98, 0x80, 0xe6, 0x97, 0xa5, 0xe6, 0x9c, 0xac}
+ widths := []int{0, 1, 5, 8, 11}
+ unit_counts := []int{0, 1, 3, 4, 5}
+ for capacity in 0 ..= 12 {
+  for budget in 0 ..= 12 {
+   buf: [14]u8
+   for &b in buf { b = 0xaa }
+   state, status := scalar.take_utf8(units, .Strict, u64(budget), buf[1:1+capacity])
+   index := 0
+   for i in 0 ..< len(widths) {
+    if widths[i] <= capacity && widths[i] <= budget { index = i }
+   }
+   testing.expect_value(t, state.bytes, widths[index])
+   testing.expect_value(t, state.units, unit_counts[index])
+   testing.expect_value(t, state.remaining, u64(budget - widths[index]))
+   if index == 4 { testing.expect_value(t, status, scalar.Step_Status.Complete) } else { testing.expect_value(t, status, scalar.Step_Status.Cut) }
+   for i in 0 ..< len(buf) {
+    want: u8 = 0xaa
+    if i > 0 && i <= widths[index] { want = expected[i-1] }
+    testing.expect_value(t, buf[i], want)
+   }
+  }
+ }
+ for bad in ([][]u16{{0x41, 0xd800}, {0x41, 0xdc00}}) {
+  buf: [1]u8
+  state, status := scalar.take_utf8(bad, .Strict, 1, buf[:])
+  testing.expect_value(t, state.units, 1)
+  testing.expect_value(t, status, scalar.Step_Status.Invalid)
+ }
+}
+
+@(test)
+decode_independent_japanese_prefix :: proc(t: ^testing.T) {
+ units := []u16{0x41, 0xd83d, 0xde00, 0x65e5, 0x672c}
+ n, bytes, valid := utf16_scan(units)
+ testing.expect(t, valid && n == 4 && bytes == 11)
+ d, ok, res := utf16_decode(units, context.allocator)
+ defer decoded_destroy(&d, context.allocator)
+ testing.expect(t, ok && res == .None)
+ testing.expect_value(t, d.text, "\x41\xf0\x9f\x98\x80\xe6\x97\xa5\xe6\x9c\xac")
+ expected := []Boundary{{0,0}, {1,1}, {5,3}, {8,4}, {11,5}}
+ for i in 0 ..< len(expected) { testing.expect_value(t, d.boundaries[i], expected[i]) }
+ _, found := boundary_of_unit(d.boundaries, 2)
+ testing.expect(t, !found)
+ _, found = boundary_of_byte(d.boundaries, 3)
+ testing.expect(t, !found)
+ ranges, err := utf16_match_ranges(d, "日本", context.allocator)
+ defer delete(ranges)
+ testing.expect(t, err == .None && len(ranges) == 1)
+ if len(ranges) == 1 { testing.expect_value(t, ranges[0], Unit_Range{3,5}) }
 }

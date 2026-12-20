@@ -8,6 +8,7 @@ import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
 import page "../page"
+import scalar "../../vendor/odin-pdf/scalar"
 
 // Prefix counts at one scalar boundary: bytes of UTF-8 and units of UTF-16 before it.
 Boundary :: struct {
@@ -32,29 +33,13 @@ decoded_destroy :: proc(d: ^Decoded, allocator: runtime.Allocator) {
 utf16_scan :: proc(units: []u16) -> (scalars, bytes: int, ok: bool) {
 	i := 0
 	for i < len(units) {
-		u := units[i]
-		switch {
-		case u < 0xD800 || u > 0xDFFF:
-			scalars += 1
-			switch {
-			case u < 0x80:
-				bytes += 1
-			case u < 0x800:
-				bytes += 2
-			case:
-				bytes += 3
-			}
-			i += 1
-		case u >= 0xD800 && u <= 0xDBFF:
-			if i + 1 >= len(units) || units[i + 1] < 0xDC00 || units[i + 1] > 0xDFFF {
-				return 0, 0, false
-			}
-			scalars += 1
-			bytes += 4
-			i += 2
-		case:
+		item := scalar.next(units[i:], .Strict)
+		if item.status != .Scalar {
 			return 0, 0, false
 		}
+		scalars += 1
+		bytes += item.width
+		i += item.units
 	}
 	return scalars, bytes, true
 }
@@ -78,25 +63,24 @@ utf16_decode :: proc(units: []u16, allocator: runtime.Allocator) -> (d: Decoded,
 		delete(bmap, allocator)
 		return {}, false, page.resource_from_alloc(berr)
 	}
-	i, o, s := 0, 0, 0
-	for i < len(units) {
-		bmap[s] = Boundary{o, i}
-		s += 1
-		u := units[i]
-		r: rune
-		if u >= 0xD800 && u <= 0xDBFF {
-			r = rune(0x10000 + ((int(u) - 0xD800) << 10) + (int(units[i + 1]) - 0xDC00))
-			i += 2
-		} else {
-			r = rune(u)
-			i += 1
+	state := scalar.State{remaining = u64(nbytes)}
+	s := 0
+	bmap[0] = Boundary{0, 0}
+	complete := false
+	for {
+		next, status := scalar.step_utf8(units, .Strict, buf, state)
+		state = next
+		if status == .Complete {
+			complete = true
+			break
 		}
-		enc, width := utf8.encode_rune(r)
-		copy(buf[o:o + width], enc[:width])
-		o += width
+		if status != .Advanced || s >= scalars {
+			break
+		}
+		s += 1
+		bmap[s] = Boundary{state.bytes, state.units}
 	}
-	bmap[s] = Boundary{o, i}
-	if s != scalars || o != nbytes || i != len(units) {
+	if !complete || s != scalars || state.bytes != nbytes || state.units != len(units) || state.remaining != 0 {
 		delete(bmap, allocator)
 		delete(buf, allocator)
 		return {}, false, .None
