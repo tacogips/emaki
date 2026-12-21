@@ -266,9 +266,27 @@ string_escapes_round_trip :: proc(t: ^testing.T) {
 	testing.expect_value(t, pr.doc.doc.id, "\U00010000\U0010FFFF")
 	parse_result_destroy(&pr)
 
-	for bad in ([]string{`"\ud800"`, `"\udc00"`, `"\ud800\u0041"`, `"\udc00\ud800"`, `"\u12"`, `"\u12g4"`, `"\x"`, `"abc`, "\"a\tb\"", `"\ud800\`}) {
-		expect_parse_error(t, fmt.tprintf(`{"k":"doc","v":1,"id":%s,"title":"t"}`, bad), .Syntax, 1, "")
+	ID_PREFIX :: `{"k":"doc","v":1,"id":`
+	ID_SUFFIX :: `,"title":"t"}`
+	{
+		// valid sibling through the identical formatting path
+		good := fmt.tprintf("%s%s%s", ID_PREFIX, `"aé\n"`, ID_SUFFIX)
+		testing.expect_value(t, good, `{"k":"doc","v":1,"id":"aé\n","title":"t"}`)
+		parse_doc_jsonl(good, &pr, context.allocator)
+		testing.expect(t, pr.ok, "valid sibling parses")
+		testing.expect_value(t, pr.doc.doc.id, "aé\n")
+		parse_result_destroy(&pr)
 	}
+	for bad in([]string{`"\ud800"`, `"\udc00"`, `"\ud800\u0041"`, `"\udc00\ud800"`, `"\u12"`, `"\u12g4"`, `"\x"`, `"abc`, "\"a\tb\"", `"\ud800\`}) {
+		// JSON braces never appear in a format string (Odin fmt parses `{`): prefix, the id
+		// string under test and suffix are all %s arguments.
+		bad_line := fmt.tprintf("%s%s%s", ID_PREFIX, bad, ID_SUFFIX)
+		// exact bytes carry the designated id string, never a format error marker
+		testing.expect_value(t, bad_line, cat(ID_PREFIX, bad, ID_SUFFIX))
+		testing.expect_value(t, len(bad_line), len(ID_PREFIX) + len(bad) + len(ID_SUFFIX))
+		expect_parse_error(t, bad_line, .Syntax, 1, "")
+	}
+	free_all(context.temp_allocator)
 	// the same escapes in keys
 	expect_parse_error(t, `{"k":"doc","v":1,"id":"d","title":"t","\ud800":1}`, .Syntax, 1, "")
 }
