@@ -311,3 +311,7 @@ new tests (`before` and the `lim` proc literal), `expect_error`/`expect_ok` sign
 a `Limits` argument in `support_test.odin`, the exact-directory-set assertions in `check.py`,
 and the new tracker lines the consumer and replay must print. Reproduce with
 `mise run build:port-raven`, then `mise exec -- python -B odin/markup/check.py`.
+
+## Integrated typeset mapping
+
+The pinned Typst provider tests in `odin/typeset/process_test.odin` parse the original fixtures under `tests/typeset/fixtures` with this package and render them with the real compiler. They check requests on lines 0, 2, 4, 8 and 13, decoded page dimensions, pixel colors, fallback text and zero launches for rejected input. They need the compiler named in the typeset check configuration. No reviewer verdict covers this path, so the rows in `ODIN-PARITY.md` stay open.

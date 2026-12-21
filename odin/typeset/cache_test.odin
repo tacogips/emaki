@@ -272,3 +272,66 @@ an_attached_duplicate_joins_the_single_flight :: proc(t: ^testing.T) {
 	m.result_destroy(&warm)
 	expect_clean(t, &cfg, before)
 }
+
+Fixture_Case :: struct {
+	name:   string,
+	format: m.Format,
+}
+
+@(test)
+original_fixtures_render_identically_direct_cold_and_warm :: proc(t: ^testing.T) {
+	cfg, ok := real_config(t)
+	if !ok {
+		return
+	}
+	cache, cok := new_cache(t)
+	if !cok {
+		return
+	}
+	defer mc.destroy(&cache)
+	cases := [?]Fixture_Case{{"drawing_absolute.dj", .Djot}, {"standalone.typ", .Typst}, {"standalone.tex", .Latex}}
+	before := stats_snapshot()
+	for c in cases {
+		doc, text, pok := parse_fixture(t, c.name, c.format)
+		if !pok {
+			continue
+		}
+		defer delete(text)
+		defer m.destroy(&doc)
+		d := direct(&cfg, &doc, 0)
+		defer m.result_destroy(&d.res)
+		dv := m.view(&d.res)
+		testing.expectf(t, dv.status == .Pages && len(dv.pages) >= 1, "%s direct", c.name)
+		if dv.status != .Pages || len(dv.pages) == 0 {
+			continue
+		}
+		mark := stats_snapshot()
+		cold, cf, ci := cached(&cfg, &cache, &doc, 0)
+		defer m.result_destroy(&cold)
+		warm, wf, wi := cached(&cfg, &cache, &doc, 0)
+		defer m.result_destroy(&warm)
+		testing.expect_value(t, cf, mc.Failure.None)
+		testing.expect_value(t, wf, mc.Failure.None)
+		testing.expect_value(t, ci.launched, true)
+		testing.expect_value(t, wi.launched, false)
+		testing.expect_value(t, stats_delta(mark, stats_snapshot()).launches, u64(1))
+		cv, wv := m.view(&cold), m.view(&warm)
+		testing.expect_value(t, cv.status, dv.status)
+		testing.expect_value(t, wv.status, dv.status)
+		testing.expect_value(t, cv.text, dv.text)
+		testing.expect_value(t, wv.text, dv.text)
+		testing.expect_value(t, len(cv.pages), len(dv.pages))
+		testing.expect_value(t, len(wv.pages), len(dv.pages))
+		if len(cv.pages) == len(dv.pages) && len(wv.pages) == len(dv.pages) {
+			for i in 0 ..< len(dv.pages) {
+				testing.expect_value(t, cv.pages[i].width, dv.pages[i].width)
+				testing.expect_value(t, cv.pages[i].height, dv.pages[i].height)
+				testing.expect_value(t, wv.pages[i].width, dv.pages[i].width)
+				testing.expect_value(t, wv.pages[i].height, dv.pages[i].height)
+				testing.expectf(t, string(cv.pages[i].png) == string(dv.pages[i].png), "%s cold page %d bytes", c.name, i)
+				testing.expectf(t, string(wv.pages[i].png) == string(dv.pages[i].png), "%s warm page %d bytes", c.name, i)
+			}
+		}
+	}
+	expect_clean(t, &cfg, before)
+}

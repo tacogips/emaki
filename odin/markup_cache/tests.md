@@ -511,3 +511,7 @@ directory, preserving complete logs and final exit statuses; the three new
 tests run under the package debug, speed and TSan suites. All results for
 this revision remain pending. Synthetic providers establish no Typst or
 LaTeX engine parity.
+
+## Integrated typeset mapping
+
+The tests in `odin/typeset/cache_test.odin` drive this cache with the real Typst provider. They check one launch for cold, warm and moved anchor renders, reuse of rejected results, no retention of a launch failure, a new launch after a generation change or invalidation, no admission after cancellation, a joined duplicate and results that outlive the document and cache. The joined duplicate starts after a 250 ms delay, so it is not a deterministic rendezvous. Eviction by count and bytes with real pages, per syntax negative keys and the Rust panic release case have no integrated evidence. The older `review.md` records a rejection and no later verdict exists. The test `original_fixtures_render_identically_direct_cold_and_warm` compares direct, cold and warm renders of the absolute drawing, standalone Typst and standalone LaTeX fixtures by status, page count, dimensions, PNG bytes and fallback text, with a single launch per fixture.

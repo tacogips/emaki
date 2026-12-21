@@ -503,6 +503,13 @@ asset_discovery_and_ordinary_structure_are_unchanged :: proc(t: ^testing.T) {
 	if iok {
 		defer m.destroy(&image_doc)
 		testing.expect_value(t, len(m.image_targets(&image_doc)), 1)
+		bs := m.blocks(&image_doc)
+		testing.expect_value(t, len(bs), 1)
+		if len(bs) == 1 {
+			testing.expect_value(t, bs[0].kind, m.Kind.Image)
+			testing.expect_value(t, bs[0].target, "photo.png")
+			testing.expect_value(t, bs[0].text, "")
+		}
 	}
 }
 

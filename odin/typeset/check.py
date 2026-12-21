@@ -49,7 +49,7 @@ TESTS_PER_FILE = {
     "grammar_test.odin": 13,
     "core_test.odin": 12,
     "process_test.odin": 20,
-    "cache_test.odin": 4,
+    "cache_test.odin": 5,
     "support_test.odin": 0,
 }
 EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
