@@ -45,16 +45,20 @@ The Rust files compared a Rust function with a Lean executable over seeded rows.
 
 ## Parent file families
 
-The parent file runs six more families against Lean. Only doc has a Lean executable in Odin. The other five are checked as listed and none is claimed as an exact replay of the seeded rows.
+The parent file runs six more families against Lean. Doc has its own Lean executable. The other five share [check.sh](check.sh) through `mise run test:core-oracle`, which is part of `mise run test`. [main.odin](main.odin) prints the rows of the Rust generators with the seed `0x0123456789abcdef`, the same xorshift64 steps and the same order. It calls the production packages and computes no expectation. [Oracle.lean](Oracle.lean) imports the reviewed proofs and answers the same rows with the grammar of `proofs/Main.lean` at the pin. The script builds the driver in debug and in speed and diffs every row of both against Lean. Traces and binaries stay in `.raven/core-oracle`.
 
-| Rust family | Odin production | Check | Gap |
+| Rust family | Odin production | Lean definitions | Rows |
 | --- | --- | --- | --- |
-| format | [format](../../odin/format/) | [check.py](../format_oracle/check.py) against compiled Rust | the Rust alphabet with the object replacement scalar is not a named case |
-| vim | [vim](../../odin/vim/motions.odin) | [check.py](../vim_oracle/check.py) for escape, blur and cursor shape, and `clamp_normal_col` in [vim_test.odin](../../odin/vim/vim_test.odin) | the clamp is native only |
-| diff | [diff](../../odin/diff/) | [check.py](../diff_oracle/check.py) for `align_hunk` and `apply_diff` | none known |
-| rich | [rich](../../odin/rich/) | [check.py](../rich_oracle/check.py) for metrics and span mapping, and the block clamp in [rich_test.odin](../../odin/rich/rich_test.odin) | the block clamp is native only |
-| doc | [document](../../odin/document/) | [check.sh](../document_oracle/check.sh) diffs all 300 rows of the Rust doc fixture against [Oracle.lean](../document_oracle/Oracle.lean) through `mise run test:document`, plus the native `edit_map_pos`, `selection_clamp` and `range_map_through` tests | none known |
-| canvas | [drawing](../../odin/drawing/) | [check.py](../drawing_oracle/check.py) for hit test, camera and zoom | none known |
+| format | [format](../../odin/format/) plain text | `trimTrailingWs` in [Format.lean](../../odin/format/proofs/Format.lean) | 202, two fixed texts and 200 seeded texts over the Rust alphabet with the object replacement scalar |
+| vim | [vim](../../odin/vim/) controller keys, escape, blur and `clamp_normal_col` | `cursorShapeOf`, `handleEscape`, `handleBlur` and `clampNormalCol` in [Vim.lean](../../odin/vim/proofs/Vim.lean) | 206 |
+| diff | [diff](../../odin/diff/) `align_hunk` and `apply_diff` | `alignHunk` and `applyDiff` in [Diff.lean](../../odin/diff/proofs/Diff.lean) | 204 |
+| rich | [rich](../../odin/rich/) `clamp_metrics`, `clamp_block` and `map_span` | `clampW`, `clampH`, `clampAscent`, `clampBlock` and `mapSpan` in [Rich.lean](../../odin/rich/proofs/Rich.lean) | 204 |
+| doc | [document](../../odin/document/) | [check.sh](../document_oracle/check.sh) diffs all 300 rows of the Rust doc fixture against [Oracle.lean](../document_oracle/Oracle.lean) through `mise run test:document` | 300 |
+| canvas | [drawing](../../odin/drawing/) hit test, bounds, camera and zoom | `BBox.fromCorners`, `hitTest` and the camera functions in [Canvas.lean](../../odin/drawing/proofs/Canvas.lean) | 240 |
+
+The script also pins the fixed first row of each generator so a changed seed order fails. The earlier compiled Rust comparisons in `tests/format_oracle`, `tests/vim_oracle`, `tests/diff_oracle`, `tests/rich_oracle` and `tests/drawing_oracle` stay.
+
+The Rust vim case enters replace mode from normal, and the Lean case does the same. The driver therefore compares replace as the shape of the mode and a normal controller. The Rust format case trims the whole text, and its alphabet has no line feed, so the Lean trim of the whole sequence equals the per line trim of production.
 
 ## Known limitations
 
