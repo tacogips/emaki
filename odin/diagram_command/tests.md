@@ -30,3 +30,7 @@ catalog and replay 211 requests in one session per build. Compare parsed
 JSON values for success and error replies. JSON object member order varies
 between serializers. The JSONL and SVG exports inside replies are strings
 and must match exactly. Both Odin optimization modes passed.
+
+## Lean oracle row mapping
+
+`command_test.odin` ports the five tests of `crates/emaki-diagram-core/tests/command_api.rs` under the same names. `math_oracle_test.odin` adds the `diagram_formula` family of `lean_oracle_math.rs`. It runs the 510 generated rows, the 91 sine degrees, the 65 arc tangent slots and 300 xorshift rows against a bisection square root, a separate sine fold and f64 arc tangent. It also checks zero divisors, truncation of negative quotients, the tangent pole and the extreme square roots. The file sits here because this package gate runs it. Nothing in this section was run when it was written.

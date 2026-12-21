@@ -74,3 +74,7 @@ the staleness cases, and were left as they were.
   unconfirmed. If proving fails there, revert to `if_pos`/`if_neg`.
 - `mise.toml` is untouched, so `mise run test` does not know about this package.
   `implementation.md` has a suggested `test:decor` task.
+
+## Lean oracle row mapping
+
+`lean_family_test.odin` covers the decor family of `crates/emaki-core/tests/lean_oracle/hop_decor.rs`. It runs every replace edit and every mark of the Rust text, with and without `min_width`, against `model_map`. It also checks that kept endpoints fall on scalar boundaries of the edited text and that `combine_opacity` over quarter steps equals the exact product. Nothing in this section was run when it was written.

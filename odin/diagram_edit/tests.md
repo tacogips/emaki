@@ -64,3 +64,7 @@ A step passes only if its complete log under `.raven` ends with `exit status: 0`
 - No Rust-oracle comparison was run; the 2600 comparisons come from the in-package seeded oracle only, and only once it compiles.
 - Lean proofs cover the abstract functions, not the native allocator or geometry.
 - The coordinator owns `mise run test`.
+
+## Lean oracle row mapping
+
+`lean_oracle_test.odin` maps the two non-oracle tests of `crates/emaki-diagram-core/tests/lean_oracle.rs`. The first applies two adds and a failing third operation, expects `Invalid_Port` at index 2 on `to.port`, an unchanged document and empty stacks, then resolves `abcdef-o`, misses `abcde` and reports both candidates for `abcdef`. The second removes the ports, then the whole shape from the catalog, edits the unchanged shape, rejects a different missing shape with `Invalid_Shape` at index 0, detaches to the element centre and restores through undo and redo. `oracle_scenarios` in `reducer_test.odin` remains the 260 scenario family. Nothing in this section was run when it was written.

@@ -55,10 +55,14 @@ the referenced suites.
 - [x] `crates/emaki-core/src/vim.rs` → [Odin](odin/vim/) · [tests](tests/vim_oracle/) · [review](odin/vim/review.md)
 - [x] `crates/emaki-core/src/vim/motions.rs` → [Odin](odin/vim/) · [tests](tests/vim_oracle/) · [review](odin/vim/review.md)
 - [ ] `crates/emaki-core/tests/lean_oracle.rs`
-- [ ] `crates/emaki-core/tests/lean_oracle/history_heightmap.rs`
-- [ ] `crates/emaki-core/tests/lean_oracle/hop_decor.rs`
-- [ ] `crates/emaki-core/tests/lean_oracle/stream_lasso.rs`
-- [ ] `crates/emaki-core/tests/lean_oracle/strip.rs`
+- [x] `crates/emaki-core/tests/lean_oracle/history_heightmap.rs` → [Odin](odin/heightmap/) · [history](odin/document/) · [tests](tests/heightmap_oracle/) · [history tests](tests/history_oracle/) · [review](odin/heightmap/review.md) · [history review](odin/document/review.md)
+  - Both families replay the Rust seeds and compare 220 rows each with a Lean executable. The heightmap gate runs under `mise run test:heightmap`. The history gate runs under `mise run test:document`. See [the family map](tests/core_oracle/README.md).
+- [ ] `crates/emaki-core/tests/lean_oracle/hop_decor.rs` → [Odin](odin/decor/) · [tests](odin/decor/lean_family_test.odin) · [review](odin/decor/review.md)
+  - The decor family is covered by every mark and edit case of the Rust text plus the opacity grid. The hop family is open. Rust `assign_labels` gives the first `k - 1` targets one key labels and expands only the last key. Odin `label_layout` gives all targets the same depth. For 30 targets with the 26 key default Rust has 25 one key labels and Odin has none. Closing the row needs a decision in the hop design and a change to `odin/hop/labels.odin`, its proof and its replay.
+- [x] `crates/emaki-core/tests/lean_oracle/stream_lasso.rs` → [stream](odin/stream/) · [lasso](odin/lasso/) · [stream tests](tests/stream_oracle/) · [lasso tests](tests/lasso_oracle/) · [stream review](odin/stream/review.md) · [lasso review](odin/lasso/review-r2.md)
+  - Stream compares every action of the Rust family against compiled Rust and the lasso sentence spans run over all boundary pairs of the Rust text. The `filter_hits_with` predicate hook has no Odin counterpart. See [the family map](tests/core_oracle/README.md).
+- [x] `crates/emaki-core/tests/lean_oracle/strip.rs` → [Odin](odin/strip/) · [Rust comparison](tests/strip_oracle/) · [tests](odin/strip/tests-r2.md) · [review](odin/strip/review-r2.md)
+  - Typed commands replace the raw opcode lines, so unknown opcodes and malformed lines have no Odin counterpart. See [the family map](tests/core_oracle/README.md).
 
 ## crates/emaki-diagram-core
 
@@ -76,9 +80,11 @@ the referenced suites.
 - [x] `crates/emaki-diagram-core/src/shape.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md) · [diagram_catalog](odin/diagram_catalog/) · [tests and review](odin/diagram_catalog/review.md)
 - [x] `crates/emaki-diagram-core/src/spatial.rs` → [diagram](odin/diagram/) · [tests and review](odin/diagram/review.md)
 - [x] `crates/emaki-diagram-core/src/svg.rs` → [diagram_svg](odin/diagram_svg/) · [tests and review](odin/diagram_svg/review.md)
-- [ ] `crates/emaki-diagram-core/tests/command_api.rs`
-- [ ] `crates/emaki-diagram-core/tests/lean_oracle.rs`
-- [ ] `crates/emaki-diagram-core/tests/lean_oracle_math.rs`
+- [x] `crates/emaki-diagram-core/tests/command_api.rs` → [diagram_command](odin/diagram_command/) · [tests](odin/diagram_command/command_test.odin) · [review](odin/diagram_command/review.md)
+- [x] `crates/emaki-diagram-core/tests/lean_oracle.rs` → [diagram_edit](odin/diagram_edit/) · [tests](odin/diagram_edit/lean_oracle_test.odin) · [review](odin/diagram_edit/review.md)
+  - The Lean wire dump is replaced by assertions on the document and history after each step of the 260 scenarios. See [the family map](tests/core_oracle/README.md).
+- [x] `crates/emaki-diagram-core/tests/lean_oracle_math.rs` → [diagram](odin/diagram/) · [tests](odin/diagram/oracle_test.odin) · [formula tests](odin/diagram_command/math_oracle_test.odin) · [review](odin/diagram/review.md)
+  - The formula tests share the sine quarter table with the code under test. The table is compared with f64 sine in `odin/diagram/diagram_test.odin`.
 
 ## crates/emaki-gpui
 

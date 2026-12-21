@@ -49,3 +49,7 @@ check of the current files, not a test result.
   behavior is unchanged.
 * Not checked: Lean elaboration of `target_contains_le`, and whether the
   replay `else` branch matches the Quint trace fixtures.
+
+## Lean oracle row mapping
+
+`lean_family_test.odin` holds the two fixed cases that `crates/emaki-core/tests/lean_oracle/strip.rs` asserts directly. They are the overview round trip ending with focus 2, camera 600 and visible columns 1 and 2, and the close, insert and close sequence on an empty strip. The random sequences of that Rust test map to the 4480 transitions of `tests/strip_oracle`. Unknown opcodes and malformed lines have no counterpart because Odin commands are typed. Nothing in this section was run when it was written.

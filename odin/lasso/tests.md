@@ -92,3 +92,7 @@ task definitions there.
 * Variant shifts keep every coordinate inside i32, so the test does not itself
   reach `D` = 2^32-1 differences between samples. `limit_corner_polygons_touch_exactly`
   and `full_i32_range_does_not_wrap` do.
+
+## Lean oracle row mapping
+
+`lean_family_test.odin` runs all 28 boundary pairs of the Rust text used by the lasso family of `crates/emaki-core/tests/lean_oracle/stream_lasso.rs` against hand derived scalar spans. The predicate injection of `filter_hits_with` has no Odin counterpart. Nothing in this section was run when it was written.
