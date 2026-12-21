@@ -293,13 +293,32 @@ pick_family :: proc(names: []string, a: A) -> (int, Error) {
 // native_fonts_init resolves the family list of the style (first name, else the
 // system UI face) and creates the base font. `a` must outlive nf.
 @(private)
-native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A) -> Error {
+native_fonts_init :: proc(nf: ^Native_Fonts, spec: t.Text_Style_Spec, a: A, resolved: Maybe(string) = nil) -> Error {
 	nf^ = {}
 	nf.allocator = a
 	nf.base_size = spec.size
 	nf.tracking = spec.tracking
 	nf.fonts = make([dynamic]Font_Entry, 0, 0, a)
 	nf.faces = make([dynamic]rawptr, 0, 0, a)
+	if name, has := resolved.?; has {
+		// A catalog decision is cloned directly: no reparsing, no probing. An
+		// empty name requests the system UI face.
+		if len(name) > 0 {
+			cloned, clone_err := strings.clone(name, a)
+			if clone_err != nil {
+				native_fonts_destroy(nf)
+				return .Out_Of_Memory
+			}
+			nf.family = cloned
+		}
+		nf.base = create_base_font(nf.family, f64(spec.size))
+		if nf.base == nil {
+			native_fonts_destroy(nf)
+			return .Native
+		}
+		nf.ready = true
+		return .None
+	}
 	raw, present, status := t.family_list_for_slot(spec.family)
 	if status != .Ok {
 		native_fonts_destroy(nf)

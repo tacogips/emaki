@@ -557,6 +557,31 @@ parse_font_family_list :: proc(raw: string, allocator := context.allocator) -> (
 	return Family_List{names = result, allocator = allocator}, .Ok
 }
 
+// lower_key trims Unicode White_Space from one family name and returns the
+// trimmed view (borrowing `name`) with its Rust str::to_lowercase key. The key
+// is owned by `allocator` and empty when the trimmed name is empty. Nothing is
+// split, unquoted or filtered.
+lower_key :: proc(name: string, allocator := context.allocator) -> (trimmed: string, key: string, status: Status) {
+	if !valid_utf8(name) {
+		return "", "", .Invalid_UTF8
+	}
+	trimmed = trim_ws(name)
+	if len(trimmed) == 0 {
+		return trimmed, "", .Ok
+	}
+	// Lowercasing grows a name by at most 3/2, so halving max(int) is safe.
+	if len(trimmed) > max(int) / 2 {
+		return "", "", .Overflow
+	}
+	count := lower_emit(trimmed, nil)
+	buf, st := alloc_bytes(count, allocator)
+	if st != .Ok {
+		return "", "", st
+	}
+	_ = lower_emit(trimmed, buf)
+	return trimmed, string(buf), .Ok
+}
+
 // Frees the names and the slice with the recorded allocator, then zeroes the
 // record. Safe on zero or already destroyed records.
 destroy_family_list :: proc(list: ^Family_List) {

@@ -112,7 +112,7 @@ build :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options) -> Error
 }
 
 @(private)
-build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store) -> Error {
+build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil) -> Error {
 	if p == nil || w == nil || !w.ready {
 		return .Invalid_Data
 	}
@@ -122,7 +122,7 @@ build_with :: proc(p: ^Plan, w: ^Workspace, data: Content, options: Options, cac
 	a := w.allocator
 	stage: Plan_Data
 	plan_data_init(&stage, a)
-	err := build_stage(&stage, w, data, options, cache)
+	err := build_stage(&stage, w, data, options, cache, resolved)
 	native_fonts_destroy(&w.fonts)
 	native_segment_release(&w.seg)
 	if err != .None {
@@ -173,7 +173,7 @@ Builder :: struct {
 }
 
 @(private)
-build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store) -> Error {
+build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Options, cache: ^Text_Store, resolved: Maybe(string) = nil) -> Error {
 	a := w.allocator
 	cloned, clone_err := strings.clone(data.text, a)
 	if clone_err != nil {
@@ -196,7 +196,7 @@ build_stage :: proc(stage: ^Plan_Data, w: ^Workspace, data: Content, options: Op
 		return .Out_Of_Memory
 	}
 
-	if err := native_fonts_init(&w.fonts, options.font, a); err != .None {
+	if err := native_fonts_init(&w.fonts, options.font, a, resolved); err != .None {
 		return err
 	}
 	// One epoch per cached build, after every fallible preflight step. An
