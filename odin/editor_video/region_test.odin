@@ -110,6 +110,16 @@ check_region :: proc(t: ^testing.T, h: ^Host, token: Placement_Token, fixture: ^
 			ok := (red > 140) == (i == 0 || i == 3) && (green > 140) == (i == 1 || i == 3) && (blue > 140) == (i == 2)
 			testing.expectf(t, ok, "quadrant %d BGRA %v", i,bytes[at:at+4])
 		}
+		// The fixture marker is {20*slot, 90, 200}. The centre patch separates
+		// the paused slot from the first and last frames, which share all four
+		// quadrant colours. A restart that kept the end frame would read 180.
+		cx, cy := int(b.x + b.width/2), int(b.y + b.height/2)
+		mid := 4*(cy*size.x+cx)
+		want_red := 20*int(token.stamp.slot)
+		got_red, got_green, got_blue := int(bytes[mid+2]), int(bytes[mid+1]), int(bytes[mid])
+		near := proc(a, b: int) -> bool {return a-b <= 40 && b-a <= 40}
+		testing.expectf(t, near(got_red, want_red) && near(got_green, 90) && near(got_blue, 200),
+		                "slot %v marker BGRA %v", token.stamp.slot, bytes[mid:mid+4])
 		// The separate video pass must not touch the controls or the exterior.
 		for at in ([]int{0,4*(int(b.y+b.height+1)*size.x+int(b.x+1))}) {
 			testing.expect(t, bytes[at] == 255 && bytes[at+1] == 0 && bytes[at+2] == 255)
