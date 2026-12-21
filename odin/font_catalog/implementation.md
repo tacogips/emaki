@@ -1,9 +1,8 @@
 # Font catalog implementation record
 
-This file records what exists and what was exercised. The author could not run
-Odin, Lean, Quint or mise in the authoring session. Every command below is
-owned by `mise run --jobs 1 verify:font-catalog` and has not been observed to
-pass by the author. No success is claimed here.
+This file records what exists and what is exercised. Every check below is owned
+by `mise run --jobs 1 verify:font-catalog`. The task passed in the recorded
+verification log, which is the only evidence of success.
 
 ## What was written
 
@@ -38,10 +37,21 @@ pass by the author. No success is claimed here.
   through the public procedures. `check.py` builds six single-edit mutants in
   isolated copies and requires each to compile and fail at a predicted field.
 
+## Behavioral mappings
+
+* `color.rs` maps to `color.odin`. Component and alpha channels are checked in
+  `catalog_test.odin`. Odin rejects nonfinite and out of range components that GPUI
+  passes through, so this stays an open gap.
+* `fonts.rs` maps to `catalog.odin` and `rich_layout/font_catalog.odin`. Catalog
+  procedures preserve NaN weights like GPUI `f32::clamp`. `build_catalog` rejects
+  nonfinite weights before native use.
+* `native_test.odin` asserts that weights 100, 300, 500 and 599 share the regular
+  native face, that 700 and 800 share the bold face, and that the planner keeps
+  each numeric weight. This pins the loss of GPUI numeric weight axes and does
+  not claim equivalence.
+
 ## Gaps
 
-* Nothing has been compiled or run. Compile errors, proof failures and wrong
-  expected values are possible. The verification log is the only evidence.
 * The Quint model uses a restricted token universe. Production chains are
   longer, and the model only agrees on installed names from that universe.
 * `to_hsla` is a mathematical fixture. Equality with GPUI `Into<Hsla>` is
@@ -59,4 +69,4 @@ pass by the author. No success is claimed here.
   CoreText returns.
 * Existing consumers are covered by their own `odin test` runs inside the new
   task. A separate before and after import scan was not written.
-* The new task is not part of the test aggregate. Integration adds it later.
+* `verify:font-catalog` is wired into the test aggregate in `mise.toml`.

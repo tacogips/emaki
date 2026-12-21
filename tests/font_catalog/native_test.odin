@@ -359,6 +359,19 @@ catalog_decisions_reach_native_faces_and_run_colors :: proc(tt: ^testing.T) {
 	testing.expect_value(tt, heavy.face, bold.face)
 	testing.expect_value(tt, light.face, regular.face)
 	testing.expect(tt, italic.face != regular.face)
+	// Known gap against GPUI FontWeight(f32). Only the bold switch at 600 reaches
+	// the native request, so intermediate numeric weights share one of two faces.
+	// This pins the loss. It must change if numeric weight axes are requested.
+	for mid in ([]f32{100, 300, 500, 599}) {
+		s := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = mid, foreground = black})
+		testing.expect_value(tt, s.face, regular.face)
+		testing.expect_value(tt, s.weight, mid)
+	}
+	for mid in ([]f32{700, 800}) {
+		s := shape_of(tt, &w, catalog, {text = SAMPLE, family = control, weight = mid, foreground = black})
+		testing.expect_value(tt, s.face, bold.face)
+		testing.expect_value(tt, s.weight, mid)
+	}
 	// The clamped numeric weights are what the planner carries.
 	testing.expect_value(tt, edge.weight, f32(599.5))
 	testing.expect_value(tt, heavy.weight, f32(900))
