@@ -190,13 +190,13 @@ the corresponding Rust assertions remain open. See the [fixture mapping](odin/ma
 
 ## crates/emaki-page-core
 
-- [ ] `crates/emaki-page-core/src/coords.rs`
-- [ ] `crates/emaki-page-core/src/embed_spec.rs`
-- [ ] `crates/emaki-page-core/src/lib.rs`
-- [ ] `crates/emaki-page-core/src/model.rs`
-- [ ] `crates/emaki-page-core/src/search.rs`
-- [ ] `crates/emaki-page-core/src/selection.rs`
-- [ ] `crates/emaki-page-core/tests/lean_oracle.rs`
+- [x] `crates/emaki-page-core/src/coords.rs` → [Odin](odin/page/coords.odin) · [tests](odin/page/coords_test.odin) · [review](odin/page/review.md)
+- [x] `crates/emaki-page-core/src/embed_spec.rs` → [Odin](odin/page/embed_spec.odin) · [tests](odin/page/embed_spec_test.odin) · [review](odin/page/review.md)
+- [x] `crates/emaki-page-core/src/lib.rs` → [Odin](odin/page/model.odin) · [tests](odin/page/model_test.odin) · [review](odin/page/review.md)
+- [x] `crates/emaki-page-core/src/model.rs` → [Odin](odin/page/model.odin) · [tests](odin/page/model_test.odin) · [review](odin/page/review.md)
+- [x] `crates/emaki-page-core/src/search.rs` → [Odin](odin/page/search.odin) · [tests](odin/page/search_test.odin) · [review](odin/page/review.md)
+- [x] `crates/emaki-page-core/src/selection.rs` → [Odin](odin/page/selection.odin) · [tests](odin/page/selection_test.odin) · [review](odin/page/review.md)
+- [x] `crates/emaki-page-core/tests/lean_oracle.rs` → [Odin](odin/page/coords.odin) · [260-case differential tests](odin/page/coords_test.odin) · [review](odin/page/review.md)
 
 ## crates/emaki-page-images
 
@@ -212,23 +212,23 @@ Run `mise run verify:page-images` on macOS. The [port decisions](odin/page_image
 - [x] `crates/emaki-pdf-gpui/src/cache.rs` → [Odin](odin/pdf_cache/) · [tests](tests/pdf_cache_oracle/) · [review](odin/pdf_cache/review-r2.md)
 - [x] `crates/emaki-pdf-gpui/src/catalog_grid.rs` → [Odin](odin/page_catalog/) · [tests](odin/page_catalog/tests.md) · [review](odin/page_catalog/review.md)
 - [x] `crates/emaki-pdf-gpui/src/catalog_view.rs` → [Virtualized catalog](odin/catalog_view/view.odin) · [navigation](odin/catalog_view/nav.odin) · [tests](tests/catalog-view/check.py) · [review](tests/catalog-view/review.md)
-- [ ] `crates/emaki-pdf-gpui/src/embed.rs`
-- [ ] `crates/emaki-pdf-gpui/src/lib.rs`
-- [ ] `crates/emaki-pdf-gpui/src/overlay.rs`
-- [ ] `crates/emaki-pdf-gpui/src/reader_view.rs`
+- [ ] `crates/emaki-pdf-gpui/src/embed.rs` — open. Resolution and crop rendering have an [Odin](odin/pdf_bridge/bridge.odin) owner with [tests](odin/pdf_bridge/bridge_test.odin) and a [review](odin/pdf_bridge/design-review.md). An invalid or missing source leaves a blank slot with a status in place of the Rust fallback card text. Residual gaps are the pointer tools of a cropped page embed that emit a selection carrying the embed id and the reader or catalog view hosted by a book embed. Neither has an Odin owner.
+- [ ] `crates/emaki-pdf-gpui/src/lib.rs` — open. The cache, catalog, reader and viewport exports have Odin owners in separate packages. The PdfPageEmbed and PdfBookEmbed exports do not, see the embed.rs row.
+- [x] `crates/emaki-pdf-gpui/src/overlay.rs` → [Odin](odin/pdf_reader/frame.odin) · [tests](odin/pdf_reader/metal_overlay_test.odin) · [review](odin/pdf_reader/review-r2.md)
+- [x] `crates/emaki-pdf-gpui/src/reader_view.rs` → [Odin](odin/pdf_reader/reader.odin) · [tests](odin/pdf_reader/reader_test.odin) · [review](odin/pdf_reader/review-r2.md)
 - [x] `crates/emaki-pdf-gpui/src/viewport.rs` → [Odin](odin/pdf_viewport/) · [tests](tests/pdf_viewport_oracle/) · [review](odin/pdf_viewport/review.md)
-- [ ] `crates/emaki-pdf-gpui/tests/cache_residency.rs`
-- [ ] `crates/emaki-pdf-gpui/tests/spike_residency.rs`
+- [x] `crates/emaki-pdf-gpui/tests/cache_residency.rs` → [Odin](odin/pdf_cache/core.odin) · [tests](odin/pdf_cache/core_test.odin) · [review](odin/pdf_cache/review-r2.md)
+- [x] `crates/emaki-pdf-gpui/tests/spike_residency.rs` → [Odin](odin/pdf_cache/core.odin) · [tests](odin/pdf_cache/core_test.odin) · [review](odin/pdf_cache/review-r2.md)
 
 ## crates/emaki-pdf-hayro
 
-- [ ] `crates/emaki-pdf-hayro/src/document.rs`
-- [ ] `crates/emaki-pdf-hayro/src/extract.rs`
-- [ ] `crates/emaki-pdf-hayro/src/lib.rs`
-- [ ] `crates/emaki-pdf-hayro/src/raster.rs`
-- [ ] `crates/emaki-pdf-hayro/src/sample.rs`
-- [ ] `crates/emaki-pdf-hayro/tests/backend.rs`
-- [ ] `crates/emaki-pdf-hayro/tests/spike.rs`
+- [x] `crates/emaki-pdf-hayro/src/document.rs` → [Odin](odin/pdf_source/source.odin) · [tests](odin/pdf_source/source_test.odin) · [review](odin/pdf_source/review.md)
+- [ ] `crates/emaki-pdf-hayro/src/extract.rs` — open. [Odin](odin/pdf_source/text.odin) takes PDFKit lines and word boxes and [tests](odin/pdf_source/text_test.odin) check them under rotation and crop. The [review](odin/pdf_source/review.md) covers allocation and ownership. The residual gap is that the Rust extractor joined wrapped lines into one paragraph block while Odin makes one block per line, so a sentence that wraps is cut at the line end. The same-baseline column split and glyphs without Unicode have no equivalent test.
+- [x] `crates/emaki-pdf-hayro/src/lib.rs` → [Odin](odin/pdf_source/source.odin) · [tests](odin/pdf_source/source_test.odin) · [review](odin/pdf_source/review.md)
+- [x] `crates/emaki-pdf-hayro/src/raster.rs` → [Odin](odin/pdf_source/render.odin) · [tests](odin/pdf_source/render_test.odin) · [review](odin/pdf_source/review.md)
+- [ ] `crates/emaki-pdf-hayro/src/sample.rs` — open. The generated [Odin fixtures](odin/pdf_source/fixture/fixture.odin) cover English text, Japanese CID text and repeated images, with [tests](odin/pdf_source/text_test.odin) and a [review](odin/pdf_source/review.md). Column two sits on its own baseline and the new two-column tests are not yet run in a recorded verification. The unmapped CID run and the combined demo document have no equivalent.
+- [ ] `crates/emaki-pdf-hayro/tests/backend.rs` — open. Raster, cancellation, range errors, shared threads, size limits, image regions and Japanese text have [tests](odin/pdf_source/render_test.odin) of [Odin](odin/pdf_source/source.odin) with a [review](odin/pdf_source/review.md). The rotated and cropped two-column lasso tests in [text_test.odin](odin/pdf_source/text_test.odin) are new and unverified. They expect the per-line sentence of the native layer and not the Rust paragraph string, so whole-paragraph expansion stays a gap.
+- [ ] `crates/emaki-pdf-hayro/tests/spike.rs` — open. Raster clamp, cancellation points, concurrent use, image placements and clip balance map to [tests](odin/pdf_source/source_test.odin) of [Odin](odin/pdf_source/source.odin) and its [review](odin/pdf_source/review.md). Glyph level interpreter bounds are a retired hayro detail. The unmapped CID glyph run has no Odin test.
 
 ## examples
 

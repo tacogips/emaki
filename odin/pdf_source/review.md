@@ -70,7 +70,7 @@ No code, proof, test, or build file was edited during this review; only `odin/pd
 - **Status:** **Open (Non-Blocking)** — openly disclosed in `implementation.md:33-36` and `tests.md:115-117`.
 - The four non-blocking test tightenings from Round 1 remain optional follow-ups:
   1. `source_test.odin:472-516` (`cancellation_while_waiting_for_the_cg_lock`): still uses `time.sleep(30 * time.Millisecond)` while holding `cg_mu` rather than deterministic atomic signaling right before `draw_locked`.
-  2. `text_test.odin`: exercises `page.text_layer_validate_words` and `page.find_text`, but not yet `page.select_lasso` (`design.md:281`).
+  2. `text_test.odin`: exercises `page.text_layer_validate_words` and `page.find_text`, but not yet `page.select_lasso` (`design.md:281`). Port mapping: `lasso_selects_extracted_words_under_rotation` and `lasso_on_cropped_page_selects_only_visible_words` now feed the real extracted text layer into `page.select_lasso` for rotations 0, 90, 180 and 270 and for a cropped page, mirroring `crates/emaki-pdf-hayro/tests/backend.rs` `text_selection_and_regions`. They are not yet run in a recorded verification.
   3. `images_test.odin` / `fixture/fixture.odin`: no Form XObject fixture with a non-identity `/Matrix` and clipping (or reversed-corner) `/BBox` to directly exercise `images.odin:193-231`.
   4. End-to-end unusable page geometry: no generated PDF exercises `/Rotate 45` or degenerate `[0 0 0 0]` MediaBox through `open_bytes` -> `page_meta` `(0, 0)` -> `render` `.Backend` (covered in isolation in `geometry_test.odin:92-100`).
 
@@ -131,3 +131,19 @@ All commands were executed in the foreground from `/Users/taco/gits/tacogips/buk
   - Does **not** prove floating-point rounding/clamping, Darwin FFI ABI, checked integer arithmetic, framework behavior, or equivalence with Odin code; those are covered by native tests and `tests/pdf_oracle`.
 - **Sampled & replayed (`pdf.qnt` + `replay/main.odin` — bounded lifecycle model):**
   - Verifies publication, close, independent lease survival across close/reopen, out-of-order release, monotone cancel tokens, render error precedence, and OOM non-publication across 4 named scenarios, 4 `--mutate` checks, 3 invalid-`fail` rejections, and 100×60 seeded traces against the real package with independent text, image-bound, and pixel checks.
+
+---
+
+## Port mapping for the Hayro rows (page-pdf-port capability audit)
+
+This section records a mapping and adds no verdict. The two-column tests named below are new and not yet part of a recorded run.
+
+| Rust file | Odin owner and test | Mapping |
+| --- | --- | --- |
+| `crates/emaki-pdf-hayro/src/document.rs` | `source.odin`, `source_test.odin`, `differential_test.odin` | Identity is the FNV of the bytes and `trailing_byte_changes_identity_not_content` checks it independently. Page count and size come from `open_reports_identity_and_metadata`. Text and image leases replace the shared `Arc` and `leases_are_independent_and_outlive_close` plus `independent_opens_agree_exactly` cover them. A failed open returns `Open_Error` in place of `PdfError`. |
+| `crates/emaki-pdf-hayro/src/raster.rs` | `render.odin`, `render_test.odin`, `source_test.odin` | Cancellation before, while waiting and after drawing is covered by `cancellation_while_waiting_for_the_cg_lock` and `cancellation_after_drawing_discards_pixels`. An absent page, a zero size and an unusable media box are covered by `render_precedence_and_limits` and `unusable_media_box_cannot_produce_a_raster`. White paper is covered by `padding_enlargement_and_downscale`. Four threads share one source in `concurrent_calls_share_one_source`. Documented replacement. Odin returns the exact requested size with white padding where Rust fitted the page and returned a smaller bitmap. The side cap is 32768 and the total cap is 64 Mi pixels in place of 8192 per side. |
+| `crates/emaki-pdf-hayro/src/lib.rs` | `source.odin` | The module list is replaced by the package surface `open_bytes` and `page_source`. |
+| `crates/emaki-pdf-hayro/src/extract.rs` | `text.odin`, `images.odin` | Open. PDFKit gives one block per line. Rust joined wrapped lines of one column into a paragraph block. A sentence that wraps is therefore cut at the line end in Odin. Image placements, clipping and repeated draws are covered by `images_test.odin`. |
+| `crates/emaki-pdf-hayro/src/sample.rs` | `fixture/fixture.odin` | `two_columns` is new. Column two has its own baseline at y 500 so that every extractor gives it a separate line. The unmapped CID run and the combined demo document have no equivalent. |
+| `crates/emaki-pdf-hayro/tests/backend.rs` | `text_test.odin` | New tests mirror `text_selection_and_regions`. `first_word_box_matches_the_rust_reference_positions` uses the Rust tolerances for the first word box unrotated and with CropBox [30 40 570 760] and Rotate 90. `lasso_expands_to_the_sentence_in_rotated_and_cropped_columns` checks the expanded text, the raw hit, the sentence rectangles as word rectangles of the block and their union against boxes computed from the PDF coordinates, at four rotations and three crops. `whole_page_lasso_keeps_each_line_a_separate_block` checks that no expansion crosses a block, that pieces join with one LF and that block ids differ. The expected text is the sentence of one line. The Rust whole-paragraph expansion is not claimed. |
+| `crates/emaki-pdf-hayro/tests/spike.rs` | `source_test.odin`, `images_test.odin`, `render_test.odin` | Raster clamp, cancellation points, concurrent use and image placements map as above. Interpreter glyph bounds are a retired Hayro detail. An unmapped CID run is not tested. |

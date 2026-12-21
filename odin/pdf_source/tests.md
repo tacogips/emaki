@@ -45,6 +45,18 @@ once each. This pass adds `differential_test.odin` and one field, `Counting.larg
 All generators are fixed-seed xorshift64 and never read the clock. All PDFs come from
 `fixture/`. No file is read and no personal document is touched.
 
+### Two-column lasso tests in `text_test.odin`
+
+These tests are new and not yet part of a recorded run. They use the generated `two_columns` page at four rotations and three crops, none, CropBox [30 40 570 760] and CropBox [30 600 320 760].
+
+| Test | Kind | Independent oracle |
+|---|---|---|
+| `lasso_expands_to_the_sentence_in_rotated_and_cropped_columns` | integration | Literal sentences for a lasso over beta, epsilon, continues and Separate. Rectangles must be word rectangles of the block. Their union must cover the core of the sentence box and stay inside a box ten points wider. Both boxes are computed from the PDF coordinates, the crop and the rotation with plain arithmetic. A word below the crop has no display box. |
+| `whole_page_lasso_keeps_each_line_a_separate_block` | integration | The sorted LF pieces equal the four literal sentences, or three when column two is cropped away. The two sentences of the first line are two ranges of one block and no range crosses a block. Joining the range slices with LF reproduces the selection text. |
+| `first_word_box_matches_the_rust_reference_positions` | integration | The Alpha box lies inside the Rust tolerances, unrotated near (1000, 1090) and with Rotate 90 and CropBox [30 40 570 760] near (9100, 550). The Alpha block and the Separate block differ. |
+
+PDFKit makes one block per line. The expected text is therefore the sentence of one line and not the Rust paragraph string. The assumption that PDFKit gives each of the three lines its own line break is checked only when these tests first run.
+
 ## Assumptions that could be wrong when first run
 
 * Region and midline tests assume PDFKit's `selectionForRect:` selects only lines whose bounds

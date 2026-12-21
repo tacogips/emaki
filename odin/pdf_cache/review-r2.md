@@ -55,3 +55,9 @@ Test inventory verified via `grep -c '^@(test)' odin/pdf_cache/*_test.odin`: `co
 
 1. `implementation.md` and `tests.md` still carry the Round 2 pre-verification notice ("not compiled or run in this session") written before this review executed `mise run test:pdf-cache`; this review (`review-r2.md`) supersedes that status with full passing verification evidence.
 2. `test_release_while_own_source_renders_still_cancels_and_waits` (`release_test.odin:107`) reuses `release_later` (40ms delay) from `cache_test.odin:435-439` to unblock the own-source render while `cache_release_consumer` waits; it passed all 4 full-suite runs and 20/20 consecutive `-o:speed` stress runs.
+
+---
+
+## Residency test mapping
+
+This section records a mapping and adds no verdict. `crates/emaki-pdf-gpui/tests/cache_residency.rs` maps to `core_test.odin`. Each of its six cases has an Odin test with the same behavior. They are `test_scroll_bounded_residency_and_one_drop_per_painted_eviction`, `test_shared_source_release_and_closed_window`, `test_offscreen_withdraws_only_its_union_demand`, `test_entry_and_byte_pressure_defer_without_retry_loop`, `test_retry_when_other_consumer_withdraws_and_stale_jobs_are_discarded` and `test_refuses_oversized_item_and_stale_generation`. `crates/emaki-pdf-gpui/tests/spike_residency.rs` maps to `test_zoom_spike_records_bounded_residency`, which expects 281 samples, 140 delivered drops in insertion order and zero bytes, jobs and entries after close. `integration_test.odin` adds exact pixels and bytes through the wrapper and `release_test.odin` covers release while a source renders.

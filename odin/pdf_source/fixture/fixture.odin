@@ -130,6 +130,23 @@ two_words :: proc(rotate: int, crop: [4]int, has_crop: bool, allocator := contex
 	return assemble(pages[:], extras[:], allocator)
 }
 
+// Two columns on a 600 x 800 page, 16 pt Helvetica, adapted from the Rust english_two_column
+// sample. Column one holds a two-sentence line at (60, 700) and a continuation line 24 pt
+// lower. Column two sits at (330, 500), well below the first baseline, so every extractor must
+// give it a line of its own. The Rust sample put it on the first baseline.
+TWO_COLUMNS_MEDIA :: [4]int{0, 0, 600, 800}
+TWO_COLUMNS_CONTENT :: "BT /F1 16 Tf 60 700 Td (Alpha beta gamma. Delta epsilon) Tj ET " +
+	"BT /F1 16 Tf 60 676 Td (continues here.) Tj ET " +
+	"BT /F1 16 Tf 330 500 Td (Separate column.) Tj ET"
+
+two_columns :: proc(rotate: int, crop: [4]int, has_crop: bool, allocator := context.allocator) -> []u8 {
+	pages := [1]Page_Desc {
+		{media = TWO_COLUMNS_MEDIA, crop = crop, has_crop = has_crop, rotate = rotate, content = TWO_COLUMNS_CONTENT, resources = "/Font << /F1 5 0 R >>"},
+	}
+	extras := [1]Extra{{body = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}}
+	return assemble(pages[:], extras[:], allocator)
+}
+
 // Pages of Helvetica text, one line per page, "Page N" at the left. Page indices are
 // zero-based; page k shows lines[k % len(lines)].
 multi_page :: proc(lines: []string, count: int, allocator := context.allocator) -> []u8 {

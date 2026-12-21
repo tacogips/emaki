@@ -2,6 +2,7 @@
 #+test
 package pdf_source
 
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:unicode/utf8"
@@ -235,4 +236,306 @@ japanese_and_multi_scalar_text :: proc(t: ^testing.T) {
 	testing.expect(t, total > 0, "PDFKit should supply word geometry for CID text")
 	removed := page.text_layer_validate_words(&lease.layer)
 	testing.expect_value(t, removed, 0)
+}
+
+// Lasso polygon around a normalized rectangle, grown by pad and clamped to the page.
+lasso_around :: proc(r: page.Norm_Rect, pad: u16) -> [4]page.Norm_Pt {
+	lo :: proc(v, pad: u16) -> u16 {return v > pad ? v - pad : 0}
+	hi :: proc(v, pad: u16) -> u16 {return u16(min(u32(v) + u32(pad), 10000))}
+	x0, y0, x1, y1 := lo(r.x0, pad), lo(r.y0, pad), hi(r.x1, pad), hi(r.y1, pad)
+	return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}
+}
+
+// Mirrors Rust backend.rs text_selection_and_regions. The real extracted text layer feeds
+// select_lasso on unrotated and rotated pages.
+@(test)
+lasso_selects_extracted_words_under_rotation :: proc(t: ^testing.T) {
+	for rotation in ([4]int{0, 90, 180, 270}) {
+		data := fx.two_words(rotation, FULL_CROP, false)
+		s := open_ok(t, data)
+		lean, lres := locate_text(s, 0, "Lean")
+		far, fres := locate_text(s, 0, "Far")
+		testing.expect(t, lres == .None && fres == .None && len(lean) == 1 && len(far) == 1)
+		if len(lean) == 1 && len(far) == 1 {
+			lease, present, res := page.page_source_text_layer(page_source(s), 0)
+			testing.expect(t, present && res == .None)
+			ctx := page.Lasso_Ctx{source_rev = 7, abs_page = 3}
+
+			poly := lasso_around(lean[0], 50)
+			sel, ok, sres := page.select_lasso(lease.layer, nil, poly[:], ctx)
+			testing.expect(t, ok && sres == .None)
+			testing.expect_value(t, sel.source_rev, u64(7))
+			testing.expect_value(t, sel.abs_page, u32(3))
+			testing.expect(t, strings.contains(sel.text, "Lean"), "lasso over Lean must select Lean")
+			testing.expect(t, !strings.contains(sel.text, "Far"), "lasso over Lean must not select Far")
+			testing.expect(t, len(sel.rects) >= 1)
+			for r in sel.rects {
+				testing.expect(t, page.norm_rect_has_area(r))
+			}
+			page.selection_destroy(&sel)
+
+			both := [4]page.Norm_Pt{{0, 0}, {10000, 0}, {10000, 10000}, {0, 10000}}
+			sel, ok, sres = page.select_lasso(lease.layer, nil, both[:], ctx)
+			testing.expect(t, ok && sres == .None)
+			testing.expect(t, strings.contains(sel.text, "Lean") && strings.contains(sel.text, "Far"))
+			page.selection_destroy(&sel)
+
+			// A degenerate lasso is refused without a selection.
+			line := [3]page.Norm_Pt{{0, 0}, {5000, 5000}, {10000, 10000}}
+			sel, ok, sres = page.select_lasso(lease.layer, nil, line[:], ctx)
+			testing.expect(t, !ok && sres == .None)
+			page.text_layer_lease_release(&lease)
+		}
+		delete(lean)
+		delete(far)
+		close(&s)
+		delete(data)
+	}
+}
+
+@(test)
+lasso_on_cropped_page_selects_only_visible_words :: proc(t: ^testing.T) {
+	// Crop (40,90)-(240,170) keeps Lean at (60,120) and drops Far at (200,40).
+	for rotation in ([4]int{0, 90, 180, 270}) {
+		data := fx.two_words(rotation, CROPS[1], true)
+		s := open_ok(t, data)
+		lease, present, res := page.page_source_text_layer(page_source(s), 0)
+		testing.expect(t, present && res == .None)
+		whole := [4]page.Norm_Pt{{0, 0}, {10000, 0}, {10000, 10000}, {0, 10000}}
+		sel, ok, sres := page.select_lasso(lease.layer, nil, whole[:], page.Lasso_Ctx{})
+		testing.expect(t, ok && sres == .None)
+		testing.expect(t, strings.contains(sel.text, "Lean"))
+		testing.expect(t, !strings.contains(sel.text, "Far"), "word outside the crop is not selectable")
+		for r in sel.rects {
+			testing.expect(t, page.norm_rect_has_area(r))
+		}
+		page.selection_destroy(&sel)
+		page.text_layer_lease_release(&lease)
+		close(&s)
+		delete(data)
+	}
+}
+
+// ---------------------------------------------------------------------------------------
+// Two-column page: expanded sentences, block separation and sentence rectangles
+//
+// Mirrors the second half of Rust backend.rs text_selection_and_regions on the generated
+// two-column page. PDFKit builds one block per text line while the Rust extractor joined
+// continuation lines, so the expected sentences below come from the sentence rule over a
+// line and not from the Rust whole-paragraph string. Expected rectangles are computed from
+// the PDF coordinates of the content stream with plain arithmetic, never from the extractor.
+
+TWO_COLUMN_CROPS :: [3][4]int{{0, 0, 0, 0}, {30, 40, 570, 760}, {30, 600, 320, 760}}
+
+Sentence_Case :: struct {
+	query, text:  string,
+	x0, x1, base: f64, // PDF-space extent of the sentence and its baseline
+	min_rects:    int,
+}
+
+// Extents come from Helvetica advance widths at 16 pt. "Alpha beta gamma." is 40.9 + 4.5 +
+// 31.1 + 4.5 + 57.8 points wide from x = 60.
+SENTENCES :: [4]Sentence_Case {
+	{"beta", "Alpha beta gamma.", 60, 199, 700, 3},
+	{"epsilon", "Delta epsilon", 203, 296, 700, 2},
+	{"continues", "continues here.", 60, 169.4, 676, 2},
+	{"Separate", "Separate column.", 330, 455.4, 500, 2},
+}
+
+// Display-space normalized box (0..10000) of a PDF rectangle [x0, y0, x1, y1] with a bottom
+// left origin, from the page box and /Rotate alone.
+display_box :: proc(pdf: [4]f64, crop: [4]int, has_crop: bool, rotation: int) -> [4]f64 {
+	box := has_crop ? crop : fx.TWO_COLUMNS_MEDIA
+	cx0, cy0, cx1, cy1 := f64(box[0]), f64(box[1]), f64(box[2]), f64(box[3])
+	cw, ch := cx1 - cx0, cy1 - cy0
+	u0, u1 := (pdf[0] - cx0) / cw, (pdf[2] - cx0) / cw
+	v0, v1 := (cy1 - pdf[3]) / ch, (cy1 - pdf[1]) / ch
+	r: [4]f64
+	switch rotation {
+	case 90:
+		r = {1 - v1, u0, 1 - v0, u1}
+	case 180:
+		r = {1 - u1, 1 - v1, 1 - u0, 1 - v0}
+	case 270:
+		r = {v0, 1 - u1, v1, 1 - u0}
+	case:
+		r = {u0, v0, u1, v1}
+	}
+	return r * 10000
+}
+
+union_box :: proc(rects: []page.Norm_Rect) -> (u: [4]f64) {
+	u = {1e9, 1e9, -1e9, -1e9}
+	for r in rects {
+		u[0], u[1] = min(u[0], f64(r.x0)), min(u[1], f64(r.y0))
+		u[2], u[3] = max(u[2], f64(r.x1)), max(u[3], f64(r.y1))
+	}
+	return
+}
+
+two_column_source :: proc(t: ^testing.T, rotation, crop_index: int) -> (data: []u8, s: Source, lease: page.Text_Layer_Lease) {
+	crops := TWO_COLUMN_CROPS
+	data = fx.two_columns(rotation, crops[crop_index], crop_index > 0)
+	s = open_ok(t, data)
+	present: bool
+	res: page.Resource_Error
+	lease, present, res = page.page_source_text_layer(page_source(s), 0)
+	testing.expect(t, present && res == .None)
+	return
+}
+
+@(test)
+lasso_expands_to_the_sentence_in_rotated_and_cropped_columns :: proc(t: ^testing.T) {
+	for rotation in ([4]int{0, 90, 180, 270}) {
+		for ci in 0 ..< 3 {
+			data, s, lease := two_column_source(t, rotation, ci)
+			crops := TWO_COLUMN_CROPS
+			for c in SENTENCES {
+				hits, hres := locate_text(s, 0, c.query)
+				testing.expect_value(t, hres, page.Resource_Error.None)
+				if ci == 2 && c.query == "Separate" {
+					testing.expectf(t, len(hits) == 0, "rotation %d: a word below the crop has no display box", rotation)
+					delete(hits)
+					continue
+				}
+				if len(hits) != 1 {
+					testing.expectf(t, false, "rotation %d crop %d: %s located %d times", rotation, ci, c.query, len(hits))
+					delete(hits)
+					continue
+				}
+				poly := lasso_around(hits[0], 20)
+				delete(hits)
+				sel, ok, sres := page.select_lasso(lease.layer, nil, poly[:], page.Lasso_Ctx{source_rev = 9, abs_page = 0})
+				testing.expect(t, ok && sres == .None)
+				testing.expectf(t, sel.text == c.text, "rotation %d crop %d: %q expanded to %q, want %q", rotation, ci, c.query, sel.text, c.text)
+				testing.expect_value(t, len(sel.expanded_ranges), 1)
+
+				// The expanded range is a slice of one line block and equals the selection text.
+				if len(sel.expanded_ranges) == 1 {
+					er := sel.expanded_ranges[0]
+					block := lease.layer.blocks[er.block_id]
+					testing.expect_value(t, block.text[er.start:er.end], c.text)
+				}
+				// The hit word itself is among the raw ranges.
+				hit_word := false
+				for rr in sel.raw_ranges {
+					hit_word ||= lease.layer.blocks[rr.block_id].text[rr.start:rr.end] == c.query
+				}
+				testing.expectf(t, hit_word, "rotation %d crop %d: raw ranges lack %q", rotation, ci, c.query)
+
+				// Every sentence rectangle is a word rectangle of the block, as in Rust.
+				testing.expectf(t, len(sel.rects) >= c.min_rects, "rotation %d crop %d: %q has %d rects", rotation, ci, c.query, len(sel.rects))
+				if len(sel.expanded_ranges) == 1 {
+					block := lease.layer.blocks[sel.expanded_ranges[0].block_id]
+					for r in sel.rects {
+						found := false
+						for w in block.words {
+							found ||= w.rect == r
+						}
+						testing.expect(t, found, "sentence rect is not a word rect of its block")
+					}
+				}
+
+				// Independent geometry. The union covers the sentence core and stays near its
+				// box. The slack is ten points across and a line is baseline minus 4 to plus 13.
+				outer := display_box({c.x0 - 10, c.base - 12, c.x1 + 10, c.base + 21}, crops[ci], ci > 0, rotation)
+				inner := display_box({c.x0 + 8, c.base, c.x1 - 8, c.base + 8}, crops[ci], ci > 0, rotation)
+				u := union_box(sel.rects[:])
+				within := u[0] >= outer[0] - 2 && u[1] >= outer[1] - 2 && u[2] <= outer[2] + 2 && u[3] <= outer[3] + 2
+				covers := u[0] <= inner[0] + 2 && u[1] <= inner[1] + 2 && u[2] >= inner[2] - 2 && u[3] >= inner[3] - 2
+				testing.expectf(t, within && covers, "rotation %d crop %d %q: union %v outside outer %v or short of inner %v", rotation, ci, c.query, u, outer, inner)
+				page.selection_destroy(&sel)
+			}
+			page.text_layer_lease_release(&lease)
+			close(&s)
+			delete(data)
+		}
+	}
+}
+
+@(test)
+whole_page_lasso_keeps_each_line_a_separate_block :: proc(t: ^testing.T) {
+	whole := [4]page.Norm_Pt{{0, 0}, {10000, 0}, {10000, 10000}, {0, 10000}}
+	for rotation in ([4]int{0, 90, 180, 270}) {
+		for ci in 0 ..< 3 {
+			data, s, lease := two_column_source(t, rotation, ci)
+			sel, ok, sres := page.select_lasso(lease.layer, nil, whole[:], page.Lasso_Ctx{})
+			testing.expect(t, ok && sres == .None)
+
+			// Sentences never merge across blocks and pieces are joined with one LF.
+			want: [dynamic]string
+			append(&want, "Alpha beta gamma.", "Delta epsilon", "continues here.")
+			if ci != 2 {
+				append(&want, "Separate column.")
+			}
+			pieces := strings.split(sel.text, "\n")
+			slice.sort(want[:])
+			slice.sort(pieces)
+			testing.expectf(t, slice.equal(pieces, want[:]), "rotation %d crop %d: pieces %q, want %q", rotation, ci, pieces, want[:])
+			delete(pieces)
+			delete(want)
+
+			testing.expect_value(t, len(sel.expanded_ranges), ci == 2 ? 3 : 4)
+			ids := make(map[u32]int)
+			slices := make([dynamic]string)
+			for er in sel.expanded_ranges {
+				ids[er.block_id] += 1
+				block := lease.layer.blocks[er.block_id]
+				testing.expect(t, er.start < er.end && er.end <= uint(len(block.text)))
+				append(&slices, block.text[er.start:er.end])
+			}
+			testing.expect_value(t, len(ids), ci == 2 ? 2 : 3)
+			for id, n in ids {
+				// Only the two-sentence line holds two ranges. None of them reaches another block.
+				testing.expectf(t, (n == 2) == strings.has_prefix(lease.layer.blocks[id].text, "Alpha"), "block %d has %d ranges", id, n)
+			}
+			joined := strings.join(slices[:], "\n")
+			testing.expect_value(t, joined, sel.text)
+			delete(joined)
+			delete(slices)
+			delete(ids)
+			page.selection_destroy(&sel)
+			page.text_layer_lease_release(&lease)
+			close(&s)
+			delete(data)
+		}
+	}
+}
+
+// Rust backend.rs puts the first word box near (0.10, 0.109) unrotated and near
+// (0.91, 0.055) with CropBox [30 40 570 760] and Rotate 90. The tolerances are the Rust ones.
+@(test)
+first_word_box_matches_the_rust_reference_positions :: proc(t: ^testing.T) {
+	Case :: struct {
+		rotation, crop_index:   int,
+		x0, y0, tol_x, tol_y: int,
+	}
+	for c in ([2]Case{{0, 0, 1000, 1090, 100, 200}, {90, 1, 9100, 550, 250, 150}}) {
+		data, s, lease := two_column_source(t, c.rotation, c.crop_index)
+		alpha_block, other_block := -1, -1
+		for block, i in lease.layer.blocks {
+			if strings.has_prefix(block.text, "Alpha") {
+				alpha_block = i
+			}
+			if strings.has_prefix(block.text, "Separate") {
+				other_block = i
+			}
+		}
+		testing.expect(t, alpha_block >= 0 && other_block >= 0 && alpha_block != other_block, "two distinct blocks")
+		if alpha_block >= 0 {
+			block := lease.layer.blocks[alpha_block]
+			found := false
+			for w in block.words {
+				if block.text[w.start:w.end] == "Alpha" {
+					found = true
+					dx, dy := int(w.rect.x0) - c.x0, int(w.rect.y0) - c.y0
+					testing.expectf(t, abs(dx) < c.tol_x && abs(dy) < c.tol_y, "rotation %d: Alpha box %v", c.rotation, w.rect)
+				}
+			}
+			testing.expect(t, found, "Alpha has a word box")
+		}
+		page.text_layer_lease_release(&lease)
+		close(&s)
+		delete(data)
+	}
 }

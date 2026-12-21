@@ -13,6 +13,7 @@ RAVEN_LEAN_SRC=odin/page/proofs .raven/raven lean prove odin/page/proofs/Verifie
 | Pass | State |
 | --- | --- |
 | Review baseline (before the corrective pass) | Verified by the reviewer: `odin check -vet` exit 0; 57/57 tests, 0 leaks, 0 bad frees, also under `-o:speed` and `-disable-assert`; `raven lean prove` exit 0 (77 declarations, 54 theorems, standard axioms only). Logs: `.raven/review-page-*.log`. |
+| Independent review after the corrective pass | Recorded in `review.md`. `odin check -vet` exit 0, 65/65 tests in default, `-o:speed` and `-disable-assert` builds with no leaks, and `raven lean prove` exit 0. The two rows below describe the earlier turns that could not run commands. |
 | Corrective pass (findings 1-5) | **Not run.** The shell denied `odin` and `raven` in this session, so the edits below were made with file tools only and are unchecked. The coordinator must run the three commands above; expected 65 tests. `proofs/Verified.lean` was not changed. |
 | Test pass (after the corrective pass) | **Not run.** `mise exec -- odin check ...` and `mise run test` both required approval and were not granted, so there is still no compile or test evidence for the corrective edits. No logs exist for this pass. |
 
