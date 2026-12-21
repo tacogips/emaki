@@ -418,6 +418,7 @@ native_character_index :: proc "c" (view: rawptr, sel: NS.SEL, point: NS.Point) 
 @(private) KEY_RETURN :: 36
 @(private) KEY_ENTER :: 76
 @(private) KEY_Z :: 6
+@(private) KEY_ESCAPE :: 53
 
 @(private)
 native_shortcut :: proc(a: ^Adapter, event: rawptr) -> bool {
@@ -450,7 +451,7 @@ native_key_down :: proc "c" (view: rawptr, sel: NS.SEL, event: rawptr) {
  if native_shortcut(a, event) {return}
  if !native_focused(a) {return}
  ev := (^AK.Event)(event)
- if u16(ev->keyCode()) == 53 {composer.controller_cancel_preedit(a.controller); repaint(a); return}
+ if u16(ev->keyCode()) == KEY_ESCAPE {composer.controller_cancel_preedit(a.controller); repaint(a); return}
  // Plain Return is a newline edit. During preedit it belongs to the input method,
  // which commits the composition through insertText:/unmarkText.
  if !composer.controller_marked(a.controller) && (u16(ev->keyCode()) == KEY_RETURN || u16(ev->keyCode()) == KEY_ENTER) && transmute(u64)ev->modifierFlags() & COMMAND_MASK == 0 {

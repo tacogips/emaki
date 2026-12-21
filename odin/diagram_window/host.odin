@@ -1081,4 +1081,4 @@ sleep_short :: proc() {
 }
 
 // macOS virtual key for the zero key used by Fit.
-@(private) FIT_KEY_CODE :: 29
+@(private) FIT_KEY_CODE :: KC_0
