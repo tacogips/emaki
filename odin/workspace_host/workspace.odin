@@ -85,6 +85,10 @@ Observer :: struct {
 	user: rawptr,
 	// Called on the UI thread when effective focus moves to a pane.
 	focus: proc(user: rawptr, index: int, key: u64),
+	// Called on the UI thread for each Command-Enter delivered to a Code pane.
+	// The Rust CodeEditorEvent::Submitted carried no payload and no text is
+	// inserted. A repeated key submits again.
+	submitted: proc(user: rawptr, index: int, key: u64),
 }
 
 Config :: struct {

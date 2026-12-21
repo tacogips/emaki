@@ -153,6 +153,7 @@ dispatch_pane_event :: proc(id: sw.Pane_Id, user: rawptr, event: sw.Event, $resp
 		if dec.apply(&ws.st,.key,key,0,0,0).delivered != key || len(ev.text) == 0 {return {}}
 		if b.kind == .Rich {return rich_text_event(b,ev.text)}
 		if b.kind == .Code {
+			if reply, owned := code_hop_text(b,ev.text); owned {return reply}
 			if snap, enabled := ed.engine_vim_snapshot(&b.eng); enabled && snap.mode != .Insert && snap.mode != .Replace {
 				_ = code_modal(b,ev.text,false)
 				return {handled=true,damage=true}
@@ -239,6 +240,7 @@ code_modal :: proc(b: ^Pane_Box, name: string, ctrl: bool) -> bool {
 
 code_key :: proc(b: ^Pane_Box, ev: sw.Key_Event) -> sw.Reply {
 	extend := .Shift in ev.mods
+	if reply, owned := code_hop_key(b,ev); owned {return reply}
 	if .Command in ev.mods {return code_shortcut(b,ev,workspace_clipboard(b))}
 	if .Control in ev.mods && .Option not_in ev.mods && ed.engine_allows_text_input(&b.eng) {
 		if reply := code_readline(b,ev); reply.handled {return reply}

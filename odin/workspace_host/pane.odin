@@ -11,6 +11,7 @@ import gtext "../../vendor/gekko/text"
 import paths "../../vendor/gekko/paths"
 import dec "./decision"
 import editor "../editor"
+import hp "../hop"
 import editor_scene "../editor_scene"
 import native_doc "../document_host/native"
 import doc_host "../document_host"
@@ -105,6 +106,7 @@ Pane_Box :: struct {
 	format_note_len: int,
 	format_rev: u64,
 	code_ready: bool,
+	hop:        hp.Session,
 	adapter:    editor_scene.Adapter,
 	ui_win:     ui.Window,
 	ui_ready:   bool,
@@ -197,6 +199,7 @@ box_destroy_local :: proc(b: ^Pane_Box) {
 			ui.window_close(&b.ui_win)
 			b.ui_ready = false
 		}
+		hp.session_destroy(&b.hop)
 		if b.code_ready {
 			editor.engine_destroy(&b.eng)
 			b.code_ready = false
@@ -304,6 +307,7 @@ pane_visibility :: proc(id: sw.Pane_Id, user: rawptr, tier: sw.Tier) {
 		}
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
+			hp.session_cancel(&b.hop)
 		}
 		if b.kind == .Rich && b.panel_ready {
 			request_text_detach(b)
@@ -358,6 +362,7 @@ pane_focus :: proc(id: sw.Pane_Id, user: rawptr, active: bool) {
 	} else {
 		if b.kind == .Code && b.code_ready {
 			editor.engine_on_blur(&b.eng)
+			hp.session_cancel(&b.hop)
 		}
 		if b.kind == .Rich && b.panel_ready {
 			if b.session_attached {request_text_detach(b)} else {
