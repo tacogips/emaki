@@ -165,3 +165,23 @@ and call `effects_destroy` with the allocator still alive. Read
 `odin/machine/design.md` for ownership, error and wraparound rules. Run
 `mise run verify:machine` for the proof, model replay, memory-checked tests
 and the comparison with the pinned Rust source.
+
+## Markup render cache
+
+`odin/markup_cache` caches typeset renderer results for `markup.render` with
+a bounded, thread-safe index. It imports only `base`, `core` and the sibling
+`markup` package and uses no external engine. Native providers belong to a
+separate layer. Read `odin/markup_cache/design.md` for the approved design and
+`odin/markup_cache/design-review.md` and `review.md` for the historical
+reviews, which describe earlier states of the work.
+
+`mise run verify:markup-cache` runs `odin/markup_cache/check.py
+--package-only`. It covers every package stage, including the existing markup
+gate, the Lean proofs and independent oracle, Quint model replay, the mutation
+controls and the ThreadSanitizer positive and negative controls. It excludes
+only the enclosing `mise run test` and never writes evidence groups or a
+completion marker. It refuses `EMAKI_CACHE_EVIDENCE`. Running
+`python -B odin/markup_cache/check.py` without the flag is the exhaustive
+workflow gate that also runs `mise run test` and keeps the required evidence.
+A failure ends the output with the stage name, command and cause. See
+`odin/markup_cache/tests.md` for the coverage list.

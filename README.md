@@ -41,9 +41,16 @@ displayed results still match the query before activation. See the
 
 [Markup](odin/markup/design.md) parses Djot into structured preview blocks
 and discovers image references. A host can handle embedded Typst and LaTeX
-requests through the provider interface. Typesetting engines and their cache
-are still pending. See the [consumer](odin/markup/consumer/main.odin) and
+requests through the provider interface. Typesetting engines are still
+pending. See the [consumer](odin/markup/consumer/main.odin) and
 run `mise run verify:markup` to check the parser.
+
+[Markup cache](odin/markup_cache/design.md) is a bounded, thread-safe cache
+for typeset results behind the public `markup.parse` and `markup.render`
+calls. It uses no external engine. See its
+[consumer](odin/markup_cache/consumer/main.odin) and run
+`mise run verify:markup-cache` for its package checks. That task is part of
+`mise run test`.
 
 ## Building the Odin port
 
