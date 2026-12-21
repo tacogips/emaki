@@ -45,8 +45,13 @@ submit_history_interleaves_distinct_stream_ids :: proc(t: ^testing.T) {
 
 @(test)
 controller_history_snapshot_and_interleaving :: proc(t: ^testing.T) {
+ for mode in ([]Mode{.Code, .Rich}) { history_snapshot_and_interleaving_case(t, mode) }
+}
+
+history_snapshot_and_interleaving_case :: proc(t: ^testing.T, mode: Mode) {
  c: Controller
- err := controller_init(&c, config_default())
+ cfg := config_default(); cfg.mode = mode
+ err := controller_init(&c, cfg)
  testing.expect(t, err == .None)
  if err != .None { return }
  defer controller_destroy(&c)
@@ -102,8 +107,12 @@ submit_history_after_stream_starts :: proc(t: ^testing.T) {
 
 @(test)
 controller_finish_user_reports_existing_id :: proc(t: ^testing.T) {
+ for mode in ([]Mode{.Code, .Rich}) { finish_user_reports_existing_id_case(t, mode) }
+}
+
+finish_user_reports_existing_id_case :: proc(t: ^testing.T, mode: Mode) {
  c: Controller
- cfg := config_default()
+ cfg := config_default(); cfg.mode = mode
  err := controller_init(&c, cfg)
  testing.expect(t, err == .None)
  if err != .None { return }

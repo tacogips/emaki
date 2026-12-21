@@ -1,27 +1,30 @@
 #+test
 package composer
 
+import "base:runtime"
 import "core:testing"
 import document "../document"
 
 @(test)
 controller_lifecycle :: proc(t: ^testing.T) {
- c: Controller
- cfg := config_default()
- cfg.mode = .Rich
- err := controller_init(&c, cfg)
- testing.expect_value(t, err, .None)
- if err != .None { return }
- testing.expect_value(t, controller_mode(&c), Mode.Rich)
- testing.expect(t, !controller_focused(&c) && controller_draft(&c) == "")
- controller_set_focus(&c, true)
- testing.expect(t, controller_focused(&c))
- controller_set_focus(&c, false)
- testing.expect(t, !controller_focused(&c))
- selection := controller_selection(&c)
- testing.expect(t, selection.anchor == 0 && selection.head == 0)
- controller_destroy(&c)
- testing.expect(t, !controller_focused(&c))
+ for mode in ([]Mode{.Code, .Rich}) {
+  c: Controller
+  cfg := config_default()
+  cfg.mode = mode
+  err := controller_init(&c, cfg)
+  testing.expect_value(t, err, .None)
+  if err != .None { continue }
+  testing.expect_value(t, controller_mode(&c), mode)
+  testing.expect(t, !controller_focused(&c) && controller_draft(&c) == "")
+  controller_set_focus(&c, true)
+  testing.expect(t, controller_focused(&c))
+  controller_set_focus(&c, false)
+  testing.expect(t, !controller_focused(&c))
+  selection := controller_selection(&c)
+  testing.expect(t, selection.anchor == 0 && selection.head == 0)
+  controller_destroy(&c)
+  testing.expect(t, !controller_focused(&c))
+ }
 }
 
 @(test)
@@ -187,5 +190,66 @@ controller_instances_have_independent_history :: proc(t: ^testing.T) {
   testing.expect(t, found && entry.content == "日本😀")
   controller_destroy(&second)
   controller_destroy(&first)
+ }
+}
+
+@(test)
+controller_unfocused_submit_keeps_draft :: proc(t: ^testing.T) {
+ for mode in ([]Mode{.Code, .Rich}) {
+  c: Controller
+  cfg := config_default(); cfg.mode = mode
+  if controller_init(&c, cfg) != .None { testing.expect(t, false); continue }
+  controller_set_focus(&c, true)
+  ok, err := controller_insert(&c, "下書き😀")
+  testing.expect(t, ok && err == .None)
+  controller_set_focus(&c, false)
+  result, _, serr := controller_submit(&c)
+  testing.expect(t, result == .Deferred && serr == .None)
+  testing.expect(t, controller_draft(&c) == "下書き😀" && controller_history_count(&c) == 0)
+  controller_set_focus(&c, true)
+  submitted: Submitted
+  result, submitted, serr = controller_submit(&c)
+  testing.expect(t, result == .Submitted && serr == .None && submitted.id == 0 && submitted.text == "下書き😀")
+  controller_destroy(&c)
+ }
+}
+
+@(test)
+controller_invalid_utf8_input_is_rejected :: proc(t: ^testing.T) {
+ for mode in ([]Mode{.Code, .Rich}) {
+  c: Controller
+  cfg := config_default(); cfg.mode = mode
+  if controller_init(&c, cfg) != .None { testing.expect(t, false); continue }
+  controller_set_focus(&c, true)
+  ok, err := controller_insert(&c, "ok")
+  testing.expect(t, ok && err == .None)
+  bad_bytes := [2]u8{0xff, 0xfe}
+  bad := transmute(string)runtime.Raw_String{raw_data(bad_bytes[:]), len(bad_bytes)}
+  ok, err = controller_insert(&c, bad)
+  testing.expect(t, !ok && err != .None)
+  testing.expect(t, controller_draft(&c) == "ok" && controller_history_count(&c) == 0)
+  err = controller_set_marked(&c, bad, document.selection_cursor(0), false, 0, 0)
+  testing.expect_value(t, err, Edit_Error.Invalid_Utf8)
+  testing.expect(t, !controller_marked(&c) && controller_draft(&c) == "ok")
+  controller_destroy(&c)
+ }
+}
+
+@(test)
+controller_submit_keeps_grapheme_clusters :: proc(t: ^testing.T) {
+ for mode in ([]Mode{.Code, .Rich}) {
+  c: Controller
+  cfg := config_default(); cfg.mode = mode
+  if controller_init(&c, cfg) != .None { testing.expect(t, false); continue }
+  controller_set_focus(&c, true)
+  text := "é👨‍👩‍👧🇯🇵"
+  ok, err := controller_insert(&c, text)
+  testing.expect(t, ok && err == .None)
+  result, submitted, serr := controller_submit(&c)
+  testing.expect(t, result == .Submitted && serr == .None && submitted.text == text)
+  entry, found := controller_history_entry_by_id(&c, submitted.id)
+  testing.expect(t, found && entry.content == text && entry.role == .User)
+  testing.expect(t, controller_draft(&c) == "")
+  controller_destroy(&c)
  }
 }
