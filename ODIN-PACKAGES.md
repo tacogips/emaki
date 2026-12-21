@@ -212,3 +212,18 @@ unsubmitted frame. `poll` retires finished Page textures and Book tickets. `dest
 `.Pending` while any frame or lease remains. `gpu_stats` counts uploads, releases and stale
 frames, and `gpu_inject` fails the n-th upload for tests. Run `mise run verify:pdf-embed` for
 the checks.
+
+## Typesetting provider
+
+`odin/typeset` is the real provider for markup requests. It imports only
+`base`, `core`, `markup` and `markup_cache` and the dependency direction is
+`typeset` to `markup_cache` to `markup`, so neither lower package learns about
+the compiler. Its public surface is `Config`, `render`, `render_cached`,
+`Image`, `decode_image`, `image_destroy`, `Stats` and the publication machine
+(`Flight`, `flight_step`). Everything else is package private. The compiler is
+a separately pinned Typst 0.15.1 supplied by absolute path and run directly in
+a private scratch tree. There is no operating system sandbox. Read
+`odin/typeset/design.md` for the contract and its recorded gaps.
+
+`mise run --jobs 1 verify:typeset` runs `odin/typeset/check.py` under the
+pinned `typst@0.15.1`.

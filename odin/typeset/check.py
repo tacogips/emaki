@@ -1,0 +1,864 @@
+"""Gate for odin/typeset.
+
+From the checkout root, with the pinned Raven executable built (`mise run build:port-raven`) and the
+separately pinned Typst compiler on PATH:
+
+    mise exec typst@0.15.1 -- .raven/raven builds run -- python -B odin/typeset/check.py
+
+or `mise run --jobs 1 verify:typeset`. Everything runs in the foreground in a fresh
+.raven/typeset-<nonce> directory. Each command's argv, cwd, duration, expected and actual status and
+complete combined output go to <out>/commands.log, and a JSON manifest with that absolute path and
+one status per stage is printed last.
+
+A stage is PASSED, FAILED or UNEXECUTED. The gate exits 0 only when every stage is PASSED. Every
+stage runs even when an earlier one failed, to give complete feedback in one log.
+
+The compiler path is resolved from PATH at run time and checked to report version 0.15.1. It is
+written to a configuration file inside the private run directory, never into a source file. Scratch
+lives beneath the hashed build root resolved by scripts/odin_paths.py. Controls run on copies inside
+<out>/controls. No tracked file is edited.
+"""
+
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path.cwd()
+PKG = Path("odin/typeset")
+MARKUP = Path("odin/markup")
+CACHE = Path("odin/markup_cache")
+RAVEN = ROOT / ".raven/raven"
+DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
+FAIL_BAD = "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true"
+TRACK = "-define:ODIN_TEST_TRACK_MEMORY=true"
+ONE = "-define:ODIN_TEST_THREADS=1"
+MODES = (("none", ("-o:none", "-debug")), ("speed", ("-o:speed",)))
+ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
+NAMESPACE = "Emaki.Typeset"
+COMPILER_VERSION = "0.15.1"
+SEED = "194"
+# The exact number of @(test) procedures per file. The total is the expected count in both modes.
+TESTS_PER_FILE = {
+    "grammar_test.odin": 13,
+    "core_test.odin": 12,
+    "process_test.odin": 20,
+    "cache_test.odin": 4,
+    "support_test.odin": 0,
+}
+EXPECTED_TESTS = sum(TESTS_PER_FILE.values())
+REQUIRED_FILES = [
+    "budget.odin", "emit.odin", "latex.odin", "layout.odin", "limits.odin", "math.odin", "model.odin", "png.odin",
+    "run.odin", "stats.odin", "sys_darwin.odin", "sys_other.odin", "typeset.odin", "typst.odin",
+    "grammar_test.odin", "core_test.odin", "process_test.odin", "cache_test.odin", "support_test.odin",
+    "consumer/main.odin", "replay/main.odin", "proofs/Verified.lean", "proofs/Oracle.lean",
+    "tests/oracle/oracle_test.odin", "typeset.qnt", "design.md",
+]
+MODEL = PKG / "typeset.qnt"
+FAMILIES = ("fits", "mul", "scale", "dims", "raw", "alloc", "axis", "fixedh", "page", "fold")
+
+HOME_ENV = dict(os.environ)
+(ROOT / ".raven").mkdir(exist_ok=True)
+OUT = Path(tempfile.mkdtemp(prefix="typeset-", dir=ROOT / ".raven")).resolve()
+LOG = OUT / "commands.log"
+COMMANDS = []
+RESULTS = {}
+NOTES = {}
+RUN_DIR = None
+BASE_ENV = dict(HOME_ENV)
+FAILURES = {}
+LAST = {"command": None}
+CONFIG = {"path": None, "compiler": None}
+VECTORS = None
+
+
+class Gate(Exception):
+    """A stage failed. `command` names the failing command when one caused it."""
+
+    command = None
+
+
+class Unexecuted(Exception):
+    """A stage could not or did not run: this also fails the gate."""
+
+
+def log(text):
+    print(text, flush=True)
+    with LOG.open("a") as f:
+        f.write(text + "\n")
+
+
+def fail(message):
+    raise Gate(message)
+
+
+def setup_scratch():
+    """Creates this run's private directory under the inherited hashed build root."""
+    global RUN_DIR
+    root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=True, text=True,
+                          stdout=subprocess.PIPE, env=HOME_ENV).stdout.strip()
+    Path(root).mkdir(parents=True, exist_ok=True)
+    RUN_DIR = Path(tempfile.mkdtemp(prefix="run.", dir=root)).resolve()
+    BASE_ENV.update({"TMPDIR": str(RUN_DIR), "TMP": str(RUN_DIR), "TEMP": str(RUN_DIR)})
+    NOTES["build_root"] = root
+    NOTES["run_dir"] = str(RUN_DIR)
+
+
+def run(*args, expect=0, cwd=None, timeout=3600, env=None, label=None):
+    """Runs one foreground command. `expect` is an exact status, or None for any nonzero."""
+    argv = [str(a) for a in args]
+    cwd = Path(cwd) if cwd else ROOT
+    command = shlex.join(argv)
+    LAST["command"] = command
+
+    def bad(message):
+        error = Gate(message)
+        error.command = command
+        raise error
+
+    child_env = {**BASE_ENV, **(env or {})}
+    log(f"$ {command}")
+    log(f"cwd {cwd}")
+    started = time.time()
+    try:
+        proc = subprocess.run(argv, cwd=cwd, env=child_env, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        log(out)
+        log(f"exit timeout after {timeout}s")
+        bad(f"timeout after {timeout}s")
+    except OSError as e:
+        log(f"exit not started: {e}")
+        bad(f"cannot execute {argv[0]}: {e}")
+    took = time.time() - started
+    log(re.sub(r"(?m)^(\$ |exit |expected |=== stage )", r"| \1", proc.stdout))
+    want = "nonzero" if expect is None else str(expect)
+    log(f"exit {proc.returncode}")
+    log(f"expected {want}; duration {took:.1f}s [end of command]")
+    if proc.returncode < 0:
+        bad(f"terminated by signal {-proc.returncode}")
+    if (expect is None and proc.returncode == 0) or (expect is not None and proc.returncode != expect):
+        bad(f"unexpected status {proc.returncode} (expected {want})")
+    COMMANDS.append({"label": label or argv[0], "argv": argv, "status": proc.returncode, "seconds": round(took, 1)})
+    return proc
+
+
+def tool(name):
+    path = shutil.which(name, path=BASE_ENV.get("PATH"))
+    if path is None:
+        fail(f"missing required tool: {name}")
+    return path
+
+
+def pin_mise_lean():
+    """Puts the mise-pinned Lean ahead of any elan or brew shim on PATH."""
+    found = shutil.which("lean", path=BASE_ENV.get("PATH"))
+    if found and "/mise/" in found:
+        return
+    try:
+        where = subprocess.run(["mise", "where", "github:leanprover/lean4"], cwd=ROOT, env=BASE_ENV, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return
+    prefix = Path(where.stdout.strip()) if where.returncode == 0 and where.stdout.strip() else None
+    for sub in ("bin", "."):
+        if prefix and (prefix / sub / "lean").is_file():
+            BASE_ENV["PATH"] = f"{(prefix / sub).resolve()}{os.pathsep}{BASE_ENV.get('PATH', '')}"
+            return
+
+
+# ---------------------------------------------------------------------------------------------
+def pkg_files(suffix=".odin", tests=None):
+    out = sorted((ROOT / PKG).glob(f"*{suffix}"))
+    if tests is True:
+        out = [f for f in out if f.name.endswith("_test.odin")]
+    elif tests is False:
+        out = [f for f in out if not f.name.endswith("_test.odin")]
+    return out
+
+
+def test_names():
+    """Every @(test) procedure, checked against the exact per-file enumeration."""
+    names = []
+    for f in pkg_files(tests=True):
+        text = f.read_text()
+        if not re.match(r"#\+test\n(#\+build darwin\n)?package typeset\n", text):
+            fail(f"{f.name}: a test-only source must begin with #+test (then optionally #+build darwin) and package typeset")
+        found = re.findall(r"@\(test\)\s*\n\s*(\w+)\s*::", text)
+        attrs = len(re.findall(r"@\(test\)", text))
+        if attrs != len(found):
+            fail(f"{f.name}: {attrs} @(test) attributes but {len(found)} recognized test procedures")
+        if f.name not in TESTS_PER_FILE:
+            fail(f"{f.name}: test file is not enumerated in TESTS_PER_FILE")
+        if len(found) != TESTS_PER_FILE[f.name]:
+            fail(f"{f.name}: {len(found)} tests, expected exactly {TESTS_PER_FILE[f.name]}")
+        names += found
+    if len(names) != EXPECTED_TESTS or len(names) != len(set(names)):
+        fail(f"expected {EXPECTED_TESTS} distinct tests, found {len(names)}")
+    return names
+
+
+def finished(output, what, want):
+    summaries = re.findall(r"(?m)^Finished (\d+) (test|tests) in [^\n]+\. (The test was successful|All tests were successful)\.$", output)
+    if len(summaries) != 1:
+        fail(f"{what}: expected exactly one complete successful test summary")
+    count, noun, success = summaries[0]
+    n = int(count)
+    if n == 0:
+        fail(f"{what}: no tests ran")
+    if ((n == 1 and (noun, success) != ("test", "The test was successful"))
+            or (n != 1 and (noun, success) != ("tests", "All tests were successful"))
+            or re.search(r"\d+ tests? failed", output)):
+        fail(f"{what}: failures reported")
+    if want is not None and n != want:
+        fail(f"{what}: ran {n} tests, expected {want}")
+    if re.search(r"skipp", output, re.I):
+        fail(f"{what}: skipped tests reported")
+    if re.search(r"^\[(ERROR|WARNING|FATAL)\s*\]", output, re.M):
+        fail(f"{what}: error or warning records in the runner output")
+    return n
+
+
+def clean_detection(output, status, expected):
+    """True only for a clean isolated detector failure: a normal nonzero exit, no [FATAL] abort,
+    exactly one finished test and the declared detector named in the failed-test summary."""
+    if status == 0 or status < 0:
+        return False
+    if "[FATAL]" in output:
+        return False
+    summaries = re.findall(r"(?m)^Finished (\d+) tests? in [^\n]+\. .*$", output)
+    if len(summaries) != 1 or summaries[0][0] != "1":
+        return False
+    return re.search(r"^\s*-\s+typeset\." + re.escape(expected) + r"\s", output, re.M) is not None
+
+
+def test_flags(names=None, real=True):
+    flags = [ONE, TRACK, FAIL_BAD]
+    if real:
+        flags += [f"-define:TYPESET_CONFIG={CONFIG['path']}", f"-define:TYPESET_FIXTURES={ROOT / 'tests/typeset/fixtures'}"]
+    if names:
+        flags.append("-define:ODIN_TEST_NAMES=" + ",".join(f"typeset.{n}" for n in names))
+    return flags
+
+
+def odin_test(target, tag, mode_flags, names=None, expect=0, env=None, real=True):
+    return run("odin", "test", target, "-vet", *mode_flags, *test_flags(names, real), f"-out:{RUN_DIR}/{tag}",
+               expect=expect, env=env, label=f"odin test {tag}")
+
+
+def copy_ignore():
+    return shutil.ignore_patterns("*.pyc", "__pycache__")
+
+
+def copy_trees(dest, dirs=(MARKUP, CACHE, PKG)):
+    """A byte-checked copy of the production package directories."""
+    for d in dirs:
+        shutil.copytree(ROOT / d, dest / d, ignore=copy_ignore())
+        for f in (ROOT / d).rglob("*"):
+            if f.is_file() and "__pycache__" not in f.parts:
+                if (dest / f.relative_to(ROOT)).read_bytes() != f.read_bytes():
+                    fail(f"copy of {f} differs")
+
+
+def only_libsystem(exe):
+    lines = run("otool", "-L", exe, label="otool").stdout.splitlines()
+    libs = [l.strip().split(" ")[0] for l in lines if l.startswith(("\t", " "))]
+    libs = [l for l in libs if l and not l.startswith("exit")]
+    if set(libs) != {"/usr/lib/libSystem.B.dylib"}:
+        fail(f"{exe} links beyond libSystem: {libs}")
+
+
+# ---------------------------------------------------------------------------------------------
+def stage_preflight():
+    if sys.platform != "darwin":
+        fail("macOS is required")
+    pin_mise_lean()
+    for t in ("odin", "quint", "lean", "otool", "mise"):
+        log(f"tool {t}: {tool(t)}")
+    ver = run("odin", "version").stdout
+    if "dev-2026-12" not in ver:
+        fail(f"Odin dev-2026-12 is required, found {ver.strip()}")
+    if not RAVEN.is_file() or not os.access(RAVEN, os.X_OK):
+        fail("missing .raven/raven; run `mise run build:port-raven` first")
+    if "0.35.0" not in run("quint", "--version").stdout:
+        fail("Quint 0.35.0 is required")
+    run("lean", "--version")
+    # The compiler comes from the pinned mise environment, never from a source file.
+    typst = shutil.which("typst", path=BASE_ENV.get("PATH"))
+    if typst is None:
+        fail(f"typst {COMPILER_VERSION} is not on PATH; run through `mise exec typst@{COMPILER_VERSION} -- ...`")
+    typst = str(Path(typst).resolve())
+    version = run(typst, "--version").stdout
+    if f"typst {COMPILER_VERSION}" not in version:
+        fail(f"typst {COMPILER_VERSION} is required, found {version.strip()}")
+    scratch = RUN_DIR / "scratch"
+    scratch.mkdir()
+    cfg = RUN_DIR / "typeset.cfg"
+    cfg.write_text(f"{typst}\n{scratch}\n")
+    CONFIG["path"], CONFIG["compiler"] = str(cfg), typst
+    log(f"output {OUT}")
+
+
+def stage_structure():
+    missing = [f for f in REQUIRED_FILES if not (ROOT / PKG / f).is_file()]
+    if missing:
+        fail(f"missing required files: {missing}")
+    names = test_names()
+    log(f"{len(names)} tests: {names}")
+    for f in pkg_files(tests=False):
+        for imp in re.findall(r'^import\s+(?:\w+\s+)?"([^"]+)"', f.read_text(), re.M):
+            if not (imp.startswith(("base:", "core:")) or imp in ("../markup", "../markup_cache")):
+                fail(f"{f.name}: production import {imp} is not base, core, ../markup or ../markup_cache")
+        text = f.read_text()
+        for banned in ("TODO", "unimplemented", "popen", "/bin/sh", "execve", "core:os/os2", "core:c/libc"):
+            if banned in text:
+                fail(f"{f.name}: contains {banned}")
+    # No absolute local path is encoded anywhere in the package or its fixtures.
+    for f in [*(ROOT / PKG).rglob("*"), *(ROOT / "tests/typeset").rglob("*")]:
+        if f.is_file() and f.suffix in (".odin", ".py", ".lean", ".qnt", ".md") and "__pycache__" not in f.parts:
+            for line in f.read_text(errors="replace").splitlines():
+                if re.search(r"/(Users|Volumes|opt/homebrew|home)/", line):
+                    fail(f"{f.relative_to(ROOT)}: encodes a local path: {line.strip()}")
+
+
+def stage_deps():
+    base = (sys.executable, "-B", DEPS)
+    forbid = ("--forbid", "vendor/gekko", "--forbid", "vendor/raven")
+    lib = run(*base, PKG, "--forbid-tests-under", "odin", *forbid, "--forbid", PKG / "consumer", "--forbid",
+              PKG / "replay", label="deps library")
+    con = run(*base, PKG / "consumer", "--forbid-tests-under", "odin", *forbid, "--require", PKG, "--require",
+              CACHE, "--require", MARKUP, label="deps consumer")
+    want = {
+        "library": (lib, {str(PKG), str(CACHE), str(MARKUP)}),
+        "consumer": (con, {str(PKG), str(CACHE), str(MARKUP), str(PKG / "consumer")}),
+    }
+    for what, (proc, expected) in want.items():
+        dirs = {l.strip() for l in proc.stdout.splitlines() if l.strip() and not l.startswith(("exit ", "$ "))}
+        if dirs != expected:
+            fail(f"deps {what}: local directories {sorted(dirs)} != exactly {sorted(expected)}")
+    rep = run(*base, PKG / "replay", "--forbid", "vendor/gekko", "--require", PKG, label="deps replay")
+    dirs = {l.strip() for l in rep.stdout.splitlines() if l.strip() and not l.startswith(("exit ", "$ "))}
+    if not {str(PKG), str(CACHE), str(MARKUP), str(PKG / "replay")} <= dirs:
+        fail(f"deps replay: closure {sorted(dirs)} lacks the typeset, markup_cache, markup or replay directory")
+
+
+def stage_tests():
+    names = test_names()
+    for tgt in (PKG, PKG / "consumer", PKG / "replay"):
+        extra = ("-no-entry-point",) if tgt == PKG else ()
+        run("odin", "check", tgt, "-vet", *extra, label=f"check {tgt.name}")
+    for target in ("linux_amd64", "windows_amd64"):
+        run("odin", "check", PKG, "-vet", "-no-entry-point", f"-target:{target}", label=f"check {target}")
+    counts = {}
+    for mode, flags in MODES:
+        proc = odin_test(PKG, f"tests-{mode}", flags)
+        counts[mode] = finished(proc.stdout, f"tests -o:{mode}", EXPECTED_TESTS)
+    NOTES["tests"] = counts
+    NOTES["test_names"] = names
+    for required in ("original_standalone_typst_renders_one_page", "deadline_kills_and_reaps_the_child_then_a_retry_succeeds",
+                     "an_attached_duplicate_joins_the_single_flight", "every_reachable_state_keeps_the_publication_invariants",
+                     "allocation_failures_leave_nothing_behind"):
+        if required not in names:
+            fail(f"required test {required} is missing")
+
+
+def stage_consumer():
+    for mode, flags in MODES:
+        exe = OUT / f"consumer-{mode}"
+        run("odin", "build", PKG / "consumer", "-vet", *flags, f"-out:{exe}", label=f"build consumer {mode}")
+        proc = run(exe, CONFIG["compiler"], RUN_DIR / "scratch", label=f"consumer {mode}")
+        if "consumer: ok" not in proc.stdout or "consumer: leaks=0 bad_frees=0" not in proc.stdout:
+            fail(f"consumer -o:{mode}: no success line with a clean tracking allocator report")
+        only_libsystem(exe)
+    # Private identifiers are not reachable from another package, public ones are.
+    probe_root = OUT / "stage/probe"
+    shutil.rmtree(probe_root, ignore_errors=True)
+    copy_trees(probe_root)
+    for ident, ok in (("render", True), ("render_cached", True), ("flight_step", True), ("run_request", False),
+                      ("Hooks", False), ("translate", False), ("png_validate", False), ("Frame", False)):
+        d = probe_root / PKG / f"probe_{ident}"
+        d.mkdir()
+        (d / "main.odin").write_text(f'package main\n\nimport typeset ".."\n\nmain :: proc() {{\n\t_ = typeset.{ident}\n}}\n')
+        proc = run("odin", "check", d, "-vet", expect=0 if ok else None, label=f"probe typeset.{ident}")
+        if not ok and ident not in proc.stdout:
+            fail(f"private probe for {ident} failed without naming the identifier")
+        shutil.rmtree(d)
+
+
+# ---------------------------------------------------------------------------------------------
+def theorem_names(path):
+    text = re.sub(r"/-.*?-/", "", Path(path).read_text(), flags=re.S)
+    text = re.sub(r"--[^\n]*", "", text)
+    if re.search(r"\bsorry\b|\badmit\b|^\s*axiom\s|native_decide", text, re.M):
+        fail(f"{path}: sorry, admit, axiom or native_decide")
+    names = re.findall(r"^\s*theorem\s+([A-Za-z_][\w.']*)", text, re.M)
+    if not names or len(names) != len(set(names)):
+        fail(f"{path}: no theorems or duplicates")
+    return names
+
+
+def lean_env(src_dir, olean, outdir):
+    olean.mkdir(parents=True, exist_ok=True)
+    outdir.mkdir(parents=True, exist_ok=True)
+    return {"RAVEN_TOOL_LEAN": tool("lean"), "RAVEN_LEAN_SRC": str(src_dir), "RAVEN_LEAN_OLEAN": str(olean),
+            "RAVEN_LEAN_OUT": str(outdir), "LEAN_PATH": str(olean)}
+
+
+def lean_prove(lean_file, tag, expect=0):
+    src = Path(lean_file).resolve()
+    env = lean_env(src.parent, OUT / tag / "olean", OUT / tag / "out")
+    return run(RAVEN, "lean", "prove", lean_file, expect=expect, env=env, label=f"raven lean prove {tag}"), env
+
+
+REQUIRED_THEOREMS = (
+    "fits_iff", "fits_no_wrap", "mulCapped_eq", "scalePx_eq", "scalePx_bound", "rawSize_spec", "rawSize_le",
+    "foldCap_sum", "foldCap_cap", "foldCap_complete", "admitPage_spec", "admitPage_inv", "admitPages_inv",
+    "axisMatches_fixed", "axisMatches_auto", "useFixedHeight_mono", "useFixedHeight_boundary", "consume_progress",
+    "depthRun_bound",
+)
+
+
+def stage_lean():
+    global VECTORS
+    verified = PKG / "proofs/Verified.lean"
+    names = theorem_names(verified)
+    for required in REQUIRED_THEOREMS:
+        if required not in names:
+            fail(f"required theorem {required} is missing")
+    _, env = lean_prove(verified, "lean")
+    olean = Path(env["LEAN_PATH"])
+    run("lean", f"--root={ROOT / PKG / 'proofs'}", "-DwarningAsError=true", "-o", olean / "Verified.olean", verified,
+        env=env, label="lean olean (warnings are errors)")
+    audit = OUT / "lean/Axioms.lean"
+    audit.write_text("import Verified\n" + "".join(f"#print axioms {NAMESPACE}.{n}\n" for n in names))
+    out = run("lean", audit, env=env, label="lean axioms").stdout
+    reports = re.findall(rf"'({re.escape(NAMESPACE)}\.[\w.']+)' (does not depend on any axioms|depends on axioms: \[([^\]]*)\])", out)
+    if {r[0].removeprefix(NAMESPACE + ".") for r in reports} != set(names):
+        fail("axiom report does not cover exactly the named theorems")
+    for name, _, axs in reports:
+        used = {a.strip() for a in axs.split(",") if a.strip()}
+        if not used <= ALLOWED_AXIOMS:
+            fail(f"{name} depends on {sorted(used - ALLOWED_AXIOMS)}")
+    log(f"lean: {len(names)} theorems audited: {names}")
+    vec = run("lean", "--run", PKG / "proofs/Oracle.lean", env=env, label="oracle vectors").stdout
+    lines = [l for l in vec.splitlines() if l.split(" ", 1)[0] in FAMILIES]
+    families = {l.split(" ", 1)[0] for l in lines}
+    if families != set(FAMILIES) or len(lines) != len(set(lines)):
+        fail(f"vector families incomplete or duplicated: {sorted(families)}")
+    if len(lines) != len([l for l in vec.splitlines() if l.strip()]):
+        fail("unexpected non-vector output from Oracle.lean")
+    VECTORS = OUT / "vectors.txt"
+    VECTORS.write_text("\n".join(lines) + "\n")
+    # False theorem control: the audited file plus one false boundary statement must fail to prove.
+    src = (ROOT / verified).read_text()
+    ctl = OUT / "controls/lean"
+    ctl.mkdir(parents=True)
+    copy = ctl / "Verified.lean"
+    copy.write_text(src)
+    lean_prove(copy, "controls/lean-baseline")
+    false_line = src.count("\n") + 2
+    copy.write_text(src + f"\ntheorem {NAMESPACE}.false_boundary : {NAMESPACE}.fits 10 10 1 = true := by decide\n")
+    proc, _ = lean_prove(copy, "controls/lean-false", expect=None)
+    if f"Verified.lean:{false_line}" not in proc.stdout and "false_boundary" not in proc.stdout:
+        fail("false theorem control failed without naming the appended theorem")
+    if re.search(r"unknown (identifier|constant)|unexpected token|expected '", proc.stdout):
+        fail("false theorem control failed to elaborate instead of failing to prove")
+
+
+def stage_oracle():
+    if VECTORS is None or not VECTORS.is_file():
+        fail("no oracle vectors (the lean stage did not produce them)")
+    names = ["typeset_oracle"]
+    lines = [l for l in VECTORS.read_text().splitlines() if l]
+    for fam in FAMILIES:
+        n = sum(l.split(" ", 1)[0] == fam for l in lines)
+        if n < 10:
+            fail(f"too few {fam} vectors: {n}")
+    maxima = sum("18446744073709551615" in l for l in lines)
+    zeros = sum(re.search(r" 0( |$)", l) is not None for l in lines)
+    if maxima < 40 or zeros < 40:
+        fail(f"boundary coverage is thin: maxima={maxima} zeros={zeros}")
+    for mode, flags in MODES:
+        stage = OUT / f"stage/oracle-{mode}"
+        shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir(parents=True)
+        for d in (MARKUP, CACHE):
+            shutil.copytree(ROOT / d, stage / d, ignore=copy_ignore())
+        pkg = stage / PKG
+        pkg.mkdir(parents=True)
+        for f in pkg_files(tests=False):
+            shutil.copy(f, pkg / f.name)
+        shutil.copy(ROOT / PKG / "tests/oracle/oracle_test.odin", pkg / "oracle_test.odin")
+        (pkg / "oracle_path_test.odin").write_text(f'#+test\npackage typeset\n\nVECTORS_PATH :: "{VECTORS}"\n')
+        proc = odin_test(pkg, f"oracle-{mode}", flags, names=names, real=False)
+        finished(proc.stdout, f"oracle -o:{mode}", 1)
+        # A tampered vector must be detected by the same harness.
+        if mode == "none":
+            bad = OUT / "controls/oracle-bad.txt"
+            bad.parent.mkdir(parents=True, exist_ok=True)
+            tampered = list(lines)
+            i = next(i for i, l in enumerate(tampered) if l.startswith("mul ") and l.split()[-1] != "x" and l.split()[-1] != "0")
+            parts = tampered[i].split()
+            parts[-1] = str(int(parts[-1]) + 1)
+            tampered[i] = " ".join(parts)
+            bad.write_text("\n".join(tampered) + "\n")
+            (pkg / "oracle_path_test.odin").write_text(f'#+test\npackage typeset\n\nVECTORS_PATH :: "{bad}"\n')
+            proc = odin_test(pkg, "oracle-tampered", flags, names=names, expect=None, real=False)
+            if proc.returncode == 0 or "expected bad to be 0" not in proc.stdout:
+                fail("tampered oracle vector was not reported against typeset_oracle")
+
+
+# ---------------------------------------------------------------------------------------------
+def replay_tree(name, mutant=None):
+    """A staged tree with byte-checked production copies, the replay package and quint-odin."""
+    tree = OUT / "stage" / name
+    shutil.rmtree(tree, ignore_errors=True)
+    for d in (MARKUP, CACHE):
+        shutil.copytree(ROOT / d, tree / d, ignore=copy_ignore())
+    pkg = tree / PKG
+    shutil.copytree(ROOT / PKG, pkg, ignore=shutil.ignore_patterns("*.pyc", "__pycache__", "*_test.odin", "proofs", "tests", "consumer"))
+    shutil.copytree(ROOT / "vendor/raven/quint-odin", tree / "vendor/raven/quint-odin", ignore=copy_ignore())
+    for f in pkg_files(tests=False):
+        if mutant is not None and f.name == Path(mutant[1]).name:
+            continue
+        if (pkg / f.name).read_bytes() != f.read_bytes():
+            fail(f"staged copy of {f.name} differs from the checkout")
+    if mutant is not None:
+        mid, rel, old, new = mutant
+        path = tree / rel
+        text = path.read_text()
+        if text.count(old) != 1:
+            fail(f"mutant {mid}: target occurs {text.count(old)} times in {rel}, expected exactly once")
+        path.write_text(text.replace(old, new))
+    return tree
+
+
+def build_replay(tree, tag, flags):
+    binary = OUT / tag
+    run("odin", "build", tree / PKG / "replay", "-vet", "-vet-packages:main,typeset", *flags, f"-out:{binary}",
+        label=f"build replay {tag}")
+    return binary
+
+
+def itf_states(path):
+    return json.loads(Path(path).read_text())["states"]
+
+
+def num(v):
+    return int(v["#bigint"]) if isinstance(v, dict) else int(v)
+
+
+def with_num(v, n):
+    return {"#bigint": str(n)} if isinstance(v, dict) else n
+
+
+def first_diag(proc):
+    return next((l for l in proc.stdout.splitlines() if " step " in l and " action " in l), "")
+
+
+def expect_replay_mismatch(binary, trace, step_min, kind, field=None):
+    proc = run(binary, trace, expect=1, label=f"replay control {Path(trace).name}")
+    head = first_diag(proc)
+    m = re.match(rf"{re.escape(str(trace))} step (\d+) action (\S+) kind {kind}$", head)
+    if not m or int(m.group(1)) < step_min:
+        fail(f"{Path(trace).name}: first diagnostic {head!r} is not a {kind} at step >= {step_min}")
+    if field and not re.search(rf"field {re.escape(field)}: expected \S+ actual \S+", proc.stdout):
+        fail(f"{Path(trace).name}: no field diagnostic for {field}")
+    return proc
+
+
+COVERAGE = re.compile(r"typeset_replay: states=(\d+) inits=(\d+) steps=(\d+) published=(\d+) cancelled=(\d+) "
+                      r"worker_failed=(\d+) invalid=(\d+) temporary=(\d+) retries=(\d+) refused_pages=(\d+) "
+                      r"admitted_pages=(\d+) max_pages=(\d+) prepare=(\d+) launch=(\d+) exit=(\d+) abort=(\d+) "
+                      r"reap=(\d+) page=(\d+) validate=(\d+) cleanup=(\d+) publish=(\d+) retry=(\d+)")
+COV_FIELDS = ("states", "inits", "steps", "published", "cancelled", "worker_failed", "invalid", "temporary", "retries",
+              "refused_pages", "admitted_pages", "max_pages", "prepare", "launch", "exit", "abort", "reap", "page",
+              "validate", "cleanup", "publish", "retry")
+
+
+def replay_trace(binary, trace, what):
+    proc = run(binary, trace, label=f"replay {Path(trace).name}")
+    finished_tracker = re.search(r"replay: tracker leaks=0 bad_frees=0", proc.stdout)
+    m = COVERAGE.search(proc.stdout)
+    if not m or not finished_tracker:
+        fail(f"{what}: no coverage line or a dirty tracking allocator")
+    return dict(zip(COV_FIELDS, map(int, m.groups())))
+
+
+def random_seed(i):
+    # Well spread seeds, neighbouring small seeds can share a sampler stream.
+    return (i + 1) * 2654435761 % 4294967296
+
+
+def stage_quint_replay():
+    model = (ROOT / MODEL).resolve()
+    base_tree = replay_tree("replay")
+    binaries = {mode: build_replay(base_tree, f"replay-{mode}", flags) for mode, flags in MODES}
+    run(RAVEN, "quint", "check", MODEL, label="raven quint check")
+    run("quint", "typecheck", model, label="quint typecheck")
+    proc = run("quint", "run", model, "--backend", "rust", "--invariant=safe", "--max-samples=3000", "--max-steps=40",
+               f"--seed={SEED}", "--verbosity=1", label="quint safe")
+    if "[ok] No violation found" not in proc.stdout:
+        fail("Quint did not confirm safe")
+    directed = OUT / "directed"
+    directed.mkdir()
+    run("quint", "test", model, "--match", "Test$", "--backend", "rust", f"--seed={SEED}",
+        "--out-itf", directed / "{test}.itf.json", label="quint test")
+    declared = re.findall(r"^\s*run (\w+Test)\s*=", (ROOT / MODEL).read_text(), re.M)
+    dtraces = sorted(directed.glob("*.itf.json"))
+    got = {p.name.removesuffix(".itf.json") for p in dtraces}
+    if len(declared) < 15 or got != set(declared):
+        fail(f"directed trace set {sorted(got)} != declared runs {sorted(declared)}")
+    rand = OUT / "random"
+    rand.mkdir()
+    for i in range(40):
+        run("quint", "run", model, "--backend", "rust", "--max-samples=1", "--max-steps=80", f"--seed={random_seed(i)}",
+            f"--out-itf={rand / f'{i}.itf.json'}", "--verbosity=1", label=f"quint random trace {i}")
+    rtraces = sorted(rand.glob("*.itf.json"))
+    if len(rtraces) != 40:
+        fail(f"expected 40 random traces, found {len(rtraces)}")
+    shapes = {json.dumps([[s["op"], s["aok"], num(s["akind"]), num(s["aw"]), num(s["ah"]), num(s["an"])]
+                          for s in itf_states(t)]) for t in rtraces}
+    if len(shapes) < 30:
+        fail(f"random traces are not diverse: {len(shapes)} distinct of {len(rtraces)}, "
+             f"state counts {sorted(len(itf_states(t)) for t in rtraces)}")
+    all_traces = dtraces + rtraces
+    total_states = sum(len(itf_states(t)) for t in all_traces)
+    need_ops = {"init", "prepare", "launch", "exit", "abort", "reap", "page", "validate", "cleanup", "publish", "retry"}
+    seen_ops = {s["op"] for t in dtraces for s in itf_states(t)}
+    if not need_ops <= seen_ops:
+        fail(f"directed traces do not cover operations {sorted(need_ops - seen_ops)}")
+    for mode, _flags in MODES:
+        totals = {k: 0 for k in COV_FIELDS}
+        for t in all_traces:
+            cov = replay_trace(binaries[mode], t, f"replay {t.name} -o:{mode}")
+            for k in COV_FIELDS:
+                totals[k] += cov[k] if k != "max_pages" else 0
+                if k == "max_pages":
+                    totals[k] = max(totals[k], cov[k])
+        if totals["states"] != total_states:
+            fail(f"replay -o:{mode}: consumed {totals['states']} states, ITF traces hold {total_states}")
+        for k in ("published", "cancelled", "worker_failed", "invalid", "temporary", "retries", "refused_pages",
+                  "admitted_pages", "prepare", "launch", "exit", "abort", "reap", "page", "validate", "cleanup",
+                  "publish", "retry"):
+            if totals[k] <= 0:
+                fail(f"replay -o:{mode}: coverage {k} is zero")
+        if totals["max_pages"] < 32:
+            fail(f"replay -o:{mode}: the 32 page cap was never reached (max {totals['max_pages']})")
+        log(f"replay -o:{mode}: {len(all_traces)} traces, {total_states} states, coverage {totals}")
+    witnesses = re.findall(r"^\s*val (no_\w+)\s*(?::[^=\n]+)?=", (ROOT / MODEL).read_text(), re.M)
+    if len(witnesses) < 5:
+        fail("no reachability witnesses in the model")
+    for name in witnesses:
+        w = run("quint", "run", model, "--backend", "rust", f"--invariant={name}", "--max-samples=10000",
+                "--max-steps=40", f"--seed={SEED}", "--verbosity=1", expect=1, label=f"witness {name}")
+        if "[violation]" not in w.stdout:
+            fail(f"witness {name} was not reached")
+    # Altered expected observables in directed traces must be reported as state mismatches.
+    ctl = OUT / "controls/itf"
+    ctl.mkdir(parents=True, exist_ok=True)
+    publish = next(t for t in dtraces if t.name == "publishTest.itf.json")
+    last = len(itf_states(publish)) - 1
+    for field in ("pixels", "phase", "published", "verdict", "reaps"):
+        data = json.loads(publish.read_text())
+        rec = data["states"][last]["f"]
+        if isinstance(rec[field], bool):
+            rec[field] = not rec[field]
+        else:
+            # the final phase is 8, the last valid one, so the phase is lowered and every other field raised
+            rec[field] = with_num(rec[field], num(rec[field]) + (-1 if field == "phase" else 1))
+        path = ctl / f"altered-{field}.itf.json"
+        path.write_text(json.dumps(data))
+        for mode, _flags in MODES:
+            expect_replay_mismatch(binaries[mode], path, last, "STATE_MISMATCH", field)
+    data = json.loads(publish.read_text())
+    data["states"][2]["op"] = "bogus"
+    bogus = ctl / "unknown-op.itf.json"
+    bogus.write_text(json.dumps(data))
+    proc = run(binaries["none"], bogus, expect=1, label="replay control unknown-op")
+    if not re.match(rf"{re.escape(str(bogus))} step 2 action \S+ kind DECODE$", first_diag(proc)):
+        fail(f"unknown-op control: first diagnostic {first_diag(proc)!r} is not DECODE at step 2")
+    data = json.loads(publish.read_text())
+    # state 1 is prepare, which does not use kind
+    data["states"][1]["akind"] = with_num(data["states"][1]["akind"], 1)
+    unused = ctl / "unused-input.itf.json"
+    unused.write_text(json.dumps(data))
+    proc = run(binaries["none"], unused, expect=1, label="replay control unused-input")
+    if " kind DECODE" not in first_diag(proc):
+        fail("an operation carrying an unused input was not rejected at decoding")
+    # The checked in minimized regression pair: the valid trace replays and its altered twin diverges.
+    traces = ROOT / "tests/typeset/traces"
+    for mode, _flags in MODES:
+        replay_trace(binaries[mode], traces / "prepare.itf.json", f"minimized valid trace -o:{mode}")
+        expect_replay_mismatch(binaries[mode], traces / "prepare-altered-phase.itf.json", 1, "STATE_MISMATCH", "phase")
+    # Production mutants that only the replay can see.
+    by_name = {t.name: t for t in dtraces}
+    for mid, rel, old, new, trace_name, field in REPLAY_MUTANTS:
+        mtree = replay_tree(f"mutant-{mid}", mutant=(mid, rel, old, new))
+        mbinary = build_replay(mtree, f"replay-mutant-{mid}", ("-o:none", "-debug"))
+        expect_replay_mismatch(mbinary, by_name[f"{trace_name}.itf.json"], 0, "STATE_MISMATCH", field)
+        log(f"replay mutant {mid}: detected by {trace_name} field {field}")
+    # A model that admits an oversized aggregate must violate its own safe invariant.
+    qdir = OUT / "controls/quint"
+    qdir.mkdir(parents=True, exist_ok=True)
+    qsrc = (ROOT / MODEL).read_text()
+    needle = "s.pixels + w * h <= MAX_PIXELS,"
+    if qsrc.count(needle) != 1:
+        fail("cannot locate the aggregate pixel guard for the Quint control")
+    qcopy = qdir / "typeset.qnt"
+    qcopy.write_text(qsrc.replace(needle, "true,"))
+    run("quint", "typecheck", qcopy, cwd=qdir, label="control quint typecheck")
+    w = run("quint", "run", qcopy, "--backend", "rust", "--invariant=safe", "--max-samples=10000", "--max-steps=40",
+            f"--seed={SEED}", "--verbosity=1", expect=1, cwd=qdir, label="control quint dropped aggregate violation")
+    if "[violation]" not in w.stdout:
+        fail("the dropped aggregate Quint control did not report an invariant violation")
+
+
+# ---------------------------------------------------------------------------------------------
+REPLAY_MUTANTS = [
+    # (id, file, old, new, directed trace, mismatch field)
+    ("signal-as-exit", PKG / "model.odin", "n.verdict = Verdict.Temporary if a.kind == 1 else Verdict.Worker_Failed",
+     "n.verdict = Verdict.Worker_Failed", "signalDeathTest", "verdict"),
+    ("cancel-as-timeout", PKG / "model.odin", "n.verdict = Verdict.Cancelled if a.kind == ABORT_CANCEL else Verdict.Temporary",
+     "n.verdict = Verdict.Temporary", "cancelTest", "verdict"),
+    ("skipped-reap", PKG / "model.odin", "n.phase, n.owned = .Reaped, false", "n.phase = .Reaped",
+     "timeoutAbortTest", "owned"),
+    ("dropped-aggregate-charge", PKG / "model.odin", "!fits(t.pixels, MAX_PIXELS, area) ||", "false ||",
+     "aggregatePixelsTest", "pixels"),
+]
+NATIVE_MUTANTS = [
+    # (id, file, old, new, test expected to fail)
+    ("skipped-reap", PKG / "model.odin", "n.phase, n.owned = .Reaped, false", "n.phase = .Reaped",
+     "no_path_publishes_early_or_with_a_live_child"),
+    ("early-commit", PKG / "model.odin",
+     "if s.phase != .Cleaned || s.verdict != .Pages || s.owned || s.scratch || s.totals.pages < 1 {",
+     "if s.phase != .Validated || s.verdict != .Pages {", "no_path_publishes_early_or_with_a_live_child"),
+    ("dropped-aggregate-charge", PKG / "model.odin", "!fits(t.pixels, MAX_PIXELS, area) ||", "false ||",
+     "page_set_admission_is_atomic_per_page"),
+    ("retained-temporary-failure", PKG / "model.odin", "attempts = s.attempts + 1,",
+     "attempts = s.attempts + 1,\n\t\t\t\tverdict  = s.verdict,", "refused_pages_and_failures_map_to_their_verdicts"),
+    ("wrapping-capacity-check", PKG / "limits.odin", "return used <= cap && amount <= cap - used", "return amount <= cap",
+     "fits_and_mul_never_wrap"),
+    ("unguarded-product-bound", PKG / "limits.odin", "if a > cap / b {", "if a >= cap / b {", "fits_and_mul_never_wrap"),
+]
+
+
+def control_tree(name):
+    tree = OUT / "controls" / name
+    shutil.rmtree(tree, ignore_errors=True)
+    copy_trees(tree)
+    return tree
+
+
+def stage_controls():
+    names = test_names()
+    original = control_tree("original")
+    first = odin_test(original / PKG, "control-original-1", ("-o:none", "-debug"))
+    finished(first.stdout, "unmodified copy", len(names))
+    for mid, rel, old, new, expected in NATIVE_MUTANTS:
+        tree = control_tree(mid)
+        path = tree / rel
+        text = path.read_text()
+        if text.count(old) != 1:
+            fail(f"control {mid}: target expression occurs {text.count(old)} times in {rel}, expected exactly once")
+        path.write_text(text.replace(old, new))
+        # The declared detector runs in isolation so one mutant cannot abort the whole runner.
+        proc = odin_test(tree / PKG, f"control-{mid}", ("-o:none", "-debug"), names=[expected], expect=None, real=False)
+        if "Finished" not in proc.stdout:
+            fail(f"control {mid}: the mutant did not build or the runner did not finish ({rel})")
+        if not clean_detection(proc.stdout, proc.returncode, expected):
+            fail(f"control {mid}: runner did not cleanly report {expected} as the only failed test (status {proc.returncode})")
+        log(f"control {mid}: detected by {expected}")
+    # The consumer leak control: skipping one result_destroy must be reported by the tracker.
+    tree = control_tree("consumer-leak")
+    path = tree / PKG / "consumer/main.odin"
+    text = path.read_text()
+    old = "markup.result_destroy(&first) // CONTROL: first result"
+    if text.count(old) != 1:
+        fail("consumer control target is not unique")
+    path.write_text(text.replace(old, "_ = first"))
+    exe = OUT / "controls/consumer-leak.bin"
+    run("odin", "build", tree / PKG / "consumer", "-vet", "-o:none", "-debug", f"-out:{exe}", label="build leaky consumer")
+    proc = run(exe, CONFIG["compiler"], RUN_DIR / "scratch", expect=1, label="leaky consumer")
+    if "consumer: leaked" not in proc.stdout or "consumer: leaks=0" in proc.stdout:
+        fail("the consumer leak was not reported by the tracking allocator")
+    # Restoration: the unmodified copy passes again.
+    again = odin_test(original / PKG, "control-original-2", ("-o:none", "-debug"))
+    finished(again.stdout, "restored copy", len(names))
+
+
+STAGES = [
+    ("preflight", stage_preflight),
+    ("structure", stage_structure),
+    ("deps", stage_deps),
+    ("tests", stage_tests),
+    ("consumer", stage_consumer),
+    ("lean", stage_lean),
+    ("oracle", stage_oracle),
+    ("quint_replay", stage_quint_replay),
+    ("controls", stage_controls),
+]
+
+
+def write_manifest(status):
+    manifest = {"status": status, "log": str(LOG), "out": str(OUT), "commands": len(COMMANDS), "stages": RESULTS,
+                "notes": NOTES}
+    (OUT / "manifest.json").write_text(json.dumps({**manifest, "detail": COMMANDS}, indent=1))
+    return manifest
+
+
+def main():
+    log(f"artifacts {OUT}")
+    log(f"checkout {ROOT}")
+    exit_code = 1
+    try:
+        try:
+            setup_scratch()
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"SETUP FAILED: {type(e).__name__}: {e}")
+            for name, _ in STAGES:
+                RESULTS[name] = "UNEXECUTED: scratch setup failed"
+            write_manifest("FAILED")
+            raise SystemExit(1)
+        log(f"run dir {RUN_DIR}")
+        for name, fn in STAGES:
+            log(f"=== stage {name} ===")
+            LAST["command"] = None
+            try:
+                fn()
+                RESULTS[name] = "PASSED"
+            except Gate as e:
+                RESULTS[name] = f"FAILED: {e}"
+                FAILURES[name] = {"command": e.command or f"gate assertion (last command: {LAST['command']})", "cause": str(e)}
+            except Unexecuted as e:
+                RESULTS[name] = f"UNEXECUTED: {e}"
+                FAILURES[name] = {"command": f"not run (last command: {LAST['command']})", "cause": str(e)}
+            except Exception as e:  # a harness defect is a failure, never a pass
+                RESULTS[name] = f"FAILED: harness error {type(e).__name__}: {e}"
+                FAILURES[name] = {"command": f"harness (last command: {LAST['command']})", "cause": f"{type(e).__name__}: {e}"}
+            log(f"=== stage {name}: {RESULTS[name]} ===")
+            write_manifest("RUNNING")
+        bad = {k: v for k, v in RESULTS.items() if v != "PASSED"}
+        if not bad:
+            exit_code = 0
+        manifest = write_manifest("PASSED" if exit_code == 0 else "FAILED")
+        log("manifest " + json.dumps(manifest, indent=1))
+        for name in bad:
+            info = FAILURES.get(name, {})
+            log(f"FAILED STAGE {name}\n  command: {info.get('command')}\n  cause: {info.get('cause')}")
+        log("ALL CHECKS PASSED" if exit_code == 0 else f"GATE FAILED ({len(bad)} stage(s) not passed); log {LOG}")
+    finally:
+        if RUN_DIR is not None:
+            shutil.rmtree(RUN_DIR, ignore_errors=True)
+    raise SystemExit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

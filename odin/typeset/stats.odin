@@ -1,0 +1,47 @@
+package typeset
+
+import "core:sync"
+
+// Process wide accounting of the resources a flight touches, for leak and
+// residue checks. Every counter is monotonic. acquired minus released is zero
+// when nothing is outstanding.
+Stats :: struct {
+	launches:     u64, // children started
+	launch_fails: u64, // launches refused or injected to fail
+	reaped:       u64, // children waited for, exactly once each
+	killed:       u64, // children killed on timeout, abort or cancellation
+	fds_opened:   u64,
+	fds_closed:   u64,
+	dirs_made:    u64,
+	dirs_removed: u64,
+	published:    u64, // flights that published pages
+	injected:     u64, // controlled test faults applied
+}
+
+@(private)
+g_stats: Stats
+
+stats_snapshot :: proc() -> Stats {
+	return Stats {
+		launches = sync.atomic_load(&g_stats.launches),
+		launch_fails = sync.atomic_load(&g_stats.launch_fails),
+		reaped = sync.atomic_load(&g_stats.reaped),
+		killed = sync.atomic_load(&g_stats.killed),
+		fds_opened = sync.atomic_load(&g_stats.fds_opened),
+		fds_closed = sync.atomic_load(&g_stats.fds_closed),
+		dirs_made = sync.atomic_load(&g_stats.dirs_made),
+		dirs_removed = sync.atomic_load(&g_stats.dirs_removed),
+		published = sync.atomic_load(&g_stats.published),
+		injected = sync.atomic_load(&g_stats.injected),
+	}
+}
+
+// Whether every child, descriptor and scratch directory has been released.
+stats_balanced :: proc(s: Stats) -> bool {
+	return s.launches == s.reaped && s.fds_opened == s.fds_closed && s.dirs_made == s.dirs_removed
+}
+
+@(private)
+bump :: proc(p: ^u64) {
+	sync.atomic_add(p, 1)
+}

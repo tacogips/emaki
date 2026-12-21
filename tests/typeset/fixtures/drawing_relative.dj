@@ -1,0 +1,3 @@
+::: typst
+#rect(width: 50%, height: 18pt, fill: blue)
+:::

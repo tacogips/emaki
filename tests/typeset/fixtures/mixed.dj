@@ -1,0 +1,22 @@
+The acceleration is $`a = v^2/r`.
+
+$$`F = G\frac{m_1 m_2}{r^2}`
+
+::: typst-math
+T = 2 pi sqrt(r^3 / (G M))
+:::
+
+::: typst
+#rect(width: 68pt, height: 18pt, fill: blue)
+#circle(radius: 12pt, fill: orange)
+:::
+
+::: latex
+\frac{1}{2} m v^2
+:::
+
+```text
+::: typst
+#circle(radius: 100pt)
+:::
+```

@@ -1,0 +1,9 @@
+::: typst
+![example](hidden.png)
+:::
+
+```text
+![](sample.png)
+```
+
+![](real.png)

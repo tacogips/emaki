@@ -1,0 +1,584 @@
+#+build darwin
+#+private
+package typeset
+
+// Private Darwin process and scratch file primitives. Nothing here is
+// exported. The compiler is started by direct posix_spawn of an absolute path
+// with an explicit argv and environment, a fresh process group, every other
+// descriptor closed in the child and standard streams on /dev/null. The parent
+// working directory is never changed.
+
+import "base:runtime"
+
+foreign import libc "system:System"
+
+when ODIN_ARCH == .amd64 {
+	@(private = "file")
+	LSTAT_SYMBOL :: "lstat$INODE64"
+	@(private = "file")
+	FSTAT_SYMBOL :: "fstat$INODE64"
+	@(private = "file")
+	OPENDIR_SYMBOL :: "opendir$INODE64"
+	@(private = "file")
+	READDIR_SYMBOL :: "readdir$INODE64"
+} else {
+	@(private = "file")
+	LSTAT_SYMBOL :: "lstat"
+	@(private = "file")
+	FSTAT_SYMBOL :: "fstat"
+	@(private = "file")
+	OPENDIR_SYMBOL :: "opendir"
+	@(private = "file")
+	READDIR_SYMBOL :: "readdir"
+}
+
+@(default_calling_convention = "c")
+foreign libc {
+	@(link_name = "mkdir")
+	c_mkdir :: proc(path: cstring, mode: u16) -> i32 ---
+	@(link_name = "rmdir")
+	c_rmdir :: proc(path: cstring) -> i32 ---
+	@(link_name = "unlink")
+	c_unlink :: proc(path: cstring) -> i32 ---
+	// Link creation is used only by the fault tests that plant links in output.
+	@(link_name = "symlink")
+	c_symlink :: proc(target: cstring, path: cstring) -> i32 ---
+	@(link_name = "link")
+	c_link :: proc(existing: cstring, path: cstring) -> i32 ---
+	@(link_name = "open")
+	c_open :: proc(path: cstring, flags: i32, #c_vararg args: ..any) -> i32 ---
+	@(link_name = "close")
+	c_close :: proc(fd: i32) -> i32 ---
+	@(link_name = "read")
+	c_read :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
+	@(link_name = "write")
+	c_write :: proc(fd: i32, buf: rawptr, n: uint) -> int ---
+	@(link_name = LSTAT_SYMBOL)
+	c_lstat :: proc(path: cstring, buf: rawptr) -> i32 ---
+	@(link_name = FSTAT_SYMBOL)
+	c_fstat :: proc(fd: i32, buf: rawptr) -> i32 ---
+	@(link_name = OPENDIR_SYMBOL)
+	c_opendir :: proc(path: cstring) -> rawptr ---
+	@(link_name = READDIR_SYMBOL)
+	c_readdir :: proc(dir: rawptr) -> [^]u8 ---
+	@(link_name = "closedir")
+	c_closedir :: proc(dir: rawptr) -> i32 ---
+	@(link_name = "waitpid")
+	c_waitpid :: proc(pid: i32, status: ^i32, options: i32) -> i32 ---
+	@(link_name = "killpg")
+	c_killpg :: proc(pgrp: i32, sig: i32) -> i32 ---
+	@(link_name = "__error")
+	c_errno :: proc() -> ^i32 ---
+	@(link_name = "getpid")
+	c_getpid :: proc() -> i32 ---
+	@(link_name = "posix_spawn")
+	c_spawn :: proc(pid: ^i32, path: cstring, fa: ^rawptr, attr: ^rawptr, argv: [^]cstring, envp: [^]cstring) -> i32 ---
+	@(link_name = "posix_spawn_file_actions_init")
+	c_fa_init :: proc(fa: ^rawptr) -> i32 ---
+	@(link_name = "posix_spawn_file_actions_destroy")
+	c_fa_destroy :: proc(fa: ^rawptr) -> i32 ---
+	@(link_name = "posix_spawn_file_actions_addopen")
+	c_fa_addopen :: proc(fa: ^rawptr, fd: i32, path: cstring, oflag: i32, mode: u16) -> i32 ---
+	@(link_name = "posix_spawn_file_actions_addchdir_np")
+	c_fa_addchdir :: proc(fa: ^rawptr, path: cstring) -> i32 ---
+	@(link_name = "posix_spawnattr_init")
+	c_attr_init :: proc(attr: ^rawptr) -> i32 ---
+	@(link_name = "posix_spawnattr_destroy")
+	c_attr_destroy :: proc(attr: ^rawptr) -> i32 ---
+	@(link_name = "posix_spawnattr_setflags")
+	c_attr_setflags :: proc(attr: ^rawptr, flags: i16) -> i32 ---
+	@(link_name = "posix_spawnattr_setpgroup")
+	c_attr_setpgroup :: proc(attr: ^rawptr, pgroup: i32) -> i32 ---
+	@(link_name = "posix_spawnattr_setsigmask")
+	c_attr_setsigmask :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
+	@(link_name = "posix_spawnattr_setsigdefault")
+	c_attr_setsigdefault :: proc(attr: ^rawptr, mask: ^u32) -> i32 ---
+}
+
+@(private = "file")
+O_RDONLY :: i32(0x0000)
+@(private = "file")
+O_WRONLY :: i32(0x0001)
+@(private = "file")
+O_CREAT :: i32(0x0200)
+@(private = "file")
+O_EXCL :: i32(0x0800)
+@(private = "file")
+O_NOFOLLOW :: i32(0x0100)
+@(private = "file")
+O_CLOEXEC :: i32(0x01000000)
+@(private = "file")
+S_IFMT :: u16(0o170000)
+@(private = "file")
+S_IFREG :: u16(0o100000)
+@(private = "file")
+S_IFDIR :: u16(0o040000)
+@(private = "file")
+EINTR :: i32(4)
+@(private = "file")
+EEXIST :: i32(17)
+@(private = "file")
+SIGKILL :: i32(9)
+@(private = "file")
+WNOHANG :: i32(1)
+@(private = "file")
+SPAWN_SETPGROUP :: i16(0x0002)
+@(private = "file")
+SPAWN_SETSIGDEF :: i16(0x0004)
+@(private = "file")
+SPAWN_SETSIGMASK :: i16(0x0008)
+@(private = "file")
+SPAWN_CLOEXEC_DEFAULT :: i16(0x4000)
+
+PATH_CAP :: 1024
+
+cpath :: proc(buf: ^[PATH_CAP]u8, s: string) -> (c: cstring, ok: bool) {
+	if len(s) == 0 || len(s) >= PATH_CAP {
+		return nil, false
+	}
+	for i in 0 ..< len(s) {
+		if s[i] == 0 {
+			return nil, false
+		}
+		buf[i] = s[i]
+	}
+	buf[len(s)] = 0
+	return cstring(raw_data(buf[:])), true
+}
+
+@(private = "file")
+close_fd :: proc(fd: i32) {
+	c_close(fd)
+	bump(&g_stats.fds_closed)
+}
+
+pid_for_names :: proc() -> u32 {
+	return u32(c_getpid())
+}
+
+// Exclusive mode 0700 directory. False if it exists or cannot be made.
+fs_mkdir :: proc(path: string) -> (ok: bool, exists: bool) {
+	buf: [PATH_CAP]u8
+	c := cpath(&buf, path) or_return
+	if c_mkdir(c, 0o700) == 0 {
+		return true, false
+	}
+	return false, c_errno()^ == EEXIST
+}
+
+@(private = "file")
+Stat :: struct {
+	mode:  u16,
+	nlink: u16,
+	size:  u64,
+}
+
+@(private = "file")
+decode_stat :: proc(raw: ^[256]u8) -> Stat {
+	return Stat {
+		mode = u16(raw[4]) | u16(raw[5]) << 8,
+		nlink = u16(raw[6]) | u16(raw[7]) << 8,
+		size = u64(raw[96]) | u64(raw[97]) << 8 | u64(raw[98]) << 16 | u64(raw[99]) << 24 | u64(raw[100]) << 32 | u64(raw[101]) << 40 | u64(raw[102]) << 48 | u64(raw[103]) << 56,
+	}
+}
+
+// Creates a new regular file with mode 0600, never following a link.
+fs_write_new :: proc(path: string, data: []u8) -> bool {
+	buf: [PATH_CAP]u8
+	c := cpath(&buf, path) or_return
+	fd := c_open(c, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, u32(0o600))
+	if fd < 0 {
+		return false
+	}
+	bump(&g_stats.fds_opened)
+	defer close_fd(fd)
+	off := 0
+	for off < len(data) {
+		remaining := len(data) - off
+		n := c_write(fd, raw_data(data[off:]), uint(remaining))
+		if n < 0 {
+			if c_errno()^ == EINTR {
+				continue
+			}
+			return false
+		}
+		if n == 0 {
+			return false
+		}
+		off += n
+	}
+	return true
+}
+
+Read_Error :: enum {
+	None,
+	Missing,
+	Not_Regular, // a link, directory or special file
+	Linked, // more than one hard link
+	Oversized,
+	Short,
+	Long, // data beyond the recorded size
+	Oom,
+}
+
+// Reads one private regular file whose size is checked before any read and
+// whose EOF is verified exactly. limit is the largest admissible size.
+fs_read_regular :: proc(path: string, limit: u64, a: runtime.Allocator) -> (data: []u8, err: Read_Error) {
+	buf: [PATH_CAP]u8
+	c, ok := cpath(&buf, path)
+	if !ok {
+		return nil, .Missing
+	}
+	fd := c_open(c, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+	if fd < 0 {
+		return nil, .Missing if c_errno()^ == 2 else .Not_Regular
+	}
+	bump(&g_stats.fds_opened)
+	defer close_fd(fd)
+	raw: [256]u8
+	if c_fstat(fd, &raw) != 0 {
+		return nil, .Missing
+	}
+	st := decode_stat(&raw)
+	if st.mode & S_IFMT != S_IFREG {
+		return nil, .Not_Regular
+	}
+	if st.nlink != 1 {
+		return nil, .Linked
+	}
+	if st.size > limit || st.size == 0 {
+		return nil, .Oversized
+	}
+	out, merr := make([]u8, int(st.size), a)
+	if merr != nil {
+		return nil, .Oom
+	}
+	off := 0
+	for off < len(out) {
+		remaining := len(out) - off
+		n := c_read(fd, raw_data(out[off:]), uint(remaining))
+		if n < 0 {
+			if c_errno()^ == EINTR {
+				continue
+			}
+			delete(out, a)
+			return nil, .Short
+		}
+		if n == 0 {
+			delete(out, a)
+			return nil, .Short
+		}
+		off += n
+	}
+	extra: [1]u8
+	for {
+		n := c_read(fd, &extra[0], 1)
+		if n < 0 && c_errno()^ == EINTR {
+			continue
+		}
+		if n != 0 {
+			delete(out, a)
+			return nil, .Long
+		}
+		break
+	}
+	return out, .None
+}
+
+LIST_CAP :: 64
+NAME_CAP :: 48
+
+// A bounded directory listing. Overflow records entries that did not fit.
+Dir_List :: struct {
+	count:    int,
+	names:    [LIST_CAP][NAME_CAP]u8,
+	lens:     [LIST_CAP]int,
+	overflow: bool,
+	failed:   bool,
+}
+
+list_name :: proc(l: ^Dir_List, i: int) -> string {
+	return string(l.names[i][:l.lens[i]])
+}
+
+fs_list :: proc(path: string, l: ^Dir_List) {
+	l^ = {}
+	buf: [PATH_CAP]u8
+	c, ok := cpath(&buf, path)
+	if !ok {
+		l.failed = true
+		return
+	}
+	d := c_opendir(c)
+	if d == nil {
+		l.failed = true
+		return
+	}
+	for {
+		ent := c_readdir(d)
+		if ent == nil {
+			break
+		}
+		namlen := int(ent[18]) | int(ent[19]) << 8
+		name := ent[21:21 + namlen]
+		if (namlen == 1 && name[0] == '.') || (namlen == 2 && name[0] == '.' && name[1] == '.') {
+			continue
+		}
+		if l.count >= LIST_CAP || namlen > NAME_CAP {
+			l.overflow = true
+			continue
+		}
+		for k in 0 ..< namlen {
+			l.names[l.count][k] = name[k]
+		}
+		l.lens[l.count] = namlen
+		l.count += 1
+	}
+	c_closedir(d)
+}
+
+Entry_Kind :: enum {
+	Missing,
+	Regular,
+	Directory,
+	Other, // link, device or any other file type
+}
+
+fs_kind :: proc(path: string) -> (kind: Entry_Kind, nlink: int, size: u64) {
+	buf: [PATH_CAP]u8
+	c, ok := cpath(&buf, path)
+	if !ok {
+		return .Missing, 0, 0
+	}
+	raw: [256]u8
+	if c_lstat(c, &raw) != 0 {
+		return .Missing, 0, 0
+	}
+	st := decode_stat(&raw)
+	switch st.mode & S_IFMT {
+	case S_IFREG:
+		return .Regular, int(st.nlink), st.size
+	case S_IFDIR:
+		return .Directory, int(st.nlink), st.size
+	}
+	return .Other, int(st.nlink), st.size
+}
+
+// Removes exactly the tree below path, never following a link, to a bounded
+// depth. Reports whether nothing is left behind.
+fs_remove_tree :: proc(path: string, depth := 0) -> bool {
+	if depth > 6 {
+		return false
+	}
+	kind, _, _ := fs_kind(path)
+	buf: [PATH_CAP]u8
+	c, ok := cpath(&buf, path)
+	if !ok {
+		return false
+	}
+	switch kind {
+	case .Missing:
+		return true
+	case .Regular, .Other:
+		return c_unlink(c) == 0
+	case .Directory:
+		l: Dir_List
+		fs_list(path, &l)
+		if l.failed || l.overflow {
+			return false
+		}
+		clean := true
+		for i in 0 ..< l.count {
+			child_buf: [PATH_CAP]u8
+			child := join_into(&child_buf, path, list_name(&l, i))
+			if child == "" {
+				clean = false
+				continue
+			}
+			if !fs_remove_tree(child, depth + 1) {
+				clean = false
+			}
+		}
+		if !clean {
+			return false
+		}
+		return c_rmdir(c) == 0
+	}
+	return false
+}
+
+// Joins dir and name into the caller's buffer.
+join_into :: proc(buf: ^[PATH_CAP]u8, dir, name: string) -> string {
+	if len(dir) + 1 + len(name) >= PATH_CAP {
+		return ""
+	}
+	n := 0
+	for i in 0 ..< len(dir) {
+		buf[n] = dir[i]
+		n += 1
+	}
+	buf[n] = '/'
+	n += 1
+	for i in 0 ..< len(name) {
+		buf[n] = name[i]
+		n += 1
+	}
+	return string(buf[:n])
+}
+
+// ---------------------------------------------------------------------------
+// Child ownership
+
+Child :: struct {
+	pid:   i32,
+	owned: bool, // true from spawn until the single successful reap
+}
+
+Poll :: enum {
+	Running,
+	Exited,
+	Signaled,
+	Failed,
+}
+
+// Direct launch. argv[0] is the executable path itself. env holds KEY=VALUE.
+proc_spawn :: proc(exe: string, argv, env: []string, cwd: string, a: runtime.Allocator) -> (child: Child, ok: bool) {
+	exe_b, cwd_b: [PATH_CAP]u8
+	exe_c := cpath(&exe_b, exe) or_return
+	cwd_c := cpath(&cwd_b, cwd) or_return
+
+	// Argument and environment strings with their NUL terminators.
+	total := 0
+	for s in argv {
+		total += len(s) + 1
+	}
+	for s in env {
+		total += len(s) + 1
+	}
+	text, terr := make([]u8, total, a)
+	if terr != nil {
+		return {}, false
+	}
+	defer delete(text, a)
+	ptrs, perr := make([]cstring, len(argv) + len(env) + 2, a)
+	if perr != nil {
+		return {}, false
+	}
+	defer delete(ptrs, a)
+	off := 0
+	argc := 0
+	for s in argv {
+		if len(s) == 0 {
+			return {}, false
+		}
+		for i in 0 ..< len(s) {
+			if s[i] == 0 {
+				return {}, false
+			}
+			text[off + i] = s[i]
+		}
+		text[off + len(s)] = 0
+		ptrs[argc] = cstring(raw_data(text[off:]))
+		argc += 1
+		off += len(s) + 1
+	}
+	ptrs[argc] = nil
+	envc := argc + 1
+	for s in env {
+		for i in 0 ..< len(s) {
+			if s[i] == 0 {
+				return {}, false
+			}
+			text[off + i] = s[i]
+		}
+		text[off + len(s)] = 0
+		ptrs[envc] = cstring(raw_data(text[off:]))
+		envc += 1
+		off += len(s) + 1
+	}
+	ptrs[envc] = nil
+
+	fa: rawptr
+	attr: rawptr
+	if c_fa_init(&fa) != 0 {
+		return {}, false
+	}
+	defer c_fa_destroy(&fa)
+	if c_attr_init(&attr) != 0 {
+		return {}, false
+	}
+	defer c_attr_destroy(&attr)
+	if c_fa_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) != 0 ||
+	   c_fa_addopen(&fa, 1, "/dev/null", O_WRONLY, 0) != 0 ||
+	   c_fa_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) != 0 ||
+	   c_fa_addchdir(&fa, cwd_c) != 0 {
+		return {}, false
+	}
+	sigdef := u32(0xFFFFFFFF)
+	sigmask := u32(0)
+	if c_attr_setflags(&attr, SPAWN_SETPGROUP | SPAWN_CLOEXEC_DEFAULT | SPAWN_SETSIGDEF | SPAWN_SETSIGMASK) != 0 ||
+	   c_attr_setpgroup(&attr, 0) != 0 ||
+	   c_attr_setsigdefault(&attr, &sigdef) != 0 ||
+	   c_attr_setsigmask(&attr, &sigmask) != 0 {
+		return {}, false
+	}
+	pid: i32
+	if c_spawn(&pid, exe_c, &fa, &attr, raw_data(ptrs[:argc + 1]), raw_data(ptrs[argc + 1:envc + 1])) != 0 {
+		return {}, false
+	}
+	bump(&g_stats.launches)
+	return Child{pid, true}, true
+}
+
+// Non blocking status. The first terminal answer reaps and clears ownership,
+// so a second call can never wait on a recycled pid.
+proc_poll :: proc(c: ^Child) -> (state: Poll, code: int) {
+	if !c.owned {
+		return .Failed, 0
+	}
+	status: i32
+	for {
+		rc := c_waitpid(c.pid, &status, WNOHANG)
+		if rc == 0 {
+			return .Running, 0
+		}
+		if rc == c.pid {
+			c.owned = false
+			bump(&g_stats.reaped)
+			sig := int(status & 0x7f)
+			if sig == 0 {
+				return .Exited, int((status >> 8) & 0xff)
+			}
+			return .Signaled, sig
+		}
+		if c_errno()^ == EINTR {
+			continue
+		}
+		c.owned = false // not ours to wait for any more
+		return .Failed, 0
+	}
+}
+
+// Kills a still owned child's group and reaps it exactly once. A child that
+// is no longer owned is never signaled.
+proc_kill_reap :: proc(c: ^Child) -> bool {
+	if !c.owned || c.pid <= 1 {
+		return !c.owned
+	}
+	c_killpg(c.pid, SIGKILL)
+	bump(&g_stats.killed)
+	status: i32
+	for {
+		rc := c_waitpid(c.pid, &status, 0)
+		if rc == c.pid {
+			c.owned = false
+			bump(&g_stats.reaped)
+			return true
+		}
+		if rc < 0 && c_errno()^ == EINTR {
+			continue
+		}
+		c.owned = false
+		return false
+	}
+}
