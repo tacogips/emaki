@@ -26,10 +26,11 @@ class RunChild(unittest.TestCase):
         self.assertEqual(c.status, "exit 7")
 
     def test_signal_is_reported_not_hidden(self):
-        c = run("import os, signal; os.kill(os.getpid(), signal.SIGABRT)")
-        self.assertEqual(c.signaled, "SIGABRT")
-        self.assertEqual(c.code, 128 + signal.SIGABRT)
-        self.assertIn("SIGABRT", c.status)
+        c = run("import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
+        self.assertEqual(c.signaled, "SIGTERM")
+        self.assertEqual(c.code, 128 + signal.SIGTERM)
+        self.assertEqual(c.code, 143)
+        self.assertIn("SIGTERM", c.status)
 
     def test_timeout_kills_and_reaps_the_whole_group(self):
         code = (
@@ -38,7 +39,11 @@ class RunChild(unittest.TestCase):
             "print(p.pid, flush=True)\n"
             "time.sleep(60)\n"
         )
+        started = time.monotonic()
         c = run(code, timeout=2)
+        elapsed = time.monotonic() - started
+        self.assertGreaterEqual(elapsed, 1.5)
+        self.assertLess(elapsed, 30)  # far below the 60 s sleeper lifetime
         self.assertTrue(c.timed_out)
         self.assertEqual(c.code, 124)
         grandchild = int(c.out.split()[0])

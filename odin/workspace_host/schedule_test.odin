@@ -98,6 +98,7 @@ import gm "../../vendor/gekko/gpu"
 import paths "../../vendor/gekko/paths"
 import re "../rich_editor"
 import strip "../strip"
+import dec "./decision"
 
 Timer_Display :: struct {
 	app: ^sw.App,
@@ -228,4 +229,76 @@ rich_removal_arms_cleanup :: proc(t: ^testing.T) {
 	testing.expect(t,s.service != nil && s.wheel == nil && !s.consumer)
 	schedule_bound(&app,s.service,false,&w)
 	testing.expect(t,!ws.failed && ws.boxes[0] == nil && ws.destroys == 1 && s.service == nil)
+}
+
+// The unattended adapter has no AppKit timer, balances Gekko's dispatch depth on
+// every return, and delivers the controller wheel from its own deadline poll.
+@(test)
+unattended_service_adapter :: proc(t: ^testing.T) {
+	NS.scoped_autoreleasepool()
+	ws: Workspace
+	app: sw.App
+	f: win.Fake
+	win.fake_init(&f)
+	defer win.fake_destroy(&f)
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Document) {return}
+	w := win.Window{b=&f.b, user=&app, phase=.Live, callbacks=true}
+	app.cfg.user, app.win = &ws, &w
+	s, h := &ws.schedule, &app.host
+	defer {
+		schedule_stop(s)
+		app.win = nil
+	}
+	h.env.user, h.env.display = &app, sw.env_display
+	h.env.arm_wake, h.env.cancel_wake = wheel_arm, wheel_cancel
+	ws.unattended, s.started = true, true
+	ws.inert.opened = true
+	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> dec.Inert_Sample {return {accessory = true}}
+	input := sw.Wheel_In{pos={10,100},dx= -100,precise=true}
+	_ = sw.host_wheel(h,input,sw.now_ms(&app)+1)
+	timerless := proc(s: ^Schedule, app: ^sw.App) -> bool {
+		return s.wheel == nil && s.wheel_block == nil && s.service == nil && s.service_block == nil &&
+		       s.executing == nil && s.retired == nil && stock_idle(app)
+	}
+	if !testing.expect(t,s.wake.armed && h.sched.has && timerless(s,&app)) {return}
+	start := h.cnt.timer_services
+	// Before the deadline nothing is claimed or cleared.
+	service_bound(&app,&w)
+	testing.expect(t,h.cnt.timer_services == start && s.wake.armed && w.depth == 0 && !s.running && !s.service_active)
+	app.t0 -= 300_000_000
+	// Denied entries never reach the body and never leave depth unbalanced.
+	w.stopped = true
+	service_bound(&app,&w)
+	w.stopped = false
+	s.service_active = true
+	service_bound(&app,&w)
+	s.service_active = false
+	w.depth = 1
+	service_bound(&app,&w)
+	w.depth = 0
+	testing.expect(t,h.cnt.timer_services == start && s.wake.armed && w.depth == 0)
+	// Due while busy latches. The next idle turn consumes it once.
+	if !testing.expect(t,sw.host_enter(h)) {return}
+	service_bound(&app,&w)
+	sw.host_leave(h,sw.now_ms(&app))
+	testing.expect(t,h.cnt.timer_services == start && s.wake.due && w.depth == 0 && timerless(s,&app))
+	service_bound(&app,&w)
+	testing.expect(t,h.cnt.timer_services == start+1 && !s.wake.due && !s.wake.armed && w.depth == 0 && timerless(s,&app))
+	service_bound(&app,&w)
+	testing.expect(t,h.cnt.timer_services == start+1 && w.depth == 0 && !s.running && !s.service_active)
+	// A rearmed deadline in the past is delivered by the first poll.
+	_ = sw.host_wheel(h,input,sw.now_ms(&app)+1)
+	if !testing.expect(t,h.sched.has && s.wake.armed && timerless(s,&app)) {return}
+	app.t0 -= 300_000_000
+	service_bound(&app,&w)
+	testing.expect(t,h.cnt.timer_services == start+2 && !h.sched.has && w.depth == 0 && timerless(s,&app))
+	testing.expect(t,dec.inert_accepts(ws.inert.log,{.Service}) && !ws.failed)
+	// An unsafe observation latches, fails the workspace and does no work.
+	_ = sw.host_wheel(h,input,sw.now_ms(&app)+1)
+	app.t0 -= 300_000_000
+	ws.inert.probe = proc(w: ^win.Window, native: win.Native) -> dec.Inert_Sample {return {accessory = true, active = true}}
+	service_bound(&app,&w)
+	testing.expect(t,ws.failed && ws.inert.log.violated && !dec.inert_accepts(ws.inert.log,{.Service}))
+	testing.expect(t,h.cnt.timer_services == start+2 && w.depth == 0)
 }

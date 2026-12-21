@@ -121,8 +121,10 @@ teardown_disposition :: proc(user: rawptr, seq: u32, committed: bool) {
 		h,s := &app.host,&ws.schedule
 		if p.retry_seq == 0 {
 			p.retry_seq = seq
+			// Unattended sessions own no service timer: the hook serves the same demand.
+			serviced := service_needed(ws) if ws.unattended else s.service != nil
 			isolated := !committed && app.win.frame_deferral == .Waiting && ws.retry_display &&
-			            s.service != nil && !s.consumer && s.wheel == nil && !sw.host_needs_service(h) &&
+			            serviced && !s.consumer && s.wheel == nil && !sw.host_needs_service(h) &&
 			            h.cnt.frames == p.retry_frames && has_ime_pin(ws)
 			fmt.eprintfln("WORKSPACE_OBS waiting seq=%d frames=%d isolated=%v",seq,h.cnt.frames,isolated)
 			if !isolated {p.bad = true;win.request_close(app.win);return}

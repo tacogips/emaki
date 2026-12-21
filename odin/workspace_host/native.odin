@@ -42,7 +42,9 @@ workspace_init :: proc(w: ^win.Window, user: rawptr, native: win.Native, rendere
 	ws := (^Workspace)(app.cfg.user)
 	ws.init_entered = true
 	when STARTUP_FIXTURE {ws.startup.inits += 1}
-	return sw.native_init(w,user,native,renderer) && stock_idle(app)
+	// Observe the real process and window before setup can succeed or fail.
+	inert := observe_inert(ws,w,native,.Init)
+	return sw.native_init(w,user,native,renderer) && stock_idle(app) && inert
 }
 
 workspace_setup :: proc(app: ^sw.App, user: rawptr) -> bool {
@@ -119,6 +121,7 @@ workspace_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool {
 	if ws.failed || app.failed || h.failed || frame.renderer == nil || frame.renderer != app.renderer ||
 	   frame.pass == nil || frame.command_buffer == nil {return false}
 	defer service_ensure(ws)
+	if !observe_inert(ws,w,app.native,.Draw) {fail(ws,.Component);return false}
 	if !admit_draw_metrics(w,app,frame.metrics) {
 		return !ws.failed && !ws.closed && sw.host_defer_frame(h)
 	}
@@ -268,6 +271,8 @@ close_fatal :: proc(reason: string) -> ! {
 workspace_close :: proc(w: ^win.Window, user: rawptr, native: win.Native, reason: win.Reason) {
 	app := (^sw.App)(user)
 	ws := (^Workspace)(app.cfg.user)
+	// Sample before any release, accounting or fault injection can run.
+	_ = observe_inert(ws,w,native,.Close)
 	if w == nil || w.phase != .Draining || !w.stopped || w.callbacks || w.loop_active ||
 	   w.depth != 1 || w.in_draw || w.draw_depth != 0 || w.close_calls != 1 ||
 	   !w.init_entered || w.reason != reason || !win.gpu_snapshot(w).settled {
@@ -381,19 +386,35 @@ run_window :: proc(ws: ^Workspace, opts: Window_Options) -> (report: Report, ok:
 	if sw.host_init(&app.host,env,app.cfg.host) != .Ok {report.first_err = .Component;free(app);return}
 	cfg := win.Config{title=opts.title,width=opts.width,height=opts.height,activate= !opts.smoke,
 	                  key_mode=.Text_Client,installer=install_text_client}
+	// Scripted runs are unattended: nothing orders, activates or fronts a window.
+	cfg.unattended = opts.smoke
+	when WORKSPACE_VISUAL {
+		// Only the explicit manual build looks at a real window. Its helper
+		// activates the process, so the session runs the interactive scheduler.
+		cfg.unattended = false
+	}
 	if opts.smoke && opts.smoke_installer != nil {cfg.installer = opts.smoke_installer}
 	when STARTUP_FIXTURE {
 		probe := ws.startup
-		if !probe.partial {cfg.backend = &probe.fake.b}
+		if !probe.partial {
+			// Gekko rejects an unattended or nonactivating custom backend.
+			// The recording backend must fail at Block before any native window.
+			cfg.backend = &probe.fake.b
+			cfg.unattended,cfg.activate,cfg.nonactivating = false,false,false
+		}
 	}
+	ws.silent,ws.unattended = opts.smoke,cfg.unattended
 	hooks := win.Hooks{init=workspace_init,resize=workspace_resize,focus=workspace_focus,
 	                   key=workspace_key,pointer=workspace_pointer,scroll=workspace_scroll,
 	                   draw=workspace_draw,close=workspace_close}
+	if cfg.unattended {hooks.unattended_service = workspace_service}
 	if opts.smoke && opts.smoke_frame != nil {hooks.draw = supervised_draw}
 	when TEARDOWN_FIXTURE {
 		hooks.draw,hooks.disposition = teardown_draw,teardown_disposition
 	}
 	result := win.run(cfg,hooks,app)
+	// A latched violation or missing phase ends the process before cleanup.
+	inert_verdict(ws,opts.inert_required)
 	when STARTUP_FIXTURE {
 		probe.returned = !ws.init_entered || probe.exit
 	}
@@ -434,6 +455,9 @@ supervised_draw :: proc(w: ^win.Window, user: rawptr, frame: win.Frame) -> bool 
 }
 
 STARTUP_FIXTURE :: #config(WORKSPACE_STARTUP_FIXTURE,false)
+
+// Opt-in for the manual visual build only. No automated task defines it.
+WORKSPACE_VISUAL :: #config(WORKSPACE_VISUAL,false)
 
 // Only the dedicated startup executable supplies this observation record.
 when STARTUP_FIXTURE {

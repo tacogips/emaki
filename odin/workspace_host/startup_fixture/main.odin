@@ -40,7 +40,11 @@ exercise :: proc(partial,reader: bool) -> bool {
 	defer if doc.state != nil {pdf.close(&doc)}
 	if host.init(&ws,cfg,specs[:]) != .None {return false}
 	ws.startup = &probe
-	report,ok := host.run_window(&ws,{title="Emaki startup",width=800,height=600,smoke=true})
+	options := host.Window_Options{title="Emaki startup",width=800,height=600,smoke=true}
+	// The native cases reach init and close even though init is rejected. The
+	// recording backend never creates a native window to observe.
+	if partial {options.inert_required = {.Init,.Close}}
+	report,ok := host.run_window(&ws,options)
 	stopped := !ws.book.live && !ws.book.gpu.ready && ws.book.pages.self == nil && ws.closed && ws.st.stopped && !ws.attached && ws.app == nil
 	freed := host.destroy(&ws)
 	fmt.eprintfln("startup failure=%v setup_error=%v init=%d setup=%d accepted=%d close=%d fallback=%d session_free=%d live_release=%d permission=%v local=%v entry=%v exit=%v returned=%v stopped=%v cleanup=%v",

@@ -111,6 +111,8 @@ Window_Options :: struct {
 	smoke:  bool,
 	smoke_installer: window.Class_Installer,
 	smoke_frame: proc(ws: ^Workspace, frame: window.Frame) -> window.Frame,
+	// Phases the fixture requires an inert observation for, unattended only.
+	inert_required: dec.Inert_Phases,
 	// Bounded driver hooks (smoke / offscreen), supplied by the consumer.
 	tick:    proc(ws: ^Workspace, app: ^sw.App, now: u64) -> bool,
 	verdict: proc(ws: ^Workspace, app: ^sw.App, r: window.Result) -> bool,
@@ -212,6 +214,11 @@ Workspace :: struct {
 	// Rich IME state.
 	ime_pending_detach: bool,
 	ime_registered:     bool,
+
+	// Scripted runs never touch the shared clipboard. unattended additionally
+	// means the session is driven by Gekko's service hook with no AppKit timer.
+	silent, unattended: bool,
+	inert: Inert,
 }
 
 fail :: proc(ws: ^Workspace, e: Error) {

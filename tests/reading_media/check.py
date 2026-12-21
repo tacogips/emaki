@@ -11,9 +11,12 @@ a distinct nonempty relative log (command, full output, final exit) inside
 it. manifest.json is published only after every stage succeeds, with
 complete=true, failures=[] and skipped=[]. A timeout, a missing completion
 marker, an unavailable tool, or any unexpected exit fails the gate; no
-skip or timeout can count as a pass. All scratch (staged mutant tree, Lean
-project, binaries, TMPDIR) lives under the evidence directory or TMPDIR;
-the checkout is never modified.
+skip or timeout can count as a pass. Evidence lives under Raven home. All
+disposable scratch (staged mutant tree, Lean project, binaries, child TMPDIR)
+lives in one private run.XXXXXXXX allocated by owned_scratch.make_run under
+the checkout's build root from scripts/odin_paths.py (or a private TMPDIR
+inside it). The gate releases that run on every exit path, including setup
+failure; the checkout is never modified.
 """
 
 import hashlib
@@ -63,13 +66,25 @@ class Gate:
             p.write_text(f"# reading-media stage: {name}\n", encoding="utf-8")
             self.logs[name] = p
         self.scratch = self._make_scratch()
-        self.tmp = self.scratch / "tmp"
-        self.tmp.mkdir(exist_ok=True)
-        self.env = dict(os.environ)
-        self.env["TMPDIR"] = str(self.tmp)
-        self.env["TMP"] = str(self.tmp)
-        self.env["TEMP"] = str(self.tmp)
-        self.env["MTL_DEBUG_LAYER"] = "1"
+        # From here the constructor owns the run: main has no Gate to clean
+        # yet, so any setup failure (including KeyboardInterrupt/SystemExit)
+        # releases it exactly once and re-raises the original exception.
+        try:
+            self.tmp = self.scratch / "tmp"
+            self.tmp.mkdir(exist_ok=True)
+            self.env = dict(os.environ)
+            self.env["TMPDIR"] = str(self.tmp)
+            self.env["TMP"] = str(self.tmp)
+            self.env["TEMP"] = str(self.tmp)
+            self.env["MTL_DEBUG_LAYER"] = "1"
+        except BaseException:
+            try:
+                problem = self.cleanup()
+            except BaseException as secondary:  # never mask the primary failure
+                problem = f"cleanup raised {type(secondary).__name__}: {secondary}"
+            if problem:
+                print(f"FAIL cleanup after setup failure: {problem}", file=sys.stderr, flush=True)
+            raise
 
     def _make_scratch(self):
         """Private run.XXXXXXXX under the checkout's configured build root,
@@ -191,7 +206,9 @@ class Gate:
             for problem in problems:
                 self.fail(stage, problem)
         passed = expect == "detect" or not problems
-        self.say(f"{'ok' if passed else 'FAILED':6} {stage}: {' '.join(argv)[:100]} exit={code}")
+        # Console shows only stage, exit and the relative log reference; the
+        # full argv, output and final status are in the stage log.
+        self.say(f"{'ok' if passed else 'FAILED':6} {stage}: exit={code} log={self.logs[stage].name}")
         return code, text
 
     def scratch_gate(self, name):
@@ -323,6 +340,15 @@ class Gate:
             self.run_modes("failures", item, ("resize",))
         # Forced draw failures: consumer asserts the exact Paint results.
         self.run_modes("failures", binary, ("fail-first", "fail-second"))
+        # Ownership of the scratch run during Gate setup and the log/console
+        # contract: a required zero-exit step in its own process rooted at
+        # this suite's directory (so `check` is this suite's module). Run
+        # before, and outside, the expected-failure controls below.
+        self.run_step("failures",
+                      [sys.executable, "-B", "-m", "unittest", "discover", "-v",
+                       "-s", str(Path(__file__).resolve().parent), "-p", "test_ownership.py"],
+                      timeout=300, marker="OK",
+                      env_extra={"READING_MEDIA_EVIDENCE": ""})
         # Negative controls: route a skip-marker child (exit 0, completion
         # marker present) and a timed-out child through a scratch gate's real
         # verdict logic, then prove its finish() fails and withholds
@@ -433,7 +459,9 @@ def main():
     try:
         gate = Gate()
     except SystemExit as err:
-        print(str(err), file=sys.stderr)
+        if not isinstance(err.code, str):
+            raise  # interrupt/termination exit status passes through unchanged
+        print(err.code, file=sys.stderr)
         return 1
     cleanup_error = None
     try:

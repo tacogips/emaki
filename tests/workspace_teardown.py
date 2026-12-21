@@ -1,12 +1,12 @@
 """Exercise close during a confirmed drag on both sides of Metal submission."""
-import os
 from pathlib import Path
 import re
-import subprocess
 import time
 import sys
 
-from macos_activation import foreground
+import workspace_silent as silent
+
+REQUIRED = ("Init", "Service", "Draw", "Close")
 
 
 def accepted(mode, stdout, stderr):
@@ -97,16 +97,16 @@ def check(output):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     exe = output / "teardown"
-    subprocess.run(["odin", "build", "odin/workspace_host/consumer", "-vet",
-                    "-collection:emaki=odin", "-define:WORKSPACE_TEARDOWN_FIXTURE=true",
-                    "-out:" + str(exe)], check=True, timeout=180)
-    launcher = foreground.build(output)
+    silent.build(["odin", "build", "odin/workspace_host/consumer", "-vet",
+                  "-collection:emaki=odin", "-define:WORKSPACE_TEARDOWN_FIXTURE=true",
+                  "-out:" + str(exe)], 180)
     for mode in ("commit", "discard", "early"):
-        result = foreground.run(launcher, [str(exe), mode], timeout=60, cwd=Path.cwd(),
-                                env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+        result = silent.run_direct([exe, mode], 60)
         out, err = result.stdout, result.stderr
         (output / (mode + ".log")).write_bytes(out + err)
+        (output / (mode + ".inert")).write_text(result.inert)
         print((out + err).decode(errors="replace"), "exit", result.returncode, flush=True)
+        silent.require_inert(result, REQUIRED, mode)
         result.check_returncode()
         if not accepted(mode, out, err):
             raise ValueError(f"{mode} teardown evidence failed")
@@ -148,11 +148,13 @@ def check(output):
                              ("timeout", "strip completion deadline exceeded"),
                              ("ime", "IME still attached")):
         start = time.monotonic()
-        result = foreground.run(launcher, [str(exe), mode], timeout=60, cwd=Path.cwd(),
-                                env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+        result = silent.run_direct([exe, mode], 60)
         elapsed = time.monotonic() - start
         report = result.stdout + result.stderr
         (output / (mode + ".log")).write_bytes(report)
+        (output / (mode + ".inert")).write_text(result.inert)
+        # The fatal exit follows the close sample. A violation exits 72, not 70.
+        silent.require_inert(result, REQUIRED, mode)
         expected = ("WORKSPACE_CLOSE_FATAL " + diagnostic).encode()
         witness = re.findall(rb"^WORKSPACE_OBS fault=(\w+) settled=true seq=([1-9]\d*) finished=(\d+)$",
                              result.stderr, re.M)

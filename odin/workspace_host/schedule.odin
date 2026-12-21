@@ -13,6 +13,10 @@ Schedule :: struct {
 	service_block, wheel_block: ^NS.Block,
 	wake: dec.Wake,
 	started, consumer, running: bool,
+	// Unattended sessions only: the service hook is on the stack, and the
+	// last paced body ran at paced_ms. No timer or block exists in this mode.
+	service_active, paced: bool,
+	paced_ms: u64,
 }
 
 stock_idle :: proc(app: ^sw.App) -> bool {
@@ -77,6 +81,11 @@ wheel_arm :: proc(user: rawptr, deadline: u64) {
 	s := &ws.schedule
 	wheel_cancel(user)
 	if !schedule_live(ws) {return}
+	if ws.unattended {
+		// Gekko's service turns poll this ticket against the controller clock.
+		s.wake = {armed=true, ticket=wheel_ticket(app.host.sched)}
+		return
+	}
 	if s.wheel_block == nil {s.wheel_block = NS.Block_createLocalWithParam(app, wheel_fire)}
 	if s.wheel_block == nil {fail(ws,.Allocation);return}
 	now := sw.now_ms(app)
@@ -108,6 +117,11 @@ service_ensure :: proc(ws: ^Workspace) {
 	if !s.started || !schedule_live(ws) {return}
 	app := ws.app
 	if !stock_idle(app) {fail(ws,.Component);return}
+	if ws.unattended {
+		// Gekko delivers the service hook every turn. Demand is evaluated there.
+		if s.service != nil || s.wheel != nil || s.service_block != nil || s.wheel_block != nil {fail(ws,.Component)}
+		return
+	}
 	if !service_needed(ws) {
 		retire_timer(s,&s.service)
 		return
@@ -121,11 +135,17 @@ service_ensure :: proc(ws: ^Workspace) {
 	s.service = t
 }
 
-wheel_dispatch :: proc(ws: ^Workspace, fired, busy: bool) {
+// A native timer reports that it fired. The unattended poll instead reports
+// the clock and the deadline decides. Both share one claim and one delivery.
+wheel_dispatch :: proc(ws: ^Workspace, fired, busy: bool, poll := false) {
 	s := &ws.schedule
 	h := &ws.app.host
-	if !dec.wake_claim(&s.wake, wheel_ticket(h.sched), h.sched.has && h.sched.armed, fired, busy) {return}
-	sw.host_timer(h,sw.now_ms(ws.app))
+	now := sw.now_ms(ws.app)
+	live := h.sched.has && h.sched.armed
+	claimed := dec.wake_sweep(&s.wake, wheel_ticket(h.sched), live, now, busy) if poll else
+	           dec.wake_claim(&s.wake, wheel_ticket(h.sched), live, fired, busy)
+	if !claimed {return}
+	sw.host_timer(h,now)
 }
 
 service_fire :: proc "c" (user: rawptr, timer: ^NS.Timer) {
@@ -157,11 +177,20 @@ schedule_bound :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool, w: ^win.Wind
 	ws := (^Workspace)(app.cfg.user)
 	if ws == nil || ws.app != app || !schedule_live(ws) {return}
 	s := &ws.schedule
-	if timer != (s.wheel if wheel else s.service) {return}
+	if ws.unattended || timer != (s.wheel if wheel else s.service) {return}
+	schedule_dispatch(ws,app,w,timer,wheel)
+}
+
+// The dispatch body shared by the native timer adapter and the unattended
+// service hook. The caller holds one dispatch_begin and has validated the
+// view binding, the window identity and the live session. In unattended mode
+// timer is nil and the wheel is polled against the controller clock.
+schedule_dispatch :: proc(ws: ^Workspace, app: ^sw.App, w: ^win.Window, timer: ^NS.Timer, wheel: bool) {
+	s := &ws.schedule
 	h := &app.host
 	if s.running || h.busy || ws.pointer.driving || ws.pointer.draining || ws.frame.valid {
 		if wheel {
-			wheel_dispatch(ws,true,true)
+			wheel_dispatch(ws,true,true,ws.unattended)
 			service_ensure(ws)
 		}
 		return
@@ -176,7 +205,7 @@ schedule_bound :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool, w: ^win.Wind
 		s.running, s.executing = false, nil
 	}
 	if wheel {
-		wheel_dispatch(ws,true,false)
+		wheel_dispatch(ws,true,false,ws.unattended)
 		return
 	}
 	sw.native_drain(app)
@@ -186,7 +215,7 @@ schedule_bound :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool, w: ^win.Wind
 	sw.host_tick(h)
 	if schedule_live(ws) {book_service(ws)}
 	if !schedule_live(ws) {return}
-	if s.wake.due {wheel_dispatch(ws,false,false)}
+	if s.wake.due {wheel_dispatch(ws,false,false,ws.unattended)}
 	if !schedule_live(ws) {return}
 	service_text_client(ws)
 	if !schedule_live(ws) {return}
@@ -202,4 +231,34 @@ schedule_bound :: proc(app: ^sw.App, timer: ^NS.Timer, wheel: bool, w: ^win.Wind
 	if s.consumer && ws.driver.tick != nil && schedule_live(ws) {
 		s.consumer = ws.driver.tick(ws,app,sw.now_ms(app))
 	}
+}
+
+// Gekko's Hooks.unattended_service. It runs at dispatch depth zero between
+// frames, including while a host deferral is Waiting. One dispatch_begin is
+// balanced by exactly one deferred dispatch_end on every return path.
+workspace_service :: proc(w: ^win.Window, user: rawptr) {
+	app := (^sw.App)(user)
+	if app == nil || w == nil || w != app.win || w.user != app {return}
+	service_bound(app,w)
+}
+
+service_bound :: proc(app: ^sw.App, w: ^win.Window) {
+	ws := (^Workspace)(app.cfg.user)
+	if ws == nil || ws.app != app || !ws.unattended || ws.schedule.service_active || w.depth != 0 || w.in_draw {return}
+	if !win.dispatch_begin(w) {return}
+	defer win.dispatch_end(w)
+	s := &ws.schedule
+	s.service_active = true
+	defer s.service_active = false
+	if !schedule_live(ws) {return}
+	if !observe_inert(ws,w,app.native,.Service) {fail(ws,.Component);return}
+	now := sw.now_ms(app)
+	// Demand mirrors the interactive service timer, at the same cadence.
+	if s.started && (!s.paced || now - s.paced_ms >= u64(sw.TICK_INTERVAL*1000)) && service_needed(ws) {
+		s.paced, s.paced_ms = true, now
+		schedule_dispatch(ws,app,w,nil,false)
+		if !schedule_live(ws) {return}
+	}
+	// Wheel deadlines are polled whether or not any service work is pending.
+	if s.wake.armed || s.wake.due {schedule_dispatch(ws,app,w,nil,true)}
 }

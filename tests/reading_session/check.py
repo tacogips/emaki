@@ -322,6 +322,9 @@ def stage_native(scratch: Path) -> Stage:
     if st.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE,
                "-p", "test_owned_scratch.py"], timeout=60) != 0:
         return st
+    if st.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", HERE,
+               "-p", "test_run_child.py", "-v"], timeout=120) != 0:
+        return st
     # The driver is an unattended, invisible process: it is run directly as a
     # bounded child with stdin closed. Nothing is activated, fronted or opened.
     run_app(st, scratch, ROOT, False)

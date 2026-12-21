@@ -155,7 +155,7 @@ main :: proc() {
 	ws: host.Workspace
 	count := 3 if mode == "offscreen" else 1
 	if host.init(&ws,{user=&p},specs[:count]) != .None {os.exit(1)}
-	r,ok := host.run_window(&ws,{title="Emaki input",width=800,height=600,smoke=true,tick=tick})
+	r,ok := host.run_window(&ws,{title="Emaki input",width=800,height=600,smoke=true,tick=tick,inert_required={.Init,.Service,.Draw,.Close}})
 	stopped := ws.close_returned && ws.app == nil && !ws.attached
 	clean := host.destroy(&ws)
 	fmt.eprintfln("INPUT closed=%v cleanup=%v released=%d submitted=%d finished=%d failed=%d",

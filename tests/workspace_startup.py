@@ -1,34 +1,31 @@
 """Require production startup unwind paths including partial PDF registration in separate processes."""
-import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
-from macos_activation import foreground
+import workspace_silent as silent
+
+# preinit uses the recording backend and never creates a native window.
+TIMEOUTS = {"preinit": 30, "partial": 60, "reader": 60}
+PHASES = {"preinit": (), "partial": ("Init", "Close"), "reader": ("Init", "Close")}
 
 
 def check(output):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     exe = output / "startup"
-    command = ["odin", "build", "odin/workspace_host/startup_fixture",
-               "-collection:emaki=odin", "-define:WORKSPACE_STARTUP_FIXTURE=true",
-               "-vet", "-out:" + str(exe)]
-    print(command, flush=True)
-    subprocess.run(command, check=True, timeout=120)
-    launcher = foreground.build(output)
+    silent.build(["odin", "build", "odin/workspace_host/startup_fixture",
+                  "-collection:emaki=odin", "-define:WORKSPACE_STARTUP_FIXTURE=true",
+                  "-vet", "-out:" + str(exe)], 120)
     for name in ("preinit", "partial", "reader"):
         argv = [str(exe), name]
         print(argv, flush=True)
-        if name != "preinit":
-            result = foreground.run(launcher, argv, timeout=60, cwd=Path.cwd(),
-                                    env=dict(os.environ, MTL_DEBUG_LAYER="1"))
-        else:
-            result = subprocess.run(argv, capture_output=True, timeout=30)
+        result = silent.run_direct(argv, TIMEOUTS[name])
         log = result.stdout + result.stderr
         (output / (name + ".log")).write_bytes(log)
+        (output / (name + ".inert")).write_text(result.inert)
         print(log.decode(errors="replace"), "exit", result.returncode, flush=True)
+        silent.require_inert(result, PHASES[name], name)
         result.check_returncode()
         if result.stdout != f"WORKSPACE_STARTUP_OK {name}\n".encode():
             raise ValueError(f"missing or ambiguous {name} evidence")

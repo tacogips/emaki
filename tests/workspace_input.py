@@ -1,11 +1,11 @@
 """Native Document callback failures through Gekko's installed selector."""
-import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
-from macos_activation import foreground
+import workspace_silent as silent
+
+REQUIRED = ("Init", "Service", "Draw", "Close")
 
 
 def validate(name, stdout, stderr):
@@ -40,20 +40,19 @@ def validate(name, stdout, stderr):
 def check(output):
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    launcher = foreground.build(output)
     for mode in ("none", "speed"):
         directory = output / mode
         directory.mkdir(exist_ok=True)
         exe = directory / "input"
-        subprocess.run(["odin", "build", "odin/workspace_host/input_fixture",
-                        "-collection:emaki=odin", "-vet", "-o:" + mode, "-out:" + str(exe)],
-                       check=True, timeout=600)
+        silent.build(["odin", "build", "odin/workspace_host/input_fixture",
+                      "-collection:emaki=odin", "-vet", "-o:" + mode, "-out:" + str(exe)], 600)
         for name in ("offscreen", "resize", "missing", "wrong", "withheld"):
-            result = foreground.run(launcher, [str(exe), name], timeout=90, cwd=Path.cwd(),
-                                    env=dict(os.environ, MTL_DEBUG_LAYER="1"))
+            result = silent.run_direct([exe, name], 90)
             log = result.stdout + result.stderr
             (directory / (name + ".log")).write_bytes(log)
+            (directory / (name + ".inert")).write_text(result.inert)
             print(mode, log.decode(errors="replace"), "exit", result.returncode, flush=True)
+            silent.require_inert(result, REQUIRED, f"{mode} {name}")
             result.check_returncode()
             validate(name, result.stdout, result.stderr)
             for old, new in ((b"observed=true", b"observed=false"), (b"token=", b"token=0"),

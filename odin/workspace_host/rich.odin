@@ -123,6 +123,8 @@ rich_layout_pane :: proc(b: ^Pane_Box, pl: sw.Placement) {
 workspace_clipboard :: proc(b: ^Pane_Box) -> rich_editor.Clipboard {
 	if b == nil || b.ws == nil {return {}}
 	if clip,provided := b.ws.cfg.clipboard.(rich_editor.Clipboard); provided {return clip}
+	// A scripted run has no private provider here: the shared board stays unavailable.
+	if b.ws.silent {return {}}
 	return rich_editor.Clipboard{user = b, read = rich_clip_read, write = rich_clip_write}
 }
 
