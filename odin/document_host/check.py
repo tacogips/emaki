@@ -58,7 +58,7 @@ NS = "Emaki.DocumentHost"
 PENDING = []
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from checkout_simulation import managed_entry, prepared_home, reported_traces
+from checkout_simulation import append_capped_log, clip_output, managed_entry, prepared_home, reported_traces
 
 # Keep every simulation and its synchronous consumers in one Raven-owned run.
 if os.environ.get("EMAKI_GATE_MANAGED") != "1":
@@ -82,23 +82,12 @@ COMMANDS = []
 PASSED = []
 
 
-MAX_LOG_BYTES = 16 * 1024 * 1024
-OUTPUT_EDGE_CHARS = 8192
-
-
 def log_output(text):
-    if len(text) > 2 * OUTPUT_EDGE_CHARS:
-        text = text[:OUTPUT_EDGE_CHARS] + "\n[output truncated]\n" + text[-OUTPUT_EDGE_CHARS:]
-    log(text)
+    log(clip_output(text))
 
 
 def log(text):
-    print(text, flush=True)
-    data = (text + "\n").encode("utf-8")
-    if LOG.stat().st_size + len(data) > MAX_LOG_BYTES:
-        raise SystemExit("command log exceeded 16 MiB; evidence incomplete")
-    with LOG.open("ab") as f:
-        f.write(data)
+    append_capped_log(LOG, text)
 
 
 def fail(message):

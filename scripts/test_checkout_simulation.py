@@ -10,7 +10,10 @@ import sys
 import tempfile
 from unittest.mock import patch
 
-from checkout_simulation import managed_entry, prepared_home, reported_traces
+import ast
+
+from checkout_simulation import (MAX_LOG_BYTES, OUTPUT_EDGE_CHARS, append_capped_log, clip_output,
+                                 managed_entry, prepared_home, reported_traces)
 
 ROOT = Path(__file__).resolve().parent.parent
 RAVEN = ROOT / '.raven/raven'
@@ -155,7 +158,98 @@ def child(home, fail, producer_fail=False):
     assert directories[0] != directories[1]
 
 
+GATES = ('document_host', 'document_view', 'markup', 'element_host')
+CAP_MESSAGE = 'command log exceeded 16 MiB; evidence incomplete'
+TRUNCATED = '\n[output truncated]\n'
+
+
+def check_clip_output():
+    assert (MAX_LOG_BYTES, OUTPUT_EDGE_CHARS) == (16 * 1024 * 1024, 8192)
+    limit = 2 * OUTPUT_EDGE_CHARS
+    exact = 'a' * limit
+    assert clip_output(exact) == exact and clip_output('') == ''
+    over = 'a' * OUTPUT_EDGE_CHARS + 'b' + 'c' * OUTPUT_EDGE_CHARS
+    assert len(over) == limit + 1
+    assert clip_output(over) == 'a' * OUTPUT_EDGE_CHARS + TRUNCATED + 'c' * OUTPUT_EDGE_CHARS
+    # The limit counts characters, not UTF-8 bytes.
+    assert clip_output('é' * limit) == 'é' * limit
+    assert clip_output('é' * (limit + 1)) == 'é' * OUTPUT_EDGE_CHARS + TRUNCATED + 'é' * OUTPUT_EDGE_CHARS
+    assert clip_output('abcdefghij', 2) == 'ab' + TRUNCATED + 'ij'
+    assert clip_output('abcd', 2) == 'abcd'
+
+
+def expect_cap(call):
+    try:
+        call()
+    except SystemExit as exc:
+        assert str(exc) == CAP_MESSAGE
+    else:
+        raise AssertionError('over-limit append accepted')
+
+
+def check_append_capped_log(directory):
+    path = Path(directory) / 'cap.log'
+    out = io.StringIO()
+    with redirect_stdout(out):
+        path.write_bytes(b'')
+        append_capped_log(path, 'ab', max_bytes=3)  # exactly at the limit with newline
+        assert path.read_bytes() == b'ab\n'
+        expect_cap(lambda: append_capped_log(path, '', max_bytes=3))
+        assert path.read_bytes() == b'ab\n'
+        path.write_bytes(b'')
+        append_capped_log(path, 'éé', max_bytes=5)  # 4 bytes + newline
+        assert path.read_bytes() == 'éé\n'.encode()
+        path.write_bytes(b'')
+        expect_cap(lambda: append_capped_log(path, 'éé', max_bytes=4))  # 3 characters, 5 bytes
+        assert path.read_bytes() == b''
+        path.write_bytes(b'x' * (MAX_LOG_BYTES - 2))
+        append_capped_log(path, 'y')
+        assert path.stat().st_size == MAX_LOG_BYTES
+        expect_cap(lambda: append_capped_log(path, ''))
+        assert path.stat().st_size == MAX_LOG_BYTES
+    assert out.getvalue().startswith('ab\n') and out.getvalue().endswith('\n\n')  # echoed before the cap check
+
+
+def gate_source(name, function):
+    source = (ROOT / 'odin' / name / 'check.py').read_text()
+    nodes = [n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == function]
+    assert len(nodes) == 1, (name, function)
+    return ast.get_source_segment(source, nodes[0])
+
+
+def check_gate_call_sites(directory):
+    for name in GATES:
+        source = (ROOT / 'odin' / name / 'check.py').read_text()
+        assert '16384' not in source and '16 * 1024 * 1024' not in source, name
+        assert 'append_capped_log(LOG, text)' in source and 'clip_output(' in source, name
+        log_path = Path(directory) / f'{name}.log'
+        log_path.write_bytes(b'')
+        namespace = {'append_capped_log': append_capped_log, 'LOG': log_path}
+        exec(gate_source(name, 'log'), namespace)
+        with redirect_stdout(io.StringIO()):
+            namespace['log']('éx')
+            assert log_path.read_bytes() == 'éx\n'.encode()
+            log_path.write_bytes(b'x' * (MAX_LOG_BYTES - 2))
+            namespace['log']('y')
+            expect_cap(lambda: namespace['log'](''))
+    seen = []
+    namespace = {'clip_output': clip_output, 'log': seen.append}
+    exec(gate_source('document_host', 'log_output'), namespace)
+    text = 'z' * (2 * OUTPUT_EDGE_CHARS + 1)
+    namespace['log_output'](text)
+    assert seen == [clip_output(text)] and TRUNCATED in seen[0]
+
+
+def check_gate_logs():
+    check_clip_output()
+    (ROOT / '.raven').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / '.raven') as directory:
+        check_append_capped_log(directory)
+        check_gate_call_sites(directory)
+
+
 def main():
+    check_gate_logs()
     home = prepared_home(ROOT)
     if len(sys.argv) == 2 and sys.argv[1] in ('--child', '--fail-child', '--producer-fail-child'):
         child(home, sys.argv[1] == '--fail-child', sys.argv[1] == '--producer-fail-child')

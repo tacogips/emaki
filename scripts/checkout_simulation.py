@@ -6,6 +6,26 @@ from pathlib import Path
 import re
 import subprocess
 
+MAX_LOG_BYTES = 16 * 1024 * 1024
+OUTPUT_EDGE_CHARS = 8192
+
+
+def clip_output(text, edge_chars=OUTPUT_EDGE_CHARS):
+    """Keep the first and last edge_chars characters of over-long command output."""
+    if len(text) > 2 * edge_chars:
+        return text[:edge_chars] + "\n[output truncated]\n" + text[-edge_chars:]
+    return text
+
+
+def append_capped_log(path, text, max_bytes=MAX_LOG_BYTES):
+    """Echo text, then append it plus a newline unless that would exceed max_bytes UTF-8 bytes."""
+    print(text, flush=True)
+    data = (text + "\n").encode("utf-8")
+    if Path(path).stat().st_size + len(data) > max_bytes:
+        raise SystemExit("command log exceeded 16 MiB; evidence incomplete")
+    with Path(path).open("ab") as f:
+        f.write(data)
+
 
 def prepared_home(root):
     root = Path(root)

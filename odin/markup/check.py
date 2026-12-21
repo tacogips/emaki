@@ -42,7 +42,7 @@ DIRECTED = [
 ]
 
 sys.path.insert(0, str(ROOT / "scripts"))
-from checkout_simulation import managed_entry, prepared_home, reported_traces
+from checkout_simulation import append_capped_log, clip_output, managed_entry, prepared_home, reported_traces
 
 # Keep every simulation and its synchronous consumers in one Raven-owned run.
 if os.environ.get("EMAKI_GATE_MANAGED") != "1":
@@ -66,12 +66,7 @@ COMMANDS = []
 
 
 def log(text):
-    print(text, flush=True)
-    data = (text + "\n").encode("utf-8")
-    if LOG.stat().st_size + len(data) > 16 * 1024 * 1024:
-        raise SystemExit("command log exceeded 16 MiB; evidence incomplete")
-    with LOG.open("ab") as f:
-        f.write(data)
+    append_capped_log(LOG, text)
 
 
 def fail(message):
@@ -90,10 +85,10 @@ def run(*args, expect=0, cwd=None, timeout=1800, env=None, label=None):
                               stderr=subprocess.STDOUT, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         output = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        log(output if len(output) <= 16384 else output[:8192] + "\n[output truncated]\n" + output[-8192:])
+        log(clip_output(output))
         fail(f"timeout after {timeout}s: {' '.join(argv)}")
     took = time.time() - started
-    log(proc.stdout if len(proc.stdout) <= 16384 else proc.stdout[:8192] + "\n[output truncated]\n" + proc.stdout[-8192:])
+    log(clip_output(proc.stdout))
     want = "nonzero" if expect is None else str(expect)
     log(f"exit {proc.returncode} (expected {want}) in {took:.1f}s [end of command]")
     if proc.returncode < 0:
