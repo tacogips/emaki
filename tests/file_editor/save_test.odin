@@ -1,0 +1,443 @@
+#+test
+#+build darwin
+package file_editor_tests
+
+import "core:strings"
+import "core:testing"
+import "../../odin/document"
+import ed "../../odin/editor"
+import fe "../../odin/file_editor"
+import hl "../../odin/highlight"
+import fx "fixture"
+
+// The smoke script of the original app, step by step: open hello.ts, edit, save, deferred
+// write with a newer edit, declined discard, failing write, cancelled Save As, retry.
+@(test)
+smoke_flow_keeps_edits_across_pending_and_failed_saves :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "hello.ts", "const a = 1;\n")
+	if !start(t, &w) {return}
+	testing.expect_value(t, fe.session_title(&w.s), "Untitled — emaki")
+	w.f.open_pick = fx.pick(path_of(&w, "hello.ts"))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Open{}), .Done)
+	testing.expect_value(t, ed.engine_language(fe.session_engine(&w.s)), hl.Language_Id.TypeScript)
+	testing.expect_value(t, fe.session_title(&w.s), "hello.ts — emaki")
+
+	append_text(t, &w, "// edit")
+	testing.expect(t, strings.contains(fe.session_title(&w.s), "•"))
+	out := fe.dispatch(&w.s, fe.Cmd_Save{})
+	expect_outcome(t, out, .Done)
+	testing.expect_value(t, out.status, "Saved")
+	testing.expect_value(t, disk(&w, "hello.ts"), "const a = 1;\n// edit")
+	testing.expect(t, !fe.session_dirty(&w.s))
+
+	// Deferred write: A is captured, B is typed afterwards and stays unsaved.
+	append_text(t, &w, " A")
+	ticket, begun := fe.begin_save(&w.s, .Save)
+	expect_outcome(t, begun, .Pending)
+	append_text(t, &w, " B")
+	w.f.discard = .Decline
+	closed := fe.dispatch(&w.s, fe.Cmd_Close{})
+	expect_outcome(t, closed, .Vetoed)
+	testing.expect_value(t, closed.close, fe.Close_Permission.Denied)
+	testing.expect(t, fe.session_pending(&w.s)) // a veto leaves the save pending
+	out = fe.finish_save(&w.s, ticket)
+	expect_outcome(t, out, .Done)
+	testing.expect_value(t, out.status, "Saved (newer edits unsaved)")
+	testing.expect_value(t, disk(&w, "hello.ts"), "const a = 1;\n// edit A")
+	testing.expect_value(t, text_of(&w), "const a = 1;\n// edit A B")
+	testing.expect(t, fe.session_dirty(&w.s))
+	testing.expect(t, strings.contains(fe.session_title(&w.s), "•"))
+
+	// Declined New keeps title and text.
+	before := snap(&w)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_New{}), .Vetoed)
+	expect_snap(t, &w, before)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Done)
+	testing.expect_value(t, disk(&w, "hello.ts"), "const a = 1;\n// edit A B")
+	testing.expect(t, !fe.session_dirty(&w.s))
+
+	// A failed write keeps the edits, the binding, the language and the dirty state.
+	fe.session_faults(&w.s).fail_stage = true
+	append_text(t, &w, " C")
+	before = snap(&w)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Write)
+	expect_snap(t, &w, before)
+	testing.expect_value(t, disk(&w, "hello.ts"), "const a = 1;\n// edit A B")
+	testing.expect_value(t, ed.engine_language(fe.session_engine(&w.s)), hl.Language_Id.TypeScript)
+	fe.session_faults(&w.s).fail_stage = false
+
+	// Cancelled Save As: no write, nothing changes.
+	fx.clear_log(&w.f)
+	w.f.save_pick = fx.cancelled()
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Cancelled)
+	testing.expect_value(t, fx.calls(&w.f), "pick_save:hello.ts")
+	expect_snap(t, &w, before)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Done)
+	testing.expect_value(t, disk(&w, "hello.ts"), "const a = 1;\n// edit A B C")
+	testing.expect(t, !fe.session_dirty(&w.s))
+	testing.expect_value(t, len(fx.names(w.root, "")), 1) // no staging residue
+}
+
+@(test)
+save_as_moves_the_binding_switches_language_and_keeps_history :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	if !start(t, &w) {return}
+	append_text(t, &w, "fn main() {}\n")
+	e := fe.session_engine(&w.s)
+	ed.engine_set_selection(e, {3, 7})
+	// Untitled Save falls through to Save As and suggests untitled.txt.
+	w.f.save_pick = fx.pick(path_of(&w, "b.rs"))
+	out := fe.dispatch(&w.s, fe.Cmd_Save{})
+	expect_outcome(t, out, .Done)
+	testing.expect_value(t, fx.calls(&w.f), strings.concatenate({"pick_save:untitled.txt,confirm_save:", path_of(&w, "b.rs")}, context.temp_allocator))
+	testing.expect_value(t, disk(&w, "b.rs"), "fn main() {}\n")
+	e = fe.session_engine(&w.s)
+	testing.expect_value(t, ed.engine_language(e), hl.Language_Id.Rust)
+	testing.expect_value(t, ed.engine_selection(e), document.Selection{3, 7})
+	testing.expect(t, document.history_undo_depth(ed.engine_history(e)) > 0)
+	testing.expect(t, !fe.session_dirty(&w.s))
+	rel, bound := fe.session_path(&w.s)
+	testing.expect(t, bound)
+	testing.expect_value(t, rel, "b.rs")
+	applied, _ := ed.engine_undo(e)
+	testing.expect(t, applied)
+	testing.expect_value(t, text_of(&w), "")
+	testing.expect(t, fe.session_dirty(&w.s)) // undo past the saved snapshot is dirty
+	applied, _ = ed.engine_redo(e)
+	testing.expect(t, applied)
+	testing.expect(t, !fe.session_dirty(&w.s)) // back at the snapshot reads clean
+
+	// Changed suffix with newer edits typed after the capture.
+	fx.clear_log(&w.f)
+	w.f.save_pick = fx.pick(path_of(&w, "c.md"))
+	ticket, begun := fe.begin_save(&w.s, .Save_As)
+	expect_outcome(t, begun, .Pending)
+	testing.expect_value(t, fx.calls(&w.f), strings.concatenate({"pick_save:b.rs,confirm_save:", path_of(&w, "c.md")}, context.temp_allocator))
+	append_text(t, &w, "more\n")
+	out = fe.finish_save(&w.s, ticket)
+	expect_outcome(t, out, .Done)
+	testing.expect_value(t, out.status, "Saved (newer edits unsaved)")
+	e = fe.session_engine(&w.s)
+	testing.expect_value(t, ed.engine_language(e), hl.Language_Id.Markdown)
+	testing.expect_value(t, text_of(&w), "fn main() {}\nmore\n")
+	testing.expect_value(t, disk(&w, "c.md"), "fn main() {}\n")
+	testing.expect(t, fe.session_dirty(&w.s))
+	rel, _ = fe.session_path(&w.s)
+	testing.expect_value(t, rel, "c.md")
+	// Manual language changes keep the baseline.
+	testing.expect_value(t, ed.engine_set_language(e, .PlainText), ed.Error.None)
+	testing.expect(t, fe.session_dirty(&w.s))
+	testing.expect_value(t, ed.engine_clean_baseline(e), "fn main() {}\n")
+}
+
+@(test)
+japanese_edits_undo_veto_save_close_and_reopen :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	if !start(t, &w) {return}
+	append_text(t, &w, "日本語 ✓ 🎉\n")
+	e := fe.session_engine(&w.s)
+	ed.engine_set_selection(e, {3, 6}) // 本
+	applied, err := ed.engine_insert_text(e, "X")
+	testing.expect(t, applied && err == .None)
+	testing.expect_value(t, text_of(&w), "日X語 ✓ 🎉\n")
+	ed.engine_undo(e)
+	testing.expect_value(t, text_of(&w), "日本語 ✓ 🎉\n")
+	ed.engine_redo(e)
+	testing.expect_value(t, text_of(&w), "日X語 ✓ 🎉\n")
+
+	// Unresolved composition blocks a save and leaves everything alone.
+	ed.engine_set_composition(e, document.Range{0, 3}, true)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Composing)
+	ed.engine_set_composition(e, document.Range{}, false)
+
+	w.f.discard = .Decline
+	w.f.open_pick = fx.pick(path_of(&w, "nothing.txt"))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Open{}), .Vetoed)
+	testing.expect_value(t, fx.count(&w.f, "pick_open"), 0)
+	out := fe.dispatch(&w.s, fe.Cmd_Close{})
+	expect_outcome(t, out, .Vetoed)
+	testing.expect_value(t, out.close, fe.Close_Permission.Denied)
+
+	w.f.save_pick = fx.pick(path_of(&w, "j.txt"))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Done)
+	discards := fx.count(&w.f, "confirm_discard")
+	out = fe.dispatch(&w.s, fe.Cmd_Close{})
+	testing.expect(t, out.kind == .Done && out.close == .Approved)
+	testing.expect_value(t, fx.count(&w.f, "confirm_discard"), discards) // clean never asks
+	testing.expect(t, fe.session_closed(&w.s))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Closed)
+	testing.expect_value(t, disk(&w, "j.txt"), "日X語 ✓ 🎉\n")
+
+	// A fresh session reads exactly the saved bytes.
+	if !restart(t, &w, {"bin", "j.txt"}) {return}
+	testing.expect_value(t, text_of(&w), "日X語 ✓ 🎉\n")
+	testing.expect(t, !fe.session_dirty(&w.s))
+}
+
+@(test)
+external_changes_block_current_saves_and_keep_edits :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "a.txt", "one\n")
+	if !restart(t, &w, {"bin", "a.txt"}) {return}
+	append_text(t, &w, "x")
+	before := snap(&w)
+
+	// Same length rewrite by another process.
+	fx.put(w.root, "a.txt", "TWO\n")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Changed)
+	testing.expect_value(t, disk(&w, "a.txt"), "TWO\n")
+	expect_snap(t, &w, before)
+	testing.expect_value(t, ed.engine_clean_baseline(fe.session_engine(&w.s)), "one\n")
+
+	// Replacement by an object with equal bytes and a new identity.
+	fx.put(w.root, "a.txt", "one\n")
+	fx.put(w.root, "swap.tmp", "one\n")
+	if !restart(t, &w, {"bin", "a.txt"}) {return}
+	append_text(t, &w, "x")
+	fx.rename(w.root, "swap.tmp", "a.txt")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Changed)
+	testing.expect_value(t, disk(&w, "a.txt"), "one\n")
+
+	// Deleted target.
+	fx.put(w.root, "a.txt", "one\n")
+	if !restart(t, &w, {"bin", "a.txt"}) {return}
+	append_text(t, &w, "x")
+	fx.remove(w.root, "a.txt")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Changed)
+	testing.expect(t, !fx.exists(w.root, "a.txt"))
+
+	// Replaced parent: the walk no longer reaches the retained directory.
+	fx.mkdir(w.root, "d")
+	fx.put(w.root, "d/f.txt", "in\n")
+	if !restart(t, &w, {"bin", "d/f.txt"}) {return}
+	append_text(t, &w, "x")
+	fx.rename(w.root, "d", "d.old")
+	fx.mkdir(w.root, "d")
+	fx.put(w.root, "d/f.txt", "in\n")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Replaced)
+	testing.expect_value(t, disk(&w, "d/f.txt"), "in\n")
+	testing.expect_value(t, disk(&w, "d.old/f.txt"), "in\n")
+
+	// A hard link present at open time cannot be replaced without losing the link.
+	fx.put(w.root, "h.txt", "h\n")
+	fx.hard_link(w.root, "h.txt", "h2.txt")
+	if !restart(t, &w, {"bin", "h.txt"}) {return}
+	append_text(t, &w, "x")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Unsupported_Metadata)
+	testing.expect_value(t, disk(&w, "h.txt"), "h\n")
+	testing.expect_value(t, disk(&w, "h2.txt"), "h\n")
+}
+
+@(test)
+save_as_needs_its_own_consent_and_never_uses_open_authority :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "t.txt", "old\n")
+	fx.put(w.root, "sentinel.txt", "keep\n")
+	if !start(t, &w) {return}
+	append_text(t, &w, "new\n")
+	w.f.save_pick = fx.pick(path_of(&w, "t.txt"))
+
+	// Open confirmation cannot stand in for the save approval.
+	w.f.open_ok = .Accept
+	w.f.save_ok = .Decline
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Cancelled)
+	testing.expect_value(t, disk(&w, "t.txt"), "old\n")
+	testing.expect_value(t, fx.count(&w.f, strings.concatenate({"confirm_open:", path_of(&w, "t.txt")}, context.temp_allocator)), 0)
+
+	// Existing target needs explicit overwrite consent as well.
+	w.f.save_ok = .Accept
+	w.f.overwrite = .Decline
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Cancelled)
+	testing.expect_value(t, disk(&w, "t.txt"), "old\n")
+	w.f.overwrite = .Failed
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Callback_Failed)
+	testing.expect_value(t, disk(&w, "t.txt"), "old\n")
+
+	// The target changing between pick and consent is refused.
+	w.f.overwrite = .Accept
+	w.f.on_save_ok = proc(f: ^fx.Fixture) {
+		host_world := (^World)(f.user)
+		fx.put(host_world.root, "t.txt", "ext\n")
+	}
+	w.f.user = &w
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Changed)
+	testing.expect_value(t, disk(&w, "t.txt"), "ext\n")
+	w.f.on_save_ok = nil
+
+	// Accepted: replaced although the open document's baseline never matched it.
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Done)
+	testing.expect_value(t, disk(&w, "t.txt"), "new\n")
+	testing.expect_value(t, disk(&w, "sentinel.txt"), "keep\n")
+	rel, bound := fe.session_path(&w.s)
+	testing.expect(t, bound && rel == "t.txt")
+
+	// Create-only: a squatter appearing before the rename wins and the save fails.
+	append_text(t, &w, "more\n")
+	w.f.save_pick = fx.pick(path_of(&w, "fresh.txt"))
+	fe.session_faults(&w.s).user = &w
+	fe.session_faults(&w.s).before_rename = proc(user: rawptr) {
+		host_world := (^World)(user)
+		fx.put(host_world.root, "fresh.txt", "squatter\n")
+	}
+	before := snap(&w)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save_As{}), .Failed, .Conflict)
+	testing.expect_value(t, disk(&w, "fresh.txt"), "squatter\n")
+	expect_snap(t, &w, before)
+	fe.session_faults(&w.s).before_rename = nil
+	names := fx.names(w.root, "")
+	testing.expect_value(t, len(names), 3) // fresh.txt, sentinel.txt, t.txt and no staging entry
+}
+
+@(test)
+injected_write_faults_leave_disk_unchanged_or_block_further_saves :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "a.txt", "a\n")
+	if !restart(t, &w, {"bin", "a.txt"}) {return}
+	f := fe.session_faults(&w.s)
+
+	// Short writes complete.
+	f.write = proc(user: rawptr, fd: i32, buf: rawptr, n: int) -> int {
+		return int(fx.c_write(fd, buf, 1))
+	}
+	append_text(t, &w, "short")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Done)
+	testing.expect_value(t, disk(&w, "a.txt"), "a\nshort")
+	f.write = nil
+
+	for kind in 0 ..< 3 {
+		append_text(t, &w, "!")
+		before := snap(&w)
+		switch kind {
+		case 0:
+			f.fail_fsync = true
+		case 1:
+			f.fail_rename = true
+		case 2:
+			f.fail_stage = true
+		}
+		expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Write)
+		f.fail_fsync, f.fail_rename, f.fail_stage = false, false, false
+		testing.expect_value(t, disk(&w, "a.txt"), "a\nshort")
+		expect_snap(t, &w, before)
+		testing.expect_value(t, len(fx.names(w.root, "")), 1) // owned staging is removed
+		ed.engine_undo(fe.session_engine(&w.s))
+		fe.session_sync(&w.s)
+	}
+
+	// Verification uncertainty after publication blocks the binding until it is reopened.
+	append_text(t, &w, "?")
+	f.fail_verify = true
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+	f.fail_verify = false
+	testing.expect(t, fe.session_save_blocked(&w.s))
+	testing.expect(t, fe.session_dirty(&w.s))
+	published := disk(&w, "a.txt")
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Post_Publish)
+	testing.expect_value(t, disk(&w, "a.txt"), published)
+	// Reopening requires a discard decision and fresh authority.
+	w.f.open_pick = fx.pick(path_of(&w, "a.txt"))
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Open{}), .Done)
+	testing.expect(t, !fe.session_save_blocked(&w.s))
+	testing.expect(t, !fe.session_dirty(&w.s))
+}
+
+@(test)
+tickets_are_single_use_session_bound_and_cancelled_by_close :: proc(t: ^testing.T) {
+	w, other: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	if !world_begin(t, &other) {return}
+	defer world_end(&other)
+	if !start(t, &w) || !start(t, &other) {return}
+	w.f.save_pick = fx.pick(path_of(&w, "n.txt"))
+	other.f.save_pick = fx.pick(path_of(&other, "n.txt"))
+	append_text(t, &w, "w")
+	append_text(t, &other, "o")
+
+	zero := fe.finish_save(&w.s, {})
+	expect_outcome(t, zero, .Failed, .Stale)
+	ticket, begun := fe.begin_save(&w.s, .Save_As)
+	expect_outcome(t, begun, .Pending)
+	otk, _ := fe.begin_save(&other.s, .Save_As)
+	// A ticket of another session, a forged generation and a forged id change nothing.
+	expect_outcome(t, fe.finish_save(&w.s, otk), .Failed, .Stale)
+	expect_outcome(t, fe.finish_save(&w.s, fe.Ticket{owner = ticket.owner, id = ticket.id, gen = ticket.gen + 1}), .Failed, .Stale)
+	expect_outcome(t, fe.finish_save(&w.s, fe.Ticket{owner = ticket.owner, id = ticket.id + 1, gen = ticket.gen}), .Failed, .Stale)
+	testing.expect(t, fe.session_pending(&w.s))
+	testing.expect(t, !fx.exists(w.root, "n.txt"))
+	// File commands and a second save are busy while one is pending.
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_New{}), .Failed, .Busy)
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_Save{}), .Failed, .Busy)
+	_, again := fe.begin_save(&w.s, .Save_As)
+	expect_outcome(t, again, .Failed, .Busy)
+
+	expect_outcome(t, fe.finish_save(&w.s, ticket), .Done)
+	testing.expect_value(t, disk(&w, "n.txt"), "w")
+	expect_outcome(t, fe.finish_save(&w.s, ticket), .Failed, .Stale) // repeated
+
+	// An approved close cancels pending work and the ticket is dead.
+	append_text(t, &w, "2")
+	ticket, begun = fe.begin_save(&w.s, .Save)
+	expect_outcome(t, begun, .Pending)
+	w.f.discard = .Accept
+	out := fe.dispatch(&w.s, fe.Cmd_Close{})
+	testing.expect(t, out.kind == .Done && out.close == .Approved)
+	testing.expect(t, !fe.session_pending(&w.s))
+	expect_outcome(t, fe.finish_save(&w.s, ticket), .Failed, .Closed)
+	testing.expect_value(t, disk(&w, "n.txt"), "w")
+	// Destroy with a pending save of the other session releases it without a write.
+	testing.expect_value(t, fe.session_destroy(&other.s), fe.Error.None)
+	other.up = false
+	testing.expect(t, !fx.exists(other.root, "n.txt"))
+}
+
+@(test)
+callbacks_cannot_reenter_or_destroy_the_session :: proc(t: ^testing.T) {
+	w: World
+	if !world_begin(t, &w) {return}
+	defer world_end(&w)
+	fx.put(w.root, "a.txt", "a\n")
+	if !restart(t, &w, {"bin", "a.txt"}) {return}
+	append_text(t, &w, "d")
+	Probe :: struct {
+		w:       ^World,
+		nested:  fe.Outcome,
+		saved:   fe.Outcome,
+		destroy: fe.Error,
+	}
+	probe := Probe {
+		w = &w,
+	}
+	w.f.user = &probe
+	w.f.on_discard = proc(f: ^fx.Fixture) {
+		p := (^Probe)(f.user)
+		p.nested = fe.dispatch(&p.w.s, fe.Cmd_Save{})
+		_, p.saved = fe.begin_save(&p.w.s, .Save)
+		p.destroy = fe.session_destroy(&p.w.s)
+	}
+	w.f.discard = .Decline
+	expect_outcome(t, fe.dispatch(&w.s, fe.Cmd_New{}), .Vetoed)
+	expect_outcome(t, probe.nested, .Failed, .Reentrant)
+	expect_outcome(t, probe.saved, .Failed, .Reentrant)
+	testing.expect_value(t, probe.destroy, fe.Error.Reentrant)
+	testing.expect_value(t, text_of(&w), "a\nd")
+	testing.expect(t, !fe.session_pending(&w.s))
+	// Teardown works afterwards and is idempotent.
+	w.f.on_discard = nil
+	testing.expect_value(t, fe.session_destroy(&w.s), fe.Error.None)
+	testing.expect_value(t, fe.session_destroy(&w.s), fe.Error.None)
+	w.up = false
+}
