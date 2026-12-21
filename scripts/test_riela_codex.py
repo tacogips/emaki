@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from riela_codex import prepare, write
+from riela_codex import PROVIDERS, ROLES, prepare, write
 from riela_codex_followup import CHECKS, TASKS, VERIFY, generate
 from run_riela_codex import (design_entry, check_models, confirm_acceptance, prepare_dependencies,
                              job_environment, scratch, verification_bundle)
@@ -406,7 +406,7 @@ exec(sys.argv.pop(1))
         for source in (bundle / 'nodes').glob('*.json'):
             node = json.loads(source.read_text())
             if node['id'] in ('implement', 'test'):
-                self.assertEqual(node['variables']['codexAdditionalArgs'],
+                self.assertEqual(node['variables']['claudeAdditionalArgs'],
                                  ['--add-dir', str(link.resolve())])
         link.unlink()
         link.symlink_to(self.root / 'missing')
@@ -580,7 +580,7 @@ exec(sys.argv.pop(1))
         bundle = self.root / generate('hako', self.root)
         node_path = bundle / 'nodes/node-implement.json'
         node = json.loads(node_path.read_text())
-        node.setdefault('variables', {})['codexAdditionalArgs'] = ['--add-dir', str(self.root)]
+        node.setdefault('variables', {})['claudeAdditionalArgs'] = ['--add-dir', str(self.root)]
         write(node_path, node)
         with self.assertRaisesRegex(ValueError, 'invalid --add-dir'):
             verification_bundle(bundle, cwd, self.root / 'job', dict(os.environ))
@@ -593,7 +593,7 @@ exec(sys.argv.pop(1))
         for args in (['--add-dir=' + str(self.root)], ['--add-dir'], ['--add-dir', '--other']):
             with self.subTest(args=args):
                 node = json.loads(node_path.read_text())
-                node.setdefault('variables', {})['codexAdditionalArgs'] = args
+                node.setdefault('variables', {})['claudeAdditionalArgs'] = args
                 write(node_path, node)
                 with self.assertRaisesRegex(ValueError, '--add-dir'):
                     verification_bundle(bundle, cwd, self.root / 'job', dict(os.environ))
@@ -613,7 +613,7 @@ exec(sys.argv.pop(1))
         path = bundle / item['nodeFile']
         node = json.loads(path.read_text())
         node['agentSandbox'] = 'read-only'
-        node.setdefault('variables', {})['codexAdditionalArgs'] = ['--add-dir', expected]
+        node.setdefault('variables', {})['claudeAdditionalArgs'] = ['--add-dir', expected]
         write(path, node)
         with self.assertRaisesRegex(ValueError, 'invalid --add-dir'):
             verification_bundle(bundle, cwd, self.root / 'job', env)
@@ -626,7 +626,7 @@ exec(sys.argv.pop(1))
         verification_bundle(bundle, cwd, self.root / 'job', dict(os.environ))
         self.assertFalse((cwd / '.raven').exists())
         node = json.loads((bundle / 'nodes/node-implement.json').read_text())
-        self.assertNotIn('--add-dir', node.get('variables', {}).get('codexAdditionalArgs', []))
+        self.assertNotIn('--add-dir', node.get('variables', {}).get('claudeAdditionalArgs', []))
 
     def test_managed_checkout_rejects_existing_output_paths(self):
         bundle = self.root / generate('hako', self.root)
@@ -685,7 +685,7 @@ exec(sys.argv.pop(1))
         name = generate('hako', self.root)
         node_path = self.root / name / 'nodes/node-implement.json'
         node = json.loads(node_path.read_text())
-        node.setdefault('variables', {})['codexAdditionalArgs'] = ['--add-dir', str(self.root / 'unrelated')]
+        node.setdefault('variables', {})['claudeAdditionalArgs'] = ['--add-dir', str(self.root / 'unrelated')]
         write(node_path, node)
         private = self.root / 'private'
         private.mkdir()
@@ -751,7 +751,7 @@ exec(sys.argv.pop(1))
                 node_path = self.root / name / 'nodes/node-implement.json'
                 node = json.loads(node_path.read_text())
                 node['agentSandbox'] = 'read-only' if grant == 'ineligible' else 'workspace-write'
-                node.setdefault('variables', {})['codexAdditionalArgs'] = (['--add-dir'] if grant == 'malformed' else ['--add-dir', str(expected if grant == 'ineligible' else self.root / 'unrelated')] if grant else [])
+                node.setdefault('variables', {})['claudeAdditionalArgs'] = (['--add-dir'] if grant == 'malformed' else ['--add-dir', str(expected if grant == 'ineligible' else self.root / 'unrelated')] if grant else [])
                 write(node_path, node)
                 job = self.root / f'matrix job {index}'
                 job.mkdir()
@@ -763,8 +763,8 @@ exec(sys.argv.pop(1))
                         graph = json.loads((staged / 'workflow.json').read_text())
                         for item in graph['nodes']:
                             n = json.loads((staged / item['nodeFile']).read_text())
-                            args = n.get('variables', {}).get('codexAdditionalArgs', [])
-                            eligible = item['id'] in ('implement', 'test', 'optimize') and n.get('executionBackend') == 'codex-agent' and n.get('agentSandbox') == 'workspace-write'
+                            args = n.get('variables', {}).get('claudeAdditionalArgs', [])
+                            eligible = item['id'] in ('implement', 'test', 'optimize') and n.get('executionBackend') == 'claude-code-agent' and n.get('agentSandbox') == 'workspace-write'
                             self.assertEqual(args.count('--add-dir'), int(eligible and (config == 'managed' or output_kind == 'matching')))
                             if '--add-dir' in args:
                                 self.assertEqual(args[args.index('--add-dir') + 1], str(expected))
@@ -1226,11 +1226,11 @@ exec(sys.argv.pop(1))
             if item['id'] in ('implement', 'test', 'optimize'):
                 path = self.root / name / item['nodeFile']
                 node = json.loads(path.read_text())
-                node.setdefault('variables', {})['codexAdditionalArgs'] = ['--first', '--add-dir', output, '--middle', '--add-dir=' + output, '--last']
+                node.setdefault('variables', {})['claudeAdditionalArgs'] = ['--first', '--add-dir', output, '--middle', '--add-dir=' + output, '--last']
                 write(path, node)
         for item in source_graph['nodes']:
             node = json.loads((self.root / name / item['nodeFile']).read_text())
-            if node.get('executionBackend') == 'codex-agent':
+            if node.get('executionBackend') in PROVIDERS:
                 prompt = self.root / name / node['promptTemplateFile']
                 prompt.write_text('Read applicable AGENTS.md and use project skills. ' + LEGACY_SCRATCH + 'No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. On retry read .raven/terminal-emphasis-workflow.log and review.md before editing.\n')
         private = self.root / 'private'
@@ -1276,8 +1276,8 @@ exec(sys.argv.pop(1))
                     original = json.loads((self.root / name / item['nodeFile']).read_text())
                     for field in ('model', 'effort', 'command', 'executionBackend'):
                         self.assertEqual(node.get(field), original.get(field), (item['id'], field))
-                    if node.get('executionBackend') == 'codex-agent':
-                        text = (staged / node['promptTemplateFile']).read_text()
+                    if node.get('executionBackend') in PROVIDERS:
+                        text =(staged / node['promptTemplateFile']).read_text()
                         self.assertEqual(text.count(SCRATCH.rstrip()), 1)
                         self.assertIn('log path reported by the relevant verification attempt', text)
                         self.assertNotIn('.raven/terminal-emphasis-workflow.log', text)
@@ -1295,10 +1295,10 @@ exec(sys.argv.pop(1))
             self.assertEqual((cwd / '_apalache-out').resolve(), output / '_apalache-out')
             for item in graph['nodes']:
                 node = json.loads((staged / item['nodeFile']).read_text())
-                if node.get('executionBackend') == 'codex-agent':
+                if node.get('executionBackend') in PROVIDERS:
                     self.assertTrue((staged / node['promptTemplateFile']).is_file())
-                args = node.get('variables', {}).get('codexAdditionalArgs', [])
-                if item['id'] in ('implement', 'test', 'optimize') and node.get('executionBackend') == 'codex-agent' and node.get('agentSandbox') == 'workspace-write':
+                args = node.get('variables', {}).get('claudeAdditionalArgs', [])
+                if item['id'] in ('implement', 'test', 'optimize') and node.get('executionBackend') == 'claude-code-agent' and node.get('agentSandbox') == 'workspace-write':
                     self.assertEqual(args, ['--first', '--middle', '--last', '--add-dir', str(output)])
                 else:
                     self.assertNotIn('--add-dir', args)
@@ -1425,7 +1425,7 @@ exec(sys.argv.pop(1))
             node = f'nodes/node-{name}.json'
             self.assertEqual((src / node).read_bytes(), (dest / node).read_bytes())
 
-    def test_existing_design_and_rejections_use_sol(self):
+    def test_existing_design_and_rejections_use_sonnet(self):
         dest = self.root / generate('hako', self.root)
         self.assertEqual(design_entry(dest, self.root), 'design')
         graph = json.loads((dest / 'workflow.json').read_text())
@@ -1435,7 +1435,8 @@ exec(sys.argv.pop(1))
         (evidence / 'design.md').write_text('existing invariant')
         self.assertEqual(design_entry(dest, self.root), 'design-revision')
         node = json.loads((dest / 'nodes/node-design-revision.json').read_text())
-        self.assertEqual((node['model'], node['effort']), ('gpt-6.2-sol', 'medium'))
+        self.assertEqual((node['executionBackend'], node['model'], node['effort']),
+                         ('claude-code-agent', 'claude-sonnet-5-5', 'medium'))
         graph = json.loads((dest / 'workflow.json').read_text())
         steps = {step['id']: step for step in graph['steps']}
         self.assertEqual(steps['design-revision']['transitions'], steps['design']['transitions'])
@@ -1470,6 +1471,8 @@ exec(sys.argv.pop(1))
         split_design(dest, graph)
         self.assertEqual(graph['steps'][-2]['transitions'][1]['toStepId'], 'design-revision')
         self.assertEqual(graph['steps'][-1]['transitions'], [dict(toStepId='prove')])
+        # The initial design reaches the proof command only through Sonnet revision.
+        self.assertEqual(graph['steps'][0]['transitions'], [dict(toStepId='design-revision')])
 
     def test_optimization_requires_terra_then_tests_and_verification(self):
         src = self.root / generate('soko', self.root)
@@ -1477,6 +1480,7 @@ exec(sys.argv.pop(1))
         graph['nodes'].append(dict(id='optimize', nodeFile='nodes/node-optimize.json'))
         optimize = json.loads((src / 'nodes/node-implement.json').read_text())
         write(src / 'nodes/node-optimize.json', dict(optimize, id='optimize', model='gemini-4-neon',
+                                                    executionBackend='antigravity-agent',
                                                     promptTemplateFile='prompts/optimize.md'))
         (src / 'prompts/optimize.md').write_text('Neon measures the implementation.')
         graph['steps'].append(dict(id='optimize', nodeId='optimize', transitions=[dict(toStepId='test')]))
@@ -1488,14 +1492,15 @@ exec(sys.argv.pop(1))
         dest = prepare(src, self.root / 'prepared')
         check_models(dest)
         node = json.loads((dest / 'nodes/node-optimize.json').read_text())
-        self.assertEqual((node['model'], node['effort']), ('gpt-6.1-terra', 'medium'))
+        self.assertEqual((node['executionBackend'], node['model'], node['effort']),
+                         ('claude-code-agent', 'claude-sonnet-5-5', 'medium'))
         graph = json.loads((dest / 'workflow.json').read_text())
         graph['steps'][-1]['transitions'][0]['toStepId'] = 'review'
         write(dest / 'workflow.json', graph)
         with self.assertRaisesRegex(ValueError, 'optimize route'):
             check_models(dest)
 
-    def test_muse_file_steps_support_codex_file_operations_only(self):
+    def test_muse_file_steps_keep_file_only_limits_for_sonnet(self):
         src = self.root / generate('soko', self.root)
         node = Path('nodes/node-test.json')
         prompt = Path('prompts/test.md')
@@ -1506,11 +1511,11 @@ exec(sys.argv.pop(1))
         dest = prepare(src, self.root / 'out')
         self.assertEqual(json.loads((dest / node).read_text())['variables'], {'keep': True})
         text = (dest / prompt).read_text()
-        self.assertIn('Use the local shell for file listing', text)
-        self.assertIn('independent command gate', text)
-        self.assertIn('Terra: preserve test cases.', text)
-        self.assertNotIn('Do not invoke the shell', text)
-        self.assertIn('Do not invoke the shell', (src / prompt).read_text())
+        self.assertIn('Use file tools only. Do not invoke the shell.', text)
+        self.assertNotIn('Use the local shell', text)
+        self.assertNotIn('Codex', text)
+        self.assertIn('claude-sonnet-5-5: preserve test cases.', text)
+        self.assertNotIn('museAdditionalArgs', json.loads((dest / node).read_text())['variables'])
         check_models(dest)
 
     def test_darwin_eperm_accepts_confirmed_zombie_group(self):
@@ -2051,7 +2056,7 @@ run = 'echo smoke >> downstream'
         write(graph_path, graph)
         node_path = bundle / 'nodes/node-verify.json'
         node = json.loads(node_path.read_text())
-        gate = checkout / 'gate-ran'
+        gate = self.private / 'gate-ran'  # outside the checkout: the receipt binds checkout source
         args = node['command']['arguments']
         node['command']['arguments'] = args[:6] + [sys.executable, '-c',
             'from pathlib import Path; Path(%r).write_text("reached")' % str(gate)]
@@ -2228,6 +2233,8 @@ run = 'echo smoke >> downstream'
         swift = self.root / 'swift'
         swift.write_text('#!/bin/sh\nprintf "%s" "$TRANSCRIPT"\n')
         swift.chmod(0o700)
+        checkout = self.root / 'checkout'
+        checkout.mkdir()
         rows = [
             'Test gatewayAdapterPreservesCLIExecutionControls() passed after 0.01 seconds.',
             'Test gatewayAdapterForwardsCodexModelAndEffort(model:effort:) with 15 test cases passed after 0.01 seconds.',
@@ -2238,7 +2245,7 @@ run = 'echo smoke >> downstream'
         for observed in ([], rows[:1], rows[:2], [rows[0], rows[1].replace('15', '14'), rows[2]], rows):
             result = subprocess.check_output(
                 [sys.executable, '-c', VERIFY, str(self.root / 'odin-followup-riela'), 'null', *CHECKS['riela']],
-                env=self.verifier_env(ROOT, self.root / 'odin-followup-riela', PATH=str(self.root), TRANSCRIPT='\n'.join(observed)))
+                cwd=checkout, env=self.verifier_env(checkout, self.root / 'odin-followup-riela', PATH=str(self.root), TRANSCRIPT='\n'.join(observed)))
             data = json.loads(result)
             self.assertEqual(data['exitCode'], 0)
             self.assertEqual(data['passed'], observed == rows)
@@ -2254,9 +2261,11 @@ run = 'echo smoke >> downstream'
         swift.chmod(0o700)
         def limit_file_size():
             resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
-        env = self.verifier_env(ROOT, self.root / 'odin-followup-riela', PATH=str(self.root))
+        checkout = self.root / 'checkout'
+        checkout.mkdir()
+        env = self.verifier_env(checkout, self.root / 'odin-followup-riela', PATH=str(self.root))
         result = subprocess.run([sys.executable, '-c', VERIFY, str(self.root / 'odin-followup-riela'),
-                                 'null', *CHECKS['riela']], env=env, capture_output=True,
+                                 'null', *CHECKS['riela']], cwd=checkout, env=env, capture_output=True,
                                 text=True, timeout=15, preexec_fn=limit_file_size)
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads(result.stdout)
@@ -2601,6 +2610,10 @@ run = 'echo drag >> downstream'
 [tasks.'smoke:canvas-window']
 run = 'echo smoke >> downstream'
 """)
+        # The receipt tolerates untracked check output only inside a repository,
+        # so the fixture sources are tracked and the downstream marker is not.
+        subprocess.run(['git', 'init', '-q'], cwd=self.root, check=True)
+        subprocess.run(['git', 'add', 'fixture.png', 'camera.py', 'mise.toml'], cwd=self.root, check=True)
         base = self.root / 'odin-followup-bukko-graph-camera'
         env = self.verifier_env(self.root, base)
         args = [sys.executable, '-c', VERIFY, str(base), 'null', *CHECKS['bukko-graph-camera']]

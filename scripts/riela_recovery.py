@@ -57,7 +57,9 @@ def inspect(name, sid, cwd, env):
         return record.get('status'), record.get('currentStepId')
 
 
-def next_entry(name, attempt, cwd, env):
+def next_entry(name, attempt, cwd, env, proof=False):
+    """Choose the re-entry step. Never Astra: an interrupted job re-enters through Sonnet revision
+    or Neon review. Workflows with proof gates rebuild their session-bound prerequisites from revision."""
     sid = session(name, attempt, cwd)
     if sid is None:
         return 'design-revision'
@@ -69,7 +71,8 @@ def next_entry(name, attempt, cwd, env):
         if status in ('failed', 'completed') or (
                 status in ('created', 'running') and previous == (status, step)):
             # Re-establish approval in the new session. Do not repeat Astra.
-            return 'design-revision' if step in (None, 'design', 'design-revision', 'prove') else 'design-review'
+            return ('design-revision' if proof or step in (None, 'design', 'design-revision', 'prove')
+                    else 'design-review')
         previous = status, step
         print('waiting', sid, status, step, flush=True)
         time.sleep(delay)

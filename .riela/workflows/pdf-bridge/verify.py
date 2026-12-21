@@ -13,6 +13,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(HERE.parent / 'document-host'))
 from raven_workflow import prepare_raven
+from riela_codex import check_receipt, checkout_binding, input_digest, receipt_skip
 from evidence import snapshot, unchanged
 
 PKG = 'odin/pdf_bridge'
@@ -42,10 +43,38 @@ def run(log, command, required=None, **extra):
         raise ValueError(f'failed command or missing evidence: {command}, {required}')
 
 
+def receipt_dir(base):
+    return Path(os.environ.get('RIELA_VERIFICATION_DIR') or base / 'verification')
+
+
+def write_receipt(base, digest):
+    """Publish the passing receipt: workflow, checkout and the digest taken before any check ran."""
+    directory = receipt_dir(base)
+    directory.mkdir(parents=True, exist_ok=True)
+    attempt = Path(tempfile.mkdtemp(prefix='attempt.', dir=directory))
+    receipt = dict(passed=True, exitCode=0, workflow=HERE.name, checkout=checkout_binding(ROOT),
+                   attempt=attempt.name, inputs=digest, errors=[], missing=[])
+    (attempt / 'result.json').write_text(json.dumps(receipt))
+
+
+def accept():
+    """Terminal command: approve only against a passing receipt for the exact current source."""
+    os.chdir(ROOT)
+    try:
+        directory = Path(os.environ['RIELA_VERIFICATION_DIR']) if os.environ.get('RIELA_VERIFICATION_DIR') \
+            else Path('.raven/verification')
+        check_receipt(directory, HERE.name, ROOT, receipt_skip(HERE.name))
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(json.dumps(dict(accepted=False, error=str(exc))))
+        raise SystemExit(1)
+    print('{"accepted":true}')
+
+
 def verify(base, log, prove):
     stamp = base / 'pdf-bridge-contract.json'
     if prove:
         stamp.unlink(missing_ok=True)
+    digest = input_digest(ROOT, receipt_skip(HERE.name))
     before = snapshot(ROOT, INPUTS)
     inputs = contract()
     if not prove and (stamp.is_symlink() or json.loads(stamp.read_text()) != inputs):
@@ -84,6 +113,9 @@ def verify(base, log, prove):
     controls.mkdir()
     run(log, ['python', '-B', PKG+'/controls.py', str(controls)], r'^PDF_BRIDGE_CONTROLS_OK$')
     unchanged(before, snapshot(ROOT, INPUTS))
+    if input_digest(ROOT, receipt_skip(HERE.name)) != digest:
+        raise ValueError('verification inputs changed during the checks')
+    write_receipt(base, digest)
 
 
 def main(prove):
@@ -99,14 +131,17 @@ def main(prove):
             print(build, file=log)
             try:
                 verify(base, log, prove)
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
                 print('FAIL', exc, file=log)
                 raise
         result['passed'] = True
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         result['error'] = str(exc)
     print(json.dumps(result))
 
 
 if __name__ == '__main__':
-    main('--prove' in sys.argv)
+    if '--accept' in sys.argv:
+        accept()
+    else:
+        main('--prove' in sys.argv)

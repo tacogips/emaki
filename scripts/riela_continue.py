@@ -12,6 +12,8 @@ import sys
 import time
 import tempfile
 
+from riela_codex import check_models
+
 
 def failed_worker(name, events):
     """Retry only a terminated local agent. Never advance past an unfinished step."""
@@ -49,8 +51,22 @@ def worker_timeout(name, events):
         return failed
 
 
+def current_policy(source):
+    """True when the definitions satisfy the current migration roles and graph contract."""
+    try:
+        check_models(source)
+    except (ValueError, KeyError, TypeError, OSError):
+        return False
+    return True
+
+
 def muse_quota(name, events, source):
-    """Only a terminal Muse subscription error permits a change of backend."""
+    """Only a terminal Muse subscription error permits a change of backend.
+
+    Current-role definitions never fall back, whether the failure is quota or timeout.
+    """
+    if current_policy(source):
+        return
     failed = failed_worker(name, events)
     if not failed or events[-1].get("failureKind") != "adapterFailure":
         return
@@ -66,6 +82,8 @@ def muse_quota(name, events, source):
 
 def terra_copy(source, definitions):
     """Override Muse workers for this recovery chain only. Retain non-Muse reviewers."""
+    if current_policy(source):
+        raise ValueError("current migration roles must not revert to legacy defaults")
     dest = definitions / source.name
     shutil.copytree(source, dest)
     for step in ("implement", "test"):
@@ -239,6 +257,8 @@ def follow(name, pid, *, terminal=None):
                 report(state, "no automatic continuation", log)
                 return
             session, entry = pending
+            if entry == "design" and current_policy(source):
+                entry = "design-revision"  # never repeat the one-time Astra design
             retried = entry if worker_timeout(name, events) else None
             claim = state / session
             if fallback:

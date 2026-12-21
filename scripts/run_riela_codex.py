@@ -16,7 +16,9 @@ import time
 from riela_recovery import next_entry, session
 
 from odin_paths import build_dir
-from riela_codex import ignore_bundle_artifacts, inline_bundle_readme, normalize_scratch, worker_models, write
+from riela_codex import (PROVIDERS, ROLES, WRITE_ROLES, check_arguments, check_models, check_receipt,
+                         checked_input, ignore_bundle_artifacts, inline_bundle_readme, normalize_roles,
+                         normalize_scratch, receipt_required, receipt_skip, write)
 
 
 def scratch(checkout):
@@ -72,31 +74,35 @@ def verification_bundle(bundle, cwd, job, env):
         if not path.is_relative_to(bundle.resolve()):
             raise ValueError('foreign node file')
         node = json.loads(path.read_text())
+        if node.get('nodeType') == 'command':
+            continue
+        # The matching Riela 0.3.15 key for this node's own backend is the only one permitted.
+        role = ROLES.get(item['id'])
+        if role is None or node.get('executionBackend') != role[1]:
+            raise ValueError(f"{item['id']}: unexpected worker backend")
+        key = PROVIDERS[role[1]]
         variables = node.get('variables', {})
-        args = variables.get('codexAdditionalArgs', [])
-        eligible = (item['id'] in ('implement', 'test', 'optimize') and
-                    node.get('executionBackend') == 'codex-agent' and node.get('agentSandbox') == 'workspace-write')
+        if not isinstance(variables, dict) or any(
+                k.endswith('AdditionalArgs') and k != key for k in variables):
+            raise ValueError(f"{item['id']}: foreign provider argument key")
+        args = variables.get(key, [])
+        eligible = item['id'] in WRITE_ROLES and node.get('agentSandbox') == 'workspace-write'
+        # Validate every argument and both --add-dir forms before deduplicating.
+        grants = check_arguments(item['id'], args, eligible)
+        if any(operand != str(output) for operand in grants) or (grants and output is None):
+            raise ValueError(f"{item['id']}: invalid --add-dir {grants[0]}")
         result = []
         i = 0
         while i < len(args):
-            arg = args[i]
-            if arg == '--add-dir' or arg.startswith('--add-dir='):
-                if arg == '--add-dir':
-                    i += 1
-                    if i >= len(args) or args[i].startswith('-'):
-                        raise ValueError(f"{item['id']}: malformed --add-dir")
-                    operand = args[i]
-                else:
-                    operand = arg.partition('=')[2]
-                if not eligible or output is None or operand != str(output):
-                    raise ValueError(f"{item['id']}: invalid --add-dir {operand}")
-            else:
-                result.append(arg)
+            if args[i] == '--add-dir':
+                i += 1
+            elif not args[i].startswith('--add-dir='):
+                result.append(args[i])
             i += 1
         if eligible and output is not None:
             result.extend(['--add-dir', str(output)])
         if result != args:
-            node.setdefault('variables', {})['codexAdditionalArgs'] = result
+            node.setdefault('variables', {})[key] = result
             write(path, node)
     check_models(bundle)
     return bundle
@@ -123,64 +129,9 @@ def prepare_dependencies(cwd, env):
             raise ValueError(f'incomplete submodules: {remaining}')
 
 
-def checked_input(bundle, relative):
-    path = bundle / relative
-    if bundle.is_symlink() or Path(relative).is_absolute() or '..' in Path(relative).parts:
-        raise ValueError(f'unsafe bundle input: {path}')
-    current = bundle
-    for part in Path(relative).parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f'symlink bundle input: {current}')
-    return path
-
-
-def check_models(bundle):
-    graph = json.loads(checked_input(bundle, 'workflow.json').read_text())
-    if graph['workflowId'] != bundle.name or graph['entryStepId'] != 'design':
-        raise ValueError('not a design-first workflow')
-    assigned = {}
-    for item in graph['nodes']:
-        path = checked_input(bundle, item['nodeFile']).resolve(strict=True)
-        if not path.is_relative_to(bundle.resolve()):
-            raise ValueError('foreign node file')
-        node = json.loads(path.read_text())
-        if node.get('nodeType') == 'command':
-            continue
-        if node.get('executionBackend') != 'codex-agent' or node['id'] != item['id']:
-            raise ValueError('unexpected worker')
-        if node.get('effort') != 'medium':
-            raise ValueError('expected medium reasoning effort')
-        assigned[node['id']] = node['model']
-    steps = {step['id']: step for step in graph['steps']}
-    if assigned != worker_models(steps):
-        raise ValueError('unexpected model assignment')
-    gates = [('design-review', 'approved', 'proof-gate' if 'proof-gate' in steps else 'implement', 'design-revision'),
-             ('review', 'approved', 'accepted', 'implement'),
-             ('verify', 'passed', 'review', 'implement')]
-    if 'proof-gate' in steps:
-        gates.extend([('proof-gate', 'passed', 'implement', 'design-review'),
-                      ('proof-recheck', 'passed', 'verify', 'design-review')])
-    if 'prove' in steps:
-        gates.append(('prove', 'passed', 'design-review', 'design-revision'))
-    if 'optimize' in steps and steps['optimize']['transitions'] != [{'toStepId': 'test'}]:
-        raise ValueError('unexpected optimize route')
-    for step, successor in [('design', 'prove' if 'prove' in steps else 'design-review'),
-                            ('design-revision', 'prove' if 'prove' in steps else 'design-review'),
-                            ('implement', 'optimize' if 'optimize' in steps else 'test'),
-                            ('test', 'proof-recheck' if 'proof-recheck' in steps else 'verify')]:
-        if steps[step]['transitions'] != [{'toStepId': successor}]:
-            raise ValueError(f'unexpected {step} route')
-    if steps['accepted'].get('transitions') or any(s['nodeId'] != s['id'] for s in graph['steps']):
-        raise ValueError('unexpected step binding or terminal route')
-    for name, label, accept, retry in gates:
-        routes = steps[name]['transitions']
-        if [(t.get('label'), t['toStepId']) for t in routes] != [(label, accept), (f'!({label})', retry)]:
-            raise ValueError(f'unexpected {name} gate')
-
-
-def confirm_acceptance(name, log):
-    """Require both successful command routing and the final explicit review decision."""
+def confirm_acceptance(name, log, checkout=None, receipts=None):
+    """Require successful command routing, the final explicit review decision and, for
+    receipt workflows, a passing receipt bound to the exact current source."""
     with log.open() as stream:
         events = (json.loads(line) for line in stream if line.strip())
         tail = deque((e for e in events if e.get('type') != 'backend_event'), maxlen=12)
@@ -204,6 +155,13 @@ def confirm_acceptance(name, log):
               and e.get('workflowId') == name]
     if routes[-3:] != [('verify', 'review'), ('review', 'accepted'), ('accepted', 'accepted')]:
         raise ValueError('missing verification or review transition')
+    if receipts is not None or receipt_required(name):
+        if checkout is None or receipts is None:
+            raise ValueError('missing verification receipt')
+        try:
+            check_receipt(receipts, name, checkout, receipt_skip(name))
+        except (OSError, RuntimeError) as error:
+            raise ValueError(f'unverifiable receipt: {error}')
 
 
 def design_entry(bundle, cwd):
@@ -236,29 +194,43 @@ def job_environment(cwd, job, temp):
                 MISE_TRUSTED_CONFIG_PATHS=str(cwd), MISE_JOBS='1')
 
 
+def checked_definitions(bundle):
+    """Apply check_models, naming the regeneration step when the definitions predate the current roles."""
+    try:
+        check_models(bundle)
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        raise ValueError(f'stale or invalid definitions for {bundle.name}: {error}. Regenerate them with '
+                         'scripts/riela_codex.py or scripts/riela_codex_followup.py and start a new job.') from error
+
+
 def retry_definitions(definitions, name, attempt):
-    """Refresh scratch guidance for jobs generated before recovery support."""
+    """Refresh scratch and role guidance for jobs generated before recovery support."""
     source = definitions / name
     if source.is_symlink():
         raise ValueError(f'symlink bundle root: {source}')
-    check_models(source)
+    checked_definitions(source)
     dest = attempt / 'source' / name
     shutil.copytree(source, dest, ignore=ignore_bundle_artifacts)
-    check_models(dest)
+    checked_definitions(dest)
     readme = dest / 'README.md'
     if readme.is_file():
-        readme.write_text(normalize_scratch(readme.read_text()))
+        readme.write_text(normalize_roles(normalize_scratch(readme.read_text()), legacy_names=False))
     graph = json.loads((dest / 'workflow.json').read_text())
     for item in graph['nodes']:
         node = json.loads((dest / item['nodeFile']).read_text())
-        if node.get('executionBackend') != 'codex-agent':
+        if node.get('executionBackend') not in PROVIDERS:
             continue
         prompt = (dest / node['promptTemplateFile']).resolve(strict=True)
         if not prompt.is_relative_to(dest.resolve()):
             raise ValueError('foreign recovery prompt')
         text = prompt.read_text()
-        prompt.write_text(normalize_scratch(inline_bundle_readme(text, dest)))
+        prompt.write_text(normalize_scratch(inline_bundle_readme(normalize_roles(text, legacy_names=False), dest)))
     return dest.parent
+
+
+def has_proof(bundle):
+    graph = json.loads(checked_input(bundle, 'workflow.json').read_text())
+    return any(step['id'] in ('prove', 'proof-gate') for step in graph['steps'])
 
 
 def launch(definitions, name, cwd, job, entry, lock):
@@ -326,13 +298,13 @@ def launch(definitions, name, cwd, job, entry, lock):
 
 
 
-def accepted(name, attempt):
+def accepted(name, attempt, checkout=None):
     result = attempt / 'exit'
     if not result.exists() or result.read_text().strip() != '0':
         return False
     try:
-        confirm_acceptance(name, attempt / 'run.jsonl')
-    except ValueError:
+        confirm_acceptance(name, attempt / 'run.jsonl', checkout, attempt / 'verification')
+    except (ValueError, OSError):
         return False
     return True
 
@@ -342,7 +314,7 @@ def run(root, name, checkout, follow=False):
         raise ValueError('invalid workflow name')
     cwd = Path(checkout).resolve(strict=True)
     definitions = root / 'definitions'
-    check_models(definitions / name)
+    checked_definitions(definitions / name)
     job = root / name
     job.mkdir(exist_ok=True)
     with (job / 'lock').open('a') as lock:
@@ -360,9 +332,10 @@ def run(root, name, checkout, follow=False):
                        if (job / 'validation').exists() else job)
             launch(definitions, name, cwd, attempt, design_entry(definitions / name, cwd), lock)
         delay = 15
-        while not accepted(name, attempt):
+        while not accepted(name, attempt, cwd):
             with scratch(cwd) as temp:
-                entry = next_entry(name, attempt, cwd, job_environment(cwd, attempt, temp))
+                entry = next_entry(name, attempt, cwd, job_environment(cwd, attempt, temp),
+                                   proof=has_proof(definitions / name))
             print('retry', name, entry, 'after', attempt, flush=True)
             time.sleep(delay)
             delay = min(300, delay * 2)

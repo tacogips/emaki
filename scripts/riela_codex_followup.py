@@ -1,8 +1,10 @@
 """Generate design, design review, implementation, test, verification and review for migration follow-ups."""
+import inspect
 from pathlib import Path
 import sys
 
-from riela_codex import MODELS, SCRATCH, review_policy, split_design, write
+from riela_codex import (ACCEPT_PROGRAM, MODELS, REVIEWER_PROOFS, SCRATCH, agent_fields, check_models,
+                         checkout_binding, input_digest, review_policy, split_design, write)
 
 TASKS = {
     'gauge-parity': (
@@ -272,6 +274,7 @@ BUILD_PATHS = Path(__file__).resolve().parents[1].joinpath('cli/build_paths.py')
 
 VERIFY = """import contextlib,errno,fcntl,hashlib,json,os,secrets,shutil,stat,subprocess,sys,tempfile,time,threading
 from pathlib import Path
+RECEIPT_SOURCE
 deadline=time.monotonic()+12*60*60-120
 _original_run=subprocess.run
 def bounded_run(args, **kwargs):
@@ -633,6 +636,8 @@ def transcript_append():
         stream.seek(0,os.SEEK_END)
         yield stream
 swift_identity=None
+receipt_inputs=None
+receipt_checkout=checkout_binding(Path.cwd())
 with transcript() as f:
     profile=json.loads(sys.argv[2])
     cmd=sys.argv[3:]
@@ -641,6 +646,13 @@ with transcript() as f:
         swift_identity=os.lstat(work/'swift-build')
         cmd.extend(['--scratch-path',str(work/'swift-build')])
     try:
+        # Bind the receipt to the exact source before any check runs.
+        try:
+            receipt_skip=(base.resolve().relative_to(Path.cwd().resolve()).as_posix()+'/',)
+        except ValueError:
+            receipt_skip=()
+        receipt_inputs=input_digest(Path('.'), receipt_skip)
+        receipt_tracked=input_digest(Path('.'), receipt_skip, True)
         managed=False
         print('Command:', json.dumps(cmd), file=f, flush=True)
         configured=False
@@ -751,6 +763,8 @@ with transcript() as f:
         elif code==0:
             print('Launch:', json.dumps(launch), file=f, flush=True)
             code=subprocess.run(launch,stdout=f,stderr=subprocess.STDOUT).returncode
+        if code==0 and input_digest(Path('.'), receipt_skip, True)!=receipt_tracked:
+            raise RuntimeError('verification inputs changed during the checks')
     except subprocess.TimeoutExpired as error:
         errors.append('Deadline exceeded: '+str(error))
         code=124
@@ -848,7 +862,9 @@ def make_result(passed):
             digest.update(chunk)
     digest=digest.hexdigest()
     return json.dumps(dict(passed=passed,exitCode=code,log=str(log),
-                           missing=missing,sha256=digest,command=cmd,errors=errors))
+                           missing=missing,sha256=digest,command=cmd,errors=errors,
+                           workflow=base.name,checkout=receipt_checkout,
+                           attempt=log.parent.name,inputs=receipt_inputs))
 def commit_result(result):
     os.replace(stage(attempt_fd,result.encode()),'result.json',src_dir_fd=attempt_fd,dst_dir_fd=attempt_fd)
 def check_publication_identity():
@@ -1000,6 +1016,7 @@ os.close(archive_fd)
 print(result)
 """
 VERIFY = VERIFY.replace("BUILD_PATHS_SOURCE", repr(BUILD_PATHS))
+VERIFY = VERIFY.replace("RECEIPT_SOURCE", ''.join(inspect.getsource(f) for f in (input_digest, checkout_binding)))
 
 
 def generate(repo, root):
@@ -1014,7 +1031,7 @@ def generate(repo, root):
         nodes.append(dict(id=ident, nodeFile=path))
         if ident in MODELS:
             file = 'prompts/' + ident + '.md'
-            node = dict(id=ident, executionBackend='codex-agent', model=MODELS[ident], effort='medium',
+            node = dict(id=ident, **agent_fields(ident),
                         agentSandbox='workspace-write', promptTemplateFile=file, variables={})
             instruction = 'Write review and planning notes only to the evidence directory. '
             if ident in ('design-review', 'review'):
@@ -1027,11 +1044,12 @@ def generate(repo, root):
             (dest / file).write_text(review_policy(ident, f'{TASKS[repo]}\nRead applicable AGENTS.md and use project skills. '
                 f'{SCRATCH}No recursive agents, commits, pushes or changes to the workflow. Use local fixtures. '
                 f'Create the evidence directory {evidence} under the checkout if absent. '
-                f'{evidence_instruction(ident)}{instruction}{PROMPTS[ident]}\n{result}\n'))
+                f'{evidence_instruction(ident)}{instruction}{PROMPTS[ident]}\n'
+                f'{REVIEWER_PROOFS if ident in ("design-review", "review") else ""}{result}\n'))
         else:
             args = ['python3', '-B', '-c', VERIFY, str(evidence), __import__('json').dumps(PROFILES.get(repo)), *CHECKS.get(repo, ['mise', 'run', 'test'])]
             if ident == 'accepted':
-                args = ['echo', '{"accepted":true}']
+                args = ['python3', '-B', '-c', ACCEPT_PROGRAM, name]
             node = dict(id=ident, nodeType='command', command=dict(executable='/usr/bin/env', arguments=args))
         write(dest / path, node)
         step = dict(id=ident, nodeId=ident, role='worker')
@@ -1049,6 +1067,7 @@ def generate(repo, root):
           entryStepId='design', nodes=nodes, steps=steps)
     split_design(dest, graph)
     write(dest / 'workflow.json', graph)
+    check_models(dest)
     return name
 
 

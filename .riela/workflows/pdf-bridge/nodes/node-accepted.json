@@ -1,9 +1,12 @@
 {
   "nodeType": "command",
   "command": {
-    "executable": "/bin/echo",
+    "executable": "/usr/bin/env",
     "arguments": [
-      "{\"accepted\":true}"
+      "python3",
+      "-B",
+      ".riela/workflows/pdf-bridge/verify.py",
+      "--accept"
     ]
   },
   "id": "accepted"

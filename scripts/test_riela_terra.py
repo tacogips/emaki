@@ -28,7 +28,12 @@ class Fallback(unittest.TestCase):
         for path in Path(".riela/workflows").glob("*/nodes/node-*.json"):
             node = json.loads(path.read_text())
             if node.get("id") in ("implement", "test") and node.get("model"):
-                if path.parents[1].name in ("reader-interrupt", "pdf-bridge"):
+                if path.parents[1].name == "pdf-bridge":
+                    # Current migration roles: Sonnet implements and tests.
+                    self.assertEqual((node["executionBackend"], node["model"], node.get("effort")),
+                                     ("claude-code-agent", "claude-sonnet-5-5", "medium"))
+                    continue
+                if path.parents[1].name == "reader-interrupt":
                     self.assertEqual((node["executionBackend"], node["model"], node.get("effort")),
                                      ("codex-agent", "gpt-6.1-terra", "medium"))
                     continue

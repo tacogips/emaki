@@ -1,4 +1,4 @@
-# Running the Odin migration with Codex
+# Running the Odin migration
 
 Use one isolated checkout per active feature. Run these commands from Emaki.
 The manifest maps each workflow name to its checkout. Keep it outside Git.
@@ -37,12 +37,36 @@ the real build tools through `tests/check_build_consumers.py`. It looks for
 Set `RIELA_RAVEN_CHECKOUT` and `RIELA_IGN_TEMPLATE_CHECKOUT` for other layouts.
 Missing consumers fail the integration check.
 
-Astra 6.3 writes the initial design once. If the runner finds an existing
-design, it starts at `design-revision`. Sol 6.2 revises designs after failed
-proofs or rejected reviews and sends them through the original proof and
-review steps. Sol 6.2 reviews both the design and the implementation.
-Terra 6.1 implements, tests and addresses failed implementation checks.
-All agents use medium effort. A session ending alone does not establish approval.
+One role table in `scripts/riela_codex.py` drives conversion, generation,
+launch checks and recovery. All agents use medium effort.
+
+| Responsibility | Model | Backend | Permitted argument key |
+| --- | --- | --- | --- |
+| Initial design, once | gpt-6.3-astra | codex-agent | codexAdditionalArgs |
+| design-review and review | gemini-4-neon | antigravity-agent | antigravityAdditionalArgs |
+| design-revision, proof authoring, implement, optimize, test, fixes | claude-sonnet-5-5 | claude-code-agent | claudeAdditionalArgs |
+
+If the runner finds an existing design, it starts at `design-revision`.
+Nothing routes back to the initial design. Where a proof command exists
+(PDF Bridge), the initial design goes through `design-revision`, which writes
+the Lean and Quint files, then the command proves them before review. Reviewers
+write findings or approval only. A session ending alone does not establish
+approval. The review rule still blocks only on evidenced P0/P1 issues.
+
+Before every launch the runner validates the declared graph, ids, files,
+roles, commands and routes (`check_models`) on the original definitions, the
+recovery copy and the staged copy. Mutated, partial or stale definitions fail
+with a regeneration message. Provider arguments may use only the key for the
+node's own backend. Foreign keys, raw model overrides and permission-bypass
+flags are rejected. The Raven `--add-dir` grant is the only exception.
+
+Acceptance needs more than a route. Generated follow-ups and PDF Bridge record
+a digest of every source input (paths and contents, excluding Raven output,
+sessions and review or evidence files) before the checks, require it unchanged
+afterwards, and write a receipt bound to the workflow, checkout and attempt.
+The terminal `accepted` command and the runner both check that receipt against
+the current source, including resumed jobs. Changed source, a missing or failed
+receipt or a stale review leaves the job unaccepted.
 
 Before launching, the runner checks recursive submodule revisions. It uses
 explicit checkout to initialize missing pins even if a local update policy
@@ -53,7 +77,7 @@ for checkouts declaring a `builds:prepare` task. Existing real paths, dangling
 links, and links to an unexpected destination stop the launch with a conflict
 diagnostic; existing output is preserved. Workflow definitions are staged in
 the job’s private temporary directory and removed when the job finishes. For a matching external destination the runner
-adds that directory to Codex workspace-write access for implementation,
+adds that directory once to the Sonnet workspace-write access for implementation,
 optimization and test steps in a job-local definition copy. Design, review
 and command steps retain their original scope. Existing sessions keep their
 launch settings.
@@ -82,13 +106,14 @@ The runner checks the local Riela execution lock before querying session
 status. It waits during active execution, suspension and transient status
 failures. A stale running session must be unowned on two consecutive checks.
 An empty or interrupted first event can restart at design revision only
-when the launcher recorded the child exit. Cancellation stops that job. Failed or incomplete results restart at Sol
-design revision or review, with delays from 15 seconds to five minutes.
+when the launcher recorded the child exit. Cancellation stops that job. Failed or incomplete results restart at Sonnet
+design revision or Neon review (always revision for proof workflows), with delays from 15 seconds to five minutes.
+Current definitions never fall back to legacy Muse or Terra defaults, even after a quota or timeout failure.
 Fresh verification and approval are mandatory for every replacement session.
 A changed checkout, invalid definition or mismatched session requires inspection.
 
-Run `python3 -B scripts/test_riela_codex.py` and
-`python3 -B scripts/test_riela_recovery.py` for local regression tests.
+Run `mise exec -- python -B -m unittest discover -s scripts -p 'test_riela*.py'`
+for the local regression tests. They make no provider calls.
 
 ## AI Usage Gauge native coverage
 

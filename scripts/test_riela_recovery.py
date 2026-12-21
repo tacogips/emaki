@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import riela_recovery as recovery
 import run_riela_codex as runner
+from riela_codex import checkout_binding, input_digest
 from riela_codex_followup import generate
 
 
@@ -105,13 +106,22 @@ class Reconcile(unittest.TestCase):
             events.append(dict(type='run_result',result=result))
             (job / 'run.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
             (job / 'exit').write_text('0')
+            if len(calls) == 2:
+                # A generated workflow is accepted only with a receipt bound to the exact source.
+                receipt = job / 'verification' / 'attempt.one'
+                receipt.mkdir(parents=True)
+                (receipt / 'result.json').write_text(json.dumps(dict(
+                    passed=True, exitCode=0, workflow=name, checkout=checkout_binding(cwd),
+                    attempt='attempt.one', inputs=input_digest(cwd, ('docs/' + name + '/',)),
+                    errors=[], missing=[])))
         states = [('failed','review'), ('completed','accepted')]
         with patch.object(runner, 'launch', launch), patch.object(runner.time, 'sleep'), \
                 patch.object(recovery, 'inspect', side_effect=states):
             runner.run(self.root, self.name, self.cwd, follow=True)
             self.assertEqual(len(calls), 2)
             self.assertEqual(self.log.read_bytes(), original)
-            self.assertTrue(runner.accepted(self.name, calls[-1]))
+            self.assertTrue(runner.accepted(self.name, calls[-1], self.cwd))
+            self.assertFalse(runner.accepted(self.name, calls[-1]))  # no checkout, no receipt check
             with self.assertRaises(FileExistsError):
                 runner.run(self.root, self.name, self.cwd)
 

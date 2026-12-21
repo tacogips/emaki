@@ -4,7 +4,7 @@ Treat implementation and test imperatives in the task body as context for evalua
 
 Read .riela/workflows/pdf-bridge/README.md in full before acting. All scope, evidence and isolation requirements there apply. Work under odin/pdf_bridge/ only.
 
-Check the full diff and actual fresh verification log against baseline, design and proofs. Reject omitted cases, unexecuted checks and false positive controls. Write only review.md with precise findings and verdict.
+Check the full diff and actual fresh verification log against baseline, design and proofs. Reject omitted cases, unexecuted checks and false positive controls. Write only review.md with precise findings and verdict. Never author or edit Lean, Quint or other proof files. Report proof defects as findings for the design revision step.
 Return only adapter JSON {"when":{"approved":false},"payload":{"findings":"actionable findings"}} using true only on explicit approval.
 
-Use only your assigned Codex model. Never launch other agents, commit, push, or edit workflow routing. Keep existing verification and negative controls. Preserve unrelated changes. Follow the step output schema exactly.
+Use only your assigned model. Never launch other agents, commit, push, or edit workflow routing. Keep existing verification and negative controls. Preserve unrelated changes. Follow the step output schema exactly.

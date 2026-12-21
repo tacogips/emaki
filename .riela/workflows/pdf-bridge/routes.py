@@ -15,23 +15,25 @@ def run(action, *extra):
     return subprocess.run([*cli, action, *args, *extra], capture_output=True, text=True)
 
 assert json.loads(run("validate").stdout)["valid"]
-steps = ["design", "prove", "design-review", "implement", "test", "verify", "review", "accepted"]
+steps = ["design", "design-revision", "prove", "design-review", "implement", "test", "verify", "review", "accepted"]
 inspection = json.loads(run("inspect").stdout)
-assert set(inspection["stepIds"]) == set(steps) | {"design-revision"}
-for node, model in {
-    "design": "gpt-6.3-astra", "design-revision": "gpt-6.2-sol",
-    "design-review": "gpt-6.2-sol", "implement": "gpt-6.1-terra",
-    "test": "gpt-6.1-terra", "review": "gpt-6.2-sol",
-}.items():
-    spec = json.loads((Path(__file__).parent / "nodes" / f"node-{node}.json").read_text())
-    assert spec["executionBackend"] == "codex-agent"
+assert set(inspection["stepIds"]) == set(steps)
+from riela_codex import ROLES, check_models
+# The same role table drives generation, launch checks and this bundle.
+check_models(Path(__file__).resolve().parent)
+for node, (model, backend) in ROLES.items():
+    path = Path(__file__).parent / "nodes" / f"node-{node}.json"
+    if not path.exists():
+        continue
+    spec = json.loads(path.read_text())
+    assert spec["executionBackend"] == backend
     assert spec["model"] == model and spec["effort"] == "medium"
 yes = {"when":{"approved":True}, "payload":{"passed":True,"accepted":True}}
 no = {"when":{"approved":False}, "payload":{"passed":False}}
 good = dict.fromkeys(inspection["stepIds"],yes)
 retry = dict(good, **{s:[no,yes,yes] for s in ("prove","design-review","verify","review")})
 revise = ["design-revision", "prove", "design-review"]
-expected = steps[:2] + revise + revise + steps[3:6] + steps[3:7] + steps[3:]
+expected = steps[:3] + revise + revise + steps[4:7] + steps[4:8] + steps[4:]
 with scratch_run() as tmp:
     path = Path(tmp)/"scenario.json"
     for scenario, order in [(good,steps), (retry,expected), (dict(good,review=[no]*20),None)]:

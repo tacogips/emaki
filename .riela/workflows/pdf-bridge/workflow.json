@@ -51,7 +51,7 @@
       "role": "worker",
       "transitions": [
         {
-          "toStepId": "prove"
+          "toStepId": "design-revision"
         }
       ]
     },
@@ -156,7 +156,7 @@
   "loop": {
     "kind": "design-implement-review",
     "required": false,
-    "description": "Only an affirmative Sol review may terminate successfully.",
+    "description": "Only a fresh affirmative gemini-4-neon review of verified source may terminate successfully.",
     "budget": {
       "maxWallClockMs": 28800000,
       "onExceeded": "fail"
