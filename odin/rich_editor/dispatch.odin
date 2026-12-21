@@ -38,6 +38,13 @@ observe :: proc(p: ^Panel) -> Observed {
 	}
 }
 
+// input_open: text input is accepted by a focused panel or inside the scoped grant of an
+// unattended driver callback. The grant is never focus and is cleared on every exit.
+@(private)
+input_open :: proc(p: ^Panel) -> bool {
+	return p.focused || p.grant
+}
+
 // dispatch applies one event. Unfocused text, key and late native deliveries have no effect.
 dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	if p == nil || !p.ready {
@@ -62,7 +69,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	case .Key:
 		key_event(p, event, clipboard, &r)
 	case .Insert:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			if !resolve_composition(p, &r) {break}
 			insert_text(p, event.text, &r)
@@ -77,7 +84,7 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 	case .Scroll:
 		scroll_event(p, event, &r)
 	case .Select:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			if !event.target.present {
 				r.err = .Invalid
@@ -90,22 +97,22 @@ dispatch :: proc(p: ^Panel, event: Event, clipboard: Clipboard = {}) -> Result {
 			}
 		}
 	case .Mark:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			r.err = ime_mark(p, event, &r)
 		}
 	case .Commit:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			r.err = ime_commit(p, event, &r)
 		}
 	case .Unmark:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			r.err = accept_composition(p, &r, true)
 		}
 	case .Cancel:
-		if p.focused {
+		if input_open(p) {
 			r.handled = true
 			ime_cancel(p, &r)
 		}

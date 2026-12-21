@@ -77,29 +77,40 @@ INTEGRATION_MARKERS = (
 )
 ALLOWED_PRODUCTION_OWNERS = {"page", "page_catalog", "rich", "document", "document_view"}
 
+sys.path.insert(0, str(ROOT / "scripts"))
+from checkout_simulation import managed_entry, prepared_home, reported_traces
+
+# Keep every simulation and its synchronous consumers in one Raven-owned run.
+if os.environ.get("EMAKI_GATE_MANAGED") != "1":
+    raise SystemExit(managed_entry(ROOT, [sys.executable, "-B", __file__, *sys.argv[1:]], "element-host-"))
+RAVEN_HOME = prepared_home(ROOT)
+MANAGED_RUN = Path(os.environ["RAVEN_RUN_DIR"])
+
 HOME_ENV = dict(os.environ)
-(ROOT / ".raven").mkdir(exist_ok=True)
-OUT = Path(tempfile.mkdtemp(prefix="element-host-", dir=ROOT / ".raven")).resolve()
+EVIDENCE = Path(os.environ["EMAKI_GATE_EVIDENCE"])
+(EVIDENCE / "run-path").write_text(str(MANAGED_RUN))
+OUT = Path(tempfile.mkdtemp(prefix="element-host-", dir=MANAGED_RUN)).resolve()
 (OUT / "build").mkdir()
 _root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=True, text=True,
                        stdout=subprocess.PIPE, env={**HOME_ENV, "ODIN_BUILD_ROOT": str(OUT / "build")}).stdout.strip()
 Path(_root).mkdir(parents=True, exist_ok=True)
 RUN_DIR = Path(tempfile.mkdtemp(prefix="run.", dir=_root)).resolve()
 BASE_ENV = {**HOME_ENV, "TMPDIR": str(RUN_DIR), "TMP": str(RUN_DIR), "TEMP": str(RUN_DIR)}
-LOG = OUT / "commands.log"
+LOG = EVIDENCE / "commands.log"
 COMMANDS = []
 
 
 def log(text):
     print(text, flush=True)
-    with LOG.open("a") as f:
-        f.write(text + "\n")
+    data = (text + "\n").encode("utf-8")
+    if LOG.stat().st_size + len(data) > 16 * 1024 * 1024:
+        raise SystemExit("command log exceeded 16 MiB; evidence incomplete")
+    with LOG.open("ab") as f:
+        f.write(data)
 
 
 def fail(message):
     log(f"GATE FAILED: {message}")
-    if not DIAGNOSE:
-        shutil.rmtree(RUN_DIR, ignore_errors=True)
     raise SystemExit(f"{message}; log {LOG}")
 
 
@@ -114,7 +125,7 @@ def run(*args, expect=0, cwd=None, timeout=1800, env=None, label=None):
     except subprocess.TimeoutExpired:
         fail(f"timeout after {timeout}s: {' '.join(argv)}")
     took = time.time() - started
-    log(proc.stdout)
+    log(proc.stdout if len(proc.stdout) <= 16384 else proc.stdout[:8192] + "\n[output truncated]\n" + proc.stdout[-8192:])
     want = "nonzero" if expect is None else str(expect)
     log(f"exit {proc.returncode} (expected {want}) in {took:.1f}s [end of command]")
     COMMANDS.append({"label": label or argv[0], "argv": argv, "status": proc.returncode, "seconds": round(took, 1)})
@@ -493,10 +504,11 @@ def quint_and_replay():
     if len(ops) < 5 or (actions and not actions <= ops):
         fail(f"directed runs exercised only operations {sorted(ops)}; model actions {sorted(actions)}")
     log(f"directed: {dict(sorted(dt.items()))}")
-    sim = OUT / "sim"
-    sim.mkdir()
-    run(RAVEN, "quint", "simulate", ROOT / QNT, "safe", "100", "40", SEED, cwd=sim, label="raven quint simulate")
-    rpaths = sorted((sim / ".raven").glob("traces.*/*.itf.json"))
+    proc = run(RAVEN, "quint", "simulate", ROOT / QNT, "safe", "100", "40", SEED, cwd=ROOT, label="raven quint simulate")
+    try:
+        rpaths = reported_traces(proc.stdout, RAVEN_HOME, MANAGED_RUN, SEED, 100)
+    except ValueError as exc:
+        fail(f"invalid randomized trace inventory: {exc}")
     if len(rpaths) != 100:
         fail(f"expected 100 randomized traces, found {len(rpaths)}")
     rt = tally(rpaths, "randomized", exact_states=41)
@@ -809,8 +821,6 @@ def main():
     if failed:
         manifest["failures"] = failed
     log(json.dumps(manifest, indent=2))
-    if not DIAGNOSE:
-        shutil.rmtree(RUN_DIR, ignore_errors=True)
     if manifest["status"] != "complete":
         raise SystemExit(1)
 

@@ -134,12 +134,12 @@ def steps():
     table += [
         (
             "deps-watch",
-            lambda: ["python3", "-B", DEPS, "odin/diagram_watch", "--forbid", "vendor/gekko"],
+            lambda: [sys.executable, "-B", DEPS, "odin/diagram_watch", "--forbid", "vendor/gekko"],
         ),
         (
             "deps-cli",
             lambda: [
-                "python3", "-B", DEPS, "odin/diagram_window/app",
+                sys.executable, "-B", DEPS, "odin/diagram_window/app",
                 "--require", "odin/diagram_watch", "--require", "vendor/gekko/metal",
                 "--forbid-tests-under", "odin",
             ],

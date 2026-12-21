@@ -23,12 +23,14 @@ import gtext "../../vendor/gekko/text"
 import window "../../vendor/gekko/window"
 import rl "../rich_layout"
 import rp "../rich_paint"
+import sp "../silent_policy"
 
 Client :: struct {
 	user:     rawptr,
 	viewport: proc(user: rawptr, metrics: window.Metrics, active: bool) -> Viewport,
 	notify:   proc(user: rawptr, result: Result),
 	media:    rp.Media_Provider,
+	driver:   Unattended_Driver, // opt-in synthetic delivery for an unattended run; zero disables
 }
 
 SLOT_FREE :: u32(0)
@@ -106,6 +108,7 @@ Host :: struct {
 	err:          Error,
 	nested:       int,
 	unattended:   bool, // Gekko unattended_service delivery; no timers, no focus
+	life:         sp.Life, // driver admission and delivery lifecycle (value-only policy)
 	session:      ^Reading_Session, // borrowed run-owned finite session, nil for ordinary runs
 	configure_err: Error, // last configure outcome seen by resample
 }
@@ -126,6 +129,11 @@ run_window :: proc(p: ^Panel, config: window.Config, client: Client, read_key: R
 @(private)
 run_window_impl :: proc(p: ^Panel, config: window.Config, client: Client, read_key: Reading_Handler, sess: ^Reading_Session, layer := Window_Layer{}, quarantine: ^bool = nil) -> (window.Result, Error) {
 	if p == nil || !p.ready || client.viewport == nil {
+		return window.Result{failure = .Bad_Config}, .Invalid
+	}
+	// Conflicting flags are rejected before any native setup: no init, no delivery, no
+	// quarantine, and the caller's configuration is never rewritten.
+	if !sp.admitted(host_admission(config, client, read_key, sess)) {
 		return window.Result{failure = .Bad_Config}, .Invalid
 	}
 	if p.busy != 0 || p.adapters != 0 {
@@ -826,6 +834,7 @@ host_quiesce :: proc(user: rawptr, reason: window.Reason) {
 	h := (^Host)(user)
 	if h.quiesced {return}
 	h.quiesced = true
+	host_disable_driver(h, .Quiesce) // before input is cancelled or layers are frozen
 	timer_invalidate(h)
 	// The event loop has unwound. Stop producers without releasing any
 	// resources that a submitted command can still reference.
@@ -944,7 +953,7 @@ host_unattended_service :: proc(w: ^window.Window, user: rawptr) {
 	}
 	h.ctx = context
 	NS.scoped_autoreleasepool()
-	service_body(h)
+	host_service(h, w)
 }
 
 @(private)

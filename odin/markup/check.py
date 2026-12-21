@@ -41,9 +41,19 @@ DIRECTED = [
     "nestedLimitResetTest", "inertFenceDepthTest", "saturationTest",
 ]
 
+sys.path.insert(0, str(ROOT / "scripts"))
+from checkout_simulation import managed_entry, prepared_home, reported_traces
+
+# Keep every simulation and its synchronous consumers in one Raven-owned run.
+if os.environ.get("EMAKI_GATE_MANAGED") != "1":
+    raise SystemExit(managed_entry(ROOT, [sys.executable, "-B", __file__, *sys.argv[1:]], "markup-"))
+RAVEN_HOME = prepared_home(ROOT)
+MANAGED_RUN = Path(os.environ["RAVEN_RUN_DIR"])
+
 HOME_ENV = dict(os.environ)
-(ROOT / ".raven").mkdir(exist_ok=True)
-OUT = Path(tempfile.mkdtemp(prefix="markup-djot-", dir=ROOT / ".raven")).resolve()
+EVIDENCE = Path(os.environ["EMAKI_GATE_EVIDENCE"])
+(EVIDENCE / "run-path").write_text(str(MANAGED_RUN))
+OUT = Path(tempfile.mkdtemp(prefix="markup-djot-", dir=MANAGED_RUN)).resolve()
 (OUT / "build").mkdir()
 # Resolve the private build root with the original HOME, beneath the unique output directory.
 _root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=True, text=True,
@@ -51,14 +61,17 @@ _root = subprocess.run([sys.executable, "-B", "scripts/odin_paths.py"], check=Tr
 Path(_root).mkdir(parents=True, exist_ok=True)
 RUN_DIR = Path(tempfile.mkdtemp(prefix="run.", dir=_root)).resolve()
 BASE_ENV = {**HOME_ENV, "TMPDIR": str(RUN_DIR), "TMP": str(RUN_DIR), "TEMP": str(RUN_DIR)}
-LOG = OUT / "commands.log"
+LOG = EVIDENCE / "commands.log"
 COMMANDS = []
 
 
 def log(text):
     print(text, flush=True)
-    with LOG.open("a") as f:
-        f.write(text + "\n")
+    data = (text + "\n").encode("utf-8")
+    if LOG.stat().st_size + len(data) > 16 * 1024 * 1024:
+        raise SystemExit("command log exceeded 16 MiB; evidence incomplete")
+    with LOG.open("ab") as f:
+        f.write(data)
 
 
 def fail(message):
@@ -76,10 +89,11 @@ def run(*args, expect=0, cwd=None, timeout=1800, env=None, label=None):
         proc = subprocess.run(argv, cwd=cwd, env={**BASE_ENV, **(env or {})}, text=True, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=timeout)
     except subprocess.TimeoutExpired as e:
-        log((e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or ""))
+        output = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        log(output if len(output) <= 16384 else output[:8192] + "\n[output truncated]\n" + output[-8192:])
         fail(f"timeout after {timeout}s: {' '.join(argv)}")
     took = time.time() - started
-    log(proc.stdout)
+    log(proc.stdout if len(proc.stdout) <= 16384 else proc.stdout[:8192] + "\n[output truncated]\n" + proc.stdout[-8192:])
     want = "nonzero" if expect is None else str(expect)
     log(f"exit {proc.returncode} (expected {want}) in {took:.1f}s [end of command]")
     if proc.returncode < 0:
@@ -395,11 +409,9 @@ def quint_and_replay(vectors):
     got = {p.name.removesuffix(".itf.json") for p in dtraces}
     if got != set(DIRECTED):
         fail(f"directed trace set {sorted(got)} != {sorted(DIRECTED)}")
-    # Random traces: Raven simulate from a fresh private .raven, 100 traces of 41 states.
-    sim = OUT / "sim"
-    (sim / ".raven").mkdir(parents=True)
-    run(RAVEN, "quint", "simulate", model, "safe", "100", "40", SEED, cwd=sim, label="raven quint simulate")
-    rtraces = sorted(p for p in (sim / ".raven").rglob("*.itf.json"))
+    # Random traces: Raven simulate in the managed checkout run, 100 traces of 41 states.
+    proc = run(RAVEN, "quint", "simulate", model, "safe", "100", "40", SEED, cwd=ROOT, label="raven quint simulate")
+    rtraces = reported_traces(proc.stdout, RAVEN_HOME, MANAGED_RUN, SEED, 100)
     if len(rtraces) != 100 or any(len(itf_states(t)) != 41 for t in rtraces):
         fail(f"expected 100 random traces of 41 states, found {len(rtraces)}")
     # Non-vacuity: the seeded traces must differ from each other and must exercise inputs, not only resets.
@@ -617,9 +629,8 @@ def main():
         controls(vectors, runners, dtraces, rtraces, model)
         status = "PASSED"
     finally:
-        shutil.rmtree(RUN_DIR, ignore_errors=True)
         manifest = {"status": status, "log": str(LOG), "out": str(OUT), "seed": SEED, "commands": len(COMMANDS)}
-        (OUT / "manifest.json").write_text(json.dumps({**manifest, "detail": COMMANDS}, indent=1))
+        (EVIDENCE / "child-result.json").write_text(json.dumps({**manifest, "detail": COMMANDS}, indent=1))
         log("manifest " + json.dumps(manifest))
     log("ALL CHECKS PASSED")
 

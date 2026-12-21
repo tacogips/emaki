@@ -75,7 +75,24 @@ def lean_evidence(work, name, command):
     return json.dumps(record) + "\n" + output
 
 
-def environment(run):
+def configured_raven_root(resolver=None, env=None):
+    """Return the configured Raven build root, resolved before HOME is redirected.
+
+    Uses --print-path (the configured destination), never the active .raven link,
+    so a stale link cannot define the policy. The checkout directory is
+    <root>/<name>-<hash>; its parent is what RAVEN_BUILD_ROOT must name.
+    """
+    resolver = resolver or ROOT / "cli/build_paths.py"
+    proc = subprocess.run([sys.executable, "-I", "-B", str(resolver), "--project", str(ROOT), "--print-path"],
+                          capture_output=True, text=True, env=env, cwd=ROOT, timeout=60)
+    value = proc.stdout.strip()
+    require(proc.returncode == 0 and value and Path(value).is_absolute(),
+            f"cannot resolve the configured Raven placement (got {value!r}: {proc.stderr.strip()!r})")
+    return Path(value).parent
+
+
+def environment(run, resolver=None):
+    raven_root = configured_raven_root(resolver)
     def resolve(*args):
         return Path(subprocess.check_output(["mise", *args], cwd=ROOT, text=True, timeout=60).strip())
 
@@ -89,7 +106,7 @@ def environment(run):
     shutil.copy2(Path.home() / evaluator, home / evaluator)
     env = dict(os.environ, HOME=str(home), TMPDIR=str(run), TMP=str(run), TEMP=str(run),
                XDG_CACHE_HOME=str(home / ".cache"), XDG_CONFIG_HOME=str(home / ".config"),
-               RAVEN_TOOL_LEAN=str(lean), MISE_OFFLINE="1",
+               RAVEN_TOOL_LEAN=str(lean), MISE_OFFLINE="1", RAVEN_BUILD_ROOT=str(raven_root),
                PATH=os.pathsep.join([str(t.parent) for t in tools] + [os.environ["PATH"]]))
     env.pop("MTL_DEBUG_LAYER", None)
     return env

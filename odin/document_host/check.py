@@ -57,35 +57,55 @@ NS = "Emaki.DocumentHost"
 # evidence with submission counters; see native_render() below.
 PENDING = []
 
+sys.path.insert(0, str(ROOT / "scripts"))
+from checkout_simulation import managed_entry, prepared_home, reported_traces
+
+# Keep every simulation and its synchronous consumers in one Raven-owned run.
+if os.environ.get("EMAKI_GATE_MANAGED") != "1":
+    raise SystemExit(managed_entry(ROOT, [sys.executable, "-B", __file__, *sys.argv[1:]], "document-host-", emit_verdict=True))
+RAVEN_HOME = prepared_home(ROOT)
+MANAGED_RUN = Path(os.environ["RAVEN_RUN_DIR"])
+
 HOME_ENV = dict(os.environ)
-# Resolve both roots from the original checkout before introducing sandbox
-# environments. Only disposable scratch lives under the Odin build root.
-_root = subprocess.check_output([sys.executable, "-B", "scripts/odin_paths.py"], text=True).strip()
 if not RAVEN.is_file():
     raise SystemExit("run mise run build:port-raven before document host verification")
 _home = Path(subprocess.check_output([RAVEN, "home"], text=True).strip())
 if not _home.is_dir() or not _home.samefile(ROOT / ".raven"):
     raise SystemExit("Raven home does not identify this checkout's active output")
-OUT = Path(tempfile.mkdtemp(prefix="document-host-", dir=_home)).resolve()
-RUN_DIR = Path(tempfile.mkdtemp(prefix="run.", dir=_root)).resolve()
+EVIDENCE = Path(os.environ["EMAKI_GATE_EVIDENCE"])
+(EVIDENCE / "run-path").write_text(str(MANAGED_RUN))
+OUT = Path(tempfile.mkdtemp(prefix="document-host-", dir=MANAGED_RUN)).resolve()
+RUN_DIR = Path(tempfile.mkdtemp(prefix="run.", dir=OUT)).resolve()
 BASE_ENV = {**HOME_ENV, "TMPDIR": str(RUN_DIR), "TMP": str(RUN_DIR), "TEMP": str(RUN_DIR)}
-LOG = OUT / "commands.log"
+LOG = EVIDENCE / "commands.log"
 COMMANDS = []
 PASSED = []
 
 
+MAX_LOG_BYTES = 16 * 1024 * 1024
+OUTPUT_EDGE_CHARS = 8192
+
+
+def log_output(text):
+    if len(text) > 2 * OUTPUT_EDGE_CHARS:
+        text = text[:OUTPUT_EDGE_CHARS] + "\n[output truncated]\n" + text[-OUTPUT_EDGE_CHARS:]
+    log(text)
+
+
 def log(text):
     print(text, flush=True)
-    with LOG.open("a") as f:
-        f.write(text + "\n")
+    data = (text + "\n").encode("utf-8")
+    if LOG.stat().st_size + len(data) > MAX_LOG_BYTES:
+        raise SystemExit("command log exceeded 16 MiB; evidence incomplete")
+    with LOG.open("ab") as f:
+        f.write(data)
 
 
 def fail(message):
     log(f"GATE FAILED: {message}")
     manifest = {"status": "incomplete", "passed": PASSED, "pending": PENDING,
                 "skipped": [], "log": str(LOG), "commands": len(COMMANDS)}
-    log(json.dumps(manifest))
-    shutil.rmtree(RUN_DIR, ignore_errors=True)
+    (EVIDENCE / "verdict.json").write_text(json.dumps(manifest))
     raise SystemExit(1)
 
 
@@ -103,12 +123,12 @@ def run(*args, expect=0, cwd=None, timeout=1800, env=None, label=None):
         output = exc.stdout or ""
         if isinstance(output, bytes):
             output = output.decode(errors="replace")
-        log(output)
+        log_output(output)
         log(f"exit -1 (timeout after {timeout}s) in {time.time() - started:.1f}s [end of command]")
         COMMANDS.append({"label": label or argv[0], "argv": argv, "status": -1})
         fail(f"timeout after {timeout}s: {' '.join(argv)}")
     took = time.time() - started
-    log(proc.stdout)
+    log_output(proc.stdout)
     want = "nonzero" if expect is None else str(expect)
     log(f"exit {proc.returncode} (expected {want}) in {took:.1f}s [end of command]")
     COMMANDS.append({"label": label or argv[0], "argv": argv, "status": proc.returncode})
@@ -411,26 +431,26 @@ def deps():
               "--forbid", "odin/hop", "--forbid", PKG / "../document_view/darwin_oracle")
     lib = run(*base, PKG, *common, "--require", "odin/document_view", "--require", "odin/lasso",
               "--forbid", PKG / "example", "--forbid", PKG / "replay", "--forbid", PKG / "native",
-              label="deps package")
+              "--forbid", "odin/silent_policy", label="deps package")
     ex = run(*base, PKG / "example", *cleaned_common(common), "--require", PKG, "--require", "odin/document_view",
              "--require", "odin/lasso", "--require", PKG / "native", "--require", "odin/rich_layout",
              "--require", "odin/rich_paint", "--require", "vendor/gekko/window",
              "--require", "vendor/gekko/gpu", "--require", "vendor/gekko/text",
-             "--require", "vendor/gekko/pasteboard", "--forbid", PKG / "replay",
-             label="deps example")
+             "--require", "vendor/gekko/pasteboard", "--require", "odin/silent_policy",
+             "--forbid", PKG / "replay", label="deps example")
     # Replay is the headless closure: no native package and no rich layout/paint or Gekko. It must
     # not import vendor/raven (ITF is decoded with core facilities), which `common` forbids.
     rp = run(*base, PKG / "replay", *common, "--require", PKG, "--require", "odin/document_view",
              "--require", "odin/lasso", "--forbid", PKG / "native", "--forbid", PKG / "example",
-             label="deps replay")
+             "--forbid", "odin/silent_policy", label="deps replay")
     # The native package is the only closure that may reach rich_layout, rich_paint and Gekko.
     # Drop the paired "--forbid" flags that preceded the removed values.
     ncommon = cleaned_common(common)
     nat = run(*base, PKG / "native", *ncommon, "--require", PKG, "--require", "odin/rich_layout",
               "--require", "odin/rich_paint", "--require", "vendor/gekko/window",
               "--require", "vendor/gekko/gpu", "--require", "vendor/gekko/text",
-              "--require", "vendor/gekko/pasteboard", "--forbid", PKG / "replay",
-              "--forbid", PKG / "example", label="deps native")
+              "--require", "vendor/gekko/pasteboard", "--require", "odin/silent_policy",
+              "--forbid", PKG / "replay", "--forbid", PKG / "example", label="deps native")
     for what, proc in (("package", lib), ("example", ex), ("replay", rp), ("native", nat)):
         dirs = {l.strip() for l in proc.stdout.splitlines() if l.strip() and not l.startswith(("exit ", "$ "))}
         for need in ("odin/document_view", "odin/lasso", "odin/vim"):
@@ -452,7 +472,7 @@ def deps():
     # rich_codec and drawing. Drawing uses history_cursor for undo and redo.
     # Keep all three outside the headless host.
     native_extra = {"odin/rich_codec", "odin/drawing", "odin/history_cursor", "odin/rich_layout", "odin/rich_paint", "odin/rich_commands", "odin/justify",
-                    "odin/text_cache", "odin/typography", "vendor/gekko/window", "vendor/gekko/gpu",
+                    "odin/text_cache", "odin/typography", "odin/silent_policy", "vendor/gekko/window", "vendor/gekko/gpu",
                     # Gekko window imports these for AppKit transparency and frame lifetime.
                     "vendor/gekko/window/backdrop", "vendor/gekko/window/retirement",
                     "vendor/gekko/text", "vendor/gekko/pasteboard", "vendor/gekko/atlas",
@@ -642,15 +662,15 @@ def build_replay(tree, tag, mode="none"):
 def model_traces(model, itf, names, seed):
     itf.mkdir()
     spec = (ROOT / model).resolve()
-    run(RAVEN, "quint", "check", spec, cwd=itf, label=f"{model} typecheck")
+    run(RAVEN, "quint", "check", spec, cwd=ROOT, label=f"{model} typecheck")
     run("quint", "test", spec, "--backend", "rust", "--match", "Test$", f"--seed={seed}",
         "--out-itf", "{test}.itf.json", cwd=itf, label=f"{model} focused")
     focused = [itf / (name + ".itf.json") for name in names]
     if set(itf.glob("*.itf.json")) != set(focused) or len(set(focused)) != len(names):
         fail(f"{model}: directed trace names differ from {names}")
-    run(RAVEN, "quint", "simulate", spec, "safe", "100", "40", seed,
-        cwd=itf, label=f"{model} random safe")
-    rand = sorted(itf.glob(".raven/traces.*/*.itf.json"))
+    proc = run(RAVEN, "quint", "simulate", spec, "safe", "100", "40", seed,
+               cwd=ROOT, label=f"{model} random safe")
+    rand = reported_traces(proc.stdout, RAVEN_HOME, MANAGED_RUN, seed, 100)
     if len(rand) != 100 or any(not t.is_file() or not t.stat().st_size for t in focused + rand):
         fail(f"{model}: incomplete trace set ({len(rand)} randomized traces)")
     return focused, rand
@@ -1030,8 +1050,7 @@ def main():
     native_render()
     manifest = {"status": "complete" if not PENDING else "incomplete", "passed": PASSED, "pending": PENDING, "skipped": [], "log": str(LOG),
                 "commands": len(COMMANDS)}
-    log(json.dumps(manifest))
-    shutil.rmtree(RUN_DIR, ignore_errors=True)
+    (EVIDENCE / "verdict.json").write_text(json.dumps(manifest))
     sys.exit(0 if not PENDING else 1)
 
 

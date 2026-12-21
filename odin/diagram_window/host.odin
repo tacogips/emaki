@@ -49,6 +49,7 @@ SLOT_ERR :: u32(3)
 Mode :: enum u8 {
 	Edit,
 	Smoke,
+	Journey,
 }
 
 Up :: enum u8 {
@@ -174,6 +175,7 @@ Host :: struct {
 	close_requests:   int,
 	defers:           int,
 	smoke:          Smoke,
+	journey:        Journey,
 }
 
 g_epoch: u64
@@ -797,12 +799,12 @@ host_pointer :: proc(w: ^window.Window, user: rawptr, e: window.Pointer) {
 		h.nested_dropped += 1
 		return
 	}
-	if h.mode == .Smoke && h.win != nil {
-		// A smoke run is self-driving: a stray native mouse event must not alter the canvas.
+	if (h.mode == .Smoke || h.mode == .Journey) && h.win != nil {
+		// A self-driving run is self-driving: a stray native mouse event must not alter the canvas.
 		if window.synthetic_event(h.win) == nil {
 			return
 		}
-		h.smoke.pointer_events += 1
+		if h.mode == .Smoke {h.smoke.pointer_events += 1}
 	}
 	pos := [2]f64{e.x, e.y}
 	shift := .Shift in e.modifiers
@@ -854,6 +856,10 @@ host_scroll :: proc(w: ^window.Window, user: rawptr, e: window.Scroll) {
 	if h.mode == .Smoke && h.win != nil && window.synthetic_event(h.win) == nil {
 		return // the self-driving smoke run ignores native scrolling
 	}
+	if h.mode == .Journey {
+        if !h.journey.armed || window.synthetic_event(h.win) == nil {return}
+        h.journey.receipts += 1
+    }
 	wheel, ok := plan_scroll(e)
 	if !ok {
 		return
@@ -905,6 +911,11 @@ host_key :: proc(w: ^window.Window, user: rawptr, k: window.Key) -> bool {
 		}
 	}
 	p := plan_key(k, chars, drafting, h.space)
+    if h.mode == .Journey {
+        if !h.journey.armed || window.synthetic_event(h.win) == nil {return false}
+        if k.kind != .Down || k.key_code != FIT_KEY_CODE || !p.consume {return false}
+        h.journey.receipts += 1
+    }
 	return host_run_plan(h, p)
 }
 
@@ -1068,3 +1079,6 @@ now_ns :: proc() -> i64 {
 sleep_short :: proc() {
 	time.sleep(500 * time.Microsecond)
 }
+
+// macOS virtual key for the zero key used by Fit.
+@(private) FIT_KEY_CODE :: 29

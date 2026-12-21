@@ -1,0 +1,315 @@
+package composer
+
+import "base:runtime"
+import "core:unicode/utf8"
+import document "../document"
+import editor "../editor"
+import stream "../stream"
+import rich_commands "../rich_commands"
+
+Mode :: enum u8 { Code, Rich }
+
+Config :: struct {
+ mode: Mode,
+ editor: editor.Config,
+}
+
+config_default :: proc() -> Config {
+ return Config{mode = .Code, editor = editor.config_default()}
+}
+
+// A Controller must remain at the same address from initialization to destruction.
+// Its allocators must support freeing and outlive the controller. Draft borrows
+// expire on mutation or destruction. Access must be serialized by the caller.
+Controller :: struct {
+ history: stream.Stream,
+ engines: [2]editor.Engine,
+ engine_index: int,
+ riches: [2]rich_commands.Rich_Commands,
+ rich_index: int,
+ rich_checkpoint: bool,
+ rich_before_clear: bool,
+ mode: Mode,
+ focused: bool,
+ ready: bool,
+ allocator: runtime.Allocator,
+ map_allocator: runtime.Allocator,
+ preedit: []u8,
+ preview: []u8,
+ mark_from, mark_to: uint,
+ preedit_selection: document.Selection,
+ marked: bool,
+}
+
+controller_init :: proc(c: ^Controller, config: Config, allocator := context.allocator, map_allocator: runtime.Allocator = {}) -> editor.Error {
+ assert(!c.ready)
+ c^ = {}
+ stream.stream_init(&c.history, allocator)
+ maps := map_allocator
+ if maps.procedure == nil { maps = context.allocator }
+ err := editor.engine_init(&c.engines[c.engine_index], "", config.editor, allocator, maps)
+ if err != .None {
+  stream.stream_destroy(&c.history)
+  c^ = {}
+  return err
+ }
+ if config.mode == .Rich {
+  rerr := rich_commands.init(&c.riches[c.rich_index], "", nil, allocator)
+  if rerr != .None {
+   editor.engine_destroy(&c.engines[c.engine_index])
+   stream.stream_destroy(&c.history)
+   c^ = {}
+   if rerr == .Out_Of_Memory { return .Out_Of_Memory }
+   return .Invalid_Config
+  }
+ }
+ c.allocator = allocator
+ c.map_allocator = maps
+ c.mode = config.mode
+ c.ready = true
+ return .None
+}
+
+controller_destroy :: proc(c: ^Controller) {
+ if !c.ready { return }
+ controller_cancel_preedit(c)
+ if c.mode == .Rich {
+  rich_commands.destroy(&c.riches[c.rich_index])
+  if c.rich_checkpoint { rich_commands.destroy(&c.riches[1-c.rich_index]) }
+ }
+ editor.engine_destroy(&c.engines[c.engine_index])
+ stream.stream_destroy(&c.history)
+ c^ = {}
+}
+
+controller_mode :: proc(c: ^Controller) -> Mode {
+ assert(c.ready)
+ return c.mode
+}
+
+controller_focused :: proc(c: ^Controller) -> bool {
+ return c.ready && c.focused
+}
+
+controller_set_focus :: proc(c: ^Controller, focused: bool) {
+ assert(c.ready)
+ if c.focused && !focused { editor.engine_on_blur(&c.engines[c.engine_index]) }
+ c.focused = focused
+}
+
+controller_draft :: proc(c: ^Controller) -> string {
+ assert(c.ready)
+ if c.mode == .Rich { return rich_commands.text(&c.riches[c.rich_index]) }
+ return editor.engine_text(&c.engines[c.engine_index])
+}
+
+controller_selection :: proc(c: ^Controller) -> document.Selection {
+ assert(c.ready)
+ if c.mode == .Rich { return rich_commands.selection(&c.riches[c.rich_index]) }
+ return editor.engine_selection(&c.engines[c.engine_index])
+}
+
+// Mutations are focus gated. Both engines stage edits before publishing them.
+Edit_Error :: enum { None, Invalid_Utf8, Invalid_Data, Overflow, Out_Of_Memory }
+
+rich_error :: proc(e: rich_commands.Error) -> Edit_Error {
+ #partial switch e {
+ case .None: return .None
+ case .Invalid_Utf8: return .Invalid_Utf8
+ case .Overflow, .Id_Exhausted: return .Overflow
+ case .Out_Of_Memory: return .Out_Of_Memory
+ case: return .Invalid_Data
+ }
+}
+editor_error :: proc(e: editor.Error) -> Edit_Error {
+ #partial switch e {
+ case .None: return .None
+ case .Invalid_Utf8: return .Invalid_Utf8
+ case .Overflow: return .Overflow
+ case .Out_Of_Memory: return .Out_Of_Memory
+ case: return .Invalid_Data
+ }
+}
+controller_set_selection :: proc(c: ^Controller, selection: document.Selection) {
+ assert(c.ready)
+ if !c.focused { return }
+ if c.mode == .Rich { rich_commands.set_selection(&c.riches[c.rich_index], selection) } else { editor.engine_set_selection(&c.engines[c.engine_index], selection) }
+}
+controller_replace :: proc(c: ^Controller, change: document.Edit, next: document.Selection) -> (bool, Edit_Error) {
+ assert(c.ready)
+ if !c.focused { return false, .None }
+ if c.mode == .Rich {
+  ok, err := rich_commands.edit(&c.riches[c.rich_index], change, next, .Input_Type)
+  if ok && err == .None && c.rich_checkpoint && c.rich_before_clear {
+   rich_commands.destroy(&c.riches[1-c.rich_index])
+   c.rich_checkpoint = false
+   c.rich_before_clear = false
+  }
+  return ok, rich_error(err)
+ }
+ ok, err := editor.engine_apply_edit(&c.engines[c.engine_index], change, next, .Input_Type, true)
+ return ok, editor_error(err)
+}
+controller_insert :: proc(c: ^Controller, text: string) -> (bool, Edit_Error) {
+ sel := controller_selection(c)
+ from, to := document.selection_from(sel), document.selection_to(sel)
+ if uint(len(text)) > max(uint) - from { return false, .Overflow }
+ return controller_replace(c, document.Edit{from, to, text}, document.selection_cursor(from + uint(len(text))))
+}
+controller_toggle_style :: proc(c: ^Controller, style: rich_commands.Inline_Style) -> (bool, Edit_Error) {
+ assert(c.ready)
+ if !c.focused || c.mode != .Rich { return false, .None }
+ ok, err := rich_commands.toggle_style(&c.riches[c.rich_index], style)
+ if ok && err == .None && c.rich_checkpoint && c.rich_before_clear {
+  rich_commands.destroy(&c.riches[1-c.rich_index])
+  c.rich_checkpoint = false
+  c.rich_before_clear = false
+ }
+ return ok, rich_error(err)
+}
+controller_undo :: proc(c: ^Controller) -> (bool, Edit_Error) {
+ assert(c.ready)
+ if !c.focused { return false, .None }
+ if c.mode == .Rich {
+  ok, err := rich_commands.undo(&c.riches[c.rich_index])
+  if !ok && err == .None && c.rich_checkpoint && !c.rich_before_clear {
+   c.rich_index = 1-c.rich_index
+   c.rich_before_clear = true
+   return true, .None
+  }
+  return ok, rich_error(err)
+ }
+ ok, err := editor.engine_undo(&c.engines[c.engine_index])
+ return ok, editor_error(err)
+}
+controller_redo :: proc(c: ^Controller) -> (bool, Edit_Error) {
+ assert(c.ready)
+ if !c.focused { return false, .None }
+ if c.mode == .Rich {
+  if c.rich_checkpoint && c.rich_before_clear {
+   ok, err := rich_commands.redo(&c.riches[c.rich_index])
+   if ok || err != .None { return ok, rich_error(err) }
+   c.rich_index = 1-c.rich_index
+   c.rich_before_clear = false
+   return true, .None
+  }
+  ok, err := rich_commands.redo(&c.riches[c.rich_index])
+  return ok, rich_error(err)
+ }
+ ok, err := editor.engine_redo(&c.engines[c.engine_index])
+ return ok, editor_error(err)
+}
+
+// Preview borrows remain valid until the next successful composition update.
+controller_preview :: proc(c: ^Controller) -> string {
+ if c.marked { return string(c.preview) }
+ return controller_draft(c)
+}
+controller_marked :: proc(c: ^Controller) -> bool { return c.marked }
+controller_preedit_selection :: proc(c: ^Controller) -> document.Selection {
+ if c.marked { return c.preedit_selection }
+ return controller_selection(c)
+}
+controller_mark_range :: proc(c: ^Controller) -> (uint, uint, bool) {
+ if !c.marked { return 0, 0, false }
+ return c.mark_from, c.mark_from + uint(len(c.preedit)), true
+}
+controller_cancel_preedit :: proc(c: ^Controller) {
+ if !c.marked { return }
+ delete(c.preedit, c.allocator)
+ delete(c.preview, c.allocator)
+ c.preedit = nil
+ c.preview = nil
+ c.marked = false
+}
+
+// The range is in committed UTF-8 bytes; missing ranges reuse the existing
+// replacement or the committed selection. Selection offsets are relative to text.
+controller_set_marked :: proc(c: ^Controller, text: string, relative: document.Selection, explicit: bool, initial_from, initial_to: uint) -> Edit_Error {
+ from, to := initial_from, initial_to
+ assert(c.ready)
+ if !c.focused { return .None }
+ if !utf8.valid_string(text) { return .Invalid_Utf8 }
+ if !explicit {
+  if c.marked { from, to = c.mark_from, c.mark_to } else {
+   sel := controller_selection(c)
+   from, to = document.selection_from(sel), document.selection_to(sel)
+  }
+ }
+ draft := controller_draft(c)
+ if from > to || to > uint(len(draft)) || relative.anchor > uint(len(text)) || relative.head > uint(len(text)) { return .Invalid_Data }
+ if !utf8.valid_string(draft[:int(from)]) || !utf8.valid_string(draft[:int(to)]) || !utf8.valid_string(text[:int(relative.anchor)]) || !utf8.valid_string(text[:int(relative.head)]) { return .Invalid_Data }
+ if uint(len(text)) > max(uint) - (uint(len(draft)) - (to-from)) { return .Overflow }
+ size := uint(len(draft)) - (to-from) + uint(len(text))
+ if size > uint(max(int)) { return .Overflow }
+ mark, err := make([]u8, len(text), c.allocator)
+ if err != nil { return .Out_Of_Memory }
+ projection, perr := make([]u8, int(size), c.allocator)
+ if perr != nil { delete(mark, c.allocator); return .Out_Of_Memory }
+ copy(mark, transmute([]u8)text)
+ copy(projection[:int(from)], transmute([]u8)draft[:int(from)])
+ copy(projection[int(from):], mark)
+ copy(projection[int(from)+len(text):], transmute([]u8)draft[int(to):])
+ controller_cancel_preedit(c)
+ c.preedit, c.preview = mark, projection
+ c.mark_from, c.mark_to = from, to
+ c.preedit_selection = document.Selection{anchor = from + relative.anchor, head = from + relative.head}
+ c.marked = true
+ return .None
+}
+controller_commit_preedit :: proc(c: ^Controller) -> (bool, Edit_Error) {
+ if !c.marked || !c.focused { return false, .None }
+ ok, err := controller_replace(c, document.Edit{c.mark_from, c.mark_to, string(c.preedit)}, c.preedit_selection)
+ if err == .None && ok { controller_cancel_preedit(c) }
+ return ok, err
+}
+
+// Commit a replacement for the active mark without changing the preview on failure.
+controller_commit_marked_text :: proc(c: ^Controller, text: string) -> (bool, Edit_Error) {
+ if !c.marked || !c.focused { return false, .None }
+ if uint(len(text)) > max(uint)-c.mark_from { return false, .Overflow }
+ end := c.mark_from + uint(len(text))
+ ok, err := controller_replace(c, document.Edit{c.mark_from, c.mark_to, text}, document.selection_cursor(end))
+ if ok && err == .None { controller_cancel_preedit(c) }
+ return ok, err
+}
+
+// Submitted content borrows history storage until the next mutation.
+Submitted :: struct { id: u64, text: string }
+Submit_Result :: enum { Empty, Deferred, Submitted }
+
+controller_submit :: proc(c: ^Controller) -> (Submit_Result, Submitted, Edit_Error) {
+ assert(c.ready)
+ if !c.focused || c.marked { return .Deferred, {}, .None }
+ draft := controller_draft(c)
+ if len(draft) == 0 { return .Empty, {}, .None }
+ if c.mode == .Code {
+  other := 1-c.engine_index
+  err := editor.engine_clone(&c.engines[other], &c.engines[c.engine_index], c.allocator, c.map_allocator)
+  if err != .None { return .Deferred, {}, editor_error(err) }
+  applied, clear_err := editor.engine_apply_edit(&c.engines[other], document.Edit{0, uint(len(draft)), ""}, document.selection_cursor(0), .Programmatic, true)
+  err = clear_err
+  if !applied && err == .None { err = .Invalid_Config }
+  if err != .None { editor.engine_destroy(&c.engines[other]); return .Deferred, {}, editor_error(err) }
+  id, ok, serr := submit_history(&c.history, draft)
+  if !ok || serr != .None { editor.engine_destroy(&c.engines[other]); return .Deferred, {}, .Out_Of_Memory }
+  editor.engine_destroy(&c.engines[c.engine_index])
+  c.engine_index = other
+  entry, found := stream.stream_entry_by_id(&c.history, id)
+  assert(found)
+  return .Submitted, Submitted{id, entry.content}, .None
+ }
+ // The spare owner is retained until staging succeeds.
+ other := 1-c.rich_index
+ if c.rich_checkpoint { rich_commands.destroy(&c.riches[other]); c.rich_checkpoint = false }
+ err := rich_commands.init(&c.riches[other], "", nil, c.allocator)
+ if err != .None { return .Deferred, {}, rich_error(err) }
+ id, ok, serr := submit_history(&c.history, draft)
+ if !ok || serr != .None { rich_commands.destroy(&c.riches[other]); return .Deferred, {}, .Out_Of_Memory }
+ c.rich_checkpoint = true
+ c.rich_before_clear = false
+ c.rich_index = other
+ entry, found := stream.stream_entry_by_id(&c.history, id)
+ assert(found)
+ return .Submitted, Submitted{id, entry.content}, .None
+}

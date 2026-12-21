@@ -4,6 +4,7 @@ package document_host_native
 import "base:runtime"
 import NS "core:sys/darwin/Foundation"
 import dh ".."
+import sp "../../silent_policy"
 import rp "../../rich_paint"
 import dv "../../document_view"
 import gpu "../../../vendor/gekko/gpu"
@@ -29,14 +30,22 @@ Viewer :: struct {
 	block: ^NS.Block,
 	ctx: runtime.Context,
 	paint, attached, closed, failed: bool,
+	driver: Unattended_Driver,
+	unattended: bool, // busy retries use the Gekko service, never a timer
+	life: sp.Life,
 }
 
 // Main-thread, synchronous read-only document. The host owns a copy of
 // the source. With retain_lasso and a copy sink, Option-drag selects text
 // until a new selection or Escape. Only a copy command writes to the sink.
 // An unsettled frame pins that copy and its presentation.
-run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, previews: []dh.Preview = nil, provider: rp.Media_Provider = {}) -> (out: Viewer_Result) {
+run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sink = {}, strokes: Lasso_Sink = {}, retain_lasso := false, previews: []dh.Preview = nil, provider: rp.Media_Provider = {}, driver: Unattended_Driver = {}) -> (out: Viewer_Result) {
 	out.safe = true
+	// Reject conflicting flags before any AppKit work or allocation. Flags are never rewritten.
+	if !sp.admitted(viewer_admission(config,driver)) {
+		out.window.failure = .Bad_Config
+		return
+	}
 	a,err := new(Viewer)
 	if err != nil {return}
 	defer if out.safe {free(a)}
@@ -49,10 +58,14 @@ run_viewer :: proc(source: dv.Text_Source, config: win.Config, sink: dh.Copy_Sin
 	cfg.key_mode,cfg.installer = .Text_Client,client_installer
 	a.ctx = context
 	a.strokes = strokes
+	a.driver = driver
+	a.unattended = cfg.unattended
 	if retain_lasso {a.lasso_copy = sink}
-	out.window = win.run(cfg,{init=viewer_init,draw=viewer_draw,quiesce=viewer_quiesce,close=viewer_close,
-	                          pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
-	                          resize=viewer_resize},a)
+	hooks := win.Hooks{init=viewer_init,draw=viewer_draw,quiesce=viewer_quiesce,close=viewer_close,
+	                   pointer=viewer_pointer,scroll=viewer_scroll,focus=viewer_focus,
+	                   resize=viewer_resize}
+	if cfg.unattended {hooks.unattended_service = viewer_service}
+	out.window = win.run(cfg,hooks,a)
 	out.safe = !a.attached && !a.paint
 	out.ok = out.safe && a.closed && !a.failed && win.result_ok(out.window)
 	return
@@ -74,6 +87,7 @@ viewer_init :: proc(w:^win.Window,user:rawptr,n:win.Native,r:^gpu.Renderer) -> b
 	if client_attach(rawptr(n.view),&a.s) != .None {return false}
 	a.client = rawptr(n.view)
 	a.s.display_window = w
+	if a.unattended {return true} // retries are observed by viewer_service
 	a.block = NS.Block_createLocalWithParam(a,viewer_retry)
 	return a.block != nil
 }
@@ -97,6 +111,10 @@ viewer_draw :: proc(w:^win.Window,user:rawptr,f:win.Frame) -> bool {
 		snap := win.gpu_snapshot(w)
 		err := surface_poll_window(&a.s,snap)
 		if err == .Busy {
+			if a.unattended {
+				viewer_event(a,.Busy_Draw,{}) // one pending retry; the service wakes it on completion
+				return win.defer_frame(w)
+			}
 			if a.timer == nil {
 				a.timer = NS.Timer.scheduledTimerWithTimeInterval_repeats_block(0.008,false,auto_cast a.block)
 				if a.timer == nil {return false}
@@ -120,6 +138,7 @@ viewer_draw :: proc(w:^win.Window,user:rawptr,f:win.Frame) -> bool {
 @(private)
 viewer_quiesce :: proc(user:rawptr,reason:win.Reason) {
 	a := (^Viewer)(user)
+	viewer_event(a,.Quiesce,{}) // disable delivery before input is cancelled
 	if a.timer != nil {a.timer->invalidate();a.timer->release();a.timer = nil}
 	if a.attached {
 		a.s.display_window = nil
@@ -131,6 +150,7 @@ viewer_quiesce :: proc(user:rawptr,reason:win.Reason) {
 viewer_close :: proc(w:^win.Window,user:rawptr,n:win.Native,reason:win.Reason) {
 	a := (^Viewer)(user)
 	a.closed = true
+	viewer_event(a,.Stop,{})
 	if a.block != nil {a.block->release()}
 	if a.client != nil {client_detach(a.client)}
 	if a.attached {
@@ -155,6 +175,7 @@ viewer_resize :: proc(w:^win.Window,user:rawptr,m:win.Metrics) {
 	a := (^Viewer)(user)
 	if a.attached && !viewer_metrics(a,m) {
 		a.failed = true
+		viewer_event(a,.Fail,{})
 		win.request_close(w)
 	}
 }

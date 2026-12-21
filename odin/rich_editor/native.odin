@@ -188,7 +188,7 @@ delivery_gate :: proc(b: ^Bridge) -> ime.Error {
 	if b.in_delivery || b.panel.busy != 0 {
 		return .Busy
 	}
-	if !b.panel.focused || b.panel.input_dead {
+	if !input_open(b.panel) || b.panel.input_dead {
 		return .Not_Ready // unfocused and late deliveries have no effect
 	}
 	return .None
@@ -646,7 +646,7 @@ bridge_mark :: proc(b: ^Bridge, payload: string, selected, repl: ime.Range) -> (
 // single-line session: it goes straight through the panel and the session is reprojected.
 bridge_insert :: proc(b: ^Bridge, payload: string, repl: ime.Range) -> (ime.Error, Result) {
 	if strings.contains_rune(payload, '\n') {
-		if b == nil || !b.inited || b.dead || !b.panel.focused || b.panel.input_dead {
+		if b == nil || !b.inited || b.dead || !input_open(b.panel) || b.panel.input_dead {
 			return .Not_Ready, {}
 		}
 		if b.in_delivery || b.panel.busy != 0 {

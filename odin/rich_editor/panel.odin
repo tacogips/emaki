@@ -152,6 +152,7 @@ Panel :: struct {
 	ready:         bool,
 	busy:          int,
 	adapters:      int, // active window adapters (and their callbacks): destroy refuses while > 0
+	grant:         bool, // scoped synthetic-input grant of an unattended driver callback; never focus
 	reading:       bool,
 	source_mode:   bool, // plain source with an explicit save shortcut
 	save_shortcut: bool, // opt rich documents into composition-safe Command-S and Command-Return

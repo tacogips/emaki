@@ -169,6 +169,9 @@ drain_slots :: proc(h: ^Host) {
 			continue
 		}
 		ok := st == SLOT_OK
+		if h.mode == .Journey && h.journey.info.id != 0 && h.journey.slot_inc == hs.inc && h.journey.info.sequence == hs.meta.seq {
+			h.journey.completed = ok
+		}
 		meta := hs.meta
 		res := lc_complete(&h.lc, i, hs.inc, ok)
 		retire_host_slot(h, i)
@@ -235,7 +238,7 @@ timer_needed :: proc(h: ^Host) -> bool {
 	if h.lc.phase != .Live {
 		return false
 	}
-	return h.lc.deferred || lc_occupied(&h.lc) > 0 || (h.mode == .Smoke && h.smoke.phase != .Done) || host_watch_live(h)
+	return h.lc.deferred || lc_occupied(&h.lc) > 0 || (h.mode == .Smoke && h.smoke.phase != .Done) || (h.mode == .Journey && h.journey.phase != .Done && h.journey.phase != .Failed) || host_watch_live(h)
 }
 
 service_tick :: proc "c" (user_data: rawptr, timer: ^NS.Timer) {
@@ -264,6 +267,8 @@ host_tick :: proc(h: ^Host) {
 	_ = host_watch_tick(h, host_clock(h))
 	if h.mode == .Smoke {
 		smoke_tick(h)
+	} else if h.mode == .Journey {
+		journey_tick(h)
 	}
 	if !timer_needed(h) && h.timer != nil && !h.timer_dead {
 		h.timer->invalidate()
@@ -382,6 +387,13 @@ host_init :: proc(w: ^window.Window, user: rawptr, native: window.Native, render
 			return false
 		}
 	}
+	if h.mode == .Journey {
+		journey_begin(h)
+		if !timer_start(h) {
+			fail(h, "cannot start the journey timer")
+			return false
+		}
+	}
 	if h.mode == .Smoke {
 		smoke_begin(h) // armed before the first display so a missing frame fails
 		if !timer_start(h) {
@@ -401,6 +413,9 @@ host_close :: proc(w: ^window.Window, user: rawptr, native: window.Native, reaso
 	h := (^Host)(user)
 	NS.scoped_autoreleasepool()
 	host_watch_stop(h) // admission first, then the timer, then everything it can reach
+    if h.mode == .Journey && h.journey.info.id != 0 {
+        _ = window.release_frame_capture(w, h.journey.info.id)
+    }
 	lc_close(&h.lc)
 	timer_invalidate(h)
 	drain_for_close(h)
@@ -548,6 +563,17 @@ host_draw :: proc(w: ^window.Window, user: rawptr, f: window.Frame) -> bool {
 		fail(h, "cannot attach the frame completion handler")
 		return false
 	}
+	if h.mode == .Journey && h.journey.info.id == 0 && h.journey.phase != .Done && h.journey.phase != .Failed {
+        if !meta.drawn {fail(h, "journey frame is empty"); return false}
+        info, status := window.stage_frame_capture(w)
+        if status != .Ok {fail(h, "journey capture staging failed"); return false}
+        h.journey.info = info
+        h.journey.phase_at_capture = h.journey.phase
+        h.journey.slot_inc = hs.inc
+        h.journey.generation = meta.gen
+        h.journey.camera = input.controller_camera(&h.ctrl)
+        h.journey.metrics = f.metrics
+    }
 	timer_ensure(h)
 	return true
 }

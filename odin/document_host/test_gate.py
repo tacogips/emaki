@@ -604,15 +604,20 @@ print("replay rejection requires a failing exit and the predicted mismatch")
 # An early failure must retain the outstanding requirements, completed command
 # count, and absolute transcript path; it must never produce a complete report.
 import json
+import tempfile
 fail_function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "fail")
 manifest_log = []
-removed = []
+fail_case = tempfile.TemporaryDirectory()
+fail_root = Path(fail_case.name)
+fail_evidence = fail_root / "evidence"
+fail_evidence.mkdir()
+fail_scratch = fail_root / "scratch"
+fail_scratch.mkdir()
+(fail_scratch / "fixture").write_text("retained")
 fail_ns = {"log": manifest_log.append, "json": json,
            "PASSED": ["lean"], "PENDING": ["native integration"],
-           "LOG": Path.cwd() / ".raven/control/commands.log",
-           "COMMANDS": [{"status": 0}, {"status": 1}],
-           "RUN_DIR": Path.cwd() / ".raven/control-run",
-           "shutil": SimpleNamespace(rmtree=lambda path, ignore_errors: removed.append(path))}
+           "LOG": fail_evidence / "commands.log", "EVIDENCE": fail_evidence,
+           "COMMANDS": [{"status": 0}, {"status": 1}], "RUN_DIR": fail_scratch}
 exec(compile(ast.Module(body=[fail_function], type_ignores=[]), "check.py", "exec"), fail_ns)
 try:
     fail_ns["fail"]("deliberate dependency failure")
@@ -620,11 +625,13 @@ except SystemExit as error:
     assert error.code == 1
 else:
     raise AssertionError("failed gate returned normally")
-manifest = json.loads(manifest_log[-1])
+assert manifest_log == ["GATE FAILED: deliberate dependency failure"]
+manifest = json.loads((fail_evidence / "verdict.json").read_text())
 assert manifest == {"status": "incomplete", "passed": ["lean"],
                     "pending": ["native integration"], "skipped": [],
                     "log": str(fail_ns["LOG"]), "commands": 2}, manifest
-assert fail_ns["LOG"].is_absolute() and removed == [fail_ns["RUN_DIR"]]
+assert fail_ns["LOG"].is_absolute()
+assert (fail_scratch / "fixture").read_text() == "retained"
 print("failure manifest preserves pending work, command count, and absolute log")
 
 # A successful sequence of mocked groups cannot override outstanding reviewed
@@ -632,6 +639,13 @@ print("failure manifest preserves pending work, command count, and absolute log"
 main_function = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
 def main_control(pending):
     messages, invoked = [], []
+    case = tempfile.TemporaryDirectory()
+    case_root = Path(case.name)
+    evidence = case_root / "evidence"
+    evidence.mkdir()
+    scratch = case_root / "scratch"
+    scratch.mkdir()
+    (scratch / "fixture").write_text("retained")
     def group(name, result=None):
         def invoke(*args):
             invoked.append(name)
@@ -649,9 +663,8 @@ def main_control(pending):
              "mutations_native_overlay": group("overlay mutations"),
              "mutations_replay": group("replay mutations"), "allocation": group("allocation"),
              "native_render": group("native"), "PASSED": [], "PENDING": pending,
-             "LOG": Path.cwd() / ".raven/control/commands.log", "COMMANDS": [1, 2],
-             "log": messages.append, "json": json, "RUN_DIR": Path.cwd() / ".raven/control-run",
-             "shutil": SimpleNamespace(rmtree=lambda *args, **kwargs: None), "sys": sys}
+             "LOG": evidence / "commands.log", "EVIDENCE": evidence, "COMMANDS": [1, 2],
+             "log": messages.append, "json": json, "RUN_DIR": scratch, "sys": sys}
     exec(compile(ast.Module(body=[main_function], type_ignores=[]), "check.py", "exec"), state)
     try:
         state["main"]()
@@ -659,10 +672,15 @@ def main_control(pending):
         code = error.code
     else:
         raise AssertionError("main did not exit")
-    assert invoked[-11:] == ["quint", "replay", "publication traces", "publication replay",
+    assert invoked == ["preflight", "lean", "odin", "example", "deps", "native mutations",
+                       "quint", "replay", "publication traces", "publication replay",
                             "interaction replay", "replay mutations", "publication mutations",
                             "interaction mutations", "overlay mutations", "allocation", "native"], invoked
-    return code, json.loads(messages[-1])
+    result = json.loads((evidence / "verdict.json").read_text())
+    assert result["passed"] == ["mutations"] and result["skipped"] == []
+    assert result["commands"] == 2 and result["log"] == str(evidence / "commands.log")
+    assert (scratch / "fixture").read_text() == "retained"
+    return code, result
 
 code, result = main_control(["publication missing"])
 assert code == 1 and result["status"] == "incomplete" and result["pending"] == ["publication missing"], result
@@ -804,3 +822,17 @@ for bad in ("@rpath/unexpected.dylib", "/usr/lib/libSystem.B.dylib extra",
         assert "allowlist" in str(error)
     else:
         raise AssertionError(f"unexpected dependency accepted: {bad}")
+
+# odin/silent_policy is a value-only native dependency: allowed and required in
+# the native and example closures, forbidden in the headless package and replay.
+deps_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "deps")
+native_extra = ast.literal_eval(next(n.value for n in ast.walk(deps_fn) if isinstance(n, ast.Assign)
+                                     and getattr(n.targets[0], "id", "") == "native_extra"))
+assert "odin/silent_policy" in native_extra
+for label, flag in (("deps package", "--forbid"), ("deps replay", "--forbid"),
+                    ("deps native", "--require"), ("deps example", "--require")):
+    call = next(c for c in ast.walk(deps_fn) if isinstance(c, ast.Call)
+                and any(k.arg == "label" and getattr(k.value, "value", None) == label for k in c.keywords))
+    args = [getattr(a, "value", None) for a in call.args]
+    assert any(args[i] == flag and args[i + 1] == "odin/silent_policy" for i in range(len(args) - 1)), (label, flag)
+print("silent_policy closure boundary controls passed")

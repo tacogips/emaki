@@ -16,6 +16,7 @@ import watch "../diagram_watch"
 import window "../../vendor/gekko/window"
 
 WINDOW_TITLE :: "Diagram"
+JOURNEY_ENABLED :: #config(EMAKI_NATIVE_JOURNEY, false)
 
 Cli :: struct {
 	mode:      Mode,
@@ -71,6 +72,7 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 		rest = rest[1:]
 	}
 	smoke_seen, ro_seen, dd_seen := false, false, false
+	journey_seen := false
 	pos := 0
 	for pos < len(rest) {
 		a := rest[pos]
@@ -94,6 +96,12 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 				return
 			}
 			ro_seen = true
+		case a == "--native-zoom-journey" && JOURNEY_ENABLED:
+			if journey_seen {
+				cli.msg = "duplicate journey flag"
+				return
+			}
+			journey_seen = true
 		case a == "--smoke":
 			if smoke_seen {
 				cli.msg = "duplicate --smoke"
@@ -123,6 +131,16 @@ parse_cli :: proc(args: []string) -> (cli: Cli) {
 			}
 			cli.path = a
 		}
+	}
+	if journey_seen {
+		if smoke_seen || ro_seen || dd_seen || cli.path == "" || cli.nlibs != 0 {
+			cli.msg = "journey requires one scratch path"
+			return
+		}
+		cli.mode = .Journey
+		cli.read_only = true
+		cli.ok = true
+		return
 	}
 	if smoke_seen {
 		if ro_seen || dd_seen || cli.path != "" {
@@ -163,6 +181,7 @@ run_app :: proc(args: []string) -> int {
 	h.ctx = context
 	h.allocator = context.allocator
 	h.mode = cli.mode
+	h.journey.scratch = cli.path
 	h.read_only = cli.read_only
 	h.fs.dirfd = -1
 	status := run_host(h, cli)
@@ -181,6 +200,8 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 	explicit := libs[:cli.nlibs]
 	if cli.mode == .Edit {
 		opened = host_open_path(h, cli.path, explicit)
+	} else if cli.mode == .Journey {
+		opened = host_open_document(h, JOURNEY_FIXTURE, "zoom journey", explicit)
 	} else {
 		opened = host_open_document(h, SMOKE_FIXTURE, "smoke", explicit)
 	}
@@ -204,6 +225,11 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		activate = h.mode != .Smoke,
 		key_mode = .Normal,
 	}
+	if h.mode == .Journey {
+		config.activate = false
+		config.nonactivating = true
+		config.capture_drawable = true
+	}
 	hooks := window.Hooks {
 		init    = host_init,
 		resize  = host_resize,
@@ -212,9 +238,19 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		key     = host_key,
 		focus   = host_focus,
 		draw    = host_draw,
+        disposition = journey_disposition,
 		close   = host_close,
 	}
+	if h.mode == .Journey && !journey_witness_install() {
+		fmt.eprintln("diagram-window: cannot install focus witness")
+		host_destroy(h)
+		return 1
+	}
 	result := window.run(config, hooks, h)
+	if h.mode == .Journey {journey_witness_remove()}
+    defer for &image in h.journey.images {
+        if image.bgra != nil {delete(image.bgra, h.allocator)}
+    }
 
 	status := 0
 	if !window.result_ok(result) {
@@ -232,6 +268,9 @@ run_host :: proc(h: ^Host, cli: Cli) -> int {
 		status = 1
 	}
 	if h.mode == .Smoke && !smoke_verdict(h, result) {
+		status = 1
+	}
+	if h.mode == .Journey && !journey_verdict(h, result) {
 		status = 1
 	}
 	if h.leaked {

@@ -7,11 +7,13 @@ package emaki_diagram_window
 
 import "core:strings"
 import "core:testing"
+import dg "../diagram"
 import edit "../diagram_edit"
 import input "../diagram_input"
 import window "../../vendor/gekko/window"
 
 TWO_BOXES :: `{"k":"doc","v":1,"id":"two","title":"Two","libraries":["flowchart"]}` + "\n" + `{"k":"el","id":"box","shape":"flowchart/rect","x":40,"y":40,"w":100,"h":100,"z":"a","style":{"fill":"#ff0000"}}` + "\n" + `{"k":"el","id":"other","shape":"flowchart/rect","x":200,"y":40,"w":100,"h":100,"z":"b","style":{"fill":"#0000ff"}}` + "\n"
+ZOOM_BOXES :: `{"k":"doc","v":1,"id":"zoom","title":"Zoom","libraries":["flowchart"]}` + "\n" + `{"k":"el","id":"red","shape":"flowchart/rect","x":210,"y":170,"w":100,"h":80,"z":"a","style":{"fill":"#ff0000"}}` + "\n" + `{"k":"el","id":"blue","shape":"flowchart/rect","x":620,"y":395,"w":90,"h":60,"z":"b","style":{"fill":"#0000ff"}}` + "\n"
 
 ptr :: proc(h: ^Host, kind: window.Pointer_Kind, x, y: f64, clicks := 1, mods: window.Modifiers = {}) {
 	host_pointer(nil, h, window.Pointer{kind = kind, x = x, y = y, click_count = clicks, modifiers = mods})
@@ -270,6 +272,30 @@ scroll_pans_zooms_and_requests_display :: proc(t: ^testing.T) {
 	testing.expect(t, press(h, KC_MINUS))
 	testing.expect(t, press(h, KC_EQUAL, {.Shift}))
 	expect_lc(t, h, "scroll")
+}
+
+@(test)
+scroll_zoom_preserves_off_center_anchor_after_pan :: proc(t: ^testing.T) {
+ h := open_or_fail(t, ZOOM_BOXES, true)
+	if h == nil {return}
+	defer host_free(h)
+	host_scroll(nil, h, window.Scroll{x = 480, y = 320, dx = -40, dy = 20, precise = true})
+	pan := input.controller_camera(&h.ctrl)
+	x0, y0 := dg.camera_screen_to_world_f64(pan, 220, 230)
+	testing.expect(t, pan.zoom == 10000 && pan.pan_x == 4000 && pan.pan_y == -2000, "pan matches the scripted displacement")
+	testing.expect(t, abs(x0-260) < 0.05 && abs(y0-210) < 0.05, "cursor is over the red node center")
+	host_scroll(nil, h, window.Scroll{x = 220, y = 230, dy = 20, precise = true, modifiers = {.Command}})
+	zoom := input.controller_camera(&h.ctrl)
+	testing.expect(t, zoom.zoom == 12214, "zoom matches exp(0.2) rounded to fixed point")
+	x1, y1 := dg.camera_screen_to_world_f64(zoom, 220, 230)
+	testing.expect(t, zoom.zoom > pan.zoom, "wheel increases scale")
+	testing.expect(t, abs(x1-x0) < 0.05 && abs(y1-y0) < 0.05, "wheel keeps the cursor anchor")
+	host_scroll(nil, h, window.Scroll{x = 220, y = 230, dy = -20, precise = true, modifiers = {.Command}})
+	reverse := input.controller_camera(&h.ctrl)
+	x2, y2 := dg.camera_screen_to_world_f64(reverse, 220, 230)
+	testing.expect(t, abs(x2-x0) < 0.05 && abs(y2-y0) < 0.05, "reverse keeps the anchor")
+	testing.expect(t, abs(i64(reverse.zoom)-i64(pan.zoom)) <= 2, "reverse restores scale")
+	testing.expect(t, abs(reverse.pan_x-pan.pan_x) <= 5 && abs(reverse.pan_y-pan.pan_y) <= 5, "reverse restores pan")
 }
 
 @(test)
