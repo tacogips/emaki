@@ -26,7 +26,18 @@ import "../../document"
 import q "../../../vendor/raven/quint-odin"
 import hop ".."
 
-DOCS := [5]string{"a b c d e f", "ab\ncd\nef", "xy ab", "a a a a a a a a a a a a", "a b c d e"}
+// Document 5 is 28 words "x x ... x " for the Rust policy and its 27 targets.
+DOCS := [6]string{
+	"a b c d e f",
+	"ab\ncd\nef",
+	"xy ab",
+	"a a a a a a a a a a a a",
+	"a b c d e",
+	"x x x x x x x " + "x x x x x x x " + "x x x x x x x " + "x x x x x x x ", // 4 * 7 words
+}
+// Under the Rust policy keys are ids 100 + the index in hop.DEFAULT_KEYS and the session
+// kind is reported as 3 (Word) or 4 (Line). Bounded sessions keep the alphabet KEYS.
+RUST_KEY_BASE :: 100
 KEYS :: "abc"
 SCALARS := [7]rune{'a', 'b', 'c', 'x', ' ', 'z', 0xD800}
 MAX_REV :: 3
@@ -212,15 +223,28 @@ scan_for_doc :: proc() -> hop.Scan {
 }
 
 apply_step :: proc(s: ^State, a: Action) -> bool {
-	if !s.ses_up || !s.doc_up || a.ikind < 0 || a.ikind > 2 || a.idoc < 0 || a.idoc > 4 || a.isc < 0 || a.isc > 6 {
+	rust_key := a.isc >= RUST_KEY_BASE && a.isc < RUST_KEY_BASE + len(hop.DEFAULT_KEYS)
+	if !s.ses_up || !s.doc_up || a.ikind < 0 || a.ikind > 2 || a.idoc < 0 || a.idoc > 5 || a.isc < 0 || (a.isc > 6 && !rust_key) {
 		return false
 	}
 	s.op = ""
 	s.fresh = true
 	switch a.op {
-	case "start":
-		if a.isc != 0 {
+	case "start", "start_rust":
+		rust := a.op == "start_rust"
+		if a.isc != 0 || (rust && a.ikind > 1) || (!rust && a.idoc > 4) {
 			return false
+		}
+		// A different policy needs a fresh owner. The new session starts Idle, exactly
+		// the state that start replaces.
+		if rust != (s.ses.policy == .Rust) {
+			hop.session_destroy(&s.ses)
+			s.ses_up = false
+			keys := hop.DEFAULT_KEYS if rust else KEYS
+			if hop.session_init(&s.ses, keys, context.allocator, .Rust if rust else .Bounded) != .None {
+				return false
+			}
+			s.ses_up = true
 		}
 		document.document_destroy(&s.doc)
 		s.doc_up = false
@@ -235,14 +259,16 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 		}
 		s.query = 0
 		record(s, res)
-		s.op = "start"
+		s.op = "start_rust" if rust else "start"
 	case "feed":
 		if a.ikind != 0 || a.idoc != 0 {
 			return false
 		}
 		before := hop.session_phase(&s.ses)
 		s.fresh = before == .Idle || s.ses.generation == u64(s.rev)
-		res, err := hop.session_feed(&s.ses, &s.doc, SCALARS[a.isc], u64(s.rev))
+		default_keys := hop.DEFAULT_KEYS
+		scalar := rune(default_keys[a.isc - RUST_KEY_BASE]) if rust_key else SCALARS[a.isc]
+		res, err := hop.session_feed(&s.ses, &s.doc, scalar, u64(s.rev))
 		if err != .None {
 			return false
 		}
@@ -272,7 +298,15 @@ apply_step :: proc(s: ^State, a: Action) -> bool {
 	return true
 }
 
-key_id :: proc(r: rune) -> int {
+key_id :: proc(r: rune, rust: bool) -> int {
+	if rust {
+		for k, i in hop.DEFAULT_KEYS {
+			if k == r {
+				return RUST_KEY_BASE + i
+			}
+		}
+		return -2
+	}
 	switch r {
 	case 'a':
 		return 0
@@ -287,7 +321,7 @@ key_id :: proc(r: rune) -> int {
 observe :: proc(s: ^State, allocator: mem.Allocator) -> Obs {
 	o: Obs
 	o.phase = int(hop.session_phase(&s.ses))
-	o.kind = int(hop.session_kind(&s.ses))
+	o.kind = int(hop.session_kind(&s.ses)) + (3 if s.ses.policy == .Rust else 0)
 	o.doc = s.cur_doc
 	o.gen = int(s.ses.generation)
 	o.q = s.query
@@ -311,7 +345,7 @@ observe :: proc(s: ^State, allocator: mem.Allocator) -> Obs {
 		t, _ := hop.session_target(&s.ses, i)
 		append(&lv, int(t.byte))
 		for r in hop.session_suffix(&s.ses, i) {
-			append(&sf, key_id(r))
+			append(&sf, key_id(r, s.ses.policy == .Rust))
 		}
 		append(&sf, -1)
 	}

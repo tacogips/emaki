@@ -35,6 +35,7 @@ harness_init :: proc(
 	keys: string = DEFAULT_KEYS,
 	allocator: mem.Allocator = {},
 	style: Style = {},
+	policy: Label_Policy = .Bounded,
 ) -> bool {
 	h^ = {}
 	if !testing.expect_value(
@@ -64,7 +65,7 @@ harness_init :: proc(
 	if ca.procedure == nil {
 		ca = context.allocator
 	}
-	if !testing.expect_value(t, controller_init(&h.ctl, &h.eng, &h.view, keys, style, ca), Error.None) {
+	if !testing.expect_value(t, controller_init(&h.ctl, &h.eng, &h.view, keys, style, ca, policy), Error.None) {
 		harness_destroy(h)
 		return false
 	}

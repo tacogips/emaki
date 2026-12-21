@@ -43,6 +43,52 @@ test_correct_trace_replays_without_leaks :: proc(t: ^testing.T) {
 	finish(t, &f, track)
 }
 
+RUST_GOOD :: #load("../tests/rust-27-ja.itf.json", string)
+RUST_NARROWED :: #load("../tests/altered-rust-narrowed.itf.json", string)
+RUST_JUMP :: #load("../tests/altered-rust-jump.itf.json", string)
+
+@(test)
+test_rust_policy_trace_replays_against_production_session :: proc(t: ^testing.T) {
+	ok, f, track := run_trace(t, RUST_GOOD)
+	testing.expect(t, ok)
+	finish(t, &f, track)
+}
+
+@(test)
+test_rust_altered_narrowed_text_fails_at_suffix_field :: proc(t: ^testing.T) {
+	ok, f, track := run_trace(t, RUST_NARROWED)
+	testing.expect(t, !ok)
+	testing.expect_value(t, f.kind, q.Failure_Kind.State_Mismatch)
+	testing.expect_value(t, f.step, 2)
+	found := false
+	for d in f.diffs {
+		if d.field == "s.sf" {
+			found = true
+		}
+		testing.expect(t, d.field == "s.sf", "only the suffix field differs")
+	}
+	testing.expect(t, found, "the s.sf field diff is reported")
+	finish(t, &f, track)
+}
+
+@(test)
+test_rust_altered_jump_byte_fails_at_result_field :: proc(t: ^testing.T) {
+	ok, f, track := run_trace(t, RUST_JUMP)
+	testing.expect(t, !ok)
+	testing.expect_value(t, f.kind, q.Failure_Kind.State_Mismatch)
+	testing.expect_value(t, f.step, 3)
+	found := false
+	for d in f.diffs {
+		if d.field == "s.res.b" {
+			found = true
+			testing.expect_value(t, d.expected, "54")
+			testing.expect_value(t, d.actual, "52")
+		}
+	}
+	testing.expect(t, found, "the s.res.b field diff is reported")
+	finish(t, &f, track)
+}
+
 @(test)
 test_altered_selection_row_fails_comparison :: proc(t: ^testing.T) {
 	ok, f, track := run_trace(t, ALTERED)

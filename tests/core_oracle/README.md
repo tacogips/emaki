@@ -11,7 +11,7 @@ The Rust files compared a Rust function with a Lean executable over seeded rows.
 | `history_heightmap.rs` heightmap | [heightmap](../../odin/heightmap/heightmap.odin) | [check.sh](../heightmap_oracle/check.sh) through `mise run test:heightmap` | Lean rows, 220 |
 | `history_heightmap.rs` history | [document history](../../odin/document/) | [check.sh](../history_oracle/check.sh) through `mise run test:document` | Lean rows, 220 |
 | `hop_decor.rs` decor | [decor](../../odin/decor/decor.odin) | [lean_family_test.odin](../../odin/decor/lean_family_test.odin) through `mise run test:decor` | independent model, every case of the Rust space |
-| `hop_decor.rs` hop | [hop](../../odin/hop/session.odin) | [lean_family_test.odin](../../odin/hop/lean_family_test.odin) through `mise run verify:hop` | independent model of the 240 seeded cases, label strings differ above 26 targets |
+| `hop_decor.rs` hop | [hop](../../odin/hop/session.odin) | [lean_family_test.odin](../../odin/hop/lean_family_test.odin) through `mise run verify:hop` | independent model of the 240 seeded cases for both policies, plus [hop_oracle](../hop_oracle/) rows of the pinned `HopSession` compared with Rust policy sessions |
 | `stream_lasso.rs` stream | [stream](../../odin/stream/stream.odin) | [check.py](../stream_oracle/check.py) through `mise run test:stream` | compiled Rust rows |
 | `stream_lasso.rs` lasso | [lasso](../../odin/lasso/extract.odin) | [reference.sh](../lasso_oracle/reference.sh) and [lean_family_test.odin](../../odin/lasso/lean_family_test.odin) through `mise run test:lasso` | compiled Rust rows and hand derived spans |
 | `strip.rs` | [strip](../../odin/strip/strip.odin) | [check.sh](../strip_oracle/check.sh) and [lean_family_test.odin](../../odin/strip/lean_family_test.odin) through `mise run test:strip` | compiled Rust rows and fixed cases |
@@ -34,7 +34,8 @@ The Rust files compared a Rust function with a Lean executable over seeded rows.
 
 ## Added in this pass
 
-- `odin/hop/lean_family_test.odin` replays the 240 seeded hop cases over the Japanese prefix text. It checks scalar offsets, the label codes of the Odin scheme and the pending, narrowed, jump and miss outcomes.
+- `odin/hop/lean_family_test.odin` replays the 240 seeded hop cases over the Japanese prefix text. It checks scalar offsets, the label codes of the Odin scheme and the pending, narrowed, jump and miss outcomes. A second test replays the same seeds through the explicit `.Rust` label policy against an independent port of `assign_labels`.
+- `tests/hop_oracle` also compares real Odin sessions with the pinned Rust `HopSession::start` and `feed_char` for the 240 seeds and the boundary counts 0, 1, 2, 25 to 27, 37, 50 to 52 and 4095 to 4097. Pending steps up to 130 targets are compared in full and larger ones by a digest of the same stream.
 
 - `odin/decor/lean_family_test.odin` runs all 4050 mark and edit combinations of the Rust text and the 25 opacity pairs.
 - `odin/lasso/lean_family_test.odin` runs all 28 boundary pairs of the Rust sentence text against hand derived scalar spans.
@@ -57,7 +58,7 @@ The parent file runs six more families against Lean. Only doc has a Lean executa
 
 ## Known limitations
 
-- The Rust hop test builds labels with `assign_labels`. That function gives the first `k - 1` targets a one key label and expands only the last key. Odin `label_layout` gives every target the same minimal depth. The Rust fixture has up to 38 targets and the default alphabet has 26 keys. For 30 targets Rust gives 25 single key labels and 5 two key labels, while Odin gives 30 two key labels. A user therefore types one more key for the nearest 25 targets in Odin. The hop row stays open until the label scheme is decided in the hop design.
+- The Rust hop test builds labels with `assign_labels`. That function gives the first `k - 1` targets a one key label and expands only the last key. The default Odin policy `.Bounded` keeps the fixed depth `label_layout`, so for 30 targets it gives 30 two key labels. The explicit `.Rust` policy of `session_init` and `controller_init` reproduces the Rust labels and narrowing for the default alphabet only, see [rust_compatibility.md](../../odin/hop/rust_compatibility.md). The Mac host still passes the bounded policy, so it has not switched. The row stays open until the host choice and the gate results are reviewed.
 - The history family compares the byte budget `History` of `crates/emaki-core/src/history.rs`. The gate lives in `test:document`, which the focused command list does not run.
 - The Rust files drive Lean with a text line protocol and treat an unknown opcode or a malformed line as an empty result. Odin commands are typed, so those inputs have no Odin counterpart.
 - The Rust lasso test injected a predicate into `filter_hits_with`. Odin has no such hook. Polygon overlap is compared with compiled Rust in `tests/lasso_oracle` and with a clipping reference in `odin/lasso/differential_test.odin`.

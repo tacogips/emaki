@@ -7,4 +7,4 @@ for file in doc hop; do
 done
 cp tests/hop_oracle/reference.rs "$work/"
 mise x rust@1.100.1 -- rustc --edition=2024 -Adead_code "$work/reference.rs" -o "$work/reference"
-(cd "$work" && ./reference >targets && test "$(wc -l <targets)" -eq 4099)
+(cd "$work" && ./reference >targets && test "$(wc -l <targets)" -eq 4099 && grep -q '^END [0-9]*$' sessions)

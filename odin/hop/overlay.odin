@@ -224,19 +224,25 @@ overlay_build :: proc(c: ^Controller, params: mv.Prepare_Params) -> Error {
 	v := c.view
 	content := mv.committed_content(v)
 	scroll := v.eng.scroll_top
-	key_buf: [4 * MAX_DEPTH]u8
 	// Farthest first, so the nearest label is drawn last and wins overlaps.
 	for ii := n - 1; ii >= 0; ii -= 1 {
 		i := uint(ii)
 		t, _ := session_target(&c.s, i)
 		suffix := session_suffix(&c.s, i)
+		need := 0
+		for r in suffix {
+			need += utf8.rune_size(r)
+		}
+		if resize(&c.key_bytes, need) != nil {
+			return .Allocation
+		}
 		kn := 0
 		for r in suffix {
 			b, w := utf8.encode_rune(r)
-			copy(key_buf[kn:], b[:w])
+			copy(c.key_bytes[kn:], b[:w])
 			kn += w
 		}
-		g, gerr := glyph_get(c, string(key_buf[:kn]))
+		g, gerr := glyph_get(c, string(c.key_bytes[:kn]))
 		if gerr != .None {
 			return gerr
 		}

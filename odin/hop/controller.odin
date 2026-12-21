@@ -89,6 +89,7 @@ Controller :: struct {
 	quads:       [dynamic]Overlay_Quad,
 	draws:       [dynamic]text.Draw,
 	rects:       [dynamic]Overlay_Rect,
+	key_bytes:   [dynamic]u8, // reusable UTF-8 scratch for one suffix
 	cache_scale: [2]f64,
 	cache_font:  u64,
 	cache_size:  f64,
@@ -106,6 +107,7 @@ controller_init :: proc(
 	keys: string = DEFAULT_KEYS,
 	style: Style = {},
 	allocator := context.allocator,
+	policy: Label_Policy = .Bounded,
 ) -> (
 	err: Error,
 ) {
@@ -123,7 +125,7 @@ controller_init :: proc(
 	if !style_valid(st) {
 		return .Bad_Config
 	}
-	if serr := session_init(&c.s, keys, allocator); serr != .None {
+	if serr := session_init(&c.s, keys, allocator, policy); serr != .None {
 		return serr
 	}
 	if perr := text.painter_init(&c.painter, view.renderer, allocator); perr != .None {
@@ -140,6 +142,7 @@ controller_init :: proc(
 	c.quads = make([dynamic]Overlay_Quad, 0, 0, allocator)
 	c.draws = make([dynamic]text.Draw, 0, 0, allocator)
 	c.rects = make([dynamic]Overlay_Rect, 0, 0, allocator)
+	c.key_bytes = make([dynamic]u8, 0, 0, allocator)
 	c.painter_up = true
 	c.ready = true
 	return .None
@@ -166,6 +169,7 @@ controller_destroy :: proc(c: ^Controller) {
 	delete(c.quads)
 	delete(c.draws)
 	delete(c.rects)
+	delete(c.key_bytes)
 	if c.painter_up {
 		text.painter_destroy(&c.painter)
 	}

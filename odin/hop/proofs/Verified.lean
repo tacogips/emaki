@@ -20,6 +20,14 @@
                 digit j < k extends the prefix to pre*k + j, and the step misses
                 when the new interval starts at or beyond n.
 
+  The last section proves the Rust label policy (`rcode`, `rrun`): code shape, digit
+  and length bounds, `rtotal_le` (storage at most n D), prefix freedom
+  (`rcode_prefix_free`), uniqueness (also under injective alphabets), the live interval
+  with exact nonempty suffixes (`rust_live_iff`, `rust_suffix`), converse jump
+  membership and absent-key misses (`rust_jump_unique`, `rust_jump_absent`), nonfinal z
+  advancing (`rust_z_advances`) and full traversal (`rrun_code`). It does not cover the
+  native depth formula, the exact total, checked offsets or rendering.
+
   Round 2 adds (see the last sections): `interval_equiv` / `prefix_interval` (the
   O(1) interval equals the exact rank-ordered set of codes with the typed prefix, with
   suffixes of length d-u: `suffix_of`), `run_some` (what the reducer accepts),
@@ -692,5 +700,396 @@ theorem typed_label_selects {β : Type} (k d n : Nat) (hk : 2 ≤ k) (hn : n ≤
     (tgt : Nat → β) (i : Nat) (hi : i < n) :
     ∃ r, run k d n (0, 0) (enc k d i) = some (d, r) ∧ tgt r = tgt i :=
   ⟨i, reach k d n i (by omega) hn hi, rfl⟩
+
+/-! ### Rust label policy (odin/hop/rust_compatibility.md)
+
+  The historical assignment starts from all single keys and repeatedly replaces the
+  last leaf by its k ordered children until there are n leaves. Digits here are key
+  indices 0..b with b = k - 1, so the last key z is digit b. With depth D and
+  L = (D - 1) b, rank r < L is `z^(r / b)` followed by digit `r % b`, and rank
+  r >= L is `z^(D - 1)` followed by digit `r - L` (which may equal z for the last
+  rank). Capacity is n <= D b + 1. The native layout arithmetic (the depth formula,
+  the exact total and the checked offsets of Odin `rust_layout`) is checked by the
+  Odin tests and the pinned Rust session rows, not here. These theorems cover the
+  code shape, bounds, prefix freedom, uniqueness, the live interval with exact
+  suffixes and the reducer that Odin `narrow_rust` implements. -/
+
+def rcode (b D r : Nat) : List Nat :=
+  if r < (D - 1) * b then List.replicate (r / b) b ++ [r % b]
+  else List.replicate (D - 1) b ++ [r - (D - 1) * b]
+
+theorem rcode_lt (b D r : Nat) (c : r < (D - 1) * b) :
+    rcode b D r = List.replicate (r / b) b ++ [r % b] := by
+  unfold rcode
+  simp [c]
+
+theorem rcode_ge (b D r : Nat) (c : ¬ r < (D - 1) * b) :
+    rcode b D r = List.replicate (D - 1) b ++ [r - (D - 1) * b] := by
+  unfold rcode
+  simp [c]
+
+/-- Every code has at least one digit. -/
+theorem rcode_len_pos (b D r : Nat) : 1 ≤ (rcode b D r).length := by
+  unfold rcode
+  split
+  · rw [List.length_append, List.length_singleton]
+    exact Nat.le_add_left 1 _
+  · rw [List.length_append, List.length_singleton]
+    exact Nat.le_add_left 1 _
+
+/-- No code is longer than the depth. -/
+theorem rcode_len_le (b D r : Nat) (hb : 0 < b) (hD : 0 < D) : (rcode b D r).length ≤ D := by
+  by_cases c : r < (D - 1) * b
+  · have hq : r / b < D - 1 := (Nat.div_lt_iff_lt_mul hb).2 c
+    rw [rcode_lt b D r c, List.length_append, List.length_replicate, List.length_singleton]
+    exact Nat.le_trans hq (Nat.sub_le D 1)
+  · rw [rcode_ge b D r c, List.length_append, List.length_replicate, List.length_singleton]
+    omega
+
+/-- Every digit is a key index. -/
+theorem rcode_digits_le (b D r : Nat) (hb : 0 < b) (hr : r < (D - 1) * b + b + 1) :
+    ∀ x ∈ rcode b D r, x ≤ b := by
+  intro x hx
+  by_cases c : r < (D - 1) * b
+  · rw [rcode_lt b D r c] at hx
+    simp only [List.mem_append, List.mem_replicate, List.mem_singleton] at hx
+    rcases hx with ⟨_, hx⟩ | hx
+    · omega
+    · have := Nat.mod_lt r hb
+      omega
+  · rw [rcode_ge b D r c] at hx
+    simp only [List.mem_append, List.mem_replicate, List.mem_singleton] at hx
+    rcases hx with ⟨_, hx⟩ | hx
+    · omega
+    · omega
+
+/-- A list `z^q ++ [d]` with d not z that is a prefix of `z^q' ++ [d']` equals it. -/
+theorem rep_snoc (b : Nat) : ∀ (q q' d d' : Nat) (t : List Nat), d ≠ b →
+    List.replicate q b ++ d :: t = List.replicate q' b ++ [d'] → q = q' ∧ d = d' := by
+  intro q
+  induction q with
+  | zero =>
+    intro q' d d' t hd h
+    cases q' with
+    | zero =>
+      simp at h
+      exact ⟨rfl, h.1⟩
+    | succ q'' =>
+      simp [List.replicate_succ] at h
+      exact absurd h.1 hd
+  | succ q ih =>
+    intro q' d d' t hd h
+    cases q' with
+    | zero =>
+      exfalso
+      have h2 := congrArg List.length h
+      simp [List.replicate_succ] at h2 <;> omega
+    | succ q'' =>
+      simp [List.replicate_succ] at h
+      have := ih q'' d d' t hd h
+      exact ⟨by omega, this.2⟩
+
+/-- A run of z that is a prefix of `z^q ++ [d]` with d not z is at most q long. -/
+theorem rep_prefix (b : Nat) : ∀ (u q d : Nat) (t : List Nat), d ≠ b →
+    List.replicate u b ++ t = List.replicate q b ++ [d] → u ≤ q := by
+  intro u
+  induction u with
+  | zero =>
+    intro q d t hd h
+    exact Nat.zero_le _
+  | succ u ih =>
+    intro q d t hd h
+    cases q with
+    | zero =>
+      simp [List.replicate_succ] at h
+      exact absurd h.1.symm hd
+    | succ q' =>
+      simp [List.replicate_succ] at h
+      have := ih q' d t hd h
+      omega
+
+/-- Distinct ranks have distinct codes. -/
+theorem rcode_inj (b D r1 r2 : Nat) (hb : 0 < b) (_hD : 0 < D)
+    (_h1 : r1 < (D - 1) * b + b + 1) (_h2 : r2 < (D - 1) * b + b + 1)
+    (h : rcode b D r1 = rcode b D r2) : r1 = r2 := by
+  by_cases c1 : r1 < (D - 1) * b <;> by_cases c2 : r2 < (D - 1) * b
+  · rw [rcode_lt b D r1 c1, rcode_lt b D r2 c2] at h
+    have hd : r1 % b ≠ b := Nat.ne_of_lt (Nat.mod_lt _ hb)
+    have key := rep_snoc b _ _ _ _ [] hd h
+    have a1 := Nat.div_add_mod r1 b
+    have a2 := Nat.div_add_mod r2 b
+    rw [key.1, key.2] at a1
+    exact a1.symm.trans a2
+  · exfalso
+    have hq : r1 / b < D - 1 := (Nat.div_lt_iff_lt_mul hb).2 c1
+    have hl := congrArg List.length h
+    rw [rcode_lt b D r1 c1, rcode_ge b D r2 c2] at hl
+    simp only [List.length_append, List.length_replicate, List.length_cons, List.length_nil] at hl
+    omega
+  · exfalso
+    have hq : r2 / b < D - 1 := (Nat.div_lt_iff_lt_mul hb).2 c2
+    have hl := congrArg List.length h
+    rw [rcode_ge b D r1 c1, rcode_lt b D r2 c2] at hl
+    simp only [List.length_append, List.length_replicate, List.length_cons, List.length_nil] at hl
+    omega
+  · rw [rcode_ge b D r1 c1, rcode_ge b D r2 c2] at h
+    have h3 := List.append_cancel_left h
+    simp at h3
+    omega
+
+/-- No code is a prefix of another code, in either direction. -/
+theorem rcode_prefix_free (b D r1 r2 : Nat) (hb : 0 < b) (hD : 0 < D)
+    (h1 : r1 < (D - 1) * b + b + 1) (h2 : r2 < (D - 1) * b + b + 1)
+    (hp : Pre (rcode b D r1) (rcode b D r2)) : r1 = r2 := by
+  obtain ⟨t, ht⟩ := hp
+  by_cases c1 : r1 < (D - 1) * b
+  · have hd : r1 % b ≠ b := Nat.ne_of_lt (Nat.mod_lt _ hb)
+    have hq : r1 / b < D - 1 := (Nat.div_lt_iff_lt_mul hb).2 c1
+    rw [rcode_lt b D r1 c1] at ht
+    have ht2 : List.replicate (r1 / b) b ++ (r1 % b :: t) = rcode b D r2 := by
+      rw [← ht]
+      simp
+    by_cases c2 : r2 < (D - 1) * b
+    · rw [rcode_lt b D r2 c2] at ht2
+      have key := rep_snoc b _ _ _ _ t hd ht2
+      apply rcode_inj b D r1 r2 hb hD h1 h2
+      rw [rcode_lt b D r1 c1, rcode_lt b D r2 c2, key.1, key.2]
+    · rw [rcode_ge b D r2 c2] at ht2
+      have key := rep_snoc b _ _ _ _ t hd ht2
+      omega
+  · have hl : (rcode b D r1).length = D := by
+      rw [rcode_ge b D r1 c1]
+      simp only [List.length_append, List.length_replicate, List.length_cons, List.length_nil]
+      omega
+    have hl2 := rcode_len_le b D r2 hb hD
+    have hlen := congrArg List.length ht
+    simp only [List.length_append] at hlen
+    have h0 : t.length = 0 := by omega
+    have ht0 : t = [] := List.eq_nil_of_length_eq_zero h0
+    rw [ht0, List.append_nil] at ht
+    exact rcode_inj b D r1 r2 hb hD h1 h2 ht
+
+/-- Uniqueness under any alphabet injective on the key indices. -/
+theorem rcode_alpha_unique {α : Type} (b D r1 r2 : Nat) (hb : 0 < b) (hD : 0 < D)
+    (alpha : Nat → α)
+    (hinj : ∀ x y, x < b + 1 → y < b + 1 → alpha x = alpha y → x = y)
+    (h1 : r1 < (D - 1) * b + b + 1) (h2 : r2 < (D - 1) * b + b + 1)
+    (h : (rcode b D r1).map alpha = (rcode b D r2).map alpha) : r1 = r2 :=
+  rcode_inj b D r1 r2 hb hD h1 h2
+    (map_inj_on (b + 1) alpha hinj _ _
+      (fun x hx => Nat.lt_succ_of_le (rcode_digits_le b D r1 hb h1 x hx))
+      (fun x hx => Nat.lt_succ_of_le (rcode_digits_le b D r2 hb h2 x hx)) h)
+
+/-- Total stored digits of the first n codes. -/
+def rtotal (b D : Nat) : Nat → Nat
+  | 0 => 0
+  | n + 1 => rtotal b D n + (rcode b D n).length
+
+/-- Storage is at most n D digits, which bounds the one reusable buffer. -/
+theorem rtotal_le (b D : Nat) (hb : 0 < b) (hD : 0 < D) : ∀ n, rtotal b D n ≤ n * D := by
+  intro n
+  induction n with
+  | zero => simp [rtotal]
+  | succ n ih =>
+    have h2 := rcode_len_le b D n hb hD
+    simp only [rtotal]
+    rw [Nat.add_mul, Nat.one_mul]
+    omega
+
+/-- The code of rank `u b + j` is `z^u` followed by key j. -/
+theorem rcode_jump (b D u j : Nat) (hb : 0 < b) (hu : u + 1 ≤ D) (hj : j ≤ b)
+    (hc : j < b ∨ u + 1 = D) :
+    rcode b D (u * b + j) = List.replicate u b ++ [j] := by
+  by_cases hu2 : u + 1 < D
+  · have hjb : j < b := by omega
+    have hmul := Nat.mul_le_mul_right b (show u + 1 ≤ D - 1 by omega)
+    rw [Nat.add_mul, Nat.one_mul] at hmul
+    have hlt : u * b + j < (D - 1) * b := by omega
+    have hq : (u * b + j) / b = u := by
+      apply Nat.le_antisymm
+      · have : (u * b + j) / b < u + 1 := by
+          apply (Nat.div_lt_iff_lt_mul hb).2
+          rw [Nat.add_mul, Nat.one_mul]
+          omega
+        omega
+      · exact (Nat.le_div_iff_mul_le hb).2 (by omega)
+    have hm : (u * b + j) % b = j := by
+      have := Nat.div_add_mod (u * b + j) b
+      rw [hq, Nat.mul_comm b u] at this
+      omega
+    rw [rcode_lt b D _ hlt, hq, hm]
+  · have hu3 : u + 1 = D := by omega
+    subst hu3
+    have e : u + 1 - 1 = u := by omega
+    have hnl : ¬ (u * b + j < (u + 1 - 1) * b) := by
+      rw [e]
+      omega
+    rw [rcode_ge b (u + 1) _ hnl, e, Nat.add_sub_cancel_left]
+
+/-- Converse: a rank whose code is `z^u` followed by key j is exactly rank `u b + j`.
+    So a key that names no present rank (`u b + j >= n`) is a miss. -/
+theorem rust_jump_unique (b D n u j r : Nat) (hb : 0 < b) (hD : 0 < D)
+    (hn : n ≤ (D - 1) * b + b + 1) (hr : r < n) (hu : u + 1 ≤ D) (hj : j ≤ b)
+    (hc : j < b ∨ u + 1 = D) (h : rcode b D r = List.replicate u b ++ [j]) :
+    r = u * b + j := by
+  have e := rcode_jump b D u j hb hu hj hc
+  have hmul := Nat.mul_le_mul_right b (show u ≤ D - 1 by omega)
+  apply rcode_inj b D r (u * b + j) hb hD (by omega) (by omega)
+  rw [h, e]
+
+theorem rust_jump_absent (b D n u j r : Nat) (hb : 0 < b) (hD : 0 < D)
+    (hn : n ≤ (D - 1) * b + b + 1) (hr : r < n) (hu : u + 1 ≤ D) (hj : j ≤ b)
+    (hc : j < b ∨ u + 1 = D) (habs : n ≤ u * b + j) :
+    rcode b D r ≠ List.replicate u b ++ [j] := by
+  intro h
+  have := rust_jump_unique b D n u j r hb hD hn hr hu hj hc h
+  omega
+
+/-- A nonfinal z completes no code: the live prefix just grows. -/
+theorem rust_z_advances (b D u r : Nat) (hb : 0 < b) (hu : u + 1 < D)
+    (_hr : r < (D - 1) * b + b + 1) : rcode b D r ≠ List.replicate (u + 1) b := by
+  intro h
+  rw [List.replicate_succ'] at h
+  by_cases c : r < (D - 1) * b
+  · rw [rcode_lt b D r c] at h
+    have hd : r % b ≠ b := Nat.ne_of_lt (Nat.mod_lt _ hb)
+    have key := rep_snoc b _ _ _ _ [] hd h
+    exact hd key.2
+  · rw [rcode_ge b D r c] at h
+    have hl := congrArg List.length h
+    simp only [List.length_append, List.length_replicate, List.length_cons, List.length_nil] at hl
+    omega
+
+/-- The live ranks after typing `z^u` are exactly those at or above `u b`. -/
+theorem rust_live_iff (b D r u : Nat) (hb : 0 < b) (hD : 0 < D)
+    (_hr : r < (D - 1) * b + b + 1) (hu : u < D) :
+    (∃ t, List.replicate u b ++ t = rcode b D r) ↔ u * b ≤ r := by
+  constructor
+  · rintro ⟨t, ht⟩
+    by_cases c : r < (D - 1) * b
+    · have hd : r % b ≠ b := Nat.ne_of_lt (Nat.mod_lt _ hb)
+      rw [rcode_lt b D r c] at ht
+      have hle := rep_prefix b u _ _ t hd ht
+      have h1 := Nat.mul_le_mul_right b hle
+      have h2 := Nat.div_mul_le_self r b
+      omega
+    · have hmul := Nat.mul_le_mul_right b (show u ≤ D - 1 by omega)
+      omega
+  · intro hle
+    by_cases c : r < (D - 1) * b
+    · have hu2 : u ≤ r / b := (Nat.le_div_iff_mul_le hb).2 hle
+      refine ⟨List.replicate (r / b - u) b ++ [r % b], ?_⟩
+      have e : u + (r / b - u) = r / b := by omega
+      rw [rcode_lt b D r c, ← List.append_assoc, List.replicate_append_replicate, e]
+    · refine ⟨List.replicate (D - 1 - u) b ++ [r - (D - 1) * b], ?_⟩
+      have e : u + (D - 1 - u) = D - 1 := by omega
+      rw [rcode_ge b D r c, ← List.append_assoc, List.replicate_append_replicate, e]
+
+/-- Live codes keep an exact, nonempty suffix: the code with its first u digits dropped. -/
+theorem rust_suffix (b D r u : Nat) (hb : 0 < b) (hD : 0 < D)
+    (hr : r < (D - 1) * b + b + 1) (hu : u < D) (hlive : u * b ≤ r) :
+    ∃ t, List.replicate u b ++ t = rcode b D r ∧ t ≠ [] ∧ t = (rcode b D r).drop u := by
+  obtain ⟨t, ht⟩ := (rust_live_iff b D r u hb hD hr hu).2 hlive
+  refine ⟨t, ht, ?_, ?_⟩
+  · intro h0
+    have hlen := congrArg List.length ht
+    rw [h0] at hlen
+    by_cases c : r < (D - 1) * b
+    · have hu2 : u ≤ r / b := (Nat.le_div_iff_mul_le hb).2 hlive
+      rw [rcode_lt b D r c] at hlen
+      simp only [List.length_append, List.length_replicate, List.length_cons, List.length_nil] at hlen
+      omega
+    · rw [rcode_ge b D r c] at hlen
+      simp only [List.length_append, List.length_replicate, List.length_cons, List.length_nil] at hlen
+      omega
+  · rw [← ht]
+    exact (List.drop_left' (by simp)).symm
+
+/-- The reducer of Odin `narrow_rust`. `advance u'` grows the live prefix, `jump r`
+    ends on rank r and `miss` cancels. -/
+inductive RStep where
+  | advance (u : Nat)
+  | jump (r : Nat)
+  | miss
+
+def rstep (b D n u j : Nat) : RStep :=
+  if b < j then RStep.miss
+  else if j = b ∧ u + 1 < D then RStep.advance (u + 1)
+  else if u * b + j < n then RStep.jump (u * b + j)
+  else RStep.miss
+
+def rrun (b D n : Nat) : Nat → List Nat → RStep
+  | u, [] => RStep.advance u
+  | u, j :: js =>
+    match rstep b D n u j with
+    | RStep.advance u' => rrun b D n u' js
+    | r => r
+
+/-- A key above the alphabet or naming an absent rank misses. -/
+theorem rstep_miss_outside (b D n u j : Nat) (hj : b < j) : rstep b D n u j = RStep.miss := by
+  unfold rstep
+  simp [hj]
+
+theorem rstep_miss_absent (b D n u j : Nat) (hj : j ≤ b) (hc : j < b ∨ u + 1 = D)
+    (habs : n ≤ u * b + j) : rstep b D n u j = RStep.miss := by
+  unfold rstep
+  have c1 : ¬ b < j := by omega
+  have c2 : ¬ (j = b ∧ u + 1 < D) := by omega
+  have c3 : ¬ (u * b + j < n) := by omega
+  simp [c1, c2, c3]
+
+/-- Typing `z^q` then key d from live prefix `z^u` ends on rank `(u + q) b + d`. -/
+theorem rrun_rep (b D n : Nat) :
+    ∀ (q u d : Nat), u + q + 1 ≤ D → d ≤ b → (d < b ∨ u + q + 1 = D) →
+      (u + q) * b + d < n →
+      rrun b D n u (List.replicate q b ++ [d]) = RStep.jump ((u + q) * b + d) := by
+  intro q
+  induction q with
+  | zero =>
+    intro u d h1 h2 h3 h4
+    have c1 : ¬ b < d := by omega
+    have c2 : ¬ (d = b ∧ u + 1 < D) := by omega
+    have c3 : u * b + d < n := by simpa using h4
+    have hs : rstep b D n u d = RStep.jump (u * b + d) := by
+      unfold rstep
+      simp [c1, c2, c3]
+    simp [rrun, hs]
+  | succ q ih =>
+    intro u d h1 h2 h3 h4
+    have c1 : ¬ b < b := Nat.lt_irrefl b
+    have c2 : b = b ∧ u + 1 < D := ⟨rfl, by omega⟩
+    have hs : rstep b D n u b = RStep.advance (u + 1) := by
+      unfold rstep
+      simp [c1, c2]
+    have e : u + 1 + q = u + (q + 1) := by omega
+    have key := ih (u + 1) d (by omega) h2 (by omega) (by rw [e]; exact h4)
+    rw [e] at key
+    rw [List.replicate_succ, List.cons_append]
+    simp only [rrun, hs]
+    exact key
+
+/-- Full traversal: typing the code of any present rank key by key ends on that rank. -/
+theorem rrun_code (b D n r : Nat) (hb : 0 < b) (hD : 0 < D)
+    (hn : n ≤ (D - 1) * b + b + 1) (hr : r < n) :
+    rrun b D n 0 (rcode b D r) = RStep.jump r := by
+  by_cases c : r < (D - 1) * b
+  · have hq : r / b < D - 1 := (Nat.div_lt_iff_lt_mul hb).2 c
+    have hdm : r / b * b + r % b = r := by
+      have := Nat.div_add_mod r b
+      rw [Nat.mul_comm b (r / b)] at this
+      exact this
+    have hmod := Nat.mod_lt r hb
+    have key := rrun_rep b D n (r / b) 0 (r % b) (by omega) (by omega) (Or.inl hmod)
+      (by rw [Nat.zero_add, hdm]; exact hr)
+    rw [Nat.zero_add, hdm] at key
+    rw [rcode_lt b D r c]
+    exact key
+  · have key := rrun_rep b D n (D - 1) 0 (r - (D - 1) * b) (by omega) (by omega)
+      (Or.inr (by omega)) (by rw [Nat.zero_add]; omega)
+    rw [Nat.zero_add] at key
+    have e : (D - 1) * b + (r - (D - 1) * b) = r := by omega
+    rw [e] at key
+    rw [rcode_ge b D r c]
+    exact key
 
 end Hop

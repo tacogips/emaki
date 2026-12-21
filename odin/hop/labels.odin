@@ -125,6 +125,58 @@ label_encode :: proc(out: []rune, keys: []rune, rank: uint) {
 	}
 }
 
+// Label assignment policy. Bounded is the fixed-depth contract of design.md.
+// Rust reproduces the historical expand-the-last-leaf assignment exactly and is
+// accepted only for DEFAULT_KEYS, which bounds label storage (see
+// rust_compatibility.md).
+Label_Policy :: enum u8 {
+	Bounded,
+	Rust,
+}
+
+// Checked layout of the historical Rust labels for n targets over radix k.
+// b = k-1, D = max(1, ceil((n-1)/b)), L = (D-1)b. Rank r < L is floor(r/b)
+// copies of the last key then key r mod b. Rank L <= r < n is D-1 copies then
+// key r-L. total = b*D*(D-1)/2 + (n-L)*D <= n*D.
+rust_layout :: proc(n, k: uint) -> (depth, lead, total: uint, err: Error) {
+	if n > MAX_TARGETS || k < 2 || k > MAX_KEYS {
+		return 0, 0, 0, .Overflow
+	}
+	if n == 0 {
+		return 0, 0, 0, .None
+	}
+	b := k - 1
+	depth = max(uint(1), (n - 1 + b - 1) / b)
+	lead = (depth - 1) * b
+	total = b * (depth * (depth - 1) / 2) + (n - lead) * depth
+	if depth > MAX_TARGETS || total > n * depth {
+		return 0, 0, 0, .Overflow
+	}
+	return depth, lead, total, .None
+}
+
+// Number of digits in the Rust code of `rank` (rank < n).
+rust_code_len :: proc(rank, depth, lead, b: uint) -> uint {
+	if rank < lead {
+		return rank / b + 1
+	}
+	return depth
+}
+
+// Writes the Rust code of `rank` into out (len(out) == rust_code_len).
+rust_encode :: proc(out: []rune, keys: []rune, rank, lead: uint) {
+	b := uint(len(keys)) - 1
+	z := keys[b]
+	for j in 0 ..< len(out) - 1 {
+		out[j] = z
+	}
+	if rank < lead {
+		out[len(out) - 1] = keys[rank % b]
+	} else {
+		out[len(out) - 1] = keys[rank - lead]
+	}
+}
+
 // Checked layout of n labels: depth and total rune count.
 label_layout :: proc(n, k: uint) -> (depth, total: uint, err: Error) {
 	if n > MAX_TARGETS || k < 2 || k > MAX_KEYS {
