@@ -88,3 +88,7 @@ independently of the oracle's source-over rounding, so 2 is not guaranteed.
   allocator; it deliberately does not assert on Gekko internals.
 - The scissor test mutates the published frame's arrays (same package) to build the order
   Sprites, invisible Paths, Quads; it does not use any production hook.
+
+## render_contract_test.odin
+
+`handles_rotate_with_the_element_at_the_rust_values` checks the rotate handle at 50, -12 and the first resize handle at 0, 0 for a 100 by 40 element at zoom 2. It then checks 82, 20 after a 90 degree rotation. The literal values come from the Rust render.rs test and not from Odin code. The coordinator runs it with `test:diagram-view`.

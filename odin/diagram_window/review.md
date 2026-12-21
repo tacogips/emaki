@@ -126,3 +126,24 @@ All commands ran in the foreground from `/Users/taco/gits/tacogips/emaki` throug
 - **Durable clean state & file safety (Invariant 5)**: **Verified.** Retained `dirfd`, `O_NOFOLLOW`, double identity/byte guard before atomic `renameat`, exclusive `0o600` temp sibling, `EINTR`/short-write retry, `F_FULLFSYNC`, hard-link/metadata refusal, post-rename verification + dir sync, sticky `save_disabled`, and clean-state canonical comparison across undo remain intact and passing.
 - **Formal proofs, model & replay**: **Verified.** `Window.lean` (`173` theorems, `0` `sorry`/axioms, `1 ≤ s.nextInc` preserved, `beginBusy` & tightened drained/destroyed invariants proved), `window.qnt` (`10/10` witnesses, `1,000`-sample `safe`), and `replay/` (`10/10` strict adapter tests, `100 × 60` seed `12345` real-host replay through `host_key`/`Controller`/`Session`/`compose_prepare`/`Presenter`/`host_draw_nested`, `leaks=0 bad_frees=0`).
 - **Coordinator-owned next steps**: Run `.raven/diagram-window --smoke` (with `MTL_DEBUG_LAYER=1` on a graphical Mac) and the full `mise run test` suite, and optionally apply Follow-Ups #1–#4 above.
+
+---
+
+## Rust mod.rs mapping (DiagramCanvasPart)
+
+This section maps `crates/emaki-gpui/src/kit/diagram_canvas/mod.rs` call by call to the native host. It records evidence only and asserts no new reviewer verdict.
+
+- `with_library_paths` loads libraries before building the session and spawns a poll task. `host_libs_start` in `watch.odin` loads before the document opens and `host_watch_tick` polls on the host timer (`watch_test.odin` `libraries_load_before_the_session_and_keep_the_timer_alive` and `failed_startup_publishes_nothing`).
+- `apply_reload` replaces the catalog and reports a count. `host_reload_stage` stages and verifies a candidate and commits once, then sets the status to `libraries reloaded` (`compatible_reload_preserves_every_editing_fact_and_commits_once`).
+- A failed reload keeps the old catalog in Rust and shows the joined errors in the toolbar. Odin rejects the candidate, keeps selection, history and gesture state unchanged, caches the rejection per generation and writes the diagnostic to stderr (`incompatible_reload_is_rejected_cached_and_retried_by_generation` and `failures_on_every_edge_unwind_and_retry_on_the_next_tick`).
+- `set_editable(false)` clears the drag and the label edit. Read-only open keeps document, history and disk intact (`read_only_preserves_document_history_and_disk` and `read_only_windows_reload_without_a_violation`).
+- `set_tool` resets the drag. `host_set_tool` does the same and reports the tool in the title. A removed insert tool resets to select (`removed_insert_tool_resets_to_select_and_the_shape_index_follows_the_id`).
+- Mouse down, move, up, middle pan, wheel and pinch map to `host_pointer` and `host_scroll` (`move_undo_redo_through_the_hooks`, `scroll_pans_zooms_and_requests_display` and `scroll_zoom_preserves_off_center_anchor_after_pan`). Escape, delete, undo, redo, select all, space pan and label editing map to `host_key` and `translate.odin` (`label_draft_edits_commits_and_cancels` and `focus_loss_clears_capture_and_space`).
+- Dispatch errors set `status_warning` in Rust. Odin sets the status text through `set_status` and `build_title` writes it after the tool name. A save failure keeps its own title slot across reloads (`a_failed_save_and_the_dirty_title_survive_a_reload`).
+
+Documented platform replacements. The GPUI entity, focus handle, toolbar buttons and `DiagramCanvasEvent` emission are replaced by the Gekko host, keyboard and menu commands, the window title and the lifecycle clean flag.
+
+Open gaps, so the parity row stays unchecked.
+- Library reload errors and `replace_catalog` warnings are not shown in the window. Rust shows them in the toolbar. Odin writes them to stderr only and the title shows only `libraries reloaded`.
+- No test asserts the exact title text after a rejected reload.
+- The zoom out, zoom in and fit toolbar buttons have no mapped host test for the centered zoom factors 0.8 and 1.25.

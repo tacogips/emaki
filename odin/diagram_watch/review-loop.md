@@ -68,6 +68,14 @@ Reviewed the implementation, formal proofs, state-machine models, replay runners
 
 ---
 
+## Rust `watcher.rs` mapping (recorded evidence, not a reviewer verdict)
+
+- `watch_test.odin` `rust_sequence_initial_update_invalid_restore` replays the Rust `diagram_canvas_watcher_reload_and_recover` sequence with an initial load of bundled plus external shapes, an unchanged poll, an updated file, an invalid file that keeps the previous catalog, and a restored file that publishes again.
+- `file_test.odin` `real_files_edit_replace_delete_and_restore_through_the_watcher` drives the same outcomes through real files and descriptors.
+- Rust publishes a catalog only when the error list is empty. Odin publishes only a fully verified proposal and keeps the active catalog on every rejection.
+- Documented differences. Identity is the exact bytes instead of length, modification time and FNV hash. Duplicate ids across sources are rejected. Reads are bounded and polling runs on the host timer instead of a GPUI task.
+- The `verify:diagram-watch` run reported exit 0 in the coordinator log.
+
 ## Non-Blocking Notes (No Repair Required for Approval)
 
 - `odin/diagram_watch/implementation.md:100-105, 177-182, 224` and `odin/diagram_watch/tests.md:26` still contain pre-verify "not yet run" headers from when command execution was unavailable; the subsequent `verify` run (`19:05–19:12`) verified all of those edits (`failed: none`).

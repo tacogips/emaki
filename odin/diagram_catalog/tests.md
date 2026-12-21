@@ -41,6 +41,7 @@ this package.
 
 | File | Design row | Content |
 | --- | --- | --- |
+| `flowchart_contract_test.odin` | Rust `flowchart_library.rs` | every coordinate resolves to an adjustment, guide or built-in name, at least three unique ports per shape, handles on the six adjustable shapes, positive text rectangles at the default, 40x40 and 300x120 sizes, rounded-rect port endpoints at pos 0 and 1 resolved through `dg.resolve_endpoint` and compared with an independently computed corner radius, cylinder filled and unfilled stroked paths, and a renamed rectangle row merged over the built-in catalog |
 | `catalog_test.odin` | Embedded library, Merge and list, Baseline errors, JSON and schema, Formulas (tokens), Lifetimes | embedded asset against a direct load of the same bytes; empty, header-only and interleaved loads; override merge; atomic failure after a valid override; source and base lifetimes; list filters and byte order; the three Rust baseline tests; CRLF, BOM, NUL, UTF-8, surrogates, escaped duplicate keys; numeric limits; depth 127/128 |
 | `eval_test.odin` | Evaluation, Formulas | `dg.evaluate_shape` over every built-in at three transforms; overrides; synthetic arcs, curves and both handle kinds; shadowing; hand-computed guide arithmetic |
 | `fault_test.odin` | Resource faults | fail the Nth and every later allocation over built-in, override, late-diagnostic, syntax-diagnostic and evaluation paths |

@@ -53,6 +53,17 @@ All commands were executed in the foreground from the repository root to termina
 
 ---
 
+## Rust `input.rs` mapping (recorded evidence, not a reviewer verdict)
+
+- Pointer press. Pan on middle button or held Space, Insert, Connect with the 12 unit port snap, adjust handle then rotate handle then resize handle within 8 over zoom, hit test with Shift toggle, and Marquee on a miss are exercised by `diagram_input_pan_space_fit_and_toolbar_zoom`, `diagram_canvas_input_selection_move_and_undo`, `diagram_canvas_input_insert_and_connect_ports`, `diagram_canvas_input_adjust_handle`, `diagram_input_rotated_handle_fixture` and `diagram_input_snap_boundary_and_hidden` in `input_test.odin`.
+- Pan output. The middle drag test moves the pointer by (-10, -30) and expects pan (1000, 3000) in hundredths, which is the Rust rule of pan minus delta over zoom. The document, history and generation stay untouched.
+- Wheel and pinch outputs. `diagram_canvas_input_camera_and_read_only_move` expects pan (100, 200) for a plain wheel, a zoom of 9802 for the zoom wheel with the anchor kept, and zoom times exp of the delta for pinch. Invalid numbers are rejected and nonpositive zoom clamps to the minimum.
+- Release outputs. Move, Resize, Rotate with the Shift 15 degree snap, Adjust, Insert with default size on a click, Connect with attached or free endpoints, and Marquee are covered by the same tests. A read-only release produces no batch and no history entry.
+- Flip, delete and label editing. Flip of the unlocked selection, cascade delete of elements and connectors, begin and commit of element and connector labels, the first declared label slot and locked elements are covered by `diagram_canvas_input_resize_rotate_flip_and_label`, `diagram_input_connector_label_delete_and_history` and `diagram_input_locked_and_slot_labels`.
+- Documented differences. Native event translation in `odin/diagram_window/translate.odin` replaces GPUI dispatch. Odin adds cancellation, stale release rejection and atomic rejection that Rust does not have. Toolbar zoom and fit live in this package while Rust handled them in `mod.rs`.
+
+---
+
 ## Non-Blocking Observations (Low)
 
 The four Round 2 Low observations were explicitly out of Round 3 scope and remain minor polish candidates:

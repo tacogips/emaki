@@ -85,3 +85,22 @@ All commands ran in the foreground to terminal exit from `/Users/taco/gits/tacog
 - **`label_key` delimiter (`labels.odin:39-43`)**: `b.family` and `str` are joined with `'|'` without recording `len(b.family)`, so two scenes sharing a `View` whose font families contain `'|'` (`"a|b"` + `"c"` vs `"a"` + `"b|c"`) could theoretically collide in `v.cache`. Including `len(b.family)` in the numeric header closes this.
 - **Carried-over R2 #2 low items**: `retained_total` (`frame.odin:160-166`), `check_scratch` (`frame.odin:208`), and `finish_path` edge bytes (`frame.odin:261-263`) still use raw `+`/`*`; `v.stats.evaluations` (`frame.odin:332`) and `v.stats.scene_builds` (`view.odin:174`) increment before publication.
 - **Carried-over R2 #1 acceptance-matrix breadth (`tests.md:62-75`)**: Metal readbacks for `Even_Odd` vs `Nonzero` holes, curved/flipped/rotated shapes, selection/ports/marquee/previews, editing draft, missing-shape/connector labels, and full 3-scale x 2-zoom dash/head matrices; CPU contract tests for `Cubic_To`, `flip_y`, full ellipses, multi-contour paths, `Orthogonal`/`Manual` routing, all 9 non-`None` arrowheads, `stroke_width = 0`, negative world cells, explicit `scene_id`, locked elements; plus remaining fault-injection ceilings (`pp.inject.fail_buffer_at`, stale device, bad last sprite, aggregate path limit across text spans, explicit `spans`/`sprites`/`shaped_bytes`/`scratch_bytes`/`retained_bytes` ceilings).
+
+---
+
+## Rust render.rs mapping
+
+This section maps `crates/emaki-gpui/src/kit/diagram_canvas/render.rs` to the Odin view. It records evidence only and asserts no new reviewer verdict.
+
+- `parse_hex_color` and `shade_fill_color` map to `color.odin`, `cpu_test.odin` (`#f008` at opacity 0.5 gives alpha 0.26666668) and `extra_test.odin` (`short_hex_equals_expanded_hex_exhaustively` and `shade_boundaries`).
+- `shape_fill_options` is even-odd and `overlay_fill_options` is non-zero. `frame.odin` fills shapes with `.Even_Odd` and the selection, adjust and arrowhead overlays with `.Nonzero`. No test reads the fill rule back and the readbacks in `gpu_test.odin` have no hole case, so this mapping rests on production code only.
+- `selection_handles_world` comes from `odin/diagram`. `cpu_test.odin` `handle_centers_invert_exactly` checks the screen inversion and the 24 point rotate offset. `render_contract_test.odin` checks the literal Rust values (rotate handle at 50, -12 at zoom 2 and at 82, 20 after a 90 degree rotation).
+- The viewport transform maps to `camera_scale_is_applied_exactly_once`. Dot grid, z and id ordering, connectors, ports, previews and labels map to `cpu_test.odin`, `interleave_test.odin` and the offscreen Metal readbacks in `gpu_test.odin`.
+- Arcs map to chorded conversion in `convert.odin` (`arc_chord_count_is_monotone_and_limit_exact`) instead of GPUI `arc_to`.
+
+Documented platform replacements. Direct RGBA replaces GPUI HSLA, Core Graphics text sprites replace `shape_text`, and a retained Metal frame replaces immediate `paint_diagram`.
+
+Open gaps, so the parity row stays unchecked.
+- The even-odd and non-zero fill rules have no pixel or recorded-command test.
+- No test compares curved, flipped or rotated shapes, all arrowheads and dash phases against independent expected pixels. The acceptance matrix breadth follow-up above remains open.
+- The Rust paint order has not been compared command by command with the Odin frame order.

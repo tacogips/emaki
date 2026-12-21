@@ -62,6 +62,16 @@ All commands were executed in the foreground from the repository root (`Odin dev
 
 ---
 
+## Rust `flowchart_library.rs` mapping (recorded evidence, not a reviewer verdict)
+
+- `bundled_shapes_load_and_evaluate` in `flowchart_contract_test.odin` checks 11 shapes, at least three unique ports, handles on the six adjustable shapes, positive text rectangle extents through `dg.evaluate_shape` at the default, 40x40 and 300x120 sizes, and the cylinder filled and unfilled stroked paths.
+- The rounded-rect inset spans are compared through `dg.resolve_endpoint` at pos 0 and 1 for the four ports at all three sizes against an independently computed radius.
+- `bundled_shape_expressions_all_resolve` replaces the Rust unknown-variable panic. The evaluator maps unknown names to zero, so the test walks every guide argument, port, span, direction, handle bound, text rectangle, label slot and path command coordinate and requires an adjustment, guide or built-in name. It also checks that the walker rejects an unknown name.
+- `custom_file_can_be_reloaded` merges a renamed rectangle row over the built-in catalog and keeps the base unchanged. Rust writes and reads a temporary file and Odin uses the embedded row bytes because file reads belong to `diagram_watch`.
+- The coordinator log shows 42 catalog tests passing including `bundled_shape_expressions_all_resolve`.
+
+---
+
 ## Non-Blocking Follow-up Items (Low)
 
 1. **[Low] `display_f64` ignores `write_f64` OOM return (`odin/diagram_catalog/decode.odin:78-83`) & stale header comment (`odin/diagram_catalog/jsonout.odin:3`)**
