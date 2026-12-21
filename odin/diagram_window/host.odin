@@ -119,7 +119,9 @@ Host :: struct {
 	lib_fs:         watch.Fs_Counters,
 	reload:         Reload_Stats,
 	last_reload:    Reload_Outcome,
-	stopping:       bool, // admission closed: no further reload work may start
+	on_reloaded:    Reloaded_Hook, // LibrariesReloaded notification, cleared at stop
+	menu:           Action_Menu, // the one live native action menu, released on replacement
+	stopping:      bool, // admission closed: no further reload work may start
 	fake_clock:     bool, // tests: host_clock returns clock_value
 	clock_value:    u64,
 	binding:        input.Binding,
@@ -535,6 +537,7 @@ host_destroy :: proc(h: ^Host) {
 		return // pending completion blocks still point into the host
 	}
 	host_watch_stop(h) // close admission first
+	action_menu_release(h)
 	timer_invalidate(h) // then make the timer unreachable before anything it reaches is freed
 	host_destroy_render(h)
 	timer_release(h)

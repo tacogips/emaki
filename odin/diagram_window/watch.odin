@@ -66,6 +66,13 @@ lc_catalog_reloaded :: proc(lc: ^Lifecycle, gen_now: u64) -> (accepted: bool, wa
 	return true, !was
 }
 
+// Receives the epoch of the new catalog identity and the total active shape count, builtins
+// included, after a verified publication and coherent binding.
+Reloaded_Hook :: struct {
+	data: rawptr,
+	call: proc(data: rawptr, catalog_epoch: u64, shape_count: int),
+}
+
 // ---- presenter slots --------------------------------------------------------------------------
 
 active_presenter :: proc(h: ^Host) -> ^presenter.Presenter {
@@ -386,6 +393,12 @@ host_reload_stage :: proc(h: ^Host, gen: u64) -> (Reload_Outcome, bool) {
 		fail(h, "internal: document authority is not single after a catalog reload")
 	}
 	set_status(h, "libraries reloaded")
+	action_menu_release(h) // entries built against the old catalog are stale
+	if hook := h.on_reloaded; hook.call != nil {
+		// Scalars are copied before the call. The hook runs inside the guard, so any
+		// action it attempts is refused as nested.
+		hook.call(hook.data, h.binding.catalog_epoch, len(shape_defs(h)))
+	}
 	return .Committed, want
 }
 
@@ -394,6 +407,7 @@ host_reload_stage :: proc(h: ^Host, gen: u64) -> (Reload_Outcome, bool) {
 // Closes admission. After this no poll can start; callbacks that still run find nothing to do.
 host_watch_stop :: proc(h: ^Host) {
 	h.stopping = true
+	h.on_reloaded = {} // no notification can follow a stop
 	if h.libs != nil {
 		watch.watcher_stop(h.libs)
 	}

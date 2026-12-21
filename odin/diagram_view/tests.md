@@ -89,6 +89,12 @@ independently of the oracle's source-over rounding, so 2 is not guaranteed.
 - The scissor test mutates the published frame's arrays (same package) to build the order
   Sprites, invisible Paths, Quads; it does not use any production hook.
 
+## geometry_gpu_test.odin arrowheads
+
+`each_arrowhead_kind_has_its_footprint_at_the_start_and_at_the_end_alone`, `absent_and_none_arrowheads_paint_nothing_beside_the_shaft` and `crow_foot_stem_shows_in_a_shaft_gap_where_open_has_none` render a width 4 connector on the offscreen Metal rig and sample whole-number world offsets from each tip. The expected ink and clear pixels are tabulated by hand from the Rust head geometry and never taken from routing or rendered output. The coordinator runs them with `test:diagram-view`.
+
 ## render_contract_test.odin
 
 `handles_rotate_with_the_element_at_the_rust_values` checks the rotate handle at 50, -12 and the first resize handle at 0, 0 for a 100 by 40 element at zoom 2. It then checks 82, 20 after a 90 degree rotation. The literal values come from the Rust render.rs test and not from Odin code. The coordinator runs it with `test:diagram-view`.
+
+`single_selection_paints_the_diamond_handle_and_other_selections_do_not` reads back the adjust diamond for single, empty, multiple and moved selections. The coordinator runs it with `test:diagram-view`.

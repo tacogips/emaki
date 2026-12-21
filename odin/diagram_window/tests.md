@@ -197,3 +197,5 @@ The focused runs are for triage after the full `odin test` run; the full run cov
 command needs a Metal device for `gpu_test`; a missing device must fail. Record the exit status and keep the
 complete log. An incomplete log or a skipped GPU test is not a pass. The remaining commands (Lean, Quint,
 replay, smoke, `mise run test`) are listed in `implementation.md` and are unchanged by this step.
+
+`actions_test.odin` drives the native action menu and the `Reloaded_Hook` notification on headless hosts. It covers tool and shape routing by stable key, both connector routings, flips, undo, redo and the camera factors, read-only hiding, stale menus after reload and teardown, nested refusal, hook order, epoch and count, the negative gates and strict open diagnostics over private synthetic files. The coordinator runs it with `test:diagram-window`.
