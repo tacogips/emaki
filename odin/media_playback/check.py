@@ -45,7 +45,8 @@ RANDOM_TRACES = 100
 MAX_STEPS = "40"
 MAX_SAMPLES = "2000"
 ALLOWED_AXIOMS = {"propext", "Classical.choice", "Quot.sound"}
-STATUS_LOG = REPO / ".raven" / "media-playback-check.log"
+BUILD_PATHS = "cli/build_paths.py"
+ODIN_PATHS = "scripts/odin_paths.py"
 DEPS = ".agents/skills/odin-package-design/scripts/deps.py"
 
 PARENT_TESTS = """test_grid_saturates test_next_slot_max test_layout_limits test_native_layout
@@ -98,13 +99,144 @@ def sha256(path):
     return h.hexdigest()
 
 
+class PlacementError(Exception):
+    """The configured Raven placement cannot be established or has drifted."""
+
+
+def _one_path(flag, proc):
+    if proc.returncode != 0:
+        raise PlacementError(f"{flag} lookup failed with exit {proc.returncode}: {proc.stderr.strip()}")
+    lines = proc.stdout.splitlines()
+    if len(lines) != 1 or not lines[0].strip() or not os.path.isabs(lines[0]):
+        raise PlacementError(f"{flag} lookup did not print exactly one absolute path: {proc.stdout!r}")
+    try:
+        path = Path(lines[0]).resolve(strict=True)
+    except OSError as err:
+        raise PlacementError(f"{flag} lookup names an unusable directory {lines[0]!r}: {err}")
+    if not path.is_dir():
+        raise PlacementError(f"{flag} lookup names a non-directory {lines[0]!r}")
+    return path
+
+
+def _lookup(repo, env, flag):
+    # Use the driver's own interpreter; PATH may resolve python3 to an older build.
+    argv = [sys.executable, "-I", "-B", str(repo / BUILD_PATHS), "--project", str(repo), flag]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=repo, check=False, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise PlacementError(f"{flag} lookup could not run: {err}")
+    return _one_path(flag, proc)
+
+
+def admit_placement(repo, env):
+    """Prove that the checkout's .raven is the configured directory, without writing anything.
+
+    Returns the canonical directory. Raises PlacementError on any mismatch, dangling link,
+    missing slot or failed lookup; nothing is repaired or migrated."""
+    configured = _lookup(repo, env, "--print-path")
+    active = _lookup(repo, env, "--print-home")
+    slot = repo / ".raven"
+    try:
+        local = slot.resolve(strict=True)
+    except OSError as err:
+        raise PlacementError(f"{slot.name} is missing or dangling: {err}")
+    if not local.is_dir():
+        raise PlacementError(f"{slot.name} does not resolve to a directory")
+    if not (os.path.samefile(configured, active) and os.path.samefile(configured, local)):
+        raise PlacementError(
+            "configured placement, active home and .raven disagree; inspect with raven home and raven builds path")
+    return local
+
+
+def _configured_leaf(env):
+    """Absolute build-dir setting of the user's Raven config, or None."""
+    import tomllib
+    home = env.get("HOME")
+    base = env.get("XDG_CONFIG_HOME") or (home and str(Path(home) / ".config"))
+    if not base:
+        return None
+    config = Path(base) / "raven" / "config.toml"
+    if not config.is_file():
+        return None
+    with config.open("rb") as stream:
+        build = tomllib.load(stream).get("build", {})
+    pattern = build.get("build-dir") if isinstance(build, dict) else None
+    if not isinstance(pattern, str) or not pattern.strip():
+        return None
+    if pattern == "~" or pattern.startswith("~/"):
+        if not home:
+            return None
+        pattern = str(Path(home) / pattern[2:])
+    path = Path(pattern)
+    if not path.is_absolute() or ".." in path.parts:
+        return None
+    return path.parent.resolve() / path.name
+
+
+def sterile_env(repo, admitted, env, home, scratch=None):
+    """Copy env into a sterile HOME while preserving the admitted Raven placement."""
+    home = Path(home)
+    (home / ".config").mkdir(parents=True, exist_ok=True)
+    new = dict(env)
+    new["HOME"] = str(home)
+    new["XDG_CACHE_HOME"] = str(home / ".cache")
+    new["XDG_CONFIG_HOME"] = str(home / ".config")
+    if scratch is not None:
+        for var in ("TMPDIR", "TMP", "TEMP"):
+            new[var] = str(scratch)
+
+    def holds(candidate):
+        try:
+            return os.path.samefile(admit_placement(repo, candidate), admitted)
+        except (PlacementError, OSError):
+            return False
+
+    pinned = dict(new)
+    pinned["RAVEN_BUILD_ROOT"] = str(admitted.parent)
+    if holds(pinned):
+        return pinned
+    # A custom leaf template cannot be expressed by a root alone: carry it in a private config.
+    leaf = _configured_leaf(env)
+    new.pop("RAVEN_BUILD_ROOT", None)
+    if leaf is not None:
+        config = home / ".config" / "raven" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f"[build]\nbuild-dir = {json.dumps(str(leaf))}\n", encoding="utf-8")
+        if holds(new):
+            return new
+    raise PlacementError("the configured Raven placement does not survive the sterile HOME")
+
+
+def allocate_scratch(repo, build_root, env):
+    """Create unique run.* scratch inside the hashed Odin build directory for this checkout."""
+    probe = dict(env)
+    probe["ODIN_BUILD_ROOT"] = str(build_root)
+    argv = [sys.executable, "-I", "-B", str(repo / ODIN_PATHS)]
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, env=probe, cwd=repo, check=False, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise PlacementError(f"cannot resolve the Odin build directory: {err}")
+    if proc.returncode != 0:
+        raise PlacementError(f"cannot resolve the Odin build directory: {proc.stderr.strip()}")
+    lines = proc.stdout.splitlines()
+    if len(lines) != 1 or not os.path.isabs(lines[0]) or not Path(lines[0]).is_dir():
+        raise PlacementError(f"invalid Odin build directory result: {proc.stdout!r}")
+    directory = Path(lines[0]).resolve(strict=True)
+    if directory.parent != Path(build_root).resolve():
+        raise PlacementError(f"Odin build directory {directory} is outside the build root")
+    return Path(tempfile.mkdtemp(prefix="run.", dir=directory))
+
+
 class Gate:
-    def __init__(self):
+    def __init__(self, home):
+        self.home = Path(home)
+        self.status_log = self.home / "media-playback-check.log"
+        self.build_root = None
         self.failures = []
         self.steps = []
         self.facts = {}
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
-        self.run = (REPO / ".raven" / f"media-playback-check-{self.stamp}-{secrets.token_hex(4)}").resolve()
+        self.run = (self.home / f"media-playback-check-{self.stamp}-{secrets.token_hex(4)}").resolve()
         self.run.mkdir(parents=True)
         self.logs = self.run / "logs"
         self.logs.mkdir()
@@ -125,7 +257,6 @@ class Gate:
     # -- status log -----------------------------------------------------------------------
 
     def write_status(self, status, extra=""):
-        STATUS_LOG.parent.mkdir(exist_ok=True)
         lines = [
             f"media-playback gate status: {status}",
             f"run directory: {self.run}",
@@ -135,7 +266,7 @@ class Gate:
         ]
         if extra:
             lines.append(extra)
-        STATUS_LOG.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.status_log.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def say(self, text):
         print(text, flush=True)
@@ -242,13 +373,11 @@ class Gate:
         build_root = self.run / "build-root"
         build_root.mkdir()
         self.env["ODIN_BUILD_ROOT"] = str(build_root)
-        root = subprocess.run(
-            ["python3", "-B", "scripts/odin_paths.py"], capture_output=True, text=True, cwd=REPO, env=self.env, check=False
-        )
-        if root.returncode != 0 or not root.stdout.strip():
-            return self.fail(name, f"cannot resolve the Odin build root: {root.stderr}")
-        self.build_root = Path(root.stdout.strip())
-        self.scratch = Path(tempfile.mkdtemp(prefix="run.", dir=self.build_root))
+        try:
+            self.scratch = allocate_scratch(REPO, build_root, self.env)
+        except PlacementError as err:
+            return self.fail(name, str(err))
+        self.build_root = self.scratch.parent
         home = self.scratch / "home"
         (home / ".cache").mkdir(parents=True)
         (home / ".config").mkdir()
@@ -261,27 +390,12 @@ class Gate:
         (home / rel).parent.mkdir(parents=True)
         shutil.copy2(evaluator, home / rel)
         self.facts["quint_evaluators"] = [str(evaluator)]
-        # Pin the configured Raven placement before HOME changes; otherwise the resolver
-        # falls back to the private HOME and rejects the active .raven link.
-        # The active .raven link is the placement every earlier step already used, so
-        # read it directly; it does not depend on user config or the current HOME.
-        expected, detail = "", ""
-        for flag in ("--print-home", "--print-path"):
-            proc = subprocess.run(
-                ["python3", "-I", "-B", "vendor/raven/cli/build_paths.py", "--project", str(REPO), flag],
-                capture_output=True, text=True, env=self.env, cwd=REPO, check=False)
-            expected = proc.stdout.strip()
-            if expected and Path(expected).is_absolute():
-                break
-            detail += f" {flag}: {proc.stderr.strip()!r}"
-        if not expected or not Path(expected).is_absolute():
-            return self.fail(name, f"cannot resolve the configured Raven placement (got {expected!r};{detail})")
-        self.env["RAVEN_BUILD_ROOT"] = str(Path(expected).parent)
-        for var in ("TMPDIR", "TMP", "TEMP"):
-            self.env[var] = str(self.scratch)
-        self.env["HOME"] = str(home)
-        self.env["XDG_CACHE_HOME"] = str(home / ".cache")
-        self.env["XDG_CONFIG_HOME"] = str(home / ".config")
+        # The placement was admitted before this gate wrote anything; carry it into the
+        # sterile HOME (root pin, or a private config for a custom leaf) and recheck it.
+        try:
+            self.env = sterile_env(REPO, self.home, self.env, home, self.scratch)
+        except PlacementError as err:
+            return self.fail(name, str(err))
         self.env["RAVEN_TOOL_LEAN"] = lean
         self.env["PATH"] = os.pathsep.join(
             [str(Path(odin).parent), str(Path(quint).parent), str(Path(lean).parent), self.env.get("PATH", "")]
@@ -309,10 +423,10 @@ class Gate:
         ):
             ok &= self.need((REPO / need).exists(), name, f"missing {need}")
         # Raven: reuse .raven/raven, else bootstrap it from vendor/raven/cli into .raven.
-        raven = REPO / ".raven" / "raven"
+        raven = self.home / "raven"
         if ok and not raven.exists():
             code, _ = self.run_step("build-raven", [odin, "build", "vendor/raven/cli", f"-out:{raven}"])
-            ok &= self.need(code == 0 and raven.exists(), name, "cannot bootstrap .raven/raven")
+            ok &= self.need(code == 0 and raven.exists(), name, "cannot bootstrap the Raven executable")
         self.raven = raven
         self.say(f"environment: {json.dumps(versions)} seed={SEED} run={self.run}")
         return ok
@@ -466,7 +580,7 @@ class Gate:
         }
         for label, (entry, expected) in cases.items():
             name = f"deps-{label}"
-            argv = ["python3", "-B", DEPS, entry, "--forbid-tests-under", "odin"]
+            argv = [sys.executable, "-B", DEPS, entry, "--forbid-tests-under", "odin"]
             if label in ("parent", "consumer", "adapter", "native"):
                 argv += ["--require", "odin/rich", "--forbid", "vendor/gekko"]
             if label in ("parent", "consumer", "adapter"):
@@ -882,13 +996,20 @@ class Gate:
             status,
             f"{summary}\nGATE COMPLETE status={status} exit={0 if status == 'PASS' else 1}",
         )
-        if self.scratch and self.scratch.exists():
+        # Remove only owned compiler scratch, and only after a pass; artifacts and logs stay.
+        if status == "PASS" and self.scratch and self.scratch.parent == self.build_root and self.scratch.exists():
             shutil.rmtree(self.scratch, ignore_errors=True)
         return 0 if status == "PASS" else 1
 
 
 def main():
-    gate = Gate()
+    # Admit the placement before the gate allocates, logs or bootstraps anything.
+    try:
+        home = admit_placement(REPO, dict(os.environ))
+    except PlacementError as err:
+        print(f"media-playback gate refused: {err}", file=sys.stderr)
+        return 1
+    gate = Gate(home)
     try:
         if gate.environment():
             gate.static_audit()
