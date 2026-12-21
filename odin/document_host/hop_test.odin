@@ -229,3 +229,37 @@ hop_ranks_across_soft_wrap_in_scalar_columns :: proc(t: ^testing.T) {
 		testing.expect(t, targets[0].byte == 11 && targets[1].byte == 2 && targets[2].byte == 0)
 	}
 }
+
+@(test)
+hop_label_keys_land_on_either_wrapped_row :: proc(t: ^testing.T) {
+	// Same wrapped layout as the ranking test. The caret starts at the first
+	// scalar of the second row. Expected UTF-16 locations come from the fixed
+	// text "a 日本 b c": "c" is unit 7 on the second row, "日" is unit 2 and
+	// "a" is unit 0 on the first row.
+	body := "a 日本 b c"
+	expected := [3]u64{7, 2, 0}
+	keys := [3]rune{'a', 's', 'd'}
+	for pick in 0 ..< 3 {
+		h: Host
+		hop_open(t, &h, body, 100)
+		ticket, err := sample(&h)
+		testing.expect_value(t, err, Error.None)
+		first := []Stop{{byte = 0}, {byte = 5, x = 30}}
+		last := []Stop{{byte = 5}, {byte = len(body), x = 50}}
+		rows := []Row{{y = 0, h = 20, start = 0, end = 5, stops = first},
+		              {y = 20, h = 20, start = 5, end = len(body), stops = last}}
+		testing.expect_value(t, stage_rows(&h, ticket, rows), Error.None)
+		settle_measure(t, &h, ticket, []heightmap.Text_Update{{line = 0, height = 40}})
+		testing.expect_value(t, set_selection16(&h, {location = 5}, false).err, Error.None)
+		testing.expect_value(t, dispatch(&h, Key_Input{rune = 'j', cmd = true}).err, Error.None)
+		r := dispatch(&h, Key_Input{rune = keys[pick]})
+		testing.expect(t, r.consumed && r.selection_changed && r.err == .None)
+		_, still := hop_targets(&h)
+		testing.expect(t, !still, "a unique label ends the hop")
+		sel, serr := selection16(&h)
+		testing.expect_value(t, serr, Error.None)
+		testing.expect_value(t, sel.location, expected[pick])
+		testing.expect_value(t, sel.length, u64(0))
+		host_destroy(&h)
+	}
+}
