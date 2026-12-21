@@ -47,11 +47,19 @@ def review_policy(ident, text):
 LEGACY_SCRATCH = ("Use the runner's private TMPDIR for disposable probes and unique filenames. "
                   "Leave cleanup to the runner. Do not issue deletion commands or shell cleanup traps. "
                   "Keep required evidence under Raven. Never delegate a refused operation. ")
-SCRATCH = ("Place temporary checkouts, snapshots, experimental mutations and trial copies exclusively "
-           "under the private TMPDIR. Copy only needed sources; exclude .raven, _apalache-out, "
-           ".riela sessions and build products at every depth, including symlinks. "
-           "Keep durable proof and verification evidence, including failures, in the actual Raven output. "
-           "Leave cleanup to the runner. Do not delegate refused operations. ")
+PRIOR_SCRATCH = ("Place temporary checkouts, snapshots, experimental mutations and trial copies exclusively "
+                 "under the private TMPDIR. Copy only needed sources; exclude .raven, _apalache-out, "
+                 ".riela sessions and build products at every depth, including symlinks. "
+                 "Keep durable proof and verification evidence, including failures, in the actual Raven output. "
+                 "Leave cleanup to the runner. Do not delegate refused operations. ")
+UNATTENDED = ("Run each check you may already perform as a direct foreground child of the existing background "
+              "job. Wait for terminal exit, also after a tool yields, and keep the final status and a reference "
+              "to the complete log, failures included. Never open Terminal or Ghostty, create or run shell "
+              ".command files, use activation helpers, raise windows or take desktop focus. Use no fixed volume "
+              "path: use the supplied private TMPDIR and find Raven output with raven home. If a native check "
+              "needs activation, record the exact unrun check and reason as pending manual work, keep completed "
+              "headless results separate and never infer a pass or waive a gate. ")
+SCRATCH = PRIOR_SCRATCH + UNATTENDED
 
 
 def ignore_bundle_artifacts(directory, names):
@@ -109,8 +117,10 @@ def normalize_scratch(text):
     text = re.sub(r'Use scripts/odin_paths\.py and (?:unique|fresh) scratch under the (?:inherited|hashed Odin) build root', 'Use private TMPDIR for scratch', text, flags=re.I)
     text = re.sub(r'Use (?:absolute )?the hashed directory printed by `python3 -B scripts/odin_paths\.py` for scratch', 'Use private TMPDIR for scratch', text, flags=re.I)
     text = re.sub(r'Use scripts/odin_paths\.py for scratch', 'Use private TMPDIR for scratch', text, flags=re.I)
-    previous = SCRATCH.replace('Leave cleanup to the runner.', 'Let the runner clean its private directory.')
-    pattern = re.compile('|'.join(re.escape(x.rstrip()) for x in (LEGACY_SCRATCH, SCRATCH, previous)))
+    previous = PRIOR_SCRATCH.replace('Leave cleanup to the runner.', 'Let the runner clean its private directory.')
+    # Whole variants first so a shorter earlier wording never consumes part of the current block.
+    variants = (SCRATCH, previous + UNATTENDED, PRIOR_SCRATCH, previous, LEGACY_SCRATCH)
+    pattern = re.compile('|'.join(re.escape(x.rstrip()) for x in variants))
     found = False
     def replace(match):
         nonlocal found
@@ -182,10 +192,10 @@ def split_design(target, graph):
     spec.update(id=revision, promptTemplateFile=prompt_file, **agent_fields(revision))
     spec['variables'] = provider_variables(spec.get('variables', {}))
     write(target / node_file, spec)
-    (target / prompt_file).write_text(
+    (target / prompt_file).write_text(normalize_scratch(
         'Revise the existing design using the latest proof or review findings. '
         'Preserve resolved decisions and address all outstanding findings.\n' +
-        re.sub(r'(?i)gpt-6\.3-astra|\bastra\b', MODELS[revision], prompt))
+        re.sub(r'(?i)gpt-6\.3-astra|\bastra\b', MODELS[revision], prompt)))
     graph['nodes'].append(dict(id=revision, nodeFile=node_file))
     graph['steps'].append(dict(steps['design'], id=revision, nodeId=revision))
     for step in graph['steps']:

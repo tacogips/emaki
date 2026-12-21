@@ -15,7 +15,7 @@ import time
 
 from riela_recovery import next_entry, session
 
-from odin_paths import build_dir
+from odin_paths import build_dir, logical_build_dir
 from riela_codex import (PROVIDERS, ROLES, WRITE_ROLES, check_arguments, check_models, check_receipt,
                          checked_input, ignore_bundle_artifacts, inline_bundle_readme, normalize_roles,
                          normalize_scratch, receipt_required, receipt_skip, write)
@@ -27,6 +27,35 @@ def scratch(checkout):
     return tempfile.TemporaryDirectory(dir=root, prefix='run.')
 
 
+def printable(value):
+    """Escape control characters so a name or path cannot forge a status line."""
+    return re.sub(r'[\x00-\x1f\x7f-\x9f  ]', lambda m: '\\x%02x' % ord(m.group()) if ord(m.group()) < 256
+                  else '\\u%04x' % ord(m.group()), str(value))
+
+
+def job_identity(name, temp, checkout):
+    """Describe the workflow and this attempt's scratch through the configured build root spelling.
+
+    Only the supplied workflow name and the scratch basename are used. The
+    logical directory must be the same directory as the scratch before it is
+    reported, so a resolved physical spelling never appears.
+    """
+    scratch_dir = Path(temp)
+    try:
+        logical = logical_build_dir(checkout) / scratch_dir.name
+        if not os.path.samestat(os.stat(logical), os.stat(scratch_dir)):
+            raise OSError('scratch identity mismatch')
+        where = str(logical)
+    except OSError:
+        where = '(unavailable)'
+    return f'job {printable(name)} scratch {printable(where)}'
+
+
+def attempt_ref(job, attempt):
+    """Name an attempt relative to its workflow directory."""
+    return 'initial' if Path(attempt) == Path(job) else printable(Path(attempt).name)
+
+
 def verification_bundle(bundle, cwd, job, env):
     """Initialize configured Raven links and validate every sandbox grant."""
     project = Path(__file__).resolve().parents[1]
@@ -35,12 +64,12 @@ def verification_bundle(bundle, cwd, job, env):
     managed = False
     if config.is_file():
         probe = 'import sys,tomllib; print("builds:prepare" in tomllib.load(open(sys.argv[1], "rb")).get("tasks", {}))'
-        managed = subprocess.check_output([*python, '-c', probe, str(config)], cwd=project, env=env, text=True).strip() == 'True'
+        managed = subprocess.check_output([*python, '-c', probe, str(config)], cwd=project, env=env, text=True, stdin=subprocess.DEVNULL).strip() == 'True'
     link = cwd / '.raven'
     output = None
     if managed or link.is_symlink():
         helper = [*python, '-B', str(project / 'cli/build_paths.py'), '--project', str(cwd)]
-        expected = Path(subprocess.check_output(helper + ['--print-path'], cwd=project, env=env, text=True, timeout=60).removesuffix('\n'))
+        expected = Path(subprocess.check_output(helper + ['--print-path'], cwd=project, env=env, text=True, timeout=60, stdin=subprocess.DEVNULL).removesuffix('\n'))
         def check(path, dest):
             if path.is_symlink():
                 try:
@@ -59,7 +88,7 @@ def verification_bundle(bundle, cwd, job, env):
             child_dest = expected / '_apalache-out'
             if child_dest.is_symlink() or (child_dest.exists() and not child_dest.is_dir()):
                 raise ValueError(f'Raven output conflict: {child_dest}; expected a real directory at {child_dest}. Inspect configuration and reconcile existing output when idle.')
-            subprocess.run(helper, cwd=project, env=env, check=True, timeout=60)
+            subprocess.run(helper, cwd=project, env=env, check=True, timeout=60, stdin=subprocess.DEVNULL)
             check(link, expected)
             check(cwd / '_apalache-out', expected / '_apalache-out')
             if not link.is_symlink() or not (cwd / '_apalache-out').is_symlink():
@@ -112,7 +141,7 @@ def prepare_dependencies(cwd, env):
     """Initialize missing submodules, preserving any locally selected revision."""
     def git(*args):
         return subprocess.check_output(['git', 'submodule', *args], cwd=cwd, env=env,
-                                       text=True, timeout=1800)
+                                       text=True, timeout=1800, stdin=subprocess.DEVNULL)
 
     if not (cwd / '.gitmodules').is_file():
         return
@@ -236,13 +265,19 @@ def has_proof(bundle):
 def launch(definitions, name, cwd, job, entry, lock):
     with scratch(cwd) as temp:
         env = job_environment(cwd, job, temp)
+        identity = job_identity(name, temp, cwd)
+        try:
+            print(identity, flush=True)
+        except OSError:
+            pass  # the identity is also recorded in the attempt evidence
         prepare_dependencies(cwd, env)
         definitions = retry_definitions(definitions, name, Path(temp))
         definitions = verification_bundle(definitions / name, cwd, job, env).parent
         cmd = ['riela', 'workflow', 'validate', name, '--workflow-definition-dir', str(definitions)]
         try:
             validation = subprocess.run(cmd + ['--output', 'json'], cwd=cwd, env=env,
-                                        capture_output=True, text=True, timeout=180)
+                                        capture_output=True, text=True, timeout=180,
+                                        stdin=subprocess.DEVNULL)
         except subprocess.TimeoutExpired as exc:
             def decoded(value):
                 return value.decode(errors='replace') if isinstance(value, bytes) else (value or '')
@@ -269,7 +304,7 @@ def launch(definitions, name, cwd, job, entry, lock):
             try:
                 child = subprocess.Popen(cmd + ['--disable-default-loop-guard',
                                                 '--max-steps', '800', '--max-loop-iterations', '200',
-                                                '--output', 'jsonl'], cwd=cwd, env=env, stdout=out, stderr=err, pass_fds=(lock.fileno(),))
+                                                '--output', 'jsonl'], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, pass_fds=(lock.fileno(),))
             except BaseException as exc:
                 try:
                     err.write(f'Worker startup failed: {exc}\n')
@@ -292,7 +327,7 @@ def launch(definitions, name, cwd, job, entry, lock):
                         if error is None:
                             error = exc
         (job / 'exit').write_text(str(code))
-        (job / 'evidence').write_text(f'exit: {code}\nrun.jsonl: run.jsonl\nstderr: stderr\n')
+        (job / 'evidence').write_text(f'exit: {code}\nrun.jsonl: run.jsonl\nstderr: stderr\n{identity}\n')
         if error is not None:
             raise error
 
@@ -336,12 +371,12 @@ def run(root, name, checkout, follow=False):
             with scratch(cwd) as temp:
                 entry = next_entry(name, attempt, cwd, job_environment(cwd, attempt, temp),
                                    proof=has_proof(definitions / name))
-            print('retry', name, entry, 'after', attempt, flush=True)
+            print('retry', printable(name), entry, 'after', attempt_ref(job, attempt), flush=True)
             time.sleep(delay)
             delay = min(300, delay * 2)
             attempt = Path(tempfile.mkdtemp(prefix='retry.', dir=job))
             launch(definitions, name, cwd, attempt, entry, lock)
-        print('accepted', name, attempt, flush=True)
+        print('accepted', printable(name), attempt_ref(job, attempt), flush=True)
 
 
 def main():

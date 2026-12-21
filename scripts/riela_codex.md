@@ -25,6 +25,32 @@ accepted. Keep command transcripts and session evidence under the run
 directory. Put disposable source copies in the runner's private TMPDIR.
 Exclude nested verification outputs and workflow sessions from copies.
 
+## Unattended checks
+
+Every agent role, in generated, converted and resumed prompts, gets one
+copy of the same policy. Checks run as direct foreground children of the
+existing background job and are awaited through terminal exit, also after a
+tool yields. The final status and a reference to each complete log, failures
+included, are kept. Agents never open Terminal or Ghostty, create or run shell
+`.command` files, use activation helpers, raise windows or take desktop
+focus. They use no fixed volume path: disposable work goes in the supplied
+private TMPDIR and Raven output is found with `raven home`. A native check that
+needs activation is recorded as an exact unrun check with its reason, pending
+manual work. Completed headless results stay separate, and a pending check never
+counts as a pass. Design and review roles keep their existing limits.
+Regeneration and retry staging normalize earlier wording to this one block.
+
+`python3 -B scripts/odin_paths.py --logical` displays the configured build
+directory, keeping symlinks as written. The default form stays canonical and
+supplies TMPDIR, TMP, TEMP and provider writable roots. The runner reports
+`job <workflow> scratch <path>` for each attempt, built from the workflow name
+and the attempt's scratch name under the logical directory after confirming
+it is the same directory. The line goes to runner output and the attempt's
+`evidence` file, never to prompts, command JSON or provider arguments. Control
+characters are escaped. Retry and acceptance messages name attempts relative to
+the workflow directory. Validation and workflow children read no terminal
+input (null stdin). Riela still feeds JSON to its own command steps.
+
 The profile copies an existing design-first workflow and retains the command
 nodes for proofs and verification. For a repository without a complete review
 loop, use `python3 -B scripts/riela_codex_followup.py hako "$root/definitions"`

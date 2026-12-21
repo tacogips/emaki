@@ -49,7 +49,8 @@ def inspect(name, sid, cwd, env):
             return 'owned', None
         try:
             cmd = ['riela', 'session', 'status', sid, '--output', 'json']
-            record = json.loads(subprocess.check_output(cmd, cwd=cwd, env=env, timeout=60))
+            record = json.loads(subprocess.check_output(cmd, cwd=cwd, env=env, timeout=60,
+                                                 stdin=subprocess.DEVNULL))
         except (OSError, ValueError, subprocess.SubprocessError):
             return 'unknown', None
         if record.get('sessionId') != sid or record.get('workflowName') != name:
