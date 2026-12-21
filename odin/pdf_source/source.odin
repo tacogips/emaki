@@ -41,7 +41,10 @@ State :: struct {
 	allocator: runtime.Allocator,
 	id:        u64,
 	document: pdf.Document,
-	pages:     []Page_Info, // immutable after open
+	// Immutable by-value borrow taken at open before publication; never closed. Outline reads
+	// it so it cannot race the lazy PDFKit field written into `document` under kit_mu.
+	outline_doc: pdf.Document,
+	pages:    []Page_Info, // immutable after open
 	table:     page.Page_Source_Table,
 	cg_mu:     sync.Mutex,
 	kit_mu:    sync.Mutex,
@@ -140,6 +143,7 @@ open_bytes :: proc(bytes: []u8, allocator := context.allocator) -> (source: Sour
 	st.id = fnv1a_64(bytes)
 	doc, facts := pdf.open_bytes(bytes, {allow_unlocked_encrypted=true})
 	st.document = doc
+	st.outline_doc = doc
 	if facts.status != .Ok {
 		state_destroy(st)
 		if facts.status == .Encrypted {return {}, .Locked, .None}

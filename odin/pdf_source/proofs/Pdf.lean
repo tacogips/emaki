@@ -9,7 +9,10 @@
        preservation of the extents of a positive rectangle under ordered corner extrema;
     4. UTF-16 progress over scalar widths: prefix differences equal the consumed units, are
        bounded by the total and strictly increase on each legal nonempty step, termination by
-       decreasing remaining scalars, disjoint emitted ranges and the empty-needle guard.
+       decreasing remaining scalars, disjoint emitted ranges and the empty-needle guard;
+    5. the staged outline contract: rejection precedence, distinct failure classes per stage,
+       publication iff admitted and Ok, exact row and destination preservation, the work
+       budget clamp (zero, monotone, never above the ceiling) and retained ownership.
 
   Not covered (native tests in the *_test.odin files and the replay runner): floating point
   rounding and clamping, the FFI, checked arithmetic, framework behaviour, and the equivalence
@@ -369,5 +372,239 @@ theorem emitted_disjoint (ws : List Nat) (i n j : Nat) (h : i + n ≤ j) :
 theorem hit_nonempty (ws : List Nat) (hw : ∀ w ∈ ws, 1 ≤ w) (i n : Nat) (hn : 0 < n)
     (hb : i + n ≤ ws.length) : pre ws i < pre ws (i + n) :=
   step_strict ws hw i n hn hb
+
+/-! ## 5. Read-only outline contract
+
+  A staged decision. Admission (a zero Source, or the load status of caller bytes) comes first;
+  only an admitted document is walked. The vendor guarantees (rows are valid for the page count,
+  the walk status describes only the walk) are premises, never proved here. The budget model
+  states the clamp: a request may lower the upstream ceiling but never raise it. -/
+
+/-- Vendor walk outcomes. -/
+inductive Walk where
+  | ok | invalid | noMemory | entryLimit | byteLimit | workLimit | overflow
+  deriving DecidableEq
+
+/-- Vendor load outcomes of the bytes path. -/
+inductive Load where
+  | ok | invalid | encrypted | noMemory
+  deriving DecidableEq
+
+/-- Emaki outline statuses. -/
+inductive Status where
+  | ok | invalidDocument | locked | backend | outOfMemory | overflow
+  | entryLimit | byteLimit | workLimit
+  deriving DecidableEq
+
+/-- Exhaustive walk-stage mapping. -/
+def walkStatus : Walk → Status
+  | .ok => .ok
+  | .invalid => .invalidDocument
+  | .noMemory => .outOfMemory
+  | .entryLimit => .entryLimit
+  | .byteLimit => .byteLimit
+  | .workLimit => .workLimit
+  | .overflow => .overflow
+
+/-- Exhaustive load-stage mapping. -/
+def loadStatus : Load → Status
+  | .ok => .ok
+  | .invalid => .invalidDocument
+  | .encrypted => .locked
+  | .noMemory => .backend
+
+/-- A document is either admitted to the walk or rejected with its final status. -/
+inductive Admission where
+  | admitted
+  | rejected (s : Status)
+
+def admitLoad : Load → Admission
+  | .ok => .admitted
+  | .invalid => .rejected .invalidDocument
+  | .encrypted => .rejected .locked
+  | .noMemory => .rejected .backend
+
+/-- A live Source is admitted; a zero or cleared one is invalid. -/
+def admitSource (live : Bool) : Admission :=
+  if live then .admitted else .rejected .invalidDocument
+
+/-- One outline row: depth, whether the destination resolved, and its page. -/
+structure Row where
+  depth : Nat
+  hasPage : Bool
+  page : Nat
+  deriving DecidableEq
+
+/-- Rows of a document with `n` pages: a resolved destination is one-based and in range, an
+    unresolved one has page zero. -/
+def Row.valid (n : Nat) (r : Row) : Prop :=
+  (r.hasPage = true → 1 ≤ r.page ∧ r.page ≤ n) ∧ (r.hasPage = false → r.page = 0)
+
+/-- The staged result: rejection precedes the walk, and rows exist only for an admitted walk
+    that is Ok. -/
+def publish (adm : Admission) (w : Walk) (rows : List Row) : Status × List Row :=
+  match adm with
+  | .rejected s => (s, [])
+  | .admitted => (walkStatus w, if w = Walk.ok then rows else [])
+
+/-- Rejection precedence for arbitrary walk outcomes and rows. -/
+theorem rejected_precedes_walk (s : Status) (w : Walk) (rows : List Row) :
+    publish (.rejected s) w rows = (s, []) := rfl
+
+/-- Walk-stage failure classes are pairwise distinct. -/
+theorem walkStatus_injective (a b : Walk) (h : walkStatus a = walkStatus b) : a = b := by
+  cases a <;> cases b <;> first | rfl | (revert h; decide)
+
+/-- Load-stage classes are pairwise distinct. -/
+theorem loadStatus_injective (a b : Load) (h : loadStatus a = loadStatus b) : a = b := by
+  cases a <;> cases b <;> first | rfl | (revert h; decide)
+
+/-- Locked and Backend belong only to the load stage, so no walk outcome can masquerade as
+    them. -/
+theorem walk_never_load_class (w : Walk) :
+    walkStatus w ≠ Status.locked ∧ walkStatus w ≠ Status.backend := by
+  cases w <;> decide
+
+/-- A load failure is never Ok, so rejection never looks like success. -/
+theorem load_failure_not_ok (l : Load) (h : l ≠ Load.ok) : loadStatus l ≠ Status.ok := by
+  cases l <;> first | exact absurd rfl h | decide
+
+/-- Admission rejects with exactly the load-stage mapping. -/
+theorem admitLoad_matches_loadStatus (l : Load) (h : l ≠ Load.ok) :
+    admitLoad l = Admission.rejected (loadStatus l) := by
+  cases l <;> first | exact absurd rfl h | rfl
+
+/-- A load is rejected exactly when it is not Ok. -/
+theorem admitLoad_rejects_iff (l : Load) :
+    (∃ s, admitLoad l = Admission.rejected s) ↔ l ≠ Load.ok := by
+  cases l <;> simp [admitLoad]
+
+/-- Publication happens iff the document is admitted and the walk is Ok. -/
+theorem load_publishes_iff (l : Load) (w : Walk) (rows : List Row) :
+    (publish (admitLoad l) w rows).1 = Status.ok ↔ l = Load.ok ∧ w = Walk.ok := by
+  cases l <;> cases w <;> simp [publish, admitLoad, walkStatus]
+
+theorem source_publishes_iff (live : Bool) (w : Walk) (rows : List Row) :
+    (publish (admitSource live) w rows).1 = Status.ok ↔ live = true ∧ w = Walk.ok := by
+  cases live <;> cases w <;> simp [publish, admitSource, walkStatus]
+
+/-- Rows exist only with status Ok. -/
+theorem rows_only_on_ok (adm : Admission) (w : Walk) (rows : List Row)
+    (h : (publish adm w rows).2 ≠ []) : (publish adm w rows).1 = Status.ok := by
+  cases adm with
+  | rejected s => simp [publish] at h
+  | admitted => cases w <;> simp_all [publish, walkStatus]
+
+/-- Every failure publishes an empty row list. -/
+theorem failure_publishes_nothing (adm : Admission) (w : Walk) (rows : List Row)
+    (h : (publish adm w rows).1 ≠ Status.ok) : (publish adm w rows).2 = [] := by
+  exact Classical.byContradiction fun hne => h (rows_only_on_ok adm w rows hne)
+
+/-- A successful admitted walk publishes the exact sequence, so order, depth and every
+    destination are preserved. -/
+theorem ok_publishes_exact (rows : List Row) :
+    publish Admission.admitted Walk.ok rows = (Status.ok, rows) := by
+  simp [publish, walkStatus]
+
+/-- For arbitrary valid rows every published row is one of them and is still valid: resolved
+    pages stay one-based and in range, unresolved ones stay at page zero. -/
+theorem published_rows_valid (n : Nat) (rows : List Row) (hv : ∀ r ∈ rows, r.valid n)
+    (adm : Admission) (w : Walk) :
+    ∀ r ∈ (publish adm w rows).2, r.valid n ∧ r ∈ rows := by
+  intro r hr
+  cases adm with
+  | rejected s => simp [publish] at hr
+  | admitted =>
+    by_cases hw : w = Walk.ok
+    · subst hw
+      simp [publish] at hr
+      exact ⟨hv r hr, hr⟩
+    · simp [publish, hw] at hr
+
+/-- The upstream ceiling. -/
+def MAX_WORK : Nat := 64000000
+
+/-- The request is clamped to the ceiling; callers may lower but never raise it. -/
+def effective (b : Nat) : Nat := min b MAX_WORK
+
+/-- A walk with measured cost `cost` under request `b`. -/
+def budgeted (cost b : Nat) : Walk :=
+  if cost ≤ effective b then Walk.ok else Walk.workLimit
+
+theorem effective_never_raises (b : Nat) : effective b ≤ MAX_WORK := by
+  unfold effective; omega
+
+theorem effective_never_exceeds_request (b : Nat) : effective b ≤ b := by
+  unfold effective; omega
+
+theorem effective_clamps (b : Nat) (h : MAX_WORK ≤ b) : effective b = MAX_WORK := by
+  unfold effective; omega
+
+/-- The maximum u64 request is above the ceiling, so omission is exactly the default. -/
+theorem unlimited_above_ceiling : MAX_WORK < 2 ^ 64 := by
+  unfold MAX_WORK; decide
+
+theorem request_above_ceiling_is_default (cost b : Nat) (h : MAX_WORK ≤ b) :
+    budgeted cost b = budgeted cost MAX_WORK := by
+  unfold budgeted
+  rw [effective_clamps b h, effective_clamps MAX_WORK (Nat.le_refl _)]
+
+/-- Success exactly when the cost fits both the request and the upstream ceiling. -/
+theorem budget_exact (cost b : Nat) :
+    budgeted cost b = Walk.ok ↔ cost ≤ b ∧ cost ≤ MAX_WORK := by
+  unfold budgeted effective
+  split
+  · rename_i hc
+    exact ⟨fun _ => by omega, fun _ => rfl⟩
+  · rename_i hc
+    constructor
+    · intro hh
+      cases hh
+    · intro hh
+      exfalso
+      apply hc
+      omega
+
+/-- Zero allows no positive debit. -/
+theorem zero_budget_fails (cost : Nat) (h : 0 < cost) : budgeted cost 0 = Walk.workLimit := by
+  unfold budgeted
+  split
+  · rename_i hc
+    exfalso
+    unfold effective at hc
+    omega
+  · rfl
+
+/-- A larger request never turns success into failure and a smaller one never the reverse. -/
+theorem budget_monotone (cost b1 b2 : Nat) (h : b1 ≤ b2) :
+    budgeted cost b1 = Walk.ok → budgeted cost b2 = Walk.ok := by
+  intro h1
+  have h2 := (budget_exact cost b1).1 h1
+  exact (budget_exact cost b2).2 ⟨by omega, h2.2⟩
+
+/-- A cost above the ceiling fails at every request, so no request relaxes the bound. -/
+theorem over_ceiling_always_fails (cost b : Nat) (h : MAX_WORK < cost) :
+    budgeted cost b = Walk.workLimit := by
+  unfold budgeted
+  split
+  · rename_i hc
+    exfalso
+    unfold effective at hc
+    omega
+  · rfl
+
+/-- Retained outline ownership is independent of the source's lifetime. -/
+structure Held where
+  live : Bool
+  rows : List Row
+
+def closeSource (h : Held) : Held := { h with live := false }
+def releaseRows (h : Held) : Held := { h with rows := [] }
+
+theorem close_keeps_rows (h : Held) : (closeSource h).rows = h.rows := rfl
+
+theorem release_keeps_source (h : Held) : (releaseRows h).live = h.live := rfl
+
+theorem release_idempotent (h : Held) : releaseRows (releaseRows h) = releaseRows h := rfl
 
 end Pdf

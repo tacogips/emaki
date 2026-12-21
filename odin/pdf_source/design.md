@@ -308,3 +308,35 @@ mise exec -- odin build odin/pdf_source/replay -vet -vet-packages:main -out:.rav
 .raven/pdf-replay .raven/pdf-*_run.itf.json
 RAVEN_RUNNER=odin/pdf_source/replay mise exec -- .raven/raven quint test odin/pdf_source/pdf.qnt safe 100 60 12345
 ```
+
+## Read-only outlines
+
+`outline(source, work_budget, allocator)` and `outline_bytes(bytes, work_budget, allocator)`
+read a document outline through the public `outline` operation of the vendored odin-pdf
+package. `Outline_Result`, `Outline_Item` and `release_outline` are aliases and a delegation,
+so a caller that imports only this package owns, reads and releases the rows.
+
+* Boundary. Row, title byte, depth and work bounds, destination resolution and UTF-8 titles are
+  upstream policy and are neither repeated nor relaxed here. The caller decides whether a
+  rejected file is an ordinary miss, the fallback, the heading mapping and the budget.
+* Source path. A by-value document borrow (`State.outline_doc`) is taken at open, before
+  publication, so the walk never copies the document field that lazy PDFKit creation writes.
+  The walk holds `cg_mu` for its whole duration and unlocks on every exit; no other lock is
+  taken. It never closes the borrow, touches PDFKit or retains a native reference. A zero or
+  cleared Source is `Invalid_Document` at any budget.
+* Bytes path. Direct `open_bytes` (unlocked encrypted admitted, text disabled), deferred close:
+  no Source, page metadata scan or PDFKit. Open failures precede the budget.
+* Budget. `OUTLINE_UNLIMITED` (maximum u64) is passed unchanged, the upstream clamp alone
+  sets the default. Callers may lower the budget, to zero; each call starts fresh.
+* Statuses. Load: Invalid to `Invalid_Document`, Encrypted to `Locked`, No_Memory to
+  `Backend`. Walk: Ok, Invalid to `Invalid_Document`, No_Memory to `Out_Of_Memory`, and
+  `Overflow`, `Entry_Limit`, `Byte_Limit`, `Work_Limit` each distinct. Every failure is a zero
+  owner and no failure becomes an empty success.
+* Ownership. Rows and scratch use the supplied allocator, independent of Source storage. The
+  allocator must be thread safe when shared, must not re-enter the locked Source and must live
+  until release. Results survive overwritten bytes, later calls and close.
+* Verification. `outline_test.odin` (fixed rows, no outline, budgets, rejections, status
+  tables, allocation sweep, concurrency), the `Pdf.lean` outline contract and the `outline_*`
+  runs, `outlineCall` and `releaseOutline` in `pdf.qnt` replayed by `replay/main.odin`, whose
+  `controls.py` corrupts outline expectations. Modelled fixtures cannot produce Overflow,
+  Entry_Limit, Byte_Limit or Backend; those are covered by the mapping table test and Lean.

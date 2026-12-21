@@ -95,8 +95,24 @@ Held :: struct {
 	counting: ^Counting,
 }
 
+// The retained outline owner of the real package, with the allocator that produced it.
+Held_Outline :: struct {
+	held:     bool,
+	fx:       int,
+	path:     string, // static literal
+	result:   pdf.Outline_Result,
+	counting: ^Counting,
+}
+
 State :: struct {
 	started: bool,
+	// Outline inputs recorded from the row, sticky like the model's, and observations.
+	opath:   string, // static literal
+	ofx:     int,
+	obud:    string, // static literal
+	ofail:   int,
+	orows:   int,
+	ol:      Held_Outline,
 	op:      string, // static literal
 	// Inputs recorded from the action rows.
 	fixture: int,
@@ -141,10 +157,32 @@ release_held :: proc(h: ^Held) -> bool {
 	return balanced
 }
 
+// Releases the retained outline twice (the second call must be a no-op); false when the
+// allocator reports leftover blocks or the owner is not cleared.
+release_outline_held :: proc(h: ^Held_Outline) -> bool {
+	balanced := true
+	pdf.release_outline(&h.result)
+	pdf.release_outline(&h.result)
+	if h.result.items != nil || h.result.allocator.procedure != nil {
+		fmt.eprintln("a released outline owner was not cleared")
+		balanced = false
+	}
+	if h.counting != nil {
+		if h.counting.live != 0 {
+			fmt.eprintln("a released outline left", h.counting.live, "allocations behind")
+			balanced = false
+		}
+		free(h.counting)
+	}
+	h^ = {}
+	return balanced
+}
+
 destroy_state :: proc(s: ^State) {
 	for i in 0 ..< SLOTS {
 		release_held(&s.slots[i])
 	}
+	release_outline_held(&s.ol)
 	pdf.close(&s.source)
 	page.cancel_token_release(&s.tok)
 	s^ = {}
@@ -181,6 +219,10 @@ fixture_bytes :: proc(id: int) -> []u8 {
 		return fixture.multi_page([]string{"Lean", "Second"}, 2)
 	case 1:
 		return fixture.images(.Repeated, 0, [4]int{0, 0, 300, 200}, false)
+	case 3:
+		return fixture.outlined()
+	case 4:
+		return fixture.encrypted(true)
 	}
 	junk := make([]u8, 16)
 	for i in 0 ..< len(junk) {
@@ -274,6 +316,7 @@ init :: proc(s: ^State, row: q.Row) -> bool {
 	s.open_fx = -1
 	set_inputs(s, -1, -1, -1, "none")
 	s.result = "none"
+	s.opath, s.ofx, s.obud, s.ofail, s.orows = "none", -1, "none", 0, 0
 	return true
 }
 
@@ -282,8 +325,8 @@ act_open :: proc(s: ^State, row: q.Row) -> bool {
 	if !s.started || !rok || s.source.state != nil {
 		return false
 	}
-	id, iok := get_int(rs, "fixture", 0, 1)
-	if !iok {
+	id, iok := get_int(rs, "fixture", 0, 3)
+	if !iok || id == 2 {
 		return false
 	}
 	data := fixture_bytes(id)
@@ -582,6 +625,207 @@ act_cancel :: proc(s: ^State, row: q.Row) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------
+// Outlines
+
+// Model budget names to the real per-call work request.
+budget_of :: proc(name: string) -> (budget: u64, literal: string, ok: bool) {
+	switch name {
+	case "zero":
+		return 0, "zero", true
+	case "low":
+		return 1, "low", true
+	case "default":
+		return 64_000_000, "default", true
+	case "max":
+		return max(u64), "max", true
+	}
+	fmt.eprintln("malformed budget", name)
+	return 0, "", false
+}
+
+status_name :: proc(s: pdf.Outline_Status) -> string {
+	switch s {
+	case .Ok:
+		return "ok"
+	case .Invalid_Document:
+		return "invalid_document"
+	case .Locked:
+		return "locked"
+	case .Backend:
+		return "backend"
+	case .Out_Of_Memory:
+		return "oom"
+	case .Overflow:
+		return "overflow"
+	case .Entry_Limit:
+		return "entry_limit"
+	case .Byte_Limit:
+		return "byte_limit"
+	case .Work_Limit:
+		return "work_limit"
+	}
+	return "unknown"
+}
+
+// Rows of the populated fixture compared with fixed expectations, outside the model: stable
+// order, exact UTF-8 titles, depth, one-based pages and the unresolved row.
+check_rows :: proc(fx: int, items: []pdf.Outline_Item) -> bool {
+	for item in items {
+		if len(item.title) == 0 || item.has_page != (item.page != 0) {
+			fmt.eprintln("an outline row is malformed")
+			return false
+		}
+	}
+	if fx != 3 {
+		return len(items) == 0
+	}
+	expected := fixture.OUTLINED_ROWS
+	if len(items) != len(expected) {
+		fmt.eprintln("outline row count", len(items))
+		return false
+	}
+	for want, i in expected {
+		got := items[i]
+		if got.title != want.title || got.depth != want.depth || got.page != want.page || got.has_page != (want.page != 0) {
+			fmt.eprintln("outline row", i, "differs from the fixture")
+			return false
+		}
+	}
+	return true
+}
+
+// Observed facts of a row list: count, unresolved rows, deepest depth, sum of resolved pages,
+// first title and the UTF-8 length of the second title.
+outline_facts :: proc(items: []pdf.Outline_Item) -> (n, unres, depth, psum, len1: int, first: string) {
+	n = len(items)
+	for item in items {
+		if !item.has_page {
+			unres += 1
+		} else {
+			psum += int(item.page)
+		}
+		depth = max(depth, int(item.depth))
+	}
+	if n > 0 {
+		first = items[0].title
+	}
+	if n > 1 {
+		len1 = len(items[1].title)
+	}
+	return
+}
+
+act_outline :: proc(s: ^State, row: q.Row) -> bool {
+	rs, rok := sub(row, "s")
+	if !s.started || !rok || s.ol.held {
+		return false
+	}
+	path, pok := get_str(rs, "opath")
+	fx, fok := get_int(rs, "ofx", -1, 4)
+	bud_name, bok := get_str(rs, "obud")
+	fail, lok := get_int(rs, "ofail", 0, 1)
+	if !pok || !fok || !bok || !lok || (path != "source" && path != "bytes") {
+		return false
+	}
+	budget, bud_lit, budok := budget_of(bud_name)
+	if !budok {
+		return false
+	}
+	path_lit := "source" if path == "source" else "bytes"
+	counting := new(Counting)
+	allocator := counting_make(counting, fail)
+	r: pdf.Outline_Result
+	status: pdf.Outline_Status
+	if path_lit == "source" {
+		// The model reads the fixture of the handle, also after close and before any open.
+		if fx != s.open_fx {
+			free(counting)
+			return false
+		}
+		r, status = pdf.outline(s.source, budget, allocator)
+	} else {
+		if fx < 0 {
+			free(counting)
+			return false
+		}
+		data := fixture_bytes(fx)
+		defer delete(data)
+		r, status = pdf.outline_bytes(data, budget, allocator)
+		// The result must not depend on the caller's storage after return.
+		for i in 0 ..< len(data) {
+			data[i] = 0xAA
+		}
+	}
+	s.op = "outline"
+	set_inputs(s, s.open_fx, -1, -1, "none")
+	s.opath, s.ofx, s.obud, s.ofail = path_lit, fx, bud_lit, fail
+	s.result = status_name(status)
+	s.orows = 0
+	if status != .Ok {
+		// A failure is a zero owner with nothing left behind.
+		balanced := r.items == nil && r.allocator.procedure == nil && counting.live == 0
+		if !balanced {
+			fmt.eprintln("a failed outline published or leaked", status, counting.live)
+		}
+		pdf.release_outline(&r)
+		free(counting)
+		return balanced
+	}
+	if !check_rows(fx, r.items) {
+		pdf.release_outline(&r)
+		free(counting)
+		return false
+	}
+	s.orows = len(r.items)
+	if len(r.items) == 0 {
+		// No outline is an empty success that owns nothing.
+		balanced := r.items == nil && counting.live == 0
+		pdf.release_outline(&r)
+		free(counting)
+		return balanced
+	}
+	s.ol = Held_Outline {
+		held     = true,
+		fx       = fx,
+		path     = path_lit,
+		result   = r,
+		counting = counting,
+	}
+	return true
+}
+
+act_release_outline :: proc(s: ^State, row: q.Row) -> bool {
+	if !s.started || !s.ol.held {
+		return false
+	}
+	ok := release_outline_held(&s.ol)
+	s.op = "release_outline"
+	set_inputs(s, s.open_fx, -1, -1, "none")
+	s.result = "ok"
+	return ok
+}
+
+// Compares the retained owner with the row, re-reading the real rows now: after close, after
+// later calls and after the input bytes were overwritten.
+outline_matches :: proc(row: q.Row, name: string, h: ^Held_Outline) -> bool {
+	r, ok := sub(row, name)
+	if !ok {
+		fmt.eprintln("missing outline record", name)
+		return false
+	}
+	n, unres, depth, psum, len1 := 0, 0, 0, 0, 0
+	first, path, fx := "", "none", -1
+	if h.held {
+		if !check_rows(h.fx, h.result.items) {
+			return false
+		}
+		n, unres, depth, psum, len1, first = outline_facts(h.result.items)
+		path, fx = h.path, h.fx
+	}
+	return bool_is(r, "held", h.held) && field_is(r, "fx", i64(fx)) && str_is(r, "path", path) && field_is(r, "n", i64(n)) && field_is(r, "unres", i64(unres)) && field_is(r, "depth", i64(depth)) && field_is(r, "psum", i64(psum)) && str_is(r, "first", first) && field_is(r, "len1", i64(len1))
+}
+
+// ---------------------------------------------------------------------------------------
 // Comparison
 
 field_is :: proc(r: q.Row, name: string, actual: i64) -> bool {
@@ -673,6 +917,8 @@ matches :: proc(s: ^State, row: q.Row) -> bool {
 	if !field_is(rs, "pages", i64(pages)) || !field_is(rs, "tok", i64(tok_n)) {return false}
 	if !bool_is(rs, "tokCancelled", page.cancel_token_is_cancelled(s.tok)) {return false}
 	if !slot_matches(rs, "l0", &s.slots[0]) || !slot_matches(rs, "l1", &s.slots[1]) {return false}
+	if !str_is(rs, "opath", s.opath) || !field_is(rs, "ofx", i64(s.ofx)) || !str_is(rs, "obud", s.obud) || !field_is(rs, "ofail", i64(s.ofail)) || !field_is(rs, "orows", i64(s.orows)) {return false}
+	if !outline_matches(rs, "ol", &s.ol) {return false}
 	if !str_is(rs, "result", s.result) || !field_is(rs, "bw", i64(s.bw)) || !field_is(rs, "bh", i64(s.bh)) || !field_is(rs, "plen", i64(s.plen)) {return false}
 	return true
 }
@@ -692,6 +938,8 @@ run :: proc() -> int {
 			"render" = act_render,
 			"new_token" = act_new_token,
 			"cancel" = act_cancel,
+			"outline" = act_outline,
+			"release_outline" = act_release_outline,
 		},
 		matches = matches,
 	}

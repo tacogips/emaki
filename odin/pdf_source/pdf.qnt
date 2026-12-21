@@ -28,6 +28,19 @@ module pdf {
     txt: str
   }
 
+  // The retained outline owner. One slot, independent of the source lifetime.
+  type Out = {
+    held: bool,
+    fx: int,
+    path: str,
+    n: int,
+    unres: int,
+    depth: int,
+    psum: int,
+    first: str,
+    len1: int
+  }
+
   type St = {
     fixture: int,
     page: int,
@@ -47,7 +60,17 @@ module pdf {
     result: str,
     bw: int,
     bh: int,
-    plen: int
+    plen: int,
+    // Outline inputs and observations. They are sticky: only the outline action rewrites
+    // them, exactly as in the replay runner. opath is "none", "source" or "bytes"; ofx is the
+    // fixture read (for the source path, the fixture of the handle); obud is "zero", "low",
+    // "default" or "max"; ofail is 1 when the first allocation of the call is refused.
+    opath: str,
+    ofx: int,
+    obud: str,
+    ofail: int,
+    orows: int,
+    ol: Out
   }
 
   var op: str
@@ -55,6 +78,9 @@ module pdf {
   var p: St
 
   pure val E: Slot = { held: false, gen: 0, fx: -1, pg: -1, kind: "none", n: 0, txt: "" }
+
+  pure val OE: Out = { held: false, fx: -1, path: "none", n: 0, unres: 0, depth: 0, psum: 0,
+    first: "", len1: 0 }
 
   pure val S0: St = {
     fixture: -1,
@@ -75,12 +101,27 @@ module pdf {
     result: "none",
     bw: 0,
     bh: 0,
-    plen: 0
+    plen: 0,
+    opath: "none",
+    ofx: -1,
+    obud: "none",
+    ofail: 0,
+    orows: 0,
+    ol: OE
   }
 
   // ---- Fixture facts ---------------------------------------------------------
 
-  pure def pagesOf(fx: int): int = if (fx == 0) 2 else 1
+  // Fixture 3 is a two-page document with a four-row outline: Intro (page 1), its Unicode
+  // child at depth 1 (page 2), Second (page 2) and an unresolved sibling. Its pages carry
+  // neither text nor images. Fixture 4 stands for locked encrypted bytes (bytes path only).
+  pure def pagesOf(fx: int): int = if (fx == 0 or fx == 3) 2 else 1
+  pure def outN(fx: int): int = if (fx == 3) 4 else 0
+  pure def outUnres(fx: int): int = if (fx == 3) 1 else 0
+  pure def outDepth(fx: int): int = if (fx == 3) 1 else 0
+  pure def outPsum(fx: int): int = if (fx == 3) 5 else 0
+  pure def outFirst(fx: int): str = if (fx == 3) "Intro" else ""
+  pure def outLen1(fx: int): int = if (fx == 3) 15 else 0
   pure def blocksOf(fx: int, pg: int): int = if (fx == 0) 1 else 0
   pure def imagesOf(fx: int, pg: int): int = if (fx == 1) 3 else 0
   pure def textOf(fx: int, pg: int): str =
@@ -143,8 +184,8 @@ module pdf {
   action openOk(fx: int): bool = all {
     not(s.live),
     s.gen < MAX_GEN,
-    fx == 0 or fx == 1,
-    act("open", { ...s, fixture: fx, page: -1, w: 0, h: 0, cancel: false, slot: -1, fail: "none",
+    fx == 0 or fx == 1 or fx == 3,
+    act("open",{ ...s, fixture: fx, page: -1, w: 0, h: 0, cancel: false, slot: -1, fail: "none",
       live: true, gen: s.gen + 1, openFx: fx, pages: pagesOf(fx), result: "ok",
       bw: 0, bh: 0, plen: 0 }),
   }
@@ -221,9 +262,65 @@ module pdf {
       plen: if (renderOutcome(s, pg, w, h, ut, fl) == "ok") w * h * 4 else 0 }),
   }
 
+  // ---- Outlines ------------------------------------------------------------------------
+
+  // The stage before the walk: a cleared or zero Source, bytes that are not a PDF and locked
+  // bytes are rejected before any budget or allocation matters.
+  pure def admitted(x: St, path: str, fx: int): bool =
+    not((path == "source" and not(x.live)) or (path == "bytes" and (fx == 2 or fx == 4)))
+
+  pure def outlineOutcome(x: St, path: str, fx: int, bud: str, fl: int): str =
+    if (path == "source" and not(x.live)) "invalid_document"
+    else if (path == "bytes" and fx == 2) "invalid_document"
+    else if (path == "bytes" and fx == 4) "locked"
+    else if (bud == "zero" or bud == "low") "work_limit"
+    else if (fl == 1) "oom"
+    else "ok"
+
+  // The source path reads the fixture of the handle (its last open, also after close); the
+  // bytes path reads any fixture: 0, 1 and 3 are PDFs, 2 is not a PDF and 4 is locked.
+  // Zero and low budgets are exercised on the populated fixture, whose walk certainly needs
+  // more than the low budget, and on every rejected input, where they must not matter.
+  // A refused first allocation is exercised on the populated fixture, where the walk allocates.
+  action outlineCall(path: str, fx0: int, bud: str, fl: int): bool = {
+    val fx = if (path == "source") s.openFx else fx0
+    val out = outlineOutcome(s, path, fx, bud, fl)
+    all {
+      not(s.ol.held),
+      path == "source" or path == "bytes",
+      path == "bytes" implies (fx >= 0 and fx <= 4),
+      Set("zero", "low", "default", "max").contains(bud),
+      (bud == "zero" or bud == "low") implies (not(admitted(s, path, fx)) or fx == 3),
+      fl == 0 or fl == 1,
+      (fl == 1) implies (admitted(s, path, fx) and fx == 3 and (bud == "default" or bud == "max")),
+      act("outline", {
+        ...s, fixture: s.openFx, page: -1, w: 0, h: 0, cancel: false, slot: -1, fail: "none",
+        bw: 0, bh: 0, plen: 0,
+        opath: path, ofx: fx, obud: bud, ofail: fl, result: out,
+        orows: if (out == "ok") outN(fx) else 0,
+        ol: if (out == "ok" and outN(fx) > 0)
+          { held: true, fx: fx, path: path, n: outN(fx), unres: outUnres(fx),
+            depth: outDepth(fx), psum: outPsum(fx), first: outFirst(fx), len1: outLen1(fx) }
+        else s.ol }),
+    }
+  }
+
+  // Releasing the owner is independent of the source and of any input bytes.
+  action releaseOutline: bool = all {
+    s.ol.held,
+    act("release_outline", { ...s, fixture: s.openFx, page: -1, w: 0, h: 0, cancel: false,
+      slot: -1, fail: "none", bw: 0, bh: 0, plen: 0, result: "ok", ol: OE }),
+  }
+
   action step: bool = any {
-    nondet fx = 0.to(1).oneOf()
+    nondet fx = Set(0, 1, 3).oneOf()
     openOk(fx),
+    nondet path = Set("source", "bytes").oneOf()
+    nondet fx = 0.to(4).oneOf()
+    nondet bud = Set("zero", "low", "default", "max").oneOf()
+    nondet fl = 0.to(1).oneOf()
+    outlineCall(path, fx, bud, fl),
+    releaseOutline,
     openFail,
     close,
     nondet sl = 0.to(1).oneOf()
@@ -253,7 +350,7 @@ module pdf {
     sl.held implies and {
       sl.gen >= 1,
       sl.gen <= x.gen,
-      sl.fx == 0 or sl.fx == 1,
+      sl.fx == 0 or sl.fx == 1 or sl.fx == 3,
       sl.pg >= 0,
       sl.pg <= pagesOf(sl.fx),
       sl.kind == "text" or sl.kind == "images",
@@ -274,7 +371,7 @@ module pdf {
     s.live implies and {
       s.gen >= 1,
       s.gen <= MAX_GEN,
-      s.openFx == 0 or s.openFx == 1,
+      s.openFx == 0 or s.openFx == 1 or s.openFx == 3,
       s.pages == pagesOf(s.openFx),
     },
     (not(s.live)) implies (s.pages == 0),
@@ -290,6 +387,39 @@ module pdf {
     (op != "render" or s.result != "ok") implies (s.bw == 0 and s.bh == 0 and s.plen == 0),
     // Resource errors publish no owned result: oom never installs a lease or a bitmap.
     (s.result == "oom") implies (s.bw == 0 and s.plen == 0),
+  }
+
+  // The retained outline is exactly the populated fixture's facts or nothing; it is never
+  // tied to a live source or to input bytes.
+  def outSafe: bool = and {
+    s.ol.held implies and {
+      s.ol.fx == 3,
+      s.ol.path == "source" or s.ol.path == "bytes",
+      s.ol.n == outN(3),
+      s.ol.unres == outUnres(3),
+      s.ol.depth == outDepth(3),
+      s.ol.psum == outPsum(3),
+      s.ol.first == outFirst(3),
+      s.ol.len1 == outLen1(3),
+    },
+    (not(s.ol.held)) implies (s.ol == OE),
+    s.orows == 0 or s.orows == outN(3),
+    Set("none", "source", "bytes").contains(s.opath),
+    Set("none", "zero", "low", "default", "max").contains(s.obud),
+    s.ofail == 0 or s.ofail == 1,
+    s.ofx >= -1 and s.ofx <= 4,
+    // Only a successful outline reports rows, exactly those of its fixture.
+    (op == "outline" and s.result == "ok") implies (s.orows == outN(s.ofx)),
+    (op == "outline" and s.result != "ok") implies (s.orows == 0),
+    // Rejections keep their class whatever the budget, before any allocation matters.
+    (op == "outline" and not(admitted(p, s.opath, s.ofx))) implies
+      (s.result == "invalid_document" or s.result == "locked"),
+    (op == "outline" and s.result == "locked") implies (s.opath == "bytes" and s.ofx == 4),
+    // Budget failures are work limits, never empty successes.
+    (op == "outline" and admitted(p, s.opath, s.ofx) and (s.obud == "zero" or s.obud == "low")) implies
+      (s.result == "work_limit" and s.orows == 0),
+    (op == "outline" and s.result == "oom") implies (s.ofail == 1 and s.orows == 0),
+    (op == "outline" and s.result == "ok") implies (s.ofail == 0),
   }
 
   // ---- Transition checks against the prior state --------------------------------------
@@ -337,6 +467,23 @@ module pdf {
     // Operations other than acquire and release leave both slots alone.
     (op != "release" and op != "acquire_text" and op != "acquire_images") implies
       (s.l0 == p.l0 and s.l1 == p.l1),
+    // The outline owner changes only by a successful outline into an empty slot and by its
+    // own release; the source lifecycle, the leases and the token are untouched by both, and
+    // a failure installs nothing.
+    (op != "outline" and op != "release_outline") implies (s.ol == p.ol),
+    (op == "outline") implies and {
+      not(p.ol.held),
+      (s.orows == 0) implies (s.ol == p.ol),
+      (s.orows > 0) implies (s.ol.held and s.result == "ok"),
+      s.live == p.live and s.gen == p.gen and s.openFx == p.openFx and s.pages == p.pages,
+      s.tok == p.tok and s.tokCancelled == p.tokCancelled,
+      s.l0 == p.l0 and s.l1 == p.l1,
+    },
+    (op == "release_outline") implies and {
+      p.ol.held,
+      s.ol == OE,
+      s.live == p.live and s.gen == p.gen and s.openFx == p.openFx,
+    },
     // Cancellation is monotone per token and precedes every other render outcome.
     (s.tok == p.tok and p.tokCancelled) implies s.tokCancelled,
     (op == "cancel") implies (s.tokCancelled and s.tok == p.tok),
@@ -351,7 +498,7 @@ module pdf {
     },
   }
 
-  val safe = stateSafe and transSafe
+  val safe = stateSafe and outSafe and transSafe
 
   // ---- Fixed runs with explicit expected states ----------------------------------------
 
@@ -421,4 +568,63 @@ module pdf {
     .then(close)
     .then(openFail)
     .expect(safe and not(s.live) and s.gen == 1 and s.l0.held and s.l1.held and s.result == "invalid_document")
+
+  // A refused allocation and a low budget publish nothing and are followed by a success on the
+  // same source; the retained owner then survives close and a later cleared-source rejection.
+  run outline_retry_run = init
+    .then(openOk(3))
+    .then(outlineCall("source", 3, "low", 0))
+    .expect(safe and s.result == "work_limit" and s.orows == 0 and not(s.ol.held) and s.live)
+    .then(outlineCall("source", 3, "zero", 0))
+    .expect(safe and s.result == "work_limit" and s.orows == 0 and not(s.ol.held))
+    .then(outlineCall("source", 3, "default", 1))
+    .expect(safe and s.result == "oom" and s.orows == 0 and not(s.ol.held) and s.ofail == 1)
+    .then(outlineCall("source", 3, "max", 0))
+    .expect(safe and s.result == "ok" and s.orows == 4 and s.ol.held and s.ol.unres == 1
+      and s.ol.depth == 1 and s.ol.psum == 5 and s.ol.first == "Intro" and s.ol.len1 == 15
+      and s.ol.path == "source" and s.live and s.gen == 1 and s.pages == 2)
+    .then(close)
+    .expect(safe and not(s.live) and s.ol.held and s.ol.n == 4)
+    .then(releaseOutline)
+    .expect(safe and not(s.ol.held) and s.ol == OE and s.result == "ok")
+    .then(outlineCall("source", 3, "zero", 0))
+    .expect(safe and s.result == "invalid_document" and s.orows == 0 and not(s.ol.held))
+
+  // Bytes need no source: rejections keep their class at every budget, no outline is an
+  // empty success, and the owner is independent of any source generation.
+  run outline_bytes_run = init
+    .then(outlineCall("bytes", 2, "zero", 0))
+    .expect(safe and s.result == "invalid_document" and s.orows == 0 and s.gen == 0 and not(s.live))
+    .then(outlineCall("bytes", 4, "zero", 0))
+    .expect(safe and s.result == "locked" and s.orows == 0)
+    .then(outlineCall("bytes", 4, "max", 0))
+    .expect(safe and s.result == "locked")
+    .then(outlineCall("bytes", 0, "default", 0))
+    .expect(safe and s.result == "ok" and s.orows == 0 and not(s.ol.held))
+    .then(outlineCall("bytes", 3, "low", 0))
+    .expect(safe and s.result == "work_limit" and not(s.ol.held))
+    .then(outlineCall("bytes", 3, "max", 1))
+    .expect(safe and s.result == "oom" and not(s.ol.held))
+    .then(outlineCall("bytes", 3, "default", 0))
+    .expect(safe and s.result == "ok" and s.orows == 4 and s.ol.held and s.ol.path == "bytes"
+      and s.gen == 0 and not(s.live))
+    .then(openOk(0))
+    .expect(safe and s.live and s.ol.held and s.ol.n == 4)
+    .then(releaseOutline)
+    .expect(safe and not(s.ol.held) and s.live and s.pages == 2)
+    .then(outlineCall("source", 0, "default", 0))
+    .expect(safe and s.result == "ok" and s.orows == 0 and not(s.ol.held) and s.ofx == 0)
+
+  // Outlines coexist with leases and rendering without disturbing them.
+  run outline_coexists_run = init
+    .then(openOk(3))
+    .then(acquireImages(0, 0, "none"))
+    .then(outlineCall("source", 3, "default", 0))
+    .expect(safe and s.result == "ok" and s.ol.held and s.l0.held and s.l0.kind == "images")
+    .then(render(1, 40, 30, false, "none"))
+    .expect(safe and s.result == "ok" and s.plen == 4800 and s.ol.held)
+    .then(releaseOutline)
+    .then(close)
+    .then(outlineCall("bytes", 3, "max", 0))
+    .expect(safe and s.result == "ok" and s.ol.held and s.l0.held and not(s.live))
 }
