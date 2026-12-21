@@ -450,12 +450,48 @@ def raven_dir(checkout, scratch):
         (target_info.st_dev, target_info.st_ino) != (admitted_info.st_dev, admitted_info.st_ino)):
         raise ValueError('Raven destination changed during lookup')
     return target
+def system_temp_roots():
+    # Never derive these from TMPDIR: the runner overrides it with private scratch.
+    names=['/tmp','/var/tmp','/usr/tmp','/dev/shm','/private/tmp','/private/var/tmp']
+    for key in ('CS_DARWIN_USER_TEMP_DIR','CS_DARWIN_USER_CACHE_DIR'):
+        try:
+            names.append(os.confstr(key))
+        except (AttributeError,ValueError,OSError):
+            pass
+    roots=set()
+    for name in names:
+        if name:
+            roots.add(Path(name).resolve())
+    return roots
+def reject_system_temp(path, checkout):
+    resolved=Path(os.path.abspath(str(path))).resolve()
+    if resolved == checkout or checkout in resolved.parents:
+        return
+    parts=resolved.parts
+    if len(parts) >= 7 and parts[1:4] == ('private','var','folders') and parts[6] in ('T','C'):
+        raise ValueError('system temporary storage is not allowed')
+    for root in system_temp_roots():
+        if resolved == root or root in resolved.parents:
+            raise ValueError('system temporary storage is not allowed')
 try:
     scratch_value=os.environ.get('TMPDIR','')
     checkout=Path.cwd().resolve()
     build_root=Path(os.environ.get('ODIN_BUILD_ROOT') or Path.home()/'.builds'/'odin').expanduser().resolve()
     if build_root == Path.home().resolve() or build_root == checkout or checkout in build_root.parents:
         raise ValueError('unsafe Odin build root')
+    reject_system_temp(build_root, checkout)
+    if os.environ.get('RIELA_VERIFICATION_DIR'):
+        reject_system_temp(os.environ['RIELA_VERIFICATION_DIR'], checkout)
+    if scratch_value and os.path.isabs(scratch_value):
+        # Before any directory is created, even under a valid build root. The leaf is
+        # not resolved here (no lstat before the Raven absence snapshot); it is checked
+        # again after the snapshot below.
+        reject_system_temp(Path(scratch_value).parent, checkout)
+    if os.path.lexists(checkout/'.raven'):
+        try:
+            reject_system_temp(checkout/'.raven', checkout)
+        except OSError:
+            pass
     build_name=checkout.name+'-'+hashlib.sha256(os.fsencode(checkout)).hexdigest()[:12]
     odin_parent=build_root/build_name
     archive_value=os.environ.get('RIELA_VERIFICATION_DIR','')
@@ -494,15 +530,23 @@ try:
     raven_identity=os.lstat(raven_path) if needs_raven and os.path.lexists(raven_path) else None
     admitted=inspect_raven(checkout) if raven_identity is not None else None
     admitted_identity=os.stat(admitted) if admitted is not None else None
+    if admitted is not None:
+        reject_system_temp(admitted, checkout)
     if scratch_value:
         scratch=Path(scratch_value)
         if (not scratch.is_absolute() or scratch != Path(os.path.abspath(str(scratch))) or
             scratch.parent not in (odin_parent, admitted) or not scratch.name.startswith('run.')):
+            if scratch.is_absolute():
+                # Report system temporary storage precisely; only reached on rejection.
+                reject_system_temp(scratch, checkout)
             raise ValueError('TMPDIR must be a runner run directory')
         if (scratch == checkout or checkout in scratch.parents or scratch in checkout.parents) and scratch.parent != admitted:
             raise ValueError('TMPDIR overlaps checkout')
+        # Checked after the Raven absence snapshot so late links are still detected.
+        reject_system_temp(scratch.parent, checkout)
         private_dir(scratch.parent, private=False)
         if os.path.lexists(scratch):
+            reject_system_temp(scratch, checkout)
             private_dir(scratch)
     probe_run=None
     if admitted is not None:

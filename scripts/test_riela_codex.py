@@ -2740,6 +2740,104 @@ class ScratchAdmissionProbe(unittest.TestCase):
             self.assertFalse((parent / 'scratch').exists())
             self.assertEqual(before, sorted(str(p.relative_to(job)) for p in job.rglob('*')))
 
+    def run_guarded_verifier(self, checkout, env):
+        # An audit hook aborts before any directory could be created in real system temp.
+        wrapper = '''import os, sys
+roots = [os.path.realpath(p) for p in ('/tmp', '/var/tmp', '/private/tmp', '/private/var/tmp')]
+try:
+    roots.append(os.path.realpath(os.confstr('CS_DARWIN_USER_TEMP_DIR')))
+except (AttributeError, ValueError, OSError):
+    pass
+def hook(event, args):
+    if event in ('os.mkdir', 'os.rename', 'os.symlink'):
+        path = os.path.realpath(os.fsdecode(args[0]))
+        if any(path == r or path.startswith(r + os.sep) for r in roots):
+            os._exit(97)
+sys.addaudithook(hook)
+exec(sys.argv.pop(1))
+'''
+        return subprocess.run(
+            [sys.executable, '-c', wrapper, VERIFY, str(checkout / 'base'), 'null',
+             sys.executable, '-c', 'raise SystemExit(99)'],
+            cwd=checkout, env=env, text=True, stdout=subprocess.PIPE).stdout
+
+    def test_probe_rejects_system_temp_storage_before_creation(self):
+        checkout = self.root / 'systemp-checkout'
+        checkout.mkdir()
+        (checkout / '.raven').mkdir(mode=0o700)
+        alias = self.root / 'systemp-alias'
+        alias.symlink_to('/tmp', target_is_directory=True)
+        name = 'odin-systemp-' + hashlib.sha256(os.fsencode(self.root)).hexdigest()[:12]
+        roots = ['/tmp', '/var/tmp', '/private/tmp', '/private/var/tmp', str(alias)]
+        try:
+            roots.append(os.confstr('CS_DARWIN_USER_TEMP_DIR').rstrip('/'))
+        except (AttributeError, ValueError, OSError):
+            pass
+        parent = checkout.resolve()
+        hashed = checkout.name + '-' + hashlib.sha256(os.fsencode(parent)).hexdigest()[:12]
+        for index, root in enumerate(roots):
+            for mode in ('root', 'tmpdir', 'archive'):
+                env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / 'empty-config'))
+                for key in ('TMPDIR', 'RIELA_VERIFICATION_DIR', 'RAVEN_BUILD_ROOT'):
+                    env.pop(key, None)
+                candidate = Path(root) / (name + str(index))
+                if mode == 'root':
+                    env['ODIN_BUILD_ROOT'] = str(candidate)
+                else:
+                    env['ODIN_BUILD_ROOT'] = str(self.root / 'systemp-build')
+                    if mode == 'tmpdir':
+                        env['TMPDIR'] = str(candidate / hashed / 'run.caller')
+                    else:
+                        env['TMPDIR'] = str(self.root / 'systemp-build' / hashed / 'run.caller')
+                        env['RIELA_VERIFICATION_DIR'] = str(candidate / 'verification')
+                result = self.run_guarded_verifier(checkout, env)
+                verdict = json.loads(result)
+                self.assertEqual(verdict['exitCode'], 127, (root, mode, result))
+                self.assertIn('system temporary storage', verdict['error'], (root, mode))
+                self.assertFalse(os.path.lexists(candidate), (root, mode))
+        self.assertFalse((self.root / 'systemp-build').exists())
+
+    def test_probe_rejects_raven_link_into_system_temp(self):
+        # A dangling .raven link (direct and via a workspace alias) must not admit system temp.
+        name = 'odin-raven-systemp-' + hashlib.sha256(os.fsencode(self.root)).hexdigest()[:12]
+        alias = self.root / 'raven-systemp-alias'
+        alias.symlink_to('/tmp', target_is_directory=True)
+        for index, target in enumerate(('/tmp', '/var/tmp', str(alias))):
+            checkout = self.root / f'raven-systemp-checkout{index}'
+            checkout.mkdir()
+            candidate = Path(target) / (name + str(index))
+            (checkout / '.raven').symlink_to(candidate, target_is_directory=True)
+            env = dict(os.environ, ODIN_BUILD_ROOT=str(self.root / f'raven-systemp-build{index}'),
+                       XDG_CONFIG_HOME=str(self.root / 'empty-config'))
+            for key in ('TMPDIR', 'RIELA_VERIFICATION_DIR', 'RAVEN_BUILD_ROOT'):
+                env.pop(key, None)
+            result = self.run_guarded_verifier(checkout, env)
+            verdict = json.loads(result)
+            self.assertEqual(verdict['exitCode'], 127, (target, result))
+            self.assertIn('system temporary storage', verdict['error'], target)
+            self.assertFalse(os.path.lexists(candidate), target)
+            self.assertFalse((self.root / f'raven-systemp-build{index}').exists(), target)
+
+    def test_probe_system_temp_check_ignores_overridden_tmpdir(self):
+        # TMPDIR names a private run under configured storage that merely contains 'tmp'.
+        checkout = self.root / 'tmpname-checkout'
+        checkout.mkdir()
+        (checkout / '.raven').mkdir(mode=0o700)
+        build = self.root / 'my tmp build'
+        hashed = checkout.name + '-' + hashlib.sha256(os.fsencode(checkout.resolve())).hexdigest()[:12]
+        parent = build / hashed
+        parent.mkdir(parents=True, mode=0o700)
+        run = parent / 'run.tmp caller'
+        run.mkdir(mode=0o700)
+        env = dict(os.environ, ODIN_BUILD_ROOT=str(build), TMPDIR=str(run),
+                   XDG_CONFIG_HOME=str(self.root / 'empty-config'))
+        for key in ('RIELA_VERIFICATION_DIR', 'RAVEN_BUILD_ROOT'):
+            env.pop(key, None)
+        result = subprocess.check_output(
+            [sys.executable, '-c', VERIFY, str(checkout / 'base'), 'null',
+             sys.executable, '-c', 'pass'], cwd=checkout, env=env, text=True)
+        self.assertTrue(json.loads(result)['passed'], result)
+
     def test_missing_build_components_are_private_with_permissive_umask(self):
         checkout = self.root / 'mode-checkout'
         checkout.mkdir()
