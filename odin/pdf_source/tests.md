@@ -47,7 +47,7 @@ All generators are fixed-seed xorshift64 and never read the clock. All PDFs come
 
 ### Two-column lasso tests in `text_test.odin`
 
-The fea363f versions of these tests passed in both `test:pdf-source` configurations at 83 of 83 under page-pdf-r2, with `test:page`, `test:pdf-reader`, `test:pdf-cache` and `test:pdf-viewport`, and received an independent Neon review. They expected one block per line. The current versions expect one block per paragraph and are not yet part of a recorded run. They use the generated `two_columns` page at four rotations and three crops, none, CropBox [30 40 570 760] and CropBox [30 600 320 760].
+The fea363f versions of these tests passed in both `test:pdf-source` configurations at 83 of 83 under page-pdf-r2, with `test:page`, `test:pdf-reader`, `test:pdf-cache` and `test:pdf-viewport`, and received an independent Neon review. They expected one block per line. The current versions expect one block per paragraph and passed in the pdf-paragraphs run at 184fe50 with 102 `pdf_source` tests in both configurations. They use the generated `two_columns` page at four rotations and three crops, none, CropBox [30 40 570 760] and CropBox [30 600 320 760].
 
 | Test | Kind | Independent oracle |
 |---|---|---|
@@ -59,7 +59,7 @@ The two lines of column one merge into one paragraph block, so the expected sent
 
 ### Paragraph tests in `paragraph_test.odin`
 
-These tests are new and not yet part of a recorded run. The pure cases use exact binary inputs. The native cases compare against expectations computed from the content stream coordinates and Helvetica advance widths. They never derive an expected hit from a returned box.
+These tests passed in the pdf-paragraphs run at 184fe50, in the checked and the speed configuration. The pass covers only the cases below. The pure cases use exact binary inputs. The native cases compare against expectations computed from the content stream coordinates and Helvetica advance widths. They never derive an expected hit from a returned box.
 
 | Test | Kind | Independent oracle |
 |---|---|---|

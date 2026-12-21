@@ -4,8 +4,12 @@ This proposal changes the one-block-per-line rule in [design.md](design.md).
 It keeps the reviewed geometry, searchable text without boxes, UTF boundary
 map and lease lifetime. It covers Hayro `extract.rs`, `sample.rs`,
 `backend.rs` and `spike.rs` at `6937479572a8e8fa83aecd514469fa73a44d409d`.
-The acceptance cases below are implemented in [paragraph_test.odin](paragraph_test.odin) and
-are not yet part of a recorded run. Edge contact at the crop boundary is checked only by the
+The acceptance cases below are implemented in [paragraph_test.odin](paragraph_test.odin).
+They passed in the recorded run pdf-paragraphs at 184fe50, with 102 `pdf_source`, 79 `pdf_reader`
+and 32 `pdf_viewport` tests in each of the checked and the speed configuration. The 68 `page`
+tests ran once, in the default configuration. The Lean file `Pdf.lean` passed with 431 declarations and 209 theorems and
+the axiom audit. The log is `.raven/riela-pdf-paragraphs/verification.log`. The pass covers only
+the cases listed here. Edge contact at the crop boundary is checked only by the
 cutoff unit tests, not by a native PDF.
 
 ## Mapping
