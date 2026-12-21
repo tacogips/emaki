@@ -375,3 +375,118 @@ invalid_inputs_are_rejected_without_change :: proc(tt: ^testing.T) {
 	plan_destroy(&p)
 	plan_destroy(&p)
 }
+
+// A line break at the end of the text, or two in a row, leaves an empty line.
+// That line must still own a row whose hit test lands on the byte after the
+// break, so a click below the last text places the caret on it.
+@(test)
+empty_lines_own_rows_and_hits :: proc(tt: ^testing.T) {
+	Case :: struct {
+		text:    string,
+		rows:    int,
+		offsets: [3]uint, // expected hit offset per row, in row order
+	}
+	cases := [?]Case{{"ab\n", 2, {0, 3, 0}}, {"ab\n\ncd", 3, {0, 3, 4}}, {"\n", 2, {0, 1, 0}}}
+	for c in cases {
+		w: Workspace
+		p: Plan
+		testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None)
+		defer workspace_destroy(&w)
+		defer plan_destroy(&p)
+		if !build_text(tt, &p, &w, c.text, test_options(300)) {
+			return
+		}
+		live := view(&p).inputs
+		rows := view(&p).rows
+		testing.expect_value(tt, len(rows), c.rows)
+		if len(rows) != c.rows {
+			continue
+		}
+		for row, index in rows {
+			hit, ok := hit_test(&p, live, Point{0, row.y + row.height / 2})
+			testing.expect(tt, ok)
+			testing.expect_value(tt, hit.row, uint(index))
+			testing.expect_value(tt, hit.position.offset, c.offsets[index])
+		}
+	}
+}
+
+// A measured size span must grow the row it sits in and wrap earlier. The
+// expected relation is relative, so no font metric is hard coded.
+@(test)
+measured_size_span_grows_the_row_and_wraps_earlier :: proc(tt: ^testing.T) {
+	text := "alpha beta gamma delta epsilon zeta eta theta"
+	base_w, big_w: Workspace
+	base, big: Plan
+	testing.expect_value(tt, workspace_init(&base_w, context.allocator), Error.None)
+	defer workspace_destroy(&base_w)
+	testing.expect_value(tt, workspace_init(&big_w, context.allocator), Error.None)
+	defer workspace_destroy(&big_w)
+	defer plan_destroy(&base)
+	defer plan_destroy(&big)
+	if !build_text(tt, &base, &base_w, text, test_options(160)) {
+		return
+	}
+	spans := []r.Rich_Span{{from = 0, to = uint(len(text)), font_size = r.Opt(f32){true, 32}}}
+	err := build(&big, &big_w, Content{text = text, spans = spans}, test_options(160))
+	testing.expect_value(tt, err, Error.None)
+	small_rows := view(&base).rows
+	large_rows := view(&big).rows
+	testing.expect(tt, len(small_rows) >= 1 && len(large_rows) >= 1)
+	if len(small_rows) == 0 || len(large_rows) == 0 {
+		return
+	}
+	testing.expect(tt, len(large_rows) > len(small_rows))
+	testing.expect(tt, large_rows[0].height >= small_rows[0].height)
+	testing.expect(tt, all_on_scalars(text, &big))
+}
+
+// Ligature candidates and CRLF must keep every position on a scalar start and
+// start the next row after the LF.
+@(test)
+ligature_and_crlf_rows_keep_legal_positions :: proc(tt: ^testing.T) {
+	w: Workspace
+	p: Plan
+	testing.expect_value(tt, workspace_init(&w, context.allocator), Error.None)
+	defer workspace_destroy(&w)
+	defer plan_destroy(&p)
+	text := "fi fl ffi\r\nfi"
+	if !build_text(tt, &p, &w, text, test_options(300)) {
+		return
+	}
+	testing.expect(tt, len(view(&p).rows) >= 2)
+	testing.expect(tt, all_on_scalars(text, &p))
+	testing.expect(tt, has_offset(&p, 0))
+	testing.expect(tt, has_offset(&p, uint(len(text))))
+	// Lines split at LF only, so the CR stays in the first row and the second
+	// row starts after the LF at byte 11. Byte 10 is the first row end.
+	testing.expect(tt, has_offset(&p, 11))
+	testing.expect(tt, has_offset(&p, 9))
+}
+
+// A zero sized viewport clips every visible run but must still build the same
+// rows. Every point is outside an empty viewport, so a hit test answers false.
+@(test)
+zero_viewport_clips_visible_runs_and_rejects_hits :: proc(tt: ^testing.T) {
+	text := "one\ntwo"
+	ref_w, zero_w: Workspace
+	ref, zero: Plan
+	testing.expect_value(tt, workspace_init(&ref_w, context.allocator), Error.None)
+	defer workspace_destroy(&ref_w)
+	testing.expect_value(tt, workspace_init(&zero_w, context.allocator), Error.None)
+	defer workspace_destroy(&zero_w)
+	defer plan_destroy(&ref)
+	defer plan_destroy(&zero)
+	if !build_text(tt, &ref, &ref_w, text, test_options(200)) {
+		return
+	}
+	options := test_options(200)
+	options.inputs.viewport = IRect{0, 0, 0, 0}
+	if !build_text(tt, &zero, &zero_w, text, options) {
+		return
+	}
+	testing.expect_value(tt, len(view(&zero).rows), len(view(&ref).rows))
+	testing.expect_value(tt, len(view(&zero).visible), 0)
+	_, hit := hit_test(&zero, view(&zero).inputs, Point{0, 0})
+	testing.expect(tt, !hit)
+}

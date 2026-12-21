@@ -203,6 +203,36 @@ explicit_spacing_shifts_and_clamps :: proc(t: ^testing.T) {
 	testing.expect(t, raw_data(gapless.stops) != raw_data(stops))
 }
 
+// Mirrors the Rust total fit case. Ten unit stops per byte and width 140 force
+// several rows that must start at zero, end at the text length, touch exactly
+// and leave the last row unspaced.
+@(test)
+total_fit_plans_contiguous_rows_for_eligible_text :: proc(t: ^testing.T) {
+	a := context.allocator
+	text := "alpha beta gamma delta epsilon zeta"
+	xs := make([]f32, len(text) + 1)
+	defer delete(xs)
+	for _, index in xs {
+		xs[index] = f32(index) * 10
+	}
+	stops := stops_of(xs)
+	defer delete(stops)
+	rows, eligible, err := plan_total_fit_rows(text, stops, 140, a)
+	defer delete(rows, a)
+	testing.expect_value(t, err, Error.None)
+	testing.expect(t, eligible)
+	if !eligible || len(rows) < 2 {
+		testing.expect(t, len(rows) >= 2)
+		return
+	}
+	testing.expect_value(t, rows[0].bytes.from, uint(0))
+	testing.expect_value(t, rows[len(rows) - 1].bytes.to, uint(len(text)))
+	testing.expect_value(t, rows[len(rows) - 1].word_spacing, f32(0))
+	for index in 0 ..< len(rows) - 1 {
+		testing.expect_value(t, rows[index].bytes.to, rows[index + 1].bytes.from)
+	}
+}
+
 @(test)
 total_fit_ineligible_cases_fall_back :: proc(t: ^testing.T) {
 	a := context.allocator
