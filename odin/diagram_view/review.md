@@ -101,6 +101,6 @@ This section maps `crates/emaki-gpui/src/kit/diagram_canvas/render.rs` to the Od
 Documented platform replacements. Direct RGBA replaces GPUI HSLA, Core Graphics text sprites replace `shape_text`, and a retained Metal frame replaces immediate `paint_diagram`.
 
 Open gaps, so the parity row stays unchecked.
-- The even-odd and non-zero fill rules have no pixel or recorded-command test.
-- No test compares curved, flipped or rotated shapes, all arrowheads and dash phases against independent expected pixels. The acceptance matrix breadth follow-up above remains open.
+- The even-odd hole, curved, flipped and rotated shapes have hand-derived readbacks in `geometry_gpu_test.odin`. A frame with two same-direction contours must be clear at its center and red in the ring. A four-cubic circle must be red at 16.8 points on the diagonal and clear at the bounding box corner. A triangle must swap red and clear samples under `flip_x` and a wedge under `flip_y`. A bar must be red at both ends with `rot` 90. A start triangle head and an open end head have sampled footprints, and the open head is clear between its strokes. Each render on one rig takes a revision from its test because the revision keys the cached scene, and no package global is shared between the parallel tests.
+- The non-zero overlay rule for adjust handle diamonds, the remaining arrowhead kinds and dash phases still have no independent expected pixels. The acceptance matrix breadth follow-up above remains open.
 - The Rust paint order has not been compared command by command with the Odin frame order.

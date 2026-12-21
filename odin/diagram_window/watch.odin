@@ -192,8 +192,14 @@ host_watch_tick :: proc(h: ^Host, now: u64) -> Reload_Outcome {
 		smoke_on_reload(h) // before any display request is issued
 	}
 	watch.note_attempt(w, max(now, host_clock(h)))
-	if w.diag.seq != seq && w.diag.len > 0 && !h.quiet {
-		fmt.eprintfln("diagram-window: libraries: %s", watch.diag_string(&w.diag))
+	if w.diag.seq != seq && w.diag.len > 0 {
+		// The text reaches the window title as well as stderr. update_title defers while the
+		// host is held, and host_leave repeats it.
+		text := watch.diag_string(&w.diag)
+		if !h.quiet {
+			fmt.eprintfln("diagram-window: libraries: %s", text)
+		}
+		set_status(h, fmt.tprintf("libraries: %s", text))
 	}
 	before := h.display_requests
 	host_leave(h)

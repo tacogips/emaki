@@ -144,6 +144,5 @@ This section maps `crates/emaki-gpui/src/kit/diagram_canvas/mod.rs` call by call
 Documented platform replacements. The GPUI entity, focus handle, toolbar buttons and `DiagramCanvasEvent` emission are replaced by the Gekko host, keyboard and menu commands, the window title and the lifecycle clean flag.
 
 Open gaps, so the parity row stays unchecked.
-- Library reload errors and `replace_catalog` warnings are not shown in the window. Rust shows them in the toolbar. Odin writes them to stderr only and the title shows only `libraries reloaded`.
-- No test asserts the exact title text after a rejected reload.
-- The zoom out, zoom in and fit toolbar buttons have no mapped host test for the centered zoom factors 0.8 and 1.25.
+- `host_watch_tick` sets the status `libraries: <text>` when a reload attempt records a diagnostic, and a committed reload replaces it with `libraries reloaded`. `outcome_test.odin` asserts the title text for both states. The error is still also written to stderr.
+- The keys for zoom out, zoom in and fit replace the Rust toolbar buttons. `outcome_test.odin` asserts zoom 12500 and 8000 about the viewport center for factors 1.25 and 0.8 and zoom 7040 for fit with the 24 point margin on a 400 by 300 viewport. The warning text shown on open and the LibrariesReloaded count event have no native equivalent test.
