@@ -188,12 +188,18 @@ the referenced suites.
 [reviewed gate](odin/markup/review.md). Engine output, cache behavior and
 the corresponding Rust assertions remain open. See the [fixture mapping](odin/markup/tests.md).
 
-- [ ] `crates/emaki-markup/src/djot.rs`
-- [ ] `crates/emaki-markup/src/lib.rs`
-- [ ] `crates/emaki-markup/src/tests.rs`
-- [ ] `crates/emaki-markup/src/typeset.rs`
-- [ ] `crates/emaki-markup/src/typeset/cache.rs`
-- [ ] `crates/emaki-markup/src/typeset/cache/tests.rs`
+- [ ] `crates/emaki-markup/src/djot.rs` → [Odin](odin/markup/) · [tests](odin/markup/tests.md) · [review](odin/markup/review.md)
+  - Open. Structure, styles, anchors, quote and list markers, opaque typeset blocks, asset discovery and the 64 request limit are mapped. Raster output for Typst and LaTeX blocks comes from a host provider and no engine in this checkout, so the four and five raster results are not shown.
+- [ ] `crates/emaki-markup/src/lib.rs` → [Odin](odin/markup/) · [tests](odin/markup/tests.md) · [review](odin/markup/review.md)
+  - Open. Block and run shapes, empty source handling and image targets are mapped. Raster blocks with decoded PNG size come only from synthetic providers, and the Typst and LaTeX whole document paths are not shown.
+- [ ] `crates/emaki-markup/src/tests.rs` → [Odin](odin/markup/) · [tests](odin/markup/tests.md) · [review](odin/markup/review.md)
+  - Open. Each Rust test has a native fixture with independent expectations. Raster counts, widths 1..300, 192 and 960 and real compiler rejection are supplied by synthetic hosts, so they are not shown.
+- [ ] `crates/emaki-markup/src/typeset.rs` → [Odin](odin/markup_cache/) · [tests](odin/markup_cache/tests.md) · [review](odin/markup_cache/review.md)
+  - Open. Nothing here ports the Typst subset gate, the LaTeX translation, bundled fonts, page sizing, cropping or PNG encoding. Only the size limit, fallback to source and per page text are mapped.
+- [ ] `crates/emaki-markup/src/typeset/cache.rs` → [Odin](odin/markup_cache/) · [tests](odin/markup_cache/tests.md) · [review](odin/markup_cache/review.md)
+  - Open. Eviction by count and bytes, joined readers, failure caching, transient non caching, invalidation and lifetime are mapped. The Rust panic recovery has no Odin equivalent and no retirement is reviewed.
+- [ ] `crates/emaki-markup/src/typeset/cache/tests.rs` → [Odin](odin/markup_cache/) · [tests](odin/markup_cache/tests.md) · [review](odin/markup_cache/review.md)
+  - Open. The warm hit, failure and budget tests map to named Odin tests. The panic release case has no Odin equivalent, and the budget fixture uses a nine byte page where Rust used one byte.
 
 ## crates/emaki-page-core
 
