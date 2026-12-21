@@ -33,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 REPO = Path.cwd().resolve()
@@ -260,6 +261,22 @@ class Gate:
         (home / rel).parent.mkdir(parents=True)
         shutil.copy2(evaluator, home / rel)
         self.facts["quint_evaluators"] = [str(evaluator)]
+        # Pin the configured Raven placement before HOME changes; otherwise the resolver
+        # falls back to the private HOME and rejects the active .raven link.
+        # The active .raven link is the placement every earlier step already used, so
+        # read it directly; it does not depend on user config or the current HOME.
+        expected, detail = "", ""
+        for flag in ("--print-home", "--print-path"):
+            proc = subprocess.run(
+                ["python3", "-I", "-B", "vendor/raven/cli/build_paths.py", "--project", str(REPO), flag],
+                capture_output=True, text=True, env=self.env, cwd=REPO, check=False)
+            expected = proc.stdout.strip()
+            if expected and Path(expected).is_absolute():
+                break
+            detail += f" {flag}: {proc.stderr.strip()!r}"
+        if not expected or not Path(expected).is_absolute():
+            return self.fail(name, f"cannot resolve the configured Raven placement (got {expected!r};{detail})")
+        self.env["RAVEN_BUILD_ROOT"] = str(Path(expected).parent)
         for var in ("TMPDIR", "TMP", "TEMP"):
             self.env[var] = str(self.scratch)
         self.env["HOME"] = str(home)
@@ -492,6 +509,7 @@ class Gate:
             required = {f"{clip}: {case}" for clip in clips for case in (
                 "open", "frame count", "slots, times and pixels", "ends with EOF", "EOF is sticky")}
             required.update({
+                "B session: paused slot 1", "B session: resumed pixels", "B session: exact end",
                 "session: playback reaches Ended", "session: exact last slot 9", "session: joined",
                 "cancel: next reports cancellation", "cancel: interrupt signalled and released exactly once",
                 "cancel: latched token cancels the first read", "cancel: latched registration signalled and released once",
@@ -541,6 +559,78 @@ class Gate:
             self.facts.setdefault("native_checks", {})[mode] = int(m.group(1)) if m else 0
             if mode == "none":
                 self.linkage(native, "linkage-native", ("AVFoundation", "CoreMedia", "CoreVideo"), ())
+
+    def paused_resume_control(self):
+        name = "paused-resume-control"
+        iso = self.run / name
+        for package in ("odin/document", "odin/rich", PKG):
+            shutil.copytree(REPO / package, iso / package,
+                            ignore=shutil.ignore_patterns("*.o", ".raven"))
+        source = iso / PKG / "session.odin"
+        pristine = source.read_bytes()
+        old = b"\treturn begin_request(impl, &job, nv.position_slot, true)\n"
+        new = (b"\tstart := nv.position_slot\n"
+               b"\tif view.state == .Paused && nv.rate == 3 {\n"
+               b"\t\tstart = u64((u128(start) * 1000 / 3) * 3 / 1000)\n"
+               b"\t}\n"
+               b"\treturn begin_request(impl, &job, start, true)\n")
+        if not self.need(pristine.count(old) == 1, name, "expected one Play request boundary"):
+            return
+        mutated = pristine.replace(old, new)
+        patch = self.run / f"{name}.patch"
+        patch.write_bytes(b"".join(difflib.diff_bytes(
+            difflib.unified_diff, pristine.splitlines(True), mutated.splitlines(True),
+            b"a/odin/media_playback/session.odin", b"b/odin/media_playback/session.odin")))
+        facts = {"patch": str(patch.relative_to(self.run)), "pristine_sha256": hashlib.sha256(pristine).hexdigest(),
+                 "mutant_sha256": hashlib.sha256(mutated).hexdigest(), "modes": {}}
+        self.facts[name] = facts
+
+        for mode in MODES:
+            flags = ["-vet", "-debug", "-o:none"] if mode == "none" else ["-vet", "-o:speed"]
+            before = len(self.failures)
+            runs = {}
+            try:
+                for stage, content, expected in (("pristine", pristine, 0), ("mutant", mutated, 1),
+                                                  ("restored", pristine, 0)):
+                    source.write_bytes(content)
+                    label = f"{name}-{stage}-{mode}"
+                    binary = self.bins / label
+                    code, _ = self.run_step(f"build-{label}",
+                                            [self.tools["odin"], "build", f"{PKG}/native_smoke",
+                                             *flags, f"-out:{binary}"], cwd=iso)
+                    if code != 0 or not self.need(binary.is_file(), label, "missing native binary"):
+                        break
+                    fixtures = self.run / label
+                    fixtures.mkdir()
+                    code, output = self.run_step(label, [binary, fixtures], expect=expected, cwd=iso)
+                    if code != expected:
+                        break
+                    lines = output.splitlines()
+                    passes = Counter(line for line in lines if line.startswith("NATIVE PASS "))
+                    failures = [line for line in lines if line.startswith("FAIL: ")]
+                    summaries = [line for line in lines if line.startswith("NATIVE SMOKE ")]
+                    total = passes.total()
+                    if expected == 0:
+                        self.check_named("native", f"{stage}-{mode}", output)
+                        valid = not failures and summaries == [f"NATIVE SMOKE OK checks={total}"]
+                    else:
+                        valid = (len(failures) == 1
+                                 and re.fullmatch(r"FAIL: B session: resumed pixels \(line \d+\)", failures[0])
+                                 and summaries == [f"NATIVE SMOKE FAILED failures=1 checks={total + 1}"]
+                                 and lines.count("B resume request: expected slot 1, actual slot 0") == 1
+                                 and passes == runs["pristine"] - Counter({
+                                     "NATIVE PASS B session: resumed pixels": 1,
+                                     "NATIVE PASS B session: exact end": 1}))
+                    if not self.need(valid, label, "unexpected native checks or summary"):
+                        break
+                    runs[stage] = passes
+            finally:
+                source.write_bytes(pristine)
+                self.need(source.read_bytes() == pristine, name, "source restoration differs from pristine bytes")
+            caught = self.need(
+                len(runs) == 3 and runs["restored"] == runs["pristine"] and len(self.failures) == before,
+                name, f"{mode}: incomplete pristine, mutant and restored comparison")
+            facts["modes"][mode] = {"caught": caught}
 
     # -- quint ------------------------------------------------------------------------------------------
 
@@ -808,6 +898,7 @@ def main():
                 gate.odin_test("adapter", f"{PKG}/avfoundation", ADAPTER_TESTS)
             gate.dependencies()
             gate.entries()
+            gate.paused_resume_control()
             gate.quint()
             if getattr(gate, "directed", None):
                 gate.build_replay()

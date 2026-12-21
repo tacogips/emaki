@@ -421,10 +421,14 @@ main :: proc() {
 	}
 	b_info, b_err := probe(src, b_path, rate_out(3))
 	check(b_err == .None && b_info.rate == 3, "B: probe at 3 Hz")
+	reference, reference_ok := b_reference_frames(src, b_path, b_info)
+	check(reference_ok, "B: sequential reference")
 	ident6 := identity_map(6)
 	rb := run_stream(src, b_path, b_info, 1, ident6, PERM_R0)
 	check(len(rb.got) == 5 && rb.got[0].slot == 1 && rb.got[0].pts == 333 && rb.got[4].slot == 5 && rb.got[4].pts == 1666, "B: resume at 333 ms through slot 5")
 	expect_run("B resume 1", rb, 1, 6)
+	b_session_smoke(b_path, reference)
+	for frame in reference { delete(frame.pixels) }
 
 	// VFR clips mapped onto the 10 Hz grid.
 	v1_path := join(dir, "v1.mov")
