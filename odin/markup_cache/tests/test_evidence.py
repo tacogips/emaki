@@ -1,4 +1,5 @@
 """Regression checks for evidence bookkeeping; no compiler or cache claims."""
+import contextlib
 import importlib.util
 import json
 import os
@@ -82,7 +83,26 @@ class EvidenceTest(unittest.TestCase):
         self.assertFalse(gate.clean_detection(clean, 1, "some_other_test"))
         self.assertFalse(gate.clean_detection("no summary here\n", 1, "probe_hit_reserves_and_releases_reader_pin"))
 
-    def test_main_rejects_passing_stage_with_incomplete_evidence(self):
+    @staticmethod
+    @contextlib.contextmanager
+    def synthetic_unflagged_env(evidence):
+        """Local environment for a synthetic unflagged gate run: the recursion
+        guard is absent and the evidence variable names `evidence`. Every
+        ambient value of both variables is restored on exit, even on failure."""
+        names = (gate.EVIDENCE_VAR, gate.OUTER_GUARD)
+        saved = {name: os.environ.get(name) for name in names}
+        try:
+            os.environ.pop(gate.OUTER_GUARD, None)
+            os.environ[gate.EVIDENCE_VAR] = str(evidence)
+            yield
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def check_incomplete_evidence_rejected(self):
         with tempfile.TemporaryDirectory(prefix="evidence-exit-", dir=ROOT / ".raven") as tmp:
             dest = Path(tmp)
             log = dest / "commands.log"
@@ -93,13 +113,44 @@ class EvidenceTest(unittest.TestCase):
                     patch.object(gate, "STAGES", [("first", lambda: None)]), \
                     patch.object(gate, "setup_scratch"), \
                     patch.object(gate, "write_manifest", return_value={}) as manifest, \
-                    patch.dict(os.environ, {"EMAKI_CACHE_EVIDENCE": str(dest)}):
+                    self.synthetic_unflagged_env(dest):
                 with self.assertRaises(SystemExit) as result:
                     gate.main()
                 self.assertEqual(result.exception.code, 1)
                 self.assertEqual(manifest.call_args.args, ("FAILED",))
                 self.assertFalse((dest / "complete.json").exists())
                 self.assertTrue((dest / "one.log").read_text().endswith("INCOMPLETE one\n"))
+
+    def test_main_rejects_passing_stage_with_incomplete_evidence(self):
+        self.check_incomplete_evidence_rejected()
+
+    def test_incomplete_evidence_path_is_independent_of_ambient_environment(self):
+        names = (gate.EVIDENCE_VAR, gate.OUTER_GUARD)
+        ambients = (
+            {},
+            {gate.OUTER_GUARD: "1"},
+            {gate.EVIDENCE_VAR: "/contaminated-evidence-do-not-create"},
+            {gate.OUTER_GUARD: "1", gate.EVIDENCE_VAR: "/contaminated-evidence-do-not-create"},
+        )
+        for ambient in ambients:
+            with self.subTest(ambient=sorted(ambient)):
+                original = dict(os.environ)
+                try:
+                    for name in names:
+                        os.environ.pop(name, None)
+                    os.environ.update(ambient)
+                    before = {name: os.environ.get(name) for name in names}
+                    self.check_incomplete_evidence_rejected()
+                    self.assertEqual({name: os.environ.get(name) for name in names}, before)
+                    # The helper restores on assertion failure too.
+                    with self.assertRaises(RuntimeError):
+                        with self.synthetic_unflagged_env("/unused"):
+                            self.assertNotIn(gate.OUTER_GUARD, os.environ)
+                            raise RuntimeError("simulated assertion failure")
+                    self.assertEqual({name: os.environ.get(name) for name in names}, before)
+                finally:
+                    os.environ.clear()
+                    os.environ.update(original)
 
     def test_expected_failure_requires_nonzero_normal_exit(self):
         with tempfile.TemporaryDirectory(prefix="command-test-", dir=ROOT / ".raven") as tmp:
