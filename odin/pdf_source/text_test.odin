@@ -320,26 +320,27 @@ lasso_on_cropped_page_selects_only_visible_words :: proc(t: ^testing.T) {
 // Two-column page: expanded sentences, block separation and sentence rectangles
 //
 // Mirrors the second half of Rust backend.rs text_selection_and_regions on the generated
-// two-column page. PDFKit builds one block per text line while the Rust extractor joined
-// continuation lines, so the expected sentences below come from the sentence rule over a
-// line and not from the Rust whole-paragraph string. Expected rectangles are computed from
-// the PDF coordinates of the content stream with plain arithmetic, never from the extractor.
+// two-column page. The wrapped lines of column one form one paragraph block, so a sentence
+// that wraps is selected whole. Expected rectangles are computed from the PDF coordinates of
+// the content stream with plain arithmetic, never from the extractor.
 
 TWO_COLUMN_CROPS :: [3][4]int{{0, 0, 0, 0}, {30, 40, 570, 760}, {30, 600, 320, 760}}
 
 Sentence_Case :: struct {
-	query, text:  string,
-	x0, x1, base: f64, // PDF-space extent of the sentence and its baseline
-	min_rects:    int,
+	query, text:       string,
+	x0, x1:            f64, // PDF-space horizontal extent of the sentence
+	base_lo, base_hi:  f64, // lowest and highest baseline the sentence touches
+	min_rects:         int,
 }
 
 // Extents come from Helvetica advance widths at 16 pt. "Alpha beta gamma." is 40.9 + 4.5 +
-// 31.1 + 4.5 + 57.8 points wide from x = 60.
+// 31.1 + 4.5 + 57.8 points wide from x = 60. The second sentence wraps from the end of the
+// first line at x = 296 to the second line that ends at x = 169.4.
 SENTENCES :: [4]Sentence_Case {
-	{"beta", "Alpha beta gamma.", 60, 199, 700, 3},
-	{"epsilon", "Delta epsilon", 203, 296, 700, 2},
-	{"continues", "continues here.", 60, 169.4, 676, 2},
-	{"Separate", "Separate column.", 330, 455.4, 500, 2},
+	{"beta", "Alpha beta gamma.", 60, 199, 700, 700, 3},
+	{"epsilon", "Delta epsilon continues here.", 60, 296, 676, 700, 4},
+	{"continues", "Delta epsilon continues here.", 60, 296, 676, 700, 4},
+	{"Separate", "Separate column.", 330, 455.4, 500, 500, 2},
 }
 
 // Display-space normalized box (0..10000) of a PDF rectangle [x0, y0, x1, y1] with a bottom
@@ -410,7 +411,7 @@ lasso_expands_to_the_sentence_in_rotated_and_cropped_columns :: proc(t: ^testing
 				testing.expectf(t, sel.text == c.text, "rotation %d crop %d: %q expanded to %q, want %q", rotation, ci, c.query, sel.text, c.text)
 				testing.expect_value(t, len(sel.expanded_ranges), 1)
 
-				// The expanded range is a slice of one line block and equals the selection text.
+				// The expanded range is a slice of one paragraph block and equals the selection text.
 				if len(sel.expanded_ranges) == 1 {
 					er := sel.expanded_ranges[0]
 					block := lease.layer.blocks[er.block_id]
@@ -438,8 +439,8 @@ lasso_expands_to_the_sentence_in_rotated_and_cropped_columns :: proc(t: ^testing
 
 				// Independent geometry. The union covers the sentence core and stays near its
 				// box. The slack is ten points across and a line is baseline minus 4 to plus 13.
-				outer := display_box({c.x0 - 10, c.base - 12, c.x1 + 10, c.base + 21}, crops[ci], ci > 0, rotation)
-				inner := display_box({c.x0 + 8, c.base, c.x1 - 8, c.base + 8}, crops[ci], ci > 0, rotation)
+				outer := display_box({c.x0 - 10, c.base_lo - 12, c.x1 + 10, c.base_hi + 21}, crops[ci], ci > 0, rotation)
+				inner := display_box({c.x0 + 8, c.base_lo, c.x1 - 8, c.base_hi + 8}, crops[ci], ci > 0, rotation)
 				u := union_box(sel.rects[:])
 				within := u[0] >= outer[0] - 2 && u[1] >= outer[1] - 2 && u[2] <= outer[2] + 2 && u[3] <= outer[3] + 2
 				covers := u[0] <= inner[0] + 2 && u[1] <= inner[1] + 2 && u[2] >= inner[2] - 2 && u[3] >= inner[3] - 2
@@ -454,7 +455,7 @@ lasso_expands_to_the_sentence_in_rotated_and_cropped_columns :: proc(t: ^testing
 }
 
 @(test)
-whole_page_lasso_keeps_each_line_a_separate_block :: proc(t: ^testing.T) {
+whole_page_lasso_keeps_each_paragraph_a_separate_block :: proc(t: ^testing.T) {
 	whole := [4]page.Norm_Pt{{0, 0}, {10000, 0}, {10000, 10000}, {0, 10000}}
 	for rotation in ([4]int{0, 90, 180, 270}) {
 		for ci in 0 ..< 3 {
@@ -464,7 +465,7 @@ whole_page_lasso_keeps_each_line_a_separate_block :: proc(t: ^testing.T) {
 
 			// Sentences never merge across blocks and pieces are joined with one LF.
 			want: [dynamic]string
-			append(&want, "Alpha beta gamma.", "Delta epsilon", "continues here.")
+			append(&want, "Alpha beta gamma.", "Delta epsilon continues here.")
 			if ci != 2 {
 				append(&want, "Separate column.")
 			}
@@ -475,7 +476,7 @@ whole_page_lasso_keeps_each_line_a_separate_block :: proc(t: ^testing.T) {
 			delete(pieces)
 			delete(want)
 
-			testing.expect_value(t, len(sel.expanded_ranges), ci == 2 ? 3 : 4)
+			testing.expect_value(t, len(sel.expanded_ranges), ci == 2 ? 2 : 3)
 			ids := make(map[u32]int)
 			slices := make([dynamic]string)
 			for er in sel.expanded_ranges {
@@ -484,9 +485,9 @@ whole_page_lasso_keeps_each_line_a_separate_block :: proc(t: ^testing.T) {
 				testing.expect(t, er.start < er.end && er.end <= uint(len(block.text)))
 				append(&slices, block.text[er.start:er.end])
 			}
-			testing.expect_value(t, len(ids), ci == 2 ? 2 : 3)
+			testing.expect_value(t, len(ids), ci == 2 ? 1 : 2)
 			for id, n in ids {
-				// Only the two-sentence line holds two ranges. None of them reaches another block.
+				// Only the two-sentence paragraph holds two ranges. None of them reaches another block.
 				testing.expectf(t, (n == 2) == strings.has_prefix(lease.layer.blocks[id].text, "Alpha"), "block %d has %d ranges", id, n)
 			}
 			joined := strings.join(slices[:], "\n")

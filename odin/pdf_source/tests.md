@@ -47,15 +47,35 @@ All generators are fixed-seed xorshift64 and never read the clock. All PDFs come
 
 ### Two-column lasso tests in `text_test.odin`
 
-These tests are new and not yet part of a recorded run. They use the generated `two_columns` page at four rotations and three crops, none, CropBox [30 40 570 760] and CropBox [30 600 320 760].
+The fea363f versions of these tests passed in both `test:pdf-source` configurations at 83 of 83 under page-pdf-r2, with `test:page`, `test:pdf-reader`, `test:pdf-cache` and `test:pdf-viewport`, and received an independent Neon review. They expected one block per line. The current versions expect one block per paragraph and are not yet part of a recorded run. They use the generated `two_columns` page at four rotations and three crops, none, CropBox [30 40 570 760] and CropBox [30 600 320 760].
 
 | Test | Kind | Independent oracle |
 |---|---|---|
 | `lasso_expands_to_the_sentence_in_rotated_and_cropped_columns` | integration | Literal sentences for a lasso over beta, epsilon, continues and Separate. Rectangles must be word rectangles of the block. Their union must cover the core of the sentence box and stay inside a box ten points wider. Both boxes are computed from the PDF coordinates, the crop and the rotation with plain arithmetic. A word below the crop has no display box. |
-| `whole_page_lasso_keeps_each_line_a_separate_block` | integration | The sorted LF pieces equal the four literal sentences, or three when column two is cropped away. The two sentences of the first line are two ranges of one block and no range crosses a block. Joining the range slices with LF reproduces the selection text. |
+| `whole_page_lasso_keeps_each_paragraph_a_separate_block` | integration | The sorted LF pieces equal the three literal sentences, or two when column two is cropped away. The two sentences of the wrapped paragraph are two ranges of one block and no range crosses a block. Joining the range slices with LF reproduces the selection text. |
 | `first_word_box_matches_the_rust_reference_positions` | integration | The Alpha box lies inside the Rust tolerances, unrotated near (1000, 1090) and with Rotate 90 and CropBox [30 40 570 760] near (9100, 550). The Alpha block and the Separate block differ. |
 
-PDFKit makes one block per line. The expected text is therefore the sentence of one line and not the Rust paragraph string. The assumption that PDFKit gives each of the three lines its own line break is checked only when these tests first run.
+The two lines of column one merge into one paragraph block, so the expected sentence of epsilon and continues is the sentence that wraps. Whether PDFKit gives each line its own line break and how tall its selection rectangles are is checked only when these tests run.
+
+### Paragraph tests in `paragraph_test.odin`
+
+These tests are new and not yet part of a recorded run. The pure cases use exact binary inputs. The native cases compare against expectations computed from the content stream coordinates and Helvetica advance widths. They never derive an expected hit from a returned box.
+
+| Test | Kind | Independent oracle |
+|---|---|---|
+| `paragraph_step_cutoffs_include_the_edges_and_exclude_both_sides` and `paragraph_overlap_cutoff_and_union_semantics` | unit | Steps of 9.99, 10, 32 and 32.01 at height 20, the larger height rule, overlap of exactly half, and a third line that overlaps the union but misses the second line. |
+| `run_split_cutoffs_do_not_treat_a_word_gap_as_a_column` | unit | Gaps, backward jumps and midpoint offsets at and just beyond each limit. |
+| `cjk_ranges_and_separator_rule` and `word_translation_and_capacity_boundaries` | unit | Both ends of every reference CJK range, the separator rule, byte translation for both separator sizes and checked additions at the integer limit. |
+| `omitted_runs_close_every_earlier_paragraph`, `a_hidden_run_also_blocks_paragraphs_before_an_intervening_column` and `paragraph_grouping_allocation_failures_are_reported_and_leave_nothing` | unit | A boxless run between joinable runs, a right run between two left lines, a boxless run after a left and a right run that still blocks the next left line, a leading boxless run that leaves later visible lines joinable, and a refused allocation. |
+| `wrapped_prose_is_one_block_with_exact_ranges_under_rotation_and_crop` | integration | One block `Alpha beta gamma delta epsilon continues here.` for hits on Alpha [0,5) and continues [31,40) at four rotations and three crops, a separate right column, and boxes computed from the content stream. |
+| `a_sentence_stop_splits_the_wrapped_paragraph_by_sentence` | integration | The same page with a stop after gamma, so beta selects [0,17) and epsilon selects [18,47). |
+| `clearly_spaced_lines_beyond_the_join_limit_stay_separate` | integration | Two lines 60 points apart stay two blocks. |
+| `a_word_repeated_across_lines_keeps_distinct_offsets_and_positions` | integration | Six words at fixed offsets and four literal matches at 0, 11, 16 and 26. |
+| `a_cropped_out_middle_line_leaves_visible_lines_one_paragraph` | integration | At four rotations under CropBox [30 40 570 760] a line outside the crop sits between two joinable lines. PDFKit drops it from the page text, so both hits expand to `Alpha beta continues here.` in one block. A run cut by the crop edge keeps positive boxes inside the page. Search, layer and whole page lasso never contain the cropped-out line or the line above the crop. Bridging of a boxless run and edge contact are covered only by the unit tests. |
+| `latin_lines_join_with_one_space_and_cjk_lines_without` | integration | `Wrap text` with words [0,4) and [5,9). `日本語` with the second line at [6,9). |
+| `mixed_and_unmapped_cids_never_invent_text` | integration | Only `日本語` from the mixed page and no selectable text from the unmapped page. |
+| `combined_demo_document_pages_in_order` | integration | Five pages with sizes, text, selections and image regions at 1000, 4000 and 7000 and [2000,2000,8000,8000]. |
+| `paragraph_layer_sweep_every_ordinal_on_fresh_sources`, `bad_pages_and_unavailable_pdfkit_stay_absent_for_paragraph_pages` and `paragraph_leases_are_independent_and_selection_outlives_close` | integration | Every allocation ordinal on a fresh source to first success, absence without error, and lease lifetime after close. |
 
 ## Assumptions that could be wrong when first run
 

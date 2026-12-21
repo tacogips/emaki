@@ -191,9 +191,10 @@ excludes the Rust device-RGB fallback. No Metal texture or UI is created.
   both original endpoints to UTF-16. For each nonoverlapping match use
   selectionForRange:, selectionsByLine and boundsForPage: in occurrence
   then fragment order. Skip nil, invalid and invisible fragments.
-* Form one block per trimmed nonempty line in source order with consecutive
-  zero-based IDs. An empty layer is absent. Retain the original line base
-  after trimming. Segment words using Foundation word boundaries with
+* Form one block per paragraph in first occurrence order with consecutive
+  zero-based IDs, as set out in [paragraphs.md](paragraphs.md). That
+  proposal replaces the earlier one block per trimmed nonempty line. An
+  empty layer is absent. Retain the original line base after trimming. Segment words using Foundation word boundaries with
   composed-character boundaries preserved. For uncovered nonspace clusters
   including Japanese symbols use whole composed sequences. Map each span
   to a PDFKit range and take real selection geometry. Split multiline spans

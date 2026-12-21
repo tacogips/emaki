@@ -10,6 +10,9 @@
     4. UTF-16 progress over scalar widths: prefix differences equal the consumed units, are
        bounded by the total and strictly increase on each legal nonempty step, termination by
        decreasing remaining scalars, disjoint emitted ranges and the empty-needle guard;
+    4b. paragraph byte translation: a word of a run copied after the prior text and a separator
+       keeps its length, stays nonempty, starts after the prior text and ends within the run,
+       also at the scalar prefixes of item 4;
     5. the staged outline contract: rejection precedence, distinct failure classes per stage,
        publication iff admitted and Ok, exact row and destination preservation, the work
        budget clamp (zero, monotone, never above the ceiling) and retained ownership.
@@ -372,6 +375,57 @@ theorem emitted_disjoint (ws : List Nat) (i n j : Nat) (h : i + n ≤ j) :
 theorem hit_nonempty (ws : List Nat) (hw : ∀ w ∈ ws, 1 ≤ w) (i n : Nat) (hn : 0 < n)
     (hb : i + n ≤ ws.length) : pre ws i < pre ws (i + n) :=
   step_strict ws hw i n hn hb
+
+/-! ## 4b. Paragraph byte translation
+
+  A run whose source starts at byte B is copied to destination byte D, which is the prior
+  length plus the separator length. A source offset s maps to D + (s - B). -/
+
+def dest (prior sep : Nat) : Nat := prior + sep
+
+def tr (D B s : Nat) : Nat := D + (s - B)
+
+/-- A word of the copied run starts at or after the end of the prior text. -/
+theorem translate_after_prior (prior sep B s : Nat) :
+    prior ≤ tr (dest prior sep) B s := by
+  simp only [tr, dest]
+  omega
+
+/-- A nonempty source interval stays nonempty. -/
+theorem translate_positive (D B s e : Nat) (hBs : B ≤ s) (hse : s < e) :
+    tr D B s < tr D B e := by
+  simp only [tr]
+  omega
+
+/-- The translation preserves the length of the interval. -/
+theorem translate_length (D B s e : Nat) (hBs : B ≤ s) (hse : s ≤ e) :
+    tr D B e - tr D B s = e - s := by
+  simp only [tr]
+  omega
+
+/-- A word ending inside the run ends no later than the copied run does. -/
+theorem translate_end_le (D B s e E : Nat) (hBs : B ≤ s) (hse : s < e) (heE : e ≤ E) :
+    tr D B e ≤ D + (E - B) := by
+  simp only [tr]
+  omega
+
+/-- The same facts at scalar prefixes of the existing UTF-16 model. The run starts at scalar b,
+    the word covers scalars i to j and the run ends at scalar n, all inside the text. The
+    translated word starts after the prior text, is strictly positive and ends within the run. -/
+theorem translate_prefix (ws : List Nat) (hw : ∀ w ∈ ws, 1 ≤ w) (prior sep b i j n : Nat)
+    (hb : b ≤ i) (hij : i < j) (hjn : j ≤ n) (hn : n ≤ ws.length) :
+    prior + sep ≤ tr (dest prior sep) (pre ws b) (pre ws i) ∧
+      tr (dest prior sep) (pre ws b) (pre ws i) < tr (dest prior sep) (pre ws b) (pre ws j) ∧
+      tr (dest prior sep) (pre ws b) (pre ws j) ≤ dest prior sep + (pre ws n - pre ws b) := by
+  have h1 : pre ws b ≤ pre ws i := pre_mono ws b i hb
+  have h2 : pre ws i < pre ws j := by
+    have h := step_strict ws hw i (j - i) (by omega) (by omega)
+    have e : i + (j - i) = j := by omega
+    rw [e] at h
+    exact h
+  have h3 : pre ws j ≤ pre ws n := pre_mono ws j n hjn
+  simp only [tr, dest]
+  refine ⟨by omega, by omega, by omega⟩
 
 /-! ## 5. Read-only outline contract
 

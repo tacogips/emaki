@@ -346,3 +346,87 @@ images :: proc(kind: Image_Kind, rotate: int, crop: [4]int, has_crop: bool, allo
 	}
 	return assemble(pages[:], extras[:], allocator)
 }
+
+// ---------------------------------------------------------------------------------------
+// Paragraph and combined demo documents, recreated from the Rust sample generator. Pages are
+// 600 x 800 points. Coordinates in the content strings are PDF user space.
+
+// Helvetica 16 text. Alpha starts the wrapped left column at (60, 700) and the next line sits
+// 24 points lower. Separate column. shares the first baseline at x = 330.
+WRAPPED_CONTENT :: "BT /F1 16 Tf 60 700 Td (Alpha beta gamma delta epsilon) Tj ET " +
+	"BT /F1 16 Tf 60 676 Td (continues here.) Tj ET " +
+	"BT /F1 16 Tf 330 700 Td (Separate column.) Tj ET"
+
+// The same page with a sentence stop after gamma.
+WRAPPED_STOP_CONTENT :: "BT /F1 16 Tf 60 700 Td (Alpha beta gamma. delta epsilon) Tj ET " +
+	"BT /F1 16 Tf 60 676 Td (continues here.) Tj ET " +
+	"BT /F1 16 Tf 330 700 Td (Separate column.) Tj ET"
+
+// Mapped CIDs 1 to 3 are U+65E5, U+672C and U+8A9E through the ToUnicode map of F1. F2 has no
+// ToUnicode map and draws three CID FFFF codes.
+MIXED_CONTENT :: "BT /F1 24 Tf 60 700 Td <000100020003> Tj ET\nBT /F2 24 Tf 60 650 Td <FFFFFFFFFFFF> Tj ET"
+UNMAPPED_ONLY_CONTENT :: "BT /F2 24 Tf 60 650 Td <FFFFFFFFFFFF> Tj ET"
+// 日本 wraps onto a second line holding 語.
+WRAPPED_CJK_CONTENT :: "BT /F1 24 Tf 60 700 Td <00010002> Tj ET\nBT /F1 24 Tf 60 676 Td <0003> Tj ET"
+
+CID_CMAP :: "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n" +
+	"/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n" +
+	"/CMapName /FixtureUnicode def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n" +
+	"3 beginbfchar\n<0001> <65E5>\n<0002> <672C>\n<0003> <8A9E>\nendbfchar\n" +
+	"endcmap\nCMapName currentdict /CMap defineresource pop\nend end"
+
+// Raw Helvetica content on the 600 x 800 media.
+text_page :: proc(content: string, rotate: int, crop: [4]int, has_crop: bool, allocator := context.allocator) -> []u8 {
+	pages := [1]Page_Desc{{media = TWO_COLUMNS_MEDIA, crop = crop, has_crop = has_crop, rotate = rotate, content = content, resources = "/Font << /F1 5 0 R >>"}}
+	extras := [1]Extra{{body = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"}}
+	return assemble(pages[:], extras[:], allocator)
+}
+
+// Five font objects starting at object number first. F1 is first, mapped by the CMap at
+// first + 2. F2 is first + 3 and has no ToUnicode entry.
+mixed_font_extras :: proc(first: int) -> [5]Extra {
+	return {
+		{body = fmt.tprintf("<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiKakuGo-W5 /Encoding /Identity-H /DescendantFonts [%d 0 R] /ToUnicode %d 0 R >>", first + 1, first + 2)},
+		{body = "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiKakuGo-W5 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 0 >> /DW 1000 /W [1 [1000 1000 1000]] >>"},
+		{body = "", data = CID_CMAP, stream = true},
+		{body = fmt.tprintf("<< /Type /Font /Subtype /Type0 /BaseFont /HeiseiMin-W3 /Encoding /Identity-H /DescendantFonts [%d 0 R] >>", first + 4)},
+		{body = "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /HeiseiMin-W3 /CIDSystemInfo << /Registry (Adobe) /Ordering (Japan1) /Supplement 0 >> /DW 1000 /W [1 [1000 1000 1000]] >>"},
+	}
+}
+
+// Content using F1 (mapped) and F2 (unmapped) Identity-H fonts on the 600 x 800 media.
+mixed_cid :: proc(content: string, allocator := context.allocator) -> []u8 {
+	pages := [1]Page_Desc{{media = TWO_COLUMNS_MEDIA, content = content, resources = "/Font << /F1 5 0 R /F2 8 0 R >>"}}
+	extras := mixed_font_extras(5)
+	return assemble(pages[:], extras[:], allocator)
+}
+
+DEMO_ENGLISH :: "BT /F1 16 Tf 60 700 Td (Alpha beta gamma delta epsilon) Tj 0 -24 Td (continues here.) Tj ET\n" +
+	"BT /F1 16 Tf 330 700 Td (Separate column.) Tj ET"
+DEMO_REPEATED :: "q 0 0 600 800 re W n q 120 0 0 160 60 560 cm /Im Do Q q 120 0 0 160 240 560 cm /Fm Do Q q 120 0 0 160 420 560 cm /Fm Do Q Q"
+DEMO_SINGLE :: "q 360 0 0 480 120 160 cm /Im Do Q"
+
+// Five pages in order: plain English, English with CropBox [30 40 570 760] and Rotate 90, mixed
+// CID text, an image drawn once directly and twice through a form, and a single image. Object
+// numbers 13 to 20 are Helvetica, the five mixed fonts, the image and the form.
+demo :: proc(allocator := context.allocator) -> []u8 {
+	pages := [5]Page_Desc {
+		{media = TWO_COLUMNS_MEDIA, content = DEMO_ENGLISH, resources = "/Font << /F1 13 0 R >>"},
+		{media = TWO_COLUMNS_MEDIA, crop = {30, 40, 570, 760}, has_crop = true, rotate = 90, content = DEMO_ENGLISH, resources = "/Font << /F1 13 0 R >>"},
+		{media = TWO_COLUMNS_MEDIA, content = MIXED_CONTENT, resources = "/Font << /F1 14 0 R /F2 17 0 R >>"},
+		{media = TWO_COLUMNS_MEDIA, content = DEMO_REPEATED, resources = "/XObject << /Im 19 0 R /Fm 20 0 R >>"},
+		{media = TWO_COLUMNS_MEDIA, content = DEMO_SINGLE, resources = "/XObject << /Im 19 0 R >>"},
+	}
+	fonts := mixed_font_extras(14)
+	extras := [8]Extra {
+		{body = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"},
+		fonts[0],
+		fonts[1],
+		fonts[2],
+		fonts[3],
+		fonts[4],
+		{body = "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode", data = "FF0000 00FF00 0000FF FFFF00>", stream = true},
+		{body = "/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im 19 0 R >> >>", data = "/Im Do", stream = true},
+	}
+	return assemble(pages[:], extras[:], allocator)
+}
