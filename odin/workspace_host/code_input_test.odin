@@ -291,6 +291,61 @@ code_vim_format :: proc(t: ^testing.T) {
 	testing.expect_value(t,ed.engine_text(e),formatted)
 }
 
+// Maps the Rust dispatch and vim_tests assertions for the modal text gate, the
+// Escape mapping and the single undo entry of dd onto the real host_key entry.
+@(test)
+code_vim_gate_escape_and_undo :: proc(t: ^testing.T) {
+	ws: Workspace
+	app: sw.App
+	defer drop_pointer_fixture(t,&ws,&app)
+	if !pointer_fixture(t,&ws,&app,.Code) {return}
+	h,e := &app.host,&ws.boxes[0].eng
+	if !testing.expect(t,sw.host_key(h,{text="one\ntwo"},1)) {return}
+	ed.engine_set_selection(e,{0,0})
+	rev := ed.engine_revision(e)
+	// Without Vim a plain Escape is not a Vim key and never edits.
+	_ = sw.host_key(h,{code=53},2)
+	testing.expect_value(t,ed.engine_text(e),"one\ntwo")
+	testing.expect_value(t,ed.engine_revision(e),rev)
+	if !testing.expect_value(t,ed.engine_set_vim_enabled(e,true),ed.Error.None) {return}
+	snap,present := ed.engine_vim_snapshot(e)
+	testing.expect(t,present && snap.mode == .Normal)
+	testing.expect(t,!ed.engine_allows_text_input(e))
+	// Insert mode opens the text gate and typed text reaches the document.
+	testing.expect(t,sw.host_key(h,{code=34,text="i"},3))
+	testing.expect(t,ed.engine_allows_text_input(e))
+	testing.expect(t,sw.host_key(h,{text="x"},4))
+	testing.expect_value(t,ed.engine_text(e),"xone\ntwo")
+	// Command-Escape is not the Vim Escape and leaves Insert mode alone.
+	_ = sw.host_key(h,{code=53,mods={.Command}},5)
+	snap,_ = ed.engine_vim_snapshot(e)
+	testing.expect(t,snap.mode == .Insert)
+	testing.expect(t,ed.engine_allows_text_input(e))
+	// Plain Escape returns to Normal and closes the gate again.
+	testing.expect(t,sw.host_key(h,{code=53},6))
+	snap,_ = ed.engine_vim_snapshot(e)
+	testing.expect(t,snap.mode == .Normal)
+	testing.expect(t,!ed.engine_allows_text_input(e))
+	// An Ex prompt keeps text out of the document until Escape cancels it.
+	before := ed.engine_revision(e)
+	testing.expect(t,sw.host_key(h,{text=":"},7))
+	testing.expect(t,!ed.engine_allows_text_input(e))
+	testing.expect(t,sw.host_key(h,{text="x"},8))
+	testing.expect_value(t,ed.engine_text(e),"xone\ntwo")
+	testing.expect(t,sw.host_key(h,{code=53},9))
+	snap,_ = ed.engine_vim_snapshot(e)
+	testing.expect(t,snap.mode == .Normal)
+	testing.expect_value(t,ed.engine_revision(e),before)
+	// dd is one undo entry.
+	ed.engine_set_selection(e,{0,0})
+	testing.expect(t,sw.host_key(h,{text="d"},10))
+	testing.expect(t,sw.host_key(h,{text="d"},11))
+	testing.expect_value(t,ed.engine_text(e),"two")
+	testing.expect(t,sw.host_key(h,{text="u"},12))
+	testing.expect_value(t,ed.engine_text(e),"xone\ntwo")
+	testing.expect(t,!ws.failed)
+}
+
 @(test)
 workspace_board_is_exclusive :: proc(t: ^testing.T) {
 	ws: Workspace

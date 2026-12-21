@@ -64,3 +64,9 @@ None.
      - `implementation.md:155` and `tests.md:75` omit `-vet -vet-packages:main,emaki_highlight` from the replay build command (whereas `mise.toml:217` uses it and it builds cleanly without touching `vendor/raven/quint-odin`).
      - `implementation.md:24-32` omits `highlight_extra_test.odin` from its Files table.
    - **Action:** When next updating docs, record the passing Round 2 verification results from this review, align the replay build command with `mise.toml:217`, and add `highlight_extra_test.odin` to `implementation.md`'s Files table.
+
+---
+
+## Pinned Rust fixture correspondence
+
+`tests/highlight_oracle/check.sh` now archives `test/fixtures/languages/rust.rs` from the baseline and runs it as the twentieth file. The Rust reference tokenizer and the Odin oracle must emit identical rows for its attribute, lifetime, raw multiline string, nested block comment and macro lines. `test_rust_fixture_attribute_and_nested_comment_rows` in `highlight_test.odin` checks the attribute and the four comment rows with explicit byte ranges and nesting depth. The counts of 19 files and 1,675 rows above describe the review before this fixture was added.

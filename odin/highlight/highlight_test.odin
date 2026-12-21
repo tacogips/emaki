@@ -361,6 +361,27 @@ test_rust_nested_block_comments :: proc(t: ^testing.T) {
 	}
 }
 
+// Pinned fixture test/fixtures/languages/rust.rs carries an attribute and a
+// four-line block comment with a nested comment. State threads across rows.
+// A row resumed inside a comment starts the comment token at column 0.
+@(test)
+test_rust_fixture_attribute_and_nested_comment_rows :: proc(t: ^testing.T) {
+	s0 := start_state(.Rust)
+	s1 := lex_check(t, .Rust, "#[derive(Debug)]", s0, "0:16:meta")
+	testing.expect_value(t, s1.depth, u32(0))
+	s2 := lex_check(t, .Rust, "    /* outer comment", s1, "4:20:comment")
+	testing.expect_value(t, s2.depth, u32(1))
+	s3 := lex_check(t, .Rust, "       /* nested inner comment */", s2, "0:33:comment")
+	testing.expect_value(t, s3.depth, u32(1))
+	s4 := lex_check(t, .Rust, "       still inside outer", s3, "0:25:comment")
+	testing.expect_value(t, s4.depth, u32(1))
+	s5 := lex_check(t, .Rust, "       and ends here */", s4, "0:23:comment")
+	testing.expect_value(t, s5.depth, u32(0))
+	for st in ([]^Tokenizer_State{&s1, &s2, &s3, &s4, &s5}) {
+		state_destroy(st)
+	}
+}
+
 @(test)
 test_rust_depth_overflow :: proc(t: ^testing.T) {
 	st := Tokenizer_State {

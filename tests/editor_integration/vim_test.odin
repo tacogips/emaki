@@ -67,3 +67,40 @@ vim_boundary_resets_pending_input :: proc(t: ^testing.T) {
 	testing.expect_value(t, ed.engine_text(&e), "新しい文書")
 	testing.expect(t, !ed.engine_is_dirty(&e))
 }
+
+// dispatch.rs gates typing on the engine and reports revision changes only for
+// real edits. A rejected key must leave every observable state unchanged.
+@(test)
+vim_dispatch_gates_text_input_and_revision :: proc(t: ^testing.T) {
+	e: ed.Engine
+	if !testing.expect(t, ed.engine_init(&e, "abc", ed.config_default()) == .None) {return}
+	defer ed.engine_destroy(&e)
+
+	// Disabled Vim is a no-op that does not validate the key.
+	consumed, _, has_ex, err := ed.engine_handle_vim_key(&e, "\xff", false)
+	testing.expect(t, !consumed && !has_ex && err == .None)
+
+	testing.expect(t, ed.engine_set_vim_enabled(&e, true) == .None)
+	testing.expect(t, !ed.engine_allows_text_input(&e))
+	rev := ed.engine_revision(&e)
+	consumed, _, has_ex, err = ed.engine_handle_vim_key(&e, "\xff", false)
+	testing.expect(t, !consumed && !has_ex && err == .Invalid_Utf8)
+	testing.expect_value(t, ed.engine_revision(&e), rev)
+	testing.expect_value(t, ed.engine_text(&e), "abc")
+
+	// A motion handles the key without changing the revision.
+	modal_key(t, &e, "l")
+	testing.expect_value(t, ed.engine_revision(&e), rev)
+
+	// A normal-mode edit advances it and stays out of typing mode.
+	modal_key(t, &e, "x")
+	testing.expect(t, ed.engine_revision(&e) != rev)
+	testing.expect_value(t, ed.engine_text(&e), "ac")
+	testing.expect(t, !ed.engine_allows_text_input(&e))
+
+	// Insert mode permits typing until the engine is read-only.
+	modal_key(t, &e, "i")
+	testing.expect(t, ed.engine_allows_text_input(&e))
+	ed.engine_set_read_only(&e, true)
+	testing.expect(t, !ed.engine_allows_text_input(&e))
+}
