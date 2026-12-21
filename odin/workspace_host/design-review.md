@@ -14,3 +14,13 @@
 - The Gekko checkout is at `3172f6a4d30172cf7399d72d3fde408986933051`. All three current contract hashes match the proof stamp. The complete workflow log at `.raven/workspace-host-prove.log` records Lean axiom audit exit 0 for 265 theorems and Quint type-check exit 0. The 43 unique scenario names in the handoff match all 43 named model runs.
 - The complete independent command log is [design-review-current._tt9et0m.log](.raven/design-review-current._tt9et0m.log). Odin `dev-2026-12-nightly:709b1cf` version and portable decision checks exited 0. The host check exited 1 at the five clone assignments and Diagram assembly syntax already identified in the handoff. Restore the host build and verify the external consumer during implementation. [Clone assignments](workspace.odin#L229) · [Diagram assembly](draw.odin#L247)
 - The same independent log records the seeded Rust named-model attempt at seed 12345. Its 45-second limit ended with exit −9 after the command was killed and reaped, with no named results. Runtime model execution, the full named export and production replay, and the supervised native and negative controls remain unverified. Require the completed evidence specified in the design and verifier before implementation acceptance. [Replay and controls requirements](design.md#L325)
+
+## CLI and host mapping for app.rs and main.rs
+
+This section records a mapping and adds no reviewer verdict. The [options tests](consumer/options/options_test.odin) and [input tests](consumer/inputs_test.odin) exercise the items below. They have not been recorded as run here.
+
+- The Rust file argument maps to the single optional path. A missing file, an invalid UTF-8 file, an oversize file and a too small buffer return distinct read errors before a window opens. The Rust demo silently used its welcome text for an unreadable file, so this is a documented replacement.
+- `language_for_path` maps to `highlight.language_from_filename` on the basename. The input tests check `.RS`, `.Markdown`, `.json`, `.TSX`, `.txt` and a name without an extension. With no path the Odin sample is highlighted as Rust.
+- `--vim` maps to `--vim`. Odin defaults Vim on and Rust defaulted it off, so no switch turns it off. `--focus` maps to `--focus`, accepts the historical Canvas as Draw and passes other titles for exact lookup.
+- `--smoke` and `--offscreen` are new mode choices. They are mutually exclusive and `--` introduces a literal path.
+- `--video` and `--images` are usage errors. The Scans pane, directory scan, OCR sidecars and the document video block have no Odin consumer equivalent.

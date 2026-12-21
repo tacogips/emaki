@@ -56,3 +56,34 @@ source_buffer_precedes_io :: proc(t: ^testing.T) {
 	testing.expect_value(t, err, Read_Error.Buffer)
 	testing.expect_value(t, text, "")
 }
+
+// The Rust CLI accepted --video and --images. The Odin consumer has neither,
+// so they are usage errors rather than silent no-ops.
+@(test)
+unported_switches_are_usage_errors :: proc(t: ^testing.T) {
+	for bad in ([][]string{
+		{"--video", "clip.mov"}, {"--images", "scans"}, {"--version"}, {"-h"},
+		{"--focus=Draw"}, {"--smoke", "--focus"}, {"--offscreen", "--offscreen"},
+	}) {
+		_, accepted := parse(bad)
+		testing.expect(t, !accepted)
+	}
+	// After the literal marker the same text is a path, not a switch.
+	opts, ok := parse([]string{"--focus", "Code", "--", "--images"})
+	testing.expect(t, ok && opts.path == "--images" && opts.focus == "Code")
+}
+
+// Each mode choice stands alone and leaves the path and the Vim default alone.
+@(test)
+mode_and_focus_choices :: proc(t: ^testing.T) {
+	smoke, smoke_ok := parse([]string{"--smoke", "main.rs"})
+	testing.expect(t, smoke_ok && smoke.mode == .Smoke && smoke.path == "main.rs" && smoke.vim && smoke.focus == "")
+	off, off_ok := parse([]string{"--offscreen"})
+	testing.expect(t, off_ok && off.mode == .Offscreen && off.path == "" && off.vim)
+	// Titles pass through byte for byte. Only the exact historical Canvas is
+	// renamed, so the caller's case-sensitive lookup decides the rest.
+	lower, lower_ok := parse([]string{"--focus", "diagram"})
+	testing.expect(t, lower_ok && lower.focus == "diagram")
+	canvas, canvas_ok := parse([]string{"--focus", "canvas"})
+	testing.expect(t, canvas_ok && canvas.focus == "canvas")
+}

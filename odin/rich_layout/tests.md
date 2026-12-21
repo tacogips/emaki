@@ -83,3 +83,7 @@ remaining non-allocation `Native` path would show), the Menlo family lookup in
 `family_fallback_picks_the_first_resolvable_name`, bidi run disjointness for
 sub-pixel runs, and the ZWJ/combining expectations that rely on Gekko's
 lattice having no interior stop.
+
+## layout.rs contract tests
+
+`layout_contract_test.odin` is pure and adds nine tests. They cover `split_runs` with a partial offset, unsorted boundaries, empty, blank and multibyte text, `clip_rows` and `clipped_media` edges, text and media targets and plan freshness for every compared input field. The tests have not been recorded as run here. Run `mise run test:rich-layout`.
