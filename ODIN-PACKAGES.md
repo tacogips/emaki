@@ -154,3 +154,14 @@ Keep those policies and store acknowledgements in their respective owners.
 Run `mise run verify:history-cursor` for the Lean index proofs and Quint
 replay of both stacks. `mise run test:drawing` also compares real drawings
 and histories against Rust.
+
+## Fencing tokens and effect lists
+
+`odin/machine` is the portable port of the Rust `machine` module. A `Seq`
+issues `Attempt` tokens for one request stream; `Effects($T)` collects
+ordered effects with two inline slots. The package imports only `core:mem`.
+Create the list with its zero value, pass it by pointer once it has spilled
+and call `effects_destroy` with the allocator still alive. Read
+`odin/machine/design.md` for ownership, error and wraparound rules. Run
+`mise run verify:machine` for the proof, model replay, memory-checked tests
+and the comparison with the pinned Rust source.

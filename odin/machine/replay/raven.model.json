@@ -1,0 +1,8 @@
+{
+  "spec": "odin/machine/machine.qnt",
+  "module": "machine",
+  "package": "main",
+  "prefix": "machine",
+  "action": { "vars": ["op", "arg", "values"] },
+  "int_types": { "default": "u64" }
+}

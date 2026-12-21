@@ -35,8 +35,8 @@ the referenced suites.
 - [x] `crates/emaki-core/src/justify/solve.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
 - [x] `crates/emaki-core/src/justify/tests.rs` → [Odin](odin/justify/) · [tests](tests/justify_oracle/) · [review](odin/justify/review.md)
 - [x] `crates/emaki-core/src/lasso.rs` → [Odin](odin/lasso/) · [tests](tests/lasso_oracle/) · [review](odin/lasso/review-r2.md)
-- [ ] `crates/emaki-core/src/lib.rs`
-- [ ] `crates/emaki-core/src/machine.rs`
+- [x] `crates/emaki-core/src/lib.rs` → [package mapping](odin/machine/review.md#librs-mapping) · [Odin](odin/machine/) · [import test](tests/machine/consumer/) · [review](odin/machine/review.md)
+- [x] `crates/emaki-core/src/machine.rs` → [Odin](odin/machine/) · [Rust comparison](tests/machine/) · [tests](odin/machine/machine_test.odin) · [review](odin/machine/review.md)
 - [x] `crates/emaki-core/src/palette.rs` → [Odin](odin/decor/) · [tests](odin/decor/independent_test.odin) · [review](odin/decor/review.md)
 - [x] `crates/emaki-core/src/protocol.rs` → [Odin](odin/protocol/) · [Rust comparison](tests/protocol_oracle/) · [tests](odin/protocol/tests.md) · [review](odin/protocol/review-r2.md)
 - [x] `crates/emaki-core/src/protocol/tests.rs` → [Odin](odin/protocol/) · [Rust comparison](tests/protocol_oracle/) · [tests](odin/protocol/tests.md) · [review](odin/protocol/review-r2.md)
