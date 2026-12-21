@@ -29,7 +29,7 @@ uncertain_region_requires_terminal_evidence :: proc(t: ^testing.T) {
 }
 
 @(private)
-check_region :: proc(t: ^testing.T, h: ^Host, token: Placement_Token, fixture: ^gt.Fixture, route: vs.Route) {
+check_region :: proc(t: ^testing.T, h: ^Host, token: Placement_Token, fixture: ^gt.Fixture, route: vs.Route, inflight := false) {
 	size := token.request.pixels
 	renderer := gt.renderer(fixture)
 	color: gt.Color
@@ -37,7 +37,7 @@ check_region :: proc(t: ^testing.T, h: ^Host, token: Placement_Token, fixture: ^
 	defer testing.expect_value(t, gt.release_color(&color), .Ok)
 	defer testing.expect_value(t, release_renderer(h, renderer), .Ok)
 	if !testing.expect_value(t, gt.clear_sync(fixture,&color,size,{1,0,1,1}), .Ok) {return}
-	passes := 3 if token.request.scale.x == 2 else 2
+	passes := 3 if inflight else 2
 	for pass in 0 ..< passes {
 		cmd: gt.Command
 		if !testing.expect_value(t, gt.begin(fixture,&cmd,&color,size), .Ok) {return}
