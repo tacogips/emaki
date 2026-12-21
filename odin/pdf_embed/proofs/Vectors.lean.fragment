@@ -1,0 +1,132 @@
+/-
+  Executable Lean reference for the pdf_embed vector comparison.
+
+  verify_vectors.py appends this fragment to Embed.lean in the run directory and runs
+  `lean --run`. Every row is computed here from the proved definitions (cropAxis, absRef)
+  and from plain min/max/decide, never from Odin output. The Odin executable in
+  tests/pdf_embed/vectors recomputes each row through the public pdf_embed, pdf_reader and
+  page_catalog procedures and fails on any difference.
+
+  Row grammar, one row per line, all numbers decimal:
+    axis    LABEL q a b                   => result
+    point   LABEL qx qy x0 y0 x1 y1       => rx ry
+    drag    LABEL ax ay bx by             => four corners x y, in drag_rect_polygon order
+    abs     LABEL count start end index   => absolute page or `none`
+    valid   LABEL x0 y0 x1 y1             => 1 or 0
+    end     N                             (number of rows above)
+  Labels name the required classes: endpoint, offset, reversed, tiny, limit. Rows with the
+  label grid are an exhaustive product of boundary values.
+
+  Inputs above 10000 or with reversed edges are outside the proved domain on purpose. The
+  reference then states the production contract: q is clamped to 10000 and a reversed crop
+  edge collapses onto its low value. Float rounding, clipping and extraction are not here.
+-/
+
+namespace Emaki.PdfEmbed.Vectors
+
+open Emaki.PdfEmbed
+
+def norm_max : Nat := 10000
+def u16_max : Nat := 65535
+def u32_max : Nat := 4294967295
+def u64_max : Nat := 18446744073709551615
+
+/-- Production contract of crop_axis: clamp q, collapse a reversed edge. -/
+def axisRef (q a b : Nat) : Nat := cropAxis (min q norm_max) a (max a b)
+
+def axisCases : List (String × Nat × Nat × Nat) :=
+  [ ("endpoint", 0, 0, 10000), ("endpoint", 10000, 0, 10000), ("endpoint", 0, 2500, 7500),
+    ("endpoint", 10000, 2500, 7500), ("endpoint", 0, 0, 1), ("endpoint", 10000, 0, 1),
+    ("endpoint", 10000, 9999, 10000),
+    ("offset", 5000, 1000, 9000), ("offset", 1, 1000, 9000), ("offset", 9999, 1000, 9000),
+    ("offset", 3333, 123, 4567), ("offset", 2500, 2500, 2501),
+    ("reversed", 5000, 9000, 1000), ("reversed", 10000, 9000, 1000), ("reversed", 0, 10000, 0),
+    ("tiny", 5000, 0, 1), ("tiny", 5000, 9999, 10000), ("tiny", 9999, 9999, 10000),
+    ("tiny", 1, 0, 1), ("tiny", 10000, 4999, 5000),
+    ("limit", 65535, 0, 10000), ("limit", 65535, 0, 65535), ("limit", 10000, 0, 65535),
+    ("limit", 65535, 65535, 65535), ("limit", 0, 65535, 65535), ("limit", 65535, 1, 65535),
+    ("limit", 1, 0, 65535), ("limit", 0, 65535, 0), ("limit", 10000, 65535, 0) ]
+
+def gridQ : List Nat := [0, 1, 3333, 5000, 9999, 10000]
+def gridA : List Nat := [0, 1, 2500, 9999, 10000]
+def gridB : List Nat := [0, 1, 2500, 7500, 9999, 10000]
+
+def axisGrid : List (String × Nat × Nat × Nat) :=
+  gridQ.flatMap fun q => gridA.flatMap fun a => gridB.map fun b => ("grid", q, a, b)
+
+def axisRows : List String :=
+  (axisCases ++ axisGrid).map fun (l, q, a, b) => s!"axis {l} {q} {a} {b} => {axisRef q a b}"
+
+def pointCases : List (String × Nat × Nat × Nat × Nat × Nat × Nat) :=
+  [ ("endpoint", 0, 0, 0, 0, 10000, 10000), ("endpoint", 10000, 10000, 0, 0, 10000, 10000),
+    ("endpoint", 0, 10000, 100, 200, 300, 400), ("endpoint", 10000, 0, 100, 200, 300, 400),
+    ("offset", 5000, 5000, 1000, 2000, 9000, 8000), ("offset", 1, 9999, 1000, 2000, 9000, 8000),
+    ("offset", 2500, 7500, 100, 200, 300, 400),
+    ("reversed", 5000, 5000, 9000, 8000, 1000, 2000), ("reversed", 10000, 0, 9000, 8000, 1000, 2000),
+    ("tiny", 5000, 5000, 0, 0, 1, 1), ("tiny", 9999, 1, 9999, 9999, 10000, 10000),
+    ("tiny", 10000, 10000, 9999, 9999, 10000, 10000),
+    ("limit", 65535, 65535, 0, 0, 65535, 65535), ("limit", 10000, 10000, 65535, 65535, 65535, 65535),
+    ("limit", 65535, 0, 65535, 0, 0, 65535) ]
+
+def pointRows : List String :=
+  pointCases.map fun (l, qx, qy, x0, y0, x1, y1) =>
+    s!"point {l} {qx} {qy} {x0} {y0} {x1} {y1} => {axisRef qx x0 x1} {axisRef qy y0 y1}"
+
+def dragCases : List (String × Nat × Nat × Nat × Nat) :=
+  [ ("endpoint", 0, 0, 10000, 10000), ("endpoint", 10000, 10000, 0, 0),
+    ("offset", 2000, 3000, 7000, 9000), ("offset", 1, 9999, 9999, 1),
+    ("reversed", 7000, 9000, 2000, 3000), ("reversed", 7000, 3000, 2000, 9000),
+    ("reversed", 2000, 9000, 7000, 3000),
+    ("tiny", 5000, 5000, 5001, 5001), ("tiny", 5000, 5000, 5000, 5000), ("tiny", 5001, 5000, 5000, 5001),
+    ("limit", 0, 65535, 65535, 0), ("limit", 65535, 65535, 65535, 65535), ("limit", 65535, 0, 0, 65535) ]
+
+/-- Corners in drag_rect_polygon order: min/min, max/min, max/max, min/max. -/
+def dragRows : List String :=
+  dragCases.map fun (l, ax, ay, bx, b_y) =>
+    s!"drag {l} {ax} {ay} {bx} {b_y} => {min ax bx} {min ay b_y} {max ax bx} {min ay b_y} {max ax bx} {max ay b_y} {min ax bx} {max ay b_y}"
+
+def absCases : List (String × Nat × Nat × Nat × Nat) :=
+  [ ("endpoint", 10, 0, 10, 0), ("endpoint", 10, 0, 10, 9), ("endpoint", 10, 0, 10, 10),
+    ("endpoint", 10, 3, 7, 0), ("endpoint", 10, 3, 7, 3), ("endpoint", 10, 3, 7, 4),
+    ("offset", 100, 25, 50, 0), ("offset", 100, 25, 50, 24), ("offset", 100, 25, 50, 25),
+    ("offset", 100, 90, 200, 9), ("offset", 100, 90, 200, 10),
+    ("reversed", 10, 7, 3, 0), ("reversed", 10, 50, 60, 0), ("reversed", 10, 7, 3, 4),
+    ("tiny", 1, 0, 1, 0), ("tiny", 1, 0, 1, 1), ("tiny", 0, 0, 0, 0), ("tiny", 5, 4, 5, 0),
+    ("tiny", 5, 4, 5, 1),
+    ("limit", u32_max, 0, u32_max, 0), ("limit", u32_max, 0, u32_max, u32_max - 1),
+    ("limit", u32_max, 0, u32_max, u32_max), ("limit", u32_max, u32_max - 1, u32_max, 0),
+    ("limit", u32_max, u32_max - 1, u32_max, 1), ("limit", u32_max, u32_max - 1, u32_max, u64_max),
+    ("limit", u32_max, 0, u32_max, u32_max + 1), ("limit", u32_max, u32_max, u32_max, 0),
+    ("limit", u32_max, 1, u32_max, u32_max - 1) ]
+
+def absText (r : Option Nat) : String :=
+  match r with
+  | some v => toString v
+  | none => "none"
+
+def absRows : List String :=
+  absCases.map fun (l, c, s, e, i) => s!"abs {l} {c} {s} {e} {i} => {absText (absRef c s e i)}"
+
+def validCases : List (String × Nat × Nat × Nat × Nat) :=
+  [ ("endpoint", 0, 0, 10000, 10000), ("endpoint", 0, 0, 10001, 10000), ("endpoint", 0, 0, 10000, 10001),
+    ("offset", 100, 200, 300, 400), ("offset", 0, 1, 1, 2),
+    ("reversed", 10, 0, 5, 5), ("reversed", 0, 10, 5, 5), ("reversed", 5, 5, 5, 5),
+    ("tiny", 0, 0, 1, 1), ("tiny", 5, 5, 5, 6), ("tiny", 5, 5, 6, 5), ("tiny", 9999, 9999, 10000, 10000),
+    ("limit", 0, 0, 65535, 65535), ("limit", 65534, 65534, 65535, 65535), ("limit", 65535, 65535, 65535, 65535) ]
+
+/-- The accepted crop: strictly ordered on both axes and inside the page. -/
+def validRef (x0 y0 x1 y1 : Nat) : Bool :=
+  decide (x0 < x1 ∧ y0 < y1 ∧ x1 ≤ norm_max ∧ y1 ≤ norm_max)
+
+def validRows : List String :=
+  validCases.map fun (l, x0, y0, x1, y1) =>
+    s!"valid {l} {x0} {y0} {x1} {y1} => {if validRef x0 y0 x1 y1 then 1 else 0}"
+
+def allRows : List String := axisRows ++ pointRows ++ dragRows ++ absRows ++ validRows
+
+end Emaki.PdfEmbed.Vectors
+
+def main : IO Unit := do
+  for r in Emaki.PdfEmbed.Vectors.allRows do
+    IO.println r
+  IO.println s!"end {Emaki.PdfEmbed.Vectors.allRows.length}"

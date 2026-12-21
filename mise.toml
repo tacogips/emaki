@@ -2164,3 +2164,9 @@ run = "python -B tests/silent_editor/check.py"
 depends = ["build:port-raven"]
 description = "Verify finite reading sessions with media fixtures, failures and mutation controls"
 run = "python -B tests/reading_media/check.py"
+
+[tasks."verify:pdf-embed"]
+description = "Verify interactive PDF embeds: dependencies, proof, model, memory-checked tests, public consumer and negative controls"
+depends = ["build:port-raven"]
+shell = ".raven/raven builds run -- sh -e -c"
+run = "python -B odin/pdf_embed/check.py"

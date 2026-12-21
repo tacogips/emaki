@@ -185,3 +185,30 @@ completion marker. It refuses `EMAKI_CACHE_EVIDENCE`. Running
 workflow gate that also runs `mise run test` and keeps the required evidence.
 A failure ends the output with the stage name, command and cause. See
 `odin/markup_cache/tests.md` for the coverage list.
+
+## Interactive PDF embeds
+
+`odin/pdf_embed` hosts "pdf-page" and "pdf-book" slots for an external panel on top of
+`element_host`, `pdf_reader` and the shared PDF cache. A page slot maps pointer samples through
+its crop to page coordinates, runs the text drag or lasso tool and emits a selection that
+carries the embed ID. A book slot hosts one `pdf_reader.Reader`, or for `view=catalog` one
+`catalog_view.Owner` and Handle, with page choice, visibility, wheel bubbling and highlights.
+A catalog slot forwards `layout` (pane, clip and an optional device scale) to `set_viewport`,
+`set_tool` to `set_mode`, pointer calls to `pointer_down/move/up` and `cancel`, and the new
+`key` to `catalog_view.key`. It forwards activation as an absolute page. It finishes a lasso
+through `catalog_view.extract` and rewrites `embed_id` and `source_rev` to the slot's element
+and original source. `choose_page` defers while hidden or unlaid out, then walks the focus with
+Left and Right keys once visible. Retirement closes the child before the PDF mount. A cropped
+book reads a derived source from a refcounted adapter that the host's `Derive` callback names
+at `init`; without it the book resolves to an explicit fallback.
+
+Pass the host's ready `pdf_reader.Gpu` as the last `init` argument to paint through Gekko.
+`prepare` snapshots one slot and returns a single-use `Frame_Handle`: a Page uploads its
+decoded RGBA through a Gekko image, a reader book prepares one `pdf_reader.Ticket` and a
+catalog book one frame id. `encode` draws into the caller's active encoder and `submit`
+registers retirement before the caller commits; both check freshness again, so a stale frame
+is discarded with `.Stale` and the caller discards its command buffer. `abort` releases an
+unsubmitted frame. `poll` retires finished Page textures and Book tickets. `destroy` answers
+`.Pending` while any frame or lease remains. `gpu_stats` counts uploads, releases and stale
+frames, and `gpu_inject` fails the n-th upload for tests. Run `mise run verify:pdf-embed` for
+the checks.
